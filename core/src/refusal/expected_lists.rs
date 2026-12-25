@@ -232,7 +232,7 @@ pub(crate) const EXPECTED_REFUSAL_CODES: [&str; 216] = [
 ];
 
 /// The members of the v9 `CheckProblemCode`, in the order of the stub.
-pub(crate) const EXPECTED_CHECK_PROBLEM_CODES: [&str; 168] = [
+pub(crate) const EXPECTED_CHECK_PROBLEM_CODES: [&str; 169] = [
     "NODE_ID_REPEATED",
     "NODE_ID_INVALID",
     "NODE_INPUT_TYPE_MISMATCH",
@@ -391,6 +391,7 @@ pub(crate) const EXPECTED_CHECK_PROBLEM_CODES: [&str; 168] = [
     "SCHEDULE_OPTION_NOT_FOR_TARGET",
     "TEXT_NOT_UTF8",
     "APP_DATABASE_NAME_REPEATED",
+    "CONFIG_KEY_UNKNOWN",
     "RECORD_UNION_MEMBERS_OVERLAP",
     "UNION_MEMBERS_SHARE_JSON_FORM",
     "SCHEDULE_LIMIT_KEY_INVALID",

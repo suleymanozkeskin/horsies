@@ -206,7 +206,7 @@ The value -3 ends the chain badly. The task `double` gives -6. The child `review
 
 ## A Child in a Graph
 
-`g.child(id, workflow, input, options)` makes a node that runs a child. The node takes `waitsFor`, `deadline` (a `Duration`) and `endHooks`. Its `value()` and `outcome()` stand for the output and the outcome of the child.
+`g.child(id, workflow, input, options)` makes a node that runs a child. The node takes `waitsFor`, `deadline` (a `Duration`), `priority` (1 to 100) and `endHooks`. Its `value()` and `outcome()` stand for the output and the outcome of the child.
 
 - A durable-function child gives `COMPLETED`, its declared errors as themselves, or `NOT_COMPLETED`.
 - A graph child gives `COMPLETED` or `NOT_COMPLETED`. The reasons of a graph child include `END_JOIN_NOT_MET`.

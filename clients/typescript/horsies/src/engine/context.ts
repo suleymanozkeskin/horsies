@@ -133,6 +133,7 @@ import {
 } from "./ids.ts";
 import { deadlineFact, matchKeyOnWire, onceFact, retentionFact } from "./definitions.ts";
 import { HorsiesDefect, makeInvalidCall, makeRunAlreadyEnded } from "./results.ts";
+import { AMONG_KEYS, CANCEL_TASK_KEYS, CANCEL_WORKFLOW_KEYS, CHILD_KEYS, COMMAND_KEYS, FAIL_KEYS, INLINE_STEP_KEYS, KEYED_SEND_KEYS, KEYED_START_KEYS, MOVE_VERSION_KEYS, REQUEST_END_KEYS, SEND_KEYS, SIGNAL_KEYS, SIGNAL_OR_START_KEYS, START_CHILD_KEYS, START_KEYS, STEP_ITEM_KEYS, STEP_KEYS, UNBLOCK_KEYS, UNTIL_KEYS, WAIT_ALL_KEYS, WAIT_FIRST_KEYS, requireKnownOptions, unknownOption } from "./option_keys.ts";
 import {
   decodeEncodedError,
   decodeEncodedValue,
@@ -2295,6 +2296,8 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     input: NoInfer<I>,
     options?: StepOptions<I, O, E> & CandidateOptions<TaskDefinition<I, O, E>>,
   ): Promise<StepOutcome<O, E>> {
+    requireKnownOptions("ctx.runStep", options, STEP_KEYS);
+
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as TaskDefinitionInternal<I, O, E>;
     const plainInput = encodedOrDefect(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
@@ -2327,6 +2330,8 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     input: NoInfer<I>,
     options?: StepOptions<I, O, E> & CandidateOptions<TaskDefinition<I, O, E>>,
   ): Promise<Pending<StepOutcome<O, E>>> {
+    requireKnownOptions("ctx.startStep", options, STEP_KEYS);
+
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as TaskDefinitionInternal<I, O, E>;
     const plainInput = encodedOrDefect(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
@@ -2357,6 +2362,9 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     items: readonly StepItem<I, O, E>[],
     options?: CandidateOptions<TaskDefinition<I, O, E>>,
   ): Promise<readonly Pending<StepOutcome<O, E>>[]> {
+    requireKnownOptions("ctx.startSteps", options, AMONG_KEYS);
+    items.forEach((item) => requireKnownOptions("ctx.startSteps", item, STEP_ITEM_KEYS));
+
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as TaskDefinitionInternal<I, O, E>;
 
@@ -2405,6 +2413,8 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     input: NoInfer<I>,
     options?: { readonly endHooks?: StepOptions<I, O, E>["endHooks"] } & CandidateOptions<TaskDefinition<I, O, E>>,
   ): Promise<StepOutcome<O, E>> {
+    requireKnownOptions("ctx.runInlineStep", options, INLINE_STEP_KEYS);
+
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as TaskDefinitionInternal<I, O, E>;
     const plainInput = encodedOrDefect(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
@@ -2438,6 +2448,8 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     input: NoInfer<I>,
     options?: { readonly endHooks?: StepOptions<I, O, E>["endHooks"] } & CandidateOptions<DatabaseStepTaskDefinition<I, O, E>>,
   ): Promise<StepOutcome<O, E>> {
+    requireKnownOptions("ctx.runDatabaseStep", options, INLINE_STEP_KEYS);
+
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as DatabaseStepTaskDefinitionInternal<I, O, E>;
     const plainInput = encodedOrDefect(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
@@ -2485,6 +2497,8 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       readonly endHooks?: readonly EndHook<never>[] | undefined;
     } & CandidateOptions<AnyWorkflowDefinition>,
   ): Promise<unknown> {
+    requireKnownOptions("ctx.runChild", options, CHILD_KEYS);
+
     // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const def = workflow as unknown as AnyWorkflowDefInternal;
     const plainInput = encodedOrDefect(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
@@ -2538,6 +2552,8 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       readonly endHooks?: readonly EndHook<never>[] | undefined;
     } & CandidateOptions<AnyWorkflowDefinition>,
   ): Promise<ChildPending<unknown, unknown>> {
+    requireKnownOptions("ctx.startChild", options, START_CHILD_KEYS);
+
     // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const def = workflow as unknown as AnyWorkflowDefInternal;
     const plainInput = encodedOrDefect(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
@@ -2588,7 +2604,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     options?: SendOptions,
   ): Promise<RecordedSendOutcome<TaskRunRef<I, O, E>>> {
     // SAFETY: with no key the answer never lists `KEY_CONFLICT`.
-    return this.#send(task, input, options) as Promise<RecordedSendOutcome<TaskRunRef<I, O, E>>>;
+    return this.#send(task, input, options, SEND_KEYS) as Promise<RecordedSendOutcome<TaskRunRef<I, O, E>>>;
   }
 
   sendKeyed<I, O, E>(
@@ -2596,13 +2612,14 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     input: NoInfer<I>,
     options: KeyedSendOptions,
   ): Promise<RecordedKeyedSendOutcome<TaskRunRef<I, O, E>>> {
-    return this.#send(task, input, options);
+    return this.#send(task, input, options, KEYED_SEND_KEYS);
   }
 
   async #send<I, O, E>(
     task: TaskDefinition<I, O, E>,
     input: NoInfer<I>,
     options: SendOptions | KeyedSendOptions | undefined,
+    known: Readonly<Record<string, true>>,
   ): Promise<RecordedKeyedSendOutcome<TaskRunRef<I, O, E>>> {
     const notUtf8 = firstTextNotUtf8({ key: onceKeyText(options !== undefined && "key" in options ? options.key : undefined) });
 
@@ -2618,7 +2635,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       return this.#notSent(makeInvalidCall("INPUT_REFUSED", "SEND", encodedPlainInput.error.message, "input"));
     }
 
-    const optionRefusal = firstSendOptionRefusal(options);
+    const optionRefusal = firstSendOptionRefusal(options, known);
 
     if (optionRefusal !== undefined) {
       return this.#notSent(makeInvalidCall(optionRefusal.code, "SEND", optionRefusal.message, optionRefusal.field));
@@ -2712,7 +2729,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     input: NoInfer<I>,
     options?: StartOptions,
   ): Promise<unknown> {
-    return this.#start(workflow, input, options);
+    return this.#start(workflow, input, options, START_KEYS);
   }
 
   startKeyed<I, O, E>(
@@ -2730,13 +2747,14 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     input: NoInfer<I>,
     options: KeyedStartOptions,
   ): Promise<unknown> {
-    return this.#start(workflow, input, options);
+    return this.#start(workflow, input, options, KEYED_START_KEYS);
   }
 
   async #start<I, O, E>(
     workflow: WorkflowDefinition<I, O, E>,
     input: NoInfer<I>,
     options: (StartOptions | KeyedStartOptions) | undefined,
+    known: Readonly<Record<string, true>>,
   ): Promise<unknown> {
     const notUtf8 = firstTextNotUtf8({ key: onceKeyText(options !== undefined && "key" in options ? options.key : undefined) });
 
@@ -2752,7 +2770,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       return this.#notStarted(makeInvalidCall("INPUT_REFUSED", "START", encodedPlainInput.error.message, "input"));
     }
 
-    const optionRefusal = firstSendOptionRefusal(options);
+    const optionRefusal = firstSendOptionRefusal(options, known);
 
     if (optionRefusal !== undefined) {
       return this.#notStarted(makeInvalidCall(optionRefusal.code, "START", optionRefusal.message, optionRefusal.field));
@@ -2851,6 +2869,12 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     payload: unknown,
     options?: SignalOptions,
   ): Promise<unknown> {
+    const unknown = unknownOption(options, SIGNAL_KEYS);
+
+    if (unknown !== undefined) {
+      return this.#notSignaled(makeInvalidCall(unknown.code, "SIGNAL", unknown.message, unknown.field));
+    }
+
     const notUtf8 = firstTextNotUtf8({ matchKey: options?.matchKey, dedupKey: options?.dedupKey });
 
     if (notUtf8 !== undefined) {
@@ -2966,7 +2990,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       );
     }
 
-    const optionRefusal = firstSendOptionRefusal(options);
+    const optionRefusal = firstSendOptionRefusal(options, SIGNAL_OR_START_KEYS);
 
     if (optionRefusal !== undefined) {
       return this.#notSignaledOrStarted(
@@ -3276,6 +3300,8 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
   // ---- Waits ----
 
   async wait<A>(member: WaitMember<A>, options: { readonly until: Duration | Date | Instant }): Promise<A | TimeReached> {
+    requireKnownOptions("ctx.wait", options, UNTIL_KEYS);
+
     const members = [member];
     const ans = await this.#waitFirst(members, { until: options.until });
 
@@ -3347,6 +3373,8 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     First<A1> | Second<A2> | Third<A3> | Fourth<A4> | Fifth<A5> | Sixth<A6> | Seventh<A7> | Eighth<A8> | TimeReached
   >;
   async waitFirst(members: readonly WaitMember<unknown>[], options: WaitFirstOptions): Promise<unknown> {
+    requireKnownOptions("ctx.waitFirst", options, WAIT_FIRST_KEYS);
+
     const ans = await this.#waitFirst(members, options);
 
     if (options.others === "STOP") {
@@ -3515,6 +3543,8 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       readonly onSignal?: readonly WaitMember<unknown, "SignalArrival">[] | undefined;
     },
   ): Promise<never> {
+    requireKnownOptions("ctx.waitAll", options, WAIT_ALL_KEYS);
+
     // SAFETY: the overloads above give the answer type that the wait decoder builds.
     return (await this.#runWaitAll(members, options)) as never;
   }
@@ -3531,6 +3561,8 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       readonly onSignal?: readonly WaitMember<unknown, "SignalArrival">[] | undefined;
     },
   ): Promise<never> {
+    requireKnownOptions("ctx.waitAllList", options, WAIT_ALL_KEYS);
+
     // SAFETY: the overloads above give the answer type that the wait decoder builds.
     return (await this.#runWaitAll(members, options)) as never;
   }
@@ -3737,6 +3769,15 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     return this.#outcome("NOT_APPLIED", { reason: reason as Why }, subject);
   }
 
+  /** The refusal of a command with an option that it does not take, or `undefined`. */
+  #refusedOption(options: object, known: Readonly<Record<string, true>>, call: CallName, subject: string): NotApplied<InvalidCall> | undefined {
+    const unknown = unknownOption(options, known);
+
+    return unknown === undefined
+      ? undefined
+      : this.#notApplied(makeInvalidCall(unknown.code, call, unknown.message, unknown.field), subject);
+  }
+
   /** The refusal of a command with a reason or a version that the wire cannot carry, or `undefined`. */
   #refusedArgument(
     args: { readonly reason: string; readonly version?: number | undefined },
@@ -3837,6 +3878,12 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
         throw new HorsiesDefect("ctx.cancel", "the cancel of a workflow run must name its runningSteps");
       }
 
+      const unknownOfRun = this.#refusedOption(options, CANCEL_WORKFLOW_KEYS, "CANCEL_RUN", "ctx.cancel");
+
+      if (unknownOfRun !== undefined) {
+        return unknownOfRun;
+      }
+
       return this.#commandWorkflow(
         run,
         { kind: "cancel", runningSteps: mapRunningStepsToWire(options.runningSteps) },
@@ -3847,6 +3894,12 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
 
     if (options.scope === undefined) {
       throw new HorsiesDefect("ctx.cancel", "the cancel of a task run must name its scope");
+    }
+
+    const unknown = this.#refusedOption(options, CANCEL_TASK_KEYS, "CANCEL_RUN", "ctx.cancel");
+
+    if (unknown !== undefined) {
+      return unknown;
     }
 
     const refused = this.#refusedArgument(options, "CANCEL_RUN", "ctx.cancel");
@@ -3926,11 +3979,25 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
   }
 
   pause(run: AnyWorkflowRunRef, options: CommandOptions): ReturnType<RunCommands<"RECORDED">["pause"]> {
+    const unknown = this.#refusedOption(options, COMMAND_KEYS, "PAUSE_WORKFLOW_RUN", "ctx.pause");
+
+    if (unknown !== undefined) {
+      // SAFETY: the refused outcome is one of the outcomes of the declared call.
+      return Promise.resolve(unknown) as ReturnType<RunCommands<"RECORDED">["pause"]>;
+    }
+
     // SAFETY: `#commandWorkflow` gives the outcomes of the declared call.
     return this.#commandWorkflow(run, { kind: "pause" }, options.reason, "PAUSE_WORKFLOW_RUN") as ReturnType<RunCommands<"RECORDED">["pause"]>;
   }
 
   resume(run: AnyWorkflowRunRef, options: CommandOptions): ReturnType<RunCommands<"RECORDED">["resume"]> {
+    const unknown = this.#refusedOption(options, COMMAND_KEYS, "RESUME_WORKFLOW_RUN", "ctx.resume");
+
+    if (unknown !== undefined) {
+      // SAFETY: the refused outcome is one of the outcomes of the declared call.
+      return Promise.resolve(unknown) as ReturnType<RunCommands<"RECORDED">["resume"]>;
+    }
+
     // SAFETY: `#commandWorkflow` gives the outcomes of the declared call.
     return this.#commandWorkflow(run, { kind: "resume" }, options.reason, "RESUME_WORKFLOW_RUN") as ReturnType<RunCommands<"RECORDED">["resume"]>;
   }
@@ -3939,6 +4006,13 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     run: AnyWorkflowRunRef,
     options: CommandOptions & { readonly quarantine: QuarantineId },
   ): ReturnType<RunCommands<"RECORDED">["unblock"]> {
+    const unknown = this.#refusedOption(options, UNBLOCK_KEYS, "UNBLOCK_WORKFLOW_RUN", "ctx.unblock");
+
+    if (unknown !== undefined) {
+      // SAFETY: the refused outcome is one of the outcomes of the declared call.
+      return unknown as Awaited<ReturnType<RunCommands<"RECORDED">["unblock"]>>;
+    }
+
     const parsed = unwrapSync("parseQuarantineId", () => getAddon().parseQuarantineId(options.quarantine.toText()));
 
     if (!parsed.ok || parsed.eventSeq === null || parsed.eventSeq === undefined) {
@@ -3967,6 +4041,13 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     run: AnyWorkflowRunRef,
     options: CommandOptions & { readonly runningSteps: RunningSteps },
   ): ReturnType<RunCommands<"RECORDED">["fail"]> {
+    const unknown = this.#refusedOption(options, FAIL_KEYS, "FAIL_WORKFLOW_RUN", "ctx.fail");
+
+    if (unknown !== undefined) {
+      // SAFETY: the refused outcome is one of the outcomes of the declared call.
+      return Promise.resolve(unknown) as ReturnType<RunCommands<"RECORDED">["fail"]>;
+    }
+
     // SAFETY: `#commandWorkflow` gives the outcomes of the declared call.
     return this.#commandWorkflow(
       run,
@@ -3980,6 +4061,13 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     run: AnyDurableRunRef,
     options: CommandOptions & { readonly window: Duration },
   ): ReturnType<RunCommands<"RECORDED">["requestEnd"]> {
+    const unknown = this.#refusedOption(options, REQUEST_END_KEYS, "REQUEST_WORKFLOW_END", "ctx.requestEnd");
+
+    if (unknown !== undefined) {
+      // SAFETY: the refused outcome is one of the outcomes of the declared call.
+      return unknown as Awaited<ReturnType<RunCommands<"RECORDED">["requestEnd"]>>;
+    }
+
     const window = wholeMicrosOrRefusal(options.window, "window");
 
     if (window instanceof DurationNotWholeMicroseconds) {
@@ -4088,6 +4176,13 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     run: AnyDurableRunRef,
     options: CommandOptions & { readonly version: number },
   ): ReturnType<RunCommands<"RECORDED">["moveToVersion"]> {
+    const unknown = this.#refusedOption(options, MOVE_VERSION_KEYS, "MOVE_WORKFLOW_TO_VERSION", "ctx.moveToVersion");
+
+    if (unknown !== undefined) {
+      // SAFETY: the refused outcome is one of the outcomes of the declared call.
+      return Promise.resolve(unknown) as ReturnType<RunCommands<"RECORDED">["moveToVersion"]>;
+    }
+
     // SAFETY: `#commandWorkflow` gives the outcomes of the declared call.
     return this.#commandWorkflow(
       run,

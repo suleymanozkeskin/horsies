@@ -133,6 +133,7 @@ NOT_MET_CHECK_CODES: Final[dict[str, str]] = {
             'DURATION_NOT_WHOLE_DAYS',
         )
     },
+    'CONFIG_KEY_UNKNOWN': PYTHON_CANNOT + 'a code of the TypeScript client; an unknown argument of the Python configuration is a `TypeError`',
     'DEFINITION_LIST_ABOVE_MAXIMUM': NOT_BUILT + '; a workflow that lists more step definitions than the list maximum',
     'END_HOOK_CYCLE': PYTHON_CANNOT + 'a task takes no end hooks (`task()` has no `end_hooks` argument), and hook targets are tasks, so no hook chain can close',
     'ERROR_CODE_REPEATED': NOT_BUILT + '; two declared error classes of one definition with one code (the Python client gives the code since it sends each class)',

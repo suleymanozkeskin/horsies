@@ -30,7 +30,7 @@ import json
 import re
 import subprocess
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -1110,6 +1110,27 @@ class AdapterFailed(Exception):
     """A language adapter could not read its projection (exit 2)."""
 
 
+def of_language(model: model_module.Model, language: str) -> model_module.Model:
+    """The model with the `InvalidCall` code sets that the client of `language` can give: a client-only code of other
+    languages (model `catalog_client_only`) is in no code set of this one."""
+    only = model.client_only.get("InvalidCallCode", {})
+
+    def kept(codes: dict[str, tuple[str, ...]]) -> dict[str, tuple[str, ...]]:
+        return {
+            key: tuple(code for code in values if key != "InvalidCall" or language in only.get(code, model_module.LANGUAGES))
+            for key, values in codes.items()
+        }
+
+    return replace(
+        model,
+        catalogs={
+            **model.catalogs,
+            "InvalidCallCode": tuple(c for c in model.catalogs["InvalidCallCode"] if language in only.get(c, model_module.LANGUAGES)),
+        },
+        calls=type(model.calls)(replace(call, codes=kept(call.codes)) for call in model.calls),
+        found_values={key: replace(value, codes=kept(value.codes)) for key, value in model.found_values.items()},
+    )
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     _ = parser.add_argument("--language", required=True, choices=("python", "typescript", "rust"))
@@ -1122,6 +1143,7 @@ def main() -> int:
         for problem in model.problems:
             print(f"model problem: {problem}")
         return 1
+    model = of_language(model, args.language)
     try:
         path: Path = (args.path or DEFAULT_PATHS[args.language]).resolve()
         if not path.exists():

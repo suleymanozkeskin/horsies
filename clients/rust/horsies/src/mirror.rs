@@ -2506,6 +2506,7 @@ pub(crate) fn check_problem_code_of_core(
         horsies_core::check::CheckProblemCode::AppDatabaseNameRepeated => {
             Some(CheckProblemCode::AppDatabaseNameRepeated)
         }
+        horsies_core::check::CheckProblemCode::ConfigKeyUnknown => None,
         horsies_core::check::CheckProblemCode::RecordUnionMembersOverlap => {
             Some(CheckProblemCode::RecordUnionMembersOverlap)
         }

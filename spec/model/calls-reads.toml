@@ -175,7 +175,7 @@ targets = ["durable", "graph"]
 blocking = true
 inputs = [{ name = "run", type = "DurableRunRef or GraphRunRef" }, { name = "step", type = "none", default = "none" }]
 outcomes = ["Found", "SubjectNotEnded", { name = "NotRead", reasons = ["@READ", "InvalidCall", "DeployError", "TransientError"] }]
-codes = ["read_state"]
+codes = ["end_hooks_read"]
 
 [[call]]
 id = "app.end_hooks.durable_step"

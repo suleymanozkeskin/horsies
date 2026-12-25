@@ -1479,6 +1479,9 @@ class CheckProblemCode(Enum):
     APP_DATABASE_NAME_REPEATED = 'APP_DATABASE_NAME_REPEATED'
     """The configuration lists one app database name twice."""
 
+    CONFIG_KEY_UNKNOWN = 'CONFIG_KEY_UNKNOWN'
+    """The configuration has a key that it does not take."""
+
     RECORD_UNION_MEMBERS_OVERLAP = 'RECORD_UNION_MEMBERS_OVERLAP'
     """A union of records has two members that a decoder cannot tell apart: one input fits both, and the decoder takes the first member."""
 

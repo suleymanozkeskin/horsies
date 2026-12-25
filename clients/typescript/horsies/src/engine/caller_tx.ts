@@ -125,6 +125,7 @@ import type {
 } from "./types.ts";
 import { callRefusedHere } from "./call_arguments.ts";
 import { firstItemRefusal, firstSendOptionRefusal } from "./send_option_checks.ts";
+import { KEYED_SEND_KEYS, KEYED_START_KEYS, RERUN_KEYED_KEYS, RERUN_KEYS, SEND_KEYS, SIGNAL_KEYS, SIGNAL_OR_START_KEYS, START_KEYS, unknownOption } from "./option_keys.ts";
 import { runLimitOrRefusal } from "./run_limit_key.ts";
 import { firstTextNotUtf8, onceKeyText } from "./text_utf8.ts";
 import { deadlineFact, matchKeyOnWire, onceFact, retentionFact } from "./definitions.ts";
@@ -1218,8 +1219,9 @@ class TransactionCalls {
     call: CallName,
     subject: string,
     options: Parameters<typeof firstSendOptionRefusal>[0],
+    known: Readonly<Record<string, true>>,
   ): Promise<{ readonly kind: K; readonly reason: Reason }> | undefined {
-    const refused = firstSendOptionRefusal(options);
+    const refused = firstSendOptionRefusal(options, known);
 
     return refused === undefined
       ? undefined
@@ -1314,7 +1316,7 @@ class TransactionCalls {
       return notUtf8;
     }
 
-    const optionRefusal = this.#optionRefusal("NOT_SENT", "SEND", subject, options);
+    const optionRefusal = this.#optionRefusal("NOT_SENT", "SEND", subject, options, keyed ? KEYED_SEND_KEYS : SEND_KEYS);
 
     if (optionRefusal !== undefined) {
       return optionRefusal;
@@ -1383,7 +1385,7 @@ class TransactionCalls {
       return notUtf8;
     }
 
-    const optionRefusal = this.#optionRefusal("NOT_STARTED", "START", subject, options);
+    const optionRefusal = this.#optionRefusal("NOT_STARTED", "START", subject, options, keyed ? KEYED_START_KEYS : START_KEYS);
 
     if (optionRefusal !== undefined) {
       return optionRefusal;
@@ -1449,6 +1451,12 @@ class TransactionCalls {
     options: SignalOptions | undefined,
   ): Promise<unknown> {
     const subject = "tx.afterCommit.signal";
+
+    const unknown = unknownOption(options, SIGNAL_KEYS);
+
+    if (unknown !== undefined) {
+      return this.#refusedHere("NOT_SIGNALED", subject, makeInvalidCall(unknown.code, "SIGNAL", unknown.message, unknown.field));
+    }
 
     const notUtf8 = this.#textNotUtf8("NOT_SIGNALED", "SIGNAL", subject, {
       matchKey: options?.matchKey,
@@ -1516,7 +1524,7 @@ class TransactionCalls {
       return notUtf8;
     }
 
-    const optionRefusal = this.#optionRefusal("NOT_SIGNALED_OR_STARTED", "SIGNAL_OR_START", subject, options);
+    const optionRefusal = this.#optionRefusal("NOT_SIGNALED_OR_STARTED", "SIGNAL_OR_START", subject, options, SIGNAL_OR_START_KEYS);
 
     if (optionRefusal !== undefined) {
       return optionRefusal;
@@ -1607,6 +1615,12 @@ class TransactionCalls {
   ): Promise<unknown> {
     const keyed = key !== undefined;
     const subject = keyed ? "tx.afterCommit.rerunKeyed" : this.#unkeyedSubject("rerun");
+    const unknown = unknownOption(options, keyed ? RERUN_KEYED_KEYS : RERUN_KEYS);
+
+    if (unknown !== undefined) {
+      return this.#refusedHere("NOT_RERUN", subject, makeInvalidCall(unknown.code, "RERUN", unknown.message, unknown.field));
+    }
+
     const notUtf8 = this.#textNotUtf8("NOT_RERUN", "RERUN", subject, { reason: options.reason, key: onceKeyText(key) });
 
     if (notUtf8 !== undefined) {
@@ -1783,7 +1797,7 @@ class TransactionCalls {
         throw new HorsiesDefect(subject, `item ${i} has no key: a keyed batch needs a key on every item`);
       }
 
-      const refused = firstItemRefusal(it);
+      const refused = firstItemRefusal(it, keyed ? KEYED_SEND_KEYS : SEND_KEYS);
 
       if (refused !== undefined) {
         return this.#itemRefusedHere("NOT_SENT", subject, i, makeInvalidCall(refused.code, "SEND_BATCH", refused.message, refused.field));
@@ -1861,7 +1875,7 @@ class TransactionCalls {
         throw new HorsiesDefect(subject, `item ${i} has no key: a keyed batch needs a key on every item`);
       }
 
-      const refused = firstItemRefusal(it);
+      const refused = firstItemRefusal(it, keyed ? KEYED_START_KEYS : START_KEYS);
 
       if (refused !== undefined) {
         return this.#itemRefusedHere("NOT_STARTED", subject, i, makeInvalidCall(refused.code, "START_BATCH", refused.message, refused.field));

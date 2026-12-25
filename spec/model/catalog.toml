@@ -71,6 +71,7 @@ CheckProblemCode = [
   { add = "SCHEDULE_OPTION_NOT_FOR_TARGET", source = "a schedule names an option that its target does not take (an option of the target call, or priority or deadline_after on a workflow target); typed Rust code can write it; it was VALUE_OUT_OF_BOUND; clients = rust" },
   { add = "TEXT_NOT_UTF8", source = "a text of a check that is not valid UTF-8 (a name, a node id, a worker command); the subject names which text; all clients" },
   { add = "APP_DATABASE_NAME_REPEATED", source = "the configuration lists one app database name twice; it was VALUE_OUT_OF_BOUND in Rust and silently one entry in Python and TypeScript" },
+  { add = "CONFIG_KEY_UNKNOWN", source = "the configuration of Horsies.create has a key that it does not take; a program with no type check can give one, and it was ignored" },
   { add = "RECORD_UNION_MEMBERS_OVERLAP", source = "a union of records has two members a decoder cannot tell apart (one input fits both and the decoder takes the first member); check refuses the union" },
   { add = "UNION_MEMBERS_SHARE_JSON_FORM", source = "a union has two members with one JSON form (a timedelta beside an int, bytes beside a text), so a value of one member reads back as another value; the sibling of RECORD_UNION_MEMBERS_OVERLAP for members that are no records; clients = python" },
   { add = "SCHEDULE_LIMIT_KEY_INVALID", source = "a code schedule whose input lacks the target's InputField run limit key field, or holds a value that is not a canonical key text (or is not a strict JSON object); the subject names the schedule and the key field" },
@@ -98,6 +99,7 @@ DeployCode = [
 ]
 InvalidCallCode = [
   { add = "TEXT_NOT_UTF8", source = "a key or a name text that UTF-8 cannot encode (a lone surrogate) is its own cause, and has its own code, apart from TEXT_SIZE_OUT_OF_RANGE; clients = python, typescript (a Rust String cannot hold such a text)" },
+  { add = "OPTION_KEY_UNKNOWN", source = "an option object of a TypeScript call has a key that the call does not take; a program with no type check, or with a wider object, can give one, and it was ignored" },
   { add = "CALLER_TRANSACTION_NOT_OPEN", source = "the Python and TypeScript adapters ask the driver for its transaction state and refuse a caller-transaction call on a connection in autocommit or with no open transaction, before anything is written" },
   { add = "WORKER_ENTRY_NOT_RERUNNABLE", source = "a worker started by the user's own program starts each child as its own command line again; serve() refuses at its start an entry that no child can run (an interactive interpreter, a command text, a script from standard input, a path that does not exist from the working directory), and the detail names the cause and the entry; clients = python, typescript (the worker binary of the Rust client always runs itself)" },
   { remove = "TIME_ZONE_PRESENT", source = "no producer in the core or the clients" },
@@ -180,7 +182,7 @@ meaning = "The causes of CallerTransactionFailed that are neither a TransientCod
 
 [catalog.InvalidCallCode]
 members = [
-  "INPUT_REFUSED", "PAYLOAD_REFUSED", "VALUE_TOO_LARGE",
+  "INPUT_REFUSED", "OPTION_KEY_UNKNOWN", "PAYLOAD_REFUSED", "VALUE_TOO_LARGE",
   "DEADLINE_NOT_AFTER_DUE_TIME", "DUE_TIME_OVER_MAXIMUM", "COUNT_OUT_OF_RANGE",
   "TEXT_SIZE_OUT_OF_RANGE", "DURATION_OUT_OF_RANGE", "BYTE_SIZE_OUT_OF_RANGE",
   "TIME_ZONE_MISSING", "NAME_INVALID", "TEXT_FORM_MALFORMED", "CALLER_TRANSACTION_NOT_OPEN", "TEXT_NOT_UTF8",
@@ -319,7 +321,7 @@ members = [
   "WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS", "WORKER_HAS_NO_SCHEDULER", "TIME_ZONE_UNKNOWN",
   "CRON_EXPRESSION_MALFORMED", "DURATION_NOT_WHOLE_SECONDS", "GRAPH_JOIN_WITHOUT_MEMBERS",
   "GRAPH_JOIN_MEMBER_REPEATED", "OUTPUT_NODE_HAS_NO_VALUE", "NODE_VALUE_OF_NODE_WITHOUT_VALUE",
-  "RETRY_WAIT_COUNT_MISMATCH", "DURATION_NOT_WHOLE_DAYS", "SCHEDULE_OPTION_NOT_FOR_TARGET", "TEXT_NOT_UTF8", "APP_DATABASE_NAME_REPEATED", "RECORD_UNION_MEMBERS_OVERLAP", "UNION_MEMBERS_SHARE_JSON_FORM", "SCHEDULE_LIMIT_KEY_INVALID", "WAIT_TARGETS_NOT_DECLARED",
+  "RETRY_WAIT_COUNT_MISMATCH", "DURATION_NOT_WHOLE_DAYS", "SCHEDULE_OPTION_NOT_FOR_TARGET", "TEXT_NOT_UTF8", "APP_DATABASE_NAME_REPEATED", "CONFIG_KEY_UNKNOWN", "RECORD_UNION_MEMBERS_OVERLAP", "UNION_MEMBERS_SHARE_JSON_FORM", "SCHEDULE_LIMIT_KEY_INVALID", "WAIT_TARGETS_NOT_DECLARED",
   "NAME_TEXT_INVALID",
   "ON_STOP_REQUEST_ON_SHARED_TASK",
   "ERROR_DATA_MEMBER_RESERVED",
@@ -354,6 +356,7 @@ members = [
 WORKER_ENTRY_NOT_RERUNNABLE = ["python", "typescript"]  # the Rust worker binary runs itself, so every entry can be run again
 TEXT_NOT_UTF8 = ["python", "typescript"]  # a Rust String cannot hold a text that UTF-8 cannot encode
 CALLER_TRANSACTION_NOT_OPEN = ["python", "typescript"]  # a Rust adapter whose type guarantees a transaction has no producer
+OPTION_KEY_UNKNOWN = ["typescript"]  # the Python and the Rust calls refuse an unknown name by their language
 [catalog_client_only.CheckProblemCode]
 OUTCOME_DISCARDED_WITHOUT_IGNORE = ["python"]
 NODE_INPUT_TYPE_MISMATCH = ["python"]  # a dynamic Python graph builder can write a static node input of the wrong type
@@ -371,6 +374,7 @@ DURABLE_BODY_UNORDERED_ITERATION = ["python"]  # a TypeScript set and map have a
 DURABLE_BODY_SWALLOWS_SUSPEND = ["python"]  # the suspend of a TypeScript body is no exception; a Rust body, builder or record function with this mistake does not compile
 EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT = ["typescript"]  # the Python and the Rust client run every mode
 EXECUTION_MODE_BODY_KIND_MISMATCH = ["typescript"]  # the body decides the seat in Python (def or async def) and in Rust (the trait)
+CONFIG_KEY_UNKNOWN = ["typescript"]  # the Python and the Rust configuration refuse an unknown name by their language
 DURATION_NOT_WHOLE_MICROSECONDS = ["typescript", "rust"]  # a Python timedelta is a whole number of microseconds
 TIME_ZONE_UNKNOWN = ["python", "typescript"]  # a Rust time zone is a member of the closed type Tz
 TEXT_NOT_UTF8 = ["python", "typescript"]  # a Rust String cannot hold a text that UTF-8 cannot encode
@@ -612,6 +616,11 @@ codes = [
   "SESSION_URL_KEEPS_NO_SESSION_STATE", "APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED", "LISTENER_SUBSCRIPTION_LIMIT_REACHED",
   "WORKER_STOPPED_DURING_CHECK",
 ]
+
+[family.i_option_key]
+catalog = "InvalidCallCode"
+source = "clients/typescript/horsies/src/engine/option_keys.ts: a key that a call does not take"
+codes = ["OPTION_KEY_UNKNOWN"]
 
 [family.i_input]
 catalog = "InvalidCallCode"
@@ -920,7 +929,7 @@ codes = [
 [profile.send]
 TransientError = ["t_database", "t_id_range"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_task_target", "d_store_value", "d_new_runs"]
-InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_id_generation", "i_text_nul"]
+InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_id_generation", "i_text_nul", "i_option_key"]
 
 [profile.send_keyed]
 from = "send"
@@ -940,7 +949,7 @@ add_InvalidCall = ["i_batch"]
 [profile.start]
 TransientError = ["t_database", "t_id_range"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_workflow_target", "d_store_value", "d_new_runs"]
-InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_id_generation"]
+InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_id_generation", "i_option_key"]
 
 [profile.start_keyed]
 from = "start"
@@ -960,17 +969,17 @@ add_InvalidCall = ["i_batch"]
 [profile.signal]
 TransientError = ["t_database", "t_id_range"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_store_value", "d_key_compare"]
-InvalidCall = ["i_payload", "i_match_key", "i_text", "i_name", "i_text_utf8", "i_text_nul"]
+InvalidCall = ["i_payload", "i_match_key", "i_text", "i_name", "i_text_utf8", "i_text_nul", "i_option_key"]
 
 [profile.signal_or_start]
 TransientError = ["t_database", "t_id_range", "t_key_moved"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_workflow_target", "d_store_value", "d_new_runs", "d_key_compare"]
-InvalidCall = ["i_input", "i_payload", "i_match_key", "i_text", "i_duration", "i_count", "i_due", "i_text_utf8", "i_id_generation", "i_time", "i_text_nul"]
+InvalidCall = ["i_input", "i_payload", "i_match_key", "i_text", "i_duration", "i_count", "i_due", "i_text_utf8", "i_id_generation", "i_time", "i_text_nul", "i_option_key"]
 
 [profile.rerun_task]
 TransientError = ["t_database", "t_id_range"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_task_target", "d_store_value", "d_new_runs", "d_key_compare"]
-InvalidCall = ["i_text", "i_name", "i_text_utf8", "i_queue_name", "i_text_nul"]
+InvalidCall = ["i_text", "i_name", "i_text_utf8", "i_queue_name", "i_text_nul", "i_option_key"]
 
 [profile.rerun_task_keyed]
 from = "rerun_task"
@@ -980,7 +989,7 @@ add_InvalidCall = ["i_duration"]
 [profile.rerun_workflow]
 TransientError = ["t_database", "t_id_range"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_workflow_target", "d_store_value", "d_new_runs", "d_key_compare"]
-InvalidCall = ["i_text", "i_name", "i_text_utf8", "i_text_nul"]
+InvalidCall = ["i_text", "i_name", "i_text_utf8", "i_text_nul", "i_option_key"]
 
 [profile.rerun_workflow_keyed]
 from = "rerun_workflow"
@@ -1036,7 +1045,7 @@ DeployError = ["d_workflow_target", "d_store_value", "d_new_runs"]
 [profile.command]
 TransientError = ["t_database", "t_id_range"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_clock"]
-InvalidCall = ["i_text", "i_name", "i_text_utf8", "i_text_nul"]
+InvalidCall = ["i_text", "i_name", "i_text_utf8", "i_text_nul", "i_option_key"]
 
 [profile.command_request_end]
 from = "command"
@@ -1049,18 +1058,23 @@ add_DeployError = ["d_version"]
 add_InvalidCall = ["i_count"]
 
 [profile.recorded_command]
-InvalidCall = ["i_text", "i_name", "i_text_utf8", "i_text_nul"]
+InvalidCall = ["i_text", "i_name", "i_text_utf8", "i_text_nul", "i_option_key"]
 
 [profile.recorded_request_end]
-InvalidCall = ["i_text", "i_name", "i_duration", "i_text_utf8", "i_text_nul"]
+InvalidCall = ["i_text", "i_name", "i_duration", "i_text_utf8", "i_text_nul", "i_option_key"]
 
 [profile.recorded_move_version]
-InvalidCall = ["i_text", "i_name", "i_count", "i_text_utf8", "i_text_nul"]
+InvalidCall = ["i_text", "i_name", "i_count", "i_text_utf8", "i_text_nul", "i_option_key"]
 
 [profile.read_state]
 TransientError = ["t_database", "t_read_completion"]
 DeployError = ["d_database", "d_connect", "d_decode"]
 InvalidCall = ["i_name", "i_text_utf8", "i_text_nul"]
+
+# `app.end_hooks` of a run: the read of a state, with an option object.
+[profile.end_hooks_read]
+from = "read_state"
+add_InvalidCall = ["i_option_key"]
 
 [profile.read_by_id]
 TransientError = ["t_database", "t_read_completion"]
@@ -1077,7 +1091,7 @@ add_InvalidCall = ["i_published"]
 
 [profile.read_pages]
 from = "read_state"
-add_InvalidCall = ["i_count", "i_cursor"]
+add_InvalidCall = ["i_count", "i_cursor", "i_option_key"]
 
 [profile.read_step]
 from = "read_value"
@@ -1085,19 +1099,19 @@ add_InvalidCall = ["i_step", "i_count", "i_text", "i_text_nul"]
 
 [profile.read_end_hooks]
 from = "read_state"
-add_InvalidCall = ["i_step", "i_count", "i_text", "i_text_nul"]
+add_InvalidCall = ["i_step", "i_count", "i_text", "i_text_nul", "i_option_key"]
 
 [profile.wait_run]
 from = "read_value"
-add_InvalidCall = ["i_duration"]
+add_InvalidCall = ["i_duration", "i_option_key"]
 
 [profile.wait_change]
 from = "read_state"
-add_InvalidCall = ["i_duration"]
+add_InvalidCall = ["i_duration", "i_option_key"]
 
 [profile.wait_published]
 from = "read_published"
-add_InvalidCall = ["i_duration"]
+add_InvalidCall = ["i_duration", "i_option_key"]
 
 [profile.wait_change_after]
 from = "wait_change"
@@ -1109,12 +1123,12 @@ add_InvalidCall = ["i_value_token"]
 
 [profile.wait_output]
 from = "read_value"
-add_InvalidCall = ["i_duration", "i_count"]
+add_InvalidCall = ["i_duration", "i_count", "i_option_key"]
 
 [profile.wait_reply]
 TransientError = ["t_database", "t_read_completion"]
 DeployError = ["d_database", "d_connect", "d_decode"]
-InvalidCall = ["i_duration"]
+InvalidCall = ["i_duration", "i_option_key"]
 
 [profile.run_for_key]
 TransientError = ["t_database", "t_read_completion"]
@@ -1129,7 +1143,7 @@ InvalidCall = ["i_call_database", "i_app_database"]
 [profile.list_runs]
 TransientError = ["t_database", "t_read_completion"]
 DeployError = ["d_database", "d_connect"]
-InvalidCall = ["i_count", "i_cursor", "i_name", "i_time", "i_text_utf8", "i_text_nul", "i_time_maximum"]
+InvalidCall = ["i_count", "i_cursor", "i_name", "i_time", "i_text_utf8", "i_text_nul", "i_time_maximum", "i_option_key"]
 
 # The caller-transaction profiles: a transient or deploy fault of a
 # statement on the caller connection aborts the caller's transaction, so it is a cause of CallerTransactionFailed
@@ -1138,7 +1152,7 @@ InvalidCall = ["i_count", "i_cursor", "i_name", "i_time", "i_text_utf8", "i_text
 # before this call.
 [profile.tx_send]
 DeployError = ["d_task_target", "d_store_value", "d_new_runs", "d_caller_connection"]
-InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_caller_transaction", "i_id_generation", "i_text_nul"]
+InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_caller_transaction", "i_id_generation", "i_text_nul", "i_option_key"]
 CallerTransactionFailed = ["t_database", "d_database", "d_database_write", "x_already_aborted", "d_connect", "t_id_range"]
 
 [profile.tx_begin_commit]
@@ -1161,7 +1175,7 @@ add_InvalidCall = ["i_batch"]
 
 [profile.tx_start]
 DeployError = ["d_workflow_target", "d_store_value", "d_new_runs", "d_caller_connection"]
-InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_caller_transaction", "i_id_generation"]
+InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_caller_transaction", "i_id_generation", "i_option_key"]
 CallerTransactionFailed = ["t_database", "d_database", "d_database_write", "x_already_aborted", "d_connect", "t_id_range"]
 
 [profile.tx_start_keyed]
@@ -1176,17 +1190,17 @@ add_InvalidCall = ["i_batch", "i_text", "i_text_utf8", "i_text_nul"]
 
 [profile.tx_signal]
 DeployError = ["d_store_value", "d_caller_connection", "d_holding_class"]
-InvalidCall = ["i_payload", "i_match_key", "i_text", "i_name", "i_caller_transaction", "i_text_utf8", "i_text_nul"]
+InvalidCall = ["i_payload", "i_match_key", "i_text", "i_name", "i_caller_transaction", "i_text_utf8", "i_text_nul", "i_option_key"]
 CallerTransactionFailed = ["t_database", "d_database", "d_database_write", "x_already_aborted", "d_connect", "t_id_range"]
 
 [profile.tx_signal_or_start]
 DeployError = ["d_workflow_target", "d_store_value", "d_new_runs", "d_caller_connection"]
-InvalidCall = ["i_input", "i_payload", "i_match_key", "i_text", "i_duration", "i_count", "i_due", "i_caller_transaction", "i_text_utf8", "i_id_generation", "i_time", "i_text_nul"]
+InvalidCall = ["i_input", "i_payload", "i_match_key", "i_text", "i_duration", "i_count", "i_due", "i_caller_transaction", "i_text_utf8", "i_id_generation", "i_time", "i_text_nul", "i_option_key"]
 CallerTransactionFailed = ["t_database", "d_database", "d_database_write", "x_already_aborted", "d_connect", "t_id_range"]
 
 [profile.tx_rerun]
 DeployError = ["d_store_value", "d_new_runs", "d_caller_connection", "d_key_compare"]
-InvalidCall = ["i_text", "i_name", "i_caller_transaction", "i_text_utf8", "i_queue_name", "i_text_nul"]
+InvalidCall = ["i_text", "i_name", "i_caller_transaction", "i_text_utf8", "i_queue_name", "i_text_nul", "i_option_key"]
 CallerTransactionFailed = ["t_database", "d_database", "d_database_write", "x_already_aborted", "d_connect", "t_id_range"]
 
 [profile.tx_rerun_keyed]
@@ -1197,7 +1211,7 @@ add_InvalidCall = ["i_duration"]
 # A call on a separate app database writes one outbox row with the caller connection; horsies applies it later.
 [profile.outbox_call]
 DeployError = ["d_store_value_for_outbox", "d_new_runs", "d_batch"]
-InvalidCall = ["i_input", "i_payload", "i_match_key", "i_time", "i_duration", "i_count", "i_due", "i_text", "i_name", "i_batch", "i_app_database", "i_caller_transaction", "i_text_utf8", "i_id_generation", "i_queue_name", "i_text_nul"]
+InvalidCall = ["i_input", "i_payload", "i_match_key", "i_time", "i_duration", "i_count", "i_due", "i_text", "i_name", "i_batch", "i_app_database", "i_caller_transaction", "i_text_utf8", "i_id_generation", "i_queue_name", "i_text_nul", "i_option_key"]
 CallerTransactionFailed = ["t_database", "t_app_database", "d_database", "d_database_write", "d_app_database", "x_already_aborted"]
 
 [profile.apply_refused]
@@ -1208,7 +1222,7 @@ InvalidCall = ["i_input", "i_payload", "i_name", "i_text_utf8", "i_due"]
 [profile.schedule_create]
 TransientError = ["t_database"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_schedule_store", "d_cluster_settings", "d_clock"]
-InvalidCall = ["i_name", "i_input", "i_time_zone", "i_count", "i_duration", "i_text", "i_text_utf8", "i_pattern", "i_text_nul"]
+InvalidCall = ["i_name", "i_input", "i_time_zone", "i_count", "i_duration", "i_text", "i_text_utf8", "i_pattern", "i_text_nul", "i_option_key"]
 
 [profile.schedule_change]
 from = "schedule_create"
@@ -1217,12 +1231,12 @@ add_DeployError = ["d_schedule"]
 [profile.schedule_command]
 TransientError = ["t_database"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_schedule", "d_clock"]
-InvalidCall = ["i_name", "i_text", "i_text_utf8", "i_text_nul"]
+InvalidCall = ["i_name", "i_text", "i_text_utf8", "i_text_nul", "i_option_key"]
 
 [profile.schedule_fire]
 TransientError = ["t_database", "t_id_range"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_schedule", "d_schedule_store", "d_clock"]
-InvalidCall = ["i_name", "i_text", "i_time", "i_fire_time", "i_text_utf8", "i_input", "i_text_nul", "i_time_maximum"]
+InvalidCall = ["i_name", "i_text", "i_time", "i_fire_time", "i_text_utf8", "i_input", "i_text_nul", "i_time_maximum", "i_option_key"]
 
 [profile.schedule_read]
 TransientError = ["t_database", "t_read_completion"]
@@ -1231,7 +1245,7 @@ InvalidCall = ["i_name", "i_text_utf8", "i_text_nul"]
 
 [profile.schedule_fires]
 from = "schedule_read"
-add_InvalidCall = ["i_count", "i_cursor", "i_time", "i_time_maximum"]
+add_InvalidCall = ["i_count", "i_cursor", "i_time", "i_time_maximum", "i_option_key"]
 
 [profile.queue_read]
 TransientError = ["t_database", "t_read_completion"]
@@ -1241,7 +1255,7 @@ InvalidCall = ["i_name", "i_text_utf8", "i_text_nul"]
 [profile.queue_command]
 TransientError = ["t_database"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_queue", "d_clock"]
-InvalidCall = ["i_name", "i_text", "i_text_utf8", "i_text_nul"]
+InvalidCall = ["i_name", "i_text", "i_text_utf8", "i_text_nul", "i_option_key"]
 
 [profile.limit_read]
 TransientError = ["t_database", "t_read_completion"]
@@ -1250,17 +1264,17 @@ InvalidCall = ["i_name", "i_text_utf8", "i_text_nul"]
 
 [profile.limit_list]
 from = "limit_read"
-add_InvalidCall = ["i_count", "i_cursor", "i_limit_key", "i_text", "i_text_utf8", "i_limit_key_value", "i_text_nul"]
+add_InvalidCall = ["i_count", "i_cursor", "i_limit_key", "i_text", "i_text_utf8", "i_limit_key_value", "i_text_nul", "i_option_key"]
 
 [profile.limit_command]
 TransientError = ["t_database"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_run_limit", "d_clock"]
-InvalidCall = ["i_name", "i_count", "i_text", "i_text_utf8", "i_text_nul"]
+InvalidCall = ["i_name", "i_count", "i_text", "i_text_utf8", "i_text_nul", "i_option_key"]
 
 [profile.feed_register]
 TransientError = ["t_database"]
 DeployError = ["d_database", "d_database_write", "d_connect"]
-InvalidCall = ["i_name", "i_duration", "i_feed_start", "i_text_utf8", "i_text_nul"]
+InvalidCall = ["i_name", "i_duration", "i_feed_start", "i_text_utf8", "i_text_nul", "i_option_key"]
 
 [profile.feed_unregister]
 TransientError = ["t_database"]
@@ -1270,7 +1284,7 @@ InvalidCall = ["i_name", "i_text_utf8", "i_text_nul"]
 [profile.feed_read]
 TransientError = ["t_database"]
 DeployError = ["d_database", "d_database_write", "d_connect"]
-InvalidCall = ["i_name", "i_duration", "i_text_utf8", "i_text_nul"]
+InvalidCall = ["i_name", "i_duration", "i_text_utf8", "i_text_nul", "i_option_key"]
 
 [profile.ops_read]
 TransientError = ["t_database", "t_read_completion"]
@@ -1279,12 +1293,12 @@ DeployError = ["d_database", "d_connect"]
 [profile.ops_registered_workflow]
 from = "ops_read"
 add_DeployError = ["d_name"]
-InvalidCall = ["i_name", "i_count", "i_text_utf8", "i_text_nul"]
+InvalidCall = ["i_name", "i_count", "i_text_utf8", "i_text_nul", "i_option_key"]
 
 [profile.ops_drain]
 TransientError = ["t_database"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_clock"]
-InvalidCall = ["i_text", "i_text_utf8", "i_text_nul"]
+InvalidCall = ["i_text", "i_text_utf8", "i_text_nul", "i_option_key"]
 
 [profile.outbox_install]
 TransientError = ["t_database", "t_app_database"]
@@ -1294,7 +1308,7 @@ InvalidCall = ["i_text", "i_app_database", "i_text_utf8", "i_text_nul"]
 [profile.replay_test]
 TransientError = ["t_database", "t_read_completion"]
 DeployError = ["d_database", "d_connect"]
-InvalidCall = ["i_count"]
+InvalidCall = ["i_count", "i_option_key"]
 
 [profile.serve]
 TransientError = ["t_database", "t_app_database"]
@@ -1333,19 +1347,19 @@ InvalidCall = ["i_parse", "i_parse_definition"]
 InvalidCall = ["i_parse", "i_call_database"]
 
 [profile.fire_times]
-InvalidCall = ["i_time", "i_count", "i_parse", "i_window", "i_duration"]
+InvalidCall = ["i_time", "i_count", "i_parse", "i_window", "i_duration", "i_option_key"]
 
 [profile.recorded_send]
-InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_text_nul"]
+InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_text_nul", "i_option_key"]
 
 [profile.recorded_send_keyed]
-InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_text", "i_text_utf8", "i_text_nul"]
+InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_text", "i_text_utf8", "i_text_nul", "i_option_key"]
 
 [profile.recorded_signal]
-InvalidCall = ["i_payload", "i_match_key", "i_text", "i_name", "i_text_utf8", "i_text_nul"]
+InvalidCall = ["i_payload", "i_match_key", "i_text", "i_name", "i_text_utf8", "i_text_nul", "i_option_key"]
 
 [profile.recorded_signal_or_start]
-InvalidCall = ["i_input", "i_payload", "i_match_key", "i_text", "i_duration", "i_count", "i_due", "i_text_utf8", "i_time", "i_text_nul"]
+InvalidCall = ["i_input", "i_payload", "i_match_key", "i_text", "i_duration", "i_count", "i_due", "i_text_utf8", "i_time", "i_text_nul", "i_option_key"]
 
 [profile.recorded_read]
 InvalidCall = ["i_name", "i_text_utf8", "i_text_nul"]
@@ -1549,6 +1563,7 @@ DURATION_NOT_WHOLE_DAYS = "Give the window as a whole number of days."
 SCHEDULE_OPTION_NOT_FOR_TARGET = "Remove the option: the target of the schedule does not take it."
 TEXT_NOT_UTF8 = "Give a text that UTF-8 can encode; remove any lone surrogate."
 APP_DATABASE_NAME_REPEATED = "List each app database name once."
+CONFIG_KEY_UNKNOWN = "Remove the key, or write the name that the configuration has."
 RECORD_UNION_MEMBERS_OVERLAP = "Give the members of the union a required literal field with a different value in each member, or make their required fields differ."
 UNION_MEMBERS_SHARE_JSON_FORM = "Keep one of the two members, or wrap each member in a record of its own with a required literal field."
 SCHEDULE_LIMIT_KEY_INVALID = "Give the schedule input the key field of the target's run limit, with a canonical key text."

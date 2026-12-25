@@ -35,6 +35,7 @@ if TYPE_CHECKING:
         Deadline,
         EndHook,
         KeyedRunLimit,
+        Queue,
         RunLimit,
         Task,
         WorkflowDefinition,
@@ -77,6 +78,22 @@ def _encode_timer(until: timedelta | datetime) -> BridgeDict:
     utc_dt = until.astimezone(timezone.utc)
     iso = utc_dt.strftime('%Y-%m-%dT%H:%M:%S.%fZ')
     return {'UNTIL': {'instant': iso}}
+
+
+_NODE_PRIORITY_MAXIMUM: Final = 255
+"""The largest priority that a node can carry to the core, as the `u8` of the Rust client. The core judges the bound of a
+priority (1 to 100)."""
+
+
+def _node_priority(node_id: str, priority: int | None) -> int | None:
+    """The priority of a node as the blueprint carries it: `None` for a node that names none."""
+    if priority is not None and (type(priority) is not int or not 0 <= priority <= _NODE_PRIORITY_MAXIMUM):
+        raise GraphBuildMistake(
+            'GraphBuilder',
+            GraphBuildMistakeCode.VALUE_OUT_OF_BOUND,
+            f'the priority of the node {node_id!r} is {priority}, not 1 to 100',
+        )
+    return priority
 
 
 def _encode_task_deadline(deadline: Deadline | None) -> BridgeDict | None:
@@ -355,6 +372,8 @@ class GraphBuildState:
         *,
         waits_for: Join | None,
         deadline: Deadline | None = None,
+        queue: Queue | None = None,
+        priority: int | None = None,
         publish_as: AnyPublishedValue | None,
         end_hooks: Sequence[EndHook],
         among: Sequence[Task[Any, Any, Any]] | None,
@@ -375,8 +394,8 @@ class GraphBuildState:
                 'body': {
                     'TASK': {
                         'task_name': task.name,
-                        'queue_override': None,
-                        'priority_override': None,
+                        'queue_override': None if queue is None else queue.name,
+                        'priority_override': _node_priority(node_id, priority),
                         'static_input_json': static_json,
                         'input_bindings': bindings,
                         'publish_as': publish_as.name if publish_as is not None else None,
@@ -415,6 +434,7 @@ class GraphBuildState:
         *,
         waits_for: Join | None,
         deadline: timedelta | None = None,
+        priority: int | None = None,
         end_hooks: Sequence[EndHook],
         among: Sequence[WorkflowDefinition] | None,
     ) -> int:
@@ -435,7 +455,7 @@ class GraphBuildState:
                     'CHILD_WORKFLOW': {
                         'workflow_name': workflow.name,
                         'version': workflow.version,
-                        'priority_override': None,
+                        'priority_override': _node_priority(node_id, priority),
                         'static_input_json': static_json,
                         'input_bindings': bindings,
                         'publish_as': None,
