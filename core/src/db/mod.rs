@@ -101,6 +101,8 @@ pub use listener::{
 };
 pub(crate) use payload::OversizedEvictions;
 #[cfg(test)]
+#[cfg(test)]
+pub(crate) use pool::sent_statements;
 pub(crate) use pool::SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL;
 pub(crate) use pool::{core_planner_settings, runs_at_read_committed, server_planner_settings};
 pub(crate) use pool::{CancelTarget, LateCancel, LoopWork};
