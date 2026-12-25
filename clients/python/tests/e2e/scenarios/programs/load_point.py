@@ -49,6 +49,8 @@ HOLD_GATE: Final = 'load_point_hold'
 """The gate that every member stands at once the run started all of them."""
 FINISH_GATE: Final = 'load_point_finish'
 """The second gate of the kill variant: the members other than the first one wait here while the kill lands."""
+WAKE_UP_LINGER: Final = timedelta(seconds=2)
+"""How long a wake-up of the run keeps its claim after the last member end while members are in flight (the default)."""
 WORKFLOW_DEADLINE: Final = timedelta(minutes=15)
 SEGMENT_STEPS: Final = 2_000
 """Steps per segment: 1,000 member steps and the one wait_all step fit in one segment. The default 1,000 would roll
@@ -196,7 +198,7 @@ def _worker(name: str) -> horsies.Worker:
         shared_async=horsies.SharedAsyncProcesses(
             count=1, seats_per_process=SEATS, max_drain_time=MAX_DRAIN_TIME
         ),
-        workflows=horsies.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT),
+        workflows=horsies.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT, linger=WAKE_UP_LINGER),
         claim_lease=CLAIM_LEASE,
         beat_interval=BEAT_INTERVAL,
         self_stop_after=SELF_STOP_AFTER,

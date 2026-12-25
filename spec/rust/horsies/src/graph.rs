@@ -6,7 +6,7 @@ use std::marker::PhantomData;
 use crate::code_sets::*;
 use crate::context::{ChildStepEndHookInput, SignalArrival, SignalReceived, StepEndHookInput};
 use crate::definitions::{
-    EndHook, HorsiesError, PublishedValue, StartCall, TaskCall, TimeBound, Value,
+    ChildCall, EndHook, HorsiesError, NodeCall, PublishedValue, TimeBound, Value,
 };
 use crate::outcomes::NodeOutcome;
 use crate::runs::{Origin, RunRef};
@@ -300,9 +300,9 @@ pub struct GraphEnd<T> {
 
 /// The node of a child workflow of the call `S`.
 pub type ChildNode<S> = WorkNode<
-    <<S as StartCall>::Run as RunRef>::Output,
-    <<S as StartCall>::Run as RunRef>::Error,
-    <<S as StartCall>::Run as RunRef>::NodeEndReason,
+    <<S as ChildCall>::Run as RunRef>::Output,
+    <<S as ChildCall>::Run as RunRef>::Error,
+    <<S as ChildCall>::Run as RunRef>::NodeEndReason,
 >;
 
 /// Builds the nodes of one graph run from its input (at most 10,000 nodes; node ids unique, 1 to 255 bytes).
@@ -315,7 +315,7 @@ impl GraphBuilder {
     pub fn task<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         node_id: impl Into<String>,
-        call: TaskCall<In, T, E>,
+        call: NodeCall<In, T, E>,
     ) -> WorkNode<T, E> {
         unimplemented!("API design crate")
     }
@@ -323,7 +323,7 @@ impl GraphBuilder {
     pub fn task_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         node_id: impl Into<String>,
-        call: TaskCall<In, T, E>,
+        call: NodeCall<In, T, E>,
         hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
     ) -> WorkNode<T, E> {
         unimplemented!("API design crate")
@@ -332,7 +332,7 @@ impl GraphBuilder {
     pub fn task_after<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         node_id: impl Into<String>,
-        call: TaskCall<In, T, E>,
+        call: NodeCall<In, T, E>,
         waits_for: impl Into<Join>,
     ) -> WorkNode<T, E> {
         unimplemented!("API design crate")
@@ -341,18 +341,18 @@ impl GraphBuilder {
     pub fn task_after_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         node_id: impl Into<String>,
-        call: TaskCall<In, T, E>,
+        call: NodeCall<In, T, E>,
         waits_for: impl Into<Join>,
         hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
     ) -> WorkNode<T, E> {
         unimplemented!("API design crate")
     }
     /// A node that runs a child workflow (a durable function or a graph).
-    pub fn child<S: StartCall>(&mut self, node_id: impl Into<String>, call: S) -> ChildNode<S> {
+    pub fn child<S: ChildCall>(&mut self, node_id: impl Into<String>, call: S) -> ChildNode<S> {
         unimplemented!("API design crate")
     }
     /// As `child`, with 1 to 8 end hooks.
-    pub fn child_with_end_hooks<S: StartCall>(
+    pub fn child_with_end_hooks<S: ChildCall>(
         &mut self,
         node_id: impl Into<String>,
         call: S,
@@ -360,7 +360,7 @@ impl GraphBuilder {
     ) -> ChildNode<S> {
         unimplemented!("API design crate")
     }
-    pub fn child_after<S: StartCall>(
+    pub fn child_after<S: ChildCall>(
         &mut self,
         node_id: impl Into<String>,
         call: S,
@@ -369,7 +369,7 @@ impl GraphBuilder {
         unimplemented!("API design crate")
     }
     /// As `child_after`, with 1 to 8 end hooks.
-    pub fn child_after_with_end_hooks<S: StartCall>(
+    pub fn child_after_with_end_hooks<S: ChildCall>(
         &mut self,
         node_id: impl Into<String>,
         call: S,

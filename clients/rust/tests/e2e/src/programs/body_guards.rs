@@ -83,7 +83,7 @@ macro_rules! async_program {
                     &self,
                     value: GuardIn,
                 ) -> impl Future<Output = StepOutcome<GuardDone, NoError>> + Send {
-                    async move { self.run_step(GuardStep::call(value)).await }
+                    async move { self.run_step(GuardStep::step_call(value)).await }
                 }
             }
 

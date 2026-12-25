@@ -112,7 +112,123 @@ fn passed_tests(report: &str) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
     use super::passed_tests;
+
+    /// The call that gives a module its process, as a source file writes it.
+    const CALL: &str = "OwnProcess::of_module(";
+
+    /// The Rust files below `root`.
+    fn rust_files_below(root: &Path) -> Vec<PathBuf> {
+        let mut files = Vec::new();
+        let mut folders = vec![root.to_path_buf()];
+        while let Some(folder) = folders.pop() {
+            let entries = fs::read_dir(&folder)
+                .unwrap_or_else(|error| panic!("read {}: {error}", folder.display()));
+            for entry in entries {
+                let path = entry.expect("an entry of a source folder").path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if path.extension().is_some_and(|extension| extension == "rs") {
+                    files.push(path);
+                }
+            }
+        }
+        files
+    }
+
+    /// The text of the next string literal of `text`, and the text after it. The
+    /// two arguments of [`CALL`] are literals with no escape. Pure.
+    fn next_literal(text: &str) -> Option<(&str, &str)> {
+        let (_before, after_the_open_quote) = text.split_once('"')?;
+        after_the_open_quote.split_once('"')
+    }
+
+    /// The module and the database tag of each [`CALL`] in the source files of
+    /// the crate, without this file.
+    fn modules_and_tags() -> Vec<(String, String)> {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let this_file = source.join("test_support").join("own_process.rs");
+        let mut found = Vec::new();
+        for file in rust_files_below(&source) {
+            if file == this_file {
+                continue;
+            }
+            let text = fs::read_to_string(&file)
+                .unwrap_or_else(|error| panic!("read {}: {error}", file.display()));
+            for (at, call) in text.match_indices(CALL) {
+                let arguments = &text[at + call.len()..];
+                let Some((module, after_the_module)) = next_literal(arguments) else {
+                    panic!("{}: a call with no module literal", file.display());
+                };
+                let Some((tag, _rest)) = next_literal(after_the_module) else {
+                    panic!("{}: a call with no tag literal", file.display());
+                };
+                found.push((module.to_owned(), tag.to_owned()));
+            }
+        }
+        found
+    }
+
+    /// Whether `tag` is lowercase letters and digits, then `_`. Such a tag
+    /// begins no other tag of that form. Pure.
+    fn is_a_database_tag(tag: &str) -> bool {
+        match tag.strip_suffix('_') {
+            Some(name) => {
+                !name.is_empty()
+                    && name
+                        .chars()
+                        .all(|letter| letter.is_ascii_lowercase() || letter.is_ascii_digit())
+            }
+            None => false,
+        }
+    }
+
+    /// Two modules with one tag give their processes one database prefix, and
+    /// each process then drops and clones the databases of the other.
+    #[test]
+    fn each_module_with_a_process_of_its_own_has_a_database_tag_of_its_own() {
+        let found = modules_and_tags();
+        // A known positive: the scan reaches the calls.
+        let known = (
+            "test_runtime::lost_reply_tests".to_owned(),
+            "lr_".to_owned(),
+        );
+        assert!(
+            found.contains(&known),
+            "the scan of the source files found {} calls and not the one of {known:?}",
+            found.len()
+        );
+
+        let mut modules_of_tag: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for (module, tag) in &found {
+            modules_of_tag
+                .entry(tag.as_str())
+                .or_default()
+                .push(module.as_str());
+        }
+        let shared: Vec<(&str, &Vec<&str>)> = modules_of_tag
+            .iter()
+            .filter(|(_tag, modules)| modules.len() > 1)
+            .map(|(tag, modules)| (*tag, modules))
+            .collect();
+        assert!(
+            shared.is_empty(),
+            "modules share a database tag: {shared:?}"
+        );
+        let malformed: Vec<&str> = modules_of_tag
+            .keys()
+            .copied()
+            .filter(|tag| !is_a_database_tag(tag))
+            .collect();
+        assert!(
+            malformed.is_empty(),
+            "a database tag is lowercase letters and digits, then `_`: {malformed:?}"
+        );
+    }
 
     #[test]
     fn the_count_of_a_report_is_read_only_when_all_tests_passed() {

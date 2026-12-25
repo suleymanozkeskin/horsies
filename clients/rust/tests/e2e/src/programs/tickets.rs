@@ -201,7 +201,7 @@ macro_rules! async_program {
                     ctx: WorkflowContext,
                     input: TicketIn,
                 ) -> Result<Transcript, RunStop<TicketError>> {
-                    let _opened = ctx.run_step(OpenTicket::call(input.clone())).await?;
+                    let _opened = ctx.run_step(OpenTicket::step_call(input.clone())).await?;
                     let mut texts: Vec<String> = Vec::new();
                     for number in 1..=REPLIES_PER_TICKET {
                         let text = match ctx
@@ -220,7 +220,7 @@ macro_rules! async_program {
                             }
                         };
                         let _logged = ctx
-                            .run_step(LogReply::call(LogIn {
+                            .run_step(LogReply::step_call(LogIn {
                                 ticket_id: input.ticket_id.clone(),
                                 number,
                                 text: text.clone(),
@@ -273,7 +273,7 @@ impl DurableFunction for TakeNotes {
     async fn run(ctx: WorkflowContext, input: NotesIn) -> Result<Notes, RunStop<TicketError>> {
         let ticket_id = input.ticket_id;
         let _opened = ctx
-            .run_step(shared_async::OpenTicket::call(TicketIn {
+            .run_step(shared_async::OpenTicket::step_call(TicketIn {
                 ticket_id: ticket_id.clone(),
             }))
             .await?;
@@ -370,7 +370,7 @@ pub mod shared_thread {
             ctx: blocking::WorkflowContext,
             input: TicketIn,
         ) -> Result<Transcript, RunStop<TicketError>> {
-            let _opened = ctx.run_step(OpenTicket::call(input.clone()))?;
+            let _opened = ctx.run_step(OpenTicket::step_call(input.clone()))?;
             let mut texts: Vec<String> = Vec::new();
             for number in 1..=REPLIES_PER_TICKET {
                 let text = match ctx.wait_first(
@@ -385,7 +385,7 @@ pub mod shared_thread {
                         .into());
                     }
                 };
-                let _logged = ctx.run_step(LogReply::call(LogIn {
+                let _logged = ctx.run_step(LogReply::step_call(LogIn {
                     ticket_id: input.ticket_id.clone(),
                     number,
                     text: text.clone(),
