@@ -3997,6 +3997,12 @@ export interface First<K extends string, A> extends Outcome<"FIRST"> {
   readonly member: K;
   readonly answer: A;
 }
+/** The answer of `ctx.waitFirstList`: `index` is the position in the list of the member that came first, and `answer` is
+ * its answer. */
+export interface FirstOfList<A> extends Outcome<"FIRST_OF_LIST"> {
+  readonly index: number;
+  readonly answer: A;
+}
 /** The members of `ctx.waitFirst`, each under its name. */
 export type NamedWaitMembers = Readonly<Record<string, WaitMember<unknown>>>;
 /** The answer for each member name of `M`: a `switch` over `member` types `answer`. */
@@ -4615,6 +4621,13 @@ export interface WorkflowContext extends RunCommands<"RECORDED"> {
     members: M & TwoOrMoreMembers<M>,
     options: { readonly until: Duration | Date | Instant; readonly unfinished?: Unfinished | undefined },
   ): Promise<FirstOf<M> | TimeReached>;
+  /** Waits for the first member of a list that the program builds at run time (1 to 10,000 members of one answer type),
+   * or for `until` (> 0 or a future time). `unfinished` as in `waitFirst`; `"STOP"` stops at most 1,000 open steps. For
+   * members that the code names, `waitFirst`. */
+  waitFirstList<A>(
+    members: readonly WaitMember<A>[],
+    options: { readonly until: Duration | Date | Instant; readonly unfinished?: Unfinished | undefined },
+  ): Promise<FirstOfList<A> | TimeReached>;
   /** Waits for every pending step and child (1 to 8 members); the answers keep their order. */
   waitAll<const M extends readonly Pending<unknown>[]>(
     members: M & { readonly length: WaitMemberCount },
@@ -6002,7 +6015,7 @@ export type OutcomeKind =
   | "ALREADY_FIRED" | "ALREADY_IN_TARGET_STATE" | "APPLIED" | "BATCH_SENT" | "BATCH_SENT_ON_COMMIT" | "BATCH_STARTED"
   | "CALL_NOT_COMMITTED" | "CALL_NOT_COMMITTED_YET" | "CALL_NOT_YET_APPLIED" | "COMMITTED" | "COMPLETED" | "SCHEDULE_CREATED"
   | "EARLIER_END_REQUEST_KEPT" | "END_REQUESTED" | "END_REQUEST_RECORDED" | "ERR" | "FEED_EMPTY"
-  | "FEED_WINDOW" | "FIRED" | "FIRST" | "FOUND" | "KEY_CONFLICT" | "LIVE_CHECK_REPORT"
+  | "FEED_WINDOW" | "FIRED" | "FIRST" | "FIRST_OF_LIST" | "FOUND" | "KEY_CONFLICT" | "LIVE_CHECK_REPORT"
   | "LIVE_CHECK_PASSED" | "MAX_OPEN_CHANGED" | "MAYBE_APPLIED" | "MAYBE_BATCH_SENT" | "MAYBE_BATCH_STARTED"
   | "MAYBE_COMMITTED" | "MAYBE_SCHEDULE_CREATED" | "MAYBE_FIRED" | "MAYBE_ACKNOWLEDGED" | "MAYBE_READER_REGISTERED" | "MAYBE_READER_REMOVED"
   | "MAYBE_RERUN" | "MAYBE_SENT" | "MAYBE_SIGNALED" | "MAYBE_SIGNALED_OR_STARTED" | "MAYBE_STARTED" | "NODE_NOT_ENDED" | "NOT_APPLIED"

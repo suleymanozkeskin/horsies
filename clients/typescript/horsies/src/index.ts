@@ -256,6 +256,7 @@ export type {
   FiredRun,
   First,
   FirstOf,
+  FirstOfList,
   NamedWaitMembers,
   TwoOrMoreMembers,
   Found,

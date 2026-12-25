@@ -173,6 +173,7 @@ import type {
   Err,
   First,
   FirstOf,
+  FirstOfList,
   NamedWaitMembers,
   TwoOrMoreMembers,
   Found,
@@ -3343,6 +3344,27 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
 
     // SAFETY: `name` is the key of the member whose answer this is, so the two go together as `FirstOf` states.
     return first as unknown as FirstOf<M>;
+  }
+
+  async waitFirstList<A>(members: readonly WaitMember<A>[], options: WaitFirstOptions): Promise<FirstOfList<A> | TimeReached> {
+    if (members.length === 0) {
+      throw new HorsiesDefect("ctx.waitFirstList", "waitFirstList takes 1 to 10,000 members, and the list is empty");
+    }
+
+    const ans = await this.#waitFirstAt(members, options);
+
+    if (ans.kind === "time_reached") {
+      return makeOutcome("TIME_REACHED", { reachedAt: microsToInstant(ans.reachedAt) }, undefined, "ctx.waitFirstList");
+    }
+
+    if (members[ans.member] === undefined) {
+      throw new HorsiesDefect("ctx.waitFirstList", `member index ${ans.member} out of bounds`);
+    }
+
+    // SAFETY: the answer decoded with the types of the member at `ans.member`, one of the `WaitMember<A>` of the list.
+    const answer = this.#firstAnswer(ans, members) as A;
+
+    return makeOutcome("FIRST_OF_LIST", { index: ans.member, answer }, undefined, "ctx.waitFirstList");
   }
 
   /** The answer of the member that came first. */

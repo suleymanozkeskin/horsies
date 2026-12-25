@@ -137,7 +137,7 @@ export interface BodyCallFacts {
   /** The calls that read another run (`ctx.state`, `ctx.published`) or wait for its change (`ChangeOf.end(..)`). */
   readonly observingCalls: readonly ObservingCall[];
   /** The `ctx.waitFirst` calls whose members are not an object literal with fixed names: a variable, a spread or a
-   * computed key. The check cannot read the names of such a wait. */
+   * computed key. The check cannot read the names of such a wait; a list built at run time is `waitFirstList`. */
   readonly unnamedWaits: readonly SourcePosition[];
   /** The calls of a graph builder that make a node with a target. */
   readonly nodeCalls: readonly ContextTargetCall[];

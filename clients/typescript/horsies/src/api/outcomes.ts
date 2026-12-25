@@ -221,7 +221,7 @@ export function reasonOf<R extends Reason>(refusal: { readonly ok: false } & obj
  * with it. A value with no `kind` is dropped as it is. */
 export function ignoreOutcome(outcome: { readonly kind: string }): void {
   // Reading `kind` runs the getter that marks the outcome.
-  if (outcome.kind === "FIRST") {
+  if (outcome.kind === "FIRST" || outcome.kind === "FIRST_OF_LIST") {
     // SAFETY: a `FIRST` answer holds the answer of its member in `answer`, and an answer is an outcome with a `kind`.
     void (outcome as { readonly kind: string; readonly answer?: { readonly kind: string } }).answer?.kind;
   }
