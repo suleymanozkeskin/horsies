@@ -15,8 +15,7 @@ from tests.unit.test_pt_graph_check import _check, _graph, _problems
 _OTHER = Queue('g_other', priority=9)
 
 
-# SAFETY: `build` is a builder of any graph of this file, and the answer is the JSON of a blueprint node, which the
-# assertions of each test read.
+# SAFETY: `build` is a builder of a graph of this file; the answer is blueprint JSON that the assertions of each test read.
 def _nodes(build: Any) -> dict[str, Any]:
     blueprint = json.loads(_build_graph_json(_graph('node_options', build), _StepIn(label='x', value=1)))
     return {node['node_id']: node['body'] for node in blueprint['nodes']}
