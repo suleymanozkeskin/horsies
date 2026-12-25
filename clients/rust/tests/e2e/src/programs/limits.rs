@@ -135,8 +135,8 @@ macro_rules! async_program {
                 fn spec() -> DurableFunctionSpec<Self> {
                     DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE)
                         .signal(RESUME)
-                        .waits_on(CallVendor::definition())
-                        .waits_on(VendorSession::definition())
+                        .other_target(CallVendor::definition())
+                        .other_target(VendorSession::definition())
                 }
 
                 async fn run(
@@ -179,7 +179,7 @@ macro_rules! async_program {
 
                 fn spec() -> DurableFunctionSpec<Self> {
                     DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE)
-                        .waits_on(CallVendor::definition())
+                        .other_target(CallVendor::definition())
                 }
 
                 async fn run(

@@ -214,12 +214,12 @@ impl DurableFunction for Picks {
 
     fn spec() -> DurableFunctionSpec<Self> {
         DurableFunctionSpec::new(Execution::Shared, RunDeadline::NoDeadline)
-            .waits_on(ByRoad::definition())
-            .waits_on(BySea::definition())
-            .waits_on(BookRoad::definition())
-            .waits_on(BookSea::definition())
-            .waits_on(RoadFlow::definition())
-            .waits_on(SeaFlow::definition())
+            .other_target(ByRoad::definition())
+            .other_target(BySea::definition())
+            .other_target(BookRoad::definition())
+            .other_target(BookSea::definition())
+            .other_target(RoadFlow::definition())
+            .other_target(SeaFlow::definition())
     }
 
     async fn run(ctx: WorkflowContext, input: Case) -> Result<i64, RunStop<NoError>> {
@@ -245,8 +245,8 @@ impl Graph for PicksOfAGraph {
             RunDeadline::NoDeadline,
             Pick::FromTheList,
         )
-        .waits_on(ByAir::definition())
-        .waits_on(AirFlow::definition())
+        .other_target(ByAir::definition())
+        .other_target(AirFlow::definition())
     }
 
     fn build(g: &mut GraphBuilder, pick: Pick) -> GraphEnd<i64> {

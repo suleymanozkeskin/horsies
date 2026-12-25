@@ -179,7 +179,7 @@ impl DurableFunction for CallsATarget {
 
     fn spec() -> DurableFunctionSpec<Self> {
         DurableFunctionSpec::new(Execution::Shared, RunDeadline::NoDeadline)
-            .waits_on(Listed::definition())
+            .other_target(Listed::definition())
     }
 
     async fn run(ctx: WorkflowContext, input: Target) -> Result<i64, RunStop<NoError>> {

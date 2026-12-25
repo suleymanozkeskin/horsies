@@ -1778,7 +1778,10 @@ struct AttemptTimes {
 /// wake-up left open: the superseded attempts of its task run. A step that the
 /// call makes has none ([`AttemptsBefore::NONE`]), and its begin does not read.
 ///
-/// Errors: a failed statement, or a row that does not decode.
+/// Errors: [`DurableBodyError::RunAbsent`] when the leaf of the superseded
+/// attempts is gone: the period of the task run was dropped. The failed
+/// statement aborted the transaction, so the begin cannot go on, and its caller
+/// rolls back. Else a failed statement, or a row that does not decode.
 async fn read_attempts_before_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -1804,7 +1807,7 @@ async fn read_attempts_before_in(
     .await
     {
         Ok(rows) => rows,
-        Err(err) if is_undefined_table(&err) => return Ok(AttemptsBefore::NONE),
+        Err(err) if is_undefined_table(&err) => return Err(DurableBodyError::RunAbsent),
         Err(err) => return Err(DurableBodyError::Broker(BrokerError::from(err))),
     };
     match rows.first() {

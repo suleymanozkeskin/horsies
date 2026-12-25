@@ -149,7 +149,7 @@ macro_rules! observing_function {
                     RunDeadline::After(Duration::from_secs(60)),
                 )
                 .retention(crate::Retention::days(1))
-                $(.waits_on($listed::definition()))*
+                $(.other_target($listed::definition()))*
             }
             async fn run(ctx: WorkflowContext, run: TaskRunId) -> Result<(), RunStop<NoError>> {
                 let _ = ctx.state(&Observed::ref_of(run.clone())).await;
@@ -215,7 +215,7 @@ fn undeclared_in<D: DurableFunction>() -> Vec<String> {
 }
 
 #[test]
-fn check_refuses_an_observed_run_whose_written_definition_waits_on_does_not_list() {
+fn check_refuses_an_observed_run_whose_written_definition_other_targets_does_not_list() {
     let facts: BodyFacts = ListsNone::BODY_FACTS;
     assert_eq!(
         facts.observed_targets(),
@@ -228,7 +228,7 @@ fn check_refuses_an_observed_run_whose_written_definition_waits_on_does_not_list
     let other = undeclared_in::<ListsTheOther>();
     assert_eq!(other.len(), 1, "{other:?}");
     assert!(
-        other[0].contains("waits_on does not list `observed`"),
+        other[0].contains("no .other_target names `observed`"),
         "{other:?}"
     );
     // The call on the variable writes no definition: with a list that is not empty, the run decides.

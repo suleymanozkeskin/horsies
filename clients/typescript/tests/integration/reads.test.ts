@@ -61,7 +61,7 @@ const flow = defineDurableFunction({
   execution: "SHARED_ASYNC",
   deadline: Duration.minutes(5),
   published: [Progress],
-  waitsOn: [worker],
+  otherTargets: [worker],
 });
 
 const flowBody = implement(flow, async (ctx, input) => {

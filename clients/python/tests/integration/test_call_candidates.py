@@ -116,7 +116,7 @@ async def _call(ctx: horsies.AsyncWorkflowContext, form: Form, in_the_list: bool
     queue=_QUEUE,
     deadline=timedelta(hours=1),
     retention=WEEK,
-    waits_on=(_by_air, _book_air, _air_flow),
+    other_targets=(_by_air, _book_air, _air_flow),
 )
 async def _flow(ctx: horsies.AsyncWorkflowContext, call: tuple[Form, bool]) -> horsies.WorkflowResult[str]:
     form, in_the_list = call
@@ -132,7 +132,7 @@ async def _flow(ctx: horsies.AsyncWorkflowContext, call: tuple[Form, bool]) -> h
     deadline=timedelta(hours=1),
     retention=WEEK,
     check_inputs=(True,),
-    waits_on=(_by_air, _air_flow),
+    other_targets=(_by_air, _air_flow),
 )
 def _graph(g: horsies.GraphBuilder, in_the_list: bool) -> horsies.GraphEnd[int]:
     first = g.task('task', _by_road if in_the_list else _by_air, 1, among=(_by_sea, _by_road))

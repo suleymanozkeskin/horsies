@@ -229,7 +229,7 @@ macro_rules! async_program {
                 fn spec() -> DurableFunctionSpec<Self> {
                     DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE)
                         .signal(DECISION)
-                        .waits_on(AssessNote::definition())
+                        .other_target(AssessNote::definition())
                 }
 
                 async fn run(ctx: WorkflowContext, value: Claim) -> Result<Paid, RunStop<NoError>> {
@@ -276,7 +276,7 @@ macro_rules! async_program {
                 fn spec() -> DurableFunctionSpec<Self> {
                     DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE)
                         .signal(DECISION)
-                        .waits_on(AssessNote::definition())
+                        .other_target(AssessNote::definition())
                 }
 
                 async fn run(ctx: WorkflowContext, value: Claim) -> Result<Paid, RunStop<NoError>> {
@@ -317,7 +317,7 @@ macro_rules! async_program {
                 fn spec() -> DurableFunctionSpec<Self> {
                     DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE)
                         .signal(DECISION)
-                        .waits_on(AssessNote::definition())
+                        .other_target(AssessNote::definition())
                 }
 
                 async fn run(ctx: WorkflowContext, value: Claim) -> Result<Paid, RunStop<NoError>> {
@@ -358,7 +358,7 @@ macro_rules! async_program {
                 fn spec() -> DurableFunctionSpec<Self> {
                     DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE)
                         .signal(DECISION)
-                        .waits_on(AssessNote::definition())
+                        .other_target(AssessNote::definition())
                 }
 
                 async fn run(ctx: WorkflowContext, value: Claim) -> Result<Paid, RunStop<NoError>> {
@@ -399,7 +399,7 @@ macro_rules! async_program {
                 fn spec() -> DurableFunctionSpec<Self> {
                     DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE)
                         .signal(DECISION)
-                        .waits_on(AssessNote::definition())
+                        .other_target(AssessNote::definition())
                 }
 
                 async fn run(ctx: WorkflowContext, value: Claim) -> Result<Paid, RunStop<NoError>> {
@@ -440,7 +440,7 @@ macro_rules! async_program {
                 fn spec() -> DurableFunctionSpec<Self> {
                     DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE)
                         .signal(DECISION)
-                        .waits_on(AssessNote::definition())
+                        .other_target(AssessNote::definition())
                 }
 
                 async fn run(ctx: WorkflowContext, value: Claim) -> Result<Paid, RunStop<NoError>> {
@@ -481,7 +481,7 @@ macro_rules! async_program {
                 fn spec() -> DurableFunctionSpec<Self> {
                     DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE)
                         .signal(DECISION)
-                        .waits_on(AssessNote::definition())
+                        .other_target(AssessNote::definition())
                 }
 
                 async fn run(ctx: WorkflowContext, value: Claim) -> Result<Paid, RunStop<NoError>> {
@@ -522,7 +522,7 @@ macro_rules! async_program {
                 fn spec() -> DurableFunctionSpec<Self> {
                     DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE)
                         .signal(DECISION)
-                        .waits_on(AssessNote::definition())
+                        .other_target(AssessNote::definition())
                 }
 
                 async fn run(
