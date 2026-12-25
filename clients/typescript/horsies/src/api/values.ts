@@ -268,13 +268,18 @@ export const defineDatabaseStepTask: T.defineDatabaseStepTaskApi = engine_define
 
 /** Declares a durable function. Required: `name`, `version` (1 to 32,767), `input`, `output`, `execution`, `deadline`
  * (`null`: none, a written choice; a `WAIT` run limit needs a finite one). A workflow has no cancel grace: the cleanup
- * time belongs on the tasks that do the work. `maxStepsPerSegment`: 1 to 10,000 (default 1,000). `waitsOn`: the wait
- * targets that the scan of the body cannot see (for the run-limit cycle check). */
+ * time belongs on the tasks that do the work. `maxStepsPerSegment`: 1 to 10,000 (default 1,000). `otherTargets`: the
+ * definitions that the check cannot see at a call. They are the definition of each run that the body reads (`ctx.state`,
+ * `ctx.published`) or waits on (`ChangeOf`), and each task or workflow that the body calls through a helper or by a
+ * name that the check does not follow (`import { sendEmail as mail }`). A call that picks its target at run time does
+ * not belong here: it names its candidates in `among`. */
 export const defineDurableFunction: T.defineDurableFunctionApi = engine_defineDurableFunction;
 
 /** Declares a graph. Required: `name`, `version`, `input`, `output`, `execution`, `deadline`. A graph takes no end
  * request and no signal with a reply; a graceful stop is `cancel` with `"LET_RUNNING_STEPS_FINISH"`. Give its check
- * inputs and its builder with `implement`. */
+ * inputs and its builder with `implement`. `otherTargets`: each task or workflow of a node that the builder adds
+ * through a helper or by a name that the check does not follow. A node that picks its target at run time names its
+ * candidates in `among`. */
 export const defineGraph: T.defineGraphApi = engine_defineGraph;
 
 /** Gives a definition its body: `(attempt, input)` for a task, `(tx, input)` for a database step task, `(ctx, input)`

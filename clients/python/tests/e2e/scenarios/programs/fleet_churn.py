@@ -111,7 +111,7 @@ def program() -> Program:
 
     @horsies.durable_function(
         'flt10_churn', version=1, execution=horsies.Execution.SHARED, deadline=WORKFLOW_DEADLINE,
-        signals=(FleetSignal,), waits_on=(step,),
+        signals=(FleetSignal,), other_targets=(step,),
     )
     async def churn(ctx: horsies.AsyncWorkflowContext, value: ChurnIn) -> horsies.WorkflowResult[ChurnOut]:
         pending = [

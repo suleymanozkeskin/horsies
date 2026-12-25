@@ -931,7 +931,7 @@ mod tests {
             type Error = NoError;
             fn spec() -> DurableFunctionSpec<Self> {
                 DurableFunctionSpec::new(Execution::Shared, Duration::from_secs(120))
-                    .waits_on(SosReceiver::definition())
+                    .other_target(SosReceiver::definition())
             }
             async fn run(ctx: WorkflowContext, input: u32) -> Result<u32, RunStop<NoError>> {
                 let key = || Once::keep(format!("sos-ret-{input}"), Duration::from_secs(60));

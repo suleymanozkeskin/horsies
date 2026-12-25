@@ -218,7 +218,7 @@ export function program(mode: Mode): Program {
     output: h.object({ ref: h.string() }),
     execution,
     deadline: WORKFLOW_DEADLINE,
-    waitsOn: [lim02_dock_session],
+    otherTargets: [lim02_dock_session],
     retention: RETENTION,
   });
 
@@ -229,7 +229,7 @@ export function program(mode: Mode): Program {
     output: h.object({ ref: h.string() }),
     execution,
     deadline: WORKFLOW_DEADLINE,
-    waitsOn: [lim02_dock_session],
+    otherTargets: [lim02_dock_session],
     retention: RETENTION,
   });
 

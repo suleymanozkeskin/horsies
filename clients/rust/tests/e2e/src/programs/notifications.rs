@@ -655,8 +655,8 @@ macro_rules! async_program {
                 fn spec() -> DurableFunctionSpec<Self> {
                     DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE)
                         .signal(RELEASE)
-                        .waits_on(ChargeTask::definition())
-                        .waits_on(PackTask::definition())
+                        .other_target(ChargeTask::definition())
+                        .other_target(PackTask::definition())
                         .end_hook(EndHook::workflow(AuditTrail::definition()))
                         .end_hook(EndHook::task(SlowHook::definition(), None))
                 }

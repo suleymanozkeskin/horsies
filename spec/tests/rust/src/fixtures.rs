@@ -295,7 +295,7 @@ impl DurableFunction for Fulfill {
             .run_limit(LIMIT.per_key("account"))
             .patch(NEW_PRICING)
             .max_steps_per_segment(500)
-            .waits_on(Charge::definition())
+            .other_target(Charge::definition())
     }
     async fn run(ctx: WorkflowContext, input: Order) -> Result<Receipt, RunStop<OrderError>> {
         match ctx.run_step(Charge::call(input)).await {
@@ -334,7 +334,7 @@ impl Graph for Batch {
                 Some(Duration::from_secs(60)),
             ))
             .run_limit(LIMIT)
-            .waits_on(Fulfill::definition())
+            .other_target(Fulfill::definition())
     }
     fn build(g: &mut GraphBuilder, input: Vec<Order>) -> GraphEnd<Receipt> {
         let first = Order {

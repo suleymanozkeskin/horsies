@@ -50,7 +50,7 @@ inputs = [
   { name = "run_limit", type = "RunLimit or KeyedRunLimit", default = "none" },
   { name = "patches", type = "list of Patch", default = "none" },
   { name = "max_steps_per_segment", type = "count", default = "1,000", bound = "1..10,000" },
-  { name = "waits_on", type = "list of definitions", default = "none" },
+  { name = "other_targets", type = "list of definitions", default = "none" },
 ]
 body = "returns WorkflowResult[T, E]: Ok, Err of a declared error, the failed outcome of one of its calls, EndRunCancelled, or NewSegment"
 
@@ -67,7 +67,7 @@ inputs = [
   { name = "published", type = "list of PublishedValue", default = "none" },
   { name = "end_hooks", type = "list of EndHook", default = "none" },
   { name = "run_limit", type = "RunLimit or KeyedRunLimit", default = "none" },
-  { name = "waits_on", type = "list of definitions", default = "none" },
+  { name = "other_targets", type = "list of definitions", default = "none" },
 ]
 body = "a builder from the input of the run to GraphEnd[T]"
 

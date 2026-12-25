@@ -205,7 +205,7 @@ impl DurableFunction for PassesItOn {
 
     fn spec() -> DurableFunctionSpec<Self> {
         DurableFunctionSpec::new(Execution::Shared, RunDeadline::NoDeadline)
-            .waits_on(Turns::definition())
+            .other_target(Turns::definition())
     }
 
     async fn run(ctx: WorkflowContext, input: i64) -> Result<Self::Output, RunStop<NoError>> {

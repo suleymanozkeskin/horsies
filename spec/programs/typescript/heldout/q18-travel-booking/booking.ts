@@ -248,7 +248,7 @@ export const bookTravel = defineDurableFunction({
   retention: Retention.days(30),
   published: [bookedSeatPublished],
   endHooks: [EndHook.task(cleanupTravelEndHook, { startWithin: Duration.minutes(5) })],
-  waitsOn: [validateBookingTask, requestAirlineSeat, cancelExtraSeatTask, reserveHotelTask],
+  otherTargets: [validateBookingTask, requestAirlineSeat, cancelExtraSeatTask, reserveHotelTask],
 });
 
 type BookingRun = RunRefOf<typeof bookTravel>;
