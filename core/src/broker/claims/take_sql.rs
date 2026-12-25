@@ -16,6 +16,10 @@
 //! The look comes after the permits, read without a lock: it leaves out a queue whose permits
 //! are all taken, and reads no queue at all only when those of the cluster are. So a worker that
 //! also serves a queue without a cap, or one with a free permit, still finds the due work there.
+//! The look reads each route from its newest due entry back and stops at the first one. The
+//! claims take the oldest entries first, so the dead index entries lie at the other end. The
+//! `LATERAL` with its `LIMIT` keeps the route in the condition of the index: PostgreSQL can
+//! turn an `EXISTS` into a join that reads the due entries of every route.
 //!
 //! The order of a claim is queue priority, entry priority, due time, id. The
 //! routes of one pair of priorities (a level: the queues, execution modes and
@@ -226,21 +230,23 @@ pub(super) static CLAIM_ATTEMPTS_SIMPLE: TypedStatement = TypedStatement::new(
      due_queues AS ( \
          SELECT DISTINCT p.queue_id \
          FROM seen_pairs p \
-         WHERE $16::boolean AND EXISTS (SELECT 1 FROM permit_pools) \
-           AND EXISTS ( \
-               SELECT 1 \
-               FROM horsies.horsies_attempt_queue e \
-               WHERE e.route_id = p.route_id \
-                 AND e.priority = p.priority \
-                 AND e.claimed_at IS NULL \
-                 AND e.parked_at IS NULL \
-                 AND e.due_at <= horsies.horsies_now() \
-                 AND (e.deadline IS NULL OR e.deadline > horsies.horsies_now()) \
-                 AND NOT coalesce(e.task_name_id = ANY($4::int4[]), false) \
-                 ",
+         CROSS JOIN LATERAL ( \
+             SELECT e.due_at \
+             FROM horsies.horsies_attempt_queue e \
+             WHERE e.route_id = p.route_id \
+               AND e.priority = p.priority \
+               AND e.claimed_at IS NULL \
+               AND e.parked_at IS NULL \
+               AND e.due_at <= horsies.horsies_now() \
+               AND (e.deadline IS NULL OR e.deadline > horsies.horsies_now()) \
+               AND NOT coalesce(e.task_name_id = ANY($4::int4[]), false) \
+               ",
         not_held_by_worker!("17"),
         " \
-           ) \
+             ORDER BY e.due_at DESC \
+             LIMIT 1 \
+         ) newest \
+         WHERE $16::boolean AND EXISTS (SELECT 1 FROM permit_pools) \
      ), \
      heads AS MATERIALIZED ( \
          SELECT m.route_id, l.priority \
@@ -848,17 +854,19 @@ pub(super) static CLAIM_WAKE_UPS_SIMPLE: TypedStatement = TypedStatement::new(
      due_queues AS ( \
          SELECT DISTINCT p.queue_id \
          FROM seen_pairs p \
+         CROSS JOIN LATERAL ( \
+             SELECT e.due_at \
+             FROM horsies.horsies_wake_up_queue e \
+             WHERE e.route_id = p.route_id \
+               AND e.priority = p.priority \
+               AND e.claimed_at IS NULL \
+               AND e.parked_at IS NULL \
+               AND e.due_at <= horsies.horsies_now() \
+               AND e.workflow_run_id <> ALL($15::uuid[]) \
+             ORDER BY e.due_at DESC \
+             LIMIT 1 \
+         ) newest \
          WHERE $14::boolean AND EXISTS (SELECT 1 FROM permit_pools) \
-           AND EXISTS ( \
-               SELECT 1 \
-               FROM horsies.horsies_wake_up_queue e \
-               WHERE e.route_id = p.route_id \
-                 AND e.priority = p.priority \
-                 AND e.claimed_at IS NULL \
-                 AND e.parked_at IS NULL \
-                 AND e.due_at <= horsies.horsies_now() \
-                 AND e.workflow_run_id <> ALL($15::uuid[]) \
-           ) \
      ), \
      heads AS MATERIALIZED ( \
          SELECT m.route_id, l.priority \
