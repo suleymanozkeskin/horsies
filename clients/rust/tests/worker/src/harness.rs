@@ -10,12 +10,12 @@ use std::fmt::Debug;
 use horsies::HorsiesError;
 
 use horsies::{
-    BatchSendOutcome, BatchSent, BlockingTask, Client, CommandOutcome, EndJoinNotMet, ScheduleFireOutcome,
+    BatchSendOutcome, BatchSent, BlockingTask, Client, CommandOutcome, EndJoinNotMet,
     GraphRunEndReason, KeyedSendOutcome, KeyedStartOutcome, NoError, NotCompleted, PageRequest,
-    Rerun, RerunOutcome, RunRef, SendOutcome, Sent, SignalOutcome, Signaled, StartOutcome, Started,
-    StepStateCode, Task, TaskCall, TaskRunEndCancel, TaskRunEndDeadline, TaskRunEndFailure,
-    TaskRunEndReason, TaskRunOpenCode, TaskRunRef, TaskRunState, Value, WaitAnswer, WaitError,
-    WorkflowRef,
+    Rerun, RerunOutcome, RunRef, ScheduleFireOutcome, SendOutcome, Sent, SignalOutcome, Signaled,
+    StartOutcome, Started, StepStateCode, Task, TaskCall, TaskRunEndCancel, TaskRunEndDeadline,
+    TaskRunEndFailure, TaskRunEndReason, TaskRunOpenCode, TaskRunRef, TaskRunState, Value,
+    WaitAnswer, WaitError, WorkflowRef,
 };
 use horsies_test_support::database::{TestDatabase, Topology};
 use horsies_test_support::poll;

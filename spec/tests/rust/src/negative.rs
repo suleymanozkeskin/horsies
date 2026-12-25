@@ -818,10 +818,10 @@ pub mod call_not_committed_as_failure {
 
 #[cfg(feature = "not_published_as_failure")]
 pub mod not_published_as_failure {
-    use horsies::InputReadReason;
+    use horsies::PublishedReadReason;
     /// "Not published yet" is an answer (`PublishedReadAnswer::NotPublishedYet`), not a reason (E0599).
-    pub fn case(reason: InputReadReason) {
-        if let InputReadReason::NotPublishedYet = reason {}
+    pub fn case(reason: PublishedReadReason) {
+        if let PublishedReadReason::NotPublishedYet = reason {}
     }
 }
 
@@ -1618,8 +1618,8 @@ pub mod step_end_hooks_never_answers_value_erased {
     }
 }
 
-#[cfg(feature = "state_wait_never_answers_token_of_another_run")]
-pub mod state_wait_never_answers_token_of_another_run {
+#[cfg(feature = "change_wait_never_answers_token_of_another_run")]
+pub mod change_wait_never_answers_token_of_another_run {
     use horsies::ChangeWaitReason;
     /// `wait_change` with no token never answers `TokenOfAnotherRun` (E0599).
     pub fn case(reason: ChangeWaitReason) {

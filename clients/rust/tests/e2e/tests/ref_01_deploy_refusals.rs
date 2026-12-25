@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 
 use chrono_tz::Tz;
 use horsies::{
-    CommandOutcome, PageRequest, Reason, ReasonCode, Schedule, ScheduleCreateOutcome, SendOutcome,
-    LimitSetMaxOpenOutcome, StartOutcome,
+    CommandOutcome, LimitSetMaxOpenOutcome, PageRequest, Reason, ReasonCode, Schedule,
+    ScheduleCreateOutcome, SendOutcome, StartOutcome,
 };
 use horsies_e2e::harness::{
     Scenario, WORKER_BOOT_BOUND, WorkerExit, live_worker_id, producer, try_wait_until,

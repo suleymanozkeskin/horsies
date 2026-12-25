@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use horsies::{
-    HeldAnswer, CallerConnection, CallerStatementError, Client, AnyHeldCall, HeldStartKeyed,
-    DurableFunction, DurableRunRef, EncodedWorkflowRunRef, KeyedStartOutcome, Once,
+    AnyHeldCall, CallerConnection, CallerStatementError, Client, DurableFunction, DurableRunRef,
+    EncodedWorkflowRunRef, HeldAnswer, HeldStartKeyed, KeyedStartOutcome, Once,
     PublishedReadAnswer, Reason, RetryCondition, StartHeld, WorkflowRunId,
 };
 
@@ -152,15 +152,17 @@ pub async fn reconcile_order_from_saved_row(
     app: &Client,
     saved_call_handle: &str,
 ) -> Result<OrderRunStatus, CheckoutOpsError> {
-    let held_start =
-        match saved_call_handle.parse::<AnyHeldCall>().map_err(|err| to_ops_error(&err))? {
-            AnyHeldCall::StartKeyed(held_start) => held_start,
-            other => {
-                return Err(saved_handle_error(format!(
-                    "the saved handle is a held call of another verb: {other:?}"
-                )));
-            }
-        };
+    let held_start = match saved_call_handle
+        .parse::<AnyHeldCall>()
+        .map_err(|err| to_ops_error(&err))?
+    {
+        AnyHeldCall::StartKeyed(held_start) => held_start,
+        other => {
+            return Err(saved_handle_error(format!(
+                "the saved handle is a held call of another verb: {other:?}"
+            )));
+        }
+    };
     match app.held_answer(&held_start).await {
         Ok(HeldAnswer::Resolved(KeyedStartOutcome::Started(started))) => {
             Ok(OrderRunStatus::Exists {

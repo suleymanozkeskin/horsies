@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use horsies::{Client, RunEndKind, LimitSetMaxOpenOutcome, WorkflowRef};
+use horsies::{Client, LimitSetMaxOpenOutcome, RunEndKind, WorkflowRef};
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
 use horsies_e2e::helpers::describe_run;
 use horsies_e2e::invariants::{self, BodyKey, body_key, completed_text, effect_set};
