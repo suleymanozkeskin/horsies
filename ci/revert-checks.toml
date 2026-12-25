@@ -189,6 +189,7 @@ timeout_minutes = 45
 # ---- Revert-check gate: a helper function that its own migration drops is not stale ----
 # The mutation removes the rule, so a check on a migration helper is called stale when a later migration creates a
 # helper of the same name.
+
 [[check]]
 id = "gate-helper-dropped-in-its-own-migration-is-not-stale"
 file = ".github/scripts/group_verify.py"
@@ -208,6 +209,7 @@ expect = "fail"
 timeout_minutes = 10
 # The mutations below each remove one limit of the helper rule: the drop after the body, the name compare, the
 # live-before walk, the baseline files in that walk, and the line start of a drop statement.
+
 [[check]]
 id = "gate-helper-drop-must-follow-the-body"
 file = ".github/scripts/group_verify.py"
@@ -220,6 +222,7 @@ replace = '''
 command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_a_drop_before_the_body_keeps_the_check_stale'
 expect = "fail"
 timeout_minutes = 10
+
 [[check]]
 id = "gate-helper-drop-must-name-the-function"
 file = ".github/scripts/group_verify.py"
@@ -232,6 +235,7 @@ replace = '''
 command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_a_drop_of_another_name_keeps_the_check_stale'
 expect = "fail"
 timeout_minutes = 10
+
 [[check]]
 id = "gate-helper-must-not-be-live-before"
 file = ".github/scripts/group_verify.py"
@@ -247,6 +251,7 @@ replace = '''
 command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_a_dropped_overload_of_a_live_function_keeps_the_check_stale'
 expect = "fail"
 timeout_minutes = 10
+
 [[check]]
 id = "gate-helper-live-walk-reads-the-baseline"
 file = ".github/scripts/group_verify.py"
@@ -259,6 +264,7 @@ replace = '''
 command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_a_baseline_function_is_live_before_the_first_migration'
 expect = "fail"
 timeout_minutes = 10
+
 [[check]]
 id = "gate-helper-drop-starts-a-line"
 file = ".github/scripts/group_verify.py"
@@ -271,6 +277,7 @@ replace = '''
 command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_a_drop_in_a_comment_does_not_count .github/scripts/test_group_verify.py::test_a_drop_inside_a_do_block_does_not_count'
 expect = "fail"
 timeout_minutes = 10
+
 [[check]]
 id = "gate-helper-live-walk-applies-drops"
 file = ".github/scripts/group_verify.py"
@@ -285,6 +292,7 @@ replace = '''
 command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_a_helper_name_created_and_dropped_earlier_is_not_live'
 expect = "fail"
 timeout_minutes = 10
+
 [[check]]
 id = "gate-helper-live-walk-follows-renames"
 file = ".github/scripts/group_verify.py"
@@ -298,6 +306,7 @@ replace = '''
 command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_a_name_renamed_into_earlier_is_live'
 expect = "fail"
 timeout_minutes = 10
+
 [[check]]
 id = "gate-rename-without-argument-list"
 file = ".github/scripts/group_verify.py"
@@ -310,6 +319,7 @@ expect = "fail"
 timeout_minutes = 10
 # ---- Contract check: a program commit compares with its checkpoint tag ----
 # The mutation removes the checkpoint base, so a program commit compares with the merge base on main again.
+
 [[check]]
 id = "contract-check-base-is-the-program-checkpoint"
 file = ".github/workflows/group-verify.yml"
@@ -1150,5 +1160,27 @@ file = "core/src/workflow_engine/durable/inline_step_count_tests.rs"
 find = '''    OwnProcess::of_module("workflow_engine::durable::inline_step_count_tests", "is_");'''
 replace = '''    OwnProcess::of_module("workflow_engine::durable::inline_step_count_tests", "ic_");'''
 command = 'cargo test -p horsies-core --lib -- test_support::own_process::tests::each_module_with_a_process_of_its_own_has_a_database_tag_of_its_own --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-kill-request-to-an-ended-spawner-is-refused"
+file = "core/src/worker/executor/supervisor/spawner.rs"
+find = "            queue.intake = Intake::Ended;\n            std::mem::take(&mut queue.requests)"
+replace = "            let _kept = &mut queue;\n            VecDeque::<Request>::new()"
+command = 'cargo test -p horsies-core --lib -- worker::executor::supervisor::child_io_tests::a_kill_request_to_a_spawner_whose_thread_ended_is_answered --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-call-whose-run-ended-first-gets-a-reply"
+file = "core/src/worker/executor/supervisor/relay.rs"
+find = """                     nothing ran, and the child got a parent defect",
+                );
+                AttemptReply::ParentDefect"""
+replace = """                     nothing ran, and the child got a parent defect",
+                );
+                return;"""
+command = 'cargo test -p horsies-core --lib -- worker::executor::supervisor::relay_tests::a_call_whose_run_ended_while_it_waited_for_its_place_gets_a_reply --exact'
 expect = "fail"
 timeout_minutes = 45
