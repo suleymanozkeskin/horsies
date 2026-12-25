@@ -2342,11 +2342,16 @@ export interface NoNewValueYet<S extends TaskRunStateCode | WorkflowRunStateCode
   readonly state: S;
 }
 /** (`waitOutput`) Chunks of live output of attempt `attempt` after the position (at most 1,000 chunks and 4 MiB per
- * read). `endMarker`: the output of the attempt stopped at its storage bound at this chunk number. */
+ * read). */
 export interface OutputRead extends Outcome<"OUTPUT_READ"> {
   readonly attempt: number;
   readonly chunks: readonly OutputChunk[];
-  readonly endMarker?: number | undefined;
+}
+/** (`waitOutput`) The output of the attempt of `position` reached the output limit of its task, and every stored chunk
+ * was read. Nothing more of this attempt comes. A read after `position` waits for the next attempt or the end of the
+ * run. */
+export interface OutputCut extends Outcome<"OUTPUT_CUT"> {
+  readonly position: OutputPosition;
 }
 /** (`waitOutput`) The task run ended and every chunk after the position was read. */
 export interface OutputDone extends Outcome<"OUTPUT_DONE"> {
@@ -3269,6 +3274,19 @@ export declare const Cap: {
   atMost(limit: number): Cap;
 };
 
+/** How much live output one attempt of a task stores: `OutputLimit.atMost(limit)` or `OutputLimit.UNLIMITED`. The limit
+ * counts the bytes of each chunk and 112 bytes for its row and index entry. The chunk that would pass it is not stored:
+ * the output is cut there, and the body goes on. */
+export interface OutputLimit {
+  readonly [brand]: "OutputLimit";
+}
+export declare const OutputLimit: {
+  /** No limit. The output of an attempt then ends only before chunk number 2,147,483,647. */
+  readonly UNLIMITED: OutputLimit;
+  /** At most `limit` (a whole number from 1) stored bytes for each attempt. */
+  atMost(limit: number): OutputLimit;
+};
+
 /** Where runs wait to be claimed. `priority` 1 is the highest (1 to 100). `cap`: the most attempts and wake-ups of the
  * queue claimed or running at once (default `Cap.UNLIMITED`). */
 export interface Queue {
@@ -3574,6 +3592,7 @@ interface TaskDeclarationParts<I, O, X extends AnyErrorDefinition> {
   readonly retry?: Retry<NoInfer<X>> | undefined;
   /** Absent: the `defaultRetention` of `Definitions`. */
   readonly retention?: Retention | undefined;
+  readonly outputLimit?: OutputLimit | undefined;
   readonly published?: readonly AnyPublishedValue[] | undefined;
   readonly runLimit?: RunLimit | KeyedRunLimit<NoInfer<I>> | undefined;
 }
@@ -5455,7 +5474,7 @@ export interface Horsies extends WriteCalls, RunCommands<"APP"> {
   waitOutput(
     run: AnyTaskRunRef,
     options: { readonly after?: OutputPosition | undefined; readonly maxWait: Duration },
-  ): Promise<OutputRead | OutputDone | NoOutputYet | NotRead<WaitOutputReason>>;
+  ): Promise<OutputRead | OutputCut | OutputDone | NoOutputYet | NotRead<WaitOutputReason>>;
   input<I>(
     run: TaskRunRef<I, unknown, unknown> | DurableRunRef<I, unknown, unknown> | GraphRunRef<I, unknown>,
   ): Promise<Found<I> | NotRead<InputReason>>;
@@ -5640,7 +5659,7 @@ export type OutcomeKind =
   | "NOT_CHECKED" | "NOT_COMMITTED" | "NOT_COMPLETED" | "NOT_CREATED" | "NOT_FIRED" | "NOT_PUBLISHED_YET" | "NOT_READ"
   | "NOT_REGISTERED" | "NOT_REMOVED" | "NOT_RERUN" | "NOT_SENT" | "NOT_SIGNALED" | "NOT_SIGNALED_OR_STARTED"
   | "NOT_STARTED" | "NOT_TESTED" | "NO_CHANGE_YET" | "NO_NEW_VALUE_YET" | "NO_OUTPUT_YET" | "NO_RUN_FOR_KEY"
-  | "NO_STOP_REQUEST" | "OK" | "OUTBOX_ALREADY_CURRENT" | "OUTBOX_INSTALLED" | "OUTBOX_NOT_INSTALLED" | "OUTPUT_DONE"
+  | "NO_STOP_REQUEST" | "OK" | "OUTBOX_ALREADY_CURRENT" | "OUTBOX_INSTALLED" | "OUTBOX_NOT_INSTALLED" | "OUTPUT_CUT" | "OUTPUT_DONE"
   | "OUTPUT_READ" | "PUBLISHED" | "READER_ALREADY_ABSENT"
   | "READER_ALREADY_REGISTERED" | "READER_REGISTERED" | "READER_REMOVED" | "REPLAY_CLEAN" | "REPLAY_FOUND_PROBLEMS"
   | "REPLAY_INCOMPLETE" | "REPLIED" | "REPLY_NOT_COMING" | "RERUN" | "RERUN_HELD" | "RERUN_ON_COMMIT" | "ROLLED_BACK"
