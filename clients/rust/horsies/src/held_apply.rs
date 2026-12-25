@@ -5,7 +5,7 @@
 //! `Not…` fact of the verb, a key conflict of a keyed verb, or the Maybe `OutcomeUnknowable` (the record that could
 //! tell was swept). The runs of an answer are the runs that the held call pre-assigned; each is made as the ref of
 //! the call: of the definition of the template (the first run of the call), or, for a call read back by
-//! `AnyHeldCall::parse`, of the definition that the run itself has.
+//! `text.parse::<AnyHeldCall>()`, of the definition that the run itself has.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -36,7 +36,7 @@ pub enum AppliedOrRefused {
 /// A run ref that a held call answers with.
 pub trait HeldRun: Sized + Clone + Send + Sync + 'static {
     /// The ref of the run `id`: of the definition of `template`, or, with no template (a call read back by
-    /// `AnyHeldCall::parse`), of `definition`, the definition that the held call records for its runs. A workflow
+    /// `text.parse::<AnyHeldCall>()`), of `definition`, the definition that the held call records for its runs. A workflow
     /// rerun answer carries `located_form`, the form of the located source run.
     fn made<'a>(
         template: Option<&'a Self>,

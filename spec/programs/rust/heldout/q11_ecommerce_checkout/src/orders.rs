@@ -153,7 +153,7 @@ pub async fn reconcile_order_from_saved_row(
     saved_call_handle: &str,
 ) -> Result<OrderRunStatus, CheckoutOpsError> {
     let held_start =
-        match AnyHeldCall::parse(saved_call_handle).map_err(|err| to_ops_error(&err))? {
+        match saved_call_handle.parse::<AnyHeldCall>().map_err(|err| to_ops_error(&err))? {
             AnyHeldCall::StartKeyed(held_start) => held_start,
             other => {
                 return Err(saved_handle_error(format!(

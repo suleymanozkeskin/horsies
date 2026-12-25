@@ -303,7 +303,7 @@ pub mod t23 {
     /// A parsed held call is the closed union of the held verbs: `held_answer` takes the verb's own type, never
     /// the union (E0277).
     pub async fn case(app: &Client, text: &str) {
-        if let Ok(parsed) = AnyHeldCall::parse(text) {
+        if let Ok(parsed) = text.parse::<AnyHeldCall>() {
             let _ = app.held_answer(&parsed).await;
         }
     }
