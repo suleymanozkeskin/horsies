@@ -168,6 +168,7 @@ impl CheckProblemCode {
             | C::BuilderWithPendingChildChanged
             | C::WorkersDisagreeOnTaskMode
             | C::WorkersDisagreeOnTaskQueueOrOptions
+            | C::WorkersDisagreeOnSchedules
             | C::RunLimitDefinitionConflict
             | C::RunLimitLiveMaxOpenDiffersFromInitial
             | C::TaskRunLimitConflict
@@ -350,6 +351,7 @@ impl CheckProblemCode {
             CheckProblemCode::WorkersDisagreeOnTaskQueueOrOptions => CheckOrigin::Live,
             CheckProblemCode::WaitingWorkOnUnservedRoute => CheckOrigin::Live,
             CheckProblemCode::WorkersDisagreeOnClusterSettings => CheckOrigin::Live,
+            CheckProblemCode::WorkersDisagreeOnSchedules => CheckOrigin::Live,
             CheckProblemCode::RunLimitDefinitionConflict => CheckOrigin::Live,
             CheckProblemCode::RunLimitLiveMaxOpenDiffersFromInitial => CheckOrigin::Live,
             CheckProblemCode::TaskRunLimitConflict => CheckOrigin::Live,

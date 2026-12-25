@@ -375,10 +375,10 @@ async def cancel_then_rerun(app: AsyncHorsies, run: TaskRunRef[ChargeInput, Rece
 ## Caller transactions
 
 `app.transaction(connection)` wraps a driver connection that holds an open transaction on the horsies database.
-The object of a call says when the call takes effect:
+A new run with no key is written in that transaction; every other call is held. The object of a call says when the call takes effect:
 
-- `tx.now` writes the call in that transaction: `send`, `send_batch`, `rerun`. The run exists if and only if the caller commits.
-- `tx.after_commit` holds the call: `send_keyed`, `send_batch_keyed`, `start`, `start_keyed`, `start_batch`, `start_batch_keyed`, `signal`, `signal_or_start`, `rerun_keyed`. horsies applies it after the commit, and the apply can refuse it.
+- `tx.now` writes the call in that transaction: `send`, `start`, `send_batch`, `start_batch`, `rerun`. The run exists if and only if the caller commits.
+- `tx.after_commit` holds the call: `send_keyed`, `send_batch_keyed`, `start_keyed`, `start_batch_keyed`, `signal`, `signal_or_start`, `rerun_keyed`. horsies applies it after the commit, and the apply can refuse it.
 
 The transaction has no call of its own.
 Horsies never commits or rolls back for the caller.
@@ -403,7 +403,8 @@ async def send_with_the_order(app: AsyncHorsies, order_id: str) -> None:
 ```
 
 - `tx.now.send` gives `SentOnCommit`, `NotSent(CallerTransactionFailed)`, `NotSent(InvalidCall)` or `NotSent(DeployError)`. A call in a caller transaction gives no `Maybe...`. The types are `AsyncCallerTransaction` and `CallerTransaction` (blocking).
-- A call of `tx.after_commit` gives a held outcome (`SendHeld`, `StartHeld`, `SignalHeld`, ...). Read its answer with `app.call_answer(call)`. A refusal at the apply also writes a `HeldCallRefusedEvent` to the feed and to `app.ops.on_notice`.
+- `tx.now.start` gives `StartedOnCommit(run)`, and `tx.now.start_batch` gives `BatchStartedOnCommit(runs)`. Nothing of a workflow runs at the start: a worker builds the graph, or runs the function for the first time, after the commit. A start in the transaction does not read a run limit: at a full limit that refuses, its run ends `REFUSED_BY_RUN_LIMIT` after the commit.
+- A call of `tx.after_commit` gives a held outcome (`SendHeld`, `StartHeld`, `SignalHeld`, ...). Read its answer with `app.call_answer(call)`. A refusal at the apply also writes a `HeldCallRefusedEvent` to the feed and to `app.ops.on_notice`. Its `call_id` equals `held.call.id`.
 - `app.transaction(connection, database='name')` wraps a connection to a separate app database declared in `AppDatabase`.
   It has only `tx.after_commit`, with every call. Each call writes one outbox row, and a worker relays it. Install the outbox table once with `await app.ops.install_outbox('name')`. See `configs.md`.
 

@@ -176,6 +176,8 @@ export interface WireHeldCall {
 
 export interface DeferredCallInternal {
   readonly kind: DeferredVerb;
+  /** The id of the call, read from its text. */
+  readonly id: string;
   readonly _text: string;
   /** What the runs of the call are runs of: the refs of the answer of `app.callAnswer` carry it. */
   readonly _runsOf: HeldRunsOf;
@@ -726,6 +728,17 @@ export function makeWorkflowRunRef<I, O, E>(
   return ref as WorkflowRunRefType<I, O, E>;
 }
 
+/** The id that the text of a held call holds. The core wrote or read the text, so a text that does not read is a defect. */
+function idOfHeldCallText(text: string): string {
+  const res = unwrapSync("deferredCallId", () => getAddon().deferredCallId(text));
+
+  if (!res.ok || typeof res.value !== "string") {
+    throw new HorsiesDefect("DeferredCall.id", `the text of a held call does not read: ${res.detail ?? "the core gave no detail"}`);
+  }
+
+  return res.value;
+}
+
 /** A deferred call of one held verb whose runs are runs of `runsOf`. */
 export function makeDeferredCall(
   text: string,
@@ -736,12 +749,18 @@ export function makeDeferredCall(
 ): DeferredCallInternal {
   const call: DeferredCallInternal = {
     kind,
+    get id(): string {
+      return idOfHeldCallText(text);
+    },
     _text: text,
     _runsOf: runsOf,
     toText(): string {
       return text;
     },
   };
+
+  // Not enumerable: a program that lists or prints the call does not read its text again.
+  Object.defineProperty(call, "id", { enumerable: false });
 
   // Not enumerable: a definition can name itself, and no text of an answer may walk into it.
   Object.defineProperty(call, "_targetDef", { value: targetDef });
