@@ -3194,7 +3194,7 @@ export type WorkflowRunReadReason = RunNotFound | RunDroppedByRetention | RunNot
 export type ListRunsReason = ListRunsFaults;
 /** `ctx.state`: a recorded read answers no passing fault. */
 export type RecordedStateReadReason = TargetNotReadable | RecordedReadFaults;
-export type RecordedPublishedReadReason = TargetNotReadable | ValueErased | RecordedPublishedFaults;
+export type RecordedPublishedReadReason = TargetNotReadable | ValueErased | RecordedPublishedReadFaults;
 
 export type TaskWaitOutcome<O, E> =
   | Completed<O>
@@ -4085,7 +4085,7 @@ export type ChangeOfApi = {
     after?: ChangeToken | undefined,
   ): WaitMember<
     | Seen<V>
-    | NotRead<TokenOfAnotherRun | WaitTargetRunsInsideWakeUp | ValueErased | TargetNotReadable | RecordedPublishedFaults>,
+    | NotRead<TokenOfAnotherRun | WaitTargetRunsInsideWakeUp | ValueErased | TargetNotReadable | RecordedPublishedReadFaults>,
     "ChangeOf"
   >;
   /** Waits for the reply to a signal sent with a reply type. */
@@ -8274,10 +8274,10 @@ export type RecordedSignalOrStartFaults = InvalidCall<RecordedSignalOrStartInval
 export type RecordedReadInvalid = "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
 export type RecordedReadFaults = InvalidCall<RecordedReadInvalid>;
 
-// profile recorded_published
-export type RecordedPublishedInvalid =
+// profile recorded_published_read
+export type RecordedPublishedReadInvalid =
   | "NAME_INVALID" | "PUBLISHED_VALUE_NOT_DECLARED" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
-export type RecordedPublishedFaults = InvalidCall<RecordedPublishedInvalid>;
+export type RecordedPublishedReadFaults = InvalidCall<RecordedPublishedReadInvalid>;
 
 // profile recorded_value
 export type RecordedValueInvalid = "VALUE_TOO_LARGE";

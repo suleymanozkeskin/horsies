@@ -86,7 +86,7 @@ names = [
 ]
 code_sets = [
   "Command", "RecordedCommand", "QueueCommand", "ReadById", "ReadPages", "OpsRead", "ApplyRefused", "RecordedValue",
-  "RecordedPublished", "OutboxCall",
+  "OutboxCall",
 ]
 
 [[outside]]

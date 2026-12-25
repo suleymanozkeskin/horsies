@@ -341,7 +341,7 @@ type RecordedCommandInvalid = Literal[InvalidCallCode.TEXT_SIZE_OUT_OF_RANGE, In
 
 type RecordedKeyedSendInvalid = Literal[InvalidCallCode.INPUT_REFUSED, InvalidCallCode.VALUE_TOO_LARGE, InvalidCallCode.DEADLINE_NOT_AFTER_DUE_TIME, InvalidCallCode.DUE_TIME_OVER_MAXIMUM, InvalidCallCode.COUNT_OUT_OF_RANGE, InvalidCallCode.TEXT_SIZE_OUT_OF_RANGE, InvalidCallCode.DURATION_OUT_OF_RANGE, InvalidCallCode.TIME_ZONE_MISSING, InvalidCallCode.TEXT_NOT_UTF8, InvalidCallCode.DURATION_OVER_MAXIMUM, InvalidCallCode.TIME_BEFORE_MINIMUM, InvalidCallCode.TIME_NOT_WHOLE_MICROSECONDS, InvalidCallCode.DURATION_NOT_WHOLE_MICROSECONDS, InvalidCallCode.INPUT_NOT_JSON, InvalidCallCode.TEXT_HAS_NUL]
 
-type RecordedPublishedInvalid = Literal[InvalidCallCode.NAME_INVALID, InvalidCallCode.TEXT_NOT_UTF8, InvalidCallCode.PUBLISHED_VALUE_NOT_DECLARED, InvalidCallCode.TEXT_HAS_NUL]
+type RecordedPublishedReadInvalid = Literal[InvalidCallCode.NAME_INVALID, InvalidCallCode.TEXT_NOT_UTF8, InvalidCallCode.PUBLISHED_VALUE_NOT_DECLARED, InvalidCallCode.TEXT_HAS_NUL]
 
 type RecordedReadInvalid = Literal[InvalidCallCode.NAME_INVALID, InvalidCallCode.TEXT_NOT_UTF8, InvalidCallCode.TEXT_HAS_NUL]
 

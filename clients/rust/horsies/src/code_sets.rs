@@ -5227,15 +5227,15 @@ code_set!(RecordedKeyedSendInvalid => InvalidCallCode {
     DurationNotWholeMicroseconds, InputNotJson, TextHasNul,
 });
 
-/// The `InvalidCall` codes of the calls of profile `recorded_published`.
+/// The `InvalidCall` codes of the calls of profile `recorded_published_read`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum RecordedPublishedInvalid {
+pub enum RecordedPublishedReadInvalid {
     NameInvalid,
     PublishedValueNotDeclared,
     TextHasNul,
 }
 
-code_set!(RecordedPublishedInvalid => InvalidCallCode {
+code_set!(RecordedPublishedReadInvalid => InvalidCallCode {
     NameInvalid, PublishedValueNotDeclared, TextHasNul,
 });
 
@@ -20816,7 +20816,7 @@ pub enum RecordedPublishedReadReason {
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     ValueErased(ValueErased),
-    InvalidCall(InvalidCall<RecordedPublishedInvalid>),
+    InvalidCall(InvalidCall<RecordedPublishedReadInvalid>),
 }
 
 reason_set!(RecordedPublishedReadReason {
@@ -21192,7 +21192,7 @@ pub enum ChangeOfPublishedAfterReason {
     RunDroppedByRetention(RunDroppedByRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
-    InvalidCall(InvalidCall<RecordedPublishedInvalid>),
+    InvalidCall(InvalidCall<RecordedPublishedReadInvalid>),
 }
 
 reason_set!(ChangeOfPublishedAfterReason {
@@ -21291,7 +21291,7 @@ pub enum ChangeOfPublishedReason {
     RunDroppedByRetention(RunDroppedByRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
-    InvalidCall(InvalidCall<RecordedPublishedInvalid>),
+    InvalidCall(InvalidCall<RecordedPublishedReadInvalid>),
 }
 
 reason_set!(ChangeOfPublishedReason {
@@ -23963,8 +23963,8 @@ pub(crate) fn exact_code_sets() -> Vec<(&'static str, Vec<ReasonCode>)> {
                 .collect(),
         ),
         (
-            "RecordedPublishedInvalid",
-            RecordedPublishedInvalid::ALL
+            "RecordedPublishedReadInvalid",
+            RecordedPublishedReadInvalid::ALL
                 .iter()
                 .map(|code| ReasonCode::from(*code))
                 .collect(),
@@ -25016,7 +25016,7 @@ pub mod in_root {
         QueueReadTransient, ReadByIdDeploy, ReadByIdTransient, ReadPagesDeploy, ReadPagesInvalid,
         ReadPagesTransient, ReadReason, ReasonCode, RecordedCommandInvalid,
         RecordedKeyedNewRunReason, RecordedKeyedSendInvalid, RecordedNewRunReason,
-        RecordedPublishedInvalid, RecordedPublishedReadReason, RecordedReadInvalid,
+        RecordedPublishedReadInvalid, RecordedPublishedReadReason, RecordedReadInvalid,
         RecordedReadReason, RecordedRequestEndInvalid, RecordedRequestEndReason,
         RecordedSendInvalid, RecordedSignalInvalid, RecordedSignalOrStartInvalid,
         RecordedSignalOrStartReason, RecordedSignalReason, RecordedTaskCancelReason,
