@@ -31,7 +31,7 @@ const sender = defineDurableFunction({
   deadline: Duration.minutes(5),
   input: h.int(),
   output: h.string(),
-  waitsOn: [work],
+  otherTargets: [work],
 });
 
 const stepper = defineDurableFunction({
@@ -41,7 +41,7 @@ const stepper = defineDurableFunction({
   deadline: Duration.minutes(5),
   input: h.int(),
   output: h.int(),
-  waitsOn: [work],
+  otherTargets: [work],
 });
 
 const DEFINITIONS = Definitions({

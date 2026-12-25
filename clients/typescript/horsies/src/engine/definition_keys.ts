@@ -39,11 +39,11 @@ export const DATABASE_STEP_TASK_KEYS: OptionKeys<Parameters<defineDatabaseStepTa
 export const DURABLE_FUNCTION_KEYS: OptionKeys<Parameters<defineDurableFunctionApi>[0]> = {
   name: true, version: true, input: true, output: true, errors: true, execution: true, queue: true, deadline: true,
   retention: true, signals: true, published: true, endHooks: true, runLimit: true, patches: true,
-  maxStepsPerSegment: true, waitsOn: true,
+  maxStepsPerSegment: true, otherTargets: true,
 };
 export const GRAPH_KEYS: OptionKeys<Parameters<defineGraphApi>[0]> = {
   name: true, version: true, input: true, output: true, execution: true, queue: true, deadline: true, retention: true,
-  signals: true, published: true, endHooks: true, runLimit: true, waitsOn: true,
+  signals: true, published: true, endHooks: true, runLimit: true, otherTargets: true,
 };
 export const GRAPH_BODY_KEYS: OptionKeys<GraphBody<unknown, unknown>> = { checkInputs: true, build: true };
 export const SIGNAL_DECLARATION_KEYS: OptionKeys<Parameters<defineSignalApi>[0]> = {
