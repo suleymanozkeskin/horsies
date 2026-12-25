@@ -126,8 +126,8 @@ pub struct RetryPolicy {
     pub backoff_strategy: BackoffStrategy,
     /// Symmetric jitter percentage (`0..=100`): each delay varies by `±jitter_percent%`.
     pub jitter_percent: u8,
-    /// Optional maximum retry delay in microseconds, applied before jitter
-    /// and the 1-second floor. Omitted from serialized task options when `None`.
+    /// Optional maximum retry delay in microseconds: no delay is above it, with
+    /// its jitter too. Omitted from serialized task options when `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_delay_micros: Option<u64>,
 }
@@ -234,7 +234,8 @@ impl RetryPolicy {
     /// Create an exponential backoff policy using a single base interval.
     ///
     /// Delay before attempt `n` (`n >= 2`): `min(base * 2^(n-2), max_delay)`,
-    /// varied symmetrically by `±jitter_percent%`, with a 1-second floor.
+    /// moved by up to `jitter_percent` percent and never above `max_delay`, with a
+    /// 1-second floor.
     pub fn exponential(
         base: Duration,
         max_retries: u32,
@@ -259,8 +260,8 @@ impl RetryPolicy {
         })
     }
 
-    /// Set an opt-in maximum retry delay, applied before symmetric jitter and
-    /// the 1-second floor.
+    /// Set an opt-in maximum retry delay: no delay is above it, with its jitter
+    /// too.
     pub fn with_max_delay(mut self, max_delay: Duration) -> Result<Self, RetryPolicyError> {
         let micros = duration_to_whole_micros(max_delay)?;
         if micros == 0 {

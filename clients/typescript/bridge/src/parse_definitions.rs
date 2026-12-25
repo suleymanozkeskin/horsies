@@ -249,7 +249,7 @@ pub enum TaskPlacementDto {
         #[serde(default)]
         on_stop_request: Option<String>,
         #[serde(default)]
-        output_limit: Option<OutputLimitDto>,
+        output_limit: Option<Box<OutputLimitDto>>,
         retention: Option<RetentionDto>,
     },
     #[serde(rename = "DATABASE_STEP")]
@@ -793,7 +793,7 @@ fn convert_task(dto: TaskDto) -> Result<DeclaredTask, String> {
                 None => DeclaredCancelGrace::NotSet,
             },
             on_stop_request: parse_on_stop_request(on_stop_request.as_deref())?,
-            output_limit: match output_limit {
+            output_limit: match output_limit.map(|limit| *limit) {
                 None => DeclaredOutputLimit::NotSet,
                 Some(OutputLimitDto::AtMost { bytes }) => {
                     DeclaredOutputLimit::AtMost(bytes.declared())

@@ -521,7 +521,8 @@ class Retry:
         on: tuple[type[Error] | BuiltInCode, ...],
     ) -> Retry:
         """`max_attempts` 2 to 32,767 counts every attempt; the delay before attempt n is
-        `min(base * 2^(n-2), max_delay)`, moved by up to `jitter_pct` percent (0 to 100; at least 1 s).
+        `min(base * 2^(n-2), max_delay)`, moved by up to `jitter_pct` percent (0 to 100). A delay is at least
+        1 s and never above `max_delay`.
         """
         return Retry(
             kind='EXPONENTIAL',
@@ -1376,6 +1377,7 @@ def task(
     output one attempt stores.
 
     Declares an isolated task. `on_stop_request` (`KILL_AFTER_GRACE` by default) is only for an isolated task.
+    `output_limit` (1 GiB by default) is how much live output one attempt stores.
     """
     queue_is_set = queue is not _NOT_SET
     retry_is_set = retry is not _NOT_SET and retry is not None

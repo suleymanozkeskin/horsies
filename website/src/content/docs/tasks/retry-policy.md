@@ -240,7 +240,7 @@ no_retry: ended on the first error | attempts: 1
 | `Retry.exponential(max_attempts=, base=, max_delay=, jitter_pct=, on=)` | `min(base * 2^(n-2), max_delay)`. |
 
 - `max_attempts` counts every attempt, the first one too. It is from 2 to 32,767.
-- A delay is at least 1 second. `jitter_pct` (0 to 100) moves each delay by up to that percentage in both directions.
+- A delay is at least 1 second. `jitter_pct` (0 to 100) moves each delay by up to that percentage in both directions. The delay never exceeds `max_delay`, with its jitter too.
 - `on` is the closed list of failures that start a new attempt. A failure that is not in the list ends the run. `on` has no default: a policy always says what it retries.
 - A declared error in `on` must be declared by the task in its result type. Otherwise `AsyncHorsies.create` and `horsies check` refuse the definitions with `RETRY_CODE_NOT_DECLARED_BY_TASK`.
 
