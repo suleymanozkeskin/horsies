@@ -22,6 +22,7 @@ use crate::core::task::OutputLimit;
 use crate::core::value_codec::CodecRoot;
 use crate::operations::CallName;
 use crate::refusal::ids::{BoundedRunIds, TaskRunId, WorkflowRunId};
+use crate::telemetry::logged_step::LoggedStep;
 use crate::workflow_engine::quarantine::WakeUpFence;
 
 /// The fence of an inline step of a workflow wake-up: the fence of the wake-up
@@ -37,14 +38,15 @@ pub struct InlineStepFence {
 }
 
 /// A queued attempt: the fence of its claim, the codec root of its run
-/// tree ([`crate::core::value_codec::value_tree_root`]) and the output limit of
-/// its task. The attempt carries them, so a publish or an output chunk reads no
-/// statement for them.
+/// tree ([`crate::core::value_codec::value_tree_root`]), the output limit of its
+/// task, and the step that the log records of its calls name. The attempt carries
+/// them, so a publish or an output chunk reads no statement for them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QueuedAttempt {
     pub fence: AttemptFence,
     pub tree_root: CodecRoot,
     pub output_limit: OutputLimit,
+    pub step: LoggedStep,
 }
 
 impl QueuedAttempt {
@@ -55,6 +57,7 @@ impl QueuedAttempt {
             fence,
             tree_root: CodecRoot::task_run(fence.task_run_id),
             output_limit: OutputLimit::OF_NO_DECLARATION,
+            step: LoggedStep::NotAStep,
         }
     }
 }

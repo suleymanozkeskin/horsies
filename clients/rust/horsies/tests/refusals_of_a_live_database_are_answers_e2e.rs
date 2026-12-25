@@ -220,6 +220,16 @@ fn refused_with(answer: Result<String, String>, code: &str) {
     }
 }
 
+/// Fails unless the debug text of the answer starts with the outcome `outcome` and holds each of `names`.
+#[track_caller]
+fn answered_as(answer: Result<String, String>, outcome: &str, names: &[&str]) {
+    match answer {
+        Ok(text) if text.starts_with(outcome) && names.iter().all(|name| text.contains(name)) => {}
+        Ok(text) => panic!("the answer is no {outcome} with {names:?}: {text}"),
+        Err(defect) => panic!("the call panicked in place of answering {outcome}: {defect}"),
+    }
+}
+
 /// Runs `body` on a test runtime over its own database.
 async fn with_runtime<F>(definitions: Definitions, body: F)
 where
@@ -311,7 +321,7 @@ async fn a_held_send_that_is_applied_after_its_deadline_answers_the_refusal_of_i
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_repeat_of_a_send_that_did_not_commit_answers_that_its_deadline_passed() {
+async fn a_refused_repeat_of_a_send_is_final_once_the_first_call_can_no_longer_arrive() {
     // The text of a lost send; the second database never saw its commit.
     let text = std::sync::Mutex::new(String::new());
     with_runtime(
@@ -344,15 +354,25 @@ async fn a_repeat_of_a_send_that_did_not_commit_answers_that_its_deadline_passed
                 .expect("the time moves");
             let lost = Echo::parse_lost_send(&text).expect("the text reads back");
             let client = client_of(rt);
-            let answer = answered(async move { client.repeat(lost).await }).await;
-            refused_with(answer, "DeadlineNotAfterDueTime");
+            let early = answered(async move { client.repeat(lost).await }).await;
+            let may_arrive = ["RepeatRefusedFirstMayArrive", "DeadlineNotAfterDueTime"];
+            answered_as(early, "MaybeSent(", &may_arrive);
+            // With the two minutes before it, more than the five minutes in which a send can still arrive.
+            rt.clock()
+                .advance(4 * MINUTE)
+                .await
+                .expect("the time moves");
+            let lost = Echo::parse_lost_send(&text).expect("the text reads back");
+            let client = client_of(rt);
+            let last = answered(async move { client.repeat(lost).await }).await;
+            answered_as(last, "NotSent(", &["DeadlineNotAfterDueTime"]);
         },
     )
     .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_repeat_of_a_batch_that_did_not_commit_names_the_item_whose_deadline_passed() {
+async fn a_refused_repeat_of_a_batch_is_final_once_the_first_call_can_no_longer_arrive() {
     // The lost batch of the first database; the second one never saw its commit.
     let lost = std::sync::Mutex::new(None);
     with_runtime(
@@ -388,9 +408,22 @@ async fn a_repeat_of_a_batch_that_did_not_commit_names_the_item_whose_deadline_p
                 .advance(2 * MINUTE)
                 .await
                 .expect("the time moves");
+            let (client, again) = (client_of(rt), lost.clone());
+            let early = answered(async move { client.repeat(again).await }).await;
+            let may_arrive = ["RepeatRefusedFirstMayArrive", "BatchItemRefused"];
+            answered_as(early, "MaybeBatchSent(", &may_arrive);
+            // With the two minutes before it, more than the five minutes in which a send can still arrive.
+            rt.clock()
+                .advance(4 * MINUTE)
+                .await
+                .expect("the time moves");
             let client = client_of(rt);
-            let answer = answered(async move { client.repeat(lost).await }).await;
-            refused_with(answer, "BatchItemRefused");
+            let last = answered(async move { client.repeat(lost).await }).await;
+            answered_as(
+                last,
+                "NotSent(",
+                &["BatchItemRefused", "DeadlineNotAfterDueTime"],
+            );
         },
     )
     .await;

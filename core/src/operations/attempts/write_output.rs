@@ -120,6 +120,8 @@ async fn write_chunk(
             tracing::error!(
                 task_run_id = %attempt.fence.task_run_id,
                 attempt = attempt.fence.attempt,
+                workflow_run_id = attempt.step.run_field(),
+                step_seq = attempt.step.seq_field(),
                 table = leaf_name.as_str(),
                 cause = "54000",
                 "the table {leaf_name} of the live output is full: PostgreSQL adds no block to it. \
