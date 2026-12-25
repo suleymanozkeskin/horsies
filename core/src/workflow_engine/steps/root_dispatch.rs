@@ -887,6 +887,7 @@ fn output_of_payload(
             | ValueCodecError::KeyTextTooLong { .. }
             | ValueCodecError::RecordedValueTooLarge { .. }
             | ValueCodecError::CodecPanicked { .. }
+            | ValueCodecError::CodecReturnedFailure { .. }
             | ValueCodecError::CodecMissingForEncodedValue { .. }
             | ValueCodecError::MalformedHeader { .. }),
         ) => {

@@ -166,6 +166,9 @@ impl From<Duration> for RunDeadline {
 /// The closed error enum of a task or a durable function: `#[derive(HorsiesError)]` with
 /// `#[horsies(code = "CODE")]` on each variant (the enum also derives `Serialize` and `Deserialize`). No declared
 /// error: [`NoError`].
+///
+/// The derive also lets `?` pass the declared error of a step or a child up to a run with the same error type. An `impl`
+/// of this trait by hand gets no such `?`: the body maps the error itself.
 pub trait HorsiesError: Serialize + DeserializeOwned + Send + Sync + 'static {
     /// Every code of the enum, in variant order.
     const CODES: &'static [&'static str];
@@ -181,6 +184,23 @@ impl HorsiesError for NoError {
     const CODES: &'static [&'static str] = &[];
     fn code(&self) -> &'static str {
         match *self {}
+    }
+}
+
+/// The declared error of a step or a child that `?` passes up as the error `E` of the run: each error type as itself
+/// (written by `#[derive(HorsiesError)]`), and [`NoError`], which has no value, as every error.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "the declared error `{Self}` of the step or child is not the error `{E}` of the run",
+    label = "the run declares another error: match `StepError::Failed(error)` and map it to an error of the run"
+)]
+pub trait ErrorOfRun<E> {
+    fn into_error_of_run(self) -> E;
+}
+
+impl<E> ErrorOfRun<E> for NoError {
+    fn into_error_of_run(self) -> E {
+        match self {}
     }
 }
 
@@ -688,8 +708,16 @@ pub trait Task: Sized + Send + Sync + 'static {
         attempt: Attempt,
         input: Self::Input,
     ) -> impl Future<Output = Result<Self::Output, AttemptStop<Self::Error>>> + Send;
-    /// A call of this task with `input`, for a send, a step, a graph node or a schedule.
+    /// A call of this task with `input`, for a send or a schedule.
     fn call(input: Self::Input) -> TaskCall<Self::Input, Self::Output, Self::Error> {
+        unimplemented!("API design crate")
+    }
+    /// A call of this task for a graph node (`g.task`). It has no `delay` and no `retention`.
+    fn node_call(input: Self::Input) -> NodeCall<Self::Input, Self::Output, Self::Error> {
+        unimplemented!("API design crate")
+    }
+    /// A call of this task for `run_step` and `start_step`. It has no `delay`, no `queue` and no `retention`.
+    fn step_call(input: Self::Input) -> StepCall<Self::Input, Self::Output, Self::Error> {
         unimplemented!("API design crate")
     }
     /// A call of this task for `run_inline_step`. It has no `deadline` and no `priority`.
@@ -729,6 +757,12 @@ pub trait BlockingTask: Sized + Send + Sync + 'static {
         input: Self::Input,
     ) -> Result<Self::Output, AttemptStop<Self::Error>>;
     fn call(input: Self::Input) -> TaskCall<Self::Input, Self::Output, Self::Error> {
+        unimplemented!("API design crate")
+    }
+    fn node_call(input: Self::Input) -> NodeCall<Self::Input, Self::Output, Self::Error> {
+        unimplemented!("API design crate")
+    }
+    fn step_call(input: Self::Input) -> StepCall<Self::Input, Self::Output, Self::Error> {
         unimplemented!("API design crate")
     }
     fn inline_call(input: Self::Input) -> InlineStepCall<Self::Input, Self::Output, Self::Error> {
@@ -791,14 +825,35 @@ impl<In, T, E> TaskCall<In, T, E> {
     pub fn retention(self, retention: Retention) -> TaskCall<In, T, E> {
         unimplemented!("API design crate")
     }
+}
+
+/// A call of one task as a queued step of a durable function: `ctx.run_step(Charge::step_call(input))`. It has no `delay`,
+/// no `queue` and no `retention` method, so a call that sets one does not compile: a step runs in the queue of its task,
+/// keeps the retention of its run, and waits with `ctx.sleep` before it starts. Only a task's `step_call` makes it.
+#[derive(Debug)]
+pub struct StepCall<In, T, E> {
+    task_name: &'static str,
+    input: In,
+    types: PhantomData<fn() -> (T, E)>,
+}
+
+impl<In, T, E> StepCall<In, T, E> {
+    /// The deadline of the step (no call: no deadline).
+    pub fn deadline(self, deadline: Deadline) -> StepCall<In, T, E> {
+        unimplemented!("API design crate")
+    }
+    /// The priority of the step, 1 (highest) to 100 (no call: the queue's priority).
+    pub fn priority(self, priority: u8) -> StepCall<In, T, E> {
+        unimplemented!("API design crate")
+    }
     /// The definitions that this step call can start, for a call whose definition the code picks at run time:
     /// `ctx.run_step(picked.among([ByRoad::definition(), BySea::definition()]))`. The check reads the list at the call and
     /// adds each definition to those that the version waits for. A pick outside the list quarantines the run with
-    /// `STEP_NOT_IN_DEFINITIONS`. A node of a graph takes the list too. A send refuses it.
+    /// `STEP_NOT_IN_DEFINITIONS`.
     pub fn among(
         self,
         definitions: impl IntoIterator<Item = DefinitionRef<TaskRunRef<In, T, E>>>,
-    ) -> TaskCall<In, T, E> {
+    ) -> StepCall<In, T, E> {
         unimplemented!("API design crate")
     }
 }
@@ -1027,6 +1082,10 @@ pub trait DurableFunction: Sized + Send + Sync + 'static {
     fn call(input: Self::Input) -> DurableFunctionCall<Self::Input, Self::Output, Self::Error> {
         unimplemented!("API design crate")
     }
+    /// A call of this workflow for a child (`run_child`, `start_child`, `g.child`). It has no `delay` and no `retention`.
+    fn child_call(input: Self::Input) -> DurableChildCall<Self::Input, Self::Output, Self::Error> {
+        unimplemented!("API design crate")
+    }
     fn ref_of(id: WorkflowRunId) -> DurableRunRef<Self::Input, Self::Output, Self::Error> {
         unimplemented!("API design crate")
     }
@@ -1060,6 +1119,9 @@ pub trait BlockingDurableFunction: Sized + Send + Sync + 'static {
         input: Self::Input,
     ) -> Result<Self::Output, RunStop<Self::Error>>;
     fn call(input: Self::Input) -> DurableFunctionCall<Self::Input, Self::Output, Self::Error> {
+        unimplemented!("API design crate")
+    }
+    fn child_call(input: Self::Input) -> DurableChildCall<Self::Input, Self::Output, Self::Error> {
         unimplemented!("API design crate")
     }
     fn ref_of(id: WorkflowRunId) -> DurableRunRef<Self::Input, Self::Output, Self::Error> {
@@ -1143,30 +1205,6 @@ macro_rules! workflow_call_options {
 workflow_call_options!(DurableFunctionCall<In, T, E>);
 workflow_call_options!(GraphCall<In, T>);
 
-impl<In, T, E> DurableFunctionCall<In, T, E> {
-    /// The definitions that this child call can start, for a call whose definition the code picks at run time. The check
-    /// reads the list at the call and adds each definition to those that the version waits for. A pick outside the list
-    /// quarantines the run with `STEP_NOT_IN_DEFINITIONS`. A node of a graph takes the list too. A start refuses it.
-    pub fn among(
-        self,
-        definitions: impl IntoIterator<Item = DefinitionRef<DurableRunRef<In, T, E>>>,
-    ) -> DurableFunctionCall<In, T, E> {
-        unimplemented!("API design crate")
-    }
-}
-
-impl<In, T> GraphCall<In, T> {
-    /// The definitions that this child call can start, for a call whose definition the code picks at run time. The check
-    /// reads the list at the call and adds each definition to those that the version waits for. A pick outside the list
-    /// quarantines the run with `STEP_NOT_IN_DEFINITIONS`. A node of a graph takes the list too. A start refuses it.
-    pub fn among(
-        self,
-        definitions: impl IntoIterator<Item = DefinitionRef<GraphRunRef<In, T>>>,
-    ) -> GraphCall<In, T> {
-        unimplemented!("API design crate")
-    }
-}
-
 /// A call that starts a workflow run: a durable-function call or a graph call. `Run` is the ref type of its run.
 pub trait StartCall: Sealed {
     type Run: RunRef;
@@ -1178,6 +1216,119 @@ impl<In: Value, T: Value, E: HorsiesError> StartCall for DurableFunctionCall<In,
 }
 impl<In, T> Sealed for GraphCall<In, T> {}
 impl<In: Value, T: Value> StartCall for GraphCall<In, T> {
+    type Run = GraphRunRef<In, T>;
+}
+
+/// A call of one task as a node of a graph: `g.task("charge", Charge::node_call(input))`. It has no `delay`
+/// and no `retention` method, so a call that sets one does not compile: a node waits with `g.sleep`, and it keeps the
+/// retention of its run. Only a task's `node_call` makes it.
+#[derive(Debug)]
+pub struct NodeCall<In, T, E> {
+    task_name: &'static str,
+    input: In,
+    types: PhantomData<fn() -> (T, E)>,
+}
+
+impl<In, T, E> NodeCall<In, T, E> {
+    /// The deadline of the node (no call: no deadline).
+    pub fn deadline(self, deadline: Deadline) -> NodeCall<In, T, E> {
+        unimplemented!("API design crate")
+    }
+    /// The priority of the node, 1 (highest) to 100 (no call: the queue's priority).
+    pub fn priority(self, priority: u8) -> NodeCall<In, T, E> {
+        unimplemented!("API design crate")
+    }
+    /// The queue of the node (no call: the task's queue).
+    pub fn queue(self, queue: Queue) -> NodeCall<In, T, E> {
+        unimplemented!("API design crate")
+    }
+    /// The definitions that this node call can start, for a graph node whose definition the builder picks at run time:
+    /// `g.task("ship", picked.among([ByRoad::definition(), BySea::definition()]))`. The check reads the list at the call and
+    /// adds each definition to those that the version waits for. A pick outside the list refuses the build of the graph
+    /// with `NODE_DEFINITION_NOT_IN_CANDIDATES`.
+    pub fn among(
+        self,
+        definitions: impl IntoIterator<Item = DefinitionRef<TaskRunRef<In, T, E>>>,
+    ) -> NodeCall<In, T, E> {
+        unimplemented!("API design crate")
+    }
+}
+
+/// A call of one durable function as a child: of a durable function (`run_child`, `start_child`) or of a graph
+/// (`g.child`). It has no `delay` and no `retention` method, so a call that sets one does not compile. Only
+/// `DurableFunction::child_call` and `BlockingDurableFunction::child_call` make it.
+#[derive(Debug)]
+pub struct DurableChildCall<In, T, E> {
+    workflow_name: &'static str,
+    workflow_version: u16,
+    input: In,
+    types: PhantomData<fn() -> (T, E)>,
+}
+
+impl<In, T, E> DurableChildCall<In, T, E> {
+    /// The run deadline of the child (no call: the version's deadline).
+    pub fn deadline(self, deadline: RunDeadline) -> DurableChildCall<In, T, E> {
+        unimplemented!("API design crate")
+    }
+    /// The priority of the child's wake-ups, 1 (highest) to 100 (no call: the queue's priority).
+    pub fn priority(self, priority: u8) -> DurableChildCall<In, T, E> {
+        unimplemented!("API design crate")
+    }
+    /// The definitions that this child call can start, for a call whose definition the code picks at run time. The check
+    /// reads the list at the call and adds each definition to those that the version waits for. A pick outside the list
+    /// quarantines the run of a durable function with `STEP_NOT_IN_DEFINITIONS`, and refuses the build of a graph with
+    /// `NODE_DEFINITION_NOT_IN_CANDIDATES`.
+    pub fn among(
+        self,
+        definitions: impl IntoIterator<Item = DefinitionRef<DurableRunRef<In, T, E>>>,
+    ) -> DurableChildCall<In, T, E> {
+        unimplemented!("API design crate")
+    }
+}
+
+/// A call of one graph as a child: of a durable function (`run_child`, `start_child`) or of a graph (`g.child`). It has
+/// no `delay` and no `retention` method, so a call that sets one does not compile. Only `Graph::child_call` makes
+/// it.
+#[derive(Debug)]
+pub struct GraphChildCall<In, T> {
+    workflow_name: &'static str,
+    workflow_version: u16,
+    input: In,
+    types: PhantomData<fn() -> T>,
+}
+
+impl<In, T> GraphChildCall<In, T> {
+    /// The run deadline of the child (no call: the version's deadline).
+    pub fn deadline(self, deadline: RunDeadline) -> GraphChildCall<In, T> {
+        unimplemented!("API design crate")
+    }
+    /// The priority of the child's wake-ups, 1 (highest) to 100 (no call: the queue's priority).
+    pub fn priority(self, priority: u8) -> GraphChildCall<In, T> {
+        unimplemented!("API design crate")
+    }
+    /// The definitions that this child call can start, for a call whose definition the code picks at run time. The check
+    /// reads the list at the call and adds each definition to those that the version waits for. A pick outside the list
+    /// quarantines the run of a durable function with `STEP_NOT_IN_DEFINITIONS`, and refuses the build of a graph with
+    /// `NODE_DEFINITION_NOT_IN_CANDIDATES`.
+    pub fn among(
+        self,
+        definitions: impl IntoIterator<Item = DefinitionRef<GraphRunRef<In, T>>>,
+    ) -> GraphChildCall<In, T> {
+        unimplemented!("API design crate")
+    }
+}
+
+/// A call that makes a child run: a durable-function child call or a graph child call. `Run` is the ref type of its run.
+pub trait ChildCall: Sealed {
+    type Run: RunRef;
+}
+
+impl<In, T, E> Sealed for DurableChildCall<In, T, E> {}
+impl<In: Value, T: Value, E: HorsiesError> ChildCall for DurableChildCall<In, T, E> {
+    type Run = DurableRunRef<In, T, E>;
+}
+impl<In, T> Sealed for GraphChildCall<In, T> {}
+impl<In: Value, T: Value> ChildCall for GraphChildCall<In, T> {
     type Run = GraphRunRef<In, T>;
 }
 
@@ -1291,6 +1442,10 @@ pub trait Graph: Sized + Send + Sync + 'static {
     fn spec() -> GraphSpec<Self>;
     fn build(g: &mut GraphBuilder, input: Self::Input) -> GraphEnd<Self::Output>;
     fn call(input: Self::Input) -> GraphCall<Self::Input, Self::Output> {
+        unimplemented!("API design crate")
+    }
+    /// A call of this workflow for a child (`run_child`, `start_child`, `g.child`). It has no `delay` and no `retention`.
+    fn child_call(input: Self::Input) -> GraphChildCall<Self::Input, Self::Output> {
         unimplemented!("API design crate")
     }
     fn ref_of(id: WorkflowRunId) -> GraphRunRef<Self::Input, Self::Output> {

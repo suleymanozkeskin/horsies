@@ -155,7 +155,7 @@ macro_rules! async_program {
                     let step = StepIn {
                         key: value.run.clone(),
                     };
-                    match ctx.run_step(HeldStep::call(step)).await {
+                    match ctx.run_step(HeldStep::step_call(step)).await {
                         Ok(_stepped) => Ok(Ran {
                             run: value.run,
                             steps: 1,
@@ -184,7 +184,7 @@ macro_rules! async_program {
                         let step = StepIn {
                             key: quick_key(&value.run, number),
                         };
-                        match ctx.run_step(QuickStep::call(step)).await {
+                        match ctx.run_step(QuickStep::step_call(step)).await {
                             Ok(_stepped) => {}
                             Err(failure) => return Err(failure.into()),
                         }
@@ -273,7 +273,7 @@ pub mod shared_thread {
             let step = StepIn {
                 key: value.run.clone(),
             };
-            match ctx.run_step(HeldStep::call(step)) {
+            match ctx.run_step(HeldStep::step_call(step)) {
                 Ok(_stepped) => Ok(Ran {
                     run: value.run,
                     steps: 1,
@@ -302,7 +302,7 @@ pub mod shared_thread {
                 let step = StepIn {
                     key: quick_key(&value.run, number),
                 };
-                match ctx.run_step(QuickStep::call(step)) {
+                match ctx.run_step(QuickStep::step_call(step)) {
                     Ok(_stepped) => {}
                     Err(failure) => return Err(failure.into()),
                 }

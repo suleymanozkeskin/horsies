@@ -97,7 +97,7 @@ impl DurableFunction for VersionOne {
     }
 
     async fn run(ctx: WorkflowContext, value: MoveIn) -> Result<MoveIn, RunStop<NoError>> {
-        match ctx.run_step(FirstStep::call(value.clone())).await {
+        match ctx.run_step(FirstStep::step_call(value.clone())).await {
             Ok(_) => after_first_step(&ctx, value).await,
             Err(failure) => Err(failure.into()),
         }
@@ -120,7 +120,7 @@ impl DurableFunction for VersionTwo {
     }
 
     async fn run(ctx: WorkflowContext, value: MoveIn) -> Result<MoveIn, RunStop<NoError>> {
-        match ctx.run_step(OtherStep::call(value.clone())).await {
+        match ctx.run_step(OtherStep::step_call(value.clone())).await {
             Ok(_) => after_first_step(&ctx, value).await,
             Err(failure) => Err(failure.into()),
         }

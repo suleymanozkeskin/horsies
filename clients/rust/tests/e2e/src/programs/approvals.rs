@@ -233,7 +233,7 @@ macro_rules! async_program {
                     );
                     let observe = g.task_after(
                         "observe",
-                        RaceObserve::call(RaceDone {
+                        RaceObserve::node_call(RaceDone {
                             label: value.label.clone(),
                         }),
                         AllOf::new().ended(&wait),
@@ -265,7 +265,7 @@ macro_rules! async_program {
                     let nap = g.sleep("nap", NAP);
                     let observe = g.task_after(
                         "observe",
-                        RaceObserve::call(value),
+                        RaceObserve::node_call(value),
                         AllOf::new().completed(&nap),
                     );
                     g.end(&observe, AllOf::new().completed(&observe))
@@ -296,7 +296,7 @@ macro_rules! async_program {
                 fn build(g: &mut GraphBuilder, value: Expense) -> GraphEnd<Payment> {
                     let submitted = g.task(
                         "submit",
-                        Submit::call(Label {
+                        Submit::node_call(Label {
                             label: value.expense_id.clone(),
                         }),
                     );
@@ -310,7 +310,7 @@ macro_rules! async_program {
                         g.sleep_after("cool_off", COOL_OFF, AllOf::new().completed(&manager));
                     let paid = g.task_after(
                         "pay",
-                        Pay::call(PayIn {
+                        Pay::node_call(PayIn {
                             expense_id: value.expense_id.clone(),
                             approval: manager.value(),
                         }),
@@ -324,12 +324,12 @@ macro_rules! async_program {
                     );
                     let booked = g.task_after(
                         "book",
-                        Book::call(value.clone()),
+                        Book::node_call(value.clone()),
                         AllOf::new().completed(&finance),
                     );
                     let audited = g.task_after(
                         "audit",
-                        Audit::call(AuditIn {
+                        Audit::node_call(AuditIn {
                             expense_id: value.expense_id,
                         }),
                         AllOf::new().completed(&manager).ended(&finance),

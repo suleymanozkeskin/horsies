@@ -10,7 +10,7 @@
 // `ignore(outcome)` marks an outcome as looked at. The core builds the code and the message of each failed end from
 // the names that the bridge answer carries (`BodyOutcomeEndAnswer`).
 
-import { FAILED_OUTCOME_KINDS, MAYBE_OUTCOME_KINDS, declaredErrorOf } from "../api/outcomes.ts";
+import { FAILED_OUTCOME_KINDS, MAYBE_OUTCOME_KINDS, declaredErrorOf, kindOfMadeOutcome } from "../api/outcomes.ts";
 import type { OutcomeLedger, UnlookedOutcome } from "../api/outcomes.ts";
 import { HorsiesDefect } from "../defect.ts";
 import { thrownText } from "../thrown-facts.ts";
@@ -94,10 +94,22 @@ function returnedFailedOutcome(result: unknown, ledger: OutcomeLedger | undefine
   return { kind, call: ledger?.callOf(result) ?? kind, reasonCode, reason, declaredError: false };
 }
 
+/** Marks the error of a returned `Err` as looked at: it is the answer of the body. */
+function markReturnedErrorAsLooked(result: unknown, ledger: OutcomeLedger): void {
+  if (typeof result !== "object" || result === null || kindOfMadeOutcome(result) !== "ERR" || !("error" in result)) {
+    return;
+  }
+
+  if (typeof result.error === "object" && result.error !== null) {
+    ledger.looked(result.error);
+  }
+}
+
 /** Judges a finished body. Reads `kind` of `result` first (it marks that outcome as looked at), then the outcomes
  * that nobody looked at. Pure apart from that. */
 export function judgeBodyEnd(result: unknown, ledger: OutcomeLedger): BodyEndVerdict {
   const returned = returnedFailedOutcome(result, ledger);
+  markReturnedErrorAsLooked(result, ledger);
   const unlooked = ledger.unlooked();
   const unlookedMaybes = unlooked.filter((outcome) => MAYBE_OUTCOME_KINDS.has(outcome.kind));
   const firstMaybe = unlookedMaybes[0];

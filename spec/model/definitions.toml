@@ -1,8 +1,8 @@
 # horsies API v10: the definition kinds and the configuration kinds. A definition asks only for decisions: the
 # name, the types, the timeout (a task), the version and the deadline (a workflow), and the execution word. Every
 # other part has a stated default; `horsies check` prints every default that a definition uses.
-# Every length of time is whole microseconds; a length with a part below one microsecond is refused
-# (DURATION_NOT_WHOLE_MICROSECONDS).
+# Every length of time is whole microseconds. A length with a part below one microsecond is refused
+# (DURATION_NOT_WHOLE_MICROSECONDS), but the bound of a wait (`max_wait`), which nothing stores, rounds up to the next one.
 
 [definition.task]
 capability = ["DEF-1", "DEF-3", "DEF-4", "DEF-5", "DEF-6", "DEF-9", "DEF-11", "DEF-15", "DEF-16"]

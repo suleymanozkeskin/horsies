@@ -153,15 +153,15 @@ impl Graph for SpanChain {
     }
 
     fn build(g: &mut GraphBuilder, input: u32) -> GraphEnd<u32> {
-        let first = g.task("first", SharedValue::call(input));
+        let first = g.task("first", SharedValue::node_call(input));
         let second = g.task_after(
             "second",
-            IsolatedValue::call(input),
+            IsolatedValue::node_call(input),
             AllOf::new().completed(&first),
         );
         let third = g.task_after(
             "third",
-            SharedValue::call(input),
+            SharedValue::node_call(input),
             AllOf::new().completed(&second),
         );
         g.end(&third, AllOf::new().completed(&third))
@@ -184,7 +184,7 @@ impl DurableFunction for GraphUnderDurable {
     }
 
     async fn run(ctx: WorkflowContext, input: u32) -> Result<u32, RunStop<NoError>> {
-        match ctx.run_child(SpanChain::call(input)).await {
+        match ctx.run_child(SpanChain::child_call(input)).await {
             Ok(value) => Ok(value),
             // The test compares the output with its input, so a child that did not complete fails it.
             Err(_refused) => Ok(u32::MAX),

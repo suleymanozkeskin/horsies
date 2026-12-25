@@ -319,6 +319,16 @@ fn workflow_request(query: &QueryValues) -> Result<WorkflowListPageRequest, ApiE
     Ok(request.with_open_only(query.flag("open_only")?))
 }
 
+/// Each owner of a schedule with its name in the query.
+const SCHEDULE_OWNERS: &[(&str, ScheduleOwner)] =
+    &[("CODE", ScheduleOwner::Code), ("DATA", ScheduleOwner::Data)];
+
+/// Each firing state of a schedule with its name in the query.
+const FIRING_STATES: &[(&str, ScheduleFiringState)] = &[
+    ("FIRING", ScheduleFiringState::Firing),
+    ("PAUSED", ScheduleFiringState::Paused),
+];
+
 /// The names of the forms in the query.
 const WORKFLOW_FORMS: &[(&str, WorkflowForm)] = &[
     ("GRAPH", WorkflowForm::Graph),
@@ -558,20 +568,11 @@ async fn list_data_schedules(
     }
     request.owner = query
         .last("owner")
-        .map(|owner| {
-            let owners = [("CODE", ScheduleOwner::Code), ("DATA", ScheduleOwner::Data)];
-            value_in("owner", owner, &owners)
-        })
+        .map(|owner| value_in("owner", owner, SCHEDULE_OWNERS))
         .transpose()?;
     request.firing_state = query
         .last("firing_state")
-        .map(|state| {
-            let states = [
-                ("FIRING", ScheduleFiringState::Firing),
-                ("PAUSED", ScheduleFiringState::Paused),
-            ];
-            value_in("firing_state", state, &states)
-        })
+        .map(|state| value_in("firing_state", state, FIRING_STATES))
         .transpose()?;
     let pools = state.open().await?;
     let page = list_schedules(pools.main(), LOG, &request)
@@ -639,4 +640,17 @@ async fn paused_queues(
         .await
         .map_err(|error| queue_error(&error))?;
     Ok(Json(queues.iter().map(PausedQueueView::from).collect()))
+}
+
+#[cfg(test)]
+mod query_name_tests {
+    use super::*;
+    use crate::web::closed_values::assert_names_fit;
+
+    #[test]
+    fn each_name_of_the_query_stands_for_the_value_of_that_name() {
+        assert_names_fit(WORKFLOW_FORMS);
+        assert_names_fit(SCHEDULE_OWNERS);
+        assert_names_fit(FIRING_STATES);
+    }
 }

@@ -245,6 +245,7 @@ pub async fn append_output_chunk(
         other @ (ValueCodecError::KeyTextTooLong { .. }
         | ValueCodecError::RecordedValueTooLarge { .. }
         | ValueCodecError::CodecPanicked { .. }
+        | ValueCodecError::CodecReturnedFailure { .. }
         | ValueCodecError::CodecMissingForEncodedValue { .. }
         | ValueCodecError::MalformedHeader { .. }
         | ValueCodecError::Erased(_)) => OutputChunkError::Codec(other),

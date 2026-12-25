@@ -340,7 +340,7 @@ async fn scenario(mode: Mode) {
             horsies::DurableRunEndReason::FailedOutcomeReturned(returned) => {
                 // guarantee: RR4
                 assert!(
-                    matches!(returned.cause, horsies::ReturnedOutcome::FailedOutcome(_)),
+                    matches!(*returned.cause, horsies::ReturnedOutcome::FailedOutcome(_)),
                     "order D: {returned:?}"
                 );
             }

@@ -58,6 +58,7 @@ function definitionsOf(options: { readonly defaultRetention?: ReturnType<typeof 
     retry: Retry.fixed({ maxAttempts: 2, delay: Duration.seconds(2), on: ["TASK_TIMEOUT"] }),
     retention: Retention.days(30),
     cancelGrace: Duration.seconds(2),
+    outputLimit: OutputLimit.atMost(1_000_000),
   });
 
   const flow = defineDurableFunction({
@@ -77,7 +78,7 @@ function definitionsOf(options: { readonly defaultRetention?: ReturnType<typeof 
 }
 
 describe("check lists the defaults that each definition uses", () => {
-  it("a definition that names only the required parts uses all four defaults; one that names each option uses none", () => {
+  it("a definition that names only the required parts uses all five defaults; one that names each option uses none", () => {
     const outcome = check(definitionsOf());
 
     assert.equal(outcome.kind, "OK");
