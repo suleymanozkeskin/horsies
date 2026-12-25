@@ -177,11 +177,11 @@ function reasonExtraDataText(reason: Record<string, unknown>): string | null {
 
   if (reason["kind"] === "CHILD_STEP_KEPT_RUNNING") {
     const child = reason["child"];
-    const released = reason["parentEndedAt"];
+    const parentEndedAt = reason["parentEndedAt"];
 
     return JSON.stringify({
       child: child === undefined || child === null ? null : String(child),
-      parent_ended_at_micros: isInstant(released) ? Number(released.epochMicroseconds) : null,
+      parent_ended_at_micros: isInstant(parentEndedAt) ? Number(parentEndedAt.epochMicroseconds) : null,
     });
   }
 

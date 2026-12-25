@@ -825,12 +825,12 @@ def _step_facts_from_wire(item: wo.ReadStepsAnsItemsItem | wo.ReadStepAns) -> St
         case StepStateCode.SKIPPED:
             return StepSkipped(number=number, node=node, kind=kind, state=state, recorded_at=recorded_at)
         case StepStateCode.KEPT_RUNNING:
-            released = item.outcome
-            if not isinstance(released, (wo.ReadStepsAnsItemsItemOutcomeChildStepKeptRunning, wo.ReadStepAnsOutcomeChildStepKeptRunning)):
-                raise HorsiesDefect('wire.step', 'core fact missing: a kept step carries no child run and release time')
+            kept = item.outcome
+            if not isinstance(kept, (wo.ReadStepsAnsItemsItemOutcomeChildStepKeptRunning, wo.ReadStepAnsOutcomeChildStepKeptRunning)):
+                raise HorsiesDefect('wire.step', 'core fact missing: a kept step carries no child run and no end of the parent run')
             return StepKeptRunning(
-                number=number, node=node, kind=kind, state=state, child=WorkflowRunId._from_uuid(released.child),
-                recorded_at=recorded_at, parent_ended_at=released.parent_ended_at,
+                number=number, node=node, kind=kind, state=state, child=WorkflowRunId._from_uuid(kept.child),
+                recorded_at=recorded_at, parent_ended_at=kept.parent_ended_at,
             )
 
 

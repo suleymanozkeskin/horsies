@@ -1431,7 +1431,7 @@ export interface StepKeptRunning {
   /** The text form: `KEPT_RUNNING`. */
   readonly text: string;
 }
-/** One step of a workflow run: open, ended, skipped or released. */
+/** One step of a workflow run: open, ended, skipped or kept running. */
 export type StepFacts = StepOpen | StepEnded | StepSkipped | StepKeptRunning;
 /** The ends of a task step or a graph node of a task that `app.step` reads (the codes of the profile `node_end`). */
 export type TaskStepReadEnd = NodeEndReason | NodeSkipped;

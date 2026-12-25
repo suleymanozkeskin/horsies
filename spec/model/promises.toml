@@ -1274,7 +1274,7 @@ promise = "A graph is built once at its first wake-up and frozen."
 id = "G25"
 area = "Graph workflows"
 status = "released"
-promise = "The task run of a workflow step has an id that the engine mints, and no request fingerprint."
+promise = "The task run of a workflow step has an id that the engine mints, and no request fingerprint (`horsies_task_runs_request_by_origin`)."
 
 [[promises]]
 id = "H1"
@@ -2545,7 +2545,7 @@ promise = "A `deadline` with no time zone is refused (`TIME_ZONE_MISSING`)."
 id = "S16"
 area = "Send and keys"
 status = "released"
-promise = "A blocking call on a thread that runs an event loop is a defect of the program: it raises and sends nothing."
+promise = "A blocking call on a thread that runs an event loop is a defect of the program: it raises and sends nothing (`BLOCKING_CLIENT_ON_EVENT_LOOP`)."
 
 [[promises]]
 id = "S17"

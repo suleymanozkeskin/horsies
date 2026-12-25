@@ -1264,7 +1264,7 @@ def _try_decode_graph_outcome_union(
                     return _NOT_HANDLED
             return result
         case 'kept_running':
-            decoded = _decode_released_node_outcome(d)
+            decoded = _decode_kept_running_node_outcome(d)
             if not _has_not_completed_member(members, ChildStepKeptRunning):
                 return _NOT_HANDLED
             return Ok(decoded)
@@ -1273,7 +1273,7 @@ def _try_decode_graph_outcome_union(
 
 
 # SAFETY: `d` is a JSON object from the core with fixed keys: each key is read with `.get` and checked with `isinstance` before use.
-def _decode_released_node_outcome(d: dict[str, object]) -> NotCompleted[ChildStepKeptRunning]:
+def _decode_kept_running_node_outcome(d: dict[str, object]) -> NotCompleted[ChildStepKeptRunning]:
     child_text = d.get('child_run')
     if not isinstance(child_text, str):
         raise HorsiesDefect(

@@ -1558,7 +1558,7 @@ impl<In, T, E, N> StepEndHookInput<In, T, E, N> {
     pub fn for_check(input: In, end: StepEnd<T, E, N>) -> StepEndHookInput<In, T, E, N> {
         unimplemented!("API design crate")
     }
-    /// How the step ended. A step end hook starts after the step ended or was released, so a skipped node is a defect.
+    /// How the step ended. A step end hook starts after the step ended, or after the parent run ended and the child kept running, so a skipped node is a defect.
     pub fn end_kind(&self) -> StepEndKind {
         unimplemented!("API design crate")
     }

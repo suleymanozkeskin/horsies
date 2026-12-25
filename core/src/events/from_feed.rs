@@ -484,12 +484,12 @@ fn workflow_run(source: &WorkflowRunEvent) -> Result<WorkflowRunNotice, NoticeRe
         WorkflowRunEvent::ChildStepKeptRunning {
             run,
             event_seq,
-            step: released_step,
+            step: kept_step,
             child,
         } => Ok(WorkflowRunNotice::ChildStepKeptRunning {
             run: *run,
             event_seq: *event_seq,
-            step: step("step", *released_step)?,
+            step: step("step", *kept_step)?,
             child: *child,
         }),
         WorkflowRunEvent::SignalNotConsumedAtEnd {

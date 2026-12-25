@@ -667,7 +667,7 @@ class StepKeptRunning:
         """The text form: `KEPT_RUNNING`."""
 
 type StepFacts = StepOpen | StepEnded | StepSkipped | StepKeptRunning
-"""One step of a workflow run: open, ended, skipped or released."""
+"""One step of a workflow run: open, ended, skipped or kept running."""
 
 type TaskStepReadEnd = (
     NotCompleted[BuiltInFailure[NodeEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[NodeEndCancel]]

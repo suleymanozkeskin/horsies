@@ -1651,7 +1651,7 @@ function reviveNodeOutcome(
       );
     }
 
-    const released: ChildStepKeptRunning = {
+    const keptRunning: ChildStepKeptRunning = {
       kind: "CHILD_STEP_KEPT_RUNNING",
       code: "CHILD_STEP_KEPT_RUNNING",
       retry: "NEVER",
@@ -1662,7 +1662,7 @@ function reviveNodeOutcome(
     };
 
     // SAFETY: a kept child step is a reason of the outcome of a child workflow node.
-    return schemaOk(notCompleted(released));
+    return schemaOk(notCompleted(keptRunning));
   }
 
   if (kind === "ERR" || kind === "FAILED" || kind === "BUILT_IN_FAILURE" || kind === "DECLARED_ERROR") {

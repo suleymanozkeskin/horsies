@@ -1256,7 +1256,7 @@ class _ErrCodeMessage:
 
 
 @dataclass(frozen=True)
-class _ReleasedMessage:
+class _KeptRunningMessage:
     kind: Literal['kept_running']
     sku: str
 
@@ -1278,14 +1278,14 @@ class _OkMessage:
     [
         _ErrMessage(kind='err', reason='late'),
         _ErrCodeMessage(kind='err', code='E1'),
-        _ReleasedMessage(kind='kept_running', sku='s'),
+        _KeptRunningMessage(kind='kept_running', sku='s'),
         _CancelledMessage(kind='cancelled', deadline_cause='x'),
         _OkMessage(kind='ok', value='v'),
     ],
     ids=['err', 'err_with_a_code', 'released', 'cancelled', 'ok'],
 )
 def test_a_union_of_the_author_with_the_kind_of_a_node_outcome_decodes_as_the_union(
-    message: _ErrMessage | _ErrCodeMessage | _ReleasedMessage | _CancelledMessage | _OkMessage,
+    message: _ErrMessage | _ErrCodeMessage | _KeptRunningMessage | _CancelledMessage | _OkMessage,
 ) -> None:
     tp = type(message) | int
     assert decode_bytes(_enc(message), tp) == Ok(message)

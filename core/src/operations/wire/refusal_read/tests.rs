@@ -162,7 +162,7 @@ fn the_key_conflict_of_a_batch_item_has_its_own_record_and_is_no_cause_of_anothe
 /// The reason of a kept child step carries the child run and the time of
 /// the release, and its retry is never.
 #[test]
-fn a_released_child_step_has_its_own_record_with_the_child_and_the_time() {
+fn a_kept_child_step_has_its_own_record_with_the_child_and_the_time() {
     let refusal = Refusal::new(
         RefusalKind::ChildStepKeptRunning {
             child: crate::refusal::WorkflowRunId::new(uuid::Uuid::from_u128(5)),

@@ -1021,7 +1021,7 @@ export function decodeStepOutcome<O, E>(
       return reviveCancelledStep("ctx.step", endedFactsOf(ans), ledger) as StepOutcome<O, E>;
 
     case "kept_running": {
-      const released: ChildStepKeptRunning = {
+      const keptRunning: ChildStepKeptRunning = {
         kind: "CHILD_STEP_KEPT_RUNNING",
         code: "CHILD_STEP_KEPT_RUNNING",
         retry: "NEVER",
@@ -1032,7 +1032,7 @@ export function decodeStepOutcome<O, E>(
       };
 
       // SAFETY: a kept child step belongs to the step outcome union of a child workflow step.
-      return notCompleted(released, ledger) as unknown as StepOutcome<O, E>;
+      return notCompleted(keptRunning, ledger) as unknown as StepOutcome<O, E>;
     }
   }
 }
