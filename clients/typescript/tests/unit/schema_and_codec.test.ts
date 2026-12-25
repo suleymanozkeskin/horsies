@@ -343,7 +343,7 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
     const releasedReason = (released as unknown as { reason: { kind: string; releasedAt: Instant } }).reason;
 
     assert.equal(releasedReason.kind, "CHILD_STEP_RELEASED");
-    assert.equal(releasedReason.releasedAt.toJSON(), "2026-06-15T10:06:00Z");
+    assert.equal(releasedReason.releasedAt.toJSON(), "2026-06-15T10:06:00.000006Z");
 
     const cancelled = fromWireJsonValue(outcomeSchema, {
       kind: "CANCELLED",
