@@ -195,28 +195,28 @@ meaning = "The rerun is written in the caller transaction; the run exists if and
 verb = "send_keyed (caller transaction)"
 fact = "held"
 params = ["R", "D"]
-fields = { run = "R (pre-assigned)", call = "D: HeldSend[R] or HeldSendKeyed[R]" }
+fields = { run = "R (pre-assigned)", call = "D: HeldSend[R] or HeldKeyedSend[R]" }
 meaning = "The send is held in the caller transaction; after the commit horsies applies it. app.held_answer(call) reads its answer. A held call names its verb and carries its pre-assigned run."
 
 [outcome.StartHeld]
 verb = "start (caller transaction)"
 fact = "held"
 params = ["R", "D"]
-fields = { run = "R (pre-assigned)", call = "D: HeldStart[R] or HeldStartKeyed[R]" }
+fields = { run = "R (pre-assigned)", call = "D: HeldStart[R] or HeldKeyedStart[R]" }
 meaning = "The start is held in the caller transaction; after the commit horsies applies it."
 
 [outcome.SendBatchHeld]
 verb = "send_batch_keyed (caller transaction)"
 fact = "held"
 params = ["R", "D"]
-fields = { runs = "list of R (pre-assigned)", call = "D: HeldSendBatch[R] or HeldSendBatchKeyed[R]" }
+fields = { runs = "list of R (pre-assigned)", call = "D: HeldBatchSend[R] or HeldKeyedBatchSend[R]" }
 meaning = "The batch is held in the caller transaction; after the commit horsies applies it."
 
 [outcome.StartBatchHeld]
 verb = "start_batch (caller transaction)"
 fact = "held"
 params = ["R", "D"]
-fields = { runs = "list of R (pre-assigned)", call = "D: HeldStartBatch[R] or HeldStartBatchKeyed[R]" }
+fields = { runs = "list of R (pre-assigned)", call = "D: HeldBatchStart[R] or HeldKeyedBatchStart[R]" }
 meaning = "The batch is held in the caller transaction; after the commit horsies applies it."
 
 [outcome.SignalHeld]
@@ -237,7 +237,7 @@ meaning = "The call is held in the caller transaction; after the commit horsies 
 verb = "rerun_keyed (caller transaction)"
 fact = "held"
 params = ["R", "D"]
-fields = { run = "R (pre-assigned)", call = "D: HeldRerun[R] or HeldRerunKeyed[R]" }
+fields = { run = "R (pre-assigned)", call = "D: HeldRerun[R] or HeldKeyedRerun[R]" }
 meaning = "The rerun is held in the caller transaction; after the commit horsies applies it."
 
 [outcome.CallNotCommittedYet]

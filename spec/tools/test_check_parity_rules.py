@@ -59,17 +59,24 @@ def rule_set_names_have_one_word_order() -> list[str]:
         "SendBatchOutcome": "BatchSendOutcome",
         "TransactionRerunTaskKeyedReason": "TxKeyedTaskRerunReason",
         "RepeatedSignalOutcome": "RepeatSignalOutcome",
+        "DeferredSendKeyedAnswer": "HeldKeyedSendAnswer",
         "TxSendKeyedDeploy": "TxKeyedSendDeploy",
         "SendBatchTransactionFailure": "BatchSendTransactionFailure",
-        "StartOrSignalOutcome": None,  # `Or` alone is no word of the table
-        "QueueCommandReason": None,
-        "SendReasoning": None,
+        "QueueCommandReason": None,  # listed outside the rule
+        "ServeDeploy": None,  # a code set whose first words are listed
+        "SendReasoning": None,  # no set name
     }
+    not_listed = "no place, target, verb and kind of the table make this set name, and [[outside]] does not list it"
     problems: list[str] = []
     for name, want in ruled.items():
         have = set_names.problem_of(table, name)
         if have != (None if want is None else f"the name of this set is {want}"):
             problems.append(f"set name {name}: {have!r}, want {want!r}")
+    # `Or` alone is no word of the table; `Teleport` is no verb; a set name needs a verb.
+    for name in ("StartOrSignalOutcome", "TaskTeleportReason", "TeleportDeploy", "TaskOutcome"):
+        have = set_names.problem_of(table, name)
+        if have != not_listed:
+            problems.append(f"set name {name}: {have!r}, want {not_listed!r}")
     return problems
 
 

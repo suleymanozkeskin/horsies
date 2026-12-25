@@ -88,6 +88,13 @@ pub const RULES: [Rule; 39] = [
         Clients::All,
     ),
     rule(
+        "RUN_LIMIT_KEY_FIELD_NOT_TEXT_OR_INTEGER",
+        "The key field of a run limit has a type that is no text and no integer, or it is optional.",
+        Replace("key the run limit on a field that each input has and whose type is a text or an integer"),
+        NoFloorList,
+        Clients::Only(&[Language::Python, Language::Rust]),
+    ),
+    rule(
         "SCHEDULE_INPUT_DOES_NOT_FIT",
         "The stored input of a code schedule does not decode as the input of its target.",
         Replace("give the schedule an input that the input type of its target accepts"),

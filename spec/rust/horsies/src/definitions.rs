@@ -437,7 +437,8 @@ impl RunLimit {
     }
     /// The limit applies per key: the value of the top-level field `field` (1 to 255 bytes) of the run's input, as the
     /// JSON form of the input names it. The value is a text or an integer in the signed 64-bit range. `horsies check`
-    /// refuses a field that the input does not have (`RUN_LIMIT_KEY_OF_ANOTHER_INPUT`).
+    /// refuses a field that the input does not have (`RUN_LIMIT_KEY_OF_ANOTHER_INPUT`), an optional field, and a field of another
+    /// type (`RUN_LIMIT_KEY_FIELD_NOT_TEXT_OR_INTEGER`).
     pub const fn per_key(self, field: &'static str) -> KeyedRunLimit {
         unimplemented!("API design crate")
     }

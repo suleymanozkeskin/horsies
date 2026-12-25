@@ -126,7 +126,7 @@ fn send_in_a_blocking_transaction(
     url: &str,
 ) -> (
     SentOnCommit<EchoRun>,
-    SendHeld<EchoRun, horsies::HeldSendKeyed<EchoRun>>,
+    SendHeld<EchoRun, horsies::HeldKeyedSend<EchoRun>>,
 ) {
     let client = blocking::Client::create(definitions(), Config::new(Database::new(url)))
         .expect("the client");

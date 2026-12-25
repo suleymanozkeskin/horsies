@@ -117,6 +117,7 @@ impl CheckProblemCode {
             C::GraphTooManyNodes
             | C::GraphTooLarge
             | C::RunLimitKeyOfAnotherInput
+            | C::RunLimitKeyFieldNotTextOrInteger
             | C::RunLimitWaitCycle
             | C::LimitedWorkflowWithoutDeadline
             | C::SignalNameReserved
@@ -314,6 +315,7 @@ impl CheckProblemCode {
             CheckProblemCode::NodeInputTypeMismatch => CheckOrigin::Client,
             CheckProblemCode::TypeCannotCrossWire => CheckOrigin::Client,
             CheckProblemCode::RunLimitKeyOfAnotherInput => CheckOrigin::Client,
+            CheckProblemCode::RunLimitKeyFieldNotTextOrInteger => CheckOrigin::Client,
             CheckProblemCode::ScheduleInputDoesNotFit => CheckOrigin::Client,
             CheckProblemCode::EndHookInputTypeMismatch => CheckOrigin::Client,
             CheckProblemCode::DurableBodyReadsClock => CheckOrigin::Client,

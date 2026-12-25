@@ -195,12 +195,12 @@ fields = []
 python = "AnyHeldCall"
 rust = "AnyHeldCall"
 variants = [
-  { name = "HeldSend", kind = "SEND" }, { name = "HeldSendKeyed", kind = "SEND_KEYED" },
-  { name = "HeldSendBatch", kind = "SEND_BATCH" }, { name = "HeldSendBatchKeyed", kind = "SEND_BATCH_KEYED" },
-  { name = "HeldStart", kind = "START" }, { name = "HeldStartKeyed", kind = "START_KEYED" },
-  { name = "HeldStartBatch", kind = "START_BATCH" }, { name = "HeldStartBatchKeyed", kind = "START_BATCH_KEYED" },
+  { name = "HeldSend", kind = "SEND" }, { name = "HeldKeyedSend", kind = "SEND_KEYED" },
+  { name = "HeldBatchSend", kind = "SEND_BATCH" }, { name = "HeldKeyedBatchSend", kind = "SEND_BATCH_KEYED" },
+  { name = "HeldStart", kind = "START" }, { name = "HeldKeyedStart", kind = "START_KEYED" },
+  { name = "HeldBatchStart", kind = "START_BATCH" }, { name = "HeldKeyedBatchStart", kind = "START_BATCH_KEYED" },
   { name = "HeldSignal", kind = "SIGNAL" }, { name = "HeldSignalOrStart", kind = "SIGNAL_OR_START" },
-  { name = "HeldRerun", kind = "RERUN" }, { name = "HeldRerunKeyed", kind = "RERUN_KEYED" },
+  { name = "HeldRerun", kind = "RERUN" }, { name = "HeldKeyedRerun", kind = "RERUN_KEYED" },
 ]
 meaning = "A stored held call read back by HeldCall.parse, with its values left encoded: one variant per held verb. A rerun's source may be a task run or a workflow run (a language may split that variant in two, as Rust does)."
 

@@ -17,7 +17,7 @@ use crate::definitions::{
     ExecutionKind, OnStopRequest, PlaceReuseDelay, Queue, Retention, WhenFull,
 };
 use crate::graph_build::{BuildStopped, BuiltGraph};
-use crate::input_shape::InputShape;
+use crate::input_shape::{InputShape, MemberKind};
 use crate::reasons::{CallName, InvalidCall, InvalidCallCode};
 
 /// A time bound as the call gave it: a length after now (or after the due time) or an instant.
@@ -258,6 +258,8 @@ pub(crate) struct TaskEntry {
     /// What the scan of the body saw of the stop request, written by `#[horsies::task]`.
     pub(crate) stop_request: crate::definitions::StopRequestUse,
     pub(crate) input_shape: InputShape,
+    /// The kind of the member of the input that a name gives.
+    pub(crate) input_member_kind: fn(&str) -> MemberKind,
     pub(crate) input_type_check: Arc<dyn StoredValueTypeCheck>,
     pub(crate) outcome_type_check: Arc<dyn StoredValueTypeCheck>,
 }
@@ -309,6 +311,8 @@ pub(crate) struct WorkflowEntry {
     pub(crate) version: u16,
     pub(crate) kind: WorkflowKindEntry,
     pub(crate) input_shape: InputShape,
+    /// The kind of the member of the input that a name gives.
+    pub(crate) input_member_kind: fn(&str) -> MemberKind,
     pub(crate) input_type_check: Arc<dyn StoredValueTypeCheck>,
     pub(crate) outcome_type_check: Arc<dyn StoredValueTypeCheck>,
     pub(crate) site: DefinitionSite,

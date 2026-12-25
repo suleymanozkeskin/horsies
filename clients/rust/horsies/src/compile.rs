@@ -40,7 +40,7 @@ use crate::definitions::{
     BodyRead, Cap, ExecutionKind, OnStopRequest, PlaceReuseDelay, Retention, WhenFull,
 };
 use crate::graph_build::{BuildStopped, BuiltGraph};
-use crate::input_shape::InputShape;
+use crate::input_shape::{InputShape, MemberKind};
 use crate::registry::{
     CallSpecs, CodeScheduleEntry, DatabaseStepEntry, DurableFunctionSpecData, EndHookTargetData,
     ExecutionData, PatternData, Registry, RetryData, RetryPolicy, RunLimitData, ScheduleSetEntry,
@@ -451,28 +451,31 @@ fn binding_of(limit: &RunLimitData) -> RunLimitBinding {
     }
 }
 
-/// `RUN_LIMIT_KEY_OF_ANOTHER_INPUT` about `subject`, whose run limit `limit` has a key field that its input does not
-/// have. Pure.
+/// The problem of `subject`, whose run limit `limit` has a key field that its input does not have
+/// (`RUN_LIMIT_KEY_OF_ANOTHER_INPUT`), or that gives no text and no integer
+/// (`RUN_LIMIT_KEY_FIELD_NOT_TEXT_OR_INTEGER`). Pure.
 fn run_limit_key_problem(
     limit: Option<&RunLimitData>,
-    input: InputShape,
+    (input, member_kind): (InputShape, fn(&str) -> MemberKind),
     subject: CheckSubject,
     site: &DefinitionSite,
 ) -> Option<ClientCheckProblem> {
     let ScopeData::InputField { field, .. } = &limit?.scope else {
         return None;
     };
-    let lacks = input.lacks(field)?;
-    Some(
-        ClientCheckProblem::new(
+    let (code, cause) = match (input.lacks(field), member_kind(field).gives_no_key()) {
+        (Some(lacks), _) => (
             ClientCheckCode::RunLimitKeyOfAnotherInput,
-            subject,
-            &format!(
-                "the key of the run limit is the input field `{field}`, and the input does not have it: {lacks}"
-            ),
-        )
-        .with_location(site.location()),
-    )
+            format!("the input does not have it: {lacks}"),
+        ),
+        (None, Some(no_key)) => (
+            ClientCheckCode::RunLimitKeyFieldNotTextOrInteger,
+            format!("{no_key}; a key is a text or an integer"),
+        ),
+        (None, None) => return None,
+    };
+    let detail = format!("the key of the run limit is the input field `{field}`, and {cause}");
+    Some(ClientCheckProblem::new(code, subject, &detail).with_location(site.location()))
 }
 
 /// The `run_limit_key_problem` of each task and workflow version of `registry`. Pure.
@@ -482,14 +485,16 @@ fn run_limit_key_problems(registry: &Registry) -> Vec<ClientCheckProblem> {
             name: entry.name.to_owned(),
         };
         let limit = entry.spec.run_limit.as_ref();
-        run_limit_key_problem(limit, entry.input_shape, subject, &entry.site)
+        let input = (entry.input_shape, entry.input_member_kind);
+        run_limit_key_problem(limit, input, subject, &entry.site)
     });
     let of_workflows = registry.workflows.iter().filter_map(|entry| {
         let subject = CheckSubject::WorkflowVersion {
             name: entry.name.to_owned(),
             version: declared_version(entry.version),
         };
-        run_limit_key_problem(entry.run_limit(), entry.input_shape, subject, &entry.site)
+        let input = (entry.input_shape, entry.input_member_kind);
+        run_limit_key_problem(entry.run_limit(), input, subject, &entry.site)
     });
     of_tasks.chain(of_workflows).collect()
 }

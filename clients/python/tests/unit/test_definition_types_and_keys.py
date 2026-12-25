@@ -4,10 +4,12 @@ of a run limit, and the input of a task that an end hook of a graph node starts.
 from __future__ import annotations
 
 import enum
+import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import timedelta
-from typing import Any, NamedTuple, TypedDict
+from datetime import datetime, timedelta
+from decimal import Decimal
+from typing import Annotated, Any, Literal, NamedTuple, NotRequired, TypedDict
 
 import pytest
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field
@@ -169,6 +171,60 @@ def test_a_key_field_that_one_form_of_the_input_does_not_have_is_the_same_proble
 def test_the_key_field_of_an_input_with_no_closed_list_of_fields_is_not_judged(input_type: object) -> None:
     task = _task_with_input(input_type, LIMIT.per_key(field='tenant'))
     assert _host_problems(horsies.Definitions(tasks=(task,))) == []
+
+
+class Priority(enum.IntEnum):
+    HIGH = 1
+
+
+class Share(enum.Enum):
+    HALF = 0.5
+
+
+class OptionalKey(TypedDict):
+    tenant: NotRequired[str]
+
+
+class NoTotal(TypedDict, total=False):
+    tenant: str
+
+
+# SAFETY: `field_type` is a type expression, and Python 3.13 has no type for those.
+def _input_with_tenant(field_type: Any) -> Any:
+    """A record class whose field `tenant` has the type `field_type`."""
+    return dataclass(frozen=True)(type('KeyInput', (), {'__annotations__': {'tenant': field_type}, '__module__': __name__}))
+
+
+@pytest.mark.parametrize(
+    'field_type', [str, int, str | int, uuid.UUID, Decimal, datetime, Colour, Priority, Literal['a', 'b', 3], Annotated[str, 'x'], Any]
+)
+# SAFETY: `field_type` is a type expression, and Python 3.13 has no type for those.
+def test_a_key_field_whose_json_form_is_a_text_or_an_integer_is_no_problem(field_type: object) -> None:
+    task = _task_with_input(_input_with_tenant(field_type), LIMIT.per_key(field='tenant'))
+    assert _host_problems(horsies.Definitions(tasks=(task,))) == []
+
+
+@pytest.mark.parametrize(
+    ('input_type', 'cause'),
+    [
+        pytest.param(_input_with_tenant(float), 'its type is float', id='float'),
+        pytest.param(_input_with_tenant(bool), 'its type is bool', id='bool'),
+        pytest.param(_input_with_tenant(ClassInput), 'its type is ClassInput', id='nested-record'),
+        pytest.param(_input_with_tenant(list[str]), 'its type is list[str]', id='list'),
+        pytest.param(_input_with_tenant(dict[str, str]), 'its type is dict[str, str]', id='mapping'),
+        pytest.param(_input_with_tenant(str | None), 'its value can be `None`', id='none'),
+        pytest.param(_input_with_tenant(int | float), 'its type is float', id='union-with-a-float'),
+        pytest.param(_input_with_tenant(Share), 'its type is float', id='enum-of-floats'),
+        pytest.param(OptionalKey, 'the input can leave it out', id='not-required'),
+        pytest.param(NoTotal, 'the input can leave it out', id='typed-dict-with-no-total'),
+    ],
+)
+# SAFETY: `input_type` is a type expression, and Python 3.13 has no type for those.
+def test_a_key_field_that_gives_no_text_and_no_integer_is_its_own_problem(input_type: object, cause: str) -> None:
+    task = _task_with_input(input_type, LIMIT.per_key(field='tenant'))
+    ((code, detail),) = _host_problems(horsies.Definitions(tasks=(task,)))
+    assert code == 'RUN_LIMIT_KEY_FIELD_NOT_TEXT_OR_INTEGER'
+    assert cause in detail
 
 
 # --- the end hooks of a graph node

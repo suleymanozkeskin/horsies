@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use horsies::{
     AnyHeldCall, CallerConnection, CallerStatementError, Client, DurableFunction, DurableRunRef,
-    EncodedWorkflowRunRef, HeldAnswer, HeldStartKeyed, KeyedStartOutcome, Once, PublishedReadAnswer,
+    EncodedWorkflowRunRef, HeldAnswer, HeldKeyedStart, KeyedStartOutcome, Once, PublishedReadAnswer,
     Reason, RetryCondition, StartHeld, WorkflowRunId,
 };
 
@@ -49,7 +49,7 @@ fn saved_handle_error(detail: String) -> CheckoutOpsError {
 /// text of the held call.
 pub struct SavedOrderStart {
     pub held_call_text: String,
-    pub held: StartHeld<CheckoutRun, HeldStartKeyed<CheckoutRun>>,
+    pub held: StartHeld<CheckoutRun, HeldKeyedStart<CheckoutRun>>,
 }
 
 /// Inserts the order and holds the checkout start in the caller's open orders-database transaction (one outbox
@@ -109,7 +109,7 @@ pub async fn save_order_and_start_checkout<C: CallerConnection>(
 /// Reads the typed answer of the held checkout start after the transaction commits.
 pub async fn read_typed_start_answer(
     app: &Client,
-    held: &StartHeld<CheckoutRun, HeldStartKeyed<CheckoutRun>>,
+    held: &StartHeld<CheckoutRun, HeldKeyedStart<CheckoutRun>>,
 ) -> Result<OrderRunStatus, CheckoutOpsError> {
     match app.held_answer(&held.call).await {
         Ok(HeldAnswer::Resolved(KeyedStartOutcome::Started(started))) => {

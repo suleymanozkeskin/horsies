@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 
 if TYPE_CHECKING:
-    from ._outcomes import BatchSent, BatchSentOnCommit, BatchStarted, CallNotCommitted, CallNotCommittedYet, CallNotYetApplied, HeldRerun, HeldRerunKeyed, HeldSend, HeldSendBatch, HeldSendBatchKeyed, HeldSendKeyed, HeldStart, HeldStartBatch, HeldStartBatchKeyed, HeldStartKeyed, KeyConflict, MaybeBatchSent, MaybeBatchStarted, MaybeRerun, MaybeSent, MaybeSignaled, MaybeSignaledOrStarted, MaybeStarted, NotRead, NotRerun, NotSent, NotSignaled, NotSignaledOrStarted, NotStarted, Rerun, RerunHeld, RerunOnCommit, SendBatchHeld, SendHeld, Sent, SentOnCommit, SignalHeld, SignalOrStartHeld, Signaled, SignaledOpenRun, StartBatchHeld, StartHeld, Started, StartedWithSignal, _RerunSource, _SignalTarget
+    from ._outcomes import BatchSent, BatchSentOnCommit, BatchStarted, CallNotCommitted, CallNotCommittedYet, CallNotYetApplied, HeldRerun, HeldKeyedRerun, HeldSend, HeldBatchSend, HeldKeyedBatchSend, HeldKeyedSend, HeldStart, HeldBatchStart, HeldKeyedBatchStart, HeldKeyedStart, KeyConflict, MaybeBatchSent, MaybeBatchStarted, MaybeRerun, MaybeSent, MaybeSignaled, MaybeSignaledOrStarted, MaybeStarted, NotRead, NotRerun, NotSent, NotSignaled, NotSignaledOrStarted, NotStarted, Rerun, RerunHeld, RerunOnCommit, SendBatchHeld, SendHeld, Sent, SentOnCommit, SignalHeld, SignalOrStartHeld, Signaled, SignaledOpenRun, StartBatchHeld, StartHeld, Started, StartedWithSignal, _RerunSource, _SignalTarget
     from ._reasons import ApplyRefused, BatchItemKeyConflict, BatchItemRefused, BatchItemRunLimitFull, CallerTransactionFailed, DeployError, IdRangeClosed, InvalidCall, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, KeyRunEnding, OutcomeUnknowable, RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunDroppedByRetention, RunLimitFull, RunNotFound, RunOfAnotherDefinition, SignalBufferFull, SignalDedupKeyConflict, TransientError, ValueErased
     from ._transaction_codes import HeldAnswerDeploy, HeldAnswerInvalid, HeldAnswerTransient, OutboxCallCallerCause, OutboxCallDeploy, OutboxCallInvalid, TxRerunCallerCause, TxRerunDeploy, TxRerunInvalid, TxKeyedRerunCallerCause, TxKeyedRerunDeploy, TxKeyedRerunInvalid, TxBatchSendCallerCause, TxBatchSendDeploy, TxBatchSendInvalid, TxKeyedBatchSendCallerCause, TxKeyedBatchSendDeploy, TxKeyedBatchSendInvalid, TxSendCallerCause, TxSendDeploy, TxSendInvalid, TxKeyedSendCallerCause, TxKeyedSendDeploy, TxKeyedSendInvalid, TxSignalCallerCause, TxSignalDeploy, TxSignalInvalid, TxSignalOrStartCallerCause, TxSignalOrStartDeploy, TxSignalOrStartInvalid, TxBatchStartCallerCause, TxBatchStartDeploy, TxBatchStartInvalid, TxStartCallerCause, TxStartDeploy, TxStartInvalid, TxKeyedStartCallerCause, TxKeyedStartDeploy, TxKeyedStartInvalid
 
@@ -39,19 +39,19 @@ type HeldAnswerOutcome[A] = A | CallNotCommittedYet | CallNotYetApplied | CallNo
 
 type TxSendOutcome[R] = SentOnCommit[R] | NotSent[CallerTransactionFailed[TxSendCallerCause]] | NotSent[InvalidCall[TxSendInvalid]] | NotSent[DeployError[TxSendDeploy]]
 
-type TxKeyedSendOutcome[R] = SendHeld[R, HeldSendKeyed[R]] | NotSent[CallerTransactionFailed[TxKeyedSendCallerCause]] | NotSent[InvalidCall[TxKeyedSendInvalid]] | NotSent[DeployError[TxKeyedSendDeploy]]
+type TxKeyedSendOutcome[R] = SendHeld[R, HeldKeyedSend[R]] | NotSent[CallerTransactionFailed[TxKeyedSendCallerCause]] | NotSent[InvalidCall[TxKeyedSendInvalid]] | NotSent[DeployError[TxKeyedSendDeploy]]
 
 type TxBatchSendOutcome[R] = BatchSentOnCommit[R] | NotSent[BatchItemRefused] | NotSent[CallerTransactionFailed[TxBatchSendCallerCause]] | NotSent[InvalidCall[TxBatchSendInvalid]] | NotSent[DeployError[TxBatchSendDeploy]]
 
-type TxKeyedBatchSendOutcome[R] = SendBatchHeld[R, HeldSendBatchKeyed[R]] | NotSent[BatchItemRefused] | NotSent[CallerTransactionFailed[TxKeyedBatchSendCallerCause]] | NotSent[InvalidCall[TxKeyedBatchSendInvalid]] | NotSent[DeployError[TxKeyedBatchSendDeploy]]
+type TxKeyedBatchSendOutcome[R] = SendBatchHeld[R, HeldKeyedBatchSend[R]] | NotSent[BatchItemRefused] | NotSent[CallerTransactionFailed[TxKeyedBatchSendCallerCause]] | NotSent[InvalidCall[TxKeyedBatchSendInvalid]] | NotSent[DeployError[TxKeyedBatchSendDeploy]]
 
 type TxStartOutcome[R] = StartHeld[R, HeldStart[R]] | NotStarted[CallerTransactionFailed[TxStartCallerCause]] | NotStarted[InvalidCall[TxStartInvalid]] | NotStarted[DeployError[TxStartDeploy]]
 
-type TxKeyedStartOutcome[R] = StartHeld[R, HeldStartKeyed[R]] | NotStarted[CallerTransactionFailed[TxKeyedStartCallerCause]] | NotStarted[InvalidCall[TxKeyedStartInvalid]] | NotStarted[DeployError[TxKeyedStartDeploy]]
+type TxKeyedStartOutcome[R] = StartHeld[R, HeldKeyedStart[R]] | NotStarted[CallerTransactionFailed[TxKeyedStartCallerCause]] | NotStarted[InvalidCall[TxKeyedStartInvalid]] | NotStarted[DeployError[TxKeyedStartDeploy]]
 
-type TxBatchStartOutcome[R] = StartBatchHeld[R, HeldStartBatch[R]] | NotStarted[BatchItemRefused] | NotStarted[CallerTransactionFailed[TxBatchStartCallerCause]] | NotStarted[InvalidCall[TxBatchStartInvalid]] | NotStarted[DeployError[TxBatchStartDeploy]]
+type TxBatchStartOutcome[R] = StartBatchHeld[R, HeldBatchStart[R]] | NotStarted[BatchItemRefused] | NotStarted[CallerTransactionFailed[TxBatchStartCallerCause]] | NotStarted[InvalidCall[TxBatchStartInvalid]] | NotStarted[DeployError[TxBatchStartDeploy]]
 
-type TxKeyedBatchStartOutcome[R] = StartBatchHeld[R, HeldStartBatchKeyed[R]] | NotStarted[BatchItemRefused] | NotStarted[CallerTransactionFailed[TxBatchStartCallerCause]] | NotStarted[InvalidCall[TxBatchStartInvalid]] | NotStarted[DeployError[TxBatchStartDeploy]]
+type TxKeyedBatchStartOutcome[R] = StartBatchHeld[R, HeldKeyedBatchStart[R]] | NotStarted[BatchItemRefused] | NotStarted[CallerTransactionFailed[TxBatchStartCallerCause]] | NotStarted[InvalidCall[TxBatchStartInvalid]] | NotStarted[DeployError[TxBatchStartDeploy]]
 
 type TxSignalOutcome[S] = SignalHeld[S] | NotSignaled[CallerTransactionFailed[TxSignalCallerCause]] | NotSignaled[InvalidCall[TxSignalInvalid]] | NotSignaled[DeployError[TxSignalDeploy]]
 
@@ -61,23 +61,23 @@ type TxTaskRerunOutcome[R] = RerunOnCommit[R] | _RerunSource | NotRerun[CallerTr
 
 type TxWorkflowRerunOutcome[R] = RerunOnCommit[R] | _RerunSource | NotRerun[RerunSourceIsChild] | NotRerun[CallerTransactionFailed[TxRerunCallerCause]] | NotRerun[InvalidCall[TxRerunInvalid]] | NotRerun[DeployError[TxRerunDeploy]]
 
-type TxKeyedRerunOutcome[R] = RerunHeld[R, HeldRerunKeyed[R]] | _RerunSource | NotRerun[RerunSourceIsChild] | NotRerun[CallerTransactionFailed[TxKeyedRerunCallerCause]] | NotRerun[InvalidCall[TxKeyedRerunInvalid]] | NotRerun[DeployError[TxKeyedRerunDeploy]]
+type TxKeyedRerunOutcome[R] = RerunHeld[R, HeldKeyedRerun[R]] | _RerunSource | NotRerun[RerunSourceIsChild] | NotRerun[CallerTransactionFailed[TxKeyedRerunCallerCause]] | NotRerun[InvalidCall[TxKeyedRerunInvalid]] | NotRerun[DeployError[TxKeyedRerunDeploy]]
 
 type OutboxSendOutcome[R] = SendHeld[R, HeldSend[R]] | NotSent[CallerTransactionFailed[OutboxCallCallerCause]] | NotSent[InvalidCall[OutboxCallInvalid]] | NotSent[DeployError[OutboxCallDeploy]]
 
-type OutboxKeyedSendOutcome[R] = SendHeld[R, HeldSendKeyed[R]] | NotSent[CallerTransactionFailed[OutboxCallCallerCause]] | NotSent[InvalidCall[OutboxCallInvalid]] | NotSent[DeployError[OutboxCallDeploy]]
+type OutboxKeyedSendOutcome[R] = SendHeld[R, HeldKeyedSend[R]] | NotSent[CallerTransactionFailed[OutboxCallCallerCause]] | NotSent[InvalidCall[OutboxCallInvalid]] | NotSent[DeployError[OutboxCallDeploy]]
 
-type OutboxBatchSendOutcome[R] = SendBatchHeld[R, HeldSendBatch[R]] | NotSent[BatchItemRefused] | NotSent[CallerTransactionFailed[OutboxCallCallerCause]] | NotSent[InvalidCall[OutboxCallInvalid]] | NotSent[DeployError[OutboxCallDeploy]]
+type OutboxBatchSendOutcome[R] = SendBatchHeld[R, HeldBatchSend[R]] | NotSent[BatchItemRefused] | NotSent[CallerTransactionFailed[OutboxCallCallerCause]] | NotSent[InvalidCall[OutboxCallInvalid]] | NotSent[DeployError[OutboxCallDeploy]]
 
-type OutboxKeyedBatchSendOutcome[R] = SendBatchHeld[R, HeldSendBatchKeyed[R]] | NotSent[BatchItemRefused] | NotSent[CallerTransactionFailed[OutboxCallCallerCause]] | NotSent[InvalidCall[OutboxCallInvalid]] | NotSent[DeployError[OutboxCallDeploy]]
+type OutboxKeyedBatchSendOutcome[R] = SendBatchHeld[R, HeldKeyedBatchSend[R]] | NotSent[BatchItemRefused] | NotSent[CallerTransactionFailed[OutboxCallCallerCause]] | NotSent[InvalidCall[OutboxCallInvalid]] | NotSent[DeployError[OutboxCallDeploy]]
 
 type OutboxStartOutcome[R] = StartHeld[R, HeldStart[R]] | NotStarted[CallerTransactionFailed[OutboxCallCallerCause]] | NotStarted[InvalidCall[OutboxCallInvalid]] | NotStarted[DeployError[OutboxCallDeploy]]
 
-type OutboxKeyedStartOutcome[R] = StartHeld[R, HeldStartKeyed[R]] | NotStarted[CallerTransactionFailed[OutboxCallCallerCause]] | NotStarted[InvalidCall[OutboxCallInvalid]] | NotStarted[DeployError[OutboxCallDeploy]]
+type OutboxKeyedStartOutcome[R] = StartHeld[R, HeldKeyedStart[R]] | NotStarted[CallerTransactionFailed[OutboxCallCallerCause]] | NotStarted[InvalidCall[OutboxCallInvalid]] | NotStarted[DeployError[OutboxCallDeploy]]
 
-type OutboxBatchStartOutcome[R] = StartBatchHeld[R, HeldStartBatch[R]] | NotStarted[BatchItemRefused] | NotStarted[CallerTransactionFailed[OutboxCallCallerCause]] | NotStarted[InvalidCall[OutboxCallInvalid]] | NotStarted[DeployError[OutboxCallDeploy]]
+type OutboxBatchStartOutcome[R] = StartBatchHeld[R, HeldBatchStart[R]] | NotStarted[BatchItemRefused] | NotStarted[CallerTransactionFailed[OutboxCallCallerCause]] | NotStarted[InvalidCall[OutboxCallInvalid]] | NotStarted[DeployError[OutboxCallDeploy]]
 
-type OutboxKeyedBatchStartOutcome[R] = StartBatchHeld[R, HeldStartBatchKeyed[R]] | NotStarted[BatchItemRefused] | NotStarted[CallerTransactionFailed[OutboxCallCallerCause]] | NotStarted[InvalidCall[OutboxCallInvalid]] | NotStarted[DeployError[OutboxCallDeploy]]
+type OutboxKeyedBatchStartOutcome[R] = StartBatchHeld[R, HeldKeyedBatchStart[R]] | NotStarted[BatchItemRefused] | NotStarted[CallerTransactionFailed[OutboxCallCallerCause]] | NotStarted[InvalidCall[OutboxCallInvalid]] | NotStarted[DeployError[OutboxCallDeploy]]
 
 type OutboxSignalOutcome[S] = SignalHeld[S] | NotSignaled[CallerTransactionFailed[OutboxCallCallerCause]] | NotSignaled[InvalidCall[OutboxCallInvalid]] | NotSignaled[DeployError[OutboxCallDeploy]]
 
@@ -85,10 +85,10 @@ type OutboxSignalOrStartOutcome[R, S] = SignalOrStartHeld[R, S] | NotSignaledOrS
 
 type OutboxRerunOutcome[R] = RerunHeld[R, HeldRerun[R]] | NotRerun[CallerTransactionFailed[OutboxCallCallerCause]] | NotRerun[InvalidCall[OutboxCallInvalid]] | NotRerun[DeployError[OutboxCallDeploy]]
 
-type OutboxKeyedRerunOutcome[R] = RerunHeld[R, HeldRerunKeyed[R]] | NotRerun[CallerTransactionFailed[OutboxCallCallerCause]] | NotRerun[InvalidCall[OutboxCallInvalid]] | NotRerun[DeployError[OutboxCallDeploy]]
+type OutboxKeyedRerunOutcome[R] = RerunHeld[R, HeldKeyedRerun[R]] | NotRerun[CallerTransactionFailed[OutboxCallCallerCause]] | NotRerun[InvalidCall[OutboxCallInvalid]] | NotRerun[DeployError[OutboxCallDeploy]]
 
 
 # The names that the type aliases above read when the codec expands them at run time.
-from horsies._outcomes import BatchSent, BatchSentOnCommit, BatchStarted, CallNotCommitted, CallNotCommittedYet, CallNotYetApplied, HeldRerun, HeldRerunKeyed, HeldSend, HeldSendBatch, HeldSendBatchKeyed, HeldSendKeyed, HeldStart, HeldStartBatch, HeldStartBatchKeyed, HeldStartKeyed, KeyConflict, MaybeBatchSent, MaybeBatchStarted, MaybeRerun, MaybeSent, MaybeSignaled, MaybeSignaledOrStarted, MaybeStarted, NotRead, NotRerun, NotSent, NotSignaled, NotSignaledOrStarted, NotStarted, Rerun, RerunHeld, RerunOnCommit, SendBatchHeld, SendHeld, Sent, SentOnCommit, SignalHeld, SignalOrStartHeld, Signaled, SignaledOpenRun, StartBatchHeld, StartHeld, Started, StartedWithSignal, _RerunSource, _SignalTarget  # noqa: E402
+from horsies._outcomes import BatchSent, BatchSentOnCommit, BatchStarted, CallNotCommitted, CallNotCommittedYet, CallNotYetApplied, HeldRerun, HeldKeyedRerun, HeldSend, HeldBatchSend, HeldKeyedBatchSend, HeldKeyedSend, HeldStart, HeldBatchStart, HeldKeyedBatchStart, HeldKeyedStart, KeyConflict, MaybeBatchSent, MaybeBatchStarted, MaybeRerun, MaybeSent, MaybeSignaled, MaybeSignaledOrStarted, MaybeStarted, NotRead, NotRerun, NotSent, NotSignaled, NotSignaledOrStarted, NotStarted, Rerun, RerunHeld, RerunOnCommit, SendBatchHeld, SendHeld, Sent, SentOnCommit, SignalHeld, SignalOrStartHeld, Signaled, SignaledOpenRun, StartBatchHeld, StartHeld, Started, StartedWithSignal, _RerunSource, _SignalTarget  # noqa: E402
 from horsies._reasons import ApplyRefused, BatchItemKeyConflict, BatchItemRefused, BatchItemRunLimitFull, CallerTransactionFailed, DeployError, IdRangeClosed, InvalidCall, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, KeyRunEnding, OutcomeUnknowable, RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunDroppedByRetention, RunLimitFull, RunNotFound, RunOfAnotherDefinition, SignalBufferFull, SignalDedupKeyConflict, TransientError, ValueErased  # noqa: E402
 from horsies._transaction_codes import HeldAnswerDeploy, HeldAnswerInvalid, HeldAnswerTransient, OutboxCallCallerCause, OutboxCallDeploy, OutboxCallInvalid, TxRerunCallerCause, TxRerunDeploy, TxRerunInvalid, TxKeyedRerunCallerCause, TxKeyedRerunDeploy, TxKeyedRerunInvalid, TxBatchSendCallerCause, TxBatchSendDeploy, TxBatchSendInvalid, TxKeyedBatchSendCallerCause, TxKeyedBatchSendDeploy, TxKeyedBatchSendInvalid, TxSendCallerCause, TxSendDeploy, TxSendInvalid, TxKeyedSendCallerCause, TxKeyedSendDeploy, TxKeyedSendInvalid, TxSignalCallerCause, TxSignalDeploy, TxSignalInvalid, TxSignalOrStartCallerCause, TxSignalOrStartDeploy, TxSignalOrStartInvalid, TxBatchStartCallerCause, TxBatchStartDeploy, TxBatchStartInvalid, TxStartCallerCause, TxStartDeploy, TxStartInvalid, TxKeyedStartCallerCause, TxKeyedStartDeploy, TxKeyedStartInvalid  # noqa: E402

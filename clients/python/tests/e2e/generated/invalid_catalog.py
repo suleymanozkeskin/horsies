@@ -157,6 +157,7 @@ NOT_MET_CHECK_CODES: Final[dict[str, str]] = {
     'RECORD_FUNCTION_CALLS_HORSIES': GRAMMAR_HAS_NONE + 'a recorded value (`record`; a later grammar extension adds it)',
     'RECORD_FUNCTION_DOES_IO': GRAMMAR_HAS_NONE + 'a recorded value (`record`; a later grammar extension adds it)',
     'RUN_LIMIT_KEY_OF_ANOTHER_INPUT': NOT_BUILT + '; a run limit keyed by a field that the input does not have',
+    'RUN_LIMIT_KEY_FIELD_NOT_TEXT_OR_INTEGER': NOT_BUILT + '; a run limit keyed by an optional field, or by a field that is no text and no integer',
     'NODE_INPUT_TYPE_MISMATCH': NOT_BUILT + '; a graph node with a static input of another type than the input type of its task or workflow (the palette graph builds node inputs from the generated work)',
     'RECORD_UNION_MEMBERS_OVERLAP': NOT_BUILT + '; a union of two records of one shape in a declared type (the palette types hold no record union)',
     'UNION_MEMBERS_SHARE_JSON_FORM': NOT_BUILT + '; a union of two value types with one JSON form (the palette types hold no such union)',

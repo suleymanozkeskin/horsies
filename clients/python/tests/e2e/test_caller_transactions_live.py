@@ -508,7 +508,7 @@ async def _after_commit_task_send(
         run = outcome.run
     else:
         assert isinstance(outcome, horsies.SendHeld), outcome
-        assert isinstance(outcome.call, horsies.HeldSendKeyed if keyed else horsies.HeldSend), outcome.call
+        assert isinstance(outcome.call, horsies.HeldKeyedSend if keyed else horsies.HeldSend), outcome.call
         answer = await _answer_of(app, outcome.call, env)
         assert isinstance(answer, horsies.Sent) and not answer.already_sent, answer
         assert answer.run.id == outcome.run.id
@@ -617,7 +617,7 @@ async def test_a_refused_held_call_reaches_the_notice_handler_once(live_env: Liv
     horsies applied gives none."""
     label = f'send-refused-notice-{form.name}'
     async with _app_of(live_env) as app:
-        held: list[horsies.SendHeld[horsies.AnyTaskRunRef, horsies.HeldSendKeyed[horsies.AnyTaskRunRef]]] = []
+        held: list[horsies.SendHeld[horsies.AnyTaskRunRef, horsies.HeldKeyedSend[horsies.AnyTaskRunRef]]] = []
         for data in (_effect(live_env, label), _effect(live_env, f'{label}-other')):
             outcome = await _in_psycopg_transaction(
                 app, live_env, form, True, lambda tx, data=data: tx.after_commit.send_keyed(tx_effect, data, key=_key(label))
@@ -660,7 +660,7 @@ async def test_send_batch_in_a_caller_transaction(live_env: LiveEnv, form: Form,
                 refs = outcome.runs
             else:
                 assert isinstance(outcome, horsies.SendBatchHeld), outcome
-                assert isinstance(outcome.call, horsies.HeldSendBatchKeyed if keyed else horsies.HeldSendBatch)
+                assert isinstance(outcome.call, horsies.HeldKeyedBatchSend if keyed else horsies.HeldBatchSend)
                 if commit:
                     answer = await _answer_of(app, outcome.call, live_env)
                     assert isinstance(answer, horsies.BatchSent), answer
@@ -704,7 +704,7 @@ async def test_start_in_a_caller_transaction(live_env: LiveEnv, form: Form, keye
 
             held = await _in_psycopg_transaction(app, live_env, form, commit, call)
             assert isinstance(held, horsies.StartHeld), held
-            assert isinstance(held.call, horsies.HeldStartKeyed if keyed else horsies.HeldStart), held.call
+            assert isinstance(held.call, horsies.HeldKeyedStart if keyed else horsies.HeldStart), held.call
             if commit:
                 answer = await _answer_of(app, held.call, live_env)
                 assert isinstance(answer, horsies.Started) and not answer.already_started, answer
@@ -744,7 +744,7 @@ async def test_start_batch_in_a_caller_transaction(live_env: LiveEnv, form: Form
 
             held = await _in_psycopg_transaction(app, live_env, form, commit, call)
             assert isinstance(held, horsies.StartBatchHeld), held
-            assert isinstance(held.call, horsies.HeldStartBatchKeyed if keyed else horsies.HeldStartBatch)
+            assert isinstance(held.call, horsies.HeldKeyedBatchStart if keyed else horsies.HeldBatchStart)
             if commit:
                 answer = await _answer_of(app, held.call, live_env)
                 assert isinstance(answer, horsies.BatchStarted), answer
@@ -999,7 +999,7 @@ async def test_rerun_in_a_caller_transaction(live_env: LiveEnv, form: Form, keye
                 new_run = outcome.run
             else:
                 assert isinstance(outcome, horsies.RerunHeld), outcome
-                assert isinstance(outcome.call, horsies.HeldRerunKeyed if keyed else horsies.HeldRerun)
+                assert isinstance(outcome.call, horsies.HeldKeyedRerun if keyed else horsies.HeldRerun)
                 new_run = outcome.run
                 if commit:
                     answer = await _answer_of(app, outcome.call, live_env)
@@ -1250,14 +1250,14 @@ async def test_a_stored_held_call_text_gives_the_same_answer_in_another_app(live
         assert isinstance(graph_held, horsies.StartHeld)
 
         parsed_task = horsies.HeldCall.parse(task_held.call.to_text())
-        assert isinstance(parsed_task, horsies.Ok) and isinstance(parsed_task.value, horsies.HeldSendKeyed)
+        assert isinstance(parsed_task, horsies.Ok) and isinstance(parsed_task.value, horsies.HeldKeyedSend)
         task_answer = await _answer_of(other, parsed_task.value, live_env)
         assert isinstance(task_answer, horsies.Sent), task_answer
         assert task_answer.run.id == task_held.run.id
         assert task_answer.run.task_name == tx_effect.name
 
         parsed_flow = horsies.HeldCall.parse(flow_held.call.to_text())
-        assert isinstance(parsed_flow, horsies.Ok) and isinstance(parsed_flow.value, horsies.HeldStartKeyed)
+        assert isinstance(parsed_flow, horsies.Ok) and isinstance(parsed_flow.value, horsies.HeldKeyedStart)
         flow_answer = await _answer_of(other, parsed_flow.value, live_env)
         assert isinstance(flow_answer, horsies.Started), flow_answer
         assert isinstance(flow_answer.run, horsies.DurableRunRef)

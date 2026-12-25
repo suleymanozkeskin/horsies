@@ -3,10 +3,11 @@
 
 from __future__ import annotations
 
+import enum
 import types
 import typing
-from collections.abc import Sequence
-from typing import TYPE_CHECKING, Any, cast, get_args, get_origin
+from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Final, Literal, cast, get_args, get_origin
 
 from horsies._catalog.catalog import CheckProblemCode
 from horsies._reasons import HorsiesDefect
@@ -21,7 +22,9 @@ from horsies.core.codec import (
     extract_signal_reply_type,
     is_never_type,
     is_none_type,
+    is_record_class,
     member_names_of_wire_type,
+    member_type_of_record,
     unwrap_type,
 )
 
@@ -70,6 +73,17 @@ def _check_run_limit_key(
                 site,
             )
         )
+        return
+    no_key = _field_gives_no_key(input_type, field)
+    if no_key is not None:
+        problems.append(
+            host_problem(
+                CheckProblemCode.RUN_LIMIT_KEY_FIELD_NOT_TEXT_OR_INTEGER,
+                subject,
+                f'the key of the run limit is the input field `{field}`, and {no_key}; a key is a text or an integer',
+                site,
+            )
+        )
 
 
 # SAFETY: `input_type` is the declared input type of a definition, in any annotation form.
@@ -87,6 +101,64 @@ def _input_that_lacks(input_type: object, field: str) -> str | None:
             name = part.__name__ if isinstance(part, type) else repr(part)
             return f'{name} has {", ".join(names)}' if names else f'{name} has no fields'
     return None
+
+
+# SAFETY: `input_type` is the declared input type of a definition, in any annotation form.
+def _field_gives_no_key(input_type: object, field: str) -> str | None:
+    """Why a value of the top-level field `field` can be no text and no integer in the JSON form of the input. `None`:
+    each value of it is one, or the type does not tell (`Any`, a type variable)."""
+    pending = [input_type]
+    while pending:
+        part = unwrap_type(pending.pop())
+        if get_origin(part) in (typing.Union, types.UnionType):
+            pending.extend(member for member in get_args(part) if not is_none_type(member))
+            continue
+        declared = member_type_of_record(part, field)
+        if declared is None:
+            continue
+        if get_origin(declared) is typing.NotRequired or field in getattr(part, '__optional_keys__', ()):
+            return 'the input can leave it out'
+        refused = _type_gives_no_key(declared)
+        if refused is not None:
+            return refused
+    return None
+
+
+_CONTAINER_TYPES: Final[tuple[object, ...]] = (
+    list, tuple, set, frozenset, dict, Sequence, Mapping, typing.Sequence, typing.Mapping,
+)
+
+
+# SAFETY: `declared` is the type of a field, in any annotation form.
+def _type_gives_no_key(declared: object) -> str | None:
+    """Why a value of the type `declared` can be no text and no integer in JSON, or `None` as in `_field_gives_no_key`."""
+    pending = [declared]
+    while pending:
+        part = unwrap_type(pending.pop())
+        origin = get_origin(part)
+        if is_none_type(part):
+            return 'its value can be `None`'
+        if origin in (typing.Union, types.UnionType):
+            pending.extend(get_args(part))
+        elif part is bool or part is float or is_record_class(origin or part):
+            return f'its type is {_type_name(part)}'
+        elif any(known in (part, origin) for known in _CONTAINER_TYPES):
+            return f'its type is {_type_name(part)}'
+        elif origin is Literal:
+            pending.extend(_type_of_value(value) for value in get_args(part))
+        elif isinstance(part, type) and issubclass(part, enum.Enum):
+            pending.extend(_type_of_value(member.value) for member in part)
+    return None
+
+
+# SAFETY: `value` is a literal value or the value of an enum member, of any type.
+def _type_of_value(value: object) -> object:
+    return None if value is None else type(value)
+
+
+# SAFETY: `part` is a type expression.
+def _type_name(part: object) -> str:
+    return part.__name__ if isinstance(part, type) and get_origin(part) is None else repr(part)
 
 
 def end_hook_input_problems(

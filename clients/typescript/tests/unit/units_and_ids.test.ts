@@ -210,8 +210,8 @@ describe("opaque text IDs, parsers, and refs via native bridge", () => {
   const sampleChangeToken = encodeOpaqueTextForm("ct_", 1, 6, stateChangeTokenBody);
   const samplePageCursor = encodeOpaqueTextForm("pc_", 1, 7, Uint8Array.from([5, 6, 7, 8]));
   // The current form of a held call text (version 4) with a storage tag that no storage has, and a newer form.
-  const sampleDeferredCall = encodeOpaqueTextForm("dc_", 1, 8, Uint8Array.from([4, 99, 1]));
-  const newerDeferredCall = encodeOpaqueTextForm("dc_", 1, 8, Uint8Array.from([9, 10, 11]));
+  const sampleHeldCall = encodeOpaqueTextForm("dc_", 1, 8, Uint8Array.from([4, 99, 1]));
+  const newerHeldCall = encodeOpaqueTextForm("dc_", 1, 8, Uint8Array.from([9, 10, 11]));
 
   it("round-trips TaskRunId and rejects malformed or wrong-kind text", () => {
     assert.ok(formattedTaskRunId.startsWith("tr_"));
@@ -383,12 +383,12 @@ describe("opaque text IDs, parsers, and refs via native bridge", () => {
   // held call: `tests/integration/caller_tx_and_subsurfaces.test.ts` reads real texts back. A framed text with a made-up
   // payload is refused, and so are a malformed text and a text of another kind.
   it("rejects a made-up, a malformed and a wrong-kind HeldCall text", () => {
-    const madeUp = HeldCall.parse(sampleDeferredCall);
+    const madeUp = HeldCall.parse(sampleHeldCall);
 
     assert.equal(madeUp.kind, "ERR");
     assert.equal(madeUp.error.code, "TEXT_FORM_MALFORMED");
 
-    const newer = HeldCall.parse(newerDeferredCall);
+    const newer = HeldCall.parse(newerHeldCall);
 
     assert.equal(newer.kind, "ERR");
     assert.equal(newer.error.code, "TEXT_FROM_NEWER_FORMAT");

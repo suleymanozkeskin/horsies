@@ -1752,6 +1752,81 @@ fn a_run_limit_whose_key_field_is_no_member_of_the_input_is_refused_with_the_mem
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct FractionKeyIn {
+    weight: f64,
+    tenant: Option<String>,
+}
+
+struct FractionKeyTask;
+#[horsies::task]
+impl Task for FractionKeyTask {
+    const NAME: &'static str = "fraction_key_task";
+    type Input = FractionKeyIn;
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30))
+            .queue(Q_DEFAULT)
+            .run_limit(LIMIT_REFUSE.per_key("weight"))
+    }
+    async fn run(_attempt: Attempt, _input: FractionKeyIn) -> Result<(), AttemptStop<NoError>> {
+        Ok(())
+    }
+}
+
+struct OptionalKeyGraph;
+impl Graph for OptionalKeyGraph {
+    const NAME: &'static str = "optional_key_graph";
+    const VERSION: u16 = 1;
+    const BODY_FACTS: BodyFacts = BodyFacts::written_by_workflow_attribute();
+    type Input = FractionKeyIn;
+    type Output = ();
+    fn spec() -> GraphSpec<Self> {
+        let check_input = FractionKeyIn {
+            weight: 1.5,
+            tenant: Some("a".to_owned()),
+        };
+        GraphSpec::new(Execution::Shared, RunDeadline::NoDeadline, check_input)
+            .queue(Q_DEFAULT)
+            .run_limit(LIMIT_REFUSE.per_key("tenant"))
+    }
+    fn build(g: &mut GraphBuilder, _input: FractionKeyIn) -> GraphEnd<()> {
+        let work = g.task("work", HighQueueTask::call(()));
+        g.end(&work, AllOf::new().completed(&work))
+    }
+}
+
+#[test]
+fn a_run_limit_whose_key_field_gives_no_text_and_no_integer_is_refused_with_the_cause() {
+    let cases = [
+        (
+            Definitions::new().task::<FractionKeyTask>(),
+            "task fraction_key_task",
+            "a number with a fraction",
+        ),
+        (
+            Definitions::new()
+                .task::<HighQueueTask>()
+                .graph::<OptionalKeyGraph>(),
+            "workflow optional_key_graph version 1",
+            "it is optional",
+        ),
+    ];
+    for (definitions, subject, cause) in cases {
+        let err = horsies::check(&definitions).expect_err("the key field is refused");
+        assert_eq!(
+            codes_and_subjects(&err),
+            [(
+                CheckProblemCode::RunLimitKeyFieldNotTextOrInteger,
+                subject.to_owned()
+            )],
+            "{err:?}"
+        );
+        assert!(err.problems[0].detail.contains(cause), "{err:?}");
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 struct Unencodable;
 

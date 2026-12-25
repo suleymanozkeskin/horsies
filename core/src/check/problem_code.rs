@@ -106,6 +106,11 @@ pub enum CheckProblemCode {
     /// The check problem `RUN_LIMIT_KEY_OF_ANOTHER_INPUT`.
     #[code_catalog(remedy = "Key the run limit by a field of this definition's own input type.")]
     RunLimitKeyOfAnotherInput,
+    /// The key field of a run limit has a type that gives no key: no text and no integer, or a field that an input can leave out.
+    #[code_catalog(
+        remedy = "Key the run limit by a field that each input has and whose type is a text or an integer."
+    )]
+    RunLimitKeyFieldNotTextOrInteger,
     /// The check problem `RUN_LIMIT_WAIT_CYCLE`.
     #[code_catalog(
         remedy = "Break the cycle: a run that holds a place of one limit must not wait for a run that needs a place of the same limits; drop one limit or one wait."
