@@ -2,6 +2,7 @@
 // `"horsies/no-dropped-result": "error"` (README.md).
 
 import manifest from "../package.json" with { type: "json" };
+import { implementReturnType } from "./implement-return-type.ts";
 import { noDefaultValueOnClosedUnion } from "./no-default-value-on-closed-union.ts";
 import { noDroppedResult } from "./no-dropped-result.ts";
 import { noMadeUpFact } from "./no-made-up-fact.ts";
@@ -26,6 +27,7 @@ const pluginObject = {
     "no-made-up-fact": noMadeUpFact,
     "no-default-value-on-closed-union": noDefaultValueOnClosedUnion,
     "only-defects-thrown": onlyDefectsThrown,
+    "implement-return-type": implementReturnType,
   },
 };
 

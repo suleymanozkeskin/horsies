@@ -16,11 +16,11 @@ tags: [workers, hooks, child process, startup]
 | When | After the child imported the app and before it takes work. |
 | Event loop | An `async def` hook runs on the event loop of the child, the loop of its `async def` bodies. So an async client that the hook builds belongs to that loop. A `def` hook runs on a thread. |
 | Bound | `max_duration` (required). A hook that passes it fails. |
-| Failure | A hook that raises or passes `max_duration` stops the child. The worker refuses to start: `horsies worker` prints `worker refused (CHILD_START_HOOK_FAILED)` and exits with the code 3 (`DEPLOYMENT_PROBLEM`). A hook that fails in a replacement child stops a running worker with the same line and exit code. |
+| Failure | A hook that raises or passes `max_duration` stops the child. The worker refuses to start: `horsies worker` prints `worker refused (CHILD_START_HOOK_FAILED)` and exits with the code 3 (`DEPLOYMENT_PROBLEM`). A hook that fails in a replacement child stops a running worker with the same line and exit code. A hook that fails only in the handler child does not stop the worker: that child stays down until the worker restarts, and the events for the handlers are dropped. |
 
 There is no hook for the end of a child. A child that stops in order runs its `atexit` handlers and flushes its standard streams, for at most 10 seconds. A child that the worker kills does neither.
 
-Use the hook for work that each child process needs once, before its first task: open a connection pool, warm a cache, load a model. Keep what it builds in a variable of a module that the bodies import. Do not open an async pool in a body on its first use: its background tasks then count as tasks of that body, and the attempt waits for them. See [Tasks That the Body Leaves](/horsies/workers/shared-async-tasks/#tasks-that-the-body-leaves). A child process is a new process that imports the app again. It shares no memory and no connection with the worker process. Keep imports of the app module free of work that opens connections: the worker process and every child import the same module.
+Use the hook for work that each child process needs once, before its first task: open a connection pool, warm a cache, load a model. Keep what it builds in a variable of a module that the bodies import. Do not open an async pool in a body on its first use: its background tasks then count as tasks of that body, and the attempt waits for them. See [Tasks That the Body Leaves](/horsies/workers/shared-async-tasks/#tasks-that-the-body-leaves). A child process imports the app itself. With `child_preload=ChildPreload.APP` on Linux, it is a fork of a process that imported the app once, and the hook still runs in each child. It shares no memory and no connection with the worker process. Keep imports of the app module free of work that opens connections: the worker process and every child import the same module.
 
 ## Example
 
@@ -125,11 +125,11 @@ child 83773 is ready
 child 83774 is ready
 ```
 
-A hook that raises stops the worker at the start:
+A hook that raises stops the worker at the start. The cause follows on each line:
 
 ```text
-Worker cannot start a child: the child_process_start hook failed
-worker refused (CHILD_START_HOOK_FAILED): the child_process_start hook failed
+Worker cannot start a child: the child_process_start hook failed: <cause>
+worker refused (CHILD_START_HOOK_FAILED): the child_process_start hook failed: <cause>
 ```
 
 The exit code of that command is 3 (`DEPLOYMENT_PROBLEM`).

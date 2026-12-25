@@ -5,8 +5,9 @@
 //! and reads every Acme table, so it runs on a new database on the same
 //! server: the configured database name with [`OWN_DATABASE_SUFFIX`].
 
+mod support;
+
 use std::collections::BTreeMap;
-use std::env;
 
 use acme_showcase::domain::{Order, OrderLine, Product, ReturnCase, StockLevel, ORDER_PLACED};
 use acme_showcase::settings::{resolve_database_settings_from, ACME_URL_VARIABLE};
@@ -76,11 +77,7 @@ async fn drop_own_database(settings: &DatabaseSettings) {
 
 #[tokio::test]
 async fn schema_and_store_round_trip() {
-    if env::var("ACME_DATABASE_URL").is_err() {
-        // The database gate is opt-in. CI's unit lane has no PostgreSQL
-        // authority; the disposable gate supplies this variable explicitly.
-        return;
-    }
+    support::require_database_variable();
     let configured = resolve_database_settings().expect("settings");
     let settings = own_database_settings(&configured);
     drop_own_database(&settings).await;

@@ -9,7 +9,7 @@ tags: [typescript, events, feed, feed.read, feed.register, FeedEvent, TASK_RUN_E
 
 Every change of a run writes an event in the same transaction as the change. The events form the feed, in the order of the transactions. An event handler is a process that reads the feed and acts on the events that it knows.
 
-A feed reader has a name and a saved position. The feed keeps the unread events of a registered reader for up to its `maxLag`. A handler that stops and starts again reads on from its position. It loses no event. A crash between the handling of an event and the next `read` delivers that event again. The feed is the way for events that must not be lost. See [At Least Once](#at-least-once).
+A feed reader has a name and a saved position. The feed keeps the unread events of a registered reader for up to its `maxLag`. A handler that stops and starts again reads on from its position. It loses no event. A crash delivers the events after the last saved position again. The feed is the way for events that must not be lost. See [At Least Once](#at-least-once).
 
 ## The Program
 
@@ -223,7 +223,7 @@ The health check `FEED_READER_LAG` of `app.ops.health()` fails before a reader r
 
 ## Local Notices
 
-`app.ops.onNotice(handler)` registers a local callback for each event that this worker process writes. It is best effort and not durable: an event that comes while no handler is registered, or while the process is down, is not replayed. The events of a workflow wake-up come when the wake-up is over. Timers that its body left can delay them up to the time limit of the wake-up; the feed has them before that.
+`app.ops.onNotice(handler)` registers a callback for each event that this worker writes. The handlers of a worker run in one child process of their own. It is best effort and not durable: an event that comes while no handler is registered, or while that child process or the worker is down, is not replayed. The events of a workflow wake-up come when the wake-up is over. Timers that its body left can delay them up to the time limit of the wake-up; the feed has them before that.
 
 <!-- ts-check: skip partial -- uses app -->
 ```ts
@@ -233,11 +233,11 @@ app.ops.onNotice((event) => {
 ```
 
 - Register the handler before `app.serve()`. A call with no `Worker`, after `serve()` starts, or past the 32nd handler is a defect (`HorsiesDefect`).
-- Keep the handler short. It must not block the worker.
+- Keep the handler short. It does not block the worker and shares no variable with it, but all handlers share one event loop: a handler that blocks it delays the others.
 - A handler that throws, and an `async` handler whose promise rejects, has failed for that event. The failure is counted in `horsies.telemetry.handler.errors` and logged. The handler takes its next event.
 - A handler takes one event at a time. An `async` handler gets its next event when its promise settles. Up to 10,000 events wait for one handler. When its queue is full, the next event is dropped and counted in `horsies.telemetry.handler.dropped`.
 - `event` is a `FeedEvent`, the same union that the feed reader returns.
 
 ## At Least Once
 
-A reader that crashes after it handled an event and before its next `read` sees the event again. Make the handler safe to run twice for one event. The feed position of an event is a stable name for it.
+A reader that crashes after it handled an event and before its next `read` sees the event again. horsies saves the position of a reader at most every 10 seconds, so a reader that starts again from the position of `feed.register` can also see the events of the last seconds again. Make the handler safe to run twice for one event. The feed position of an event is a stable name for it.
