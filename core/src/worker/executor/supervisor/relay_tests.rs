@@ -510,3 +510,50 @@ fn a_reply_whose_frame_metadata_is_over_its_bound_is_answered_with_parent_defect
     let written = reply_written(frame_that_fits(reply_with_values(0), small));
     assert_eq!(written, AttemptReply::ParentDefect);
 }
+
+/// A runner that answers as the relay of the worker does for a call whose run
+/// ended while the call waited for one of the relay places.
+struct RunEndedFirstRunner;
+
+impl AttemptCalls for RunEndedFirstRunner {
+    fn run(
+        &self,
+        _run: AdmittedRun,
+        _call: WireCall,
+        _run_ended: CancellationToken,
+    ) -> AttemptCallFuture<'_> {
+        Box::pin(async move { RelayEnd::RunEndedFirst })
+    }
+}
+
+/// The child waits for the reply of each call that it sent, with no bound. So a
+/// call whose run ended while it waited for its place gets a reply frame too:
+/// a thread or a task of the body that outlives the run does not wait for ever.
+#[tokio::test]
+async fn a_call_whose_run_ended_while_it_waited_for_its_place_gets_a_reply() {
+    let admissions = Admissions::default();
+    let line = RecordedLine::default();
+    let relay = ChannelRelay::new(
+        AttemptRoute::Served(Arc::new(RunEndedFirstRunner)),
+        admissions.clone(),
+        line.clone(),
+        4242,
+    );
+    let _held = admissions.admit(occupant(1, 7), admitted_run(7));
+    assert_eq!(
+        relay.accept(call_frame(1, occupant(1, 7))),
+        Accepted::Started
+    );
+
+    let replied = tokio::time::timeout(Duration::from_secs(2), async {
+        while line.written().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+
+    assert!(
+        replied.is_ok(),
+        "the call got no reply frame within 2 s; the child waits for it with no bound"
+    );
+}
