@@ -440,7 +440,7 @@ class CheckProblemCode(StrEnum):
     """The name of a member of a `wait_first` is an empty text."""
     WAIT_MEMBER_NAME_NOT_IDENTIFIER = "WAIT_MEMBER_NAME_NOT_IDENTIFIER"
     """The name of a member of a `wait_first` is no identifier: an ASCII letter or `_` first, then ASCII letters, digits
-    or `_`."""
+    or `_`, and not `_` alone."""
     WAIT_MEMBER_COUNT_ABOVE_MAXIMUM = "WAIT_MEMBER_COUNT_ABOVE_MAXIMUM"
     """A `wait_first` has more than 8 members in the call. `wait_first_list` takes a list of up to 10,000."""
     WAIT_MEMBER_LIST_NOT_LITERAL = "WAIT_MEMBER_LIST_NOT_LITERAL"
