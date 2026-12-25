@@ -253,7 +253,7 @@ pub enum CheckProblemCode {
     SignalBufferLimitConflict,
     /// The check problem `SIGNAL_MATCH_KEY_RULE_CONFLICT`.
     #[code_catalog(
-        remedy = "Declare one match key rule for the signal name in every place that declares it."
+        remedy = "Declare one match key rule for the signal name in every place that declares it. For another rule in a new version, give the signal a new name while the old version stays declared."
     )]
     SignalMatchKeyRuleConflict,
     /// The check problem `PUBLISHED_VALUE_NAME_REPEATED`.
@@ -516,7 +516,7 @@ pub enum CheckProblemCode {
     AwaitedSignalRemoved,
     /// The check problem `SIGNAL_MATCH_KEY_RULE_CHANGED`.
     #[code_catalog(
-        remedy = "Deploy one match key rule of the signal in every service: a signal that is sent under one rule does not reach a wait of the other."
+        remedy = "Deploy one match key rule of the signal in every service: a signal sent under one rule does not reach a wait of the other. When a deploy changes the rule in every service, this stays until the first new worker registers."
     )]
     SignalMatchKeyRuleChanged,
     /// The check problem `REFERENCED_TASK_REMOVED`.
