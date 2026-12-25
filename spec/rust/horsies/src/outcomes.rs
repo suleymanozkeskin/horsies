@@ -523,17 +523,17 @@ macro_rules! held_call {
 }
 
 held_call!(HeldSend<R>);
-held_call!(HeldSendKeyed<R>);
-held_call!(HeldSendBatch<R>);
-held_call!(HeldSendBatchKeyed<R>);
+held_call!(HeldKeyedSend<R>);
+held_call!(HeldBatchSend<R>);
+held_call!(HeldKeyedBatchSend<R>);
 held_call!(HeldStart<R>);
-held_call!(HeldStartKeyed<R>);
-held_call!(HeldStartBatch<R>);
-held_call!(HeldStartBatchKeyed<R>);
+held_call!(HeldKeyedStart<R>);
+held_call!(HeldBatchStart<R>);
+held_call!(HeldKeyedBatchStart<R>);
 held_call!(HeldSignal<R>);
 held_call!(HeldSignalOrStart<W, R>);
 held_call!(HeldRerun<R>);
-held_call!(HeldRerunKeyed<R>);
+held_call!(HeldKeyedRerun<R>);
 
 /// A held send with no key (a send in an outbox transaction).
 impl<R> HeldCall for HeldSend<R> {
@@ -541,17 +541,17 @@ impl<R> HeldCall for HeldSend<R> {
 }
 
 /// A held keyed send.
-impl<R> HeldCall for HeldSendKeyed<R> {
+impl<R> HeldCall for HeldKeyedSend<R> {
     type ApplyOutcome = KeyedSendOutcome<R, HeldNewRunReason, OutcomeUnknowable>;
 }
 
 /// A held send batch with no keys (in an outbox transaction).
-impl<R> HeldCall for HeldSendBatch<R> {
+impl<R> HeldCall for HeldBatchSend<R> {
     type ApplyOutcome = BatchSendOutcome<R, HeldBatchReason, OutcomeUnknowable>;
 }
 
 /// A held keyed send batch.
-impl<R> HeldCall for HeldSendBatchKeyed<R> {
+impl<R> HeldCall for HeldKeyedBatchSend<R> {
     type ApplyOutcome = BatchSendOutcome<R, HeldKeyedBatchReason, OutcomeUnknowable>;
 }
 
@@ -561,17 +561,17 @@ impl<R> HeldCall for HeldStart<R> {
 }
 
 /// A held keyed start.
-impl<R> HeldCall for HeldStartKeyed<R> {
+impl<R> HeldCall for HeldKeyedStart<R> {
     type ApplyOutcome = KeyedStartOutcome<R, HeldNewRunReason, OutcomeUnknowable>;
 }
 
 /// A held start batch with no keys.
-impl<R> HeldCall for HeldStartBatch<R> {
+impl<R> HeldCall for HeldBatchStart<R> {
     type ApplyOutcome = BatchStartOutcome<R, HeldBatchReason, OutcomeUnknowable>;
 }
 
 /// A held keyed start batch.
-impl<R> HeldCall for HeldStartBatchKeyed<R> {
+impl<R> HeldCall for HeldKeyedBatchStart<R> {
     type ApplyOutcome = BatchStartOutcome<R, HeldKeyedBatchReason, OutcomeUnknowable>;
 }
 
@@ -591,7 +591,7 @@ impl<R> HeldCall for HeldRerun<R> {
 }
 
 /// A held keyed rerun.
-impl<R> HeldCall for HeldRerunKeyed<R> {
+impl<R> HeldCall for HeldKeyedRerun<R> {
     type ApplyOutcome = KeyedRerunOutcome<R, HeldKeyedRerunReason, OutcomeUnknowable>;
 }
 
@@ -617,19 +617,19 @@ impl EncodedWorkflowRunRef {
 #[derive(Debug, Clone)]
 pub enum AnyHeldCall {
     Send(HeldSend<EncodedTaskRunRef>),
-    SendKeyed(HeldSendKeyed<EncodedTaskRunRef>),
-    SendBatch(HeldSendBatch<EncodedTaskRunRef>),
-    SendBatchKeyed(HeldSendBatchKeyed<EncodedTaskRunRef>),
+    SendKeyed(HeldKeyedSend<EncodedTaskRunRef>),
+    SendBatch(HeldBatchSend<EncodedTaskRunRef>),
+    SendBatchKeyed(HeldKeyedBatchSend<EncodedTaskRunRef>),
     Start(HeldStart<EncodedWorkflowRunRef>),
-    StartKeyed(HeldStartKeyed<EncodedWorkflowRunRef>),
-    StartBatch(HeldStartBatch<EncodedWorkflowRunRef>),
-    StartBatchKeyed(HeldStartBatchKeyed<EncodedWorkflowRunRef>),
+    StartKeyed(HeldKeyedStart<EncodedWorkflowRunRef>),
+    StartBatch(HeldBatchStart<EncodedWorkflowRunRef>),
+    StartBatchKeyed(HeldKeyedBatchStart<EncodedWorkflowRunRef>),
     Signal(HeldSignal<EncodedValue>),
     SignalOrStart(HeldSignalOrStart<EncodedWorkflowRunRef, EncodedValue>),
     RerunTask(HeldRerun<EncodedTaskRunRef>),
     RerunWorkflow(HeldRerun<EncodedWorkflowRunRef>),
-    RerunKeyedTask(HeldRerunKeyed<EncodedTaskRunRef>),
-    RerunKeyedWorkflow(HeldRerunKeyed<EncodedWorkflowRunRef>),
+    RerunKeyedTask(HeldKeyedRerun<EncodedTaskRunRef>),
+    RerunKeyedWorkflow(HeldKeyedRerun<EncodedWorkflowRunRef>),
 }
 
 impl std::str::FromStr for AnyHeldCall {
@@ -643,7 +643,7 @@ impl std::str::FromStr for AnyHeldCall {
 }
 
 /// A held send: horsies applies it after the commit. `run` is its pre-assigned run; `call` reads the apply.
-/// `D`: `HeldSend<R>`, or `HeldSendKeyed<R>` for a keyed send.
+/// `D`: `HeldSend<R>`, or `HeldKeyedSend<R>` for a keyed send.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct SendHeld<R, D = HeldSend<R>> {
@@ -651,7 +651,7 @@ pub struct SendHeld<R, D = HeldSend<R>> {
     pub call: D,
 }
 
-/// A held start: horsies applies it after the commit. `D`: `HeldStart<R>`, or `HeldStartKeyed<R>` for a
+/// A held start: horsies applies it after the commit. `D`: `HeldStart<R>`, or `HeldKeyedStart<R>` for a
 /// keyed start.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -660,19 +660,19 @@ pub struct StartHeld<R, D = HeldStart<R>> {
     pub call: D,
 }
 
-/// A held send batch: the pre-assigned runs of every item, in input order. `D`: `HeldSendBatch<R>`, or
-/// `HeldSendBatchKeyed<R>` for a keyed batch.
+/// A held send batch: the pre-assigned runs of every item, in input order. `D`: `HeldBatchSend<R>`, or
+/// `HeldKeyedBatchSend<R>` for a keyed batch.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-pub struct SendBatchHeld<R, D = HeldSendBatch<R>> {
+pub struct SendBatchHeld<R, D = HeldBatchSend<R>> {
     pub runs: Vec<R>,
     pub call: D,
 }
 
-/// A held start batch. `D`: `HeldStartBatch<R>`, or `HeldStartBatchKeyed<R>` for a keyed batch.
+/// A held start batch. `D`: `HeldBatchStart<R>`, or `HeldKeyedBatchStart<R>` for a keyed batch.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-pub struct StartBatchHeld<R, D = HeldStartBatch<R>> {
+pub struct StartBatchHeld<R, D = HeldBatchStart<R>> {
     pub runs: Vec<R>,
     pub call: D,
 }
@@ -693,7 +693,7 @@ pub struct SignalOrStartHeld<W, R> {
     pub call: HeldSignalOrStart<W, R>,
 }
 
-/// A held rerun. `D`: `HeldRerun<R>`, or `HeldRerunKeyed<R>` for a keyed rerun.
+/// A held rerun. `D`: `HeldRerun<R>`, or `HeldKeyedRerun<R>` for a keyed rerun.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct RerunHeld<R, D = HeldRerun<R>> {
@@ -706,7 +706,7 @@ pub struct RerunHeld<R, D = HeldRerun<R>> {
 // The variant is `Resolved`: the apply reached an outcome, which can be a `Not…` or a `Maybe…` fact, so
 // it is not named after a success (an earlier name was `Answered` while a failure sat in `CallAnswerError`).
 #[derive(Debug, Clone)]
-#[must_use = "a call answer says whether the held call was applied"]
+#[must_use = "a held answer says whether the held call was applied"]
 pub enum HeldAnswer<O> {
     Resolved(O),
     /// No record of the call yet, and its id window is open: the caller's transaction may still be open.

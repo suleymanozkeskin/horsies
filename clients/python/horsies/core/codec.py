@@ -3116,6 +3116,16 @@ def member_names_of_wire_type(part: object) -> tuple[str, ...] | None:
     return () if is_list or _is_scalar_wire_type(part) else None
 
 
+# SAFETY: `part` is a Python type expression, which the standard library has no type for: the function reads its typing form only.
+def member_type_of_record(part: object, name: str) -> object | None:
+    """The type of the field `name` as the record type `part` writes it, with its qualifiers (`NotRequired`). `None` when
+    `part` is no record or has no such field."""
+    origin = get_origin(part)
+    if is_record_class(origin):
+        return _safe_type_hints(origin, get_args(part)).get(name)
+    return _safe_type_hints(part).get(name) if is_record_class(part) else None
+
+
 _TYPES_WITH_ANY_MEMBERS: Final[tuple[object, ...]] = (Any, object, dict, EncodedValue)
 _LIST_TYPES: Final[tuple[object, ...]] = (list, tuple, set, frozenset, Sequence, typing.Sequence)
 

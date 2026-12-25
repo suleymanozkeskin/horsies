@@ -26,6 +26,7 @@ kind = [
 [refused_word]
 # Another word for a place, with the word of this table.
 Transaction = "Tx"
+Deferred = "Held"
 Repeated = "Repeat"
 
 [sets_module]

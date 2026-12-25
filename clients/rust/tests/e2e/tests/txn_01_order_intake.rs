@@ -5,7 +5,7 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::{
-    Client, CommandOutcome, DurableRunRef, GraphRunRef, HeldAnswer, HeldSendKeyed,
+    Client, CommandOutcome, DurableRunRef, GraphRunRef, HeldAnswer, HeldKeyedSend,
     KeyedSendOutcome, NoError, Once, Origin, Reason, ReasonCode, RunEndKind, RunEnded, RunRef,
     RunningSteps, SendHeld, SentOnCommit, SignalDelivery, SignalHeld, SignalOutcome, StartHeld,
     StartOutcome, StepKind, TaskRunOpenCode, TaskRunRef, TaskRunState, WaitError, WorkflowRunEvent,
@@ -32,7 +32,7 @@ const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 
 type KeyedSendHeld = SendHeld<
     TaskRunRef<OrderRef, Done, NoError>,
-    HeldSendKeyed<TaskRunRef<OrderRef, Done, NoError>>,
+    HeldKeyedSend<TaskRunRef<OrderRef, Done, NoError>>,
 >;
 
 struct Placed {

@@ -15,7 +15,7 @@ import { codecRootOfText } from "./codec_root.ts";
 import { workerEntryOf, type ProcessCommand } from "./worker_entry.ts";
 import { firstRefusedArgument, refusedReply, type CheckedArguments } from "./call_arguments.ts";
 import { firstItemRefusal, firstSendOptionRefusal } from "./send_option_checks.ts";
-import { runLimitWireOf } from "./run_limit_key.ts";
+import { runLimitOrRefusal } from "./run_limit_key.ts";
 import { readThrown } from "../thrown-facts.ts";
 import { whileRunning } from "./detached_failures.ts";
 import { logThrown, runOfOccupant } from "./thrown_log.ts";
@@ -128,7 +128,6 @@ import type {
   SendTaskReqItemDue,
   SendTaskReqItemKey,
   SendTaskReqItemRetention,
-  SendTaskReqItemRunLimit,
   SignalOrStartWorkflowAns,
   SignalWorkflowAns,
   StartWorkflowBatchReqItemsItem,
@@ -176,7 +175,6 @@ import type {
   DurableFunctionDefinitionInternal,
   GraphDefinitionInternal,
   PublishedValueInternal,
-  RunLimitInternal,
   SignalDefinitionInternal,
   TaskDefinitionInternal,
   TaskImplementationInternal,
@@ -1641,13 +1639,6 @@ export function encodeOnceOption(key: Once | undefined): SendTaskReqItemKey | nu
   return fact.keep.kind === "FOREVER"
     ? { key: fact.key, keep: { kind: "forever" } }
     : { key: fact.key, keep: { kind: "window", keep: durationToMicros(fact.keep.duration, "key.keep") } };
-}
-
-function encodeRunLimitOption(
-  limit: RunLimitInternal | undefined,
-  input: unknown,
-): SendTaskReqItemRunLimit | null {
-  return limit === undefined ? null : runLimitWireOf(limit, input, "send");
 }
 
 type WireOriginLike =
@@ -3346,7 +3337,6 @@ export function createHorsiesApp(
     }
 
     let inputBytes: Uint8Array;
-    let runLimit: SendTaskReqItemRunLimit | null;
 
     try {
       const encodedInputBytes = encodeSchemaBytes(def._signature.input, input);
@@ -3356,9 +3346,14 @@ export function createHorsiesApp(
       }
 
       inputBytes = encodedInputBytes.value;
-      runLimit = encodeRunLimitOption(def._runLimit, input);
     } catch (err) {
       return record(notWritten(spec, "INPUT_REFUSED", "SEND", err, "input"));
+    }
+
+    const runLimit = runLimitOrRefusal(def._runLimit, input, "send");
+
+    if (!runLimit.ok) {
+      return record(notWritten(spec, "INPUT_REFUSED", "SEND", runLimit.error.message, "input"));
     }
 
     const encoded = encodingDurations(() =>
@@ -3373,7 +3368,7 @@ export function createHorsiesApp(
           due: encodeDueOption(sendOptions?.delay),
           deadline: encodeTaskDeadlineOption(sendOptions?.deadline),
           key: encodeOnceOption(key),
-          runLimit,
+          runLimit: runLimit.value,
         },
       }),
     );
@@ -3444,7 +3439,6 @@ export function createHorsiesApp(
     }
 
     let inputBytes: Uint8Array;
-    let runLimit: SendTaskReqItemRunLimit | null;
 
     try {
       const encodedInputBytes = encodeSchemaBytes(def._signature.input, input);
@@ -3454,9 +3448,14 @@ export function createHorsiesApp(
       }
 
       inputBytes = encodedInputBytes.value;
-      runLimit = encodeRunLimitOption(def._runLimit, input);
     } catch (err) {
       return record(notWritten(spec, "INPUT_REFUSED", "START", err, "input"));
+    }
+
+    const runLimit = runLimitOrRefusal(def._runLimit, input, "send");
+
+    if (!runLimit.ok) {
+      return record(notWritten(spec, "INPUT_REFUSED", "START", runLimit.error.message, "input"));
     }
 
     const encoded = encodingDurations(() =>
@@ -3470,7 +3469,7 @@ export function createHorsiesApp(
           due: encodeDueOption(startOptions?.delay),
           deadline: encodeWorkflowDeadlineOption(startOptions?.deadline),
           key: encodeOnceOption(key),
-          runLimit,
+          runLimit: runLimit.value,
         },
       }),
     );
@@ -3552,6 +3551,8 @@ export function createHorsiesApp(
         return record(itemNotWritten(spec, index, makeInvalidCall(refused.code, "SEND_BATCH", refused.message, refused.field)));
       }
 
+      const runLimit = runLimitOrRefusal(def._runLimit, item.input, "send");
+
       try {
         const encodedInputBytes = encodeSchemaBytes(def._signature.input, item.input);
 
@@ -3559,8 +3560,11 @@ export function createHorsiesApp(
           return record(itemNotWritten(spec, index, makeInvalidCall("INPUT_REFUSED", "SEND_BATCH", encodedInputBytes.error.message, "input")));
         }
 
+        if (!runLimit.ok) {
+          return record(itemNotWritten(spec, index, makeInvalidCall("INPUT_REFUSED", "SEND_BATCH", runLimit.error.message, "input")));
+        }
+
         const inputBytes = encodedInputBytes.value;
-        const runLimit = encodeRunLimitOption(def._runLimit, item.input);
 
         wireItems.push({
           input: inputBytes,
@@ -3570,7 +3574,7 @@ export function createHorsiesApp(
           due: encodeDueOption(item.delay),
           deadline: encodeTaskDeadlineOption(item.deadline),
           key: encodeOnceOption("key" in item ? item.key : undefined),
-          runLimit,
+          runLimit: runLimit.value,
         });
       } catch (err) {
         return record(itemNotWritten(spec, index, refusedByEncoder("SEND_BATCH", err)));
@@ -3636,6 +3640,8 @@ export function createHorsiesApp(
         return record(itemNotWritten(spec, index, makeInvalidCall(refused.code, "START_BATCH", refused.message, refused.field)));
       }
 
+      const runLimit = runLimitOrRefusal(def._runLimit, item.input, "send");
+
       try {
         const encodedInputBytes = encodeSchemaBytes(def._signature.input, item.input);
 
@@ -3643,8 +3649,11 @@ export function createHorsiesApp(
           return record(itemNotWritten(spec, index, makeInvalidCall("INPUT_REFUSED", "START_BATCH", encodedInputBytes.error.message, "input")));
         }
 
+        if (!runLimit.ok) {
+          return record(itemNotWritten(spec, index, makeInvalidCall("INPUT_REFUSED", "START_BATCH", runLimit.error.message, "input")));
+        }
+
         const inputBytes = encodedInputBytes.value;
-        const runLimit = encodeRunLimitOption(def._runLimit, item.input);
 
         wireItems.push({
           input: inputBytes,
@@ -3653,7 +3662,7 @@ export function createHorsiesApp(
           due: encodeDueOption(item.delay),
           deadline: encodeWorkflowDeadlineOption(item.deadline),
           key: encodeOnceOption("key" in item ? item.key : undefined),
-          runLimit,
+          runLimit: runLimit.value,
         });
       } catch (err) {
         return record(itemNotWritten(spec, index, refusedByEncoder("START_BATCH", err)));
@@ -3811,7 +3820,6 @@ export function createHorsiesApp(
 
     let inputBytes: Uint8Array;
     let payloadBytes: Uint8Array;
-    let runLimit: SendTaskReqItemRunLimit | null;
 
     try {
       const encodedInputBytes = encodeSchemaBytes(wfDef._signature.input, input);
@@ -3821,9 +3829,14 @@ export function createHorsiesApp(
       }
 
       inputBytes = encodedInputBytes.value;
-      runLimit = encodeRunLimitOption(wfDef._runLimit, input);
     } catch (err) {
       return notWritten(spec, "INPUT_REFUSED", "SIGNAL_OR_START", err, "input");
+    }
+
+    const runLimit = runLimitOrRefusal(wfDef._runLimit, input, "send");
+
+    if (!runLimit.ok) {
+      return notWritten(spec, "INPUT_REFUSED", "SIGNAL_OR_START", runLimit.error.message, "input");
     }
 
     try {
@@ -3849,7 +3862,7 @@ export function createHorsiesApp(
           due: encodeDueOption(sosOptions.delay),
           deadline: encodeWorkflowDeadlineOption(sosOptions.deadline),
           key: encodeOnceOption(sosOptions.key),
-          runLimit,
+          runLimit: runLimit.value,
         },
         signal: {
           name: signalDef.name,

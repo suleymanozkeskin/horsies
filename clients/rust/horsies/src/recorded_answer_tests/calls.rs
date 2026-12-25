@@ -547,23 +547,23 @@ macro_rules! held_calls {
 fn held_calls_of_tasks(calls: &mut Vec<Call>, given: &GivenTexts) {
     held_calls! { calls, given;
         "send", "task_send", |text| HeldSend::of_text(text, Some(task_run()));
-        "send_keyed", "task_send_keyed", |text| HeldSendKeyed::of_text(text, Some(task_run()));
-        "send_batch", "task_send_batch", |text| HeldSendBatch::of_text(text, Some(task_run()));
-        "send_batch_keyed", "task_send_batch_keyed", |text| HeldSendBatchKeyed::of_text(text, Some(task_run()));
+        "send_keyed", "task_send_keyed", |text| HeldKeyedSend::of_text(text, Some(task_run()));
+        "send_batch", "task_send_batch", |text| HeldBatchSend::of_text(text, Some(task_run()));
+        "send_batch_keyed", "task_send_batch_keyed", |text| HeldKeyedBatchSend::of_text(text, Some(task_run()));
         "rerun (task)", "task_rerun", |text| HeldRerun::of_text(text, Some(task_run()));
-        "rerun_keyed (task)", "task_rerun_keyed", |text| HeldRerunKeyed::of_text(text, Some(task_run()));
+        "rerun_keyed (task)", "task_rerun_keyed", |text| HeldKeyedRerun::of_text(text, Some(task_run()));
     }
 }
 
 fn held_calls_of_workflows(calls: &mut Vec<Call>, given: &GivenTexts) {
     held_calls! { calls, given;
         "start", "workflow_start", |text| HeldStart::of_text(text, Some(flow_run()));
-        "start_keyed", "workflow_start_keyed", |text| HeldStartKeyed::of_text(text, Some(flow_run()));
-        "start_batch", "workflow_start_batch", |text| HeldStartBatch::of_text(text, Some(flow_run()));
+        "start_keyed", "workflow_start_keyed", |text| HeldKeyedStart::of_text(text, Some(flow_run()));
+        "start_batch", "workflow_start_batch", |text| HeldBatchStart::of_text(text, Some(flow_run()));
         "start_batch_keyed", "workflow_start_batch_keyed",
-            |text| HeldStartBatchKeyed::of_text(text, Some(flow_run()));
+            |text| HeldKeyedBatchStart::of_text(text, Some(flow_run()));
         "rerun (workflow)", "workflow_rerun", |text| HeldRerun::of_text(text, Some(flow_run()));
-        "rerun_keyed (workflow)", "workflow_rerun_keyed", |text| HeldRerunKeyed::of_text(text, Some(flow_run()));
+        "rerun_keyed (workflow)", "workflow_rerun_keyed", |text| HeldKeyedRerun::of_text(text, Some(flow_run()));
         "signal", "signal", |text| HeldSignal::<i64>::of_text(text);
         "signal_or_start", "signal_or_start",
             |text| HeldSignalOrStart::<FlowRun, i64>::of_text(text, Some(flow_run()));

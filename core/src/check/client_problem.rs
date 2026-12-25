@@ -32,6 +32,7 @@ pub enum ClientCheckCode {
     NodeInputTypeMismatch,
     TypeCannotCrossWire,
     RunLimitKeyOfAnotherInput,
+    RunLimitKeyFieldNotTextOrInteger,
     ScheduleInputDoesNotFit,
     EndHookInputTypeMismatch,
     ChildNestingCannotEnd,
@@ -78,7 +79,7 @@ pub enum ClientCheckCodeRefused {
 
 impl ClientCheckCode {
     /// Every client check code, in the order of the catalog.
-    pub const ALL: [ClientCheckCode; 39] = [
+    pub const ALL: [ClientCheckCode; 40] = [
         ClientCheckCode::NodeValueUsedOutsideInput,
         ClientCheckCode::NodeOfAnotherBuilder,
         ClientCheckCode::GraphBuilderReadsClock,
@@ -87,6 +88,7 @@ impl ClientCheckCode {
         ClientCheckCode::NodeInputTypeMismatch,
         ClientCheckCode::TypeCannotCrossWire,
         ClientCheckCode::RunLimitKeyOfAnotherInput,
+        ClientCheckCode::RunLimitKeyFieldNotTextOrInteger,
         ClientCheckCode::ScheduleInputDoesNotFit,
         ClientCheckCode::EndHookInputTypeMismatch,
         ClientCheckCode::ChildNestingCannotEnd,
@@ -133,6 +135,9 @@ impl ClientCheckCode {
             Self::NodeInputTypeMismatch => CheckProblemCode::NodeInputTypeMismatch,
             Self::TypeCannotCrossWire => CheckProblemCode::TypeCannotCrossWire,
             Self::RunLimitKeyOfAnotherInput => CheckProblemCode::RunLimitKeyOfAnotherInput,
+            Self::RunLimitKeyFieldNotTextOrInteger => {
+                CheckProblemCode::RunLimitKeyFieldNotTextOrInteger
+            }
             Self::ScheduleInputDoesNotFit => CheckProblemCode::ScheduleInputDoesNotFit,
             Self::EndHookInputTypeMismatch => CheckProblemCode::EndHookInputTypeMismatch,
             Self::ChildNestingCannotEnd => CheckProblemCode::ChildNestingCannotEnd,
@@ -193,6 +198,7 @@ impl ClientCheckCode {
             | ClientCheckCode::NodeInputTypeMismatch
             | ClientCheckCode::TypeCannotCrossWire
             | ClientCheckCode::RunLimitKeyOfAnotherInput
+            | ClientCheckCode::RunLimitKeyFieldNotTextOrInteger
             | ClientCheckCode::ScheduleInputDoesNotFit
             | ClientCheckCode::EndHookInputTypeMismatch
             | ClientCheckCode::ChildNestingCannotEnd

@@ -272,7 +272,8 @@ members = [
   "QUORUM_ABOVE_DEPENDENCY_COUNT", "QUORUM_NOT_ABOVE_ZERO", "GRAPH_TOO_MANY_NODES",
   "GRAPH_TOO_LARGE", "GRAPH_JOIN_TREE_TOO_DEEP", "GRAPH_JOIN_TREE_TOO_LARGE",
   "GRAPH_BUILDER_READS_CLOCK", "GRAPH_BUILDER_RAISED_ON_CHECK_INPUT", "SINK_NODE_NOT_IN_END_JOIN",
-  "OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN", "RUN_LIMIT_KEY_OF_ANOTHER_INPUT", "RUN_LIMIT_WAIT_CYCLE",
+  "OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN", "RUN_LIMIT_KEY_OF_ANOTHER_INPUT",
+  "RUN_LIMIT_KEY_FIELD_NOT_TEXT_OR_INTEGER", "RUN_LIMIT_WAIT_CYCLE",
   "LIMITED_WORKFLOW_WITHOUT_DEADLINE", "SIGNAL_NAME_RESERVED", "GRAPH_SIGNAL_WAIT_OF_END_REQUEST",
   "SIGNAL_MATCH_KEY_MISSING", "SIGNAL_MATCH_KEY_NOT_TAKEN",
   "ERROR_CODE_TEXT_INVALID", "ERROR_CODE_REPEATED", "ERROR_CODE_RESERVED",
@@ -1409,6 +1410,7 @@ GRAPH_CHECK_INPUT_DOES_NOT_ENCODE = "Give `check_inputs` values that the input t
 SINK_NODE_NOT_IN_END_JOIN = "Add the node to `completes_when` of `g.end`, or make another node wait for it."
 OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN = "Make `completes_when` of `g.end` require the output node to succeed."
 RUN_LIMIT_KEY_OF_ANOTHER_INPUT = "Key the run limit by a field of this definition's own input type."
+RUN_LIMIT_KEY_FIELD_NOT_TEXT_OR_INTEGER = "Key the run limit by a field that each input has and whose type is a text or an integer."
 RUN_LIMIT_WAIT_CYCLE = "Break the cycle: a run that holds a place of one limit must not wait for a run that needs a place of the same limits; drop one limit or one wait."
 LIMITED_WORKFLOW_WITHOUT_DEADLINE = "Give the workflow a run deadline, so that a run that holds a place cannot hold it for ever."
 SIGNAL_NAME_RESERVED = "Rename the signal: the name is reserved for the built-in end request."

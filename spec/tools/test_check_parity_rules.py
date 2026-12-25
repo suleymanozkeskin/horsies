@@ -59,6 +59,7 @@ def rule_set_names_have_one_word_order() -> list[str]:
         "SendBatchOutcome": "BatchSendOutcome",
         "TransactionRerunTaskKeyedReason": "TxKeyedTaskRerunReason",
         "RepeatedSignalOutcome": "RepeatSignalOutcome",
+        "DeferredSendKeyedAnswer": "HeldKeyedSendAnswer",
         "TxSendKeyedDeploy": "TxKeyedSendDeploy",
         "SendBatchTransactionFailure": "BatchSendTransactionFailure",
         "StartOrSignalOutcome": None,  # `Or` alone is no word of the table

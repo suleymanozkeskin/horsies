@@ -409,21 +409,21 @@ class HeldSend[R = AnyTaskRunRef](HeldCall):
         raise HorsiesDefect('_run_type', 'a marker for the type checker; it has no value to give')
 
 @final
-class HeldSendKeyed[R = AnyTaskRunRef](HeldCall):
+class HeldKeyedSend[R = AnyTaskRunRef](HeldCall):
     """A held keyed send. `app.held_answer(call)` gives `HeldKeyedSendAnswer[R]` or a pending answer."""
     __slots__ = ()
     def _run_type(self) -> R:
         raise HorsiesDefect('_run_type', 'a marker for the type checker; it has no value to give')
 
 @final
-class HeldSendBatch[R = AnyTaskRunRef](HeldCall):
+class HeldBatchSend[R = AnyTaskRunRef](HeldCall):
     """A held unkeyed send batch. `app.held_answer(call)` gives `HeldBatchSendAnswer[R]` or a pending answer."""
     __slots__ = ()
     def _run_type(self) -> R:
         raise HorsiesDefect('_run_type', 'a marker for the type checker; it has no value to give')
 
 @final
-class HeldSendBatchKeyed[R = AnyTaskRunRef](HeldCall):
+class HeldKeyedBatchSend[R = AnyTaskRunRef](HeldCall):
     """A held keyed send batch. `app.held_answer(call)` gives `HeldKeyedBatchSendAnswer[R]` or a pending answer."""
     __slots__ = ()
     def _run_type(self) -> R:
@@ -437,21 +437,21 @@ class HeldStart[R = AnyWorkflowRunRef](HeldCall):
         raise HorsiesDefect('_run_type', 'a marker for the type checker; it has no value to give')
 
 @final
-class HeldStartKeyed[R = AnyWorkflowRunRef](HeldCall):
+class HeldKeyedStart[R = AnyWorkflowRunRef](HeldCall):
     """A held keyed start. `app.held_answer(call)` gives `HeldKeyedStartAnswer[R]` or a pending answer."""
     __slots__ = ()
     def _run_type(self) -> R:
         raise HorsiesDefect('_run_type', 'a marker for the type checker; it has no value to give')
 
 @final
-class HeldStartBatch[R = AnyWorkflowRunRef](HeldCall):
+class HeldBatchStart[R = AnyWorkflowRunRef](HeldCall):
     """A held unkeyed start batch. `app.held_answer(call)` gives `HeldBatchStartAnswer[R]` or a pending answer."""
     __slots__ = ()
     def _run_type(self) -> R:
         raise HorsiesDefect('_run_type', 'a marker for the type checker; it has no value to give')
 
 @final
-class HeldStartBatchKeyed[R = AnyWorkflowRunRef](HeldCall):
+class HeldKeyedBatchStart[R = AnyWorkflowRunRef](HeldCall):
     """A held keyed start batch. `app.held_answer(call)` gives `HeldKeyedBatchStartAnswer[R]` or a pending answer."""
     __slots__ = ()
     def _run_type(self) -> R:
@@ -477,13 +477,13 @@ class HeldRerun[R = AnyRunRef](HeldCall):
         raise HorsiesDefect('_run_type', 'a marker for the type checker; it has no value to give')
 
 @final
-class HeldRerunKeyed[R = AnyRunRef](HeldCall):
+class HeldKeyedRerun[R = AnyRunRef](HeldCall):
     """A held keyed rerun. `app.held_answer(call)` gives `HeldKeyedRerunAnswer[R]` or a pending answer."""
     __slots__ = ()
     def _run_type(self) -> R:
         raise HorsiesDefect('_run_type', 'a marker for the type checker; it has no value to give')
 
-type AnyHeldCall = HeldSend[EncodedTaskRunRef] | HeldSendKeyed[EncodedTaskRunRef] | HeldSendBatch[EncodedTaskRunRef] | HeldSendBatchKeyed[EncodedTaskRunRef] | HeldStart[EncodedWorkflowRunRef] | HeldStartKeyed[EncodedWorkflowRunRef] | HeldStartBatch[EncodedWorkflowRunRef] | HeldStartBatchKeyed[EncodedWorkflowRunRef] | HeldSignal[SignalSent] | HeldSignalOrStart[EncodedWorkflowRunRef, SignalSent] | HeldRerun[EncodedTaskRunRef | EncodedWorkflowRunRef] | HeldRerunKeyed[EncodedTaskRunRef | EncodedWorkflowRunRef]
+type AnyHeldCall = HeldSend[EncodedTaskRunRef] | HeldKeyedSend[EncodedTaskRunRef] | HeldBatchSend[EncodedTaskRunRef] | HeldKeyedBatchSend[EncodedTaskRunRef] | HeldStart[EncodedWorkflowRunRef] | HeldKeyedStart[EncodedWorkflowRunRef] | HeldBatchStart[EncodedWorkflowRunRef] | HeldKeyedBatchStart[EncodedWorkflowRunRef] | HeldSignal[SignalSent] | HeldSignalOrStart[EncodedWorkflowRunRef, SignalSent] | HeldRerun[EncodedTaskRunRef | EncodedWorkflowRunRef] | HeldKeyedRerun[EncodedTaskRunRef | EncodedWorkflowRunRef]
 
 'A stored held call read back by `HeldCall.parse`, with its values left encoded: one variant per held verb.'
 
@@ -501,7 +501,7 @@ class SendHeld[R = AnyTaskRunRef, D: HeldCall = HeldSend[AnyTaskRunRef]]:
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
-class SendBatchHeld[R = AnyTaskRunRef, D: HeldCall = HeldSendBatch[AnyTaskRunRef]]:
+class SendBatchHeld[R = AnyTaskRunRef, D: HeldCall = HeldBatchSend[AnyTaskRunRef]]:
     """The batch is held in the caller transaction; after the commit horsies applies it."""
     __match_args__ = ('runs', 'call')
     runs: tuple[R, ...]
@@ -524,7 +524,7 @@ class StartHeld[R = AnyWorkflowRunRef, D: HeldCall = HeldStart[AnyWorkflowRunRef
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
-class StartBatchHeld[R = AnyWorkflowRunRef, D: HeldCall = HeldStartBatch[AnyWorkflowRunRef]]:
+class StartBatchHeld[R = AnyWorkflowRunRef, D: HeldCall = HeldBatchStart[AnyWorkflowRunRef]]:
     """The batch is held in the caller transaction; after the commit horsies applies it."""
     __match_args__ = ('runs', 'call')
     runs: tuple[R, ...]

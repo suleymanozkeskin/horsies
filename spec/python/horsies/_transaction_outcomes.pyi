@@ -5,8 +5,8 @@
 
 from ._outcomes import (
     BatchSent, BatchSentOnCommit, BatchStarted, CallNotCommitted, CallNotCommittedYet, CallNotYetApplied,
-    HeldRerun, HeldRerunKeyed, HeldSend, HeldSendBatch, HeldSendBatchKeyed, HeldSendKeyed, HeldStart,
-    HeldStartBatch, HeldStartBatchKeyed, HeldStartKeyed, KeyConflict, MaybeBatchSent, MaybeBatchStarted,
+    HeldRerun, HeldKeyedRerun, HeldSend, HeldBatchSend, HeldKeyedBatchSend, HeldKeyedSend, HeldStart,
+    HeldBatchStart, HeldKeyedBatchStart, HeldKeyedStart, KeyConflict, MaybeBatchSent, MaybeBatchStarted,
     MaybeRerun, MaybeSent, MaybeSignaled, MaybeSignaledOrStarted, MaybeStarted, NotRead, NotRerun, NotSent,
     NotSignaled, NotSignaledOrStarted, NotStarted, Rerun, RerunHeld, RerunOnCommit, SendBatchHeld, SendHeld, Sent,
     SentOnCommit, SignalHeld, SignalOrStartHeld, Signaled, SignaledOpenRun, StartBatchHeld, StartHeld, Started,
@@ -96,7 +96,7 @@ type TxSendOutcome[R] = (
     | NotSent[DeployError[TxSendDeploy]]
 )
 type TxKeyedSendOutcome[R] = (
-    SendHeld[R, HeldSendKeyed[R]] | NotSent[CallerTransactionFailed[TxKeyedSendCallerCause]]
+    SendHeld[R, HeldKeyedSend[R]] | NotSent[CallerTransactionFailed[TxKeyedSendCallerCause]]
     | NotSent[InvalidCall[TxKeyedSendInvalid]] | NotSent[DeployError[TxKeyedSendDeploy]]
 )
 type TxBatchSendOutcome[R] = (
@@ -104,7 +104,7 @@ type TxBatchSendOutcome[R] = (
     | NotSent[InvalidCall[TxBatchSendInvalid]] | NotSent[DeployError[TxBatchSendDeploy]]
 )
 type TxKeyedBatchSendOutcome[R] = (
-    SendBatchHeld[R, HeldSendBatchKeyed[R]] | NotSent[BatchItemRefused]
+    SendBatchHeld[R, HeldKeyedBatchSend[R]] | NotSent[BatchItemRefused]
     | NotSent[CallerTransactionFailed[TxKeyedBatchSendCallerCause]] | NotSent[InvalidCall[TxKeyedBatchSendInvalid]]
     | NotSent[DeployError[TxKeyedBatchSendDeploy]]
 )
@@ -113,16 +113,16 @@ type TxStartOutcome[R] = (
     | NotStarted[InvalidCall[TxStartInvalid]] | NotStarted[DeployError[TxStartDeploy]]
 )
 type TxKeyedStartOutcome[R] = (
-    StartHeld[R, HeldStartKeyed[R]] | NotStarted[CallerTransactionFailed[TxKeyedStartCallerCause]]
+    StartHeld[R, HeldKeyedStart[R]] | NotStarted[CallerTransactionFailed[TxKeyedStartCallerCause]]
     | NotStarted[InvalidCall[TxKeyedStartInvalid]] | NotStarted[DeployError[TxKeyedStartDeploy]]
 )
 type TxBatchStartOutcome[R] = (
-    StartBatchHeld[R, HeldStartBatch[R]] | NotStarted[BatchItemRefused]
+    StartBatchHeld[R, HeldBatchStart[R]] | NotStarted[BatchItemRefused]
     | NotStarted[CallerTransactionFailed[TxBatchStartCallerCause]] | NotStarted[InvalidCall[TxBatchStartInvalid]]
     | NotStarted[DeployError[TxBatchStartDeploy]]
 )
 type TxKeyedBatchStartOutcome[R] = (
-    StartBatchHeld[R, HeldStartBatchKeyed[R]] | NotStarted[BatchItemRefused]
+    StartBatchHeld[R, HeldKeyedBatchStart[R]] | NotStarted[BatchItemRefused]
     | NotStarted[CallerTransactionFailed[TxBatchStartCallerCause]] | NotStarted[InvalidCall[TxBatchStartInvalid]]
     | NotStarted[DeployError[TxBatchStartDeploy]]
 )
@@ -144,7 +144,7 @@ type TxWorkflowRerunOutcome[R] = (
     | NotRerun[InvalidCall[TxRerunInvalid]] | NotRerun[DeployError[TxRerunDeploy]]
 )
 type TxKeyedRerunOutcome[R] = (
-    RerunHeld[R, HeldRerunKeyed[R]] | _RerunSource | NotRerun[RerunSourceIsChild]
+    RerunHeld[R, HeldKeyedRerun[R]] | _RerunSource | NotRerun[RerunSourceIsChild]
     | NotRerun[CallerTransactionFailed[TxKeyedRerunCallerCause]] | NotRerun[InvalidCall[TxKeyedRerunInvalid]]
     | NotRerun[DeployError[TxKeyedRerunDeploy]]
 )
@@ -155,16 +155,16 @@ type OutboxSendOutcome[R] = (
     | NotSent[InvalidCall[OutboxCallInvalid]] | NotSent[DeployError[OutboxCallDeploy]]
 )
 type OutboxKeyedSendOutcome[R] = (
-    SendHeld[R, HeldSendKeyed[R]] | NotSent[CallerTransactionFailed[OutboxCallCallerCause]]
+    SendHeld[R, HeldKeyedSend[R]] | NotSent[CallerTransactionFailed[OutboxCallCallerCause]]
     | NotSent[InvalidCall[OutboxCallInvalid]] | NotSent[DeployError[OutboxCallDeploy]]
 )
 type OutboxBatchSendOutcome[R] = (
-    SendBatchHeld[R, HeldSendBatch[R]] | NotSent[BatchItemRefused]
+    SendBatchHeld[R, HeldBatchSend[R]] | NotSent[BatchItemRefused]
     | NotSent[CallerTransactionFailed[OutboxCallCallerCause]] | NotSent[InvalidCall[OutboxCallInvalid]]
     | NotSent[DeployError[OutboxCallDeploy]]
 )
 type OutboxKeyedBatchSendOutcome[R] = (
-    SendBatchHeld[R, HeldSendBatchKeyed[R]] | NotSent[BatchItemRefused]
+    SendBatchHeld[R, HeldKeyedBatchSend[R]] | NotSent[BatchItemRefused]
     | NotSent[CallerTransactionFailed[OutboxCallCallerCause]] | NotSent[InvalidCall[OutboxCallInvalid]]
     | NotSent[DeployError[OutboxCallDeploy]]
 )
@@ -173,16 +173,16 @@ type OutboxStartOutcome[R] = (
     | NotStarted[InvalidCall[OutboxCallInvalid]] | NotStarted[DeployError[OutboxCallDeploy]]
 )
 type OutboxKeyedStartOutcome[R] = (
-    StartHeld[R, HeldStartKeyed[R]] | NotStarted[CallerTransactionFailed[OutboxCallCallerCause]]
+    StartHeld[R, HeldKeyedStart[R]] | NotStarted[CallerTransactionFailed[OutboxCallCallerCause]]
     | NotStarted[InvalidCall[OutboxCallInvalid]] | NotStarted[DeployError[OutboxCallDeploy]]
 )
 type OutboxBatchStartOutcome[R] = (
-    StartBatchHeld[R, HeldStartBatch[R]] | NotStarted[BatchItemRefused]
+    StartBatchHeld[R, HeldBatchStart[R]] | NotStarted[BatchItemRefused]
     | NotStarted[CallerTransactionFailed[OutboxCallCallerCause]] | NotStarted[InvalidCall[OutboxCallInvalid]]
     | NotStarted[DeployError[OutboxCallDeploy]]
 )
 type OutboxKeyedBatchStartOutcome[R] = (
-    StartBatchHeld[R, HeldStartBatchKeyed[R]] | NotStarted[BatchItemRefused]
+    StartBatchHeld[R, HeldKeyedBatchStart[R]] | NotStarted[BatchItemRefused]
     | NotStarted[CallerTransactionFailed[OutboxCallCallerCause]] | NotStarted[InvalidCall[OutboxCallInvalid]]
     | NotStarted[DeployError[OutboxCallDeploy]]
 )
@@ -200,6 +200,6 @@ type OutboxRerunOutcome[R] = (
     | NotRerun[InvalidCall[OutboxCallInvalid]] | NotRerun[DeployError[OutboxCallDeploy]]
 )
 type OutboxKeyedRerunOutcome[R] = (
-    RerunHeld[R, HeldRerunKeyed[R]] | NotRerun[CallerTransactionFailed[OutboxCallCallerCause]]
+    RerunHeld[R, HeldKeyedRerun[R]] | NotRerun[CallerTransactionFailed[OutboxCallCallerCause]]
     | NotRerun[InvalidCall[OutboxCallInvalid]] | NotRerun[DeployError[OutboxCallDeploy]]
 )

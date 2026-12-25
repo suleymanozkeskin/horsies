@@ -973,7 +973,7 @@ async def test_a_stored_held_call_text_parses_back_to_the_call_of_its_verb_and_g
         parsed_send = horsies.HeldCall.parse(sent.call.to_text())
         assert isinstance(parsed_start, horsies.Ok) and isinstance(parsed_send, horsies.Ok)
         assert isinstance(parsed_start.value, horsies.HeldStart)
-        assert isinstance(parsed_send.value, horsies.HeldSendKeyed)
+        assert isinstance(parsed_send.value, horsies.HeldKeyedSend)
         assert parsed_start.value == started.call and parsed_send.value == sent.call
         await _idle(rt)
         start_answer = await rt.app.held_answer(parsed_start.value)
