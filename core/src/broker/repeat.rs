@@ -48,6 +48,7 @@ use crate::core::history::enqueue::{
     RunLimitKeying, SendValidationError, TaskSendDeadline, TaskSendDue, TaskSendTrace,
 };
 use crate::core::history::identity::uuid7::{is_client_uuid7, uuid7_birth_at};
+use crate::core::history::partitions::lost_rows::loss_reaches;
 use crate::core::history::partitions::range_of_id::range_of_id;
 use crate::core::history::periods::aligned_range_for_date;
 use crate::core::task::DeadlineScope;
@@ -1636,9 +1637,12 @@ static LOAD_REPEAT_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
 static PROBE_PARTITION_RANGES_FOR_REPEAT: TypedStatement = TypedStatement::new(
     "repeat_probe_partition_ranges",
     concat!(
-        "SELECT u.item_index, p.range_id, p.state, p.purged_at \
-     FROM unnest($1::integer[], $2::smallint[], $3::uuid[]) \
-          AS u(item_index, retention_class_id, task_run_id) \
+        "SELECT u.item_index, u.task_run_id AS run_id, p.range_id, p.state, p.purged_at, \
+            p.run_rows_lost_at, \
+            (u.run_leaf IS NOT NULL AND to_regclass('horsies.' || u.run_leaf) IS NULL) \
+                AS run_leaf_missing \
+     FROM unnest($1::integer[], $2::smallint[], $3::uuid[], $4::text[]) \
+          AS u(item_index, retention_class_id, task_run_id, run_leaf) \
      LEFT JOIN ",
         range_of_id!("u.retention_class_id", "u.task_run_id"),
         ""
@@ -1647,8 +1651,73 @@ static PROBE_PARTITION_RANGES_FOR_REPEAT: TypedStatement = TypedStatement::new(
         ParameterType::Int4Array,
         ParameterType::Int2Array,
         ParameterType::UuidArray,
+        ParameterType::TextArray,
     ],
 );
+
+/// What the id range of one item says about a run that has no row, from a row of
+/// [`PROBE_PARTITION_RANGES_FOR_REPEAT`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RangeOfRepeat {
+    /// Rows of the range are gone, by retention or by a drop outside it: whether the
+    /// first call committed cannot be known.
+    RowsRemoved { range_id: i32 },
+    /// The range is closed and keeps its rows: the first call did not commit.
+    Closed { range_id: i32 },
+    /// The range is open and keeps its rows.
+    Open,
+    /// No range is recorded for the id.
+    NotRecorded,
+}
+
+/// Reads the item index of `row`, and what its range says.
+///
+/// Errors: a column does not decode, or a state outside its set.
+fn range_of_repeat(row: &Row) -> Result<(usize, RangeOfRepeat), BrokerError> {
+    let statement = &PROBE_PARTITION_RANGES_FOR_REPEAT;
+    let stored_index: i32 = column(row, statement, "item_index")?;
+    let index: usize = count_column(statement.name(), "item_index", stored_index)?;
+    let run_id: Uuid = column(row, statement, "run_id")?;
+    let range_id: Option<i32> = column(row, statement, "range_id")?;
+    let state: Option<i16> = column(row, statement, "state")?;
+    let purged_at: Option<DateTime<Utc>> = column(row, statement, "purged_at")?;
+    let lost_at: Option<DateTime<Utc>> = column(row, statement, "run_rows_lost_at")?;
+    let run_leaf_missing: bool = column(row, statement, "run_leaf_missing")?;
+    let rows_removed = purged_at.is_some() || run_leaf_missing || loss_reaches(run_id, lost_at);
+    let range = match (range_id, state) {
+        (Some(range_id), Some(3..=5)) => RangeOfRepeat::RowsRemoved { range_id },
+        (Some(range_id), Some(1 | 2)) if rows_removed => RangeOfRepeat::RowsRemoved { range_id },
+        (Some(range_id), Some(2)) => RangeOfRepeat::Closed { range_id },
+        (Some(_), Some(1)) => RangeOfRepeat::Open,
+        (None, _) => RangeOfRepeat::NotRecorded,
+        (Some(range_id), other) => {
+            return Err(BrokerError::RowDecode(RowDecodeError::Shape {
+                statement: statement.name(),
+                reason: format!("unexpected range_id={range_id} state={other:?}"),
+            }))
+        }
+    };
+    Ok((index, range))
+}
+
+/// The name of the leaf of `table` that holds `run_id` in the period class
+/// `class_id`; `None` for a forever class and for an id with no time.
+///
+/// Errors: the name does not fit an identifier.
+fn period_run_leaf(
+    table: &str,
+    class_id: i16,
+    run_id: Uuid,
+    meta: Option<&ClassMeta>,
+) -> Result<Option<String>, ContractBreach> {
+    match (meta, uuid7_birth_at(run_id)) {
+        (Some(ClassMeta::Period { leaf_days }), Some(birth)) => {
+            let (lower_date, _) = aligned_range_for_date(birth.date_naive(), *leaf_days);
+            period_leaf_name(table, class_id, lower_date).map(|leaf| Some(leaf.as_str().to_owned()))
+        }
+        (Some(ClassMeta::Forever) | None, _) | (Some(ClassMeta::Period { .. }), None) => Ok(None),
+    }
+}
 
 static LOOKUP_REPLAYED_KEYS: TypedStatement = TypedStatement::new(
     "repeat_lookup_replayed_keys",
@@ -1721,16 +1790,17 @@ pub enum RepeatOutcome<T> {
         retention_class_id: i16,
         range_id: i32,
     },
-    /// Retention removed a record that the repeat needs: it can no longer
-    /// know whether the first call committed, or what it answered.
+    /// A record that the repeat needs is gone, by retention or by a drop outside it:
+    /// it can no longer know whether the first call committed, or what it answered.
     OutcomeUnknowable { removed: RemovedRecord },
 }
 
-/// The record that retention removed, or started to remove.
+/// The record that is gone, or that retention started to remove.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RemovedRecord {
     /// The rows of the id range that covers a run of the call: the range is
-    /// detaching, dropped, pinned or purged.
+    /// detaching, dropped, pinned or purged, or its partition was dropped outside
+    /// retention.
     IdRange {
         retention_class_id: i16,
         range_id: i32,
@@ -2573,28 +2643,28 @@ async fn removed_range_of(
     let indexes: Vec<i32> = (0..items.len()).map(item_index_i32).collect();
     let classes: Vec<i16> = items.iter().map(|item| item.retention_class_id).collect();
     let run_ids: Vec<Uuid> = items.iter().map(|item| item.run_id).collect();
+    let run_leaves: Vec<Option<String>> = vec![None; items.len()];
     let statement = &PROBE_PARTITION_RANGES_FOR_REPEAT;
     let bound = statement
         .bind()
         .value(&indexes)
         .value(&classes)
         .value(&run_ids)
+        .value(&run_leaves)
         .finish();
     let rows = query_on(conn, log, &bound, deadline).await?;
     for row in &rows {
-        let stored_index: i32 = column(row, statement, "item_index")?;
-        let index: usize = count_column(statement.name(), "item_index", stored_index)?;
-        let range_id: Option<i32> = column(row, statement, "range_id")?;
-        let state: Option<i16> = column(row, statement, "state")?;
-        let purged_at: Option<DateTime<Utc>> = column(row, statement, "purged_at")?;
-        match (range_id, state, purged_at) {
-            (Some(range_id), Some(3..=5), _) | (Some(range_id), Some(2), Some(_)) => {
+        match range_of_repeat(row)? {
+            (index, RangeOfRepeat::RowsRemoved { range_id }) => {
                 return Ok(Some(RemovedRecord::IdRange {
                     retention_class_id: items[index].retention_class_id,
                     range_id,
                 }));
             }
-            _ => {}
+            (
+                _,
+                RangeOfRepeat::Closed { .. } | RangeOfRepeat::Open | RangeOfRepeat::NotRecorded,
+            ) => {}
         }
     }
     Err(ContractBreach::impossible(
@@ -2614,6 +2684,7 @@ async fn classify_absent_batch_ranges(
     let mut period_indexes: Vec<i32> = Vec::new();
     let mut period_classes: Vec<i16> = Vec::new();
     let mut period_ids: Vec<Uuid> = Vec::new();
+    let mut run_leaves: Vec<Option<String>> = Vec::new();
     for (idx, item) in items.iter().enumerate() {
         if matches!(
             class_meta.get(&item.retention_class_id),
@@ -2622,6 +2693,15 @@ async fn classify_absent_batch_ranges(
             period_indexes.push(item_index_i32(idx));
             period_classes.push(item.retention_class_id);
             period_ids.push(item.task_run_id);
+            run_leaves.push(
+                period_run_leaf(
+                    "horsies_task_runs",
+                    item.retention_class_id,
+                    item.task_run_id,
+                    class_meta.get(&item.retention_class_id),
+                )
+                .map_err(BrokerError::from)?,
+            );
         }
     }
 
@@ -2638,6 +2718,7 @@ async fn classify_absent_batch_ranges(
             .value(&period_indexes)
             .value(&period_classes)
             .value(&period_ids)
+            .value(&run_leaves)
             .finish(),
         deadline,
     )
@@ -2647,60 +2728,25 @@ async fn classify_absent_batch_ranges(
     let mut first_closed: Option<(i16, i32)> = None;
     let mut first_missing: Option<(usize, i16)> = None;
 
-    // Pass 1: check Detaching (3), Dropped (4), Pinned (5), or purged Closed (2)
-    // FIRST so retention loss ALWAYS takes precedence over RefusedFirstCallNotCommitted.
+    // A range that lost rows stands before one that is closed with all its rows.
     for row in &rows {
-        let item_idx_i32: i32 = column(row, &PROBE_PARTITION_RANGES_FOR_REPEAT, "item_index")
-            .map_err(BrokerError::from)?;
-        let item_idx: usize = count_column(
-            PROBE_PARTITION_RANGES_FOR_REPEAT.name(),
-            "item_index",
-            item_idx_i32,
-        )
-        .map_err(BrokerError::from)?;
-        let retention_class_id = items[item_idx].retention_class_id;
-        let range_id: Option<i32> = column(row, &PROBE_PARTITION_RANGES_FOR_REPEAT, "range_id")
-            .map_err(BrokerError::from)?;
-        let state: Option<i16> =
-            column(row, &PROBE_PARTITION_RANGES_FOR_REPEAT, "state").map_err(BrokerError::from)?;
-        let purged_at: Option<DateTime<Utc>> =
-            column(row, &PROBE_PARTITION_RANGES_FOR_REPEAT, "purged_at")
-                .map_err(BrokerError::from)?;
-
-        match (range_id, state) {
-            (Some(rid), Some(3..=5)) => {
+        let (item_index, range) = range_of_repeat(row)?;
+        let retention_class_id = items[item_index].retention_class_id;
+        match range {
+            RangeOfRepeat::RowsRemoved { range_id } => {
                 return Ok(Some(RepeatOutcome::OutcomeUnknowable {
                     removed: RemovedRecord::IdRange {
                         retention_class_id,
-                        range_id: rid,
+                        range_id,
                     },
                 }));
             }
-            (Some(rid), Some(2)) if purged_at.is_some() => {
-                return Ok(Some(RepeatOutcome::OutcomeUnknowable {
-                    removed: RemovedRecord::IdRange {
-                        retention_class_id,
-                        range_id: rid,
-                    },
-                }));
+            RangeOfRepeat::Closed { range_id } => {
+                let _first = first_closed.get_or_insert((retention_class_id, range_id));
             }
-            (Some(rid), Some(2)) => {
-                if first_closed.is_none() {
-                    first_closed = Some((retention_class_id, rid));
-                }
-            }
-            (Some(_), Some(1)) => {}
-            (None, _) => {
-                if first_missing.is_none() {
-                    first_missing = Some((item_idx, retention_class_id));
-                }
-            }
-            (rid, other) => {
-                return Err(BrokerError::RowDecode(RowDecodeError::Shape {
-                    statement: PROBE_PARTITION_RANGES_FOR_REPEAT.name(),
-                    reason: format!("unexpected range_id={rid:?} state={other:?}"),
-                })
-                .into());
+            RangeOfRepeat::Open => {}
+            RangeOfRepeat::NotRecorded => {
+                let _first = first_missing.get_or_insert((item_index, retention_class_id));
             }
         }
     }
@@ -3311,6 +3357,7 @@ async fn classify_absent_workflow_batch_ranges(
     let mut period_indexes: Vec<i32> = Vec::new();
     let mut period_classes: Vec<i16> = Vec::new();
     let mut period_ids: Vec<Uuid> = Vec::new();
+    let mut run_leaves: Vec<Option<String>> = Vec::new();
     for (idx, item) in items.iter().enumerate() {
         if matches!(
             class_meta.get(&item.retention_class_id),
@@ -3319,6 +3366,15 @@ async fn classify_absent_workflow_batch_ranges(
             period_indexes.push(item_index_i32(idx));
             period_classes.push(item.retention_class_id);
             period_ids.push(item.workflow_run_id);
+            run_leaves.push(
+                period_run_leaf(
+                    "horsies_workflow_runs",
+                    item.retention_class_id,
+                    item.workflow_run_id,
+                    class_meta.get(&item.retention_class_id),
+                )
+                .map_err(BrokerError::from)?,
+            );
         }
     }
 
@@ -3334,6 +3390,7 @@ async fn classify_absent_workflow_batch_ranges(
             .value(&period_indexes)
             .value(&period_classes)
             .value(&period_ids)
+            .value(&run_leaves)
             .finish(),
         deadline,
     )
@@ -3344,57 +3401,23 @@ async fn classify_absent_workflow_batch_ranges(
     let mut first_missing: Option<(usize, i16)> = None;
 
     for row in &rows {
-        let item_idx_i32: i32 = column(row, &PROBE_PARTITION_RANGES_FOR_REPEAT, "item_index")
-            .map_err(BrokerError::from)?;
-        let item_idx: usize = count_column(
-            PROBE_PARTITION_RANGES_FOR_REPEAT.name(),
-            "item_index",
-            item_idx_i32,
-        )
-        .map_err(BrokerError::from)?;
-        let retention_class_id = items[item_idx].retention_class_id;
-        let range_id: Option<i32> = column(row, &PROBE_PARTITION_RANGES_FOR_REPEAT, "range_id")
-            .map_err(BrokerError::from)?;
-        let state: Option<i16> =
-            column(row, &PROBE_PARTITION_RANGES_FOR_REPEAT, "state").map_err(BrokerError::from)?;
-        let purged_at: Option<DateTime<Utc>> =
-            column(row, &PROBE_PARTITION_RANGES_FOR_REPEAT, "purged_at")
-                .map_err(BrokerError::from)?;
-
-        match (range_id, state) {
-            (Some(rid), Some(3..=5)) => {
+        let (item_index, range) = range_of_repeat(row)?;
+        let retention_class_id = items[item_index].retention_class_id;
+        match range {
+            RangeOfRepeat::RowsRemoved { range_id } => {
                 return Ok(Some(RepeatOutcome::OutcomeUnknowable {
                     removed: RemovedRecord::IdRange {
                         retention_class_id,
-                        range_id: rid,
+                        range_id,
                     },
                 }));
             }
-            (Some(rid), Some(2)) if purged_at.is_some() => {
-                return Ok(Some(RepeatOutcome::OutcomeUnknowable {
-                    removed: RemovedRecord::IdRange {
-                        retention_class_id,
-                        range_id: rid,
-                    },
-                }));
+            RangeOfRepeat::Closed { range_id } => {
+                let _first = first_closed.get_or_insert((retention_class_id, range_id));
             }
-            (Some(rid), Some(2)) => {
-                if first_closed.is_none() {
-                    first_closed = Some((retention_class_id, rid));
-                }
-            }
-            (Some(_), Some(1)) => {}
-            (None, _) => {
-                if first_missing.is_none() {
-                    first_missing = Some((item_idx, retention_class_id));
-                }
-            }
-            (rid, other) => {
-                return Err(BrokerError::RowDecode(RowDecodeError::Shape {
-                    statement: PROBE_PARTITION_RANGES_FOR_REPEAT.name(),
-                    reason: format!("unexpected range_id={rid:?} state={other:?}"),
-                })
-                .into());
+            RangeOfRepeat::Open => {}
+            RangeOfRepeat::NotRecorded => {
+                let _first = first_missing.get_or_insert((item_index, retention_class_id));
             }
         }
     }

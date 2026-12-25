@@ -13,6 +13,7 @@ use crate::broker::BrokerError;
 use crate::catalog::{
     AttemptEndedBy, ChildProcessExitKind, LimitPlace, RunEndKind, SeatEndCode, TaskRunStateCode,
 };
+use crate::core::history::partitions::lost_rows::loss_reaches;
 use crate::core::lifecycle::AttemptQueueState;
 use crate::core::task::{AttemptStopCause, DeadlineScope, InvocationKind, TaskRunOrigin};
 use crate::core::value_codec::ValueErased;
@@ -103,19 +104,21 @@ pub struct RangeAbsenceObservation {
     pub retention_class_id: i16,
     pub state: i16,
     pub purged_at: Option<DateTime<Utc>>,
-    /// When the partition pass found the leaf missing and made an empty one.
-    pub run_rows_lost_at: Option<DateTime<Utc>>,
+    /// Whether a recorded loss outside retention can have taken the row of the run.
+    pub loss_reaches_the_run: bool,
     pub run_leaf: RunLeafLook,
 }
 
 impl RangeAbsenceObservation {
-    /// Reads `row` of `statement`, which selects [`range_absence_columns`].
+    /// Reads `row` of `statement`, which selects [`range_absence_columns`] for the
+    /// range of `run_id`.
     /// `is_leaf_missing` says for a class whether the look at its leaf got `42P01`.
     ///
     /// Errors: a column does not decode.
     pub(crate) fn of_row(
         row: &Row,
         statement: &TypedStatement,
+        run_id: Uuid,
         is_leaf_missing: impl FnOnce(i16) -> bool,
     ) -> Result<Self, BrokerError> {
         let retention_class_id: i16 = column(row, statement, "retention_class_id")?;
@@ -129,7 +132,7 @@ impl RangeAbsenceObservation {
             retention_class_id,
             state: column(row, statement, "state")?,
             purged_at: column(row, statement, "purged_at")?,
-            run_rows_lost_at: column(row, statement, "run_rows_lost_at")?,
+            loss_reaches_the_run: loss_reaches(run_id, column(row, statement, "run_rows_lost_at")?),
             run_leaf,
         })
     }
@@ -142,7 +145,7 @@ impl RangeAbsenceObservation {
     /// Whether the leaf of the run rows was dropped, and not by retention. A drop by
     /// retention sets the state before it touches the leaf. Pure.
     fn lost_its_run_rows(&self) -> bool {
-        self.run_rows_lost_at.is_some()
+        self.loss_reaches_the_run
             || (self.run_leaf == RunLeafLook::Missing && !self.is_reached_by_retention())
     }
 }

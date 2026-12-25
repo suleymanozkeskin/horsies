@@ -3783,7 +3783,7 @@ pub(crate) async fn classify_absent_run_in(
     let rows = query_in(tx, log, &bound, deadline).await?;
     let mut observations = Vec::with_capacity(rows.len());
     for row in &rows {
-        observations.push(RangeAbsenceObservation::of_row(row, &PROBE_RANGES_OF_CLASS, |_class_id| { leaf == LeafPresence::Missing })?);
+        observations.push(RangeAbsenceObservation::of_row(row, &PROBE_RANGES_OF_CLASS, run_id, |_class_id| { leaf == LeafPresence::Missing })?);
     }
     Ok(classify_covering_ranges(&observations).into())
 }
@@ -3809,7 +3809,7 @@ async fn classify_workflow_absence(
     .await
     .map_err(BrokerError::from)?;
 
-    absence_of_workflow_ranges(&rows, missing_leaf_classes)
+    absence_of_workflow_ranges(&rows, workflow_run_id, missing_leaf_classes)
 }
 
 /// [`classify_workflow_absence`] in the open transaction `tx`, in a statement
@@ -3830,7 +3830,7 @@ async fn classify_workflow_absence_in(
     let rows = query_in(tx, log, &bound, deadline)
         .await
         .map_err(BrokerError::from)?;
-    absence_of_workflow_ranges(&rows, missing_leaf_classes)
+    absence_of_workflow_ranges(&rows, workflow_run_id, missing_leaf_classes)
 }
 
 /// Why a workflow run has no row, from the rows of
@@ -3838,11 +3838,12 @@ async fn classify_workflow_absence_in(
 /// exist.
 fn absence_of_workflow_ranges(
     rows: &[Row],
+    workflow_run_id: Uuid,
     missing_leaf_classes: &HashSet<i16>,
 ) -> Result<WorkflowAbsenceReason, WorkflowReadError> {
     let mut observations = Vec::with_capacity(rows.len());
     for row in rows {
-        observations.push(RangeAbsenceObservation::of_row(row, &PROBE_WORKFLOW_COVERING_RANGES, |class_id| { missing_leaf_classes.contains(&class_id) })?);
+        observations.push(RangeAbsenceObservation::of_row(row, &PROBE_WORKFLOW_COVERING_RANGES, workflow_run_id, |class_id| { missing_leaf_classes.contains(&class_id) })?);
     }
     Ok(classify_covering_ranges(&observations).into())
 }

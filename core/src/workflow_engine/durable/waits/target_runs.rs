@@ -533,7 +533,7 @@ async fn absence_reasons_in(
             {
                 continue;
             }
-            ranges.entry(id).or_default().push(RangeAbsenceObservation::of_row(row, &COVERING_RANGES_OF_IDS, |class_id| { without_leaf.contains(&(id, class_id)) })?);
+            ranges.entry(id).or_default().push(RangeAbsenceObservation::of_row(row, &COVERING_RANGES_OF_IDS, id, |class_id| { without_leaf.contains(&(id, class_id)) })?);
         }
     }
     Ok(ids

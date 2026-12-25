@@ -163,7 +163,7 @@ async fn outcome_in<T>(
     let rows = query_in(tx, log, &bound, deadline)
         .await
         .map_err(BrokerError::from)?;
-    let reason = absence_of_ranges(&rows, &missing_leaf_classes)?;
+    let reason = absence_of_ranges(&rows, read.task_run_id, &missing_leaf_classes)?;
     Ok(read.absent(reason))
 }
 

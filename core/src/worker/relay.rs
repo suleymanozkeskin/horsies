@@ -1140,7 +1140,7 @@ async fn verify_rerun_source_in_tx(
 
     let mut observations = Vec::with_capacity(range_rows.len());
     for row in &range_rows {
-        observations.push(RangeAbsenceObservation::of_row(row, &RELAY_PROBE_COVERING_RANGES, |class_id| { missing_leaf_classes.contains(&class_id) })?);
+        observations.push(RangeAbsenceObservation::of_row(row, &RELAY_PROBE_COVERING_RANGES, source_id, |class_id| { missing_leaf_classes.contains(&class_id) })?);
     }
 
     match classify_covering_ranges(&observations) {

@@ -169,7 +169,7 @@ static MARK_RANGE_DETACHING: TypedStatement = TypedStatement::new(
     "UPDATE horsies.horsies_partition_ranges \
      SET state = 3, \
          run_rows_lost_at = CASE WHEN purged_at IS NULL AND to_regclass($2) IS NULL \
-                                 THEN coalesce(run_rows_lost_at, horsies.horsies_clock_timestamp()) \
+                                 THEN horsies.horsies_clock_timestamp() \
                                  ELSE run_rows_lost_at END \
      WHERE range_id = $1 AND state = 2",
     &[ParameterType::Int4, ParameterType::Text],

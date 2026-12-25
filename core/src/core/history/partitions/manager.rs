@@ -71,7 +71,7 @@ static RECORD_LOST_LEAF: TypedStatement = TypedStatement::new(
     "partition_record_lost_leaf",
     "UPDATE horsies.horsies_partition_ranges \
      SET run_rows_lost_at = CASE WHEN $3 \
-                                 THEN coalesce(run_rows_lost_at, horsies.horsies_clock_timestamp()) \
+                                 THEN horsies.horsies_clock_timestamp() \
                                  ELSE run_rows_lost_at END \
      WHERE retention_class_id = $1 AND lower_id = $2 AND state IN (1, 5) \
      RETURNING range_id",
@@ -692,7 +692,7 @@ enum LeafInItsPlace {
 /// Records in `tx` that the leaf of `spec` at `window` (class and first day), which
 /// `tx` made, stands for a lost one. A range is recorded only when every leaf of its
 /// window is attached, so a recorded range that had no leaf lost it, and no retention
-/// did that: a drop by retention closes the range first. The time is kept when the leaf held the run
+/// did that: a drop by retention closes the range first. The range keeps the time of the latest loss of run
 /// rows. Writes nothing for a new window.
 ///
 /// Errors: the statement failed. The caller rolls `tx` back.

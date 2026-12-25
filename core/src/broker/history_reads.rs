@@ -685,13 +685,14 @@ pub(crate) async fn classify_absent_task_run_on(
     )
     .await?;
 
-    absence_of_ranges(&rows, missing_leaf_classes)
+    absence_of_ranges(&rows, task_run_id, missing_leaf_classes)
 }
 
 /// Why a task run has no row, from the rows of [`PROBE_COVERING_RANGES`] and
 /// the classes whose leaf does not exist.
 fn absence_of_ranges(
     rows: &[Row],
+    task_run_id: Uuid,
     missing_leaf_classes: &HashSet<i16>,
 ) -> Result<TaskAbsenceReason, BrokerError> {
     let mut observations = Vec::with_capacity(rows.len());
@@ -699,7 +700,7 @@ fn absence_of_ranges(
 observations.push(RangeAbsenceObservation::of_row(
             row,
             &PROBE_COVERING_RANGES,
-            |class_id| missing_leaf_classes.contains(&class_id),
+            task_run_id, |class_id| missing_leaf_classes.contains(&class_id),
         )?);
     }
     Ok(classify_covering_ranges(&observations))
@@ -1309,7 +1310,7 @@ pub(crate) async fn locate_task_run_in(
 observations.push(RangeAbsenceObservation::of_row(
             row,
             &PROBE_COVERING_RANGES,
-            |class_id| missing_leaf_classes.contains(&class_id),
+            task_run_id, |class_id| missing_leaf_classes.contains(&class_id),
         )?);
     }
     Ok(TaskLocateOutcome::Absent(classify_covering_ranges(
