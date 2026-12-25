@@ -1042,7 +1042,7 @@ fn full_worker_config() -> Config {
     .telemetry(
         Telemetry::new()
             .logs(LogFormat::Json)
-            .metrics_port(9100)
+            .metrics(MetricsEndpoint::new(9100))
             .otlp_trace_endpoint("http://127.0.0.1:4318/v1/traces"),
     )
 }

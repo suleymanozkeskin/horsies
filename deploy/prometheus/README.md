@@ -6,7 +6,7 @@
 
 Prometheus scrapes two kinds of target: the metrics endpoint of each worker, and the `/metrics` route of the web handler, which serves the fleet gauges. A deployment that runs no web process has no fleet gauge, and the alerts on them stay quiet. The rules do not name the jobs.
 
-A worker serves its metrics endpoint on `localhost`, at the metrics port of the `Telemetry` setting of its `Worker` (`metrics_port` in Python and Rust, `metricsPort` in TypeScript). No client has a setting for another host. Scrape the endpoint from the host of the worker, for example with a Prometheus agent or with the Collector of `deploy/otel-collector/` on that host.
+A worker serves its metrics endpoint on the port and the host of the `MetricsEndpoint` in the `Telemetry` setting of its app. The default host is `localhost`: scrape the endpoint from the host of the worker, for example with a Prometheus agent or with the Collector of `deploy/otel-collector/` on that host. For a Prometheus on another host, set the host of the endpoint (`0.0.0.0` is every IPv4 address) and use the address of the worker as the target. The endpoint has no authentication.
 
 ```yaml
 rule_files:
