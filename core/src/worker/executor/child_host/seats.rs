@@ -651,6 +651,7 @@ pub(super) async fn isolated_body(
             let name = task_name.to_owned();
             let attempt = scope.task_attempt();
             let cancel = scope.cancel_signal();
+            let runtime = tokio::runtime::Handle::current();
             let thread = tokio::task::spawn_blocking(move || {
                 run_blocking_body(
                     &task,
@@ -662,6 +663,7 @@ pub(super) async fn isolated_body(
                     cancel,
                     BlockingLatch::Signal,
                     calls,
+                    runtime,
                 )
             });
             match reports.until(thread).await {
@@ -2633,6 +2635,7 @@ fn thread_body(seat: &ThreadSeat, body: &ThreadBody<'_>) -> (SeatEnd, PostBodyCh
             dispatch: run_ref.dispatch,
             task_id: run_ref.task_id,
         }),
+        runtime.clone(),
     );
     let gate_end = cancel.gate.finish();
     // No progress entry of the run is set after this call returns, so none
