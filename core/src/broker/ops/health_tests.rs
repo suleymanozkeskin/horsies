@@ -507,7 +507,13 @@ async fn a_served_health_read_wires_the_workers_the_feed_and_the_horizon() {
     assert_eq!(body.status, HealthStatus::Failing, "{}", body.detail);
     let relays = check_named(&report, HealthCheckName::AppDatabaseRelays);
     assert_eq!(relays.status, HealthStatus::Failing, "{}", relays.detail);
-    assert!(relays.detail.contains("(orders)"), "{}", relays.detail);
+    assert!(
+        relays
+            .detail
+            .contains("(orders since 2027-01-15T08:00:00Z)"),
+        "{}",
+        relays.detail
+    );
     let horizon = check_named(&report, HealthCheckName::FutureIdRanges);
     assert_eq!(horizon.status, HealthStatus::Failing, "{}", horizon.detail);
     assert!(
