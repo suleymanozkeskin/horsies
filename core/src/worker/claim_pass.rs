@@ -2272,15 +2272,15 @@ pub struct RefusedWakeUp {
 }
 
 impl RefusedWakeUp {
-    /// The refusal of the begin of `claimed` that `error` tells. `Err` gives `claimed`
-    /// back: the cause can clear, or the begin can have committed. Pure.
-    fn of(claimed: ClaimedWakeUp, error: &BrokerError) -> Result<Self, ClaimedWakeUp> {
+    /// The refusal of the begin of `claimed` that `error` tells. `None`: the cause can
+    /// clear, or the begin can have committed. Pure.
+    fn of(claimed: ClaimedWakeUp, error: &BrokerError) -> Option<Self> {
         let BrokerError::Statement(StatementFailure::StatementRefused { cause, .. }) = error else {
-            return Err(claimed);
+            return None;
         };
         match EngineFailure::of(error) {
-            EngineFailure::DatabaseFailed => Err(claimed),
-            EngineFailure::RunCannotGoOn(detail) => Ok(Self {
+            EngineFailure::DatabaseFailed => None,
+            EngineFailure::RunCannotGoOn(detail) => Some(Self {
                 claimed,
                 sqlstate: cause.server_error().code().code().to_owned(),
                 detail,
@@ -2469,11 +2469,11 @@ impl WakeUpBegins<'_> {
             return Ok(());
         };
         match RefusedWakeUp::of(kept, &error) {
-            Ok(refused) => {
+            Some(refused) => {
                 outcome.refused.push(refused);
                 Ok(())
             }
-            Err(_claimed) => Err(error),
+            None => Err(error),
         }
     }
 
