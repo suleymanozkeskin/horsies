@@ -62,7 +62,7 @@ SET search_path = horsies, pg_temp
 AS $horsies$
 DECLARE
     v_rec record;
-    v_pool_id smallint;
+    v_pool record;
     v_pool_ids smallint[] := '{}';
     v_stripes smallint[] := '{}';
     v_counts integer[] := '{}';
@@ -85,34 +85,40 @@ BEGIN
         END IF;
     END LOOP;
 
-    FOR v_pool_id IN
-        SELECT p.pool_id
+    -- One read tells for each pool its owner and whether it is above its limit.
+    FOR v_pool IN
+        SELECT p.pool_id, p.kind, p.queue_id,
+               p.permit_limit < (
+                   SELECT sum(s.capacity)
+                   FROM horsies_queue_permit_stripes s
+                   WHERE s.pool_id = p.pool_id
+               ) AS is_above
         FROM horsies_queue_permit_pools p
         WHERE p.pool_id = ANY (v_pool_ids)
-          AND p.permit_limit < (
-              SELECT sum(s.capacity)
-              FROM horsies_queue_permit_stripes s
-              WHERE s.pool_id = p.pool_id
-          )
         ORDER BY p.pool_id
     LOOP
+        IF NOT v_pool.is_above THEN
+            PERFORM horsies_owe_permit_notice(v_pool.kind, v_pool.queue_id);
+            CONTINUE;
+        END IF;
+
         -- One return at a time counts the permits above the limit: two that read the same sum would both give up the
         -- last one, and the pool would stay below its limit.
         PERFORM 1
         FROM horsies_queue_permit_pools
-        WHERE pool_id = v_pool_id
+        WHERE pool_id = v_pool.pool_id
         FOR UPDATE;
 
         SELECT sum(s.capacity) - min(p.permit_limit)
         INTO v_above
         FROM horsies_queue_permit_pools p
         JOIN horsies_queue_permit_stripes s ON s.pool_id = p.pool_id
-        WHERE p.pool_id = v_pool_id;
+        WHERE p.pool_id = v_pool.pool_id;
 
         FOR v_rec IN
             SELECT r.stripe, r.returned
             FROM unnest(v_pool_ids, v_stripes, v_counts) AS r(pool_id, stripe, returned)
-            WHERE r.pool_id = v_pool_id
+            WHERE r.pool_id = v_pool.pool_id
             ORDER BY r.stripe
         LOOP
             EXIT WHEN v_above <= 0;
@@ -120,24 +126,19 @@ BEGIN
             UPDATE horsies_queue_permit_stripes
             SET capacity = capacity - v_given_up,
                 free = free - v_given_up
-            WHERE pool_id = v_pool_id
+            WHERE pool_id = v_pool.pool_id
               AND stripe = v_rec.stripe;
             v_above := v_above - v_given_up;
         END LOOP;
-    END LOOP;
 
-    FOR v_rec IN
-        SELECT p.kind, p.queue_id
-        FROM horsies_queue_permit_pools p
-        WHERE EXISTS (
+        IF EXISTS (
             SELECT 1
             FROM unnest(v_pool_ids, v_stripes) AS r(pool_id, stripe)
             JOIN horsies_queue_permit_stripes s ON s.pool_id = r.pool_id AND s.stripe = r.stripe
-            WHERE r.pool_id = p.pool_id AND s.free > 0
-        )
-        ORDER BY p.pool_id
-    LOOP
-        PERFORM horsies_owe_permit_notice(v_rec.kind, v_rec.queue_id);
+            WHERE r.pool_id = v_pool.pool_id AND s.free > 0
+        ) THEN
+            PERFORM horsies_owe_permit_notice(v_pool.kind, v_pool.queue_id);
+        END IF;
     END LOOP;
 END;
 $horsies$;
