@@ -362,6 +362,7 @@ class _Go(horsies.Signal):
 
 def _named(*names: str) -> list[horsies.Named[Any, Any]]:
     """Members with `names`, as a caller without a type checker writes them."""
+    # SAFETY: `Named` takes a literal name; the test gives it a text of any form, and the call must refuse it at run time.
     return [horsies.Named(cast('Any', name), _Go.arrival()) for name in names]
 
 
@@ -404,8 +405,10 @@ def test_wait_first_answers_the_name_and_wait_first_list_the_index_of_the_member
         member=1, requested=wc.CtxWaitFirstAnsEndRequestedRequested(requested_at=ENDS_AT, window_ends_at=ENDS_AT, reason='stop', command_id=RUN)
     )
     members = checked_named_members(_named('go', 'end'))
+    # SAFETY: the core answered a member that ended the wait, so the answer is a `First`; the next line tests its class.
     first = cast('horsies.First[LiteralString, object]', engine.decode_wait_first_answer(requested, members))
     assert (type(first), first.member, type(first.answer)) == (horsies.First, 'end', horsies.EndRequested)
+    # SAFETY: as above for the list form: the answer is a `FirstOfList`, and the last line tests its class.
     listed = cast(
         'horsies.FirstOfList[object]',
         engine.decode_wait_first_list_answer(requested, [_Go.arrival(), horsies.EndRequest.arrival()]),
