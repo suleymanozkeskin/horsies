@@ -542,9 +542,9 @@ export interface RetryNamespace {
 
 export interface DeadlineNamespace {
   /** Only the first attempt must begin by then. */
-  firstAttempt(options: { readonly startBy: Duration | Date }): Deadline;
+  firstAttempt(options: { readonly startBy: Duration | Date | Instant }): Deadline;
   /** Every attempt, retries too, must begin by then. */
-  everyAttempt(options: { readonly startBy: Duration | Date }): Deadline;
+  everyAttempt(options: { readonly startBy: Duration | Date | Instant }): Deadline;
 }
 
 export interface OnceNamespace {
@@ -782,7 +782,7 @@ export interface BatchItem<I, D = Deadline> {
   readonly input: I;
   readonly key?: Once | undefined;
   readonly deadline?: D | undefined;
-  readonly delay?: Duration | Date | undefined;
+  readonly delay?: Duration | Date | Instant | undefined;
   readonly priority?: number | undefined;
   readonly retention?: Retention | undefined;
   readonly queue?: (D extends Deadline ? Queue : never) | undefined;

@@ -1,3 +1,5 @@
+import type { Instant } from "horsies";
+
 export interface WebhookDeliveryRequest {
   readonly eventId: string;
   readonly customerId: string;
@@ -35,11 +37,11 @@ export type DispatchOutcome =
 export interface AttemptAuditRow {
   readonly attemptNumber: number;
   readonly workerId: string;
-  readonly claimedAt: Date;
-  readonly beganAt: Date | undefined;
+  readonly claimedAt: Instant;
+  readonly beganAt: Instant | undefined;
   readonly status: "RUNNING" | "RELEASED_AT_DRAIN" | "COMPLETED" | "FAILED_DECLARED" | "FAILED_HORSIES";
   readonly detail: string;
-  readonly endedAt: Date | undefined;
+  readonly endedAt: Instant | undefined;
 }
 
 export type SupportLookupResult =

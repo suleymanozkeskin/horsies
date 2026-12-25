@@ -89,9 +89,7 @@ export function importErrorText(error: ThrownValue, commandUrl: string): string 
 /** The line of a stopped worker, in the form of the other clients: the fraction of a second has six digits, or is left out
  * when it is zero. Pure. */
 export function stoppedWorkerLine(stopped: WorkerStopped): string {
-  const toTheSecond = stopped.stoppedAt.toISOString().slice(0, -".000Z".length);
-  const milliseconds = stopped.stoppedAt.getUTCMilliseconds();
-  const fraction = milliseconds === 0 ? "" : `.${String(milliseconds).padStart(3, "0")}000`;
+  const inUtc = stopped.stoppedAt.toJSON().slice(0, -"Z".length);
 
-  return `worker stopped (${stopped.cause}) at ${toTheSecond}${fraction}+00:00\n`;
+  return `worker stopped (${stopped.cause}) at ${inUtc}+00:00\n`;
 }
