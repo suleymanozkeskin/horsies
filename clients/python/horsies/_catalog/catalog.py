@@ -565,6 +565,12 @@ class RefusalCode(Enum):
     DATABASE_CONNECTION_VARIABLE_REFUSED = 'DATABASE_CONNECTION_VARIABLE_REFUSED'
     """A libpq variable of the process environment is set, libpq would apply it to a connection, and horsies does not apply it. `detail` names the variable and what to do."""
 
+    DATABASE_PASSWORD_MISSING = 'DATABASE_PASSWORD_MISSING'
+    """The server asks for a password and the connection has none. `detail` names the URL with its password masked."""
+
+    DATABASE_AUTHENTICATION_FAILED_IN_CLIENT = 'DATABASE_AUTHENTICATION_FAILED_IN_CLIENT'
+    """The client could not complete the login exchange the server asked for. `detail` names what to check."""
+
     INPUT_REFUSED = 'INPUT_REFUSED'
     """Two workflow declarations have the same name. A workflow is declared once.
     The code of an `InvalidCall` refusal: a call argument failed its boundary check.
@@ -1802,6 +1808,10 @@ class DeployCode(Enum):
     TASK_NOT_QUEUED = 'TASK_NOT_QUEUED'
 
     DATABASE_CONNECTION_VARIABLE_REFUSED = 'DATABASE_CONNECTION_VARIABLE_REFUSED'
+
+    DATABASE_PASSWORD_MISSING = 'DATABASE_PASSWORD_MISSING'
+
+    DATABASE_AUTHENTICATION_FAILED_IN_CLIENT = 'DATABASE_AUTHENTICATION_FAILED_IN_CLIENT'
 
 
 class InvalidCallCode(Enum):
