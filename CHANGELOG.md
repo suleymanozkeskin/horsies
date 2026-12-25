@@ -47,6 +47,9 @@ before you upgrade a 0.8 deployment.
   (`ONLY_AS_REPEAT`). A command, a schedule write and a schedule fire set a
   state: the same call again is safe, and its answer shows whether the first
   call was applied (`SAME_CALL_READS_THE_STATE`).
+  `why` of a `LostReply` names the case: the reply was lost, or a repeat was
+  refused while the first call can still arrive (`final_from` is the time
+  from which a repeat gives the final answer) or still runs.
 - **Declared errors.** A task declares its expected failures as error types
   with a code (Python `horsies.Error` with `code=`, TypeScript
   `defineError`, Rust `#[derive(HorsiesError)]`). A task body returns
