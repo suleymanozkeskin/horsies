@@ -95,7 +95,7 @@ async def _async_hold(attempt: horsies.AsyncAttempt, value: str) -> horsies.Task
     execution=horsies.Execution.SHARED,
     deadline=timedelta(minutes=5),
     retention=WEEK,
-    waits_on=(_async_hold,),
+    other_targets=(_async_hold,),
 )
 async def _async_hold_flow(ctx: horsies.AsyncWorkflowContext, value: str) -> horsies.WorkflowResult[str]:
     """Runs `_async_hold` as an inline step and gives how it ended."""
