@@ -54,7 +54,7 @@ class Done:
     cart_id: str
 
 
-@horsies.signal('txn02_go', buffer_limit=2)
+@horsies.signal('txn02_go', buffer_limit=2, match_key=horsies.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class GoSignal(horsies.Signal):
     note: str

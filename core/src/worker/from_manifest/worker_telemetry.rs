@@ -246,6 +246,7 @@ fn registry_of(
         .collect();
     let schedules: Vec<String> = definitions
         .code_schedules
+        .listed()
         .iter()
         .map(|schedule| schedule.name.clone())
         .collect();

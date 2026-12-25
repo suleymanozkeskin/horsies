@@ -134,11 +134,12 @@ async fn scenario(mode: Mode) {
         let sent = app_new
             .signal(
                 run,
-                APPROVAL
-                    .with(Approval {
+                APPROVAL.with_match_key(
+                    Approval {
                         approver: format!("approver-{loan}"),
-                    })
-                    .match_key(loan),
+                    },
+                    loan,
+                ),
             )
             .await;
         match sent {

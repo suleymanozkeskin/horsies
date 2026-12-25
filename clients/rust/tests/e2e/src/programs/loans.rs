@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use horsies::{
     Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
-    DurableRunRef, Execution, FirstOf1, HorsiesError, NoError, Patch, RunStop, Signal, StepError,
-    Task, TaskRunRef, TaskSpec, Worker, WorkflowContext,
+    DurableRunRef, Execution, FirstOf1, HorsiesError, MatchKeyRequired, NoError, Patch, RunStop,
+    Signal, StepError, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -31,7 +31,8 @@ pub const CREDIT: &str = "credit";
 pub const FRAUD: &str = "fraud";
 pub const WORKFLOW_NAME: &str = "ver01_loan_application";
 
-pub const APPROVAL: Signal<Approval, Infallible> = Signal::new("ver01_approval", 2);
+pub const APPROVAL: Signal<Approval, Infallible, MatchKeyRequired> =
+    Signal::new("ver01_approval", 2).match_key_required();
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Approval {

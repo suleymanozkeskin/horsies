@@ -118,10 +118,10 @@ async function commitCart(app: H.Horsies, prog: Program, appUrl: string, cartId:
     const outcome = await app.inTransaction(connection, { database: SALES_DATABASE }, async (tx) => {
       await tx.connection.query("INSERT INTO e2e_carts (cart_id) VALUES ($1)", [cartId]);
       const reference: CartRef = { cartId };
-      const started = await tx.start(prog.checkout, reference);
-      const sent = await tx.send(prog.email, reference);
+      const started = await tx.afterCommit.start(prog.checkout, reference);
+      const sent = await tx.afterCommit.send(prog.email, reference);
 
-      const session = await tx.signalOrStart(
+      const session = await tx.afterCommit.signalOrStart(
         prog.cartSession,
         reference,
         GoSignal,

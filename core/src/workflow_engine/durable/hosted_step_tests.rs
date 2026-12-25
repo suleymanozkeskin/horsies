@@ -1121,7 +1121,7 @@ fn caller_signal_request(
                 payload: crate::operations::wire::families::sends::values::PayloadWire(
                     payload.as_bytes().to_vec(),
                 ),
-                match_key: None,
+                match_key: crate::operations::wire::match_key::MatchKeyWire::NoKey {},
                 dedup_key: None,
             },
             request: None,

@@ -131,7 +131,7 @@ async fn child_refuse_run_limit_fails_parent_step_with_run_limit_full() {
         .with_run_limit(RunLimitDeclaration {
             name: "lim.child_refuse".to_owned(),
             initial_max_open: 1,
-            place_reuse_after: None,
+            place_reuse: None,
             when_full: RunLimitWhenFull::Refuse,
             key_field: None,
             scope: RunLimitScope::WholeLimit,

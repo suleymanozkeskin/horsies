@@ -198,7 +198,7 @@ async fn scenario(mode: Mode) {
                 },
             ),
             key_of("c1"),
-            USAGE.with(Usage { units: 5 }),
+            USAGE.with(Usage { units: 5 }).dedup_key("c1-usage-1"),
         )
         .await
     })
@@ -216,7 +216,7 @@ async fn scenario(mode: Mode) {
                 },
             ),
             key_of("c1"),
-            USAGE.with(Usage { units: 7 }),
+            USAGE.with(Usage { units: 7 }).dedup_key("c1-usage-2"),
         )
         .await;
     match second {
@@ -287,7 +287,7 @@ async fn scenario(mode: Mode) {
                 },
             ),
             key_of("g1"),
-            USAGE.with(Usage { units: 3 }),
+            USAGE.with(Usage { units: 3 }).dedup_key("g1-usage-1"),
         )
         .await
     })
@@ -305,7 +305,7 @@ async fn scenario(mode: Mode) {
                 },
             ),
             key_of("g1"),
-            USAGE.with(Usage { units: 4 }),
+            USAGE.with(Usage { units: 4 }).dedup_key("g1-usage-2"),
         )
         .await;
     match g_second {
@@ -369,7 +369,7 @@ async fn scenario(mode: Mode) {
                 },
             ),
             key_of("c1"),
-            USAGE.with(Usage { units: 1 }),
+            USAGE.with(Usage { units: 1 }).dedup_key("c1-usage-3"),
         )
         .await;
     match refused {

@@ -57,6 +57,7 @@ use crate::broker::registries::{
 use crate::broker::terminalization::EndBatchOptions;
 use crate::broker::PoolProfile;
 use crate::catalog::engine_written_error_codes;
+use crate::check::WakeUpTimeLimit;
 use crate::client::connect_stage::value_codec_of;
 use crate::client::{
     AttemptApp, ConnectInputs, Connected, ConnectedScope, FaultSeam, SendsAndStarts,
@@ -97,6 +98,7 @@ use crate::worker::executor::supervisor::{
     ChildCommand, PreloadMode, PreloadStart, Spawner, SpawnerHandle, SpawnerStopReport,
 };
 use crate::worker::held_ends::{HeldEnds, HeldEndsCapacity};
+use crate::worker::idle_timeout_at_start::log_idle_timeout_at_start;
 use crate::worker::liveness::{recovery_turn_interval, LivenessState, WorkerLivenessTiming};
 use crate::worker::metrics_endpoint::WorkerEndpoint;
 use crate::worker::profile_fit::{
@@ -828,8 +830,8 @@ enum ServingStart {
     StoppedDuringStart(ServingParts),
 }
 
-/// The steps after the database start: the connection fit log, the
-/// registration, the beat runtime, then [`boot_serving`].
+/// The steps after the database start: the connection fit log, the log of the
+/// idle transaction timeout of the server, the registration, the beat runtime, then [`boot_serving`].
 ///
 /// Errors: [`WorkerStartRefused`] of the first step that refuses; a beat
 /// runtime that started is stopped.
@@ -854,6 +856,10 @@ async fn boot_connected(
         log,
     )
     .await;
+    let wake_up_time_limit = WakeUpTimeLimit::OfWorker(Duration::from_micros(
+        start.manifest.recovery.wake_up_time_limit_micros.0.get(),
+    ));
+    let _idle_timeout = log_idle_timeout_at_start(pools.main(), log, wake_up_time_limit).await;
     log_boot_step(BootStep::Registration);
     let codec = match &start.codec {
         crate::worker::from_manifest::AppCodec::PlainValues => None,

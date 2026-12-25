@@ -25,9 +25,10 @@ use horsies::{
     AllOf, Attempt, AttemptStop, CancelScope, ChangeOf, CommandApplied, CommandOutcome,
     Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec, DurableRunRef,
     EndRequestOutcome, Execution, FirstOf1, Graph, GraphBuilder, GraphCall, GraphEnd, GraphRunRef,
-    GraphSpec, HorsiesError, KeyedSent, NoError, Once, Origin, PublishedValue, QuarantineId,
-    RunStop, RunningSteps, Signal, StartOutcome, StepError, Task, TaskCall, TaskRunEndReason,
-    TaskRunRef, TaskSpec, VersionMoveOutcome, Worker, WorkflowContext, WorkflowRunId,
+    GraphSpec, HorsiesError, KeyedSent, MatchKeyRequired, NoError, Once, Origin, PublishedValue,
+    QuarantineId, RunStop, RunningSteps, Signal, StartOutcome, StepError, Task, TaskCall,
+    TaskRunEndReason, TaskRunRef, TaskSpec, VersionMoveOutcome, Worker, WorkflowContext,
+    WorkflowRunId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -40,7 +41,8 @@ pub const END_REQUEST_WINDOW: Duration = Duration::from_secs(5);
 pub const ISO_PROCESSES: u32 = 1;
 pub const SHARED_SEATS: u32 = 8;
 
-pub const GO: Signal<GoPayload, Infallible> = Signal::new("surface_go", 4);
+pub const GO: Signal<GoPayload, Infallible, MatchKeyRequired> =
+    Signal::new("surface_go", 4).match_key_required();
 pub const PUB: PublishedValue<String> = PublishedValue::new("surface_pub");
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

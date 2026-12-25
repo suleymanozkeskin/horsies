@@ -52,6 +52,11 @@ export function lostWorkerLineOf(client: NativeCoreClient): string | null {
   return unwrapSync("CoreClient.lostWorkerLine", () => client.lostWorkerLine());
 }
 
+/** The findings of the check of the config of the app of `client`. */
+export function configFindingsOf(client: NativeCoreClient): readonly NativeCheckProblem[] {
+  return unwrapSync("CoreClient.configFindings", () => client.configFindings());
+}
+
 /** Renders a static check report through the core. `lostWorkerLine`: the line of the core about a lost worker, `null` when
  * nothing checked has a worker. */
 export function renderStaticCheckReport(

@@ -173,7 +173,11 @@ def program(mode: Mode) -> Program:
             case _:
                 return horsies.Err(NoOffer(item=value.label))
 
-    definitions = horsies.Definitions(tasks=(price, hold), workflows=(seller, buyer, buyer_or_start))
+    definitions = horsies.Definitions(
+        tasks=(price, hold),
+        workflows=(seller, buyer, buyer_or_start),
+        cluster=horsies.Cluster(stored_value_limit_bytes=STORED_VALUE_LIMIT_BYTES),
+    )
     return Program(
         mode=mode,
         definitions=definitions,
@@ -192,7 +196,6 @@ def _worker(mode: Mode) -> horsies.Worker:
         shared_async=horsies.SharedAsyncProcesses(count=1, seats_per_process=8, max_drain_time=MAX_DRAIN_TIME),
         shared_thread=horsies.SharedThreadProcesses(count=1, seats_per_process=8, max_drain_time=MAX_DRAIN_TIME),
         workflows=horsies.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT),
-        cluster=horsies.Cluster(stored_value_limit_bytes=STORED_VALUE_LIMIT_BYTES),
         claim_lease=CLAIM_LEASE,
         beat_interval=BEAT_INTERVAL,
         self_stop_after=SELF_STOP_AFTER,

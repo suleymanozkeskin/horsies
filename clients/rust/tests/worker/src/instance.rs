@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use horsies::{
-    AppDatabase, Cap, Cluster, Config, Database, IsolatedProcesses, Queue, RelayWake, Scheduler,
+    AppDatabase, Cap, Config, Database, IsolatedProcesses, Queue, RelayWake, Scheduler,
     SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses, Telemetry, Worker,
     WorkflowPolicy,
 };
@@ -143,9 +143,6 @@ impl Instance {
     pub fn worker_config(self, profile: Profile, connection: &Connection) -> Config {
         let mut worker = profile.build_worker(self);
         match self {
-            Self::ClusterCap => {
-                worker = worker.cluster(Cluster::new().cluster_cap(Cap::AtMost(CLUSTER_WIDE_CAP)));
-            }
             Self::Recovery | Self::RecoveryQueues => {
                 worker = worker
                     .claim_lease(Duration::from_secs(4))
@@ -161,6 +158,7 @@ impl Instance {
                     .self_stop_after(Duration::from_secs(6));
             }
             Self::Default
+            | Self::ClusterCap
             | Self::CustomQueues
             | Self::Scheduler
             | Self::Handlers

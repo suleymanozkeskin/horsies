@@ -303,6 +303,7 @@ async fn an_empty_batch_of_starts_in_a_caller_transaction_is_refused_as_an_empty
         let mut connection = NoConnection;
         let mut transaction = starting.transaction(&mut connection);
         transaction
+            .after_commit()
             .start_batch(Vec::<horsies::DurableFunctionCall<String, String, NoError>>::new())
             .await
             .map(|_| ())
@@ -314,6 +315,7 @@ async fn an_empty_batch_of_starts_in_a_caller_transaction_is_refused_as_an_empty
         let mut connection = NoConnection;
         let mut transaction = keyed.transaction(&mut connection);
         transaction
+            .after_commit()
             .start_batch_keyed(Vec::<(
                 horsies::DurableFunctionCall<String, String, NoError>,
                 Once,
@@ -342,6 +344,7 @@ async fn an_empty_batch_of_starts_in_an_outbox_transaction_is_refused_as_an_empt
         let mut connection = NoConnection;
         let mut transaction = client.transaction_in(&mut connection, "orders");
         transaction
+            .after_commit()
             .start_batch(Vec::<horsies::DurableFunctionCall<String, String, NoError>>::new())
             .await
             .map(|_| ())

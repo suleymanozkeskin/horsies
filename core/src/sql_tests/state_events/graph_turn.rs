@@ -41,6 +41,7 @@ impl GraphOfTheWalk {
             Self::SignalWait => {
                 let wait = GraphSignalWaitNodeSpec {
                     signal_name: AWAITED_SIGNAL.to_owned(),
+                    match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
                     match_key_digest: None,
                     until: GraphTimerTarget::after_duration(SIGNAL_LIMIT),
                     publish_as: None,

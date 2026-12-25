@@ -1,5 +1,5 @@
 {
-  "contract_version": 26,
+  "contract_version": 27,
   "vectors": [
     {
       "name": "task_run_sent_by_caller",
@@ -805,6 +805,64 @@
       ]
     },
     {
+      "name": "held_call_refused",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "START",
+          [
+            "Run",
+            [
+              "Workflow",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Workflow",
+            "billing.monthly",
+            2
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Reason",
+            "KEY_CONFLICT"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "held_batch_refused",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND_BATCH",
+          [
+            "RunsOfBatch"
+          ],
+          [
+            "NotRegistered",
+            "jobs.gone"
+          ],
+          [
+            "Present",
+            3
+          ],
+          [
+            "Deploy",
+            "TASK_NOT_REGISTERED"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
       "name": "form_CommandIssuerNotice_TaskRun",
       "wire": [
         "FeedNotice",
@@ -928,6 +986,870 @@
           "VALUE_OVER_REGISTERED_LIMIT",
           1700000000123456789,
           1
+        ]
+      ]
+    },
+    {
+      "name": "form_HeldCallDefinitionNotice_NotNamed",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "NotNamed"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Reason",
+            "KEY_CONFLICT"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "form_HeldCallDefinitionNotice_NotReadable",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "NotReadable"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Reason",
+            "KEY_CONFLICT"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "form_HeldCallDefinitionNotice_Task",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Reason",
+            "KEY_CONFLICT"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "form_HeldCallDefinitionNotice_WorkflowOfAnyVersion",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "WorkflowOfAnyVersion",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Reason",
+            "KEY_CONFLICT"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "form_HeldCallReasonNotice_CALL_NOT_READABLE",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Reason",
+            "CALL_NOT_READABLE"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "form_HeldCallReasonNotice_ID_RANGE_CLOSED",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Reason",
+            "ID_RANGE_CLOSED"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "form_HeldCallReasonNotice_KEY_RUN_ENDED_INSIDE_WINDOW",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Reason",
+            "KEY_RUN_ENDED_INSIDE_WINDOW"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "form_HeldCallReasonNotice_KEY_RUN_ENDED_KEY_KEPT_FOREVER",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Reason",
+            "KEY_RUN_ENDED_KEY_KEPT_FOREVER"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "form_HeldCallReasonNotice_KEY_RUN_ENDING",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Reason",
+            "KEY_RUN_ENDING"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "form_HeldCallReasonNotice_RERUN_REFUSED_SOURCE_COMPLETED",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Reason",
+            "RERUN_REFUSED_SOURCE_COMPLETED"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "form_HeldCallReasonNotice_RERUN_REFUSED_SOURCE_NOT_ENDED",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Reason",
+            "RERUN_REFUSED_SOURCE_NOT_ENDED"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "form_HeldCallReasonNotice_RERUN_SOURCE_IS_CHILD",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Reason",
+            "RERUN_SOURCE_IS_CHILD"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "form_HeldCallReasonNotice_RUN_ALREADY_ENDED",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Reason",
+            "RUN_ALREADY_ENDED"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "form_HeldCallReasonNotice_RUN_DROPPED_BY_RETENTION",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Reason",
+            "RUN_DROPPED_BY_RETENTION"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "form_HeldCallReasonNotice_RUN_ID_TAKEN",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Reason",
+            "RUN_ID_TAKEN"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "form_HeldCallReasonNotice_RUN_LIMIT_FULL",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Reason",
+            "RUN_LIMIT_FULL"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "form_HeldCallReasonNotice_RUN_NOT_FOUND",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Reason",
+            "RUN_NOT_FOUND"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "form_HeldCallReasonNotice_RUN_NOT_FOUND_MAY_STILL_COMMIT",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Reason",
+            "RUN_NOT_FOUND_MAY_STILL_COMMIT"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "form_HeldCallReasonNotice_RUN_OF_ANOTHER_DEFINITION",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Reason",
+            "RUN_OF_ANOTHER_DEFINITION"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "form_HeldCallReasonNotice_SIGNAL_BUFFER_FULL",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Reason",
+            "SIGNAL_BUFFER_FULL"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "form_HeldCallReasonNotice_SIGNAL_DEDUP_KEY_CONFLICT",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Reason",
+            "SIGNAL_DEDUP_KEY_CONFLICT"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "form_HeldCallReasonNotice_SIGNAL_REFUSED_WORKFLOW_RUN_ENDING",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Reason",
+            "SIGNAL_REFUSED_WORKFLOW_RUN_ENDING"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "form_HeldCallReasonNotice_VALUE_ERASED",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Reason",
+            "VALUE_ERASED"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "form_HeldCallRefusalNotice_InvalidCall",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "INPUT_REFUSED"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "form_HeldCallRunNotice_NotReadable",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "NotReadable"
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Reason",
+            "KEY_CONFLICT"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "form_HeldCallVerbNotice_RERUN",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "RERUN",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Reason",
+            "KEY_CONFLICT"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "form_HeldCallVerbNotice_SIGNAL",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SIGNAL",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Reason",
+            "KEY_CONFLICT"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "form_HeldCallVerbNotice_SIGNAL_OR_START",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SIGNAL_OR_START",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Reason",
+            "KEY_CONFLICT"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "form_HeldCallVerbNotice_START_BATCH",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "START_BATCH",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Reason",
+            "KEY_CONFLICT"
+          ],
+          1700000000123456789
         ]
       ]
     },
@@ -2385,6 +3307,3756 @@
               "WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED"
             ]
           ]
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_APP_DATABASE_IS_HORSIES_DATABASE",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "APP_DATABASE_IS_HORSIES_DATABASE"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_APP_DATABASE_OUTBOX_SCHEMA_OLD",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "APP_DATABASE_OUTBOX_SCHEMA_OLD"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_APP_DATABASE_READ_REFUSED",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "APP_DATABASE_READ_REFUSED"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_APP_PRELOAD_REFUSED",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "APP_PRELOAD_REFUSED"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_BATCH_TOO_LARGE",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "BATCH_TOO_LARGE"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_CALLER_CONNECTION_OTHER_DATABASE",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "CALLER_CONNECTION_OTHER_DATABASE"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_CHILD_BASELINE_OVER_LIMIT",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "CHILD_BASELINE_OVER_LIMIT"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_CHILD_BOOT_ATTEMPTS_EXHAUSTED",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "CHILD_BOOT_ATTEMPTS_EXHAUSTED"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_CHILD_SLOT_DEFECTS_REPEATED",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "CHILD_SLOT_DEFECTS_REPEATED"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_CHILD_START_HOOK_FAILED",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "CHILD_START_HOOK_FAILED"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_CLIENT_CLOCK_SKEW_TOO_LARGE",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "CLIENT_CLOCK_SKEW_TOO_LARGE"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_CLUSTER_SETTINGS_NOT_REGISTERED",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "CLUSTER_SETTINGS_NOT_REGISTERED"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_DATABASE_AUTHENTICATION_REFUSED",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "DATABASE_AUTHENTICATION_REFUSED"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_DATABASE_AUTHORIZATION_SPECIFICATION_INVALID",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_DATABASE_COLUMN_MISSING",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "DATABASE_COLUMN_MISSING"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_DATABASE_CONFIGURATION_LIMIT_REACHED",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "DATABASE_CONFIGURATION_LIMIT_REACHED"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_DATABASE_CONNECTION_SETTINGS_UNREADABLE",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "DATABASE_CONNECTION_SETTINGS_UNREADABLE"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_DATABASE_CONNECTION_VARIABLE_REFUSED",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "DATABASE_CONNECTION_VARIABLE_REFUSED"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_DATABASE_DATA_CORRUPTED",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "DATABASE_DATA_CORRUPTED"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_DATABASE_DROPPED",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "DATABASE_DROPPED"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_DATABASE_FUNCTION_MISSING",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "DATABASE_FUNCTION_MISSING"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_DATABASE_INSTALLATION_NOT_RECORDED",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "DATABASE_INSTALLATION_NOT_RECORDED"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_DATABASE_INSTALLATION_TABLE_MISSING",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "DATABASE_INSTALLATION_TABLE_MISSING"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_DATABASE_OF_OTHER_CLIENT_FAMILY",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "DATABASE_OF_OTHER_CLIENT_FAMILY"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_DATABASE_PERMISSION_DENIED",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "DATABASE_PERMISSION_DENIED"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_DATABASE_READ_ONLY",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "DATABASE_READ_ONLY"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_DATABASE_SCHEMA_MISSING",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "DATABASE_SCHEMA_MISSING"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_DATABASE_SCHEMA_NEWER_THAN_CLIENT",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_DATABASE_SCHEMA_NOT_OWN_CHAIN",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_DATABASE_SCHEMA_OBJECT_MISSING",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "DATABASE_SCHEMA_OBJECT_MISSING"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_DATABASE_SCHEMA_OLDER_THAN_CLIENT",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "DATABASE_SCHEMA_OLDER_THAN_CLIENT"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_DATABASE_SERVER_DISK_FULL",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "DATABASE_SERVER_DISK_FULL"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_DATABASE_SERVER_VERSION_UNSUPPORTED",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "DATABASE_SERVER_VERSION_UNSUPPORTED"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_DATABASE_TABLE_MISSING",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "DATABASE_TABLE_MISSING"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_END_HOOK_TARGET_MAXIMUM_REACHED",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "END_HOOK_TARGET_MAXIMUM_REACHED"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_LISTENER_SUBSCRIPTION_LIMIT_REACHED",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "LISTENER_SUBSCRIPTION_LIMIT_REACHED"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_NAME_NEVER_REGISTERED",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "NAME_NEVER_REGISTERED"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_QUEUE_NOT_REGISTERED",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "QUEUE_NOT_REGISTERED"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_QUEUE_NOT_SERVED_FOR_TASK_MODE",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "QUEUE_NOT_SERVED_FOR_TASK_MODE"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_REGISTRY_ID_RANGE_EXHAUSTED",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "REGISTRY_ID_RANGE_EXHAUSTED"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_RETENTION_CLASS_NOT_REGISTERED",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "RETENTION_CLASS_NOT_REGISTERED"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_RUN_ERROR_CODE_UNKNOWN",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "RUN_ERROR_CODE_UNKNOWN"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_RUN_LIMIT_DEFINITION_CONFLICT",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "RUN_LIMIT_DEFINITION_CONFLICT"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_RUN_LIMIT_NOT_REGISTERED",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "RUN_LIMIT_NOT_REGISTERED"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_RUN_LIMIT_OF_DEFINITION_DIFFERS",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "RUN_LIMIT_OF_DEFINITION_DIFFERS"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_RUN_VALUE_UNREADABLE",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "RUN_VALUE_UNREADABLE"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_SCHEDULE_NAME_OWNED_BY_DATA",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "SCHEDULE_NAME_OWNED_BY_DATA"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_SCHEDULE_NAME_OWNED_BY_OTHER_SET",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "SCHEDULE_NAME_OWNED_BY_OTHER_SET"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_SCHEDULE_NOT_REGISTERED",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "SCHEDULE_NOT_REGISTERED"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_SCHEDULE_TARGET_NOT_REGISTERED",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "SCHEDULE_TARGET_NOT_REGISTERED"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_SENDS_AND_STARTS_TURNED_OFF",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "SENDS_AND_STARTS_TURNED_OFF"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_SESSION_URL_KEEPS_NO_SESSION_STATE",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "SESSION_URL_KEEPS_NO_SESSION_STATE"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_TASK_NOT_QUEUED",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "TASK_NOT_QUEUED"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_TASK_RUN_LIMIT_CONFLICT",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "TASK_RUN_LIMIT_CONFLICT"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_VALUE_CODEC_REFUSED",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "VALUE_CODEC_REFUSED"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_VALUE_OVER_REGISTERED_LIMIT",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "VALUE_OVER_REGISTERED_LIMIT"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_VERSION_DEFINITION_CONFLICT",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "VERSION_DEFINITION_CONFLICT"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_WAKE_UP_ROUTE_NOT_REGISTERED",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "WAKE_UP_ROUTE_NOT_REGISTERED"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_WORKER_ALLOWED_CPUS_UNREADABLE",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "WORKER_ALLOWED_CPUS_UNREADABLE"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_WORKER_CPU_TOPOLOGY_UNREADABLE",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "WORKER_CPU_TOPOLOGY_UNREADABLE"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_WORKER_HOST_NAME_INVALID",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "WORKER_HOST_NAME_INVALID"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_WORKER_PLACEMENT_NOT_ON_LINUX",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "WORKER_PLACEMENT_NOT_ON_LINUX"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_WORKER_STOPPED_DURING_CHECK",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "WORKER_STOPPED_DURING_CHECK"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_WORKER_THREADS_ABOVE_MAXIMUM",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "WORKER_THREADS_ABOVE_MAXIMUM"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_WORKER_THREADS_UNLISTED",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "WORKER_THREADS_UNLISTED"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_WORKER_THREAD_CPUS_REFUSED",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "WORKER_THREAD_CPUS_REFUSED"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_WORKER_TOO_FEW_CORES_FOR_OWN_CORE",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "WORKER_TOO_FEW_CORES_FOR_OWN_CORE"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_WORKFLOW_FORM_CONFLICT",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "WORKFLOW_FORM_CONFLICT"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_DeployCode_WORKFLOW_VERSION_NOT_REGISTERED",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "Deploy",
+            "WORKFLOW_VERSION_NOT_REGISTERED"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_APP_DATABASE_NOT_IN_CONFIG",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "APP_DATABASE_NOT_IN_CONFIG"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_BATCH_EMPTY",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "BATCH_EMPTY"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_BATCH_ITEM_OF_ANOTHER_DEFINITION",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "BATCH_ITEM_OF_ANOTHER_DEFINITION"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_BYTE_SIZE_OUT_OF_RANGE",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "BYTE_SIZE_OUT_OF_RANGE"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_CALL_OF_ANOTHER_DATABASE",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "CALL_OF_ANOTHER_DATABASE"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_CALL_STORAGE_MISMATCH",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "CALL_STORAGE_MISMATCH"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_COUNT_OUT_OF_RANGE",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "COUNT_OUT_OF_RANGE"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_CURSOR_OF_ANOTHER_LIST",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "CURSOR_OF_ANOTHER_LIST"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_DEADLINE_NOT_AFTER_DUE_TIME",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "DEADLINE_NOT_AFTER_DUE_TIME"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_DUE_TIME_OVER_MAXIMUM",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "DUE_TIME_OVER_MAXIMUM"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_DURATION_NOT_WHOLE_MICROSECONDS",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "DURATION_NOT_WHOLE_MICROSECONDS"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_DURATION_OUT_OF_RANGE",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "DURATION_OUT_OF_RANGE"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_DURATION_OVER_MAXIMUM",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "DURATION_OVER_MAXIMUM"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_END_HOOK_TARGET_NOT_QUEUED_TASK",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "END_HOOK_TARGET_NOT_QUEUED_TASK"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_ERROR_CODE_TEXT_INVALID",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "ERROR_CODE_TEXT_INVALID"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_FEED_START_POSITION_OUT_OF_RANGE",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "FEED_START_POSITION_OUT_OF_RANGE"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_ID_GENERATION_FAILED",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "ID_GENERATION_FAILED"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_INPUT_NOT_JSON",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "INPUT_NOT_JSON"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_KEY_REPEATED_IN_BATCH",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "KEY_REPEATED_IN_BATCH"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_NAME_INVALID",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "NAME_INVALID"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_NODE_ID_ON_DURABLE_FUNCTION_RUN",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "NODE_ID_ON_DURABLE_FUNCTION_RUN"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_NOT_A_FIRE_TIME_OF_PATTERN",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "NOT_A_FIRE_TIME_OF_PATTERN"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_PAYLOAD_REFUSED",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "PAYLOAD_REFUSED"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_PUBLISHED_VALUE_NOT_DECLARED",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "PUBLISHED_VALUE_NOT_DECLARED"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_QUEUE_NAME_INVALID",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "QUEUE_NAME_INVALID"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_RUN_LIMIT_HAS_NO_KEY_FIELD",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "RUN_LIMIT_HAS_NO_KEY_FIELD"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_RUN_LIMIT_KEY_MISSING",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "RUN_LIMIT_KEY_MISSING"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_RUN_LIMIT_KEY_ON_END_HOOK_TARGET",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "RUN_LIMIT_KEY_ON_END_HOOK_TARGET"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_SIGNAL_MATCH_KEY_MISSING",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "SIGNAL_MATCH_KEY_MISSING"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_SIGNAL_MATCH_KEY_NOT_TAKEN",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "SIGNAL_MATCH_KEY_NOT_TAKEN"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_SIGNAL_NAME_RESERVED",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "SIGNAL_NAME_RESERVED"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_SIGNAL_NOT_DECLARED",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "SIGNAL_NOT_DECLARED"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_STEP_NOT_IN_SEGMENT",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "STEP_NOT_IN_SEGMENT"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_STEP_OF_ANOTHER_DEFINITION",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "STEP_OF_ANOTHER_DEFINITION"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_TEST_DATABASE_IN_USE",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "TEST_DATABASE_IN_USE"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_TEST_DATABASE_IS_PRODUCTION",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "TEST_DATABASE_IS_PRODUCTION"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_TEXT_FORM_MALFORMED",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "TEXT_FORM_MALFORMED"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_TEXT_FROM_NEWER_FORMAT",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "TEXT_FROM_NEWER_FORMAT"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_TEXT_HAS_NUL",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "TEXT_HAS_NUL"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_TEXT_OF_ANOTHER_DEFINITION",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "TEXT_OF_ANOTHER_DEFINITION"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_TEXT_OF_ANOTHER_KIND",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "TEXT_OF_ANOTHER_KIND"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_TEXT_SIZE_OUT_OF_RANGE",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "TEXT_SIZE_OUT_OF_RANGE"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_TIME_BEFORE_MINIMUM",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "TIME_BEFORE_MINIMUM"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_TIME_NOT_WHOLE_MICROSECONDS",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "TIME_NOT_WHOLE_MICROSECONDS"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_TIME_ZONE_MISSING",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "TIME_ZONE_MISSING"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_VALUE_TOO_LARGE",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "VALUE_TOO_LARGE"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_WAIT_ALL_SIGNAL_NOT_EARLY",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "WAIT_ALL_SIGNAL_NOT_EARLY"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_WAIT_NEEDS_UNTIL",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "WAIT_NEEDS_UNTIL"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_WINDOW_ENDS_BEFORE_START",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "WINDOW_ENDS_BEFORE_START"
+          ],
+          1700000000123456789
+        ]
+      ]
+    },
+    {
+      "name": "code_InvalidCallCode_WORKER_CONFIG_MISSING",
+      "wire": [
+        "FeedNotice",
+        [
+          "HeldCallRefused",
+          "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+          "SEND",
+          [
+            "Run",
+            [
+              "Task",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789ab"
+            ]
+          ],
+          [
+            "Task",
+            "a text"
+          ],
+          [
+            "Absent"
+          ],
+          [
+            "InvalidCall",
+            "WORKER_CONFIG_MISSING"
+          ],
+          1700000000123456789
         ]
       ]
     },

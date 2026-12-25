@@ -130,9 +130,13 @@ impl DatabaseStepTask for Ledger {
             .expect("select");
         let refused = connection.execute("COMMIT", &[]).await;
         assert!(refused.is_err(), "transaction control is refused");
-        let sent = tx.send(Echo::call(format!("from-step:{input}"))).await;
+        let sent = tx
+            .now()
+            .send(Echo::call(format!("from-step:{input}")))
+            .await;
         assert!(sent.is_ok(), "send in the step transaction: {sent:?}");
         let batch = tx
+            .now()
             .send_batch(vec![
                 Echo::call("b1".to_owned()),
                 Echo::call("b2".to_owned()),
@@ -141,6 +145,7 @@ impl DatabaseStepTask for Ledger {
             .expect("unkeyed batch is written at once");
         assert_eq!(batch.runs.len(), 2);
         let keyed = tx
+            .after_commit()
             .send_batch_keyed(vec![(
                 Echo::call("k1".to_owned()),
                 horsies::Once::keep("step-batch-key", Duration::from_secs(60)),
@@ -187,7 +192,7 @@ impl BlockingDatabaseStepTask for BlockingLedger {
         let answer = connection
             .execute("SELECT $1 + 1", &[41.into()])
             .expect("select");
-        let sent = tx.send(Echo::call(format!("blocking:{input}")));
+        let sent = tx.now().send(Echo::call(format!("blocking:{input}")));
         assert!(sent.is_ok(), "send in the step transaction: {sent:?}");
         Ok(format!("{:?}", answer.rows))
     }
@@ -233,7 +238,7 @@ impl DatabaseStepTask for GoesOn {
         tx: &mut CallerTransaction<'_>,
         input: String,
     ) -> Result<String, DatabaseStepStop<GoesOnErr>> {
-        let refused = tx.send(Echo::call(input).priority(0)).await;
+        let refused = tx.now().send(Echo::call(input).priority(0)).await;
         assert!(
             matches!(refused, Err(TransactionSendReason::InvalidCall(_))),
             "{refused:?}"
@@ -242,7 +247,7 @@ impl DatabaseStepTask for GoesOn {
             Ok(answer) => format!("ran:{answer:?}"),
             Err(error) => format!("{:?}", error.cause),
         };
-        let call = match tx.send(Echo::call("later".to_owned())).await {
+        let call = match tx.now().send(Echo::call("later".to_owned())).await {
             Err(TransactionSendReason::CallerTransactionFailed(failed)) => {
                 match CallerStatementCause::from(failed.cause) {
                     CallerStatementCause::TransactionAlreadyAborted => "already aborted".to_owned(),
@@ -273,7 +278,7 @@ impl DatabaseStepTask for ReturnsTheRefusal {
         tx: &mut CallerTransaction<'_>,
         input: String,
     ) -> Result<String, DatabaseStepStop<NoError>> {
-        tx.send(Echo::call(input).priority(0)).await?;
+        tx.now().send(Echo::call(input).priority(0)).await?;
         Ok("sent".to_owned())
     }
 }
@@ -414,7 +419,7 @@ async fn a_blocking_step_body_runs_statements_and_sends_in_its_transaction() {
     assert_eq!(output.expect("scope"), "[[Int64(42)]]");
 }
 
-/// `tx.send(..).await?` ends the step with the code of a returned failed outcome, as in Python and TypeScript.
+/// `tx.now().send(..).await?` ends the step with the code of a returned failed outcome, as in Python and TypeScript.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_step_that_returns_the_refusal_of_its_call_ends_failed_outcome_returned() {
     let database = ScratchDatabase::create("step_refusal");

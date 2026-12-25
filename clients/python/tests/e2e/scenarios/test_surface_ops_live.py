@@ -273,6 +273,8 @@ async def test_surface_01_caller_change_and_published_waits(scenario: Scenario) 
         # guarantee: R17p
         assert isinstance(published_two, horsies.Seen) and published_two.value == 'two', published_two
         assert await wait_done(app, watched) == horsies.Completed(Done(label='watch'))
+        watched_ended = await app.wait_published(watched, PUB, after=published_two.token, max_wait=BOUND)
+        assert watched_ended == horsies.NoMoreValues(horsies.RunEndKind.COMPLETED), watched_ended
 
         # wait_published of a task run waits while the body stands at its gate, then sees the published value.
         sent = await when_range_open(lambda: app.send(prog.surface_pub_task, Label(label='pub-task')))
@@ -284,8 +286,9 @@ async def test_surface_01_caller_change_and_published_waits(scenario: Scenario) 
         task_seen = await app.wait_published(task_run, PUB, max_wait=BOUND)
         # guarantee: R17p
         assert isinstance(task_seen, horsies.Seen) and task_seen.value == 'pub-task', task_seen
-        task_after = await app.wait_published(task_run, PUB, after=task_seen.token, max_wait=APPEARS)
-        assert isinstance(task_after, horsies.NoNewValueYet), task_after
+        task_after = await app.wait_published(task_run, PUB, after=task_seen.token, max_wait=BOUND)
+        # The body ends after its publish, and the end answers the wait.
+        assert task_after == horsies.NoMoreValues(horsies.RunEndKind.COMPLETED), task_after
         # A token of the durable run is refused on the task run.
         cross_published = await app.wait_published(task_run, PUB, after=published_two.token, max_wait=BOUND)
         assert isinstance(cross_published, horsies.NotRead), cross_published

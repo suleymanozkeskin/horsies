@@ -19,7 +19,7 @@ use horsies_core::host::{
     GraphBuildFailure, GraphBuildUserError, GraphChildNodeSpec, GraphEdge, GraphEndRule,
     GraphInputUnreadable, GraphJoinMember, GraphJoinRule, GraphJoinTree, GraphNodeKind,
     GraphNodeSpec, GraphSignalWaitNodeSpec, GraphSleepNodeSpec, GraphTaskNodeSpec,
-    GraphTimerTarget, NodeInputBinding, signal_match_key_digest,
+    GraphTimerTarget, MatchKeyRule, NodeInputBinding, signal_match_key_digest,
 };
 use horsies_core::operations::wire::context::request_members::ChildRunDeadline;
 use horsies_core::operations::wire::families::sends::values::TaskSendDeadline;
@@ -662,18 +662,28 @@ impl GraphBuilderInner {
     ) -> SignalWaitNode<P> {
         let step_seq = self.next_step_seq();
         let waits_for = waits_for.map(|join| self.lower_join(join.into_data()));
-        let (signal_name, match_key_digest) = match arrival.kind {
-            SignalKind::Signal { name, match_key } => (
+        let (signal_name, match_key_rule, match_key_digest) = match arrival.kind {
+            // The type of the signal gives a key exactly when its declaration requires one.
+            SignalKind::Signal {
+                name,
+                match_key: Some(key),
+            } => (
                 name.to_owned(),
-                match_key.as_deref().map(signal_match_key_digest),
+                MatchKeyRule::Required,
+                Some(signal_match_key_digest(&key)),
             ),
+            SignalKind::Signal {
+                name,
+                match_key: None,
+            } => (name.to_owned(), MatchKeyRule::NotTaken, None),
             SignalKind::EndRequest => {
                 self.record_error("graph signal_wait cannot wait for the end request of a run");
-                (String::new(), None)
+                (String::new(), MatchKeyRule::NotTaken, None)
             }
         };
         let spec = GraphSignalWaitNodeSpec {
             signal_name,
+            match_key_rule,
             match_key_digest,
             until: timer_target_of(crate::sealed::BoundSource::to_bound(until)),
             publish_as: None,
@@ -1651,7 +1661,8 @@ mod tests {
     #[test]
     fn a_signal_wait_takes_a_signal_arrival_and_refuses_the_end_request() {
         let signal =
-            crate::definitions::Signal::<String, std::convert::Infallible>::new("approved", 4);
+            crate::definitions::Signal::<String, std::convert::Infallible>::new("approved", 4)
+                .match_key_required();
         let mut g = builder();
         let output = wait_as_work(&mut g);
         let wait = g.signal_wait(
@@ -1664,13 +1675,14 @@ mod tests {
         match &blueprint.nodes[1].kind {
             GraphNodeKind::SignalWait(spec) => {
                 assert_eq!(spec.signal_name, "approved");
+                assert_eq!(spec.match_key_rule, MatchKeyRule::Required);
                 assert!(spec.match_key_digest.is_some());
             }
             other => panic!("expected a signal wait node: {other:?}"),
         }
 
         let mut g = builder();
-        let mut arrival = signal.arrival();
+        let mut arrival = signal.arrival_matching("order-1");
         arrival.kind = crate::context::SignalKind::EndRequest;
         let wait = g.inner.add_signal_wait::<String>(
             "wait".to_owned(),

@@ -13,8 +13,8 @@ use std::time::Duration;
 use horsies::{
     AllOf, Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionCall,
     DurableFunctionSpec, DurableRunRef, Execution, Graph, GraphBuilder, GraphCall, GraphEnd,
-    GraphRunRef, GraphSpec, NoError, RunLimit, RunStop, Signal, Task, TaskCall, TaskRunRef,
-    TaskSpec, WhenFull, Worker, WorkflowContext, WorkflowRunId,
+    GraphRunRef, GraphSpec, MatchKeyRequired, NoError, RunLimit, RunStop, Signal, Task, TaskCall,
+    TaskRunRef, TaskSpec, WhenFull, Worker, WorkflowContext, WorkflowRunId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -35,7 +35,8 @@ pub const SIGNAL_NAME: &str = "obs04_go";
 pub const LIMIT_NAME: &str = "obs04_limit";
 pub const BAD_LIMIT: RunLimit = RunLimit::new(LIMIT_NAME, 1, WhenFull::Wait);
 
-pub const GO: Signal<Go, Infallible> = Signal::new(SIGNAL_NAME, 4);
+pub const GO: Signal<Go, Infallible, MatchKeyRequired> =
+    Signal::new(SIGNAL_NAME, 4).match_key_required();
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Go {

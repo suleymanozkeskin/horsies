@@ -141,6 +141,7 @@ pub enum ReasonCode {
     WorkflowFormConflict,
     VersionDefinitionConflict,
     ScheduleNameOwnedByData,
+    ScheduleNameOwnedByOtherSet,
     WorkerHostNameInvalid,
     RegistryIdRangeExhausted,
     WorkerPlacementNotOnLinux,
@@ -224,6 +225,8 @@ pub enum ReasonCode {
     InputNotJson,
     IdGenerationFailed,
     TextHasNul,
+    SignalMatchKeyMissing,
+    SignalMatchKeyNotTaken,
     UnhandledException,
     ReturnTypeMismatch,
     ReturnNotATaskResult,
@@ -405,6 +408,7 @@ pub enum CallerStatementCause {
     WorkflowFormConflict,
     VersionDefinitionConflict,
     ScheduleNameOwnedByData,
+    ScheduleNameOwnedByOtherSet,
     WorkerHostNameInvalid,
     RegistryIdRangeExhausted,
     WorkerPlacementNotOnLinux,
@@ -491,15 +495,16 @@ code_parts!(DeployCode => CallerStatementCause {
     BatchTooLarge, CallerConnectionOtherDatabase, AppDatabaseReadRefused, RunValueUnreadable, RunErrorCodeUnknown,
     ValueCodecRefused, EndHookTargetMaximumReached, DatabaseConnectionSettingsUnreadable, RunLimitDefinitionConflict,
     TaskRunLimitConflict, RunLimitWaitCycleWithAnotherBuild, WorkflowFormConflict, VersionDefinitionConflict,
-    ScheduleNameOwnedByData, WorkerHostNameInvalid, RegistryIdRangeExhausted, WorkerPlacementNotOnLinux,
-    WorkerAllowedCpusUnreadable, WorkerTooFewCoresForOwnCore, WorkerCpuTopologyUnreadable, WorkerThreadsUnlisted,
-    WorkerThreadsAboveMaximum, WorkerThreadCpusRefused, ChildStartHookFailed, ChildBootAttemptsExhausted,
-    ChildSlotDefectsRepeated, ChildBaselineOverLimit, AppPreloadRefused, SessionUrlKeepsNoSessionState,
-    AppDatabaseRelayListenNotDelivered, ListenerSubscriptionLimitReached, DatabaseDataCorrupted,
-    AppDatabaseIsHorsiesDatabase, AppDatabaseOutboxSchemaOld, AppDatabaseOutboxOfAnotherInstallation,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WorkerStoppedDuringCheck,
-    DatabaseServerVersionUnsupported, WakeUpRouteNotRegistered, TaskNotQueued, DatabaseConnectionVariableRefused,
+    ScheduleNameOwnedByData, ScheduleNameOwnedByOtherSet, WorkerHostNameInvalid, RegistryIdRangeExhausted,
+    WorkerPlacementNotOnLinux, WorkerAllowedCpusUnreadable, WorkerTooFewCoresForOwnCore, WorkerCpuTopologyUnreadable,
+    WorkerThreadsUnlisted, WorkerThreadsAboveMaximum, WorkerThreadCpusRefused, ChildStartHookFailed,
+    ChildBootAttemptsExhausted, ChildSlotDefectsRepeated, ChildBaselineOverLimit, AppPreloadRefused,
+    SessionUrlKeepsNoSessionState, AppDatabaseRelayListenNotDelivered, ListenerSubscriptionLimitReached,
+    DatabaseDataCorrupted, AppDatabaseIsHorsiesDatabase, AppDatabaseOutboxSchemaOld,
+    AppDatabaseOutboxOfAnotherInstallation, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing,
+    DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing, WorkerStoppedDuringCheck, DatabaseServerVersionUnsupported,
+    WakeUpRouteNotRegistered, TaskNotQueued, DatabaseConnectionVariableRefused,
 });
 code_parts!(CallerTransactionCode => CallerStatementCause {
     TransactionAlreadyAborted,
@@ -2138,6 +2143,8 @@ pub enum OutboxCallInvalid {
     InputNotJson,
     IdGenerationFailed,
     TextHasNul,
+    SignalMatchKeyMissing,
+    SignalMatchKeyNotTaken,
 }
 
 code_set!(OutboxCallInvalid => InvalidCallCode {
@@ -2145,7 +2152,7 @@ code_set!(OutboxCallInvalid => InvalidCallCode {
     TextSizeOutOfRange, DurationOutOfRange, TimeZoneMissing, NameInvalid, SignalNotDeclared, DurationOverMaximum,
     AppDatabaseNotInConfig, KeyRepeatedInBatch, BatchItemOfAnotherDefinition, TimeBeforeMinimum,
     TimeNotWholeMicroseconds, DurationNotWholeMicroseconds, SignalNameReserved, BatchEmpty, QueueNameInvalid,
-    InputNotJson, IdGenerationFailed, TextHasNul,
+    InputNotJson, IdGenerationFailed, TextHasNul, SignalMatchKeyMissing, SignalMatchKeyNotTaken,
 });
 
 /// The `DeployError` codes of the calls of profile `outbox_install`.
@@ -3240,10 +3247,13 @@ pub enum RecordedSignalInvalid {
     SignalNotDeclared,
     SignalNameReserved,
     TextHasNul,
+    SignalMatchKeyMissing,
+    SignalMatchKeyNotTaken,
 }
 
 code_set!(RecordedSignalInvalid => InvalidCallCode {
     PayloadRefused, ValueTooLarge, TextSizeOutOfRange, NameInvalid, SignalNotDeclared, SignalNameReserved, TextHasNul,
+    SignalMatchKeyMissing, SignalMatchKeyNotTaken,
 });
 
 /// The `InvalidCall` codes of the calls of profile `recorded_signal_or_start`.
@@ -3266,12 +3276,15 @@ pub enum RecordedSignalOrStartInvalid {
     SignalNameReserved,
     InputNotJson,
     TextHasNul,
+    SignalMatchKeyMissing,
+    SignalMatchKeyNotTaken,
 }
 
 code_set!(RecordedSignalOrStartInvalid => InvalidCallCode {
     InputRefused, PayloadRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange,
     TextSizeOutOfRange, DurationOutOfRange, TimeZoneMissing, SignalNotDeclared, DurationOverMaximum, TimeBeforeMinimum,
     TimeNotWholeMicroseconds, DurationNotWholeMicroseconds, SignalNameReserved, InputNotJson, TextHasNul,
+    SignalMatchKeyMissing, SignalMatchKeyNotTaken,
 });
 
 /// The `InvalidCall` codes of the calls of profile `recorded_value`.
@@ -5244,6 +5257,7 @@ pub enum ServeDeploy {
     WorkflowFormConflict,
     VersionDefinitionConflict,
     ScheduleNameOwnedByData,
+    ScheduleNameOwnedByOtherSet,
     WorkerHostNameInvalid,
     RegistryIdRangeExhausted,
     WorkerPlacementNotOnLinux,
@@ -5284,15 +5298,15 @@ code_set!(ServeDeploy => DeployCode {
     DatabaseConfigurationLimitReached, DatabaseDropped, QueueNotRegistered, EndHookTargetMaximumReached,
     DatabaseConnectionSettingsUnreadable, RunLimitDefinitionConflict, TaskRunLimitConflict,
     RunLimitWaitCycleWithAnotherBuild, WorkflowFormConflict, VersionDefinitionConflict, ScheduleNameOwnedByData,
-    WorkerHostNameInvalid, RegistryIdRangeExhausted, WorkerPlacementNotOnLinux, WorkerAllowedCpusUnreadable,
-    WorkerTooFewCoresForOwnCore, WorkerCpuTopologyUnreadable, WorkerThreadsUnlisted, WorkerThreadsAboveMaximum,
-    WorkerThreadCpusRefused, ChildStartHookFailed, ChildBootAttemptsExhausted, ChildSlotDefectsRepeated,
-    ChildBaselineOverLimit, AppPreloadRefused, SessionUrlKeepsNoSessionState, AppDatabaseRelayListenNotDelivered,
-    ListenerSubscriptionLimitReached, DatabaseDataCorrupted, AppDatabaseIsHorsiesDatabase, AppDatabaseOutboxSchemaOld,
-    AppDatabaseOutboxOfAnotherInstallation, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing,
-    DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded,
-    DatabaseInstallationTableMissing, WorkerStoppedDuringCheck, DatabaseServerVersionUnsupported,
-    DatabaseConnectionVariableRefused,
+    ScheduleNameOwnedByOtherSet, WorkerHostNameInvalid, RegistryIdRangeExhausted, WorkerPlacementNotOnLinux,
+    WorkerAllowedCpusUnreadable, WorkerTooFewCoresForOwnCore, WorkerCpuTopologyUnreadable, WorkerThreadsUnlisted,
+    WorkerThreadsAboveMaximum, WorkerThreadCpusRefused, ChildStartHookFailed, ChildBootAttemptsExhausted,
+    ChildSlotDefectsRepeated, ChildBaselineOverLimit, AppPreloadRefused, SessionUrlKeepsNoSessionState,
+    AppDatabaseRelayListenNotDelivered, ListenerSubscriptionLimitReached, DatabaseDataCorrupted,
+    AppDatabaseIsHorsiesDatabase, AppDatabaseOutboxSchemaOld, AppDatabaseOutboxOfAnotherInstallation,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WorkerStoppedDuringCheck,
+    DatabaseServerVersionUnsupported, DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `serve`.
@@ -5401,10 +5415,13 @@ pub enum SignalInvalid {
     SignalNotDeclared,
     SignalNameReserved,
     TextHasNul,
+    SignalMatchKeyMissing,
+    SignalMatchKeyNotTaken,
 }
 
 code_set!(SignalInvalid => InvalidCallCode {
     PayloadRefused, ValueTooLarge, TextSizeOutOfRange, NameInvalid, SignalNotDeclared, SignalNameReserved, TextHasNul,
+    SignalMatchKeyMissing, SignalMatchKeyNotTaken,
 });
 
 /// The `DeployError` codes of the calls of profile `signal_or_start`.
@@ -5479,13 +5496,15 @@ pub enum SignalOrStartInvalid {
     InputNotJson,
     IdGenerationFailed,
     TextHasNul,
+    SignalMatchKeyMissing,
+    SignalMatchKeyNotTaken,
 }
 
 code_set!(SignalOrStartInvalid => InvalidCallCode {
     InputRefused, PayloadRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange,
     TextSizeOutOfRange, DurationOutOfRange, TimeZoneMissing, SignalNotDeclared, DurationOverMaximum, TimeBeforeMinimum,
     TimeNotWholeMicroseconds, DurationNotWholeMicroseconds, SignalNameReserved, InputNotJson, IdGenerationFailed,
-    TextHasNul,
+    TextHasNul, SignalMatchKeyMissing, SignalMatchKeyNotTaken,
 });
 
 /// The `TransientError` codes of the calls of profile `signal_or_start`.
@@ -6411,6 +6430,7 @@ pub enum TestCreateDeploy {
     WorkflowFormConflict,
     VersionDefinitionConflict,
     ScheduleNameOwnedByData,
+    ScheduleNameOwnedByOtherSet,
     RegistryIdRangeExhausted,
     DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid,
@@ -6431,9 +6451,10 @@ code_set!(TestCreateDeploy => DeployCode {
     DatabaseConfigurationLimitReached, DatabaseDropped, EndHookTargetMaximumReached,
     DatabaseConnectionSettingsUnreadable, RunLimitDefinitionConflict, TaskRunLimitConflict,
     RunLimitWaitCycleWithAnotherBuild, WorkflowFormConflict, VersionDefinitionConflict, ScheduleNameOwnedByData,
-    RegistryIdRangeExhausted, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing,
-    DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded,
-    DatabaseInstallationTableMissing, DatabaseServerVersionUnsupported, DatabaseConnectionVariableRefused,
+    ScheduleNameOwnedByOtherSet, RegistryIdRangeExhausted, DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseServerVersionUnsupported, DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `test_create`.
@@ -7471,10 +7492,13 @@ pub enum TxSignalInvalid {
     SignalNotDeclared,
     SignalNameReserved,
     TextHasNul,
+    SignalMatchKeyMissing,
+    SignalMatchKeyNotTaken,
 }
 
 code_set!(TxSignalInvalid => InvalidCallCode {
     PayloadRefused, ValueTooLarge, TextSizeOutOfRange, NameInvalid, SignalNotDeclared, SignalNameReserved, TextHasNul,
+    SignalMatchKeyMissing, SignalMatchKeyNotTaken,
 });
 
 /// The `CallerTransactionFailed` codes of the calls of profile `tx_signal_or_start`.
@@ -7593,13 +7617,15 @@ pub enum TxSignalOrStartInvalid {
     InputNotJson,
     IdGenerationFailed,
     TextHasNul,
+    SignalMatchKeyMissing,
+    SignalMatchKeyNotTaken,
 }
 
 code_set!(TxSignalOrStartInvalid => InvalidCallCode {
     InputRefused, PayloadRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange,
     TextSizeOutOfRange, DurationOutOfRange, TimeZoneMissing, SignalNotDeclared, DurationOverMaximum, TimeBeforeMinimum,
     TimeNotWholeMicroseconds, DurationNotWholeMicroseconds, SignalNameReserved, InputNotJson, IdGenerationFailed,
-    TextHasNul,
+    TextHasNul, SignalMatchKeyMissing, SignalMatchKeyNotTaken,
 });
 
 /// The `CallerTransactionFailed` codes of the calls of profile `tx_start_batch`.
@@ -9509,7 +9535,7 @@ reason_set!(RunForKeyReason {
     TransientError
 });
 
-/// The reasons of `caller_transaction.send:NotSent`.
+/// The reasons of `calls_now.send:NotSent`.
 #[derive(Debug, Clone)]
 pub enum TransactionSendReason {
     CallerTransactionFailed(CallerTransactionFailed<TxSendCallerCause>),
@@ -9523,7 +9549,7 @@ reason_set!(TransactionSendReason {
     DeployError
 });
 
-/// The reasons of `caller_transaction.send_keyed:NotSent`.
+/// The reasons of `calls_after_commit.send_keyed:NotSent`.
 #[derive(Debug, Clone)]
 pub enum TransactionKeyedSendReason {
     CallerTransactionFailed(CallerTransactionFailed<TxSendKeyedCallerCause>),
@@ -9537,7 +9563,7 @@ reason_set!(TransactionKeyedSendReason {
     DeployError
 });
 
-/// The reasons of `caller_transaction.send_batch:NotSent`.
+/// The reasons of `calls_now.send_batch:NotSent`.
 #[derive(Debug, Clone)]
 pub enum TransactionBatchSendReason {
     BatchItemRefused(BatchItemRefused),
@@ -9553,7 +9579,7 @@ reason_set!(TransactionBatchSendReason {
     DeployError
 });
 
-/// The reasons of `caller_transaction.send_batch_keyed:NotSent`.
+/// The reasons of `calls_after_commit.send_batch_keyed:NotSent`.
 #[derive(Debug, Clone)]
 pub enum TransactionKeyedBatchSendReason {
     BatchItemRefused(BatchItemRefused),
@@ -9569,7 +9595,7 @@ reason_set!(TransactionKeyedBatchSendReason {
     DeployError
 });
 
-/// The reasons of `caller_transaction.start:NotStarted`.
+/// The reasons of `calls_after_commit.start:NotStarted`.
 #[derive(Debug, Clone)]
 pub enum TransactionStartReason {
     CallerTransactionFailed(CallerTransactionFailed<TxStartCallerCause>),
@@ -9583,7 +9609,7 @@ reason_set!(TransactionStartReason {
     DeployError
 });
 
-/// The reasons of `caller_transaction.start_keyed:NotStarted`.
+/// The reasons of `calls_after_commit.start_keyed:NotStarted`.
 #[derive(Debug, Clone)]
 pub enum TransactionKeyedStartReason {
     CallerTransactionFailed(CallerTransactionFailed<TxStartKeyedCallerCause>),
@@ -9597,7 +9623,7 @@ reason_set!(TransactionKeyedStartReason {
     DeployError
 });
 
-/// The reasons of `caller_transaction.start_batch:NotStarted`, `caller_transaction.start_batch_keyed:NotStarted`.
+/// The reasons of `calls_after_commit.start_batch:NotStarted`, `calls_after_commit.start_batch_keyed:NotStarted`.
 #[derive(Debug, Clone)]
 pub enum TransactionBatchStartReason {
     BatchItemRefused(BatchItemRefused),
@@ -9613,7 +9639,7 @@ reason_set!(TransactionBatchStartReason {
     DeployError
 });
 
-/// The reasons of `caller_transaction.signal:NotSignaled`.
+/// The reasons of `calls_after_commit.signal:NotSignaled`.
 #[derive(Debug, Clone)]
 pub enum TransactionSignalReason {
     CallerTransactionFailed(CallerTransactionFailed<TxSignalCallerCause>),
@@ -9627,7 +9653,7 @@ reason_set!(TransactionSignalReason {
     DeployError
 });
 
-/// The reasons of `caller_transaction.signal_or_start:NotSignaledOrStarted`.
+/// The reasons of `calls_after_commit.signal_or_start:NotSignaledOrStarted`.
 #[derive(Debug, Clone)]
 pub enum TransactionSignalOrStartReason {
     CallerTransactionFailed(CallerTransactionFailed<TxSignalOrStartCallerCause>),
@@ -9641,7 +9667,7 @@ reason_set!(TransactionSignalOrStartReason {
     DeployError
 });
 
-/// The reasons of `caller_transaction.rerun.task:NotRerun`.
+/// The reasons of `calls_now.rerun.task:NotRerun`.
 #[derive(Debug, Clone)]
 pub enum TransactionTaskRerunReason {
     RerunRefusedSourceCompleted(RerunRefusedSourceCompleted),
@@ -9667,7 +9693,7 @@ reason_set!(TransactionTaskRerunReason {
     DeployError
 });
 
-/// The reasons of `caller_transaction.rerun.workflow:NotRerun`.
+/// The reasons of `calls_now.rerun.workflow:NotRerun`.
 #[derive(Debug, Clone)]
 pub enum TransactionWorkflowRerunReason {
     RerunRefusedSourceCompleted(RerunRefusedSourceCompleted),
@@ -9695,7 +9721,7 @@ reason_set!(TransactionWorkflowRerunReason {
     DeployError
 });
 
-/// The reasons of `caller_transaction.rerun_keyed:NotRerun`.
+/// The reasons of `calls_after_commit.rerun_keyed:NotRerun`.
 #[derive(Debug, Clone)]
 pub enum TransactionKeyedRerunReason {
     RerunRefusedSourceCompleted(RerunRefusedSourceCompleted),
@@ -9723,7 +9749,7 @@ reason_set!(TransactionKeyedRerunReason {
     DeployError
 });
 
-/// The reasons of `outbox_transaction.send:NotSent`, `outbox_transaction.send_keyed:NotSent`, `outbox_transaction.start:NotStarted`, `outbox_transaction.start_keyed:NotStarted`, `outbox_transaction.signal:NotSignaled`, `outbox_transaction.signal_or_start:NotSignaledOrStarted`, `outbox_transaction.rerun:NotRerun`, `outbox_transaction.rerun_keyed:NotRerun`.
+/// The reasons of `outbox_calls_after_commit.send:NotSent`, `outbox_calls_after_commit.send_keyed:NotSent`, `outbox_calls_after_commit.start:NotStarted`, `outbox_calls_after_commit.start_keyed:NotStarted`, `outbox_calls_after_commit.signal:NotSignaled`, `outbox_calls_after_commit.signal_or_start:NotSignaledOrStarted`, `outbox_calls_after_commit.rerun:NotRerun`, `outbox_calls_after_commit.rerun_keyed:NotRerun`.
 #[derive(Debug, Clone)]
 pub enum OutboxCallReason {
     CallerTransactionFailed(CallerTransactionFailed<OutboxCallCallerCause>),
@@ -9737,7 +9763,7 @@ reason_set!(OutboxCallReason {
     DeployError
 });
 
-/// The reasons of `outbox_transaction.send_batch:NotSent`, `outbox_transaction.send_batch_keyed:NotSent`, `outbox_transaction.start_batch:NotStarted`, `outbox_transaction.start_batch_keyed:NotStarted`.
+/// The reasons of `outbox_calls_after_commit.send_batch:NotSent`, `outbox_calls_after_commit.send_batch_keyed:NotSent`, `outbox_calls_after_commit.start_batch:NotStarted`, `outbox_calls_after_commit.start_batch_keyed:NotStarted`.
 #[derive(Debug, Clone)]
 pub enum OutboxBatchReason {
     BatchItemRefused(BatchItemRefused),

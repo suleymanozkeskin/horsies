@@ -139,7 +139,7 @@ fn version_listed_problems(defs: &DeclaredDefinitions, listed: &Listed<'_>, foun
 
 /// `DEFINITION_REFERENCED_NOT_LISTED` for the target of each schedule.
 fn schedule_listed_problems(defs: &DeclaredDefinitions, listed: &Listed<'_>, found: &mut Found) {
-    for schedule in &defs.code_schedules {
+    for schedule in defs.code_schedules.listed() {
         let owner = format!("schedule {}", schedule.name);
         let location = schedule.site.location();
         match &schedule.target {

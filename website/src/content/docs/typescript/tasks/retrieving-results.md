@@ -144,6 +144,10 @@ try {
         ? await app.waitPublished(run, PERCENT, { maxWait: Duration.seconds(10) })
         : await app.waitPublished(run, PERCENT, { after: token, maxWait: Duration.seconds(10) });
 
+    if (seen.kind === "NO_NEW_VALUE_YET") {
+      continue;
+    }
+
     if (seen.kind !== "SEEN") {
       break;
     }
@@ -312,7 +316,7 @@ A build can read a run that another build ran. A stored value that does not fit 
 A task declares a value with `definePublishedValue({ name, value })`, lists it in `published`, and writes it with `await attempt.publish(declaration, value)`. A reader sees the latest value.
 
 - `app.published(run, declaration)` gives `PUBLISHED`, or `NOT_PUBLISHED_YET` when the run has not written one.
-- `app.waitPublished(run, declaration, { after, maxWait })` waits for a value newer than `after`. `SEEN` carries the `value` and its `token`. `skipped` counts the values between `after` and `token`: the wait gives the latest value, not each value. `NO_NEW_VALUE_YET` says that no newer value came within `maxWait`, or that the run ended with none. After the end of the run the answer comes at once, with the `state` `"ENDED"`: leave the loop when you read it.
+- `app.waitPublished(run, declaration, { after, maxWait })` waits for a value newer than `after`. `SEEN` carries the `value` and its `token`. `skipped` counts the values between `after` and `token`: the wait gives the latest value, not each value. `NO_NEW_VALUE_YET` says that no newer value came within `maxWait` and that the run is open: wait again. `NO_MORE_VALUES` says that the run ended (`end`) and published no newer value: leave the loop. It comes at once after the end of the run. A value that the run published before its end and that you have not seen comes first, as `SEEN`.
 - A token belongs to one run. A token of another run gives `NOT_READ` with the code `TOKEN_OF_ANOTHER_RUN`.
 - A task body that fails to write gets no outcome: horsies records the failure and the attempt goes on. A value over the protocol size is a defect.
 
@@ -344,7 +348,7 @@ Id-only refs are accepted by the calls that act on an existing run, and the core
 - **Reads and waits:** `app.state`, `app.input`, `app.attempts`, `app.steps`, `app.history`, `app.published`, `app.wait`, `app.waitChange`, `app.waitPublished`, `app.waitOutput`, the context forms `ctx.state` and `ctx.published`, and the `ChangeOf` members of the durable waits
 - **Signal and end request:** `app.signal`, `ctx.signal`, `app.requestEnd`, `ctx.requestEnd`
 - **Commands and cancel:** `app.pause`, `app.resume`, `app.unblock`, `app.fail`, `app.cancel`, `app.moveToVersion`, and their context forms
-- **Rerun:** `app.rerun`, `app.rerunKeyed`, and caller-transaction `tx.rerun` / `tx.rerunKeyed` (both on the horsies database and in an app outbox, where the relay locates the run by id and keeps the workflow form from the ref's type)
+- **Rerun:** `app.rerun`, `app.rerunKeyed`, and in a caller transaction `tx.now.rerun` / `tx.afterCommit.rerunKeyed` (in an app outbox both are in `tx.afterCommit`, and the relay locates the run by id and keeps the workflow form from the ref's type)
 
 An id-only ref names no definition, so its calls check no name. A workflow ref names the form of the run, and a read, a wait, a rerun or a command by a ref of the other form answers `RUN_OF_ANOTHER_DEFINITION`: `found` names the workflow of the run, and nothing changes. A signal does not check the form. In a durable body, the core reads the definition of the run from its row when the ref names none. A recorded read, a wait member or a command through a ref of another definition or of the other workflow form answers `RUN_OF_ANOTHER_DEFINITION` and changes nothing. A command of the app through an id-only ref checks no form.
 

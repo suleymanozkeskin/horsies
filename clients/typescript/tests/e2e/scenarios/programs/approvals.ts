@@ -41,6 +41,7 @@ export const ManagerApproval = defineSignal({
   name: "sig03_manager_approval",
   payload: h.object({ approver: h.string() }),
   bufferLimit: 2,
+  matchKey: "REQUIRED",
 });
 
 export const FinanceApproval = defineSignal({
@@ -53,6 +54,7 @@ export const RaceSignal = defineSignal({
   name: "sig03_race_signal",
   payload: h.object({ label: h.string() }),
   bufferLimit: 1,
+  matchKey: "REQUIRED",
 });
 
 export interface Expense {
@@ -265,7 +267,7 @@ export function program(mode: Mode): Program {
         "audit",
         audit,
         { expenseId: value.expenseId },
-        { waitsFor: AllOf([manager.ended(), finance.ended()]) },
+        { waitsFor: AllOf([manager, finance.ended()]) },
       );
 
       return g.end({ output: paid, completesWhen: AllOf([paid, audited, booked.ended()]) });

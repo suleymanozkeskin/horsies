@@ -369,6 +369,7 @@ async fn resolve_wait_first(
     Ok(ContextCall::WaitFirst {
         members,
         until: call.until.into(),
+        others: call.others.into(),
     })
 }
 

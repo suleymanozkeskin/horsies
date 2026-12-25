@@ -15,7 +15,10 @@ use crate::generated::case_model::{Case, Event, EventKind, Fault, RootStart, Run
 use crate::generated::logs::{SendRecord, with_logs};
 use crate::generated::observe::{PaletteRef, RunHandle, index_runs, open_run_count};
 use crate::generated::palette::PaletteOps;
-use crate::generated::palette_types::{GEN_ASK, GEN_NOTE, GEN_TIGHT, PaletteNodeValue, RunIn};
+use crate::generated::palette_types::{
+    GEN_ASK, GEN_NOTE, GEN_TIGHT, KEYED_GEN_ASK, KEYED_GEN_NOTE, KEYED_GEN_TIGHT, PaletteNodeValue,
+    RunIn,
+};
 
 pub const TIME_UNIT_SECONDS: u64 = 3600;
 pub const SETTLE_STEP_SECONDS: u64 = 90;
@@ -561,25 +564,17 @@ async fn signal_word<W: horsies::WorkflowRef>(
         },
         other => panic!("unknown signal {other}"),
     };
+    let call = match (signal, match_key) {
+        ("GenNote", None) => GEN_NOTE.with(value),
+        ("GenNote", Some(key)) => KEYED_GEN_NOTE.with_match_key(value, key.clone()),
+        ("GenTight", None) => GEN_TIGHT.with(value),
+        ("GenTight", Some(key)) => KEYED_GEN_TIGHT.with_match_key(value, key.clone()),
+        (_, None) => GEN_ASK.with(value),
+        (_, Some(key)) => KEYED_GEN_ASK.with_match_key(value, key.clone()),
+    };
     if let Some(key) = dedup_key {
-        let mut call = match signal {
-            "GenNote" => GEN_NOTE.with(value),
-            "GenTight" => GEN_TIGHT.with(value),
-            _ => GEN_ASK.with(value),
-        };
-        if let Some(match_key) = match_key {
-            call = call.match_key(match_key.clone());
-        }
         let answer = app.signal(run, call.dedup_key(key.clone())).await;
         return signal_answer(answer);
-    }
-    let mut call = match signal {
-        "GenNote" => GEN_NOTE.with(value),
-        "GenTight" => GEN_TIGHT.with(value),
-        _ => GEN_ASK.with(value),
-    };
-    if let Some(match_key) = match_key {
-        call = call.match_key(match_key.clone());
     }
     let answer = app.signal(run, call).await;
     signal_answer(answer)

@@ -70,6 +70,7 @@ describe('the answers that an event concerns', () => {
     expect(topicsOf('SIGNAL_RECEIVED')).toEqual([]);
     expect(topicsOf('CHILD_PROCESS_INCIDENT')).toEqual(['health', 'worker-history', 'workers']);
     expect(topicsOf('SCHEDULE_FIRE_REFUSED')).toEqual(['schedules']);
+    expect(topicsOf('HELD_CALL_REFUSED')).toEqual([]);
   });
 
   it('reads the detail of a run again only for an event of that run or of its work', () => {

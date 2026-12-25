@@ -98,12 +98,12 @@ pub(crate) fn command_error_of<N: FromAnyRefusal>(any: AnyRefusal) -> CommandRef
     match any.form() {
         RefusalForm::LostReplyRepeatable { reply, .. } => {
             CommandRefused::MaybeApplied(MaybeApplied {
-                reason: reply.calling_again("command"),
+                reason: reply.reading_the_state("command"),
             })
         }
         RefusalForm::LostReplySameCall(_) => crate::link::defect(
             "command".to_owned(),
-            "expected a lost reply with retry ONLY_AS_REPEAT for a command, got SAME_CALL_AGAIN"
+            "expected a lost reply with retry SAME_CALL_READS_THE_STATE for a command, got SAME_CALL_AGAIN"
                 .to_owned(),
         ),
         other @ (RefusalForm::KeyConflict { .. }
@@ -531,14 +531,14 @@ mod lost_reply_reason_tests {
     }
 
     #[test]
-    fn a_command_accepts_only_as_repeat_and_rejects_same_call_again_as_a_defect() {
+    fn a_command_accepts_same_call_reads_the_state_and_rejects_each_other_retry_as_a_defect() {
         let refused: CommandRefused<TaskCancelReason> = command_error_of(lost_repeat(
             CoreCallName::CancelRun,
-            LostCallKeying::Unkeyed,
+            LostCallKeying::ReadsTheState,
         ));
         match refused {
             CommandRefused::MaybeApplied(maybe) => {
-                assert_eq!(maybe.reason.retry(), RetryCondition::OnlyAsRepeat);
+                assert_eq!(maybe.reason.retry(), RetryCondition::SameCallReadsTheState);
             }
             CommandRefused::NotApplied(other) => panic!("unexpected refusal: {other:?}"),
         }
@@ -546,6 +546,7 @@ mod lost_reply_reason_tests {
         for bad in [
             lost_call_again(CoreCallName::CancelRun),
             lost_repeat(CoreCallName::CancelRun, LostCallKeying::Keyed),
+            lost_repeat(CoreCallName::CancelRun, LostCallKeying::Unkeyed),
         ] {
             let caught = std::panic::catch_unwind(|| {
                 let _: CommandRefused<TaskCancelReason> = command_error_of(bad);

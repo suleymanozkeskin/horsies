@@ -86,7 +86,7 @@ describe("a call that the body of a caller transaction left running", () => {
           await tx.connection.query("INSERT INTO app_orders (id) VALUES ('o-1')");
 
           const [sent] = await Promise.all([
-            tx.send(work, { label: "of an order that is rolled back" }),
+            tx.now.send(work, { label: "of an order that is rolled back" }),
             Promise.reject(new Error("the order is refused")),
           ]);
 
@@ -109,7 +109,7 @@ describe("a call that the body of a caller transaction left running", () => {
       const ended = await rt.app.inTransaction(slowCalls(pg, seen), async (tx) => {
         await tx.connection.query("INSERT INTO app_orders (id) VALUES ('o-1')");
 
-        return { sent: tx.send(work, { label: "not awaited by the body" }) };
+        return { sent: tx.now.send(work, { label: "not awaited by the body" }) };
       });
 
       assert.equal(ended.kind, "COMMITTED");
@@ -125,7 +125,7 @@ describe("a call that the body of a caller transaction left running", () => {
         await tx.connection.query("INSERT INTO app_orders (id) VALUES ('o-1')");
 
         // The core refuses this priority.
-        return { sent: tx.send(work, { label: "refused" }, { priority: 0 }) };
+        return { sent: tx.now.send(work, { label: "refused" }, { priority: 0 }) };
       });
 
       assert.equal(ended.kind, "ROLLED_BACK");
@@ -140,7 +140,7 @@ describe("a call that the client refuses itself", () => {
       for (const priority of [0.5, 0]) {
         const ended = await rt.app.inTransaction(pg, async (tx) => {
           await tx.connection.query("INSERT INTO app_orders (id) VALUES ('o-1')");
-          ignore(assertKind(await tx.send(work, { label: "refused" }, { priority }), "NOT_SENT"));
+          ignore(assertKind(await tx.now.send(work, { label: "refused" }, { priority }), "NOT_SENT"));
           await assert.rejects(tx.connection.query("SELECT 1"), { code: "25P02" });
         });
 
@@ -195,7 +195,7 @@ describe("a COMMIT with no answer of the server", () => {
     test(`gives MAYBE_COMMITTED with the runs of the body: ${name}`, async () => {
       await withRuntime(async (rt, pg) => {
         const ended = await rt.app.inTransaction(commitWithNoAnswer(pg, error), async (tx) =>
-          assertKind(await tx.send(work, { label: "a" }), "SENT_ON_COMMIT"));
+          assertKind(await tx.now.send(work, { label: "a" }), "SENT_ON_COMMIT"));
 
         const maybe = assertKind(ended, "MAYBE_COMMITTED");
 

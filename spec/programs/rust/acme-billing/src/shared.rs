@@ -1,6 +1,9 @@
 //! horsies declarations and the plain records of acme-billing. Pure values; no client.
 
-use horsies::{HorsiesError, NodeOutcomeValue, PublishedValue, Queue, RunLimit, Signal, WhenFull};
+use horsies::{
+    HorsiesError, MatchKeyRequired, NodeOutcomeValue, PublishedValue, Queue, RunLimit, Signal,
+    WhenFull,
+};
 use serde::{Deserialize, Serialize};
 
 // Queues (priority 1 is the highest). A definition that names no queue uses the default queue.
@@ -164,8 +167,8 @@ pub struct FinanceApproval {
     pub note: String,
 }
 
-pub const FINANCE_APPROVAL: Signal<FinanceApproval, ApprovalAck> =
-    Signal::new("finance_approval", 10);
+pub const FINANCE_APPROVAL: Signal<FinanceApproval, ApprovalAck, MatchKeyRequired> =
+    Signal::new("finance_approval", 10).match_key_required();
 
 // Declared errors: a code and its data are one fact. `horsies check` refuses a code that is the
 // name of a built-in code.

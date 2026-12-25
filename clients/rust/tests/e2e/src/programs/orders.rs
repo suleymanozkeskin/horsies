@@ -13,8 +13,8 @@ use horsies::blocking;
 use horsies::{
     Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, BlockingTask,
     BlockingTaskSpec, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
-    DurableRunRef, Execution, FirstOf1, HorsiesError, NoError, Retry, RunStop, Signal, StepError,
-    Task, TaskRunRef, TaskSpec, Worker, WorkflowContext,
+    DurableRunRef, Execution, FirstOf1, HorsiesError, MatchKeyRequired, NoError, Retry, RunStop,
+    Signal, StepError, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -40,8 +40,8 @@ pub const ISOLATED_PROCESSES: u32 = 2;
 pub const RESERVE_ATTEMPTS: u32 = 2;
 
 /// The signal of a payment: its reply is the acknowledgment. Four payments may wait in the buffer of one order.
-pub const PAYMENT_CONFIRMED: Signal<PaymentConfirmed, PaymentAck> =
-    Signal::new("dur01_payment_confirmed", 4);
+pub const PAYMENT_CONFIRMED: Signal<PaymentConfirmed, PaymentAck, MatchKeyRequired> =
+    Signal::new("dur01_payment_confirmed", 4).match_key_required();
 
 /// The gate that the ship body of an order waits at.
 pub fn ship_gate(order_id: &str) -> String {

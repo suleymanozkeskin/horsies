@@ -91,7 +91,7 @@ class InlineIn:
     watch: bool
 
 
-@horsies.signal('surface_codes_go', buffer_limit=4)
+@horsies.signal('surface_codes_go', buffer_limit=4, match_key=horsies.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class Go(horsies.Signal):
     note: str
@@ -585,6 +585,7 @@ def program() -> Program:
             cancel_task_by_run_flow,
             ending_step_flow,
         ),
+        cluster=horsies.Cluster(stored_value_limit_bytes=STORED_VALUE_LIMIT_BYTES),
     )
     return Program(
         definitions=definitions,
@@ -644,7 +645,11 @@ def alternate_limit_program() -> AlternateLimitProgram:
         _ = ctx
         return horsies.Ok(Done(label=value.label))
 
-    definitions = horsies.Definitions(tasks=(limited_task,), workflows=(limited_flow,))
+    definitions = horsies.Definitions(
+        tasks=(limited_task,),
+        workflows=(limited_flow,),
+        cluster=horsies.Cluster(stored_value_limit_bytes=STORED_VALUE_LIMIT_BYTES),
+    )
     return AlternateLimitProgram(
         definitions=definitions,
         limited_task=limited_task,
@@ -656,7 +661,6 @@ def worker(
     name: str,
     *,
     isolated_count: int = 2,
-    cluster: horsies.Cluster | None = None,
     workflows: horsies.WorkflowPolicy | None = None,
 ) -> horsies.Worker:
     return horsies.Worker(
@@ -669,8 +673,6 @@ def worker(
             count=1, seats_per_process=6, max_drain_time=MAX_DRAIN_TIME
         ),
         workflows=workflows or horsies.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT),
-        cluster=cluster
-        or horsies.Cluster(stored_value_limit_bytes=STORED_VALUE_LIMIT_BYTES),
         claim_lease=CLAIM_LEASE,
         beat_interval=BEAT_INTERVAL,
         self_stop_after=SELF_STOP_AFTER,
@@ -703,8 +705,11 @@ def cluster_settings() -> horsies.Cluster:
     )
 
 
-def cluster_worker(name: str = 'surface-codes-cluster') -> horsies.Worker:
-    return worker(name, cluster=cluster_settings())
+def with_other_cluster_settings(definitions: horsies.Definitions) -> horsies.Definitions:
+    """The tasks and the workflows of `definitions` with `cluster_settings()`."""
+    return horsies.Definitions(
+        tasks=definitions._tasks, workflows=definitions._workflows, cluster=cluster_settings()
+    )
 
 
 def app_database() -> horsies.AppDatabase:
@@ -730,7 +735,7 @@ def __getattr__(name: str) -> horsies.AsyncHorsies:
             )
             return _worker_app(prog.definitions, worker('surface-codes-inline', workflows=policy))
         case 'app_cluster':
-            return _worker_app(prog.definitions, cluster_worker())
+            return _worker_app(with_other_cluster_settings(prog.definitions), worker('surface-codes-cluster'))
         case 'app_isolated_one':
             return _worker_app(prog.definitions, worker('surface-codes-iso-one', isolated_count=1))
         case 'app_outbox':

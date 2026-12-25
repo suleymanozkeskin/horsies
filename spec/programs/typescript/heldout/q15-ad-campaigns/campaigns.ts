@@ -318,7 +318,7 @@ export async function startCampaignBatch(
 }
 
 /**
- * Holds 5,000 campaigns by chunking into 1,000-item `tx.startBatchKeyed` calls inside one caller transaction.
+ * Holds 5,000 campaigns by chunking into 1,000-item `tx.afterCommit.startBatchKeyed` calls inside one caller transaction.
  * Pre-validates inputs and keys across all items upfront. horsies sends BEGIN and COMMIT: a refused chunk leaves the
  * transaction able only to roll back, so no chunk is stored.
  */
@@ -358,7 +358,7 @@ export async function startCampaignsInTransaction(
       if (chunk === undefined) {
         continue;
       }
-      const res = await tx.startBatchKeyed(campaignReportWorkflow, toBatchItems(chunk));
+      const res = await tx.afterCommit.startBatchKeyed(campaignReportWorkflow, toBatchItems(chunk));
       switch (res.kind) {
         case "START_BATCH_HELD":
           deferredTokens.push(res.call.toText());

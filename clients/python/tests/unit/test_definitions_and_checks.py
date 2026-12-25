@@ -43,8 +43,10 @@ from horsies import (
     Retention,
     Retry,
     RunEndHookInput,
+    PlaceReuseDelay,
     RunLimit,
     Schedule,
+    ScheduleSet,
     SchedulePattern,
     Signal,
     TaskResult,
@@ -186,7 +188,7 @@ def test_full_valid_definitions_pass_static_check() -> None:
         catch_up=1,
     )
 
-    defs = Definitions(tasks=(compute, record_row), workflows=(order_flow, fan_graph), schedules=(sched,))
+    defs = Definitions(tasks=(compute, record_row), workflows=(order_flow, fan_graph), schedules=ScheduleSet('test', (sched,)))
     res = horsies.check(defs)
     assert isinstance(res, Ok), res
     assert isinstance(res.value, CheckPassed)
@@ -291,7 +293,7 @@ def test_invalid_queue_names_rejected_by_check(bad_name: str) -> None:
         pytest.param(Retry.none(), '_max_attempts', 1, id='retry_none'),
         pytest.param(Retention.days(30), '_days', 30, id='retention_days'),
         pytest.param(Retention.forever(), '_days', None, id='retention_forever'),
-        pytest.param(RunLimit('cap', initial_max_open=2, when_full=WhenFull.REFUSE, place_reuse_delay=timedelta(seconds=3)).per_creating_run(), '_scope', 'CREATING_RUN', id='run_limit_per_creating_run'),
+        pytest.param(RunLimit('cap', initial_max_open=2, when_full=WhenFull.REFUSE, place_reuse_delay=PlaceReuseDelay.from_take(timedelta(seconds=3))).per_creating_run(), '_scope', 'CREATING_RUN', id='run_limit_per_creating_run'),
     ],
 )
 def test_definition_value_objects_preserve_fields(
@@ -679,7 +681,7 @@ def test_check_core_answers_a_database_step_as_end_hook_target_and_as_schedule_t
         timezone=ZoneInfo('UTC'),
         catch_up=1,
     )
-    res = horsies.check(Definitions(tasks=(db_target,), workflows=(wf_db_hook,), schedules=(sched,)))
+    res = horsies.check(Definitions(tasks=(db_target,), workflows=(wf_db_hook,), schedules=ScheduleSet('test', (sched,))))
     assert isinstance(res, Err), res
     assert isinstance(res.error, InvalidConfig)
     codes = {p.code for p in res.error.problems}

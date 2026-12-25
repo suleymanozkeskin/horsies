@@ -244,7 +244,7 @@ explode: failed with UNHANDLED_EXCEPTION
 | `retry` | no | `Retry.none()` | Which failures start a new attempt. See [Retry Policy](/horsies/tasks/retry-policy/). |
 | `retention` | no | `Definitions(default_retention=...)`, 7 days | How long the record of an ended run is kept. |
 | `cancel_grace` | no | 5 seconds | The time that the body has to stop after a cancel, and on an async seat or in an isolated child after the timeout too. Then horsies stops it. A shared `def` body takes none. An isolated task with `LEAVE_TO_BODY` takes no default grace. |
-| `on_stop_request` | no | `OnStopRequest.KILL_AFTER_GRACE` | Isolated tasks only: what happens after `cancel_grace`. `LEAVE_TO_BODY` leaves the stop to the body. |
+| `on_stop_request` | no | `OnStopRequest.KILL_AFTER_GRACE` | Isolated tasks only: what happens after `cancel_grace`. `LEAVE_TO_BODY` leaves the stop to the body: the body must call `attempt.stop_request()`. `horsies check` lists a body that never calls it with the finding `STOP_REQUEST_NOT_READ`. |
 | `published` | no | none | The published values that the task writes. See [Retrieving Results](/horsies/tasks/retrieving-results/). |
 | `run_limit` | no | none | A `RunLimit` or `KeyedRunLimit` that bounds the open runs of this kind. |
 
@@ -301,7 +301,19 @@ The attempt gives the facts of this try:
 
 ## Definitions
 
-`Definitions(tasks=(...), workflows=(...), schedules=(...), default_retention=...)` is the registry of the program. It is a pure value: `horsies check` reads it with no database. Each list holds up to 10,000 entries. A queue, a run limit, a signal or a published value comes from the definitions that name it, so it needs no list of its own.
+`Definitions(tasks=(...), workflows=(...), schedules=ScheduleSet(name, (...)), default_retention=..., cluster=Cluster(...))` is the registry of the program. It is a pure value: `horsies check` reads it with no database. Each list holds up to 10,000 entries. A queue, a run limit, a signal or a published value comes from the definitions that name it, so it needs no list of its own. `cluster` holds the settings of the whole database.
+
+### One Registry for One Database
+
+The workers of one database share one registry, which is in the database. Each worker writes its definitions there when it starts. The newest registration wins.
+
+| Definition | What the newest registration sets |
+|------------|-----------------------------------|
+| A task | Its queue, its options and its retention, for the next send. |
+| The `Cluster` settings | The whole value. |
+| The code schedules | The schedules of its own `ScheduleSet`. It never changes another set. See [One Schedule Set for Each Service](/horsies/scheduling/scheduler-overview/#one-schedule-set-for-each-service). |
+
+Two services on one database can each list their own tasks. When both list one task, give it the same options in both, and give both the same `Cluster` settings. During a rolling deploy, the worker that started last decides. `horsies check --live` reports a live worker that registered another task mode, other task options or other cluster settings than this build: `WORKERS_DISAGREE_ON_TASK_MODE`, `WORKERS_DISAGREE_ON_TASK_QUEUE_OR_OPTIONS` and `WORKERS_DISAGREE_ON_CLUSTER_SETTINGS`. It does not compare code schedules.
 
 ## Queues
 

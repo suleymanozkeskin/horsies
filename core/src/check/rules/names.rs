@@ -18,8 +18,8 @@ use crate::broker::registries::{
     WorkflowForm, QUEUE_NAME_MAX_BYTES, REGISTRY_NAME_MAX_BYTES, WORKFLOW_DEFINITION_LIST_MAXIMUM,
 };
 use crate::check::declared::{
-    DeclaredDefinitions, DeclaredScheduleTarget, DeclaredVersionBody, DeclaredWorkflow,
-    DeclaredWorkflowVersion,
+    DeclaredCodeSchedules, DeclaredDefinitions, DeclaredScheduleTarget, DeclaredVersionBody,
+    DeclaredWorkflow, DeclaredWorkflowVersion,
 };
 use crate::check::{
     CheckProblemCode, DefinitionSite, DEFINITION_LIST_MAXIMUM, GRAPH_CHECK_INPUT_MAXIMUM,
@@ -194,7 +194,11 @@ fn run_limit_name_problems(defs: &DeclaredDefinitions, found: &mut Found) {
 }
 
 fn schedule_name_problems(defs: &DeclaredDefinitions, found: &mut Found) {
-    for schedule in &defs.code_schedules {
+    if let DeclaredCodeSchedules::Set(set) = &defs.code_schedules {
+        let owner = format!("schedule set {}", set.name);
+        name_in_bounds(found, &owner, &set.name, REGISTRY_NAME_MAX_BYTES, &set.site);
+    }
+    for schedule in defs.code_schedules.listed() {
         let owner = format!("schedule {}", schedule.name);
         name_in_bounds(
             found,
@@ -360,9 +364,10 @@ fn run_limit_repeated_problems(defs: &DeclaredDefinitions, found: &mut Found) {
 
 /// `SCHEDULE_NAME_REPEATED` for each schedule name declared more than once.
 fn schedule_repeated_problems(defs: &DeclaredDefinitions, found: &mut Found) {
-    for name in repeated(defs.code_schedules.iter().map(|s| s.name.as_str())) {
+    for name in repeated(defs.code_schedules.listed().iter().map(|s| s.name.as_str())) {
         let site = defs
             .code_schedules
+            .listed()
             .iter()
             .rev()
             .find(|schedule| schedule.name == name)
@@ -538,7 +543,7 @@ fn definition_list_problems(defs: &DeclaredDefinitions, found: &mut Found) {
     let lists: [(&str, usize); 3] = [
         ("tasks", defs.tasks.len()),
         ("workflows", defs.workflow_versions.len()),
-        ("schedules", defs.code_schedules.len()),
+        ("schedules", defs.code_schedules.listed().len()),
     ];
     for (list, len) in lists {
         if len > DEFINITION_LIST_MAXIMUM {

@@ -29,6 +29,7 @@ from tests.conftest import create_temp_database, drop_temp_database
 from tests.e2e.scenarios.harness import Workers, serving_worker_id, when_range_open
 from tests.e2e.statement_costs import programs
 from tests.e2e.statement_costs.counting_proxy import CountingProxy, SeenTransaction
+from tests.transaction_support import unkeyed_calls
 
 WAL_WORK_SQL: Final = pathlib.Path(__file__).resolve().parents[5] / 'core/src/sql_tests/workflow_measures/wal_work.sql'
 QUIET_SECONDS: Final = 1.5
@@ -252,7 +253,7 @@ class Measure:
             for number in range(units):
                 async with connection.transaction():
                     tx = self.app.transaction(connection, database=database)
-                    sent = await tx.send(programs.echo, number)
+                    sent = await unkeyed_calls(tx).send(programs.echo, number)
                     assert not isinstance(sent, horsies.NotSent), sent
         async with asyncio.timeout(BATCH_BOUND_SECONDS):
             while self.ended_task_runs() < before + units:
