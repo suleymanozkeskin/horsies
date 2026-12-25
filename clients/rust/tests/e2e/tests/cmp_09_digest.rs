@@ -6,7 +6,7 @@ use std::time::Duration;
 use horsies::{
     AttemptEnd, AttemptFacts, BuiltInCode, Client, GraphRunEndReason, NodeEndReason, Origin,
     PageRequest, RunEndKind, RunFilter, RunId, RunSummary, StartOutcome, StepError, StepKind,
-    TaskRunOpenCode, TaskRunStatus, WaitAnswer, WaitError, WorkflowRunStateCode,
+    TaskRunOpenCode, TaskRunStatus, WaitAnswer, WaitError,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::{child_run, wait_body_keys, wait_effect_keys, wait_for_end};
@@ -37,7 +37,7 @@ fn email_keys() -> Vec<String> {
         .collect()
 }
 
-async fn list_runs(app: &Client, filter: RunFilter) -> Vec<RunSummary> {
+async fn list_runs(app: &Client, filter: impl Into<RunFilter>) -> Vec<RunSummary> {
     match app
         .ops()
         .list_runs(filter, PageRequest::first(PAGE_SIZE))
@@ -162,11 +162,7 @@ async fn scenario_detail(mode: Mode) -> String {
         ],
         "the steps of the digest"
     );
-    let rollups = list_runs(
-        &app,
-        RunFilter::workflow_runs().definition(program::rollup_definition()),
-    )
-    .await;
+    let rollups = invariants::every_workflow_run(&app, program::rollup_definition()).await;
     let rollup_runs: Vec<RunId> = rollups.iter().map(RunSummary::run).collect();
     // guarantee: C18
     assert_eq!(
@@ -293,11 +289,7 @@ async fn scenario_detail(mode: Mode) -> String {
     };
 
     // Lineage of the runs that a task body made.
-    let cleanups = list_runs(
-        &app,
-        RunFilter::workflow_runs().definition(program::cleanup_definition()),
-    )
-    .await;
+    let cleanups = invariants::every_workflow_run(&app, program::cleanup_definition()).await;
     assert_eq!(cleanups.len(), 1, "the cleanup runs: {cleanups:?}");
     let cleanup_id = match &cleanups[0] {
         RunSummary::Workflow(row) => row.run.clone(),
@@ -488,7 +480,8 @@ async fn sent_run_untouched(mode: Mode) {
     // The digest did not wait for its rollup, and the rollup starts a clean-up that nobody waits for: both end alone.
     wait_until(
         async || {
-            let open = RunFilter::workflow_runs().workflow_state(WorkflowRunStateCode::Active);
+            let open =
+                RunFilter::open_workflow_runs().states(&[horsies::OpenWorkflowRunState::Active]);
             list_runs(&app, open).await.is_empty().then_some(())
         },
         STEP_BOUND,

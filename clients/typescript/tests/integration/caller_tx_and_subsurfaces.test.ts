@@ -15,6 +15,7 @@ import {
   Queue,
   Retention,
   Retry,
+  NOT_COMPLETED_ENDS,
   RunFilter,
   RunLimit,
   SchedulePattern,
@@ -34,6 +35,7 @@ import type { DeferredStart, SentOnCommit, TaskRunRef } from "horsies";
 
 import { assertKind, assertOk, quarantineOf, assertDone, stateCodeText } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
+import { isInstant } from "../../horsies/src/engine/value_kinds.ts";
 
 const WORK_QUEUE = Queue("sub_work", { priority: 50 });
 const PAUSABLE_QUEUE = Queue("sub_pausable", { priority: 40 });
@@ -629,7 +631,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
           "SCHEDULE_CREATED",
         );
 
-        assert.ok(created.firstFireAt instanceof Date);
+        assert.ok(isInstant(created.firstFireAt));
 
         const st1 = assertOk(await rt.app.schedules.state("dyn_hourly"));
         assert.equal(st1.state, "FIRING");
@@ -1106,22 +1108,22 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
 
         // --- 4. Ops: databaseTime, listRuns (all RunFilters), health, registeredWorkflow, checkLive, replayTest ---
         const dbNow = assertOk(await rt.app.ops.databaseTime());
-        assert.ok(dbNow instanceof Date);
+        assert.ok(isInstant(dbNow));
 
         const fTaskRuns = assertOk(
-          await rt.app.ops.listRuns(RunFilter.taskRuns({ task: streamingTask }), { pageSize: 20 }),
+          await rt.app.ops.listRuns(RunFilter.endedTaskRuns({ task: streamingTask }), { pageSize: 20 }),
         );
 
         assert.ok(fTaskRuns.items.length >= 1);
 
         const fWfRuns = assertOk(
-          await rt.app.ops.listRuns(RunFilter.workflowRuns({ workflow: parentWf }), { pageSize: 20 }),
+          await rt.app.ops.listRuns(RunFilter.endedWorkflowRuns({ children: "INCLUDED", workflow: parentWf }), { pageSize: 20 }),
         );
 
         assert.ok(fWfRuns.items.length >= 2);
 
         const fQuar = assertOk(
-          await rt.app.ops.listRuns(RunFilter.quarantined({ workflow: quarantineWf }), {
+          await rt.app.ops.listRuns(RunFilter.quarantinedWorkflowRuns({ workflow: quarantineWf }), {
             pageSize: 20,
           }),
         );
@@ -1130,7 +1132,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         assert.equal(fQuar.items[0]?.run.toText(), qRun.run.id.toText());
 
         const fNotCompTasks = assertOk(
-          await rt.app.ops.listRuns(RunFilter.notCompletedTaskRuns({ task: streamingTask }), {
+          await rt.app.ops.listRuns(RunFilter.endedTaskRuns({ ends: NOT_COMPLETED_ENDS, task: streamingTask }), {
             pageSize: 20,
           }),
         );
@@ -1138,7 +1140,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         assert.ok(fNotCompTasks.items.length >= 1);
 
         const fNotCompWfs = assertOk(
-          await rt.app.ops.listRuns(RunFilter.notCompletedWorkflowRuns({ workflow: parentWf }), {
+          await rt.app.ops.listRuns(RunFilter.endedWorkflowRuns({ children: "LEFT_OUT", ends: NOT_COMPLETED_ENDS, workflow: parentWf }), {
             pageSize: 20,
           }),
         );
@@ -1146,7 +1148,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         assert.ok(fNotCompWfs.items.length >= 1);
 
         const fLiveTasks = assertOk(
-          await rt.app.ops.listRuns(RunFilter.liveTaskRuns(), { pageSize: 20 }),
+          await rt.app.ops.listRuns(RunFilter.openTaskRuns({ states: ["CLAIMED", "RUNNING", "CANCELLING"] }), { pageSize: 20 }),
         );
 
         assert.ok(Array.isArray(fLiveTasks.items));
@@ -1336,7 +1338,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
 
           const dbNow = assertOk(await roClient.ops.databaseTime());
 
-          assert.ok(dbNow instanceof Date);
+          assert.ok(isInstant(dbNow));
         } finally {
           await roClient.close();
         }

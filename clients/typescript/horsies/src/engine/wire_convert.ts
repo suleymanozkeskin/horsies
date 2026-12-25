@@ -37,6 +37,7 @@ import {
   makeWorkflowRunIdFromWire,
 } from "./ids.ts";
 import { HorsiesDefect } from "./results.ts";
+import { Instant } from "./value_kinds.ts";
 import type {
   BuiltInCode,
   CallName,
@@ -78,25 +79,20 @@ export function convertDrainClock(drain: WireDrainClock): DrainClock {
     case "running":
       return {
         kind: "RUNNING",
-        startedAt: microsToDate(drain.startedAt),
-        deadline: microsToDate(drain.deadline),
+        startedAt: microsToInstant(drain.startedAt),
+        deadline: microsToInstant(drain.deadline),
       };
   }
 }
 
-/** Convert epoch microseconds (wire number) to JS `Date`. */
-export function microsToDate(us: number): Date {
-  return new Date(Math.trunc(us / 1_000));
+/** The instant of a time that the core gave, in whole microseconds since the epoch. */
+export function microsToInstant(us: number): Instant {
+  return Instant.fromEpochMicroseconds(BigInt(us));
 }
 
-/** Convert JS `Date` to epoch microseconds (safe integer). */
-export function dateToMicros(date: Date): number {
-  return date.getTime() * 1_000;
-}
-
-/** Convert epoch nanoseconds (event wire bigint) to JS `Date`. */
-export function nanosToDate(ns: bigint): Date {
-  return new Date(Number(ns / 1_000_000n));
+/** The instant of a time of an event, in nanoseconds since the epoch. The core writes whole microseconds. */
+export function nanosToInstant(ns: bigint): Instant {
+  return Instant.fromEpochMicroseconds(ns / 1_000n);
 }
 
 function originField(obj: Readonly<Record<string, unknown>>, field: string, kind: string): unknown {
@@ -151,7 +147,7 @@ export function parseOriginJson(jsonText: string): Origin {
         throw new HorsiesDefect("wire.origin", `core fact broken: the field fire_time_us of the origin ${kind} is not a number`);
       }
 
-      return { kind: "SCHEDULED_FIRE", schedule: originText(obj, "schedule", kind), fireTime: microsToDate(fireTimeUs) };
+      return { kind: "SCHEDULED_FIRE", schedule: originText(obj, "schedule", kind), fireTime: microsToInstant(fireTimeUs) };
     }
 
     case "SENT_BY_RUN": {
@@ -225,7 +221,7 @@ export function convertOpsOrigin(origin: ReadTaskStateAnsRunOrigin | ReadWorkflo
       return {
         kind: "SCHEDULED_FIRE",
         schedule: origin.schedule,
-        fireTime: microsToDate(origin.fireTime),
+        fireTime: microsToInstant(origin.fireTime),
       };
     case "sent_by_run": {
       const run =
@@ -356,9 +352,9 @@ export function decodeTaskRunState(ans: ReadTaskStateAns): TaskRunState {
     taskName: run.taskName,
     queue: taskRunQueue(run.queue),
     origin: convertOpsOrigin(run.origin),
-    sentAt: microsToDate(run.sentAt),
-    dueAt: microsToDate(run.dueAt),
-    ...(run.deadline !== null ? { deadline: microsToDate(run.deadline) } : {}),
+    sentAt: microsToInstant(run.sentAt),
+    dueAt: microsToInstant(run.dueAt),
+    ...(run.deadline !== null ? { deadline: microsToInstant(run.deadline) } : {}),
     ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
     operationKey: run.operationKey,
     priority: run.priority,
@@ -384,7 +380,7 @@ export function decodeWorkflowRunState(ans: ReadWorkflowStateAns, call: CallName
           id: makeQuarantineIdFromParts(run.quarantine.id, run.workflowRunId),
           reason: run.quarantine.reason,
           detail: run.quarantine.detail,
-          since: microsToDate(run.quarantine.since),
+          since: microsToInstant(run.quarantine.since),
         }
       : undefined;
 
@@ -399,13 +395,13 @@ export function decodeWorkflowRunState(ans: ReadWorkflowStateAns, call: CallName
     workflowVersion: run.version,
     form: run.form,
     origin: convertOpsOrigin(run.origin),
-    startedAt: microsToDate(run.startedAt),
-    dueAt: microsToDate(run.dueAt),
-    ...(run.deadline !== null ? { deadline: microsToDate(run.deadline) } : {}),
+    startedAt: microsToInstant(run.startedAt),
+    dueAt: microsToInstant(run.dueAt),
+    ...(run.deadline !== null ? { deadline: microsToInstant(run.deadline) } : {}),
     limitPlace: run.limitPlace,
     ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
-    ...(run.endRequestedAt !== null ? { endRequestedAt: microsToDate(run.endRequestedAt) } : {}),
-    ...(run.endWindowEndsAt !== null ? { endWindowEndsAt: microsToDate(run.endWindowEndsAt) } : {}),
+    ...(run.endRequestedAt !== null ? { endRequestedAt: microsToInstant(run.endRequestedAt) } : {}),
+    ...(run.endWindowEndsAt !== null ? { endWindowEndsAt: microsToInstant(run.endWindowEndsAt) } : {}),
     ...(run.pendingVersion !== null ? { pendingVersionMove: run.pendingVersion } : {}),
     ...(run.traceId !== null ? { traceId: run.traceId } : {}),
   };
@@ -432,7 +428,7 @@ function convertOriginNotice(origin: OriginNotice): Origin {
       return {
         kind: "SCHEDULED_FIRE",
         schedule: origin.schedule,
-        fireTime: nanosToDate(origin.fireTime),
+        fireTime: nanosToInstant(origin.fireTime),
       };
     case "SentByRun": {
       const run = convertRunRefNotice(origin.run);
@@ -695,8 +691,8 @@ export function convertWorkflowRunNotice(notice: WorkflowRunNotice): WorkflowRun
       return {
         kind: "WAKE_UP_ENDED_EVENT",
         run,
-        beganAt: nanosToDate(notice.beganAt),
-        endedAt: nanosToDate(notice.endedAt),
+        beganAt: nanosToInstant(notice.beganAt),
+        endedAt: nanosToInstant(notice.endedAt),
         stepsRecorded: notice.stepsRecorded,
         generation: Number(notice.generation),
         worker: makeWorkerId(notice.workerId),
@@ -717,7 +713,7 @@ export function convertWorkflowRunNotice(notice: WorkflowRunNotice): WorkflowRun
         run,
         quarantineId: makeQuarantineIdFromParts(notice.quarantineSeq, notice.run),
         reason: notice.reason,
-        since: nanosToDate(notice.since),
+        since: nanosToInstant(notice.since),
       };
     case "CommandApplied": {
       const issuedBy = convertCommandIssuer(notice.command);
@@ -735,7 +731,7 @@ export function convertWorkflowRunNotice(notice: WorkflowRunNotice): WorkflowRun
       return {
         kind: "END_REQUESTED_EVENT",
         run,
-        windowEndsAt: nanosToDate(notice.windowEndsAt),
+        windowEndsAt: nanosToInstant(notice.windowEndsAt),
         reason: endRequestReasonOf(notice.reason),
       };
     case "EndHookNotStarted":
@@ -833,7 +829,7 @@ export function convertFeedEventNotice(notice: FeedEventNotice): FeedEvent {
         schedule: notice.schedule,
         fire: {
           kind: "FIRE_REFUSED",
-          fireTime: nanosToDate(notice.fireTime),
+          fireTime: nanosToInstant(notice.fireTime),
           code: notice.code,
           skippedBefore: notice.skippedBefore,
         },
@@ -847,7 +843,7 @@ export function convertFeedEventNotice(notice: FeedEventNotice): FeedEvent {
         definition: heldCallDefinitionOf(notice.definition),
         ...(notice.item.tag === "Present" ? { item: notice.item.value } : {}),
         code: notice.refusal.code,
-        refusedAt: nanosToDate(notice.refusedAt),
+        refusedAt: nanosToInstant(notice.refusedAt),
       };
   }
 }

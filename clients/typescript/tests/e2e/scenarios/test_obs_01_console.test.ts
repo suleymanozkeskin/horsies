@@ -34,6 +34,8 @@ import {
   type Shipment,
 } from "./programs/fulfilment.ts";
 import { MoveGo, program as versionRefusalProgram } from "./programs/version_refusal.ts";
+import { isInstant } from "../../../horsies/src/engine/value_kinds.ts";
+import { microsOf } from "./time.ts";
 
 const PLAN = uniform("shared_async");
 const END_BOUND = H.Duration.seconds(90);
@@ -227,12 +229,9 @@ function hasToText(value: unknown): value is { toText(): string } {
 }
 
 function assertFeedValueEqual(left: unknown, right: unknown, where: string): void {
-  if (left instanceof Date || right instanceof Date) {
-    assert.ok(left instanceof Date && right instanceof Date, `${where}: date differs`);
-
-    if (left instanceof Date && right instanceof Date) {
-      assert.equal(left.getTime(), right.getTime(), where);
-    }
+  if (isInstant(left) || isInstant(right)) {
+    assert.ok(isInstant(left) && isInstant(right), `${where}: one side is no Instant`);
+    assert.equal(left.epochMicroseconds, right.epochMicroseconds, where);
 
     return;
   }
@@ -305,7 +304,7 @@ function eventContainsNeedle(value: unknown, needles: readonly string[]): boolea
     return needles.some((needle) => value.toString().includes(needle));
   }
 
-  if (value === null || typeof value !== "object" || value instanceof Date) {
+  if (value === null || typeof value !== "object" || isInstant(value)) {
     return false;
   }
 
@@ -394,14 +393,14 @@ function oneStartAndOneEndPerRun(events: readonly H.EventAtPosition<H.FeedEvent>
 
 /** Each event carries the database time at which it happened: inside the two clock reads around the program, and no run
  * ends before it starts. */
-function checkEventTimes(events: readonly H.EventAtPosition<H.FeedEvent>[], earliest: Date, latest: Date): void {
-  const started = new Map<string, Date>();
+function checkEventTimes(events: readonly H.EventAtPosition<H.FeedEvent>[], earliest: H.Instant, latest: H.Instant): void {
+  const started = new Map<string, H.Instant>();
 
   for (const item of events) {
     const event = item.event;
 
     // guarantee: O1
-    assert.ok(earliest <= item.at && item.at <= latest, `${event.kind} at ${item.at.toISOString()}, outside ${earliest.toISOString()} to ${latest.toISOString()}`);
+    assert.ok(microsOf(earliest) <= microsOf(item.at) && microsOf(item.at) <= microsOf(latest), `${event.kind} at ${item.at.toJSON()}, outside ${earliest.toJSON()} to ${latest.toJSON()}`);
 
     if (event.kind === "TASK_RUN_SENT_EVENT" || event.kind === "WORKFLOW_RUN_STARTED_EVENT") {
       started.set(event.run.toText(), item.at);
@@ -411,7 +410,7 @@ function checkEventTimes(events: readonly H.EventAtPosition<H.FeedEvent>[], earl
       const startedAt = helpersH.must(started.get(event.run.toText()), `no start of ${event.run.toText()}`);
 
       // guarantee: O1
-      assert.ok(startedAt <= item.at, `${event.run.toText()} ended at ${item.at.toISOString()}, before its start at ${startedAt.toISOString()}`);
+      assert.ok(microsOf(startedAt) <= microsOf(item.at), `${event.run.toText()} ended at ${item.at.toJSON()}, before its start at ${startedAt.toJSON()}`);
     }
   }
 }
@@ -456,10 +455,10 @@ async function readToSentEvent(
   run: H.TaskRunId,
 ): Promise<{ readonly seen: H.EventAtPosition<H.FeedEvent>[]; readonly position: H.FeedPosition }> {
   const seen: H.EventAtPosition<H.FeedEvent>[] = [];
-  const deadline = (await databaseTime(app)).getTime() + harness.durationMs(END_BOUND);
+  const deadline = (await databaseTime(app)).toDate().getTime() + harness.durationMs(END_BOUND);
   let position = after;
 
-  while ((await databaseTime(app)).getTime() < deadline) {
+  while ((await databaseTime(app)).toDate().getTime() < deadline) {
     const window = await app.feed.read(name, { after: position, maxWait: FEED_WAIT });
 
     if (window.kind === "FEED_EMPTY") {
@@ -543,7 +542,7 @@ test("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filters_and_
       await helpersH.waitBodyKeys(url, "pack", ["o2:d", "o2:e"]);
       const livePacks: H.RunSummary[][] = [];
 
-      for (const filter of [H.RunFilter.liveTaskRuns(), H.RunFilter.liveTaskRuns({ task: prog.packItem })]) {
+      for (const filter of [H.RunFilter.openTaskRuns({ states: ["CLAIMED", "RUNNING", "CANCELLING"] }), H.RunFilter.openTaskRuns({ task: prog.packItem, states: ["CLAIMED", "RUNNING", "CANCELLING"] })]) {
         const found = await app.ops.listRuns(filter, { pageSize: invariants.PAGE_SIZE });
 
         assert.equal(found.kind, "FOUND", JSON.stringify(found));
@@ -555,7 +554,7 @@ test("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filters_and_
         livePacks.push([...found.value.items]);
       }
 
-      const other = await app.ops.listRuns(H.RunFilter.liveTaskRuns({ task: "cmp01_seal_box" }), { pageSize: invariants.PAGE_SIZE });
+      const other = await app.ops.listRuns(H.RunFilter.openTaskRuns({ task: "cmp01_seal_box", states: ["CLAIMED", "RUNNING", "CANCELLING"] }), { pageSize: invariants.PAGE_SIZE });
 
       // guarantee: E01p
       assert.ok(other.kind === "FOUND" && other.value.items.length === 0, `live task run list: ${JSON.stringify(other)}`);
@@ -593,8 +592,8 @@ test("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filters_and_
         const wholeItem = helpersH.must(whole[index], `missing whole event ${String(index)}`);
 
         assert.equal(pagedItem.position.toText(), wholeItem.position.toText(), `position ${String(index)}`);
-        assert.ok(pagedItem.at instanceof Date && wholeItem.at instanceof Date, `at ${String(index)}: date differs`);
-        assert.equal(pagedItem.at.getTime(), wholeItem.at.getTime(), `at ${String(index)}`);
+        assert.ok(isInstant(pagedItem.at) && isInstant(wholeItem.at), `at ${String(index)}: date differs`);
+        assert.equal(pagedItem.at.toDate().getTime(), wholeItem.at.toDate().getTime(), `at ${String(index)}`);
         assertFeedValueEqual(pagedItem.event, wholeItem.event, `event ${String(index)}`);
       }
 
@@ -855,7 +854,7 @@ test("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filters_and_
         return row.run;
       };
 
-      const every = await listed(H.RunFilter.workflowRuns(), 2);
+      const every = await listed(H.RunFilter.endedWorkflowRuns({ children: "INCLUDED" }), 2);
 
       assert.equal(every.length, workflowIds.length, JSON.stringify(every));
       assert.ok(
@@ -870,35 +869,33 @@ test("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filters_and_
       ]);
 
       for (const [kind, expected] of byEnd) {
-        const rows = await listed(H.RunFilter.workflowRuns({ end: kind }));
+        const rows = await listed(H.RunFilter.endedWorkflowRuns({ children: "INCLUDED", ends: [kind] }));
 
         assert.ok(helpersH.sameIdSet(rows.map(workflowIdOf), expected), `${kind}: ${JSON.stringify(rows)}`);
       }
 
-      for (const state of ["ACTIVE", "PAUSED", "QUARANTINED"] as const) {
-        assert.deepEqual(await listed(H.RunFilter.workflowRuns({ state })), [], state);
-      }
+      assert.deepEqual(await listed(H.RunFilter.openWorkflowRuns()), []);
 
       for (const [definition, expected] of [
         [prog.fulfilOrder, [...[...orders.values()].map((run) => run.id), topOrder.id]],
         [prog.packOrder, [...[...packGraphs.values()].map((run) => run.id), topGraph.id]],
         [prog.fulfilBatch, [root.id]],
       ] as const) {
-        const rows = await listed(H.RunFilter.workflowRuns({ workflow: definition as never }));
+        const rows = await listed(H.RunFilter.endedWorkflowRuns({ children: "INCLUDED", workflow: definition as invariants.AnyWorkflowDefinition }));
 
         assert.ok(helpersH.sameIdSet(rows.map(workflowIdOf), expected), JSON.stringify(rows));
       }
 
       // The not-completed lists hold the runs that an operator can rerun: top-level runs. A failed child run and a failed
       // step task are not in them, and they are in the lists by end.
-      assert.ok(helpersH.sameIdSet((await listed(H.RunFilter.notCompletedWorkflowRuns())).map(workflowIdOf), [topOrder.id]));
-      assert.ok(helpersH.sameIdSet((await listed(H.RunFilter.notCompletedTaskRuns())).map(taskIdOf), [topTask.id]));
-      assert.ok(helpersH.sameIdSet((await listed(H.RunFilter.notCompletedTaskRuns({ task: prog.packItem }))).map(taskIdOf), [topTask.id]));
-      assert.deepEqual(await listed(H.RunFilter.notCompletedTaskRuns({ task: "cmp01_seal_box" })), []);
-      assert.ok(!(await listed(H.RunFilter.notCompletedTaskRuns())).map(taskIdOf).some((id) => invariants.isSameId(id, damaged.id)));
-      assert.ok(helpersH.sameIdSet((await listed(H.RunFilter.taskRuns())).map(taskIdOf), [topTask.id]));
-      assert.deepEqual(await listed(H.RunFilter.liveTaskRuns()), []);
-      assert.deepEqual(await listed(H.RunFilter.quarantined()), []);
+      assert.ok(helpersH.sameIdSet((await listed(H.RunFilter.endedWorkflowRuns({ children: "LEFT_OUT", ends: H.NOT_COMPLETED_ENDS }))).map(workflowIdOf), [topOrder.id]));
+      assert.ok(helpersH.sameIdSet((await listed(H.RunFilter.endedTaskRuns({ ends: H.NOT_COMPLETED_ENDS }))).map(taskIdOf), [topTask.id]));
+      assert.ok(helpersH.sameIdSet((await listed(H.RunFilter.endedTaskRuns({ ends: H.NOT_COMPLETED_ENDS, task: prog.packItem }))).map(taskIdOf), [topTask.id]));
+      assert.deepEqual(await listed(H.RunFilter.endedTaskRuns({ ends: H.NOT_COMPLETED_ENDS, task: "cmp01_seal_box" })), []);
+      assert.ok(!(await listed(H.RunFilter.endedTaskRuns({ ends: H.NOT_COMPLETED_ENDS }))).map(taskIdOf).some((id) => invariants.isSameId(id, damaged.id)));
+      assert.ok(helpersH.sameIdSet((await listed(H.RunFilter.endedTaskRuns({ ends: H.NOT_COMPLETED_ENDS }))).map(taskIdOf), [topTask.id]));
+      assert.deepEqual(await listed(H.RunFilter.openTaskRuns()), []);
+      assert.deepEqual(await listed(H.RunFilter.quarantinedWorkflowRuns()), []);
       assert.ok(helpersH.sameIdSet((await listed(H.RunFilter.childrenOf(root))).map(workflowIdOf), [...orders.values()].map((run) => run.id)));
       assert.ok(helpersH.sameIdSet((await listed(H.RunFilter.childrenOf(helpersH.must(orders.get("o1"), "missing o1")))).map(workflowIdOf), [helpersH.must(packGraphs.get("o1"), "missing o1 graph").id]));
       assert.deepEqual(await listed(H.RunFilter.childrenOf(helpersH.must(packGraphs.get("o1"), "missing o1 graph"))), []);
@@ -923,19 +920,19 @@ test("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filters_and_
       assert.deepEqual(stepsOfO1.map((row) => row.name), ["cmp01_reserve_stock", "cmp01_ship_order"], JSON.stringify(stepsOfO1));
       assert.deepEqual(await listed(H.RunFilter.rerunsOf(root)), []);
       // `before` cuts at a database time between the batch and the two runs that the caller made after it.
-      const older = (await listed(H.RunFilter.workflowRuns({ before: betweenTheGroups }))).map(workflowIdOf);
+      const older = (await listed(H.RunFilter.endedWorkflowRuns({ children: "INCLUDED", before: betweenTheGroups }))).map(workflowIdOf);
       const batchIds = workflowIds.filter((id) => !invariants.isSameId(id, topOrder.id) && !invariants.isSameId(id, topGraph.id));
 
       // guarantee: E01p
       assert.ok(helpersH.sameIdSet(older, batchIds), `run list before a time: ${JSON.stringify(older.map((id) => id.toText()))}`);
       // guarantee: E01p
-      assert.deepEqual(await listed(H.RunFilter.notCompletedTaskRuns({ before: betweenTheGroups })), [], "run list before a time");
+      assert.deepEqual(await listed(H.RunFilter.endedTaskRuns({ ends: H.NOT_COMPLETED_ENDS, before: betweenTheGroups })), [], "run list before a time");
       const later = await databaseTime(app);
 
       // guarantee: E01p
-      assert.ok(helpersH.sameIdSet((await listed(H.RunFilter.workflowRuns({ before: later }))).map(workflowIdOf), workflowIds), "run list before a time");
+      assert.ok(helpersH.sameIdSet((await listed(H.RunFilter.endedWorkflowRuns({ children: "INCLUDED", before: later }))).map(workflowIdOf), workflowIds), "run list before a time");
       // guarantee: E01p
-      assert.ok(helpersH.sameIdSet((await listed(H.RunFilter.notCompletedTaskRuns({ before: later }))).map(taskIdOf), [topTask.id]), "run list before a time");
+      assert.ok(helpersH.sameIdSet((await listed(H.RunFilter.endedTaskRuns({ ends: H.NOT_COMPLETED_ENDS, before: later }))).map(taskIdOf), [topTask.id]), "run list before a time");
 
       // Ids that no run has: every read answers RunNotFound, never a retry.
       const absentGraph = unknownWorkflowRunRef();

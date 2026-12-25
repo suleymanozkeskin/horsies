@@ -428,7 +428,8 @@ async fn scenario(mode: Mode) {
     let sessions = match app
         .ops()
         .list_runs(
-            RunFilter::workflow_runs().name("sig02_meter_session"),
+            RunFilter::ended_workflow_runs(horsies::ChildRuns::Included)
+                .name("sig02_meter_session"),
             PageRequest::first(PAGE_SIZE),
         )
         .await
@@ -449,7 +450,8 @@ async fn scenario(mode: Mode) {
     let graphs = match app
         .ops()
         .list_runs(
-            RunFilter::workflow_runs().name("sig02_session_graph"),
+            RunFilter::ended_workflow_runs(horsies::ChildRuns::Included)
+                .name("sig02_session_graph"),
             PageRequest::first(PAGE_SIZE),
         )
         .await

@@ -16,10 +16,10 @@ use uuid::Uuid;
 
 use crate::broker::ops::limits::{LimitKeyFilter, LimitKeyValue, LimitRole};
 use crate::broker::ops::list_runs::{
-    NotCompletedEnd, OpenTaskState, RunFilter, RunSubject, RunsBefore, TaskRunScope, TaskTarget,
-    WorkflowRunScope, WorkflowTarget,
+    ChildRuns, OpenTaskState, OpenWorkflowState, RunFilter, RunSubject, RunsBefore, TaskTarget,
+    Wanted, WorkflowTarget,
 };
-use crate::catalog::{QuarantineReason, RunEndKind, WorkflowRunStateCode};
+use crate::catalog::{QuarantineReason, RunEndKind};
 
 use super::common::{parse_whole, ApiError, QueryValues};
 use super::ops_routes::LimitRunsQuery;
@@ -33,12 +33,11 @@ pub(crate) const RUN_LIST_PARAMETERS: &[&str] = &[
     "task_name",
     "workflow_name",
     "version",
-    "scope",
-    "end",
     "state",
-    "ended_as",
-    "before",
+    "end",
+    "children",
     "reason",
+    "before",
     "of",
     "of_kind",
 ];
@@ -48,12 +47,11 @@ const LIST_SPECIFIC: &[&str] = &[
     "task_name",
     "workflow_name",
     "version",
-    "scope",
-    "end",
     "state",
-    "ended_as",
-    "before",
+    "end",
+    "children",
     "reason",
+    "before",
     "of",
     "of_kind",
 ];
@@ -61,11 +59,11 @@ const LIST_SPECIFIC: &[&str] = &[
 /// The lists of `GET /api/runs`, by the text of `list`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ListName {
-    TaskRuns,
-    WorkflowRuns,
-    Quarantined,
-    NotCompletedWorkflowRuns,
-    LiveTaskRuns,
+    OpenTaskRuns,
+    EndedTaskRuns,
+    OpenWorkflowRuns,
+    EndedWorkflowRuns,
+    QuarantinedWorkflowRuns,
     ChildrenOf,
     StepsOf,
     RerunsOf,
@@ -74,17 +72,17 @@ enum ListName {
 impl ListName {
     fn parse(text: &str) -> Result<Self, ApiError> {
         match text {
-            "TASK_RUNS" => Ok(Self::TaskRuns),
-            "WORKFLOW_RUNS" => Ok(Self::WorkflowRuns),
-            "QUARANTINED" => Ok(Self::Quarantined),
-            "NOT_COMPLETED_WORKFLOW_RUNS" => Ok(Self::NotCompletedWorkflowRuns),
-            "LIVE_TASK_RUNS" => Ok(Self::LiveTaskRuns),
+            "OPEN_TASK_RUNS" => Ok(Self::OpenTaskRuns),
+            "ENDED_TASK_RUNS" => Ok(Self::EndedTaskRuns),
+            "OPEN_WORKFLOW_RUNS" => Ok(Self::OpenWorkflowRuns),
+            "ENDED_WORKFLOW_RUNS" => Ok(Self::EndedWorkflowRuns),
+            "QUARANTINED_WORKFLOW_RUNS" => Ok(Self::QuarantinedWorkflowRuns),
             "CHILDREN_OF" => Ok(Self::ChildrenOf),
             "STEPS_OF" => Ok(Self::StepsOf),
             "RERUNS_OF" => Ok(Self::RerunsOf),
             other => Err(ApiError::invalid(format!(
-                "list {other:?} is not TASK_RUNS, WORKFLOW_RUNS, QUARANTINED, \
-                 NOT_COMPLETED_WORKFLOW_RUNS, LIVE_TASK_RUNS, CHILDREN_OF, STEPS_OF or RERUNS_OF"
+                "list {other:?} is not OPEN_TASK_RUNS, ENDED_TASK_RUNS, OPEN_WORKFLOW_RUNS, \
+                 ENDED_WORKFLOW_RUNS, QUARANTINED_WORKFLOW_RUNS, CHILDREN_OF, STEPS_OF or RERUNS_OF"
             ))),
         }
     }
@@ -92,11 +90,11 @@ impl ListName {
     /// The list-specific parameters that this list takes.
     const fn takes(self) -> &'static [&'static str] {
         match self {
-            Self::TaskRuns => &["task_name", "scope", "end", "before"],
-            Self::WorkflowRuns => &["workflow_name", "version", "state", "ended_as", "before"],
-            Self::Quarantined => &["workflow_name", "version", "reason", "before"],
-            Self::NotCompletedWorkflowRuns => &["workflow_name", "version", "end", "before"],
-            Self::LiveTaskRuns => &["task_name", "before"],
+            Self::OpenTaskRuns => &["task_name", "state", "before"],
+            Self::EndedTaskRuns => &["task_name", "end", "before"],
+            Self::OpenWorkflowRuns => &["workflow_name", "version", "state", "before"],
+            Self::EndedWorkflowRuns => &["workflow_name", "version", "end", "children", "before"],
+            Self::QuarantinedWorkflowRuns => &["workflow_name", "version", "reason", "before"],
             Self::ChildrenOf | Self::StepsOf => &["of"],
             Self::RerunsOf => &["of", "of_kind"],
         }
@@ -156,50 +154,65 @@ fn workflow_target(query: &QueryValues) -> Result<WorkflowTarget, ApiError> {
     }
 }
 
-fn not_completed_end(query: &QueryValues) -> Result<Option<NotCompletedEnd>, ApiError> {
-    match query.last("end") {
-        None => Ok(None),
-        Some("FAILED") => Ok(Some(NotCompletedEnd::Failed)),
-        Some("CANCELLED") => Ok(Some(NotCompletedEnd::Cancelled)),
-        Some("DEADLINE_PASSED") => Ok(Some(NotCompletedEnd::DeadlinePassed)),
-        Some(other) => Err(ApiError::invalid(format!(
-            "end {other:?} is not FAILED, CANCELLED or DEADLINE_PASSED"
-        ))),
+/// The members that the parameter `name` lists, parted by commas; `every` when
+/// the parameter is left out.
+///
+/// Errors: 400 for a text that `member` does not know, an empty one included.
+fn wanted<T>(
+    query: &QueryValues,
+    name: &str,
+    every: fn() -> Wanted<T>,
+    member: impl Fn(&str) -> Result<T, ApiError>,
+) -> Result<Wanted<T>, ApiError> {
+    match query.last(name) {
+        None => Ok(every()),
+        Some(texts) => {
+            let members: Vec<T> = texts.split(',').map(member).collect::<Result<_, _>>()?;
+            Wanted::new(members).map_err(|error| ApiError::invalid(format!("{name}: {error}")))
+        }
     }
 }
 
-fn task_scope(query: &QueryValues) -> Result<TaskRunScope, ApiError> {
-    let end = not_completed_end(query)?;
-    let scope = query.last("scope").unwrap_or("OPEN_AND_NOT_COMPLETED");
-    if end.is_some() && scope != "NOT_COMPLETED" {
-        return Err(ApiError::invalid("end needs scope NOT_COMPLETED"));
-    }
-    match scope {
-        "OPEN_AND_NOT_COMPLETED" => Ok(TaskRunScope::OpenAndNotCompleted),
-        "NOT_COMPLETED" => Ok(TaskRunScope::NotCompleted(end)),
-        "WAITING" => Ok(TaskRunScope::OpenInState(OpenTaskState::Waiting)),
-        "WAITS_FOR_WORKFLOW_RUN" => Ok(TaskRunScope::OpenInState(
-            OpenTaskState::WaitsForWorkflowRun,
-        )),
-        "CLAIMED" => Ok(TaskRunScope::OpenInState(OpenTaskState::Claimed)),
-        "RUNNING" => Ok(TaskRunScope::OpenInState(OpenTaskState::Running)),
-        "CANCELLING" => Ok(TaskRunScope::OpenInState(OpenTaskState::Cancelling)),
+fn open_task_state(text: &str) -> Result<OpenTaskState, ApiError> {
+    match text {
+        "WAITING" => Ok(OpenTaskState::Waiting),
+        "WAITS_FOR_WORKFLOW_RUN" => Ok(OpenTaskState::WaitsForWorkflowRun),
+        "CLAIMED" => Ok(OpenTaskState::Claimed),
+        "RUNNING" => Ok(OpenTaskState::Running),
+        "CANCELLING" => Ok(OpenTaskState::Cancelling),
         other => Err(ApiError::invalid(format!(
-            "scope {other:?} is not a task run scope"
+            "state {other:?} is not an open state of a task run"
         ))),
     }
 }
 
-fn workflow_scope(query: &QueryValues) -> Result<WorkflowRunScope, ApiError> {
-    match (query.last("state"), query.last("ended_as")) {
-        (None, None) => Ok(WorkflowRunScope::EveryRun),
-        (Some(state), None) => Ok(WorkflowRunScope::InState(
-            parse_enum::<WorkflowRunStateCode>("state", state)?,
+fn open_workflow_state(text: &str) -> Result<OpenWorkflowState, ApiError> {
+    match text {
+        "ACTIVE" => Ok(OpenWorkflowState::Active),
+        "PAUSED" => Ok(OpenWorkflowState::Paused),
+        "ENDING" => Ok(OpenWorkflowState::Ending),
+        other => Err(ApiError::invalid(format!(
+            "state {other:?} is not ACTIVE, PAUSED or ENDING"
+        ))),
+    }
+}
+
+fn wanted_ends(query: &QueryValues) -> Result<Wanted<RunEndKind>, ApiError> {
+    wanted(query, "end", Wanted::every_end, |text| {
+        parse_enum::<RunEndKind>("end", text)
+    })
+}
+
+fn child_runs(query: &QueryValues) -> Result<ChildRuns, ApiError> {
+    match query.last("children") {
+        Some("INCLUDED") => Ok(ChildRuns::Included),
+        Some("LEFT_OUT") => Ok(ChildRuns::LeftOut),
+        Some(other) => Err(ApiError::invalid(format!(
+            "children {other:?} is not INCLUDED or LEFT_OUT"
+        ))),
+        None => Err(ApiError::invalid(
+            "ENDED_WORKFLOW_RUNS needs the parameter children",
         )),
-        (None, Some(end)) => Ok(WorkflowRunScope::EndedAs(parse_enum::<RunEndKind>(
-            "ended_as", end,
-        )?)),
-        (Some(_), Some(_)) => Err(ApiError::invalid("state and ended_as exclude each other")),
     }
 }
 
@@ -234,33 +247,42 @@ pub(crate) fn run_filter(query: &QueryValues) -> Result<RunFilter, ApiError> {
     )?;
     refuse_foreign(query, list)?;
     match list {
-        ListName::TaskRuns => Ok(RunFilter::TaskRuns {
+        ListName::OpenTaskRuns => Ok(RunFilter::OpenTaskRuns {
             target: task_target(query),
-            scope: task_scope(query)?,
+            states: wanted(
+                query,
+                "state",
+                Wanted::every_open_task_state,
+                open_task_state,
+            )?,
             before: before_of(query)?,
         }),
-        ListName::WorkflowRuns => Ok(RunFilter::WorkflowRuns {
-            target: workflow_target(query)?,
-            scope: workflow_scope(query)?,
-            before: before_of(query)?,
-        }),
-        ListName::Quarantined => Ok(RunFilter::Quarantined {
-            target: workflow_target(query)?,
-            reasons: query
-                .last("reason")
-                .map(|reason| parse_enum::<QuarantineReason>("reason", reason))
-                .transpose()?
-                .into_iter()
-                .collect(),
-            before: before_of(query)?,
-        }),
-        ListName::NotCompletedWorkflowRuns => Ok(RunFilter::NotCompletedWorkflowRuns {
-            target: workflow_target(query)?,
-            end: not_completed_end(query)?,
-            before: before_of(query)?,
-        }),
-        ListName::LiveTaskRuns => Ok(RunFilter::LiveTaskRuns {
+        ListName::EndedTaskRuns => Ok(RunFilter::EndedTaskRuns {
             target: task_target(query),
+            ends: wanted_ends(query)?,
+            before: before_of(query)?,
+        }),
+        ListName::OpenWorkflowRuns => Ok(RunFilter::OpenWorkflowRuns {
+            target: workflow_target(query)?,
+            states: wanted(
+                query,
+                "state",
+                Wanted::every_open_workflow_state,
+                open_workflow_state,
+            )?,
+            before: before_of(query)?,
+        }),
+        ListName::EndedWorkflowRuns => Ok(RunFilter::EndedWorkflowRuns {
+            target: workflow_target(query)?,
+            ends: wanted_ends(query)?,
+            children: child_runs(query)?,
+            before: before_of(query)?,
+        }),
+        ListName::QuarantinedWorkflowRuns => Ok(RunFilter::QuarantinedWorkflowRuns {
+            target: workflow_target(query)?,
+            reasons: wanted(query, "reason", Wanted::every_reason, |text| {
+                parse_enum::<QuarantineReason>("reason", text)
+            })?,
             before: before_of(query)?,
         }),
         ListName::ChildrenOf => Ok(RunFilter::ChildrenOf {
@@ -365,37 +387,54 @@ mod tests {
 
     #[test]
     fn a_parameter_of_another_list_is_refused() {
-        let refused = filter_of("list=LIVE_TASK_RUNS&workflow_name=a").expect_err("refused");
+        let refused = filter_of("list=OPEN_TASK_RUNS&workflow_name=a").expect_err("refused");
         assert!(refused.detail().contains("workflow_name"), "{refused:?}");
     }
 
     #[test]
-    fn a_task_list_reads_its_scope_and_end() {
-        let filter =
-            filter_of("list=TASK_RUNS&scope=NOT_COMPLETED&end=FAILED&task_name=t").expect("filter");
+    fn a_list_reads_a_set_of_members_parted_by_commas() {
+        let filter = filter_of("list=ENDED_TASK_RUNS&end=FAILED,CANCELLED&task_name=t");
         assert_eq!(
-            filter,
-            RunFilter::TaskRuns {
+            filter.expect("filter"),
+            RunFilter::EndedTaskRuns {
                 target: TaskTarget::Task { name: "t".into() },
-                scope: TaskRunScope::NotCompleted(Some(NotCompletedEnd::Failed)),
+                ends: Wanted::new(vec![RunEndKind::Failed, RunEndKind::Cancelled]).expect("ends"),
                 before: RunsBefore::NoBound,
             }
         );
-        assert!(filter_of("list=TASK_RUNS&end=FAILED").is_err());
+        let every = filter_of("list=OPEN_TASK_RUNS").expect("filter");
+        assert_eq!(
+            every,
+            RunFilter::OpenTaskRuns {
+                target: TaskTarget::EveryTask,
+                states: Wanted::every_open_task_state(),
+                before: RunsBefore::NoBound,
+            }
+        );
+        for refused in [
+            "list=ENDED_TASK_RUNS&end=",
+            "list=OPEN_TASK_RUNS&state=ACTIVE",
+            "list=OPEN_WORKFLOW_RUNS&state=QUARANTINED",
+            "list=QUARANTINED_WORKFLOW_RUNS&reason=NO_SUCH_REASON",
+        ] {
+            assert!(filter_of(refused).is_err(), "{refused}");
+        }
     }
 
     #[test]
-    fn a_workflow_list_needs_a_name_for_a_version() {
-        assert!(filter_of("list=WORKFLOW_RUNS&version=2").is_err());
-        let filter = filter_of("list=WORKFLOW_RUNS&workflow_name=w&version=2").expect("filter");
+    fn a_workflow_list_needs_a_name_for_a_version_and_the_choice_of_child_runs() {
+        assert!(filter_of("list=OPEN_WORKFLOW_RUNS&version=2").is_err());
+        assert!(filter_of("list=ENDED_WORKFLOW_RUNS&workflow_name=w").is_err());
+        let text = "list=ENDED_WORKFLOW_RUNS&workflow_name=w&version=2&children=INCLUDED";
         assert_eq!(
-            filter,
-            RunFilter::WorkflowRuns {
+            filter_of(text).expect("filter"),
+            RunFilter::EndedWorkflowRuns {
                 target: WorkflowTarget::OneVersion {
                     name: "w".into(),
                     version: 2
                 },
-                scope: WorkflowRunScope::EveryRun,
+                ends: Wanted::every_end(),
+                children: ChildRuns::Included,
                 before: RunsBefore::NoBound,
             }
         );

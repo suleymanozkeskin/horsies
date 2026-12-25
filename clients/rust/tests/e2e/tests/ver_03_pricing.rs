@@ -9,7 +9,7 @@ use horsies::{
     Client, CommandMoveVersionDeploy, Config, Database, FeedEvent, Origin, PageRequest, RunEndKind,
     RunFilter, RunId, RunSummary, SendDeploy, SendOutcome, SendReason, SignalDelivery,
     SignalOutcome, StartDeploy, StartOutcome, StartReason, StepKind, VersionMoveOutcome,
-    VersionMoveReason, WaitAnswer, WorkflowRunEvent, WorkflowRunId, WorkflowRunStateCode,
+    VersionMoveReason, WaitAnswer, WorkflowRunEvent, WorkflowRunId,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger};
@@ -567,7 +567,7 @@ async fn scenario() {
     let open_runs = app
         .ops()
         .list_runs(
-            RunFilter::workflow_runs().workflow_state(WorkflowRunStateCode::Active),
+            RunFilter::open_workflow_runs().states(&[horsies::OpenWorkflowRunState::Active]),
             PageRequest::first(invariants::PAGE_SIZE),
         )
         .await

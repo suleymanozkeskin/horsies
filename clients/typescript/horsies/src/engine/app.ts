@@ -263,8 +263,7 @@ import {
   wholeMicrosOrRefusal,
 } from "./units.ts";
 import {
-  dateToMicros,
-  microsToDate,
+  microsToInstant,
   parseOriginJson,
   taskRunQueue,
   taskRunStatus,
@@ -381,6 +380,8 @@ import type {
   StartItem,
   StartOptions,
 } from "./types.ts";
+import { isTime, timeToMicros } from "./value_kinds.ts";
+import type { Instant } from "./value_kinds.ts";
 
 // =============================================================================
 // Internal helper types & guards
@@ -1589,13 +1590,13 @@ export function encodeRetentionOption(
   return fact.kind === "FOREVER" ? { kind: "forever" } : { kind: "days", days: fact.days };
 }
 
-function encodeDueOption(delay: Duration | Date | undefined): SendTaskReqItemDue {
+function encodeDueOption(delay: Duration | Date | Instant | undefined): SendTaskReqItemDue {
   if (delay === undefined) {
     return { kind: "now" };
   }
 
-  if (delay instanceof Date) {
-    return { kind: "at", at: dateToMicros(delay) };
+  if (isTime(delay)) {
+    return { kind: "at", at: timeToMicros(delay) };
   }
 
   return { kind: "after", delay: durationToMicros(delay, "delay") };
@@ -1610,21 +1611,21 @@ export function encodeTaskDeadlineOption(deadline: Deadline | undefined): SendTa
   const scope = fact.scope === "BEFORE_EVERY_ATTEMPT" ? "every_attempt" : "first_attempt";
 
   if (fact.kind === "AT") {
-    return { kind: "at", at: dateToMicros(fact.instant), scope };
+    return { kind: "at", at: timeToMicros(fact.instant), scope };
   }
 
   return { kind: "after_due", after: durationToMicros(fact.duration, "deadline"), scope };
 }
 
 function encodeWorkflowDeadlineOption(
-  deadline: Duration | Date | undefined,
+  deadline: Duration | Date | Instant | undefined,
 ): StartWorkflowReqItemDeadline {
   if (deadline === undefined) {
     return { kind: "of_version" };
   }
 
-  if (deadline instanceof Date) {
-    return { kind: "at", at: dateToMicros(deadline) };
+  if (isTime(deadline)) {
+    return { kind: "at", at: timeToMicros(deadline) };
   }
 
   return { kind: "after_due", after: durationToMicros(deadline, "deadline") };
@@ -1671,7 +1672,7 @@ function decodeWireOriginStruct(origin: WireOriginLike): Origin {
       return {
         kind: "SCHEDULED_FIRE",
         schedule: origin.schedule,
-        fireTime: microsToDate(origin.fireTime),
+        fireTime: microsToInstant(origin.fireTime),
       };
     case "sent_by_run": {
       const run: TaskRunId | WorkflowRunId =
@@ -1734,9 +1735,9 @@ function decodeTaskStateAnswerRecord(ans: ReadTaskStateAns): TaskRunState {
     taskName: run.taskName,
     queue: taskRunQueue(run.queue),
     origin: decodeWireOriginStruct(run.origin),
-    sentAt: microsToDate(run.sentAt),
-    dueAt: microsToDate(run.dueAt),
-    ...(run.deadline !== null ? { deadline: microsToDate(run.deadline) } : {}),
+    sentAt: microsToInstant(run.sentAt),
+    dueAt: microsToInstant(run.dueAt),
+    ...(run.deadline !== null ? { deadline: microsToInstant(run.deadline) } : {}),
     ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
     operationKey: run.operationKey,
     priority: run.priority,
@@ -1788,7 +1789,7 @@ function decodeWorkflowStateAnswerRecord(
       id: makeQuarantineIdFromParts(run.quarantine.id, run.workflowRunId),
       reason: run.quarantine.reason,
       detail: run.quarantine.detail,
-      since: microsToDate(run.quarantine.since),
+      since: microsToInstant(run.quarantine.since),
     };
   }
 
@@ -1803,13 +1804,13 @@ function decodeWorkflowStateAnswerRecord(
     workflowVersion: run.version,
     form: run.form,
     origin: decodeWireOriginStruct(run.origin),
-    startedAt: microsToDate(run.startedAt),
-    dueAt: microsToDate(run.dueAt),
-    ...(run.deadline !== null ? { deadline: microsToDate(run.deadline) } : {}),
+    startedAt: microsToInstant(run.startedAt),
+    dueAt: microsToInstant(run.dueAt),
+    ...(run.deadline !== null ? { deadline: microsToInstant(run.deadline) } : {}),
     limitPlace: run.limitPlace,
     ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
-    ...(run.endRequestedAt !== null ? { endRequestedAt: microsToDate(run.endRequestedAt) } : {}),
-    ...(run.endWindowEndsAt !== null ? { endWindowEndsAt: microsToDate(run.endWindowEndsAt) } : {}),
+    ...(run.endRequestedAt !== null ? { endRequestedAt: microsToInstant(run.endRequestedAt) } : {}),
+    ...(run.endWindowEndsAt !== null ? { endWindowEndsAt: microsToInstant(run.endWindowEndsAt) } : {}),
     ...(run.pendingVersion !== null ? { pendingVersionMove: run.pendingVersion } : {}),
     ...(run.traceId !== null ? { traceId: run.traceId } : {}),
   };
@@ -1905,7 +1906,7 @@ export function decodeDeclaredOrSystemErrorOutcome(
   message: string | null,
   dataBytes: Uint8Array | null,
   declaredErrors: readonly AnyErrorDefinition[],
-  endedAt: Date,
+  endedAt: Instant,
   isUntyped: boolean,
   call: CallName,
   ledger: LedgerSlot,
@@ -1926,7 +1927,7 @@ function reviveFromErrorData(
   message: string | undefined,
   dataBytes: Uint8Array | null,
   declaredErrors: readonly AnyErrorDefinition[],
-  endedAt: Date,
+  endedAt: Instant,
   ledger: LedgerSlot,
   call: CallName,
 ): SchemaResult<unknown> {
@@ -1944,7 +1945,7 @@ function endedWith(
   kind: "CANCELLED" | "DEADLINE_PASSED",
   code: string,
   detail: string,
-  endedAt: Date,
+  endedAt: Instant,
   call: CallName,
   ledger: LedgerSlot,
 ): unknown {
@@ -1956,7 +1957,7 @@ function endedWith(
 function endedWithSystemFailure(
   code: string,
   detail: string | undefined,
-  endedAt: Date,
+  endedAt: Instant,
   call: CallName,
   ledger: LedgerSlot,
 ): unknown {
@@ -1974,7 +1975,7 @@ function decodeTaskWaitEnd(
   isUntyped: boolean,
   ledger: LedgerSlot,
 ): unknown {
-  const endedAt = microsToDate(end.endedAt);
+  const endedAt = microsToInstant(end.endedAt);
 
   if (end.outcome === "COMPLETED") {
     if (end.result !== null && end.result.kind === "erased") {
@@ -2072,7 +2073,7 @@ function decodeWorkflowWaitEnd(
       const dataBytes = end.data !== null && end.data.kind === "decoded" ? end.data.value : null;
 
       return outcomeOrUnreadable(
-        decodeDeclaredOrSystemErrorOutcome(end.code, end.message, dataBytes, declaredErrors, microsToDate(end.endedAt), isUntyped, "WAIT", ledger),
+        decodeDeclaredOrSystemErrorOutcome(end.code, end.message, dataBytes, declaredErrors, microsToInstant(end.endedAt), isUntyped, "WAIT", ledger),
         "WAIT",
         ledger,
       );
@@ -2081,14 +2082,14 @@ function decodeWorkflowWaitEnd(
     case "system_failure": {
       const code: BuiltInCode | WorkflowFailureCause = end.code.kind === "built_in" ? end.code.code : end.code.cause;
 
-      return endedWithSystemFailure(code, end.message ?? undefined, microsToDate(end.endedAt), "WAIT", ledger);
+      return endedWithSystemFailure(code, end.message ?? undefined, microsToInstant(end.endedAt), "WAIT", ledger);
     }
 
     case "cancelled":
-      return endedWith("CANCELLED", end.cause, "the workflow run was cancelled", microsToDate(end.endedAt), "WAIT", ledger);
+      return endedWith("CANCELLED", end.cause, "the workflow run was cancelled", microsToInstant(end.endedAt), "WAIT", ledger);
 
     case "deadline_passed":
-      return endedWith("DEADLINE_PASSED", end.cause, "the deadline of the workflow run passed", microsToDate(end.endedAt), "WAIT", ledger);
+      return endedWith("DEADLINE_PASSED", end.cause, "the deadline of the workflow run passed", microsToInstant(end.endedAt), "WAIT", ledger);
 
     case "end_join_not_met":
       return notCompleted(
@@ -2100,7 +2101,7 @@ function decodeWorkflowWaitEnd(
           detail: "every node ended and the completion join did not hold",
           notCompleted: end.notCompleted,
           total: end.total,
-          endedAt: microsToDate(end.endedAt),
+          endedAt: microsToInstant(end.endedAt),
         },
         ledger,
       );
@@ -2127,7 +2128,7 @@ export function decodeAttemptEnd(item: ReadAttemptsAnsAttemptsItem): SchemaResul
     throw new HorsiesDefect("app.attempts", "an ended attempt named no end time");
   }
 
-  const endedAt = microsToDate(item.endedAt);
+  const endedAt = microsToInstant(item.endedAt);
   const cause = item.cause;
 
   if (cause.kind === "no_cause") {
@@ -2200,14 +2201,14 @@ function decodeAttemptFacts(item: ReadAttemptsAnsAttemptsItem): SchemaResult<Att
   }
 
   const worker = makeWorkerId(item.workerId);
-  const claimedAt = microsToDate(item.claimedAt);
+  const claimedAt = microsToInstant(item.claimedAt);
   const common = { number: item.attempt, worker, claims: item.claims, claimedAt };
 
   if (item.status.kind === "live") {
     return schemaOk({
       kind: "OPEN",
       ...common,
-      ...(item.beganAt !== null ? { beganAt: microsToDate(item.beganAt) } : {}),
+      ...(item.beganAt !== null ? { beganAt: microsToInstant(item.beganAt) } : {}),
       text: "OPEN",
     });
   }
@@ -2216,7 +2217,7 @@ function decodeAttemptFacts(item: ReadAttemptsAnsAttemptsItem): SchemaResult<Att
     throw new HorsiesDefect("app.attempts", "an attempt named no begin time");
   }
 
-  const beganAt = microsToDate(item.beganAt);
+  const beganAt = microsToInstant(item.beganAt);
 
   if (item.status.kind === "released_at_drain") {
     if (item.endedAt === null) {
@@ -2227,7 +2228,7 @@ function decodeAttemptFacts(item: ReadAttemptsAnsAttemptsItem): SchemaResult<Att
       kind: "RELEASED_AT_DRAIN",
       ...common,
       beganAt,
-      releasedAt: microsToDate(item.endedAt),
+      releasedAt: microsToInstant(item.endedAt),
       text: "RELEASED_AT_DRAIN",
     });
   }
@@ -2306,7 +2307,7 @@ function stepReadOf(definition: StepReadDefinition): StepRead {
 
 function decodeStepOutcome(
   out: ReadStepAnsOutcome | null,
-  stepEndedAt: Date | null,
+  stepEndedAt: Instant | null,
   stepSeq: number,
   outputSchema: Schema<unknown>,
   declaredErrors: readonly AnyErrorDefinition[],
@@ -2316,7 +2317,7 @@ function decodeStepOutcome(
     return { erased: false, unreadable: false, outcome: undefined };
   }
 
-  const endedAtOfStep = (): Date => {
+  const endedAtOfStep = (): Instant => {
     if (stepEndedAt === null) {
       throw new HorsiesDefect("app.step", `core fact missing: step ${stepSeq} has an outcome that needs an end time, and no end time`);
     }
@@ -2415,7 +2416,7 @@ function decodeStepOutcome(
             subject: { call },
             detail: "the parent run ended and released the child run",
             child: makeWorkflowRunIdFromUuid(out.child),
-            releasedAt: microsToDate(out.releasedAt),
+            releasedAt: microsToInstant(out.releasedAt),
           },
           undefined,
         ),
@@ -3044,7 +3045,7 @@ type WireCommandAppliedAns =
 /** `APPLIED` or `ALREADY_IN_TARGET_STATE` of the answer of a command. */
 function appliedOutcome(ans: WireCommandAppliedAns, subject: string): object {
   return ans.kind === "applied"
-    ? makeOutcome("APPLIED", { appliedAt: microsToDate(ans.appliedAt) }, undefined, subject)
+    ? makeOutcome("APPLIED", { appliedAt: microsToInstant(ans.appliedAt) }, undefined, subject)
     : makeOutcome("ALREADY_IN_TARGET_STATE", {}, undefined, subject);
 }
 
@@ -4826,7 +4827,7 @@ export function createHorsiesApp(
 
       const decoded = decodeStepOutcome(
         ans.outcome,
-        ans.endedAt === null ? null : microsToDate(ans.endedAt),
+        ans.endedAt === null ? null : microsToInstant(ans.endedAt),
         ans.stepSeq,
         read.output,
         read.errors,
@@ -4918,12 +4919,12 @@ export function createHorsiesApp(
 
       const ans = decodeReadHistoryAnswer(reply.meta, reply.values);
 
-      const items: { readonly at: Date; readonly event: WorkflowRunEvent }[] = ans.items.map((it) => ({
-        at: microsToDate(it.at),
+      const items: { readonly at: Instant; readonly event: WorkflowRunEvent }[] = ans.items.map((it) => ({
+        at: microsToInstant(it.at),
         event: decodeWorkflowRunEventRaw(it.notice),
       }));
 
-      const page: Page<{ readonly at: Date; readonly event: WorkflowRunEvent }> = {
+      const page: Page<{ readonly at: Instant; readonly event: WorkflowRunEvent }> = {
         items,
         ...(ans.next !== null ? { nextPage: makePageCursor(ans.next) } : {}),
       };
@@ -5064,7 +5065,7 @@ export function createHorsiesApp(
 
         return makeOutcome(
           ans.earlierRequestKept ? "EARLIER_END_REQUEST_KEPT" : "END_REQUEST_RECORDED",
-          { windowEndsAt: microsToDate(ans.windowEndsAt) },
+          { windowEndsAt: microsToInstant(ans.windowEndsAt) },
           undefined,
           subject,
         );
@@ -5176,7 +5177,7 @@ export function createHorsiesApp(
             throw new HorsiesDefect("app.serve", "core fact missing: a stopped worker names no stop time");
           }
 
-          const stoppedAt = microsToDate(Number(outcome.stoppedAtUs));
+          const stoppedAt = microsToInstant(Number(outcome.stoppedAtUs));
 
           return ok({ cause, stoppedAt });
         } finally {

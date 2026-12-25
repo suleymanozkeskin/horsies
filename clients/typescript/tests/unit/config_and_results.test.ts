@@ -18,6 +18,7 @@ import {
   Queue,
   Retention,
   Retry,
+  NOT_COMPLETED_ENDS,
   RunFilter,
   TaskRunId,
   TaskRunRef,
@@ -72,6 +73,7 @@ function DefinitionsForTasksAndWorkflows() {
 }
 
 import { Definitions } from "../../horsies/src/index.ts";
+import { Instant } from "../../horsies/src/engine/value_kinds.ts";
 
 function createBundle(withWorkflow: boolean, cluster: Cluster = {}) {
   return Definitions({
@@ -564,7 +566,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     assert.equal(sigDedup.retry, "AFTER_CALL_CHANGE");
 
     if (sigDedup.kind === "SIGNAL_DEDUP_KEY_CONFLICT") {
-      assert.equal(sigDedup.firstSentAt.getTime(), Math.trunc(tsUs / 1_000));
+      assert.equal(sigDedup.firstSentAt.toDate().getTime(), Math.trunc(tsUs / 1_000));
     }
 
     const schedTaken = refusalFromRecord(domainRecord("SCHEDULE_NAME_TAKEN"));
@@ -654,7 +656,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
 
     if (alreadyEnded.kind === "RUN_ALREADY_ENDED") {
       assert.equal(alreadyEnded.end, "COMPLETED");
-      assert.equal(alreadyEnded.endedAt.getTime(), Math.trunc(tsUs / 1_000));
+      assert.equal(alreadyEnded.endedAt.toDate().getTime(), Math.trunc(tsUs / 1_000));
     }
 
     const sigReplied = refusalFromRecord(
@@ -698,7 +700,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     assert.equal(workerDead.retry, "NEVER");
 
     if (workerDead.kind === "WORKER_ALREADY_DECLARED_DEAD") {
-      assert.equal(workerDead.deadAt.getTime(), Math.trunc(tsUs / 1_000));
+      assert.equal(workerDead.deadAt.toDate().getTime(), Math.trunc(tsUs / 1_000));
     }
 
     const limitFull = refusalFromRecord(
@@ -765,7 +767,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
 
     if (keyWindow.kind === "KEY_RUN_ENDED_INSIDE_WINDOW") {
       assert.equal(keyWindow.endedRun.toText(), wfIdText);
-      assert.equal(keyWindow.windowEndsAt.getTime(), Math.trunc(tsUs / 1_000));
+      assert.equal(keyWindow.windowEndsAt.toDate().getTime(), Math.trunc(tsUs / 1_000));
     }
 
     const keyForever = refusalFromRecord(
@@ -914,36 +916,25 @@ describe("RunFilter (9 builders) and ChangeOf (5 builders)", () => {
   const untypedTaskRef = TaskRunRef.ofId(parsedTaskId.value);
   const untypedWfRef = DurableRunRef.ofId(parsedWfId.value);
 
-  it("takes a state or an end of a run list, and refuses the two together", () => {
-    // @ts-expect-error -- SAFETY: a run is in a state, or it ended: the options exclude each other.
-    assert.throws(() => RunFilter.workflowRuns({ state: "ACTIVE", end: "FAILED" }), /RunFilter\.workflowRuns.*state and end/u);
-    // @ts-expect-error -- SAFETY: a run is in a state, or it ended: the options exclude each other.
-    assert.throws(() => RunFilter.taskRuns({ state: "RUNNING", end: "FAILED" }), /RunFilter\.taskRuns.*state and end/u);
-  });
-
-  it("constructs all 9 RunFilter builders cleanly", () => {
+  it("constructs every RunFilter builder cleanly", () => {
     const before = new Date("2026-07-01T00:00:00.000Z");
 
-    const f1 = RunFilter.taskRuns({ task: sampleTask, state: "RUNNING", before });
-    const f1b = RunFilter.taskRuns({ task: "sample_task", end: "FAILED" });
-    const f2 = RunFilter.workflowRuns({ workflow: sampleWorkflow, state: "ACTIVE", before });
-    const f2b = RunFilter.workflowRuns({ workflow: "sample_wf", end: "COMPLETED" });
-
-    const f3 = RunFilter.quarantined({
-      workflow: sampleWorkflow,
-      reasons: ["WORKFLOW_CODE_RAISED", "JOURNAL_MISMATCH"],
-      before,
-    });
-
-    const f4 = RunFilter.notCompletedTaskRuns({ task: sampleTask, before });
-    const f5 = RunFilter.notCompletedWorkflowRuns({ workflow: sampleWorkflow, before });
-    const f6 = RunFilter.liveTaskRuns({ task: sampleTask });
-    const f7 = RunFilter.childrenOf(wfRef);
-    const f8 = RunFilter.stepsOf(wfRef);
-    const f9Task = RunFilter.rerunsOf(taskRef);
-    const f9Wf = RunFilter.rerunsOf(wfRef);
-
-    for (const filter of [f1, f1b, f2, f2b, f3, f4, f5, f6, f7, f8, f9Task, f9Wf]) {
+    for (const filter of [
+      RunFilter.openTaskRuns(),
+      RunFilter.openTaskRuns({ task: sampleTask, states: ["CLAIMED", "RUNNING", "CANCELLING"], before }),
+      RunFilter.endedTaskRuns(),
+      RunFilter.endedTaskRuns({ task: "sample_task", ends: NOT_COMPLETED_ENDS, before }),
+      RunFilter.openWorkflowRuns(),
+      RunFilter.openWorkflowRuns({ workflow: sampleWorkflow, states: ["ACTIVE"], before }),
+      RunFilter.endedWorkflowRuns({ children: "INCLUDED" }),
+      RunFilter.endedWorkflowRuns({ children: "LEFT_OUT", workflow: "sample_wf", ends: ["COMPLETED"], before }),
+      RunFilter.quarantinedWorkflowRuns(),
+      RunFilter.quarantinedWorkflowRuns({ workflow: sampleWorkflow, reasons: ["WORKFLOW_CODE_RAISED", "JOURNAL_MISMATCH"], before }),
+      RunFilter.childrenOf(wfRef),
+      RunFilter.stepsOf(wfRef),
+      RunFilter.rerunsOf(taskRef),
+      RunFilter.rerunsOf(wfRef),
+    ]) {
       assert.ok(Object.isFrozen(filter));
     }
   });
@@ -962,7 +953,7 @@ describe("RunFilter (9 builders) and ChangeOf (5 builders)", () => {
       [brand]: "SignalAwaitingReply",
       run: parsedWfId.value,
       signal: "approve",
-      sentAt: new Date("2026-07-01T00:00:00.000Z"),
+      sentAt: Instant.fromDate(new Date("2026-07-01T00:00:00.000Z")),
     } as unknown as SignalAwaitingReply<string>;
 
     const cReply = ChangeOf.reply(fakeSent);

@@ -179,7 +179,7 @@ async fn a_paused_run_starts_no_new_step_and_resumes_at_the_call() {
             );
             let listed = app
                 .ops()
-                .list_runs(RunFilter::workflow_runs(), PageRequest::first(10))
+                .list_runs(RunFilter::open_workflow_runs(), PageRequest::first(10))
                 .await
                 .expect("list the runs while paused");
             let paused_summary = listed

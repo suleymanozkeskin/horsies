@@ -365,8 +365,8 @@ test("surface_codes_definition_options_on_live_runs", async () => {
 
       assert.equal(state.value.priority, sc.SCHEDULE_PRIORITY, JSON.stringify(state.value));
       assert.equal(
-        state.value.deadline?.getTime(),
-        fired.fireTime.getTime() + sc.SCHEDULE_DEADLINE_AFTER_MS,
+        state.value.deadline?.toDate().getTime(),
+        fired.fireTime.toDate().getTime() + sc.SCHEDULE_DEADLINE_AFTER_MS,
         JSON.stringify(state.value),
       );
 
@@ -416,8 +416,8 @@ test("surface_codes_definition_options_on_live_runs", async () => {
       }
 
       assert.equal(
-        hookState.value.deadline?.getTime(),
-        hookState.value.dueAt.getTime() + sc.HOOK_DEADLINE_MS,
+        hookState.value.deadline?.toDate().getTime(),
+        hookState.value.dueAt.toDate().getTime() + sc.HOOK_DEADLINE_MS,
         `deadline of the end hook run: ${JSON.stringify(hookState.value)}`,
       );
 

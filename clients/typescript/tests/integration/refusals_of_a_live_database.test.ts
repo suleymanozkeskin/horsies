@@ -194,7 +194,7 @@ async function idle(rt: TestRuntime): Promise<void> {
 async function inOneMinute(rt: TestRuntime): Promise<Deadline> {
   const now = assertOk(await rt.clock.now());
 
-  return Deadline.firstAttempt({ startBy: new Date(now.getTime() + 60_000) });
+  return Deadline.firstAttempt({ startBy: new Date(now.toDate().getTime() + 60_000) });
 }
 
 /** A run of `STAGES` that published its two values and waits. */
@@ -453,7 +453,7 @@ describe("a stored value that the call cannot use", () => {
         "SCHEDULE_CREATED",
       ));
 
-      const fireTime = assertOk(await rt.clock.now());
+      const fireTime = assertOk(await rt.clock.now()).toDate();
 
       fireTime.setUTCMinutes(0, 0, 0);
 
@@ -615,13 +615,13 @@ describe("the arguments of a read or a wait", () => {
       await waitingStages(rt);
       await waitingStages(rt);
 
-      const everyRun = RunFilter.workflowRuns();
-      const { nextPage } = assertOk(await rt.app.ops.listRuns(everyRun, { pageSize: 1 }));
+      const openRuns = RunFilter.openWorkflowRuns();
+      const { nextPage } = assertOk(await rt.app.ops.listRuns(openRuns, { pageSize: 1 }));
 
       assert.ok(nextPage !== undefined, "the list has a second page");
 
       const after = asANewerHorsiesWritesIt(nextPage);
-      const { reason } = assertKind(await rt.app.ops.listRuns(everyRun, { pageSize: 1, after }), "NOT_READ");
+      const { reason } = assertKind(await rt.app.ops.listRuns(openRuns, { pageSize: 1, after }), "NOT_READ");
 
       assert.ok(reason.kind === "INVALID_CALL", JSON.stringify(reason));
       assert.ok(reason.code === "TEXT_FROM_NEWER_FORMAT", JSON.stringify(reason));

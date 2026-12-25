@@ -290,7 +290,6 @@ pub(crate) async fn limit_list_runs(
                 .next
                 .map(|cursor| PageCursor::of_text(crate::link::text_of(cursor.to_text()))),
             position: FeedPosition::of_core(page.position),
-            scan_limit_reached: false,
         }),
         Err(refusal) => Err(refusal_of(refusal)),
     }

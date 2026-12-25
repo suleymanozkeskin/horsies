@@ -34,6 +34,8 @@ import {
   gateName,
   program,
 } from "./programs/surface_reasons.ts";
+import { isInstant } from "../../../horsies/src/engine/value_kinds.ts";
+import { microsOf } from "./time.ts";
 
 const LOCATOR = "surface_reasons:shared_async";
 const CRASH_ONE_LOCATOR = "surface_reasons_crash_one:shared_async";
@@ -554,7 +556,7 @@ test("surface_02_a_drain_of_a_declared_dead_worker_is_refused", async () => {
         refused.kind === "NOT_APPLIED"
           && refused.reason.kind === "WORKER_ALREADY_DECLARED_DEAD"
           && refused.reason.code === "WORKER_ALREADY_DECLARED_DEAD"
-          && refused.reason.deadAt instanceof Date
+          && isInstant(refused.reason.deadAt)
           && refused.reason.subject.call === "DRAIN_WORKER",
         `reason of the drain of a dead worker: ${JSON.stringify(refused)}`,
       );
@@ -614,7 +616,7 @@ test("surface_02_schedule_ownership_and_fire_time_reasons", async () => {
       const fired = await app.schedules.fire("sr_data_sched", { fireTime: fireAt, reason: "surface: fire the slot" });
 
       mustBe(fired, "FIRED");
-      assert.equal(fired.fireTime.getTime(), fireAt.getTime(), JSON.stringify(fired));
+      assert.equal(fired.fireTime.toDate().getTime(), fireAt.toDate().getTime(), JSON.stringify(fired));
       assert.equal(fired.run.id.kind, "TASK_RUN_ID", JSON.stringify(fired));
 
       const changedData = await app.schedules.change({
@@ -672,8 +674,8 @@ test("surface_02_an_attempt_released_at_drain_is_read_and_the_retry_completes", 
 
       // guarantee: E16p
       assert.ok(invariants.isSameId(attempt.worker, firstId), `worker of the released attempt: ${JSON.stringify(attempt)}`);
-      assert.ok(attempt.beganAt instanceof Date && attempt.releasedAt instanceof Date, JSON.stringify(attempt));
-      assert.ok(attempt.claimedAt <= attempt.beganAt && attempt.beganAt <= attempt.releasedAt, JSON.stringify(attempt));
+      assert.ok(isInstant(attempt.beganAt) && isInstant(attempt.releasedAt), JSON.stringify(attempt));
+      assert.ok(microsOf(attempt.claimedAt) <= microsOf(attempt.beganAt) && microsOf(attempt.beganAt) <= microsOf(attempt.releasedAt), JSON.stringify(attempt));
       assert.ok(attempt.claims >= 1, JSON.stringify(attempt));
 
       const worker2 = workers.start(LOCATOR, { name: "w2" });
@@ -757,9 +759,9 @@ test("surface_02_child_drain_clock_reads_running_while_a_thread_occupant_is_stuc
       // guarantee: O6
       assert.ok(child.occupants >= 1 && child.stuck >= 1, `occupants of the draining child: ${JSON.stringify(child)}`);
       assert.ok(["ISOLATED", "SHARED_ASYNC", "SHARED_THREAD"].includes(child.mode), JSON.stringify(child));
-      assert.ok(clock.startedAt <= clock.deadline, JSON.stringify(clock));
+      assert.ok(microsOf(clock.startedAt) <= microsOf(clock.deadline), JSON.stringify(clock));
       assert.equal(
-        clock.deadline.getTime() - clock.startedAt.getTime(),
+        clock.deadline.toDate().getTime() - clock.startedAt.toDate().getTime(),
         DRAIN_DEADLINE_SECONDS * 1000,
         JSON.stringify(clock),
       );
@@ -826,7 +828,7 @@ test("surface_02_durable_wait_and_returned_outcomes", async () => {
       const requested = await app.requestEnd(endStart.run, { window: END_WINDOW, reason: "surface: graceful end" });
 
       mustBe(requested, "END_REQUEST_RECORDED");
-      assert.ok(requested.windowEndsAt instanceof Date, JSON.stringify(requested));
+      assert.ok(isInstant(requested.windowEndsAt), JSON.stringify(requested));
       assert.deepEqual(await completedValue(app.wait(endStart.run, { maxWait: BOUND })), {
         position: 1,
         outcome: "EndRequested",
@@ -1165,7 +1167,7 @@ test("surface_02_feed_outcomes_replay_test_and_live_check", async () => {
 
       for (const item of window.events) {
         assert.equal(typeof item.position.toText(), "string", JSON.stringify(item));
-        assert.ok(item.at instanceof Date, JSON.stringify(item));
+        assert.ok(isInstant(item.at), JSON.stringify(item));
       }
 
       assert.equal(window.lastPosition.toText(), window.events.at(-1)?.position.toText(), JSON.stringify(window));
@@ -1408,10 +1410,10 @@ test("surface_02_run_states_summaries_and_keyed_open_ended", async () => {
         assert.equal(waiting.taskName, "sr_echo", JSON.stringify(waiting));
         assert.deepEqual(waiting.queue, { kind: "ON_QUEUE", name: "default" }, JSON.stringify(waiting));
         assert.equal(waiting.origin.kind, "SENT_BY_CALLER", JSON.stringify(waiting));
-        assert.ok(waiting.sentAt instanceof Date && waiting.dueAt instanceof Date, JSON.stringify(waiting));
+        assert.ok(isInstant(waiting.sentAt) && isInstant(waiting.dueAt), JSON.stringify(waiting));
         const deadline = helpersH.must(waiting.deadline, JSON.stringify(waiting));
 
-        assert.ok(deadline > waiting.dueAt, JSON.stringify(waiting));
+        assert.ok(microsOf(deadline) > microsOf(waiting.dueAt), JSON.stringify(waiting));
         assert.equal(waiting.idempotencyKey, undefined, JSON.stringify(waiting));
         assert.ok(typeof waiting.operationKey === "string" && waiting.operationKey !== "", JSON.stringify(waiting));
         assert.equal(waiting.priority, 37, JSON.stringify(waiting));
@@ -1465,8 +1467,8 @@ test("surface_02_run_states_summaries_and_keyed_open_ended", async () => {
         assert.equal(active.workflowVersion, 1, JSON.stringify(active));
         assert.equal(active.form, "DURABLE_FUNCTION", JSON.stringify(active));
         assert.equal(active.origin.kind, "SENT_BY_CALLER", JSON.stringify(active));
-        assert.ok(active.startedAt instanceof Date && active.dueAt instanceof Date, JSON.stringify(active));
-        assert.ok(active.deadline instanceof Date, JSON.stringify(active));
+        assert.ok(isInstant(active.startedAt) && isInstant(active.dueAt), JSON.stringify(active));
+        assert.ok(isInstant(active.deadline), JSON.stringify(active));
         assert.equal(active.idempotencyKey, undefined, JSON.stringify(active));
         assert.equal(active.limitPlace, "NO_RUN_LIMIT", JSON.stringify(active));
         assert.ok(active.endRequestedAt === undefined && active.endWindowEndsAt === undefined, JSON.stringify(active));
@@ -1480,11 +1482,11 @@ test("surface_02_run_states_summaries_and_keyed_open_ended", async () => {
         const endFields = await workflowState(app, activeRun);
         const requestedAt = helpersH.must(endFields.endRequestedAt, JSON.stringify(endFields));
         const windowEndsAt = helpersH.must(endFields.endWindowEndsAt, JSON.stringify(endFields));
-        const windowMs = windowEndsAt.getTime() - requestedAt.getTime();
+        const windowMs = windowEndsAt.toDate().getTime() - requestedAt.toDate().getTime();
         const askedMs = harness.durationMs(endWindow);
 
         assert.ok(askedMs - 1000 <= windowMs && windowMs <= askedMs, JSON.stringify(endFields));
-        assert.ok(requestedAt >= active.startedAt, JSON.stringify(endFields));
+        assert.ok(microsOf(requestedAt) >= microsOf(active.startedAt), JSON.stringify(endFields));
         const signaled = await app.signal(activeRun, Go, { note: "state-active-done" }, { matchKey: "state-active" });
 
         mustBe(signaled, "SIGNALED");
@@ -1504,7 +1506,7 @@ test("surface_02_run_states_summaries_and_keyed_open_ended", async () => {
 
         assert.deepEqual(statusFacts(pausedState.state), ["PAUSED", "OPERATOR"], JSON.stringify(pausedState));
         assert.deepEqual([...pausedState.allowedCommands].sort(), ["CANCEL", "FAIL", "MOVE_TO_VERSION", "RESUME"]);
-        const rows = await listRunRows(app, H.RunFilter.workflowRuns({ workflow: prog.waitGo }));
+        const rows = await listRunRows(app, H.RunFilter.openWorkflowRuns({ workflow: prog.waitGo }));
         const pausedRows = rows.filter((row) => invariants.isSameId(row.run, pausedRun.id));
 
         assert.equal(pausedRows.length, 1, JSON.stringify(pausedRows));
@@ -1515,7 +1517,7 @@ test("surface_02_run_states_summaries_and_keyed_open_ended", async () => {
         assert.equal(pausedRow.name, "sr_wait_go", JSON.stringify(pausedRow));
         assert.equal(pausedRow.workflowVersion, 1, JSON.stringify(pausedRow));
         assert.deepEqual(statusFacts(pausedRow.state), ["PAUSED", "OPERATOR"], JSON.stringify(pausedRow));
-        assert.ok(pausedRow.sentAt instanceof Date, JSON.stringify(pausedRow));
+        assert.ok(isInstant(pausedRow.sentAt), JSON.stringify(pausedRow));
         const resumedCommand = await app.resume(pausedRun, { reason: "surface: resumed state read" });
 
         mustBe(resumedCommand, "APPLIED");
@@ -1564,7 +1566,7 @@ test("surface_02_run_states_summaries_and_keyed_open_ended", async () => {
         const failedEnd = await app.wait(failedTask.run, { maxWait: BOUND });
 
         mustBe(failedEnd, "NOT_COMPLETED");
-        const taskRows = await listRunRows(app, H.RunFilter.taskRuns({ task: prog.raiseTask }));
+        const taskRows = await listRunRows(app, H.RunFilter.endedTaskRuns({ task: prog.raiseTask }));
         const failedRows = taskRows.filter((row) => invariants.isSameId(row.run, failedTask.run.id));
 
         assert.equal(failedRows.length, 1, JSON.stringify(failedRows));
@@ -1575,7 +1577,7 @@ test("surface_02_run_states_summaries_and_keyed_open_ended", async () => {
         assert.equal(failedRow.name, "sr_raise_task", JSON.stringify(failedRow));
         mustBe(failedRow.state, "ENDED");
         assert.equal(failedRow.state.end, "FAILED", JSON.stringify(failedRow));
-        assert.ok(failedRow.sentAt instanceof Date, JSON.stringify(failedRow));
+        assert.ok(isInstant(failedRow.sentAt), JSON.stringify(failedRow));
 
         // A pending version move and a held run-limit place.
         const moving = await harness.whenRangeOpen(() => app.start(prog.moveSignal, { label: "state-move" }));
@@ -1660,7 +1662,7 @@ test("surface_02_run_states_summaries_and_keyed_open_ended", async () => {
         const graphState = await workflowState(app, graphRun);
 
         assert.equal(graphState.form, "GRAPH", JSON.stringify(graphState));
-        const graphRows = await listRunRows(app, H.RunFilter.workflowRuns({ workflow: prog.graph }));
+        const graphRows = await listRunRows(app, H.RunFilter.endedWorkflowRuns({ children: "INCLUDED", workflow: prog.graph }));
         const graphSummary = graphRows.filter((row) => invariants.isSameId(row.run, graphRun.id));
 
         assert.equal(graphSummary.length, 1, JSON.stringify(graphSummary));
@@ -1671,10 +1673,10 @@ test("surface_02_run_states_summaries_and_keyed_open_ended", async () => {
         assert.equal(row.name, "sr_graph", JSON.stringify(row));
         assert.equal(row.workflowVersion, 1, JSON.stringify(row));
         assert.deepEqual(statusFacts(row.state), ["ENDED", "COMPLETED"], JSON.stringify(row));
-        assert.ok(row.sentAt instanceof Date, JSON.stringify(row));
+        assert.ok(isInstant(row.sentAt), JSON.stringify(row));
 
         // The completed task's sentAt came from the state read.
-        assert.ok(sentAt.getTime() <= Date.now(), sentAt.toISOString());
+        assert.ok(sentAt.toDate().getTime() <= Date.now(), sentAt.toDate().toISOString());
         await invariants.checkNoStuckRun(app);
       });
     });
@@ -1997,7 +1999,7 @@ test("surface_02_call_name_enum_and_live_subject_calls", async () => {
 
     try {
       called(await unreachable.feed.currentPosition(), "FEED_POSITION");
-      called(await unreachable.ops.listRuns(H.RunFilter.taskRuns(), { pageSize: 10 }), "LIST_RUNS");
+      called(await unreachable.ops.listRuns(H.RunFilter.openTaskRuns(), { pageSize: 10 }), "LIST_RUNS");
       called(await unreachable.ops.health(), "HEALTH");
       called(await unreachable.ops.databaseTime(), "DATABASE_TIME");
     } finally {

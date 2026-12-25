@@ -87,7 +87,7 @@ async def _replace_stored_schedule_input(db_url: str, schedule_name: str, stored
 
 
 async def _refused_fire_reads_code_without_defect(
-    db_url: str, definitions: horsies.Definitions, schedule_name: str, stored: bytes, expected_code: str
+    db_url: str, definitions: horsies.Definitions, schedule_name: str, stored: bytes, expected_code: horsies.FireRefusalCode
 ) -> None:
     runtime = await open_runtime(definitions, db_url)
     async with runtime:
@@ -101,7 +101,7 @@ async def _refused_fire_reads_code_without_defect(
     assert isinstance(listed, horsies.Found), listed
     refused = [item for item in listed.value.items if isinstance(item, horsies.FireRefused)]
     assert len(refused) >= 1, listed.value.items
-    assert [item.code for item in refused] == [expected_code] * len(refused), refused
+    assert all(item.code is expected_code for item in refused), refused
     assert isinstance(read, horsies.FeedWindow), read
     events = [
         entry.event
@@ -109,7 +109,7 @@ async def _refused_fire_reads_code_without_defect(
         if isinstance(entry.event, horsies.ScheduleFireRefusedEvent) and entry.event.schedule == schedule_name
     ]
     assert len(events) >= 1, read.events
-    assert [event.fire.code for event in events] == [expected_code] * len(events), events
+    assert all(event.fire.code is expected_code for event in events), events
 
 
 @pytest.mark.integration
@@ -119,7 +119,7 @@ async def test_a_refused_fire_whose_stored_input_lacks_the_limit_key_reads_limit
 ) -> None:
     definitions = horsies.Definitions(tasks=(keyed_ok_task,), schedules=horsies.ScheduleSet('test', (KEYED_SCHEDULE,)))
     await _refused_fire_reads_code_without_defect(
-        db_url, definitions, KEYED_SCHEDULE_NAME, b'\x00{}', 'LIMIT_KEY_INVALID'
+        db_url, definitions, KEYED_SCHEDULE_NAME, b'\x00{}', horsies.FireRefusalCode.LIMIT_KEY_INVALID
     )
 
 
@@ -130,7 +130,7 @@ async def test_a_refused_fire_whose_stored_input_does_not_decode_reads_stored_in
 ) -> None:
     definitions = horsies.Definitions(tasks=(keyed_ok_task,), schedules=horsies.ScheduleSet('test', (UNREADABLE_SCHEDULE,)))
     await _refused_fire_reads_code_without_defect(
-        db_url, definitions, UNREADABLE_SCHEDULE_NAME, b'\x00not json', 'STORED_INPUT_UNREADABLE'
+        db_url, definitions, UNREADABLE_SCHEDULE_NAME, b'\x00not json', horsies.FireRefusalCode.STORED_INPUT_UNREADABLE
     )
 
 

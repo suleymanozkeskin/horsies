@@ -12,6 +12,7 @@ import * as H from "../../../horsies/src/index.ts";
 
 import * as ledger from "./ledger.ts";
 import { microsOf, microsText } from "./time.ts";
+import { isInstant } from "../../../horsies/src/engine/value_kinds.ts";
 
 export const PAGE_SIZE = 1_000;
 /** The largest page of a read (the API bound); a scenario's runs have far fewer events or steps. */
@@ -33,7 +34,7 @@ const WAKE_UP_POLL_MS = 250;
 const ZERO_WAIT = H.Duration.microseconds(0);
 
 export interface HistoryEntry {
-  readonly at: Date;
+  readonly at: H.Instant;
   readonly event: H.WorkflowRunEvent;
 }
 
@@ -173,13 +174,13 @@ export function decodePairKey(key: string): readonly [string, string] {
   return [parsed[0] as string, parsed[1] as string];
 }
 
-function timeOf(value: unknown, subject: string): Date {
-  assert.ok(value instanceof Date && !Number.isNaN(value.getTime()), `${subject}: expected a valid Date, got ${String(value)}`);
+function timeOf(value: unknown, subject: string): H.Instant {
+  assert.ok(isInstant(value), `${subject}: expected an Instant, got ${String(value)}`);
 
   return value;
 }
 
-function microsOfValue(value: Date): number {
+function microsOfValue(value: H.Instant): number {
   return microsOf(value);
 }
 
@@ -316,7 +317,7 @@ export function checkWakeUpsSerial(
   events: readonly HistoryEntry[],
 ): Extract<H.WorkflowRunEvent, { readonly kind: "WAKE_UP_ENDED_EVENT" }>[] {
   const wakeUps = eventsOf(events, "WAKE_UP_ENDED_EVENT").sort(
-    (left, right) => left.beganAt.getTime() - right.beganAt.getTime(),
+    (left, right) => left.beganAt.toDate().getTime() - right.beganAt.toDate().getTime(),
   );
 
   for (let index = 1; index < wakeUps.length; index += 1) {
@@ -324,8 +325,8 @@ export function checkWakeUpsSerial(
     const current = wakeUps[index] as (typeof wakeUps)[number];
 
     assert.ok(
-      current.beganAt.getTime() >= previous.endedAt.getTime(),
-      `wake-up ended at ${previous.endedAt.toISOString()}, next wake-up began at ${current.beganAt.toISOString()}`,
+      current.beganAt.toDate().getTime() >= previous.endedAt.toDate().getTime(),
+      `wake-up ended at ${previous.endedAt.toDate().toISOString()}, next wake-up began at ${current.beganAt.toDate().toISOString()}`,
     );
   }
 
@@ -588,6 +589,37 @@ export function checkAttemptStarts(
   }
 }
 
+/** What a read of one or more run lists gives. */
+export type ListedRuns =
+  | { readonly kind: "FOUND"; readonly value: { readonly items: readonly H.RunSummary[] } }
+  | H.NotRead<H.ListRunsReason>;
+
+/** Every run of `workflow`, each run once. The ended runs are read last: a run that ends between the lists is in two of
+ * them, and its ended row counts. */
+export async function everyWorkflowRun(app: H.Horsies, workflow: AnyWorkflowDefinition | string): Promise<ListedRuns> {
+  const rows = new Map<string, H.RunSummary>();
+
+  for (const filter of [
+    H.RunFilter.openWorkflowRuns({ workflow }),
+    H.RunFilter.quarantinedWorkflowRuns({ workflow }),
+    H.RunFilter.endedWorkflowRuns({ children: "INCLUDED", workflow }),
+  ]) {
+    const found = await app.ops.listRuns(filter, { pageSize: PAGE_SIZE });
+
+    if (found.kind !== "FOUND") {
+      return found;
+    }
+
+    assert.equal(found.value.nextPage, undefined, "the runs of one workflow fit one page");
+
+    for (const row of found.value.items) {
+      rows.set(row.run.toText(), row);
+    }
+  }
+
+  return { kind: "FOUND", value: { items: [...rows.values()] } };
+}
+
 async function everyRunPage(app: H.Horsies, filter: H.RunFilter, subject: string): Promise<readonly H.RunSummary[]> {
   const items: H.RunSummary[] = [];
   let after: H.PageCursor | undefined;
@@ -632,25 +664,21 @@ export async function openWakeUpCount(app: H.Horsies): Promise<number> {
 }
 
 export async function checkNoStuckRun(app: H.Horsies): Promise<void> {
-  const live = await everyRunPage(app, H.RunFilter.liveTaskRuns(), "live task runs");
+  const live = await everyRunPage(app, H.RunFilter.openTaskRuns({ states: ["CLAIMED", "RUNNING", "CANCELLING"] }), "live task runs");
 
   assert.equal(live.length, 0, `task runs still claimed or running: ${JSON.stringify(live)}`);
 
-  for (const code of [
-    "ACTIVE",
-    "ENDING",
-    "PAUSED",
-    "QUARANTINED",
-    "QUARANTINED_WHILE_PAUSED",
-    "QUARANTINED_WHILE_ENDING",
+  for (const [kind, filter] of [
+    ["open", H.RunFilter.openWorkflowRuns()],
+    ["quarantined", H.RunFilter.quarantinedWorkflowRuns()],
   ] as const) {
-    const found = await everyRunPage(app, H.RunFilter.workflowRuns({ state: code }), `workflow runs in ${code}`);
+    const found = await everyRunPage(app, filter, `${kind} workflow runs`);
 
-    assert.equal(found.length, 0, `workflow runs still ${code}: ${JSON.stringify(found)}`);
+    assert.equal(found.length, 0, `workflow runs still ${kind}: ${JSON.stringify(found)}`);
   }
 
   for (const taskCode of ["WAITING", "WAITS_FOR_WORKFLOW_RUN"] as const) {
-    const waiting = await everyRunPage(app, H.RunFilter.taskRuns({ state: taskCode }), `task runs in ${taskCode}`);
+    const waiting = await everyRunPage(app, H.RunFilter.openTaskRuns({ states: [taskCode] }), `task runs in ${taskCode}`);
 
     assert.equal(waiting.length, 0, `task runs still ${taskCode}: ${JSON.stringify(waiting)}`);
   }
@@ -968,7 +996,7 @@ export async function checkGraphEndOrder(app: H.Horsies, run: AnyGraphRunRef): P
           const facts = await attempts(app, H.TaskRunRef.ofId(step.run.run as H.TaskRunId));
 
           for (const attempt of facts) {
-            const began = (attempt as { readonly beganAt?: Date | undefined }).beganAt;
+            const began = (attempt as { readonly beganAt?: H.Instant | undefined }).beganAt;
 
             if (began !== undefined) {
               const at = timeOf(began, `${subject} attempt ${String(attempt.number)} beganAt`);
@@ -1116,7 +1144,7 @@ export function checkAttemptSequence(
 
     previousNumber = number;
     const claimed = microsOfValue(timeOf(attempt.claimedAt, `${subject}: attempt ${String(number)} claimedAt`));
-    const began = (attempt as { readonly beganAt?: Date | undefined }).beganAt;
+    const began = (attempt as { readonly beganAt?: H.Instant | undefined }).beganAt;
     let ended: number;
 
     if (attempt.kind === "ENDED") {
@@ -1392,8 +1420,8 @@ export async function checkLostWakeUps(
 }
 
 function typedValueEqual(left: unknown, right: unknown): boolean {
-  if (left instanceof Date || right instanceof Date) {
-    return left instanceof Date && right instanceof Date && left.getTime() === right.getTime();
+  if (isInstant(left) || isInstant(right)) {
+    return isInstant(left) && isInstant(right) && left.epochMicroseconds === right.epochMicroseconds;
   }
 
   const leftId = left !== null && typeof left === "object" && typeof (left as { toText?: unknown }).toText === "function";
