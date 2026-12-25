@@ -120,7 +120,7 @@ async fn a_held_keyed_send_holds_no_key_row_and_its_apply_after_the_commit_store
     let relayed = relay_same_db_commands(&fx.core, StatementLog::Off, None, None, RELAY_PASS_BATCH)
         .await
         .expect("the relay pass");
-    assert_eq!((relayed.applied, relayed.refused), (0, 1));
+    assert_eq!((relayed.applied, relayed.refused.len()), (0, 1));
     let stored = answer(&fx, &call).await;
     assert!(
         matches!(

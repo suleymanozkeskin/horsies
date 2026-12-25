@@ -467,7 +467,7 @@ pub struct RelayPassReport {
 impl RelayPassReport {
     /// Total commands finalized (applied, replayed, refused, or crash-cleaned).
     pub const fn total_processed(&self) -> usize {
-        self.applied + self.replayed + self.refused + self.already_applied_cleaned
+        self.applied + self.replayed + self.refused.len() + self.already_applied_cleaned
     }
 
     /// Whether the relay passes again at once, with no wait for its next wake

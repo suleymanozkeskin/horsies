@@ -178,7 +178,7 @@ async fn a_second_relay_pass_writes_no_second_event() {
     let _call = hold_a_conflicting_send(&fx).await;
     assert_eq!(relay(&fx).await.refused.len(), 1);
     let second = relay(&fx).await;
-    assert_eq!((second.applied, second.refused), (0, 0), "{second:?}");
+    assert_eq!((second.applied, second.refused.len()), (0, 0), "{second:?}");
     assert_eq!(refused_events(&fx).await.len(), 1);
 }
 
@@ -199,7 +199,7 @@ async fn a_try_that_rolls_back_writes_no_answer_and_no_event() {
         .await
         .expect("refuse the writes of the feed");
     let failed = relay(&fx).await;
-    assert_eq!((failed.applied, failed.refused), (0, 0), "{failed:?}");
+    assert_eq!((failed.applied, failed.refused.len()), (0, 0), "{failed:?}");
     assert_eq!(failed.failed.len(), 1, "{failed:?}");
     client
         .batch_execute("DROP TRIGGER refuse_feed ON horsies.horsies_feed_pending")

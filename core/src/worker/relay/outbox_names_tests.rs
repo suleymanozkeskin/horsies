@@ -1273,7 +1273,7 @@ async fn an_outbox_workflow_rerun_whose_source_input_a_relay_cannot_decode_waits
         )
     };
     let without_codec = relay_with(None).await.expect("a pass without the codec");
-    assert_eq!((without_codec.applied, without_codec.refused), (0, 0));
+    assert_eq!((without_codec.applied, without_codec.refused.len()), (0, 0));
     let failed: Vec<Uuid> = without_codec
         .failed
         .iter()
@@ -1285,7 +1285,7 @@ async fn an_outbox_workflow_rerun_whose_source_input_a_relay_cannot_decode_waits
     let with_codec = relay_with(Some(&EmptyObjectCodec))
         .await
         .expect("a pass with the codec");
-    assert_eq!((with_codec.applied, with_codec.refused), (1, 0));
+    assert_eq!((with_codec.applied, with_codec.refused.len()), (1, 0));
     assert_eq!(app.row_count().await, 0);
     app.close().await;
     h.teardown().await;
@@ -1444,10 +1444,10 @@ async fn an_outbox_task_rerun_stays_queued_when_the_read_of_its_source_loses_its
     proxy.arm(WireFaultRule::ResetOnNextReplyContaining(b"plain_task"));
     let cut = relay_pass(&through_proxy, &app).await;
     assert_eq!(proxy.fired().0, 1, "the read of the source lost its reply");
-    assert_eq!((cut.applied, cut.refused), (0, 0), "{cut:?}");
+    assert_eq!((cut.applied, cut.refused.len()), (0, 0), "{cut:?}");
     assert_eq!(app.row_count().await, 1, "the call stays queued");
     let next = relay_pass(&fx.core, &app).await;
-    assert_eq!((next.applied, next.refused), (1, 0), "{next:?}");
+    assert_eq!((next.applied, next.refused.len()), (1, 0), "{next:?}");
     assert_eq!(
         call_answer_outbox(&fx.core, &app.pool, StatementLog::Off, &app.outbox, &record)
             .await

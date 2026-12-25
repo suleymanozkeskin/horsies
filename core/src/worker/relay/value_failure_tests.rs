@@ -530,7 +530,11 @@ async fn an_outbox_call_of_each_kind_whose_codec_raises_or_is_missing_stays_queu
 
     codec.switch(CodecState::DecodeRaises);
     let raising = world.outbox_pass(Some(&codec)).await;
-    assert_eq!((raising.applied, raising.refused), (1, 0), "{raising:?}");
+    assert_eq!(
+        (raising.applied, raising.refused.len()),
+        (1, 0),
+        "{raising:?}"
+    );
     assert_eq!(failed_at_the_codec(&raising), ids_of(&calls));
     assert!(
         matches!(world.answer(&behind).await, CallAnswerOutcome::Applied(_)),
@@ -538,7 +542,7 @@ async fn an_outbox_call_of_each_kind_whose_codec_raises_or_is_missing_stays_queu
     );
     let without_codec = world.outbox_pass(None).await;
     assert_eq!(
-        (without_codec.applied, without_codec.refused),
+        (without_codec.applied, without_codec.refused.len()),
         (0, 0),
         "{without_codec:?}"
     );
@@ -549,7 +553,11 @@ async fn an_outbox_call_of_each_kind_whose_codec_raises_or_is_missing_stays_queu
 
     codec.switch(CodecState::Works);
     let reading = world.outbox_pass(Some(&codec)).await;
-    assert_eq!((reading.applied, reading.refused), (4, 0), "{reading:?}");
+    assert_eq!(
+        (reading.applied, reading.refused.len()),
+        (4, 0),
+        "{reading:?}"
+    );
     for call in &calls {
         let answer = world.answer(call).await;
         assert!(
@@ -592,12 +600,20 @@ async fn a_held_signal_and_signal_or_start_whose_payload_the_codec_cannot_encode
 
     codec.switch(CodecState::EncodeRaises);
     let raising = world.held_pass(Some(&codec)).await;
-    assert_eq!((raising.applied, raising.refused), (0, 0), "{raising:?}");
+    assert_eq!(
+        (raising.applied, raising.refused.len()),
+        (0, 0),
+        "{raising:?}"
+    );
     assert_eq!(failed_at_the_codec(&raising), calls);
 
     codec.switch(CodecState::Works);
     let writing = world.held_pass(Some(&codec)).await;
-    assert_eq!((writing.applied, writing.refused), (2, 0), "{writing:?}");
+    assert_eq!(
+        (writing.applied, writing.refused.len()),
+        (2, 0),
+        "{writing:?}"
+    );
     world.teardown().await;
 }
 
@@ -906,12 +922,20 @@ async fn an_outbox_rerun_whose_codec_raises_on_its_key_or_on_the_input_of_its_so
 
     codec.switch(CodecState::DecodeRaises);
     let raising = world.outbox_pass(Some(&codec)).await;
-    assert_eq!((raising.applied, raising.refused), (0, 0), "{raising:?}");
+    assert_eq!(
+        (raising.applied, raising.refused.len()),
+        (0, 0),
+        "{raising:?}"
+    );
     assert_eq!(failed_at_the_codec(&raising), ids_of(&calls));
 
     codec.switch(CodecState::Works);
     let reading = world.outbox_pass(Some(&codec)).await;
-    assert_eq!((reading.applied, reading.refused), (2, 0), "{reading:?}");
+    assert_eq!(
+        (reading.applied, reading.refused.len()),
+        (2, 0),
+        "{reading:?}"
+    );
     world.teardown().await;
 }
 

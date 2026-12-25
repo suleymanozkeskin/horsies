@@ -611,7 +611,7 @@ async fn a_destroyed_codec_key_answers_value_erased_and_a_relay_without_the_code
     let start_call = signal_or_start_call(&item, b"2", SignalDedup::ByRequestId);
     let unreadable_start = hold_signal_or_start(&h, with(&codec), &start_call).await;
     let without_codec = relay(&h, None).await;
-    assert_eq!((without_codec.applied, without_codec.refused), (0, 0));
+    assert_eq!((without_codec.applied, without_codec.refused.len()), (0, 0));
     assert_eq!(without_codec.failed.len(), 2, "{without_codec:?}");
     for call in [&unreadable, &unreadable_start] {
         assert_eq!(
