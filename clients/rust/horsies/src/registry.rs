@@ -1,7 +1,6 @@
 //! What `Definitions` holds: the declarations of the app as plain data, with the typed adapters (bodies, key
 //! functions, type checks) behind erased handles. `compile` turns it into the core's definitions and code.
 
-use std::any::Any;
 use std::sync::Arc;
 use std::time::Duration;
 
