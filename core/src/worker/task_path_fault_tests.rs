@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{Duration as ChronoDuration, Timelike};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{lookup_host, TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Barrier;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -77,7 +77,7 @@ use crate::core::task::SendOnce;
 use crate::db::{CorePool, IsolationLevel, StatementFailure};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::test_support::TestDatabase;
+use crate::test_support::{server_address, TestDatabase};
 use crate::worker::claim_pass::{begin_claimed_ahead, ClaimedAheadAttempt, ReadAttempt};
 use crate::worker::probation::{
     classify_child_exit, record_child_process_incident, ChildExitTrigger, ChildOccupantFacts,
@@ -169,7 +169,7 @@ pub(crate) struct TaskFaultProxy {
 
 impl TaskFaultProxy {
     pub(crate) async fn start_for_url(db_url: &str) -> Self {
-        let upstream_addr = resolve_upstream_addr(db_url).await;
+        let upstream_addr = server_address(db_url).await;
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind in-process task fault proxy");
@@ -596,34 +596,6 @@ async fn handle_connection(
             }
         }
     }
-}
-
-async fn resolve_upstream_addr(db_url: &str) -> SocketAddr {
-    let (_, rest) = db_url.split_once("://").expect("URL has scheme");
-    let authority_end = rest.find(['/', '?']).unwrap_or(rest.len());
-    let authority = &rest[..authority_end];
-    let host_port = match authority.rsplit_once('@') {
-        Some((_, hp)) => hp,
-        None => authority,
-    };
-    let (host, port) = if let Some(after_open) = host_port.strip_prefix('[') {
-        let (ipv6, remainder) = after_open.split_once(']').expect("closing IPv6 bracket");
-        let port = remainder
-            .strip_prefix(':')
-            .map(|p| p.parse::<u16>().expect("valid port"))
-            .unwrap_or(5432);
-        (ipv6, port)
-    } else if let Some((h, p)) = host_port.rsplit_once(':') {
-        (h, p.parse::<u16>().expect("valid port"))
-    } else {
-        (host_port, 5432)
-    };
-
-    lookup_host((host, port))
-        .await
-        .expect("resolve PostgreSQL host:port")
-        .next()
-        .expect("at least one PostgreSQL socket address")
 }
 
 async fn warm_pool_connection(pool: &CorePool) {
