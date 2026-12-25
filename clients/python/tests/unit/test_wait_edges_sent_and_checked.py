@@ -1,7 +1,7 @@
 """The wait edges that the client sends for a program, and what `check` answers.
 
 The edges are the same in every client for the same program: a durable function lists the targets of its call sites
-and its `waits_on`; a graph lists the targets of its nodes and its `waits_on`.
+and its `other_targets`; a graph lists the targets of its nodes and its `other_targets`.
 """
 
 from __future__ import annotations

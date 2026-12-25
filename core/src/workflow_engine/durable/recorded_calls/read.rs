@@ -361,7 +361,7 @@ impl DurableContext {
     }
 
     /// Finds the target and reads it. A definition that the ref names is
-    /// checked against the version's `waits_on` before the look, and the
+    /// checked against the version's `other_targets` before the look, and the
     /// definition of the run is checked when the ref names none.
     async fn read_target_in(
         &self,
