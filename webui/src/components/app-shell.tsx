@@ -18,6 +18,7 @@ import { Link, Outlet } from '@tanstack/react-router';
 
 import logoUrl from '@/assets/horsies-logo.svg';
 import { ErrorState } from '@/components/views/error-state';
+import { errorText } from '@/components/views/shared';
 import { ThemeToggle } from '@/components/theme-toggle';
 import { Capsule, CapsuleSeparator } from '@/components/ui/capsule';
 import { Hint } from '@/components/ui/hint';
@@ -233,11 +234,7 @@ export function AppShell(): ReactNode {
     return (
       <FullScreen icon={AlertTriangle} title="Could not reach the web API">
         <ErrorState
-          message={
-            error instanceof ApiError
-              ? `${error.code ?? `HTTP ${error.status}`}: ${error.detail ?? 'no detail'}`
-              : 'The request could not be sent.'
-          }
+          message={errorText(error)}
           onRetry={refetch}
         />
       </FullScreen>

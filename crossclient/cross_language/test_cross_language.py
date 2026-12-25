@@ -366,9 +366,10 @@ def _fill_template(
         return workers == [(1,)]
 
     _wait_until(ready, f'{writer} writer template is registered', process)
-    # Wait until the worker has started serving (its first snapshot), so the stop is a clean drain.
+    # Wait until the worker has written a snapshot, so the stop is a clean drain. The end of the boot writes one, and the
+    # snapshot loop writes the next at its start.
     _wait_until(
-        lambda: _query(url, 'SELECT count(*) FROM horsies.horsies_worker_states') == [(1,)],
+        lambda: _query(url, 'SELECT EXISTS (SELECT FROM horsies.horsies_worker_states)') == [(True,)],
         f'{writer} writer worker is serving',
         process,
     )

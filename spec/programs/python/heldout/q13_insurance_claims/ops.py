@@ -37,6 +37,10 @@ from .domain import (
     OperatorActionFailed,
     OperatorCommandResult,
     RerunResult,
+    RerunSourceNotRead,
+    RerunSourceNotRecorded,
+    RerunSourceRecorded,
+    RerunSourceView,
     RerunStartedView,
 )
 
@@ -84,7 +88,7 @@ async def rerun_failed_claim(
     for _ in range(SAME_CALL_TRIES):
         match await app.rerun_keyed(source_ref, reason=reason, key=rerun_key):
             case Rerun(run=new_ref, already_rerun=already_rerun):
-                return await _confirm_rerun_lineage(app, new_ref.id, source_id, already_rerun)
+                return await _rerun_started(app, new_ref.id, already_rerun)
             case KeyConflict(run=other_run):
                 # KeyConflict is a failed rerun for the operator here too.
                 return OperatorActionFailed(
@@ -101,27 +105,21 @@ async def rerun_failed_claim(
     )
 
 
-async def _confirm_rerun_lineage(
-    app: AsyncHorsies,
-    new_id: WorkflowRunId,
-    expected_source: WorkflowRunId,
-    replayed: bool,
-) -> RerunStartedView:
-    source_text = expected_source.to_text()
+async def _rerun_started(app: AsyncHorsies, new_id: WorkflowRunId, replayed: bool) -> RerunStartedView:
+    return RerunStartedView(new_run_id=new_id.to_text(), source=await _recorded_source(app, new_id), replayed=replayed)
+
+
+async def _recorded_source(app: AsyncHorsies, new_id: WorkflowRunId) -> RerunSourceView:
+    """The source that the new run records, as the database has it."""
     match await app.state(process_insurance_claim.ref(new_id)):
         case Found(wf_state):
             match wf_state.origin:
                 case RerunOf(source=recorded_source):
-                    source_text = recorded_source.to_text()
+                    return RerunSourceRecorded(run_id=recorded_source.to_text())
                 case _:
-                    pass
-        case NotRead():
-            pass
-    return RerunStartedView(
-        new_run_id=new_id.to_text(),
-        source_run_id=source_text,
-        replayed=replayed,
-    )
+                    return RerunSourceNotRecorded()
+        case NotRead(refused):
+            return RerunSourceNotRead(code=refused.code.value)
 
 
 async def _issue_command(

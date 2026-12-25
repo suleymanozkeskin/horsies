@@ -11,7 +11,6 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::num::NonZeroU16;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,14 +19,16 @@ use horsies_core::check::{DefinitionSite, SourceLocation};
 use horsies_core::client::{
     AppDatabaseManifest, ChildLaunchSettings, ChildProcessStartSettings, ClientConfigData,
     ConfigSites, DatabaseSettings, DatabaseStepConnectionsSetting, ExitDrain,
-    IsolatedProcessesSettings, LogFormat, MetricsPort, NamedSite, OtlpEndpoint, OtlpEndpointText,
-    OutboxSchema, ParentCpu, PreloadImports, PreloadSettings, ProcessExit, RecycleAboveMemory,
-    RecycleAfterCount, RecycleSettings, RelayPollEveryMicros, RelayWakeManifest, SchedulerSettings,
-    SendsAndStarts, SessionConnection, SharedProcessSettings, SharedProcessesSettings,
-    TelemetrySettings, WorkerChoice, WorkerSettings, WorkflowPolicySettings,
+    IsolatedProcessesSettings, LogFormat, MetricsEndpoint, NamedSite, OtlpEndpoint,
+    OtlpEndpointText, OutboxSchema, ParentCpu, PreloadImports, PreloadSettings, ProcessExit,
+    RecycleAboveMemory, RecycleAfterCount, RecycleSettings, RelayPollEveryMicros,
+    RelayWakeManifest, SchedulerSettings, SendsAndStarts, SessionConnection, SharedProcessSettings,
+    SharedProcessesSettings, TelemetrySettings, WorkerChoice, WorkerSettings,
+    WorkflowPolicySettings,
 };
 use horsies_core::host::{AppCodec, ChildCommand};
 use horsies_core::manifest::core_database_url;
+use horsies_core::telemetry::listen::{ListenHost, ListenPort};
 use horsies_core::worker_manifest::{ChildProgram, WorkerLogLevel};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -397,13 +398,14 @@ fn parse_telemetry_settings(dict: &Bound<'_, PyDict>) -> PyResult<TelemetrySetti
             )))
         }
     };
-    let metrics = match opt_u16(dict, "metrics_port")? {
-        None => MetricsPort::Off,
-        Some(port) => {
-            let nz = NonZeroU16::new(port)
-                .ok_or_else(|| PyValueError::new_err("metrics_port must be 1..=65535"))?;
-            MetricsPort::Port(nz)
-        }
+    let metrics = match opt_dict(dict, "metrics")? {
+        None => MetricsEndpoint::NoMetricsEndpoint,
+        Some(endpoint) => MetricsEndpoint::ListenAddress {
+            host: ListenHost::try_from(req_str(&endpoint, "host")?)
+                .map_err(|err| PyValueError::new_err(format!("metrics.host: {err}")))?,
+            port: ListenPort::try_from(req_u32(&endpoint, "port")?)
+                .map_err(|err| PyValueError::new_err(format!("metrics.port: {err}")))?,
+        },
     };
     let otlp_trace = match opt_str(dict, "otlp_trace")? {
         None => OtlpEndpoint::Off,
@@ -487,14 +489,6 @@ pub(crate) fn req_u64(dict: &Bound<'_, PyDict>, key: &str) -> PyResult<u64> {
 }
 
 pub(crate) fn opt_u64(dict: &Bound<'_, PyDict>, key: &str) -> PyResult<Option<u64>> {
-    match dict.get_item(key)? {
-        None => Ok(None),
-        Some(v) if v.is_none() => Ok(None),
-        Some(v) => v.extract().map(Some),
-    }
-}
-
-pub(crate) fn opt_u16(dict: &Bound<'_, PyDict>, key: &str) -> PyResult<Option<u16>> {
     match dict.get_item(key)? {
         None => Ok(None),
         Some(v) if v.is_none() => Ok(None),

@@ -230,7 +230,7 @@ describe("a live worker: the configuration of its telemetry", () => {
         const port = await freePort();
         const scriptPath = path.join(directory, "metrics_worker.ts");
 
-        writeFileSync(scriptPath, scriptWithTelemetry(ECHO_TASKS, `{ metricsPort: ${String(port)} }`), "utf8");
+        writeFileSync(scriptPath, scriptWithTelemetry(ECHO_TASKS, `{ metrics: { port: ${String(port)} } }`), "utf8");
 
         const worker = spawnWorker([scriptPath], databaseUrl, {}, NODE_RUNTIME);
         const client = Horsies.create(ECHO_DEFINITIONS, { database: { url: databaseUrl } });

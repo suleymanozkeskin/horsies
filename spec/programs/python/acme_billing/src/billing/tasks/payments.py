@@ -157,6 +157,7 @@ async def send_invoice_email(attempt: AsyncAttempt, input: InvoiceEmailInput) ->
 async def sweep_overdue_invoices(attempt: AsyncAttempt, input: DunningSweepInput) -> TaskResult[DunningSummary]:
     overdue = await stripe_client.list_overdue(lookback_hours=input.lookback_hours)
     sent = 0
+    not_confirmed = 0
     for invoice in overdue:
         reminder = InvoiceEmailInput(
             invoice_id=invoice.id,
@@ -175,8 +176,8 @@ async def sweep_overdue_invoices(attempt: AsyncAttempt, input: DunningSweepInput
             case Sent() | KeyConflict():
                 pass  # an earlier sweep sent today's reminder
             case NotSent() | MaybeSent():
-                pass  # the next hourly sweep tries again with the same key
-    return Ok(DunningSummary(reminders_sent=sent))
+                not_confirmed += 1  # the next hourly sweep tries again with the same key
+    return Ok(DunningSummary(reminders_sent=sent, reminders_not_confirmed=not_confirmed))
 
 
 @horsies.task(

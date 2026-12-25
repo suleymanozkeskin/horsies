@@ -52,8 +52,8 @@ use crate::core::PostgresConfig;
 use crate::db::{
     parse_connection_url, ConnectPlan, ConnectPlanError, ConnectPurpose, ConnectionAge,
     ConnectionEnvironment, CorePool, EnvironmentError, IdlePing, KeptOpen, LoopWork,
-    OversizedEvictions, PoolPlan, PoolRole, PoolSizing, PoolSizingError, Reserve, SocketSettings,
-    StatementProtocol, UrlError, WorkDeadline, DEFAULT_IDLE_PING_AFTER,
+    OversizedEvictions, PoolDeadlines, PoolPlan, PoolRole, PoolSizing, PoolSizingError, Reserve,
+    SocketSettings, StatementProtocol, UrlError, WorkDeadline, DEFAULT_IDLE_PING_AFTER,
     WORKER_RESERVED_CONNECTIONS, WORST_END_AFTER_DEADLINE,
 };
 use crate::manifest::PoolRecycle;
@@ -216,6 +216,10 @@ impl BrokerPools {
                 LoopWork::NoLoops
             }
         };
+        let deadlines = PoolDeadlines {
+            caller_unit: caller_unit_bound(config),
+            loop_work,
+        };
         let purpose = profile.connect_purpose();
         let main = open_pool(
             &config.database_url,
@@ -226,9 +230,8 @@ impl BrokerPools {
             environment,
             &socket,
             purpose,
+            deadlines,
         )?
-        .with_unit_bound(caller_unit_bound(config))
-        .with_loop_work(loop_work)
         .counting_evictions_in(Arc::clone(evictions));
         let session_url = config.effective_session_database_url();
         let session = match session_url == config.database_url {
@@ -249,9 +252,8 @@ impl BrokerPools {
                     environment,
                     &socket,
                     purpose,
+                    deadlines,
                 )?
-                .with_unit_bound(caller_unit_bound(config))
-                .with_loop_work(loop_work)
                 .counting_evictions_in(Arc::clone(evictions));
                 SessionPool::Separate {
                     pool: Arc::new(pool),
@@ -513,10 +515,12 @@ impl CoreHandle {
             &self.environment,
             &config.socket_settings(),
             profile.connect_purpose(),
+            PoolDeadlines {
+                caller_unit: caller_unit_bound(&config),
+                loop_work: LoopWork::NoLoops,
+            },
         )?;
-        Ok(pool
-            .with_unit_bound(caller_unit_bound(&config))
-            .counting_evictions_in(Arc::clone(&self.evictions)))
+        Ok(pool.counting_evictions_in(Arc::clone(&self.evictions)))
     }
 
     /// The connections that the pools of the handle took out for a payload
@@ -789,33 +793,36 @@ pub(crate) fn app_outbox_relay_pool(
         max_age: connection_age(config.pool_recycle),
         protocol: StatementProtocol::UnnamedOnly,
     };
-    let pool = open_pool(
+    let deadlines = PoolDeadlines {
+        caller_unit: caller_unit_bound(config),
+        loop_work: loops,
+    };
+    open_pool(
         url,
         plan,
         environment,
         &config.socket_settings(),
         ConnectPurpose::Writes,
-    )?;
-    Ok(pool
-        .with_unit_bound(caller_unit_bound(config))
-        .with_loop_work(loops))
+        deadlines,
+    )
 }
 
 /// Parses one URL, loads its connection plan with `socket` for connections
-/// of `purpose` and builds the pool.
+/// of `purpose` and builds the pool with `deadlines`.
 fn open_pool(
     url: &str,
     plan: PoolPlan,
     environment: &ConnectionEnvironment,
     socket: &SocketSettings,
     purpose: ConnectPurpose,
+    deadlines: PoolDeadlines,
 ) -> Result<CorePool, PoolSettingsError> {
     let role = plan.role;
     let settings = parse_connection_url(url, environment)
         .map_err(|cause| PoolSettingsError::of_url(role, cause))?;
     let connect = ConnectPlan::load(&settings, environment, socket, purpose)
         .map_err(|cause| PoolSettingsError::Plan { role, cause })?;
-    Ok(CorePool::new(plan, Arc::new(connect)))
+    Ok(CorePool::with_deadlines(plan, Arc::new(connect), deadlines))
 }
 
 /// The core handle (producer pools) on the test database of `url`, for
@@ -869,6 +876,7 @@ pub(crate) fn core_pool_for_test_url(url: &str) -> CorePool {
         &ConnectionEnvironment::isolated(),
         &config.socket_settings(),
         ConnectPurpose::Writes,
+        PoolDeadlines::of_plan(&plan),
     )
     .expect("the URL of a test pool is accepted by the statement layer")
 }
@@ -895,6 +903,7 @@ pub(crate) fn core_pool_of_one_for_test_url(url: &str, checkout_wait_seconds: u3
         &ConnectionEnvironment::isolated(),
         &config.socket_settings(),
         ConnectPurpose::Writes,
+        PoolDeadlines::of_plan(&plan),
     )
     .expect("the URL of a test pool is accepted by the statement layer")
 }
@@ -921,6 +930,7 @@ pub(crate) fn worker_core_pool_for_test_url(url: &str, size: u32) -> CorePool {
         &ConnectionEnvironment::isolated(),
         &config.socket_settings(),
         ConnectPurpose::Writes,
+        PoolDeadlines::of_plan(&plan),
     )
     .expect("the URL of a test pool is accepted by the statement layer")
 }
@@ -948,6 +958,7 @@ pub(crate) fn transaction_mode_core_pool_for_test_url(url: &str, size: u32) -> C
         &ConnectionEnvironment::isolated(),
         &config.socket_settings(),
         ConnectPurpose::Writes,
+        PoolDeadlines::of_plan(&plan),
     )
     .expect("the URL of a test pool is accepted by the statement layer")
 }
@@ -992,6 +1003,7 @@ fn session_core_pool_for_test_config(mut config: PostgresConfig, size: u32) -> C
         &ConnectionEnvironment::isolated(),
         &config.socket_settings(),
         ConnectPurpose::Writes,
+        PoolDeadlines::of_plan(&plan),
     )
     .expect("the URL of a test pool is accepted by the statement layer")
 }
@@ -1049,6 +1061,7 @@ pub(crate) fn unpinged_single_connection_core_pool_for_url(url: &str) -> CorePoo
         &ConnectionEnvironment::isolated(),
         &crate::db::DEFAULT_SOCKET_SETTINGS,
         ConnectPurpose::Writes,
+        PoolDeadlines::of_plan(&plan),
     )
     .expect("the URL of a test pool is accepted by the statement layer")
 }

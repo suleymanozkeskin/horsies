@@ -200,6 +200,7 @@ impl Task for SweepOverdueInvoices {
         input: DunningSweepInput,
     ) -> Result<DunningSummary, AttemptStop<NoError>> {
         let mut sent = 0;
+        let mut not_confirmed = 0;
         for invoice in STRIPE.list_overdue(input.lookback_hours).await {
             let reminder = InvoiceEmailInput {
                 invoice_id: invoice.id.clone(),
@@ -227,11 +228,12 @@ impl Task for SweepOverdueInvoices {
                 })
                 | KeyedSendOutcome::KeyConflict(_) => {}
                 // The next hourly sweep tries again with the same key.
-                KeyedSendOutcome::NotSent(_) | KeyedSendOutcome::MaybeSent(_) => {}
+                KeyedSendOutcome::NotSent(_) | KeyedSendOutcome::MaybeSent(_) => not_confirmed += 1,
             }
         }
         Ok(DunningSummary {
             reminders_sent: sent,
+            reminders_not_confirmed: not_confirmed,
         })
     }
 }

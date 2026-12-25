@@ -9,8 +9,8 @@ use std::time::Duration;
 use chrono_tz::UTC;
 use horsies::{
     Attempt, AttemptStop, Client, Config, Database, Definitions, DurableFunction,
-    DurableFunctionSpec, Execution, InvalidConfig, NoError, RunLimit, RunStop, Schedule,
-    SchedulePattern, ScheduleSet, Scheduler, Task, TaskSpec, Telemetry, WhenFull, Worker,
+    DurableFunctionSpec, Execution, InvalidConfig, MetricsEndpoint, NoError, RunLimit, RunStop,
+    Schedule, SchedulePattern, ScheduleSet, Scheduler, Task, TaskSpec, Telemetry, WhenFull, Worker,
     WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
@@ -87,7 +87,7 @@ pub fn worker() -> Worker {
 
 pub fn client(url: &str, port: Option<u16>) -> Result<Client, InvalidConfig> {
     let telemetry = match port {
-        Some(port) => Telemetry::new().metrics_port(port),
+        Some(port) => Telemetry::new().metrics(MetricsEndpoint::new(port)),
         None => Telemetry::new(),
     };
     Client::create(

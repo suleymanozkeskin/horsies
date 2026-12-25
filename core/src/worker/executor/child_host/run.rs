@@ -24,6 +24,7 @@ use super::result_blocks::OkEnvelopeBlocks;
 use super::role::as_blocking_body;
 use super::run_lease::HeldRuns;
 use super::run_work::{in_blocking_run, RunCancelSignal, SignalState};
+use crate::catalog::BuiltInCode;
 use crate::client::AttemptHandle;
 use crate::core::codec::user_value::{check_input_text, MAX_STORED_INPUT_VALUE_DEPTH};
 use crate::core::codec::{check_json_text, JsonText};
@@ -215,28 +216,28 @@ pub(super) enum Prepared {
 /// an object that the engine put around a user value (the outcome of a graph
 /// node), so it has [`MAX_STORED_INPUT_VALUE_DEPTH`] levels. The bound of a
 /// user value is checked where the value enters.
+///
+/// Errors: `STORED_INPUT_UNREADABLE` for a text that one of the rules refuses. A
+/// later attempt reads the same text, so no retry policy names the code.
 pub(super) fn build_task_input(input: &str) -> Result<Vec<u8>, TaskError> {
-    check_json_text(input).map_err(|error| {
-        TaskError::built_in(
-            OperationalCode::WorkerSerializationError,
-            format!("stored input refused: {error}"),
-        )
-    })?;
+    check_json_text(input).map_err(|error| unreadable_input(&error))?;
     let no_engine_members = HashSet::new();
-    check_input_text(input, MAX_STORED_INPUT_VALUE_DEPTH, &no_engine_members).map_err(
-        |refusal| {
-            TaskError::built_in(
-                OperationalCode::WorkerSerializationError,
-                format!("stored input refused: {refusal}"),
-            )
-        },
-    )?;
+    check_input_text(input, MAX_STORED_INPUT_VALUE_DEPTH, &no_engine_members)
+        .map_err(|refusal| unreadable_input(&refusal))?;
     Ok(input.as_bytes().to_vec())
+}
+
+/// The error of a stored input that a rule refuses with `cause`. Pure.
+fn unreadable_input(cause: &dyn std::fmt::Display) -> TaskError {
+    TaskError::from_built_in_code(
+        BuiltInCode::StoredInputUnreadable,
+        format!("stored input refused: {cause}"),
+    )
 }
 
 /// Resolve the task and validate its input. An unknown task is
 /// `WORKER_RESOLUTION_ERROR`; an input the core's read rule refuses is
-/// `WORKER_SERIALIZATION_ERROR`.
+/// `STORED_INPUT_UNREADABLE`.
 pub(super) fn prepare(app: &AppCode, task_name: &str, input: &TaskInputText) -> Prepared {
     let task = match app.tasks().get(task_name) {
         Some(task) => task.clone(),
