@@ -222,7 +222,6 @@ pub(super) async fn start_relays(
         &test_worker_own_connections(),
         LoopWork::NoLoops,
         &ConnectionEnvironment::isolated(),
-        StatementLog::Off,
     )
     .await
 }

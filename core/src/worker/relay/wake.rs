@@ -14,7 +14,7 @@
 //! - A poll wake ([`RelayWake::Poll`]) holds no LISTEN: the relay passes
 //!   every interval.
 //! - The worker's start tries each LISTEN once, for at most
-//!   [`FIRST_LISTEN_WAIT`]. A LISTEN that a later attempt can set up (its
+//!   [`APP_DATABASE_START_WAIT`]. A LISTEN that a later attempt can set up (its
 //!   database does not answer) does not stop the start: the relay runs with
 //!   the safety pass alone, so it relays every row and only its wake is later.
 //!   Beside its passes it tries the LISTEN again with the waits of the
@@ -67,12 +67,13 @@ use crate::worker::reconnect_flush::JitterFraction;
 /// than a claim does.
 pub const RELAY_LISTEN_SAFETY_PASS_EVERY: Duration = CLAIM_POLL_INTERVAL;
 
-/// The longest the start of a worker waits for the first LISTEN of its relays
-/// (all of them together: they are tried side by side). It is the safety pass
+/// The longest the start of a worker waits for its app databases in one step.
+/// The steps are the check of their installation ids and the first LISTEN of
+/// their relays; each step asks all databases side by side. It is the safety pass
 /// ([`RELAY_LISTEN_SAFETY_PASS_EVERY`]): a relay with no LISTEN looks at its
 /// outbox after that time anyway. It is above [`SESSION_CAPABILITY_TIMEOUT`],
 /// so a URL that delivers no notice is found by the first attempt.
-pub(super) const FIRST_LISTEN_WAIT: Duration = RELAY_LISTEN_SAFETY_PASS_EVERY;
+pub(crate) const APP_DATABASE_START_WAIT: Duration = RELAY_LISTEN_SAFETY_PASS_EVERY;
 
 /// Why the relay of one separate app database cannot start, or why its LISTEN
 /// was not set up. Nothing of the attempt stays open.

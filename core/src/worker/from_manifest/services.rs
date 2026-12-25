@@ -27,7 +27,7 @@
 
 use std::sync::Arc;
 
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 
 use super::supervision::on_own_task;
@@ -47,7 +47,9 @@ use crate::worker::cancel_router::{
     spawn_cancel_router, BeatBell, LiveDispatches, PoolAttemptStopPoller, StopRoutes,
 };
 use crate::worker::connection_fit::{worker_connection_need_for_workload, WorkerWorkloadKind};
-use crate::worker::relay::{AppOutboxListenStopped, AppOutboxRelayRefused, AppOutboxRelays};
+use crate::worker::relay::{
+    AppOutboxListenStopped, AppOutboxRelayRefused, AppOutboxRelays, APP_DATABASE_START_WAIT,
+};
 use crate::worker::scheduler::service::{
     SchedulerConfig, SchedulerConfigError, SchedulerService, SchedulerStop,
 };
@@ -133,13 +135,15 @@ pub(super) struct RelayStart<'a> {
 /// Checks the installation id of each separate app database of `start`
 /// against the horsies database `horsies_pool`, with no URL comparison, and
 /// makes an outbox with no owner belong to this installation
-/// ([`take_outbox`]). The pool of each database is closed after its read. An unreachable database
-/// is an outcome; it does not fail the check.
+/// ([`take_outbox`]). The databases are asked side by side, each for at most
+/// [`APP_DATABASE_START_WAIT`], and the pool of each is closed after its read.
+/// The checks are in name order. A database that cannot be reached, or that
+/// does not answer in time, is an outcome; it does not fail the check. Its
+/// relay checks the owner of the outbox before it takes a call.
 pub(super) async fn check_app_database_installations(
     start: &RelayStart<'_>,
-    horsies_pool: &CorePool,
+    horsies_pool: &Arc<CorePool>,
 ) -> Vec<AppDatabaseInstallationCheck> {
-    let mut checks = Vec::new();
     let environment = match ConnectionEnvironment::capture() {
         Ok(environment) => environment,
         Err(cause) => {
@@ -155,30 +159,39 @@ pub(super) async fn check_app_database_installations(
                 .collect();
         }
     };
-    for (database, declared) in start.app_databases.separate_entries() {
-        let outcome = match app_outbox_relay_pool(
+    let mut asked = JoinSet::new();
+    for (place, (database, declared)) in start.app_databases.separate_entries().enumerate() {
+        let pool = app_outbox_relay_pool(
             declared.database_url(),
             start.process_config,
             start.loops,
             &environment,
-        ) {
-            Ok(pool) => {
-                let outbox = AppOutbox::of_declaration(database.clone(), declared);
-                let outcome =
-                    check_app_database_installation(horsies_pool, &pool, &outbox, start.log).await;
-                pool.close();
-                outcome
-            }
-            Err(cause) => AppDatabaseInstallationOutcome::Unreachable {
-                cause: cause.to_string(),
-            },
-        };
-        checks.push(AppDatabaseInstallationCheck {
-            database: database.clone(),
-            outcome,
+        );
+        let outbox = AppOutbox::of_declaration(database.clone(), declared);
+        let (database, horsies_pool, log) = (database.clone(), Arc::clone(horsies_pool), start.log);
+        let _task = asked.spawn(async move {
+            let outcome = match pool {
+                Ok(pool) => {
+                    let check = check_app_database_installation(&horsies_pool, &pool, &outbox, log);
+                    let checked = tokio::time::timeout(APP_DATABASE_START_WAIT, check).await;
+                    pool.close();
+                    checked.unwrap_or_else(|_elapsed| AppDatabaseInstallationOutcome::Unreachable {
+                        cause: format!(
+                            "no answer within {} ms",
+                            APP_DATABASE_START_WAIT.as_millis()
+                        ),
+                    })
+                }
+                Err(cause) => AppDatabaseInstallationOutcome::Unreachable {
+                    cause: cause.to_string(),
+                },
+            };
+            (place, AppDatabaseInstallationCheck { database, outcome })
         });
     }
-    checks
+    let mut checks = asked.join_all().await;
+    checks.sort_unstable_by_key(|(place, _)| *place);
+    checks.into_iter().map(|(_, check)| check).collect()
 }
 
 /// The check of one separate app database `app_pool` with its `outbox`: the
@@ -232,7 +245,6 @@ pub(super) async fn start_app_outbox_relays(
         &worker_own,
         start.loops,
         &environment,
-        start.log,
     )
     .await
     .map_err(StartRelaysRefused::Relay)
@@ -377,7 +389,64 @@ impl StopNoticeRouter {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use super::*;
+    use crate::broker::pools::session_core_pool_for_test_url;
+    use crate::core::config::app_databases::{
+        AppDatabaseLocation, OutboxSchema, RelayPollEvery, RelayWake, SeparateAppDatabase,
+    };
+    use crate::test_support::silent_server::SilentServer;
+    use crate::test_support::TestDatabase;
+
+    /// Two app databases accept a connection and never answer. The check of all
+    /// of them takes one bound, not one per database, and keeps the name order.
+    #[tokio::test]
+    async fn app_databases_that_never_answer_hold_the_installation_check_for_one_bound() {
+        let horsies = TestDatabase::create_empty().await;
+        let (first, second) = (SilentServer::start().await, SilentServer::start().await);
+        let polled = |url: &str| {
+            AppDatabaseLocation::Separate(SeparateAppDatabase::new(
+                url,
+                OutboxSchema::public(),
+                RelayWake::Poll {
+                    every: RelayPollEvery::parse(Duration::from_secs(1)).expect("interval"),
+                },
+            ))
+        };
+        let app_databases = AppDatabases::new([
+            ("stock", polled(&second.url())),
+            ("billing", polled(&first.url())),
+        ])
+        .expect("app databases");
+        let start = RelayStart {
+            app_databases: &app_databases,
+            process_config: &PostgresConfig::from_database_url(horsies.url()),
+            profile: &WorkerProfile::default(),
+            workload: WorkerWorkloadKind::TasksOnly,
+            loops: LoopWork::NoLoops,
+            log: StatementLog::Off,
+        };
+        let horsies_pool = Arc::new(session_core_pool_for_test_url(horsies.url(), 2));
+        let started = Instant::now();
+        let checks = check_app_database_installations(&start, &horsies_pool).await;
+        let waited = started.elapsed();
+        let names: Vec<&str> = checks.iter().map(|check| check.database.as_str()).collect();
+        assert_eq!(names, ["billing", "stock"]);
+        assert!(
+            checks.iter().all(|check| matches!(
+                check.outcome,
+                AppDatabaseInstallationOutcome::Unreachable { .. }
+            )),
+            "{checks:?}"
+        );
+        assert!(
+            waited >= APP_DATABASE_START_WAIT && waited < APP_DATABASE_START_WAIT * 2,
+            "the check waited {waited:?}; one bound is {APP_DATABASE_START_WAIT:?}"
+        );
+        horsies_pool.close();
+        horsies.drop().await;
+    }
 
     fn router_of(task: JoinHandle<StopRoutes>) -> StopNoticeRouter {
         StopNoticeRouter {

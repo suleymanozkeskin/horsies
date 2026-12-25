@@ -152,6 +152,7 @@ pub(crate) use pass::{relay_held_commands, relay_outbox, PassLimits, RelayInputs
 pub use pass::{
     CallOfNewerVersion, CallWithoutRange, RelayFailedStep, RelayFailure, WaitingSignal,
 };
+pub(crate) use wake::APP_DATABASE_START_WAIT;
 pub use wake::{AppOutboxRelayRefusal, RELAY_LISTEN_SAFETY_PASS_EVERY};
 pub use walk::NextRelayPass;
 #[cfg(test)]

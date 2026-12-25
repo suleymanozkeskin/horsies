@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use tokio_util::sync::CancellationToken;
 
-use super::wake::FIRST_LISTEN_WAIT;
+use super::wake::APP_DATABASE_START_WAIT;
 use super::worker_pass_tests::{
     commit_outbox_call, commit_outbox_call_into, orders, outbox_answer, outbox_ids, relay_world_on,
     relay_world_with, start_relays, task_send, wait_until_applied, with_running_relays, OutboxCall,
@@ -341,8 +341,8 @@ async fn app_databases_that_never_answer_hold_the_start_for_one_bound_and_no_oth
     let waited = started.elapsed();
     assert_eq!(relays.without_listen(), ["billing", "stock"]);
     assert!(
-        waited >= FIRST_LISTEN_WAIT && waited < FIRST_LISTEN_WAIT * 2,
-        "the start waited {waited:?}; one bound is {FIRST_LISTEN_WAIT:?}"
+        waited >= APP_DATABASE_START_WAIT && waited < APP_DATABASE_START_WAIT * 2,
+        "the start waited {waited:?}; one bound is {APP_DATABASE_START_WAIT:?}"
     );
     relays.close();
     drop(relays);
