@@ -8,7 +8,12 @@ use uuid::Uuid;
 use super::*;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode};
 use crate::broker::history_reads::{locate_task_run_in, read_task_run_detail, TaskLocateOutcome};
+use crate::broker::outbox::{
+    call_answer_horsies, send_in_caller_tx, CallAnswerOutcome, CallerSendOutcome,
+    OutcomeUnknowableReason,
+};
 use crate::broker::repeat::{repeat_task_send, RemovedRecord, RepeatOutcome};
+use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::history::ddl::runtime_names::period_leaf_name;
 use crate::core::history::enqueue::{
     prepare_task_send, PrepareSendConfig, PreparedTaskSend, TaskSendItem,
@@ -282,5 +287,59 @@ async fn an_older_snapshot_gets_a_serialization_failure_when_retention_took_the_
             TaskLocateOutcome::Absent(TaskAbsenceReason::RunDroppedByRetention),
             "{isolation:?}"
         );
+    }
+}
+
+/// A send that was written in the transaction of its caller has its record in the
+/// partition of the run: with the partition lost, "not committed yet" would be a claim
+/// that nothing supports.
+#[tokio::test]
+async fn a_call_written_in_its_caller_has_no_answer_when_its_partition_is_lost() {
+    let fx = TaskSendFixture::new().await;
+    let client = connect(fx.pool.url()).await;
+    let send = prepared(&fx, 1_000).await;
+    let leaf = leaf_of(&fx, &client, send.task_run_id).await;
+    let main = AppDatabaseName::parse("main").expect("a database name");
+    let deadline = test_deadline();
+    let mut connection = fx
+        .core
+        .checkout(CheckoutClass::Batch)
+        .await
+        .expect("a checkout");
+    let mut tx = connection
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .expect("begin the caller's transaction");
+    let sent = send_in_caller_tx(
+        &mut tx,
+        StatementLog::Off,
+        &main,
+        &send,
+        SendMode::Fresh,
+        deadline,
+    )
+    .await
+    .expect("send in the transaction");
+    let CallerSendOutcome::Written { call, .. } = sent else {
+        panic!("a send with no key is written in the transaction");
+    };
+    tx.commit(deadline).await.expect("commit the caller");
+    drop(connection);
+
+    drop_by_hand(&client, &leaf).await;
+    for moment in ["before the pass", "after the pass"] {
+        let answer = call_answer_horsies(&fx.core, StatementLog::Off, &main, &call)
+            .await
+            .expect("the answer of the call");
+        assert!(
+            matches!(
+                answer,
+                CallAnswerOutcome::OutcomeUnknowable(
+                    OutcomeUnknowableReason::PartitionRangeLost { range_id, state: 1, .. }
+                ) if range_id == leaf.range_id
+            ),
+            "{moment}: {answer:?}"
+        );
+        fx.ensure_coverage_now().await;
     }
 }
