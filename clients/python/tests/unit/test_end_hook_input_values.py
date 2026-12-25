@@ -67,7 +67,7 @@ def test_a_sample_of_a_step_end_has_the_end_kind_of_its_end(end: _StepEnd, kind:
     assert (sample.step, sample.input, sample.end, sample.end_kind) == (1, _Order('o1'), end, horsies.StepEndKind(kind))
 
 
-def test_only_a_step_can_end_with_a_released_child() -> None:
+def test_only_a_step_can_end_with_a_kept_child() -> None:
     sample = horsies.StepEndHookInput[_Order, int, Never].for_check(input=_Order('o1'), end=_RELEASED)
     assert sample.end_kind is horsies.StepEndKind.CHILD_KEPT_RUNNING
 

@@ -3001,7 +3001,7 @@ impl<In, T, E, N> StepEndHookInput<In, T, E, N> {
 }
 
 impl<In, T, E, N: crate::error_codec::EndReasonWire> StepEndHookInput<In, T, E, N> {
-    /// How the step ended. A step end hook starts after the step ended or was released, so a skipped node is a defect.
+    /// How the step ended. A step end hook starts after the step ended, or after the parent run ended and the child kept running, so a skipped node is a defect.
     pub fn end_kind(&self) -> StepEndKind {
         use crate::error_codec::EndWire;
         match &self.end {
@@ -3230,11 +3230,11 @@ mod end_kind_tests {
             })))),
             StepEndKind::Cancelled
         );
-        let released = StepEnd::ChildKeptRunning {
+        let kept = StepEnd::ChildKeptRunning {
             child: run_id(),
             parent_ended_at: at(),
         };
-        assert_eq!(step_end(released), StepEndKind::ChildKeptRunning);
+        assert_eq!(step_end(kept), StepEndKind::ChildKeptRunning);
     }
 
     #[test]

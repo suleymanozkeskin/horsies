@@ -1073,7 +1073,7 @@ impl StepFacts {
         }
     }
 
-    /// Where the step is in its life, as a state word: the field of an open step, the one state of a skipped or released
+    /// Where the step is in its life, as a state word: the field of an open step, the one state of a skipped or kept
     /// step, and for an ended step the word of its end (`Completed` is `Succeeded`, `Cancelled` is `Cancelled`, every
     /// other end is `Failed`).
     pub fn state(&self) -> StepStateCode {
@@ -1099,7 +1099,7 @@ impl StepFacts {
         }
     }
 
-    /// When the step ended; `None` for a step that has not ended (open, skipped or released).
+    /// When the step ended; `None` for a step that has not ended (open, skipped or kept running).
     pub fn ended_at(&self) -> Option<Timestamp> {
         match self {
             Self::Ended(step) => Some(step.ended_at),

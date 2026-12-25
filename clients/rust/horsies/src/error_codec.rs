@@ -2091,7 +2091,7 @@ mod tests {
     }
 
     #[test]
-    fn a_released_child_step_round_trips_its_child_and_time() {
+    fn a_kept_child_step_round_trips_its_child_and_time() {
         let child = WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(
             uuid::Uuid::from_u128(0xC0DE),
         ));

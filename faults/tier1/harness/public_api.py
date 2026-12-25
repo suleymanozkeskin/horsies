@@ -589,7 +589,7 @@ def _node_status_of(step: object) -> str:
         case horsies.StepSkipped():
             return 'SKIPPED'
         case horsies.StepKeptRunning():
-            return 'RELEASED'
+            return 'KEPT_RUNNING'
     raise HorsiesReadDefect(f'unknown step fact {step!r}')
 
 

@@ -806,7 +806,7 @@ fn step_kind_has_run_defect(step: &PublicWorkflowStep, kind: StepKind, run: &Run
     )
 }
 
-/// The facts of a step as the closed union by state: open, ended, skipped, or released.
+/// The facts of a step as the closed union by state: open, ended, skipped, or kept running.
 pub(crate) fn step_facts_of(step: &PublicWorkflowStep) -> StepFacts {
     let number = narrowed::<_, u32>("steps", step.step_seq);
     let node = step.node_id.clone();
@@ -929,9 +929,9 @@ mod attempt_tests {
                 assert_eq!(released.claims, 2);
                 assert_eq!(released.claimed_at, at(1));
                 assert_eq!(released.began_at, at(2));
-                assert_eq!(released.parent_ended_at, at(3));
+                assert_eq!(released.released_at, at(3));
             }
-            other => panic!("expected KeptRunningAtDrain, got {other:?}"),
+            other => panic!("expected ReleasedAtDrain, got {other:?}"),
         }
         assert_eq!(facts.began_at(), Some(at(2)));
         assert_eq!(facts.to_string(), "RELEASED_AT_DRAIN");

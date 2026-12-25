@@ -166,7 +166,6 @@ async function checkStepAttempts(
     if (first.end.kind === "ATTEMPT_ENDED_BY_HORSIES") {
       // guarantee: L6
       assert.equal(first.end.code, "ATTEMPT_LOST_WITH_WORKER", `${key}: ${JSON.stringify(first.end)}`);
-      // guarantee: L9
       assert.equal(first.end.endedBy, "RECOVERY", `${key}: ${JSON.stringify(first.end)}`);
     }
 

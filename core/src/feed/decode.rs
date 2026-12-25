@@ -1104,7 +1104,7 @@ fn inbox_item_kind(event: &PackedEvent) -> Result<InboxItemKind, EventDecodeErro
     }
 }
 
-fn released_child_id(event: &PackedEvent) -> Result<Uuid, EventDecodeError> {
+fn kept_child_id(event: &PackedEvent) -> Result<Uuid, EventDecodeError> {
     uuid_at(&event.data, 0).ok_or(EventDecodeError::DataShape {
         kind: event.kind,
         expected: "16 bytes: kept child workflow run id",
@@ -1168,7 +1168,7 @@ fn decode_workflow_event(
             run,
             event_seq: seq,
             step: require_trailer_step(event, step)?,
-            child: released_child_id(event)?,
+            child: kept_child_id(event)?,
         },
         WorkflowEventKind::NoStateChangeCommand => WorkflowRunEvent::CommandApplied {
             run,

@@ -365,7 +365,7 @@ A task run that is a step has the state `WAITS_FOR_WORKFLOW_RUN` while its workf
 ## Rules for Both Forms
 
 - A signal is stored in the buffer of a run until a wait takes it. A signal to an ended run gives `NotSignaled(RunAlreadyEnded)`. A signal to an ending run gives `NotSignaled(SignalRefusedWorkflowRunEnding)`.
-- A child run has its own deadline and its own end. A parent that ends releases or cancels its children by `ChildAtParentEnd`.
+- A child run has its own deadline and its own end. When a parent ends, its children keep running or are cancelled, by `ChildAtParentEnd`.
 - A workflow run, its steps, its child runs and the runs of its end hooks have the retention of the root workflow run. See [Retention Config](/horsies/configuration/retention-config/#where-it-is-set).
 - A start runs the version that it names. A rerun runs the version of its source. A schedule fire runs the version that the schedule declares.
 - A durable function that returns stops its open steps. See [Open Steps When the Body Returns](/horsies/concepts/workflows/durable-functions/#open-steps-when-the-body-returns).

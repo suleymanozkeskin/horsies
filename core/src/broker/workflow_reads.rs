@@ -3558,8 +3558,8 @@ fn classify_failed_step(
 }
 
 /// The run end kind of the work of a step, from its typed outcome. A step
-/// that has not ended, one that ran no work (a skipped node) and a released
-/// child have none.
+/// that has not ended, one that ran no work (a skipped node) and a child
+/// that kept running have none.
 fn step_end_kind(
     state: WorkflowStepState,
     outcome: Option<&WorkflowStepOutcomeRead>,
