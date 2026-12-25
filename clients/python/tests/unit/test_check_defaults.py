@@ -182,7 +182,10 @@ def test_live_check_carries_static_findings_into_output_and_exit_code(
             return app
 
         monkeypatch.setattr(type(app.ops), 'check_live', fake_check_live)
-        monkeypatch.setattr(cli_mod, '_oldest_transaction_line', lambda _app: '[TRANSACTION] the line of the core')
+        def fake_oldest_transaction_line(_app: horsies.Horsies) -> str:
+            return '[TRANSACTION] the line of the core'
+
+        monkeypatch.setattr(cli_mod, '_oldest_transaction_line', fake_oldest_transaction_line)
         monkeypatch.setattr(cli_mod, 'check', fake_check)
         monkeypatch.setattr(cli_mod, 'load_app_object', fake_load)
         return cli_mod.main(['check', '--live', 'unused:APP'])

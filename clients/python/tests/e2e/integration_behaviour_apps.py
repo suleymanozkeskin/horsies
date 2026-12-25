@@ -297,7 +297,7 @@ def _build(
         **worker_kwargs,
     )
     if cluster is not None:
-        definitions = horsies.Definitions(tasks=definitions._tasks, workflows=definitions._workflows, cluster=cluster)
+        definitions = horsies.Definitions(tasks=definitions._tasks, workflows=definitions._workflows, cluster=cluster)  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
     created = horsies.AsyncHorsies.create(
         definitions,
         database=horsies.Database(url=environment.required_variable('DATABASE_URL')),

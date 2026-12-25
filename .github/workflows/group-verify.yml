@@ -763,11 +763,15 @@ jobs:
         id: ready
         run: echo "setup complete"
 
-      - name: Typecheck the package
+      - name: Typecheck the package, the tools and the tests
         id: pyright-clean
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         working-directory: clients/python
-        run: group-verify-step.sh pyright-clean uv run --no-sync pyright -p pyproject.toml horsies
+        run: >-
+          group-verify-step.sh pyright-clean
+          uv run --no-sync pyright -p pyproject.toml horsies tools
+          tests/*.py tests/docs_examples tests/e2e/generated tests/e2e/history
+          tests/extension tests/integration tests/typing tests/unit
 
       - name: Run the unit tests
         id: python-unit
