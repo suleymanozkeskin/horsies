@@ -243,8 +243,8 @@ pub async fn read_web_meta(web: &WebUi) -> WebUiResponse {
 
 ## Telemetry
 
-`Telemetry::new().logs(LogFormat::Json).metrics_port(9464).otlp_trace_endpoint("http://collector:4318")` goes in `Config::telemetry(..)`.
-Logs are text by default. The worker and its child processes write the records of the levels INFO, WARNING and ERROR to stderr. The metrics port binds on localhost only: run the scraper and each probe (`curl http://localhost:9464/livez`) beside the worker, in the same container or pod. A task attempt runs inside a span; `trace_id` of a run is captured from the context of the send.
+`Telemetry::new().logs(LogFormat::Json).metrics(MetricsEndpoint::new(9464)).otlp_trace_endpoint("http://collector:4318")` goes in `Config::telemetry(..)`.
+Logs are text by default. The worker and its child processes write the records of the levels INFO, WARNING and ERROR to stderr. The metrics endpoint listens on `localhost` by default: only the same container or pod reaches it. For a Prometheus on another host or a Kubernetes `httpGet` probe (`/livez`, `/readyz`), give the host: `MetricsEndpoint::new(9464).host("0.0.0.0")`. The endpoint has no authentication. A task attempt runs inside a span; `trace_id` of a run is captured from the context of the send.
 `app.ops().on_notice(handler)` and the feed carry run events for your own metrics.
 
 ## Run it on the test runtime
