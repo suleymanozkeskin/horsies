@@ -344,6 +344,63 @@ fn call_type_path(tokens: &[TokenTree]) -> Option<TokenStream> {
     type_path_of(tokens, &["call", "inline_call"])
 }
 
+/// What a call writes as `among`, the definitions that it can start.
+enum Among {
+    NotWritten,
+    /// The type path `X` of each `X::definition()` of the written list.
+    Listed(Vec<TokenStream>),
+    /// A value that is no written list of `X::definition()`.
+    NotReadable,
+}
+
+impl Among {
+    /// The `.among(..)` of the tokens of a call. Pure.
+    fn of(tokens: &[TokenTree]) -> Among {
+        let written = tokens.windows(3).find_map(|window| match window {
+            [dot, name, TokenTree::Group(arguments)]
+                if is_punct(Some(dot), '.')
+                    && ident_text(Some(name)).is_some_and(|name| name == "among") =>
+            {
+                Some(arguments.stream().into_iter().collect::<Vec<TokenTree>>())
+            }
+            _ => None,
+        });
+        match written.as_deref() {
+            None => Among::NotWritten,
+            Some([TokenTree::Group(list)]) if list.delimiter() == Delimiter::Bracket => {
+                let elements: Vec<TokenTree> = list.stream().into_iter().collect();
+                let paths: Option<Vec<TokenStream>> = elements
+                    .split(|token| is_punct(Some(token), ','))
+                    .filter(|element| !element.is_empty())
+                    .map(|element| type_path_of(element, &["definition"]))
+                    .collect();
+                match paths {
+                    Some(paths) if !paths.is_empty() => Among::Listed(paths),
+                    Some(_) | None => Among::NotReadable,
+                }
+            }
+            Some(_) => Among::NotReadable,
+        }
+    }
+
+    /// The `.among(..)` calls in `tokens`, at any depth: a list of calls writes them in its elements. Pure.
+    fn all_in(tokens: &[TokenTree]) -> Vec<Among> {
+        let mut found = Vec::new();
+        let mut pending = vec![tokens.to_vec()];
+        while let Some(level) = pending.pop() {
+            match Among::of(&level) {
+                Among::NotWritten => {}
+                written @ (Among::Listed(_) | Among::NotReadable) => found.push(written),
+            }
+            pending.extend(level.into_iter().filter_map(|token| match token {
+                TokenTree::Group(group) => Some(group.stream().into_iter().collect()),
+                TokenTree::Ident(_) | TokenTree::Punct(_) | TokenTree::Literal(_) => None,
+            }));
+        }
+        found
+    }
+}
+
 /// The type path `X` of the run `X::ref_of(..)` or `&X::ref_of(..)` at the start of `tokens`.
 fn run_type_path(tokens: &[TokenTree]) -> Option<TokenStream> {
     let borrowed = usize::from(is_punct(tokens.first(), '&'));
@@ -1075,8 +1132,18 @@ impl Scanner<'_> {
     /// The first argument of `start_steps`: each task that the list names is a task target. A list that names none is an
     /// unnamed call of `method` at `span`.
     fn read_step_list(&mut self, argument: &[TokenTree], method: &str, span: Span) {
-        let paths = self.call_type_paths_in(argument);
-        if paths.is_empty() {
+        let mut paths = self.call_type_paths_in(argument);
+        let mut is_readable = true;
+        for among in Among::all_in(argument) {
+            match among {
+                Among::Listed(listed) => listed
+                    .into_iter()
+                    .for_each(|path| add_path(&mut paths, path)),
+                Among::NotWritten => {}
+                Among::NotReadable => is_readable = false,
+            }
+        }
+        if paths.is_empty() || !is_readable {
             self.scan.unnamed_calls.push(UnnamedCall {
                 method: method.to_owned(),
                 target: StepTarget::Task,
@@ -1096,7 +1163,7 @@ impl Scanner<'_> {
     }
 
     /// The argument of a step method or a node method that names its target: `X::call(..)`, `X::inline_call(..)` or a name
-    /// that holds one gives a fact `X`: a task target for a step and for a task node (an inline step also gives an inline
+    /// that holds one, and each `X::definition()` of its `.among([..])`, gives a fact `X`: a task target for a step and for a task node (an inline step also gives an inline
     /// target), and a child target for a child call and for a child node (with or without end hooks). Any other argument
     /// is an unnamed call of `method` at `span`.
     fn read_step_target(
@@ -1106,20 +1173,29 @@ impl Scanner<'_> {
         method: &str,
         span: Span,
     ) {
-        let named = self.call_type_path_of(argument);
-        match (target, named) {
-            (StepTarget::Child, Some(type_path)) => self.scan.child_targets.push(type_path),
-            (StepTarget::Task, Some(type_path)) => self.scan.task_targets.push(type_path),
-            (StepTarget::InlineTask, Some(type_path)) => {
-                self.scan.inline_targets.push(type_path.clone());
-                self.scan.task_targets.push(type_path);
-            }
-            (StepTarget::Child | StepTarget::Task | StepTarget::InlineTask, None) => {
-                self.scan.unnamed_calls.push(UnnamedCall {
-                    method: method.to_owned(),
-                    target,
-                    span,
-                });
+        let written = self.call_type_path_of(argument);
+        let mut named: Vec<TokenStream> = written.into_iter().collect();
+        let mut is_readable = true;
+        match Among::of(argument) {
+            Among::Listed(listed) => listed
+                .into_iter()
+                .for_each(|path| add_path(&mut named, path)),
+            Among::NotWritten => {}
+            Among::NotReadable => is_readable = false,
+        }
+        if named.is_empty() || !is_readable {
+            self.scan.unnamed_calls.push(UnnamedCall {
+                method: method.to_owned(),
+                target,
+                span,
+            });
+        }
+        match target {
+            StepTarget::Child => self.scan.child_targets.extend(named),
+            StepTarget::Task => self.scan.task_targets.extend(named),
+            StepTarget::InlineTask => {
+                self.scan.inline_targets.extend(named.iter().cloned());
+                self.scan.task_targets.extend(named);
             }
         }
     }
@@ -1902,6 +1978,39 @@ mod tests {
         assert_eq!(tasks, ["Charge"]);
         assert_eq!(children, ["Settle"]);
         assert_eq!(unresolved, 0);
+    }
+
+    #[test]
+    fn the_definitions_of_among_are_the_targets_of_its_call() {
+        let (tasks, children, unresolved) = targets(
+            "{ ctx.run_step(pick(i).priority(3).among([Road::definition(), sea::Sea::definition()])).await; ctx.run_inline_step(quote(i).among([Quote::definition(),])).await; ctx.start_child(flow.among([Settle::definition()]), end).await; ctx.start_steps(items.map(|i| pick(i).among([Air::definition()])).collect()).await; }",
+        );
+        assert_eq!(tasks, ["Road", "sea :: Sea", "Quote", "Air"]);
+        assert_eq!(children, ["Settle"]);
+        assert_eq!(unresolved, 0);
+        let node = scan(
+            ImplKind::Graph,
+            "{ ctx.task_after(\"a\", pick(i).among([Road::definition()]), join); }",
+        );
+        assert_eq!(node.task_targets.len(), 1);
+        assert!(node.unnamed_calls.is_empty());
+    }
+
+    #[test]
+    fn an_among_that_is_no_written_list_of_definitions_leaves_the_call_unnamed() {
+        for among in [
+            "CARRIERS",
+            "carriers()",
+            "[]",
+            "[road]",
+            "[Road::definition(), sea]",
+        ] {
+            let (tasks, _children, unresolved) = targets(&format!(
+                "{{ ctx.run_step(pick(i).among({among})).await; }}"
+            ));
+            assert_eq!(tasks, Vec::<String>::new(), "{among}");
+            assert_eq!(unresolved, 1, "{among}");
+        }
     }
 
     #[test]
