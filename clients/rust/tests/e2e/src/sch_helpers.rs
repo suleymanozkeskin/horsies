@@ -38,7 +38,7 @@ pub fn fire_time(entry: &Fire) -> Timestamp {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FiredFire {
     pub fire_time: Timestamp,
-    pub run: horsies::RunId,
+    pub run_id: horsies::RunId,
     pub skipped_before: u32,
 }
 
@@ -80,11 +80,11 @@ pub async fn fires_of(app: &Client, name: &str, allowed: &[FireRefusalCode]) -> 
             ),
             Fire::Fired {
                 fire_time,
-                run_id: run,
+                run_id,
                 skipped_before,
             } => fired.push(FiredFire {
                 fire_time,
-                run,
+                run_id,
                 skipped_before,
             }),
         }

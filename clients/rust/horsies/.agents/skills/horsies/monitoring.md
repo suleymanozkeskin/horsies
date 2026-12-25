@@ -113,9 +113,9 @@ pub async fn list_not_completed(app: &Client) -> Result<Vec<RunSummary>, String>
 
 pub fn run_text(summary: &RunSummary) -> String {
     match summary {
-        RunSummary::Task(task) => format!("task {} {} {}", task.name, task.run, task.state),
+        RunSummary::Task(task) => format!("task {} {} {}", task.name, task.run_id, task.state),
         RunSummary::Workflow(workflow) => {
-            format!("workflow {} v{} {} {}", workflow.name, workflow.workflow_version, workflow.run, workflow.state)
+            format!("workflow {} v{} {} {}", workflow.name, workflow.workflow_version, workflow.run_id, workflow.state)
         }
     }
 }
@@ -265,7 +265,7 @@ pub async fn run_monitoring_example(database_url: &str) -> Result<(), Box<dyn st
         let failed = list_not_completed(app).await?;
         assert_eq!(failed.len(), 1);
         match &failed[0] {
-            RunSummary::Task(task) => assert_eq!(&task.run, run.id()),
+            RunSummary::Task(task) => assert_eq!(&task.run_id, run.id()),
             RunSummary::Workflow(_) => return Err("expected a task run".into()),
         }
         assert!(run_text(&failed[0]).contains("checked_job"));

@@ -411,7 +411,7 @@ fn run_l2_body_sync(
     case_id: String,
     hold_timeout_s: f64,
 ) -> Result<AttemptOutcomePayload, FaultError> {
-    let task_id = task_id_uuid(rt.run());
+    let task_id = task_id_uuid(rt.run_id());
     let attempt = rt.number();
     let token = rt.fencing_token();
     let attempt_i32 = to_i32(u64::from(attempt), "attempt")?;
@@ -532,7 +532,7 @@ fn run_l5_sync_body(
     hold_timeout_s: f64,
     mode_tag: &str,
 ) -> Result<AttemptOutcomePayload, FaultError> {
-    let task_id = task_id_uuid(rt.run());
+    let task_id = task_id_uuid(rt.run_id());
     let attempt = rt.number();
     let token = rt.fencing_token();
     let attempt_i32 = to_i32(u64::from(attempt), "attempt")?;
@@ -692,7 +692,7 @@ async fn run_l5_async_body(
     case_id: String,
     hold_timeout_s: f64,
 ) -> Result<AttemptOutcomePayload, FaultError> {
-    let task_id = task_id_uuid(rt.run());
+    let task_id = task_id_uuid(rt.run_id());
     let attempt = rt.number();
     let token = rt.fencing_token();
     let attempt_i32 = to_i32(u64::from(attempt), "attempt")?;

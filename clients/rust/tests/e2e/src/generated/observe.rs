@@ -348,7 +348,7 @@ async fn index_pass(
             let RunSummary::Workflow(child) = item else {
                 continue;
             };
-            let Some(path) = path_of_run.get(&child.run.to_string()) else {
+            let Some(path) = path_of_run.get(&child.run_id.to_string()) else {
                 return PassResult::Restart;
             };
             if let Some(handle) = found.get_mut(path) {
