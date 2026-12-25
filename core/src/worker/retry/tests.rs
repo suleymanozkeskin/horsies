@@ -1,6 +1,7 @@
 //! Pins of the retry rule.
 
 use super::*;
+use crate::catalog::BuiltInCode;
 
 /// A stored options text with this retry policy object.
 fn options_with_policy(policy: &str) -> String {

@@ -1782,7 +1782,7 @@ mod tests {
     use crate::core::value_codec::CodecRoot;
     use crate::test_support::sql;
     use crate::test_support::task_send_fixture::TaskSendFixture;
-    use crate::worker::probation::BlockedLoopCulprit;
+    use crate::worker::probation::{AttemptStuck, BlockedLoopCulprit};
     use crate::worker::retry::read_stored_options;
 
     /// A wake-up whose begin or end write failed while the worker still

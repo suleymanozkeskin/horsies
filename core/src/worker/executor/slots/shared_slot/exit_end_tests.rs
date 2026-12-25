@@ -24,7 +24,7 @@ use crate::catalog::SeatEndCode;
 use crate::events::LostClaimEnd;
 use crate::worker::cancel_router::StopCause;
 use crate::worker::executor::protocol::{
-    BlockedWhere, BodyEnd, CancelGraceMicros, ProcessId, RunRef, TaskTimeoutMicros,
+    BlockedWhere, BodyEnd, CancelGraceMicros, EndWork, ProcessId, RunRef, TaskTimeoutMicros,
 };
 use crate::worker::executor::slots::dispatch::{AttemptEnd, AttemptLog, BodyReturn};
 use crate::worker::executor::slots::scripted::{
