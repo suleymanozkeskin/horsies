@@ -34,7 +34,7 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::output_chunks::{
     read_output_chunks, OutputChunkData, ReadOutputChunksRequest, ReadOutputOutcome,
 };
-use crate::broker::registries::{ExecutionMode, WaitTarget, WorkflowForm};
+use crate::broker::registries::{ExecutionMode, TaskOptionsSpec, WaitTarget, WorkflowForm};
 use crate::catalog::{RunEndKind, WorkflowRunState};
 use crate::client::config::CheckedWorker;
 use crate::client::{ClientCore, SendsAndStarts};
@@ -97,9 +97,21 @@ struct Seen {
 
 /// Runs one relay task in a child of `kind` and reads what it reported.
 async fn run_in(kind: Kind) -> Seen {
+    run_with_output_limit(kind, None).await
+}
+
+/// As [`run_in`], for a task that declares the output limit `output_limit` in its stored options.
+async fn run_with_output_limit(kind: Kind, output_limit: Option<u64>) -> Seen {
     let tasks = [(kind.task, kind.mode)];
     let mut definitions = app_definitions(&tasks, Vec::new());
     definitions.tasks[0].published_value_names = vec![VALUE_NAME.to_owned()];
+    if let Some(bytes) = output_limit {
+        let declared = &mut definitions.tasks[0].options;
+        let mut options: Value =
+            serde_json::from_slice(&declared.encoded).expect("the stored options are JSON");
+        options["output_limit"] = json!(bytes);
+        *declared = TaskOptionsSpec::from_encoded(options.to_string().into_bytes());
+    }
     let worker = TestWorker::start_with(&kind.children, &tasks, definitions).await;
     let class = registered_class(&worker.database).await;
     let input = json!({"class": class, "name": VALUE_NAME}).to_string();
@@ -192,6 +204,40 @@ async fn each_attempt_operation_works_from_a_shared_async_child() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn each_attempt_operation_works_from_a_shared_thread_child() {
     assert_relayed(run_in(shared_thread()).await).await;
+}
+
+/// The worker holds the output limit that the task declared, for a child of each kind: the second
+/// chunk of the body would pass it, so the end marker takes its place, and the body goes on to its
+/// end. The body sees nothing of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_that_passes_its_output_limit_is_cut_there_and_goes_on() {
+    // the first chunk with its header byte and its row takes 124 bytes, both chunks take 241
+    const LIMIT: u64 = 200;
+    for kind in [isolated(RELAY_TASK), shared_async(), shared_thread()] {
+        let mode = kind.mode;
+        let seen = run_with_output_limit(kind, Some(LIMIT)).await;
+        assert_eq!(
+            seen.report["read"],
+            String::from_utf8_lossy(PUBLISHED).as_ref(),
+            "{mode:?}: the body went on after the cut: {}",
+            seen.report
+        );
+        let request = ReadOutputChunksRequest::new(seen.run, seen.class, 1, 0);
+        let read = read_output_chunks(&seen.worker.pool, StatementLog::Off, &request, None).await;
+        let ReadOutputOutcome::Chunks { chunks, .. } = read.expect("the chunks read") else {
+            panic!("{mode:?}: the leaf of the run exists");
+        };
+        let rows: Vec<_> = chunks.into_iter().map(|row| (row.seq, row.data)).collect();
+        assert_eq!(
+            rows,
+            [
+                (1, OutputChunkData::Decoded(FIRST_CHUNK.to_vec())),
+                (2, OutputChunkData::EndMarker),
+            ],
+            "{mode:?}"
+        );
+        let (_stopped, _children) = seen.worker.stop().await;
+    }
 }
 
 /// The bytes of a frame whose metadata is `meta` and whose body is empty.

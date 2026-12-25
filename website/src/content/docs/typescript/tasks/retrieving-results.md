@@ -331,7 +331,7 @@ A task declares a value with `definePublishedValue({ name, value })`, lists it i
 
 An attempt stores at most the output limit of its task: 1 GiB when the task names none. The limit counts the bytes of each chunk and 112 bytes for its row and index entry, so many small chunks reach it as few large ones do. A task sets its own limit with `outputLimit: OutputLimit.atMost(bytes)`, or none with `OutputLimit.UNLIMITED`.
 
-- The chunk that would pass the limit is not stored, and no later chunk of this attempt is. The body goes on: `attempt.output.write` gives no outcome, and horsies records the refused chunk with the code `OUTPUT_AFTER_LIMIT`.
+- The chunk that would pass the limit is not stored, and no later chunk of this attempt is. The body goes on: `attempt.output.write` gives no outcome, and horsies records the cut once with the code `OUTPUT_AFTER_LIMIT`.
 - The limit is for each attempt. A retry starts its own output from chunk 1.
 - `OUTPUT_CUT` says that the output of the attempt was cut and that every stored chunk was read. Read on with its `position`: the call then waits for the next attempt or the end of the run.
 - With no limit the output of an attempt is cut only before chunk number 2,147,483,647.

@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 
 import horsies
-from horsies import AsyncAttempt, Definitions, Execution, GraphBuilder, GraphEnd, Ok, TaskResult
+from horsies import AsyncAttempt, Execution, GraphBuilder, GraphEnd, Ok, TaskResult
 
 
 @dataclass(frozen=True)

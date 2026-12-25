@@ -78,7 +78,7 @@ impl AttemptOwnOperation for WriteOutput {
 ///
 /// Writes one row to the output table of the run and commits it: the chunk, or the
 /// end marker when the chunk would pass the output limit of the task. After that a write
-/// of the attempt is refused with no statement. A failure before the commit leaves no row; a lost
+/// of the attempt does nothing: no statement, and no record of its own. A failure before the commit leaves no row; a lost
 /// reply may hide a committed row.
 async fn write_chunk(
     operation: WriteOutput,
@@ -92,7 +92,8 @@ async fn write_chunk(
         operation.run.run,
     )?;
     if on.cut_outputs().holds(&attempt.fence) {
-        return output_answer(AppendOutputOutcome::OutputEnded);
+        // The write that met the cut was recorded; a body that goes on writing records no more.
+        return Ok(());
     }
     let pools = on.open_pools().map_err(|error| error.failure(&SITE))?;
     let request = AppendOutputChunkRequest {
@@ -113,6 +114,17 @@ async fn write_chunk(
     match &outcome {
         AppendOutputOutcome::CutHere { .. } | AppendOutputOutcome::OutputEnded => {
             on.cut_outputs().remember(attempt.fence);
+        }
+        AppendOutputOutcome::TableFull { leaf_name } => {
+            on.cut_outputs().remember(attempt.fence);
+            tracing::error!(
+                task_run_id = %attempt.fence.task_run_id,
+                attempt = attempt.fence.attempt,
+                table = leaf_name.as_str(),
+                cause = "54000",
+                "the table {leaf_name} of the live output is full: PostgreSQL adds no block to it. \
+                 The output of this attempt ends here with no end marker, and the body goes on",
+            );
         }
         AppendOutputOutcome::Appended { .. }
         | AppendOutputOutcome::AttemptNotRunning
