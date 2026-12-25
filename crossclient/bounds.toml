@@ -307,17 +307,6 @@ uses = [
   { language = "core", file = "core/src/workflow_engine/hooks/input_text.rs", name = "END_HOOK_INPUT_TEXT_VERSION", expr = "2" },
 ]
 
-[[bound]]
-name = "MICROSECOND_TIMESTAMP_THRESHOLD"
-value = 10000000000000
-unit = "threshold"
-kind = "ENGINE_TUNING"
-status = "open"
-question = "TypeScript `parseDateOpt` reads a wire number above 1e13 as epoch microseconds and one at or below it as epoch milliseconds. The core states the unit of every timestamp, so the guess stands in for a fact; a number that is no timestamp becomes epoch 0. Decide: read the unit from the wire form and make a missing unit a defect."
-uses = [
-  { language = "typescript", file = "clients/typescript/horsies/src/engine/schema.ts", name = "MICROSECOND_TIMESTAMP_THRESHOLD", expr = "1e13" },
-]
-
 # ---------------------------------------------------------------------------------------------------------------------
 # Resources and timings of the client processes (Python worker child, TypeScript child host and bridge)
 # ---------------------------------------------------------------------------------------------------------------------
@@ -1105,13 +1094,6 @@ values = [2]
 reason = "Python's code position table has one row per two bytes of wordcode: `f_lasti // 2` selects the row."
 
 [[structural]]
-language = "typescript"
-file = "clients/typescript/horsies/src/engine/body_end.ts"
-scopes = ["reasonExtraDataText", "endedAtMicros"]
-values = [1000]
-reason = "Unit factor: microseconds per millisecond."
-
-[[structural]]
 language = "python"
 file = "clients/python/horsies/_app.py"
 scopes = ["decode_serve_outcome"]
@@ -1384,38 +1366,10 @@ reason = "Unit factors: seconds per minute, hour and day."
 
 [[structural]]
 language = "typescript"
-file = "clients/typescript/horsies/src/engine/definitions.ts"
-scopes = ["makeSchedulePattern.fireTimes"]
+file = "clients/typescript/horsies/src/engine/wire_convert.ts"
+scopes = ["nanosToInstant"]
 values = ["1000n"]
-reason = "Unit factor: microseconds per millisecond."
-
-[[structural]]
-language = "typescript"
-file = "clients/typescript/horsies/src/engine/results.ts"
-scopes = ["instantOf"]
-values = [1000]
-reason = "Unit factor: microseconds per millisecond."
-
-[[structural]]
-language = "typescript"
-file = "clients/typescript/horsies/src/engine/wire_convert.ts"
-scopes = ["microsToDate", "dateToMicros"]
-values = [1000]
-reason = "Unit factor: microseconds per millisecond."
-
-[[structural]]
-language = "typescript"
-file = "clients/typescript/horsies/src/engine/wire_convert.ts"
-scopes = ["nanosToDate"]
-values = ["1000000n"]
-reason = "Unit factor: nanoseconds per millisecond."
-
-[[structural]]
-language = "typescript"
-file = "clients/typescript/horsies/src/engine/schema.ts"
-scopes = ["parseDateOpt"]
-values = [1000]
-reason = "Unit factor: microseconds per millisecond."
+reason = "Unit factor: nanoseconds per microsecond."
 
 [[structural]]
 language = "typescript"
@@ -1483,7 +1437,7 @@ reason = "The ISO 8601 text form: field widths (a 4-digit year, 2-digit fields, 
 [[structural]]
 language = "typescript"
 file = "clients/typescript/horsies/src/engine/value_kinds.ts"
-scopes = ["MICROS_PER_SECOND", "MICROS_PER_DAY", "InstantValue.toDate", "fromDate", "instantText"]
+scopes = ["MICROS_PER_SECOND", "MICROS_PER_DAY", "InstantValue.toDate", "fromDate", "exactMicros", "instantText"]
 values = ["1000000n", "86400000000n", "1000n", "60n", "3600n"]
 reason = "Unit factors as bigints: microseconds per second, per day and per millisecond; seconds per minute and per hour."
 
@@ -1570,13 +1524,6 @@ file = "clients/typescript/horsies/src/check/unlisted_sends.ts"
 scopes = ["declaredDefinition"]
 values = [2, 3]
 reason = "The groups 2 and 3 of a pattern: the name in double quotes, or in single quotes."
-
-[[structural]]
-language = "typescript"
-file = "clients/typescript/horsies/src/tools/command-texts.ts"
-scopes = ["stoppedWorkerLine"]
-values = [3]
-reason = "A count of milliseconds below one second has at most three digits."
 
 [[structural]]
 language = "typescript"

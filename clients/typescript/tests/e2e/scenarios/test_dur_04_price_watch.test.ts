@@ -199,8 +199,8 @@ describe("DUR-04 recorded time ids values and change waits survive a crash and a
           const endAt = mix.endEventTime(await invariants.history(app, run));
           const t0Date = watch.t0.toDate();
 
-          assert.ok(state.value.startedAt.getTime() <= t0Date.getTime(), `${state.value.startedAt.toISOString()} > ${t0Date.toISOString()}`);
-          assert.ok(t0Date.getTime() <= endAt.getTime(), `${t0Date.toISOString()} > ${endAt.toISOString()}`);
+          assert.ok(state.value.startedAt.toDate().getTime() <= t0Date.getTime(), `${state.value.startedAt.toDate().toISOString()} > ${t0Date.toISOString()}`);
+          assert.ok(t0Date.getTime() <= endAt.toDate().getTime(), `${t0Date.toISOString()} > ${endAt.toDate().toISOString()}`);
 
           // outcome_everywhere.
           await invariants.checkWorkflowEnd(app, run, "COMPLETED", end);

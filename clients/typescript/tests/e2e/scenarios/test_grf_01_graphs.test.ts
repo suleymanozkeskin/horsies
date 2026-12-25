@@ -227,7 +227,7 @@ function stepView(step: H.StepFacts): unknown {
     node: step.node,
     kind: step.kind,
     state: step.state,
-    recordedAt: step.recordedAt.toISOString(),
+    recordedAt: step.recordedAt.toDate().toISOString(),
     text: step.text,
   };
 
@@ -236,7 +236,7 @@ function stepView(step: H.StepFacts): unknown {
   }
 
   if (step.state === "RELEASED") {
-    return { ...base, child: step.child.toText(), releasedAt: step.releasedAt.toISOString() };
+    return { ...base, child: step.child.toText(), releasedAt: step.releasedAt.toDate().toISOString() };
   }
 
   const run = step.run.kind === "RUN"
