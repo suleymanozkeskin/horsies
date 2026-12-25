@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { Definitions, Duration, Queue, Retention, Retry, TestRuntime, defineTask, h, implement, ok } from "../../horsies/src/index.ts";
+import { Definitions, Duration, Queue, Retention, Retry, TestRuntime, defineTask, h, ignore, implement, ok } from "../../horsies/src/index.ts";
 import { assertKind, assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
@@ -42,10 +42,10 @@ describe("app.withGiveUpAfter", () => {
       const oneTry = runtime.app.withGiveUpAfter(Duration.seconds(0));
 
       runtime.loseNextReply("SEND");
-      assertKind(await oneTry.send(Echo, { n: 1 }), "MAYBE_SENT");
+      ignore(assertKind(await oneTry.send(Echo, { n: 1 }), "MAYBE_SENT"));
 
       runtime.loseNextReply("SEND");
-      assertKind(await runtime.app.send(Echo, { n: 2 }), "SENT");
+      ignore(assertKind(await runtime.app.send(Echo, { n: 2 }), "SENT"));
     });
   });
 
@@ -54,7 +54,7 @@ describe("app.withGiveUpAfter", () => {
       const oneTry = runtime.app.withGiveUpAfter(Duration.seconds(0));
 
       runtime.loseNextReply("PAUSE_QUEUE");
-      assertKind(await oneTry.queues.pause(QUEUE.name, { reason: "one try" }), "MAYBE_APPLIED");
+      ignore(assertKind(await oneTry.queues.pause(QUEUE.name, { reason: "one try" }), "MAYBE_APPLIED"));
 
       runtime.loseNextReply("PAUSE_QUEUE");
       const repeated = await runtime.app.queues.pause(QUEUE.name, { reason: "repeated" });

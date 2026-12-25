@@ -13,8 +13,9 @@ describe("the bound of app.withGiveUpAfter", () => {
     assert.equal(giveUpMicros(Duration.seconds(2)), 2_000_000n);
   });
 
-  it("is a defect below zero, below a microsecond, and above what the core holds", () => {
-    for (const bound of [Duration.microseconds(-1), Duration.microseconds(0.5), Duration.microseconds(2 ** 64)]) {
+  it("is a defect below zero and below a microsecond", () => {
+    // A `Duration` holds safe integers only, so it cannot be above what the core holds.
+    for (const bound of [Duration.microseconds(-1), Duration.microseconds(0.5)]) {
       assert.throws(() => giveUpMicros(bound), HorsiesDefect);
     }
   });

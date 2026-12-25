@@ -10,7 +10,7 @@ import json
 import sys
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import timedelta
-from typing import TYPE_CHECKING, Any, Final, Literal, assert_never, cast
+from typing import TYPE_CHECKING, Any, Literal, assert_never, cast
 
 import horsies._core as _core
 from horsies._catalog.defaults import GIVE_UP_AFTER_MAXIMUM_MICROSECONDS
