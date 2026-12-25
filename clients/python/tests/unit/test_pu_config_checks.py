@@ -779,7 +779,8 @@ def test_a_count_above_32_bits_is_a_problem_of_its_setting_and_not_a_raise(path:
 def test_the_counts_of_the_settings_are_the_numbers_that_the_bridge_reads_with_32_bits() -> None:
     source = (Path(__file__).parents[2] / 'bridge' / 'src' / 'parse_config.rs').read_text(encoding='utf-8')
     read_with_32_bits = set(re.findall(r'(?:req|opt)_u32\(&?\w+, "(\w+)"\)', source))
-    assert read_with_32_bits - {'line', 'column'} == WIRE_COUNT_FIELDS
+    # A line and a column are no settings; a port has a smaller bound of its own.
+    assert read_with_32_bits - {'line', 'column', 'port'} == WIRE_COUNT_FIELDS
     assert {path.rsplit('.', 1)[-1] for path in UNREADABLE_COUNTS} == WIRE_COUNT_FIELDS
 
 

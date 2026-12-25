@@ -99,7 +99,11 @@ async def _async_hold(attempt: horsies.AsyncAttempt, value: str) -> horsies.Task
 )
 async def _async_hold_flow(ctx: horsies.AsyncWorkflowContext, value: str) -> horsies.WorkflowResult[str]:
     """Runs `_async_hold` as an inline step and gives how it ended."""
-    return horsies.Ok(f'{await ctx.run_inline_step(_async_hold, value)}')
+    match await ctx.run_inline_step(_async_hold, value):
+        case horsies.NotCompleted(reason=reason):
+            return horsies.Ok(f'{reason}')
+        case other:
+            return horsies.Ok(f'other outcome {other}')
 
 
 def _held_until_a_stop(attempt: horsies.Attempt) -> str:
