@@ -3,7 +3,7 @@
 
 use horsies::{
     AttemptEnd, AttemptFacts, BatchSendOutcome, BatchSendReason, CancelScope, Client,
-    CommandOutcome, RunEndKind, SendBatchTransient, SignalOutcome, TaskRunOpenCode, TaskRunStatus,
+    CommandOutcome, RunEndKind, SendBatchTransient, SignalOutcome, TaskRunOpenCode, TaskRunState,
     WakeUpEndCode,
 };
 use horsies_e2e::harness::{Scenario, WorkerRef, live_worker_id, producer, wait_until};
@@ -51,8 +51,8 @@ async fn open_gate(url: &str, gate: &str) {
 async fn open_code(app: &Client, run: &PlaceTaskRef) -> TaskRunOpenCode {
     let state = app.state(run).await.expect("the state of a task run");
     match state.state {
-        TaskRunStatus::Open(open) => open.code,
-        TaskRunStatus::Ended(ended) => panic!("{} ended: {ended:?}", run.id()),
+        TaskRunState::Open(open) => open.code,
+        TaskRunState::Ended(ended) => panic!("{} ended: {ended:?}", run.id()),
     }
 }
 

@@ -258,7 +258,7 @@ async def test_a_later_task_reads_which_node_of_a_failed_child_graph_did_not_com
     assert end == horsies.Completed(ChildFacts(failed=True, not_completed=('only',), total=1))
 
 
-async def _task_state(runtime: horsies.TestRuntime, ref: horsies.AnyTaskRunRef) -> horsies.TaskRunState:
+async def _task_state(runtime: horsies.TestRuntime, ref: horsies.AnyTaskRunRef) -> horsies.TaskRunFacts:
     found = await runtime.app.state(ref)
     assert isinstance(found, horsies.Found), found
     return found.value
