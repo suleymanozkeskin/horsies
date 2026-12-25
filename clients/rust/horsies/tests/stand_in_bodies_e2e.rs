@@ -367,6 +367,37 @@ async fn a_stand_in_whose_output_panics_at_its_encode_ends_its_attempt_as_an_unh
     scope.expect("the test runtime opens and closes");
 }
 
+/// No stop reaches the stand-in of a queued task: its wait for one goes on until the body drops it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_wait_for_a_stop_request_of_a_queued_stand_in_does_not_end() {
+    let database = TestDatabase::create().await;
+    let scope: Result<(), TestRuntimeReason> = TestRuntime::run(
+        definitions(),
+        TestSettings::new(database.url().to_owned()),
+        async |runtime| {
+            runtime.with_body::<Charge, _, _>(|attempt, input| async move {
+                let wait = Duration::from_millis(200);
+                match tokio::time::timeout(wait, attempt.wait_stop_request()).await {
+                    Ok(stop) => Err(stop.into()),
+                    Err(_no_stop_came) => Ok(input),
+                }
+            });
+            let run = sent(runtime.app().send(Charge::call(7)).await);
+            let _steps = runtime
+                .run_until_idle(50)
+                .await
+                .expect("the engine is idle");
+            match runtime.app().wait(&run, Duration::ZERO).await {
+                Ok(WaitAnswer::Completed(charged)) => assert_eq!(charged, 7),
+                other => panic!("the run completes: {other:?}"),
+            }
+            Ok(())
+        },
+    )
+    .await;
+    scope.expect("the test runtime opens and closes");
+}
+
 /// How long the stand-in of [`Hold`] waits for a stop: longer than the timeout of its step.
 const LONGEST_HOLD: Duration = Duration::from_secs(10);
 

@@ -21,7 +21,7 @@ Give the full URL of the OTLP/HTTP traces route of your Collector or backend. `a
 import os
 from datetime import timedelta
 
-from horsies import AsyncHorsies, Database, Err, Ok, SharedAsyncProcesses, Telemetry, Worker
+from horsies import AsyncHorsies, Database, Err, MetricsEndpoint, Ok, SharedAsyncProcesses, Telemetry, Worker
 
 from tasks import DEFINITIONS
 
@@ -31,7 +31,7 @@ WORKER = Worker(
 )
 
 TELEMETRY = Telemetry(
-    metrics_port=9464,
+    metrics=MetricsEndpoint(port=9464),
     otlp_trace_endpoint="http://localhost:4318/v1/traces",
 )
 

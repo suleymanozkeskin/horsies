@@ -15,6 +15,9 @@ use crate::workflow::{
 /// The body function of a task impl.
 const BODY_FUNCTION: &str = "run";
 
+/// The methods of the attempt that give the stop request.
+const STOP_REQUEST_METHODS: [&str; 2] = ["stop_request", "wait_stop_request"];
+
 /// True when the impl head (`impl .. Trait for Type`) names `Task` or `BlockingTask`.
 fn names_task_trait(head: &[TokenTree]) -> bool {
     let Some(impl_at) = head
@@ -54,7 +57,7 @@ fn stop_request_use(items: &[TokenTree]) -> &'static str {
                 continue;
             };
             let is_member = is_punct(at.checked_sub(1).and_then(|before| tokens.get(before)), '.');
-            if is_member && name == "stop_request" {
+            if is_member && STOP_REQUEST_METHODS.contains(&name.as_str()) {
                 return "Read";
             }
             if !is_member && attempt.as_ref() == Some(&name) {
@@ -170,6 +173,7 @@ mod tests {
         for body in [
             "loop { if let StopRequestAnswer::StopRequested(stop) = attempt.stop_request() { return stop; } }",
             "let current = attempt.clone(); spawn(move || matches!(current.stop_request(), Asked(_)))",
+            "select! { stop = attempt.wait_stop_request() => Err(stop.into()), end = work(value) => end }",
         ] {
             assert_eq!(used(body), "Read", "{body}");
         }

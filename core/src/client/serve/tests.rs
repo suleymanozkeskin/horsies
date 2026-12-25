@@ -114,7 +114,7 @@ fn client_from_with_exit(
         scheduler: crate::client::SchedulerSettings::NoScheduler,
         telemetry: crate::client::TelemetrySettings {
             logs: crate::client::LogFormat::Text,
-            metrics: crate::client::MetricsPort::Off,
+            metrics: crate::client::MetricsEndpoint::NoMetricsEndpoint,
             otlp_trace: crate::client::OtlpEndpoint::Off,
         },
         codec: crate::worker::from_manifest::AppCodec::PlainValues,
