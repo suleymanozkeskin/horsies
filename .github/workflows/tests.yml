@@ -674,6 +674,9 @@ jobs:
       # of the core with its tests needs less memory (.github/scripts/add-swap.sh).
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       CARGO_PROFILE_TEST_DEBUG: line-tables-only
+      # One build folder for the workspace and the crates outside it, so a crate
+      # reuses what the steps before it compiled.
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
     services:
       postgres:
         image: postgres:16
@@ -748,23 +751,10 @@ jobs:
       - name: Test the core derives
         run: cargo test -p horsies-core-derive
 
-      # The core tests run in parallel and can exceed the default
-      # max_connections of 100. ALTER SYSTEM takes effect at the restart.
-      - name: Raise max_connections of the test server to 300
+      - name: Set the test server up
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
-        run: |
-          docker exec "$POSTGRES_CONTAINER" psql -U postgres -c "ALTER SYSTEM SET max_connections = 300"
-          docker restart "$POSTGRES_CONTAINER"
-          for attempt in $(seq 1 30); do
-            if docker exec "$POSTGRES_CONTAINER" pg_isready -U postgres -q; then
-              docker exec "$POSTGRES_CONTAINER" psql -U postgres -Atc "SHOW max_connections"
-              exit 0
-            fi
-            sleep 1
-          done
-          echo "the test server accepts no connection 30 s after its restart" >&2
-          exit 1
+        run: .github/scripts/prepare-test-server.sh "$POSTGRES_CONTAINER"
 
       # The core's tests create one database per test on the server of
       # HORSIES_TEST_DATABASE_URL (core/src/test_support/database.rs).
@@ -797,7 +787,7 @@ jobs:
         if: ${{ success() || (inputs.report_every_job && !cancelled()) }}
         env:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
-        run: cargo test -p horsies --features tokio-postgres,sqlx --lib --tests --no-fail-fast -- --test-threads 1
+        run: cargo test -p horsies --features tokio-postgres,sqlx --lib --tests --no-fail-fast -- --test-threads 4
 
       # The test crates of the client outside the workspace. Each has its own
       # Cargo.toml and Cargo.lock: --locked keeps the lock file as committed.
@@ -812,12 +802,6 @@ jobs:
         env:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
         run: cargo test --locked --no-fail-fast --manifest-path clients/rust/tests/acme-billing/Cargo.toml -- --test-threads 1
-
-      - name: Test the queue guard of task registration
-        if: ${{ success() || (inputs.report_every_job && !cancelled()) }}
-        env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
-        run: cargo test --locked --no-fail-fast --manifest-path clients/rust/tests/queue_mismatch/Cargo.toml -- --test-threads 1
 
       # The held-out programs are compile checks: each member builds against the client.
       - name: Check the held-out programs
@@ -836,7 +820,7 @@ jobs:
         if: ${{ success() || (inputs.report_every_job && !cancelled()) }}
         env:
           P2_CARGO: ${{ github.workspace }}/.github/scripts/surface-cargo.sh
-          P2_TARGET_DIR: ${{ runner.temp }}/surface-target
+          P2_TARGET_DIR: ${{ github.workspace }}/target
         run: cargo test --locked --manifest-path clients/rust/tests/surface/Cargo.toml -- --test-threads 1
 
       - name: Cancel the run, because this job is red
@@ -896,11 +880,66 @@ jobs:
           gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
 
 
+  # The program of the unit tests of the core, compiled once for every part of
+  # the job core-tests.
+  core-tests-build:
+    needs: scope
+    if: needs.scope.outputs.run_rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      actions: write
+    env:
+      # See the job `rust`.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - name: Cache Cargo builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Add swap for the compile of the core tests
+        run: .github/scripts/add-swap.sh
+
+      - name: Compile and pack the unit tests of the core
+        run: .github/scripts/build-core-tests.sh "$RUNNER_TEMP/core-tests/core-tests.tar.zst"
+
+      - name: Upload the test program
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: core-tests-program
+          path: ${{ runner.temp }}/core-tests/core-tests.tar.zst
+          if-no-files-found: error
+          # The archive is compressed.
+          compression-level: 0
+          # A job that is started again on a later day needs the program.
+          retention-days: 7
+
+      - name: Cancel the run, because this job is red
+        if: ${{ failure() && !inputs.report_every_job }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB: ${{ github.job }}
+        # A run of a fork has no right to cancel; it goes on.
+        run: |
+          echo "::error::the job $JOB is red, so the run ends here"
+          gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
+
+
   # The unit tests of the core, in parts that run at the same time: one runner
   # needs more than an hour for all of them. A part skips what the parts above
   # it run, and the last part skips only that, so every test is in one part.
   core-tests:
-    needs: scope
+    needs: [scope, core-tests-build]
     if: needs.scope.outputs.run_rust == 'true'
     runs-on: ubuntu-latest
     strategy:
@@ -943,10 +982,6 @@ jobs:
     permissions:
       contents: read
       actions: write
-    env:
-      # See the job `rust`.
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
-      CARGO_PROFILE_TEST_DEBUG: line-tables-only
     services:
       postgres:
         image: postgres:${{ matrix.postgres }}
@@ -966,41 +1001,21 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install the Rust toolchain
-        run: |
-          rustup toolchain install
-          rustc --version
-
-      - name: Cache Cargo builds
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-
-      # As in the job `rust`: the tests can exceed the default of 100.
-      - name: Raise max_connections of the test server to 300
+      - name: Set the test server up
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
-        run: |
-          docker exec "$POSTGRES_CONTAINER" psql -U postgres -c "ALTER SYSTEM SET max_connections = 300"
-          docker restart "$POSTGRES_CONTAINER"
-          for attempt in $(seq 1 30); do
-            if docker exec "$POSTGRES_CONTAINER" pg_isready -U postgres -q; then
-              docker exec "$POSTGRES_CONTAINER" psql -U postgres -Atc "SHOW max_connections"
-              exit 0
-            fi
-            sleep 1
-          done
-          echo "the test server accepts no connection 30 s after its restart" >&2
-          exit 1
+        run: .github/scripts/prepare-test-server.sh "$POSTGRES_CONTAINER"
 
-      - name: Add swap for the compile of the core tests
-        run: .github/scripts/add-swap.sh
-
-      - name: Compile the core with its unit tests
-        run: cargo test -p horsies-core --features web,metrics-endpoint --lib --no-run
+      - name: Download the test program
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: core-tests-program
+          path: ${{ runner.temp }}/core-tests
 
       - name: Test the core
         env:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies-core
-        run: cargo test -p horsies-core --features web,metrics-endpoint --lib -- --test-threads ${{ matrix.part.threads }} ${{ matrix.part.tests }}
+        run: .github/scripts/run-core-tests.sh "$RUNNER_TEMP/core-tests/core-tests.tar.zst" --test-threads ${{ matrix.part.threads }} ${{ matrix.part.tests }}
 
       - name: Cancel the run, because this job is red
         if: ${{ failure() && !inputs.report_every_job }}
@@ -1197,6 +1212,11 @@ jobs:
           path: clients/typescript/bridge/horsies.linux-x64-gnu.node
           if-no-files-found: error
           retention-days: 7
+
+      - name: Set the test server up
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: .github/scripts/prepare-test-server.sh "$POSTGRES_CONTAINER"
 
       # Each runtime runs the native tests on its own new, empty database:
       # the tests of one runtime never see the rows of the other.

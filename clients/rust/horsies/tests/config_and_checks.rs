@@ -3365,6 +3365,16 @@ fn isolated_takes_default_cancel_grace_only_when_not_leave_to_body() {
 }
 
 #[test]
+fn a_worker_of_definitions_with_no_queue_is_refused_at_create() {
+    let err = Client::create(Definitions::new(), full_worker_config())
+        .expect_err("a worker that serves no queue is refused");
+    assert!(
+        has_code(&err, CheckProblemCode::WorkerServesNoQueue),
+        "{err:?}"
+    );
+}
+
+#[test]
 fn a_schedule_set_name_outside_its_bound_is_one_name_invalid() {
     for size in [0, 256] {
         let (at_check, at_create) = refused_at_check_and_create(|| {

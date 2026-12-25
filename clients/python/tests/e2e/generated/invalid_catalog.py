@@ -46,6 +46,10 @@ def graph_problem_codes() -> dict[str, str]:
     return {variant: code for variant, code in CODE_ARM.findall(arms)}
 
 
+VARIANTS_WITH_THE_CODE_OF_A_CAUSE: Final = frozenset({'SignalWaitMatchKeyRefused'})
+"""The variants whose start code is the one of the cause that they hold, so `code()` names none for them."""
+
+
 def check_code_origins() -> dict[str, str]:
     """The origin (`CoreStatic`, `Client`, `Live`) of each check problem code, by the text of the code."""
     found = ORIGIN_ARM.findall(CHECK_ORIGIN.read_text())
@@ -57,11 +61,13 @@ def all_check_codes() -> frozenset[str]:
 
 
 def check_codes_met() -> frozenset[str]:
-    """The check codes that some mutation expects (a refusal of `check` and `create`, or an accepted-against-spec value)."""
+    """The check codes that some mutation expects: a refusal of `check` and `create`, a finding, or an accepted-against-spec value."""
     met: set[str] = set()
     for graph in GRAPH_MUTATIONS:
         if isinstance(graph.check, Refuses):
             met |= graph.check.codes
+        if isinstance(graph.check, Passes):
+            met |= graph.check.findings
         if isinstance(graph.start, StartQuarantined) and graph.start.codes == frozenset({'NODE_DEFINITION_NOT_IN_DEFINITIONS'}):
             met |= graph.start.codes
     for definition in DEFINITION_MUTATIONS:
@@ -82,6 +88,7 @@ def graph_variants_met() -> frozenset[str]:
 
 BUILDER_NEVER_MAKES: Final = 'the builder of the palette graph cannot make it: '
 GRAMMAR_HAS_NONE: Final = 'the case grammar has no production that makes it: '
+PALETTE_PICKS_THE_SIGNAL: Final = 'the palette takes the signal class by the match key of the case: a wait with a key names the signal that requires one, a wait without a key the one that takes none (`tests/integration/test_signal_match_key_rule.py` has the refusals)'
 
 NOT_MET_GRAPH_VARIANTS: Final[dict[str, str]] = {
     'CheckInputsEmpty': 'the check input list is the one input of the mutated graph; a palette with no check input is a palette, not a generated program',
@@ -98,6 +105,8 @@ NOT_MET_GRAPH_VARIANTS: Final[dict[str, str]] = {
     'InvalidDeadline': GRAMMAR_HAS_NONE + 'a deadline on a task node or a child node',
     'SignalWaitEndRequestForbidden': GRAMMAR_HAS_NONE + 'the signal `horsies.end_request` (the signal names of the grammar are `GenNote`, `GenTight`, `GenAsk`)',
     'SignalWaitNameEmpty': BUILDER_NEVER_MAKES + 'a signal wait takes a signal class, and the class decorator refuses an empty name',
+    'SignalWaitMatchKeyRefused': PALETTE_PICKS_THE_SIGNAL,
+    'NodeDefinitionNotInCandidates': GRAMMAR_HAS_NONE + 'a node call with `among` (each task call of the palette names its task)',
     'RunLimitFieldIsNodeReference': GRAMMAR_HAS_NONE + 'a task keyed by an input field (the palette has no field-keyed run limit)',
     'InvalidStaticInput': BUILDER_NEVER_MAKES + 'the client encodes every static input itself',
     'BuilderRaised': 'met by `dependency_on_a_node_that_is_not_there_yet` through the client code `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT` and the quarantine `WORKFLOW_CODE_RAISED`; the core variant is made by a builder of the core, none exists',
@@ -124,6 +133,7 @@ NOT_MET_CHECK_CODES: Final[dict[str, str]] = {
             'WORKER_HAS_NO_CHILD_PROCESSES',
             'WORKER_HAS_NO_SEAT_FOR_TASK_MODE',
             'WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS',
+            'WORKER_HAS_NO_SCHEDULER',
             'WORKER_SERVES_NO_QUEUE',
             'WORKFLOW_POLICY_MISSING',
             'QUEUE_NAME_REPEATED',
@@ -144,6 +154,9 @@ NOT_MET_CHECK_CODES: Final[dict[str, str]] = {
     'RUN_LIMIT_WAIT_CYCLE': NOT_BUILT + '; limits that wait for each other through runs',
     'SCHEDULE_LIMIT_KEY_INVALID': GRAMMAR_HAS_NONE + 'a schedule of a task keyed by an input field (the palette has no field-keyed run limit)',
     'SCHEDULE_INPUT_TOO_LARGE': NOT_BUILT + '; a schedule input above the stored value limit',
+    'SIGNAL_MATCH_KEY_MISSING': PALETTE_PICKS_THE_SIGNAL,
+    'SIGNAL_MATCH_KEY_NOT_TAKEN': PALETTE_PICKS_THE_SIGNAL,
+    'NODE_DEFINITION_NOT_IN_CANDIDATES': GRAMMAR_HAS_NONE + 'a node call with `among`',
     'APP_IMPORT_RAISED': 'raised by `horsies check <locator>` when the import of the app module raises; it needs a module file, not a definitions object',
     'BODY_SCAN_BOUND_REACHED': NOT_BUILT + '; a body above the scan bounds of the client',
     'CHILD_NESTING_CANNOT_END': NOT_BUILT + '; a chain of graph child nodes that names itself without a `waits_for` (the palette builds finite graphs)',
