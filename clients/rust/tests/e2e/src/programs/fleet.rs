@@ -153,7 +153,7 @@ macro_rules! fleet_program {
         fleet_program!(@program $module, $execution, $supervisor_signals, true, run_inline_step, inline_call);
     };
     ($module:ident, $execution:expr, $supervisor_signals:tt, false) => {
-        fleet_program!(@program $module, $execution, $supervisor_signals, false, run_step, call);
+        fleet_program!(@program $module, $execution, $supervisor_signals, false, run_step, step_call);
     };
     (
         @program $module:ident, $execution:expr, $supervisor_signals:tt, $inline_checkpoint:tt,
