@@ -57,8 +57,11 @@ where
             CoreInvalidCallCode::TextOfAnotherKind,
             "the text is of a call with a key: the same call again repairs it".to_owned(),
         )),
-        // A text with no key fact is of an operator command, which each parse call refuses.
-        Ok(LostCallKey::Unkeyed) | Err(_) => Ok(repeat),
+        Ok(LostCallKey::Unkeyed) => Ok(repeat),
+        Err(error) => Err(crate::link::refused_parse(
+            error.invalid_call_code(),
+            error.to_string(),
+        )),
     }
 }
 

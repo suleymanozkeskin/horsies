@@ -266,6 +266,13 @@ export function isWireReason(wire: WireRefusal): wire is Reason {
   return wire.kind !== "KEY_CONFLICT" && wire.kind !== "SCHEDULE_NAME_TAKEN" && wire.kind !== "DEFECT";
 }
 
+/** The core answers the run of an earlier call only for a call with a key: a replay of a call with no key is its defect. */
+export function requireKeyOfReplay(isKeyed: boolean, subject: string): void {
+  if (!isKeyed) {
+    throw new HorsiesDefect(subject, "a call with no key answered the run of an earlier call");
+  }
+}
+
 // Wired lazily to `bridge.lostCallSubtag` via `registerLostCallParser` to avoid a circular import between
 // results.ts and ids.ts.
 /** A stored lost call text, read for its operation: the subtag of the core (`TASK_SEND`, `WORKFLOW_START`, ...). */

@@ -136,6 +136,13 @@ fn a_lost_workflow_start_batch_names_its_runs_in_call_order() {
 }
 
 fn signal_to(target: Uuid) -> crate::workflow_engine::signals::PreparedSignal {
+    signal_with(target, SignalDedup::ByRequestId)
+}
+
+fn signal_with(
+    target: Uuid,
+    dedup: SignalDedup,
+) -> crate::workflow_engine::signals::PreparedSignal {
     prepare_signal(
         SignalSendRequest {
             target: WorkflowRunLocation {
@@ -146,7 +153,7 @@ fn signal_to(target: Uuid) -> crate::workflow_engine::signals::PreparedSignal {
             signal_name: "ask".to_owned(),
             payload: b"1".to_vec(),
             match_key: SignalMatchKey::NoKey,
-            dedup: SignalDedup::ByRequestId,
+            dedup,
             request_id: mint_workflow_id().expect("an id"),
         },
         SignalSender::Caller,
@@ -429,6 +436,31 @@ fn the_text_of_a_lost_call_says_whether_the_call_had_a_key() {
     let of_each = |key| subtags.map(|subtag| (subtag, key)).to_vec();
     assert_eq!(key_facts(Some(a_key())), of_each(LostCallKey::Keyed));
     assert_eq!(key_facts(None), of_each(LostCallKey::Unkeyed));
+}
+
+#[test]
+fn a_lost_signal_has_a_key_when_its_caller_gave_a_dedup_key() {
+    let of = |dedup| {
+        let signal = signal_with(mint_workflow_id().expect("an id"), dedup);
+        let text = OutcomeUnknownSignal { signal }.to_text().expect("text");
+        key_of_text(&text).expect("a key fact")
+    };
+    assert_eq!(of(SignalDedup::ByRequestId), LostCallKey::Unkeyed);
+    assert_eq!(of(SignalDedup::ByKey("a".to_owned())), LostCallKey::Keyed);
+}
+
+#[test]
+fn a_lost_signal_or_start_always_has_a_key() {
+    let start = workflow_start(b"{}");
+    let signal = signal_to(start.workflow_run_id);
+    let form = WorkflowForm::Graph;
+    let lost = OutcomeUnknownSignalOrStart {
+        start,
+        signal,
+        form,
+    };
+    let text = lost.to_text().expect("text");
+    assert_eq!(key_of_text(&text).expect("a key fact"), LostCallKey::Keyed);
 }
 
 #[test]

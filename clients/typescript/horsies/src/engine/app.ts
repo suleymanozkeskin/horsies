@@ -224,7 +224,7 @@ import {
 } from "../api/write_outcomes.ts";
 import type { FailedWriteSpec, MaybeWrittenKind, RepeatPlan } from "../api/write_outcomes.ts";
 import { decodeStepFacts } from "./step_run.ts";
-import { HorsiesDefect, isWireReason, makeBatchItemRefused, makeInvalidCall, makeRunValueUnreadable, makeValueUnreadable, ok, refusalFromWireMeta } from "./results.ts";
+import { HorsiesDefect, isWireReason, makeBatchItemRefused, makeInvalidCall, makeRunValueUnreadable, makeValueUnreadable, ok, refusalFromWireMeta, requireKeyOfReplay } from "./results.ts";
 import type { WireRefusal } from "./results.ts";
 import {
   checkSchemaBytes,
@@ -2667,8 +2667,7 @@ interface ParsedLostWrite<O> extends Repeatable<O> {
 }
 
 /** The refs of the runs that the repeat of a parsed lost write gives. One write is about runs of one definition, so each
- * run has the definition of the runs that the text names. The repeat of a keyed write can give a run that the text does
- * not name: the run that has the key since the first call. */
+ * run has the definition of the runs that the text names. */
 function refsOfParsedWrite(maybe: ParsedLostWrite<unknown>): WriteRefs {
   const [named] = maybe.runs ?? (maybe.run === undefined ? [] : [maybe.run]);
 
@@ -3074,8 +3073,8 @@ function writtenRunAnswer(
   facts: WrittenRunFacts,
   subject: string,
 ): object {
-  if (facts.replayed && !facts.keyed) {
-    throw new HorsiesDefect(subject, "a call with no key answered the run of an earlier call");
+  if (facts.replayed) {
+    requireKeyOfReplay(facts.keyed, subject);
   }
 
   return makeOutcome(facts.replayed ? already : made, { run }, undefined, subject);

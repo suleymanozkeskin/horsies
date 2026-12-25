@@ -16,7 +16,6 @@ from horsies._catalog import wire_context as wc
 from horsies._catalog.defaults import BATCH_ITEM_MAXIMUM, CLUSTER_STORED_VALUE_LIMIT_BYTES
 from horsies._outcomes import (
     AlreadyInTargetState,
-    AlreadySent,
     AlreadyStarted,
     AnyOutcome,
     Applied,
@@ -145,7 +144,16 @@ from horsies.core.events_conv import decode_origin_dict
 from horsies.core.telemetry import context_trace_of
 from horsies.core.wire_reads import decode_task_state_record, decode_wf_state_record, required_dedup_digest
 from horsies.core.run_limit_key import limit_key_json
-from horsies.core.wire_sends import _encoded, _times_refused, buffered_count_of, encode_run_limit
+from horsies.core.wire_sends import (
+    _encoded,
+    _times_refused,
+    buffered_count_of,
+    encode_run_limit,
+    keyed_sent,
+    keyed_started,
+    unkeyed_sent,
+    unkeyed_started,
+)
 
 if TYPE_CHECKING:
     from horsies._app import CodecRole, CodecRoot, ValueCodec
@@ -1867,9 +1875,8 @@ class DurableContextEngine:
             case wc.CtxSendAnsSent(task_run_id=uid):
                 return Sent(ref_of(uid))
             case wc.CtxSendAnsKeyReplayed(task_run_id=uid):
-                if not keyed:
-                    raise HorsiesDefect('ctx.send', 'core fact broken: an unkeyed send answered the run of a key')
-                return AlreadySent(ref_of(uid))
+                run = ref_of(uid)
+                return keyed_sent(run, replayed=True) if keyed else unkeyed_sent(run, replayed=True)
             case wc.CtxSendAnsRefused(refusal=ref):
                 match ref:
                     case wc.CtxSendAnsRefusedRefusalKeyConflict(existing_run_id=eid):
@@ -1957,7 +1964,7 @@ class DurableContextEngine:
         return wc.encode_ctx_start(req)
 
     def decode_start_answer(
-        self, ans: wc.CtxStartAns, workflow: WorkflowDefinition
+        self, ans: wc.CtxStartAns, workflow: WorkflowDefinition, *, keyed: bool
     ) -> Started | AlreadyStarted | KeyConflict[AnyWorkflowRunRef] | NotStarted:
         """`Started`, `AlreadyStarted`, `KeyConflict` or `NotStarted` of `ctx.start` and `ctx.start_keyed`."""
 
@@ -1968,7 +1975,8 @@ class DurableContextEngine:
             case wc.CtxStartAnsStarted(workflow_run_id=uid):
                 return Started(ref_of(uid))
             case wc.CtxStartAnsKeyReplayed(workflow_run_id=uid):
-                return AlreadyStarted(ref_of(uid))
+                run = ref_of(uid)
+                return keyed_started(run, replayed=True) if keyed else unkeyed_started(run, replayed=True)
             case wc.CtxStartAnsRefused(refusal=ref):
                 match ref:
                     case wc.CtxStartAnsRefusedRefusalKeyConflict(existing_run_id=eid):

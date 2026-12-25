@@ -107,7 +107,7 @@ A repeat that the library makes inside one call, after a lost reply, is the same
 
 ## Batches
 
-`app.send_batch(calls)` writes 1 to 1,000 runs of one task in one transaction. `send_batch_keyed` takes `Vec<(TaskCall, Once)>`. The outcome is `BatchSent` with one `Sent` per item in input order, or one `NotSent` for the whole batch: a batch commits every item or none. These reasons name the item (`item`, from 0) that stopped the batch: `BatchItemRefused` with its `cause`, `BatchItemKeyConflict` with the run `existing` that the key names, or `BatchItemRunLimitFull` with the `limit`.
+`app.send_batch(calls)` writes 1 to 1,000 runs of one task in one transaction. `send_batch_keyed` takes `Vec<(TaskCall, Once)>`. The outcome is `BatchSent` with one `Sent` per item in input order (`send_batch_keyed`: `KeyedBatchSent` with one `Sent` or `AlreadySent` per item), or one `NotSent` for the whole batch: a batch commits every item or none. These reasons name the item (`item`, from 0) that stopped the batch: `BatchItemRefused` with its `cause`, `BatchItemKeyConflict` with the run `existing` that the key names, or `BatchItemRunLimitFull` with the `limit`.
 
 ```rust
 use horsies::{BatchSendOutcome, Client};

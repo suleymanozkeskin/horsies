@@ -648,6 +648,31 @@ async fn lose_a_keyed_rerun_and_call_again<R: RunRef + PartialEq>(rt: &TestRunti
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_text_of_a_lost_send_with_a_key_is_refused_by_every_parse_call() {
+    let database = TestDatabase::create().await;
+    let scope: Result<(), TestRuntimeReason> = TestRuntime::run(
+        defs(),
+        TestSettings::new(database.url().to_owned()).give_up_after(Duration::from_millis(300)),
+        async |rt| {
+            rt.lose_reply_until_give_up(CallName::Send);
+            let key = Once::keep("keyed-lost-text", Duration::from_secs(3600));
+            let lost = match rt.app().send_keyed(DoubleTask::call(3), key).await {
+                horsies::KeyedSendOutcome::MaybeSent(lost) => lost,
+                other => panic!("expected a lost keyed send, got {other:?}"),
+            };
+            let text = lost.to_text();
+            let typed = DoubleTask::parse_lost_send(&text).expect_err("the send had a key");
+            assert_eq!(typed.code, horsies::ParseLostInvalid::TextOfAnotherKind);
+            let encoded = horsies::parse_lost_call(&text).expect_err("the send had a key");
+            assert_eq!(encoded.code, horsies::ParseInvalid::TextOfAnotherKind);
+            Ok(())
+        },
+    )
+    .await;
+    scope.expect("scope");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lost_keyed_rerun_names_its_run_and_the_same_call_again_answers_that_run() {
     let database = TestDatabase::create().await;
     let scope: Result<(), TestRuntimeReason> = TestRuntime::run(

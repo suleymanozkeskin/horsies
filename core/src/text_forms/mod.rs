@@ -37,6 +37,7 @@ use crate::broker::repeat::{
 };
 use crate::core::history::rerun::RerunKey;
 use crate::refusal::{TaskRunId, WorkflowRunId};
+use crate::workflow_engine::signals::SignalDedupOrigin;
 use crate::workflow_engine::start::PreparedWorkflowStart;
 use signal::OutcomeUnknownSignal;
 use signal_or_start::OutcomeUnknownSignalOrStart;
@@ -118,7 +119,7 @@ pub fn subtag_of_text(text: &str) -> Result<LostCallSubtag, TextFormError> {
         })
 }
 
-/// Whether a lost call had an idempotency key. The same call again repairs a
+/// Whether a lost call had a key of its caller. The same call again repairs a
 /// keyed call; only a repeat of its text repairs a call with no key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LostCallKey {
@@ -135,10 +136,9 @@ impl LostCallKey {
     }
 }
 
-/// Whether the lost call of the text `text` had an idempotency key. Pure:
-/// reads the text only. A batch is keyed when an item has a key. A signal has
-/// no such key (its dedup key is a fact of the signal); a signal or start
-/// always has one.
+/// Whether the lost call of the text `text` had a key of its caller. Pure:
+/// reads the text only. A batch is keyed when an item has a key, and a signal
+/// when its caller gave a dedup key. A signal or start always has a key.
 ///
 /// Errors: [`TextFormError`] for a text that is not a well-formed
 /// `OutcomeUnknown` text form of one of the eight subtags.
@@ -157,10 +157,10 @@ pub fn key_of_text(text: &str) -> Result<LostCallKey, TextFormError> {
             let batch = OutcomeUnknownWorkflowStartBatch::parse(text)?.batch;
             batch.items.iter().any(|item| item.once.is_some())
         }
-        LostCallSubtag::Signal => {
-            let _signal = OutcomeUnknownSignal::parse(text)?;
-            false
-        }
+        LostCallSubtag::Signal => match OutcomeUnknownSignal::parse(text)?.signal.dedup_origin() {
+            SignalDedupOrigin::CallerKey => true,
+            SignalDedupOrigin::RequestId => false,
+        },
         LostCallSubtag::SignalOrStart => {
             let _signal_or_start = OutcomeUnknownSignalOrStart::parse(text)?;
             true

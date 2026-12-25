@@ -21,9 +21,12 @@ use crate::core::defaults::DECLARED_ERROR_CODE_MAX_BYTES;
 /// One list, read by the declared-code rule of
 /// [`super::DeclaredErrorCodes::parse`] and [`super::CustomCode::parse`]: the
 /// outcome kinds and the names and codes of the reasons of the model, sorted.
-pub const RESERVED_DECLARED_ERROR_CODES: [&str; 170] = [
+pub const RESERVED_DECLARED_ERROR_CODES: [&str; 175] = [
     "ALREADY_FIRED",
     "ALREADY_IN_TARGET_STATE",
+    "ALREADY_RERUN",
+    "ALREADY_SENT",
+    "ALREADY_STARTED",
     "APPLIED",
     "APPLY_REFUSED",
     "BATCH_ITEM_KEY_CONFLICT",
@@ -70,6 +73,8 @@ pub const RESERVED_DECLARED_ERROR_CODES: [&str; 170] = [
     "INVALID_CALL",
     "INVALID_CONFIG",
     "ITEM_LIMIT_REACHED",
+    "KEYED_BATCH_SENT",
+    "KEYED_BATCH_STARTED",
     "KEY_CONFLICT",
     "KEY_RUN_ENDED_INSIDE_WINDOW",
     "KEY_RUN_ENDED_KEY_KEPT_FOREVER",
@@ -436,6 +441,11 @@ mod tests {
             "TRANSIENT_ERROR",
             "ID_RANGE_CLOSED",
             "OUTCOME_UNKNOWABLE",
+            "ALREADY_SENT",
+            "ALREADY_STARTED",
+            "ALREADY_RERUN",
+            "KEYED_BATCH_SENT",
+            "KEYED_BATCH_STARTED",
         ] {
             assert_eq!(
                 CustomCode::parse(code),

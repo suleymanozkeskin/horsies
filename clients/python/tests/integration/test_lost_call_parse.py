@@ -292,6 +292,30 @@ async def test_a_repeat_of_a_committed_call_answers_what_the_first_call_answered
 
 @pytest.mark.integration
 @pytest.mark.asyncio
+async def test_the_text_of_a_lost_call_with_a_key_is_refused_by_every_parse_call(db_url: str) -> None:
+    key = horsies.Once.forever('lost-parse-keyed')
+    async with await _open_rt(db_url) as rt:
+        rt.lose_reply_until_give_up(horsies.CallName.SEND)
+        sent = _text_of(_lost(await rt.app.send_keyed(_echo, 'x', key=key), horsies.MaybeSent))
+        rt.lose_reply_until_give_up(horsies.CallName.START)
+        started = _text_of(_lost(await rt.app.start_keyed(_flow, 1, key=key), horsies.MaybeStarted))
+        target = _lost(await rt.app.start(_flow, 2), horsies.Started).run
+        rt.lose_reply_until_give_up(horsies.CallName.SIGNAL)
+        signal = await rt.app.signal(target, _Approve('ada'), dedup_key='lost-parse-dedup')
+        signaled = _text_of(_lost(signal, horsies.MaybeSignaled))
+    for refused in (
+        _echo.parse_lost_send(sent),
+        _flow.parse_lost_start(started),
+        horsies.parse_lost_call(sent),
+        horsies.parse_lost_call(started),
+        horsies.parse_lost_call(signaled),
+    ):
+        assert isinstance(refused, horsies.Err), refused
+        assert refused.error.code is horsies.InvalidCallCode.TEXT_OF_ANOTHER_KIND
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
 async def test_a_lost_call_text_of_an_older_or_newer_format_version_is_refused(db_url: str) -> None:
     async with await _open_rt(db_url) as rt:
         rt.lose_reply_until_give_up(horsies.CallName.SEND)

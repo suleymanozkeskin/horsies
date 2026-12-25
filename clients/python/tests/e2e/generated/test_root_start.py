@@ -71,9 +71,8 @@ def test_a_repeat_after_the_run_ended_is_still_answered_by_the_key() -> None:
     assert found.signals['r'][0].outcome == 'replayed'
 
 
-def test_a_lost_reply_answers_started_with_already_started_false() -> None:
-    """A repaired lost-reply start returns Started; the engine
-    answers true today (core item 62). The model has no pick here."""
+def test_a_start_that_repairs_its_lost_reply_answers_started() -> None:
+    """A keyed start that repairs its lost reply inside the call answers `Started`. The model has no pick here."""
     case = keyed(KeyedStart(True))
     found = result(case, Choices(picks={'start_answer:r': 'replayed'}))
     assert found.start_answer == 'started'

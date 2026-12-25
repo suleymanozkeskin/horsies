@@ -443,7 +443,7 @@ def send_replayed(
     | wo.RepeatAnsRepairedSendTaskAnswerItem
     | wo.RepeatAnsRepairedSendTaskBatchAnswerItemsItem,
 ) -> bool:
-    """Whether the key of a send named the run of an earlier, equal send . Pure."""
+    """Whether the key of a send named the run of an earlier, equal send. Pure."""
     match item:
         case (
             wo.SendTaskAnsItemSent()
@@ -465,7 +465,7 @@ def start_replayed(
     | wo.RepeatAnsRepairedStartWorkflowAnswerAnswerItem
     | wo.RepeatAnsRepairedStartWorkflowBatchAnswerAnswerItemsItem,
 ) -> bool:
-    """Whether the key of a start named the run of an earlier, equal start . Pure."""
+    """Whether the key of a start named the run of an earlier, equal start. Pure."""
     match item:
         case (
             wo.StartWorkflowAnsAnswerItemStarted()

@@ -242,9 +242,8 @@ pub struct MaybeBatchStarted<R, M = LostReply> {
     pub reason: M,
 }
 
-/// The outcome of `send_batch` and `send_batch_keyed` (`N` and `M` follow the call): every item committed, nothing
-/// was sent, or the batch may have committed. A key conflict of one item is the reason `BatchItemKeyConflict`: the
-/// batch wrote nothing.
+/// The outcome of `send_batch`, and of its repeat and its held call (`N` and `M` follow the call): every item
+/// committed, nothing was sent, or the batch may have committed.
 #[derive(Debug, Clone)]
 #[must_use = "a batch send answers BatchSent, NotSent or MaybeBatchSent"]
 pub enum BatchSendOutcome<R, N = BatchSendReason, M = LostReply> {
@@ -253,7 +252,8 @@ pub enum BatchSendOutcome<R, N = BatchSendReason, M = LostReply> {
     MaybeBatchSent(MaybeBatchSent<R, M>),
 }
 
-/// The outcome of `send_batch_keyed`.
+/// The outcome of `send_batch_keyed`. A key conflict of one item is the reason `BatchItemKeyConflict`: the batch
+/// wrote nothing.
 #[derive(Debug, Clone)]
 #[must_use = "a keyed batch send answers KeyedBatchSent, NotSent or MaybeBatchSent"]
 pub enum KeyedBatchSendOutcome<R, N = KeyedBatchSendReason, M = LostReply<RepairBySameCall>> {
@@ -262,7 +262,7 @@ pub enum KeyedBatchSendOutcome<R, N = KeyedBatchSendReason, M = LostReply<Repair
     MaybeBatchSent(MaybeBatchSent<R, M>),
 }
 
-/// The outcome of `start_batch` and `start_batch_keyed`.
+/// The outcome of `start_batch`, and of its repeat and its held call.
 #[derive(Debug, Clone)]
 #[must_use = "a batch start answers BatchStarted, NotStarted or MaybeBatchStarted"]
 pub enum BatchStartOutcome<R, N = BatchStartReason, M = LostReply> {
