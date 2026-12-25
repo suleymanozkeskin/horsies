@@ -141,7 +141,8 @@ export const runningTask = {
       "exit_kind": null,
       "exit_value": null,
       "error_code": "TASK_TIMEOUT",
-      "error_message": "the attempt passed its timeout of 30 s"
+      "error_message": "the attempt passed its timeout of 30 s",
+      "output_cut_after": 8412
     },
     {
       "attempt": 2,
@@ -158,7 +159,8 @@ export const runningTask = {
       "exit_kind": null,
       "exit_value": null,
       "error_code": null,
-      "error_message": null
+      "error_message": null,
+      "output_cut_after": null
     },
     {
       "attempt": 2,
@@ -176,7 +178,8 @@ export const runningTask = {
       "exit_kind": null,
       "exit_value": null,
       "error_code": null,
-      "error_message": null
+      "error_message": null,
+      "output_cut_after": null
     }
   ],
   "published_values": []
@@ -238,7 +241,8 @@ export const failedTask = {
       "exit_kind": null,
       "exit_value": null,
       "error_code": "TASK_TIMEOUT",
-      "error_message": "the attempt passed its timeout of 30 s"
+      "error_message": "the attempt passed its timeout of 30 s",
+      "output_cut_after": 8412
     },
     {
       "attempt": 3,
@@ -256,7 +260,8 @@ export const failedTask = {
       "exit_kind": "OS_SIGNAL",
       "exit_value": 9,
       "error_code": "ATTEMPT_CRASHED_ITS_CHILD_PROCESS",
-      "error_message": "the child process ended by signal 9"
+      "error_message": "the child process ended by signal 9",
+      "output_cut_after": null
     }
   ],
   "published_values": []
@@ -320,7 +325,8 @@ export const completedTask = {
       "exit_kind": null,
       "exit_value": null,
       "error_code": null,
-      "error_message": null
+      "error_message": null,
+      "output_cut_after": null
     }
   ],
   "published_values": [
