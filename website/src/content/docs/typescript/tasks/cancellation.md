@@ -349,7 +349,7 @@ A body that sees `STOP_REQUESTED` cleans up and returns that value as its result
 | Task | After a cancel |
 |------|----------------|
 | `"SHARED_ASYNC"` | The body has `cancelGrace` (default 5 seconds) to stop. After that its child process takes no new work, and a new child process replaces it. See [A Shared Async Body That Does Not Stop](#a-shared-async-body-that-does-not-stop). |
-| `"SHARED_THREAD"` | The body can read the request. It runs on until it returns, also after its `timeout`: a thread cannot be cancelled. After the `timeout` the child process takes no new run. |
+| `"SHARED_THREAD"` | The body can read the request. It runs on: a thread cannot be cancelled. The request does not change its `timeout`. After the `timeout` the child process takes no new run, and the worker kills it when only stuck runs remain in it, or `maxDrainTime` later at the latest. |
 | `"ISOLATED"` with `onStopRequest: "KILL_AFTER_GRACE"` (default) | The body has `cancelGrace` to stop. After that its child process is killed. |
 | `"ISOLATED"` with `onStopRequest: "LEAVE_TO_BODY"` | The body reads `attempt.stopRequest()` or uses `attempt.stopSignal`, and decides. A cancel never kills the child process. horsies kills it for the `timeout` of the task, when the attempt lost its claim, and at the end of `shutdownWaitLimit` when the worker stops. `horsies check` lists a body that uses neither with the finding `STOP_REQUEST_NOT_READ`. |
 
