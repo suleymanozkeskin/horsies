@@ -1465,7 +1465,7 @@ class CheckProblemCode(Enum):
     """A duration in days is not a whole number of days (a window of the cluster settings)."""
 
     SCHEDULE_OPTION_NOT_FOR_TARGET = 'SCHEDULE_OPTION_NOT_FOR_TARGET'
-    """A schedule names an option that its target does not take: an option of the target call (a schedule takes none), or a task-only option (`priority`, `deadline_after`) on a workflow target."""
+    """A schedule names an option that its target does not take: an option of the target call (a schedule takes none), or a task-only option (`priority`, `start_within`) on a workflow target."""
 
     TEXT_NOT_UTF8 = 'TEXT_NOT_UTF8'
     """A text of a check is not valid UTF-8 (a name, a node id, a worker command); the subject names which text."""
@@ -2359,6 +2359,7 @@ CALL_FIELDS_PYTHON: Final[tuple[str, ...]] = (
     'input',
     'delay',
     'deadline',
+    'start_by',
     'priority',
     'retention',
     'payload',
@@ -2373,7 +2374,7 @@ CALL_FIELDS_PYTHON: Final[tuple[str, ...]] = (
     'pattern',
     'timezone',
     'catch_up',
-    'deadline_after',
+    'start_within',
     'fire_time',
     'page_size',
     'after',
