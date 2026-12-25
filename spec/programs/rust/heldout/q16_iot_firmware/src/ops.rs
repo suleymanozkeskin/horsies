@@ -98,6 +98,7 @@ fn health_check_name(name: HealthCheckName) -> &'static str {
         HealthCheckName::PinnedRanges => "pinned_ranges",
         HealthCheckName::EndingRuns => "ending_runs",
         HealthCheckName::UnservedRoutes => "unserved_routes",
+        HealthCheckName::AppDatabaseRelays => "app_database_relays",
     }
 }
 

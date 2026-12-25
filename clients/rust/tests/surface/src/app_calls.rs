@@ -1379,7 +1379,8 @@ pub fn settings_and_live_check_codes(code: DeployCode, check: CheckProblemCode) 
     match check {
         CheckProblemCode::GraphBuilderRemovedWithUnbuiltRuns => "builder removed",
         CheckProblemCode::AppDatabaseIsHorsiesDatabase
-        | CheckProblemCode::AppDatabaseUnreadable => "app database",
+        | CheckProblemCode::AppDatabaseUnreadable
+        | CheckProblemCode::AppDatabaseRelayWithoutListen => "app database",
         CheckProblemCode::ServerConnectionLimitUnreadable => "connection limit",
         _ => settings,
     }
