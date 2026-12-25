@@ -323,3 +323,25 @@ async def test_obs_04_web_routes_read_live_graph_durable_task_and_quarantine_rec
         after_ids = [json_object(entry)['workflow_run_id'] for entry in json_list(after['entries'])]
         # guarantee: O17
         assert bad_run.id.to_text() not in after_ids, after_ids
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_obs_04_the_task_route_names_the_last_stored_chunk_of_a_cut_output(scenario: Scenario) -> None:
+    prog = obs.program()
+    worker = scenario.workers.start(WEB_UI_LOCATOR, name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        await live_worker_id(app, worker.pid)
+        web = app.ops.web_ui(allow_commands=False)
+        cut_after: dict[str, object] = {}
+        for task in (prog.step, prog.cut_output):
+            sent = await when_range_open(lambda: app.send(task, obs.WorkIn(label='obs04-cut')))
+            assert isinstance(sent, horsies.Sent), sent
+            # The body goes on after the cut: the run completes.
+            end = await wait_for_end(app, sent.run, bound=STEP_BOUND)
+            assert end == horsies.Completed(obs.WorkOut(label='obs04-cut')), end
+            detail = await get_json(web, f'/api/tasks/{uuid_of(sent.run)}')
+            [attempt] = [json_object(item) for item in json_list(detail['attempts'])]
+            cut_after[str(json_object(detail['run'])['task_name'])] = attempt['output_cut_after']
+        # guarantee: O17
+        assert cut_after == {'obs04_step': None, 'obs04_cut_output': obs.CUT_CHUNKS_STORED}, cut_after

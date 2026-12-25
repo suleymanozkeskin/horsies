@@ -805,7 +805,7 @@ pub(crate) async fn cut_output_for_test(
 mod limit_tests;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use chrono::Duration as ChronoDuration;
 
     use super::*;
@@ -833,7 +833,7 @@ mod tests {
         }
     }
 
-    pub(super) async fn send_and_begin(fx: &TaskSendFixture, tag: &str) -> (Uuid, AttemptFence) {
+    pub(crate) async fn send_and_begin(fx: &TaskSendFixture, tag: &str) -> (Uuid, AttemptFence) {
         let cfg = PrepareSendConfig::default();
         let item = TaskSendItem::new("plain_task", fx.period_14d_class, tag.as_bytes().to_vec());
         let ans = send_task(
