@@ -24,34 +24,12 @@ static UPSERT_PRIORITIES_OF_ROUTE: TypedStatement = TypedStatement::new(
     &[ParameterType::Int4, ParameterType::Int2Array],
 );
 
-/// The name of the insert of the task runs of a group.
-const INSERT_TASK_RUNS_WITH_FEED: &str = "durable_batch_insert_step_task_runs_with_feed";
-
-/// The parameters of [`insert_task_runs_with_feed_sql`].
-const INSERT_TASK_RUNS_WITH_FEED_TYPES: [ParameterType; 16] = [
-    ParameterType::Uuid,             // $1 workflow_run_id
-    ParameterType::Int2,             // $2 retention_class_id
-    ParameterType::Timestamptz,      // $3 sent_at
-    ParameterType::Int4,             // $4 task_name_id
-    ParameterType::Int4,             // $5 route_id
-    ParameterType::Int4,             // $6 options_id
-    ParameterType::Int4,             // $7 run_limit_id
-    ParameterType::Int2,             // $8 max_attempts
-    ParameterType::UuidArray,        // $9 id
-    ParameterType::Int4Array,        // $10 step_seq
-    ParameterType::UuidArray,        // $11 limit_key_digest
-    ParameterType::TimestamptzArray, // $12 due_at
-    ParameterType::TimestamptzArray, // $13 deadline
-    ParameterType::Int2Array,        // $14 deadline_scope
-    ParameterType::Int2Array,        // $15 priority
-    ParameterType::ByteaArray,       // $16 input
-];
-
 /// The task runs of the steps with one group of their feed events, in step order. Their
-/// trace is the trace of the run, read from its row in `run_leaf`. Pure.
-fn insert_task_runs_with_feed_sql(run_leaf: &str) -> String {
-    format!(
-        "WITH ins AS ( \
+/// trace is the trace of the run: `$17`, which the wake-up of the call holds. The
+/// statement reads no row of the run.
+static INSERT_TASK_RUNS_WITH_FEED: TypedStatement = TypedStatement::new(
+    "durable_batch_insert_step_task_runs_with_feed",
+    "WITH ins AS ( \
          INSERT INTO horsies.horsies_task_runs ( \
              id, workflow_run_id, sent_by_workflow_run_id, limit_key_digest, request_digest, \
              key_digest, rerun_of_task_run_id, rerun_root_task_run_id, fire_command_id, trace_id, \
@@ -63,18 +41,16 @@ fn insert_task_runs_with_feed_sql(run_leaf: &str) -> String {
          ) \
          SELECT \
              u.id, $1, NULL, u.limit_key_digest, NULL, \
-             NULL, NULL, NULL, NULL, r.run_trace_id, \
+             NULL, NULL, NULL, NULL, $17, \
              $3, u.due_at, u.deadline, $4, $5, \
              $6, u.step_seq, NULL, $7, NULL, \
              NULL, u.priority, $8, $2, 4::smallint, \
              NULL, NULL, u.deadline_scope, 1::smallint, u.input, \
-             horsies.horsies_span_carrier(r.run_trace_id, horsies.horsies_step_span_id($1, u.step_seq)), \
+             horsies.horsies_span_carrier($17, horsies.horsies_step_span_id($1, u.step_seq)), \
              NULL \
          FROM unnest($9::uuid[], $10::int4[], $11::uuid[], $12::timestamptz[], \
                      $13::timestamptz[], $14::int2[], $15::int2[], $16::bytea[]) \
               AS u(id, step_seq, limit_key_digest, due_at, deadline, deadline_scope, priority, input) \
-         CROSS JOIN (SELECT w.run_trace_id FROM horsies.{run_leaf} w \
-                     WHERE w.id = $1 AND w.retention_class_id = $2) AS r \
          ORDER BY u.id \
          ON CONFLICT (id, retention_class_id) DO NOTHING \
          RETURNING id, workflow_run_id, origin, invocation, task_name_id, sent_at, step_seq \
@@ -92,9 +68,27 @@ fn insert_task_runs_with_feed_sql(run_leaf: &str) -> String {
              ''::bytea ORDER BY ins.step_seq \
          ) \
      FROM ins \
-     HAVING count(*) > 0"
-    )
-}
+     HAVING count(*) > 0",
+    &[
+        ParameterType::Uuid,             // $1 workflow_run_id
+        ParameterType::Int2,             // $2 retention_class_id
+        ParameterType::Timestamptz,      // $3 sent_at
+        ParameterType::Int4,             // $4 task_name_id
+        ParameterType::Int4,             // $5 route_id
+        ParameterType::Int4,             // $6 options_id
+        ParameterType::Int4,             // $7 run_limit_id
+        ParameterType::Int2,             // $8 max_attempts
+        ParameterType::UuidArray,        // $9 id
+        ParameterType::Int4Array,        // $10 step_seq
+        ParameterType::UuidArray,        // $11 limit_key_digest
+        ParameterType::TimestamptzArray, // $12 due_at
+        ParameterType::TimestamptzArray, // $13 deadline
+        ParameterType::Int2Array,        // $14 deadline_scope
+        ParameterType::Int2Array,        // $15 priority
+        ParameterType::ByteaArray,       // $16 input
+        ParameterType::Uuid,             // $17 the trace of the run
+    ],
+);
 
 static INSERT_ATTEMPTS: TypedStatement = TypedStatement::new(
     "durable_batch_insert_step_attempt_queue",
@@ -358,35 +352,31 @@ impl DurableContext {
             starting.iter().map(|(_, e)| e.deadline).collect();
         let scopes: Vec<Option<i16>> = starting.iter().map(|(_, e)| e.deadline_scope).collect();
         let priorities: Vec<i16> = starting.iter().map(|(_, e)| e.priority).collect();
-        let sql = insert_task_runs_with_feed_sql(&self.leaves.run_leaf);
-        execute_leaf_in(
-            tx,
-            self.log,
-            INSERT_TASK_RUNS_WITH_FEED,
-            &sql,
-            &INSERT_TASK_RUNS_WITH_FEED_TYPES,
-            &[
-                &run.workflow_run_id,
-                &run.retention_class_id,
-                &now,
-                &task.task_name_id,
-                &task.route_id,
-                &task.options_id,
-                &task.run_limit_id,
-                &task.max_attempts,
-                &ids,
-                &step_seqs,
-                &digests,
-                &run_due,
-                &deadlines,
-                &scopes,
-                &priorities,
-                &inputs,
-            ],
-            deadline,
-        )
-        .await
-        .map_err(BrokerError::from)
+        let run_trace_id = self
+            .wake_up
+            .claimed_run_trace_id("start the steps of a group");
+        let runs = INSERT_TASK_RUNS_WITH_FEED
+            .bind()
+            .value(&run.workflow_run_id)
+            .value(&run.retention_class_id)
+            .value(&now)
+            .value(&task.task_name_id)
+            .value(&task.route_id)
+            .value(&task.options_id)
+            .value(&task.run_limit_id)
+            .value(&task.max_attempts)
+            .value(&ids)
+            .value(&step_seqs)
+            .value(&digests)
+            .value(&run_due)
+            .value(&deadlines)
+            .value(&scopes)
+            .value(&priorities)
+            .value(&inputs)
+            .value(&run_trace_id)
+            .finish();
+        let _groups: u64 = execute_in(tx, self.log, &runs, deadline).await?;
+        Ok(())
     }
 
     /// Writes the step rows of the group: started ones, and failed ones with their ranks.

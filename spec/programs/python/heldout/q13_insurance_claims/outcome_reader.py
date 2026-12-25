@@ -26,7 +26,7 @@ from horsies import (
     WorkflowRunPaused,
     WorkflowRunQuarantined,
     WorkflowRunQuarantinedWhilePaused,
-    WorkflowRunStatus,
+    WorkflowRunState,
 )
 
 from .claim_graph import (
@@ -46,7 +46,7 @@ from .domain import (
 )
 
 
-def current_quarantine(status: WorkflowRunStatus) -> Quarantine | None:
+def current_quarantine(status: WorkflowRunState) -> Quarantine | None:
     """The quarantine of a workflow run in a quarantined state; None when the run is not quarantined."""
     match status:
         case WorkflowRunQuarantined(quarantine=quarantine) | WorkflowRunQuarantinedWhilePaused(quarantine=quarantine):

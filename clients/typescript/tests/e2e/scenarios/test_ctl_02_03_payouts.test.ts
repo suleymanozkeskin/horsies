@@ -82,7 +82,7 @@ async function openPayoutGates(url: string, batch: Batch): Promise<void> {
 async function waitState(
   app: H.Horsies,
   run: invariants.AnyWorkflowRunRef,
-  wanted: (state: H.WorkflowRunStatus) => boolean,
+  wanted: (state: H.WorkflowRunState) => boolean,
   what: string,
 ): Promise<void> {
   await harness.waitUntil(

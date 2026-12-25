@@ -9,7 +9,7 @@ use horsies::{
     BlockingDurableFunction, BlockingDurableFunctionSpec, Definitions, Execution, FirstOf1,
     NoError, PublishedValue, QuarantineReason, RunDeadline, RunStop, Signal, SignalOutcome,
     SignalReceived, StartOutcome, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer,
-    WorkflowRunStatus, blocking,
+    WorkflowRunState, blocking,
 };
 use horsies_test_support::database::TestDatabase;
 use serde::{Deserialize, Serialize};
@@ -224,7 +224,7 @@ async fn a_refused_call_of_a_destructor_while_the_body_panics_holds_the_run_and_
                 }
                 let _steps = runtime.run_until_idle(100).await.expect("idle");
                 match app.state(&run).await.expect("a state").state {
-                    WorkflowRunStatus::Quarantined(held) => {
+                    WorkflowRunState::Quarantined(held) => {
                         assert_eq!(
                             held.quarantine.reason,
                             QuarantineReason::WorkflowCodeRaised,

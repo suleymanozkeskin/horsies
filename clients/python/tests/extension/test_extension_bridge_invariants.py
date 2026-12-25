@@ -362,7 +362,7 @@ async def test_blocking_form_matches_async_form_outcome(
                     a_wait = await app.wait(wf_ref, max_wait=timedelta(seconds=5))
 
                 def _sync_wf() -> tuple[
-                    horsies.StateReadOutcome[horsies.WorkflowRunState],
+                    horsies.StateReadOutcome[horsies.WorkflowRunFacts],
                     horsies.InputReadOutcome[int],
                     horsies.DurableWaitOutcome[int, Never],
                 ]:
@@ -391,7 +391,7 @@ async def test_blocking_form_matches_async_form_outcome(
                     a_in = await app.input(missing_ref)
 
                 def _sync_absent() -> tuple[
-                    horsies.StateReadOutcome[horsies.WorkflowRunState],
+                    horsies.StateReadOutcome[horsies.WorkflowRunFacts],
                     horsies.InputReadOutcome[int],
                 ]:
                     sc = horsies.Horsies.create(_EXT_DEFS, database=horsies.Database(url=db_url))

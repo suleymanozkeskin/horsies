@@ -240,7 +240,7 @@ class RunEnded:
     def __str__(self) -> str:
         """The text form: `ENDED` and the end (`ENDED COMPLETED`)."""
 
-type TaskRunStatus = TaskRunOpen | RunEnded
+type TaskRunState = TaskRunOpen | RunEnded
 """The state of a task run: open (with its state code), or ended (with its end)."""
 
 @final
@@ -280,7 +280,7 @@ class WorkflowRunQuarantinedWhilePaused:
         """The text form: `QUARANTINED_WHILE_PAUSED`, the quarantine reason and the pause reason."""
 
 
-type WorkflowRunStatus = (
+type WorkflowRunState = (
     WorkflowRunOpen | WorkflowRunPaused | WorkflowRunQuarantined | WorkflowRunQuarantinedWhilePaused | RunEnded
 )
 """The state of a workflow run, with the data that only that state has."""
@@ -306,9 +306,9 @@ type TaskRunQueue = OnQueue | InlineStepRun | DatabaseStepRun
 
 @final
 @dataclass(frozen=True)
-class TaskRunState:
+class TaskRunFacts:
     """Current state and facts of a task run (`trace_id` is captured from OTLP context when sent)."""
-    state: TaskRunStatus
+    state: TaskRunState
     task_name: str
     queue: TaskRunQueue
     origin: Origin
@@ -339,9 +339,9 @@ class Quarantine:
 
 @final
 @dataclass(frozen=True)
-class WorkflowRunState:
+class WorkflowRunFacts:
     """Current state, allowed commands, and facts of a workflow run (`trace_id` is captured from OTLP context when started)."""
-    state: WorkflowRunStatus
+    state: WorkflowRunState
     allowed_commands: frozenset[WorkflowCommand]
     workflow_name: str
     workflow_version: int
@@ -719,7 +719,7 @@ class TaskRunSummary:
     run: TaskRunId
     form: Literal[RunForm.TASK]
     name: str
-    state: TaskRunStatus
+    state: TaskRunState
     sent_at: datetime
 
 @final
@@ -731,7 +731,7 @@ class WorkflowRunSummary:
     form: Literal[RunForm.DURABLE_FUNCTION, RunForm.GRAPH]
     name: str
     workflow_version: int
-    state: WorkflowRunStatus
+    state: WorkflowRunState
     sent_at: datetime
 
 type RunSummary = TaskRunSummary | WorkflowRunSummary

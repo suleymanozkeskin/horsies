@@ -8,11 +8,12 @@ import postgres from "postgres";
 
 import { Duration, DeferredCall, Horsies, Once, TaskRunId, TaskRunRef } from "../../../../clients/typescript/horsies/src/index.ts";
 import type {
+  Instant,
   AttemptFacts,
   CallerConnection,
   Horsies as HorsiesApp,
+  TaskRunFacts,
   TaskRunState,
-  TaskRunStatus,
 } from "../../../../clients/typescript/horsies/src/index.ts";
 import { makeTaskRunIdFromUuid, taskRunIdToUuid } from "../../../../clients/typescript/horsies/src/engine/ids.ts";
 import { requireDevAddon } from "../../../../clients/typescript/horsies/src/native/dev-addon.ts";
@@ -77,11 +78,11 @@ function taskIdFromRaw(raw: string): TaskRunId {
   return parsed.value;
 }
 
-function utcText(date: Date | undefined): string | null {
-  return date === undefined ? null : date.toISOString();
+function utcText(time: Instant | undefined): string | null {
+  return time === undefined ? null : time.toJSON();
 }
 
-function taskStatusText(status: TaskRunStatus): string {
+function taskStatusText(status: TaskRunState): string {
   if (status.kind === "OPEN") {
     switch (status.code) {
       case "WAITING":
@@ -136,7 +137,7 @@ function attemptRecordedByRecovery(fact: AttemptFacts): boolean {
   return fact.kind === "ENDED" && fact.end.kind === "ATTEMPT_ENDED_BY_HORSIES" && fact.end.endedBy === "RECOVERY";
 }
 
-function attemptEndedAt(fact: AttemptFacts): Date | undefined {
+function attemptEndedAt(fact: AttemptFacts): Instant | undefined {
   if (fact.kind === "ENDED") {
     return fact.end.endedAt;
   }
@@ -146,7 +147,7 @@ function attemptEndedAt(fact: AttemptFacts): Date | undefined {
   return undefined;
 }
 
-function attemptBeganAt(fact: AttemptFacts): Date | undefined {
+function attemptBeganAt(fact: AttemptFacts): Instant | undefined {
   if (fact.kind === "OPEN") {
     return fact.beganAt;
   }
@@ -165,25 +166,25 @@ function normalizeAttempt(fact: AttemptFacts): Record<string, unknown> {
     worker_id: fact.worker.toText(),
     started_at: utcText(attemptBeganAt(fact)),
     finished_at: utcText(attemptEndedAt(fact)),
-    claimed_at: fact.claimedAt.toISOString(),
+    claimed_at: fact.claimedAt.toJSON(),
   };
 }
 
 function normalizeDetail(
   rawId: string,
-  state: TaskRunState,
+  state: TaskRunFacts,
   attempts: readonly AttemptFacts[],
 ): Record<string, unknown> {
   const status = taskStatusText(state.state);
   const normalizedAttempts = attempts.map(normalizeAttempt);
   const starts = attempts
     .map((attempt) => attemptBeganAt(attempt))
-    .filter((value): value is Date => value !== undefined);
+    .filter((value): value is Instant => value !== undefined);
   const ends = attempts
     .map((attempt) => attemptEndedAt(attempt))
-    .filter((value): value is Date => value !== undefined);
-  const startedAt = starts.length > 0 ? new Date(Math.min(...starts.map((d) => d.getTime()))) : undefined;
-  const lastEnd = ends.length > 0 ? new Date(Math.max(...ends.map((d) => d.getTime()))) : undefined;
+    .filter((value): value is Instant => value !== undefined);
+  const startedAt = starts.reduce<Instant | undefined>((first, time) => (first === undefined || time < first ? time : first), undefined);
+  const lastEnd = ends.reduce<Instant | undefined>((last, time) => (last === undefined || time > last ? time : last), undefined);
   const errorCode =
     [...attempts]
       .reverse()
@@ -446,7 +447,7 @@ async function runCtl(app: HorsiesApp, args: readonly string[]): Promise<unknown
           if (
             worker.kind === "WORKER_FACTS" &&
             worker.hostname === hostname &&
-            worker.snapshotAt.getTime() / 1000 >= sinceEpochS
+            worker.snapshotAt.toDate().getTime() / 1000 >= sinceEpochS
           ) {
             return { worker_id: worker.id.toText(), hostname: worker.hostname };
           }
