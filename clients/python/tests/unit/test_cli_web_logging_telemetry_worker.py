@@ -194,6 +194,7 @@ def test_cli_check_live_exit_codes(
         return live_outcome
 
     monkeypatch.setattr(type(app.ops), 'check_live', _check_live)
+    monkeypatch.setattr(cli_mod, '_oldest_transaction_line', lambda _app: '[TRANSACTION] the line of the core')
     _install_fake_mod(monkeypatch, '_horsies_cli_live_mod', APP=app)
     assert cli_mod.main(['check', '--live', '_horsies_cli_live_mod:APP']) == expected_rc
 

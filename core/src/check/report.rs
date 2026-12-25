@@ -222,10 +222,12 @@ pub fn render_static_check_refused(problems: &[CheckProblem]) -> CheckReport {
     }
 }
 
-/// Renders a `check --live` whose database check passed, carrying any static
+/// Renders a `check --live` whose database check passed, with the line of the core
+/// about the oldest open transaction of the server, carrying any static
 /// findings and exiting `FINDINGS` (1) when static findings exist. Pure.
 pub fn render_live_check_passed(
     installation: &str,
+    oldest_transaction_line: &str,
     static_findings: &[CheckProblem],
 ) -> CheckReport {
     let mut lines = Vec::new();
@@ -233,6 +235,7 @@ pub fn render_live_check_passed(
     lines.push(CheckReportLine::stdout(format!(
         "installation id: {installation}"
     )));
+    lines.push(CheckReportLine::stdout(oldest_transaction_line.to_owned()));
     lines.push(CheckReportLine::stdout("live check passed".to_owned()));
     CheckReport {
         lines,
@@ -244,6 +247,7 @@ pub fn render_live_check_passed(
 /// combining them with any static findings for the single exit status. Pure.
 pub fn render_live_check_found_problems(
     installation: &str,
+    oldest_transaction_line: &str,
     static_findings: &[CheckProblem],
     live_problems: &[CheckProblem],
 ) -> CheckReport {
@@ -252,6 +256,7 @@ pub fn render_live_check_found_problems(
     lines.push(CheckReportLine::stdout(format!(
         "installation id: {installation}"
     )));
+    lines.push(CheckReportLine::stdout(oldest_transaction_line.to_owned()));
     push_problems(&mut lines, live_problems);
     CheckReport {
         lines,
@@ -459,7 +464,8 @@ mod tests {
 
     #[test]
     fn live_check_passed_with_static_findings_prints_them_and_exits_1() {
-        let report = render_live_check_passed("inst-1", &[finding()]);
+        let report =
+            render_live_check_passed("inst-1", "[TRANSACTION] the line of the core", &[finding()]);
         assert_eq!(report.exit_code, CheckExitCode::Findings);
         assert_eq!(
             report.lines,
@@ -475,6 +481,7 @@ mod tests {
                         .to_owned()
                 ),
                 CheckReportLine::stdout("installation id: inst-1".to_owned()),
+                CheckReportLine::stdout("[TRANSACTION] the line of the core".to_owned()),
                 CheckReportLine::stdout("live check passed".to_owned()),
             ]
         );
@@ -482,9 +489,19 @@ mod tests {
 
     #[test]
     fn live_check_found_problems_combines_static_and_live_exit_code() {
-        let findings_only = render_live_check_found_problems("inst-1", &[finding()], &[]);
+        let findings_only = render_live_check_found_problems(
+            "inst-1",
+            "[TRANSACTION] the line of the core",
+            &[finding()],
+            &[],
+        );
         assert_eq!(findings_only.exit_code, CheckExitCode::Findings);
-        let with_problem = render_live_check_found_problems("inst-1", &[finding()], &[blocking()]);
+        let with_problem = render_live_check_found_problems(
+            "inst-1",
+            "[TRANSACTION] the line of the core",
+            &[finding()],
+            &[blocking()],
+        );
         assert_eq!(with_problem.exit_code, CheckExitCode::Problems);
     }
 
