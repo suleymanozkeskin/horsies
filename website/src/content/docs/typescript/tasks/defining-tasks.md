@@ -238,6 +238,7 @@ See [Cancellation](/horsies/typescript/tasks/cancellation/#how-a-running-body-st
 `implement(task, async (attempt, input) => ...)` gives the body. It returns a `TaskResult`. Write the return type of the body, `Promise<TaskResult<O, E>>`: the type checker then refuses a declared error that the task does not list, on the line that returns it.
 
 - `ok(value)` ends the run as completed with the value.
+- A value that a body returned belongs to horsies until the end of the run is stored. Other code must not change it: no timer, promise or shared cache may write to an array, map or object that the body returned. A large value is encoded in pieces, and other code of the process runs between them, so a change can be stored in part. When other code keeps the object, return a copy.
 - `err(error)` ends the run with a declared error. The error value comes from the error definition that the task lists in `errors`, such as `err(DivisionByZero({ numerator: 7 }))`.
 - A body that throws ends the attempt with the code `UNHANDLED_EXCEPTION`. A returned value that does not fit the output schema ends it with `RETURN_TYPE_MISMATCH`. Neither is a declared error.
 - A body can return the failed outcome of a call that it made with `attempt.app`. The attempt then ends with `FAILED_OUTCOME_RETURNED`.

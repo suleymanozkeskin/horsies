@@ -300,6 +300,10 @@ impl Task for ImportRows {
 }
 ```
 
+### The returned value
+
+A value that a body returned belongs to horsies until the end of the run is stored. Other code must not change it. Rust moves the value out of the body, so this matters only for a value that shares its content, such as an `Arc<Mutex<T>>`: return a copy of the content when other code can still write to it.
+
 ### Work that a body starts
 
 An attempt ends after its body returned and the work that it started ended. Start that work with `attempt.spawn(name, future)`:
