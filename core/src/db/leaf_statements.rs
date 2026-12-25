@@ -36,7 +36,7 @@ impl LeafStatementBound {
 }
 
 /// The statement texts that the engine holds prepared for the leaves of one
-/// period of one retention class, 30 in six groups.
+/// period of one retention class, 25 in five groups.
 ///
 /// Of a claim and a begin, 4:
 /// - the read of the task inputs, in its two forms (with and without the
@@ -55,25 +55,19 @@ impl LeafStatementBound {
 /// - the update of the step rows that end;
 /// - the update of the step counters of the run.
 ///
-/// Of the start of steps, 5:
-/// - the insert of a queued step;
-/// - the insert of an inline step;
-/// - the count of one more open step on the run. A queued step and an inline
-///   step send the same text, so a connection holds one statement for both;
-/// - of a batch start: the insert of the queued steps, and the count of them
-///   on the run.
+/// Of the start of queued steps, 4:
+/// - of one step: the insert of the step, and the count of one more open step
+///   on the run;
+/// - of a batch start: the insert of the steps, and the count of them on the
+///   run.
 ///
-/// Of an inline step, at the begin and at the end of an attempt, 3:
+/// Of an inline step, at the begin and at the end of an attempt, 6:
 /// - the lock of the run;
-/// - the read of the attempts before the one that begins;
-/// - the update that sets the live facts of the next attempt.
-///
-/// Of the end of an inline step, 7:
-/// - after a success: the insert of the outcome, the update of the step, and
-///   the update of the counters of the run;
-/// - after a failure that ends the step: the insert of the outcome, the
-///   update of the step, and the update of the counters of the run;
-/// - after a failure with a retry: the update that clears the live facts.
+/// - the begin of a new step;
+/// - the read of the attempts before the next attempt of an open step;
+/// - the update that sets the live facts of the next attempt;
+/// - the end after a success;
+/// - the end after a failure, with a retry and without one.
 ///
 /// Of the end hooks, 2:
 /// - the read of the facts of the run;
@@ -81,7 +75,7 @@ impl LeafStatementBound {
 ///
 /// A statement that begins to use `PooledConnection::query_leaf` adds its
 /// forms here.
-const TEXTS_OF_ONE_LEAF: usize = 30;
+const TEXTS_OF_ONE_LEAF: usize = 25;
 
 /// The leaves of one retention class that take work at one time: the leaf
 /// of now, and the leaf before it for the jobs that end after the change of
@@ -317,7 +311,7 @@ mod tests {
             LEAF_STATEMENTS_OF_A_CONNECTION.statements(),
             TEXTS_OF_ONE_LEAF * LEAVES_IN_WORK_OF_ONE_CLASS * CLASSES_HELD
         );
-        // 30 texts, 2 leaves of a class, 4 classes.
-        assert_eq!(LEAF_STATEMENTS_OF_A_CONNECTION.statements(), 240);
+        // 25 texts, 2 leaves of a class, 4 classes.
+        assert_eq!(LEAF_STATEMENTS_OF_A_CONNECTION.statements(), 200);
     }
 }
