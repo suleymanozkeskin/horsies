@@ -45,6 +45,7 @@ mod failure;
 mod feed_tap;
 #[cfg(test)]
 mod feed_tap_tests;
+mod idle_transaction;
 mod leaf_statements;
 #[cfg(test)]
 mod login_refusal_tests;
@@ -81,6 +82,7 @@ pub use environment::{
     PasswordFileMatch, PasswordFileRead, PasswordLookup, VariableRule, LIBPQ_VARIABLES,
     PASSWORD_VARIABLE,
 };
+pub(crate) use idle_transaction::body_limits_sql;
 pub use schema::HORSIES_SCHEMA;
 pub(crate) use schema::{horsies_schema, horsies_search_path, HORSIES_SEARCH_PATH};
 // The name of the password file in the home directory, for the tests of a
@@ -108,7 +110,7 @@ pub(crate) use payload::OversizedEvictions;
 pub(crate) use pool::sent_statements;
 pub(crate) use pool::SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL;
 pub(crate) use pool::{core_statement_settings, runs_at_read_committed, server_statement_settings};
-pub(crate) use pool::{CancelTarget, LateCancel, LoopWork};
+pub(crate) use pool::{CancelTarget, LateCancel, LoopWork, PoolDeadlines};
 pub use pool::{
     CheckoutClass, ConnectionAge, CorePool, IdlePing, KeptOpen, PoolPlan, PoolRole, PoolSizing,
     PoolSizingError, PoolStatus, PooledConnection, Reserve, TapFeedOutcome,
