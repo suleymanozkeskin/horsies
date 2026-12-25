@@ -354,6 +354,10 @@ export type BuiltInCode =
  * ended and that the attempt did not cause. A retry policy names them with `on: [..., ...PROCESS_LOSS_CODES]`. */
 export declare const PROCESS_LOSS_CODES: readonly RetryableBuiltInCode[];
 
+/** The codes of an attempt that ran longer than its `timeout`: `TASK_TIMEOUT`, or `TASK_STUCK` when its body did not
+ * stop. A policy with `TASK_TIMEOUT` alone does not retry a stuck attempt: write `on: [..., ...TIMEOUT_CODES]`. */
+export declare const TIMEOUT_CODES: readonly RetryableBuiltInCode[];
+
 /** Why a workflow run failed when its code returned no declared error. */
 export type WorkflowFailureCause = "FAILED_BY_OPERATOR" | "FAILED_BY_RUN" | "END_JOIN_NOT_MET";
 
