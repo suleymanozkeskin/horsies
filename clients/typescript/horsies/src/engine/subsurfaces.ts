@@ -1996,7 +1996,13 @@ export function createOps(
         detail: c.detail,
       }));
 
-      return foundOutcome({ workers, checks }, ledger);
+      const refusedHeldCalls: RefusedHeldCalls = {
+        window: Duration.microseconds(Number(ans.refusedHeldCalls.window)),
+        // SAFETY: the core gives a code of the three closed sets only.
+        byCode: ans.refusedHeldCalls.byCode.map((one) => ({ code: one.code as RefusedHeldCallCount["code"], calls: Number(one.calls) })),
+      };
+
+      return foundOutcome({ workers, checks, refusedHeldCalls }, ledger);
     },
 
     async drainWorker(worker, drainOptions) {

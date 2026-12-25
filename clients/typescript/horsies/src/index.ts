@@ -278,6 +278,8 @@ export type {
   HealthCheckName,
   HealthCheckStatus,
   HealthReport,
+  RefusedHeldCallCount,
+  RefusedHeldCalls,
   HeldRerunAnswer,
   HeldRerunKeyedAnswer,
   HeldRerunKeyedReason,

@@ -26,12 +26,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::broker::installation::{InstallationQueryFailure, RecordedInstallation};
-pub use crate::broker::ops::check_live::ShortSample;
+use crate::broker::ops::check_live::ShortSample;
 use crate::broker::ops::check_live::{
     check_live, live_problems_of_all, CheckLiveError, DecodeSample, LiveCheckAnswer,
     LiveCheckInputs, LiveFinding, LiveSites, SeparateAppDatabaseConnection, WakeUpTimeLimit,
     DEFAULT_DECODE_SAMPLE,
 };
+pub use crate::broker::ops::refused_calls::RefusedCallsError;
 use crate::broker::ops::worker_facts::WorkerFactsError;
 use crate::broker::outbox::AppOutbox;
 use crate::broker::pools::app_outbox_relay_pool;
@@ -424,6 +425,15 @@ impl RefusalOf for CheckLiveError {
             CheckLiveError::Broker(broker) => broker.failure(site),
             CheckLiveError::Workers(workers) => workers.failure(site),
             CheckLiveError::Installation(failure) => failure.failure(site),
+            CheckLiveError::RefusedCalls(error) => match error {
+                RefusedCallsError::StoredRefusal { .. } => defect(
+                    DefectCause::StoredValueCorrupt {
+                        what: StoredWhat::RowShape,
+                    },
+                    CoreComponent::Conversion,
+                ),
+                RefusedCallsError::Broker(broker) => broker.failure(site),
+            },
         }
     }
 }

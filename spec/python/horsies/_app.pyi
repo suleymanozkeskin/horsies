@@ -429,6 +429,8 @@ class CheckProblemCode(StrEnum):
     STOP_REQUEST_NOT_READ = "STOP_REQUEST_NOT_READ"
     """A task leaves a stop request to its body (`LEAVE_TO_BODY`), and the check finds no `stop_request` call in the
     body: a finding, because such a body runs to its end after a cancel."""
+    HELD_CALLS_REFUSED = "HELD_CALLS_REFUSED"
+    """Held calls were refused at their apply in the last 24 hours: a finding of `check --live` with the count of each code."""
 
 @final
 @dataclass(frozen=True)

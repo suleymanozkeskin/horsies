@@ -176,6 +176,9 @@ from horsies._runs import (
     HealthCheckName,
     HealthCheckStatus,
     HealthReport,
+    HeldCallRefusalCode,
+    RefusedHeldCallCount,
+    RefusedHeldCalls,
     Origin,
     OutputChunk,
     OutputPosition,
@@ -1921,6 +1924,19 @@ def _worker_facts(w: wo.ReadHealthAnsWorkersWorkersItemReportedWorker) -> Worker
     )
 
 
+def _refusal_code(count: wo.ReadHealthAnsRefusedHeldCallsByCodeItem) -> HeldCallRefusalCode | DeployCode | InvalidCallCode:
+    match count.kind:
+        case 'REASON':
+            # SAFETY: the core gives the kind `REASON` with a member of `HeldCallRefusalCode` only.
+            return cast('HeldCallRefusalCode', count.code)
+        case 'DEPLOY':
+            return DeployCode(count.code)
+        case 'INVALID_CALL':
+            return InvalidCallCode(count.code)
+        case _:
+            assert_never(count.kind)
+
+
 def decode_health_reply(answered: bool, meta: bytes, values: bytes) -> HealthOutcome:
     if not answered:
         # SAFETY: the call's own decoder gives the narrow reason union of this call.
@@ -1946,7 +1962,15 @@ def decode_health_reply(answered: bool, meta: bytes, values: bytes) -> HealthOut
         HealthCheck(name=HealthCheckName(c.name), status=HealthCheckStatus(c.status), detail=c.detail)
         for c in ans.checks
     )
-    return Found(HealthReport(workers=tuple(workers), checks=checks))
+    refused = ans.refused_held_calls
+    counts = tuple(RefusedHeldCallCount(code=_refusal_code(one), calls=one.calls) for one in refused.by_code)
+    return Found(
+        HealthReport(
+            workers=tuple(workers),
+            checks=checks,
+            refused_held_calls=RefusedHeldCalls(window=refused.window, by_code=counts),
+        )
+    )
 
 
 def decode_registered_workflow_reply(answered: bool, meta: bytes, values: bytes) -> RegisteredWorkflowOutcome:

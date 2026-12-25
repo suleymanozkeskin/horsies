@@ -745,4 +745,9 @@ pub enum CheckProblemCode {
         remedy = "Call `stop_request` of the attempt in the loop of the body and end when it gives a request, or use `KILL_AFTER_GRACE`."
     )]
     StopRequestNotRead,
+    /// The check problem `HELD_CALLS_REFUSED`.
+    #[code_catalog(
+        remedy = "Read the code of each refusal in the feed (`HeldCallRefusedEvent`) or with the answer of the call; a deploy or invalid call code needs a repair of the deployment or of the call."
+    )]
+    HeldCallsRefused,
 }

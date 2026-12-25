@@ -223,7 +223,8 @@ impl CheckProblemCode {
             | C::ServerConnectionLimitUnreadable => K::ServerSetting,
             C::WaitingWorkOnUnservedRoute
             | C::ChildProcessExitNotSeen
-            | C::TaskRunsWithoutLiveWorker => K::RuntimeState,
+            | C::TaskRunsWithoutLiveWorker
+            | C::HeldCallsRefused => K::RuntimeState,
             C::VersionWithOpenRunsRemoved
             | C::AwaitedSignalRemoved
             | C::ReferencedTaskRemoved
@@ -364,6 +365,7 @@ impl CheckProblemCode {
             CheckProblemCode::SharedLockTableSmallForBatches => CheckOrigin::Live,
             CheckProblemCode::ValueCodecCannotDecode => CheckOrigin::Live,
             CheckProblemCode::TaskRunsWithoutLiveWorker => CheckOrigin::Live,
+            CheckProblemCode::HeldCallsRefused => CheckOrigin::Live,
             CheckProblemCode::ScheduleStoredInputDoesNotFit => CheckOrigin::Live,
             CheckProblemCode::GraphBuilderRemovedWithUnbuiltRuns => CheckOrigin::Live,
             CheckProblemCode::AppDatabaseIsHorsiesDatabase => CheckOrigin::Live,

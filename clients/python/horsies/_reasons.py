@@ -1772,3 +1772,5 @@ class CheckProblemCode(StrEnum):
     'A body or a graph builder declares `other_targets` and has a call whose step, child or node target the check cannot\n    name: a finding that names the call, because a missing entry of `other_targets` quarantines the run.'
     STOP_REQUEST_NOT_READ = 'STOP_REQUEST_NOT_READ'
     'A task leaves a stop request to its body (`LEAVE_TO_BODY`), and the check finds no `stop_request` call in the\n    body: a finding, because such a body runs to its end after a cancel.'
+    HELD_CALLS_REFUSED = 'HELD_CALLS_REFUSED'
+    'Held calls were refused at their apply in the last 24 hours: a finding of `check --live` with the count of each code.'

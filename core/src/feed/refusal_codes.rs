@@ -103,6 +103,56 @@ pub(crate) const INVALID_CALL_CODES: [InvalidCallCode; 9] = [
     InvalidCallCode::InputNotJson,
 ];
 
+/// What a refusal says about its cause.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeldCallRefusalKind {
+    /// A result of the call, with a reason of its own.
+    Reason,
+    /// The deployment refuses the call.
+    Deploy,
+    /// The call is not valid.
+    InvalidCall,
+}
+
+impl HeldCallRefusalKind {
+    /// The kind of `refusal`. Pure.
+    pub const fn of(refusal: HeldCallRefusalNotice) -> Self {
+        match refusal {
+            HeldCallRefusalNotice::Reason { .. } => Self::Reason,
+            HeldCallRefusalNotice::Deploy { .. } => Self::Deploy,
+            HeldCallRefusalNotice::InvalidCall { .. } => Self::InvalidCall,
+        }
+    }
+
+    /// The public text of the kind.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Reason => "REASON",
+            Self::Deploy => "DEPLOY",
+            Self::InvalidCall => "INVALID_CALL",
+        }
+    }
+}
+
+/// The refusal of `kind` with the public text `text`; `None` when no code of
+/// that kind has it. Pure.
+pub(crate) fn refusal_of_text(
+    kind: HeldCallRefusalKind,
+    text: &str,
+) -> Option<HeldCallRefusalNotice> {
+    match kind {
+        HeldCallRefusalKind::Reason => REASON_CODES
+            .iter()
+            .find(|(_, listed)| *listed == text)
+            .map(|(code, _)| HeldCallRefusalNotice::Reason { code: *code }),
+        HeldCallRefusalKind::Deploy => {
+            DeployCode::from_str_code(text).map(|code| HeldCallRefusalNotice::Deploy { code })
+        }
+        HeldCallRefusalKind::InvalidCall => InvalidCallCode::from_str_code(text)
+            .map(|code| HeldCallRefusalNotice::InvalidCall { code }),
+    }
+}
+
 /// The public text of `refusal`. Pure.
 pub(crate) fn code_text(refusal: HeldCallRefusalNotice) -> &'static str {
     match refusal {
@@ -143,6 +193,8 @@ mod tests {
         for (reason, text) in REASON_CODES {
             let refusal = HeldCallRefusalNotice::Reason { code: reason };
             assert_eq!(code_text(refusal), text);
+            let kind = HeldCallRefusalKind::of(refusal);
+            assert_eq!(refusal_of_text(kind, text), Some(refusal));
             assert_eq!(format!("{reason:?}").to_uppercase(), text.replace('_', ""));
         }
     }
