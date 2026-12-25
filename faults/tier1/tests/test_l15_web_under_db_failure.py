@@ -648,9 +648,7 @@ async def _fire_web_fault_burst(
 ) -> tuple[tuple[L15HttpRequestObservation, ...], _HttpRawResponse]:
     """Fire concurrent read + action + meta requests against the mounted web UI.
 
-    The Rust public ``WebUi::handle`` takes only a method and a path (no headers or body), so its
-    host cannot forward the intent header and body of an action route; the Rust rows drive the
-    read routes and the TypeScript and Python rows drive the action route too.
+    The Rust rows drive the read routes; the TypeScript and Python rows drive the action route too.
     """
     targets: list[tuple[str, str, dict[str, str] | None, bytes | None]] = [
         ('GET', f'{MOUNT_PATH}/api/tasks', None, None),
