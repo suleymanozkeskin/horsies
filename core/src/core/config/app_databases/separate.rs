@@ -309,6 +309,7 @@ impl ManifestValue for RelayPollEveryMicros {
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum RelayWakeManifest {
     /// LISTEN through the app database URL.
+    #[serde(deserialize_with = "crate::core::config::no_member_after_the_tag")]
     ListenOnDatabaseUrl,
     /// LISTEN through a session URL of the same database.
     ListenOnSessionUrl { session_url: DatabaseUrl },
