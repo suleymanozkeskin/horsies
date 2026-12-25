@@ -3108,7 +3108,7 @@ impl<
 {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         crate::error_codec::serialize_step_end_hook(
-            &self.run,
+            &self.run_id,
             self.step,
             &self.input,
             &self.end,
@@ -3242,7 +3242,7 @@ mod end_kind_tests {
         #[derive(Debug)]
         struct Declined;
         let input = StepEndHookInput::<(), u32, Declined, StepEndReason> {
-            run: run_id(),
+            run_id: run_id(),
             step: 1,
             input: (),
             end: StepEnd::Ended(Err(StepError::Failed(Declined))),
