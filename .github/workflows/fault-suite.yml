@@ -97,8 +97,8 @@ jobs:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:5432/postgres
           HORSIES_TEST_DATABASE_PREFIX: horsies_fault_
         run: |
-          cargo test -p horsies-core --lib -- worker::liveness::fault_tests::
-          cargo test -p horsies-core --lib -- broker::partition_maintenance::tests::
+          .github/scripts/cargo-test.sh -p horsies-core --lib -- worker::liveness::fault_tests::
+          .github/scripts/cargo-test.sh -p horsies-core --lib -- broker::partition_maintenance::tests::
 
       - name: Run core baseline guarantees through faults/run
         env:
@@ -172,7 +172,7 @@ jobs:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:5432/postgres
           HORSIES_TEST_DATABASE_PREFIX: horsies_fault_
         run: |
-          cargo test -p horsies-core --lib -- worker::task_path_fault_tests:: --test-threads=2
+          .github/scripts/cargo-test.sh -p horsies-core --lib -- worker::task_path_fault_tests:: --test-threads=2
 
       - name: Run core task-path guarantees through faults/run
         env:
@@ -244,7 +244,7 @@ jobs:
           HORSIES_TEST_DATABASE_PREFIX: horsies_fault_
         # The walks of every order (races::explore) run in the job core-tests of tests.yml.
         run: |
-          cargo test -p horsies-core --lib -- worker::wake_up_fault_tests:: sql_tests::v57::races:: --skip sql_tests::v57::races::explore:: --test-threads=2
+          .github/scripts/cargo-test.sh -p horsies-core --lib -- worker::wake_up_fault_tests:: sql_tests::v57::races:: --skip sql_tests::v57::races::explore:: --test-threads=2
 
       - name: Run core workflow guarantees through faults/run
         env:
