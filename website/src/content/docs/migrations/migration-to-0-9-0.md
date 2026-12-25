@@ -123,8 +123,10 @@ Check each code in a retry policy. `BuiltInCode` holds only the codes that 0.9.0
 | `TASK_TIMEOUT` | `TASK_TIMEOUT`, and `TASK_STUCK` for a body in a shared child process that did not stop after its timeout |
 | `TASK_BLOCKED_LOOP` | `TASK_BLOCKED_EVENT_LOOP` |
 | `TASK_EXCEPTION` | `UNHANDLED_EXCEPTION` |
-| `WORKER_SERIALIZATION_ERROR` | `STORED_INPUT_UNREADABLE` for an input that the worker cannot read. A retry policy cannot name it: the same input fails again. |
+| `WORKER_SERIALIZATION_ERROR` | `STORED_INPUT_UNREADABLE` for a stored input that does not fit the input type; a retry policy cannot name it. The old name stays for a stored input that is not valid JSON, and for a result that cannot be sent to the worker. |
 | `UNHANDLED_EXCEPTION`, `RETURN_TYPE_MISMATCH`, `NEIGHBOUR_BLOCKED_LOOP` | The same names |
+
+A cancelled task ended with the code `TASK_CANCELLED`. Its run now ends `Cancelled`, with a `CancelCause`, and a cancel starts no retry. `TASK_CANCELLED` is still in `BuiltInCode`: it is the `error.type` of the span of a stopped attempt.
 
 ### Codes That Are Not Failure Codes Any More
 
@@ -141,7 +143,7 @@ These codes of 0.8.2 are not in `BuiltInCode`. A retry policy cannot name them. 
 | `UNKNOWN_CUSTOM_CODE` | The reason `DeployError` with the code `RUN_ERROR_CODE_UNKNOWN` |
 | `INVALID_INPUT` | The reason `InvalidCall`, with its own code |
 | `TASK_EXPIRED`, `WORKFLOW_EXPIRED` | The run end `DeadlinePassed`, with a `DeadlineCause` |
-| `TASK_CANCELLED`, `WORKFLOW_CANCELLED` | The run end `Cancelled`, with a `CancelCause` |
+| `WORKFLOW_CANCELLED` | The run end `Cancelled`, with a `CancelCause` |
 | `WORKFLOW_FAILED`, `SUB_WORKFLOW_FAILED` | The outcome `NotCompleted`, with the reason of the failed run |
 | `WORKFLOW_SUCCESS_CASE_NOT_MET` | The run end `EndJoinNotMet` of a graph |
 | `SUBWORKFLOW_DEPTH_LIMIT_REACHED` | `CHILD_DEPTH_LIMIT_REACHED` |
