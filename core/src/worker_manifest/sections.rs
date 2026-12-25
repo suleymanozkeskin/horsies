@@ -198,6 +198,7 @@ pub enum QueueRetention {
     /// `days` whole days.
     Days { days: RetentionPeriodDays },
     /// For ever.
+    #[serde(deserialize_with = "no_member_after_the_tag")]
     Forever,
 }
 
@@ -229,6 +230,7 @@ pub enum PayloadLimit {
     /// A threshold of `bytes` bytes of UTF-8 text.
     Bytes { bytes: PayloadBytes },
     /// No threshold.
+    #[serde(deserialize_with = "no_member_after_the_tag")]
     NoLimit,
 }
 
