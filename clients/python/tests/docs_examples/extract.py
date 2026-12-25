@@ -18,7 +18,8 @@ Markers. A marker is a comment on the line directly above the opening fence:
   - ``elided``: the block shortens or abbreviates on purpose (pseudo-code, a
     signature, a deliberate wrong form).
   - ``partial``: the block is correct but relies on context that the page does
-    not show (names that no block defines).
+    not show (names that no block defines), or on a package that the project
+    does not use.
   - ``defect``: the block is wrong for the current API. It is a known docs
     defect, to be fixed.
 

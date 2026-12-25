@@ -220,6 +220,7 @@ The route answers 202 for a new run, 200 for a repeated request and 409 for a ke
 
 With the worker running, `try_service.py` calls the service in process with the FastAPI test client:
 
+<!-- check: skip partial -- no horsies call; the types of the FastAPI test client need httpx2, which the project does not use -->
 ```python title="try_service.py"
 from fastapi.testclient import TestClient
 

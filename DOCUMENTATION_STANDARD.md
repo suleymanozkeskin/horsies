@@ -230,7 +230,7 @@ A checker type-checks every `python` block of the site pages (`website/src/conte
 - `check: run NAME` is for skill files. The block is chained as with no marker. The test `clients/python/tests/integration/test_skill_examples.py` runs the async function `NAME` of the block on the test runtime.
 - `check: skip KIND -- reason` leaves the block unchecked. `KIND` and the reason are required:
   - `elided`: the block shortens on purpose (pseudo-code, a signature, a deliberate wrong form).
-  - `partial`: the block is correct but needs context that the page does not show.
+  - `partial`: the block is correct but needs context that the page does not show, or a package that the project does not use.
   - `defect`: the block is wrong for the current API. Fix it. A `defect` skip is a known error, not a final state.
 - A block that does not parse needs `skip`. Never use `elided` or `partial` for a block that is wrong for the current API.
 - Run the check of the pages from `clients/python`: `.venv/bin/python -m tests.docs_examples.check`. Add `--repository ROOT` to read another checkout.
