@@ -97,7 +97,7 @@ fn every_problem_code_has_one_location_kind_and_the_kinds_split_the_catalog() {
             .count()
     };
     assert_eq!(count(K::Definition), 75);
-    assert_eq!(count(K::Body), 27);
+    assert_eq!(count(K::Body), 33);
     assert_eq!(count(K::Node), 25);
     assert_eq!(count(K::Configuration), 23);
     assert_eq!(count(K::DefinitionsList), 4);
@@ -220,7 +220,7 @@ fn every_code_has_exactly_one_origin_and_the_origins_split_the_catalog() {
     let mut wire: Vec<&str> = all.iter().map(|code| CodeEnum::wire_value(code)).collect();
     wire.sort_unstable();
     wire.dedup();
-    assert_eq!(wire.len(), 168);
+    assert_eq!(wire.len(), 174);
 }
 
 fn host_problem(code: CheckProblemCode, subject: &str) -> CheckProblem {

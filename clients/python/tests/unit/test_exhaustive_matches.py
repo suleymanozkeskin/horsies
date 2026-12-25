@@ -22,11 +22,23 @@ ALLOWED: dict[Key, str] = {
         'The subject is a node of the Python `ast`: the set of nodes is the language grammar, and the arm skips the nodes '
         'that the scan does not read.'
     ),
+    ('core/client_checks/durable_scan.py', 'name', "detail = f'the name of a wait member is no written text: {written_call(node, name)}'"): (
+        'The subject is the expression in the place of a name, a node of the Python `ast`: every form but a written text is '
+        'the problem `WAIT_MEMBER_NAME_NOT_LITERAL`.'
+    ),
+    ('core/client_checks/durable_scan.py', 'name', 'pass'): (
+        'The subject is the expression in the place of a name, a node of the Python `ast`: only a written text can repeat a '
+        'name, and the call itself refuses a repeated name of another form.'
+    ),
     ('core/client_checks/graph_scan.py', 'node', 'pass'): (
         'The subject is a node of the Python `ast`: the set of nodes is the language grammar, and the arm skips the nodes '
         'that the scan does not read.'
     ),
     ('core/client_checks/stop_request_scan.py', 'node', 'pass'): (
+        'The subject is a node of the Python `ast`: the set of nodes is the language grammar, and the arm skips the nodes '
+        'that the scan does not read.'
+    ),
+    ('core/client_checks/wait_member_scan.py', 'node', 'pass'): (
         'The subject is a node of the Python `ast`: the set of nodes is the language grammar, and the arm skips the nodes '
         'that the scan does not read.'
     ),

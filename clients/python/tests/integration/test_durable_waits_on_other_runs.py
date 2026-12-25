@@ -357,7 +357,7 @@ _LONGEST: Final[dict[_LongBound, timedelta | datetime]] = {
 
 @dataclass(frozen=True)
 class Patience:
-    how: Literal['wait_first', 'wait_all', 'sleep']
+    how: Literal['wait', 'wait_all', 'sleep']
     until: _LongBound
 
 
@@ -374,7 +374,7 @@ async def patient(ctx: horsies.AsyncWorkflowContext, patience: Patience) -> hors
     """Waits with the largest bound of its type: a wait and a sleep have no maximum."""
     longest = _LONGEST[patience.until]
     match patience.how:
-        case 'wait_first':
+        case 'wait':
             answer = await ctx.wait(Go.arrival(), until=longest)
             return horsies.Ok(type(answer).__name__)
         case 'wait_all':
@@ -389,16 +389,16 @@ async def patient(ctx: horsies.AsyncWorkflowContext, patience: Patience) -> hors
 
 
 @pytest.mark.parametrize('until', ['length', 'time'])
-@pytest.mark.parametrize(('how', 'expected'), [('wait_first', 'First'), ('wait_all', 'Completed'), ('sleep', None)])
+@pytest.mark.parametrize(('how', 'expected'), [('wait', 'SignalReceived'), ('wait_all', 'Completed'), ('sleep', None)])
 async def test_a_wait_and_a_sleep_of_a_durable_body_take_the_longest_bound(
-    db_url: str, how: Literal['wait_first', 'wait_all', 'sleep'], expected: str | None, until: _LongBound
+    db_url: str, how: Literal['wait', 'wait_all', 'sleep'], expected: str | None, until: _LongBound
 ) -> None:
     runtime = await open_runtime(horsies.Definitions(tasks=FLOW_TASKS, workflows=(patient,)), db_url)
     async with runtime:
         started = await runtime.app.start(patient, Patience(how, until))
         assert isinstance(started, horsies.Started), started
         await run_idle(runtime)
-        if how == 'wait_first':
+        if how == 'wait':
             sent = await runtime.app.signal(started.run, Go(n=1))
             assert isinstance(sent, horsies.Signaled), sent
             await run_idle(runtime)
@@ -481,12 +481,12 @@ async def mixes_up(ctx: horsies.AsyncWorkflowContext, watch: WatchChange) -> hor
             answer: horsies.AnyOutcome = await ctx.state(run)
         case 'state':
             state = await ctx.wait(horsies.ChangeOf.state(run), until=HOUR)
-            assert isinstance(state, horsies.First), state
-            answer = state.value
+            assert not isinstance(state, horsies.TimeReached), state
+            answer = state
         case _:
             end = await ctx.wait(horsies.ChangeOf.end(run), until=HOUR)
-            assert isinstance(end, horsies.First), end
-            answer = end.value
+            assert not isinstance(end, horsies.TimeReached), end
+            answer = end
     match answer:
         case horsies.NotRead(horsies.RunOfAnotherDefinition(found=found)):
             return horsies.Ok(f'a run of {found.name}')
@@ -601,9 +601,9 @@ async def failure_reader(ctx: horsies.AsyncWorkflowContext, how: str) -> horsies
         case _:
             started = await ctx.start(ends, 'declared_error')
             assert isinstance(started, horsies.Started), started
-            first = await ctx.wait(horsies.ChangeOf.end(started.run), until=HOUR)
-            assert isinstance(first, horsies.First), first
-            horsies.ignore(first.value)
+            end = await ctx.wait(horsies.ChangeOf.end(started.run), until=HOUR)
+            assert not isinstance(end, horsies.TimeReached), end
+            horsies.ignore(end)
     return horsies.Ok('read')
 
 
