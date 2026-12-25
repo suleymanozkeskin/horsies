@@ -129,6 +129,8 @@ mod step_without_body_tests;
 mod steps_between_attempts;
 #[cfg(test)]
 mod steps_page_tests;
+#[cfg(test)]
+mod trace_of_the_run_tests;
 pub use step_retry::StepRetry;
 #[cfg(test)]
 pub use step_retry::StepRetryPolicy;
