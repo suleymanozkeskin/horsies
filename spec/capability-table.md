@@ -138,7 +138,7 @@ Rows: 218.
 | DUR-16 | `ctx.record(compute)` → Ok \| Err(1); `ctx.now()`; `ctx.new_id()` | `ctx.record(compute)` → Ok(Ok), Err(Err(1)); `ctx.now()`; `ctx.new_id()` | `ctx.record(compute)` → "OK" \| "ERR"(1); `ctx.now()`; `ctx.newId()` |
 | DUR-17 | `ctx.patch_applies(patch)` | `ctx.patch_applies(patch)` | `ctx.patchApplies(patch)` |
 | DUR-18 | `ctx.segment_steps_left()` | `ctx.segment_steps_left()` | `ctx.segmentStepsLeft()` |
-| DUR-19 | `ctx.new_segment(workflow, input)` [durable] → Ok \| Err(1) | `ctx.new_segment(workflow, input)` [durable] → Ok(Ok), Err(Err(1)) | `ctx.newSegment(workflow, input)` [durable] → "OK" \| "ERR"(1) |
+| DUR-19 | `ctx.new_segment(workflow, input)` [durable] → Ok \| Err(2) | `ctx.new_segment(workflow, input)` [durable] → Ok(Ok), Err(Err(2)) | `ctx.newSegment(workflow, input)` [durable] → "OK" \| "ERR"(2) |
 | DUR-20 | `ctx.stop_steps(pending)` → nothing | `ctx.stop_steps(pending)` → nothing | `ctx.stopSteps(pending)` → nothing |
 | DUR-21 | return requested.end_run_cancelled() (EndRequested from ctx.wait_first) | Ok(requested.end_run_cancelled()) on the RunStop side | return requested.endRunCancelled() |
 | DUR-22 | WorkflowResult[T, E: horsies.Error] = Ok[T] \| Err[E] \| the failed outcome of a ctx call \| EndRunCancelled \| NewSegment (review (a): a body returns the failure of a call; the run ends failed with FAILED_OUTCOME_RETURNED) | Result<T, RunStop<E>> (`?` on a step with no declared error) | ok(v) \| err(e) \| a failed outcome \| endRunCancelled() \| newSegment |

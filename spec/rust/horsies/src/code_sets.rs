@@ -10296,6 +10296,15 @@ pub enum RecordedValueReadReason {
 
 reason_set!(RecordedValueReadReason { RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall });
 
+/// The reasons of `workflow_context.new_segment:Err`.
+#[derive(Debug, Clone)]
+pub enum NewSegmentReason {
+    NewSegmentWithOpenSteps(NewSegmentWithOpenSteps),
+    InvalidCall(InvalidCall<RecordedValueInvalid>),
+}
+
+reason_set!(NewSegmentReason { NewSegmentWithOpenSteps, InvalidCall });
+
 /// The reasons of `change_of.end.task:NotRead`.
 #[derive(Debug, Clone)]
 pub enum ChangeOfTaskEndReason {

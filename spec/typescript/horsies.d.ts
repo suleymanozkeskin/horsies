@@ -4851,11 +4851,13 @@ export interface WorkflowContext extends RunCommands<"RECORDED"> {
   /** The step places left in this segment before `maxStepsPerSegment` (`SEGMENT_FULL`). */
   segmentStepsLeft(): number;
   /** Goes on with this run in a fresh segment with the same run id: return the `NewSegment` value. `workflow` has the
-   * name of this run (another name is a defect) and may name another registered version. */
+   * name of this run (another name is a defect) and may name another registered version. An input over the stored
+   * value limit gives `VALUE_TOO_LARGE`; return the segment right after this call: with another `ctx` call between them,
+   * such an input holds the run (`WORKFLOW_CODE_RAISED`). */
   newSegment<I>(
     workflow: DurableFunctionDefinition<I, unknown, unknown>,
     input: NoInfer<I>,
-  ): Ok<NewSegment> | Err<NewSegmentWithOpenSteps>;
+  ): Ok<NewSegment> | Err<NewSegmentWithOpenSteps> | Err<InvalidCall<RecordedValueInvalid>>;
   /** The origin of this workflow run. */
   origin(): Origin;
   /** The origin of the root run of this run's tree (a rerun starts a new tree, so its root origin is `RerunOf` of its direct source). */
