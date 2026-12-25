@@ -9,7 +9,7 @@ use horsies::{
     AnyHeldCall, BlockingDatabaseStepTask, BlockingDurableFunction, BlockingTask, Cap, ChangeToken,
     CheckPassed, DatabaseStepTask, Definitions, DurableFunction, DurableRunRef, EndRequest,
     FeedPosition, FireTimesInvalid, Graph, GraphRunRef, HorsiesError, InvalidCall, InvalidConfig,
-    LostCall, Once, PageCursor, ParseHeldInvalid, ParseInvalid, ProblemLocation, QuarantineId,
+    LostCall, Once, PageCursor, ParseHeldCallInvalid, ParseInvalid, ProblemLocation, QuarantineId,
     ReasonCode, RefFact, Retention, RetryCondition, RunDeadline, RunId, RunRef,
     SUPPORTED_EXECUTION_KINDS, Schedule, SchedulePattern, ScheduleSet, StartBy, Task, TaskRunId,
     TaskRunRef, TraceLink, Weekday, WorkerId, WorkflowRunId, check,
@@ -171,7 +171,7 @@ pub fn stored_calls(text: &str) -> Vec<String> {
     if let Ok(lost) = horsies::parse_lost_call(text) {
         texts.push(lost_call_text(&lost));
     }
-    let held: Result<AnyHeldCall, InvalidCall<ParseHeldInvalid>> = text.parse();
+    let held: Result<AnyHeldCall, InvalidCall<ParseHeldCallInvalid>> = text.parse();
     if let Ok(held) = held {
         texts.push(held_call_text(&held));
     }

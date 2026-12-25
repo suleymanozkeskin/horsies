@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
+use horsies::sets::*;
 use horsies::*;
 
 use crate::blocking_calls::Reconcile;
@@ -724,11 +725,11 @@ pub async fn change_waits(
             chunks,
             end_marker,
         }) => {
-            let read: Vec<(u32, usize)> = chunks
+            let sizes: Vec<(u32, usize)> = chunks
                 .iter()
                 .map(|chunk| (chunk.number, chunk.data.len()))
                 .collect();
-            read((attempt, read, end_marker));
+            read((attempt, sizes, end_marker));
         }
         Ok(OutputWaitAnswer::OutputDone { end }) => read(format!("{end:?}")),
         Ok(OutputWaitAnswer::NoOutputYet { state }) => read(format!("{state:?}")),
@@ -1160,10 +1161,18 @@ pub async fn commands(
 /// The schedule calls of a client.
 pub async fn schedules(app: &Client, order: Order, at: DateTime<Utc>) {
     let schedules = app.schedules();
-    let every_day = SchedulePattern::daily(3, 30);
-    let tenant = Schedule::new("tenant", Fulfill::call(order), every_day, Tz::UTC, 1)
-        .retention(Retention::days(30));
-    match schedules.create(tenant.clone(), "enabled").await {
+    let tenant = || {
+        let every_day = SchedulePattern::daily(3, 30);
+        Schedule::new(
+            "tenant",
+            Fulfill::call(order.clone()),
+            every_day,
+            Tz::UTC,
+            1,
+        )
+        .retention(Retention::days(30))
+    };
+    match schedules.create(tenant(), "enabled").await {
         ScheduleCreateOutcome::ScheduleCreated {
             name,
             first_fire_at,
@@ -1174,7 +1183,7 @@ pub async fn schedules(app: &Client, order: Order, at: DateTime<Utc>) {
         }
         ScheduleCreateOutcome::MaybeScheduleCreated(maybe) => read(maybe.reason.detail),
     }
-    if let CommandOutcome::NotApplied(reason) = schedules.change(tenant, "changed").await {
+    if let CommandOutcome::NotApplied(reason) = schedules.change(tenant(), "changed").await {
         reasons!(reason, ScheduleChangeReason::{ScheduleOwnedByCode, ScheduleWasRemoved, InvalidCall, DeployError, TransientError});
     }
     if let CommandOutcome::NotApplied(reason) = schedules.pause("tenant", "maintenance").await {

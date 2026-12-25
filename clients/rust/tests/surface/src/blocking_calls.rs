@@ -201,10 +201,18 @@ pub fn sub_surfaces(
     at: DateTime<Utc>,
 ) {
     let page = || PageRequest::first(10);
-    let every_day = SchedulePattern::daily(3, 30);
-    let tenant = Schedule::new("tenant", Fulfill::call(order), every_day, Tz::UTC, 1);
-    let _created = app.schedules().create(tenant.clone(), "enabled");
-    let _changed = app.schedules().change(tenant, "changed");
+    let tenant = || {
+        let every_day = SchedulePattern::daily(3, 30);
+        Schedule::new(
+            "tenant",
+            Fulfill::call(order.clone()),
+            every_day,
+            Tz::UTC,
+            1,
+        )
+    };
+    let _created = app.schedules().create(tenant(), "enabled");
+    let _changed = app.schedules().change(tenant(), "changed");
     let _paused = app.schedules().pause("tenant", "maintenance");
     let _resumed = app.schedules().resume("tenant", "back");
     let _fired = app.schedules().fire("tenant", at, "by hand");
@@ -234,8 +242,8 @@ pub fn sub_surfaces(
     let _outbox = app.ops().install_outbox("orders");
     let _replayed = app.ops().replay_test(100);
     app.ops().on_notice(|_event| {});
-    let answer = app.ops().web_ui(true).handle(WebUiRequest::get("/"));
-    read(answer.status);
+    // The handler of the web UI is async in both clients: a web framework awaits it.
+    read(app.ops().web_ui(true));
     let _stopped = app.serve();
     app.close();
 }
@@ -405,7 +413,7 @@ pub fn recorded_calls(
     ctx.sleep(Duration::from_secs(1));
     let seven: u32 = ctx.record(|| 7)?;
     if ctx.patch_applies(NEW_PRICING) && ctx.segment_steps_left() == 0 {
-        return Err(ctx.new_segment::<Fulfill>(order)?.into());
+        return Err(ctx.new_segment::<Reconcile>(order)?.into());
     }
     Ok(format!("{seven} {} {}", ctx.now(), ctx.new_id()))
 }
