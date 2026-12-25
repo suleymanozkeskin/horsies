@@ -12,7 +12,7 @@ use horsies_core::operations::wire::context::request_members::RefFormWire;
 use horsies_core::operations::wire::families::reads::StepDefinition;
 
 use crate::calls::BoxedCall;
-use crate::client::ClientShared;
+use crate::client_shared::ClientShared;
 use crate::code_sets::*;
 use crate::definitions::{
     DefinitionRef, HorsiesError, MatchKey, NoError, PublishedValue, Signal, Value,

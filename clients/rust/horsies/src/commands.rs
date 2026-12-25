@@ -20,7 +20,8 @@ use horsies_core::operations::wire::families::commands::{
 use serde_json::{Value, json};
 
 use crate::calls::reason_of_invalid;
-use crate::client::{ClientShared, LimitKey, PageRequest};
+use crate::client::{LimitKey, PageRequest};
+use crate::client_shared::ClientShared;
 use crate::code_sets::*;
 use crate::definitions::WhenFull;
 use crate::link::CallRunner;

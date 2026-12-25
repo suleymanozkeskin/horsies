@@ -10,6 +10,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::client_shared::ClientShared;
 use crate::link::Link;
 use crate::registry::{CallSpecs, Registry};
 
@@ -2211,23 +2212,6 @@ pub struct Client {
     limits: Limits,
     feed: Feed,
     ops: Ops,
-}
-
-/// What a client and its sub-surfaces share: the link to the core, the definitions and the host state.
-pub(crate) struct ClientShared {
-    pub(crate) link: Link,
-    pub(crate) registry: Arc<Registry>,
-    pub(crate) specs: Arc<CallSpecs>,
-    pub(crate) host: Arc<HostState>,
-    /// The log format of the client's telemetry settings. The worker
-    /// installs the core log subscriber with this format when it serves.
-    pub(crate) logs: LogFormat,
-}
-
-impl std::fmt::Debug for ClientShared {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("ClientShared")
-    }
 }
 
 /// The state of the host that all clients made by `with_give_up_after` share.
