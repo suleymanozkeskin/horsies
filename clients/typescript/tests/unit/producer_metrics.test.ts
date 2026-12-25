@@ -140,7 +140,7 @@ function lostReply(call: "SEND" | "START"): NativeWireReply {
       retry: "ONLY_AS_REPEAT",
       subject: { call, target: null },
       detail: "connection dropped",
-      lost_call: {
+      why: { kind: "REPLY_LOST" }, lost_call: {
         call,
         keying: "UNKEYED",
         text: "lost-token",

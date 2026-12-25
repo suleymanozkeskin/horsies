@@ -23,7 +23,7 @@ The worker and its child processes write one line to stderr for each core record
 | Client | Records that are written |
 |--------|--------------------------|
 | Python | The records at or above the effective level of their Python logger. With no level set, that is WARNING. `TEXT` hands the records to Python `logging` in place of stderr. |
-| TypeScript | The worker process, and a process that only sends: the levels WARNING and ERROR. A child process of the worker: the levels INFO, WARNING and ERROR. The level has no setting. |
+| TypeScript | With no setting: the worker process and its child processes write INFO, WARNING and ERROR, and a process that only sends writes WARNING and ERROR. `configureLogging` sets other thresholds. |
 | Rust | The levels INFO, WARNING and ERROR. A process that has a global `tracing` subscriber of its own keeps it, and the worker installs none. |
 
 A `TEXT` line is the time, the level, the logger, the message, and then ` name=value` for the fields of the record. Rust writes the correlation fields that the record sets. TypeScript writes every field of the record. The time is RFC 3339 with microseconds.
@@ -39,6 +39,24 @@ The `logger` of a line is one of the names of [The Loggers](#the-loggers).
 In Python, `JSON` makes the worker and its child processes write the core records as JSON lines on stderr, as the Rust worker does. Python `logging` then gets no core record, and the effective level of each `horsies.*` Python logger still decides which records are written. The records of your own code stay with your own `logging` setup.
 
 In Python, `TEXT` hands each record to Python `logging`, and Python `logging` is the place where you configure it: handlers, formats and levels. The next section describes that path. See [Log Setup](/horsies/observability/log-setup/) for a JSON format of your own for the records of your task bodies.
+
+In TypeScript, `configureLogging` sets the thresholds and the sink of one process. Call it where your program loads, so that the worker and each child process run it. A threshold that you set stays in a worker and in its children. A key of `levels.loggers` is a logger or a dotted parent such as `horsies.workflow`, and the longest key that applies wins.
+
+```typescript
+import { configureLogging } from "horsies";
+
+configureLogging({
+  levels: { default: "INFO", loggers: { "horsies.sql": "WARNING" } },
+  sink: {
+    kind: "FUNCTION",
+    sink: (records) => {
+      for (const record of records) process.stdout.write(`${record.logger} ${record.message}\n`);
+    },
+  },
+});
+```
+
+A sink is a sync function. It gets one batch of records at a time. A batch that it throws on goes to stderr. `{ kind: "STDERR" }` puts the default sink back.
 
 ## The Path of a Record
 
@@ -61,7 +79,7 @@ A record goes to the logger of its component. The loggers are `horsies.app`, `ho
 
 - In Python, a level set on `horsies` applies to all of them. A level set on one of them applies to its records.
 - `horsies.worker` has the records of the start of a worker: one INFO record for each step, and one WARNING record for an app database that the worker cannot read.
-- `horsies.sql` logs one INFO record per statement with its name and SQL text, never its bound values. The statements that a database step body runs on its connection are among them. It is off by default. Turn it on with `Database(log_statements=True)` (TypeScript `logStatements`, Rust `.log_statements(true)`). Python also needs the level INFO on the logger. In TypeScript, the worker process and a process that only sends do not write INFO records.
+- `horsies.sql` logs one INFO record per statement with its name and SQL text, never its bound values. The statements that a database step body runs on its connection are among them. It is off by default. Turn it on with `Database(log_statements=True)` (TypeScript `logStatements`, Rust `.log_statements(true)`). Python also needs the level INFO on the logger. In TypeScript, a process that only sends needs the threshold INFO on the logger (`configureLogging`).
 
 ## The Fields of a Record
 
