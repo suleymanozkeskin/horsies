@@ -890,6 +890,22 @@ class Horsies(NoWaitApp):
         _ = (kind, error, trace)
         self._core.close_blocking()
 
+    def with_give_up_after(self, give_up_after: timedelta) -> Horsies:
+        """The same app with `give_up_after` as the bound of its calls (zero is one try), in place of the bound of the app.
+                It shares the connections: `close()` on either closes both. A call in a caller's transaction is not repeated, so the
+                bound does not change it.
+
+                Two bounds are defects (`HorsiesDefect`), as the call has no refusal for them: a negative bound, and a bound above
+                18446744073709551615 microseconds. A `timedelta` holds no part below a microsecond."""
+        from horsies._give_up import bounded_client
+
+        app = Horsies(
+            bounded_client(self._core.client, give_up_after), self._definitions, self._database, self._worker, self._value_codec,
+        )
+        app._notice_handlers = self._notice_handlers
+        app._ops = Ops(app._core, self._worker, self._notice_handlers, _workflow_segment_limits(self._definitions))
+        return app
+
     def close(self) -> None:
         """Closes the connections of the app. A call made after it is a defect. A worker of the app that still drains has
                 connections of its own: the calls of its running attempts go on."""
@@ -2499,8 +2515,10 @@ class Ops:
                 task detail (`TraceLink.parse(text)`). The page adds the style sheet at `style_sheet_url` after its own."""
         from horsies.core.web import AsgiWebUi
 
+        from horsies._give_up import unbounded_client
+
         return AsgiWebUi(
-            self._core.client,
+            unbounded_client(self._core.client),
             allow_commands=allow_commands,
             trace_link=trace_link,
             style_sheet_url=style_sheet_url,

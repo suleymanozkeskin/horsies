@@ -948,6 +948,15 @@ with the_one_serve_of_this_process():
 APP_BODIES[(_H, '__aenter__')] = 'return self'
 APP_BODIES[(_H, '__aexit__')] = '_ = (kind, error, trace)\nawait self._core.close_async()'
 APP_BODIES[(_H, 'close')] = 'await self._core.close_async()'
+APP_BODIES[(_H, 'with_give_up_after')] = '''\
+from horsies._give_up import bounded_client
+
+app = AsyncHorsies(
+    bounded_client(self._core, give_up_after), self._definitions, self._database, self._worker, self._value_codec,
+)
+app._notice_handlers = self._notice_handlers
+app._ops = AsyncOps(app._core, self._worker, self._notice_handlers, _workflow_segment_limits(self._definitions))
+return app'''
 
 # ---------------------------------------------------------------------------------------------- caller transactions
 _TX_NOW = 'AsyncCallsNow'
@@ -1162,8 +1171,10 @@ self._notice_handlers.append((name, _wrapped))'''
 APP_BODIES[(_O, 'web_ui')] = '''\
 from horsies.core.web import AsgiWebUi
 
+from horsies._give_up import unbounded_client
+
 return AsgiWebUi(
-    self._core,
+    unbounded_client(self._core),
     allow_commands=allow_commands,
     trace_link=trace_link,
     style_sheet_url=style_sheet_url,
@@ -1520,11 +1531,22 @@ with the_one_serve_of_this_process():
     return decode_serve_outcome(raw)'''
 BLOCKING_BODIES[('Horsies', '__exit__')] = '_ = (kind, error, trace)\nself._core.close_blocking()'
 BLOCKING_BODIES[('Horsies', 'close')] = 'self._core.close_blocking()'
+BLOCKING_BODIES[('Horsies', 'with_give_up_after')] = '''\
+from horsies._give_up import bounded_client
+
+app = Horsies(
+    bounded_client(self._core.client, give_up_after), self._definitions, self._database, self._worker, self._value_codec,
+)
+app._notice_handlers = self._notice_handlers
+app._ops = Ops(app._core, self._worker, self._notice_handlers, _workflow_segment_limits(self._definitions))
+return app'''
 BLOCKING_BODIES[('Ops', 'web_ui')] = '''\
 from horsies.core.web import AsgiWebUi
 
+from horsies._give_up import unbounded_client
+
 return AsgiWebUi(
-    self._core.client,
+    unbounded_client(self._core.client),
     allow_commands=allow_commands,
     trace_link=trace_link,
     style_sheet_url=style_sheet_url,

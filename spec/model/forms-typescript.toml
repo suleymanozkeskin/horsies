@@ -97,3 +97,12 @@ owners = ["TaskRunId", "WorkflowRunId", "QuarantineId", "WorkerId", "FeedPositio
 names = ["toJSON"]
 text = "id.toJSON(): the text form of the id or the token, which JSON.stringify of an answer writes for it"
 source = "a TypeScript language member, not a model call (JSON.stringify calls it)"
+
+[[form]]
+call = "app.send"
+kind = "input_method"
+input = "give_up_after"
+owners = ["Horsies"]
+names = ["withGiveUpAfter"]
+text = "app.withGiveUpAfter(d): the same app with another bound (the client setting form of give_up_after)"
+source = "the TypeScript projection form of this call, as its kind and names state"
