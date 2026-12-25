@@ -199,7 +199,7 @@ impl DurableFunction for QuietStep {
     }
     async fn run(ctx: WorkflowContext, input: i64) -> Result<(), RunStop<NoError>> {
         ctx.run_step_with_end_hooks(
-            Quiet::call(input),
+            Quiet::step_call(input),
             [EndHook::task(QuietStepEnded::definition(), None)],
         )
         .await?;

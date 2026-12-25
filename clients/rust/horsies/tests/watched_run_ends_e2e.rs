@@ -91,10 +91,12 @@ impl DurableFunction for Settle {
         match input {
             Ending::Completes | Ending::Panics => Ok(7),
             Ending::DeclaresAnError => Err(declined().into()),
-            Ending::ReturnsAFailedCall => match ctx.run_step(Charge::call(Ending::Panics)).await {
-                Err(StepError::NotCompleted(failure)) => Err(failure.into()),
-                other => panic!("the step panics: {other:?}"),
-            },
+            Ending::ReturnsAFailedCall => {
+                match ctx.run_step(Charge::step_call(Ending::Panics)).await {
+                    Err(StepError::NotCompleted(failure)) => Err(failure.into()),
+                    other => panic!("the step panics: {other:?}"),
+                }
+            }
             Ending::Sleeps => {
                 ctx.sleep(DAY).await;
                 Ok(7)

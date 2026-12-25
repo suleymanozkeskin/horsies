@@ -149,10 +149,10 @@ pub(super) fn context_calls(accepted_signal: AnswerText) -> Vec<ContextCall> {
 
 fn steps(calls: &mut Vec<ContextCall>, before: &Before) {
     body_calls! { calls;
-        "run_step": "ctx.run_step", NOTHING => |ctx| ctx.run_step(SampleTask::call(1)).await,
-        "start_step": "ctx.start_step", NOTHING => |ctx| ctx.start_step(SampleTask::call(1)).await,
+        "run_step": "ctx.run_step", NOTHING => |ctx| ctx.run_step(SampleTask::step_call(1)).await,
+        "start_step": "ctx.start_step", NOTHING => |ctx| ctx.start_step(SampleTask::step_call(1)).await,
         "start_steps": "ctx.start_steps", NOTHING => |ctx| {
-            ctx.start_steps(vec![SampleTask::call(1), SampleTask::call(2)]).await
+            ctx.start_steps(vec![SampleTask::step_call(1), SampleTask::step_call(2)]).await
         },
         "run_inline_step": "ctx.run_inline_step", NOTHING => |ctx| {
             ctx.run_inline_step(SampleTask::inline_call(1)).await
@@ -169,7 +169,7 @@ fn steps(calls: &mut Vec<ContextCall>, before: &Before) {
             ctx.start_child(SampleGraph::call(1), ChildAtParentEnd::Cancel).await.run
         },
         "stop_steps": "ctx.stop_steps", before.task_step => |ctx| {
-            let started = ctx.start_step(SampleTask::call(1)).await;
+            let started = ctx.start_step(SampleTask::step_call(1)).await;
             ctx.stop_steps((started,)).await;
         },
     }
@@ -294,12 +294,12 @@ fn waits(calls: &mut Vec<ContextCall>, before: &Before) {
             ctx.wait_first((EndRequest::arrival(),), WAIT).await
         },
         "wait_all": "ctx.wait_all_list (task step)", before.task_step => |ctx| {
-            let started = ctx.start_step(SampleTask::call(1)).await;
+            let started = ctx.start_step(SampleTask::step_call(1)).await;
             ctx.wait_all_list_or_signal(vec![started], SIGNAL.arrival(), WAIT).await
         },
     }
     waits_for! { calls;
-        "task step", before.task_step => |ctx| ctx.start_step(SampleTask::call(1)).await,
+        "task step", before.task_step => |ctx| ctx.start_step(SampleTask::step_call(1)).await,
         "durable child", before.child_step => |ctx| {
             ctx.start_child(SampleFlow::call(1), ChildAtParentEnd::Cancel).await
         },

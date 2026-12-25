@@ -145,7 +145,7 @@ macro_rules! async_program {
                     ctx: WorkflowContext,
                     input: SyncIn,
                 ) -> Result<Synced, RunStop<NoError>> {
-                    match ctx.run_step(Sync::call(input)).await {
+                    match ctx.run_step(Sync::step_call(input)).await {
                         Ok(done) => Ok(done),
                         Err(failure) => Err(failure.into()),
                     }
@@ -170,7 +170,7 @@ macro_rules! async_program {
                     input: RegionIn,
                 ) -> Result<RegionDone, RunStop<NoError>> {
                     let step = ctx
-                        .start_step(Sync::call(SyncIn {
+                        .start_step(Sync::step_call(SyncIn {
                             key: REGION_A_KEY.to_owned(),
                         }))
                         .await;
@@ -193,7 +193,7 @@ macro_rules! async_program {
                     match ctx.wait_all((step, durable_child, graph_child)).await {
                         (Ok(first), Ok(second), Ok(third)) => {
                             match ctx
-                                .run_step(Sync::call(SyncIn {
+                                .run_step(Sync::step_call(SyncIn {
                                     key: REGION_B_KEY.to_owned(),
                                 }))
                                 .await

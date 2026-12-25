@@ -182,7 +182,7 @@ macro_rules! async_program {
                 }
 
                 async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
-                    match ctx.run_step(ChildStep::call(value)).await {
+                    match ctx.run_step(ChildStep::step_call(value)).await {
                         Ok(done) => Ok(done),
                         Err(failure) => Err(failure.into()),
                     }
@@ -319,7 +319,7 @@ macro_rules! async_program {
                                 {
                                     FirstOf2::First(requested) => {
                                         match ctx
-                                            .run_step(Flush::call(Label {
+                                            .run_step(Flush::step_call(Label {
                                                 label: value.label.clone(),
                                             }))
                                             .await

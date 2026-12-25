@@ -213,7 +213,7 @@ macro_rules! async_program {
                         .iter()
                         .map(|priority| {
                             ctx.start_step(
-                                BulkStep::call(StepIn {
+                                BulkStep::step_call(StepIn {
                                     key: format!("p{priority}"),
                                     gate: String::new(),
                                 })
@@ -254,7 +254,7 @@ macro_rules! async_program {
                 ) -> Result<Ran, RunStop<NoError>> {
                     let mut urgent = Vec::new();
                     for n in 1..=URGENT_STEPS {
-                        urgent.push(ctx.start_step(UrgentStep::call(StepIn {
+                        urgent.push(ctx.start_step(UrgentStep::step_call(StepIn {
                             key: format!("u{n}"),
                             gate: String::new(),
                         })));
@@ -297,7 +297,7 @@ macro_rules! async_program {
                     value: RunIn,
                 ) -> Result<Ran, RunStop<NoError>> {
                     let outcome = ctx.run_step(
-                        BulkStep::call(StepIn {
+                        BulkStep::step_call(StepIn {
                             key: "paused".to_owned(),
                             gate: String::new(),
                         })
@@ -330,7 +330,7 @@ macro_rules! async_program {
                 ) -> Result<Ran, RunStop<NoError>> {
                     let mut steps = Vec::new();
                     for n in 1..=CAPPED_FAN_STEPS {
-                        steps.push(ctx.start_step(HoldBulk::call(StepIn {
+                        steps.push(ctx.start_step(HoldBulk::step_call(StepIn {
                             key: format!("c{n}"),
                             gate: FAN_GATE.to_owned(),
                         })));
@@ -367,13 +367,13 @@ macro_rules! async_program {
                 ) -> Result<Ran, RunStop<NoError>> {
                     let mut steps = Vec::new();
                     for n in 1..=CLUSTER_FAN_URGENT {
-                        steps.push(ctx.start_step(HoldUrgent::call(StepIn {
+                        steps.push(ctx.start_step(HoldUrgent::step_call(StepIn {
                             key: format!("h{n}"),
                             gate: CLUSTER_GATE.to_owned(),
                         })));
                     }
                     for n in 1..=CLUSTER_FAN_BULK {
-                        steps.push(ctx.start_step(HoldBulk::call(StepIn {
+                        steps.push(ctx.start_step(HoldBulk::step_call(StepIn {
                             key: format!("b{n}"),
                             gate: CLUSTER_GATE.to_owned(),
                         })));

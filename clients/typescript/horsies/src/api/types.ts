@@ -5946,7 +5946,8 @@ export interface Horsies extends WriteCalls<"APP">, RunCommands<"APP"> {
   callAnswer<R>(call: DeferredRerunKeyed<R>): Promise<HeldRerunKeyedAnswer<R> | CallAnswerPending>;
   /** Waits until the run ends, up to `maxWait` (>= 0, no maximum). A `maxWait` of zero reads the current answer once:
    * `STILL_OPEN` when the run is open (zero is a length, not a sentinel). A pause is not an end: the wait goes on. The
-   * app waits below take the same `maxWait`; the durable waits of a workflow body take `until` > 0. */
+   * app waits below take the same `maxWait`; the durable waits of a workflow body take `until` > 0. A part of `maxWait`
+   * below one microsecond is rounded up. */
   wait<I, O, E>(run: TaskRunRef<I, O, E>, options: { readonly maxWait: Duration }): Promise<TaskWaitOutcome<O, E>>;
   wait<I, O, E>(run: DurableRunRef<I, O, E>, options: { readonly maxWait: Duration }): Promise<DurableWaitOutcome<O, E>>;
   wait<I, O>(run: GraphRunRef<I, O>, options: { readonly maxWait: Duration }): Promise<GraphWaitOutcome<O>>;

@@ -164,7 +164,7 @@ macro_rules! async_program {
                             }
                             FirstOf2::Second(_closed) => {
                                 let _billed = ctx
-                                    .run_step(Bill::call(BillIn {
+                                    .run_step(Bill::step_call(BillIn {
                                         customer: input.customer.clone(),
                                         total,
                                     }))

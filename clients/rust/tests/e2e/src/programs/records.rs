@@ -634,18 +634,24 @@ impl DurableFunction for EchoAll {
     }
 
     async fn run(ctx: WorkflowContext, value: EchoIn) -> Result<EchoOut, RunStop<NoError>> {
-        let number = ctx.run_step(DoubleInt::call(value.number)).await?;
-        let ratio = ctx.run_step(HalveFloat::call(value.ratio)).await?;
-        let text = ctx.run_step(ExclaimText::call(value.text)).await?;
-        let flag = ctx.run_step(NegateFlag::call(value.flag)).await?;
-        let numbers = ctx.run_step(ReverseNumbers::call(value.numbers)).await?;
-        let table = ctx.run_step(BumpTable::call(value.table)).await?;
-        let pair = ctx.run_step(SortPair::call(value.pair)).await?;
-        let unique = ctx.run_step(UpperUnique::call(value.unique)).await?;
-        let contact = ctx.run_step(VerifyContact::call(value.contact)).await?;
-        let customer_full = ctx.run_step(AgeCustomer::call(value.customer_full)).await?;
+        let number = ctx.run_step(DoubleInt::step_call(value.number)).await?;
+        let ratio = ctx.run_step(HalveFloat::step_call(value.ratio)).await?;
+        let text = ctx.run_step(ExclaimText::step_call(value.text)).await?;
+        let flag = ctx.run_step(NegateFlag::step_call(value.flag)).await?;
+        let numbers = ctx
+            .run_step(ReverseNumbers::step_call(value.numbers))
+            .await?;
+        let table = ctx.run_step(BumpTable::step_call(value.table)).await?;
+        let pair = ctx.run_step(SortPair::step_call(value.pair)).await?;
+        let unique = ctx.run_step(UpperUnique::step_call(value.unique)).await?;
+        let contact = ctx
+            .run_step(VerifyContact::step_call(value.contact))
+            .await?;
+        let customer_full = ctx
+            .run_step(AgeCustomer::step_call(value.customer_full))
+            .await?;
         let customer_sparse = ctx
-            .run_step(AgeCustomer::call(value.customer_sparse))
+            .run_step(AgeCustomer::step_call(value.customer_sparse))
             .await?;
         Ok(EchoOut {
             number,
@@ -677,7 +683,10 @@ impl DurableFunction for RejectFlow {
     }
 
     async fn run(ctx: WorkflowContext, value: RejectIn) -> Result<Cleared, RunStop<DataRejected>> {
-        match ctx.run_step(RejectCustomer::call(value.customer)).await {
+        match ctx
+            .run_step(RejectCustomer::step_call(value.customer))
+            .await
+        {
             Ok(cleared) => Ok(cleared),
             Err(StepError::Failed(rejected)) => Err(RunStop::Failed(rejected)),
             Err(StepError::NotCompleted(failure)) => Err(failure.into()),
@@ -699,7 +708,7 @@ impl DurableFunction for BlobSession {
     }
 
     async fn run(ctx: WorkflowContext, value: BlobIn) -> Result<BlobOut, RunStop<NoError>> {
-        match ctx.run_step(RelayBlob::call(value)).await {
+        match ctx.run_step(RelayBlob::step_call(value)).await {
             Ok(out) => Ok(out),
             Err(failure) => Err(failure.into()),
         }

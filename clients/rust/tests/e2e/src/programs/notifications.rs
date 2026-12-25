@@ -637,7 +637,7 @@ macro_rules! async_program {
                         order_id: value.input.order_id,
                         end_kind,
                     };
-                    match ctx.run_step(AuditStep::call(audit)).await {
+                    match ctx.run_step(AuditStep::step_call(audit)).await {
                         Ok(done) => Ok(done),
                         Err(failure) => Err(failure.into()),
                     }
@@ -669,7 +669,7 @@ macro_rules! async_program {
                     let order_id = value.order_id.clone();
                     match ctx
                         .run_step_with_end_hooks(
-                            ChargeTask::call(ChargeIn {
+                            ChargeTask::step_call(ChargeIn {
                                 order_id: order_id.clone(),
                             }),
                             [EndHook::task(NotifyCharge::definition(), None)],
@@ -681,7 +681,7 @@ macro_rules! async_program {
                     }
                     let _pack = ctx
                         .start_step_with_end_hooks(
-                            PackTask::call(value),
+                            PackTask::step_call(value),
                             [EndHook::task(NotifyPack::definition(), None)],
                         )
                         .await;

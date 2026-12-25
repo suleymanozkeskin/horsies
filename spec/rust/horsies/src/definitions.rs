@@ -679,8 +679,12 @@ pub trait Task: Sized + Send + Sync + 'static {
         attempt: Attempt,
         input: Self::Input,
     ) -> impl Future<Output = Result<Self::Output, AttemptStop<Self::Error>>> + Send;
-    /// A call of this task with `input`, for a send, a step, a graph node or a schedule.
+    /// A call of this task with `input`, for a send, a graph node or a schedule.
     fn call(input: Self::Input) -> TaskCall<Self::Input, Self::Output, Self::Error> {
+        unimplemented!("API design crate")
+    }
+    /// A call of this task for `run_step` and `start_step`. It has no `delay`, no `queue` and no `retention`.
+    fn step_call(input: Self::Input) -> StepCall<Self::Input, Self::Output, Self::Error> {
         unimplemented!("API design crate")
     }
     /// A call of this task for `run_inline_step`. It has no `deadline` and no `priority`.
@@ -720,6 +724,9 @@ pub trait BlockingTask: Sized + Send + Sync + 'static {
         input: Self::Input,
     ) -> Result<Self::Output, AttemptStop<Self::Error>>;
     fn call(input: Self::Input) -> TaskCall<Self::Input, Self::Output, Self::Error> {
+        unimplemented!("API design crate")
+    }
+    fn step_call(input: Self::Input) -> StepCall<Self::Input, Self::Output, Self::Error> {
         unimplemented!("API design crate")
     }
     fn inline_call(input: Self::Input) -> InlineStepCall<Self::Input, Self::Output, Self::Error> {
@@ -782,14 +789,45 @@ impl<In, T, E> TaskCall<In, T, E> {
     pub fn retention(self, retention: Retention) -> TaskCall<In, T, E> {
         unimplemented!("API design crate")
     }
-    /// The definitions that this step call can start, for a call whose definition the code picks at run time:
-    /// `ctx.run_step(picked.among([ByRoad::definition(), BySea::definition()]))`. The check reads the list at the call and
-    /// adds each definition to those that the version waits for. A pick outside the list quarantines the run with
-    /// `STEP_NOT_IN_DEFINITIONS`. A node of a graph takes the list too. A send refuses it.
+    /// The definitions that this node call can start, for a graph node whose definition the builder picks at run time:
+    /// `g.task("ship", picked.among([ByRoad::definition(), BySea::definition()]))`. The check reads the list at the call and
+    /// adds each definition to those that the version waits for. A pick outside the list refuses the build of the graph
+    /// with `NODE_DEFINITION_NOT_IN_CANDIDATES`. A send refuses the list.
     pub fn among(
         self,
         definitions: impl IntoIterator<Item = DefinitionRef<TaskRunRef<In, T, E>>>,
     ) -> TaskCall<In, T, E> {
+        unimplemented!("API design crate")
+    }
+}
+
+/// A call of one task as a queued step of a durable function: `ctx.run_step(Charge::step_call(input))`. It has no `delay`,
+/// no `queue` and no `retention` method, so a call that sets one does not compile: a step runs in the queue of its task,
+/// keeps the retention of its run, and waits with `ctx.sleep` before it starts. Only a task's `step_call` makes it.
+#[derive(Debug)]
+pub struct StepCall<In, T, E> {
+    task_name: &'static str,
+    input: In,
+    types: PhantomData<fn() -> (T, E)>,
+}
+
+impl<In, T, E> StepCall<In, T, E> {
+    /// The deadline of the step (no call: no deadline).
+    pub fn deadline(self, deadline: Deadline) -> StepCall<In, T, E> {
+        unimplemented!("API design crate")
+    }
+    /// The priority of the step, 1 (highest) to 100 (no call: the queue's priority).
+    pub fn priority(self, priority: u8) -> StepCall<In, T, E> {
+        unimplemented!("API design crate")
+    }
+    /// The definitions that this step call can start, for a call whose definition the code picks at run time:
+    /// `ctx.run_step(picked.among([ByRoad::definition(), BySea::definition()]))`. The check reads the list at the call and
+    /// adds each definition to those that the version waits for. A pick outside the list quarantines the run with
+    /// `STEP_NOT_IN_DEFINITIONS`.
+    pub fn among(
+        self,
+        definitions: impl IntoIterator<Item = DefinitionRef<TaskRunRef<In, T, E>>>,
+    ) -> StepCall<In, T, E> {
         unimplemented!("API design crate")
     }
 }

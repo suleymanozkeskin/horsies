@@ -30,8 +30,9 @@ use crate::registry::{
     CodeScheduleEntry, DatabaseStepEntry, DatabaseStepSpecData, DeclaredRetention,
     DurableFunctionSpecData, EndHookTargetData, ExecutionData, GraphSpecData, KeyFn, PatternData,
     Registry, RetryData, RetryPolicy, RunLimitData, ScheduleSetEntry, ScheduleTargetData,
-    ScheduleTargetKind, ScopeData, SignalSpecData, TaskCallOptions, TaskEntry, TaskSpecData,
-    WaitTargetData, WorkflowCallOptions, WorkflowEntry, WorkflowExecutionData, WorkflowKindEntry,
+    ScheduleTargetKind, ScopeData, SignalSpecData, StepCallOptions, TaskCallOptions, TaskEntry,
+    TaskSpecData, WaitTargetData, WorkflowCallOptions, WorkflowEntry, WorkflowExecutionData,
+    WorkflowKindEntry,
 };
 use crate::runs::{
     DurableRunRef, GraphRunRef, RunRef, TaskRunId, TaskRunRef, Timestamp, WorkflowRef,
@@ -1331,9 +1332,13 @@ pub trait Task: Sized + Send + Sync + 'static {
         attempt: Attempt,
         input: Self::Input,
     ) -> impl Future<Output = Result<Self::Output, AttemptStop<Self::Error>>> + Send;
-    /// A call of this task with `input`, for a send, a step, a graph node or a schedule.
+    /// A call of this task with `input`, for a send, a graph node or a schedule.
     fn call(input: Self::Input) -> TaskCall<Self::Input, Self::Output, Self::Error> {
         TaskCall::of_definition(Self::NAME, input, || Self::spec().draft.send_facts())
+    }
+    /// A call of this task for `run_step` and `start_step`. It has no `delay`, no `queue` and no `retention`.
+    fn step_call(input: Self::Input) -> StepCall<Self::Input, Self::Output, Self::Error> {
+        StepCall::new(Self::NAME, input)
     }
     /// A call of this task for `run_inline_step`. It has no `deadline` and no `priority`.
     fn inline_call(input: Self::Input) -> InlineStepCall<Self::Input, Self::Output, Self::Error> {
@@ -1379,6 +1384,9 @@ pub trait BlockingTask: Sized + Send + Sync + 'static {
     ) -> Result<Self::Output, AttemptStop<Self::Error>>;
     fn call(input: Self::Input) -> TaskCall<Self::Input, Self::Output, Self::Error> {
         TaskCall::of_definition(Self::NAME, input, || Self::spec().draft.send_facts())
+    }
+    fn step_call(input: Self::Input) -> StepCall<Self::Input, Self::Output, Self::Error> {
+        StepCall::new(Self::NAME, input)
     }
     fn inline_call(input: Self::Input) -> InlineStepCall<Self::Input, Self::Output, Self::Error> {
         InlineStepCall::new(Self::NAME, input)
@@ -1468,14 +1476,56 @@ impl<In, T, E> TaskCall<In, T, E> {
         self.options.retention = Some(retention);
         self
     }
-    /// The definitions that this step call can start, for a call whose definition the code picks at run time:
-    /// `ctx.run_step(picked.among([ByRoad::definition(), BySea::definition()]))`. The check reads the list at the call and
-    /// adds each definition to those that the version waits for. A pick outside the list quarantines the run with
-    /// `STEP_NOT_IN_DEFINITIONS`. A node of a graph takes the list too. A send refuses it.
+    /// The definitions that this node call can start, for a graph node whose definition the builder picks at run time:
+    /// `g.task("ship", picked.among([ByRoad::definition(), BySea::definition()]))`. The check reads the list at the call and
+    /// adds each definition to those that the version waits for. A pick outside the list refuses the build of the graph
+    /// with `NODE_DEFINITION_NOT_IN_CANDIDATES`. A send refuses the list.
     pub fn among(
         mut self,
         definitions: impl IntoIterator<Item = DefinitionRef<TaskRunRef<In, T, E>>>,
     ) -> TaskCall<In, T, E> {
+        self.options.candidates = Some(
+            definitions
+                .into_iter()
+                .map(|definition| definition.name())
+                .collect(),
+        );
+        self
+    }
+}
+
+/// A call of one task as a queued step of a durable function: `ctx.run_step(Charge::step_call(input))`. It has no `delay`,
+/// no `queue` and no `retention` method, so a call that sets one does not compile: a step runs in the queue of its task,
+/// keeps the retention of its run, and waits with `ctx.sleep` before it starts. Only a task's `step_call` makes it.
+#[derive(Debug)]
+pub struct StepCall<In, T, E> {
+    task_name: &'static str,
+    input: In,
+    /// The input as the JSON the core stores, or the reason it does not encode.
+    encoded_input: Result<Vec<u8>, String>,
+    options: StepCallOptions,
+    types: PhantomData<fn() -> (T, E)>,
+}
+
+impl<In, T, E> StepCall<In, T, E> {
+    /// The deadline of the step (no call: no deadline).
+    pub fn deadline(mut self, deadline: Deadline) -> StepCall<In, T, E> {
+        self.options.deadline = Some(deadline);
+        self
+    }
+    /// The priority of the step, 1 (highest) to 100 (no call: the queue's priority).
+    pub fn priority(mut self, priority: u8) -> StepCall<In, T, E> {
+        self.options.priority = Some(priority);
+        self
+    }
+    /// The definitions that this step call can start, for a call whose definition the code picks at run time:
+    /// `ctx.run_step(picked.among([ByRoad::definition(), BySea::definition()]))`. The check reads the list at the call and
+    /// adds each definition to those that the version waits for. A pick outside the list quarantines the run with
+    /// `STEP_NOT_IN_DEFINITIONS`.
+    pub fn among(
+        mut self,
+        definitions: impl IntoIterator<Item = DefinitionRef<TaskRunRef<In, T, E>>>,
+    ) -> StepCall<In, T, E> {
         self.options.candidates = Some(
             definitions
                 .into_iter()
@@ -3005,6 +3055,34 @@ impl<In, T, E> TaskCall<In, T, E> {
         &self.encoded_input
     }
     pub(crate) fn options(&self) -> &TaskCallOptions {
+        &self.options
+    }
+}
+
+impl<In: Serialize, T, E> StepCall<In, T, E> {
+    pub(crate) fn new(task_name: &'static str, input: In) -> StepCall<In, T, E> {
+        let encoded_input = encode_input(&input);
+        StepCall {
+            task_name,
+            input,
+            encoded_input,
+            options: StepCallOptions::default(),
+            types: PhantomData,
+        }
+    }
+}
+
+impl<In, T, E> StepCall<In, T, E> {
+    pub(crate) fn task_name(&self) -> &'static str {
+        self.task_name
+    }
+    pub(crate) fn input(&self) -> &In {
+        &self.input
+    }
+    pub(crate) fn encoded_input(&self) -> &Result<Vec<u8>, String> {
+        &self.encoded_input
+    }
+    pub(crate) fn options(&self) -> &StepCallOptions {
         &self.options
     }
 }

@@ -198,7 +198,7 @@ impl DurableFunction for SyncAccounts {
 
     async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
         match ctx
-            .run_step(SyncStep::call(Label { label: value.label }))
+            .run_step(SyncStep::step_call(Label { label: value.label }))
             .await
         {
             Ok(done) => Ok(done),
@@ -225,7 +225,7 @@ impl DurableFunction for QuotaReport {
         value: RunEndHookInput<QuotaIn, Done, NoError>,
     ) -> Result<Done, RunStop<NoError>> {
         match ctx
-            .run_step(ReportStep::call(ReportIn {
+            .run_step(ReportStep::step_call(ReportIn {
                 ended_run: value.run.id().to_string(),
             }))
             .await
@@ -252,7 +252,7 @@ impl DurableFunction for QuotaCheck {
     }
 
     async fn run(ctx: WorkflowContext, value: QuotaIn) -> Result<Done, RunStop<NoError>> {
-        match ctx.run_step(QuotaStep::call(value)).await {
+        match ctx.run_step(QuotaStep::step_call(value)).await {
             Ok(done) => Ok(done),
             Err(failure) => Err(failure.into()),
         }

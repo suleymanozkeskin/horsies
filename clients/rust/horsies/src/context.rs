@@ -16,7 +16,7 @@ use std::time::Duration;
 use crate::code_sets::*;
 use crate::definitions::{
     DatabaseStepCall, DurableFunction, EndHook, HorsiesError, InlineStepCall, NoError, Once, Patch,
-    PublishedValue, SignalCall, StartCall, TaskCall, TimeBound, Value,
+    PublishedValue, SignalCall, StartCall, StepCall, TaskCall, TimeBound, Value,
 };
 use crate::durable_calls::{self, DurableInner, StartCallRunTypes, SuspendMode};
 use crate::outcomes::{
@@ -2268,7 +2268,7 @@ pub enum ChildAtParentEnd {
 
 /// A call of `start_steps_with_end_hooks`: the call, with 0 to 8 hooks that start when its step ends.
 pub type CallWithEndHooks<In, T, E> =
-    (TaskCall<In, T, E>, Vec<EndHook<StepEndHookInput<In, T, E>>>);
+    (StepCall<In, T, E>, Vec<EndHook<StepEndHookInput<In, T, E>>>);
 
 /// The input of a step end hook of a child step of `S`.
 pub type ChildStepEndHookInput<S> = StepEndHookInput<
@@ -2289,14 +2289,14 @@ impl WorkflowContext {
     /// Runs a task as a queued step (its call carries the deadline and the priority) and waits for its end.
     pub async fn run_step<In: Value, T: Value, E: HorsiesError>(
         &self,
-        call: TaskCall<In, T, E>,
+        call: StepCall<In, T, E>,
     ) -> StepOutcome<T, E> {
         durable_calls::run_step(&self.inner, call, std::iter::empty()).await
     }
     /// As `run_step`, with 1 to 8 end hooks that start when the step ends.
     pub async fn run_step_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
         &self,
-        call: TaskCall<In, T, E>,
+        call: StepCall<In, T, E>,
         hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
     ) -> StepOutcome<T, E> {
         durable_calls::run_step(&self.inner, call, hooks).await
@@ -2304,14 +2304,14 @@ impl WorkflowContext {
     /// Starts a queued step and does not wait; wait on the [`Pending`].
     pub async fn start_step<In: Value, T: Value, E: HorsiesError>(
         &self,
-        call: TaskCall<In, T, E>,
+        call: StepCall<In, T, E>,
     ) -> Pending<StepOutcome<T, E>> {
         durable_calls::start_step(&self.inner, call, std::iter::empty()).await
     }
     /// As `start_step`, with 1 to 8 end hooks.
     pub async fn start_step_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
         &self,
-        call: TaskCall<In, T, E>,
+        call: StepCall<In, T, E>,
         hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
     ) -> Pending<StepOutcome<T, E>> {
         durable_calls::start_step(&self.inner, call, hooks).await
@@ -2321,7 +2321,7 @@ impl WorkflowContext {
     /// is a step that failed; the other calls start.
     pub async fn start_steps<In: Value, T: Value, E: HorsiesError>(
         &self,
-        calls: Vec<TaskCall<In, T, E>>,
+        calls: Vec<StepCall<In, T, E>>,
     ) -> Vec<Pending<StepOutcome<T, E>>> {
         let calls = calls.into_iter().map(|call| (call, Vec::new())).collect();
         durable_calls::start_steps(&self.inner, calls).await

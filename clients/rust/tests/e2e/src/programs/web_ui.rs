@@ -86,7 +86,7 @@ impl DurableFunction for ObsChild {
     }
 
     async fn run(ctx: WorkflowContext, value: WorkIn) -> Result<WorkOut, RunStop<NoError>> {
-        Ok(ctx.run_step(ObsStep::call(value)).await?)
+        Ok(ctx.run_step(ObsStep::step_call(value)).await?)
     }
 }
 

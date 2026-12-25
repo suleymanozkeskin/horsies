@@ -746,7 +746,7 @@ impl DurableFunction for MissingHookFlow {
     async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
         let step = ctx
             .run_step_with_end_hooks(
-                Echo::call(value),
+                Echo::step_call(value),
                 [EndHook::task(MissingHookTask::definition(), None)],
             )
             .await?;

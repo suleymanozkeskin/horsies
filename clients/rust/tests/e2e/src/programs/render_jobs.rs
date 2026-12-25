@@ -208,7 +208,7 @@ macro_rules! async_program {
                     let mut pending = Vec::new();
                     for page in 1..=PAGES_PER_JOB {
                         pending.push(
-                            ctx.start_step(RenderPage::call(PageIn {
+                            ctx.start_step(RenderPage::step_call(PageIn {
                                 job: value.job.clone(),
                                 page,
                             }))
@@ -370,7 +370,7 @@ pub mod shared_thread {
         ) -> Result<Rendered, RunStop<NoError>> {
             let mut pending = Vec::new();
             for page in 1..=PAGES_PER_JOB {
-                pending.push(ctx.start_step(RenderPage::call(PageIn {
+                pending.push(ctx.start_step(RenderPage::step_call(PageIn {
                     job: value.job.clone(),
                     page,
                 })));

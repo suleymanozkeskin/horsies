@@ -471,7 +471,7 @@ def render_wire_impls(group: ReasonSet, refusals: dict[str, str]) -> list[str]:
             case "InvalidConfig":
                 continue
             case "LostReply":
-                lines.append(f"            AnyRefusal::LostReplyRepeatable {{ reply, .. }} => Ok({group.name}::LostReply(reply)),")
+                lines.append(f"            AnyRefusal::LostReplyRepeatable {{ reply, .. }} => Ok({group.name}::LostReply(*reply)),")
             case "CallerTransactionFailed":
                 lines += [f"            AnyRefusal::CallerTransactionFailed(found) => found", "                .narrow()",
                           f"                .map({group.name}::CallerTransactionFailed)",

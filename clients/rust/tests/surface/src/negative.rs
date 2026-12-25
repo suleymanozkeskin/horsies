@@ -77,7 +77,7 @@ pub mod t05 {
     /// A bare `ctx.run_step(..).await;` drops a step outcome: the refund case of the held-out dispute program
     /// (`unused_must_use` denied).
     pub async fn case(ctx: &WorkflowContext, order: Order) -> &'static str {
-        ctx.run_step(Charge::call(order)).await;
+        ctx.run_step(Charge::step_call(order)).await;
         "REFUND_BUYER"
     }
 }
@@ -89,7 +89,7 @@ pub mod t06 {
     /// `?` on a step whose task declares an error does not compile: `RunStop<E>` converts only from
     /// `StepError<NoError>`, so a declared error that a task adds later fails the build on that line (E0277).
     pub async fn case(ctx: &WorkflowContext, order: Order) -> Result<Receipt, RunStop<OrderError>> {
-        let receipt = ctx.run_step(Charge::call(order)).await?;
+        let receipt = ctx.run_step(Charge::step_call(order)).await?;
         Ok(receipt)
     }
 }
@@ -160,7 +160,7 @@ pub mod t11 {
     /// A bound outcome that the code never reads fails the build (`unused_variables` denied by the program
     /// template).
     pub async fn case(ctx: &WorkflowContext, order: Order) {
-        let refunded = ctx.run_step(Charge::call(order)).await;
+        let refunded = ctx.run_step(Charge::step_call(order)).await;
     }
 }
 
@@ -303,7 +303,7 @@ pub mod t23 {
     /// A parsed deferred call is the closed union of the held verbs: `call_answer` takes the verb's own type, never
     /// the union (E0277).
     pub async fn case(app: &Client, text: &str) {
-        if let Ok(parsed) = DeferredCall::parse(text) {
+        if let Ok(parsed) = text.parse::<DeferredCall>() {
             let _ = app.call_answer(&parsed).await;
         }
     }
@@ -509,7 +509,7 @@ pub mod t40 {
         }
         async fn run(ctx: WorkflowContext, input: Order) -> Result<Receipt, RunStop<OrderError>> {
             let account = input.account.clone();
-            ctx.run_step(Charge::call(input)).await;
+            ctx.run_step(Charge::step_call(input)).await;
             Ok(Receipt { id: account })
         }
     }
@@ -545,7 +545,7 @@ pub mod t41 {
             input: Order,
         ) -> Result<Receipt, RunStop<OrderError>> {
             let account = input.account.clone();
-            ctx.run_step(Charge::call(input));
+            ctx.run_step(Charge::step_call(input));
             Ok(Receipt { id: account })
         }
     }
@@ -1224,7 +1224,7 @@ pub mod step_end_hook_input_mismatch {
     pub async fn case(ctx: WorkflowContext, order: Order) {
         let hook = EndHook::task(FulfillEnded::definition(), Some(Duration::from_secs(60)));
         let _ = ctx
-            .run_step_with_end_hooks(Charge::call(order), [hook])
+            .run_step_with_end_hooks(Charge::step_call(order), [hook])
             .await;
     }
 }
@@ -1289,7 +1289,7 @@ pub mod wait_all_of_nine {
     use horsies::{Task, WorkflowContext};
     /// `wait_all` takes at most 8 members; `wait_all_list` takes more (E0277).
     pub async fn case(ctx: WorkflowContext, order: Order) {
-        let p = ctx.start_step(Charge::call(order)).await;
+        let p = ctx.start_step(Charge::step_call(order)).await;
         let _ = ctx
             .wait_all((
                 p.clone(),
@@ -1625,7 +1625,7 @@ pub mod untyped_lost_call_as_typed {
     pub fn case(
         text: &str,
     ) -> Result<MaybeSent<TaskRunRef<Order, Receipt, ChargeError>>, InvalidCall> {
-        horsies::parse_lost_call(text)
+        text.parse::<horsies::LostCall>()
     }
 }
 
@@ -1854,6 +1854,117 @@ pub mod state_wait_never_answers_token_of_another_run {
     /// `wait_change` with no token never answers `TokenOfAnotherRun` (E0599).
     pub fn case(reason: StateWaitReason) {
         if let StateWaitReason::TokenOfAnotherRun(_) = reason {}
+    }
+}
+
+#[cfg(feature = "step_call_has_no_delay")]
+pub mod step_call_has_no_delay {
+    use crate::fixtures::*;
+    use horsies::Task;
+    use std::time::Duration;
+    /// A step call has no `delay` method (E0599).
+    pub fn case(order: Order) {
+        let _ = Charge::step_call(order).delay(Duration::from_secs(60));
+    }
+}
+
+#[cfg(feature = "step_call_has_no_queue")]
+pub mod step_call_has_no_queue {
+    use crate::fixtures::*;
+    use horsies::{Queue, Task};
+    /// A step call has no `queue` method (E0599).
+    pub fn case(order: Order) {
+        let _ = Charge::step_call(order).queue(Queue::new("fast", 10));
+    }
+}
+
+#[cfg(feature = "step_call_has_no_retention")]
+pub mod step_call_has_no_retention {
+    use crate::fixtures::*;
+    use horsies::{Retention, Task};
+    /// A step call has no `retention` method (E0599).
+    pub fn case(order: Order) {
+        let _ = Charge::step_call(order).retention(Retention::days(1));
+    }
+}
+
+#[cfg(feature = "task_call_as_step")]
+pub mod task_call_as_step {
+    use crate::fixtures::*;
+    use horsies::{Task, WorkflowContext};
+    /// A step takes a step call, not the call of a send (E0308).
+    pub async fn case(ctx: WorkflowContext, order: Order) {
+        let _ = ctx.run_step(Charge::call(order)).await;
+    }
+}
+
+#[cfg(feature = "lost_call_has_no_display")]
+pub mod lost_call_has_no_display {
+    use crate::fixtures::*;
+    use horsies::{LostReply, MaybeSent, TaskRunRef};
+    /// The text of a lost call holds the input of the request, so a lost call has no `Display` (E0277).
+    pub fn case(maybe: &MaybeSent<TaskRunRef<Order, Receipt, ChargeError>, LostReply>) -> String {
+        format!("{maybe}")
+    }
+}
+
+#[cfg(feature = "rerun_helpers_are_not_public")]
+pub mod rerun_helpers_are_not_public {
+    use crate::fixtures::*;
+    use horsies::{RunRef, Task, TaskRunId};
+    /// The rerun helpers of a run ref are private to the client (E0599).
+    pub fn case(id: TaskRunId) {
+        let _ = Charge::ref_of(id).rerun_task_name().is_some();
+    }
+}
+
+#[cfg(feature = "shared_client_state_is_not_public")]
+pub mod shared_client_state_is_not_public {
+    /// The state that a client shares is private to the client (E0432).
+    pub fn case() {
+        use horsies::ClientShared as _;
+    }
+}
+
+#[cfg(feature = "host_state_is_not_public")]
+pub mod host_state_is_not_public {
+    /// The host state of a client is private to the client (E0603).
+    pub fn case() {
+        use horsies::HostState as _;
+    }
+}
+
+#[cfg(feature = "blocking_connection_adapter_is_not_public")]
+pub mod blocking_connection_adapter_is_not_public {
+    /// The adapter of a blocking connection is private to the client (E0603).
+    pub fn case() {
+        use horsies::blocking::ConnectionAdapter as _;
+    }
+}
+
+#[cfg(feature = "deferred_call_has_no_parse")]
+pub mod deferred_call_has_no_parse {
+    use horsies::DeferredCall;
+    /// A held call is read back with `text.parse::<DeferredCall>()` only (E0599).
+    pub fn case(text: &str) {
+        let _ = DeferredCall::parse(text);
+    }
+}
+
+#[cfg(feature = "parse_lost_call_is_gone")]
+pub mod parse_lost_call_is_gone {
+    /// A lost call is read back with `text.parse::<LostCall>()` only (E0425).
+    pub fn case(text: &str) {
+        let _ = horsies::parse_lost_call(text);
+    }
+}
+
+#[cfg(feature = "rerun_helpers_are_not_public_by_a_bound")]
+pub mod rerun_helpers_are_not_public_by_a_bound {
+    use horsies::RunRef;
+    /// A generic function cannot call a rerun helper through the bound `RunRef` (E0624).
+    pub fn case<R: RunRef>(run: &R) {
+        let _ = run.rerun_workflow_form().is_some();
     }
 }
 

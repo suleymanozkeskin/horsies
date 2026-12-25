@@ -71,6 +71,18 @@ text = "FromStr on every opaque id and on the trace link: `text.parse::<TaskRunI
 source = "the Rust projection form of this call, as its kind and text state"
 
 [[form]]
+call = "module.parse_lost_call"
+kind = "feature"
+text = "FromStr on LostCall: `text.parse::<LostCall>()`. The text of a lost call holds the input of the request, so a lost call writes it with `to_text()` and has no Display"
+source = "the Rust projection form of this call, as its kind and text state"
+
+[[form]]
+call = "deferred_call.parse"
+kind = "feature"
+text = "FromStr on DeferredCall: `text.parse::<DeferredCall>()`"
+source = "the Rust projection form of this call, as its kind and text state"
+
+[[form]]
 call = "text_form.to_text"
 kind = "feature"
 text = "Display on each text form: `to_string()`"
@@ -379,6 +391,12 @@ source = "a Rust language member, not a model call (Python and TypeScript pass t
 
 [[member]]
 owners = ["Task", "BlockingTask"]
+names = ["step_call"]
+text = "Task::step_call(input): the call value of a queued step (ctx.run_step, ctx.start_step, ctx.start_steps), which takes no delay, queue or retention"
+source = "a Rust language member, not a model call"
+
+[[member]]
+owners = ["Task", "BlockingTask"]
 names = ["inline_call"]
 text = "Task::inline_call(input): the call value of an inline step (ctx.run_inline_step), which takes no queue, deadline or priority"
 source = "a Rust language member, not a model call"
@@ -440,7 +458,7 @@ source = "`run()` returns a RunId made from the row's id (the doc of the method 
 [[accessor]]
 union = "DeferredCall"
 fields = ["id"]
-source = "the id of a held call that `DeferredCall::parse` read back is read through a method on the union, as on each deferred-call type"
+source = "the id of a held call that `text.parse::<DeferredCall>()` read back is read through a method on the union, as on each deferred-call type"
 
 # [[outcome_enum]]: the flat `#[must_use]` outcome enum of each write that can end in a Maybe. The enum has one
 # variant per outcome of its calls (`Sent`, `NotSent`,

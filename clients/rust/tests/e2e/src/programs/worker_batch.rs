@@ -457,7 +457,7 @@ macro_rules! async_program {
                 ) -> Result<Shipment, RunStop<OrderError>> {
                     let order_id = input.order.order_id.clone();
                     match ctx
-                        .run_step(ReserveStock::call(ReserveIn {
+                        .run_step(ReserveStock::step_call(ReserveIn {
                             order_id: order_id.clone(),
                         }))
                         .await
@@ -494,7 +494,7 @@ macro_rules! async_program {
                         }
                     };
                     match ctx
-                        .run_step(ShipOrder::call(ShipIn { order_id, approver }))
+                        .run_step(ShipOrder::step_call(ShipIn { order_id, approver }))
                         .await
                     {
                         Ok(shipment) => Ok(shipment),
@@ -834,7 +834,7 @@ pub mod shared_thread {
             input: OrderIn,
         ) -> Result<Shipment, RunStop<OrderError>> {
             let order_id = input.order.order_id.clone();
-            match ctx.run_step(ReserveStock::call(ReserveIn {
+            match ctx.run_step(ReserveStock::step_call(ReserveIn {
                 order_id: order_id.clone(),
             })) {
                 Ok(_reservation) => {}
@@ -863,7 +863,7 @@ pub mod shared_thread {
                         return Err(OrderError::ApprovalExpired { order_id }.into());
                     }
                 };
-            match ctx.run_step(ShipOrder::call(ShipIn { order_id, approver })) {
+            match ctx.run_step(ShipOrder::step_call(ShipIn { order_id, approver })) {
                 Ok(shipment) => Ok(shipment),
                 Err(StepError::Failed(never)) => match never {},
                 Err(StepError::NotCompleted(failure)) => Err(failure.into()),

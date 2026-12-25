@@ -358,7 +358,7 @@ macro_rules! async_program {
                     ctx: WorkflowContext,
                     input: ChildIn,
                 ) -> Result<WorkDone, RunStop<NoError>> {
-                    let done = ctx.run_step(Explode::call(input)).await?;
+                    let done = ctx.run_step(Explode::step_call(input)).await?;
                     Ok(done)
                 }
             }

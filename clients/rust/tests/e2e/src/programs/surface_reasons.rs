@@ -398,7 +398,7 @@ async fn run_step_with_ghost_hook(
     value: Label,
 ) -> StepOutcome<Done, NoError> {
     let hook = EndHook::task(SrGhostHook::definition(), None);
-    ctx.run_step_with_end_hooks(SrEcho::call(value), vec![hook])
+    ctx.run_step_with_end_hooks(SrEcho::step_call(value), vec![hook])
         .await
 }
 
@@ -765,7 +765,7 @@ impl DurableFunction for Keyed {
 
     async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
         let done = ctx
-            .run_step(SrGated::call(Label {
+            .run_step(SrGated::step_call(Label {
                 label: format!("{}:step", value.label),
             }))
             .await?;
@@ -854,7 +854,7 @@ impl DurableFunction for SrReturnFailed {
     }
 
     async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
-        let done = ctx.run_step(SrRaiseTask::call(value)).await?;
+        let done = ctx.run_step(SrRaiseTask::step_call(value)).await?;
         Ok(done)
     }
 }

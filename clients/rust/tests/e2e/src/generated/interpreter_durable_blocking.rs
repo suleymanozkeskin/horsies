@@ -172,7 +172,7 @@ fn execute_blocking(
             let hooks = hooks_of(ops, work);
             let outcome: StepResult = match kind.as_str() {
                 "queued" => {
-                    let call = (ops.task_call)(&work.palette_task, step_in)
+                    let call = (ops.step_call)(&work.palette_task, step_in)
                         .unwrap_or_else(|| panic!("{} is no queued task", work.path));
                     if hooks.is_empty() {
                         ctx.run_step(call)
@@ -209,7 +209,7 @@ fn execute_blocking(
         }
         Stmt::StartStep { label, work } => {
             let step_in = work_input(work, "queued");
-            let call = (ops.task_call)(&work.palette_task, step_in)
+            let call = (ops.step_call)(&work.palette_task, step_in)
                 .unwrap_or_else(|| panic!("{} is no queued task", work.path));
             let hooks = hooks_of(ops, work);
             let pending = if hooks.is_empty() {
@@ -224,7 +224,7 @@ fn execute_blocking(
             let mut pending_list: Vec<StepPending> = Vec::new();
             for work in works {
                 let step_in = work_input(work, "queued");
-                let call = (ops.task_call)(&work.palette_task, step_in)
+                let call = (ops.step_call)(&work.palette_task, step_in)
                     .unwrap_or_else(|| panic!("{} is no queued task", work.path));
                 let hooks = hooks_of(ops, work);
                 let pending = if hooks.is_empty() {

@@ -215,7 +215,7 @@ pub mod shared_async {
         }
 
         async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
-            match ctx.run_step(FlowStep::call(value)).await {
+            match ctx.run_step(FlowStep::step_call(value)).await {
                 Ok(done) => Ok(done),
                 Err(failure) => Err(failure.into()),
             }

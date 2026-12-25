@@ -116,7 +116,7 @@ impl DurableFunction for Audit {
 
     async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
         match ctx
-            .run_step(AuditStep::call(Label { label: value.label }))
+            .run_step(AuditStep::step_call(Label { label: value.label }))
             .await
         {
             Ok(done) => Ok(done),
