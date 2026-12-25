@@ -812,7 +812,6 @@ pub enum CheckProblemCode {
     SharedLockTableSmallForBatches,
     ValueCodecCannotDecode,
     TaskRunsWithoutLiveWorker,
-    AutovacuumNaptimeAboveOneSecond,
     ScheduleStoredInputDoesNotFit,
     /// Live check: this build has no graph builder for a version that still has runs whose graph is not built.
     GraphBuilderRemovedWithUnbuiltRuns,
