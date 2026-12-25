@@ -74,6 +74,7 @@ describe("passedUp", () => {
     it(`leaves ${name} unhandled when the body drops it`, () => {
       const ledger = new OutcomeLedger();
 
+      // eslint-disable-next-line horsies/no-dropped-result -- the test drops the outcome on purpose
       void passedUp(failed(ledger));
       assert.equal(judgeBodyEnd(ok(1), ledger).kind, "UNLOOKED_FAILED_OUTCOME");
     });
