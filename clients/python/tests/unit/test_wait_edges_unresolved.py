@@ -1,10 +1,10 @@
-"""A call site that the body scan cannot resolve lists no target: `check` refuses it unless `waits_on` declares
+"""A call site that the body scan cannot resolve lists no target: `check` refuses it unless `other_targets` declares
 the possible targets.
 
 A call site that names its target (`ctx.run_step(_task_one, ...)`) lists that target only. A call site that the scan
 cannot resolve (`ctx.run_step(_PICKED[number % 2], ...)`), a body that passes its context to code that the scan
-cannot follow, and a body that the scan cannot read list nothing beyond `waits_on` and are refused with
-`WAIT_TARGETS_NOT_DECLARED` when `waits_on` is empty.
+cannot follow, and a body that the scan cannot read list nothing beyond `other_targets` and are refused with
+`WAIT_TARGETS_NOT_DECLARED` when `other_targets` is empty.
 """
 
 from __future__ import annotations

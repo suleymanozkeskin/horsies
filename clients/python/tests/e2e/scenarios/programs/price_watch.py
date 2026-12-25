@@ -181,7 +181,7 @@ def program(mode: Mode) -> Program:
 
     @horsies.durable_function(
         'dur04_price_watch', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
-        published=(WATCH, BULK), waits_on=(quote_feed, peer),
+        published=(WATCH, BULK), other_targets=(quote_feed, peer),
     )
     async def price_watch(ctx: horsies.AsyncWorkflowContext, value: WatchIn) -> horsies.WorkflowResult[Watch]:
         t0 = await ctx.now()

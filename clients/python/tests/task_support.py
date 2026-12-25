@@ -177,7 +177,7 @@ def shared_graph[In](
     published: tuple[horsies.AnyPublishedValue, ...] = (),
     end_hooks: tuple[horsies.EndHook, ...] = (),
     run_limit: horsies.RunLimit | horsies.KeyedRunLimit | None = None,
-    waits_on: tuple[horsies.AnyTask | horsies.AnyWorkflow, ...] = (),
+    other_targets: tuple[horsies.AnyTask | horsies.AnyWorkflow, ...] = (),
 ) -> horsies.GraphDecorator[In]:
     """A shared graph that `horsies check` builds once, for `check_input`."""
     return horsies.graph(
@@ -192,7 +192,7 @@ def shared_graph[In](
         published=published,
         end_hooks=end_hooks,
         run_limit=run_limit,
-        waits_on=waits_on,
+        other_targets=other_targets,
     )
 
 

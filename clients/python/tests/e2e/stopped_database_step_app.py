@@ -34,7 +34,7 @@ async def _run_the_step(ctx: horsies.AsyncWorkflowContext, number: int) -> horsi
     execution=horsies.Execution.SHARED,
     deadline=timedelta(minutes=5),
     retention=WEEK,
-    waits_on=(long_step,),
+    other_targets=(long_step,),
 )
 async def on_a_shared_child(ctx: horsies.AsyncWorkflowContext, number: int) -> horsies.WorkflowResult[int]:
     return await _run_the_step(ctx, number)
@@ -46,7 +46,7 @@ async def on_a_shared_child(ctx: horsies.AsyncWorkflowContext, number: int) -> h
     execution=horsies.Execution.ISOLATED,
     deadline=timedelta(minutes=5),
     retention=WEEK,
-    waits_on=(long_step,),
+    other_targets=(long_step,),
 )
 async def on_an_isolated_child(ctx: horsies.AsyncWorkflowContext, number: int) -> horsies.WorkflowResult[int]:
     return await _run_the_step(ctx, number)

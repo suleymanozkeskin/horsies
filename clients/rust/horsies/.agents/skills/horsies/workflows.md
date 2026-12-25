@@ -214,7 +214,7 @@ impl DurableFunction for OrderFlow {
 Rules of a durable function:
 
 - Required: `NAME`, `VERSION` (1 to 32,767), the execution word and the deadline (`DurableFunctionSpec::new(execution, deadline)`; `RunDeadline::NoDeadline` is a written choice).
-  Spec options: `.queue`, `.retention`, `.signal`, `.publish`, `.end_hook`, `.run_limit`, `.patch`, `.max_steps_per_segment` (1 to 10,000, default 1,000), `.waits_on`.
+  Spec options: `.queue`, `.retention`, `.signal`, `.publish`, `.end_hook`, `.run_limit`, `.patch`, `.max_steps_per_segment` (1 to 10,000, default 1,000), `.other_target`.
   A segment holds at most `max_steps_per_segment` steps. A run past that limit is quarantined (`SEGMENT_FULL`). Read `ctx.segment_steps_left()`, and roll over with `ctx.new_segment` before the limit.
   A workflow with a `WhenFull::Wait` run limit takes a finite deadline (`LIMITED_WORKFLOW_WITHOUT_DEADLINE`).
 - A body returns `Result<T, RunStop<E>>`. `Ok(value)` completes the run. `Err(error.into())` ends it with a declared error.
@@ -253,7 +253,7 @@ Rules of a durable function:
 
 Wait members: `Signal::arrival()`, `Signal::arrival_matching(key)`, `EndRequest::arrival()`, `ChangeOf::end(&run)`, `ChangeOf::state(&run)`,
 `ChangeOf::published(&run, VALUE)`, `ChangeOf::reply(&signaled)`, and a `Pending` of a started step or a `ChildPending` of a child.
-Name with `.waits_on(Definition::definition())` the definition of each run that the body reads (`ctx.state`, `ctx.published`) or watches with `ChangeOf`. `check` refuses a body that does so with no `.waits_on` (`WAIT_TARGETS_NOT_DECLARED`). It also refuses a call that writes a definition that the list does not have (`ctx.state(&ChargeCard::ref_of(run_id))`). A ref whose definition the call does not write is checked at run time: the run is quarantined with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
+Name with `.other_target(Definition::definition())` the definition of each run that the body reads (`ctx.state`, `ctx.published`) or watches with `ChangeOf`. `check` refuses a body that does so with no `.other_target` (`WAIT_TARGETS_NOT_DECLARED`). It also refuses a call that writes a definition that the list does not have (`ctx.state(&ChargeCard::ref_of(run_id))`). A ref whose definition the call does not write is checked at run time: the run is quarantined with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
 Every `ctx` call that makes a run or sends a signal (`ctx.send`, `ctx.start`, `ctx.signal`, ...) is recorded. It gives `Result<answer, reason>`: a recorded call has no `Maybe`.
 
 ```rust
@@ -478,8 +478,8 @@ impl Graph for WrappedOrder {
 
 A child outcome adds `EndJoinNotMet` when the child is a graph whose end join was not met (`GraphChildEndReason`, `GraphNodeEndReason`). A child runs the version of its type, and it has the retention of the root run of its tree.
 A run that waits for a run of the same definition in a cycle is refused at `check` (`GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR`, `RUN_LIMIT_WAIT_CYCLE`).
-A step, child or node call that picks its target at run time lists the candidates in the argument of the call: `ctx.run_step(picked.among([TaskA::definition(), TaskB::definition()]))`, also in `g.task` and `g.child`. Without that list `check` refuses the call (`WAIT_TARGETS_NOT_DECLARED`), also beside a `.waits_on`. A pick outside the list quarantines the run (`STEP_NOT_IN_DEFINITIONS`; a graph: `GRAPH_BUILD_REFUSED`). `.waits_on(Definition::definition())` is for calls that the scan cannot see: a context or a builder that goes to a helper needs one for every target, also when the calls in the helper have an `.among`. The wait edges are the named targets, `.among` and `.waits_on`.
-A body that reads another run (`ctx.state`, `ctx.published`) or waits on it (`ChangeOf`) declares the definition of that run in `.waits_on` too. `check` refuses a body with no `.waits_on` at all, and a call that writes a definition that no `.waits_on` names. A missing one behind any other ref quarantines the run at the read or the wait (`OBSERVED_RUN_NOT_IN_DEFINITIONS`).
+A step, child or node call that picks its target at run time lists the candidates in the argument of the call: `ctx.run_step(picked.among([TaskA::definition(), TaskB::definition()]))`, also in `g.task` and `g.child`. Without that list `check` refuses the call (`WAIT_TARGETS_NOT_DECLARED`), also beside an `.other_target`. A pick outside the list quarantines the run (`STEP_NOT_IN_DEFINITIONS`; a graph: `GRAPH_BUILD_REFUSED`). `.other_target(Definition::definition())` is for calls that the scan cannot see: a context or a builder that goes to a helper needs one for every target, also when the calls in the helper have an `.among`. The wait edges are the named targets, `.among` and `.other_target`.
+A body that reads another run (`ctx.state`, `ctx.published`) or waits on it (`ChangeOf`) declares the definition of that run in `.other_target` too. `check` refuses a body with no `.other_target` at all, and a call that writes a definition that no `.other_target` names. A missing one behind any other ref quarantines the run at the read or the wait (`OBSERVED_RUN_NOT_IN_DEFINITIONS`).
 List every child and step (`STEP_CALL_NOT_IN_DEFINITIONS`), the definition of every node (`NODE_DEFINITION_NOT_IN_DEFINITIONS`) and every hook target (`DEFINITION_REFERENCED_NOT_LISTED`) in `Definitions`.
 
 ## Start, command and wait

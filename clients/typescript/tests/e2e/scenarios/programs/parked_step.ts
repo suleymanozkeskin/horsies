@@ -136,7 +136,7 @@ export function program(): Program {
     execution: "SHARED_ASYNC",
     deadline: WORKFLOW_DEADLINE,
     retention: RETENTION,
-    waitsOn: [step],
+    otherTargets: [step],
   });
 
   const parkedBody = implement(parked, async (ctx, value) => {
@@ -167,7 +167,7 @@ export function program(): Program {
     execution: "SHARED_ASYNC",
     deadline: WORKFLOW_DEADLINE,
     retention: RETENTION,
-    waitsOn: [retryStep],
+    otherTargets: [retryStep],
   });
 
   const dueRetryBody = implement(dueRetry, async (ctx, value) => {
