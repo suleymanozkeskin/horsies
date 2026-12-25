@@ -3142,7 +3142,7 @@ impl<
 #[cfg(test)]
 mod step_failure_passed_up_tests {
     use super::*;
-    use crate::error_codec::EndWire;
+    use crate::error_codec::{EndReasonWire, EndWire};
 
     /// The declared error of the step and of the run, as `#[derive(HorsiesError)]` writes its conversion.
     #[derive(Debug, Clone, PartialEq)]

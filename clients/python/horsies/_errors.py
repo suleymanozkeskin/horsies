@@ -2,13 +2,32 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, fields
+import inspect
+from collections.abc import Mapping
+from dataclasses import dataclass, field, fields
+from types import MappingProxyType
 from typing import Any, ClassVar, Self, cast, dataclass_transform
 
 from horsies._class_markers import error_code_of, mark_error_code
 from horsies._outcome_support import HiddenSubclassKeywords, LookedAtKind
 from horsies._outcomes import Err
 from horsies._reasons import HorsiesDefect
+
+
+RESERVED_ERROR_MEMBERS: Mapping[str, str] = MappingProxyType(
+    {'code': 'which tells the code of the error', 'passed_up': 'the method that passes the error up to the run'}
+)
+"""The members that every declared error has, each with its meaning. A data field with one of these names is refused by
+the check (`ERROR_DATA_MEMBER_RESERVED`)."""
+
+
+# SAFETY: the class body of a declared error can hold any annotation.
+def _take_no_default_from_reserved_members(error_class: type[Any]) -> None:
+    """Gives each data field with a reserved name no default. Without this, `dataclass` takes the inherited member as the
+    default, and a required field after it raises at import, before the check can report the name."""
+    for name in RESERVED_ERROR_MEMBERS:
+        if name in inspect.get_annotations(error_class) and name not in error_class.__dict__:
+            setattr(error_class, name, field())
 
 
 class _DeclaredErrorKind(LookedAtKind):
@@ -40,6 +59,7 @@ class Error(metaclass=_DeclaredErrorKind):
         if cls.__dict__.get('_is_looked_at_subclass', False):
             return  # the hidden subclass that instances are made of: it keeps the code and the fields of its class
         mark_error_code(cls, code)
+        _take_no_default_from_reserved_members(cls)
         _ = dataclass(frozen=True)(cls)
         # SAFETY: the line above made `cls` a dataclass, which its type does not say.
         if all(field.name != 'code' for field in fields(cast('Any', cls))):

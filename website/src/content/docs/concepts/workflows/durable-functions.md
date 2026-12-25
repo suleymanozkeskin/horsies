@@ -400,7 +400,7 @@ match (await ctx.run_step(reserve_stock, order)).passed_up():
 - `Completed(value)` and `NotCompleted(...)` stay as they are. The run then ends as in the paragraph above.
 - A declared error becomes `Err(error)`: the run ends with that error.
 - The type checker refuses `return failure` when the errors of the function do not include a declared error of the step. Add the error to the function, or say with a `case` what it means for the run.
-- `passed_up()` is not a look at the outcome. A failure that the body does not return and never looks at ends the run with `UNHANDLED_FAILED_OUTCOME`.
+- Handle a failure on the outcome itself, and use `passed_up()` only to return it. A `case Err(...)` on the result is not a look at the outcome: a body that handles the error there and returns something else ends the run with `UNHANDLED_FAILED_OUTCOME`.
 
 Each outcome of `run_step`, `run_inline_step`, `run_database_step` and `run_child` has the method, and so has each outcome that `wait_all` gives for a `Pending`.
 

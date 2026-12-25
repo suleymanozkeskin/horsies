@@ -823,8 +823,9 @@ class NotCompleted[R: RunEndReason = RunEndReason](metaclass=FailedOutcomeKind):
     def passed_up(self) -> Self:
         """This outcome itself, for the body to return. Each member of the outcome of a step or a child has `passed_up`:
         `Completed` and `NotCompleted` stay as they are, and a declared error `error` becomes `Err(error)`. So a durable
-        body passes every failure up with one `case failure: return failure`. The call is not a look at the outcome: a
-        failure that the body does not return and never looks at ends the run with `UNHANDLED_FAILED_OUTCOME`.
+        body passes every failure up with one `case failure: return failure`. The call is not a look at the outcome, and
+        neither is a `case Err(...)` on what it gives: handle a failure on the outcome itself. A failure that the body does
+        not return and never looks at ends the run with `UNHANDLED_FAILED_OUTCOME`.
         """
         return self
 

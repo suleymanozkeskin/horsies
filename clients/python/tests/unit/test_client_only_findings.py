@@ -146,6 +146,7 @@ def test_check_refuses_a_declared_error_with_a_data_field_named_code() -> None:
 
 class _PassedUpError(horsies.Error, code='COF_PASSED_UP'):
     passed_up: int  # type: ignore[assignment]  # SAFETY: the test declares the field that the check refuses
+    sku: str  # a required field after the reserved one: the class is made, so the check can report the name
 
 
 @horsies.task('cof_passed_up_error_task', execution=horsies.Execution.SHARED, timeout=timedelta(seconds=10))

@@ -126,6 +126,35 @@ impl Task for Charge {
     }
 }
 
+/// A task whose declared error is the error of [`Fulfill`].
+pub struct Approve;
+
+#[horsies::task]
+impl Task for Approve {
+    const NAME: &'static str = "approve";
+    type Input = Order;
+    type Output = Receipt;
+    type Error = OrderError;
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30))
+    }
+    async fn run(_attempt: Attempt, input: Order) -> Result<Receipt, AttemptStop<OrderError>> {
+        Err(OrderError::Rejected(input.account).into())
+    }
+}
+
+/// `?` passes up the failure of a step and of a child that declare the error of the run, and of a step with no declared
+/// error.
+pub async fn failures_passed_up(
+    ctx: &WorkflowContext,
+    order: Order,
+) -> Result<Receipt, RunStop<OrderError>> {
+    let _approved: Receipt = ctx.run_step(Approve::call(order.clone())).await?;
+    let _rows: u64 = ctx.run_database_step(Ledger::call(order.clone())).await?;
+    let fulfilled: Receipt = ctx.run_child(Fulfill::call(order)).await?;
+    Ok(fulfilled)
+}
+
 /// An async task with no declared error, on an isolated child process.
 pub struct Notify;
 

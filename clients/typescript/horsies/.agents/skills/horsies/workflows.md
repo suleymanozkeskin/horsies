@@ -181,6 +181,7 @@ Rules of a durable function:
   Returning a failed outcome ends the run as failed, with that call as the cause. A declared error of a step is yours to map: say what it means for the run.
 - To end the run with the failure of a step or a child, return `passedUp(outcome)`: `COMPLETED` and `NOT_COMPLETED` stay as they are, and a declared error becomes `err(error)`.
   Write `const done = passedUp(await ctx.runStep(task, input)); if (done.kind !== "COMPLETED") return done;`. The compiler refuses the return when the errors of the run do not include the error of the step.
+  To handle a failure, branch on the outcome itself. A branch on the `ERR` that `passedUp` gives is not a look at the outcome, so the run ends with `UNHANDLED_FAILED_OUTCOME` when the body returns something else.
 - A failed outcome that the body never looks at ends the run as failed (`UNHANDLED_FAILED_OUTCOME`). `ignore(outcome)` is the one deliberate discard.
 - A durable function has no cancel grace. Cleanup time belongs on the tasks that do the work.
 - When the body returns, horsies stops every step that is still open (a member that lost a `waitFirst` too): waiting steps are cancelled, running steps get a stop request, and a child follows its `whenParentEnds`. For work that goes on after the run, use `ctx.send` or `ctx.start`.

@@ -8363,8 +8363,9 @@ export type passedUpApi = {
   /** The outcome of a step or a child, ready for a durable body to return its failure: `COMPLETED` and `NOT_COMPLETED` stay as
  * they are, and a declared error becomes `err(error)`. So a body passes every failure up with one
  * `if (outcome.kind !== "COMPLETED") return outcome;`. The compiler refuses the return when the errors of the body do not
- * include a declared error of the step. The call is not a look at the outcome: a failure that the body does not return and
- * never looks at ends the run with `UNHANDLED_FAILED_OUTCOME`. */
+ * include a declared error of the step. The call is not a look at the outcome, and neither
+ * is a branch on the `ERR` that it gives: handle a failure on the outcome itself. A failure that the body does not return
+ * and never looks at ends the run with `UNHANDLED_FAILED_OUTCOME`. */
   <S extends { readonly kind: string }>(outcome: S & StepOutcomeOnly<S>): PassedUp<S>;
 };
 export type ignoreApi = {

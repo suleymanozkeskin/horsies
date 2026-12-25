@@ -150,6 +150,7 @@ Rules of a durable function:
   Returning a failed outcome ends the run as failed, with that call as the cause. A declared error of a step is yours to map: say what it means for the run.
 - To end the run with the failure of a step or a child, return `outcome.passed_up()`: `Completed` and `NotCompleted` stay as they are, and a declared error becomes `Err(error)`.
   Write `match (await ctx.run_step(task, input)).passed_up():` with `case Completed(value): ...` and `case failure: return failure`. The type checker refuses the return when the errors of the run do not include the error of the step.
+  To handle a failure, match the outcome itself. A `case Err(...)` after `passed_up()` is not a look at the outcome, so the run ends with `UNHANDLED_FAILED_OUTCOME` when the body returns something else.
 - A failed outcome that the body never looks at ends the run as failed (`UNHANDLED_FAILED_OUTCOME`). A body looks at an outcome with a class pattern or `isinstance` that matches it, by returning it, or with `horsies.ignore(outcome)`.
   `case _:` and `case other:` do not count. `horsies.ignore(outcome)` is the one deliberate discard.
 - A durable function has no cancel grace. Cleanup time belongs on the tasks that do the work.

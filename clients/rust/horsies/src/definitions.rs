@@ -224,6 +224,11 @@ impl HorsiesError for NoError {
 /// The declared error of a step or a child that `?` passes up as the error `E` of the run: each error type as itself
 /// (written by `#[derive(HorsiesError)]`), and [`NoError`], which has no value, as every error.
 #[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "the declared error `{Self}` of the step or child is not the error `{E}` of the run",
+    label = "`?` passes up only the declared error of the run",
+    note = "match `StepError::Failed(error)` and map it to an error of the run"
+)]
 pub trait ErrorOfRun<E> {
     fn into_error_of_run(self) -> E;
 }

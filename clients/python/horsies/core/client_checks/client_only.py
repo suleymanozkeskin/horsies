@@ -14,10 +14,10 @@ import ast
 import dataclasses
 import inspect
 from collections.abc import Callable, Mapping
-from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, cast
 
 from horsies._catalog.catalog import CheckProblemCode
+from horsies._errors import RESERVED_ERROR_MEMBERS
 from horsies._sites import class_site
 from horsies.core.client_checks.body_read import body_place, parse_function_tree
 from horsies.core.client_checks.names import dotted_name, resolve_name
@@ -102,25 +102,19 @@ def scan_declared_errors_final(error_map: Mapping[str, type], subject: HostSubje
     ]
 
 
-_RESERVED_ERROR_MEMBERS: Mapping[str, str] = MappingProxyType(
-    {'code': 'which tells the code of the error', 'passed_up': 'the method that passes the error up to the run'}
-)
-"""The members that every declared error has, so no data field has their names."""
-
-
 def scan_reserved_error_fields(error_map: Mapping[str, type], subject: HostSubject) -> list[HostProblem]:
     """`ERROR_DATA_MEMBER_RESERVED`: a declared error with a data field that has the name of a member of every error."""
     return [
         host_problem(
             CheckProblemCode.ERROR_DATA_MEMBER_RESERVED,
             subject,
-            f'declared error {error_class.__name__} (code {code}) has the data field `{field.name}`, {_RESERVED_ERROR_MEMBERS[field.name]}',
+            f'declared error {error_class.__name__} (code {code}) has the data field `{field.name}`, {RESERVED_ERROR_MEMBERS[field.name]}',
             class_site(error_class),
         )
         for code, error_class in sorted(error_map.items())
         if dataclasses.is_dataclass(error_class)
         for field in dataclasses.fields(error_class)
-        if field.name in _RESERVED_ERROR_MEMBERS
+        if field.name in RESERVED_ERROR_MEMBERS
     ]
 
 

@@ -378,7 +378,7 @@ return ok(reserved.value);
 - `COMPLETED` and `NOT_COMPLETED` stay as they are. The run then ends as in the paragraph above.
 - A declared error becomes `err(error)`: the run ends with that error.
 - The compiler refuses `return reserved` when the errors of the function do not include a declared error of the step. Add the error to the function, or say with a branch what it means for the run.
-- `passedUp` is not a look at the outcome. A failure that the body does not return and never looks at ends the run with `UNHANDLED_FAILED_OUTCOME`.
+- Handle a failure on the outcome itself, and use `passedUp` only to return it. A read of `kind` of the result is not a look at the outcome when the step gave a declared error: a body that handles the `ERR` there and returns something else ends the run with `UNHANDLED_FAILED_OUTCOME`.
 
 It takes the outcome of `runStep`, `runInlineStep`, `runDatabaseStep` and `runChild`, and each outcome that `waitAll` gives for a `Pending`.
 
