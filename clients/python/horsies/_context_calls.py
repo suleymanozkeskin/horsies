@@ -619,7 +619,7 @@ class AsyncWorkflowContext:
         )
 
     @overload
-    async def run_child[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[DurableFunction[In, T, E]] | None=None) -> ChildOutcome[T, E]:
+    async def run_child[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None=None, priority: int | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[DurableFunction[In, T, E]] | None=None) -> ChildOutcome[T, E]:
         """Starts a child run and waits for its end (nesting depth at most 32).
 
         `among`: the workflows that this call can start, for a `workflow` that the code picks at run time. A pick outside
@@ -627,7 +627,7 @@ class AsyncWorkflowContext:
         """
 
     @overload
-    async def run_child[In, T](self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[Graph[In, T]] | None=None) -> GraphChildOutcome[T]: ...
+    async def run_child[In, T](self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None=None, priority: int | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[Graph[In, T]] | None=None) -> GraphChildOutcome[T]: ...
 
     async def run_child(
         self,
@@ -635,6 +635,7 @@ class AsyncWorkflowContext:
         input: Any,
         *,
         deadline: timedelta | None = None,
+        priority: int | None = None,
         end_hooks: Sequence[EndHook] = (),
         among: Sequence[DurableFunction[Any, Any, Any] | Graph[Any, Any]] | None = None,
     ) -> Any:
@@ -643,7 +644,7 @@ class AsyncWorkflowContext:
         `among`: the workflows that this call can start, for a `workflow` that the code picks at run time. A pick outside
         the list quarantines the run with `STEP_NOT_IN_DEFINITIONS`.
         """
-        meta, values = self._eng.encode_run_child(workflow, input, deadline, end_hooks, among)
+        meta, values = self._eng.encode_run_child(workflow, input, deadline, priority, end_hooks, among)
         return await self._eng._call_async(
             meta,
             values,
@@ -655,10 +656,10 @@ class AsyncWorkflowContext:
         )
 
     @overload
-    async def start_child[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, when_parent_ends: ChildAtParentEnd, deadline: timedelta | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[DurableFunction[In, T, E]] | None=None) -> ChildPending[ChildOutcome[T, E], DurableRunRef[In, T, E]]: ...
+    async def start_child[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, when_parent_ends: ChildAtParentEnd, deadline: timedelta | None=None, priority: int | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[DurableFunction[In, T, E]] | None=None) -> ChildPending[ChildOutcome[T, E], DurableRunRef[In, T, E]]: ...
 
     @overload
-    async def start_child[In, T](self, workflow: Graph[In, T], input: In, *, when_parent_ends: ChildAtParentEnd, deadline: timedelta | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[Graph[In, T]] | None=None) -> ChildPending[GraphChildOutcome[T], GraphRunRef[In, T]]: ...
+    async def start_child[In, T](self, workflow: Graph[In, T], input: In, *, when_parent_ends: ChildAtParentEnd, deadline: timedelta | None=None, priority: int | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[Graph[In, T]] | None=None) -> ChildPending[GraphChildOutcome[T], GraphRunRef[In, T]]: ...
 
     async def start_child(
         self,
@@ -667,12 +668,13 @@ class AsyncWorkflowContext:
         *,
         when_parent_ends: ChildAtParentEnd,
         deadline: timedelta | None = None,
+        priority: int | None = None,
         end_hooks: Sequence[EndHook] = (),
         among: Sequence[DurableFunction[Any, Any, Any] | Graph[Any, Any]] | None = None,
     ) -> Any:
         from horsies._context import ChildPending
 
-        meta, values = self._eng.encode_start_child(workflow, input, when_parent_ends, deadline, end_hooks, among)
+        meta, values = self._eng.encode_start_child(workflow, input, when_parent_ends, deadline, priority, end_hooks, among)
 
         def decode(m: bytes, v: bytes) -> ChildPending[Any, Any]:
             ans = wc.decode_ctx_start_child_answer(m, v)
@@ -1596,7 +1598,7 @@ class WorkflowContext:
         )
 
     @overload
-    def run_child[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[DurableFunction[In, T, E]] | None=None) -> ChildOutcome[T, E]:
+    def run_child[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None=None, priority: int | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[DurableFunction[In, T, E]] | None=None) -> ChildOutcome[T, E]:
         """Starts a child run and waits for its end (nesting depth at most 32).
 
         `among`: the workflows that this call can start, for a `workflow` that the code picks at run time. A pick outside
@@ -1604,7 +1606,7 @@ class WorkflowContext:
         """
 
     @overload
-    def run_child[In, T](self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[Graph[In, T]] | None=None) -> GraphChildOutcome[T]: ...
+    def run_child[In, T](self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None=None, priority: int | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[Graph[In, T]] | None=None) -> GraphChildOutcome[T]: ...
 
     def run_child(
         self,
@@ -1612,6 +1614,7 @@ class WorkflowContext:
         input: Any,
         *,
         deadline: timedelta | None = None,
+        priority: int | None = None,
         end_hooks: Sequence[EndHook] = (),
         among: Sequence[DurableFunction[Any, Any, Any] | Graph[Any, Any]] | None = None,
     ) -> Any:
@@ -1620,7 +1623,7 @@ class WorkflowContext:
         `among`: the workflows that this call can start, for a `workflow` that the code picks at run time. A pick outside
         the list quarantines the run with `STEP_NOT_IN_DEFINITIONS`.
         """
-        meta, values = self._eng.encode_run_child(workflow, input, deadline, end_hooks, among)
+        meta, values = self._eng.encode_run_child(workflow, input, deadline, priority, end_hooks, among)
         return self._eng._call_blocking(
             meta,
             values,
@@ -1632,10 +1635,10 @@ class WorkflowContext:
         )
 
     @overload
-    def start_child[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, when_parent_ends: ChildAtParentEnd, deadline: timedelta | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[DurableFunction[In, T, E]] | None=None) -> ChildPending[ChildOutcome[T, E], DurableRunRef[In, T, E]]: ...
+    def start_child[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, when_parent_ends: ChildAtParentEnd, deadline: timedelta | None=None, priority: int | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[DurableFunction[In, T, E]] | None=None) -> ChildPending[ChildOutcome[T, E], DurableRunRef[In, T, E]]: ...
 
     @overload
-    def start_child[In, T](self, workflow: Graph[In, T], input: In, *, when_parent_ends: ChildAtParentEnd, deadline: timedelta | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[Graph[In, T]] | None=None) -> ChildPending[GraphChildOutcome[T], GraphRunRef[In, T]]: ...
+    def start_child[In, T](self, workflow: Graph[In, T], input: In, *, when_parent_ends: ChildAtParentEnd, deadline: timedelta | None=None, priority: int | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[Graph[In, T]] | None=None) -> ChildPending[GraphChildOutcome[T], GraphRunRef[In, T]]: ...
 
     def start_child(
         self,
@@ -1644,12 +1647,13 @@ class WorkflowContext:
         *,
         when_parent_ends: ChildAtParentEnd,
         deadline: timedelta | None = None,
+        priority: int | None = None,
         end_hooks: Sequence[EndHook] = (),
         among: Sequence[DurableFunction[Any, Any, Any] | Graph[Any, Any]] | None = None,
     ) -> Any:
         from horsies._context import ChildPending
 
-        meta, values = self._eng.encode_start_child(workflow, input, when_parent_ends, deadline, end_hooks, among)
+        meta, values = self._eng.encode_start_child(workflow, input, when_parent_ends, deadline, priority, end_hooks, among)
 
         def decode(m: bytes, v: bytes) -> ChildPending[Any, Any]:
             ans = wc.decode_ctx_start_child_answer(m, v)
