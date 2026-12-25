@@ -98,15 +98,15 @@ fn watched_coordinator(h: &GraphTestHarness, watched: &WatchedTelemetry) -> Work
 
 /// [`coordinator`] with the held end store `held_ends`.
 fn coordinator_holding_in(h: &GraphTestHarness, held_ends: HeldEnds) -> WorkerCoordinator {
-    coordinator_claiming(h, held_ends, 1)
+    coordinator_claiming(h, held_ends, ClaimLimit::from_constant(1))
 }
 
-/// [`coordinator`] with the held end store `held_ends`, which claims at most `at_once`
-/// wake-ups in one turn.
+/// [`coordinator`] with the held end store `held_ends`, which claims at most
+/// `claim_limit` wake-ups in one turn.
 pub(in crate::worker::worker) fn coordinator_claiming(
     h: &GraphTestHarness,
     held_ends: HeldEnds,
-    at_once: usize,
+    claim_limit: ClaimLimit,
 ) -> WorkerCoordinator {
     let versions = h.ids.workflow_versions.values();
     let served = versions.map(|id| (*id, ExecutionMode::SharedAsync));
@@ -126,7 +126,7 @@ pub(in crate::worker::worker) fn coordinator_claiming(
             registered_workflow_versions: RegisteredWorkflowVersions::from_ids(served),
             segment_limits: HashMap::new(),
             wake_up_policy: Some(WakeUpPolicy::with_crash_limit(CRASH_LIMIT).expect("a policy")),
-            claim_limit: ClaimLimit::from_constant(at_once),
+            claim_limit,
             claim_lease: Duration::from_secs(60),
             max_claim_renew_age: Duration::from_secs(180),
             end_batch_flushers: NonZeroUsize::MIN,

@@ -7,6 +7,7 @@ use tokio_postgres::Client;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use crate::broker::claims::ClaimLimit;
 use crate::broker::registries::ExecutionMode;
 use crate::catalog::QuarantineReason;
 use crate::telemetry::catalog::MetricId;
@@ -36,7 +37,7 @@ enum Refuses {
 
 fn watched_worker(h: &GraphTestHarness, watched: &WatchedTelemetry) -> WorkerCoordinator {
     let held_ends = test_held_ends_watched(SEATS, HELD_ENDS_BYTE_BOUND, watched.telemetry.clone());
-    coordinator_claiming(h, held_ends, SEATS.get())
+    coordinator_claiming(h, held_ends, ClaimLimit::from_constant(4))
 }
 
 /// Refuses updates of the row of `run` with the SQLSTATE of a missing privilege.
