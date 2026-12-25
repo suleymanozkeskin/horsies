@@ -413,6 +413,17 @@ pub fn live_problems_of(finding: &LiveFinding, sites: &LiveSites<'_>) -> CheckPr
             },
             server_setting(),
         ),
+        LiveFinding::ServerDefaultIsolationNotReadCommitted { level } => advice(
+            CheckProblemCode::ServerDefaultIsolationNotReadCommitted,
+            "server",
+            &format!(
+                "default_transaction_isolation is {}: the statements that `tx.now` and \
+                 `tx.after_commit` run in your transaction take its level, and it has this one \
+                 when it names none; horsies sets the level of its own transactions",
+                level.setting_text()
+            ),
+            server_setting(),
+        ),
         LiveFinding::IdleTransactionTimeoutOff => problem(
             CheckProblemCode::IdleTransactionTimeoutOff,
             "server",

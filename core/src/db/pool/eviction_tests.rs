@@ -75,12 +75,15 @@ static READ_ROW_THEN_FAIL: TypedStatement = TypedStatement::new(
 
 static INSERT_BODY: TypedStatement = TypedStatement::new(
     "insert_body",
-    "INSERT INTO payload_bodies (body) VALUES ($1)",
+    "INSERT INTO public.payload_bodies (body) VALUES ($1)",
     &[ParameterType::Text],
 );
 
-static COUNT_BODIES: TypedStatement =
-    TypedStatement::new("count_bodies", "SELECT count(*) FROM payload_bodies", &[]);
+static COUNT_BODIES: TypedStatement = TypedStatement::new(
+    "count_bodies",
+    "SELECT count(*) FROM public.payload_bodies",
+    &[],
+);
 
 fn limit_bytes() -> u64 {
     PAYLOAD_LIMIT.size_bytes()
@@ -356,7 +359,7 @@ async fn an_oversized_statement_in_a_transaction_commits_then_leaves_the_pool() 
     let database = TestDatabase::create_empty().await;
     database
         .client()
-        .batch_execute("CREATE TABLE payload_bodies (body text NOT NULL)")
+        .batch_execute("CREATE TABLE public.payload_bodies (body text NOT NULL)")
         .await
         .expect("create the table of the bodies");
     let pool = pool_on(&database, StatementProtocol::PreparedPerConnection);
@@ -390,7 +393,7 @@ async fn an_oversized_statement_in_a_transaction_commits_then_leaves_the_pool() 
     let committed: i64 = database
         .client()
         .query_one(
-            "SELECT count(*) FROM payload_bodies WHERE octet_length(body) = $1",
+            "SELECT count(*) FROM public.payload_bodies WHERE octet_length(body) = $1",
             &[&i32::try_from(body.len()).expect("fits int4")],
         )
         .await

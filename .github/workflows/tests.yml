@@ -10,9 +10,25 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      postgres_majors:
+        description: The PostgreSQL majors of the core tests, as a JSON list of strings
+        required: false
+        default: '["16"]'
+        type: string
+  # tests-full.yml calls this workflow, so the release runs these jobs and no
+  # copy of them. The called run has the event of its caller, so every job runs.
+  workflow_call:
+    inputs:
+      postgres_majors:
+        description: The PostgreSQL majors of the core tests, as a JSON list of strings
+        required: true
+        type: string
 
+# In a called run github.workflow is the name of the calling workflow, so a run
+# of the full suite and a run of this workflow on one ref do not cancel each other.
 concurrency:
-  group: unit-tests-${{ github.ref }}
+  group: unit-tests-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions: {}
@@ -119,7 +135,7 @@ jobs:
           uvx ruff@0.17.8 check --no-cache --select B006,RUF012,E722,S110,E721,F632,E711,SIM115,B909,ANN001,ANN201,ANN202,PGH003,FIX001,FIX002,FIX004,ASYNC210,ASYNC220,ASYNC221,ASYNC222,ASYNC230,ASYNC251 horsies tests
 
       # Type-check the python blocks of the docs and the skill files with
-      # pyright in standard mode. A block that is not meant to check carries a
+      # pyright in strict mode. A block that is not meant to check carries a
       # marker with its reason. See clients/python/tests/docs_examples/extract.py.
       - name: Typecheck doc examples
         working-directory: clients/python
@@ -389,7 +405,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       # The TypeScript client loads an addon that is built from the core. This
-      # file holds the TypeScript jobs and their runtime versions.
+      # file holds the TypeScript jobs and their runtime versions. Their type
+      # check covers two programs outside the client's folder
+      # (clients/typescript/tests/outside-programs).
       - name: Decide the TypeScript jobs
         id: decide_typescript
         env:
@@ -401,7 +419,7 @@ jobs:
             exit 0
           fi
           base="$(git merge-base "$BASE_SHA" HEAD)"
-          if git diff --quiet "$base" HEAD -- clients/typescript/ core/ core/derive/ website/src/content/docs/typescript/ Cargo.toml Cargo.lock rust-toolchain.toml .github/workflows/tests.yml; then
+          if git diff --quiet "$base" HEAD -- clients/typescript/ crossclient/cross_language/ faults/tier1/clients/typescript/ core/ core/derive/ website/src/content/docs/typescript/ Cargo.toml Cargo.lock rust-toolchain.toml .github/workflows/tests.yml; then
             echo 'run_typescript=false' >> "$GITHUB_OUTPUT"
           else
             echo 'run_typescript=true' >> "$GITHUB_OUTPUT"
@@ -431,7 +449,7 @@ jobs:
           # The generator renders the catalogs and the stubs from horsies-core
           # (which derives its catalogs with horsies-core-derive). A change to
           # an input or to a committed output can make a committed file stale.
-          if git diff --quiet "$base" HEAD -- core/ core/derive/ clients/python/codegen/ clients/python/horsies/_catalog/ clients/python/horsies/_core.pyi Cargo.toml Cargo.lock rust-toolchain.toml; then
+          if git diff --quiet "$base" HEAD -- core/ core/derive/ clients/python/codegen/ clients/python/horsies/_catalog/ clients/python/horsies/_core.pyi Cargo.toml Cargo.lock rust-toolchain.toml clients/typescript/horsies/src/api/types.ts website/src/content/docs/typescript/tasks/errors.md website/scripts/errors_reference_typescript.py website/scripts/errors_reference_typescript.test.mjs; then
             echo 'run_generated=false' >> "$GITHUB_OUTPUT"
           else
             echo 'run_generated=true' >> "$GITHUB_OUTPUT"
@@ -691,6 +709,40 @@ jobs:
           P2_TARGET_DIR: ${{ runner.temp }}/surface-target
         run: cargo test --locked --manifest-path clients/rust/tests/surface/Cargo.toml -- --test-threads 1
 
+  # The Rust crates that are a workspace of their own: the examples, the test
+  # crates of the client, the worker of the fault suite and the programs of the
+  # specification. A change of the API that breaks one of them turns this job
+  # red. The script takes the list of crates from the repository.
+  outside-crates:
+    needs: scope
+    if: needs.scope.outputs.run_rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      # One build folder, so a crate reuses what the one before it built.
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target/outside-crates
+      # `cargo check` needs no debug information.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - name: Cache Cargo builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-directories: target/outside-crates
+
+      - name: Check every crate outside the root workspace
+        run: .github/scripts/check-outside-crates.sh
+
   # The unit tests of the core, in parts that run at the same time: one runner
   # needs more than an hour for all of them. A part skips what the parts above
   # it run, and the last part skips only that, so every test is in one part.
@@ -701,37 +753,40 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
+        # The caller names the majors. A run that nobody calls takes the
+        # oldest supported one.
+        postgres: ${{ fromJSON(inputs.postgres_majors || '["16"]') }}
+        part:
           # A walk repeats a worker run for each statement of it, six runs at a
           # time, each with child processes: one walk at a time on a runner.
           # The third part takes every walk that the first two do not name.
-          - part: walk of every call
+          - name: walk of every call
             threads: 1
             tests: "site_walk::a_function_with_every_call"
-          - part: walks of refusals
+          - name: walks of refusals
             threads: 1
             tests: "site_walk::a_refused_statement"
-          - part: the other walks
+          - name: the other walks
             threads: 1
             tests: "site_walk:: --skip site_walk::a_function_with_every_call --skip site_walk::a_refused_statement"
-          - part: worker
+          - name: worker
             threads: 4
             tests: "worker:: --skip site_walk::"
-          - part: workflow engine
+          - name: workflow engine
             threads: 4
             tests: "workflow_engine:: --skip worker::"
           # Every order of two calls that run at once. One test of this module
           # runs all the others in a process of its own.
-          - part: race walks
+          - name: race walks
             threads: 4
             tests: "sql_tests::v57::races::explore::"
-          - part: broker and SQL
+          - name: broker and SQL
             threads: 4
             tests: "broker:: sql_tests:: --skip worker:: --skip workflow_engine:: --skip sql_tests::v57::races::explore::"
-          - part: the other modules
+          - name: the other modules
             threads: 4
             tests: "--skip worker:: --skip workflow_engine:: --skip broker:: --skip sql_tests::"
-    name: core-tests (${{ matrix.part }})
+    name: core-tests (${{ matrix.part.name }}, PostgreSQL ${{ matrix.postgres }})
     permissions:
       contents: read
     env:
@@ -740,7 +795,7 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: line-tables-only
     services:
       postgres:
-        image: postgres:16
+        image: postgres:${{ matrix.postgres }}
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
@@ -791,7 +846,7 @@ jobs:
       - name: Test the core
         env:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies-core
-        run: cargo test -p horsies-core --features web,metrics-endpoint --lib -- --test-threads ${{ matrix.threads }} ${{ matrix.tests }}
+        run: cargo test -p horsies-core --features web,metrics-endpoint --lib -- --test-threads ${{ matrix.part.threads }} ${{ matrix.part.tests }}
 
   # horsies-codegen renders the catalog modules under clients/python/horsies/_catalog/
   # and the stubs clients/python/horsies/_core.pyi from horsies-core; the rendered
@@ -829,6 +884,19 @@ jobs:
           python3 -I scripts/gen_code_sets.py --check
           python3 -I scripts/gen_mirror.py --check
           python3 -I scripts/gen_blocking.py --check
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: ${{ env.TYPESCRIPT_BUN_VERSION }}
+
+      # The code lists of the TypeScript errors page come from the unions of the
+      # client. The fix is the script with --write.
+      - name: Check the generated code lists of the TypeScript errors page
+        run: python3 -I website/scripts/errors_reference_typescript.py --check
+
+      - name: Test the program of the TypeScript errors page
+        working-directory: website
+        run: bun test ./scripts/errors_reference_typescript.test.mjs
 
   # The TypeScript client (clients/typescript/) on Node 26 and Bun 1.4. The
   # steps are in clients/typescript/ci/unit.sh; the ts-unit job of
@@ -1054,28 +1122,15 @@ jobs:
     needs: [scope, python-wheel]
     if: needs.scope.outputs.run_python == 'true' && needs.scope.outputs.run_rust == 'true'
     runs-on: ubuntu-latest
-    # The manifest names tests of the core with three sets of features, so this
-    # job compiles the core with its tests three times. It took 36 minutes with
-    # an empty build cache; the bound only ends a job that hangs.
-    timeout-minutes: 90
+    # It compiles nothing: the runner finds the Rust tests of the manifest in the
+    # source text. The job takes about 2 minutes; the bound ends a job that hangs.
+    timeout-minutes: 15
     permissions:
       contents: read
-    env:
-      # See the job `rust`.
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
-      CARGO_PROFILE_TEST_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Install the Rust toolchain
-        run: |
-          rustup toolchain install
-          rustc --version
-
-      - name: Cache Cargo builds
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
@@ -1096,9 +1151,6 @@ jobs:
 
       - name: Run fault runner and harness unit tests
         run: uv run --no-sync python -m pytest -c clients/python/pyproject.toml --rootdir . faults/tests_unit/ faults/tier1/tests_unit/ faults/tier2/tests_unit/ -v --tb=short
-
-      - name: Add swap for the compile of the core tests
-        run: .github/scripts/add-swap.sh
 
       - name: Resolve every proof manifest entry
         run: uv run --no-sync python faults/run --resolve-only
