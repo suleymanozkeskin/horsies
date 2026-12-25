@@ -31,6 +31,7 @@ use crate::broker::workflow_reads::{
 };
 use crate::broker::workflow_waits::DEFAULT_WORKFLOW_WAIT_REPOLL_SLICE;
 use crate::catalog::WorkflowRunState;
+use crate::core::history::partitions::drop_order::leaves_in_drop_order;
 use crate::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
 };
@@ -152,7 +153,8 @@ async fn absence_of_receiver_in(
 
 fn reply_fact_sql(leaves: &WorkflowRunLeaves) -> String {
     format!(
-        "SELECT r.state, r.root_workflow_run_id, rep.step_seq AS reply_step, \
+        "{in_drop_order}\
+         SELECT r.state, r.root_workflow_run_id, rep.step_seq AS reply_step, \
                 o.envelope AS reply_value, \
                 sg.signal_seq, sg.consumed_by_step_seq \
          FROM horsies.{runs} r \
@@ -163,6 +165,12 @@ fn reply_fact_sql(leaves: &WorkflowRunLeaves) -> String {
          LEFT JOIN horsies.{outcomes} o \
            ON o.workflow_run_id = r.id AND o.step_seq = rep.step_seq AND o.retention_class_id = $3 \
          WHERE r.id = $1 AND r.retention_class_id = $3",
+        in_drop_order = leaves_in_drop_order(&[
+            ("horsies_workflow_runs", &leaves.run),
+            ("horsies_workflow_run_step_outcomes", &leaves.outcomes),
+            ("horsies_workflow_run_signals", &leaves.signals),
+            ("horsies_workflow_run_signal_replies", &leaves.replies),
+        ]),
         runs = leaves.run,
         signals = leaves.signals,
         replies = leaves.replies,
@@ -230,7 +238,8 @@ pub(crate) async fn read_reply_facts_in_tx(
 /// each table. `OFFSET 0` keeps the planner from a join over all rows of the receiver.
 fn reply_facts_sql(leaves: &WorkflowRunLeaves) -> String {
     format!(
-        "SELECT r.state, r.root_workflow_run_id, sg.signal_seq, sg.consumed_by_step_seq, \
+        "{in_drop_order}\
+         SELECT r.state, r.root_workflow_run_id, sg.signal_seq, sg.consumed_by_step_seq, \
                 rep.step_seq AS reply_step, o.reply_bytes AS reply_value \
          FROM horsies.{runs} r \
          CROSS JOIN unnest($2::uuid[]) WITH ORDINALITY AS u(dedup_digest, place) \
@@ -254,6 +263,12 @@ fn reply_facts_sql(leaves: &WorkflowRunLeaves) -> String {
          ) AS o ON true \
          WHERE r.id = $1 AND r.retention_class_id = $3 \
          ORDER BY u.place",
+        in_drop_order = leaves_in_drop_order(&[
+            ("horsies_workflow_runs", &leaves.run),
+            ("horsies_workflow_run_step_outcomes", &leaves.outcomes),
+            ("horsies_workflow_run_signals", &leaves.signals),
+            ("horsies_workflow_run_signal_replies", &leaves.replies),
+        ]),
         runs = leaves.run,
         signals = leaves.signals,
         replies = leaves.replies,

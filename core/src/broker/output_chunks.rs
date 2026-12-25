@@ -588,15 +588,15 @@ pub async fn read_output_chunks(
     let end_probe_sql = format!(
         "SELECT \
              EXISTS ( \
+                 SELECT 1 FROM horsies.{ends_leaf} \
+                 WHERE task_run_id = $1 \
+                   AND retention_class_id = $2 \
+             ) \
+             OR EXISTS ( \
                  SELECT 1 FROM horsies.{sup_leaf} \
                  WHERE task_run_id = $1 \
                    AND retention_class_id = $2 \
                    AND attempt = $3 \
-             ) \
-             OR EXISTS ( \
-                 SELECT 1 FROM horsies.{ends_leaf} \
-                 WHERE task_run_id = $1 \
-                   AND retention_class_id = $2 \
              ) AS attempt_ended"
     );
     let end_rows = match query_unnamed_in(
