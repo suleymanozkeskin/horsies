@@ -42,6 +42,8 @@ mod parse_definitions;
 mod process_core;
 mod pure;
 mod run_tasks;
+mod shared_object;
+mod stop_waits;
 mod test_runtime;
 mod value_codec;
 mod web_handler;
