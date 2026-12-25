@@ -1,6 +1,7 @@
 //! The answers of the web routes: one error type with a closed code set, and
 //! the parsers of the request text. Every refusal is the JSON body
-//! `{"code": ..., "detail": ...}`; two different causes never share a code.
+//! `{"code": ..., "detail": ...}`; two different causes never share a code. The code
+//! `QUERY_VALUE_NOT_ACCEPTED` has more fields: [`RefusedQueryValue`].
 
 #![deny(
     clippy::too_many_lines,
@@ -20,11 +21,14 @@ use uuid::Uuid;
 use crate::broker::BrokerError;
 use crate::core::defaults::PAGE_MAXIMUM;
 
+use super::closed_values::value_in;
+
 /// Rows of a page when the request names no size.
 pub(crate) const DEFAULT_PAGE_SIZE: usize = 50;
 
 /// The code of a refusal. Each variant is one cause.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(serde::Deserialize))]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub(crate) enum ApiCode {
     /// The user's policy refused the view or the action.
@@ -33,6 +37,9 @@ pub(crate) enum ApiCode {
     IntentHeaderMissing,
     /// The request text is not valid (path, query, body).
     InvalidInput,
+    /// A query parameter takes one value of a closed set, and the text is none
+    /// of them.
+    QueryValueNotAccepted,
     /// No route serves the path.
     RouteNotFound,
     /// No run of this id was ever recorded.
@@ -130,18 +137,43 @@ pub(crate) enum ApiCode {
     UnexpectedRefusal,
 }
 
+/// The query value that is outside its closed set.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct RefusedQueryValue {
+    /// The name of the query parameter.
+    pub(super) parameter: &'static str,
+    /// The refused text. Of a parameter that lists several values, the first
+    /// refused one in the order of the request.
+    pub(super) value: String,
+    /// Every value that the parameter accepts.
+    pub(super) accepted: Vec<&'static str>,
+}
+
+/// The fields of a refusal beside its code and its detail text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub(crate) enum RefusalFacts {
+    /// The code and the detail text say everything.
+    NoMoreFields {},
+    /// Only with [`ApiCode::QueryValueNotAccepted`].
+    QueryValue(RefusedQueryValue),
+}
+
 #[derive(Debug, Serialize)]
 pub(super) struct ErrorBody {
     pub(super) code: ApiCode,
     pub(super) detail: String,
+    #[serde(flatten)]
+    pub(super) facts: RefusalFacts,
 }
 
-/// A refusal: status, code and a detail text.
+/// A refusal: status, code, a detail text and the fields of its code.
 #[derive(Debug)]
 pub(crate) struct ApiError {
     status: StatusCode,
     code: ApiCode,
     detail: String,
+    facts: RefusalFacts,
 }
 
 impl ApiError {
@@ -150,6 +182,29 @@ impl ApiError {
             status,
             code,
             detail: detail.into(),
+            facts: RefusalFacts::NoMoreFields {},
+        }
+    }
+
+    /// The refusal of `value` for the query parameter `parameter`, which takes
+    /// only the texts in `accepted`.
+    pub(crate) fn query_value_not_accepted(
+        parameter: &'static str,
+        value: &str,
+        accepted: Vec<&'static str>,
+    ) -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            code: ApiCode::QueryValueNotAccepted,
+            detail: format!(
+                "{parameter} {value:?} is not accepted; accepted values: {}",
+                accepted.join(", ")
+            ),
+            facts: RefusalFacts::QueryValue(RefusedQueryValue {
+                parameter,
+                value: value.to_owned(),
+                accepted,
+            }),
         }
     }
 
@@ -227,6 +282,7 @@ impl IntoResponse for ApiError {
             Json(ErrorBody {
                 code: self.code,
                 detail: self.detail,
+                facts: self.facts,
             }),
         )
             .into_response()
@@ -284,13 +340,10 @@ impl QueryValues {
     }
 
     /// A true or false flag: `true` or `false` as text.
-    pub(crate) fn flag(&self, name: &str) -> Result<bool, ApiError> {
+    pub(crate) fn flag(&self, name: &'static str) -> Result<bool, ApiError> {
         match self.last(name) {
-            None | Some("false") => Ok(false),
-            Some("true") => Ok(true),
-            Some(other) => Err(ApiError::invalid(format!(
-                "{name} must be true or false, got {other:?}"
-            ))),
+            None => Ok(false),
+            Some(text) => value_in(name, text, &[("true", true), ("false", false)]),
         }
     }
 }
@@ -426,6 +479,7 @@ mod tests {
             ApiCode::NotAuthorized => "NOT_AUTHORIZED",
             ApiCode::IntentHeaderMissing => "INTENT_HEADER_MISSING",
             ApiCode::InvalidInput => "INVALID_INPUT",
+            ApiCode::QueryValueNotAccepted => "QUERY_VALUE_NOT_ACCEPTED",
             ApiCode::RouteNotFound => "ROUTE_NOT_FOUND",
             ApiCode::RunNotFound => "RUN_NOT_FOUND",
             ApiCode::RunDroppedByRetention => "RUN_DROPPED_BY_RETENTION",
@@ -478,10 +532,11 @@ mod tests {
         }
     }
 
-    const EVERY_CODE: [ApiCode; 47] = [
+    const EVERY_CODE: [ApiCode; 48] = [
         ApiCode::NotAuthorized,
         ApiCode::IntentHeaderMissing,
         ApiCode::InvalidInput,
+        ApiCode::QueryValueNotAccepted,
         ApiCode::RouteNotFound,
         ApiCode::RunNotFound,
         ApiCode::RunDroppedByRetention,
@@ -540,7 +595,7 @@ mod tests {
             serde_json::to_value(ApiCode::UnexpectedRefusal).expect("JSON"),
             wire_text(ApiCode::UnexpectedRefusal)
         );
-        assert_eq!(seen.len(), 47);
+        assert_eq!(seen.len(), 48);
     }
 
     #[test]
