@@ -131,7 +131,7 @@ async def end_of[In, T](runtime: horsies.TestRuntime, run: horsies.GraphRunRef[I
     return await runtime.app.wait(run, max_wait=timedelta(seconds=5))
 
 
-async def run_state_of(runtime: horsies.TestRuntime, run: horsies.AnyWorkflowRunRef) -> horsies.WorkflowRunStatus:
+async def run_state_of(runtime: horsies.TestRuntime, run: horsies.AnyWorkflowRunRef) -> horsies.WorkflowRunState:
     found = await runtime.app.state(run)
     assert isinstance(found, horsies.Found), found
     return found.value.state

@@ -8,8 +8,8 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use horsies::{
     Client, DefinitionRef, KeyedRun, KeyedSendOutcome, KeyedStartOutcome, Once, RunEndKind,
-    RunForKeyAnswer, RunRef, RunSummary, TaskRunId, TaskRunState, TaskRunStatus, WorkflowRunEvent,
-    WorkflowRunState, WorkflowRunStatus,
+    RunForKeyAnswer, RunRef, RunSummary, TaskRunFacts, TaskRunId, TaskRunState, WorkflowRunEvent,
+    WorkflowRunFacts, WorkflowRunState,
 };
 use horsies_core::text_forms::{TaskRunIdText, WorkflowRunIdText};
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
@@ -40,27 +40,27 @@ trait EndedCompleted {
     fn created_at(&self) -> DateTime<Utc>;
 }
 
-impl EndedCompleted for TaskRunState {
+impl EndedCompleted for TaskRunFacts {
     fn created_at(&self) -> DateTime<Utc> {
         self.sent_at
     }
 
     fn ended_completed(&self) -> bool {
         match &self.state {
-            TaskRunStatus::Ended(ended) => ended.end == RunEndKind::Completed,
-            TaskRunStatus::Open(_) => false,
+            TaskRunState::Ended(ended) => ended.end == RunEndKind::Completed,
+            TaskRunState::Open(_) => false,
         }
     }
 }
 
-impl EndedCompleted for WorkflowRunState {
+impl EndedCompleted for WorkflowRunFacts {
     fn created_at(&self) -> DateTime<Utc> {
         self.started_at
     }
 
     fn ended_completed(&self) -> bool {
         match &self.state {
-            WorkflowRunStatus::Ended(ended) => ended.end == RunEndKind::Completed,
+            WorkflowRunState::Ended(ended) => ended.end == RunEndKind::Completed,
             other => {
                 let _ = other;
                 false
@@ -85,7 +85,7 @@ fn conflict<R>(answer: Answer<R>) -> R {
 
 async fn check_run_end<R: RunRef>(app: &Client, run: &R, subject: &str)
 where
-    R::State: EndedCompleted,
+    R::Facts: EndedCompleted,
 {
     let state = app.state(run).await.expect("the state read");
     // guarantee: S4
@@ -177,7 +177,7 @@ async fn exercise<R>(
 ) -> (BTreeSet<String>, Vec<(String, R)>)
 where
     R: RunRef + Clone + Debug,
-    R::State: EndedCompleted,
+    R::Facts: EndedCompleted,
 {
     let timed = |suffix: &str| Once::keep(format!("{name}-{suffix}"), KEEP);
     let order = |suffix: &str| OrderIn {

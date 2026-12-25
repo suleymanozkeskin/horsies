@@ -424,7 +424,7 @@ def _attempt_info(fact: object) -> AttemptInfo:
 
 def _detail_from_facts(
     ref: TaskRunRef[Any, Any, Any],
-    state: horsies.TaskRunState,
+    state: horsies.TaskRunFacts,
     attempts: tuple[horsies.AttemptFacts, ...],
 ) -> TaskDetail:
     status = _task_status_text(state.state)
@@ -490,7 +490,7 @@ async def read_task_detail(app: AsyncHorsies, task_id: object) -> TaskDetail | N
     ref = _task_ref(task_id)
     state_result = await app.state(ref)
     if isinstance(state_result, Found):
-        state = cast('horsies.TaskRunState', state_result.value)
+        state = cast('horsies.TaskRunFacts', state_result.value)
     elif isinstance(state_result, NotRead):
         if _is_absent(state_result.reason):
             return None
@@ -660,7 +660,7 @@ async def _read_workflow_nodes(
 
 def _workflow_detail_of(
     ref: object,
-    state: horsies.WorkflowRunState,
+    state: horsies.WorkflowRunFacts,
     nodes: tuple[WorkflowNodeRow, ...] = (),
 ) -> WorkflowRunDetail:
     workflow_id = db_uuid_of(ref)
@@ -691,7 +691,7 @@ async def read_workflow_detail(app: AsyncHorsies, workflow_id: object) -> Workfl
     result = await app.state(ref)
     if isinstance(result, Found):
         nodes = await _read_workflow_nodes(app, ref)
-        return _workflow_detail_of(ref, cast('horsies.WorkflowRunState', result.value), nodes)
+        return _workflow_detail_of(ref, cast('horsies.WorkflowRunFacts', result.value), nodes)
     if isinstance(result, NotRead):
         if _is_absent(result.reason):
             return None

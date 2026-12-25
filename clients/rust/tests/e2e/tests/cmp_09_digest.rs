@@ -6,7 +6,7 @@ use std::time::Duration;
 use horsies::{
     AttemptEnd, AttemptFacts, BuiltInCode, Client, GraphRunEndReason, NodeEndReason, Origin,
     PageRequest, RunEndKind, RunFilter, RunId, RunSummary, StartOutcome, StepError, StepKind,
-    TaskRunOpenCode, TaskRunStatus, WaitAnswer, WaitError,
+    TaskRunOpenCode, TaskRunState, WaitAnswer, WaitError,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::{child_run, wait_body_keys, wait_effect_keys, wait_for_end};
@@ -435,7 +435,7 @@ async fn sent_run_untouched(mode: Mode) {
     let state = app.state(email).await;
     // guarantee: D16p
     assert!(
-        matches!(&state, Ok(found) if matches!(&found.state, TaskRunStatus::Open(open) if open.code == TaskRunOpenCode::Running)),
+        matches!(&state, Ok(found) if matches!(&found.state, TaskRunState::Open(open) if open.code == TaskRunOpenCode::Running)),
         "sent run of the returned sender: {state:?}"
     );
     let waited = app.wait(email, Duration::ZERO).await;

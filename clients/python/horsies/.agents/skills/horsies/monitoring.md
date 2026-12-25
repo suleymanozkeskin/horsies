@@ -43,7 +43,7 @@ async def describe(app: AsyncHorsies, run: TaskRunRef[Job, int, Rejected]) -> st
 
 | Call | Gives |
 |---|---|
-| `app.state(run)` | `Found(TaskRunState)` or `Found(WorkflowRunState)`: state, origin, times, deadline, idempotency key, limit place, trace id; a task adds the queue, the operation key and the priority; a workflow adds `allowed_commands`, version, form, pending version move. |
+| `app.state(run)` | `Found(TaskRunFacts)` or `Found(WorkflowRunFacts)`: state, origin, times, deadline, idempotency key, limit place, trace id; a task adds the queue, the operation key and the priority; a workflow adds `allowed_commands`, version, form, pending version move. |
 | `app.input(run)` | `Found(input)`, typed from the ref. |
 | `app.attempts(task_run)` | `Found(tuple[AttemptFacts])`: `AttemptOpen`, `AttemptReleasedAtDrain` or `AttemptEnded` (`end`, `ended_how`, exit facts). |
 | `app.steps(workflow_run, page_size=n)` | `Found(Page)` of step facts: `StepOpen`, `StepEnded`, `StepSkipped`, `StepReleased`. |
@@ -153,14 +153,14 @@ A quarantined run is not failed. It waits for an operator. Read the reason, fix 
 
 ```python
 from horsies import (
-    DurableRunRef, GraphRunRef, QuarantineReason, WorkflowRunQuarantined, WorkflowRunQuarantinedWhilePaused, WorkflowRunState,
+    DurableRunRef, GraphRunRef, QuarantineReason, WorkflowRunQuarantined, WorkflowRunQuarantinedWhilePaused, WorkflowRunFacts,
 )
 
 
 async def repair_if_quarantined(app: AsyncHorsies, run: DurableRunRef[object, object, object] | GraphRunRef[object, object]) -> str:
     match await app.state(run):
-        case Found(WorkflowRunState(state=WorkflowRunQuarantined(quarantine=quarantine))) | Found(
-            WorkflowRunState(state=WorkflowRunQuarantinedWhilePaused(quarantine=quarantine))
+        case Found(WorkflowRunFacts(state=WorkflowRunQuarantined(quarantine=quarantine))) | Found(
+            WorkflowRunFacts(state=WorkflowRunQuarantinedWhilePaused(quarantine=quarantine))
         ):
             if quarantine.reason is QuarantineReason.WORKFLOW_CODE_RAISED:
                 outcome = await app.unblock(run, quarantine=quarantine.id, reason='code fixed in the new deploy')

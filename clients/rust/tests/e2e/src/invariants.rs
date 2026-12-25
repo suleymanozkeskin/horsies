@@ -15,7 +15,7 @@ use horsies::{
     PageRequest, Reason, ReasonCode, RegisterOutcome, RunEndKind, RunFilter, RunId, RunRef,
     SignalDelivery, StepFacts, StepKind, StepRun, StepStateCode, TaskRunRef, UnregisterOutcome,
     WaitAnswer, WaitError, WakeUpEndCode, WorkerEntry, WorkerId, WorkerStateCode, WorkflowForm,
-    WorkflowRef, WorkflowRunEndCause, WorkflowRunEvent, WorkflowRunStatus,
+    WorkflowRef, WorkflowRunEndCause, WorkflowRunEvent, WorkflowRunState,
 };
 use serde::Serialize;
 
@@ -1269,7 +1269,7 @@ async fn check_end_surfaces<W: WorkflowRef>(
         Err(reason) => panic!("state of {}: {reason}", run.id()),
     };
     match &state.state {
-        WorkflowRunStatus::Ended(ended) => assert_eq!(
+        WorkflowRunState::Ended(ended) => assert_eq!(
             ended.end,
             end,
             "{}: state {}, expected {end:?}",
@@ -1878,7 +1878,7 @@ pub async fn check_task_origin<In, T, E>(
     run: &TaskRunRef<In, T, E>,
     expected: &Origin,
 ) where
-    TaskRunRef<In, T, E>: RunRef<State = horsies::TaskRunState>,
+    TaskRunRef<In, T, E>: RunRef<Facts = horsies::TaskRunFacts>,
 {
     let state = match app.state(run).await {
         Ok(state) => state,

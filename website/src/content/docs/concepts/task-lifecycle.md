@@ -49,7 +49,7 @@ A worker reads the stored record of a claimed run before its attempt begins: the
 
 | Call | Gives |
 |------|-------|
-| `app.state(run)` | `Found(TaskRunState)`: the state, the end kind of an ended run, the queue, the origin, `sent_at`, `due_at`, the deadline, the keys, the priority and the place under a run limit. |
+| `app.state(run)` | `Found(TaskRunFacts)`: the state, the end kind of an ended run, the queue, the origin, `sent_at`, `due_at`, the deadline, the keys, the priority and the place under a run limit. |
 | `app.wait(run, max_wait=...)` | `Completed(value)`, the declared error itself, `NotCompleted(reason)` for a system failure, a returned failed outcome (`FailedOutcomeReturned`), a cancel or a passed deadline, or `StillOpen(state)`. |
 
 ## Attempts

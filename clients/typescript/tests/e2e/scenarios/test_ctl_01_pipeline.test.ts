@@ -81,7 +81,7 @@ async function openStageGates(url: string, label: string): Promise<void> {
 async function waitState(
   app: H.Horsies,
   run: invariants.AnyWorkflowRunRef,
-  wanted: (state: H.WorkflowRunStatus) => boolean,
+  wanted: (state: H.WorkflowRunState) => boolean,
   what: string,
 ): Promise<void> {
   await harness.waitUntil(
