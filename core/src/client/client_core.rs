@@ -21,6 +21,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use self::app_call::{BuiltOperation, CallTerms};
 use crate::broker::client_family::ClientFamily;
+use crate::broker::ops::check_live::oldest_transaction::{
+    oldest_transaction_line, read_oldest_transaction, OldestTransaction,
+};
 use crate::broker::pools::CloseOutcome as PoolsCloseOutcome;
 use crate::catalog::{DeployCode, TransientCode};
 use crate::check::{format_lost_worker_line, CheckedClient, LostWorkerLine};
@@ -38,6 +41,7 @@ use crate::client::{CallForm, CloseOutcome, FaultSeam, IdClock, SendsAndStarts};
 use crate::core::history::rerun::CallerTransaction;
 use crate::operations::caller::failure::lift_refusal;
 use crate::operations::caller::rollback_only::end_failed_call;
+use crate::operations::commands::refusal_sets::SERVICE_CODES;
 use crate::operations::dispatch::refusal_of_failure;
 use crate::operations::wire::operation::{BuildCaller, BuildContext, BuildFacts};
 use crate::operations::{dispatch_caller, CallCopy, CallName, CallerOperation, CoreOperation};
@@ -197,6 +201,31 @@ impl ClientCore {
                 }
             }
         }
+    }
+
+    /// What `check --live` prints about the oldest open transaction of the server of
+    /// this client, for its output only: a failed read gives a line with its cause, and
+    /// changes nothing in the result of the check.
+    pub async fn oldest_transaction_line(&self, form: CallForm) -> String {
+        oldest_transaction_line(&self.oldest_transaction(form).await)
+    }
+
+    /// Reads the oldest open transaction of the server. Errors: the text of the cause.
+    async fn oldest_transaction(&self, form: CallForm) -> Result<OldestTransaction, String> {
+        let connected = self
+            .connected_for_wire(
+                CallName::CheckLive,
+                crate::refusal::SubjectTarget::NoTarget,
+                SERVICE_CODES,
+                form,
+                ConnectWait::ForConnectBound,
+            )
+            .await
+            .map_err(|refusal| refusal.detail.as_str().to_owned())?;
+        let pools = connected.open_pools().map_err(|cause| cause.to_string())?;
+        read_oldest_transaction(pools.main(), connected.statement_log())
+            .await
+            .map_err(|cause| cause.to_string())
     }
 
     /// Whether `close` ran on this client.

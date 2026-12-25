@@ -385,6 +385,46 @@ impl CoreClient {
         }
     }
 
+    /// The line that `check --live` prints about the oldest open transaction of the server.
+    fn oldest_transaction_line_async<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.loop_slot.capture_running(py);
+        let core = core_for_call(py).map_err(refusal_error)?;
+        let client = self.client();
+        call_async(
+            py,
+            core,
+            "CoreClient.oldest_transaction_line_async",
+            CallKind::Read,
+            async move { client.oldest_transaction_line(CallForm::Async).await },
+        )
+    }
+
+    /// As [`Self::oldest_transaction_line_async`], blocking.
+    fn oldest_transaction_line_blocking(
+        &self,
+        py: Python<'_>,
+        host_loop_running: bool,
+    ) -> PyResult<Py<PyAny>> {
+        catch_defect(py, CoreComponent::ClientHandle, || {
+            check_blocking_guards_on_caller(host_loop_running);
+            Ok(())
+        })?;
+        let core = core_for_call(py).map_err(refusal_error)?;
+        let client = self.client();
+        call_blocking_within(
+            py,
+            core,
+            "CoreClient.oldest_transaction_line_blocking",
+            CallKind::Read,
+            BlockingBound::UntilTheOperationEnds,
+            async move {
+                client
+                    .oldest_transaction_line(CallForm::BlockingOnOwnRuntime)
+                    .await
+            },
+        )
+    }
+
     /// Serves the worker of the app. From here on, the core records of the
     /// process go to the output of `Telemetry.logs` ([`RecordOutput`]).
     fn serve_async<'py>(
@@ -594,22 +634,35 @@ pub fn render_static_check_report<'py>(
 
 /// Renders a `check --live` report via the core renderer, carrying static findings.
 #[pyfunction]
-#[pyo3(signature = (kind, installation, static_findings, live_problems, error_code=None, error_detail=None))]
+#[pyo3(signature = (kind, installation, oldest_transaction_line, static_findings, live_problems, error_code=None, error_detail=None))]
 pub fn render_live_check_report<'py>(
     py: Python<'py>,
     kind: &str,
     installation: Option<&str>,
+    oldest_transaction_line: Option<&str>,
     static_findings: &Bound<'py, pyo3::types::PyList>,
     live_problems: &Bound<'py, pyo3::types::PyList>,
     error_code: Option<&str>,
     error_detail: Option<&str>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let static_core = parse_check_problems(static_findings)?;
+    let line_missing = || {
+        PyValueError::new_err("a live check that ran has the line of the oldest open transaction")
+    };
     let report = match kind {
-        "PASSED" => render_live_check_passed(installation.unwrap_or(""), &static_core),
+        "PASSED" => render_live_check_passed(
+            installation.unwrap_or(""),
+            oldest_transaction_line.ok_or_else(line_missing)?,
+            &static_core,
+        ),
         "FOUND_PROBLEMS" => {
             let live_core = parse_check_problems(live_problems)?;
-            render_live_check_found_problems(installation.unwrap_or(""), &static_core, &live_core)
+            render_live_check_found_problems(
+                installation.unwrap_or(""),
+                oldest_transaction_line.ok_or_else(line_missing)?,
+                &static_core,
+                &live_core,
+            )
         }
         "TRANSIENT_FAULT" => render_live_check_not_run(
             &static_core,

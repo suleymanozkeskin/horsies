@@ -135,10 +135,11 @@ check passed: 2 definitions, 0 builders
 
 The `[WORKER]` line gives the time after which another worker declares a lost worker of this app dead (the death span), and the longest time until its running work is recovered: an attempt ends `ATTEMPT_LOST_WITH_WORKER`, and its retry policy decides whether a new attempt follows. Both count from the last beat of the worker. A check of a `Definitions` value, and of an app with no `Worker`, has no such line.
 
-`--live` runs the static check first. If it finds a problem, the command stops with the exit code 2 and reads nothing from the database. Otherwise it reads the database and its server settings. It prints the findings of the static check, no `check passed:` line, no `[DEFAULT]` line and no `[WORKER]` line. Then it prints `installation id: <id>` and `live check passed`, or `installation id: <id>` and the problems and findings of the database. A problem needs a change before you deploy. A finding is advice.
+`--live` runs the static check first. If it finds a problem, the command stops with the exit code 8 and reads nothing from the database. Otherwise it reads the database and its server settings. It prints the findings of the static check, no `check passed:` line, no `[DEFAULT]` line and no `[WORKER]` line. Then it prints `installation id: <id>` and the `[TRANSACTION]` line, followed by `live check passed` or the problems and findings of the database. A problem needs a change before you deploy. A finding is advice.
 
 ```text
 installation id: 0193c3f2-7a3b-4c1d-8e9f-0a1b2c3d4e5f
+[TRANSACTION] the oldest open transaction of the server is open for 312 s, in the database `shop`
 [FINDING] SYNCHRONOUS_REPLICATION_OFF (server): synchronous_standby_names names no standby: no commit waits for one
   --> no source: a setting of the database server
   = fix: Set `synchronous_standby_names` and `synchronous_commit` on the server when commits must survive a failover.
@@ -147,15 +148,18 @@ installation id: 0193c3f2-7a3b-4c1d-8e9f-0a1b2c3d4e5f
   = fix: Set `idle_in_transaction_session_timeout` on the server, below the wake-up time limit.
 ```
 
-A live check that cannot read the database prints one line on stderr and no `installation id:` line: `transient error (<CODE>): <detail>` with the exit code 3, or `deploy error (<CODE>): <detail>` with the exit code 2.
+The `[TRANSACTION]` line is a fact, not a problem or a finding: it does not change the exit code. It names the oldest open transaction of the whole PostgreSQL server, also in another database, because an old transaction makes the claims slower. It has three other forms: no other transaction is open, the transaction is not visible for a database role that is no member of `pg_read_all_stats`, and the read failed, with its cause.
+
+A live check that cannot read the database prints one line on stderr and no `installation id:` line: `transient error (<CODE>): <detail>` with the exit code 4, or `deploy error (<CODE>): <detail>` with the exit code 3.
 
 | Exit code | Meaning |
 |-----------|---------|
 | 0 | No problem and no finding. |
-| 1 | Findings only. |
-| 2 | At least one problem, or the database refused the check. A database with no schema gives `DATABASE_SCHEMA_OBJECT_MISSING` until a worker has installed the schema. |
-| 3 | A transient cause stopped the live check. |
-| 5 | The import of the app failed. |
+| 3 | The database refused the live check. A database with no schema gives `DATABASE_SCHEMA_OBJECT_MISSING` until a worker has installed the schema. |
+| 4 | A transient cause stopped the live check. |
+| 6 | The import of the app failed. |
+| 7 | Findings only. |
+| 8 | At least one problem. |
 | 64 | The arguments are wrong, the object is not an app or a `Definitions`, or `--live` was given for a `Definitions` object. |
 | 70 | An exception stopped the check. The traceback and `CHECK_CRASHED: <type>: <text>` are on stderr. |
 
@@ -180,14 +184,14 @@ SELECT installation_id FROM horsies.horsies_installation;
 | Result | Output | Exit code |
 |--------|--------|-----------|
 | The database stores `--current` | `installation reset: <previous> -> <new>` on stdout | 0 |
-| The database stores another id | `installation id differs: stored <id>` on stderr | 2 |
-| No installation row, or no installation table | `installation reset refused: <NOT_RECORDED or NO_INSTALLATION_TABLE>` on stderr | 2 |
-| The database belongs to another client family or its schema is refused | `installation reset refused (<code>): <cause>` on stderr (for example `DATABASE_OF_OTHER_CLIENT_FAMILY`) | 2 |
-| The statement was sent and the answer is lost | `installation reset outcome unknown: <cause>` on stderr | 3 |
-| Any other failure | `installation reset failed: <cause>` on stderr | 3 |
+| The database stores another id | `installation id differs: stored <id>` on stderr | 3 |
+| No installation row, or no installation table | `installation reset refused: <NOT_RECORDED or NO_INSTALLATION_TABLE>` on stderr | 3 |
+| The database belongs to another client family or its schema is refused | `installation reset refused (<code>): <cause>` on stderr (for example `DATABASE_OF_OTHER_CLIENT_FAMILY`) | 3 |
+| The statement was sent and the answer is lost | `installation reset outcome unknown: <cause>` on stderr | 4 |
+| Any other failure | `installation reset failed: <cause>` on stderr | 4 |
 | `--current` is not a UUID | `invalid installation UUID: <text>` on stderr | 64 |
 
-After an unknown outcome, read the stored id. An id other than `--current` means the reset happened. A repeat of a reset that happened gives the exit code 2, because the stored id is then not `--current`.
+After an unknown outcome, read the stored id. An id other than `--current` means the reset happened. A repeat of a reset that happened gives the exit code 3, because the stored id is then not `--current`.
 
 ## Signals
 

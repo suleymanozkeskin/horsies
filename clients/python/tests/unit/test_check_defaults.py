@@ -180,13 +180,14 @@ def test_live_check_carries_static_findings_into_output_and_exit_code(
             return app
 
         monkeypatch.setattr(type(app.ops), 'check_live', fake_check_live)
+        monkeypatch.setattr(cli_mod, '_oldest_transaction_line', lambda _app: '[TRANSACTION] the line of the core')
         monkeypatch.setattr(cli_mod, 'check', fake_check)
         monkeypatch.setattr(cli_mod, 'load_app_object', fake_load)
         return cli_mod.main(['check', '--live', 'unused:APP'])
 
     assert run_live_check(horsies.LiveCheckPassed(installation='inst-1', short_samples=())) == 7
     out = capsys.readouterr()
-    assert out.out == 'installation id: inst-1\nlive check passed\n'
+    assert out.out == 'installation id: inst-1\n[TRANSACTION] the line of the core\nlive check passed\n'
     assert out.err == (
         '[FINDING] BODY_SOURCE_NOT_AVAILABLE (workflow f version 1): no source\n'
         '  --> no source: the client could not read the site\n'
@@ -200,7 +201,7 @@ def test_live_check_carries_static_findings_into_output_and_exit_code(
         == 7
     )
     out = capsys.readouterr()
-    assert out.out == 'installation id: inst-1\n'
+    assert out.out == 'installation id: inst-1\n[TRANSACTION] the line of the core\n'
     assert out.err == (
         '[FINDING] BODY_SOURCE_NOT_AVAILABLE (workflow f version 1): no source\n'
         '  --> no source: the client could not read the site\n'
@@ -217,7 +218,7 @@ def test_live_check_carries_static_findings_into_output_and_exit_code(
         == 8
     )
     out = capsys.readouterr()
-    assert out.out == 'installation id: inst-1\n'
+    assert out.out == 'installation id: inst-1\n[TRANSACTION] the line of the core\n'
     assert out.err == (
         '[FINDING] BODY_SOURCE_NOT_AVAILABLE (workflow f version 1): no source\n'
         '  --> no source: the client could not read the site\n'

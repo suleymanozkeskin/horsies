@@ -310,6 +310,12 @@ fn check_live_output_matches_its_status(ran: &Ran) {
         "{}",
         ran.stdout
     );
+    let fact = ran.stdout.lines().nth(1).unwrap_or_default();
+    assert!(
+        fact.starts_with("[TRANSACTION] ") && !fact.contains("could not be read"),
+        "{}",
+        ran.stdout
+    );
     let (problems, findings) = reported_problems_and_findings(&ran.stderr);
     let expected = match (problems, findings) {
         (0, 0) => 0,

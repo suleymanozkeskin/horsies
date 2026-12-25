@@ -311,6 +311,18 @@ impl CoreClient {
         })
     }
 
+    /// The line that `check --live` prints about the oldest open transaction of the server.
+    #[napi(ts_return_type = "Promise<NativeEnvelope<string>>")]
+    pub fn oldest_transaction_line<'env>(&self, env: &'env Env) -> napi::Result<Object<'env>> {
+        let target = self.target.clone();
+        spawn_operation(
+            env,
+            "CoreClient.oldest_transaction_line",
+            CallKind::Read,
+            move |_core| async move { oldest_transaction_line_on_target(target).await },
+        )
+    }
+
     #[napi(ts_return_type = "NativeEnvelope<undefined>")]
     pub fn register_notice_handler(
         &self,
@@ -400,6 +412,21 @@ async fn serve_on_target(
                 test_runtime_closed_defect()
             };
             Box::pin(rt.app().serve(token)).await
+        }
+    }
+}
+
+async fn oldest_transaction_line_on_target(target: ClientTarget) -> String {
+    match target {
+        ClientTarget::Standalone(client) => client.oldest_transaction_line(CallForm::Async).await,
+        ClientTarget::TestRuntime(slot) => {
+            let guard_rt = slot
+                .try_read()
+                .unwrap_or_else(|_| test_runtime_closed_defect());
+            let Some(rt) = guard_rt.as_ref() else {
+                test_runtime_closed_defect()
+            };
+            rt.app().oldest_transaction_line(CallForm::Async).await
         }
     }
 }

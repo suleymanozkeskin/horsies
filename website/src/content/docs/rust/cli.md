@@ -52,8 +52,8 @@ The three lines of a problem name what is wrong, where to change it, and the sug
 ```
 
 A problem with no place in the code gives `--> no source:` and its cause, for example
-`no source: a setting of the database server`. `check --live` prints `installation id: <id>` on standard output, then
-`live check passed` or the problems and findings of the database. A live check that did not run prints one line on
+`no source: a setting of the database server`. `check --live` prints `installation id: <id>` and the
+`[TRANSACTION]` line on standard output (see [CLI Reference](/horsies/cli/#horsies-check)), then `live check passed` or the problems and findings of the database. A live check that did not run prints one line on
 standard error: `transient error (<CODE>): <detail>` or `deploy error (<CODE>): <detail>`.
 
 ## Exit Codes

@@ -42,6 +42,7 @@
 )]
 
 mod host_values;
+pub(crate) mod oldest_transaction;
 mod problems;
 mod registry;
 mod registry_conflicts;

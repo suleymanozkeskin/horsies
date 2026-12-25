@@ -458,6 +458,7 @@ export interface NativeCoreClient {
     handler: (callId: bigint, arg: NativeNoticeInvocation) => void,
   ): NativeEnvelope<undefined>;
   lostWorkerLine(): NativeEnvelope<string | null>;
+  oldestTransactionLine(): Promise<NativeEnvelope<string>>;
   serve(stopSignal: NativeCoreStopSignal): Promise<NativeEnvelope<NativeServeOutcome>>;
   close(): Promise<NativeEnvelope<string>>;
 }
@@ -638,6 +639,7 @@ export interface BridgeAddon {
   renderLiveCheckReport(
     kind: string,
     installation: string | null | undefined,
+    oldestTransactionLine: string | null | undefined,
     staticFindings: readonly NativeCheckProblem[],
     liveProblems: readonly NativeCheckProblem[],
     errorCode?: string | null | undefined,

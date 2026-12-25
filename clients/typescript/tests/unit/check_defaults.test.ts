@@ -210,39 +210,42 @@ describe("live check report carries static findings", () => {
       { stream: "STDERR", text: "  = fix: Set `idle_in_transaction_session_timeout` on the server, below the wake-up time limit." },
     ];
 
-    const passed = renderLiveCheckReport("PASSED", "inst-1", [staticFinding], []);
+    const passed = renderLiveCheckReport("PASSED", "inst-1", "[TRANSACTION] the line of the core", [staticFinding], []);
 
     assert.equal(passed.exitCode, 7);
     assert.deepEqual(passed.lines, [
       { stream: "STDERR", text: "[FINDING] BODY_SOURCE_NOT_AVAILABLE (workflow f version 1): no source" },
       ...bodySource,
       { stream: "STDOUT", text: "installation id: inst-1" },
+      { stream: "STDOUT", text: "[TRANSACTION] the line of the core" },
       { stream: "STDOUT", text: "live check passed" },
     ]);
 
-    const foundFinding = renderLiveCheckReport("FOUND_PROBLEMS", "inst-1", [staticFinding], [liveFinding]);
+    const foundFinding = renderLiveCheckReport("FOUND_PROBLEMS", "inst-1", "[TRANSACTION] the line of the core", [staticFinding], [liveFinding]);
 
     assert.equal(foundFinding.exitCode, 7);
     assert.deepEqual(foundFinding.lines, [
       { stream: "STDERR", text: "[FINDING] BODY_SOURCE_NOT_AVAILABLE (workflow f version 1): no source" },
       ...bodySource,
       { stream: "STDOUT", text: "installation id: inst-1" },
+      { stream: "STDOUT", text: "[TRANSACTION] the line of the core" },
       { stream: "STDERR", text: "[FINDING] SYNCHRONOUS_REPLICATION_OFF (database): off" },
       ...syncOff,
     ]);
 
-    const foundProblem = renderLiveCheckReport("FOUND_PROBLEMS", "inst-1", [staticFinding], [liveProblem]);
+    const foundProblem = renderLiveCheckReport("FOUND_PROBLEMS", "inst-1", "[TRANSACTION] the line of the core", [staticFinding], [liveProblem]);
 
     assert.equal(foundProblem.exitCode, 8);
     assert.deepEqual(foundProblem.lines, [
       { stream: "STDERR", text: "[FINDING] BODY_SOURCE_NOT_AVAILABLE (workflow f version 1): no source" },
       ...bodySource,
       { stream: "STDOUT", text: "installation id: inst-1" },
+      { stream: "STDOUT", text: "[TRANSACTION] the line of the core" },
       { stream: "STDERR", text: "[PROBLEM] IDLE_TRANSACTION_TIMEOUT_OFF (database): off" },
       ...idleOff,
     ]);
 
-    const transient = renderLiveCheckReport("TRANSIENT_FAULT", null, [staticFinding], [], "DATABASE_UNREACHABLE", "no route");
+    const transient = renderLiveCheckReport("TRANSIENT_FAULT", null, null, [staticFinding], [], "DATABASE_UNREACHABLE", "no route");
 
     assert.equal(transient.exitCode, 4);
     assert.deepEqual(transient.lines, [
@@ -251,7 +254,7 @@ describe("live check report carries static findings", () => {
       { stream: "STDERR", text: "transient error (DATABASE_UNREACHABLE): no route" },
     ]);
 
-    const deploy = renderLiveCheckReport("DEPLOY_REFUSAL", null, [staticFinding], [], "DATABASE_SCHEMA_OBJECT_MISSING", "no schema");
+    const deploy = renderLiveCheckReport("DEPLOY_REFUSAL", null, null, [staticFinding], [], "DATABASE_SCHEMA_OBJECT_MISSING", "no schema");
 
     assert.equal(deploy.exitCode, 3);
     assert.deepEqual(deploy.lines, [

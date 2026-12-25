@@ -112,14 +112,15 @@ After a passed static check, the command calls `app.ops.checkLive()` on the expo
 
 ```text
 installation id: <id>
+[TRANSACTION] no other transaction is open on the server
 live check passed
 ```
 
 | Result | Output | Exit code |
 |--------|--------|-----------|
-| Passed | `installation id: <id>` and `live check passed` on stdout | 0 |
-| Findings only | the `installation id` line on stdout and three lines per finding on stderr | 7 |
-| At least one problem | the `installation id` line on stdout and three lines per problem and finding on stderr | 8 |
+| Passed | `installation id: <id>`, the `[TRANSACTION]` line and `live check passed` on stdout | 0 |
+| Findings only | the `installation id` line and the `[TRANSACTION]` line on stdout and three lines per finding on stderr | 7 |
+| At least one problem | the `installation id` line and the `[TRANSACTION]` line on stdout and three lines per problem and finding on stderr | 8 |
 | The live check did not run, for a transient cause | `transient error (CODE): detail` on stderr | 4 |
 | The live check did not run, because the deployment refused it (for example, a database with no schema: `DATABASE_SCHEMA_OBJECT_MISSING`) | `deploy error (CODE): detail` on stderr | 3 |
 | No `app` export | a message on stderr | 64 |

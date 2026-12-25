@@ -176,7 +176,7 @@ async function runLiveCheck(
   modulePath: string,
   exits: CheckExits,
   staticFindings: readonly NativeCheckProblem[],
-  renderLive: typeof import("./check-exit.ts").renderLiveCheckReport,
+  tools: Pick<typeof import("./check-exit.ts"), "oldestTransactionLineOf" | "renderLiveCheckReport">,
 ): Promise<number> {
   if (served === undefined) {
     process.stderr.write(`horsies check --live: no Horsies 'app' export found in ${modulePath}\n`);
@@ -188,18 +188,27 @@ async function runLiveCheck(
 
   try {
     const outcome = await app.ops.checkLive();
+    const renderLive = tools.renderLiveCheckReport;
+    const oldestTransactionLine = () => tools.oldestTransactionLineOf(childPartsOfApp(app).client);
 
     switch (outcome.kind) {
       case "LIVE_CHECK_PASSED":
-        return writeReport(renderLive("PASSED", outcome.installation, staticFindings, []));
+        return writeReport(renderLive("PASSED", outcome.installation, await oldestTransactionLine(), staticFindings, []));
       case "LIVE_CHECK_REPORT":
         return writeReport(
-          renderLive("FOUND_PROBLEMS", outcome.installation, staticFindings, [...outcome.problems, ...outcome.findings].map((found) => nativeProblemOf(found))),
+          renderLive(
+            "FOUND_PROBLEMS",
+            outcome.installation,
+            await oldestTransactionLine(),
+            staticFindings,
+            [...outcome.problems, ...outcome.findings].map((found) => nativeProblemOf(found)),
+          ),
         );
       case "NOT_CHECKED":
         return writeReport(
           renderLive(
             outcome.reason.kind === "TRANSIENT_ERROR" ? "TRANSIENT_FAULT" : "DEPLOY_REFUSAL",
+            null,
             null,
             staticFindings,
             [],
@@ -361,7 +370,7 @@ async function run(): Promise<number | CommandEnd> {
 
 /** Runs the check of the app or the definitions of the module and writes its report. Gives its exit status. */
 async function runCheck(mod: Record<string, unknown>, modulePath: string, live: boolean, exits: CheckExits): Promise<number> {
-  const { lostWorkerLineOf, renderLiveCheckReport, renderStaticCheckReport } = await import("./check-exit.ts");
+  const { lostWorkerLineOf, oldestTransactionLineOf, renderLiveCheckReport, renderStaticCheckReport } = await import("./check-exit.ts");
   const served = appExportOf(mod);
   const { check } = await import("../engine/app.ts");
   const exported = definitionsExportOf(mod);
@@ -389,7 +398,7 @@ async function runCheck(mod: Record<string, unknown>, modulePath: string, live: 
       const staticFindings = result.value.findings.map((finding) => nativeProblemOf(finding));
 
       if (live) {
-        return await runLiveCheck(served, modulePath, exits, staticFindings, renderLiveCheckReport);
+        return await runLiveCheck(served, modulePath, exits, staticFindings, { oldestTransactionLineOf, renderLiveCheckReport });
       }
 
       return writeReport(
