@@ -133,6 +133,10 @@ class SelectionTests(unittest.TestCase):
         self.assertIn("typescript-eslint-plugin", names)
         self.assertIn("spec-rules", names)
 
+    def test_a_change_of_the_shipped_surface_selects_the_check_of_the_retired_names(self) -> None:
+        for path in ("website/src/content/docs/tasks/errors.md", "clients/python/horsies/_app.py", "webui/src/main.tsx"):
+            self.assertIn("spec-rules", self.names(self.select(path)), path)
+
     def test_a_change_of_a_generator_input_selects_the_check_of_the_generated_rust_client_files(self) -> None:
         paths = (
             "clients/rust/scripts/gen_mirror.py",
