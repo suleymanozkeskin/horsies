@@ -95,6 +95,10 @@ pub(crate) enum CheckedEndRead {
 
 /// The end probe of one class: one row with the end row, the run row and the
 /// name. The columns of a row that the class does not hold are null.
+///
+/// The server locks the tables in the order of the text. The runs leaf comes first, as in
+/// the drop of an id range (`TASK_FACT_TABLES`): in another order the read and the drop
+/// can each hold the leaf that the other waits for.
 pub(crate) fn build_task_run_end_probe_sql(ends_leaf: &str, runs_leaf: &str) -> String {
     format!(
         "SELECT \
@@ -106,9 +110,9 @@ pub(crate) fn build_task_run_end_probe_sql(ends_leaf: &str, runs_leaf: &str) -> 
              e.result, e.error_data, \
              tn.name AS task_name, t.workflow_run_id, t.rerun_root_task_run_id, t.step_seq \
          FROM (SELECT 1) AS one_row \
+         LEFT JOIN horsies.{runs_leaf} t ON t.id = $1 AND t.retention_class_id = $2 \
          LEFT JOIN horsies.{ends_leaf} e ON e.task_run_id = $1 AND e.retention_class_id = $2 \
          LEFT JOIN horsies.horsies_error_codes ec ON ec.error_code_id = e.error_code_id \
-         LEFT JOIN horsies.{runs_leaf} t ON t.id = $1 AND t.retention_class_id = $2 \
          LEFT JOIN horsies.horsies_task_names tn ON tn.task_name_id = t.task_name_id"
     )
 }
