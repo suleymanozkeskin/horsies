@@ -144,7 +144,7 @@ fn one_task_graph() -> crate::workflow_engine::graph_runtime::GraphBlueprint {
 }
 
 fn stored_answer_text(refusal: &crate::refusal::Refusal) -> String {
-    let RefusalKind::OutcomeUnknown { lost_call } = &refusal.kind else {
+    let RefusalKind::OutcomeUnknown { lost_call, .. } = &refusal.kind else {
         panic!("expected OutcomeUnknown, met {:?}", refusal.kind)
     };
     lost_call.text().as_str().to_owned()

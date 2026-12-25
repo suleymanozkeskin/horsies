@@ -25,13 +25,15 @@ use super::support::{at, checkout_statement, durable, pid_in};
 use crate::broker::core_rows::{checkout_batch, execute_unnamed_in, StatementLog};
 use crate::broker::enqueue_task::{
     apply_send_items_on_tx, NoticeDrain, SendItemOutcome, SendMode, SendTaskBatchAnswer,
-    SendTaskError,
 };
 use crate::broker::registries::{
     RetentionClassDeclaration, RetentionFamily, RetentionKind, RunLimitBinding,
     RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
 };
-use crate::broker::repeat::{repeat_task_send_batch, repeat_workflow_start_batch, RepeatOutcome};
+use crate::broker::repeat::{
+    repeat_task_send_batch, repeat_workflow_start_batch, RepeatOutcome, RepeatSendError,
+    RepeatStartError,
+};
 use crate::broker::workflow_reads::WorkflowAbsenceReason;
 use crate::core::history::ddl::classes::class_partition_name;
 use crate::core::history::enqueue::{
@@ -55,7 +57,7 @@ use crate::workflow_engine::start::{
 };
 use crate::workflow_engine::start_statement::{
     apply_start_items_on_tx, start_workflow_batch, StartMode, StartWorkflowBatchAnswer,
-    StartWorkflowError, StartWorkflowItemOutcome,
+    StartWorkflowItemOutcome,
 };
 
 /// The answer of `call`, which runs beside the open transaction of the session
@@ -83,7 +85,7 @@ async fn beside_open_transaction<T>(
 
 // ---- Sends ----
 
-type RepeatedSends = Result<RepeatOutcome<SendTaskBatchAnswer>, SendTaskError>;
+type RepeatedSends = Result<RepeatOutcome<SendTaskBatchAnswer>, RepeatSendError>;
 
 /// Writes the first copy of `batch`, runs the statement `locks` in its open
 /// transaction, and gives the answer of the repeat that runs beside it.
@@ -243,7 +245,7 @@ fn starts_of(items: Vec<WorkflowStartItem>) -> PreparedWorkflowStartBatch {
     .expect("a valid start batch")
 }
 
-type RepeatedStarts = Result<RepeatOutcome<StartWorkflowBatchAnswer>, StartWorkflowError>;
+type RepeatedStarts = Result<RepeatOutcome<StartWorkflowBatchAnswer>, RepeatStartError>;
 
 /// Writes the first copy of `batch`, runs the statement `locks` in its open
 /// transaction, moves the clock on by `seconds`, and gives the answer of the

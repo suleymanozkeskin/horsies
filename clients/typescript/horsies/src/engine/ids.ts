@@ -7,6 +7,7 @@ import {
   err,
   HorsiesDefect,
   makeInvalidCall,
+  REPLY_LOST,
   makeLostReply,
   ok,
   registerLostCallParser,
@@ -1070,7 +1071,7 @@ function parseLostCallText(
 
   return ok({
     subtag: res.value,
-    reason: makeLostReply({ call: "PARSE" }, "parsed lost call", { retry: "ONLY_AS_REPEAT", text }),
+    reason: makeLostReply({ call: "PARSE" }, "parsed lost call", { retry: "ONLY_AS_REPEAT", why: REPLY_LOST, text }),
     named: named.value,
   });
 }

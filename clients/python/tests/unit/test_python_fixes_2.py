@@ -13,8 +13,8 @@ from typing import Any, cast
 import pytest
 
 import horsies
-import horsies._core as core
 import horsies._catalog.wire_context as wc
+import horsies._core as core
 import horsies.core.durable as durable
 from horsies import HorsiesDefect
 from horsies._catalog import wire_ops as wo
@@ -25,6 +25,7 @@ from horsies._reasons import (
     DeadlineCause,
     LostReply,
     ReasonSubject,
+    ReplyLost,
     RetryCondition,
 )
 from horsies._runs import AttemptEndedByHorsies, EndedBy
@@ -44,7 +45,11 @@ from horsies.core.graph import _encode_hooks
 from horsies.core.outcome_map import MaybeReaderRegistered, WriteVerb, failed_write
 from horsies.core.refusals import CallAgainWire, decode_refusal_from_record
 from horsies.core.wire_kinds import wire_run_form, wire_run_id
-from horsies.core.wire_reads import _attempt_ended_by, _decode_attempt_end, decode_command_applied_reply
+from horsies.core.wire_reads import (
+    _attempt_ended_by,
+    _decode_attempt_end,
+    decode_command_applied_reply,
+)
 from horsies.core.worker import child_main
 
 
@@ -160,7 +165,7 @@ def test_an_outcome_unknown_call_again_is_its_own_wire_state_and_maybe_reason() 
 
 def test_a_maybe_outcome_without_the_core_text_refuses_to_text_instead_of_returning_empty() -> None:
     maybe = MaybeSent(
-        reason=LostReply(retry=RetryCondition.SAME_CALL_AGAIN, subject=ReasonSubject(call=CallName.SEND, target=None), detail='lost'),
+        reason=LostReply(retry=RetryCondition.SAME_CALL_AGAIN, why=ReplyLost(), subject=ReasonSubject(call=CallName.SEND, target=None), detail='lost'),
         run=cast('Any', object()),  # SAFETY: `object()` stands in for the run: the test does not read it
     )
     with pytest.raises(HorsiesDefect, match='no text form'):

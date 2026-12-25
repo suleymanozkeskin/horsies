@@ -18,9 +18,11 @@
 use uuid::Uuid;
 
 use crate::broker::outbox::OutboxError;
+use crate::broker::repeat::RepeatStartError;
 use crate::broker::workflow_reads::WorkflowAbsenceReason;
 use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
 use crate::core::history::rerun::{WorkflowRerunError, WorkflowRerunRefusal};
+use crate::operations::sends::task_send::convert::why_unknown;
 use crate::operations::{CallName, CallSite, LostReplyRepair};
 use crate::refusal::convert::database::{database_failure, defect};
 use crate::refusal::{
@@ -280,6 +282,29 @@ impl RefusalOf for StartWorkflowError {
             ),
             Self::OutcomeUnknown { source, .. } => database_failure(&source, site),
             Self::Broker(broker) => broker.failure(site),
+        }
+    }
+}
+
+/// A repeat that was refused while the first copy of its start can still commit answers
+/// that the outcome is unknown, with the refusal of the repeat as the reason
+/// ([`why_unknown`]): the repeat wrote nothing, and the first copy can still write.
+impl RefusalOf for RepeatStartError {
+    fn failure(self, site: &CallSite) -> Failure {
+        let detail = self.to_string();
+        let (refusal, first) = match self {
+            Self::Start(error) => return error.failure(site),
+            Self::RefusedWhileFirstCanCommit { refusal, first } => (refusal, first),
+        };
+        match (refusal.failure(site), &site.lost_reply) {
+            (Failure::Refused { kind, .. }, LostReplyRepair::Repeat(record)) => Failure::refused(
+                RefusalKind::OutcomeUnknown {
+                    lost_call: record.clone(),
+                    why: why_unknown(kind.code(), first),
+                },
+                &detail,
+            ),
+            (failure, _) => failure,
         }
     }
 }
