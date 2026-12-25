@@ -710,7 +710,14 @@ impl TestRuntime {
     /// keep their journals; the next wake-up of each replays them with the
     /// new code. The client of the app keeps the code of its creation.
     pub fn deploy(&self, workflows: WorkflowCode) {
-        *self.code.lock().unwrap_or_else(PoisonError::into_inner) = self.kit.code_with(workflows);
+        let code = self.kit.code_with(workflows);
+        let earlier = std::mem::replace(
+            &mut *self.code.lock().unwrap_or_else(PoisonError::into_inner),
+            code,
+        );
+        // The lock is free here. The drop of a body can run code of its host,
+        // which can call this runtime again or wait for a thread that does.
+        drop(earlier);
     }
 
     /// Closes the client, stops the worker, closes the pools and drops the
