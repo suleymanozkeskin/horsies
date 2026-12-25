@@ -48,6 +48,7 @@ export type ClientCheckCode =
   | "ERROR_DATA_MEMBER_RESERVED"
   | "WAIT_TARGET_NOT_NAMED"
   | "WAIT_MEMBER_NAME_NOT_LITERAL"
+  | "WAIT_MEMBER_NAME_EMPTY"
   | "STOP_REQUEST_NOT_READ";
 
 /** The wire object of a host problem. `site`: `null` when the client has no place for it. */

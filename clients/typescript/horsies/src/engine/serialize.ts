@@ -963,6 +963,16 @@ export function serializeDefinitions(
             })),
           ),
         );
+        hostProblemsDto.push(
+          ...toHostProblemDtos(
+            bodyScan.facts.emptyNamedWaits.map((position) => ({
+              code: "WAIT_MEMBER_NAME_EMPTY",
+              subject,
+              detail: `a member of ctx.waitFirst has the empty name, at ${positionInBody(position)}`,
+              site: impl._site,
+            })),
+          ),
+        );
       }
 
       const explicitWaits = durDef._otherTargets.map((target) => serializeWaitTarget(target));

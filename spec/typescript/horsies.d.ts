@@ -5150,7 +5150,7 @@ export type CheckProblemCode =
   | "NAME_TEXT_INVALID"
   | "ERROR_DATA_MEMBER_RESERVED"
   | "ENDED_NODE_REQUIRED_BY_END_JOIN"
-  | "WAIT_TARGET_NOT_NAMED"
+  | "WAIT_TARGET_NOT_NAMED" | "WAIT_MEMBER_NAME_NOT_LITERAL" | "WAIT_MEMBER_NAME_EMPTY"
   | "STOP_REQUEST_NOT_READ";
 
 /** What a problem or a finding of `Horsies.create`, `check` or `ops.checkLive` is about (a task, a workflow version, a

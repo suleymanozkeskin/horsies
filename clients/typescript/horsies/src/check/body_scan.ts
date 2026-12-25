@@ -125,6 +125,15 @@ function hasFixedMemberNames(members: AstNode | undefined): boolean {
   );
 }
 
+/** Whether a key of the object literal `members` is the empty text. */
+function hasEmptyMemberName(members: AstNode | undefined): boolean {
+  return nodesOf(members === undefined ? undefined : field(members, "properties")).some((property) => {
+    const key = field(property, "key");
+
+    return isNode(key) && key.type === "Literal" && field(key, "value") === "";
+  });
+}
+
 const CHANGE_OF_MEMBER = /(?:^|\.)ChangeOf\.\w+$/u;
 
 /** The calls of the first parameter that the core scan facts are made from: the context of a durable body, the builder of a
@@ -139,6 +148,8 @@ export interface BodyCallFacts {
   /** The `ctx.waitFirst` calls whose members are not an object literal with fixed names: a variable, a spread or a
    * computed key. The check cannot read the names of such a wait; a list built at run time is `waitFirstList`. */
   readonly unnamedWaits: readonly SourcePosition[];
+  /** The `ctx.waitFirst` calls with a member under the empty name. */
+  readonly emptyNamedWaits: readonly SourcePosition[];
   /** The calls of a graph builder that make a node with a target. */
   readonly nodeCalls: readonly ContextTargetCall[];
   /** The members of the first parameter that the body names (`stopRequest` of `attempt.stopRequest()`), once each. */
@@ -556,6 +567,7 @@ export function scanBody(input: BodyScanInput, parse: ParseProgram): BodyScanOut
   const observingCalls: ObservingCall[] = [];
   const nodeCalls: ContextTargetCall[] = [];
   const unnamedWaits: SourcePosition[] = [];
+  const emptyNamedWaits: SourcePosition[] = [];
   const memberNames = new Set<string>();
   // The parameter that names the context is the declaration, not a use of it.
   const memberObjects = new WeakSet<AstNode>(params.slice(0, 1));
@@ -663,6 +675,8 @@ export function scanBody(input: BodyScanInput, parse: ParseProgram): BodyScanOut
     } else if (method === "waitFirst") {
       if (!hasFixedMemberNames(args[0])) {
         unnamedWaits.push(positionOf(node, parsed.shift));
+      } else if (hasEmptyMemberName(args[0])) {
+        emptyNamedWaits.push(positionOf(node, parsed.shift));
       }
     } else if (method === "patchApplies") {
       askedPatches.push(askedPatchOf(args[0]));
@@ -750,7 +764,7 @@ export function scanBody(input: BodyScanInput, parse: ParseProgram): BodyScanOut
   return {
     kind: "SCANNED",
     findings,
-    facts: { stepCalls, inlineStepCalls, sendCalls, askedPatches, observingCalls, nodeCalls, unnamedWaits, memberNames, contextUse },
+    facts: { stepCalls, inlineStepCalls, sendCalls, askedPatches, observingCalls, nodeCalls, unnamedWaits, emptyNamedWaits, memberNames, contextUse },
   };
 }
 

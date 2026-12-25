@@ -208,6 +208,12 @@ describe("body scan: the names of a ctx.waitFirst", () => {
   it("lists no call whose members are an object literal with fixed names", () => {
     assert.equal(unnamedWaitsOf("{ paid: a, cancelled: b }"), 0);
   });
+
+  it("lists a call with a member under the empty name", () => {
+    const outcome = durable(`async (ctx, x) => { await ctx.waitFirst({ "": a, b }, { until }); }`);
+
+    assert.equal(outcome.kind === "SCANNED" ? outcome.facts.emptyNamedWaits.length : -1, 1);
+  });
 });
 
 describe("body scan: how the body uses its context", () => {
