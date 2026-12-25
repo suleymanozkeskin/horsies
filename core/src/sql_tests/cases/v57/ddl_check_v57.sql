@@ -315,11 +315,11 @@ SELECT ddl_case('A', 'end: ended_at = greatest(now, began_at) after a backward s
 SELECT ddl_case('A', 'worker: dead_at = greatest(now, alive_at) after a backward step', 'ACCEPT',
     $q$INSERT INTO horsies_workers VALUES (1, 5, interval '185 seconds', interval '35 seconds', interval '60 seconds', now(), now() + interval '2 seconds', greatest(now(), now() + interval '2 seconds'), NULL, NULL, NULL, 1, 'h', 'p', '\x00', 1)$q$);
 
--- Retention catalog: lower_id, upper_id, closed_at, purged_at, dropped_at, range_id, retention_class_id, state
+-- Retention catalog: lower_id, upper_id, closed_at, purged_at, dropped_at, run_rows_lost_at, range_id, retention_class_id, state
 SELECT ddl_case('A', 'range: dropped range kept with its facts', 'ACCEPT',
-    $q$INSERT INTO horsies_partition_ranges VALUES ('01000000-0000-0000-0000-000000000000', '02000000-0000-0000-0000-000000000000', now(), NULL, now(), 1, 1, 4)$q$);
+    $q$INSERT INTO horsies_partition_ranges VALUES ('01000000-0000-0000-0000-000000000000', '02000000-0000-0000-0000-000000000000', now(), NULL, now(), NULL, 1, 1, 4)$q$);
 SELECT ddl_case('A', 'range: dropped range without its drop time', 'REFUSE horsies_partition_ranges_closed_by_state',
-    $q$INSERT INTO horsies_partition_ranges VALUES ('03000000-0000-0000-0000-000000000000', '04000000-0000-0000-0000-000000000000', now(), NULL, NULL, 2, 1, 4)$q$);
+    $q$INSERT INTO horsies_partition_ranges VALUES ('03000000-0000-0000-0000-000000000000', '04000000-0000-0000-0000-000000000000', now(), NULL, NULL, NULL, 2, 1, 4)$q$);
 
 ------------------------------------------------------------------------------------------------------------------------
 -- Part B: the CHECKs that adds or changes
@@ -3196,7 +3196,7 @@ SELECT ddl_case('L', 'schedule set: no registrant', 'REFUSE not_null:registered_
 SELECT ddl_case('L', 'L4 FK schedule set: unknown registrant worker', 'REFUSE horsies_schedule_sets_registered_by_fkey',
     $q$INSERT INTO horsies_schedule_sets VALUES (9999, 'l.set.fk')$q$);
 SELECT ddl_case('L', 'L4 FK partition range: unknown retention class', 'REFUSE horsies_partition_ranges_class_fkey',
-    $q$INSERT INTO horsies_partition_ranges VALUES ('05000000-0000-0000-0000-000000000000', '06000000-0000-0000-0000-000000000000', NULL, NULL, NULL, 9001, 9999, 1)$q$);
+    $q$INSERT INTO horsies_partition_ranges VALUES ('05000000-0000-0000-0000-000000000000', '06000000-0000-0000-0000-000000000000', NULL, NULL, NULL, NULL, 9001, 9999, 1)$q$);
 
 -- L5: the versions that a live worker serves
 SELECT ddl_case('L', 'L5 worker version: version 9001 served by worker 9001', 'ACCEPT',
@@ -3505,22 +3505,22 @@ SELECT ddl_case('L', 'L15 class: 365 days with 1-day leaves (the width)', 'REFUS
 SELECT ddl_case('L', 'L15 class: 1,824 days, 114-day leaves', 'ACCEPT', $q$INSERT INTO horsies_retention_classes VALUES (9106, 2, 1, 1824, 114)$q$);
 SELECT ddl_case('L', 'L15 class: 18,249 days, 1,141-day leaves', 'ACCEPT', $q$INSERT INTO horsies_retention_classes VALUES (9107, 2, 1, 18249, 1141)$q$);
 SELECT ddl_case('L', 'L15 range: closed with no xact_id_max', 'ACCEPT',
-    $q$INSERT INTO horsies_partition_ranges VALUES ('07000000-0000-0000-0000-000000000000', '08000000-0000-0000-0000-000000000000', now(), NULL, NULL, 9002, 9001, 2)$q$);
+    $q$INSERT INTO horsies_partition_ranges VALUES ('07000000-0000-0000-0000-000000000000', '08000000-0000-0000-0000-000000000000', now(), NULL, NULL, NULL, 9002, 9001, 2)$q$);
 SELECT ddl_case('L', 'L15 range: open with a close time', 'REFUSE horsies_partition_ranges_closed_by_state',
-    $q$INSERT INTO horsies_partition_ranges VALUES ('09000000-0000-0000-0000-000000000000', '0a000000-0000-0000-0000-000000000000', now(), NULL, NULL, 9003, 9001, 1)$q$);
+    $q$INSERT INTO horsies_partition_ranges VALUES ('09000000-0000-0000-0000-000000000000', '0a000000-0000-0000-0000-000000000000', now(), NULL, NULL, NULL, 9003, 9001, 1)$q$);
 SELECT ddl_case('L', 'L15 range: no column xact_id_max', 'REFUSE undefined_column:xact_id_max',
     $q$INSERT INTO horsies_partition_ranges (xact_id_max) VALUES (1)$q$);
 -- Gate (P-1 = B, V7, signal buffer_limit)
 SELECT ddl_case('L', 'range: state 5 (pinned) with purged_at set and closed_at NULL', 'ACCEPT',
-    $q$INSERT INTO horsies_partition_ranges VALUES ('0b000000-0000-0000-0000-000000000000', '0c000000-0000-0000-0000-000000000000', NULL, now(), NULL, 9004, 9001, 5)$q$);
+    $q$INSERT INTO horsies_partition_ranges VALUES ('0b000000-0000-0000-0000-000000000000', '0c000000-0000-0000-0000-000000000000', NULL, now(), NULL, NULL, 9004, 9001, 5)$q$);
 SELECT ddl_case('L', 'range: state 5 (pinned) without purged_at', 'REFUSE horsies_partition_ranges_closed_by_state',
-    $q$INSERT INTO horsies_partition_ranges VALUES ('0d000000-0000-0000-0000-000000000000', '0e000000-0000-0000-0000-000000000000', NULL, NULL, NULL, 9005, 9001, 5)$q$);
+    $q$INSERT INTO horsies_partition_ranges VALUES ('0d000000-0000-0000-0000-000000000000', '0e000000-0000-0000-0000-000000000000', NULL, NULL, NULL, NULL, 9005, 9001, 5)$q$);
 SELECT ddl_case('L', 'range: state 5 (pinned) with closed_at set', 'REFUSE horsies_partition_ranges_closed_by_state',
-    $q$INSERT INTO horsies_partition_ranges VALUES ('0f000000-0000-0000-0000-000000000000', '10000000-0000-0000-0000-000000000000', now(), now(), NULL, 9006, 9001, 5)$q$);
+    $q$INSERT INTO horsies_partition_ranges VALUES ('0f000000-0000-0000-0000-000000000000', '10000000-0000-0000-0000-000000000000', now(), now(), NULL, NULL, 9006, 9001, 5)$q$);
 SELECT ddl_case('L', 'range: state 1 (open) with purged_at set', 'REFUSE horsies_partition_ranges_closed_by_state',
-    $q$INSERT INTO horsies_partition_ranges VALUES ('11000000-0000-0000-0000-000000000000', '12000000-0000-0000-0000-000000000000', NULL, now(), NULL, 9007, 9001, 1)$q$);
+    $q$INSERT INTO horsies_partition_ranges VALUES ('11000000-0000-0000-0000-000000000000', '12000000-0000-0000-0000-000000000000', NULL, now(), NULL, NULL, 9007, 9001, 1)$q$);
 SELECT ddl_case('L', 'range: state 2 (closed) keeping purged_at from earlier pin', 'ACCEPT',
-    $q$INSERT INTO horsies_partition_ranges VALUES ('13000000-0000-0000-0000-000000000000', '14000000-0000-0000-0000-000000000000', now(), now(), NULL, 9008, 9001, 2)$q$);
+    $q$INSERT INTO horsies_partition_ranges VALUES ('13000000-0000-0000-0000-000000000000', '14000000-0000-0000-0000-000000000000', now(), now(), NULL, NULL, 9008, 9001, 2)$q$);
 SELECT ddl_case('L', 'signal name: buffer_limit 10000 accepted', 'ACCEPT',
     $q$INSERT INTO horsies_signal_names VALUES (9098, 9001, 10000, 'bg0.sig.max')$q$);
 SELECT ddl_case('L', 'signal name: buffer_limit 10001 refused', 'REFUSE horsies_signal_names_buffer_range',

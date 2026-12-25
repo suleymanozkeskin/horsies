@@ -38,7 +38,9 @@ use crate::core::history::ddl::classes::{
 use crate::core::history::ddl::runtime_names::{build_leaf_attach_plan, period_leaf_name};
 use crate::core::history::errors::HistoryError;
 use crate::core::history::maintenance::coverage::{LEAF_CREATE_LOCK_STEPS, LEAF_CREATE_LOCK_WAIT};
-use crate::core::history::names::{fact_tables_for_family, FactTableSpec, FEED_EVENTS};
+use crate::core::history::names::{
+    fact_tables_for_family, FactTableSpec, FEED_EVENTS, RUN_ROWS_TABLES,
+};
 use crate::core::history::outcomes::{
     contain_unit, AnalyzePassReport, CoveragePassReport, FeedLeavesEnsured, LeafCreation,
     PartitionRangeRow, PartitionUnit, RangeState,
@@ -64,6 +66,17 @@ use crate::db::{
     CorePool, IsolationLevel, ParameterType, PartitionDdl, StatementFailure, Transaction,
     TypedStatement, WorkDeadline, HORSIES_SCHEMA,
 };
+
+static RECORD_LOST_LEAF: TypedStatement = TypedStatement::new(
+    "partition_record_lost_leaf",
+    "UPDATE horsies.horsies_partition_ranges \
+     SET run_rows_lost_at = CASE WHEN $3 \
+                                 THEN coalesce(run_rows_lost_at, horsies.horsies_clock_timestamp()) \
+                                 ELSE run_rows_lost_at END \
+     WHERE retention_class_id = $1 AND lower_id = $2 AND state IN (1, 5) \
+     RETURNING range_id",
+    &[ParameterType::Int2, ParameterType::Uuid, ParameterType::Bool],
+);
 
 /// How a coverage pass handles a partition DDL lock held by another worker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -663,6 +676,61 @@ async fn ensure_period_class_parent(
     ensure_class_partition(pool, log, &plan, lock_mode).await
 }
 
+/// What the creation of a period leaf found and did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LeafInItsPlace {
+    WasThere,
+    /// A new leaf of a new window, or a detached leaf with its rows.
+    Attached,
+    /// The recorded range `range_id` had no leaf here, and has an empty one now: the
+    /// rows of the leaf are lost.
+    MadeAgain {
+        range_id: i32,
+    },
+}
+
+/// Records in `tx` that the leaf of `spec` at `window` (class and first day), which
+/// `tx` made, stands for a lost one. A range is recorded only when every leaf of its
+/// window is attached, so a recorded range that had no leaf lost it, and no retention
+/// did that: a drop by retention closes the range first. The time is kept when the leaf held the run
+/// rows. Writes nothing for a new window.
+///
+/// Errors: the statement failed. The caller rolls `tx` back.
+async fn record_a_lost_leaf_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    spec: FactTableSpec,
+    (class_id, lower_date): (i16, NaiveDate),
+    deadline: WorkDeadline,
+) -> Result<LeafInItsPlace, HistoryError> {
+    let lower_id = boundary_uuid(lower_date);
+    let holds_run_rows = RUN_ROWS_TABLES.contains(&spec.table_name);
+    let bound = RECORD_LOST_LEAF
+        .bind()
+        .value(&class_id)
+        .value(&lower_id)
+        .value(&holds_run_rows)
+        .finish();
+    let rows = query_in(tx, log, &bound, deadline).await?;
+    Ok(match rows.first() {
+        Some(row) => LeafInItsPlace::MadeAgain {
+            range_id: column(row, &RECORD_LOST_LEAF, "range_id")?,
+        },
+        None => LeafInItsPlace::Attached,
+    })
+}
+
+/// Tells the operator that rows are gone. Call it after the commit.
+fn log_a_lost_leaf(range_id: i32, leaf: &str, table: &'static str) {
+    tracing::error!(
+        range_id,
+        leaf,
+        table,
+        "the partition {leaf} of {table} was missing and is made again, empty: something other \
+         than the retention of horsies dropped it, and its rows are gone"
+    );
+}
+
 /// Whether `state` is the state of an attached class partition of `plan`;
 /// `false`: the relation does not exist.
 ///
@@ -828,12 +896,12 @@ async fn ensure_period_leaf(
             return Err(error);
         }
     }
-    let attach_result: Result<bool, HistoryError> = async {
+    let attach_result: Result<LeafInItsPlace, HistoryError> = async {
         match inspect_leaf_attachment_in(&mut tx, log, plan.leaf.as_str(), deadline).await {
             Ok(LeafAttachState::Attached { parent_name, .. })
                 if parent_name == plan.class_partition.as_str() =>
             {
-                return Ok(false);
+                return Ok(LeafInItsPlace::WasThere);
             }
             Ok(LeafAttachState::Detached) => {
                 // A leaf has no range CHECK after its creation, so this
@@ -858,7 +926,7 @@ async fn ensure_period_leaf(
                 // No lock step more: this transaction holds the lock of the
                 // leaf since the attach.
                 run_ddl_in(&mut tx, log, &plan.drop_check, deadline).await?;
-                return Ok(true);
+                return Ok(LeafInItsPlace::Attached);
             }
             Ok(LeafAttachState::Absent) | Ok(LeafAttachState::Attached { .. }) => {}
             Err(error) => return Err(error),
@@ -880,16 +948,20 @@ async fn ensure_period_leaf(
         // No lock step more: this transaction made the leaf and holds its
         // lock.
         run_ddl_in(&mut tx, log, &plan.drop_check, deadline).await?;
-        Ok(true)
+        record_a_lost_leaf_in(&mut tx, log, spec, (class_id, lower_date), deadline).await
     }
     .await;
 
     match attach_result {
-        Ok(attached_now) => {
+        Ok(in_its_place) => {
             tx.commit(deadline).await?;
-            Ok(match attached_now {
-                true => LeafCreation::Created,
-                false => LeafCreation::AlreadyAttached,
+            Ok(match in_its_place {
+                LeafInItsPlace::WasThere => LeafCreation::AlreadyAttached,
+                LeafInItsPlace::Attached => LeafCreation::Created,
+                LeafInItsPlace::MadeAgain { range_id } => {
+                    log_a_lost_leaf(range_id, plan.leaf.as_str(), spec.table_name);
+                    LeafCreation::Created
+                }
             })
         }
         Err(HistoryError::Statement(failure)) if is_concurrent_create_race(&failure) => {

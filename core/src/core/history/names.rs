@@ -20,6 +20,10 @@ pub struct FactTableSpec {
     pub storage: LeafStorageProfile,
 }
 
+/// The fact table of each family that holds the run rows themselves: the task family,
+/// then the workflow family.
+pub(crate) const RUN_ROWS_TABLES: [&str; 2] = ["horsies_task_runs", "horsies_workflow_runs"];
+
 /// The 6 task fact tables partitioned by `LIST (retention_class_id)` then
 /// `RANGE (<id_column>)`.
 pub const TASK_FACT_TABLES: [FactTableSpec; 6] = [

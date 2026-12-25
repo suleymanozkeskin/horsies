@@ -10,7 +10,7 @@ mod tests;
 
 pub use detail::{
     classify_covering_ranges, DecodedValue, LiveAttemptFacts, RangeAbsenceObservation,
-    TaskAbsenceReason, TaskAttemptEntryStatus, TaskReadOutcome, TaskRunAttemptEntry, TaskRunDetail,
+    RunLeafLook, TaskAbsenceReason, TaskAttemptEntryStatus, TaskReadOutcome, TaskRunAttemptEntry, TaskRunDetail,
     TaskRunEndRecord, TaskRunLifecycleState, TaskRunRecord,
 };
 pub use detail::{RunKeyText, RunQueue, RunQueueShapeError};

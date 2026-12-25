@@ -28,6 +28,7 @@ use crate::broker::history_reads::{load_candidate_classes_in, retention_family_o
 use crate::broker::registries::{RetentionFamily, WorkflowForm};
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::core::history::partitions::range_of_id::range_of_id;
+use crate::core::history::reads::detail::range_absence_columns;
 use crate::core::history::reads::{
     classify_covering_ranges, RangeAbsenceObservation, TaskAbsenceReason,
 };
@@ -469,7 +470,9 @@ fn leaf_column<'row, T: tokio_postgres::types::FromSql<'row>>(
 static COVERING_RANGES_OF_IDS: TypedStatement = TypedStatement::new(
     "durable_waits_covering_ranges_of_ids",
     concat!(
-        "SELECT t.id, p.retention_class_id, p.state, p.purged_at \
+        "SELECT t.id, ",
+        range_absence_columns!(),
+        " \
      FROM unnest($2::uuid[]) AS t(id) \
      CROSS JOIN horsies.horsies_retention_classes rc JOIN ",
         range_of_id!("rc.retention_class_id", "t.id"),
@@ -530,12 +533,7 @@ async fn absence_reasons_in(
             {
                 continue;
             }
-            ranges.entry(id).or_default().push(RangeAbsenceObservation {
-                retention_class_id,
-                state: column(row, &COVERING_RANGES_OF_IDS, "state")?,
-                purged_at: column(row, &COVERING_RANGES_OF_IDS, "purged_at")?,
-                leaf_missing_42p01: without_leaf.contains(&(id, retention_class_id)),
-            });
+            ranges.entry(id).or_default().push(RangeAbsenceObservation::of_row(row, &COVERING_RANGES_OF_IDS, |class_id| { without_leaf.contains(&(id, class_id)) })?);
         }
     }
     Ok(ids

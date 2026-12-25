@@ -164,9 +164,12 @@ static DROP_CANDIDATES: TypedStatement = TypedStatement::new(
 static MARK_RANGE_DETACHING: TypedStatement = TypedStatement::new(
     "partition_mark_range_detaching",
     "UPDATE horsies.horsies_partition_ranges \
-     SET state = 3 \
+     SET state = 3, \
+         run_rows_lost_at = CASE WHEN purged_at IS NULL AND to_regclass($2) IS NULL \
+                                 THEN coalesce(run_rows_lost_at, horsies.horsies_clock_timestamp()) \
+                                 ELSE run_rows_lost_at END \
      WHERE range_id = $1 AND state = 2",
-    &[ParameterType::Int4],
+    &[ParameterType::Int4, ParameterType::Text],
 );
 
 static REVERT_RANGE_OPEN: TypedStatement = TypedStatement::new(
@@ -670,7 +673,9 @@ async fn drop_one_fact_range(
 }
 
 /// Moves a closed range to `state = 3` under the tried id range lock (which
-/// a purge batch of the range holds too), then probes live work again.
+/// a purge batch of the range holds too), then probes live work again. A leaf of the
+/// run rows that is missing before the drop is recorded with the state: retention
+/// did not drop it.
 async fn start_detaching(
     pool: &CorePool,
     log: StatementLog,
@@ -684,9 +689,16 @@ async fn start_detaching(
         let _rolled = tx.rollback(deadline).await;
         return Ok(DetachingStart::HeldByAnotherWorker);
     }
+    let run_leaf = period_leaf_name(
+        run_rows_table(candidate.family),
+        candidate.retention_class_id,
+        lower_date,
+    )?;
+    let run_leaf = format!("{HORSIES_SCHEMA}.{}", run_leaf.as_str());
     let bound = MARK_RANGE_DETACHING
         .bind()
         .value(&candidate.range_id)
+        .value(&run_leaf)
         .finish();
     let updated = execute_in(&mut tx, log, &bound, deadline).await?;
     tx.commit(deadline).await?;

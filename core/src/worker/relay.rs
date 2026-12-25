@@ -98,6 +98,7 @@ use crate::core::defaults::RELAY_BATCH;
 use crate::core::history::errors::HistoryError;
 use crate::core::history::partitions::call_ranges::RunOfCall;
 use crate::core::history::partitions::range_of_id::range_of_id;
+use crate::core::history::reads::detail::range_absence_columns;
 use crate::core::history::reads::{
     classify_covering_ranges, RangeAbsenceObservation, TaskAbsenceReason,
 };
@@ -323,7 +324,9 @@ static RELAY_LOAD_FAMILY_CLASSES: TypedStatement = TypedStatement::new(
 static RELAY_PROBE_COVERING_RANGES: TypedStatement = TypedStatement::new(
     "relay_probe_covering_ranges",
     concat!(
-        "SELECT p.retention_class_id, p.state, p.purged_at \
+        "SELECT ",
+        range_absence_columns!(),
+        " \
      FROM horsies.horsies_retention_classes rc JOIN ",
         range_of_id!("rc.retention_class_id", "$3"),
         " \
@@ -1137,18 +1140,7 @@ async fn verify_rerun_source_in_tx(
 
     let mut observations = Vec::with_capacity(range_rows.len());
     for row in &range_rows {
-        let cid: i16 = column(row, &RELAY_PROBE_COVERING_RANGES, "retention_class_id")
-            .map_err(BrokerError::from)?;
-        let state: i16 =
-            column(row, &RELAY_PROBE_COVERING_RANGES, "state").map_err(BrokerError::from)?;
-        let purged_at: Option<DateTime<Utc>> =
-            column(row, &RELAY_PROBE_COVERING_RANGES, "purged_at").map_err(BrokerError::from)?;
-        observations.push(RangeAbsenceObservation {
-            retention_class_id: cid,
-            state,
-            purged_at,
-            leaf_missing_42p01: missing_leaf_classes.contains(&cid),
-        });
+        observations.push(RangeAbsenceObservation::of_row(row, &RELAY_PROBE_COVERING_RANGES, |class_id| { missing_leaf_classes.contains(&class_id) })?);
     }
 
     match classify_covering_ranges(&observations) {

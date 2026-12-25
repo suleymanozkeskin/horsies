@@ -50,6 +50,7 @@ use crate::core::history::identity::keys::task_key_digest;
 use crate::core::history::identity::uuid7::{is_client_uuid7, is_engine_uuid8, uuid_time_birth_at};
 use crate::core::history::partitions::range_of_id::range_of_id;
 use crate::core::history::reads::detail::place_drain_releases;
+use crate::core::history::reads::detail::range_absence_columns;
 use crate::core::history::reads::{
     classify_covering_ranges, DecodedValue, LiveAttemptFacts, PageRequestError,
     RangeAbsenceObservation, RunKeyText, RunQueue, TaskAbsenceReason, TaskAttemptEntryStatus,
@@ -102,7 +103,9 @@ static LOAD_FAMILY_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
 static PROBE_COVERING_RANGES: TypedStatement = TypedStatement::new(
     "history_reads_probe_covering_ranges",
     concat!(
-        "SELECT p.retention_class_id, p.state, p.purged_at \
+        "SELECT ",
+        range_absence_columns!(),
+        " \
      FROM horsies.horsies_retention_classes rc JOIN ",
         range_of_id!("rc.retention_class_id", "$3"),
         " \
@@ -693,15 +696,11 @@ fn absence_of_ranges(
 ) -> Result<TaskAbsenceReason, BrokerError> {
     let mut observations = Vec::with_capacity(rows.len());
     for row in rows {
-        let retention_class_id: i16 = column(row, &PROBE_COVERING_RANGES, "retention_class_id")?;
-        let state: i16 = column(row, &PROBE_COVERING_RANGES, "state")?;
-        let purged_at: Option<DateTime<Utc>> = column(row, &PROBE_COVERING_RANGES, "purged_at")?;
-        observations.push(RangeAbsenceObservation {
-            retention_class_id,
-            state,
-            purged_at,
-            leaf_missing_42p01: missing_leaf_classes.contains(&retention_class_id),
-        });
+observations.push(RangeAbsenceObservation::of_row(
+            row,
+            &PROBE_COVERING_RANGES,
+            |class_id| missing_leaf_classes.contains(&class_id),
+        )?);
     }
     Ok(classify_covering_ranges(&observations))
 }
@@ -1307,15 +1306,11 @@ pub(crate) async fn locate_task_run_in(
     .await?;
     let mut observations = Vec::with_capacity(rows.len());
     for row in &rows {
-        let retention_class_id: i16 = column(row, &PROBE_COVERING_RANGES, "retention_class_id")?;
-        let state: i16 = column(row, &PROBE_COVERING_RANGES, "state")?;
-        let purged_at: Option<DateTime<Utc>> = column(row, &PROBE_COVERING_RANGES, "purged_at")?;
-        observations.push(RangeAbsenceObservation {
-            retention_class_id,
-            state,
-            purged_at,
-            leaf_missing_42p01: missing_leaf_classes.contains(&retention_class_id),
-        });
+observations.push(RangeAbsenceObservation::of_row(
+            row,
+            &PROBE_COVERING_RANGES,
+            |class_id| missing_leaf_classes.contains(&class_id),
+        )?);
     }
     Ok(TaskLocateOutcome::Absent(classify_covering_ranges(
         &observations,

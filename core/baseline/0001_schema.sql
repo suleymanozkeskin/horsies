@@ -2577,6 +2577,9 @@ CREATE TABLE horsies_partition_ranges (
     purged_at timestamptz NULL,           -- set when sealed for pinned-leaf purge (state 5) or marked
                                           -- for purge on a long-closed range (state 2); monotonic once set
     dropped_at timestamptz NULL,          -- set when the last leaf of the range was dropped
+    run_rows_lost_at timestamptz NULL,    -- set when the partition pass found the leaf of the run rows missing in a
+                                          -- range that takes leaves, and made an empty one: a drop that no retention
+                                          -- did. Never cleared
     range_id integer NOT NULL,            -- the second key of the id range lock
     retention_class_id smallint NOT NULL,
     state smallint NOT NULL,              -- 1 open, 2 closed, 3 detaching, 4 dropped, 5 pinned (admission sealed,

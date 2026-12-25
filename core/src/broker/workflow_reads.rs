@@ -45,6 +45,7 @@ use crate::core::defaults::{DEFINITION_NAME_MAX_BYTES, KEY_TEXT_PLAIN_MAXIMUM, P
 use crate::core::history::identity::keys::workflow_key_digest;
 use crate::core::history::identity::uuid7::{is_client_uuid7, is_engine_uuid8, uuid_time_birth_at};
 use crate::core::history::partitions::range_of_id::range_of_id;
+use crate::core::history::reads::detail::range_absence_columns;
 use crate::core::history::reads::{
     classify_covering_ranges, validate_page_size, DecodedValue, PageRequestError,
     RangeAbsenceObservation, RunKeyText, TaskAbsenceReason,
@@ -112,7 +113,9 @@ static LOAD_WORKFLOW_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
 static PROBE_WORKFLOW_COVERING_RANGES: TypedStatement = TypedStatement::new(
     "workflow_reads_probe_covering_ranges",
     concat!(
-        "SELECT p.retention_class_id, p.state, p.purged_at \
+        "SELECT ",
+        range_absence_columns!(),
+        " \
      FROM horsies.horsies_retention_classes rc JOIN ",
         range_of_id!("rc.retention_class_id", "$2"),
         " \
@@ -3716,8 +3719,12 @@ async fn load_workflow_classes_in(
 
 static PROBE_RANGES_OF_CLASS: TypedStatement = TypedStatement::new(
     "workflow_reads_probe_ranges_of_class",
-    "SELECT retention_class_id, state, purged_at FROM horsies.horsies_partition_ranges \
-     WHERE retention_class_id = $1 AND lower_id <= $2 AND upper_id > $2",
+    concat!(
+        "SELECT ",
+        range_absence_columns!(),
+        " FROM horsies.horsies_partition_ranges p \
+     WHERE p.retention_class_id = $1 AND p.lower_id <= $2 AND p.upper_id > $2"
+    ),
     &[ParameterType::Int2, ParameterType::Uuid],
 );
 
@@ -3776,12 +3783,7 @@ pub(crate) async fn classify_absent_run_in(
     let rows = query_in(tx, log, &bound, deadline).await?;
     let mut observations = Vec::with_capacity(rows.len());
     for row in &rows {
-        observations.push(RangeAbsenceObservation {
-            retention_class_id: column(row, &PROBE_RANGES_OF_CLASS, "retention_class_id")?,
-            state: column(row, &PROBE_RANGES_OF_CLASS, "state")?,
-            purged_at: column(row, &PROBE_RANGES_OF_CLASS, "purged_at")?,
-            leaf_missing_42p01: leaf == LeafPresence::Missing,
-        });
+        observations.push(RangeAbsenceObservation::of_row(row, &PROBE_RANGES_OF_CLASS, |_class_id| { leaf == LeafPresence::Missing })?);
     }
     Ok(classify_covering_ranges(&observations).into())
 }
@@ -3840,19 +3842,7 @@ fn absence_of_workflow_ranges(
 ) -> Result<WorkflowAbsenceReason, WorkflowReadError> {
     let mut observations = Vec::with_capacity(rows.len());
     for row in rows {
-        let retention_class_id: i16 =
-            column(row, &PROBE_WORKFLOW_COVERING_RANGES, "retention_class_id")
-                .map_err(BrokerError::from)?;
-        let state: i16 =
-            column(row, &PROBE_WORKFLOW_COVERING_RANGES, "state").map_err(BrokerError::from)?;
-        let purged_at: Option<DateTime<Utc>> =
-            column(row, &PROBE_WORKFLOW_COVERING_RANGES, "purged_at").map_err(BrokerError::from)?;
-        observations.push(RangeAbsenceObservation {
-            retention_class_id,
-            state,
-            purged_at,
-            leaf_missing_42p01: missing_leaf_classes.contains(&retention_class_id),
-        });
+        observations.push(RangeAbsenceObservation::of_row(row, &PROBE_WORKFLOW_COVERING_RANGES, |class_id| { missing_leaf_classes.contains(&class_id) })?);
     }
     Ok(classify_covering_ranges(&observations).into())
 }

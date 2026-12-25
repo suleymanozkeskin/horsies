@@ -252,7 +252,7 @@ pub(crate) use crate::core::history::identity::uuid7::{
 };
 pub(crate) use crate::core::history::reads::{
     classify_covering_ranges, validate_page_size, DecodedValue, LiveAttemptFacts, PageRequestError,
-    RangeAbsenceObservation, TaskAbsenceReason, TaskAttemptEntryStatus, TaskAttemptsRead,
+    RangeAbsenceObservation, RunLeafLook, TaskAbsenceReason, TaskAttemptEntryStatus, TaskAttemptsRead,
     TaskEndRead, TaskInputRead, TaskListCursor, TaskListEntry, TaskListPage, TaskListPageRequest,
     TaskOutputRead, TaskPublishedValueRead, TaskReadOutcome, TaskRunAttemptEntry, TaskRunDetail,
     TaskRunEndRecord, TaskRunLifecycleState, TaskRunRecord,
