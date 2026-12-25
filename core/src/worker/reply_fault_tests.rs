@@ -353,12 +353,13 @@ async fn a_signal_or_start_whose_commit_reply_is_lost_is_repaired_by_its_repeat(
     let repeated = signal_or_start(&h.pool, StatementLog::Off, None, None, &call)
         .await
         .expect("the repeat");
-    let SignalOrStartAnswer::SignaledOpenRun { signal, .. } = repeated else {
-        panic!("the repeat finds the run of the first call: {repeated:?}");
-    };
     assert!(
-        matches!(signal, SignalSendAnswer::AlreadyApplied { .. }),
-        "the repeat answers the first send: {signal:?}"
+        matches!(
+            repeated,
+            SignalOrStartAnswer::StartedByEarlierCopy { workflow_run_id, .. }
+                if workflow_run_id == call.new_run_id()
+        ),
+        "the repeat finds the run that the first call started: {repeated:?}"
     );
     let runs = total_of(&h, "SELECT count(*) FROM horsies.horsies_workflow_runs").await;
     let signals = total_of(

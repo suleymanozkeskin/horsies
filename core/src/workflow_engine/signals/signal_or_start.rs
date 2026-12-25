@@ -114,10 +114,20 @@ pub enum SignalOrStartAnswer {
         /// retention class, and the identity of the signal in it.
         sent: SentSignalRef,
     },
-    /// The key's open run took the signal by the send path. With the signal
-    /// answer `AlreadyApplied` or `Duplicate` the run took it at an earlier call
-    /// and can have ended since; it is the new run of the call when that copy
-    /// started it.
+    /// An earlier copy of this call, with the same ids, started the run with the
+    /// key and the signal. This copy found the signal and wrote nothing. The run
+    /// can have ended since.
+    StartedByEarlierCopy {
+        workflow_run_id: Uuid,
+        signal_seq: i64,
+        delivery: SignalDelivery,
+        /// The count that the first answer gave; none when it was not buffered.
+        buffered: Option<u32>,
+        sent: SentSignalRef,
+    },
+    /// The key's open run took the signal by the send path, and this call
+    /// started no run. With the signal answer `AlreadyApplied` or `Duplicate`
+    /// the run took it at an earlier call and can have ended since.
     SignaledOpenRun {
         workflow_run_id: Uuid,
         /// The retention class of the open run (it names the run's leaves).
@@ -127,16 +137,35 @@ pub enum SignalOrStartAnswer {
 }
 
 impl SignalOrStartAnswer {
-    /// Whether the run of this answer is the run that the call started:
-    /// the answer of a call that started it, and the answer of a repeat that
-    /// finds the signal of a first call that started it. A call that met an
-    /// open run answers that run, whose id is not `new_run_id`. Pure.
-    pub fn started_run(&self, new_run_id: Uuid) -> bool {
-        match self {
-            Self::StartedWithSignal { .. } => true,
-            Self::SignaledOpenRun {
-                workflow_run_id, ..
-            } => *workflow_run_id == new_run_id,
+    /// The answer of a call whose signal the run at `location` took, now or at
+    /// an earlier copy of the call. The request id of the signal is the id of
+    /// the new run, so a copy that finds its own signal in the run with that id
+    /// finds the run that an earlier copy started. Pure.
+    fn of_signal_in_run(
+        signal: &PreparedSignal,
+        location: WorkflowRunLocation,
+        answer: SignalSendAnswer,
+    ) -> Self {
+        match answer {
+            SignalSendAnswer::AlreadyApplied {
+                signal_seq,
+                delivery,
+                buffered,
+                sent,
+            } if location.workflow_run_id == signal.request_id => Self::StartedByEarlierCopy {
+                workflow_run_id: location.workflow_run_id,
+                signal_seq,
+                delivery,
+                buffered,
+                sent,
+            },
+            SignalSendAnswer::Accepted { .. }
+            | SignalSendAnswer::AlreadyApplied { .. }
+            | SignalSendAnswer::Duplicate { .. } => Self::SignaledOpenRun {
+                workflow_run_id: location.workflow_run_id,
+                retention_class_id: location.retention_class_id,
+                signal: answer,
+            },
         }
     }
 }
@@ -242,7 +271,8 @@ impl SignaledRun {
                 };
                 *self.0.lock().unwrap_or_else(PoisonError::into_inner) = NotedRun::Signaled(run);
             }
-            SignalOrStartAnswer::StartedWithSignal { .. } => {}
+            SignalOrStartAnswer::StartedWithSignal { .. }
+            | SignalOrStartAnswer::StartedByEarlierCopy { .. } => {}
         }
     }
 
@@ -552,13 +582,9 @@ async fn own_signal_in_run(
         return Ok(None);
     };
     match classify_found_signal(&signal, &stored, None) {
-        Ok(applied @ SignalSendAnswer::AlreadyApplied { .. }) => {
-            Ok(Some(SignalOrStartAnswer::SignaledOpenRun {
-                workflow_run_id: location.workflow_run_id,
-                retention_class_id: location.retention_class_id,
-                signal: applied,
-            }))
-        }
+        Ok(applied @ SignalSendAnswer::AlreadyApplied { .. }) => Ok(Some(
+            SignalOrStartAnswer::of_signal_in_run(&signal, location, applied),
+        )),
         // The row of another request with the same dedup key.
         Ok(SignalSendAnswer::Accepted { .. } | SignalSendAnswer::Duplicate { .. }) | Err(_) => {
             Ok(None)
@@ -768,11 +794,7 @@ fn open_run_try(
     outcome: SignalApplyOutcome,
 ) -> Result<SignalOrStartTry, SignalOrStartError> {
     let run = location.workflow_run_id;
-    let signaled = |answer| SignalOrStartAnswer::SignaledOpenRun {
-        workflow_run_id: run,
-        retention_class_id: location.retention_class_id,
-        signal: answer,
-    };
+    let signaled = |answer| SignalOrStartAnswer::of_signal_in_run(signal, location, answer);
     let refused = |refusal| SignalOrStartRefusal::Signal {
         workflow_run_id: run,
         refusal,

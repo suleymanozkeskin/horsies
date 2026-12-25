@@ -610,6 +610,17 @@ fn signal_or_start_answer(
             };
             encode_signaled_open_run_answer(run, signal)?
         }
+        // The slot of the command and its apply commit together, so a command
+        // that is applied here has no earlier copy.
+        SignalOrStartAnswer::StartedByEarlierCopy {
+            workflow_run_id, ..
+        } => {
+            let breach = ContractBreach::impossible(
+                format!("workflow run {workflow_run_id}"),
+                "an earlier copy of a held call started it, and its command is not applied",
+            );
+            return Err(RelayError::Broker(breach.into()));
+        }
     };
     Ok(encoded)
 }

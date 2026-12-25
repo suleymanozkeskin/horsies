@@ -320,5 +320,9 @@ async fn a_lost_signal_or_start_with_no_dedup_key_is_repaired_and_the_first_call
     .await;
     let answer = repeated(&client, &text).await;
     assert_repaired(&answer, "signal_or_start_workflow", true);
+    assert_eq!(
+        answer["repaired"]["answer"]["kind"], "started_by_earlier_copy",
+        "{answer}"
+    );
     assert_eq!(workflow_runs_total(&h).await, 1);
 }

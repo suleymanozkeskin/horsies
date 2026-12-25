@@ -1176,7 +1176,10 @@ async fn a_signal_or_start_with_a_dedup_key_whose_run_ends_before_it_is_called_a
     let started = signal_or_start(&h.pool, StatementLog::Off, None, None, first.prepared())
         .await
         .expect("the key is free");
-    assert!(started.started_run(run), "got {started:?}");
+    assert!(
+        matches!(started, SignalOrStartAnswer::StartedWithSignal { workflow_run_id, .. } if workflow_run_id == run),
+        "got {started:?}"
+    );
     let op = keyed_signal_or_start(h.workflow_class_id, "approval-2");
     let LostReplyRepair::Repeat(lost) = op.lost_reply() else {
         panic!("a signal-or-start is repaired by its record");
@@ -1233,7 +1236,14 @@ impl TestFaultHooks for MovesTheKeyAfterTheLostTry {
                 )
                 .await
                 .expect("the key is free again");
-                assert!(later.started_run(call.new_run_id()), "got {later:?}");
+                assert!(
+                    matches!(
+                        later,
+                        crate::workflow_engine::signals::SignalOrStartAnswer::StartedWithSignal { workflow_run_id, .. }
+                            if workflow_run_id == call.new_run_id()
+                    ),
+                    "got {later:?}"
+                );
             }
             tried
         })
@@ -1271,7 +1281,10 @@ async fn a_signal_or_start_whose_key_names_a_later_run_when_it_is_called_again_i
     let started = signal_or_start(&h.pool, StatementLog::Off, None, None, first.prepared())
         .await
         .expect("the key is free");
-    assert!(started.started_run(run), "got {started:?}");
+    assert!(
+        matches!(started, SignalOrStartAnswer::StartedWithSignal { workflow_run_id, .. } if workflow_run_id == run),
+        "got {started:?}"
+    );
     let op = keyed_signal_or_start(h.workflow_class_id, "approval-2");
     let LostReplyRepair::Repeat(lost) = op.lost_reply() else {
         panic!("a signal-or-start is repaired by its record");
