@@ -499,14 +499,59 @@ def test_a_scheduler_check_interval_of_one_and_of_sixty_seconds_is_accepted() ->
         assert isinstance(_create(scheduler=horsies.Scheduler(check_interval=seconds * SECONDS)), horsies.Ok)
 
 
-def test_the_largest_metrics_port_is_accepted() -> None:
-    assert isinstance(_create(telemetry=horsies.Telemetry(metrics_port=65535)), horsies.Ok)
+@pytest.mark.parametrize(
+    'endpoint',
+    [
+        horsies.MetricsEndpoint(port=1),
+        horsies.MetricsEndpoint(port=65535, host='0.0.0.0'),
+        horsies.MetricsEndpoint(port=9100, host='h' * 253),
+    ],
+    ids=['smallest_port', 'largest_port', 'longest_host'],
+)
+def test_a_metrics_endpoint_inside_its_bounds_is_accepted(endpoint: horsies.MetricsEndpoint) -> None:
+    assert isinstance(_create(telemetry=horsies.Telemetry(metrics=endpoint)), horsies.Ok)
 
 
-@pytest.mark.parametrize('port', [0, 65536])
-def test_a_metrics_port_outside_1_to_65535_is_refused_as_an_invalid_config(port: int) -> None:
-    created = _create(telemetry=horsies.Telemetry(metrics_port=port))
-    assert isinstance(created, horsies.Err) and isinstance(created.error, horsies.InvalidConfig), created
+@pytest.mark.parametrize(
+    ('endpoint', 'code', 'subject', 'detail'),
+    [
+        (
+            horsies.MetricsEndpoint(port=0),
+            horsies.CheckProblemCode.VALUE_OUT_OF_BOUND,
+            'config telemetry.metrics.port',
+            'port is 0; it is 1 to 65535',
+        ),
+        (
+            horsies.MetricsEndpoint(port=65536),
+            horsies.CheckProblemCode.VALUE_OUT_OF_BOUND,
+            'config telemetry.metrics.port',
+            'port is 65536; it is 1 to 65535',
+        ),
+        (
+            horsies.MetricsEndpoint(port=9100, host=''),
+            horsies.CheckProblemCode.VALUE_OUT_OF_BOUND,
+            'config telemetry.metrics.host',
+            'host is 0 bytes; it is 1 to 253 bytes',
+        ),
+        (
+            horsies.MetricsEndpoint(port=9100, host='h' * 254),
+            horsies.CheckProblemCode.VALUE_OUT_OF_BOUND,
+            'config telemetry.metrics.host',
+            'host is 254 bytes; it is 1 to 253 bytes',
+        ),
+        (
+            horsies.MetricsEndpoint(port=9100, host='\ud800'),
+            horsies.CheckProblemCode.TEXT_NOT_UTF8,
+            'config telemetry.metrics.host',
+            'telemetry.metrics.host has a lone surrogate that UTF-8 cannot encode',
+        ),
+    ],
+    ids=['port_zero', 'port_above_the_tcp_ports', 'empty_host', 'host_too_long', 'host_not_utf8'],
+)
+def test_a_metrics_endpoint_outside_its_bounds_is_refused_with_its_field(
+    endpoint: horsies.MetricsEndpoint, code: horsies.CheckProblemCode, subject: str, detail: str
+) -> None:
+    assert _problems(_create(telemetry=horsies.Telemetry(metrics=endpoint))) == [(code, subject, detail)]
 
 
 # --- the name of a queue ----------------------------------------------------------------------------------------
@@ -734,7 +779,8 @@ def test_a_count_above_32_bits_is_a_problem_of_its_setting_and_not_a_raise(path:
 def test_the_counts_of_the_settings_are_the_numbers_that_the_bridge_reads_with_32_bits() -> None:
     source = (Path(__file__).parents[2] / 'bridge' / 'src' / 'parse_config.rs').read_text(encoding='utf-8')
     read_with_32_bits = set(re.findall(r'(?:req|opt)_u32\(&?\w+, "(\w+)"\)', source))
-    assert read_with_32_bits - {'line', 'column'} == WIRE_COUNT_FIELDS
+    # A line and a column are no settings; a port has a smaller bound of its own.
+    assert read_with_32_bits - {'line', 'column', 'port'} == WIRE_COUNT_FIELDS
     assert {path.rsplit('.', 1)[-1] for path in UNREADABLE_COUNTS} == WIRE_COUNT_FIELDS
 
 
