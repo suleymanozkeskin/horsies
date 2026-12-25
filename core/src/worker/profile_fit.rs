@@ -12,8 +12,8 @@
 //!   pooler.
 //!
 //! - Isolated retries, before the database start: the tasks whose retry can
-//!   need an isolated child, when the profile starts none. Another worker can
-//!   have one, so the worker starts, and the log says what waits.
+//!   need an isolated child, when the profile starts none. The worker then
+//!   starts one on demand, in the place of one shared seat.
 //!
 //! The worker builder calls them.
 
