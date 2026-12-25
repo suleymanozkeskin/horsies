@@ -134,7 +134,6 @@ import psycopg
 
 from horsies import (
     AsyncHorsies,
-    Completed,
     Database,
     Err,
     NotSent,
