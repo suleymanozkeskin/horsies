@@ -10,6 +10,7 @@ import { Client } from "pg";
 import {
   Definitions,
   Duration,
+  Once,
   Retention,
   Retry,
   SchedulePattern,
@@ -78,11 +79,11 @@ describe("a value over the stored value bound", () => {
       await connection.connect();
 
       try {
-        assert.equal(codeOf(await runtime.app.send(takes, OVER_BOUND)), "NOT_SENT/VALUE_TOO_LARGE");
+        assert.equal(codeOf(await runtime.app.send(Takes, OVER_BOUND)), "NOT_SENT/VALUE_TOO_LARGE");
 
         const schedule = await runtime.app.schedules.create({
           name: "bound_schedule",
-          target: takes,
+          target: Takes,
           input: OVER_BOUND,
           pattern: SchedulePattern.hourly({ minute: 0 }),
           timezone: "UTC",
@@ -95,23 +96,23 @@ describe("a value over the stored value bound", () => {
         let inTransaction = "";
 
         ignore(await runtime.app.inTransaction(connection, async (tx) => {
-          inTransaction = codeOf(await tx.afterCommit.send(takes, OVER_BOUND));
+          inTransaction = codeOf(await tx.afterCommit.sendKeyed(Takes, OVER_BOUND, { key: Once("bound_key", { keep: Duration.days(1) }) }));
 
           return inTransaction;
         }));
         assert.equal(inTransaction, "NOT_SENT/VALUE_TOO_LARGE");
 
-        const returned = assertKind(await runtime.app.send(returns, 1), "SENT");
-        const failed = assertKind(await runtime.app.send(fails, 1), "SENT");
+        const returned = assertKind(await runtime.app.send(Returns, 1), "SENT");
+        const failed = assertKind(await runtime.app.send(Fails, 1), "SENT");
         const recorded = assertOk(await runtime.app.start(Records, 1));
 
         assertDone(await runtime.runUntilIdle({ maxItems: 100 }));
 
-        for (const run of [returned.run, failed.run]) {
-          const ended = await runtime.app.wait(run, { maxWait: Duration.seconds(5) });
+        const returnedEnd = await runtime.app.wait(returned.run, { maxWait: Duration.seconds(5) });
+        const failedEnd = await runtime.app.wait(failed.run, { maxWait: Duration.seconds(5) });
 
-          assert.match(JSON.stringify(ended), /RESULT_TOO_LARGE/u);
-        }
+        assert.match(JSON.stringify(returnedEnd), /RESULT_TOO_LARGE/u);
+        assert.match(JSON.stringify(failedEnd), /RESULT_TOO_LARGE/u);
 
         const output = await runtime.app.wait(recorded.run, { maxWait: Duration.seconds(5) });
 
