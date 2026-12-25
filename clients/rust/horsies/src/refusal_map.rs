@@ -695,7 +695,7 @@ pub(crate) fn any_refusal_parts(
         } => crate::link::defect(
             format!("{:?}", subject.call),
             format!(
-                "the core refused the call with the release of the child run {child:?} at {parent_ended_at}, which is the end of a child step and no refusal"
+                "the core refused the call with the child run {child:?} that kept running when its parent ended at {parent_ended_at}, which is the end of a child step and no refusal"
             ),
         ),
     }
@@ -1143,7 +1143,7 @@ mod tests {
             .expect("a HorsiesDefect");
         assert_eq!(defect.subject, "Send");
         assert!(
-            defect.cause.contains("the release of the child run"),
+            defect.cause.contains("kept running when its parent ended"),
             "{}",
             defect.cause
         );

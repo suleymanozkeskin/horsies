@@ -4527,7 +4527,7 @@ export interface ChildOptions<I, O, E, N extends RunEndReason> {
   readonly priority?: number | undefined;
   readonly endHooks?: readonly EndHook<StepEndHookInput<NoInfer<I>, NoInfer<O>, NoInfer<E>, N>>[] | undefined;
 }
-/** What a child step ends with: its run end, or the release of the child at the end of the parent. */
+/** What a child step ends with: its run end, or the end of its parent while the child kept running. */
 export type ChildStepEndReason = ChildEndReason | ChildStepKeptRunning;
 /** What a child of the parent `ChildAtParentEnd` does when its parent ends first. */
 export type ChildAtParentEnd = "CANCEL" | "KEEP_RUNNING";
