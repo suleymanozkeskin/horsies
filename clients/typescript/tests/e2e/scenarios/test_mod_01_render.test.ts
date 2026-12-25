@@ -223,7 +223,7 @@ describe("MOD-01 render jobs", () => {
             // before the helper ends.
             // guarantee: R14
             assert.ok(
-              ended.end.endedAt.getTime() - killedAt < DEAD_CHILD_END_BOUND_MS,
+              ended.end.endedAt.toDate().getTime() - killedAt < DEAD_CHILD_END_BOUND_MS,
               `exit of the child seen at once: ${label}: killed at ${String(killedAt)}, ${JSON.stringify(ended)}`,
             );
           }

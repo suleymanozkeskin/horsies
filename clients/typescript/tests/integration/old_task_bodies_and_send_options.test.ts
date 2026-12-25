@@ -21,6 +21,7 @@ import { h } from "../../horsies/src/engine/schema.ts";
 import { TestRuntime } from "../../horsies/src/engine/test_runtime.ts";
 import { Duration } from "../../horsies/src/engine/units.ts";
 import { withTempDatabase } from "../support/pg.ts";
+import { Instant } from "../../horsies/src/engine/value_kinds.ts";
 
 requireDevAddon();
 
@@ -88,7 +89,7 @@ const SEEN_ATTEMPTS: string[] = [];
 
 /** A stop request that a program made itself: no stop request reached its run. */
 function stopOfNoRequest(): StopRequested {
-  return { kind: "STOP_REQUESTED", cause: "TASK_RUN_CANCEL", requestedAt: new Date(0) };
+  return { kind: "STOP_REQUESTED", cause: "TASK_RUN_CANCEL", requestedAt: Instant.fromEpochMicroseconds(0n) };
 }
 
 const BODIES = [

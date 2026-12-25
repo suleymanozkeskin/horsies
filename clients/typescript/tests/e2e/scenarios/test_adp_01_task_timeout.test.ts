@@ -54,8 +54,8 @@ describe("ADP-01 task timeout", () => {
 
         // guarantee: R15
         assert.ok(
-          attempt.end.endedAt.getTime() >= ranAfter.getTime(),
-          `the timeout ended at ${attempt.end.endedAt.toISOString()}, the timed-out child ran after ${ranAfter.toISOString()}`,
+          attempt.end.endedAt.toDate().getTime() >= ranAfter.getTime(),
+          `the timeout ended at ${attempt.end.endedAt.toDate().toISOString()}, the timed-out child ran after ${ranAfter.toISOString()}`,
         );
         assert.equal(await worker.terminate(), 0, worker.logTail());
       });

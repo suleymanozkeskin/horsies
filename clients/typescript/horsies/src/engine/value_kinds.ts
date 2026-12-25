@@ -6,6 +6,7 @@
 
 import { HorsiesDefect } from "../defect.ts";
 import { brand } from "./types.ts";
+import { MICROS_PER_MILLISECOND } from "./units.ts";
 import type { Instant as InstantType, InstantApi, PlainDate, PlainDateTime, PlainTime } from "./types.ts";
 
 const MICROS_PER_SECOND = 1_000_000n;
@@ -215,6 +216,18 @@ class InstantValue implements InstantType {
     return new Date(Number(floorDivide(this.epochMicroseconds, 1000n)));
   }
 
+  equals(other: InstantType): boolean {
+    return this.epochMicroseconds === other.epochMicroseconds;
+  }
+
+  valueOf(): bigint {
+    return this.epochMicroseconds;
+  }
+
+  toString(): string {
+    return instantText(this);
+  }
+
   toJSON(): string {
     return instantText(this);
   }
@@ -250,6 +263,26 @@ export const Instant: InstantApi = Object.freeze({
 /** Whether `value` is an `Instant` that `Instant` made. */
 export function isInstant(value: unknown): value is InstantType {
   return value instanceof InstantValue;
+}
+
+/** Whether an argument of a caller is a time, and not a length of time. */
+export function isTime(value: unknown): value is Date | InstantType {
+  return value instanceof Date || isInstant(value);
+}
+
+/** The microseconds since the epoch of a time that a caller gave. An invalid `Date` has none: `NaN`. */
+export function timeToMicros(time: Date | InstantType): number {
+  return isInstant(time) ? Number(time.epochMicroseconds) : time.getTime() * MICROS_PER_MILLISECOND;
+}
+
+/** The exact microseconds since the epoch of a valid time that a caller gave. */
+export function exactMicros(time: Date | InstantType): bigint {
+  return isInstant(time) ? time.epochMicroseconds : BigInt(time.getTime()) * 1_000n;
+}
+
+/** The UTC text of a valid time that a caller gave. */
+export function timeText(time: Date | InstantType): string {
+  return isInstant(time) ? instantText(time) : time.toISOString();
 }
 
 /** `YYYY-MM-DDTHH:MM:SS[.ffffff]Z`: UTC, and a six-digit fraction when the microsecond is not 0. */

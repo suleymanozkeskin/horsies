@@ -4,6 +4,7 @@
 // ReplayFoundProblems carries its report (regression test: test_ts_bug_replay_report.test.ts).
 
 import assert from "node:assert/strict";
+import { microsOf } from "./time.ts";
 import { describe, test } from "bun:test";
 
 import * as H from "../../../horsies/src/index.ts";
@@ -953,11 +954,11 @@ describe("VER-02 body guards and the cancelled run quarantined while ending", ()
             { bound: harness.STEP_BOUND, what: "the end hook body before its attempt is read" },
           );
           const hookAttempts = await invariants.attempts(app, prog.hook.ref(hookList.value.runs[0] as H.TaskRunId));
-          const beganAt = (hookAttempts[0] as { readonly beganAt?: Date } | undefined)?.beganAt;
+          const beganAt = (hookAttempts[0] as { readonly beganAt?: H.Instant } | undefined)?.beganAt;
 
           assert.ok(hookAttempts.length === 1 && beganAt !== undefined, JSON.stringify(hookAttempts));
           // guarantee: D66p
-          assert.ok(beganAt !== undefined && beganAt > finalEndAt, `${String(beganAt)} <= ${String(finalEndAt)}`);
+          assert.ok(beganAt !== undefined && microsOf(beganAt) > microsOf(finalEndAt), `${beganAt?.toJSON()} <= ${finalEndAt.toJSON()}`);
           await harness.waitUntil(
             async () => {
               const effects = await ledger.effects(url);

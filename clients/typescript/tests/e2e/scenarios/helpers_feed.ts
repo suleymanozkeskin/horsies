@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 
 import * as H from "../../../horsies/src/index.ts";
+import { isInstant } from "../../../horsies/src/engine/value_kinds.ts";
 
 /** How long one read waits for an event; the sequencer moves events every 100 ms. */
 const FEED_WAIT = H.Duration.milliseconds(500);
@@ -52,7 +53,7 @@ export function comparable(value: unknown): unknown {
     return value.map(comparable);
   }
 
-  if (value === null || typeof value !== "object" || value instanceof Date) {
+  if (value === null || typeof value !== "object" || isInstant(value)) {
     return value;
   }
 

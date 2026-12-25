@@ -169,7 +169,7 @@ describe("FLT-01 the recovery chain", () => {
             await helpersI.checkQueue(app, runs[name], RECOVERY_QUEUE_NAME, { subject: name });
           }
 
-          const intervals: [Date, Date][] = [];
+          const intervals: [H.Instant, H.Instant][] = [];
 
           for (const name of ["E", "F"] as const) {
             const attempts = await invariants.attempts(app, runs[name]);
@@ -188,7 +188,7 @@ describe("FLT-01 the recovery chain", () => {
           const intervalF = helpersH.must(intervals[1], "missing F interval");
 
           assert.ok(
-            intervalE[1].getTime() <= intervalF[0].getTime(),
+            intervalE[1].toDate().getTime() <= intervalF[0].toDate().getTime(),
             `F began before E ended: ${JSON.stringify(intervals)}`,
           );
           await invariants.checkNoStuckRun(app);

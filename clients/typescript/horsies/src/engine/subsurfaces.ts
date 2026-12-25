@@ -112,7 +112,7 @@ import { HorsiesDefect, isWireReason, makeInvalidCall, refusalFromWireMeta } fro
 import type { WireRefusal } from "./results.ts";
 import { encodeSchemaBytes } from "./schema.ts";
 import { DurationNotWholeMicroseconds, wholeMicrosOrRefusal } from "./units.ts";
-import { convertDrainClock, convertFeedEventNotice, convertWorkflowRunNotice, dateToMicros, microsToDate, taskRunStatus, workflowRunStatus } from "./wire_convert.ts";
+import { convertDrainClock, convertFeedEventNotice, convertWorkflowRunNotice, microsToInstant, taskRunStatus, workflowRunStatus } from "./wire_convert.ts";
 import { brand } from "./types.ts";
 
 export { convertWorkflowRunNotice } from "./wire_convert.ts";
@@ -179,6 +179,8 @@ import type {
   OutboxInstallOutcome,
   ReplayTestOutcome,
 } from "./types.ts";
+import { timeToMicros } from "./value_kinds.ts";
+import type { Instant } from "./value_kinds.ts";
 
 // =============================================================================
 // Lost-call decoder registry (for app.repeat)
@@ -404,7 +406,7 @@ function decodeRunSummary(item: WireRunSummaryLike): RunSummary {
       ),
       reason: item.quarantine.reason,
       detail: item.quarantine.detail,
-      since: microsToDate(item.quarantine.since),
+      since: microsToInstant(item.quarantine.since),
     };
   }
 
@@ -415,7 +417,7 @@ function decodeRunSummary(item: WireRunSummaryLike): RunSummary {
       form: "TASK",
       name: item.name,
       state: taskRunStatus(item.state.state, item.end ?? undefined, "ops.listRuns"),
-      sentAt: microsToDate(item.sentAt),
+      sentAt: microsToInstant(item.sentAt),
     };
   }
 
@@ -434,7 +436,7 @@ function decodeRunSummary(item: WireRunSummaryLike): RunSummary {
       { end: item.end ?? undefined, pauseReason: item.pauseReason ?? undefined, quarantine },
       "ops.listRuns",
     ),
-    sentAt: microsToDate(item.sentAt),
+    sentAt: microsToInstant(item.sentAt),
   };
 }
 
@@ -452,7 +454,7 @@ export function appliedOutcome(
   ledger: LedgerSlot,
 ): Applied | AlreadyInTargetState {
   if (ans.kind === "applied") {
-    return makeOutcome("APPLIED", { appliedAt: microsToDate(ans.appliedAt) }, ledger, "command");
+    return makeOutcome("APPLIED", { appliedAt: microsToInstant(ans.appliedAt) }, ledger, "command");
   }
 
   return makeOutcome("ALREADY_IN_TARGET_STATE", {}, ledger, "command");
@@ -648,8 +650,8 @@ function toWorkflowTarget(
 }
 
 /** The time bound of a run list on the wire: `null` for no bound. */
-function toBefore(before: Date | undefined): number | null {
-  return before === undefined ? null : dateToMicros(before);
+function toBefore(before: Date | Instant | undefined): number | null {
+  return before === undefined ? null : timeToMicros(before);
 }
 
 const EVERY_OPEN_TASK_STATE: readonly OpenTaskRunState[] = [
@@ -671,7 +673,7 @@ export const RunFilter: RunFilterApi = Object.freeze({
   openTaskRuns(options?: {
     readonly task?: TaskDefinition<unknown, unknown, unknown> | string | undefined;
     readonly states?: readonly [OpenTaskRunState, ...OpenTaskRunState[]] | undefined;
-    readonly before?: Date | undefined;
+    readonly before?: Date | Instant | undefined;
   }): RunFilterType {
     return makeRunFilter({
       kind: "open_task_runs",
@@ -684,7 +686,7 @@ export const RunFilter: RunFilterApi = Object.freeze({
   endedTaskRuns(options?: {
     readonly task?: TaskDefinition<unknown, unknown, unknown> | string | undefined;
     readonly ends?: readonly [RunEndKind, ...RunEndKind[]] | undefined;
-    readonly before?: Date | undefined;
+    readonly before?: Date | Instant | undefined;
   }): RunFilterType {
     return makeRunFilter({
       kind: "ended_task_runs",
@@ -697,7 +699,7 @@ export const RunFilter: RunFilterApi = Object.freeze({
   openWorkflowRuns(options?: {
     readonly workflow?: WorkflowDefinition<unknown, unknown, unknown> | string | undefined;
     readonly states?: readonly [OpenWorkflowRunState, ...OpenWorkflowRunState[]] | undefined;
-    readonly before?: Date | undefined;
+    readonly before?: Date | Instant | undefined;
   }): RunFilterType {
     return makeRunFilter({
       kind: "open_workflow_runs",
@@ -711,7 +713,7 @@ export const RunFilter: RunFilterApi = Object.freeze({
     readonly children: "INCLUDED" | "LEFT_OUT";
     readonly workflow?: WorkflowDefinition<unknown, unknown, unknown> | string | undefined;
     readonly ends?: readonly [RunEndKind, ...RunEndKind[]] | undefined;
-    readonly before?: Date | undefined;
+    readonly before?: Date | Instant | undefined;
   }): RunFilterType {
     return makeRunFilter({
       kind: "ended_workflow_runs",
@@ -725,7 +727,7 @@ export const RunFilter: RunFilterApi = Object.freeze({
   quarantinedWorkflowRuns(options?: {
     readonly workflow?: WorkflowDefinition<unknown, unknown, unknown> | string | undefined;
     readonly reasons?: readonly [QuarantineReason, ...QuarantineReason[]] | undefined;
-    readonly before?: Date | undefined;
+    readonly before?: Date | Instant | undefined;
   }): RunFilterType {
     return makeRunFilter({
       kind: "quarantined_workflow_runs",
@@ -924,7 +926,7 @@ export function createSchedules(
 
       return makeOutcome(
         "SCHEDULE_CREATED",
-        { name: declaration.name, firstFireAt: microsToDate(ans.firstFireAt) },
+        { name: declaration.name, firstFireAt: microsToInstant(ans.firstFireAt) },
         ledger,
         "schedules.create",
       );
@@ -1106,7 +1108,7 @@ export function createSchedules(
     },
 
     async fire(name, options) {
-      const askedTime = dateToMicros(options.fireTime);
+      const askedTime = timeToMicros(options.fireTime);
       const refused = firstRefusedArgument({ texts: { name, reason: options.reason }, times: { fireTime: askedTime } });
 
       if (refused !== undefined) {
@@ -1138,7 +1140,7 @@ export function createSchedules(
 
       const run = firedRunRefOf(ans);
 
-      const fireTime = microsToDate(ans.fireTime);
+      const fireTime = microsToInstant(ans.fireTime);
 
       return ans.alreadyFired
         ? makeOutcome("ALREADY_FIRED", { fireTime, run }, ledger, "schedules.fire")
@@ -1180,15 +1182,15 @@ export function createSchedules(
         state: ans.state,
         owner: ans.owner,
         target: ans.target,
-        ...(ans.nextFireAt !== null ? { nextFireAt: microsToDate(ans.nextFireAt) } : {}),
+        ...(ans.nextFireAt !== null ? { nextFireAt: microsToInstant(ans.nextFireAt) } : {}),
       };
 
       return foundOutcome(state, ledger);
     },
 
     async fires(name, options) {
-      const fromAt = options.from !== undefined ? dateToMicros(options.from) : null;
-      const toAt = options.to !== undefined ? dateToMicros(options.to) : null;
+      const fromAt = options.from !== undefined ? timeToMicros(options.from) : null;
+      const toAt = options.to !== undefined ? timeToMicros(options.to) : null;
 
       const refused = firstRefusedArgument({
         texts: { name },
@@ -1226,7 +1228,7 @@ export function createSchedules(
       const ans = decodeListScheduleFiresAnswer(reply.meta, reply.values);
 
       const items: Fire[] = ans.entries.map((entry): Fire => {
-        const fireTime = microsToDate(entry.fireTime);
+        const fireTime = microsToInstant(entry.fireTime);
         const k = entry.kind;
 
         if (k.kind === "fired_task_run") {
@@ -1668,7 +1670,7 @@ export function createFeed(client: NativeCoreClient, ledger: LedgerSlot): Feed {
       const events: EventAtPosition<FeedEvent>[] = ans.events.map((item) => ({
         event: decodeFeedEventRaw(item.notice),
         position: parseFeedPositionTrusted(item.position),
-        at: microsToDate(item.at),
+        at: microsToInstant(item.at),
       }));
 
       return makeOutcome(
@@ -1942,11 +1944,11 @@ export function createOps(
             id: parseWorkerIdTrusted(w.id),
             profile: s.profile,
             state: convertWorkerStateCode(w.state),
-            lastBeatAt: microsToDate(w.lastBeatAt),
+            lastBeatAt: microsToInstant(w.lastBeatAt),
             hostname: s.hostname,
             pid: s.pid,
-            startedAt: microsToDate(w.startedAt),
-            snapshotAt: microsToDate(s.snapshotAt),
+            startedAt: microsToInstant(w.startedAt),
+            snapshotAt: microsToInstant(s.snapshotAt),
             ...(s.memoryBytes !== null ? { memoryBytes: Number(s.memoryBytes) } : {}),
             ...(s.childrenMemoryBytes !== null
               ? { childrenMemoryBytes: Number(s.childrenMemoryBytes) }
@@ -1981,8 +1983,8 @@ export function createOps(
           kind: "WORKER_WITHOUT_SNAPSHOT",
           id: parseWorkerIdTrusted(w2.id),
           state: convertWorkerStateCode(w2.state),
-          startedAt: microsToDate(w2.startedAt),
-          lastBeatAt: microsToDate(w2.lastBeatAt),
+          startedAt: microsToInstant(w2.startedAt),
+          lastBeatAt: microsToInstant(w2.lastBeatAt),
         };
 
         return without;
@@ -2062,7 +2064,7 @@ export function createOps(
           version: v.version,
           queue: v.queue,
           execution: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ v.execution as ExecutionKind,
-          registeredAt: microsToDate(v.registeredAt),
+          registeredAt: microsToInstant(v.registeredAt),
         })),
       };
 
@@ -2083,7 +2085,7 @@ export function createOps(
 
       const us = decodeReadDatabaseTimeAnswer(reply.meta, reply.values);
 
-      return foundOutcome(microsToDate(us), ledger);
+      return foundOutcome(microsToInstant(us), ledger);
     },
 
     async checkLive() {
