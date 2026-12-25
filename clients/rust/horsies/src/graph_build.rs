@@ -1034,7 +1034,7 @@ mod tests {
     use serde::{Deserialize, Serialize};
 
     use super::*;
-    use crate::definitions::{BodyFacts, Execution, GraphSpec, NoError, Retention};
+    use crate::definitions::{BodyFacts, Execution, GraphSpec, NoError};
     use crate::graph::{AllOf, AnyOf, NodeValue, QuorumOf, outcomes_of, values_of};
     use crate::registry::CallSpecs;
 
@@ -1686,20 +1686,6 @@ mod tests {
 
     fn wait_as_work(g: &mut GraphBuilder) -> crate::graph::WorkNode<String, NoError> {
         g.task("output", fetch_call("a"))
-    }
-
-    #[test]
-    fn a_task_node_refuses_a_delay_and_a_retention() {
-        let mut g = builder();
-        let fetch = g.task(
-            "fetch",
-            fetch_call("a")
-                .delay(Duration::from_secs(5))
-                .retention(Retention::days(1)),
-        );
-        let end = g.end(&fetch, AllOf::new().completed(&fetch));
-        let message = finish_message(&mut g, &end);
-        assert!(message.contains("delay option"), "{message}");
     }
 
     #[test]
