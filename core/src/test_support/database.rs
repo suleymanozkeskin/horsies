@@ -38,6 +38,7 @@ use horsies_core::db::{
 };
 use tokio::runtime::{Handle, Id as RuntimeId};
 use tokio::sync::OnceCell;
+use tokio_postgres::error::SqlState;
 use tokio_postgres::Client;
 use uuid::Uuid;
 
@@ -575,6 +576,12 @@ impl Drop for DropAtShutdown {
     /// the test runtime is shutting down. A failure is printed, not raised (a
     /// drop may run during a panic); the next template build of this prefix
     /// drops what is left.
+    ///
+    /// The shutdown waits for the drop, for at most [`DROP_AT_SHUTDOWN_BOUND`]. The
+    /// runtime still holds the sockets of its other tasks: a server process that waits
+    /// in a login for one of them holds back every `DROP DATABASE`, and the socket
+    /// closes only when the shutdown goes on. The drop is then sent again on a thread
+    /// that nothing waits for.
     fn drop(&mut self) {
         match self.entry {
             RuntimeEntry::Of(runtime) => {
@@ -586,24 +593,56 @@ impl Drop for DropAtShutdown {
             RuntimeEntry::NoEntry => {}
         }
         let name = std::mem::take(&mut self.name);
-        let shown = name.clone();
-        let dropped = std::thread::spawn(move || {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .expect("a runtime for the test database drop");
-            runtime.block_on(async {
-                let admin = admin_connection().await;
-                admin.batch_execute(&drop_sql(&name)).await
-            })
-        })
-        .join();
-        match dropped {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => eprintln!("dropping test database {shown} failed: {error}"),
-            Err(_panic) => eprintln!("dropping test database {shown} failed: the drop panicked"),
+        match drop_on_a_thread(name.clone(), Some(DROP_AT_SHUTDOWN_BOUND)).join() {
+            Ok(DropEnd::Ended) => {}
+            Ok(DropEnd::BoundReached) => drop(drop_on_a_thread(name, None)),
+            Err(_panic) => eprintln!("dropping test database {name} failed: the drop panicked"),
         }
     }
+}
+
+/// The longest wait of a runtime shutdown for the drop of its database. Test tuning: a
+/// drop takes well under a second, and a drop that reaches the bound is sent again, so no
+/// result depends on it.
+const DROP_AT_SHUTDOWN_BOUND: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How a drop on a thread of its own ended.
+enum DropEnd {
+    /// The database is gone, or the drop failed and its cause is printed.
+    Ended,
+    /// The server ended the drop at its bound: the database is still there.
+    BoundReached,
+}
+
+/// Drops the database `name` on a new thread. The server ends the statement after
+/// `bound`, or never.
+fn drop_on_a_thread(
+    name: String,
+    bound: Option<std::time::Duration>,
+) -> std::thread::JoinHandle<DropEnd> {
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime for the test database drop");
+        runtime.block_on(async {
+            let admin = admin_connection().await;
+            if let Some(bound) = bound {
+                let set_bound = format!("SET statement_timeout = {}", bound.as_millis());
+                run(&admin, &set_bound).await;
+            }
+            match admin.batch_execute(&drop_sql(&name)).await {
+                Ok(()) => DropEnd::Ended,
+                Err(error) if error.code() == Some(&SqlState::QUERY_CANCELED) => {
+                    DropEnd::BoundReached
+                }
+                Err(error) => {
+                    eprintln!("dropping test database {name} failed: {error}");
+                    DropEnd::Ended
+                }
+            }
+        })
+    })
 }
 
 /// A database of one test. Dropped at the shutdown of the test runtime, or
