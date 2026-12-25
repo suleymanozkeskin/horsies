@@ -27,6 +27,9 @@ static READ_BOUND: TypedStatement = TypedStatement::new(
     &[],
 );
 
+static READ_SERVER_PROCESS: TypedStatement =
+    TypedStatement::new("test_server_process", "SELECT pg_backend_pid() AS pid", &[]);
+
 static TAKE_THE_LOCK: TypedStatement = TypedStatement::new(
     "test_take_the_lock",
     "SELECT pg_advisory_xact_lock(2915)::text AS taken",
@@ -72,6 +75,18 @@ fn bound_of(rows: &[Row]) -> String {
         .expect("one row")
         .try_get("bound")
         .expect("the bound column")
+}
+
+/// The server process of `connection`: each session has one of its own.
+async fn server_process(connection: &mut PooledConnection) -> i32 {
+    connection
+        .query(&READ_SERVER_PROCESS.bind().finish(), test_deadline())
+        .await
+        .expect("read the server process")
+        .first()
+        .expect("one row")
+        .try_get("pid")
+        .expect("the pid column")
 }
 
 /// The bound of the session outside a transaction, on a new pool of `database`.
@@ -201,11 +216,13 @@ async fn only_a_begin_in_transaction_mode_carries_the_bound() {
 
 /// A client takes a lock in a transaction on a pool of `protocol` and then stands
 /// still with its socket open. Another client gets the lock when the server ends
-/// that transaction. The client that goes on again finds nothing committed.
+/// that transaction. The client that goes on again finds nothing committed, and the
+/// pool, which has one connection, gives the next call a new session.
 async fn a_standing_client_loses_its_locks(protocol: StatementProtocol) {
     let database = TestDatabase::create_empty().await;
     let pool = pool_on(&database, protocol);
     let mut connection = checkout(&pool).await;
+    let ended_session = server_process(&mut connection).await;
     let unit = WorkDeadline::caller_work(UNIT);
     let mut transaction = connection
         .begin(IsolationLevel::ReadCommitted, unit)
@@ -230,6 +247,14 @@ async fn a_standing_client_loses_its_locks(protocol: StatementProtocol) {
     let late = transaction.commit(test_deadline()).await;
     assert!(late.is_err(), "{protocol:?}: nothing committed");
     drop(connection);
+
+    let mut next = checkout(&pool).await;
+    assert_ne!(
+        server_process(&mut next).await,
+        ended_session,
+        "{protocol:?}: the next call runs on a new session"
+    );
+    drop(next);
     database.drop().await;
 }
 
