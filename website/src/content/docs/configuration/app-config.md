@@ -79,11 +79,13 @@ horsies check app:app --live
 | Exit code | Meaning |
 |-----------|---------|
 | 0 | No problem and no finding. |
-| 1 | Findings only. |
-| 2 | At least one problem, or the database refused the live check. |
-| 3 | A transient error. The same command may succeed later. |
-| 5 | Importing the app raised. |
+| 3 | The deployment refused the live check, for example a database with no schema. |
+| 4 | A transient error. The same command may succeed later. |
+| 6 | Importing the app failed. |
+| 7 | Findings only. |
+| 8 | At least one problem. |
 | 64 | The command line is wrong. |
+| 70 | A defect ended the check. |
 
 A finding does not stop `create` or a worker. A static problem (a result of `horsies check` without `--live`) refuses `create`. A live problem is a result of `check --live`: it does not stop a worker, and it needs a decision.
 

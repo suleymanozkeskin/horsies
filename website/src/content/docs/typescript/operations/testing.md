@@ -59,6 +59,7 @@ export const settleOrder = defineDurableFunction({
   version: 1,
   input: h.object({ orderId: h.string(), cents: h.int() }),
   output: h.object({ receipt: h.string(), settledAfterHours: h.int() }),
+  errors: [GatewayDown],
   execution: "SHARED_ASYNC",
   deadline: Duration.days(2),
   retention: Retention.days(1),
@@ -69,10 +70,13 @@ export const chargeCardBody = implement(chargeCard, async (): Promise<TaskResult
   return err(GatewayDown());
 });
 
-export const settleOrderBody = implement(settleOrder, async (ctx, input): Promise<WorkflowResult<{ receipt: string; settledAfterHours: number }, never>> => {
+export const settleOrderBody = implement(settleOrder, async (ctx, input): Promise<WorkflowResult<{ receipt: string; settledAfterHours: number }, ReturnType<typeof GatewayDown>>> => {
   const charged = await ctx.runStep(chargeCard, { orderId: input.orderId, cents: input.cents });
+  if (charged.kind === "GATEWAY_DOWN") {
+    return err(charged);
+  }
   if (charged.kind !== "COMPLETED") {
-    return ok({ receipt: `charge ended: ${charged.kind}`, settledAfterHours: -1 });
+    return charged;
   }
   // A durable timer. The test moves the clock past it.
   await ctx.sleep(Duration.hours(1));
@@ -163,7 +167,7 @@ The test proves five behaviours in one run:
 
 | Call | Does |
 |------|------|
-| `runNext()` | Runs one due item (an attempt, a wake-up, a timer or a fire). `OK(false)`: nothing was due. |
+| `runNext()` | Runs one step: the first of these that has work: the recovery, the move of new events into the feed, the due fires, one wake-up, one attempt. `OK(true)` does not say that a body ran. `OK(false)`: nothing was due. Use `runUntilIdle` to run a body to its end. |
 | `runUntilIdle({ maxItems })` | Runs due work until none is due. Answers the step count. `maxItems` is 1 to 1,000,000. A run that needs more steps gives `ITEM_LIMIT_REACHED`. |
 | `clock.advance(by)` | Moves the database clock forward. Timers that are now due fire at the next step. `by` is more than 0. |
 | `clock.now()` | Reads the database clock. |

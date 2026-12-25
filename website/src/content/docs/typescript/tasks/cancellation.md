@@ -279,6 +279,7 @@ check passed: 5 definitions, 0 builders
 [DEFAULT] queue (task quick): default (priority 50)
 [DEFAULT] retry (task quick): none (at most one attempt)
 [DEFAULT] cancel_grace (task quick): 5 s
+[WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
 waiting run, cancel: APPLIED -> CANCELLED TASK_RUN_CANCELLED_BY_OPERATOR
 running run, ONLY_IF_NOT_RUNNING: NOT_APPLIED CANCEL_REFUSED_TASK_RUNNING
 running run, STOP_IF_RUNNING: APPLIED | again: ALREADY_IN_TARGET_STATE -> CANCELLED TASK_RUN_CANCELLED_BY_OPERATOR
@@ -303,7 +304,7 @@ ended run, cancel: NOT_APPLIED RUN_ALREADY_ENDED
 | Outcome | Meaning |
 |---------|---------|
 | `APPLIED` | The cancel was recorded. |
-| `ALREADY_IN_TARGET_STATE` | A cancel of the run was already recorded and the body is stopping. Nothing was written. |
+| `ALREADY_IN_TARGET_STATE` | A cancel of the run was already recorded and the body is stopping. Nothing was written. With `"ONLY_IF_NOT_RUNNING"` the answer is `NOT_APPLIED` with `CANCEL_REFUSED_TASK_RUNNING`, because the body still runs. |
 | `NOT_APPLIED` | Nothing changed. `reason.code` says why: `RUN_ALREADY_ENDED`, `CANCEL_REFUSED_TASK_RUNNING`, `TASK_RUN_IS_STEP_OF_WORKFLOW_RUN` (command the workflow run instead), or a call fault. |
 | `MAYBE_APPLIED` | The reply was lost. A cancel sets a state, so the same call again is safe. A second cancel answers `NOT_APPLIED` with `RUN_ALREADY_ENDED` after the end of the run. `app.repeat` does not take this outcome. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again). |
 
@@ -347,9 +348,9 @@ A body that sees `STOP_REQUESTED` cleans up and returns that value as its result
 | Task | After a cancel |
 |------|----------------|
 | `"SHARED_ASYNC"` | The body has `cancelGrace` (default 5 seconds) to stop. After that its child process takes no new work, and a new child process replaces it. See [A Shared Async Body That Does Not Stop](#a-shared-async-body-that-does-not-stop). |
-| `"SHARED_THREAD"` | The body can read the request. It runs on until it returns or its `timeout` passes: a thread cannot be cancelled. |
+| `"SHARED_THREAD"` | The body can read the request. It runs on until it returns, also after its `timeout`: a thread cannot be cancelled. After the `timeout` the child process takes no new run. |
 | `"ISOLATED"` with `onStopRequest: "KILL_AFTER_GRACE"` (default) | The body has `cancelGrace` to stop. After that its child process is killed. |
-| `"ISOLATED"` with `onStopRequest: "LEAVE_TO_BODY"` | The body reads `attempt.stopRequest()` or uses `attempt.stopSignal`, and decides. horsies kills the child process only for the `timeout` of the task. `horsies check` lists a body that uses neither with the finding `STOP_REQUEST_NOT_READ`. |
+| `"ISOLATED"` with `onStopRequest: "LEAVE_TO_BODY"` | The body reads `attempt.stopRequest()` or uses `attempt.stopSignal`, and decides. A cancel never kills the child process. horsies kills it for the `timeout` of the task, when the attempt lost its claim, and at the end of `shutdownWaitLimit` when the worker stops. `horsies check` lists a body that uses neither with the finding `STOP_REQUEST_NOT_READ`. |
 
 `cancelGrace` is a `Duration` above zero. The `timeout` of the task (`TIMEOUT_PASSED`) and a worker drain (`WORKER_DRAINING`) also send a stop request. The `timeout` bounds an isolated task with both settings of `onStopRequest`: a body that goes on is killed `cancelGrace` after its `timeout`, and with `"LEAVE_TO_BODY"` 5 seconds after it. The attempt then ends with `TASK_TIMEOUT`. After the stop request of a drain, the body has the `shutdownWaitLimit` of the worker in place of `cancelGrace`: the worker waits for the body.
 
