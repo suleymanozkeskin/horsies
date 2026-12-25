@@ -30,6 +30,10 @@ TARGET = RUST_DIR / "horsies" / "src" / "code_sets.rs"
 sys.path.insert(0, str(API_DIR / "tools"))
 import model as model_module  # noqa: E402
 
+# One definition of the format of generated Rust text, for the client and for the specification.
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "clients" / "rust" / "scripts"))
+from rustfmt_text import formatted  # noqa: E402
+
 LINE_WIDTH = 120
 # The code-set suffix of each coded reason class (the Python alias names: tools/gen_code_sets.py ALIAS_KIND).
 SUFFIX = {
@@ -475,7 +479,7 @@ def main() -> int:
     if model.problems:
         print(f"the model has {len(model.problems)} problems: run tools/model.py")
         return 1
-    text = render(model)
+    text = formatted(render(model))
     if args.check:
         if not TARGET.is_file() or TARGET.read_text() != text:
             print("code_sets.rs differs from the generated text")
