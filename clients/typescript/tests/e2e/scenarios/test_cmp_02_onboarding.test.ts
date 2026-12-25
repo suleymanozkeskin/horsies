@@ -545,7 +545,7 @@ describe("CMP-02 tenant onboarding three levels deep through a worker kill", () 
 async function waitWorkflowStatus(
   app: import("../../../horsies/src/index.ts").Horsies,
   run: invariants.AnyWorkflowRunRef,
-  wanted: (status: import("../../../horsies/src/index.ts").WorkflowRunStatus) => boolean,
+  wanted: (status: import("../../../horsies/src/index.ts").WorkflowRunState) => boolean,
   what: string,
 ): Promise<void> {
   await harness.waitUntil(
@@ -770,7 +770,7 @@ describe("CMP-02 pause and cancel at depth three", () => {
 
           assert.equal(cancelled.kind, "APPLIED");
 
-          const ending = (status: import("../../../horsies/src/index.ts").WorkflowRunStatus): boolean =>
+          const ending = (status: import("../../../horsies/src/index.ts").WorkflowRunState): boolean =>
             status.kind === "OPEN" && status.code === "ENDING";
 
           await waitWorkflowStatus(app, root, ending, "root ENDING while the depth-3 work runs");

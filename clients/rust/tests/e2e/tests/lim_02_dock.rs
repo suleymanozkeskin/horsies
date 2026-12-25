@@ -7,7 +7,7 @@ use std::time::Duration;
 use horsies::{
     Client, CommandOutcome, Deadline, LimitKey, LimitPlace, LimitRole, PageRequest, Reason,
     ReasonCode, RunDeadline, RunEndKind, RunSummary, RunningSteps, SetMaxOpenOutcome, WaitAnswer,
-    WaitError, WorkflowRunStatus,
+    WaitError, WorkflowRunState,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
 use horsies_e2e::invariants::{
@@ -39,13 +39,13 @@ trait HasPlace {
     fn place(&self) -> LimitPlace;
 }
 
-impl HasPlace for horsies::TaskRunState {
+impl HasPlace for horsies::TaskRunFacts {
     fn place(&self) -> LimitPlace {
         self.limit_place
     }
 }
 
-impl HasPlace for horsies::WorkflowRunState {
+impl HasPlace for horsies::WorkflowRunFacts {
     fn place(&self) -> LimitPlace {
         self.limit_place
     }
@@ -54,7 +54,7 @@ impl HasPlace for horsies::WorkflowRunState {
 async fn place_of<R>(app: &Client, run: &R) -> LimitPlace
 where
     R: horsies::RunRef,
-    R::State: HasPlace,
+    R::Facts: HasPlace,
 {
     let state = app.state(run).await.expect("the state read");
     HasPlace::place(&state)
@@ -540,7 +540,7 @@ async fn scenario(mode: Mode) {
     };
     wait_until(
         async || match app.state(&bad).await {
-            Ok(state) => matches!(state.state, WorkflowRunStatus::Quarantined(_)).then_some(()),
+            Ok(state) => matches!(state.state, WorkflowRunState::Quarantined(_)).then_some(()),
             Err(_) => None,
         },
         STEP_BOUND,
@@ -804,7 +804,7 @@ async fn paused_holder(mode: Mode) {
     let _passed = pass_database_time(&app, PAUSED_FOR, "the pause").await;
     let state = app.state(&holder).await.expect("the state of the holder");
     assert!(
-        matches!(state.state, WorkflowRunStatus::Paused(_)),
+        matches!(state.state, WorkflowRunState::Paused(_)),
         "{state:?}"
     );
     let held = holders(&app, DOOR_NAME, LimitRole::HoldsPlace, Some("A")).await;

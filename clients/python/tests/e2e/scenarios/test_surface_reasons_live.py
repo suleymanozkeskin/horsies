@@ -1082,7 +1082,7 @@ async def test_surface_02_run_states_summaries_and_keyed_open_ended(scenario: Sc
     async with open_app(prog.definitions, scenario.url) as app:
         await live_worker_id(app, worker.pid)
 
-        # TaskRunState of a waiting task: priority set by the call, deadline set, queue, origin, and trace id.
+        # TaskRunFacts of a waiting task: priority set by the call, deadline set, queue, origin, and trace id.
         paused_queue = await app.queues.pause('default', reason='surface: read a waiting task state')
         assert isinstance(paused_queue, horsies.Applied), paused_queue
         with tracer.start_as_current_span('surface-task-state') as span:
@@ -1099,7 +1099,7 @@ async def test_surface_02_run_states_summaries_and_keyed_open_ended(scenario: Sc
         task_state_read = await app.state(sent.run)
         assert isinstance(task_state_read, horsies.Found), task_state_read
         task_state = task_state_read.value
-        assert isinstance(task_state, horsies.TaskRunState), task_state
+        assert isinstance(task_state, horsies.TaskRunFacts), task_state
         assert task_state.state == horsies.TaskRunOpen(code=horsies.TaskRunStateCode.WAITING), task_state
         assert task_state.task_name == 'sr_echo', task_state
         assert task_state.queue == horsies.OnQueue('default'), task_state
@@ -1121,7 +1121,7 @@ async def test_surface_02_run_states_summaries_and_keyed_open_ended(scenario: Sc
         assert isinstance(ended_task_read, horsies.Found), ended_task_read
         assert ended_task_read.value.state == horsies.RunEnded(end=horsies.RunEndKind.COMPLETED), ended_task_read
 
-        # A keyed task keeps its idempotency key in TaskRunState.
+        # A keyed task keeps its idempotency key in TaskRunFacts.
         paused_again = await app.queues.pause('default', reason='surface: read a keyed waiting task')
         assert isinstance(paused_again, horsies.Applied), paused_again
         keyed_task = await when_range_open(
@@ -1139,7 +1139,7 @@ async def test_surface_02_run_states_summaries_and_keyed_open_ended(scenario: Sc
             Done(label='state-keyed-task')
         )
 
-        # WorkflowRunState of an active durable run, then its end request fields.
+        # WorkflowRunFacts of an active durable run, then its end request fields.
         with tracer.start_as_current_span('surface-wf-state') as span:
             wf_trace = f'{span.get_span_context().trace_id:032x}'
             started = await when_range_open(lambda: app.start(prog.sr_wait_go, Label(label='state-active')))
@@ -1149,7 +1149,7 @@ async def test_surface_02_run_states_summaries_and_keyed_open_ended(scenario: Sc
         active_read = await app.state(active_run)
         assert isinstance(active_read, horsies.Found), active_read
         active = active_read.value
-        assert isinstance(active, horsies.WorkflowRunState), active
+        assert isinstance(active, horsies.WorkflowRunFacts), active
         assert active.state == horsies.WorkflowRunOpen(code=horsies.WorkflowRunStateCode.ACTIVE), active
         assert active.allowed_commands == frozenset({
             horsies.WorkflowCommand.PAUSE,
@@ -1186,7 +1186,7 @@ async def test_surface_02_run_states_summaries_and_keyed_open_ended(scenario: Sc
         assert isinstance(signaled, horsies.Signaled), signaled
         assert await app.wait(active_run, max_wait=BOUND) == horsies.Completed(Done(label='state-active'))
 
-        # WorkflowRunState of a paused run and its listed summary row; then resume and complete it.
+        # WorkflowRunFacts of a paused run and its listed summary row; then resume and complete it.
         paused_start = await when_range_open(
             lambda: app.start(prog.sr_wait_go, Label(label='state-paused'))
         )

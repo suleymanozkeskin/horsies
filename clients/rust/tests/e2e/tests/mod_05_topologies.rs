@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use horsies::{
-    CheckProblemCode, Client, LiveCheckAnswer, TaskRunOpenCode, TaskRunStatus, WaitAnswer,
+    CheckProblemCode, Client, LiveCheckAnswer, TaskRunOpenCode, TaskRunState, WaitAnswer,
 };
 use horsies_e2e::harness::{
     Scenario, WORKER_BOOT_BOUND, WorkerExit, live_worker_id, producer, try_wait_until,
@@ -270,7 +270,7 @@ async fn scenario(mode: Mode) {
             let attempts = invariants::attempts(&app, task_run).await;
             // guarantee: L14
             assert!(
-                matches!(&state.state, TaskRunStatus::Open(open) if open.code == TaskRunOpenCode::Waiting)
+                matches!(&state.state, TaskRunState::Open(open) if open.code == TaskRunOpenCode::Waiting)
                     && attempts.is_empty(),
                 "{task_key}: {state:?} {attempts:?}"
             );

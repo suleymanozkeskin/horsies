@@ -97,7 +97,7 @@ async function shownValues(web: WebUi, path: string): Promise<readonly JsonObjec
     .map(({ name, publish_count, value }) => ({ name, publish_count, value }));
 }
 
-function webStateName(state: H.WorkflowRunStatus): string {
+function webStateName(state: H.WorkflowRunState): string {
   switch (state.kind) {
     case "OPEN":
       return state.code;

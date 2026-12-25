@@ -11,7 +11,7 @@ use horsies::{
     AttemptEnd, AttemptFacts, Client, CommandOutcome, DurableRunRef, HistoryRow, NoError, Origin,
     PauseReason, PublishedAnswer, ReasonCode, RunEndKind, RunId, RunningSteps, SendOutcome,
     StepFacts, StepKind, StepStateCode, WaitError, WorkerId, WorkflowRef, WorkflowRunEvent,
-    WorkflowRunId, WorkflowRunOpenCode, WorkflowRunStatus,
+    WorkflowRunId, WorkflowRunOpenCode, WorkflowRunState,
 };
 use horsies_e2e::flt_helpers::start_run;
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
@@ -498,7 +498,7 @@ scenario_per_mode!(
 async fn wait_status<W: WorkflowRef>(
     app: &Client,
     run: &W,
-    wanted: impl Fn(&WorkflowRunStatus) -> bool,
+    wanted: impl Fn(&WorkflowRunState) -> bool,
     what: &str,
 ) {
     wait_until(
@@ -642,14 +642,14 @@ async fn scenario_pause_depth3(mode: Mode) {
     wait_status(
         &app,
         &tree.root,
-        |status| matches!(status, WorkflowRunStatus::Paused(paused) if paused.pause_reason == PauseReason::Operator),
+        |status| matches!(status, WorkflowRunState::Paused(paused) if paused.pause_reason == PauseReason::Operator),
         "root paused",
     )
     .await;
     wait_status(
         &app,
         &tree.provision,
-        |status| matches!(status, WorkflowRunStatus::Paused(paused) if paused.pause_reason == PauseReason::Parent),
+        |status| matches!(status, WorkflowRunState::Paused(paused) if paused.pause_reason == PauseReason::Parent),
         "provision paused by its parent",
     )
     .await;
@@ -657,7 +657,7 @@ async fn scenario_pause_depth3(mode: Mode) {
         wait_status(
             &app,
             run,
-            |status| matches!(status, WorkflowRunStatus::Paused(paused) if paused.pause_reason == PauseReason::Parent),
+            |status| matches!(status, WorkflowRunState::Paused(paused) if paused.pause_reason == PauseReason::Parent),
             "service paused by its parent",
         )
         .await;
@@ -666,7 +666,7 @@ async fn scenario_pause_depth3(mode: Mode) {
         wait_status(
             &app,
             run,
-            |status| matches!(status, WorkflowRunStatus::Paused(paused) if paused.pause_reason == PauseReason::Parent),
+            |status| matches!(status, WorkflowRunState::Paused(paused) if paused.pause_reason == PauseReason::Parent),
             "migrate paused by its parent",
         )
         .await;
@@ -701,7 +701,7 @@ async fn scenario_pause_depth3(mode: Mode) {
     );
     let state = app.state(&tree.root).await.expect("root state");
     assert!(
-        matches!(&state.state, WorkflowRunStatus::Paused(paused) if paused.pause_reason == PauseReason::Operator),
+        matches!(&state.state, WorkflowRunState::Paused(paused) if paused.pause_reason == PauseReason::Operator),
         "{:?}",
         state.state
     );
@@ -812,7 +812,7 @@ async fn scenario_cancel_depth3(mode: Mode) {
         matches!(cancelled, CommandOutcome::Applied { .. }),
         "cancel: {cancelled:?}"
     );
-    let ending = |status: &WorkflowRunStatus| matches!(status, WorkflowRunStatus::Open(open) if open.code == WorkflowRunOpenCode::Ending);
+    let ending = |status: &WorkflowRunState| matches!(status, WorkflowRunState::Open(open) if open.code == WorkflowRunOpenCode::Ending);
     wait_status(
         &app,
         &tree.root,
