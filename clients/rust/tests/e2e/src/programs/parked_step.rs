@@ -129,7 +129,7 @@ pub mod async_program {
         }
 
         async fn run(ctx: WorkflowContext, value: ClaimIn) -> Result<StepDone, RunStop<NoError>> {
-            let pending = ctx.start_step(Step::call(value)).await;
+            let pending = ctx.start_step(Step::step_call(value)).await;
             let outcomes = ctx.wait_all_list(vec![pending]).await;
             match outcomes.into_iter().next() {
                 Some(Ok(done)) => Ok(done),
@@ -158,7 +158,7 @@ pub mod async_program {
             ctx: WorkflowContext,
             value: ClaimIn,
         ) -> Result<StepDone, RunStop<ParkedError>> {
-            match ctx.run_step(RetryStep::call(value)).await {
+            match ctx.run_step(RetryStep::step_call(value)).await {
                 Ok(done) => Ok(done),
                 Err(StepError::NotCompleted(failure)) => Err(failure.into()),
                 Err(StepError::Failed(error)) => Err(RunStop::ReturnedDeclaredError(error)),

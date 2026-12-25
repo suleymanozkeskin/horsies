@@ -213,7 +213,7 @@ macro_rules! async_program {
                         panic!("session {} raised", input.r#ref);
                     }
                     match ctx
-                        .run_step(LogSession::call(LogIn {
+                        .run_step(LogSession::step_call(LogIn {
                             r#ref: input.r#ref.clone(),
                         }))
                         .await
@@ -243,7 +243,7 @@ macro_rules! async_program {
                     input: DoorIn,
                 ) -> Result<DoorOut, RunStop<NoError>> {
                     match ctx
-                        .run_step(DoorHold::call(HoldIn {
+                        .run_step(DoorHold::step_call(HoldIn {
                             door: input.door.clone(),
                             number: input.number,
                         }))
@@ -274,7 +274,7 @@ macro_rules! async_program {
                     input: ParentIn,
                 ) -> Result<SessionOut, RunStop<NoError>> {
                     match ctx
-                        .run_child(DockSession::call(SessionIn {
+                        .run_child(DockSession::child_call(SessionIn {
                             r#ref: input.r#ref,
                             raises: false,
                         }))
@@ -308,7 +308,7 @@ macro_rules! async_program {
                 fn build(g: &mut GraphBuilder, value: ParentIn) -> GraphEnd<SessionOut> {
                     let session = g.child(
                         "session",
-                        DockSession::call(SessionIn {
+                        DockSession::child_call(SessionIn {
                             r#ref: value.r#ref,
                             raises: false,
                         }),

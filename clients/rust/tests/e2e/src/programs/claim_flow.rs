@@ -234,14 +234,14 @@ macro_rules! async_program {
 
                 async fn run(ctx: WorkflowContext, value: Claim) -> Result<Paid, RunStop<NoError>> {
                     let claim_id = value.claim_id.clone();
-                    ctx.run_step(Intake::call(value.clone())).await?;
+                    ctx.run_step(Intake::step_call(value.clone())).await?;
                     let assessed = ctx
-                        .run_step(AssessNoted::call(Assessment {
+                        .run_step(AssessNoted::step_call(Assessment {
                             claim_id: claim_id.clone(),
                             rules: ASSESSMENT_RULES.to_owned(),
                         }))
                         .await?;
-                    ctx.run_step(Review::call(value)).await?;
+                    ctx.run_step(Review::step_call(value)).await?;
                     let adjuster = match ctx
                         .wait_first((DECISION.arrival_matching(&claim_id),), DECISION_WINDOW)
                         .await
@@ -251,13 +251,13 @@ macro_rules! async_program {
                             panic!("claim {claim_id}: no decision within the window")
                         }
                     };
-                    ctx.run_step(AssessNote::call(Assessment {
+                    ctx.run_step(AssessNote::step_call(Assessment {
                         claim_id: claim_id.clone(),
                         rules: assessed.note,
                     }))
                     .await?;
                     let paid = ctx
-                        .run_step(Pay::call(PayIn { claim_id, adjuster }))
+                        .run_step(Pay::step_call(PayIn { claim_id, adjuster }))
                         .await?;
                     Ok(paid)
                 }
@@ -281,13 +281,13 @@ macro_rules! async_program {
 
                 async fn run(ctx: WorkflowContext, value: Claim) -> Result<Paid, RunStop<NoError>> {
                     let claim_id = value.claim_id.clone();
-                    ctx.run_step(Intake::call(value.clone())).await?;
-                    ctx.run_step(Assess::call(Assessment {
+                    ctx.run_step(Intake::step_call(value.clone())).await?;
+                    ctx.run_step(Assess::step_call(Assessment {
                         claim_id: claim_id.clone(),
                         rules: ASSESSMENT_RULES.to_owned(),
                     }))
                     .await?;
-                    ctx.run_step(Review::call(value)).await?;
+                    ctx.run_step(Review::step_call(value)).await?;
                     let adjuster = match ctx
                         .wait_first((DECISION.arrival_matching(&claim_id),), DECISION_WINDOW)
                         .await
@@ -298,7 +298,7 @@ macro_rules! async_program {
                         }
                     };
                     let paid = ctx
-                        .run_step(Pay::call(PayIn { claim_id, adjuster }))
+                        .run_step(Pay::step_call(PayIn { claim_id, adjuster }))
                         .await?;
                     Ok(paid)
                 }
@@ -322,9 +322,9 @@ macro_rules! async_program {
 
                 async fn run(ctx: WorkflowContext, value: Claim) -> Result<Paid, RunStop<NoError>> {
                     let claim_id = value.claim_id.clone();
-                    ctx.run_step(Intake::call(value.clone())).await?;
-                    ctx.run_step(Review::call(value)).await?;
-                    ctx.run_step(Assess::call(Assessment {
+                    ctx.run_step(Intake::step_call(value.clone())).await?;
+                    ctx.run_step(Review::step_call(value)).await?;
+                    ctx.run_step(Assess::step_call(Assessment {
                         claim_id: claim_id.clone(),
                         rules: ASSESSMENT_RULES.to_owned(),
                     }))
@@ -339,7 +339,7 @@ macro_rules! async_program {
                         }
                     };
                     let paid = ctx
-                        .run_step(Pay::call(PayIn { claim_id, adjuster }))
+                        .run_step(Pay::step_call(PayIn { claim_id, adjuster }))
                         .await?;
                     Ok(paid)
                 }
@@ -363,13 +363,13 @@ macro_rules! async_program {
 
                 async fn run(ctx: WorkflowContext, value: Claim) -> Result<Paid, RunStop<NoError>> {
                     let claim_id = value.claim_id.clone();
-                    ctx.run_step(Intake::call(value.clone())).await?;
-                    ctx.run_step(Assess::call(Assessment {
+                    ctx.run_step(Intake::step_call(value.clone())).await?;
+                    ctx.run_step(Assess::step_call(Assessment {
                         claim_id: claim_id.clone(),
                         rules: ASSESSMENT_RULES.to_owned(),
                     }))
                     .await?;
-                    ctx.run_step(Review::call(value)).await?;
+                    ctx.run_step(Review::step_call(value)).await?;
                     let adjuster = match ctx
                         .wait_first((DECISION.arrival_matching(&claim_id),), DECISION_WINDOW)
                         .await
@@ -380,7 +380,7 @@ macro_rules! async_program {
                         }
                     };
                     let paid = ctx
-                        .run_step(Pay::call(PayIn { claim_id, adjuster }))
+                        .run_step(Pay::step_call(PayIn { claim_id, adjuster }))
                         .await?;
                     Ok(paid)
                 }
@@ -404,13 +404,13 @@ macro_rules! async_program {
 
                 async fn run(ctx: WorkflowContext, value: Claim) -> Result<Paid, RunStop<NoError>> {
                     let claim_id = value.claim_id.clone();
-                    ctx.run_step(Intake::call(value.clone())).await?;
-                    ctx.run_step(Assess::call(Assessment {
+                    ctx.run_step(Intake::step_call(value.clone())).await?;
+                    ctx.run_step(Assess::step_call(Assessment {
                         claim_id: claim_id.clone(),
                         rules: CHANGED_ASSESSMENT_RULES.to_owned(),
                     }))
                     .await?;
-                    ctx.run_step(Review::call(value)).await?;
+                    ctx.run_step(Review::step_call(value)).await?;
                     let adjuster = match ctx
                         .wait_first((DECISION.arrival_matching(&claim_id),), DECISION_WINDOW)
                         .await
@@ -421,7 +421,7 @@ macro_rules! async_program {
                         }
                     };
                     let paid = ctx
-                        .run_step(Pay::call(PayIn { claim_id, adjuster }))
+                        .run_step(Pay::step_call(PayIn { claim_id, adjuster }))
                         .await?;
                     Ok(paid)
                 }
@@ -445,13 +445,13 @@ macro_rules! async_program {
 
                 async fn run(ctx: WorkflowContext, value: Claim) -> Result<Paid, RunStop<NoError>> {
                     let claim_id = value.claim_id.clone();
-                    ctx.run_step(Intake::call(value.clone())).await?;
-                    ctx.run_step(AssessChanged::call(Assessment {
+                    ctx.run_step(Intake::step_call(value.clone())).await?;
+                    ctx.run_step(AssessChanged::step_call(Assessment {
                         claim_id: claim_id.clone(),
                         rules: ASSESSMENT_RULES.to_owned(),
                     }))
                     .await?;
-                    ctx.run_step(Review::call(value)).await?;
+                    ctx.run_step(Review::step_call(value)).await?;
                     let adjuster = match ctx
                         .wait_first((DECISION.arrival_matching(&claim_id),), DECISION_WINDOW)
                         .await
@@ -462,7 +462,7 @@ macro_rules! async_program {
                         }
                     };
                     let paid = ctx
-                        .run_step(Pay::call(PayIn { claim_id, adjuster }))
+                        .run_step(Pay::step_call(PayIn { claim_id, adjuster }))
                         .await?;
                     Ok(paid)
                 }
@@ -486,17 +486,17 @@ macro_rules! async_program {
 
                 async fn run(ctx: WorkflowContext, value: Claim) -> Result<Paid, RunStop<NoError>> {
                     let claim_id = value.claim_id.clone();
-                    ctx.run_step(Intake::call(value.clone())).await?;
+                    ctx.run_step(Intake::step_call(value.clone())).await?;
                     if claim_id.is_empty() {
                         let _ = ctx
-                            .run_step(Assess::call(Assessment {
+                            .run_step(Assess::step_call(Assessment {
                                 claim_id: claim_id.clone(),
                                 rules: ASSESSMENT_RULES.to_owned(),
                             }))
                             .await;
-                        let _ = ctx.run_step(Review::call(value)).await;
+                        let _ = ctx.run_step(Review::step_call(value)).await;
                         let _ = ctx
-                            .run_step(Pay::call(PayIn {
+                            .run_step(Pay::step_call(PayIn {
                                 claim_id: claim_id.clone(),
                                 adjuster: String::new(),
                             }))
@@ -535,14 +535,14 @@ macro_rules! async_program {
                         let claim = Claim {
                             claim_id: claim_id.clone(),
                         };
-                        ctx.run_step(Intake::call(claim.clone())).await?;
-                        ctx.run_step(Assess::call(Assessment {
+                        ctx.run_step(Intake::step_call(claim.clone())).await?;
+                        ctx.run_step(Assess::step_call(Assessment {
                             claim_id: claim_id.clone(),
                             rules: ASSESSMENT_RULES.to_owned(),
                         }))
                         .await?;
-                        ctx.run_step(Review::call(claim)).await?;
-                        ctx.run_step(Pay::call(PayIn {
+                        ctx.run_step(Review::step_call(claim)).await?;
+                        ctx.run_step(Pay::step_call(PayIn {
                             claim_id,
                             adjuster: String::new(),
                         }))

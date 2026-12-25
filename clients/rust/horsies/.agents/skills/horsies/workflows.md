@@ -116,9 +116,9 @@ impl Graph for BasketTotals {
             .skus
             .into_iter()
             .enumerate()
-            .map(|(index, sku)| g.task(format!("stock_{index}"), CheckStock::call(Item { sku })))
+            .map(|(index, sku)| g.task(format!("stock_{index}"), CheckStock::node_call(Item { sku })))
             .collect();
-        let total_call = SumSizes::call(SizesInput { sizes: outcomes_of(&stock_nodes) });
+        let total_call = SumSizes::node_call(SizesInput { sizes: outcomes_of(&stock_nodes) });
         let total = if stock_nodes.is_empty() {
             g.task("total", total_call)
         } else {
@@ -137,7 +137,7 @@ Rules of a graph:
 - A node id is unique in the graph (1 to 255 bytes). A graph has at most 10,000 nodes.
 - Nodes: `g.task(id, call)`, `g.task_after(id, call, join)`, `g.child(id, call)`, `g.child_after(id, call, join)`,
   `g.signal_wait(id, SIGNAL.arrival(), until)`, `g.sleep(id, until)`, `g.join(id, join)`, `g.publish_as(&node, VALUE)`.
-  A `_after` form has a `waits_for` join. A `_with_end_hooks` form takes end hooks. A node deadline is the deadline of its call (`TaskCall::deadline`). A node queue (`.queue(..)` on the call of a task node) is a queue that a task or a workflow of `Definitions` names; `horsies::check` and `Client::create` refuse another one with `NODE_QUEUE_NOT_IN_DEFINITIONS`.
+  A `_after` form has a `waits_for` join. A `_with_end_hooks` form takes end hooks. A node deadline is the deadline of its call (`NodeCall::deadline`). A `NodeCall` (`Task::node_call(input)`) also takes `.priority(..)`, `.queue(..)` and `.among(..)`. A child node takes a child call (`Flow::child_call(input)`) with `.deadline(..)`, `.priority(..)` and `.among(..)`. Neither has `delay` or `retention`: use `g.sleep`, and a node keeps the retention of its run. A node queue is a queue that a task or a workflow of `Definitions` names; `horsies::check` and `Client::create` refuse another one with `NODE_QUEUE_NOT_IN_DEFINITIONS`.
 - A node with no `waits_for` runs at once. A node whose join can never hold is skipped.
 - Data flows through inputs: `node.value()` stands for the output of a node that completes (`NodeValue<T>`); `node.outcome()` stands for its outcome (`NodeOutcomeValue<T, E>`).
   `values_of(&nodes)` and `outcomes_of(&nodes)` stand for a vector in order. Use them only as a field of the input of a later node.
@@ -198,7 +198,7 @@ impl DurableFunction for OrderFlow {
     }
 
     async fn run(ctx: WorkflowContext, input: Basket) -> Result<i64, RunStop<Rejected>> {
-        let total = ctx.run_child(BasketTotals::call(input)).await?;
+        let total = ctx.run_child(BasketTotals::child_call(input)).await?;
         match ctx.wait(APPROVAL.arrival(), Duration::from_secs(4 * 3_600)).await {
             BoundedWaitAnswer::Member(received) => {
                 ctx.reply(&received, format!("approved by {}", received.payload.by)).await;
@@ -231,9 +231,9 @@ Rules of a durable function:
 
 | Call | Meaning |
 |---|---|
-| `ctx.run_step(Task::call(input)).await` | Run a queued task, wait for its end. Gives `StepOutcome<T, E>`: `Ok(value)`, `Err(StepError::Failed(e))` or `Err(StepError::NotCompleted(..))`. |
+| `ctx.run_step(Task::step_call(input)).await` | Run a queued task, wait for its end. `Task::step_call(input)` gives a `StepCall`: it takes `.deadline(..)`, `.priority(..)` and `.among(..)`, and it has no `delay`, `queue` or `retention`. Gives `StepOutcome<T, E>`: `Ok(value)`, `Err(StepError::Failed(e))` or `Err(StepError::NotCompleted(..))`. |
 | `ctx.start_step(call).await` | Start a step with no wait. Gives a `Pending`. |
-| `ctx.start_steps(calls).await` | Start one step for each `TaskCall` of a `Vec` (1 to 10,000 calls of one task). Gives their `Pending` in the same order: pass them to `wait_all_list`. A refused call is a failed step; the others start. Above 1,000 steps in a segment, raise `.max_steps_per_segment`. |
+| `ctx.start_steps(calls).await` | Start one step for each `StepCall` of a `Vec` (1 to 10,000 calls of one task). Gives their `Pending` in the same order: pass them to `wait_all_list`. A refused call is a failed step; the others start. Above 1,000 steps in a segment, raise `.max_steps_per_segment`. |
 | `ctx.run_inline_step(Task::inline_call(input)).await` | Run a short task in the seat of the wake-up. No queue, no deadline, no priority. The retry policy of the task applies. `check` refuses an inline step of an isolated task (`INLINE_STEP_ISOLATION_REFUSED`), of a task with a run limit (`INLINE_STEP_OF_LIMITED_TASK`), of a task that publishes a value (`INLINE_STEP_TASK_PUBLISHES_VALUE`), and of a task whose timeout is not below the wake-up time limit (`INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`). |
 | `ctx.run_database_step(DbTask::call(input)).await` | Run a `DatabaseStepTask` inside the step transaction (see the example below). Its writes commit once, together with the record of the step. A shared group with `database_step_connections(0)` runs none; with no setting the group has the connections that it needs. |
 | `ctx.run_child(call).await` | Start a child workflow (graph or durable) and wait. Nesting depth is at most 32. |
@@ -296,8 +296,8 @@ impl DurableFunction for ParallelSizes {
     }
 
     async fn run(ctx: WorkflowContext, input: Pair) -> Result<i64, RunStop<Rejected>> {
-        let first = ctx.start_step(Double::call(Item { sku: input.left })).await;
-        let second = ctx.start_step(Double::call(Item { sku: input.right })).await;
+        let first = ctx.start_step(Double::step_call(Item { sku: input.left })).await;
+        let second = ctx.start_step(Double::step_call(Item { sku: input.right })).await;
         match ctx.wait_all_until((first, second), Duration::from_secs(300)).await {
             BoundedWaitAnswer::TimeReached(_) => Err(Rejected::TooSlow { minutes: 5 }.into()),
             BoundedWaitAnswer::Member((left, right)) => Ok(left? + right?),
@@ -452,8 +452,8 @@ impl DurableFunction for AuditedFlow {
 
 ## Compose graphs and durable functions
 
-A durable function can run a graph as a child (`ctx.run_child(Graph::call(input))`), as `OrderFlow` does above.
-A graph can run a durable function as a node (`g.child(id, DurableFunction::call(input))`). Nesting goes both ways, to depth 32.
+A durable function can run a graph as a child (`ctx.run_child(Graph::child_call(input))`), as `OrderFlow` does above.
+A graph can run a durable function as a node (`g.child(id, DurableFunction::child_call(input))`). Nesting goes both ways, to depth 32.
 
 ```rust
 pub struct WrappedOrder;
@@ -470,7 +470,7 @@ impl Graph for WrappedOrder {
     }
 
     fn build(g: &mut GraphBuilder, input: Basket) -> GraphEnd<i64> {
-        let order = g.child("order", OrderFlow::call(input));
+        let order = g.child("order", OrderFlow::child_call(input));
         g.end(&order, AllOf::new().completed(&order))
     }
 }

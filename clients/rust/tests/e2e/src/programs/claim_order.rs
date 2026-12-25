@@ -173,7 +173,7 @@ impl DurableFunction for CallWithOptions {
         ctx: WorkflowContext,
         value: NamedLikeOptions,
     ) -> Result<NamedLikeOptions, RunStop<NoError>> {
-        let call = GiveTheInputBack::call(value)
+        let call = GiveTheInputBack::step_call(value)
             .priority(OPTION_PRIORITY)
             .deadline(Deadline::first_attempt_start_by(OPTION_START_BY));
         match ctx.run_step(call).await {

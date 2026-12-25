@@ -415,7 +415,7 @@ class Extractor:
             bounds = generic.bounds
             if re.search(r"\b(RunRef|WorkflowRef)\b", bounds):
                 choices.append([(generic.name, ref, None) for ref in self.targets(call)])
-            elif re.search(r"\bStartCall\b", bounds):
+            elif re.search(r"\b(?:StartCall|ChildCall)\b", bounds):
                 refs = [r for r in self.targets(call) if r.head != "TaskRunRef"] or list(RUN_REFS["workflow"])
                 choices.append([(generic.name, Ty("@start", (ref,)), None) for ref in refs])
             elif re.search(r"\b(NoWait)?Repeatable\b", bounds) and call.repeat_of:

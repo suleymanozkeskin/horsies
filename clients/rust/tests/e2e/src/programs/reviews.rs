@@ -331,7 +331,7 @@ macro_rules! async_program {
                         Err(failure) => return Err(failure.into()),
                     }
                     send_holds_async!($holds, ctx, value);
-                    match ctx.run_step(Score::call(value.clone())).await {
+                    match ctx.run_step(Score::step_call(value.clone())).await {
                         Ok(_) => Ok(Reviewed { label: value.label }),
                         Err(failure) => Err(failure.into()),
                     }
@@ -484,7 +484,7 @@ pub mod shared_thread {
                 Ok(_) => {}
                 Err(failure) => return Err(failure.into()),
             }
-            match ctx.run_step(Score::call(value.clone())) {
+            match ctx.run_step(Score::step_call(value.clone())) {
                 Ok(_) => Ok(Reviewed { label: value.label }),
                 Err(failure) => Err(failure.into()),
             }

@@ -15,9 +15,9 @@
 use std::time::Duration;
 
 use horsies::{
-    AllOf, AttemptStop, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
+    AllOf, AttemptStop, Definitions, DurableChildCall, DurableFunction, DurableFunctionSpec,
     Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, NoError, Queue, Retention, RunDeadline,
-    RunLimit, RunStop, Task, TaskCall, TaskSpec, WhenFull, WorkflowContext,
+    RunLimit, RunStop, StepCall, Task, TaskSpec, WhenFull, WorkflowContext,
 };
 
 const QUEUE: Queue = Queue::new("we_q", 1);
@@ -62,7 +62,7 @@ impl DurableFunction for LimitedChild {
     }
 
     async fn run(ctx: WorkflowContext, input: i64) -> Result<i64, RunStop<NoError>> {
-        match ctx.run_step(WeTask::call(input)).await {
+        match ctx.run_step(WeTask::step_call(input)).await {
             Ok(value) => Ok(value),
             Err(_refused) => Ok(-1),
         }
@@ -86,7 +86,7 @@ impl DurableFunction for DurableParent {
     }
 
     async fn run(ctx: WorkflowContext, input: i64) -> Result<i64, RunStop<NoError>> {
-        match ctx.run_child(LimitedChild::call(input)).await {
+        match ctx.run_child(LimitedChild::child_call(input)).await {
             Ok(value) => Ok(value),
             Err(_refused) => Ok(-1),
         }
@@ -109,8 +109,12 @@ impl Graph for GraphParent {
     }
 
     fn build(g: &mut GraphBuilder, input: i64) -> GraphEnd<i64> {
-        let child = g.child("child", LimitedChild::call(input));
-        let done = g.task_after("done", WeTask::call(input), AllOf::new().completed(&child));
+        let child = g.child("child", LimitedChild::child_call(input));
+        let done = g.task_after(
+            "done",
+            WeTask::node_call(input),
+            AllOf::new().completed(&child),
+        );
         g.end(&done, AllOf::new().completed(&done))
     }
 }
@@ -133,7 +137,7 @@ impl DurableFunction for CycleA {
     }
 
     async fn run(ctx: WorkflowContext, input: i64) -> Result<i64, RunStop<NoError>> {
-        match ctx.run_child(CycleB::call(input)).await {
+        match ctx.run_child(CycleB::child_call(input)).await {
             Ok(value) => Ok(value),
             Err(_refused) => Ok(-1),
         }
@@ -158,7 +162,7 @@ impl DurableFunction for CycleB {
     }
 
     async fn run(ctx: WorkflowContext, input: i64) -> Result<i64, RunStop<NoError>> {
-        match ctx.run_child(CycleA::call(input)).await {
+        match ctx.run_child(CycleA::child_call(input)).await {
             Ok(value) => Ok(value),
             Err(_refused) => Ok(-1),
         }
@@ -183,7 +187,7 @@ impl DurableFunction for ThroughA {
     }
 
     async fn run(ctx: WorkflowContext, input: i64) -> Result<i64, RunStop<NoError>> {
-        match ctx.run_child(ThroughUnlimited::call(input)).await {
+        match ctx.run_child(ThroughUnlimited::child_call(input)).await {
             Ok(value) => Ok(value),
             Err(_refused) => Ok(-1),
         }
@@ -207,15 +211,15 @@ impl DurableFunction for ThroughUnlimited {
     }
 
     async fn run(ctx: WorkflowContext, input: i64) -> Result<i64, RunStop<NoError>> {
-        match ctx.run_child(ThroughA::call(input)).await {
+        match ctx.run_child(ThroughA::child_call(input)).await {
             Ok(value) => Ok(value),
             Err(_refused) => Ok(-1),
         }
     }
 }
 
-fn chosen_child(input: i64) -> DurableFunctionCall<i64, i64, NoError> {
-    LimitedChild::call(input)
+fn chosen_child(input: i64) -> DurableChildCall<i64, i64, NoError> {
+    LimitedChild::child_call(input)
 }
 
 struct DynamicParent;
@@ -311,8 +315,8 @@ pub fn dynamic_parent_with_among_and_unrelated_task() -> Definitions {
         .durable_function::<LimitedChild>()
 }
 
-fn chosen_task(input: i64) -> TaskCall<i64, i64, NoError> {
-    WeTask::call(input)
+fn chosen_task(input: i64) -> StepCall<i64, i64, NoError> {
+    WeTask::step_call(input)
 }
 
 struct DynamicTaskParent;

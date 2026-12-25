@@ -529,7 +529,7 @@ mod tests {
             )
             .workflows(WorkflowPolicy::new(5).linger(Duration::from_secs(1)))
             .prefetch_buffer(4)
-            .child_process_start(ChildProcessStart::new(|| {}, Duration::from_secs(10)))
+            .child_process_start(ChildProcessStart::new(|| Ok(()), Duration::from_secs(10)))
             .claim_lease(Duration::from_secs(90))
             .parent_cpu(ParentCpu::OwnCore)
     }

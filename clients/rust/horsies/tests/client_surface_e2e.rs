@@ -191,7 +191,7 @@ impl DurableFunction for SimpleWf {
     async fn run(ctx: WorkflowContext, input: String) -> Result<String, RunStop<NoError>> {
         ctx.publish(STAGE, format!("wf:{input}")).await;
         let out = ctx
-            .run_step(EchoTask::call(input))
+            .run_step(EchoTask::step_call(input))
             .await
             .expect("echo step should succeed");
         Ok(out)
@@ -419,15 +419,23 @@ async fn reads_waits_reruns_feed_ops_and_web_ui_work_on_test_runtime() {
 struct ForgetfulCodec(Arc<AtomicBool>);
 
 impl horsies::ValueCodec for ForgetfulCodec {
-    fn encode(&self, data: &[u8], _context: &horsies::CodecContext) -> Vec<u8> {
-        data.iter().map(|byte| byte ^ 0xff).collect()
+    fn encode(
+        &self,
+        data: &[u8],
+        _context: &horsies::CodecContext,
+    ) -> Result<Vec<u8>, horsies::CodecFailure> {
+        Ok(data.iter().map(|byte| byte ^ 0xff).collect())
     }
 
-    fn decode(&self, data: &[u8], _context: &horsies::CodecContext) -> horsies::Decoded {
-        match self.0.load(Ordering::SeqCst) {
+    fn decode(
+        &self,
+        data: &[u8],
+        _context: &horsies::CodecContext,
+    ) -> Result<horsies::Decoded, horsies::CodecFailure> {
+        Ok(match self.0.load(Ordering::SeqCst) {
             true => horsies::Decoded::KeyDestroyed,
             false => horsies::Decoded::Bytes(data.iter().map(|byte| byte ^ 0xff).collect()),
-        }
+        })
     }
 }
 
@@ -694,7 +702,7 @@ async fn caller_transaction_works_with_tokio_postgres_adapter() {
                 "{}",
                 deferred_keyed.call
             );
-            assert!(horsies::DeferredCall::parse("not a held call").is_err());
+            assert!("not a held call".parse::<horsies::DeferredCall>().is_err());
 
             // The unkeyed batch is written at once.
             assert_eq!(batch_inline.runs.len(), 2);
@@ -720,7 +728,10 @@ async fn caller_transaction_works_with_tokio_postgres_adapter() {
                 other => panic!("expected the applied keyed send, got {other:?}"),
             }
             // The text of the held call reads back by its verb, and answers the same apply with encoded refs.
-            match horsies::DeferredCall::parse(&deferred_keyed.call.to_string())
+            match deferred_keyed
+                .call
+                .to_string()
+                .parse::<horsies::DeferredCall>()
                 .expect("the held text parses")
             {
                 horsies::DeferredCall::SendKeyed(parsed) => {

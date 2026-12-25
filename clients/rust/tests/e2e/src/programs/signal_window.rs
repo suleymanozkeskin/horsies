@@ -128,7 +128,7 @@ impl DurableFunction for Child {
     }
 
     async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
-        match ctx.run_step(Step::call(value)).await {
+        match ctx.run_step(Step::step_call(value)).await {
             Ok(ended) => Ok(ended),
             Err(failure) => Err(failure.into()),
         }
@@ -183,7 +183,7 @@ impl DurableFunction for ChildVsSignal {
 
     async fn run(ctx: WorkflowContext, value: Label) -> Result<WindowOut, RunStop<NoError>> {
         let pending = ctx
-            .start_child(Child::call(value), ChildAtParentEnd::Cancel)
+            .start_child(Child::child_call(value), ChildAtParentEnd::Cancel)
             .await;
         match ctx
             .wait_first((pending, NUDGE.arrival()), WAIT_WINDOW)
@@ -213,7 +213,7 @@ impl DurableFunction for StepVsSignal {
     }
 
     async fn run(ctx: WorkflowContext, value: Label) -> Result<WindowOut, RunStop<NoError>> {
-        let pending = ctx.start_step(Step::call(value)).await;
+        let pending = ctx.start_step(Step::step_call(value)).await;
         match ctx
             .wait_first((pending, NUDGE.arrival()), WAIT_WINDOW)
             .await
@@ -242,7 +242,7 @@ impl DurableFunction for AllVsSignal {
     }
 
     async fn run(ctx: WorkflowContext, value: Label) -> Result<WindowOut, RunStop<NoError>> {
-        let pending = ctx.start_step(Step::call(value)).await;
+        let pending = ctx.start_step(Step::step_call(value)).await;
         match ctx
             .wait_all_or_signal((pending,), NUDGE.arrival(), WAIT_WINDOW)
             .await

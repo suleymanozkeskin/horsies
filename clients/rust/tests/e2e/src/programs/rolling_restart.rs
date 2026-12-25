@@ -124,9 +124,9 @@ macro_rules! async_program {
                             key: key.to_owned(),
                         };
                         let outcome = if is_held(key) {
-                            ctx.run_step(Held::call(input)).await
+                            ctx.run_step(Held::step_call(input)).await
                         } else {
-                            ctx.run_step(Quick::call(input)).await
+                            ctx.run_step(Quick::step_call(input)).await
                         };
                         match outcome {
                             Ok(step) => done.push(step.key),
@@ -223,9 +223,9 @@ pub mod shared_thread {
                     key: key.to_owned(),
                 };
                 let outcome = if is_held(key) {
-                    ctx.run_step(Held::call(input))
+                    ctx.run_step(Held::step_call(input))
                 } else {
-                    ctx.run_step(Quick::call(input))
+                    ctx.run_step(Quick::step_call(input))
                 };
                 match outcome {
                     Ok(step) => done.push(step.key),
