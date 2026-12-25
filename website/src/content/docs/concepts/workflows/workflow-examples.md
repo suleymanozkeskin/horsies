@@ -184,10 +184,10 @@ async def expense_approval(ctx: AsyncWorkflowContext, input: ExpenseInput) -> Wo
             case NotCompleted() as failure:
                 return failure
         match await ctx.wait(Decision.arrival(match_key=input.request_id), until=window):
-            case SignalReceived(payload=decision):
-                if decision.approved:
-                    return Ok(f"approved by {decision.by}")
-                return Err(Rejected(by=decision.by))
+            case SignalReceived(payload=Decision(approved=True, by=by)):
+                return Ok(f"approved by {by}")
+            case SignalReceived(payload=Decision(by=by)):
+                return Err(Rejected(by=by))
             case TimeReached():
                 await ctx.publish(STAGE, f"escalated past {approver}")
     return Err(Rejected(by="nobody"))
@@ -224,9 +224,9 @@ async def poll_job(ctx: AsyncWorkflowContext, input: PollInput) -> WorkflowResul
     for _ in range(ROUNDS_PER_SEGMENT):
         round_number += 1
         match await ctx.run_step(check_job, CheckInput(input.job, round_number, input.ready_after)):
-            case Completed(ready):
-                if ready:
-                    return Ok(f"{input.job} ready after {round_number} polls")
+            case Completed(True):
+                return Ok(f"{input.job} ready after {round_number} polls")
+            case Completed():
                 await ctx.sleep(timedelta(seconds=1))
             case NotCompleted() as failure:
                 return failure
