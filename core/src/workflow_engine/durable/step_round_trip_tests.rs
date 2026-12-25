@@ -22,8 +22,9 @@ use crate::broker::pools::handle_for_test_url;
 
 /// The most round trips of a step whose body sends one statement, on a connection that prepared
 /// the statements of the engine. The settings for the body and those for the end of the step go
-/// with the scripts that open and close the scope of the body, so they add none.
-const DATABASE_STEP_OF_ONE_STATEMENT: u64 = 23;
+/// with the scripts that open and close the scope of the body, so they add none; the limits of the
+/// body are one statement.
+const DATABASE_STEP_OF_ONE_STATEMENT: u64 = 22;
 
 /// Two steps with the same body run on one connection; the second one is counted.
 #[tokio::test]

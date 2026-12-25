@@ -106,7 +106,7 @@ pub(crate) use payload::OversizedEvictions;
 pub(crate) use pool::sent_statements;
 pub(crate) use pool::SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL;
 pub(crate) use pool::{core_statement_settings, runs_at_read_committed, server_statement_settings};
-pub(crate) use pool::{CancelTarget, LateCancel, LoopWork};
+pub(crate) use pool::{CancelTarget, LateCancel, LoopWork, PoolDeadlines};
 pub use pool::{
     CheckoutClass, ConnectionAge, CorePool, IdlePing, KeptOpen, PoolPlan, PoolRole, PoolSizing,
     PoolSizingError, PoolStatus, PooledConnection, Reserve, TapFeedOutcome,

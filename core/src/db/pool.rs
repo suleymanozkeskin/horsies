@@ -67,7 +67,7 @@ use tokio_postgres_rustls::MakeRustlsConnect;
 
 use super::connect::{open_connection, ConnectPlan, DriverConnection};
 use super::ddl::PartitionDdl;
-use super::deadline::{PartitionDdlBound, WorkDeadline};
+use super::deadline::{PartitionDdlBound, WorkDeadline, WORST_END_AFTER_DEADLINE};
 use super::failure::{
     error_scope, is_undefined_table, sqlstate_subject, CancelRequestOutcome, CheckoutFailure,
     ConnectError, ConnectFailure, ErrorScope, NotSentCause, RefusalCause, ServerState,
@@ -90,6 +90,7 @@ use super::transaction::{BEGIN_STATEMENT_NAME, COMMIT_STATEMENT_NAME, ROLLBACK_S
 use crate::broker::migrations::proof::{InstallLockHeld, SchemaChange};
 use crate::broker::retention_class_cache::RetentionClassCache;
 use crate::broker::send_defaults_cache::SendDefaultsCache;
+use crate::core::length::postgres_millis_setting;
 use crate::core::width::usize_of_u32;
 use crate::process_runtime::spawn_on_process_runtime;
 
@@ -435,6 +436,16 @@ pub(crate) struct PoolDeadlines {
 }
 
 impl PoolDeadlines {
+    /// The deadlines of a pool with no declared value: a unit of work for a
+    /// caller has the longest checkout wait of `plan` as its bound, and no
+    /// worker loop uses the pool.
+    pub(crate) fn of_plan(plan: &PoolPlan) -> PoolDeadlines {
+        PoolDeadlines {
+            caller_unit: plan.checkout_wait,
+            loop_work: LoopWork::NoLoops,
+        }
+    }
+
     fn caller_work_deadline(&self) -> WorkDeadline {
         WorkDeadline::caller_work(self.caller_unit)
     }
@@ -486,6 +497,17 @@ impl PoolDeadlines {
                 WorkDeadline::end_write(beat_interval, span_left)
             }
         }
+    }
+
+    /// The time that a transaction of the pool may stay idle between two
+    /// statements before the server ends its session: the longest unit of work
+    /// of the pool, and the longest end of a statement after its deadline. A
+    /// client that runs starts no statement after the deadline of its unit, so
+    /// only a client that stands still meets it.
+    fn idle_transaction_bound(&self) -> Duration {
+        self.caller_unit
+            .max(self.worker_parent_work_bound())
+            .saturating_add(WORST_END_AFTER_DEADLINE)
     }
 
     fn leaf_creation_deadline(&self, lock_wait: Duration, lock_steps: NonZeroU32) -> WorkDeadline {
@@ -596,6 +618,7 @@ pub(crate) struct CoreManager {
     max_age: ConnectionAge,
     protocol: StatementProtocol,
     home: ConnectionHome,
+    idle_transaction_bound: Duration,
 }
 
 impl Manager for CoreManager {
@@ -615,7 +638,13 @@ impl Manager for CoreManager {
         let abort = driver.abort_handle();
         // Dropping the wrapper on a failed setup aborts the driver task.
         let client = ClientWrapper::new(client, driver);
-        set_up_session(&client, self.protocol, &self.plan).await?;
+        set_up_session(
+            &client,
+            self.protocol,
+            &self.plan,
+            self.idle_transaction_bound,
+        )
+        .await?;
         Ok(CoreConnection {
             client,
             driver: abort,
@@ -659,9 +688,25 @@ impl Manager for CoreManager {
     }
 }
 
-/// Runs [`KEPT_SESSION_SETUP_SQL`] on a new connection of a pool that keeps
-/// its session, within the plan's connection attempt bound. A pool in
-/// PgBouncer transaction mode runs nothing.
+/// The text that sets `idle_in_transaction_session_timeout` of a kept session to
+/// `bound`. A shorter value that the server, the database, the role or the URL gives
+/// stays: `0` is no limit. A client that stands still inside a transaction keeps its
+/// socket open, so without this setting the server keeps the locks of the
+/// transaction until the process ends.
+fn idle_transaction_setup_sql(bound: Duration) -> String {
+    let bound = postgres_millis_setting(bound);
+    format!(
+        "SELECT set_config('idle_in_transaction_session_timeout', '{bound}', false) \
+         WHERE current_setting('idle_in_transaction_session_timeout')::interval \
+               NOT BETWEEN interval '1 ms' AND interval '{bound}'"
+    )
+}
+
+/// Runs [`KEPT_SESSION_SETUP_SQL`] and sets the bound of an idle transaction
+/// ([`idle_transaction_setup_sql`]) on a new connection of a pool that keeps
+/// its session, in one script, within the plan's connection attempt bound. A
+/// pool in PgBouncer transaction mode runs nothing: there each `BEGIN` sets the
+/// bound ([`TransactionCommand::text`]).
 ///
 /// Errors: [`ConnectFailure::SessionSetupFailed`] when the statement fails,
 /// [`ConnectFailure::TimedOut`] when it does not end within the bound. The
@@ -670,22 +715,24 @@ async fn set_up_session(
     client: &ClientWrapper,
     protocol: StatementProtocol,
     plan: &ConnectPlan,
+    idle_transaction_bound: Duration,
 ) -> Result<(), ConnectError> {
     match protocol {
         StatementProtocol::UnnamedOnly => Ok(()),
         StatementProtocol::PreparedPerConnection => {
             let bound = plan.attempt_bound();
-            let cause =
-                match tokio::time::timeout(bound, client.batch_execute(KEPT_SESSION_SETUP_SQL))
-                    .await
-                {
-                    Ok(Ok(())) => return Ok(()),
-                    Ok(Err(error)) => ConnectFailure::SessionSetupFailed {
-                        statement: KEPT_SESSION_SETUP_SQL,
-                        error,
-                    },
-                    Err(_elapsed) => ConnectFailure::TimedOut { bound },
-                };
+            let script = format!(
+                "{KEPT_SESSION_SETUP_SQL}; {}",
+                idle_transaction_setup_sql(idle_transaction_bound)
+            );
+            let cause = match tokio::time::timeout(bound, client.batch_execute(&script)).await {
+                Ok(Ok(())) => return Ok(()),
+                Ok(Err(error)) => ConnectFailure::SessionSetupFailed {
+                    statement: KEPT_SESSION_SETUP_SQL,
+                    error,
+                },
+                Err(_elapsed) => ConnectFailure::TimedOut { bound },
+            };
             Err(ConnectError {
                 masked_url: plan.masked_url().clone(),
                 cause,
@@ -978,7 +1025,8 @@ impl CorePool {
     /// ([`KeptOpen::Connections`]) also starts the task that opens them
     /// (`keep_open`), on the process runtime.
     pub fn new(plan: PoolPlan, connect: Arc<ConnectPlan>) -> CorePool {
-        CorePool::with_home(plan, connect, ConnectionHome::ProcessRuntime)
+        let deadlines = PoolDeadlines::of_plan(&plan);
+        CorePool::with_home(plan, connect, ConnectionHome::ProcessRuntime, deadlines)
     }
 
     /// Builds a pool whose connections open and run on the runtime of the
@@ -991,7 +1039,8 @@ impl CorePool {
     /// defect of the caller, since no runtime of the checkouts runs when the
     /// pool is built.
     pub(crate) fn on_checkout_runtime(plan: PoolPlan, connect: Arc<ConnectPlan>) -> CorePool {
-        CorePool::with_home(plan, connect, ConnectionHome::CheckoutRuntime)
+        let deadlines = PoolDeadlines::of_plan(&plan);
+        CorePool::with_home(plan, connect, ConnectionHome::CheckoutRuntime, deadlines)
     }
 
     /// A pool of one connection beside this one: the same server, settings and
@@ -1007,20 +1056,36 @@ impl CorePool {
             },
             ..self.plan
         };
-        CorePool::on_checkout_runtime(plan, Arc::clone(&self.connect))
-            .with_loop_work(self.deadlines.loop_work)
-            .with_unit_bound(self.deadlines.caller_unit)
+        let home = ConnectionHome::CheckoutRuntime;
+        CorePool::with_home(plan, Arc::clone(&self.connect), home, self.deadlines)
             .counting_evictions_in(Arc::clone(&self.evictions))
     }
 
-    /// [`CorePool::new`] with the connections on `home`.
-    fn with_home(plan: PoolPlan, connect: Arc<ConnectPlan>, home: ConnectionHome) -> CorePool {
+    /// [`CorePool::new`] with the deadlines of its units of work. The bound of an
+    /// idle transaction of its sessions follows from them, so they are known
+    /// before the first connection opens.
+    pub(crate) fn with_deadlines(
+        plan: PoolPlan,
+        connect: Arc<ConnectPlan>,
+        deadlines: PoolDeadlines,
+    ) -> CorePool {
+        CorePool::with_home(plan, connect, ConnectionHome::ProcessRuntime, deadlines)
+    }
+
+    /// [`CorePool::with_deadlines`] with the connections on `home`.
+    fn with_home(
+        plan: PoolPlan,
+        connect: Arc<ConnectPlan>,
+        home: ConnectionHome,
+        deadlines: PoolDeadlines,
+    ) -> CorePool {
         let manager = CoreManager {
             plan: Arc::clone(&connect),
             idle_ping: plan.idle_ping,
             max_age: plan.max_age,
             protocol: plan.protocol,
             home,
+            idle_transaction_bound: deadlines.idle_transaction_bound(),
         };
         let config = PoolConfig {
             max_size: usize_of_u32(plan.sizing.size()),
@@ -1046,10 +1111,7 @@ impl CorePool {
         start_keeper(&pool, &plan, home);
         CorePool {
             pool,
-            deadlines: PoolDeadlines {
-                caller_unit: plan.checkout_wait,
-                loop_work: LoopWork::NoLoops,
-            },
+            deadlines,
             plan,
             connect,
             gate,
@@ -1070,22 +1132,6 @@ impl CorePool {
 
     pub fn role(&self) -> PoolRole {
         self.plan.role
-    }
-
-    /// The pool with the loop work that it serves ([`LoopWork`]). Builds
-    /// nothing: no connection has opened for the loop work to matter.
-    pub(crate) fn with_loop_work(mut self, loop_work: LoopWork) -> CorePool {
-        self.deadlines.loop_work = loop_work;
-        self
-    }
-
-    /// The pool with the bound `unit` for each unit of work for a caller. A
-    /// new pool has its longest checkout wait ([`PoolPlan::checkout_wait`]) as
-    /// that bound. The wait for a connection keeps its own bound. Builds
-    /// nothing: no unit has started yet.
-    pub(crate) fn with_unit_bound(mut self, unit: Duration) -> CorePool {
-        self.deadlines.caller_unit = unit;
-        self
     }
 
     /// The pool, counting its evictions for a payload above the limit in
@@ -1861,8 +1907,8 @@ impl PooledConnection {
         self.before_statement(name).await?;
         let bounding = self.bounding(name, deadline)?;
         self.start_run();
-        let outcome =
-            run_bounded(run_command(&self.pooled().client, command.sql()), bounding).await;
+        let text = command.text(self.protocol, deadline);
+        let outcome = run_bounded(run_command(&self.pooled().client, &text), bounding).await;
         #[cfg(not(test))]
         let answer = self.settle(name, outcome);
         #[cfg(test)]
@@ -2643,6 +2689,9 @@ where
 
 #[cfg(test)]
 mod eviction_tests;
+
+#[cfg(test)]
+mod idle_transaction_tests;
 
 #[cfg(test)]
 mod leaf_statement_tests;

@@ -185,6 +185,56 @@ async fn the_body_of_a_database_step_has_the_settings_of_the_server_and_its_end_
     }
 }
 
+/// The limits that the body of a step reads: of a statement, of a wait for a lock, and of the
+/// code between two statements.
+const READ_LIMITS: &str = "SELECT concat_ws(' ', current_setting('statement_timeout'), \
+     current_setting('lock_timeout'), current_setting('idle_in_transaction_session_timeout'))";
+
+/// The session of a step has a bound for an idle transaction, and the code of a body may take
+/// longer than it: the body gets its own bound, above its budget, so the watchdog ends it first.
+#[tokio::test]
+async fn the_code_of_a_body_may_run_for_its_whole_budget_between_two_statements() {
+    let fx = DurableFixture::new().await;
+    let _run = fx.start_parent(b"{}").await;
+    let target = database_target(&fx);
+    let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let (seen, mut read) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let options = long_wake_up(&fx);
+    let ended = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &begun,
+        &options,
+        move |ctx| {
+            Box::pin(async move {
+                let config = DatabaseStepConfig {
+                    step_timeout: Some(std::time::Duration::from_secs(3)),
+                    ..DatabaseStepConfig::default()
+                };
+                let _step = ctx
+                    .database_step(&target, "work.db", b"{}".to_vec(), config, &[], |mut tx| {
+                        let seen = seen.clone();
+                        Box::pin(async move {
+                            let rows = tx.query_sql("read_limits", READ_LIMITS, &[], &[]).await?;
+                            let limits: String = rows.rows.first().expect("one row").get(0);
+                            seen.send(limits).expect("the test reads");
+                            Ok(b"\"done\"".to_vec())
+                        })
+                    })
+                    .await?;
+                Ok(DurableBodyResult::Completed(b"\"ok\"".to_vec()))
+            })
+        },
+    )
+    .await;
+    assert!(ended.is_ok(), "{ended:?}");
+    assert_eq!(
+        read.try_recv().expect("the limits of the body"),
+        "3s 3s 13s",
+        "the budget of 3 s for a statement and a lock, and 10 s more for the code"
+    );
+}
+
 /// Which object each name without a schema means on the session that runs it, and whether that is
 /// the one of horsies.
 static NAMES_ON_THE_SESSION: TypedStatement = TypedStatement::new(
