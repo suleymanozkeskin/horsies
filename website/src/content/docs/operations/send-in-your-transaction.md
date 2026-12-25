@@ -61,6 +61,14 @@ A call that is cancelled (a timeout, a cancelled `asyncio` task) has no outcome:
 
 The rule is the same for `tx` in a database step. After a failed call, a later statement or call of the body fails too, and the writes of the attempt do not commit.
 
+## Isolation Level
+
+The calls run in your transaction, so they take its isolation level. Begin it at READ COMMITTED, the default of PostgreSQL. horsies sets the level of its own transactions itself.
+
+At REPEATABLE READ or SERIALIZABLE, PostgreSQL can refuse a call with the SQLSTATE `40001`, when another transaction changed a row that the call needs. The call then gives `NotSent(CallerTransactionFailed)`, or the same reason of its own outcome. Roll back and run the whole transaction again.
+
+`horsies check --live` gives the finding `SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED` when a transaction that names no level gets another one.
+
 ## Example: The Order and Its Receipt Commit Together
 
 `place_order` inserts an order and sends the task that issues the receipt, in one transaction. `place_order_once` sends with a key, which is held, and reads the answer after the commit.
