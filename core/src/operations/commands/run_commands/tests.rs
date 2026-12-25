@@ -143,13 +143,6 @@ fn one_task_graph() -> crate::workflow_engine::graph_runtime::GraphBlueprint {
     }
 }
 
-fn stored_answer_text(refusal: &crate::refusal::Refusal) -> String {
-    let RefusalKind::OutcomeUnknown { lost_call } = &refusal.kind else {
-        panic!("expected OutcomeUnknown, met {:?}", refusal.kind)
-    };
-    lost_call.text().as_str().to_owned()
-}
-
 /// The run ids of an `OutcomeUnknowable` failure.
 fn unknowable_ids(failure: Failure) -> Vec<RunId> {
     let RefusalKind::OutcomeUnknowable { run_ids } = failure_kind(failure) else {
@@ -281,7 +274,8 @@ async fn a_body_cancels_another_task_run_through_its_attempt_handle_and_not_its_
 }
 
 #[tokio::test]
-async fn a_lost_reply_of_a_cancel_answers_its_record_and_the_repeat_answers_the_stored_answer() {
+async fn a_lost_reply_of_a_cancel_names_the_same_call_and_the_same_command_answers_the_stored_answer(
+) {
     let fx = TaskSendFixture::new().await;
     let on = app_on(fx.pool.url()).await;
     let run = send_plain(&fx, "lost").await;
@@ -289,11 +283,7 @@ async fn a_lost_reply_of_a_cancel_answers_its_record_and_the_repeat_answers_the_
     let hooks = Arc::new(LostReplyHooks::default());
     hooks.arm(CallName::CancelRun);
     let lost = refusal_of(run_under(&on, op.clone(), &seam_of(&hooks)).await);
-    let text = stored_answer_text(&lost);
-    assert!(
-        text.starts_with("ou_"),
-        "the record is an outcome unknown text form"
-    );
+    assert_eq!(lost.kind, RefusalKind::OutcomeUnknownReadsTheState);
     let repaired = run_repeat(&on, op).await.expect("the repeat answers");
     assert_eq!(repaired.effect(), CommandEffect::AlreadyApplied);
 }
@@ -545,7 +535,8 @@ async fn the_command_of_a_body_on_its_own_workflow_run_form_is_refused_with_comm
 }
 
 #[tokio::test]
-async fn a_lost_reply_of_a_pause_answers_its_record_and_the_repeat_answers_the_stored_answer() {
+async fn a_lost_reply_of_a_pause_names_the_same_call_and_the_same_command_answers_the_stored_answer(
+) {
     let h = workflow_harness().await;
     let on = app_on(h.db.url()).await;
     let run = h.start_graph("wf.main", 1, b"{}").await;
@@ -553,7 +544,7 @@ async fn a_lost_reply_of_a_pause_answers_its_record_and_the_repeat_answers_the_s
     let hooks = Arc::new(LostReplyHooks::default());
     hooks.arm(CallName::PauseWorkflowRun);
     let lost = refusal_of(run_under(&on, op.clone(), &seam_of(&hooks)).await);
-    assert!(matches!(lost.kind, RefusalKind::OutcomeUnknown { .. }));
+    assert_eq!(lost.kind, RefusalKind::OutcomeUnknownReadsTheState);
     let repaired = run_repeat(&on, op).await.expect("the repeat answers");
     assert_eq!(repaired.effect(), CommandEffect::AlreadyApplied);
 }
@@ -572,10 +563,7 @@ fn run() -> RunId {
 }
 
 fn site() -> crate::operations::CallSite {
-    crate::operations::commands::support::command_site(
-        CallName::PauseWorkflowRun,
-        crate::operations::LostReplyRepair::CallAgain,
-    )
+    crate::operations::commands::support::command_site(CallName::PauseWorkflowRun)
 }
 
 #[test]
@@ -683,7 +671,7 @@ fn every_reason_that_a_run_is_absent_has_its_class() {
 }
 
 #[test]
-fn a_lost_commit_reply_of_a_command_answers_its_record_from_the_repeat_site() {
+fn a_lost_commit_reply_of_a_command_says_that_the_same_call_reads_the_state() {
     let lost = StatementFailure::OutcomeUnknown {
         statement: "commit",
         cause: UnknownOutcomeCause::NoReplyWithinBound {
@@ -701,7 +689,7 @@ fn a_lost_commit_reply_of_a_command_answers_its_record_from_the_repeat_site() {
     };
     assert_eq!(
         failure_kind(error.failure(&site())),
-        RefusalKind::OutcomeUnknownCallAgain
+        RefusalKind::OutcomeUnknownReadsTheState
     );
 }
 
