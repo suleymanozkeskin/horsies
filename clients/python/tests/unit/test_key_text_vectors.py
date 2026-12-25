@@ -58,7 +58,7 @@ class _Region(enum.StrEnum):
         pytest.param({'key': _Region.NORTH}, id='enum-member'),
         pytest.param(_DataclassInput(key='north', other=1), id='dataclass'),
         pytest.param(_ModelInput(key='north', other=1), id='pydantic-model'),
-        pytest.param(EncodedValue('{"key":"north","other":1}'), id='encoded-value'),
+        pytest.param(EncodedValue('{"key":"north","other":1}', 25), id='encoded-value'),
     ],
 )
 def test_the_key_is_the_field_in_the_json_form_of_each_kind_of_input(value: object) -> None:  # SAFETY: the inputs of the cases have no common type
@@ -67,7 +67,7 @@ def test_the_key_is_the_field_in_the_json_form_of_each_kind_of_input(value: obje
     assert result.value == b'"north"'
 
 
-@pytest.mark.parametrize('value', [{'other': 1}, EncodedValue('{"other":1}'), 'north', 7])
+@pytest.mark.parametrize('value', [{'other': 1}, EncodedValue('{"other":1}', 11), 'north', 7])
 def test_an_input_without_the_key_field_is_refused_by_the_name_of_the_field(value: object) -> None:  # SAFETY: the inputs of the cases have no common type
     result = limit_key_json(_KEYED, value, 'test')
     assert isinstance(result, Err), result
