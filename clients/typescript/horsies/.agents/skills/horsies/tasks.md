@@ -87,6 +87,7 @@ Rules of a definition:
 | `h.map(value)` | `ReadonlyMap<string, V>`; entry order is kept | JSON object |
 
 - `h.date()` does not exist. A `Date` holds milliseconds, so it is not a schema value: use `h.instant()`.
+- Each time that a call gives (`sentAt`, `endedAt`, `at`, `fireTime`) is an `Instant`, never a `Date`. `a < b` compares two instants and `a.equals(b)` tests for the same time; `===` compares the objects. Take a difference with `a.epochMicroseconds - b.epochMicroseconds` (a `bigint`). `instanceof Date` is false for a fact.
 - A repeated key in stored JSON is refused when the value is read.
 - There is no schema for unions: build the value from these kinds.
 
@@ -273,7 +274,7 @@ async function sendCharge(app: Horsies): Promise<string> {
 - `SENT` (`run`, `alreadySent`): the run is committed. `run` is a typed `TaskRunRef`.
 - `NOT_SENT` (`reason`): nothing was written, and nothing will be. `reason.code` names the cause. `reason.retry` says what must change before a second try works.
 - `MAYBE_SENT` (`run`, `reason`): the reply was lost and the write may have committed. Never call `send` again. See `Lost replies`.
-- Options: `delay: Duration | Date`, `deadline: Deadline.firstAttempt({ startBy })` or `Deadline.everyAttempt({ startBy })`, `priority`, `retention`, `queue`.
+- Options: `delay: Duration | Date | Instant`, `deadline: Deadline.firstAttempt({ startBy })` or `Deadline.everyAttempt({ startBy })`, `priority`, `retention`, `queue`.
 - The library repeats a lost write inside the call, within `giveUpAfter` (5 s by default), always with the same run id.
   Only after that does a call give `NOT_...` or `MAYBE_...`.
 

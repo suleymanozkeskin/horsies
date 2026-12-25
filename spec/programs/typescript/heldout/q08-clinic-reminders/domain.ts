@@ -1,3 +1,5 @@
+import type { Instant } from "horsies";
+
 export interface VisitBookingRequest {
   readonly visitId: string;
   readonly patientPhone: string;
@@ -66,7 +68,7 @@ export type ScheduleReminderResult =
 
 export type ReminderStatus =
   | { readonly kind: "SENT"; readonly providerMessageId: string; readonly sentAt: Date }
-  | { readonly kind: "EXPIRED"; readonly cause: string; readonly expiredAt: Date }
+  | { readonly kind: "EXPIRED"; readonly cause: string; readonly expiredAt: Instant }
   | { readonly kind: "FAILED"; readonly reason: string }
   | { readonly kind: "CANCELLED"; readonly cause: string }
   | { readonly kind: "PENDING"; readonly state: string }

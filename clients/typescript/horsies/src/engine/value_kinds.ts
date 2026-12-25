@@ -215,6 +215,18 @@ class InstantValue implements InstantType {
     return new Date(Number(floorDivide(this.epochMicroseconds, 1000n)));
   }
 
+  equals(other: InstantType): boolean {
+    return this.epochMicroseconds === other.epochMicroseconds;
+  }
+
+  valueOf(): bigint {
+    return this.epochMicroseconds;
+  }
+
+  toString(): string {
+    return instantText(this);
+  }
+
   toJSON(): string {
     return instantText(this);
   }

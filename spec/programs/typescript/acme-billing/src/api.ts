@@ -260,7 +260,7 @@ export async function cancelInvoice(runId: string, note: string): Promise<Reply>
   switch (ended.kind) {
     case "END_REQUEST_RECORDED":
     case "EARLIER_END_REQUEST_KEPT":
-      return { status: 202, body: { status: "end requested", window_ends_at: ended.windowEndsAt.toISOString() } };
+      return { status: 202, body: { status: "end requested", window_ends_at: ended.windowEndsAt.toJSON() } };
     case "NOT_APPLIED":
     case "MAYBE_APPLIED":
       return replyFor(ended.reason);

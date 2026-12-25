@@ -1,3 +1,5 @@
+import type { Instant } from "horsies";
+
 export interface SubscriptionStateInput {
   readonly customerId: string;
   readonly activePlanId: string | undefined;
@@ -91,7 +93,7 @@ export type SignalOrStartOutcome =
   | { readonly kind: "REFUSED"; readonly reason: string };
 
 export type CustomerRunLookup =
-  | { readonly kind: "OPEN"; readonly runId: string; readonly state: string; readonly deadline: Date | undefined }
+  | { readonly kind: "OPEN"; readonly runId: string; readonly state: string; readonly deadline: Instant | undefined }
   | { readonly kind: "ENDED"; readonly runId: string; readonly end: string }
   | { readonly kind: "NO_LONGER_KEPT"; readonly runId: string }
   | { readonly kind: "NO_ACTIVE_KEY_ROW"; readonly detail: string }

@@ -169,7 +169,7 @@ Two services on one database have two set names. A worker that starts deletes on
 | `SchedulePattern.monthly({ day, hour, minute })` | Once a month. A month with fewer days has no fire time for `day`. |
 | `SchedulePattern.cron(expression)` | By a five-field cron expression, at most 255 bytes. |
 
-`pattern.fireTimes({ timezone, start, end, limit })` lists the fire times in `[start, end)`. It reads no clock and no database. `limit` is 1 to 10,000. The answer is `OK` with a list of `Date` values, or `ERR` with an `InvalidCall` and a closed code.
+`pattern.fireTimes({ timezone, start, end, limit })` lists the fire times in `[start, end)`. It reads no clock and no database. `limit` is 1 to 10,000. `start` and `end` are each a `Date` or an `Instant`. The answer is `OK` with a list of [`Instant`](/horsies/typescript/tasks/wire-types/#times) values, or `ERR` with an `InvalidCall` and a closed code.
 
 `preview.ts`:
 
@@ -194,7 +194,7 @@ for (const [label, start, end] of [
   }
   console.log(label);
   for (const moment of times.value) {
-    console.log("  ", moment.toISOString());
+    console.log("  ", String(moment));
   }
 }
 
@@ -204,7 +204,7 @@ const weekly = SchedulePattern.weekly({ days: ["MONDAY", "FRIDAY"], hour: 9, min
   end: new Date("2026-12-29T00:00:00Z"),
   limit: 10,
 });
-console.log("weekly:", weekly.kind === "OK" ? weekly.value.map((moment) => moment.toISOString()).join(" ") : weekly.error.code);
+console.log("weekly:", weekly.kind === "OK" ? weekly.value.map(String).join(" ") : weekly.error.code);
 
 const bad = SchedulePattern.cron("0 0 31 2 *").fireTimes({
   timezone: "UTC",
@@ -224,13 +224,13 @@ console.log("unknown zone:", zone.kind === "ERR" ? zone.error.code : zone.kind);
 
 ```text
 summer time starts
-   2027-03-27T01:30:00.000Z
-   2027-03-29T00:30:00.000Z
+   2027-03-27T01:30:00Z
+   2027-03-29T00:30:00Z
 winter time starts
-   2027-10-30T00:30:00.000Z
-   2027-10-31T00:30:00.000Z
-   2027-11-01T01:30:00.000Z
-weekly: 2026-12-18T09:00:00.000Z 2026-12-21T09:00:00.000Z 2026-12-25T09:00:00.000Z 2026-12-28T09:00:00.000Z
+   2027-10-30T00:30:00Z
+   2027-10-31T00:30:00Z
+   2027-11-01T01:30:00Z
+weekly: 2026-12-18T09:00:00Z 2026-12-21T09:00:00Z 2026-12-25T09:00:00Z 2026-12-28T09:00:00Z
 cron that never fires: TEXT_FORM_MALFORMED
 unknown zone: TIME_ZONE_MISSING
 ```
@@ -321,7 +321,7 @@ try {
   const made = await app.schedules.create({ ...hourly(15, 1), reason: "ops asked for an hourly digest" });
   switch (made.kind) {
     case "SCHEDULE_CREATED":
-      console.log(`created ${made.name}, first fire ${made.firstFireAt.toISOString()}`);
+      console.log(`created ${made.name}, first fire ${made.firstFireAt}`);
       break;
     case "SCHEDULE_NAME_TAKEN":
       console.log("digest_hourly exists already");
@@ -348,10 +348,10 @@ try {
   const fired = await app.schedules.fire("digest_hourly", { fireTime: nextHour, reason: "send it now" });
   switch (fired.kind) {
     case "FIRED":
-      console.log(`fired ${fired.fireTime.toISOString()} as ${fired.run.id.toText()}`);
+      console.log(`fired ${fired.fireTime} as ${fired.run.id.toText()}`);
       break;
     case "ALREADY_FIRED":
-      console.log(`fire time ${fired.fireTime.toISOString()} had fired already as ${fired.run.id.toText()}`);
+      console.log(`fire time ${fired.fireTime} had fired already as ${fired.run.id.toText()}`);
       break;
     case "NOT_FIRED":
     case "MAYBE_FIRED":
@@ -373,11 +373,11 @@ try {
 ```
 
 ```text
-created digest_hourly, first fire 2026-12-18T14:15:00.000Z
+created digest_hourly, first fire 2026-12-18T14:15:00Z
 change: APPLIED
 pause: APPLIED
 resume: APPLIED
-fired 2026-12-18T14:45:00.000Z as tr_AQEBoomdCeB5LpkpIwAH12sxxlNVGg
+fired 2026-12-18T14:45:00Z as tr_AQEBoomdCeB5LpkpIwAH12sxxlNVGg
 refused: SCHEDULE_OWNED_BY_CODE
 remove: APPLIED
 ```

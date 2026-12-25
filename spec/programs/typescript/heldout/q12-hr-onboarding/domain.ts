@@ -1,3 +1,5 @@
+import type { Instant } from "horsies";
+
 export interface HireOnboardingRequest {
   readonly hireId: string;
   readonly fullName: string;
@@ -24,7 +26,7 @@ export type StartOnboardingOutcome =
   | { readonly kind: "REFUSED"; readonly reason: string };
 
 export type ControlOutcome =
-  | { readonly kind: "APPLIED"; readonly appliedAt: Date }
+  | { readonly kind: "APPLIED"; readonly appliedAt: Instant }
   | { readonly kind: "ALREADY_IN_TARGET_STATE" }
   | { readonly kind: "REFUSED"; readonly reason: string };
 

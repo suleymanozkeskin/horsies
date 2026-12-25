@@ -24,7 +24,7 @@ export async function unblockRun(
   const origin = lostReply ? " after a lost reply" : "";
   switch (result.kind) {
     case "APPLIED":
-      return `unblocked${origin} at ${result.appliedAt.toISOString()}`;
+      return `unblocked${origin} at ${result.appliedAt}`;
     case "ALREADY_IN_TARGET_STATE":
       return `already in the unblocked state${origin}`;
     case "NOT_APPLIED":

@@ -1,3 +1,5 @@
+import type { Instant } from "horsies";
+
 export interface DisputeRequest {
   readonly disputeId: string;
   readonly orderId: string;
@@ -22,7 +24,7 @@ export interface DisputeOutcome {
 }
 
 export type EndRequestOutcome =
-  | { readonly kind: "RECORDED"; readonly windowEndsAt: Date; readonly earlierRequestKept: boolean }
+  | { readonly kind: "RECORDED"; readonly windowEndsAt: Instant; readonly earlierRequestKept: boolean }
   | { readonly kind: "ALREADY_ENDED"; readonly end: string }
   | { readonly kind: "REFUSED"; readonly reason: string };
 

@@ -26,8 +26,8 @@
 // TypeScript forms:
 // - TypeScript types vanish at run time, so a definition carries run-time schemas built with `h`. `h.infer<typeof X>`
 //   is the type of the schema (or the error definition) `X`, so each type is written once.
-// - Closed choices are string-literal unions. A timestamp is a `Date`. A length of time is a `Duration`. A time zone is
-//   an IANA name, checked at the boundary.
+// - Closed choices are string-literal unions. A time that a call gives is an `Instant`; a time argument
+//   is a `Date` or an `Instant`. A length of time is a `Duration`. A time zone is an IANA name, checked at the boundary.
 // - A signal payload is a plain object, so a signal call names the signal and the payload apart.
 // - Write the return type of a body (`async (ctx, input): Promise<WorkflowResult<O, E>> => ...`): then a declared
 //   error that a step gets later fails the check on the line of the short form, not on the `implement` line.
@@ -3431,6 +3431,12 @@ export interface Instant {
   readonly epochMicroseconds: bigint;
   /** The `Date` of the instant: the microseconds below one millisecond are dropped (rounded down). */
   toDate(): Date;
+  /** Whether both are the same instant. `==` and `===` compare the two objects, as for a `Date`. */
+  equals(other: Instant): boolean;
+  /** The microseconds since the epoch, so that `<`, `<=`, `>` and `>=` compare two instants. */
+  valueOf(): bigint;
+  /** The text of `toJSON()`. */
+  toString(): string;
   /** The stored text form (`2026-08-12T09:10:12.654321Z`), so that `JSON.stringify` of a value writes the instant as text. */
   toJSON(): string;
 }
@@ -3665,7 +3671,7 @@ export declare const Retry: {
 };
 
 /** The latest time at which an attempt of a task run may begin. A `Duration` counts from the due time of the run; a
- * `Date` is that time. */
+ * `Date` or an `Instant` is that time. */
 export interface Deadline {
   readonly [brand]: "Deadline";
 }

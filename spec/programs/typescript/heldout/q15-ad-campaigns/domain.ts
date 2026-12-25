@@ -1,3 +1,5 @@
+import type { Instant } from "horsies";
+
 export interface CampaignReportRequest {
   readonly batchId: string;
   readonly campaignId: string;
@@ -70,7 +72,7 @@ export type DeferredBatchOutcome =
 export interface LimitEntryView {
   readonly runId: string;
   readonly state: string;
-  readonly sentAt: Date;
+  readonly sentAt: Instant;
   readonly approximateSlot: "HOLDER" | "WAITER";
 }
 

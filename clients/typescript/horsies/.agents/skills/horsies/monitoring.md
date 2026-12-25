@@ -45,7 +45,7 @@ async function describe(app: Horsies, run: RunRefOf<typeof checkedJob>): Promise
       const state = read.value;
       const queue = state.queue.kind === "ON_QUEUE" ? state.queue.name : state.queue.kind;
 
-      return `${state.taskName} ${state.state.text} on ${queue} sent ${state.sentAt.toISOString()}`;
+      return `${state.taskName} ${state.state.text} on ${queue} sent ${state.sentAt}`;
     }
     case "NOT_READ":
       return `not read: ${read.reason.code} (retry: ${read.reason.retry})`;

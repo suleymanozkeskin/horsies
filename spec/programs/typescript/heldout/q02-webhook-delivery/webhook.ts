@@ -283,7 +283,7 @@ function toAuditRow(facts: AttemptFacts): AttemptAuditRow {
       claimedAt: facts.claimedAt,
       beganAt: facts.beganAt,
       status: "RELEASED_AT_DRAIN",
-      detail: `released at drain ${facts.releasedAt.toISOString()}`,
+      detail: `released at drain ${facts.releasedAt}`,
       endedAt: undefined,
     };
   }

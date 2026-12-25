@@ -181,6 +181,20 @@ joinedAt a text: INVALID_CALL INPUT_REFUSED
 | `h.enumOf([...])` | a union of the listed texts | One of a closed list of texts. |
 | `h.object({ ... })` | an object with those fields | A record with one schema per field. A required field that is missing is refused. A member that the schema does not name is refused too, at a send and at a read. |
 
+### Times
+
+Each time that a call gives is an `Instant`: `sentAt` of a run, `endedAt` of a reason, `at` of an event, the answer of `ctx.now()`. An `Instant` holds microseconds, as the database does. A `Date` holds only milliseconds. Each time argument takes a `Date` or an `Instant`.
+
+| Expression | Answer |
+|------------|--------|
+| `a < b`, `a <= b`, `a > b`, `a >= b` | Compares the two times. |
+| `a.equals(b)` | True when both are the same time. `a === b` compares the two objects, as for a `Date`. |
+| `a.epochMicroseconds - b.epochMicroseconds` | The difference in microseconds, a `bigint`. |
+| `String(a)`, `a.toJSON()` | The text `YYYY-MM-DDTHH:MM:SS[.ffffff]Z`. |
+| `a.toDate()` | The `Date`, with the part below one millisecond dropped. |
+
+The compiler refuses `a - b`. In a program without a type check, `a - b` is a `bigint` of microseconds, and a sum or a difference of that `bigint` and a number throws a `TypeError`.
+
 `h.infer<typeof schema>` gives the type of a schema. `h.infer<typeof Error>` gives the error value type of an error definition. Write a type once, from its schema, and use it in the body and in the code that sends.
 
 ## Schemas of Other Runs
