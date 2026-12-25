@@ -14,7 +14,7 @@ import pytest
 
 import horsies
 from tests.e2e import large_return_programs as programs
-from tests.e2e.large_return_programs import ROWS_PAST_EVERY_BOUND, ROWS_PAST_THE_BLOCK_LIMIT, Rows
+from tests.e2e.large_return_programs import RETURNS_AT_ONCE, ROWS_OF_EACH, ROWS_PAST_EVERY_BOUND, ROWS_PAST_THE_BLOCK_LIMIT, Rows
 from tests.e2e.test_six_programs_live_worker import _producer, _running_worker, _send_ready, _wait_for_live_worker
 
 APP = 'tests.e2e.large_return_programs:app'
@@ -78,6 +78,20 @@ async def test_a_return_above_the_value_limit_ends_result_too_large_and_the_smal
     end = await _end_beside_the_small_task(db_url, LABEL_PAST_THE_LIMIT)
     assert isinstance(end, horsies.NotCompleted), str(end)[:400]
     assert end.reason.code is horsies.BuiltInCode.RESULT_TOO_LARGE, end
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_each_of_the_runs_that_return_at_once_in_one_shared_child_completes(db_url: str) -> None:
+    async with _running_worker(APP, db_url):
+        async with _producer(programs.DEFINITIONS, db_url) as app:
+            await _wait_for_live_worker(app)
+            rows = Rows(ROWS_OF_EACH, SMALL_LABEL)
+            runs = await asyncio.gather(*(_sent(app, programs.many_rows, rows) for _ in range(RETURNS_AT_ONCE)))
+            ends = await asyncio.gather(*(app.wait(run, max_wait=WAIT) for run in runs))
+            attempts = [await _attempts_of(app, run) for run in runs]
+    assert [str(end)[:200] for end in ends if not isinstance(end, horsies.Completed)] == []
+    assert attempts == [1] * RETURNS_AT_ONCE
 
 
 @pytest.mark.e2e

@@ -21,6 +21,11 @@ ROWS_PAST_THE_BLOCK_LIMIT: Final[int] = 8_000
 """At least 8 s of encode in one step: a loop that does not turn for 5 s counts as blocked."""
 ROWS_PAST_EVERY_BOUND: Final[int] = 14_000
 """At least 14 s: more than `SHORT_TIMEOUT` and the 10 s that a child has to show progress after a return."""
+RETURNS_AT_ONCE: Final[int] = 16
+"""The seats of the shared child, and the runs that return at the same time."""
+ROWS_OF_EACH: Final[int] = 1_000
+"""At least 1 s for each of the runs, and 16 s for all of them: the last one passes `SHORT_TIMEOUT` and the 10 s that a child has
+to show progress, when it waits for the encode of every other run."""
 SHORT_TIMEOUT: Final[timedelta] = timedelta(seconds=1)
 LONG_TIMEOUT: Final[timedelta] = timedelta(minutes=2)
 NEIGHBOUR_RUNS: Final[float] = 12.0
@@ -55,6 +60,11 @@ async def shared_rows(attempt: horsies.AsyncAttempt, rows: Rows) -> horsies.Task
     return _made(rows)
 
 
+@horsies.task('lr_many', execution=horsies.Execution.SHARED, timeout=SHORT_TIMEOUT, retention=DAY)
+async def many_rows(attempt: horsies.AsyncAttempt, rows: Rows) -> horsies.TaskResult[list[SlowRow]]:
+    return _made(rows)
+
+
 @horsies.task('lr_thread', execution=horsies.Execution.SHARED, timeout=SHORT_TIMEOUT, retention=DAY)
 def thread_rows(attempt: horsies.Attempt, rows: Rows) -> horsies.TaskResult[list[SlowRow]]:
     return _made(rows)
@@ -72,7 +82,7 @@ async def neighbour(attempt: horsies.AsyncAttempt, input: None) -> horsies.TaskR
     return horsies.Ok(attempt.number)
 
 
-DEFINITIONS: Final[horsies.Definitions] = horsies.Definitions(tasks=(shared_rows, thread_rows, isolated_rows, neighbour))
+DEFINITIONS: Final[horsies.Definitions] = horsies.Definitions(tasks=(shared_rows, many_rows, thread_rows, isolated_rows, neighbour))
 
 
 def _app() -> horsies.AsyncHorsies:
@@ -81,7 +91,7 @@ def _app() -> horsies.AsyncHorsies:
         database=horsies.Database(url=environment.app_database_url()),
         worker=horsies.Worker(
             'large-returns',
-            shared_async=horsies.SharedAsyncProcesses(count=1, seats_per_process=4, max_drain_time=timedelta(seconds=5)),
+            shared_async=horsies.SharedAsyncProcesses(count=1, seats_per_process=RETURNS_AT_ONCE, max_drain_time=timedelta(seconds=5)),
             shared_thread=horsies.SharedThreadProcesses(count=1, seats_per_process=2, max_drain_time=timedelta(seconds=5)),
             isolated=horsies.IsolatedProcesses(count=1),
         ),
