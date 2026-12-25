@@ -11,10 +11,10 @@ use chrono::{DateTime, Utc};
 use horsies::{
     AttemptEnd, AttemptFacts, Client, DurableRunRef, EncodedError, EncodedErrorData, EncodedValue,
     EndHooksAnswer, GraphRunRef, HistoryRow, PageRequest, PublishedAnswer, Reason, RunFilter,
-    RunId, RunSummary, StepFacts, TaskRunEndReason, TaskRunId, TaskRunRef, TaskRunState,
-    TaskRunStateCode, TaskRunStatus, WaitAnswer, WaitError, WorkflowForm,
-    WorkflowRef as WorkflowRefTrait, WorkflowRunEndCause, WorkflowRunEvent, WorkflowRunId,
-    WorkflowRunState, WorkflowRunStatus, WorkflowRunSummary,
+    RunId, RunSummary, StepFacts, TaskRunEndReason, TaskRunFacts, TaskRunId, TaskRunRef,
+    TaskRunState, TaskRunStateCode, WaitAnswer, WaitError, WorkflowForm,
+    WorkflowRef as WorkflowRefTrait, WorkflowRunEndCause, WorkflowRunEvent, WorkflowRunFacts,
+    WorkflowRunId, WorkflowRunState, WorkflowRunSummary,
 };
 use serde_json::{Map, Value, json};
 
@@ -786,13 +786,13 @@ fn step_json(step: &StepFacts) -> Value {
     }
 }
 
-fn workflow_state_json(state: &WorkflowRunState) -> Value {
+fn workflow_state_json(state: &WorkflowRunFacts) -> Value {
     let (name, end) = match &state.state {
-        WorkflowRunStatus::Open(_) => ("WorkflowRunOpen", None),
-        WorkflowRunStatus::Paused(_) => ("WorkflowRunPaused", None),
-        WorkflowRunStatus::Quarantined(_) => ("WorkflowRunQuarantined", None),
-        WorkflowRunStatus::QuarantinedWhilePaused(_) => ("WorkflowRunQuarantinedWhilePaused", None),
-        WorkflowRunStatus::Ended(ended) => ("RunEnded", Some(ended.end)),
+        WorkflowRunState::Open(_) => ("WorkflowRunOpen", None),
+        WorkflowRunState::Paused(_) => ("WorkflowRunPaused", None),
+        WorkflowRunState::Quarantined(_) => ("WorkflowRunQuarantined", None),
+        WorkflowRunState::QuarantinedWhilePaused(_) => ("WorkflowRunQuarantinedWhilePaused", None),
+        WorkflowRunState::Ended(ended) => ("RunEnded", Some(ended.end)),
     };
     match end {
         Some(end) => json!({"state": name, "end": screaming(&format!("{end:?}"))}),
@@ -800,10 +800,10 @@ fn workflow_state_json(state: &WorkflowRunState) -> Value {
     }
 }
 
-fn task_state_json(state: &TaskRunState) -> Value {
+fn task_state_json(state: &TaskRunFacts) -> Value {
     match &state.state {
-        TaskRunStatus::Open(_) => json!({"state": "TaskRunOpen"}),
-        TaskRunStatus::Ended(ended) => json!({
+        TaskRunState::Open(_) => json!({"state": "TaskRunOpen"}),
+        TaskRunState::Ended(ended) => json!({
             "state": "RunEnded",
             "end": screaming(&format!("{:?}", ended.end)),
         }),

@@ -166,7 +166,7 @@ async def test_que_01_queues_claim_by_priority_pause_past_a_deadline_and_cap_wak
         assert sweep_end.value.detail == ','.join(['COMPLETED'] * len(SWEEP_PRIORITIES)), sweep_end
         assert rush_end.value.detail == ','.join(['COMPLETED'] * (URGENT_STEPS + 1)), rush_end
 
-        # TaskRunState.queue names each step's queue, the child graph's tasks on their own queue.
+        # TaskRunFacts.queue names each step's queue, the child graph's tasks on their own queue.
         sweep_numbers = [s.number for s in await inv.steps(app, sweep.run) if s.kind is horsies.StepKind.TASK]
         for number in sweep_numbers:
             assert await queue_of(app, sweep.run, number, prog.tasks['bulk_step']) == BULK_QUEUE

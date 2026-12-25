@@ -66,7 +66,7 @@ pub async fn describe(app: &Client, run: &TaskRunRef<Job, i64, JobError>) -> Str
 
 | Call | Gives |
 |---|---|
-| `app.state(&run)` | `Ok(TaskRunState)` or `Ok(WorkflowRunState)`: state, origin, times, deadline, idempotency key, limit place, trace id; a task adds the queue, the operation key and the priority; a workflow adds `allowed_commands`, version, form, pending version move. |
+| `app.state(&run)` | `Ok(TaskRunFacts)` or `Ok(WorkflowRunFacts)`: state, origin, times, deadline, idempotency key, limit place, trace id; a task adds the queue, the operation key and the priority; a workflow adds `allowed_commands`, version, form, pending version move. |
 | `app.input(&run)` | `Ok(input)`, typed from the ref. |
 | `app.attempts(&task_run)` | `Ok(Vec<AttemptFacts>)`: `Open`, `ReleasedAtDrain` or `Ended` (`end`, `ended_how`, exit facts). |
 | `app.steps(&workflow_run, PageRequest::first(n))` | `Ok(Page<StepFacts>)` of step facts: `Open`, `Ended`, `Skipped`, `Released`. |
@@ -78,8 +78,8 @@ pub async fn describe(app: &Client, run: &TaskRunRef<Job, i64, JobError>) -> Str
 | `app.workflow_run(&id)` | `EncodedWorkflowRunRef::DurableFunction(..)` or `Graph(..)`: the ref of a workflow run from its id alone (a log line, an event). |
 | `app.run_for_key(Definition::definition(), "key")` | `RunForKeyAnswer::Found(KeyedRun::Open(..) \| KeyedRun::Ended(..))` or `NoRunForKey`: the run that a `Once` key names. |
 
-States: a task run is `TaskRunStatus::Open(TaskRunOpen { code, .. })` with code `Waiting`, `WaitsForWorkflowRun`, `Claimed`, `Running`, `Cancelling`, or `TaskRunStatus::Ended(RunEnded { end, .. })`.
-A workflow run is `WorkflowRunStatus::Open` (`Active`, `Ending`), `Paused`, `Quarantined`, `QuarantinedWhilePaused` or `Ended`.
+States: a task run is `TaskRunState::Open(TaskRunOpen { code, .. })` with code `Waiting`, `WaitsForWorkflowRun`, `Claimed`, `Running`, `Cancelling`, or `TaskRunState::Ended(RunEnded { end, .. })`.
+A workflow run is `WorkflowRunState::Open` (`Active`, `Ending`), `Paused`, `Quarantined`, `QuarantinedWhilePaused` or `Ended`.
 `RunEnded.end` is `RunEndKind::Completed`, `Failed`, `Cancelled` or `DeadlinePassed`. A state has a text form: `OPEN RUNNING`, `ENDED COMPLETED`.
 
 Waits that read changes: `app.wait(&run, max_wait)` (the end), `app.wait_change(&run, max_wait)` and `app.wait_change_after(&run, &token, max_wait)` (workflow state),
@@ -189,7 +189,7 @@ A quarantined run is not failed. It waits for an operator. Read the reason, fix 
 ```rust
 use horsies::{
     CommandOutcome, DurableRunRef, QuarantineReason, WorkflowRunQuarantined, WorkflowRunQuarantinedWhilePaused,
-    WorkflowRunStatus,
+    WorkflowRunState,
 };
 
 pub async fn repair_if_quarantined(app: &Client, run: &DurableRunRef<Job, i64, JobError>) -> String {
@@ -198,9 +198,9 @@ pub async fn repair_if_quarantined(app: &Client, run: &DurableRunRef<Job, i64, J
         Err(reason) => return format!("not read: {}", reason.code()),
     };
     let quarantine = match state.state {
-        WorkflowRunStatus::Quarantined(WorkflowRunQuarantined { quarantine, .. })
-        | WorkflowRunStatus::QuarantinedWhilePaused(WorkflowRunQuarantinedWhilePaused { quarantine, .. }) => quarantine,
-        WorkflowRunStatus::Open(_) | WorkflowRunStatus::Paused(_) | WorkflowRunStatus::Ended(_) => {
+        WorkflowRunState::Quarantined(WorkflowRunQuarantined { quarantine, .. })
+        | WorkflowRunState::QuarantinedWhilePaused(WorkflowRunQuarantinedWhilePaused { quarantine, .. }) => quarantine,
+        WorkflowRunState::Open(_) | WorkflowRunState::Paused(_) | WorkflowRunState::Ended(_) => {
             return "not quarantined".to_owned();
         }
     };

@@ -13,9 +13,8 @@ use horsies::{
     CommandOutcome, Config, Database, DeferredCall, Definitions, EndedBy, Execution, HorsiesError,
     InvalidConfig, IsolatedProcesses, KeyedSendOutcome, KeyedSent, NoError, Once, Origin,
     OutboxTransaction, Reason, ReasonCode, Retry, RunEndKind, RunId, SendHeld, SendOutcome,
-    SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses, Task, TaskRunId, TaskRunRef,
-    TaskRunState, TaskRunStateCode, TaskRunStatus, TaskSpec, Telemetry, WaitAnswer, WaitError,
-    Worker,
+    SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses, Task, TaskRunFacts, TaskRunId,
+    TaskRunRef, TaskRunState, TaskRunStateCode, TaskSpec, Telemetry, WaitAnswer, WaitError, Worker,
 };
 use horsies_core::text_forms::{TaskRunIdText, TextFormError};
 use serde::{Deserialize, Serialize};
@@ -1099,16 +1098,16 @@ fn task_meta(name: &str) -> (u32, &'static str) {
     }
 }
 
-fn task_status_text(status: &TaskRunStatus) -> &'static str {
+fn task_status_text(status: &TaskRunState) -> &'static str {
     match status {
-        TaskRunStatus::Open(open) => match open.code {
+        TaskRunState::Open(open) => match open.code {
             horsies::TaskRunOpenCode::Waiting | horsies::TaskRunOpenCode::WaitsForWorkflowRun => {
                 "PENDING"
             }
             horsies::TaskRunOpenCode::Claimed => "CLAIMED",
             horsies::TaskRunOpenCode::Running | horsies::TaskRunOpenCode::Cancelling => "RUNNING",
         },
-        TaskRunStatus::Ended(ended) => match ended.end {
+        TaskRunState::Ended(ended) => match ended.end {
             RunEndKind::Completed => "COMPLETED",
             RunEndKind::Failed => "FAILED",
             RunEndKind::Cancelled => "CANCELLED",
@@ -1195,7 +1194,7 @@ fn normalize_attempt(fact: &AttemptFacts) -> Value {
     })
 }
 
-fn normalize_detail(raw_id: &str, state: &TaskRunState, attempts: &[AttemptFacts]) -> Value {
+fn normalize_detail(raw_id: &str, state: &TaskRunFacts, attempts: &[AttemptFacts]) -> Value {
     let status = task_status_text(&state.state);
     let normalized_attempts: Vec<Value> = attempts.iter().map(normalize_attempt).collect();
     let starts: Vec<_> = attempts.iter().filter_map(attempt_began_at).collect();
