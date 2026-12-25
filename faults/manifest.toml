@@ -1739,11 +1739,11 @@ cell = "cancel/lost-reply"
 guarantee = "cancel"
 client = "core"
 runner = "cargo"
-id = "horsies-core --exact operations::commands::run_commands::tests::a_lost_reply_of_a_cancel_answers_its_record_and_the_repeat_answers_the_stored_answer"
+id = "horsies-core --exact operations::commands::run_commands::tests::a_lost_reply_of_a_cancel_names_the_same_call_and_the_same_command_answers_the_stored_answer"
 requires = ["postgres-createdb"]
 kind = "LINK"
 cargo_target = "lib"
-note = "Core: the record of a lost cancel and the repeat that answers the stored answer."
+note = "Core: a lost cancel names the same call, and the same command answers the stored answer."
 
 [[entry]]
 cell = "cancel/lost-reply"

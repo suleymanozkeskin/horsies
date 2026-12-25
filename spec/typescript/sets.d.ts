@@ -5,14 +5,14 @@
 
 import type {
   ApplyRefused, ApplyRefusedFaults, BatchItemKeyConflict, BatchItemRefused, BatchItemRunLimitFull, BatchSent,
-  BatchSentOnCommit, BatchStarted, CallNotCommitted, CallNotCommittedYet, CallNotYetApplied, CallerTransactionFailed,
+  BatchSentOnCommit, BatchStarted, BatchStartedOnCommit, CallNotCommitted, CallNotCommittedYet, CallNotYetApplied, CallerTransactionFailed,
   DeployError, HeldRerun, HeldKeyedRerun, HeldSend, HeldBatchSend, HeldKeyedBatchSend, HeldKeyedSend, HeldStart,
   HeldBatchStart, HeldKeyedBatchStart, HeldKeyedStart, IdRangeClosed, InvalidCall, KeyConflict, MaybeBatchSent,
   MaybeBatchStarted, MaybeRerun, MaybeSent, MaybeSignaled, MaybeSignaledOrStarted, MaybeStarted, NotRead, NotRerun,
   NotSent, NotSignaled, NotSignaledOrStarted, NotStarted, OutcomeUnknowable, Rerun, RerunHeld, RerunOnCommit,
   RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunDroppedByRetention, RunLimitFull,
   RunNotFound, RunOfAnotherDefinition, SendBatchHeld, SendHeld, Sent, SentOnCommit, SignalHeld, SignalOrStartHeld,
-  SignalSent, Signaled, SignaledOpenRun, StartBatchHeld, StartHeld, Started, StartedWithSignal, TargetNotReadable,
+  SignalSent, Signaled, SignaledOpenRun, StartBatchHeld, StartHeld, Started, StartedOnCommit, StartedWithSignal, TargetNotReadable,
   TransientError, ValueErased,
 } from "./horsies.js";
 import type {
@@ -81,13 +81,13 @@ export type HeldKeyedBatchStartReason =
   | ValueErased
   | ApplyRefused<ApplyRefusedFaults>;
 export type TxStartOutcome<R = AnyWorkflowRunRef> =
-  | StartHeld<R, HeldStart<R>>
+  | StartedOnCommit<R>
   | NotStarted<TxStartReason>;
 export type TxKeyedStartOutcome<R = AnyWorkflowRunRef> =
   | StartHeld<R, HeldKeyedStart<R>>
   | NotStarted<TxKeyedStartReason>;
 export type TxBatchStartOutcome<R = AnyWorkflowRunRef> =
-  | StartBatchHeld<R, HeldBatchStart<R>>
+  | BatchStartedOnCommit<R>
   | NotStarted<TxBatchStartReason>;
 export type TxKeyedBatchStartOutcome<R = AnyWorkflowRunRef> =
   | StartBatchHeld<R, HeldKeyedBatchStart<R>>

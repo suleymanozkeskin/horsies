@@ -107,7 +107,7 @@ def open_app() -> Iterator[horsies.Horsies]:
 @pytest.mark.parametrize(
     'name',
     [
-        'send delay', 'send deadline', 'send key window', 'start deadline', 'wait task', 'wait workflow', 'wait_change',
+        'send delay', 'send start_by', 'send key window', 'start deadline', 'wait task', 'wait workflow', 'wait_change',
         'wait_published', 'wait_output', 'request_end', 'feed.register', 'feed.read', 'schedules.create',
     ],
 )

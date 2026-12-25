@@ -220,7 +220,7 @@ async def inputs(ctx: horsies.AsyncWorkflowContext, ask: Ask) -> horsies.Workflo
             answer = await ctx.signal_or_start(target, 1, Go(n=wrong_int), key=once)
         case 'send_delay':
             answer = await ctx.send(ok_task, Num(n=1), delay=NO_ZONE)
-        case 'send_deadline':
+        case 'send_start_by':
             answer = await ctx.send(ok_task, Num(n=1), start_by=horsies.FirstAttempt(NO_ZONE))
         case 'start_delay':
             answer = await ctx.start(target, 1, delay=NO_ZONE)
@@ -254,7 +254,7 @@ async def inputs(ctx: horsies.AsyncWorkflowContext, ask: Ask) -> horsies.Workflo
         ('signal_or_start_input', 'NotSignaledOrStarted INPUT_REFUSED input'),
         ('signal_or_start_payload', 'NotSignaledOrStarted PAYLOAD_REFUSED payload'),
         ('send_delay', 'NotSent TIME_ZONE_MISSING delay'),
-        ('send_deadline', 'NotSent TIME_ZONE_MISSING deadline'),
+        ('send_start_by', 'NotSent TIME_ZONE_MISSING start_by'),
         ('start_delay', 'NotStarted TIME_ZONE_MISSING delay'),
         ('send_long_delay', 'NotSent DURATION_OUT_OF_RANGE delay'),
         ('start_long_deadline', 'NotStarted DURATION_OUT_OF_RANGE deadline'),
