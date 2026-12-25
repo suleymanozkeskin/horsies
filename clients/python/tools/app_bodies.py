@@ -948,6 +948,15 @@ with the_one_serve_of_this_process():
 APP_BODIES[(_H, '__aenter__')] = 'return self'
 APP_BODIES[(_H, '__aexit__')] = '_ = (kind, error, trace)\nawait self._core.close_async()'
 APP_BODIES[(_H, 'close')] = 'await self._core.close_async()'
+APP_BODIES[(_H, 'with_give_up_after')] = '''\
+from horsies._give_up import give_up_micros
+
+app = AsyncHorsies(
+    self._core.with_give_up_after(give_up_micros(give_up_after)), self._definitions, self._database, self._worker, self._value_codec,
+)
+app._notice_handlers = self._notice_handlers
+app._ops = AsyncOps(app._core, self._worker, self._notice_handlers, _workflow_segment_limits(self._definitions))
+return app'''
 
 # ---------------------------------------------------------------------------------------------- caller transactions
 _TX_NOW = 'AsyncCallsNow'
@@ -1520,6 +1529,15 @@ with the_one_serve_of_this_process():
     return decode_serve_outcome(raw)'''
 BLOCKING_BODIES[('Horsies', '__exit__')] = '_ = (kind, error, trace)\nself._core.close_blocking()'
 BLOCKING_BODIES[('Horsies', 'close')] = 'self._core.close_blocking()'
+BLOCKING_BODIES[('Horsies', 'with_give_up_after')] = '''\
+from horsies._give_up import give_up_micros
+
+app = Horsies(
+    self._core.client.with_give_up_after(give_up_micros(give_up_after)), self._definitions, self._database, self._worker, self._value_codec,
+)
+app._notice_handlers = self._notice_handlers
+app._ops = Ops(app._core, self._worker, self._notice_handlers, _workflow_segment_limits(self._definitions))
+return app'''
 BLOCKING_BODIES[('Ops', 'web_ui')] = '''\
 from horsies.core.web import AsgiWebUi
 

@@ -76,12 +76,16 @@ def test_a_give_up_after_of_zero_is_not_refused_at_create() -> None:
 
 
 def test_the_lost_write_bound_is_a_client_setting_only() -> None:
-    """`create` takes `give_up_after`; no call of the app, its no-wait form or the blocking forms takes its own."""
+    """`create` takes `give_up_after`, and `with_give_up_after` gives the app with another one. No call of the app, its
+    no-wait form or the blocking forms takes its own."""
     for create in (horsies.AsyncHorsies.create, horsies.Horsies.create):
         assert 'give_up_after' in inspect.signature(create).parameters
+    for app in (horsies.AsyncHorsies, horsies.Horsies):
+        assert list(inspect.signature(app.with_give_up_after).parameters) == ['self', 'give_up_after']
     for cls in (horsies.AsyncHorsies, horsies.AsyncNoWaitApp, horsies.Horsies, horsies.NoWaitApp):
         for name, member in inspect.getmembers(cls, callable):
-            if name.startswith('_') or name == 'create':
+            # The two client settings of the bound; every other member is a call or a part of the app.
+            if name.startswith('_') or name in ('create', 'with_give_up_after'):
                 continue
             assert 'give_up_after' not in inspect.signature(member).parameters, f'{cls.__name__}.{name}'
 
