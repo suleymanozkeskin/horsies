@@ -33,7 +33,7 @@ use horsies_core::telemetry::logs::{FieldForm, IdField};
 
 use super::format::{current_format, record_line, spill_text};
 use super::forwarder;
-use super::levels::{LogThreshold, RecordLevel, WhenFull, LEVELS};
+use super::levels::{LevelSnapshot, LogThreshold, RecordLevel, WhenFull, LEVELS};
 use super::names::LoggerName;
 use super::subscriber::CoreSubscriber;
 
@@ -544,8 +544,14 @@ pub fn make_thread_default(dispatch: &tracing::Dispatch) {
 /// child loaded the program), and starts the log bridge. It never fails: when the forwarder
 /// cannot start, one line goes to stderr and the child keeps no log sink.
 pub fn child_log_setup() -> ChildLogSetup {
-    ChildLogSetup::Install(Box::new(|level: ChildLogLevel| {
-        LEVELS.store_default(child_threshold(level));
+    child_log_setup_on(&LEVELS)
+}
+
+/// [`child_log_setup`] with the thresholds that it sets. A test gives its own:
+/// [`LEVELS`] is the one of the process, and every test of it reads it.
+fn child_log_setup_on(levels: &'static LevelSnapshot) -> ChildLogSetup {
+    ChildLogSetup::Install(Box::new(move |level: ChildLogLevel| {
+        levels.store_default(child_threshold(level));
         if let Err(failure) = started_log() {
             let _write_failure_ignored = writeln!(
                 std::io::stderr(),
@@ -579,14 +585,15 @@ mod tests {
 
     #[test]
     fn the_child_setup_keeps_the_thresholds_of_the_program() {
-        LEVELS.store_chosen(LogThreshold::Error, &[]);
-        let setup = child_log_setup();
+        static LEVELS_OF_THIS_TEST: LevelSnapshot = LevelSnapshot::new();
+        LEVELS_OF_THIS_TEST.store_chosen(LogThreshold::Error, &[]);
+        let setup = child_log_setup_on(&LEVELS_OF_THIS_TEST);
         assert!(matches!(setup, ChildLogSetup::Install(_)));
         if let ChildLogSetup::Install(install) = setup {
             install(ChildLogLevel::Info);
         }
-        assert!(!LEVELS.enabled(LoggerName::Worker, RecordLevel::Info));
-        assert!(LEVELS.enabled(LoggerName::Worker, RecordLevel::Error));
+        assert!(!LEVELS_OF_THIS_TEST.enabled(LoggerName::Worker, RecordLevel::Info));
+        assert!(LEVELS_OF_THIS_TEST.enabled(LoggerName::Worker, RecordLevel::Error));
     }
 
     #[test]
