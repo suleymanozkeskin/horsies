@@ -162,7 +162,7 @@ def _seven_node_dag(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[int]
     check_inputs=(Num(n=1),),
 )
 def _deadline_ahead(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[int]:
-    only = g.task('only', ok_task, data, deadline=horsies.Deadline.first_attempt(timedelta(seconds=60)))
+    only = g.task('only', ok_task, data, start_by=horsies.FirstAttempt(timedelta(seconds=60)))
     return g.end(output=only, completes_when=horsies.AllOf(only))
 
 
@@ -418,7 +418,7 @@ async def test_a_task_with_a_deadline_that_is_still_ahead_runs_and_the_graph_com
         assert isinstance(task_run, horsies.TaskRunId)
         state = await runtime.app.state(horsies.TaskRunRef.of_id(task_run))
     assert isinstance(state, horsies.Found), state
-    assert state.value.deadline is not None
+    assert state.value.start_by is not None
 
 
 # --- failure ------------------------------------------------------------------------------------------------------

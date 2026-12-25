@@ -1,4 +1,4 @@
-"""Writes horsies/_outcomes.py and horsies/_codes.py from the spec projection stubs.
+"""Writes horsies/_outcomes.py, horsies/_codes.py and the two modules of the caller transaction sets from the spec stubs.
 
 The stubs name every outcome class as properties plus `__match_args__`. This tool turns each of them into a frozen
 dataclass with the same fields, and copies the type aliases and enums unchanged. The methods that carry behaviour
@@ -99,9 +99,9 @@ def docstring_of(cls: ast.ClassDef) -> str | None:
     return ast.get_docstring(cls, clean=False)
 
 
-def render_deferred_subclass(cls: ast.ClassDef) -> str:
-    """A per-verb deferred call: the base keeps the text and the decoder; the subclass names the run type."""
-    lines = ['@final', f'class {cls.name}{type_params_text(cls)}(DeferredCall):']
+def render_held_subclass(cls: ast.ClassDef) -> str:
+    """A per-verb held call: the base keeps the text and the decoder; the subclass names the run type."""
+    lines = ['@final', f'class {cls.name}{type_params_text(cls)}(HeldCall):']
     doc = docstring_of(cls)
     if doc is not None:
         lines.append(quote_docstring(doc))
@@ -293,8 +293,8 @@ def render_module(stub: Path, header: str, runtime_imports: str) -> str:
                 type_checking.append(ast.unparse(node))
             case ast.ClassDef() if is_enum(node):
                 body.append(ast.unparse(node))
-            case ast.ClassDef() if any(isinstance(b, ast.Name) and b.id == 'DeferredCall' for b in node.bases):
-                body.append(render_deferred_subclass(node))
+            case ast.ClassDef() if any(isinstance(b, ast.Name) and b.id == 'HeldCall' for b in node.bases):
+                body.append(render_held_subclass(node))
             case ast.ClassDef() if node.name not in outcome_methods.WHOLE_CLASSES and is_reason_class(node):
                 body.append(render_reason_class(node))
             case ast.ClassDef() if any(ast.unparse(d).startswith('dataclass') for d in node.decorator_list):
@@ -312,7 +312,7 @@ def render_module(stub: Path, header: str, runtime_imports: str) -> str:
             case _:
                 fail(f'unknown top-level node {type(node).__name__} at line {node.lineno}')
     if stub.name == '_outcomes.pyi':
-        # the held call keeps how its apply is read (`DeferredCall._decoder`), a type of `horsies.core.held_calls`
+        # the held call keeps how its apply is read (`HeldCall._decoder`), a type of `horsies.core.held_calls`
         type_checking.append('from horsies.core.held_calls import HeldApply')
     out.append('if TYPE_CHECKING:\n' + '\n'.join('    ' + line for line in '\n'.join(type_checking).splitlines()))
     out.append('\n\n'.join(body))
@@ -367,6 +367,11 @@ def main(argv: list[str]) -> int:
     outcomes = render_module(stubs / '_outcomes.pyi', header, RUNTIME_IMPORTS_OUTCOMES)
     codes_imports = 'from __future__ import annotations\n\nfrom enum import StrEnum\nfrom typing import TYPE_CHECKING, Literal\n'
     codes = render_module(stubs / '_codes.pyi', header, codes_imports)
+    alias_imports = 'from __future__ import annotations\n\nfrom typing import TYPE_CHECKING, Literal\n'
+    transaction_codes = render_module(stubs / '_transaction_codes.pyi', header, alias_imports)
+    # The stub has the same line: `_SignalTarget` and `_RerunSource` are parts of the outcomes that no module exports.
+    private_parts = header + '# pyright: reportPrivateUsage=false\n'
+    transaction_outcomes = render_module(stubs / '_transaction_outcomes.pyi', private_parts, 'from __future__ import annotations\n\nfrom typing import TYPE_CHECKING\n')
     reasons_imports = (
         'from __future__ import annotations\n\nfrom dataclasses import dataclass\n'
         'from enum import Enum, StrEnum\nfrom typing import TYPE_CHECKING, Literal, cast, final\n'
@@ -376,7 +381,11 @@ def main(argv: list[str]) -> int:
     (package / '_reasons.py').write_text(reasons)
     (package / '_outcomes.py').write_text(outcomes + runtime_names_of_aliases(outcomes, ('_reasons', '_codes'), ('_app', '_context', '_errors', '_runs')))
     (package / '_codes.py').write_text(codes + runtime_names_of_aliases(codes, ('_reasons',)))
-    for name in ('_reasons.py', '_outcomes.py', '_codes.py'):
+    (package / '_transaction_codes.py').write_text(transaction_codes + runtime_names_of_aliases(transaction_codes, ('_reasons',)))
+    (package / '_transaction_outcomes.py').write_text(
+        transaction_outcomes + runtime_names_of_aliases(transaction_outcomes, ('_reasons', '_transaction_codes', '_outcomes'))
+    )
+    for name in ('_reasons.py', '_outcomes.py', '_codes.py', '_transaction_codes.py', '_transaction_outcomes.py'):
         doc_texts.apply_texts(package / name, stubs)
     return 0
 

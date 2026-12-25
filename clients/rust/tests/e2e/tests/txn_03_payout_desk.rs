@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use horsies::{
-    CallAnswer, Client, KeyedRerunOutcome, KeyedSendOutcome, Once, Origin, OutboxInstallOutcome,
+    Client, HeldAnswer, KeyedRerunOutcome, KeyedSendOutcome, Once, Origin, OutboxInstallOutcome,
     PageRequest, RerunHeld, RunFilter, RunId, RunSummary, SendHeld, WaitError,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, wait_until};
@@ -61,7 +61,7 @@ async fn outbox_count(app_url: &str) -> i64 {
 async fn commit_send(
     app: &Client,
     app_url: &str,
-) -> SendHeld<PayOutRef, horsies::DeferredSendKeyed<PayOutRef>> {
+) -> SendHeld<PayOutRef, horsies::HeldKeyedSend<PayOutRef>> {
     let (mut pg_client, connection) = tokio_postgres::connect(app_url, tokio_postgres::NoTls)
         .await
         .expect("connect to the app database");
@@ -97,7 +97,7 @@ async fn commit_rerun(
     app: &Client,
     app_url: &str,
     source: &PayOutRef,
-) -> RerunHeld<PayOutRef, horsies::DeferredRerunKeyed<PayOutRef>> {
+) -> RerunHeld<PayOutRef, horsies::HeldKeyedRerun<PayOutRef>> {
     let (mut pg_client, connection) = tokio_postgres::connect(app_url, tokio_postgres::NoTls)
         .await
         .expect("connect to the app database");
@@ -141,12 +141,12 @@ async fn scenario_after_install(
     let sent = match answer_of(
         app,
         &held_send.call,
-        |answer| matches!(answer, CallAnswer::Resolved(KeyedSendOutcome::Sent(_))),
+        |answer| matches!(answer, HeldAnswer::Resolved(KeyedSendOutcome::Sent(_))),
         what,
     )
     .await
     {
-        CallAnswer::Resolved(KeyedSendOutcome::Sent(sent)) => sent,
+        HeldAnswer::Resolved(KeyedSendOutcome::Sent(sent)) => sent,
         other => panic!("{what}: {other:?}"),
     };
     // guarantee: O16p
@@ -169,12 +169,12 @@ async fn scenario_after_install(
     let rerun = match answer_of(
         app,
         &held_rerun.call,
-        |answer| matches!(answer, CallAnswer::Resolved(KeyedRerunOutcome::Rerun(_))),
+        |answer| matches!(answer, HeldAnswer::Resolved(KeyedRerunOutcome::Rerun(_))),
         what,
     )
     .await
     {
-        CallAnswer::Resolved(KeyedRerunOutcome::Rerun(rerun)) => rerun,
+        HeldAnswer::Resolved(KeyedRerunOutcome::Rerun(rerun)) => rerun,
         other => panic!("{what}: {other:?}"),
     };
     // guarantee: S4
@@ -207,12 +207,12 @@ async fn scenario_after_install(
     let again = match answer_of(
         app,
         &held_again.call,
-        |answer| matches!(answer, CallAnswer::Resolved(KeyedRerunOutcome::Rerun(_))),
+        |answer| matches!(answer, HeldAnswer::Resolved(KeyedRerunOutcome::Rerun(_))),
         what,
     )
     .await
     {
-        CallAnswer::Resolved(KeyedRerunOutcome::Rerun(again)) => again,
+        HeldAnswer::Resolved(KeyedRerunOutcome::Rerun(again)) => again,
         other => panic!("{what}: {other:?}"),
     };
     assert!(again.already_rerun, "{what}: {again:?}");

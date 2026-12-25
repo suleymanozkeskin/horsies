@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::time::Instant;
 
 use horsies::{
-    AttemptEnd, AttemptFacts, CancelCause, CancelScope, Client, CommandOutcome, EndHooksAnswer,
+    AttemptEnd, AttemptFacts, CancelCause, CancelScope, Client, CommandOutcome, EndHooksReadAnswer,
     NoError, Origin, RunEndKind, RunId, SendOutcome, StartOutcome, TaskCancelReason,
     TaskRunEndCancel, TaskRunEndReason, TaskRunOpenCode, TaskRunState, WaitAnswer, WaitError,
 };
@@ -167,7 +167,7 @@ fn check_task_state_cancelled(state: &horsies::TaskRunState, subject: &str) {
 async fn wait_archive_hook(app: &Client, root: &ReviewRef) -> horsies::TaskRunId {
     wait_until(
         async || match app.end_hooks(root).await {
-            Ok(EndHooksAnswer::Found(runs)) if runs.len() == 1 => Some(invariants::task_id(
+            Ok(EndHooksReadAnswer::Found(runs)) if runs.len() == 1 => Some(invariants::task_id(
                 runs.into_iter().next().expect("one hook run"),
                 "archive hook",
             )),

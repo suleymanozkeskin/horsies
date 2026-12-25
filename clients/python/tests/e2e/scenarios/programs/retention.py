@@ -121,8 +121,8 @@ def program() -> Program:
     )(flow_body)
 
     async def hold_body(ctx: horsies.AsyncWorkflowContext, value: RetIn) -> horsies.WorkflowResult[RetOut]:
-        match await ctx.wait_first(Go.arrival(match_key=value.label), until=HOLD_WINDOW):
-            case horsies.First(horsies.SignalReceived()):
+        match await ctx.wait(Go.arrival(match_key=value.label), until=HOLD_WINDOW):
+            case horsies.SignalReceived():
                 return horsies.Ok(RetOut(label=value.label))
             case horsies.TimeReached():
                 raise RuntimeError(f'ret01_hold {value.label}: no signal within {HOLD_WINDOW}')

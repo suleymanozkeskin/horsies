@@ -1,8 +1,8 @@
 // Live-worker e2e tests of the calls in a caller transaction (node-postgres, postgres.js; the outbox form).
 //
 // One live worker serves the file. A commit makes the call happen exactly once (one run, one execution marker); a
-// rollback makes it never happen (no run, no marker, no outbox row). A held call is read by `app.callAnswer`, and the
-// stored text of a held call reads back (`DeferredCall.parse`) and gives the same answer with refs that carry the
+// rollback makes it never happen (no run, no marker, no outbox row). A held call is read by `app.heldAnswer`, and the
+// stored text of a held call reads back (`HeldCall.parse`) and gives the same answer with refs that carry the
 // definition of their runs.
 
 import assert from "node:assert/strict";
@@ -15,7 +15,7 @@ import { after, before, describe, test } from "node:test";
 import { Client } from "pg";
 
 import {
-  DeferredCall,
+  HeldCall,
   DurableRunRef,
   Duration,
   Horsies,
@@ -363,8 +363,8 @@ async function answerOf<A extends { readonly kind: string }>(read: () => Promise
 }
 
 /** Parses the stored text of a held call and fails the test when the text is not a held call. */
-function parseHeldCall(text: string): DeferredCall {
-  const parsed = DeferredCall.parse(text);
+function parseHeldCall(text: string): HeldCall {
+  const parsed = HeldCall.parse(text);
 
   assert.equal(parsed.kind, "OK", JSON.stringify(parsed));
 
@@ -550,7 +550,7 @@ describe("caller transactions on a live worker", () => {
                 assert.equal(outcome.kind, "SEND_HELD");
                 assert.equal(outcome["call"].kind, keyed ? "SEND_KEYED" : "SEND");
 
-                const answer = asOutcome(await answerOf(() => app.callAnswer(outcome["call"]), `callAnswer of ${label}`));
+                const answer = asOutcome(await answerOf(() => app.heldAnswer(outcome["call"]), `heldAnswer of ${label}`));
 
                 assert.equal(answer.kind, "SENT");
                 assert.equal(answer["alreadySent"], false);
@@ -575,7 +575,7 @@ describe("caller transactions on a live worker", () => {
               }
 
               if (outcome.kind === "SEND_HELD") {
-                const answer = asOutcome(await app.callAnswer(outcome["call"]));
+                const answer = asOutcome(await app.heldAnswer(outcome["call"]));
 
                 assert.ok(
                   answer.kind === "CALL_NOT_COMMITTED" || answer.kind === "CALL_NOT_COMMITTED_YET",
@@ -600,13 +600,13 @@ describe("caller transactions on a live worker", () => {
         tx.afterCommit.sendKeyed(TX_EFFECT, effect(label), { key: onceOf(label) });
 
       const first = asOutcome(await inTransaction(app, "horsies", true, call));
-      const firstAnswer = asOutcome(await answerOf(() => app.callAnswer(first["call"]), "first call"));
+      const firstAnswer = asOutcome(await answerOf(() => app.heldAnswer(first["call"]), "first call"));
 
       assert.equal(firstAnswer.kind, "SENT");
       assert.equal(firstAnswer["alreadySent"], false);
 
       const second = asOutcome(await inTransaction(app, "horsies", true, call));
-      const secondAnswer = asOutcome(await answerOf(() => app.callAnswer(second["call"]), "second call"));
+      const secondAnswer = asOutcome(await answerOf(() => app.heldAnswer(second["call"]), "second call"));
 
       assert.equal(secondAnswer.kind, "SENT");
       assert.equal(secondAnswer["alreadySent"], true);
@@ -627,7 +627,7 @@ describe("caller transactions on a live worker", () => {
         await inTransaction(app, "horsies", true, (tx) => tx.afterCommit.sendKeyed(TX_EFFECT, effect(label), { key: onceOf(label) })),
       );
 
-      const firstAnswer = asOutcome(await answerOf(() => app.callAnswer(first["call"]), "first call"));
+      const firstAnswer = asOutcome(await answerOf(() => app.heldAnswer(first["call"]), "first call"));
 
       assert.equal(firstAnswer.kind, "SENT");
 
@@ -637,7 +637,7 @@ describe("caller transactions on a live worker", () => {
         await inTransaction(app, "horsies", true, (tx) => tx.afterCommit.sendKeyed(TX_EFFECT, effect(other), { key: onceOf(label) })),
       );
 
-      const answer = asOutcome(await answerOf(() => app.callAnswer(second["call"]), "second call"));
+      const answer = asOutcome(await answerOf(() => app.heldAnswer(second["call"]), "second call"));
 
       assert.equal(answer.kind, "KEY_CONFLICT");
       assert.equal(answer["run"].id.toText(), firstAnswer["run"].id.toText());
@@ -667,7 +667,7 @@ describe("caller transactions on a live worker", () => {
           await inTransaction(app, form, true, (tx) => tx.afterCommit.sendKeyed(TX_EFFECT, effect(label), { key: onceOf(label) })),
         );
 
-        const appliedAnswer = asOutcome(await answerOf(() => app.callAnswer(applied["call"]), "the applied call"));
+        const appliedAnswer = asOutcome(await answerOf(() => app.heldAnswer(applied["call"]), "the applied call"));
 
         assert.equal(appliedAnswer.kind, "SENT");
 
@@ -705,7 +705,7 @@ describe("caller transactions on a live worker", () => {
         ] as const) {
           const callId: string = held["call"].id;
 
-          ignore(await answerOf(() => app.callAnswer(held["call"]), `the refused call ${callId}`));
+          ignore(await answerOf(() => app.heldAnswer(held["call"]), `the refused call ${callId}`));
           await until(() => linesOf(callId).length, 1, `the notice of the refused call ${callId}`);
           assert.deepEqual(linesOf(callId), [{ callId, ...facts }]);
           assert.equal(parseHeldCall(held["call"].toText()).id, callId);
@@ -751,7 +751,7 @@ describe("caller transactions on a live worker", () => {
             if (commit && outcome.kind === "SEND_BATCH_HELD") {
               assert.equal(outcome["call"].kind, keyed ? "SEND_BATCH_KEYED" : "SEND_BATCH");
 
-              const answer = asOutcome(await answerOf(() => app.callAnswer(outcome["call"]), `callAnswer of ${base}`));
+              const answer = asOutcome(await answerOf(() => app.heldAnswer(outcome["call"]), `heldAnswer of ${base}`));
 
               assert.equal(answer.kind, "BATCH_SENT");
               assert.deepEqual(
@@ -828,7 +828,7 @@ describe("caller transactions on a live worker", () => {
               }
 
               if (commit && !written) {
-                const answer = asOutcome(await answerOf(() => app.callAnswer(outcome["call"]), `callAnswer of ${label}`));
+                const answer = asOutcome(await answerOf(() => app.heldAnswer(outcome["call"]), `heldAnswer of ${label}`));
 
                 assert.equal(answer.kind, "STARTED");
                 assert.equal(answer["alreadyStarted"], false);
@@ -902,7 +902,7 @@ describe("caller transactions on a live worker", () => {
             }
 
             if (commit && !written) {
-              const answer = asOutcome(await answerOf(() => app.callAnswer(outcome["call"]), `callAnswer of ${base}`));
+              const answer = asOutcome(await answerOf(() => app.heldAnswer(outcome["call"]), `heldAnswer of ${base}`));
 
               assert.equal(answer.kind, "BATCH_STARTED");
               assert.deepEqual(
@@ -952,11 +952,11 @@ describe("caller transactions on a live worker", () => {
           assert.equal(held["call"].kind, "SIGNAL");
 
           if (commit) {
-            const answer = asOutcome(await answerOf(() => app.callAnswer(held["call"]), `callAnswer of ${label}`));
+            const answer = asOutcome(await answerOf(() => app.heldAnswer(held["call"]), `heldAnswer of ${label}`));
 
             assert.equal(answer.kind, "SIGNALED");
           } else {
-            const answer = asOutcome(await app.callAnswer(held["call"]));
+            const answer = asOutcome(await app.heldAnswer(held["call"]));
 
             assert.ok(answer.kind === "CALL_NOT_COMMITTED" || answer.kind === "CALL_NOT_COMMITTED_YET", JSON.stringify(answer));
 
@@ -1009,7 +1009,7 @@ describe("caller transactions on a live worker", () => {
 
         assert.equal(first.kind, "SIGNAL_OR_START_HELD");
 
-        const answer = asOutcome(await answerOf(() => app.callAnswer(first["call"]), `callAnswer of ${label}`));
+        const answer = asOutcome(await answerOf(() => app.heldAnswer(first["call"]), `heldAnswer of ${label}`));
 
         assert.equal(answer.kind, "STARTED_WITH_SIGNAL");
         assert.equal(answer["run"].id.toText(), first["run"].id.toText());
@@ -1059,7 +1059,7 @@ describe("caller transactions on a live worker", () => {
                 assert.equal(outcome["call"].kind, keyed ? "RERUN_KEYED" : "RERUN");
 
                 if (commit) {
-                  const answer = asOutcome(await answerOf(() => app.callAnswer(outcome["call"]), `callAnswer of ${label}`));
+                  const answer = asOutcome(await answerOf(() => app.heldAnswer(outcome["call"]), `heldAnswer of ${label}`));
 
                   assert.equal(answer.kind, "RERUN");
                   assert.equal(answer["alreadyRerun"], false);
@@ -1121,7 +1121,7 @@ describe("caller transactions on a live worker", () => {
         assert.equal(outcome["call"].kind, "RERUN");
 
         const newRun = outcome["run"];
-        const answer = asOutcome(await answerOf(() => app.callAnswer(outcome["call"]), `callAnswer of ${label}`));
+        const answer = asOutcome(await answerOf(() => app.heldAnswer(outcome["call"]), `heldAnswer of ${label}`));
 
         assert.equal(answer.kind, "RERUN");
         assert.equal(answer["alreadyRerun"], false);
@@ -1176,20 +1176,20 @@ describe("caller transactions on a live worker", () => {
           assert.fail(`the stored graph call is ${parsedGraph.kind}, not START_KEYED`);
         }
 
-        const sendAnswer = asOutcome(await answerOf(() => other.callAnswer(parsedSend), "send text"));
+        const sendAnswer = asOutcome(await answerOf(() => other.heldAnswer(parsedSend), "send text"));
 
         assert.equal(sendAnswer.kind, "SENT");
         assert.equal(sendAnswer["run"].id.toText(), sent["run"].id.toText());
         assert.equal(sendAnswer["run"].taskName, TX_EFFECT.name);
 
-        const flowAnswer = asOutcome(await answerOf(() => other.callAnswer(parsedFlow), "flow text"));
+        const flowAnswer = asOutcome(await answerOf(() => other.heldAnswer(parsedFlow), "flow text"));
 
         assert.equal(flowAnswer.kind, "STARTED");
         assert.equal(flowAnswer["run"].form, "DURABLE_FUNCTION");
         assert.equal(flowAnswer["run"].workflowName, TX_FLOW.name);
         assert.equal(flowAnswer["run"].workflowVersion, TX_FLOW.version);
 
-        const graphAnswer = asOutcome(await answerOf(() => other.callAnswer(parsedGraph), "graph text"));
+        const graphAnswer = asOutcome(await answerOf(() => other.heldAnswer(parsedGraph), "graph text"));
 
         assert.equal(graphAnswer.kind, "STARTED");
         assert.equal(graphAnswer["run"].form, "GRAPH");
@@ -1223,7 +1223,7 @@ describe("caller transactions on a live worker", () => {
 
         assert.equal(held.kind, "SIGNAL_OR_START_HELD");
 
-        let answer = asOutcome(await app.callAnswer(held["call"]));
+        let answer = asOutcome(await app.heldAnswer(held["call"]));
 
         while (isPending(answer)) {
           assert.ok(
@@ -1231,7 +1231,7 @@ describe("caller transactions on a live worker", () => {
             `round ${String(round)}: still ${answer.kind} after ${String(ANSWER_WAIT_MS)} ms`,
           );
           await sleep(APPLY_POLL_PAUSE_MS);
-          answer = asOutcome(await app.callAnswer(held["call"]));
+          answer = asOutcome(await app.heldAnswer(held["call"]));
         }
 
         const appliedAfterMs = Date.now() - committedAt;
@@ -1255,7 +1255,7 @@ describe("caller transactions on a live worker", () => {
   });
 
   test("a text of no held call is refused as an invalid call", { timeout: TEST_TIMEOUT_MS }, () => {
-    const parsed = DeferredCall.parse("not-a-held-call");
+    const parsed = HeldCall.parse("not-a-held-call");
 
     assert.equal(parsed.kind, "ERR");
   });
@@ -1321,13 +1321,13 @@ describe("a held call committed while no worker runs", () => {
 
         assert.equal(held.kind, "START_HELD");
         await untilOwedNoticesSent(live.dbUrl);
-        assert.equal(asOutcome(await app.callAnswer(held["call"])).kind, "CALL_NOT_YET_APPLIED");
+        assert.equal(asOutcome(await app.heldAnswer(held["call"])).kind, "CALL_NOT_YET_APPLIED");
 
         const workerStartedAt = Date.now();
         const second = spawnWorker(live, path.join(markerDir, "second-worker.log"));
 
         try {
-          let answer = asOutcome(await app.callAnswer(held["call"]));
+          let answer = asOutcome(await app.heldAnswer(held["call"]));
 
           while (isPending(answer)) {
             const waitedMs = Date.now() - workerStartedAt;
@@ -1338,7 +1338,7 @@ describe("a held call committed while no worker runs", () => {
                 `when it serves, and its first full recovery turn comes ${String(RECOVERY_CHECK_INTERVAL_MS)} ms after that`,
             );
             await sleep(APPLY_POLL_PAUSE_MS);
-            answer = asOutcome(await app.callAnswer(held["call"]));
+            answer = asOutcome(await app.heldAnswer(held["call"]));
           }
 
           assert.equal(answer.kind, "STARTED");

@@ -5,9 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use horsies::{
-    BuiltInCode, Client, CommandOutcome, EndHookNotStartedCause, EndHooksAnswer, FeedEvent, Origin,
-    Reason, ReasonCode, RunDeadline, RunEndKind, RunId, RunningSteps, SignalOutcome, StepKind,
-    TaskRunEndReason, WaitAnswer, WaitError, WorkflowRef, WorkflowRunEvent,
+    BuiltInCode, Client, CommandOutcome, EndHookNotStartedCause, EndHooksReadAnswer, FeedEvent,
+    Origin, Reason, ReasonCode, RunDeadline, RunEndKind, RunId, RunningSteps, SignalOutcome,
+    StepKind, TaskRunEndReason, WaitAnswer, WaitError, WorkflowRef, WorkflowRunEvent,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::invariants::{self, BodyKey, StepAddress, body_key, completed_text, effect_set};
@@ -35,8 +35,10 @@ async fn hook_runs<W: WorkflowRef>(
 ) -> Vec<RunId> {
     wait_until(
         async || match app.end_hooks(subject).await {
-            Ok(EndHooksAnswer::Found(runs)) if runs.len() == count => Some(runs),
-            Ok(EndHooksAnswer::SubjectNotEnded) | Ok(EndHooksAnswer::Found(_)) | Err(_) => None,
+            Ok(EndHooksReadAnswer::Found(runs)) if runs.len() == count => Some(runs),
+            Ok(EndHooksReadAnswer::SubjectNotEnded) | Ok(EndHooksReadAnswer::Found(_)) | Err(_) => {
+                None
+            }
         },
         STEP_BOUND,
         what,
@@ -53,8 +55,10 @@ async fn step_hook_runs<W: WorkflowRef>(
 ) -> Vec<RunId> {
     wait_until(
         async || match app.step_end_hooks(subject, step.clone()).await {
-            Ok(EndHooksAnswer::Found(runs)) if runs.len() == count => Some(runs),
-            Ok(EndHooksAnswer::SubjectNotEnded) | Ok(EndHooksAnswer::Found(_)) | Err(_) => None,
+            Ok(EndHooksReadAnswer::Found(runs)) if runs.len() == count => Some(runs),
+            Ok(EndHooksReadAnswer::SubjectNotEnded) | Ok(EndHooksReadAnswer::Found(_)) | Err(_) => {
+                None
+            }
         },
         STEP_BOUND,
         what,
@@ -701,7 +705,7 @@ async fn scenario(mode: Mode) {
         )))
         .await
         .expect("the late_label run state");
-    let deadline = late_state.deadline.expect("the deadline of late_label");
+    let deadline = late_state.start_by.expect("the start bound of late_label");
     wait_until(
         async || (database_time(&app).await > deadline).then_some(()),
         STEP_BOUND,

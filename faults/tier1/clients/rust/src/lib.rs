@@ -9,8 +9,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use horsies::blocking::Attempt as BlockingAttempt;
 use horsies::{
-    Attempt, AttemptEnd, AttemptFacts, AttemptStop, BlockingTask, BuiltInCode, CallAnswer, Client,
-    CommandOutcome, Config, Database, DeferredCall, Definitions, EndedBy, Execution, HorsiesError,
+    Attempt, AttemptEnd, AttemptFacts, AttemptStop, BlockingTask, BuiltInCode, HeldAnswer, Client,
+    CommandOutcome, Config, Database, AnyHeldCall, Definitions, EndedBy, Execution, HorsiesError,
     InvalidConfig, IsolatedProcesses, KeyedSendOutcome, KeyedSent, NoError, Once, Origin,
     OutboxTransaction, Reason, ReasonCode, Retry, RunEndKind, RunId, SendHeld, SendOutcome,
     SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses, Task, TaskRunFacts, TaskRunId,
@@ -1512,7 +1512,7 @@ async fn read_command(
     if !matches!(cmd_kind, "l47" | "l48_send_in" | "l48_rerun") {
         return Err(format!("unknown cmd_kind {cmd_kind:?}"));
     }
-    let parsed = match DeferredCall::parse(cmd_text) {
+    let parsed = match cmd_text.parse::<AnyHeldCall>() {
         Ok(parsed) => parsed,
         Err(_) => return Ok(command_json("not_parsed", None, None, None, None)),
     };
@@ -1520,25 +1520,25 @@ async fn read_command(
     loop {
         let mut retry = false;
         match &parsed {
-            DeferredCall::SendKeyed(call) => match client.call_answer(call).await {
-                Ok(CallAnswer::CallNotCommittedYet) => {
+            AnyHeldCall::SendKeyed(call) => match client.held_answer(call).await {
+                Ok(HeldAnswer::CallNotCommittedYet) => {
                     if wait_applied && tokio::time::Instant::now() < deadline {
                         retry = true;
                     } else {
                         return Ok(command_json("not_recorded", None, None, None, None));
                     }
                 }
-                Ok(CallAnswer::CallNotYetApplied) => {
+                Ok(HeldAnswer::CallNotYetApplied) => {
                     if wait_applied && tokio::time::Instant::now() < deadline {
                         retry = true;
                     } else {
                         return Ok(command_json("pending", None, None, None, None));
                     }
                 }
-                Ok(CallAnswer::CallNotCommitted) => {
+                Ok(HeldAnswer::CallNotCommitted) => {
                     return Ok(command_json("not_recorded", None, None, None, None));
                 }
-                Ok(CallAnswer::Resolved(KeyedSendOutcome::Sent(sent))) => {
+                Ok(HeldAnswer::Resolved(KeyedSendOutcome::Sent(sent))) => {
                     let kind = if sent.already_sent {
                         "task_key_replayed"
                     } else {
@@ -1552,7 +1552,7 @@ async fn read_command(
                         None,
                     ));
                 }
-                Ok(CallAnswer::Resolved(other)) => {
+                Ok(HeldAnswer::Resolved(other)) => {
                     return Ok(command_json(
                         "refused",
                         None,
@@ -1571,25 +1571,25 @@ async fn read_command(
                     ));
                 }
             },
-            DeferredCall::RerunKeyedTask(call) => match client.call_answer(call).await {
-                Ok(CallAnswer::CallNotCommittedYet) => {
+            AnyHeldCall::RerunKeyedTask(call) => match client.held_answer(call).await {
+                Ok(HeldAnswer::CallNotCommittedYet) => {
                     if wait_applied && tokio::time::Instant::now() < deadline {
                         retry = true;
                     } else {
                         return Ok(command_json("not_recorded", None, None, None, None));
                     }
                 }
-                Ok(CallAnswer::CallNotYetApplied) => {
+                Ok(HeldAnswer::CallNotYetApplied) => {
                     if wait_applied && tokio::time::Instant::now() < deadline {
                         retry = true;
                     } else {
                         return Ok(command_json("pending", None, None, None, None));
                     }
                 }
-                Ok(CallAnswer::CallNotCommitted) => {
+                Ok(HeldAnswer::CallNotCommitted) => {
                     return Ok(command_json("not_recorded", None, None, None, None));
                 }
-                Ok(CallAnswer::Resolved(horsies::KeyedRerunOutcome::Rerun(rerun))) => {
+                Ok(HeldAnswer::Resolved(horsies::KeyedRerunOutcome::Rerun(rerun))) => {
                     let tid = task_id_uuid(rerun.run.id());
                     let kind = if rerun.already_rerun {
                         "rerun_key_replayed"
@@ -1604,7 +1604,7 @@ async fn read_command(
                         None,
                     ));
                 }
-                Ok(CallAnswer::Resolved(other)) => {
+                Ok(HeldAnswer::Resolved(other)) => {
                     return Ok(command_json(
                         "refused",
                         None,

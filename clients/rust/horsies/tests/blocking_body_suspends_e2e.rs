@@ -8,10 +8,10 @@ use std::time::Duration;
 
 use horsies::{
     AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, BlockingTask,
-    BlockingTaskSpec, Definitions, Execution, FirstOf1, NoError, PublishedAnswer, PublishedValue,
-    QuarantineReason, RunDeadline, RunStop, SendOutcome, Signal, SignalOutcome, SignalReceived,
-    StartOutcome, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, WorkflowRunState,
-    blocking,
+    BlockingTaskSpec, BoundedWaitAnswer, Definitions, Execution, NoError, PublishedReadAnswer,
+    PublishedValue, QuarantineReason, RunDeadline, RunStop, SendOutcome, Signal, SignalOutcome,
+    SignalReceived, StartOutcome, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer,
+    WorkflowRunState, blocking,
 };
 use horsies_test_support::database::TestDatabase;
 use serde::{Deserialize, Serialize, Serializer};
@@ -124,8 +124,8 @@ impl BlockingDurableFunction for FailsWithARefusedCall {
     }
 
     fn run(ctx: blocking::WorkflowContext, input: RefusedCall) -> Result<i64, RunStop<NoError>> {
-        match ctx.wait_first((QUESTION.arrival(),), HOUR) {
-            FirstOf1::First(received) => {
+        match ctx.wait(QUESTION.arrival(), HOUR) {
+            BoundedWaitAnswer::Member(received) => {
                 ctx.reply(&received, "yes".to_owned());
                 let _calls_at_the_end = CallsAtTheEnd {
                     ctx: &ctx,
@@ -134,7 +134,7 @@ impl BlockingDurableFunction for FailsWithARefusedCall {
                 };
                 panic!("the body fails after its reply");
             }
-            FirstOf1::TimeReached(_) => Ok(0),
+            BoundedWaitAnswer::TimeReached(_) => Ok(0),
         }
     }
 }
@@ -315,7 +315,7 @@ async fn no_call_of_a_blocking_attempt_runs_on_another_runtime() {
             let mut encoded = Vec::new();
             for value in ENCODED {
                 match runtime.app().published(&run, value).await {
-                    Ok(PublishedAnswer::Published(on)) => encoded.push(on),
+                    Ok(PublishedReadAnswer::Published(on)) => encoded.push(on),
                     other => panic!("the task published its value: {other:?}"),
                 }
             }

@@ -92,8 +92,8 @@ export const neg7 = defineTask({
   output: receipt,
   execution: "SHARED_ASYNC",
   timeout: Duration.seconds(1),
-  // @ts-expect-error NEG 7: a run limit key function takes the definition's input.
-  runLimit: PER_TENANT.perKey((input: { readonly batchId: string }) => input.batchId, { field: "batchId" }),
+  // @ts-expect-error NEG 7: the key field of a run limit is a field of the definition's input.
+  runLimit: PER_TENANT.perKey({ field: "batchId" }),
 });
 
 export const neg8 = defineDurableFunction({
@@ -104,7 +104,7 @@ export const neg8 = defineDurableFunction({
   execution: "SHARED_ASYNC",
   deadline: null,
   // @ts-expect-error NEG 8: an end hook task takes the RunEndHookInput of its own workflow.
-  endHooks: [EndHook.task(notify, { deadline: Duration.hours(1) })],
+  endHooks: [EndHook.task(notify, { startWithin: Duration.hours(1) })],
 });
 
 export const neg9 = implement(batch, {
@@ -247,14 +247,14 @@ export async function appCalls(
     const written = await tx.now.send(notify, ORDER);
     if (written.kind === "SENT_ON_COMMIT") {
       // @ts-expect-error NEG 35: only a held call has a call answer.
-      void (await app.callAnswer(written));
+      void (await app.heldAnswer(written));
     }
   });
   void inline;
   const deferred = await app.inTransaction(connection, async (tx) => {
     const held = await tx.afterCommit.startKeyed(order, ORDER, { key: Once("k", { keep: Duration.days(1) }) });
     if (held.kind === "START_HELD") {
-      // @ts-expect-error NEG 54: a held start does not know if its key named an earlier run; `callAnswer` knows.
+      // @ts-expect-error NEG 54: a held start does not know if its key named an earlier run; `heldAnswer` knows.
       void held.alreadyStarted;
     }
   });

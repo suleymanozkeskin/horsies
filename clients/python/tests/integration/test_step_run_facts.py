@@ -306,7 +306,7 @@ class _SrLateIn:
 def _sr_late_graph(b: horsies.GraphBuilder, data: _SrLateIn) -> horsies.GraphEnd[int]:
     nap = b.sleep('nap', timedelta(minutes=1))
     late = b.task(
-        'late', _sr_double, 1, waits_for=horsies.AllOf(nap), deadline=horsies.Deadline.first_attempt(data.late_at)
+        'late', _sr_double, 1, waits_for=horsies.AllOf(nap), start_by=horsies.FirstAttempt(data.late_at)
     )
     return b.end(output=late, completes_when=horsies.AllOf(late))
 

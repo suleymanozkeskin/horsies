@@ -17,9 +17,9 @@
 use std::time::Duration;
 
 use horsies::{
-    Attempt, AttemptStop, Deadline, Definitions, DurableFunction, DurableFunctionCall,
-    DurableFunctionSpec, Execution, HorsiesError, IsolatedProcesses, NoError, Retry, RunStop,
-    SharedAsyncProcesses, Task, TaskCall, TaskRunId, TaskRunRef, TaskSpec, Worker, WorkflowContext,
+    Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
+    Execution, HorsiesError, IsolatedProcesses, NoError, Retry, RunStop, SharedAsyncProcesses,
+    StartBy, Task, TaskCall, TaskRunId, TaskRunRef, TaskSpec, Worker, WorkflowContext,
     WorkflowPolicy,
 };
 use serde::{Deserialize, Serialize};
@@ -59,7 +59,7 @@ pub struct Ordered {
 pub struct NamedLikeOptions {
     pub key: String,
     pub priority: u32,
-    pub deadline: String,
+    pub start_by: String,
     pub end_hooks: String,
 }
 
@@ -175,7 +175,7 @@ impl DurableFunction for CallWithOptions {
     ) -> Result<NamedLikeOptions, RunStop<NoError>> {
         let call = GiveTheInputBack::call(value)
             .priority(OPTION_PRIORITY)
-            .deadline(Deadline::first_attempt_start_by(OPTION_START_BY));
+            .start_by(StartBy::FirstAttempt(OPTION_START_BY));
         match ctx.run_step(call).await {
             Ok(echoed) => Ok(echoed),
             Err(failure) => Err(failure.into()),

@@ -533,7 +533,7 @@ describe("HOK-01 end hooks on every trigger with typed inputs, a failing hook, a
 
               assert.equal(state.kind, "FOUND", JSON.stringify(state));
 
-              return state.kind === "FOUND" ? state.value.deadline : undefined;
+              return state.kind === "FOUND" ? state.value.startBy : undefined;
             },
             { bound: harness.STEP_BOUND, what: "g3: late_label waiting with its deadline" },
           );

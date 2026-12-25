@@ -14,9 +14,9 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::{
-    Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
-    DurableRunRef, Execution, FirstOf1, MatchKeyRequired, NoError, Queue, RunStop, Signal, Task,
-    TaskRunRef, TaskSpec, Worker, WorkflowContext,
+    Attempt, AttemptStop, BoundedWaitAnswer, Definitions, DurableFunction, DurableFunctionCall,
+    DurableFunctionSpec, DurableRunRef, Execution, MatchKeyRequired, NoError, Queue, RunStop,
+    Signal, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -243,11 +243,11 @@ macro_rules! async_program {
                         .await?;
                     ctx.run_step(Review::call(value)).await?;
                     let adjuster = match ctx
-                        .wait_first((DECISION.arrival_matching(&claim_id),), DECISION_WINDOW)
+                        .wait(DECISION.arrival_matching(&claim_id), DECISION_WINDOW)
                         .await
                     {
-                        FirstOf1::First(received) => received.payload.adjuster,
-                        FirstOf1::TimeReached(_) => {
+                        BoundedWaitAnswer::Member(received) => received.payload.adjuster,
+                        BoundedWaitAnswer::TimeReached(_) => {
                             panic!("claim {claim_id}: no decision within the window")
                         }
                     };
@@ -289,11 +289,11 @@ macro_rules! async_program {
                     .await?;
                     ctx.run_step(Review::call(value)).await?;
                     let adjuster = match ctx
-                        .wait_first((DECISION.arrival_matching(&claim_id),), DECISION_WINDOW)
+                        .wait(DECISION.arrival_matching(&claim_id), DECISION_WINDOW)
                         .await
                     {
-                        FirstOf1::First(received) => received.payload.adjuster,
-                        FirstOf1::TimeReached(_) => {
+                        BoundedWaitAnswer::Member(received) => received.payload.adjuster,
+                        BoundedWaitAnswer::TimeReached(_) => {
                             panic!("claim {claim_id}: no decision within the window")
                         }
                     };
@@ -330,11 +330,11 @@ macro_rules! async_program {
                     }))
                     .await?;
                     let adjuster = match ctx
-                        .wait_first((DECISION.arrival_matching(&claim_id),), DECISION_WINDOW)
+                        .wait(DECISION.arrival_matching(&claim_id), DECISION_WINDOW)
                         .await
                     {
-                        FirstOf1::First(received) => received.payload.adjuster,
-                        FirstOf1::TimeReached(_) => {
+                        BoundedWaitAnswer::Member(received) => received.payload.adjuster,
+                        BoundedWaitAnswer::TimeReached(_) => {
                             panic!("claim {claim_id}: no decision within the window")
                         }
                     };
@@ -371,11 +371,11 @@ macro_rules! async_program {
                     .await?;
                     ctx.run_step(Review::call(value)).await?;
                     let adjuster = match ctx
-                        .wait_first((DECISION.arrival_matching(&claim_id),), DECISION_WINDOW)
+                        .wait(DECISION.arrival_matching(&claim_id), DECISION_WINDOW)
                         .await
                     {
-                        FirstOf1::First(received) => received.payload.adjuster,
-                        FirstOf1::TimeReached(_) => {
+                        BoundedWaitAnswer::Member(received) => received.payload.adjuster,
+                        BoundedWaitAnswer::TimeReached(_) => {
                             panic!("claim {claim_id}: no decision within the window")
                         }
                     };
@@ -412,11 +412,11 @@ macro_rules! async_program {
                     .await?;
                     ctx.run_step(Review::call(value)).await?;
                     let adjuster = match ctx
-                        .wait_first((DECISION.arrival_matching(&claim_id),), DECISION_WINDOW)
+                        .wait(DECISION.arrival_matching(&claim_id), DECISION_WINDOW)
                         .await
                     {
-                        FirstOf1::First(received) => received.payload.adjuster,
-                        FirstOf1::TimeReached(_) => {
+                        BoundedWaitAnswer::Member(received) => received.payload.adjuster,
+                        BoundedWaitAnswer::TimeReached(_) => {
                             panic!("claim {claim_id}: no decision within the window")
                         }
                     };
@@ -453,11 +453,11 @@ macro_rules! async_program {
                     .await?;
                     ctx.run_step(Review::call(value)).await?;
                     let adjuster = match ctx
-                        .wait_first((DECISION.arrival_matching(&claim_id),), DECISION_WINDOW)
+                        .wait(DECISION.arrival_matching(&claim_id), DECISION_WINDOW)
                         .await
                     {
-                        FirstOf1::First(received) => received.payload.adjuster,
-                        FirstOf1::TimeReached(_) => {
+                        BoundedWaitAnswer::Member(received) => received.payload.adjuster,
+                        BoundedWaitAnswer::TimeReached(_) => {
                             panic!("claim {claim_id}: no decision within the window")
                         }
                     };

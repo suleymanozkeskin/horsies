@@ -235,7 +235,7 @@ macro_rules! async_program {
 
                 fn spec() -> DurableFunctionSpec<Self> {
                     DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE)
-                        .run_limit(DOOR.per_key::<DoorIn>("door", |value| value.door.clone()))
+                        .run_limit(DOOR.per_key("door"))
                 }
 
                 async fn run(

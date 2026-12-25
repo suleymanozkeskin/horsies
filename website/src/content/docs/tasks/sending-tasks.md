@@ -1,9 +1,9 @@
 ---
 title: Sending Tasks
 section: python
-summary: Send a task run with send, send_keyed and send_batch, set a delay, a deadline and a priority, and repair a send whose reply was lost.
+summary: Send a task run with send, send_keyed and send_batch, set a delay, a start bound and a priority, and repair a send whose reply was lost.
 related: [defining-tasks, retrieving-results, ../concepts/result-handling, ../guides/start-workflow-once]
-tags: [tasks, send, keyed, batch, delay, deadline, outcomes]
+tags: [tasks, send, keyed, batch, delay, start_by, outcomes]
 ---
 
 # Sending Tasks
@@ -86,7 +86,7 @@ from horsies import (
     BatchSent,
     Completed,
     Database,
-    Deadline,
+    FirstAttempt,
     Err,
     KeyConflict,
     MaybeSent,
@@ -126,12 +126,12 @@ async def main() -> None:
     async with app:
         await send_with_repair(app, "plain")
 
-        # A delay, a deadline for the first attempt, and a priority within the queue.
+        # A delay, a start bound for the first attempt, and a priority within the queue.
         match await app.send(
             echo,
             "later",
             delay=timedelta(seconds=2),
-            deadline=Deadline.first_attempt(timedelta(minutes=5)),
+            start_by=FirstAttempt(timedelta(minutes=5)),
             priority=1,
         ):
             case Sent(run):
@@ -225,7 +225,7 @@ Each call takes these arguments, and each item of a batch takes them too:
 | Argument | Meaning |
 |----------|---------|
 | `delay` | A `timedelta` from now, or a `datetime`. The run is not claimable before then. |
-| `deadline` | `Deadline.first_attempt(start_by)`: only the first attempt must begin by then. `Deadline.every_attempt(start_by)`: every attempt, retries included, must begin by then. `start_by` is a `timedelta` from the due time or a `datetime`. A run that cannot begin in time ends with a `DEADLINE_PASSED_*` code. |
+| `start_by` | `FirstAttempt(time)`: only the first attempt must begin by then. `EveryAttempt(time)`: every attempt, retries included, must begin by then. `time` is a `timedelta` from the due time or a `datetime`. A run that cannot begin in time ends with a `DEADLINE_PASSED_*` code. |
 | `priority` | 1 to 100. 1 is the highest. The default is the priority of the queue. |
 | `retention` | A `Retention` for this run. With no `retention`, the call carries none and the core uses the retention class of the registered task definition (`RETENTION_CLASS_NOT_REGISTERED` if the class is not registered). |
 | `queue` | A `Queue` that replaces the queue of the task for this run. The queue must be registered by a definition. |
@@ -234,7 +234,7 @@ The input must fit the declared input type of the task. A value that does not fi
 
 A batch commits every item or none. These reasons of a refused batch name the item (`item`, from 0) that stopped it:
 
-- `BatchItemRefused(cause=...)`: an argument of the item is refused, for example its deadline.
+- `BatchItemRefused(cause=...)`: an argument of the item is refused, for example its start bound.
 - `BatchItemKeyConflict(existing=...)`: the key of the item names the run `existing` of another request.
 - `BatchItemRunLimitFull(limit=...)`: the run limit of the item is full and refuses.
 
@@ -246,13 +246,13 @@ The app's `give_up_after` setting (5 seconds by default) is the bound: a call re
 
 `Once(key, keep=)` names one request of one task or workflow. The same key text of two definitions names two requests. A key has 1 to 255 bytes and no NUL character (`TEXT_HAS_NUL`).
 
-A request is the input and the options of the call: the delay, the deadline, the priority, the retention and the queue. While the run is open, and for `keep` after it ends, the same request gives the existing run: `Sent(run, already_sent=True)`. Another input or another option under the key gives `KeyConflict(run)`, and the run of the first request is untouched. Give the delay and the deadline as a `timedelta`: a `datetime` that the code computes from its clock is another request at each call. A repeat that the library makes inside one call, after a lost reply, is the same call with the same run id, so it answers `Sent(run, already_sent=False)`. `keep=timedelta(0)` frees the key when the run ends. `Once.forever(key)` never frees it.
+A request is the input and the options of the call: the delay, the start bound or the deadline, the priority, the retention and the queue. While the run is open, and for `keep` after it ends, the same request gives the existing run: `Sent(run, already_sent=True)`. Another input or another option under the key gives `KeyConflict(run)`, and the run of the first request is untouched. Give the delay and the start bound as a `timedelta`: a `datetime` that the code computes from its clock is another request at each call. A repeat that the library makes inside one call, after a lost reply, is the same call with the same run id, so it answers `Sent(run, already_sent=False)`. `keep=timedelta(0)` frees the key when the run ends. `Once.forever(key)` never frees it.
 
 A key is the safe way to send from code that may run twice: a retried HTTP request, a redelivered message, a restarted job.
 
 ## Run Limits
 
-A task that names a `run_limit` takes a place when its run is sent. A delayed run, or a run of a caller transaction, takes its place when it arrives. With `WhenFull.REFUSE`, a send at a full limit gives `NotSent(RunLimitFull)` and writes nothing. A delayed or caller-transaction run that arrives at a full REFUSE limit ends `Cancelled(REFUSED_BY_RUN_LIMIT)`. With `WhenFull.WAIT`, the run waits for a place in arrival order, bounded by its deadline. `RunLimit.per_key(key, field=)` keeps one limit per key that the input gives.
+A task that names a `run_limit` takes a place when its run is sent. A delayed run, or a run of a caller transaction, takes its place when it arrives. With `WhenFull.REFUSE`, a send at a full limit gives `NotSent(RunLimitFull)` and writes nothing. A delayed or caller-transaction run that arrives at a full REFUSE limit ends `Cancelled(REFUSED_BY_RUN_LIMIT)`. With `WhenFull.WAIT`, the run waits for a place in arrival order, bounded by its start bound. `RunLimit.per_key(field=)` keeps one limit for each value of that input field.
 
 ## When the Reply Is Lost
 

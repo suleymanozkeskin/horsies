@@ -89,9 +89,7 @@ async function advance(rt: TestRuntime, by: Duration): Promise<void> {
 }
 
 /**
- * A copy of one frozen program with a text edit, for a program that reads a `waitFirst` answer in the form of the d.ts
- * (the member's `kind`). The model gives `waitFirst` the answers `First` to `Eighth` (the member
- * answer in `.value`), so the frozen file needs its port; the copy applies it. The frozen file is not edited.
+ * A copy of one program, with the text edits that the caller gives (none is possible). The program file is not edited.
  */
 function portedProgramCopy(program: string, file: string, edits: readonly (readonly [string, string])[]): { readonly dir: string; readonly cleanup: () => void } {
   const root = mkdtempSync(path.join(os.tmpdir(), "horsies-v10-ported-"));

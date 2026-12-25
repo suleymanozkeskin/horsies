@@ -29,7 +29,7 @@ A test of the repository (`core/src/telemetry/deploy_names_tests.rs`) checks tha
 | Fleet | The [fleet metrics](/horsies/observability/fleet-collector/) | Live workers, unserved classes, oldest waiting task, failing fleet queries, workers with telemetry down, oldest waiting wake-up; oldest waiting task age; live tasks by status; fleet seats; workers by state; workflows; time since the last run of each schedule; fleet query time and failures |
 | Tasks | The [worker endpoints](/horsies/observability/metrics/) | Attempts by outcome; failed ratio; error codes of failed attempts; retries; run time; queue wait; slot wait and outcome write; attempts with an unknown end |
 | Workers | The worker endpoints | Seats; child slots down; children replaced; child boot time; claim passes; released claims; memory; recovery; a table of the workers |
-| Telemetry | The worker endpoints | Notices dropped; samples dropped at the series bound; `on_notice` handler errors and drops; workflow wake-ups by seat end and wake-up time; relay commands and refused schedule fires; held ends |
+| Telemetry | The worker endpoints | Notices dropped; samples dropped at the series bound; `on_notice` handler errors and drops; workflow wake-ups by seat end and wake-up time; relay commands, refused held calls and refused schedule fires; held ends |
 | Event feed | The worker endpoints | Feed events moved, by kind; groups moved; pending groups and the sequencer stall |
 
 - The fleet panels take `max` over the web processes, so a second web process does not double a value. The worker panels add the workers up.
@@ -56,6 +56,7 @@ rule_files:
 | `HorsiesFleetQueryFailed` | The last run of a query of the fleet metrics failed or passed its time limit | 5m | warning |
 | `HorsiesWorkflowRunQuarantined` | A workflow run was quarantined in the last 10 minutes | none | warning |
 | `HorsiesScheduleFireRefused` | The scheduler refused a fire time in the last 10 minutes | none | warning |
+| `HorsiesHeldCallRefused` | A held call was refused at its apply in the last 10 minutes, with a code that is no normal race | none | warning |
 | `HorsiesHeldEndsRefused` | The held end store of a worker refused an end at its byte bound; the worker stops | none | critical |
 | `HorsiesReaperPassFailing` | A reaper pass stopped at a failure in the last 10 minutes | none | warning |
 | `HorsiesSeriesDropped` | A metric of a worker holds its greatest number of series | none | warning |
@@ -78,6 +79,8 @@ rule_files:
 **`HorsiesTelemetryDown`**: the metrics endpoint of the worker does not serve. The workers still run their tasks.
 
 **`HorsiesFleetQueryFailed`**: the gauges of the query have no series while it fails, so the alerts on them stay quiet. The log of the process of the web UI has the cause.
+
+**`HorsiesHeldCallRefused`**: a call of `tx.after_commit`, or a row of an app outbox, was refused at its apply. The caller transaction committed, and the run is not made. The rule leaves out the codes of a normal race, such as `KEY_CONFLICT` and `RUN_LIMIT_FULL`; each other code is a mistake of a call or a deploy. `HeldCallRefusedEvent` of the feed names the call.
 
 **`HorsiesWorkflowRunQuarantined`**: a quarantined run waits for an operator. The history of the run names the reason. The `reason` label of the alert gives it too.
 

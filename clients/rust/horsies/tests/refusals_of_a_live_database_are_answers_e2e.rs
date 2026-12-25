@@ -8,14 +8,14 @@ use std::time::Duration;
 
 use chrono_tz::Tz;
 use horsies::{
-    AllOf, AppDatabase, Attempt, AttemptStop, BatchSendOutcome, CallName, CancelScope, Client,
-    CodecContext, Config, Database, Deadline, Decoded, Definitions, DurableFunction,
+    AllOf, AppDatabase, Attempt, AttemptStop, BatchSendOutcome, BoundedWaitAnswer, CallName,
+    CancelScope, Client, CodecContext, Config, Database, Decoded, Definitions, DurableFunction,
     DurableFunctionSpec, DurableRunRef, EncodedWorkflowRunRef, Execution, FeedPosition, FeedStart,
-    FirstOf1, Graph, GraphBuilder, GraphEnd, GraphSpec, HorsiesDefect, NoError, Once, PageCursor,
+    Graph, GraphBuilder, GraphEnd, GraphSpec, HorsiesDefect, NoError, Once, PageCursor,
     PageRequest, PublishedValue, PublishedWaitAnswer, Queue, RefFact, RelayWake, RerunOutcome,
     Retention, Retry, RunFilter, RunForKeyAnswer, RunLimit, RunStop, RunningSteps, Schedule,
-    SchedulePattern, SendOutcome, Signal, StartOutcome, Task, TaskRunRef, TaskSpec, TestRuntime,
-    TestRuntimeReason, TestSettings, ValueCodec, WhenFull, WorkflowContext,
+    SchedulePattern, SendOutcome, Signal, StartBy, StartOutcome, Task, TaskRunRef, TaskSpec,
+    TestRuntime, TestRuntimeReason, TestSettings, ValueCodec, WhenFull, WorkflowContext,
 };
 use horsies_test_support::database::TestDatabase;
 use serde::{Deserialize, Serialize};
@@ -74,7 +74,7 @@ impl Task for PerTenant {
             .cancel_grace(Duration::from_secs(1))
             .retry(Retry::none())
             .retention(Retention::days(1))
-            .run_limit(PER_TENANT.per_key("tenant", tenant_of))
+            .run_limit(PER_TENANT.per_key("tenant"))
     }
     async fn run(_attempt: Attempt, input: ForTenant) -> Result<String, AttemptStop<NoError>> {
         Ok(tenant_of(&input))
@@ -101,9 +101,9 @@ impl DurableFunction for Stages {
     async fn run(ctx: WorkflowContext, input: String) -> Result<String, RunStop<NoError>> {
         ctx.publish(FIRST, format!("first:{input}")).await;
         ctx.publish(SECOND, format!("second:{input}")).await;
-        match ctx.wait_first((GO.arrival(),), DAY).await {
-            FirstOf1::First(received) => Ok(received.payload),
-            FirstOf1::TimeReached(_) => Ok("no signal".to_owned()),
+        match ctx.wait(GO.arrival(), DAY).await {
+            BoundedWaitAnswer::Member(received) => Ok(received.payload),
+            BoundedWaitAnswer::TimeReached(_) => Ok("no signal".to_owned()),
         }
     }
 }
@@ -289,8 +289,7 @@ async fn a_held_send_that_is_applied_after_its_deadline_answers_the_refusal_of_i
                 caller
                     .after_commit()
                     .send_keyed(
-                        Echo::call("late".to_owned())
-                            .deadline(Deadline::first_attempt_start_by(now + MINUTE)),
+                        Echo::call("late".to_owned()).start_by(StartBy::FirstAttempt(now + MINUTE)),
                         Once::keep("late", DAY),
                     )
                     .await
@@ -303,7 +302,7 @@ async fn a_held_send_that_is_applied_after_its_deadline_answers_the_refusal_of_i
                 .expect("the time moves");
             idle(rt).await;
             let client = client_of(rt);
-            let answer = answered(async move { client.call_answer(&held.call).await }).await;
+            let answer = answered(async move { client.held_answer(&held.call).await }).await;
             refused_with(answer, "DeadlineNotAfterDueTime");
         },
     )
@@ -321,10 +320,7 @@ async fn a_repeat_of_a_send_that_did_not_commit_answers_that_its_deadline_passed
             rt.lose_reply_until_give_up(CallName::Send);
             let lost = match rt
                 .app()
-                .send(
-                    Echo::call("lost".to_owned())
-                        .deadline(Deadline::first_attempt_start_by(now + MINUTE)),
-                )
+                .send(Echo::call("lost".to_owned()).start_by(StartBy::FirstAttempt(now + MINUTE)))
                 .await
             {
                 SendOutcome::MaybeSent(lost) => lost,
@@ -364,8 +360,7 @@ async fn a_repeat_of_a_batch_that_did_not_commit_names_the_item_whose_deadline_p
                 .app()
                 .send_batch(vec![
                     Echo::call("no deadline".to_owned()),
-                    Echo::call("late".to_owned())
-                        .deadline(Deadline::first_attempt_start_by(now + MINUTE)),
+                    Echo::call("late".to_owned()).start_by(StartBy::FirstAttempt(now + MINUTE)),
                 ])
                 .await;
             match answer {
@@ -819,7 +814,7 @@ async fn the_answer_of_a_call_of_an_app_database_that_the_client_does_not_declar
             };
             transaction.commit().await.expect("commit");
             let other = client_of(rt);
-            let answer = answered(async move { other.call_answer(&held.call).await }).await;
+            let answer = answered(async move { other.held_answer(&held.call).await }).await;
             refused_with(answer, "AppDatabaseNotInConfig");
         },
     )

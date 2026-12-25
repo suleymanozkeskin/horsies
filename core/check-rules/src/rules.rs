@@ -30,7 +30,7 @@ const fn rule(
 }
 
 /// The rules, grouped by kind of mistake.
-pub const RULES: [Rule; 39] = [
+pub const RULES: [Rule; 46] = [
     rule(
         "NODE_VALUE_USED_OUTSIDE_INPUT",
         "The builder of a graph uses the value of a node as a plain value instead of placing it in the input of a node.",
@@ -86,6 +86,13 @@ pub const RULES: [Rule; 39] = [
         Replace("key the run limit on a field of the input of the same definition"),
         NoFloorList,
         Clients::All,
+    ),
+    rule(
+        "RUN_LIMIT_KEY_FIELD_NOT_TEXT_OR_INTEGER",
+        "The key field of a run limit has a type that is no text and no integer, or it is optional.",
+        Replace("key the run limit on a field that each input has and whose type is a text or an integer"),
+        NoFloorList,
+        Clients::Only(&[Language::Python, Language::Rust]),
     ),
     rule(
         "SCHEDULE_INPUT_DOES_NOT_FIT",
@@ -156,6 +163,48 @@ pub const RULES: [Rule; 39] = [
         Replace("iterate a sorted list"),
         BodyScan(floors::UNORDERED_ITERATION),
         Clients::Only(&[Language::Python]),
+    ),
+    rule(
+        "WAIT_MEMBER_NAME_REPEATED",
+        "Two members of one wait_first have the same name, so the answer cannot say which of them came first.",
+        Replace("give each member of the wait a name of its own"),
+        NoFloorList,
+        Clients::Only(&[Language::Python]),
+    ),
+    rule(
+        "WAIT_MEMBER_NAME_NOT_LITERAL",
+        "The name of a member of a wait_first is a computed value. The scan and the type of the answer need a written text.",
+        Replace("write the name of the member as a text in the call"),
+        NoFloorList,
+        Clients::Only(&[Language::Python, Language::TypeScript]),
+    ),
+    rule(
+        "WAIT_MEMBER_NAME_EMPTY",
+        "The name of a member of a wait_first is an empty text.",
+        Replace("write a text that says which member this is"),
+        NoFloorList,
+        Clients::Only(&[Language::Python, Language::TypeScript]),
+    ),
+    rule(
+        "WAIT_MEMBER_NAME_NOT_IDENTIFIER",
+        "The name of a member of a wait_first is no identifier: an ASCII letter or _ first, then ASCII letters, digits or _, and not _ alone.",
+        Replace("write a name of ASCII letters, digits and _ that does not start with a digit and is not _ alone"),
+        NoFloorList,
+        Clients::Only(&[Language::Python, Language::TypeScript]),
+    ),
+    rule(
+        "WAIT_MEMBER_COUNT_ABOVE_MAXIMUM",
+        "A wait_first has more than 8 members in the call.",
+        Replace("wait for at most 8 named members, or pass a list to wait_first_list"),
+        NoFloorList,
+        Clients::Only(&[Language::Python, Language::TypeScript]),
+    ),
+    rule(
+        "WAIT_MEMBER_LIST_NOT_LITERAL",
+        "A wait_first takes its members from a list or an object that the call does not write, so their count and names are not fixed.",
+        Replace("write each member in the call, or pass the list to wait_first_list"),
+        NoFloorList,
+        Clients::Only(&[Language::Python, Language::TypeScript]),
     ),
     rule(
         "DURABLE_BODY_CONCURRENCY_PRIMITIVE",

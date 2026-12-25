@@ -9,6 +9,8 @@ use std::collections::{HashMap, HashSet};
 
 use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
 
+use crate::wait_first::{TimeoutBinding, UnfinishedOption, WaitFirstCall};
+
 /// The deepest group nesting that the scan walks. The scan stops at the first group above it and says so
 /// (`ScanEnd::NestingBoundReached`): `horsies check` lists `BODY_SCAN_BOUND_REACHED` for the body. The scan does not
 /// stop silently, and the build does not fail.
@@ -444,7 +446,16 @@ fn assigned_names(body: &TokenStream) -> HashSet<String> {
     let mut pending = vec![body.clone()];
     while let Some(stream) = pending.pop() {
         let tokens: Vec<TokenTree> = stream.into_iter().collect();
-        for (at, token) in tokens.iter().enumerate() {
+        let mut next = 0;
+        while let Some(token) = tokens.get(next) {
+            // `name = member` in a `wait_first!` is the name of a member and no assignment.
+            if let Some((call, after)) = wait_first_call_at(&tokens, next) {
+                pending.extend(call.author_code());
+                next = after;
+                continue;
+            }
+            let at = next;
+            next += 1;
             if let TokenTree::Group(group) = token {
                 pending.push(group.stream());
             }
@@ -462,6 +473,33 @@ fn assigned_names(body: &TokenStream) -> HashSet<String> {
         }
     }
     names
+}
+
+/// The call `wait_first!(..)` whose path starts at `at` (`wait_first`, `blocking::wait_first`, ..), and the index after
+/// it. `None` for other code, and for a call that does not read: the macro itself refuses that one.
+fn wait_first_call_at(tokens: &[TokenTree], at: usize) -> Option<(WaitFirstCall, usize)> {
+    let (segments, end) = read_path(tokens, at)?;
+    if segments.last()? != "wait_first" || !is_punct(tokens.get(end), '!') {
+        return None;
+    }
+    let Some(TokenTree::Group(arguments)) = tokens.get(end + 1) else {
+        return None;
+    };
+    let call = crate::wait_first::read_call(arguments.stream()).ok()?;
+    Some((call, end + 2))
+}
+
+/// The expression with no leading `&` or `&mut`: `&ctx` in a `wait_first!` is the context itself.
+fn without_borrow(expression: &[TokenTree]) -> &[TokenTree] {
+    match expression {
+        [TokenTree::Punct(borrow), TokenTree::Ident(word), rest @ ..]
+            if borrow.as_char() == '&' && word == "mut" =>
+        {
+            rest
+        }
+        [TokenTree::Punct(borrow), rest @ ..] if borrow.as_char() == '&' => rest,
+        _ => expression,
+    }
 }
 
 /// Whether the `=` of an assignment or of a `let` stands at `at`: no `==` and no `=>`.
@@ -765,9 +803,76 @@ impl Scanner<'_> {
             {
                 self.read_method(tokens, at, region, depth)
             }
-            TokenTree::Ident(_) => self.read_path_use(tokens, at, region),
+            TokenTree::Ident(_) => match wait_first_call_at(tokens, at) {
+                Some((call, after)) => {
+                    self.read_wait_first(&call, tokens[at].span(), region, depth)?;
+                    Ok(after)
+                }
+                None => self.read_path_use(tokens, at, region),
+            },
             TokenTree::Punct(_) | TokenTree::Literal(_) => Ok(at + 1),
         }
+    }
+
+    /// Reads the parts of a `wait_first!` as the code that they are: the context is the object of the wait, each member
+    /// and each arm body is code of the body. In its arm a name is the answer of its member, so it holds no call there.
+    fn read_wait_first(
+        &mut self,
+        call: &WaitFirstCall,
+        span: Span,
+        region: Region,
+        depth: usize,
+    ) -> Result<(), ScanFailure> {
+        // The parentheses of the call and the braces of its arms.
+        let depth = depth + 2;
+        if depth > NESTING_BOUND {
+            return Err(ScanFailure::NestedTooDeep);
+        }
+        let names_context = matches!(without_borrow(&call.context), [TokenTree::Ident(name)] if self.context_name.is_some_and(|context| name == context));
+        match (names_context, region) {
+            (true, Region::Body) => {}
+            (true, Region::RecordCompute) => self.scan.findings.push(Finding {
+                code: "RECORD_FUNCTION_CALLS_HORSIES",
+                detail: "the compute of `record` calls `wait_first!` on the context; a compute does not call the context".to_owned(),
+                span,
+            }),
+            (false, Region::Body | Region::RecordCompute) => {
+                self.walk_from(&call.context, 0, region, depth)?;
+            }
+        }
+        self.walk_from(&call.until, 0, region, depth)?;
+        match &call.unfinished {
+            UnfinishedOption::Given(value) => self.walk_from(value, 0, region, depth)?,
+            UnfinishedOption::LeftOut => {}
+        }
+        for arm in &call.members {
+            self.walk_from(&arm.member, 0, region, depth)?;
+        }
+        for arm in &call.members {
+            let name = [TokenTree::Ident(arm.name.clone())];
+            self.read_arm(&name, &arm.body, region, depth)?;
+        }
+        match &call.timeout.binding {
+            TimeoutBinding::Named(pattern) => {
+                self.read_arm(pattern, &call.timeout.body, region, depth)
+            }
+            TimeoutBinding::NotNamed => self.read_arm(&[], &call.timeout.body, region, depth),
+        }
+    }
+
+    /// Reads one arm. The names that its pattern binds hold no call in its body, and what the arm changes ends with it.
+    fn read_arm(
+        &mut self,
+        pattern: &[TokenTree],
+        body: &[TokenTree],
+        region: Region,
+        depth: usize,
+    ) -> Result<(), ScanFailure> {
+        let held_around = (self.held_calls.clone(), self.held_lists.clone());
+        self.walk_from(pattern, 0, region, depth)?;
+        self.walk_from(body, 0, region, depth)?;
+        (self.held_calls, self.held_lists) = held_around;
+        Ok(())
     }
 
     fn read_path_use(
@@ -1882,12 +1987,9 @@ mod tests {
     #[test]
     fn a_run_that_a_call_observes_is_named_by_its_definition_or_is_an_unnamed_site() {
         for (body, sites) in [
+            ("{ let end = ctx.wait(ChangeOf::end(&run), DAY).await; }", 1),
             (
-                "{ let end = ctx.wait_first((ChangeOf::end(&run),), DAY).await; }",
-                1,
-            ),
-            (
-                "{ let seen = ctx.wait_first((horsies::ChangeOf::published(&run, PRICE, None),), DAY).await; }",
+                "{ let seen = ctx.wait(horsies::ChangeOf::published(&run, PRICE), DAY).await; }",
                 1,
             ),
             (
@@ -1906,7 +2008,7 @@ mod tests {
         let named = scan(
             ImplKind::DurableFunction,
             "{ let state = ctx.state(&Charge::ref_of(id)).await?; ctx.published(&jobs::Quote::ref_of(id), PRICE).await?; \
-             let end = ctx.wait_first((horsies::ChangeOf::end(&Billing::ref_of(id)),), DAY).await; }",
+             let end = ctx.wait(horsies::ChangeOf::end(&Billing::ref_of(id)), DAY).await; }",
         );
         let types: Vec<String> = named
             .observed_definitions
@@ -1915,6 +2017,80 @@ mod tests {
             .collect();
         assert_eq!(types, ["Charge", "jobs :: Quote", "Billing"]);
         assert_eq!(named.unnamed_observing_sites, 0);
+    }
+
+    #[test]
+    fn a_wait_first_reads_its_members_and_its_arms_as_code_of_the_body() {
+        let found = scan(
+            ImplKind::DurableFunction,
+            "{ let paid = Charge::call(input); \
+             let first = horsies::wait_first!(ctx, until = DAY, unfinished = Unfinished::Stop, { \
+                 ended = ChangeOf::end(&Billing::ref_of(id)) => { ctx.run_step(paid).await? }, \
+                 other = ChangeOf::end(&run) => { let at = Utc::now(); ctx.run_step(paid).await? }, \
+                 timeout(reached) => ctx.run_child(Refund::call(input)).await?, \
+             }); }",
+        );
+        let text = |types: &[TokenStream]| -> Vec<String> {
+            types.iter().map(ToString::to_string).collect()
+        };
+        assert_eq!(text(&found.observed_definitions), ["Billing"]);
+        assert_eq!(found.unnamed_observing_sites, 1);
+        assert_eq!(text(&found.task_targets), ["Charge", "Charge"]);
+        assert_eq!(text(&found.child_targets), ["Refund"]);
+        assert_eq!(codes(&found), ["DURABLE_BODY_READS_CLOCK"]);
+        assert!(found.unnamed_calls.is_empty() && found.passed_on.is_empty());
+    }
+
+    #[test]
+    fn the_name_of_a_member_is_no_assignment_and_holds_no_call_in_its_arm() {
+        let found = scan(
+            ImplKind::DurableFunction,
+            "{ let charge = Charge::call(input); ctx.run_step(charge).await?; \
+             wait_first!(ctx, until = DAY, { charge = step => {}, other = two => {}, timeout => {} }); }",
+        );
+        assert_eq!(found.task_targets.len(), 1);
+        assert!(found.unnamed_calls.is_empty());
+        let in_the_arm = scan(
+            ImplKind::DurableFunction,
+            "{ let charge = Charge::call(input); \
+             wait_first!(ctx, until = DAY, { charge = step => { ctx.run_step(charge).await? }, other = two => {}, timeout => {} }); }",
+        );
+        assert!(in_the_arm.task_targets.is_empty());
+        assert_eq!(unnamed(&in_the_arm, "task"), ["run_step"]);
+    }
+
+    #[test]
+    fn a_wait_first_of_another_context_passes_the_context_on_and_one_in_a_record_is_found() {
+        let helper = scan(
+            ImplKind::DurableFunction,
+            "{ wait_first!(own(ctx), until = DAY, { a = one => {}, b = two => {}, timeout => {} }); }",
+        );
+        assert_eq!(helper.passed_on.len(), 1);
+        let in_record = scan(
+            ImplKind::BlockingDurableFunction,
+            "{ ctx.record(|| blocking::wait_first!(ctx, until = DAY, { a = one => 1, b = two => 2, timeout => 3 })); }",
+        );
+        assert_eq!(codes(&in_record), ["RECORD_FUNCTION_CALLS_HORSIES"]);
+    }
+
+    #[test]
+    fn a_borrowed_context_of_a_wait_first_is_the_context_itself() {
+        for context in ["ctx", "&ctx", "&mut ctx"] {
+            let body = format!(
+                "{{ wait_first!({context}, until = DAY, {{ a = one => {{}}, b = two => {{}}, timeout => {{}} }}); }}"
+            );
+            let found = scan(ImplKind::DurableFunction, &body);
+            assert!(found.passed_on.is_empty(), "{body}");
+            let record = format!(
+                "{{ ctx.record(|| wait_first!({context}, until = DAY, {{ a = one => 1, b = two => 2, timeout => 3 }})); }}"
+            );
+            let in_record = scan(ImplKind::DurableFunction, &record);
+            assert_eq!(
+                codes(&in_record),
+                ["RECORD_FUNCTION_CALLS_HORSIES"],
+                "{record}"
+            );
+        }
     }
 
     /// The task targets, the child targets and the count of the unresolved sites of a durable body.

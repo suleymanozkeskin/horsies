@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use horsies::{
-    Client, CommandOutcome, Deadline, LimitKey, LimitPlace, LimitRole, PageRequest, Reason,
-    ReasonCode, RunDeadline, RunEndKind, RunSummary, RunningSteps, SetMaxOpenOutcome, WaitAnswer,
+    Client, CommandOutcome, LimitKey, LimitPlace, LimitRole, LimitSetMaxOpenOutcome, PageRequest,
+    Reason, ReasonCode, RunDeadline, RunEndKind, RunSummary, RunningSteps, StartBy, WaitAnswer,
     WaitError, WorkflowRunState,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
@@ -235,7 +235,7 @@ async fn scenario(mode: Mode) {
         .set_max_open(DOCK_NAME, DOCK_RAISED_MAX_OPEN, "scenario")
         .await;
     match raised {
-        SetMaxOpenOutcome::MaxOpenChanged(changed) => {
+        LimitSetMaxOpenOutcome::MaxOpenChanged(changed) => {
             // guarantee: C11
             assert_eq!(changed.max_open, DOCK_RAISED_MAX_OPEN);
             // guarantee: R33p
@@ -274,7 +274,7 @@ async fn scenario(mode: Mode) {
                     r#ref: "late".to_owned(),
                 },
             )
-            .deadline(Deadline::first_attempt_start_by(START_BY)),
+            .start_by(StartBy::FirstAttempt(START_BY)),
         )
         .await;
     let late_unload = match late_unload {

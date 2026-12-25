@@ -6,7 +6,7 @@ import {
   AllOf,
   type GraphBuilder,
   type GraphEnd,
-  DeferredCall,
+  HeldCall,
   defineTask,
   Duration,
   err,
@@ -210,7 +210,7 @@ export const endedWithQuarantine: WorkflowRunState = { kind: "ENDED", end: "FAIL
 export async function heldSendHasNoKeyConflict(app: Horsies, connection: CallerConnection): Promise<void> {
   const done = await app.inTransaction(connection, { database: "orders" }, async (tx) => tx.afterCommit.send(notify, ORDER));
   if (done.kind !== "COMMITTED" || done.value.kind !== "SEND_HELD") return;
-  const answer = await app.callAnswer(done.value.call);
+  const answer = await app.heldAnswer(done.value.call);
   switch (answer.kind) {
     // @ts-expect-error NEG v10-20: a held send with no key never answers `KEY_CONFLICT` (a held keyed send does).
     case "KEY_CONFLICT":
@@ -221,10 +221,10 @@ export async function heldSendHasNoKeyConflict(app: Horsies, connection: CallerC
 }
 
 export async function parsedCallNeedsNarrowing(app: Horsies, text: string): Promise<void> {
-  const parsed = DeferredCall.parse(text);
+  const parsed = HeldCall.parse(text);
   if (parsed.kind !== "OK") return;
-  // @ts-expect-error NEG v10-21: `callAnswer` takes one held verb; switch on the `kind` of the parsed call first.
-  ignore(await app.callAnswer(parsed.value));
+  // @ts-expect-error NEG v10-21: `heldAnswer` takes one held verb; switch on the `kind` of the parsed call first.
+  ignore(await app.heldAnswer(parsed.value));
 }
 
 export async function dedupKeyedSignalIsNotRepeatable(app: Horsies, run: OrderRef): Promise<void> {

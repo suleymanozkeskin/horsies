@@ -36,7 +36,7 @@ A paused queue still accepts sends. The runs wait.
 RunLimit(name, *, initial_max_open, when_full, place_reuse_delay=None)
 ```
 
-A run limit bounds the open runs that name it. `when_full` is `WhenFull.WAIT` (a run beyond the bound waits for a place) or `WhenFull.REFUSE` (the send is refused with `RUN_LIMIT_FULL`). `.per_key(key, field=...)` and `.per_creating_run()` make a limit that counts per key or per creating run.
+A run limit bounds the open runs that name it. `when_full` is `WhenFull.WAIT` (a run beyond the bound waits for a place) or `WhenFull.REFUSE` (the send is refused with `RUN_LIMIT_FULL`). `.per_key(field=...)` and `.per_creating_run()` make a limit that counts per key or per creating run.
 
 | Call | Does | Outcomes |
 |------|------|----------|

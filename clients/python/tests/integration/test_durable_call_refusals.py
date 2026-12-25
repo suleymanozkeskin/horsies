@@ -63,8 +63,8 @@ STAGE = horsies.PublishedValue('stage', int)
 )
 async def target(ctx: horsies.AsyncWorkflowContext, value: int) -> horsies.WorkflowResult[int]:
     """Waits for a signal that no test sends, so it stays open for the commands."""
-    match await ctx.wait_first(Go.arrival(), until=timedelta(minutes=30)):
-        case horsies.First() | horsies.TimeReached():
+    match await ctx.wait(Go.arrival(), until=timedelta(minutes=30)):
+        case horsies.SignalReceived() | horsies.TimeReached():
             return horsies.Ok(value)
 
 
@@ -220,8 +220,8 @@ async def inputs(ctx: horsies.AsyncWorkflowContext, ask: Ask) -> horsies.Workflo
             answer = await ctx.signal_or_start(target, 1, Go(n=wrong_int), key=once)
         case 'send_delay':
             answer = await ctx.send(ok_task, Num(n=1), delay=NO_ZONE)
-        case 'send_deadline':
-            answer = await ctx.send(ok_task, Num(n=1), deadline=horsies.Deadline.first_attempt(NO_ZONE))
+        case 'send_start_by':
+            answer = await ctx.send(ok_task, Num(n=1), start_by=horsies.FirstAttempt(NO_ZONE))
         case 'start_delay':
             answer = await ctx.start(target, 1, delay=NO_ZONE)
         case 'send_long_delay':
@@ -254,7 +254,7 @@ async def inputs(ctx: horsies.AsyncWorkflowContext, ask: Ask) -> horsies.Workflo
         ('signal_or_start_input', 'NotSignaledOrStarted INPUT_REFUSED input'),
         ('signal_or_start_payload', 'NotSignaledOrStarted PAYLOAD_REFUSED payload'),
         ('send_delay', 'NotSent TIME_ZONE_MISSING delay'),
-        ('send_deadline', 'NotSent TIME_ZONE_MISSING deadline'),
+        ('send_start_by', 'NotSent TIME_ZONE_MISSING start_by'),
         ('start_delay', 'NotStarted TIME_ZONE_MISSING delay'),
         ('send_long_delay', 'NotSent DURATION_OUT_OF_RANGE delay'),
         ('start_long_deadline', 'NotStarted DURATION_OUT_OF_RANGE deadline'),
@@ -307,8 +307,8 @@ async def wrong_values(ctx: horsies.AsyncWorkflowContext, call: str) -> horsies.
         case 'publish':
             await ctx.publish(STAGE, wrong_int)
         case 'reply':
-            match await ctx.wait_first(Question.arrival(), until=MINUTE):
-                case horsies.First(received):
+            match await ctx.wait(Question.arrival(), until=MINUTE):
+                case horsies.SignalReceived() as received:
                     await ctx.reply(received, wrong_int)
                 case horsies.TimeReached():
                     pass
@@ -446,7 +446,7 @@ async def hides_a_refusal(ctx: horsies.AsyncWorkflowContext, call: str) -> horsi
     try:
         match call:
             case 'start_step':
-                _ = await ctx.start_step(ok_task, Num(n=1), deadline=horsies.Deadline.first_attempt(timedelta(0)))
+                _ = await ctx.start_step(ok_task, Num(n=1), start_by=horsies.FirstAttempt(timedelta(0)))
             case _:
                 await ctx.sleep(timedelta(0))
     except horsies.HorsiesDefect:  # kein-slop: ignore[no-swallowed-failure] -- the test reads what the run makes of a defect that its body hides
@@ -492,12 +492,12 @@ def _end_text(end: horsies.StepOutcome[int, FlowError]) -> str:
 )
 async def runs_a_late_step(ctx: horsies.AsyncWorkflowContext, call: str) -> horsies.WorkflowResult[str]:
     """Makes a step whose deadline is a time in the past, reads its end, and sleeps, so that a second wake-up replays it."""
-    late = horsies.Deadline.first_attempt(LONG_AGO)
+    late = horsies.FirstAttempt(LONG_AGO)
     match call:
         case 'run_step':
-            end = await ctx.run_step(ok_task, Num(n=1), deadline=late)
+            end = await ctx.run_step(ok_task, Num(n=1), start_by=late)
         case _:
-            (end,) = await ctx.wait_all(await ctx.start_step(ok_task, Num(n=1), deadline=late))
+            (end,) = await ctx.wait_all(await ctx.start_step(ok_task, Num(n=1), start_by=late))
     text = _end_text(end)
     _LATE_ENDS_SEEN.append(text)
     await ctx.sleep(MINUTE)

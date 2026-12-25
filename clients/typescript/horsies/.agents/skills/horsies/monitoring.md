@@ -57,7 +57,7 @@ async function describe(app: Horsies, run: RunRefOf<typeof checkedJob>): Promise
 
 | Call | Gives |
 |---|---|
-| `app.state(run)` | `FOUND` with a task state or a workflow state: state, origin, times, deadline, idempotency key, limit place, trace id; a task adds the queue, the operation key and the priority; a workflow adds `allowedCommands`, version, form, pending version move. |
+| `app.state(run)` | `FOUND` with a task state or a workflow state: state, origin, times, idempotency key, limit place, trace id; a task adds the start bound, the queue, the operation key and the priority; a workflow adds the deadline, `allowedCommands`, version, form, pending version move. |
 | `app.input(run)` | `FOUND` with the input, typed from the ref. |
 | `app.attempts(taskRun)` | `FOUND` with an array of attempts: `OPEN`, `RELEASED_AT_DRAIN` or `ENDED` (`end`, `endedHow`, exit facts). Every state and attempt has a `text` form (`ENDED FAILED`). |
 | `app.steps(workflowRun, { pageSize })` | `FOUND` with a page of step facts: `OPEN` (state `PENDING`, `READY`, `STARTED`), `ENDED`, `SKIPPED`, `KEPT_RUNNING`. |
@@ -186,6 +186,7 @@ async function drainFeed(app: Horsies, saved: FeedPosition | undefined): Promise
 
 - `app.ops.health()` gives `FOUND` with a report: one entry per worker (`WORKER_FACTS` with its snapshot, or `WORKER_WITHOUT_SNAPSHOT`) and a list of named checks
   (`SCHEMA`, `FUTURE_ID_RANGES`, `FEED_READER_LAG`, ...), each `PASSING` or `FAILING`, with a detail.
+  `refusedHeldCalls` counts the held calls that were refused at their apply in the last 24 hours, by code. It is a fact, and no check fails for it. `check --live` lists the same counts as the finding `HELD_CALLS_REFUSED`.
 - Worker states: `LIVE`, `DRAIN_REQUESTED`, `STOPPED`, `DECLARED_DEAD`.
 - `app.ops.drainWorker(workerId, { reason })` asks a worker to finish its running work and claim nothing new. A run that it claimed and did not begin goes back to the queue. An attempt is released with no failure and no retry only when its body returns the `WORKER_DRAINING` stop request.
 - `app.ops.checkLive()` runs the live checks (see `configs.md`). `app.ops.registeredWorkflow(name)` lists the registered versions of a workflow.

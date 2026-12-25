@@ -145,11 +145,11 @@ def _event_fields(event: object) -> _EventFields:  # SAFETY: the value is an out
         case horsies.DuplicateInboxItemDroppedEvent(run_id=run, item_kind=item_kind):
             return (('run', run), ('item_kind', item_kind))
         case horsies.ChildProcessIncidentEvent(
-            incident_id=incident_id, worker=worker, execution_mode=execution_mode, exit_kind=exit_kind,
+            incident_id=incident_id, worker=worker, execution=execution, exit_kind=exit_kind,
             exit_value=exit_value, suspect_count=suspect_count, suspects=suspects,
         ):
             return (
-                ('incident_id', incident_id), ('worker', worker), ('execution_mode', execution_mode), ('exit_kind', exit_kind),
+                ('incident_id', incident_id), ('worker', worker), ('execution', execution), ('exit_kind', exit_kind),
                 ('exit_value', exit_value), ('suspect_count', suspect_count), ('suspects', suspects),
             )
         case horsies.ScheduleFireRefusedEvent(schedule=schedule, fire=fire):

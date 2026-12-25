@@ -2,8 +2,8 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::{
-    DurableFunction, DurableFunctionSpec, Execution, FirstOf1, HorsiesError, PublishedValue, Queue,
-    Retention, RunStop, Signal, StepError, Task, WorkflowContext,
+    BoundedWaitAnswer, DurableFunction, DurableFunctionSpec, Execution, HorsiesError,
+    PublishedValue, Queue, Retention, RunStop, Signal, StepError, Task, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -149,11 +149,11 @@ impl DurableFunction for CheckoutWorkflow {
         }
 
         let payment = match ctx
-            .wait_first((PAYMENT_RESULT.arrival(),), Duration::from_secs(30 * 60))
+            .wait(PAYMENT_RESULT.arrival(), Duration::from_secs(30 * 60))
             .await
         {
-            FirstOf1::First(received) => received.payload,
-            FirstOf1::TimeReached(_) => {
+            BoundedWaitAnswer::Member(received) => received.payload,
+            BoundedWaitAnswer::TimeReached(_) => {
                 release_reserved_stock(
                     &ctx,
                     &input.order_id,

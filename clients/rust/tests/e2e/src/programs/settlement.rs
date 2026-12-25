@@ -13,8 +13,8 @@ use std::time::Duration;
 use horsies::blocking;
 use horsies::{
     AllOf, Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec,
-    BlockingTask, BlockingTaskSpec, BuiltInCode, ChildAtParentEnd, Definitions, DurableFunction,
-    DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, FirstOf1, Graph,
+    BlockingTask, BlockingTaskSpec, BoundedWaitAnswer, BuiltInCode, ChildAtParentEnd, Definitions,
+    DurableFunction, DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, Graph,
     GraphBuilder, GraphChildEndReason, GraphEnd, GraphRunRef, GraphSpec, HorsiesError, NoError,
     RunDeadline, RunStop, Signal, StepError, StopRequestAnswer, Task, TaskRunRef, TaskSpec, Worker,
     WorkflowContext,
@@ -334,9 +334,9 @@ macro_rules! async_program {
                             Ok(_) => Ok(Settled { name: value.name }),
                             Err(failure) => Err(failure.into()),
                         },
-                        _ => match ctx.wait_first((HOLD.arrival(),), HOLD_WINDOW).await {
-                            FirstOf1::First(_) => Ok(Settled { name: value.name }),
-                            FirstOf1::TimeReached(_) => Ok(Settled {
+                        _ => match ctx.wait(HOLD.arrival(), HOLD_WINDOW).await {
+                            BoundedWaitAnswer::Member(_) => Ok(Settled { name: value.name }),
+                            BoundedWaitAnswer::TimeReached(_) => Ok(Settled {
                                 name: format!("{} expired", value.name),
                             }),
                         },
@@ -643,9 +643,9 @@ pub mod shared_thread {
                     Ok(_) => Ok(Settled { name: value.name }),
                     Err(failure) => Err(failure.into()),
                 },
-                _ => match ctx.wait_first((HOLD.arrival(),), HOLD_WINDOW) {
-                    FirstOf1::First(_) => Ok(Settled { name: value.name }),
-                    FirstOf1::TimeReached(_) => Ok(Settled {
+                _ => match ctx.wait(HOLD.arrival(), HOLD_WINDOW) {
+                    BoundedWaitAnswer::Member(_) => Ok(Settled { name: value.name }),
+                    BoundedWaitAnswer::TimeReached(_) => Ok(Settled {
                         name: format!("{} expired", value.name),
                     }),
                 },

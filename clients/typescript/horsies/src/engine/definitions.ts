@@ -1,5 +1,5 @@
 // Section 9: Definitions (`Cap`, `Queue`, `Retention`, `Execution`,
-// `WorkflowExecution`, `defineError`, `Retry`, `Deadline`, `Once`,
+// `WorkflowExecution`, `defineError`, `Retry`, `FirstAttempt`, `EveryAttempt`, `Once`,
 // `definePublishedValue`, `RunLimit`, `defineSignal`, `EndRequest`, `Patch`,
 // `EndHook`, `defineTask`, `defineDatabaseStepTask`, `defineDurableFunction`,
 // `defineGraph`, `implement`, `SchedulePattern`, `Schedule`, `Definitions`).
@@ -36,8 +36,8 @@ import type {
   defineTaskApi,
   implementApi,
   DatabaseStepTaskDefinition,
-  Deadline as DeadlineType,
-  DeadlineApi,
+  EveryAttempt as EveryAttemptType,
+  FirstAttempt as FirstAttemptType,
   Cluster,
   Definitions as DefinitionsType,
   DurableFunctionDefinition,
@@ -145,12 +145,14 @@ export interface RetryInternal<X extends AnyErrorDefinition> extends RetryType<X
   readonly _on: readonly (BuiltInCode | AnyErrorDefinition)[];
 }
 
-export interface DeadlineInternal extends DeadlineType {
-  readonly _kind: "AT" | "AFTER";
-  readonly _instant?: Date | Instant | undefined;
-  readonly _duration?: Duration | undefined;
-  readonly _scope: "BEFORE_FIRST_ATTEMPT" | "BEFORE_EVERY_ATTEMPT";
-}
+/** The time of a start bound: an instant, or a length from the due time of the run. */
+type StartByTime =
+  | { readonly _kind: "AT"; readonly _instant: Date | Instant }
+  | { readonly _kind: "AFTER"; readonly _duration: Duration };
+
+export type FirstAttemptInternal = FirstAttemptType & StartByTime;
+
+export type EveryAttemptInternal = EveryAttemptType & StartByTime;
 
 export interface OnceInternal extends OnceType {
   readonly _key: string;
@@ -174,7 +176,6 @@ export interface RunLimitInternal extends RunLimitType {
   readonly _placeReuseDelay?: PlaceReuseDelayInternal | undefined;
   readonly _scope: "WHOLE_LIMIT" | "INPUT_FIELD" | "CREATING_RUN";
   readonly _keyField?: string | undefined;
-  readonly _keyFn?: ((input: unknown) => string | number) | undefined;
   readonly _site?: SourceSite | undefined;
 }
 
@@ -189,7 +190,7 @@ export interface SignalDefinitionInternal<N extends string, P, R, M extends Matc
 export interface EndHookInternal<H> extends EndHookType<H> {
   readonly _kind: "TASK" | "WORKFLOW";
   readonly _taskName?: string | undefined;
-  readonly _deadline?: Duration | undefined;
+  readonly _startWithin?: Duration | undefined;
   readonly _workflowName?: string | undefined;
   readonly _workflowVersion?: number | undefined;
 }
@@ -204,7 +205,6 @@ export interface TaskDefinitionInternal<I, O, E> extends TaskDefinition<I, O, E>
   readonly _published: readonly AnyPublishedValue[];
   readonly _runLimit?: RunLimitInternal | undefined;
   readonly _runLimitKeyField?: string | undefined;
-  readonly _runLimitKeyFn?: ((input: unknown) => string | number) | undefined;
   readonly _maxAttempts: number;
   readonly _site?: SourceSite | undefined;
 }
@@ -229,7 +229,6 @@ export interface DurableFunctionDefinitionInternal<I, O, E>
   readonly _endHooks: readonly EndHookInternal<unknown>[];
   readonly _runLimit?: RunLimitInternal | undefined;
   readonly _runLimitKeyField?: string | undefined;
-  readonly _runLimitKeyFn?: ((input: unknown) => string | number) | undefined;
   readonly _patches: readonly PatchType[];
   readonly _maxStepsPerSegment: number;
   readonly _otherTargets: readonly (
@@ -250,7 +249,6 @@ export interface GraphDefinitionInternal<I, O> extends GraphDefinition<I, O> {
   readonly _endHooks: readonly EndHookInternal<unknown>[];
   readonly _runLimit?: RunLimitInternal | undefined;
   readonly _runLimitKeyField?: string | undefined;
-  readonly _runLimitKeyFn?: ((input: unknown) => string | number) | undefined;
   readonly _otherTargets: readonly (
     | TaskDefinition<unknown, unknown, unknown>
     | WorkflowDefinition<unknown, unknown, unknown>
@@ -294,7 +292,7 @@ export interface ScheduleInternal extends ScheduleType {
   readonly _timeZone: string;
   readonly _catchUp: number;
   readonly _retention?: RetentionInternal | undefined;
-  readonly _deadlineAfter?: Duration | undefined;
+  readonly _startWithin?: Duration | undefined;
   readonly _priority?: number | undefined;
   readonly _site?: SourceSite | undefined;
 }
@@ -540,26 +538,21 @@ export const Retry: RetryApi = Object.freeze({
   exponential: retryExponential,
 });
 
-function makeDeadline(
-  startBy: Duration | Date | Instant,
-  scope: "BEFORE_FIRST_ATTEMPT" | "BEFORE_EVERY_ATTEMPT",
-): DeadlineType {
-  const d: DeadlineInternal =
-    isTime(startBy)
-      ? { [brand]: "Deadline", _kind: "AT", _instant: startBy, _scope: scope }
-      : { [brand]: "Deadline", _kind: "AFTER", _duration: startBy, _scope: scope };
-
-  return Object.freeze(d);
+function startByFacts(time: Duration | Date | Instant): StartByTime {
+  return isTime(time) ? { _kind: "AT", _instant: time } : { _kind: "AFTER", _duration: time };
 }
 
-export const Deadline: DeadlineApi = Object.freeze({
-  firstAttempt(options: { readonly startBy: Duration | Date | Instant }): DeadlineType {
-    return makeDeadline(options.startBy, "BEFORE_FIRST_ATTEMPT");
-  },
-  everyAttempt(options: { readonly startBy: Duration | Date | Instant }): DeadlineType {
-    return makeDeadline(options.startBy, "BEFORE_EVERY_ATTEMPT");
-  },
-});
+export function FirstAttempt(time: Duration | Date | Instant): FirstAttemptType {
+  const bound: FirstAttemptInternal = { [brand]: "FirstAttempt", ...startByFacts(time) };
+
+  return Object.freeze(bound);
+}
+
+export function EveryAttempt(time: Duration | Date | Instant): EveryAttemptType {
+  const bound: EveryAttemptInternal = { [brand]: "EveryAttempt", ...startByFacts(time) };
+
+  return Object.freeze(bound);
+}
 
 function onceFn(key: string, options: { readonly keep: Duration }): OnceType {
   const o: OnceInternal = {
@@ -583,14 +576,14 @@ export const Once: OnceApi = Object.freeze(
 );
 
 
-// The facts that the option builders `Deadline`, `Once` and `Retention` put into a value. An option that was not built
+// The facts that the option builders `FirstAttempt`, `EveryAttempt`, `Once` and `Retention` put into a value. An option that was not built
 // by its builder holds no facts: the encoders must refuse it instead of sending a made-up value.
 
-export type DeadlineScope = "BEFORE_FIRST_ATTEMPT" | "BEFORE_EVERY_ATTEMPT";
+export type StartByScope = "BEFORE_FIRST_ATTEMPT" | "BEFORE_EVERY_ATTEMPT";
 
-export type DeadlineFact =
-  | { readonly kind: "AT"; readonly instant: Date | Instant; readonly scope: DeadlineScope }
-  | { readonly kind: "AFTER"; readonly duration: Duration; readonly scope: DeadlineScope };
+export type StartByFact =
+  | { readonly kind: "AT"; readonly instant: Date | Instant; readonly scope: StartByScope }
+  | { readonly kind: "AFTER"; readonly duration: Duration; readonly scope: StartByScope };
 
 export type OnceKeep =
   | { readonly kind: "FOREVER" }
@@ -614,42 +607,50 @@ function optionObject(value: unknown, owner: string, builder: string): Record<st
   return value as Record<string, unknown>;
 }
 
-/** The facts of a `Deadline` built by `Deadline.firstAttempt` or `Deadline.everyAttempt`. */
-export function deadlineFact(deadline: unknown): DeadlineFact {
-  const d = optionObject(deadline, "Deadline", "Deadline.firstAttempt / Deadline.everyAttempt");
-  const scope = d["_scope"];
-
-  if (scope !== "BEFORE_FIRST_ATTEMPT" && scope !== "BEFORE_EVERY_ATTEMPT") {
-    throw new HorsiesDefect(
-      "Deadline",
-      `the deadline has scope ${String(scope)}, which is neither BEFORE_FIRST_ATTEMPT nor BEFORE_EVERY_ATTEMPT`,
-    );
-  }
-
-  const kind = d["_kind"];
+/** The facts of a start bound built by `FirstAttempt` or `EveryAttempt`. */
+export function startByFact(startBy: unknown): StartByFact {
+  const bound = optionObject(startBy, "StartBy", START_BY_BUILDERS);
+  // SAFETY: the brand is an own member of a value of the builders; `startByScope` refuses any other value of it.
+  const scope = startByScope((bound as { readonly [brand]?: unknown })[brand]);
+  const kind = bound["_kind"];
 
   if (kind === "AT") {
-    const instant = d["_instant"];
+    const instant = bound["_instant"];
 
     if (!isTime(instant) || Number.isNaN(timeToMicros(instant))) {
-      throw new HorsiesDefect("Deadline", "a deadline of kind AT names no valid instant: it was not built by Deadline.firstAttempt / Deadline.everyAttempt");
+      throw new HorsiesDefect("StartBy", `a start bound of kind AT names no valid instant: it was not built by ${START_BY_BUILDERS}`);
     }
 
     return { kind: "AT", instant, scope };
   }
 
   if (kind === "AFTER") {
-    const duration = d["_duration"];
+    const duration = bound["_duration"];
 
     if (duration === undefined || duration === null) {
-      throw new HorsiesDefect("Deadline", "a deadline of kind AFTER names no duration: it was not built by Deadline.firstAttempt / Deadline.everyAttempt");
+      throw new HorsiesDefect("StartBy", `a start bound of kind AFTER names no duration: it was not built by ${START_BY_BUILDERS}`);
     }
 
     // SAFETY: the field is a Duration of the builder; `durationToMicros` checks its shape.
     return { kind: "AFTER", duration: duration as Duration, scope };
   }
 
-  throw new HorsiesDefect("Deadline", `the deadline has kind ${String(kind)}, which is neither AT nor AFTER`);
+  throw new HorsiesDefect("StartBy", `the start bound has kind ${String(kind)}, which is neither AT nor AFTER`);
+}
+
+const START_BY_BUILDERS = "FirstAttempt(time) / EveryAttempt(time)";
+
+/** The attempts that a start bound covers, from the brand of the value. */
+function startByScope(kind: unknown): StartByScope {
+  if (kind === "FirstAttempt") {
+    return "BEFORE_FIRST_ATTEMPT";
+  }
+
+  if (kind === "EveryAttempt") {
+    return "BEFORE_EVERY_ATTEMPT";
+  }
+
+  throw new HorsiesDefect("StartBy", `a start bound was not built by ${START_BY_BUILDERS}`);
 }
 
 /** The facts of a `Once` built by `Once(...)` or `Once.forever`. */
@@ -733,7 +734,6 @@ function makeRunLimitObject(
   placeReuseDelay: PlaceReuseDelayInternal | undefined,
   scope: "WHOLE_LIMIT" | "INPUT_FIELD" | "CREATING_RUN",
   keyField?: string,
-  keyFn?: (input: unknown) => string | number,
 ): RunLimitInternal {
   const base: RunLimitInternal = {
     [brand]: "RunLimit",
@@ -743,12 +743,8 @@ function makeRunLimitObject(
     _placeReuseDelay: placeReuseDelay,
     _scope: scope,
     _keyField: keyField,
-    _keyFn: keyFn,
     _site: callerSite(),
-    perKey<I>(
-      key: (input: I) => string | number,
-      options: { readonly field: string },
-    ): KeyedRunLimit<I> {
+    perKey<const F extends string>(options: { readonly field: F }): KeyedRunLimit<{ readonly [K in F]: string | number | bigint }> {
       const keyed = {
         limit: base,
         name,
@@ -757,11 +753,10 @@ function makeRunLimitObject(
         _placeReuseDelay: placeReuseDelay,
         _scope: "INPUT_FIELD" as const,
         _keyField: options.field,
-        _keyFn: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ key as (input: unknown) => string | number,
       };
 
       // SAFETY: runtime check and wire contract guarantee this narrowed type.
-      return Object.freeze(keyed) as unknown as KeyedRunLimit<I>;
+      return Object.freeze(keyed) as unknown as KeyedRunLimit<{ readonly [K in F]: string | number | bigint }>;
     },
     perCreatingRun(): KeyedRunLimit<unknown> {
       const keyed = {
@@ -853,13 +848,13 @@ export function Patch(name: string): PatchType {
 export const EndHook: EndHookApi = Object.freeze({
   task<H>(
     task: TaskDefinition<H, unknown, unknown>,
-    options?: { readonly deadline?: Duration | null | undefined },
+    options?: { readonly startWithin?: Duration | null | undefined },
   ): EndHookType<H> {
     const hook: EndHookInternal<H> = {
       [brand]: "EndHook",
       _kind: "TASK",
       _taskName: task.name,
-      _deadline: options?.deadline ?? undefined,
+      _startWithin: options?.startWithin ?? undefined,
     };
 
     return Object.freeze(hook);
@@ -1064,7 +1059,6 @@ function defineTaskImpl<I, O, X extends AnyErrorDefinition>(declaration: {
     _published: [...(declaration.published ?? [])],
     _runLimit: limit,
     _runLimitKeyField: limit?._keyField,
-    _runLimitKeyFn: limit?._keyFn,
     _maxAttempts: retry._maxAttempts,
     _site: callerSite(),
     ref(id: TaskRunId): TaskRunRef<I, O, ErrorOf<X>> {
@@ -1132,7 +1126,6 @@ export const defineDurableFunction: defineDurableFunctionApi = function defineDu
     _endHooks: [...((declaration.endHooks ?? []) as unknown as EndHookInternal<unknown>[])],
     _runLimit: limit,
     _runLimitKeyField: limit?._keyField,
-    _runLimitKeyFn: limit?._keyFn,
     _patches: [...(declaration.patches ?? [])],
     _maxStepsPerSegment: declaration.maxStepsPerSegment ?? WORKFLOW_MAX_STEPS_PER_SEGMENT,
     _otherTargets: [...(declaration.otherTargets ?? [])],
@@ -1172,7 +1165,6 @@ export const defineGraph: defineGraphApi = function defineGraph<I, O>(
     _endHooks: [...((declaration.endHooks ?? []) as unknown as EndHookInternal<unknown>[])],
     _runLimit: limit,
     _runLimitKeyField: limit?._keyField,
-    _runLimitKeyFn: limit?._keyFn,
     _otherTargets: [...(declaration.otherTargets ?? [])],
     _site: callerSite(),
     ref(id: WorkflowRunId): GraphRunRef<I, O> {
@@ -1465,7 +1457,7 @@ export function Schedule<T extends AnyTaskDefinition | AnyWorkflowDefinition>(
     _timeZone: declaration.timezone,
     _catchUp: declaration.catchUp,
     _retention: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ declaration.retention as unknown as RetentionInternal | undefined,
-    _deadlineAfter: declaration.deadlineAfter,
+    _startWithin: declaration.startWithin,
     _priority: declaration.priority,
     _site: callerSite(),
   };
@@ -1516,7 +1508,6 @@ export type _RefHelpers<I, O, E> = RunEndHookInput<I, O, E> | StepEndHookInput<I
 
 export type Cap = CapType;
 
-export type Deadline = DeadlineType;
 
 export type Definitions = DefinitionsType;
 

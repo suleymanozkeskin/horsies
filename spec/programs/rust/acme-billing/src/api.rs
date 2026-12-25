@@ -5,11 +5,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use horsies::{
-    Client, Deadline, DurableFunction, DurableRunRef, EndRequestOutcome, Graph, InvalidCall,
-    KeyedSendOutcome, Once, ParseInvalid, PublishedAnswer, Reason, ReasonCode, ReplyWaitAnswer,
-    RetryCondition, RunRef, ScheduleCreateOutcome, SendOutcome, SignalOutcome, Signaled,
-    StartOutcome, StartReason, StartedOnCommit, Task, TaskRunRef, WaitAnswer, WaitError,
-    WorkflowRunId, WorkflowRunState,
+    Client, DurableFunction, DurableRunRef, Graph, InvalidCall, KeyedSendOutcome, Once, ParseInvalid, PublishedReadAnswer, Reason, ReasonCode, ReplyWaitAnswer, RequestEndOutcome, RetryCondition, RunRef, ScheduleCreateOutcome, SendOutcome, SignalOutcome, Signaled, StartBy, StartOutcome, StartReason, StartedOnCommit, Task, TaskRunRef, WaitAnswer, WaitError, WorkflowRunId, WorkflowRunState,
 };
 use tokio_postgres::types::ToSql;
 
@@ -183,9 +179,9 @@ pub async fn charge_one_off(app: &Client, charge: ChargeInput) -> Reply {
         format!("charge-{}", charge.invoice_id),
         Duration::from_hours(24),
     );
-    let deadline = Deadline::every_attempt_start_by(Duration::from_hours(1));
+    let start_by = StartBy::EveryAttempt(Duration::from_hours(1));
     match app
-        .send_keyed(ChargeCard::call(charge).deadline(deadline), key)
+        .send_keyed(ChargeCard::call(charge).start_by(start_by), key)
         .await
     {
         KeyedSendOutcome::Sent(sent) => charge_result(app, &sent.run).await,
@@ -282,12 +278,12 @@ pub async fn cancel_invoice(app: &Client, run_id: &str, note: &str) -> Reply {
     // A command gives one flat outcome: its answers, NotApplied(N) with the reason set N of that
     // command, and MaybeApplied.
     match app.request_end(&run, END_WINDOW, note).await {
-        EndRequestOutcome::EndRequestRecorded { .. }
-        | EndRequestOutcome::EarlierEndRequestKept { .. } => {
+        RequestEndOutcome::EndRequestRecorded { .. }
+        | RequestEndOutcome::EarlierEndRequestKept { .. } => {
             Reply::new(202, [("status", "end requested".to_string())])
         }
-        EndRequestOutcome::NotApplied(reason) => reply_for(&reason),
-        EndRequestOutcome::MaybeApplied(maybe) => reply_for(&maybe.reason),
+        RequestEndOutcome::NotApplied(reason) => reply_for(&reason),
+        RequestEndOutcome::MaybeApplied(maybe) => reply_for(&maybe.reason),
     }
 }
 
@@ -309,17 +305,17 @@ pub async fn invoice_status(app: &Client, run_id: &str) -> Reply {
         Err(invalid) => return reply_for(&invalid),
     };
     // The state read gives Ok(state) or Err(reason). The published read gives
-    // Ok(PublishedAnswer::Published(v)), Ok(PublishedAnswer::NotPublishedYet) or Err(reason).
+    // Ok(PublishedReadAnswer::Published(v)), Ok(PublishedReadAnswer::NotPublishedYet) or Err(reason).
     let state = match app.state(&run).await {
         Ok(found) => run_state_text(&found.state),
         Err(reason) => return reply_for(&reason),
     };
     match app.published(&run, INVOICE_STAGE).await {
-        Ok(PublishedAnswer::Published(stage)) => Reply::new(
+        Ok(PublishedReadAnswer::Published(stage)) => Reply::new(
             200,
             [("state", state), ("stage", stage.as_text().to_string())],
         ),
-        Ok(PublishedAnswer::NotPublishedYet) => {
+        Ok(PublishedReadAnswer::NotPublishedYet) => {
             Reply::new(200, [("state", state), ("stage", "STARTING".to_string())])
         }
         Err(reason) => reply_for(&reason),

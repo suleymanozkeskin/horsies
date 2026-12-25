@@ -86,7 +86,7 @@ async def check_refused_step(
     """The call of step `number` ended FAILED with no run, and its outcome is the refusal."""
     # SAFETY: the definition is a task, durable function or graph; each overload of app.step returns the step state of that definition kind, and all step states carry facts and an outcome
     found = cast(
-        'horsies.StepReadOutcome[horsies.StepState[object, object, object]]',
+        'horsies.DurableStepReadOutcome[horsies.StepState[object, object, object]]',
         await app.step(run, number, definition),  # pyright: ignore[reportCallIssue, reportArgumentType]  # SAFETY: the definition is a task, durable function or graph; each overload of app.step returns the step state of that definition kind, and all step states carry facts and an outcome
     )
     # guarantee: D20p

@@ -247,7 +247,7 @@ export const bookTravel = defineDurableFunction({
   queue: bookingQueue,
   retention: Retention.days(30),
   published: [bookedSeatPublished],
-  endHooks: [EndHook.task(cleanupTravelEndHook, { deadline: Duration.minutes(5) })],
+  endHooks: [EndHook.task(cleanupTravelEndHook, { startWithin: Duration.minutes(5) })],
   otherTargets: [validateBookingTask, requestAirlineSeat, cancelExtraSeatTask, reserveHotelTask],
 });
 
@@ -463,48 +463,23 @@ export function buildTravelDefinitions(
       const raceDeadline = Duration.seconds(25);
 
       while (winner === undefined && active.length > 0) {
-        const a0 = active[0];
-        const a1 = active[1];
-        const a2 = active[2];
-        // Each answer names the member that came first (`FIRST`, `SECOND`, `THIRD`), so the airline of every end is
-        // known, also of a step that ended with no output.
-        let first;
-        if (a0 !== undefined && a1 !== undefined && a2 !== undefined) {
-          first = await ctx.waitFirst([a0.pending, a1.pending, a2.pending], { until: raceDeadline });
-        } else if (a0 !== undefined && a1 !== undefined) {
-          first = await ctx.waitFirst([a0.pending, a1.pending], { until: raceDeadline });
-        } else if (a0 !== undefined) {
-          first = await ctx.waitFirst([a0.pending], { until: raceDeadline });
-        } else {
-          break;
-        }
+        // The answer gives the index of the member that came first in `active`, so the airline of every end is known,
+        // also of a step that ended with no output.
+        const first = await ctx.waitFirstList(
+          active.map((entry) => entry.pending),
+          { until: raceDeadline },
+        );
 
-        let index: number;
-        let outcome: AirlineStepOutcome;
-        switch (first.kind) {
-          case "TIME_REACHED": {
-            await ctx.stopSteps(active.map((entry) => entry.pending));
-            for (const entry of active) {
-              failures.push({ airline: entry.airline, reason: "TIMED_OUT" });
-            }
-            active.length = 0;
-            continue;
+        if (first.kind === "TIME_REACHED") {
+          await ctx.stopSteps(active.map((entry) => entry.pending));
+          for (const entry of active) {
+            failures.push({ airline: entry.airline, reason: "TIMED_OUT" });
           }
-          case "FIRST":
-            index = 0;
-            outcome = first.value;
-            break;
-          case "SECOND":
-            index = 1;
-            outcome = first.value;
-            break;
-          case "THIRD":
-            index = 2;
-            outcome = first.value;
-            break;
-          default:
-            return assertNever(first);
+          active.length = 0;
+          continue;
         }
+        const index = first.index;
+        const outcome: AirlineStepOutcome = first.answer;
         const entry = active[index];
         if (entry === undefined) {
           break;

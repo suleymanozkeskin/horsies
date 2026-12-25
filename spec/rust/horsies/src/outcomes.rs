@@ -12,7 +12,7 @@
 //!   `SendOutcome<R, HeldNewRunReason, OutcomeUnknowable>` for the apply of a held send).
 //! - No outcome enum is `#[non_exhaustive]`: a `_ =>` arm would join `NotSent` and `MaybeSent` again.
 //! - A call with a certain answer keeps `Result<Answer, Reason>`: reads, waits, caller transactions, durable steps,
-//!   `create`, `check`. An answer enum of such a call (`WaitAnswer`, `PublishedAnswer`, `ReplayAnswer`, ...) is
+//!   `create`, `check`. An answer enum of such a call (`WaitAnswer`, `PublishedReadAnswer`, `ReplayAnswer`, ...) is
 //!   `#[must_use]` and is on `Ok`. The recorded calls of a durable body are certain: they keep [`KeyedSent`],
 //!   [`SignaledOrStarted`], [`CommandApplied`], ... on `Ok`.
 //! - `std::error::Error` is only on types of a certain failure (a reason set, a reason, [`StepError`], [`WaitError`]).
@@ -500,12 +500,12 @@ pub struct RerunOnCommit<R> {
     pub run: R,
 }
 
-/// A held call: a call that horsies applies after the caller's commit. Each held verb has its own deferred-call
-/// type, and `app.call_answer(&call)` gives that verb's flat outcome of the apply (`ApplyOutcome`): the apply
+/// A held call: a call that horsies applies after the caller's commit. Each held verb has its own held-call
+/// type, and `app.held_answer(&call)` gives that verb's flat outcome of the apply (`ApplyOutcome`): the apply
 /// happened, nothing was written (its `Not…` reasons), or no call can tell (`Maybe…` with [`OutcomeUnknowable`]).
-/// `to_string()` gives the text to store; [`DeferredCall::parse`] reads it back. Sealed: only horsies makes a held
+/// `to_string()` gives the text to store; `text.parse::<AnyHeldCall>()` reads it back. Sealed: only horsies makes a held
 /// call.
-// One deferred-call type per held verb; `parse` gives their closed union.
+// One held-call type per held verb; `parse` gives their closed union.
 // One associated type, the flat outcome of the apply, replaces `Answer` and `Failure`.
 pub trait HeldCall: held_call_seal::Sealed + fmt::Display {
     /// The flat outcome of the apply.
@@ -516,9 +516,9 @@ mod held_call_seal {
     pub trait Sealed {}
 }
 
-/// A deferred-call type: the stored text, `id()`, `Display` (the text to store) and the seal. Its `HeldCall` impl is written
+/// A held-call type: the stored text, `id()`, `Display` (the text to store) and the seal. Its `HeldCall` impl is written
 /// below it.
-macro_rules! deferred_call {
+macro_rules! held_call {
     ($name:ident<$($param:ident),+>) => {
         #[derive(Debug, Clone)]
         pub struct $name<$($param),+> {
@@ -544,76 +544,76 @@ macro_rules! deferred_call {
     };
 }
 
-deferred_call!(DeferredSend<R>);
-deferred_call!(DeferredSendKeyed<R>);
-deferred_call!(DeferredSendBatch<R>);
-deferred_call!(DeferredSendBatchKeyed<R>);
-deferred_call!(DeferredStart<R>);
-deferred_call!(DeferredStartKeyed<R>);
-deferred_call!(DeferredStartBatch<R>);
-deferred_call!(DeferredStartBatchKeyed<R>);
-deferred_call!(DeferredSignal<R>);
-deferred_call!(DeferredSignalOrStart<W, R>);
-deferred_call!(DeferredRerun<R>);
-deferred_call!(DeferredRerunKeyed<R>);
+held_call!(HeldSend<R>);
+held_call!(HeldKeyedSend<R>);
+held_call!(HeldBatchSend<R>);
+held_call!(HeldKeyedBatchSend<R>);
+held_call!(HeldStart<R>);
+held_call!(HeldKeyedStart<R>);
+held_call!(HeldBatchStart<R>);
+held_call!(HeldKeyedBatchStart<R>);
+held_call!(HeldSignal<R>);
+held_call!(HeldSignalOrStart<W, R>);
+held_call!(HeldRerun<R>);
+held_call!(HeldKeyedRerun<R>);
 
 /// A held send with no key (a send in an outbox transaction).
-impl<R> HeldCall for DeferredSend<R> {
+impl<R> HeldCall for HeldSend<R> {
     type ApplyOutcome = SendOutcome<R, HeldNewRunReason, OutcomeUnknowable>;
 }
 
 /// A held keyed send.
-impl<R> HeldCall for DeferredSendKeyed<R> {
+impl<R> HeldCall for HeldKeyedSend<R> {
     type ApplyOutcome = KeyedSendOutcome<R, HeldNewRunReason, OutcomeUnknowable>;
 }
 
 /// A held send batch with no keys (in an outbox transaction).
-impl<R> HeldCall for DeferredSendBatch<R> {
+impl<R> HeldCall for HeldBatchSend<R> {
     type ApplyOutcome = BatchSendOutcome<R, HeldBatchReason, OutcomeUnknowable>;
 }
 
 /// A held keyed send batch.
-impl<R> HeldCall for DeferredSendBatchKeyed<R> {
+impl<R> HeldCall for HeldKeyedBatchSend<R> {
     type ApplyOutcome = BatchSendOutcome<R, HeldKeyedBatchReason, OutcomeUnknowable>;
 }
 
 /// A held start with no key.
-impl<R> HeldCall for DeferredStart<R> {
+impl<R> HeldCall for HeldStart<R> {
     type ApplyOutcome = StartOutcome<R, HeldNewRunReason, OutcomeUnknowable>;
 }
 
 /// A held keyed start.
-impl<R> HeldCall for DeferredStartKeyed<R> {
+impl<R> HeldCall for HeldKeyedStart<R> {
     type ApplyOutcome = KeyedStartOutcome<R, HeldNewRunReason, OutcomeUnknowable>;
 }
 
 /// A held start batch with no keys.
-impl<R> HeldCall for DeferredStartBatch<R> {
+impl<R> HeldCall for HeldBatchStart<R> {
     type ApplyOutcome = BatchStartOutcome<R, HeldBatchReason, OutcomeUnknowable>;
 }
 
 /// A held keyed start batch.
-impl<R> HeldCall for DeferredStartBatchKeyed<R> {
+impl<R> HeldCall for HeldKeyedBatchStart<R> {
     type ApplyOutcome = BatchStartOutcome<R, HeldKeyedBatchReason, OutcomeUnknowable>;
 }
 
 /// A held signal. `R`: the reply type of the signal.
-impl<R> HeldCall for DeferredSignal<R> {
+impl<R> HeldCall for HeldSignal<R> {
     type ApplyOutcome = SignalOutcome<R, HeldSignalReason, OutcomeUnknowable>;
 }
 
 /// A held `signal_or_start`. `W`: the run ref of the workflow; `R`: the reply type of the signal.
-impl<W, R> HeldCall for DeferredSignalOrStart<W, R> {
+impl<W, R> HeldCall for HeldSignalOrStart<W, R> {
     type ApplyOutcome = SignalOrStartOutcome<W, R, HeldSignalOrStartReason, OutcomeUnknowable>;
 }
 
 /// A held rerun with no key (in an outbox transaction).
-impl<R> HeldCall for DeferredRerun<R> {
+impl<R> HeldCall for HeldRerun<R> {
     type ApplyOutcome = RerunOutcome<R, HeldRerunReason, OutcomeUnknowable>;
 }
 
 /// A held keyed rerun.
-impl<R> HeldCall for DeferredRerunKeyed<R> {
+impl<R> HeldCall for HeldKeyedRerun<R> {
     type ApplyOutcome = KeyedRerunOutcome<R, HeldKeyedRerunReason, OutcomeUnknowable>;
 }
 
@@ -634,71 +634,75 @@ impl EncodedWorkflowRunRef {
     }
 }
 
-/// A stored held call read back by [`DeferredCall::parse`], with its values encoded: one variant per held verb (a
-/// rerun by the kind of its source run). `app.call_answer(&call)` on the inner value gives that verb's answers.
+/// A stored held call read back by `text.parse::<AnyHeldCall>()`, with its values encoded: one variant per held verb (a
+/// rerun by the kind of its source run). `app.held_answer(&call)` on the inner value gives that verb's answers.
 #[derive(Debug, Clone)]
-pub enum DeferredCall {
-    Send(DeferredSend<EncodedTaskRunRef>),
-    SendKeyed(DeferredSendKeyed<EncodedTaskRunRef>),
-    SendBatch(DeferredSendBatch<EncodedTaskRunRef>),
-    SendBatchKeyed(DeferredSendBatchKeyed<EncodedTaskRunRef>),
-    Start(DeferredStart<EncodedWorkflowRunRef>),
-    StartKeyed(DeferredStartKeyed<EncodedWorkflowRunRef>),
-    StartBatch(DeferredStartBatch<EncodedWorkflowRunRef>),
-    StartBatchKeyed(DeferredStartBatchKeyed<EncodedWorkflowRunRef>),
-    Signal(DeferredSignal<EncodedValue>),
-    SignalOrStart(DeferredSignalOrStart<EncodedWorkflowRunRef, EncodedValue>),
-    RerunTask(DeferredRerun<EncodedTaskRunRef>),
-    RerunWorkflow(DeferredRerun<EncodedWorkflowRunRef>),
-    RerunKeyedTask(DeferredRerunKeyed<EncodedTaskRunRef>),
-    RerunKeyedWorkflow(DeferredRerunKeyed<EncodedWorkflowRunRef>),
+pub enum AnyHeldCall {
+    Send(HeldSend<EncodedTaskRunRef>),
+    SendKeyed(HeldKeyedSend<EncodedTaskRunRef>),
+    SendBatch(HeldBatchSend<EncodedTaskRunRef>),
+    SendBatchKeyed(HeldKeyedBatchSend<EncodedTaskRunRef>),
+    Start(HeldStart<EncodedWorkflowRunRef>),
+    StartKeyed(HeldKeyedStart<EncodedWorkflowRunRef>),
+    StartBatch(HeldBatchStart<EncodedWorkflowRunRef>),
+    StartBatchKeyed(HeldKeyedBatchStart<EncodedWorkflowRunRef>),
+    Signal(HeldSignal<EncodedValue>),
+    SignalOrStart(HeldSignalOrStart<EncodedWorkflowRunRef, EncodedValue>),
+    RerunTask(HeldRerun<EncodedTaskRunRef>),
+    RerunWorkflow(HeldRerun<EncodedWorkflowRunRef>),
+    RerunKeyedTask(HeldKeyedRerun<EncodedTaskRunRef>),
+    RerunKeyedWorkflow(HeldKeyedRerun<EncodedWorkflowRunRef>),
 }
 
-impl DeferredCall {
+impl AnyHeldCall {
     /// The id of the held call. A [`FeedEvent::HeldCallRefused`](crate::FeedEvent::HeldCallRefused) of the call has
     /// the same id.
     pub fn id(&self) -> uuid::Uuid {
         unimplemented!("API design crate")
     }
+}
+
+impl std::str::FromStr for AnyHeldCall {
+    type Err = InvalidCall<ParseHeldCallInvalid>;
 
     /// Reads a stored held call; its values stay encoded. Refuses `TextFormMalformed`, `TextOfAnotherKind`,
     /// `TextFromNewerFormat`, `CallOfAnotherDatabase`.
-    pub fn parse(text: &str) -> Result<DeferredCall, InvalidCall<ParseDeferredInvalid>> {
+    fn from_str(text: &str) -> Result<AnyHeldCall, InvalidCall<ParseHeldCallInvalid>> {
         unimplemented!("API design crate")
     }
 }
 
 /// A held send: horsies applies it after the commit. `run` is its pre-assigned run; `call` reads the apply.
-/// `D`: `DeferredSend<R>`, or `DeferredSendKeyed<R>` for a keyed send.
+/// `D`: `HeldSend<R>`, or `HeldKeyedSend<R>` for a keyed send.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-pub struct SendHeld<R, D = DeferredSend<R>> {
+pub struct SendHeld<R, D = HeldSend<R>> {
     pub run: R,
     pub call: D,
 }
 
-/// A held start: horsies applies it after the commit. `D`: `DeferredStart<R>`, or `DeferredStartKeyed<R>` for a
+/// A held start: horsies applies it after the commit. `D`: `HeldStart<R>`, or `HeldKeyedStart<R>` for a
 /// keyed start.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-pub struct StartHeld<R, D = DeferredStart<R>> {
+pub struct StartHeld<R, D = HeldStart<R>> {
     pub run: R,
     pub call: D,
 }
 
-/// A held send batch: the pre-assigned runs of every item, in input order. `D`: `DeferredSendBatch<R>`, or
-/// `DeferredSendBatchKeyed<R>` for a keyed batch.
+/// A held send batch: the pre-assigned runs of every item, in input order. `D`: `HeldBatchSend<R>`, or
+/// `HeldKeyedBatchSend<R>` for a keyed batch.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-pub struct SendBatchHeld<R, D = DeferredSendBatch<R>> {
+pub struct SendBatchHeld<R, D = HeldBatchSend<R>> {
     pub runs: Vec<R>,
     pub call: D,
 }
 
-/// A held start batch. `D`: `DeferredStartBatch<R>`, or `DeferredStartBatchKeyed<R>` for a keyed batch.
+/// A held start batch. `D`: `HeldBatchStart<R>`, or `HeldKeyedBatchStart<R>` for a keyed batch.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-pub struct StartBatchHeld<R, D = DeferredStartBatch<R>> {
+pub struct StartBatchHeld<R, D = HeldBatchStart<R>> {
     pub runs: Vec<R>,
     pub call: D,
 }
@@ -708,7 +712,7 @@ pub struct StartBatchHeld<R, D = DeferredStartBatch<R>> {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct SignalHeld<R> {
-    pub call: DeferredSignal<R>,
+    pub call: HeldSignal<R>,
 }
 
 /// A held `signal_or_start`. `run`: the pre-assigned run of a start.
@@ -716,24 +720,24 @@ pub struct SignalHeld<R> {
 #[non_exhaustive]
 pub struct SignalOrStartHeld<W, R> {
     pub run: W,
-    pub call: DeferredSignalOrStart<W, R>,
+    pub call: HeldSignalOrStart<W, R>,
 }
 
-/// A held rerun. `D`: `DeferredRerun<R>`, or `DeferredRerunKeyed<R>` for a keyed rerun.
+/// A held rerun. `D`: `HeldRerun<R>`, or `HeldKeyedRerun<R>` for a keyed rerun.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-pub struct RerunHeld<R, D = DeferredRerun<R>> {
+pub struct RerunHeld<R, D = HeldRerun<R>> {
     pub run: R,
     pub call: D,
 }
 
-/// The answer of `call_answer`: the outcome of the apply of the held call (`Resolved`: horsies applied the call, and `O`
+/// The answer of `held_answer`: the outcome of the apply of the held call (`Resolved`: horsies applied the call, and `O`
 /// is the flat outcome of its verb, with `Not…` facts and the `Maybe…` of [`OutcomeUnknowable`]), or where the call is.
 // The variant is `Resolved`: the apply reached an outcome, which can be a `Not…` or a `Maybe…` fact, so
 // it is not named after a success (an earlier name was `Answered` while a failure sat in `CallAnswerError`).
 #[derive(Debug, Clone)]
-#[must_use = "a call answer says whether the held call was applied"]
-pub enum CallAnswer<O> {
+#[must_use = "a held answer says whether the held call was applied"]
+pub enum HeldAnswer<O> {
     Resolved(O),
     /// No record of the call yet, and its id window is open: the caller's transaction may still be open.
     CallNotCommittedYet,
@@ -760,7 +764,7 @@ pub enum CommandApplied {
 
 /// The answer of `ctx.request_end` in a durable body (certain): the end request is recorded, or an earlier one stays
 /// with its window. A run still open at `window_ends_at` ends cancelled. `app.request_end` gives
-/// [`EndRequestOutcome`].
+/// [`RequestEndOutcome`].
 #[derive(Debug, Clone)]
 #[must_use = "request_end answers EndRequestRecorded or EarlierEndRequestKept"]
 pub enum EndRequestAnswer {
@@ -811,7 +815,7 @@ pub enum CommandOutcome<N> {
 /// refused, or it may have been applied.
 #[derive(Debug, Clone)]
 #[must_use = "request_end answers EndRequestRecorded, EarlierEndRequestKept, NotApplied or MaybeApplied"]
-pub enum EndRequestOutcome<N> {
+pub enum RequestEndOutcome<N> {
     EndRequestRecorded { window_ends_at: Timestamp },
     EarlierEndRequestKept { window_ends_at: Timestamp },
     NotApplied(N),
@@ -830,9 +834,9 @@ pub enum VersionMoveOutcome<N> {
 /// The outcome of `limits().set_max_open`.
 #[derive(Debug, Clone)]
 #[must_use = "set_max_open answers MaxOpenChanged, NotApplied or MaybeApplied"]
-pub enum SetMaxOpenOutcome {
+pub enum LimitSetMaxOpenOutcome {
     MaxOpenChanged(MaxOpenChanged),
-    NotApplied(LimitCommandReason),
+    NotApplied(LimitSetMaxOpenReason),
     MaybeApplied(MaybeApplied),
 }
 
@@ -925,7 +929,7 @@ failure_display!(WaitError<E, N> where E: HorsiesError + fmt::Debug, N: Reason);
 /// `max_wait` (`state`: the run's state then).
 #[derive(Debug, Clone)]
 #[must_use = "a state wait answers Seen or NoChangeYet"]
-pub enum StateWaitAnswer<V> {
+pub enum ChangeWaitAnswer<V> {
     Seen(Seen<V>),
     NoChangeYet { state: WorkflowRunStateCode },
 }
@@ -1002,7 +1006,7 @@ pub enum ReplyWaitAnswer<R> {
 /// The answer of a published-value read: the latest value, or none yet. "Not published yet" is a fact, not a failure.
 #[derive(Debug, Clone)]
 #[must_use = "a published read answers Published or NotPublishedYet"]
-pub enum PublishedAnswer<V> {
+pub enum PublishedReadAnswer<V> {
     Published(V),
     NotPublishedYet,
 }
@@ -1059,7 +1063,7 @@ pub enum RunForKeyAnswer<R> {
 /// subject has not ended.
 #[derive(Debug, Clone)]
 #[must_use = "an end hooks read answers Found or SubjectNotEnded"]
-pub enum EndHooksAnswer {
+pub enum EndHooksReadAnswer {
     Found(Vec<RunId>),
     SubjectNotEnded,
 }
@@ -1113,7 +1117,7 @@ pub struct MaybeFired {
 /// fired, or the fire may have committed.
 #[derive(Debug, Clone)]
 #[must_use = "a fire answers Fired, AlreadyFired, NotFired or MaybeFired"]
-pub enum FireOutcome {
+pub enum ScheduleFireOutcome {
     Fired {
         fire_time: Timestamp,
         run: AnyRunRef,
@@ -1142,7 +1146,7 @@ pub struct MaybeReaderRegistered {
 /// position stays), nothing was registered, or the register may have committed.
 #[derive(Debug, Clone)]
 #[must_use = "a register answers ReaderRegistered, ReaderAlreadyRegistered, ReaderNotRegistered or MaybeReaderRegistered"]
-pub enum RegisterOutcome {
+pub enum FeedRegisterOutcome {
     ReaderRegistered { position: crate::runs::FeedPosition },
     ReaderAlreadyRegistered { position: crate::runs::FeedPosition },
     ReaderNotRegistered(FeedRegisterReason),
@@ -1160,7 +1164,7 @@ pub struct MaybeReaderRemoved {
 /// remove may have committed.
 #[derive(Debug, Clone)]
 #[must_use = "an unregister answers ReaderRemoved, ReaderAlreadyAbsent, ReaderNotRemoved or MaybeReaderRemoved"]
-pub enum UnregisterOutcome {
+pub enum FeedUnregisterOutcome {
     ReaderRemoved,
     ReaderAlreadyAbsent,
     ReaderNotRemoved(FeedUnregisterReason),
@@ -1452,13 +1456,7 @@ pub enum OutcomeKind {
     StopRequested,
     NoStopRequest,
     First,
-    Second,
-    Third,
-    Fourth,
-    Fifth,
-    Sixth,
-    Seventh,
-    Eighth,
+    FirstOfList,
     Committed,
     RolledBack,
     NotCommitted,

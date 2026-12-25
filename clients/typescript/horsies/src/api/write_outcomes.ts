@@ -1,5 +1,5 @@
 // The outcomes of the write calls of `app` (send, start, batches, signal, signal-or-start, rerun, commands) and of
-// `app.repeat` / `app.callAnswer`.
+// `app.repeat` / `app.heldAnswer`.
 //
 // A write has three facts: it happened (`SENT`), it did not happen (`NOT_SENT`), it may have happened
 // (`MAYBE_SENT`). The engine gives a reply (an answer) or a wire refusal; this module turns them into the outcome

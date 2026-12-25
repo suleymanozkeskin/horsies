@@ -5,6 +5,8 @@
 
 use serde_json::Value;
 
+use crate::core::codec::object_members;
+
 /// The canonical key text bytes, already checked and written as canonical JSON
 /// (or as the decimal digits of a signed 64-bit integer). Only
 /// [`canonical_key_text`] and [`canonical_key_text_of_value`] make one.
@@ -61,6 +63,48 @@ pub enum KeyTextRefusal {
     /// The value is JSON of a kind that has no canonical key text.
     #[error("a run limit key is a JSON text or a signed 64-bit integer, not {kind}")]
     Kind { kind: KeyTextKind },
+}
+
+/// Why the input of a run gives no key for a run limit keyed by an input field.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum InputFieldKeyRefusal {
+    /// The input is not a strict JSON object, so it has no fields.
+    #[error("the input is no JSON object with the run limit key field {field:?}: {cause}")]
+    InputNotAnObject { field: String, cause: String },
+    /// The input has no top-level field of this name.
+    #[error("the input has no field {field:?}, which keys the run limit")]
+    FieldMissing { field: String },
+    /// The value of the field is no canonical key text.
+    #[error("the field {field:?}: {refused}")]
+    ValueIsNoKey {
+        field: String,
+        refused: KeyTextRefusal,
+    },
+}
+
+/// The canonical key text of the top-level field `field` of the plain input
+/// JSON `input`.
+///
+/// Errors: [`InputFieldKeyRefusal`]. Pure.
+pub fn input_field_key_text(
+    input: &[u8],
+    field: &str,
+) -> Result<CanonicalKeyText, InputFieldKeyRefusal> {
+    let not_an_object = |cause: String| InputFieldKeyRefusal::InputNotAnObject {
+        field: field.to_owned(),
+        cause,
+    };
+    let text = std::str::from_utf8(input).map_err(|cause| not_an_object(cause.to_string()))?;
+    let members = object_members(text).map_err(|cause| not_an_object(cause.to_string()))?;
+    let Some((_, value)) = members.iter().find(|(name, _)| name == field) else {
+        return Err(InputFieldKeyRefusal::FieldMissing {
+            field: field.to_owned(),
+        });
+    };
+    canonical_key_text(value.as_bytes()).map_err(|refused| InputFieldKeyRefusal::ValueIsNoKey {
+        field: field.to_owned(),
+        refused,
+    })
 }
 
 /// The canonical key text of the JSON value `value`.

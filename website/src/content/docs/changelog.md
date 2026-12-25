@@ -426,7 +426,7 @@ before you upgrade a 0.8 deployment.
   yours. `tx.now` writes an unkeyed send, send batch or rerun in that
   transaction: the run exists if and only if you commit (`SentOnCommit`).
   `tx.after_commit` (TypeScript `tx.afterCommit`) holds every other call and
-  applies it after the commit (`...Held`), and `app.call_answer` reads its
+  applies it after the commit (`...Held`), and `app.held_answer` reads its
   answer. A failed call answers
   `CallerTransactionFailed`, and a call after the end of the transaction
   `CALLER_TRANSACTION_NOT_OPEN` (Python, TypeScript).

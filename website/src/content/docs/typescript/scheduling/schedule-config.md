@@ -146,9 +146,9 @@ The worker installs the schedules in the database. Then it fires `digest_every_2
 | `catchUp` | The number of the newest missed fire times that fire after downtime or a pause. At least 1, at most 2,147,483,647. See [After Downtime](/horsies/scheduling/scheduler-overview/#after-downtime-catch_up). |
 | `retention` | The retention of the runs. The default is the retention of the target. |
 | `priority` | The priority of the task run, 1 to 100. A task target only. |
-| `deadlineAfter` | The time from the fire time to the deadline of the run. A task target only. |
+| `startWithin` | The length after the fire time in which every attempt, retries too, must begin. A task target only. |
 
-A workflow target takes neither `priority` nor `deadlineAfter`. The type checker refuses them.
+A workflow target takes neither `priority` nor `startWithin`. The type checker refuses them.
 
 A schedule has no timeout, retry or execution of its own. The run takes them from its target. A schedule of a workflow starts the version of the target that it names.
 
@@ -396,7 +396,7 @@ Each call takes a `reason` of 1 to 1,024 bytes. A call whose reply was lost give
 | `schedules.fire(name, { fireTime, reason })` | `FIRED`, `ALREADY_FIRED`, `NOT_FIRED`, `MAYBE_FIRED`. |
 
 - `fireTime` must be a fire time of the pattern in the time zone of the schedule. Any other time gives `NOT_A_FIRE_TIME_OF_PATTERN`.
-- `create` compares the target, the input, the pattern, the time zone, `catchUp`, the retention, `priority` and `deadlineAfter` with the stored schedule. All the same gives `SCHEDULE_ALREADY_CREATED`; it has no `nextFireAt` while the schedule is paused. A difference, or a code schedule with the name, gives `SCHEDULE_NAME_TAKEN`. Both write nothing.
+- `create` compares the target, the input, the pattern, the time zone, `catchUp`, the retention, `priority` and `startWithin` with the stored schedule. All the same gives `SCHEDULE_ALREADY_CREATED`; it has no `nextFireAt` while the schedule is paused. A difference, or a code schedule with the name, gives `SCHEDULE_NAME_TAKEN`. Both write nothing.
 - `fire` for a fire time that the scheduler fired already gives `ALREADY_FIRED` with the same run.
 - A refused fire by hand gives `NOT_FIRED` with `FIRE_TIME_TAKEN_BY_ANOTHER_RUN`, `RUN_LIMIT_FULL` or `ID_RANGE_CLOSED` (retention deletes the day of the fire time, or deleted it), and `TRANSIENT_ERROR` `ID_RANGE_NOT_OPEN` while the id range of the fire time is not provisioned yet. The refusal writes no fire record, so the scheduler can still fire that fire time.
 - A target that no worker registered gives `SCHEDULE_TARGET_NOT_REGISTERED`.
@@ -408,7 +408,7 @@ Each call takes a `reason` of 1 to 1,024 bytes. A call whose reply was lost give
 |-------|------|-------|
 | `horsies check`, `Horsies.create` | `DEFINITION_REFERENCED_NOT_LISTED` | The target is not in `Definitions`. |
 | `horsies check`, `Horsies.create` | `SCHEDULE_INPUT_DOES_NOT_FIT` | The input does not fit the input type of the target. |
-| `horsies check`, `Horsies.create` | `SCHEDULE_LIMIT_KEY_INVALID` | The schedule input lacks the field that `RunLimit.perKey(key, { field })` of the target names, holds a non-canonical key value, is not valid UTF-8, or is not strict JSON. |
+| `horsies check`, `Horsies.create` | `SCHEDULE_LIMIT_KEY_INVALID` | The schedule input lacks the field that `RunLimit.perKey({ field })` of the target names, holds a non-canonical key value, is not valid UTF-8, or is not strict JSON. |
 | `Horsies.create` | `TIME_ZONE_UNKNOWN` | The time zone is not an IANA name. |
 | `Horsies.create` | `CRON_EXPRESSION_MALFORMED` | The cron expression does not parse. |
 | `Horsies.create` | `DURATION_NOT_WHOLE_SECONDS` | The interval is not a whole number of seconds. |
@@ -420,7 +420,7 @@ Each call takes a `reason` of 1 to 1,024 bytes. A call whose reply was lost give
 | `schedules.change`, `schedules.remove` | `SCHEDULE_OWNED_BY_CODE` | The schedule is a code schedule. Change the definition and deploy. |
 | `schedules.*` | `SCHEDULE_WAS_REMOVED` | The schedule existed and is removed. |
 | `schedules.fire` | `NOT_A_FIRE_TIME_OF_PATTERN` | `fireTime` is not a fire time of the pattern. |
-| Scheduled fire (refused fire row) | `LIMIT_KEY_INVALID` | The stored schedule input lacks the field that `RunLimit.perKey(key, { field })` of the target names, or holds a non-canonical key text. The fire row is recorded and the schedule advances. |
+| Scheduled fire (refused fire row) | `LIMIT_KEY_INVALID` | The stored schedule input lacks the field that `RunLimit.perKey({ field })` of the target names, or holds a non-canonical key text. The fire row is recorded and the schedule advances. |
 | Scheduled fire (refused fire row) | `STORED_INPUT_UNREADABLE` | The stored schedule input cannot be read (codec decode refused, invalid UTF-8, invalid strict JSON, or not a JSON object). The fire row is recorded and the schedule advances. |
 | Scheduled fire (refused fire row) | `TARGET_IS_NOT_A_QUEUED_TASK` | A later deploy made the target task a database step task. Remove the schedule, or give it a queued task. The fire row is recorded and the schedule advances. |
 | Scheduled fire (refused fire row) | `ID_RANGE_CLOSED` | Retention deletes the day of the fire time, or deleted it. The fire row is recorded and the schedule advances. |

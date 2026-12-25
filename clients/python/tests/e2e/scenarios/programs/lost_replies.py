@@ -69,8 +69,8 @@ def program() -> Program:
     )
     async def collector(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
         for _ in range(2):
-            match await ctx.wait_first(Nudge.arrival(), until=NUDGE_WINDOW):
-                case horsies.First():
+            match await ctx.wait(Nudge.arrival(), until=NUDGE_WINDOW):
+                case horsies.SignalReceived():
                     pass
                 case horsies.TimeReached():
                     return horsies.Ok(Done(label=f'{value.label} expired'))

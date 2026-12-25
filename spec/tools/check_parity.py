@@ -10,7 +10,7 @@ The model (model/*.toml) is the master. For each call it checks, in the language
 - the exact code set of each coded reason class (and of CallerTransactionFailed.cause);
 and, once: the outcome and reason types (names, retry, code), the code catalogs, and the held-call answers.
 
-And, per language: the record fields, the closed unions (by variant), the per-verb deferred calls, and repeat per
+And, per language: the record fields, the closed unions (by variant), the per-verb held calls, and repeat per
 Maybe kind (a keyed Maybe is never repeatable).
 
 Adapters: Python reads the stubs with `ast` (below). TypeScript runs `tests/typescript/parity/facts.ts` (the
@@ -37,6 +37,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import model as model_module  # noqa: E402
 import parity_facts  # noqa: E402
+import set_names  # noqa: E402
 
 API_DIR = Path(__file__).resolve().parent.parent
 TYPESCRIPT_FACTS = API_DIR / "tests" / "typescript" / "parity" / "facts.ts"
@@ -158,10 +159,15 @@ def _module_file(package_dir: Path, dotted: str) -> Path | None:
     return None
 
 
+# The modules that a program imports beside the package: the root does not import them.
+PUBLIC_SUBMODULES = ("sets",)
+
+
 def package_modules(package_dir: Path) -> list[Path]:
     """The files of the package's module tree in Python's execution order: a module's imports (relative `from .x import
     ...`, `from . import x`, absolute `<package>.x`) run depth first, in the order of the import statements, before the
-    rest of the module's body, so the module comes after the modules it imports and the package __init__ comes last; a
+    rest of the module's body, so the module comes after the modules it imports and the package __init__ comes last (after
+    the PUBLIC_SUBMODULES too); a
     module that was reached once keeps its first place (a cycle does not run a module twice). At most PYTHON_IMPORT_DEPTH imports deep. No file is chosen by
     name."""
     start = _module_file(package_dir, "")
@@ -184,7 +190,11 @@ def package_modules(package_dir: Path) -> list[Path]:
         reached.append(path)
 
     visit(start, "", 0)
-    return reached
+    for name in PUBLIC_SUBMODULES:
+        found = _module_file(package_dir, name)
+        if found is not None:
+            visit(found, name, 0)
+    return [path for path in reached if path != start] + [start]
 
 
 def _imported_modules(tree: ast.Module, package: str, package_name: str) -> list[str]:
@@ -620,9 +630,9 @@ def check_call_surface(call: model_module.Call, class_name: str, overloads: list
 
 def _check_per_verb(call: model_module.Call, overloads: list[ast.FunctionDef | ast.AsyncFunctionDef],
                     model: model_module.Model, resolver: Resolver, report: Report, subject: str) -> None:
-    """app.call_answer: one overload per held verb, chosen by its deferred type, gives that verb's answers."""
+    """app.held_answer: one overload per held verb, chosen by its held type, gives that verb's answers."""
     for verb, held in sorted(model.held_answers.items()):
-        type_name = model.deferred_calls[verb]
+        type_name = model.held_calls[verb]
         chosen = [f for f in overloads if _params(f) and re.match(rf"{type_name}\b(?!\w)",
                   ast.unparse(_params(f)[0][1] or ast.Name("x")))]
         if not chosen:
@@ -1006,19 +1016,19 @@ def check_repeat(model: model_module.Model, package: PyPackage, report: Report) 
 
 
 def check_held_answers(model: model_module.Model, package: PyPackage, resolver: Resolver, report: Report) -> None:
-    for verb, type_name in model.deferred_calls.items():
+    for verb, type_name in model.held_calls.items():
         if type_name not in package.classes:
-            report.add("held answer", verb, f"no deferred call class {type_name}")
+            report.add("held answer", verb, f"no held call class {type_name}")
     facts = {
-        item.name for item in package.classes["DeferredCall"].node.body if isinstance(item, ast.FunctionDef)
+        item.name for item in package.classes["HeldCall"].node.body if isinstance(item, ast.FunctionDef)
         and any(isinstance(d, ast.Name) and d.id == "property" for d in item.decorator_list)
     }
-    want = model_module.shared_fields(model, "DeferredCall")
+    want = model_module.shared_fields(model, "HeldCall")
     if facts != want:
-        report.add("held call", "DeferredCall", f"properties {sorted(facts)}, model {sorted(want)}")
+        report.add("held call", "HeldCall", f"properties {sorted(facts)}, model {sorted(want)}")
     report.count("held call")
     for name, uses in model.held_answers.items():
-        alias = "".join(part.capitalize() for part in name.split("_")) + "HeldAnswer"
+        alias = set_names.ruled_name(set_names.load(), "Held", name, "Answer")
         if alias not in package.aliases:
             report.add("held answer", name, f"no alias {alias}")
             continue
@@ -1130,6 +1140,15 @@ class AdapterFailed(Exception):
     """A language adapter could not read its projection (exit 2)."""
 
 
+def check_set_names(language: str, path: Path, report: Report) -> None:
+    """The names of the exact sets have the word order of `model/set-names.toml`. `path` is a folder, or the entry file of
+    a TypeScript surface: the types of that surface stand in the files beside it."""
+    folder = path.parent if path.is_file() else path
+    for name, problem in set_names.refused_names(language, folder):
+        report.add("set name", name, problem)
+    report.count("set name")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     _ = parser.add_argument("--language", required=True, choices=("python", "typescript", "rust"))
@@ -1158,6 +1177,7 @@ def main() -> int:
     except AdapterFailed as error:
         print(f"adapter failed: {error}")
         return 2
+    check_set_names(args.language, path, report)
     for line in report.differences:
         print(line)
     checked = ", ".join(f"{kind}: {count}" for kind, count in sorted(report.checked.items()))

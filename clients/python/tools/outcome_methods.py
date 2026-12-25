@@ -20,7 +20,7 @@ TYPE_PARAMETER_OF_A_LOST_WRITE: dict[str, str] = {
 
 def to_text_of(name: str) -> str:
     """The source of `to_text`. Only a lost reply has a text: an outcome that no call can tell (`OutcomeUnknowable`, from
-    `app.repeat` and `app.call_answer`) has none, and a type checker refuses the call."""
+    `app.repeat` and `app.held_answer`) has none, and a type checker refuses the call."""
     return f"""\
     def to_text(self: {name}[{TYPE_PARAMETER_OF_A_LOST_WRITE[name]}, LostReply]) -> str:
         if self._text is None:
@@ -98,12 +98,12 @@ class Err[E]:
     def __repr__(self) -> str:
         return f'Err({self._error!r})\''''
 
-DEFERRED_CALL = '''\
-class DeferredCall:
-    """A call held in a caller transaction, of one verb (the base of the per-verb deferred calls; subclassed only by
-    horsies). After the commit horsies applies it; `app.call_answer(call)` on a per-verb deferred call reads the
-    answer of that verb. `to_text()` stores it; `DeferredCall.parse(text)` reads it back as `AnyDeferredCall`, whose
-    variant a `match` narrows before `call_answer`."""
+HELD_CALL = '''\
+class HeldCall:
+    """A call held in a caller transaction, of one verb (the base of the per-verb held calls; subclassed only by
+    horsies). After the commit horsies applies it; `app.held_answer(call)` on a per-verb held call reads the
+    answer of that verb. `to_text()` stores it; `HeldCall.parse(text)` reads it back as `AnyHeldCall`, whose
+    variant a `match` narrows before `held_answer`."""
 
     __slots__ = ('_text', '_decoder')
     _text: str
@@ -124,14 +124,14 @@ class DeferredCall:
         return self._text
 
     @staticmethod
-    def parse(text: str) -> Ok[AnyDeferredCall] | Err[InvalidCall[ParseDeferredInvalid]]:
-        from horsies.core.held_calls import parse_deferred_call_text
+    def parse(text: str) -> Ok[AnyHeldCall] | Err[InvalidCall[ParseHeldCallInvalid]]:
+        from horsies.core.held_calls import parse_held_call_text
 
-        return parse_deferred_call_text(text)
+        return parse_held_call_text(text)
 
     def __eq__(self, other: object) -> bool:
-        # SAFETY: `type(other) is type(self)` proves that `other` is a `DeferredCall` of the same class.
-        return type(other) is type(self) and self._text == cast('DeferredCall', other)._text
+        # SAFETY: `type(other) is type(self)` proves that `other` is a `HeldCall` of the same class.
+        return type(other) is type(self) and self._text == cast('HeldCall', other)._text
 
     def __hash__(self) -> int:
         return hash((type(self).__name__, self._text))
@@ -139,7 +139,7 @@ class DeferredCall:
     def __repr__(self) -> str:
         return f'{type(self).__name__}({self._text!r})\''''
 
-WHOLE_CLASSES: dict[str, str] = {'Ok': OK_ERR.split('\n\n\n@final\nclass Err')[0], 'DeferredCall': DEFERRED_CALL}
+WHOLE_CLASSES: dict[str, str] = {'Ok': OK_ERR.split('\n\n\n@final\nclass Err')[0], 'HeldCall': HELD_CALL}
 WHOLE_CLASSES['Err'] = '@final\nclass Err' + OK_ERR.split('\n\n\n@final\nclass Err')[1]
 
 FUNCTIONS: dict[str, str] = {

@@ -19,8 +19,8 @@ use crate::definitions::{
 use crate::json_values::value_of_json;
 use crate::link::CallRunner;
 use crate::outcomes::{
-    CommandApplied, CommandOutcome, PublishedAnswer, PublishedWaitAnswer, StepError, WaitAnswer,
-    WaitError,
+    CommandApplied, CommandOutcome, PublishedReadAnswer, PublishedWaitAnswer, StepError,
+    WaitAnswer, WaitError,
 };
 use crate::reasons::*;
 use crate::refusal_map::FromAnyRefusal;
@@ -177,12 +177,12 @@ pub trait RunOps: Sized {
     fn input<'a>(
         shared: &'a ClientShared,
         run: &'a Self,
-    ) -> BoxedCall<'a, Result<Self::OpsIn, ValueReadReason>>;
+    ) -> BoxedCall<'a, Result<Self::OpsIn, InputReadReason>>;
     fn published<'a, V: Value>(
         shared: &'a CallRunner,
         run: &'a Self,
         value: PublishedValue<V>,
-    ) -> BoxedCall<'a, Result<PublishedAnswer<V>, PublishedReadReason>>;
+    ) -> BoxedCall<'a, Result<PublishedReadAnswer<V>, PublishedReadReason>>;
     fn wait_published<'a, V: Value>(
         shared: &'a ClientShared,
         run: &'a Self,
@@ -195,7 +195,7 @@ pub trait RunOps: Sized {
         value: PublishedValue<V>,
         after: &'a ChangeToken,
         max_wait: Duration,
-    ) -> BoxedCall<'a, Result<PublishedWaitAnswer<V, Self::OpsCode>, PublishedWaitAfterReason>>;
+    ) -> BoxedCall<'a, Result<PublishedWaitAnswer<V, Self::OpsCode>, TokenPublishedWaitReason>>;
     /// A cancel of the run. `N` is the reason set of the caller: the client's, a no-wait app's or a recorded call's.
     fn cancel<'a, N: FromAnyRefusal + 'a>(
         shared: &'a CallRunner,
@@ -318,11 +318,11 @@ macro_rules! run_ops_impl {
             fn state<'a>(shared: &'a CallRunner, run: &'a Self) -> BoxedCall<'a, Result<$state, ReadReason>> {
                 Box::pin($state_fn(shared, run.id(), run.$named()))
             }
-            fn input<'a>(shared: &'a ClientShared, run: &'a Self) -> BoxedCall<'a, Result<$in, ValueReadReason>> {
+            fn input<'a>(shared: &'a ClientShared, run: &'a Self) -> BoxedCall<'a, Result<$in, InputReadReason>> {
                 Box::pin($input(shared, run.id(), run.$named()))
             }
             fn published<'a, V: Value>(shared: &'a CallRunner, run: &'a Self, value: PublishedValue<V>)
-                -> BoxedCall<'a, Result<PublishedAnswer<V>, PublishedReadReason>> {
+                -> BoxedCall<'a, Result<PublishedReadAnswer<V>, PublishedReadReason>> {
                 Box::pin($published(shared, run.id(), run.$named(), value))
             }
             fn wait_published<'a, V: Value>(shared: &'a ClientShared, run: &'a Self, value: PublishedValue<V>, max_wait: Duration)
@@ -330,7 +330,7 @@ macro_rules! run_ops_impl {
                 Box::pin($wait_published(shared, run.id(), run.$named(), value, max_wait))
             }
             fn wait_published_after<'a, V: Value>(shared: &'a ClientShared, run: &'a Self, value: PublishedValue<V>, after: &'a ChangeToken, max_wait: Duration)
-                -> BoxedCall<'a, Result<PublishedWaitAnswer<V, $code>, PublishedWaitAfterReason>> {
+                -> BoxedCall<'a, Result<PublishedWaitAnswer<V, $code>, TokenPublishedWaitReason>> {
                 Box::pin($wait_after(shared, run.id(), run.$named(), value, after, max_wait))
             }
             fn cancel<'a, N: FromAnyRefusal + 'a>(shared: &'a CallRunner, run: &'a Self, how: $how, reason: &'a str)

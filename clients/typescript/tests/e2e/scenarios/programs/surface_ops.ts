@@ -364,7 +364,7 @@ export function program(): Program {
   });
 
   const version1Body = implement(surfaceVersioned1, async (ctx, value) => {
-    const arrived = await ctx.waitFirst([Go.arrival({ matchKey: value.label })], { until: SIGNAL_WINDOW });
+    const arrived = await ctx.wait(Go.arrival({ matchKey: value.label }), { until: SIGNAL_WINDOW });
 
     if (arrived.kind === "TIME_REACHED") {
       throw new Error(`${value.label}: no Go within the window`);
@@ -385,7 +385,7 @@ export function program(): Program {
   });
 
   const version2Body = implement(surfaceVersioned2, async (ctx, value) => {
-    const arrived = await ctx.waitFirst([Go.arrival({ matchKey: value.label })], { until: SIGNAL_WINDOW });
+    const arrived = await ctx.wait(Go.arrival({ matchKey: value.label }), { until: SIGNAL_WINDOW });
 
     if (arrived.kind === "TIME_REACHED") {
       throw new Error(`${value.label}: no Go within the window`);
@@ -424,7 +424,7 @@ export function program(): Program {
 
   const publisherBody = implement(surfacePublisher, async (ctx, value) => {
     await ctx.publish(PUB, "one");
-    const arrived = await ctx.waitFirst([Go.arrival({ matchKey: value.label })], { until: SIGNAL_WINDOW });
+    const arrived = await ctx.wait(Go.arrival({ matchKey: value.label }), { until: SIGNAL_WINDOW });
 
     if (arrived.kind === "TIME_REACHED") {
       throw new Error(`${value.label}: no Go within the window`);
@@ -496,13 +496,13 @@ export function program(): Program {
     }
 
     const taskStateText = `${state.value.taskName}:${state.value.state.text}`;
-    const endedTask = await ctx.waitFirst([ChangeOf.end(firstRun)], { until: SIGNAL_WINDOW });
+    const endedTask = await ctx.wait(ChangeOf.end(firstRun), { until: SIGNAL_WINDOW });
 
-    if (endedTask.kind !== "FIRST" || endedTask.value.kind !== "COMPLETED") {
+    if (endedTask.kind !== "COMPLETED") {
       throw new Error(`ChangeOf.end of a task run answered ${JSON.stringify(endedTask)}`);
     }
 
-    const taskEndText = `Completed:${endedTask.value.value.label}`;
+    const taskEndText = `Completed:${endedTask.value.label}`;
     const parsedGraph = WorkflowRunId.parse(value.graph_run_id);
 
     if (parsedGraph.kind !== "OK") {
@@ -510,13 +510,13 @@ export function program(): Program {
     }
 
     const graphRun = surfaceGraph.ref(parsedGraph.value);
-    const endedGraph = await ctx.waitFirst([ChangeOf.end(graphRun)], { until: SIGNAL_WINDOW });
+    const endedGraph = await ctx.wait(ChangeOf.end(graphRun), { until: SIGNAL_WINDOW });
 
-    if (endedGraph.kind !== "FIRST" || endedGraph.value.kind !== "COMPLETED") {
+    if (endedGraph.kind !== "COMPLETED") {
       throw new Error(`ChangeOf.end of a graph run answered ${JSON.stringify(endedGraph)}`);
     }
 
-    const graphEndText = `Completed:${endedGraph.value.value.label}`;
+    const graphEndText = `Completed:${endedGraph.value.label}`;
     const slow = await ctx.send(surfaceEcho, { label: `${value.label}:slow` }, { delay: Duration.seconds(300) });
 
     if (slow.kind !== "SENT") {
@@ -531,17 +531,13 @@ export function program(): Program {
     }
 
     const cancelText = "Applied";
-    const endedSlow = await ctx.waitFirst([ChangeOf.end(slowRun)], { until: SIGNAL_WINDOW });
+    const endedSlow = await ctx.wait(ChangeOf.end(slowRun), { until: SIGNAL_WINDOW });
 
-    if (
-      endedSlow.kind !== "FIRST"
-      || endedSlow.value.kind !== "NOT_COMPLETED"
-      || endedSlow.value.reason.kind !== "CANCELLED"
-    ) {
+    if (endedSlow.kind !== "NOT_COMPLETED" || endedSlow.reason.kind !== "CANCELLED") {
       throw new Error(`ChangeOf.end of the cancelled task answered ${JSON.stringify(endedSlow)}`);
     }
 
-    const cancelledText = `Cancelled:${endedSlow.value.reason.code}`;
+    const cancelledText = `Cancelled:${endedSlow.reason.code}`;
     const parsedFail = WorkflowRunId.parse(value.fail_run_id);
 
     if (parsedFail.kind !== "OK") {

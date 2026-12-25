@@ -30,14 +30,14 @@ use std::time::Duration;
 
 use chrono_tz::UTC;
 use horsies::{
-    AllOf, AppDatabase, Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, CancelScope, Client,
-    CommandOutcome, Config, Database, Definitions, DurableFunction, DurableFunctionCall,
-    DurableFunctionSpec, EndHook, EndRequest, Execution, FirstOf1, FirstOf2, FirstOf8, Graph,
-    GraphBuilder, GraphEnd, GraphSpec, HorsiesError, InvalidConfig, MatchKeyRequired, NoError,
-    Reason, RelayWake, Retention, RunLimit, RunStop, Schedule, SchedulePattern, ScheduleSet,
-    Scheduler, SharedProcessSpec, SharedThreadProcesses, Signal, SignalReceived, StepEndHookInput,
+    AllOf, AppDatabase, Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, BoundedWaitAnswer,
+    CancelScope, Client, CommandOutcome, Config, Database, Definitions, DurableFunction,
+    DurableFunctionCall, DurableFunctionSpec, EndHook, EndRequest, Execution, Graph, GraphBuilder,
+    GraphEnd, GraphSpec, HorsiesError, InvalidConfig, MatchKeyRequired, NoError, Reason, RelayWake,
+    Retention, RunLimit, RunStop, Schedule, SchedulePattern, ScheduleSet, Scheduler,
+    SharedProcessSpec, SharedThreadProcesses, Signal, SignalReceived, StepEndHookInput,
     StepOutcome, StopRequestAnswer, Task, TaskCall, TaskSpec, WhenFull, Worker, WorkflowContext,
-    WorkflowPolicy, blocking,
+    WorkflowPolicy, blocking, wait_first,
 };
 use serde::{Deserialize, Serialize};
 
@@ -529,12 +529,9 @@ impl DurableFunction for SrSegmenter {
 
 /// Wait for one `sr_go` with the run label as match key.
 async fn wait_for_go(ctx: &WorkflowContext, label: &str) {
-    match ctx
-        .wait_first((GO.arrival_matching(label),), SIGNAL_WINDOW)
-        .await
-    {
-        FirstOf1::First(_) => {}
-        FirstOf1::TimeReached(_) => panic!("{label}: no Go within the window"),
+    match ctx.wait(GO.arrival_matching(label), SIGNAL_WINDOW).await {
+        BoundedWaitAnswer::Member(_) => {}
+        BoundedWaitAnswer::TimeReached(_) => panic!("{label}: no Go within the window"),
     }
 }
 
@@ -597,27 +594,17 @@ impl DurableFunction for SrWaitRank {
 
     async fn run(ctx: WorkflowContext, value: Label) -> Result<WaitSeen, RunStop<NoError>> {
         let member = |index: u32| GO.arrival_matching(&format!("{}:{index}", value.label));
-        let members = (
-            member(0),
-            member(1),
-            member(2),
-            member(3),
-            member(4),
-            member(5),
-            member(6),
-            member(7),
-        );
-        let seen = match ctx.wait_first(members, SIGNAL_WINDOW).await {
-            FirstOf8::First(received) => signal_seen(1, &received),
-            FirstOf8::Second(received) => signal_seen(2, &received),
-            FirstOf8::Third(received) => signal_seen(3, &received),
-            FirstOf8::Fourth(received) => signal_seen(4, &received),
-            FirstOf8::Fifth(received) => signal_seen(5, &received),
-            FirstOf8::Sixth(received) => signal_seen(6, &received),
-            FirstOf8::Seventh(received) => signal_seen(7, &received),
-            FirstOf8::Eighth(received) => signal_seen(8, &received),
-            FirstOf8::TimeReached(_) => nothing_seen("TimeReached"),
-        };
+        let seen = wait_first!(ctx, until = SIGNAL_WINDOW, {
+            go_1 = member(0) => signal_seen(1, &go_1),
+            go_2 = member(1) => signal_seen(2, &go_2),
+            go_3 = member(2) => signal_seen(3, &go_3),
+            go_4 = member(3) => signal_seen(4, &go_4),
+            go_5 = member(4) => signal_seen(5, &go_5),
+            go_6 = member(5) => signal_seen(6, &go_6),
+            go_7 = member(6) => signal_seen(7, &go_7),
+            go_8 = member(7) => signal_seen(8, &go_8),
+            timeout => nothing_seen("TimeReached"),
+        });
         Ok(seen)
     }
 }
@@ -638,11 +625,11 @@ impl DurableFunction for SrWaitTimeout {
 
     async fn run(ctx: WorkflowContext, value: Label) -> Result<WaitSeen, RunStop<NoError>> {
         let answer = ctx
-            .wait_first((GO.arrival_matching(&value.label),), SHORT_WAIT)
+            .wait(GO.arrival_matching(&value.label), SHORT_WAIT)
             .await;
         Ok(match answer {
-            FirstOf1::First(received) => signal_seen(1, &received),
-            FirstOf1::TimeReached(_) => nothing_seen("TimeReached"),
+            BoundedWaitAnswer::Member(received) => signal_seen(1, &received),
+            BoundedWaitAnswer::TimeReached(_) => nothing_seen("TimeReached"),
         })
     }
 }
@@ -662,9 +649,8 @@ impl DurableFunction for SrWaitEnd {
     }
 
     async fn run(ctx: WorkflowContext, value: Label) -> Result<WaitSeen, RunStop<NoError>> {
-        let members = (EndRequest::arrival(), GO.arrival_matching(&value.label));
-        Ok(match ctx.wait_first(members, SIGNAL_WINDOW).await {
-            FirstOf2::First(requested) => {
+        Ok(wait_first!(ctx, until = SIGNAL_WINDOW, {
+            requested = EndRequest::arrival() => {
                 let window = (requested.window_ends_at - requested.requested_at).to_std();
                 WaitSeen {
                     position: 1,
@@ -674,9 +660,9 @@ impl DurableFunction for SrWaitEnd {
                     window_ok: window == Ok(END_WINDOW),
                 }
             }
-            FirstOf2::Second(received) => signal_seen(2, &received),
-            FirstOf2::TimeReached(_) => nothing_seen("TimeReached"),
-        })
+            go = GO.arrival_matching(&value.label) => signal_seen(2, &go),
+            timeout => nothing_seen("TimeReached"),
+        }))
     }
 }
 

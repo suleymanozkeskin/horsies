@@ -64,19 +64,16 @@
       },
       "devDependencies": {
         "@opentelemetry/api": "1.10.0",
-        "zod": "4.1.13",
       },
       "peerDependencies": {
         "@opentelemetry/api": ">=1.7.0 <2",
         "pg": ">=8.23.1 <8.24.0",
         "postgres": ">=3.4.9 <3.5.0",
-        "zod": ">=4.1.13 <4.7.0",
       },
       "optionalPeers": [
         "@opentelemetry/api",
         "pg",
         "postgres",
-        "zod",
       ],
     },
     "tests": {

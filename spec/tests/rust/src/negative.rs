@@ -221,13 +221,14 @@ pub mod t15 {
     }
 }
 
-#[cfg(feature = "t16_deadline_with_a_bare_length")]
+#[cfg(feature = "t16_start_by_with_a_bare_length")]
 pub mod t16 {
-    use horsies::Deadline;
+    use crate::fixtures::*;
+    use horsies::Task;
     use std::time::Duration;
-    /// `Deadline::every_attempt(length)` is gone; `Deadline::every_attempt_start_by(length)` names the length (E0599).
-    pub fn case() -> Deadline {
-        Deadline::every_attempt(Duration::from_secs(60))
+    /// `start_by` takes `StartBy::FirstAttempt(..)` or `StartBy::EveryAttempt(..)`, not a bare length (E0308).
+    pub fn case(order: Order) {
+        let _ = Charge::call(order).start_by(Duration::from_secs(60));
     }
 }
 
@@ -288,23 +289,23 @@ pub mod t21 {
 #[cfg(feature = "t22_held_answer_of_another_verb")]
 pub mod t22 {
     use crate::fixtures::*;
-    use horsies::{CallAnswer, Client, DeferredSend, KeyedSendOutcome, TaskRunRef};
-    /// `call_answer` gives the outcome of its own verb: an unkeyed held send never answers `KeyConflict` (E0308).
-    pub async fn case(app: &Client, call: DeferredSend<TaskRunRef<Order, Receipt, ChargeError>>) {
-        if let Ok(CallAnswer::Resolved(KeyedSendOutcome::KeyConflict(_))) =
-            app.call_answer(&call).await
+    use horsies::{Client, HeldAnswer, HeldSend, KeyedSendOutcome, TaskRunRef};
+    /// `held_answer` gives the outcome of its own verb: an unkeyed held send never answers `KeyConflict` (E0308).
+    pub async fn case(app: &Client, call: HeldSend<TaskRunRef<Order, Receipt, ChargeError>>) {
+        if let Ok(HeldAnswer::Resolved(KeyedSendOutcome::KeyConflict(_))) =
+            app.held_answer(&call).await
         {}
     }
 }
 
-#[cfg(feature = "t23_parsed_deferred_call_without_its_verb")]
+#[cfg(feature = "t23_parsed_held_call_without_its_verb")]
 pub mod t23 {
-    use horsies::{Client, DeferredCall};
-    /// A parsed deferred call is the closed union of the held verbs: `call_answer` takes the verb's own type, never
+    use horsies::{AnyHeldCall, Client};
+    /// A parsed held call is the closed union of the held verbs: `held_answer` takes the verb's own type, never
     /// the union (E0277).
     pub async fn case(app: &Client, text: &str) {
-        if let Ok(parsed) = DeferredCall::parse(text) {
-            let _ = app.call_answer(&parsed).await;
+        if let Ok(parsed) = text.parse::<AnyHeldCall>() {
+            let _ = app.held_answer(&parsed).await;
         }
     }
 }
@@ -386,13 +387,14 @@ pub mod t28 {
 #[cfg(feature = "t29_transient_error_in_a_caller_transaction")]
 pub mod t29 {
     use crate::fixtures::*;
-    use horsies::{CallerTransaction, Task, TransactionSendReason};
+    use horsies::sets::TxSendReason;
+    use horsies::{CallerTransaction, Task};
     /// A fault of a statement on the caller connection aborts the caller's transaction: a call there answers
     /// `CallerTransactionFailed` with that code as its cause, never `TransientError` (E0599).
     pub async fn case(tx: &mut CallerTransaction<'_, TestConnection>, order: Order) -> bool {
         matches!(
             tx.now().send(Charge::call(order)).await,
-            Err(TransactionSendReason::TransientError(_))
+            Err(TxSendReason::TransientError(_))
         )
     }
 }
@@ -553,16 +555,6 @@ pub mod end_hook_input_mismatch {
     }
 }
 
-#[cfg(feature = "run_limit_key_of_another_input")]
-pub mod run_limit_key_of_another_input {
-    use crate::fixtures::*;
-    use horsies::TaskSpec;
-    /// The key function of a run limit takes the definition's own input (E0277).
-    pub fn case(spec: TaskSpec<Notify>) -> TaskSpec<Notify> {
-        spec.run_limit(LIMIT.per_key("account", account_of))
-    }
-}
-
 #[cfg(feature = "reply_to_signal_without_reply")]
 pub mod reply_to_signal_without_reply {
     use crate::fixtures::*;
@@ -690,17 +682,101 @@ pub mod sealed_id {
 #[cfg(feature = "wait_first_of_nine_members")]
 pub mod wait_first_of_nine_members {
     use crate::fixtures::*;
-    use horsies::WorkflowContext;
+    use horsies::{WorkflowContext, wait_first};
     use std::time::Duration;
-    /// `wait_first` takes at most 8 members (E0277).
+    fn read<T>(_answer: T) {}
+    /// `wait_first!` takes at most 8 members: the message says "this one has 9".
     pub async fn case(ctx: WorkflowContext) {
-        let a = || NUDGE.arrival();
-        let _ = ctx
-            .wait_first(
-                (a(), a(), a(), a(), a(), a(), a(), a(), a()),
-                Duration::from_secs(1),
-            )
-            .await;
+        wait_first!(ctx, until = Duration::from_secs(1), {
+            m0 = NUDGE.arrival() => read(m0),
+            m1 = NUDGE.arrival() => read(m1),
+            m2 = NUDGE.arrival() => read(m2),
+            m3 = NUDGE.arrival() => read(m3),
+            m4 = NUDGE.arrival() => read(m4),
+            m5 = NUDGE.arrival() => read(m5),
+            m6 = NUDGE.arrival() => read(m6),
+            m7 = NUDGE.arrival() => read(m7),
+            m8 = NUDGE.arrival() => read(m8),
+            timeout => {},
+        });
+    }
+}
+
+#[cfg(feature = "wait_first_of_one_member")]
+pub mod wait_first_of_one_member {
+    use crate::fixtures::*;
+    use horsies::{WorkflowContext, wait_first};
+    use std::time::Duration;
+    fn read<T>(_answer: T) {}
+    /// `wait_first!` takes 2 members or more: the message says "this one has 1".
+    pub async fn case(ctx: WorkflowContext) {
+        wait_first!(ctx, until = Duration::from_secs(1), {
+            m0 = NUDGE.arrival() => read(m0),
+            timeout => {},
+        });
+    }
+}
+
+#[cfg(feature = "wait_first_with_a_repeated_name")]
+pub mod wait_first_with_a_repeated_name {
+    use crate::fixtures::*;
+    use horsies::{WorkflowContext, wait_first};
+    use std::time::Duration;
+    fn read<T>(_answer: T) {}
+    /// Each member of a `wait_first!` has its own name: the message says "two members have the name `nudge`".
+    pub async fn case(ctx: WorkflowContext) {
+        wait_first!(ctx, until = Duration::from_secs(1), {
+            nudge = NUDGE.arrival() => read(nudge),
+            nudge = NUDGE.arrival() => read(nudge),
+            timeout => {},
+        });
+    }
+}
+
+#[cfg(feature = "wait_first_with_the_name_underscore")]
+pub mod wait_first_with_the_name_underscore {
+    use crate::fixtures::*;
+    use horsies::{WorkflowContext, wait_first};
+    use std::time::Duration;
+    fn read<T>(_answer: T) {}
+    /// `_` is no name of a member of `wait_first!`: the message says "`_` names no member".
+    pub async fn case(ctx: WorkflowContext) {
+        wait_first!(ctx, until = Duration::from_secs(1), {
+            _ = NUDGE.arrival() => {},
+            nudge = NUDGE.arrival() => read(nudge),
+            timeout => {},
+        });
+    }
+}
+
+#[cfg(feature = "wait_first_with_a_name_outside_ascii")]
+pub mod wait_first_with_a_name_outside_ascii {
+    use crate::fixtures::*;
+    use horsies::{WorkflowContext, wait_first};
+    use std::time::Duration;
+    fn read<T>(_answer: T) {}
+    /// A name of a member of `wait_first!` is an ASCII identifier: the message says "has a character outside".
+    pub async fn case(ctx: WorkflowContext) {
+        wait_first!(ctx, until = Duration::from_secs(1), {
+            größe = NUDGE.arrival() => read(größe),
+            nudge = NUDGE.arrival() => read(nudge),
+            timeout => {},
+        });
+    }
+}
+
+#[cfg(feature = "wait_first_without_a_timeout_arm")]
+pub mod wait_first_without_a_timeout_arm {
+    use crate::fixtures::*;
+    use horsies::{WorkflowContext, wait_first};
+    use std::time::Duration;
+    fn read<T>(_answer: T) {}
+    /// A `wait_first!` says what happens when its time bound passes: the message says "the last arm is missing".
+    pub async fn case(ctx: WorkflowContext) {
+        wait_first!(ctx, until = Duration::from_secs(1), {
+            nudge = NUDGE.arrival() => read(nudge),
+            other = NUDGE.arrival() => read(other),
+        });
     }
 }
 
@@ -711,9 +787,7 @@ pub mod task_call_as_wait_member {
     use std::time::Duration;
     /// A wait member is an arrival, a `ChangeOf` or a pending step, not a call (E0277).
     pub async fn case(ctx: WorkflowContext, order: Order) {
-        let _ = ctx
-            .wait_first((Charge::call(order),), Duration::from_secs(1))
-            .await;
+        let _ = ctx.wait(Charge::call(order), Duration::from_secs(1)).await;
     }
 }
 
@@ -818,19 +892,19 @@ pub mod run_limit_without_when_full {
 #[cfg(feature = "call_not_committed_as_failure")]
 pub mod call_not_committed_as_failure {
     use crate::fixtures::*;
-    use horsies::CallAnswerReadReason;
-    /// "Not committed" is an answer of `call_answer` (`CallAnswer::CallNotCommitted`), not a reason of its read (E0599).
-    pub fn case(reason: CallAnswerReadReason) {
-        if let CallAnswerReadReason::CallNotCommitted = reason {}
+    use horsies::sets::HeldAnswerReadReason;
+    /// "Not committed" is an answer of `held_answer` (`HeldAnswer::CallNotCommitted`), not a reason of its read (E0599).
+    pub fn case(reason: HeldAnswerReadReason) {
+        if let HeldAnswerReadReason::CallNotCommitted = reason {}
     }
 }
 
 #[cfg(feature = "not_published_as_failure")]
 pub mod not_published_as_failure {
-    use horsies::ValueReadReason;
-    /// "Not published yet" is an answer (`PublishedAnswer::NotPublishedYet`), not a reason (E0599).
-    pub fn case(reason: ValueReadReason) {
-        if let ValueReadReason::NotPublishedYet = reason {}
+    use horsies::PublishedReadReason;
+    /// "Not published yet" is an answer (`PublishedReadAnswer::NotPublishedYet`), not a reason (E0599).
+    pub fn case(reason: PublishedReadReason) {
+        if let PublishedReadReason::NotPublishedYet = reason {}
     }
 }
 
@@ -1343,7 +1417,7 @@ pub mod own_run_ref {
         type RerunReason = horsies::TaskRerunReason;
         type KeyedRerunReason = horsies::KeyedTaskRerunReason;
         type RepeatRerunReason = horsies::RepeatTaskRerunReason;
-        type TransactionRerunReason = horsies::TransactionTaskRerunReason;
+        type TransactionRerunReason = horsies::sets::TxTaskRerunReason;
         type ChangeOfEndReason = horsies::ChangeOfTaskEndReason;
         type StepOutcome = ();
         fn id(&self) -> &String {
@@ -1557,7 +1631,7 @@ pub mod state_change_cause_misses_quarantine_lift {
 
 #[cfg(feature = "transaction_call_reason_misses_deploy")]
 pub mod transaction_call_reason_misses_deploy {
-    use horsies::TransactionSendReason as N;
+    use horsies::sets::TxSendReason as N;
     /// A match on the reasons of a call in a caller transaction names `DeployError` too (E0004). (v9 named
     /// `TransientError`; v10 has none there: a fault of the caller connection is `CallerTransactionFailed`.)
     pub fn case(reason: N) -> &'static str {
@@ -1627,24 +1701,23 @@ pub mod step_end_hooks_never_answers_value_erased {
     }
 }
 
-#[cfg(feature = "state_wait_never_answers_token_of_another_run")]
-pub mod state_wait_never_answers_token_of_another_run {
-    use horsies::StateWaitReason;
+#[cfg(feature = "change_wait_never_answers_token_of_another_run")]
+pub mod change_wait_never_answers_token_of_another_run {
+    use horsies::ChangeWaitReason;
     /// `wait_change` with no token never answers `TokenOfAnotherRun` (E0599).
-    pub fn case(reason: StateWaitReason) {
-        if let StateWaitReason::TokenOfAnotherRun(_) = reason {}
+    pub fn case(reason: ChangeWaitReason) {
+        if let ChangeWaitReason::TokenOfAnotherRun(_) = reason {}
     }
 }
 
-#[cfg(feature = "inline_step_call_has_no_deadline")]
-pub mod inline_step_call_has_no_deadline {
+#[cfg(feature = "inline_step_call_has_no_start_by")]
+pub mod inline_step_call_has_no_start_by {
     use crate::fixtures::*;
-    use horsies::{Deadline, Task};
+    use horsies::{StartBy, Task};
     use std::time::Duration;
-    /// An inline step call has no `deadline` method (E0599).
+    /// An inline step call has no `start_by` method (E0599).
     pub fn case(order: Order) {
-        let _ = Charge::inline_call(order)
-            .deadline(Deadline::first_attempt_start_by(Duration::from_secs(60)));
+        let _ = Charge::inline_call(order).start_by(StartBy::FirstAttempt(Duration::from_secs(60)));
     }
 }
 

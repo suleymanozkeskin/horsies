@@ -4,10 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use horsies::{
-    CommandOutcome, PublishedAnswer, RunEndKind, RunId, RunningSteps, SignalOutcome, StartOutcome,
-    StepFacts, StepKind, StepRun, TaskRunId, WaitAnswer, WaitError, WebUi, WebUiRequest,
-    WorkerEntry, WorkflowCommand, WorkflowRef, WorkflowRunId, WorkflowRunQuarantinedCode,
-    WorkflowRunState,
+    CommandOutcome, PublishedReadAnswer, RunEndKind, RunId, RunningSteps, SignalOutcome,
+    StartOutcome, StepFacts, StepKind, StepRun, TaskRunId, WaitAnswer, WaitError, WebUi,
+    WebUiRequest, WorkerEntry, WorkflowCommand, WorkflowRef, WorkflowRunId,
+    WorkflowRunQuarantinedCode, WorkflowRunState,
 };
 use horsies_core::text_forms::{TaskRunIdText, WorkflowRunIdText};
 use horsies_e2e::harness::{
@@ -274,14 +274,14 @@ async fn obs_04_published_values_read_with_no_worker_through_app_sql_and_the_tas
     // guarantee: E07p
     assert_eq!(
         watched,
-        Ok(PublishedAnswer::Published(2)),
+        Ok(PublishedReadAnswer::Published(2)),
         "published watch"
     );
     let quoted = app.published(&feed, QUOTE).await;
     // guarantee: E07p
     assert_eq!(
         quoted,
-        Ok(PublishedAnswer::Published(QUOTE_COUNT)),
+        Ok(PublishedReadAnswer::Published(QUOTE_COUNT)),
         "published quote"
     );
 

@@ -6,7 +6,7 @@ import { HorsiesDefect } from "../../horsies/src/defect.ts";
 
 import {
   ChangeToken,
-  DeferredCall,
+  HeldCall,
   defineDurableFunction,
   defineTask,
   Duration,
@@ -210,8 +210,8 @@ describe("opaque text IDs, parsers, and refs via native bridge", () => {
   const sampleChangeToken = encodeOpaqueTextForm("ct_", 1, 6, stateChangeTokenBody);
   const samplePageCursor = encodeOpaqueTextForm("pc_", 1, 7, Uint8Array.from([5, 6, 7, 8]));
   // The current form of a held call text (version 4) with a storage tag that no storage has, and a newer form.
-  const sampleDeferredCall = encodeOpaqueTextForm("dc_", 1, 8, Uint8Array.from([4, 99, 1]));
-  const newerDeferredCall = encodeOpaqueTextForm("dc_", 1, 8, Uint8Array.from([9, 10, 11]));
+  const sampleHeldCall = encodeOpaqueTextForm("dc_", 1, 8, Uint8Array.from([4, 99, 1]));
+  const newerHeldCall = encodeOpaqueTextForm("dc_", 1, 8, Uint8Array.from([9, 10, 11]));
 
   it("round-trips TaskRunId and rejects malformed or wrong-kind text", () => {
     assert.ok(formattedTaskRunId.startsWith("tr_"));
@@ -379,7 +379,7 @@ describe("opaque text IDs, parsers, and refs via native bridge", () => {
     assert.equal(wrongKind.error.code, "TEXT_OF_ANOTHER_KIND");
   });
 
-  /** The text of a held call with one run, as the core writes it (`DeferredCallRecord::to_text`). */
+  /** The text of a held call with one run, as the core writes it (`HeldCallRecord::to_text`). */
   function heldCallText(verb: number, storage: number, definition: Uint8Array, callId: string): string {
     const bytesOf = (id: string): Buffer => Buffer.from(id.replaceAll("-", ""), "hex");
     const database = Buffer.from("sales");
@@ -416,13 +416,13 @@ describe("opaque text IDs, parsers, and refs via native bridge", () => {
   ] as const) {
     for (const [database, storage] of [["the horsies database", 2], ["an app database", 3]] as const) {
       it(`gives the id that the text of a held ${name} of ${database} holds`, () => {
-        const parsed = DeferredCall.parse(heldCallText(verb, storage, definition, heldCallId));
+        const parsed = HeldCall.parse(heldCallText(verb, storage, definition, heldCallId));
 
         assert.equal(parsed.kind, "OK");
         assert.equal(parsed.value.kind, kind);
         assert.equal(parsed.value.id, heldCallId);
 
-        const again = DeferredCall.parse(parsed.value.toText());
+        const again = HeldCall.parse(parsed.value.toText());
 
         assert.equal(again.kind, "OK");
         assert.equal(again.value.id, heldCallId);
@@ -431,7 +431,7 @@ describe("opaque text IDs, parsers, and refs via native bridge", () => {
   }
 
   it("refuses a write of the id of a held call", () => {
-    const parsed = DeferredCall.parse(heldCallText(2, 2, taskDefinition, heldCallId));
+    const parsed = HeldCall.parse(heldCallText(2, 2, taskDefinition, heldCallId));
 
     assert.equal(parsed.kind, "OK");
     assert.equal(Reflect.set(parsed.value, "id", "another id"), false);
@@ -441,23 +441,23 @@ describe("opaque text IDs, parsers, and refs via native bridge", () => {
   // A held call text names its verb and the definition of its runs, so a text that the core reads comes from a real
   // held call: `tests/integration/caller_tx_and_subsurfaces.test.ts` reads real texts back. A framed text with a made-up
   // payload is refused, and so are a malformed text and a text of another kind.
-  it("rejects a made-up, a malformed and a wrong-kind DeferredCall text", () => {
-    const madeUp = DeferredCall.parse(sampleDeferredCall);
+  it("rejects a made-up, a malformed and a wrong-kind HeldCall text", () => {
+    const madeUp = HeldCall.parse(sampleHeldCall);
 
     assert.equal(madeUp.kind, "ERR");
     assert.equal(madeUp.error.code, "TEXT_FORM_MALFORMED");
 
-    const newer = DeferredCall.parse(newerDeferredCall);
+    const newer = HeldCall.parse(newerHeldCall);
 
     assert.equal(newer.kind, "ERR");
     assert.equal(newer.error.code, "TEXT_FROM_NEWER_FORMAT");
 
-    const malformed = DeferredCall.parse("dc_broken");
+    const malformed = HeldCall.parse("dc_broken");
 
     assert.equal(malformed.kind, "ERR");
     assert.equal(malformed.error.code, "TEXT_FORM_MALFORMED");
 
-    const wrongKind = DeferredCall.parse(formattedTaskRunId);
+    const wrongKind = HeldCall.parse(formattedTaskRunId);
 
     assert.equal(wrongKind.kind, "ERR");
     assert.equal(wrongKind.error.code, "TEXT_OF_ANOTHER_KIND");
@@ -480,7 +480,7 @@ describe("opaque text IDs, parsers, and refs via native bridge", () => {
     ["FeedPosition", FeedPosition.parse(`fp_${BODY}`), 5_003, 64],
     ["ChangeToken", ChangeToken.parse(`ct_${BODY}`), 5_003, 256],
     ["PageCursor", PageCursor.parse(`pc_${BODY}`), 5_003, 1_024],
-    ["DeferredCall", DeferredCall.parse(`dc_${CALL_BODY}`), 32_771, 32_768],
+    ["HeldCall", HeldCall.parse(`dc_${CALL_BODY}`), 32_771, 32_768],
   ];
 
   for (const [name, parsed, size, bound] of TOO_LONG) {

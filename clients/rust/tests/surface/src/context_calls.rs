@@ -9,8 +9,7 @@ use chrono::{DateTime, Utc};
 use horsies::{
     AllOf, AnyOf, Attempt, AttemptPublishError, CancelScope, ChangeOf, ChangeOfAfterError,
     ChangeOfEndError, ChangeOfReplyError, ChangeOfStateError, ChildAtParentEnd, ChildError,
-    CommandNotAllowedInState, DatabaseStepTask, DurableFunction, EndHook, EndRequest, FirstOf1,
-    FirstOf2, FirstOf3, FirstOf4, FirstOf5, FirstOf6, FirstOf7, FirstOf8, Graph, GraphBuilder,
+    CommandNotAllowedInState, DatabaseStepTask, DurableFunction, EndHook, EndRequest, BoundedWaitAnswer, FirstOf2, FirstOf3, FirstOf4, FirstOf5, FirstOf6, FirstOf7, FirstOf8, Graph, GraphBuilder,
     GraphEnd, Join, KeyedRecordedCallError, KeyedSendError, NoWaitCommandError, NodeOutcome, Once,
     OutputWriteError, QuarantineId, QuorumOf, ReadRefusal, RecordedCallError, RecordedCommandError,
     RecordedReadRefusal, RecordedSignalError, RecordedSignalOrStartError, RepeatError,
@@ -491,8 +490,8 @@ pub async fn workflow_calls(
 
 /// Every arity of `wait_first` (1 to 8, the arity bound) and of `wait_all`.
 pub async fn arities(ctx: WorkflowContext, until: DateTime<Utc>, order: Order) {
-    let one: FirstOf1<SignalReceived<Approval, Ack>> =
-        ctx.wait_first((APPROVAL.arrival(),), until).await;
+    let one: BoundedWaitAnswer<SignalReceived<Approval, Ack>> =
+        ctx.wait(APPROVAL.arrival(), until).await;
     let a = || NUDGE.arrival();
     let two: FirstOf2<_, _> = ctx.wait_first((a(), EndRequest::arrival()), until).await;
     let three: FirstOf3<_, _, _> = ctx.wait_first((a(), a(), a()), until).await;

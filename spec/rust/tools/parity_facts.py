@@ -9,7 +9,7 @@ How a Rust signature gives the outcomes of a call form:
 - A flat outcome enum (`SendOutcome`, `CommandOutcome<N>`, `FeedReadOutcome`: a write that can end in a Maybe gives no
   `Result`): each variant that is named as a variant of `OutcomeKind` is one outcome, with the reasons of its payload.
 - A struct or an enum variant named as a variant of the crate's `OutcomeKind` is that outcome. An enum variant with
-  another name gives the outcomes of its payload (`CallAnswer::Resolved(O)`: the outcomes of `O`); its payload of a
+  another name gives the outcomes of its payload (`HeldAnswer::Resolved(O)`: the outcomes of `O`); its payload of a
   bare type parameter is the declared errors (`@declared`); an enum with no variant (`NoError`) gives none.
 - The reasons of a failure: the reason set enum in its payload (each variant a reason), or a reason struct, or the
   `reason` field of an outcome struct (`MaybeSent { reason: M }`). A coded reason gives the variants of its code type
@@ -21,7 +21,7 @@ How a Rust signature gives the outcomes of a call form:
 - A member that gives a `Result` has `"result": true`. A call with a Maybe outcome in the model (a write that can
   end in a Maybe) gives a flat outcome enum and no `Result`: the comparison reports a form with `"result": true`.
 - Type parameters take the run refs of the call's targets (`R: RunRef` -> TaskRunRef, DurableRunRef, GraphRunRef),
-  `S: StartCall` takes its `Run`, `M: Repeatable` the Maybe of `repeat_of`, `D: HeldCall` each deferred-call type
+  `S: StartCall` takes its `Run`, `M: Repeatable` the Maybe of `repeat_of`, `D: HeldCall` each held-call type
   (one form per verb), `K: SignalRepair` both repairs (the unkeyed and the keyed form of a call whose LostReply
   follows a key input).
 
@@ -183,14 +183,15 @@ class Resolver:
             return self.answers(ty.args[0], {}, depth + 1)
         if ty == UNIT:
             return []
-        if ty.head in self.outcome_names:
-            return [{"side": "answer", "name": ty.head}]
         item = self.item(ty)
         if item is not None and item.kind == "enum":
             if not item.variants:
                 return []
+            # An enum of outcomes can have the name of one of them (`FirstOfList`): its variants say what it answers.
             if any(v.name in self.outcome_names for v in item.variants):
                 return self.enum_outcomes(item, ty, "answer", depth)
+        if ty.head in self.outcome_names:
+            return [{"side": "answer", "name": ty.head}]
         if self.declared(ty):
             return [{"side": "answer", "name": PLAIN}]
         return [{"side": "answer", "name": PLAIN}]
@@ -520,11 +521,14 @@ class Extractor:
     # --- held answers
 
     def held_types(self) -> dict[str, Ty]:
-        """verb -> the deferred-call type, from the impls of HeldCall."""
+        """verb of the model -> the held-call type, from the impls of HeldCall. A type that the model does not name has its
+        own words as its verb, so the check reports the verb that it lacks."""
+        verb_of = {type_name: verb for verb, type_name in self.model.held_calls.items()}
         verbs: dict[str, Ty] = {}
         for impl in self.crate.impls:
-            if impl.trait == "HeldCall" and impl.self_ty.head.startswith("Deferred"):
-                verbs[snake(impl.self_ty.head[len("Deferred"):])] = Ty(impl.self_ty.head, tuple(
+            if impl.trait == "HeldCall" and impl.self_ty.head.startswith("Held"):
+                head = impl.self_ty.head
+                verbs[verb_of.get(head, snake(head[len("Held"):]))] = Ty(head, tuple(
                     RUN_REFS["task"][0] if a.head == "R" else a for a in impl.self_ty.args))
         return verbs
 
@@ -626,7 +630,7 @@ class Extractor:
     def unions(self) -> dict[str, list[str]]:
         result: dict[str, list[str]] = {}
         for name, union in self.model.unions.items():
-            item = self.crate.type(name)
+            item = self.crate.type(union.get("rust", name))
             if item is None or item.kind != "enum":
                 continue
             kind_of_type = {v["name"]: v["kind"] for v in union["variants"]}
@@ -640,13 +644,14 @@ class Extractor:
     def accessors(self) -> dict[str, list[str]]:
         """The public inherent methods of each union enum that take only `&self`: the accessors of its shared fields."""
         result: dict[str, list[str]] = {}
-        for name in self.model.unions:
-            item = self.crate.type(name)
+        for name, union in self.model.unions.items():
+            type_name = union.get("rust", name)
+            item = self.crate.type(type_name)
             if item is None or item.kind != "enum":
                 continue
             names: set[str] = set()
             for impl in self.crate.impls:
-                if impl.trait or impl.self_ty.head != name:
+                if impl.trait or impl.self_ty.head != type_name:
                     continue
                 names.update(n for n, f in impl.methods.items() if f.public and f.params.replace(" ", "") == "&self")
             result[name] = sorted(names)

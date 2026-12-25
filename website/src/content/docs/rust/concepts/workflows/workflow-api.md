@@ -13,7 +13,7 @@ Horsies has two forms of workflow:
 |---|---|---|
 | You write | A builder that makes nodes from the input | An `async fn` body that calls steps, waits and sleeps |
 | Shape | A DAG known when the run starts | Any control flow; a replay rebuilds the state from recorded steps |
-| Joins and branches | `AllOf`, `AnyOf`, `QuorumOf` on nodes | `if`, `match`, loops, `wait_first`, `wait_all` |
+| Joins and branches | `AllOf`, `AnyOf`, `QuorumOf` on nodes | `if`, `match`, loops, `wait_first!`, `wait_all` |
 | Definition | `impl Graph for X` with `#[horsies::workflow]` | `impl DurableFunction for X` with `#[horsies::workflow]` |
 | Run ref | `GraphRunRef<Input, Output>` | `DurableRunRef<Input, Output, Error>` |
 
@@ -205,11 +205,11 @@ impl DurableFunction for SettleOrder {
 | `ctx.run_child(call).await` | Start a child workflow (a graph or a durable function) and wait. Nesting depth is at most 32. |
 | `ctx.start_child(call, ChildAtParentEnd::Cancel).await` | Start a child with no wait. Gives a `ChildPending` with `run` as the child's typed run ref. `ChildAtParentEnd::KeepRunning` lets it outlive the parent. A signal sent to the parent is never routed to the child. |
 | `ctx.wait(member, until).await` | One member: a signal, the end request, a pending step or child, or a `ChangeOf`. The answer is `BoundedWaitAnswer::Member(x)` or `TimeReached`. |
-| `ctx.wait_first((m1, m2, ...), until).await` | The first of 1 to 8 wait members, or `until`. The answer is `FirstOfN::First(x)`, `Second(x)`, ..., or `TimeReached`. |
+| `wait_first!(ctx, until = bound, { name = member => .., timeout => .. })` | The first of 2 to 8 named members, or `until`. See [Wait for the First of Several Members](#wait-for-the-first-of-several-members). |
 | `ctx.wait_all((p1, p2, ...)).await` | Every pending member (1 to 8). Gives a tuple of their outcomes. |
 | `ctx.wait_all_until((p1, p2), until).await` | The same with a time bound. `wait_all_or_signal` adds an early member such as `EndRequest::arrival()`. |
-| `ctx.wait_first_and_stop_others(members, until).await`, `wait_first_list_and_stop_others(vec, until)` | As `wait_first` and `wait_first_list`, and the open steps and children that did not come first are stopped, as `ctx.stop_steps` does. The answer comes when they have ended. |
-| `ctx.wait_first_list(vec, until).await` | The first member of a runtime-length list of wait members, or `until`. The answer is `FirstOfList::First { member, answer }` (`member` is the 0-based index) or `FirstOfList::TimeReached`. |
+| `ctx.unfinished(Unfinished::Stop).wait(member, until).await`, `ctx.wait_first_list_and_stop_others(vec, until).await` | As `wait` and `wait_first_list`, and the open steps and children that have not finished are stopped, as `ctx.stop_steps` does. The answer comes when they have ended. |
+| `ctx.wait_first_list(vec, until).await` | The first member of a runtime-length list of wait members, or `until`. The answer is `FirstOfList::First { index, answer }` (`index` is the 0-based position in the list) or `FirstOfList::TimeReached`. |
 | `ctx.wait_all_list(vec).await` | A vector of 1 to 10,000 `Pending` of one type. `_until` and `_or_signal` forms exist. |
 | `ctx.sleep(until).await` | Suspend with no worker seat. `until` is a `Duration` or an instant. |
 | `ctx.stop_steps((p1, ..)).await`, `stop_steps_list(vec)` | Ask open steps and children to stop. |
@@ -229,13 +229,32 @@ step is tried again only when the policy of `.retry(..)` lists the code. A datab
 nothing of it was recorded. An inline step has no live output: horsies records a call of `attempt.output().write` as a
 failure, and the body goes on.
 
-A member that loses a `wait_first` goes on while the body runs. Wait for it later, or stop it with `ctx.stop_steps(..)`.
-`ctx.wait_first_and_stop_others(..)` stops the members that did not come first before it answers, also when `until`
+A member that loses a `wait_first!` goes on while the body runs. Wait for it later, or stop it with `ctx.stop_steps(..)`.
+`unfinished = Unfinished::Stop` stops the members that have not finished before the wait answers, also when `until`
 passes: the body never goes on beside one. A running attempt ends inside its cancel grace, so the answer can come that
 much after `until`. The history of the run shows the stop as a step of its own after the wait.
 When the body returns, horsies stops every step that is still open: a waiting step is cancelled, and a running step
 gets a stop request. A child of `start_child` follows its `ChildAtParentEnd`. For work that must go on after the run,
 use `ctx.send` or `ctx.start`: the run that they make is not a part of this run.
+
+### Wait for the First of Several Members
+
+<!-- rust-check: skip partial -- the end of a durable body; the page shows no body around it -->
+```rust
+wait_first!(ctx, until = Duration::from_secs(600), unfinished = Unfinished::Stop, {
+    paid = PAID.arrival() => Ok(paid.payload),
+    stop = EndRequest::arrival() => Err(stop.end_run_cancelled()),
+    timeout(reached) => Err(late(reached.reached_at)),
+})
+```
+
+- Each arm is `name = member => code`. The name is the answer of the member in its arm. The code is a part of the body: `return`, `?` and `.await` work in it.
+- The last arm is `timeout => code`, or `timeout(name) => code` when the code reads the bound that passed.
+- A call has 2 to 8 members, and each has its own name of ASCII letters, digits and `_`; the macro refuses another call at compile time. A name that starts with `_` says that the code does not read the answer.
+- `unfinished` says what happens to the members that have not finished when the answer comes. `Unfinished::LetRun` is the value when you leave it out. `Unfinished::Stop` stops the open steps and children, also when `until` passes, and the answer comes when they have ended.
+- For one member, write `ctx.unfinished(Unfinished::Stop).wait(member, until)`.
+- A blocking body uses `blocking::wait_first!`, with the same arms.
+- The run records the members by their position. A deploy that changes the order of the members of an open wait is a change of the body: give the durable function a new version.
 
 ### Database Steps
 
@@ -328,7 +347,7 @@ version. A quarantined run has no wake-up until you unblock it: move it first, t
 
 ### End Hooks
 
-`.end_hook(EndHook::task(Hook::definition(), Some(deadline)))` in a workflow spec starts a task when the run ends. The
+`.end_hook(EndHook::task(Hook::definition(), Some(start_within)))` in a workflow spec starts a task when the run ends. The
 task input is `RunEndHookInput<In, T, E>` for a durable function or `GraphRunEndHookInput<In, T>` for a graph, with
 `.run`, `.input`, `.end` and `.end_kind()`. A step hook has `StepEndHookInput`: use
 `ctx.run_step_with_end_hooks(call, [hook])` and `g.task_with_end_hooks(id, call, [hook])`. A hook target is a queued
@@ -368,7 +387,7 @@ pub async fn start_order(app: &Client) -> Result<Receipt, String> {
 <a id="workflowhandle"></a>
 
 ```rust
-use horsies::{Client, DurableRunRef, Reason, StateWaitAnswer, WaitAnswer};
+use horsies::{Client, DurableRunRef, Reason, ChangeWaitAnswer, WaitAnswer};
 
 pub async fn read_state(app: &Client, run: &DurableRunRef<OrderInput, Receipt, horsies::NoError>) -> String {
     match app.state(run).await {
@@ -378,8 +397,8 @@ pub async fn read_state(app: &Client, run: &DurableRunRef<OrderInput, Receipt, h
 }
 ```
 
-- Reads: `app.state(&run)` gives `Ok(TaskRunFacts)` for a task or `Ok(WorkflowRunFacts)` for a workflow; `app.input(&run)` gives the typed input; `app.attempts(&task_run)` gives `AttemptFacts`; `app.steps(&workflow_run, PageRequest::first(n))` gives step facts; `app.step(&workflow_run, step, Definition::definition())` gives one step or node; `app.step(&graph_run, node, SIGNAL)` gives one signal wait node; `app.history(&run, page)` gives the events; `app.published(&run, VALUE)` gives `PublishedAnswer`; `app.end_hooks(&workflow_run)` gives `EndHooksAnswer`; `app.workflow_run(&id)` gives `EncodedWorkflowRunRef`; `app.run_for_key(Definition::definition(), "key")` gives `RunForKeyAnswer`.
-- Waits for other changes: `app.wait_change(&run, max_wait)`, `app.wait_change_after(&run, &token, max_wait)` (gives `StateWaitAnswer::Seen` or `NoChangeYet`), `app.wait_published` and `app.wait_published_after` (gives `PublishedWaitAnswer::Seen`, `NoNewValueYet` for an open run or `NoMoreValues` for a run that ended), `app.wait_reply`, `app.wait_output(&run, after, max_wait)`.
+- Reads: `app.state(&run)` gives `Ok(TaskRunFacts)` for a task or `Ok(WorkflowRunFacts)` for a workflow; `app.input(&run)` gives the typed input; `app.attempts(&task_run)` gives `AttemptFacts`; `app.steps(&workflow_run, PageRequest::first(n))` gives step facts; `app.step(&workflow_run, step, Definition::definition())` gives one step or node; `app.step(&graph_run, node, SIGNAL)` gives one signal wait node; `app.history(&run, page)` gives the events; `app.published(&run, VALUE)` gives `PublishedReadAnswer`; `app.end_hooks(&workflow_run)` gives `EndHooksReadAnswer`; `app.workflow_run(&id)` gives `EncodedWorkflowRunRef`; `app.run_for_key(Definition::definition(), "key")` gives `RunForKeyAnswer`.
+- Waits for other changes: `app.wait_change(&run, max_wait)`, `app.wait_change_after(&run, &token, max_wait)` (gives `ChangeWaitAnswer::Seen` or `NoChangeYet`), `app.wait_published` and `app.wait_published_after` (gives `PublishedWaitAnswer::Seen`, `NoNewValueYet` for an open run or `NoMoreValues` for a run that ended), `app.wait_reply`, `app.wait_output(&run, after, max_wait)`.
 - Commands: `app.pause(&run, reason)`, `app.resume(&run, reason)`, `app.cancel(&run, RunningSteps::StopRunningSteps, reason)`, `app.fail(&run, RunningSteps::LetRunningStepsFinish, reason)`, `app.request_end(&run, window, reason)`, `app.unblock(&run, &quarantine_id, reason)` and `app.move_to_version(&run, version, reason)`. `request_end` and `move_to_version` take only a `DurableRunRef`: a graph run does not compile there. Allowed commands depend on the state: read `app.state(&run).await?.allowed_commands`. A run that is ending takes only a cancel.
 - A command gives `CommandOutcome::Applied { applied_at }`, `AlreadyInTargetState`, `NotApplied(reason)` or `MaybeApplied(maybe)`. A command sets a state: after `MaybeApplied`, the same command again is safe, and its answer shows whether the first call was applied. `app.repeat` does not take `MaybeApplied`. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again).
 - A run that panics in its body, or whose replay differs, is quarantined, not failed. Fix the cause and `unblock` it. See [Monitoring and Operations](/horsies/rust/monitoring/monitoring-queries/).

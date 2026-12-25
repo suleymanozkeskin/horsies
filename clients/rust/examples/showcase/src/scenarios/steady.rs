@@ -164,10 +164,7 @@ pub async fn run(max_orders: Option<usize>, cover_errors: bool, pace: f64) -> Sc
     let (settings, store) = prepare_database().await?;
     let catalog = load_catalog(&store).await?;
     let app = register_runtime(settings.sqlx_url())?;
-    say(format!(
-        "database: {} (resolved from {})",
-        settings.database_name, settings.source
-    ));
+    say(format!("database: {}", settings.database_name));
     bullet(format!("the links name a web UI at {}", web_base_url()));
     bullet(format!(
         "placing {}",

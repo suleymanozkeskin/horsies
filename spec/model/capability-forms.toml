@@ -62,9 +62,9 @@ rs = ".place_reuse_delay(PlaceReuseDelay::FromTake(d) | PlaceReuseDelay::FromEnd
 ts = "placeReuseDelay?: PlaceReuseDelay.fromTake(d) | PlaceReuseDelay.fromEnd(d)"
 
 [row.DEF-15]
-py = "run_limit=LIMIT | LIMIT.per_key(fn, field=) | LIMIT.per_creating_run()"
-rs = ".per_key(\"field\", |i| ..), .per_creating_run()"
-ts = ".perKey((i) => .., { field }), .perCreatingRun()"
+py = "run_limit=LIMIT | LIMIT.per_key(field=) | LIMIT.per_creating_run()"
+rs = ".per_key(\"field\"), .per_creating_run()"
+ts = ".perKey({ field }), .perCreatingRun()"
 
 [row.DEF-16]
 py = "Queue(name, priority=, cap=Cap.UNLIMITED); queue= on a definition (default Queue.DEFAULT: `default`, priority 50)"
@@ -98,9 +98,9 @@ rs = "END_REQUEST.arrival()"
 ts = "END_REQUEST.arrival()"
 
 [row.DEF-27]
-py = "EndHook.task(task, deadline=None)"
-rs = "EndHook::task(T::definition(), deadline)"
-ts = "EndHook.task(task, { deadline? })"
+py = "EndHook.task(task, start_within=None)"
+rs = "EndHook::task(T::definition(), start_within)"
+ts = "EndHook.task(task, { startWithin? })"
 
 [row.DEF-28]
 py = "EndHook.workflow(durable_function | graph) (no deadline)"
@@ -116,7 +116,7 @@ ts = "RunEndHookInput<...>, StepEndHookInput<...>"
 removed = "D4 (released change): a graph does not pause after a node failure"
 
 [row.DEF-33]
-py = "Schedule(name, target, input, pattern=, timezone=ZoneInfo, catch_up=, retention=None, priority=None, deadline_after=None)"
+py = "Schedule(name, target, input, pattern=, timezone=ZoneInfo, catch_up=, retention=None, priority=None, start_within=None)"
 rs = "Schedule::new(name, target, pattern, tz, catch_up).retention(r)"
 ts = "Schedule({ name, target, input, pattern, timezone, catchUp, retention? })"
 

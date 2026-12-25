@@ -124,16 +124,20 @@ def program(mode: Mode) -> Program:
                     waited = await ctx.start_child(
                         child_durable, waited_input, when_parent_ends=horsies.ChildAtParentEnd.CANCEL
                     )
-                    match await ctx.wait_first(horsies.EndRequest.arrival(), waited, until=ACCEPT_WINDOW):
-                        case horsies.First(horsies.EndRequested() as requested):
+                    match await ctx.wait_first(
+                        horsies.Named('end_request', horsies.EndRequest.arrival()),
+                        horsies.Named('child', waited),
+                        until=ACCEPT_WINDOW,
+                    ):
+                        case horsies.First('end_request', requested):
                             match await ctx.run_step(flush, Label(label=value.label)):
                                 case horsies.Completed():
                                     return requested.end_run_cancelled()
                                 case horsies.NotCompleted() as failure:
                                     return failure
-                        case horsies.Second(horsies.Completed()):
+                        case horsies.First('child', horsies.Completed()):
                             return horsies.Ok(Imported(label=value.label))
-                        case horsies.Second(horsies.NotCompleted() as failure):
+                        case horsies.First('child', horsies.NotCompleted() as failure):
                             return failure
                         case horsies.TimeReached():
                             raise RuntimeError(f'{value.label}: neither an end request nor the child came')
@@ -163,8 +167,8 @@ def program(mode: Mode) -> Program:
         'sig05_signal_child', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Nudge,)
     )
     async def signal_child(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[ChildSignalOut, Any]:
-        match await ctx.wait_first(Nudge.arrival(), until=ACCEPT_WINDOW):
-            case horsies.First(horsies.SignalReceived(payload=Nudge(note=note))):
+        match await ctx.wait(Nudge.arrival(), until=ACCEPT_WINDOW):
+            case horsies.SignalReceived(payload=Nudge(note=note)):
                 return horsies.Ok(ChildSignalOut(note=note))
             case horsies.TimeReached():
                 raise RuntimeError(f'{value.label}: no signal came to the child')
@@ -176,8 +180,8 @@ def program(mode: Mode) -> Program:
     )
     async def signal_parent(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[ChildSignalOut, Any]:
         pending = await ctx.start_child(signal_child, value, when_parent_ends=horsies.ChildAtParentEnd.CANCEL)
-        match await ctx.wait_first(Nudge.arrival(), until=ACCEPT_WINDOW):
-            case horsies.First(horsies.SignalReceived(payload=Nudge(note=note))):
+        match await ctx.wait(Nudge.arrival(), until=ACCEPT_WINDOW):
+            case horsies.SignalReceived(payload=Nudge(note=note)):
                 pass
             case horsies.TimeReached():
                 raise RuntimeError(f'{value.label}: no signal came to the parent')

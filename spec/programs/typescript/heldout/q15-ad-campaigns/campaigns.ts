@@ -20,7 +20,7 @@ import {
 } from "horsies";
 import type {
   CallerConnection,
-  KeyedStartBatchOutcome,
+  KeyedBatchStartOutcome,
   KeyedStartItem,
   PageCursor,
   Reason,
@@ -133,9 +133,7 @@ export const campaignReportWorkflow = defineDurableFunction({
   deadline: Duration.hours(4),
   queue: reportQueue,
   retention: Retention.days(30),
-  runLimit: advertiserReportLimit.perKey((input: CampaignReportRequest) => input.advertiserId, {
-    field: "advertiserId",
-  }),
+  runLimit: advertiserReportLimit.perKey({ field: "advertiserId" }),
   otherTargets: [buildCampaignReportTask],
 });
 
@@ -258,7 +256,7 @@ function rejectedItem(requests: readonly CampaignReportRequest[], index: number,
 async function startKeyedBatchUntilKnown(
   app: Horsies,
   requests: readonly CampaignReportRequest[],
-): Promise<KeyedStartBatchOutcome<CampaignRun>> {
+): Promise<KeyedBatchStartOutcome<CampaignRun>> {
   const items = toBatchItems(requests);
   let outcome = await app.startBatchKeyed(campaignReportWorkflow, items);
   for (let attempt = 1; attempt < SAME_CALL_ATTEMPTS && outcome.kind === "MAYBE_BATCH_STARTED"; attempt += 1) {

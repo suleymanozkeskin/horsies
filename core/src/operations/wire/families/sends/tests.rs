@@ -537,7 +537,7 @@ async fn a_wire_call_answer_of_a_separate_app_database_reads_again_after_a_lost_
     use super::test_support::client_with_faults;
     let held = SendHeldInOrders::new().await;
     let hooks = Arc::new(LostReplyHooks::default());
-    hooks.arm(CallName::CallAnswer);
+    hooks.arm(CallName::HeldAnswer);
     let client = client_with_faults(
         held.fixture.pool.url(),
         orders_declared_at(held.app.url()),

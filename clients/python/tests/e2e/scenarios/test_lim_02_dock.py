@@ -143,7 +143,7 @@ async def test_lim_02_wait_limits_keep_arrival_order_and_honour_deadlines_bounds
         assert isinstance(state, horsies.Found) and state.value.max_open == DOCK_RAISED_MAX_OPEN, state
 
         # limit_where deadline_waiting|caller_send and |caller_start: a run whose deadline passes while it waits.
-        late_unload = await app.send(prog.unload, UnloadIn(ref='late'), deadline=horsies.Deadline.first_attempt(START_BY))
+        late_unload = await app.send(prog.unload, UnloadIn(ref='late'), start_by=horsies.FirstAttempt(START_BY))
         assert isinstance(late_unload, horsies.Sent), late_unload
         late_session = await app.start(prog.dock_session, SessionIn(ref='late', raises=False), deadline=START_BY)
         assert isinstance(late_session, horsies.Started), late_session

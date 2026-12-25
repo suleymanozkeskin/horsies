@@ -16,7 +16,7 @@ targets = ["task"]
 blocking = true
 inputs = [{ name = "run", type = "TaskRunRef" }]
 outcomes = ["Found", { name = "NotRead", reasons = ["@READ", "InvalidCall", "DeployError", "TransientError"] }]
-codes = ["read_state"]
+codes = ["state_read"]
 
 [[call]]
 id = "app.state.workflow"
@@ -28,7 +28,7 @@ targets = ["durable", "graph"]
 blocking = true
 inputs = [{ name = "run", type = "DurableRunRef or GraphRunRef" }]
 outcomes = ["Found", { name = "NotRead", reasons = ["@READ", "InvalidCall", "DeployError", "TransientError"] }]
-codes = ["read_state"]
+codes = ["state_read"]
 
 [[call]]
 id = "app.workflow_run"
@@ -61,7 +61,7 @@ targets = ["task", "durable", "graph"]
 blocking = true
 inputs = [{ name = "run", type = "a run ref" }]
 outcomes = ["Found", { name = "NotRead", reasons = ["@READ", "ValueErased", "InvalidCall", "DeployError", "TransientError"] }]
-codes = ["read_value"]
+codes = ["input_read"]
 
 [[call]]
 id = "app.published"
@@ -73,7 +73,7 @@ targets = ["task", "durable", "graph"]
 blocking = true
 inputs = [{ name = "run", type = "a run ref" }, { name = "published", type = "PublishedValue[V]" }]
 outcomes = ["Published", "NotPublishedYet", { name = "NotRead", reasons = ["@READ", "ValueErased", "InvalidCall", "DeployError", "TransientError"] }]
-codes = ["read_published"]
+codes = ["published_read"]
 
 [[call]]
 id = "app.steps.durable"
@@ -109,7 +109,7 @@ targets = ["durable"]
 blocking = true
 inputs = [{ name = "run", type = "DurableRunRef" }, { name = "step", type = "step number", bound = "1..2,147,483,647" }, { name = "definition", type = "Task, DatabaseStepTask, DurableFunction or Graph" }]
 outcomes = ["Found", { name = "NotRead", reasons = ["StepNotRecordedYet", "@READ", "ValueErased", "InvalidCall", "DeployError", "TransientError"] }]
-codes = ["read_step"]
+codes = ["durable_step_read"]
 
 [[call]]
 id = "app.step.graph"
@@ -121,7 +121,7 @@ targets = ["graph"]
 blocking = true
 inputs = [{ name = "run", type = "GraphRunRef" }, { name = "step", type = "node id", bound = "1..255 bytes" }, { name = "definition", type = "Task, DurableFunction, Graph or Signal (of a signal wait node)" }]
 outcomes = ["Found", { name = "NotRead", reasons = ["StepNotInGraph", "GraphNotBuiltYet", "@READ", "ValueErased", "InvalidCall", "DeployError", "TransientError"] }]
-codes = ["read_step"]
+codes = ["graph_step_read"]
 
 # The end reasons inside the Found value of app.step (a StepState): the `NotCompleted` of its outcome, by the kind of
 # the definition that the read names. Each has the exact code sets of its profiles, in all three languages.
@@ -163,7 +163,7 @@ targets = ["task"]
 blocking = true
 inputs = [{ name = "run", type = "TaskRunRef" }]
 outcomes = ["Found", { name = "NotRead", reasons = ["@READ", "InvalidCall", "DeployError", "TransientError"] }]
-codes = ["read_state"]
+codes = ["state_read"]
 
 [[call]]
 id = "app.end_hooks.run"
@@ -175,7 +175,7 @@ targets = ["durable", "graph"]
 blocking = true
 inputs = [{ name = "run", type = "DurableRunRef or GraphRunRef" }, { name = "step", type = "none", default = "none" }]
 outcomes = ["Found", "SubjectNotEnded", { name = "NotRead", reasons = ["@READ", "InvalidCall", "DeployError", "TransientError"] }]
-codes = ["read_state"]
+codes = ["state_read"]
 
 [[call]]
 id = "app.end_hooks.durable_step"
@@ -187,7 +187,7 @@ targets = ["durable"]
 blocking = true
 inputs = [{ name = "run", type = "DurableRunRef" }, { name = "step", type = "step number" }]
 outcomes = ["Found", "SubjectNotEnded", { name = "NotRead", reasons = ["StepNotRecordedYet", "@READ", "InvalidCall", "DeployError", "TransientError"] }]
-codes = ["read_end_hooks"]
+codes = ["end_hooks_read"]
 
 [[call]]
 id = "app.end_hooks.graph_node"
@@ -199,7 +199,7 @@ targets = ["graph"]
 blocking = true
 inputs = [{ name = "run", type = "GraphRunRef" }, { name = "step", type = "node id" }]
 outcomes = ["Found", "SubjectNotEnded", { name = "NotRead", reasons = ["StepNotInGraph", "GraphNotBuiltYet", "@READ", "InvalidCall", "DeployError", "TransientError"] }]
-codes = ["read_end_hooks"]
+codes = ["end_hooks_read"]
 
 [[call]]
 id = "app.history"
@@ -239,7 +239,7 @@ outcomes = [
   "StillOpen",
   { name = "NotRead", reasons = ["@READ", "ValueErased", "InvalidCall", "DeployError", "TransientError"] },
 ]
-codes = ["wait_run", "task_run_end"]
+codes = ["run_wait", "task_run_end"]
 
 [[call]]
 id = "app.wait.durable"
@@ -256,7 +256,7 @@ outcomes = [
   "StillOpen",
   { name = "NotRead", reasons = ["@READ", "ValueErased", "InvalidCall", "DeployError", "TransientError"] },
 ]
-codes = ["wait_run", "workflow_run_end"]
+codes = ["run_wait", "workflow_run_end"]
 
 [[call]]
 id = "app.wait.graph"
@@ -273,7 +273,7 @@ outcomes = [
   "StillOpen",
   { name = "NotRead", reasons = ["@READ", "ValueErased", "InvalidCall", "DeployError", "TransientError"] },
 ]
-codes = ["wait_run", "workflow_run_end"]
+codes = ["run_wait", "workflow_run_end"]
 
 [[call]]
 id = "app.wait_change"
@@ -285,7 +285,7 @@ targets = ["durable", "graph"]
 blocking = true
 inputs = [{ name = "run", type = "DurableRunRef or GraphRunRef" }, { name = "after", type = "none", default = "none" }, { name = "max_wait", type = "duration", bound = ">= 0, no maximum; 0 reads the current answer once (zero is a length, not a sentinel)" }]
 outcomes = ["Seen", "NoChangeYet", { name = "NotRead", reasons = ["@READ", "InvalidCall", "DeployError", "TransientError"] }]
-codes = ["wait_change"]
+codes = ["change_wait"]
 
 [[call]]
 id = "app.wait_change.after_token"
@@ -297,7 +297,7 @@ targets = ["durable", "graph"]
 blocking = true
 inputs = [{ name = "run", type = "DurableRunRef or GraphRunRef" }, { name = "after", type = "ChangeToken" }, { name = "max_wait", type = "duration", bound = ">= 0, no maximum; 0 reads the current answer once (zero is a length, not a sentinel)" }]
 outcomes = ["Seen", "NoChangeYet", { name = "NotRead", reasons = ["TokenOfAnotherRun", "@READ", "InvalidCall", "DeployError", "TransientError"] }]
-codes = ["wait_change_after"]
+codes = ["token_change_wait"]
 
 [[call]]
 id = "app.wait_reply"
@@ -308,7 +308,7 @@ family = "wait"
 blocking = true
 inputs = [{ name = "sent", type = "SignalAwaitingReply[R]" }, { name = "max_wait", type = "duration", bound = ">= 0, no maximum; 0 reads the current answer once (zero is a length, not a sentinel)" }]
 outcomes = ["Replied", "ReplyNotComing", "StillOpen", { name = "NotRead", reasons = ["RunDroppedByRetention", "ValueErased", "InvalidCall", "DeployError", "TransientError"] }]
-codes = ["wait_reply"]
+codes = ["reply_wait"]
 
 [[call]]
 id = "app.wait_published"
@@ -320,7 +320,7 @@ targets = ["task", "durable", "graph"]
 blocking = true
 inputs = [{ name = "run", type = "a run ref" }, { name = "published", type = "PublishedValue[V]" }, { name = "after", type = "none", default = "none" }, { name = "max_wait", type = "duration", bound = ">= 0, no maximum; 0 reads the current answer once (zero is a length, not a sentinel)" }]
 outcomes = ["Seen", "NoMoreValues", "NoNewValueYet", { name = "NotRead", reasons = ["@READ", "ValueErased", "InvalidCall", "DeployError", "TransientError"] }]
-codes = ["wait_published"]
+codes = ["published_wait"]
 
 [[call]]
 id = "app.wait_published.after_token"
@@ -332,7 +332,7 @@ targets = ["task", "durable", "graph"]
 blocking = true
 inputs = [{ name = "run", type = "a run ref" }, { name = "published", type = "PublishedValue[V]" }, { name = "after", type = "ChangeToken" }, { name = "max_wait", type = "duration", bound = ">= 0, no maximum; 0 reads the current answer once (zero is a length, not a sentinel)" }]
 outcomes = ["Seen", "NoMoreValues", "NoNewValueYet", { name = "NotRead", reasons = ["TokenOfAnotherRun", "@READ", "ValueErased", "InvalidCall", "DeployError", "TransientError"] }]
-codes = ["wait_published_after"]
+codes = ["token_published_wait"]
 
 [[call]]
 id = "app.wait_output"
@@ -344,7 +344,7 @@ targets = ["task"]
 blocking = true
 inputs = [{ name = "run", type = "TaskRunRef" }, { name = "after", type = "OutputPosition", default = "none (chunk 1 of the newest attempt)" }, { name = "max_wait", type = "duration", bound = ">= 0, no maximum; 0 reads the current answer once (zero is a length, not a sentinel)" }]
 outcomes = ["OutputRead", "OutputDone", "NoOutputYet", { name = "NotRead", reasons = ["@READ", "ValueErased", "InvalidCall", "DeployError", "TransientError"] }]
-codes = ["wait_output"]
+codes = ["output_wait"]
 
 [[call]]
 id = "run_ref.id"

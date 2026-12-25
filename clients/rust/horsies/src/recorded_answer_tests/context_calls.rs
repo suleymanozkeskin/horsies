@@ -73,7 +73,7 @@ macro_rules! waits_for {
         $(body_calls! { $calls;
             "wait_first": concat!("ctx.wait_first (", $name, ")"), $before => |$ctx| {
                 let member = $member;
-                $ctx.wait_first((SIGNAL.arrival(), member), WAIT).await
+                $ctx.first_of_named_members((SIGNAL.arrival(), member), WAIT, Unfinished::LetRun).await
             },
             "wait_all": concat!("ctx.wait_all (", $name, ")"), $before => |$ctx| {
                 let member = $member;
@@ -285,13 +285,13 @@ fn waits(calls: &mut Vec<ContextCall>, before: &Before) {
             ctx.wait(EndRequest::arrival(), WAIT).await
         },
         "wait_first": "ctx.wait_first (signal)", NOTHING => |ctx| {
-            ctx.wait_first((SIGNAL.arrival(),), WAIT).await
+            ctx.wait(SIGNAL.arrival(), WAIT).await
         },
         "wait_first": "ctx.wait_first (question)", NOTHING => |ctx| {
-            ctx.wait_first((QUESTION.arrival(),), WAIT).await
+            ctx.wait(QUESTION.arrival(), WAIT).await
         },
         "wait_first": "ctx.wait_first (end request)", NOTHING => |ctx| {
-            ctx.wait_first((EndRequest::arrival(),), WAIT).await
+            ctx.wait(EndRequest::arrival(), WAIT).await
         },
         "wait_all": "ctx.wait_all_list (task step)", before.task_step => |ctx| {
             let started = ctx.start_step(SampleTask::call(1)).await;

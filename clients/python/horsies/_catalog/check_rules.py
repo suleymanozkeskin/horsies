@@ -93,6 +93,12 @@ CHECK_RULES: Final[tuple[CheckRule, ...]] = (
         floors='NO_FLOOR_LIST',
     ),
     CheckRule(
+        code=CheckProblemCode.RUN_LIMIT_KEY_FIELD_NOT_TEXT_OR_INTEGER,
+        text='The key field of a run limit has a type that is no text and no integer, or it is optional.',
+        replacement='key the run limit on a field that each input has and whose type is a text or an integer',
+        floors='NO_FLOOR_LIST',
+    ),
+    CheckRule(
         code=CheckProblemCode.SCHEDULE_INPUT_DOES_NOT_FIT,
         text='The stored input of a code schedule does not decode as the input of its target.',
         replacement='give the schedule an input that the input type of its target accepts',
@@ -151,6 +157,42 @@ CHECK_RULES: Final[tuple[CheckRule, ...]] = (
         text='The body of a durable function iterates an unordered collection; the order changes between processes.',
         replacement='iterate a sorted list',
         floors=BodyScanFloors(python=(FloorEntry('FORM', 'a `for` or a comprehension `for` over a set display, a set comprehension, `set(..)` or `frozenset(..)`'),), typescript='NOT_A_MISTAKE', rust=(FloorEntry('FORM', 'a `for` over `HashSet::from(..)`, `HashMap::from(..)` or `.collect::<HashSet<_>>()`; a value whose type is a `HashMap`, a `HashSet`, their iterators or a std adapter over them, where the type is known exactly'),)),
+    ),
+    CheckRule(
+        code=CheckProblemCode.WAIT_MEMBER_NAME_REPEATED,
+        text='Two members of one wait_first have the same name, so the answer cannot say which of them came first.',
+        replacement='give each member of the wait a name of its own',
+        floors='NO_FLOOR_LIST',
+    ),
+    CheckRule(
+        code=CheckProblemCode.WAIT_MEMBER_NAME_NOT_LITERAL,
+        text='The name of a member of a wait_first is a computed value. The scan and the type of the answer need a written text.',
+        replacement='write the name of the member as a text in the call',
+        floors='NO_FLOOR_LIST',
+    ),
+    CheckRule(
+        code=CheckProblemCode.WAIT_MEMBER_NAME_EMPTY,
+        text='The name of a member of a wait_first is an empty text.',
+        replacement='write a text that says which member this is',
+        floors='NO_FLOOR_LIST',
+    ),
+    CheckRule(
+        code=CheckProblemCode.WAIT_MEMBER_NAME_NOT_IDENTIFIER,
+        text='The name of a member of a wait_first is no identifier: an ASCII letter or _ first, then ASCII letters, digits or _.',
+        replacement='write a name of ASCII letters, digits and _ that does not start with a digit',
+        floors='NO_FLOOR_LIST',
+    ),
+    CheckRule(
+        code=CheckProblemCode.WAIT_MEMBER_COUNT_ABOVE_MAXIMUM,
+        text='A wait_first has more than 8 members in the call.',
+        replacement='wait for at most 8 named members, or pass a list to wait_first_list',
+        floors='NO_FLOOR_LIST',
+    ),
+    CheckRule(
+        code=CheckProblemCode.WAIT_MEMBER_LIST_NOT_LITERAL,
+        text='A wait_first takes its members from a list or an object that the call does not write, so their count and names are not fixed.',
+        replacement='write each member in the call, or pass the list to wait_first_list',
+        floors='NO_FLOOR_LIST',
     ),
     CheckRule(
         code=CheckProblemCode.DURABLE_BODY_CONCURRENCY_PRIMITIVE,

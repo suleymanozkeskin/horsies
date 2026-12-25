@@ -7,7 +7,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use horsies::{
-    BatchItem, BlockingDatabaseStepTask, BlockingTask, CallAnswer, CallAnswerError, CancelScope,
+    BatchItem, BlockingDatabaseStepTask, BlockingTask, HeldAnswer, CallAnswerError, CancelScope,
     ChildAtParentEnd, CommandApplied, CommandError, CommandNotAllowedInState, Config, Database,
     DurableFunction, EndRequest, FeedStart, FirstOf2, InfrastructureRefusal, KeyedSendError,
     LimitKey, Once, PageRequest, QuarantineId, ReadRefusal, RecordedCallError,
@@ -110,7 +110,7 @@ pub fn blocking_client(
             .after_commit()
             .start_keyed(Fulfill::call(order.clone()), Once::new("v", Duration::ZERO))
         {
-            let answer: Result<CallAnswer<_>, CallAnswerError> = app.call_answer(&call);
+            let answer: Result<HeldAnswer<_>, CallAnswerError> = app.held_answer(&call);
         }
     }
     let mut outbox = app.transaction_in(&mut connection, "orders");

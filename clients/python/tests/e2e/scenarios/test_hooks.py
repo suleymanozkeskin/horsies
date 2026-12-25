@@ -100,7 +100,7 @@ async def node_step_number(
 ) -> int:
     # SAFETY: the definition is a task, durable function or graph; each overload of app.step returns the step state of that definition kind, and all step states carry facts
     read = cast(
-        'horsies.NodeReadOutcome[horsies.StepState[object, object, object]] | horsies.StepReadOutcome[horsies.StepState[object, object, object]]',
+        'horsies.GraphStepReadOutcome[horsies.StepState[object, object, object]] | horsies.DurableStepReadOutcome[horsies.StepState[object, object, object]]',
         await app.step(run, node, definition),  # pyright: ignore[reportCallIssue, reportArgumentType]  # SAFETY: the definition is a task, durable function or graph; each overload of app.step returns the step state of that definition kind, and all step states carry facts
     )
     assert isinstance(read, horsies.Found), read
@@ -309,7 +309,7 @@ async def test_hok_01_end_hooks_on_every_trigger_with_typed_inputs_a_failing_hoo
             assert isinstance(run_id, horsies.TaskRunId), run_id
             state = await app.state(prog.late_label_task.ref(run_id))
             assert isinstance(state, horsies.Found), state
-            return state.value.deadline
+            return state.value.start_by
 
         deadline = await wait_until(late_label_deadline, bound=STEP_BOUND, what='g3: late_label waiting with its deadline')
 

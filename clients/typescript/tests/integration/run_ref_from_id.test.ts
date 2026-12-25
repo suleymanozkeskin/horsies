@@ -41,9 +41,9 @@ const DEFINITIONS = Definitions({
   tasks: [implement(TASK, async (_a, i) => ok(i))],
   workflows: [
     implement(WAITING, async (ctx, input) => {
-      const arrived = await ctx.waitFirst([SIGNAL.arrival()], { until: Duration.minutes(5) });
+      const arrived = await ctx.wait(SIGNAL.arrival(), { until: Duration.minutes(5) });
 
-      return ok({ note: arrived.kind === "FIRST" ? `${input.label}:${arrived.value.payload.note}` : "timed_out" });
+      return ok({ note: arrived.kind === "SIGNAL_RECEIVED" ? `${input.label}:${arrived.payload.note}` : "timed_out" });
     }),
   ],
 });

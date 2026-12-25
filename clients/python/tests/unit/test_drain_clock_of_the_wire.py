@@ -37,7 +37,7 @@ def test_a_drain_clock_that_the_wire_does_not_name_fails_loudly() -> None:
 def test_a_child_process_fact_carries_its_drain_clock() -> None:
     fact = horsies.ChildProcessFacts(
         pid=7,
-        mode=horsies.ExecutionKind.ISOLATED,
+        execution=horsies.ExecutionKind.ISOLATED,
         state='DRAINING',
         occupants=1,
         stuck=1,

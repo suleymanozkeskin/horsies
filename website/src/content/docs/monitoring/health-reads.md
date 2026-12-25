@@ -284,7 +284,7 @@ async def pause_listed(app: AsyncHorsies, workflow: str) -> None:
 
 ## `app.ops.health()`
 
-The report has `workers` and `checks`. See [Worker & Database Health](/horsies/monitoring/worker-health/) for the fields of a worker. A check has a `name`, a `status` (`PASSING` or `FAILING`) and a `detail`.
+The report has `workers`, `checks` and `refused_held_calls`. See [Worker & Database Health](/horsies/monitoring/worker-health/) for the fields of a worker. A check has a `name`, a `status` (`PASSING` or `FAILING`) and a `detail`.
 
 | Check | Fails when |
 |-------|------------|
@@ -299,9 +299,13 @@ The report has `workers` and `checks`. See [Worker & Database Health](/horsies/m
 
 `FUTURE_ID_RANGES` is the readiness check for sends. A worker writes its first state snapshot only after its first partition coverage pass; until then the worker reads as not yet reported (`WorkerWithoutSnapshot`). A send or start during that first boot is refused with `ID_RANGE_NOT_OPEN` (a `TransientError` with retry `LATER`); the refusal clears when the worker's coverage pass ends, so repeat the call after `FUTURE_ID_RANGES` passes. A fire of a schedule by hand during that window is refused with `ID_RANGE_NOT_OPEN`; repeat the call after the pass ends. The scheduler defers its own fire until then. Before any worker has registered its definitions, `FUTURE_ID_RANGES` passes with `0 classes have their ranges ahead`, a send is refused with `TASK_NOT_REGISTERED`, and a start with `WORKFLOW_VERSION_NOT_REGISTERED`. So a program that waits for its first worker waits for both: the entry of the worker is a `WorkerFacts`, and the check passes.
 
+### Refused Held Calls
+
+`refused_held_calls` counts the calls of `tx.after_commit`, and of an app outbox, that were refused at their apply. The transaction of the caller committed, and the run was not made. `window` is how far back the counts go: 24 hours, or less when that time has more than 10,000 refusals. `by_code` has one entry for each refusal code, with `code` and `calls`, the most frequent first. It is a fact, and no check fails for it: a key conflict or a full run limit is a normal result of a call. A deploy code or an invalid call code needs a repair. The metric [`horsies.held_calls.refused`](/horsies/observability/metric-reference/#horsiesheld_callsrefused) counts the same refusals.
+
 ## `app.state(run)`
 
-`app.state(run)` takes the run that `send` returned (`Sent(run)`) or a run reference of a task or a workflow. A task run gives `TaskRunFacts` with `state`, `task_name`, `queue`, `origin`, `sent_at`, `due_at`, `deadline`, `idempotency_key`, `operation_key`, `priority`, `limit_place` and `trace_id`. The `state` of an ended run is `RunEnded(end=...)`.
+`app.state(run)` takes the run that `send` returned (`Sent(run)`) or a run reference of a task or a workflow. A task run gives `TaskRunFacts` with `state`, `task_name`, `queue`, `origin`, `sent_at`, `due_at`, `start_by`, `idempotency_key`, `operation_key`, `priority`, `limit_place` and `trace_id`. The `state` of an ended run is `RunEnded(end=...)`.
 
 ## `app.ops.database_time()`
 

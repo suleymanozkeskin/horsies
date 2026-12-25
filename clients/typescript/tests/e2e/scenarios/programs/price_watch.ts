@@ -302,14 +302,14 @@ export function program(mode: Mode): Program {
     let token: ChangeToken | undefined;
 
     for (let index = 0; index < QUOTE_COUNT; index += 1) {
-      const change = await ctx.waitFirst([ChangeOf.published(feed, QUOTE, token)], { until: WAIT_WINDOW });
+      const change = await ctx.wait(ChangeOf.published(feed, QUOTE, token), { until: WAIT_WINDOW });
 
-      if (change.kind !== "FIRST" || change.value.kind !== "SEEN" || typeof change.value.value !== "number") {
+      if (change.kind !== "SEEN" || typeof change.value !== "number") {
         throw new Error(`quote change wait gave ${JSON.stringify(change)}`);
       }
 
-      quotes.push(change.value.value);
-      token = change.value.token;
+      quotes.push(change.value);
+      token = change.token;
     }
 
     const started = await ctx.start(peer, { sku: value.sku });
@@ -319,27 +319,27 @@ export function program(mode: Mode): Program {
     }
 
     const peerRun = started.run;
-    const stateWait = await ctx.waitFirst([ChangeOf.state(peerRun)], { until: WAIT_WINDOW });
+    const stateWait = await ctx.wait(ChangeOf.state(peerRun), { until: WAIT_WINDOW });
 
-    if (stateWait.kind !== "FIRST" || stateWait.value.kind !== "SEEN") {
+    if (stateWait.kind !== "SEEN") {
       throw new Error(`state wait gave ${JSON.stringify(stateWait)}`);
     }
 
-    const endWait = await ctx.waitFirst([ChangeOf.end(peerRun)], { until: WAIT_WINDOW });
+    const endWait = await ctx.wait(ChangeOf.end(peerRun), { until: WAIT_WINDOW });
 
-    if (endWait.kind !== "FIRST") {
+    if (endWait.kind === "TIME_REACHED") {
       throw new Error(`end wait gave ${JSON.stringify(endWait)}`);
     }
 
-    if (endWait.value.kind === "NOT_COMPLETED") {
-      return endWait.value;
+    if (endWait.kind === "NOT_COMPLETED") {
+      return endWait;
     }
 
-    if (endWait.value.kind !== "COMPLETED") {
+    if (endWait.kind !== "COMPLETED") {
       throw new Error(`end wait gave ${JSON.stringify(endWait)}`);
     }
 
-    const peerOut = endWait.value.value as PeerOut;
+    const peerOut = endWait.value as PeerOut;
     const persistInput: PersistIn = { sku: value.sku, t0, ref, band };
     let outcome = await ctx.runInlineStep(persist, persistInput);
 

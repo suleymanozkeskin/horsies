@@ -309,7 +309,7 @@ A build can read a run that another build ran. A stored value that does not fit 
 
 ## State
 
-`app.state(run)` reads the state of a run once. `FOUND` carries `value` with `state` (open with a code, or ended with its end), `taskName`, `queue`, `origin`, `sentAt`, `dueAt`, `deadline`, `idempotencyKey`, `operationKey`, `priority`, `limitPlace` and `traceId`. `value.state.text` is the text form, such as `ENDED COMPLETED`. The task run codes are `WAITING`, `WAITS_FOR_WORKFLOW_RUN`, `CLAIMED`, `RUNNING`, `CANCELLING` and `ENDED`.
+`app.state(run)` reads the state of a run once. `FOUND` carries `value` with `state` (open with a code, or ended with its end), `taskName`, `queue`, `origin`, `sentAt`, `dueAt`, `startBy`, `idempotencyKey`, `operationKey`, `priority`, `limitPlace` and `traceId`. `value.state.text` is the text form, such as `ENDED COMPLETED`. The task run codes are `WAITING`, `WAITS_FOR_WORKFLOW_RUN`, `CLAIMED`, `RUNNING`, `CANCELLING` and `ENDED`.
 
 ## Published Values
 

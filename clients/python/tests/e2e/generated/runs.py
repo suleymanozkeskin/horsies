@@ -217,7 +217,7 @@ async def _read_end_hooks(
     app: horsies.AsyncHorsies,
     ref: horsies.DurableRunRef[object, object, object] | horsies.GraphRunRef[object, object],
     probe: int | str,
-) -> horsies.StepEndHooksReadOutcome | horsies.NodeEndHooksReadOutcome | _HookReadRefused:
+) -> horsies.DurableStepEndHooksReadOutcome | horsies.GraphStepEndHooksReadOutcome | _HookReadRefused:
     try:
         if isinstance(ref, horsies.DurableRunRef) and isinstance(probe, int):
             return await app.end_hooks(ref, step=probe)

@@ -222,7 +222,7 @@ A node that reads the value of the child must wait for it, as for a task node (s
 | Durable function | `COMPLETED`, a declared error of the child as itself, or `NOT_COMPLETED` |
 | Graph | `COMPLETED` or `NOT_COMPLETED`. The reason can be `END_JOIN_NOT_MET`. |
 
-`ctx.startChild(workflow, input, { whenParentEnds })` starts the child and gives a `ChildPending`: a `Pending` for `waitFirst`, `waitAll` and `waitAllList`, with `run` as the child's typed run ref. Pass it to `waitFirst`, `waitAll`, `waitAllList` or `stopSteps`; pass `pending.run` to `ctx.signal` to signal the child. A signal sent to the parent is never routed to the child. `whenParentEnds` is required:
+`ctx.startChild(workflow, input, { whenParentEnds })` starts the child and gives a `ChildPending`: a `Pending` for `wait`, `waitFirst`, `waitFirstList`, `waitAll` and `waitAllList`, with `run` as the child's typed run ref. Pass it to one of these waits or to `stopSteps`; pass `pending.run` to `ctx.signal` to signal the child. A signal sent to the parent is never routed to the child. `whenParentEnds` is required:
 
 A full run limit with `whenFull: "REFUSE"`, or the nesting depth, can refuse a child at its start. The child then has no run, and its outcome names the cause. `runChild` returns that outcome, and a wait on the `ChildPending` gives it. A parent that neither waits for a refused child nor passes it to `stopSteps` ends with `UNHANDLED_FAILED_OUTCOME`.
 
@@ -244,7 +244,7 @@ A child ends like any workflow run: `COMPLETED`, a declared error, `NOT_COMPLETE
 | Limit | Value |
 |-------|-------|
 | Nesting depth of child runs | 32 (`CHILD_DEPTH_LIMIT_REACHED`) |
-| A durable function waiting for children | 1 to 8 members in `waitFirst` and `waitAll`, 1 to 10,000 in `waitAllList` |
+| A durable function waiting for children | 1 member in `wait`, 2 to 8 in `waitFirst`, 1 to 8 in `waitAll`, 1 to 10,000 in `waitFirstList` and `waitAllList` |
 | Nodes of one graph | 10,000 |
 
 ## Next Steps

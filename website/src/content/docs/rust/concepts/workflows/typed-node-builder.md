@@ -154,7 +154,7 @@ A graph node takes its typed input directly. A durable function body reads the `
 run:
 
 - `WorkflowContext` calls: `run_step`, `start_step`, `start_steps`, `run_inline_step`, `run_database_step`, `run_child`,
-  `start_child`, `wait_first`, `wait_first_and_stop_others`, `wait_all`, `wait_all_until`, `wait_first_list`, `wait_all_list`, `wait_all_or_signal`, `sleep`, `now`,
+  `start_child`, `wait_all`, `wait_all_until`, `wait_first_list`, `wait_all_list`, `wait_all_or_signal`, `sleep`, `now`,
   `new_id`, `record`, `patch_applies`, `publish`, `reply`, `stop_steps`, `stop_steps_list`, `segment_steps_left` and `new_segment`.
   See [Workflow API](/horsies/rust/concepts/workflows/workflow-api/#steps-children-and-waits).
 - A task hook input is `RunEndHookInput<In, T, E>` or `GraphRunEndHookInput<In, T>`, with `.run`, `.input`, `.end`

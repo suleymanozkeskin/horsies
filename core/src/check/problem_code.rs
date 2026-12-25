@@ -106,6 +106,11 @@ pub enum CheckProblemCode {
     /// The check problem `RUN_LIMIT_KEY_OF_ANOTHER_INPUT`.
     #[code_catalog(remedy = "Key the run limit by a field of this definition's own input type.")]
     RunLimitKeyOfAnotherInput,
+    /// The key field of a run limit has a type that gives no key: no text and no integer, or a field that an input can leave out.
+    #[code_catalog(
+        remedy = "Key the run limit by a field that each input has and whose type is a text or an integer."
+    )]
+    RunLimitKeyFieldNotTextOrInteger,
     /// The check problem `RUN_LIMIT_WAIT_CYCLE`.
     #[code_catalog(
         remedy = "Break the cycle: a run that holds a place of one limit must not wait for a run that needs a place of the same limits; drop one limit or one wait."
@@ -693,7 +698,7 @@ pub enum CheckProblemCode {
     /// A duration in days is not a whole number of days (a window of the cluster settings).
     #[code_catalog(remedy = "Give the window as a whole number of days.")]
     DurationNotWholeDays,
-    /// A schedule names an option that its target does not take: an option of the target call (a schedule takes none), or a task-only option (`priority`, `deadline_after`) on a workflow target.
+    /// A schedule names an option that its target does not take: an option of the target call (a schedule takes none), or a task-only option (`priority`, `start_within`) on a workflow target.
     #[code_catalog(remedy = "Remove the option: the target of the schedule does not take it.")]
     ScheduleOptionNotForTarget,
     /// A text of a check is not valid UTF-8 (a name, a node id, a worker command); the subject names which text.
@@ -750,4 +755,33 @@ pub enum CheckProblemCode {
         remedy = "Call `stop_request` of the attempt in the loop of the body and end when it gives a request, or use `KILL_AFTER_GRACE`."
     )]
     StopRequestNotRead,
+    /// The check problem `WAIT_MEMBER_NAME_REPEATED`.
+    #[code_catalog(remedy = "Give each member of the wait a name of its own.")]
+    WaitMemberNameRepeated,
+    /// The check problem `WAIT_MEMBER_NAME_NOT_LITERAL`.
+    #[code_catalog(remedy = "Write the name of the member as a text in the call.")]
+    WaitMemberNameNotLiteral,
+    /// The check problem `WAIT_MEMBER_NAME_EMPTY`.
+    #[code_catalog(remedy = "Write a text that says which member this is.")]
+    WaitMemberNameEmpty,
+    /// The check problem `WAIT_MEMBER_NAME_NOT_IDENTIFIER`.
+    #[code_catalog(
+        remedy = "Write a name of ASCII letters, digits and `_` that does not start with a digit and is not `_` alone."
+    )]
+    WaitMemberNameNotIdentifier,
+    /// The check problem `WAIT_MEMBER_COUNT_ABOVE_MAXIMUM`.
+    #[code_catalog(
+        remedy = "Wait for at most 8 named members, or pass a list to `wait_first_list`."
+    )]
+    WaitMemberCountAboveMaximum,
+    /// The check problem `WAIT_MEMBER_LIST_NOT_LITERAL`.
+    #[code_catalog(
+        remedy = "Write each member in the call, or pass the list to `wait_first_list`."
+    )]
+    WaitMemberListNotLiteral,
+    /// The check problem `HELD_CALLS_REFUSED`.
+    #[code_catalog(
+        remedy = "Read the code of each refusal in the feed (`HeldCallRefusedEvent`) or with the answer of the call; a deploy or invalid call code needs a repair of the deployment or of the call."
+    )]
+    HeldCallsRefused,
 }

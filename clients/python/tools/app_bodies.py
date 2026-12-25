@@ -30,7 +30,7 @@ import horsies._core as _core
 from horsies._outcome_support import track_if_failed
 from horsies._catalog import wire_ops as wo
 from horsies._outcomes import (
-    DeferredCall,
+    HeldCall,
     Err,
     MaybeBatchSent,
     MaybeBatchStarted,
@@ -203,7 +203,7 @@ if TYPE_CHECKING:
     from horsies._codes import *  # noqa: F403
     from horsies._definitions import (
         DatabaseStepTask,
-        Deadline,
+        StartBy,
         Definitions,
         DurableFunction,
         Graph,
@@ -219,6 +219,7 @@ if TYPE_CHECKING:
     from horsies._outcomes import *  # noqa: F403
     from horsies._reasons import *  # noqa: F403
     from horsies._runs import *  # noqa: F403
+    from horsies._transaction_outcomes import *  # noqa: F403
 
 
 class _AsyncWire(Protocol):
@@ -436,7 +437,7 @@ class _BlockingTransactionCalls:
 
 # --- the bodies
 
-SEND_ARGS = 'deadline=deadline, delay=delay, priority=priority, retention=retention, queue=queue'
+SEND_ARGS = 'start_by=start_by, delay=delay, priority=priority, retention=retention, queue=queue'
 START_ARGS = 'deadline=deadline, delay=delay, priority=priority, retention=retention'
 
 
@@ -832,8 +833,8 @@ def transaction(self, connection: Any, *, database: str | None = None) -> Any:
     if database is None:
         return AsyncCallerTransaction(self._core, connection)
     return AsyncOutboxTransaction(self._core, connection, database=database)'''
-APP_BODIES[(_H, 'call_answer')] = '''\
-async def call_answer(self, call: DeferredCall) -> Any:
+APP_BODIES[(_H, 'held_answer')] = '''\
+async def held_answer(self, call: HeldCall) -> Any:
     meta, values = wo.encode_call_answer(wo.CallAnswerReq(call=call.to_text()))
     answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
     return decode_call_answer_reply(answered, ans_meta, ans_values, call)
@@ -995,7 +996,7 @@ async def {name}(
     reason: str,
     retention: Retention | None = None,
     priority: int | None = None,
-    deadline_after: timedelta | None = None,
+    start_within: timedelta | None = None,
 ) -> Any:
     refused_name = text_refusal(CallName.{'CREATE_SCHEDULE' if not is_change else 'CHANGE_SCHEDULE'}, 'name', name)
     if refused_name is None:
@@ -1015,7 +1016,7 @@ async def {name}(
             reason=reason,
             retention=retention,
             priority=priority,
-            deadline_after=deadline_after,
+            start_within=start_within,
         ),
         {'ScheduleNotCreated' if not is_change else 'NotApplied'},
         {decode},

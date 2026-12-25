@@ -101,7 +101,7 @@ Rules of a graph:
   `horsies check` runs the builder on each sample and validates the graph, with no database.
 - The builder is pure. It reads no clock, randomness or environment (`GRAPH_BUILDER_READS_CLOCK`). It returns `g.end(...)`.
 - A node id is unique in the graph (1 to 255 bytes). A graph has at most 10,000 nodes.
-- Nodes: `g.task(id, task, input, { waitsFor, deadline, publishAs, endHooks })`, `g.child(id, workflow, input, { ... })`,
+- Nodes: `g.task(id, task, input, { waitsFor, startBy, publishAs, endHooks })`, `g.child(id, workflow, input, { ... })`,
   `g.signalWait(id, signal, { until, matchKey, waitsFor })`, `g.sleep(id, until, { waitsFor })`, `g.join(id, join)`.
 - A node with no `waitsFor` runs at once. A node whose join can never hold is skipped.
 - Data flows through inputs: `node.value()` stands for the output of a node that completes; `node.outcome()` stands for its outcome.
@@ -181,7 +181,7 @@ Rules of a durable function:
   Returning a failed outcome ends the run as failed, with that call as the cause. A declared error of a step is yours to map: say what it means for the run.
 - A failed outcome that the body never looks at ends the run as failed (`UNHANDLED_FAILED_OUTCOME`). `ignore(outcome)` is the one deliberate discard.
 - A durable function has no cancel grace. Cleanup time belongs on the tasks that do the work.
-- When the body returns, horsies stops every step that is still open (a member that lost a `waitFirst` too): waiting steps are cancelled, running steps get a stop request, and a child follows its `whenParentEnds`. For work that goes on after the run, use `ctx.send` or `ctx.start`.
+- When the body returns, horsies stops every step that is still open (a member that did not come first in a `waitFirst` or `waitFirstList` too): waiting steps are cancelled, running steps get a stop request, and a child follows its `whenParentEnds`. For work that goes on after the run, use `ctx.send` or `ctx.start`.
 
 ### Steps, children and waits
 
@@ -195,7 +195,8 @@ Rules of a durable function:
 | `await ctx.runChild(workflow, input)` | Start a child workflow (graph or durable) and wait. Nesting depth is at most 32. |
 | `await ctx.startChild(workflow, input, { whenParentEnds: "CANCEL" })` | Start a child with no wait. Gives a `ChildPending` (a `Pending` with `run`, the child's typed run ref). `"KEEP_RUNNING"` lets it outlive the parent. A signal to the parent is never routed to the child; forward with `ctx.signal(pending.run, payload)`. |
 | `await ctx.wait(member, { until })` | One member: a signal, the end request, a pending step or child, or a `ChangeOf`. The answer is the answer of the member itself, or `TIME_REACHED`. |
-| `await ctx.waitFirst([m1, m2, ...], { until })` | The first of 1 to 8 members, or `until`. The answer is `FIRST`, `SECOND`, ... (the member answer is in `value`), or `TIME_REACHED`. The other members go on; with `others: "STOP"` the open steps and children among them are stopped, and the answer comes when they have ended. |
+| `await ctx.waitFirst({ nameA: m1, nameB: m2 }, { until })` | The first of 2 to 8 named members that the code writes, or `until`. The answer is `{ kind: "FIRST", member, answer }` or `TIME_REACHED`. Check `TIME_REACHED` first: only a `FIRST` answer has `member`. Then match the member name (`switch (first.member)`), then the answer. A name is an identifier, not `_` alone and not `__proto__`. |
+| `await ctx.waitFirstList(members, { until })` | The first of a list that the program builds at run time (1 to 10,000 members of one answer type), or `until`. The answer is `{ kind: "FIRST_OF_LIST", index, answer }` or `TIME_REACHED`. |
 | `await ctx.waitAll([p1, p2, ...])` | Every `Pending` member, 1 to 8. `await ctx.waitAll([...], { until, onSignal })` takes `Pending` and `ChangeOf` members (`ChangeOf.end(...)` needs the options) and can end early. |
 | `await ctx.waitAllList(pendings)` | A list of 1 to 10,000 members. |
 | `await ctx.sleep(until)` | Suspend with no worker seat. `until` is a `Duration`, a `Date` or an `Instant`. |
@@ -203,6 +204,10 @@ Rules of a durable function:
 | `await ctx.now()`, `await ctx.newId()`, `await ctx.record(schema, compute)` | Recorded time, id and value. `compute` does no I/O and calls no horsies. |
 | `await ctx.patchApplies(patch)` | True in a run that first asks for the patch on a build that has it. False in a run whose record already goes past that first call. Each later call gives the same answer, until a new segment. |
 | `ctx.newSegment(workflow, input)` | Continue in a fresh record with the same run id (long-lived loops). Return its `NEW_SEGMENT` value. `ctx.segmentStepsLeft()` gives the places left in the segment. |
+
+`ctx.wait`, `ctx.waitFirst` and `ctx.waitFirstList` take `unfinished` (default `"LET_RUN"`). With `"STOP"`, the open steps and children that have not finished are stopped (at most 1,000 open steps), and the answer comes when they have ended.
+The engine records members by position, so reordering the members of a wait that is still open, across a deploy, is a change that the version rule must handle.
+The names of `waitFirst` are keys of an object literal. `check` gives `WAIT_MEMBER_NAME_NOT_LITERAL` for a variable, a spread or a computed key. Do not use a name that reads as an integer.
 
 Wait members: `Signal.arrival({ matchKey })`, `EndRequest.arrival()`, `ChangeOf.end(run)`, `ChangeOf.state(run)`,
 `ChangeOf.published(run, value)`, `ChangeOf.reply(sent)`, and a `Pending` of a started step or a `ChildPending` of a child.
@@ -399,7 +404,7 @@ async function startAndApprove(app: Horsies): Promise<number | undefined> {
 }
 ```
 
-- `app.start(workflow, input, { deadline, delay, priority, retention })` (`deadline` is a `Duration` above 0, not a `Deadline` value as in a send), `startKeyed`, `startBatch`, `startBatchKeyed`: the same outcomes as `send` (`STARTED`, `NOT_STARTED`, `MAYBE_STARTED`, `KEY_CONFLICT`).
+- `app.start(workflow, input, { deadline, delay, priority, retention })` (`deadline` is a `Duration` above 0; a send takes `startBy`), `startKeyed`, `startBatch`, `startBatchKeyed`: the same outcomes as `send` (`STARTED`, `NOT_STARTED`, `MAYBE_STARTED`, `KEY_CONFLICT`).
 - `app.wait(run, { maxWait })` gives `COMPLETED`, a declared error (by its code), `NOT_COMPLETED`, `STILL_OPEN` or `NOT_READ`. A graph adds `END_JOIN_NOT_MET` to the reasons of `NOT_COMPLETED`.
 - Commands: `app.pause(run, { reason })`, `app.resume`, `app.cancel(run, { runningSteps: "STOP_RUNNING_STEPS", reason })`,
   `app.fail(run, { runningSteps, reason })`, `app.requestEnd(run, { window, reason })`, `app.unblock(run, { quarantine, reason })`, `app.moveToVersion`.

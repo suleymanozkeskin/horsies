@@ -178,7 +178,7 @@ async fn queues_limits_schedules_batches_and_list_runs_work_e2e() {
             assert_eq!(lim_before.max_open, 2);
             assert_eq!(lim_before.initial_max_open, 2);
             let changed = match app.limits().set_max_open("ops_limit", 5, "raise cap").await {
-                horsies::SetMaxOpenOutcome::MaxOpenChanged(changed) => changed,
+                horsies::LimitSetMaxOpenOutcome::MaxOpenChanged(changed) => changed,
                 other => panic!("set_max_open: {other:?}"),
             };
             assert_eq!(changed.max_open, 5);
@@ -252,7 +252,7 @@ async fn queues_limits_schedules_batches_and_list_runs_work_e2e() {
                 .fire("dyn_sched", valid_fire_time, "manual fire")
                 .await;
             let fired_run = match fired {
-                horsies::FireOutcome::Fired {
+                horsies::ScheduleFireOutcome::Fired {
                     run: horsies::AnyRunRef::Task(run),
                     ..
                 } => {
@@ -266,7 +266,7 @@ async fn queues_limits_schedules_batches_and_list_runs_work_e2e() {
                 .fire("dyn_sched", valid_fire_time, "manual fire")
                 .await;
             match again {
-                horsies::FireOutcome::AlreadyFired {
+                horsies::ScheduleFireOutcome::AlreadyFired {
                     run: horsies::AnyRunRef::Task(run),
                     ..
                 } => assert_eq!(run.id(), fired_run.id()),
@@ -676,7 +676,7 @@ async fn refuse_sends_and_starts_and_use_after_close_guards_work() {
             ));
             assert!(matches!(
                 refused_client.send_keyed(DoubleTask::call(1), Once::keep("k1", Duration::from_secs(60))).await,
-                horsies::KeyedSendOutcome::NotSent(horsies::KeyedSendReason::DeployError(ref d)) if matches!(d.code, horsies::SendKeyedDeploy::SendsAndStartsTurnedOff)
+                horsies::KeyedSendOutcome::NotSent(horsies::KeyedSendReason::DeployError(ref d)) if matches!(d.code, horsies::KeyedSendDeploy::SendsAndStartsTurnedOff)
             ));
             assert!(matches!(
                 refused_client.start(SimpleWf::call(1)).await,

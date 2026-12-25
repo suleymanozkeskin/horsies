@@ -12,6 +12,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use crate::durable_calls::StartCallRunTypes;
+use crate::sets::*;
 use crate::*;
 
 /// The runtime that runs the async call of each blocking call: for the context of a durable body and for an attempt, the
@@ -448,6 +449,15 @@ impl WorkflowContext {
     }
 }
 
+/// The wait of a blocking durable body with the option [`Unfinished`](crate::Unfinished):
+/// `ctx.unfinished(Unfinished::Stop).wait(member, until)`.
+#[derive(Debug)]
+#[must_use = "the option belongs to the wait that comes after it"]
+pub struct UnfinishedWait<'c> {
+    inner: crate::UnfinishedWait<'c>,
+    runtime: BlockingRuntime,
+}
+
 impl<'c, C: TransactionConnection> CallerTransaction<'c, C> {
     /// The driver connection of this open transaction.
     pub fn connection(&mut self) -> &mut C {
@@ -479,7 +489,7 @@ impl<'t, C: TransactionConnection> CallsNow<'t, C> {
     pub fn send<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         call: TaskCall<In, T, E>,
-    ) -> Result<SentOnCommit<TaskRunRef<In, T, E>>, TransactionSendReason> {
+    ) -> Result<SentOnCommit<TaskRunRef<In, T, E>>, TxSendReason> {
         let (runtime, mut transaction) = self.next_call();
         let mut twin = transaction.now();
         runtime.run("CallsNow::send", twin.send(call))
@@ -488,7 +498,7 @@ impl<'t, C: TransactionConnection> CallsNow<'t, C> {
     pub fn send_batch<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         calls: Vec<TaskCall<In, T, E>>,
-    ) -> Result<BatchSentOnCommit<TaskRunRef<In, T, E>>, TransactionBatchSendReason> {
+    ) -> Result<BatchSentOnCommit<TaskRunRef<In, T, E>>, TxBatchSendReason> {
         let (runtime, mut transaction) = self.next_call();
         let mut twin = transaction.now();
         runtime.run("CallsNow::send_batch", twin.send_batch(calls))
@@ -496,7 +506,7 @@ impl<'t, C: TransactionConnection> CallsNow<'t, C> {
     pub fn start<S: StartCall>(
         &mut self,
         call: S,
-    ) -> Result<StartedOnCommit<S::Run>, TransactionStartReason> {
+    ) -> Result<StartedOnCommit<S::Run>, TxStartReason> {
         let (runtime, mut transaction) = self.next_call();
         let mut twin = transaction.now();
         runtime.run("CallsNow::start", twin.start(call))
@@ -505,7 +515,7 @@ impl<'t, C: TransactionConnection> CallsNow<'t, C> {
     pub fn start_batch<S: StartCall>(
         &mut self,
         calls: Vec<S>,
-    ) -> Result<BatchStartedOnCommit<S::Run>, TransactionBatchStartReason> {
+    ) -> Result<BatchStartedOnCommit<S::Run>, TxBatchStartReason> {
         let (runtime, mut transaction) = self.next_call();
         let mut twin = transaction.now();
         runtime.run("CallsNow::start_batch", twin.start_batch(calls))
@@ -527,8 +537,8 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         call: TaskCall<In, T, E>,
         key: Once,
     ) -> Result<
-        SendHeld<TaskRunRef<In, T, E>, DeferredSendKeyed<TaskRunRef<In, T, E>>>,
-        TransactionKeyedSendReason,
+        SendHeld<TaskRunRef<In, T, E>, HeldKeyedSend<TaskRunRef<In, T, E>>>,
+        TxKeyedSendReason,
     > {
         let (runtime, mut transaction) = self.next_call();
         let mut twin = transaction.after_commit();
@@ -539,8 +549,8 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         &mut self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
     ) -> Result<
-        SendBatchHeld<TaskRunRef<In, T, E>, DeferredSendBatchKeyed<TaskRunRef<In, T, E>>>,
-        TransactionKeyedBatchSendReason,
+        SendBatchHeld<TaskRunRef<In, T, E>, HeldKeyedBatchSend<TaskRunRef<In, T, E>>>,
+        TxKeyedBatchSendReason,
     > {
         let (runtime, mut transaction) = self.next_call();
         let mut twin = transaction.after_commit();
@@ -553,7 +563,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         &mut self,
         call: S,
         key: Once,
-    ) -> Result<StartHeld<S::Run, DeferredStartKeyed<S::Run>>, TransactionKeyedStartReason> {
+    ) -> Result<StartHeld<S::Run, HeldKeyedStart<S::Run>>, TxKeyedStartReason> {
         let (runtime, mut transaction) = self.next_call();
         let mut twin = transaction.after_commit();
         runtime.run("CallsAfterCommit::start_keyed", twin.start_keyed(call, key))
@@ -561,8 +571,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
     pub fn start_batch_keyed<S: StartCall>(
         &mut self,
         items: Vec<(S, Once)>,
-    ) -> Result<StartBatchHeld<S::Run, DeferredStartBatchKeyed<S::Run>>, TransactionBatchStartReason>
-    {
+    ) -> Result<StartBatchHeld<S::Run, HeldKeyedBatchStart<S::Run>>, TxBatchStartReason> {
         let (runtime, mut transaction) = self.next_call();
         let mut twin = transaction.after_commit();
         runtime.run(
@@ -576,19 +585,19 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         &mut self,
         run: &W,
         signal: SignalCall<P, R, K>,
-    ) -> Result<SignalHeld<R>, TransactionSignalReason> {
+    ) -> Result<SignalHeld<R>, TxSignalReason> {
         let (runtime, mut transaction) = self.next_call();
         let mut twin = transaction.after_commit();
         runtime.run("CallsAfterCommit::signal", twin.signal(run, signal))
     }
     /// Held: signals the key's open run, or starts a run with the key and the signal, after the commit. The dedup key is
-    /// optional here: the commit decides whether the call exists, and `app.call_answer` reads it.
+    /// optional here: the commit decides whether the call exists, and `app.held_answer` reads it.
     pub fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: SignalRepair>(
         &mut self,
         call: S,
         key: Once,
         signal: SignalCall<P, R, K>,
-    ) -> Result<SignalOrStartHeld<S::Run, R>, TransactionSignalOrStartReason> {
+    ) -> Result<SignalOrStartHeld<S::Run, R>, TxSignalOrStartReason> {
         let (runtime, mut transaction) = self.next_call();
         let mut twin = transaction.after_commit();
         runtime.run(
@@ -601,7 +610,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         source: &R,
         key: Once,
         reason: &str,
-    ) -> Result<RerunHeld<R, DeferredRerunKeyed<R>>, TransactionKeyedRerunReason> {
+    ) -> Result<RerunHeld<R, HeldKeyedRerun<R>>, TxKeyedRerunReason> {
         let (runtime, mut transaction) = self.next_call();
         let mut twin = transaction.after_commit();
         runtime.run(
@@ -642,10 +651,8 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         &mut self,
         call: TaskCall<In, T, E>,
         key: Once,
-    ) -> Result<
-        SendHeld<TaskRunRef<In, T, E>, DeferredSendKeyed<TaskRunRef<In, T, E>>>,
-        OutboxCallReason,
-    > {
+    ) -> Result<SendHeld<TaskRunRef<In, T, E>, HeldKeyedSend<TaskRunRef<In, T, E>>>, OutboxCallReason>
+    {
         let (runtime, mut transaction) = self.next_call();
         let mut twin = transaction.after_commit();
         runtime.run(
@@ -665,7 +672,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         &mut self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
     ) -> Result<
-        SendBatchHeld<TaskRunRef<In, T, E>, DeferredSendBatchKeyed<TaskRunRef<In, T, E>>>,
+        SendBatchHeld<TaskRunRef<In, T, E>, HeldKeyedBatchSend<TaskRunRef<In, T, E>>>,
         OutboxBatchReason,
     > {
         let (runtime, mut transaction) = self.next_call();
@@ -684,7 +691,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         &mut self,
         call: S,
         key: Once,
-    ) -> Result<StartHeld<S::Run, DeferredStartKeyed<S::Run>>, OutboxCallReason> {
+    ) -> Result<StartHeld<S::Run, HeldKeyedStart<S::Run>>, OutboxCallReason> {
         let (runtime, mut transaction) = self.next_call();
         let mut twin = transaction.after_commit();
         runtime.run(
@@ -706,7 +713,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
     pub fn start_batch_keyed<S: StartCall>(
         &mut self,
         items: Vec<(S, Once)>,
-    ) -> Result<StartBatchHeld<S::Run, DeferredStartBatchKeyed<S::Run>>, OutboxBatchReason> {
+    ) -> Result<StartBatchHeld<S::Run, HeldKeyedBatchStart<S::Run>>, OutboxBatchReason> {
         let (runtime, mut transaction) = self.next_call();
         let mut twin = transaction.after_commit();
         runtime.run(
@@ -724,7 +731,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         runtime.run("OutboxCallsAfterCommit::signal", twin.signal(run, signal))
     }
     /// Held: signals the key's open run, or starts a run with the key and the signal, after the commit. The dedup key is
-    /// optional here: the commit decides whether the call exists, and `app.call_answer` reads it.
+    /// optional here: the commit decides whether the call exists, and `app.held_answer` reads it.
     pub fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: SignalRepair>(
         &mut self,
         call: S,
@@ -752,7 +759,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         source: &R,
         key: Once,
         reason: &str,
-    ) -> Result<RerunHeld<R, DeferredRerunKeyed<R>>, OutboxCallReason> {
+    ) -> Result<RerunHeld<R, HeldKeyedRerun<R>>, OutboxCallReason> {
         let (runtime, mut transaction) = self.next_call();
         let mut twin = transaction.after_commit();
         runtime.run(
@@ -791,7 +798,7 @@ impl Schedules {
             .run("Schedules::resume", self.inner.resume(name, reason))
     }
     /// Fires one fire time by hand; the manual fire and the scheduled fire of that time are one run.
-    pub fn fire(&self, name: &str, fire_time: Timestamp, reason: &str) -> FireOutcome {
+    pub fn fire(&self, name: &str, fire_time: Timestamp, reason: &str) -> ScheduleFireOutcome {
         self.runtime
             .run("Schedules::fire", self.inner.fire(name, fire_time, reason))
     }
@@ -826,7 +833,7 @@ impl Queues {
 }
 
 impl Limits {
-    pub fn set_max_open(&self, name: &str, max_open: u32, reason: &str) -> SetMaxOpenOutcome {
+    pub fn set_max_open(&self, name: &str, max_open: u32, reason: &str) -> LimitSetMaxOpenOutcome {
         self.runtime.run(
             "Limits::set_max_open",
             self.inner.set_max_open(name, max_open, reason),
@@ -854,11 +861,11 @@ impl Limits {
 impl Feed {
     /// Registers a feed reader. A `FeedStart::After` position is exclusive. Retention keeps unread events up to
     /// `max_lag` (1 minute or more, no maximum); after that `read` can answer `FeedGap`.
-    pub fn register(&self, name: &str, start: FeedStart, max_lag: Duration) -> RegisterOutcome {
+    pub fn register(&self, name: &str, start: FeedStart, max_lag: Duration) -> FeedRegisterOutcome {
         self.runtime
             .run("Feed::register", self.inner.register(name, start, max_lag))
     }
-    pub fn unregister(&self, name: &str) -> UnregisterOutcome {
+    pub fn unregister(&self, name: &str) -> FeedUnregisterOutcome {
         self.runtime
             .run("Feed::unregister", self.inner.unregister(name))
     }
@@ -890,7 +897,11 @@ impl Ops {
         self.runtime.run("Ops::health", self.inner.health())
     }
     /// Asks a worker on any host to drain: it takes no new work and lets running work finish.
-    pub fn drain_worker(&self, worker: &WorkerId, reason: &str) -> CommandOutcome<DrainReason> {
+    pub fn drain_worker(
+        &self,
+        worker: &WorkerId,
+        reason: &str,
+    ) -> CommandOutcome<WorkerDrainReason> {
         self.runtime
             .run("Ops::drain_worker", self.inner.drain_worker(worker, reason))
     }
@@ -1127,12 +1138,12 @@ impl Client {
         }
     }
     /// Reads the answer of the apply of a held call (`held.call`).
-    pub fn call_answer<D: HeldCall>(
+    pub fn held_answer<D: HeldCall>(
         &self,
         call: &D,
-    ) -> Result<CallAnswer<D::ApplyOutcome>, CallAnswerReadReason> {
+    ) -> Result<HeldAnswer<D::ApplyOutcome>, HeldAnswerReadReason> {
         self.runtime
-            .run("Client::call_answer", self.inner.call_answer(call))
+            .run("Client::held_answer", self.inner.held_answer(call))
     }
     /// Waits until the run ends, up to `max_wait`. A pause is not an end.
     pub fn wait<R: RunRef>(
@@ -1149,7 +1160,7 @@ impl Client {
         &self,
         run: &W,
         max_wait: Duration,
-    ) -> Result<StateWaitAnswer<WorkflowRunFacts>, StateWaitReason> {
+    ) -> Result<ChangeWaitAnswer<WorkflowRunFacts>, ChangeWaitReason> {
         self.runtime
             .run("Client::wait_change", self.inner.wait_change(run, max_wait))
     }
@@ -1159,7 +1170,7 @@ impl Client {
         run: &W,
         after: &ChangeToken,
         max_wait: Duration,
-    ) -> Result<StateWaitAnswer<WorkflowRunFacts>, StateWaitAfterReason> {
+    ) -> Result<ChangeWaitAnswer<WorkflowRunFacts>, TokenChangeWaitReason> {
         self.runtime.run(
             "Client::wait_change_after",
             self.inner.wait_change_after(run, after, max_wait),
@@ -1184,7 +1195,7 @@ impl Client {
         value: PublishedValue<V>,
         after: &ChangeToken,
         max_wait: Duration,
-    ) -> Result<PublishedWaitAnswer<V, R::StateCode>, PublishedWaitAfterReason> {
+    ) -> Result<PublishedWaitAnswer<V, R::StateCode>, TokenPublishedWaitReason> {
         self.runtime.run(
             "Client::wait_published_after",
             self.inner.wait_published_after(run, value, after, max_wait),
@@ -1218,7 +1229,7 @@ impl Client {
     pub fn state<R: RunRef>(&self, run: &R) -> Result<R::Facts, ReadReason> {
         self.runtime.run("Client::state", self.inner.state(run))
     }
-    pub fn input<R: RunRef>(&self, run: &R) -> Result<R::Input, ValueReadReason> {
+    pub fn input<R: RunRef>(&self, run: &R) -> Result<R::Input, InputReadReason> {
         self.runtime.run("Client::input", self.inner.input(run))
     }
     /// Reads the latest value that the run published under this name.
@@ -1226,7 +1237,7 @@ impl Client {
         &self,
         run: &R,
         value: PublishedValue<V>,
-    ) -> Result<PublishedAnswer<V>, PublishedReadReason> {
+    ) -> Result<PublishedReadAnswer<V>, PublishedReadReason> {
         self.runtime
             .run("Client::published", self.inner.published(run, value))
     }
@@ -1258,7 +1269,7 @@ impl Client {
             .run("Client::step", self.inner.step(run, step, definition))
     }
     /// The runs that the run end hooks started.
-    pub fn end_hooks<W: WorkflowRef>(&self, run: &W) -> Result<EndHooksAnswer, ReadReason> {
+    pub fn end_hooks<W: WorkflowRef>(&self, run: &W) -> Result<EndHooksReadAnswer, ReadReason> {
         self.runtime
             .run("Client::end_hooks", self.inner.end_hooks(run))
     }
@@ -1267,7 +1278,7 @@ impl Client {
         &self,
         run: &W,
         step: impl Into<W::Step>,
-    ) -> Result<EndHooksAnswer, W::StepEndHooksReadReason> {
+    ) -> Result<EndHooksReadAnswer, W::StepEndHooksReadReason> {
         self.runtime.run(
             "Client::step_end_hooks",
             self.inner.step_end_hooks(run, step),
@@ -1338,7 +1349,7 @@ impl Client {
         run: &DurableRunRef<In, T, E>,
         window: Duration,
         reason: &str,
-    ) -> EndRequestOutcome<RequestEndReason> {
+    ) -> RequestEndOutcome<RequestEndReason> {
         self.runtime.run(
             "Client::request_end",
             self.inner.request_end(run, window, reason),
@@ -1478,7 +1489,7 @@ impl NoWaitApp {
         &self,
         run: &R,
         value: PublishedValue<V>,
-    ) -> Result<PublishedAnswer<V>, PublishedReadReason> {
+    ) -> Result<PublishedReadAnswer<V>, PublishedReadReason> {
         self.runtime
             .run("NoWaitApp::published", self.inner.published(run, value))
     }
@@ -1541,7 +1552,7 @@ impl NoWaitApp {
         run: &DurableRunRef<In, T, E>,
         window: Duration,
         reason: &str,
-    ) -> EndRequestOutcome<NoWaitRequestEndReason> {
+    ) -> RequestEndOutcome<NoWaitRequestEndReason> {
         self.runtime.run(
             "NoWaitApp::request_end",
             self.inner.request_end(run, window, reason),
@@ -1611,7 +1622,7 @@ impl Attempt {
     pub fn read_published<V: Value>(
         &self,
         value: PublishedValue<V>,
-    ) -> Result<PublishedAnswer<V>, AttemptReadReason> {
+    ) -> Result<PublishedReadAnswer<V>, AttemptReadReason> {
         self.runtime
             .run("Attempt::read_published", self.inner.read_published(value))
     }
@@ -1837,7 +1848,7 @@ impl WorkflowContext {
         &self,
         run: &R,
         value: PublishedValue<V>,
-    ) -> Result<PublishedAnswer<V>, RecordedValueReadReason> {
+    ) -> Result<PublishedReadAnswer<V>, RecordedPublishedReadReason> {
         self.runtime.run(
             "WorkflowContext::published",
             self.inner.published(run, value),
@@ -1857,7 +1868,8 @@ impl WorkflowContext {
         self.runtime
             .run("WorkflowContext::reply", self.inner.reply(received, value));
     }
-    /// Waits for one member, or for `until` (a `Duration` from now, or an instant). It stops no work.
+    /// Waits for one member, or for `until` (a `Duration` from now, or an instant). A member that has not finished goes on:
+    /// `ctx.unfinished(Unfinished::Stop).wait(member, until)` stops it.
     pub fn wait<M: AnyWaitMember>(
         &self,
         member: M,
@@ -1866,25 +1878,25 @@ impl WorkflowContext {
         self.runtime
             .run("WorkflowContext::wait", self.inner.wait(member, until))
     }
-    /// Waits for the first member that comes, or for `until` (a `Duration` from now, or an instant). The other members go
-    /// on: `wait_first_and_stop_others` stops them.
-    pub fn wait_first<M: WaitFirstMembers>(&self, members: M, until: impl TimeBound) -> M::Answer {
-        self.runtime.run(
-            "WorkflowContext::wait_first",
-            self.inner.wait_first(members, until),
-        )
+    /// The wait for one member with a choice of what happens to a member that has not finished.
+    pub fn unfinished(&self, unfinished: Unfinished) -> UnfinishedWait<'_> {
+        UnfinishedWait {
+            inner: self.inner.unfinished(unfinished),
+            runtime: self.runtime.clone(),
+        }
     }
-    /// As `wait_first`, and stops the open steps and child runs among the members that did not come first (every one
-    /// when `until` passed), as `stop_steps` does. The answer comes when they have ended, so the body never goes on
-    /// beside one.
-    pub fn wait_first_and_stop_others<M: WaitFirstMembers>(
+    /// The wait that `wait_first!` writes: `Answer` is `FirstOf2` to `FirstOf8`, by the position of the member.
+    #[doc(hidden)]
+    pub fn first_of_named_members<M: WaitFirstMembers>(
         &self,
         members: M,
         until: impl TimeBound,
+        unfinished: Unfinished,
     ) -> M::Answer {
         self.runtime.run(
-            "WorkflowContext::wait_first_and_stop_others",
-            self.inner.wait_first_and_stop_others(members, until),
+            "WorkflowContext::first_of_named_members",
+            self.inner
+                .first_of_named_members(members, until, unfinished),
         )
     }
     /// Waits for the first member of a runtime-length list that comes, or for `until` (a `Duration` from now, or an
@@ -1900,7 +1912,7 @@ impl WorkflowContext {
         )
     }
     /// As `wait_first_list`, and stops the open steps and child runs among the members that did not come first, as
-    /// `wait_first_and_stop_others` does. At most 1,000 members are steps or child runs.
+    /// `Unfinished::Stop` does. At most 1,000 members are steps or child runs.
     pub fn wait_first_list_and_stop_others<M: AnyWaitMember>(
         &self,
         members: Vec<M>,
@@ -2113,5 +2125,17 @@ impl WorkflowContext {
             "WorkflowContext::move_to_version",
             self.inner.move_to_version(run, version, reason),
         )
+    }
+}
+
+impl UnfinishedWait<'_> {
+    /// Waits for one member, or for `until` (a `Duration` from now, or an instant).
+    pub fn wait<M: AnyWaitMember>(
+        &self,
+        member: M,
+        until: impl TimeBound,
+    ) -> BoundedWaitAnswer<M::Answer> {
+        self.runtime
+            .run("UnfinishedWait::wait", self.inner.wait(member, until))
     }
 }

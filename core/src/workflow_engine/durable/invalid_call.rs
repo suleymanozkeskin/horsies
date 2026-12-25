@@ -74,9 +74,12 @@ pub enum InvalidDurableCall {
     /// The value of a reply is above the stored value limit.
     #[error("the reply value of {actual} bytes is above the limit of {limit} bytes")]
     ReplyValueTooLarge { actual: usize, limit: usize },
-    /// The deadline of a step is not after the due time of the step.
-    #[error("the step deadline is not after its due time {due_at}")]
+    /// The start bound (`start_by`) of a task step is not after the due time of the step.
+    #[error("the start bound of the step is not after its due time {due_at}")]
     StepDeadlineNotAfterDueTime { due_at: DateTime<Utc> },
+    /// The `deadline` of a child run is not after the due time of the child run.
+    #[error("the deadline of the child run is not after its due time {due_at}")]
+    ChildDeadlineNotAfterDueTime { due_at: DateTime<Utc> },
     /// The value of a publish is above the stored value limit.
     #[error(
         "{ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH}: the published value of {actual} bytes is above \
@@ -174,6 +177,7 @@ impl InvalidDurableCall {
     /// The code and the argument of the cause. Pure.
     pub fn coded_argument(&self) -> CodedArgument {
         let coded = |code, field| CodedArgument { code, field };
+        let on_hooks = |code| coded(code, CallField::EndHooks);
         match self {
             Self::SleepNotAboveZero | Self::WaitUntilNotAboveZero => {
                 coded(InvalidCallCode::DurationOutOfRange, CallField::Until)
@@ -190,7 +194,10 @@ impl InvalidDurableCall {
             Self::ReplyValueTooLarge { .. } | Self::PublishedValueTooLarge { .. } => {
                 coded(InvalidCallCode::ValueTooLarge, CallField::Value)
             }
-            Self::StepDeadlineNotAfterDueTime { .. } => coded(
+            Self::StepDeadlineNotAfterDueTime { .. } => {
+                coded(InvalidCallCode::DeadlineNotAfterDueTime, CallField::StartBy)
+            }
+            Self::ChildDeadlineNotAfterDueTime { .. } => coded(
                 InvalidCallCode::DeadlineNotAfterDueTime,
                 CallField::Deadline,
             ),
@@ -210,12 +217,8 @@ impl InvalidDurableCall {
             | Self::WaitAllWithoutMainMember => {
                 coded(InvalidCallCode::CountOutOfRange, CallField::Members)
             }
-            Self::EndHooksAboveMaximum { .. } => {
-                coded(InvalidCallCode::CountOutOfRange, CallField::EndHooks)
-            }
-            Self::EndHookDeadlineRefused { .. } => {
-                coded(InvalidCallCode::DurationOutOfRange, CallField::EndHooks)
-            }
+            Self::EndHooksAboveMaximum { .. } => on_hooks(InvalidCallCode::CountOutOfRange),
+            Self::EndHookDeadlineRefused { .. } => on_hooks(InvalidCallCode::DurationOutOfRange),
             Self::WireValueRefused { code, field, .. } => coded(*code, *field),
             Self::StepHandleNotInSegment { argument, .. } => {
                 coded(InvalidCallCode::StepNotInSegment, argument.field())
@@ -226,14 +229,12 @@ impl InvalidDurableCall {
             Self::DeclaredErrorCodeRefused(_) => {
                 coded(InvalidCallCode::ErrorCodeTextInvalid, CallField::ErrorCode)
             }
-            Self::EndHookTargetNotQueuedTask { .. } => coded(
-                InvalidCallCode::EndHookTargetNotQueuedTask,
-                CallField::EndHooks,
-            ),
-            Self::EndHookTargetKeyedByInputField { .. } => coded(
-                InvalidCallCode::RunLimitKeyOnEndHookTarget,
-                CallField::EndHooks,
-            ),
+            Self::EndHookTargetNotQueuedTask { .. } => {
+                on_hooks(InvalidCallCode::EndHookTargetNotQueuedTask)
+            }
+            Self::EndHookTargetKeyedByInputField { .. } => {
+                on_hooks(InvalidCallCode::RunLimitKeyOnEndHookTarget)
+            }
             Self::WaitOutsideMemberWithoutUntil => {
                 coded(InvalidCallCode::WaitNeedsUntil, CallField::Until)
             }
@@ -383,6 +384,12 @@ mod tests {
             ),
             (
                 InvalidDurableCall::StepDeadlineNotAfterDueTime {
+                    due_at: DateTime::UNIX_EPOCH,
+                },
+                coded(InvalidCallCode::DeadlineNotAfterDueTime, CallField::StartBy),
+            ),
+            (
+                InvalidDurableCall::ChildDeadlineNotAfterDueTime {
                     due_at: DateTime::UNIX_EPOCH,
                 },
                 coded(

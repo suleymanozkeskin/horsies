@@ -86,7 +86,7 @@ Rules of a graph:
   `horsies check` runs the builder on each sample and validates the graph, with no database.
 - The builder is pure. It reads no clock, randomness or environment (`GRAPH_BUILDER_READS_CLOCK`). It returns `g.end(...)`.
 - A node id is unique in the graph (1 to 255 bytes). A graph has at most 10,000 nodes.
-- Nodes: `g.task(id, task, input, waits_for=, deadline=, publish_as=, end_hooks=)`, `g.child(id, workflow, input, ...)`,
+- Nodes: `g.task(id, task, input, waits_for=, start_by=, publish_as=, end_hooks=)`, `g.child(id, workflow, input, ...)`,
   `g.signal_wait(id, SignalClass, until=, match_key=)`, `g.sleep(id, until, waits_for=)`, `g.join(id, join)`.
 - A node with no `waits_for` runs at once. A node whose join can never hold is skipped.
 - Data flows through inputs: `node.value()` stands for the output of a node that completes; `node.outcome()` stands for its outcome.
@@ -165,7 +165,9 @@ Rules of a durable function:
 | `await ctx.run_child(workflow, input)` | Start a child workflow (graph or durable) and wait. Nesting depth is at most 32. |
 | `await ctx.start_child(workflow, input, when_parent_ends=ChildAtParentEnd.CANCEL)` | Start a child with no wait. Gives a `ChildPending` (a `Pending` with `run`, the child's typed run ref). `KEEP_RUNNING` lets it outlive the parent. A signal to the parent is never routed to the child; forward with `ctx.signal(pending.run, payload)`. |
 | `await ctx.wait(member, until=...)` | One member: a signal, the end request, a pending step or child, or a `ChangeOf`. The answer is the answer of the member itself, or `TimeReached`. |
-| `await ctx.wait_first(m1, m2, ..., until=...)` | The first of 1 to 8 members, or `until`. The answer is `First(x)`, `Second(x)`, ..., or `TimeReached`. The other members go on; with `others=horsies.OtherMembers.STOP` the open steps and children among them are stopped, and the answer comes when they have ended. |
+| `await ctx.wait_first(Named('a', m1), Named('b', m2), until=...)` | The first of 2 to 8 members, or `until`. The answer is `First('a', answer)` or `TimeReached`. Match the name first, then the answer in a second `match`: a type checker does not see a nested pattern as complete. A name is written text, an identifier of ASCII letters, digits and `_` (not `_` alone), and unique in the call (`WAIT_MEMBER_NAME_NOT_LITERAL`, `WAIT_MEMBER_NAME_EMPTY`, `WAIT_MEMBER_NAME_NOT_IDENTIFIER`, `WAIT_MEMBER_NAME_REPEATED`). The record holds positions: do not reorder the members of an open wait without a new version or a patch. |
+| `await ctx.wait_first_list(members, until=...)` | The first of a list of 1 to 10,000 members of one answer type. The answer is `FirstOfList(index, answer)` or `TimeReached`. |
+| `unfinished=horsies.Unfinished.STOP` | An option of these three waits. The open steps and children that have not finished are stopped, and the answer comes when they have ended. The default `LET_RUN` lets them go on. |
 | `await ctx.wait_all(p1, p2, ...)` | Every member (`Pending`, `ChangeOf.end(...)`). Optional `on_signal=` and `until=`. `until=` is required when `on_signal=` is given or a member is a `ChangeOf` member (`WAIT_NEEDS_UNTIL`). Without it the body raises a defect and the run is quarantined. |
 | `await ctx.wait_all_list(pendings)` | A list of 1 to 10,000 members. |
 | `await ctx.sleep(until)` | Suspend with no worker seat. `until` is a `timedelta` or a `datetime`. |

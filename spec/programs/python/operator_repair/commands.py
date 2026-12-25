@@ -7,7 +7,7 @@ from horsies import (
     CommandNotAllowedInState,
     DurableRunRef,
     MaybeApplied,
-    MoveToVersionOutcome,
+    VersionMoveOutcome,
     NotApplied,
     NotQuarantined,
     QuarantineId,
@@ -56,7 +56,7 @@ def report_of_unblock(run_text: str, outcome: UnblockOutcome) -> RunRepairReport
             )
 
 
-def report_of_move(run_text: str, outcome: MoveToVersionOutcome) -> RunRepairReport:
+def report_of_move(run_text: str, outcome: VersionMoveOutcome) -> RunRepairReport:
     match outcome:
         case VersionMoveRecorded(version):
             return RunRepairReport(run_text, RepairAction.MOVED_TO_V2, f"moved to version {version}")

@@ -50,7 +50,7 @@ async def _echo(attempt: horsies.AsyncAttempt, value: str) -> horsies.TaskResult
     return horsies.Ok(value)
 
 
-@shared_task('refusals_per_tenant', retention=WEEK, run_limit=TENANTS.per_key(_tenant, field='tenant'))
+@shared_task('refusals_per_tenant', retention=WEEK, run_limit=TENANTS.per_key(field='tenant'))
 async def _per_tenant(attempt: horsies.AsyncAttempt, value: _ForTenant) -> horsies.TaskResult[str]:
     _ = attempt
     return horsies.Ok(_tenant(value))
@@ -76,7 +76,7 @@ async def _stages(ctx: horsies.AsyncWorkflowContext, value: str) -> horsies.Work
     """Publishes two values and waits for a signal that no test sends."""
     await ctx.publish(FIRST, value)
     await ctx.publish(SECOND, value)
-    _taken = await ctx.wait_first(_Go.arrival(), until=timedelta(hours=12))
+    _taken = await ctx.wait(_Go.arrival(), until=timedelta(hours=12))
     return horsies.Ok(value)
 
 
@@ -160,16 +160,16 @@ async def _execute(db_url: str, statement: str) -> None:
 @pytest.mark.asyncio
 async def test_a_held_send_that_is_applied_after_its_deadline_is_not_sent(db_url: str) -> None:
     async with await _open(db_url) as rt:
-        deadline = horsies.Deadline.first_attempt(await _now(rt) + MINUTE)
+        start_by = horsies.FirstAttempt(await _now(rt) + MINUTE)
         async with await psycopg.AsyncConnection.connect(db_url) as connection:
             async with connection.transaction():
                 held = await rt.app.transaction(connection).after_commit.send_keyed(
-                    _echo, 'late', key=horsies.Once('late', keep=DAY), deadline=deadline
+                    _echo, 'late', key=horsies.Once('late', keep=DAY), start_by=start_by
                 )
                 assert isinstance(held, horsies.SendHeld), held
         await _pass_two_minutes(rt)
         await _idle(rt)
-        answer = await rt.app.call_answer(held.call)
+        answer = await rt.app.held_answer(held.call)
     match answer:
         case horsies.NotSent(
             reason=horsies.ApplyRefused(
@@ -188,7 +188,7 @@ async def test_a_repeat_of_a_send_that_did_not_commit_is_refused_for_its_passed_
 ) -> None:
     async with await _open(db_url) as rt:
         rt.lose_reply_until_give_up(horsies.CallName.SEND)
-        lost = await rt.app.send(_echo, 'late', deadline=horsies.Deadline.first_attempt(await _now(rt) + MINUTE))
+        lost = await rt.app.send(_echo, 'late', start_by=horsies.FirstAttempt(await _now(rt) + MINUTE))
     assert isinstance(lost, horsies.MaybeSent), lost
     # The other database never saw a commit of the first call.
     async with await _open(other_db_url) as rt:
@@ -209,10 +209,10 @@ async def test_a_repeat_of_a_batch_that_did_not_commit_names_the_item_whose_dead
     db_url: str, other_db_url: str
 ) -> None:
     async with await _open(db_url) as rt:
-        deadline = horsies.Deadline.first_attempt(await _now(rt) + MINUTE)
+        start_by = horsies.FirstAttempt(await _now(rt) + MINUTE)
         rt.lose_reply_until_give_up(horsies.CallName.SEND_BATCH)
         lost = await rt.app.send_batch(
-            _echo, (horsies.SendItem('no deadline'), horsies.SendItem('late', deadline=deadline))
+            _echo, (horsies.SendItem('no bound'), horsies.SendItem('late', start_by=start_by))
         )
     assert isinstance(lost, horsies.MaybeBatchSent), lost
     async with await _open(other_db_url) as rt:
@@ -338,7 +338,7 @@ async def test_the_answer_of_a_held_call_of_an_app_database_that_the_app_does_no
                 async with connection.transaction():
                     held = await app.transaction(connection, database='orders').after_commit.send(_echo, 'x')
                     assert isinstance(held, horsies.SendHeld), held
-        read = await rt.app.call_answer(held.call)
+        read = await rt.app.held_answer(held.call)
     match read:
         case horsies.NotRead(reason=horsies.InvalidCall(code=horsies.InvalidCallCode.APP_DATABASE_NOT_IN_CONFIG)):
             pass

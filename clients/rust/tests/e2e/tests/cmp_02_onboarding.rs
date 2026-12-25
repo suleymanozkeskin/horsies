@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use horsies::{
     AttemptEnd, AttemptFacts, Client, CommandOutcome, DurableRunRef, HistoryRow, NoError, Origin,
-    PauseReason, PublishedAnswer, ReasonCode, RunEndKind, RunId, RunningSteps, SendOutcome,
+    PauseReason, PublishedReadAnswer, ReasonCode, RunEndKind, RunId, RunningSteps, SendOutcome,
     StepFacts, StepKind, StepStateCode, WaitError, WorkerId, WorkflowRef, WorkflowRunEvent,
     WorkflowRunId, WorkflowRunOpenCode, WorkflowRunState,
 };
@@ -363,7 +363,7 @@ async fn scenario(mode: Mode) {
 
     // The published phase and the tenant row (the database step wrote it in its step transaction, once).
     match app.published(&root, PHASE).await {
-        Ok(PublishedAnswer::Published(phase)) => assert_eq!(phase, PHASE_PROVISIONED),
+        Ok(PublishedReadAnswer::Published(phase)) => assert_eq!(phase, PHASE_PROVISIONED),
         other => panic!("the published phase: {other:?}"),
     }
     assert_eq!(

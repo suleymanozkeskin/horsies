@@ -156,7 +156,7 @@ impl DurableFunction for CollectionFlow {
 ```
 
 - `ctx.wait(member, until)` waits for one member or for the time bound. Its answer is `BoundedWaitAnswer::Member(x)` or `TimeReached`.
-- `ctx.wait_first((member1, member2, ...), until)` waits for the first of 1 to 8 wait members or for the time bound. Its answer is `FirstOfN::First(x)`, `Second(x)`, ..., or `TimeReached(..)`. `ctx.wait_first_list(vec, until)` does the same for a vector of wait members and answers `FirstOfList::First { member, answer }` or `FirstOfList::TimeReached(..)`. Wait members include `Signal::arrival()`, `Signal::arrival_matching(key)`, `EndRequest::arrival()`, `ChangeOf::end(&run)`, `ChangeOf::state(&run)`, `ChangeOf::published(&run, VALUE)` and a `Pending` from `start_step` or `start_child`.
+- `wait_first!(ctx, until = bound, { name = member => .., timeout => .. })` waits for the first of 2 to 8 named members or for the time bound, and runs the arm of the member that came. See [Wait for the First of Several Members](/horsies/rust/concepts/workflows/workflow-api/#wait-for-the-first-of-several-members). `ctx.wait_first_list(vec, until)` does the same for a vector of wait members and answers `FirstOfList::First { index, answer }` or `FirstOfList::TimeReached(..)`. Wait members include `Signal::arrival()`, `Signal::arrival_matching(key)`, `EndRequest::arrival()`, `ChangeOf::end(&run)`, `ChangeOf::state(&run)`, `ChangeOf::published(&run, VALUE)` and a `Pending` from `start_step` or `start_child`.
 - `ctx.start_step(call).await` starts a step with no wait. `ctx.wait_all((first, second)).await` waits for every member, 1 to 8; `ctx.wait_all_until((..), until).await` adds a time bound. `ctx.wait_all_list(vec).await` takes 1 to 10,000 `Pending` of one type.
 - `ctx.sleep(until).await` suspends with no worker seat. `until` is a `Duration` or an instant. `ctx.now().await`, `ctx.new_id().await` and `ctx.record(closure).await` are recorded so a replay gives the same value. The closure of `record` does no I/O and calls no horsies.
 - Every `ctx` call that makes a run or sends a signal is recorded and gives `Result<answer, reason>`: a recorded call has no `Maybe`.
@@ -215,6 +215,6 @@ durable function): a blocking durable body suspends by unwinding.
 - A graph runs a durable function or another graph as a node with `g.child(id, Child::call(input))` and `g.child_after(id, call, join)`.
 - Deploy a new version as a second type with the same `NAME` and a higher `VERSION`; list both in `Definitions`. A run keeps its version. Never remove a version with open runs (`VERSION_WITH_OPEN_RUNS_REMOVED`).
 - Declare a `Patch::new("name")` constant, list it with `.patch(PATCH)` in the spec and branch on `ctx.patch_applies(PATCH).await` for a small change of an existing body.
-- `.end_hook(EndHook::task(Hook::definition(), Some(deadline)))` starts a task when a workflow run ends. A task hook input is `RunEndHookInput<Input, Output, Error>` (a graph: `GraphRunEndHookInput<Input, Output>`).
+- `.end_hook(EndHook::task(Hook::definition(), Some(start_within)))` starts a task when a workflow run ends. A task hook input is `RunEndHookInput<Input, Output, Error>` (a graph: `GraphRunEndHookInput<Input, Output>`).
 
 See [Typed Node Builder](/horsies/rust/concepts/workflows/typed-node-builder/) and [Subworkflows](/horsies/rust/concepts/workflows/subworkflows/).

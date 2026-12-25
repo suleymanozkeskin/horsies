@@ -342,8 +342,8 @@ def program(mode: Mode) -> Program:
             case horsies.NotCompleted() as failure:
                 return failure
         _ = await ctx.start_step(pack_task, value, end_hooks=(horsies.EndHook.task(notify_pack),))
-        match await ctx.wait_first(Release.arrival(match_key=value.order_id), until=RELEASE_WINDOW):
-            case horsies.First(horsies.SignalReceived()):
+        match await ctx.wait(Release.arrival(match_key=value.order_id), until=RELEASE_WINDOW):
+            case horsies.SignalReceived():
                 return horsies.Ok(Receipt(order_id=value.order_id))
             case horsies.TimeReached():
                 raise RuntimeError(f'{value.order_id}: no Release within the bound')
@@ -365,7 +365,7 @@ def program(mode: Mode) -> Program:
     def late_graph(g: horsies.GraphBuilder, value: ShipIn) -> horsies.GraphEnd[Labelled]:
         late = g.task(
             'late_label', late_label_task, value,
-            deadline=horsies.Deadline.first_attempt(timedelta(seconds=1)),
+            start_by=horsies.FirstAttempt(timedelta(seconds=1)),
             end_hooks=(horsies.EndHook.task(notify_late),),
         )
         return g.end(output=late, completes_when=horsies.AllOf(late))

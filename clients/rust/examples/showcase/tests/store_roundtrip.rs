@@ -5,11 +5,10 @@
 //! and reads every Acme table, so it runs on a new database on the same
 //! server: the configured database name with [`OWN_DATABASE_SUFFIX`].
 
-use std::collections::BTreeMap;
 use std::env;
 
 use acme_showcase::domain::{Order, OrderLine, Product, ReturnCase, StockLevel, ORDER_PLACED};
-use acme_showcase::settings::{resolve_database_settings_from, ACME_URL_VARIABLE};
+use acme_showcase::settings::{database_settings_of, ACME_URL_VARIABLE};
 use acme_showcase::{ensure_database, resolve_database_settings, DatabaseSettings, Store};
 use chrono::{DateTime, SubsecRound, Utc};
 use sqlx::{Connection, PgConnection};
@@ -36,9 +35,7 @@ fn own_database_settings(configured: &DatabaseSettings) -> DatabaseSettings {
     );
     let mut url = Url::parse(&configured.url).expect("the configured database URL parses");
     url.set_path(&format!("/{name}"));
-    let environment = BTreeMap::from([(ACME_URL_VARIABLE.to_owned(), url.to_string())]);
-    resolve_database_settings_from(&environment, &BTreeMap::new())
-        .expect("the settings of the database of the test")
+    database_settings_of(url.as_str()).expect("the settings of the database of the test")
 }
 
 /// The fraction digits of a PostgreSQL `timestamptz`: microseconds.

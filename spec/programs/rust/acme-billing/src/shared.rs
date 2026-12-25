@@ -151,10 +151,6 @@ pub struct ReconcileSummary {
 pub const PER_TENANT_RECONCILE: RunLimit =
     RunLimit::new("per_tenant_reconcile", 1, WhenFull::Refuse);
 
-pub fn tenant_of(input: &ReconcileInput) -> String {
-    input.tenant_id.clone()
-}
-
 // Published values (read with `app.published`).
 pub const CHARGE_PROGRESS: PublishedValue<u8> = PublishedValue::new("charge_progress_pct");
 pub const INVOICE_STAGE: PublishedValue<InvoiceStage> = PublishedValue::new("invoice_stage");

@@ -8,7 +8,7 @@ import { describe, test } from "node:test";
 import { Client } from "pg";
 
 import {
-  Deadline,
+  FirstAttempt,
   Definitions,
   Duration,
   Once,
@@ -31,11 +31,8 @@ import { withTempDatabase } from "../support/pg.ts";
 
 const QUEUE = Queue("refused_item_q", { priority: 50 });
 
-/** The key function gives the amount as it is: an amount with a fraction is no key. */
-const PER_AMOUNT = RunLimit("refused_item_per_amount", { initialMaxOpen: 5, whenFull: "WAIT" }).perKey(
-  (input: { readonly amount: number }) => input.amount,
-  { field: "amount" },
-);
+/** The key is the amount: an amount with a fraction is no key. */
+const PER_AMOUNT = RunLimit("refused_item_per_amount", { initialMaxOpen: 5, whenFull: "WAIT" }).perKey({ field: "amount" });
 
 const work = defineTask({
   name: "refused_item_work",
@@ -154,11 +151,11 @@ interface BatchCalls {
 /** Each refused item and each refused key as the second item of a batch, for a send and for a start. */
 function refusedBatches(calls: BatchCalls): Readonly<Record<string, RefusedBatch>> {
   const batches: Record<string, RefusedBatch> = {
-    "send, deadline": [
-      () => calls.sendBatch(work, [GOOD, { ...GOOD, deadline: Deadline.firstAttempt({ startBy: NO_TIME }) }]),
+    "send, startBy": [
+      () => calls.sendBatch(work, [GOOD, { ...GOOD, startBy: FirstAttempt(NO_TIME) }]),
       "NOT_SENT",
       "DUE_TIME_OVER_MAXIMUM",
-      "deadline",
+      "startBy",
     ],
     "start, deadline": [
       () => calls.startBatch(flow, [GOOD, { ...GOOD, deadline: HALF_A_MICROSECOND }]),
@@ -166,11 +163,11 @@ function refusedBatches(calls: BatchCalls): Readonly<Record<string, RefusedBatch
       "DURATION_NOT_WHOLE_MICROSECONDS",
       "deadline",
     ],
-    "send, deadline in the past": [
-      () => calls.sendBatch(work, [GOOD, { ...GOOD, deadline: Deadline.firstAttempt({ startBy: PAST }) }]),
+    "send, startBy in the past": [
+      () => calls.sendBatch(work, [GOOD, { ...GOOD, startBy: FirstAttempt(PAST) }]),
       "NOT_SENT",
       "DEADLINE_NOT_AFTER_DUE_TIME",
-      "deadline",
+      "startBy",
     ],
     "start, deadline at the due time": [
       () => calls.startBatch(flow, [GOOD, { ...GOOD, deadline: Duration.microseconds(0) }]),

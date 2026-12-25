@@ -310,7 +310,7 @@ pub async fn watch_feed(app: &Client, name: &str) -> FeedPosition {
         .register(name, horsies::FeedStart::Now, lag)
         .await
     {
-        horsies::RegisterOutcome::ReaderRegistered { position } => position,
+        horsies::FeedRegisterOutcome::ReaderRegistered { position } => position,
         other => panic!("register reader {name}: {other:?}"),
     }
 }
