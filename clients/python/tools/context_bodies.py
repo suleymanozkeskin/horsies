@@ -468,10 +468,11 @@ async def run_child(
     input: Any,
     *,
     deadline: timedelta | None = None,
+    priority: int | None = None,
     end_hooks: Sequence[EndHook] = (),
     among: Sequence[DurableFunction[Any, Any, Any] | Graph[Any, Any]] | None = None,
 ) -> Any:
-    meta, values = self._eng.encode_run_child(workflow, input, deadline, end_hooks, among)
+    meta, values = self._eng.encode_run_child(workflow, input, deadline, priority, end_hooks, among)
     return await self._eng._call_async(
         meta,
         values,
@@ -490,12 +491,13 @@ async def start_child(
     *,
     when_parent_ends: ChildAtParentEnd,
     deadline: timedelta | None = None,
+    priority: int | None = None,
     end_hooks: Sequence[EndHook] = (),
     among: Sequence[DurableFunction[Any, Any, Any] | Graph[Any, Any]] | None = None,
 ) -> Any:
     from horsies._context import ChildPending
 
-    meta, values = self._eng.encode_start_child(workflow, input, when_parent_ends, deadline, end_hooks, among)
+    meta, values = self._eng.encode_start_child(workflow, input, when_parent_ends, deadline, priority, end_hooks, among)
 
     def decode(m: bytes, v: bytes) -> ChildPending[Any, Any]:
         ans = wc.decode_ctx_start_child_answer(m, v)
