@@ -7,8 +7,8 @@ the items of `m` there (the root, or `blocking::` for the `blocking` module). No
 It reads: structs (generics with defaults, fields), enums (variants and payloads), traits (methods, associated types),
 impls (inherent and trait: methods, associated types), type aliases, `macro_rules!` definitions and their invocations.
 A macro is expanded only in one simple form: a matcher whose first fragment is `$name:ident`; the body's `$name` takes
-the first identifier of each invocation, and the impls and methods of the body are read. Other fragments stay as
-written (`$variant`), so an item that a repetition builds is not read.
+the first identifier of each invocation, `$($param),+` takes its type parameters (`$name<$($param:ident),+>`), and the
+impls and methods of the body are read. Other fragments stay as written (`$variant`), so an item that a repetition builds is not read.
 
 Usage: imported by rust/tools/parity_facts.py.
 """
@@ -609,6 +609,9 @@ def expand_name_macros(crate: Crate) -> None:
             if not first:
                 continue
             text = body.replace("$name", first.group(1))
+            parameters = re.match(r"\s*\w+\s*<([^<>]*)>", args)
+            if parameters and "<$($param:ident),+>" in matcher.replace(" ", ""):
+                text = text.replace("$($param),+", parameters.group(1))
             index = 0
             while True:
                 impl = re.search(r"\bimpl\b", text[index:])

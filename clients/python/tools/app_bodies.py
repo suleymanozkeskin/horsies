@@ -960,18 +960,18 @@ for _cls in ('AsyncCallerTransaction', 'AsyncOutboxTransaction'):
     APP_BODIES[(_cls, '__aexit__')] = '_ = (kind, error, trace)'
 APP_BODIES[('AsyncCallerTransaction', 'now')] = 'return self._now'
 
-# an unkeyed send, send batch and rerun are written on the horsies database and held in the outbox of an app database
+# a new run with no key is written on the horsies database and held in the outbox of an app database
 for _cls in (_TX_NOW, _OUTBOX_AFTER_COMMIT):
     APP_BODIES[(_cls, 'send')] = _tx_send('None', 'False')
     APP_BODIES[(_cls, 'send_batch')] = _tx_send_batch('False')
+    APP_BODIES[(_cls, 'start')] = _tx_start_impl('start', '', 'None', 'False')
+    APP_BODIES[(_cls, 'start_batch')] = _tx_start_batch_impl('start_batch', 'StartItem', 'False')
     APP_BODIES[(_cls, 'rerun')] = _tx_rerun_impl('rerun', '', 'None', 'False').replace(', *, reason: str, )', ', *, reason: str)')
 
 for _cls in (_TX_AFTER_COMMIT, _OUTBOX_AFTER_COMMIT):
     APP_BODIES[(_cls, 'send_keyed')] = _tx_send('key', 'True')
     APP_BODIES[(_cls, 'send_batch_keyed')] = _tx_send_batch('True')
-    APP_BODIES[(_cls, 'start')] = _tx_start_impl('start', '', 'None', 'False')
     APP_BODIES[(_cls, 'start_keyed')] = _tx_start_impl('start_keyed', 'key: Once, ', 'key', 'True')
-    APP_BODIES[(_cls, 'start_batch')] = _tx_start_batch_impl('start_batch', 'StartItem', 'False')
     APP_BODIES[(_cls, 'start_batch_keyed')] = _tx_start_batch_impl('start_batch_keyed', 'KeyedStartItem', 'True')
     APP_BODIES[(_cls, 'signal')] = TX_SIGNAL_IMPL
     APP_BODIES[(_cls, 'signal_or_start')] = TX_SIGNAL_OR_START_IMPL

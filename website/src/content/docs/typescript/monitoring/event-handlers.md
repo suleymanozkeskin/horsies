@@ -219,7 +219,7 @@ The health check `FEED_READER_LAG` of `app.ops.health()` fails before a reader r
 | `DUPLICATE_INBOX_ITEM_DROPPED_EVENT` | A duplicate delivery to a workflow run was dropped. |
 | `CHILD_PROCESS_INCIDENT_EVENT` | A shared child process died with no known culprit. Has the exit facts and the suspects. |
 | `SCHEDULE_FIRE_REFUSED_EVENT` | A schedule fire was refused. |
-| `HELD_CALL_REFUSED_EVENT` | The apply of a call of `tx.afterCommit` refused it. Has `callId`, `verb`, `run`, `definition`, `item` (the refused item of a batch, from 0), `code` and `refusedAt`. `code` is the code of the reason that `app.callAnswer` gives, and for `APPLY_REFUSED` the code of its cause. |
+| `HELD_CALL_REFUSED_EVENT` | The apply of a call of `tx.afterCommit` refused it. Has `callId` (the `id` of the held call), `verb`, `run`, `definition`, `item` (the refused item of a batch, from 0), `code` and `refusedAt`. `code` is the code of the reason that `app.callAnswer` gives, and for `APPLY_REFUSED` the code of its cause. |
 
 ## Local Notices
 

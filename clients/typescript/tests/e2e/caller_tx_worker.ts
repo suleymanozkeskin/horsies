@@ -41,7 +41,7 @@ created.value.ops.onNotice((event) => {
 
     appendFileSync(
       refusedCallsPath,
-      `${JSON.stringify({ run, verb: event.verb, definition: event.definition, hasItem: "item" in event, code: event.code })}\n`,
+      `${JSON.stringify({ callId: event.callId, run, verb: event.verb, definition: event.definition, item: event.item ?? "WHOLE_CALL", code: event.code })}\n`,
     );
   }
 });

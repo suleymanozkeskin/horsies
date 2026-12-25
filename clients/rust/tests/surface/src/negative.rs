@@ -1457,19 +1457,19 @@ pub mod caller_state_wait_of_task_run {
     }
 }
 
-#[cfg(feature = "transaction_start_is_held")]
-pub mod transaction_start_is_held {
+#[cfg(feature = "transaction_start_exists_only_at_the_commit")]
+pub mod transaction_start_exists_only_at_the_commit {
     use crate::fixtures::*;
     use horsies::{Client, DurableFunction, DurableRunRef, Started};
-    /// A start in a caller transaction is held (horsies applies it after the commit), never written inline: it
-    /// answers `StartHeld`, not `Started` (E0308).
+    /// A start in a caller transaction makes a run only if the transaction commits: it answers `StartedOnCommit`, not
+    /// `Started` (E0308).
     pub async fn case(
         app: &Client,
         connection: &mut TestConnection,
         order: Order,
     ) -> Option<Started<DurableRunRef<Order, Receipt, OrderError>>> {
         let mut tx = app.transaction(connection);
-        tx.after_commit().start(Fulfill::call(order)).await.ok()
+        tx.now().start(Fulfill::call(order)).await.ok()
     }
 }
 
@@ -2017,13 +2017,30 @@ pub mod caller_transaction_has_no_verb {
     }
 }
 
-#[cfg(feature = "start_is_never_written_now")]
-pub mod start_is_never_written_now {
+#[cfg(feature = "unkeyed_start_is_not_held_on_the_horsies_database")]
+pub mod unkeyed_start_is_not_held_on_the_horsies_database {
     use crate::fixtures::*;
     use horsies::{CallerTransaction, DurableFunction};
-    /// A start is held, so it is a call of `after_commit()` only (E0599).
+    /// An unkeyed start is written in the transaction, so it is a call of `now()` only (E0599).
     pub async fn case(tx: &mut CallerTransaction<'_, TestConnection>, order: Order) -> bool {
-        tx.now().start(Fulfill::call(order)).await.is_ok()
+        tx.after_commit().start(Fulfill::call(order)).await.is_ok()
+    }
+}
+
+#[cfg(feature = "keyed_start_is_never_written_now")]
+pub mod keyed_start_is_never_written_now {
+    use crate::fixtures::*;
+    use horsies::{CallerTransaction, DurableFunction, Once};
+    /// A keyed start is held, so it is a call of `after_commit()` only (E0599).
+    pub async fn case(
+        tx: &mut CallerTransaction<'_, TestConnection>,
+        order: Order,
+        key: Once,
+    ) -> bool {
+        tx.now()
+            .start_keyed(Fulfill::call(order), key)
+            .await
+            .is_ok()
     }
 }
 

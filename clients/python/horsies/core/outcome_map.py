@@ -69,6 +69,7 @@ from horsies.core.refusals import (
     KeyConflictWire,
     LostDecoder,
     LostWriteWire,
+    ReadsTheStateWire,
     UnmappedReasonWire,
     ScheduleNameTakenWire,
     WireRefusal,
@@ -115,15 +116,13 @@ class WriteVerb(Enum):
     FEED_READ = 'FEED_READ'
 
 
-def lost_reply_of(lost: LostWriteWire) -> LostReplyCallAgain | LostReplyOnlyAsRepeat | LostReplyReadsTheState:
+def lost_reply_of(lost: LostWriteWire) -> LostReplyCallAgain | LostReplyOnlyAsRepeat:
     """The reason of a lost reply. `retry` is the value that the core gives in `lost_call.keying`."""
     match lost.retry:
         case RetryCondition.SAME_CALL_AGAIN:
             return LostReply(retry=RetryCondition.SAME_CALL_AGAIN, subject=lost.subject, detail=lost.detail)
         case RetryCondition.ONLY_AS_REPEAT:
             return LostReply(retry=RetryCondition.ONLY_AS_REPEAT, subject=lost.subject, detail=lost.detail)
-        case RetryCondition.SAME_CALL_READS_THE_STATE:
-            return LostReply(retry=RetryCondition.SAME_CALL_READS_THE_STATE, subject=lost.subject, detail=lost.detail)
         case _:
             assert_never(lost.retry)
 
@@ -278,6 +277,19 @@ def failed_write[R: Reason](
                 text=None,
                 lost_decoder=None,
             )
+        case ReadsTheStateWire() as lost_command:
+            return maybe_written(
+                verb,
+                LostReply(
+                    retry=RetryCondition.SAME_CALL_READS_THE_STATE,
+                    subject=lost_command.subject,
+                    detail=lost_command.detail,
+                ),
+                decoder=decoder,
+                runs=(),
+                text=None,
+                lost_decoder=None,
+            )
         case OutcomeUnknowable() as unknowable:
             runs = _lost_run_refs(refs_of, unknowable.run_ids, verb)
             return maybe_written(verb, unknowable, decoder=decoder, runs=runs, text=lost_text, lost_decoder=None)
@@ -300,7 +312,7 @@ def reason_of(refusal: WireRefusal, call: CallName) -> Reason:
     match refusal:
         case Reason() as reason:
             return reason
-        case KeyConflictWire() | ScheduleNameTakenWire() | LostWriteWire() | CallAgainWire() | UnmappedReasonWire():
+        case KeyConflictWire() | ScheduleNameTakenWire() | LostWriteWire() | CallAgainWire() | ReadsTheStateWire() | UnmappedReasonWire():
             raise HorsiesDefect(call.value, f'the call met a wire answer that is no reason: {refusal!r}')
         case _:
             assert_never(refusal)
@@ -349,7 +361,7 @@ def caller_refusal(refusal: WireRefusal, call: str) -> Reason:
     match refusal:
         case Reason() as reason:
             return reason
-        case KeyConflictWire() | ScheduleNameTakenWire() | LostWriteWire() | CallAgainWire() | UnmappedReasonWire():
+        case KeyConflictWire() | ScheduleNameTakenWire() | LostWriteWire() | CallAgainWire() | ReadsTheStateWire() | UnmappedReasonWire():
             raise HorsiesDefect(call, f'the call met a wire answer that is no reason: {refusal!r}')
         case _:
             assert_never(refusal)
