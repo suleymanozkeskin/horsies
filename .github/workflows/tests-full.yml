@@ -1229,7 +1229,7 @@ jobs:
           HORSIES_TEST_DATABASE_URL_SESSION: postgresql://postgres:testpassword@localhost:16433/horsies
           HORSIES_TEST_DATABASE_URL_STATEMENT: postgresql://postgres:testpassword@localhost:16434/horsies
         run: |
-          cargo test -p horsies-core --features pgbouncer-fixture-tests --lib -- \
+          .github/scripts/cargo-test.sh -p horsies-core --features pgbouncer-fixture-tests --lib -- \
             broker::pgbouncer_contract_tests:: \
             worker::relay::wake_tests::a_worker_refuses_to_start_when_its_relay_listens_on_a_database_url_through_a_transaction_pooler
           cargo test -p horsies-core --features pgbouncer-fixture-tests --test db_statement_layer
@@ -1288,4 +1288,4 @@ jobs:
         run: .github/scripts/add-swap.sh
 
       - name: Test the strict codec of the core with the flag on
-        run: cargo test -p horsies-core --lib --features arbitrary-precision -- core::codec
+        run: .github/scripts/cargo-test.sh -p horsies-core --lib --features arbitrary-precision -- core::codec

@@ -431,7 +431,9 @@ before you upgrade a 0.8 deployment.
   repeat. A call that picks its target at run time lists its candidates in
   `among`. `other_targets` lists the definitions that the check cannot see at
   a call, for example of a run that the body reads or waits on. `check`
-  reports a target that is not listed (`WAIT_TARGETS_NOT_DECLARED`).
+  reports a target that is not listed (`WAIT_TARGETS_NOT_DECLARED`). A body
+  passes the failure of a step or a child up to its run with
+  `outcome.passed_up()` (TypeScript `passedUp(outcome)`, Rust `outcome?`).
 - **Signals.** `app.signal` sends a typed payload to an open workflow run,
   with a buffer, a dedup key and an optional reply. A signal declares whether
   its sends and waits give a match key (`MatchKey.REQUIRED`).
@@ -497,7 +499,9 @@ before you upgrade a 0.8 deployment.
   `ValueErased`.
 - **`give_up_after`.** Every call repeats a lost or failed database call, with
   the same run id, for 5 s by default. It replaces
-  `resend_on_transient_error`.
+  `resend_on_transient_error`. `app.with_give_up_after(bound)` (TypeScript
+  `app.withGiveUpAfter(bound)`) gives the same app with another bound for its
+  calls.
 - **The report of `horsies check`.** Each problem is three lines: the code
   with its subject and detail, the place in the code (`--> file:line:column`,
   or `--> no source:` with the cause), and a suggested fix. `ConfigProblem`
