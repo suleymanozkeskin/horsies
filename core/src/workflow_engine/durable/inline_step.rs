@@ -266,6 +266,8 @@ pub struct InlineStepConfig {
     pub attempt_timeout: Option<Duration>,
     /// Cluster `stored_value_limit` in bytes.
     pub stored_value_limit: usize,
+    /// The definitions that the call can start.
+    pub candidates: crate::workflow_engine::durable::CallCandidates,
 }
 
 impl Default for InlineStepConfig {
@@ -274,6 +276,7 @@ impl Default for InlineStepConfig {
             retry: StepRetry::NoRetry,
             attempt_timeout: None,
             stored_value_limit: crate::core::defaults::DEFAULT_STORED_VALUE_LIMIT_BYTES as usize,
+            candidates: crate::workflow_engine::durable::CallCandidates::NotDeclared,
         }
     }
 }

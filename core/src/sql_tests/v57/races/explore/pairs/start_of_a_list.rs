@@ -92,6 +92,7 @@ async fn turn(
                 task_name: TASK.to_owned(),
                 items: keys.map(item_of).to_vec(),
                 items_after,
+                candidates: crate::workflow_engine::durable::CallCandidates::NotDeclared,
             };
             let steps = ctx.start_tasks(group(2)).await?;
             let _later = ctx.start_tasks(group(0)).await?;

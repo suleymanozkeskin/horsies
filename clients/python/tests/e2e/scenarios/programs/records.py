@@ -359,7 +359,14 @@ def program() -> Program:
         results: list[Any] = []
         for task, item in calls:
             # SAFETY: each call pairs its task with an input of that task's type; the list holds tasks of different types
-            match await ctx.run_step(cast('Any', task), cast('Any', item)):
+            step = await ctx.run_step(
+                cast('Any', task), cast('Any', item),
+                among=(
+                    double_int, halve_float, exclaim_text, negate_flag, reverse_numbers, bump_table, sort_pair, upper_unique,
+                    verify_contact, age_customer,
+                ),
+            )
+            match step:
                 case horsies.Completed(done):
                     results.append(done)
                 case horsies.NotCompleted() as failure:

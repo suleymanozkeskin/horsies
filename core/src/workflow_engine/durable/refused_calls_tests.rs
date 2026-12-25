@@ -103,6 +103,7 @@ async fn start_two(
         task_name: "work.echo".to_owned(),
         items: vec![item(b"1".to_vec(), None), item(input, deadline)],
         items_after: 0,
+        candidates: crate::workflow_engine::durable::CallCandidates::NotDeclared,
     };
     heard(ctx.start_steps(batch).await)
 }
@@ -119,6 +120,7 @@ async fn start_a_part_of_too_many(ctx: DurableContextHandle) -> String {
             deadline: None,
         }],
         items_after: START_STEPS_ITEM_MAXIMUM,
+        candidates: crate::workflow_engine::durable::CallCandidates::NotDeclared,
     };
     heard(ctx.start_steps(batch).await)
 }
@@ -221,6 +223,7 @@ fn calls_on_what_is_not_there() -> Vec<Refused> {
                     task_name: "work.echo".to_owned(),
                     items: Vec::new(),
                     items_after: 0,
+                    candidates: crate::workflow_engine::durable::CallCandidates::NotDeclared,
                 };
                 Box::pin(async move { heard(ctx.start_steps(nothing).await) })
             },

@@ -368,6 +368,14 @@ impl GraphValidationProblem {
                 node(step_seq),
                 DetailText::cut_at(definition, QUARANTINE_PROBLEM_TEXT_MAXIMUM / 5).as_str()
             ),
+            Self::NodeDefinitionNotInCandidates {
+                step_seq,
+                definition,
+            } => format!(
+                "{} runs {}, which is not in the among list of its call",
+                node(step_seq),
+                DetailText::cut_at(definition, QUARANTINE_PROBLEM_TEXT_MAXIMUM / 5).as_str()
+            ),
             Self::JoinTreeTooDeep {
                 place,
                 depth,

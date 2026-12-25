@@ -142,12 +142,12 @@ pub use crate::workflow_engine::durable::waits::{
     WaitAllMemberAnswer, WaitFirstAnswer, WaitMember, WaitUntil,
 };
 pub use crate::workflow_engine::durable::{
-    CodedArgument, DatabaseStepBodyError, DurableBodyError, DurableBodyResult, DurableChildRequest,
-    DurableHandle, DurableSleepRequest, DurableStepOutcome, DurableSuspendReason,
-    DurableSuspendSignal, DurableTaskBatch, DurableTaskBatchItem, DurableTaskRequest,
-    HeldRunNotActive, InlineAttemptFacts, InlineStepBodyError, InvalidDurableCall, MoveDifference,
-    NewSegmentError, RecordBegun, RecordComputed, RecordSlot, StepHandleArgument,
-    WorkflowRunOrigin,
+    CallCandidates, CodedArgument, DatabaseStepBodyError, DurableBodyError, DurableBodyResult,
+    DurableChildRequest, DurableHandle, DurableSleepRequest, DurableStepOutcome,
+    DurableSuspendReason, DurableSuspendSignal, DurableTaskBatch, DurableTaskBatchItem,
+    DurableTaskRequest, HeldRunNotActive, InlineAttemptFacts, InlineStepBodyError,
+    InvalidDurableCall, MoveDifference, NewSegmentError, RecordBegun, RecordComputed, RecordSlot,
+    StepHandleArgument, WorkflowRunOrigin,
 };
 
 // The nodes of a graph that a builder gives.

@@ -44,7 +44,9 @@ use crate::workflow_engine::args_merge::{
     StepInputEncoding,
 };
 pub use crate::workflow_engine::durable::origin::WorkflowRunOrigin;
+use crate::workflow_engine::durable::CallCandidates;
 use crate::workflow_engine::graph_blueprint_data::GraphBlueprintDataRefused;
+use crate::workflow_engine::graph_step_definitions::nodes_outside_their_candidates;
 use crate::workflow_engine::hooks::model::DeclaredEndHooks;
 use crate::workflow_engine::hooks::target_ids::{
     check_end_hook_declaration, EndHookDeclarationRefusal,
@@ -341,6 +343,10 @@ pub struct GraphTaskNodeSpec {
     /// Optional deadline before which an attempt of the task step may begin.
     #[serde(default)]
     pub deadline: Option<TaskSendDeadline>,
+    /// The definitions that the call of the node can start. The stored node kind
+    /// does not hold them.
+    #[serde(skip)]
+    pub candidates: CallCandidates,
 }
 
 impl GraphTaskNodeSpec {
@@ -357,6 +363,7 @@ impl GraphTaskNodeSpec {
             run_limit_key_field: None,
             limit_key_json: None,
             deadline: None,
+            candidates: CallCandidates::NotDeclared,
         }
     }
 }
@@ -391,6 +398,10 @@ pub struct GraphChildNodeSpec {
     /// child version's run deadline).
     #[serde(default)]
     pub deadline: ChildRunDeadline,
+    /// The definitions that the call of the node can start. The stored node kind
+    /// does not hold them.
+    #[serde(skip)]
+    pub candidates: CallCandidates,
 }
 
 impl GraphChildNodeSpec {
@@ -408,6 +419,7 @@ impl GraphChildNodeSpec {
             run_limit_key_field: None,
             limit_key_json: None,
             deadline: ChildRunDeadline::OfVersion,
+            candidates: CallCandidates::NotDeclared,
         }
     }
 }
@@ -1006,6 +1018,9 @@ pub enum GraphValidationProblem {
     /// A node's definition (its task or its child workflow) is outside the
     /// `step_definitions` of the graph's version, or is not registered.
     NodeDefinitionNotInDefinitions { step_seq: i32, definition: String },
+    /// A node's definition is outside the list that the call of the node itself
+    /// declares (`among`).
+    NodeDefinitionNotInCandidates { step_seq: i32, definition: String },
     /// A join tree exceeds [`GRAPH_JOIN_TREE_MAX_DEPTH`].
     JoinTreeTooDeep {
         place: JoinPlace,
@@ -1064,6 +1079,7 @@ impl GraphValidationProblem {
             Self::BuilderRaised { .. } => "GRAPH_BUILDER_RAISED",
             Self::BuilderDataRefused { .. } => "GRAPH_BUILDER_DATA_REFUSED",
             Self::NodeDefinitionNotInDefinitions { .. } => "NODE_DEFINITION_NOT_IN_DEFINITIONS",
+            Self::NodeDefinitionNotInCandidates { .. } => "NODE_DEFINITION_NOT_IN_CANDIDATES",
             Self::JoinTreeTooDeep { .. } => "GRAPH_JOIN_TREE_TOO_DEEP",
             Self::JoinTreeTooLarge { .. } => "GRAPH_JOIN_TREE_TOO_LARGE",
         }
@@ -1093,6 +1109,8 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
         });
         return Err(problems);
     }
+
+    problems.extend(nodes_outside_their_candidates(bp));
 
     let node_count = bp.nodes.len();
     let mut node_by_seq: HashMap<i32, &GraphNodeSpec> = HashMap::with_capacity(node_count);

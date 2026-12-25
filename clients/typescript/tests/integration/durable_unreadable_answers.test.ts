@@ -116,9 +116,9 @@ const DEFINITIONS = Definitions({
 
       switch (how) {
         case "STEP":
-          return ok((await ctx.runStep(task, null)).kind);
+          return ok((await ctx.runStep(task, null, { among: [declines] })).kind);
         case "STARTED_STEP": {
-          const [ended] = await ctx.waitAll([await ctx.startStep(task, null)]);
+          const [ended] = await ctx.waitAll([await ctx.startStep(task, null, { among: [declines] })]);
 
           return ok(ended.kind);
         }

@@ -721,6 +721,26 @@ rule_case!(
 );
 
 rule_case!(
+    a_node_task_outside_the_among_list_of_its_call_is_node_definition_not_in_candidates,
+    NodeDefinitionNotInCandidates,
+    |f| {
+        let picked = crate::workflow_engine::graph_runtime::GraphTaskNodeSpec {
+            candidates: crate::workflow_engine::durable::CallCandidates::Among(vec![
+                "another.task".to_owned(),
+            ]),
+            ..crate::workflow_engine::graph_runtime::GraphTaskNodeSpec::new("t.a")
+        };
+        set_blueprint(
+            &mut f,
+            bp(
+                vec![GraphNodeSpec::task(1, "n1".to_owned(), picked, vec![])],
+                GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1)]),
+            ),
+        );
+    }
+);
+
+rule_case!(
     a_node_task_outside_the_step_definitions_is_node_definition_not_in_definitions,
     NodeDefinitionNotInDefinitions,
     |f| {
