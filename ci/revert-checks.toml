@@ -1125,3 +1125,47 @@ replace = "    if let CallLockState::HeldByAnotherCopy(first_id) = CallLockState
 command = 'cargo test -p horsies-core --lib -- sql_tests::v57::races::late_sends::a_repeat_beside_another_copy_waits_for_the_call_lock_before_it_commits --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "a-shared-python-object-is-dropped-after-its-lock"
+file = "clients/python/bridge/src/shared_object.rs"
+find = '''    let earlier = slot
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .replace(object.clone().unbind());
+    drop(earlier);
+'''
+replace = '''    let mut locked = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    *locked = Some(object.clone().unbind());
+'''
+command = 'cargo test -p horsies-python --lib -- shared_object::tests::the_earlier_object_is_dropped_when_the_lock_is_free --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "no-code-of-a-future-runs-under-the-lock-of-the-stop-waits"
+file = "clients/python/bridge/src/stop_waits.rs"
+find = '''        let ended: Vec<&Py<PyAny>> = known.iter().filter(|one| is_done(one.bind(py))).collect();
+'''
+replace = '''        let held = self.lock();
+        let ended: Vec<&Py<PyAny>> = known.iter().filter(|one| is_done(one.bind(py))).collect();
+        drop(held);
+'''
+command = 'cargo test -p horsies-python --lib -- stop_waits::tests::no_code_of_a_future_runs_while_the_list_is_locked --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-deploy-of-the-test-runtime-drops-the-earlier-code-after-its-lock"
+file = "core/src/test_runtime/mod.rs"
+find = '''        let earlier = std::mem::replace(
+            &mut *self.code.lock().unwrap_or_else(PoisonError::into_inner),
+            code,
+        );
+'''
+replace = '''        let mut locked = self.code.lock().unwrap_or_else(PoisonError::into_inner);
+        let earlier = std::mem::replace(&mut *locked, code);
+'''
+command = 'cargo test -p horsies-core --lib -- test_runtime::replay_tests::a_deploy_drops_the_earlier_bodies_after_its_lock --exact'
+expect = "fail"
+timeout_minutes = 45
