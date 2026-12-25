@@ -151,7 +151,7 @@ mod tests {
             (
                 TextFormError::WrongKind {
                     expected: kind,
-                    actual: TextFormKind::DeferredCall,
+                    actual: TextFormKind::HeldCall,
                 },
                 InvalidCallCode::TextOfAnotherKind,
             ),

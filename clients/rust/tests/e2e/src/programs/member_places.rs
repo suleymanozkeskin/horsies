@@ -60,8 +60,7 @@ impl Task for Member {
     type Error = NoError;
 
     fn spec() -> TaskSpec<Self> {
-        TaskSpec::new(Execution::Isolated, GATED_BODY_TIMEOUT)
-            .run_limit(LIMIT.per_creating_run::<MemberIn>())
+        TaskSpec::new(Execution::Isolated, GATED_BODY_TIMEOUT).run_limit(LIMIT.per_creating_run())
     }
 
     async fn run(attempt: Attempt, value: MemberIn) -> Result<MemberEnded, AttemptStop<NoError>> {
