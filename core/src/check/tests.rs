@@ -103,7 +103,7 @@ fn every_problem_code_has_one_location_kind_and_the_kinds_split_the_catalog() {
     assert_eq!(count(K::DefinitionsList), 4);
     assert_eq!(count(K::Import), 1);
     assert_eq!(count(K::RemovedFromThisBuild), 4);
-    assert_eq!(count(K::ServerSetting), 5);
+    assert_eq!(count(K::ServerSetting), 4);
     assert_eq!(count(K::RuntimeState), 3);
     assert_eq!(count(K::BuildSetting), 1);
     let total = all.len();
@@ -208,12 +208,12 @@ fn the_codes_with_a_host_language_fact_are_client_rules() {
 fn every_code_has_exactly_one_origin_and_the_origins_split_the_catalog() {
     use crate::catalog::CodeEnum;
     let all = CheckProblemCode::VARIANTS;
-    assert_eq!(all.len(), 159);
+    assert_eq!(all.len(), 158);
     let count = |origin: CheckOrigin| all.iter().filter(|code| code.origin() == origin).count();
     assert_eq!(count(CheckOrigin::CoreStatic), 89);
     assert_eq!(count(CheckOrigin::Client), 37);
-    // 27 live codes of the first design and the 6 codes of the live check that were added.
-    assert_eq!(count(CheckOrigin::Live), 33);
+    // 26 live codes of the first design and the 6 codes of the live check that were added.
+    assert_eq!(count(CheckOrigin::Live), 32);
     assert_eq!(
         count(CheckOrigin::CoreStatic) + count(CheckOrigin::Client) + count(CheckOrigin::Live),
         all.len()
@@ -221,7 +221,7 @@ fn every_code_has_exactly_one_origin_and_the_origins_split_the_catalog() {
     let mut wire: Vec<&str> = all.iter().map(|code| CodeEnum::wire_value(code)).collect();
     wire.sort_unstable();
     wire.dedup();
-    assert_eq!(wire.len(), 159);
+    assert_eq!(wire.len(), 158);
 }
 
 fn host_problem(code: CheckProblemCode, subject: &str) -> CheckProblem {

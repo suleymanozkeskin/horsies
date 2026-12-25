@@ -41,10 +41,9 @@ use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfi
 
 /// The live check codes that the settings of the test server decide, not
 /// the state of the test database.
-const SERVER_SETTING_CODES: [&str; 3] = [
+const SERVER_SETTING_CODES: [&str; 2] = [
     "SYNCHRONOUS_REPLICATION_OFF",
     "IDLE_TRANSACTION_TIMEOUT_OFF",
-    "AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND",
 ];
 
 /// One minute in microseconds: the shortest lag of a feed reader.
