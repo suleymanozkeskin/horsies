@@ -6,8 +6,8 @@
 import type {
   ApplyRefused, ApplyRefusedFaults, BatchItemKeyConflict, BatchItemRefused, BatchItemRunLimitFull, BatchSent,
   BatchSentOnCommit, BatchStarted, CallNotCommitted, CallNotCommittedYet, CallNotYetApplied, CallerTransactionFailed,
-  DeployError, HeldRerun, HeldRerunKeyed, HeldSend, HeldSendBatch, HeldSendBatchKeyed, HeldSendKeyed, HeldStart,
-  HeldStartBatch, HeldStartBatchKeyed, HeldStartKeyed, IdRangeClosed, InvalidCall, KeyConflict, MaybeBatchSent,
+  DeployError, HeldRerun, HeldKeyedRerun, HeldSend, HeldBatchSend, HeldKeyedBatchSend, HeldKeyedSend, HeldStart,
+  HeldBatchStart, HeldKeyedBatchStart, HeldKeyedStart, IdRangeClosed, InvalidCall, KeyConflict, MaybeBatchSent,
   MaybeBatchStarted, MaybeRerun, MaybeSent, MaybeSignaled, MaybeSignaledOrStarted, MaybeStarted, NotRead, NotRerun,
   NotSent, NotSignaled, NotSignaledOrStarted, NotStarted, OutcomeUnknowable, Rerun, RerunHeld, RerunOnCommit,
   RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunDroppedByRetention, RunLimitFull,
@@ -36,21 +36,21 @@ export type HeldKeyedBatchSendReason =
   | ApplyRefused<ApplyRefusedFaults>;
 export type TxSendOutcome<R = AnyTaskRunRef> = SentOnCommit<R> | NotSent<TxSendReason>;
 export type TxKeyedSendOutcome<R = AnyTaskRunRef> =
-  | SendHeld<R, HeldSendKeyed<R>>
+  | SendHeld<R, HeldKeyedSend<R>>
   | NotSent<TxKeyedSendReason>;
 export type TxBatchSendOutcome<R = AnyTaskRunRef> =
   | BatchSentOnCommit<R>
   | NotSent<TxBatchSendReason>;
 export type TxKeyedBatchSendOutcome<R = AnyTaskRunRef> =
-  | SendBatchHeld<R, HeldSendBatchKeyed<R>>
+  | SendBatchHeld<R, HeldKeyedBatchSend<R>>
   | NotSent<TxKeyedBatchSendReason>;
 export type OutboxSendOutcome<R = AnyTaskRunRef> = SendHeld<R, HeldSend<R>> | NotSent<OutboxSendReason>;
-export type OutboxKeyedSendOutcome<R = AnyTaskRunRef> = SendHeld<R, HeldSendKeyed<R>> | NotSent<OutboxSendReason>;
+export type OutboxKeyedSendOutcome<R = AnyTaskRunRef> = SendHeld<R, HeldKeyedSend<R>> | NotSent<OutboxSendReason>;
 export type OutboxBatchSendOutcome<R = AnyTaskRunRef> =
-  | SendBatchHeld<R, HeldSendBatch<R>>
+  | SendBatchHeld<R, HeldBatchSend<R>>
   | NotSent<OutboxBatchSendReason>;
 export type OutboxKeyedBatchSendOutcome<R = AnyTaskRunRef> =
-  | SendBatchHeld<R, HeldSendBatchKeyed<R>>
+  | SendBatchHeld<R, HeldKeyedBatchSend<R>>
   | NotSent<OutboxBatchSendReason>;
 /** What `app.heldAnswer` gives for a held send, after the apply. */
 export type HeldSendAnswer<R = AnyTaskRunRef> = Sent<R> | NotSent<HeldSendReason> | MaybeSent<R, OutcomeUnknowable, never>;
@@ -84,23 +84,23 @@ export type TxStartOutcome<R = AnyWorkflowRunRef> =
   | StartHeld<R, HeldStart<R>>
   | NotStarted<TxStartReason>;
 export type TxKeyedStartOutcome<R = AnyWorkflowRunRef> =
-  | StartHeld<R, HeldStartKeyed<R>>
+  | StartHeld<R, HeldKeyedStart<R>>
   | NotStarted<TxKeyedStartReason>;
 export type TxBatchStartOutcome<R = AnyWorkflowRunRef> =
-  | StartBatchHeld<R, HeldStartBatch<R>>
+  | StartBatchHeld<R, HeldBatchStart<R>>
   | NotStarted<TxBatchStartReason>;
 export type TxKeyedBatchStartOutcome<R = AnyWorkflowRunRef> =
-  | StartBatchHeld<R, HeldStartBatchKeyed<R>>
+  | StartBatchHeld<R, HeldKeyedBatchStart<R>>
   | NotStarted<TxBatchStartReason>;
 export type OutboxStartOutcome<R = AnyWorkflowRunRef> = StartHeld<R, HeldStart<R>> | NotStarted<OutboxStartReason>;
 export type OutboxKeyedStartOutcome<R = AnyWorkflowRunRef> =
-  | StartHeld<R, HeldStartKeyed<R>>
+  | StartHeld<R, HeldKeyedStart<R>>
   | NotStarted<OutboxStartReason>;
 export type OutboxBatchStartOutcome<R = AnyWorkflowRunRef> =
-  | StartBatchHeld<R, HeldStartBatch<R>>
+  | StartBatchHeld<R, HeldBatchStart<R>>
   | NotStarted<OutboxBatchStartReason>;
 export type OutboxKeyedBatchStartOutcome<R = AnyWorkflowRunRef> =
-  | StartBatchHeld<R, HeldStartBatchKeyed<R>>
+  | StartBatchHeld<R, HeldKeyedBatchStart<R>>
   | NotStarted<OutboxBatchStartReason>;
 export type HeldStartAnswer<R = AnyWorkflowRunRef> =
   | Started<R>
@@ -180,10 +180,10 @@ export type TxWorkflowRerunOutcome<R = AnyWorkflowRunRef> =
   | RerunOnCommit<R>
   | NotRerun<TxWorkflowRerunReason>;
 export type TxKeyedRerunOutcome<R = AnyRunRef> =
-  | RerunHeld<R, HeldRerunKeyed<R>>
+  | RerunHeld<R, HeldKeyedRerun<R>>
   | NotRerun<TxKeyedRerunReason>;
 export type OutboxRerunOutcome<R = AnyRunRef> = RerunHeld<R, HeldRerun<R>> | NotRerun<OutboxRerunReason>;
-export type OutboxKeyedRerunOutcome<R = AnyRunRef> = RerunHeld<R, HeldRerunKeyed<R>> | NotRerun<OutboxRerunReason>;
+export type OutboxKeyedRerunOutcome<R = AnyRunRef> = RerunHeld<R, HeldKeyedRerun<R>> | NotRerun<OutboxRerunReason>;
 export type HeldRerunAnswer<R = AnyRunRef> =
   | Rerun<R>
   | NotRerun<HeldRerunReason>

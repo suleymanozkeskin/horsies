@@ -5,7 +5,7 @@ import { Client } from "pg";
 
 import {
   HeldCall,
-  type HeldSendBatchKeyed,
+  type HeldKeyedBatchSend,
   Definitions,
   Duration,
   EndHook,
@@ -1371,7 +1371,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
 
       try {
         const unkeyedItems = [{ input: { label: "no_key" } }];
-        let held: HeldSendBatchKeyed<TaskRunRef<{ readonly label: string }, { readonly ok: boolean }, never>> | undefined;
+        let held: HeldKeyedBatchSend<TaskRunRef<{ readonly label: string }, { readonly ok: boolean }, never>> | undefined;
 
         const committed = await rt.app.inTransaction(pg, async (tx) => {
           // @ts-expect-error a keyed batch item needs `key`

@@ -1357,7 +1357,7 @@ async fn committed_keyed_send(
     key: &str,
 ) -> SendHeld<
     horsies::TaskRunRef<program::Label, program::Done, horsies::NoError>,
-    horsies::HeldSendKeyed<horsies::TaskRunRef<program::Label, program::Done, horsies::NoError>>,
+    horsies::HeldKeyedSend<horsies::TaskRunRef<program::Label, program::Done, horsies::NoError>>,
 > {
     let (mut pg_client, driver) = application_connection(url).await;
     let mut pg_tx = pg_client.transaction().await.expect("begin");

@@ -520,11 +520,14 @@ class Extractor:
     # --- held answers
 
     def held_types(self) -> dict[str, Ty]:
-        """verb -> the held-call type, from the impls of HeldCall."""
+        """verb of the model -> the held-call type, from the impls of HeldCall. A type that the model does not name has its
+        own words as its verb, so the check reports the verb that it lacks."""
+        verb_of = {type_name: verb for verb, type_name in self.model.held_calls.items()}
         verbs: dict[str, Ty] = {}
         for impl in self.crate.impls:
             if impl.trait == "HeldCall" and impl.self_ty.head.startswith("Held"):
-                verbs[snake(impl.self_ty.head[len("Held"):])] = Ty(impl.self_ty.head, tuple(
+                head = impl.self_ty.head
+                verbs[verb_of.get(head, snake(head[len("Held"):]))] = Ty(head, tuple(
                     RUN_REFS["task"][0] if a.head == "R" else a for a in impl.self_ty.args))
         return verbs
 

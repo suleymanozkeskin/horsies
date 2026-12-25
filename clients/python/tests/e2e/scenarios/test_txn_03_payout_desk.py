@@ -99,7 +99,7 @@ async def _commit_rerun(
             held = await tx.after_commit.rerun_keyed(source, reason='the payout was refused', key=RERUN_KEY)
     # guarantee: S4
     assert isinstance(held, horsies.RerunHeld), held
-    assert isinstance(held.call, horsies.HeldRerunKeyed), held
+    assert isinstance(held.call, horsies.HeldKeyedRerun), held
     return held
 
 

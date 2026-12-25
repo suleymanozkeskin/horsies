@@ -7,7 +7,7 @@ import { describe, it } from "node:test";
 
 import { RunLimit, type RunLimitInternal } from "../../horsies/src/engine/definitions.ts";
 import { HorsiesDefect } from "../../horsies/src/engine/results.ts";
-import { limitKeyJsonText } from "../../horsies/src/engine/run_limit_key.ts";
+import { limitKeyJsonText, runLimitOrRefusal } from "../../horsies/src/engine/run_limit_key.ts";
 
 const FIXTURE = new URL("../../../../core/tests/fixtures/key_text/vectors.json", import.meta.url);
 
@@ -38,6 +38,28 @@ describe("golden key text vectors", () => {
       assert.throws(() => limitKeyJsonText(KEYED, { key: vector.value }, "test"), HorsiesDefect);
     });
   }
+});
+
+describe("the run limit of a send", () => {
+  it("has the key text of the input", () => {
+    const read = runLimitOrRefusal(KEYED, { key: "a" }, "test");
+
+    assert.deepEqual(read, { ok: true, value: { kind: "input_field", limit: "keyed", field: "key", value: new TextEncoder().encode('"a"') } });
+  });
+
+  it("refuses an input whose key is a number with a fraction, with the field and the kind", () => {
+    const read = runLimitOrRefusal(KEYED, { key: 1.5 }, "test");
+
+    assert.ok(!read.ok);
+    assert.equal(read.error.kind, "VALUE_DOES_NOT_FIT");
+    assert.match(read.error.message, /input field key .* a non-integer number/);
+  });
+
+  it("is a defect, and no refusal, for a limit that names no key field", () => {
+    const { _keyField: _removed, ...noField } = KEYED;
+
+    assert.throws(() => runLimitOrRefusal(noField, { key: "a" }, "test"), HorsiesDefect);
+  });
 });
 
 describe("the key field of an input", () => {

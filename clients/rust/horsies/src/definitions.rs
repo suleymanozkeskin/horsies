@@ -629,7 +629,8 @@ impl RunLimit {
     }
     /// The limit applies per key: the value of the top-level field `field` (1 to 255 bytes) of the run's input, as the
     /// JSON form of the input names it. The value is a text or an integer in the signed 64-bit range. `horsies check`
-    /// refuses a field that the input does not have (`RUN_LIMIT_KEY_OF_ANOTHER_INPUT`).
+    /// refuses a field that the input does not have (`RUN_LIMIT_KEY_OF_ANOTHER_INPUT`), an optional field, and a field of another
+    /// type (`RUN_LIMIT_KEY_FIELD_NOT_TEXT_OR_INTEGER`).
     pub const fn per_key(self, field: &'static str) -> KeyedRunLimit {
         KeyedRunLimit {
             limit: self,
@@ -2352,6 +2353,7 @@ impl Definitions {
                 body: std::sync::Arc::new(crate::bodies::async_task_body::<D>),
                 stop_request: D::TASK_ATTRIBUTE.stop_request,
                 input_shape: crate::input_shape::InputShape::of::<D::Input>(),
+                input_member_kind: crate::input_shape::MemberKind::of::<D::Input>,
                 input_type_check: crate::bodies::json_type_check::<D::Input>(),
                 outcome_type_check: crate::bodies::json_type_check::<D::Output>(),
             },
@@ -2375,6 +2377,7 @@ impl Definitions {
                 body: std::sync::Arc::new(crate::bodies::blocking_task_body::<D>),
                 stop_request: D::TASK_ATTRIBUTE.stop_request,
                 input_shape: crate::input_shape::InputShape::of::<D::Input>(),
+                input_member_kind: crate::input_shape::MemberKind::of::<D::Input>,
                 input_type_check: crate::bodies::json_type_check::<D::Input>(),
                 outcome_type_check: crate::bodies::json_type_check::<D::Output>(),
             },
@@ -2428,6 +2431,7 @@ impl Definitions {
                     body: std::sync::Arc::new(crate::bodies::async_durable_body::<D>),
                 },
                 input_shape: crate::input_shape::InputShape::of::<D::Input>(),
+                input_member_kind: crate::input_shape::MemberKind::of::<D::Input>,
                 input_type_check: crate::bodies::json_type_check::<D::Input>(),
                 outcome_type_check: crate::bodies::json_type_check::<D::Output>(),
                 site: site_of(D::SITE_FILE, D::SITE_LINE, D::SITE_COLUMN),
@@ -2454,6 +2458,7 @@ impl Definitions {
                     body: std::sync::Arc::new(crate::bodies::blocking_durable_body::<D>),
                 },
                 input_shape: crate::input_shape::InputShape::of::<D::Input>(),
+                input_member_kind: crate::input_shape::MemberKind::of::<D::Input>,
                 input_type_check: crate::bodies::json_type_check::<D::Input>(),
                 outcome_type_check: crate::bodies::json_type_check::<D::Output>(),
                 site: site_of(D::SITE_FILE, D::SITE_LINE, D::SITE_COLUMN),
@@ -2477,6 +2482,7 @@ impl Definitions {
                     build_check: std::sync::Arc::new(crate::graph_build::run_graph_build::<D>),
                 },
                 input_shape: crate::input_shape::InputShape::of::<D::Input>(),
+                input_member_kind: crate::input_shape::MemberKind::of::<D::Input>,
                 input_type_check: crate::bodies::json_type_check::<D::Input>(),
                 outcome_type_check: crate::bodies::json_type_check::<D::Output>(),
                 site: site_of(D::SITE_FILE, D::SITE_LINE, D::SITE_COLUMN),
@@ -3636,6 +3642,7 @@ mod tests {
                 }),
             },
             input_shape: crate::input_shape::InputShape::of::<Order>(),
+            input_member_kind: crate::input_shape::MemberKind::of::<Order>,
             input_type_check: crate::bodies::json_type_check::<Order>(),
             outcome_type_check: crate::bodies::json_type_check::<Order>(),
             site: DefinitionSite::NotCaptured,

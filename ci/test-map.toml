@@ -1125,7 +1125,7 @@ lane = "static"
 targets = []
 
 [groups.spec-rules]
-command = "python3 -I spec/tools/test_check_parity_rules.py"
+command = "python3 -I spec/tools/test_check_parity_rules.py && python3 -I spec/tools/set_names.py"
 timeout_seconds = 120
 runner = "shell"
 lane = "static"
