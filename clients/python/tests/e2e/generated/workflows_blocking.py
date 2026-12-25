@@ -100,7 +100,6 @@ from tests.e2e.generated.interpreter_support import (
     BodyRaised,
     ReadRecord,
     RunState,
-    TasksBehindALookup,
     SendLog,
     SendRecord,
     StartLog,
@@ -140,14 +139,12 @@ def build_workflows(
     send_log: SendLog,
     start_log: StartLog,
     check_inputs: tuple[RunIn, *tuple[RunIn, ...]] = CHECK_INPUTS,
-    graph_other_targets_without: frozenset[str] = frozenset(),
 ) -> WorkflowSet:
     """The durable and graph definitions, calling `tasks`. Each read of a body adds a record to `read_log`, each send that
     made or named a task run adds one to `send_log`, each start of a run adds one to `start_log`. `inline_allowed`: every
     task of the inline arms runs in the seat kind of the wake-up (the check refuses an inline step of any other kind); a
-    plan that does not allow it has no inline arms. `check_inputs`: the inputs that `horsies check` builds the graph from.
-    `graph_other_targets_without`: palette task names that the graph does not list in `other_targets` (the invalid-program
-    mutations use both; a valid palette uses the defaults)."""
+    plan that does not allow it has no inline arms. `check_inputs`: the inputs that `horsies check` builds the graph from
+    (the invalid-program mutations give their own; a valid palette uses the default)."""
 
     def hooks_of(work: Work) -> tuple[horsies.EndHook, ...]:
         return (horsies.EndHook.task(tasks.gen_hook_task),) if work.hook else ()
@@ -517,25 +514,22 @@ def build_workflows(
             outcomes=horsies.outcomes_of(outcome_nodes),
         )
 
-    # A task behind a lookup is a target that the scan of the builder cannot name, so only `other_targets` lists it.
-    graph_tasks = cast('TaskSet', TasksBehindALookup(tasks)) if graph_other_targets_without else tasks  # SAFETY: the lookup gives each attribute of `tasks`, and the builder reads only those
-
     def add_task_node(g: horsies.GraphBuilder, node: TaskNode, nodes: dict[str, Any]) -> horsies.Node:  # SAFETY: `nodes` maps a node name to the node that the graph builder returned: task, child and signal nodes of different types
         step_in = task_node_input(node, nodes)
         waits_for = waits_for_of(node.waits_for, nodes)
         match node.work.palette_task:
             case 'gen_task_none':
-                return g.task(node.id, graph_tasks.gen_task_none, step_in, waits_for=waits_for, end_hooks=hooks_of(node.work))
+                return g.task(node.id, tasks.gen_task_none, step_in, waits_for=waits_for, end_hooks=hooks_of(node.work))
             case 'gen_task_declared':
-                return g.task(node.id, graph_tasks.gen_task_declared, step_in, waits_for=waits_for, end_hooks=hooks_of(node.work))
+                return g.task(node.id, tasks.gen_task_declared, step_in, waits_for=waits_for, end_hooks=hooks_of(node.work))
             case 'gen_task_loss':
-                return g.task(node.id, graph_tasks.gen_task_loss, step_in, waits_for=waits_for, end_hooks=hooks_of(node.work))
+                return g.task(node.id, tasks.gen_task_loss, step_in, waits_for=waits_for, end_hooks=hooks_of(node.work))
             case 'gen_task_exponential':
-                return g.task(node.id, graph_tasks.gen_task_exponential, step_in, waits_for=waits_for, end_hooks=hooks_of(node.work))
+                return g.task(node.id, tasks.gen_task_exponential, step_in, waits_for=waits_for, end_hooks=hooks_of(node.work))
             case 'gen_task_slow':
-                return g.task(node.id, graph_tasks.gen_task_slow, step_in, waits_for=waits_for, end_hooks=hooks_of(node.work))
+                return g.task(node.id, tasks.gen_task_slow, step_in, waits_for=waits_for, end_hooks=hooks_of(node.work))
             case 'gen_task_fanout':
-                return g.task(node.id, graph_tasks.gen_task_fanout, step_in, waits_for=waits_for, end_hooks=hooks_of(node.work))
+                return g.task(node.id, tasks.gen_task_fanout, step_in, waits_for=waits_for, end_hooks=hooks_of(node.work))
             case _:
                 raise AssertionError(f'{node.id}: {node.work.palette_task} is no queued task')
 
@@ -599,19 +593,8 @@ def build_workflows(
         'gen_graph', version=1, execution=graph.execution, deadline=None, signals=(GenNote, GenTight),
         check_inputs=check_inputs,
         other_targets=(
-            *(
-                listed
-                for name, listed in (
-                    ('gen_task_none', tasks.gen_task_none),
-                    ('gen_task_declared', tasks.gen_task_declared),
-                    ('gen_task_loss', tasks.gen_task_loss),
-                    ('gen_task_exponential', tasks.gen_task_exponential),
-                    ('gen_task_slow', tasks.gen_task_slow),
-                    ('gen_task_fanout', tasks.gen_task_fanout),
-                    ('gen_hook_task', tasks.gen_hook_task),
-                )
-                if name not in graph_other_targets_without
-            ),
+            tasks.gen_task_none, tasks.gen_task_declared, tasks.gen_task_loss, tasks.gen_task_exponential,
+            tasks.gen_task_slow, tasks.gen_task_fanout, tasks.gen_hook_task,
             gen_durable_v1,
             gen_durable_v2,
         ),

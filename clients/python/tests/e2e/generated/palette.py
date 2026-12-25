@@ -43,13 +43,12 @@ class Palette:
 @functools.cache
 def palette(mode: Mode) -> Palette:
     """The palette of a case mode (one object per mode in a process)."""
-    return palette_with(mode, CHECK_INPUTS, frozenset())
+    return palette_with(mode, CHECK_INPUTS)
 
 
-def palette_with(mode: Mode, check_inputs: tuple[RunIn, *tuple[RunIn, ...]], graph_other_targets_without: frozenset[str]) -> Palette:
-    """A new palette whose graph builds from `check_inputs` in `horsies check`, and lists no task of
-    `graph_other_targets_without` in its `other_targets`. `palette(mode)` is this with the valid defaults; the invalid programs
-    (`invalid.py`) call it with a mutated graph."""
+def palette_with(mode: Mode, check_inputs: tuple[RunIn, *tuple[RunIn, ...]]) -> Palette:
+    """A new palette whose graph builds from `check_inputs` in `horsies check`. `palette(mode)` is this with the valid
+    defaults; the invalid programs (`invalid.py`) call it with a mutated graph."""
     plan = plan_of(mode)
     read_log = ReadLog()
     send_log = SendLog()
@@ -58,7 +57,7 @@ def palette_with(mode: Mode, check_inputs: tuple[RunIn, *tuple[RunIn, ...]], gra
     tasks = build_tasks(plan, hook_log)
     build = workflows_blocking.build_workflows if plan.durable.blocking else workflows_async.build_workflows
     workflows = build(
-        tasks, plan.durable, plan.graph, inline_allowed(plan), read_log, send_log, start_log, check_inputs, graph_other_targets_without
+        tasks, plan.durable, plan.graph, inline_allowed(plan), read_log, send_log, start_log, check_inputs
     )
     definitions = horsies.Definitions(
         tasks=(

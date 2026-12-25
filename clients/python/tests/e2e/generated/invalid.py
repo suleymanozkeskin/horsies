@@ -106,14 +106,12 @@ StartExpectation = StartQuarantined | StartNotStarted
 
 @dataclass(frozen=True, slots=True)
 class GraphMutation:
-    """One defect applied to a valid graph. `other_targets_without`: palette tasks that the graph version does not list in
-    `other_targets` (both places use the same palette)."""
+    """One defect applied to a valid graph."""
 
     name: str
     apply: Callable[[Graph], Graph]
     check: CheckExpectation
     start: StartExpectation
-    other_targets_without: frozenset[str]
 
 
 # --- Building blocks ---------------------------------------------------------------------------------------------------
@@ -122,6 +120,8 @@ NEW_ID: Final = 'inv0'
 SECOND_NEW_ID: Final = 'inv1'
 NODE_ID_MAX_BYTES: Final = 255
 """`GRAPH_NODE_ID_MAX_BYTES` of the core (`graph_runtime.rs`): the longest node id."""
+MATCH_KEY_MAXIMUM_BYTES: Final = 255
+"""`MATCH_KEY_PLAIN_MAXIMUM` of the core (`core/src/core/value_codec.rs`)."""
 NODE_COUNT_MAXIMUM: Final = 10_000
 """`GRAPH_NODE_COUNT_MAXIMUM` of the core (`core/src/core/defaults.rs`)."""
 STORED_VALUE_LIMIT_BYTES: Final = 8_388_608
@@ -213,9 +213,10 @@ def sink_outside_the_end_join(graph: Graph) -> Graph:
 
 
 def output_not_required_by_the_end_join(graph: Graph) -> Graph:
-    """The end join only needs the output node to END."""
+    """The end join only needs each of its nodes to END: a node that must complete can require the output node through its
+    own `waits_for`."""
     output = output_node(graph).id
-    others = tuple(ref for ref in graph.end.completes_when.refs if ref.node != output)
+    others = tuple(Ref(ref.node, True) for ref in graph.end.completes_when.refs if ref.node != output)
     return dataclasses.replace(
         graph, end=dataclasses.replace(graph.end, completes_when=AllOf((Ref(output, True), *others)))
     )
@@ -227,6 +228,10 @@ def sleep_of_zero(graph: Graph) -> Graph:
 
 def signal_wait_of_zero(graph: Graph) -> Graph:
     return with_sink(graph, SignalWaitNode(NEW_ID, 'GenNote', None, 0, after_output(graph)))
+
+
+def signal_wait_with_a_match_key_above_the_maximum(graph: Graph) -> Graph:
+    return with_sink(graph, SignalWaitNode(NEW_ID, 'GenNote', 'k' * (MATCH_KEY_MAXIMUM_BYTES + 1), 1, after_output(graph)))
 
 
 def too_many_nodes(graph: Graph) -> Graph:
@@ -283,14 +288,6 @@ def end_join_with_no_member(graph: Graph) -> Graph:
     return dataclasses.replace(graph, end=dataclasses.replace(graph.end, completes_when=AllOf(())))
 
 
-def node_of_a_task_that_the_version_does_not_list(graph: Graph) -> Graph:
-    work = Work(path=NEW_ID, palette_task='gen_task_fanout', script=(ScriptOk(),))
-    return with_sink(graph, TaskNode(id=NEW_ID, work=work, waits_for=after_output(graph), bind=()))
-
-
-NONE_OMITTED: Final[frozenset[str]] = frozenset()
-
-
 def refused_at_build(*codes: str) -> StartQuarantined:
     return StartQuarantined('GRAPH_BUILD_REFUSED', frozenset(codes), '')
 
@@ -304,9 +301,8 @@ def mutation(
     apply: Callable[[Graph], Graph],
     check: CheckExpectation,
     start: StartExpectation,
-    other_targets_without: frozenset[str] = NONE_OMITTED,
 ) -> GraphMutation:
-    return GraphMutation(name, apply, check, start, other_targets_without)
+    return GraphMutation(name, apply, check, start)
 
 
 def _structure_mutations() -> tuple[GraphMutation, ...]:
@@ -376,6 +372,12 @@ def _timer_and_size_mutations() -> tuple[GraphMutation, ...]:
             refused_at_build('GRAPH_TIMER_DURATION_NOT_POSITIVE'),
         ),
         mutation(
+            'signal_wait_with_a_match_key_above_the_maximum',
+            signal_wait_with_a_match_key_above_the_maximum,
+            check_refuses('SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE'),
+            refused_at_build('SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE'),
+        ),
+        mutation(
             'node_input_above_the_stored_limit',
             node_input_above_the_stored_limit,
             check_refuses('NODE_INPUT_TOO_LARGE'),
@@ -421,13 +423,6 @@ def _builder_and_definition_mutations() -> tuple[GraphMutation, ...]:
             end_join_with_no_member,
             check_refuses('GRAPH_JOIN_WITHOUT_MEMBERS'),
             refused_at_build('GRAPH_EMPTY_JOIN'),
-        ),
-        mutation(
-            'node_of_a_task_that_the_version_does_not_list',
-            node_of_a_task_that_the_version_does_not_list,
-            Passes(frozenset({'WAIT_TARGET_NOT_NAMED'})),
-            refused_at_build('NODE_DEFINITION_NOT_IN_DEFINITIONS'),
-            frozenset({'gen_task_fanout'}),
         ),
     )
 
@@ -507,14 +502,14 @@ MODE: Final = 'isolated'
 """The case mode of the palettes here: the defects do not depend on the seat kind (the check test runs all four modes)."""
 
 
-def palette_checking(graph: Graph, other_targets_without: frozenset[str]) -> Palette:
+def palette_checking(graph: Graph) -> Palette:
     """The palette whose graph builds `graph` in `horsies check`."""
-    return palette_with(MODE, (run_input(graph),), other_targets_without)
+    return palette_with(MODE, (run_input(graph),))
 
 
-def palette_starting(other_targets_without: frozenset[str]) -> Palette:
+def palette_starting() -> Palette:
     """The palette with the valid check inputs, for the start of a run of a mutated graph."""
-    return palette_with(MODE, CHECK_INPUTS, other_targets_without)
+    return palette_with(MODE, CHECK_INPUTS)
 
 
 @dataclass(frozen=True, slots=True)
@@ -590,10 +585,10 @@ class StartedNotQuarantined:
 StartObserved = StartedQuarantined | StartRefused | StartedNotQuarantined
 
 
-async def observe_start(graph: Graph, other_targets_without: frozenset[str], url: str) -> StartObserved:
+async def observe_start(graph: Graph, url: str) -> StartObserved:
     """Starts a run of `graph` on the valid palette in the database at `url` and steps the engine until it has no more work.
     A start that is neither `Started` nor `NotStarted`, and a state that cannot be read, are defects of the test and rise."""
-    pal = palette_starting(other_targets_without)
+    pal = palette_starting()
     os.environ[ledger.DATABASE_URL_VARIABLE] = url
     created = await horsies.TestRuntime.create(pal.definitions, url=url)
     assert isinstance(created, horsies.Ok), f'the valid palette was refused: {created!r}'

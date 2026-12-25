@@ -62,8 +62,6 @@ def check_codes_met() -> frozenset[str]:
     for graph in GRAPH_MUTATIONS:
         if isinstance(graph.check, Refuses):
             met |= graph.check.codes
-        if isinstance(graph.start, StartQuarantined) and graph.start.codes == frozenset({'NODE_DEFINITION_NOT_IN_DEFINITIONS'}):
-            met |= graph.start.codes
     for definition in DEFINITION_MUTATIONS:
         if isinstance(definition.expected, Refuses | AcceptedAgainstSpec):
             met |= definition.expected.codes
@@ -82,6 +80,10 @@ def graph_variants_met() -> frozenset[str]:
 
 BUILDER_NEVER_MAKES: Final = 'the builder of the palette graph cannot make it: '
 GRAMMAR_HAS_NONE: Final = 'the case grammar has no production that makes it: '
+CHECK_COMES_FIRST: Final = 'no run starts on such a graph, because `create` refuses the definitions; the check meets it: '
+
+VARIANTS_WITH_THE_CODE_OF_A_CALL: Final[frozenset[str]] = frozenset({'SignalWaitMatchKeyRefused'})
+"""The variants whose start code is the code of the refused call, so the source has no text for them."""
 
 NOT_MET_GRAPH_VARIANTS: Final[dict[str, str]] = {
     'CheckInputsEmpty': 'the check input list is the one input of the mutated graph; a palette with no check input is a palette, not a generated program',
@@ -97,6 +99,9 @@ NOT_MET_GRAPH_VARIANTS: Final[dict[str, str]] = {
     'InvalidPriority': BUILDER_NEVER_MAKES + 'the Python graph builder gives no priority to a node',
     'InvalidDeadline': GRAMMAR_HAS_NONE + 'a deadline on a task node or a child node',
     'SignalWaitEndRequestForbidden': GRAMMAR_HAS_NONE + 'the signal `horsies.end_request` (the signal names of the grammar are `GenNote`, `GenTight`, `GenAsk`)',
+    'SignalWaitMatchKeyRefused': CHECK_COMES_FIRST + '`graph_waits_without_its_match_key` and `graph_waits_with_a_match_key_that_the_signal_does_not_take`',
+    'NodeDefinitionNotInDefinitions': CHECK_COMES_FIRST + '`graph_names_an_unlisted_task`',
+    'NodeDefinitionNotInCandidates': CHECK_COMES_FIRST + '`graph_picks_a_task_outside_its_candidates`',
     'SignalWaitNameEmpty': BUILDER_NEVER_MAKES + 'a signal wait takes a signal class, and the class decorator refuses an empty name',
     'RunLimitFieldIsNodeReference': GRAMMAR_HAS_NONE + 'a task keyed by an input field (the palette has no field-keyed run limit)',
     'InvalidStaticInput': BUILDER_NEVER_MAKES + 'the client encodes every static input itself',
@@ -122,6 +127,7 @@ NOT_MET_CHECK_CODES: Final[dict[str, str]] = {
             'SELF_STOP_NOT_ABOVE_BEAT_INTERVAL',
             'WAKE_UP_SLICE_AND_LINGER_NOT_BELOW_TIME_LIMIT',
             'WORKER_HAS_NO_CHILD_PROCESSES',
+            'WORKER_HAS_NO_SCHEDULER',
             'WORKER_HAS_NO_SEAT_FOR_TASK_MODE',
             'WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS',
             'WORKER_SERVES_NO_QUEUE',
