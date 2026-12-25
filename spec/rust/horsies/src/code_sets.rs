@@ -4224,15 +4224,15 @@ code_set!(RecordedKeyedSendInvalid => InvalidCallCode {
     DurationNotWholeMicroseconds, InputNotJson, TextHasNul,
 });
 
-/// The `InvalidCall` codes of the calls of profile `recorded_published`.
+/// The `InvalidCall` codes of the calls of profile `recorded_published_read`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum RecordedPublishedInvalid {
+pub enum RecordedPublishedReadInvalid {
     NameInvalid,
     PublishedValueNotDeclared,
     TextHasNul,
 }
 
-code_set!(RecordedPublishedInvalid => InvalidCallCode {
+code_set!(RecordedPublishedReadInvalid => InvalidCallCode {
     NameInvalid, PublishedValueNotDeclared, TextHasNul,
 });
 
@@ -10388,7 +10388,7 @@ pub enum RecordedPublishedReadReason {
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     ValueErased(ValueErased),
-    InvalidCall(InvalidCall<RecordedPublishedInvalid>),
+    InvalidCall(InvalidCall<RecordedPublishedReadInvalid>),
 }
 
 reason_set!(RecordedPublishedReadReason { RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall });
@@ -10443,7 +10443,7 @@ pub enum ChangeOfPublishedAfterReason {
     RunDroppedByRetention(RunDroppedByRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
-    InvalidCall(InvalidCall<RecordedPublishedInvalid>),
+    InvalidCall(InvalidCall<RecordedPublishedReadInvalid>),
 }
 
 reason_set!(ChangeOfPublishedAfterReason { TokenOfAnotherRun, WaitTargetRunsInsideWakeUp, ValueErased, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall });
@@ -10457,7 +10457,7 @@ pub enum ChangeOfPublishedReason {
     RunDroppedByRetention(RunDroppedByRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
-    InvalidCall(InvalidCall<RecordedPublishedInvalid>),
+    InvalidCall(InvalidCall<RecordedPublishedReadInvalid>),
 }
 
 reason_set!(ChangeOfPublishedReason { WaitTargetRunsInsideWakeUp, ValueErased, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall });
@@ -10733,7 +10733,7 @@ pub mod in_root {
         PublishedWaitTransient, QueueCommandDeploy, QueueCommandInvalid, QueueCommandReason, QueueCommandTransient,
         QueueReadDeploy, QueueReadInvalid, QueueReadReason, QueueReadTransient, ReadByIdDeploy, ReadByIdTransient,
         ReadPagesDeploy, ReadPagesInvalid, ReadPagesTransient, ReadReason, ReasonCode, RecordedCommandInvalid,
-        RecordedKeyedNewRunReason, RecordedKeyedSendInvalid, RecordedNewRunReason, RecordedPublishedInvalid,
+        RecordedKeyedNewRunReason, RecordedKeyedSendInvalid, RecordedNewRunReason, RecordedPublishedReadInvalid,
         RecordedPublishedReadReason, RecordedReadInvalid, RecordedReadReason, RecordedRequestEndInvalid,
         RecordedRequestEndReason, RecordedSendInvalid, RecordedSignalInvalid, RecordedSignalOrStartInvalid,
         RecordedSignalOrStartReason, RecordedSignalReason, RecordedTaskCancelReason, RecordedUnblockReason,

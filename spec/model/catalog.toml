@@ -1354,7 +1354,7 @@ InvalidCall = ["i_input", "i_payload", "i_match_key", "i_text", "i_duration", "i
 [profile.recorded_read]
 InvalidCall = ["i_name", "i_text_utf8", "i_text_nul"]
 
-[profile.recorded_published]
+[profile.recorded_published_read]
 InvalidCall = ["i_name", "i_published", "i_text_utf8", "i_text_nul"]
 
 [profile.recorded_value]
