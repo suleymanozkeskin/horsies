@@ -625,10 +625,10 @@ fn is_listed(registry: &Registry, target: &WaitTarget) -> bool {
 }
 
 /// The step targets of a durable function: the listed tasks and children that its body names at a call site
-/// (`#[horsies::workflow]` writes them) and its `waits_on`. A named target that the definitions do not list is left
+/// (`#[horsies::workflow]` writes them) and its `.other_target`. A named target that the definitions do not list is left
 /// out: the scan of the body holds its call, and the core refuses it there (`STEP_CALL_NOT_IN_DEFINITIONS`). An
-/// unnameable call never expands to every definition in the build; `wait_target_problems` refuses it when `waits_on` is
-/// empty.
+/// unnameable call never expands to every definition in the build; `wait_target_problems` refuses it when
+/// the version has no `.other_target`.
 fn durable_step_targets(entry: &WorkflowEntry, registry: &Registry) -> Vec<WaitTarget> {
     let mut targets: Vec<WaitTarget> = Vec::new();
     let named = entry
@@ -638,7 +638,7 @@ fn durable_step_targets(entry: &WorkflowEntry, registry: &Registry) -> Vec<WaitT
         .copied()
         .map(wait_target_of)
         .filter(|target| is_listed(registry, target));
-    for target in named.chain(entry.waits_on().iter().copied().map(wait_target_of)) {
+    for target in named.chain(entry.other_targets().iter().copied().map(wait_target_of)) {
         push_unique_wait_target(&mut targets, target);
     }
     targets
@@ -674,17 +674,17 @@ fn version_subject(entry: &WorkflowEntry) -> CheckSubject {
 }
 
 /// The problems of the step, child and node targets that the scan of `entry` cannot name: `WAIT_TARGETS_NOT_DECLARED` for
-/// each call, also beside a `waits_on`, and the ones of the calls that the scan cannot see. Pure.
+/// each call, also beside an `.other_target`, and the ones of the calls that the scan cannot see. Pure.
 fn wait_target_problems(entry: &WorkflowEntry) -> Vec<ClientCheckProblem> {
     let mut problems = unnamed_call_problems(entry);
-    match entry.waits_on().is_empty() {
+    match entry.other_targets().is_empty() {
         true => problems.extend(hidden_calls_problem(entry)),
         false => problems.extend(passed_on_findings(entry)),
     }
     problems
 }
 
-/// `WAIT_TARGETS_NOT_DECLARED` for each call of the body or of the builder whose target the scan cannot name. A `waits_on`
+/// `WAIT_TARGETS_NOT_DECLARED` for each call of the body or of the builder whose target the scan cannot name. An `.other_target`
 /// does not replace the list of the call.
 fn unnamed_call_problems(entry: &WorkflowEntry) -> Vec<ClientCheckProblem> {
     use crate::definitions::CalledKind;
@@ -708,7 +708,7 @@ fn unnamed_call_problems(entry: &WorkflowEntry) -> Vec<ClientCheckProblem> {
         .collect()
 }
 
-/// `WAIT_TARGETS_NOT_DECLARED` for a version with no `waits_on` whose scan stopped at its bound, or whose body or builder
+/// `WAIT_TARGETS_NOT_DECLARED` for a version with no `.other_target` whose scan stopped at its bound, or whose body or builder
 /// gives its context or its builder object to other code: calls that the scan cannot see may exist.
 fn hidden_calls_problem(entry: &WorkflowEntry) -> Option<ClientCheckProblem> {
     let is_cut_short = matches!(
@@ -719,7 +719,7 @@ fn hidden_calls_problem(entry: &WorkflowEntry) -> Option<ClientCheckProblem> {
         return None;
     }
     let detail = format!(
-        "the check cannot read each call of the {}, and it declares no waits_on; list the possible targets in waits_on",
+        "the check cannot read each call of the {}, and it has no .other_target; name each possible target with .other_target",
         scanned_function(entry)
     );
     let code = ClientCheckCode::WaitTargetsNotDeclared;
@@ -742,7 +742,7 @@ fn location_in_impl(
 }
 
 /// `WAIT_TARGET_NOT_NAMED` for each place that gives the context or the builder object to other code: the check cannot
-/// compare the calls of that code with `waits_on`. A scan that stopped at its bound has its own finding
+/// compare the calls of that code with `.other_target`. A scan that stopped at its bound has its own finding
 /// (`BODY_SCAN_BOUND_REACHED`).
 fn passed_on_findings(entry: &WorkflowEntry) -> Vec<ClientCheckProblem> {
     let function = scanned_function(entry);
@@ -751,7 +751,7 @@ fn passed_on_findings(entry: &WorkflowEntry) -> Vec<ClientCheckProblem> {
         WorkflowKindEntry::Graph { .. } => "builder object",
     };
     let detail = format!(
-        "the {function} gives its {parameter} to code that the check does not read; waits_on must list each task and \
+        "the {function} gives its {parameter} to code that the check does not read; name with .other_target each task and \
          workflow that this code can call, or the run is quarantined"
     );
     let places = entry.scanned_targets().passed_on.iter();
@@ -797,20 +797,20 @@ fn unread_stop_request_problems(registry: &Registry) -> Vec<ClientCheckProblem> 
         .collect()
 }
 
-/// `WAIT_TARGETS_NOT_DECLARED` for each run that the body of a durable function observes and whose definition `waits_on`
-/// does not list: the core quarantines a run that observes such a run, also one that it started itself. A call that does
-/// not write the definition is a problem only when `waits_on` is empty: another entry may be its definition.
+/// `WAIT_TARGETS_NOT_DECLARED` for each run that the body of a durable function observes and whose definition no
+/// `.other_target` names: the core quarantines a run that observes such a run, also one that it started itself. A call that does
+/// not write the definition is a problem only when there is no `.other_target`: another entry may be its definition.
 fn observed_runs_not_declared_problems(entry: &WorkflowEntry) -> Vec<ClientCheckProblem> {
     use crate::definitions::UnnamedTargets;
     let mut causes: Vec<String> = Vec::new();
     for target in entry.body_observed_targets() {
         let (WaitTargetData::Task(name) | WaitTargetData::Workflow(name)) = target;
-        let cause = format!("waits_on does not list `{name}`");
-        if !entry.waits_on().contains(target) && !causes.contains(&cause) {
+        let cause = format!("no .other_target names `{name}`");
+        if !entry.other_targets().contains(target) && !causes.contains(&cause) {
             causes.push(cause);
         }
     }
-    if entry.body_unnamed_observed() == UnnamedTargets::Some && entry.waits_on().is_empty() {
+    if entry.body_unnamed_observed() == UnnamedTargets::Some && entry.other_targets().is_empty() {
         causes.push("the definition of the run is not written at the call".to_owned());
     }
     causes
@@ -821,7 +821,7 @@ fn observed_runs_not_declared_problems(entry: &WorkflowEntry) -> Vec<ClientCheck
                 version_subject(entry),
                 &format!(
                     "the body observes another run (state or published of the context, or a member of ChangeOf), and \
-                     {cause}; list its definition in waits_on"
+                     {cause}; name its definition with .other_target"
                 ),
             )
             .with_location(entry.site.location())
@@ -1264,7 +1264,7 @@ fn version_body(
             let declared = DeclaredVersionBody::DurableFunction {
                 segment_limit: DeclaredNumber::from(spec.max_steps_per_segment),
                 observed_definitions: entry
-                    .waits_on()
+                    .other_targets()
                     .iter()
                     .copied()
                     .map(wait_target_of)
@@ -1317,7 +1317,7 @@ fn version_body(
                     .register_graph(key, builder(Arc::clone(out.specs)));
             }
             push_scanned_node_targets(&mut step_targets, entry, out);
-            for target in entry.waits_on().iter().copied().map(wait_target_of) {
+            for target in entry.other_targets().iter().copied().map(wait_target_of) {
                 push_unique_wait_target(&mut step_targets, target);
             }
             let declared = DeclaredVersionBody::Graph {

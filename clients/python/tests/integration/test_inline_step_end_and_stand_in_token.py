@@ -48,7 +48,7 @@ async def _charge(attempt: horsies.AsyncAttempt, value: str) -> horsies.TaskResu
     execution=horsies.Execution.SHARED,
     deadline=timedelta(minutes=5),
     retention=WEEK,
-    waits_on=(_returns_refused_send,),
+    other_targets=(_returns_refused_send,),
 )
 async def _flow(ctx: horsies.AsyncWorkflowContext, value: str) -> horsies.WorkflowResult[str]:
     match await ctx.run_inline_step(_returns_refused_send, value):
@@ -72,7 +72,7 @@ def _hold(attempt: horsies.Attempt, value: str) -> horsies.TaskResult[str]:
     execution=horsies.Execution.ISOLATED,
     deadline=timedelta(minutes=5),
     retention=WEEK,
-    waits_on=(_hold,),
+    other_targets=(_hold,),
 )
 async def _hold_flow(ctx: horsies.AsyncWorkflowContext, value: str) -> horsies.WorkflowResult[str]:
     """Runs `_hold` as an inline step and gives how it ended. A run of its own process may run a blocking task."""
@@ -95,7 +95,7 @@ async def _async_hold(attempt: horsies.AsyncAttempt, value: str) -> horsies.Task
     execution=horsies.Execution.SHARED,
     deadline=timedelta(minutes=5),
     retention=WEEK,
-    waits_on=(_async_hold,),
+    other_targets=(_async_hold,),
 )
 async def _async_hold_flow(ctx: horsies.AsyncWorkflowContext, value: str) -> horsies.WorkflowResult[str]:
     """Runs `_async_hold` as an inline step and gives how it ended."""

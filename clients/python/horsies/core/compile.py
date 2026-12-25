@@ -409,13 +409,13 @@ def compile_app_definitions(
             'run_deadline_us': None if wf_impl._deadline is None else td_us(wf_impl._deadline),
             'form': form,
             'run_hooks': [_hook_target_dict(h) for h in wf_impl._end_hooks],
-            'step_definitions': [_wait_target_dict(w) for w in wf_impl._waits_on],
+            'step_definitions': [_wait_target_dict(w) for w in wf_impl._other_targets],
             'signals': sig_names,
             'site': _site_of(wf_impl),
         }
         if isinstance(wf_impl, DurableFunction):
             ver_entry['max_steps_per_segment'] = wf_impl._max_steps_per_segment
-            ver_entry['observed_definitions'] = [_wait_target_dict(w) for w in wf_impl._waits_on]
+            ver_entry['observed_definitions'] = [_wait_target_dict(w) for w in wf_impl._other_targets]
             ver_entry['sent_definitions'] = []
         else:
             ver_entry['check_input_count'] = len(wf_impl._check_inputs)
@@ -893,7 +893,7 @@ def compile_app_code(
             step_candidates: list[tuple[str, str]] = [(item['kind'], item['name']) for item in scan['step_calls']]
             step_candidates.extend(('TASK', name) for name in scan['inline_step_tasks'])
             step_candidates.extend(
-                ('WORKFLOW' if isinstance(target, AnyWorkflow) else 'TASK', target.name) for target in df_impl._waits_on
+                ('WORKFLOW' if isinstance(target, AnyWorkflow) else 'TASK', target.name) for target in df_impl._other_targets
             )
             seen_steps: set[str] = set()
             for kind, name in step_candidates:

@@ -70,7 +70,7 @@ const guarded = defineDurableFunction({
   execution: "SHARED_ASYNC",
   deadline: Duration.hours(1),
   retention: RETENTION,
-  waitsOn: [slowTask],
+  otherTargets: [slowTask],
   signals: [ASK],
 });
 

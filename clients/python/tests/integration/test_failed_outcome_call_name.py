@@ -37,7 +37,7 @@ def _durable(name: str) -> horsies.DurableFunctionDecorator:
         queue=_Q_WF,
         deadline=timedelta(hours=1),
         retention=horsies.Retention.days(7),
-        waits_on=(_boom,),
+        other_targets=(_boom,),
     )
 
 

@@ -937,7 +937,7 @@ impl Patch {
     }
 }
 
-/// A definition as a value, typed by the ref of its runs (`R`): for a key read, a step read, an end hook, `waits_on`
+/// A definition as a value, typed by the ref of its runs (`R`): for a key read, a step read, an end hook, `.other_target`
 /// and a run list filter. Made by `D::definition()`.
 #[derive(Debug)]
 pub struct DefinitionRef<R> {
@@ -1139,7 +1139,7 @@ impl BodyFacts {
 
     /// The facts of a body that the scan could not read to its end, because it nests groups deeper than
     /// `depth_limit`: the patches and step targets that the scan read before it stopped. The body may call any task
-    /// and any child workflow, so its version declares the possible targets in `waits_on`.
+    /// and any child workflow, so its version declares the possible targets in `.other_target`.
     #[doc(hidden)]
     pub const fn written_by_workflow_attribute_cut_short(
         patches: &'static [Patch],
@@ -2080,12 +2080,17 @@ macro_rules! durable_function_spec {
                 self.draft.max_steps_per_segment = steps;
                 self
             }
-            /// Declares a definition that the body scan cannot name: a step or a child that the body calls through a
-            /// helper or a variable (for the run-limit cycle check), and each run that the body reads (`ctx.state`,
-            /// `ctx.published`) or waits on (`ChangeOf`). A read or a wait of a run whose definition is not declared
-            /// quarantines the run with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
-            pub fn waits_on<R>(mut self, definition: DefinitionRef<R>) -> $spec<D> {
-                self.draft.shared.waits_on.push(wait_target_of(&definition));
+            /// Declares a definition that the check cannot see at a call:
+            /// - the definition of each run that the body reads (`ctx.state`, `ctx.published`) or waits on (`ChangeOf`).
+            ///   Without it the run is quarantined with `OBSERVED_RUN_NOT_IN_DEFINITIONS`;
+            /// - each task or workflow that the body calls through a helper, or after the bound of the body scan.
+            ///
+            /// A call that picks its target at run time does not belong here: it names its candidates in `among`.
+            pub fn other_target<R>(mut self, definition: DefinitionRef<R>) -> $spec<D> {
+                self.draft
+                    .shared
+                    .other_targets
+                    .push(wait_target_of(&definition));
                 self
             }
         }
@@ -2211,9 +2216,14 @@ impl<D: Graph> GraphSpec<D> {
         self.draft.shared.run_limit = Some(crate::sealed::LimitSource::<D::Input>::to_data(&limit));
         self
     }
-    /// Declares a definition that nodes wait on and `horsies::check` cannot see, for the run-limit cycle check.
-    pub fn waits_on<R>(mut self, definition: DefinitionRef<R>) -> GraphSpec<D> {
-        self.draft.shared.waits_on.push(wait_target_of(&definition));
+    /// Declares a task or a workflow of a node that the check cannot see: the builder adds the node through a helper, or
+    /// after the bound of the scan. A node that picks its target at run time does not belong here: it names its
+    /// candidates in `among`.
+    pub fn other_target<R>(mut self, definition: DefinitionRef<R>) -> GraphSpec<D> {
+        self.draft
+            .shared
+            .other_targets
+            .push(wait_target_of(&definition));
         self
     }
 }
@@ -2805,7 +2815,7 @@ struct WorkflowShared {
     published: Vec<&'static str>,
     end_hooks: Vec<EndHookTargetData>,
     run_limit: Option<RunLimitData>,
-    waits_on: Vec<WaitTargetData>,
+    other_targets: Vec<WaitTargetData>,
 }
 
 impl WorkflowShared {
@@ -2820,7 +2830,7 @@ impl WorkflowShared {
             published: Vec::new(),
             end_hooks: Vec::new(),
             run_limit: None,
-            waits_on: Vec::new(),
+            other_targets: Vec::new(),
         }
     }
 
@@ -2879,7 +2889,7 @@ impl DurableDraft {
                 run_limit: shared.run_limit,
                 patches: self.patches,
                 max_steps_per_segment: self.max_steps_per_segment,
-                waits_on: shared.waits_on,
+                other_targets: shared.other_targets,
                 body_patches: Vec::new(),
                 scanned_targets: ScannedTargets::NONE,
                 body_inline_tasks: Vec::new(),
@@ -2932,7 +2942,7 @@ impl GraphDraft {
                 published: shared.published,
                 end_hooks: shared.end_hooks,
                 run_limit: shared.run_limit,
-                waits_on: shared.waits_on,
+                other_targets: shared.other_targets,
                 scanned_targets: ScannedTargets::NONE,
                 body_read: BodyRead::Finished,
                 check_inputs: self.check_inputs,
