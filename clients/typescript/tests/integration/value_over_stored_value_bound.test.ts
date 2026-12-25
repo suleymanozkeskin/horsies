@@ -28,7 +28,8 @@ import { assertDone, assertKind, assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 /** 512 references to one text of a mebibyte: small in memory, and twice the stored value bound as JSON text. */
-const OVER_BOUND: readonly string[] = new Array<string>(512).fill("x".repeat(1024 * 1024));
+const MEBIBYTE_TEXT = "x".repeat(1024 * 1024);
+const OVER_BOUND: readonly string[] = Array.from({ length: 512 }, () => MEBIBYTE_TEXT);
 
 const Rows = h.array(h.string());
 const TooMuch = defineError("TOO_MUCH", h.object({ rows: Rows }));
