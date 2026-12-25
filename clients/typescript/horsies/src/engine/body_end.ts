@@ -340,7 +340,9 @@ function encodeReturnedFailedOutcomeCause(result: unknown): EncodedReturnedCause
 
     const dataText = declaredErrorDataText(result);
 
-    if (dataText === undefined) {
+    // Checked before the envelope is written: `JSON.stringify` of an object that holds a longer text with quotes can end
+    // the process with an out-of-memory error, which no `catch` sees.
+    if (dataText === undefined || dataText.length > STORED_VALUE_MAXIMUM) {
       return { kind: "ABOVE_STORED_MAXIMUM" };
     }
 
