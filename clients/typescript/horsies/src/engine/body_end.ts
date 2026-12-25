@@ -12,6 +12,7 @@
 
 import { FAILED_OUTCOME_KINDS, MAYBE_OUTCOME_KINDS, declaredErrorOf } from "../api/outcomes.ts";
 import type { OutcomeLedger, UnlookedOutcome } from "../api/outcomes.ts";
+import { STORED_VALUE_MAXIMUM } from "../_catalog/defaults.ts";
 import { HorsiesDefect } from "../defect.ts";
 import { thrownText } from "../thrown-facts.ts";
 import { MAX_STORED_JSON_DEPTH } from "./json_text.ts";
@@ -127,6 +128,13 @@ export function judgeBodyEnd(result: unknown, ledger: OutcomeLedger): BodyEndVer
 /** The bridge answer of a failed end of a body. The core builds the code and the message from these names, so the
  * three clients end the same way. */
 export type BodyOutcomeEndAnswer =
+  | {
+    /** The data of the returned outcome is above the size that the core stores, so it is not sent. */
+    readonly kind: "RETURNED_CAUSE_ABOVE_STORED_MAXIMUM";
+    readonly call: string;
+    readonly outcome: string;
+    readonly reasonCode: string;
+  }
   | { readonly kind: "UNHANDLED_MAYBE_OUTCOME"; readonly call: string; readonly outcome: string }
   | { readonly kind: "UNHANDLED_FAILED_OUTCOME"; readonly call: string; readonly outcome: string }
   | {
@@ -134,24 +142,19 @@ export type BodyOutcomeEndAnswer =
     readonly call: string;
     readonly outcome: string;
     readonly reasonCode: string;
+    /** Absent: the returned outcome has no reason to store. */
+    readonly errorData?: Uint8Array;
   };
 
-/** The bridge answer of a verdict that ends the body failed. Pure. */
+/** The bridge answer of an outcome that the body never looked at. Pure. */
 export function bodyOutcomeEndAnswer(
-  verdict: Exclude<BodyEndVerdict, { readonly kind: "CLEAN" }>,
+  verdict: Exclude<BodyEndVerdict, { readonly kind: "CLEAN" | "RETURNED_FAILED_OUTCOME" }>,
 ): BodyOutcomeEndAnswer {
   switch (verdict.kind) {
     case "UNLOOKED_MAYBE_OUTCOME":
       return { kind: "UNHANDLED_MAYBE_OUTCOME", call: verdict.first.subject, outcome: verdict.first.kind };
     case "UNLOOKED_FAILED_OUTCOME":
       return { kind: "UNHANDLED_FAILED_OUTCOME", call: verdict.first.subject, outcome: verdict.first.kind };
-    case "RETURNED_FAILED_OUTCOME":
-      return {
-        kind: "FAILED_OUTCOME_RETURNED",
-        call: verdict.call,
-        outcome: verdict.outcomeKind,
-        reasonCode: verdict.reasonCode,
-      };
   }
 }
 
@@ -275,7 +278,22 @@ export function returnedOutcomeEnvelope(cause: unknown, depth = 1, seen: Set<obj
   throw new HorsiesDefect("body_end", "the returned failed outcome cause has an unknown kind");
 }
 
-function declaredErrorDataText(result: object): string {
+/** The JSON text of `value`, or `undefined` when it is longer than the longest string of the runtime. That string is
+ * longer than every value that the core stores. The values here are read from stored records, so their depth is bounded
+ * and the only `RangeError` is the one of the length. */
+function jsonTextInRuntime(value: object): string | undefined {
+  try {
+    return JSON.stringify(value);
+  } catch (error) {
+    if (error instanceof RangeError) {
+      return undefined;
+    }
+
+    throw new HorsiesDefect("body_end", `the declared error cause data cannot be encoded as JSON: ${String(error)}`);
+  }
+}
+
+function declaredErrorDataText(result: object): string | undefined {
   const fields: Record<string, unknown> = {};
 
   for (const [key, value] of Object.entries(result)) {
@@ -284,19 +302,35 @@ function declaredErrorDataText(result: object): string {
     }
   }
 
-  try {
-    return JSON.stringify(fields);
-  } catch (error) {
-    throw new HorsiesDefect("body_end", `the declared error cause data cannot be encoded as JSON: ${String(error)}`);
-  }
+  return jsonTextInRuntime(fields);
 }
 
-/** The canonical error data of a failed outcome that a body returned, or `null` for any other value. */
-export function encodeReturnedFailedOutcomeCause(result: unknown): Uint8Array | null {
+/** The data of a returned failed outcome as the bridge takes it. */
+type EncodedReturnedCause =
+  | { readonly kind: "GIVEN"; readonly data: Uint8Array }
+  | { readonly kind: "NOT_GIVEN" }
+  | { readonly kind: "ABOVE_STORED_MAXIMUM" };
+
+/** The bytes of the envelope `envelope`, or that it is above the size that the core stores. */
+function encodedEnvelope(envelope: object): EncodedReturnedCause {
+  const text = jsonTextInRuntime(envelope);
+
+  // A UTF-16 unit is at least one byte of UTF-8, so a longer text is not encoded.
+  if (text === undefined || text.length > STORED_VALUE_MAXIMUM) {
+    return { kind: "ABOVE_STORED_MAXIMUM" };
+  }
+
+  const data = new TextEncoder().encode(text);
+
+  return data.length > STORED_VALUE_MAXIMUM ? { kind: "ABOVE_STORED_MAXIMUM" } : { kind: "GIVEN", data };
+}
+
+/** The canonical error data of a failed outcome that a body returned. */
+function encodeReturnedFailedOutcomeCause(result: unknown): EncodedReturnedCause {
   const info = returnedFailedOutcome(result, undefined);
 
   if (info === undefined) {
-    return null;
+    return { kind: "NOT_GIVEN" };
   }
 
   if (info.declaredError) {
@@ -304,22 +338,26 @@ export function encodeReturnedFailedOutcomeCause(result: unknown): Uint8Array | 
       throw new HorsiesDefect("body_end", "the declared error cause is not an object");
     }
 
-    const envelope = {
+    const dataText = declaredErrorDataText(result);
+
+    if (dataText === undefined) {
+      return { kind: "ABOVE_STORED_MAXIMUM" };
+    }
+
+    return encodedEnvelope({
       v: 1,
       kind: "DECLARED_ERROR",
       outcome: "ReturnedDeclaredError",
       code: info.reasonCode,
       message: null,
-      data_text: declaredErrorDataText(result),
+      data_text: dataText,
       ended_at_micros: null,
       cause: null,
-    };
-
-    return new TextEncoder().encode(JSON.stringify(envelope));
+    });
   }
 
   if (info.reason === undefined) {
-    return null;
+    return { kind: "NOT_GIVEN" };
   }
 
   const reason = info.reason;
@@ -337,5 +375,24 @@ export function encodeReturnedFailedOutcomeCause(result: unknown): Uint8Array | 
     cause: info.reasonCode === "FAILED_OUTCOME_RETURNED" ? returnedOutcomeEnvelope(reason["cause"]) : null,
   };
 
-  return new TextEncoder().encode(JSON.stringify(envelope));
+  return encodedEnvelope(envelope);
+}
+
+/** The bridge answer of a body that returned the failed outcome `result`, which `verdict` names. The core ends it
+ * `FAILED_OUTCOME_RETURNED`, or `RESULT_TOO_LARGE` when the data of the outcome is above the size that it stores. */
+export function returnedOutcomeAnswer(
+  result: unknown,
+  verdict: Extract<BodyEndVerdict, { readonly kind: "RETURNED_FAILED_OUTCOME" }>,
+): BodyOutcomeEndAnswer {
+  const names = { call: verdict.call, outcome: verdict.outcomeKind, reasonCode: verdict.reasonCode };
+  const cause = encodeReturnedFailedOutcomeCause(result);
+
+  switch (cause.kind) {
+    case "GIVEN":
+      return { kind: "FAILED_OUTCOME_RETURNED", ...names, errorData: cause.data };
+    case "NOT_GIVEN":
+      return { kind: "FAILED_OUTCOME_RETURNED", ...names };
+    case "ABOVE_STORED_MAXIMUM":
+      return { kind: "RETURNED_CAUSE_ABOVE_STORED_MAXIMUM", ...names };
+  }
 }

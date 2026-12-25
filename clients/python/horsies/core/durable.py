@@ -131,7 +131,6 @@ from horsies.core.codec import (
     decode_bytes,
     decode_error_outcome,
     deadline_passed_end,
-    encode_failed_outcome_error_data,
     extract_declared_error_payload,
     extract_signal_reply_type,
     is_never_type,
@@ -140,6 +139,7 @@ from horsies.core.codec import (
     stored_text_of_hook_input,
 )
 from horsies.core.events_conv import decode_origin_dict
+from horsies.core.returned_outcome import returned_outcome_end
 from horsies.core.telemetry import context_trace_of
 from horsies.core.wire_reads import decode_task_state_record, decode_wf_state_record, required_dedup_digest
 from horsies.core.run_limit_key import limit_key_json
@@ -2831,17 +2831,8 @@ def encode_durable_end(result: object, ledger: LookedAtLedger, ok_type: object) 
             return {'kind': 'UNHANDLED_MAYBE_OUTCOME', 'call': call, 'outcome': outcome_type}
         case UnhandledFailedOutcome(call=call, outcome_type=outcome_type):
             return {'kind': 'UNHANDLED_FAILED_OUTCOME', 'call': call, 'outcome': outcome_type}
-        case FailedOutcomeReturned(call=call, outcome_type=outcome_type, reason_code=reason_code):
-            data = encode_failed_outcome_error_data(result)
-            out: BridgeDict = {
-                'kind': 'FAILED_OUTCOME_RETURNED',
-                'call': call,
-                'outcome': outcome_type,
-                'reason_code': reason_code,
-            }
-            if data is not None:
-                out['error_data'] = data
-            return out
+        case FailedOutcomeReturned() as returned:
+            return returned_outcome_end(result, returned)
         case BodyEndClean():
             return encode_durable_return_dict(result, ok_type)
 

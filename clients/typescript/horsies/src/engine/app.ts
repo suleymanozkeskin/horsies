@@ -139,7 +139,7 @@ import type {
   WaitWorkflowRunAnsEndedDetail,
   WorkflowRunForKeyAns,
 } from "../_catalog/wire_ops.ts";
-import { bodyOutcomeEndAnswer, encodeReturnedFailedOutcomeCause, judgeBodyEnd, thrownEndText } from "./body_end.ts";
+import { bodyOutcomeEndAnswer, judgeBodyEnd, returnedOutcomeAnswer, thrownEndText } from "./body_end.ts";
 import { LOOP_MARKS_OFF } from "./loop_marks.ts";
 import type { LoopMarks } from "./loop_marks.ts";
 import { createAttempt, registerNoWaitAppFactory } from "./attempt.ts";
@@ -953,9 +953,7 @@ export function encodeTaskResultToNativeAnswer(
   const verdict = judgeBodyEnd(result, ledger);
 
   if (verdict.kind === "RETURNED_FAILED_OUTCOME") {
-    const errorData = encodeReturnedFailedOutcomeCause(result);
-
-    return { ...bodyOutcomeEndAnswer(verdict), ...(errorData !== null ? { errorData } : {}) };
+    return returnedOutcomeAnswer(result, verdict);
   }
 
   if (verdict.kind !== "CLEAN") {
@@ -1032,9 +1030,7 @@ export function encodeDurableResultToNativeAnswer(
   const verdict = judgeBodyEnd(result, ledger);
 
   if (verdict.kind === "RETURNED_FAILED_OUTCOME") {
-    const errorData = encodeReturnedFailedOutcomeCause(result);
-
-    return { ...bodyOutcomeEndAnswer(verdict), ...(errorData !== null ? { errorData } : {}) };
+    return returnedOutcomeAnswer(result, verdict);
   }
 
   if (verdict.kind !== "CLEAN") {

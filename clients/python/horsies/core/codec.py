@@ -2773,15 +2773,18 @@ def _returned_outcome_envelope(
 
 
 # SAFETY: `outcome` is the value that a task body returned, of any type; the function gives `None` for a value that is no failed outcome.
-def encode_failed_outcome_error_data(outcome: object) -> bytes | None:
+def encode_failed_outcome_error_data(outcome: object) -> bytes | AboveStoredMaximum | None:
     """The canonical JSON text of a failed outcome that a body returned, as the
     core stores it in the end's `error_data`. Returns `None` when the value is
-    not a failed outcome."""
+    not a failed outcome, and `AboveStoredMaximum` when the data of a declared
+    error is above the size that the core stores."""
     cls = type(outcome)
     declared_code = error_code_of(cls)
     if declared_code is not None:
         payload = extract_declared_error_payload(outcome)
         if isinstance(payload, Err):
+            if isinstance(payload.error, AboveStoredMaximum):
+                return payload.error
             raise HorsiesDefect(
                 'failed outcome',
                 f'the data of the declared error cannot be encoded: {payload.error.message}',

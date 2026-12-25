@@ -42,7 +42,6 @@ from horsies.core.codec import (
     ValueCodecBridgeAdapter,
     declared_error_classes,
     decode_bytes,
-    encode_failed_outcome_error_data,
     encode_value,
     extract_declared_error_payload,
 )
@@ -64,6 +63,7 @@ from horsies.core.durable import (
     wrap_blocking_durable_body,
 )
 from horsies.core.graph import GraphBuildState
+from horsies.core.returned_outcome import returned_outcome_end
 from horsies.core.wire_fields import required_field
 
 if TYPE_CHECKING:
@@ -702,17 +702,8 @@ def _encode_task_end(res: object, ledger: LookedAtLedger, ok_tp: object) -> Brid
             return {'kind': 'UNHANDLED_MAYBE_OUTCOME', 'call': call, 'outcome': outcome_type}
         case UnhandledFailedOutcome(call=call, outcome_type=outcome_type):
             return {'kind': 'UNHANDLED_FAILED_OUTCOME', 'call': call, 'outcome': outcome_type}
-        case FailedOutcomeReturned(call=call, outcome_type=outcome_type, reason_code=reason_code):
-            data = encode_failed_outcome_error_data(res)
-            out: BridgeDict = {
-                'kind': 'FAILED_OUTCOME_RETURNED',
-                'call': call,
-                'outcome': outcome_type,
-                'reason_code': reason_code,
-            }
-            if data is not None:
-                out['error_data'] = data
-            return out
+        case FailedOutcomeReturned() as returned:
+            return returned_outcome_end(res, returned)
         case BodyEndClean():
             return _encode_task_result(res, ok_tp)
 
