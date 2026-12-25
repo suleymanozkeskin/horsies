@@ -92,9 +92,9 @@ pub struct CommandIdRefused {
     pub given: Uuid,
 }
 
-/// The id of one operator command: a client-made UUIDv7. A repeat of a lost
-/// command carries the id of the first copy, so the database finds the first
-/// copy's row.
+/// The id of one operator command: a client-made UUIDv7. The next try after a
+/// lost reply inside the call carries the id of the first copy, so the database
+/// finds the first copy's row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CommandId(Uuid);
 

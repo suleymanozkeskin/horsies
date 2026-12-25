@@ -43,7 +43,8 @@ use crate::operations::commands::support::{open_pools, read_site};
 use crate::operations::commands::types::{CommandEffect, CommandId, OperatorReason};
 use crate::operations::commands::{
     ChangeSchedule, CreateSchedule, FireSchedule, PauseSchedule, ReadScheduleState, RemoveSchedule,
-    ResumeSchedule, ScheduleCreated, ScheduleDefinition, ScheduleFired, ScheduleStateRead,
+    ResumeSchedule, ScheduleCreateAnswer, ScheduleCreated, ScheduleDefinition, ScheduleFired,
+    ScheduleStateRead,
 };
 use crate::operations::wire::families::sends::answers::u32_of;
 use crate::operations::wire::operation::{
@@ -383,10 +384,15 @@ wire_choice!(ScheduleOwner {
     ScheduleOwner::Data => "DATA",
 });
 
-wire_answer_rw!(ScheduleCreated {
-    first_fire_at: DateTime<Utc> = |answer| answer.first_fire_at,
-    effect: CommandEffect = |answer| answer.effect,
-} reads ScheduleCreated { first_fire_at, effect });
+wire_union_rw!(ScheduleCreateAnswer, "kind", {
+    ScheduleCreateAnswer::Created(created) => "created" {
+        first_fire_at: DateTime<Utc> = created.first_fire_at,
+        effect: CommandEffect = created.effect,
+    } => ScheduleCreateAnswer::Created(ScheduleCreated { first_fire_at, effect }),
+    ScheduleCreateAnswer::AlreadyCreated { next_fire_at } => "already_created" {
+        next_fire_at: Option<DateTime<Utc>> = *next_fire_at,
+    } => ScheduleCreateAnswer::AlreadyCreated { next_fire_at },
+});
 
 wire_union_rw!(FiredRunTarget, "kind", {
     FiredRunTarget::Task { task_name } => "task" {

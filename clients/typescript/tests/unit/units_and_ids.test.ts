@@ -379,6 +379,65 @@ describe("opaque text IDs, parsers, and refs via native bridge", () => {
     assert.equal(wrongKind.error.code, "TEXT_OF_ANOTHER_KIND");
   });
 
+  /** The text of a held call with one run, as the core writes it (`DeferredCallRecord::to_text`). */
+  function heldCallText(verb: number, storage: number, definition: Uint8Array, callId: string): string {
+    const bytesOf = (id: string): Buffer => Buffer.from(id.replaceAll("-", ""), "hex");
+    const database = Buffer.from("sales");
+    const nameLength = Buffer.alloc(4);
+
+    nameLength.writeUInt32BE(database.length);
+
+    return encodeOpaqueTextForm(
+      "dc_",
+      1,
+      8,
+      Buffer.concat([
+        Buffer.from([5, storage, verb]),
+        nameLength,
+        database,
+        bytesOf(callId),
+        // No transaction id of the caller, then one run in the retention class 7.
+        Buffer.from([0, 0, 1, 1]),
+        bytesOf("01900000-0000-7000-8000-00000000000a"),
+        Buffer.from([0, 7]),
+        definition,
+      ]),
+    );
+  }
+
+  const heldCallId = "01900000-0000-7000-8000-00000000000c";
+  const taskDefinition = Buffer.concat([Buffer.from([1, 0, 0, 0, 4]), Buffer.from("echo")]);
+  const signalTarget = Buffer.from([3]);
+
+  for (const [name, verb, definition, kind] of [
+    ["send", 2, taskDefinition, "SEND_KEYED"],
+    ["batch", 4, taskDefinition, "SEND_BATCH_KEYED"],
+    ["signal", 13, signalTarget, "SIGNAL"],
+  ] as const) {
+    for (const [database, storage] of [["the horsies database", 2], ["an app database", 3]] as const) {
+      it(`gives the id that the text of a held ${name} of ${database} holds`, () => {
+        const parsed = DeferredCall.parse(heldCallText(verb, storage, definition, heldCallId));
+
+        assert.equal(parsed.kind, "OK");
+        assert.equal(parsed.value.kind, kind);
+        assert.equal(parsed.value.id, heldCallId);
+
+        const again = DeferredCall.parse(parsed.value.toText());
+
+        assert.equal(again.kind, "OK");
+        assert.equal(again.value.id, heldCallId);
+      });
+    }
+  }
+
+  it("refuses a write of the id of a held call", () => {
+    const parsed = DeferredCall.parse(heldCallText(2, 2, taskDefinition, heldCallId));
+
+    assert.equal(parsed.kind, "OK");
+    assert.equal(Reflect.set(parsed.value, "id", "another id"), false);
+    assert.equal(parsed.value.id, heldCallId);
+  });
+
   // A held call text names its verb and the definition of its runs, so a text that the core reads comes from a real
   // held call: `tests/integration/caller_tx_and_subsurfaces.test.ts` reads real texts back. A framed text with a made-up
   // payload is refused, and so are a malformed text and a text of another kind.
