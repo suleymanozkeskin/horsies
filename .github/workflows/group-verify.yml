@@ -515,6 +515,11 @@ jobs:
           shared-key: rust
           save-if: false
 
+      - name: Set the test server up
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: .github/scripts/prepare-test-server.sh "$POSTGRES_CONTAINER"
+
       - name: Setup complete
         id: ready
         run: echo "setup complete"
@@ -536,7 +541,7 @@ jobs:
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
-        run: group-verify-step.sh client-all-features cargo test -p horsies --features tokio-postgres,sqlx --lib --tests -- --test-threads 1
+        run: group-verify-step.sh client-all-features cargo test -p horsies --features tokio-postgres,sqlx --lib --tests -- --test-threads 4
 
       - name: Test the standard programs, acme-billing and the queue guard
         id: client-programs
