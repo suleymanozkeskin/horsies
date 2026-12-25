@@ -219,8 +219,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
     pub fn start_batch_keyed<S: StartCall>(
         &mut self,
         items: Vec<(S, Once)>,
-    ) -> Result<StartBatchHeld<S::Run, HeldKeyedBatchStart<S::Run>>, TxBatchStartReason>
-    {
+    ) -> Result<StartBatchHeld<S::Run, HeldKeyedBatchStart<S::Run>>, TxBatchStartReason> {
         unimplemented!("API design crate")
     }
     /// The signal finds its run at the apply, so a signal to a run that this transaction starts arrives after
@@ -274,10 +273,8 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         &mut self,
         call: TaskCall<In, T, E>,
         key: Once,
-    ) -> Result<
-        SendHeld<TaskRunRef<In, T, E>, HeldKeyedSend<TaskRunRef<In, T, E>>>,
-        OutboxCallReason,
-    > {
+    ) -> Result<SendHeld<TaskRunRef<In, T, E>, HeldKeyedSend<TaskRunRef<In, T, E>>>, OutboxCallReason>
+    {
         unimplemented!("API design crate")
     }
     pub fn send_batch<In: Value, T: Value, E: HorsiesError>(
@@ -382,7 +379,12 @@ impl Schedules {
         unimplemented!("API design crate")
     }
     /// Fires one fire time by hand; the manual fire and the scheduled fire of that time are one run.
-    pub fn fire(&self, name: &str, fire_time: Timestamp, reason: &str) -> ScheduleFireOutcome {
+    pub fn fire(
+        &self,
+        name: &str,
+        fire_time: Timestamp,
+        reason: &str,
+    ) -> ScheduleFireOutcome {
         unimplemented!("API design crate")
     }
     pub fn state(&self, name: &str) -> Result<ScheduleState, ScheduleReadReason> {
@@ -413,7 +415,12 @@ impl Queues {
 }
 
 impl Limits {
-    pub fn set_max_open(&self, name: &str, max_open: u32, reason: &str) -> LimitSetMaxOpenOutcome {
+    pub fn set_max_open(
+        &self,
+        name: &str,
+        max_open: u32,
+        reason: &str,
+    ) -> LimitSetMaxOpenOutcome {
         unimplemented!("API design crate")
     }
     pub fn state(&self, name: &str) -> Result<RunLimitState, LimitReadReason> {
@@ -587,8 +594,7 @@ impl Client {
     pub fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
         &self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
-    ) -> BatchSendOutcome<TaskRunRef<In, T, E>, KeyedBatchSendReason, LostReply<RepairBySameCall>>
-    {
+    ) -> KeyedBatchSendOutcome<TaskRunRef<In, T, E>> {
         unimplemented!("API design crate")
     }
     /// Starts one workflow run (a durable function or a graph).
@@ -607,7 +613,7 @@ impl Client {
     pub fn start_batch_keyed<S: StartCall>(
         &self,
         items: Vec<(S, Once)>,
-    ) -> BatchStartOutcome<S::Run, KeyedBatchStartReason, LostReply<RepairBySameCall>> {
+    ) -> KeyedBatchStartOutcome<S::Run> {
         unimplemented!("API design crate")
     }
     /// Sends a signal to an open workflow run. A signal with a reply type goes to a durable-function run only.
@@ -791,7 +797,10 @@ impl Client {
         unimplemented!("API design crate")
     }
     /// The runs that the run end hooks started.
-    pub fn end_hooks<W: WorkflowRef>(&self, run: &W) -> Result<EndHooksReadAnswer, ReadReason> {
+    pub fn end_hooks<W: WorkflowRef>(
+        &self,
+        run: &W,
+    ) -> Result<EndHooksReadAnswer, ReadReason> {
         unimplemented!("API design crate")
     }
     /// The runs that the end hooks of one step started (`step`: a 1-based step number or a node id).
@@ -913,11 +922,7 @@ impl NoWaitApp {
     pub fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
         &self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
-    ) -> BatchSendOutcome<
-        TaskRunRef<In, T, E>,
-        NoWaitKeyedBatchSendReason,
-        LostReply<RepairBySameCall>,
-    > {
+    ) -> KeyedBatchSendOutcome<TaskRunRef<In, T, E>, NoWaitKeyedBatchSendReason> {
         unimplemented!("API design crate")
     }
     pub fn start<S: StartCall>(&self, call: S) -> StartOutcome<S::Run, NoWaitStartReason> {
@@ -941,7 +946,7 @@ impl NoWaitApp {
     pub fn start_batch_keyed<S: StartCall>(
         &self,
         items: Vec<(S, Once)>,
-    ) -> BatchStartOutcome<S::Run, NoWaitKeyedBatchStartReason, LostReply<RepairBySameCall>> {
+    ) -> KeyedBatchStartOutcome<S::Run, NoWaitKeyedBatchStartReason> {
         unimplemented!("API design crate")
     }
     /// Sends a signal to an open workflow run. A signal with a reply type goes to a durable-function run only.

@@ -477,8 +477,9 @@ mod tests {
 
     #[test]
     fn a_variant_that_holds_its_struct_is_the_recorded_object() {
-        let recorded = json!({"kind": "SENT", "already_sent": false, "run": {"kind": "TASK_RUN_REF", "id": "x"}, "end": null});
-        let found = r#"Ok(Sent(Sent { already_sent: false, run: TaskRunRef(x), end: None }))"#;
+        let recorded =
+            json!({"kind": "SENT", "run": {"kind": "TASK_RUN_REF", "id": "x"}, "end": null});
+        let found = r#"Ok(Sent(Sent { run: TaskRunRef(x), end: None }))"#;
         assert_eq!(differences(&recorded, found), Vec::<String>::new());
     }
 

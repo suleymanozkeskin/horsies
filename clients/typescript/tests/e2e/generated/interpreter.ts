@@ -378,7 +378,7 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
     const kind = outcomeKind(outcome);
     const rec = asRecord(outcome);
 
-    if (kind === "SENT") {
+    if (kind === "SENT" || kind === "ALREADY_SENT") {
       logs.sendLog.records.push({
         sender,
         workPath: work.path,
@@ -386,7 +386,7 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
         run: rec.run as SendRecord["run"],
       });
 
-      return rec.alreadySent === true ? "replayed" : "sent";
+      return kind === "ALREADY_SENT" ? "replayed" : "sent";
     }
 
     if (kind === "KEY_CONFLICT") {
@@ -418,12 +418,11 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
       : await (c.startKeyed as (w: unknown, i: unknown, o: unknown) => Promise<unknown>)(definition, stepIn, { key: onceOf(key) });
 
     const kind = outcomeKind(outcome);
-    const rec = asRecord(outcome);
 
-    if (kind === "STARTED") {
+    if (kind === "STARTED" || kind === "ALREADY_STARTED") {
       logs.startLog.records.push({ sender, childPath: child.path });
 
-      return rec.alreadyStarted === true ? "replayed" : "started";
+      return kind === "ALREADY_STARTED" ? "replayed" : "started";
     }
 
     if (kind === "KEY_CONFLICT") {

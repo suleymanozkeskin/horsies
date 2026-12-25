@@ -8,42 +8,21 @@ from typing import assert_never
 
 import horsies
 from horsies import (
-    AttemptEnded,
-    AttemptFacts,
-    AttemptOpen,
-    AttemptReleasedAtDrain,
-    CallerTransactionCode,
-    HeldSend,
-    LostReplyCallAgain,
-    MaybeSignaled,
-    Quarantine,
-    RunEnded,
-    RunEndKind,
-    SendHeld,
-    SignalSent,
-    StepFacts,
-    StepEnded,
-    StepHasNoRun,
-    StepHasRun,
-    StepOpen,
-    StepReleased,
-    StepRun,
-    StepRunNotMadeYet,
-    OpenStepRun,
-    StepSkipped,
-    TaskRunId,
-    TaskRunOpen,
-    TaskRunState,
-    WorkflowRunId,
-    WorkflowRunFacts,
+    AlreadySent,
     AsyncAttempt,
     AsyncDbConnection,
     AsyncHorsies,
     AsyncWorkflowContext,
+    AttemptEnded,
+    AttemptFacts,
+    AttemptOpen,
+    AttemptReleasedAtDrain,
     BuiltInCode,
+    CallerTransactionCode,
     CallerTransactionFailed,
     ChangeOf,
     ChangeToken,
+    ChangeWaitOutcome,
     Completed,
     CreatedByNoRun,
     Deadline,
@@ -61,15 +40,18 @@ from horsies import (
     GraphBuilder,
     GraphEnd,
     GraphRunRef,
+    HeldSend,
     InvalidCall,
     InvalidCallCode,
     KeyConflict,
+    KeyRunEndedInsideWindow,
+    KeyRunEnding,
     KeyedRun,
     KeyedRunOpen,
     KeyedSendItem,
-    KeyRunEndedInsideWindow,
-    KeyRunEnding,
+    LostReplyCallAgain,
     MaybeSent,
+    MaybeSignaled,
     MaybeSignaledOrStarted,
     NotCompleted,
     NotRead,
@@ -77,30 +59,49 @@ from horsies import (
     NotSignaledOrStarted,
     Ok,
     Once,
+    OpenStepRun,
     PublishedValue,
+    Quarantine,
     Queue,
     Reason,
     Retry,
+    RunEndKind,
+    RunEnded,
     RunFilter,
     RunLimitFull,
+    SendHeld,
     SendItem,
     Sent,
     SentOnCommit,
     SignalReceived,
+    SignalSent,
     SignaledOpenRun,
-    StartedWithSignal,
     StartItem,
+    StartedWithSignal,
     StateChangeCause,
+    StepEnded,
+    StepFacts,
+    StepHasNoRun,
+    StepHasRun,
+    StepOpen,
+    StepReleased,
+    StepRun,
+    StepRunNotMadeYet,
+    StepSkipped,
     StillOpen,
     TaskResult,
     TaskRunEndedEvent,
+    TaskRunId,
+    TaskRunOpen,
     TaskRunRef,
+    TaskRunState,
     TaskRunStateCode,
     TransientError,
     WorkflowResult,
     WorkflowRunEndedEvent,
+    WorkflowRunFacts,
+    WorkflowRunId,
     WorkflowRunQuarantinedEvent,
-    ChangeWaitOutcome,
     ignore,
 )
 
@@ -111,7 +112,7 @@ from fixtures import KEY, PROGRESS, QUEUE, UTC, Ack, Approval, Declined, In, Mai
 
 async def n1a_missing_key_conflict(app: AsyncHorsies, data: In) -> None:
     match await app.send_keyed(pay, data, key=KEY):  # pyright: ignore[reportMatchNotExhaustive]  # NEG N1a: a match that leaves out KeyConflict
-        case Sent():
+        case Sent() | AlreadySent():
             pass
         case NotSent() | MaybeSent():
             pass
@@ -143,7 +144,7 @@ async def n1c_answer_in_light_reply(app: AsyncHorsies, data: In) -> int:
 
 async def n2a_one_arm_answer_and_failure(app: AsyncHorsies, data: In) -> None:
     match await app.send_keyed(pay, data, key=KEY):
-        case Sent():
+        case Sent() | AlreadySent():
             pass
         case other:
             print(other.reason.retry)  # pyright: ignore[reportAttributeAccessIssue, reportUnknownArgumentType, reportUnknownMemberType]  # NEG N2a: an answer and a failure share no `reason`
@@ -151,7 +152,7 @@ async def n2a_one_arm_answer_and_failure(app: AsyncHorsies, data: In) -> None:
 
 async def n2b_reason_arm_takes_no_outcome(app: AsyncHorsies, data: In) -> None:
     match await app.send_keyed(pay, data, key=KEY):
-        case Sent():
+        case Sent() | AlreadySent():
             pass
         case Reason():  # pyright: ignore[reportUnnecessaryComparison]  # NEG N2b: no outcome is a Reason, so a `case Reason()` arm never matches
             pass
@@ -250,8 +251,8 @@ class V8NoCode(horsies.Error):  # pyright: ignore[reportCallIssue, reportGeneral
     detail: str
 
 
-def legacy_sent_has_already_sent(sent: Sent) -> bool:
-    return sent.replayed  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # NEG V9: the v9 name `replayed` is `already_sent`
+def legacy_sent_has_no_replayed(sent: Sent) -> bool:
+    return sent.replayed  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # NEG V9: the v9 field `replayed` is the outcome AlreadySent
 
 
 async def step_never_answers_ok(ctx: AsyncWorkflowContext, data: In) -> None:
@@ -417,7 +418,7 @@ async def v29_task_returns_unkeyed_maybe(attempt: AsyncAttempt, input: In) -> Ta
 async def v30_task_returns_keyed_maybe(attempt: AsyncAttempt, input: In) -> TaskResult[Out]:
     """Positive control of V29: the Maybe of a keyed call is safe to repeat, so a task body may return it."""
     match await attempt.app.send_keyed(pay, input, key=KEY):
-        case Sent() | KeyConflict():
+        case Sent() | AlreadySent() | KeyConflict():
             return Ok(Out(id="sent"))
         case NotSent() as not_sent:
             return not_sent

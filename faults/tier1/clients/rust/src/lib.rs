@@ -9,8 +9,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use horsies::blocking::Attempt as BlockingAttempt;
 use horsies::{
-    Attempt, AttemptEnd, AttemptFacts, AttemptStop, BlockingTask, BuiltInCode, HeldAnswer, Client,
-    CommandOutcome, Config, Database, AnyHeldCall, Definitions, EndedBy, Execution, HorsiesError,
+    AnyHeldCall, Attempt, AttemptEnd, AttemptFacts, AttemptStop, BlockingTask, BuiltInCode, Client,
+    CommandOutcome, Config, Database, Definitions, EndedBy, Execution, HeldAnswer, HorsiesError,
     InvalidConfig, IsolatedProcesses, KeyedSendOutcome, KeyedSent, NoError, Once, Origin,
     OutboxTransaction, Reason, ReasonCode, Retry, RunEndKind, RunId, SendHeld, SendOutcome,
     SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses, Task, TaskRunFacts, TaskRunId,
@@ -23,8 +23,7 @@ use sqlx::postgres::PgPoolOptions;
 use tokio_postgres::NoTls;
 use uuid::Uuid;
 
-const DEFAULT_DB_URL: &str =
-    "postgresql://horsies:horsies@postgres:5432/horsies_faults_rust?application_name=fault_rust_default";
+const DEFAULT_DB_URL: &str = "postgresql://horsies:horsies@postgres:5432/horsies_faults_rust?application_name=fault_rust_default";
 const DEFAULT_SHARED_DIR: &str = "/fault-shared";
 const GATE_POLL_MS: u64 = 20;
 const HEALTHCHECK_WAIT_SLICE_S: u64 = 5;
@@ -1539,13 +1538,17 @@ async fn read_command(
                     return Ok(command_json("not_recorded", None, None, None, None));
                 }
                 Ok(HeldAnswer::Resolved(KeyedSendOutcome::Sent(sent))) => {
-                    let kind = if sent.already_sent {
-                        "task_key_replayed"
-                    } else {
-                        "task_enqueued"
-                    };
                     return Ok(command_json(
-                        kind,
+                        "task_enqueued",
+                        Some(task_id_uuid(sent.run.id())),
+                        None,
+                        None,
+                        None,
+                    ));
+                }
+                Ok(HeldAnswer::Resolved(KeyedSendOutcome::AlreadySent(sent))) => {
+                    return Ok(command_json(
+                        "task_key_replayed",
                         Some(task_id_uuid(sent.run.id())),
                         None,
                         None,
@@ -1591,13 +1594,18 @@ async fn read_command(
                 }
                 Ok(HeldAnswer::Resolved(horsies::KeyedRerunOutcome::Rerun(rerun))) => {
                     let tid = task_id_uuid(rerun.run.id());
-                    let kind = if rerun.already_rerun {
-                        "rerun_key_replayed"
-                    } else {
-                        "rerun_enqueued"
-                    };
                     return Ok(command_json(
-                        kind,
+                        "rerun_enqueued",
+                        Some(tid.clone()),
+                        Some(String::new()),
+                        Some(tid),
+                        None,
+                    ));
+                }
+                Ok(HeldAnswer::Resolved(horsies::KeyedRerunOutcome::AlreadyRerun(rerun))) => {
+                    let tid = task_id_uuid(rerun.run.id());
+                    return Ok(command_json(
+                        "rerun_key_replayed",
                         Some(tid.clone()),
                         Some(String::new()),
                         Some(tid),
@@ -2045,7 +2053,7 @@ async fn run_sqlx_tx(client: &Client, request: &TxRequest) -> Result<TxOutcome, 
         Err(error) => {
             return Ok(TxOutcome::NotOpened {
                 error: connect_error(format!("{error}")),
-            })
+            });
         }
     };
     let outcome = run_sqlx_tx_on(client, &pool, request).await;
@@ -2063,7 +2071,7 @@ async fn run_sqlx_tx_on(
         Err(error) => {
             return Ok(TxOutcome::NotOpened {
                 error: sqlx_phase_error(TxPhase::Begin, &error),
-            })
+            });
         }
     };
     if let OrderInsert::Insert {
@@ -2108,7 +2116,7 @@ async fn run_tokio_pg_tx(client: &Client, request: &TxRequest) -> Result<TxOutco
         Err(error) => {
             return Ok(TxOutcome::NotOpened {
                 error: connect_error(format!("{error}")),
-            })
+            });
         }
     };
     let connection_task = tokio::spawn(connection);
@@ -2132,7 +2140,7 @@ async fn run_tokio_pg_tx_on(
         Err(error) => {
             return Ok(TxOutcome::NotOpened {
                 error: tokio_pg_phase_error(TxPhase::Begin, &error),
-            })
+            });
         }
     };
     if let OrderInsert::Insert {
@@ -2373,8 +2381,10 @@ pub async fn run_ctl(client: &Client, args: &[String]) -> Result<Value, String> 
             };
             match outcome {
                 KeyedSendOutcome::Sent(sent) => {
-                    let _ = sent.already_sent;
                     Ok(json!({ "task_id": task_id_uuid(sent.run.id()) }))
+                }
+                KeyedSendOutcome::AlreadySent(already) => {
+                    Ok(json!({ "task_id": task_id_uuid(already.run.id()) }))
                 }
                 KeyedSendOutcome::KeyConflict(conflict) => Ok(json!({
                     "task_id": task_id_uuid(conflict.run.id())

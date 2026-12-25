@@ -179,7 +179,6 @@ async fn scenario(mode: Mode) {
     // guarantee: R07p
     assert_eq!(started.run, committed.started.run, "{what}: {started:?}");
     // guarantee: O15p
-    assert!(!started.already_started, "{what}: {started:?}");
 
     let what = "o1: the held signal applied";
     match answer_of(
@@ -209,7 +208,6 @@ async fn scenario(mode: Mode) {
     // guarantee: O16p
     assert_eq!(invoiced.run, committed.invoiced.run, "{what}: {invoiced:?}");
     // guarantee: O22p
-    assert!(!invoiced.already_started, "{what}: {invoiced:?}");
 
     let what = "o1: the keyed send applied";
     let keyed = match answer_of(
@@ -226,7 +224,6 @@ async fn scenario(mode: Mode) {
     // guarantee: P8-3
     assert_eq!(keyed.run, committed.keyed.run, "{what}: {keyed:?}");
     // guarantee: S21
-    assert!(!keyed.already_sent, "{what}: {keyed:?}");
 
     // Outcomes of the four runs, and the probe run that opened the id range.
     let probe_end = match wait_for_end(&app, &probe, STEP_BOUND).await {
@@ -592,7 +589,6 @@ async fn txn_01_a_sent_run_is_readable_at_the_commit_and_a_held_start_waits_whil
         other => panic!("{what}: {other:?}"),
     };
     assert_eq!(started.run, held.run, "{what}: {started:?}");
-    assert!(!started.already_started, "{what}: {started:?}");
     let sent_end = wait_for_task_end(&app, &sent.run, STEP_BOUND)
         .await
         .unwrap_or_else(|failure| panic!("o1 confirm_email: {failure}"));
@@ -771,7 +767,7 @@ async fn txn_01_an_open_application_transaction_stops_no_command_on_the_runs_and
         .await;
     // guarantee: P8-3
     assert!(
-        matches!(&sent_by_other, KeyedSendOutcome::Sent(sent) if !sent.already_sent),
+        matches!(&sent_by_other, KeyedSendOutcome::Sent(_)),
         "a send with the key of the open transaction: {sent_by_other:?}"
     );
     let other = match sent_by_other {
@@ -821,13 +817,17 @@ async fn txn_01_an_open_application_transaction_stops_no_command_on_the_runs_and
     match answer_of(
         &app,
         &keyed.call,
-        |answer| matches!(answer, HeldAnswer::Resolved(KeyedSendOutcome::Sent(_))),
+        |answer| {
+            matches!(
+                answer,
+                HeldAnswer::Resolved(KeyedSendOutcome::AlreadySent(_))
+            )
+        },
         what,
     )
     .await
     {
-        HeldAnswer::Resolved(KeyedSendOutcome::Sent(replayed)) => {
-            assert!(replayed.already_sent, "{what}: {replayed:?}");
+        HeldAnswer::Resolved(KeyedSendOutcome::AlreadySent(replayed)) => {
             assert_eq!(replayed.run, other, "{what}: {replayed:?}");
         }
         other => panic!("{what}: {other:?}"),

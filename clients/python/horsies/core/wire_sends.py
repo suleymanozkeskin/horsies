@@ -11,12 +11,17 @@ from typing import TYPE_CHECKING, Any, Final, Literal, assert_never, cast
 
 from horsies._catalog import wire_ops as wo
 from horsies._outcomes import (
+    AlreadyRerun,
+    AlreadySent,
+    AlreadyStarted,
     AttemptPublishedReadOutcome,
     BatchSent,
     BatchStarted,
     Err,
     Found,
     KeyConflict,
+    KeyedBatchSent,
+    KeyedBatchStarted,
     MaybeBatchSent,
     MaybeBatchStarted,
     MaybeRerun,
@@ -391,13 +396,54 @@ def _build_signal_obj(
 # --- Send / Start / Batch / Rerun / Signal / Key lookups
 
 
+def _defect_of_a_replay_without_a_key(call: WriteVerb | CallName) -> HorsiesDefect:
+    """A defect for a call with no key that answered the run of an earlier call: the core does that only for a key."""
+    return HorsiesDefect(call.value, 'a call with no key answered the run of an earlier call')
+
+
+def keyed_sent[R](run: R, *, replayed: bool) -> Sent[R] | AlreadySent[R]:
+    """The answer of a keyed send: this call made `run`, or an earlier, equal send did. Pure."""
+    return AlreadySent(run) if replayed else Sent(run)
+
+
+def unkeyed_sent[R](run: R, *, replayed: bool) -> Sent[R]:
+    """The answer of a send with no key, which always makes its run. Pure."""
+    if replayed:
+        raise _defect_of_a_replay_without_a_key(WriteVerb.SEND)
+    return Sent(run)
+
+
+def keyed_started[R](run: R, *, replayed: bool) -> Started[R] | AlreadyStarted[R]:
+    """The answer of a keyed start: this call made `run`, or an earlier, equal start did. Pure."""
+    return AlreadyStarted(run) if replayed else Started(run)
+
+
+def unkeyed_started[R](run: R, *, replayed: bool) -> Started[R]:
+    """The answer of a start with no key, which always makes its run. Pure."""
+    if replayed:
+        raise _defect_of_a_replay_without_a_key(WriteVerb.START)
+    return Started(run)
+
+
+def keyed_rerun[R](run: R, *, replayed: bool) -> Rerun[R] | AlreadyRerun[R]:
+    """The answer of a keyed rerun: this call made `run`, or an earlier, equal rerun did. Pure."""
+    return AlreadyRerun(run) if replayed else Rerun(run)
+
+
+def unkeyed_rerun[R](run: R, *, replayed: bool) -> Rerun[R]:
+    """The answer of a rerun with no key, which always makes its run. Pure."""
+    if replayed:
+        raise _defect_of_a_replay_without_a_key(WriteVerb.RERUN)
+    return Rerun(run)
+
+
 def send_replayed(
     item: wo.SendTaskAnsItem
     | wo.SendTaskBatchAnsItemsItem
     | wo.RepeatAnsRepairedSendTaskAnswerItem
     | wo.RepeatAnsRepairedSendTaskBatchAnswerItemsItem,
 ) -> bool:
-    """Whether the key of a send named the run of an earlier, equal send (`already_sent`). Pure."""
+    """Whether the key of a send named the run of an earlier, equal send . Pure."""
     match item:
         case (
             wo.SendTaskAnsItemSent()
@@ -419,7 +465,7 @@ def start_replayed(
     | wo.RepeatAnsRepairedStartWorkflowAnswerAnswerItem
     | wo.RepeatAnsRepairedStartWorkflowBatchAnswerAnswerItemsItem,
 ) -> bool:
-    """Whether the key of a start named the run of an earlier, equal start (`already_started`). Pure."""
+    """Whether the key of a start named the run of an earlier, equal start . Pure."""
     match item:
         case (
             wo.StartWorkflowAnsAnswerItemStarted()
@@ -485,8 +531,8 @@ def build_send_task_call(
 
 
 def decode_send_task_reply(
-    answered: bool, meta: bytes, values: bytes, task: Task[Any, Any, Any]
-) -> Sent | NotSent | MaybeSent | KeyConflict[AnyTaskRunRef]:
+    answered: bool, meta: bytes, values: bytes, task: Task[Any, Any, Any], *, keyed: bool
+) -> Sent | AlreadySent | NotSent | MaybeSent | KeyConflict[AnyTaskRunRef]:
     if not answered:
         # SAFETY: the call's own decoder gives the narrow reason union of this call.
         return cast('Sent | NotSent | MaybeSent | KeyConflict[AnyTaskRunRef]', failed_write(
@@ -497,9 +543,10 @@ def decode_send_task_reply(
             decoder=lambda r: r,
         ))
 
-    ans = wo.decode_send_task_answer(meta, values)
-    item = ans.item
-    return Sent(task.ref(TaskRunId._from_uuid(item.run)), send_replayed(item))
+    item = wo.decode_send_task_answer(meta, values).item
+    run = task.ref(TaskRunId._from_uuid(item.run))
+    replayed = send_replayed(item)
+    return keyed_sent(run, replayed=replayed) if keyed else unkeyed_sent(run, replayed=replayed)
 
 
 def build_send_batch_call(task: SentTask, items: Sequence[SendItem[Any] | KeyedSendItem[Any]]) -> tuple[bytes, bytes] | BatchItemRefused:
@@ -542,8 +589,8 @@ def build_send_batch_call(task: SentTask, items: Sequence[SendItem[Any] | KeyedS
 
 
 def decode_send_batch_reply(
-    answered: bool, meta: bytes, values: bytes, task: Task[Any, Any, Any]
-) -> BatchSent | NotSent | MaybeBatchSent:
+    answered: bool, meta: bytes, values: bytes, task: Task[Any, Any, Any], *, keyed: bool
+) -> BatchSent | KeyedBatchSent | NotSent | MaybeBatchSent:
     if not answered:
         # SAFETY: the call's own decoder gives the narrow reason union of this call.
         return cast('BatchSent | NotSent | MaybeBatchSent', failed_write(
@@ -553,8 +600,13 @@ def decode_send_batch_reply(
             decoder=lambda r: r,
         ))
 
-    ans = wo.decode_send_task_batch_answer(meta, values)
-    return BatchSent(tuple(Sent(task.ref(TaskRunId._from_uuid(it.run)), send_replayed(it)) for it in ans.items))
+    items = [
+        (task.ref(TaskRunId._from_uuid(it.run)), send_replayed(it))
+        for it in wo.decode_send_task_batch_answer(meta, values).items
+    ]
+    if keyed:
+        return KeyedBatchSent(tuple(keyed_sent(run, replayed=replayed) for run, replayed in items))
+    return BatchSent(tuple(unkeyed_sent(run, replayed=replayed) for run, replayed in items))
 
 
 # SAFETY: `input_val` is the caller's input of any type; `_encoded` refuses a value that cannot cross the wire before the call is built.
@@ -605,8 +657,8 @@ def build_start_workflow_call(
 
 
 def decode_start_workflow_reply(
-    answered: bool, meta: bytes, values: bytes, workflow: WorkflowDefinition
-) -> Started | NotStarted | MaybeStarted | KeyConflict[AnyWorkflowRunRef]:
+    answered: bool, meta: bytes, values: bytes, workflow: WorkflowDefinition, *, keyed: bool
+) -> Started | AlreadyStarted | NotStarted | MaybeStarted | KeyConflict[AnyWorkflowRunRef]:
     if not answered:
         # SAFETY: the call's own decoder gives the narrow reason union of this call.
         return cast('Started | NotStarted | MaybeStarted | KeyConflict[AnyWorkflowRunRef]', failed_write(
@@ -617,9 +669,10 @@ def decode_start_workflow_reply(
             decoder=lambda r: r,
         ))
 
-    ans = wo.decode_start_workflow_answer(meta, values)
-    item = ans.answer.item
-    return Started(workflow.ref(WorkflowRunId._from_uuid(item.run)), start_replayed(item))
+    item = wo.decode_start_workflow_answer(meta, values).answer.item
+    run = workflow.ref(WorkflowRunId._from_uuid(item.run))
+    replayed = start_replayed(item)
+    return keyed_started(run, replayed=replayed) if keyed else unkeyed_started(run, replayed=replayed)
 
 
 def build_start_batch_call(workflow: WorkflowDefinition, items: Sequence[StartItem[Any] | KeyedStartItem[Any]]) -> tuple[bytes, bytes] | BatchItemRefused:
@@ -665,8 +718,8 @@ def build_start_batch_call(workflow: WorkflowDefinition, items: Sequence[StartIt
 
 
 def decode_start_batch_reply(
-    answered: bool, meta: bytes, values: bytes, workflow: WorkflowDefinition
-) -> BatchStarted | NotStarted | MaybeBatchStarted:
+    answered: bool, meta: bytes, values: bytes, workflow: WorkflowDefinition, *, keyed: bool
+) -> BatchStarted | KeyedBatchStarted | NotStarted | MaybeBatchStarted:
     if not answered:
         # SAFETY: the call's own decoder gives the narrow reason union of this call.
         return cast('BatchStarted | NotStarted | MaybeBatchStarted', failed_write(
@@ -676,10 +729,13 @@ def decode_start_batch_reply(
             decoder=lambda r: r,
         ))
 
-    ans = wo.decode_start_workflow_batch_answer(meta, values)
-    return BatchStarted(
-        tuple(Started(workflow.ref(WorkflowRunId._from_uuid(it.run)), start_replayed(it)) for it in ans.answer.items)
-    )
+    items = [
+        (workflow.ref(WorkflowRunId._from_uuid(it.run)), start_replayed(it))
+        for it in wo.decode_start_workflow_batch_answer(meta, values).answer.items
+    ]
+    if keyed:
+        return KeyedBatchStarted(tuple(keyed_started(run, replayed=replayed) for run, replayed in items))
+    return BatchStarted(tuple(unkeyed_started(run, replayed=replayed) for run, replayed in items))
 
 
 def build_signal_call(
@@ -945,7 +1001,7 @@ def rerun_replayed(
     | wo.RepeatAnsRepairedRerunTaskRunAnswer
     | wo.RepeatAnsRepairedRerunWorkflowRunAnswerAnswer,
 ) -> bool:
-    """Whether the key of a rerun named the run of an earlier, equal rerun (`already_rerun`). A repeat of a committed
+    """Whether the key of a rerun named the run of an earlier, equal rerun. A repeat of a committed
     rerun answers what the first call answered: the core gives that in `replayed`."""
     match answer:
         case (
@@ -975,7 +1031,12 @@ def decode_rerun_reply(
     meta: bytes,
     values: bytes,
     source: TaskRunRef[Any, Any, Any] | AnyWorkflowRunRef,
-) -> Rerun | NotRerun | MaybeRerun | KeyConflict[AnyRunRef]:
+    *,
+    keyed: bool,
+) -> Rerun | AlreadyRerun | NotRerun | MaybeRerun | KeyConflict[AnyRunRef]:
+    def rerun_of(run: AnyRunRef, replayed: bool) -> Rerun | AlreadyRerun:
+        return keyed_rerun(run, replayed=replayed) if keyed else unkeyed_rerun(run, replayed=replayed)
+
     def refs_of(ids: RunIds) -> tuple[AnyRunRef, ...]:
         if isinstance(source, TaskRunRef):
             return tuple(_ref_for_rerun_task(source, i._uuid) for i in ids if isinstance(i, TaskRunId))
@@ -996,7 +1057,7 @@ def decode_rerun_reply(
             ))
 
         ans = wo.decode_rerun_task_run_answer(meta, values)
-        return Rerun(_ref_for_rerun_task(source, ans.run), rerun_replayed(ans))
+        return rerun_of(_ref_for_rerun_task(source, ans.run), rerun_replayed(ans))
     if not answered:
         # SAFETY: the call's own decoder gives the narrow reason union of this call.
         return cast('Rerun | NotRerun | MaybeRerun | KeyConflict[AnyRunRef]', failed_write(
@@ -1008,7 +1069,7 @@ def decode_rerun_reply(
         ))
 
     wf_ans = wo.decode_rerun_workflow_run_answer(meta, values).answer
-    return Rerun(_ref_for_rerun_wf(source, wf_ans.run), rerun_replayed(wf_ans))
+    return rerun_of(_ref_for_rerun_wf(source, wf_ans.run), rerun_replayed(wf_ans))
 
 
 def build_run_for_key_call(
@@ -1488,7 +1549,7 @@ def decode_repeat_task_send(raw: object, task: Task[Any, Any, Any]) -> Sent[Any]
     if not isinstance(raw, wo.RepeatAnsRepairedSendTask):
         raise repaired_of_other_call('send', raw)
     item = raw.answer.item
-    return Sent(task.ref(TaskRunId._from_uuid(item.run)), send_replayed(item))
+    return unkeyed_sent(task.ref(TaskRunId._from_uuid(item.run)), replayed=send_replayed(item))
 
 
 # SAFETY: `raw` is the `repaired` answer of the core for a repeat; the `isinstance` check below refuses every class but the repaired answer of a lost start.
@@ -1496,7 +1557,7 @@ def decode_repeat_workflow_start(raw: object, workflow: WorkflowDefinition) -> S
     if not isinstance(raw, wo.RepeatAnsRepairedStartWorkflow):
         raise repaired_of_other_call('start', raw)
     item = raw.answer.answer.item
-    return Started(workflow.ref(WorkflowRunId._from_uuid(item.run)), start_replayed(item))
+    return unkeyed_started(workflow.ref(WorkflowRunId._from_uuid(item.run)), replayed=start_replayed(item))
 
 
 # SAFETY: `raw` is the `repaired` answer of the core for a repeat; the `isinstance` check below refuses every class but the repaired answer of a lost send_batch.
@@ -1504,7 +1565,7 @@ def decode_repeat_task_batch(raw: object, task: Task[Any, Any, Any]) -> BatchSen
     if not isinstance(raw, wo.RepeatAnsRepairedSendTaskBatch):
         raise repaired_of_other_call('send_batch', raw)
     return BatchSent(
-        tuple(Sent(task.ref(TaskRunId._from_uuid(it.run)), send_replayed(it)) for it in raw.answer.items)
+        tuple(unkeyed_sent(task.ref(TaskRunId._from_uuid(it.run)), replayed=send_replayed(it)) for it in raw.answer.items)
     )
 
 
@@ -1513,7 +1574,10 @@ def decode_repeat_wf_batch(raw: object, wf: WorkflowDefinition) -> BatchStarted[
     if not isinstance(raw, wo.RepeatAnsRepairedStartWorkflowBatch):
         raise repaired_of_other_call('start_batch', raw)
     return BatchStarted(
-        tuple(Started(wf.ref(WorkflowRunId._from_uuid(it.run)), start_replayed(it)) for it in raw.answer.answer.items)
+        tuple(
+            unkeyed_started(wf.ref(WorkflowRunId._from_uuid(it.run)), replayed=start_replayed(it))
+            for it in raw.answer.answer.items
+        )
     )
 
 
@@ -1537,14 +1601,16 @@ def decode_repeat_sos(
 def decode_repeat_task_rerun(raw: object, src: TaskRunRef[Any, Any, Any]) -> Rerun[Any]:
     if not isinstance(raw, wo.RepeatAnsRepairedRerunTaskRun):
         raise repaired_of_other_call('rerun of a task run', raw)
-    return Rerun(_ref_for_rerun_task(src, raw.answer.run), rerun_replayed(raw.answer))
+    return unkeyed_rerun(_ref_for_rerun_task(src, raw.answer.run), replayed=rerun_replayed(raw.answer))
 
 
 # SAFETY: `raw` is the `repaired` answer of the core for a repeat; the `isinstance` check below refuses every class but the repaired answer of a lost rerun of a workflow run.
 def decode_repeat_wf_rerun(raw: object, src: AnyWorkflowRunRef) -> Rerun[Any]:
     if not isinstance(raw, wo.RepeatAnsRepairedRerunWorkflowRun):
         raise repaired_of_other_call('rerun of a workflow run', raw)
-    return Rerun(_ref_for_rerun_wf(src, raw.answer.answer.run), rerun_replayed(raw.answer.answer))
+    return unkeyed_rerun(
+        _ref_for_rerun_wf(src, raw.answer.answer.run), replayed=rerun_replayed(raw.answer.answer)
+    )
 
 
 type LostWrite = (

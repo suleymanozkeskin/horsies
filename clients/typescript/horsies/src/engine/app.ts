@@ -2711,6 +2711,26 @@ function parsedRepeatPlan(maybe: ParsedLostWrite<unknown>, ledger: LedgerSlot): 
   return spec.plan as RepeatPlan;
 }
 
+/** Whether the caller of a held verb gives a key: only then can horsies answer the run of an earlier, equal call. */
+function isKeyedVerb(verb: HeldVerb): boolean {
+  switch (verb) {
+    case "SEND_KEYED":
+    case "SEND_BATCH_KEYED":
+    case "START_KEYED":
+    case "START_BATCH_KEYED":
+    case "RERUN_KEYED":
+      return true;
+    case "SEND":
+    case "SEND_BATCH":
+    case "START":
+    case "START_BATCH":
+    case "RERUN":
+    case "SIGNAL":
+    case "SIGNAL_OR_START":
+      return false;
+  }
+}
+
 /** The applied outcomes that the apply of a held verb makes. The answer of a verb reads only these. */
 function appliedKindsOfVerb(verb: HeldVerb): readonly CallAnswerAnsAppliedOutcome["kind"][] {
   switch (verb) {
@@ -2751,6 +2771,7 @@ function appliedKindsOfVerb(verb: HeldVerb): readonly CallAnswerAnsAppliedOutcom
  */
 export function decodeAppliedHeldOutcome(verb: HeldVerb, outcome: CallAnswerAnsAppliedOutcome, refs: WriteRefs): object {
   const subject = "app.heldAnswer";
+  const keyed = isKeyedVerb(verb);
   const taskRef = (uuid: string): AnyTaskRunRef => refs.task(makeTaskRunIdFromUuid(uuid));
 
   const workflowRef = (uuid: string, form?: "GRAPH" | "DURABLE_FUNCTION"): AnyWorkflowRunRef =>
@@ -2762,44 +2783,41 @@ export function decodeAppliedHeldOutcome(verb: HeldVerb, outcome: CallAnswerAnsA
 
   switch (outcome.kind) {
     case "task_sent":
-      return sentOutcome(taskRef(outcome.run), false);
+      return sendAnswer(taskRef(outcome.run), { replayed: false, keyed }, subject);
     case "task_key_replayed":
       return verb === "RERUN_KEYED"
-        ? makeOutcome("RERUN", { run: taskRef(outcome.run), alreadyRerun: true }, undefined, subject)
-        : sentOutcome(taskRef(outcome.run), true);
+        ? rerunAnswer(taskRef(outcome.run), { replayed: true, keyed }, subject)
+        : sendAnswer(taskRef(outcome.run), { replayed: true, keyed }, subject);
     case "task_rerun_applied":
-      return makeOutcome("RERUN", { run: taskRef(outcome.run), alreadyRerun: false }, undefined, subject);
+      return rerunAnswer(taskRef(outcome.run), { replayed: false, keyed }, subject);
     case "task_batch_applied":
-      return batchSentOutcome(outcome.items.map((it) => sentOutcome(taskRef(it.run), it.replayed)));
+      return sendBatchAnswer(
+        outcome.items.map((it) => sendAnswer(taskRef(it.run), { replayed: it.replayed, keyed }, subject)),
+        keyed,
+        subject,
+      );
     case "workflow_started":
-      return makeOutcome("STARTED", { run: workflowRef(outcome.run), alreadyStarted: false }, undefined, subject);
+      return startAnswer(workflowRef(outcome.run), { replayed: false, keyed }, subject);
     case "workflow_key_replayed":
       return verb === "RERUN_KEYED"
-        ? makeOutcome("RERUN", { run: workflowRef(outcome.run), alreadyRerun: true }, undefined, subject)
-        : makeOutcome("STARTED", { run: workflowRef(outcome.run), alreadyStarted: true }, undefined, subject);
+        ? rerunAnswer(workflowRef(outcome.run), { replayed: true, keyed }, subject)
+        : startAnswer(workflowRef(outcome.run), { replayed: true, keyed }, subject);
     case "workflow_rerun_applied":
-      return makeOutcome(
-        "RERUN",
-        { run: workflowRef(outcome.run, locatedFormOf(outcome.form)), alreadyRerun: false },
-        undefined,
+      return rerunAnswer(
+        workflowRef(outcome.run, locatedFormOf(outcome.form)),
+        { replayed: false, keyed },
         subject,
       );
     case "workflow_rerun_key_replayed":
-      return makeOutcome(
-        "RERUN",
-        { run: workflowRef(outcome.run, locatedFormOf(outcome.form)), alreadyRerun: true },
-        undefined,
+      return rerunAnswer(
+        workflowRef(outcome.run, locatedFormOf(outcome.form)),
+        { replayed: true, keyed },
         subject,
       );
     case "workflow_batch_applied":
-      return makeOutcome(
-        "BATCH_STARTED",
-        {
-          answers: outcome.items.map((it) =>
-            makeOutcome("STARTED", { run: workflowRef(it.run), alreadyStarted: it.replayed }, undefined, subject),
-          ),
-        },
-        undefined,
+      return startBatchAnswer(
+        outcome.items.map((it) => startAnswer(workflowRef(it.run), { replayed: it.replayed, keyed }, subject)),
+        keyed,
         subject,
       );
     case "signal_sent":
@@ -3040,12 +3058,49 @@ function appliedOutcome(ans: WireCommandAppliedAns, subject: string): object {
     : makeOutcome("ALREADY_IN_TARGET_STATE", {}, undefined, subject);
 }
 
-function sentOutcome(run: unknown, alreadySent: boolean): object {
-  return makeOutcome("SENT", { run, alreadySent }, undefined, "sent");
+/** What the core says of the run of a write: `replayed` when an earlier, equal call made it; `keyed` when this call has
+ * a key. */
+interface WrittenRunFacts {
+  readonly replayed: boolean;
+  readonly keyed: boolean;
 }
 
-function batchSentOutcome(answers: readonly object[]): object {
-  return makeOutcome("BATCH_SENT", { answers }, undefined, "sent");
+/** `made` with the run that this call made, or `already` with the run of an earlier, equal call. A call with no key
+ * always makes its run: a replay of it is a defect of the core. */
+function writtenRunAnswer(
+  made: "SENT" | "STARTED" | "RERUN",
+  already: "ALREADY_SENT" | "ALREADY_STARTED" | "ALREADY_RERUN",
+  run: unknown,
+  facts: WrittenRunFacts,
+  subject: string,
+): object {
+  if (facts.replayed && !facts.keyed) {
+    throw new HorsiesDefect(subject, "a call with no key answered the run of an earlier call");
+  }
+
+  return makeOutcome(facts.replayed ? already : made, { run }, undefined, subject);
+}
+
+function sendAnswer(run: unknown, facts: WrittenRunFacts, subject: string): object {
+  return writtenRunAnswer("SENT", "ALREADY_SENT", run, facts, subject);
+}
+
+function startAnswer(run: unknown, facts: WrittenRunFacts, subject: string): object {
+  return writtenRunAnswer("STARTED", "ALREADY_STARTED", run, facts, subject);
+}
+
+function rerunAnswer(run: unknown, facts: WrittenRunFacts, subject: string): object {
+  return writtenRunAnswer("RERUN", "ALREADY_RERUN", run, facts, subject);
+}
+
+/** The outcome of a committed send batch from its answers, in input order. */
+function sendBatchAnswer(answers: readonly object[], keyed: boolean, subject: string): object {
+  return makeOutcome(keyed ? "KEYED_BATCH_SENT" : "BATCH_SENT", { answers }, undefined, subject);
+}
+
+/** The outcome of a committed start batch from its answers, in input order. */
+function startBatchAnswer(answers: readonly object[], keyed: boolean, subject: string): object {
+  return makeOutcome(keyed ? "KEYED_BATCH_STARTED" : "BATCH_STARTED", { answers }, undefined, subject);
 }
 
 /** `true` when the key named a run of an earlier, equal rerun. Pure. */
@@ -3089,40 +3144,37 @@ function decodeRepairedWrite(repairedValue: unknown, refs: WriteRefs): object {
     case "send_task": {
       const item = repaired.answer.item;
 
-      return sentOutcome(refs.task(makeTaskRunIdFromUuid(item.run)), item.kind === "replayed");
+      return sendAnswer(refs.task(makeTaskRunIdFromUuid(item.run)), { replayed: item.kind === "replayed", keyed: false }, "app.repeat");
     }
 
     case "send_task_batch":
-      return batchSentOutcome(
+      return sendBatchAnswer(
         repaired.answer.items.map((it) =>
-          sentOutcome(refs.task(makeTaskRunIdFromUuid(it.run)), it.kind === "replayed"),
+          sendAnswer(refs.task(makeTaskRunIdFromUuid(it.run)), { replayed: it.kind === "replayed", keyed: false }, "app.repeat"),
         ),
+        false,
+        "app.repeat",
       );
     case "start_workflow": {
       const item = repaired.answer.answer.item;
 
-      return makeOutcome(
-        "STARTED",
-        { run: refs.workflow(makeWorkflowRunIdFromUuid(item.run)), alreadyStarted: item.kind === "replayed" },
-        undefined,
+      return startAnswer(
+        refs.workflow(makeWorkflowRunIdFromUuid(item.run)),
+        { replayed: item.kind === "replayed", keyed: false },
         "app.repeat",
       );
     }
 
     case "start_workflow_batch":
-      return makeOutcome(
-        "BATCH_STARTED",
-        {
-          answers: repaired.answer.answer.items.map((it) =>
-            makeOutcome(
-              "STARTED",
-              { run: refs.workflow(makeWorkflowRunIdFromUuid(it.run)), alreadyStarted: it.kind === "replayed" },
-              undefined,
-              "app.repeat",
-            ),
+      return startBatchAnswer(
+        repaired.answer.answer.items.map((it) =>
+          startAnswer(
+            refs.workflow(makeWorkflowRunIdFromUuid(it.run)),
+            { replayed: it.kind === "replayed", keyed: false },
+            "app.repeat",
           ),
-        },
-        undefined,
+        ),
+        false,
         "app.repeat",
       );
     case "signal_workflow": {
@@ -3146,19 +3198,17 @@ function decodeRepairedWrite(repairedValue: unknown, refs: WriteRefs): object {
         "app.repeat",
       );
     case "rerun_task_run":
-      return makeOutcome(
-        "RERUN",
-        { run: refs.task(makeTaskRunIdFromUuid(repaired.answer.run)), alreadyRerun: rerunReplayed(repaired.answer) },
-        undefined,
+      return rerunAnswer(
+        refs.task(makeTaskRunIdFromUuid(repaired.answer.run)),
+        { replayed: rerunReplayed(repaired.answer), keyed: false },
         "app.repeat",
       );
     case "rerun_workflow_run": {
       const inner = repaired.answer.answer;
 
-      return makeOutcome(
-        "RERUN",
-        { run: refs.workflow(makeWorkflowRunIdFromUuid(inner.run)), alreadyRerun: rerunReplayed(inner) },
-        undefined,
+      return rerunAnswer(
+        refs.workflow(makeWorkflowRunIdFromUuid(inner.run)),
+        { replayed: rerunReplayed(inner), keyed: false },
         "app.repeat",
       );
     }
@@ -3387,7 +3437,13 @@ export function createHorsiesApp(
 
     const ans = decodeSendTaskAnswer(reply.meta, reply.values);
 
-    return record(sentOutcome(refs.task(makeTaskRunIdFromUuid(ans.item.run)), ans.item.kind === "replayed"));
+    return record(
+      sendAnswer(
+        refs.task(makeTaskRunIdFromUuid(ans.item.run)),
+        { replayed: ans.item.kind === "replayed", keyed: key !== undefined },
+        subject,
+      ),
+    );
   };
 
   /** Starts one workflow run (`start`, `startKeyed`). */
@@ -3490,10 +3546,9 @@ export function createHorsiesApp(
     const item = ans.answer.item;
 
     return record(
-      makeOutcome(
-        "STARTED",
-        { run: refs.workflow(makeWorkflowRunIdFromUuid(item.run)), alreadyStarted: item.kind === "replayed" },
-        undefined,
+      startAnswer(
+        refs.workflow(makeWorkflowRunIdFromUuid(item.run)),
+        { replayed: item.kind === "replayed", keyed: key !== undefined },
         subject,
       ),
     );
@@ -3591,8 +3646,12 @@ export function createHorsiesApp(
     const ans = decodeSendTaskBatchAnswer(reply.meta, reply.values);
 
     return record(
-      batchSentOutcome(
-        ans.items.map((it) => sentOutcome(refs.task(makeTaskRunIdFromUuid(it.run)), it.kind === "replayed")),
+      sendBatchAnswer(
+        ans.items.map((it) =>
+          sendAnswer(refs.task(makeTaskRunIdFromUuid(it.run)), { replayed: it.kind === "replayed", keyed }, subject),
+        ),
+        keyed,
+        subject,
       ),
     );
   };
@@ -3684,19 +3743,11 @@ export function createHorsiesApp(
     const ans = decodeStartWorkflowBatchAnswer(reply.meta, reply.values);
 
     return record(
-      makeOutcome(
-        "BATCH_STARTED",
-        {
-          answers: ans.answer.items.map((it) =>
-            makeOutcome(
-              "STARTED",
-              { run: refs.workflow(makeWorkflowRunIdFromUuid(it.run)), alreadyStarted: it.kind === "replayed" },
-              undefined,
-              subject,
-            ),
-          ),
-        },
-        undefined,
+      startBatchAnswer(
+        ans.answer.items.map((it) =>
+          startAnswer(refs.workflow(makeWorkflowRunIdFromUuid(it.run)), { replayed: it.kind === "replayed", keyed }, subject),
+        ),
+        keyed,
         subject,
       ),
     );
@@ -3947,12 +3998,7 @@ export function createHorsiesApp(
 
       const ans = decodeRerunTaskRunAnswer(reply.meta, reply.values);
 
-      return makeOutcome(
-        "RERUN",
-        { run: refs.task(makeTaskRunIdFromUuid(ans.run)), alreadyRerun: rerunReplayed(ans) },
-        undefined,
-        subject,
-      );
+      return rerunAnswer(refs.task(makeTaskRunIdFromUuid(ans.run)), { replayed: rerunReplayed(ans), keyed }, subject);
     }
 
     const workflowName = knownWorkflowName(source);
@@ -3981,10 +4027,9 @@ export function createHorsiesApp(
 
     const inner = decodeRerunWorkflowRunAnswer(reply.meta, reply.values).answer;
 
-    return makeOutcome(
-      "RERUN",
-      { run: refs.workflow(makeWorkflowRunIdFromUuid(inner.run)), alreadyRerun: rerunReplayed(inner) },
-      undefined,
+    return rerunAnswer(
+      refs.workflow(makeWorkflowRunIdFromUuid(inner.run)),
+      { replayed: rerunReplayed(inner), keyed },
       subject,
     );
   };

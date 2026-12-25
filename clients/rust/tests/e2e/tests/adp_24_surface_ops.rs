@@ -5,11 +5,12 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use horsies::{
-    BatchSendOutcome, BatchStartOutcome, ChangeWaitAnswer, Client, CommandOutcome,
-    DurableRunEndReason, FeedPosition, KeyedBatchSendReason, KeyedBatchStartReason,
-    KeyedRerunOutcome, Once, Origin, PublishedWaitAnswer, RunEndKind, RunFilter, RunId, RunSummary,
-    RunningSteps, SendOutcome, StartOutcome, StepKind, TaskRunEndReason, Timestamp, WaitAnswer,
-    WaitError, WorkflowRunId, WorkflowRunState,
+    BatchStartOutcome, ChangeWaitAnswer, Client, CommandOutcome, DurableRunEndReason, FeedPosition,
+    KeyedBatchItemSent, KeyedBatchItemStarted, KeyedBatchSendOutcome, KeyedBatchSendReason,
+    KeyedBatchStartOutcome, KeyedBatchStartReason, KeyedRerunOutcome, Once, Origin,
+    PublishedWaitAnswer, RunEndKind, RunFilter, RunId, RunSummary, RunningSteps, SendOutcome,
+    StartOutcome, StepKind, TaskRunEndReason, Timestamp, WaitAnswer, WaitError, WorkflowRunId,
+    WorkflowRunState,
 };
 use horsies_e2e::flt_helpers::start_run;
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
@@ -83,22 +84,26 @@ async fn adp_24_batches_keyed_reruns_feed_position_and_registered_workflow() {
     .await;
     // guarantee: S1
     assert!(
-        matches!(batch_outcome, BatchSendOutcome::BatchSent(_)),
+        matches!(batch_outcome, KeyedBatchSendOutcome::KeyedBatchSent(_)),
         "send batch keyed: {batch_outcome:?}"
     );
     let batch = match batch_outcome {
-        BatchSendOutcome::BatchSent(batch) => batch,
+        KeyedBatchSendOutcome::KeyedBatchSent(batch) => batch,
         other => panic!("send batch keyed: {other:?}"),
     };
     // guarantee: S4
     assert!(
-        batch.answers.len() == 2 && batch.answers.iter().all(|answer| !answer.already_sent),
+        batch.answers.len() == 2
+            && batch
+                .answers
+                .iter()
+                .all(|answer| matches!(answer, KeyedBatchItemSent::Sent(_))),
         "{batch:?}"
     );
     let batch_runs: Vec<_> = batch
         .answers
         .iter()
-        .map(|answer| answer.run.clone())
+        .map(|answer| answer.run().clone())
         .collect();
     assert_ne!(batch_runs[0].id(), batch_runs[1].id(), "{batch_runs:?}");
     let replay = app
@@ -109,18 +114,18 @@ async fn adp_24_batches_keyed_reruns_feed_position_and_registered_workflow() {
         .await;
     // guarantee: S4
     assert!(
-        matches!(&replay, BatchSendOutcome::BatchSent(batch) if batch.answers.iter().all(|answer| answer.already_sent)),
+        matches!(&replay, KeyedBatchSendOutcome::KeyedBatchSent(batch) if batch.answers.iter().all(|answer| matches!(answer, KeyedBatchItemSent::AlreadySent(_)))),
         "replay: {replay:?}"
     );
     let replay = match replay {
-        BatchSendOutcome::BatchSent(batch) => batch,
+        KeyedBatchSendOutcome::KeyedBatchSent(batch) => batch,
         other => panic!("replay: {other:?}"),
     };
     assert_eq!(
         replay
             .answers
             .iter()
-            .map(|answer| answer.run.id().clone())
+            .map(|answer| answer.run().id().clone())
             .collect::<Vec<_>>(),
         batch_runs
             .iter()
@@ -216,7 +221,7 @@ async fn adp_24_batches_keyed_reruns_feed_position_and_registered_workflow() {
     })
     .await;
     let start_keyed = match start_keyed {
-        BatchStartOutcome::BatchStarted(starts) => starts,
+        KeyedBatchStartOutcome::KeyedBatchStarted(starts) => starts,
         other => panic!("start batch keyed: {other:?}"),
     };
     assert!(
@@ -224,13 +229,13 @@ async fn adp_24_batches_keyed_reruns_feed_position_and_registered_workflow() {
             && start_keyed
                 .answers
                 .iter()
-                .all(|answer| !answer.already_started),
+                .all(|answer| matches!(answer, KeyedBatchItemStarted::Started(_))),
         "{start_keyed:?}"
     );
     let keyed_runs: Vec<_> = start_keyed
         .answers
         .iter()
-        .map(|answer| answer.run.clone())
+        .map(|answer| answer.run().clone())
         .collect();
     let start_replay = app
         .start_batch_keyed(vec![
@@ -239,21 +244,21 @@ async fn adp_24_batches_keyed_reruns_feed_position_and_registered_workflow() {
         ])
         .await;
     let start_replay = match start_replay {
-        BatchStartOutcome::BatchStarted(starts) => starts,
+        KeyedBatchStartOutcome::KeyedBatchStarted(starts) => starts,
         other => panic!("start replay: {other:?}"),
     };
     assert!(
         start_replay
             .answers
             .iter()
-            .all(|answer| answer.already_started),
+            .all(|answer| matches!(answer, KeyedBatchItemStarted::AlreadyStarted(_))),
         "{start_replay:?}"
     );
     assert_eq!(
         start_replay
             .answers
             .iter()
-            .map(|answer| answer.run.id().clone())
+            .map(|answer| answer.run().id().clone())
             .collect::<Vec<_>>(),
         keyed_runs
             .iter()
@@ -300,16 +305,12 @@ async fn adp_24_batches_keyed_reruns_feed_position_and_registered_workflow() {
         other => panic!("rerun keyed: {other:?}"),
     };
     // guarantee: E11
-    assert!(!rerun.already_rerun, "{rerun:?}");
     assert_ne!(rerun.run.id(), sent.id(), "{rerun:?}");
     let again = match app.rerun_keyed(&sent, rerun_key, "surface: rerun").await {
-        KeyedRerunOutcome::Rerun(rerun) => rerun,
+        KeyedRerunOutcome::AlreadyRerun(again) => again,
         other => panic!("rerun keyed again: {other:?}"),
     };
-    assert!(
-        again.already_rerun && again.run.id() == rerun.run.id(),
-        "{again:?}"
-    );
+    assert!(again.run.id() == rerun.run.id(), "{again:?}");
     let other = match app
         .rerun_keyed(
             &sent,
@@ -321,10 +322,7 @@ async fn adp_24_batches_keyed_reruns_feed_position_and_registered_workflow() {
         KeyedRerunOutcome::Rerun(rerun) => rerun,
         other => panic!("other rerun keyed: {other:?}"),
     };
-    assert!(
-        !other.already_rerun && other.run.id() != rerun.run.id(),
-        "{other:?}"
-    );
+    assert!(other.run.id() != rerun.run.id(), "{other:?}");
     check_task_origin(
         &app,
         &rerun.run,
@@ -443,7 +441,7 @@ async fn adp_24_a_key_conflict_in_a_keyed_batch_answers_batch_item_key_conflict(
     })
     .await
     {
-        BatchSendOutcome::BatchSent(batch) => batch,
+        KeyedBatchSendOutcome::KeyedBatchSent(batch) => batch,
         other => panic!("send batch keyed: {other:?}"),
     };
     let conflict = app
@@ -451,18 +449,20 @@ async fn adp_24_a_key_conflict_in_a_keyed_batch_answers_batch_item_key_conflict(
         .await;
     // guarantee: S1
     assert!(
-        matches!(conflict, BatchSendOutcome::NotSent(_)),
+        matches!(conflict, KeyedBatchSendOutcome::NotSent(_)),
         "conflict: {conflict:?}"
     );
     let conflict = match conflict {
-        BatchSendOutcome::NotSent(KeyedBatchSendReason::BatchItemKeyConflict(conflict)) => conflict,
+        KeyedBatchSendOutcome::NotSent(KeyedBatchSendReason::BatchItemKeyConflict(conflict)) => {
+            conflict
+        }
         other => panic!("conflict reason: {other:?}"),
     };
     assert_eq!(conflict.item, 0, "{conflict:?}");
     // guarantee: S5
     assert_eq!(
         conflict.existing,
-        RunId::Task(first.answers[0].run.id().clone()),
+        RunId::Task(first.answers[0].run().id().clone()),
         "{conflict:?}"
     );
 
@@ -473,7 +473,7 @@ async fn adp_24_a_key_conflict_in_a_keyed_batch_answers_batch_item_key_conflict(
     })
     .await
     {
-        BatchStartOutcome::BatchStarted(batch) => batch,
+        KeyedBatchStartOutcome::KeyedBatchStarted(batch) => batch,
         other => panic!("start batch keyed: {other:?}"),
     };
     let start_conflict = app
@@ -494,7 +494,7 @@ async fn adp_24_a_key_conflict_in_a_keyed_batch_answers_batch_item_key_conflict(
     // guarantee: S5
     assert_eq!(
         start_conflict.existing,
-        RunId::Workflow(first_start.answers[0].run.id().clone()),
+        RunId::Workflow(first_start.answers[0].run().id().clone()),
         "{start_conflict:?}"
     );
 

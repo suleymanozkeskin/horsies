@@ -1,9 +1,9 @@
-//! Tests of the runs that a lost call text names, for each of the eight
-//! subtags.
+//! Tests of what a lost call text says, for each of the eight subtags: the
+//! runs that it names, and whether its call had a key.
 
 use uuid::Uuid;
 
-use super::{runs_of_text, LostCallRuns, LostCallSubtag};
+use super::{key_of_text, runs_of_text, LostCallKey, LostCallRuns, LostCallSubtag};
 use crate::broker::outbox::RunDefinition;
 use crate::broker::registries::WorkflowForm;
 use crate::broker::repeat::{
@@ -16,6 +16,7 @@ use crate::core::history::enqueue::{
 };
 use crate::core::history::identity::uuid7::mint_workflow_id;
 use crate::core::history::rerun::{RerunKey, TaskRerunRequest, WorkflowRerunRequest};
+use crate::core::SendOnce;
 use crate::refusal::{TaskRunId, WorkflowRunId};
 use crate::text_forms::signal::OutcomeUnknownSignal;
 use crate::text_forms::signal_or_start::OutcomeUnknownSignalOrStart;
@@ -337,4 +338,100 @@ fn a_lost_workflow_start_that_names_no_version_is_refused() {
         runs_of_text(&text),
         Err(TextFormError::Malformed { .. })
     ));
+}
+
+fn a_key() -> SendOnce {
+    SendOnce {
+        key: "order-1".to_owned(),
+        keep_micros: None,
+    }
+}
+
+/// The key fact of the texts of a call with the key `once`, one for each
+/// subtag that can have a key or not.
+fn key_facts(once: Option<SendOnce>) -> Vec<(LostCallSubtag, LostCallKey)> {
+    let mut send_item = task_send_item(b"{}");
+    send_item.once = once.clone();
+    let send = prepare_task_send(&send_item, &PrepareSendConfig::default()).expect("prepares");
+    let sends = PreparedTaskSendBatch {
+        total_stored_bytes: send.encoded_input.len(),
+        items: vec![send.clone()],
+    };
+    let mut start_item = WorkflowStartItem::new("wf.runs", Some(1), 2, b"{}".to_vec());
+    start_item.once = once.clone();
+    let start = prepare_workflow_start(&start_item, &PrepareWorkflowStartConfig::default())
+        .expect("prepares");
+    let starts = PreparedWorkflowStartBatch {
+        total_stored_bytes: start.encoded_input.len(),
+        items: vec![start.clone()],
+    };
+    let mut rerun = task_rerun_request(Some(Uuid::from_u128(1)), Some(Uuid::from_u128(2)));
+    rerun.once = once.clone();
+    let form = WorkflowForm::Graph;
+    let texts = [
+        OutcomeUnknownTaskSend { send }.to_text(),
+        OutcomeUnknownTaskSendBatch { batch: sends }.to_text(),
+        OutcomeUnknownWorkflowStart { start, form }.to_text(),
+        OutcomeUnknownWorkflowStartBatch {
+            batch: starts,
+            form,
+        }
+        .to_text(),
+        OutcomeUnknownTaskRerun {
+            request: rerun,
+            task_name: "billing_task".to_owned(),
+        }
+        .to_text(),
+        workflow_rerun(once.map_or(RerunKey::Unkeyed, RerunKey::Keyed)).to_text(),
+    ];
+    texts
+        .into_iter()
+        .map(|text| {
+            let text = text.expect("text");
+            (
+                super::subtag_of_text(&text).expect("a subtag"),
+                key_of_text(&text).expect("a key fact"),
+            )
+        })
+        .collect()
+}
+
+fn workflow_rerun(key: RerunKey) -> LostWorkflowRerun {
+    LostWorkflowRerun {
+        request: WorkflowRerunRequest {
+            command_id: Uuid::from_u128(4),
+            source: WorkflowRunLocation {
+                workflow_run_id: Uuid::from_u128(5),
+                retention_class_id: 2,
+            },
+            operator_reason: "retry".to_owned(),
+            key,
+            trace: None,
+        },
+        definition: crate::broker::outbox::WorkflowDefinition {
+            workflow_name: "wf.rerun".to_owned(),
+            version: 1,
+            form: WorkflowForm::Graph,
+        },
+    }
+}
+
+#[test]
+fn the_text_of_a_lost_call_says_whether_the_call_had_a_key() {
+    let subtags = [
+        LostCallSubtag::TaskSend,
+        LostCallSubtag::TaskSendBatch,
+        LostCallSubtag::WorkflowStart,
+        LostCallSubtag::WorkflowStartBatch,
+        LostCallSubtag::TaskRerun,
+        LostCallSubtag::WorkflowRerun,
+    ];
+    let of_each = |key| subtags.map(|subtag| (subtag, key)).to_vec();
+    assert_eq!(key_facts(Some(a_key())), of_each(LostCallKey::Keyed));
+    assert_eq!(key_facts(None), of_each(LostCallKey::Unkeyed));
+}
+
+#[test]
+fn a_text_that_is_no_lost_call_has_no_key_fact() {
+    assert!(key_of_text("ou_").is_err());
 }

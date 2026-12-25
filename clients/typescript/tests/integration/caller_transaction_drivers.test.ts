@@ -166,11 +166,11 @@ describe("every call of a caller transaction", () => {
             Object.fromEntries(Object.entries(answers).map(([call, answer]) => [call, answer.kind])),
             {
               sentKeyed: "SENT",
-              batchKeyed: "BATCH_SENT",
+              batchKeyed: "KEYED_BATCH_SENT",
               started: "STARTED",
               startedKeyed: "STARTED",
               startBatch: "BATCH_STARTED",
-              startBatchKeyed: "BATCH_STARTED",
+              startBatchKeyed: "KEYED_BATCH_STARTED",
               signaled: "SIGNALED",
               signaledOrStarted: "STARTED_WITH_SIGNAL",
               rerunKeyed: "RERUN",

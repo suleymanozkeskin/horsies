@@ -399,7 +399,7 @@ async function startAndApprove(app: Horsies): Promise<number | undefined> {
 }
 ```
 
-- `app.start(workflow, input, { deadline, delay, priority, retention })` (`deadline` is a `Duration` above 0, not a `Deadline` value as in a send), `startKeyed`, `startBatch`, `startBatchKeyed`: the same outcomes as `send` (`STARTED`, `NOT_STARTED`, `MAYBE_STARTED`, `KEY_CONFLICT`).
+- `app.start(workflow, input, { deadline, delay, priority, retention })` (`deadline` is a `Duration` above 0, not a `Deadline` value as in a send), `startKeyed`, `startBatch`, `startBatchKeyed`: the same outcomes as `send` (`STARTED`, `NOT_STARTED`, `MAYBE_STARTED`; a keyed start also `ALREADY_STARTED` and `KEY_CONFLICT`; `startBatchKeyed` gives `KEYED_BATCH_STARTED`).
 - `app.wait(run, { maxWait })` gives `COMPLETED`, a declared error (by its code), `NOT_COMPLETED`, `STILL_OPEN` or `NOT_READ`. A graph adds `END_JOIN_NOT_MET` to the reasons of `NOT_COMPLETED`.
 - Commands: `app.pause(run, { reason })`, `app.resume`, `app.cancel(run, { runningSteps: "STOP_RUNNING_STEPS", reason })`,
   `app.fail(run, { runningSteps, reason })`, `app.requestEnd(run, { window, reason })`, `app.unblock(run, { quarantine, reason })`, `app.moveToVersion`.

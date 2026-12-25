@@ -15,15 +15,16 @@ use crate::definitions::{
     StartCall, TaskCall, Value,
 };
 use crate::outcomes::{
-    BatchSendOutcome, BatchSentOnCommit, BatchStartOutcome, HeldAnswer, CommandOutcome,
-    HeldKeyedRerun, HeldKeyedBatchSend, HeldKeyedSend, HeldKeyedBatchStart,
-    HeldKeyedStart, EncodedWorkflowRunRef, EndHooksReadAnswer, RequestEndOutcome, FeedReadOutcome,
-    ScheduleFireOutcome, HeldCall, KeyedRerunOutcome, KeyedSendOutcome, KeyedStartOutcome, LiveCheckAnswer,
-    OutboxInstallOutcome, OutputWaitAnswer, PublishedReadAnswer, PublishedWaitAnswer, FeedRegisterOutcome,
-    Repeatable, ReplayAnswer, ReplyWaitAnswer, RerunHeld, RerunOnCommit, RerunOutcome,
-    RunForKeyAnswer, ScheduleCreateOutcome, SendBatchHeld, SendHeld, SendOutcome, SentOnCommit,
-    LimitSetMaxOpenOutcome, SignalHeld, SignalOrStartHeld, SignalOrStartOutcome, SignalOutcome,
-    Signaled, StartBatchHeld, StartHeld, StartOutcome, ChangeWaitAnswer, FeedUnregisterOutcome,
+    BatchSendOutcome, BatchSentOnCommit, BatchStartOutcome, ChangeWaitAnswer, CommandOutcome,
+    EncodedWorkflowRunRef, EndHooksReadAnswer, FeedReadOutcome, FeedRegisterOutcome,
+    FeedUnregisterOutcome, HeldAnswer, HeldCall, HeldKeyedRerun, HeldKeyedBatchSend, HeldKeyedSend,
+    HeldKeyedBatchStart, HeldKeyedStart, KeyedBatchSendOutcome, KeyedBatchStartOutcome,
+    KeyedRerunOutcome, KeyedSendOutcome, KeyedStartOutcome, LimitSetMaxOpenOutcome,
+    LiveCheckAnswer, OutboxInstallOutcome, OutputWaitAnswer, PublishedReadAnswer,
+    PublishedWaitAnswer, Repeatable, ReplayAnswer, ReplyWaitAnswer, RequestEndOutcome, RerunHeld,
+    RerunOnCommit, RerunOutcome, RunForKeyAnswer, ScheduleCreateOutcome, ScheduleFireOutcome,
+    SendBatchHeld, SendHeld, SendOutcome, SentOnCommit, SignalHeld, SignalOrStartHeld,
+    SignalOrStartOutcome, SignalOutcome, Signaled, StartBatchHeld, StartHeld, StartOutcome,
     VersionMoveOutcome, WaitAnswer, WaitError, WorkerStopped,
 };
 use crate::reasons::*;
@@ -998,8 +999,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
     pub async fn start_batch_keyed<S: StartCall>(
         &mut self,
         items: Vec<(S, Once)>,
-    ) -> Result<StartBatchHeld<S::Run, HeldKeyedBatchStart<S::Run>>, TxBatchStartReason>
-    {
+    ) -> Result<StartBatchHeld<S::Run, HeldKeyedBatchStart<S::Run>>, TxBatchStartReason> {
         unimplemented!("API design crate")
     }
     /// The signal finds its run at the apply, so a signal to a run that this transaction starts arrives after
@@ -1066,10 +1066,8 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         &mut self,
         call: TaskCall<In, T, E>,
         key: Once,
-    ) -> Result<
-        SendHeld<TaskRunRef<In, T, E>, HeldKeyedSend<TaskRunRef<In, T, E>>>,
-        OutboxCallReason,
-    > {
+    ) -> Result<SendHeld<TaskRunRef<In, T, E>, HeldKeyedSend<TaskRunRef<In, T, E>>>, OutboxCallReason>
+    {
         unimplemented!("API design crate")
     }
     pub async fn send_batch<In: Value, T: Value, E: HorsiesError>(
@@ -1429,7 +1427,12 @@ impl Schedules {
         unimplemented!("API design crate")
     }
     /// Fires one fire time by hand; the manual fire and the scheduled fire of that time are one run.
-    pub async fn fire(&self, name: &str, fire_time: Timestamp, reason: &str) -> ScheduleFireOutcome {
+    pub async fn fire(
+        &self,
+        name: &str,
+        fire_time: Timestamp,
+        reason: &str,
+    ) -> ScheduleFireOutcome {
         unimplemented!("API design crate")
     }
     pub async fn state(&self, name: &str) -> Result<ScheduleState, ScheduleReadReason> {
@@ -1487,7 +1490,12 @@ pub struct Limits {
 }
 
 impl Limits {
-    pub async fn set_max_open(&self, name: &str, max_open: u32, reason: &str) -> LimitSetMaxOpenOutcome {
+    pub async fn set_max_open(
+        &self,
+        name: &str,
+        max_open: u32,
+        reason: &str,
+    ) -> LimitSetMaxOpenOutcome {
         unimplemented!("API design crate")
     }
     pub async fn state(&self, name: &str) -> Result<RunLimitState, LimitReadReason> {
@@ -1742,8 +1750,7 @@ impl Client {
     pub async fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
         &self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
-    ) -> BatchSendOutcome<TaskRunRef<In, T, E>, KeyedBatchSendReason, LostReply<RepairBySameCall>>
-    {
+    ) -> KeyedBatchSendOutcome<TaskRunRef<In, T, E>> {
         unimplemented!("API design crate")
     }
     /// Starts one workflow run (a durable function or a graph).
@@ -1762,7 +1769,7 @@ impl Client {
     pub async fn start_batch_keyed<S: StartCall>(
         &self,
         items: Vec<(S, Once)>,
-    ) -> BatchStartOutcome<S::Run, KeyedBatchStartReason, LostReply<RepairBySameCall>> {
+    ) -> KeyedBatchStartOutcome<S::Run> {
         unimplemented!("API design crate")
     }
     /// Sends a signal to an open workflow run. A signal with a reply type goes to a durable-function run only.
@@ -1946,7 +1953,10 @@ impl Client {
         unimplemented!("API design crate")
     }
     /// The runs that the run end hooks started.
-    pub async fn end_hooks<W: WorkflowRef>(&self, run: &W) -> Result<EndHooksReadAnswer, ReadReason> {
+    pub async fn end_hooks<W: WorkflowRef>(
+        &self,
+        run: &W,
+    ) -> Result<EndHooksReadAnswer, ReadReason> {
         unimplemented!("API design crate")
     }
     /// The runs that the end hooks of one step started (`step`: a 1-based step number or a node id).

@@ -279,9 +279,9 @@ def build_workflows(
         step_in = work_input(work, 'queued')
         outcome = (send_plain(ctx, work, step_in) if key is None else send_keyed(ctx, work, step_in, once_of(key)))
         match outcome:
-            case horsies.Sent(run=run, already_sent=already_sent):
+            case horsies.Sent(run=run) | horsies.AlreadySent(run=run):
                 send_log.append(SendRecord(sender, work.path, work.palette_task, run))
-                return 'replayed' if already_sent else 'sent'
+                return 'replayed' if isinstance(outcome, horsies.AlreadySent) else 'sent'
             case horsies.KeyConflict():
                 return 'key_conflict'
             case horsies.NotSent(reason=horsies.RunLimitFull()):
@@ -307,9 +307,9 @@ def build_workflows(
                     ctx.start(gen_graph, step_in) if key is None else ctx.start_keyed(gen_graph, step_in, key=once_of(key))
                 )
         match outcome:
-            case horsies.Started(already_started=already_started):
+            case horsies.Started() | horsies.AlreadyStarted():
                 start_log.append(StartRecord(sender, child.path))
-                return 'replayed' if already_started else 'started'
+                return 'replayed' if isinstance(outcome, horsies.AlreadyStarted) else 'started'
             case horsies.KeyConflict(run=_):
                 return 'key_conflict'
             case _:

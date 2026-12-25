@@ -369,7 +369,7 @@ async def test_a_keyed_send_in_a_caller_transaction_is_held_and_after_the_commit
         await _idle(rt)
         first_answer = await rt.app.held_answer(first.call)
         second_answer = await rt.app.held_answer(second.call)
-    assert isinstance(first_answer, horsies.Sent) and not first_answer.already_sent, first_answer
+    assert isinstance(first_answer, horsies.Sent), first_answer
     assert first_answer.run.id == first.run.id, first_answer
     assert isinstance(second_answer, horsies.KeyConflict) and second_answer.run.id == first.run.id, second_answer
 
@@ -561,7 +561,7 @@ async def test_a_second_send_under_one_key_with_another_input_is_a_key_conflict_
         again = await rt.app.send_keyed(_double, 1, key=key)
     assert all(isinstance(c, horsies.KeyConflict) and c.run.id == first.run.id for c in conflicts), conflicts
     assert count == before, 'a conflict writes no run, and it is the same answer each time'
-    assert isinstance(again, horsies.Sent) and again.already_sent and again.run.id == first.run.id, again
+    assert isinstance(again, horsies.AlreadySent) and again.run.id == first.run.id, again
 
 
 # --- a failure of the server inside (SQLSTATE class XX)

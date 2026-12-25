@@ -124,7 +124,11 @@ pub async fn start_cohort_pipeline(
     match outcome {
         KeyedStartOutcome::Started(started) => Ok(StartedCohortRun {
             run_id_text: started.run.id().to_string(),
-            already_started: started.already_started,
+            already_started: false,
+        }),
+        KeyedStartOutcome::AlreadyStarted(already) => Ok(StartedCohortRun {
+            run_id_text: already.run.id().to_string(),
+            already_started: true,
         }),
         KeyedStartOutcome::KeyConflict(conflict) => {
             Err(GenomicsOpsError::CohortStartedWithOtherSamples {

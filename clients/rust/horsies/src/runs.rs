@@ -2944,10 +2944,7 @@ mod partial_eq_tests {
         };
         assert_eq!(event.clone(), event);
 
-        let outcome: SendOutcome<u32, (), ()> = SendOutcome::Sent(Sent {
-            run: 1,
-            already_sent: false,
-        });
+        let outcome: SendOutcome<u32, (), ()> = SendOutcome::Sent(Sent { run: 1 });
         assert_eq!(outcome.clone(), outcome);
         assert_eq!(
             SendOutcome::<u32, (), ()>::MaybeSent(MaybeSent { run: 2, reason: () }),

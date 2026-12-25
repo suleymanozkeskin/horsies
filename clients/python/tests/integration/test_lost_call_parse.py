@@ -256,21 +256,6 @@ async def test_a_lost_rerun_reads_back_with_the_name_of_its_task(db_url: str) ->
         assert (read.run.id, read.run.task_name) == (lost.run.id, 'lost_parse_refuses')
 
 
-def _already_facts(outcome: object) -> list[bool]:  # SAFETY: `outcome` is the outcome of any repeat; the match below names each class that it reads and refuses every other
-    """The `already_...` facts of a repaired write."""
-    match outcome:
-        case horsies.Sent(already_sent=already) | horsies.Started(already_started=already) | horsies.Rerun(already_rerun=already):
-            return [already]
-        case horsies.BatchSent():
-            # SAFETY: the class pattern leaves only the type of the run ref unknown, and no ref is read here
-            return [item.already_sent for item in cast('horsies.BatchSent[object]', outcome).answers]
-        case horsies.BatchStarted():
-            # SAFETY: as above
-            return [item.already_started for item in cast('horsies.BatchStarted[object]', outcome).answers]
-        case _:
-            raise AssertionError(f'the repeat did not repair the call: {outcome!r}')
-
-
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_a_repeat_of_a_committed_call_answers_what_the_first_call_answered(db_url: str) -> None:
@@ -301,7 +286,8 @@ async def test_a_repeat_of_a_committed_call_answers_what_the_first_call_answered
             lost = cast('Any', await write())
             for maybe in (lost, _parsed(lost.to_text())):
                 repaired = await repeat(maybe)
-                assert not any(_already_facts(repaired)), (call, repaired)
+                made = (horsies.Sent, horsies.BatchSent, horsies.Started, horsies.BatchStarted, horsies.Rerun)
+                assert isinstance(repaired, made), (call, repaired)
 
 
 @pytest.mark.integration

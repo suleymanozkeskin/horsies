@@ -728,7 +728,7 @@ async def _execute_commit_burst(
                     {'label': keyed_label},
                     key=horsies.Once(keyed_key, keep=timedelta(hours=1)),
                 )
-                if not isinstance(rep, horsies.Sent):
+                if not isinstance(rep, horsies.AlreadySent):
                     raise RuntimeError(f'Keyed burst replay probe failed for {keyed_key!r}: {rep}')
                 return db_uuid_of(rep.run)
 
@@ -865,7 +865,7 @@ async def _verify_keyed_send_replay(
         {'label': label},
         key=horsies.Once(key, keep=timedelta(hours=1)),
     )
-    if not isinstance(replayed, horsies.Sent):
+    if not isinstance(replayed, horsies.AlreadySent):
         return False, None
     replayed_id = db_uuid_of(replayed.run)
     return replayed_id == expected_task_id, replayed_id
@@ -915,7 +915,7 @@ async def _run_pre_failover_committed_echo(
                 {'label': label},
                 key=horsies.Once(idempotency_key, keep=timedelta(hours=1)),
             )
-            if not isinstance(res, horsies.Sent):
+            if not isinstance(res, horsies.AlreadySent):
                 raise RuntimeError(f'Keyed replay probe failed for {idempotency_key!r}: {res}')
             return db_uuid_of(res.run)
 

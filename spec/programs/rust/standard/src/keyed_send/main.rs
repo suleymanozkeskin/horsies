@@ -20,12 +20,12 @@ pub async fn request_report(
     let call = GenerateReport::call(ReportInput { report_id, format });
     let run = match app.send_keyed(call, key).await {
         KeyedSendOutcome::Sent(sent) => {
-            if sent.already_sent {
-                println!("an earlier equal send made report run {}", sent.run.id());
-            } else {
-                println!("sent report run {}", sent.run.id());
-            }
+            println!("sent report run {}", sent.run.id());
             sent.run
+        }
+        KeyedSendOutcome::AlreadySent(already) => {
+            println!("an earlier equal send made report run {}", already.run.id());
+            already.run
         }
         KeyedSendOutcome::KeyConflict(conflict) => {
             return Err(format!(

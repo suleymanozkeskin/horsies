@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any, Final
+from typing import Final
 
 import pytest
 
@@ -63,15 +63,15 @@ async def test_surface_01_batches_keyed_reruns_feed_position_and_registered_work
         ]
         batch = await when_range_open(lambda: app.send_batch_keyed(prog.surface_echo, keyed_items))
         # guarantee: S1
-        assert isinstance(batch, horsies.BatchSent), batch
+        assert isinstance(batch, horsies.KeyedBatchSent), batch
         # guarantee: S4
-        assert len(batch.answers) == 2 and all(isinstance(a, horsies.Sent) and not a.already_sent for a in batch.answers), batch
+        assert len(batch.answers) == 2 and all(isinstance(a, horsies.Sent) for a in batch.answers), batch
         batch_runs = [a.run for a in batch.answers]
         assert batch_runs[0].id != batch_runs[1].id, batch_runs
         replay = await app.send_batch_keyed(prog.surface_echo, keyed_items)
         # guarantee: S4
-        assert isinstance(replay, horsies.BatchSent), replay
-        assert all(a.already_sent for a in replay.answers), replay
+        assert isinstance(replay, horsies.KeyedBatchSent), replay
+        assert all(isinstance(a, horsies.AlreadySent) for a in replay.answers), replay
         assert [a.run.id for a in replay.answers] == [r.id for r in batch_runs], replay
         listed = await app.ops.list_runs(horsies.RunFilter.open_task_runs(), page_size=100)
         assert isinstance(listed, horsies.Found), listed
@@ -106,12 +106,12 @@ async def test_surface_01_batches_keyed_reruns_feed_position_and_registered_work
             horsies.KeyedStartItem(Label(label='start-k2'), key=horsies.Once.forever('surface-start-key-2')),
         ]
         start_keyed = await when_range_open(lambda: app.start_batch_keyed(prog.surface_quick, keyed_starts))
-        assert isinstance(start_keyed, horsies.BatchStarted), start_keyed
-        assert len(start_keyed.answers) == 2 and all(not a.already_started for a in start_keyed.answers), start_keyed
+        assert isinstance(start_keyed, horsies.KeyedBatchStarted), start_keyed
+        assert len(start_keyed.answers) == 2 and all(isinstance(a, horsies.Started) for a in start_keyed.answers), start_keyed
         keyed_runs = [a.run for a in start_keyed.answers]
         start_replay = await app.start_batch_keyed(prog.surface_quick, keyed_starts)
-        assert isinstance(start_replay, horsies.BatchStarted), start_replay
-        assert all(a.already_started for a in start_replay.answers), start_replay
+        assert isinstance(start_replay, horsies.KeyedBatchStarted), start_replay
+        assert all(isinstance(a, horsies.AlreadyStarted) for a in start_replay.answers), start_replay
         assert [a.run.id for a in start_replay.answers] == [r.id for r in keyed_runs], start_replay
         assert await wait_done(app, keyed_runs[0]) == horsies.Completed(Done(label='start-k1'))
         assert await wait_done(app, keyed_runs[1]) == horsies.Completed(Done(label='start-k2'))
@@ -126,12 +126,11 @@ async def test_surface_01_batches_keyed_reruns_feed_position_and_registered_work
         # guarantee: E11
         assert isinstance(rerun, horsies.Rerun), rerun
         assert rerun.run.id != sent.run.id, rerun
-        assert not rerun.already_rerun, rerun
         again = await app.rerun_keyed(sent.run, reason='surface: rerun', key=rerun_key)
-        assert isinstance(again, horsies.Rerun), again
-        assert again.already_rerun and again.run.id == rerun.run.id, again
+        assert isinstance(again, horsies.AlreadyRerun), again
+        assert again.run.id == rerun.run.id, again
         other = await app.rerun_keyed(sent.run, reason='surface: rerun again', key=horsies.Once.forever('surface-rerun-key-2'))
-        assert isinstance(other, horsies.Rerun) and not other.already_rerun and other.run.id != rerun.run.id, other
+        assert isinstance(other, horsies.Rerun) and other.run.id != rerun.run.id, other
         rerun_state = await app.state(rerun.run)
         assert isinstance(rerun_state, horsies.Found), rerun_state
         # guarantee: E11
@@ -179,7 +178,7 @@ async def test_surface_01_a_key_conflict_in_a_keyed_batch_answers_batch_item_key
         first = await when_range_open(
             lambda: app.send_batch_keyed(prog.surface_echo, [horsies.KeyedSendItem(Label(label='first'), key=key)])
         )
-        assert isinstance(first, horsies.BatchSent), first
+        assert isinstance(first, horsies.KeyedBatchSent), first
         conflict = await app.send_batch_keyed(
             prog.surface_echo, [horsies.KeyedSendItem(Label(label='second'), key=key)]
         )
@@ -196,7 +195,7 @@ async def test_surface_01_a_key_conflict_in_a_keyed_batch_answers_batch_item_key
                 prog.surface_quick, [horsies.KeyedStartItem(Label(label='first'), key=start_key)]
             )
         )
-        assert isinstance(first_start, horsies.BatchStarted), first_start
+        assert isinstance(first_start, horsies.KeyedBatchStarted), first_start
         start_conflict = await app.start_batch_keyed(
             prog.surface_quick, [horsies.KeyedStartItem(Label(label='second'), key=start_key)]
         )

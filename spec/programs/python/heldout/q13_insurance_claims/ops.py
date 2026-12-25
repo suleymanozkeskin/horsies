@@ -3,6 +3,7 @@ from datetime import timedelta
 
 from horsies import (
     AlreadyInTargetState,
+    AlreadyRerun,
     Applied,
     AsyncHorsies,
     Err,
@@ -83,8 +84,10 @@ async def rerun_failed_claim(
     rerun_key = Once(f"rerun:{source_id.to_text()}", keep=RERUN_KEY_KEEP)
     for _ in range(SAME_CALL_TRIES):
         match await app.rerun_keyed(source_ref, reason=reason, key=rerun_key):
-            case Rerun(run=new_ref, already_rerun=already_rerun):
-                return await _confirm_rerun_lineage(app, new_ref.id, source_id, already_rerun)
+            case Rerun(run=new_ref):
+                return await _confirm_rerun_lineage(app, new_ref.id, source_id, False)
+            case AlreadyRerun(run=new_ref):
+                return await _confirm_rerun_lineage(app, new_ref.id, source_id, True)
             case KeyConflict(run=other_run):
                 # KeyConflict is a failed rerun for the operator here too.
                 return OperatorActionFailed(

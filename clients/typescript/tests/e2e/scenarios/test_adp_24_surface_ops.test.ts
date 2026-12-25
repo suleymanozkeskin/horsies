@@ -108,15 +108,15 @@ describe("ADP-24 the feature surface", () => {
           const batch = await harness.whenRangeOpen(() => app.sendBatchKeyed(prog.surfaceEcho, keyedItems));
 
           // guarantee: S1
-          assert.equal(batch.kind, "BATCH_SENT", JSON.stringify(batch));
+          assert.equal(batch.kind, "KEYED_BATCH_SENT", JSON.stringify(batch));
 
-          if (batch.kind !== "BATCH_SENT") {
+          if (batch.kind !== "KEYED_BATCH_SENT") {
             throw new Error(JSON.stringify(batch));
           }
 
           // guarantee: S4
           assert.ok(
-            batch.answers.length === 2 && batch.answers.every((a) => !a.alreadySent),
+            batch.answers.length === 2 && batch.answers.every((a) => a.kind === "SENT"),
             JSON.stringify(batch),
           );
           const batchRuns = batch.answers.map((answer) => answer.run);
@@ -124,14 +124,14 @@ describe("ADP-24 the feature surface", () => {
           assert.notEqual(batchRuns[0]?.id.toText(), batchRuns[1]?.id.toText());
           const replay = await app.sendBatchKeyed(prog.surfaceEcho, keyedItems);
 
-          assert.equal(replay.kind, "BATCH_SENT", JSON.stringify(replay));
+          assert.equal(replay.kind, "KEYED_BATCH_SENT", JSON.stringify(replay));
 
-          if (replay.kind !== "BATCH_SENT") {
+          if (replay.kind !== "KEYED_BATCH_SENT") {
             throw new Error(JSON.stringify(replay));
           }
 
           // guarantee: S4
-          assert.ok(replay.answers.every((a) => a.alreadySent), JSON.stringify(replay));
+          assert.ok(replay.answers.every((a) => a.kind === "ALREADY_SENT"), JSON.stringify(replay));
           assert.deepEqual(
             replay.answers.map((answer) => answer.run.id.toText()),
             batchRuns.map((run) => run.id.toText()),
@@ -208,26 +208,26 @@ describe("ADP-24 the feature surface", () => {
 
           const startKeyed = await harness.whenRangeOpen(() => app.startBatchKeyed(prog.surfaceQuick, keyedStarts));
 
-          assert.equal(startKeyed.kind, "BATCH_STARTED", JSON.stringify(startKeyed));
+          assert.equal(startKeyed.kind, "KEYED_BATCH_STARTED", JSON.stringify(startKeyed));
 
-          if (startKeyed.kind !== "BATCH_STARTED") {
+          if (startKeyed.kind !== "KEYED_BATCH_STARTED") {
             throw new Error(JSON.stringify(startKeyed));
           }
 
           assert.ok(
-            startKeyed.answers.length === 2 && startKeyed.answers.every((a) => !a.alreadyStarted),
+            startKeyed.answers.length === 2 && startKeyed.answers.every((a) => a.kind === "STARTED"),
             JSON.stringify(startKeyed),
           );
           const keyedRuns = startKeyed.answers.map((answer) => answer.run);
           const startReplay = await app.startBatchKeyed(prog.surfaceQuick, keyedStarts);
 
-          assert.equal(startReplay.kind, "BATCH_STARTED", JSON.stringify(startReplay));
+          assert.equal(startReplay.kind, "KEYED_BATCH_STARTED", JSON.stringify(startReplay));
 
-          if (startReplay.kind !== "BATCH_STARTED") {
+          if (startReplay.kind !== "KEYED_BATCH_STARTED") {
             throw new Error(JSON.stringify(startReplay));
           }
 
-          assert.ok(startReplay.answers.every((a) => a.alreadyStarted), JSON.stringify(startReplay));
+          assert.ok(startReplay.answers.every((a) => a.kind === "ALREADY_STARTED"), JSON.stringify(startReplay));
           assert.deepEqual(
             startReplay.answers.map((answer) => answer.run.id.toText()),
             keyedRuns.map((run) => run.id.toText()),
@@ -262,16 +262,15 @@ describe("ADP-24 the feature surface", () => {
           }
 
           assert.notEqual(rerun.run.id.toText(), sent.run.id.toText(), JSON.stringify(rerun));
-          assert.equal(rerun.alreadyRerun, false, JSON.stringify(rerun));
           const again = await app.rerunKeyed(sent.run, { reason: "surface: rerun", key: rerunKey });
 
-          assert.equal(again.kind, "RERUN", JSON.stringify(again));
+          assert.equal(again.kind, "ALREADY_RERUN", JSON.stringify(again));
 
-          if (again.kind !== "RERUN") {
+          if (again.kind !== "ALREADY_RERUN") {
             throw new Error(JSON.stringify(again));
           }
 
-          assert.ok(again.alreadyRerun && again.run.id.toText() === rerun.run.id.toText(), JSON.stringify(again));
+          assert.ok(again.run.id.toText() === rerun.run.id.toText(), JSON.stringify(again));
 
           const other = await app.rerunKeyed(sent.run, {
 
@@ -286,7 +285,7 @@ describe("ADP-24 the feature surface", () => {
           }
 
           assert.ok(
-            !other.alreadyRerun && other.run.id.toText() !== rerun.run.id.toText(),
+            other.run.id.toText() !== rerun.run.id.toText(),
             JSON.stringify(other),
           );
           const rerunState = await app.state(rerun.run);
@@ -406,9 +405,9 @@ describe("ADP-24 the feature surface", () => {
             app.sendBatchKeyed(prog.surfaceEcho, [{ input: { label: "first" }, key }])
           );
 
-          assert.equal(first.kind, "BATCH_SENT", JSON.stringify(first));
+          assert.equal(first.kind, "KEYED_BATCH_SENT", JSON.stringify(first));
 
-          if (first.kind !== "BATCH_SENT") {
+          if (first.kind !== "KEYED_BATCH_SENT") {
             throw new Error(JSON.stringify(first));
           }
 
@@ -441,9 +440,9 @@ describe("ADP-24 the feature surface", () => {
             app.startBatchKeyed(prog.surfaceQuick, [{ input: { label: "first" }, key: startKey }])
           );
 
-          assert.equal(firstStart.kind, "BATCH_STARTED", JSON.stringify(firstStart));
+          assert.equal(firstStart.kind, "KEYED_BATCH_STARTED", JSON.stringify(firstStart));
 
-          if (firstStart.kind !== "BATCH_STARTED") {
+          if (firstStart.kind !== "KEYED_BATCH_STARTED") {
             throw new Error(JSON.stringify(firstStart));
           }
 

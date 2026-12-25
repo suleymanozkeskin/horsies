@@ -428,12 +428,12 @@ async def test_once_forever_and_window_expiry_on_clock_advance(db_url: str) -> N
     async with await _open_rt(db_url) as rt:
         k_forever = horsies.Once.forever('forever-k1')
         s1 = await rt.app.send_keyed(_int_double, 4, key=k_forever)
-        assert isinstance(s1, horsies.Sent) and not s1.already_sent
+        assert isinstance(s1, horsies.Sent)
         await _idle(rt)
 
         k_timed = horsies.Once('timed-k1', keep=timedelta(minutes=5))
         t1 = await rt.app.send_keyed(_int_double, 5, key=k_timed)
-        assert isinstance(t1, horsies.Sent) and not t1.already_sent
+        assert isinstance(t1, horsies.Sent)
         await _idle(rt)
 
         # Advance past timed window (and 30 days) -> timed key expires, forever key stays kept.
@@ -441,11 +441,11 @@ async def test_once_forever_and_window_expiry_on_clock_advance(db_url: str) -> N
         await _idle(rt)
 
         s2 = await rt.app.send_keyed(_int_double, 4, key=k_forever)
-        assert isinstance(s2, horsies.Sent) and s2.already_sent
+        assert isinstance(s2, horsies.AlreadySent)
         assert s2.run.id == s1.run.id
 
         t2 = await rt.app.send_keyed(_int_double, 6, key=k_timed)
-        assert isinstance(t2, horsies.Sent) and not t2.already_sent
+        assert isinstance(t2, horsies.Sent)
         assert t2.run.id != t1.run.id
 
 

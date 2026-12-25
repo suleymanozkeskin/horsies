@@ -27,8 +27,15 @@ meaning = "The call failed with `error` (a reason). Also what a body returns to 
 verb = "send"
 fact = "happened"
 params = ["R"]
-fields = { run = "R", already_sent = "bool" }
-meaning = "The send committed. already_sent is true when the key named a run of an earlier, equal send."
+fields = { run = "R" }
+meaning = "The send committed: this call made the run."
+
+[outcome.AlreadySent]
+verb = "send_keyed"
+fact = "other"
+params = ["R"]
+fields = { run = "R" }
+meaning = "Keyed calls only: an earlier, equal send made run. This call wrote nothing, and its options had no effect. A run that an earlier call made has its own outcome, not a boolean field."
 
 [outcome.NotSent]
 verb = "send"
@@ -58,6 +65,13 @@ params = ["R"]
 fields = { answers = "list of Sent[R], one per item in input order" }
 meaning = "Every item of the batch committed in one transaction."
 
+[outcome.KeyedBatchSent]
+verb = "send_batch_keyed"
+fact = "happened"
+params = ["R"]
+fields = { answers = "list of Sent[R] or AlreadySent[R], one per item in input order" }
+meaning = "Every item of the keyed batch has its run: this call made it, or an earlier, equal call did."
+
 [outcome.MaybeBatchSent]
 verb = "send_batch"
 fact = "maybe"
@@ -69,8 +83,15 @@ meaning = "The batch may have committed. runs are the runs it has if it exists. 
 verb = "start"
 fact = "happened"
 params = ["R"]
-fields = { run = "R", already_started = "bool" }
-meaning = "The start committed. already_started is true when the key named a run of an earlier, equal start."
+fields = { run = "R" }
+meaning = "The start committed: this call made the run."
+
+[outcome.AlreadyStarted]
+verb = "start_keyed"
+fact = "other"
+params = ["R"]
+fields = { run = "R" }
+meaning = "Keyed calls only: an earlier, equal start made run. This call wrote nothing, and its options had no effect. A run that an earlier call made has its own outcome, not a boolean field."
 
 [outcome.NotStarted]
 verb = "start"
@@ -92,6 +113,13 @@ fact = "happened"
 params = ["R"]
 fields = { answers = "list of Started[R], one per item in input order" }
 meaning = "Every item of the batch committed in one transaction."
+
+[outcome.KeyedBatchStarted]
+verb = "start_batch_keyed"
+fact = "happened"
+params = ["R"]
+fields = { answers = "list of Started[R] or AlreadyStarted[R], one per item in input order" }
+meaning = "Every item of the keyed batch has its run: this call made it, or an earlier, equal call did."
 
 [outcome.MaybeBatchStarted]
 verb = "start_batch"
@@ -153,8 +181,15 @@ meaning = "The call may have committed. After a lost reply (retry SAME_CALL_AGAI
 verb = "rerun"
 fact = "happened"
 params = ["R"]
-fields = { run = "R (the new run)", already_rerun = "bool" }
-meaning = "The rerun committed. already_rerun is true when the key named an earlier, equal rerun."
+fields = { run = "R (the new run)" }
+meaning = "The rerun committed: this call made the run."
+
+[outcome.AlreadyRerun]
+verb = "rerun_keyed"
+fact = "other"
+params = ["R"]
+fields = { run = "R (the run of the earlier rerun)" }
+meaning = "Keyed calls only: an earlier, equal rerun made run. This call wrote nothing. A run that an earlier call made has its own outcome, not a boolean field."
 
 [outcome.NotRerun]
 verb = "rerun"

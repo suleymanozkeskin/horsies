@@ -13,11 +13,12 @@ use crate::definitions::{
 };
 use crate::outcomes::{
     BatchSendOutcome, BatchStartOutcome, CommandApplied, CommandOutcome, EndRequestAnswer,
-    RequestEndOutcome, KeyedSendOutcome, KeyedSent, KeyedStartOutcome, KeyedStarted,
-    MaybeBatchSent, MaybeBatchStarted, MaybeSent, MaybeSignaled, MaybeSignaledOrStarted,
-    MaybeStarted, NoWaitRepeatable, NotCompleted, OutcomeKind, PublishedReadAnswer, ReplyNotComing,
-    SendOutcome, Sent, SignalOrStartOutcome, SignalOutcome, Signaled, SignaledOrStarted,
-    StartOutcome, Started, StepError, StepOutcome, VersionMoveOutcome, VersionMoveRecorded,
+    KeyedBatchSendOutcome, KeyedBatchStartOutcome, KeyedSendOutcome, KeyedSent, KeyedStartOutcome,
+    KeyedStarted, MaybeBatchSent, MaybeBatchStarted, MaybeSent, MaybeSignaled,
+    MaybeSignaledOrStarted, MaybeStarted, NoWaitRepeatable, NotCompleted, OutcomeKind,
+    PublishedReadAnswer, ReplyNotComing, RequestEndOutcome, SendOutcome, Sent,
+    SignalOrStartOutcome, SignalOutcome, Signaled, SignaledOrStarted, StartOutcome, Started,
+    StepError, StepOutcome, VersionMoveOutcome, VersionMoveRecorded,
 };
 use crate::reasons::*;
 use crate::runs::{
@@ -84,11 +85,7 @@ impl NoWaitApp {
     pub async fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
         &self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
-    ) -> BatchSendOutcome<
-        TaskRunRef<In, T, E>,
-        NoWaitKeyedBatchSendReason,
-        LostReply<RepairBySameCall>,
-    > {
+    ) -> KeyedBatchSendOutcome<TaskRunRef<In, T, E>, NoWaitKeyedBatchSendReason> {
         unimplemented!("API design crate")
     }
     pub async fn start<S: StartCall>(&self, call: S) -> StartOutcome<S::Run, NoWaitStartReason> {
@@ -112,7 +109,7 @@ impl NoWaitApp {
     pub async fn start_batch_keyed<S: StartCall>(
         &self,
         items: Vec<(S, Once)>,
-    ) -> BatchStartOutcome<S::Run, NoWaitKeyedBatchStartReason, LostReply<RepairBySameCall>> {
+    ) -> KeyedBatchStartOutcome<S::Run, NoWaitKeyedBatchStartReason> {
         unimplemented!("API design crate")
     }
     /// Sends a signal to an open workflow run. A signal with a reply type goes to a durable-function run only.

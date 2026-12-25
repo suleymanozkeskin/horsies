@@ -1447,7 +1447,7 @@ async fn surface_02_held_answer_reports_pending_rollback_apply_and_refusal() {
         matches!(
             &applied,
             HeldAnswer::Resolved(KeyedSendOutcome::Sent(sent))
-                if !sent.already_sent && sent.run.id() == held.run.id()
+                if sent.run.id() == held.run.id()
         ),
         "{applied:?}"
     );

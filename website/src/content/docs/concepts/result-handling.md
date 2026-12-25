@@ -147,8 +147,8 @@ async def main() -> None:
 
     async with app:
         match await app.send(echo, "hello"):
-            case Sent(run, already_sent=already_sent):
-                print("sent, already_sent:", already_sent)
+            case Sent(run):
+                print("sent:", run.task_name)
             case NotSent(reason):
                 raise SystemExit(f"not sent: {reason.code}")
             case MaybeSent() as maybe:
@@ -188,7 +188,7 @@ check passed: 1 definitions, 0 builders
 [DEFAULT] retry (task echo): none (at most one attempt)
 [DEFAULT] retention (task echo): 7 days
 [DEFAULT] cancel_grace (task echo): 5 s
-sent, already_sent: False
+sent: echo
 completed: hello
 not sent: COUNT_OUT_OF_RANGE | AFTER_CALL_CHANGE | change the call
 subject: ReasonSubject(call=<CallName.SEND: 'SEND'>, target=None)
@@ -199,7 +199,7 @@ subject: ReasonSubject(call=<CallName.SEND: 'SEND'>, target=None)
 - Match every outcome of a write. A call whose result is dropped hides the third fact.
 - Never answer `MaybeSent` by sending again with no key. Use `app.repeat(maybe)`, or send with a key and repeat the same call. See [Sending Tasks](/horsies/tasks/sending-tasks/).
 - A reason with `retry` `NEVER` or `AFTER_CALL_CHANGE` is a fact about the call or the target. Log it and stop.
-- The `Maybe...` of a call stores with `to_text()` and reads back with the `parse_lost_*` method of the definition (`parse_lost_send`, `parse_lost_start`). A lost signal, batch or rerun reads back with `horsies.parse_lost_call(text)`. The text holds the input of the call: treat it as private data. Only a lost reply has a text: a `Maybe...` with `OutcomeUnknowable` (from `app.repeat` and `app.held_answer`) has no `to_text()` for a type checker, and the call is a defect.
+- The `Maybe...` of a call stores with `to_text()` and reads back with the `parse_lost_*` method of the definition (`parse_lost_send`, `parse_lost_start`). A lost signal, batch or rerun reads back with `horsies.parse_lost_call(text)`. The text holds the input of the call: treat it as private data. A call with a key is repaired by the same call again, so a parse call refuses its text with `TEXT_OF_ANOTHER_KIND`. Only a lost reply has a text: a `Maybe...` with `OutcomeUnknowable` (from `app.repeat` and `app.held_answer`) has no `to_text()` for a type checker, and the call is a defect.
 
 ## Next Steps
 

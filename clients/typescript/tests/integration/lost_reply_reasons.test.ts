@@ -297,17 +297,16 @@ describe("lost reply retry reasons", () => {
 
           assert.equal(lost.reason.retry, "SAME_CALL_AGAIN");
 
-          const again = assertKind(await rerunKeyed(lostUntilGiveUp), "RERUN");
+          const again = assertKind(await rerunKeyed(lostUntilGiveUp), "ALREADY_RERUN");
 
           assert.equal(again.run.id.toText(), lost.run.id.toText());
-          assert.equal(again.alreadyRerun, true);
 
           // The run of the task ends here, so the run limit has a place for the next rerun, and only one: the call that
           // loses its reply once finds the run that it made.
           assertDone(await rt.runUntilIdle({ maxItems: 200 }));
           rt.loseNextReply("RERUN");
 
-          assert.equal(assertKind(await rerunKeyed(lostOnce), "RERUN").alreadyRerun, false);
+          ignore(assertKind(await rerunKeyed(lostOnce), "RERUN"));
         }
       } finally {
         await rt.close();

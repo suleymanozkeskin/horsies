@@ -32,13 +32,8 @@ pub async fn send_receipt(
     let key = Once::keep(format!("receipt-{}", body.order_id), Duration::from_secs(24 * 3_600));
     let call = SendReceipt::call(body.order_id);
     match app.send_keyed(call, key).await {
-        KeyedSendOutcome::Sent(sent) => {
-            if sent.already_sent {
-                (StatusCode::OK, sent.run.id().to_string())
-            } else {
-                (StatusCode::ACCEPTED, sent.run.id().to_string())
-            }
-        }
+        KeyedSendOutcome::Sent(sent) => (StatusCode::ACCEPTED, sent.run.id().to_string()),
+        KeyedSendOutcome::AlreadySent(already) => (StatusCode::OK, already.run.id().to_string()),
         KeyedSendOutcome::KeyConflict(conflict) => (
             StatusCode::CONFLICT,
             format!("another request holds the key: {}", conflict.run.id()),
@@ -59,8 +54,8 @@ pub fn router(app: Arc<Client>) -> Router {
 }
 ```
 
-- `KeyedSendOutcome::Sent(sent)` holds the typed run in `sent.run` and `sent.already_sent`: `false` for the first
-  commit of the call, `true` when the same request found the existing run.
+- `KeyedSendOutcome::Sent(sent)` holds the typed run that this call made, in `sent.run`.
+- `KeyedSendOutcome::AlreadySent(already)` holds the run that an earlier, equal send made. This call wrote nothing.
 - `KeyedSendOutcome::KeyConflict(conflict)` is another request with the same key. Nothing was written. The route
   answers 409 and names the run that holds the key.
 - `KeyedSendOutcome::NotSent(reason)` wrote nothing. `reason.retry()` says what must change before a second call can

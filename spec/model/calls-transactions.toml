@@ -10,7 +10,7 @@
 # at once.
 # A call is identified by its pre-assigned run id: two calls with the same run id are the same call by definition.
 # A repaired keyed send or start answers what its first call answered (Sent or Started with the first limit
-# disposition, already_sent / already_started false); the first answer is stored with the run and never rebuilt from
+# disposition, never AlreadySent or AlreadyStarted); the first answer is stored with the run and never rebuilt from
 # queue state. The caller transaction status is read first: aborted answers CallNotCommitted; a status that cannot be
 # known answers OutcomeUnknowable. A rerun of a database step carries the step lineage (parent run and step) like the
 # other held verbs.
@@ -469,25 +469,25 @@ type = "HeldKeyedRerun"
 outcomes = ["Sent", { name = "NotSent", reasons = ["RunLimitFull", "IdRangeClosed", "ValueErased", "ApplyRefused"] }, { name = "MaybeSent", reasons = ["OutcomeUnknowable"] }]
 
 [held_answer.send_keyed]
-outcomes = ["Sent", "KeyConflict", { name = "NotSent", reasons = ["RunLimitFull", "IdRangeClosed", "ValueErased", "ApplyRefused"] }, { name = "MaybeSent", reasons = ["OutcomeUnknowable"] }]
+outcomes = ["Sent", "AlreadySent", "KeyConflict", { name = "NotSent", reasons = ["RunLimitFull", "IdRangeClosed", "ValueErased", "ApplyRefused"] }, { name = "MaybeSent", reasons = ["OutcomeUnknowable"] }]
 
 [held_answer.send_batch]
 outcomes = ["BatchSent", { name = "NotSent", reasons = ["BatchItemRunLimitFull", "IdRangeClosed", "ValueErased", "ApplyRefused"] }, { name = "MaybeBatchSent", reasons = ["OutcomeUnknowable"] }]
 
 [held_answer.send_batch_keyed]
-outcomes = ["BatchSent", { name = "NotSent", reasons = ["BatchItemKeyConflict", "BatchItemRunLimitFull", "IdRangeClosed", "ValueErased", "ApplyRefused"] }, { name = "MaybeBatchSent", reasons = ["OutcomeUnknowable"] }]
+outcomes = ["KeyedBatchSent", { name = "NotSent", reasons = ["BatchItemKeyConflict", "BatchItemRunLimitFull", "IdRangeClosed", "ValueErased", "ApplyRefused"] }, { name = "MaybeBatchSent", reasons = ["OutcomeUnknowable"] }]
 
 [held_answer.start]
 outcomes = ["Started", { name = "NotStarted", reasons = ["RunLimitFull", "IdRangeClosed", "ValueErased", "ApplyRefused"] }, { name = "MaybeStarted", reasons = ["OutcomeUnknowable"] }]
 
 [held_answer.start_keyed]
-outcomes = ["Started", "KeyConflict", { name = "NotStarted", reasons = ["RunLimitFull", "IdRangeClosed", "ValueErased", "ApplyRefused"] }, { name = "MaybeStarted", reasons = ["OutcomeUnknowable"] }]
+outcomes = ["Started", "AlreadyStarted", "KeyConflict", { name = "NotStarted", reasons = ["RunLimitFull", "IdRangeClosed", "ValueErased", "ApplyRefused"] }, { name = "MaybeStarted", reasons = ["OutcomeUnknowable"] }]
 
 [held_answer.start_batch]
 outcomes = ["BatchStarted", { name = "NotStarted", reasons = ["BatchItemRunLimitFull", "IdRangeClosed", "ValueErased", "ApplyRefused"] }, { name = "MaybeBatchStarted", reasons = ["OutcomeUnknowable"] }]
 
 [held_answer.start_batch_keyed]
-outcomes = ["BatchStarted", { name = "NotStarted", reasons = ["BatchItemKeyConflict", "BatchItemRunLimitFull", "IdRangeClosed", "ValueErased", "ApplyRefused"] }, { name = "MaybeBatchStarted", reasons = ["OutcomeUnknowable"] }]
+outcomes = ["KeyedBatchStarted", { name = "NotStarted", reasons = ["BatchItemKeyConflict", "BatchItemRunLimitFull", "IdRangeClosed", "ValueErased", "ApplyRefused"] }, { name = "MaybeBatchStarted", reasons = ["OutcomeUnknowable"] }]
 
 [held_answer.signal]
 outcomes = ["Signaled", { name = "NotSignaled", reasons = ["RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "RunAlreadyEnded", "SignalRefusedWorkflowRunEnding", "SignalBufferFull", "SignalDedupKeyConflict", "ValueErased", "ApplyRefused"] }, { name = "MaybeSignaled", reasons = ["OutcomeUnknowable"] }]
@@ -499,4 +499,4 @@ outcomes = ["SignaledOpenRun", "StartedWithSignal", "KeyConflict", { name = "Not
 outcomes = ["Rerun", { name = "NotRerun", reasons = ["RerunRefusedSourceCompleted", "RerunRefusedSourceNotEnded", "RerunSourceIsChild", "RunLimitFull", "RunNotFound", "RunDroppedByRetention", "RunOfAnotherDefinition", "IdRangeClosed", "ApplyRefused"] }, { name = "MaybeRerun", reasons = ["OutcomeUnknowable"] }]
 
 [held_answer.rerun_keyed]
-outcomes = ["Rerun", "KeyConflict", { name = "NotRerun", reasons = ["RerunRefusedSourceCompleted", "RerunRefusedSourceNotEnded", "RerunSourceIsChild", "RunLimitFull", "RunNotFound", "RunDroppedByRetention", "RunOfAnotherDefinition", "IdRangeClosed", "ValueErased", "ApplyRefused"] }, { name = "MaybeRerun", reasons = ["OutcomeUnknowable"] }]
+outcomes = ["Rerun", "AlreadyRerun", "KeyConflict", { name = "NotRerun", reasons = ["RerunRefusedSourceCompleted", "RerunRefusedSourceNotEnded", "RerunSourceIsChild", "RunLimitFull", "RunNotFound", "RunDroppedByRetention", "RunOfAnotherDefinition", "IdRangeClosed", "ValueErased", "ApplyRefused"] }, { name = "MaybeRerun", reasons = ["OutcomeUnknowable"] }]

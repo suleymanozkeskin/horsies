@@ -24,9 +24,9 @@ use horsies_core::ops_cli::{
     reset_installation, InstallationId, InstallationReset, ResetAfterFailure,
 };
 use horsies_core::text_forms::{
-    runs_of_text, subtag_of_text, ChangeTokenText, FeedPositionText, FeedPositionWithin,
-    LostCallRuns, LostCallSubtag, PageCursorText, QuarantineIdText, TaskRunIdText, WorkerIdText,
-    WorkflowRunIdText,
+    key_of_text, runs_of_text, subtag_of_text, ChangeTokenText, FeedPositionText,
+    FeedPositionWithin, LostCallKey, LostCallRuns, LostCallSubtag, PageCursorText,
+    QuarantineIdText, TaskRunIdText, WorkerIdText, WorkflowRunIdText,
 };
 use horsies_core::web::TraceLinkTemplate;
 use horsies_core::BASELINE_SQL_FILE_TEXTS;
@@ -613,6 +613,16 @@ pub fn lost_call_subtag(text: String) -> Envelope<NativeTextOutcome> {
             };
             text_ok(name.to_owned())
         }
+        Err(err) => text_err(err.invalid_call_code().as_str(), err.to_string()),
+    })
+}
+
+/// Whether the call of the lost call text had an idempotency key: `KEYED` or `UNKEYED`.
+#[napi(ts_return_type = "NativeEnvelope<NativeTextOutcome>")]
+pub fn lost_call_key(text: String) -> Envelope<NativeTextOutcome> {
+    sync_call("lost_call_key", || match key_of_text(&text) {
+        Ok(LostCallKey::Keyed) => text_ok("KEYED".to_owned()),
+        Ok(LostCallKey::Unkeyed) => text_ok("UNKEYED".to_owned()),
         Err(err) => text_err(err.invalid_call_code().as_str(), err.to_string()),
     })
 }

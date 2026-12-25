@@ -197,7 +197,7 @@ describe("the outcome of a step", () => {
 });
 
 describe("recorded writes", () => {
-  it("a send gives SENT with the run and alreadySent false", async () => {
+  it("a send gives SENT with the run", async () => {
     const ctx = contextAnswering({ answer: { kind: "sent", task_run_id: RUN_UUID, limit: { kind: "unlimited" } } });
     const sent = await ctx.send(reserve, { sku: "s1" });
 
@@ -205,7 +205,6 @@ describe("recorded writes", () => {
 
     if (sent.kind === "SENT") {
       assert.equal(sent.run.id.toText(), makeTaskRunIdFromUuid(RUN_UUID).toText());
-      assert.equal(sent.alreadySent, false);
     }
   });
 

@@ -79,9 +79,10 @@ async function sendReportAndWait(app: Horsies, input: ReportInput): Promise<Exit
   let run;
   switch (sent.kind) {
     case "SENT":
-      if (sent.alreadySent) {
-        printLine(`replayed existing report run: ${sent.run.id.toText()}`);
-      }
+      run = sent.run;
+      break;
+    case "ALREADY_SENT":
+      printLine(`replayed existing report run: ${sent.run.id.toText()}`);
       run = sent.run;
       break;
     case "KEY_CONFLICT":

@@ -23,13 +23,14 @@ use crate::outcomes::{
     EncodedWorkflowRunRef, EndHooksReadAnswer, FeedReadOutcome, FeedRegisterOutcome,
     FeedUnregisterOutcome, HeldAnswer, HeldBatchSend, HeldBatchStart, HeldCall, HeldKeyedBatchSend,
     HeldKeyedBatchStart, HeldKeyedRerun, HeldKeyedSend, HeldKeyedStart, HeldRerun, HeldSend,
-    HeldSignal, HeldSignalOrStart, HeldStart, KeyedRerunOutcome, KeyedSendOutcome,
-    KeyedStartOutcome, LimitSetMaxOpenOutcome, LiveCheckAnswer, OutboxInstallOutcome,
-    OutputWaitAnswer, PublishedReadAnswer, PublishedWaitAnswer, Repeatable, ReplayAnswer,
-    ReplyWaitAnswer, RequestEndOutcome, RerunHeld, RerunOnCommit, RerunOutcome, RunForKeyAnswer,
-    ScheduleCreateOutcome, ScheduleFireOutcome, SendBatchHeld, SendHeld, SendOutcome, SentOnCommit,
-    SignalHeld, SignalOrStartHeld, SignalOrStartOutcome, SignalOutcome, Signaled, StartBatchHeld,
-    StartHeld, StartOutcome, VersionMoveOutcome, WaitAnswer, WaitError, WorkerStopped,
+    HeldSignal, HeldSignalOrStart, HeldStart, KeyedBatchSendOutcome, KeyedBatchStartOutcome,
+    KeyedRerunOutcome, KeyedSendOutcome, KeyedStartOutcome, LimitSetMaxOpenOutcome,
+    LiveCheckAnswer, OutboxInstallOutcome, OutputWaitAnswer, PublishedReadAnswer,
+    PublishedWaitAnswer, Repeatable, ReplayAnswer, ReplyWaitAnswer, RequestEndOutcome, RerunHeld,
+    RerunOnCommit, RerunOutcome, RunForKeyAnswer, ScheduleCreateOutcome, ScheduleFireOutcome,
+    SendBatchHeld, SendHeld, SendOutcome, SentOnCommit, SignalHeld, SignalOrStartHeld,
+    SignalOrStartOutcome, SignalOutcome, Signaled, StartBatchHeld, StartHeld, StartOutcome,
+    VersionMoveOutcome, WaitAnswer, WaitError, WorkerStopped,
 };
 use crate::reasons::*;
 use crate::run_filters::RunFilter;
@@ -2324,8 +2325,7 @@ impl Client {
     pub async fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
         &self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
-    ) -> BatchSendOutcome<TaskRunRef<In, T, E>, KeyedBatchSendReason, LostReply<RepairBySameCall>>
-    {
+    ) -> KeyedBatchSendOutcome<TaskRunRef<In, T, E>> {
         crate::calls::send_batch_keyed(&self.runner(), &self.shared.specs, items).await
     }
     /// Starts one workflow run (a durable function or a graph).
@@ -2344,7 +2344,7 @@ impl Client {
     pub async fn start_batch_keyed<S: StartCall>(
         &self,
         items: Vec<(S, Once)>,
-    ) -> BatchStartOutcome<S::Run, KeyedBatchStartReason, LostReply<RepairBySameCall>> {
+    ) -> KeyedBatchStartOutcome<S::Run> {
         crate::calls::start_batch_keyed(&self.runner(), &self.shared.specs, items).await
     }
     /// Sends a signal to an open workflow run. A signal with a reply type goes to a durable-function run only.

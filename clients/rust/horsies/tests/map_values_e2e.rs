@@ -486,8 +486,7 @@ async fn a_second_send_of_an_equal_ordered_map_with_the_same_key_is_the_same_sen
                 other => panic!("the first send: {other:?}"),
             };
             match send().await {
-                KeyedSendOutcome::Sent(again) => {
-                    assert!(again.already_sent, "{again:?}");
+                KeyedSendOutcome::AlreadySent(again) => {
                     assert_eq!(again.run.id(), first.run.id());
                 }
                 other => panic!("the same send again: {other:?}"),

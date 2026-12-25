@@ -25,12 +25,18 @@ const OF_SIGNAL: Named = { form: "SIGNAL_TARGET" };
 
 /** What `parse` answers for a text that the core reads as the lost `operation` of a run of `named`: the kind of the lost
  * outcome, or the code of the refusal. */
-function answerFor(operation: string, named: Named, parse: (text: string) => { readonly kind: string }): string {
-  // The test gives two functions of the addon the answers for its text, and puts the functions back.
+function answerFor(
+  operation: string,
+  named: Named,
+  parse: (text: string) => { readonly kind: string },
+  key: "KEYED" | "UNKEYED" = "UNKEYED",
+): string {
+  // The test gives three functions of the addon the answers for its text, and puts the functions back.
   const addon = getAddon();
-  const { lostCallSubtag, lostCallRuns } = addon;
+  const { lostCallSubtag, lostCallKey, lostCallRuns } = addon;
 
   addon.lostCallSubtag = () => ({ kind: "value", value: { ok: true, value: operation } });
+  addon.lostCallKey = () => ({ kind: "value", value: { ok: true, value: key } });
   addon.lostCallRuns = () => ({ kind: "value", value: { ok: true, runs: [RUN_UUID], ...named } });
 
   try {
@@ -39,6 +45,7 @@ function answerFor(operation: string, named: Named, parse: (text: string) => { r
     return parsed.error?.code ?? parsed.value?.kind ?? parsed.kind;
   } finally {
     addon.lostCallSubtag = lostCallSubtag;
+    addon.lostCallKey = lostCallKey;
     addon.lostCallRuns = lostCallRuns;
   }
 }
@@ -50,6 +57,10 @@ describe("the typed parse of a lost send", () => {
 
   it("refuses a send of another task", () => {
     assert.equal(answerFor("TASK_SEND", { ...OF_TASK, taskName: "refund" }, SENT.parseLostSend), "TEXT_OF_ANOTHER_DEFINITION");
+  });
+
+  it("refuses a send with a key as another kind", () => {
+    assert.equal(answerFor("TASK_SEND", OF_TASK, SENT.parseLostSend, "KEYED"), "TEXT_OF_ANOTHER_KIND");
   });
 
   it("refuses a text that is no single send as another kind", () => {
@@ -67,6 +78,10 @@ describe("the typed parse of a lost start", () => {
     for (const other of [{ workflowName: "refund" }, { workflowVersion: 1 }, { workflowForm: "GRAPH" }]) {
       assert.equal(answerFor("WORKFLOW_START", { ...OF_WORKFLOW, ...other }, STARTED.parseLostStart), "TEXT_OF_ANOTHER_DEFINITION", JSON.stringify(other));
     }
+  });
+
+  it("refuses a start with a key as another kind", () => {
+    assert.equal(answerFor("WORKFLOW_START", OF_WORKFLOW, STARTED.parseLostStart, "KEYED"), "TEXT_OF_ANOTHER_KIND");
   });
 
   it("refuses a text that is no single start as another kind", () => {

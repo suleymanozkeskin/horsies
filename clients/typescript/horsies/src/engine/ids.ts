@@ -1039,7 +1039,16 @@ function lostRunsOf(text: string): Ok<LostRunsFacts> | Err<InvalidCall<ParseLost
   }
 }
 
-/** Reads the text form of a lost call, checks its operation (`expectedSubtag`, when given) and reads what its runs are runs of. */
+/** The refusal of a text of a lost call that the parse call does not read. */
+function textOfAnotherKind(detail: string): Err<InvalidCall<ParseLostInvalid>> {
+  return err(
+    // SAFETY: TEXT_OF_ANOTHER_KIND is a code of every parse of a stored text.
+    makeInvalidCall("TEXT_OF_ANOTHER_KIND", "PARSE", detail, "text") as InvalidCall<ParseLostInvalid & InvalidCallCode>,
+  );
+}
+
+/** Reads the text form of a lost call, checks its operation (`expectedSubtag`, when given) and reads what its runs are
+ * runs of. The text of a call with a key is refused: `app.repeat` takes a call with no key. */
 function parseLostCallText(
   text: string,
   expectedSubtag?: string,
@@ -1051,15 +1060,17 @@ function parseLostCallText(
   }
 
   if (expectedSubtag !== undefined && res.value !== expectedSubtag) {
-    return err(
-      // SAFETY: TEXT_OF_ANOTHER_KIND is a code of every parse of a stored text.
-      makeInvalidCall(
-        "TEXT_OF_ANOTHER_KIND",
-        "PARSE",
-        `expected lost call subtag ${expectedSubtag}, got ${res.value}`,
-        "text",
-      ) as InvalidCall<ParseLostInvalid & InvalidCallCode>,
-    );
+    return textOfAnotherKind(`expected lost call subtag ${expectedSubtag}, got ${res.value}`);
+  }
+
+  const key = unwrapSync("lostCallKey", () => getAddon().lostCallKey(text));
+
+  if (!key.ok) {
+    return invalidTextCall(PARSE_LOST_CODES, key);
+  }
+
+  if (key.value === "KEYED") {
+    return textOfAnotherKind(`the text is of a ${res.value} call with a key: the same call again repairs it`);
   }
 
   const named = lostRunsOf(text);

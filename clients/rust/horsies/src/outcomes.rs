@@ -52,20 +52,32 @@ macro_rules! failure_display {
 // send, send_keyed, start, start_keyed
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// A send committed. `already_sent`: the key named a run of an earlier, equal send; this call wrote nothing.
+/// A send committed: this call made `run`.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct Sent<R> {
     pub run: R,
-    pub already_sent: bool,
 }
 
-/// A start committed. `already_started`: the key named a run of an earlier, equal start; this call wrote nothing.
+/// (keyed calls only) An earlier, equal send made `run`. This call wrote nothing, and its options had no effect.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct AlreadySent<R> {
+    pub run: R,
+}
+
+/// A start committed: this call made `run`.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct Started<R> {
     pub run: R,
-    pub already_started: bool,
+}
+
+/// (keyed calls only) An earlier, equal start made `run`. This call wrote nothing, and its options had no effect.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct AlreadyStarted<R> {
+    pub run: R,
 }
 
 /// (keyed calls only) The key names a run made from another request; `run` is that run. An answer, not a reason.
@@ -78,18 +90,20 @@ pub struct KeyConflict<R> {
 /// The answer of `ctx.send_keyed` in a durable body (a recorded call, certain): the send happened, or the key names a
 /// run of another request. `app.send_keyed` gives [`KeyedSendOutcome`].
 #[derive(Debug, Clone, PartialEq)]
-#[must_use = "a keyed send answers Sent or KeyConflict"]
+#[must_use = "a keyed send answers Sent, AlreadySent or KeyConflict"]
 pub enum KeyedSent<R> {
     Sent(Sent<R>),
+    AlreadySent(AlreadySent<R>),
     KeyConflict(KeyConflict<R>),
 }
 
 /// The answer of `ctx.start_keyed` in a durable body (a recorded call, certain): the start happened, or the key names a
 /// run of another request. `app.start_keyed` gives [`KeyedStartOutcome`].
 #[derive(Debug, Clone, PartialEq)]
-#[must_use = "a keyed start answers Started or KeyConflict"]
+#[must_use = "a keyed start answers Started, AlreadyStarted or KeyConflict"]
 pub enum KeyedStarted<R> {
     Started(Started<R>),
+    AlreadyStarted(AlreadyStarted<R>),
     KeyConflict(KeyConflict<R>),
 }
 
@@ -125,9 +139,10 @@ pub enum SendOutcome<R, N = SendReason, M = LostReply> {
 /// The outcome of `send_keyed`: the send happened, the key names a run of another request, nothing was sent, or the
 /// send may have happened (the key makes the same call again safe).
 #[derive(Debug, Clone, PartialEq)]
-#[must_use = "a keyed send answers Sent, KeyConflict, NotSent or MaybeSent"]
+#[must_use = "a keyed send answers Sent, AlreadySent, KeyConflict, NotSent or MaybeSent"]
 pub enum KeyedSendOutcome<R, N = KeyedSendReason, M = LostReply<RepairBySameCall>> {
     Sent(Sent<R>),
+    AlreadySent(AlreadySent<R>),
     KeyConflict(KeyConflict<R>),
     NotSent(N),
     MaybeSent(MaybeSent<R, M>),
@@ -145,9 +160,10 @@ pub enum StartOutcome<R, N = StartReason, M = LostReply> {
 /// The outcome of `start_keyed`: the start happened, the key names a run of another request, nothing was started, or
 /// the start may have happened (the key makes the same call again safe).
 #[derive(Debug, Clone, PartialEq)]
-#[must_use = "a keyed start answers Started, KeyConflict, NotStarted or MaybeStarted"]
+#[must_use = "a keyed start answers Started, AlreadyStarted, KeyConflict, NotStarted or MaybeStarted"]
 pub enum KeyedStartOutcome<R, N = KeyedStartReason, M = LostReply<RepairBySameCall>> {
     Started(Started<R>),
+    AlreadyStarted(AlreadyStarted<R>),
     KeyConflict(KeyConflict<R>),
     NotStarted(N),
     MaybeStarted(MaybeStarted<R, M>),
@@ -164,11 +180,59 @@ pub struct BatchSent<R> {
     pub answers: Vec<Sent<R>>,
 }
 
+/// Every item of the keyed batch has its run: one answer per item, in input order.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct KeyedBatchSent<R> {
+    pub answers: Vec<KeyedBatchItemSent<R>>,
+}
+
+/// The answer of one item of a keyed batch: this call made its run, or an earlier, equal send did.
+#[derive(Debug, Clone, PartialEq)]
+pub enum KeyedBatchItemSent<R> {
+    Sent(Sent<R>),
+    AlreadySent(AlreadySent<R>),
+}
+
+impl<R> KeyedBatchItemSent<R> {
+    /// The run of the item, whichever call made it.
+    pub fn run(&self) -> &R {
+        match self {
+            Self::Sent(made) => &made.run,
+            Self::AlreadySent(existing) => &existing.run,
+        }
+    }
+}
+
 /// Every item of a start batch committed in one transaction: one answer per item, in input order.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct BatchStarted<R> {
     pub answers: Vec<Started<R>>,
+}
+
+/// Every item of the keyed batch has its run: one answer per item, in input order.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct KeyedBatchStarted<R> {
+    pub answers: Vec<KeyedBatchItemStarted<R>>,
+}
+
+/// The answer of one item of a keyed batch: this call made its run, or an earlier, equal start did.
+#[derive(Debug, Clone, PartialEq)]
+pub enum KeyedBatchItemStarted<R> {
+    Started(Started<R>),
+    AlreadyStarted(AlreadyStarted<R>),
+}
+
+impl<R> KeyedBatchItemStarted<R> {
+    /// The run of the item, whichever call made it.
+    pub fn run(&self) -> &R {
+        match self {
+            Self::Started(made) => &made.run,
+            Self::AlreadyStarted(existing) => &existing.run,
+        }
+    }
 }
 
 /// A send batch may have committed. `runs`: the runs that it has if it committed, in input order. A batch has its
@@ -199,11 +263,29 @@ pub enum BatchSendOutcome<R, N = BatchSendReason, M = LostReply> {
     MaybeBatchSent(MaybeBatchSent<R, M>),
 }
 
+/// The outcome of `send_batch_keyed`.
+#[derive(Debug, Clone, PartialEq)]
+#[must_use = "a keyed batch send answers KeyedBatchSent, NotSent or MaybeBatchSent"]
+pub enum KeyedBatchSendOutcome<R, N = KeyedBatchSendReason, M = LostReply<RepairBySameCall>> {
+    KeyedBatchSent(KeyedBatchSent<R>),
+    NotSent(N),
+    MaybeBatchSent(MaybeBatchSent<R, M>),
+}
+
 /// The outcome of `start_batch` and `start_batch_keyed`.
 #[derive(Debug, Clone, PartialEq)]
 #[must_use = "a batch start answers BatchStarted, NotStarted or MaybeBatchStarted"]
 pub enum BatchStartOutcome<R, N = BatchStartReason, M = LostReply> {
     BatchStarted(BatchStarted<R>),
+    NotStarted(N),
+    MaybeBatchStarted(MaybeBatchStarted<R, M>),
+}
+
+/// The outcome of `start_batch_keyed`.
+#[derive(Debug, Clone, PartialEq)]
+#[must_use = "a keyed batch start answers KeyedBatchStarted, NotStarted or MaybeBatchStarted"]
+pub enum KeyedBatchStartOutcome<R, N = KeyedBatchStartReason, M = LostReply<RepairBySameCall>> {
+    KeyedBatchStarted(KeyedBatchStarted<R>),
     NotStarted(N),
     MaybeBatchStarted(MaybeBatchStarted<R, M>),
 }
@@ -333,12 +415,18 @@ pub enum SignalOrStartOutcome<W, R, N = SignalOrStartReason, M = LostReply<Repai
 // rerun, rerun_keyed
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// A rerun committed: `run` is the new run. `already_rerun`: the key named an earlier, equal rerun.
+/// A rerun committed: `run` is the new run, which this call made.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct Rerun<R> {
     pub run: R,
-    pub already_rerun: bool,
+}
+
+/// (keyed calls only) An earlier, equal rerun made `run`. This call wrote nothing, and its options had no effect.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct AlreadyRerun<R> {
+    pub run: R,
 }
 
 /// A rerun may have committed.
@@ -362,9 +450,10 @@ pub enum RerunOutcome<R, N, M = LostReply> {
 /// The outcome of `rerun_keyed`: the rerun happened, the key names a run of another request, no rerun was made, or the
 /// rerun may have committed (the key makes the same call again safe).
 #[derive(Debug, Clone, PartialEq)]
-#[must_use = "a keyed rerun answers Rerun, KeyConflict, NotRerun or MaybeRerun"]
+#[must_use = "a keyed rerun answers Rerun, AlreadyRerun, KeyConflict, NotRerun or MaybeRerun"]
 pub enum KeyedRerunOutcome<R, N, M = LostReply<RepairBySameCall>> {
     Rerun(Rerun<R>),
+    AlreadyRerun(AlreadyRerun<R>),
     KeyConflict(KeyConflict<R>),
     NotRerun(N),
     MaybeRerun(MaybeRerun<R, M>),
@@ -662,10 +751,10 @@ impl<R: crate::held_apply::HeldRun> HeldCall for HeldBatchSend<R> {
     type ApplyOutcome = BatchSendOutcome<R, HeldBatchReason, OutcomeUnknowable>;
 }
 
-held_run_call!(HeldKeyedBatchSend<R>, BatchSendOutcome<R, HeldKeyedBatchReason, OutcomeUnknowable>, send_batch);
+held_run_call!(HeldKeyedBatchSend<R>, KeyedBatchSendOutcome<R, HeldKeyedBatchReason, OutcomeUnknowable>, send_batch_keyed);
 /// A held keyed send batch.
 impl<R: crate::held_apply::HeldRun> HeldCall for HeldKeyedBatchSend<R> {
-    type ApplyOutcome = BatchSendOutcome<R, HeldKeyedBatchReason, OutcomeUnknowable>;
+    type ApplyOutcome = KeyedBatchSendOutcome<R, HeldKeyedBatchReason, OutcomeUnknowable>;
 }
 
 held_run_call!(HeldStart<R>, StartOutcome<R, HeldNewRunReason, OutcomeUnknowable>, start);
@@ -686,10 +775,10 @@ impl<R: crate::held_apply::HeldRun> HeldCall for HeldBatchStart<R> {
     type ApplyOutcome = BatchStartOutcome<R, HeldBatchReason, OutcomeUnknowable>;
 }
 
-held_run_call!(HeldKeyedBatchStart<R>, BatchStartOutcome<R, HeldKeyedBatchReason, OutcomeUnknowable>, start_batch);
+held_run_call!(HeldKeyedBatchStart<R>, KeyedBatchStartOutcome<R, HeldKeyedBatchReason, OutcomeUnknowable>, start_batch_keyed);
 /// A held keyed start batch.
 impl<R: crate::held_apply::HeldRun> HeldCall for HeldKeyedBatchStart<R> {
-    type ApplyOutcome = BatchStartOutcome<R, HeldKeyedBatchReason, OutcomeUnknowable>;
+    type ApplyOutcome = KeyedBatchStartOutcome<R, HeldKeyedBatchReason, OutcomeUnknowable>;
 }
 
 held_run_call!(HeldRerun<R>, RerunOutcome<R, HeldRerunReason, OutcomeUnknowable>, rerun);
@@ -1605,6 +1694,11 @@ pub enum OutcomeKind {
     MaybeScheduleCreated,
     Fired,
     AlreadyFired,
+    AlreadySent,
+    AlreadyStarted,
+    AlreadyRerun,
+    KeyedBatchSent,
+    KeyedBatchStarted,
     NotFired,
     MaybeFired,
     ReaderRegistered,
@@ -1721,6 +1815,11 @@ impl OutcomeKind {
             Self::MaybeScheduleCreated => "MAYBE_SCHEDULE_CREATED",
             Self::Fired => "FIRED",
             Self::AlreadyFired => "ALREADY_FIRED",
+            Self::AlreadySent => "ALREADY_SENT",
+            Self::AlreadyStarted => "ALREADY_STARTED",
+            Self::AlreadyRerun => "ALREADY_RERUN",
+            Self::KeyedBatchSent => "KEYED_BATCH_SENT",
+            Self::KeyedBatchStarted => "KEYED_BATCH_STARTED",
             Self::NotFired => "NOT_FIRED",
             Self::MaybeFired => "MAYBE_FIRED",
             Self::ReaderRegistered => "READER_REGISTERED",

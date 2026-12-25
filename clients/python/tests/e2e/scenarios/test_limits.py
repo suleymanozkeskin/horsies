@@ -258,7 +258,7 @@ async def test_lim_01_a_key_answers_before_the_run_limit(scenario: Scenario) -> 
         await live_worker_id(app, worker.pid)
         key = horsies.Once('lim01-key-first', keep=timedelta(minutes=1))
         first = await when_range_open(lambda: app.send_keyed(prog.call_vendor, CallIn(ref='holder-key', hold=True), key=key))
-        assert isinstance(first, horsies.Sent) and not first.already_sent, first
+        assert isinstance(first, horsies.Sent), first
 
         async def holder_at_gate() -> bool | None:
             return True if any(s.key == 'holder-key' for s in ledger.body_starts(scenario.url, 'vendor')) else None
@@ -266,7 +266,7 @@ async def test_lim_01_a_key_answers_before_the_run_limit(scenario: Scenario) -> 
         await wait_until(holder_at_gate, bound=STEP_BOUND, what='the keyed holder at its gate')
         replay = await app.send_keyed(prog.call_vendor, CallIn(ref='holder-key', hold=True), key=key)
         # guarantee: R03p
-        assert isinstance(replay, horsies.Sent) and replay.already_sent and replay.run == first.run, replay
+        assert isinstance(replay, horsies.AlreadySent) and replay.run == first.run, replay
         conflict = await app.send_keyed(prog.call_vendor, CallIn(ref='other-input', hold=False), key=key)
         # guarantee: R03p
         assert isinstance(conflict, horsies.KeyConflict) and conflict.run == first.run, conflict

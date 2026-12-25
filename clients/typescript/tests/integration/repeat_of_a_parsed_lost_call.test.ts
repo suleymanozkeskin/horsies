@@ -152,48 +152,30 @@ describe("the repeat of a lost call that its definition read from the text", () 
   });
 });
 
-describe("the repeat of a parsed keyed call whose key another run has", () => {
+describe("the text of a lost call with a key", () => {
   const key = Once("repeat-parsed-key", { keep: Duration.days(1) });
 
-  test("a send: gives the run that has the key, and its wait gives the typed value", async () => {
-    let text = "";
-
+  test("a send and a start: every parse call refuses it, and the same call again names the run that the lost call made", async () => {
     await withRuntime(async (rt) => {
       rt.loseReplyUntilGiveUp("SEND");
-      text = assertKind(await rt.app.sendKeyed(echo, accepted, { key }), "MAYBE_SENT").toText();
-    });
+      const lostSend = assertKind(await rt.app.sendKeyed(echo, accepted, { key }), "MAYBE_SENT");
 
-    // The second database never saw the lost call, as when the call did not commit.
-    await withRuntime(async (rt) => {
-      const holder = assertKind(await rt.app.sendKeyed(echo, accepted, { key }), "SENT").run;
-      const repeated = assertKind(await rt.app.repeat(assertOk(echo.parseLostSend(text))), "SENT").run;
-
-      assertOk(await rt.runUntilIdle({ maxItems: 200 }));
-
-      assert.deepEqual([repeated.id.toText(), repeated.taskName], [holder.id.toText(), "repeat_parsed_echo"]);
-      assert.equal(assertKind(await rt.app.wait(repeated, soon), "COMPLETED").value.at.epochMicroseconds, NOON.epochMicroseconds);
-    });
-  });
-
-  test("a start: gives the run that has the key, and its wait gives the typed value", async () => {
-    let text = "";
-
-    await withRuntime(async (rt) => {
       rt.loseReplyUntilGiveUp("START");
-      text = assertKind(await rt.app.startKeyed(flow, accepted, { key }), "MAYBE_STARTED").toText();
-    });
+      const lostStart = assertKind(await rt.app.startKeyed(flow, accepted, { key }), "MAYBE_STARTED");
 
-    await withRuntime(async (rt) => {
-      const holder = assertKind(await rt.app.startKeyed(flow, accepted, { key }), "STARTED").run;
-      const repeated = assertKind(await rt.app.repeat(assertOk(flow.parseLostStart(text))), "STARTED").run;
+      for (const refused of [
+        echo.parseLostSend(lostSend.toText()),
+        parseLostCall(lostSend.toText()),
+        flow.parseLostStart(lostStart.toText()),
+        parseLostCall(lostStart.toText()),
+      ]) {
+        assert.equal(assertKind(refused, "ERR").error.code, "TEXT_OF_ANOTHER_KIND");
+      }
 
-      assertOk(await rt.runUntilIdle({ maxItems: 200 }));
+      const sent = assertKind(await rt.app.sendKeyed(echo, accepted, { key }), "ALREADY_SENT").run;
+      const started = assertKind(await rt.app.startKeyed(flow, accepted, { key }), "ALREADY_STARTED").run;
 
-      assert.deepEqual(
-        [repeated.id.toText(), repeated.workflowName, repeated.workflowVersion, repeated.form],
-        [holder.id.toText(), "repeat_parsed_flow", 3, "DURABLE_FUNCTION"],
-      );
-      assert.equal(assertKind(await rt.app.wait(repeated, soon), "COMPLETED").value.at.epochMicroseconds, NOON.epochMicroseconds);
+      assert.deepEqual([sent.id.toText(), started.id.toText()], [lostSend.run.id.toText(), lostStart.run.id.toText()]);
     });
   });
 });

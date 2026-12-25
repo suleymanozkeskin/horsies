@@ -14,12 +14,13 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use horsies::{
-    BatchSendOutcome, BatchStartOutcome, BatchStartReason, BatchStartTransient, Client, Config,
-    Database, Definitions, InvalidConfig, KeyedBatchSendReason, KeyedBatchSendTransient,
-    KeyedBatchStartReason, KeyedBatchStartTransient, KeyedSendOutcome, KeyedSendReason,
-    KeyedSendTransient, KeyedStartOutcome, KeyedStartReason, KeyedStartTransient, SendOutcome,
-    SendReason, SendTransient, SignalOrStartOutcome, SignalOrStartReason, SignalOrStartTransient,
-    StartOutcome, StartReason, StartTransient, WorkerEntry, WorkerId, WorkerStateCode,
+    BatchStartOutcome, BatchStartReason, BatchStartTransient, Client, Config, Database,
+    Definitions, InvalidConfig, KeyedBatchSendOutcome, KeyedBatchSendReason,
+    KeyedBatchSendTransient, KeyedBatchStartOutcome, KeyedBatchStartReason,
+    KeyedBatchStartTransient, KeyedSendOutcome, KeyedSendReason, KeyedSendTransient,
+    KeyedStartOutcome, KeyedStartReason, KeyedStartTransient, SendOutcome, SendReason,
+    SendTransient, SignalOrStartOutcome, SignalOrStartReason, SignalOrStartTransient, StartOutcome,
+    StartReason, StartTransient, WorkerEntry, WorkerId, WorkerStateCode,
 };
 use horsies_program_test_support::database::ScratchDatabase;
 use horsies_program_test_support::error::SupportError;
@@ -848,6 +849,7 @@ impl<R> RangeOutcome for KeyedSendOutcome<R> {
             }
             KeyedSendOutcome::NotSent(_)
             | KeyedSendOutcome::Sent(_)
+            | KeyedSendOutcome::AlreadySent(_)
             | KeyedSendOutcome::KeyConflict(_)
             | KeyedSendOutcome::MaybeSent(_) => false,
         }
@@ -862,6 +864,7 @@ impl<R> RangeOutcome for KeyedStartOutcome<R> {
             }
             KeyedStartOutcome::NotStarted(_)
             | KeyedStartOutcome::Started(_)
+            | KeyedStartOutcome::AlreadyStarted(_)
             | KeyedStartOutcome::KeyConflict(_)
             | KeyedStartOutcome::MaybeStarted(_) => false,
         }
@@ -883,15 +886,15 @@ impl<W, R> RangeOutcome for SignalOrStartOutcome<W, R> {
     }
 }
 
-impl<R, M> RangeOutcome for BatchSendOutcome<R, KeyedBatchSendReason, M> {
+impl<R> RangeOutcome for KeyedBatchSendOutcome<R> {
     fn is_id_range_not_open(&self) -> bool {
         match self {
-            BatchSendOutcome::NotSent(KeyedBatchSendReason::TransientError(reason)) => {
+            KeyedBatchSendOutcome::NotSent(KeyedBatchSendReason::TransientError(reason)) => {
                 reason.code == KeyedBatchSendTransient::IdRangeNotOpen
             }
-            BatchSendOutcome::NotSent(_)
-            | BatchSendOutcome::BatchSent(_)
-            | BatchSendOutcome::MaybeBatchSent(_) => false,
+            KeyedBatchSendOutcome::NotSent(_)
+            | KeyedBatchSendOutcome::KeyedBatchSent(_)
+            | KeyedBatchSendOutcome::MaybeBatchSent(_) => false,
         }
     }
 }
@@ -909,15 +912,15 @@ impl<R, M> RangeOutcome for BatchStartOutcome<R, BatchStartReason, M> {
     }
 }
 
-impl<R, M> RangeOutcome for BatchStartOutcome<R, KeyedBatchStartReason, M> {
+impl<R> RangeOutcome for KeyedBatchStartOutcome<R> {
     fn is_id_range_not_open(&self) -> bool {
         match self {
-            BatchStartOutcome::NotStarted(KeyedBatchStartReason::TransientError(reason)) => {
+            KeyedBatchStartOutcome::NotStarted(KeyedBatchStartReason::TransientError(reason)) => {
                 reason.code == KeyedBatchStartTransient::IdRangeNotOpen
             }
-            BatchStartOutcome::NotStarted(_)
-            | BatchStartOutcome::BatchStarted(_)
-            | BatchStartOutcome::MaybeBatchStarted(_) => false,
+            KeyedBatchStartOutcome::NotStarted(_)
+            | KeyedBatchStartOutcome::KeyedBatchStarted(_)
+            | KeyedBatchStartOutcome::MaybeBatchStarted(_) => false,
         }
     }
 }

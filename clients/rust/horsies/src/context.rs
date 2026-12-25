@@ -21,12 +21,12 @@ use crate::definitions::{
 use crate::durable_calls::{self, DurableInner, StartCallRunTypes, SuspendMode};
 use crate::outcomes::{
     BatchSendOutcome, BatchStartOutcome, CommandApplied, CommandOutcome, EndRequestAnswer,
-    KeyedSendOutcome, KeyedSent, KeyedStartOutcome, KeyedStarted, MaybeBatchSent,
-    MaybeBatchStarted, MaybeSent, MaybeSignaled, MaybeSignaledOrStarted, MaybeStarted,
-    NoWaitRepeatable, NotCompleted, OutcomeKind, PublishedReadAnswer, ReplyNotComing,
-    RequestEndOutcome, SendOutcome, Sent, SignalOrStartOutcome, SignalOutcome, Signaled,
-    SignaledOrStarted, StartOutcome, Started, StepError, StepOutcome, VersionMoveOutcome,
-    VersionMoveRecorded,
+    KeyedBatchSendOutcome, KeyedBatchStartOutcome, KeyedSendOutcome, KeyedSent, KeyedStartOutcome,
+    KeyedStarted, MaybeBatchSent, MaybeBatchStarted, MaybeSent, MaybeSignaled,
+    MaybeSignaledOrStarted, MaybeStarted, NoWaitRepeatable, NotCompleted, OutcomeKind,
+    PublishedReadAnswer, ReplyNotComing, RequestEndOutcome, SendOutcome, Sent,
+    SignalOrStartOutcome, SignalOutcome, Signaled, SignaledOrStarted, StartOutcome, Started,
+    StepError, StepOutcome, VersionMoveOutcome, VersionMoveRecorded,
 };
 use crate::reasons::*;
 use crate::registry::Bound;
@@ -145,11 +145,7 @@ impl NoWaitApp {
     pub async fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
         &self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
-    ) -> BatchSendOutcome<
-        TaskRunRef<In, T, E>,
-        NoWaitKeyedBatchSendReason,
-        LostReply<RepairBySameCall>,
-    > {
+    ) -> KeyedBatchSendOutcome<TaskRunRef<In, T, E>, NoWaitKeyedBatchSendReason> {
         crate::calls::send_batch_keyed(&self.runner, &self.specs, items).await
     }
     pub async fn start<S: StartCall>(&self, call: S) -> StartOutcome<S::Run, NoWaitStartReason> {
@@ -173,7 +169,7 @@ impl NoWaitApp {
     pub async fn start_batch_keyed<S: StartCall>(
         &self,
         items: Vec<(S, Once)>,
-    ) -> BatchStartOutcome<S::Run, NoWaitKeyedBatchStartReason, LostReply<RepairBySameCall>> {
+    ) -> KeyedBatchStartOutcome<S::Run, NoWaitKeyedBatchStartReason> {
         crate::calls::start_batch_keyed(&self.runner, &self.specs, items).await
     }
     /// Sends a signal to an open workflow run. A signal with a reply type goes to a durable-function run only.
