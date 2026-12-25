@@ -344,7 +344,7 @@ fn drop_sql(name: &str) -> String {
 /// `pg_terminate_backend`, in milliseconds (the function's own wait
 /// argument). A backend ends at its next check for interrupts, within
 /// milliseconds on an idle local server; 10 s also covers a loaded one.
-const TERMINATE_WAIT_MS: i64 = 10_000;
+pub(crate) const TERMINATE_WAIT_MS: i64 = 10_000;
 
 /// A new database that copies the database `template` (`CREATE DATABASE ...
 /// TEMPLATE`), with a new test database name of this process's prefix: a
