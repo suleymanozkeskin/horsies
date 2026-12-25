@@ -59,7 +59,7 @@ Rules of a definition:
 - A returned value belongs to horsies until the end of the run is stored. Other code must not change it: a large value is encoded in pieces, and other code of the process runs between them. Return a copy when other code keeps the object.
 - A declared error is a subclass of `horsies.Error` with a `code=` keyword and typed fields. It is a frozen dataclass.
   The code starts with `A-Z` and then uses `A-Z`, `0-9` and `_` (1 to 64 bytes). It is not a `BuiltInCode`, `WORKFLOW_STOPPED`, an `OutcomeKind`, or a reason name or `ReasonCode` (`ERROR_CODE_RESERVED`). Never mark the class `@final`.
-  `error.code` tells the code of the instance. Give no field the name `code`: `check` refuses it (`ERROR_DATA_MEMBER_RESERVED`).
+  `error.code` tells the code of the instance. Give no field the name `code` or `passed_up`: `check` refuses it (`ERROR_DATA_MEMBER_RESERVED`).
 - Required arguments: the name, `execution` and `timeout` (1 s to 49.7 days).
   Defaults: `queue=Queue.DEFAULT`, `retry=Retry.none()` (at most one attempt), retention from `Definitions` (7 days), `cancel_grace` 5 s.
   `horsies check` prints every default that a definition uses.

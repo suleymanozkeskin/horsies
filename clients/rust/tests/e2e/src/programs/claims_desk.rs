@@ -140,7 +140,7 @@ macro_rules! async_program {
                 }
 
                 async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
-                    match ctx.run_step(VerifyStep::call(value)).await {
+                    match ctx.run_step(VerifyStep::step_call(value)).await {
                         Ok(done) => Ok(done),
                         Err(failure) => Err(failure.into()),
                     }
@@ -168,9 +168,9 @@ macro_rules! async_program {
                     let label = Label {
                         label: value.label.clone(),
                     };
-                    let assessing = ctx.start_step(Assess::call(label.clone())).await;
+                    let assessing = ctx.start_step(Assess::step_call(label.clone())).await;
                     let verifying = ctx
-                        .start_child(Verify::call(label.clone()), ChildAtParentEnd::Cancel)
+                        .start_child(Verify::child_call(label.clone()), ChildAtParentEnd::Cancel)
                         .await;
                     ctx.sleep(Duration::from_secs(value.sleep_seconds)).await;
                     let note = match ctx
@@ -191,7 +191,7 @@ macro_rules! async_program {
                         Ok(_) => {}
                         Err(failure) => return Err(failure.into()),
                     }
-                    match ctx.run_step(Settle::call(label)).await {
+                    match ctx.run_step(Settle::step_call(label)).await {
                         Ok(_) => Ok(Settled {
                             label: value.label,
                             evidence: note,
@@ -335,7 +335,7 @@ macro_rules! async_program {
                     let _ = ctx
                         .run_inline_step(InlineAssess::inline_call(value.clone()))
                         .await?;
-                    match ctx.run_step(Settle::call(value)).await {
+                    match ctx.run_step(Settle::step_call(value)).await {
                         Ok(done) => Ok(done),
                         Err(failure) => Err(failure.into()),
                     }
@@ -451,7 +451,7 @@ pub mod shared_thread {
         }
 
         fn run(ctx: blocking::WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
-            match ctx.run_step(VerifyStep::call(value)) {
+            match ctx.run_step(VerifyStep::step_call(value)) {
                 Ok(done) => Ok(done),
                 Err(failure) => Err(failure.into()),
             }
@@ -480,8 +480,9 @@ pub mod shared_thread {
             let label = Label {
                 label: value.label.clone(),
             };
-            let assessing = ctx.start_step(Assess::call(label.clone()));
-            let verifying = ctx.start_child(Verify::call(label.clone()), ChildAtParentEnd::Cancel);
+            let assessing = ctx.start_step(Assess::step_call(label.clone()));
+            let verifying =
+                ctx.start_child(Verify::child_call(label.clone()), ChildAtParentEnd::Cancel);
             ctx.sleep(Duration::from_secs(value.sleep_seconds));
             let note =
                 match ctx.wait_first((EVIDENCE.arrival_matching(&value.label),), EVIDENCE_WINDOW) {
@@ -499,7 +500,7 @@ pub mod shared_thread {
                 Ok(_) => {}
                 Err(failure) => return Err(failure.into()),
             }
-            match ctx.run_step(Settle::call(label)) {
+            match ctx.run_step(Settle::step_call(label)) {
                 Ok(_) => Ok(Settled {
                     label: value.label,
                     evidence: note,

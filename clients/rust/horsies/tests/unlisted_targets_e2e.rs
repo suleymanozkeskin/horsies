@@ -145,10 +145,10 @@ async fn call_the_target(ctx: &WorkflowContext, target: Target) {
                 .await;
         }
         Target::RunStep => {
-            let _ended = ctx.run_step(Unlisted::call(1)).await;
+            let _ended = ctx.run_step(Unlisted::step_call(1)).await;
         }
         Target::StartStep => {
-            let _pending = ctx.start_step(Unlisted::call(1)).await;
+            let _pending = ctx.start_step(Unlisted::step_call(1)).await;
         }
         Target::RunInlineStep => {
             let _ended = ctx.run_inline_step(Unlisted::inline_call(1)).await;
@@ -157,11 +157,11 @@ async fn call_the_target(ctx: &WorkflowContext, target: Target) {
             let _ended = ctx.run_database_step(UnlistedDatabaseStep::call(1)).await;
         }
         Target::RunChild => {
-            let _ended = ctx.run_child(UnlistedFlow::call(1)).await;
+            let _ended = ctx.run_child(UnlistedFlow::child_call(1)).await;
         }
         Target::StartChild => {
             let _pending = ctx
-                .start_child(UnlistedFlow::call(1), ChildAtParentEnd::Cancel)
+                .start_child(UnlistedFlow::child_call(1), ChildAtParentEnd::Cancel)
                 .await;
         }
     }

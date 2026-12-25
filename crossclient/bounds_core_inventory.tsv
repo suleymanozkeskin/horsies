@@ -47,6 +47,7 @@ clients/rust/horsies/src/generated_defaults.rs	DEFAULT_RETENTION_DAYS	u32	7	yes
 clients/rust/horsies/src/graph_build.rs	NEXT_BUILDER_ID	AtomicU64	AtomicU64::new(1)	no
 clients/rust/horsies/src/input_shape.rs	WRAPPER_LAYERS_MAXIMUM	u8	100	yes
 clients/rust/horsies/src/json_values.rs	COUNTED_BYTES	usize	64 * 1024	yes
+clients/rust/horsies/src/lib.rs	LARGE_ERROR_BYTES	usize	128	no
 clients/rust/horsies/src/testing.rs	DEFAULT_GIVE_UP_AFTER	Duration	Duration::from_secs(5)	no
 clients/rust/macros/src/lib.rs	CODE_BYTES_MAXIMUM	usize	64	no
 clients/rust/macros/src/workflow.rs	NESTING_BOUND	usize	128	yes

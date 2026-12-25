@@ -75,6 +75,7 @@ impl ShownValueView {
                 | ValueCodecError::KeyTextTooLong { .. }
                 | ValueCodecError::RecordedValueTooLarge { .. }
                 | ValueCodecError::CodecPanicked { .. }
+                | ValueCodecError::CodecReturnedFailure { .. }
                 | ValueCodecError::CodecMissingForEncodedValue { .. }
                 | ValueCodecError::MalformedHeader { .. },
             ) => Self::Unreadable,

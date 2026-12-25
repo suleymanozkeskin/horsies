@@ -35,13 +35,13 @@ impl Graph for CustomerWinback {
     fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<MarketingBlast> {
         let sweep = g.task(
             "abandoned_cart_sweep",
-            AbandonedCartSweepTask::call(AbandonedCartSweepInput {
+            AbandonedCartSweepTask::node_call(AbandonedCartSweepInput {
                 older_than_minutes: tuning::ABANDONED_CART_AGE_MINUTES,
             }),
         );
         let blast = g.task_after(
             "winback_blast",
-            WinbackBlast::call(WinbackBlastInput {
+            WinbackBlast::node_call(WinbackBlastInput {
                 segment: SEGMENT.to_owned(),
                 sweep: sweep.outcome(),
             }),

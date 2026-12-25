@@ -31,7 +31,9 @@ use horsies_core::values::{
 use serde::de::DeserializeOwned;
 
 use crate::blocking_forms;
-use crate::client::{ChildProcessStart, CodecContext, CodecRole, CodecRoot, Decoded, ValueCodec};
+use crate::client::{
+    ChildProcessStart, CodecContext, CodecFailure, CodecRole, CodecRoot, Decoded, ValueCodec,
+};
 use crate::context::{
     Attempt, AttemptCallFailure, AttemptStop, CallFailure, DatabaseStepStop, RunStop,
     StepNotCompleted, WorkflowContext,
@@ -1007,15 +1009,27 @@ fn codec_context_of_core(ctx: &CoreCodecContext) -> CodecContext {
     }
 }
 
+/// Gives a failure of the codec to the core: the codec trait of the core has no failure answer, and its boundary reads
+/// this payload. No panic hook runs.
+fn give_codec_failure_to_core(failure: CodecFailure) -> ! {
+    std::panic::resume_unwind(Box::new(horsies_core::values::CodecReturnedFailure {
+        message: failure.message,
+    }))
+}
+
 impl CoreValueCodec for ValueCodecBridge {
     fn encode(&self, plain: &[u8], context: &CoreCodecContext) -> Vec<u8> {
-        self.0.encode(plain, &codec_context_of_core(context))
+        match self.0.encode(plain, &codec_context_of_core(context)) {
+            Ok(encoded) => encoded,
+            Err(failure) => give_codec_failure_to_core(failure),
+        }
     }
 
     fn decode(&self, encoded: &[u8], context: &CoreCodecContext) -> Option<Vec<u8>> {
         match self.0.decode(encoded, &codec_context_of_core(context)) {
-            Decoded::Bytes(bytes) => Some(bytes),
-            Decoded::KeyDestroyed => None,
+            Ok(Decoded::Bytes(bytes)) => Some(bytes),
+            Ok(Decoded::KeyDestroyed) => None,
+            Err(failure) => give_codec_failure_to_core(failure),
         }
     }
 }
@@ -1048,7 +1062,10 @@ pub(crate) fn child_start_hook_of(start: Option<&ChildProcessStart>) -> ChildSta
                     let function = Arc::clone(&function);
                     Box::pin(async move {
                         match tokio::task::spawn_blocking(move || function()).await {
-                            Ok(()) => Ok(()),
+                            Ok(Ok(())) => Ok(()),
+                            Ok(Err(failure)) => Err(ChildHookFailure {
+                                cause: failure.message,
+                            }),
                             Err(ended) => Err(ChildHookFailure {
                                 cause: match ended.try_into_panic() {
                                     Ok(payload) => panics::payload_text(payload.as_ref()),
@@ -1136,6 +1153,39 @@ mod task_body_tests {
         ));
     }
 
+    /// How the hook of the worker ends when its start function is `start`.
+    async fn end_of_hook(start: &ChildProcessStart) -> Result<(), ChildHookFailure> {
+        let ChildStartHook::Run(hooks) = child_start_hook_of(Some(start)) else {
+            panic!("a start function gives a hook");
+        };
+        let hook = hooks.into_iter().next().expect("one hook");
+        (hook.start)(horsies_core::host::ChildStartFacts::Isolated).await
+    }
+
+    #[tokio::test]
+    async fn a_start_hook_that_returns_a_failure_fails_with_its_message() {
+        let start = ChildProcessStart::new(
+            || {
+                Err(crate::ChildStartFailure {
+                    message: "the pool has no address".to_owned(),
+                })
+            },
+            std::time::Duration::from_secs(1),
+        );
+        assert_eq!(
+            end_of_hook(&start).await,
+            Err(ChildHookFailure {
+                cause: "the pool has no address".to_owned(),
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_start_hook_that_returns_ok_makes_the_child_ready() {
+        let start = ChildProcessStart::new(|| Ok(()), std::time::Duration::from_secs(1));
+        assert_eq!(end_of_hook(&start).await, Ok(()));
+    }
+
     #[tokio::test]
     async fn a_start_hook_that_raises_a_defect_fails_with_its_subject_and_cause() {
         let start = ChildProcessStart::new(
@@ -1143,21 +1193,64 @@ mod task_body_tests {
                 std::panic::panic_any(crate::HorsiesDefect {
                     subject: "warm up".to_owned(),
                     cause: "the pool has no address".to_owned(),
-                });
+                })
             },
             std::time::Duration::from_secs(1),
         );
-        let ChildStartHook::Run(hooks) = child_start_hook_of(Some(&start)) else {
-            panic!("a start function gives a hook");
-        };
-        let hook = hooks.into_iter().next().expect("one hook");
-        let ended = (hook.start)(horsies_core::host::ChildStartFacts::Isolated).await;
         assert_eq!(
-            ended,
+            end_of_hook(&start).await,
             Err(ChildHookFailure {
                 cause: "HorsiesDefect: warm up: the pool has no address".to_owned(),
             })
         );
+    }
+}
+
+#[cfg(test)]
+mod value_codec_tests {
+    use horsies_core::values::{
+        CodecContext as CoreCodecContext, CodecRole as CoreCodecRole, CodecRoot as CoreCodecRoot,
+        decode_stored_bytes, encode_stored_bytes,
+    };
+
+    use super::core_codec_of;
+    use crate::client::{CodecContext, CodecFailure, Decoded, ValueCodec};
+
+    /// A codec whose key service is away.
+    struct KeyServiceAway;
+
+    fn away() -> CodecFailure {
+        CodecFailure {
+            message: "the key service is away".to_owned(),
+        }
+    }
+
+    impl ValueCodec for KeyServiceAway {
+        fn encode(&self, _data: &[u8], _context: &CodecContext) -> Result<Vec<u8>, CodecFailure> {
+            Err(away())
+        }
+        fn decode(&self, _data: &[u8], _context: &CodecContext) -> Result<Decoded, CodecFailure> {
+            Err(away())
+        }
+    }
+
+    #[test]
+    fn a_failure_of_the_codec_is_a_refusal_with_its_message() {
+        let codec: std::sync::Arc<dyn ValueCodec> = std::sync::Arc::new(KeyServiceAway);
+        let core = core_codec_of(Some(&codec));
+        let context = CoreCodecContext::new(
+            CoreCodecRole::Input,
+            CoreCodecRoot::Schedule(uuid::Uuid::from_u128(1)),
+        );
+        // The first byte of a stored value names a custom codec.
+        let stored = [1_u8, b'x'];
+        for refused in [
+            encode_stored_bytes(Some(core.as_ref()), b"value", &context, None),
+            decode_stored_bytes(Some(core.as_ref()), &stored, &context),
+        ] {
+            let text = refused.expect_err("the codec fails").to_string();
+            assert!(text.contains("the key service is away"), "{text}");
+        }
     }
 }
 
