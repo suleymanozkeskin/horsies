@@ -173,6 +173,9 @@ struct InlineAttemptLeaves {
 /// began the live attempt while that wake-up holds its claim, whether the task
 /// run ended, and whether the step is open (state 3, started).
 fn inline_attempt_sql(leaves: &InlineAttemptLeaves) -> String {
+    // The unused WITH part takes the locks of the leaves in the order of their drop
+    // (`leaves_in_drop_order`): without it the joins below take them in another order. The
+    // scan `core/tests/leaf_lock_order.rs` accepts this statement because of it.
     format!(
         "{in_drop_order}\
          SELECT s.inline_attempt_claimed_at, s.inline_attempt_began_at, \

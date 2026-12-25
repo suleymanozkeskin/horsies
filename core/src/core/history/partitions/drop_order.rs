@@ -14,7 +14,10 @@
 //! part first, then those of `FROM`, then those of the select list. So a statement whose
 //! joins need another order names its leaves once more, in a `WITH` part that nothing uses
 //! ([`leaves_in_drop_order`]). PostgreSQL leaves such a part out of the plan and never runs
-//! it. The test `core/tests/leaf_lock_order.rs` reads every statement text for this rule.
+//! it. PostgreSQL 16, 17 and 18 do this alike, for the simple and for the extended protocol;
+//! a test of this file holds each version that it runs on to it. The test
+//! `core/tests/leaf_lock_order.rs` reads every statement text for the order, and accepts a
+//! statement that starts with this part.
 
 use crate::core::history::names::ALL_FACT_TABLES;
 
@@ -49,6 +52,7 @@ pub(crate) fn leaves_in_drop_order(leaves: &[(&'static str, &str)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::TestDatabase;
 
     #[test]
     fn the_leaves_stand_in_the_order_of_the_drop_whatever_the_order_of_the_call() {
@@ -61,5 +65,67 @@ mod tests {
             ]),
             "WITH leaves_in_drop_order AS (SELECT FROM horsies.e, horsies.r, horsies.s, horsies.pv) "
         );
+    }
+
+    /// Gives what a read of two tables answers while another session holds the first and
+    /// then asks for the second, as the drop of a range does.
+    async fn read_beside_a_drop(database: &TestDatabase, sql: &str) -> Result<i64, String> {
+        let dropper = database.connect().await;
+        let reader = database.connect().await;
+        dropper
+            .batch_execute("BEGIN; LOCK TABLE first_leaf IN ACCESS EXCLUSIVE MODE")
+            .await
+            .expect("the drop holds the first leaf");
+        let seven = 7_i32;
+        let parameters: [&(dyn tokio_postgres::types::ToSql + Sync); 1] = [&seven];
+        let read = reader.query_one(sql, &parameters);
+        let goes_on = async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            dropper
+                .batch_execute("LOCK TABLE second_leaf IN ACCESS EXCLUSIVE MODE; COMMIT")
+                .await
+        };
+        let (read, went_on) = tokio::join!(read, goes_on);
+        went_on.map_err(|error| format!("the drop: {error:?}"))?;
+        read.map(|row| row.get(0))
+            .map_err(|error| match error.code() {
+                Some(code) => code.code().to_owned(),
+                None => error.to_string(),
+            })
+    }
+
+    /// PostgreSQL locks the tables of the unused `WITH` part first, and leaves the part out
+    /// of the plan. On a version that does not, the statements that rely on it can deadlock.
+    #[tokio::test]
+    async fn an_unused_with_part_sets_the_order_of_the_locks_and_not_the_plan() {
+        let database = TestDatabase::create_empty().await;
+        let client = database.connect().await;
+        client
+            .batch_execute(
+                "CREATE TABLE first_leaf (id int PRIMARY KEY); \
+                 CREATE TABLE second_leaf (id int PRIMARY KEY); \
+                 INSERT INTO first_leaf VALUES (7); INSERT INTO second_leaf VALUES (7)",
+            )
+            .await
+            .expect("two tables");
+        let read = "SELECT count(f.id) FROM second_leaf s LEFT JOIN first_leaf f ON f.id = s.id \
+                    WHERE s.id = $1";
+        let ordered =
+            format!("WITH leaves_in_drop_order AS (SELECT FROM first_leaf, second_leaf) {read}");
+
+        assert_eq!(
+            read_beside_a_drop(&database, read).await,
+            Err("40P01".to_owned())
+        );
+        assert_eq!(read_beside_a_drop(&database, &ordered).await, Ok(1));
+
+        let mut plans = Vec::new();
+        for sql in [read, &ordered] {
+            let explained = format!("EXPLAIN (COSTS OFF) {}", sql.replace("$1", "7"));
+            let rows = client.query(&explained, &[]).await.expect("explain");
+            plans.push(rows.iter().map(|row| row.get(0)).collect::<Vec<String>>());
+        }
+        assert_eq!(plans[0], plans[1]);
+        database.drop().await;
     }
 }
