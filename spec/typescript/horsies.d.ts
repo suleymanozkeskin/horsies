@@ -34,7 +34,7 @@
 //
 // Forms the model does not fix are recorded in the report.
 
-import type { AnyDurableRunRef, AnyGraphRunRef, AnyRunRef, AnyTaskRunRef, AnyWorkflowRunRef, SignalOrStartTargetReason, SignalTargetReason } from "./shared";
+import type { AnyDurableRunRef, AnyGraphRunRef, AnyRunRef, AnyTaskRunRef, AnyWorkflowRunRef, SignalOrStartTargetReason, SignalTargetReason } from "./shared.js";
 import type {
   HeldAnswerPending, HeldBatchSendAnswer, HeldBatchStartAnswer, HeldKeyedBatchSendAnswer, HeldKeyedBatchSendReason,
   HeldKeyedBatchStartAnswer, HeldKeyedBatchStartReason, HeldKeyedRerunAnswer, HeldKeyedRerunReason,
@@ -49,7 +49,7 @@ import type {
   TxKeyedSendReason, TxKeyedStartOutcome, TxKeyedStartReason, TxSendOutcome, TxSendReason, TxSignalOrStartOutcome,
   TxSignalOutcome, TxSignalReason, TxStartOutcome, TxStartReason, TxTaskRerunOutcome, TxWorkflowRerunOutcome,
   TxWorkflowRerunReason,
-} from "./sets";
+} from "./sets.js";
 
 declare const brand: unique symbol;
 declare const phantom: unique symbol;
