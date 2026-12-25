@@ -2,7 +2,7 @@
 // HORSIES_SCENARIO_APP (`<program>:<mode>`). The TypeScript scenario port supports the seat modes `isolated`,
 // `shared_async` and `shared_thread`; a workflow with SHARED_THREAD wake-ups is refused by the client check.
 
-import { Horsies, type AppDatabase, type Definitions, type Scheduler, type Telemetry, type Worker } from "../../../horsies/src/index.ts";
+import { configureLogging, Horsies, type AppDatabase, type Definitions, type Scheduler, type Telemetry, type Worker } from "../../../horsies/src/index.ts";
 
 import { program as batchImportProgram, workerName as batchImportWorkerName, workerProfile as batchImportWorkerProfile } from "./programs/batch_import.ts";
 import { program as intakeProgram, workerName as intakeWorkerName, workerProfile as intakeWorkerProfile } from "./programs/intake.ts";
@@ -91,7 +91,6 @@ import {
   workerName as observedMetricsWorkerName,
 } from "./programs/observed_metrics.ts";
 import {
-  enableInfoLogs,
   heldProgram as observedLogsHeldProgram,
   heldWorker as observedLogsHeldWorker,
   profile as observedLogsProfile,
@@ -703,14 +702,14 @@ function build(locator: string): Built {
       profile = observedBlockedProfile();
       workerName = observedBlockedWorkerName();
       scheduler = { checkInterval: SCHEDULER_CHECK_INTERVAL };
-      telemetry = port === undefined ? {} : { metricsPort: port };
+      telemetry = port === undefined ? {} : { metrics: { port } };
       break;
     }
 
     case "observed_metrics": {
       const port = optionalIntegerEnvironment(METRICS_PORT_VARIABLE);
 
-      telemetry = port === undefined ? {} : { metricsPort: port };
+      telemetry = port === undefined ? {} : { metrics: { port } };
 
       if (mode === "isolated") {
         definitions = observedMetricsReceiverProgram().definitions;
@@ -725,8 +724,12 @@ function build(locator: string): Built {
       break;
     }
 
+    case "observed_quiet_logs":
     case "observed_logs": {
-      enableInfoLogs();
+      // The threshold of the program stays in the worker and in its children, over the INFO default of both.
+      if (name === "observed_quiet_logs") {
+        configureLogging({ levels: { default: "WARNING" } });
+      }
 
       if (mode === "isolated") {
         return {

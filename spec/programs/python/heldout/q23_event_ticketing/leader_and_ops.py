@@ -54,6 +54,11 @@ from .domain import (
     CommandStillUnknown,
     ReleaseBatchInput,
     ReleaseBatchSummary,
+    ReleaseLeaderKeyTaken,
+    ReleaseLeaderMaybeSent,
+    ReleaseLeaderRefused,
+    ReleaseLeaderSent,
+    ReleaseLeaderStart,
     TicketSaleInput,
     TicketSaleReceipt,
 )
@@ -79,17 +84,19 @@ MAX_STEPS = 100
 async def start_release_leader(
     app: AsyncHorsies,
     batch: ReleaseBatchInput,
-) -> str | None:
+) -> ReleaseLeaderStart:
     key = Once(f"release:{batch.event_id}:{batch.release_wave_id}", keep=LEADER_KEY_KEEP)
     for _ in range(SAME_CALL_TRIES):
         match await app.send_keyed(seat_and_release_leader, batch, key=key):
             case Sent(run=ref):
-                return ref.id.to_text()
-            case KeyConflict() | NotSent():
-                return None  # a full run limit (one leader runs now) is a NotSent
+                return ReleaseLeaderSent(run_id=ref.id.to_text())
+            case KeyConflict(run=other):
+                return ReleaseLeaderKeyTaken(run_id=other.id.to_text())
+            case NotSent(refused):  # a full run limit (one leader runs now) is a NotSent
+                return ReleaseLeaderRefused(code=refused.code.value, detail=refused.detail)
             case MaybeSent():
                 continue  # the key makes the same call again safe
-    return None
+    return ReleaseLeaderMaybeSent()
 
 
 async def pause_sales_queue(

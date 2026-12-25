@@ -9,8 +9,9 @@ use horsies_test_worker::instance::{Instance, Profile};
 use horsies_test_worker::markers;
 use horsies_test_worker::tasks::basic::{Pid, PidInput, TokenInput};
 use horsies_test_worker::tasks::cancel::{
-    CancelIgnoredLeaveToBody, CancelIgnoredWithGrace, CancelIsolatedAsync, CancelIsolatedBlocking,
-    CancelSharedAsync, CancelSharedThread, SAW_SEPARATOR,
+    CancelCode, CancelIgnoredLeaveToBody, CancelIgnoredWithGrace, CancelIsolatedAsync,
+    CancelIsolatedBlocking, CancelSharedAsync, CancelSharedThread, CancelWaitedIsolated,
+    CancelWaitedShared, SAW_SEPARATOR,
 };
 use serial_test::serial;
 use uuid::Uuid;
@@ -157,6 +158,48 @@ async fn a_shared_async_body_sees_the_cancel() {
         cancelled(&failed(&suite.app, &sent.run, RESULT_WAIT).await),
         TaskRunEndCancel::TaskRunCancelledByOperator
     );
+}
+
+/// Sends `T`, cancels its running attempt, and checks that the body, which waits for its stop request, sees the cancel in
+/// time and that the run ends cancelled.
+async fn a_waiting_body_wakes_at_the_cancel<T>(profile: Profile)
+where
+    T: Task<Input = TokenInput, Output = String, Error = CancelCode>,
+{
+    let suite = Suite::start(BIN, Instance::Default).await;
+    let _worker = suite.worker(profile).await;
+    let token = new_token();
+    let sent = suite
+        .app
+        .send(T::call(TokenInput {
+            token: token.clone(),
+        }))
+        .await
+        .must("send a task that waits for its stop request");
+    let _pid = started_pid(&suite, &token).await;
+    let cancel_at = markers::unix_millis();
+    suite
+        .app
+        .cancel(&sent.run, CancelScope::StopIfRunning, "operator test")
+        .await
+        .must("cancel running task");
+    assert_seen_in_time(&suite, &token, cancel_at).await;
+    assert_eq!(
+        cancelled(&failed(&suite.app, &sent.run, RESULT_WAIT).await),
+        TaskRunEndCancel::TaskRunCancelledByOperator
+    );
+}
+
+#[tokio::test]
+#[serial]
+async fn a_shared_async_body_that_waits_for_its_stop_request_wakes_at_the_cancel() {
+    a_waiting_body_wakes_at_the_cancel::<CancelWaitedShared>(Profile::SplitShared1x4).await;
+}
+
+#[tokio::test]
+#[serial]
+async fn an_isolated_async_body_that_waits_for_its_stop_request_wakes_at_the_cancel() {
+    a_waiting_body_wakes_at_the_cancel::<CancelWaitedIsolated>(Profile::Isolated1).await;
 }
 
 #[tokio::test]

@@ -6,7 +6,8 @@
 //! one of them, the terminal writes of seeds ([`terminal_writes`]), the
 //! drains of the owed notices ([`owed_notices`]), the
 //! capture of the `tracing` events of a test ([`log_capture`]), and the
-//! telemetry of a worker under test ([`telemetry`]). The test binary
+//! telemetry of a worker under test ([`telemetry`]), and the record of the protocol
+//! messages of a connection ([`wire_recorder`]). The test binary
 //! allocates through [`allocator`], which counts the heap bytes of each
 //! thread.
 
@@ -30,13 +31,14 @@ pub(crate) mod sql;
 pub(crate) mod stack;
 pub(crate) mod task_send_fixture;
 pub(crate) mod telemetry;
+pub(crate) mod wire_recorder;
 
 pub(crate) use database::{
     close_sessions_of, connect, copy_database, database_name_prefix, database_of_this_test,
     drop_database_now, is_generated_name, is_valid_prefix, new_test_database_name, proxied_url,
-    resolve_server_url, server_url, set_death_spans, set_settle_spans, with_database,
-    PreparedDatabase, TestDatabase, DATABASE_PREFIX_VARIABLE, DEFAULT_DATABASE_PREFIX,
-    SERVER_URL_VARIABLE,
+    resolve_server_url, server_address, server_url, set_death_spans, set_settle_spans,
+    with_database, PreparedDatabase, TestDatabase, DATABASE_PREFIX_VARIABLE,
+    DEFAULT_DATABASE_PREFIX, SERVER_URL_VARIABLE, TERMINATE_WAIT_MS,
 };
 pub(crate) use log_capture::{CapturedEvent, LogCapture};
 

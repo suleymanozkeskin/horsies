@@ -228,6 +228,36 @@ pub(crate) fn proxied_url(url: &str, proxy_addr: SocketAddr) -> String {
     format!("{scheme}://{host}{path}?{}", parameters.join("&"))
 }
 
+/// The first socket address of the server of `db_url`, for a relay between a client and
+/// that server.
+pub(crate) async fn server_address(db_url: &str) -> SocketAddr {
+    let (_, rest) = db_url.split_once("://").expect("URL has scheme");
+    let authority_end = rest.find(['/', '?']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    let host_port = match authority.rsplit_once('@') {
+        Some((_, hp)) => hp,
+        None => authority,
+    };
+    let (host, port) = if let Some(after_open) = host_port.strip_prefix('[') {
+        let (ipv6, remainder) = after_open.split_once(']').expect("closing IPv6 bracket");
+        let port = remainder
+            .strip_prefix(':')
+            .map(|p| p.parse::<u16>().expect("valid port"))
+            .unwrap_or(5432);
+        (ipv6, port)
+    } else if let Some((h, p)) = host_port.rsplit_once(':') {
+        (h, p.parse::<u16>().expect("valid port"))
+    } else {
+        (host_port, 5432)
+    };
+
+    tokio::net::lookup_host((host, port))
+        .await
+        .expect("resolve PostgreSQL host:port")
+        .next()
+        .expect("at least one PostgreSQL socket address")
+}
+
 /// Gives every registered worker of the database at `url` the death span
 /// `span`, for a test whose reaper judges after a short time.
 pub(crate) async fn set_death_spans(url: &str, span: std::time::Duration) {
@@ -352,7 +382,7 @@ fn drop_sql(name: &str) -> String {
 /// `pg_terminate_backend`, in milliseconds (the function's own wait
 /// argument). A backend ends at its next check for interrupts, within
 /// milliseconds on an idle local server; 10 s also covers a loaded one.
-const TERMINATE_WAIT_MS: i64 = 10_000;
+pub(crate) const TERMINATE_WAIT_MS: i64 = 10_000;
 
 /// A new database that copies the database `template` (`CREATE DATABASE ...
 /// TEMPLATE`), with a new test database name of this process's prefix: a
