@@ -286,9 +286,11 @@ fn a_worker_with_no_password_on_a_server_that_asks_for_one_exits_3() {
         .expect("the program starts");
     let ran = finish(worker, &folder, STOP_BOUND);
     assert_eq!(ran.status, 3, "{}", ran.stderr);
+    // The log lines of the boot stand before the refusal.
     assert!(
         ran.stderr
-            .starts_with("worker refused (DATABASE_PASSWORD_MISSING): "),
+            .lines()
+            .any(|line| line.starts_with("worker refused (DATABASE_PASSWORD_MISSING): ")),
         "{}",
         ran.stderr
     );

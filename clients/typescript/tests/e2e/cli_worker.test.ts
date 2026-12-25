@@ -23,6 +23,7 @@ const ASKS_FOR_CLEARTEXT_PASSWORD = Buffer.from([0x52, 0, 0, 0, 8, 0, 0, 0, 3]);
 /** A server on a local port that answers every startup message with a request for a cleartext password. */
 async function passwordAskingServer(): Promise<{ readonly port: number; readonly close: () => Promise<void> }> {
   const sockets = new Set<Socket>();
+
   const server = createServer((socket) => {
     sockets.add(socket);
     socket.on("error", () => socket.destroy());
