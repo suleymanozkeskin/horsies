@@ -440,19 +440,19 @@ codes = ["parse_held_call"]
 [held_call.send]
 type = "HeldSend"
 [held_call.send_keyed]
-type = "HeldSendKeyed"
+type = "HeldKeyedSend"
 [held_call.send_batch]
-type = "HeldSendBatch"
+type = "HeldBatchSend"
 [held_call.send_batch_keyed]
-type = "HeldSendBatchKeyed"
+type = "HeldKeyedBatchSend"
 [held_call.start]
 type = "HeldStart"
 [held_call.start_keyed]
-type = "HeldStartKeyed"
+type = "HeldKeyedStart"
 [held_call.start_batch]
-type = "HeldStartBatch"
+type = "HeldBatchStart"
 [held_call.start_batch_keyed]
-type = "HeldStartBatchKeyed"
+type = "HeldKeyedBatchStart"
 [held_call.signal]
 type = "HeldSignal"
 [held_call.signal_or_start]
@@ -460,7 +460,7 @@ type = "HeldSignalOrStart"
 [held_call.rerun]
 type = "HeldRerun"
 [held_call.rerun_keyed]
-type = "HeldRerunKeyed"
+type = "HeldKeyedRerun"
 
 # The answer of the apply of each held call: what app.held_answer gives beyond the pending answers. The reasons
 # carry no call-time codes (the call was checked when it was held); ApplyRefused.cause uses the profile apply_refused.

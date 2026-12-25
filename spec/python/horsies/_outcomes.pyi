@@ -28,7 +28,7 @@ from ._codes import (
     StateReadDeploy, StateReadInvalid, StateReadTransient, DurableStepReadDeploy, GraphStepReadDeploy, DurableStepReadInvalid, GraphStepReadInvalid,
     DurableStepReadTransient, GraphStepReadTransient,
     InputReadDeploy, InputReadInvalid, InputReadTransient, RecordedCommandInvalid, RecordedVersionMoveInvalid,
-    RecordedPublishedInvalid, RecordedReadInvalid, RecordedRequestEndInvalid, RecordedSendInvalid,
+    RecordedPublishedReadInvalid, RecordedReadInvalid, RecordedRequestEndInvalid, RecordedSendInvalid,
     RecordedKeyedSendInvalid, RecordedSignalInvalid, RecordedSignalOrStartInvalid, RepeatTaskRerunDeploy,
     RepeatWorkflowRerunDeploy, RepeatBatchSendDeploy, RepeatBatchSendInvalid, RepeatSendDeploy, RepeatSendInvalid,
     RepeatSignalDeploy, RepeatSignalInvalid, RepeatBatchStartDeploy, RepeatBatchStartInvalid, RepeatStartDeploy,
@@ -356,17 +356,17 @@ class HeldSend[R = AnyTaskRunRef](HeldCall):
     def _run_type(self) -> R: ...
 
 @final
-class HeldSendKeyed[R = AnyTaskRunRef](HeldCall):
+class HeldKeyedSend[R = AnyTaskRunRef](HeldCall):
     """A held keyed send. `app.held_answer(call)` gives `HeldKeyedSendAnswer[R]` or a pending answer."""
     def _run_type(self) -> R: ...
 
 @final
-class HeldSendBatch[R = AnyTaskRunRef](HeldCall):
+class HeldBatchSend[R = AnyTaskRunRef](HeldCall):
     """A held unkeyed send batch. `app.held_answer(call)` gives `HeldBatchSendAnswer[R]` or a pending answer."""
     def _run_type(self) -> R: ...
 
 @final
-class HeldSendBatchKeyed[R = AnyTaskRunRef](HeldCall):
+class HeldKeyedBatchSend[R = AnyTaskRunRef](HeldCall):
     """A held keyed send batch. `app.held_answer(call)` gives `HeldKeyedBatchSendAnswer[R]` or a pending answer."""
     def _run_type(self) -> R: ...
 
@@ -376,17 +376,17 @@ class HeldStart[R = AnyWorkflowRunRef](HeldCall):
     def _run_type(self) -> R: ...
 
 @final
-class HeldStartKeyed[R = AnyWorkflowRunRef](HeldCall):
+class HeldKeyedStart[R = AnyWorkflowRunRef](HeldCall):
     """A held keyed start. `app.held_answer(call)` gives `HeldKeyedStartAnswer[R]` or a pending answer."""
     def _run_type(self) -> R: ...
 
 @final
-class HeldStartBatch[R = AnyWorkflowRunRef](HeldCall):
+class HeldBatchStart[R = AnyWorkflowRunRef](HeldCall):
     """A held unkeyed start batch. `app.held_answer(call)` gives `HeldBatchStartAnswer[R]` or a pending answer."""
     def _run_type(self) -> R: ...
 
 @final
-class HeldStartBatchKeyed[R = AnyWorkflowRunRef](HeldCall):
+class HeldKeyedBatchStart[R = AnyWorkflowRunRef](HeldCall):
     """A held keyed start batch. `app.held_answer(call)` gives `HeldKeyedBatchStartAnswer[R]` or a pending answer."""
     def _run_type(self) -> R: ...
 
@@ -407,17 +407,17 @@ class HeldRerun[R = AnyRunRef](HeldCall):
     def _run_type(self) -> R: ...
 
 @final
-class HeldRerunKeyed[R = AnyRunRef](HeldCall):
+class HeldKeyedRerun[R = AnyRunRef](HeldCall):
     """A held keyed rerun. `app.held_answer(call)` gives `HeldKeyedRerunAnswer[R]` or a pending answer."""
     def _run_type(self) -> R: ...
 
 type AnyHeldCall = (
-    HeldSend[EncodedTaskRunRef] | HeldSendKeyed[EncodedTaskRunRef] | HeldSendBatch[EncodedTaskRunRef]
-    | HeldSendBatchKeyed[EncodedTaskRunRef] | HeldStart[EncodedWorkflowRunRef]
-    | HeldStartKeyed[EncodedWorkflowRunRef] | HeldStartBatch[EncodedWorkflowRunRef]
-    | HeldStartBatchKeyed[EncodedWorkflowRunRef] | HeldSignal[SignalSent]
+    HeldSend[EncodedTaskRunRef] | HeldKeyedSend[EncodedTaskRunRef] | HeldBatchSend[EncodedTaskRunRef]
+    | HeldKeyedBatchSend[EncodedTaskRunRef] | HeldStart[EncodedWorkflowRunRef]
+    | HeldKeyedStart[EncodedWorkflowRunRef] | HeldBatchStart[EncodedWorkflowRunRef]
+    | HeldKeyedBatchStart[EncodedWorkflowRunRef] | HeldSignal[SignalSent]
     | HeldSignalOrStart[EncodedWorkflowRunRef, SignalSent] | HeldRerun[EncodedTaskRunRef | EncodedWorkflowRunRef]
-    | HeldRerunKeyed[EncodedTaskRunRef | EncodedWorkflowRunRef]
+    | HeldKeyedRerun[EncodedTaskRunRef | EncodedWorkflowRunRef]
 )
 """A stored held call read back by `HeldCall.parse`, with its values left encoded: one variant per held verb."""
 
@@ -432,7 +432,7 @@ class SendHeld[R = AnyTaskRunRef, D: HeldCall = HeldSend[AnyTaskRunRef]]:
     def call(self) -> D: ...
 
 @final
-class SendBatchHeld[R = AnyTaskRunRef, D: HeldCall = HeldSendBatch[AnyTaskRunRef]]:
+class SendBatchHeld[R = AnyTaskRunRef, D: HeldCall = HeldBatchSend[AnyTaskRunRef]]:
     """The batch is held in the caller transaction; after the commit horsies applies it."""
     __match_args__ = ("runs", "call")
     @property
@@ -451,7 +451,7 @@ class StartHeld[R = AnyWorkflowRunRef, D: HeldCall = HeldStart[AnyWorkflowRunRef
     def call(self) -> D: ...
 
 @final
-class StartBatchHeld[R = AnyWorkflowRunRef, D: HeldCall = HeldStartBatch[AnyWorkflowRunRef]]:
+class StartBatchHeld[R = AnyWorkflowRunRef, D: HeldCall = HeldBatchStart[AnyWorkflowRunRef]]:
     """The batch is held in the caller transaction; after the commit horsies applies it."""
     __match_args__ = ("runs", "call")
     @property
@@ -1503,7 +1503,7 @@ type RecordedSignalOrStartOutcome[R, S] = (
 )
 type RecordedStateReadOutcome[S] = Found[S] | _ReadTarget | NotRead[InvalidCall[RecordedReadInvalid]]
 type RecordedPublishedReadOutcome[V] = (
-    Published[V] | NotPublishedYet | _ReadTarget | NotRead[ValueErased] | NotRead[InvalidCall[RecordedPublishedInvalid]]
+    Published[V] | NotPublishedYet | _ReadTarget | NotRead[ValueErased] | NotRead[InvalidCall[RecordedPublishedReadInvalid]]
 )
 # The answers of ChangeOf members inside ctx.wait_first and ctx.wait_all
 type TaskEndChange[T, E] = (
@@ -1524,7 +1524,7 @@ type GraphEndChange[T] = (
 type StateChange = Seen[WorkflowRunFacts] | NotRead[TokenOfAnotherRun] | _ReadTarget | NotRead[InvalidCall[RecordedReadInvalid]]
 type PublishedChange[V] = (
     Seen[V] | NotRead[TokenOfAnotherRun] | NotRead[WaitTargetRunsInsideWakeUp] | NotRead[ValueErased] | _ReadTarget
-    | NotRead[InvalidCall[RecordedPublishedInvalid]]
+    | NotRead[InvalidCall[RecordedPublishedReadInvalid]]
 )
 type ReplyChange[V] = Replied[V] | ReplyNotComing | NotRead[RunDroppedByRetention] | NotRead[ValueErased]
 

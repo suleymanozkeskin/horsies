@@ -21,16 +21,16 @@ use crate::definitions::{
 use crate::outcomes::{
     BatchSendOutcome, BatchSentOnCommit, BatchStartOutcome, ChangeWaitAnswer, CommandOutcome,
     EncodedWorkflowRunRef, EndHooksReadAnswer, FeedReadOutcome, FeedRegisterOutcome,
-    FeedUnregisterOutcome, HeldAnswer, HeldCall, HeldRerun, HeldRerunKeyed, HeldSend,
-    HeldSendBatch, HeldSendBatchKeyed, HeldSendKeyed, HeldSignal, HeldSignalOrStart, HeldStart,
-    HeldStartBatch, HeldStartBatchKeyed, HeldStartKeyed, KeyedBatchSendOutcome,
-    KeyedBatchStartOutcome, KeyedRerunOutcome, KeyedSendOutcome, KeyedStartOutcome,
-    LimitSetMaxOpenOutcome, LiveCheckAnswer, OutboxInstallOutcome, OutputWaitAnswer,
-    PublishedReadAnswer, PublishedWaitAnswer, Repeatable, ReplayAnswer, ReplyWaitAnswer,
-    RequestEndOutcome, RerunHeld, RerunOnCommit, RerunOutcome, RunForKeyAnswer,
-    ScheduleCreateOutcome, ScheduleFireOutcome, SendBatchHeld, SendHeld, SendOutcome, SentOnCommit,
-    SignalHeld, SignalOrStartHeld, SignalOrStartOutcome, SignalOutcome, Signaled, StartBatchHeld,
-    StartHeld, StartOutcome, VersionMoveOutcome, WaitAnswer, WaitError, WorkerStopped,
+    FeedUnregisterOutcome, HeldAnswer, HeldBatchSend, HeldBatchStart, HeldCall, HeldKeyedBatchSend,
+    HeldKeyedBatchStart, HeldKeyedRerun, HeldKeyedSend, HeldKeyedStart, HeldRerun, HeldSend,
+    HeldSignal, HeldSignalOrStart, HeldStart, KeyedBatchSendOutcome, KeyedBatchStartOutcome,
+    KeyedRerunOutcome, KeyedSendOutcome, KeyedStartOutcome, LimitSetMaxOpenOutcome,
+    LiveCheckAnswer, OutboxInstallOutcome, OutputWaitAnswer, PublishedReadAnswer,
+    PublishedWaitAnswer, Repeatable, ReplayAnswer, ReplyWaitAnswer, RequestEndOutcome, RerunHeld,
+    RerunOnCommit, RerunOutcome, RunForKeyAnswer, ScheduleCreateOutcome, ScheduleFireOutcome,
+    SendBatchHeld, SendHeld, SendOutcome, SentOnCommit, SignalHeld, SignalOrStartHeld,
+    SignalOrStartOutcome, SignalOutcome, Signaled, StartBatchHeld, StartHeld, StartOutcome,
+    VersionMoveOutcome, WaitAnswer, WaitError, WorkerStopped,
 };
 use crate::reasons::*;
 use crate::run_filters::RunFilter;
@@ -722,6 +722,7 @@ pub enum CheckProblemCode {
     SinkNodeNotInEndJoin,
     OutputNodeNotRequiredByEndJoin,
     RunLimitKeyOfAnotherInput,
+    RunLimitKeyFieldNotTextOrInteger,
     RunLimitWaitCycle,
     LimitedWorkflowWithoutDeadline,
     SignalNameReserved,
@@ -1334,7 +1335,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         call: TaskCall<In, T, E>,
         key: Once,
     ) -> Result<
-        SendHeld<TaskRunRef<In, T, E>, HeldSendKeyed<TaskRunRef<In, T, E>>>,
+        SendHeld<TaskRunRef<In, T, E>, HeldKeyedSend<TaskRunRef<In, T, E>>>,
         TxKeyedSendReason,
     > {
         let (run, text) = crate::caller_calls::send_held::<C::Driver, In, T, E, TxKeyedSendReason>(
@@ -1345,7 +1346,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         )
         .await?;
         Ok(SendHeld {
-            call: HeldSendKeyed::of_text(text, Some(run.clone())),
+            call: HeldKeyedSend::of_text(text, Some(run.clone())),
             run,
         })
     }
@@ -1354,7 +1355,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         &mut self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
     ) -> Result<
-        SendBatchHeld<TaskRunRef<In, T, E>, HeldSendBatchKeyed<TaskRunRef<In, T, E>>>,
+        SendBatchHeld<TaskRunRef<In, T, E>, HeldKeyedBatchSend<TaskRunRef<In, T, E>>>,
         TxKeyedBatchSendReason,
     > {
         let refs: Vec<(&TaskCall<In, T, E>, Option<&Once>)> =
@@ -1372,7 +1373,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         )
         .await?;
         Ok(SendBatchHeld {
-            call: HeldSendBatchKeyed::of_text(text, runs.first().cloned()),
+            call: HeldKeyedBatchSend::of_text(text, runs.first().cloned()),
             runs,
         })
     }
@@ -1396,7 +1397,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         &mut self,
         call: S,
         key: Once,
-    ) -> Result<StartHeld<S::Run, HeldStartKeyed<S::Run>>, TxKeyedStartReason> {
+    ) -> Result<StartHeld<S::Run, HeldKeyedStart<S::Run>>, TxKeyedStartReason> {
         let (run, text) = crate::caller_calls::start_held::<C::Driver, S, TxKeyedStartReason>(
             &mut self.route,
             horsies_core::operations::wire::families::caller::database::CallerDatabaseWire::Horsies,
@@ -1405,7 +1406,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         )
         .await?;
         Ok(StartHeld {
-            call: HeldStartKeyed::of_text(text, Some(run.clone())),
+            call: HeldKeyedStart::of_text(text, Some(run.clone())),
             run,
         })
     }
@@ -1425,14 +1426,14 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         )
         .await?;
         Ok(StartBatchHeld {
-            call: HeldStartBatch::of_text(text, runs.first().cloned()),
+            call: HeldBatchStart::of_text(text, runs.first().cloned()),
             runs,
         })
     }
     pub async fn start_batch_keyed<S: StartCall>(
         &mut self,
         items: Vec<(S, Once)>,
-    ) -> Result<StartBatchHeld<S::Run, HeldStartBatchKeyed<S::Run>>, TxBatchStartReason> {
+    ) -> Result<StartBatchHeld<S::Run, HeldKeyedBatchStart<S::Run>>, TxBatchStartReason> {
         let refs: Vec<(&S, Option<&Once>)> =
             items.iter().map(|(call, key)| (call, Some(key))).collect();
         let (runs, text) = crate::caller_calls::start_batch_held::<
@@ -1446,7 +1447,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         )
         .await?;
         Ok(StartBatchHeld {
-            call: HeldStartBatchKeyed::of_text(text, runs.first().cloned()),
+            call: HeldKeyedBatchStart::of_text(text, runs.first().cloned()),
             runs,
         })
     }
@@ -1501,7 +1502,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         source: &R,
         key: Once,
         reason: &str,
-    ) -> Result<RerunHeld<R, HeldRerunKeyed<R>>, TxKeyedRerunReason> {
+    ) -> Result<RerunHeld<R, HeldKeyedRerun<R>>, TxKeyedRerunReason> {
         let (run, text) = crate::caller_calls::rerun_held::<C::Driver, R, TxKeyedRerunReason>(
             &mut self.route,
             horsies_core::operations::wire::families::caller::database::CallerDatabaseWire::Horsies,
@@ -1511,7 +1512,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         )
         .await?;
         Ok(RerunHeld {
-            call: HeldRerunKeyed::of_text(text, Some(run.clone())),
+            call: HeldKeyedRerun::of_text(text, Some(run.clone())),
             run,
         })
     }
@@ -1598,7 +1599,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         &mut self,
         call: TaskCall<In, T, E>,
         key: Once,
-    ) -> Result<SendHeld<TaskRunRef<In, T, E>, HeldSendKeyed<TaskRunRef<In, T, E>>>, OutboxCallReason>
+    ) -> Result<SendHeld<TaskRunRef<In, T, E>, HeldKeyedSend<TaskRunRef<In, T, E>>>, OutboxCallReason>
     {
         let database = app_database_wire(self.app_database);
         let (run, text) = crate::caller_calls::send_held::<C, In, T, E, OutboxCallReason>(
@@ -1609,7 +1610,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         )
         .await?;
         Ok(SendHeld {
-            call: HeldSendKeyed::of_text(text, Some(run.clone())),
+            call: HeldKeyedSend::of_text(text, Some(run.clone())),
             run,
         })
     }
@@ -1627,7 +1628,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         )
         .await?;
         Ok(SendBatchHeld {
-            call: HeldSendBatch::of_text(text, runs.first().cloned()),
+            call: HeldBatchSend::of_text(text, runs.first().cloned()),
             runs,
         })
     }
@@ -1635,7 +1636,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         &mut self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
     ) -> Result<
-        SendBatchHeld<TaskRunRef<In, T, E>, HeldSendBatchKeyed<TaskRunRef<In, T, E>>>,
+        SendBatchHeld<TaskRunRef<In, T, E>, HeldKeyedBatchSend<TaskRunRef<In, T, E>>>,
         OutboxBatchReason,
     > {
         let database = app_database_wire(self.app_database);
@@ -1648,7 +1649,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         )
         .await?;
         Ok(SendBatchHeld {
-            call: HeldSendBatchKeyed::of_text(text, runs.first().cloned()),
+            call: HeldKeyedBatchSend::of_text(text, runs.first().cloned()),
             runs,
         })
     }
@@ -1673,7 +1674,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         &mut self,
         call: S,
         key: Once,
-    ) -> Result<StartHeld<S::Run, HeldStartKeyed<S::Run>>, OutboxCallReason> {
+    ) -> Result<StartHeld<S::Run, HeldKeyedStart<S::Run>>, OutboxCallReason> {
         let database = app_database_wire(self.app_database);
         let (run, text) = crate::caller_calls::start_held::<C, S, OutboxCallReason>(
             &mut self.route,
@@ -1683,7 +1684,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         )
         .await?;
         Ok(StartHeld {
-            call: HeldStartKeyed::of_text(text, Some(run.clone())),
+            call: HeldKeyedStart::of_text(text, Some(run.clone())),
             run,
         })
     }
@@ -1700,14 +1701,14 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         )
         .await?;
         Ok(StartBatchHeld {
-            call: HeldStartBatch::of_text(text, runs.first().cloned()),
+            call: HeldBatchStart::of_text(text, runs.first().cloned()),
             runs,
         })
     }
     pub async fn start_batch_keyed<S: StartCall>(
         &mut self,
         items: Vec<(S, Once)>,
-    ) -> Result<StartBatchHeld<S::Run, HeldStartBatchKeyed<S::Run>>, OutboxBatchReason> {
+    ) -> Result<StartBatchHeld<S::Run, HeldKeyedBatchStart<S::Run>>, OutboxBatchReason> {
         let database = app_database_wire(self.app_database);
         let refs: Vec<(&S, Option<&Once>)> =
             items.iter().map(|(call, key)| (call, Some(key))).collect();
@@ -1718,7 +1719,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         )
         .await?;
         Ok(StartBatchHeld {
-            call: HeldStartBatchKeyed::of_text(text, runs.first().cloned()),
+            call: HeldKeyedBatchStart::of_text(text, runs.first().cloned()),
             runs,
         })
     }
@@ -1786,7 +1787,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         source: &R,
         key: Once,
         reason: &str,
-    ) -> Result<RerunHeld<R, HeldRerunKeyed<R>>, OutboxCallReason> {
+    ) -> Result<RerunHeld<R, HeldKeyedRerun<R>>, OutboxCallReason> {
         let database = app_database_wire(self.app_database);
         let (run, text) = crate::caller_calls::rerun_held::<C, R, OutboxCallReason>(
             &mut self.route,
@@ -1797,7 +1798,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         )
         .await?;
         Ok(RerunHeld {
-            call: HeldRerunKeyed::of_text(text, Some(run.clone())),
+            call: HeldKeyedRerun::of_text(text, Some(run.clone())),
             run,
         })
     }

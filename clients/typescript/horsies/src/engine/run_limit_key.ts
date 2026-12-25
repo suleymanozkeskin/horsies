@@ -77,51 +77,56 @@ function kindOfNoKey(value: unknown): string {
   }
 }
 
+/** The key text of an input, or why the value of its key field has none. */
+type KeyTextRead =
+  | { readonly kind: "KEY_TEXT"; readonly text: string }
+  | { readonly kind: "NO_KEY_TEXT"; readonly message: string };
+
 /**
  * The plain canonical JSON text of the key value of the INPUT_FIELD limit `limit` for `input` (the input of the run, as
  * the definition types it): the value of the key field, a text or an integer. A value of another kind (an absent field, a
- * float, `NaN`, an infinity, a boolean, `null`, an object, an array or a text with an unpaired surrogate) is a defect named by
- * `subject`, because that kind has no canonical key text. Pure.
+ * float, `NaN`, an infinity, a boolean, `null`, an object, an array or a text with an unpaired surrogate) has no
+ * canonical key text: the answer names it. A limit with no key field is a defect named by `subject`. Pure.
  */
-export function limitKeyJsonText(limit: RunLimitInternal, input: unknown, subject: string): string {
+function readKeyText(limit: RunLimitInternal, input: unknown, subject: string): KeyTextRead {
   const field = keyFieldOf(limit, subject);
   const key = fieldValue(input, field);
 
   if (typeof key === "string") {
-    if (!isWellFormedText(key)) {
-      throw new HorsiesDefect(subject, `the input field ${field} keys the run limit ${limit.name}, and its text has an unpaired surrogate, which has no canonical key text`);
-    }
-
-    return JSON.stringify(key);
+    return isWellFormedText(key)
+      ? { kind: "KEY_TEXT", text: JSON.stringify(key) }
+      : {
+          kind: "NO_KEY_TEXT",
+          message: `the input field ${field} keys the run limit ${limit.name}, and its text has an unpaired surrogate, which has no canonical key text`,
+        };
   }
 
-  if (typeof key === "number" && Number.isSafeInteger(key)) {
-    return String(key);
+  const isInteger =
+    (typeof key === "number" && Number.isSafeInteger(key)) ||
+    (typeof key === "bigint" && key >= MINIMUM_KEY_INTEGER && key <= MAXIMUM_KEY_INTEGER);
+
+  return isInteger
+    ? { kind: "KEY_TEXT", text: String(key) }
+    : {
+        kind: "NO_KEY_TEXT",
+        message: `the input field ${field} keys the run limit ${limit.name}, and it has ${kindOfNoKey(key)}; a run limit key is a text or an integer in the signed 64-bit range`,
+      };
+}
+
+/** The key text of `readKeyText`; an input with no key text is a defect named by `subject`. */
+export function limitKeyJsonText(limit: RunLimitInternal, input: unknown, subject: string): string {
+  const read = readKeyText(limit, input, subject);
+
+  if (read.kind === "NO_KEY_TEXT") {
+    throw new HorsiesDefect(subject, read.message);
   }
 
-  if (typeof key === "bigint" && key >= MINIMUM_KEY_INTEGER && key <= MAXIMUM_KEY_INTEGER) {
-    return String(key);
-  }
-
-  throw new HorsiesDefect(subject, `the input field ${field} keys the run limit ${limit.name}, and it has ${kindOfNoKey(key)}; a run limit key is a text or an integer in the signed 64-bit range`);
+  return read.text;
 }
 
 /** The UTF-8 bytes of `limitKeyJsonText`, as a request slot carries them. */
 export function limitKeyJson<I>(limit: RunLimitInternal, input: I, subject: string): Uint8Array {
   return UTF8_ENCODER.encode(limitKeyJsonText(limit, input, subject));
-}
-
-/** The run limit `limit` of a definition in the form of a send for `input`; the defects of `limitKeyJson`. */
-export function runLimitWireOf<I>(limit: RunLimitInternal, input: I, subject: string): RunLimitWireForm {
-  switch (limit._scope) {
-    case "WHOLE_LIMIT":
-      return { kind: "whole", limit: limit.name };
-    case "CREATING_RUN":
-      return { kind: "creating_run", limit: limit.name };
-    case "INPUT_FIELD": {
-      return { kind: "input_field", limit: limit.name, field: keyFieldOf(limit, subject), value: limitKeyJson(limit, input, subject) };
-    }
-  }
 }
 
 /** The run limit of a definition for `input` (`null`: the definition names none), or why the input is refused: its
@@ -131,18 +136,29 @@ export function runLimitOrRefusal<I>(limit: RunLimitInternal | undefined, input:
     return { ok: true, value: null };
   }
 
-  try {
-    return { ok: true, value: runLimitWireOf(limit, input, subject) };
-  } catch (cause) {
-    return {
-      ok: false,
-      error: {
-        kind: "VALUE_DOES_NOT_FIT",
-        path: "$",
-        expected: "an input with a run limit key",
-        message: cause instanceof Error ? cause.message : String(cause),
-      },
-    };
+  switch (limit._scope) {
+    case "WHOLE_LIMIT":
+      return { ok: true, value: { kind: "whole", limit: limit.name } };
+    case "CREATING_RUN":
+      return { ok: true, value: { kind: "creating_run", limit: limit.name } };
+    case "INPUT_FIELD": {
+      const read = readKeyText(limit, input, subject);
+
+      return read.kind === "KEY_TEXT"
+        ? {
+            ok: true,
+            value: {
+              kind: "input_field",
+              limit: limit.name,
+              field: keyFieldOf(limit, subject),
+              value: UTF8_ENCODER.encode(read.text),
+            },
+          }
+        : {
+            ok: false,
+            error: { kind: "VALUE_DOES_NOT_FIT", path: "$", expected: "an input with a run limit key", message: read.message },
+          };
+    }
   }
 }
 

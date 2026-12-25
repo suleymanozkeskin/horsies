@@ -59,7 +59,7 @@ export function chunkArray<T>(items: readonly T[], size: number): readonly (read
   return chunks;
 }
 
-export type BatchStartOutcome =
+export type StartBatchOutcome =
   | { readonly kind: "STARTED"; readonly runIds: readonly string[]; readonly replayedCount: number }
   | { readonly kind: "ITEM_REJECTED"; readonly index: number; readonly campaignId: string; readonly reason: string }
   | { readonly kind: "REFUSED"; readonly reason: string };

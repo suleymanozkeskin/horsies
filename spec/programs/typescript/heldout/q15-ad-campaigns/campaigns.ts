@@ -59,7 +59,7 @@ import {
   type LimitDashboardOutcome,
   type LimitEntryView,
   type ReportWaitOutcome,
-  type BatchStartOutcome,
+  type StartBatchOutcome,
 } from "./domain.js";
 
 const MAX_ENGINE_BATCH_SIZE = 1_000;
@@ -273,7 +273,7 @@ async function startKeyedBatchUntilKnown(
 export async function startCampaignBatch(
   app: Horsies,
   requests: readonly CampaignReportRequest[],
-): Promise<BatchStartOutcome> {
+): Promise<StartBatchOutcome> {
   const precheck = validateCampaignBatch(requests);
   switch (precheck.kind) {
     case "INVALID_CAMPAIGN":

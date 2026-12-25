@@ -2280,19 +2280,19 @@ interface HeldCallOf<K extends string, R> {
 /** A held send with no key (a send on an app database). */
 export interface HeldSend<R = AnyTaskRunRef> extends HeldCallOf<"SEND", R> {}
 /** A held keyed send. */
-export interface HeldSendKeyed<R = AnyTaskRunRef> extends HeldCallOf<"SEND_KEYED", R> {}
+export interface HeldKeyedSend<R = AnyTaskRunRef> extends HeldCallOf<"SEND_KEYED", R> {}
 /** A held send batch with no keys (a batch on an app database). */
-export interface HeldSendBatch<R = AnyTaskRunRef> extends HeldCallOf<"SEND_BATCH", R> {}
+export interface HeldBatchSend<R = AnyTaskRunRef> extends HeldCallOf<"SEND_BATCH", R> {}
 /** A held keyed send batch. */
-export interface HeldSendBatchKeyed<R = AnyTaskRunRef> extends HeldCallOf<"SEND_BATCH_KEYED", R> {}
+export interface HeldKeyedBatchSend<R = AnyTaskRunRef> extends HeldCallOf<"SEND_BATCH_KEYED", R> {}
 /** A held start with no key. */
 export interface HeldStart<R = AnyWorkflowRunRef> extends HeldCallOf<"START", R> {}
 /** A held keyed start. */
-export interface HeldStartKeyed<R = AnyWorkflowRunRef> extends HeldCallOf<"START_KEYED", R> {}
+export interface HeldKeyedStart<R = AnyWorkflowRunRef> extends HeldCallOf<"START_KEYED", R> {}
 /** A held start batch with no keys. */
-export interface HeldStartBatch<R = AnyWorkflowRunRef> extends HeldCallOf<"START_BATCH", R> {}
+export interface HeldBatchStart<R = AnyWorkflowRunRef> extends HeldCallOf<"START_BATCH", R> {}
 /** A held keyed start batch. */
-export interface HeldStartBatchKeyed<R = AnyWorkflowRunRef> extends HeldCallOf<"START_BATCH_KEYED", R> {}
+export interface HeldKeyedBatchStart<R = AnyWorkflowRunRef> extends HeldCallOf<"START_BATCH_KEYED", R> {}
 /** A held signal. `S`: what the signal answers when it is applied (`SignalSent`, or `SignalAwaitingReply<R>`). */
 export interface HeldSignal<S = SignalSent> extends HeldCallOf<"SIGNAL", S> {}
 /** A held signal-or-start. `R`: the run ref of the workflow; `S`: what the signal answers. */
@@ -2301,7 +2301,7 @@ export interface HeldSignalOrStart<R = AnyWorkflowRunRef, S = SignalSent>
 /** A held rerun with no key (a rerun on an app database). */
 export interface HeldRerun<R = AnyRunRef> extends HeldCallOf<"RERUN", R> {}
 /** A held keyed rerun. */
-export interface HeldRerunKeyed<R = AnyRunRef> extends HeldCallOf<"RERUN_KEYED", R> {}
+export interface HeldKeyedRerun<R = AnyRunRef> extends HeldCallOf<"RERUN_KEYED", R> {}
 
 type EncodedTaskRunRef = TaskRunRef<EncodedValue, EncodedValue, EncodedError>;
 /** A stored held call read back by `HeldCall.parse`, with its values left encoded: the closed union of the held
@@ -2310,26 +2310,26 @@ type EncodedTaskRunRef = TaskRunRef<EncodedValue, EncodedValue, EncodedError>;
  * the form of the source run. */
 export type HeldCall =
   | HeldSend<EncodedTaskRunRef>
-  | HeldSendKeyed<EncodedTaskRunRef>
-  | HeldSendBatch<EncodedTaskRunRef>
-  | HeldSendBatchKeyed<EncodedTaskRunRef>
+  | HeldKeyedSend<EncodedTaskRunRef>
+  | HeldBatchSend<EncodedTaskRunRef>
+  | HeldKeyedBatchSend<EncodedTaskRunRef>
   | HeldStart<EncodedWorkflowRunRef>
-  | HeldStartKeyed<EncodedWorkflowRunRef>
-  | HeldStartBatch<EncodedWorkflowRunRef>
-  | HeldStartBatchKeyed<EncodedWorkflowRunRef>
+  | HeldKeyedStart<EncodedWorkflowRunRef>
+  | HeldBatchStart<EncodedWorkflowRunRef>
+  | HeldKeyedBatchStart<EncodedWorkflowRunRef>
   | HeldSignal<SignalSent>
   | HeldSignalOrStart<EncodedWorkflowRunRef, SignalSent>
   | HeldRerun<EncodedTaskRunRef | EncodedWorkflowRunRef>
-  | HeldRerunKeyed<EncodedTaskRunRef | EncodedWorkflowRunRef>;
+  | HeldKeyedRerun<EncodedTaskRunRef | EncodedWorkflowRunRef>;
 export declare const HeldCall: {
   parse(text: string): Ok<HeldCall> | Err<InvalidCall<ParseHeldCallInvalid>>;
 };
 
 /** (caller transaction) The send is held; after the commit horsies applies it. `run`: its pre-assigned run. `C`: the
- * held call of the form (`HeldSend`, or `HeldSendKeyed` for a keyed send). */
+ * held call of the form (`HeldSend`, or `HeldKeyedSend` for a keyed send). */
 export interface SendHeld<
   R = AnyTaskRunRef,
-  C extends HeldSend<R> | HeldSendKeyed<R> = HeldSend<R> | HeldSendKeyed<R>,
+  C extends HeldSend<R> | HeldKeyedSend<R> = HeldSend<R> | HeldKeyedSend<R>,
 > extends Outcome<"SEND_HELD"> {
   readonly run: R;
   readonly call: C;
@@ -2337,7 +2337,7 @@ export interface SendHeld<
 /** (caller transaction) The start is held; after the commit horsies applies it. `run`: its pre-assigned run. */
 export interface StartHeld<
   R = AnyWorkflowRunRef,
-  C extends HeldStart<R> | HeldStartKeyed<R> = HeldStart<R> | HeldStartKeyed<R>,
+  C extends HeldStart<R> | HeldKeyedStart<R> = HeldStart<R> | HeldKeyedStart<R>,
 > extends Outcome<"START_HELD"> {
   readonly run: R;
   readonly call: C;
@@ -2345,7 +2345,7 @@ export interface StartHeld<
 /** (caller transaction) The batch is held; after the commit horsies applies it. `runs`: the pre-assigned runs. */
 export interface SendBatchHeld<
   R = AnyTaskRunRef,
-  C extends HeldSendBatch<R> | HeldSendBatchKeyed<R> = HeldSendBatch<R> | HeldSendBatchKeyed<R>,
+  C extends HeldBatchSend<R> | HeldKeyedBatchSend<R> = HeldBatchSend<R> | HeldKeyedBatchSend<R>,
 > extends Outcome<"SEND_BATCH_HELD"> {
   readonly runs: readonly R[];
   readonly call: C;
@@ -2353,7 +2353,7 @@ export interface SendBatchHeld<
 /** (caller transaction) The start batch is held; after the commit horsies applies it. */
 export interface StartBatchHeld<
   R = AnyWorkflowRunRef,
-  C extends HeldStartBatch<R> | HeldStartBatchKeyed<R> = HeldStartBatch<R> | HeldStartBatchKeyed<R>,
+  C extends HeldBatchStart<R> | HeldKeyedBatchStart<R> = HeldBatchStart<R> | HeldKeyedBatchStart<R>,
 > extends Outcome<"START_BATCH_HELD"> {
   readonly runs: readonly R[];
   readonly call: C;
@@ -2367,11 +2367,11 @@ export interface SignalOrStartHeld<R = AnyWorkflowRunRef, S = SignalSent> extend
   readonly run: R;
   readonly call: HeldSignalOrStart<R, S>;
 }
-/** (caller transaction) The rerun is held. `run`: its pre-assigned run. `C`: `HeldRerun`, or `HeldRerunKeyed`
+/** (caller transaction) The rerun is held. `run`: its pre-assigned run. `C`: `HeldRerun`, or `HeldKeyedRerun`
  * for a keyed rerun. */
 export interface RerunHeld<
   R = AnyRunRef,
-  C extends HeldRerun<R> | HeldRerunKeyed<R> = HeldRerun<R> | HeldRerunKeyed<R>,
+  C extends HeldRerun<R> | HeldKeyedRerun<R> = HeldRerun<R> | HeldKeyedRerun<R>,
 > extends Outcome<"RERUN_HELD"> {
   readonly run: R;
   readonly call: C;
@@ -3077,7 +3077,7 @@ export type WorkflowRunReadReason = RunNotFound | RunDroppedByRetention | RunNot
 export type ListRunsReason = ListRunsFaults;
 /** `ctx.state`: a recorded read answers no passing fault. */
 export type RecordedStateReadReason = TargetNotReadable | RecordedReadFaults;
-export type RecordedPublishedReadReason = TargetNotReadable | ValueErased | RecordedPublishedFaults;
+export type RecordedPublishedReadReason = TargetNotReadable | ValueErased | RecordedPublishedReadFaults;
 
 export type TaskWaitOutcome<O, E> =
   | Completed<O>
@@ -4071,7 +4071,7 @@ export declare const ChangeOf: {
     after?: ChangeToken | undefined,
   ): WaitMember<
     | Seen<V>
-    | NotRead<TokenOfAnotherRun | WaitTargetRunsInsideWakeUp | ValueErased | TargetNotReadable | RecordedPublishedFaults>,
+    | NotRead<TokenOfAnotherRun | WaitTargetRunsInsideWakeUp | ValueErased | TargetNotReadable | RecordedPublishedReadFaults>,
     "ChangeOf"
   >;
   /** Waits for the reply to a signal sent with a reply type. */
@@ -5061,6 +5061,7 @@ export type CheckProblemCode =
   | "SINK_NODE_NOT_IN_END_JOIN"
   | "OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN"
   | "RUN_LIMIT_KEY_OF_ANOTHER_INPUT"
+  | "RUN_LIMIT_KEY_FIELD_NOT_TEXT_OR_INTEGER"
   | "RUN_LIMIT_WAIT_CYCLE"
   | "LIMITED_WORKFLOW_WITHOUT_DEADLINE"
   | "SIGNAL_NAME_RESERVED"
@@ -5798,17 +5799,17 @@ export interface Horsies extends WriteCalls<"APP">, RunCommands<"APP"> {
    * committed yet, not applied yet, or never committed. One form per held verb: it gives the answers of that verb
    * only. The parsed union `HeldCall` is refused: switch on its `kind` first. */
   heldAnswer<R>(call: HeldSend<R>): Promise<HeldSendAnswer<R> | HeldAnswerPending>;
-  heldAnswer<R>(call: HeldSendKeyed<R>): Promise<HeldKeyedSendAnswer<R> | HeldAnswerPending>;
-  heldAnswer<R>(call: HeldSendBatch<R>): Promise<HeldBatchSendAnswer<R> | HeldAnswerPending>;
-  heldAnswer<R>(call: HeldSendBatchKeyed<R>): Promise<HeldKeyedBatchSendAnswer<R> | HeldAnswerPending>;
+  heldAnswer<R>(call: HeldKeyedSend<R>): Promise<HeldKeyedSendAnswer<R> | HeldAnswerPending>;
+  heldAnswer<R>(call: HeldBatchSend<R>): Promise<HeldBatchSendAnswer<R> | HeldAnswerPending>;
+  heldAnswer<R>(call: HeldKeyedBatchSend<R>): Promise<HeldKeyedBatchSendAnswer<R> | HeldAnswerPending>;
   heldAnswer<R>(call: HeldStart<R>): Promise<HeldStartAnswer<R> | HeldAnswerPending>;
-  heldAnswer<R>(call: HeldStartKeyed<R>): Promise<HeldKeyedStartAnswer<R> | HeldAnswerPending>;
-  heldAnswer<R>(call: HeldStartBatch<R>): Promise<HeldBatchStartAnswer<R> | HeldAnswerPending>;
-  heldAnswer<R>(call: HeldStartBatchKeyed<R>): Promise<HeldKeyedBatchStartAnswer<R> | HeldAnswerPending>;
+  heldAnswer<R>(call: HeldKeyedStart<R>): Promise<HeldKeyedStartAnswer<R> | HeldAnswerPending>;
+  heldAnswer<R>(call: HeldBatchStart<R>): Promise<HeldBatchStartAnswer<R> | HeldAnswerPending>;
+  heldAnswer<R>(call: HeldKeyedBatchStart<R>): Promise<HeldKeyedBatchStartAnswer<R> | HeldAnswerPending>;
   heldAnswer<S>(call: HeldSignal<S>): Promise<HeldSignalAnswer<S> | HeldAnswerPending>;
   heldAnswer<R, S>(call: HeldSignalOrStart<R, S>): Promise<HeldSignalOrStartAnswer<R, S> | HeldAnswerPending>;
   heldAnswer<R>(call: HeldRerun<R>): Promise<HeldRerunAnswer<R> | HeldAnswerPending>;
-  heldAnswer<R>(call: HeldRerunKeyed<R>): Promise<HeldKeyedRerunAnswer<R> | HeldAnswerPending>;
+  heldAnswer<R>(call: HeldKeyedRerun<R>): Promise<HeldKeyedRerunAnswer<R> | HeldAnswerPending>;
   /** Waits until the run ends, up to `maxWait` (>= 0, no maximum). A `maxWait` of zero reads the current answer once:
    * `STILL_OPEN` when the run is open (zero is a length, not a sentinel). A pause is not an end: the wait goes on. The
    * app waits below take the same `maxWait`; the durable waits of a workflow body take `until` > 0. */
@@ -7861,10 +7862,10 @@ export type RecordedSignalOrStartFaults = InvalidCall<RecordedSignalOrStartInval
 export type RecordedReadInvalid = "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
 export type RecordedReadFaults = InvalidCall<RecordedReadInvalid>;
 
-// profile recorded_published
-export type RecordedPublishedInvalid =
+// profile recorded_published_read
+export type RecordedPublishedReadInvalid =
   | "NAME_INVALID" | "PUBLISHED_VALUE_NOT_DECLARED" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
-export type RecordedPublishedFaults = InvalidCall<RecordedPublishedInvalid>;
+export type RecordedPublishedReadFaults = InvalidCall<RecordedPublishedReadInvalid>;
 
 // profile recorded_value
 export type RecordedValueInvalid = "VALUE_TOO_LARGE";

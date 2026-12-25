@@ -163,7 +163,8 @@ class RunLimit:
     ) -> None: ...
     def per_key(self, *, field: str) -> KeyedRunLimit:
         """Per key: the value of the top-level input field `field` (1 to 255 bytes), a text or an integer in the signed 64-bit
-        range. `horsies check` refuses a field that the input does not have (`RUN_LIMIT_KEY_OF_ANOTHER_INPUT`)."""
+        range. `horsies check` refuses a field that the input does not have (`RUN_LIMIT_KEY_OF_ANOTHER_INPUT`), an
+        optional field, and a field of another type (`RUN_LIMIT_KEY_FIELD_NOT_TEXT_OR_INTEGER`)."""
     def per_creating_run(self) -> KeyedRunLimit:
         """Per creating run (a step, child, hook or recorded call); runs made by no run share one bucket."""
 

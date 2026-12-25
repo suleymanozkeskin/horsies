@@ -23,7 +23,7 @@ export interface DisputeOutcome {
   readonly surveyRunId: string | undefined;
 }
 
-export type RequestEndOutcome =
+export type EndRequestOutcome =
   | { readonly kind: "RECORDED"; readonly windowEndsAt: Instant; readonly earlierRequestKept: boolean }
   | { readonly kind: "ALREADY_ENDED"; readonly end: string }
   | { readonly kind: "REFUSED"; readonly reason: string };

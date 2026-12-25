@@ -1388,11 +1388,11 @@ async def test_surface_02_every_held_call_text_parses_to_its_held_variant(scenar
                         prog.sr_echo, Label(label='dc-send-keyed'), key=horsies.Once.forever('dc-send-key')
                     )
                     assert isinstance(send_keyed, horsies.SendHeld), send_keyed
-                    cases.append(('send_keyed', send_keyed.call, horsies.HeldSendKeyed))
+                    cases.append(('send_keyed', send_keyed.call, horsies.HeldKeyedSend))
 
                     send_batch = await tx.after_commit.send_batch(prog.sr_echo, [horsies.SendItem(Label(label='dc-batch'))])
                     assert isinstance(send_batch, horsies.SendBatchHeld), send_batch
-                    cases.append(('send_batch', send_batch.call, horsies.HeldSendBatch))
+                    cases.append(('send_batch', send_batch.call, horsies.HeldBatchSend))
 
                     send_batch_keyed = await tx.after_commit.send_batch_keyed(
                         prog.sr_echo,
@@ -1404,7 +1404,7 @@ async def test_surface_02_every_held_call_text_parses_to_its_held_variant(scenar
                     )
                     assert isinstance(send_batch_keyed, horsies.SendBatchHeld), send_batch_keyed
                     cases.append(
-                        ('send_batch_keyed', send_batch_keyed.call, horsies.HeldSendBatchKeyed)
+                        ('send_batch_keyed', send_batch_keyed.call, horsies.HeldKeyedBatchSend)
                     )
 
                     start = await tx.after_commit.start(prog.sr_wait_go, Label(label='dc-start'))
@@ -1415,13 +1415,13 @@ async def test_surface_02_every_held_call_text_parses_to_its_held_variant(scenar
                         prog.sr_wait_go, Label(label='dc-start-keyed'), key=horsies.Once.forever('dc-start-key')
                     )
                     assert isinstance(start_keyed, horsies.StartHeld), start_keyed
-                    cases.append(('start_keyed', start_keyed.call, horsies.HeldStartKeyed))
+                    cases.append(('start_keyed', start_keyed.call, horsies.HeldKeyedStart))
 
                     start_batch = await tx.after_commit.start_batch(
                         prog.sr_wait_go, [horsies.StartItem(Label(label='dc-start-batch'))]
                     )
                     assert isinstance(start_batch, horsies.StartBatchHeld), start_batch
-                    cases.append(('start_batch', start_batch.call, horsies.HeldStartBatch))
+                    cases.append(('start_batch', start_batch.call, horsies.HeldBatchStart))
 
                     start_batch_keyed = await tx.after_commit.start_batch_keyed(
                         prog.sr_wait_go,
@@ -1434,7 +1434,7 @@ async def test_surface_02_every_held_call_text_parses_to_its_held_variant(scenar
                     )
                     assert isinstance(start_batch_keyed, horsies.StartBatchHeld), start_batch_keyed
                     cases.append(
-                        ('start_batch_keyed', start_batch_keyed.call, horsies.HeldStartBatchKeyed)
+                        ('start_batch_keyed', start_batch_keyed.call, horsies.HeldKeyedBatchStart)
                     )
 
                     signal = await tx.after_commit.signal(open_run, Go(note='dc-signal'), match_key='dc-open')
@@ -1459,7 +1459,7 @@ async def test_surface_02_every_held_call_text_parses_to_its_held_variant(scenar
                         source.run, reason='dc-rerun-keyed', key=horsies.Once.forever('dc-rerun-key')
                     )
                     assert isinstance(rerun_keyed, horsies.RerunHeld), rerun_keyed
-                    cases.append(('rerun_keyed', rerun_keyed.call, horsies.HeldRerunKeyed))
+                    cases.append(('rerun_keyed', rerun_keyed.call, horsies.HeldKeyedRerun))
 
                     for label, call, expected in cases:
                         assert type(call) is expected, (label, type(call), expected)

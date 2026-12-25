@@ -337,7 +337,7 @@ targets = ["task", "durable", "graph"]
 blocking = true
 inputs = [{ name = "run", type = "a run ref" }, { name = "published", type = "PublishedValue[V]" }]
 outcomes = ["Published", "NotPublishedYet", { name = "NotRead", reasons = ["@READ", "ValueErased", "InvalidCall"] }]
-codes = ["recorded_published"]
+codes = ["recorded_published_read"]
 
 [[call]]
 id = "workflow_context.publish"
@@ -559,7 +559,7 @@ family = "member"
 targets = ["task", "durable", "graph"]
 inputs = [{ name = "run", type = "a run ref" }, { name = "published", type = "PublishedValue[V]" }, { name = "after", type = "ChangeToken", default = "none" }]
 outcomes = ["Seen", { name = "NotRead", reasons = ["TokenOfAnotherRun", "WaitTargetRunsInsideWakeUp", "ValueErased", "@READ", "InvalidCall"] }]
-codes = ["recorded_published"]
+codes = ["recorded_published_read"]
 
 [[call]]
 id = "change_of.reply"

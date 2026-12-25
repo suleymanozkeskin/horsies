@@ -61,7 +61,7 @@ async fn outbox_count(app_url: &str) -> i64 {
 async fn commit_send(
     app: &Client,
     app_url: &str,
-) -> SendHeld<PayOutRef, horsies::HeldSendKeyed<PayOutRef>> {
+) -> SendHeld<PayOutRef, horsies::HeldKeyedSend<PayOutRef>> {
     let (mut pg_client, connection) = tokio_postgres::connect(app_url, tokio_postgres::NoTls)
         .await
         .expect("connect to the app database");
@@ -97,7 +97,7 @@ async fn commit_rerun(
     app: &Client,
     app_url: &str,
     source: &PayOutRef,
-) -> RerunHeld<PayOutRef, horsies::HeldRerunKeyed<PayOutRef>> {
+) -> RerunHeld<PayOutRef, horsies::HeldKeyedRerun<PayOutRef>> {
     let (mut pg_client, connection) = tokio_postgres::connect(app_url, tokio_postgres::NoTls)
         .await
         .expect("connect to the app database");

@@ -978,7 +978,7 @@ test("surface_02_held_answer_reports_pending_rollback_apply_and_refusal", async 
       const rolledBack = await withConnection(url, async (connection) => {
         const inside: {
           held?: H.SendHeld<H.TaskRunRef<{ readonly label: string }, { readonly label: string }, never>,
-            H.HeldSendKeyed<H.TaskRunRef<{ readonly label: string }, { readonly label: string }, never>>>;
+            H.HeldKeyedSend<H.TaskRunRef<{ readonly label: string }, { readonly label: string }, never>>>;
           answer?: { readonly kind: string };
         } = {};
 

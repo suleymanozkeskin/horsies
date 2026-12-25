@@ -12,7 +12,7 @@ from horsies import (
     Err,
     Found,
     HeldCall,
-    HeldSendKeyed,
+    HeldKeyedSend,
     InvalidConfig,
     IsolatedProcesses,
     KeyConflict,
@@ -142,7 +142,7 @@ async def reconcile_sale_after_failover(
     deferred_token: str,
 ) -> SaleReconcileOutcome:
     match HeldCall.parse(deferred_token):
-        case Ok(HeldSendKeyed() as deferred):
+        case Ok(HeldKeyedSend() as deferred):
             pass
         case Ok(_):
             return SaleCheckFailed(

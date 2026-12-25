@@ -385,18 +385,18 @@ def test_a_workflow_rerun_that_the_core_made_of_another_workflow_or_form_is_a_de
 def test_each_verb_has_its_own_held_call_type() -> None:
     kinds = {verb: type(held_call_of(verb, 'dc_text', _apply(verb))) for verb in HeldVerb}
     assert kinds[HeldVerb.TASK_SEND] is horsies.HeldSend
-    assert kinds[HeldVerb.TASK_SEND_KEYED] is horsies.HeldSendKeyed
-    assert kinds[HeldVerb.TASK_SEND_BATCH] is horsies.HeldSendBatch
-    assert kinds[HeldVerb.TASK_SEND_BATCH_KEYED] is horsies.HeldSendBatchKeyed
+    assert kinds[HeldVerb.TASK_SEND_KEYED] is horsies.HeldKeyedSend
+    assert kinds[HeldVerb.TASK_SEND_BATCH] is horsies.HeldBatchSend
+    assert kinds[HeldVerb.TASK_SEND_BATCH_KEYED] is horsies.HeldKeyedBatchSend
     assert kinds[HeldVerb.WORKFLOW_START] is horsies.HeldStart
-    assert kinds[HeldVerb.WORKFLOW_START_KEYED] is horsies.HeldStartKeyed
-    assert kinds[HeldVerb.WORKFLOW_START_BATCH] is horsies.HeldStartBatch
-    assert kinds[HeldVerb.WORKFLOW_START_BATCH_KEYED] is horsies.HeldStartBatchKeyed
+    assert kinds[HeldVerb.WORKFLOW_START_KEYED] is horsies.HeldKeyedStart
+    assert kinds[HeldVerb.WORKFLOW_START_BATCH] is horsies.HeldBatchStart
+    assert kinds[HeldVerb.WORKFLOW_START_BATCH_KEYED] is horsies.HeldKeyedBatchStart
     assert kinds[HeldVerb.SIGNAL] is horsies.HeldSignal
     assert kinds[HeldVerb.SIGNAL_OR_START] is horsies.HeldSignalOrStart
     assert kinds[HeldVerb.TASK_RERUN] is horsies.HeldRerun and kinds[HeldVerb.WORKFLOW_RERUN] is horsies.HeldRerun
-    assert kinds[HeldVerb.TASK_RERUN_KEYED] is horsies.HeldRerunKeyed
-    assert kinds[HeldVerb.WORKFLOW_RERUN_KEYED] is horsies.HeldRerunKeyed
+    assert kinds[HeldVerb.TASK_RERUN_KEYED] is horsies.HeldKeyedRerun
+    assert kinds[HeldVerb.WORKFLOW_RERUN_KEYED] is horsies.HeldKeyedRerun
     assert len(set(kinds.values())) == 12
 
 

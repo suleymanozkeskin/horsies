@@ -17,8 +17,8 @@ use crate::definitions::{
 use crate::outcomes::{
     BatchSendOutcome, BatchSentOnCommit, BatchStartOutcome, ChangeWaitAnswer, CommandOutcome,
     EncodedWorkflowRunRef, EndHooksReadAnswer, FeedReadOutcome, FeedRegisterOutcome,
-    FeedUnregisterOutcome, HeldAnswer, HeldCall, HeldRerunKeyed, HeldSendBatchKeyed, HeldSendKeyed,
-    HeldStartBatchKeyed, HeldStartKeyed, KeyedBatchSendOutcome, KeyedBatchStartOutcome,
+    FeedUnregisterOutcome, HeldAnswer, HeldCall, HeldKeyedRerun, HeldKeyedBatchSend, HeldKeyedSend,
+    HeldKeyedBatchStart, HeldKeyedStart, KeyedBatchSendOutcome, KeyedBatchStartOutcome,
     KeyedRerunOutcome, KeyedSendOutcome, KeyedStartOutcome, LimitSetMaxOpenOutcome,
     LiveCheckAnswer, OutboxInstallOutcome, OutputWaitAnswer, PublishedReadAnswer,
     PublishedWaitAnswer, Repeatable, ReplayAnswer, ReplyWaitAnswer, RequestEndOutcome, RerunHeld,
@@ -499,6 +499,7 @@ pub enum CheckProblemCode {
     SinkNodeNotInEndJoin,
     OutputNodeNotRequiredByEndJoin,
     RunLimitKeyOfAnotherInput,
+    RunLimitKeyFieldNotTextOrInteger,
     RunLimitWaitCycle,
     LimitedWorkflowWithoutDeadline,
     SignalNameReserved,
@@ -961,7 +962,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         call: TaskCall<In, T, E>,
         key: Once,
     ) -> Result<
-        SendHeld<TaskRunRef<In, T, E>, HeldSendKeyed<TaskRunRef<In, T, E>>>,
+        SendHeld<TaskRunRef<In, T, E>, HeldKeyedSend<TaskRunRef<In, T, E>>>,
         TxKeyedSendReason,
     > {
         unimplemented!("API design crate")
@@ -971,7 +972,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         &mut self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
     ) -> Result<
-        SendBatchHeld<TaskRunRef<In, T, E>, HeldSendBatchKeyed<TaskRunRef<In, T, E>>>,
+        SendBatchHeld<TaskRunRef<In, T, E>, HeldKeyedBatchSend<TaskRunRef<In, T, E>>>,
         TxKeyedBatchSendReason,
     > {
         unimplemented!("API design crate")
@@ -986,7 +987,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         &mut self,
         call: S,
         key: Once,
-    ) -> Result<StartHeld<S::Run, HeldStartKeyed<S::Run>>, TxKeyedStartReason> {
+    ) -> Result<StartHeld<S::Run, HeldKeyedStart<S::Run>>, TxKeyedStartReason> {
         unimplemented!("API design crate")
     }
     pub async fn start_batch<S: StartCall>(
@@ -998,7 +999,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
     pub async fn start_batch_keyed<S: StartCall>(
         &mut self,
         items: Vec<(S, Once)>,
-    ) -> Result<StartBatchHeld<S::Run, HeldStartBatchKeyed<S::Run>>, TxBatchStartReason> {
+    ) -> Result<StartBatchHeld<S::Run, HeldKeyedBatchStart<S::Run>>, TxBatchStartReason> {
         unimplemented!("API design crate")
     }
     /// The signal finds its run at the apply, so a signal to a run that this transaction starts arrives after
@@ -1025,7 +1026,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         source: &R,
         key: Once,
         reason: &str,
-    ) -> Result<RerunHeld<R, HeldRerunKeyed<R>>, TxKeyedRerunReason> {
+    ) -> Result<RerunHeld<R, HeldKeyedRerun<R>>, TxKeyedRerunReason> {
         unimplemented!("API design crate")
     }
 }
@@ -1065,7 +1066,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         &mut self,
         call: TaskCall<In, T, E>,
         key: Once,
-    ) -> Result<SendHeld<TaskRunRef<In, T, E>, HeldSendKeyed<TaskRunRef<In, T, E>>>, OutboxCallReason>
+    ) -> Result<SendHeld<TaskRunRef<In, T, E>, HeldKeyedSend<TaskRunRef<In, T, E>>>, OutboxCallReason>
     {
         unimplemented!("API design crate")
     }
@@ -1079,7 +1080,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         &mut self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
     ) -> Result<
-        SendBatchHeld<TaskRunRef<In, T, E>, HeldSendBatchKeyed<TaskRunRef<In, T, E>>>,
+        SendBatchHeld<TaskRunRef<In, T, E>, HeldKeyedBatchSend<TaskRunRef<In, T, E>>>,
         OutboxBatchReason,
     > {
         unimplemented!("API design crate")
@@ -1094,7 +1095,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         &mut self,
         call: S,
         key: Once,
-    ) -> Result<StartHeld<S::Run, HeldStartKeyed<S::Run>>, OutboxCallReason> {
+    ) -> Result<StartHeld<S::Run, HeldKeyedStart<S::Run>>, OutboxCallReason> {
         unimplemented!("API design crate")
     }
     pub async fn start_batch<S: StartCall>(
@@ -1106,7 +1107,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
     pub async fn start_batch_keyed<S: StartCall>(
         &mut self,
         items: Vec<(S, Once)>,
-    ) -> Result<StartBatchHeld<S::Run, HeldStartBatchKeyed<S::Run>>, OutboxBatchReason> {
+    ) -> Result<StartBatchHeld<S::Run, HeldKeyedBatchStart<S::Run>>, OutboxBatchReason> {
         unimplemented!("API design crate")
     }
     pub async fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: SignalRepair>(
@@ -1138,7 +1139,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         source: &R,
         key: Once,
         reason: &str,
-    ) -> Result<RerunHeld<R, HeldRerunKeyed<R>>, OutboxCallReason> {
+    ) -> Result<RerunHeld<R, HeldKeyedRerun<R>>, OutboxCallReason> {
         unimplemented!("API design crate")
     }
 }

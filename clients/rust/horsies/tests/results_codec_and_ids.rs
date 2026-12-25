@@ -182,7 +182,7 @@ fn failure_and_refusal_types_implement_std_error() {
 }
 
 #[test]
-fn deferred_call_and_lost_send_parse_refuse_corrupt_text() {
+fn held_call_and_lost_send_parse_refuse_corrupt_text() {
     let err = "not-valid-held-call"
         .parse::<AnyHeldCall>()
         .expect_err("corrupt text must fail");

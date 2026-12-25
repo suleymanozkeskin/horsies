@@ -1758,6 +1758,9 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::RunLimitKeyOfAnotherInput => {
             horsies_core::check::CheckProblemCode::RunLimitKeyOfAnotherInput
         }
+        CheckProblemCode::RunLimitKeyFieldNotTextOrInteger => {
+            horsies_core::check::CheckProblemCode::RunLimitKeyFieldNotTextOrInteger
+        }
         CheckProblemCode::RunLimitWaitCycle => {
             horsies_core::check::CheckProblemCode::RunLimitWaitCycle
         }
@@ -2150,6 +2153,9 @@ pub(crate) fn check_problem_code_of_core(
         }
         horsies_core::check::CheckProblemCode::RunLimitKeyOfAnotherInput => {
             Some(CheckProblemCode::RunLimitKeyOfAnotherInput)
+        }
+        horsies_core::check::CheckProblemCode::RunLimitKeyFieldNotTextOrInteger => {
+            Some(CheckProblemCode::RunLimitKeyFieldNotTextOrInteger)
         }
         horsies_core::check::CheckProblemCode::RunLimitWaitCycle => {
             Some(CheckProblemCode::RunLimitWaitCycle)
