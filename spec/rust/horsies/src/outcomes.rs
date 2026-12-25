@@ -29,7 +29,7 @@ use crate::definitions::HorsiesError;
 use crate::reasons::*;
 use crate::runs::{
     DurableRunRef, EncodedError, EncodedValue, GraphRunRef, OutputChunk, RunEndKind, RunRef, Seen,
-    TaskRunRef, TaskRunStateCode, Timestamp, WorkflowRunId, WorkflowRunStateCode,
+    TaskRunRef, TaskRunStateCode, Timestamp, WorkflowRef, WorkflowRunId, WorkflowRunStateCode,
 };
 use crate::sealed::Sealed;
 

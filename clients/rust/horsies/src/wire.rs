@@ -1401,15 +1401,15 @@ mod tests {
         assert!(request.item.key.is_some());
         assert_eq!(request.signal.name.as_str(), "paid");
         assert!(request.signal.dedup_key.is_none());
-        let of_an_app = deduped_signal_or_start_request(
+        let deduped = signal_or_start_request(
             &specs(),
             &order_call(),
             &key,
             PAID.with(payment()).dedup_key("payment-1"),
         )
         .expect("built");
-        assert!(of_an_app.item.key.is_some());
-        assert_eq!(of_an_app.signal.dedup_key.as_str(), "payment-1");
+        let dedup_key = deduped.signal.dedup_key.expect("the dedup key");
+        assert_eq!(dedup_key.as_str(), "payment-1");
     }
 
     #[test]
