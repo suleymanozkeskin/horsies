@@ -14,7 +14,7 @@ import { encodeSchemaBytes, h } from "../../horsies/src/engine/schema.ts";
 
 /** `count` references to one text: the value is small in memory, and its JSON text is `count` times the text. */
 function repeated(text: string, count: number): string[] {
-  return new Array<string>(count).fill(text);
+  return Array.from({ length: count }, () => text);
 }
 
 const MEBIBYTE_TEXT = "x".repeat(1024 * 1024);

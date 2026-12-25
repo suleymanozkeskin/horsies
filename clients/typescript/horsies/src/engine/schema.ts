@@ -21,7 +21,7 @@ import {
   UTF8_ENCODER,
   workflowRunIdToUuid,
 } from "./ids.ts";
-import { IntegralFloat, MAX_STORED_JSON_DEPTH, defineKeyOrder, defineMember, keysInTextOrder, parseJsonText, writeJsonText, writeJsonTextWithin } from "./json_text.ts";
+import { IntegralFloat, MAX_STORED_JSON_DEPTH, defineKeyOrder, defineMember, keysInTextOrder, parseJsonText, writeJsonTextWithin } from "./json_text.ts";
 import { STORED_VALUE_MAXIMUM } from "../_catalog/defaults.ts";
 import type { JsonParse, WireValue } from "./json_text.ts";
 import { isAnyReasonCode } from "./reason_codes.ts";
