@@ -1470,7 +1470,7 @@ impl<W: WorkflowRef, R: Send + 'static, N: FromAnyRefusal>
     where
         Self: 'a,
     {
-        Box::pin(repeat_signaled_or_started(runner, self))
+        Box::pin(async move { repeat_signaled_or_started(runner, self).await })
     }
 }
 
