@@ -1063,6 +1063,8 @@ CREATE TABLE horsies_wake_up_queue (
     retention_class_id smallint NOT NULL, -- the retention class of the workflow run
     queue_stripe smallint NULL,           -- the stripe of the queue permit (queue pool) this entry holds
     cluster_stripe smallint NULL,         -- the stripe of the queue permit (cluster pool) this entry holds
+    refused_begins smallint NOT NULL DEFAULT 0, -- the begins in a row that the database refused in a claim pass that
+                                          -- began another wake-up; 0 again when a wake-up begins
     CONSTRAINT horsies_wake_up_queue_pkey PRIMARY KEY (workflow_run_id),
     CONSTRAINT horsies_wake_up_queue_state_known CHECK (state IN (1, 2, 6, 7)),
     CONSTRAINT horsies_wake_up_queue_worker_by_state CHECK ((state = 2) = (worker_id IS NOT NULL)),
@@ -1078,6 +1080,7 @@ CREATE TABLE horsies_wake_up_queue (
         (run_limit_id IS NULL) = (limit_key_digest IS NULL) AND (state NOT IN (6, 7) OR run_limit_id IS NOT NULL)
     ),
     CONSTRAINT horsies_wake_up_queue_deadline_by_state CHECK (deadline IS NULL OR state = 6),
+    CONSTRAINT horsies_wake_up_queue_refused_begins_range CHECK (refused_begins >= 0),
     CONSTRAINT horsies_wake_up_queue_priority_range CHECK (priority BETWEEN 1 AND 100),
     CONSTRAINT horsies_wake_up_queue_permits_only_when_claimed CHECK (
         state = 2 OR (queue_stripe IS NULL AND cluster_stripe IS NULL)

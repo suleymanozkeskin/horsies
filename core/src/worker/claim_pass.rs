@@ -88,9 +88,11 @@ use crate::worker::executor::slots::route::{ClaimPlan, ClaimRoute};
 use crate::worker::executor::slots::{AttemptLog, Settlement, TerminalState, WrittenEnd};
 use crate::worker::held_claims::{HeldClaim, HeldClaims};
 use crate::worker::probation::needs_fresh_isolated_process;
+use crate::workflow_engine::engine_failure::EngineFailure;
 use crate::workflow_engine::hooks::input_text::EndHookInputTextError;
 use crate::workflow_engine::hooks::model::HookRun;
 use crate::workflow_engine::hooks::resolve::{resolve_end_hook_input_text, StoredHookInput};
+use crate::workflow_engine::quarantine::QuarantineDetail;
 use crate::workflow_engine::stored_input::{StoredInputForm, StoredTaskInputOwner};
 use crate::workflow_engine::wake_up::{
     begin_wake_up, release_wake_up_unhosted, BeginWakeUpOutcome, BeginWakeUpRequest,
@@ -107,6 +109,9 @@ mod unreadable_record_tests;
 
 #[cfg(test)]
 mod refused_begin_tests;
+
+#[cfg(test)]
+mod refused_wake_up_tests;
 
 /// Delay applied when releasing an attempt whose task body is absent, whose
 /// value codec temporarily refused decoding before `begin`, or whose claim pass
@@ -2256,6 +2261,34 @@ pub struct PreparedBegunWakeUp {
     pub wake_up_span_id: i64,
 }
 
+/// A claimed wake-up whose begin the database refused for a cause that stays.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefusedWakeUp {
+    pub claimed: ClaimedWakeUp,
+    /// The SQLSTATE of the refusal.
+    pub sqlstate: String,
+    /// The statement, the SQLSTATE and the text of the server, for the quarantine of the run.
+    pub detail: QuarantineDetail,
+}
+
+impl RefusedWakeUp {
+    /// The refusal of the begin of `claimed` that `error` tells. `Err` gives `claimed`
+    /// back: the cause can clear, or the begin can have committed. Pure.
+    fn of(claimed: ClaimedWakeUp, error: &BrokerError) -> Result<Self, ClaimedWakeUp> {
+        let BrokerError::Statement(StatementFailure::StatementRefused { cause, .. }) = error else {
+            return Err(claimed);
+        };
+        match EngineFailure::of(error) {
+            EngineFailure::DatabaseFailed => Err(claimed),
+            EngineFailure::RunCannotGoOn(detail) => Ok(Self {
+                claimed,
+                sqlstate: cause.server_error().code().code().to_owned(),
+                detail,
+            }),
+        }
+    }
+}
+
 /// Complete outcome of one [`run_wake_up_claim_and_begin_pass`] call.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WakeUpClaimPassOutcome {
@@ -2270,6 +2303,9 @@ pub struct WakeUpClaimPassOutcome {
     /// The claimed entries whose begin waited for the lock of the run until the
     /// bound of the begin: the worker gives each back.
     pub behind_a_lock: Vec<ClaimedWakeUp>,
+    /// The claimed entries whose begin the database refused for a cause that stays: nothing
+    /// of the begin is written, and the worker settles each.
+    pub refused: Vec<RefusedWakeUp>,
     /// A begin failed after others began: it and the entries after it stay
     /// claimed, and the worker reconciles them.
     pub left_claimed: bool,
@@ -2303,8 +2339,9 @@ pub struct WakeUpClaimPassOutcome {
 /// breach is logged. Once the stop is requested, the pass begins no entry any
 /// more, and the entries claimed and not begun are in `unbegun`.
 ///
-/// An entry whose run another session holds goes to `behind_a_lock`, and the
-/// pass goes on with the next one.
+/// An entry whose run another session holds goes to `behind_a_lock`, and one whose
+/// begin the database refused for a cause that stays goes to `refused`. The pass goes on
+/// with the next one.
 ///
 /// Errors: the claim, the probe, a release or a begin failed
 /// ([`BrokerError`]) and the pass began nothing; the entries claimed and not yet
@@ -2401,6 +2438,7 @@ impl WakeUpClaimPassOutcome {
         self.ready_to_dispatch.is_empty()
             && self.confirmations.is_empty()
             && self.behind_a_lock.is_empty()
+            && self.refused.is_empty()
     }
 }
 
@@ -2416,6 +2454,29 @@ struct WakeUpBegins<'a> {
 }
 
 impl WakeUpBegins<'_> {
+    /// [`Self::begin_or_release`], with a refusal of the database for a cause that stays
+    /// put into the refused entries of `outcome`: it says nothing of the next entry.
+    ///
+    /// Errors: every other failure of a release or of the begin.
+    async fn begin_claimed(
+        &self,
+        entry: ClaimedWakeUp,
+        unserved_seen: &mut HashSet<i32>,
+        outcome: &mut WakeUpClaimPassOutcome,
+    ) -> Result<(), BrokerError> {
+        let kept = entry.clone();
+        let Err(error) = self.begin_or_release(entry, unserved_seen, outcome).await else {
+            return Ok(());
+        };
+        match RefusedWakeUp::of(kept, &error) {
+            Ok(refused) => {
+                outcome.refused.push(refused);
+                Ok(())
+            }
+            Err(_claimed) => Err(error),
+        }
+    }
+
     /// Begins the claimed `entry` into `outcome`: a fresh-process
     /// confirmation of a served version is kept not begun; an entry of a
     /// version that this worker does not serve is released unhosted; a
@@ -2424,7 +2485,7 @@ impl WakeUpBegins<'_> {
     /// as reconciled without dispatch.
     ///
     /// Errors: a release or the begin failed ([`BrokerError`]).
-    async fn begin_claimed(
+    async fn begin_or_release(
         &self,
         entry: ClaimedWakeUp,
         unserved_seen: &mut HashSet<i32>,

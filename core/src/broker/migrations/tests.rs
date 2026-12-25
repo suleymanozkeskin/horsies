@@ -1445,7 +1445,7 @@ async fn every_function_binds_its_search_path_or_names_the_schema_in_its_body() 
         )
         .await
         .expect("read the functions of the schema");
-    assert_eq!(functions.len(), 68 + ROW_RULE_FUNCTIONS);
+    assert_eq!(functions.len(), 69 + ROW_RULE_FUNCTIONS);
     for function in &functions {
         let name: String = function.get(0);
         let config: Vec<String> = function.get(1);
@@ -1456,7 +1456,9 @@ async fn every_function_binds_its_search_path_or_names_the_schema_in_its_body() 
             false => vec![BOUND_SEARCH_PATH.to_owned()],
         };
         let expected: Vec<String> = match name.as_str() {
-            "horsies_begin_wake_up" | "horsies_give_back_unbegun_wake_up" => {
+            "horsies_begin_wake_up"
+            | "horsies_count_refused_wake_up"
+            | "horsies_give_back_unbegun_wake_up" => {
                 [expected.as_slice(), &["lock_timeout=1s".to_owned()]].concat()
             }
             _ => expected,

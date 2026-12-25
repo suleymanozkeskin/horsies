@@ -300,20 +300,62 @@ pub(crate) async fn quarantine_run_in(
     request: &QuarantineRequest<'_>,
     deadline: WorkDeadline,
 ) -> Result<QuarantineWrite, BrokerError> {
-    tx.watch_spans(request.run.workflow_run_id, request.run.retention_class_id);
-    let run_id = request.run.workflow_run_id;
-    let WakeUpFence {
-        worker_id,
-        claim_generation,
-    } = request.fence;
-    let reason = request.detail.reason().to_db_code();
-    let stored = request.detail.encode();
-    let event_data = request.detail.event_data();
-    let steps_recorded = request.steps_recorded.parameter();
+    let stop = RunStop {
+        run: request.run,
+        detail: request.detail,
+        steps_recorded: request.steps_recorded,
+    };
+    quarantine_in(tx, log, stop, Some(request.fence), deadline).await
+}
+
+/// [`quarantine_run_in`] for the run `run`, whose claimed wake-up did not begin. The
+/// caller holds the lock of the run and its entry in `tx`, so the write needs no fence.
+///
+/// Errors and panics: as [`quarantine_run_in`].
+pub(crate) async fn quarantine_unbegun_run_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    run: WorkflowRunLocation,
+    detail: &QuarantineDetail,
+    deadline: WorkDeadline,
+) -> Result<QuarantineWrite, BrokerError> {
+    let stop = RunStop {
+        run,
+        detail,
+        // Counted only for a begun wake-up.
+        steps_recorded: StepsRecorded::CountFromJournal,
+    };
+    Box::pin(quarantine_in(tx, log, stop, None, deadline)).await
+}
+
+/// The run to quarantine, and why.
+#[derive(Clone, Copy)]
+struct RunStop<'a> {
+    run: WorkflowRunLocation,
+    detail: &'a QuarantineDetail,
+    steps_recorded: StepsRecorded,
+}
+
+/// The write of [`quarantine_run_in`], fenced by the begun wake-up `fence` when there is one.
+async fn quarantine_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    stop: RunStop<'_>,
+    fence: Option<WakeUpFence>,
+    deadline: WorkDeadline,
+) -> Result<QuarantineWrite, BrokerError> {
+    tx.watch_spans(stop.run.workflow_run_id, stop.run.retention_class_id);
+    let run_id = stop.run.workflow_run_id;
+    let worker_id = fence.map(|fence| fence.worker_id);
+    let claim_generation = fence.map(|fence| fence.claim_generation);
+    let reason = stop.detail.reason().to_db_code();
+    let stored = stop.detail.encode();
+    let event_data = stop.detail.event_data();
+    let steps_recorded = stop.steps_recorded.parameter();
     let statement = QUARANTINE_WORKFLOW_RUN
         .bind()
         .value(&run_id)
-        .value(&request.run.retention_class_id)
+        .value(&stop.run.retention_class_id)
         .value(&reason)
         .value(&stored)
         .value(&worker_id)
@@ -329,14 +371,11 @@ pub(crate) async fn quarantine_run_in(
         event_seq: column(&row, &QUARANTINE_WORKFLOW_RUN, "quarantine_event_seq")?,
         quarantined_at: column(&row, &QUARANTINE_WORKFLOW_RUN, "quarantined_at")?,
     };
-    let written = decode_quarantine_answer(request, &answer)?;
+    let written = decode_quarantine_answer(stop.run, stop.detail, &answer)?;
     match written {
         QuarantineWrite::Quarantined(_) => {
             Box::pin(enter_ending_by_waiting_cancel_in(
-                tx,
-                log,
-                request.run,
-                deadline,
+                tx, log, stop.run, deadline,
             ))
             .await?;
         }
@@ -364,12 +403,13 @@ pub(crate) struct QuarantineAnswerRow {
 /// quarantine with no id; a stopped state that the reason cannot enter; a
 /// reason that the run's state does not admit.
 pub(crate) fn decode_quarantine_answer(
-    request: &QuarantineRequest<'_>,
+    run: WorkflowRunLocation,
+    detail: &QuarantineDetail,
     answer: &QuarantineAnswerRow,
 ) -> Result<QuarantineWrite, ContractBreach> {
-    let reason = request.detail.reason();
+    let reason = detail.reason();
     let broken = |what: String| {
-        let run_id = request.run.workflow_run_id;
+        let run_id = run.workflow_run_id;
         ContractBreach::impossible(format!("the quarantine of workflow run {run_id}"), what)
     };
     let state = || -> Result<WorkflowRunState, ContractBreach> {

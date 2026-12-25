@@ -46,8 +46,11 @@ use crate::broker::error::BrokerError;
 use crate::broker::registries::WorkflowForm;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{ChildProcessExitKind, SeatEndCode, WorkflowRunState};
-use crate::db::{CorePool, IsolationLevel, ParameterType, Row, TypedStatement};
+use crate::db::{
+    CorePool, IsolationLevel, ParameterType, Row, Transaction, TypedStatement, WorkDeadline,
+};
 use crate::workflow_engine::child_cascade::enter_ending_by_waiting_cancel_in;
+use crate::workflow_engine::quarantine::WakeUpFence;
 
 /// Default cooperative cancel grace window for a wake-up turn (5 s).
 pub const DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS: u64 = 5_000_000;
@@ -1295,6 +1298,32 @@ pub async fn give_back_unbegun_wake_up(
         .value(&due_after_micros)
         .finish();
     let row = one_row(query_on(&mut conn, log, &stmt, deadline).await?, statement)?;
+    let status: String = column(&row, statement, "status")?;
+    decode_release_outcome(statement.name(), &status)
+}
+
+/// [`give_back_unbegun_wake_up`] in the open transaction `tx`, for the claim that `fence`
+/// names. Does not end `tx`.
+///
+/// Errors: the statement failed; `tx` is then aborted.
+pub(crate) async fn give_back_unbegun_wake_up_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    workflow_run_id: Uuid,
+    fence: WakeUpFence,
+    due_after: Duration,
+    deadline: WorkDeadline,
+) -> Result<WakeUpReleaseOutcome, BrokerError> {
+    let statement = &CALL_GIVE_BACK_UNBEGUN_WAKE_UP;
+    let due_after_micros = i64::try_from(due_after.as_micros()).unwrap_or(i64::MAX);
+    let stmt = statement
+        .bind()
+        .value(&workflow_run_id)
+        .value(&fence.worker_id)
+        .value(&fence.claim_generation)
+        .value(&due_after_micros)
+        .finish();
+    let row = one_row(query_in(tx, log, &stmt, deadline).await?, statement)?;
     let status: String = column(&row, statement, "status")?;
     decode_release_outcome(statement.name(), &status)
 }

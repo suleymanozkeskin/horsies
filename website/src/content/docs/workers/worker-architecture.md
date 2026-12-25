@@ -189,6 +189,8 @@ A database call that fails is no time limit. When a database call of a wake-up f
 
 The database can also refuse a statement of horsies for a cause that stays, for example a broken constraint. The wake-up ends in the same way, and the run is due again after the same delays. When `wake_up_crash_limit` wake-ups in a row have failed, the run is quarantined with `DATABASE_STATEMENT_REFUSED`. The detail of the quarantine names the statement, the SQLSTATE and the text of the server. The child process and its other runs go on.
 
+The database can also refuse the begin of a claimed wake-up for a cause that stays. Nothing of the wake-up is written then, and the worker begins the other wake-ups that it claimed. The refused one is due again after 1 s, then after twice the time before, up to 30 s. The refusal counts only when the same claim pass also began another wake-up, because that begin shows that the cause belongs to the refused run. When `wake_up_crash_limit` begins in a row were counted, the run is quarantined with `DATABASE_STATEMENT_REFUSED`. A refused run that is alone in each of its passes is not counted, and comes back until another wake-up begins beside it. A cause that refuses every run of one workflow quarantines them while wake-ups of other workflows begin. The metric `horsies.workflow.wake_up.begins.refused` shows each refusal by SQLSTATE.
+
 When the end of an inline step of a wake-up with a failed database call was not written, the attempt of the step ends with `INLINE_STEP_STOPPED_BY_DATABASE_FAILURE`. The step runs again only if its retry policy lists this code.
 
 ## Stop the Worker

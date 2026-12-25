@@ -478,6 +478,7 @@ pub enum WorkerCoordinatorError {
 /// -> the one settle of a child exit -> unified 64-item end batch -> recovery.
 mod attempt_confirmations;
 mod isolated_routes;
+mod refused_wake_ups;
 mod unsettled_attempts;
 mod wake_up_ends;
 mod withdrawn_versions;
@@ -1254,6 +1255,7 @@ impl WorkerCoordinator {
         }
         self.give_back_wake_ups_behind_a_lock(&pass.behind_a_lock)
             .await;
+        self.settle_refused_wake_ups(&pass).await;
 
         Ok(WorkerWakeUpClaimTurn {
             ready_to_dispatch: pass.ready_to_dispatch,

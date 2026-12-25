@@ -1049,6 +1049,14 @@ BEGIN
             v_began_at := greatest(v_now, v_entry.claimed_at);
             v_wake_up_span_id := horsies_mint_span_id();
 
+            -- The entry stays while the wake-up runs. The count of refused begins starts again; no begin writes the row for it
+            -- when nothing was refused.
+            IF v_entry.refused_begins > 0 THEN
+                UPDATE horsies_wake_up_queue
+                SET refused_begins = 0::smallint
+                WHERE workflow_run_id = p_workflow_run_id;
+            END IF;
+
             EXECUTE format(
                 'UPDATE %I
                  SET state = 4::smallint,
@@ -1338,6 +1346,14 @@ BEGIN
             v_run.pending_version_id := NULL;
             v_run.wake_up_crash_count := 0::smallint;
         END IF;
+    END IF;
+
+    -- The entry stays while the wake-up runs. The count of refused begins starts again; no begin writes the row for it
+    -- when nothing was refused.
+    IF v_entry.refused_begins > 0 THEN
+        UPDATE horsies_wake_up_queue
+        SET refused_begins = 0::smallint
+        WHERE workflow_run_id = p_workflow_run_id;
     END IF;
 
     v_began_at := greatest(v_now, v_entry.claimed_at);
@@ -2287,6 +2303,52 @@ $horsies$;
 ------------------------------------------------------------------------------------------------------------------------
 -- Release of a claimed wake-up whose begin did not get the lock of its run
 ------------------------------------------------------------------------------------------------------------------------
+
+-- Counts a begin of a claimed wake-up that the database refused. The answer is the count of refused begins in a row, or
+-- NULL when the caller does not hold the claim, or the run has no row. The caller goes on in the same transaction: it
+-- gives the claim back, or quarantines the run at the crash limit. Lock order: the run row, X(R), the entry.
+CREATE FUNCTION horsies_count_refused_wake_up(
+    p_workflow_run_id uuid,
+    p_retention_class_id smallint,
+    p_worker_id integer,
+    p_claim_generation bigint
+) RETURNS smallint
+LANGUAGE plpgsql
+SET search_path = horsies, pg_temp
+SET lock_timeout = '1s'
+AS $horsies$
+DECLARE
+    v_run_leaf text;
+    v_rowcount integer;
+    v_refused_begins smallint;
+BEGIN
+    v_run_leaf := horsies_workflow_fact_leaf_name(
+        'horsies_workflow_runs', p_retention_class_id, p_workflow_run_id
+    );
+    IF v_run_leaf IS NULL OR to_regclass(format('%I', v_run_leaf)) IS NULL THEN
+        RETURN NULL;
+    END IF;
+    EXECUTE format(
+        'SELECT 1 FROM %I WHERE id = $1 AND retention_class_id = $2 FOR UPDATE',
+        v_run_leaf
+    )
+    USING p_workflow_run_id, p_retention_class_id;
+    GET DIAGNOSTICS v_rowcount = ROW_COUNT;
+    IF v_rowcount = 0 THEN
+        RETURN NULL;
+    END IF;
+    PERFORM pg_advisory_xact_lock(1213354823, horsies_workflow_run_lock_key(p_workflow_run_id));
+
+    UPDATE horsies_wake_up_queue
+    SET refused_begins = least(refused_begins::integer + 1, 32767)::smallint
+    WHERE workflow_run_id = p_workflow_run_id
+      AND state = 2
+      AND worker_id = p_worker_id
+      AND claim_generation = p_claim_generation
+    RETURNING refused_begins INTO v_refused_begins;
+    RETURN v_refused_begins;
+END;
+$horsies$;
 
 -- Gives the claim of a wake-up back that its worker did not begin, because another session holds the run: the entry waits
 -- on its route, due p_due_after from now, and its permits go back. It takes no lock of the run, as the claim took none. The

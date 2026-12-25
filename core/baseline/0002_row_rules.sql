@@ -1144,7 +1144,7 @@ ALTER TABLE horsies_attempt_queue
 COMMENT ON CONSTRAINT horsies_attempt_queue_row_rules ON horsies_attempt_queue IS
     'the 15 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_wake_up_queue: 11 rules
+-- horsies_wake_up_queue: 12 rules
 CREATE FUNCTION horsies_wake_up_queue_row_rules(
     "limit_key_digest" uuid,
     "due_at" timestamptz,
@@ -1159,7 +1159,8 @@ CREATE FUNCTION horsies_wake_up_queue_row_rules(
     "priority" smallint,
     "state" smallint,
     "queue_stripe" smallint,
-    "cluster_stripe" smallint
+    "cluster_stripe" smallint,
+    "refused_begins" smallint
 ) RETURNS boolean
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
@@ -1173,6 +1174,7 @@ BEGIN
        AND ((state IN (6, 7)) = (parked_at IS NOT NULL)) IS NOT FALSE
        AND (state = 2 OR (queue_stripe IS NULL AND cluster_stripe IS NULL)) IS NOT FALSE
        AND (priority BETWEEN 1 AND 100) IS NOT FALSE
+       AND (refused_begins >= 0) IS NOT FALSE
        AND (state IN (1, 2, 6, 7)) IS NOT FALSE
        AND ((state = 2) = (worker_id IS NOT NULL)) IS NOT FALSE
     THEN
@@ -1223,6 +1225,11 @@ BEGIN
             CONSTRAINT = 'horsies_wake_up_queue_priority_range',
             MESSAGE = 'new row for relation "horsies_wake_up_queue" violates check constraint "horsies_wake_up_queue_priority_range"';
     END IF;
+    IF NOT (refused_begins >= 0) THEN
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_wake_up_queue',
+            CONSTRAINT = 'horsies_wake_up_queue_refused_begins_range',
+            MESSAGE = 'new row for relation "horsies_wake_up_queue" violates check constraint "horsies_wake_up_queue_refused_begins_range"';
+    END IF;
     IF NOT (state IN (1, 2, 6, 7)) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_wake_up_queue',
             CONSTRAINT = 'horsies_wake_up_queue_state_known',
@@ -1247,11 +1254,12 @@ ALTER TABLE horsies_wake_up_queue
     DROP CONSTRAINT horsies_wake_up_queue_parked_by_state,
     DROP CONSTRAINT horsies_wake_up_queue_permits_only_when_claimed,
     DROP CONSTRAINT horsies_wake_up_queue_priority_range,
+    DROP CONSTRAINT horsies_wake_up_queue_refused_begins_range,
     DROP CONSTRAINT horsies_wake_up_queue_state_known,
     DROP CONSTRAINT horsies_wake_up_queue_worker_by_state,
-    ADD CONSTRAINT horsies_wake_up_queue_row_rules CHECK (horsies_wake_up_queue_row_rules(limit_key_digest, due_at, arrives_at, claimed_at, parked_at, claim_generation, limit_wait_seq, deadline, worker_id, run_limit_id, priority, state, queue_stripe, cluster_stripe));
+    ADD CONSTRAINT horsies_wake_up_queue_row_rules CHECK (horsies_wake_up_queue_row_rules(limit_key_digest, due_at, arrives_at, claimed_at, parked_at, claim_generation, limit_wait_seq, deadline, worker_id, run_limit_id, priority, state, queue_stripe, cluster_stripe, refused_begins));
 COMMENT ON CONSTRAINT horsies_wake_up_queue_row_rules ON horsies_wake_up_queue IS
-    'the 11 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
+    'the 12 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
 -- horsies_workflow_run_inbox: 2 rules
 CREATE FUNCTION horsies_workflow_run_inbox_row_rules(

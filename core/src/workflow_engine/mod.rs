@@ -25,6 +25,7 @@ pub(crate) mod limit_keying;
 pub(crate) mod port_tests;
 pub mod quarantine;
 pub mod query;
+pub(crate) mod refused_wake_up;
 pub(crate) mod run_ending;
 pub mod signals;
 pub(crate) mod slice_work;

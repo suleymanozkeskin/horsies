@@ -240,6 +240,7 @@ pub enum MetricId {
     RecoveryPassFailures,
     WorkflowWakeUps,
     WorkflowWakeUpsUnwritten,
+    WorkflowWakeUpBeginsRefused,
     WorkflowWakeUpDuration,
     WorkflowStepsRecorded,
     ScheduleFiresRefused,
@@ -295,7 +296,7 @@ pub enum MetricId {
 
 impl MetricId {
     /// Every metric, in declaration order.
-    pub const ALL: [Self; 69] = [
+    pub const ALL: [Self; 70] = [
         Self::TaskAttempts,
         Self::TaskAttemptsEndNotKnown,
         Self::TaskRunDuration,
@@ -314,6 +315,7 @@ impl MetricId {
         Self::RecoveryPassFailures,
         Self::WorkflowWakeUps,
         Self::WorkflowWakeUpsUnwritten,
+        Self::WorkflowWakeUpBeginsRefused,
         Self::WorkflowWakeUpDuration,
         Self::WorkflowStepsRecorded,
         Self::ScheduleFiresRefused,
@@ -388,6 +390,7 @@ impl MetricId {
             Self::RecoveryPassFailures => &RECOVERY_PASS_FAILURES,
             Self::WorkflowWakeUps => &WORKFLOW_WAKE_UPS,
             Self::WorkflowWakeUpsUnwritten => &WORKFLOW_WAKE_UPS_UNWRITTEN,
+            Self::WorkflowWakeUpBeginsRefused => &WORKFLOW_WAKE_UP_BEGINS_REFUSED,
             Self::WorkflowWakeUpDuration => &WORKFLOW_WAKE_UP_DURATION,
             Self::WorkflowStepsRecorded => &WORKFLOW_STEPS_RECORDED,
             Self::ScheduleFiresRefused => &SCHEDULE_FIRES_REFUSED,
@@ -573,7 +576,7 @@ static TASK_BEGINS_REFUSED: MetricSpec = MetricSpec {
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
-    help: "Begins of claimed attempts that the database refused for a cause that is not of their run, by SQLSTATE. The attempt waits again after the release delay and uses no attempt, so a count that keeps rising needs an operator.",
+    help: "Begins of claimed attempts that the database refused with nothing counted for their run, by SQLSTATE: the cause is not of the run, or no begin of the same claim pass showed that it is. The attempt waits again after the release delay and uses no attempt, so a count that keeps rising needs an operator.",
     labels: &[LabelSpec {
         name: LabelName::Sqlstate,
         values: <RefusedBeginState as LabelValue>::VALUES,
@@ -681,6 +684,18 @@ static WORKFLOW_WAKE_UPS_UNWRITTEN: MetricSpec = MetricSpec {
             values: <WakeUpUnwrittenCause as LabelValue>::VALUES,
         },
     ],
+};
+
+static WORKFLOW_WAKE_UP_BEGINS_REFUSED: MetricSpec = MetricSpec {
+    name: "horsies.workflow.wake_up.begins.refused",
+    kind: MetricKind::Counter,
+    unit: MetricUnit::Count,
+    recorder: Recorder::Worker,
+    help: "Begins of claimed wake-ups that the database refused for a cause that stays, by SQLSTATE. The wake-up waits again after a delay that grows. In a pass that began another wake-up the refusal also counts toward the quarantine of its run, so a count that keeps rising needs an operator.",
+    labels: &[LabelSpec {
+        name: LabelName::Sqlstate,
+        values: <RefusedBeginState as LabelValue>::VALUES,
+    }],
 };
 
 static WORKFLOW_WAKE_UP_DURATION: MetricSpec = MetricSpec {

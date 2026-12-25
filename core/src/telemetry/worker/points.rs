@@ -8,6 +8,7 @@
 //! | [`WorkerTelemetry::released`] | `horsies.task.claims.released` |
 //! | [`WorkerTelemetry::claim_dropped`] | `horsies.task.claims.released` |
 //! | [`WorkerTelemetry::begins_refused`] | `horsies.task.begins.refused` |
+//! | [`WorkerTelemetry::wake_up_begin_refused`] | `horsies.workflow.wake_up.begins.refused` |
 //! | [`WorkerTelemetry::claim_pass`] | `horsies.worker.claim.passes` |
 //! | [`WorkerTelemetry::attempt_placed`] | `horsies.task.slot_wait.duration` |
 //! | [`WorkerTelemetry::beats_failed_read`] | `horsies.worker.beats.failed` |
@@ -87,6 +88,18 @@ impl WorkerTelemetry {
                 let state = RefusedBeginState::of(sqlstate);
                 let attempts = u64::try_from(attempts).unwrap_or(u64::MAX);
                 let _recorded = on.metrics.begins_refused.add((state,), attempts);
+            }
+        }
+    }
+
+    /// The database refused the begin of one claimed wake-up with `sqlstate`, for a cause
+    /// that stays.
+    pub(crate) fn wake_up_begin_refused(&self, sqlstate: &str) {
+        match self {
+            Self::Off => {}
+            Self::On(on) => {
+                let state = RefusedBeginState::of(sqlstate);
+                let _recorded = on.metrics.wake_up_begins_refused.add((state,), 1);
             }
         }
     }
