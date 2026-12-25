@@ -274,6 +274,20 @@ async fn the_drain_commits_with_synchronous_commit_off_and_writes_no_wal() {
     assert_eq!(setting, "off");
 }
 
+/// The measurement of the test above sees a drain that writes: of logged rows, each run
+/// writes WAL.
+#[tokio::test]
+async fn a_drain_of_logged_rows_is_measured_with_its_wal() {
+    let database = BaselineDatabase::create(&[]).await;
+    let session = database.session().await;
+    let logged = "ALTER TABLE horsies.horsies_notice_outbox SET LOGGED";
+    session.run_script("logged rows", logged).await;
+    owe(&session, "chan_a", "1").await;
+    let limit: i32 = 10;
+    let writes = commit_waits::call_writes(session.client(), "drain", DRAIN_SQL, &[&limit]).await;
+    assert!(writes.wal_records >= 1, "{}", writes.wal_records);
+}
+
 /// A drain in a transaction that already has an id is refused (55000), as
 /// is a limit below 1 or NULL (22023); each refusal takes nothing.
 #[tokio::test]
