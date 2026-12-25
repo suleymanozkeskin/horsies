@@ -92,7 +92,7 @@ async fn write_chunk(
         operation.run.run,
     )?;
     if on.cut_outputs().holds(&attempt.fence) {
-        return output_answer(AppendOutputOutcome::OutputEnded, CallName::WriteOutput);
+        return output_answer(AppendOutputOutcome::OutputEnded);
     }
     let pools = on.open_pools().map_err(|error| error.failure(&SITE))?;
     let request = AppendOutputChunkRequest {
@@ -118,5 +118,5 @@ async fn write_chunk(
         | AppendOutputOutcome::AttemptNotRunning
         | AppendOutputOutcome::MissingLeaf { .. } => {}
     }
-    output_answer(outcome, CallName::WriteOutput)
+    output_answer(outcome)
 }

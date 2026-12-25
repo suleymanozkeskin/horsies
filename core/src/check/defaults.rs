@@ -116,10 +116,7 @@ impl UsedDefault {
             UsedDefault::Retention(DeclaredRetention::Days(days)) => format!("{days} days"),
             UsedDefault::CancelGrace => seconds_text(DEFAULT_CANCEL_GRACE_MICROS),
             UsedDefault::OutputLimit => {
-                format!(
-                    "{} GiB",
-                    DEFAULT_OUTPUT_LIMIT_BYTES.get() >> 30
-                )
+                format!("{} GiB", DEFAULT_OUTPUT_LIMIT_BYTES.get() >> 30)
             }
         }
     }

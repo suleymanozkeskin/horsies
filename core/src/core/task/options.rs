@@ -830,6 +830,7 @@ mod tests {
                 timeout: StoredTimeout::Limit(limit),
                 cancel_grace: StoredCancelGrace::NotStored,
                 retry: StoredRetry::Policy(_),
+                output_limit: _,
             } => assert_eq!(limit, std::time::Duration::from_millis(2_000)),
             other => panic!("the dispatch reader refused the stored options: {other:?}"),
         }
