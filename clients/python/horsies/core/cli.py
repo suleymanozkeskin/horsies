@@ -138,30 +138,39 @@ def _report_static_check(res: Ok[CheckPassed] | Err[InvalidConfig], lost_worker_
             )
 
 
-def _report_live_check(res: LiveCheckOutcome, static_findings: tuple[ConfigProblem, ...] = ()) -> int:
-    """Prints the result of the live check via the core renderer, carrying static findings."""
+def _report_live_check(
+    res: LiveCheckOutcome, oldest_transaction_line: str | None, static_findings: tuple[ConfigProblem, ...]
+) -> int:
+    """Prints the result of the live check via the core renderer, carrying static findings.
+
+    `oldest_transaction_line` is the line of the core about the oldest open transaction of the server; `None` when the live
+    check did not run."""
     static_dicts = _problem_dicts(static_findings)
     match res:
         case LiveCheckPassed(installation=installation):
             return _write_check_report(
-                _core.render_live_check_report('PASSED', installation, static_dicts, [])
+                _core.render_live_check_report('PASSED', installation, oldest_transaction_line, static_dicts, [])
             )
         case LiveCheckReport(problems=problems, findings=findings, installation=installation):
             return _write_check_report(
                 _core.render_live_check_report(
-                    'FOUND_PROBLEMS', installation, static_dicts, _problem_dicts((*problems, *findings))
+                    'FOUND_PROBLEMS',
+                    installation,
+                    oldest_transaction_line,
+                    static_dicts,
+                    _problem_dicts((*problems, *findings)),
                 )
             )
         case NotChecked(reason=TransientError() as reason):
             return _write_check_report(
                 _core.render_live_check_report(
-                    'TRANSIENT_FAULT', None, static_dicts, [], reason.code.value, reason.detail
+                    'TRANSIENT_FAULT', None, None, static_dicts, [], reason.code.value, reason.detail
                 )
             )
         case NotChecked(reason=reason):
             return _write_check_report(
                 _core.render_live_check_report(
-                    'DEPLOY_REFUSAL', None, static_dicts, [], reason.code.value, reason.detail
+                    'DEPLOY_REFUSAL', None, None, static_dicts, [], reason.code.value, reason.detail
                 )
             )
         case _:
@@ -241,14 +250,26 @@ def _check_of_app(obj: object, *, live: bool) -> int:
     if isinstance(obj, Horsies):
         with obj:
             live_res = obj.ops.check_live()
+            line = None if isinstance(live_res, NotChecked) else _oldest_transaction_line(obj)
     else:
 
-        async def _run_live(app: AsyncHorsies) -> LiveCheckOutcome:
+        async def _run_live(app: AsyncHorsies) -> tuple[LiveCheckOutcome, str | None]:
             async with app:
-                return await app.ops.check_live()
+                res = await app.ops.check_live()
+                return res, None if isinstance(res, NotChecked) else await _oldest_transaction_line_async(app)
 
-        live_res = asyncio.run(_run_live(obj))
-    return _report_live_check(live_res, static_res.value.findings)
+        live_res, line = asyncio.run(_run_live(obj))
+    return _report_live_check(live_res, line, static_res.value.findings)
+
+
+def _oldest_transaction_line(app: Horsies) -> str:
+    """The line of the core about the oldest open transaction of the server. A failed read gives a line with its cause."""
+    return app._core.client.oldest_transaction_line_blocking(False)
+
+
+async def _oldest_transaction_line_async(app: AsyncHorsies) -> str:
+    """As `_oldest_transaction_line`, for an async app."""
+    return await app._core.oldest_transaction_line_async()
 
 
 def _end_the_process_at_a_core_panic() -> None:
