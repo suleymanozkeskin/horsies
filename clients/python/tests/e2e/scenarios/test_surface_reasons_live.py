@@ -1037,7 +1037,7 @@ async def test_surface_02_feed_outcomes_replay_test_and_live_check(scenario: Sce
         assert isinstance(live, (horsies.LiveCheckPassed, horsies.LiveCheckReport)), live
         assert isinstance(live.installation, str) and live.installation != '', live
         if isinstance(live, horsies.LiveCheckReport):
-            assert (*live.problems, *live.findings), live
+            assert live.problems or live.findings, live
         for label, started in (('replay-first', first), ('replay-second', second)):
             signaled = await app.signal(started.run, Go(note='replay-done'), match_key=label)
             assert isinstance(signaled, horsies.Signaled), signaled
