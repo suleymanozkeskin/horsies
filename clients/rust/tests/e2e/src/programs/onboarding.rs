@@ -338,9 +338,12 @@ macro_rules! async_program {
                 }
 
                 fn build(g: &mut GraphBuilder, input: MigrateIn) -> GraphEnd<Migrated> {
-                    let up = g.task("migrate_up", MigrateUp::call(input.clone()));
-                    let check =
-                        g.task_after("verify", Verify::call(input), AllOf::new().completed(&up));
+                    let up = g.task("migrate_up", MigrateUp::node_call(input.clone()));
+                    let check = g.task_after(
+                        "verify",
+                        Verify::node_call(input),
+                        AllOf::new().completed(&up),
+                    );
                     g.end(&check, AllOf::new().completed(&check))
                 }
             }
@@ -369,12 +372,12 @@ macro_rules! async_program {
                         name: input.name.clone(),
                         host: host.clone(),
                     };
-                    let schema = ctx.start_step(CreateSchema::call(step.clone())).await;
-                    let seed = ctx.start_step(SeedData::call(step)).await;
+                    let schema = ctx.start_step(CreateSchema::step_call(step.clone())).await;
+                    let seed = ctx.start_step(SeedData::step_call(step)).await;
                     let (schema_end, seed_end) = ctx.wait_all((schema, seed)).await;
                     schema_end?;
                     seed_end?;
-                    ctx.run_child(Migrate::call(MigrateIn {
+                    ctx.run_child(Migrate::child_call(MigrateIn {
                         tenant_id: input.tenant_id.clone(),
                         name: input.name.clone(),
                     }))
@@ -410,7 +413,7 @@ macro_rules! async_program {
                 fn build(g: &mut GraphBuilder, input: ProvisionIn) -> GraphEnd<Smoked> {
                     let dns = g.task(
                         "dns",
-                        AllocateDns::call(TenantRef {
+                        AllocateDns::node_call(TenantRef {
                             tenant_id: input.tenant_id.clone(),
                         }),
                     );
@@ -425,7 +428,7 @@ macro_rules! async_program {
                             };
                             g.child_after(
                                 format!("svc_{name}"),
-                                ConfigureService::call(service),
+                                ConfigureService::child_call(service),
                                 AllOf::new().completed(&dns),
                             )
                         })
@@ -436,7 +439,7 @@ macro_rules! async_program {
                     };
                     let smoke = g.task_after(
                         "smoke",
-                        SmokeTest::call(smoke_input),
+                        SmokeTest::node_call(smoke_input),
                         AllOf::new().all_completed(&services),
                     );
                     g.end(&smoke, AllOf::new().completed(&smoke))
@@ -468,14 +471,14 @@ macro_rules! async_program {
                         .await?;
                     ctx.run_database_step(CreateTenantRow::call(tenant.clone()))
                         .await?;
-                    ctx.run_child(Provision::call(ProvisionIn {
+                    ctx.run_child(Provision::child_call(ProvisionIn {
                         tenant_id: input.tenant_id.clone(),
                         services: input.services.clone(),
                     }))
                     .await?;
                     ctx.publish(PHASE, PHASE_PROVISIONED.to_owned()).await;
                     ctx.sleep(NOTIFY_SLEEP).await;
-                    ctx.run_step(NotifyOwner::call(tenant)).await?;
+                    ctx.run_step(NotifyOwner::step_call(tenant)).await?;
                     Ok(Onboarded {
                         tenant_id: input.tenant_id,
                         services: input.services,
@@ -682,8 +685,12 @@ pub mod shared_thread {
         }
 
         fn build(g: &mut GraphBuilder, input: MigrateIn) -> GraphEnd<Migrated> {
-            let up = g.task("migrate_up", MigrateUp::call(input.clone()));
-            let check = g.task_after("verify", Verify::call(input), AllOf::new().completed(&up));
+            let up = g.task("migrate_up", MigrateUp::node_call(input.clone()));
+            let check = g.task_after(
+                "verify",
+                Verify::node_call(input),
+                AllOf::new().completed(&up),
+            );
             g.end(&check, AllOf::new().completed(&check))
         }
     }
@@ -712,12 +719,12 @@ pub mod shared_thread {
                 name: input.name.clone(),
                 host: host.clone(),
             };
-            let schema = ctx.start_step(CreateSchema::call(step.clone()));
-            let seed = ctx.start_step(SeedData::call(step));
+            let schema = ctx.start_step(CreateSchema::step_call(step.clone()));
+            let seed = ctx.start_step(SeedData::step_call(step));
             let (schema_end, seed_end) = ctx.wait_all((schema, seed));
             schema_end?;
             seed_end?;
-            ctx.run_child(Migrate::call(MigrateIn {
+            ctx.run_child(Migrate::child_call(MigrateIn {
                 tenant_id: input.tenant_id.clone(),
                 name: input.name.clone(),
             }))?;
@@ -752,7 +759,7 @@ pub mod shared_thread {
         fn build(g: &mut GraphBuilder, input: ProvisionIn) -> GraphEnd<Smoked> {
             let dns = g.task(
                 "dns",
-                AllocateDns::call(TenantRef {
+                AllocateDns::node_call(TenantRef {
                     tenant_id: input.tenant_id.clone(),
                 }),
             );
@@ -767,7 +774,7 @@ pub mod shared_thread {
                     };
                     g.child_after(
                         format!("svc_{name}"),
-                        ConfigureService::call(service),
+                        ConfigureService::child_call(service),
                         AllOf::new().completed(&dns),
                     )
                 })
@@ -778,7 +785,7 @@ pub mod shared_thread {
             };
             let smoke = g.task_after(
                 "smoke",
-                SmokeTest::call(smoke_input),
+                SmokeTest::node_call(smoke_input),
                 AllOf::new().all_completed(&services),
             );
             g.end(&smoke, AllOf::new().completed(&smoke))
@@ -808,13 +815,13 @@ pub mod shared_thread {
             };
             ctx.run_inline_step(ValidateTenant::inline_call(tenant.clone()))?;
             ctx.run_database_step(CreateTenantRow::call(tenant.clone()))?;
-            ctx.run_child(Provision::call(ProvisionIn {
+            ctx.run_child(Provision::child_call(ProvisionIn {
                 tenant_id: input.tenant_id.clone(),
                 services: input.services.clone(),
             }))?;
             ctx.publish(PHASE, PHASE_PROVISIONED.to_owned());
             ctx.sleep(NOTIFY_SLEEP);
-            ctx.run_step(NotifyOwner::call(tenant))?;
+            ctx.run_step(NotifyOwner::step_call(tenant))?;
             Ok(Onboarded {
                 tenant_id: input.tenant_id,
                 services: input.services,

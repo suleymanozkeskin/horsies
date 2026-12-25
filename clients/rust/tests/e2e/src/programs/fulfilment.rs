@@ -415,7 +415,7 @@ macro_rules! async_plan {
                         .map(|item| {
                             g.task(
                                 format!("pack_{item}"),
-                                PackItem::call(PackItemIn {
+                                PackItem::node_call(PackItemIn {
                                     order_id: input.order_id.clone(),
                                     item: item.clone(),
                                     damaged: false,
@@ -428,7 +428,7 @@ macro_rules! async_plan {
                         .map(|item| {
                             g.task_after(
                                 format!("pack_{item}"),
-                                PackItem::call(PackItemIn {
+                                PackItem::node_call(PackItemIn {
                                     order_id: input.order_id.clone(),
                                     item: item.clone(),
                                     damaged: true,
@@ -441,7 +441,7 @@ macro_rules! async_plan {
                     packs.extend(damaged);
                     let seal = g.task_after(
                         "seal",
-                        SealBox::call(SealIn {
+                        SealBox::node_call(SealIn {
                             order_id: input.order_id,
                             packed: values_of(&packs),
                         }),
@@ -471,7 +471,7 @@ macro_rules! async_plan {
                 ) -> Result<Shipment, RunStop<OrderError>> {
                     let order_id = input.order.order_id;
                     match ctx
-                        .run_step(ReserveStock::call(ReserveIn {
+                        .run_step(ReserveStock::step_call(ReserveIn {
                             order_id: order_id.clone(),
                         }))
                         .await
@@ -480,7 +480,7 @@ macro_rules! async_plan {
                         Err(failure) => return Err(failure.into()),
                     }
                     match ctx
-                        .run_child(PackOrder::call(PackIn {
+                        .run_child(PackOrder::child_call(PackIn {
                             order_id: order_id.clone(),
                             items: input.order.items.clone(),
                             damaged_item: input.order.damaged_item.clone(),
@@ -506,7 +506,7 @@ macro_rules! async_plan {
                         }
                     };
                     match ctx
-                        .run_step(ShipOrder::call(ShipIn { order_id, approver }))
+                        .run_step(ShipOrder::step_call(ShipIn { order_id, approver }))
                         .await
                     {
                         Ok(shipment) => Ok(shipment),
@@ -542,7 +542,7 @@ macro_rules! async_plan {
                 fn build(g: &mut GraphBuilder, batch: Batch) -> GraphEnd<BatchReport> {
                     let price = g.task(
                         "price",
-                        PriceBatch::call(PriceIn {
+                        PriceBatch::node_call(PriceIn {
                             batch_id: batch.batch_id.clone(),
                         }),
                     );
@@ -552,7 +552,7 @@ macro_rules! async_plan {
                         .map(|order| {
                             g.child_after(
                                 format!("order_{}", order.order_id),
-                                FulfilOrder::call(OrderIn {
+                                FulfilOrder::child_call(OrderIn {
                                     order: order.clone(),
                                     prices: price.value(),
                                 }),
@@ -562,7 +562,7 @@ macro_rules! async_plan {
                         .collect();
                     let report = g.task_after(
                         "report",
-                        Summarize::call(SummaryIn {
+                        Summarize::node_call(SummaryIn {
                             batch_id: batch.batch_id,
                             order_ids: batch
                                 .orders
@@ -753,7 +753,7 @@ pub mod shared_thread {
                 .map(|item| {
                     g.task(
                         format!("pack_{item}"),
-                        PackItem::call(PackItemIn {
+                        PackItem::node_call(PackItemIn {
                             order_id: input.order_id.clone(),
                             item: item.clone(),
                             damaged: false,
@@ -766,7 +766,7 @@ pub mod shared_thread {
                 .map(|item| {
                     g.task_after(
                         format!("pack_{item}"),
-                        PackItem::call(PackItemIn {
+                        PackItem::node_call(PackItemIn {
                             order_id: input.order_id.clone(),
                             item: item.clone(),
                             damaged: true,
@@ -779,7 +779,7 @@ pub mod shared_thread {
             packs.extend(damaged);
             let seal = g.task_after(
                 "seal",
-                SealBox::call(SealIn {
+                SealBox::node_call(SealIn {
                     order_id: input.order_id,
                     packed: values_of(&packs),
                 }),
@@ -808,13 +808,13 @@ pub mod shared_thread {
             input: OrderIn,
         ) -> Result<Shipment, RunStop<OrderError>> {
             let order_id = input.order.order_id;
-            match ctx.run_step(ReserveStock::call(ReserveIn {
+            match ctx.run_step(ReserveStock::step_call(ReserveIn {
                 order_id: order_id.clone(),
             })) {
                 Ok(_) => {}
                 Err(failure) => return Err(failure.into()),
             }
-            match ctx.run_child(PackOrder::call(PackIn {
+            match ctx.run_child(PackOrder::child_call(PackIn {
                 order_id: order_id.clone(),
                 items: input.order.items.clone(),
                 damaged_item: input.order.damaged_item.clone(),
@@ -835,7 +835,7 @@ pub mod shared_thread {
                         return Err(OrderError::ApprovalExpired { order_id }.into());
                     }
                 };
-            match ctx.run_step(ShipOrder::call(ShipIn { order_id, approver })) {
+            match ctx.run_step(ShipOrder::step_call(ShipIn { order_id, approver })) {
                 Ok(shipment) => Ok(shipment),
                 Err(failure) => Err(failure.into()),
             }
@@ -869,7 +869,7 @@ pub mod shared_thread {
         fn build(g: &mut GraphBuilder, batch: Batch) -> GraphEnd<BatchReport> {
             let price = g.task(
                 "price",
-                PriceBatch::call(PriceIn {
+                PriceBatch::node_call(PriceIn {
                     batch_id: batch.batch_id.clone(),
                 }),
             );
@@ -879,7 +879,7 @@ pub mod shared_thread {
                 .map(|order| {
                     g.child_after(
                         format!("order_{}", order.order_id),
-                        FulfilOrder::call(OrderIn {
+                        FulfilOrder::child_call(OrderIn {
                             order: order.clone(),
                             prices: price.value(),
                         }),
@@ -889,7 +889,7 @@ pub mod shared_thread {
                 .collect();
             let report = g.task_after(
                 "report",
-                Summarize::call(SummaryIn {
+                Summarize::node_call(SummaryIn {
                     batch_id: batch.batch_id,
                     order_ids: batch
                         .orders
@@ -1075,7 +1075,7 @@ pub mod mixed {
                 .map(|item| {
                     g.task(
                         format!("pack_{item}"),
-                        PackItem::call(PackItemIn {
+                        PackItem::node_call(PackItemIn {
                             order_id: input.order_id.clone(),
                             item: item.clone(),
                             damaged: false,
@@ -1088,7 +1088,7 @@ pub mod mixed {
                 .map(|item| {
                     g.task_after(
                         format!("pack_{item}"),
-                        PackItem::call(PackItemIn {
+                        PackItem::node_call(PackItemIn {
                             order_id: input.order_id.clone(),
                             item: item.clone(),
                             damaged: true,
@@ -1101,7 +1101,7 @@ pub mod mixed {
             packs.extend(damaged);
             let seal = g.task_after(
                 "seal",
-                SealBox::call(SealIn {
+                SealBox::node_call(SealIn {
                     order_id: input.order_id,
                     packed: values_of(&packs),
                 }),
@@ -1130,13 +1130,13 @@ pub mod mixed {
             input: OrderIn,
         ) -> Result<Shipment, RunStop<OrderError>> {
             let order_id = input.order.order_id;
-            match ctx.run_step(ReserveStock::call(ReserveIn {
+            match ctx.run_step(ReserveStock::step_call(ReserveIn {
                 order_id: order_id.clone(),
             })) {
                 Ok(_) => {}
                 Err(failure) => return Err(failure.into()),
             }
-            match ctx.run_child(PackOrder::call(PackIn {
+            match ctx.run_child(PackOrder::child_call(PackIn {
                 order_id: order_id.clone(),
                 items: input.order.items.clone(),
                 damaged_item: input.order.damaged_item.clone(),
@@ -1157,7 +1157,7 @@ pub mod mixed {
                         return Err(OrderError::ApprovalExpired { order_id }.into());
                     }
                 };
-            match ctx.run_step(ShipOrder::call(ShipIn { order_id, approver })) {
+            match ctx.run_step(ShipOrder::step_call(ShipIn { order_id, approver })) {
                 Ok(shipment) => Ok(shipment),
                 Err(failure) => Err(failure.into()),
             }
@@ -1191,7 +1191,7 @@ pub mod mixed {
         fn build(g: &mut GraphBuilder, batch: Batch) -> GraphEnd<BatchReport> {
             let price = g.task(
                 "price",
-                PriceBatch::call(PriceIn {
+                PriceBatch::node_call(PriceIn {
                     batch_id: batch.batch_id.clone(),
                 }),
             );
@@ -1201,7 +1201,7 @@ pub mod mixed {
                 .map(|order| {
                     g.child_after(
                         format!("order_{}", order.order_id),
-                        FulfilOrder::call(OrderIn {
+                        FulfilOrder::child_call(OrderIn {
                             order: order.clone(),
                             prices: price.value(),
                         }),
@@ -1211,7 +1211,7 @@ pub mod mixed {
                 .collect();
             let report = g.task_after(
                 "report",
-                Summarize::call(SummaryIn {
+                Summarize::node_call(SummaryIn {
                     batch_id: batch.batch_id,
                     order_ids: batch
                         .orders

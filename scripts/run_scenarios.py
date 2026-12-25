@@ -32,6 +32,10 @@ RUST_MANIFEST = ROOT / 'clients/rust/tests/e2e/Cargo.toml'
 FILE_SECONDS_MOST = 1_800
 """The longest run of one file. The longest file took 421 s with six files at a time on a 16-core host; a file that needs
 this long hangs."""
+FILES_AT_ONCE = 2
+"""Engine tuning, for a runner with four cores. A scenario checks times (a beat, a deadline, a cancel grace) and starts several
+worker processes. With four files at a time six of 362 files missed a time; 16 cores held six files at a time. A higher number
+ends the suite sooner and starves the workers; it changes no rule of a scenario."""
 TIMED_OUT = 124
 """The exit code that the output shows for a file that was stopped, as the program `timeout` gives it."""
 TAIL_LINES = 80
@@ -134,7 +138,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description='Run the live scenarios of one client.')
     parser.add_argument('client', choices=sorted(files_of))
     parser.add_argument('--part', type=part_of, default=(1, 1), help='K/N: every N-th file from the K-th on')
-    parser.add_argument('--at-once', type=int, default=4, help='how many files run at the same time')
+    parser.add_argument('--at-once', type=int, default=FILES_AT_ONCE, help='how many files run at the same time')
     parser.add_argument('--logs', type=pathlib.Path, default=ROOT / 'target/scenario-logs')
     arguments = parser.parse_args()
     number, count = arguments.part

@@ -179,10 +179,13 @@ class Error:
     gives an instance of a prepared subclass, to see whether the code looked at it (`DECLARED_ERROR_IS_FINAL`).
 
     `code` tells the code of an error (`error.code`), so a program needs no match over its error classes to name it. No
-    field of the data has this name (`ERROR_DATA_MEMBER_RESERVED`)."""
+    field of the data has the name `code` or `passed_up` (`ERROR_DATA_MEMBER_RESERVED`)."""
     code: ClassVar[str]
     # The code is the class keyword `code=` (explicit, so renaming the class never changes a stored code).
     def __init_subclass__(cls, *, code: str) -> None: ...
+    def passed_up(self) -> Err[Self]:
+        """`Err(self)`, for a durable body that ends its run with this declared error of a step or a child. A type checker
+        refuses the return when the errors of the body do not include this class. See `NotCompleted.passed_up`."""
 
 # --- Signals and the end request
 

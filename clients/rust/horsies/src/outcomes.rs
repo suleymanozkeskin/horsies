@@ -468,7 +468,7 @@ pub type EncodedDurableRunRef = DurableRunRef<EncodedValue, EncodedValue, Encode
 /// A graph run ref whose values stay encoded.
 pub type EncodedGraphRunRef = GraphRunRef<EncodedValue, EncodedValue>;
 
-/// A stored lost call read back by [`parse_lost_call`], with its values encoded: one variant per repeatable write.
+/// A stored lost call read back by `text.parse::<LostCall>()`, with its values encoded: one variant per repeatable write.
 #[derive(Debug, Clone, PartialEq)]
 pub enum LostCall {
     Send(MaybeSent<EncodedTaskRunRef>),
@@ -483,10 +483,13 @@ pub enum LostCall {
     RerunGraph(MaybeRerun<EncodedGraphRunRef>),
 }
 
-/// Reads the stored text of any lost call that `repeat` takes (`maybe.to_text()`), its values encoded. A send or a
-/// start of a known definition reads typed with `Task::parse_lost_send` or `DurableFunction::parse_lost_start`.
-pub fn parse_lost_call(text: &str) -> Result<LostCall, InvalidCall<ParseInvalid>> {
-    crate::lost_parse::parse_lost_encoded(text)
+impl std::str::FromStr for LostCall {
+    type Err = InvalidCall<ParseInvalid>;
+    /// Reads the stored text of any lost call that `repeat` takes (`maybe.to_text()`), its values encoded. A send or a
+    /// start of a known definition reads typed with `Task::parse_lost_send` or `DurableFunction::parse_lost_start`.
+    fn from_str(text: &str) -> Result<LostCall, InvalidCall<ParseInvalid>> {
+        crate::lost_parse::parse_lost_encoded(text)
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -531,7 +534,7 @@ pub struct RerunOnCommit<R> {
 /// A held call: a call that horsies applies after the caller's commit. Each held verb has its own deferred-call
 /// type, and `app.call_answer(&call)` gives that verb's flat outcome of the apply (`ApplyOutcome`): the apply
 /// happened, nothing was written (its `Not…` reasons), or no call can tell (`Maybe…` with [`OutcomeUnknowable`]).
-/// `to_string()` gives the text to store; [`DeferredCall::parse`] reads it back. Sealed: only horsies makes a held
+/// `to_string()` gives the text to store; `text.parse::<DeferredCall>()` reads it back. Sealed: only horsies makes a held
 /// call.
 // One deferred-call type per held verb; `parse` gives their closed union.
 // One associated type, the flat outcome of the apply, replaces
@@ -558,7 +561,7 @@ mod held_call_seal {
 }
 
 /// A deferred-call type of a verb that makes runs: the stored text, the first run of the call as the template of the
-/// runs of its answer (none for a call read back by [`DeferredCall::parse`]), `Display` (the text to store) and the
+/// runs of its answer (none for a call read back from its text), `Display` (the text to store) and the
 /// seal. Its `HeldCall` impl is written below it.
 macro_rules! deferred_call {
     ($name:ident<$($param:ident),+>, $run:ident) => {
@@ -815,7 +818,7 @@ impl EncodedWorkflowRunRef {
     }
 }
 
-/// A stored held call read back by [`DeferredCall::parse`], with its values encoded: one variant per held verb (a
+/// A stored held call read back by `text.parse::<DeferredCall>()`, with its values encoded: one variant per held verb (a
 /// rerun by the kind of its source run). `app.call_answer(&call)` on the inner value gives that verb's answers.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DeferredCall {
@@ -856,10 +859,13 @@ impl DeferredCall {
             DeferredCall::RerunKeyedWorkflow(call) => call.id(),
         }
     }
+}
 
+impl std::str::FromStr for DeferredCall {
+    type Err = InvalidCall<ParseDeferredInvalid>;
     /// Reads a stored held call; its values stay encoded. Refuses `TextFormMalformed`, `TextOfAnotherKind`,
     /// `TextFromNewerFormat`, `CallOfAnotherDatabase`.
-    pub fn parse(text: &str) -> Result<DeferredCall, InvalidCall<ParseDeferredInvalid>> {
+    fn from_str(text: &str) -> Result<DeferredCall, InvalidCall<ParseDeferredInvalid>> {
         use crate::held_apply::HeldVerb;
         let record = horsies_core::operations::caller::DeferredCallRecord::parse(text)
             .map_err(|error| crate::link::invalid_parse_text::<ParseDeferredInvalid>(&error))?;
