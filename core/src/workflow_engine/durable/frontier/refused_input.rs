@@ -3,7 +3,9 @@
 //! An input above the stored value limit fails its step at the start, with the
 //! code `STEP_INPUT_REFUSED`, as at a node of a graph. The failed step is a
 //! record: a replay gives the same end, also after the limit changed. A failure
-//! of the value codec writes no step: the run is due again.
+//! of the value codec writes no step: the run is due again. A target that the
+//! version does not list comes first: it holds the run, as at a start with a small
+//! input.
 
 #![deny(
     clippy::too_many_lines,
@@ -20,12 +22,23 @@ use crate::workflow_engine::durable::invalid_call::{
     step_input_not_encoded, StepInputNotStored, StepInputTooLarge,
 };
 
+/// What the refusal of an input still has to check: a step of a target that the
+/// version does not list holds the run, also when its input is too large.
+#[derive(Clone, Copy)]
+pub(super) enum RefusedTarget<'a> {
+    Task(&'a DurableTaskRequest),
+    Child(&'a DurableChildRequest),
+    /// The call looked at the registry before it encoded the input.
+    CheckedBefore,
+}
+
 /// A new step whose input has no stored form.
 pub(super) struct RefusedInput<'a> {
     pub(super) step_seq: i32,
     pub(super) kind: DurableStepKind,
     /// The call that starts the step, for its end hooks.
     pub(super) call: StepCallKind,
+    pub(super) target: RefusedTarget<'a>,
     pub(super) input_digest: Uuid,
     pub(super) metadata: DurableStepMetadata,
     pub(super) end_hooks: &'a [HookTargetSpec],
@@ -139,6 +152,34 @@ impl DurableContext {
         }
     }
 
+    /// Checks that the version lists the target of the new step `step_seq`, with
+    /// the read of a normal start. It takes no lock and writes nothing.
+    ///
+    /// Errors: as [`Self::registered_step_task_in`] and
+    /// [`Self::child_version_row_in`].
+    async fn check_target_in(
+        &self,
+        tx: &mut Transaction<'_>,
+        step_seq: i32,
+        target: RefusedTarget<'_>,
+        deadline: WorkDeadline,
+    ) -> Result<(), DurableBodyError> {
+        match target {
+            RefusedTarget::Task(req) => {
+                let _registered = self
+                    .registered_step_task_in(tx, step_seq, req, deadline)
+                    .await?;
+            }
+            RefusedTarget::Child(req) => {
+                let _version = self
+                    .child_version_row_in(tx, step_seq, req, deadline)
+                    .await?;
+            }
+            RefusedTarget::CheckedBefore => {}
+        }
+        Ok(())
+    }
+
     /// The writes of [`Self::end_step_without_stored_input`] in `tx`.
     async fn write_refused_input_in(
         &self,
@@ -148,10 +189,21 @@ impl DurableContext {
         hooks: &DeclaredEndHooks,
         (stop, deadline): (StopCheck, WorkDeadline),
     ) -> Result<(RecordedStepRow, RecordedStepOutcomeRow), DurableBodyError> {
+        // As at a normal start: the registry is read before the lock of the run, and
+        // its refusal waits for the fence.
+        let listed = match self
+            .check_target_in(tx, refused.step_seq, refused.target, deadline)
+            .await
+        {
+            Ok(()) => Ok(()),
+            Err(DurableBodyError::Quarantine(refusal)) => Err(refusal),
+            Err(failed) => return Err(failed),
+        };
         let run = self
             .lock_and_fence_new_step_in_tx(tx, stop, deadline)
             .await?;
         let (now, _) = read_clock_and_stored_value_limit_in(tx, self.log, deadline).await?;
+        listed.map_err(DurableBodyError::Quarantine)?;
         let ended = StepEndedAtStart {
             step_seq: refused.step_seq,
             kind: refused.kind,

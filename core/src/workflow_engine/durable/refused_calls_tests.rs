@@ -850,6 +850,142 @@ async fn a_step_with_an_oversized_input_ends_failed_and_the_replay_keeps_that_en
     assert_eq!(task_runs_of(&fx, run).await, 0);
 }
 
+/// A child with an input over the limit has no run, but its handle names the id
+/// that the run would have, as for each other refused child: in the first wake-up
+/// and in the replay. A client makes the ref of the child from it.
+#[tokio::test]
+async fn the_handle_of_a_child_with_an_oversized_input_names_the_same_run_at_each_replay() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let handles = Arc::new(Mutex::new(Vec::new()));
+    let body = {
+        let handles = Arc::clone(&handles);
+        move |ctx: DurableContextHandle| -> DurableBodyFuture {
+            let handles = Arc::clone(&handles);
+            Box::pin(async move {
+                let child = DurableChildRequest::new("dur.child", over_the_limit());
+                let handle = ctx.start_child(child).await?;
+                handles.lock().expect("the lock").push(handle);
+                let minute = Duration::from_micros(SLEEP_MICROS.unsigned_abs());
+                or_pend(ctx.sleep(DurableSleepRequest::after(minute)).await).await?;
+                Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
+            })
+        }
+    };
+    let _suspended = run_with(&fx, &app(), &body).await;
+    advance_past_the_sleep(&fx).await;
+    let second = run_with(&fx, &app(), &body).await;
+    assert!(
+        matches!(second.outcome, DurableTurnOutcome::Completed { .. }),
+        "{:?} with {}",
+        second.outcome,
+        fx.quarantine_text(run).await
+    );
+    let handles = handles.lock().expect("the lock").clone();
+    assert_eq!(handles.len(), 2, "one for each wake-up");
+    assert!(handles[0].child_workflow_run_id.is_some(), "{handles:?}");
+    assert_eq!(handles[0], handles[1]);
+}
+
+/// How a body starts work whose target the definitions do not hold.
+#[derive(Debug, Clone, Copy)]
+enum UnlistedStart {
+    Step,
+    List,
+    Child,
+    Inline,
+    Database,
+}
+
+impl UnlistedStart {
+    const ALL: [Self; 5] = [
+        Self::Step,
+        Self::List,
+        Self::Child,
+        Self::Inline,
+        Self::Database,
+    ];
+
+    /// Starts the work with an input over the limit.
+    async fn call(self, ctx: &DurableContextHandle) -> Result<(), DurableBodyError> {
+        let task = || "work.not_defined".to_owned();
+        match self {
+            Self::Step => {
+                let request = DurableTaskRequest::new(task(), over_the_limit());
+                let _step = ctx.start_step(request).await?;
+            }
+            Self::List => {
+                let item = DurableTaskBatchItem {
+                    plain_input: over_the_limit(),
+                    priority_override: None,
+                    limit_key_json: None,
+                    end_hooks: Vec::new(),
+                    deadline: None,
+                };
+                let list = DurableTaskBatch {
+                    task_name: task(),
+                    items: vec![item],
+                    items_after: 0,
+                    candidates: crate::workflow_engine::durable::CallCandidates::NotDeclared,
+                };
+                let _steps = ctx.start_steps(list).await?;
+            }
+            Self::Child => {
+                let child = DurableChildRequest::new("dur.not_defined", over_the_limit());
+                let _child = ctx.start_child(child).await?;
+            }
+            Self::Inline => {
+                let config = InlineStepConfig::default();
+                let echo = |input| async move { Ok(input) };
+                let _end = ctx
+                    .inline_step(task(), over_the_limit(), config, Vec::new(), echo)
+                    .await?;
+            }
+            Self::Database => {
+                let step = DatabaseStepCall {
+                    task_name: task(),
+                    plain_input: over_the_limit(),
+                    config: DatabaseStepConfig::default(),
+                    end_hooks: Vec::new(),
+                };
+                let _end = ctx.run_database_step(step).await?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A target outside the definitions holds the run in each form of a start, also
+/// when the input is over the limit: the wrong definition does not hide behind the
+/// refused input, and no step is written.
+#[tokio::test]
+async fn an_oversized_input_does_not_hide_a_target_outside_the_definitions() {
+    let fx = DurableFixture::new().await;
+    for start in UnlistedStart::ALL {
+        let run = fx.start_parent(b"{}").await;
+        let body = move |ctx: DurableContextHandle| -> DurableBodyFuture {
+            Box::pin(async move {
+                start.call(&ctx).await?;
+                Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
+            })
+        };
+        let report = run_with(&fx, &app(), &body).await;
+        assert!(
+            matches!(
+                report.outcome,
+                DurableTurnOutcome::Quarantined {
+                    reason: QuarantineReason::StepNotInDefinitions,
+                    ..
+                }
+            ),
+            "{start:?}: {:?} with {}",
+            report.outcome,
+            fx.quarantine_text(run).await
+        );
+        assert!(journal(&fx, run).await.is_empty(), "{start:?} wrote a step");
+    }
+}
+
 /// The number of task runs of the steps of `run`.
 async fn task_runs_of(fx: &DurableFixture, run: Uuid) -> i64 {
     fx.db

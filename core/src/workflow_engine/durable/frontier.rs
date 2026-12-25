@@ -213,7 +213,7 @@ mod step_batch_rows;
 mod step_task;
 mod task_stops;
 
-use refused_input::RefusedInput;
+use refused_input::{RefusedInput, RefusedTarget};
 use segment_input::{CheckedEnd, SegmentCall};
 use task_stops::{BegunAttempts, StartedTaskStep, StopBound, TaskStop, TaskStopper};
 
@@ -1610,6 +1610,7 @@ impl DurableContext {
                     step_seq,
                     kind: DurableStepKind::QueuedTask,
                     call: StepCallKind::RunStep,
+                    target: RefusedTarget::Task(&req),
                     input_digest,
                     metadata: DurableStepMetadata::for_target(&req.task_name),
                     end_hooks: &req.end_hooks,
@@ -2220,6 +2221,7 @@ impl DurableContext {
                     step_seq,
                     kind: DurableStepKind::ChildWorkflow,
                     call: StepCallKind::RunChild,
+                    target: RefusedTarget::Child(&req),
                     input_digest,
                     metadata: DurableStepMetadata::for_child(
                         &req.workflow_name,
@@ -2230,12 +2232,7 @@ impl DurableContext {
                 };
                 // Boxed: the future of each start does not grow by a rare end.
                 Box::pin(self.end_step_without_stored_input(refused, &err, stop)).await?;
-                return Ok(DurableHandle {
-                    step_seq,
-                    kind: DurableStepKind::ChildWorkflow,
-                    task_run_id: None,
-                    child_workflow_run_id: None,
-                });
+                return self.child_handle(step_seq, None);
             }
         };
 
@@ -2338,50 +2335,10 @@ impl DurableContext {
                 ));
             }
 
-            req.candidates.require(
-                step_seq,
-                &req.workflow_name,
-                DetailTarget::workflow(&req.workflow_name),
-            )?;
-            let child_rows = query_in(
-                &mut tx,
-                self.log,
-                &LOOKUP_CHILD_WORKFLOW_VERSION
-                    .bind()
-                    .value(&req.workflow_name)
-                    .value(&req.version)
-                    .finish(),
-                deadline,
-            )
-            .await?;
-            let Some(crow) = child_rows.first() else {
-                return Err(DurableBodyError::Quarantine(
-                    QuarantineDetail::StepNotInDefinitions {
-                        step_seq,
-                        target: match req.version {
-                            Some(version) => {
-                                DetailTarget::workflow_version(&req.workflow_name, version)
-                            }
-                            None => DetailTarget::workflow(&req.workflow_name),
-                        },
-                        miss: StepDefinitionMiss::NotRegistered,
-                    },
-                ));
-            };
-            let child_workflow_id: i32 =
-                column(crow, &LOOKUP_CHILD_WORKFLOW_VERSION, "workflow_id")?;
-            require_step_listed_in(
-                &mut tx,
-                self.log,
-                self.version_meta.workflow_version_id,
-                step_seq,
-                StepDefinition::Workflow {
-                    workflow_id: child_workflow_id,
-                    name: &req.workflow_name,
-                },
-                deadline,
-            )
-            .await?;
+            let child_row = self
+                .child_version_row_in(&mut tx, step_seq, &req, deadline)
+                .await?;
+            let crow = &child_row;
             let child_version_id: i32 =
                 column(crow, &LOOKUP_CHILD_WORKFLOW_VERSION, "workflow_version_id")?;
             let child_version_num: i16 = column(crow, &LOOKUP_CHILD_WORKFLOW_VERSION, "version")?;
@@ -4142,6 +4099,7 @@ impl DurableContext {
                     .await);
             }
         }
+        let task = self.listed_step_task(step_seq, task_name).await?;
         let at_call = open_before_this_call;
         let limit = config.stored_value_limit;
         let encoded_input = match self.stored_step_input(&plain_input, at_call, limit) {
@@ -4151,6 +4109,7 @@ impl DurableContext {
                     step_seq,
                     kind: DurableStepKind::InlineTask,
                     call: StepCallKind::RunInlineStep,
+                    target: RefusedTarget::CheckedBefore,
                     input_digest,
                     metadata: DurableStepMetadata::for_target(task_name),
                     end_hooks,
@@ -4160,7 +4119,6 @@ impl DurableContext {
                 return self.recorded_step_outcome(step_seq);
             }
         };
-        let task = self.listed_step_task(step_seq, task_name).await?;
 
         let end_hooks = self
             .step_end_hooks(step_seq, StepCallKind::RunInlineStep, end_hooks)
@@ -4442,6 +4400,7 @@ impl DurableContext {
                     .await);
             }
         }
+        let task = self.listed_step_task(step_seq, task_name).await?;
         let at_call = open_before_this_call;
         let limit = config.stored_value_limit;
         let encoded_input = match self.stored_step_input(&plain_input, at_call, limit) {
@@ -4451,6 +4410,7 @@ impl DurableContext {
                     step_seq,
                     kind: DurableStepKind::DatabaseTask,
                     call: StepCallKind::RunDatabaseStep,
+                    target: RefusedTarget::CheckedBefore,
                     input_digest,
                     metadata: DurableStepMetadata::for_target(task_name),
                     end_hooks,
@@ -4460,7 +4420,6 @@ impl DurableContext {
                 return self.recorded_step_outcome(step_seq);
             }
         };
-        let task = self.listed_step_task(step_seq, task_name).await?;
 
         let end_hooks = self
             .step_end_hooks(step_seq, StepCallKind::RunDatabaseStep, end_hooks)
