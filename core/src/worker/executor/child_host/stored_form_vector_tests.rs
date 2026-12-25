@@ -229,14 +229,14 @@ fn an_input_value_has_room_for_the_object_of_a_node_outcome() {
     ];
     for text in refused {
         let error = build_task_input(&text).expect_err("the input value is refused");
-        assert_eq!(error.error_code.to_string(), "WORKER_SERIALIZATION_ERROR");
+        assert_eq!(error.error_code.to_string(), "STORED_INPUT_UNREADABLE");
     }
 }
 
 /// A stored input text that the read rule refuses ends the attempt with
-/// `WORKER_SERIALIZATION_ERROR` before the body runs.
+/// `STORED_INPUT_UNREADABLE` before the body runs.
 #[test]
-fn the_child_host_refuses_each_refused_input_text_with_a_serialization_error() {
+fn the_child_host_refuses_each_refused_input_text_as_an_unreadable_input() {
     let refused_texts = task_input_texts().refused_texts;
     assert!(!refused_texts.is_empty());
     for refused in refused_texts {
@@ -244,7 +244,7 @@ fn the_child_host_refuses_each_refused_input_text_with_a_serialization_error() {
             .expect_err(&format!("{}: the child host passed the text", refused.name));
         assert_eq!(
             error.error_code.to_string(),
-            "WORKER_SERIALIZATION_ERROR",
+            "STORED_INPUT_UNREADABLE",
             "{}",
             refused.name
         );

@@ -617,7 +617,28 @@ export interface InvalidConfig extends FlatReason<"INVALID_CONFIG", "AFTER_CALL_
  * repair: `"SAME_CALL_AGAIN"` for a call with a key (a key, a dedup key, a feed reader name), `"ONLY_AS_REPEAT"` for a
  * send, a start, a signal or a rerun without one, `"SAME_CALL_READS_THE_STATE"` for a command, a schedule create and a
  * schedule fire. */
-export interface LostReply<R extends LostReplyRetry = LostReplyRetry> extends ReasonShape<"LOST_REPLY", "LOST_REPLY", R> {}
+export interface LostReply<R extends LostReplyRetry = LostReplyRetry> extends ReasonShape<"LOST_REPLY", "LOST_REPLY", R> {
+  /** What is unknown: after a refused repeat it holds the refusal, and from when a repeat gives a final answer. */
+  readonly why: WhyUnknown;
+}
+/** The reply of the call, or of its repeat, was lost. Repeat the call now, as `retry` says. */
+export interface ReplyLost {
+  readonly kind: "REPLY_LOST";
+}
+/** The repeat was refused with the code `refusal` and wrote nothing. The first call did not run then, and it can still
+ * arrive and write. A repeat at `finalFrom` or later gives a final answer. */
+export interface RepeatRefusedFirstMayArrive {
+  readonly kind: "REPEAT_REFUSED_FIRST_MAY_ARRIVE";
+  readonly refusal: AnyReasonCode;
+  readonly finalFrom: Instant;
+}
+/** The repeat was refused with the code `refusal` and wrote nothing, while the first call ran. Repeat it again. */
+export interface RepeatRefusedFirstStillRuns {
+  readonly kind: "REPEAT_REFUSED_FIRST_STILL_RUNS";
+  readonly refusal: AnyReasonCode;
+}
+/** Why the outcome of a write is unknown. */
+export type WhyUnknown = ReplyLost | RepeatRefusedFirstMayArrive | RepeatRefusedFirstStillRuns;
 /** The lost reply of a command, a schedule create or a schedule fire: the same call again is safe, and its answer says
  * which state it found. `app.repeat` does not take the `MAYBE_…`. */
 export type LostReplyReadsTheState = LostReply<"SAME_CALL_READS_THE_STATE">;
@@ -3604,10 +3625,25 @@ export type DeclaredError<C extends string, D = Record<never, never>> = { readon
 /** The kinds of the two return values of a durable body that only horsies makes (`EndRunCancelled`, `NewSegment`). They are not outcomes of a call, so they stay out of `OutcomeKind`. */
 export type ReturnValueKind = "END_RUN_CANCELLED" | "NEW_SEGMENT";
 
-/** The built-in codes that a retry policy can name: every `BuiltInCode` but `UNHANDLED_MAYBE_OUTCOME`. The forgotten
- * Maybe may be the Maybe of an unkeyed call, and a retry could write twice, so the type refuses the code (and
- * `create` refuses it too, as `RETRY_ON_UNHANDLED_MAYBE_OUTCOME`, for a policy that the type did not see). */
-export type RetryableBuiltInCode = Exclude<BuiltInCode, "UNHANDLED_MAYBE_OUTCOME">;
+/** The built-in codes that a retry policy can name. The type leaves out the codes that no policy retries:
+ *
+ * - `UNHANDLED_MAYBE_OUTCOME`: the forgotten Maybe may be the Maybe of an unkeyed call, and a retry could write twice.
+ * - `STORED_INPUT_UNREADABLE` and `TASK_RUN_RECORD_UNREADABLE`: the next attempt reads the same stored bytes.
+ * - `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED` and `SIGNAL_WAIT_TIMED_OUT`: a step or a wait
+ *   of a workflow ends with them, and no attempt of a task does.
+ *
+ * `create` and `horsies check` refuse them too, for a policy that the type did not see:
+ * `RETRY_ON_UNHANDLED_MAYBE_OUTCOME` for the first code, `RETRY_CODE_NOT_DECLARED_BY_TASK` for the others. */
+export type RetryableBuiltInCode = Exclude<
+  BuiltInCode,
+  | "UNHANDLED_MAYBE_OUTCOME"
+  | "STORED_INPUT_UNREADABLE"
+  | "TASK_RUN_RECORD_UNREADABLE"
+  | "STEP_INPUT_REFUSED"
+  | "RUN_LIMIT_FULL"
+  | "CHILD_DEPTH_LIMIT_REACHED"
+  | "SIGNAL_WAIT_TIMED_OUT"
+>;
 
 /** A retry policy. `on` names declared errors of the task (checked by the type) and built-in codes
  * (`UNHANDLED_FAILED_OUTCOME` and `FAILED_OUTCOME_RETURNED` retry only when listed; `UNHANDLED_MAYBE_OUTCOME` never:
@@ -4456,6 +4492,11 @@ export interface Attempt {
   /** The stop request that reached this attempt. A body with `"LEAVE_TO_BODY"` stops when it sees one: it returns the
    * `StopRequested` (see `TaskResult`). */
   stopRequest(): StopRequested | NoStopRequest;
+  /** Aborts when the first stop request reaches this attempt while its body runs; aborted already when one reached it
+   * before. Give it to a call that takes an `AbortSignal`, such as `fetch`: the call then rejects with an `AbortError`.
+   * Catch that error, and return the `StopRequested` that `stopRequest()` gives. Each read gives the same signal. A body
+   * that blocks its thread gets no event: it reads `stopRequest()`. */
+  readonly stopSignal: AbortSignal;
   /** Publishes the latest value of a declared name of this task run. No outcome: horsies records a failure, and the
    * run goes on. */
   publish<V>(published: PublishedValue<V>, value: NoInfer<V>): Promise<void>;
@@ -5018,12 +5059,96 @@ export interface Scheduler {
   readonly checkInterval?: Duration | undefined;
 }
 export type LogFormat = "TEXT" | "JSON";
-/** Logs, metrics and traces. Defaults: text logs, no metrics endpoint, no trace export. `metricsPort`: TCP port for the
- * Prometheus-format metrics HTTP server (absent: metrics endpoint off). */
+/** Where a worker serves its Prometheus metrics and its health probes (`/metrics`, `/livez`, `/readyz`).
+ *
+ * - `port`: a TCP port, 1 to 65,535.
+ * - `host`: the host name or IP address that it listens on, 1 to 253 bytes; an IPv6 address without brackets. With
+ *   `"localhost"` (the default) only the same machine or container reaches it. `"0.0.0.0"` listens on every IPv4
+ *   address, for a Prometheus or a Kubernetes probe that comes from outside. The endpoint has no authentication. */
+export interface MetricsEndpoint {
+  readonly port: number;
+  readonly host?: string | undefined;
+}
+/** Logs, metrics and traces. Defaults: text logs, no metrics endpoint, no trace export. */
 export interface Telemetry {
   readonly logs?: LogFormat | undefined;
-  readonly metricsPort?: number | undefined;
+  readonly metrics?: MetricsEndpoint | undefined;
   readonly otlpTraceEndpoint?: string | undefined;
+}
+/** A logger of the core. The names are those of the Python client, so a record has the same logger in every client. */
+export type LoggerName =
+  | "horsies.app"
+  | "horsies.bridge"
+  | "horsies.broker"
+  | "horsies.cli"
+  | "horsies.codec"
+  | "horsies.core"
+  | "horsies.db"
+  | "horsies.lifecycle"
+  | "horsies.listener"
+  | "horsies.monitoring"
+  | "horsies.scheduler"
+  | "horsies.scheduler.state"
+  | "horsies.sql"
+  | "horsies.telemetry"
+  | "horsies.web"
+  | "horsies.worker"
+  | "horsies.workflow.engine"
+  | "horsies.workflow.handle"
+  | "horsies.workflow.recovery";
+/** A key of the thresholds: a logger, or a dotted parent of loggers. */
+export type LoggerKey = LoggerName | "horsies" | "horsies.workflow";
+/** The level of one record. */
+export type LogLevel = "TRACE" | "DEBUG" | "INFO" | "WARNING" | "ERROR";
+/** The lowest level that a logger forwards. `CRITICAL` forwards no record. */
+export type LogThreshold = LogLevel | "CRITICAL";
+/** The value of one field of a record. */
+export type LogFieldValue =
+  | { readonly kind: "FLAG"; readonly value: boolean }
+  | { readonly kind: "INTEGER"; readonly value: bigint }
+  | { readonly kind: "FLOAT"; readonly value: number }
+  | { readonly kind: "TEXT"; readonly text: string };
+/** One field of a record other than its message. */
+export interface LogField {
+  readonly name: string;
+  readonly value: LogFieldValue;
+}
+/** Where in the core's source a record was written. */
+export type LogSource =
+  | { readonly kind: "KNOWN"; readonly file: string; readonly line: number }
+  | { readonly kind: "UNKNOWN" };
+/** One log record of the core. */
+export interface LogRecord {
+  readonly logger: LoggerName;
+  readonly level: LogLevel;
+  readonly message: string;
+  readonly fields: readonly LogField[];
+  readonly time: Instant;
+  /** The name of the core thread that wrote the record. */
+  readonly thread: string;
+  readonly source: LogSource;
+}
+/** A sink of log records. It runs on the JavaScript thread, with one batch at a time, and returns when it took the
+ * batch. It is sync: its type refuses an async function. A batch that the sink throws on goes to stderr. */
+export type LogSink = (records: readonly LogRecord[]) => undefined;
+/** Where the log records go: one line per record on stderr (the default), or a sink function. */
+export type LogSinkSetting = { readonly kind: "STDERR" } | { readonly kind: "FUNCTION"; readonly sink: LogSink };
+/** A default threshold, and thresholds by key. A key applies to the logger of its name and to the loggers below it in
+ * the dotted names; the longest key that applies wins. */
+export interface LogLevels {
+  readonly default: LogThreshold;
+  readonly loggers?: Readonly<Partial<Record<LoggerKey, LogThreshold>>> | undefined;
+}
+/** What `configureLogging` changes. An absent member keeps its setting. */
+export interface LoggingOptions {
+  readonly sink?: LogSinkSetting | undefined;
+  readonly levels?: LogLevels | undefined;
+}
+export interface configureLoggingApi {
+  /** Sets the thresholds and the sink of the log records of this process. It starts no core and can run at any time; a
+   * program calls it where it loads, so that its worker and its worker children take the same settings. With no call, a
+   * worker and its children write INFO and above, and another process writes WARNING and above. */
+  (options: LoggingOptions): void;
 }
 /** What a stored value is, for the value codec. */
 export type CodecRole =
@@ -8555,8 +8680,8 @@ export type ScheduleSetApi = {
 };
 export type DefinitionsApi = {
   (registry: {
-  readonly tasks?: readonly TaskImplementation[] | undefined;
-  readonly workflows?: readonly WorkflowImplementation[] | undefined;
+  readonly tasks?: readonly (TaskImplementation | AnyTaskDefinition | DatabaseStepTaskDefinition<unknown, unknown, unknown>)[] | undefined;
+  readonly workflows?: readonly (WorkflowImplementation | AnyWorkflowDefinition)[] | undefined;
   readonly schedules?: ScheduleSet | undefined;
   readonly defaultRetention?: Retention | undefined;
   readonly cluster?: Cluster | undefined;

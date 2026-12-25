@@ -265,7 +265,8 @@ export interface TaskImplementationInternal extends TaskImplementation {
   readonly _definition:
     | TaskDefinitionInternal<unknown, unknown, unknown>
     | DatabaseStepTaskDefinitionInternal<unknown, unknown, unknown>;
-  readonly _body: (handle: unknown, input: unknown) => Promise<TaskResult<unknown, unknown>>;
+  /** Absent: a definition with no body, of a process that runs none. */
+  readonly _body?: ((handle: unknown, input: unknown) => Promise<TaskResult<unknown, unknown>>) | undefined;
 }
 
 export interface WorkflowImplementationInternal extends WorkflowImplementation {
@@ -1544,9 +1545,32 @@ export function ScheduleSet(declaration: {
   return Object.freeze(set);
 }
 
+/**
+ * The entry of a registry for one item of `tasks` or `workflows`. A definition with no body becomes an implementation
+ * whose body member is absent, at the site of the definition. A process that runs bodies (a worker, a test runtime)
+ * refuses it with `IMPLEMENTATION_NOT_LISTED`.
+ */
+function registryEntry<I extends TaskImplementation | WorkflowImplementation>(
+  entry: I | AnyTaskDefinition | DatabaseStepTaskDefinition<unknown, unknown, unknown> | AnyWorkflowDefinition,
+): I {
+  if (!("kind" in entry)) {
+    return entry;
+  }
+
+  // SAFETY: a definition of a list gives an implementation of the kind of that list; the public type of `Definitions`
+  // takes task definitions in `tasks` and workflow definitions in `workflows` only.
+  const definition = entry as Parameters<typeof implementImpl>[0];
+  const bare = implementImpl(definition, undefined);
+  // SAFETY: public branded handle was constructed by this package with its internal metadata.
+  const site = (definition as unknown as { readonly _site: SourceSite })._site;
+
+  // SAFETY: `bare` is the implementation of a definition of the list of `entry`, so it is of the kind `I`.
+  return Object.freeze({ ...bare, _site: site }) as unknown as I;
+}
+
 export function Definitions(bundle: {
-  readonly tasks?: readonly TaskImplementation[] | undefined;
-  readonly workflows?: readonly WorkflowImplementation[] | undefined;
+  readonly tasks?: readonly (TaskImplementation | AnyTaskDefinition | DatabaseStepTaskDefinition<unknown, unknown, unknown>)[] | undefined;
+  readonly workflows?: readonly (WorkflowImplementation | AnyWorkflowDefinition)[] | undefined;
   readonly schedules?: ScheduleSetType | undefined;
   readonly defaultRetention?: RetentionType | undefined;
   readonly cluster?: Cluster | undefined;
@@ -1559,8 +1583,10 @@ export function Definitions(bundle: {
     // SAFETY: a retention is made by `Retention`, which builds a `RetentionInternal`.
     _defaultRetention: (bundle.defaultRetention ?? Retention.days(DEFAULT_RETENTION_DAYS)) as unknown as RetentionInternal,
     _defaultRetentionIsSet: bundle.defaultRetention !== undefined,
-    _tasks: [...(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ (bundle.tasks ?? []) as unknown as TaskImplementationInternal[])],
-    _workflows: [...(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ (bundle.workflows ?? []) as unknown as WorkflowImplementationInternal[])],
+    // SAFETY: each entry is an implementation that `implement` made, with its internal metadata.
+    _tasks: (bundle.tasks ?? []).map((entry) => registryEntry<TaskImplementation>(entry)) as unknown as TaskImplementationInternal[],
+    // SAFETY: each entry is an implementation that `implement` made, with its internal metadata.
+    _workflows: (bundle.workflows ?? []).map((entry) => registryEntry<WorkflowImplementation>(entry)) as unknown as WorkflowImplementationInternal[],
     // SAFETY: a schedule set is made by `ScheduleSet`, which builds a `ScheduleSetInternal`.
     _scheduleSet: bundle.schedules as unknown as ScheduleSetInternal | undefined,
     _cluster: bundle.cluster,

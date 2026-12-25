@@ -11,7 +11,7 @@ import type {
   RelayWake,
   Scheduler,
   SharedAsyncProcesses,
-  Telemetry,
+  MetricsEndpoint, Telemetry,
   Worker,
   WorkflowPolicy,
 } from "../api/types.ts";
@@ -46,7 +46,8 @@ const ISOLATED: OptionKeys<IsolatedProcesses> = { count: true, recycleAfterCount
 const WORKFLOWS: OptionKeys<WorkflowPolicy> = { wakeUpCrashLimit: true, wakeUpTimeLimit: true, wakeUpTimeSlice: true, linger: true };
 const CHILD_PROCESS_START: OptionKeys<ChildProcessStart> = { run: true, maxDuration: true };
 const SCHEDULER: OptionKeys<Scheduler> = { checkInterval: true };
-const TELEMETRY: OptionKeys<Telemetry> = { logs: true, metricsPort: true, otlpTraceEndpoint: true };
+const TELEMETRY: OptionKeys<Telemetry> = { logs: true, metrics: true, otlpTraceEndpoint: true };
+const METRICS: OptionKeys<MetricsEndpoint> = { port: true, host: true };
 
 const RELAY_WAKE: Readonly<Record<RelayWake["kind"], Readonly<Record<string, true>>>> = {
   LISTEN_ON_DATABASE_URL: { kind: true },
@@ -58,6 +59,8 @@ const RELAY_WAKE: Readonly<Record<RelayWake["kind"], Readonly<Record<string, tru
 function configObjects(config: Readonly<Record<string, unknown>>): readonly (readonly [string, unknown, Readonly<Record<string, true>>])[] {
   // SAFETY: each member is read as unknown; `unknownOption` reads the keys of an object only.
   const worker = (config["worker"] ?? {}) as Readonly<Record<string, unknown>>;
+  // SAFETY: each member is read as unknown, as for `worker`.
+  const telemetry = (config["telemetry"] ?? {}) as Readonly<Record<string, unknown>>;
   // SAFETY: an array is read as a list of unknown entries; each entry is read as an object of unknown members.
   const appDatabases = Array.isArray(config["appDatabases"]) ? (config["appDatabases"] as readonly unknown[]) : [];
 
@@ -72,6 +75,7 @@ function configObjects(config: Readonly<Record<string, unknown>>): readonly (rea
     ["worker.childProcessStart", worker["childProcessStart"], CHILD_PROCESS_START],
     ["scheduler", config["scheduler"], SCHEDULER],
     ["telemetry", config["telemetry"], TELEMETRY],
+    ["telemetry.metrics", telemetry["metrics"], METRICS],
     ...appDatabases.flatMap((entry, index) => {
       // SAFETY: an entry is read as an object of unknown members; a kind outside the union has no key list here, and the
       // check of the closed choices refuses it.
