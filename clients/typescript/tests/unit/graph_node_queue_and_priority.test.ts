@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { AllOf, defineDurableFunction, defineTask, Duration, h, Queue } from "../../horsies/src/index.ts";
+import { AllOf, check, defineDurableFunction, defineGraph, Definitions, defineTask, Duration, h, implement, ok, Queue } from "../../horsies/src/index.ts";
 import type { GraphBuilder, GraphEnd } from "../../horsies/src/index.ts";
 import { buildGraphBlueprintJson, GraphBuildMistake } from "../../horsies/src/engine/graph.ts";
 
@@ -61,5 +61,25 @@ test("a priority that the blueprint cannot carry is a mistake of the builder wit
         }),
       (thrown) => thrown instanceof GraphBuildMistake && thrown.code === "VALUE_OUT_OF_BOUND",
     );
+  }
+});
+
+test("check answers VALUE_OUT_OF_BOUND for a priority that the blueprint cannot carry", () => {
+  const graph = defineGraph({ name: "node_priority", version: 1, input: h.int(), output: h.int(), execution: "SHARED_ASYNC", deadline: Duration.minutes(5) });
+
+  for (const priority of [-1, 256, 1.5]) {
+    const body = implement(graph, {
+      checkInputs: [1],
+      build: (g, input) => {
+        const a = g.task("a", step, input, { priority });
+
+        return g.end({ output: a, completesWhen: AllOf([a]) });
+      },
+    });
+
+    const checked = check(Definitions({ tasks: [implement(step, async (_attempt, n) => ok(n))], workflows: [body] }));
+
+    assert.equal(checked.kind, "ERR", JSON.stringify(checked));
+    assert.match(JSON.stringify(checked), /VALUE_OUT_OF_BOUND/);
   }
 });

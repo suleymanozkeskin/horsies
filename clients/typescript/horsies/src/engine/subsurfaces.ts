@@ -812,7 +812,7 @@ function parseSchedulePatternDoc(pattern: SchedulePattern): WireJson {
   return JSON.parse(internal._patternJson) as WireJson;
 }
 
-/** The texts and the counts of a schedule that a call checks before it is built. */
+/** The keys, the texts and the counts of a schedule that a call checks before it is built. */
 function scheduleArguments(declaration: {
   readonly name: string;
   readonly reason: string;
@@ -820,11 +820,12 @@ function scheduleArguments(declaration: {
   readonly catchUp: number;
   readonly priority?: number | undefined;
   readonly retention?: Retention | undefined;
-}): CheckedArguments {
+}, known: Readonly<Record<string, true>>): CheckedArguments {
   // SAFETY: a retention is made by `Retention`, which builds a `RetentionInternal`.
   const retention = declaration.retention as RetentionInternal | undefined;
 
   return {
+    options: { given: declaration, known },
     texts: { name: declaration.name, reason: declaration.reason, timezone: declaration.timezone },
     counts: { catchUp: declaration.catchUp, priority: declaration.priority, retention: retention?._days },
   };
@@ -1163,6 +1164,7 @@ export function createSchedules(
 
     async fire(name, options) {
       const askedTime = timeToMicros(options.fireTime);
+
       const refused = firstRefusedArgument({
         options: { given: options, known: SCHEDULE_FIRE_KEYS },
         texts: { name, reason: options.reason },

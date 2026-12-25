@@ -16,6 +16,7 @@ import {
 } from "../_catalog/wire_test_runtime.ts";
 import { createHorsiesApp, createHostCallbacks, problemsBeforeCore, encodeTaskResultToNativeAnswer, storedInputUnreadableAnswer } from "./app.ts";
 import { problemsOfRefusedCheck } from "./native_problems.ts";
+import { requireKnownOptions, RUN_UNTIL_IDLE_KEYS, TEST_RUNTIME_KEYS, unknownOption } from "./option_keys.ts";
 import { createAttempt } from "./attempt.ts";
 import { getAddon, LARGEST_BRIDGE_COUNT, unwrapAsync, unwrapSync, wrapNativeCallback } from "./bridge.ts";
 import type {
@@ -363,6 +364,8 @@ function buildTestRuntimeInstance(
     async runUntilIdle(options: {
       readonly maxItems: number;
     }): Promise<Ok<number> | Err<ItemLimitReached | TestRunUntilIdleFaults>> {
+      requireKnownOptions("TestRuntime.runUntilIdle", options, RUN_UNTIL_IDLE_KEYS);
+
       const refused = refusedCount(options.maxItems, "maxItems", RUN_UNTIL_IDLE_ITEMS_MINIMUM, RUN_UNTIL_IDLE_ITEMS_MAXIMUM);
 
       if (refused !== undefined) {
@@ -399,6 +402,20 @@ export const TestRuntime: TestRuntimeApi = Object.freeze({
       readonly giveUpAfter?: Duration | undefined;
     },
   ): Promise<Ok<TestRuntimeType> | Err<InvalidConfig | TestCreateFaults>> {
+    const unknown = unknownOption(options, TEST_RUNTIME_KEYS);
+
+    if (unknown !== undefined) {
+      const problem: ConfigProblem = {
+        severity: "PROBLEM",
+        location: { cause: "NOT_CAPTURED" },
+        code: "CONFIG_KEY_UNKNOWN",
+        subject: checkSubject(`test runtime ${unknown.field}`),
+        detail: `the test runtime has no option ${JSON.stringify(unknown.field)}`,
+      };
+
+      return makeErr(invalidConfig([problem], "TEST_RUNTIME"), undefined, "TestRuntime.create");
+    }
+
     const refusedDefinitions = problemsBeforeCore(definitions);
 
     if (refusedDefinitions !== undefined) {

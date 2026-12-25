@@ -31,6 +31,7 @@ test("a run filter builder refuses an unknown key, so a typo never widens a list
 test("an app configuration with an unknown key is refused at creation, at each place", () => {
   const definitions = Definitions({ tasks: [] });
   const database = { url: "postgresql://user@127.0.0.1:1/none" };
+
   const cases = [
     [{ database, telemetri: {} }, "telemetri"],
     [{ database: { ...database, poolsize: 1 } }, "database.poolsize"],

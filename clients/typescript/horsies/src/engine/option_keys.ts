@@ -25,6 +25,8 @@ import type {
   SignalOrStartOptions,
   StartOptions,
   StepItem,
+  TestRuntime,
+  TestRuntimeApi,
   WorkflowContext,
 } from "../api/types.ts";
 import { HorsiesDefect } from "../defect.ts";
@@ -38,17 +40,23 @@ type PossibleKey<T> = T extends unknown
 export type OptionKeys<T> = Readonly<Record<PossibleKey<NonNullable<T>>, true>>;
 
 export const SEND_KEYS: OptionKeys<SendOptions> = { deadline: true, delay: true, priority: true, retention: true, queue: true };
+
 export const KEYED_SEND_KEYS: OptionKeys<KeyedSendOptions> = {
   deadline: true, delay: true, priority: true, retention: true, queue: true, key: true,
 };
+
 export const START_KEYS: OptionKeys<StartOptions> = { deadline: true, delay: true, priority: true, retention: true };
+
 export const KEYED_START_KEYS: OptionKeys<KeyedStartOptions> = {
   deadline: true, delay: true, priority: true, retention: true, key: true,
 };
+
 export const SIGNAL_KEYS: OptionKeys<SignalOptions> = { dedupKey: true, matchKey: true };
+
 export const SIGNAL_OR_START_KEYS: OptionKeys<SignalOrStartOptions> = {
   deadline: true, delay: true, priority: true, retention: true, key: true, dedupKey: true, matchKey: true,
 };
+
 export const PAGE_KEYS: OptionKeys<PageOptions> = { pageSize: true, after: true };
 
 export const COMMAND_KEYS: OptionKeys<CommandOptions> = { reason: true };
@@ -61,24 +69,53 @@ export const MOVE_VERSION_KEYS: OptionKeys<Parameters<RunCommands<"APP">["moveTo
 export const RERUN_KEYS: OptionKeys<Parameters<Horsies["rerun"]>[1]> = { reason: true };
 export const RERUN_KEYED_KEYS: OptionKeys<Parameters<Horsies["rerunKeyed"]>[1]> = { reason: true, key: true };
 
+// The options of `inTransaction` on an app database. The call is overloaded over generic types, so the type is written
+// here; `createInTransaction` reads the same type.
+export interface OutboxTransactionOptions {
+  readonly database: string;
+}
+
+export const OUTBOX_TRANSACTION_KEYS: OptionKeys<OutboxTransactionOptions> = { database: true };
+
+export const TEST_RUNTIME_KEYS: OptionKeys<Parameters<TestRuntimeApi["create"]>[1]> = {
+  url: true, wakeUpCrashLimit: true, giveUpAfter: true,
+};
+
+export const RUN_UNTIL_IDLE_KEYS: OptionKeys<Parameters<TestRuntime["runUntilIdle"]>[0]> = { maxItems: true };
+
 export const WAIT_KEYS: OptionKeys<Parameters<Horsies["wait"]>[1]> = { maxWait: true };
 export const WAIT_REPLY_KEYS: OptionKeys<Parameters<Horsies["waitReply"]>[1]> = { maxWait: true };
 export const WAIT_CHANGE_KEYS: OptionKeys<Parameters<Horsies["waitChange"]>[1]> = { maxWait: true, after: true };
 export const WAIT_PUBLISHED_KEYS: OptionKeys<Parameters<Horsies["waitPublished"]>[2]> = { maxWait: true, after: true };
 export const WAIT_OUTPUT_KEYS: OptionKeys<Parameters<Horsies["waitOutput"]>[1]> = { maxWait: true, after: true };
-export const END_HOOKS_KEYS: OptionKeys<Parameters<Horsies["endHooks"]>[1]> = { step: true, node: true };
+
+// `endHooks` is overloaded, and `Parameters` reads only the last overload: both option forms are read here.
+type EndHooksOptions = Horsies["endHooks"] extends {
+  (run: infer _Run): unknown;
+  (run: infer _StepRun, options: infer Step): unknown;
+  (run: infer _NodeRun, options: infer Node): unknown;
+}
+  ? Step | Node
+  : never;
+
+export const END_HOOKS_KEYS: OptionKeys<EndHooksOptions> = { step: true, node: true };
 
 export const SCHEDULE_FIRE_KEYS: OptionKeys<Parameters<Schedules["fire"]>[1]> = { reason: true, fireTime: true };
+
 export const SCHEDULE_FIRES_KEYS: OptionKeys<Parameters<Schedules["fires"]>[1]> = {
   pageSize: true, after: true, from: true, to: true,
 };
+
 export const FIRE_TIMES_KEYS: OptionKeys<Parameters<SchedulePattern["fireTimes"]>[0]> = {
   timezone: true, start: true, end: true, limit: true,
 };
+
 export const SET_MAX_OPEN_KEYS: OptionKeys<Parameters<Limits["setMaxOpen"]>[1]> = { reason: true, maxOpen: true };
+
 export const LIMIT_RUNS_KEYS: OptionKeys<Parameters<Limits["listRuns"]>[1]> = {
   pageSize: true, after: true, role: true, key: true,
 };
+
 export const FEED_REGISTER_KEYS: OptionKeys<Parameters<Feed["register"]>[1]> = { start: true, maxLag: true };
 export const FEED_READ_KEYS: OptionKeys<Parameters<Feed["read"]>[1]> = { after: true, maxWait: true };
 export const REGISTERED_WORKFLOW_KEYS: OptionKeys<Parameters<Ops["registeredWorkflow"]>[1]> = { version: true };
@@ -88,15 +125,19 @@ export const WEB_UI_KEYS: OptionKeys<Parameters<Ops["webUi"]>[0]> = { allowComma
 export const OPEN_TASK_RUNS_KEYS: OptionKeys<Parameters<RunFilterApi["openTaskRuns"]>[0]> = {
   task: true, states: true, before: true,
 };
+
 export const ENDED_TASK_RUNS_KEYS: OptionKeys<Parameters<RunFilterApi["endedTaskRuns"]>[0]> = {
   task: true, ends: true, before: true,
 };
+
 export const OPEN_WORKFLOW_RUNS_KEYS: OptionKeys<Parameters<RunFilterApi["openWorkflowRuns"]>[0]> = {
   workflow: true, states: true, before: true,
 };
+
 export const ENDED_WORKFLOW_RUNS_KEYS: OptionKeys<Parameters<RunFilterApi["endedWorkflowRuns"]>[0]> = {
   children: true, workflow: true, ends: true, before: true,
 };
+
 export const QUARANTINED_RUNS_KEYS: OptionKeys<Parameters<RunFilterApi["quarantinedWorkflowRuns"]>[0]> = {
   workflow: true, reasons: true, before: true,
 };
@@ -104,17 +145,22 @@ export const QUARANTINED_RUNS_KEYS: OptionKeys<Parameters<RunFilterApi["quaranti
 export const STEP_KEYS: OptionKeys<Parameters<WorkflowContext["runStep"]>[2]> = {
   deadline: true, priority: true, endHooks: true, among: true,
 };
+
 export const STEP_ITEM_KEYS: OptionKeys<StepItem<unknown, unknown, unknown>> = {
   input: true, deadline: true, priority: true, endHooks: true,
 };
+
 export const AMONG_KEYS: OptionKeys<CandidateOptions<unknown>> = { among: true };
 export const INLINE_STEP_KEYS: OptionKeys<Parameters<WorkflowContext["runInlineStep"]>[2]> = { endHooks: true, among: true };
+
 export const CHILD_KEYS: OptionKeys<Parameters<WorkflowContext["runChild"]>[2]> = {
   deadline: true, priority: true, endHooks: true, among: true,
 };
+
 export const START_CHILD_KEYS: OptionKeys<Parameters<WorkflowContext["startChild"]>[2]> = {
   deadline: true, priority: true, endHooks: true, among: true, whenParentEnds: true,
 };
+
 export const UNTIL_KEYS: OptionKeys<Parameters<WorkflowContext["wait"]>[1]> = { until: true };
 export const WAIT_FIRST_KEYS: OptionKeys<Parameters<WorkflowContext["waitFirst"]>[1]> = { until: true, others: true };
 export const WAIT_ALL_KEYS: OptionKeys<Parameters<WorkflowContext["waitAllList"]>[1]> = { until: true, onSignal: true };
@@ -122,9 +168,11 @@ export const WAIT_ALL_KEYS: OptionKeys<Parameters<WorkflowContext["waitAllList"]
 export const NODE_TASK_KEYS: OptionKeys<Parameters<GraphBuilder["task"]>[3]> = {
   waitsFor: true, deadline: true, queue: true, priority: true, publishAs: true, endHooks: true, among: true,
 };
+
 export const NODE_CHILD_KEYS: OptionKeys<Parameters<GraphBuilder["child"]>[3]> = {
   waitsFor: true, deadline: true, priority: true, endHooks: true, among: true,
 };
+
 export const NODE_SIGNAL_KEYS: OptionKeys<Parameters<GraphBuilder["signalWait"]>[2]> = { waitsFor: true, until: true, matchKey: true };
 export const NODE_SLEEP_KEYS: OptionKeys<Parameters<GraphBuilder["sleep"]>[2]> = { waitsFor: true };
 

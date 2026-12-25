@@ -58,6 +58,7 @@ const RELAY_WAKE: Readonly<Record<RelayWake["kind"], Readonly<Record<string, tru
 function configObjects(config: Readonly<Record<string, unknown>>): readonly (readonly [string, unknown, Readonly<Record<string, true>>])[] {
   // SAFETY: each member is read as unknown; `unknownOption` reads the keys of an object only.
   const worker = (config["worker"] ?? {}) as Readonly<Record<string, unknown>>;
+  // SAFETY: an array is read as a list of unknown entries; each entry is read as an object of unknown members.
   const appDatabases = Array.isArray(config["appDatabases"]) ? (config["appDatabases"] as readonly unknown[]) : [];
 
   return [
@@ -85,11 +86,16 @@ function configObjects(config: Readonly<Record<string, unknown>>): readonly (rea
   ];
 }
 
+/** Whether `value` has keys of its own to read: `Object` returns an object as it is, and wraps every other value. */
+function isObject(value: unknown): value is object {
+  return Object(value) === value;
+}
+
 /** One problem for each object of the configuration that has a key that it does not take. Pure. */
 export function unknownConfigKeys(config: object): readonly ConfigProblem[] {
   // SAFETY: a configuration is an object; its members are read as unknown.
   return configObjects(config as Readonly<Record<string, unknown>>).flatMap(([place, value, keys]) => {
-    const unknown = typeof value === "object" && value !== null ? unknownOption(value, keys) : undefined;
+    const unknown = isObject(value) ? unknownOption(value, keys) : undefined;
 
     if (unknown === undefined) {
       return [];

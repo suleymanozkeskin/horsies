@@ -20,7 +20,7 @@ import re
 from collections.abc import Mapping, Sequence
 from datetime import timedelta
 from enum import Enum
-from typing import TYPE_CHECKING, Final, Literal, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 from horsies._class_markers import error_code_mark_of
 from horsies._reasons import CheckProblemCode, HorsiesDefect
@@ -28,7 +28,7 @@ from horsies.core.codec import declared_error_classes
 
 if TYPE_CHECKING:
     from horsies._app import ConfigProblem
-    from horsies._definitions import DatabaseStepTask, Definitions, KeyedRunLimit, Retry, RunLimit, Task, WorkflowDefinition
+    from horsies._definitions import DatabaseStepTask, Definitions, Graph, KeyedRunLimit, Retry, RunLimit, Task, WorkflowDefinition
 
 METRICS_PORT_MINIMUM: Final[int] = 1
 METRICS_PORT_MAXIMUM: Final[int] = 65_535
@@ -269,8 +269,9 @@ class DefinitionBounds:
 def definition_bounds(definitions: Definitions) -> DefinitionBounds:
     """The problems of `definitions` that the core cannot see: each text that the bridge reads and UTF-8 cannot encode
     (`definition_texts`; one problem for each owner, code and text kind), then each declared error code that is not
-    text. The core checks every number of the definitions (priorities, caps, timeouts, cancel graces, retry policies)
-    itself. Pure."""
+    text, then each graph node priority that a blueprint cannot carry. The core checks every other number of the
+    definitions (priorities, caps, timeouts, cancel graces, retry policies) itself. Effects: runs the graph builders on
+    their check inputs."""
     from horsies._definitions import DatabaseStepTask, DurableFunction, Graph, Task
 
     unencodable: dict[tuple[CheckProblemCode, str, str], ConfigProblem] = {}
@@ -295,7 +296,31 @@ def definition_bounds(definitions: Definitions) -> DefinitionBounds:
             # SAFETY: the isinstance above narrows to `DurableFunction` or `Graph`; `WorkflowDefinition` is that union.
             typed_workflow = cast('WorkflowDefinition', workflow)
             found.extend(_error_code_problems(f'workflow {workflow.name}', typed_workflow._err_type))
+        if isinstance(workflow, Graph):
+            # SAFETY: the isinstance above narrows to `Graph` with unknown type arguments; `Any` names them, and this code reads no type argument.
+            found.extend(_node_priority_problems(cast('Graph[Any, Any]', workflow)))
     return DefinitionBounds(problems=tuple(found), core_can_read=not unencodable)
+
+
+def _node_priority_problems(graph: Graph[Any, Any]) -> list[ConfigProblem]:
+    """`VALUE_OUT_OF_BOUND` for each check input on which the builder of `graph` gives a node a priority that a blueprint
+    cannot carry (no int from 0 to 255); the core judges a priority that it can carry. Every other failure of the builder
+    is left to `check_graph_workflow`. Effects: runs the builder."""
+    from horsies._context import GraphBuilder
+    from horsies.core.graph import GraphBuildState
+    from horsies.core.graph_mistake import GraphBuildMistake, GraphBuildMistakeCode
+
+    found: list[ConfigProblem] = []
+    for index, check_input in enumerate(graph._check_inputs):
+        try:
+            graph._builder(GraphBuilder(GraphBuildState()), check_input)
+        except GraphBuildMistake as mistake:
+            if mistake.code is GraphBuildMistakeCode.VALUE_OUT_OF_BOUND:
+                subject = f'workflow {graph.name} version {graph.version} check input {index}'
+                found.append(_out_of_bound(subject, mistake.detail))
+        except Exception:  # `check_graph_workflow` runs the builder again and reports this failure
+            continue
+    return found
 
 
 # SAFETY: `error_type` is a Python type expression (class, alias, generic, `Annotated`, union): the standard library has no type for it, and the function reads it only through `declared_error_classes`.

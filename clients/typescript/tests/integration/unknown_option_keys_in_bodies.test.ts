@@ -70,8 +70,9 @@ test("a caller transaction, a body and the ops calls refuse an unknown key", asy
 
     try {
       let seen = "";
+
       const transaction = await runtime.app.inTransaction(pg, async (tx) => {
-        seen = refusalOf(await tx.afterCommit.send(work, 1, untyped({ prio: 1 })));
+        seen = refusalOf(await tx.now.send(work, 1, untyped({ prio: 1 })));
       });
 
       // The refusal leaves the transaction able only to roll back.

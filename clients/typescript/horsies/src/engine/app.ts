@@ -23,6 +23,7 @@ import { whileRunning } from "./detached_failures.ts";
 import { logThrown, runOfOccupant } from "./thrown_log.ts";
 import { withLeftWork } from "./left_work.ts";
 import { definitionTextProblems } from "./definition_texts.ts";
+import { graphPriorityProblems } from "./graph_priority_problems.ts";
 import { configProblemOf, definitionDefaultsOf, problemsOfRefusedCheck } from "./native_problems.ts";
 import { deadlineFact, matchKeyOnWire, onceFact, retentionFact } from "./definitions.ts";
 import { CLIENT_DEFAULTS } from "../_catalog/defaults.ts";
@@ -753,12 +754,13 @@ function bridgeConfigProblems(config: {
 }
 
 /**
- * The problems of the definitions that the core cannot read (the texts that UTF-8 cannot encode), as a non-empty list,
- * or `undefined` when it can. `check`, `Horsies.create` and `TestRuntime.create` answer them without the core check.
- * Every other problem, a schedule pattern text included, goes to the core check. Pure.
+ * The problems of the definitions that the core cannot read (the texts that UTF-8 cannot encode, and the node priorities
+ * that a blueprint cannot carry), as a non-empty list, or `undefined` when it can. `check`, `Horsies.create` and `TestRuntime.create` answer them without the core check.
+ * Every other problem, a schedule pattern text included, goes to the core check. Effects: runs the graph builders on
+ * their check inputs.
  */
 export function problemsBeforeCore(definitions: Definitions): readonly [ConfigProblem, ...ConfigProblem[]] | undefined {
-  const [first, ...rest] = [...definitionTextProblems(definitions)];
+  const [first, ...rest] = [...definitionTextProblems(definitions), ...graphPriorityProblems(definitions)];
 
   return first === undefined ? undefined : [first, ...rest];
 }

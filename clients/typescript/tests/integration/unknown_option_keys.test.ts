@@ -80,6 +80,26 @@ test("a send, a read, a command and an ops call refuse an unknown key with OPTIO
   });
 });
 
+test("the calls of the test runtime refuse an unknown key", async () => {
+  await withTempDatabase("unknown_keys_runtime", async (url) => {
+    const definitions = Definitions({ tasks: [greetBody] });
+    const refused = await TestRuntime.create(definitions, untyped({ url, wakeupCrashLimit: 1 }));
+
+    assert.equal(refused.kind, "ERR", JSON.stringify(refused));
+    assert.match(JSON.stringify(refused), /CONFIG_KEY_UNKNOWN.*wakeupCrashLimit/);
+
+    const runtime = await TestRuntime.create(definitions, { url });
+
+    assert.ok(runtime.kind === "OK");
+
+    try {
+      await assert.rejects(runtime.value.runUntilIdle(untyped({ maxItems: 1, max: 2 })), /max/);
+    } finally {
+      await runtime.value.close();
+    }
+  });
+});
+
 const fan = defineGraph({ name: "keys_fan", version: 1, input: h.string(), output: h.string(), execution: "SHARED_ASYNC", deadline: Duration.minutes(5) });
 
 test("a builder call with an unknown key fails the check and names the node and the key", () => {
@@ -118,6 +138,7 @@ test("a schedule create with an unknown key answers InvalidCall and names it", a
         reason: "typo",
         timeZone: "UTC",
       };
+
       const created = await runtime.value.app.schedules.create(untyped(declaration));
 
       assert.equal(created.kind, "SCHEDULE_NOT_CREATED", JSON.stringify(created));

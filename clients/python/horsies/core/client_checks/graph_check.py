@@ -26,7 +26,7 @@ from horsies.core.codec import _safe_type_hints, decode_bytes, decode_parsed, en
 from horsies.core.codec_failures import EncodeFailure, MemberNotInType, entry_place
 from horsies.core.exception_text import exception_end_text
 from horsies.core.graph import GraphBuildState, NodeTarget
-from horsies.core.graph_mistake import GraphBuildMistake
+from horsies.core.graph_mistake import GraphBuildMistake, GraphBuildMistakeCode
 
 if TYPE_CHECKING:
     from horsies._definitions import Graph
@@ -110,7 +110,14 @@ def check_graph_workflow(
             # Refuses a field that the form cannot hold. The check of the core refuses a text above its bound.
             _core.parse_graph_blueprint_data(bp_json)
         except GraphBuildMistake as mistake:
-            problems.append(host_problem(CheckProblemCode(mistake.code.value), input_subject, mistake.detail, raise_site(mistake) or site))
+            match mistake.code:
+                case GraphBuildMistakeCode.VALUE_OUT_OF_BOUND:
+                    # A code of the core, so no host problem carries it: `definition_bounds` answers it.
+                    pass
+                case GraphBuildMistakeCode.NODE_OF_ANOTHER_BUILDER | GraphBuildMistakeCode.NODE_VALUE_USED_OUTSIDE_INPUT:
+                    problems.append(
+                        host_problem(CheckProblemCode(mistake.code.value), input_subject, mistake.detail, raise_site(mistake) or site)
+                    )
             continue
         except HorsiesDefect as defect:
             problems.append(

@@ -125,7 +125,8 @@ import type {
 } from "./types.ts";
 import { callRefusedHere } from "./call_arguments.ts";
 import { firstItemRefusal, firstSendOptionRefusal } from "./send_option_checks.ts";
-import { KEYED_SEND_KEYS, KEYED_START_KEYS, RERUN_KEYED_KEYS, RERUN_KEYS, SEND_KEYS, SIGNAL_KEYS, SIGNAL_OR_START_KEYS, START_KEYS, unknownOption } from "./option_keys.ts";
+import { KEYED_SEND_KEYS, KEYED_START_KEYS, RERUN_KEYED_KEYS, RERUN_KEYS, SEND_KEYS, SIGNAL_KEYS, SIGNAL_OR_START_KEYS, START_KEYS, unknownOption, OUTBOX_TRANSACTION_KEYS, requireKnownOptions } from "./option_keys.ts";
+import type { OutboxTransactionOptions } from "./option_keys.ts";
 import { runLimitOrRefusal } from "./run_limit_key.ts";
 import { firstTextNotUtf8, onceKeyText } from "./text_utf8.ts";
 import { deadlineFact, matchKeyOnWire, onceFact, retentionFact } from "./definitions.ts";
@@ -2321,7 +2322,7 @@ export function createInTransaction(
 
   return async <Conn extends CallerConnection, T>(
     connection: Conn,
-    bodyOrOptions: ((tx: CallerTransaction<Conn>) => Promise<T>) | { readonly database: string },
+    bodyOrOptions: ((tx: CallerTransaction<Conn>) => Promise<T>) | OutboxTransactionOptions,
     body?: (tx: OutboxTransaction<Conn>) => Promise<T>,
   ): Promise<TransactionOutcome<T>> => {
     if (isConnectionPool(connection)) {
@@ -2340,6 +2341,9 @@ export function createInTransaction(
     if (body === undefined) {
       throw new HorsiesDefect("app.inTransaction", "a call with { database } needs a body as its third argument");
     }
+
+    // The outcome of a transaction has no refusal of an argument: an unknown key is a defect, before `BEGIN`.
+    requireKnownOptions("app.inTransaction", bodyOrOptions, OUTBOX_TRANSACTION_KEYS);
 
     const { database } = bodyOrOptions;
 
