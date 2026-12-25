@@ -802,11 +802,15 @@ jobs:
           - name: workflow engine
             threads: 4
             tests: "workflow_engine:: --skip worker::"
-          # Every order of two calls that run at once. One test of this module
-          # runs all the others in a process of its own.
-          - name: race walks
+          # Every order of two calls that run at once. The seven longest walks are
+          # in two modules, one for each of these parts, and one test of each
+          # module runs the others in a process of its own.
+          - name: race walks of a recorded cancel
             threads: 4
-            tests: "sql_tests::v57::races::explore::"
+            tests: "sql_tests::v57::races::explore::pairs::command_lock_order::recorded_cancel_and_signal::"
+          - name: the other race walks
+            threads: 4
+            tests: "sql_tests::v57::races::explore:: --skip sql_tests::v57::races::explore::pairs::command_lock_order::recorded_cancel_and_signal::"
           - name: broker and SQL
             threads: 4
             tests: "broker:: sql_tests:: --skip worker:: --skip workflow_engine:: --skip sql_tests::v57::races::explore::"

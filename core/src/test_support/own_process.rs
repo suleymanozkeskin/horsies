@@ -53,7 +53,7 @@ impl OwnProcess {
 
     /// Runs the tests of the module in a process of their own, where no
     /// child host booted, and asserts that they passed. Returns at once in
-    /// the process of its own.
+    /// each process of its own, of this module or of another one.
     ///
     /// The started process names its databases with the prefix of this
     /// process without its last `_`, then the database tag: the prefix of
@@ -65,7 +65,8 @@ impl OwnProcess {
     /// When the process does not start, ends with a failure, or runs no test
     /// of the module: the test fails with the report of the process.
     pub(crate) fn run_module(&self) {
-        if self.runs_here() {
+        // Also in the process of an outer module: that process runs the outer module only.
+        if std::env::var_os(OWN_PROCESS_VARIABLE).is_some() {
             return;
         }
         let parent_prefix = database_name_prefix();
