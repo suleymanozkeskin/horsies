@@ -33,7 +33,7 @@ pub(crate) use database::{
     drop_database_now, is_generated_name, is_valid_prefix, new_test_database_name, proxied_url,
     resolve_server_url, server_url, set_death_spans, set_settle_spans, with_database,
     PreparedDatabase, TestDatabase, DATABASE_PREFIX_VARIABLE, DEFAULT_DATABASE_PREFIX,
-    SERVER_URL_VARIABLE,
+    SERVER_URL_VARIABLE, TERMINATE_WAIT_MS,
 };
 pub(crate) use log_capture::{CapturedEvent, LogCapture};
 
