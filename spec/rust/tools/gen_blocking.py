@@ -10,6 +10,10 @@ import pathlib
 import re
 import sys
 
+# One definition of the format of generated Rust text, for the client and for the specification.
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / "clients" / "rust" / "scripts"))
+from rustfmt_text import formatted  # noqa: E402
+
 SOURCE = pathlib.Path(__file__).resolve().parent.parent / "horsies" / "src"
 
 # (source file, impl header as written in the source) of the surfaces that have a blocking twin.
@@ -209,7 +213,7 @@ def main() -> int:
     for file_name, header in SURFACES:
         text = (SOURCE / file_name).read_text(encoding="utf-8")
         parts.append("\n" + to_blocking(impl_block(text, header)) + "\n")
-    text = "".join(parts)
+    text = formatted("".join(parts))
     target = SOURCE / "blocking_forms.rs"
     if sys.argv[1:] == ["--check"]:
         if target.read_text(encoding="utf-8") != text:
