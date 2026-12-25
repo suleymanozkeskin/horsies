@@ -318,7 +318,8 @@ def _node_priority_problems(graph: Graph[Any, Any]) -> list[ConfigProblem]:
             if mistake.code is GraphBuildMistakeCode.VALUE_OUT_OF_BOUND:
                 subject = f'workflow {graph.name} version {graph.version} check input {index}'
                 found.append(_out_of_bound(subject, mistake.detail))
-        except Exception:  # `check_graph_workflow` runs the builder again and reports this failure
+        # kein-slop: ignore[no-swallowed-failure] -- `check_graph_workflow` runs the builder again and reports this failure
+        except Exception:
             continue
     return found
 
