@@ -83,6 +83,7 @@ CheckProblemCode = [
   { add = "ON_STOP_REQUEST_ON_SHARED_TASK", source = "a shared task that names on_stop_request got no effect and no word; the choice is between a killed child process and a child process that is left to the body, so only an isolated task has it" },
   { add = "SIGNAL_MATCH_KEY_MISSING", source = "a signal wait of a graph gives no match key, and the declaration of its signal requires one; the InvalidCall code of the same cause has the same name" },
   { add = "SIGNAL_MATCH_KEY_NOT_TAKEN", source = "a signal wait of a graph gives a match key, and the declaration of its signal takes none; the InvalidCall code of the same cause has the same name" },
+  { add = "SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE", source = "a signal wait of a graph gives a match key of 0 bytes or of more than 255; no send can have such a key, so the wait never ends before its bound; a send and a wait of a durable function give TEXT_SIZE_OUT_OF_RANGE for the same key; all clients" },
   { add = "NAME_TEXT_INVALID", source = "the name of a worker or of an app database has a character that its form does not allow; an empty name and a name above its bound stay NAME_INVALID, whose remedy is a length" },
 ]
 TransientCode = [
@@ -274,7 +275,7 @@ members = [
   "GRAPH_BUILDER_READS_CLOCK", "GRAPH_BUILDER_RAISED_ON_CHECK_INPUT", "SINK_NODE_NOT_IN_END_JOIN",
   "OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN", "RUN_LIMIT_KEY_OF_ANOTHER_INPUT", "RUN_LIMIT_WAIT_CYCLE",
   "LIMITED_WORKFLOW_WITHOUT_DEADLINE", "SIGNAL_NAME_RESERVED", "GRAPH_SIGNAL_WAIT_OF_END_REQUEST",
-  "SIGNAL_MATCH_KEY_MISSING", "SIGNAL_MATCH_KEY_NOT_TAKEN",
+  "SIGNAL_MATCH_KEY_MISSING", "SIGNAL_MATCH_KEY_NOT_TAKEN", "SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE",
   "ERROR_CODE_TEXT_INVALID", "ERROR_CODE_REPEATED", "ERROR_CODE_RESERVED",
   "TYPE_CANNOT_CROSS_WIRE", "RETRY_CODE_NOT_DECLARED_BY_TASK", "RETRY_CODE_NAMED_TWICE", "RETRY_ON_UNHANDLED_MAYBE_OUTCOME",
   "VALUE_OUT_OF_BOUND", "DURATION_NOT_WHOLE_MICROSECONDS", "NAME_INVALID",
@@ -1416,6 +1417,7 @@ SIGNAL_NAME_RESERVED = "Rename the signal: the name is reserved for the built-in
 GRAPH_SIGNAL_WAIT_OF_END_REQUEST = "Wait for a declared signal in the graph; accept end requests in a durable function instead."
 SIGNAL_MATCH_KEY_MISSING = "Give the signal wait a match key: the declaration of the signal requires one."
 SIGNAL_MATCH_KEY_NOT_TAKEN = "Remove the match key of the signal wait, or declare that the signal requires a match key."
+SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE = "Shorten the match key of the signal wait, or give one that is not empty: a match key has 1 to 255 bytes."
 ERROR_CODE_TEXT_INVALID = "Change the error code to the allowed form; the detail states the rule it breaks."
 ERROR_CODE_REPEATED = "Give each declared error of one definition its own code."
 ERROR_CODE_RESERVED = "Rename the error code: the name is a built-in or reserved code."

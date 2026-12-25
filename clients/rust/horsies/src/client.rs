@@ -726,6 +726,7 @@ pub enum CheckProblemCode {
     LimitedWorkflowWithoutDeadline,
     SignalNameReserved,
     GraphSignalWaitOfEndRequest,
+    SignalMatchKeySizeOutOfRange,
     ErrorCodeTextInvalid,
     ErrorCodeReserved,
     RetryCodeNotDeclaredByTask,

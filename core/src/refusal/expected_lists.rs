@@ -232,7 +232,7 @@ pub(crate) const EXPECTED_REFUSAL_CODES: [&str; 216] = [
 ];
 
 /// The members of the v9 `CheckProblemCode`, in the order of the stub.
-pub(crate) const EXPECTED_CHECK_PROBLEM_CODES: [&str; 167] = [
+pub(crate) const EXPECTED_CHECK_PROBLEM_CODES: [&str; 168] = [
     "NODE_ID_REPEATED",
     "NODE_ID_INVALID",
     "NODE_INPUT_TYPE_MISMATCH",
@@ -258,6 +258,7 @@ pub(crate) const EXPECTED_CHECK_PROBLEM_CODES: [&str; 167] = [
     "GRAPH_SIGNAL_WAIT_OF_END_REQUEST",
     "SIGNAL_MATCH_KEY_MISSING",
     "SIGNAL_MATCH_KEY_NOT_TAKEN",
+    "SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE",
     "ERROR_CODE_TEXT_INVALID",
     "ERROR_CODE_REPEATED",
     "ERROR_CODE_RESERVED",

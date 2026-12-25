@@ -276,6 +276,8 @@ The declaration of the signal says whether it takes a match key:
 
 A send of the other form gives `NotSignaled(InvalidCall)`, and nothing is written: `SIGNAL_MATCH_KEY_MISSING` for a forgotten key, `SIGNAL_MATCH_KEY_NOT_TAKEN` for a key that the signal does not take. A wait of a durable function with the wrong form quarantines the run, and `horsies check` reports the same two codes for a graph.
 
+A match key has 1 to 255 bytes. A send with a key of another size gives `NotSignaled(InvalidCall)` with `TEXT_SIZE_OUT_OF_RANGE`. `horsies check` reports `SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE` for such a key in a graph.
+
 A key with a wrong text is not refused: the signal stays in the buffer. When the run ends, the event `SignalNotConsumedAtEndEvent` names the signal.
 
 ## Dedup Keys

@@ -1770,6 +1770,9 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::GraphSignalWaitOfEndRequest => {
             horsies_core::check::CheckProblemCode::GraphSignalWaitOfEndRequest
         }
+        CheckProblemCode::SignalMatchKeySizeOutOfRange => {
+            horsies_core::check::CheckProblemCode::SignalMatchKeySizeOutOfRange
+        }
         CheckProblemCode::ErrorCodeTextInvalid => {
             horsies_core::check::CheckProblemCode::ErrorCodeTextInvalid
         }
@@ -2168,6 +2171,9 @@ pub(crate) fn check_problem_code_of_core(
         }
         horsies_core::check::CheckProblemCode::SignalMatchKeyMissing => None,
         horsies_core::check::CheckProblemCode::SignalMatchKeyNotTaken => None,
+        horsies_core::check::CheckProblemCode::SignalMatchKeySizeOutOfRange => {
+            Some(CheckProblemCode::SignalMatchKeySizeOutOfRange)
+        }
         horsies_core::check::CheckProblemCode::ErrorCodeTextInvalid => {
             Some(CheckProblemCode::ErrorCodeTextInvalid)
         }

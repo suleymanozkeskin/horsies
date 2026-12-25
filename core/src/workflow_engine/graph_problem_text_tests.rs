@@ -441,7 +441,7 @@ fn each_problem_of_a_graph_has_a_sentence_with_its_facts_and_no_debug_form() {
         );
     }
     let codes: BTreeSet<&str> = rows.iter().map(|(problem, _)| problem.code()).collect();
-    assert_eq!(codes.len(), 38, "a problem has no row: {codes:?}");
+    assert_eq!(codes.len(), 39, "a problem has no row: {codes:?}");
 }
 
 #[test]

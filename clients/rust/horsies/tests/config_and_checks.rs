@@ -24,6 +24,8 @@ const Q_ZERO_CAP: Queue = Queue::new("zero_cap", 5).cap(Cap::AtMost(0));
 const LIMIT_WAIT: RunLimit = RunLimit::new("lim_wait", 2, WhenFull::Wait);
 const LIMIT_REFUSE: RunLimit = RunLimit::new("lim_refuse", 2, WhenFull::Refuse);
 const SIG_PING: Signal<String, std::convert::Infallible> = Signal::new("ping", 8);
+const SIG_KEYED: Signal<String, std::convert::Infallible, MatchKeyRequired> =
+    Signal::new("keyed", 8).match_key_required();
 const SIG_PING_16: Signal<String, std::convert::Infallible> = Signal::new("ping", 16);
 const PUB_STAGE: PublishedValue<String> = PublishedValue::new("stage");
 
@@ -762,6 +764,28 @@ impl Graph for SleepsPastItsDeadline {
     }
 }
 
+/// A graph that waits for a signal with a match key of `KEY_BYTES` bytes.
+struct WaitsWithKeyOf<const KEY_BYTES: usize>;
+impl<const KEY_BYTES: usize> Graph for WaitsWithKeyOf<KEY_BYTES> {
+    const NAME: &'static str = "waits_with_key_of";
+    const VERSION: u16 = 1;
+    const BODY_FACTS: BodyFacts = BodyFacts::written_by_workflow_attribute();
+    type Input = ();
+    type Output = ();
+    fn spec() -> GraphSpec<Self> {
+        let deadline = RunDeadline::After(Duration::from_secs(3_600));
+        GraphSpec::new(Execution::Shared, deadline, ())
+            .queue(Q_DEFAULT)
+            .signal(SIG_KEYED)
+    }
+    fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<()> {
+        let work = g.task("work", HighQueueTask::call(()));
+        let arrival = SIG_KEYED.arrival_matching("k".repeat(KEY_BYTES));
+        let wait = g.signal_wait("wait", arrival, Duration::from_secs(60));
+        g.end(&work, AllOf::new().completed(&work).completed(&wait))
+    }
+}
+
 struct OneAttemptRetryTask;
 #[horsies::task]
 impl Task for OneAttemptRetryTask {
@@ -882,6 +906,27 @@ fn a_problem_of_a_graph_node_names_the_line_of_the_builder_call_that_made_the_no
     };
     assert!(source.file.ends_with("config_and_checks.rs"), "{source:?}");
     assert_eq!(source.line, SLEEP_LINE.load(Ordering::SeqCst));
+}
+
+#[test]
+fn a_graph_wait_with_a_match_key_outside_1_to_255_bytes_is_refused_with_its_code() {
+    let check_of = |graph: Definitions| horsies::check(&graph.task::<HighQueueTask>());
+    let refused = [
+        (0, Definitions::new().graph::<WaitsWithKeyOf<0>>()),
+        (256, Definitions::new().graph::<WaitsWithKeyOf<256>>()),
+    ];
+    for (bytes, graph) in refused {
+        let err = check_of(graph).expect_err("no send can have such a key");
+        assert_eq!(
+            codes_and_subjects(&err),
+            [(
+                CheckProblemCode::SignalMatchKeySizeOutOfRange,
+                "workflow waits_with_key_of version 1 node wait".to_owned()
+            )],
+            "{bytes} bytes"
+        );
+    }
+    check_of(Definitions::new().graph::<WaitsWithKeyOf<255>>()).expect("255 bytes are allowed");
 }
 
 #[test]
