@@ -538,7 +538,10 @@ class Extractor:
                 reasons = dict(entry.get("reasons", {}))
                 reasons.pop("@lost_retry", None)
                 table.setdefault(entry["name"], {"reasons": {}})["reasons"].update(reasons)
-            result[verb] = {"type": deferred.head, "outcomes": table}
+            fields = {name for impl in self.crate.impls if not impl.trait and impl.self_ty.head == deferred.head
+                      for name, method in impl.methods.items()
+                      if method.public and method.params.replace(" ", "") == "&self"}
+            result[verb] = {"type": deferred.head, "fields": sorted(fields), "outcomes": table}
         return result
 
     # --- types

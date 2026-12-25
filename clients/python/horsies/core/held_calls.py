@@ -24,6 +24,7 @@ from horsies._outcomes import (
     BatchSent,
     BatchSentOnCommit,
     BatchStarted,
+    BatchStartedOnCommit,
     CallNotCommitted,
     CallNotCommittedYet,
     CallNotYetApplied,
@@ -58,6 +59,7 @@ from horsies._outcomes import (
     StartBatchHeld,
     StartHeld,
     Started,
+    StartedOnCommit,
     StartedWithSignal,
 )
 from horsies._reasons import (
@@ -96,6 +98,7 @@ from horsies.core.refusals import (
     CallAgainWire,
     KeyConflictWire,
     LostWriteWire,
+    ReadsTheStateWire,
     UnmappedReasonWire,
     ScheduleNameTakenWire,
     WireRefusal,
@@ -489,7 +492,7 @@ class HeldApply:
                 if self.verb not in _CONFLICT_VERBS:
                     raise HorsiesDefect('call_answer', f'the apply of {self.verb.value} answered a key conflict')
                 return KeyConflict(self.make_ref(conflict.existing._uuid))
-            case Reason() | ScheduleNameTakenWire() | LostWriteWire() | CallAgainWire() | UnmappedReasonWire():
+            case Reason() | ScheduleNameTakenWire() | LostWriteWire() | CallAgainWire() | ReadsTheStateWire() | UnmappedReasonWire():
                 return failed_write(refusal, write_verb, decoder=lambda r: r)
             case _:
                 assert_never(refusal)
@@ -566,6 +569,15 @@ def _encoded_ref_maker(
             return lambda run: _workflow_ref_of_id(run, form_by_id)
         case _:
             assert_never(facts['kind'])
+
+
+def id_of_held_call_text(text: str) -> uuid.UUID:
+    """The id that the text of a held call holds. The core wrote or read the text, so a text that does not read is a
+    defect."""
+    try:
+        return _core.deferred_call_id(text)
+    except ValueError as err:
+        raise HorsiesDefect('DeferredCall.id', f'the text of a held call does not read: {err}') from None
 
 
 def parse_deferred_call_text(text: str) -> Ok[Any] | Err[InvalidCall[ParseDeferredInvalid]]:
@@ -712,13 +724,19 @@ def _held_start(
 
 def decode_start_in_caller_reply(
     answered: bool, meta: bytes, values: bytes, workflow: WorkflowDefinition, *, keyed: bool
-) -> NotWrittenOutcome[Reason] | StartHeld[AnyWorkflowRunRef, DeferredCall]:
-    """`tx.after_commit.start`, `tx.after_commit.start_keyed`: `StartHeld`."""
+) -> NotWrittenOutcome[Reason] | StartedOnCommit[AnyWorkflowRunRef] | StartHeld[AnyWorkflowRunRef, DeferredCall]:
+    """The starts of `tx.now` and `tx.after_commit`: `StartedOnCommit` for an unkeyed start on the horsies database,
+    `StartHeld` otherwise."""
     if not answered:
         return not_written(WriteVerb.START, caller_refusal(decode_refusal(meta), 'start'), lambda r: r)
     verb = HeldVerb.WORKFLOW_START_KEYED if keyed else HeldVerb.WORKFLOW_START
     ans = wo.decode_start_workflow_in_caller_answer(meta, values)
     match ans:
+        case wo.StartWorkflowInCallerAnsWritten(start=start) if not keyed:
+            return StartedOnCommit(workflow.ref(WorkflowRunId._from_uuid(start.run)))
+        case wo.StartWorkflowInCallerAnsWritten():
+            # The core holds a keyed start.
+            raise _impossible('start', ans)
         case wo.StartWorkflowInCallerAnsSameDatabase(call=call, runs=runs):
             return _held_start(workflow, verb, call, runs)
         case wo.StartWorkflowInCallerAnsAppOutbox(call=call, runs=runs):
@@ -737,13 +755,19 @@ def _held_start_batch(
 
 def decode_start_batch_in_caller_reply(
     answered: bool, meta: bytes, values: bytes, workflow: WorkflowDefinition, *, keyed: bool
-) -> NotWrittenOutcome[Reason] | StartBatchHeld[AnyWorkflowRunRef, DeferredCall]:
-    """`tx.after_commit.start_batch`, `tx.after_commit.start_batch_keyed`: `StartBatchHeld`."""
+) -> NotWrittenOutcome[Reason] | BatchStartedOnCommit[AnyWorkflowRunRef] | StartBatchHeld[AnyWorkflowRunRef, DeferredCall]:
+    """The start batches of `tx.now` and `tx.after_commit`: `BatchStartedOnCommit` for an unkeyed batch on the horsies
+    database, `StartBatchHeld` otherwise."""
     if not answered:
         return not_written(WriteVerb.START_BATCH, caller_refusal(decode_refusal(meta), 'start_batch'), lambda r: r)
     verb = HeldVerb.WORKFLOW_START_BATCH_KEYED if keyed else HeldVerb.WORKFLOW_START_BATCH
     ans = wo.decode_start_workflow_batch_in_caller_answer(meta, values)
     match ans:
+        case wo.StartWorkflowBatchInCallerAnsWritten(starts=starts) if not keyed:
+            return BatchStartedOnCommit(tuple(workflow.ref(WorkflowRunId._from_uuid(start.run)) for start in starts))
+        case wo.StartWorkflowBatchInCallerAnsWritten():
+            # The core holds a keyed batch.
+            raise _impossible('start_batch', ans)
         case wo.StartWorkflowBatchInCallerAnsSameDatabase(call=call, runs=runs):
             return _held_start_batch(workflow, verb, call, runs)
         case wo.StartWorkflowBatchInCallerAnsAppOutbox(call=call, runs=runs):
@@ -970,7 +994,7 @@ def _refuses_the_read(refusal: WireRefusal) -> bool:
     match refusal:
         case TransientError() | DeployError() | InvalidCall():
             return True
-        case Reason() | KeyConflictWire() | ScheduleNameTakenWire() | LostWriteWire() | CallAgainWire() | UnmappedReasonWire():
+        case Reason() | KeyConflictWire() | ScheduleNameTakenWire() | LostWriteWire() | CallAgainWire() | ReadsTheStateWire() | UnmappedReasonWire():
             return False
         case _:
             assert_never(refusal)
