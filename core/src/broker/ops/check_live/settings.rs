@@ -23,13 +23,13 @@ use crate::broker::error::BrokerError;
 use crate::check::CheckProblem;
 use crate::db::{CorePool, TypedStatement};
 
-/// The isolation level is `reset_val`, the value of a new session: the pool sets another
-/// current value on the sessions that it keeps.
+/// The isolation level and the bound of an idle transaction are `reset_val`, the value of a
+/// new session: the pool sets another current value on the sessions that it keeps.
 static SERVER_SETTINGS: TypedStatement = TypedStatement::new(
     "check_live_server_settings",
     "SELECT (SELECT setting FROM pg_settings WHERE name = 'synchronous_standby_names') \
                 AS standby_names, \
-            (SELECT setting::bigint FROM pg_settings \
+            (SELECT reset_val::bigint FROM pg_settings \
               WHERE name = 'idle_in_transaction_session_timeout') AS idle_timeout_ms, \
             (SELECT setting FROM pg_settings WHERE name = 'synchronous_commit') \
                 AS synchronous_commit, \

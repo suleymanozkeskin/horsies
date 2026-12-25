@@ -103,17 +103,21 @@ async fn a_worker_whose_listen_goes_through_a_transaction_pooler_refuses_its_sta
         "horsies_listen",
     );
     let own_listen = [(SESSION_DATABASE_URL_ENV, session_url.as_str())];
-    let (ended, output) = start_of_a_worker(&suite, &own_listen).await;
-    // guarantee: O20p
-    assert!(
-        ended.is_some_and(|status| !status.success()),
-        "a worker that listens through the pooler: {ended:?}; {output}"
-    );
-    // guarantee: O20p
-    assert!(
-        output.contains("SESSION_URL_KEEPS_NO_SESSION_STATE"),
-        "{output}"
-    );
+    // A supervisor starts a refused worker again and again. The user must read the same reason each time: no start may
+    // leave a statement name on the server connections of the pooler, or meet the name of an earlier start.
+    for start in 1..=3 {
+        let (ended, output) = start_of_a_worker(&suite, &own_listen).await;
+        // guarantee: O20p
+        assert!(
+            ended.is_some_and(|status| !status.success()),
+            "start {start} of a worker that listens through the pooler: {ended:?}; {output}"
+        );
+        // guarantee: O20p
+        assert!(
+            output.contains("SESSION_URL_KEEPS_NO_SESSION_STATE"),
+            "start {start}: {output}"
+        );
+    }
 
     let app_database = TestDatabase::create().await;
     let relayed = (APP_DATABASE_URL_ENV, through_the_pooler(&app_database));
