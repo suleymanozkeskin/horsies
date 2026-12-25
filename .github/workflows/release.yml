@@ -273,10 +273,10 @@ jobs:
           print(f"Rust toolchain {channel}")
           PY
 
-  # The publish gate is the full suite — both PostgreSQL majors, every e2e
-  # file, PgBouncer, and the measurement-harness control — run against the
-  # exact commit being published. Calling the reusable workflow keeps one
-  # authoritative definition instead of a copied subset that drifts.
+  # The publish gate is the full suite: every job of tests.yml, the supported
+  # PostgreSQL majors, the end-to-end files of the Python client and PgBouncer,
+  # run against the exact commit being published. Calling the reusable workflow
+  # keeps one definition instead of a copied subset that drifts.
   tests:
     needs: metadata
     permissions:
@@ -669,17 +669,16 @@ jobs:
       - name: Write the crate files to target/package
         run: cargo package --no-verify -p horsies-core-derive -p horsies-core -p horsies-derive -p horsies
 
-      # horsies-core compiles in the SQL files of the migration chain
-      # (core/baseline/ and core/migrations/, include_str!) and, with the
-      # `web` feature, the web UI build (include_dir!). A package without them
-      # does not build or does not serve the web UI. The client crate has its
-      # own copy of none of them.
-      - name: Verify which crate carries the migration SQL files and the web UI build
+      # horsies-core compiles in the SQL files of the schema (core/baseline/,
+      # include_str!) and, with the `web` feature, the web UI build
+      # (include_dir!). A package without them does not build or does not serve
+      # the web UI. The client crate has its own copy of none of them.
+      - name: Verify which crate carries the schema SQL files and the web UI build
         run: |
           set -euo pipefail
           core="target/package/horsies-core-${VERSION}.crate"
           core_files="$(tar -tzf "$core" | sed "s|^horsies-core-${VERSION}/||")"
-          for folder in baseline migrations webui-dist; do
+          for folder in baseline webui-dist; do
             expected="$(git ls-files -- "core/$folder" | sed 's|^core/||' | LC_ALL=C sort)"
             actual="$(printf '%s\n' "$core_files" | { grep "^$folder/" || true; } | LC_ALL=C sort)"
             if [ -z "$expected" ]; then
@@ -695,14 +694,14 @@ jobs:
           done
           client="target/package/horsies-${VERSION}.crate"
           client_files="$(tar -tzf "$client" | sed "s|^horsies-${VERSION}/||")"
-          for folder in baseline migrations webui-dist; do
+          for folder in baseline webui-dist; do
             carried="$(printf '%s\n' "$client_files" | { grep "^$folder/" || true; })"
             if [ -n "$carried" ]; then
               echo "::error::$client carries $folder/; the core owns it"
               exit 1
             fi
           done
-          echo "OK: $client carries no baseline/, migrations/ or webui-dist/"
+          echo "OK: $client carries no baseline/ or webui-dist/"
 
       - name: Upload verified crates
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
