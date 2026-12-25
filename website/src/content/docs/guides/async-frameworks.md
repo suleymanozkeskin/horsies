@@ -17,7 +17,7 @@ Build the app in the lifespan and close it at the end. `AsyncHorsies.create` ope
 <!-- check: skip partial -- imports and DEFINITIONS are in the service of Send from an HTTP Route -->
 ```python
 @asynccontextmanager
-async def lifespan(api: FastAPI) -> AsyncIterator[None]:
+async def lifespan(api: FastAPI) -> AsyncGenerator[None]:
     match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
         case Ok(app):
             pass
