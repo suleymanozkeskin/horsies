@@ -297,7 +297,8 @@ async fn a_statement_past_its_timeout_fails_its_query_alone() {
         PoolPlan {
             role: PoolRole::Main,
             sizing: PoolSizing::new(2, Reserve::NoReserve).expect("sizing"),
-            checkout_wait: Duration::from_millis(200),
+            // It also bounds the opening of a connection and each query, on a loaded machine too.
+            checkout_wait: Duration::from_secs(2),
             idle_ping: IdlePing::Off,
             max_age: ConnectionAge::Unlimited,
             protocol: StatementProtocol::PreparedPerConnection,

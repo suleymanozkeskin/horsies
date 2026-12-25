@@ -82,7 +82,9 @@ async function endSessionsInAnOutputWrite<T>(databaseUrl: string, during: () => 
     }
 
     for (const pid of writers) {
-      await observer.query("SELECT pg_terminate_backend($1)", [pid]);
+      const ended = await observer.query<{ ended: boolean }>("SELECT pg_terminate_backend($1) AS ended", [pid]);
+
+      assert.deepEqual(ended.rows, [{ ended: true }], `the server did not end the session ${pid}`);
     }
 
     await locker.query("ROLLBACK");

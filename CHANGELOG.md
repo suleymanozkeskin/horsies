@@ -452,7 +452,9 @@ before you upgrade a 0.8 deployment.
 - **`horsies check --live` checks the deployment.** Beside the connection, it
   reads the settings of the server, the workers that disagree, waiting work
   that no worker serves, the outbox schemas, and the newest stored results
-  against the types of this build (`STORED_OUTCOME_TYPE_CHANGED`).
+  against the types of this build (`STORED_OUTCOME_TYPE_CHANGED`). It prints
+  the oldest open transaction of the server: an old one makes the claims
+  slower until it ends.
 - **The installation id.** The database records one installation id, and
   `horsies check --live` prints it. After a restore from a dump of another
   horsies database, run `horsies installation reset <app> --current <id>`
