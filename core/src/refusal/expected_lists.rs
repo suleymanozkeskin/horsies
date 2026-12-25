@@ -12,7 +12,7 @@
 )]
 
 /// The members of the v9 `RefusalCode`, in the order of the stub.
-pub(crate) const EXPECTED_REFUSAL_CODES: [&str; 215] = [
+pub(crate) const EXPECTED_REFUSAL_CODES: [&str; 216] = [
     "DATABASE_UNREACHABLE",
     "DATABASE_CONNECTION_LOST",
     "DATABASE_POOL_WAIT_TIMED_OUT",
@@ -119,6 +119,7 @@ pub(crate) const EXPECTED_REFUSAL_CODES: [&str; 215] = [
     "TASK_NOT_QUEUED",
     "DATABASE_CONNECTION_VARIABLE_REFUSED",
     "INPUT_REFUSED",
+    "OPTION_KEY_UNKNOWN",
     "PAYLOAD_REFUSED",
     "VALUE_TOO_LARGE",
     "DEADLINE_NOT_AFTER_DUE_TIME",
@@ -231,7 +232,7 @@ pub(crate) const EXPECTED_REFUSAL_CODES: [&str; 215] = [
 ];
 
 /// The members of the v9 `CheckProblemCode`, in the order of the stub.
-pub(crate) const EXPECTED_CHECK_PROBLEM_CODES: [&str; 166] = [
+pub(crate) const EXPECTED_CHECK_PROBLEM_CODES: [&str; 167] = [
     "NODE_ID_REPEATED",
     "NODE_ID_INVALID",
     "NODE_INPUT_TYPE_MISMATCH",
@@ -388,6 +389,7 @@ pub(crate) const EXPECTED_CHECK_PROBLEM_CODES: [&str; 166] = [
     "SCHEDULE_OPTION_NOT_FOR_TARGET",
     "TEXT_NOT_UTF8",
     "APP_DATABASE_NAME_REPEATED",
+    "CONFIG_KEY_UNKNOWN",
     "RECORD_UNION_MEMBERS_OVERLAP",
     "UNION_MEMBERS_SHARE_JSON_FORM",
     "SCHEDULE_LIMIT_KEY_INVALID",
@@ -665,8 +667,9 @@ pub(crate) const EXPECTED_DEPLOY_CODES: [&str; 75] = [
 ];
 
 /// The `InvalidCall` codes of the v9 `RefusalCode`.
-pub(crate) const EXPECTED_INVALID_CALL_CODES: [&str; 52] = [
+pub(crate) const EXPECTED_INVALID_CALL_CODES: [&str; 53] = [
     "INPUT_REFUSED",
+    "OPTION_KEY_UNKNOWN",
     "PAYLOAD_REFUSED",
     "VALUE_TOO_LARGE",
     "DEADLINE_NOT_AFTER_DUE_TIME",

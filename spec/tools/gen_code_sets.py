@@ -294,7 +294,14 @@ def render_python(model: model_module.Model) -> str:
             if not codes:
                 continue
             kind, _ = ALIAS_KIND[key]
-            members = ", ".join(f"{catalog}.{code}" for catalog, code in ordered(model, key, codes))
+            # A code that the Python client cannot give (model `catalog_client_only`) is in no Python alias.
+            members = ", ".join(
+                f"{catalog}.{code}"
+                for catalog, code in ordered(model, key, codes)
+                if "python" in model.client_only.get(catalog, {}).get(code, model_module.LANGUAGES)
+            )
+            if not members:
+                continue
             lines.append(f"type {camel(profile_name)}{kind} = Literal[{members}]")
     lines.append("")
     return "\n".join(lines)

@@ -41,6 +41,7 @@ test("an app configuration with an unknown key is refused at creation, at each p
     const created = Horsies.create(definitions, untyped(config));
 
     assert.equal(created.kind, "ERR", JSON.stringify(created));
+    assert.match(JSON.stringify(created), /CONFIG_KEY_UNKNOWN/);
     assert.match(JSON.stringify(created), new RegExp(key.replaceAll(".", "\\.")));
   }
 });

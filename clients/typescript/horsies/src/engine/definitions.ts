@@ -13,8 +13,8 @@ import { makeOutcome } from "../api/outcomes.ts";
 import { makeTaskRunRef, makeWorkflowRunRef } from "./ids.ts";
 import { err, HorsiesDefect, lostCallText, makeInvalidCall, ok, parseLostCallTextForm, PROCESS_LOSS_CODES } from "./results.ts";
 import type { LostRunsFacts } from "./results.ts";
-import { CLUSTER_KEYS, DAILY_KEYS, DATABASE_STEP_TASK_KEYS, DEADLINE_KEYS, DEFINITIONS_KEYS, DURABLE_FUNCTION_KEYS, END_HOOK_KEYS, FIRE_TIMES_KEYS, GRAPH_BODY_KEYS, GRAPH_KEYS, HOURLY_KEYS, MONTHLY_KEYS, ONCE_KEYS, PER_KEY_KEYS, PUBLISHED_VALUE_KEYS, QUEUE_KEYS, RETRY_EXPONENTIAL_KEYS, RETRY_FIXED_KEYS, RUN_LIMIT_KEYS, SCHEDULE_KEYS, SCHEDULE_SET_KEYS, SIGNAL_DECLARATION_KEYS, TASK_KEYS, WEEKLY_KEYS } from "./definition_keys.ts";
-import { requireKnownOptions, unknownOption } from "./option_keys.ts";
+import { ARRIVAL_KEYS, CLUSTER_KEYS, DAILY_KEYS, DATABASE_STEP_TASK_KEYS, DEADLINE_KEYS, DEFINITIONS_KEYS, DURABLE_FUNCTION_KEYS, END_HOOK_KEYS, GRAPH_BODY_KEYS, GRAPH_KEYS, HOURLY_KEYS, MONTHLY_KEYS, ONCE_KEYS, PER_KEY_KEYS, PUBLISHED_VALUE_KEYS, QUEUE_KEYS, RETRY_EXPONENTIAL_KEYS, RETRY_FIXED_KEYS, RUN_LIMIT_KEYS, SCHEDULE_KEYS, SCHEDULE_SET_KEYS, SIGNAL_DECLARATION_KEYS, TASK_KEYS, WEEKLY_KEYS } from "./definition_keys.ts";
+import { FIRE_TIMES_KEYS, requireKnownOptions, unknownOption } from "./option_keys.ts";
 import { durationToMicros, MICROS_PER_SECOND } from "./units.ts";
 import { brand } from "./types.ts";
 import type {
@@ -845,6 +845,8 @@ export function defineSignal<const N extends string, P, R = never, const M exten
     _bufferLimit: declaration.bufferLimit,
     _site: callerSite(),
     arrival(...[options]: readonly [{ readonly matchKey?: string | undefined }?]) {
+      requireKnownOptions(`arrival of the signal ${JSON.stringify(declaration.name)}`, options, ARRIVAL_KEYS);
+
       // SAFETY: runtime check and wire contract guarantee this narrowed type.
       return Object.freeze({
         [brand]: "SignalArrival" as const,

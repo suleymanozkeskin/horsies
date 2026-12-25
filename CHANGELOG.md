@@ -361,8 +361,6 @@ before you upgrade a 0.8 deployment.
   remove the old names from `Cargo.toml`.
 
 ### Added
-- **Graph node options.** `g.task` takes `queue` and `priority`, and `g.child`
-  takes `priority`, in Python and TypeScript, as in Rust.
 - **Durable functions.** Steps, parallel steps, inline steps, database steps
   whose writes commit once with the record of the step, child workflows,
   sleep with no worker seat, recorded times, ids and values, segments for
@@ -496,11 +494,6 @@ before you upgrade a 0.8 deployment.
 - **`horsies --version`** in the Python command.
 - **Agent skill files for the 0.9.0 API** in the three clients. The examples
   of the Python and TypeScript files run in the tests.
-
-### Changed
-- **TypeScript options.** Calls, definition functions, `RunFilter` builders and
-  the app configuration refuse a key that they do not take and name it, as
-  Python refuses an unknown keyword argument.
 
 ### Fixed
 - **A finished attempt is no longer read as lost when its child exits under

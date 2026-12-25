@@ -87,7 +87,7 @@ priority (1 to 100)."""
 
 def _node_priority(node_id: str, priority: int | None) -> int | None:
     """The priority of a node as the blueprint carries it: `None` for a node that names none."""
-    if priority is not None and not 0 <= priority <= _NODE_PRIORITY_MAXIMUM:
+    if priority is not None and (type(priority) is not int or not 0 <= priority <= _NODE_PRIORITY_MAXIMUM):
         raise GraphBuildMistake(
             'GraphBuilder',
             GraphBuildMistakeCode.VALUE_OUT_OF_BOUND,

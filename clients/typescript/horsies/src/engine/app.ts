@@ -4,7 +4,7 @@
 import { withChildStartHook } from "./child_start_hook.ts";
 import { applyLogFormat } from "./log_format.ts";
 import { unknownConfigKeys } from "./config_keys.ts";
-import { CANCEL_TASK_KEYS, CANCEL_WORKFLOW_KEYS, COMMAND_KEYS, END_HOOKS_KEYS, FAIL_KEYS, KEYED_SEND_KEYS, KEYED_START_KEYS, MOVE_VERSION_KEYS, PAGE_KEYS, REQUEST_END_KEYS, RERUN_KEYED_KEYS, RERUN_KEYS, SEND_KEYS, SIGNAL_KEYS, SIGNAL_OR_START_KEYS, START_KEYS, UNBLOCK_KEYS, WAIT_CHANGE_KEYS, WAIT_KEYS, WAIT_OUTPUT_KEYS, unknownOption } from "./option_keys.ts";
+import { CANCEL_TASK_KEYS, CANCEL_WORKFLOW_KEYS, COMMAND_KEYS, END_HOOKS_KEYS, FAIL_KEYS, KEYED_SEND_KEYS, KEYED_START_KEYS, MOVE_VERSION_KEYS, PAGE_KEYS, REQUEST_END_KEYS, RERUN_KEYED_KEYS, RERUN_KEYS, SEND_KEYS, SIGNAL_KEYS, SIGNAL_OR_START_KEYS, START_KEYS, UNBLOCK_KEYS, WAIT_CHANGE_KEYS, WAIT_KEYS, WAIT_OUTPUT_KEYS, WAIT_PUBLISHED_KEYS, WAIT_REPLY_KEYS, unknownOption } from "./option_keys.ts";
 import { readSeatMarker } from "./seat_marker.ts";
 import path from "node:path";
 import { sendTrace } from "./trace_context.ts";
@@ -4393,7 +4393,7 @@ export function createHorsiesApp(
       published: PublishedValue<V>,
       pubOptions: { readonly after?: ChangeToken | undefined; readonly maxWait: Duration },
     ): Promise<never> {
-      const unknown = unknownRead(pubOptions, WAIT_CHANGE_KEYS, "WAIT_PUBLISHED", "app.waitPublished");
+      const unknown = unknownRead(pubOptions, WAIT_PUBLISHED_KEYS, "WAIT_PUBLISHED", "app.waitPublished");
 
       if (unknown !== undefined) {
         // SAFETY: the refusal gives the `NOT_READ` outcome of the call.
@@ -4489,7 +4489,7 @@ export function createHorsiesApp(
     },
 
     async waitReply<R>(sent: SignalAwaitingReply<R>, replyOptions: { readonly maxWait: Duration }): Promise<never> {
-      const unknown = unknownRead(replyOptions, WAIT_KEYS, "WAIT_REPLY", "app.waitReply");
+      const unknown = unknownRead(replyOptions, WAIT_REPLY_KEYS, "WAIT_REPLY", "app.waitReply");
 
       if (unknown !== undefined) {
         // SAFETY: the refusal gives the `NOT_READ` outcome of the call.

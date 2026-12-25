@@ -1204,6 +1204,7 @@ impl_str_code_boilerplate!(DeployCode, "DeployCode");
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum InvalidCallCode {
     InputRefused,
+    OptionKeyUnknown,
     PayloadRefused,
     ValueTooLarge,
     DeadlineNotAfterDueTime,
@@ -1258,8 +1259,9 @@ pub enum InvalidCallCode {
 }
 
 impl InvalidCallCode {
-    pub const ALL: [Self; 52] = [
+    pub const ALL: [Self; 53] = [
         Self::InputRefused,
+        Self::OptionKeyUnknown,
         Self::PayloadRefused,
         Self::ValueTooLarge,
         Self::DeadlineNotAfterDueTime,
@@ -1316,6 +1318,7 @@ impl InvalidCallCode {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::InputRefused => "INPUT_REFUSED",
+            Self::OptionKeyUnknown => "OPTION_KEY_UNKNOWN",
             Self::PayloadRefused => "PAYLOAD_REFUSED",
             Self::ValueTooLarge => "VALUE_TOO_LARGE",
             Self::DeadlineNotAfterDueTime => "DEADLINE_NOT_AFTER_DUE_TIME",
@@ -1373,6 +1376,7 @@ impl InvalidCallCode {
     pub fn from_str_code(raw: &str) -> Option<Self> {
         match raw {
             "INPUT_REFUSED" => Some(Self::InputRefused),
+            "OPTION_KEY_UNKNOWN" => Some(Self::OptionKeyUnknown),
             "PAYLOAD_REFUSED" => Some(Self::PayloadRefused),
             "VALUE_TOO_LARGE" => Some(Self::ValueTooLarge),
             "DEADLINE_NOT_AFTER_DUE_TIME" => Some(Self::DeadlineNotAfterDueTime),

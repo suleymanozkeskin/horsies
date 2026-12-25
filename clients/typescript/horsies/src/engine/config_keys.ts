@@ -101,7 +101,7 @@ export function unknownConfigKeys(config: object): readonly ConfigProblem[] {
       {
         severity: "PROBLEM" as const,
         location: { cause: "NOT_CAPTURED" as const },
-        code: "VALUE_OUT_OF_BOUND" as const,
+        code: "CONFIG_KEY_UNKNOWN" as const,
         subject: checkSubject(`config ${path}`),
         detail: `the configuration has no key ${JSON.stringify(path)}`,
       },

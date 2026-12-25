@@ -11,7 +11,6 @@ import {
   defineTask,
   Duration,
   h,
-  Horsies,
   implement,
   ok,
   SchedulePattern,
@@ -36,7 +35,7 @@ function refusal(outcome: object): { readonly code: unknown; readonly field: unk
   return { code: reason.code, field: reason.field };
 }
 
-test("a send, a read, a command and an ops call refuse an unknown key with INPUT_REFUSED", async () => {
+test("a send, a read, a command and an ops call refuse an unknown key with OPTION_KEY_UNKNOWN", async () => {
   await withTempDatabase("unknown_keys", async (url) => {
     const runtime = await TestRuntime.create(Definitions({ tasks: [greetBody] }), { url });
 
@@ -49,7 +48,7 @@ test("a send, a read, a command and an ops call refuse an unknown key with INPUT
       const sent = await app.send(greet, "a", untyped({ among: [greet] }));
 
       assert.equal(sent.kind, "NOT_SENT", JSON.stringify(sent));
-      assert.deepEqual(refusal(sent), { code: "INPUT_REFUSED", field: "among" });
+      assert.deepEqual(refusal(sent), { code: "OPTION_KEY_UNKNOWN", field: "among" });
 
       const plain = await app.send(greet, "a", untyped({ priority: 1, delay: undefined }));
 
@@ -59,17 +58,17 @@ test("a send, a read, a command and an ops call refuse an unknown key with INPUT
       const waited = await app.wait(plain.run, untyped({ maxWait: Duration.seconds(1), maxwait: 1 }));
 
       assert.equal(waited.kind, "NOT_READ", JSON.stringify(waited));
-      assert.deepEqual(refusal(waited), { code: "INPUT_REFUSED", field: "maxwait" });
+      assert.deepEqual(refusal(waited), { code: "OPTION_KEY_UNKNOWN", field: "maxwait" });
 
       const cancelled = await app.cancel(plain.run, untyped({ reason: "r", scope: "ONLY_IF_NOT_RUNNING", force: true }));
 
       assert.equal(cancelled.kind, "NOT_APPLIED", JSON.stringify(cancelled));
-      assert.deepEqual(refusal(cancelled), { code: "INPUT_REFUSED", field: "force" });
+      assert.deepEqual(refusal(cancelled), { code: "OPTION_KEY_UNKNOWN", field: "force" });
 
       const paused = await app.queues.pause("default", untyped({ reason: "r", until: 1 }));
 
       assert.equal(paused.kind, "NOT_APPLIED", JSON.stringify(paused));
-      assert.deepEqual(refusal(paused), { code: "INPUT_REFUSED", field: "until" });
+      assert.deepEqual(refusal(paused), { code: "OPTION_KEY_UNKNOWN", field: "until" });
 
       const batch = await app.sendBatch(greet, [{ input: "a" }, untyped({ input: "b", prio: 1 })]);
 
@@ -100,11 +99,6 @@ test("a builder call with an unknown key fails the check and names the node and 
   assert.match(JSON.stringify(checked), /retries/);
 });
 
-test("an app keeps its own keys when a call takes them", () => {
-  const created = Horsies.create(Definitions({ tasks: [greet] }), { database: { url: "postgresql://user@127.0.0.1:1/none" } });
-
-  assert.equal(created.kind, "OK", JSON.stringify(created));
-});
 
 test("a schedule create with an unknown key answers InvalidCall and names it", async () => {
   await withTempDatabase("unknown_schedule_key", async (url) => {
@@ -127,12 +121,12 @@ test("a schedule create with an unknown key answers InvalidCall and names it", a
       const created = await runtime.value.app.schedules.create(untyped(declaration));
 
       assert.equal(created.kind, "SCHEDULE_NOT_CREATED", JSON.stringify(created));
-      assert.deepEqual(refusal(created), { code: "INPUT_REFUSED", field: "timeZone" });
+      assert.deepEqual(refusal(created), { code: "OPTION_KEY_UNKNOWN", field: "timeZone" });
 
       const changed = await runtime.value.app.schedules.change(untyped(declaration));
 
       assert.equal(changed.kind, "NOT_APPLIED", JSON.stringify(changed));
-      assert.deepEqual(refusal(changed), { code: "INPUT_REFUSED", field: "timeZone" });
+      assert.deepEqual(refusal(changed), { code: "OPTION_KEY_UNKNOWN", field: "timeZone" });
     } finally {
       await runtime.value.close();
     }

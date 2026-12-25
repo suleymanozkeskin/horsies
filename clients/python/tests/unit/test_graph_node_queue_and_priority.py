@@ -4,12 +4,10 @@
 from __future__ import annotations
 
 import json
-from datetime import timedelta
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
-import horsies
 from horsies import AllOf, GraphBuilder, GraphEnd, Queue
 from tests.unit.test_graph_builder import _StepIn, _build_graph_json, _g_child, _g_step
 from tests.unit.test_pt_graph_check import _check, _graph, _problems
@@ -44,10 +42,11 @@ def test_a_node_that_names_no_queue_and_no_priority_carries_neither() -> None:
     assert nodes['child']['CHILD_WORKFLOW']['priority_override'] is None
 
 
-@pytest.mark.parametrize('priority', [-1, 0, 101, 256])
-def test_a_node_priority_outside_1_to_100_is_value_out_of_bound(priority: int) -> None:
+@pytest.mark.parametrize('priority', [-1, 0, 101, 256, 1.5, True])
+def test_a_node_priority_that_is_no_int_from_1_to_100_is_value_out_of_bound(priority: float) -> None:
     def build(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
-        a = g.task('a', _g_step, data, priority=priority)
+        # SAFETY: the type refuses a float; the test gives one to see the answer of the check
+        a = g.task('a', _g_step, data, priority=cast('int', priority))
         return g.end(output=a, completes_when=AllOf(a))
 
     graph = _graph('node_priority_bound', build, (_StepIn(label='x', value=1),))

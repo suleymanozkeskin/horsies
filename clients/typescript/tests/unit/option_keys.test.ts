@@ -11,9 +11,9 @@ test("a key that the call takes, and a key with no value, are no unknown option"
   assert.equal(unknownOption(undefined, SEND_KEYS), undefined);
 });
 
-test("an unknown key is INPUT_REFUSED with the key as its field", () => {
+test("an unknown key is OPTION_KEY_UNKNOWN with the key as its field", () => {
   assert.deepEqual(unknownOption({ among: [] }, SEND_KEYS), {
-    code: "INPUT_REFUSED",
+    code: "OPTION_KEY_UNKNOWN",
     field: "among",
     message: 'the call takes no option "among"',
   });

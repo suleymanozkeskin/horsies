@@ -3543,6 +3543,8 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       readonly onSignal?: readonly WaitMember<unknown, "SignalArrival">[] | undefined;
     },
   ): Promise<never> {
+    requireKnownOptions("ctx.waitAll", options, WAIT_ALL_KEYS);
+
     // SAFETY: the overloads above give the answer type that the wait decoder builds.
     return (await this.#runWaitAll(members, options)) as never;
   }
@@ -4008,7 +4010,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
 
     if (unknown !== undefined) {
       // SAFETY: the refused outcome is one of the outcomes of the declared call.
-      return unknown as never;
+      return unknown as Awaited<ReturnType<RunCommands<"RECORDED">["unblock"]>>;
     }
 
     const parsed = unwrapSync("parseQuarantineId", () => getAddon().parseQuarantineId(options.quarantine.toText()));
@@ -4063,7 +4065,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
 
     if (unknown !== undefined) {
       // SAFETY: the refused outcome is one of the outcomes of the declared call.
-      return unknown as never;
+      return unknown as Awaited<ReturnType<RunCommands<"RECORDED">["requestEnd"]>>;
     }
 
     const window = wholeMicrosOrRefusal(options.window, "window");
@@ -4178,7 +4180,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
 
     if (unknown !== undefined) {
       // SAFETY: the refused outcome is one of the outcomes of the declared call.
-      return unknown as never;
+      return Promise.resolve(unknown) as ReturnType<RunCommands<"RECORDED">["moveToVersion"]>;
     }
 
     // SAFETY: `#commandWorkflow` gives the outcomes of the declared call.
