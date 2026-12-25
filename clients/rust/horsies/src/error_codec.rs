@@ -674,7 +674,7 @@ fn end_wire_json(wire: &EndWire) -> serde_json::Value {
             "ended_at": micros(ended_at),
         }),
         EndWire::ChildStepKeptRunning { child, released_at } => serde_json::json!({
-            "kind": "released",
+            "kind": "kept_running",
             "code": "CHILD_STEP_KEPT_RUNNING",
             "child": child.to_string(),
             "released_at": micros(released_at),
@@ -725,7 +725,7 @@ fn end_wire_of_raw<T, Er: de::Error>(raw: RawStepOutcome<T>) -> Result<EndWire, 
                 ended_at: need(raw.ended_at, "ended_at")?,
             })
         }
-        "released" => {
+        "kept_running" => {
             let text = need(raw.child, "child")?;
             let child = text.parse::<WorkflowRunId>().map_err(Er::custom)?;
             Ok(EndWire::ChildStepKeptRunning {

@@ -321,7 +321,7 @@ fn task_flow() -> Arc<dyn DurableBody> {
                 }
                 other @ (DurableStepOutcome::Failed { .. }
                 | DurableStepOutcome::Cancelled { .. }
-                | DurableStepOutcome::Released { .. }) => {
+                | DurableStepOutcome::KeptRunning { .. }) => {
                     panic!("the echo step did not succeed: {other:?}")
                 }
             }
@@ -344,7 +344,7 @@ fn parent_flow() -> Arc<dyn DurableBody> {
                 }
                 other @ (DurableStepOutcome::Failed { .. }
                 | DurableStepOutcome::Cancelled { .. }
-                | DurableStepOutcome::Released { .. }) => {
+                | DurableStepOutcome::KeptRunning { .. }) => {
                     panic!("the child workflow did not succeed: {other:?}")
                 }
             }
@@ -369,7 +369,7 @@ fn segment_flow() -> Arc<dyn DurableBody> {
                 (
                     other @ (DurableStepOutcome::Failed { .. }
                     | DurableStepOutcome::Cancelled { .. }
-                    | DurableStepOutcome::Released { .. }),
+                    | DurableStepOutcome::KeptRunning { .. }),
                     _,
                 ) => panic!("the echo step did not succeed: {other:?}"),
             }
@@ -448,7 +448,7 @@ fn inline_flow() -> Arc<dyn DurableBody> {
                 DurableStepOutcome::Succeeded(output) => Ok(DurableBodyResult::Completed(output)),
                 other @ (DurableStepOutcome::Failed { .. }
                 | DurableStepOutcome::Cancelled { .. }
-                | DurableStepOutcome::Released { .. }) => {
+                | DurableStepOutcome::KeptRunning { .. }) => {
                     panic!("the inline step did not succeed: {other:?}")
                 }
             }

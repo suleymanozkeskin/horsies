@@ -697,7 +697,7 @@ def _known_not_completed_to_json(reason: RunEndReason, *, depth: int) -> Ok[obje
             return released_at
         return Ok(
             {
-                'kind': 'released',
+                'kind': 'kept_running',
                 'code': 'CHILD_STEP_KEPT_RUNNING',
                 'child_run': str(reason.child._uuid),
                 'released_at': released_at.value,
@@ -1201,7 +1201,7 @@ def _try_decode_graph_outcome_union(
     error_map: Mapping[str, type] | None,
 ) -> Ok[object] | Err[DecodeFailure] | _Sentinel:
     """The outcome of a graph node in its wire form, when `members` is a union of outcomes. A union of the author whose
-    member has its own `kind` field (`'err'`, `'released'`, `'cancelled'`) is decoded as any other union."""
+    member has its own `kind` field (`'err'`, `'kept_running'`, `'cancelled'`) is decoded as any other union."""
     kind = d.get('kind')
     if not isinstance(kind, str) or not _is_outcome_union(members):
         return _NOT_HANDLED
@@ -1263,7 +1263,7 @@ def _try_decode_graph_outcome_union(
                 if reason is not None and not _has_not_completed_member(members, type(reason)):
                     return _NOT_HANDLED
             return result
-        case 'released':
+        case 'kept_running':
             decoded = _decode_released_node_outcome(d)
             if not _has_not_completed_member(members, ChildStepKeptRunning):
                 return _NOT_HANDLED
@@ -1278,13 +1278,13 @@ def _decode_released_node_outcome(d: dict[str, object]) -> NotCompleted[ChildSte
     if not isinstance(child_text, str):
         raise HorsiesDefect(
             'graph.node_outcome',
-            "core fact missing: the 'released' graph node outcome carries no child run id",
+            "core fact missing: the 'kept_running' graph node outcome carries no child run id",
         )
     released_at = _optional_instant(d.get('released_at'), 'graph.node_outcome')
     if released_at is None:
         raise HorsiesDefect(
             'graph.node_outcome',
-            "core fact missing: the 'released' graph node outcome carries no released_at instant",
+            "core fact missing: the 'kept_running' graph node outcome carries no released_at instant",
         )
     return NotCompleted(
         ChildStepKeptRunning(

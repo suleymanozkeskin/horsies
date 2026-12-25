@@ -970,7 +970,7 @@ fn write_plain_outcome_json(
             child_run,
             released_at,
         } => {
-            out.extend_from_slice(br#"{"kind":"released","code":"#);
+            out.extend_from_slice(br#"{"kind":"kept_running","code":"#);
             write_json_string(out, CHILD_STEP_KEPT_RUNNING_CODE);
             out.extend_from_slice(br#","node_id":"#);
             write_json_string(out, node_id);
@@ -1541,7 +1541,7 @@ mod tests {
             assemble_step_input(None, &bindings, &outcomes, 1_048_576, no_codec_encoding())
                 .unwrap();
         let parsed: serde_json::Value = serde_json::from_slice(&assembled[1..]).unwrap();
-        assert_eq!(parsed["child"]["kind"], "released");
+        assert_eq!(parsed["child"]["kind"], "kept_running");
         assert_eq!(parsed["child"]["child_run"], child_run.to_string());
         assert_eq!(
             parsed["child"]["released_at"],

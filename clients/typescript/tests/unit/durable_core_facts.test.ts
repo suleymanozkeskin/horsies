@@ -16,7 +16,7 @@ const CHILD_RUN = "01990000-0000-7000-8000-000000000001";
 describe("the facts that the core gives a durable body", () => {
   it("a released step answer decodes to a ChildStepKeptRunning with its child run and its release time", () => {
     const outcome = decodeStepOutcome(
-      { kind: "released", childRun: CHILD_RUN, releasedAt: RELEASED_AT_MICROS },
+      { kind: "kept_running", childRun: CHILD_RUN, releasedAt: RELEASED_AT_MICROS },
       // SAFETY: a released answer returns before the output schema is read.
       null as never,
       [],

@@ -8303,7 +8303,7 @@ export interface ReadStepsAnsItemsItem {
   readonly stepSeq: number;
   readonly nodeId: string | null;
   readonly kind: "TASK" | "INLINE_TASK" | "DATABASE_STEP" | "CHILD" | "SLEEP" | "SIGNAL_WAIT" | "RECORDED_COMMAND" | "PUBLISHED_VALUE" | "RECORDED_VALUE" | "REPLY" | "RECORDED_READ" | "SIGNAL_OR_START" | "WAIT_FOR_FIRST" | "WAIT_FOR_ALL" | "STOP_STEPS" | "SIGNAL" | "JOIN" | "SEND" | "START";
-  readonly state: "PENDING" | "READY" | "STARTED" | "SUCCEEDED" | "FAILED" | "SKIPPED" | "CANCELLED" | "RELEASED";
+  readonly state: "PENDING" | "READY" | "STARTED" | "SUCCEEDED" | "FAILED" | "SKIPPED" | "CANCELLED" | "KEPT_RUNNING";
   readonly taskRunId: string | null;
   readonly childWorkflowRunId: string | null;
   readonly targetWorkflowRunId: string | null;
@@ -8604,7 +8604,7 @@ export interface ReadStepAns {
   readonly stepSeq: number;
   readonly nodeId: string | null;
   readonly kind: "TASK" | "INLINE_TASK" | "DATABASE_STEP" | "CHILD" | "SLEEP" | "SIGNAL_WAIT" | "RECORDED_COMMAND" | "PUBLISHED_VALUE" | "RECORDED_VALUE" | "REPLY" | "RECORDED_READ" | "SIGNAL_OR_START" | "WAIT_FOR_FIRST" | "WAIT_FOR_ALL" | "STOP_STEPS" | "SIGNAL" | "JOIN" | "SEND" | "START";
-  readonly state: "PENDING" | "READY" | "STARTED" | "SUCCEEDED" | "FAILED" | "SKIPPED" | "CANCELLED" | "RELEASED";
+  readonly state: "PENDING" | "READY" | "STARTED" | "SUCCEEDED" | "FAILED" | "SKIPPED" | "CANCELLED" | "KEPT_RUNNING";
   readonly taskRunId: string | null;
   readonly childWorkflowRunId: string | null;
   readonly targetWorkflowRunId: string | null;
@@ -33331,7 +33331,7 @@ function decReadStepsAnsItemsItem(raw: WireJson | undefined, dec: WireDecoder): 
   }
 
   const rawState = obj["state"];
-  const fState = dec.expectChoice(rawState, ["PENDING", "READY", "STARTED", "SUCCEEDED", "FAILED", "SKIPPED", "CANCELLED", "RELEASED"] as const, "ReadStepsAnsItemsItem.state");
+  const fState = dec.expectChoice(rawState, ["PENDING", "READY", "STARTED", "SUCCEEDED", "FAILED", "SKIPPED", "CANCELLED", "KEPT_RUNNING"] as const, "ReadStepsAnsItemsItem.state");
   const rawTaskRunId = obj["task_run_id"];
   const fTaskRunId = rawTaskRunId === undefined || rawTaskRunId === null ? null : dec.expectUuid(rawTaskRunId, "ReadStepsAnsItemsItem.task_run_id");
   const rawChildWorkflowRunId = obj["child_workflow_run_id"];
@@ -34304,7 +34304,7 @@ function decReadStepAns(raw: WireJson | undefined, dec: WireDecoder): ReadStepAn
   }
 
   const rawState = obj["state"];
-  const fState = dec.expectChoice(rawState, ["PENDING", "READY", "STARTED", "SUCCEEDED", "FAILED", "SKIPPED", "CANCELLED", "RELEASED"] as const, "ReadStepAns.state");
+  const fState = dec.expectChoice(rawState, ["PENDING", "READY", "STARTED", "SUCCEEDED", "FAILED", "SKIPPED", "CANCELLED", "KEPT_RUNNING"] as const, "ReadStepAns.state");
   const rawTaskRunId = obj["task_run_id"];
   const fTaskRunId = rawTaskRunId === undefined || rawTaskRunId === null ? null : dec.expectUuid(rawTaskRunId, "ReadStepAns.task_run_id");
   const rawChildWorkflowRunId = obj["child_workflow_run_id"];

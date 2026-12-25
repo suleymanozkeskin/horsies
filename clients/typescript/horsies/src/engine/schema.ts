@@ -717,7 +717,7 @@ function endReasonToWire(reason: Readonly<Record<string, unknown>> | undefined, 
       return schemaOk({ kind: "cancelled", ended_at: endedAt, deadline_cause: code });
     case "CHILD_STEP_KEPT_RUNNING":
       return isWorkflowRunId(reason["child"])
-        ? schemaOk({ kind: "released", code, child_run: workflowRunIdToUuid(reason["child"]), released_at: endedAt })
+        ? schemaOk({ kind: "kept_running", code, child_run: workflowRunIdToUuid(reason["child"]), released_at: endedAt })
         : doesNotFit(`${path}.child`, "a workflow run id");
     case "BUILT_IN_FAILURE":
       return schemaOk({ kind: "err", code, message, data: null, ended_at: endedAt });

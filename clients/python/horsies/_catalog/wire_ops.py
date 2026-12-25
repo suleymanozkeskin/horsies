@@ -4688,7 +4688,7 @@ class ReadStepsAnsItemsItem(WireRecord):
     step_seq: int
     node_id: str | None = None
     kind: Literal['TASK', 'INLINE_TASK', 'DATABASE_STEP', 'CHILD', 'SLEEP', 'SIGNAL_WAIT', 'RECORDED_COMMAND', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'REPLY', 'RECORDED_READ', 'SIGNAL_OR_START', 'WAIT_FOR_FIRST', 'WAIT_FOR_ALL', 'STOP_STEPS', 'SIGNAL', 'JOIN', 'SEND', 'START']
-    state: Literal['PENDING', 'READY', 'STARTED', 'SUCCEEDED', 'FAILED', 'SKIPPED', 'CANCELLED', 'RELEASED']
+    state: Literal['PENDING', 'READY', 'STARTED', 'SUCCEEDED', 'FAILED', 'SKIPPED', 'CANCELLED', 'KEPT_RUNNING']
     task_run_id: uuid.UUID | None = None
     child_workflow_run_id: uuid.UUID | None = None
     target_workflow_run_id: uuid.UUID | None = None
@@ -4738,7 +4738,7 @@ class ReadStepAns(WireRecord):
     step_seq: int
     node_id: str | None = None
     kind: Literal['TASK', 'INLINE_TASK', 'DATABASE_STEP', 'CHILD', 'SLEEP', 'SIGNAL_WAIT', 'RECORDED_COMMAND', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'REPLY', 'RECORDED_READ', 'SIGNAL_OR_START', 'WAIT_FOR_FIRST', 'WAIT_FOR_ALL', 'STOP_STEPS', 'SIGNAL', 'JOIN', 'SEND', 'START']
-    state: Literal['PENDING', 'READY', 'STARTED', 'SUCCEEDED', 'FAILED', 'SKIPPED', 'CANCELLED', 'RELEASED']
+    state: Literal['PENDING', 'READY', 'STARTED', 'SUCCEEDED', 'FAILED', 'SKIPPED', 'CANCELLED', 'KEPT_RUNNING']
     task_run_id: uuid.UUID | None = None
     child_workflow_run_id: uuid.UUID | None = None
     target_workflow_run_id: uuid.UUID | None = None
@@ -12091,7 +12091,7 @@ def _dec_ReadStepsAnsItemsItem(raw: object, dec: WireDecoder) -> ReadStepsAnsIte
     if 'state' not in obj:
         raise WireDecodeError(dec.in_answer('missing member ReadStepsAnsItemsItem.state'))
     raw_v = obj['state']
-    f_state = cast('Literal[\'PENDING\', \'READY\', \'STARTED\', \'SUCCEEDED\', \'FAILED\', \'SKIPPED\', \'CANCELLED\', \'RELEASED\']', dec.expect_choice(raw_v, ('PENDING', 'READY', 'STARTED', 'SUCCEEDED', 'FAILED', 'SKIPPED', 'CANCELLED', 'RELEASED',), 'ReadStepsAnsItemsItem.state'))
+    f_state = cast('Literal[\'PENDING\', \'READY\', \'STARTED\', \'SUCCEEDED\', \'FAILED\', \'SKIPPED\', \'CANCELLED\', \'KEPT_RUNNING\']', dec.expect_choice(raw_v, ('PENDING', 'READY', 'STARTED', 'SUCCEEDED', 'FAILED', 'SKIPPED', 'CANCELLED', 'KEPT_RUNNING',), 'ReadStepsAnsItemsItem.state'))
     raw_v = obj.get('task_run_id')
     f_task_run_id = None if raw_v is None else dec.expect_uuid(raw_v, 'ReadStepsAnsItemsItem.task_run_id')
     raw_v = obj.get('child_workflow_run_id')
@@ -12219,7 +12219,7 @@ def _dec_ReadStepAns(raw: object, dec: WireDecoder) -> ReadStepAns:
     if 'state' not in obj:
         raise WireDecodeError(dec.in_answer('missing member ReadStepAns.state'))
     raw_v = obj['state']
-    f_state = cast('Literal[\'PENDING\', \'READY\', \'STARTED\', \'SUCCEEDED\', \'FAILED\', \'SKIPPED\', \'CANCELLED\', \'RELEASED\']', dec.expect_choice(raw_v, ('PENDING', 'READY', 'STARTED', 'SUCCEEDED', 'FAILED', 'SKIPPED', 'CANCELLED', 'RELEASED',), 'ReadStepAns.state'))
+    f_state = cast('Literal[\'PENDING\', \'READY\', \'STARTED\', \'SUCCEEDED\', \'FAILED\', \'SKIPPED\', \'CANCELLED\', \'KEPT_RUNNING\']', dec.expect_choice(raw_v, ('PENDING', 'READY', 'STARTED', 'SUCCEEDED', 'FAILED', 'SKIPPED', 'CANCELLED', 'KEPT_RUNNING',), 'ReadStepAns.state'))
     raw_v = obj.get('task_run_id')
     f_task_run_id = None if raw_v is None else dec.expect_uuid(raw_v, 'ReadStepAns.task_run_id')
     raw_v = obj.get('child_workflow_run_id')

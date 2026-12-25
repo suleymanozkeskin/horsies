@@ -329,7 +329,7 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
     }
 
     const released = fromWireJsonValue(outcomeSchema, {
-      kind: "released",
+      kind: "kept_running",
       code: "CHILD_STEP_KEPT_RUNNING",
       node_id: "child_step",
       step_seq: 2,
@@ -667,7 +667,7 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
       notEnded: { kind: "not_ended", node_id: "a", step_seq: 1 },
       cancelled: { kind: "cancelled", node_id: "a", ended_at, cancel_cause: "CANCELLED_BY_OPERATOR", deadline_cause: null },
       deadlinePassed: { kind: "cancelled", node_id: "a", ended_at, cancel_cause: null, deadline_cause: "TASK_EXPIRED" },
-      released: { kind: "released", node_id: "a", child_run: SAMPLE_CHILD_UUID, released_at: ended_at },
+      released: { kind: "kept_running", node_id: "a", child_run: SAMPLE_CHILD_UUID, released_at: ended_at },
     };
 
     for (const [end, form] of Object.entries(forms)) {

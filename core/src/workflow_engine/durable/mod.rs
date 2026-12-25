@@ -707,7 +707,7 @@ pub enum DurableStepOutcome {
         deadline_cause: Option<crate::catalog::DeadlineCause>,
     },
     /// The parent run ended and left the child run running.
-    Released {
+    KeptRunning {
         child: Uuid,
         released_at: DateTime<Utc>,
     },

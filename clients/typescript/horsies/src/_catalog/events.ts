@@ -188,7 +188,7 @@ export type StepStateNotice =
   | "FAILED"
   | "SKIPPED"
   | "CANCELLED"
-  | "RELEASED";
+  | "KEPT_RUNNING";
 
 export interface FailureNoticeBuiltIn {
   readonly tag: "BuiltIn";
@@ -469,8 +469,8 @@ export interface WorkflowRunNoticeStepRecorded {
   readonly state: StepStateNotice;
 }
 
-export interface WorkflowRunNoticeChildStepReleased {
-  readonly tag: "ChildStepReleased";
+export interface WorkflowRunNoticeChildStepKeptRunning {
+  readonly tag: "ChildStepKeptRunning";
   readonly run: string;
   readonly eventSeq: bigint;
   readonly step: number;
@@ -517,7 +517,7 @@ export type WorkflowRunNotice =
   | WorkflowRunNoticeCommandApplied
   | WorkflowRunNoticeEndHookNotStarted
   | WorkflowRunNoticeStepRecorded
-  | WorkflowRunNoticeChildStepReleased
+  | WorkflowRunNoticeChildStepKeptRunning
   | WorkflowRunNoticeSignalNotConsumedAtEnd
   | WorkflowRunNoticeDuplicateInboxItemDropped
   | WorkflowRunNoticeVersionMoved
@@ -1915,7 +1915,7 @@ const VALUES_STEP_STATE_NOTICE: ReadonlyArray<StepStateNotice> = Object.freeze([
   "FAILED",
   "SKIPPED",
   "CANCELLED",
-  "RELEASED",
+  "KEPT_RUNNING",
 ]);
 
 function readStepStateNotice(value: EventWireValue | undefined): FieldResult<StepStateNotice> {
@@ -3115,7 +3115,7 @@ function readWorkflowRunNoticeStepRecorded(fields: ReadonlyArray<EventWireValue>
   );
 }
 
-function readWorkflowRunNoticeChildStepReleased(fields: ReadonlyArray<EventWireValue>): FieldResult<WorkflowRunNoticeChildStepReleased> {
+function readWorkflowRunNoticeChildStepKeptRunning(fields: ReadonlyArray<EventWireValue>): FieldResult<WorkflowRunNoticeChildStepKeptRunning> {
   if (fields.length !== 4) {
     return refuse(`expected 4 items, found ${fields.length}`);
   }
@@ -3146,7 +3146,7 @@ function readWorkflowRunNoticeChildStepReleased(fields: ReadonlyArray<EventWireV
 
   return accept(
     Object.freeze({
-      tag: "ChildStepReleased",
+      tag: "ChildStepKeptRunning",
       run: decodedRun.value,
       eventSeq: decodedEventSeq.value,
       step: decodedStep.value,
@@ -3319,8 +3319,8 @@ function readWorkflowRunNotice(value: EventWireValue | undefined): FieldResult<W
       return within("EndHookNotStarted", readWorkflowRunNoticeEndHookNotStarted(fields));
     case "StepRecorded":
       return within("StepRecorded", readWorkflowRunNoticeStepRecorded(fields));
-    case "ChildStepReleased":
-      return within("ChildStepReleased", readWorkflowRunNoticeChildStepReleased(fields));
+    case "ChildStepKeptRunning":
+      return within("ChildStepKeptRunning", readWorkflowRunNoticeChildStepKeptRunning(fields));
     case "SignalNotConsumedAtEnd":
       return within("SignalNotConsumedAtEnd", readWorkflowRunNoticeSignalNotConsumedAtEnd(fields));
     case "DuplicateInboxItemDropped":

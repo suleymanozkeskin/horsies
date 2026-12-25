@@ -186,7 +186,7 @@ describe("the outcome of a step", () => {
   });
 
   it("a released child step is NOT_COMPLETED with CHILD_STEP_KEPT_RUNNING, its child run and its release time", () => {
-    const released = wire({ kind: "released", childRun: RUN_UUID, releasedAt: ENDED_AT_MICROS });
+    const released = wire({ kind: "kept_running", childRun: RUN_UUID, releasedAt: ENDED_AT_MICROS });
     const outcome = decode(released, []);
     const reason = reasonOf(outcome);
 

@@ -1014,7 +1014,7 @@ export function decodeStepOutcome<O, E>(
       // SAFETY: the cancelled or deadline outcome belongs to the step outcome union.
       return reviveCancelledStep("ctx.step", endedFactsOf(ans), ledger) as StepOutcome<O, E>;
 
-    case "released": {
+    case "kept_running": {
       const released: ChildStepKeptRunning = {
         kind: "CHILD_STEP_KEPT_RUNNING",
         code: "CHILD_STEP_KEPT_RUNNING",

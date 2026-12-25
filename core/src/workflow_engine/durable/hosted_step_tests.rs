@@ -655,7 +655,7 @@ fn database_body(script: &Arc<HostScript>) -> impl DurableBody {
                     error_data: None,
                 }),
                 ended @ (DurableStepOutcome::Cancelled { .. }
-                | DurableStepOutcome::Released { .. }) => {
+                | DurableStepOutcome::KeptRunning { .. }) => {
                     panic!("the database step ended as {ended:?}")
                 }
             }
@@ -1168,7 +1168,7 @@ fn db_step_run_body(input: Vec<u8>) -> impl DurableBody {
                     error_message,
                     error_data,
                 },
-                DurableStepOutcome::Cancelled { .. } | DurableStepOutcome::Released { .. } => {
+                DurableStepOutcome::Cancelled { .. } | DurableStepOutcome::KeptRunning { .. } => {
                     DurableBodyResult::Failed {
                         error_code: "STEP_ENDED".to_owned(),
                         error_message: None,
@@ -1716,7 +1716,7 @@ fn wire_caller_durable_body(stale_check: Arc<Mutex<Option<StepTxToken>>>) -> imp
                 DurableStepOutcome::Succeeded(out) => Ok(DurableBodyResult::Completed(out)),
                 other @ (DurableStepOutcome::Failed { .. }
                 | DurableStepOutcome::Cancelled { .. }
-                | DurableStepOutcome::Released { .. }) => {
+                | DurableStepOutcome::KeptRunning { .. }) => {
                     panic!("expected succeeded step, got {other:?}")
                 }
             }
