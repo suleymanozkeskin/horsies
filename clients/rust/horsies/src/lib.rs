@@ -31,7 +31,6 @@
 #![allow(unused_variables, dead_code)]
 #![cfg_attr(not(test), deny(clippy::large_futures))]
 #![allow(
-    clippy::result_large_err,
     clippy::type_complexity,
     clippy::needless_pass_by_value,
     clippy::new_without_default,

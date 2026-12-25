@@ -149,7 +149,7 @@ impl DurableFunction for TurnFlow {
     }
 
     async fn run(ctx: WorkflowContext, input: Turn) -> Result<Turn, RunStop<NoError>> {
-        let done = ctx.run_step(HoldTurn::call(input)).await?;
+        let done = ctx.run_step(HoldTurn::step_call(input)).await?;
         Ok(done)
     }
 }

@@ -10,7 +10,7 @@ use horsies::{
     DatabaseStepTask, DefinitionRef, Definitions, DurableFunction, DurableFunctionCall,
     DurableFunctionSpec, Execution, Graph, GraphBuilder, GraphCall, GraphEnd, GraphSpec,
     InlineStepCall, NewSegment, NewSegmentWithOpenSteps, Retry, RunDeadline, RunLimit, RunStop,
-    StepEndHookInput, Task, TaskCall, TaskRunRef, TaskSpec, WhenFull, WorkflowContext,
+    StepCall, StepEndHookInput, Task, TaskCall, TaskRunRef, TaskSpec, WhenFull, WorkflowContext,
 };
 
 use crate::generated::case_model::{Mode, Run as CaseRun, canonical_run};
@@ -455,6 +455,7 @@ macro_rules! palette_hook_task {
 }
 
 pub type TaskCallMaker = fn(&str, WorkIn) -> Option<TaskCall<WorkIn, TaskOutput, GenError>>;
+pub type StepCallMaker = fn(&str, WorkIn) -> Option<StepCall<WorkIn, TaskOutput, GenError>>;
 pub type InlineCallMaker = fn(&str, WorkIn) -> Option<InlineStepCall<WorkIn, TaskOutput, GenError>>;
 pub type DatabaseCallMaker =
     fn(&str, WorkIn) -> Option<DatabaseStepCall<WorkIn, TaskOutput, GenError>>;
@@ -467,6 +468,7 @@ pub struct PaletteOps {
     pub mode: Mode,
     pub inline_allowed: bool,
     pub task_call: TaskCallMaker,
+    pub step_call: StepCallMaker,
     pub inline_call: InlineCallMaker,
     pub database_call: DatabaseCallMaker,
     pub hook_definition: HookDefinitionMaker,
@@ -758,6 +760,15 @@ macro_rules! define_mode {
                 }
             }
 
+            pub fn step_call(name: &str, input: WorkIn) -> Option<StepCall<WorkIn, TaskOutput, GenError>> {
+                match name {
+                    $(
+                        $task_name => Some(<$task_ty>::step_call(input)),
+                    )+
+                    _ => None,
+                }
+            }
+
             pub fn inline_call(name: &str, input: WorkIn) -> Option<InlineStepCall<WorkIn, TaskOutput, GenError>> {
                 if !$inline_allowed {
                     return None;
@@ -830,6 +841,7 @@ macro_rules! define_mode {
                 mode: $mode,
                 inline_allowed: $inline_allowed,
                 task_call,
+                step_call,
                 inline_call,
                 database_call,
                 hook_definition,

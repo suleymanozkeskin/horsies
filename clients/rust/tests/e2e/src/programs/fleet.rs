@@ -243,7 +243,7 @@ macro_rules! fleet_program {
 
                 async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
                     ctx.sleep(SWEEPER_SLEEP).await;
-                    match ctx.run_step(Tidy::call(value)).await {
+                    match ctx.run_step(Tidy::step_call(value)).await {
                         Ok(done) => Ok(done),
                         Err(failure) => Err(failure.into()),
                     }
@@ -275,7 +275,7 @@ macro_rules! fleet_program {
                         }
                     }
                     ctx.publish(STATUS, "woken".to_owned()).await;
-                    match ctx.run_step(Hold::call(value)).await {
+                    match ctx.run_step(Hold::step_call(value)).await {
                         Ok(done) => Ok(done),
                         Err(failure) => Err(failure.into()),
                     }

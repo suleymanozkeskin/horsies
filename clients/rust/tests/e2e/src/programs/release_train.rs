@@ -635,8 +635,8 @@ macro_rules! async_program {
                     value: TestIn,
                 ) -> Result<Tested, RunStop<SuiteFailed>> {
                     match value.name.as_str() {
-                        "x" => Ok(ctx.run_step(TestGatedStep::call(value)).await?),
-                        "y" => Ok(ctx.run_step(TestOkStep::call(value)).await?),
+                        "x" => Ok(ctx.run_step(TestGatedStep::step_call(value)).await?),
+                        "y" => Ok(ctx.run_step(TestOkStep::step_call(value)).await?),
                         _ => Err(SuiteFailed::TestFailed { name: value.name }.into()),
                     }
                 }
@@ -660,7 +660,7 @@ macro_rules! async_program {
                     ctx: WorkflowContext,
                     value: DocsIn,
                 ) -> Result<Built, RunStop<NoError>> {
-                    Ok(ctx.run_step(AnnounceTask::call(value)).await?)
+                    Ok(ctx.run_step(AnnounceTask::step_call(value)).await?)
                 }
             }
 

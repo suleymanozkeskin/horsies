@@ -213,7 +213,7 @@ macro_rules! async_program {
                         panic!("session {} raised", input.r#ref);
                     }
                     match ctx
-                        .run_step(LogSession::call(LogIn {
+                        .run_step(LogSession::step_call(LogIn {
                             r#ref: input.r#ref.clone(),
                         }))
                         .await
@@ -243,7 +243,7 @@ macro_rules! async_program {
                     input: DoorIn,
                 ) -> Result<DoorOut, RunStop<NoError>> {
                     match ctx
-                        .run_step(DoorHold::call(HoldIn {
+                        .run_step(DoorHold::step_call(HoldIn {
                             door: input.door.clone(),
                             number: input.number,
                         }))

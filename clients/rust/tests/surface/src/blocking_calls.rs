@@ -282,16 +282,17 @@ pub fn blocking_workflow(
     ctx: blocking::WorkflowContext,
     order: Order,
 ) -> WorkflowResult<Receipt, OrderError> {
-    let step: Result<Receipt, StepError<ChargeError>> = ctx.run_step(Charge::call(order.clone()));
+    let step: Result<Receipt, StepError<ChargeError>> =
+        ctx.run_step(Charge::step_call(order.clone()));
     let hooked = ctx.run_step_with_end_hooks(
-        Charge::call(order.clone()),
+        Charge::step_call(order.clone()),
         [horsies::EndHook::task(
             ChargeStepEnded::definition(),
             Some(Duration::from_secs(60)),
         )],
     );
-    let pending = ctx.start_step(Resize::call(order.clone()));
-    let many = ctx.start_steps(vec![Resize::call(order.clone())]);
+    let pending = ctx.start_step(Resize::step_call(order.clone()));
+    let many = ctx.start_steps(vec![Resize::step_call(order.clone())]);
     ctx.stop_steps_list(many);
     let _ = (
         ctx.run_inline_step(Charge::inline_call(order.clone())),

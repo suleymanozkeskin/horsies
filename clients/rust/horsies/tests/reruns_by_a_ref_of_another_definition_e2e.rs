@@ -75,7 +75,7 @@ impl DurableFunction for FlowFails {
         DurableFunctionSpec::new(Execution::Shared, DAY).retention(Retention::days(1))
     }
     async fn run(ctx: WorkflowContext, input: String) -> Result<String, RunStop<NoError>> {
-        Ok(ctx.run_step(Fails::call(input)).await?)
+        Ok(ctx.run_step(Fails::step_call(input)).await?)
     }
 }
 

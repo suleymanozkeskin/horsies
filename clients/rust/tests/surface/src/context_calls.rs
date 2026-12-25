@@ -271,22 +271,22 @@ pub async fn workflow_calls(
     ctx: WorkflowContext,
     order: Order,
 ) -> WorkflowResult<Receipt, OrderError> {
-    step_ended(ctx.run_step(Charge::call(order.clone())).await);
+    step_ended(ctx.run_step(Charge::step_call(order.clone())).await);
     let hook = EndHook::task(ChargeStepEnded::definition(), Some(Duration::from_secs(60)));
     step_ended(
-        ctx.run_step_with_end_hooks(Charge::call(order.clone()), [hook])
+        ctx.run_step_with_end_hooks(Charge::step_call(order.clone()), [hook])
             .await,
     );
-    let first = ctx.start_step(Charge::call(order.clone())).await;
+    let first = ctx.start_step(Charge::step_call(order.clone())).await;
     let many = ctx
         .start_steps(vec![
-            Charge::call(order.clone()),
-            Charge::call(order.clone()),
+            Charge::step_call(order.clone()),
+            Charge::step_call(order.clone()),
         ])
         .await;
     let hooks = vec![EndHook::task(ChargeStepEnded::definition(), None)];
     let hooked = ctx
-        .start_steps_with_end_hooks(vec![(Charge::call(order.clone()), hooks)])
+        .start_steps_with_end_hooks(vec![(Charge::step_call(order.clone()), hooks)])
         .await;
     ctx.wait_all_list(many)
         .await
@@ -520,7 +520,7 @@ pub async fn arities(ctx: WorkflowContext, until: DateTime<Utc>, order: Order) {
         FirstOf8::Eighth(request) => {}
         FirstOf8::TimeReached(reached) => {}
     }
-    let p = ctx.start_step(Charge::call(order)).await;
+    let p = ctx.start_step(Charge::step_call(order)).await;
     let _ = ctx.wait_all((p.clone(),)).await;
     let _ = ctx
         .wait_all((

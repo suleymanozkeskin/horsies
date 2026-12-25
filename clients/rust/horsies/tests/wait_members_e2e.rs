@@ -64,7 +64,7 @@ impl DurableFunction for OneOfEach {
 
     async fn run(ctx: WorkflowContext, number: i64) -> Result<Vec<String>, RunStop<NoError>> {
         let mut answers = Vec::new();
-        let step = ctx.start_step(Same::call(number)).await;
+        let step = ctx.start_step(Same::step_call(number)).await;
         answers.push(match ctx.wait(step, HOUR).await {
             BoundedWaitAnswer::Member(Ok(value)) => format!("step:{value}"),
             BoundedWaitAnswer::Member(Err(stopped)) => format!("{stopped:?}"),

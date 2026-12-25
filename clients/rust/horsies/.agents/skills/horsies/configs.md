@@ -85,9 +85,11 @@ A `Worker` has up to three groups of child processes. A task needs the group of 
 | `IsolatedProcesses` | `Execution::Isolated` | `IsolatedProcesses::new(count)`, `count` 1 to 1,024 |
 
 ```rust
-use horsies::{ChildProcessStart, IsolatedProcesses, ParentCpu, SharedThreadProcesses};
+use horsies::{ChildProcessStart, ChildStartFailure, IsolatedProcesses, ParentCpu, SharedThreadProcesses};
 
-pub fn warm_up() {}
+pub fn warm_up() -> Result<(), ChildStartFailure> {
+    Ok(())
+}
 
 pub fn full_worker() -> Worker {
     let async_seats = SharedProcessSpec { count: 1, seats_per_process: 32, max_drain_time: Duration::from_secs(30) };
@@ -105,6 +107,7 @@ pub fn full_worker() -> Worker {
 - A worker needs at least one group (`WORKER_HAS_NO_CHILD_PROCESSES`) and a group for each mode that a served task uses (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`).
   It needs `.workflows(WorkflowPolicy::new(..))` when `Definitions` holds a workflow (`WORKFLOW_POLICY_MISSING`).
 - Each group has `.recycle_after_count(attempts)` and `.recycle_above_memory_bytes(bytes)`. A shared group has `.database_step_connections(per_process)`: not set, it follows the definitions; 0 disables database steps on that group, and the check refuses a workflow that runs one (`WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS`).
+- The function of `ChildProcessStart` returns `Ok(())`, or `Err(ChildStartFailure { message })` when the child is not ready. A failure, a panic or a timeout keeps the child from taking work (`CHILD_START_HOOK_FAILED`).
 - Worker timing, all with defaults: `claim_lease` 60 s, `beat_interval` 30 s, `self_stop_after` 120 s, `liveness_margin` 30 s, `shutdown_wait_limit` 300 s, `prefetch_buffer` 0 (none).
   `prefetch_buffer` is not compatible with `Cluster::cluster_cap` (`CLUSTER_CAP_WITH_PREFETCH`).
 - `WorkflowPolicy::new(wake_up_crash_limit)` (required, 1 to 1,000: consecutive attributed wake-up crashes before quarantine; also the wake-ups in a row of a run whose statement the database refuses), `wake_up_time_limit` 60 s,
@@ -243,22 +246,22 @@ A schedule call whose reply was lost gives a `Maybe...` outcome with `SameCallRe
 | Call | Purpose |
 |---|---|
 | `.telemetry(Telemetry::new().logs(LogFormat::Json).metrics_port(9464).otlp_trace_endpoint("http://collector:4318"))` | Logs, a Prometheus port (bound on localhost), OTLP traces. The default is text logs, no port and no traces. |
-| `.value_codec(codec)` | A type that implements `ValueCodec`: `encode(&self, data, context)` and `decode(&self, data, context)`. It encrypts or compresses stored values. Every process must use the same codec. `decode` gives `Decoded::KeyDestroyed` when the key was destroyed: the value reads as erased. |
+| `.value_codec(codec)` | A type that implements `ValueCodec`: `encode(&self, data, context)` and `decode(&self, data, context)`. It encrypts or compresses stored values. Every process must use the same codec. `decode` gives `Decoded::KeyDestroyed` when the key was destroyed: the value reads as erased. A codec that cannot do its work (a key service that is away) returns `Err(CodecFailure { message })`: the call is refused with `VALUE_CODEC_REFUSED`, and the detail holds the message. Write no part of the value into it. |
 | `.app_database(AppDatabase::new("billing", url, RelayWake::ListenOnDatabaseUrl))` | A separate application database. A caller transaction on it (`app.transaction_in`) writes an outbox row, and a worker relays it after the commit. Install the outbox table once with `app.ops().install_outbox("billing").await` (idempotent): without it each call is refused `DATABASE_SCHEMA_OBJECT_MISSING`. `RelayWake` is required: `ListenOnDatabaseUrl`, `ListenOnSessionUrl(url)` or `Poll(every)` (at least 100 ms). `.schema(name)` names the outbox schema. |
 | `.give_up_after(Duration::from_secs(5))` | How long a call repeats a lost write or retries a passing fault before it gives `NotSent` or `MaybeSent`. `Duration::ZERO` is one try. |
 
 ```rust
-use horsies::{AppDatabase, CodecContext, Decoded, LogFormat, RelayWake, Scheduler, Telemetry, ValueCodec};
+use horsies::{AppDatabase, CodecContext, CodecFailure, Decoded, LogFormat, RelayWake, Scheduler, Telemetry, ValueCodec};
 
 pub struct PassThroughCodec;
 
 impl ValueCodec for PassThroughCodec {
-    fn encode(&self, data: &[u8], _context: &CodecContext) -> Vec<u8> {
-        data.to_vec()
+    fn encode(&self, data: &[u8], _context: &CodecContext) -> Result<Vec<u8>, CodecFailure> {
+        Ok(data.to_vec())
     }
 
-    fn decode(&self, data: &[u8], _context: &CodecContext) -> Decoded {
-        Decoded::Bytes(data.to_vec())
+    fn decode(&self, data: &[u8], _context: &CodecContext) -> Result<Decoded, CodecFailure> {
+        Ok(Decoded::Bytes(data.to_vec()))
     }
 }
 

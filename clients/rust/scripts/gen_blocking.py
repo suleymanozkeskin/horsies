@@ -152,7 +152,7 @@ mod transaction_connection {
 /// The async connection that a blocking connection becomes inside a blocking caller transaction: each statement runs
 /// on the calling thread, outside the runtime that drives the call, so that a driver may block on a runtime of its own.
 #[derive(Debug)]
-pub struct ConnectionAdapter<'c, C: TransactionConnection> {
+pub(crate) struct ConnectionAdapter<'c, C: TransactionConnection> {
     connection: &'c mut C,
 }
 

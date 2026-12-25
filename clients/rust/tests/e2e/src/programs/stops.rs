@@ -383,7 +383,7 @@ impl BlockingDurableFunction for Fulfil {
                 .into());
             }
         };
-        match ctx.run_step(ShipOrder::call(ShipIn {
+        match ctx.run_step(ShipOrder::step_call(ShipIn {
             order_id: value.order_id,
             approver,
         })) {

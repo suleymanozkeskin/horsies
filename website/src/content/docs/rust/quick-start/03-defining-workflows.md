@@ -115,7 +115,7 @@ impl DurableFunction for OrderFlow {
 
     async fn run(ctx: WorkflowContext, input: OrderInput) -> Result<Receipt, RunStop<OrderError>> {
         let order_id = input.order_id.clone();
-        let receipt = ctx.run_step(ReserveStock::call(input)).await?;
+        let receipt = ctx.run_step(ReserveStock::step_call(input)).await?;
         match ctx.wait(APPROVAL.arrival(), Duration::from_secs(600)).await {
             BoundedWaitAnswer::Member(_approval) => Ok(receipt),
             BoundedWaitAnswer::TimeReached(_) => Err(OrderError::NotApproved { order_id }.into()),

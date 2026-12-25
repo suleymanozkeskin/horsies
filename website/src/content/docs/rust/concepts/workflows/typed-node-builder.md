@@ -165,5 +165,6 @@ run:
 - `WorkflowContext` is not part of a graph node input. A graph node gets the input type declared by its call.
 
 Each task's input and output are its associated types; a workflow's are its `Input` and `Output`. A task call is made
-by the task type with `Task::call(input)`; an inline call is `Task::inline_call(input)`. See
+by the task type with `Task::call(input)` for a node; a step of a durable function takes `Task::step_call(input)`, and
+an inline step `Task::inline_call(input)`. See
 [Defining Tasks](/horsies/rust/tasks/defining-tasks/#define-a-task).

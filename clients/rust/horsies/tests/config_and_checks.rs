@@ -1013,7 +1013,7 @@ fn full_worker_config() -> Config {
                 .wake_up_time_slice(Duration::from_secs(10))
                 .linger(Duration::from_secs(5)),
         )
-        .child_process_start(ChildProcessStart::new(|| {}, Duration::from_secs(5)))
+        .child_process_start(ChildProcessStart::new(|| Ok(()), Duration::from_secs(5)))
         .claim_lease(Duration::from_secs(60))
         .beat_interval(Duration::from_secs(15))
         .self_stop_after(Duration::from_secs(90))
@@ -2982,7 +2982,7 @@ impl DurableFunction for RunsHighQueueTask {
         DurableFunctionSpec::new(Execution::Shared, RunDeadline::NoDeadline)
     }
     async fn run(ctx: WorkflowContext, _input: ()) -> Result<(), RunStop<NoError>> {
-        ctx.run_step(HighQueueTask::call(())).await?;
+        ctx.run_step(HighQueueTask::step_call(())).await?;
         Ok(())
     }
 }

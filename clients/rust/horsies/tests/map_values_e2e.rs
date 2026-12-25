@@ -111,7 +111,7 @@ impl DurableFunction for Board {
     }
 
     async fn run(ctx: WorkflowContext, input: Ranking) -> Result<Self::Output, RunStop<NoError>> {
-        let of_step = ctx.run_step(Returns::call(input.clone())).await?;
+        let of_step = ctx.run_step(Returns::step_call(input.clone())).await?;
         let to_record = input.clone();
         let recorded = ctx.record(move || to_record).await?;
         ctx.publish(RANKING, input.clone()).await;
@@ -281,10 +281,10 @@ impl DurableFunction for CallsWithAMap {
     async fn run(ctx: WorkflowContext, input: MapCall) -> Result<String, RunStop<NoError>> {
         match input {
             MapCall::RunStep => {
-                let _count = ctx.run_step(Count::call(stock())).await?;
+                let _count = ctx.run_step(Count::step_call(stock())).await?;
             }
             MapCall::StartStep => {
-                let count = ctx.start_step(Count::call(stock())).await;
+                let count = ctx.start_step(Count::step_call(stock())).await;
                 let (_count,) = ctx.wait_all((count,)).await;
             }
             MapCall::RunInlineStep => {

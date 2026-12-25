@@ -454,7 +454,7 @@ impl DurableFunction for FulfilOrder {
     async fn run(ctx: WorkflowContext, value: OrderIn) -> Result<Shipment, RunStop<OrderError>> {
         let order_id = value.order.order_id.clone();
         match ctx
-            .run_step(ReserveStock::call(ReserveIn {
+            .run_step(ReserveStock::step_call(ReserveIn {
                 order_id: order_id.clone(),
             }))
             .await
@@ -497,7 +497,7 @@ impl DurableFunction for FulfilOrder {
             }
         };
         match ctx
-            .run_step(ShipOrder::call(ShipIn { order_id, approver }))
+            .run_step(ShipOrder::step_call(ShipIn { order_id, approver }))
             .await
         {
             Ok(shipment) => Ok(shipment),

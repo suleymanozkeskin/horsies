@@ -115,12 +115,12 @@ macro_rules! async_program {
                 }
 
                 async fn run(ctx: WorkflowContext, input: RunIn) -> Result<Done, RunStop<NoError>> {
-                    match ctx.run_step(Hold::call(input.clone())).await {
+                    match ctx.run_step(Hold::step_call(input.clone())).await {
                         Ok(_) => {}
                         Err(StepError::Failed(never)) => match never {},
                         Err(StepError::NotCompleted(failure)) => return Err(failure.into()),
                     }
-                    match ctx.run_step(Step::call(input)).await {
+                    match ctx.run_step(Step::step_call(input)).await {
                         Ok(done) => Ok(done),
                         Err(StepError::Failed(never)) => match never {},
                         Err(StepError::NotCompleted(failure)) => Err(failure.into()),

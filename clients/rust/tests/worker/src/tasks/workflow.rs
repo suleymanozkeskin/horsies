@@ -554,7 +554,7 @@ impl DurableFunction for DurableApprovalWf {
     ) -> Result<String, RunStop<WfCode>> {
         ctx.publish(WF_STAGE, "step_started".to_owned()).await;
         let step_val = match ctx
-            .run_step(ProduceIntTask::call(MaybeFailInput {
+            .run_step(ProduceIntTask::step_call(MaybeFailInput {
                 value: input.value,
                 should_fail: false,
             }))

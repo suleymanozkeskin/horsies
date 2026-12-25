@@ -171,7 +171,7 @@ async fn execute_async(
             let hooks = hooks_of(ops, work);
             let outcome: StepResult = match kind.as_str() {
                 "queued" => {
-                    let call = (ops.task_call)(&work.palette_task, step_in)
+                    let call = (ops.step_call)(&work.palette_task, step_in)
                         .unwrap_or_else(|| panic!("{} is no queued task", work.path));
                     if hooks.is_empty() {
                         ctx.run_step(call).await
@@ -208,7 +208,7 @@ async fn execute_async(
         }
         Stmt::StartStep { label, work } => {
             let step_in = work_input(work, "queued");
-            let call = (ops.task_call)(&work.palette_task, step_in)
+            let call = (ops.step_call)(&work.palette_task, step_in)
                 .unwrap_or_else(|| panic!("{} is no queued task", work.path));
             let hooks = hooks_of(ops, work);
             let pending = if hooks.is_empty() {
@@ -223,7 +223,7 @@ async fn execute_async(
             let mut pending_list: Vec<StepPending> = Vec::new();
             for work in works {
                 let step_in = work_input(work, "queued");
-                let call = (ops.task_call)(&work.palette_task, step_in)
+                let call = (ops.step_call)(&work.palette_task, step_in)
                     .unwrap_or_else(|| panic!("{} is no queued task", work.path));
                 let hooks = hooks_of(ops, work);
                 let pending = if hooks.is_empty() {

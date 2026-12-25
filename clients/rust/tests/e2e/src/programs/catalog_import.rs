@@ -251,7 +251,7 @@ macro_rules! async_program {
                     if bug_in_this_process() && value.sku.starts_with(BUGGY_SKU_PREFIX) {
                         panic!("normalize_item {}: the bug of build 1", value.sku);
                     }
-                    Ok(ctx.run_step(NormalizeStep::call(value)).await?)
+                    Ok(ctx.run_step(NormalizeStep::step_call(value)).await?)
                 }
             }
 
@@ -426,7 +426,7 @@ macro_rules! async_program {
                     ctx: WorkflowContext,
                     value: Item,
                 ) -> Result<Normalized, RunStop<NoError>> {
-                    let _slow = ctx.start_step(FrontierStep::call(value.clone())).await;
+                    let _slow = ctx.start_step(FrontierStep::step_call(value.clone())).await;
                     let _kid = ctx
                         .start_child(FrontierKid::call(value.clone()), ChildAtParentEnd::Cancel)
                         .await;

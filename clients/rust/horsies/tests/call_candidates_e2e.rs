@@ -163,16 +163,18 @@ async fn make_the_call(ctx: &WorkflowContext, case: Case) {
     let Case { form, pick } = case;
     match form {
         Form::RunStep => {
-            let _ended = ctx.run_step(ByRoad::call(1).among(pick.tasks())).await;
+            let _ended = ctx.run_step(ByRoad::step_call(1).among(pick.tasks())).await;
         }
         Form::StartStep => {
-            let _pending = ctx.start_step(ByRoad::call(1).among(pick.tasks())).await;
+            let _pending = ctx
+                .start_step(ByRoad::step_call(1).among(pick.tasks()))
+                .await;
         }
         Form::StartSteps => {
             let _pending = ctx
                 .start_steps(vec![
-                    ByRoad::call(1).among(Pick::FromTheList.tasks()),
-                    ByRoad::call(2).among(pick.tasks()),
+                    ByRoad::step_call(1).among(Pick::FromTheList.tasks()),
+                    ByRoad::step_call(2).among(pick.tasks()),
                 ])
                 .await;
         }

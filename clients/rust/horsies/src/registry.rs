@@ -568,6 +568,15 @@ impl CallSpecs {
     }
 }
 
+/// The options that a step call sets.
+#[derive(Debug, Default)]
+pub(crate) struct StepCallOptions {
+    pub(crate) deadline: Option<crate::definitions::Deadline>,
+    pub(crate) priority: Option<u8>,
+    /// The names that `among` gave.
+    pub(crate) candidates: Option<Vec<&'static str>>,
+}
+
 /// The options that a task call sets.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct TaskCallOptions {

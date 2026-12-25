@@ -302,7 +302,7 @@ impl DurableFunction for Fulfill {
             .waits_on(Charge::definition())
     }
     async fn run(ctx: WorkflowContext, input: Order) -> Result<Receipt, RunStop<OrderError>> {
-        match ctx.run_step(Charge::call(input)).await {
+        match ctx.run_step(Charge::step_call(input)).await {
             Ok(receipt) => Ok(receipt),
             Err(horsies::StepError::Failed(ChargeError::CardDeclined { code })) => {
                 Err(OrderError::Rejected(code).into())

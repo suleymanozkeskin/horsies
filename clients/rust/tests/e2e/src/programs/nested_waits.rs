@@ -104,7 +104,7 @@ impl DurableFunction for GatherCrew {
                 crew: input.name.clone(),
                 number,
             };
-            shifts.push(ctx.start_step(Work::call(shift)).await);
+            shifts.push(ctx.start_step(Work::step_call(shift)).await);
         }
         let mut workers = Vec::new();
         for outcome in ctx.wait_all_list(shifts).await {

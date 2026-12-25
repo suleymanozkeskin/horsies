@@ -17,8 +17,9 @@ use crate::definitions::{
 };
 use crate::outcomes::StepError;
 use crate::reasons::*;
-use crate::run_ops::StoredError;
+use crate::run_ops::{RerunSource, StoredError};
 use crate::sealed::Sealed;
+use horsies_core::definitions::WorkflowForm;
 use serde::de::DeserializeOwned;
 
 mod json_form;
@@ -425,6 +426,7 @@ pub(crate) fn screaming(camel: &str) -> String {
 pub trait RunRef:
     'static
     + Sealed
+    + crate::run_ops::RerunSource
     + crate::run_ops::RunOps<
         OpsIn = <Self as RunRef>::Input,
         OpsOut = <Self as RunRef>::Output,
@@ -476,20 +478,6 @@ pub trait RunRef:
     /// The outcome of this run as a step of a workflow run, as `app.step` reads it.
     type StepOutcome;
     fn id(&self) -> &Self::Id;
-    /// The source task name of a task rerun, when the ref names it.
-    fn rerun_task_name(&self) -> Option<&str> {
-        None
-    }
-    /// The source definition of a workflow rerun, when the ref names it.
-    fn rerun_workflow_target(
-        &self,
-    ) -> Option<(&str, u16, horsies_core::definitions::WorkflowForm)> {
-        None
-    }
-    /// The workflow form of a workflow rerun from the ref's type (`Graph` or `DurableFunction`).
-    fn rerun_workflow_form(&self) -> Option<horsies_core::definitions::WorkflowForm> {
-        None
-    }
 }
 
 /// A workflow run ref: a durable-function run or a graph run. Signals, `pause`, `resume`, `unblock`, `fail`, the
@@ -647,7 +635,7 @@ impl<In, T, E> TaskRunRef<In, T, E> {
         self.task_name.as_deref().unwrap_or("")
     }
 
-    /// A ref from the id alone with any phantom type parameters (for `DeferredCall::parse` of a `TaskById` call).
+    /// A ref from the id alone with any phantom type parameters (for a parsed `DeferredCall` of a `TaskById` call).
     pub(crate) fn of_id_any(id: TaskRunId) -> TaskRunRef<In, T, E> {
         TaskRunRef {
             id,
@@ -735,7 +723,7 @@ impl<In, T, E> DurableRunRef<In, T, E> {
         RunId::Workflow(self.id.clone())
     }
 
-    /// A ref from the id alone with any phantom type parameters (for `DeferredCall::parse` of a `WorkflowById` call).
+    /// A ref from the id alone with any phantom type parameters (for a parsed `DeferredCall` of a `WorkflowById` call).
     pub(crate) fn of_id_any(id: WorkflowRunId) -> DurableRunRef<In, T, E> {
         DurableRunRef {
             id,
@@ -816,7 +804,7 @@ impl<In, T> GraphRunRef<In, T> {
         RunId::Workflow(self.id.clone())
     }
 
-    /// A ref from the id alone with any phantom type parameters (for `DeferredCall::parse` of a `WorkflowById` call).
+    /// A ref from the id alone with any phantom type parameters (for a parsed `DeferredCall` of a `WorkflowById` call).
     pub(crate) fn of_id_any(id: WorkflowRunId) -> GraphRunRef<In, T> {
         GraphRunRef {
             id,
@@ -914,6 +902,9 @@ impl<In: DeserializeOwned + 'static, T: DeserializeOwned + 'static, E: StoredErr
     fn id(&self) -> &TaskRunId {
         &self.id
     }
+}
+
+impl<In, T, E> RerunSource for TaskRunRef<In, T, E> {
     fn rerun_task_name(&self) -> Option<&str> {
         self.task_name.as_deref()
     }
@@ -944,22 +935,17 @@ impl<In: DeserializeOwned + 'static, T: DeserializeOwned + 'static, E: StoredErr
     fn id(&self) -> &WorkflowRunId {
         &self.id
     }
-    fn rerun_workflow_target(
-        &self,
-    ) -> Option<(&str, u16, horsies_core::definitions::WorkflowForm)> {
+}
+
+impl<In, T, E> RerunSource for DurableRunRef<In, T, E> {
+    fn rerun_workflow_target(&self) -> Option<(&str, u16, WorkflowForm)> {
         self.workflow_name
             .as_deref()
             .zip(self.workflow_version)
-            .map(|(name, version)| {
-                (
-                    name,
-                    version,
-                    horsies_core::definitions::WorkflowForm::DurableFunction,
-                )
-            })
+            .map(|(name, version)| (name, version, WorkflowForm::DurableFunction))
     }
-    fn rerun_workflow_form(&self) -> Option<horsies_core::definitions::WorkflowForm> {
-        Some(horsies_core::definitions::WorkflowForm::DurableFunction)
+    fn rerun_workflow_form(&self) -> Option<WorkflowForm> {
+        Some(WorkflowForm::DurableFunction)
     }
 }
 
@@ -986,22 +972,17 @@ impl<In: DeserializeOwned + 'static, T: DeserializeOwned + 'static> RunRef for G
     fn id(&self) -> &WorkflowRunId {
         &self.id
     }
-    fn rerun_workflow_target(
-        &self,
-    ) -> Option<(&str, u16, horsies_core::definitions::WorkflowForm)> {
+}
+
+impl<In, T> RerunSource for GraphRunRef<In, T> {
+    fn rerun_workflow_target(&self) -> Option<(&str, u16, WorkflowForm)> {
         self.workflow_name
             .as_deref()
             .zip(self.workflow_version)
-            .map(|(name, version)| {
-                (
-                    name,
-                    version,
-                    horsies_core::definitions::WorkflowForm::Graph,
-                )
-            })
+            .map(|(name, version)| (name, version, WorkflowForm::Graph))
     }
-    fn rerun_workflow_form(&self) -> Option<horsies_core::definitions::WorkflowForm> {
-        Some(horsies_core::definitions::WorkflowForm::Graph)
+    fn rerun_workflow_form(&self) -> Option<WorkflowForm> {
+        Some(WorkflowForm::Graph)
     }
 }
 

@@ -321,7 +321,7 @@ macro_rules! async_program {
                         label: value.name.clone(),
                     };
                     match value.kind.as_str() {
-                        "complete" => match ctx.run_step(SettleStep::call(label)).await {
+                        "complete" => match ctx.run_step(SettleStep::step_call(label)).await {
                             Ok(_) => Ok(Settled { name: value.name }),
                             Err(failure) => Err(failure.into()),
                         },
@@ -330,7 +330,7 @@ macro_rules! async_program {
                             reason: FROZEN_REASON.to_owned(),
                         }
                         .into()),
-                        "exhaust" => match ctx.run_step(FlakyStep::call(label)).await {
+                        "exhaust" => match ctx.run_step(FlakyStep::step_call(label)).await {
                             Ok(_) => Ok(Settled { name: value.name }),
                             Err(failure) => Err(failure.into()),
                         },
@@ -442,7 +442,7 @@ macro_rules! async_program {
                         batch_id: value.batch_id,
                         ends,
                     };
-                    ctx.run_step(RecordSettlement::call(settlement.clone()))
+                    ctx.run_step(RecordSettlement::step_call(settlement.clone()))
                         .await?;
                     Ok(settlement)
                 }
@@ -630,7 +630,7 @@ pub mod shared_thread {
                 label: value.name.clone(),
             };
             match value.kind.as_str() {
-                "complete" => match ctx.run_step(SettleStep::call(label)) {
+                "complete" => match ctx.run_step(SettleStep::step_call(label)) {
                     Ok(_) => Ok(Settled { name: value.name }),
                     Err(failure) => Err(failure.into()),
                 },
@@ -639,7 +639,7 @@ pub mod shared_thread {
                     reason: FROZEN_REASON.to_owned(),
                 }
                 .into()),
-                "exhaust" => match ctx.run_step(FlakyStep::call(label)) {
+                "exhaust" => match ctx.run_step(FlakyStep::step_call(label)) {
                     Ok(_) => Ok(Settled { name: value.name }),
                     Err(failure) => Err(failure.into()),
                 },
@@ -734,7 +734,7 @@ pub mod shared_thread {
                 batch_id: value.batch_id,
                 ends,
             };
-            ctx.run_step(RecordSettlement::call(settlement.clone()))?;
+            ctx.run_step(RecordSettlement::step_call(settlement.clone()))?;
             Ok(settlement)
         }
     }

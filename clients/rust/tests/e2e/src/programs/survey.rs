@@ -229,7 +229,7 @@ impl DurableFunction for ReportSites {
     async fn run(ctx: WorkflowContext, input: ReportIn) -> Result<Report, RunStop<NoError>> {
         let read_here = lineage(ctx.origin(), ctx.root_origin());
         let filed = ctx
-            .run_step(FileReport::call(ReportIn {
+            .run_step(FileReport::step_call(ReportIn {
                 survey_id: input.survey_id,
                 sites: input.sites,
                 read_by: with_reader(input.read_by, read_here),

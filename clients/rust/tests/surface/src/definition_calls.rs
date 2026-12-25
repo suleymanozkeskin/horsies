@@ -174,7 +174,7 @@ pub fn lost_and_deferred(text: &str) {
     let lost_reconcile = Reconcile::parse_lost_start(text);
     let lost_batch = Batch::parse_lost_start(text);
     let any: Result<OutcomeUnknown<EncodedValue>, InvalidCall> = OutcomeUnknown::parse(text);
-    let deferred: Result<DeferredCall<EncodedValue>, InvalidCall> = DeferredCall::parse(text);
+    let deferred: Result<DeferredCall<EncodedValue>, InvalidCall> = text.parse::<DeferredCall>();
     if let Ok(lost) = any {
         let _ = (lost.to_text(), lost.new_runs);
     }

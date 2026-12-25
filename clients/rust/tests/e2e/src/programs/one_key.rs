@@ -126,7 +126,7 @@ macro_rules! async_program {
                     ctx: WorkflowContext,
                     input: WorkIn,
                 ) -> Result<FlowOut, RunStop<NoError>> {
-                    match ctx.run_step(Work::call(input)).await {
+                    match ctx.run_step(Work::step_call(input)).await {
                         Ok(done) => Ok(FlowOut {
                             reference: done.reference,
                         }),

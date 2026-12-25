@@ -181,11 +181,11 @@ macro_rules! async_program {
                 }
 
                 async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
-                    match ctx.run_step(Payout::call(value.clone())).await {
+                    match ctx.run_step(Payout::step_call(value.clone())).await {
                         Ok(_) => {}
                         Err(failure) => return Err(failure.into()),
                     }
-                    match ctx.run_step(Close::call(value)).await {
+                    match ctx.run_step(Close::step_call(value)).await {
                         Ok(done) => Ok(done),
                         Err(failure) => Err(failure.into()),
                     }
@@ -395,11 +395,11 @@ pub mod shared_thread {
         }
 
         fn run(ctx: blocking::WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
-            match ctx.run_step(Payout::call(value.clone())) {
+            match ctx.run_step(Payout::step_call(value.clone())) {
                 Ok(_) => {}
                 Err(failure) => return Err(failure.into()),
             }
-            match ctx.run_step(Close::call(value)) {
+            match ctx.run_step(Close::step_call(value)) {
                 Ok(done) => Ok(done),
                 Err(failure) => Err(failure.into()),
             }

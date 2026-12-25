@@ -210,13 +210,16 @@ impl DurableFunction for PassesItOn {
     async fn run(ctx: WorkflowContext, input: i64) -> Result<Self::Output, RunStop<NoError>> {
         let mut found = Vec::new();
         let mut note = |call: &str, page: &Nested| found.push((call.to_owned(), levels_of(page)));
-        let queued = ctx.run_step(Echoes::call(nested(MOST))).await?;
+        let queued = ctx.run_step(Echoes::step_call(nested(MOST))).await?;
         note("a queued step", &queued);
         let inline = ctx
             .run_inline_step(Echoes::inline_call(nested(MOST)))
             .await?;
         note("an inline step", &inline);
-        match ctx.run_step(Rejects::call(nested(MOST_IN_AN_ERROR))).await {
+        match ctx
+            .run_step(Rejects::step_call(nested(MOST_IN_AN_ERROR)))
+            .await
+        {
             Err(StepError::Failed(Rejected::Rejected { page })) => note("a declared error", &page),
             other => panic!("the step fails with its error: {other:?}"),
         }

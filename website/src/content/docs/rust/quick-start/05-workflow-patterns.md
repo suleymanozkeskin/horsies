@@ -143,7 +143,7 @@ impl DurableFunction for CollectionFlow {
     }
 
     async fn run(ctx: WorkflowContext, order_id: String) -> Result<String, RunStop<CollectionError>> {
-        let _reminder = ctx.run_step(SendReminder::call(order_id.clone())).await?;
+        let _reminder = ctx.run_step(SendReminder::step_call(order_id.clone())).await?;
         match ctx.wait(PAID.arrival(), Duration::from_secs(3_600)).await {
             BoundedWaitAnswer::Member(received) => {
                 ctx.reply(&received, ()).await;
@@ -188,8 +188,8 @@ impl DurableFunction for ParallelFlow {
     }
 
     async fn run(ctx: WorkflowContext, input: String) -> Result<i64, RunStop<TimeoutError>> {
-        let first = ctx.start_step(CheckStock::call(input.clone())).await;
-        let second = ctx.start_step(ReserveStock::call(input)).await;
+        let first = ctx.start_step(CheckStock::step_call(input.clone())).await;
+        let second = ctx.start_step(ReserveStock::step_call(input)).await;
         match ctx.wait_all_until((first, second), Duration::from_secs(300)).await {
             BoundedWaitAnswer::TimeReached(_) => Err(TimeoutError::TooSlow.into()),
             BoundedWaitAnswer::Member((left, right)) => Ok(left? + right?),

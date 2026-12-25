@@ -8,14 +8,14 @@ use std::time::Duration;
 
 use horsies::{
     AttemptEnd, AttemptEndCode, AttemptFacts, BuiltInCode, CallAnswer, CheckProblemCode, Client,
-    CodecContext, CommandOutcome, Config, Database, Decoded, DurableFunction, DurableFunctionCall,
-    DurableRunEndReason, DurableRunRef, EndHooksAnswer, EndRequestOutcome, FireOutcome, Graph,
-    LimitPlace, LiveCheckAnswer, NoError, NodeEndReason, OutboxCallReason, OutboxInstallOutcome,
-    PublishedWaitAnswer, QuarantineReason, Reason, ReasonCode, RefFact, RunningSteps, Schedule,
-    ScheduleCreateOutcome, ScheduleCreateReason, SchedulePattern, SendOutcome, SendReason,
-    SignalOutcome, StartOutcome, StartReason, StepError, StepFacts, StepKind, Task,
-    TaskRunEndReason, TaskRunId, ValueCodec, WaitError, WaitReadReason, WorkflowRunOpenCode,
-    WorkflowRunState,
+    CodecContext, CodecFailure, CommandOutcome, Config, Database, Decoded, DurableFunction,
+    DurableFunctionCall, DurableRunEndReason, DurableRunRef, EndHooksAnswer, EndRequestOutcome,
+    FireOutcome, Graph, LimitPlace, LiveCheckAnswer, NoError, NodeEndReason, OutboxCallReason,
+    OutboxInstallOutcome, PublishedWaitAnswer, QuarantineReason, Reason, ReasonCode, RefFact,
+    RunningSteps, Schedule, ScheduleCreateOutcome, ScheduleCreateReason, SchedulePattern,
+    SendOutcome, SendReason, SignalOutcome, StartOutcome, StartReason, StepError, StepFacts,
+    StepKind, Task, TaskRunEndReason, TaskRunId, ValueCodec, WaitError, WaitReadReason,
+    WorkflowRunOpenCode, WorkflowRunState,
 };
 use horsies_core::text_forms::TaskRunIdText;
 use horsies_e2e::flt_helpers::start_run;
@@ -226,16 +226,17 @@ async fn surface_codes_step_refusals_and_oversized_values() {
 struct RefusingCodec;
 
 impl ValueCodec for RefusingCodec {
-    fn encode(&self, data: &[u8], _context: &CodecContext) -> Vec<u8> {
-        assert!(
-            !data.windows(9).any(|window| window == b"REFUSE_ME"),
-            "the test codec refuses the value"
-        );
-        data.to_vec()
+    fn encode(&self, data: &[u8], _context: &CodecContext) -> Result<Vec<u8>, CodecFailure> {
+        match data.windows(9).any(|window| window == b"REFUSE_ME") {
+            true => Err(CodecFailure {
+                message: "the test codec refuses the value".to_owned(),
+            }),
+            false => Ok(data.to_vec()),
+        }
     }
 
-    fn decode(&self, data: &[u8], _context: &CodecContext) -> Decoded {
-        Decoded::Bytes(data.to_vec())
+    fn decode(&self, data: &[u8], _context: &CodecContext) -> Result<Decoded, CodecFailure> {
+        Ok(Decoded::Bytes(data.to_vec()))
     }
 }
 

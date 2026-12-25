@@ -97,7 +97,7 @@ impl DurableFunction for PauseCallFlow {
     }
     async fn run(ctx: WorkflowContext, input: i64) -> Result<i64, RunStop<NoError>> {
         ctx.sleep(Duration::from_secs(300)).await;
-        match ctx.run_step(PausedStepTask::call(input)).await {
+        match ctx.run_step(PausedStepTask::step_call(input)).await {
             Ok(value) => Ok(value),
             Err(_) => Ok(-1),
         }

@@ -266,7 +266,7 @@ macro_rules! async_program {
                     ctx: WorkflowContext,
                     value: DayRef,
                 ) -> Result<CleanedUp, RunStop<NoError>> {
-                    match ctx.run_step(CleanupStep::call(value)).await {
+                    match ctx.run_step(CleanupStep::step_call(value)).await {
                         Ok(done) => Ok(done),
                         Err(failure) => Err(failure.into()),
                     }
@@ -339,7 +339,7 @@ macro_rules! async_program {
                         panic!("start rollup: {reason:?}");
                     }
                     match ctx
-                        .run_step(MarkSent::call(DayRef {
+                        .run_step(MarkSent::step_call(DayRef {
                             day: value.day.clone(),
                         }))
                         .await
@@ -543,7 +543,7 @@ pub mod shared_thread {
             ctx: blocking::WorkflowContext,
             value: DayRef,
         ) -> Result<CleanedUp, RunStop<NoError>> {
-            match ctx.run_step(CleanupStep::call(value)) {
+            match ctx.run_step(CleanupStep::step_call(value)) {
                 Ok(done) => Ok(done),
                 Err(failure) => Err(failure.into()),
             }
@@ -611,7 +611,7 @@ pub mod shared_thread {
             if let Err(reason) = started {
                 panic!("start rollup: {reason:?}");
             }
-            match ctx.run_step(MarkSent::call(DayRef {
+            match ctx.run_step(MarkSent::step_call(DayRef {
                 day: value.day.clone(),
             })) {
                 Ok(_) => Ok(Digested { day: value.day }),

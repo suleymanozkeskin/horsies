@@ -45,7 +45,7 @@ use crate::context::{
 };
 use crate::context_answers::{wait_all_answer, wait_first_answer};
 use crate::definitions::{
-    DatabaseStepCall, EndHook, HorsiesError, InlineStepCall, PublishedValue, TaskCall, Value,
+    DatabaseStepCall, EndHook, HorsiesError, InlineStepCall, PublishedValue, StepCall, Value,
 };
 use crate::error_codec::{EndReasonWire, EndWire};
 use crate::json_values::{json_bytes_of, value_of_json};
@@ -664,19 +664,11 @@ fn candidates_of_list<In, T, E>(
 
 fn build_task_step_request<In: Value, T, E>(
     inner: &DurableInner,
-    call: &TaskCall<In, T, E>,
+    call: &StepCall<In, T, E>,
     hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
 ) -> Result<DurableTaskRequest, InvalidCall> {
     let name = CallName::Send;
     let options = call.options();
-    if options.delay.is_some() || options.queue.is_some() || options.retention.is_some() {
-        return Err(crate::wire::invalid_call(
-            name,
-            InvalidCallCode::InputRefused,
-            "call",
-            "a delay, a queue and a retention are refused on a workflow step",
-        ));
-    }
     let plain_input = call.encoded_input().clone().map_err(|cause| {
         crate::wire::invalid_call(name, InvalidCallCode::InputRefused, "input", cause)
     })?;
@@ -708,7 +700,7 @@ fn build_task_step_request<In: Value, T, E>(
 
 pub(crate) async fn run_step<In: Value, T: Value, E: HorsiesError>(
     inner: &DurableInner,
-    call: TaskCall<In, T, E>,
+    call: StepCall<In, T, E>,
     hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
 ) -> Result<T, StepError<E>> {
     let request = build_task_step_request(inner, &call, hooks)
@@ -721,7 +713,7 @@ pub(crate) async fn run_step<In: Value, T: Value, E: HorsiesError>(
 
 pub(crate) async fn start_step<In: Value, T: Value, E: HorsiesError>(
     inner: &DurableInner,
-    call: TaskCall<In, T, E>,
+    call: StepCall<In, T, E>,
     hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
 ) -> Pending<Result<T, StepError<E>>> {
     let request = build_task_step_request(inner, &call, hooks)

@@ -369,8 +369,8 @@ macro_rules! async_program {
                         name: input.name.clone(),
                         host: host.clone(),
                     };
-                    let schema = ctx.start_step(CreateSchema::call(step.clone())).await;
-                    let seed = ctx.start_step(SeedData::call(step)).await;
+                    let schema = ctx.start_step(CreateSchema::step_call(step.clone())).await;
+                    let seed = ctx.start_step(SeedData::step_call(step)).await;
                     let (schema_end, seed_end) = ctx.wait_all((schema, seed)).await;
                     schema_end?;
                     seed_end?;
@@ -475,7 +475,7 @@ macro_rules! async_program {
                     .await?;
                     ctx.publish(PHASE, PHASE_PROVISIONED.to_owned()).await;
                     ctx.sleep(NOTIFY_SLEEP).await;
-                    ctx.run_step(NotifyOwner::call(tenant)).await?;
+                    ctx.run_step(NotifyOwner::step_call(tenant)).await?;
                     Ok(Onboarded {
                         tenant_id: input.tenant_id,
                         services: input.services,
@@ -712,8 +712,8 @@ pub mod shared_thread {
                 name: input.name.clone(),
                 host: host.clone(),
             };
-            let schema = ctx.start_step(CreateSchema::call(step.clone()));
-            let seed = ctx.start_step(SeedData::call(step));
+            let schema = ctx.start_step(CreateSchema::step_call(step.clone()));
+            let seed = ctx.start_step(SeedData::step_call(step));
             let (schema_end, seed_end) = ctx.wait_all((schema, seed));
             schema_end?;
             seed_end?;
@@ -814,7 +814,7 @@ pub mod shared_thread {
             }))?;
             ctx.publish(PHASE, PHASE_PROVISIONED.to_owned());
             ctx.sleep(NOTIFY_SLEEP);
-            ctx.run_step(NotifyOwner::call(tenant))?;
+            ctx.run_step(NotifyOwner::step_call(tenant))?;
             Ok(Onboarded {
                 tenant_id: input.tenant_id,
                 services: input.services,

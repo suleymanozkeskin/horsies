@@ -248,8 +248,8 @@ macro_rules! async_program {
                     let label = Label {
                         label: value.campaign_id.clone(),
                     };
-                    let first = ctx.start_step(RaceA::call(label.clone())).await;
-                    let second = ctx.start_step(RaceB::call(label)).await;
+                    let first = ctx.start_step(RaceA::step_call(label.clone())).await;
+                    let second = ctx.start_step(RaceB::step_call(label)).await;
                     let _first_ended = ctx.wait_first((first, second), WORKFLOW_DEADLINE).await;
                     Ok(Launched {
                         campaign_id: value.campaign_id,
@@ -317,7 +317,7 @@ macro_rules! async_program {
                 }
 
                 async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
-                    Ok(ctx.run_step(WaveStep::call(value)).await?)
+                    Ok(ctx.run_step(WaveStep::step_call(value)).await?)
                 }
             }
 
@@ -336,7 +336,7 @@ macro_rules! async_program {
                 }
 
                 async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
-                    Ok(ctx.run_step(WaveStep::call(value)).await?)
+                    Ok(ctx.run_step(WaveStep::step_call(value)).await?)
                 }
             }
 
@@ -448,12 +448,12 @@ macro_rules! async_program {
                         .await;
                     // `side` is open when the body returns: nothing waits for it.
                     let _side = ctx
-                        .start_step(SideStep::call(Label {
+                        .start_step(SideStep::step_call(Label {
                             label: value.campaign_id.clone(),
                         }))
                         .await;
                     let _announced = ctx
-                        .run_step(AnnounceStep::call(Label {
+                        .run_step(AnnounceStep::step_call(Label {
                             label: value.campaign_id.clone(),
                         }))
                         .await?;

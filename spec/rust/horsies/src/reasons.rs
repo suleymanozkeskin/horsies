@@ -448,6 +448,24 @@ pub trait CodeSet:
     fn catalog(self) -> Self::Catalog;
 }
 
+/// A code that a call cannot give: the core gave a code that the exact code set of the call does not list. It is a
+/// defect of the core or of the model, never an answer of the call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CodeOutsideSet {
+    /// The code that the core gave.
+    pub code: ReasonCode,
+    /// The exact code set that does not list it.
+    pub set: &'static str,
+}
+
+impl fmt::Display for CodeOutsideSet {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        unimplemented!("API design crate")
+    }
+}
+
+impl std::error::Error for CodeOutsideSet {}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // The three infrastructure kinds
 // ---------------------------------------------------------------------------------------------------------------------

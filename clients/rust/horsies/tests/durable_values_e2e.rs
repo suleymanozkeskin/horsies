@@ -194,7 +194,7 @@ impl DurableFunction for Writes {
 
     async fn run(ctx: WorkflowContext, input: Writing) -> Result<Self::Output, RunStop<NoError>> {
         match input {
-            Writing::StepOutput => match ctx.run_step(Ratio::call((0, 0))).await {
+            Writing::StepOutput => match ctx.run_step(Ratio::step_call((0, 0))).await {
                 Ok(value) => Ok(Ok(format!("completed {value:?}"))),
                 Err(StepError::NotCompleted(failure)) => {
                     Ok(Ok(horsies::Reason::code(&failure.reason).text().to_owned()))
@@ -547,7 +547,7 @@ impl DurableFunction for NoValue {
     }
 
     async fn run(ctx: WorkflowContext, input: i64) -> Result<(), RunStop<NoError>> {
-        let () = ctx.run_step(Notes::call(input)).await?;
+        let () = ctx.run_step(Notes::step_call(input)).await?;
         Ok(())
     }
 }

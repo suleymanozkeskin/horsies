@@ -1,5 +1,5 @@
 //! Reads the stored text of a lost write back into its `Maybe…` (`parse_lost_send`, `parse_lost_start`,
-//! `parse_lost_call`). The text is the core's text of the lost call; the run ids come from the core's record of it.
+//! `LostCall::from_str`). The text is the core's text of the lost call; the run ids come from the core's record of it.
 
 use horsies_core::catalog::InvalidCallCode as CoreInvalidCallCode;
 use horsies_core::definitions::WorkflowForm;
@@ -82,7 +82,7 @@ fn task_runs(repeat: &Repeat) -> Vec<TaskRunId> {
         .map(|run| match run {
             RunId::Task(id) => id,
             RunId::Workflow(id) => crate::link::defect(
-                "parse_lost_call".to_owned(),
+                "LostCall::from_str".to_owned(),
                 format!("the lost task call names the workflow run {id}"),
             ),
         })
@@ -465,7 +465,7 @@ fn first_of(runs: Vec<horsies_core::refusal::TaskRunId>) -> TaskRunId {
     match runs.into_iter().next() {
         Some(id) => task_run_of(id),
         None => crate::link::defect(
-            "parse_lost_call".to_owned(),
+            "LostCall::from_str".to_owned(),
             "the lost call names no run".to_owned(),
         ),
     }
@@ -477,7 +477,7 @@ fn first_workflow_of(
     match runs.into_iter().next() {
         Some(id) => id,
         None => crate::link::defect(
-            "parse_lost_call".to_owned(),
+            "LostCall::from_str".to_owned(),
             "the lost call names no run".to_owned(),
         ),
     }

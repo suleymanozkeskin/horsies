@@ -440,7 +440,7 @@ pub enum AnyRunRef {
 impl serde::Serialize for AnyRunRef {}
 impl<'de> serde::Deserialize<'de> for AnyRunRef {}
 
-/// A stored lost call read back by [`parse_lost_call`], with its values encoded: one variant per repeatable write.
+/// A stored lost call read back by `text.parse::<LostCall>()`, with its values encoded: one variant per repeatable write.
 #[derive(Debug, Clone)]
 pub enum LostCall {
     Send(MaybeSent<EncodedTaskRunRef>),
@@ -455,10 +455,13 @@ pub enum LostCall {
     RerunGraph(MaybeRerun<EncodedGraphRunRef>),
 }
 
-/// Reads the stored text of any lost call that `repeat` takes (`maybe.to_text()`), its values encoded. A send or a
-/// start of a known definition reads typed with `Task::parse_lost_send` or `DurableFunction::parse_lost_start`.
-pub fn parse_lost_call(text: &str) -> Result<LostCall, InvalidCall<ParseInvalid>> {
-    unimplemented!("API design crate")
+impl std::str::FromStr for LostCall {
+    type Err = InvalidCall<ParseInvalid>;
+    /// Reads the stored text of any lost call that `repeat` takes (`maybe.to_text()`), its values encoded. A send or a
+    /// start of a known definition reads typed with `Task::parse_lost_send` or `DurableFunction::parse_lost_start`.
+    fn from_str(text: &str) -> Result<LostCall, InvalidCall<ParseInvalid>> {
+        unimplemented!("API design crate")
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -489,7 +492,7 @@ pub struct RerunOnCommit<R> {
 /// A held call: a call that horsies applies after the caller's commit. Each held verb has its own deferred-call
 /// type, and `app.call_answer(&call)` gives that verb's flat outcome of the apply (`ApplyOutcome`): the apply
 /// happened, nothing was written (its `Not…` reasons), or no call can tell (`Maybe…` with [`OutcomeUnknowable`]).
-/// `to_string()` gives the text to store; [`DeferredCall::parse`] reads it back. Sealed: only horsies makes a held
+/// `to_string()` gives the text to store; `text.parse::<DeferredCall>()` reads it back. Sealed: only horsies makes a held
 /// call.
 // One deferred-call type per held verb; `parse` gives their closed union.
 // One associated type, the flat outcome of the apply, replaces `Answer` and `Failure`.
@@ -612,7 +615,7 @@ impl EncodedWorkflowRunRef {
     }
 }
 
-/// A stored held call read back by [`DeferredCall::parse`], with its values encoded: one variant per held verb (a
+/// A stored held call read back by `text.parse::<DeferredCall>()`, with its values encoded: one variant per held verb (a
 /// rerun by the kind of its source run). `app.call_answer(&call)` on the inner value gives that verb's answers.
 #[derive(Debug, Clone)]
 pub enum DeferredCall {
@@ -632,10 +635,11 @@ pub enum DeferredCall {
     RerunKeyedWorkflow(DeferredRerunKeyed<EncodedWorkflowRunRef>),
 }
 
-impl DeferredCall {
+impl std::str::FromStr for DeferredCall {
+    type Err = InvalidCall<ParseDeferredInvalid>;
     /// Reads a stored held call; its values stay encoded. Refuses `TextFormMalformed`, `TextOfAnotherKind`,
     /// `TextFromNewerFormat`, `CallOfAnotherDatabase`.
-    pub fn parse(text: &str) -> Result<DeferredCall, InvalidCall<ParseDeferredInvalid>> {
+    fn from_str(text: &str) -> Result<DeferredCall, InvalidCall<ParseDeferredInvalid>> {
         unimplemented!("API design crate")
     }
 }

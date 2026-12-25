@@ -154,7 +154,7 @@ impl DurableFunction for Checkout {
     }
 
     async fn run(ctx: WorkflowContext, input: OrderIn) -> Result<Charged, RunStop<NoError>> {
-        match ctx.run_step(CheckoutStep::call(input)).await {
+        match ctx.run_step(CheckoutStep::step_call(input)).await {
             Ok(done) => Ok(done),
             Err(failure) => Err(failure.into()),
         }
