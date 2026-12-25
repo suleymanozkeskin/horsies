@@ -100,6 +100,7 @@ The queue `reports` allows at most 2 attempts at once. The run limit `exports` a
 import asyncio
 import os
 from datetime import timedelta
+from typing import Never
 
 from horsies import (
     AsyncHorsies,
@@ -114,6 +115,7 @@ from horsies import (
     ReaderRegistered,
     RunFilter,
     Sent,
+    TaskRunRef,
 )
 
 from app import DEFINITIONS
@@ -134,7 +136,7 @@ async def main() -> None:
             case other:
                 raise SystemExit(f"register refused: {other}")
 
-        runs = []
+        runs: list[TaskRunRef[Job, str, Never]] = []
         for number in range(4):
             match await app.send(build_report, Job(name=f"r{number}", seconds=3.0)):
                 case Sent(run):
