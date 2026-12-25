@@ -48,6 +48,8 @@ use crate::db::{
     WorkDeadline,
 };
 
+pub(crate) mod cut_outputs;
+
 static OUTPUT_CHECKOUT_TAG: TypedStatement =
     TypedStatement::new("output_chunks_checkout", "SELECT 1", &[]);
 

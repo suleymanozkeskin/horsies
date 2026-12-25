@@ -1,14 +1,14 @@
 // The attempts of a task run, drawn from the JSON examples that the core
 // writes (`test/server-views.ts`).
 
-import { render, screen, within } from '@testing-library/react';
+import { cleanup, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { attemptEndText, AttemptPanel, attemptsText, panelKey, phaseWords } from '@/components/views/attempt-panel';
+import { attemptEndText, AttemptPanel, attemptsText, outputCutWords, panelKey, phaseWords } from '@/components/views/attempt-panel';
 import { attemptPhases } from '@/lib/attempt-phases';
 import { instantMs } from '@/lib/time-text';
 import { completedTask, failedTask, runningTask } from '@/test/server-views';
-import type { TaskDetail } from '@/types/api';
+import type { Attempt, TaskDetail } from '@/types/api';
 
 const DUE_MS = instantMs(failedTask.run.due_at);
 /** The examples have fixed times: the drawing is made one hour after them. */
@@ -39,6 +39,22 @@ describe('the attempts of a task run', () => {
     expect(first!.textContent).toContain('running4.00s');
     expect(within(first!).getByLabelText('retried')).toBeTruthy();
     expect(within(rows().at(-1)!).getByLabelText('failed')).toBeTruthy();
+  });
+
+  it('say once for each attempt that its output was cut, and after which chunk', () => {
+    const cut = (attempt: Attempt, output_cut_after: number | null): Attempt => ({ ...attempt, output_cut_after });
+    const [first] = failedTask.attempts;
+    const uncut = failedTask.attempts.map(attempt => cut(attempt, null));
+    show({ ...failedTask, attempts: uncut });
+    expect(screen.queryByText(/output cut/)).toBeNull();
+    cleanup();
+
+    // A drain gave the first entry back: the same attempt goes on in the second one.
+    const given = { ...cut(first!, 8_412), status: { kind: 'released_at_drain' as const } };
+    show({ ...failedTask, attempts: [given, cut(first!, 8_412), ...uncut.slice(1)] });
+    expect(screen.getAllByText('output cut after chunk 8,412')).toHaveLength(1);
+    expect(outputCutWords(8_412).hint).toContain('The chunks up to 8,412 are stored');
+    expect(outputCutWords(0).words).toBe('output cut before the first chunk');
   });
 
   it('have the same phases in the strip, in the order of their time', () => {

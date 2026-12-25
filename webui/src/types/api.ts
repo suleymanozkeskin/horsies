@@ -352,6 +352,9 @@ export interface Attempt {
   exit_value: number | null;
   error_code: string | null;
   error_message: string | null;
+  /** The number of the last stored chunk of its live output, when the output was cut at its limit.
+   * 0: no chunk was stored. Null: the output was not cut. */
+  output_cut_after: number | null;
 }
 
 /** A published value as the server shows it. */

@@ -21,6 +21,7 @@ function attempt(facts: Partial<Attempt>): Attempt {
     exit_value: null,
     error_code: null,
     error_message: null,
+    output_cut_after: null,
     ...facts,
   };
 }

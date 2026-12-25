@@ -20,6 +20,7 @@ use uuid::Uuid;
 
 use crate::broker::ops::limit_list::ListedLimit;
 use crate::broker::ops::workflow_view::StepFacts;
+use crate::broker::output_chunks::cut_outputs::CutOutput;
 use crate::broker::registries::{PlaceReuse, PlaceReuseStart, RunLimitWhenFull, WorkflowForm};
 use crate::broker::schedules::{
     ScheduleFiringState, ScheduleOwner, ScheduleRecord, ScheduleTarget,
@@ -384,10 +385,14 @@ pub(crate) struct AttemptView {
     pub exit_value: Option<i32>,
     pub error_code: Option<String>,
     pub error_message: Option<String>,
+    /// The number of the last stored chunk of its live output, when the output was cut at its limit.
+    /// 0: no chunk was stored. Null: the output was not cut.
+    pub output_cut_after: Option<i32>,
 }
 
-impl From<&TaskRunAttemptEntry> for AttemptView {
-    fn from(entry: &TaskRunAttemptEntry) -> Self {
+impl AttemptView {
+    /// The view of `entry`, with its output in `cut` when it was cut there.
+    pub(crate) fn of(entry: &TaskRunAttemptEntry, cut: &[CutOutput]) -> Self {
         let status = match entry.status {
             TaskAttemptEntryStatus::Live(state) => AttemptStatusView::Live {
                 state: state.as_str(),
@@ -410,6 +415,10 @@ impl From<&TaskRunAttemptEntry> for AttemptView {
             exit_value: entry.exit_value,
             error_code: entry.error_code.clone(),
             error_message: entry.error_message.clone(),
+            output_cut_after: cut
+                .iter()
+                .find(|output| output.attempt == entry.attempt)
+                .map(|output| output.last_chunk),
         }
     }
 }

@@ -67,6 +67,7 @@ const retried: Attempt = {
   exit_value: null,
   error_code: 'TIMEOUT',
   error_message: 'the call timed out',
+  output_cut_after: null,
 };
 
 const completed: Attempt = {

@@ -4,7 +4,7 @@
 
 import type { ReactNode } from 'react';
 
-import { Ban, CircleCheck, CircleDot, CircleX, TimerOff, Undo2 } from 'lucide-react';
+import { Ban, CircleCheck, CircleDot, CircleX, Scissors, TimerOff, Undo2 } from 'lucide-react';
 
 import { Hint } from '@/components/ui/hint';
 import { LogAxis } from '@/components/views/log-axis';
@@ -122,6 +122,9 @@ function PhaseStrip({ attempts, phases, baseMs, endMs }: { attempts: Attempt[]; 
 
 // ---- the rows on the log axis ----
 
+/** Whether no later entry has the same attempt: a drain gives an attempt back, and it goes on in a new entry. */
+const isLastEntryOf = (attempts: Attempt[], entry: number): boolean => attempts.slice(entry + 1).every(({ attempt }) => attempt !== attempts[entry]!.attempt);
+
 /** The columns of the rows: the attempt, the phase, and its bar. */
 const COLUMNS = 'grid grid-cols-[2.25rem_4.75rem_minmax(0,1fr)] items-center gap-x-2';
 
@@ -148,6 +151,26 @@ function PhaseRow({ phase, attempt, domain, baseMs, lead }: { phase: Phase; atte
   );
 }
 
+/** What an operator sees of an output that was cut: where, and what is lost. */
+export function outputCutWords(lastChunk: number): { words: string; hint: string } {
+  const chunk = lastChunk.toLocaleString('en-US');
+  const stored = lastChunk === 0 ? 'No chunk is stored.' : `The chunks up to ${chunk} are stored, later ones are not.`;
+  return {
+    words: lastChunk === 0 ? 'output cut before the first chunk' : `output cut after chunk ${chunk}`,
+    hint: `The live output of this attempt reached the limit of its task. ${stored} The body went on.`,
+  };
+}
+
+function OutputCutMark({ lastChunk }: { lastChunk: number }): ReactNode {
+  const { words, hint } = outputCutWords(lastChunk);
+  return (
+    <Hint text={hint} className="ml-11 inline-flex items-center gap-1 text-warning-dark">
+      <Scissors className="size-3 shrink-0" aria-hidden />
+      {words}
+    </Hint>
+  );
+}
+
 function AttemptRows({ attempts, phases, domain, baseMs }: { attempts: Attempt[]; phases: Phase[]; domain: LogDomain; baseMs: number }): ReactNode {
   return (
     <ol className="flex flex-col gap-1.5 text-xs" aria-label="Attempts">
@@ -165,6 +188,7 @@ function AttemptRows({ attempts, phases, domain, baseMs }: { attempts: Attempt[]
             {own.map((phase, place) => (
               <PhaseRow key={phase.kind} phase={phase} attempt={attempt} domain={domain} baseMs={baseMs} lead={place === 0 && mark} />
             ))}
+            {attempt.output_cut_after !== null && isLastEntryOf(attempts, entry) && <OutputCutMark lastChunk={attempt.output_cut_after} />}
           </li>
         );
       })}

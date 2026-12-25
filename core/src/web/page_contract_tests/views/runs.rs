@@ -95,12 +95,14 @@ fn ended_attempt(attempt: i16, status: AttemptStatusView) -> AttemptView {
         exit_value: None,
         error_code: None,
         error_message: None,
+        output_cut_after: None,
     }
 }
 
 fn retried_attempt() -> AttemptView {
     AttemptView {
         retry_due_at: Some(at_second(20)),
+        output_cut_after: Some(8_412),
         error_code: Some("TASK_TIMEOUT".to_owned()),
         error_message: Some("the attempt passed its timeout of 30 s".to_owned()),
         ..ended_attempt(1, AttemptStatusView::Superseded)
