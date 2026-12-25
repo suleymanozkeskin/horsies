@@ -54,6 +54,13 @@ pub async fn attempt_calls(attempt: &Attempt) -> Result<String, AttemptStop<NoEr
     ))
 }
 
+/// The wait of a task body for its stop request, and the end of the attempt that follows it.
+pub async fn attempt_stop(attempt: &Attempt) -> AttemptStop<NoError> {
+    let stop = attempt.wait_stop_request().await;
+    read((stop.cause, stop.requested_at));
+    stop.into()
+}
+
 /// The writes of the no-wait app that make runs. A keyed write may return its `Maybe…` from the body.
 pub async fn no_wait_new_runs(attempt: &Attempt, order: Order) -> Result<(), AttemptStop<NoError>> {
     let app = attempt.app();
