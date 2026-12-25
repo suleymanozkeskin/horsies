@@ -58,7 +58,8 @@ use crate::core::history::partitions::session_timeouts::{
 use crate::core::history::periods::{first_day_of_range, sql_days};
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, PartitionDdl, PartitionDdlBound, PooledConnection,
-    SqlIdentifier, StatementFailure, TypedStatement, WorkDeadline, WORST_END_AFTER_DEADLINE,
+    SqlIdentifier, StatementFailure, TypedStatement, WorkDeadline, HORSIES_SCHEMA,
+    WORST_END_AFTER_DEADLINE,
 };
 
 /// Default upper bound on feed drop decision calls per pass when the caller
