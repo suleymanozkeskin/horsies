@@ -110,6 +110,14 @@ match started {
 - A held signal to the run arrives after the commit. The run can be at work by then. A signal that comes before the run waits for it stays in the buffer of the run.
 - There is no answer to read later: the commit decides. When the connection is lost at the `COMMIT`, keep the run and read `app.state(&run)`: `Ok(..)` means that the transaction committed. `RunNotFoundMayStillCommit` means that no commit is visible yet: the transaction is open, or it rolled back. `RunNotFound` means that the run never exists.
 
+## Isolation Level
+
+The calls run in your transaction, so they take its isolation level. Begin it at READ COMMITTED, the default of PostgreSQL. horsies sets the level of its own transactions itself.
+
+At REPEATABLE READ or SERIALIZABLE, PostgreSQL can refuse a call with the SQLSTATE `40001`, when another transaction changed a row that the call needs. The call then gives `CallerTransactionFailed`. Roll back and run the whole transaction again.
+
+`horsies check --live` gives the finding `SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED` when a transaction that names no level gets another one.
+
 ## Separate App Database and Outbox
 
 `Config::app_database(AppDatabase::new("billing", url, RelayWake::ListenOnDatabaseUrl))` declares a second database.

@@ -220,6 +220,7 @@ impl CheckProblemCode {
             C::AppImportRaised => K::Import,
             C::IdleTransactionTimeoutNotBelowWakeUpTimeLimit
             | C::SynchronousReplicationOff
+            | C::ServerDefaultIsolationNotReadCommitted
             | C::IdleTransactionTimeoutOff
             | C::ServerConnectionLimitUnreadable => K::ServerSetting,
             C::WaitingWorkOnUnservedRoute
@@ -361,6 +362,7 @@ impl CheckProblemCode {
             CheckProblemCode::EndHookTargetMaximumReached => CheckOrigin::Live,
             CheckProblemCode::ChildProcessExitNotSeen => CheckOrigin::Live,
             CheckProblemCode::SynchronousReplicationOff => CheckOrigin::Live,
+            CheckProblemCode::ServerDefaultIsolationNotReadCommitted => CheckOrigin::Live,
             CheckProblemCode::IdleTransactionTimeoutOff => CheckOrigin::Live,
             CheckProblemCode::IdleTransactionTimeoutNotBelowWakeUpTimeLimit => CheckOrigin::Live,
             CheckProblemCode::SharedLockTableSmallForBatches => CheckOrigin::Live,

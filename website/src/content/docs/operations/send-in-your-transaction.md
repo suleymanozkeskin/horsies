@@ -84,6 +84,14 @@ async with conn.transaction():
 - A delay and a relative deadline count from the time of the call.
 - There is no answer to read later: the commit decides. When the connection is lost at your `COMMIT`, keep the `run` and read `app.state(run)`: `Found` means that the transaction committed. `RunNotFoundMayStillCommit` means that no commit is visible yet: the transaction is open, or it rolled back. `RunNotFound` means that the run never exists.
 
+## Isolation Level
+
+The calls run in your transaction, so they take its isolation level. Begin it at READ COMMITTED, the default of PostgreSQL. horsies sets the level of its own transactions itself.
+
+At REPEATABLE READ or SERIALIZABLE, PostgreSQL can refuse a call with the SQLSTATE `40001`, when another transaction changed a row that the call needs. The call then gives `NotSent(CallerTransactionFailed)`, or the same reason of its own outcome. Roll back and run the whole transaction again.
+
+`horsies check --live` gives the finding `SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED` when a transaction that names no level gets another one.
+
 ## Example: The Order and Its Receipt Commit Together
 
 `place_order` inserts an order and sends the task that issues the receipt, in one transaction. `place_order_once` sends with a key, which is held, and reads the answer after the commit.
@@ -149,7 +157,6 @@ import psycopg
 
 from horsies import (
     AsyncHorsies,
-    Completed,
     Database,
     Err,
     NotSent,
