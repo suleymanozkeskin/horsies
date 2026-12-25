@@ -39,17 +39,17 @@ before you upgrade a 0.8 deployment.
 - **Outcomes are facts.** A write gives one of three facts: it happened
   (`Sent`, `Started`, `Signaled`, `Rerun`), it did not happen and nothing
   will be written (`NotSent`), or it may have happened because the reply was
-  lost (`MaybeSent`). A `Maybe...` outcome is repaired, never repeated
-  blind. A reason has a closed code and a `retry` value that says what must
+  lost (`MaybeSent`). In 0.8.2 both were `ENQUEUE_FAILED`. A `Maybe...`
+  outcome is repaired, never repeated blind. A reason has a closed code and a `retry` value that says what must
   change before a second try can work. A keyed call that lost its reply is
   safe to make again (`SAME_CALL_AGAIN`). An unkeyed send, start, signal or
   rerun is repaired only by `app.repeat(maybe)`, which keeps the run id
   (`ONLY_AS_REPEAT`). A command, a schedule write and a schedule fire set a
   state: the same call again is safe, and its answer shows whether the first
-  call was applied (`SAME_CALL_READS_THE_STATE`).
-  `why` of a `LostReply` names the case: the reply was lost, or a repeat was
-  refused while the first call can still arrive (`final_from` is the time
-  from which a repeat gives the final answer) or still runs.
+  call was applied (`SAME_CALL_READS_THE_STATE`). `why` of a `LostReply`
+  names the case: the reply was lost, or a repeat was refused while the first
+  call can still arrive (`final_from` is the time from which a repeat gives
+  the final answer) or still runs.
 - **Declared errors.** A task declares its expected failures as error types
   with a code (Python `horsies.Error` with `code=`, TypeScript
   `defineError`, Rust `#[derive(HorsiesError)]`). A task body returns
