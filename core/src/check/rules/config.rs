@@ -288,8 +288,7 @@ fn add_setting_problems(refusals: &[WorkerSettingRefused], sites: &ConfigSites, 
             | WorkerSettingField::Queue { .. }
             | WorkerSettingField::LaunchCommand
             | WorkerSettingField::PreloadCommand
-            | WorkerSettingField::Cluster(_)
-            | WorkerSettingField::MetricsPort => &sites.worker,
+            | WorkerSettingField::Cluster(_) => &sites.worker,
         };
         found.add(
             worker_setting_code(refused.cause),

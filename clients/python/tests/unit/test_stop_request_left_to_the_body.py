@@ -53,6 +53,11 @@ def gives_the_method_to_its_loop(attempt: Attempt, rounds: int) -> TaskResult[in
     return horsies.Ok(rounds)
 
 
+async def waits_for_the_stop_request(attempt: horsies.AsyncAttempt, rounds: int) -> TaskResult[int]:
+    _ = rounds
+    return await attempt.wait_stop_request()
+
+
 _LOOPS: dict[str, Callable[[Attempt, int], int]] = {'plain': lambda attempt, rounds: rounds}
 
 
@@ -81,6 +86,16 @@ def test_a_body_that_gives_its_attempt_away_is_a_finding_that_says_so() -> None:
 @pytest.mark.parametrize('body', [asks_in_its_loop, asks_in_a_function_of_the_module, gives_the_method_to_its_loop])
 def test_a_body_that_asks_for_the_stop_request_has_no_finding(body: Callable[[Attempt, int], TaskResult[int]]) -> None:
     assert _findings(_left_to_the_body(f'srl_{body.__name__}', body)) == []
+
+
+def test_an_async_body_that_waits_for_the_stop_request_has_no_finding() -> None:
+    task = horsies.task(
+        'srl_waits',
+        execution=horsies.Execution.ISOLATED,
+        timeout=timedelta(minutes=5),
+        on_stop_request=OnStopRequest.LEAVE_TO_BODY,
+    )(waits_for_the_stop_request)
+    assert _findings(task) == []
 
 
 def test_a_task_that_horsies_stops_itself_has_no_finding() -> None:

@@ -147,7 +147,7 @@ Each client ships one skill folder named `horsies`.
 - Web UI Mount -- Serve the monitoring web UI from a Rust process - make one WebUi with ops().web_ui, give each HTTP request to handle as a WebUiRequest, send its WebUiResponse, and put the authentication in your own server. -> /horsies/rust/monitoring/web-ui-mount/
 - Event Handlers -- Register local best-effort notice handlers before serve with ops().on_notice, and use the durable event feed for events that must not be missed. -> /horsies/rust/monitoring/event-handlers/
 ### Observability
-- Tracing Setup -- Configure logs, the Prometheus metrics port and OTLP traces with Telemetry on Config, and run the worker from your binary with serve. -> /horsies/rust/observability/tracing-setup/
+- Tracing Setup -- Configure logs, the Prometheus metrics endpoint and OTLP traces with Telemetry on Config, and run the worker from your binary with serve. -> /horsies/rust/observability/tracing-setup/
 ### Operations
 - Send in Your Transaction -- Send a task or start a workflow in the caller's database transaction with Client::transaction, keep keyed calls and signals held in the transaction, and send through an outbox in a separate app database. -> /horsies/rust/operations/send-in-your-transaction/
 - Rerun in Your Transaction -- Rerun a failed, cancelled or deadline-passed run inside the caller's database transaction with tx.now().rerun and tx.after_commit().rerun_keyed, and read the answer after the commit. -> /horsies/rust/operations/rerun-in-your-transaction/
