@@ -1,386 +1,425 @@
-//! The blocking forms: each call has the same result as its async form (tested in full there); these tests check each
-//! blocking signature by type, and match the blocking-only answers.
+//! Calls of the blocking forms: the blocking client, its caller transactions and sub-surfaces, a blocking attempt and a
+//! blocking durable body. The outcomes and the reason sets are those of the async forms, which `app_calls` and
+//! `context_calls` match.
 
-use std::convert::Infallible;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
-use horsies::{
-    BatchItem, BlockingDatabaseStepTask, BlockingTask, CallAnswerError, CancelScope,
-    ChildAtParentEnd, CommandApplied, CommandError, CommandNotAllowedInState, Config, Database,
-    DurableFunction, EndRequest, FeedStart, FirstOf2, HeldAnswer, InfrastructureRefusal,
-    KeyedSendError, LimitKey, Once, PageRequest, QuarantineId, ReadRefusal, RecordedCallError,
-    RecordedCommandError, Retention, RunFilter, RunningSteps, SchedulePattern, SendError, Sent,
-    StateWaitError, StepError, Task, TaskRunRef, TransactionCallError, ValueReadError, WorkerId,
-    WorkflowResult, WorkflowRunRef, WorkflowRunStateCode, blocking,
-};
+use horsies::*;
 
+use crate::app_calls::config;
 use crate::definition_calls::registry;
 use crate::fixtures::*;
+use crate::read;
 
-pub fn blocking_client(
-    url: &str,
+fn once(key: &str) -> Once {
+    Once::keep(key, Duration::from_secs(60))
+}
+
+fn nudge() -> Nudge {
+    Nudge {
+        text: "x".to_owned(),
+    }
+}
+
+/// A durable function with a blocking body.
+pub struct Reconcile;
+
+#[horsies::workflow]
+impl BlockingDurableFunction for Reconcile {
+    const NAME: &'static str = "reconcile";
+    const VERSION: u16 = 1;
+    type Input = Order;
+    type Output = Receipt;
+    type Error = NoError;
+    fn spec() -> BlockingDurableFunctionSpec<Self> {
+        BlockingDurableFunctionSpec::new(Execution::Shared, Duration::from_secs(3_600))
+            .queue(QUEUE)
+            .signal(NUDGE)
+            .publish(STAGE)
+    }
+    fn run(ctx: blocking::WorkflowContext, input: Order) -> Result<Receipt, RunStop<NoError>> {
+        ctx.publish(STAGE, "reconciling".to_owned());
+        Ok(Receipt { id: input.account })
+    }
+}
+
+/// The caller's blocking driver connection of the cases.
+pub struct BlockingTestConnection;
+
+impl blocking::CallerConnection for BlockingTestConnection {
+    fn execute(&mut self, statement: &str, _params: &[&str]) -> Result<u64, CallerStatementError> {
+        Err(CallerStatementError {
+            sqlstate: "08006".to_owned(),
+            message: statement.to_owned(),
+        })
+    }
+    fn query(
+        &mut self,
+        _statement: &str,
+        _params: &[&str],
+    ) -> Result<Vec<Vec<Option<String>>>, CallerStatementError> {
+        Ok(Vec::new())
+    }
+}
+
+pub fn create(order: Order, url: &str) -> Result<blocking::Client, InvalidConfig> {
+    let app = blocking::Client::create(registry(order), config(url))?;
+    Ok(app.with_give_up_after(Duration::ZERO))
+}
+
+/// The writes of a blocking client.
+pub fn writes(
+    app: &blocking::Client,
     order: Order,
     task_run: TaskRunRef<Order, Receipt, ChargeError>,
-    workflow_run: WorkflowRunRef<Order, Receipt, OrderError>,
-    quarantine: QuarantineId,
-    at: DateTime<Utc>,
-    worker: WorkerId,
+    run: DurableRunRef<Order, Receipt, OrderError>,
 ) {
-    let app =
-        match blocking::Client::create(registry(order.clone()), Config::new(Database::new(url))) {
-            Ok(app) => app,
-            Err(invalid) => return,
-        };
-    let sent: Result<
-        Sent<TaskRunRef<Order, Receipt, ChargeError>>,
-        SendError<Sent<TaskRunRef<Order, Receipt, ChargeError>>>,
-    > = app.send(Charge::call(order.clone()));
-    let keyed: Result<_, KeyedSendError<_>> =
-        app.send_keyed(Charge::call(order.clone()), Once::new("k", Duration::ZERO));
-    let _ = (
-        app.start(Fulfill::call(order.clone())),
-        app.start_keyed(Fulfill::call(order.clone()), Once::new("k", Duration::ZERO)),
-    );
-    let _ = (
-        app.send_batch(vec![BatchItem::new(Charge::call(order.clone()))]),
-        app.start_batch(vec![BatchItem::new(Fulfill::call(order.clone()))]),
-    );
-    let _ = app.signal(
-        &workflow_run,
-        NUDGE.with(Nudge {
-            text: "x".to_string(),
-        }),
-    );
-    let _ = app.signal_or_start(
-        Fulfill::call(order.clone()),
-        Once::new("s", Duration::ZERO),
-        NUDGE.with(Nudge {
-            text: "y".to_string(),
-        }),
-    );
-    let _ = (
-        app.rerun(&task_run, "again"),
-        app.rerun_keyed(&workflow_run, Once::new("r", Duration::ZERO), "again"),
-    );
-    if let Err(SendError::OutcomeUnknown(lost)) = sent {
-        let _ = app.repeat(lost);
+    let call = || Charge::call(order.clone());
+    let start = || Fulfill::call(order.clone());
+    if let SendOutcome::MaybeSent(maybe) = app.send(call()) {
+        let _repaired = app.repeat(maybe);
     }
-    let _ = app.run_for_key(Charge::definition(), "k");
-    let mut connection = BlockingTestConnection;
+    let _keyed = app.send_keyed(call(), once("1"));
+    let _batch = app.send_batch(vec![call()]);
+    let _keyed_batch = app.send_batch_keyed(vec![(call(), once("2"))]);
+    let _start = app.start(start());
+    let _keyed_start = app.start_keyed(start(), once("3"));
+    let _starts = app.start_batch(vec![start()]);
+    let _keyed_starts = app.start_batch_keyed(vec![(start(), once("4"))]);
+    let _signal = app.signal(&run, NUDGE.with(nudge()));
+    let signal = NUDGE.with(nudge()).dedup_key("n-1");
+    let _signal_or_start = app.signal_or_start(start(), once("5"), signal);
+    let _rerun = app.rerun(&task_run, "again");
+    let _keyed_rerun = app.rerun_keyed(&run, once("6"), "again");
+}
+
+/// The calls of a blocking caller transaction on each kind of database.
+pub fn transactions(
+    app: &blocking::Client,
+    connection: &mut BlockingTestConnection,
+    order: Order,
+    run: DurableRunRef<Order, Receipt, OrderError>,
+) {
+    let call = || Charge::call(order.clone());
+    let start = || Fulfill::call(order.clone());
     {
-        let mut tx = app.transaction(&mut connection);
-        let _ = tx.connection();
-        let written: Result<Sent<_>, TransactionCallError> =
-            tx.now().send(Charge::call(order.clone()));
-        let _ = (
-            tx.after_commit()
-                .send_keyed(Charge::call(order.clone()), Once::new("t", Duration::ZERO)),
-            tx.after_commit().start(Fulfill::call(order.clone())),
-        );
-        let _ = (
-            tx.after_commit().signal(
-                &workflow_run,
-                NUDGE.with(Nudge {
-                    text: "z".to_string(),
-                }),
-            ),
-            tx.after_commit().signal_or_start(
-                Fulfill::call(order.clone()),
-                Once::new("u", Duration::ZERO),
-                NUDGE.with(Nudge {
-                    text: "w".to_string(),
-                }),
-            ),
-        );
-        let _ = (
-            tx.now().rerun(&task_run, "again"),
-            tx.after_commit()
-                .rerun_keyed(&workflow_run, Once::new("rk", Duration::ZERO), "keyed"),
-            tx.now().send_batch(vec![Charge::call(order.clone())]),
-            tx.after_commit().send_batch_keyed(vec![(
-                Charge::call(order.clone()),
-                Once::new("bk", Duration::ZERO),
-            )]),
-            tx.after_commit()
-                .start_batch(vec![BatchItem::new(Fulfill::call(order.clone()))]),
-        );
-        if let Ok(call) = tx
+        let mut tx = app.transaction(connection);
+        read(blocking::CallerConnection::execute(tx.connection(), "SELECT 1", &[]).is_ok());
+        let _sent = tx.now().send(call());
+        let _batch = tx.now().send_batch(vec![call()]);
+        let _start = tx.now().start(start());
+        let _starts = tx.now().start_batch(vec![start()]);
+        let _rerun = tx.now().rerun(&run, "again");
+        let _keyed = tx.after_commit().send_keyed(call(), once("1"));
+        let _keyed_batch = tx
             .after_commit()
-            .start_keyed(Fulfill::call(order.clone()), Once::new("v", Duration::ZERO))
-        {
-            let answer: Result<HeldAnswer<_>, CallAnswerError> = app.held_answer(&call);
+            .send_batch_keyed(vec![(call(), once("2"))]);
+        if let Ok(held) = tx.after_commit().start_keyed(start(), once("3")) {
+            let _answer = app.held_answer(&held.call);
         }
+        let _keyed_starts = tx
+            .after_commit()
+            .start_batch_keyed(vec![(start(), once("4"))]);
+        let _signal = tx.after_commit().signal(&run, NUDGE.with(nudge()));
+        let signal = NUDGE.with(nudge());
+        let _signal_or_start = tx
+            .after_commit()
+            .signal_or_start(start(), once("5"), signal);
+        let _keyed_rerun = tx.after_commit().rerun_keyed(&run, once("6"), "again");
     }
-    let mut outbox = app.transaction_in(&mut connection, "orders");
-    let _ = outbox.after_commit().send(Charge::call(order.clone()));
-    let _ = (
-        app.wait(&task_run, Duration::from_secs(1)),
-        app.wait(&workflow_run, Duration::from_secs(1)),
-    );
-    let token = horsies::ChangeToken::parse("t").unwrap_or_else(|_| unreachable!());
-    let change: Result<_, StateWaitError<WorkflowRunStateCode>> =
-        app.wait_change(&workflow_run, Duration::from_secs(1));
-    let _ = (
-        app.wait_change_after(&workflow_run, &token, Duration::from_secs(1)),
-        app.wait_published(&task_run, PROGRESS, Duration::from_secs(1)),
-        app.wait_published_after(&workflow_run, STAGE, &token, Duration::from_secs(1)),
-    );
-    let _ = app.wait_output(&task_run, None, Duration::from_secs(1));
-    let _ = (
-        app.state(&task_run),
-        app.input(&task_run),
-        app.published(&workflow_run, STAGE),
-        app.attempts(&task_run),
-    );
-    let _ = (
-        app.steps(&workflow_run, PageRequest::first(10)),
-        app.step(&workflow_run, 3, Charge::definition()),
-        app.end_hooks(&workflow_run),
-        app.step_end_hooks(&workflow_run, 3),
-        app.history(&workflow_run, PageRequest::first(10)),
-    );
-    let cancelled: Result<
-        CommandApplied,
-        CommandError<CommandApplied, horsies::TaskCancelRefusal>,
-    > = app.cancel(&task_run, CancelScope::StopIfRunning, "stop");
-    let _ = (
-        app.cancel(&workflow_run, RunningSteps::StopRunningSteps, "stop"),
-        app.pause(&workflow_run, "p"),
-        app.resume(&workflow_run, "r"),
-        app.unblock(&workflow_run, &quarantine, "u"),
-        app.fail(&workflow_run, RunningSteps::StopRunningSteps, "f"),
-        app.request_end(&workflow_run, Duration::from_secs(60), "e"),
-        app.move_to_version(&workflow_run, 2, "m"),
-    );
-    let schedules = app.schedules();
-    let _ = (
-        schedules.create(
-            "s",
-            Charge::call(order.clone()),
-            SchedulePattern::daily(1, 0),
+    let mut outbox = app.transaction_in(connection, "orders");
+    read(blocking::CallerConnection::query(outbox.connection(), "SELECT 1", &[]).is_ok());
+    let _sent = outbox.after_commit().send(call());
+    let _keyed = outbox.after_commit().send_keyed(call(), once("1"));
+    let _batch = outbox.after_commit().send_batch(vec![call()]);
+    let _keyed_batch = outbox
+        .after_commit()
+        .send_batch_keyed(vec![(call(), once("2"))]);
+    let _started = outbox.after_commit().start(start());
+    let _keyed_start = outbox.after_commit().start_keyed(start(), once("3"));
+    let _starts = outbox.after_commit().start_batch(vec![start()]);
+    let _keyed_starts = outbox
+        .after_commit()
+        .start_batch_keyed(vec![(start(), once("4"))]);
+    let _signal = outbox.after_commit().signal(&run, NUDGE.with(nudge()));
+    let signal = NUDGE.with(nudge());
+    let _signal_or_start = outbox
+        .after_commit()
+        .signal_or_start(start(), once("5"), signal);
+    let _rerun = outbox.after_commit().rerun(&run, "again");
+    let _keyed_rerun = outbox.after_commit().rerun_keyed(&run, once("6"), "again");
+}
+
+/// The waits, the reads and the commands of a blocking client.
+pub fn waits_reads_and_commands(
+    app: &blocking::Client,
+    task_run: TaskRunRef<Order, Receipt, ChargeError>,
+    run: DurableRunRef<Order, Receipt, OrderError>,
+    token: ChangeToken,
+    quarantine: QuarantineId,
+) {
+    let bound = Duration::from_secs(5);
+    let page = || PageRequest::first(10);
+    let _ended = app.wait(&task_run, bound);
+    let _change = app.wait_change(&run, bound);
+    let _next_change = app.wait_change_after(&run, &token, bound);
+    let _published = app.wait_published(&task_run, PROGRESS, bound);
+    let _next_published = app.wait_published_after(&run, STAGE, &token, bound);
+    let _output = app.wait_output(&task_run, None, bound);
+    let approval = APPROVAL.with(Approval { approved: true });
+    if let SignalOutcome::Signaled(signaled) = app.signal(&run, approval) {
+        let _reply = app.wait_reply(&signaled, bound);
+    }
+    let _facts = app.state(&run);
+    let _input = app.input(&run);
+    let _value = app.published(&task_run, PROGRESS);
+    let _attempts = app.attempts(&task_run);
+    let _steps = app.steps(&run, page());
+    let _step = app.step(&run, 1_u32, Charge::definition());
+    let _hooks = app.end_hooks(&run);
+    let _step_hooks = app.step_end_hooks(&run, 1_u32);
+    let _history = app.history(&run, page());
+    let _found = app.workflow_run(run.id());
+    let _keyed = app.run_for_key(Charge::definition(), "c");
+    let _cancelled = app.cancel(&task_run, CancelScope::StopIfRunning, "stop");
+    let _paused = app.pause(&run, "pause");
+    let _resumed = app.resume(&run, "resume");
+    let _unblocked = app.unblock(&run, &quarantine, "fixed");
+    let _failed = app.fail(&run, RunningSteps::StopRunningSteps, "fail");
+    let _end = app.request_end(&run, Duration::from_secs(60), "end");
+    let _moved = app.move_to_version(&run, 2, "move");
+}
+
+/// The sub-surfaces of a blocking client, its worker and its end.
+pub fn sub_surfaces(
+    app: blocking::Client,
+    order: Order,
+    position: FeedPosition,
+    worker: WorkerId,
+    at: DateTime<Utc>,
+) {
+    let page = || PageRequest::first(10);
+    let tenant = || {
+        let every_day = SchedulePattern::daily(3, 30);
+        Schedule::new(
+            "tenant",
+            Fulfill::call(order.clone()),
+            every_day,
             Tz::UTC,
             1,
-            Some(Retention::days(7)),
-            None,
-            None,
-            "c",
-        ),
-        schedules.change(
-            "s",
-            Charge::call(order),
-            SchedulePattern::daily(2, 0),
-            Tz::UTC,
-            1,
-            Some(Retention::days(7)),
-            None,
-            None,
-            "c",
-        ),
-    );
-    let _ = (
-        schedules.remove("s", "r"),
-        schedules.pause("s", "p"),
-        schedules.resume("s", "r"),
-        schedules.fire("s", at, "f"),
-        schedules.state("s"),
-        schedules.fires("s", None, None, PageRequest::first(10)),
-    );
-    let queue_state: Result<_, InfrastructureRefusal> = app.queues().state("q");
-    let _ = (app.queues().pause("q", "p"), app.queues().resume("q", "r"));
-    let _ = (
-        app.limits().set_max_open("l", 3, "s"),
-        app.limits().state("l"),
-        app.limits()
-            .list_runs("l", LimitKey::All, None, PageRequest::first(10)),
-        app.limits()
-            .list_runs("l", LimitKey::Text("k"), None, PageRequest::first(10)),
-    );
-    let position = horsies::FeedPosition::parse("p").unwrap_or_else(|_| unreachable!());
-    let _ = (
-        app.feed()
-            .register("r", FeedStart::Now, Duration::from_secs(60)),
-        app.feed().unregister("r"),
-        app.feed().read("r", &position, Duration::from_secs(1)),
-        app.feed().current_position(),
-    );
-    let ops = app.ops();
-    let _ = (
-        ops.list_runs(RunFilter::open_task_runs(), PageRequest::first(10)),
-        ops.health(),
-        ops.drain_worker(&worker, "d"),
-        ops.registered_workflow("w", None),
-        ops.database_time(),
-        ops.check_live(),
-        ops.replay_test(10),
-    );
-    ops.on_notice(|event| {});
-    let ui = ops.web_ui(true);
-    let _ = app.serve();
+        )
+    };
+    let _created = app.schedules().create(tenant(), "enabled");
+    let _changed = app.schedules().change(tenant(), "changed");
+    let _paused = app.schedules().pause("tenant", "maintenance");
+    let _resumed = app.schedules().resume("tenant", "back");
+    let _fired = app.schedules().fire("tenant", at, "by hand");
+    let _state = app.schedules().state("tenant");
+    let _fires = app.schedules().fires("tenant", None, None, page());
+    let _removed = app.schedules().remove("tenant", "removed");
+    let _queue = app.queues().state("payments");
+    let _queue_paused = app.queues().pause("payments", "incident");
+    let _queue_resumed = app.queues().resume("payments", "over");
+    let _max_open = app.limits().set_max_open("per_account", 10, "peak");
+    let _limit = app.limits().state("per_account");
+    let _limit_runs = app
+        .limits()
+        .list_runs("per_account", LimitKey::All, None, page());
+    let _reader = app
+        .feed()
+        .register("audit", FeedStart::Now, Duration::from_secs(60));
+    let _window = app.feed().read("audit", &position, Duration::from_secs(1));
+    let _position = app.feed().current_position();
+    let _reader_removed = app.feed().unregister("audit");
+    let _runs = app.ops().list_runs(RunFilter::open_task_runs(), page());
+    let _health = app.ops().health();
+    let _drained = app.ops().drain_worker(&worker, "deploy");
+    let _registered = app.ops().registered_workflow("fulfill", None);
+    let _now = app.ops().database_time();
+    let _checked = app.ops().check_live();
+    let _outbox = app.ops().install_outbox("orders");
+    let _replayed = app.ops().replay_test(100);
+    app.ops().on_notice(|_event| {});
+    // The handler of the web UI is async in both clients: a web framework awaits it.
+    read(app.ops().web_ui(true));
+    let _stopped = app.serve();
     app.close();
 }
 
-pub fn blocking_attempt(
-    attempt: blocking::Attempt,
+/// The facts and the calls of a blocking attempt.
+pub fn attempt_calls(
+    attempt: &blocking::Attempt,
     order: Order,
-    run: WorkflowRunRef<Order, Receipt, OrderError>,
-    quarantine: QuarantineId,
-) -> (String, u64) {
-    let written: Result<(), horsies::OutputWriteError> = attempt.output().write(b"line\n");
-    let published: Result<(), horsies::AttemptPublishError> = attempt.publish(PROGRESS, 10);
-    let read: Result<Option<u8>, ValueReadError<InfrastructureRefusal>> =
-        attempt.read_published(PROGRESS);
-    let _ = (
+) -> Result<u64, AttemptStop<NoError>> {
+    attempt.output().write(b"line\n");
+    attempt.publish(PROGRESS, 50);
+    let _progress = attempt.read_published(PROGRESS)?;
+    if let StopRequestAnswer::StopRequested(stop) = attempt.stop_request() {
+        return Err(stop.into());
+    }
+    match attempt.app().send_keyed(Charge::call(order), once("k")) {
+        KeyedSendOutcome::Sent(sent) => read(sent.run),
+        KeyedSendOutcome::KeyConflict(conflict) => read(conflict.run),
+        KeyedSendOutcome::NotSent(reason) => return Err(reason.into()),
+        KeyedSendOutcome::MaybeSent(maybe) => return Err(maybe.into()),
+    }
+    read((
         attempt.run(),
         attempt.number(),
-        attempt.worker(),
-        attempt.origin(),
-        attempt.root_origin(),
-        attempt.stop_request(),
-    );
-    let app = attempt.app();
-    let sent: Result<_, SendError<_>> = app.send(Charge::call(order.clone()));
-    let _ = (
-        app.send_keyed(Charge::call(order.clone()), Once::new("k", Duration::ZERO)),
-        app.start(Fulfill::call(order.clone())),
-        app.start_keyed(Fulfill::call(order.clone()), Once::new("k", Duration::ZERO)),
-    );
-    let _ = (
-        app.signal(
-            &run,
-            NUDGE.with(Nudge {
-                text: "x".to_string(),
-            }),
-        ),
-        app.signal_or_start(
-            Fulfill::call(order),
-            Once::new("so", Duration::ZERO),
-            NUDGE.with(Nudge {
-                text: "y".to_string(),
-            }),
-        ),
-        app.state(&run),
-        app.published(&run, STAGE),
-    );
-    if let Err(SendError::OutcomeUnknown(lost)) = sent {
-        let _ = app.repeat(lost);
-    }
-    let _ = (
-        app.cancel(&run, RunningSteps::StopRunningSteps, "c"),
-        app.pause(&run, "p"),
-        app.resume(&run, "r"),
-        app.unblock(&run, &quarantine, "u"),
-        app.fail(&run, RunningSteps::StopRunningSteps, "f"),
-        app.request_end(&run, Duration::from_secs(60), "e"),
-        app.move_to_version(&run, 2, "m"),
-    );
-    (attempt.operation_key().to_string(), attempt.fencing_token())
+        attempt.operation_key().to_owned(),
+    ));
+    read((attempt.worker(), attempt.origin(), attempt.root_origin()));
+    Ok(attempt.fencing_token())
 }
 
-pub fn blocking_workflow(
-    ctx: blocking::WorkflowContext,
+/// Every other call of the no-wait app of a blocking attempt.
+pub fn no_wait_calls(
+    attempt: &blocking::Attempt,
     order: Order,
-) -> WorkflowResult<Receipt, OrderError> {
-    let step: Result<Receipt, StepError<ChargeError>> =
-        ctx.run_step(Charge::step_call(order.clone()));
-    let hooked = ctx.run_step_with_end_hooks(
-        Charge::step_call(order.clone()),
-        [horsies::EndHook::task(
-            ChargeStepEnded::definition(),
-            Some(Duration::from_secs(60)),
-        )],
-    );
-    let pending = ctx.start_step(Resize::step_call(order.clone()));
-    let many = ctx.start_steps(vec![Resize::step_call(order.clone())]);
-    ctx.stop_steps_list(many);
-    let _ = (
-        ctx.run_inline_step(Charge::inline_call(order.clone())),
-        ctx.run_child(Fulfill::child_call(order.clone())),
-    );
-    match ctx.run_database_step(BlockingLedger::call(order.clone())) {
-        Ok(rows) => {
-            let _: u64 = rows;
-        }
-        Err(StepError::Failed(never)) => match never {},
-        Err(StepError::BuiltInFailure(failure)) => {}
-        Err(StepError::Cancelled(cancelled)) => {}
-        Err(StepError::DeadlinePassed(passed)) => {}
+    task_run: TaskRunRef<Order, Receipt, ChargeError>,
+    run: DurableRunRef<Order, Receipt, OrderError>,
+    quarantine: QuarantineId,
+) {
+    let app = attempt.app();
+    let call = || Charge::call(order.clone());
+    let start = || Fulfill::call(order.clone());
+    if let SendOutcome::MaybeSent(maybe) = app.send(call()) {
+        let _repaired = app.repeat(maybe);
     }
-    let child = ctx.start_child(Fulfill::child_call(order.clone()), ChildAtParentEnd::Cancel);
-    let (resized, ended) = ctx.wait_all((pending.clone(), child));
-    ctx.stop_steps((pending.clone(),));
-    ctx.stop_steps_list(vec![pending.clone()]);
-    let _ = ctx.wait_all_list(vec![pending]);
-    let sent: Result<_, RecordedCallError> = ctx.send(Charge::call(order.clone()));
-    let _ = (
-        ctx.send_keyed(Charge::call(order.clone()), Once::new("k", Duration::ZERO)),
-        ctx.start(Fulfill::call(order.clone())),
-        ctx.start_keyed(Fulfill::call(order.clone()), Once::new("k", Duration::ZERO)),
-    );
-    let run =
-        Fulfill::ref_of(horsies::WorkflowRunId::parse("x").unwrap_or_else(|_| unreachable!()));
-    let _ = (
-        ctx.signal(
-            &run,
-            NUDGE.with(Nudge {
-                text: "x".to_string(),
-            }),
-        ),
-        ctx.signal_or_start(
-            Fulfill::call(order.clone()),
-            Once::new("s", Duration::ZERO),
-            NUDGE.with(Nudge {
-                text: "y".to_string(),
-            }),
-        ),
-    );
-    let _ = (
-        ctx.state(&run),
-        ctx.published(&run, STAGE),
-        ctx.publish(STAGE, "s".to_string()),
-    );
-    ctx.sleep(Duration::from_secs(1));
-    let _ = (
-        ctx.record(|| 1_u32),
-        ctx.now(),
-        ctx.new_id(),
-        ctx.patch_applies(NEW_PRICING),
-        ctx.segment_steps_left(),
-        ctx.origin(),
-        ctx.root_origin(),
-    );
-    let task_run =
-        Charge::ref_of(horsies::TaskRunId::parse("x").unwrap_or_else(|_| unreachable!()));
-    let cancelled: Result<_, RecordedCommandError<horsies::TaskCancelRefusal>> =
-        ctx.cancel(&task_run, CancelScope::StopIfRunning, "c");
-    let quarantine = QuarantineId::parse("q").unwrap_or_else(|_| unreachable!());
-    let _ = (
-        ctx.pause(&run, "p"),
-        ctx.resume(&run, "r"),
-        ctx.unblock(&run, &quarantine, "u"),
-        ctx.fail(&run, RunningSteps::StopRunningSteps, "f"),
-        ctx.request_end(&run, Duration::from_secs(60), "e"),
-        ctx.move_to_version(&run, 2, "m"),
-        ctx.cancel(&run, RunningSteps::StopRunningSteps, "c"),
-    );
-    match ctx.wait_first(
-        (APPROVAL.arrival(), EndRequest::arrival()),
-        Duration::from_secs(60),
-    ) {
-        FirstOf2::First(approval) => {
-            let _ = ctx.reply(&approval, Ack { accepted: true });
-            WorkflowResult::Completed(Receipt {
-                id: "r".to_string(),
-            })
-        }
-        FirstOf2::Second(request) => request.end_run_cancelled(),
-        FirstOf2::TimeReached(reached) => match ctx.new_segment::<Reconcile>(order) {
-            Ok(seg) => WorkflowResult::NewSegment(seg),
-            Err(open) => WorkflowResult::Failed(OrderError::Rejected(format!("{open}"))),
-        },
-    }
+    let _batch = app.send_batch(vec![call()]);
+    let _keyed_batch = app.send_batch_keyed(vec![(call(), once("1"))]);
+    let _start = app.start(start());
+    let _keyed_start = app.start_keyed(start(), once("2"));
+    let _starts = app.start_batch(vec![start()]);
+    let _keyed_starts = app.start_batch_keyed(vec![(start(), once("3"))]);
+    let _signal = app.signal(&run, NUDGE.with(nudge()));
+    let signal = NUDGE.with(nudge()).dedup_key("n-1");
+    let _signal_or_start = app.signal_or_start(start(), once("4"), signal);
+    let _facts = app.state(&run);
+    let _found = app.workflow_run(run.id());
+    let _percent = app.published(&task_run, PROGRESS);
+    let _cancelled = app.cancel(&task_run, CancelScope::StopIfRunning, "stop");
+    let _workflow_cancelled = app.cancel(&run, RunningSteps::LetRunningStepsFinish, "stop");
+    let _paused = app.pause(&run, "pause");
+    let _resumed = app.resume(&run, "resume");
+    let _unblocked = app.unblock(&run, &quarantine, "fixed");
+    let _failed = app.fail(&run, RunningSteps::StopRunningSteps, "fail");
+    let _end = app.request_end(&run, Duration::from_secs(60), "end");
+    let _moved = app.move_to_version(&run, 2, "move");
 }
 
-#[allow(unused_imports)]
-use {BlockingTask as _, CommandNotAllowedInState as _, Infallible as _, ReadRefusal as _};
+/// The steps, the children and the waits of a blocking durable body.
+pub fn workflow_calls(
+    ctx: &blocking::WorkflowContext,
+    order: Order,
+) -> Result<bool, RunStop<OrderError>> {
+    let until = Duration::from_secs(60);
+    let call = || Charge::step_call(order.clone());
+    let hook = EndHook::task(ChargeStepEnded::definition(), None);
+    let mut completed = ctx.run_step(call()).is_ok();
+    completed &= ctx.run_step_with_end_hooks(call(), [hook]).is_ok();
+    completed &= ctx
+        .run_inline_step(Charge::inline_call(order.clone()))
+        .is_ok();
+    completed &= ctx.run_database_step(BlockingLedger::call(order.clone()))? > 0;
+    completed &= ctx.run_child(Fulfill::child_call(order.clone())).is_ok();
+    let pending = ctx.start_step(call());
+    let child = ctx.start_child(Fulfill::child_call(order.clone()), ChildAtParentEnd::Cancel);
+    let (step, child) = ctx.wait_all((pending, child));
+    completed &= step.is_ok() && child.is_ok();
+    let many = ctx.start_steps(vec![call()]);
+    completed &= ctx.wait_all_list(many).iter().all(Result::is_ok);
+    ctx.stop_steps_list(ctx.start_steps(vec![call()]));
+    match ctx.wait(APPROVAL.arrival(), until) {
+        BoundedWaitAnswer::Member(received) => ctx.reply(&received, Ack { accepted: true }),
+        BoundedWaitAnswer::TimeReached(reached) => read(reached.reached_at),
+    }
+    blocking::wait_first!(ctx, until = until, {
+        nudge = NUDGE.arrival() => read(nudge.payload.text),
+        end = EndRequest::arrival() => return Err(end.end_run_cancelled()),
+        timeout => {},
+    });
+    Ok(completed)
+}
+
+/// The calls of a blocking durable body that take end hooks.
+pub fn end_hook_calls(ctx: &blocking::WorkflowContext, order: Order) {
+    let call = || Charge::step_call(order.clone());
+    let child = || Fulfill::child_call(order.clone());
+    let hook = || EndHook::task(ChargeStepEnded::definition(), None);
+    let no_hooks: Vec<EndHook<StepEndHookInput<Order, u64, NoError>>> = Vec::new();
+    let one = ctx.start_step_with_end_hooks(call(), [hook()]);
+    let many = ctx.start_steps_with_end_hooks(vec![(call(), vec![hook()])]);
+    let inline = Charge::inline_call(order.clone());
+    let _inline = ctx.run_inline_step_with_end_hooks(inline, [hook()]);
+    let _rows = ctx.run_database_step_with_end_hooks(Ledger::call(order.clone()), no_hooks);
+    let _child = ctx.run_child_with_end_hooks(child(), []);
+    let kept = ChildAtParentEnd::KeepRunning;
+    let started = ctx.start_child_with_end_hooks(child(), kept, []);
+    ctx.stop_steps((one, started));
+    ctx.stop_steps_list(many);
+}
+
+/// The waits of a blocking durable body with a time bound, an early signal or a stop of the other members.
+pub fn bounded_waits(ctx: &blocking::WorkflowContext, order: Order) {
+    let until = Duration::from_secs(60);
+    let step = || ctx.start_step(Charge::step_call(order.clone()));
+    let steps = || ctx.start_steps(vec![Charge::step_call(order.clone())]);
+    let _all = ctx.wait_all_until((step(), step()), until);
+    let _all_or_signal = ctx.wait_all_or_signal((step(),), NUDGE.arrival(), until);
+    let _list = ctx.wait_all_list_until(steps(), until);
+    let _list_or_signal = ctx.wait_all_list_or_signal(steps(), NUDGE.arrival(), until);
+    let _first_of_list = ctx.wait_first_list(steps(), until);
+    blocking::wait_first!(ctx, until = until, unfinished = Unfinished::Stop, {
+        ended = step() => read(ended.is_ok()),
+        nudge = NUDGE.arrival() => read(nudge.payload.text),
+        timeout => {},
+    });
+    let _stopped = ctx.unfinished(Unfinished::Stop).wait(step(), until);
+    let _first_of_list_and_stop = ctx.wait_first_list_and_stop_others(steps(), until);
+}
+
+/// The recorded commands and the keyed writes of a blocking durable body.
+pub fn recorded_commands(
+    ctx: &blocking::WorkflowContext,
+    order: Order,
+    task_run: TaskRunRef<Order, Receipt, ChargeError>,
+    run: DurableRunRef<Order, Receipt, OrderError>,
+    quarantine: QuarantineId,
+) -> Result<(), RunStop<OrderError>> {
+    let start = || Fulfill::call(order.clone());
+    let _sent = ctx.send_keyed(Charge::call(order.clone()), once("1"))?;
+    let _started = ctx.start_keyed(start(), once("2"))?;
+    let _signaled = ctx.signal_or_start(start(), once("3"), NUDGE.with(nudge()))?;
+    let _cancelled = ctx.cancel(&task_run, CancelScope::StopIfRunning, "stop")?;
+    let _workflow_cancelled = ctx.cancel(&run, RunningSteps::LetRunningStepsFinish, "stop")?;
+    let _resumed = ctx.resume(&run, "resume")?;
+    let _unblocked = ctx.unblock(&run, &quarantine, "fixed")?;
+    let _failed = ctx.fail(&run, RunningSteps::StopRunningSteps, "fail")?;
+    let _end = ctx.request_end(&run, Duration::from_secs(60), "end")?;
+    let _moved = ctx.move_to_version(&run, 2, "move")?;
+    read((ctx.origin(), ctx.root_origin()));
+    Ok(())
+}
+
+/// The recorded calls and values of a blocking durable body.
+pub fn recorded_calls(
+    ctx: &blocking::WorkflowContext,
+    order: Order,
+    run: DurableRunRef<Order, Receipt, OrderError>,
+) -> Result<String, RunStop<OrderError>> {
+    read(ctx.send(Charge::call(order.clone()))?.run);
+    read(ctx.start(Fulfill::call(order.clone()))?.run);
+    read(ctx.signal(&run, NUDGE.with(nudge()))?.run);
+    read(ctx.state(&run)?.state);
+    let _stage = ctx.published(&run, STAGE)?;
+    let _paused = ctx.pause(&run, "pause")?;
+    ctx.sleep(Duration::from_secs(1));
+    let seven: u32 = ctx.record(|| 7)?;
+    if ctx.patch_applies(NEW_PRICING) && ctx.segment_steps_left() == 0 {
+        return Err(ctx.new_segment::<Reconcile>(order)?.into());
+    }
+    Ok(format!("{seven} {} {}", ctx.now(), ctx.new_id()))
+}
