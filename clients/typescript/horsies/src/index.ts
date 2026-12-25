@@ -813,6 +813,7 @@ export type {
   SignalOrStartOptions,
   SignalOrStartOutcome,
   SignalOrStartReason,
+  SignalOrStartRepeat,
   SignalOrStartTransient,
   SignalOutcome,
   SignalReason,

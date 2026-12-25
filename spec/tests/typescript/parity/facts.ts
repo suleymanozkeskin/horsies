@@ -18,8 +18,8 @@
 // call of family `member`), the outcome kinds, the reason kinds of each outcome (`reason`, or `error` of `Err`), the
 // codes of each coded reason (`code`; `cause` of `CallerTransactionFailed`), and the `retry` of each `LostReply`. A
 // union member that is a type parameter is `@declared`; a deferred conditional type is `@signal_answers`; a mapped,
-// tuple or array type is `@member_answers`. The keyed and unkeyed forms of `signal` (its lost reply follows the dedup
-// key) come from two probe calls. The repeat facts come from each `MAYBE_…` answer of a call form: whether it is
+// tuple or array type is `@member_answers`. The keyed and unkeyed forms of `signal` and of `signalOrStart` (their lost
+// reply follows the dedup key) come from two probe calls each. The repeat facts come from each `MAYBE_…` answer of a call form: whether it is
 // assignable to `Repeatable<unknown>`, and the outcome type that it carries for `app.repeat`.
 
 import ts from "../../../typescript/node_modules/typescript/lib/typescript.js";
@@ -139,18 +139,24 @@ const LOST_WRITES: Readonly<Record<string, string>> = {
   MaybeStarted: 'Extract<H.StartOutcome, { readonly kind: "MAYBE_STARTED" }>',
   MaybeBatchStarted: 'Extract<H.StartBatchOutcome, { readonly kind: "MAYBE_BATCH_STARTED" }>',
   MaybeSignaled: 'Extract<H.SignalOutcome<H.SignalSent, H.LostReply<"ONLY_AS_REPEAT">>, { readonly kind: "MAYBE_SIGNALED" }>',
+  MaybeSignaledOrStarted:
+    'Extract<H.SignalOrStartOutcome<H.AnyWorkflowRunRef, H.SignalSent, H.LostReply<"ONLY_AS_REPEAT">>, { readonly kind: "MAYBE_SIGNALED_OR_STARTED" }>',
 };
 const PROBE_TEXT = [
   `import type * as H from "${ENTRY_SPECIFIER}";`,
   "declare const run: H.DurableRunRef<unknown, unknown, unknown>;",
   'declare const signal: H.SignalDefinition<"probe", { readonly probe: number }, never>;',
+  "declare const workflow: H.DurableFunctionDefinition<unknown, unknown, unknown>;",
+  "declare const key: H.Once;",
   "export declare const repeatable: H.Repeatable<unknown>;",
   "export declare const waitMember: H.WaitMember<unknown>;",
   ...Object.entries(LOST_WRITES).map(([maybe, type]) => `declare const lost_${maybe}: ${type};`),
   ...probeOwners.flatMap((owner) => [
     `declare const owner_${owner}: H.${owner};`,
-    `export const keyed_${owner} = owner_${owner}.signal(run, signal, { probe: 1 }, { dedupKey: "probe" });`,
-    `export const unkeyed_${owner} = owner_${owner}.signal(run, signal, { probe: 1 });`,
+    `export const keyed_${owner}_signal = owner_${owner}.signal(run, signal, { probe: 1 }, { dedupKey: "probe" });`,
+    `export const unkeyed_${owner}_signal = owner_${owner}.signal(run, signal, { probe: 1 });`,
+    `export const keyed_${owner}_signalOrStart = owner_${owner}.signalOrStart(workflow, 1, signal, { probe: 1 }, { key, dedupKey: "probe" });`,
+    `export const unkeyed_${owner}_signalOrStart = owner_${owner}.signalOrStart(workflow, 1, signal, { probe: 1 }, { key });`,
     ...Object.keys(LOST_WRITES).map((maybe) => `export const repeat_${owner}_${maybe} = owner_${owner}.repeat(lost_${maybe});`),
   ]),
 ].join("\n");
@@ -478,7 +484,7 @@ function addForms(call: ModelCall, owner: string, member: string): void {
     return;
   }
   if (typeof call.lost_reply === "object") {
-    for (const [key, probe] of [[true, `keyed_${owner}`], [false, `unkeyed_${owner}`]] as const) {
+    for (const [key, probe] of [[true, `keyed_${owner}_${member}`], [false, `unkeyed_${owner}_${member}`]] as const) {
       const answer = probeType(probe);
       collectMaybes(call.id, [answer]);
       forms.push({ call: call.id, owner, member, form: "", key, outcomes: outcomesJson(outcomesOfTypes([answer], call.family)) });
