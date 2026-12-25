@@ -604,6 +604,7 @@ pub(crate) fn task_target_and_item<In: 'static, T, E>(
 ) -> Result<(TaskTarget, TaskItem), InvalidCall> {
     let entry = specs.task(call.task_name());
     let options = call.options();
+    refuse_candidates(name_of_call, options.candidates.as_deref())?;
     let input = input_member(name_of_call, call.encoded_input())?;
     let run_limit = match entry {
         Some(entry) => run_limit_wire_of(
@@ -713,6 +714,22 @@ pub(crate) fn send_task_batch_request<In: 'static, T, E>(
     }
 }
 
+/// Refuses `among` on a call that is no step and no child: no run waits for its target, so the list would say nothing. Pure.
+fn refuse_candidates(
+    name_of_call: CallName,
+    candidates: Option<&[&'static str]>,
+) -> Result<(), InvalidCall> {
+    match candidates {
+        None => Ok(()),
+        Some(_) => Err(invalid_call(
+            name_of_call,
+            InvalidCallCode::InputRefused,
+            "call",
+            "`among` is for a step or a child of a durable function",
+        )),
+    }
+}
+
 /// The target and the item of the start of `call`, with the idempotency key `key` when it has one.
 pub(crate) fn workflow_target_and_item<S: StartCall>(
     specs: &CallSpecs,
@@ -723,6 +740,7 @@ pub(crate) fn workflow_target_and_item<S: StartCall>(
     let parts = call.start_parts();
     let entry = specs.workflow(parts.name, parts.version);
     let options = parts.options;
+    refuse_candidates(name_of_call, options.candidates.as_deref())?;
     let input = input_member(name_of_call, parts.encoded_input)?;
     let run_limit = match entry {
         Some(entry) => run_limit_wire_of(

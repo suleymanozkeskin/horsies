@@ -105,6 +105,7 @@ export type {
   CallNotYetApplied,
   CallerConnection,
   CallerTransaction,
+  CandidateOptions,
   CallerTransactionCode,
   CallerTransactionFailed,
   CallsAfterCommit,

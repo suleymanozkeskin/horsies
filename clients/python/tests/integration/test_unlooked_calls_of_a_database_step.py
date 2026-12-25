@@ -36,7 +36,7 @@ def _blocking_step(tx: horsies.CallerTransaction, by_the_core: bool) -> horsies.
 
 
 async def _end_of(ctx: horsies.AsyncWorkflowContext, step: horsies.DatabaseStepTask[bool, str, Never], by_the_core: bool) -> str:
-    match await ctx.run_database_step(step, by_the_core):
+    match await ctx.run_database_step(step, by_the_core, among=(_step, _blocking_step)):
         case horsies.Completed(value):
             return value
         case horsies.NotCompleted(horsies.BuiltInFailure(code=code, detail=detail)):
@@ -52,7 +52,6 @@ async def _end_of(ctx: horsies.AsyncWorkflowContext, step: horsies.DatabaseStepT
     queue=_QUEUE,
     deadline=timedelta(hours=1),
     retention=WEEK,
-    waits_on=(_step, _blocking_step),
 )
 async def _flow(ctx: horsies.AsyncWorkflowContext, how: tuple[bool, bool]) -> horsies.WorkflowResult[str]:
     blocking, by_the_core = how

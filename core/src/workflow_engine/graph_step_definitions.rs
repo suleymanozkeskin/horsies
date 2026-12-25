@@ -11,6 +11,10 @@
 //! not registered is outside the list too. The check runs after the build's
 //! shape rules and before the build writes any row (its end hook targets
 //! included).
+//!
+//! A node whose call declares its own list (`among`) must also be in that list
+//! (`NODE_DEFINITION_NOT_IN_CANDIDATES`). That rule reads no database, so it is a
+//! shape rule: `horsies check` finds a wrong pick of a check input too.
 
 #![deny(
     clippy::too_many_lines,
@@ -86,6 +90,27 @@ impl NodeDefinition {
             Self::Workflow(name) => format!("the workflow {name:?}"),
         }
     }
+}
+
+/// One problem for each node whose definition is outside the list that its own
+/// call declares (`among`), in node order. Pure.
+pub(crate) fn nodes_outside_their_candidates(
+    blueprint: &GraphBlueprint,
+) -> impl Iterator<Item = GraphValidationProblem> + '_ {
+    blueprint.nodes.iter().filter_map(|node| {
+        let (name, candidates) = match &node.kind {
+            GraphNodeKind::Task(spec) => (&spec.task_name, &spec.candidates),
+            GraphNodeKind::ChildWorkflow(spec) => (&spec.workflow_name, &spec.candidates),
+            GraphNodeKind::Sleep(_) | GraphNodeKind::SignalWait(_) | GraphNodeKind::Join => {
+                return None;
+            }
+        };
+        let definition = NodeDefinition::of(&node.kind)?;
+        (!candidates.hold(name)).then(|| GraphValidationProblem::NodeDefinitionNotInCandidates {
+            step_seq: node.step_seq,
+            definition: definition.describe(),
+        })
+    })
 }
 
 /// The problems of the nodes whose definition is outside the version's
@@ -164,8 +189,10 @@ mod tests {
     use super::*;
     use crate::broker::registries::WaitTarget;
     use crate::catalog::{GraphBuildStage, QuarantineReason, WorkflowRunState};
+    use crate::workflow_engine::durable::CallCandidates;
     use crate::workflow_engine::graph_runtime::{
-        GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+        validate_graph_blueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec,
+        GraphTaskNodeSpec,
     };
     use crate::workflow_engine::lifecycle::{QuarantineId, WorkflowRunCommandAction};
     use crate::workflow_engine::port_tests::support::{
@@ -323,5 +350,54 @@ mod tests {
             .iter()
             .all(|p| p.code() == "NODE_DEFINITION_NOT_IN_DEFINITIONS"));
         assert!(problems_of(&blueprint, &BTreeSet::new()).is_empty());
+    }
+
+    /// The node of a task and the node of a child, each with the list `among`.
+    fn picks_of(among: &[&str]) -> GraphBlueprint {
+        let candidates =
+            || CallCandidates::Among(among.iter().map(|name| (*name).to_owned()).collect());
+        let task = GraphTaskNodeSpec {
+            candidates: candidates(),
+            ..GraphTaskNodeSpec::new("t.a")
+        };
+        let child = GraphChildNodeSpec {
+            candidates: candidates(),
+            ..GraphChildNodeSpec::new("w.a")
+        };
+        GraphBlueprint {
+            nodes: vec![
+                GraphNodeSpec::task(1, "task".to_owned(), task, vec![]),
+                GraphNodeSpec::child(2, "child".to_owned(), child, vec![]),
+            ],
+            end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1), GraphEdge::succeeded(2)]),
+        }
+    }
+
+    #[test]
+    fn a_node_outside_the_list_of_its_call_is_a_problem_and_a_node_of_the_list_is_none() {
+        assert_eq!(validate_graph_blueprint(&picks_of(&["t.a", "w.a"])), Ok(()));
+        assert_eq!(
+            validate_graph_blueprint(&picks_of(&["t.b"])),
+            Err(vec![
+                GraphValidationProblem::NodeDefinitionNotInCandidates {
+                    step_seq: 1,
+                    definition: "the task \"t.a\"".to_owned(),
+                },
+                GraphValidationProblem::NodeDefinitionNotInCandidates {
+                    step_seq: 2,
+                    definition: "the workflow \"w.a\"".to_owned(),
+                },
+            ])
+        );
+    }
+
+    /// The stored form of a graph does not hold the list, so a changed list
+    /// changes no stored shape.
+    #[test]
+    fn the_stored_node_does_not_hold_the_list_of_its_call() {
+        let stored = |blueprint: &GraphBlueprint| {
+            serde_json::to_string(&blueprint.nodes).expect("the nodes write")
+        };
+        assert_eq!(stored(&picks_of(&["t.a"])), stored(&picks_of(&["t.b"])));
     }
 }

@@ -50,10 +50,9 @@ def program() -> Program:
         _ = attempt
         return horsies.Ok(value)
 
-    async def steps_of(
-        ctx: horsies.AsyncWorkflowContext, step: horsies.Task[MoveIn, MoveIn, Never], value: MoveIn
+    async def rest_of(
+        ctx: horsies.AsyncWorkflowContext, ran: horsies.StepOutcome[MoveIn, Never], value: MoveIn
     ) -> horsies.WorkflowResult[MoveIn]:
-        ran = await ctx.run_step(step, value)
         if isinstance(ran, horsies.NotCompleted):
             return ran
         match await ctx.wait_first(MoveGo.arrival(match_key=value.label), until=SIGNAL_WINDOW):
@@ -64,17 +63,15 @@ def program() -> Program:
 
     @horsies.durable_function(
         'obs01_refused_move', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(MoveGo,),
-        waits_on=(first,),
     )
     async def version_one(ctx: horsies.AsyncWorkflowContext, value: MoveIn) -> horsies.WorkflowResult[MoveIn]:
-        return await steps_of(ctx, first, value)
+        return await rest_of(ctx, await ctx.run_step(first, value), value)
 
     @horsies.durable_function(
         'obs01_refused_move', version=2, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(MoveGo,),
-        waits_on=(other,),
     )
     async def version_two(ctx: horsies.AsyncWorkflowContext, value: MoveIn) -> horsies.WorkflowResult[MoveIn]:
-        return await steps_of(ctx, other, value)
+        return await rest_of(ctx, await ctx.run_step(other, value), value)
 
     definitions = horsies.Definitions(tasks=(first, other), workflows=(version_one, version_two))
     return Program(definitions=definitions, version_one=version_one)

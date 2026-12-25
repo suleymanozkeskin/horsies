@@ -115,7 +115,7 @@ use crate::workflow_engine::durable::step_deadline::{
     NoTimeToBegin,
 };
 use crate::workflow_engine::durable::step_definitions::{
-    require_step_listed_in, ListedTask, StepDefinition,
+    require_step_listed_in, CallCandidates, ListedTask, StepDefinition,
 };
 use crate::workflow_engine::durable::step_ends::{write_step_ends_in, StepEnd};
 use crate::workflow_engine::durable::step_hooks::{
@@ -773,6 +773,8 @@ pub struct DurableTaskRequest {
     /// call's `deadline`), resolved at the step's due time; `None`: no
     /// deadline. Not part of the call's identity.
     pub deadline: Option<TaskSendDeadline>,
+    /// The definitions that the call can start.
+    pub candidates: CallCandidates,
 }
 
 impl DurableTaskRequest {
@@ -785,6 +787,7 @@ impl DurableTaskRequest {
             limit_key_json: None,
             end_hooks: Vec::new(),
             deadline: None,
+            candidates: CallCandidates::NotDeclared,
         }
     }
 }
@@ -810,6 +813,8 @@ pub struct DurableChildRequest {
     /// time; `ChildRunDeadline::OfVersion` takes the child version's run
     /// deadline. Not part of the call's identity.
     pub deadline: ChildRunDeadline,
+    /// The definitions that the call can start.
+    pub candidates: CallCandidates,
 }
 
 impl DurableChildRequest {
@@ -823,6 +828,7 @@ impl DurableChildRequest {
             limit_key_json: None,
             end_hooks: Vec::new(),
             deadline: ChildRunDeadline::OfVersion,
+            candidates: CallCandidates::NotDeclared,
         }
     }
 }
@@ -2221,6 +2227,11 @@ impl DurableContext {
                 ));
             }
 
+            req.candidates.require(
+                step_seq,
+                &req.workflow_name,
+                DetailTarget::workflow(&req.workflow_name),
+            )?;
             let child_rows = query_in(
                 &mut tx,
                 self.log,
@@ -3997,6 +4008,14 @@ impl DurableContext {
         };
         self.fence_before_hook_targets(end_hooks, StopCheck::BeforeTheCall)
             .await?;
+        if open_before_this_call == StepAtCall::New {
+            let target = DetailTarget::task(task_name);
+            if let Err(refused) = config.candidates.require(step_seq, task_name, target) {
+                return Err(self
+                    .refusal_on_an_active_run(refused, StopCheck::BeforeTheCall)
+                    .await);
+            }
+        }
         let (task, encoded_input) = self
             .prepared_step_in_wake_up(step_seq, task_name, &plain_input, config.stored_value_limit)
             .await?;
@@ -4273,6 +4292,14 @@ impl DurableContext {
         };
         self.fence_before_hook_targets(end_hooks, StopCheck::BeforeTheCall)
             .await?;
+        if open_before_this_call == StepAtCall::New {
+            let target = DetailTarget::task(task_name);
+            if let Err(refused) = config.candidates.require(step_seq, task_name, target) {
+                return Err(self
+                    .refusal_on_an_active_run(refused, StopCheck::BeforeTheCall)
+                    .await);
+            }
+        }
         let (task, encoded_input) = self
             .prepared_step_in_wake_up(step_seq, task_name, &plain_input, config.stored_value_limit)
             .await?;

@@ -1401,6 +1401,13 @@ def encode_wait_all_early(arr: SignalArrival[Any]) -> wc.CtxWaitAllReqEarlyItem:
     )
 
 
+def _names_of(
+    among: Sequence[Task[Any, Any, Any] | DatabaseStepTask[Any, Any, Any] | WorkflowDefinition] | None,
+) -> list[str] | None:
+    """The names of the definitions that a call can start, as it declares them; `None` for a call that declares none."""
+    return None if among is None else [definition.name for definition in among]
+
+
 def _inline_step_retry(task: Task[Any, Any, Any]) -> wc.CtxRunInlineStepReqConfigRetry:
     """The retry of an inline step: by the stored options of its task, none when the task has no policy."""
     options = stored_step_options(task._retry, task._timeout)
@@ -1542,6 +1549,7 @@ class DurableContextEngine:
         deadline: Deadline | None,
         priority: int | None,
         end_hooks: Sequence[EndHook],
+        among: Sequence[Task[Any, Any, Any]] | None,
     ) -> tuple[bytes, bytes]:
         req = wc.CtxRunStepReq(
             task_name=task.name,
@@ -1557,6 +1565,7 @@ class DurableContextEngine:
                 wc.CtxRunStepReqEndHooksItemTaskDeadlineNoDeadline,
             ),
             deadline=encode_step_deadline(deadline),
+            among=_names_of(among),
         )
         return wc.encode_ctx_run_step(req)
 
@@ -1568,6 +1577,7 @@ class DurableContextEngine:
         deadline: Deadline | None,
         priority: int | None,
         end_hooks: Sequence[EndHook],
+        among: Sequence[Task[Any, Any, Any]] | None,
     ) -> tuple[bytes, bytes]:
         req = wc.CtxStartStepReq(
             task_name=task.name,
@@ -1583,12 +1593,13 @@ class DurableContextEngine:
                 wc.CtxStartStepReqEndHooksItemTaskDeadlineNoDeadline,
             ),
             deadline=encode_start_step_deadline(deadline),
+            among=_names_of(among),
         )
         return wc.encode_ctx_start_step(req)
 
     # SAFETY: the items hold inputs of any type; `encoded_or_defect` refuses one that does not fit the input type of `task`.
     def encode_start_steps(
-        self, task: Task[Any, Any, Any], items: Sequence[StepItem[Any]]
+        self, task: Task[Any, Any, Any], items: Sequence[StepItem[Any]], among: Sequence[Task[Any, Any, Any]] | None
     ) -> list[tuple[bytes, bytes]]:
         """The calls that start `items` in their order, each with at most `BATCH_ITEM_MAXIMUM` of them. Every item is encoded
         here, before the first call: one that does not encode is a defect that starts no step. A list that the core refuses
@@ -1618,6 +1629,7 @@ class DurableContextEngine:
                     task_name=task.name,
                     items=encoded[start : start + BATCH_ITEM_MAXIMUM],
                     items_after=max(0, len(encoded) - start - BATCH_ITEM_MAXIMUM),
+                    among=_names_of(among),
                 )
             )
             for start in starts
@@ -1629,6 +1641,7 @@ class DurableContextEngine:
         task: Task[Any, Any, Any],
         input_val: object,
         end_hooks: Sequence[EndHook],
+        among: Sequence[Task[Any, Any, Any]] | None,
     ) -> tuple[bytes, bytes]:
         req = wc.CtxRunInlineStepReq(
             task_name=task.name,
@@ -1645,6 +1658,7 @@ class DurableContextEngine:
                 wc.CtxRunInlineStepReqEndHooksItemTaskDeadlineAfterEnd,
                 wc.CtxRunInlineStepReqEndHooksItemTaskDeadlineNoDeadline,
             ),
+            among=_names_of(among),
         )
         return wc.encode_ctx_run_inline_step(req)
 
@@ -1654,6 +1668,7 @@ class DurableContextEngine:
         task: DatabaseStepTask[Any, Any, Any],
         input_val: object,
         end_hooks: Sequence[EndHook],
+        among: Sequence[DatabaseStepTask[Any, Any, Any]] | None,
     ) -> tuple[bytes, bytes]:
         req = wc.CtxRunDatabaseStepReq(
             task_name=task.name,
@@ -1670,6 +1685,7 @@ class DurableContextEngine:
                 wc.CtxRunDatabaseStepReqEndHooksItemTaskDeadlineAfterEnd,
                 wc.CtxRunDatabaseStepReqEndHooksItemTaskDeadlineNoDeadline,
             ),
+            among=_names_of(among),
         )
         return wc.encode_ctx_run_database_step(req)
 
@@ -1680,6 +1696,7 @@ class DurableContextEngine:
         input_val: object,
         deadline: timedelta | None,
         end_hooks: Sequence[EndHook],
+        among: Sequence[WorkflowDefinition] | None,
     ) -> tuple[bytes, bytes]:
         dl: wc.CtxRunChildReqDeadline = (
             wc.CtxRunChildReqDeadlineOfVersion()
@@ -1701,6 +1718,7 @@ class DurableContextEngine:
                 wc.CtxRunChildReqEndHooksItemTaskDeadlineNoDeadline,
             ),
             deadline=dl,
+            among=_names_of(among),
         )
         return wc.encode_ctx_run_child(req)
 
@@ -1712,6 +1730,7 @@ class DurableContextEngine:
         when_parent_ends: ChildAtParentEnd,
         deadline: timedelta | None,
         end_hooks: Sequence[EndHook],
+        among: Sequence[WorkflowDefinition] | None,
     ) -> tuple[bytes, bytes]:
         dl: wc.CtxStartChildReqDeadline = (
             wc.CtxStartChildReqDeadlineOfVersion()
@@ -1733,6 +1752,7 @@ class DurableContextEngine:
                 wc.CtxStartChildReqEndHooksItemTaskDeadlineNoDeadline,
             ),
             deadline=dl,
+            among=_names_of(among),
         )
         return wc.encode_ctx_start_child(req)
 

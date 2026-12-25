@@ -1868,6 +1868,9 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::NodeDefinitionNotInDefinitions => {
             horsies_core::check::CheckProblemCode::NodeDefinitionNotInDefinitions
         }
+        CheckProblemCode::NodeDefinitionNotInCandidates => {
+            horsies_core::check::CheckProblemCode::NodeDefinitionNotInCandidates
+        }
         CheckProblemCode::GraphNestsItselfWithoutWaitsFor => {
             horsies_core::check::CheckProblemCode::GraphNestsItselfWithoutWaitsFor
         }
@@ -2271,6 +2274,9 @@ pub(crate) fn check_problem_code_of_core(
         horsies_core::check::CheckProblemCode::ExecutionModeNotSupportedByClient => None,
         horsies_core::check::CheckProblemCode::NodeDefinitionNotInDefinitions => {
             Some(CheckProblemCode::NodeDefinitionNotInDefinitions)
+        }
+        horsies_core::check::CheckProblemCode::NodeDefinitionNotInCandidates => {
+            Some(CheckProblemCode::NodeDefinitionNotInCandidates)
         }
         horsies_core::check::CheckProblemCode::GraphNestsItselfWithoutWaitsFor => {
             Some(CheckProblemCode::GraphNestsItselfWithoutWaitsFor)

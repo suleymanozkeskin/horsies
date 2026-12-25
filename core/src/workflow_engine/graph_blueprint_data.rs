@@ -23,6 +23,8 @@
 //!   field (`limit_key_json`) is the plain canonical JSON text of the value
 //!   that the limit's key function gives for the node's input: the bytes that
 //!   a send of that input carries. The core makes the key digest from it.
+//! - `among` of a task or child node holds the names of the definitions that
+//!   the call of the node can start; `null` for a call that declares none.
 //! - The parse checks the form and the bounds that a field type holds.
 //!   The rules of the graph itself (dense step numbers, dependencies, joins,
 //!   bindings, the end rule) are the rules of [`validate_graph_blueprint`].
@@ -55,6 +57,7 @@ use crate::core::history::enqueue::TaskSendDeadline;
 use crate::core::task::DeadlineScope;
 use crate::operations::wire::scalars::UserJson;
 use crate::workflow_engine::args_merge::{encode_plain_json_bytes, NodeInputBinding};
+use crate::workflow_engine::durable::CallCandidates;
 use crate::workflow_engine::graph_runtime::{
     ChildAtParentEnd, GraphBlueprint, GraphBuildContext, GraphBuildFailure, GraphBuildFuture,
     GraphBuildUserError, GraphBuilder, GraphChildNodeSpec, GraphEdge, GraphEndRule,
@@ -66,7 +69,7 @@ use crate::workflow_engine::signals::{signal_match_key_digest, MatchKeyRule};
 use crate::workflow_engine::start::ChildRunDeadline;
 
 /// The one graph blueprint data version this core reads.
-pub const GRAPH_BLUEPRINT_DATA_VERSION: u32 = 5;
+pub const GRAPH_BLUEPRINT_DATA_VERSION: u32 = 6;
 
 /// The longest text of graph blueprint data that the parse reads: 64 MiB.
 /// Reason: the parse buffers the text, and a host answer is the one input of
@@ -228,6 +231,9 @@ struct TaskData {
     limit_key_json: Option<Vec<u8>>,
     #[serde(deserialize_with = "present")]
     deadline: Option<TaskDeadlineData>,
+    /// The names that `among` of the call gave; `null` for a call with none.
+    #[serde(deserialize_with = "present")]
+    among: Option<Vec<String>>,
 }
 
 /// The fields of a child workflow node.
@@ -251,6 +257,9 @@ struct ChildData {
     #[serde(deserialize_with = "present_key_json")]
     limit_key_json: Option<Vec<u8>>,
     deadline: ChildDeadlineData,
+    /// The names that `among` of the call gave; `null` for a call with none.
+    #[serde(deserialize_with = "present")]
+    among: Option<Vec<String>>,
 }
 
 /// When a task node's deadline applies.
@@ -593,6 +602,10 @@ impl BodyData {
     }
 }
 
+fn candidates_of(among: Option<Vec<String>>) -> CallCandidates {
+    among.map_or(CallCandidates::NotDeclared, CallCandidates::Among)
+}
+
 impl TaskData {
     fn into_spec(self) -> GraphTaskNodeSpec {
         GraphTaskNodeSpec {
@@ -609,6 +622,7 @@ impl TaskData {
             run_limit_key_field: self.run_limit_key_field,
             limit_key_json: self.limit_key_json,
             deadline: self.deadline.map(TaskDeadlineData::into_deadline),
+            candidates: candidates_of(self.among),
         }
     }
 }
@@ -633,6 +647,7 @@ impl ChildData {
             run_limit_key_field: self.run_limit_key_field,
             limit_key_json: self.limit_key_json,
             deadline: self.deadline.into_deadline(),
+            candidates: candidates_of(self.among),
         }
     }
 }

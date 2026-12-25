@@ -105,6 +105,22 @@ class HandleScanner(ABC):
             return None
         return resolve_dotted_name(dotted, self._function)
 
+    def _targets_of[Kind](self, node: ast.Call, argument: ast.expr | None, kind: type[Kind]) -> list[Kind]:
+        """The definitions of the type `kind` that the call can start: the one that `argument` writes, and each one that its
+        `among` lists. Empty when the scan cannot name them all."""
+        among = next((keyword.value for keyword in node.keywords if keyword.arg == 'among'), None)
+        direct = None if argument is None else self._object_named(dotted_name(argument))
+        named = [direct] if is_of_type(direct, kind) else []
+        if among is None:
+            return named
+        if not isinstance(among, ast.List | ast.Tuple):
+            return []
+        listed = [self._object_named(dotted_name(member)) for member in among.elts]
+        targets = [definition for definition in listed if is_of_type(definition, kind)]
+        if not targets or len(targets) != len(listed):
+            return []
+        return targets + [definition for definition in named if all(definition is not target for target in targets)]
+
     def _handle_argument(self, node: ast.Call, callee: types.FunctionType) -> tuple[ast.expr, str] | None:
         """The argument that gives the handle to `callee`, with the parameter that takes it. `None` when the call gives
         no handle, or gives it to no one parameter (`*args`, an argument after a starred one)."""

@@ -54,6 +54,7 @@ pub(super) fn batch(items: Vec<DurableTaskBatchItem>, items_after: usize) -> Dur
         task_name: TASK.to_owned(),
         items,
         items_after,
+        candidates: crate::workflow_engine::durable::CallCandidates::NotDeclared,
     }
 }
 
