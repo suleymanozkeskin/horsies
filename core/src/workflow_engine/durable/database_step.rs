@@ -269,13 +269,19 @@ const RESTORE_ENGINE_SESSION: &str = "durable_db_step_restore_engine_session";
 /// them in place of those of the body, and a rollback takes back both. So the settings of
 /// the body end with the step, and the step sends no message more for it.
 ///
+/// An advisory lock that the body took for the session ends here too, before the commit: the
+/// release is not part of the transaction. A lock of the transaction stays up to the commit.
+///
 /// Behind PgBouncer in transaction mode the server session is shared. There the settings
 /// hold for the transaction only, and a session setting of the body stays on the server
 /// session, as for every client of such a pooler. Pure.
 pub(super) fn engine_session_sql(setup: &SessionSetup) -> String {
     let settings = match setup {
         SessionSetup::Ran(script) => {
-            format!("RESET SESSION AUTHORIZATION; RESET ROLE; RESET ALL; {script}")
+            format!(
+                "RESET SESSION AUTHORIZATION; RESET ROLE; RESET ALL; \
+                 SELECT pg_catalog.pg_advisory_unlock_all(); {script}"
+            )
         }
         SessionSetup::SharedSession => {
             format!("RESET ROLE; {}", core_statement_settings!("SET LOCAL"))
@@ -2341,10 +2347,14 @@ async fn finish_attempt_tx<T>(
 
 /// Ends the attempt's transaction with a rollback: nothing of it stays. A
 /// rollback that fails, or a transaction that an earlier failure broke,
-/// leaves a discarded connection, which the server rolls back at its close.
+/// leaves a discarded connection, which the server rolls back at its close. An
+/// advisory lock that the body took for the session ends with it.
 async fn roll_back_attempt(tx: Transaction<'_>, named: RollbackLog, deadline: WorkDeadline) {
     let late_cancel = tx.late_cancel();
-    match (tx.rollback(deadline).await, late_cancel) {
+    match (
+        tx.rollback_after_sql_of_the_user(deadline).await,
+        late_cancel,
+    ) {
         (
             RollbackOutcome::RolledBack
             | RollbackOutcome::ConnectionDiscarded(DiscardReason::EarlierFailure),

@@ -95,12 +95,24 @@ impl FailedTransactionOutcome {
 /// it commits.
 type OwnFeedGroups = (Arc<FeedTap>, Vec<TappedGroup>);
 
+/// What a rollback does with the advisory locks that the SQL of the transaction took for the
+/// session (`pg_advisory_lock`). A rollback alone keeps them, on a connection that a pool uses
+/// again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SessionLocks {
+    /// `ROLLBACK` alone. Statements of the core take no such lock, and behind PgBouncer in
+    /// transaction mode the server session holds locks of other clients too.
+    Kept,
+    /// The same message releases each of them, for a transaction that ran SQL of the user.
+    Released,
+}
+
 /// A transaction-control command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TransactionCommand {
     Begin(IsolationLevel),
     Commit,
-    Rollback,
+    Rollback(SessionLocks),
 }
 
 impl TransactionCommand {
@@ -109,7 +121,7 @@ impl TransactionCommand {
         match self {
             TransactionCommand::Begin(_) => BEGIN_STATEMENT_NAME,
             TransactionCommand::Commit => COMMIT_STATEMENT_NAME,
-            TransactionCommand::Rollback => ROLLBACK_STATEMENT_NAME,
+            TransactionCommand::Rollback(_) => ROLLBACK_STATEMENT_NAME,
         }
     }
 
@@ -126,7 +138,10 @@ impl TransactionCommand {
                 "BEGIN ISOLATION LEVEL SERIALIZABLE"
             }
             TransactionCommand::Commit => "COMMIT",
-            TransactionCommand::Rollback => "ROLLBACK",
+            TransactionCommand::Rollback(SessionLocks::Kept) => "ROLLBACK",
+            TransactionCommand::Rollback(SessionLocks::Released) => {
+                "ROLLBACK; SELECT pg_catalog.pg_advisory_unlock_all()"
+            }
         }
     }
 
@@ -145,7 +160,7 @@ impl TransactionCommand {
                 let left = deadline.left().unwrap_or(Duration::ZERO);
                 idle.statement_after_begin(left.saturating_add(WORST_END_AFTER_DEADLINE))
             }
-            TransactionCommand::Commit | TransactionCommand::Rollback => None,
+            TransactionCommand::Commit | TransactionCommand::Rollback(_) => None,
         };
         match set_bound {
             Some(set_bound) => Cow::Owned(format!("{sql}; {set_bound}")),
@@ -551,7 +566,9 @@ impl Transaction<'_> {
                 // A failed ROLLBACK discards the connection, and the server
                 // ends the transaction when the socket closes; the answer to
                 // the caller is the same either way.
-                let _rollback = self.finish_with_rollback(deadline).await;
+                let _rollback = self
+                    .finish_with_rollback(SessionLocks::Kept, deadline)
+                    .await;
                 Err(StatementFailure::NotSent {
                     statement: name,
                     cause: NotSentCause::TransactionAborted { by },
@@ -597,7 +614,9 @@ impl Transaction<'_> {
             // A failed ROLLBACK discards the connection, and the server ends
             // the transaction when the socket closes.
             TransactionState::Aborted { .. } => {
-                let _rollback = self.finish_with_rollback(deadline).await;
+                let _rollback = self
+                    .finish_with_rollback(SessionLocks::Kept, deadline)
+                    .await;
             }
             // The connection was discarded: there is nothing to roll back on it.
             TransactionState::Open | TransactionState::Broken | TransactionState::Ended => {}
@@ -687,10 +706,33 @@ impl Transaction<'_> {
     /// Rolls the transaction back within `deadline`. Nothing of it commits in
     /// any outcome. A `ROLLBACK` that was not sent or has no reply discards
     /// the connection.
-    pub async fn rollback(mut self, deadline: WorkDeadline) -> RollbackOutcome {
+    pub async fn rollback(self, deadline: WorkDeadline) -> RollbackOutcome {
+        self.rollback_with(SessionLocks::Kept, deadline).await
+    }
+
+    /// [`Self::rollback`] of a transaction that ran SQL of the user: in the same message it
+    /// releases the advisory locks that this SQL took for the session. Behind PgBouncer in
+    /// transaction mode it releases none, because the server session holds locks of other
+    /// clients too.
+    pub(crate) async fn rollback_after_sql_of_the_user(
+        self,
+        deadline: WorkDeadline,
+    ) -> RollbackOutcome {
+        let locks = match self.session_setup() {
+            SessionSetup::Ran(_) => SessionLocks::Released,
+            SessionSetup::SharedSession => SessionLocks::Kept,
+        };
+        self.rollback_with(locks, deadline).await
+    }
+
+    async fn rollback_with(
+        mut self,
+        locks: SessionLocks,
+        deadline: WorkDeadline,
+    ) -> RollbackOutcome {
         match self.state {
             TransactionState::Open | TransactionState::Aborted { .. } => {
-                self.finish_with_rollback(deadline).await
+                self.finish_with_rollback(locks, deadline).await
             }
             TransactionState::Broken | TransactionState::Ended => {
                 self.state = TransactionState::Ended;
@@ -699,10 +741,14 @@ impl Transaction<'_> {
         }
     }
 
-    async fn finish_with_rollback(&mut self, deadline: WorkDeadline) -> RollbackOutcome {
+    async fn finish_with_rollback(
+        &mut self,
+        locks: SessionLocks,
+        deadline: WorkDeadline,
+    ) -> RollbackOutcome {
         let result = self
             .connection
-            .command(TransactionCommand::Rollback, deadline)
+            .command(TransactionCommand::Rollback(locks), deadline)
             .await;
         self.state = TransactionState::Ended;
         match result {
@@ -794,7 +840,14 @@ mod tests {
             "BEGIN ISOLATION LEVEL SERIALIZABLE"
         );
         assert_eq!(TransactionCommand::Commit.sql(), "COMMIT");
-        assert_eq!(TransactionCommand::Rollback.sql(), "ROLLBACK");
+        assert_eq!(
+            TransactionCommand::Rollback(SessionLocks::Kept).sql(),
+            "ROLLBACK"
+        );
+        assert_eq!(
+            TransactionCommand::Rollback(SessionLocks::Released).sql(),
+            "ROLLBACK; SELECT pg_catalog.pg_advisory_unlock_all()"
+        );
         assert_eq!(TransactionCommand::Commit.name(), "commit");
     }
 
@@ -815,7 +868,8 @@ mod tests {
     fn a_lost_reply_before_commit_committed_nothing() {
         for command in [
             TransactionCommand::Begin(IsolationLevel::ServerDefault),
-            TransactionCommand::Rollback,
+            TransactionCommand::Rollback(SessionLocks::Kept),
+            TransactionCommand::Rollback(SessionLocks::Released),
         ] {
             assert_eq!(
                 FailedTransactionOutcome::of(&lost_reply(command.name())),

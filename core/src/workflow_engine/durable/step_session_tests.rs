@@ -1,5 +1,5 @@
 //! Tests of the session of the connection that ran a database step: what the SQL of a body sets
-//! for the session ends with the step, and it costs no message more. Each test runs the engine on
+//! or locks for the session ends with the step, and it costs no message more. Each test runs the engine on
 //! PostgreSQL.
 
 #![deny(
@@ -22,7 +22,10 @@ use super::tests::DurableFixture;
 use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::handle_for_test_url;
-use crate::db::{CheckoutClass, CorePool, SessionSetup, TypedStatement};
+use crate::db::{
+    CheckoutClass, CorePool, IsolationLevel, RollbackOutcome, SessionLocks, SessionSetup,
+    TypedStatement,
+};
 
 /// Each setting that the session holds with another value than its default, the two users, and the
 /// server process. A `SET LOCAL` after a `RESET ALL` in one transaction leaves the default value,
@@ -34,7 +37,9 @@ static READ_SESSION: TypedStatement = TypedStatement::new(
                 (SELECT string_agg(name || '=' || setting, ' ' ORDER BY name) \
                  FROM pg_settings WHERE source = 'session' \
                      AND setting IS DISTINCT FROM reset_val)) AS session, \
-            pg_backend_pid() AS pid",
+            pg_backend_pid() AS pid, \
+            (SELECT count(*) FROM pg_locks \
+             WHERE locktype = 'advisory' AND pid = pg_backend_pid()) AS locks",
     &[],
 );
 
@@ -55,11 +60,13 @@ enum BodyEnds {
     Raises,
 }
 
-/// A session of the step pool: its settings and users as one text, and its server process.
+/// A session of the step pool: its settings and users as one text, its server process, and how
+/// many advisory locks it holds with no transaction open.
 #[derive(Debug, PartialEq, Eq)]
 struct SessionRead {
     session: String,
     pid: i32,
+    locks: i64,
 }
 
 /// Reads the one session of `steps`.
@@ -77,6 +84,7 @@ async fn session_of(steps: &CorePool) -> SessionRead {
     SessionRead {
         session: row.get("session"),
         pid: row.get("pid"),
+        locks: row.get("locks"),
     }
 }
 
@@ -161,6 +169,62 @@ async fn what_a_body_sets_for_the_session_ends_with_its_step() {
     }
 }
 
+/// A body takes an advisory lock for the session, twice, and does not give it back. The next unit
+/// of work on the connection holds none, whether the body returned or raised.
+#[tokio::test]
+async fn a_session_lock_that_a_body_takes_is_gone_after_its_step() {
+    const TAKES_A_LOCK_TWICE: [&str; 2] = ["SELECT pg_advisory_lock(918273645)"; 2];
+    for ends in [BodyEnds::Returns, BodyEnds::Raises] {
+        let run = step_with(&TAKES_A_LOCK_TWICE, ends).await;
+        assert_eq!(run.sent.get("of_the_body"), Some(&2), "{ends:?}");
+        assert_eq!(run.after.locks, 0, "{ends:?}");
+        assert_eq!(run.after, run.before, "{ends:?}: the same session");
+    }
+}
+
+/// A step that rolls its whole transaction back sends no script after the body. Its rollback
+/// gives back the lock that the body took for the session. A rollback alone keeps it.
+#[tokio::test]
+async fn the_rollback_of_a_step_gives_back_a_session_lock_of_the_body() {
+    let fx = DurableFixture::new().await;
+    let steps = handle_for_test_url(fx.db.url())
+        .database_step_pool(NonZeroU32::MIN, false)
+        .expect("the settings of a test database are accepted");
+    roll_back_with_a_session_lock(&steps, SessionLocks::Kept).await;
+    assert_eq!(session_of(&steps).await.locks, 1, "a rollback alone");
+    roll_back_with_a_session_lock(&steps, SessionLocks::Released).await;
+    assert_eq!(session_of(&steps).await.locks, 0, "the rollback of a step");
+}
+
+/// Takes an advisory lock for the session in a transaction on the one session of `steps`, and
+/// rolls back: alone, or as a step does.
+async fn roll_back_with_a_session_lock(steps: &CorePool, at_the_rollback: SessionLocks) {
+    let deadline = steps.caller_work_deadline();
+    let mut connection = steps
+        .checkout(CheckoutClass::Batch)
+        .await
+        .expect("the only connection of the steps");
+    let mut tx = connection
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .expect("begin");
+    let _locked = tx
+        .execute_unnamed(
+            "test_session_lock",
+            "SELECT pg_advisory_lock(918273645)",
+            &[],
+            &[],
+            deadline,
+        )
+        .await
+        .expect("take the lock");
+    let ended = match at_the_rollback {
+        SessionLocks::Kept => tx.rollback(deadline).await,
+        SessionLocks::Released => tx.rollback_after_sql_of_the_user(deadline).await,
+    };
+    assert!(matches!(ended, RollbackOutcome::RolledBack), "{ended:?}");
+}
+
 /// The session comes back in the script that each step sends after its body: one script and one
 /// commit, and the same statements as a step whose body sets nothing.
 #[tokio::test]
@@ -181,6 +245,7 @@ async fn the_session_comes_back_with_no_message_more() {
 fn the_script_of_a_shared_server_session_sets_no_session_setting() {
     let shared = engine_session_sql(&SessionSetup::SharedSession);
     assert!(!shared.contains("RESET ALL"), "{shared}");
+    assert!(!shared.contains("advisory"), "{shared}");
     for statement in shared.split("; ") {
         assert!(
             statement == "RESET ROLE" || statement.starts_with("SET LOCAL "),
@@ -188,5 +253,6 @@ fn the_script_of_a_shared_server_session_sets_no_session_setting() {
         );
     }
     let kept = engine_session_sql(&SessionSetup::Ran("SET jit = off".into()));
-    assert!(kept.contains("RESET ALL; SET jit = off; "), "{kept}");
+    let released = "RESET ALL; SELECT pg_catalog.pg_advisory_unlock_all(); SET jit = off; ";
+    assert!(kept.contains(released), "{kept}");
 }

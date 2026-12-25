@@ -137,7 +137,7 @@ pub use transaction::{
     COMMIT_STATEMENT_NAME,
 };
 #[cfg(test)]
-pub(crate) use transaction::{BEGIN_STATEMENT_NAME, ROLLBACK_STATEMENT_NAME};
+pub(crate) use transaction::{SessionLocks, BEGIN_STATEMENT_NAME, ROLLBACK_STATEMENT_NAME};
 pub use url::{
     parse_connection_url, ChannelBindingPolicy, ConnectionSettings, DatabaseName, DatabasePassword,
     Endpoint, HostAddress, HostOrder, MaskedUrl, TargetSession, TargetSessionParameter,

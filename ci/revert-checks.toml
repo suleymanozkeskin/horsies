@@ -1053,12 +1053,24 @@ timeout_minutes = 45
 id = "a-database-step-puts-the-settings-of-its-session-back"
 file = "core/src/workflow_engine/durable/database_step.rs"
 find = '''        SessionSetup::Ran(script) => {
-            format!("RESET SESSION AUTHORIZATION; RESET ROLE; RESET ALL; {script}")
+            format!(
+                "RESET SESSION AUTHORIZATION; RESET ROLE; RESET ALL; \
+                 SELECT pg_catalog.pg_advisory_unlock_all(); {script}"
+            )
 '''
 replace = '''        SessionSetup::Ran(_script) => {
             format!("RESET ROLE; {}", core_statement_settings!("SET LOCAL"))
 '''
 command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::step_session_tests::what_a_body_sets_for_the_session_ends_with_its_step --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-database-step-gives-back-the-session-locks-of-its-body"
+file = "core/src/workflow_engine/durable/database_step.rs"
+find = "                 SELECT pg_catalog.pg_advisory_unlock_all(); {script}\""
+replace = "                 {script}\""
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::step_session_tests::a_session_lock_that_a_body_takes_is_gone_after_its_step --exact'
 expect = "fail"
 timeout_minutes = 45
 

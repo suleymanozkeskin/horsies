@@ -5,8 +5,8 @@
 
 use super::*;
 use crate::db::{
-    parse_connection_url, ConnectPurpose, ConnectionEnvironment, IsolationLevel, TypedStatement,
-    DEFAULT_SOCKET_SETTINGS,
+    parse_connection_url, ConnectPurpose, ConnectionEnvironment, IsolationLevel, SessionLocks,
+    TypedStatement, DEFAULT_SOCKET_SETTINGS,
 };
 use crate::test_support::{test_deadline, TestDatabase};
 
@@ -232,7 +232,11 @@ async fn only_a_begin_that_must_set_the_bound_carries_it() {
     ] {
         assert_eq!(begin.text(idle, deadline), text, "{idle:?}");
     }
-    for command in [TransactionCommand::Commit, TransactionCommand::Rollback] {
+    for command in [
+        TransactionCommand::Commit,
+        TransactionCommand::Rollback(SessionLocks::Kept),
+        TransactionCommand::Rollback(SessionLocks::Released),
+    ] {
         assert_eq!(command.text(server(0), deadline), command.sql());
     }
 }
