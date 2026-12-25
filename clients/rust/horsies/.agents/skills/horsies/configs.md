@@ -211,6 +211,7 @@ pub fn schedule_definitions() -> Definitions {
 - The list of the worker of the set that started last counts while that worker lives. After its stop, a live worker of the set writes its own list again. `horsies check --live` reports a live worker with another list (`WORKERS_DISAGREE_ON_SCHEDULES`).
 - Code schedules come from `Definitions::schedules`. Data schedules come from `app.schedules().create(schedule, reason)`.
   `change(schedule, reason)` and `remove(name, reason)` work only on data schedules. `pause`, `resume`, `fire(name, fire_time, reason)`, `state(name)` and `fires(name, from, to, page)` work on both.
+  A fire that made no run is a `FireRefused` with a `code` of the closed type `FireRefusalCode`.
 - `SchedulePattern::fire_times(zone, start, end, limit)` lists the fire times in `[start, end)` with no database:
 
 ```rust

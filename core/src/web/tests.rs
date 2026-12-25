@@ -226,7 +226,7 @@ const DATABASE_READ_ROUTES: [&str; 24] = [
     "/api/schedules",
     "/api/queues",
     "/api/health",
-    "/api/runs?list=TASK_RUNS",
+    "/api/runs?list=OPEN_TASK_RUNS",
     "/api/workers",
     "/api/workers/7/configuration",
     "/api/workers/7/history",

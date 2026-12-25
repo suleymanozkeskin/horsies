@@ -109,13 +109,20 @@ async fn the_run_lists_show_a_workflow_run_that_the_client_does_not_define() {
                 Config::new(Database::new(database.url())),
             )
             .expect("a client with no workflow");
-            let listed = operator
-                .ops()
-                .list_runs(RunFilter::workflow_runs(), PageRequest::first(10))
-                .await
-                .expect("the run list");
+            let mut listed = Vec::new();
+            for filter in [
+                RunFilter::from(RunFilter::open_workflow_runs()),
+                RunFilter::ended_workflow_runs(horsies::ChildRuns::Included).into(),
+            ] {
+                let page = operator
+                    .ops()
+                    .list_runs(filter, PageRequest::first(10))
+                    .await
+                    .expect("the run list");
+                listed.extend(page.items);
+            }
             assert_eq!(
-                forms_of(&listed.items),
+                forms_of(&listed),
                 HashMap::from([
                     (durable.clone(), WorkflowForm::DurableFunction),
                     (graph, WorkflowForm::Graph),

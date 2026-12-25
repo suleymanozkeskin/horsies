@@ -264,13 +264,8 @@ async def test_lim_03_once_keys_replay_conflict_expire_and_name_the_newest_run_o
                 for _suffix, run in made_runs:
                     events = await inv.history(app, run)
                     assert len(inv.events_of(events, horsies.WorkflowRunStartedEvent)) == 1, (form.name, run, events)
-                listed = await app.ops.list_runs(
-                    horsies.RunFilter.workflow_runs(workflow=form.definition), page_size=inv.PAGE_SIZE
-                )
-                assert isinstance(listed, horsies.Found), listed
-                assert {item.run for item in listed.value.items} == {run.id for _suffix, run in made_runs}, (
-                    form.name, listed.value.items
-                )
+                listed = await inv.every_workflow_run(app, form.definition)
+                assert {item.run for item in listed} == {run.id for _suffix, run in made_runs}, (form.name, listed)
         # One TaskRunSent event per task run made; no replay, conflict or concurrent repeat wrote another.
         feed_items = await read_feed(app, 'lim03', feed_start)
         task_sent = [
