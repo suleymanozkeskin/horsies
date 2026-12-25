@@ -1808,7 +1808,11 @@ impl PooledConnection {
                     cause: NotSentCause::ConnectionClosed,
                 })
             }
-            (Disposition::Reusable, false) => Ok(()),
+            (Disposition::Reusable, false) => {
+                #[cfg(test)]
+                sent_statements::record(statement);
+                Ok(())
+            }
         }
     }
 
@@ -2612,6 +2616,9 @@ mod eviction_tests;
 
 #[cfg(test)]
 mod leaf_statement_tests;
+
+#[cfg(test)]
+pub(crate) mod sent_statements;
 
 #[cfg(test)]
 mod tests {
