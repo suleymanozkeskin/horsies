@@ -130,9 +130,10 @@ impl<In, T> WorkflowOps for GraphRunRef<In, T> {
     }
 }
 
-/// What a run ref names as the source of a rerun. A supertrait of the public sealed trait [`RunRef`](crate::RunRef): the
-/// types of the core stay out of the public trait.
-pub trait RerunSource {
+/// What a run ref names as the source of a rerun. A supertrait of the public sealed trait [`RunRef`](crate::RunRef). The
+/// trait is private to the crate, so a generic function of a program cannot call its methods, which give types of the
+/// core.
+pub(crate) trait RerunSource {
     /// The source task name of a task rerun, when the ref names it.
     fn rerun_task_name(&self) -> Option<&str> {
         None

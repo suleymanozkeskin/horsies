@@ -51,15 +51,29 @@ function makeDuration(micros: number): DurationType {
 
 export type Duration = DurationType;
 
-/** Whole microseconds of a `Duration`. Defect when the value was not built by `Duration`.
- * `field` names the input that held the value; the refusal carries it.
- * @throws DurationNotWholeMicroseconds for a length with a part below one microsecond. */
-export function durationToMicros(value: DurationType, field: string): number {
+/** The microseconds that a `Duration` holds. Defect when the value was not built by `Duration`. */
+function microsOf(value: DurationType): number {
   const micros: unknown = value.microseconds;
 
   if (typeof micros !== "number" || !Number.isFinite(micros)) {
     throw new HorsiesDefect("Duration", "expected a Duration built with Duration.microseconds / milliseconds / seconds / minutes / hours / days");
   }
+
+  return micros;
+}
+
+/** The bound of a wait in microseconds, rounded up to the next whole one: the time left until a deadline has a part below
+ * one microsecond, and no wait bound is stored. A length that is stored keeps the strict rule of `durationToMicros`.
+ * Defect when the value was not built by `Duration`. */
+export function waitBoundMicros(maxWait: DurationType): number {
+  return Math.ceil(microsOf(maxWait));
+}
+
+/** Whole microseconds of a `Duration`. Defect when the value was not built by `Duration`.
+ * `field` names the input that held the value; the refusal carries it.
+ * @throws DurationNotWholeMicroseconds for a length with a part below one microsecond. */
+export function durationToMicros(value: DurationType, field: string): number {
+  const micros = microsOf(value);
 
   if (!Number.isInteger(micros)) {
     throw new DurationNotWholeMicroseconds(micros, field);

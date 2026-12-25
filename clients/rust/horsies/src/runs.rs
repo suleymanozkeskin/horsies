@@ -423,6 +423,10 @@ pub(crate) fn screaming(camel: &str) -> String {
 
 /// A run ref as the target of a call: what each call answers for its run kind. Implemented by [`TaskRunRef`],
 /// [`DurableRunRef`] and [`GraphRunRef`] only.
+#[expect(
+    private_bounds,
+    reason = "a program cannot call the methods of the private supertrait `RerunSource`, which give types of the core"
+)]
 pub trait RunRef:
     'static
     + Sealed
