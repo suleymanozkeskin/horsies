@@ -366,19 +366,23 @@ class _DurableBodyScanner(HandleScanner):
         argument = _first_argument(node, method)
         resolved = None if argument is None else self._object_named(dotted_name(argument))
         site = self._site_of(node)
-        if method in _STEP_METHODS and is_of_type(resolved, AnyTask):
-            self._found.step_calls.append({'kind': 'TASK', 'name': resolved.name})
-            self._found.step_call_places.append(site)
-            if method == 'run_inline_step':
-                self._found.inline_step_tasks.append(resolved.name)
-                self._found.inline_step_places.append(site)
-        elif method in _STEP_METHODS:
-            self._add_unnamed('TASK', node, argument)
-        elif method in _CHILD_METHODS and is_of_type(resolved, AnyWorkflow):
-            self._found.step_calls.append({'kind': 'WORKFLOW', 'name': resolved.name})
-            self._found.step_call_places.append(site)
+        if method in _STEP_METHODS:
+            tasks = self._targets_of(node, argument, AnyTask)
+            if not tasks:
+                self._add_unnamed('TASK', node, argument)
+            for task in tasks:
+                self._found.step_calls.append({'kind': 'TASK', 'name': task.name})
+                self._found.step_call_places.append(site)
+                if method == 'run_inline_step':
+                    self._found.inline_step_tasks.append(task.name)
+                    self._found.inline_step_places.append(site)
         elif method in _CHILD_METHODS:
-            self._add_unnamed('WORKFLOW', node, argument)
+            workflows = self._targets_of(node, argument, AnyWorkflow)
+            if not workflows:
+                self._add_unnamed('WORKFLOW', node, argument)
+            for workflow in workflows:
+                self._found.step_calls.append({'kind': 'WORKFLOW', 'name': workflow.name})
+                self._found.step_call_places.append(site)
         elif method in ('send', 'send_keyed') and is_of_type(resolved, AnyTask):
             self._found.sent_calls.append({'kind': 'TASK', 'name': resolved.name})
             self._found.sent_call_places.append(site)

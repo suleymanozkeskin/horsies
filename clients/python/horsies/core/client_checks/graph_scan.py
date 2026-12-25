@@ -14,7 +14,6 @@ from typing import TYPE_CHECKING, Any, Final, Self
 from horsies._sites import source_site_of
 from horsies.core.client_checks.body_read import parse_function_tree
 from horsies.core.client_checks.handle_scan import HandleScanner
-from horsies.core.client_checks.names import dotted_name, is_of_type
 from horsies.core.client_checks.subject import HostProblem, workflow_subject
 from horsies.core.client_checks.wait_targets import (
     HandlePassedOn,
@@ -110,11 +109,8 @@ class _GraphBuilderScanner(HandleScanner):
         from horsies._definitions import AnyTask, AnyWorkflow
 
         argument = argument_of(node, _TARGET_POSITION, parameter)
-        target = None if argument is None else self._object_named(dotted_name(argument))
         site = self._site_of(node)
-        if kind == 'TASK' and is_of_type(target, AnyTask):
-            self._found.named.append(NamedTarget('TASK', target.name, site))
-        elif kind == 'WORKFLOW' and is_of_type(target, AnyWorkflow):
-            self._found.named.append(NamedTarget('WORKFLOW', target.name, site))
-        else:
+        targets = self._targets_of(node, argument, AnyTask if kind == 'TASK' else AnyWorkflow)
+        if not targets:
             self._found.unresolved.append(UnnamedTarget(kind, written_call(node, argument), site))
+        self._found.named.extend(NamedTarget(kind, target.name, site) for target in targets)

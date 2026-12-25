@@ -13,12 +13,13 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use horsies_core::definitions::{EndHookDeadline, HookTargetSpec};
 use horsies_core::host::{
-    BATCH_ITEM_MAXIMUM, ChildAtParentEnd as CoreChildAtParentEnd, CodePlace, ContextAnswer,
-    ContextReply, DatabaseStepCall as CoreDatabaseStepCall, DatabaseStepConfig, DurableBodyError,
-    DurableBodyResult, DurableChildRequest, DurableHandle, DurableSleepRequest, DurableStepOutcome,
-    DurableTaskBatch, DurableTaskBatchItem, DurableTaskRequest, GraphTimerTarget,
-    InlineStepCall as CoreInlineStepCall, InlineStepConfig, InvalidDurableCall, NewSegmentError,
-    QuarantineDetail, RecordBegun, RecordComputed, UnreadableRecord, render_quarantine_detail,
+    BATCH_ITEM_MAXIMUM, CallCandidates, ChildAtParentEnd as CoreChildAtParentEnd, CodePlace,
+    ContextAnswer, ContextReply, DatabaseStepCall as CoreDatabaseStepCall, DatabaseStepConfig,
+    DurableBodyError, DurableBodyResult, DurableChildRequest, DurableHandle, DurableSleepRequest,
+    DurableStepOutcome, DurableTaskBatch, DurableTaskBatchItem, DurableTaskRequest,
+    GraphTimerTarget, InlineStepCall as CoreInlineStepCall, InlineStepConfig, InvalidDurableCall,
+    NewSegmentError, QuarantineDetail, RecordBegun, RecordComputed, UnreadableRecord,
+    render_quarantine_detail,
 };
 use horsies_core::host::{OtherMembers, WaitAllAnswer, WaitFirstAnswer};
 use horsies_core::operations::wire::context::calls::WireContextCall;
@@ -641,6 +642,26 @@ fn retry_of_stored(
     }
 }
 
+/// The candidates that a call declares with `among`. Pure.
+pub(crate) fn candidates_of(names: Option<&[&'static str]>) -> CallCandidates {
+    names.map_or(CallCandidates::NotDeclared, |names| {
+        CallCandidates::Among(names.iter().map(|name| (*name).to_owned()).collect())
+    })
+}
+
+/// The candidates of a list of calls of the task `task_name`. The core compares one list with the one task: the first
+/// list that does not name the task, so that no call of the list hides it; else the first list. Pure.
+fn candidates_of_list<In, T, E>(
+    calls: &[CallWithEndHooks<In, T, E>],
+    task_name: &str,
+) -> CallCandidates {
+    let mut declared = calls
+        .iter()
+        .filter_map(|(call, _hooks)| call.options().candidates.as_deref());
+    let first = declared.clone().next();
+    candidates_of(declared.find(|names| !names.contains(&task_name)).or(first))
+}
+
 fn build_task_step_request<In: Value, T, E>(
     inner: &DurableInner,
     call: &TaskCall<In, T, E>,
@@ -677,6 +698,7 @@ fn build_task_step_request<In: Value, T, E>(
             .as_ref()
             .map(|deadline| crate::wire::task_send_deadline_of(name, deadline))
             .transpose()?,
+        candidates: candidates_of(options.candidates.as_deref()),
     })
 }
 
@@ -758,6 +780,7 @@ pub(crate) async fn start_steps<In: Value, T: Value, E: HorsiesError>(
     let task_name = calls
         .first()
         .map_or_else(String::new, |(call, _)| call.task_name().to_owned());
+    let candidates = candidates_of_list(&calls, &task_name);
     let mut rest = step_batch_items(inner, calls, &task_name)
         .unwrap_or_else(|invalid| defect_on_invalid(CallName::Send, invalid));
     let mut pending = Vec::with_capacity(rest.len());
@@ -767,6 +790,7 @@ pub(crate) async fn start_steps<In: Value, T: Value, E: HorsiesError>(
             task_name: task_name.clone(),
             items: rest,
             items_after: after.len(),
+            candidates: candidates.clone(),
         };
         let handles = inner
             .answer(CallName::Send, inner.handle.start_steps(batch).await)
@@ -802,6 +826,7 @@ pub(crate) async fn run_inline_step<In: Value, T: Value, E: HorsiesError>(
         retry: retry_of_stored(spec.and_then(|spec| spec.stored_options.as_ref())).into(),
         attempt_timeout: spec.map(|spec| spec.timeout),
         stored_value_limit: inner.specs.stored_value_limit.of_a_run(),
+        candidates: candidates_of(call.candidates()),
     };
     let step = CoreInlineStepCall {
         task_name: call.task_name().to_owned(),
@@ -834,6 +859,7 @@ pub(crate) async fn run_database_step<In: Value, T: Value, E: HorsiesError>(
         retry: retry_of_stored(spec.and_then(|spec| spec.stored_options.as_ref())).into(),
         step_timeout: spec.map(|spec| spec.timeout),
         stored_value_limit: inner.specs.stored_value_limit.of_a_run(),
+        candidates: candidates_of(call.candidates()),
     };
     let step = CoreDatabaseStepCall {
         task_name: call.task_name().to_owned(),
@@ -889,6 +915,7 @@ fn build_child_request<S: crate::definitions::StartCall>(
         limit_key_json,
         end_hooks: end_hooks_of(name, hooks)?,
         deadline: crate::wire::child_run_deadline_of(name, parts.options.deadline)?,
+        candidates: candidates_of(parts.options.candidates.as_deref()),
     })
 }
 

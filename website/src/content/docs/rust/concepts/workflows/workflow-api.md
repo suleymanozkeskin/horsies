@@ -147,9 +147,11 @@ impl DurableFunction for OrderFlow {
 ```
 
 - Required on a durable function: `NAME`, `VERSION` (1 to 32,767), the execution word and the deadline (`DurableFunctionSpec::new(execution, deadline)`; `RunDeadline::NoDeadline` is a written choice). Spec options: `.queue`, `.retention`, `.signal`, `.publish`, `.end_hook`, `.run_limit`, `.patch`, `.max_steps_per_segment` (1,000) and `.waits_on`.
-- `.waits_on(Definition::definition())` declares a possible step, child or node target that the compile-time body scan cannot name: a call through a helper or a variable, an unreadable body, or a context passed on. `GraphSpec` also takes `.waits_on(..)`: the scan reads the `g.task` and `g.child` calls of `build` on each branch, and the rules are the same. `horsies::check` and `Client::create` refuse a durable body or a graph builder with a call that names no target, an unreadable body, or a context or a builder passed on, when it declares no `.waits_on`, with `WAIT_TARGETS_NOT_DECLARED`. With a `.waits_on`, `horsies::check` lists each such call with the finding `WAIT_TARGET_NOT_NAMED`. The wait edges are the named call sites plus `waits_on`; they stay the same when an unrelated definition is added, so the next deploy does not refuse the version with `VERSION_DEFINITION_CONFLICT`.
+- A step or child call that picks its target at run time lists its candidates: `ctx.run_step(picked.among([ChargeCard::definition(), RefundCard::definition()]))`. Each call type has `.among([..])`, also the calls of `g.task` and `g.child` in a graph. Write it in the argument of the call: the attribute reads the tokens `X::definition()` there, and no list that a variable holds. With no `.among`, `horsies::check` and `Client::create` refuse a call that names no target with `WAIT_TARGETS_NOT_DECLARED`, also beside a `.waits_on`. When the code picks a definition outside the list, a run of a durable function is quarantined with `STEP_NOT_IN_DEFINITIONS` before the step is written, and a run of a graph with `GRAPH_BUILD_REFUSED` (`NODE_DEFINITION_NOT_IN_CANDIDATES`). A step that is already recorded is not checked again. A send and a start refuse a call with `.among`.
+- `.waits_on(Definition::definition())` in a `DurableFunctionSpec` or a `GraphSpec` is for calls that the scan cannot see: a context or a builder that goes to another function, and a body that the scan cuts short. The scan does not read helpers, so a body whose calls stand in a helper names every target with `.waits_on`, also when these calls have an `.among`. Without a `.waits_on` such a body is refused with `WAIT_TARGETS_NOT_DECLARED`. With one, `horsies::check` lists each place where the context or the builder goes to other code as the finding `WAIT_TARGET_NOT_NAMED`.
+- The wait edges of a version are the named targets, the definitions of `.among`, and `.waits_on`. They stay the same when an unrelated definition is added, so the next deploy does not refuse the version with `VERSION_DEFINITION_CONFLICT`.
 - A body that reads another run (`ctx.state`, `ctx.published`) or waits on it (`ChangeOf::end`, `ChangeOf::state`, `ChangeOf::published`, `ChangeOf::reply`) names the definition of that run with `.waits_on(Definition::definition())`. A child of the run is another run too. `horsies::check` refuses such a body with `WAIT_TARGETS_NOT_DECLARED` when it declares no `.waits_on`, and when the call writes a definition that no `.waits_on` names (`ChangeOf::end(&ChargeCard::ref_of(run_id))`). A ref whose definition the call does not write is checked at run time: a read or a wait of a run whose definition is not listed quarantines the run with `OBSERVED_RUN_NOT_IN_DEFINITIONS`. A read of a published value, or a wait on one, whose name the definition of the run does not register answers `InvalidCall` with the code `PUBLISHED_VALUE_NOT_DECLARED`, and the run goes on. The record keeps that answer, also after a deploy that registers the name. A token of another run, of another value or of the other kind of wait answers `TokenOfAnotherRun` at once.
-- The compile-time body scan reads only direct calls in the body source. It cannot see a call through helpers, type aliases or renamed imports, and it cannot see a body whose source it cannot read. The scan reads the list of `ctx.start_steps` in the call itself and through a name of the same body: a `let` with the calls, and `push`, `extend` or `insert` on it. A step or child call that the scan cannot name needs `.waits_on`; a side effect in a helper that reaches no recorded context call can repeat on every replay.
+- The compile-time body scan reads only direct calls in the body source. It cannot see a call through helpers, type aliases or renamed imports, and it cannot see a body whose source it cannot read. The scan reads the list of `ctx.start_steps` in the call itself and through a name of the same body: a `let` with the calls, and `push`, `extend` or `insert` on it. A side effect in a helper that reaches no recorded context call can repeat on every replay.
 - A body returns `Result<T, RunStop<E>>`. `Ok(value)` completes the run. `Err(error.into())` ends it with a declared error. `Err(failure.into())` ends it failed with a step or a child that did not complete as the cause. `Err(RunStop::ReturnedDeclaredError(error))` returns the declared error of a step or child as the outcome of the run: the run ends failed with `FailedOutcomeReturned`. `?` does the same for a step with no declared error; it does not compile for a step with a declared error: say what that error means for the run.
 - A recorded value that does not read as its declared type quarantines the run with `RECORD_UNREADABLE`: the `ctx` call panics. A call that has no `InvalidCall` outcome quarantines the run with `WORKFLOW_CODE_RAISED` when the engine refuses it (a step input above the stored value limit, a step deadline of zero length, a sleep of zero, a second reply to one signal): it panics too, and the detail of the quarantine names the call and the code of the refusal. A body that takes the panic (the `JoinError` of a spawned task, `catch_unwind` in a helper) does not change that, and each later `ctx` call panics too. A call that has an `InvalidCall` outcome, for example `ctx.signal`, gives the refusal to the body, and the body goes on. A step input, a published value or a reply that `serde` does not encode is different: the panic comes before the call is made, and it quarantines the run only when it ends the body. A body that takes the panic goes on, and the run can complete without that call.
 - The failed outcome of a `ctx` call converts with `?` into `RunStop::CallFailed`. The run ends failed with `FailedOutcomeReturned`.
@@ -161,7 +163,7 @@ impl DurableFunction for OrderFlow {
 - `BlockingDurableFunction` is the blocking twin: an `fn run(ctx: blocking::WorkflowContext, ..)` body. It suspends by unwinding, so a destructor (`Drop`) in the body does not call `ctx`: the call comes after the suspend and quarantines the run with `DURABLE_SUSPEND_SWALLOWED`, and a call that gives a value (`run_step`, `record`) ends the process, as each panic in a destructor does during an unwind. `Client::create` and the `check` command refuse a build with `panic = "abort"`: `PANIC_STRATEGY_IS_ABORT` for the program, and `BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND` for each blocking durable function.
 - A body makes one `ctx` call at a time. A call that comes while another one runs (`tokio::join!`, a spawned task, a future that was dropped before its call ended) is refused, and the run is quarantined with `WORKFLOW_CODE_RAISED`, also when the body catches the panic of the refusal. To run steps beside each other, start each one with `ctx.start_step` and wait with `ctx.wait_all`.
 
-<!-- rust-check: skip partial -- shows waits_on with a step chosen by a helper -->
+<!-- rust-check: skip partial -- shows a step chosen by a helper and its candidates -->
 ```rust
 use std::time::Duration;
 
@@ -179,13 +181,13 @@ impl DurableFunction for SettleOrder {
 
     fn spec() -> DurableFunctionSpec<Self> {
         DurableFunctionSpec::new(Execution::Shared, RunDeadline::After(Duration::from_secs(3_600)))
-            .waits_on(ChargeCard::definition())
-            .waits_on(RefundCard::definition())
     }
 
     async fn run(ctx: WorkflowContext, order: Order) -> Result<Receipt, RunStop<OrderError>> {
         let picked = pick_card_task(&order);
-        let _outcome = ctx.run_step(picked).await;
+        let _outcome = ctx
+            .run_step(picked.among([ChargeCard::definition(), RefundCard::definition()]))
+            .await;
         Ok(Receipt { receipt_id: order.order_id })
     }
 }
@@ -391,7 +393,7 @@ A static node input above the stored value limit of the cluster gives `NODE_INPU
 A node of another builder gives `NODE_OF_ANOTHER_BUILDER`, and a stand-in that the builder reads gives
 `NODE_VALUE_USED_OUTSIDE_INPUT`. Child graphs that start each other with no end give `CHILD_NESTING_CANNOT_END`. A problem
 of a node names the line of the builder call that made the node.
-A body that the scan cuts short gives `BODY_SCAN_BOUND_REACHED` as a finding. For a durable function or a graph with a call that names no target and no `.waits_on`, `create` refuses it with `WAIT_TARGETS_NOT_DECLARED`.
+A body that the scan cuts short gives `BODY_SCAN_BOUND_REACHED` as a finding. With no `.waits_on`, `create` refuses it with `WAIT_TARGETS_NOT_DECLARED`.
 
 The nodes, field tokens and data flow are on [Typed Node Builder](/horsies/rust/concepts/workflows/typed-node-builder/).
 A node whose run is a child workflow is on [Subworkflows](/horsies/rust/concepts/workflows/subworkflows/).
