@@ -149,7 +149,7 @@ export function program(mode: Mode): Program {
     deadline: WORKFLOW_DEADLINE,
     retention: RETENTION,
     signals: [Call],
-    waitsOn: [courier],
+    otherTargets: [courier],
   });
 
   const courierBody = implement(courier, async (attempt, value) => {

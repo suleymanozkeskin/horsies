@@ -93,7 +93,7 @@ impl DurableFunction for VersionOne {
     fn spec() -> DurableFunctionSpec<Self> {
         DurableFunctionSpec::new(Execution::Shared, WORKFLOW_DEADLINE)
             .signal(MOVE_GO)
-            .waits_on(FirstStep::definition())
+            .other_target(FirstStep::definition())
     }
 
     async fn run(ctx: WorkflowContext, value: MoveIn) -> Result<MoveIn, RunStop<NoError>> {
@@ -116,7 +116,7 @@ impl DurableFunction for VersionTwo {
     fn spec() -> DurableFunctionSpec<Self> {
         DurableFunctionSpec::new(Execution::Shared, WORKFLOW_DEADLINE)
             .signal(MOVE_GO)
-            .waits_on(OtherStep::definition())
+            .other_target(OtherStep::definition())
     }
 
     async fn run(ctx: WorkflowContext, value: MoveIn) -> Result<MoveIn, RunStop<NoError>> {

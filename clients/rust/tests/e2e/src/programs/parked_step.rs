@@ -125,7 +125,7 @@ pub mod async_program {
 
         fn spec() -> DurableFunctionSpec<Self> {
             DurableFunctionSpec::new(Execution::Shared, WORKFLOW_DEADLINE)
-                .waits_on(Step::definition())
+                .other_target(Step::definition())
         }
 
         async fn run(ctx: WorkflowContext, value: ClaimIn) -> Result<StepDone, RunStop<NoError>> {
@@ -151,7 +151,7 @@ pub mod async_program {
 
         fn spec() -> DurableFunctionSpec<Self> {
             DurableFunctionSpec::new(Execution::Shared, WORKFLOW_DEADLINE)
-                .waits_on(RetryStep::definition())
+                .other_target(RetryStep::definition())
         }
 
         async fn run(

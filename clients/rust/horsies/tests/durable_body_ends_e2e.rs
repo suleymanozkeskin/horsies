@@ -219,7 +219,7 @@ impl DurableFunction for HandlesARefusedCall {
 
     fn spec() -> DurableFunctionSpec<Self> {
         DurableFunctionSpec::new(Execution::Shared, RunDeadline::NoDeadline)
-            .waits_on(Breaks::definition())
+            .other_target(Breaks::definition())
     }
 
     async fn run(

@@ -442,10 +442,10 @@ impl DurableFunction for SurfaceFlow {
 
     fn spec() -> DurableFunctionSpec<Self> {
         DurableFunctionSpec::new(Execution::Shared, WORKFLOW_DEADLINE)
-            .waits_on(SurfaceEcho::definition())
-            .waits_on(SurfaceGraph::definition())
-            .waits_on(SurfaceVersioned1::definition())
-            .waits_on(SurfaceVersioned2::definition())
+            .other_target(SurfaceEcho::definition())
+            .other_target(SurfaceGraph::definition())
+            .other_target(SurfaceVersioned1::definition())
+            .other_target(SurfaceVersioned2::definition())
     }
 
     async fn run(ctx: WorkflowContext, value: FlowInput) -> Result<FlowOut, RunStop<NoError>> {
@@ -587,9 +587,9 @@ impl DurableFunction for SurfaceAdminFlow {
 
     fn spec() -> DurableFunctionSpec<Self> {
         DurableFunctionSpec::new(Execution::Shared, WORKFLOW_DEADLINE)
-            .waits_on(SurfaceQuarantine::definition())
-            .waits_on(SurfaceVersioned1::definition())
-            .waits_on(SurfaceVersioned2::definition())
+            .other_target(SurfaceQuarantine::definition())
+            .other_target(SurfaceVersioned1::definition())
+            .other_target(SurfaceVersioned2::definition())
     }
 
     async fn run(ctx: WorkflowContext, value: AdminInput) -> Result<AdminOut, RunStop<NoError>> {

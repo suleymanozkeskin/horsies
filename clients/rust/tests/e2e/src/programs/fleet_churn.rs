@@ -119,7 +119,7 @@ impl DurableFunction for FleetChurn {
     fn spec() -> DurableFunctionSpec<Self> {
         DurableFunctionSpec::new(Execution::Shared, WORKFLOW_DEADLINE)
             .signal(FLEET_SIGNAL)
-            .waits_on(FleetStep::definition())
+            .other_target(FleetStep::definition())
     }
 
     async fn run(ctx: WorkflowContext, value: ChurnIn) -> Result<ChurnOut, RunStop<NoError>> {

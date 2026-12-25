@@ -62,7 +62,7 @@ impl DurableFunction for Asks {
 
     fn spec() -> DurableFunctionSpec<Self> {
         DurableFunctionSpec::new(Execution::Shared, RunDeadline::NoDeadline)
-            .waits_on(Holder::definition())
+            .other_target(Holder::definition())
     }
 
     async fn run(ctx: WorkflowContext, input: i64) -> Result<Vec<String>, RunStop<NoError>> {
