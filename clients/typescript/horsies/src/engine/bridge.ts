@@ -3,6 +3,7 @@
 // and wraps JS callbacks with settleCallbackReturned / settleCallbackThrew.
 
 import { loadAddon } from "../native/load.ts";
+import type { LoggerName, LogLevel, LogThreshold } from "../api/types.ts";
 import type { NativeEnvelope, NativeThrown } from "../native/call/envelope.ts";
 import { thrownFacts } from "../thrown-facts.ts";
 import type { PanicRule } from "../thrown-errors.ts";
@@ -718,6 +719,10 @@ export interface BridgeAddon {
   childHostStarted(): NativeEnvelope<boolean>;
   reportBootFailure(socketFd: number, errno: string | null, errorName: string, detail: string): NativeEnvelope<NativeBootFailureReport>;
   setLogFormat(format: NativeLogFormat): NativeEnvelope<undefined>;
+  setLogLevels(levels: NativeLogLevels): NativeEnvelope<undefined>;
+  setDefaultLogLevel(level: LogThreshold): NativeEnvelope<undefined>;
+  setLogSink(sink: (records: readonly NativeLogRecord[]) => boolean): NativeEnvelope<undefined>;
+  resetLogSink(): NativeEnvelope<undefined>;
   serveChild(
     socketFd: number,
     workerPid: number,
@@ -750,6 +755,30 @@ export interface BridgeAddon {
 
 /** The format of the stderr lines of the core log records, as the addon names it: text, or one JSON object per line. */
 export type NativeLogFormat = "textLogs" | "jsonLogs";
+
+/** The thresholds as the addon takes them: a default for every logger, then one for each named logger. */
+export interface NativeLogLevels {
+  readonly defaultLevel: LogThreshold;
+  readonly loggers: ReadonlyArray<{ readonly logger: LoggerName; readonly level: LogThreshold }>;
+}
+
+/** One core log record, as the addon gives it to the sink. */
+export interface NativeLogRecord {
+  readonly logger: LoggerName;
+  readonly level: LogLevel;
+  readonly message: string;
+  readonly fields: ReadonlyArray<{
+    readonly name: string;
+    readonly value:
+      | { readonly kind: "flag"; readonly value: boolean }
+      | { readonly kind: "integer"; readonly value: bigint }
+      | { readonly kind: "float"; readonly value: number }
+      | { readonly kind: "text"; readonly text: string };
+  }>;
+  readonly epochMicros: bigint;
+  readonly thread: string;
+  readonly source: { readonly kind: "known"; readonly file: string; readonly line: number } | { readonly kind: "unknown" };
+}
 
 let cachedAddon: BridgeAddon | null = null;
 
