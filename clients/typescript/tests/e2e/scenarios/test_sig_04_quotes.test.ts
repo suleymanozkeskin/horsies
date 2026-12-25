@@ -254,12 +254,12 @@ describe("SIG-04 replies across a crash with no reply for a signal nobody takes 
           const left = invariants.SignalResolution.NOT_CONSUMED_AT_END;
 
           await invariants.checkSignalsOnce(app, crashSeller, [
-            ["BUFFERED", consumed],
-            ["DELIVERED", consumed],
+            [crashSignal.sent.delivery, consumed],
+            [secondQuote.sent.delivery, consumed],
           ]);
           await invariants.checkSignalsOnce(app, two, [
-            ["BUFFERED", consumed],
-            ["DELIVERED", consumed],
+            [one.sent.delivery, consumed],
+            [twoMore.sent.delivery, consumed],
           ]);
           await invariants.checkSignalsOnce(app, unasked, [["BUFFERED", left]]);
           await invariants.checkSignalsOnce(app, full, [
