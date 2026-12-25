@@ -313,7 +313,7 @@ async fn a_call_written_in_its_caller_has_no_answer_when_its_partition_is_lost()
     let sent = send_in_caller_tx(
         &mut tx,
         StatementLog::Off,
-        &main,
+        main.clone(),
         &send,
         SendMode::Fresh,
         deadline,
