@@ -897,6 +897,10 @@ pub struct CorePool {
     /// that pin the round trips of a path.
     #[cfg(test)]
     statements_sent: Arc<std::sync::atomic::AtomicU64>,
+    /// The same statements by name, for the tests of a pool that other work
+    /// uses beside the measured path.
+    #[cfg(test)]
+    sent_by_name: sent_statements::SentOfPool,
     /// The leaf statements that the connections of this pool prepared, by
     /// the name of the statement, for the tests that pin one prepare of a
     /// statement for a connection.
@@ -1045,6 +1049,8 @@ impl CorePool {
             #[cfg(test)]
             statements_sent: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             #[cfg(test)]
+            sent_by_name: sent_statements::SentOfPool::default(),
+            #[cfg(test)]
             leaf_statements_prepared: LeafPrepares::default(),
             retention_classes: Arc::new(RetentionClassCache::default()),
             send_defaults: SendDefaultsCache::default(),
@@ -1097,6 +1103,12 @@ impl CorePool {
     pub(crate) fn statements_sent(&self) -> u64 {
         self.statements_sent
             .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// How often this pool sent each statement, by its name.
+    #[cfg(test)]
+    pub(crate) fn sent_by_name(&self) -> &sent_statements::SentOfPool {
+        &self.sent_by_name
     }
 
     /// The leaf statements that the connections of this pool prepared so
@@ -1253,6 +1265,8 @@ impl CorePool {
             claim_of_call: super::claim_of_call::claim_of_running_call(),
             #[cfg(test)]
             statements_sent: Arc::clone(&self.statements_sent),
+            #[cfg(test)]
+            sent_by_name: self.sent_by_name.clone(),
             #[cfg(test)]
             leaf_statements_prepared: Arc::clone(&self.leaf_statements_prepared),
             #[cfg(test)]
@@ -1476,6 +1490,8 @@ pub struct PooledConnection {
     pub(super) claim_of_call: Option<super::claim_of_call::ClaimOfCall>,
     #[cfg(test)]
     statements_sent: Arc<std::sync::atomic::AtomicU64>,
+    #[cfg(test)]
+    sent_by_name: sent_statements::SentOfPool,
     #[cfg(test)]
     leaf_statements_prepared: LeafPrepares,
     /// The server process id that the step gate of this checkout read
@@ -1810,7 +1826,10 @@ impl PooledConnection {
             }
             (Disposition::Reusable, false) => {
                 #[cfg(test)]
-                sent_statements::record(statement);
+                {
+                    sent_statements::record(statement);
+                    self.sent_by_name.record(statement);
+                }
                 Ok(())
             }
         }
