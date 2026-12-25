@@ -113,22 +113,16 @@ def start[In, T, E: Error](
 
 def _started_id[R: AnyWorkflowRunRef](outcome: StartOutcome[R]) -> str | None:
     """The run id of a start. A lost reply is repaired with `app.repeat`."""
-    match outcome:
+    settled = app.repeat(outcome) if isinstance(outcome, MaybeStarted) else outcome
+    match settled:
         case Started(run):
             return run.id.to_text()
         case NotStarted(reason):
             say(f'start refused: {reason.code}')
             return None
-        case MaybeStarted() as maybe:
-            match app.repeat(maybe):
-                case Started(run):
-                    return run.id.to_text()
-                case NotStarted(reason):
-                    say(f'start refused: {reason.code}')
-                    return None
-                case MaybeStarted(reason):
-                    say(f'start reply lost twice: {reason.code}')
-                    return None
+        case MaybeStarted(reason):
+            say(f'start reply lost twice: {reason.code}')
+            return None
 
 
 def _customer_id(order_id: str) -> str:
