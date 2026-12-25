@@ -15,7 +15,7 @@
 //!   records the refusal (see [`CoreOnlyRefusal`]).
 
 use horsies_core::refusal as core_refusal;
-use horsies_core::refusal::{RefusalKind, SubjectTarget};
+use horsies_core::refusal::{RefusalKind, SubjectTarget, WhyUnknown as CoreWhyUnknown};
 
 use crate::code_sets::*;
 use crate::mirror;
@@ -405,13 +405,14 @@ pub(crate) fn any_refusal_parts(
             existing: run_id_of(existing),
         },
         RefusalKind::ScheduleNameTaken => AnyRefusal::ScheduleNameTaken,
-        RefusalKind::OutcomeUnknown { lost_call } => AnyRefusal::LostReplyRepeatable {
+        RefusalKind::OutcomeUnknown { lost_call, why } => AnyRefusal::LostReplyRepeatable {
             // The retry follows the keying that the core recorded with the lost call.
             reply: LostReply::new(
                 subject,
                 detail,
                 crate::mirror::retry_condition_of_core(lost_call.keying().retry()),
             )
+            .because(why_unknown_of(&why))
             .with_lost_text(lost_call.text().as_str().to_owned()),
             lost_call: LostCallFacts {
                 run_ids: lost_call
@@ -855,6 +856,37 @@ fn batch_item_refusal(
     }
 }
 
+/// Why the outcome of a call is unknown, as the client says it.
+fn why_unknown_of(why: &CoreWhyUnknown) -> WhyUnknown {
+    match why {
+        CoreWhyUnknown::AnswerLost => WhyUnknown::AnswerLost,
+        CoreWhyUnknown::RepeatRefusedFirstMayArrive {
+            refusal,
+            final_from,
+        } => WhyUnknown::RepeatRefusedFirstMayArrive {
+            refusal: refused_repeat_code(*refusal),
+            final_from: *final_from,
+        },
+        CoreWhyUnknown::RepeatRefusedFirstStillRuns { refusal } => {
+            WhyUnknown::RepeatRefusedFirstStillRuns {
+                refusal: refused_repeat_code(*refusal),
+            }
+        }
+    }
+}
+
+/// The reason code of the refusal of a repeat. A code with no reason of its own is a defect: no repeat of a write
+/// without a key is refused with one.
+fn refused_repeat_code(code: core_refusal::RefusalCode) -> ReasonCode {
+    match mirror::reason_code_of_core(code) {
+        Some(code) => code,
+        None => crate::link::defect(
+            "the refusal of a repeat".to_owned(),
+            format!("the core refused a repeat with {code:?}, which no reason has"),
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use horsies_core::operations::CallName as CoreCallName;
@@ -1027,9 +1059,13 @@ mod tests {
             (RefusalKind::ScheduleNameTaken, |form| {
                 matches!(form, RefusalForm::ScheduleNameTaken)
             }),
-            (RefusalKind::OutcomeUnknown { lost_call }, |form| {
-                matches!(form, RefusalForm::LostReplyRepeatable { .. })
-            }),
+            (
+                RefusalKind::OutcomeUnknown {
+                    lost_call,
+                    why: CoreWhyUnknown::AnswerLost,
+                },
+                |form| matches!(form, RefusalForm::LostReplyRepeatable { .. }),
+            ),
             (RefusalKind::OutcomeUnknownCallAgain, |form| {
                 matches!(form, RefusalForm::LostReplySameCall(_))
             }),
@@ -1112,6 +1148,7 @@ mod tests {
         for (keying, retry) in expected {
             match any_refusal(core_refusal(RefusalKind::OutcomeUnknown {
                 lost_call: lost_call_of(keying),
+                why: CoreWhyUnknown::AnswerLost,
             })) {
                 AnyRefusal::LostReplyRepeatable { reply, lost_call } => {
                     assert_eq!(reply.retry(), retry, "{keying:?}");
@@ -1128,6 +1165,7 @@ mod tests {
         let caught = std::panic::catch_unwind(|| {
             let AnyRefusal::LostReplyRepeatable { reply, .. } =
                 any_refusal(core_refusal(RefusalKind::OutcomeUnknown {
+                    why: CoreWhyUnknown::AnswerLost,
                     lost_call: lost_call_of(LostCallKeying::Unkeyed),
                 }))
             else {

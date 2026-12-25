@@ -665,14 +665,39 @@ class InvalidCall[C: InvalidCallCode = InvalidCallCode](_RetryAfterCallChange):
 type _LostReplyRetry = Literal[RetryCondition.SAME_CALL_AGAIN, RetryCondition.ONLY_AS_REPEAT, RetryCondition.SAME_CALL_READS_THE_STATE]
 
 @final
+@dataclass(frozen=True)
+class AnswerLost:
+    """The answer of the call, or of its repeat, was lost."""
+
+@final
+@dataclass(frozen=True)
+class RepeatRefusedFirstMayArrive:
+    """The repeat was refused with the code `refusal` and wrote nothing. The first call did not run then, and it can
+    still arrive and write. A repeat at `final_from` or later gives a final answer."""
+    refusal: ReasonCode | TransientCode | DeployCode | InvalidCallCode
+    final_from: datetime
+
+@final
+@dataclass(frozen=True)
+class RepeatRefusedFirstStillRuns:
+    """The repeat was refused with the code `refusal` and wrote nothing, while the first call ran. Repeat it again."""
+    refusal: ReasonCode | TransientCode | DeployCode | InvalidCallCode
+
+type WhyUnknown = AnswerLost | RepeatRefusedFirstMayArrive | RepeatRefusedFirstStillRuns
+
+'Why the outcome of a write is unknown.'
+
+@final
 class LostReply[Y: _LostReplyRetry = _LostReplyRetry](_ReasonWithDetail):
     """The reply of a write was lost after every repeat inside `give_up_after`; the write may have happened.
     `retry` says the repair: `SAME_CALL_AGAIN` for a call with a key, `ONLY_AS_REPEAT` for a send, a start, a signal or
-    a rerun without one, `SAME_CALL_READS_THE_STATE` for a command, a schedule create and a schedule fire."""
+    a rerun without one, `SAME_CALL_READS_THE_STATE` for a command, a schedule create and a schedule fire. `why` says
+    what is unknown: after a refused repeat it holds the refusal, and from when a repeat gives a final answer."""
 
-    __slots__ = ()
-    def __init__(self, *, retry: Y, subject: ReasonSubject, detail: str) -> None:
+    __slots__ = ('_why',)
+    def __init__(self, *, retry: Y, why: WhyUnknown, subject: ReasonSubject, detail: str) -> None:
         super().__init__(code=ReasonCode.LOST_REPLY, retry=retry, subject=subject, detail=detail)
+        self._why = why
 
     @property
     def code(self) -> Literal[ReasonCode.LOST_REPLY]:
@@ -682,6 +707,10 @@ class LostReply[Y: _LostReplyRetry = _LostReplyRetry](_ReasonWithDetail):
     def retry(self) -> Y:
         # SAFETY: the base class stores the `retry` that its subclass declares as `Y`; nothing else writes it.
         return cast('Y', self._retry)
+
+    @property
+    def why(self) -> WhyUnknown:
+        return self._why
 
 type LostReplyOnlyAsRepeat = LostReply[Literal[RetryCondition.ONLY_AS_REPEAT]]
 

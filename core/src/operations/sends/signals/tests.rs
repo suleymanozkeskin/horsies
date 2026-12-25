@@ -23,6 +23,7 @@ use crate::operations::{
     dispatch, CallCopy, CallMode, CallName, CallOrigin, CallSite, CoreOperation, LostReplyRepair,
     StatementAccess,
 };
+use crate::refusal::WhyUnknown;
 use crate::refusal::{
     CallField, ContractDefect, DefectCause, Failure, NameKind, NonEmptyRunIds, Refusal,
     RefusalCode, RefusalKind, RefusalOf, RunId, RunsToReconcile, StoredWhat, WorkflowRunId,
@@ -493,7 +494,11 @@ fn the_lost_reply_of_a_signal_with_a_dedup_key_repeats_the_same_call_and_without
         let LostReplyRepair::Repeat(record) = op.lost_reply() else {
             panic!("a signal repairs by repeat");
         };
-        RefusalKind::OutcomeUnknown { lost_call: record }.retry()
+        RefusalKind::OutcomeUnknown {
+            why: WhyUnknown::AnswerLost,
+            lost_call: record,
+        }
+        .retry()
     };
     assert_eq!(
         retry_of(SignalDedup::ByKey("once".to_owned())),
@@ -671,7 +676,7 @@ fn a_lost_commit_reply_of_a_signal_answers_outcome_unknown_with_its_record() {
         source,
     })
     .failure(&site);
-    let RefusalKind::OutcomeUnknown { lost_call } = kind_of(failure) else {
+    let RefusalKind::OutcomeUnknown { lost_call, .. } = kind_of(failure) else {
         panic!("expected OutcomeUnknown");
     };
     assert_eq!(lost_call.call(), CallName::Signal);

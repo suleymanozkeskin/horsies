@@ -18,6 +18,7 @@ use crate::catalog::{CodeEnum, DeployCode, TransientCode};
 use crate::client::{AnyAnswer, Connected, CrashOr, FaultSeam, LostReplyArm};
 use crate::operations::repair::beside_earlier_call;
 use crate::operations::{CallCopy, CallMode, CallName, CoreOperation, LostReplyRepair};
+use crate::refusal::WhyUnknown;
 use crate::refusal::{
     CallerStatementCause, ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure,
     HorsiesDefect, Refusal, RefusalCode, RefusalDetail, RefusalKind, RefusalSubject,
@@ -41,6 +42,7 @@ pub(crate) fn lost_reply_kind(repair: &LostReplyRepair) -> RefusalKind {
         LostReplyRepair::ReadOnly => RefusalKind::Transient(TransientCode::DatabaseConnectionLost),
         LostReplyRepair::CallAgain => RefusalKind::OutcomeUnknownCallAgain,
         LostReplyRepair::Repeat(record) => RefusalKind::OutcomeUnknown {
+            why: WhyUnknown::AnswerLost,
             lost_call: record.clone(),
         },
     }

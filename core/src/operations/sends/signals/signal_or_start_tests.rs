@@ -21,6 +21,7 @@ use crate::operations::{
     CallCopy, CallName, CallSite, CoreOperation, LostCallRecord, LostCallText, LostReplyRepair,
     StatementAccess,
 };
+use crate::refusal::WhyUnknown;
 use crate::refusal::{
     BoundedRunIds, Refusal, RefusalCode, RefusalKind, RefusalOf, RunId, SubjectTarget,
     WorkflowRunId,
@@ -713,7 +714,10 @@ fn a_lost_commit_reply_answers_outcome_unknown_with_the_record_of_the_call() {
     });
     assert_eq!(
         kind_of(error.failure(&site)),
-        RefusalKind::OutcomeUnknown { lost_call: record }
+        RefusalKind::OutcomeUnknown {
+            why: WhyUnknown::AnswerLost,
+            lost_call: record
+        }
     );
 }
 

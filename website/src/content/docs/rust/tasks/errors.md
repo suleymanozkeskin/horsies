@@ -75,6 +75,20 @@ A read or a wait gives `Result<answer, reason>` or a reason set:
 
 `TaskRunEndReason::FailedOutcomeReturned` is returned when a body returns the failed outcome of a call. `UnhandledFailedOutcome` and `UnhandledMaybeOutcome` describe Python and TypeScript bodies; a Rust body cannot end that way because the compiler refuses a dropped outcome.
 
+## When a Repeat Is Refused
+
+`app.repeat(maybe)` can be refused, for example because the task is not registered any more. The repeat itself then wrote nothing. The first call can still write: a send commits by itself, so it can arrive late. The outcome stays unknown until that is impossible, and `reason.why()` says which case it is:
+
+| `reason.why()` | What it means | What to do |
+|---|---|---|
+| `WhyUnknown::AnswerLost` | The answer was lost. | `app.repeat(maybe)` |
+| `WhyUnknown::RepeatRefusedFirstMayArrive` | The repeat was refused with the code in `refusal`. The first call did not run then, and it can still arrive. | Repeat at `final_from` or later. That answer is final. |
+| `WhyUnknown::RepeatRefusedFirstStillRuns` | The repeat was refused with the code in `refusal`, while the first call ran. | Repeat again. The first call ends soon. |
+
+`final_from` is five minutes after the first call made its id.
+
+A send with a key is not repeated with `app.repeat(maybe)`: make the same call again. That call has a run id of its own, so its refusal says nothing about the first call. To see whether the first call wrote its run, read `app.state(&maybe.run)`. It answers `RunNotFoundMayStillCommit` while the first call can still commit.
+
 ## Programmer Defects
 
 No horsies call panics. Only a defect of the program panics, with a `HorsiesDefect` payload that names the subject and the cause. A `HorsiesDefect` that unwinds prints its subject and cause as `horsies defect at <subject>: <cause>` with the panic location, not `Box<dyn Any>`. `Client::create` installs the panic hook once per process; every other panic goes to the hook that was there before. A panic in a task body is stored as a run failure (the code `UNHANDLED_EXCEPTION`). Return `Err(error.into())` for an expected failure; do not use a panic for it.

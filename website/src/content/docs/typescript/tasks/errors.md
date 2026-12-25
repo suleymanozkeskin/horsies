@@ -239,6 +239,20 @@ export function nextStepOf(reason: Reason): string {
 | `RECONCILE_BY_IDS` | No call can tell whether the first call committed. Reconcile by the run ids. |
 | `AFTER_CALLER_TRANSACTION_RESTART` | The caller transaction can only roll back. Run the whole transaction again. |
 
+### When a Repeat Is Refused
+
+`app.repeat(maybe)` can be refused, for example because the task is not registered any more. The repeat itself then wrote nothing. The first call can still write: a send commits by itself, so it can arrive late. The outcome stays unknown until that is impossible, and `reason.why.kind` says which case it is:
+
+| `reason.why.kind` | What it means | What to do |
+|---|---|---|
+| `ANSWER_LOST` | The answer was lost. | `app.repeat(maybe)` |
+| `REPEAT_REFUSED_FIRST_MAY_ARRIVE` | The repeat was refused with the code in `refusal`. The first call did not run then, and it can still arrive. | Repeat at `finalFrom` or later. That answer is final. |
+| `REPEAT_REFUSED_FIRST_STILL_RUNS` | The repeat was refused with the code in `refusal`, while the first call ran. | Repeat again. The first call ends soon. |
+
+`finalFrom` is five minutes after the first call made its id.
+
+A send with a key is not repeated with `app.repeat(maybe)`: make the same call again. That call has a run id of its own, so its refusal says nothing about the first call. To see whether the first call wrote its run, read `app.state(maybe.run)`. It answers `RUN_NOT_FOUND_MAY_STILL_COMMIT` while the first call can still commit.
+
 ### The Coded Reasons
 
 `TransientError`, `DeployError` and `InvalidCall` carry a `code` from a closed set. Each call lists the exact subset that it can give; the `detail` of a reason names the cause in words.

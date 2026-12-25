@@ -145,6 +145,7 @@ def _lost_reply(run_id: uuid.UUID, call: str = 'SEND') -> tuple[bool, bytes, byt
         'retry': 'ONLY_AS_REPEAT',
         'subject': {'call': call, 'target': None},
         'detail': 'connection dropped',
+        'why': {'kind': 'ANSWER_LOST'},
         'lost_call': {
             'call': 'SEND',
             'keying': 'UNKEYED',
@@ -162,6 +163,7 @@ def _lost_start_reply(run_id: uuid.UUID) -> tuple[bool, bytes, bytes]:
         'retry': 'ONLY_AS_REPEAT',
         'subject': {'call': 'START', 'target': None},
         'detail': 'connection dropped',
+        'why': {'kind': 'ANSWER_LOST'},
         'lost_call': {
             'call': 'START',
             'keying': 'UNKEYED',
