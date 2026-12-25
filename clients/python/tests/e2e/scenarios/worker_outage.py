@@ -3,8 +3,8 @@
 `DatabaseOutage` (`helpers_i.py`) is the outage of the whole database: no worker is left to recover another one. Here the
 worker under test reaches the database through a TCP forwarder of the scenario, and the scenario cuts the forwarder.
 
-The forwarder can also watch for one commit of the worker, and begin the outage with the answer to it: the transaction is
-committed, and the worker cannot know it.
+The forwarder can also watch for one call of a SQL function that the worker sends alone, and begin the outage with the
+answer to it: the call is committed, and the worker cannot know it.
 """
 
 from __future__ import annotations
@@ -27,11 +27,11 @@ CALL_BOUND: Final = timedelta(seconds=10)
 """How long one call on the thread of the forwarder may take. Each call only opens or closes local sockets."""
 READ_BYTES: Final = 65_536
 """The most bytes that one read forwards. It changes no result: a longer message takes more reads."""
-COMMIT_QUERY: Final = b'Q\x00\x00\x00\x0bCOMMIT\x00'
-"""The message of a worker that commits a transaction: a simple query of the PostgreSQL protocol (type, length, text), as
-`run_command` of core/src/db/statement.rs sends it."""
-COMMIT_ANSWER: Final = b'C\x00\x00\x00\x0bCOMMIT\x00'
-"""The message of PostgreSQL that the transaction is committed. The commit of a failed transaction gets `ROLLBACK`."""
+CALL_COMPLETE: Final = b'C\x00\x00\x00\x0dSELECT 1\x00'
+"""The message of PostgreSQL that a call which gives one row is complete (type, length, text). It is not committed yet."""
+READY_WITH_NO_TRANSACTION: Final = b'Z\x00\x00\x00\x05I'
+"""The next message of PostgreSQL after a statement that was sent alone: its transaction is committed, and none is open.
+After a statement inside a transaction the last byte is `T`."""
 
 
 class CommitAnswer(Enum):
@@ -43,7 +43,7 @@ class CommitAnswer(Enum):
 
 
 class WatchedCommit:
-    """The next commit of the worker after a call of the SQL function `function`."""
+    """The next call of the SQL function `function` that the worker sends alone, so that the call commits by itself."""
 
     def __init__(self, function: str, answer: CommitAnswer) -> None:
         self.function = function
@@ -64,7 +64,7 @@ class WatchedCommit:
         async def answered() -> bool | None:
             return True if self.is_answered else None
 
-        await wait_until(answered, bound=bound, what=f'a commit of the worker after its call of {self.function}')
+        await wait_until(answered, bound=bound, what=f'the committed call of {self.function} by the worker')
 
 
 class _TextsInOrder:
@@ -91,20 +91,20 @@ class _TextsInOrder:
 
 
 class _WatchingConnection:
-    """One connection of the worker that watches for `commit`: the call of the function, the commit, then the answer."""
+    """One connection of the worker that watches for `commit`: the call of the function, then the two messages that end it."""
 
     def __init__(self, commit: WatchedCommit) -> None:
         self.commit = commit
-        self._requests = _TextsInOrder(f'horsies.{commit.function}('.encode(), COMMIT_QUERY)
-        self._answers = _TextsInOrder(COMMIT_ANSWER)
-        self._is_committing = False
+        self._requests = _TextsInOrder(f'horsies.{commit.function}('.encode())
+        self._answers = _TextsInOrder(CALL_COMPLETE, READY_WITH_NO_TRANSACTION)
+        self._is_called = False
 
     def note_request(self, piece: bytes) -> None:
-        self._is_committing = self._requests.all_found_with(piece)
+        self._is_called = self._requests.all_found_with(piece)
 
     def is_answered_with(self, piece: bytes) -> bool:
-        """True for the piece of the database that completes the answer to the commit."""
-        return self._is_committing and self._answers.all_found_with(piece)
+        """True for the piece of the database that says that the call is committed."""
+        return self._is_called and self._answers.all_found_with(piece)
 
 
 class WorkerOutage:
@@ -150,7 +150,7 @@ class WorkerOutage:
         self._run(restore)
 
     def watch_commit(self, function: str, answer: CommitAnswer) -> WatchedCommit:
-        """Watch for the next commit of the worker after a call of the SQL function `function`; it replaces an open watch.
+        """Watch for the next committed call of the SQL function `function` by the worker; it replaces an open watch.
 
         Only a connection that starts after this call watches: a connection sends the text of a statement once, at its first
         use, so an older one may never send it again.

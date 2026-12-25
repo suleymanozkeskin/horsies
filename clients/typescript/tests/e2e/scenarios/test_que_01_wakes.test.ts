@@ -32,11 +32,14 @@ class NotifyReader {
     this.client = client;
   }
 
-  static async connect(url: string, channel: string): Promise<NotifyReader> {
+  static async connect(url: string, channels: readonly string[]): Promise<NotifyReader> {
     const client = new Client({ connectionString: url });
 
     await client.connect();
-    await client.query(`LISTEN ${channel}`);
+
+    for (const channel of channels) {
+      await client.query(`LISTEN ${channel}`);
+    }
     const reader = new NotifyReader(client);
 
     client.on("notification", (message) => {
@@ -69,6 +72,24 @@ class NotifyReader {
 
   async close(): Promise<void> {
     await this.client.end();
+  }
+}
+
+/** The channel that a returned permit of the queue is told on (`horsies_owe_permit_notice`). */
+async function permitChannel(url: string): Promise<string> {
+  const client = new Client({ connectionString: url });
+
+  await client.connect();
+
+  try {
+    const rows = await client.query("SELECT queue_id FROM horsies.horsies_queues WHERE name = $1", [QUEUE.name]);
+
+    assert.ok(rows.rows.length > 0, QUEUE.name);
+    const queueId = Number((rows.rows[0] as { readonly queue_id: unknown }).queue_id);
+
+    return `horsies_permits_queue_${String(queueId)}`;
+  } finally {
+    await client.end();
   }
 }
 
@@ -147,7 +168,8 @@ test("que_01_a_send_and_a_freed_place_wake_the_worker_before_the_claim_poll", as
       await harness.sleepMs(1_000);
 
       const channel = await routeChannel(url);
-      const reader = await NotifyReader.connect(url, channel);
+      const freedChannel = await permitChannel(url);
+      const reader = await NotifyReader.connect(url, [channel, freedChannel]);
 
       try {
         const before = await helpersG.databaseTime(app);
@@ -205,7 +227,7 @@ test("que_01_a_send_and_a_freed_place_wake_the_worker_before_the_claim_poll", as
         assert.deepEqual(blockedEnd, { kind: "COMPLETED", value: { key: "blocked" } }, JSON.stringify(blockedEnd));
         // guarantee: O8
         assert.ok(
-          capacityNotices.length > 0 && capacityNotices[0]?.channel === channel,
+          capacityNotices.length > 0 && capacityNotices[0]?.channel === freedChannel,
           JSON.stringify(capacityNotices),
         );
         const holdEffect = (await ledger.effectTimes(url, "wake_hold")).get("hold");
