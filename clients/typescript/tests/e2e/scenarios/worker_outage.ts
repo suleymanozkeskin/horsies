@@ -3,8 +3,8 @@
 // `DatabaseOutage` (`helpers_i.ts`) is the outage of the whole database: no worker is left to recover another one. Here
 // the worker under test reaches the database through a TCP forwarder of the scenario, and the scenario cuts the forwarder.
 //
-// The forwarder can also watch for one commit of the worker, and begin the outage with the answer to it: the transaction
-// is committed, and the worker cannot know it.
+// The forwarder can also watch for one call of a SQL function that the worker sends alone, and begin the outage with the
+// answer to it: the call is committed, and the worker cannot know it.
 
 import assert from "node:assert/strict";
 import { connect, createServer, type Server, type Socket } from "node:net";
@@ -13,18 +13,18 @@ const FORWARDER_HOST = "127.0.0.1";
 const POSTGRES_PORT = 5432;
 /** The port of a PostgreSQL URL that names none (the libpq default). */
 
-/** The message of a worker that commits a transaction: a simple query of the PostgreSQL protocol (type, length, text), as
- * `run_command` of core/src/db/statement.rs sends it. */
-const COMMIT_QUERY = Buffer.from("Q\x00\x00\x00\x0bCOMMIT\x00", "latin1");
+/** The message of PostgreSQL that a call which gives one row is complete (type, length, text). It is not committed yet. */
+const CALL_COMPLETE = Buffer.from("C\x00\x00\x00\x0dSELECT 1\x00", "latin1");
 
-/** The message of PostgreSQL that the transaction is committed. The commit of a failed transaction gets `ROLLBACK`. */
-const COMMIT_ANSWER = Buffer.from("C\x00\x00\x00\x0bCOMMIT\x00", "latin1");
+/** The next message of PostgreSQL after a statement that was sent alone: its transaction is committed, and none is open.
+ * After a statement inside a transaction the last byte is `T`. */
+const READY_WITH_NO_TRANSACTION = Buffer.from("Z\x00\x00\x00\x05I", "latin1");
 
 /** What the worker gets of the answer to a watched commit. `LOST`: the outage begins with the answer, before the worker
  * gets it. */
 export type CommitAnswer = "FORWARDED" | "LOST";
 
-/** The next commit of the worker after a call of the SQL function `function`. */
+/** The next call of the SQL function `function` that the worker sends alone, so that the call commits by itself. */
 export class WatchedCommit {
   readonly function: string;
   readonly answer: CommitAnswer;
@@ -72,25 +72,25 @@ class TextsInOrder {
   }
 }
 
-/** One connection of the worker that watches for `commit`: the call of the function, the commit, then the answer. */
+/** One connection of the worker that watches for `commit`: the call of the function, then the two messages that end it. */
 class WatchingConnection {
   readonly commit: WatchedCommit;
   private readonly requests: TextsInOrder;
-  private readonly answers = new TextsInOrder([COMMIT_ANSWER]);
-  private isCommitting = false;
+  private readonly answers = new TextsInOrder([CALL_COMPLETE, READY_WITH_NO_TRANSACTION]);
+  private isCalled = false;
 
   constructor(commit: WatchedCommit) {
     this.commit = commit;
-    this.requests = new TextsInOrder([Buffer.from(`horsies.${commit.function}(`), COMMIT_QUERY]);
+    this.requests = new TextsInOrder([Buffer.from(`horsies.${commit.function}(`)]);
   }
 
   noteRequest(piece: Buffer): void {
-    this.isCommitting = this.requests.allFoundWith(piece);
+    this.isCalled = this.requests.allFoundWith(piece);
   }
 
-  /** True for the piece of the database that completes the answer to the commit. */
+  /** True for the piece of the database that says that the call is committed. */
   isAnsweredWith(piece: Buffer): boolean {
-    return this.isCommitting && this.answers.allFoundWith(piece);
+    return this.isCalled && this.answers.allFoundWith(piece);
   }
 }
 
@@ -203,7 +203,7 @@ export class WorkerOutage {
     this.state.isCut = false;
   }
 
-  /** Watch for the next commit of the worker after a call of the SQL function `sqlFunction`; it replaces an open watch.
+  /** Watch for the next committed call of the SQL function `sqlFunction` by the worker; it replaces an open watch.
    * Only a connection that starts after this call watches: a connection sends the text of a statement once, at its first
    * use, so an older one may never send it again. */
   watchCommit(sqlFunction: string, answer: CommitAnswer): WatchedCommit {
