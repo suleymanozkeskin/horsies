@@ -58,6 +58,7 @@ def _attempt(steps: list[int]) -> SimpleNamespace:
     return SimpleNamespace(
         task_run_id=str(uuid.uuid4()), task_name='long_encode', attempt=1, worker_id=None, operation_key='key', fencing_token=1,
         origin=None, root_origin=None, retention_class_id=1, enter_end_path=lambda: 'ENTERED', end_path_step=lambda: steps.append(1),
+        end_stop_waits=lambda: None,
     )
 
 
