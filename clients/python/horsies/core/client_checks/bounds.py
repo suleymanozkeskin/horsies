@@ -20,7 +20,7 @@ import re
 from collections.abc import Mapping, Sequence
 from datetime import timedelta
 from enum import Enum
-from typing import TYPE_CHECKING, Final, Literal, cast
+from typing import TYPE_CHECKING, Final, Literal, TypedDict, cast
 
 from horsies._class_markers import error_code_mark_of
 from horsies._reasons import CheckProblemCode, HorsiesDefect
@@ -392,18 +392,27 @@ def _choice_problem(path: str, value: object, choices: type[Enum]) -> ConfigProb
     return _out_of_bound(f'config {path}', f'{field} is {value!r}; it is one of {", ".join(values)}')
 
 
-def _metrics_endpoint_problems(metrics: Mapping[str, object]) -> list[ConfigProblem]:
+class MetricsEndpointWire(TypedDict):
+    """The compiled metrics endpoint: the TCP port and the host that a worker listens on."""
+
+    port: int
+    host: str
+
+
+def _metrics_endpoint_problems(metrics: MetricsEndpointWire) -> list[ConfigProblem]:
     """The problems of the compiled metrics endpoint `metrics`: a port outside the TCP ports, and a host that is empty, too
     long or not UTF-8. Pure."""
     found: list[ConfigProblem] = []
-    port = metrics['port']
+    # SAFETY: an untyped caller can give a port that is no `int`; the bridge refuses its type, so only a number is measured here.
+    port = cast('object', metrics['port'])
     if isinstance(port, int) and not isinstance(port, bool) and not METRICS_PORT_MINIMUM <= port <= METRICS_PORT_MAXIMUM:
         found.append(
             _out_of_bound(
                 'config telemetry.metrics.port', f'port is {port}; it is {METRICS_PORT_MINIMUM} to {METRICS_PORT_MAXIMUM}'
             )
         )
-    host = metrics['host']
+    # SAFETY: an untyped caller can give a host that is no text; the bridge refuses its type, so only a text is measured here.
+    host = cast('object', metrics['host'])
     if isinstance(host, str) and is_unencodable_text(host):
         found.append(_unencodable_setting('telemetry.metrics.host'))
     elif isinstance(host, str):
@@ -459,8 +468,8 @@ def config_bound_problems(
         found.append(logs)
     metrics = telemetry['metrics']
     if isinstance(metrics, Mapping):
-        # SAFETY: the isinstance above proves a mapping; `compile_client_config` writes its text keys `port` and `host`.
-        found.extend(_metrics_endpoint_problems(cast('Mapping[str, object]', metrics)))
+        # SAFETY: the isinstance above proves a mapping; `compile_client_config` writes it as a `MetricsEndpointWire`.
+        found.extend(_metrics_endpoint_problems(cast('MetricsEndpointWire', metrics)))
     otlp = telemetry.get('otlp_trace')
     if isinstance(otlp, str) and is_unencodable_text(otlp):
         found.append(_unencodable_setting('telemetry.otlp_trace'))
