@@ -10272,7 +10272,6 @@ pub enum TaskCancelReason {
     TransientError(TransientError<CommandTransient>),
 }
 
-<<<<<<< HEAD
 reason_set!(TaskCancelReason {
     CancelRefusedTaskRunning,
     TaskRunIsStepOfWorkflowRun,
@@ -10285,9 +10284,6 @@ reason_set!(TaskCancelReason {
     DeployError,
     TransientError
 });
-=======
-reason_set!(TaskCancelReason { CancelRefusedTaskRunning, TaskRunIsStepOfWorkflowRun, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
->>>>>>> p4/next
 
 /// The reasons of `no_wait_app.cancel.task:NotApplied`.
 #[derive(Debug, Clone)]
@@ -10306,7 +10302,6 @@ pub enum NoWaitTaskCancelReason {
     TransientError(TransientError<CommandTransient>),
 }
 
-<<<<<<< HEAD
 reason_set!(NoWaitTaskCancelReason {
     CancelRefusedTaskRunning,
     TaskRunIsStepOfWorkflowRun,
@@ -10321,9 +10316,6 @@ reason_set!(NoWaitTaskCancelReason {
     DeployError,
     TransientError
 });
-=======
-reason_set!(NoWaitTaskCancelReason { CancelRefusedTaskRunning, TaskRunIsStepOfWorkflowRun, CommandOnOwnRun, AttemptLostClaim, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
->>>>>>> p4/next
 
 /// The reasons of `workflow_context.cancel.task:NotApplied`.
 #[derive(Debug, Clone)]
@@ -10365,7 +10357,6 @@ pub enum WorkflowCommandReason {
     TransientError(TransientError<CommandTransient>),
 }
 
-<<<<<<< HEAD
 reason_set!(WorkflowCommandReason {
     CommandNotAllowedInState,
     RunAlreadyEnded,
@@ -10377,9 +10368,6 @@ reason_set!(WorkflowCommandReason {
     DeployError,
     TransientError
 });
-=======
-reason_set!(WorkflowCommandReason { CommandNotAllowedInState, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
->>>>>>> p4/next
 
 /// The reasons of `no_wait_app.cancel.workflow:NotApplied`, `no_wait_app.pause:NotApplied`, `no_wait_app.resume:NotApplied`, `no_wait_app.fail:NotApplied`.
 #[derive(Debug, Clone)]
@@ -10397,7 +10385,6 @@ pub enum NoWaitWorkflowCommandReason {
     TransientError(TransientError<CommandTransient>),
 }
 
-<<<<<<< HEAD
 reason_set!(NoWaitWorkflowCommandReason {
     CommandNotAllowedInState,
     CommandOnOwnRun,
@@ -10411,9 +10398,6 @@ reason_set!(NoWaitWorkflowCommandReason {
     DeployError,
     TransientError
 });
-=======
-reason_set!(NoWaitWorkflowCommandReason { CommandNotAllowedInState, CommandOnOwnRun, AttemptLostClaim, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
->>>>>>> p4/next
 
 /// The reasons of `workflow_context.cancel.workflow:NotApplied`, `workflow_context.pause:NotApplied`, `workflow_context.resume:NotApplied`, `workflow_context.fail:NotApplied`.
 #[derive(Debug, Clone)]
@@ -10455,7 +10439,6 @@ pub enum UnblockReason {
     TransientError(TransientError<CommandTransient>),
 }
 
-<<<<<<< HEAD
 reason_set!(UnblockReason {
     CommandNotAllowedInState,
     NotQuarantined,
@@ -10469,9 +10452,6 @@ reason_set!(UnblockReason {
     DeployError,
     TransientError
 });
-=======
-reason_set!(UnblockReason { CommandNotAllowedInState, NotQuarantined, QuarantineNotCurrent, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
->>>>>>> p4/next
 
 /// The reasons of `no_wait_app.unblock:NotApplied`.
 #[derive(Debug, Clone)]
@@ -10491,7 +10471,6 @@ pub enum NoWaitUnblockReason {
     TransientError(TransientError<CommandTransient>),
 }
 
-<<<<<<< HEAD
 reason_set!(NoWaitUnblockReason {
     CommandNotAllowedInState,
     NotQuarantined,
@@ -10507,9 +10486,6 @@ reason_set!(NoWaitUnblockReason {
     DeployError,
     TransientError
 });
-=======
-reason_set!(NoWaitUnblockReason { CommandNotAllowedInState, NotQuarantined, QuarantineNotCurrent, CommandOnOwnRun, AttemptLostClaim, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
->>>>>>> p4/next
 
 /// The reasons of `workflow_context.unblock:NotApplied`.
 #[derive(Debug, Clone)]
@@ -10553,7 +10529,6 @@ pub enum RequestEndReason {
     TransientError(TransientError<CommandRequestEndTransient>),
 }
 
-<<<<<<< HEAD
 reason_set!(RequestEndReason {
     CommandNotAllowedInState,
     RunAlreadyEnded,
@@ -10565,9 +10540,6 @@ reason_set!(RequestEndReason {
     DeployError,
     TransientError
 });
-=======
-reason_set!(RequestEndReason { CommandNotAllowedInState, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
->>>>>>> p4/next
 
 /// The reasons of `no_wait_app.request_end:NotApplied`.
 #[derive(Debug, Clone)]
@@ -10585,7 +10557,6 @@ pub enum NoWaitRequestEndReason {
     TransientError(TransientError<CommandRequestEndTransient>),
 }
 
-<<<<<<< HEAD
 reason_set!(NoWaitRequestEndReason {
     CommandNotAllowedInState,
     CommandOnOwnRun,
@@ -10599,9 +10570,6 @@ reason_set!(NoWaitRequestEndReason {
     DeployError,
     TransientError
 });
-=======
-reason_set!(NoWaitRequestEndReason { CommandNotAllowedInState, CommandOnOwnRun, AttemptLostClaim, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
->>>>>>> p4/next
 
 /// The reasons of `workflow_context.request_end:NotApplied`.
 #[derive(Debug, Clone)]
@@ -10643,7 +10611,6 @@ pub enum VersionMoveReason {
     TransientError(TransientError<CommandMoveVersionTransient>),
 }
 
-<<<<<<< HEAD
 reason_set!(VersionMoveReason {
     CommandNotAllowedInState,
     VersionMoveChangesRunLimit,
@@ -10657,9 +10624,6 @@ reason_set!(VersionMoveReason {
     DeployError,
     TransientError
 });
-=======
-reason_set!(VersionMoveReason { CommandNotAllowedInState, VersionMoveChangesRunLimit, VersionMoveDropsBufferedSignal, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
->>>>>>> p4/next
 
 /// The reasons of `no_wait_app.move_to_version:NotApplied`.
 #[derive(Debug, Clone)]
@@ -10679,7 +10643,6 @@ pub enum NoWaitVersionMoveReason {
     TransientError(TransientError<CommandMoveVersionTransient>),
 }
 
-<<<<<<< HEAD
 reason_set!(NoWaitVersionMoveReason {
     CommandNotAllowedInState,
     VersionMoveChangesRunLimit,
@@ -10695,9 +10658,6 @@ reason_set!(NoWaitVersionMoveReason {
     DeployError,
     TransientError
 });
-=======
-reason_set!(NoWaitVersionMoveReason { CommandNotAllowedInState, VersionMoveChangesRunLimit, VersionMoveDropsBufferedSignal, CommandOnOwnRun, AttemptLostClaim, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
->>>>>>> p4/next
 
 /// The reasons of `workflow_context.move_to_version:NotApplied`.
 #[derive(Debug, Clone)]
@@ -10735,15 +10695,11 @@ pub enum ScheduleCreateReason {
     TransientError(TransientError<ScheduleCreateTransient>),
 }
 
-<<<<<<< HEAD
 reason_set!(ScheduleCreateReason {
     InvalidCall,
     DeployError,
     TransientError
 });
-=======
-reason_set!(ScheduleCreateReason { InvalidCall, DeployError, TransientError });
->>>>>>> p4/next
 
 /// The reasons of `schedules.change:NotApplied`.
 #[derive(Debug, Clone)]
@@ -10755,7 +10711,6 @@ pub enum ScheduleChangeReason {
     TransientError(TransientError<ScheduleChangeTransient>),
 }
 
-<<<<<<< HEAD
 reason_set!(ScheduleChangeReason {
     ScheduleOwnedByCode,
     ScheduleWasRemoved,
@@ -10763,9 +10718,6 @@ reason_set!(ScheduleChangeReason {
     DeployError,
     TransientError
 });
-=======
-reason_set!(ScheduleChangeReason { ScheduleOwnedByCode, ScheduleWasRemoved, InvalidCall, DeployError, TransientError });
->>>>>>> p4/next
 
 /// The reasons of `schedules.remove:NotApplied`.
 #[derive(Debug, Clone)]
@@ -10777,7 +10729,6 @@ pub enum ScheduleRemoveReason {
     TransientError(TransientError<ScheduleCommandTransient>),
 }
 
-<<<<<<< HEAD
 reason_set!(ScheduleRemoveReason {
     ScheduleOwnedByCode,
     ScheduleWasRemoved,
@@ -10785,9 +10736,6 @@ reason_set!(ScheduleRemoveReason {
     DeployError,
     TransientError
 });
-=======
-reason_set!(ScheduleRemoveReason { ScheduleOwnedByCode, ScheduleWasRemoved, InvalidCall, DeployError, TransientError });
->>>>>>> p4/next
 
 /// The reasons of `schedules.pause:NotApplied`, `schedules.resume:NotApplied`.
 #[derive(Debug, Clone)]
@@ -10798,16 +10746,12 @@ pub enum SchedulePauseReason {
     TransientError(TransientError<ScheduleCommandTransient>),
 }
 
-<<<<<<< HEAD
 reason_set!(SchedulePauseReason {
     ScheduleWasRemoved,
     InvalidCall,
     DeployError,
     TransientError
 });
-=======
-reason_set!(SchedulePauseReason { ScheduleWasRemoved, InvalidCall, DeployError, TransientError });
->>>>>>> p4/next
 
 /// The reasons of `schedules.fire:NotFired`.
 #[derive(Debug, Clone)]
@@ -10821,7 +10765,6 @@ pub enum ScheduleFireReason {
     TransientError(TransientError<ScheduleFireTransient>),
 }
 
-<<<<<<< HEAD
 reason_set!(ScheduleFireReason {
     FireTimeTakenByAnotherRun,
     RunLimitFull,
@@ -10831,9 +10774,6 @@ reason_set!(ScheduleFireReason {
     DeployError,
     TransientError
 });
-=======
-reason_set!(ScheduleFireReason { FireTimeTakenByAnotherRun, RunLimitFull, IdRangeClosed, ScheduleWasRemoved, InvalidCall, DeployError, TransientError });
->>>>>>> p4/next
 
 /// The reasons of `schedules.state:NotRead`.
 #[derive(Debug, Clone)]
@@ -10889,15 +10829,11 @@ pub enum QueueCommandReason {
     TransientError(TransientError<QueueCommandTransient>),
 }
 
-<<<<<<< HEAD
 reason_set!(QueueCommandReason {
     InvalidCall,
     DeployError,
     TransientError
 });
-=======
-reason_set!(QueueCommandReason { InvalidCall, DeployError, TransientError });
->>>>>>> p4/next
 
 /// The reasons of `limits.set_max_open:NotApplied`.
 #[derive(Debug, Clone)]
@@ -10907,15 +10843,11 @@ pub enum LimitCommandReason {
     TransientError(TransientError<LimitCommandTransient>),
 }
 
-<<<<<<< HEAD
 reason_set!(LimitCommandReason {
     InvalidCall,
     DeployError,
     TransientError
 });
-=======
-reason_set!(LimitCommandReason { InvalidCall, DeployError, TransientError });
->>>>>>> p4/next
 
 /// The reasons of `limits.state:NotRead`.
 #[derive(Debug, Clone)]
@@ -11015,7 +10947,6 @@ pub enum DrainReason {
     TransientError(TransientError<OpsDrainTransient>),
 }
 
-<<<<<<< HEAD
 reason_set!(DrainReason {
     WorkerNotFound,
     WorkerAlreadyDeclaredDead,
@@ -11023,9 +10954,6 @@ reason_set!(DrainReason {
     DeployError,
     TransientError
 });
-=======
-reason_set!(DrainReason { WorkerNotFound, WorkerAlreadyDeclaredDead, InvalidCall, DeployError, TransientError });
->>>>>>> p4/next
 
 /// The reasons of `ops.registered_workflow:NotRead`.
 #[derive(Debug, Clone)]
