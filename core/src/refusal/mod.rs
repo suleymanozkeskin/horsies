@@ -23,10 +23,10 @@ pub mod convert;
 pub mod defect;
 pub mod ids;
 pub mod kind;
-mod nul;
 mod panic_hook;
 pub mod subject;
 pub mod text;
+mod text_has_nul;
 
 #[cfg(test)]
 mod expected_lists;
@@ -48,7 +48,6 @@ pub use kind::{
     ApplyRefusedCause, BatchItemCause, CallerStatementCause, CurrentQuarantine, RefusalKind,
     RunStateCode,
 };
-pub use nul::TextHasNul;
 pub(crate) use panic_hook::install_defect_panic_hook;
 pub use subject::{
     NameKind, NamedTarget, RefusalSubject, RegisteredName, RegisteredNameRefused, SchemaVersions,
@@ -58,6 +57,7 @@ pub use text::{
     BoundedText, RefusalDetail, HOST_TEXT_MAXIMUM_BYTES, REFUSAL_DETAIL_MAXIMUM_BYTES,
     TRUNCATION_MARK,
 };
+pub use text_has_nul::TextHasNul;
 
 use crate::catalog::RetryCondition;
 
