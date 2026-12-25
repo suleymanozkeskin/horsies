@@ -5671,7 +5671,6 @@ impl RecordFailure {
             },
             other @ (ValueCodecError::KeyTextTooLong { .. }
             | ValueCodecError::CodecPanicked { .. }
-            | ValueCodecError::CodecReturnedFailure { .. }
             | ValueCodecError::CodecMissingForEncodedValue { .. }
             | ValueCodecError::MalformedHeader { .. }
             | ValueCodecError::Erased(_)) => Self::Codec(other),
