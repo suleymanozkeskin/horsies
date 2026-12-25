@@ -211,7 +211,7 @@ The health check `FEED_READER_LAG` of `app.ops.health()` fails before a reader r
 | `WORKFLOW_RUN_QUARANTINED_EVENT` | A workflow run is quarantined. Has `quarantineId` and `reason`. Read the state of the run for the detail. |
 | `WAKE_UP_ENDED_EVENT` | A wake-up of a durable run ends, with `endedHow`. |
 | `STEP_RECORDED_EVENT` | A step of a workflow run is recorded, with `stepKind` and `state`. |
-| `CHILD_STEP_KEPT_RUNNING_EVENT` | A parent ended and left a child step that keeps running. |
+| `CHILD_STEP_KEPT_RUNNING_EVENT` | A parent run ended and a child step kept running. |
 | `SIGNAL_ACCEPTED_EVENT`, `SIGNAL_CONSUMED_EVENT`, `SIGNAL_NOT_CONSUMED_AT_END_EVENT` | A signal was accepted (`delivery`: `DELIVERED`, `BUFFERED`, `DUPLICATE`), taken by a wait, or still unread when the run ended. |
 | `COMMAND_APPLIED_EVENT`, `END_REQUESTED_EVENT` | A command of an operator or of a run (`issuedBy`) changed no state, or an end request was recorded. The `reason` of an end request in `app.history` is `{ kind: "END_REQUEST_REASON_ERASED" }` when the value codec of the app erased it. See [Monitoring Queries](/horsies/typescript/monitoring/monitoring-queries/). |
 | `END_HOOK_NOT_STARTED_EVENT` | An end hook did not start: `DEPTH_LIMIT_REACHED`, `RUN_LIMIT_FULL` or `TARGET_IS_NOT_A_QUEUED_TASK`. |

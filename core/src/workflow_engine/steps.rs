@@ -2080,12 +2080,12 @@ fn build_upstream_outcome_map(
                         return Err(QuarantineDetail::record_unreadable(
                             UnreadableRecord::StepOutcome,
                             &format!(
-                                "released step {} names no child run or no release time",
+                                "kept step {} names no child run or no release time",
                                 node.step_seq
                             ),
                         ));
                     };
-                    UpstreamStepOutcome::Released {
+                    UpstreamStepOutcome::KeptRunning {
                         node_id: node.node_id.clone(),
                         step_seq: node.step_seq,
                         child_run,
@@ -4426,7 +4426,7 @@ mod upstream_outcome_tests {
         let map = outcomes_of(&steps).expect("readable");
         assert_eq!(
             map[&1],
-            UpstreamStepOutcome::Released {
+            UpstreamStepOutcome::KeptRunning {
                 node_id: "child".to_owned(),
                 step_seq: 1,
                 child_run,

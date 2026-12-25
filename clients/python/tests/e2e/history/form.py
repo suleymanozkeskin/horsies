@@ -247,7 +247,7 @@ class SignalNotConsumedAtEnd:
 
 @dataclass(frozen=True, slots=True)
 class ChildStepKeptRunning:
-    """A child run released when its parent ended."""
+    """A child run that kept running when its parent ended."""
 
     run_id: str
     step: int

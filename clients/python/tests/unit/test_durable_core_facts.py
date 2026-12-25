@@ -1,4 +1,4 @@
-"""Unit tests for the facts that the core gives a durable body: a released step, a failed run's ended fact,
+"""Unit tests for the facts that the core gives a durable body: a kept step, a failed run's ended fact,
 and the workflow that `new_segment` continues."""
 
 from __future__ import annotations

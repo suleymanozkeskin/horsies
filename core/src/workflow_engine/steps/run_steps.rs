@@ -49,7 +49,7 @@ pub(super) enum StepEnd {
     Skipped,
     Cancelled,
     /// The run ended and left the child of the step running.
-    Released,
+    KeptRunning,
 }
 
 impl StepEnd {
@@ -60,7 +60,7 @@ impl StepEnd {
             Self::Failed => WorkflowStepState::Failed as i16,
             Self::Skipped => WorkflowStepState::Skipped as i16,
             Self::Cancelled => WorkflowStepState::Cancelled as i16,
-            Self::Released => STEP_KEPT_RUNNING,
+            Self::KeptRunning => STEP_KEPT_RUNNING,
         }
     }
 }

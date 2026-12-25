@@ -112,7 +112,7 @@ export function eventWords(event: WorkflowRunNotice, names: StepNames): EventWor
     case 'StepRecorded':
       return { lane: 'steps', tone: STEP_TONES[event.state], text: `${stepText(event.step, names)}, ${statusLabel(event.kind)}: ${statusLabel(event.state)}` };
     case 'ChildStepKeptRunning':
-      return { lane: 'steps', tone: 'other', text: `${stepText(event.step, names)}: child run released` };
+      return { lane: 'steps', tone: 'other', text: `${stepText(event.step, names)}: child run kept running` };
     case 'EndHookNotStarted':
       return { lane: 'run', tone: 'failed', text: `end hook ${event.hook} not started: ${statusLabel(event.cause)}` };
     case 'WakeUpEnded': {

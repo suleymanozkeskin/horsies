@@ -169,7 +169,7 @@ def _code_that_fits(code: str, data: bytes | None) -> str:
 
 def _settle_step_outcome(outcome: JsonObject, values: bytes) -> bool:
     """A step that ended by its deadline has the cause as its code and no error data; another failure has the code of its data.
-    Each end has its time, and a cancelled step has one of the two causes. A child step is released when its parent run
+    Each end has its time, and a cancelled step has one of the two causes. A child step is kept running when its parent run
     ends, and no body of the parent runs after that."""
     match text_of(outcome['kind']):
         case 'failed':

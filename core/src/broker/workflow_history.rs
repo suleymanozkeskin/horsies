@@ -6,7 +6,7 @@
 //! | source | rows | event |
 //! |---|---|---|
 //! | the run row | one | the run started |
-//! | `horsies_workflow_run_events` | one per stored event | state changes, the end, quarantines, step records, dropped duplicates, released children, version moves, end hooks that did not start, consumed signals, signals not consumed, commands that changed no state |
+//! | `horsies_workflow_run_events` | one per stored event | state changes, the end, quarantines, step records, dropped duplicates, kept children, version moves, end hooks that did not start, consumed signals, signals not consumed, commands that changed no state |
 //! | `horsies_workflow_run_signals` | one per accepted signal | the signal accepted, or the end request |
 //! | `horsies_workflow_run_wake_ups` | one per wake-up that began | the wake-up ended |
 //!

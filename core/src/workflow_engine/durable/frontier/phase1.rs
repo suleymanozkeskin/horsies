@@ -900,7 +900,7 @@ async fn apply_step_or_child_end(
         let named_by = format!("inbox item {} (kind {})", item.seq, item.kind);
         return Err(named_step_without_row(cx, sseq, &named_by).into());
     };
-    if state.steps[idx].state == DurableStepState::Released {
+    if state.steps[idx].state == DurableStepState::KeptRunning {
         // The run left the child of the step running: this is the first end of the
         // child, and no duplicate.
         return Ok(());
@@ -971,7 +971,7 @@ async fn take_outcome_of_child(
         | DurableStepState::Ready
         | DurableStepState::Started
         | DurableStepState::Skipped
-        | DurableStepState::Released => Ok(reported),
+        | DurableStepState::KeptRunning => Ok(reported),
     }
 }
 

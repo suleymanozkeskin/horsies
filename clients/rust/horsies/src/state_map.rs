@@ -880,7 +880,7 @@ pub(crate) fn step_facts_of(step: &PublicWorkflowStep) -> StepFacts {
             )
             | None => defect(
                 "steps".to_owned(),
-                format!("the released step {number} has no release record"),
+                format!("the kept step {number} has no record of the end of the parent"),
             ),
         },
     }

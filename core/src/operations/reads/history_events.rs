@@ -108,7 +108,7 @@ pub(crate) fn state_after(
         WorkflowEventKind::NonTaskStepChange
         | WorkflowEventKind::UnconsumedSignalAtEnd
         | WorkflowEventKind::DuplicateInboxDropped
-        | WorkflowEventKind::ReleasedChildStep
+        | WorkflowEventKind::ChildStepKeptRunning
         | WorkflowEventKind::NoStateChangeCommand
         | WorkflowEventKind::VersionMoveRefused
         | WorkflowEventKind::VersionMoved

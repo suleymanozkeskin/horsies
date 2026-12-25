@@ -1329,6 +1329,13 @@ impl ContextWakeUp {
     pub(super) fn claimed_run_trace_id(&self, what: &str) -> Uuid {
         self.claimed_facts(what).begun.run_trace_id
     }
+
+    /// The span of the wake-up, for a step row that a write of the wake-up
+    /// adds. The begin of the wake-up stored it in the row of the run, and it
+    /// stays there while the wake-up holds its claim. Panics for a dry replay.
+    pub(super) fn claimed_span_id(&self, what: &str) -> i64 {
+        self.claimed_facts(what).begun.wake_up_span_id
+    }
 }
 
 /// Live deterministic execution context passed to a durable function body
@@ -1704,7 +1711,8 @@ impl DurableContext {
                     deadline,
                 )
                 .await?;
-                let arrival = format!("the arrival of task run {task_run_id} at run limit {lim_id}");
+                let arrival =
+                    format!("the arrival of task run {task_run_id} at run limit {lim_id}");
                 let arr_row = arr_rows
                     .first()
                     .ok_or_else(|| ContractBreach::impossible(&arrival, "it answered no row"))?;
@@ -1871,7 +1879,7 @@ impl DurableContext {
                      kind, state, retention_class_id, static_input, hook_target_ids \
                  ) VALUES ( \
                      $1, $2, $3, \
-                     $4, $4, $5, $6, horsies.horsies_step_span_id($1, $5), horsies.horsies_active_wake_up_span_id($1, $7), \
+                     $4, $4, $5, $6, horsies.horsies_step_span_id($1, $5), $10, \
                      1::smallint, 3::smallint, $7, $8, $9 \
                  )",
                 self.leaves.steps_leaf
@@ -1891,6 +1899,7 @@ impl DurableContext {
                     ParameterType::Int2,
                     ParameterType::Bytea,
                     ParameterType::Int4Array,
+                    ParameterType::Int8,
                 ],
                 &[
                     &self.wake_up.workflow_run_id(),
@@ -1902,6 +1911,7 @@ impl DurableContext {
                     &self.wake_up.retention_class_id(),
                     &meta_bytes,
                     &hook_target_ids,
+                    &self.wake_up.claimed_span_id("start a queued step"),
                 ],
                 deadline,
             )
@@ -1918,7 +1928,10 @@ impl DurableContext {
                 "durable_task_bump_open_steps",
                 &bump_sql,
                 &[ParameterType::Uuid, ParameterType::Int2],
-                &[&self.wake_up.workflow_run_id(), &self.wake_up.retention_class_id()],
+                &[
+                    &self.wake_up.workflow_run_id(),
+                    &self.wake_up.retention_class_id(),
+                ],
                 deadline,
             )
             .await?;
@@ -2581,7 +2594,7 @@ impl DurableContext {
                      kind, state, retention_class_id, static_input, hook_target_ids \
                  ) VALUES ( \
                      $1, $2, $3, \
-                     $4, $4, $5, $6, horsies.horsies_step_span_id($1, $5), horsies.horsies_active_wake_up_span_id($1, $7), \
+                     $4, $4, $5, $6, horsies.horsies_step_span_id($1, $5), $10, \
                      4::smallint, 3::smallint, $7, $8, $9 \
                  )",
                 self.leaves.steps_leaf
@@ -2601,6 +2614,7 @@ impl DurableContext {
                     ParameterType::Int2,
                     ParameterType::Bytea,
                     ParameterType::Int4Array,
+                    ParameterType::Int8,
                 ],
                 &[
                     &self.wake_up.workflow_run_id(),
@@ -2612,6 +2626,7 @@ impl DurableContext {
                     &self.wake_up.retention_class_id(),
                     &meta_bytes,
                     &hook_target_ids,
+                    &self.wake_up.claimed_span_id("start a child run"),
                 ],
                 deadline,
             )
@@ -2878,7 +2893,7 @@ impl DurableContext {
                          step_seq, ended_rank, segment, span_id, kind, state, retention_class_id, wake_up_span_id \
                      ) VALUES ( \
                          $1, $2, $3, $4, $4, $4, \
-                         $5, $6, $7, horsies.horsies_step_span_id($1, $5), 5::smallint, 4::smallint, $8, horsies.horsies_active_wake_up_span_id($1, $8) \
+                         $5, $6, $7, horsies.horsies_step_span_id($1, $5), 5::smallint, 4::smallint, $8, $9 \
                      )",
                     self.leaves.steps_leaf
                 );
@@ -2896,6 +2911,7 @@ impl DurableContext {
                         ParameterType::Int4,
                         ParameterType::Int4,
                         ParameterType::Int2,
+                        ParameterType::Int8,
                     ],
                     &[
                         &self.wake_up.workflow_run_id(),
@@ -2906,6 +2922,7 @@ impl DurableContext {
                         &rank,
                         &self.cursor.segment(),
                         &self.wake_up.retention_class_id(),
+                        &self.wake_up.claimed_span_id("record a sleep"),
                     ],
                     deadline,
                 )
@@ -2967,7 +2984,7 @@ impl DurableContext {
                      step_seq, segment, span_id, kind, state, retention_class_id, wake_up_span_id \
                  ) VALUES ( \
                      $1, $2, $3, $4, $4, \
-                     $5, $6, horsies.horsies_step_span_id($1, $5), 5::smallint, 3::smallint, $7, horsies.horsies_active_wake_up_span_id($1, $7) \
+                     $5, $6, horsies.horsies_step_span_id($1, $5), 5::smallint, 3::smallint, $7, $8 \
                  )",
                 self.leaves.steps_leaf
             );
@@ -2984,6 +3001,7 @@ impl DurableContext {
                     ParameterType::Int4,
                     ParameterType::Int4,
                     ParameterType::Int2,
+                    ParameterType::Int8,
                 ],
                 &[
                     &self.wake_up.workflow_run_id(),
@@ -2993,6 +3011,7 @@ impl DurableContext {
                     &step_seq,
                     &self.cursor.segment(),
                     &self.wake_up.retention_class_id(),
+                    &self.wake_up.claimed_span_id("record a sleep"),
                 ],
                 deadline,
             )
@@ -3330,7 +3349,7 @@ impl DurableContext {
                          remaining_members, span_id, kind, state, retention_class_id, wait_member_step_seqs, wake_up_span_id \
                      ) VALUES ( \
                          $1, $2, $2, $2, $3, $4, $5, \
-                         0, horsies.horsies_step_span_id($1, $3), 15::smallint, 4::smallint, $6, $7, horsies.horsies_active_wake_up_span_id($1, $6) \
+                         0, horsies.horsies_step_span_id($1, $3), 15::smallint, 4::smallint, $6, $7, $8 \
                      )",
                     self.leaves.steps_leaf
                 );
@@ -3347,6 +3366,7 @@ impl DurableContext {
                         ParameterType::Int4,
                         ParameterType::Int2,
                         ParameterType::Int4Array,
+                        ParameterType::Int8,
                     ],
                     &[
                         &self.wake_up.workflow_run_id(),
@@ -3356,6 +3376,7 @@ impl DurableContext {
                         &self.cursor.segment(),
                         &self.wake_up.retention_class_id(),
                         &member_seqs,
+                        &self.wake_up.claimed_span_id("record a stop of steps"),
                     ],
                     deadline,
                 )
@@ -3429,7 +3450,7 @@ impl DurableContext {
                          remaining_members, span_id, kind, state, retention_class_id, wait_member_step_seqs, wake_up_span_id \
                      ) VALUES ( \
                          $1, $2, $2, $3, $4, \
-                         $5, horsies.horsies_step_span_id($1, $3), 15::smallint, 3::smallint, $6, $7, horsies.horsies_active_wake_up_span_id($1, $6) \
+                         $5, horsies.horsies_step_span_id($1, $3), 15::smallint, 3::smallint, $6, $7, $8 \
                      )",
                     self.leaves.steps_leaf
                 );
@@ -3446,6 +3467,7 @@ impl DurableContext {
                         ParameterType::Int4,
                         ParameterType::Int2,
                         ParameterType::Int4Array,
+                        ParameterType::Int8,
                     ],
                     &[
                         &self.wake_up.workflow_run_id(),
@@ -3455,6 +3477,7 @@ impl DurableContext {
                         &remaining_members,
                         &self.wake_up.retention_class_id(),
                         &member_seqs,
+                        &self.wake_up.claimed_span_id("record a stop of steps"),
                     ],
                     deadline,
                 )
@@ -3921,6 +3944,7 @@ impl DurableContext {
                 published_leaf: &self.leaves.published_leaf,
                 events_leaf: &self.leaves.events_leaf,
                 wake_up_generation: self.wake_up.claimed_generation("publish a value"),
+                wake_up_span_id: self.wake_up.claimed_span_id("publish a value"),
                 now: db_now,
                 codec: self.codec.as_ref(),
             };
@@ -4368,6 +4392,7 @@ impl DurableContext {
             worker_id: claim.begun.worker_id,
             claim_generation: claim.begun.claim_generation,
             wake_up_claimed_at: claim.claimed_at,
+            wake_up_span_id: claim.begun.wake_up_span_id,
             segment: self.cursor.segment(),
             step_seq,
             task_name: task_name.to_owned(),
@@ -5150,7 +5175,7 @@ impl DurableContext {
                  $1, $2, $3, $4, \
                  $5, $5, $5, $6, $7, $8, \
                  horsies.horsies_step_span_id($1, $6), $9, 5::smallint, $10, $11, \
-                 horsies.horsies_active_wake_up_span_id($1, $10), $12 \
+                 $13, $12 \
              )",
             self.leaves.steps_leaf
         );
@@ -5172,6 +5197,7 @@ impl DurableContext {
                 ParameterType::Int2,
                 ParameterType::Bytea,
                 ParameterType::Int4Array,
+                ParameterType::Int8,
             ],
             &[
                 &self.wake_up.workflow_run_id(),
@@ -5186,6 +5212,9 @@ impl DurableContext {
                 &self.wake_up.retention_class_id(),
                 &meta_bytes,
                 &hooks.stored_ids(),
+                &self
+                    .wake_up
+                    .claimed_span_id("record a step that failed at its start"),
             ],
             deadline,
         )
@@ -5378,7 +5407,7 @@ impl DurableContext {
                              span_id, kind, state, retention_class_id, static_input, wake_up_span_id \
                          ) VALUES ( \
                              $1, $2, $2, $2, $3, $4, $5, \
-                             horsies.horsies_step_span_id($1, $3), 9::smallint, 4::smallint, $6, $7, horsies.horsies_active_wake_up_span_id($1, $6) \
+                             horsies.horsies_step_span_id($1, $3), 9::smallint, 4::smallint, $6, $7, $8 \
                          )",
                         self.leaves.steps_leaf
                     );
@@ -5395,6 +5424,7 @@ impl DurableContext {
                             ParameterType::Int4,
                             ParameterType::Int2,
                             ParameterType::Bytea,
+                            ParameterType::Int8,
                         ],
                         &[
                             &self.wake_up.workflow_run_id(),
@@ -5404,6 +5434,7 @@ impl DurableContext {
                             &self.cursor.segment(),
                             &self.wake_up.retention_class_id(),
                             &meta_bytes,
+                            &self.wake_up.claimed_span_id("record a value"),
                         ],
                         deadline,
                     )

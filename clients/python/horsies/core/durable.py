@@ -555,7 +555,7 @@ def decode_step_outcome_fields(
                 ),
             )
         case wc.CtxRunStepAnsKeptRunning(child_run=child, parent_ended_at=at):
-            # SAFETY: a released child step is the released variant of a child workflow step outcome.
+            # SAFETY: a kept child step is the kept running variant of a child workflow step outcome.
             return cast('_StepOrChildOutcome', _child_step_kept_running(WorkflowRunId._from_uuid(child), at))
         case _:
             assert_never(ans)
@@ -579,7 +579,7 @@ def _child_step_kept_running(child: WorkflowRunId, parent_ended_at: datetime) ->
             child=child,
             parent_ended_at=parent_ended_at,
             subject=_subject(CallName.STEP),
-            detail='the parent run ended and left the child run of this step',
+            detail='the parent run ended and the child run of this step kept running',
         )
     )
 

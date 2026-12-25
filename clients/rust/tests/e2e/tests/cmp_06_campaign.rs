@@ -411,12 +411,12 @@ async fn scenario(mode: Mode) {
     kept.sort();
     // The parent left its two keep children running, and no other run has such a step.
     // guarantee: E11p
-    assert_eq!(released, kept, "feed released child steps");
+    assert_eq!(released, kept, "feed kept child steps");
     // guarantee: E11p
     assert_eq!(
         releasing,
         BTreeSet::from([root.id().to_string()]),
-        "feed released child steps"
+        "feed kept child steps"
     );
     for label in KEPT {
         let child = &children[label];
@@ -435,7 +435,7 @@ async fn scenario(mode: Mode) {
                     .await
                 {
                     Ok(state) => state,
-                    Err(reason) => panic!("{label}: released step read: {reason}"),
+                    Err(reason) => panic!("{label}: kept step read: {reason}"),
                 };
                 match &state.facts {
                     StepFacts::KeptRunning(released) => {
@@ -466,7 +466,7 @@ async fn scenario(mode: Mode) {
                     .await
                 {
                     Ok(state) => state,
-                    Err(reason) => panic!("{label}: released step read: {reason}"),
+                    Err(reason) => panic!("{label}: kept step read: {reason}"),
                 };
                 match &state.facts {
                     StepFacts::KeptRunning(released) => {
@@ -513,7 +513,7 @@ async fn scenario(mode: Mode) {
         );
     }
 
-    // Released children finish when their gate opens; the step end hooks of the two released steps ran once each,
+    // Kept children finish when their gate opens; the step end hooks of the two kept steps ran once each,
     // with the release as their input.
     let hook_keys: Vec<String> = KEPT
         .iter()
@@ -577,7 +577,7 @@ async fn scenario(mode: Mode) {
     }
     fresh.close().await;
 
-    // effects_once and bodies_bounded: announce once, the two kept waves, one hook record per released step; the
+    // effects_once and bodies_bounded: announce once, the two kept waves, one hook record per kept step; the
     // cancelled children applied nothing past their gate.
     invariants::check_effects_once(
         &url,

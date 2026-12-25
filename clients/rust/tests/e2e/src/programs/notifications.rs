@@ -172,7 +172,7 @@ pub fn order_outcome_cause(
 
 pub fn step_outcome_tag<T, E, N: Reason>(end: &StepEnd<T, E, N>, declared: &'static str) -> String {
     match end {
-        StepEnd::ChildKeptRunning { .. } => "child_released".to_owned(),
+        StepEnd::ChildKeptRunning { .. } => "child_kept_running".to_owned(),
         StepEnd::Ended(Ok(_)) => "completed".to_owned(),
         StepEnd::Ended(Err(StepError::Failed(_))) => declared.to_owned(),
         StepEnd::Ended(Err(StepError::NotCompleted(failure))) => {

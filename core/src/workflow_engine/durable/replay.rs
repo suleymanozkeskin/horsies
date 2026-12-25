@@ -885,7 +885,7 @@ impl ReplayCursor {
                     deadline_cause: None,
                 });
             }
-            DurableStepState::Released => {
+            DurableStepState::KeptRunning => {
                 let (Some(child), Some(parent_ended_at)) =
                     (step.child_workflow_run_id, step.ended_at)
                 else {
@@ -893,9 +893,7 @@ impl ReplayCursor {
                         step_seq,
                         QuarantineDetail::record_unreadable(
                             UnreadableRecord::StepOutcome,
-                            &format!(
-                                "released step {step_seq} names no child run or no release time"
-                            ),
+                            &format!("kept step {step_seq} names no child run or no release time"),
                         ),
                     )
                     .into());
@@ -1118,7 +1116,11 @@ mod released_step_tests {
         child_workflow_run_id: Option<Uuid>,
         ended_at: Option<DateTime<Utc>>,
     ) -> RecordedStepRow {
-        step_in(DurableStepState::Released, child_workflow_run_id, ended_at)
+        step_in(
+            DurableStepState::KeptRunning,
+            child_workflow_run_id,
+            ended_at,
+        )
     }
 
     fn step_in(

@@ -123,7 +123,7 @@ async def test_cmp_06_a_returning_parent_cancels_its_cancel_children_and_release
             (STEP_OF[label], children[label].id) for label in KEPT
         ), release_events
 
-        # Released children finish when their gate opens; the step end hooks of the two released steps ran once each,
+        # Kept children finish when their gate opens; the step end hooks of the two kept steps ran once each,
         # with the release as their input.
         hook_keys = {hook_key(STEP_OF[label], children[label].id.to_text()) for label in KEPT}
         await wait_effect_keys(scenario.url, 'hook_record', hook_keys)
@@ -177,7 +177,7 @@ async def test_cmp_06_a_returning_parent_cancels_its_cancel_children_and_release
         announce_attempts = await inv.attempts(app, announce_ref)
         assert len(announce_attempts) == 1 and isinstance(announce_attempts[0].end, horsies.AttemptCompleted), announce_attempts
         await inv.check_origin(app, announce_ref, horsies.SentByRun(run=root.id, step=6))
-        # The released steps of the parent stay KEPT_RUNNING after their children complete.
+        # The kept steps of the parent stay KEPT_RUNNING after their children complete.
         for label in KEPT:
             released_after = await app.step(root, STEP_OF[label], definition_of(prog, label))  # pyright: ignore[reportCallIssue, reportArgumentType]  # SAFETY: the definition is a task, durable function or graph; each overload of app.step returns the step state of that definition kind, and all step states carry facts and outcomes
             assert isinstance(released_after, horsies.Found), released_after
@@ -188,7 +188,7 @@ async def test_cmp_06_a_returning_parent_cancels_its_cancel_children_and_release
             assert isinstance(outcome, horsies.NotCompleted) and isinstance(outcome.reason, horsies.ChildStepKeptRunning), outcome
             assert outcome.reason.child == children[label].id
 
-        # effects_once and bodies_bounded: announce once, the two kept waves, one hook record per released step; the
+        # effects_once and bodies_bounded: announce once, the two kept waves, one hook record per kept step; the
         # cancelled children applied nothing past their gate.
         inv.check_effects_once(
             scenario.url, {'announce': {CAMPAIGN_ID}, 'wave': set(KEPT), 'hook_record': hook_keys}
