@@ -305,7 +305,8 @@ impl<E: HorsiesError> Retry<E> {
     pub fn none() -> Retry<E> {
         unimplemented!("API design crate")
     }
-    /// Symmetric jitter (`±pct%`, 0 to 100) on the delays. No call: no jitter.
+    /// Symmetric jitter (`±pct%`, 0 to 100) on the delays. A delay of `exponential` is never above its `max_delay`,
+    /// with its jitter too. No call: no jitter.
     pub fn jitter_pct(self, pct: u32) -> Retry<E> {
         unimplemented!("API design crate")
     }

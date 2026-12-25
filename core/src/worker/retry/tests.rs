@@ -658,49 +658,65 @@ fn exponential_backoff_doubles_the_base_interval() {
 }
 
 #[test]
-fn the_cap_applies_before_symmetric_jitter_and_the_floor_last() {
+fn no_delay_is_above_the_maximum_at_any_jitter() {
+    // A base of 30 s that doubles up to 100 s, with the largest jitter and with a small one.
+    for percent in [100_u8, 25] {
+        let rule = rule_of(&format!(
+            r#"{{"max_retries": 32766, "intervals_micros": [30000000], "backoff_strategy": "exponential",
+                "jitter_percent": {percent}, "max_delay_micros": 100000000, "retry_for": ["X"]}}"#
+        ));
+        let maximum = Duration::from_secs(100);
+        // Retry 1 waits 30 s, retry 2 waits 60 s, and each later one waits the maximum.
+        for retry in [1, 2, 3, 10, 32_766] {
+            for fraction in [0.0, 0.25, 0.5, 0.75, 1.0, f64::NAN] {
+                let delay = rule.retry_delay_with_jitter(retry, fraction);
+                assert!(
+                    delay <= maximum,
+                    "retry {retry}, {percent} percent at {fraction}: {delay:?}"
+                );
+            }
+            let drawn = rule.retry_delay(retry);
+            assert!(
+                drawn <= maximum,
+                "retry {retry}, {percent} percent: {drawn:?}"
+            );
+        }
+        assert_eq!(rule.retry_delay_with_jitter(3, 1.0), maximum);
+    }
+}
+
+#[test]
+fn a_delay_at_the_maximum_spreads_below_it_and_the_floor_is_last() {
     let rule = rule_of(
         r#"{"max_retries": 32766, "intervals_micros": [30000000], "backoff_strategy": "exponential",
             "jitter_percent": 25, "max_delay_micros": 100000000, "retry_for": ["X"]}"#,
     );
-    // Attempt 10 base is 30 * 512 = 15,360s -> capped to 100s FIRST -> symmetric ±25% = [75s, 125s].
-    assert_eq!(
-        rule.retry_delay_with_jitter(10, 0.0),
-        Duration::from_secs(75)
-    );
-    assert_eq!(
-        rule.retry_delay_with_jitter(10, 0.5),
-        Duration::from_secs(100)
-    );
-    assert_eq!(
-        rule.retry_delay_with_jitter(10, 1.0),
-        Duration::from_secs(125)
-    );
-    for attempt in [10, 20, 100, 2000, 32_766] {
-        let d = rule.retry_delay(attempt);
-        assert!(
-            (Duration::from_secs(75)..=Duration::from_secs(125)).contains(&d),
-            "attempt {attempt}: {d:?}"
+    // Retry 10 has the base 30 * 512 = 15,360 s, above the maximum of 100 s: the range is 75 s to 100 s.
+    for (fraction, expected) in [(0.0, 75_000), (0.5, 87_500), (1.0, 100_000)] {
+        assert_eq!(
+            rule.retry_delay_with_jitter(10, fraction),
+            Duration::from_millis(expected)
+        );
+    }
+    // Retry 2 has the base 60 s: its range of 45 s to 75 s does not meet the maximum.
+    for (fraction, expected) in [(0.0, 45), (0.5, 60), (1.0, 75)] {
+        assert_eq!(
+            rule.retry_delay_with_jitter(2, fraction),
+            Duration::from_secs(expected)
         );
     }
 
-    // Floor of 1 second is applied LAST even when downward jitter drops below 1 second.
+    // The floor of 1 s holds when the jitter goes below it.
     let small = rule_of(
         r#"{"max_retries": 3, "intervals_micros": [1200000], "backoff_strategy": "exponential",
             "jitter_percent": 50, "max_delay_micros": 1200000, "retry_for": ["X"]}"#,
     );
-    assert_eq!(
-        small.retry_delay_with_jitter(1, 0.0),
-        Duration::from_secs(1)
-    );
-    assert_eq!(
-        small.retry_delay_with_jitter(1, 0.5),
-        Duration::from_millis(1_200)
-    );
-    assert_eq!(
-        small.retry_delay_with_jitter(1, 1.0),
-        Duration::from_millis(1_800)
-    );
+    for (fraction, expected) in [(0.0, 1_000), (0.5, 1_000), (1.0, 1_200)] {
+        assert_eq!(
+            small.retry_delay_with_jitter(1, fraction),
+            Duration::from_millis(expected)
+        );
+    }
 }
 
 #[test]
