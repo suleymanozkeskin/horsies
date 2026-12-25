@@ -26,8 +26,8 @@
 // TypeScript forms:
 // - TypeScript types vanish at run time, so a definition carries run-time schemas built with `h`. `h.infer<typeof X>`
 //   is the type of the schema (or the error definition) `X`, so each type is written once.
-// - Closed choices are string-literal unions. A timestamp is a `Date`. A length of time is a `Duration`. A time zone is
-//   an IANA name, checked at the boundary.
+// - Closed choices are string-literal unions. A time that a call gives is an `Instant`; a time argument
+//   is a `Date` or an `Instant`. A length of time is a `Duration`. A time zone is an IANA name, checked at the boundary.
 // - A signal payload is a plain object, so a signal call names the signal and the payload apart.
 // - Write the return type of a body (`async (ctx, input): Promise<WorkflowResult<O, E>> => ...`): then a declared
 //   error that a step gets later fails the check on the line of the short form, not on the `implement` line.
@@ -740,7 +740,7 @@ export interface RunOfAnotherDefinition extends FlatReason<"RUN_OF_ANOTHER_DEFIN
 /** The run has ended. The one name for an ended run, for commands and signals alike. */
 export interface RunAlreadyEnded extends FlatReason<"RUN_ALREADY_ENDED", "NEVER"> {
   readonly end: RunEndKind;
-  readonly endedAt: Date;
+  readonly endedAt: Instant;
 }
 /** The workflow run is ending and will never read this signal. */
 export interface SignalRefusedWorkflowRunEnding extends FlatReason<"SIGNAL_REFUSED_WORKFLOW_RUN_ENDING", "NEVER"> {}
@@ -750,7 +750,7 @@ export interface SignalBufferFull extends FlatReason<"SIGNAL_BUFFER_FULL", "AFTE
 }
 /** The run holds a signal with this dedup key and another payload. */
 export interface SignalDedupKeyConflict extends FlatReason<"SIGNAL_DEDUP_KEY_CONFLICT", "AFTER_CALL_CHANGE"> {
-  readonly firstSentAt: Date;
+  readonly firstSentAt: Instant;
 }
 /** The current state of the run does not allow the command. Nothing was written. */
 export interface CommandNotAllowedInState
@@ -828,7 +828,7 @@ export interface KeyRunEnding extends FlatReason<"KEY_RUN_ENDING", "AFTER_TARGET
 /** (`signalOrStart`) The key names an ended run; a new run can start after `windowEndsAt`. */
 export interface KeyRunEndedInsideWindow extends FlatReason<"KEY_RUN_ENDED_INSIDE_WINDOW", "AFTER_TARGET_STATE_CHANGE"> {
   readonly endedRun: WorkflowRunId;
-  readonly windowEndsAt: Date;
+  readonly windowEndsAt: Instant;
 }
 /** (`signalOrStart`) `Once.forever` keeps the key, and the key names an ended run. Only another key starts a run. */
 export interface KeyRunEndedKeyKeptForever extends FlatReason<"KEY_RUN_ENDED_KEY_KEPT_FOREVER", "AFTER_CALL_CHANGE"> {
@@ -871,7 +871,7 @@ export interface FeedPositionAheadOfReader extends FlatReason<"FEED_POSITION_AHE
 export interface WorkerNotFound extends FlatReason<"WORKER_NOT_FOUND", "NEVER"> {}
 /** The worker was declared dead; recovery took over its work. */
 export interface WorkerAlreadyDeclaredDead extends FlatReason<"WORKER_ALREADY_DECLARED_DEAD", "NEVER"> {
-  readonly deadAt: Date;
+  readonly deadAt: Instant;
 }
 /** (test runtime) `runUntilIdle` ran `maxItems` items and work is still due. The items that ran stay committed. */
 export interface ItemLimitReached extends FlatReason<"ITEM_LIMIT_REACHED", "AFTER_CALL_CHANGE"> {
@@ -1007,7 +1007,7 @@ export interface BuiltInFailure<
 > extends Omit<ReasonShape<"BUILT_IN_FAILURE", C, "NEVER">, "detail"> {
   /** Text for a log line (absent: the core gave no message). */
   readonly detail?: string | undefined;
-  readonly endedAt: Date;
+  readonly endedAt: Instant;
 }
 /** The body returned the failed outcome of one of its calls. Its fixed code is `FAILED_OUTCOME_RETURNED` and
  * `cause` is the typed returned outcome. No other reason has this field. */
@@ -1015,23 +1015,23 @@ export interface FailedOutcomeReturned
   extends Omit<ReasonShape<"FAILED_OUTCOME_RETURNED", "FAILED_OUTCOME_RETURNED", "NEVER">, "detail"> {
   /** Text for a log line (absent: the core gave no message). */
   readonly detail?: string | undefined;
-  readonly endedAt: Date;
+  readonly endedAt: Instant;
   readonly cause: ReturnedOutcome;
 }
 /** The run ended cancelled. Work done before the stop stays done; horsies undoes nothing. */
 export interface Cancelled<C extends CancelCause = CancelCause> extends ReasonShape<"CANCELLED", C, "NEVER"> {
-  readonly endedAt: Date;
+  readonly endedAt: Instant;
 }
 /** The deadline of the run passed before it ended. */
 export interface DeadlinePassed<C extends DeadlineCause = DeadlineCause>
   extends ReasonShape<"DEADLINE_PASSED", C, "NEVER"> {
-  readonly endedAt: Date;
+  readonly endedAt: Instant;
 }
 /** (graph run) Every node ended and `completesWhen` did not hold. `notCompleted`: at most 100 node ids, in end order. */
 export interface EndJoinNotMet extends FlatReason<"END_JOIN_NOT_MET", "NEVER"> {
   readonly notCompleted: readonly string[];
   readonly total: number;
-  readonly endedAt: Date;
+  readonly endedAt: Instant;
 }
 /** (graph node) The node never ran: its `waitsFor` join can no longer hold. */
 export interface NodeSkipped extends FlatReason<"NODE_SKIPPED", "NEVER"> {
@@ -1041,7 +1041,7 @@ export interface NodeSkipped extends FlatReason<"NODE_SKIPPED", "NEVER"> {
  * which keeps running. */
 export interface ChildStepReleased extends FlatReason<"CHILD_STEP_RELEASED", "NEVER"> {
   readonly child: WorkflowRunId;
-  readonly releasedAt: Date;
+  readonly releasedAt: Instant;
 }
 /** Every reason of `NOT_COMPLETED`. */
 export type RunEndReason =
@@ -1119,7 +1119,7 @@ export interface SentByCaller {
 export interface ScheduledFire {
   readonly kind: "SCHEDULED_FIRE";
   readonly schedule: string;
-  readonly fireTime: Date;
+  readonly fireTime: Instant;
 }
 /** A run made it: a step, a child, or a recorded send or start of a workflow run `run` (`step`: 1-based step number;
  * absent for a no-wait send), or a task run `run` whose attempt sent or started it through `attempt.app` (`step`
@@ -1182,9 +1182,9 @@ export interface TaskRunFacts {
   readonly taskName: string;
   readonly queue: TaskRunQueue;
   readonly origin: Origin;
-  readonly sentAt: Date;
-  readonly dueAt: Date;
-  readonly deadline?: Date | undefined;
+  readonly sentAt: Instant;
+  readonly dueAt: Instant;
+  readonly deadline?: Instant | undefined;
   readonly idempotencyKey?: string | ValueErased | undefined;
   readonly operationKey: string;
   readonly priority: number;
@@ -1204,11 +1204,11 @@ export type QuarantineReason =
   /** The run's wake-ups crashed `WorkflowPolicy.wakeUpCrashLimit` consecutive times. */
   | "WAKE_UP_CRASH_LIMIT_REACHED"
   /** A step references a task or workflow that is not registered, or that the version does not list as a step
-   * target (`waitsOn` adds a target that the body scan cannot see). */
+   * target (`otherTargets` adds a target that the body scan cannot see). */
   | "STEP_NOT_IN_DEFINITIONS"
   /** A recorded send or start references a task or workflow missing from `Definitions`. */
   | "SENT_RUN_NOT_IN_DEFINITIONS"
-  /** A recorded read or `ChangeOf` wait names a run of a definition that the version does not list (`waitsOn` adds a
+  /** A recorded read or `ChangeOf` wait names a run of a definition that the version does not list (`otherTargets` adds a
    * target that the body scan cannot see). */
   | "OBSERVED_RUN_NOT_IN_DEFINITIONS"
   /** The segment reached `maxStepsPerSegment` without rolling over via `ctx.newSegment`. */
@@ -1240,7 +1240,7 @@ export interface Quarantine {
   readonly id: QuarantineId;
   readonly reason: QuarantineReason;
   readonly detail: string;
-  readonly since: Date;
+  readonly since: Instant;
 }
 
 /** Who paused a workflow run: an operator, a run (a command of a body), or its parent run. */
@@ -1293,13 +1293,13 @@ export interface WorkflowRunFacts {
   readonly workflowVersion: number;
   readonly form: "GRAPH" | "DURABLE_FUNCTION";
   readonly origin: Origin;
-  readonly startedAt: Date;
-  readonly dueAt: Date;
-  readonly deadline?: Date | undefined;
+  readonly startedAt: Instant;
+  readonly dueAt: Instant;
+  readonly deadline?: Instant | undefined;
   readonly limitPlace: LimitPlace;
   readonly idempotencyKey?: string | ValueErased | undefined;
-  readonly endRequestedAt?: Date | undefined;
-  readonly endWindowEndsAt?: Date | undefined;
+  readonly endRequestedAt?: Instant | undefined;
+  readonly endWindowEndsAt?: Instant | undefined;
   readonly pendingVersionMove?: number | undefined;
   readonly traceId?: string | undefined;
 }
@@ -1310,13 +1310,13 @@ export type ChildProcessExitKind = "OS_SIGNAL" | "CORE_STOPPED" | "EXIT_CODE" | 
 export type EndedBy = "WORKER" | "RECOVERY";
 export interface AttemptCompleted {
   readonly kind: "ATTEMPT_COMPLETED";
-  readonly endedAt: Date;
+  readonly endedAt: Instant;
 }
 /** The body returned a declared error. */
 export interface AttemptFailed {
   readonly kind: "ATTEMPT_FAILED";
   readonly error: EncodedError;
-  readonly endedAt: Date;
+  readonly endedAt: Instant;
 }
 /** horsies ended the attempt with a built-in code, or with the deadline cause of a task run whose deadline passed
  * (`DeadlineCause`), written by its worker or by a recovery. */
@@ -1324,13 +1324,13 @@ export interface AttemptEndedByHorsies {
   readonly kind: "ATTEMPT_ENDED_BY_HORSIES";
   readonly code: BuiltInCode | DeadlineCause;
   readonly endedBy: EndedBy;
-  readonly endedAt: Date;
+  readonly endedAt: Instant;
 }
 /** A running attempt ended because a stop request cancelled it. */
 export interface AttemptCancelled {
   readonly kind: "ATTEMPT_CANCELLED";
   readonly cause: CancelCause;
-  readonly endedAt: Date;
+  readonly endedAt: Instant;
 }
 /** An attempt that has not ended (1-based `number`): who ran it, claim count and timing. `beganAt` is absent until the
  * body starts. */
@@ -1339,8 +1339,8 @@ export interface AttemptOpen {
   readonly number: number;
   readonly worker: WorkerId;
   readonly claims: number;
-  readonly claimedAt: Date;
-  readonly beganAt?: Date | undefined;
+  readonly claimedAt: Instant;
+  readonly beganAt?: Instant | undefined;
   /** The text form: `OPEN`. */
   readonly text: string;
 }
@@ -1350,9 +1350,9 @@ export interface AttemptReleasedAtDrain {
   readonly number: number;
   readonly worker: WorkerId;
   readonly claims: number;
-  readonly claimedAt: Date;
-  readonly beganAt: Date;
-  readonly releasedAt: Date;
+  readonly claimedAt: Instant;
+  readonly beganAt: Instant;
+  readonly releasedAt: Instant;
   /** The text form: `RELEASED_AT_DRAIN`. */
   readonly text: string;
 }
@@ -1362,8 +1362,8 @@ export interface AttemptEnded {
   readonly number: number;
   readonly worker: WorkerId;
   readonly claims: number;
-  readonly claimedAt: Date;
-  readonly beganAt?: Date | undefined;
+  readonly claimedAt: Instant;
+  readonly beganAt?: Instant | undefined;
   readonly endedHow?: BuiltInCode | undefined;
   readonly exitKind?: ChildProcessExitKind | undefined;
   readonly exitValue?: number | undefined;
@@ -1406,7 +1406,7 @@ export interface StepOpen {
   readonly kind: StepKind;
   readonly state: "PENDING" | "READY" | "STARTED";
   readonly run: OpenStepRun;
-  readonly recordedAt: Date;
+  readonly recordedAt: Instant;
   /** The text form: `OPEN` and the state (`OPEN STARTED`). */
   readonly text: string;
 }
@@ -1438,8 +1438,8 @@ export interface StepEnded {
   readonly kind: StepKind;
   readonly state: "ENDED";
   readonly run: StepRun;
-  readonly recordedAt: Date;
-  readonly endedAt: Date;
+  readonly recordedAt: Instant;
+  readonly endedAt: Instant;
   readonly end: RunEndKind;
   /** The text form: `ENDED`, the state word derived from the end, and the end (`ENDED SUCCEEDED COMPLETED`). */
   readonly text: string;
@@ -1450,7 +1450,7 @@ export interface StepSkipped {
   readonly node?: string | undefined;
   readonly kind: StepKind;
   readonly state: "SKIPPED";
-  readonly recordedAt: Date;
+  readonly recordedAt: Instant;
   /** The text form: `SKIPPED`. */
   readonly text: string;
 }
@@ -1462,8 +1462,8 @@ export interface StepReleased {
   readonly kind: StepKind;
   readonly state: "RELEASED";
   readonly child: WorkflowRunId;
-  readonly recordedAt: Date;
-  readonly releasedAt: Date;
+  readonly recordedAt: Instant;
+  readonly releasedAt: Instant;
   /** The text form: `RELEASED`. */
   readonly text: string;
 }
@@ -1496,7 +1496,7 @@ export interface TaskRunSummary {
   readonly form: "TASK";
   readonly name: string;
   readonly state: TaskRunState;
-  readonly sentAt: Date;
+  readonly sentAt: Instant;
 }
 /** One workflow-run row of a run list. `form` names the form of the run, so a tool makes the ref of that form
  * (`DurableRunRef.ofId`, `GraphRunRef.ofId`). `state`: the same state as the state read, so a paused row names its
@@ -1508,7 +1508,7 @@ export interface WorkflowRunSummary {
   readonly name: string;
   readonly workflowVersion: number;
   readonly state: WorkflowRunState;
-  readonly sentAt: Date;
+  readonly sentAt: Instant;
 }
 /** One row of a run list: a task run or a workflow run. */
 export type RunSummary = TaskRunSummary | WorkflowRunSummary;
@@ -1564,12 +1564,12 @@ export interface ScheduleState {
   readonly state: ScheduleStateCode;
   readonly owner: ScheduleOwner;
   readonly target: string;
-  readonly nextFireAt?: Date | undefined;
+  readonly nextFireAt?: Instant | undefined;
 }
 /** (fire history) A fire time made a run. `skippedBefore`: fire times skipped before it (beyond the catch-up). */
 export interface FiredRun {
   readonly kind: "FIRED_RUN";
-  readonly fireTime: Date;
+  readonly fireTime: Instant;
   readonly run: TaskRunId | WorkflowRunId;
   readonly skippedBefore: number;
 }
@@ -1586,7 +1586,7 @@ export type FireRefusalCode =
 /** A fire time made no run, and why. The same type is the feed event payload and the schedule fire history entry. */
 export interface FireRefused {
   readonly kind: "FIRE_REFUSED";
-  readonly fireTime: Date;
+  readonly fireTime: Instant;
   readonly code: FireRefusalCode;
   readonly skippedBefore: number;
 }
@@ -1614,8 +1614,8 @@ export interface NoDrainClock {
  * first stuck; the worker kills the child process at `deadline` at the latest. */
 export interface DrainClockRunning {
   readonly kind: "RUNNING";
-  readonly startedAt: Date;
-  readonly deadline: Date;
+  readonly startedAt: Instant;
+  readonly deadline: Instant;
 }
 /** The drain clock of a child process: none, or running. It runs exactly when the state of the child process is
  * `"DRAINING"`. */
@@ -1638,11 +1638,11 @@ export interface WorkerFacts {
   /** Worker profile name (`null` when the worker runs with no profile). */
   readonly profile: string | null;
   readonly state: WorkerStateCode;
-  readonly lastBeatAt: Date;
+  readonly lastBeatAt: Instant;
   readonly hostname: string;
   readonly pid: number;
-  readonly startedAt: Date;
-  readonly snapshotAt: Date;
+  readonly startedAt: Instant;
+  readonly snapshotAt: Instant;
   readonly memoryBytes?: number | undefined;
   readonly childrenMemoryBytes?: number | undefined;
   readonly cpuMillicores?: number | undefined;
@@ -1669,8 +1669,8 @@ export interface WorkerWithoutSnapshot {
   readonly kind: "WORKER_WITHOUT_SNAPSHOT";
   readonly id: WorkerId;
   readonly state: WorkerStateCode;
-  readonly startedAt: Date;
-  readonly lastBeatAt: Date;
+  readonly startedAt: Instant;
+  readonly lastBeatAt: Instant;
 }
 /** Cluster health checks returned by `ops.health()`. */
 export type HealthCheckName =
@@ -1704,7 +1704,7 @@ export interface RegisteredVersion {
   readonly version: number;
   readonly queue: string;
   readonly execution: ExecutionKind;
-  readonly registeredAt: Date;
+  readonly registeredAt: Instant;
 }
 export interface RegisteredWorkflow {
   readonly name: string;
@@ -1834,8 +1834,8 @@ export type WakeUpEndCode =
 export interface WakeUpEndedEvent {
   readonly kind: "WAKE_UP_ENDED_EVENT";
   readonly run: WorkflowRunId;
-  readonly beganAt: Date;
-  readonly endedAt: Date;
+  readonly beganAt: Instant;
+  readonly endedAt: Instant;
   readonly stepsRecorded: number;
   readonly generation: number;
   readonly worker: WorkerId;
@@ -1885,7 +1885,7 @@ export interface WorkflowRunQuarantinedEvent {
   readonly run: WorkflowRunId;
   readonly quarantineId: QuarantineId;
   readonly reason: QuarantineReason;
-  readonly since: Date;
+  readonly since: Instant;
 }
 /** A command that changed no state was applied to workflow run `run` (a `cancel` that only widened the policy of an
  * ending run, or a `moveToVersion`). A command that changes state is a `WorkflowRunStateChangedEvent` or a
@@ -1907,7 +1907,7 @@ export interface EndRequestReasonErased {
 export interface EndRequestedEvent {
   readonly kind: "END_REQUESTED_EVENT";
   readonly run: WorkflowRunId;
-  readonly windowEndsAt: Date;
+  readonly windowEndsAt: Instant;
   readonly reason: string | EndRequestReasonErased;
 }
 /** An end hook did not start: the depth limit (> 32), a full `REFUSE` run limit, or a target task that a later deploy
@@ -2023,7 +2023,7 @@ export interface HeldCallRefusedEvent {
   readonly definition: HeldCallDefinition;
   readonly item?: number | undefined;
   readonly code: HeldCallRefusalCode | DeployCode | InvalidCallCode;
-  readonly refusedAt: Date;
+  readonly refusedAt: Instant;
 }
 export interface VersionMovedEvent {
   readonly kind: "VERSION_MOVED_EVENT";
@@ -2064,7 +2064,7 @@ export type FeedEvent =
 export interface EventAtPosition<E> {
   readonly event: E;
   readonly position: FeedPosition;
-  readonly at: Date;
+  readonly at: Instant;
 }
 
 // =====================================================================================================================
@@ -2384,7 +2384,7 @@ export type TransactionOutcome<T> = Committed<T> | RolledBack<T> | NotCommitted 
 
 /** The command changed the state of its target. */
 export interface Applied extends Outcome<"APPLIED"> {
-  readonly appliedAt: Date;
+  readonly appliedAt: Instant;
 }
 /** The target was already in the state that the command asks for. Nothing was written. */
 export interface AlreadyInTargetState extends Outcome<"ALREADY_IN_TARGET_STATE"> {}
@@ -2405,11 +2405,11 @@ export interface MaybeApplied extends Outcome<"MAYBE_APPLIED"> {
 /** (`requestEnd`) The end request is recorded; a run still open at `windowEndsAt` ends cancelled
  * (`END_WINDOW_PASSED`). */
 export interface EndRequestRecorded extends Outcome<"END_REQUEST_RECORDED"> {
-  readonly windowEndsAt: Date;
+  readonly windowEndsAt: Instant;
 }
 /** (`requestEnd`) An earlier end request of the run stays in effect, with its window. */
 export interface EarlierEndRequestKept extends Outcome<"EARLIER_END_REQUEST_KEPT"> {
-  readonly windowEndsAt: Date;
+  readonly windowEndsAt: Instant;
 }
 /** (`moveToVersion`) The move is recorded; the next wake-up of the run replays it on `version` (a refused replay
  * leaves the run as it was). */
@@ -2428,7 +2428,7 @@ export interface MaxOpenChanged extends Outcome<"MAX_OPEN_CHANGED"> {
 /** The data schedule `name` was created; `firstFireAt` is its first fire time. */
 export interface ScheduleCreated extends Outcome<"SCHEDULE_CREATED"> {
   readonly name: string;
-  readonly firstFireAt: Date;
+  readonly firstFireAt: Instant;
 }
 /** A schedule with this name exists (owned by code or by data); nothing was written. A name names one schedule. */
 export interface ScheduleNameTaken extends Outcome<"SCHEDULE_NAME_TAKEN"> {}
@@ -2445,13 +2445,13 @@ export interface MaybeScheduleCreated extends Outcome<"MAYBE_SCHEDULE_CREATED"> 
 /** The fire time made a run. `run` is the typed ref of the schedule's target; `skippedBefore`: fire times skipped
  * before it (beyond the catch-up). */
 export interface Fired extends Outcome<"FIRED"> {
-  readonly fireTime: Date;
+  readonly fireTime: Instant;
   readonly run: AnyRunRef;
   readonly skippedBefore: number;
 }
 /** The fire time had fired already (by the scheduler or by an earlier fire by hand); `run` is its typed ref. */
 export interface AlreadyFired extends Outcome<"ALREADY_FIRED"> {
-  readonly fireTime: Date;
+  readonly fireTime: Instant;
   readonly run: AnyRunRef;
 }
 /** The fire time made no run. */
@@ -2500,7 +2500,7 @@ export interface MaybeReaderRemoved extends Outcome<"MAYBE_READER_REMOVED"> {
 export interface EventAtPosition<E> {
   readonly event: E;
   readonly position: FeedPosition;
-  readonly at: Date;
+  readonly at: Instant;
 }
 /** Events after the position of the reader, in feed order (1 to 1,000 per read). `lastPosition`: the position of the
  * last event. */
@@ -2720,7 +2720,7 @@ export interface OutboxNotInstalled<Why extends Reason = OutboxInstallReason> ex
 /** A stop request reached this attempt. */
 export interface StopRequested extends Outcome<"STOP_REQUESTED"> {
   readonly cause: StopCause;
-  readonly requestedAt: Date;
+  readonly requestedAt: Instant;
 }
 /** No stop request reached this attempt. */
 export interface NoStopRequest extends Outcome<"NO_STOP_REQUEST"> {}
@@ -3435,6 +3435,12 @@ export interface Instant {
   readonly epochMicroseconds: bigint;
   /** The `Date` of the instant: the microseconds below one millisecond are dropped (rounded down). */
   toDate(): Date;
+  /** Whether both are the same instant. `==` and `===` compare the two objects, as for a `Date`. */
+  equals(other: Instant): boolean;
+  /** The microseconds since the epoch, so that `<`, `<=`, `>` and `>=` compare two instants. */
+  valueOf(): bigint;
+  /** The text of `toJSON()`. */
+  toString(): string;
   /** The stored text form (`2026-08-12T09:10:12.654321Z`), so that `JSON.stringify` of a value writes the instant as text. */
   toJSON(): string;
 }
@@ -3669,15 +3675,15 @@ export declare const Retry: {
 };
 
 /** The latest time at which an attempt of a task run may begin. A `Duration` counts from the due time of the run; a
- * `Date` is that time. */
+ * `Date` or an `Instant` is that time. */
 export interface Deadline {
   readonly [brand]: "Deadline";
 }
 export declare const Deadline: {
   /** Only the first attempt must begin by then. */
-  firstAttempt(options: { readonly startBy: Duration | Date }): Deadline;
+  firstAttempt(options: { readonly startBy: Duration | Date | Instant }): Deadline;
   /** Every attempt, retries too, must begin by then. */
-  everyAttempt(options: { readonly startBy: Duration | Date }): Deadline;
+  everyAttempt(options: { readonly startBy: Duration | Date | Instant }): Deadline;
 };
 
 /** The key of a keyed call. A key belongs to one definition name: the same text on two tasks or workflows is two keys.
@@ -3916,8 +3922,11 @@ export declare function defineDatabaseStepTask<I, O, X extends AnyErrorDefinitio
 
 /** Declares a durable function. Required: `name`, `version` (1 to 32,767), `input`, `output`, `execution`, `deadline`
  * (`null`: none, a written choice; a `WAIT` run limit needs a finite one). A workflow has no cancel grace: the cleanup
- * time belongs on the tasks that do the work. `maxStepsPerSegment`: 1 to 10,000 (default 1,000). `waitsOn`: the wait
- * targets that the scan of the body cannot see (for the run-limit cycle check). */
+ * time belongs on the tasks that do the work. `maxStepsPerSegment`: 1 to 10,000 (default 1,000). `otherTargets`: the
+ * definitions that the check cannot see at a call. They are the definition of each run that the body reads (`ctx.state`,
+ * `ctx.published`) or waits on (`ChangeOf`), and each task or workflow that the body calls through a helper or by a
+ * name that the check does not follow (`import { sendEmail as mail }`). A call that picks its target at run time does
+ * not belong here: it names its candidates in `among`. */
 export declare function defineDurableFunction<I, O, X extends AnyErrorDefinition = never>(declaration: {
   readonly name: string;
   readonly version: number;
@@ -3935,12 +3944,14 @@ export declare function defineDurableFunction<I, O, X extends AnyErrorDefinition
   readonly runLimit?: RunLimit | KeyedRunLimit<NoInfer<I>> | undefined;
   readonly patches?: readonly Patch[] | undefined;
   readonly maxStepsPerSegment?: number | undefined;
-  readonly waitsOn?: readonly (AnyTaskDefinition | DatabaseStepTaskDefinition<unknown, unknown, unknown> | AnyWorkflowDefinition)[] | undefined;
+  readonly otherTargets?: readonly (AnyTaskDefinition | DatabaseStepTaskDefinition<unknown, unknown, unknown> | AnyWorkflowDefinition)[] | undefined;
 }): DurableFunctionDefinition<I, O, ErrorOf<X>>;
 
 /** Declares a graph. Required: `name`, `version`, `input`, `output`, `execution`, `deadline`. A graph takes no end
  * request and no signal with a reply; a graceful stop is `cancel` with `"LET_RUNNING_STEPS_FINISH"`. Give its check
- * inputs and its builder with `implement`. */
+ * inputs and its builder with `implement`. `otherTargets`: each task or workflow of a node that the builder adds
+ * through a helper or by a name that the check does not follow. A node that picks its target at run time names its
+ * candidates in `among`. */
 export declare function defineGraph<I, O>(declaration: {
   readonly name: string;
   readonly version: number;
@@ -3954,7 +3965,7 @@ export declare function defineGraph<I, O>(declaration: {
   readonly published?: readonly AnyPublishedValue[] | undefined;
   readonly endHooks?: readonly EndHook<RunEndHookInput<NoInfer<I>, NoInfer<O>, never>>[] | undefined;
   readonly runLimit?: RunLimit | KeyedRunLimit<NoInfer<I>> | undefined;
-  readonly waitsOn?: readonly (AnyTaskDefinition | AnyWorkflowDefinition)[] | undefined;
+  readonly otherTargets?: readonly (AnyTaskDefinition | AnyWorkflowDefinition)[] | undefined;
 }): GraphDefinition<I, O>;
 
 /** The body of a graph: `checkInputs` (1 to 100 sample inputs) lets `horsies check` build the graph of each and check
@@ -4000,10 +4011,10 @@ export interface SchedulePattern {
   /** The fire times in `[start, end)`, at most `limit` (1 to 10,000). Pure. */
   fireTimes(options: {
     readonly timezone: string;
-    readonly start: Date;
-    readonly end: Date;
+    readonly start: Date | Instant;
+    readonly end: Date | Instant;
     readonly limit: number;
-  }): Ok<readonly Date[]> | Err<InvalidCall<FireTimesInvalid>>;
+  }): Ok<readonly Instant[]> | Err<InvalidCall<FireTimesInvalid>>;
 }
 export declare const SchedulePattern: {
   /** Fires once each day at `hour` (0 to 23) and `minute` (0 to 59). */
@@ -4104,7 +4115,7 @@ export interface SignalReceived<N extends string, P, R> extends Outcome<"SIGNAL_
   readonly signal: N;
   readonly payload: P;
   readonly matchKey?: string | undefined;
-  readonly sentAt: Date;
+  readonly sentAt: Instant;
   readonly [phantom]?: (reply: R) => R;
 }
 /** The return value that ends the run cancelled because of an end request. Only `endRunCancelled()` makes it. */
@@ -4114,14 +4125,14 @@ export interface EndRunCancelled {
 }
 /** A wait took the end request of the run. The code decides; a run still open at `windowEndsAt` ends cancelled. */
 export interface EndRequested extends Outcome<"END_REQUESTED"> {
-  readonly requestedAt: Date;
-  readonly windowEndsAt: Date;
+  readonly requestedAt: Instant;
+  readonly windowEndsAt: Instant;
   readonly reason: string;
   endRunCancelled(): EndRunCancelled;
 }
 /** The `until` bound of a durable wait came first. */
 export interface TimeReached extends Outcome<"TIME_REACHED"> {
-  readonly reachedAt: Date;
+  readonly reachedAt: Instant;
 }
 /** The answers of `ctx.waitFirst`: each names the member that came first by its position, and `value` is the answer
  * of that member. */
@@ -4359,7 +4370,7 @@ interface RunCommands<Self extends CommandCaller> {
 export interface SendOptions {
   readonly deadline?: Deadline | undefined;
   /** A duration or a time before the run may start. */
-  readonly delay?: Duration | Date | undefined;
+  readonly delay?: Duration | Date | Instant | undefined;
   /** 1 to 100. Absent: the priority of the queue. */
   readonly priority?: number | undefined;
   /** Absent: the retention of the task. A registered definition must use the value, or the send is refused
@@ -4376,7 +4387,7 @@ export interface KeyedSendOptions extends Omit<SendOptions, "key"> {
 export interface StartOptions {
   /** > 0. Absent: the deadline of the version. */
   readonly deadline?: Duration | undefined;
-  readonly delay?: Duration | Date | undefined;
+  readonly delay?: Duration | Date | Instant | undefined;
   readonly priority?: number | undefined;
   /** Absent: the retention of the version. A registered definition must use the value, or the start is refused
    * (`RETENTION_CLASS_NOT_REGISTERED`). */
@@ -4590,6 +4601,12 @@ interface StepOptions<I, O, E> {
   readonly priority?: number | undefined;
   readonly endHooks?: readonly EndHook<StepEndHookInput<NoInfer<I>, NoInfer<O>, NoInfer<E>>>[] | undefined;
 }
+/** The candidates of a step call, a child call or a graph node whose definition the code picks at run time.
+ * `among`: the definitions that this call can start. A pick outside the list quarantines the run: a durable function with
+ * `STEP_NOT_IN_DEFINITIONS`, a graph with `GRAPH_BUILD_REFUSED`. */
+export interface CandidateOptions<D> {
+  readonly among?: readonly D[] | undefined;
+}
 /** One item of `ctx.startSteps`: an input with the options of `ctx.startStep`. */
 export interface StepItem<I, O, E> extends StepOptions<I, O, E> {
   readonly input: NoInfer<I>;
@@ -4617,12 +4634,12 @@ export type GraphChildOutcome<O> = Completed<O> | NotCompleted<ChildEndReason | 
  * the clock, randomness, files, the network or the database directly. */
 export interface WorkflowContext extends RunCommands<"RECORDED"> {
   /** Runs a task as a queued step and waits for its end. */
-  runStep<I, O, E>(task: TaskDefinition<I, O, E>, input: NoInfer<I>, options?: StepOptions<I, O, E>): Promise<StepOutcome<O, E>>;
+  runStep<I, O, E>(task: TaskDefinition<I, O, E>, input: NoInfer<I>, options?: StepOptions<I, O, E> & CandidateOptions<TaskDefinition<I, O, E>>): Promise<StepOutcome<O, E>>;
   /** Starts a queued task step with no wait; wait for it with `waitFirst` or `waitAll`. */
   startStep<I, O, E>(
     task: TaskDefinition<I, O, E>,
     input: NoInfer<I>,
-    options?: StepOptions<I, O, E>,
+    options?: StepOptions<I, O, E> & CandidateOptions<TaskDefinition<I, O, E>>,
   ): Promise<Pending<StepOutcome<O, E>>>;
   /** Starts one queued step of `task` for each item (1 to 10,000) with no wait, and gives their `Pending` in item order:
    * pass them to `waitAllList`. An item that a full run limit or a passed deadline refuses is a step that failed; the
@@ -4630,41 +4647,43 @@ export interface WorkflowContext extends RunCommands<"RECORDED"> {
   startSteps<I, O, E>(
     task: TaskDefinition<I, O, E>,
     items: readonly StepItem<I, O, E>[],
+    options?: CandidateOptions<TaskDefinition<I, O, E>>,
   ): Promise<readonly Pending<StepOutcome<O, E>>[]>;
   /** Runs a short task in the seat of the wake-up, with no queue round trip. It takes no deadline and no priority. */
   runInlineStep<I, O, E>(
     task: TaskDefinition<I, O, E>,
     input: NoInfer<I>,
-    options?: { readonly endHooks?: StepOptions<I, O, E>["endHooks"] },
+    options?: { readonly endHooks?: StepOptions<I, O, E>["endHooks"] } & CandidateOptions<TaskDefinition<I, O, E>>,
   ): Promise<StepOutcome<O, E>>;
   /** Runs a database step task in the step transaction of the horsies database. */
   runDatabaseStep<I, O, E>(
     task: DatabaseStepTaskDefinition<I, O, E>,
     input: NoInfer<I>,
-    options?: { readonly endHooks?: StepOptions<I, O, E>["endHooks"] },
+    options?: { readonly endHooks?: StepOptions<I, O, E>["endHooks"] } & CandidateOptions<DatabaseStepTaskDefinition<I, O, E>>,
   ): Promise<StepOutcome<O, E>>;
   /** Starts a child workflow run and waits for its end. */
   runChild<I, O, E>(
     workflow: DurableFunctionDefinition<I, O, E>,
     input: NoInfer<I>,
-    options?: ChildOptions<I, O, E, ChildStepEndReason>,
+    options?: ChildOptions<I, O, E, ChildStepEndReason> & CandidateOptions<DurableFunctionDefinition<I, O, E>>,
   ): Promise<DurableChildOutcome<O, E>>;
   runChild<I, O>(
     workflow: GraphDefinition<I, O>,
     input: NoInfer<I>,
-    options?: ChildOptions<I, O, never, ChildStepEndReason | EndJoinNotMet>,
+    options?: ChildOptions<I, O, never, ChildStepEndReason | EndJoinNotMet> & CandidateOptions<GraphDefinition<I, O>>,
   ): Promise<GraphChildOutcome<O>>;
   /** Starts a child workflow run with no wait; `whenParentEnds` decides whether it is cancelled or keeps running when
    * this run ends first. */
   startChild<I, O, E>(
     workflow: DurableFunctionDefinition<I, O, E>,
     input: NoInfer<I>,
-    options: ChildOptions<I, O, E, ChildStepEndReason> & { readonly whenParentEnds: ChildAtParentEnd },
+    options: ChildOptions<I, O, E, ChildStepEndReason> & CandidateOptions<DurableFunctionDefinition<I, O, E>> & { readonly whenParentEnds: ChildAtParentEnd },
   ): Promise<ChildPending<DurableChildOutcome<O, E>, DurableRunRef<I, O, E>>>;
   startChild<I, O>(
     workflow: GraphDefinition<I, O>,
     input: NoInfer<I>,
-    options: ChildOptions<I, O, never, ChildStepEndReason | EndJoinNotMet> & { readonly whenParentEnds: ChildAtParentEnd },
+    options: ChildOptions<I, O, never, ChildStepEndReason | EndJoinNotMet> &
+      CandidateOptions<GraphDefinition<I, O>> & { readonly whenParentEnds: ChildAtParentEnd },
   ): Promise<ChildPending<GraphChildOutcome<O>, GraphRunRef<I, O>>>;
   /** Sends a task run that lives outside this run; the run does not wait for it. */
   send<I, O, E>(
@@ -4735,48 +4754,48 @@ export interface WorkflowContext extends RunCommands<"RECORDED"> {
   reply<R>(received: SignalReceived<string, unknown, R> & TakesReply<R>, value: NoInfer<R>): Promise<void>;
   /** Waits for one member, or for `until` (> 0 or a future time), and gives the answer of the member itself. It stops
    * no work. For more than one member: `waitFirst` or `waitAll`. */
-  wait<A>(member: WaitMember<A>, options: { readonly until: Duration | Date }): Promise<A | TimeReached>;
+  wait<A>(member: WaitMember<A>, options: { readonly until: Duration | Date | Instant }): Promise<A | TimeReached>;
   /** Waits for the first member, or for `until` (> 0 or a future time). 1 to 8 members, one form per count. The answer
    * names the member that came first by its position (`FIRST`, `SECOND`, ...; `value` is its answer), so two members
    * with the same answer type stay apart. `others` (absent: `"LET_RUN"`): what happens to the members that did not come
    * first. */
   waitFirst<A>(
     members: readonly [WaitMember<A>],
-    options: { readonly until: Duration | Date; readonly others?: OtherMembers | undefined },
+    options: { readonly until: Duration | Date | Instant; readonly others?: OtherMembers | undefined },
   ): Promise<First<A> | TimeReached>;
   waitFirst<A, B>(
     members: readonly [WaitMember<A>, WaitMember<B>],
-    options: { readonly until: Duration | Date; readonly others?: OtherMembers | undefined },
+    options: { readonly until: Duration | Date | Instant; readonly others?: OtherMembers | undefined },
   ): Promise<First<A> | Second<B> | TimeReached>;
   waitFirst<A, B, C>(
     members: readonly [WaitMember<A>, WaitMember<B>, WaitMember<C>],
-    options: { readonly until: Duration | Date; readonly others?: OtherMembers | undefined },
+    options: { readonly until: Duration | Date | Instant; readonly others?: OtherMembers | undefined },
   ): Promise<First<A> | Second<B> | Third<C> | TimeReached>;
   waitFirst<A, B, C, D>(
     members: readonly [WaitMember<A>, WaitMember<B>, WaitMember<C>, WaitMember<D>],
-    options: { readonly until: Duration | Date; readonly others?: OtherMembers | undefined },
+    options: { readonly until: Duration | Date | Instant; readonly others?: OtherMembers | undefined },
   ): Promise<First<A> | Second<B> | Third<C> | Fourth<D> | TimeReached>;
   waitFirst<A, B, C, D, E>(
     members: readonly [WaitMember<A>, WaitMember<B>, WaitMember<C>, WaitMember<D>, WaitMember<E>],
-    options: { readonly until: Duration | Date; readonly others?: OtherMembers | undefined },
+    options: { readonly until: Duration | Date | Instant; readonly others?: OtherMembers | undefined },
   ): Promise<First<A> | Second<B> | Third<C> | Fourth<D> | Fifth<E> | TimeReached>;
   waitFirst<A, B, C, D, E, F>(
     members: readonly [WaitMember<A>, WaitMember<B>, WaitMember<C>, WaitMember<D>, WaitMember<E>, WaitMember<F>],
-    options: { readonly until: Duration | Date; readonly others?: OtherMembers | undefined },
+    options: { readonly until: Duration | Date | Instant; readonly others?: OtherMembers | undefined },
   ): Promise<First<A> | Second<B> | Third<C> | Fourth<D> | Fifth<E> | Sixth<F> | TimeReached>;
   waitFirst<A, B, C, D, E, F, G>(
     members: readonly [
       WaitMember<A>, WaitMember<B>, WaitMember<C>, WaitMember<D>,
       WaitMember<E>, WaitMember<F>, WaitMember<G>,
     ],
-    options: { readonly until: Duration | Date; readonly others?: OtherMembers | undefined },
+    options: { readonly until: Duration | Date | Instant; readonly others?: OtherMembers | undefined },
   ): Promise<First<A> | Second<B> | Third<C> | Fourth<D> | Fifth<E> | Sixth<F> | Seventh<G> | TimeReached>;
   waitFirst<A, B, C, D, E, F, G, H>(
     members: readonly [
       WaitMember<A>, WaitMember<B>, WaitMember<C>, WaitMember<D>,
       WaitMember<E>, WaitMember<F>, WaitMember<G>, WaitMember<H>,
     ],
-    options: { readonly until: Duration | Date; readonly others?: OtherMembers | undefined },
+    options: { readonly until: Duration | Date | Instant; readonly others?: OtherMembers | undefined },
   ): Promise<First<A> | Second<B> | Third<C> | Fourth<D> | Fifth<E> | Sixth<F> | Seventh<G> | Eighth<H> | TimeReached>;
   /** Waits for every pending step and child (1 to 8 members); the answers keep their order. */
   waitAll<const M extends readonly Pending<unknown>[]>(
@@ -4789,19 +4808,19 @@ export interface WorkflowContext extends RunCommands<"RECORDED"> {
     const S extends readonly WaitMember<unknown, "SignalArrival">[] = readonly [],
   >(
     members: M & { readonly length: WaitMemberCount },
-    options: { readonly until: Duration | Date; readonly onSignal?: S | undefined },
+    options: { readonly until: Duration | Date | Instant; readonly onSignal?: S | undefined },
   ): Promise<{ readonly [K in keyof M]: AnswerOf<M[K]> } | AnswerOf<S[number]> | TimeReached>;
   /** Waits for every pending member of a list of one kind (1 to 10,000). */
   waitAllList<A>(pending: readonly Pending<A>[]): Promise<readonly A[]>;
   waitAllList<A, const S extends readonly WaitMember<unknown, "SignalArrival">[] = readonly []>(
     members: readonly WaitMember<A, "Pending" | "ChangeOf">[],
-    options: { readonly until: Duration | Date; readonly onSignal?: S | undefined },
+    options: { readonly until: Duration | Date | Instant; readonly onSignal?: S | undefined },
   ): Promise<readonly A[] | AnswerOf<S[number]> | TimeReached>;
   /** Asks to stop 1 to 1,000 open steps (`STOPPED_BY_WORKFLOW_CODE`) and children (`CANCELLED_BY_PARENT`) that the run
    * no longer needs. An ended one keeps its outcome. */
   stopSteps(pending: readonly Pending<unknown>[]): Promise<void>;
   /** Waits with no worker held until `until` (> 0 or a future time). */
-  sleep(until: Duration | Date): Promise<void>;
+  sleep(until: Duration | Date | Instant): Promise<void>;
   /** Runs `compute` once and records its value with `value`; a replay gives the recorded value. For a value that is not
    * the same in every run (a random number). `compute` does no I/O and calls no horsies. */
   record<V>(value: Schema<V>, compute: () => V): Promise<Ok<V> | Err<InvalidCall<RecordedValueInvalid>>>;
@@ -4912,12 +4931,13 @@ interface NodeOptions {
 /** Builds the nodes of one graph run from its input. At most 10,000 nodes; node ids are unique (1 to 255 bytes). */
 export interface GraphBuilder {
   /** A node that runs `task`. `publishAs`: the run publishes the value of the node under this name. `endHooks`: 1 to 8
-   * hooks that start when this node ends. */
+   * hooks that start when this node ends. `among`: the build refuses a pick outside the list
+   * (`NODE_DEFINITION_NOT_IN_CANDIDATES`). */
   task<I, O, E>(
     nodeId: string,
     task: TaskDefinition<I, O, E>,
     input: NoInfer<I>,
-    options?: NodeOptions & {
+    options?: NodeOptions & CandidateOptions<TaskDefinition<I, O, E>> & {
       readonly deadline?: Deadline | undefined;
       readonly publishAs?: PublishedValue<NoInfer<O>> | undefined;
       readonly endHooks?: readonly EndHook<StepEndHookInput<NoInfer<I>, NoInfer<O>, NoInfer<E>>>[] | undefined;
@@ -4928,7 +4948,7 @@ export interface GraphBuilder {
     nodeId: string,
     workflow: DurableFunctionDefinition<I, O, E>,
     input: NoInfer<I>,
-    options?: NodeOptions & {
+    options?: NodeOptions & CandidateOptions<DurableFunctionDefinition<I, O, E>> & {
       readonly deadline?: Duration | undefined;
       readonly endHooks?: readonly EndHook<StepEndHookInput<NoInfer<I>, NoInfer<O>, NoInfer<E>, ChildStepEndReason>>[] | undefined;
     },
@@ -4938,7 +4958,7 @@ export interface GraphBuilder {
     nodeId: string,
     workflow: GraphDefinition<I, O>,
     input: NoInfer<I>,
-    options?: NodeOptions & {
+    options?: NodeOptions & CandidateOptions<GraphDefinition<I, O>> & {
       readonly deadline?: Duration | undefined;
       readonly endHooks?:
         | readonly EndHook<StepEndHookInput<NoInfer<I>, NoInfer<O>, never, ChildStepEndReason | EndJoinNotMet>>[]
@@ -4949,10 +4969,10 @@ export interface GraphBuilder {
   signalWait<N extends string, P, M extends MatchKey>(
     nodeId: string,
     signal: SignalDefinition<N, P, never, M>,
-    options: NodeOptions & { readonly until: Duration | Date } & MatchKeyOption<M>,
+    options: NodeOptions & { readonly until: Duration | Date | Instant } & MatchKeyOption<M>,
   ): SignalWaitNode<P>;
   /** A durable timer node that completes after `until` (> 0, counted from when its join holds, or a future time). */
-  sleep(nodeId: string, until: Duration | Date, options?: NodeOptions): SleepNode;
+  sleep(nodeId: string, until: Duration | Date | Instant, options?: NodeOptions): SleepNode;
   /** A node that holds when `join` holds, with no work (one join for several nodes). */
   join(nodeId: string, join: Join): JoinNode;
   /** The run completes with the value of `output` when `completesWhen` holds; else it ends `END_JOIN_NOT_MET`. */
@@ -5244,6 +5264,7 @@ export type CheckProblemCode =
   | "SLEEP_LONGER_THAN_DEADLINE"
   | "EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT"
   | "NODE_DEFINITION_NOT_IN_DEFINITIONS"
+  | "NODE_DEFINITION_NOT_IN_CANDIDATES"
   | "GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR"
   | "CHILD_NESTING_CANNOT_END"
   | "RUN_LIMIT_KEY_IS_NODE_REFERENCE"
@@ -5293,6 +5314,7 @@ export type CheckProblemCode =
   | "SCHEDULE_NAME_OWNED_BY_OTHER_SET"
   | "CHILD_PROCESS_EXIT_NOT_SEEN"
   | "SYNCHRONOUS_REPLICATION_OFF"
+  | "SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED"
   | "IDLE_TRANSACTION_TIMEOUT_OFF"
   | "SHARED_LOCK_TABLE_SMALL_FOR_BATCHES"
   | "VALUE_CODEC_CANNOT_DECODE"
@@ -5376,7 +5398,7 @@ export interface DefinitionDefaults {
   readonly used: readonly [UsedDefault, ...UsedDefault[]];
 }
 /** `check` found no problem that blocks a start. `findings` lists what does not block: a body that the check could
- * not read (for example a body with no source), a target that the check cannot name beside a `waitsOn`, and a stop
+ * not read (for example a body with no source), a target that the check cannot name beside an `otherTargets`, and a stop
  * request that a body does not ask for.
  * `defaults` lists the defaults that each definition uses (queue, retry, retention, cancel grace), in the order of
  * the definitions; `horsies check` prints one line for each: `[DEFAULT] queue (task charge): default (priority 50)`. */
@@ -5694,20 +5716,20 @@ export declare const RunFilter: {
   openTaskRuns(options?: {
     readonly task?: AnyTaskDefinition | string | undefined;
     readonly states?: readonly [OpenTaskRunState, ...OpenTaskRunState[]] | undefined;
-    readonly before?: Date | undefined;
+    readonly before?: Date | Instant | undefined;
   }): RunFilter;
   /** The task runs that ended, the last end first. The runs of steps are left out: `stepsOf` lists them.
    * `ends: NOT_COMPLETED_ENDS`: the runs that did not complete. */
   endedTaskRuns(options?: {
     readonly task?: AnyTaskDefinition | string | undefined;
     readonly ends?: readonly [RunEndKind, ...RunEndKind[]] | undefined;
-    readonly before?: Date | undefined;
+    readonly before?: Date | Instant | undefined;
   }): RunFilter;
   /** The workflow runs that did not end and are not quarantined, the newest first, child runs included. */
   openWorkflowRuns(options?: {
     readonly workflow?: AnyWorkflowDefinition | string | undefined;
     readonly states?: readonly [OpenWorkflowRunState, ...OpenWorkflowRunState[]] | undefined;
-    readonly before?: Date | undefined;
+    readonly before?: Date | Instant | undefined;
   }): RunFilter;
   /** The workflow runs that ended, the last end first. `children`: whether the list holds the child runs too.
    * `ends: NOT_COMPLETED_ENDS`: the runs that did not complete. */
@@ -5715,13 +5737,13 @@ export declare const RunFilter: {
     readonly children: "INCLUDED" | "LEFT_OUT";
     readonly workflow?: AnyWorkflowDefinition | string | undefined;
     readonly ends?: readonly [RunEndKind, ...RunEndKind[]] | undefined;
-    readonly before?: Date | undefined;
+    readonly before?: Date | Instant | undefined;
   }): RunFilter;
   /** The quarantined workflow runs, also the ones that were paused or ending, child runs included. */
   quarantinedWorkflowRuns(options?: {
     readonly workflow?: AnyWorkflowDefinition | string | undefined;
     readonly reasons?: readonly [QuarantineReason, ...QuarantineReason[]] | undefined;
-    readonly before?: Date | undefined;
+    readonly before?: Date | Instant | undefined;
   }): RunFilter;
   /** The child runs of a workflow run, in step order. */
   childrenOf(run: AnyWorkflowRunRef): RunFilter;
@@ -5765,12 +5787,12 @@ export interface Schedules {
     options: CommandOptions,
   ): Promise<Applied | AlreadyInTargetState | NotApplied<ScheduleCommandReason> | MaybeApplied>;
   /** Fires one fire time by hand. The fire by hand and the scheduled fire of that time are one run. */
-  fire(name: string, options: CommandOptions & { readonly fireTime: Date }): Promise<ScheduleFireOutcome>;
+  fire(name: string, options: CommandOptions & { readonly fireTime: Date | Instant }): Promise<ScheduleFireOutcome>;
   state(name: string): Promise<Found<ScheduleState> | NotRead<ScheduleReadReason>>;
   /** The fire history of `name`, optionally only fire times in `[from, to]`. */
   fires(
     name: string,
-    options: PageOptions & { readonly from?: Date | undefined; readonly to?: Date | undefined },
+    options: PageOptions & { readonly from?: Date | Instant | undefined; readonly to?: Date | Instant | undefined },
   ): Promise<Found<Page<Fire>> | NotRead<ScheduleFiresReason>>;
 }
 
@@ -5845,7 +5867,7 @@ export interface Ops {
     options?: { readonly version?: number | undefined },
   ): Promise<Found<RegisteredWorkflow> | NotRead<OpsRegisteredWorkflowFaults>>;
   /** The time of the PostgreSQL database. */
-  databaseTime(): Promise<Found<Date> | NotRead<OpsReadFaults>>;
+  databaseTime(): Promise<Found<Instant> | NotRead<OpsReadFaults>>;
   /** The live checks of this build against the database. */
   checkLive(): Promise<CheckLiveOutcome>;
   /** Installs the outbox table and its queue index in the separate app database `database` (idempotent; one
@@ -5864,7 +5886,7 @@ export interface Ops {
 export type WorkerStopCause = "STOP_SIGNAL" | "DRAIN_REQUEST";
 export interface WorkerStopped {
   readonly cause: WorkerStopCause;
-  readonly stoppedAt: Date;
+  readonly stoppedAt: Instant;
 }
 
 // =====================================================================================================================
@@ -6047,7 +6069,7 @@ export interface Horsies extends WriteCalls<"APP">, RunCommands<"APP"> {
   history(
     run: AnyWorkflowRunRef,
     options: PageOptions,
-  ): Promise<Found<Page<{ readonly at: Date; readonly event: WorkflowRunEvent }>> | NotRead<HistoryReason>>;
+  ): Promise<Found<Page<{ readonly at: Instant; readonly event: WorkflowRunEvent }>> | NotRead<HistoryReason>>;
   /** Registers the definitions and runs the worker (and the scheduler, when configured) until a stop signal or a drain
    * request. A process with no `worker` gives `WORKER_CONFIG_MISSING`. A worker that runs when a migration commits whose
    * oldest served schema version is above this build stops at once (`DATABASE_SCHEMA_NEWER_THAN_CLIENT`, with
@@ -6124,8 +6146,8 @@ export type CrashPoint =
 /** The database clock of a test runtime. */
 export interface TestClock {
   /** Moves the clock forward by `by` (> 0); answers the new time. Timers that are now due fire at the next step. */
-  advance(by: Duration): Promise<Ok<Date> | Err<TestClockAdvanceFaults>>;
-  now(): Promise<Ok<Date> | Err<TestClockNowFaults>>;
+  advance(by: Duration): Promise<Ok<Instant> | Err<TestClockAdvanceFaults>>;
+  now(): Promise<Ok<Instant> | Err<TestClockNowFaults>>;
 }
 /** The test runtime in the process, on a real PostgreSQL test database.
  * It starts no child process: a real crash, a kill at a timeout and a thread seat need a running worker. */

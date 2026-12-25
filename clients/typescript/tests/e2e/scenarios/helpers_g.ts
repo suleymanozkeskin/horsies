@@ -8,8 +8,9 @@ import * as H from "../../../horsies/src/index.ts";
 import { STEP_BOUND, durationMs, waitUntil } from "./harness.ts";
 import * as invariants from "./invariants.ts";
 import { microsOf, type Micros } from "./time.ts";
+import { Instant, isInstant } from "../../../horsies/src/engine/value_kinds.ts";
 
-export type TimePoint = Date | Micros;
+export type TimePoint = H.Instant | Micros;
 
 function microsAt(value: TimePoint): Micros {
   return typeof value === "number" ? value : microsOf(value);
@@ -83,7 +84,7 @@ export async function firesOf(
   return entries.filter((entry): entry is H.FiredRun => entry.kind === "FIRED_RUN");
 }
 
-export async function databaseTime(app: H.Horsies): Promise<Date> {
+export async function databaseTime(app: H.Horsies): Promise<H.Instant> {
   const read = await app.ops.databaseTime();
 
   assert.equal(read.kind, "FOUND", JSON.stringify(read));
@@ -95,15 +96,15 @@ export async function databaseTime(app: H.Horsies): Promise<Date> {
   return read.value;
 }
 
-export async function passDatabaseTime(app: H.Horsies, span: H.Duration, what: string): Promise<Date> {
-  const until = new Date((await databaseTime(app)).getTime() + durationMs(span));
+export async function passDatabaseTime(app: H.Horsies, span: H.Duration, what: string): Promise<H.Instant> {
+  const until = microsOf(await databaseTime(app)) + durationMs(span) * 1_000;
   const bound = H.Duration.milliseconds(durationMs(span) + durationMs(STEP_BOUND));
 
   return await waitUntil(
     async () => {
       const now = await databaseTime(app);
 
-      return now.getTime() >= until.getTime() ? now : undefined;
+      return microsOf(now) >= until ? now : undefined;
     },
     { bound, what },
   );
@@ -134,17 +135,16 @@ export async function waitFires(
   }
 }
 
-/** One text for a fire time. The TypeScript client reads times as `Date` (UTC); `toISOString` gives `...Z` where
- * Python's `isoformat` gives `...+00:00`, so both sides of a key comparison use this one form. */
-export function datetimeKey(value: Date): string {
-  return value.toISOString();
+/** One text for a fire time, so that both sides of a key comparison use this one form. */
+export function datetimeKey(value: Date | H.Instant): string {
+  return (isInstant(value) ? value : Instant.fromDate(value)).toJSON();
 }
 
 export async function checkCatchUp(
   app: H.Horsies,
   target: { ref(id: H.WorkflowRunId): invariants.AnyWorkflowRunRef },
   firesAfter: readonly H.FiredRun[],
-  lastBefore: Date,
+  lastBefore: H.Instant,
   step: H.Duration,
   catchUp: number,
   options: { readonly subject: string },
@@ -153,30 +153,23 @@ export async function checkCatchUp(
 
   assert.ok(
     firesAfter.length >= catchUp,
-    `${subject}: ${String(firesAfter.length)} fires after ${lastBefore.toISOString()}, catch-up ${String(catchUp)}`,
+    `${subject}: ${String(firesAfter.length)} fires after ${lastBefore.toJSON()}, catch-up ${String(catchUp)}`,
   );
-  const madeAt: Date[] = [];
+  const firstFire = firesAfter[0];
 
-  for (const fire of firesAfter) {
-    const state = await app.state(target.ref(fire.run as H.WorkflowRunId));
+  assert.ok(firstFire !== undefined, `${subject}: no fires after ${lastBefore.toJSON()}`);
+  const first = await app.state(target.ref(firstFire.run as H.WorkflowRunId));
 
-    assert.equal(state.kind, "FOUND", JSON.stringify(state));
-
-    if (state.kind !== "FOUND") {
-      throw new Error(JSON.stringify(state));
-    }
-
-    madeAt.push(state.value.startedAt);
+  if (first.kind !== "FOUND") {
+    throw new Error(`${subject}: the first run was not found: ${JSON.stringify(first)}`);
   }
 
-  const stepMs = durationMs(step);
-  const stepMicros = stepMs * 1_000;
-  const firstAt = madeAt[0];
+  const firstMicros = microsOf(first.value.startedAt);
+  const stepMicros = durationMs(step) * 1_000;
 
-  assert.ok(firstAt !== undefined, `${subject}: no fires after ${lastBefore.toISOString()}`);
-  const firstMicros = microsOf(firstAt);
-  const madeMicros = madeAt.map((at) => microsOf(at));
-  const block = firesAfter.filter((_fire, index) => (madeMicros[index] ?? 0) - firstMicros < stepMicros / 2);
+  // The catch-up makes only fire times that had passed at its pass. A regular fire can follow at once, when the pass ran
+  // just before a fire time.
+  const block = firesAfter.filter((fire) => microsOf(fire.fireTime) <= firstMicros);
 
   assert.equal(
     block.length,
@@ -193,7 +186,7 @@ export async function checkCatchUp(
     assert.equal(
       microsOf(later) - microsOf(earlier),
       stepMicros,
-      `${subject}: the catch-up fire times ${JSON.stringify(times)} are not consecutive by ${String(stepMs / 1000)} s`,
+      `${subject}: the catch-up fire times ${JSON.stringify(times)} are not consecutive by ${String(stepMicros / 1_000_000)} s`,
     );
   }
 
@@ -212,14 +205,14 @@ export async function checkCatchUp(
 
   assert.ok(
     missedBeforeBlock >= 1,
-    `${subject}: the first catch-up fire ${firstTime.toISOString()} follows ${lastBefore.toISOString()}: nothing skipped`,
+    `${subject}: the first catch-up fire ${firstTime.toDate().toISOString()} follows ${lastBefore.toJSON()}: nothing skipped`,
   );
   // Oldest first: the first run that the catch-up makes records the skipped count, so it is the oldest fire.
   // guarantee: SC9
   assert.equal(
     block[0]?.skippedBefore,
     missedBeforeBlock,
-    `${subject}: skippedBefore ${String(block[0]?.skippedBefore)}, the ${String(missedBeforeBlock)} due fire times older than ${firstTime.toISOString()}`,
+    `${subject}: skippedBefore ${String(block[0]?.skippedBefore)}, the ${String(missedBeforeBlock)} due fire times older than ${firstTime.toDate().toISOString()}`,
   );
 
   for (const fire of block.slice(1)) {

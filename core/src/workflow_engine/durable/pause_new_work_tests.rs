@@ -164,6 +164,7 @@ async fn invoke_start_steps(ctx: &mut DurableContext) -> Result<(), DurableBodyE
             deadline: None,
         }],
         items_after: 0,
+        candidates: crate::workflow_engine::durable::CallCandidates::NotDeclared,
     };
     for handle in ctx.start_tasks(batch).await? {
         let _ = ctx.await_step(handle)?;

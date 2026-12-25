@@ -230,7 +230,7 @@ describe("live worker e2e (app.serve, child hosts, execution profiles, drainWork
         execution: "SHARED_ASYNC", queue: wfQueue,
         deadline: Duration.minutes(5),
         retention: Retention.days(7),
-        waitsOn: [doubleTask],
+        otherTargets: [doubleTask],
       });
 
       const graphWf = defineGraph({
@@ -350,7 +350,7 @@ const durableWf = defineDurableFunction({
   execution: "SHARED_ASYNC", queue: wfQueue,
   deadline: Duration.minutes(5),
   retention: Retention.days(7),
-  waitsOn: [doubleTask],
+  otherTargets: [doubleTask],
 });
 
 const graphWf = defineGraph({
@@ -441,7 +441,7 @@ process.stdout.write(
     JSON.stringify({
       ok: true,
       cause: stopped.value.cause,
-      stoppedAt: stopped.value.stoppedAt.toISOString(),
+      stoppedAt: stopped.value.stoppedAt.toJSON(),
     }) +
     "\\n",
 );
@@ -636,7 +636,7 @@ process.exit(0);
         execution: "ISOLATED", queue: isoWfQ,
         deadline: Duration.minutes(5),
         retention: Retention.days(7),
-        waitsOn: [isoTask],
+        otherTargets: [isoTask],
       });
 
       const isoDefs = Definitions({
@@ -692,7 +692,7 @@ const isoWf = defineDurableFunction({
   execution: "ISOLATED", queue: isoWfQ,
   deadline: Duration.minutes(5),
   retention: Retention.days(7),
-  waitsOn: [isoTask],
+  otherTargets: [isoTask],
 });
 
 const isoDefs = Definitions({
@@ -737,7 +737,7 @@ process.stdout.write(
     JSON.stringify({
       ok: true,
       cause: stopped.value.cause,
-      stoppedAt: stopped.value.stoppedAt.toISOString(),
+      stoppedAt: stopped.value.stoppedAt.toJSON(),
     }) +
     "\\n",
 );

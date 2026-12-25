@@ -42,7 +42,7 @@ impl BlockingDurableFunction for CallsInADestructor {
     fn spec() -> BlockingDurableFunctionSpec<Self> {
         BlockingDurableFunctionSpec::new(Execution::Shared, RunDeadline::NoDeadline)
             .publish(STAGE)
-            .waits_on(Sleeps::definition())
+            .other_target(Sleeps::definition())
     }
 
     fn run(ctx: blocking::WorkflowContext, input: i64) -> Result<i64, RunStop<NoError>> {
@@ -118,7 +118,7 @@ impl BlockingDurableFunction for FailsWithARefusedCall {
         BlockingDurableFunctionSpec::new(Execution::Shared, RunDeadline::NoDeadline)
             .publish(RATE)
             .signal(QUESTION)
-            .waits_on(Sleeps::definition())
+            .other_target(Sleeps::definition())
     }
 
     fn run(ctx: blocking::WorkflowContext, input: RefusedCall) -> Result<i64, RunStop<NoError>> {

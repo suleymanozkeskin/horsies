@@ -24,7 +24,7 @@ class Go(horsies.Signal):
 
 
 @horsies.durable_function(
-    'wait_one', version=1, execution=horsies.Execution.SHARED, deadline=None, retention=WEEK, signals=(Go,), waits_on=(ok_task,)
+    'wait_one', version=1, execution=horsies.Execution.SHARED, deadline=None, retention=WEEK, signals=(Go,), other_targets=(ok_task,)
 )
 async def one_of_each(ctx: horsies.AsyncWorkflowContext, value: Num) -> horsies.WorkflowResult[list[str], Never]:
     """Waits for a step, for the end of another run, for a signal, and for a signal that does not come."""

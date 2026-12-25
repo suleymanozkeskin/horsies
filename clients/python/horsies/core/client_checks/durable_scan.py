@@ -113,7 +113,7 @@ def scan_durable_body(
         wait_target_problems(
             subject,
             found.unresolved,
-            declares_waits_on=bool(wf._waits_on),
+            declares_other_targets=bool(wf._other_targets),
             function_word='body',
             site=source_site_of(wf),
         )
@@ -138,12 +138,12 @@ def scan_durable_body(
 def _undeclared_observed_runs(
     wf: DurableFunction[Any, Any, Any], subject: HostSubject, calls: list[_ObservedCall]
 ) -> list[HostProblem]:
-    """`WAIT_TARGETS_NOT_DECLARED` for each call that observes a run whose definition `waits_on` cannot list: the core
+    """`WAIT_TARGETS_NOT_DECLARED` for each call that observes a run whose definition `other_targets` cannot list: the core
     quarantines a run that observes such a run, also one that the body started itself. A call whose target the scan cannot
-    name is a problem only when `waits_on` is empty: another entry may be its definition."""
+    name is a problem only when `other_targets` is empty: another entry may be its definition."""
     from horsies._definitions import AnyTask
 
-    listed = {(is_of_type(target, AnyTask), target.name) for target in wf._waits_on}
+    listed = {(is_of_type(target, AnyTask), target.name) for target in wf._other_targets}
     found: list[HostProblem] = []
     for call in calls:
         target = call.target
@@ -151,8 +151,8 @@ def _undeclared_observed_runs(
             continue
         if target is not None and (is_of_type(target, AnyTask), target.name) in listed:
             continue
-        which = 'the definition of the run is not written at the call' if target is None else f'waits_on does not list {target.name!r}'
-        detail = f'the body observes another run ({call.text}), and {which}; list its definition in waits_on'
+        which = 'the definition of the run is not written at the call' if target is None else f'other_targets does not list {target.name!r}'
+        detail = f'the body observes another run ({call.text}), and {which}; list its definition in other_targets'
         found.append(host_problem(CheckProblemCode.WAIT_TARGETS_NOT_DECLARED, subject, detail, call.site or source_site_of(wf)))
     return found
 
@@ -366,19 +366,23 @@ class _DurableBodyScanner(HandleScanner):
         argument = _first_argument(node, method)
         resolved = None if argument is None else self._object_named(dotted_name(argument))
         site = self._site_of(node)
-        if method in _STEP_METHODS and is_of_type(resolved, AnyTask):
-            self._found.step_calls.append({'kind': 'TASK', 'name': resolved.name})
-            self._found.step_call_places.append(site)
-            if method == 'run_inline_step':
-                self._found.inline_step_tasks.append(resolved.name)
-                self._found.inline_step_places.append(site)
-        elif method in _STEP_METHODS:
-            self._add_unnamed('TASK', node, argument)
-        elif method in _CHILD_METHODS and is_of_type(resolved, AnyWorkflow):
-            self._found.step_calls.append({'kind': 'WORKFLOW', 'name': resolved.name})
-            self._found.step_call_places.append(site)
+        if method in _STEP_METHODS:
+            tasks = self._targets_of(node, argument, AnyTask)
+            if not tasks:
+                self._add_unnamed('TASK', node, argument)
+            for task in tasks:
+                self._found.step_calls.append({'kind': 'TASK', 'name': task.name})
+                self._found.step_call_places.append(site)
+                if method == 'run_inline_step':
+                    self._found.inline_step_tasks.append(task.name)
+                    self._found.inline_step_places.append(site)
         elif method in _CHILD_METHODS:
-            self._add_unnamed('WORKFLOW', node, argument)
+            workflows = self._targets_of(node, argument, AnyWorkflow)
+            if not workflows:
+                self._add_unnamed('WORKFLOW', node, argument)
+            for workflow in workflows:
+                self._found.step_calls.append({'kind': 'WORKFLOW', 'name': workflow.name})
+                self._found.step_call_places.append(site)
         elif method in ('send', 'send_keyed') and is_of_type(resolved, AnyTask):
             self._found.sent_calls.append({'kind': 'TASK', 'name': resolved.name})
             self._found.sent_call_places.append(site)

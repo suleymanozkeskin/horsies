@@ -27,24 +27,7 @@ import { isAnyReasonCode } from "./reason_codes.ts";
 import { HorsiesDefect } from "./results.ts";
 import { hasLoneSurrogate } from "./text_utf8.ts";
 import { brand } from "./types.ts";
-import {
-  base64Text,
-  instantText,
-  isDecimalText,
-  isInstant,
-  isPlainDate,
-  isPlainDateTime,
-  isPlainTime,
-  plainDateText,
-  plainDateTimeText,
-  plainTimeText,
-  readBase64,
-  readInstant,
-  readPlainDate,
-  readPlainDateTime,
-  readPlainTime,
-  readUuid,
-} from "./value_kinds.ts";
+import { base64Text, instantText, isDecimalText, isInstant, isPlainDate, isPlainDateTime, isPlainTime, plainDateText, plainDateTimeText, plainTimeText, readBase64, readInstant, readPlainDate, readPlainDateTime, readPlainTime, readUuid } from "./value_kinds.ts";
 import type {
   AnyErrorDefinition,
   CallName,
@@ -717,7 +700,7 @@ function endReasonToWire(reason: Readonly<Record<string, unknown>> | undefined, 
   const code = reason?.["code"];
   const message = reason?.["detail"] ?? null;
   const time = reason?.["endedAt"] ?? reason?.["releasedAt"];
-  const endedAt = time instanceof Date && !Number.isNaN(time.getTime()) ? time.toISOString() : undefined;
+  const endedAt = isInstant(time) ? instantText(time) : undefined;
 
   if (reason?.["kind"] === "NODE_SKIPPED") {
     return schemaOk({ kind: "skipped", code, node_id: reason["node"] });
@@ -1111,21 +1094,21 @@ export function endReason<K extends "CANCELLED" | "DEADLINE_PASSED", C extends s
   kind: K,
   code: C,
   detail: string,
-  endedAt: Date,
+  endedAt: Instant,
   call?: CallName,
-): { readonly kind: K; readonly code: C; readonly retry: "NEVER"; readonly subject: ReasonSubject; readonly detail: string; readonly endedAt: Date };
+): { readonly kind: K; readonly code: C; readonly retry: "NEVER"; readonly subject: ReasonSubject; readonly detail: string; readonly endedAt: Instant };
 export function endReason<C extends string>(
   kind: "BUILT_IN_FAILURE",
   code: C,
   detail: string | undefined,
-  endedAt: Date,
+  endedAt: Instant,
   call?: CallName,
-): { readonly kind: "BUILT_IN_FAILURE"; readonly code: C; readonly retry: "NEVER"; readonly subject: ReasonSubject; readonly detail?: string | undefined; readonly endedAt: Date };
+): { readonly kind: "BUILT_IN_FAILURE"; readonly code: C; readonly retry: "NEVER"; readonly subject: ReasonSubject; readonly detail?: string | undefined; readonly endedAt: Instant };
 export function endReason(
   kind: "BUILT_IN_FAILURE" | "CANCELLED" | "DEADLINE_PASSED",
   code: string,
   detail: string | undefined,
-  endedAt: Date,
+  endedAt: Instant,
   call: CallName = "STEP",
 ): object {
   return { kind, code, retry: "NEVER", subject: endReasonSubject(call), ...(detail !== undefined ? { detail } : {}), endedAt };
@@ -1290,7 +1273,7 @@ export function reviveDeclaredOrSystemError(
   message: string | undefined,
   rawData: unknown,
   declaredErrors: readonly AnyErrorDefinition[],
-  endedAt: Date | undefined,
+  endedAt: Instant | undefined,
   ledger?: OutcomeLedger,
   call: CallName = "STEP",
 ): SchemaResult<unknown> {
@@ -1359,7 +1342,7 @@ interface CoreEnd {
   readonly code: string;
   readonly message: string | undefined;
   readonly rawData: unknown;
-  readonly endedAt: Date | undefined;
+  readonly endedAt: Instant | undefined;
   /** The call that read the end. */
   readonly call: CallName;
 }
@@ -1404,12 +1387,12 @@ function reviveCoreEnd(end: CoreEnd, ledger: OutcomeLedger | undefined): SchemaR
 
 /** Ended facts of a failed or cancelled step, as the core gives them (each can be absent). */
 export interface EndedFacts {
-  readonly endedAt: Date | undefined;
+  readonly endedAt: Instant | undefined;
   readonly cancelCause: CancelCause | undefined;
   readonly deadlineCause: DeadlineCause | undefined;
 }
 
-function requireEndedAt(site: string, what: string, endedAt: Date | undefined): Date {
+function requireEndedAt(site: string, what: string, endedAt: Instant | undefined): Instant {
   if (endedAt === undefined) {
     throw new HorsiesDefect(site, `core gave no ended_at for ${what}`);
   }
@@ -1470,39 +1453,26 @@ export function reviveFailedStep(
   return reviveCoreEnd({ site, name: `a failed step (${code})`, code, message, rawData, endedAt: facts.endedAt, call }, ledger);
 }
 
-function parseDateOpt(raw: unknown, subject: string, field: string): Date {
-  let date: Date | undefined;
+function requireInstant(raw: unknown, subject: string, field: string): Instant {
+  const instant = typeof raw === "string" ? readInstant(raw) : null;
 
-  if (raw instanceof Date) {
-    date = raw;
-  } else if (typeof raw === "string") {
-    const ms = Date.parse(raw);
-
-    if (!Number.isNaN(ms)) {
-      date = new Date(ms);
-    }
-  } else if (typeof raw === "number" && Number.isFinite(raw)) {
-    date = new Date(raw > MICROSECOND_TIMESTAMP_THRESHOLD ? Math.trunc(raw / 1_000) : raw);
-  }
-
-  if (date === undefined || Number.isNaN(date.getTime())) {
+  if (instant === null) {
     throw new HorsiesDefect(
       subject,
       `core fact broken: the ${field} instant ${raw === undefined ? "is absent" : JSON.stringify(raw)} does not parse`,
     );
   }
 
-  return date;
+  return instant;
 }
 
 function nodeEndedFacts(obj: Record<string, unknown>): EndedFacts {
   const rawEndedAt = obj["ended_at"] ?? obj["endedAt"];
-  const parsedMs = typeof rawEndedAt === "string" ? Date.parse(rawEndedAt) : Number.NaN;
   const rawCancel = obj["cancel_cause"];
   const rawDeadline = obj["deadline_cause"];
 
   return {
-    endedAt: Number.isNaN(parsedMs) ? undefined : new Date(parsedMs),
+    endedAt: typeof rawEndedAt === "string" ? (readInstant(rawEndedAt) ?? undefined) : undefined,
     // SAFETY: the core writes catalog cause texts or null.
     cancelCause: typeof rawCancel === "string" ? (rawCancel as CancelCause) : undefined,
     // SAFETY: the core writes catalog cause texts or null.
@@ -1531,7 +1501,7 @@ function endJoinNotMetOfErrorObject(code: string, obj: Record<string, unknown>):
  * the members that did not complete (`not_completed_node_ids`) and how many (`total_not_completed`, past the cap
  * too). `undefined` for a value that is not such a detail.
  */
-function endJoinNotMetOfDetail(data: unknown, endedAt: Date, call: CallName, message?: string): EndJoinNotMet | undefined {
+function endJoinNotMetOfDetail(data: unknown, endedAt: Instant, call: CallName, message?: string): EndJoinNotMet | undefined {
   if (data === null || typeof data !== "object" || Array.isArray(data)) {
     return undefined;
   }
@@ -1633,7 +1603,7 @@ function reviveNodeOutcome(
     }
 
     // SAFETY: runtime check and wire contract guarantee this narrowed type.
-    return schemaOk(notCompleted(endReason("DEADLINE_PASSED", rawCause as DeadlineCause, "the deadline passed", parseDateOpt(rawEndedAt, "h.nodeOutcome", "ended_at"))));
+    return schemaOk(notCompleted(endReason("DEADLINE_PASSED", rawCause as DeadlineCause, "the deadline passed", requireInstant(rawEndedAt, "h.nodeOutcome", "ended_at"))));
   }
 
   if (kind === "END_JOIN_NOT_MET") {
@@ -1663,7 +1633,7 @@ function reviveNodeOutcome(
       detail: "every node ended and the completion join did not hold",
       notCompleted: rawNotCompleted.map(String),
       total: obj["total"],
-      endedAt: parseDateOpt(rawEndedAt, "h.nodeOutcome", "ended_at"),
+      endedAt: requireInstant(rawEndedAt, "h.nodeOutcome", "ended_at"),
     };
 
     // SAFETY: an unmet end join is a reason of the outcome of a graph run.
@@ -1688,7 +1658,7 @@ function reviveNodeOutcome(
       subject: endReasonSubject("WAIT"),
       detail: "the parent run ended and released the child run of the step",
       child: makeWorkflowRunIdFromWire(childText),
-      releasedAt: parseDateOpt(releasedAt, "h.nodeOutcome", "released_at"),
+      releasedAt: requireInstant(releasedAt, "h.nodeOutcome", "released_at"),
     };
 
     // SAFETY: a released child step is a reason of the outcome of a child workflow node.
@@ -1761,12 +1731,6 @@ function endKindOfStep(end: RevivedOutcome): RunEndKind {
       throw new HorsiesDefect("StepEndHookInput", `the core gave the end hook of a step the reason ${String(reason)}, which no ended step has`);
   }
 }
-
-/**
- * A wire timestamp above this number is read as epoch microseconds, one at or below it as epoch milliseconds. The
- * core states the unit of every timestamp, so this is a guess that stands in for a fact.
- */
-const MICROSECOND_TIMESTAMP_THRESHOLD = 1e13;
 
 /** The version of the end hook input text that the core writes (`end_hook_input`). */
 const END_HOOK_INPUT_TEXT_VERSION = 2;
@@ -1998,7 +1962,7 @@ function reviveStepEndHookInput(
         subject: endReasonSubject("STEP"),
         detail: "the parent run ended and released the child run of the step",
         child: makeWorkflowRunIdFromWire(childId),
-        releasedAt: parseDateOpt(obj["ended_at"], "h.stepEndHookInput", "ended_at"),
+        releasedAt: requireInstant(obj["ended_at"], "h.stepEndHookInput", "ended_at"),
       }),
       endKind: "CHILD_RELEASED",
     });

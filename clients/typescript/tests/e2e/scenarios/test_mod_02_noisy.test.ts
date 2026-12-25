@@ -271,11 +271,11 @@ test("mod_02_a_draining_thread_child_takes_no_new_task_and_its_neighbours_end_at
 
       // A thread is stuck when it did not stop after its timeout and its cancel grace: the clock starts then.
       assert.ok(
-        clock.startedAt.getTime() >= beganAt.getTime() + harness.durationMs(THREAD_CULPRIT_TIMEOUT),
+        clock.startedAt.toDate().getTime() >= beganAt.toDate().getTime() + harness.durationMs(THREAD_CULPRIT_TIMEOUT),
         JSON.stringify([clock, culpritFirst]),
       );
       assert.ok(stepFirst.end.kind === "ATTEMPT_ENDED_BY_HORSIES", JSON.stringify(stepFirst));
-      const drainedFor = stepFirst.end.endedAt.getTime() - clock.startedAt.getTime();
+      const drainedFor = stepFirst.end.endedAt.toDate().getTime() - clock.startedAt.toDate().getTime();
       const bound = harness.durationMs(drain.maxDrainTime);
       const beat = harness.durationMs(BEAT_INTERVAL);
 

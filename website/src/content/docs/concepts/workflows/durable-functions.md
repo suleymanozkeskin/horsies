@@ -299,30 +299,40 @@ Replay needs a body that makes the same calls in the same order, given the same 
 
 `horsies check` scans the body for direct reads of a clock, randomness, the environment and files, for network and database calls, for iteration over a set, for threads, asyncio tasks and the asyncio forms that cancel or shield the body (`asyncio.timeout`, `asyncio.wait_for`, `asyncio.shield`, `asyncio.to_thread`), and for a handler that catches `BaseException` (the `DURABLE_BODY_*` codes). See [Versions and Patches](#versions-and-patches) for a code change that keeps open runs valid.
 
-The body scan reads the source of the body, and of each plain function that the body gives its context. It finds a call by the function that the name means, so renamed imports of the module do not hide it. It cannot see a call through other helpers, through type aliases or through a name that the body binds itself (an import inside the body too), and it cannot see a body whose source it cannot read. The scan runs no code of the app, so it does not see an object that a property or the `__getattr__` of a module gives. A step or child call that the scan cannot name needs `waits_on`; a side effect in a helper that reaches no recorded context call can repeat on every replay.
+The body scan reads the source of the body, and of each plain function that the body gives its context. It finds a call by the function that the name means, so renamed imports of the module do not hide it. It cannot see a call through other helpers, through type aliases or through a name that the body binds itself (an import inside the body too), and it cannot see a body whose source it cannot read. The scan runs no code of the app, so it does not see an object that a property or the `__getattr__` of a module gives. A side effect in a helper that reaches no recorded context call can repeat on every replay.
 
 ## Declare Wait Targets
 
-The wait edges of a durable function version are the tasks and child workflows that its body names at step and child call sites, plus the targets declared in `waits_on`. `waits_on=(task_or_workflow, ...)` on `@horsies.durable_function` declares possible step or child targets that the body scan cannot name: a call through a helper or a variable, a body the scan cannot read, or a context passed to another function. `@horsies.graph` accepts `waits_on` too.
+A version of a durable function lists the tasks and child workflows that its runs can start. These are its wait edges. The list holds:
 
-`horsies check` and `AsyncHorsies.create` refuse a durable body with an unnameable step or child call, an unreadable body, or a context passed on, when it declares no `waits_on`, with the problem `WAIT_TARGETS_NOT_DECLARED`. Name every possible target in `waits_on`, or name each target directly at its call site. The wait edges stay the same when the build adds an unrelated task or workflow, so the next deploy does not refuse the version with `VERSION_DEFINITION_CONFLICT`.
+- the target that each step and child call of the body names;
+- the definitions in `among=` of each call;
+- the definitions in `other_targets=` of `@horsies.durable_function`.
 
-`horsies check` does not compare `waits_on` with the calls of the body. A step to a target outside the list quarantines the run with `STEP_NOT_IN_DEFINITIONS`. For a body with a `waits_on`, `horsies check` lists each call that the scan cannot name with the finding `WAIT_TARGET_NOT_NAMED`: make sure that the list holds every target of that call. A finding does not refuse the app, and `horsies check` ends with the exit code 1.
+`horsies check` and `AsyncHorsies.create` read the source of the body for this list.
 
-A body that reads another run (`ctx.state`, `ctx.published`) or waits on it (`ChangeOf.end`, `ChangeOf.state`, `ChangeOf.published`, `ChangeOf.reply`) lists the definition of that run in `waits_on`. A child of the run is another run too. `horsies check` refuses such a body with `WAIT_TARGETS_NOT_DECLARED` when `waits_on` is empty, and when the call writes a definition that `waits_on` does not list (`ChangeOf.end(charge_card.ref(run_id))`). A ref whose definition the call does not write is checked at run time: a read or a wait of a run whose definition is not listed quarantines the run with `OBSERVED_RUN_NOT_IN_DEFINITIONS`. A read of a published value, or a wait on one, whose name the definition of the run does not register answers `NotRead(InvalidCall)` with the code `PUBLISHED_VALUE_NOT_DECLARED`, and the run goes on. The record keeps that answer, also after a deploy that registers the name. A token of another run, of another value or of the other kind of wait answers `TokenOfAnotherRun` at once.
+**A call that picks its target at run time lists its candidates in `among=`.** Each step and child call takes it: `ctx.run_step(picked, order, among=(charge_card, refund_card))`. Write the list at the call, by name. The check cannot read a list that a variable holds.
 
-<!-- check: skip partial -- shows a step chosen by a helper and its declared wait target -->
+- With no `among`, the call is refused with `WAIT_TARGETS_NOT_DECLARED`. An `other_targets` does not replace the list of the call.
+- When the code picks a definition outside the list, the run is quarantined with `STEP_NOT_IN_DEFINITIONS`, before the step is written. A step that is already recorded is not checked again, so a deploy can change the list.
+
+**`other_targets=(task_or_workflow, ...)` is for calls that the check cannot see:** a body whose source it cannot read, or a context that goes to code that it does not follow. The check follows a plain function that the body gives its context, so the calls in it need no `other_targets`. A body with calls that the check cannot see, and with no `other_targets`, is refused with `WAIT_TARGETS_NOT_DECLARED`. With an `other_targets`, `horsies check` lists each place where the context goes to other code as the finding `WAIT_TARGET_NOT_NAMED`: make sure that the list holds every target of that code. A finding does not refuse the app, and `horsies check` ends with the exit code 7.
+
+The wait edges stay the same when the build adds an unrelated task or workflow, so the next deploy does not refuse the version with `VERSION_DEFINITION_CONFLICT`.
+
+A body that reads another run (`ctx.state`, `ctx.published`) or waits on it (`ChangeOf.end`, `ChangeOf.state`, `ChangeOf.published`, `ChangeOf.reply`) lists the definition of that run in `other_targets`. A child of the run is another run too. `horsies check` refuses such a body with `WAIT_TARGETS_NOT_DECLARED` when `other_targets` is empty, and when the call writes a definition that `other_targets` does not list (`ChangeOf.end(charge_card.ref(run_id))`). A ref whose definition the call does not write is checked at run time: a read or a wait of a run whose definition is not listed quarantines the run with `OBSERVED_RUN_NOT_IN_DEFINITIONS`. A read of a published value, or a wait on one, whose name the definition of the run does not register answers `NotRead(InvalidCall)` with the code `PUBLISHED_VALUE_NOT_DECLARED`, and the run goes on. The record keeps that answer, also after a deploy that registers the name. A token of another run, of another value or of the other kind of wait answers `TokenOfAnotherRun` at once.
+
+<!-- check: skip partial -- shows a step chosen by a helper and its candidates -->
 ```python
 @horsies.durable_function(
     "settle_order",
     version=1,
     execution=Execution.SHARED,
     deadline=timedelta(hours=1),
-    waits_on=(charge_card, refund_card),
 )
 async def settle_order(ctx: AsyncWorkflowContext, order: Order) -> WorkflowResult[Receipt, OrderError]:
     picked = pick_card_task(order)
-    match await ctx.run_step(picked, order):
+    match await ctx.run_step(picked, order, among=(charge_card, refund_card)):
         case Completed():
             return Ok(Receipt(order.order_id))
         case failed:
@@ -341,11 +351,11 @@ async def settle_order(ctx: AsyncWorkflowContext, order: Order) -> WorkflowResul
 | `run_database_step(task, input)` | Runs a `@horsies.database_step_task`. Its body writes your tables in the transaction that records the step. A body that returns after a refused call or a failed statement of its transaction stores nothing: the attempt ends with `STEP_TRANSACTION_ABORTED`, and a retry policy can name this code. A deadlock or a serialization failure (SQLSTATE class 40) uses no attempt: the next wake-up runs the step again. The body holds no lock of the run: a signal, a cancel and a pause of the run do not wait for it. When another worker took the run during the body, nothing of the step is written. See [Database Steps](#database-steps). |
 | `run_child(workflow, input)` / `start_child(...)` | Starts a durable function or a graph as a child run. See [Child Workflows](/horsies/concepts/workflows/subworkflows/). |
 | `send`, `send_keyed`, `start`, `start_keyed`, `signal`, `signal_or_start` | The writes of an app, recorded. The body does not wait for the run that it made. A target that is not registered quarantines the run with `SENT_RUN_NOT_IN_DEFINITIONS`. |
-| `state(run)`, `published(run, value)` | Reads, recorded. List the definition of the other run in `waits_on`. |
+| `state(run)`, `published(run, value)` | Reads, recorded. List the definition of the other run in `other_targets`. |
 | `publish(value, v)` | Writes a published value of this run. A failed write gives no outcome: horsies records it and the run goes on. A value over the registered limit quarantines the run. No step records it: after a deploy that raises the limit, an unblock publishes the value. |
 | `reply(received, value)` | Answers a received signal that has a reply type. A second reply to one signal is a defect: it writes nothing and quarantines the run. |
 | `wait(member, until=)` | Waits for one member (a signal, the end request, a `Pending`, a `ChangeOf` member), or for `until`. The answer is the answer of the member itself, or `TimeReached`. |
-| `wait_first(m1, ..., until=, others=)` | Waits for the first of 1 to 8 members (a signal, a `Pending`, a `ChangeOf` member), or for `until`. `others` says what happens to the members that did not come first: see [Members That Did Not Come First](#members-that-did-not-come-first). The answer names the member: `First(x)`, `Second(x)`, ..., or `TimeReached`. List the definition of the run of a `ChangeOf` member in `waits_on`. |
+| `wait_first(m1, ..., until=, others=)` | Waits for the first of 1 to 8 members (a signal, a `Pending`, a `ChangeOf` member), or for `until`. `others` says what happens to the members that did not come first: see [Members That Did Not Come First](#members-that-did-not-come-first). The answer names the member: `First(x)`, `Second(x)`, ..., or `TimeReached`. List the definition of the run of a `ChangeOf` member in `other_targets`. |
 | `wait_all(m1, ..., until=, on_signal=)` | Waits for 1 to 8 members. `wait_all_list(list)` takes 1 to 10,000. A signal in `on_signal` ends the wait early. `until` is needed with `on_signal` and with a `ChangeOf` member. Without `until` every member is a `Pending`, and the answer is the tuple of their ends: no `TimeReached` can come. |
 | `stop_steps(*pending)` | Asks 1 to 1,000 open steps or children to stop. A step that ended keeps its outcome. |
 | `sleep(until)` | Suspends for a `timedelta` or until a `datetime`. A sleep longer than the deadline of the run is refused with `SLEEP_LONGER_THAN_DEADLINE`. |

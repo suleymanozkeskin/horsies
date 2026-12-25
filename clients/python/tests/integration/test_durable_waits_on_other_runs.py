@@ -93,7 +93,7 @@ def no_answers() -> Iterator[None]:
     execution=horsies.Execution.SHARED,
     deadline=HOUR,
     retention=WEEK,
-    waits_on=(ends, failing_graph),
+    other_targets=(ends, failing_graph),
 )
 async def end_watcher(ctx: horsies.AsyncWorkflowContext, watched: WatchedEnd) -> horsies.WorkflowResult[str]:
     member: horsies.WaitAllMember[Any] = (
@@ -213,7 +213,7 @@ class Report:
     execution=horsies.Execution.SHARED,
     deadline=HOUR,
     retention=WEEK,
-    waits_on=(publisher,),
+    other_targets=(publisher,),
 )
 async def change_watcher(ctx: horsies.AsyncWorkflowContext, watch: WatchChange) -> horsies.WorkflowResult[Report]:
     run = publisher.ref(watch.run)
@@ -367,7 +367,7 @@ class Patience:
     execution=horsies.Execution.SHARED,
     deadline=HOUR,
     retention=WEEK,
-    waits_on=(ok_task,),
+    other_targets=(ok_task,),
     signals=(Go,),
 )
 async def patient(ctx: horsies.AsyncWorkflowContext, patience: Patience) -> horsies.WorkflowResult[str]:
@@ -418,7 +418,7 @@ async def test_a_wait_and_a_sleep_of_a_durable_body_take_the_longest_bound(
     execution=horsies.Execution.SHARED,
     deadline=HOUR,
     retention=WEEK,
-    waits_on=(publisher,),
+    other_targets=(publisher,),
 )
 async def reader_by_id(ctx: horsies.AsyncWorkflowContext, watch: WatchChange) -> horsies.WorkflowResult[bool]:
     """Whether a ref of the id alone reads the same facts as a ref of the definition."""
@@ -471,7 +471,7 @@ async def twin(ctx: horsies.AsyncWorkflowContext, how: str) -> horsies.WorkflowR
     execution=horsies.Execution.SHARED,
     deadline=HOUR,
     retention=WEEK,
-    waits_on=(ends, twin),
+    other_targets=(ends, twin),
 )
 async def mixes_up(ctx: horsies.AsyncWorkflowContext, watch: WatchChange) -> horsies.WorkflowResult[str]:
     """Observes a run of `ends` through a ref of `twin`."""
@@ -565,7 +565,7 @@ async def test_a_command_of_a_durable_body_through_a_ref_of_another_definition_c
     execution=horsies.Execution.SHARED,
     deadline=HOUR,
     retention=WEEK,
-    waits_on=(publisher,),
+    other_targets=(publisher,),
 )
 async def stage_reader(ctx: horsies.AsyncWorkflowContext, watch: WatchChange) -> horsies.WorkflowResult[int]:
     run = publisher.ref(watch.run)
@@ -588,7 +588,7 @@ async def stage_reader(ctx: horsies.AsyncWorkflowContext, watch: WatchChange) ->
     execution=horsies.Execution.SHARED,
     deadline=HOUR,
     retention=WEEK,
-    waits_on=(fail_task, ends),
+    other_targets=(fail_task, ends),
 )
 async def failure_reader(ctx: horsies.AsyncWorkflowContext, how: str) -> horsies.WorkflowResult[str]:
     match how:

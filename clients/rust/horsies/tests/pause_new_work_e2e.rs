@@ -93,7 +93,7 @@ impl DurableFunction for PauseCallFlow {
         DurableFunctionSpec::new(Execution::Shared, DAY)
             .queue(Q)
             .retention(Retention::days(1))
-            .waits_on(PausedStepTask::definition())
+            .other_target(PausedStepTask::definition())
     }
     async fn run(ctx: WorkflowContext, input: i64) -> Result<i64, RunStop<NoError>> {
         ctx.sleep(Duration::from_secs(300)).await;

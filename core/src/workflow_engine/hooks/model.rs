@@ -209,6 +209,11 @@ pub struct HookOwnerRun {
     /// The wake-up priority of the run's version: the priority of every hook
     /// task run that the run starts.
     pub wake_up_priority: i16,
+    /// The trace of the run: the trace of every hook run that the run starts.
+    pub run_trace_id: Uuid,
+    /// The span of the run: the parent span of the hook runs of its end. The
+    /// hook runs of a step end have the span of the step as their parent.
+    pub run_span_id: i64,
 }
 
 /// Why one hook started no run. The end goes on, and the owner run gets the

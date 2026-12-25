@@ -56,6 +56,7 @@ export interface CtxRunStepReq {
   readonly limitKey?: Uint8Array | null | undefined;
   readonly endHooks: ReadonlyArray<CtxRunStepReqEndHooksItem>;
   readonly deadline?: CtxRunStepReqDeadline | null | undefined;
+  readonly among?: ReadonlyArray<string> | null | undefined;
 }
 
 export interface CtxRunStepAnsSucceeded {
@@ -144,6 +145,7 @@ export interface CtxStartStepReq {
   readonly limitKey?: Uint8Array | null | undefined;
   readonly endHooks: ReadonlyArray<CtxStartStepReqEndHooksItem>;
   readonly deadline?: CtxStartStepReqDeadline | null | undefined;
+  readonly among?: ReadonlyArray<string> | null | undefined;
 }
 
 export interface CtxStartStepAns {
@@ -210,6 +212,7 @@ export interface CtxStartStepsReq {
   readonly taskName: string;
   readonly items: ReadonlyArray<CtxStartStepsReqItemsItem>;
   readonly itemsAfter: number;
+  readonly among?: ReadonlyArray<string> | null | undefined;
 }
 
 export interface CtxStartStepsAnsItem {
@@ -316,6 +319,7 @@ export interface CtxRunInlineStepReq {
   readonly plainInput: Uint8Array;
   readonly config: CtxRunInlineStepReqConfig;
   readonly endHooks: ReadonlyArray<CtxRunInlineStepReqEndHooksItem>;
+  readonly among?: ReadonlyArray<string> | null | undefined;
 }
 
 export interface CtxRunInlineStepAnsSucceeded {
@@ -404,6 +408,7 @@ export interface CtxRunDatabaseStepReq {
   readonly plainInput: Uint8Array;
   readonly config: CtxRunDatabaseStepReqConfig;
   readonly endHooks: ReadonlyArray<CtxRunDatabaseStepReqEndHooksItem>;
+  readonly among?: ReadonlyArray<string> | null | undefined;
 }
 
 export interface CtxRunDatabaseStepAnsSucceeded {
@@ -691,6 +696,7 @@ export interface CtxRunChildReq {
   readonly limitKey?: Uint8Array | null | undefined;
   readonly endHooks: ReadonlyArray<CtxRunChildReqEndHooksItem>;
   readonly deadline?: CtxRunChildReqDeadline | null | undefined;
+  readonly among?: ReadonlyArray<string> | null | undefined;
 }
 
 export interface CtxRunChildAnsSucceeded {
@@ -782,6 +788,7 @@ export interface CtxStartChildReq {
   readonly limitKey?: Uint8Array | null | undefined;
   readonly endHooks: ReadonlyArray<CtxStartChildReqEndHooksItem>;
   readonly deadline?: CtxStartChildReqDeadline | null | undefined;
+  readonly among?: ReadonlyArray<string> | null | undefined;
 }
 
 export interface CtxStartChildAnsRefused {
@@ -5455,6 +5462,11 @@ function encCtxRunStepReq(val: CtxRunStepReq, enc: WireEncoder): Record<string, 
     obj["deadline"] = encCtxRunStepReqDeadline(vDeadline, enc);
   }
 
+  if (val.among !== undefined && val.among !== null) {
+    const vAmong = val.among;
+    obj["among"] = vAmong.map((item0) => item0);
+  }
+
   return obj;
 }
 
@@ -5658,6 +5670,11 @@ function encCtxStartStepReq(val: CtxStartStepReq, enc: WireEncoder): Record<stri
     obj["deadline"] = encCtxStartStepReqDeadline(vDeadline, enc);
   }
 
+  if (val.among !== undefined && val.among !== null) {
+    const vAmong = val.among;
+    obj["among"] = vAmong.map((item0) => item0);
+  }
+
   return obj;
 }
 
@@ -5789,6 +5806,11 @@ function encCtxStartStepsReq(val: CtxStartStepsReq, enc: WireEncoder): Record<st
   obj["task_name"] = val.taskName;
   obj["items"] = val.items.map((item0) => encCtxStartStepsReqItemsItem(item0, enc));
   obj["items_after"] = val.itemsAfter;
+
+  if (val.among !== undefined && val.among !== null) {
+    const vAmong = val.among;
+    obj["among"] = vAmong.map((item0) => item0);
+  }
 
   return obj;
 }
@@ -6036,6 +6058,11 @@ function encCtxRunInlineStepReq(val: CtxRunInlineStepReq, enc: WireEncoder): Rec
   obj["config"] = encCtxRunInlineStepReqConfig(val.config, enc);
   obj["end_hooks"] = val.endHooks.map((item0) => encCtxRunInlineStepReqEndHooksItem(item0, enc));
 
+  if (val.among !== undefined && val.among !== null) {
+    const vAmong = val.among;
+    obj["among"] = vAmong.map((item0) => item0);
+  }
+
   return obj;
 }
 
@@ -6227,6 +6254,11 @@ function encCtxRunDatabaseStepReq(val: CtxRunDatabaseStepReq, enc: WireEncoder):
   obj["plain_input"] = enc.slot(val.plainInput);
   obj["config"] = encCtxRunDatabaseStepReqConfig(val.config, enc);
   obj["end_hooks"] = val.endHooks.map((item0) => encCtxRunDatabaseStepReqEndHooksItem(item0, enc));
+
+  if (val.among !== undefined && val.among !== null) {
+    const vAmong = val.among;
+    obj["among"] = vAmong.map((item0) => item0);
+  }
 
   return obj;
 }
@@ -6935,6 +6967,11 @@ function encCtxRunChildReq(val: CtxRunChildReq, enc: WireEncoder): Record<string
     obj["deadline"] = encCtxRunChildReqDeadline(vDeadline, enc);
   }
 
+  if (val.among !== undefined && val.among !== null) {
+    const vAmong = val.among;
+    obj["among"] = vAmong.map((item0) => item0);
+  }
+
   return obj;
 }
 
@@ -7140,6 +7177,11 @@ function encCtxStartChildReq(val: CtxStartChildReq, enc: WireEncoder): Record<st
   if (val.deadline !== undefined && val.deadline !== null) {
     const vDeadline = val.deadline;
     obj["deadline"] = encCtxStartChildReqDeadline(vDeadline, enc);
+  }
+
+  if (val.among !== undefined && val.among !== null) {
+    const vAmong = val.among;
+    obj["among"] = vAmong.map((item0) => item0);
   }
 
   return obj;

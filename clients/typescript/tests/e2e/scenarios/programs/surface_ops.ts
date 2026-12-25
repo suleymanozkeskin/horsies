@@ -172,7 +172,7 @@ export function originText(origin: Origin): string {
     case "RERUN_OF":
       return `RerunOf(source=${origin.source.toText()})`;
     case "SCHEDULED_FIRE":
-      return `ScheduledFire(schedule=${origin.schedule}, fire_time=${origin.fireTime.toISOString()})`;
+      return `ScheduledFire(schedule=${origin.schedule}, fire_time=${origin.fireTime.toDate().toISOString()})`;
   }
 }
 
@@ -461,7 +461,7 @@ export function program(): Program {
     execution,
     deadline: WORKFLOW_DEADLINE,
     retention: RETENTION,
-    waitsOn: [surfaceEcho, surfaceGraph, surfaceVersioned1, surfaceVersioned2],
+    otherTargets: [surfaceEcho, surfaceGraph, surfaceVersioned1, surfaceVersioned2],
   });
 
   const flowBody = implement(surfaceFlow, async (ctx, value): Promise<WorkflowResult<FlowOut>> => {
@@ -594,7 +594,7 @@ export function program(): Program {
     execution,
     deadline: WORKFLOW_DEADLINE,
     retention: RETENTION,
-    waitsOn: [surfaceQuarantine, surfaceVersioned1, surfaceVersioned2],
+    otherTargets: [surfaceQuarantine, surfaceVersioned1, surfaceVersioned2],
   });
 
   const adminFlowBody = implement(surfaceAdminFlow, async (ctx, value): Promise<WorkflowResult<AdminOut>> => {

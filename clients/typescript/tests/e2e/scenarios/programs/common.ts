@@ -21,7 +21,8 @@ import { readSourceFile } from "../../../../horsies/src/engine/source_text.ts";
 import {
   matchCall,
   targetCandidates,
-  unresolvedTargetReason,
+  hiddenCalls,
+  unresolvedCalls,
   type SeenCallSites,
 } from "../../../../horsies/src/engine/wait_targets.ts";
 
@@ -189,9 +190,9 @@ function scannedSites(source: string, bodyKind: "DURABLE_BODY" | "GRAPH_BUILDER"
 }
 
 /**
- * The definitions of a scenario program, with an extended `waitsOn` for each workflow whose body or builder has a call
+ * The definitions of a scenario program, with an extended `otherTargets` for each workflow whose body or builder has a call
  * with a target that the scan cannot name, passes its context or its builder on, or cannot be read: it lists every
- * definition of that kind. A workflow whose calls all name their targets keeps its declared `waitsOn`. Pure for the
+ * definition of that kind. A workflow whose calls all name their targets keeps its declared `otherTargets`. Pure for the
  * returned definitions: each extended wait target list is changed once.
  */
 export function scenarioDefinitions(input: Parameters<typeof Definitions>[0]): DefinitionsType {
@@ -204,7 +205,7 @@ export function scenarioDefinitions(input: Parameters<typeof Definitions>[0]): D
   };
 
   type MutableWorkflow = {
-    readonly _waitsOn: { readonly kind: string; readonly name: string }[];
+    readonly _otherTargets: { readonly kind: string; readonly name: string }[];
   };
 
   const internal = definitions as unknown as {
@@ -228,7 +229,7 @@ export function scenarioDefinitions(input: Parameters<typeof Definitions>[0]): D
         ? scannedSites(workflow._graphBody?.build.toString() ?? "", "GRAPH_BUILDER")
         : scannedSites(workflow._durableBody?.toString() ?? "", "DURABLE_BODY");
 
-    if (unresolvedTargetReason(sites, candidates) === undefined) {
+    if (hiddenCalls(sites).kind === "NONE" && unresolvedCalls(sites, candidates).length === 0) {
       continue;
     }
 
@@ -240,7 +241,7 @@ export function scenarioDefinitions(input: Parameters<typeof Definitions>[0]): D
       || sites.contextUse === "PASSED_ON"
       || sites.calls.some((call) => targetKindOf(call.method) === "WORKFLOW" && matchCall(candidates.workflows, call).length === 0);
 
-    const waits = workflow._definition._waitsOn;
+    const waits = workflow._definition._otherTargets;
 
     const extra = [
       ...(addAllTasks ? taskTargets : []),

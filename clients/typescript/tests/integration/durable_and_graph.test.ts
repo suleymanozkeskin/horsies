@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { isInstant } from "../../horsies/src/engine/value_kinds.ts";
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -433,7 +434,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         });
 
         if (first.kind === "TIME_REACHED") {
-          return ok({ winner: "TIMER", detail: first.reachedAt.toISOString() });
+          return ok({ winner: "TIMER", detail: first.reachedAt.toDate().toISOString() });
         }
 
         return ok({ winner: first.kind, detail: "" });
@@ -454,7 +455,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         deadline: Duration.minutes(5),
         retention: Retention.days(7),
         // The observer reads the run that it starts by a ref: an observed target is declared, as in Python.
-        waitsOn: [raceFlow],
+        otherTargets: [raceFlow],
       });
 
       const observerBody = implement(observerFlow, async (ctx, _input) => {
@@ -646,7 +647,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         retention: Retention.days(7),
         patches: [FeaturePatch],
         maxStepsPerSegment: 20,
-        waitsOn: [tinyTask],
+        otherTargets: [tinyTask],
       });
 
       const segmentBody = implement(segmentFlow, async (ctx, input) => {
@@ -851,7 +852,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         );
 
         assert.equal(reqRes.kind, "END_REQUEST_RECORDED");
-        assert.ok(reqRes.kind === "END_REQUEST_RECORDED" && reqRes.windowEndsAt instanceof Date);
+        assert.ok(reqRes.kind === "END_REQUEST_RECORDED" && isInstant(reqRes.windowEndsAt));
 
         await runIdle(rt);
         const erEnd = await rt.app.wait(erStarted.run, { maxWait: Duration.seconds(5) });
@@ -1322,7 +1323,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         if (notMetRes.kind === "NOT_COMPLETED" && notMetRes.reason.kind === "END_JOIN_NOT_MET") {
           assert.ok(notMetRes.reason.notCompleted.includes("fin"));
           assert.ok(notMetRes.reason.total >= 1);
-          assert.ok(notMetRes.reason.endedAt instanceof Date);
+          assert.ok(isInstant(notMetRes.reason.endedAt));
         } else {
           assert.fail(`expected END_JOIN_NOT_MET, got ${JSON.stringify(notMetRes)}`);
         }
@@ -1868,7 +1869,7 @@ process.exit(0);
         execution: "SHARED_ASYNC", queue: WF_QUEUE,
         deadline: Duration.minutes(5),
         retention: Retention.days(7),
-        waitsOn: [workTask, dbStepTask],
+        otherTargets: [workTask, dbStepTask],
       });
 
       const workBody = implement(workTask, async (_attempt, input) => {

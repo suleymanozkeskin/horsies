@@ -219,7 +219,7 @@ export const customerSubscription = defineDurableFunction({
   retention: billingRetention,
   signals: [signupSignal, planChangedSignal, cancelSubscriptionSignal],
   maxStepsPerSegment: 500,
-  waitsOn: [chargeMonthlyTask, checkTaxRuleTask],
+  otherTargets: [chargeMonthlyTask, checkTaxRuleTask],
 });
 
 type SubscriptionRun = RunRefOf<typeof customerSubscription>;
@@ -407,8 +407,8 @@ export function buildBillingDefinitions(
               activePlanId: state.activePlanId ?? p.planId,
               priceCents: state.activePlanId === undefined ? p.priceCents : state.priceCents,
               taxRegion: p.taxRegion,
-              nextChargeAt: state.nextChargeAt ?? signup.sentAt,
-              nextTaxCheckAt: state.nextTaxCheckAt ?? signup.sentAt,
+              nextChargeAt: state.nextChargeAt ?? signup.sentAt.toDate(),
+              nextTaxCheckAt: state.nextTaxCheckAt ?? signup.sentAt.toDate(),
             };
             break;
           }
@@ -420,7 +420,7 @@ export function buildBillingDefinitions(
               activePlanId: p.newPlanId,
               priceCents: p.newPriceCents,
               nextChargeAt: state.nextChargeAt ?? p.effectiveAt.toDate(),
-              nextTaxCheckAt: state.nextTaxCheckAt ?? changed.sentAt,
+              nextTaxCheckAt: state.nextTaxCheckAt ?? changed.sentAt.toDate(),
             };
             break;
           }

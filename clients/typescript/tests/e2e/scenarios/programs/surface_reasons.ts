@@ -351,7 +351,7 @@ export function program(): Program {
     name: "sr_end_hook_missing",
     version: 1,
     output: label,
-    waitsOn: [echo],
+    otherTargets: [echo],
   });
 
   const endHookMissingBody = implement(endHookMissing, async (ctx, value): Promise<WorkflowResult<Done>> => {
@@ -372,7 +372,7 @@ export function program(): Program {
     name: "sr_step_deploy",
     version: 1,
     output: label,
-    waitsOn: [echo],
+    otherTargets: [echo],
   });
 
   const stepDeployBody = implement(stepDeploy, async (ctx, value): Promise<WorkflowResult<Done>> => {
@@ -488,7 +488,7 @@ export function program(): Program {
     switch (answer.kind) {
       case "FIRST": {
         const requested = answer.value;
-        const window = requested.windowEndsAt.getTime() - requested.requestedAt.getTime();
+        const window = requested.windowEndsAt.toDate().getTime() - requested.requestedAt.toDate().getTime();
 
         return ok({
           position: 1,
@@ -534,7 +534,7 @@ export function program(): Program {
     version: 1,
     output: label,
     signals: [Go],
-    waitsOn: [gated],
+    otherTargets: [gated],
   });
 
   const keyedBody = implement(keyed, async (ctx, value): Promise<WorkflowResult<Done>> => {
@@ -558,7 +558,7 @@ export function program(): Program {
     name: "sr_parent",
     version: 1,
     output: label,
-    waitsOn: [child],
+    otherTargets: [child],
   });
 
   const parentBody = implement(parent, async (ctx, value): Promise<WorkflowResult<Done>> => {
@@ -579,7 +579,7 @@ export function program(): Program {
     name: "sr_return_failed",
     version: 1,
     output: label,
-    waitsOn: [raiseTask],
+    otherTargets: [raiseTask],
   });
 
   const returnFailedBody = implement(returnFailed, async (ctx, value): Promise<WorkflowResult<Done>> => {
@@ -600,7 +600,7 @@ export function program(): Program {
     name: "sr_return_nested",
     version: 1,
     output: label,
-    waitsOn: [returnFailed],
+    otherTargets: [returnFailed],
   });
 
   const returnNestedBody = implement(returnNested, async (ctx, value): Promise<WorkflowResult<Done>> => {
@@ -645,7 +645,7 @@ export function program(): Program {
     name: "sr_pause_poison",
     version: 1,
     output: label,
-    waitsOn: [pauseKill],
+    otherTargets: [pauseKill],
   });
 
   const pausePoisonBody = implement(pausePoison, async (ctx, value): Promise<WorkflowResult<Done>> => {

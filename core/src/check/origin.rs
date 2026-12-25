@@ -79,6 +79,7 @@ impl CheckProblemCode {
             | C::SignalMatchKeyNotTaken
             | C::SleepLongerThanDeadline
             | C::NodeDefinitionNotInDefinitions
+            | C::NodeDefinitionNotInCandidates
             | C::GraphNestsItselfWithoutWaitsFor
             | C::RunLimitKeyIsNodeReference
             | C::NodeInputTooLarge
@@ -217,6 +218,7 @@ impl CheckProblemCode {
             C::AppImportRaised => K::Import,
             C::IdleTransactionTimeoutNotBelowWakeUpTimeLimit
             | C::SynchronousReplicationOff
+            | C::ServerDefaultIsolationNotReadCommitted
             | C::IdleTransactionTimeoutOff
             | C::ServerConnectionLimitUnreadable => K::ServerSetting,
             C::WaitingWorkOnUnservedRoute
@@ -283,6 +285,7 @@ impl CheckProblemCode {
             CheckProblemCode::SleepLongerThanDeadline => CheckOrigin::CoreStatic,
             CheckProblemCode::ExecutionModeNotSupportedByClient => CheckOrigin::CoreStatic,
             CheckProblemCode::NodeDefinitionNotInDefinitions => CheckOrigin::CoreStatic,
+            CheckProblemCode::NodeDefinitionNotInCandidates => CheckOrigin::CoreStatic,
             CheckProblemCode::GraphNestsItselfWithoutWaitsFor => CheckOrigin::CoreStatic,
             CheckProblemCode::ChildNestingCannotEnd => CheckOrigin::Client,
             CheckProblemCode::RunLimitScopeInvalid => CheckOrigin::CoreStatic,
@@ -355,6 +358,7 @@ impl CheckProblemCode {
             CheckProblemCode::EndHookTargetMaximumReached => CheckOrigin::Live,
             CheckProblemCode::ChildProcessExitNotSeen => CheckOrigin::Live,
             CheckProblemCode::SynchronousReplicationOff => CheckOrigin::Live,
+            CheckProblemCode::ServerDefaultIsolationNotReadCommitted => CheckOrigin::Live,
             CheckProblemCode::IdleTransactionTimeoutOff => CheckOrigin::Live,
             CheckProblemCode::IdleTransactionTimeoutNotBelowWakeUpTimeLimit => CheckOrigin::Live,
             CheckProblemCode::SharedLockTableSmallForBatches => CheckOrigin::Live,

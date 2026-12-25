@@ -421,7 +421,7 @@ impl DurableFunction for SrSendMissing {
 
     fn spec() -> DurableFunctionSpec<Self> {
         DurableFunctionSpec::new(Execution::Shared, WORKFLOW_DEADLINE)
-            .waits_on(SrEcho::definition())
+            .other_target(SrEcho::definition())
     }
 
     async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
@@ -448,7 +448,7 @@ impl DurableFunction for SrEndHookMissing {
 
     fn spec() -> DurableFunctionSpec<Self> {
         DurableFunctionSpec::new(Execution::Shared, WORKFLOW_DEADLINE)
-            .waits_on(SrEcho::definition())
+            .other_target(SrEcho::definition())
     }
 
     async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
@@ -469,7 +469,7 @@ impl DurableFunction for SrStepDeploy {
 
     fn spec() -> DurableFunctionSpec<Self> {
         DurableFunctionSpec::new(Execution::Shared, WORKFLOW_DEADLINE)
-            .waits_on(SrEcho::definition())
+            .other_target(SrEcho::definition())
     }
 
     async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
@@ -516,7 +516,7 @@ impl DurableFunction for SrSegmenter {
 
     fn spec() -> DurableFunctionSpec<Self> {
         DurableFunctionSpec::new(Execution::Shared, WORKFLOW_DEADLINE)
-            .waits_on(SrEcho::definition())
+            .other_target(SrEcho::definition())
     }
 
     async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
@@ -551,7 +551,7 @@ impl DurableFunction for SrWaitGo {
     fn spec() -> DurableFunctionSpec<Self> {
         DurableFunctionSpec::new(Execution::Shared, WORKFLOW_DEADLINE)
             .signal(GO)
-            .waits_on(SrEcho::definition())
+            .other_target(SrEcho::definition())
     }
 
     async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
@@ -718,7 +718,7 @@ versioned_function!(
     DurableFunctionSpec::new(Execution::Shared, WORKFLOW_DEADLINE)
         .signal(GO)
         .run_limit(LIMIT_ONE)
-        .waits_on(SrEcho::definition())
+        .other_target(SrEcho::definition())
 );
 versioned_function!(
     SrLimitedNext,
@@ -727,7 +727,7 @@ versioned_function!(
     DurableFunctionSpec::new(Execution::Shared, WORKFLOW_DEADLINE)
         .signal(GO)
         .run_limit(LIMIT_TWO)
-        .waits_on(SrEcho::definition())
+        .other_target(SrEcho::definition())
 );
 versioned_function!(
     SrMoveSignal,
@@ -736,7 +736,7 @@ versioned_function!(
     DurableFunctionSpec::new(Execution::Shared, WORKFLOW_DEADLINE)
         .signal(GO)
         .signal(EXTRA)
-        .waits_on(SrEcho::definition())
+        .other_target(SrEcho::definition())
 );
 versioned_function!(
     SrMoveSignalNext,
@@ -744,7 +744,7 @@ versioned_function!(
     2,
     DurableFunctionSpec::new(Execution::Shared, WORKFLOW_DEADLINE)
         .signal(GO)
-        .waits_on(SrEcho::definition())
+        .other_target(SrEcho::definition())
 );
 
 pub struct Keyed;
@@ -760,7 +760,7 @@ impl DurableFunction for Keyed {
     fn spec() -> DurableFunctionSpec<Self> {
         DurableFunctionSpec::new(Execution::Shared, WORKFLOW_DEADLINE)
             .signal(GO)
-            .waits_on(SrGated::definition())
+            .other_target(SrGated::definition())
     }
 
     async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
@@ -804,7 +804,7 @@ impl DurableFunction for SrParent {
 
     fn spec() -> DurableFunctionSpec<Self> {
         DurableFunctionSpec::new(Execution::Shared, WORKFLOW_DEADLINE)
-            .waits_on(SrChild::definition())
+            .other_target(SrChild::definition())
     }
 
     async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
@@ -850,7 +850,7 @@ impl DurableFunction for SrReturnFailed {
 
     fn spec() -> DurableFunctionSpec<Self> {
         DurableFunctionSpec::new(Execution::Shared, WORKFLOW_DEADLINE)
-            .waits_on(SrRaiseTask::definition())
+            .other_target(SrRaiseTask::definition())
     }
 
     async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
@@ -871,7 +871,7 @@ impl DurableFunction for SrReturnNested {
 
     fn spec() -> DurableFunctionSpec<Self> {
         DurableFunctionSpec::new(Execution::Shared, WORKFLOW_DEADLINE)
-            .waits_on(SrReturnFailed::definition())
+            .other_target(SrReturnFailed::definition())
     }
 
     async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
@@ -940,7 +940,7 @@ impl DurableFunction for SrPausePoison {
 
     fn spec() -> DurableFunctionSpec<Self> {
         DurableFunctionSpec::new(Execution::Shared, WORKFLOW_DEADLINE)
-            .waits_on(SrPauseKill::definition())
+            .other_target(SrPauseKill::definition())
     }
 
     async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {

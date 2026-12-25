@@ -10,6 +10,7 @@ import { pathToFileURL } from "node:url";
 
 import type { ThrownValue } from "../../horsies/src/engine/detached_failures.ts";
 import { importErrorText, stoppedWorkerLine } from "../../horsies/src/tools/command-texts.ts";
+import { Instant } from "../../horsies/src/engine/value_kinds.ts";
 
 const COMMAND_URL = "file:///package/tools/bin.js";
 
@@ -108,11 +109,15 @@ describe("importErrorText", () => {
 
 test("the line of a stopped worker has the cause and the time in the form of the other clients", () => {
   assert.equal(
-    stoppedWorkerLine({ cause: "STOP_SIGNAL", stoppedAt: new Date("2026-12-18T13:27:15.085Z") }),
+    stoppedWorkerLine({ cause: "STOP_SIGNAL", stoppedAt: Instant.fromDate(new Date("2026-12-18T13:27:15.085Z")) }),
     "worker stopped (STOP_SIGNAL) at 2026-12-18T13:27:15.085000+00:00\n",
   );
   assert.equal(
-    stoppedWorkerLine({ cause: "DRAIN_REQUEST", stoppedAt: new Date("2026-12-18T13:27:15Z") }),
+    stoppedWorkerLine({ cause: "DRAIN_REQUEST", stoppedAt: Instant.fromDate(new Date("2026-12-18T13:27:15Z")) }),
     "worker stopped (DRAIN_REQUEST) at 2026-12-18T13:27:15+00:00\n",
+  );
+  assert.equal(
+    stoppedWorkerLine({ cause: "STOP_SIGNAL", stoppedAt: Instant.fromEpochMicroseconds(1_798_142_376_433_021n) }),
+    "worker stopped (STOP_SIGNAL) at 2026-12-24T19:59:36.433021+00:00\n",
   );
 });

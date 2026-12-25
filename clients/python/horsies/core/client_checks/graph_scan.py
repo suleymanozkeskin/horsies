@@ -14,7 +14,6 @@ from typing import TYPE_CHECKING, Any, Final, Self
 from horsies._sites import source_site_of
 from horsies.core.client_checks.body_read import parse_function_tree
 from horsies.core.client_checks.handle_scan import HandleScanner
-from horsies.core.client_checks.names import dotted_name, is_of_type
 from horsies.core.client_checks.subject import HostProblem, workflow_subject
 from horsies.core.client_checks.wait_targets import (
     HandlePassedOn,
@@ -49,7 +48,7 @@ class GraphBuilderScan:
 def scan_graph_builder(wf: Graph[Any, Any]) -> tuple[GraphBuilderScan, list[HostProblem]]:
     """The scan of the builder of `wf`, and the problems of the targets that it cannot name."""
     builder = wf._builder  # pyright: ignore[reportPrivateUsage]  # SAFETY: a scan of this package reads its own definition class; the API has no public reader for this member
-    waits_on = wf._waits_on  # pyright: ignore[reportPrivateUsage]  # SAFETY: a scan of this package reads its own definition class; the API has no public reader for this member
+    other_targets = wf._other_targets  # pyright: ignore[reportPrivateUsage]  # SAFETY: a scan of this package reads its own definition class; the API has no public reader for this member
     found = GraphBuilderScan()
     site = source_site_of(wf)
     tree = parse_function_tree(builder)
@@ -60,7 +59,7 @@ def scan_graph_builder(wf: Graph[Any, Any]) -> tuple[GraphBuilderScan, list[Host
     problems = wait_target_problems(
         workflow_subject(wf.name, wf.version),
         found.unresolved,
-        declares_waits_on=bool(waits_on),
+        declares_other_targets=bool(other_targets),
         function_word='builder',
         site=site,
     )
@@ -110,11 +109,8 @@ class _GraphBuilderScanner(HandleScanner):
         from horsies._definitions import AnyTask, AnyWorkflow
 
         argument = argument_of(node, _TARGET_POSITION, parameter)
-        target = None if argument is None else self._object_named(dotted_name(argument))
         site = self._site_of(node)
-        if kind == 'TASK' and is_of_type(target, AnyTask):
-            self._found.named.append(NamedTarget('TASK', target.name, site))
-        elif kind == 'WORKFLOW' and is_of_type(target, AnyWorkflow):
-            self._found.named.append(NamedTarget('WORKFLOW', target.name, site))
-        else:
+        targets = self._targets_of(node, argument, AnyTask if kind == 'TASK' else AnyWorkflow)
+        if not targets:
             self._found.unresolved.append(UnnamedTarget(kind, written_call(node, argument), site))
+        self._found.named.extend(NamedTarget(kind, target.name, site) for target in targets)

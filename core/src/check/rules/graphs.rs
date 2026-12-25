@@ -91,6 +91,7 @@ pub(crate) fn route_of(problem: &GraphValidationProblem) -> BlueprintProblemRout
         P::OutputNodeNotRequiredByEndJoin { .. } => Code(C::OutputNodeNotRequiredByEndJoin),
         P::SinkNodeNotInEndJoin { .. } => Code(C::SinkNodeNotInEndJoin),
         P::NodeDefinitionNotInDefinitions { .. } => Code(C::NodeDefinitionNotInDefinitions),
+        P::NodeDefinitionNotInCandidates { .. } => Code(C::NodeDefinitionNotInCandidates),
         P::InvalidEndHooks { refusal, .. } => end_hook_route(refusal),
         P::DependencyNotFound { .. }
         | P::EndJoinMemberNotFound { .. }
@@ -287,6 +288,7 @@ fn blueprint_problem_location(
         | P::SignalWaitMatchKeyRefused { step_seq, .. }
         | P::RunLimitFieldIsNodeReference { step_seq, .. }
         | P::NodeDefinitionNotInDefinitions { step_seq, .. }
+        | P::NodeDefinitionNotInCandidates { step_seq, .. }
         | P::DuplicateInputField { step_seq, .. }
         | P::InvalidStaticInput { step_seq, .. }
         | P::ValueBindingNotDependency { step_seq, .. }
