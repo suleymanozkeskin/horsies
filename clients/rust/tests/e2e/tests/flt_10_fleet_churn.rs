@@ -479,7 +479,7 @@ async fn flt_10_a_four_worker_fleet_loses_three_workers_while_ten_runs_fan_out_t
                 &app,
                 &ref_,
                 &horsies::Origin::SentByRun {
-                    run: horsies::RunId::Workflow(root.id().clone()),
+                    run_id: horsies::RunId::Workflow(root.id().clone()),
                     step: Some(number),
                 },
             )

@@ -147,7 +147,7 @@ async function checkLineage(app: H.Horsies, url: string, prog: Program, tree: Tr
     assert.equal(step.kind, "FOUND", JSON.stringify(step));
     await invariants.checkOrigin(app, child, {
       kind: "SENT_BY_RUN",
-      run: parent.id,
+      runId: parent.id,
       step: step.value.facts.number,
     });
   }
@@ -194,11 +194,11 @@ async function checkLineage(app: H.Horsies, url: string, prog: Program, tree: Tr
       continue;
     }
 
-    const taskRun = (definition as { ref(id: never): invariants.AnyTaskRunRef }).ref(facts.run.run as never);
+    const taskRun = (definition as { ref(id: never): invariants.AnyTaskRunRef }).ref(facts.run.runId as never);
 
     await invariants.checkOrigin(app, taskRun, {
       kind: "SENT_BY_RUN",
-      run: parent.id,
+      runId: parent.id,
       step: facts.number,
     });
     taskRuns.set(invariants.pairKey(body, tree.label), taskRun);

@@ -399,3 +399,8 @@ export async function crashPoints(url: string): Promise<void> {
     created.value.crashAt("SOMEWHERE");
   }
 }
+
+export function runOfAnAttemptIsAnId(attempt: Attempt): unknown {
+  // @ts-expect-error NEG 121: a raw id is `runId`; a field `run` is a run ref.
+  return attempt.run;
+}

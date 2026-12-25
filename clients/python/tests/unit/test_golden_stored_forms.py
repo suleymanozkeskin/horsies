@@ -532,7 +532,7 @@ def test_each_feed_event_vector_decodes_to_the_event_of_its_tag(vector: Row) -> 
     feed = _as_list(wire[1])
     if feed[0] in ('TaskRun', 'WorkflowRun'):
         subject = _as_list(feed[1])[1]
-        assert cast('Any', decoded).run._uuid == UUID(_as_text(subject))  # SAFETY: the decoded feed event is of a class that has a `run` with a `_uuid`; the tag test above checks the class
+        assert cast('Any', decoded).run_id._uuid == UUID(_as_text(subject))  # SAFETY: the decoded feed event is of a class that has a `run_id` with a `_uuid`; the tag test above checks the class
 
 
 def test_every_feed_event_tag_of_the_vectors_is_known_here() -> None:

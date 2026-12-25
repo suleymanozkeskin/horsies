@@ -174,7 +174,7 @@ class TaskAttemptRuntime implements Attempt {
   readonly operationKey: string;
   readonly fencingToken: number;
   readonly app: NoWaitApp;
-  readonly run: TaskRunId;
+  readonly runId: TaskRunId;
   readonly number: number;
   readonly worker: WorkerId | RanOnTestRuntime;
 
@@ -200,8 +200,8 @@ class TaskAttemptRuntime implements Attempt {
     this.#valueCodec = valueCodec;
     this.#ledger = ledger;
     const meta = unwrapSync("CoreAttempt.metadata", () => nativeAttempt.metadata());
-    this.run = makeTaskRunIdFromWire(meta.taskRunId);
-    this.#taskRunUuid = taskRunIdToUuid(this.run);
+    this.runId = makeTaskRunIdFromWire(meta.taskRunId);
+    this.#taskRunUuid = taskRunIdToUuid(this.runId);
     this.operationKey = meta.operationKey;
     this.fencingToken = requiredFencingToken(meta.fencingToken);
     this.number = meta.attempt;
@@ -313,7 +313,7 @@ class TaskAttemptRuntime implements Attempt {
       return makeOutcome("NOT_PUBLISHED_YET", {}, this.#ledger, subject);
     }
 
-    const unwrapped = unwrapStoredValueBytes(ans.value, this.#valueCodec, "PUBLISHED_VALUE", this.run);
+    const unwrapped = unwrapStoredValueBytes(ans.value, this.#valueCodec, "PUBLISHED_VALUE", this.runId);
 
     if (!unwrapped.ok) {
       const valueErased: ValueErased = {

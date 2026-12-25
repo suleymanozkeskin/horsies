@@ -148,7 +148,7 @@ describe("CMP-09 runs that runs make and never wait for survive a kill and a rep
 
           if (rollups.kind === "FOUND") {
             invariants.assertSameIds(
-              rollups.value.items.map((row) => row.run),
+              rollups.value.items.map((row) => row.runId),
               [(rollup as invariants.AnyWorkflowRunRef).id],
               "rollup runs",
             );
@@ -193,7 +193,7 @@ describe("CMP-09 runs that runs make and never wait for survive a kill and a rep
               "ATTEMPT_COMPLETED",
               `${String(number)}: ${JSON.stringify(emailAttempt)}`,
             );
-            await invariants.checkOrigin(app, email, { kind: "SENT_BY_RUN", run: root.id, step: number });
+            await invariants.checkOrigin(app, email, { kind: "SENT_BY_RUN", runId: root.id, step: number });
             reads.push([email, done]);
           }
 
@@ -214,7 +214,7 @@ describe("CMP-09 runs that runs make and never wait for survive a kill and a rep
           );
           await invariants.checkOrigin(app, rollup as invariants.AnyWorkflowRunRef, {
             kind: "SENT_BY_RUN",
-            run: root.id,
+            runId: root.id,
             step: ROLLUP_STEP,
           });
           await invariants.checkOrigin(app, root, { kind: "SENT_BY_CALLER" });
@@ -289,7 +289,7 @@ describe("CMP-09 runs that runs make and never wait for survive a kill and a rep
               && archiveState.value.state.end === "COMPLETED",
             JSON.stringify(archiveState),
           );
-          await invariants.checkOrigin(app, archive, { kind: "SENT_BY_RUN", run: aggregateRun.id });
+          await invariants.checkOrigin(app, archive, { kind: "SENT_BY_RUN", runId: aggregateRun.id });
           const archiveAttempts = await invariants.attempts(app, archive);
 
           assert.equal(archiveAttempts.length, 1, JSON.stringify(archiveAttempts));
@@ -324,7 +324,7 @@ describe("CMP-09 runs that runs make and never wait for survive a kill and a rep
             assert.ok(item !== undefined && item.kind === "WORKFLOW", JSON.stringify(item));
 
             if (item !== undefined && item.kind === "WORKFLOW") {
-              const cleanup = prog.cleanup.ref(item.run);
+              const cleanup = prog.cleanup.ref(item.runId);
               const cleanupEnd = await invariants.waitWorkflow(app, cleanup, H.Duration.microseconds(0));
 
               assert.deepEqual(cleanupEnd, { kind: "COMPLETED", value: { day: DAY } }, JSON.stringify(cleanupEnd));
@@ -346,7 +346,7 @@ describe("CMP-09 runs that runs make and never wait for survive a kill and a rep
                 cleanupStep !== undefined && cleanupStep.state === "ENDED",
                 JSON.stringify(cleanupSteps),
               );
-              await invariants.checkOrigin(app, cleanup, { kind: "SENT_BY_RUN", run: aggregateRun.id });
+              await invariants.checkOrigin(app, cleanup, { kind: "SENT_BY_RUN", runId: aggregateRun.id });
               reads.push([cleanup, cleanupEnd]);
             }
           }
@@ -354,12 +354,12 @@ describe("CMP-09 runs that runs make and never wait for survive a kill and a rep
           reads.push([rollup, rollupEnd]);
           await helpers.checkFreshAppReads(prog.definitions, url, reads);
 
-          const origin = originText({ kind: "SENT_BY_RUN", run: aggregateRun.id });
+          const origin = originText({ kind: "SENT_BY_RUN", runId: aggregateRun.id });
           // A send or a start from a body makes a new run tree, so each of these runs is the root of its own tree: the
           // root origin of the archive is its own origin, and the root origin of the aggregate node is the origin of its
           // rollup.
-          const nodeOrigin = originText({ kind: "SENT_BY_RUN", run: (rollup as invariants.AnyWorkflowRunRef).id, step: 1 });
-          const rollupOrigin = originText({ kind: "SENT_BY_RUN", run: root.id, step: ROLLUP_STEP });
+          const nodeOrigin = originText({ kind: "SENT_BY_RUN", runId: (rollup as invariants.AnyWorkflowRunRef).id, step: 1 });
+          const rollupOrigin = originText({ kind: "SENT_BY_RUN", runId: root.id, step: ROLLUP_STEP });
 
           // effects_once and bodies_bounded: one apply of each effect; the step of mark_sent started twice (the kill ended
           // its first attempt) and applied once; no email, archive or cleanup ran a second time.

@@ -91,14 +91,14 @@ def step_has_run(facts: horsies.StepFacts) -> horsies.StepHasRun:
 
 def task_run_id_of_step(facts: horsies.StepFacts) -> horsies.TaskRunId:
     """The task run id of a step that made a task run."""
-    run = step_has_run(facts).run
+    run = step_has_run(facts).run_id
     assert isinstance(run, horsies.TaskRunId), f'step run {run} is not a task run'
     return run
 
 
 def workflow_run_id_of_step(facts: horsies.StepFacts) -> horsies.WorkflowRunId:
     """The workflow run id of a step that made a child workflow run."""
-    run = step_has_run(facts).run
+    run = step_has_run(facts).run_id
     assert isinstance(run, horsies.WorkflowRunId), f'step run {run} is not a workflow run'
     return run
 
@@ -162,7 +162,7 @@ async def step_run_id(
         return None
     match read.value.facts:
         case horsies.StepOpen(run=run_facts) | horsies.StepEnded(run=run_facts):
-            return run_facts.run if isinstance(run_facts, horsies.StepHasRun) else None
+            return run_facts.run_id if isinstance(run_facts, horsies.StepHasRun) else None
         case horsies.StepSkipped() | horsies.StepReleased():
             return None
         case _:
@@ -515,7 +515,7 @@ async def feed_end_event(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunR
                     position = last_position
                     ends = [
                         item.event for item in events
-                        if isinstance(item.event, horsies.WorkflowRunEndedEvent) and item.event.run == run.id
+                        if isinstance(item.event, horsies.WorkflowRunEndedEvent) and item.event.run_id == run.id
                     ]
                     if len(ends) > 1 or (ends and found is not None):
                         raise AssertionError(f'{run.id}: more than one end event in the feed: {found}, {ends}')
@@ -582,13 +582,13 @@ async def check_graph_end_order(app: horsies.AsyncHorsies, run: horsies.AnyWorkf
     events = await history(app, run)
     ends = [
         (at, event) for at, event in events
-        if isinstance(event, horsies.WorkflowRunEndedEvent) and event.run == run.id
+        if isinstance(event, horsies.WorkflowRunEndedEvent) and event.run_id == run.id
     ]
     assert len(ends) == 1, f'{run.id}: {len(ends)} end events'
     end_at = ends[0][0]
     step_events = [
         (at, event) for at, event in events
-        if isinstance(event, horsies.StepRecordedEvent) and event.run == run.id
+        if isinstance(event, horsies.StepRecordedEvent) and event.run_id == run.id
     ]
     for step in await steps(app, run):
         subject = f'{run.id} node {step.number} ({step.node})'
@@ -609,8 +609,8 @@ async def check_graph_end_order(app: horsies.AsyncHorsies, run: horsies.AnyWorkf
             case horsies.StepEnded():
                 match step.kind:
                     case horsies.StepKind.TASK:
-                        if isinstance(step.run, horsies.StepHasRun) and isinstance(step.run.run, horsies.TaskRunId):
-                            facts = await attempts(app, horsies.TaskRunRef.of_id(step.run.run))
+                        if isinstance(step.run, horsies.StepHasRun) and isinstance(step.run.run_id, horsies.TaskRunId):
+                            facts = await attempts(app, horsies.TaskRunRef.of_id(step.run.run_id))
                             for attempt in facts:
                                 began = getattr(attempt, 'began_at', None)
                                 if isinstance(began, datetime):
@@ -1048,7 +1048,7 @@ async def check_workflow_not_completed(
 
 async def state_causes(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef) -> list[horsies.StateChangeCause]:
     """The cause of every state change of a workflow run, in order."""
-    return [e.cause for e in events_of(await history(app, run), horsies.WorkflowRunStateChangedEvent) if e.run == run.id]
+    return [e.cause for e in events_of(await history(app, run), horsies.WorkflowRunStateChangedEvent) if e.run_id == run.id]
 
 
 async def step_was_completed(

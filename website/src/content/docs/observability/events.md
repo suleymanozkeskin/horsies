@@ -64,10 +64,10 @@ WORKER = Worker(
 
 def print_notice(event: FeedEvent) -> None:
     match event:
-        case TaskRunSentEvent(run=run, task_name=task_name):
-            print(f"sent {task_name}: {run.to_text()}", flush=True)
-        case TaskRunEndedEvent(run=run, end=end, cause=cause):
-            print(f"ended {run.to_text()}: {end.value}, cause {cause}", flush=True)
+        case TaskRunSentEvent(run_id=run_id, task_name=task_name):
+            print(f"sent {task_name}: {run_id.to_text()}", flush=True)
+        case TaskRunEndedEvent(run_id=run_id, end=end, cause=cause):
+            print(f"ended {run_id.to_text()}: {end.value}, cause {cause}", flush=True)
         case _:
             print(f"other event: {type(event).__name__}", flush=True)
 
@@ -109,30 +109,30 @@ An event holds ids, names, codes, numbers and times. It never holds task input, 
 
 | Event | When | Fields |
 |-------|------|--------|
-| `TaskRunSentEvent` | A task run was sent | `run`, `task_name`, `origin` |
-| `TaskRunEndedEvent` | A task run ended | `run`, `end` (`RunEndKind`), `cause` (`None` when the run completed) |
-| `AttemptSupersededEvent` | An attempt failed and a retry replaced it | `run`, `attempt` (from 1), `code` |
+| `TaskRunSentEvent` | A task run was sent | `run_id`, `task_name`, `origin` |
+| `TaskRunEndedEvent` | A task run ended | `run_id`, `end` (`RunEndKind`), `cause` (`None` when the run completed) |
+| `AttemptSupersededEvent` | An attempt failed and a retry replaced it | `run_id`, `attempt` (from 1), `code` |
 
 ### Workflow runs
 
 | Event | When | Fields |
 |-------|------|--------|
-| `WorkflowRunStartedEvent` | A graph or a durable function started | `run`, `workflow_name`, `workflow_version`, `origin` |
-| `WorkflowRunEndedEvent` | A workflow run ended | `run`, `end`, `cause` (`None` when the run completed) |
-| `WorkflowRunStateChangedEvent` | The state of a run changed | `run`, `state`, `cause` (`StateChangeCause`: 25 causes) |
-| `WorkflowRunQuarantinedEvent` | A run was quarantined | `run`, `quarantine_id`, `reason`, `since` |
-| `WakeUpEndedEvent` | One wake-up of a run ended on a worker | `run`, `worker`, `generation`, `began_at`, `ended_at`, `steps_recorded`, `ended_how`, `exit_kind`, `exit_value` |
-| `StepRecordedEvent` | A step was recorded | `run`, `step`, `kind`, `state` |
-| `SignalAcceptedEvent` | A signal reached a run | `run`, `signal`, `delivery` |
-| `SignalConsumedEvent` | A run took a signal | `run`, `signal`, `step` |
-| `SignalNotConsumedAtEndEvent` | A run ended with a signal not taken | `run`, `signal` |
-| `CommandAppliedEvent` | A command that changed no state was applied | `run`, `command`, `reason`, `issued_by` |
-| `EndRequestedEvent` | An end was requested | `run`, `window_ends_at`, `reason` (`EndRequestReasonErased` in `app.history` when the value codec of the app erased it) |
-| `EndHookNotStartedEvent` | An end hook started no run | `run`, `step`, `hook`, `code`: `DEPTH_LIMIT_REACHED`, `RUN_LIMIT_FULL` or `TARGET_IS_NOT_A_QUEUED_TASK` |
-| `ChildStepReleasedEvent` | A parent run ended and released a child run | `run`, `step`, `child` |
-| `DuplicateInboxItemDroppedEvent` | A duplicate inbox item was dropped when applied | `run`, `item_kind` |
-| `VersionMovedEvent` | A run moved to another version | `run`, `version` |
-| `VersionMoveRefusedEvent` | A move to another version was refused | `run`, `version`, `detail` |
+| `WorkflowRunStartedEvent` | A graph or a durable function started | `run_id`, `workflow_name`, `workflow_version`, `origin` |
+| `WorkflowRunEndedEvent` | A workflow run ended | `run_id`, `end`, `cause` (`None` when the run completed) |
+| `WorkflowRunStateChangedEvent` | The state of a run changed | `run_id`, `state`, `cause` (`StateChangeCause`: 25 causes) |
+| `WorkflowRunQuarantinedEvent` | A run was quarantined | `run_id`, `quarantine_id`, `reason`, `since` |
+| `WakeUpEndedEvent` | One wake-up of a run ended on a worker | `run_id`, `worker`, `generation`, `began_at`, `ended_at`, `steps_recorded`, `ended_how`, `exit_kind`, `exit_value` |
+| `StepRecordedEvent` | A step was recorded | `run_id`, `step`, `kind`, `state` |
+| `SignalAcceptedEvent` | A signal reached a run | `run_id`, `signal`, `delivery` |
+| `SignalConsumedEvent` | A run took a signal | `run_id`, `signal`, `step` |
+| `SignalNotConsumedAtEndEvent` | A run ended with a signal not taken | `run_id`, `signal` |
+| `CommandAppliedEvent` | A command that changed no state was applied | `run_id`, `command`, `reason`, `issued_by` |
+| `EndRequestedEvent` | An end was requested | `run_id`, `window_ends_at`, `reason` (`EndRequestReasonErased` in `app.history` when the value codec of the app erased it) |
+| `EndHookNotStartedEvent` | An end hook started no run | `run_id`, `step`, `hook`, `code`: `DEPTH_LIMIT_REACHED`, `RUN_LIMIT_FULL` or `TARGET_IS_NOT_A_QUEUED_TASK` |
+| `ChildStepReleasedEvent` | A parent run ended and released a child run | `run_id`, `step`, `child` |
+| `DuplicateInboxItemDroppedEvent` | A duplicate inbox item was dropped when applied | `run_id`, `item_kind` |
+| `VersionMovedEvent` | A run moved to another version | `run_id`, `version` |
+| `VersionMoveRefusedEvent` | A move to another version was refused | `run_id`, `version`, `detail` |
 
 ### Cluster
 

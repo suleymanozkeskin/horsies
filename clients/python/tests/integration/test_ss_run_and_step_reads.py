@@ -231,7 +231,7 @@ async def test_a_completed_node_reads_as_ended_completed_with_its_task_run_and_a
             )
             row = await cursor.fetchone()
     assert isinstance(node.facts, horsies.StepEnded) and node.facts.end is horsies.RunEndKind.COMPLETED
-    assert isinstance(node.facts.run, horsies.StepHasRun) and isinstance(node.facts.run.run, horsies.TaskRunId)
+    assert isinstance(node.facts.run, horsies.StepHasRun) and isinstance(node.facts.run.run_id, horsies.TaskRunId)
     assert node.outcome == horsies.Completed(4)
     assert row == (1,)
 
@@ -249,7 +249,7 @@ async def test_the_node_of_a_task_that_used_two_attempts_names_its_task_run_the_
         await run_idle(runtime)
         node = await node_of(runtime, run, 'only', _fails_twice)
         assert isinstance(node.facts, horsies.StepEnded) and isinstance(node.facts.run, horsies.StepHasRun)
-        task_run = node.facts.run.run
+        task_run = node.facts.run.run_id
         assert isinstance(task_run, horsies.TaskRunId)
         attempts = await _attempts(runtime, horsies.TaskRunRef.of_id(task_run))
     assert node.facts.end is horsies.RunEndKind.FAILED
@@ -270,7 +270,7 @@ async def test_a_child_run_read_by_its_own_id_lists_its_one_node_and_the_parent_
         await run_idle(runtime)
         child_step = await node_of(runtime, run, 'child', _one_node_child)
         assert isinstance(child_step.facts, horsies.StepEnded) and isinstance(child_step.facts.run, horsies.StepHasRun)
-        child_id = child_step.facts.run.run
+        child_id = child_step.facts.run.run_id
         assert isinstance(child_id, horsies.WorkflowRunId)
         found = await runtime.app.workflow_run(child_id)
         assert isinstance(found, horsies.Found), found
@@ -284,7 +284,7 @@ async def test_a_child_run_read_by_its_own_id_lists_its_one_node_and_the_parent_
     assert child_state.value.workflow_name == 'ss3_one_node_child'
     assert child_state.value.state == horsies.RunEnded(horsies.RunEndKind.COMPLETED)
     assert isinstance(children, horsies.Found), children
-    assert [item.run for item in children.value.items] == [child_id]
+    assert [item.run_id for item in children.value.items] == [child_id]
     assert end == horsies.Completed(3)
 
 
@@ -313,9 +313,9 @@ async def test_a_workflow_list_filtered_by_one_name_and_the_failed_end_holds_onl
             runtime, horsies.RunFilter.ended_workflow_runs(children=horsies.ChildRuns.INCLUDED, workflow='ss3_by_sign', ends=frozenset({horsies.RunEndKind.FAILED}))
         )
         by_name = await _run_list(runtime, horsies.RunFilter.ended_workflow_runs(children=horsies.ChildRuns.INCLUDED, workflow='ss3_by_sign'))
-    assert [item.run for item in listed] == [failed.id]
-    assert {item.run for item in by_name} == {completed.id, failed.id}
-    assert other_failed.id not in {item.run for item in by_name}
+    assert [item.run_id for item in listed] == [failed.id]
+    assert {item.run_id for item in by_name} == {completed.id, failed.id}
+    assert other_failed.id not in {item.run_id for item in by_name}
 
 
 @pytest.mark.integration

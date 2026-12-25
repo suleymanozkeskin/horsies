@@ -108,9 +108,9 @@ export function originText(origin: Origin): string {
     case "SENT_BY_CALLER":
       return "SentByCaller()";
     case "SENT_BY_RUN":
-      return `SentByRun(run=${origin.run.toText()}, step=${origin.step === undefined ? "None" : String(origin.step)})`;
+      return `SentByRun(run=${origin.runId.toText()}, step=${origin.step === undefined ? "None" : String(origin.step)})`;
     case "END_HOOK_OF":
-      return `EndHookOf(run=${origin.run.toText()}, step=${origin.step === undefined ? "None" : String(origin.step)})`;
+      return `EndHookOf(run=${origin.runId.toText()}, step=${origin.step === undefined ? "None" : String(origin.step)})`;
     case "RERUN_OF":
       return `RerunOf(source=${origin.source.toText()})`;
     case "SCHEDULED_FIRE":
@@ -313,7 +313,7 @@ export function program(mode: Mode): Program {
   const archiveBody = implement(archiveTask, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
-    await ledger.recordStart("archive", value.day, facts, { taskRunId: attempt.run.toText() });
+    await ledger.recordStart("archive", value.day, facts, { taskRunId: attempt.runId.toText() });
 
     for (const [effect, key] of recordOrigin(attempt, "archive", value.day)) {
       await ledger.applyEffect(effect, key, facts);

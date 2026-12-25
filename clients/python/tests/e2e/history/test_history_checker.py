@@ -309,14 +309,14 @@ def _typescript_capture() -> RawRecord:
             RUN: {
                 'form': 'graph',
                 'history': [
-                    {'kind': 'WORKFLOW_RUN_STARTED_EVENT', 'run': RUN, 'workflowName': 'flow', 'workflowVersion': 1},
-                    {'kind': 'STEP_RECORDED_EVENT', 'run': RUN, 'step': 1, 'stepKind': 'TASK', 'state': 'STARTED'},
-                    {'kind': 'STEP_RECORDED_EVENT', 'run': RUN, 'step': 1, 'stepKind': 'TASK', 'state': 'SUCCEEDED'},
-                    {'kind': 'WORKFLOW_RUN_ENDED_EVENT', 'run': RUN, 'ended': {'end': 'COMPLETED'}},
-                    {'kind': 'WAKE_UP_ENDED_EVENT', 'run': RUN, 'generation': 1, 'worker': 'w1', 'stepsRecorded': 1, 'endedHow': 'WORKFLOW_RUN_ENDED'},
+                    {'kind': 'WORKFLOW_RUN_STARTED_EVENT', 'runId': RUN, 'workflowName': 'flow', 'workflowVersion': 1},
+                    {'kind': 'STEP_RECORDED_EVENT', 'runId': RUN, 'step': 1, 'stepKind': 'TASK', 'state': 'STARTED'},
+                    {'kind': 'STEP_RECORDED_EVENT', 'runId': RUN, 'step': 1, 'stepKind': 'TASK', 'state': 'SUCCEEDED'},
+                    {'kind': 'WORKFLOW_RUN_ENDED_EVENT', 'runId': RUN, 'ended': {'end': 'COMPLETED'}},
+                    {'kind': 'WAKE_UP_ENDED_EVENT', 'runId': RUN, 'generation': 1, 'worker': 'w1', 'stepsRecorded': 1, 'endedHow': 'WORKFLOW_RUN_ENDED'},
                 ],
                 'steps': [
-                    {'number': 1, 'node': 'node_a', 'kind': 'TASK', 'state': 'ENDED', 'end': 'COMPLETED', 'run': {'kind': 'RUN', 'run': TASK}},
+                    {'number': 1, 'node': 'node_a', 'kind': 'TASK', 'state': 'ENDED', 'end': 'COMPLETED', 'run': {'kind': 'RUN', 'runId': TASK}},
                 ],
                 'wait': {'ended': True, 'end': 'COMPLETED', 'outcome_class': 'Completed', 'reason_code': None},
                 'state': {'ended': True, 'end': 'COMPLETED', 'state': 'ENDED'},

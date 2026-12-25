@@ -197,7 +197,7 @@ pub async fn task_body_async(
     value: WorkIn,
 ) -> Result<TaskOutput, AttemptStop<GenError>> {
     let facts = AttemptFacts::of_attempt(&attempt);
-    let run_id = attempt.run().to_string();
+    let run_id = attempt.run_id().to_string();
     let digest = value.digest();
     if let Err(error) = ledger_gen::record_start(
         &value.step_kind,
@@ -226,7 +226,7 @@ pub fn task_body_blocking(
     value: WorkIn,
 ) -> Result<TaskOutput, AttemptStop<GenError>> {
     let facts = AttemptFacts::of_blocking_attempt(&attempt);
-    let run_id = attempt.run().to_string();
+    let run_id = attempt.run_id().to_string();
     let digest = value.digest();
     if let Err(error) = ledger_gen::record_start_blocking(
         &value.step_kind,
@@ -290,7 +290,7 @@ pub async fn hook_body_async(
 ) -> Result<TaskOutput, AttemptStop<GenError>> {
     let subject = value.input.path.clone();
     let path = format!("{subject}.hook");
-    let run_id = attempt.run().to_string();
+    let run_id = attempt.run_id().to_string();
     with_logs(|logs| {
         logs.hooks.push(HookRecord {
             path: path.clone(),
@@ -314,7 +314,7 @@ pub fn hook_body_blocking(
 ) -> Result<TaskOutput, AttemptStop<GenError>> {
     let subject = value.input.path.clone();
     let path = format!("{subject}.hook");
-    let run_id = attempt.run().to_string();
+    let run_id = attempt.run_id().to_string();
     with_logs(|logs| {
         logs.hooks.push(HookRecord {
             path: path.clone(),

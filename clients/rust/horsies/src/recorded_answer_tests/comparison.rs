@@ -55,9 +55,9 @@ const PUBLIC_MEMBERS: [(&str, &[&str]); 5] = [
     // The target of a subject is a method in Python.
     ("REASON_SUBJECT", &["call"]),
     ("PENDING", &[]),
-    ("SIGNAL_AWAITING_REPLY", &["run", "delivery", "buffered"]),
+    ("SIGNAL_AWAITING_REPLY", &["run_id", "delivery", "buffered"]),
     ("SIGNAL_RECEIVED", &["payload", "match_key", "sent_at"]),
-    ("SIGNAL_SENT", &["run", "delivery", "buffered"]),
+    ("SIGNAL_SENT", &["run_id", "delivery", "buffered"]),
 ];
 
 /// The outcomes of Python that hold a reason. A call with one other outcome answers a `Result` here, so its error is the

@@ -72,7 +72,7 @@ async fn places_held(app: &Client) -> Vec<RunId> {
         )
         .await
         .expect("limits().list_runs");
-    page.items.iter().map(RunSummary::run).collect()
+    page.items.iter().map(RunSummary::run_id).collect()
 }
 
 async fn wait_suspended_waiting<W: WorkflowRef>(app: &Client, run: &W) {
@@ -472,7 +472,8 @@ async fn scenario(mode: Mode) {
         )
         .await
         .expect("not-completed task runs");
-    let not_completed_runs: Vec<RunId> = not_completed.items.iter().map(RunSummary::run).collect();
+    let not_completed_runs: Vec<RunId> =
+        not_completed.items.iter().map(RunSummary::run_id).collect();
     assert_eq!(
         not_completed_runs,
         vec![RunId::Task(delayed_run.id().clone())],
@@ -506,7 +507,7 @@ async fn scenario(mode: Mode) {
         };
         let got: std::collections::BTreeSet<String> = found
             .iter()
-            .map(|item| RunSummary::run(item).to_string())
+            .map(|item| RunSummary::run_id(item).to_string())
             .collect();
         assert_eq!(got, wanted, "{definition:?}: {found:?}");
     }
@@ -520,7 +521,7 @@ async fn scenario(mode: Mode) {
         )
         .await
         .expect("refused task runs");
-    let refused_runs: Vec<RunId> = refused_tasks.items.iter().map(RunSummary::run).collect();
+    let refused_runs: Vec<RunId> = refused_tasks.items.iter().map(RunSummary::run_id).collect();
     assert_eq!(
         refused_runs,
         vec![RunId::Task(delayed_run.id().clone())],
@@ -674,7 +675,7 @@ async fn lim_01_the_feed_holds_the_end_of_a_refused_task_step() {
             .into_iter()
             .filter_map(|event| match event {
                 FeedEvent::WorkflowRun(WorkflowRunEvent::StepRecorded {
-                    run: of,
+                    run_id: of,
                     step,
                     kind,
                     state,

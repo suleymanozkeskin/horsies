@@ -256,9 +256,11 @@ async fn obs_01_a_quarantine_and_a_refused_fire_are_counted_with_their_reason() 
     let held_back: Vec<(String, QuarantineReason)> = fed
         .iter()
         .filter_map(|event| match event {
-            FeedEvent::WorkflowRun(WorkflowRunEvent::Quarantined { run, reason, .. }) => {
-                Some((run.to_string(), *reason))
-            }
+            FeedEvent::WorkflowRun(WorkflowRunEvent::Quarantined {
+                run_id: run,
+                reason,
+                ..
+            }) => Some((run.to_string(), *reason)),
             _ => None,
         })
         .collect();

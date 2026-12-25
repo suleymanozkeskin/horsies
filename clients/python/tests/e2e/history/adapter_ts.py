@@ -74,7 +74,7 @@ def _history_event(raw: RawRecord) -> RawRecord:
     activity = EVENT_NAMES.get(kind)
     if activity is None:
         raise ValueError(f'unknown TypeScript history event: {kind}')
-    run_id = _text(raw.get('run'), f'{kind}.run')
+    run_id = _text(raw.get('runId'), f'{kind}.runId')
     match kind:
         case 'WORKFLOW_RUN_STARTED_EVENT':
             return {
@@ -161,8 +161,8 @@ def _step(raw: RawRecord) -> RawRecord:
     state = _text(raw.get('state'), 'step.state')
     run = raw.get('run')
     linked_run: str | None = None
-    if isinstance(run, dict) and run.get('kind') == 'RUN' and isinstance(run.get('run'), str):
-        linked_run = run['run']
+    if isinstance(run, dict) and run.get('kind') == 'RUN' and isinstance(run.get('runId'), str):
+        linked_run = run['runId']
     match state:
         case 'ENDED':
             return {

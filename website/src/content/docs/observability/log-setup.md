@@ -84,7 +84,7 @@ async def charge(attempt: AsyncAttempt, input: Invoice) -> TaskResult[int]:
     LOG.info(
         "charging invoice %s",
         input.number,
-        extra={"task_run_id": attempt.run.to_text(), "attempt": attempt.number},
+        extra={"task_run_id": attempt.run_id.to_text(), "attempt": attempt.number},
     )
     return Ok(input.number)
 
@@ -181,6 +181,6 @@ The worker writes its records to stderr. The start of the worker writes other re
 ```
 
 - `process` is the process id. It tells the worker parent from a task child.
-- `attempt.run.to_text()` is the text form of the task run id, the same text that `run.id.to_text()` gives to the sender. The core writes `task_run_id` in the same form, so one log query finds the records of the core and of your task body.
+- `attempt.run_id.to_text()` is the text form of the task run id, the same text that `run.id.to_text()` gives to the sender. The core writes `task_run_id` in the same form, so one log query finds the records of the core and of your task body.
 - The `extra` keys `task_run_id` and `attempt` are two of the correlation fields that the core names. See [Logs](/horsies/observability/logs/).
 - The level of the root logger decides which records of the core appear. `INFO` shows the records of the start of the worker.

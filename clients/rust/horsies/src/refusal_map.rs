@@ -590,7 +590,7 @@ pub(crate) fn any_refusal_parts(
         }
         RefusalKind::FireTimeTakenByAnotherRun { run } => {
             AnyRefusal::FireTimeTakenByAnotherRun(FireTimeTakenByAnotherRun {
-                run: run_id_of(run),
+                run_id: run_id_of(run),
                 subject,
                 detail,
             })
@@ -658,7 +658,7 @@ pub(crate) fn any_refusal_parts(
             AnyRefusal::RerunRefusedSourceNotEnded(RerunRefusedSourceNotEnded { subject, detail })
         }
         RefusalKind::KeyRunEnding { run } => AnyRefusal::KeyRunEnding(KeyRunEnding {
-            run: WorkflowRunId::of_core(run),
+            run_id: WorkflowRunId::of_core(run),
             subject,
             detail,
         }),

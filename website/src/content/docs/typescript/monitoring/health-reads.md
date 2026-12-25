@@ -243,14 +243,14 @@ export async function pauseListed(app: Horsies, workflow: string): Promise<void>
 
   for (const row of listed.value.items) {
     if (row.kind !== "WORKFLOW") continue;
-    const run = row.form === "GRAPH" ? GraphRunRef.ofId(row.run) : DurableRunRef.ofId(row.run);
+    const run = row.form === "GRAPH" ? GraphRunRef.ofId(row.runId) : DurableRunRef.ofId(row.runId);
     const paused = await app.pause(run, { reason: "maintenance" });
-    console.log(row.run.toText(), paused.kind);
+    console.log(row.runId.toText(), paused.kind);
   }
 }
 ```
 
-`TaskRunRef.ofId(row.run)` makes the ref of a task row. A ref from `ofId` leaves the values encoded. When you have the definition, `definition.ref(row.run)` gives a typed ref.
+`TaskRunRef.ofId(row.runId)` makes the ref of a task row. A ref from `ofId` leaves the values encoded. When you have the definition, `definition.ref(row.runId)` gives a typed ref.
 
 ## `app.ops.health()`
 

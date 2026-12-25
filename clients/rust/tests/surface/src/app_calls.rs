@@ -692,21 +692,21 @@ pub async fn waits_and_reads(
                 let _: DateTime<Utc> = at;
                 match event {
                     horsies::WorkflowRunEvent::Started {
-                        run,
+                        run_id: run,
                         workflow_name,
                         workflow_version,
                         origin,
                     } => {}
-                    horsies::WorkflowRunEvent::Ended { run, end, cause } => {}
+                    horsies::WorkflowRunEvent::Ended { run_id: run, end, cause } => {}
                     horsies::WorkflowRunEvent::SignalAccepted {
-                        run,
+                        run_id: run,
                         signal,
                         delivery,
                     } => {}
-                    horsies::WorkflowRunEvent::SignalConsumed { run, signal, step } => {}
-                    horsies::WorkflowRunEvent::SignalNotConsumedAtEnd { run, signal } => {}
+                    horsies::WorkflowRunEvent::SignalConsumed { run_id: run, signal, step } => {}
+                    horsies::WorkflowRunEvent::SignalNotConsumedAtEnd { run_id: run, signal } => {}
                     horsies::WorkflowRunEvent::WakeUpEnded {
-                        run,
+                        run_id: run,
                         began_at,
                         ended_at,
                         steps_recorded,
@@ -718,43 +718,43 @@ pub async fn waits_and_reads(
                     } => {
                         let _: horsies::WakeUpEndCode = ended_how;
                     }
-                    horsies::WorkflowRunEvent::StateChanged { run, state, cause } => {
+                    horsies::WorkflowRunEvent::StateChanged { run_id: run, state, cause } => {
                         if let horsies::StateChangeCause::RefusedByRunLimit = cause {}
                     }
                     horsies::WorkflowRunEvent::Quarantined {
-                        run,
+                        run_id: run,
                         quarantine_id,
                         reason,
                         since,
                     } => {}
                     horsies::WorkflowRunEvent::CommandApplied {
-                        run,
+                        run_id: run,
                         command,
                         reason,
                         issued_by,
                     } => {}
                     horsies::WorkflowRunEvent::EndRequested {
-                        run,
+                        run_id: run,
                         window_ends_at,
                         reason,
                     } => {}
                     horsies::WorkflowRunEvent::EndHookNotStarted {
-                        run,
+                        run_id: run,
                         step,
                         hook,
                         code,
                     } => {}
-                    horsies::WorkflowRunEvent::ChildStepReleased { run, step, child } => {}
+                    horsies::WorkflowRunEvent::ChildStepReleased { run_id: run, step, child } => {}
                     horsies::WorkflowRunEvent::StepRecorded {
-                        run,
+                        run_id: run,
                         step,
                         kind,
                         state,
                     } => {}
-                    horsies::WorkflowRunEvent::DuplicateInboxItemDropped { run, item_kind } => {}
-                    horsies::WorkflowRunEvent::VersionMoved { run, version } => {}
+                    horsies::WorkflowRunEvent::DuplicateInboxItemDropped { run_id: run, item_kind } => {}
+                    horsies::WorkflowRunEvent::VersionMoved { run_id: run, version } => {}
                     horsies::WorkflowRunEvent::VersionMoveRefused {
-                        run,
+                        run_id: run,
                         version,
                         detail,
                     } => {}
@@ -1009,12 +1009,12 @@ pub async fn queues_limits_feed(
             for event in events {
                 match event.event {
                     horsies::FeedEvent::TaskRun(horsies::TaskRunEvent::Sent {
-                        run,
+                        run_id: run,
                         task_name,
                         origin,
                     }) => {}
                     horsies::FeedEvent::TaskRun(horsies::TaskRunEvent::Ended {
-                        run,
+                        run_id: run,
                         end,
                         cause,
                     }) => match cause {
@@ -1030,7 +1030,7 @@ pub async fn queues_limits_feed(
                         | None => {}
                     },
                     horsies::FeedEvent::TaskRun(horsies::TaskRunEvent::AttemptSuperseded {
-                        run,
+                        run_id: run,
                         attempt,
                         code,
                     }) => match code {
@@ -1119,7 +1119,7 @@ pub async fn ops(app: Client, worker: WorkerId, at: DateTime<Utc>) {
                 (page.position, page.next_page);
             for run in page.items {
                 let _ = (
-                    run.run,
+                    run.run_id(),
                     run.name,
                     run.workflow_version,
                     run.state,

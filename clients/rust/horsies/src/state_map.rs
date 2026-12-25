@@ -63,14 +63,14 @@ pub(crate) fn origin_of(origin: &PublicRunOrigin) -> Origin {
             fire_time: *fire_time,
         },
         PublicRunOrigin::SentByRun { run, step } => Origin::SentByRun {
-            run: crate::refusal_map::run_id_of(*run),
+            run_id: crate::refusal_map::run_id_of(*run),
             step: *step,
         },
         PublicRunOrigin::RerunOf { source } => Origin::RerunOf {
             source: crate::refusal_map::run_id_of(*source),
         },
         PublicRunOrigin::EndHookOf { run, step } => Origin::EndHookOf {
-            run: WorkflowRunId::of_core(*run),
+            run_id: WorkflowRunId::of_core(*run),
             step: *step,
         },
     }
@@ -778,7 +778,7 @@ fn step_run_id_of(step: &PublicWorkflowStep) -> Option<RunId> {
 /// yet.
 fn open_step_run_of(step: &PublicWorkflowStep, kind: StepKind) -> OpenStepRun {
     match (step_kind_run(kind), step_run_id_of(step)) {
-        (StepKindRun::MayMakeRun, Some(run)) => OpenStepRun::StepHasRun(StepHasRun { run }),
+        (StepKindRun::MayMakeRun, Some(run)) => OpenStepRun::StepHasRun(StepHasRun { run_id: run }),
         (StepKindRun::MayMakeRun, None) => OpenStepRun::StepRunNotMadeYet,
         (StepKindRun::NeverHasRun, None) => OpenStepRun::StepHasNoRun,
         (StepKindRun::NeverHasRun, Some(run)) => step_kind_has_run_defect(step, kind, &run),
@@ -789,7 +789,7 @@ fn open_step_run_of(step: &PublicWorkflowStep, kind: StepKind) -> OpenStepRun {
 /// was refused).
 fn ended_step_run_of(step: &PublicWorkflowStep, kind: StepKind) -> StepRun {
     match (step_kind_run(kind), step_run_id_of(step)) {
-        (StepKindRun::MayMakeRun, Some(run)) => StepRun::StepHasRun(StepHasRun { run }),
+        (StepKindRun::MayMakeRun, Some(run)) => StepRun::StepHasRun(StepHasRun { run_id: run }),
         (StepKindRun::MayMakeRun, None) | (StepKindRun::NeverHasRun, None) => StepRun::StepHasNoRun,
         (StepKindRun::NeverHasRun, Some(run)) => step_kind_has_run_defect(step, kind, &run),
     }

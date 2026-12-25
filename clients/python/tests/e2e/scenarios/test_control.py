@@ -129,7 +129,7 @@ async def check_lineage(app: horsies.AsyncHorsies, url: str, prog: pipeline.Prog
     ):
         step = await app.step(parent, node, definition)
         assert isinstance(step, horsies.Found), step
-        await inv.check_origin(app, child, horsies.SentByRun(run=parent.id, step=step.value.facts.number))
+        await inv.check_origin(app, child, horsies.SentByRun(run_id=parent.id, step=step.value.facts.number))
     task_specs = (
         (tree.root, 'extract', prog.extract, 'extract'),
         (tree.transform, 'clean', prog.clean, 'clean'),
@@ -147,7 +147,7 @@ async def check_lineage(app: horsies.AsyncHorsies, url: str, prog: pipeline.Prog
             continue
         assert isinstance(facts, horsies.StepEnded) and isinstance(facts.run, horsies.StepHasRun), (tree.label, node_id, facts)
         task_run = definition.ref(inv.task_run_id_of_step(facts))
-        await inv.check_origin(app, task_run, horsies.SentByRun(run=parent.id, step=facts.number))
+        await inv.check_origin(app, task_run, horsies.SentByRun(run_id=parent.id, step=facts.number))
         task_runs[(body, tree.label)] = task_run
     if task_runs:
         await check_attempts_match_ledger(app, url, task_runs)
@@ -773,7 +773,7 @@ async def test_ctl_05_a_paused_durable_run_takes_signals_timers_and_ends_but_sta
             verify_run_id = await inv.step_run_id(app, run, 2, prog.verify)
             assert verify_run_id is not None, run
             child_run = prog.verify.ref(verify_run_id)
-            await inv.check_origin(app, child_run, horsies.SentByRun(run=run.id, step=2))
+            await inv.check_origin(app, child_run, horsies.SentByRun(run_id=run.id, step=2))
             await inv.check_completed_iff_effect(app, url, child_run, 1, prog.verify_step, effect='verify', key=label)
             verify_step_read = await app.step(child_run, 1, prog.verify_step)
             assert isinstance(verify_step_read, horsies.Found), verify_step_read

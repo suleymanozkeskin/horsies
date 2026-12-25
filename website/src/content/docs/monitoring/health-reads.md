@@ -262,9 +262,9 @@ from horsies import (
 def ref_of(row: WorkflowRunSummary) -> EncodedWorkflowRunRef:
     match row.form:
         case RunForm.DURABLE_FUNCTION:
-            return DurableRunRef.of_id(row.run)
+            return DurableRunRef.of_id(row.run_id)
         case RunForm.GRAPH:
-            return GraphRunRef.of_id(row.run)
+            return GraphRunRef.of_id(row.run_id)
 
 
 async def pause_listed(app: AsyncHorsies, workflow: str) -> None:
@@ -273,14 +273,14 @@ async def pause_listed(app: AsyncHorsies, workflow: str) -> None:
             for row in page.items:
                 match row:
                     case WorkflowRunSummary():
-                        print(row.run.to_text(), await app.pause(ref_of(row), reason="maintenance"))
+                        print(row.run_id.to_text(), await app.pause(ref_of(row), reason="maintenance"))
                     case TaskRunSummary():
                         pass
         case NotRead(reason):
             print("list not read:", reason.code)
 ```
 
-`TaskRunRef.of_id(row.run)` makes the ref of a `TaskRunSummary`. A ref from `of_id` leaves the values encoded. When you have the definition, `definition.ref(row.run)` gives a typed ref.
+`TaskRunRef.of_id(row.run_id)` makes the ref of a `TaskRunSummary`. A ref from `of_id` leaves the values encoded. When you have the definition, `definition.ref(row.run_id)` gives a typed ref.
 
 ## `app.ops.health()`
 

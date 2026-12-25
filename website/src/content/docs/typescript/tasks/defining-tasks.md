@@ -250,7 +250,7 @@ The attempt gives the facts of this try:
 | `attempt.number` | The 1-based attempt number. |
 | `attempt.operationKey` | The same text in every attempt of the run. Pass it to an outside system as its equality key. |
 | `attempt.fencingToken` | Grows with every attempt. Pass it to a store that refuses a write with a lower token. See [Fencing Token](/horsies/concepts/fencing-token/). |
-| `attempt.run` | The id of the task run. |
+| `attempt.runId` | The id of the task run. |
 | `attempt.app` | The calls that a body may make without waiting: `send`, `start`, `signal`, reads and commands. A call that writes commits only while the attempt holds its claim: after that it gives `ATTEMPT_LOST_CLAIM`, and nothing was written. |
 | `attempt.origin` | What made this run, as an `Origin` value. |
 | `attempt.rootOrigin` | The origin of the root run of the run tree of this attempt. A rerun starts a new tree, so every attempt in that tree reads `RERUN_OF` with the direct source of the rerun. |

@@ -88,10 +88,10 @@ returns = "the handle of the started work, or SpawnRefused (AttemptEnded, TooMuc
 note = "The work belongs to the attempt: the attempt ends only after it ended, it has the cancel grace after the return of the body, and a cancel and a timeout stop it. Python tracks the asyncio tasks of a body and TypeScript its timers, so they need no call."
 
 [[call]]
-id = "attempt.run"
+id = "attempt.run_id"
 capability = ["ATT-7"]
 surfaces = ["attempt"]
-name = "run"
+name = "run_id"
 family = "value"
 blocking = true
 returns = "TaskRunId"

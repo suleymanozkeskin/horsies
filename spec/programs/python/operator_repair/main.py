@@ -83,7 +83,7 @@ async def repair_workflow(app: AsyncHorsies, workflow_name: str) -> None:
     for summary in await list_quarantined_for_workflow(app, workflow_name):
         # The list names the form of each run, so the tool makes the ref of that form from the id alone.
         run: EncodedWorkflowRunRef
-        match (summary.form, summary.run):
+        match (summary.form, summary.run_id):
             case (RunForm.DURABLE_FUNCTION, WorkflowRunId() as run_id):
                 run = DurableRunRef.of_id(run_id)
             case (RunForm.GRAPH, WorkflowRunId() as run_id):

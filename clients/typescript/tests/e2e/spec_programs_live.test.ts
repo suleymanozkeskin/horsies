@@ -624,8 +624,8 @@ export function buildApp() {
           await new Promise((resolve) => setTimeout(resolve, 300));
         }
 
-        const unblockSummary = summaries.find((item) => item.run.toText() === unblockStarted.run.id.toText());
-        const moveSummary = summaries.find((item) => item.run.toText() === moveStarted.run.id.toText());
+        const unblockSummary = summaries.find((item) => item.runId.toText() === unblockStarted.run.id.toText());
+        const moveSummary = summaries.find((item) => item.runId.toText() === moveStarted.run.id.toText());
 
         assert.ok(quarantineOf(unblockSummary) !== undefined && quarantineOf(moveSummary) !== undefined, "both runs are quarantined");
 

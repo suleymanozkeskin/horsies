@@ -252,7 +252,7 @@ The first argument of a body is the attempt: `horsies::Attempt` for `async fn`, 
 |---|---|
 | `attempt.operation_key()` | The same in every attempt of the run. The equality key for outside systems. |
 | `attempt.fencing_token()` | Strictly grows per attempt. |
-| `attempt.number()`, `attempt.run()`, `attempt.worker()` | The 1-based attempt number, the run id and the worker id. |
+| `attempt.number()`, `attempt.run_id()`, `attempt.worker()` | The 1-based attempt number, the run id and the worker id. |
 | `attempt.origin()` | What made this run (`Origin::SentByCaller`, `ScheduledFire`, `SentByRun`, `RerunOf`, `EndHookOf`). |
 | `attempt.root_origin()` | The origin of the root run of the run tree of this attempt. A rerun starts a new tree, so every attempt in that tree reads `RerunOf` with the direct source of the rerun. |
 | `attempt.app()` | The calls that a body may make (`NoWaitApp`). They never wait for another run. A call that writes commits only while the attempt holds its claim: after that it gives `AttemptLostClaim`, and nothing was written. |

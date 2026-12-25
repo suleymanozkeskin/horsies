@@ -79,10 +79,10 @@ async def list_failed(app: AsyncHorsies) -> list[RunSummary]:
 
 def run_text(summary: RunSummary) -> str:
     match summary:
-        case TaskRunSummary(run=run, name=name, state=state):
-            return f'task {name} {run.to_text()} {state}'
-        case WorkflowRunSummary(run=run, name=name, workflow_version=version, state=state):
-            return f'workflow {name} v{version} {run.to_text()} {state}'
+        case TaskRunSummary(run_id=run_id, name=name, state=state):
+            return f'task {name} {run_id.to_text()} {state}'
+        case WorkflowRunSummary(run_id=run_id, name=name, workflow_version=version, state=state):
+            return f'workflow {name} v{version} {run_id.to_text()} {state}'
 ```
 
 - Filters: `RunFilter.open_task_runs(task=, states=, before=)`, `ended_task_runs(task=, ends=, before=)` (without the runs of steps),
@@ -90,7 +90,7 @@ def run_text(summary: RunSummary) -> str:
   `quarantined_workflow_runs(workflow=, reasons=, before=)`, `children_of(run)`, `steps_of(run)`, `reruns_of(run)`.
 - `states`, `ends` and `reasons` are frozen sets of the codes. A set that you leave out is every member; an empty one is an `InvalidCall`. `NOT_COMPLETED_ENDS` holds `FAILED`, `CANCELLED` and `DEADLINE_PASSED`.
 - A `str` name matches every registered version of a definition.
-- A workflow row holds the id of its run and its `form`. Act on it with no read for each run: `DurableRunRef.of_id(row.run)` for `RunForm.DURABLE_FUNCTION`, `GraphRunRef.of_id(row.run)` for `RunForm.GRAPH`, `TaskRunRef.of_id(row.run)` for a task row. These refs leave the values encoded; `definition.ref(row.run)` gives a typed ref.
+- A workflow row holds the id of its run and its `form`. Act on it with no read for each run: `DurableRunRef.of_id(row.run_id)` for `RunForm.DURABLE_FUNCTION`, `GraphRunRef.of_id(row.run_id)` for `RunForm.GRAPH`, `TaskRunRef.of_id(row.run_id)` for a task row. These refs leave the values encoded; `definition.ref(row.run_id)` gives a typed ref.
 - `page_size` is 1 to 1,000. Page with `after=page.next_page` until it is `None`.
 - No filter lists the open and the ended runs together. Read the open list first and the ended list after it: a run that ends in between is in both, and none is missed. Pass `before=` from `app.ops.database_time()` to pin the end of a list while you page.
 
@@ -117,7 +117,7 @@ async def drain_feed(app: AsyncHorsies, position: FeedPosition | None) -> FeedPo
         case FeedWindow(events=events, last_position=last):
             for item in events:
                 if isinstance(item.event, TaskRunEndedEvent):
-                    print(item.at.isoformat(), item.event.run)
+                    print(item.at.isoformat(), item.event.run_id)
             return last
         case FeedEmpty(position=same):
             return same
@@ -221,7 +221,7 @@ async def run_monitoring_example(url: str) -> None:
         horsies.ignore(await runtime.run_until_idle(max_items=50))
 
         failed = await app.ops.list_runs(RunFilter.ended_task_runs(ends=NOT_COMPLETED_ENDS), page_size=10)
-        assert isinstance(failed, Found) and [summary.run for summary in failed.value.items] == [sent.run.id]
+        assert isinstance(failed, Found) and [summary.run_id for summary in failed.value.items] == [sent.run.id]
         assert 'checked_job' in run_text(failed.value.items[0])
         assert 'checked_job' in await describe(app, sent.run)
 

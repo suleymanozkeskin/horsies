@@ -1022,7 +1022,7 @@ pub(crate) fn workflow_run_origin_of(origin: &horsies_core::host::WorkflowRunOri
             fire_time: *fire_time,
         },
         Core::SentByRun { run, step } => Origin::SentByRun {
-            run: run_id_of(*run),
+            run_id: run_id_of(*run),
             step: *step,
         },
         Core::RerunOf { source } => Origin::RerunOf {
@@ -1031,7 +1031,7 @@ pub(crate) fn workflow_run_origin_of(origin: &horsies_core::host::WorkflowRunOri
             )),
         },
         Core::EndHookOf { run, subject } => Origin::EndHookOf {
-            run: WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(*run)),
+            run_id: WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(*run)),
             step: match subject {
                 HookSubject::RunEnd => None,
                 HookSubject::StepEnd { step } => u32::try_from(*step).ok(),

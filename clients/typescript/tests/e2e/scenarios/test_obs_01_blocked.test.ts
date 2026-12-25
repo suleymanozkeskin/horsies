@@ -111,7 +111,7 @@ test("obs_01_a_quarantine_and_a_refused_fire_are_counted_with_their_reason", asy
       assert.deepEqual(refusedSchedules, Array.from({ length: refused }, () => SCHEDULE), `feed refused schedule fires: ${JSON.stringify([refused, refusedSchedules])}`);
 
       const heldBack = fed.flatMap((event) =>
-        event.kind === "WORKFLOW_RUN_QUARANTINED_EVENT" ? [[event.run.toText(), event.reason]] : []
+        event.kind === "WORKFLOW_RUN_QUARANTINED_EVENT" ? [[event.runId.toText(), event.reason]] : []
       );
 
       // guarantee: E11p

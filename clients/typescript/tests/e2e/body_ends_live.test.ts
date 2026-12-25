@@ -301,7 +301,7 @@ async function stepAttemptsOf(app: Horsies, run: DurableRunRef<Place, null, neve
 
   assert.ok(step?.state === "ENDED" && step.run.kind === "RUN", JSON.stringify(step));
 
-  return attemptsOf(app, TaskRunRef.ofId(step.run.run as TaskRunId));
+  return attemptsOf(app, TaskRunRef.ofId(step.run.runId as TaskRunId));
 }
 
 async function wakeUpsOf(app: Horsies, run: DurableRunRef<Place, null, never>): Promise<readonly WakeUpEndedEvent[]> {

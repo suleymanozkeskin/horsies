@@ -596,7 +596,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     assert.equal(fireTaken.kind, "FIRE_TIME_TAKEN_BY_ANOTHER_RUN");
 
     if (fireTaken.kind === "FIRE_TIME_TAKEN_BY_ANOTHER_RUN") {
-      assert.equal(fireTaken.run.toText(), taskIdText);
+      assert.equal(fireTaken.runId.toText(), taskIdText);
     }
 
     const newSegOpen = refusalFromRecord(
@@ -752,7 +752,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     assert.equal(keyEnding.kind, "KEY_RUN_ENDING");
 
     if (keyEnding.kind === "KEY_RUN_ENDING") {
-      assert.equal(keyEnding.run.toText(), wfIdText);
+      assert.equal(keyEnding.runId.toText(), wfIdText);
     }
 
     const keyWindow = refusalFromRecord(

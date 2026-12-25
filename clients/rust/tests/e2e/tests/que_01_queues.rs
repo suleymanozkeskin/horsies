@@ -83,7 +83,7 @@ async fn report_graphs(app: &Client) -> Vec<ReportGraphRef> {
         .await
         .iter()
         .map(|item| {
-            let run = invariants::workflow_id(RunSummary::run(item), "report graph");
+            let run = invariants::workflow_id(RunSummary::run_id(item), "report graph");
             program::report_graph_ref(run)
         })
         .collect()

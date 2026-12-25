@@ -82,7 +82,7 @@ async def check_listed(
 ) -> None:
     listed = await app.ops.list_runs(horsies.RunFilter.reruns_of(source), page_size=100)
     assert isinstance(listed, horsies.Found), listed
-    assert {item.run for item in listed.value.items} == reruns, (source, listed.value.items)
+    assert {item.run_id for item in listed.value.items} == reruns, (source, listed.value.items)
 
 
 @pytest.mark.e2e
@@ -173,7 +173,7 @@ async def test_ctl_07_reruns_of_a_failed_graph_and_a_cancelled_durable_run(scena
             read = await app.step(run, node_id, task)  # pyright: ignore[reportCallIssue, reportArgumentType]  # SAFETY: the run is a graph or durable run and the definition is a task step; each overload of app.step returns the step state of that pair, and all step states carry facts and outcomes
             assert isinstance(read, horsies.Found), (label, read)
             task_run = task.ref(inv.task_run_id_of_step(read.value.facts))
-            attempt_origins[label] = horsies.SentByRun(run=run.id, step=read.value.facts.number)
+            attempt_origins[label] = horsies.SentByRun(run_id=run.id, step=read.value.facts.number)
             await inv.check_origin(app, task_run, attempt_origins[label])
             attempts = await inv.attempts(app, task_run)
             assert len(attempts) == 1 and isinstance(attempts[0], horsies.AttemptEnded), (label, attempts)

@@ -106,7 +106,7 @@ export async function sentRun<T>(
     { bound: STEP_BOUND, what: options.what },
   );
 
-  return refOfDefinition(definition, invariants.stepHasRun(facts).run, options.what);
+  return refOfDefinition(definition, invariants.stepHasRun(facts).runId, options.what);
 }
 
 export async function waitBodyKeys(

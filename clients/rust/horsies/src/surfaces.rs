@@ -462,7 +462,7 @@ pub(crate) async fn schedule_fires(
                             ..
                         } => Fire::Fired {
                             fire_time,
-                            run: RunId::Task(task_run_of(task_run_id)),
+                            run_id: RunId::Task(task_run_of(task_run_id)),
                             skipped_before: crate::link::narrowed::<_, u32>(
                                 "schedule fires",
                                 skipped_before,
@@ -474,7 +474,7 @@ pub(crate) async fn schedule_fires(
                             ..
                         } => Fire::Fired {
                             fire_time,
-                            run: RunId::Workflow(workflow_run_of(workflow_run_id)),
+                            run_id: RunId::Workflow(workflow_run_of(workflow_run_id)),
                             skipped_before: crate::link::narrowed::<_, u32>(
                                 "schedule fires",
                                 skipped_before,
@@ -576,7 +576,7 @@ pub(crate) fn run_summary_of(summary: &PublicRunSummary) -> RunSummary {
                 }),
             };
             RunSummary::Task(TaskRunSummary {
-                run: task_run_of(id),
+                run_id: task_run_of(id),
                 name: summary.name.clone(),
                 state,
                 sent_at: summary.sent_at,
@@ -646,7 +646,7 @@ pub(crate) fn run_summary_of(summary: &PublicRunSummary) -> RunSummary {
                 },
             };
             RunSummary::Workflow(WorkflowRunSummary {
-                run,
+                run_id: run,
                 form,
                 name: summary.name.clone(),
                 workflow_version: version,

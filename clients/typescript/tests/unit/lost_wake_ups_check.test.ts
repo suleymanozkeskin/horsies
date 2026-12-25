@@ -48,7 +48,7 @@ function wakeUpLoss(runId: WorkflowRunId, worker: WorkerId, generation: number):
     at: endedAt,
     event: {
       kind: "WAKE_UP_ENDED_EVENT",
-      run: runId,
+      runId: runId,
       worker,
       generation,
       beganAt,

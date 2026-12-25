@@ -95,7 +95,7 @@ async def fault_l49_payload(attempt: horsies.AsyncAttempt, payload: dict[str, An
         run_id,
         f'{case_id}_started.json',
         {
-            'task_id': db_uuid_of(attempt.run),
+            'task_id': db_uuid_of(attempt.run_id),
             'case_id': case_id,
             'gate_name': gate_name,
             'attempt': attempt.number,
@@ -125,7 +125,7 @@ async def fault_l49_payload(attempt: horsies.AsyncAttempt, payload: dict[str, An
         run_id,
         f'{case_id}_returning.json',
         {
-            'task_id': db_uuid_of(attempt.run),
+            'task_id': db_uuid_of(attempt.run_id),
             'case_id': case_id,
             'worker_host': socket.gethostname(),
             'ts_wall': time.time(),
@@ -156,7 +156,7 @@ def fault_l49_payload_isolated(attempt: horsies.Attempt, payload: dict[str, Any]
         run_id,
         f'{case_id}_started.json',
         {
-            'task_id': db_uuid_of(attempt.run),
+            'task_id': db_uuid_of(attempt.run_id),
             'case_id': case_id,
             'gate_name': gate_name,
             'attempt': attempt.number,
@@ -186,7 +186,7 @@ def fault_l49_payload_isolated(attempt: horsies.Attempt, payload: dict[str, Any]
         run_id,
         f'{case_id}_returning.json',
         {
-            'task_id': db_uuid_of(attempt.run),
+            'task_id': db_uuid_of(attempt.run_id),
             'case_id': case_id,
             'worker_host': socket.gethostname(),
             'ts_wall': time.time(),
@@ -277,7 +277,7 @@ def build_l49_worker_app(
             _append_jsonl(
                 L49_COMPLETED_EVENTS_FILE,
                 {
-                    'task_id': db_uuid_of(event.run),
+                    'task_id': db_uuid_of(event.run_id),
                     'end': event.end.value,
                     'worker_host': socket.gethostname(),
                     'ts_wall': time.time(),

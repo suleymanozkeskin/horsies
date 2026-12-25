@@ -236,10 +236,10 @@ async def run_settlement(scenario: Scenario, mode: Mode) -> None:
             await inv.check_signals_once(app, children[name], [])
         await inv.check_origin(app, root, horsies.SentByCaller())
         for name, child in children.items():
-            await inv.check_origin(app, child, horsies.SentByRun(run=root.id, step=CHILD_STEP[name]))
-        await inv.check_origin(app, settle_run, horsies.SentByRun(run=children['a1'].id, step=1))
-        await inv.check_origin(app, flaky_run, horsies.SentByRun(run=children['a3'].id, step=1))
+            await inv.check_origin(app, child, horsies.SentByRun(run_id=root.id, step=CHILD_STEP[name]))
+        await inv.check_origin(app, settle_run, horsies.SentByRun(run_id=children['a1'].id, step=1))
+        await inv.check_origin(app, flaky_run, horsies.SentByRun(run_id=children['a3'].id, step=1))
         for name in LEDGERS:
             node_run = await child_run(app, children[name], 'check', prog.ledger_step, what=f'the run of the node of {name}')
-            await inv.check_origin(app, node_run, horsies.SentByRun(run=children[name].id, step=1))
+            await inv.check_origin(app, node_run, horsies.SentByRun(run_id=children[name].id, step=1))
         await inv.check_no_stuck_run(app)

@@ -286,7 +286,7 @@ export function stepWithNoRunHasNoRun(run: StepRun): TaskRunId | WorkflowRunId {
     // @ts-expect-error NEG v10-30: a run read on a step kind that has no run; the run exists only in `StepHasRun`.
     return run.run;
   }
-  return run.run;
+  return run.runId;
 }
 
 export function runNotMadeYetHasNoRun(run: OpenStepRun): TaskRunId | WorkflowRunId | undefined {
@@ -294,7 +294,7 @@ export function runNotMadeYetHasNoRun(run: OpenStepRun): TaskRunId | WorkflowRun
     // @ts-expect-error NEG v10-31: a run read on a step whose run is not made yet; the run exists only in `StepHasRun`.
     return run.run;
   }
-  return run.kind === "RUN" ? run.run : undefined;
+  return run.kind === "RUN" ? run.runId : undefined;
 }
 
 export const returnsUnkeyedMaybeBody = implement(notify, async (attempt, input): Promise<TaskResult<null>> => {

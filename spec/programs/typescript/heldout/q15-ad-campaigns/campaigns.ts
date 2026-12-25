@@ -416,7 +416,7 @@ async function readEntriesOfRole(
       case "FOUND":
         for (const summary of pageRes.value.items) {
           entries.push({
-            runId: summary.run.toText(),
+            runId: summary.runId.toText(),
             state: stateText(summary.state),
             sentAt: summary.sentAt,
             approximateSlot: role === "HOLDS_PLACE" ? "HOLDER" : "WAITER",

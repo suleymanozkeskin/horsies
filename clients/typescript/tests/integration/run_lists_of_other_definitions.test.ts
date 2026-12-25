@@ -104,7 +104,7 @@ test("the run lists show a workflow run that the app does not define", { timeout
           assert.ok(listed.kind === "FOUND", listed.kind);
 
           for (const item of listed.value.items) {
-            forms.set(item.run.toText(), item.form);
+            forms.set(item.runId.toText(), item.form);
           }
         }
 
@@ -121,7 +121,7 @@ test("the run lists show a workflow run that the app does not define", { timeout
         const holders = await app.limits.listRuns("list_other_limit", { pageSize: 10 });
 
         assert.ok(holders.kind === "FOUND", holders.kind);
-        assert.equal(holders.value.items.find((item) => item.run.toText() === durable.run.id.toText())?.form, "DURABLE_FUNCTION");
+        assert.equal(holders.value.items.find((item) => item.runId.toText() === durable.run.id.toText())?.form, "DURABLE_FUNCTION");
       } finally {
         await app.close();
       }

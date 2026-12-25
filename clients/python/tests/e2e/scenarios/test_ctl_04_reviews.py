@@ -165,11 +165,11 @@ async def test_ctl_04_task_cancel_scopes_on_runs_that_a_durable_function_made(sc
         assert isinstance(hook_cancel, horsies.Applied), hook_cancel
         await wait_cancelled(app, archive_ref, subject='archive_case')
         assert await inv.attempts(app, archive_ref) == (), 'the cancelled hook run has an attempt'
-        await inv.check_origin(app, archive_ref, horsies.EndHookOf(run=root.id, step=None))
+        await inv.check_origin(app, archive_ref, horsies.EndHookOf(run_id=root.id, step=None))
 
         # lineage, effects_once, outcome_everywhere (fresh app), no_stuck_run.
         await inv.check_origin(app, root, horsies.SentByCaller())
-        await inv.check_origin(app, notify_ref, horsies.SentByRun(run=root.id, step=1))
+        await inv.check_origin(app, notify_ref, horsies.SentByRun(run_id=root.id, step=1))
         fresh_reads: list[tuple[Any, object]] = [(root, end), *extra_reads]
         for ref in (notify_ref, archive_ref):
             waited = await app.wait(ref, max_wait=timedelta(0))

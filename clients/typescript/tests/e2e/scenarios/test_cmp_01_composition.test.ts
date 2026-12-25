@@ -347,7 +347,7 @@ describe("CMP-01 a graph of durable orders packing through child graphs survives
 
           const packGAttempts = await invariants.attempts(
             app,
-            prog.packItem.ref(packGFacts.run.run as H.TaskRunId),
+            prog.packItem.ref(packGFacts.run.runId as H.TaskRunId),
           );
 
           assert.equal(packGAttempts.length, 1, JSON.stringify(packGAttempts));
@@ -480,7 +480,7 @@ describe("CMP-01 a graph of durable orders packing through child graphs survives
             if (nodeStep.kind === "FOUND") {
               await invariants.checkOrigin(app, run, {
                 kind: "SENT_BY_RUN",
-                run: root.id,
+                runId: root.id,
                 step: nodeStep.value.facts.number,
               });
             }

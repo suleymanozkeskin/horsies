@@ -159,10 +159,10 @@ async def run_fleet(scenario: Scenario, mode: Mode, *, supervisor_signals: bool,
         fed = await feed_since(app, 'ctl06', feed_start)
         for run in (root, sweeper, listener, idler):
             for kind in (horsies.WorkflowRunStateChangedEvent, horsies.CommandAppliedEvent, horsies.EndRequestedEvent):
-                in_feed = [e for e in fed if isinstance(e, kind) and e.run == run.id]
+                in_feed = [e for e in fed if isinstance(e, kind) and e.run_id == run.id]
                 # guarantee: E11p
                 assert in_feed == inv.events_of(await inv.history(app, run), kind), (run.id, kind.__name__, in_feed)
-        end_requests = [e.run for e in fed if isinstance(e, horsies.EndRequestedEvent)]
+        end_requests = [e.run_id for e in fed if isinstance(e, horsies.EndRequestedEvent)]
         # guarantee: E11p
         assert end_requests == [idler.id], end_requests
 
@@ -183,7 +183,7 @@ async def run_fleet(scenario: Scenario, mode: Mode, *, supervisor_signals: bool,
         assert len(lost) == 1, f'the supervisor lost {len(lost)} wake-ups, expected 1: {lost}'
         await inv.check_lost_wake_ups(app, root, killed_worker, require_loss=True)
         hold_step = next(s for s in await inv.steps(app, listener) if s.kind is horsies.StepKind.TASK)
-        hold_run = prog.hold.ref(hold_step.run.run)
+        hold_run = prog.hold.ref(hold_step.run.run_id)
         attempts = await inv.attempts(app, hold_run)
         assert len(attempts) == 2, attempts
         assert inv.check_lost_then_retried(
@@ -202,14 +202,14 @@ async def run_fleet(scenario: Scenario, mode: Mode, *, supervisor_signals: bool,
         assert isinstance(checkpoint_read, horsies.Found)
         checkpoint_run = prog.checkpoint.ref(inv.task_run_id_of_step(checkpoint_read.value.facts))
         task_origins = {
-            ('tidy', SWEEPER): (tidy_run, horsies.SentByRun(run=sweeper.id, step=tidy_step.number)),
+            ('tidy', SWEEPER): (tidy_run, horsies.SentByRun(run_id=sweeper.id, step=tidy_step.number)),
             ('checkpoint', LABEL): (
                 checkpoint_run,
-                horsies.SentByRun(run=root.id, step=checkpoint_steps[0].number),
+                horsies.SentByRun(run_id=root.id, step=checkpoint_steps[0].number),
             ),
             ('hold', LISTENER): (
                 hold_run,
-                horsies.SentByRun(run=listener.id, step=hold_step.number),
+                horsies.SentByRun(run_id=listener.id, step=hold_step.number),
             ),
         }
         for run, origin in task_origins.values():
@@ -226,7 +226,7 @@ async def run_fleet(scenario: Scenario, mode: Mode, *, supervisor_signals: bool,
         )
         await inv.check_origin(app, root, horsies.SentByCaller())
         for role, member in (('sweeper', sweeper), ('listener', listener), ('idler', idler)):
-            await inv.check_origin(app, member, horsies.SentByRun(run=root.id, step=MEMBER_STEP_NUMBERS[role]))
+            await inv.check_origin(app, member, horsies.SentByRun(run_id=root.id, step=MEMBER_STEP_NUMBERS[role]))
         await check_fresh_app_reads(
             prog.definitions, url,
             [(root, end), (sweeper, swept), (listener, listener_waited), (idler, idler_waited)],

@@ -501,7 +501,7 @@ pub fn check_one_start_and_one_end_per_run(
     let mut end_list: Vec<(RunId, usize)> = Vec::new();
     for (index, item) in events.iter().enumerate() {
         match &item.event {
-            FeedEvent::TaskRun(TaskRunEvent::Sent { run, .. }) => {
+            FeedEvent::TaskRun(TaskRunEvent::Sent { run_id: run, .. }) => {
                 let key = RunId::Task(run.clone());
                 assert!(
                     !start_list.iter().any(|(seen, _)| *seen == key),
@@ -509,7 +509,7 @@ pub fn check_one_start_and_one_end_per_run(
                 );
                 start_list.push((key, index));
             }
-            FeedEvent::WorkflowRun(WorkflowRunEvent::Started { run, .. }) => {
+            FeedEvent::WorkflowRun(WorkflowRunEvent::Started { run_id: run, .. }) => {
                 let key = RunId::Workflow(run.clone());
                 assert!(
                     !start_list.iter().any(|(seen, _)| *seen == key),
@@ -517,7 +517,7 @@ pub fn check_one_start_and_one_end_per_run(
                 );
                 start_list.push((key, index));
             }
-            FeedEvent::TaskRun(TaskRunEvent::Ended { run, .. }) => {
+            FeedEvent::TaskRun(TaskRunEvent::Ended { run_id: run, .. }) => {
                 let key = RunId::Task(run.clone());
                 assert!(
                     !end_list.iter().any(|(seen, _)| *seen == key),
@@ -525,7 +525,7 @@ pub fn check_one_start_and_one_end_per_run(
                 );
                 end_list.push((key, index));
             }
-            FeedEvent::WorkflowRun(WorkflowRunEvent::Ended { run, .. }) => {
+            FeedEvent::WorkflowRun(WorkflowRunEvent::Ended { run_id: run, .. }) => {
                 let key = RunId::Workflow(run.clone());
                 assert!(
                     !end_list.iter().any(|(seen, _)| *seen == key),
@@ -590,27 +590,27 @@ pub fn feed_event_type_name(event: &FeedEvent) -> &'static str {
 pub fn feed_event_run_text(event: &FeedEvent) -> Option<String> {
     match event {
         FeedEvent::TaskRun(task) => Some(match task {
-            TaskRunEvent::Sent { run, .. }
-            | TaskRunEvent::Ended { run, .. }
-            | TaskRunEvent::AttemptSuperseded { run, .. } => run.to_string(),
+            TaskRunEvent::Sent { run_id: run, .. }
+            | TaskRunEvent::Ended { run_id: run, .. }
+            | TaskRunEvent::AttemptSuperseded { run_id: run, .. } => run.to_string(),
         }),
         FeedEvent::WorkflowRun(workflow) => Some(match workflow {
-            WorkflowRunEvent::Started { run, .. }
-            | WorkflowRunEvent::Ended { run, .. }
-            | WorkflowRunEvent::SignalAccepted { run, .. }
-            | WorkflowRunEvent::SignalConsumed { run, .. }
-            | WorkflowRunEvent::SignalNotConsumedAtEnd { run, .. }
-            | WorkflowRunEvent::WakeUpEnded { run, .. }
-            | WorkflowRunEvent::StateChanged { run, .. }
-            | WorkflowRunEvent::Quarantined { run, .. }
-            | WorkflowRunEvent::CommandApplied { run, .. }
-            | WorkflowRunEvent::EndRequested { run, .. }
-            | WorkflowRunEvent::EndHookNotStarted { run, .. }
-            | WorkflowRunEvent::StepRecorded { run, .. }
-            | WorkflowRunEvent::ChildStepReleased { run, .. }
-            | WorkflowRunEvent::DuplicateInboxItemDropped { run, .. }
-            | WorkflowRunEvent::VersionMoved { run, .. }
-            | WorkflowRunEvent::VersionMoveRefused { run, .. } => run.to_string(),
+            WorkflowRunEvent::Started { run_id: run, .. }
+            | WorkflowRunEvent::Ended { run_id: run, .. }
+            | WorkflowRunEvent::SignalAccepted { run_id: run, .. }
+            | WorkflowRunEvent::SignalConsumed { run_id: run, .. }
+            | WorkflowRunEvent::SignalNotConsumedAtEnd { run_id: run, .. }
+            | WorkflowRunEvent::WakeUpEnded { run_id: run, .. }
+            | WorkflowRunEvent::StateChanged { run_id: run, .. }
+            | WorkflowRunEvent::Quarantined { run_id: run, .. }
+            | WorkflowRunEvent::CommandApplied { run_id: run, .. }
+            | WorkflowRunEvent::EndRequested { run_id: run, .. }
+            | WorkflowRunEvent::EndHookNotStarted { run_id: run, .. }
+            | WorkflowRunEvent::StepRecorded { run_id: run, .. }
+            | WorkflowRunEvent::ChildStepReleased { run_id: run, .. }
+            | WorkflowRunEvent::DuplicateInboxItemDropped { run_id: run, .. }
+            | WorkflowRunEvent::VersionMoved { run_id: run, .. }
+            | WorkflowRunEvent::VersionMoveRefused { run_id: run, .. } => run.to_string(),
         }),
         FeedEvent::ChildProcessIncident { .. }
         | FeedEvent::ScheduleFireRefused { .. }

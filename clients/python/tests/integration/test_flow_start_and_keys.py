@@ -175,8 +175,8 @@ async def test_the_task_run_of_each_node_is_made_when_the_node_starts_and_the_de
         task_states = []
         for step in (first, second):
             assert isinstance(step.facts, horsies.StepEnded) and isinstance(step.facts.run, horsies.StepHasRun)
-            assert isinstance(step.facts.run.run, horsies.TaskRunId)
-            found = await runtime.app.state(horsies.TaskRunRef.of_id(step.facts.run.run))
+            assert isinstance(step.facts.run.run_id, horsies.TaskRunId)
+            found = await runtime.app.state(horsies.TaskRunRef.of_id(step.facts.run.run_id))
             assert isinstance(found, horsies.Found), found
             task_states.append(found.value)
     assert task_states[0].sent_at >= before - timedelta(seconds=1)
@@ -326,8 +326,8 @@ async def test_the_node_tasks_of_a_graph_use_the_retry_policy_of_their_task_for_
         for name in ('root', 'later'):
             step = await node_of(runtime, run, name, _flaky)
             assert isinstance(step.facts, horsies.StepEnded) and isinstance(step.facts.run, horsies.StepHasRun), step
-            assert isinstance(step.facts.run.run, horsies.TaskRunId)
-            found = await runtime.app.attempts(horsies.TaskRunRef.of_id(step.facts.run.run))
+            assert isinstance(step.facts.run.run_id, horsies.TaskRunId)
+            found = await runtime.app.attempts(horsies.TaskRunRef.of_id(step.facts.run.run_id))
             assert isinstance(found, horsies.Found), found
             attempts.append([a.number for a in found.value])
     assert attempts == [[1, 2, 3], [1, 2, 3]]
@@ -342,8 +342,8 @@ async def test_the_deadline_that_a_node_names_is_the_deadline_of_its_task_run(db
         await run_idle(runtime)
         step = await node_of(runtime, run, 'only', ok_task)
         assert isinstance(step.facts, horsies.StepEnded) and isinstance(step.facts.run, horsies.StepHasRun), step
-        assert isinstance(step.facts.run.run, horsies.TaskRunId)
-        found = await runtime.app.state(horsies.TaskRunRef.of_id(step.facts.run.run))
+        assert isinstance(step.facts.run.run_id, horsies.TaskRunId)
+        found = await runtime.app.state(horsies.TaskRunRef.of_id(step.facts.run.run_id))
         assert isinstance(found, horsies.Found), found
     state = found.value
     assert state.deadline is not None
