@@ -90,7 +90,7 @@ async function listFailed(app: Horsies): Promise<readonly RunSummary[]> {
     case "FOUND":
       return listed.value.items;
     case "NOT_READ":
-      return [];
+      throw new Error(`list not read: ${listed.reason.code}`);
     default:
       return listed satisfies never;
   }
@@ -252,8 +252,8 @@ It needs an app from `Horsies.create`: the app of a test runtime has no web UI (
 
 ## Telemetry
 
-`telemetry: { logs: "JSON", metricsPort: 9464, otlpTraceEndpoint: "http://collector:4318/v1/traces" }` goes in `Horsies.create(..., { telemetry })`.
-Logs are text by default. A worker and its child processes write the records of INFO and above to stderr, and a process that only sends writes WARNING and above. `configureLogging({ levels, sink })` sets other thresholds and a sink function; call it where the program loads. The metrics port binds on localhost only: run the scraper and each probe (`curl http://localhost:9464/livez`) beside the worker, in the same container or pod. A task attempt runs inside a span; the `traceId` of a run is captured from the active OpenTelemetry span at the send (it needs the optional peer `@opentelemetry/api`).
+`telemetry: { logs: "JSON", metrics: { port: 9464 }, otlpTraceEndpoint: "http://collector:4318/v1/traces" }` goes in `Horsies.create(..., { telemetry })`.
+Logs are text by default. A worker and its child processes write the records of INFO and above to stderr, and a process that only sends writes WARNING and above. `configureLogging({ levels, sink })` sets other thresholds and a sink function; call it where the program loads. The metrics endpoint listens on `localhost` by default: only the same container or pod reaches it. For a Prometheus on another host or a Kubernetes `httpGet` probe (`/livez`, `/readyz`), give the host: `metrics: { port: 9464, host: "0.0.0.0" }`. The endpoint has no authentication. A task attempt runs inside a span; the `traceId` of a run is captured from the active OpenTelemetry span at the send (it needs the optional peer `@opentelemetry/api`).
 `app.ops.onNotice(handler)` and the feed carry run events for your own metrics.
 
 ## Run it on the test runtime

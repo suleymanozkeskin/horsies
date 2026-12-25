@@ -19,7 +19,7 @@ use crate::broker::PoolProfile;
 use crate::client::SchedulerSettings;
 use crate::client::{
     CallGiveUp, ClientConfig, ClientConfigData, ConnectInputs, Connected, ConnectedScope,
-    HostLoopOnThread, LogFormat, MetricsPort, OtlpEndpoint, TelemetrySettings, WorkerChoice,
+    HostLoopOnThread, LogFormat, MetricsEndpoint, OtlpEndpoint, TelemetrySettings, WorkerChoice,
 };
 use crate::core::config::app_databases::AppDatabases;
 use crate::core::history::rerun::caller::OwedAtCommit;
@@ -150,7 +150,7 @@ fn checked_with_telemetry(
         scheduler: SchedulerSettings::NoScheduler,
         telemetry: TelemetrySettings {
             logs: LogFormat::Text,
-            metrics: MetricsPort::Off,
+            metrics: MetricsEndpoint::NoMetricsEndpoint,
             otlp_trace,
         },
         codec: AppCodec::PlainValues,

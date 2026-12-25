@@ -39,6 +39,34 @@ class ReleaseBatchSummary:
 
 
 @dataclass(frozen=True)
+class ReleaseLeaderSent:
+    run_id: str
+
+
+@dataclass(frozen=True)
+class ReleaseLeaderKeyTaken:
+    """The key of this release names a run that another request made."""
+
+    run_id: str
+
+
+@dataclass(frozen=True)
+class ReleaseLeaderRefused:
+    code: str
+    detail: str
+
+
+@dataclass(frozen=True)
+class ReleaseLeaderMaybeSent:
+    """The reply was lost on every try: the leader may run. The same call again is safe, because the key names it."""
+
+
+type ReleaseLeaderStart = (
+    ReleaseLeaderSent | ReleaseLeaderKeyTaken | ReleaseLeaderRefused | ReleaseLeaderMaybeSent
+)
+
+
+@dataclass(frozen=True)
 class SaleCommittedDeferred:
     sale_id: str
     deferred_token: str

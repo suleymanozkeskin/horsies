@@ -9,6 +9,8 @@
 //      the action layer must be able to tell the two apart.
 
 import { uiConfig } from '@/lib/config';
+import { refusalOf } from '@/lib/refusal';
+import type { ErrorBody } from '@/types/api';
 
 /** A query value. Arrays serialize as repeated keys; null/undefined are dropped. */
 export type QueryValue = string | number | boolean | string[] | null | undefined;
@@ -22,17 +24,21 @@ export class ApiError extends Error {
   readonly code: string | null;
   /** Human-readable `detail` from the body, else null. */
   readonly detail: string | null;
+  /** The whole refusal, when the answer is of this server, else null. */
+  readonly refusal: ErrorBody | null;
 
   constructor(args: {
     status: number;
     code: string | null;
     detail: string | null;
+    refusal?: ErrorBody | null;
   }) {
     super(args.detail ?? args.code ?? `HTTP ${args.status}`);
     this.name = 'ApiError';
     this.status = args.status;
     this.code = args.code;
     this.detail = args.detail;
+    this.refusal = args.refusal ?? null;
   }
 }
 
@@ -69,13 +75,14 @@ export function serializeParams(params: QueryParams): string {
   return query === '' ? '' : `?${query}`;
 }
 
-/** Pull `{code, current_status, detail}` out of an error body, tolerating any shape. */
+/** The code, the detail and the refusal of an error body of any shape. */
 function parseErrorBody(body: unknown): {
   code: string | null;
   detail: string | null;
+  refusal: ErrorBody | null;
 } {
   if (body === null || typeof body !== 'object') {
-    return { code: null, detail: null };
+    return { code: null, detail: null, refusal: null };
   }
   const record = body as Record<string, unknown>;
   const detail = record.detail;
@@ -83,6 +90,7 @@ function parseErrorBody(body: unknown): {
   return {
     code: typeof code === 'string' ? code : null,
     detail: typeof detail === 'string' ? detail : null,
+    refusal: refusalOf(body),
   };
 }
 

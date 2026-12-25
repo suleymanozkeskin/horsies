@@ -21,7 +21,7 @@ Give the full URL of the OTLP/HTTP traces route of your Collector or backend. `a
 import os
 from datetime import timedelta
 
-from horsies import AsyncHorsies, Database, Err, Ok, SharedAsyncProcesses, Telemetry, Worker
+from horsies import AsyncHorsies, Database, Err, MetricsEndpoint, Ok, SharedAsyncProcesses, Telemetry, Worker
 
 from tasks import DEFINITIONS
 
@@ -31,7 +31,7 @@ WORKER = Worker(
 )
 
 TELEMETRY = Telemetry(
-    metrics_port=9464,
+    metrics=MetricsEndpoint(port=9464),
     otlp_trace_endpoint="http://localhost:4318/v1/traces",
 )
 
@@ -74,6 +74,7 @@ check passed: 2 definitions, 0 builders
 [DEFAULT] retry (task explode): none (at most one attempt)
 [DEFAULT] retention (task explode): 7 days
 [DEFAULT] cancel_grace (task explode): 5 s
+[WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
 horsies_worker_memory_rss_bytes{process="handler_child"} 82608128
 ```
 
