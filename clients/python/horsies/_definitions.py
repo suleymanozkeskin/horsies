@@ -1377,6 +1377,7 @@ def task(
     output one attempt stores.
 
     Declares an isolated task. `on_stop_request` (`KILL_AFTER_GRACE` by default) is only for an isolated task.
+    `output_limit` (1 GiB by default) is how much live output one attempt stores.
     """
     queue_is_set = queue is not _NOT_SET
     retry_is_set = retry is not _NOT_SET and retry is not None
