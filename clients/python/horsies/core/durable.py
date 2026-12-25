@@ -1695,6 +1695,7 @@ class DurableContextEngine:
         workflow: WorkflowDefinition,
         input_val: object,
         deadline: timedelta | None,
+        priority: int | None,
         end_hooks: Sequence[EndHook],
         among: Sequence[WorkflowDefinition] | None,
     ) -> tuple[bytes, bytes]:
@@ -1707,7 +1708,7 @@ class DurableContextEngine:
             workflow_name=workflow.name,
             version=workflow.version,
             plain_input=encoded_or_defect(input_val, 'ctx.run_child', 'the step input', declared=workflow._input_type),
-            priority_override=None,
+            priority_override=priority,
             when_parent_ends='CANCEL',
             limit_key=_step_limit_key(workflow._run_limit, input_val, 'ctx.run_child'),
             end_hooks=_encode_hooks_for(
@@ -1729,6 +1730,7 @@ class DurableContextEngine:
         input_val: object,
         when_parent_ends: ChildAtParentEnd,
         deadline: timedelta | None,
+        priority: int | None,
         end_hooks: Sequence[EndHook],
         among: Sequence[WorkflowDefinition] | None,
     ) -> tuple[bytes, bytes]:
@@ -1741,7 +1743,7 @@ class DurableContextEngine:
             workflow_name=workflow.name,
             version=workflow.version,
             plain_input=encoded_or_defect(input_val, 'ctx.start_child', 'the step input', declared=workflow._input_type),
-            priority_override=None,
+            priority_override=priority,
             when_parent_ends=when_parent_ends.value,
             limit_key=_step_limit_key(workflow._run_limit, input_val, 'ctx.start_child'),
             end_hooks=_encode_hooks_for(
