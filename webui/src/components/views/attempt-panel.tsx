@@ -164,8 +164,8 @@ export function outputCutWords(lastChunk: number): { words: string; hint: string
 function OutputCutMark({ lastChunk }: { lastChunk: number }): ReactNode {
   const { words, hint } = outputCutWords(lastChunk);
   return (
-    <Hint text={hint} className="ml-11 inline-flex items-center gap-1 text-warning-dark">
-      <Scissors className="size-3 shrink-0" aria-hidden />
+    <Hint text={hint} className="ml-11 inline-flex items-center gap-1">
+      <Scissors className="size-3 shrink-0" style={{ color: 'var(--warning)' }} aria-hidden />
       {words}
     </Hint>
   );
