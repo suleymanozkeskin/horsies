@@ -265,16 +265,22 @@ export type InvalidCallCode =
  * `UNHANDLED_FAILED_OUTCOME`: the body never looked at a failed outcome of one of its calls.
  * `FAILED_OUTCOME_RETURNED`: the body returned the failed outcome of one of its calls.
  * `UNHANDLED_MAYBE_OUTCOME`: the body never looked at a Maybe outcome of one of its calls (the write may have
- * happened). No retry takes it; `create` refuses a `Retry.on` that names it (`RETRY_ON_UNHANDLED_MAYBE_OUTCOME`). */
+ * happened). No retry takes it; `create` refuses a `Retry.on` that names it (`RETRY_ON_UNHANDLED_MAYBE_OUTCOME`).
+ * `RESULT_DOES_NOT_READ_BACK`: the stored form of the returned value reads back as another value. The Python client
+ * gives it; nothing is stored.
+ * `TASK_STUCK_AFTER_RETURN`: the body returned, and the encode and the send of its result made no progress, so the
+ * worker ended the child process. A retry runs a body again that had returned: `Retry.on` must name this code. */
 export type BuiltInCode =
   | "UNHANDLED_EXCEPTION"
   | "RETURN_TYPE_MISMATCH"
   | "RETURN_NOT_A_TASK_RESULT"
+  | "RESULT_DOES_NOT_READ_BACK"
   | "STORED_INPUT_UNREADABLE"
   | "TASK_RUN_RECORD_UNREADABLE"
   | "RESULT_TOO_LARGE"
   | "TASK_TIMEOUT"
   | "TASK_STUCK"
+  | "TASK_STUCK_AFTER_RETURN"
   | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT"
   | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE"
   | "STEP_TRANSACTION_ABORTED"

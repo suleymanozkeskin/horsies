@@ -80,7 +80,8 @@ use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::TestDatabase;
 use crate::worker::claim_pass::{begin_claimed_ahead, ClaimedAheadAttempt, ReadAttempt};
 use crate::worker::probation::{
-    classify_child_exit, record_child_process_incident, ChildExitTrigger, ChildOccupantFacts,
+    classify_child_exit, record_child_process_incident, AttemptStuck, ChildExitTrigger,
+    ChildOccupantFacts,
 };
 use crate::worker::relay::{
     apply_outbox_row_to_horsies, fetch_app_outbox_page, relay_app_outbox, PassPosition,
@@ -1775,7 +1776,7 @@ async fn fault_solo_at_once_shared_child_death_and_reused_fresh_process_confirma
             attempt: 1,
             max_attempts: 3,
             current_suspect_count: 0,
-            is_stuck: false,
+            stuck: AttemptStuck::NotStuck,
             is_stop_requested: false,
             own_timeout_passed: false,
         },
@@ -1786,7 +1787,7 @@ async fn fault_solo_at_once_shared_child_death_and_reused_fresh_process_confirma
             attempt: 1,
             max_attempts: 3,
             current_suspect_count: 0,
-            is_stuck: false,
+            stuck: AttemptStuck::NotStuck,
             is_stop_requested: false,
             own_timeout_passed: false,
         },
@@ -1797,7 +1798,7 @@ async fn fault_solo_at_once_shared_child_death_and_reused_fresh_process_confirma
             attempt: 1,
             max_attempts: 3,
             current_suspect_count: 0,
-            is_stuck: false,
+            stuck: AttemptStuck::NotStuck,
             is_stop_requested: false,
             own_timeout_passed: false,
         },
@@ -1978,7 +1979,7 @@ async fn fault_solo_at_once_shared_child_death_and_reused_fresh_process_confirma
             attempt: 2,
             max_attempts: 3,
             current_suspect_count: 1,
-            is_stuck: false,
+            stuck: AttemptStuck::NotStuck,
             is_stop_requested: false,
             own_timeout_passed: false,
         }],
@@ -2091,7 +2092,7 @@ async fn fault_solo_at_once_shared_child_death_and_reused_fresh_process_confirma
             attempt: 3,
             max_attempts: 3,
             current_suspect_count: 2,
-            is_stuck: false,
+            stuck: AttemptStuck::NotStuck,
             is_stop_requested: false,
             own_timeout_passed: false,
         }],
@@ -3587,7 +3588,7 @@ async fn fault_a_coordinator_end_held_for_t_self_stops_the_worker_by_the_livenes
 fn shared_occupant(
     fence: &AttemptFence,
     task_name_id: i32,
-    is_stuck: bool,
+    stuck: AttemptStuck,
     own_timeout_passed: bool,
 ) -> ChildOccupantFacts {
     ChildOccupantFacts {
@@ -3597,7 +3598,7 @@ fn shared_occupant(
         attempt: fence.attempt,
         max_attempts: 1,
         current_suspect_count: 0,
-        is_stuck,
+        stuck,
         is_stop_requested: false,
         own_timeout_passed,
     }
@@ -3648,8 +3649,8 @@ async fn fault_an_attempt_past_its_timeout_at_a_draining_kill_ends_with_seat_end
         fences.push(fence);
     }
     let occupants = [
-        shared_occupant(&fences[0], task_name_id, false, true),
-        shared_occupant(&fences[1], task_name_id, true, true),
+        shared_occupant(&fences[0], task_name_id, AttemptStuck::NotStuck, true),
+        shared_occupant(&fences[1], task_name_id, AttemptStuck::InBody, true),
     ];
     let sigkill = ExitFacts::new(ChildProcessExitKind::OsSignal, Some(libc::SIGKILL)).unwrap();
     let classified = classify_child_exit(

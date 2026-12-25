@@ -20,8 +20,8 @@ use crate::core::task::{OperationalCode, TaskError};
 
 /// The end of a task body whose answer names the built-in code `code`.
 ///
-/// `RETURN_TYPE_MISMATCH`, `RETURN_NOT_A_TASK_RESULT` and
-/// `STORED_INPUT_UNREADABLE` end the attempt with that code and `message`.
+/// `RETURN_TYPE_MISMATCH`, `RETURN_NOT_A_TASK_RESULT`,
+/// `RESULT_DOES_NOT_READ_BACK` and `STORED_INPUT_UNREADABLE` end the attempt with that code and `message`.
 /// Any other built-in code ends it `UNHANDLED_EXCEPTION`, with a message that
 /// names the refused code: a body cannot claim an end that the core gives.
 /// Pure.
@@ -29,6 +29,7 @@ pub fn task_body_built_in_end(code: BuiltInCode, message: String) -> RawTaskResu
     match code {
         BuiltInCode::ReturnTypeMismatch
         | BuiltInCode::ReturnNotATaskResult
+        | BuiltInCode::ResultDoesNotReadBack
         | BuiltInCode::StoredInputUnreadable => {
             RawTaskResult::Err(TaskError::from_built_in_code(code, message))
         }
@@ -37,6 +38,7 @@ pub fn task_body_built_in_end(code: BuiltInCode, message: String) -> RawTaskResu
         | BuiltInCode::ResultTooLarge
         | BuiltInCode::TaskTimeout
         | BuiltInCode::TaskStuck
+        | BuiltInCode::TaskStuckAfterReturn
         | BuiltInCode::InlineStepStoppedByWakeUpTimeLimit
         | BuiltInCode::InlineStepStoppedByDatabaseFailure
         | BuiltInCode::StepTransactionAborted
@@ -89,10 +91,11 @@ mod tests {
     }
 
     #[test]
-    fn the_three_codes_that_a_client_judges_end_the_attempt_with_that_code() {
+    fn the_codes_that_a_client_judges_end_the_attempt_with_that_code() {
         for code in [
             BuiltInCode::ReturnTypeMismatch,
             BuiltInCode::ReturnNotATaskResult,
+            BuiltInCode::ResultDoesNotReadBack,
             BuiltInCode::StoredInputUnreadable,
         ] {
             let end = task_body_built_in_end(code, "why".to_owned());

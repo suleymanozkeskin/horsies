@@ -321,12 +321,19 @@ fn exited_occupant(occupants: &[ExitedOccupant], task_run_id: Uuid) -> &ExitedOc
 
 /// The stored error message of an exited child occupant: blocked-loop kills
 /// carry the culprit's holder location and blocked duration (or the neighbour
-/// message), while every other seat end stores the child loss detail.
+/// message), an occupant that was stuck after the return of its body says so,
+/// and every other seat end stores the child loss detail.
 fn child_exit_error_message(
     seat_end: SeatEndCode,
+    code: BuiltInCode,
     loss: &str,
     blocked_loop: Option<&BlockedLoopCause>,
 ) -> String {
+    if code == BuiltInCode::TaskStuckAfterReturn {
+        return format!(
+            "the body returned, and the encode and the send of its result made no progress; {loss}"
+        );
+    }
     match seat_end {
         SeatEndCode::BlockedSharedEventLoop => match blocked_loop {
             Some(cause) if !cause.location.as_str().is_empty() => format!(
@@ -1173,7 +1180,8 @@ impl WorkerCoordinator {
             },
             next_suspect_count: Some(i16::from(verdict.routing.next_suspect_count())),
         });
-        let error_message = child_exit_error_message(verdict.seat_end, loss, blocked_loop);
+        let error_message =
+            child_exit_error_message(verdict.seat_end, verdict.built_in_code, loss, blocked_loop);
         EndTaskRunItem::worker_failed(
             fence,
             attempt.retention_class_id,
@@ -1774,7 +1782,7 @@ mod tests {
     use crate::core::value_codec::CodecRoot;
     use crate::test_support::sql;
     use crate::test_support::task_send_fixture::TaskSendFixture;
-    use crate::worker::probation::BlockedLoopCulprit;
+    use crate::worker::probation::{AttemptStuck, BlockedLoopCulprit};
     use crate::worker::retry::read_stored_options;
 
     /// A wake-up whose begin or end write failed while the worker still
@@ -2068,7 +2076,7 @@ mod tests {
                 attempt: 1,
                 max_attempts: 3,
                 current_suspect_count: 0,
-                is_stuck: false,
+                stuck: AttemptStuck::NotStuck,
                 is_stop_requested: false,
                 own_timeout_passed: false,
             },
@@ -2079,7 +2087,7 @@ mod tests {
                 attempt: 1,
                 max_attempts: 3,
                 current_suspect_count: 0,
-                is_stuck: false,
+                stuck: AttemptStuck::NotStuck,
                 is_stop_requested: false,
                 own_timeout_passed: false,
             },
@@ -2831,7 +2839,7 @@ mod tests {
             attempt: attempt.attempt,
             max_attempts,
             current_suspect_count: 0,
-            is_stuck: false,
+            stuck: AttemptStuck::NotStuck,
             is_stop_requested: false,
             own_timeout_passed: false,
         };

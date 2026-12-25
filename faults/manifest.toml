@@ -625,6 +625,87 @@ cargo_target = "lib"
 note = "Wire-level post-commit TCP reset on parent batch begin reconciles AlreadyBegun cleanly with zero duplicate rows"
 
 [[entry]]
+cell = "unstarted-is-not-a-crash/refused-begin"
+guarantee = "unstarted-is-not-a-crash"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact worker::claim_hold_tests::an_attempt_whose_begin_is_refused_does_not_hold_back_the_tasks_claimed_with_it"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+note = "A begin that the database refuses for good (42501) gives its claim back alone; the attempt that was claimed with it begins in the same turn"
+
+[[entry]]
+cell = "unstarted-is-not-a-crash/refused-begin"
+guarantee = "unstarted-is-not-a-crash"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_task_processes_live.py::test_a_begin_that_the_database_refuses_is_not_charged_and_holds_back_no_other_task"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "A trigger refuses the begin of one task on a live worker, in each execution mode: the task is claimed again with no attempt charged, the tasks of the other modes complete, and the task completes in its first attempt when the refusal ends"
+
+[[entry]]
+cell = "unstarted-is-not-a-crash/refused-begin"
+guarantee = "unstarted-is-not-a-crash"
+client = "rust"
+runner = "cargo"
+id = "horsies-test-worker --exact a_begin_that_the_database_refuses_is_not_charged_and_holds_back_no_other_task_isolated"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "refused_begin_live"
+cargo_manifest = "clients/rust/tests/worker/Cargo.toml"
+
+[[entry]]
+cell = "unstarted-is-not-a-crash/refused-begin"
+guarantee = "unstarted-is-not-a-crash"
+client = "rust"
+runner = "cargo"
+id = "horsies-test-worker --exact a_begin_that_the_database_refuses_is_not_charged_and_holds_back_no_other_task_shared_async"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "refused_begin_live"
+cargo_manifest = "clients/rust/tests/worker/Cargo.toml"
+
+[[entry]]
+cell = "unstarted-is-not-a-crash/refused-begin"
+guarantee = "unstarted-is-not-a-crash"
+client = "rust"
+runner = "cargo"
+id = "horsies-test-worker --exact a_begin_that_the_database_refuses_is_not_charged_and_holds_back_no_other_task_shared_thread"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "refused_begin_live"
+cargo_manifest = "clients/rust/tests/worker/Cargo.toml"
+
+[[entry]]
+cell = "unstarted-is-not-a-crash/refused-begin"
+guarantee = "unstarted-is-not-a-crash"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/refused_begin_live.test.ts::a begin that the database refuses is not charged and holds back no other task [ISOLATED]"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "unstarted-is-not-a-crash/refused-begin"
+guarantee = "unstarted-is-not-a-crash"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/refused_begin_live.test.ts::a begin that the database refuses is not charged and holds back no other task [SHARED_ASYNC]"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "unstarted-is-not-a-crash/refused-begin"
+guarantee = "unstarted-is-not-a-crash"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/refused_begin_live.test.ts::a begin that the database refuses is not charged and holds back no other task [SHARED_THREAD]"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
 cell = "unstarted-is-not-a-crash/child-before-start"
 guarantee = "unstarted-is-not-a-crash"
 client = "python"

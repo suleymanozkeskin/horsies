@@ -1,6 +1,7 @@
 //! Pins of the retry rule.
 
 use super::*;
+use crate::catalog::BuiltInCode;
 
 /// A stored options text with this retry policy object.
 fn options_with_policy(policy: &str) -> String {
@@ -586,6 +587,30 @@ fn a_code_the_policy_does_not_list_is_not_admitted() {
             "{code:?}"
         );
     }
+}
+
+/// A body that returned runs again only when the policy names the code of its
+/// stuck end path: the codes of a timeout do not name it.
+#[test]
+fn a_policy_of_the_timeout_codes_does_not_run_a_returned_body_again() {
+    let policy = |codes: &str| {
+        StoredRetry::Policy(rule_of(&format!(
+            r#"{{"max_retries": 3, "intervals_micros": [1000000], "retry_for": [{codes}]}}"#
+        )))
+    };
+    let stuck_after_return = Some(BuiltInCode::TaskStuckAfterReturn.as_str());
+
+    let timeouts = policy(r#""TASK_TIMEOUT", "TASK_STUCK""#);
+    assert_eq!(
+        admit_retry(0, 3, &timeouts, stuck_after_return),
+        RetryAdmission::CodeNotListed
+    );
+
+    let by_name = policy(r#""TASK_STUCK_AFTER_RETURN""#);
+    assert!(matches!(
+        admit_retry(0, 3, &by_name, stuck_after_return),
+        RetryAdmission::Admitted(_)
+    ));
 }
 
 #[test]
