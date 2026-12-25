@@ -46,7 +46,7 @@ installation id: <id>
   = fix: Set `autovacuum_naptime` of the server to 1 s.
 ```
 
-The command exits with 2 when it prints a problem, with 1 when it prints findings only, and with 0 when it finds nothing.
+The command exits with 8 when it prints a problem, with 7 when it prints findings only, and with 0 when it finds nothing.
 
 | Code | Reads |
 |------|-------|

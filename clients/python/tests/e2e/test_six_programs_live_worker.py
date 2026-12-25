@@ -611,7 +611,7 @@ async def test_live_worker_cli_check_and_health(db_url: str) -> None:
                 timeout=30,
                 check=False,
             )
-            assert p_live.returncode in (0, 1, 2), f'live check unexpected exit: {p_live.returncode} {p_live.stderr}'
+            assert p_live.returncode in (0, 7, 8), f'live check unexpected exit: {p_live.returncode} {p_live.stderr}'
             if p_live.returncode != 0:
                 assert '(server):' in p_live.stderr, p_live.stderr
 

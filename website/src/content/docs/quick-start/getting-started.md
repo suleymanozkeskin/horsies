@@ -116,7 +116,7 @@ check passed: 1 definitions, 0 builders
 [DEFAULT] cancel_grace (task greet): 5 s
 ```
 
-`horsies check` validates the definitions without a database connection. The exit code is 0 for no finding, 1 for findings only, and 2 for a problem. `horsies check app:app --live` also reads the database and its server settings. A database with no schema gives the exit code 2 until a worker has installed the schema.
+`horsies check` validates the definitions without a database connection. The exit code is 0 for no finding, 7 for findings only, and 8 for a problem. `horsies check app:app --live` also reads the database and its server settings. A database with no schema gives the exit code 2 until a worker has installed the schema.
 
 ## 4. Run the Worker
 
