@@ -319,7 +319,7 @@ async def sleep_or_stop(attempt: AsyncAttempt, length: timedelta) -> StopRequest
 ```
 
 - The body returns the `StopRequested` value that it gets. Without the wait, a long sleep holds a draining worker until it ends, or until `shutdown_wait_limit`.
-- With no stop request, `wait_stop_request()` does not end. `asyncio.wait_for` cancels it at its timeout. When you make an asyncio task of the wait, cancel that task before the body returns: the attempt ends only after the tasks that its body started have ended.
+- With no stop request, the wait ends with the body: horsies cancels a wait that is open when the body returns. So an asyncio task that only waits for the request costs no `cancel_grace`.
 - A `def` body has no such wait. It sleeps in short parts, and it calls `attempt.stop_request()` between them.
 
 ## Cancel a Task Run

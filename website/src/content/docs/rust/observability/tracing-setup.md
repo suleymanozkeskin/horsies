@@ -16,7 +16,7 @@ use horsies::{Client, Config, Database, Definitions, LogFormat, MetricsEndpoint,
 pub fn build_app(database_url: &str) -> Result<Client, horsies::InvalidConfig> {
     let telemetry = Telemetry::new()
         .logs(LogFormat::Json)
-        .metrics(MetricsEndpoint::new(9464).host("0.0.0.0"))
+        .metrics(MetricsEndpoint::new(9464))
         .otlp_trace_endpoint("http://collector:4318/v1/traces");
     let config = Config::new(Database::new(database_url)).telemetry(telemetry);
     Client::create(Definitions::new(), config)

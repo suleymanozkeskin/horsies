@@ -74,9 +74,9 @@ class AsyncAttempt:
     def stop_request(self) -> StopRequested | NoStopRequest:
         """A stop request that reached this attempt; a `LEAVE_TO_BODY` task checks it."""
     async def wait_stop_request(self) -> StopRequested:
-        """Waits until a stop request reaches this attempt, and gives it; at once when one reached it before. With no stop
-        request the wait does not end: run it as an asyncio task beside the work, and cancel that task when the work is
-        done. An attempt ends only after the tasks that its body started have ended."""
+        """Waits until a stop request reaches this attempt, and gives it; at once when one reached it before. Run it as
+        an asyncio task beside the work. With no stop request the wait ends with the body: horsies cancels a wait that is
+        open when the body returns."""
     async def publish[V](self, published: PublishedValue[V], value: V) -> None:
         """No outcome: horsies records a failure, and the attempt goes on. Fenced by the claim of the attempt."""
     async def read_published[V](self, published: PublishedValue[V]) -> AttemptPublishedReadOutcome[V]:

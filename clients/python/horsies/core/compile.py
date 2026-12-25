@@ -583,7 +583,11 @@ def wrap_task_body(task: Task[Any, Any, Any], *, stand_in: Callable[..., Any] | 
                 decoded_in = decode_bytes(raw_input, in_tp)
                 if isinstance(decoded_in, Err):
                     return _stored_input_unreadable_end(decoded_in.error)
-                res = await fn(AsyncAttempt(core_attempt), decoded_in.value)
+                try:
+                    res = await fn(AsyncAttempt(core_attempt), decoded_in.value)
+                finally:
+                    # Before the coroutine ends: a wait that the body left open is then no work that the attempt waits for.
+                    core_attempt.end_stop_waits()
                 return _end_of_returned_body(core_attempt, res, ledger, ok_tp)
             except (Exception, KeyboardInterrupt, SystemExit) as exc:
                 log_raised(task_body(core_attempt), exc)

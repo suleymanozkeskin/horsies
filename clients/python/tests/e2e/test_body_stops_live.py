@@ -286,6 +286,25 @@ async def test_a_body_that_cancels_its_wait_for_a_stop_request_completes(
     assert out == horsies.Completed(1), out
 
 
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'task', [apps.shared_leaves_a_wait_open, apps.isolated_leaves_a_wait_open], ids=['shared', 'isolated']
+)
+async def test_a_wait_for_a_stop_request_that_a_body_leaves_open_costs_no_grace_and_no_child_process(
+    db_url: str, tmp_path: pathlib.Path, task: horsies.Task[apps.Trace, int, Never]
+) -> None:
+    trace = apps.Trace(path=str(tmp_path / 'lines'))
+    within = apps.LONG_GRACE.total_seconds() / 2
+    async with running_worker(_locator('stops_app'), db_url):
+        async with producer(apps.STOP_DEFS, db_url) as app:
+            await wait_for_live_worker(app)
+            first = await end(app, await sent(app, task, trace), seconds=within)
+            second = await end(app, await sent(app, task, trace), seconds=within)
+    assert isinstance(first, horsies.Completed) and isinstance(second, horsies.Completed), (first, second)
+    assert first.value == second.value, 'the child process was replaced after the first run'
+
+
 # --- what a library reads of the asyncio tasks of a body
 
 

@@ -464,9 +464,9 @@ class AsyncAttempt:
         return _parse_stop_request(self._core)
 
     async def wait_stop_request(self) -> StopRequested:
-        """Waits until a stop request reaches this attempt, and gives it; at once when one reached it before. With no stop
-                request the wait does not end: run it as an asyncio task beside the work, and cancel that task when the work is
-                done. An attempt ends only after the tasks that its body started have ended."""
+        """Waits until a stop request reaches this attempt, and gives it; at once when one reached it before. Run it as
+                an asyncio task beside the work. With no stop request the wait ends with the body: horsies cancels a wait that is
+                open when the body returns."""
         return _stop_requested_of(*await self._core.wait_stop_request_async())
 
     async def publish[V](self, published: PublishedValue[V], value: V) -> None:
