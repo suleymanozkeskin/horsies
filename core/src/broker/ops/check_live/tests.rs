@@ -1949,12 +1949,15 @@ async fn a_relay_without_its_listen_on_a_live_worker_is_app_database_relay_witho
     let without_listen = |findings: &[LiveFinding]| -> Vec<(i32, String)> {
         findings
             .iter()
-            .filter_map(|finding| match finding {
-                LiveFinding::AppDatabaseRelayWithoutListen {
+            .filter_map(|finding| {
+                let LiveFinding::AppDatabaseRelayWithoutListen {
                     worker_id,
                     database,
-                } => Some((*worker_id, database.clone())),
-                _ => None,
+                } = finding
+                else {
+                    return None;
+                };
+                Some((*worker_id, database.clone()))
             })
             .collect()
     };
