@@ -2,8 +2,9 @@
 //! kind 1) and a start batch (kind 6), as a held row on the horsies database
 //! or as an outbox row on a separate app database.
 //!
-//! A start takes the root start id lock and a key row that other writers can
-//! name, so it never runs in the caller's transaction: the call inserts one
+//! A keyed start takes the root start id lock and a key row that other writers
+//! can name, so it never runs in the caller's transaction (an unkeyed one does:
+//! `crate::workflow_engine::start_statement::inline`): the call inserts one
 //! held `horsies_caller_commands` row (state 1, the typed payload) and a
 //! doorbell notice for the relay, after it admits the id ranges of its new run
 //! ids (the shared range lock that a close tries and never waits for). The

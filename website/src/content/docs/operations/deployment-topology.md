@@ -28,7 +28,7 @@ The text and the code of this page name the Python forms.
 
 | Topology | Application write plus a send |
 |----------|-------------------------------|
-| The horsies schema in the application database | One transaction: `app.transaction(conn)`. `tx.now` writes an unkeyed send, send batch or rerun in your transaction. `tx.after_commit` holds every other call in the same database, and horsies applies it after your commit. |
+| The horsies schema in the application database | One transaction: `app.transaction(conn)`. `tx.now` writes a new run with no key (a send, a start, a batch of each, a rerun) in your transaction. `tx.after_commit` holds every other call in the same database, and horsies applies it after your commit. |
 | A separate horsies database, and an application database with an outbox | One transaction on the application database: `app.transaction(conn, database="name")`. It has only `tx.after_commit`: every call is held in the outbox and relayed by a worker after your commit. |
 | A separate horsies database, and no caller transaction | Two transactions on two databases. The application commits, and then the code sends. |
 

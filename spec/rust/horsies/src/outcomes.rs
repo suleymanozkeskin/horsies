@@ -482,6 +482,20 @@ pub struct BatchSentOnCommit<R> {
     pub runs: Vec<R>,
 }
 
+/// A start written in the caller's transaction. The run exists if and only if that transaction commits.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct StartedOnCommit<R> {
+    pub run: R,
+}
+
+/// A start batch written in the caller's transaction: the runs of every item, in input order.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct BatchStartedOnCommit<R> {
+    pub runs: Vec<R>,
+}
+
 /// A rerun written in the caller's transaction. The run exists if and only if that transaction commits.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -505,19 +519,27 @@ mod held_call_seal {
     pub trait Sealed {}
 }
 
-/// A deferred-call type: the stored id, `Display` (the text to store) and the seal. Its `HeldCall` impl is written
+/// A deferred-call type: the stored text, `id()`, `Display` (the text to store) and the seal. Its `HeldCall` impl is written
 /// below it.
 macro_rules! deferred_call {
     ($name:ident<$($param:ident),+>) => {
         #[derive(Debug, Clone)]
         pub struct $name<$($param),+> {
-            id: String,
+            text: String,
             types: PhantomData<fn() -> ($($param,)+)>,
         }
 
         impl<$($param),+> fmt::Display for $name<$($param),+> {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str(&self.id)
+                f.write_str(&self.text)
+            }
+        }
+
+        impl<$($param),+> $name<$($param),+> {
+            /// The id of the held call. A [`FeedEvent::HeldCallRefused`](crate::FeedEvent::HeldCallRefused) of the call
+            /// has the same id.
+            pub fn id(&self) -> uuid::Uuid {
+                unimplemented!("API design crate")
             }
         }
 
@@ -633,6 +655,14 @@ pub enum DeferredCall {
     RerunWorkflow(DeferredRerun<EncodedWorkflowRunRef>),
     RerunKeyedTask(DeferredRerunKeyed<EncodedTaskRunRef>),
     RerunKeyedWorkflow(DeferredRerunKeyed<EncodedWorkflowRunRef>),
+}
+
+impl DeferredCall {
+    /// The id of the held call. A [`FeedEvent::HeldCallRefused`](crate::FeedEvent::HeldCallRefused) of the call has
+    /// the same id.
+    pub fn id(&self) -> uuid::Uuid {
+        unimplemented!("API design crate")
+    }
 }
 
 impl std::str::FromStr for DeferredCall {
@@ -1045,24 +1075,31 @@ pub enum EndHooksAnswer {
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// A create may have committed (`reason.retry()` is `SameCallReadsTheState`). `app.repeat` does not take it. The same call
-/// again is safe: it answers `ScheduleNameTaken` when the first create committed (another create of the name answers
-/// the same), and `ScheduleCreated` when it did not.
+/// again is safe: it answers `ScheduleAlreadyCreated` when the first create committed, and `ScheduleCreated` when it did
+/// not.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct MaybeScheduleCreated {
     pub reason: LostReply<RepairByReadingTheState>,
 }
 
-/// The outcome of `schedules().create`: the data schedule was created, a schedule of this name exists (a name names
-/// one schedule), nothing was created, or the create may have committed.
+/// The outcome of `schedules().create`: the data schedule was created, it exists already with this definition, another
+/// schedule has this name (a name names one schedule), nothing was created, or the create may have committed.
 #[derive(Debug, Clone)]
-#[must_use = "a schedule create answers ScheduleCreated, ScheduleNameTaken, ScheduleNotCreated or MaybeScheduleCreated"]
+#[must_use = "a schedule create answers ScheduleCreated, ScheduleAlreadyCreated, ScheduleNameTaken, ScheduleNotCreated or MaybeScheduleCreated"]
 pub enum ScheduleCreateOutcome {
     /// The data schedule `name` was created; `first_fire_at` is its first fire time.
     ScheduleCreated {
         name: String,
         first_fire_at: Timestamp,
     },
+    /// A data schedule with this name and this definition exists; nothing was written. `next_fire_at` is its next fire
+    /// time, and `None` while the schedule is paused.
+    ScheduleAlreadyCreated {
+        name: String,
+        next_fire_at: Option<Timestamp>,
+    },
+    /// A schedule with this name exists and has another definition, or the code owns it; nothing was written.
     ScheduleNameTaken,
     ScheduleNotCreated(ScheduleCreateReason),
     MaybeScheduleCreated(MaybeScheduleCreated),
@@ -1344,6 +1381,8 @@ pub enum OutcomeKind {
     MaybeRerun,
     SentOnCommit,
     BatchSentOnCommit,
+    StartedOnCommit,
+    BatchStartedOnCommit,
     RerunOnCommit,
     SendHeld,
     StartHeld,
@@ -1364,6 +1403,7 @@ pub enum OutcomeKind {
     VersionMoveRecorded,
     MaxOpenChanged,
     ScheduleCreated,
+    ScheduleAlreadyCreated,
     ScheduleNameTaken,
     ScheduleNotCreated,
     MaybeScheduleCreated,
