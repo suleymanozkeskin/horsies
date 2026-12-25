@@ -1143,3 +1143,12 @@ replace = "        (RunWork::ThreadTask { .. }, report) => report.deadline_repor
 command = 'cargo test -p horsies-core --lib -- worker::executor::slots::shared_rules_tests::a_backstop_kills_only_a_child_that_did_not_report_the_due_step --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "each-module-with-a-process-of-its-own-has-a-database-tag-of-its-own"
+file = "core/src/workflow_engine/durable/inline_step_count_tests.rs"
+find = '''    OwnProcess::of_module("workflow_engine::durable::inline_step_count_tests", "is_");'''
+replace = '''    OwnProcess::of_module("workflow_engine::durable::inline_step_count_tests", "ic_");'''
+command = 'cargo test -p horsies-core --lib -- test_support::own_process::tests::each_module_with_a_process_of_its_own_has_a_database_tag_of_its_own --exact'
+expect = "fail"
+timeout_minutes = 45
