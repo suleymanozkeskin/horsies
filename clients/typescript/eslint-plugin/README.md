@@ -91,6 +91,7 @@ outcome that is dropped, awaited or not. The two rules can run together.
 
 The body that `implement` gives to a task, a database step task or a durable function has a written return type.
 
+<!-- ts-check: skip elided -- the bodies are left out, and the first line is a wrong form on purpose -->
 ```ts
 implement(signup, async (ctx, input) => { ... }); // error: no return type
 implement(signup, async (ctx, input): Promise<WorkflowResult<Account, SignupExpired>> => { ... }); // passes
