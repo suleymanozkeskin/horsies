@@ -23,7 +23,10 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{run_wake_up_claim_and_begin_pass, RegisteredWorkflowVersions, WakeUpClaimPassOutcome};
-use crate::broker::claims::{claim_wake_ups, ClaimLimit, ClaimWakeUpsRequest, ClaimedWakeUp};
+use crate::broker::claims::{
+    claim_attempts, claim_wake_ups, ClaimAttemptsRequest, ClaimLimit, ClaimWakeUpsRequest,
+    ClaimedAttempt, ClaimedWakeUp, SkippedTaskNameIds,
+};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::registries::WorkflowForm;
 use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
@@ -307,6 +310,14 @@ async fn the_end_of_a_step_and_the_give_back_of_its_runs_wake_up_do_not_wait_for
     assert!(given_back.is_ok(), "{report}");
 }
 
+/// The SQLSTATE and the message of a server error, or the text of another error.
+fn database_error_text(error: &tokio_postgres::Error) -> String {
+    match error.as_db_error() {
+        Some(server) => format!("{} {}", server.code().code(), server.message()),
+        None => error.to_string(),
+    }
+}
+
 /// The cluster stripe that the claimed entry of `run` holds.
 async fn cluster_stripe_of(client: &Client, run: Uuid) -> Option<i16> {
     client
@@ -396,8 +407,8 @@ async fn the_expiry_pass_of_wake_up_claims_locks_its_permit_stripes_in_ascending
         passed
             .as_ref()
             .map(|row| row.get::<_, i32>(0))
-            .map_err(ToString::to_string),
-        returned.as_ref().map_err(ToString::to_string),
+            .map_err(database_error_text),
+        returned.as_ref().map_err(database_error_text),
     );
     h.teardown().await;
     assert!(passed.is_ok() && returned.is_ok(), "{report}");
@@ -452,4 +463,173 @@ async fn the_end_of_a_step_and_the_expiry_of_its_runs_wake_up_claim_do_not_wait_
     );
     h.teardown().await;
     assert!(expired.is_ok(), "{report}");
+}
+
+/// Claims waiting attempts up to `limit` as one claim pass does, with a lease
+/// of 60 s, and does not begin them.
+async fn claim_waiting_attempts(h: &GraphTestHarness, limit: ClaimLimit) -> Vec<ClaimedAttempt> {
+    let request = ClaimAttemptsRequest {
+        worker_id: h.ids.worker_id,
+        routes: h.all_attempt_routes(),
+        limit,
+        lease: Duration::from_secs(60),
+        skipped_task_name_ids: SkippedTaskNameIds::none(),
+        runs_held_by_worker: Vec::new(),
+    };
+    claim_attempts(&h.pool, StatementLog::Off, &request)
+        .await
+        .expect("the claim of the attempts")
+        .claimed
+}
+
+/// A stalled worker begins two claims after their lease ended. Its begin gives
+/// each claim back in turn, in one transaction: one `horsies_release_attempt`
+/// for each item (`classify_unbegun` in `broker/claims.rs`). The test makes
+/// those two statements by hand. The lease expiry statement of a second worker
+/// runs between them. Each must end with no help.
+#[tokio::test]
+async fn a_late_begin_and_the_lease_expiry_statement_do_not_wait_for_each_other() {
+    use crate::broker::expiry_and_orphans::{run_lease_expiry_pass, PassBatchSize};
+
+    let mut h = GraphTestHarness::new(HarnessConfig::default().with_cluster_cap(8, 1)).await;
+    h.install_test_clock().await;
+    h.register_builder(GRAPH, 1, |_| Ok(two_steps_side_by_side()));
+    let _run = h.start_graph(GRAPH, 1, b"{}").await;
+    let _built = h.pump_one_wake_up(None).await.expect("the build wake-up");
+    let claimed = claim_waiting_attempts(&h, ClaimLimit::from_constant(2)).await;
+    let [first, second] = claimed.as_slice() else {
+        panic!("two claims: {claimed:?}");
+    };
+    // Past the lease of the claims (60 s).
+    h.advance_clock(61).await;
+
+    let watcher = h.db.connect().await;
+    let late = h.db.connect().await;
+    let release = "SELECT horsies.horsies_release_attempt($1, $2, $3)";
+    late.batch_execute("BEGIN").await.expect("begin");
+    let first_status: String = late
+        .query_one(
+            release,
+            &[
+                &first.task_run_id,
+                &h.ids.worker_id,
+                &first.claim_generation,
+            ],
+        )
+        .await
+        .expect("the release of the first claim")
+        .get(0);
+    assert_eq!(first_status, "RELEASED");
+    let batch = PassBatchSize::from_constant(64);
+    let pass = run_lease_expiry_pass(&h.pool, StatementLog::Off, batch);
+    let second_release = async {
+        wait_for_a_lock_wait_in(&watcher, "horsies_lease_expiry_pass").await;
+        late.query_one(
+            release,
+            &[
+                &second.task_run_id,
+                &h.ids.worker_id,
+                &second.claim_generation,
+            ],
+        )
+        .await
+    };
+    let (expired, released) = tokio::join!(pass, second_release);
+    let _ended = late.batch_execute("ROLLBACK").await;
+
+    let report = format!(
+        "the lease expiry statement: {expired:?}; the release of the second claim: {:?}",
+        released
+            .as_ref()
+            .map(|row| row.get::<_, String>(0))
+            .map_err(database_error_text),
+    );
+    h.teardown().await;
+    assert!(expired.is_ok() && released.is_ok(), "{report}");
+}
+
+/// A turn of a run stops its steps (`stop_in` in
+/// `workflow_engine/durable/frontier/task_stops.rs`): it ends the step that has
+/// not begun, which returns the permit of its claim, and then asks the begun
+/// step to stop. The test makes those two statements by hand, under the lock of
+/// the run. A worker releases the begun attempt at its drain between them
+/// (`horsies_release_begun_attempt`). Each must end with no help.
+#[tokio::test]
+async fn the_stop_of_the_steps_of_a_run_and_the_release_of_a_begun_step_do_not_wait_for_each_other()
+{
+    let mut h = GraphTestHarness::new(HarnessConfig::default().with_cluster_cap(8, 1)).await;
+    h.register_builder(GRAPH, 1, |_| Ok(two_steps_side_by_side()));
+    let run = h.start_graph(GRAPH, 1, b"{}").await;
+    let _built = h.pump_one_wake_up(None).await.expect("the build wake-up");
+    let claimed = claim_waiting_attempts(&h, ClaimLimit::from_constant(1)).await;
+    let [not_begun] = claimed.as_slice() else {
+        panic!("one claim: {claimed:?}");
+    };
+    let begun = h.claim_and_begin_one_task().await.expect("the begun step");
+
+    let watcher = h.db.connect().await;
+    let (stopper, releaser) = (h.db.connect().await, h.db.connect().await);
+    watcher
+        .batch_execute(
+            "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
+             VALUES (8900, 'CANCELLED_BY_WORKFLOW_ENDING') ON CONFLICT (code) DO NOTHING",
+        )
+        .await
+        .expect("the code of the stop");
+    stopper.batch_execute("BEGIN").await.expect("begin");
+    let _run_lock = stopper
+        .execute(
+            "SELECT pg_advisory_xact_lock($1, horsies.horsies_workflow_run_lock_key($2))",
+            &[&LOCK_NS_WORKFLOW_RUN, &run],
+        )
+        .await
+        .expect("the turn holds the run");
+    let ended: String = stopper
+        .query_one(
+            "SELECT write_status FROM horsies.horsies_end_task_run( \
+                 p_task_run_id => $1, p_retention_class_id => $2, p_ended_by => 4::smallint, \
+                 p_outcome => 3::smallint, p_error_code => 'CANCELLED_BY_WORKFLOW_ENDING')",
+            &[&not_begun.task_run_id, &not_begun.retention_class_id],
+        )
+        .await
+        .expect("the end of the step that has not begun")
+        .get(0);
+    assert_eq!(ended, "APPLIED");
+    let release = async {
+        releaser
+            .query_one(
+                "SELECT horsies.horsies_release_begun_attempt($1, $2, $3)",
+                &[
+                    &begun.claimed.task_run_id,
+                    &h.ids.worker_id,
+                    &begun.claimed.claim_generation,
+                ],
+            )
+            .await
+    };
+    let stop_request = async {
+        wait_for_a_lock_wait_in(&watcher, "horsies_release_begun_attempt").await;
+        stopper
+            .execute(
+                "UPDATE horsies.horsies_attempt_queue \
+                 SET state = 5::smallint, stop_cause = 4::smallint, \
+                     stop_requested_at = greatest(horsies.horsies_clock_timestamp(), begun_at) \
+                 WHERE task_run_id = $1 AND state = 3",
+                &[&begun.claimed.task_run_id],
+            )
+            .await
+    };
+    let (released, stop_requested) = tokio::join!(release, stop_request);
+    let _ended = stopper.batch_execute("ROLLBACK").await;
+
+    let report = format!(
+        "the release of the begun step: {:?}; the stop request of the turn: {:?}",
+        released
+            .as_ref()
+            .map(|row| row.get::<_, String>(0))
+            .map_err(database_error_text),
+        stop_requested.as_ref().map_err(database_error_text),
+    );
+    h.teardown().await;
+    assert!(released.is_ok() && stop_requested.is_ok(), "{report}");
 }
