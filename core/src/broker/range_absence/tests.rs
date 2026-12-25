@@ -2,6 +2,8 @@
 //! answer of a read before and after the partition pass made it again, the two answers
 //! inside a transaction with an older snapshot, and the repeat of a send.
 
+use std::collections::BTreeMap;
+
 use tokio_postgres::Client;
 use uuid::Uuid;
 
@@ -11,8 +13,8 @@ use crate::broker::history_reads::{
     locate_task_run_in, read_task_run_detail, TaskLocateOutcome, PROBE_ATTEMPT_QUEUE_BY_ID,
 };
 use crate::broker::outbox::{
-    call_answer_horsies, send_in_caller_tx, CallAnswerOutcome, CallerSendOutcome,
-    OutcomeUnknowableReason,
+    call_answer_horsies, send_batch_in_caller_tx, send_in_caller_tx, CallAnswerOutcome,
+    CallerBatchOutcome, CallerSendOutcome, OutcomeUnknowableReason,
 };
 use crate::broker::repeat::{
     repeat_task_send, repeat_task_send_batch, RemovedRecord, RepeatOutcome,
@@ -445,4 +447,67 @@ async fn a_repeat_of_a_batch_that_lost_one_of_its_partitions_has_no_answer() {
             "closed: {range_is_closed}: {repeated:?}"
         );
     }
+}
+
+/// The answer of a batch that its caller rolled back: one statement reads the ranges of
+/// all items, and one looks for their partitions, whatever the number of the items.
+#[tokio::test]
+async fn the_answer_of_a_batch_written_in_its_caller_takes_two_statements() {
+    let fx = TaskSendFixture::new().await;
+    let born = fx.db_now().await.timestamp_millis() - 1_000;
+    let items: Vec<TaskSendItem> = [
+        fx.period_14d_class,
+        fx.period_14d_class,
+        fx.period_14d_class,
+        fx.period_30d_class,
+    ]
+    .into_iter()
+    .map(|class| {
+        let mut item = TaskSendItem::new("plain_task", class, b"{}".to_vec());
+        item.task_run_id = Some(mint_task_id_at(born).expect("an id"));
+        item
+    })
+    .collect();
+    let batch = prepare_task_send_batch(&TaskSendBatch::new(items), &PrepareSendConfig::default())
+        .expect("prepare the batch");
+    let main = AppDatabaseName::parse("main").expect("a database name");
+    let deadline = test_deadline();
+    let mut connection = fx
+        .core
+        .checkout(CheckoutClass::Batch)
+        .await
+        .expect("a checkout");
+    let mut tx = connection
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .expect("begin the caller's transaction");
+    let sent = send_batch_in_caller_tx(
+        &mut tx,
+        StatementLog::Off,
+        main.clone(),
+        &batch,
+        None,
+        SendMode::Fresh,
+        deadline,
+    )
+    .await
+    .expect("send the batch in the transaction");
+    let CallerBatchOutcome::Written { call, .. } = sent else {
+        panic!("a batch with no key is written in the transaction");
+    };
+    let _rolled_back = tx.rollback(deadline).await;
+    drop(connection);
+
+    let before = fx.core.sent_by_name().so_far();
+    let answer = call_answer_horsies(&fx.core, StatementLog::Off, &main, &call)
+        .await
+        .expect("the answer of the call");
+    assert_eq!(answer, CallAnswerOutcome::NotCommittedYet);
+    assert_eq!(
+        fx.core.sent_by_name().since(&before),
+        BTreeMap::from([
+            ("outbox_first_missing_run_leaf", 1),
+            ("outbox_probe_horsies_inline_call", 1),
+        ])
+    );
 }
