@@ -415,6 +415,7 @@ fn prepare_single_item(
                 other @ (ValueCodecError::StoredSizeExceeded { .. }
                 | ValueCodecError::RecordedValueTooLarge { .. }
                 | ValueCodecError::CodecPanicked { .. }
+                | ValueCodecError::CodecReturnedFailure { .. }
                 | ValueCodecError::CodecMissingForEncodedValue { .. }
                 | ValueCodecError::MalformedHeader { .. }
                 | ValueCodecError::Erased(_)) => WorkflowStartValidationError::ValueCodecRefused {
@@ -450,6 +451,7 @@ fn prepare_single_item(
         other @ (ValueCodecError::KeyTextTooLong { .. }
         | ValueCodecError::RecordedValueTooLarge { .. }
         | ValueCodecError::CodecPanicked { .. }
+        | ValueCodecError::CodecReturnedFailure { .. }
         | ValueCodecError::CodecMissingForEncodedValue { .. }
         | ValueCodecError::MalformedHeader { .. }
         | ValueCodecError::Erased(_)) => WorkflowStartValidationError::ValueCodecRefused {

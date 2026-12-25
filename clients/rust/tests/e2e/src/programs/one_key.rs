@@ -126,7 +126,7 @@ macro_rules! async_program {
                     ctx: WorkflowContext,
                     input: WorkIn,
                 ) -> Result<FlowOut, RunStop<NoError>> {
-                    match ctx.run_step(Work::call(input)).await {
+                    match ctx.run_step(Work::step_call(input)).await {
                         Ok(done) => Ok(FlowOut {
                             reference: done.reference,
                         }),
@@ -183,9 +183,12 @@ macro_rules! async_program {
                 }
 
                 fn build(g: &mut GraphBuilder, value: WorkIn) -> GraphEnd<Worked> {
-                    let first = g.task("prepare", Prepare::call(value.clone()));
-                    let keyed =
-                        g.task_after("work", Work::call(value), AllOf::new().completed(&first));
+                    let first = g.task("prepare", Prepare::node_call(value.clone()));
+                    let keyed = g.task_after(
+                        "work",
+                        Work::node_call(value),
+                        AllOf::new().completed(&first),
+                    );
                     g.end(&keyed, AllOf::new().completed(&keyed))
                 }
             }

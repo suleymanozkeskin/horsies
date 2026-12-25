@@ -433,3 +433,10 @@ export async function passedUpTakesOnlyTheOutcomeOfAStep(app: Horsies): Promise<
   // @ts-expect-error NEG v10-51: the outcome of a send is no outcome of a step or a child.
   passedUp(await app.send(notify, ORDER));
 }
+
+export async function sendAndStartTakeNoListOfCandidates(app: Horsies): Promise<void> {
+  // @ts-expect-error NEG v10-48: a send names one task, so it takes no `among`.
+  void (await app.send(notify, ORDER, { among: [notify] }));
+  // @ts-expect-error NEG v10-49: a start names one workflow, so it takes no `among`.
+  void (await app.start(order, ORDER, { among: [order] }));
+}

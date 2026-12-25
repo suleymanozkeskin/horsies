@@ -736,3 +736,11 @@ def graph_end_of_a_sleep(g: GraphBuilder) -> object:
 def graph_end_of_a_join(g: GraphBuilder) -> object:
     gate = g.join("gate", horsies.AllOf(g.sleep("pause", timedelta(seconds=5))))
     return g.end(output=gate, completes_when=horsies.AllOf(gate))  # pyright: ignore[reportArgumentType, reportUnknownVariableType]  # NEG P60: a join has no value
+
+
+async def send_takes_no_list_of_candidates(app: AsyncHorsies, data: In) -> object:
+    return await app.send(pay, data, among=[pay])  # pyright: ignore[reportCallIssue, reportUnknownVariableType]  # NEG P64: a send names one task, so it takes no `among`
+
+
+async def start_takes_no_list_of_candidates(app: AsyncHorsies, data: In) -> object:
+    return await app.start(order, data, among=[order])  # pyright: ignore[reportCallIssue, reportUnknownVariableType]  # NEG P65: a start names one workflow, so it takes no `among`

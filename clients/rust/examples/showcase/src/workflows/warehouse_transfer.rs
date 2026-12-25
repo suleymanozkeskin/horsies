@@ -36,14 +36,14 @@ impl Graph for WarehouseTransfer {
     fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<StockRelease> {
         let allocate = g.task(
             "allocate_warehouse",
-            AllocateWarehouse::call(AllocateWarehouseInput {
+            AllocateWarehouse::node_call(AllocateWarehouseInput {
                 sku: SKU.to_owned(),
                 quantity: QUANTITY,
             }),
         );
         let release = g.task_after(
             "release_stock",
-            ReleaseStock::call(ReleaseStockInput {
+            ReleaseStock::node_call(ReleaseStockInput {
                 sku: SKU.to_owned(),
                 quantity: QUANTITY,
             }),

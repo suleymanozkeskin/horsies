@@ -574,7 +574,7 @@ pub fn build_graph(
             } => {
                 let base = work_input(&work, "queued");
                 let step_in = bound_input(&base, &bind, &nodes);
-                let call = (ops.task_call)(&work.palette_task, step_in)
+                let call = (ops.node_call)(&work.palette_task, step_in)
                     .unwrap_or_else(|| panic!("{} is no queued task", work.path));
                 let hooks = hooks_of(ops, &work);
                 let wait_join = waits_for.as_ref().map(|join| join_of(join, &nodes));
@@ -597,7 +597,7 @@ pub fn build_graph(
                 let child_path = child.path().to_owned();
                 match child.as_ref() {
                     Run::Durable { version, .. } => {
-                        let call = (ops.durable_call)(
+                        let call = (ops.durable_child_call)(
                             *version,
                             RunIn {
                                 text: canonical_run(&child),
@@ -611,7 +611,7 @@ pub fn build_graph(
                         nodes.insert(id, NodeRef::Task(created));
                     }
                     Run::Graph { .. } => {
-                        let call = (ops.graph_call)(RunIn {
+                        let call = (ops.graph_child_call)(RunIn {
                             text: canonical_run(&child),
                         });
                         let created = match wait_join {

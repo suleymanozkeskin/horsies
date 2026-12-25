@@ -90,7 +90,7 @@ impl DurableFunction for StartMembers {
     async fn run(ctx: WorkflowContext, value: StartIn) -> Result<AllEnded, RunStop<NoError>> {
         let mut members = Vec::new();
         for number in 1..=value.members {
-            members.push(ctx.start_step(Member::call(MemberIn { number })).await);
+            members.push(ctx.start_step(Member::step_call(MemberIn { number })).await);
         }
         let mut numbers = Vec::new();
         for outcome in ctx.wait_all_list(members).await {
