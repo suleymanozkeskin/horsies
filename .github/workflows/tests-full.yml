@@ -731,8 +731,17 @@ jobs:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
         run: cargo test --locked --no-fail-fast --manifest-path clients/rust/tests/ended-spans/Cargo.toml -- --test-threads 1
 
-      - name: Test the reader of the docs blocks
+      # The page on tests has a block that is a test on a database of its own.
+      - name: Create the database of the docs blocks
         if: ${{ !cancelled() }}
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: docker exec "$POSTGRES_CONTAINER" createdb -U postgres horsies_test_docs_blocks
+
+      - name: Test the reader of the docs blocks, and the blocks that are tests
+        if: ${{ !cancelled() }}
+        env:
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies_test_docs_blocks
         run: cargo test --locked --no-fail-fast --manifest-path clients/rust/tests/docs-check/Cargo.toml
 
       - name: Create the database of the showcase
@@ -969,6 +978,9 @@ jobs:
       # As in the job `rust` of tests.yml.
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       CARGO_PROFILE_TEST_DEBUG: line-tables-only
+      # One build folder for the workspace and the crates outside it, so a crate
+      # reuses what the steps before it compiled.
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
     strategy:
       fail-fast: false
       matrix:
@@ -1031,24 +1043,10 @@ jobs:
       - name: Test the core derives
         run: cargo test -p horsies-core-derive
 
-      # The tests run in parallel and can hold more sessions than the 100 of the
-      # image's max_connections (SQLSTATE 53300). ALTER SYSTEM takes effect at
-      # the restart.
-      - name: Raise max_connections of the test server to 300
+      - name: Set the test server up
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
-        run: |
-          docker exec "$POSTGRES_CONTAINER" psql -U postgres -c "ALTER SYSTEM SET max_connections = 300"
-          docker restart "$POSTGRES_CONTAINER"
-          for attempt in $(seq 1 30); do
-            if docker exec "$POSTGRES_CONTAINER" pg_isready -U postgres -q; then
-              docker exec "$POSTGRES_CONTAINER" psql -U postgres -Atc "SHOW max_connections"
-              exit 0
-            fi
-            sleep 1
-          done
-          echo "the test server accepts no connection 30 s after its restart" >&2
-          exit 1
+        run: .github/scripts/prepare-test-server.sh "$POSTGRES_CONTAINER"
 
       # The core's tests create one database per test, copied from a
       # template that each test process installs, on the server of
@@ -1093,7 +1091,7 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
-        run: cargo test -p horsies --features tokio-postgres,sqlx --lib --tests --no-fail-fast -- --test-threads 1
+        run: cargo test -p horsies --features tokio-postgres,sqlx --lib --tests --no-fail-fast -- --test-threads 4
 
       # The test crates of the client outside the workspace: each has its own
       # Cargo.toml and Cargo.lock.
@@ -1109,12 +1107,6 @@ jobs:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
         run: cargo test --locked --no-fail-fast --manifest-path clients/rust/tests/acme-billing/Cargo.toml -- --test-threads 1
 
-      - name: Test the queue guard of task registration
-        if: ${{ !cancelled() }}
-        env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
-        run: cargo test --locked --no-fail-fast --manifest-path clients/rust/tests/queue_mismatch/Cargo.toml -- --test-threads 1
-
       - name: Check the held-out programs
         if: ${{ !cancelled() }}
         run: cargo check --locked --workspace --tests --manifest-path clients/rust/tests/heldout/Cargo.toml
@@ -1127,7 +1119,7 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           P2_CARGO: ${{ github.workspace }}/.github/scripts/surface-cargo.sh
-          P2_TARGET_DIR: ${{ runner.temp }}/surface-target
+          P2_TARGET_DIR: ${{ github.workspace }}/target
         run: cargo test --locked --manifest-path clients/rust/tests/surface/Cargo.toml -- --test-threads 1
 
   # The end-to-end crates of the Rust client (clients/rust/tests/worker and

@@ -1346,6 +1346,14 @@ class AsyncHorsies(AsyncNoWaitApp):
     async def __aexit__(
         self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None
     ) -> None: ...
+    def with_give_up_after(self, give_up_after: timedelta) -> AsyncHorsies:
+        """The same app with `give_up_after` as the bound of its calls (zero is one try), in place of the bound of the app.
+        It shares the connections: `close()` on either closes both. A call in a caller's transaction is not repeated, so the
+        bound does not change it.
+
+        Two bounds are defects (`HorsiesDefect`), as the call has no refusal for them: a negative bound, and a bound above
+        18446744073709551615 microseconds. A `timedelta` holds no part below a microsecond."""
+        ...
     async def close(self) -> None:
         """Closes the connections of the app. A call made after it is a defect. A worker of the app that still drains has
         connections of its own: the calls of its running attempts go on."""

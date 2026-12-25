@@ -182,6 +182,7 @@ import type {
   TaskImplementationInternal,
   WorkflowImplementationInternal,
 } from "./definitions.ts";
+import { giveUpMicros } from "./give_up.ts";
 import { buildGraphBlueprintJson } from "./graph.ts";
 import {
   makeChangeToken,
@@ -3295,11 +3296,13 @@ export function createHorsiesApp(
     readonly replayTestFn?:
       | ((maxRuns: number) => Promise<ReplayTestOutcome>)
       | undefined;
+    /** The notice handlers of the app that `withGiveUpAfter` made this one from: the two apps share them. */
+    readonly noticeHandlers?: Map<string, (event: FeedEvent) => void> | undefined;
     /** `TEST_RUNTIME`: the web UI of the app refuses every request (it has no standalone client). Absent: standalone. */
   },
 ): HorsiesApp {
   const ledger: LedgerSlot = options.ledger;
-  const noticeHandlers = new Map<string, (event: FeedEvent) => void>();
+  const noticeHandlers = options.noticeHandlers ?? new Map<string, (event: FeedEvent) => void>();
   const schedules = createSchedules(client, { valueCodec: options.valueCodec }, ledger);
   const queues = createQueues(client, ledger);
   const limits = createLimits(client, ledger);
@@ -5209,6 +5212,13 @@ export function createHorsiesApp(
           process.off("SIGTERM", onStop);
         }
       });
+    },
+
+    withGiveUpAfter(giveUpAfter: Duration): HorsiesApp {
+      const micros = giveUpMicros(giveUpAfter);
+      const bounded = unwrapSync("app.withGiveUpAfter", () => client.withGiveUpAfter(micros));
+
+      return createHorsiesApp(bounded, definitions, { ...options, noticeHandlers });
     },
 
     async close() {
