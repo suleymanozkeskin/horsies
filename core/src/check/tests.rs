@@ -212,7 +212,7 @@ fn every_code_has_exactly_one_origin_and_the_origins_split_the_catalog() {
     let count = |origin: CheckOrigin| all.iter().filter(|code| code.origin() == origin).count();
     assert_eq!(count(CheckOrigin::CoreStatic), 94);
     assert_eq!(count(CheckOrigin::Client), 39);
-    assert_eq!(count(CheckOrigin::Live), 34);
+    assert_eq!(count(CheckOrigin::Live), 35);
     assert_eq!(
         count(CheckOrigin::CoreStatic) + count(CheckOrigin::Client) + count(CheckOrigin::Live),
         all.len()
