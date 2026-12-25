@@ -34,8 +34,8 @@ describe("TypeScript finding: horsies check --live exit code and problem lines",
         assert.ok(checked.kind !== "NOT_CHECKED", JSON.stringify(checked));
 
         const expectedExit = problems.some((problem) => problem.severity === "PROBLEM")
-          ? 2
-          : (problems.length > 0 ? 1 : 0);
+          ? 8
+          : (problems.length > 0 ? 7 : 0);
 
         const environment: Record<string, string> = {};
 

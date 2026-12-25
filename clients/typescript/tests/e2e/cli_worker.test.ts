@@ -130,8 +130,8 @@ describe("the check command: problem subjects", () => {
         timeout: 30_000,
       });
 
-      // The table and the line form of the Python command: a problem exits 2; `[SEVERITY] CODE (subject): detail`.
-      assert.equal(result.status, 2, result.stderr);
+      // The table and the line form of the Python command: a problem exits 8; `[SEVERITY] CODE (subject): detail`.
+      assert.equal(result.status, 8, result.stderr);
       assert.doesNotMatch(result.stderr, /\[object Object\]/u);
       assert.match(result.stderr, /^\[PROBLEM\] [A-Z_]+ \(task cli_thread_task\): /mu);
     } finally {
