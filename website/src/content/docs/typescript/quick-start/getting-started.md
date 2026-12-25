@@ -25,6 +25,8 @@ bun add horsies
 npm install horsies
 ```
 
+Then pin the minor line in `package.json`: `"horsies": "~0.9.0"`. A minor release can break your code. See [Versions and Breaking Changes](/horsies/operations/versions-and-breaking-changes/).
+
 The package is an ES module. Set `"type": "module"` in the `package.json` of the project. Importing `horsies` starts no thread and opens no database connection.
 
 ## 1. Define the Task
