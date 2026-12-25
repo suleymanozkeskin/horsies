@@ -11,8 +11,6 @@
     clippy::unused_result_ok
 )]
 
-use std::time::{Duration, Instant};
-
 use serde_json::json;
 use tokio_postgres::Client;
 use uuid::Uuid;
@@ -20,13 +18,11 @@ use uuid::Uuid;
 use super::read_task_run_end;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::output_chunks::{read_output_chunks, ReadOutputChunksRequest};
+use crate::test_support::lock_waits::wait_for_a_lock_wait_on;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, TaskHandlerOutcome};
-
-/// The bound of the wait of the test for the lock wait of the read.
-const SEEN_WITHIN: Duration = Duration::from_secs(10);
 
 /// The leaf of `table` that holds the rows of the task run `run` of `class`.
 async fn leaf_of(client: &Client, table: &str, class: i16, run: Uuid) -> String {
@@ -38,30 +34,6 @@ async fn leaf_of(client: &Client, table: &str, class: i16, run: Uuid) -> String 
         .await
         .expect("the name of the leaf")
         .get(0)
-}
-
-/// Waits until a session waits for a lock of the relation `leaf`.
-async fn wait_for_a_lock_wait_on(client: &Client, leaf: &str) {
-    let started = Instant::now();
-    loop {
-        let waits: i64 = client
-            .query_one(
-                "SELECT count(*) FROM pg_locks l JOIN pg_class c ON c.oid = l.relation \
-                 WHERE c.relname = $1 AND NOT l.granted",
-                &[&leaf],
-            )
-            .await
-            .expect("read the locks")
-            .get(0);
-        if waits > 0 {
-            return;
-        }
-        assert!(
-            started.elapsed() < SEEN_WITHIN,
-            "no session waited for a lock of {leaf}"
-        );
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
 }
 
 /// The SQLSTATE and the message of a server error, or the text of another error.

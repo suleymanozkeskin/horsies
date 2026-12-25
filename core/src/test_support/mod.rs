@@ -15,6 +15,7 @@ pub(crate) mod commit_waits;
 mod database;
 pub(crate) mod isolation;
 pub(crate) mod listening;
+pub(crate) mod lock_waits;
 mod log_capture;
 pub(crate) mod notices;
 pub(crate) mod overtaken;
