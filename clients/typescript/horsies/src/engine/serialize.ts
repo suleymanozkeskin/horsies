@@ -1229,16 +1229,16 @@ export function serializeDefinitions(
               });
             }
           } catch (err) {
-            const code = err instanceof GraphBuildMistake ? err.code : "GRAPH_BUILDER_RAISED_ON_CHECK_INPUT";
-
-            // `VALUE_OUT_OF_BOUND` is a code of the core, so no host problem carries it: `problemsBeforeCore` answers it.
-            if (code !== "VALUE_OUT_OF_BOUND") {
-              hostProblemsDto.push(
-                ...toHostProblemDtos([
-                  { code, subject: checkInputSubject, detail: readThrown(err).message, site: raiseSite(err) ?? impl._site },
-                ]),
-              );
-            }
+            hostProblemsDto.push(
+              ...toHostProblemDtos([
+                {
+                  code: err instanceof GraphBuildMistake ? err.code : "GRAPH_BUILDER_RAISED_ON_CHECK_INPUT",
+                  subject: checkInputSubject,
+                  detail: readThrown(err).message,
+                  site: raiseSite(err) ?? impl._site,
+                },
+              ]),
+            );
           }
         }
       }

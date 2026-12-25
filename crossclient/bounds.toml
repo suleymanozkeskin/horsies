@@ -283,16 +283,29 @@ uses = [
 ]
 
 [[bound]]
-name = "NODE_PRIORITY_CARRIED_MAXIMUM"
-value = 255
+name = "NODE_PRIORITY_CARRIED_MINIMUM"
+value = -32768
 unit = "priority"
 kind = "PROTOCOL"
 status = "reasoned"
-reason = "The largest priority that a graph node can carry to the core, which reads it from one byte. The core judges the bound of a priority (1 to 100); a value that the byte cannot hold is answered by the client with `VALUE_OUT_OF_BOUND`."
+reason = "The smallest whole number that a graph node carries to the core as its priority: the core reads a 16-bit signed integer. The core judges the bound of a priority (1 to 100); a smaller value is a mistake of the graph builder."
 reason_source = "clients/python/horsies/core/graph.py and clients/typescript/horsies/src/engine/graph.ts (the comments of the constants)"
 uses = [
-  { language = "python", file = "clients/python/horsies/core/graph.py", name = "_NODE_PRIORITY_MAXIMUM", expr = "255" },
-  { language = "typescript", file = "clients/typescript/horsies/src/engine/graph.ts", name = "NODE_PRIORITY_MAXIMUM", expr = "255" },
+  { language = "python", file = "clients/python/horsies/core/graph.py", name = "_NODE_PRIORITY_CARRIED_MINIMUM", expr = "-32_768" },
+  { language = "typescript", file = "clients/typescript/horsies/src/engine/graph.ts", name = "NODE_PRIORITY_CARRIED_MINIMUM", expr = "-32_768" },
+]
+
+[[bound]]
+name = "NODE_PRIORITY_CARRIED_MAXIMUM"
+value = 32767
+unit = "priority"
+kind = "PROTOCOL"
+status = "reasoned"
+reason = "The largest whole number that a graph node carries to the core as its priority: the core reads a 16-bit signed integer. The core judges the bound of a priority (1 to 100); a larger value is a mistake of the graph builder."
+reason_source = "clients/python/horsies/core/graph.py and clients/typescript/horsies/src/engine/graph.ts (the comments of the constants)"
+uses = [
+  { language = "python", file = "clients/python/horsies/core/graph.py", name = "_NODE_PRIORITY_CARRIED_MAXIMUM", expr = "32_767" },
+  { language = "typescript", file = "clients/typescript/horsies/src/engine/graph.ts", name = "NODE_PRIORITY_CARRIED_MAXIMUM", expr = "32_767" },
 ]
 
 [[bound]]

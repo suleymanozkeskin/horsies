@@ -43,12 +43,22 @@ def test_a_node_that_names_no_queue_and_no_priority_carries_neither() -> None:
     assert nodes['child']['CHILD_WORKFLOW']['priority_override'] is None
 
 
-@pytest.mark.parametrize('priority', [-1, 0, 101, 256, 1.5, True])
-def test_a_node_priority_that_is_no_int_from_1_to_100_is_value_out_of_bound(priority: float) -> None:
+def _problems_of_a_node_priority(priority: float) -> list[tuple[str, str, str]]:
     def build(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
-        # SAFETY: the type refuses a float; the test gives one to see the answer of the check
+        # SAFETY: the type refuses a float; a test gives one to see the answer of the check
         a = g.task('a', _g_step, data, priority=cast('int', priority))
         return g.end(output=a, completes_when=AllOf(a))
 
-    graph = _graph('node_priority_bound', build, (_StepIn(label='x', value=1),))
-    assert [code for code, _subject, _detail in _problems(_check(graph))] == ['VALUE_OUT_OF_BOUND']
+    return _problems(_check(_graph('node_priority_bound', build, (_StepIn(label='x', value=1),))))
+
+
+@pytest.mark.parametrize('priority', [-32_768, -1, 0, 101, 256, 32_767])
+def test_the_core_answers_value_out_of_bound_for_a_whole_priority_outside_1_to_100(priority: int) -> None:
+    assert [code for code, _subject, _detail in _problems_of_a_node_priority(priority)] == ['VALUE_OUT_OF_BOUND']
+
+
+@pytest.mark.parametrize('priority', [1.5, float('nan'), True, -32_769, 32_768, 40_000])
+def test_a_priority_that_the_blueprint_cannot_carry_is_a_mistake_of_the_builder(priority: float) -> None:
+    [(code, _subject, detail)] = _problems_of_a_node_priority(priority)
+    assert code == 'GRAPH_BUILDER_RAISED_ON_CHECK_INPUT'
+    assert f'is {priority!r}, not 1 to 100' in detail

@@ -64,8 +64,7 @@ interface JoinTreeJson {
 export type GraphBuildMistakeCode =
   | "NODE_OF_ANOTHER_BUILDER"
   | "NODE_VALUE_USED_OUTSIDE_INPUT"
-  | "TEXT_NOT_UTF8"
-  | "VALUE_OUT_OF_BOUND";
+  | "TEXT_NOT_UTF8";
 
 /** A mistake in the code of a graph builder, found while the builder runs. `check` reports it with `code`. */
 export class GraphBuildMistake extends HorsiesDefect {
@@ -78,18 +77,20 @@ export class GraphBuildMistake extends HorsiesDefect {
   }
 }
 
-/** The largest priority that a node can carry to the core, as the `u8` of the Rust client. The core judges the bound of
- * a priority (1 to 100). */
-const NODE_PRIORITY_MAXIMUM = 255;
+/** The whole numbers that the blueprint carries as the priority of a node: the 16-bit signed integer that the core
+ * reads. The core judges the bound of a priority (1 to 100). */
+const NODE_PRIORITY_CARRIED_MINIMUM = -32_768;
+const NODE_PRIORITY_CARRIED_MAXIMUM = 32_767;
 
-/** The priority of a node as the blueprint carries it: `null` for a node that names none. */
+/** The priority of a node as the blueprint carries it: `null` for a node that names none. A value that the blueprint
+ * cannot carry is a `HorsiesDefect`. */
 function nodePriority(nodeId: string, priority: number | undefined): number | null {
   if (priority === undefined) {
     return null;
   }
 
-  if (!Number.isInteger(priority) || priority < 0 || priority > NODE_PRIORITY_MAXIMUM) {
-    throw new GraphBuildMistake("VALUE_OUT_OF_BOUND", `the priority of the node ${JSON.stringify(nodeId)} is ${priority}, not 1 to 100`);
+  if (!Number.isInteger(priority) || priority < NODE_PRIORITY_CARRIED_MINIMUM || priority > NODE_PRIORITY_CARRIED_MAXIMUM) {
+    throw new HorsiesDefect("GraphBuilder", `the priority of the node ${JSON.stringify(nodeId)} is ${String(priority)}, not 1 to 100`);
   }
 
   return priority;

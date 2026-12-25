@@ -80,19 +80,19 @@ def _encode_timer(until: timedelta | datetime) -> BridgeDict:
     return {'UNTIL': {'instant': iso}}
 
 
-_NODE_PRIORITY_MAXIMUM: Final = 255
-"""The largest priority that a node can carry to the core, as the `u8` of the Rust client. The core judges the bound of a
-priority (1 to 100)."""
+_NODE_PRIORITY_CARRIED_MINIMUM: Final = -32_768
+_NODE_PRIORITY_CARRIED_MAXIMUM: Final = 32_767
+"""The whole numbers that the blueprint carries as the priority of a node: the 16-bit signed integer that the core reads.
+The core judges the bound of a priority (1 to 100)."""
 
 
 def _node_priority(node_id: str, priority: int | None) -> int | None:
-    """The priority of a node as the blueprint carries it: `None` for a node that names none."""
-    if priority is not None and (type(priority) is not int or not 0 <= priority <= _NODE_PRIORITY_MAXIMUM):
-        raise GraphBuildMistake(
-            'GraphBuilder',
-            GraphBuildMistakeCode.VALUE_OUT_OF_BOUND,
-            f'the priority of the node {node_id!r} is {priority}, not 1 to 100',
-        )
+    """The priority of a node as the blueprint carries it: `None` for a node that names none. A value that the blueprint
+    cannot carry is a `HorsiesDefect`."""
+    if priority is not None and (
+        type(priority) is not int or not _NODE_PRIORITY_CARRIED_MINIMUM <= priority <= _NODE_PRIORITY_CARRIED_MAXIMUM
+    ):
+        raise HorsiesDefect('GraphBuilder', f'the priority of the node {node_id!r} is {priority!r}, not 1 to 100')
     return priority
 
 

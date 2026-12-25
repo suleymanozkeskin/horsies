@@ -74,7 +74,7 @@ _IN_SPEC_NOT_IN_CORE: dict[str, set[str]] = {
 """Names that the v10 public enum has and the generated core catalog has not yet. The test fails when the core catalog adds one."""
 _IN_CORE_NOT_IN_SPEC: dict[str, set[str]] = {
     # Codes of other clients (a panic strategy; an option that a typed schedule target does not take;
-    # a part of a microsecond, an execution word that does not fit a body),
+    # a part of a microsecond, an execution word that does not fit a body, a configuration key that no field has),
     # and the guards of the core that no client can meet.
     'CheckProblemCode': {
         'BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND',
@@ -83,6 +83,7 @@ _IN_CORE_NOT_IN_SPEC: dict[str, set[str]] = {
         'DURATION_NOT_WHOLE_MICROSECONDS',
         'EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT',
         'EXECUTION_MODE_BODY_KIND_MISMATCH',
+        'CONFIG_KEY_UNKNOWN',
         'WORKFLOW_NAME_REPEATED',
         'RUN_LIMIT_SCOPE_INVALID',
         'DEFINITION_NOT_LISTED',

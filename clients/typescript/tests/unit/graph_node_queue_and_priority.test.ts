@@ -3,9 +3,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { AllOf, check, defineDurableFunction, defineGraph, Definitions, defineTask, Duration, h, implement, ok, Queue } from "../../horsies/src/index.ts";
+import { AllOf, check, defineDurableFunction, defineGraph, Definitions, defineTask, Duration, h, HorsiesDefect, implement, ok, Queue } from "../../horsies/src/index.ts";
 import type { GraphBuilder, GraphEnd } from "../../horsies/src/index.ts";
-import { buildGraphBlueprintJson, GraphBuildMistake } from "../../horsies/src/engine/graph.ts";
+import { buildGraphBlueprintJson } from "../../horsies/src/engine/graph.ts";
 
 const step = defineTask({ name: "node_step", input: h.int(), output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(10) });
 
@@ -50,8 +50,44 @@ test("a node that names no queue and no priority carries neither", () => {
   assert.equal(bodies["child"]?.CHILD_WORKFLOW?.["priority_override"], null);
 });
 
-test("a priority that the blueprint cannot carry is a mistake of the builder with VALUE_OUT_OF_BOUND", () => {
-  for (const priority of [-1, 256, 1.5, Number.NaN]) {
+const NOT_CARRIED = [1.5, Number.NaN, -32_769, 32_768, 40_000];
+
+function problemsOfNodePriority(priority: number): readonly { readonly code: string; readonly detail: string }[] {
+  const graph = defineGraph({ name: "node_priority", version: 1, input: h.int(), output: h.int(), execution: "SHARED_ASYNC", deadline: Duration.minutes(5) });
+
+  const body = implement(graph, {
+    checkInputs: [1],
+    build: (g, input) => {
+      const a = g.task("a", step, input, { priority });
+
+      return g.end({ output: a, completesWhen: AllOf([a]) });
+    },
+  });
+
+  const checked = check(Definitions({ tasks: [implement(step, async (_attempt, n) => ok(n))], workflows: [body] }));
+
+  assert.ok(checked.kind === "ERR", JSON.stringify(checked));
+
+  return checked.error.problems;
+}
+
+test("the core answers VALUE_OUT_OF_BOUND for a whole priority outside 1 to 100", () => {
+  for (const priority of [-32_768, -1, 0, 101, 256, 32_767]) {
+    assert.deepEqual(problemsOfNodePriority(priority).map((problem) => problem.code), ["VALUE_OUT_OF_BOUND"], String(priority));
+  }
+});
+
+test("a priority that the blueprint cannot carry is a mistake of the builder in check", () => {
+  for (const priority of NOT_CARRIED) {
+    const problems = problemsOfNodePriority(priority);
+
+    assert.deepEqual(problems.map((problem) => problem.code), ["GRAPH_BUILDER_RAISED_ON_CHECK_INPUT"], String(priority));
+    assert.match(problems[0]?.detail ?? "", new RegExp(`is ${String(priority)}, not 1 to 100`));
+  }
+});
+
+test("a build outside check raises for a priority that the blueprint cannot carry", () => {
+  for (const priority of NOT_CARRIED) {
     assert.throws(
       () =>
         bodiesOf((g, input) => {
@@ -59,28 +95,7 @@ test("a priority that the blueprint cannot carry is a mistake of the builder wit
 
           return g.end({ output: a, completesWhen: AllOf([a]) });
         }),
-      (thrown) => thrown instanceof GraphBuildMistake && thrown.code === "VALUE_OUT_OF_BOUND",
+      (thrown) => thrown instanceof HorsiesDefect,
     );
-  }
-});
-
-test("check answers VALUE_OUT_OF_BOUND for a priority that the blueprint cannot carry", () => {
-  const graph = defineGraph({ name: "node_priority", version: 1, input: h.int(), output: h.int(), execution: "SHARED_ASYNC", deadline: Duration.minutes(5) });
-
-  // 0 and 101 reach the core, which judges them; the client answers the others.
-  for (const priority of [-1, 0, 101, 256, 1.5]) {
-    const body = implement(graph, {
-      checkInputs: [1],
-      build: (g, input) => {
-        const a = g.task("a", step, input, { priority });
-
-        return g.end({ output: a, completesWhen: AllOf([a]) });
-      },
-    });
-
-    const checked = check(Definitions({ tasks: [implement(step, async (_attempt, n) => ok(n))], workflows: [body] }));
-
-    assert.equal(checked.kind, "ERR", JSON.stringify(checked));
-    assert.match(JSON.stringify(checked), /VALUE_OUT_OF_BOUND/);
   }
 });
