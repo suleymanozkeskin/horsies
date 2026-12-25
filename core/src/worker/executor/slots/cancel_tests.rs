@@ -957,7 +957,7 @@ async fn a_cancelled_thread_run_past_its_deadline_ends_with_the_kill_of_its_chil
     let end = answer_of(receiver).await;
     let (_exit, occupant) = exit_of(&end, &hangs);
     assert!(
-        occupant.is_stuck && occupant.is_stop_requested,
+        occupant.stuck.is_stuck() && occupant.is_stop_requested,
         "{occupant:?}"
     );
     assert_eq!(seat_end_of(&end, &hangs), SeatEndCode::StuckChildKilled);
