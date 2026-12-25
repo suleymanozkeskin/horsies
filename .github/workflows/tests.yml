@@ -10,9 +10,39 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      postgres_majors:
+        description: The PostgreSQL majors of the core tests, as a JSON list of strings
+        required: false
+        default: '["16"]'
+        type: string
+      report_every_job:
+        description: Go on after a red job, so that the run reports every fault
+        required: false
+        default: false
+        type: boolean
+  # tests-full.yml calls this workflow, so the release runs these jobs and no
+  # copy of them. The called run has the event of its caller, so every job runs.
+  workflow_call:
+    inputs:
+      postgres_majors:
+        description: The PostgreSQL majors of the core tests, as a JSON list of strings
+        required: true
+        type: string
+      report_every_job:
+        description: Go on after a red job, so that the run reports every fault
+        required: true
+        type: boolean
 
+# The first red step of a job is the end of the run: the last step of each job
+# cancels it, so a red run holds no runner. A job cannot do this for the others:
+# a job with `needs` starts only when all of them have ended. With
+# report_every_job the run goes on, and the job `rust` runs its later steps too.
+
+# In a called run github.workflow is the name of the calling workflow, so a run
+# of the full suite and a run of this workflow on one ref do not cancel each other.
 concurrency:
-  group: unit-tests-${{ github.ref }}
+  group: unit-tests-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions: {}
@@ -37,6 +67,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -73,12 +104,23 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Cancel the run, because this job is red
+        if: ${{ failure() && !inputs.report_every_job }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB: ${{ github.job }}
+        # A run of a fork has no right to cancel; it goes on.
+        run: |
+          echo "::error::the job $JOB is red, so the run ends here"
+          gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
+
   unit:
     needs: [scope, python-wheel]
     if: needs.scope.outputs.run_python == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -134,6 +176,16 @@ jobs:
       - name: Run the unit tests of the cross-client harnesses
         run: .github/scripts/crossclient-unit.sh
 
+      - name: Cancel the run, because this job is red
+        if: ${{ failure() && !inputs.report_every_job }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB: ${{ github.job }}
+        # A run of a fork has no right to cancel; it goes on.
+        run: |
+          echo "::error::the job $JOB is red, so the run ends here"
+          gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
+
   extension:
     needs: [scope, python-wheel]
     if: needs.scope.outputs.run_python == 'true'
@@ -147,6 +199,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: write
     services:
       postgres:
         image: postgres:16
@@ -190,6 +243,16 @@ jobs:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
         run: uv run --no-sync pytest clients/python/tests/extension/ -v --tb=short
 
+      - name: Cancel the run, because this job is red
+        if: ${{ failure() && !inputs.report_every_job }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB: ${{ github.job }}
+        # A run of a fork has no right to cancel; it goes on.
+        run: |
+          echo "::error::the job $JOB is red, so the run ends here"
+          gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
+
   newest-pydantic:
     needs: [scope, python-wheel]
     if: needs.scope.outputs.run_python == 'true'
@@ -200,6 +263,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: write
     services:
       postgres:
         image: postgres:16
@@ -241,12 +305,23 @@ jobs:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:55433/horsies
         run: uv run --no-sync pytest clients/python/tests/unit/test_codec.py clients/python/tests/integration/test_ss_stored_inputs.py clients/python/tests/integration/test_ss_metrics_and_codes.py clients/python/tests/integration/test_task_body_surface.py clients/python/tests/integration/test_task_fundamentals.py clients/python/tests/integration/test_pu_value_limits.py -v --tb=short
 
+      - name: Cancel the run, because this job is red
+        if: ${{ failure() && !inputs.report_every_job }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB: ${{ github.job }}
+        # A run of a fork has no right to cancel; it goes on.
+        run: |
+          echo "::error::the job $JOB is red, so the run ends here"
+          gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
+
   showcase:
     needs: [scope, python-wheel]
     if: needs.scope.outputs.run_python == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -305,12 +380,23 @@ jobs:
         working-directory: clients/python
         run: uv run --no-sync pyright examples/
 
+      - name: Cancel the run, because this job is red
+        if: ${{ failure() && !inputs.report_every_job }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB: ${{ github.job }}
+        # A run of a fork has no right to cancel; it goes on.
+        run: |
+          echo "::error::the job $JOB is red, so the run ends here"
+          gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
+
   webui:
     needs: scope
     if: needs.scope.outputs.run_python == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -371,6 +457,17 @@ jobs:
         working-directory: webui
         run: bun run check:core-dist
 
+      - name: Cancel the run, because this job is red
+        if: ${{ failure() && !inputs.report_every_job }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB: ${{ github.job }}
+        # A run of a fork has no right to cancel; it goes on.
+        run: |
+          echo "::error::the job $JOB is red, so the run ends here"
+          gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
+
+
   # A PR into program/0.8.0 runs only the Rust, Python and generated-files
   # jobs that its paths need. A PR into any branch runs the TypeScript jobs
   # only when its paths need them. Other events run every job.
@@ -378,6 +475,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: write
     outputs:
       run_rust: ${{ steps.decide.outputs.run_rust }}
       run_python: ${{ steps.decide.outputs.run_python }}
@@ -389,7 +487,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       # The TypeScript client loads an addon that is built from the core. This
-      # file holds the TypeScript jobs and their runtime versions.
+      # file holds the TypeScript jobs and their runtime versions. Their type
+      # check covers two programs outside the client's folder
+      # (clients/typescript/tests/outside-programs).
       - name: Decide the TypeScript jobs
         id: decide_typescript
         env:
@@ -401,7 +501,7 @@ jobs:
             exit 0
           fi
           base="$(git merge-base "$BASE_SHA" HEAD)"
-          if git diff --quiet "$base" HEAD -- clients/typescript/ core/ core/derive/ website/src/content/docs/typescript/ Cargo.toml Cargo.lock rust-toolchain.toml .github/workflows/tests.yml; then
+          if git diff --quiet "$base" HEAD -- clients/typescript/ crossclient/cross_language/ faults/tier1/clients/typescript/ core/ core/derive/ website/src/content/docs/typescript/ Cargo.toml Cargo.lock rust-toolchain.toml .github/workflows/tests.yml; then
             echo 'run_typescript=false' >> "$GITHUB_OUTPUT"
           else
             echo 'run_typescript=true' >> "$GITHUB_OUTPUT"
@@ -447,6 +547,17 @@ jobs:
             echo 'run_python=true' >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Cancel the run, because this job is red
+        if: ${{ failure() && !inputs.report_every_job }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB: ${{ github.job }}
+        # A run of a fork has no right to cancel; it goes on.
+        run: |
+          echo "::error::the job $JOB is red, so the run ends here"
+          gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
+
+
   # The contract check (tools/contract-check): it fails when the committed
   # snapshot is not the one of the schema and the cross-build protocol of this
   # build. The release workflow also compares a patch release with the release
@@ -457,6 +568,7 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+      actions: write
     services:
       postgres:
         image: postgres:16
@@ -495,10 +607,21 @@ jobs:
       - name: Test the contract tool
         run: cargo test --locked --manifest-path tools/contract-check/Cargo.toml
 
+      - name: Cancel the run, because this job is red
+        if: ${{ failure() && !inputs.report_every_job }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB: ${{ github.job }}
+        # A run of a fork has no right to cancel; it goes on.
+        run: |
+          echo "::error::the job $JOB is red, so the run ends here"
+          gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
+
   rust-fmt:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -509,6 +632,17 @@ jobs:
           rustc --version
       - name: Check formatting of every crate, the core included
         run: cargo fmt --all --check
+
+      - name: Cancel the run, because this job is red
+        if: ${{ failure() && !inputs.report_every_job }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB: ${{ github.job }}
+        # A run of a fork has no right to cancel; it goes on.
+        run: |
+          echo "::error::the job $JOB is red, so the run ends here"
+          gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
+
 
   # Every crate of the workspace, the Rust client and the test crates of the
   # client that sit outside the workspace (clients/rust/tests/, each with its
@@ -521,6 +655,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: write
     env:
       # Line tables only: a panic still names its file and line, and the compile
       # of the core with its tests needs less memory (.github/scripts/add-swap.sh).
@@ -638,7 +773,7 @@ jobs:
 
       # Some tests of the Rust client make their database with psql.
       - name: Make sure that psql is on the path
-        if: ${{ !cancelled() }}
+        if: ${{ success() || (inputs.report_every_job && !cancelled()) }}
         run: command -v psql || (sudo apt-get update && sudo apt-get install --yes postgresql-client)
 
       # A red step does not hold back the steps below it, so one run shows
@@ -646,7 +781,7 @@ jobs:
       #
       # The Rust client: each test makes its own database on the server.
       - name: Test the Rust client with both database drivers
-        if: ${{ !cancelled() }}
+        if: ${{ success() || (inputs.report_every_job && !cancelled()) }}
         env:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
         run: cargo test -p horsies --features tokio-postgres,sqlx --lib --tests --no-fail-fast -- --test-threads 1
@@ -654,26 +789,26 @@ jobs:
       # The test crates of the client outside the workspace. Each has its own
       # Cargo.toml and Cargo.lock: --locked keeps the lock file as committed.
       - name: Test the standard programs
-        if: ${{ !cancelled() }}
+        if: ${{ success() || (inputs.report_every_job && !cancelled()) }}
         env:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
         run: cargo test --locked --no-fail-fast --manifest-path clients/rust/tests/programs/Cargo.toml -- --test-threads 1
 
       - name: Test acme-billing
-        if: ${{ !cancelled() }}
+        if: ${{ success() || (inputs.report_every_job && !cancelled()) }}
         env:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
         run: cargo test --locked --no-fail-fast --manifest-path clients/rust/tests/acme-billing/Cargo.toml -- --test-threads 1
 
       - name: Test the queue guard of task registration
-        if: ${{ !cancelled() }}
+        if: ${{ success() || (inputs.report_every_job && !cancelled()) }}
         env:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
         run: cargo test --locked --no-fail-fast --manifest-path clients/rust/tests/queue_mismatch/Cargo.toml -- --test-threads 1
 
       # The held-out programs are compile checks: each member builds against the client.
       - name: Check the held-out programs
-        if: ${{ !cancelled() }}
+        if: ${{ success() || (inputs.report_every_job && !cancelled()) }}
         run: cargo check --locked --workspace --tests --manifest-path clients/rust/tests/heldout/Cargo.toml
 
       # The negative compile cases: each case is a feature of the crate that
@@ -681,15 +816,72 @@ jobs:
       # wrapper of P2_CARGO for each check; cargo fetch fills the registry
       # first, because the checks run with --offline.
       - name: Fetch the crates of the surface tests
-        if: ${{ !cancelled() }}
+        if: ${{ success() || (inputs.report_every_job && !cancelled()) }}
         run: cargo fetch --locked --manifest-path clients/rust/tests/surface/Cargo.toml
 
       - name: Test the surface of the Rust client
-        if: ${{ !cancelled() }}
+        if: ${{ success() || (inputs.report_every_job && !cancelled()) }}
         env:
           P2_CARGO: ${{ github.workspace }}/.github/scripts/surface-cargo.sh
           P2_TARGET_DIR: ${{ runner.temp }}/surface-target
         run: cargo test --locked --manifest-path clients/rust/tests/surface/Cargo.toml -- --test-threads 1
+
+      - name: Cancel the run, because this job is red
+        if: ${{ failure() && !inputs.report_every_job }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB: ${{ github.job }}
+        # A run of a fork has no right to cancel; it goes on.
+        run: |
+          echo "::error::the job $JOB is red, so the run ends here"
+          gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
+
+
+  # The Rust crates that are a workspace of their own: the examples, the test
+  # crates of the client, the worker of the fault suite and the programs of the
+  # specification. A change of the API that breaks one of them turns this job
+  # red. The script takes the list of crates from the repository.
+  outside-crates:
+    needs: scope
+    if: needs.scope.outputs.run_rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: write
+    env:
+      # One build folder, so a crate reuses what the one before it built.
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target/outside-crates
+      # `cargo check` needs no debug information.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - name: Cache Cargo builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-directories: target/outside-crates
+
+      - name: Check every crate outside the root workspace
+        run: .github/scripts/check-outside-crates.sh
+
+      - name: Cancel the run, because this job is red
+        if: ${{ failure() && !inputs.report_every_job }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB: ${{ github.job }}
+        # A run of a fork has no right to cancel; it goes on.
+        run: |
+          echo "::error::the job $JOB is red, so the run ends here"
+          gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
+
 
   # The unit tests of the core, in parts that run at the same time: one runner
   # needs more than an hour for all of them. A part skips what the parts above
@@ -701,46 +893,50 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
+        # The caller names the majors. A run that nobody calls takes the
+        # oldest supported one.
+        postgres: ${{ fromJSON(inputs.postgres_majors || '["16"]') }}
+        part:
           # A walk repeats a worker run for each statement of it, six runs at a
           # time, each with child processes: one walk at a time on a runner.
           # The third part takes every walk that the first two do not name.
-          - part: walk of every call
+          - name: walk of every call
             threads: 1
             tests: "site_walk::a_function_with_every_call"
-          - part: walks of refusals
+          - name: walks of refusals
             threads: 1
             tests: "site_walk::a_refused_statement"
-          - part: the other walks
+          - name: the other walks
             threads: 1
             tests: "site_walk:: --skip site_walk::a_function_with_every_call --skip site_walk::a_refused_statement"
-          - part: worker
+          - name: worker
             threads: 4
             tests: "worker:: --skip site_walk::"
-          - part: workflow engine
+          - name: workflow engine
             threads: 4
             tests: "workflow_engine:: --skip worker::"
           # Every order of two calls that run at once. One test of this module
           # runs all the others in a process of its own.
-          - part: race walks
+          - name: race walks
             threads: 4
             tests: "sql_tests::v57::races::explore::"
-          - part: broker and SQL
+          - name: broker and SQL
             threads: 4
             tests: "broker:: sql_tests:: --skip worker:: --skip workflow_engine:: --skip sql_tests::v57::races::explore::"
-          - part: the other modules
+          - name: the other modules
             threads: 4
             tests: "--skip worker:: --skip workflow_engine:: --skip broker:: --skip sql_tests::"
-    name: core-tests (${{ matrix.part }})
+    name: core-tests (${{ matrix.part.name }}, PostgreSQL ${{ matrix.postgres }})
     permissions:
       contents: read
+      actions: write
     env:
       # See the job `rust`.
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       CARGO_PROFILE_TEST_DEBUG: line-tables-only
     services:
       postgres:
-        image: postgres:16
+        image: postgres:${{ matrix.postgres }}
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
@@ -791,7 +987,18 @@ jobs:
       - name: Test the core
         env:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies-core
-        run: cargo test -p horsies-core --features web,metrics-endpoint --lib -- --test-threads ${{ matrix.threads }} ${{ matrix.tests }}
+        run: cargo test -p horsies-core --features web,metrics-endpoint --lib -- --test-threads ${{ matrix.part.threads }} ${{ matrix.part.tests }}
+
+      - name: Cancel the run, because this job is red
+        if: ${{ failure() && !inputs.report_every_job }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB: ${{ github.job }}
+        # A run of a fork has no right to cancel; it goes on.
+        run: |
+          echo "::error::the job $JOB is red, so the run ends here"
+          gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
+
 
   # horsies-codegen renders the catalog modules under clients/python/horsies/_catalog/
   # and the stubs clients/python/horsies/_core.pyi from horsies-core; the rendered
@@ -804,6 +1011,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -843,6 +1051,17 @@ jobs:
         working-directory: website
         run: bun test ./scripts/errors_reference_typescript.test.mjs
 
+      - name: Cancel the run, because this job is red
+        if: ${{ failure() && !inputs.report_every_job }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB: ${{ github.job }}
+        # A run of a fork has no right to cancel; it goes on.
+        run: |
+          echo "::error::the job $JOB is red, so the run ends here"
+          gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
+
+
   # The TypeScript client (clients/typescript/) on Node 26 and Bun 1.4. The
   # steps are in clients/typescript/ci/unit.sh; the ts-unit job of
   # tests-full.yml runs the same script. The unit tests load the dev addon of
@@ -854,6 +1073,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+      actions: write
     env:
       HORSIES_NATIVE_ADDON_PATH: ${{ github.workspace }}/clients/typescript/bridge/horsies.linux-x64-gnu.node
     steps:
@@ -880,6 +1100,17 @@ jobs:
       - name: Run the checks of the TypeScript client
         run: clients/typescript/ci/unit.sh
 
+      - name: Cancel the run, because this job is red
+        if: ${{ failure() && !inputs.report_every_job }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB: ${{ github.job }}
+        # A run of a fork has no right to cancel; it goes on.
+        run: |
+          echo "::error::the job $JOB is red, so the run ends here"
+          gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
+
+
   # The dev addon of the TypeScript client for linux-x64-gnu, built once per
   # run, and its native tests on Bun against PostgreSQL 18. The
   # job typescript-e2e downloads the file that this job uploads: no job builds
@@ -891,6 +1122,7 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
+      actions: write
     env:
       HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
       HORSIES_NATIVE_ADDON_PATH: ${{ github.workspace }}/clients/typescript/bridge/horsies.linux-x64-gnu.node
@@ -966,6 +1198,17 @@ jobs:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies_native_bun
         run: bun run --cwd clients/typescript/bridge test:native
 
+      - name: Cancel the run, because this job is red
+        if: ${{ failure() && !inputs.report_every_job }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB: ${{ github.job }}
+        # A run of a fork has no right to cancel; it goes on.
+        run: |
+          echo "::error::the job $JOB is red, so the run ends here"
+          gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
+
+
   # The generated files of the TypeScript client: the renderer check reports
   # drift between the committed files and the core, and the crate tests run
   # the renderer's own tests.
@@ -976,6 +1219,7 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+      actions: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1002,6 +1246,17 @@ jobs:
       - name: Test the bridge crate
         run: cargo test -p horsies-typescript --lib
 
+      - name: Cancel the run, because this job is red
+        if: ${{ failure() && !inputs.report_every_job }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB: ${{ github.job }}
+        # A run of a fork has no right to cancel; it goes on.
+        run: |
+          echo "::error::the job $JOB is red, so the run ends here"
+          gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
+
+
   # The end-to-end test of the TypeScript client on Bun, against PostgreSQL 18:
   # a live worker in a child process (tests/e2e/live_worker.test.ts). The test
   # imports `horsies` by its name, which tests/tsconfig.json maps to the source
@@ -1017,6 +1272,7 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
+      actions: write
     env:
       HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
       HORSIES_NATIVE_ADDON_PATH: ${{ github.workspace }}/clients/typescript/bridge/horsies.linux-x64-gnu.node
@@ -1060,6 +1316,17 @@ jobs:
           ulimit -c 0
           bun test ./tests/e2e/live_worker.test.ts --timeout 120000
 
+      - name: Cancel the run, because this job is red
+        if: ${{ failure() && !inputs.report_every_job }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB: ${{ github.job }}
+        # A run of a fork has no right to cancel; it goes on.
+        run: |
+          echo "::error::the job $JOB is red, so the run ends here"
+          gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
+
+
   # Validates faults/manifest.toml and resolves every runnable proof entry across
   # pytest, cargo, TypeScript test titles, and Tier 1 fault rows without
   # executing any test or connecting to a database.
@@ -1067,28 +1334,16 @@ jobs:
     needs: [scope, python-wheel]
     if: needs.scope.outputs.run_python == 'true' && needs.scope.outputs.run_rust == 'true'
     runs-on: ubuntu-latest
-    # The manifest names tests of the core with three sets of features, so this
-    # job compiles the core with its tests three times. It took 36 minutes with
-    # an empty build cache; the bound only ends a job that hangs.
-    timeout-minutes: 90
+    # It compiles nothing: the runner finds the Rust tests of the manifest in the
+    # source text. The job takes about 2 minutes; the bound ends a job that hangs.
+    timeout-minutes: 15
     permissions:
       contents: read
-    env:
-      # See the job `rust`.
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
-      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+      actions: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Install the Rust toolchain
-        run: |
-          rustup toolchain install
-          rustc --version
-
-      - name: Cache Cargo builds
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
@@ -1110,8 +1365,15 @@ jobs:
       - name: Run fault runner and harness unit tests
         run: uv run --no-sync python -m pytest -c clients/python/pyproject.toml --rootdir . faults/tests_unit/ faults/tier1/tests_unit/ faults/tier2/tests_unit/ -v --tb=short
 
-      - name: Add swap for the compile of the core tests
-        run: .github/scripts/add-swap.sh
-
       - name: Resolve every proof manifest entry
         run: uv run --no-sync python faults/run --resolve-only
+
+      - name: Cancel the run, because this job is red
+        if: ${{ failure() && !inputs.report_every_job }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB: ${{ github.job }}
+        # A run of a fork has no right to cancel; it goes on.
+        run: |
+          echo "::error::the job $JOB is red, so the run ends here"
+          gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
