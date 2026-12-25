@@ -59,7 +59,7 @@ pub enum PublicStepOutcome {
     /// The parent run ended and left the run of this child step running.
     ChildStepKeptRunning {
         child: Uuid,
-        released_at: DateTime<Utc>,
+        parent_ended_at: DateTime<Utc>,
     },
 }
 
@@ -134,12 +134,13 @@ impl From<&WorkflowStepOutcomeRead> for PublicStepOutcome {
             WorkflowStepOutcomeRead::NodeSkipped { node } => {
                 Self::NodeSkipped { node: node.clone() }
             }
-            WorkflowStepOutcomeRead::ChildStepKeptRunning { child, released_at } => {
-                Self::ChildStepKeptRunning {
-                    child: *child,
-                    released_at: *released_at,
-                }
-            }
+            WorkflowStepOutcomeRead::ChildStepKeptRunning {
+                child,
+                parent_ended_at,
+            } => Self::ChildStepKeptRunning {
+                child: *child,
+                parent_ended_at: *parent_ended_at,
+            },
         }
     }
 }

@@ -272,9 +272,12 @@ fn payload(kind: &RefusalKind) -> Map<String, Value> {
             ("item", json!(item.get())),
             ("existing", run_json(existing)),
         ],
-        RefusalKind::ChildStepKeptRunning { child, released_at } => vec![
+        RefusalKind::ChildStepKeptRunning {
+            child,
+            parent_ended_at,
+        } => vec![
             ("child", workflow_json(child)),
-            ("released_at", instant_json(released_at)),
+            ("parent_ended_at", instant_json(parent_ended_at)),
         ],
         RefusalKind::QuarantineNotCurrent { current } => vec![(
             "current",

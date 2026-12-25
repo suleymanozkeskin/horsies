@@ -409,7 +409,7 @@ async fn scenario(mode: Mode) {
         .map(|label| (step_of(label), children[label].id().to_string()))
         .collect();
     kept.sort();
-    // The parent released its two keep children, and no other run released a step.
+    // The parent left its two keep children running, and no other run has such a step.
     // guarantee: E11p
     assert_eq!(released, kept, "feed released child steps");
     // guarantee: E11p

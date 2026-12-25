@@ -498,12 +498,13 @@ pub(crate) fn step_end_read(
         PublicStepOutcome::NodeSkipped { node } => {
             EndRead::Other(EndWire::NodeSkipped { node: node.clone() })
         }
-        PublicStepOutcome::ChildStepKeptRunning { child, released_at } => {
-            EndRead::Other(EndWire::ChildStepKeptRunning {
-                child: workflow_run_of(*child),
-                released_at: *released_at,
-            })
-        }
+        PublicStepOutcome::ChildStepKeptRunning {
+            child,
+            parent_ended_at,
+        } => EndRead::Other(EndWire::ChildStepKeptRunning {
+            child: workflow_run_of(*child),
+            parent_ended_at: *parent_ended_at,
+        }),
         PublicStepOutcome::SignalConsumed { payload, .. } => match payload {
             Some(DecodedValue::Erased(_)) => EndRead::Erased,
             Some(payload) => EndRead::Value(payload.clone()),
@@ -855,16 +856,17 @@ pub(crate) fn step_facts_of(step: &PublicWorkflowStep) -> StepFacts {
             recorded_at,
         }),
         WorkflowStepState::KeptRunning => match &step.outcome {
-            Some(PublicStepOutcome::ChildStepKeptRunning { child, released_at }) => {
-                StepFacts::KeptRunning(StepKeptRunning {
-                    number,
-                    node,
-                    kind,
-                    child: workflow_run_of(*child),
-                    recorded_at,
-                    released_at: *released_at,
-                })
-            }
+            Some(PublicStepOutcome::ChildStepKeptRunning {
+                child,
+                parent_ended_at,
+            }) => StepFacts::KeptRunning(StepKeptRunning {
+                number,
+                node,
+                kind,
+                child: workflow_run_of(*child),
+                recorded_at,
+                parent_ended_at: *parent_ended_at,
+            }),
             Some(
                 PublicStepOutcome::Succeeded { .. }
                 | PublicStepOutcome::Failed { .. }
@@ -927,7 +929,7 @@ mod attempt_tests {
                 assert_eq!(released.claims, 2);
                 assert_eq!(released.claimed_at, at(1));
                 assert_eq!(released.began_at, at(2));
-                assert_eq!(released.released_at, at(3));
+                assert_eq!(released.parent_ended_at, at(3));
             }
             other => panic!("expected KeptRunningAtDrain, got {other:?}"),
         }

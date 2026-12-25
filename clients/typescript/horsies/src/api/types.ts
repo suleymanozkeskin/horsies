@@ -1003,11 +1003,11 @@ export interface EndJoinNotMet extends FlatReason<"END_JOIN_NOT_MET", "NEVER"> {
 export interface NodeSkipped extends FlatReason<"NODE_SKIPPED", "NEVER"> {
   readonly node: string;
 }
-/** (child step) The parent run ended and released the child run of the step (`whenParentEnds: "KEEP_RUNNING"`),
+/** (child step) The parent run ended and left the child run of the step (`whenParentEnds: "KEEP_RUNNING"`),
  * which keeps running. */
 export interface ChildStepKeptRunning extends FlatReason<"CHILD_STEP_KEPT_RUNNING", "NEVER"> {
   readonly child: WorkflowRunId;
-  readonly releasedAt: Instant;
+  readonly parentEndedAt: Instant;
 }
 /** Every reason of `NOT_COMPLETED`. */
 export type RunEndReason =
@@ -1418,8 +1418,8 @@ export interface StepSkipped {
   /** The text form: `SKIPPED`. */
   readonly text: string;
 }
-/** A child workflow step that the parent run released when it ended: `child` keeps running, so the step has no end.
- * `releasedAt`: when the parent released it. */
+/** A child workflow step that the parent run left running when it ended: `child` keeps running, so the step has no end.
+ * `parentEndedAt`: when the parent run ended. */
 export interface StepKeptRunning {
   readonly number: number;
   readonly node?: string | undefined;
@@ -1427,7 +1427,7 @@ export interface StepKeptRunning {
   readonly state: "KEPT_RUNNING";
   readonly child: WorkflowRunId;
   readonly recordedAt: Instant;
-  readonly releasedAt: Instant;
+  readonly parentEndedAt: Instant;
   /** The text form: `KEPT_RUNNING`. */
   readonly text: string;
 }
@@ -1892,7 +1892,7 @@ export interface StepRecordedEvent {
   /** The state the step was recorded in (a step has several records: for example `STARTED` then `SUCCEEDED`). */
   readonly state: StepStateCode;
 }
-/** A parent workflow run ended and released a child step configured with `whenParentEnds: "KEEP_RUNNING"`. */
+/** A parent workflow run ended and left a child step configured with `whenParentEnds: "KEEP_RUNNING"`. */
 export interface ChildStepKeptRunningEvent {
   readonly kind: "CHILD_STEP_KEPT_RUNNING_EVENT";
   readonly run: WorkflowRunId;
@@ -4834,7 +4834,7 @@ export interface RunEndHookInput<I, O, E> {
   readonly endKind: RunEndKind;
 }
 /** The input of a step end hook: the workflow run, the 1-based step number, the input of the step, and how it ended.
- * `N`: the run-end reasons of the step (a child step adds `ChildStepKeptRunning`: the parent ended and released it). */
+ * `N`: the run-end reasons of the step (a child step adds `ChildStepKeptRunning`: the parent ended and left it). */
 export interface StepEndHookInput<I, O, E, N extends RunEndReason = StepEndReason> {
   readonly run: WorkflowRunId;
   readonly step: number;

@@ -603,8 +603,8 @@ async def check_graph_end_order(app: horsies.AsyncHorsies, run: horsies.AnyWorkf
             )
         match step:
             case horsies.StepKeptRunning():
-                assert step.released_at <= end_at, (
-                    f'{subject} released at {step.released_at}, after the run end at {end_at}'
+                assert step.parent_ended_at <= end_at, (
+                    f'{subject} released at {step.parent_ended_at}, after the run end at {end_at}'
                 )
             case horsies.StepEnded():
                 match step.kind:

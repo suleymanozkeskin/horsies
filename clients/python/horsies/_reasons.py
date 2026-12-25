@@ -1584,14 +1584,14 @@ class NodeSkipped(_RetryNever):
 
 @final
 class ChildStepKeptRunning(_RetryNever):
-    """Child workflow step: the parent run ended and released the child run (`ChildAtParentEnd.KEEP_RUNNING`), which
+    """Child workflow step: the parent run ended and left the child run (`ChildAtParentEnd.KEEP_RUNNING`), which
     keeps running."""
 
-    __slots__ = ('_child', '_released_at')
-    def __init__(self, *, child: WorkflowRunId, released_at: datetime, subject: ReasonSubject, detail: str) -> None:
+    __slots__ = ('_child', '_parent_ended_at')
+    def __init__(self, *, child: WorkflowRunId, parent_ended_at: datetime, subject: ReasonSubject, detail: str) -> None:
         super().__init__(code=ReasonCode.CHILD_STEP_KEPT_RUNNING, subject=subject, detail=detail)
         self._child = child
-        self._released_at = released_at
+        self._parent_ended_at = parent_ended_at
 
     @property
     def code(self) -> Literal[ReasonCode.CHILD_STEP_KEPT_RUNNING]:
@@ -1602,8 +1602,8 @@ class ChildStepKeptRunning(_RetryNever):
         return self._child
 
     @property
-    def released_at(self) -> datetime:
-        return self._released_at
+    def parent_ended_at(self) -> datetime:
+        return self._parent_ended_at
 
 type RunEndReason = BuiltInFailure | FailedOutcomeReturned | Cancelled | DeadlinePassed | EndJoinNotMet | NodeSkipped | ChildStepKeptRunning
 

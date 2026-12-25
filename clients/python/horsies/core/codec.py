@@ -692,15 +692,15 @@ def _known_not_completed_to_json(reason: RunEndReason, *, depth: int) -> Ok[obje
             }
         )
     if isinstance(reason, ChildStepKeptRunning):
-        released_at = to_json_native(reason.released_at, depth=depth)
-        if isinstance(released_at, Err):
-            return released_at
+        parent_ended_at = to_json_native(reason.parent_ended_at, depth=depth)
+        if isinstance(parent_ended_at, Err):
+            return parent_ended_at
         return Ok(
             {
                 'kind': 'kept_running',
                 'code': 'CHILD_STEP_KEPT_RUNNING',
                 'child_run': str(reason.child._uuid),
-                'released_at': released_at.value,
+                'parent_ended_at': parent_ended_at.value,
             }
         )
     if isinstance(reason, BuiltInFailure):
@@ -1280,18 +1280,18 @@ def _decode_released_node_outcome(d: dict[str, object]) -> NotCompleted[ChildSte
             'graph.node_outcome',
             "core fact missing: the 'kept_running' graph node outcome carries no child run id",
         )
-    released_at = _optional_instant(d.get('released_at'), 'graph.node_outcome')
-    if released_at is None:
+    parent_ended_at = _optional_instant(d.get('parent_ended_at'), 'graph.node_outcome')
+    if parent_ended_at is None:
         raise HorsiesDefect(
             'graph.node_outcome',
-            "core fact missing: the 'kept_running' graph node outcome carries no released_at instant",
+            "core fact missing: the 'kept_running' graph node outcome carries no parent_ended_at instant",
         )
     return NotCompleted(
         ChildStepKeptRunning(
             child=WorkflowRunId._from_uuid(uuid.UUID(child_text)),
-            released_at=released_at,
+            parent_ended_at=parent_ended_at,
             subject=_END_SUBJECT,
-            detail='the parent run ended and released the child run of this step',
+            detail='the parent run ended and left the child run of this step',
         )
     )
 
@@ -2400,9 +2400,9 @@ def _decode_step_end_hook_input(
         end_val: object = NotCompleted(
             ChildStepKeptRunning(
                 child=child_id,
-                released_at=ended_at,
+                parent_ended_at=ended_at,
                 subject=_END_SUBJECT,
-                detail='the parent run ended and released the child run of this step',
+                detail='the parent run ended and left the child run of this step',
             )
         )
     else:
@@ -2679,7 +2679,7 @@ def _reason_extra_data_text(reason: object) -> str | None:
         return json.dumps({'node': reason.node}, separators=(',', ':'), sort_keys=True)
     if isinstance(reason, ChildStepKeptRunning):
         return json.dumps(
-            {'child': str(reason.child), 'released_at_micros': _epoch_micros(reason.released_at)},
+            {'child': str(reason.child), 'parent_ended_at_micros': _epoch_micros(reason.parent_ended_at)},
             separators=(',', ':'),
             sort_keys=True,
         )

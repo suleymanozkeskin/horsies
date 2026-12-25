@@ -231,11 +231,11 @@ pub enum RefusalKind {
     GraphNotBuiltYet,
     /// No feed reader has this name.
     FeedReaderNotRegistered,
-    /// The parent run ended and released the run `child` of a child workflow
-    /// step at `released_at`; the child keeps running.
+    /// The parent run ended and left the run `child` of a child workflow
+    /// step at `parent_ended_at`; the child keeps running.
     ChildStepKeptRunning {
         child: WorkflowRunId,
-        released_at: DateTime<Utc>,
+        parent_ended_at: DateTime<Utc>,
     },
     /// The command id was used for another command: ids are minted for one command each.
     CommandIdReused,

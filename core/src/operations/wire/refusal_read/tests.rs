@@ -166,14 +166,14 @@ fn a_released_child_step_has_its_own_record_with_the_child_and_the_time() {
     let refusal = Refusal::new(
         RefusalKind::ChildStepKeptRunning {
             child: crate::refusal::WorkflowRunId::new(uuid::Uuid::from_u128(5)),
-            released_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
+            parent_ended_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
         },
         subject(),
         RefusalDetail::new("the detail"),
     );
     let record = refusal_record(&refusal, ClientFamily::Rust);
     assert_eq!(record["class"], json!("ChildStepKeptRunning"));
-    assert!(record.get("child").is_some() && record.get("released_at").is_some());
+    assert!(record.get("child").is_some() && record.get("parent_ended_at").is_some());
     assert_eq!(record["retry"], json!("NEVER"));
     assert_eq!(read_refusal(&record), Ok(refusal));
 }

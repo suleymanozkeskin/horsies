@@ -1505,10 +1505,10 @@ pub struct GraphRunEndHookInput<In, T> {
 pub enum StepEnd<T, E, N> {
     /// The step's task run or child run ended.
     Ended(Result<T, StepError<E, N>>),
-    /// The parent run ended and released the step's child run, which keeps running.
+    /// The parent run ended and left the step's child run, which keeps running.
     ChildKeptRunning {
         child: WorkflowRunId,
-        released_at: Timestamp,
+        parent_ended_at: Timestamp,
     },
 }
 

@@ -221,7 +221,7 @@ pub enum EndWire {
     },
     ChildStepKeptRunning {
         child: WorkflowRunId,
-        released_at: Timestampz,
+        parent_ended_at: Timestampz,
     },
 }
 
@@ -485,7 +485,7 @@ macro_rules! end_arm_to_wire {
     (ChildStepKeptRunning, $v:expr) => {
         $crate::error_codec::EndWire::ChildStepKeptRunning {
             child: $v.child.clone(),
-            released_at: $v.released_at,
+            parent_ended_at: $v.parent_ended_at,
         }
     };
 }
@@ -570,10 +570,14 @@ macro_rules! end_arm_from_wire {
         }
     };
     ($set:ident, ChildStepKeptRunning, $w:expr) => {
-        if let $crate::error_codec::EndWire::ChildStepKeptRunning { child, released_at } = $w {
+        if let $crate::error_codec::EndWire::ChildStepKeptRunning {
+            child,
+            parent_ended_at,
+        } = $w
+        {
             return Ok($set::ChildStepKeptRunning(ChildStepKeptRunning {
                 child,
-                released_at,
+                parent_ended_at,
                 subject: $crate::error_codec::wire_subject(),
                 detail: String::new(),
             }));
@@ -673,11 +677,14 @@ fn end_wire_json(wire: &EndWire) -> serde_json::Value {
             "data": { "not_completed_node_ids": not_completed, "total_not_completed": total, "ended_at": micros(ended_at) },
             "ended_at": micros(ended_at),
         }),
-        EndWire::ChildStepKeptRunning { child, released_at } => serde_json::json!({
+        EndWire::ChildStepKeptRunning {
+            child,
+            parent_ended_at,
+        } => serde_json::json!({
             "kind": "kept_running",
             "code": "CHILD_STEP_KEPT_RUNNING",
             "child": child.to_string(),
-            "released_at": micros(released_at),
+            "parent_ended_at": micros(parent_ended_at),
         }),
     }
 }
@@ -730,7 +737,7 @@ fn end_wire_of_raw<T, Er: de::Error>(raw: RawStepOutcome<T>) -> Result<EndWire, 
             let child = text.parse::<WorkflowRunId>().map_err(Er::custom)?;
             Ok(EndWire::ChildStepKeptRunning {
                 child,
-                released_at: need(raw.released_at, "released_at")?,
+                parent_ended_at: need(raw.parent_ended_at, "parent_ended_at")?,
             })
         }
         other => Err(Er::custom(format!("unsupported end kind `{other}`"))),
@@ -837,7 +844,7 @@ struct RawStepOutcome<T> {
     #[serde(default)]
     child: Option<String>,
     #[serde(default)]
-    released_at: Option<DateTime<Utc>>,
+    parent_ended_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1435,13 +1442,16 @@ where
     let nil = uuid::Uuid::nil().to_string();
     let task_work = serde_json::json!({ "kind": "TASK_RUN", "id": nil, "superseded_attempts": 0 });
     let (state, end_cause, work, outcome, ended_at) = match end {
-        crate::context::StepEnd::ChildKeptRunning { child, released_at } => (
+        crate::context::StepEnd::ChildKeptRunning {
+            child,
+            parent_ended_at,
+        } => (
             "KEPT_RUNNING",
             serde_json::json!({ "kind": "CHILD_KEPT_RUNNING" }),
             serde_json::json!({ "kind": "CHILD_RUN", "id": child.to_core().uuid().to_string() }),
             raw_json_of(&serde_json::json!({ "kind": "NONE" }))
                 .map_err(serde::ser::Error::custom)?,
-            *released_at,
+            *parent_ended_at,
         ),
         crate::context::StepEnd::Ended(outcome) => {
             let (state, end_cause, outcome, ended_at) =
@@ -1519,7 +1529,7 @@ where
         let child = parse_hook_run_id::<D::Error>(id)?;
         crate::context::StepEnd::ChildKeptRunning {
             child,
-            released_at: header.ended_at,
+            parent_ended_at: header.ended_at,
         }
     } else {
         crate::context::StepEnd::Ended(decode_hook_end::<T, E, N, D::Error>(
@@ -2087,17 +2097,17 @@ mod tests {
         ));
         let hook = step_hook(StepEnd::ChildKeptRunning {
             child: child.clone(),
-            released_at: at(),
+            parent_ended_at: at(),
         });
         let written = serde_json::to_value(&hook).expect("writes");
         assert_eq!(written["step_state"], "KEPT_RUNNING");
         match step_round_trip(&hook).end {
             StepEnd::ChildKeptRunning {
                 child: found,
-                released_at,
+                parent_ended_at,
             } => {
                 assert_eq!(found.to_string(), child.to_string());
-                assert_eq!(released_at, at());
+                assert_eq!(parent_ended_at, at());
             }
             other => panic!("another end: {other:?}"),
         }

@@ -150,7 +150,7 @@ export function decodeStepFacts(item: ReadStepsAnsItemsItem | ReadStepAns): Step
         ...common,
         state: item.state,
         child: makeWorkflowRunIdFromUuid(item.childWorkflowRunId),
-        releasedAt: microsToInstant(item.endedAt),
+        parentEndedAt: microsToInstant(item.endedAt),
         text: "KEPT_RUNNING",
       };
   }

@@ -301,7 +301,7 @@ fn domain_classes_4() -> Vec<ClassSample> {
             "CHILD_STEP_KEPT_RUNNING",
             RefusalKind::ChildStepKeptRunning {
                 child: workflow_run(),
-                released_at: at(),
+                parent_ended_at: at(),
             },
         ),
         (

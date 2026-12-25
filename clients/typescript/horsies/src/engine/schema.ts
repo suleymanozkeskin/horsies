@@ -699,7 +699,7 @@ function declaredErrorToWire(
 function endReasonToWire(reason: Readonly<Record<string, unknown>> | undefined, path: string): SchemaResult<unknown> {
   const code = reason?.["code"];
   const message = reason?.["detail"] ?? null;
-  const time = reason?.["endedAt"] ?? reason?.["releasedAt"];
+  const time = reason?.["endedAt"] ?? reason?.["parentEndedAt"];
   const endedAt = isInstant(time) ? instantText(time) : undefined;
 
   if (reason?.["kind"] === "NODE_SKIPPED") {
@@ -717,7 +717,7 @@ function endReasonToWire(reason: Readonly<Record<string, unknown>> | undefined, 
       return schemaOk({ kind: "cancelled", ended_at: endedAt, deadline_cause: code });
     case "CHILD_STEP_KEPT_RUNNING":
       return isWorkflowRunId(reason["child"])
-        ? schemaOk({ kind: "kept_running", code, child_run: workflowRunIdToUuid(reason["child"]), released_at: endedAt })
+        ? schemaOk({ kind: "kept_running", code, child_run: workflowRunIdToUuid(reason["child"]), parent_ended_at: endedAt })
         : doesNotFit(`${path}.child`, "a workflow run id");
     case "BUILT_IN_FAILURE":
       return schemaOk({ kind: "err", code, message, data: null, ended_at: endedAt });
@@ -1642,12 +1642,12 @@ function reviveNodeOutcome(
 
   if (kind === "KEPT_RUNNING") {
     const childText = obj["child_run"];
-    const releasedAt = obj["released_at"];
+    const parentEndedAt = obj["parent_ended_at"];
 
-    if (typeof childText !== "string" || typeof releasedAt !== "string") {
+    if (typeof childText !== "string" || typeof parentEndedAt !== "string") {
       throw new HorsiesDefect(
         "h.nodeOutcome",
-        "core NodeOutcome JSON omits child_run / released_at on KEPT_RUNNING",
+        "core NodeOutcome JSON omits child_run / parent_ended_at on KEPT_RUNNING",
       );
     }
 
@@ -1656,9 +1656,9 @@ function reviveNodeOutcome(
       code: "CHILD_STEP_KEPT_RUNNING",
       retry: "NEVER",
       subject: endReasonSubject("WAIT"),
-      detail: "the parent run ended and released the child run of the step",
+      detail: "the parent run ended and left the child run of the step",
       child: makeWorkflowRunIdFromWire(childText),
-      releasedAt: requireInstant(releasedAt, "h.nodeOutcome", "released_at"),
+      parentEndedAt: requireInstant(parentEndedAt, "h.nodeOutcome", "parent_ended_at"),
     };
 
     // SAFETY: a released child step is a reason of the outcome of a child workflow node.
@@ -1960,9 +1960,9 @@ function reviveStepEndHookInput(
         code: "CHILD_STEP_KEPT_RUNNING",
         retry: "NEVER",
         subject: endReasonSubject("STEP"),
-        detail: "the parent run ended and released the child run of the step",
+        detail: "the parent run ended and left the child run of the step",
         child: makeWorkflowRunIdFromWire(childId),
-        releasedAt: requireInstant(obj["ended_at"], "h.stepEndHookInput", "ended_at"),
+        parentEndedAt: requireInstant(obj["ended_at"], "h.stepEndHookInput", "ended_at"),
       }),
       endKind: "CHILD_KEPT_RUNNING",
     });

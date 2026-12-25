@@ -100,10 +100,10 @@ impl CoreForm for StepOutcomeWire {
             },
             Self::KeptRunning {
                 child_run,
-                released_at,
+                parent_ended_at,
             } => DurableStepOutcome::KeptRunning {
                 child: child_run,
-                released_at,
+                parent_ended_at,
             },
         }
     }

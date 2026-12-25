@@ -930,7 +930,7 @@ class RunEndHookInput[In, T, E]:
 @final
 class StepEndHookInput[In, T, E]:
     """The input of a step end hook: the workflow run, the 1-based `step`, its input, and how it ended
-    (`NotCompleted(ChildStepKeptRunning)` when the parent ended and released the child run of the step).
+    (`NotCompleted(ChildStepKeptRunning)` when the parent ended and left the child run of the step).
     """
 
     __slots__ = ('_run', '_step', '_input', '_end', '_end_kind', '_stored_text')

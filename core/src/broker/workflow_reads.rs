@@ -575,7 +575,7 @@ pub enum WorkflowStepOutcomeRead {
     /// The parent run ended and left this child step's run running.
     ChildStepKeptRunning {
         child: Uuid,
-        released_at: DateTime<Utc>,
+        parent_ended_at: DateTime<Utc>,
     },
 }
 
@@ -3459,12 +3459,12 @@ fn typed_step_outcome(
             .ok_or_else(|| shape("a skipped step has no node id".to_owned())),
         (WorkflowStepState::Cancelled, _) => Ok(Some(cancelled_outcome(ended.work_end, &shape)?)),
         (WorkflowStepState::KeptRunning, _) => {
-            let (Some(child), Some(released_at)) = (ended.child, ended.ended_at) else {
+            let (Some(child), Some(parent_ended_at)) = (ended.child, ended.ended_at) else {
                 return Err(shape("a released step names no child or no end".to_owned()));
             };
             Ok(Some(WorkflowStepOutcomeRead::ChildStepKeptRunning {
                 child,
-                released_at,
+                parent_ended_at,
             }))
         }
     }

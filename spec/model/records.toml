@@ -109,7 +109,7 @@ variants = [
 ]
 meaning = "One step of a workflow run (`app.steps`, `StepState.facts`): open (no end), ended (its run ended, with its end), skipped (it ran no run) or released (a child step whose run keeps running)."
 text_form = "OPEN STARTED; ENDED SUCCEEDED COMPLETED; SKIPPED; KEPT_RUNNING"
-decision = "`StepEnded` splits by state. `StepEnded` has no `state` field, because `state` and `end` stated one fact twice and allowed contradictory pairs (a child step that its parent cancelled has the end CANCELLED); the state word is derived from `end` (see `StepEnded`). TypeScript alone discriminates `StepFacts` by `state`, so its `StepEnded` has the one discriminant value \"ENDED\" (forms-typescript.toml `[[discriminant]]`). `StepOpen.state` is PENDING, READY or STARTED; `StepEnded` is the step whose run ended (its `end` is a RunEndKind); `StepSkipped` (state SKIPPED) has no run and no end, because a skipped step never ran; `StepKeptRunning` (state KEPT_RUNNING) has no end, because the run of a released child step keeps running: it holds the child run (`child`) and `released_at`, the two facts of the ChildStepKeptRunning reason. A field that is meaningless in a state is not in that state's variant. `state` stays a field of `StepOpen`, `StepSkipped` and `StepKeptRunning` (one code in the last two); Rust writes no field for a one-value code (forms-rust.toml `[[field]]`) and its accessor `state()` gives the state word of every variant (derived from the end for `StepEnded`)."
+decision = "`StepEnded` splits by state. `StepEnded` has no `state` field, because `state` and `end` stated one fact twice and allowed contradictory pairs (a child step that its parent cancelled has the end CANCELLED); the state word is derived from `end` (see `StepEnded`). TypeScript alone discriminates `StepFacts` by `state`, so its `StepEnded` has the one discriminant value \"ENDED\" (forms-typescript.toml `[[discriminant]]`). `StepOpen.state` is PENDING, READY or STARTED; `StepEnded` is the step whose run ended (its `end` is a RunEndKind); `StepSkipped` (state SKIPPED) has no run and no end, because a skipped step never ran; `StepKeptRunning` (state KEPT_RUNNING) has no end, because the run of a released child step keeps running: it holds the child run (`child`) and `parent_ended_at`, the two facts of the ChildStepKeptRunning reason. A field that is meaningless in a state is not in that state's variant. `state` stays a field of `StepOpen`, `StepSkipped` and `StepKeptRunning` (one code in the last two); Rust writes no field for a one-value code (forms-rust.toml `[[field]]`) and its accessor `state()` gives the state word of every variant (derived from the end for `StepEnded`)."
 
 [record.StepOpen]
 fields = ["number", "node", "kind", "state", "run", "recorded_at"]
@@ -151,10 +151,10 @@ codes = { state = ["SKIPPED"] }
 meaning = "A step that never ran: it has no run and no end."
 
 [record.StepKeptRunning]
-fields = ["number", "node", "kind", "state", "child", "recorded_at", "released_at"]
+fields = ["number", "node", "kind", "state", "child", "recorded_at", "parent_ended_at"]
 codes = { state = ["KEPT_RUNNING"] }
 types = { child = "WorkflowRunId" }
-meaning = "A child workflow step that the parent run released when it ended (ChildAtParentEnd.KEEP_RUNNING): `child` is the child run, which keeps running, so the step has no end; `released_at` is when the parent released it."
+meaning = "A child workflow step that the parent run left running when it ended (ChildAtParentEnd.KEEP_RUNNING): `child` is the child run, which keeps running, so the step has no end; `parent_ended_at` is when the parent run ended."
 
 [union.AttemptFacts]
 variants = [{ name = "AttemptOpen", kind = "OPEN", text = "OPEN" }, { name = "AttemptReleasedAtDrain", kind = "RELEASED_AT_DRAIN", text = "RELEASED_AT_DRAIN" }, { name = "AttemptEnded", kind = "ENDED", text = "ENDED {end}" }]

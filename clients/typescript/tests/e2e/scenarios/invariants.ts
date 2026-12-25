@@ -984,11 +984,11 @@ export async function checkGraphEndOrder(app: H.Horsies, run: AnyGraphRunRef): P
     }
 
     if (step.state === "KEPT_RUNNING") {
-      const releasedAt = microsOf(step.releasedAt);
+      const parentEndedAt = microsOf(step.parentEndedAt);
 
       assert.ok(
-        releasedAt <= endAt,
-        `${subject} released at ${microsText(releasedAt)}, after the run end at ${microsText(endAt)}`,
+        parentEndedAt <= endAt,
+        `${subject} released at ${microsText(parentEndedAt)}, after the run end at ${microsText(endAt)}`,
       );
     } else if (step.state === "ENDED") {
       if (step.kind === "TASK") {

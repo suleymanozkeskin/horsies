@@ -109,7 +109,7 @@ class RunEndKind(Enum):
 
 class StepEndKind(Enum):
     """How a workflow step ended, as its step end hook sees it: the run end kinds, or `CHILD_KEPT_RUNNING` (the parent run
-    ended and released the child run of the step, which keeps running)."""
+    ended and left the child run of the step, which keeps running)."""
     COMPLETED = "COMPLETED"
     FAILED = "FAILED"
     CANCELLED = "CANCELLED"
@@ -655,14 +655,14 @@ class StepSkipped:
 @final
 @dataclass(frozen=True)
 class StepKeptRunning:
-    """A child workflow step that the parent run released when it ended: `child` keeps running, so the step has no end."""
+    """A child workflow step that the parent run left running when it ended: `child` keeps running, so the step has no end."""
     number: int
     node: str | None
     kind: StepKind
     state: Literal[StepStateCode.KEPT_RUNNING]
     child: WorkflowRunId
     recorded_at: datetime
-    released_at: datetime
+    parent_ended_at: datetime
     def __str__(self) -> str:
         """The text form: `KEPT_RUNNING`."""
 
@@ -1222,7 +1222,7 @@ class StepRecordedEvent:
 @final
 @dataclass(frozen=True)
 class ChildStepKeptRunningEvent:
-    """A parent workflow run ended and released child `child` from 1-based `step` (`ChildAtParentEnd.KEEP_RUNNING`)."""
+    """A parent workflow run ended and left child `child` from 1-based `step` (`ChildAtParentEnd.KEEP_RUNNING`)."""
     run: WorkflowRunId
     step: int
     child: WorkflowRunId

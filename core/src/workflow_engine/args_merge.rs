@@ -452,7 +452,7 @@ pub enum UpstreamStepOutcome {
         node_id: String,
         step_seq: i32,
         child_run: Uuid,
-        released_at: DateTime<Utc>,
+        parent_ended_at: DateTime<Utc>,
     },
     /// Upstream join member has not ended yet at `input_rank_bound`.
     NotEnded { node_id: String, step_seq: i32 },
@@ -968,7 +968,7 @@ fn write_plain_outcome_json(
             node_id,
             step_seq,
             child_run,
-            released_at,
+            parent_ended_at,
         } => {
             out.extend_from_slice(br#"{"kind":"kept_running","code":"#);
             write_json_string(out, CHILD_STEP_KEPT_RUNNING_CODE);
@@ -978,10 +978,10 @@ fn write_plain_outcome_json(
             out.extend_from_slice(step_seq.to_string().as_bytes());
             out.extend_from_slice(br#","child_run":"#);
             write_json_string(out, &child_run.to_string());
-            out.extend_from_slice(br#","released_at":"#);
+            out.extend_from_slice(br#","parent_ended_at":"#);
             write_json_string(
                 out,
-                &released_at.to_rfc3339_opts(SecondsFormat::Micros, true),
+                &parent_ended_at.to_rfc3339_opts(SecondsFormat::Micros, true),
             );
             out.push(b'}');
         }
@@ -1521,7 +1521,7 @@ mod tests {
 
     #[test]
     fn a_released_node_outcome_carries_its_child_run_and_release_time() {
-        let released_at = DateTime::from_timestamp_micros(1_700_000_003_000_007).expect("time");
+        let parent_ended_at = DateTime::from_timestamp_micros(1_700_000_003_000_007).expect("time");
         let child_run = Uuid::from_u128(0x5eed);
         let outcomes = HashMap::from([(
             1,
@@ -1529,7 +1529,7 @@ mod tests {
                 node_id: "child".to_owned(),
                 step_seq: 1,
                 child_run,
-                released_at,
+                parent_ended_at,
             },
         )]);
         let bindings = [NodeInputBinding::NodeOutcome {
@@ -1544,8 +1544,8 @@ mod tests {
         assert_eq!(parsed["child"]["kind"], "kept_running");
         assert_eq!(parsed["child"]["child_run"], child_run.to_string());
         assert_eq!(
-            parsed["child"]["released_at"],
-            released_at.to_rfc3339_opts(SecondsFormat::Micros, true)
+            parsed["child"]["parent_ended_at"],
+            parent_ended_at.to_rfc3339_opts(SecondsFormat::Micros, true)
         );
     }
 
