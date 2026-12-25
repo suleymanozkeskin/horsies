@@ -78,13 +78,13 @@ pub enum AnyRefusal {
     ScheduleNameTaken,
     /// The reply of a write with no key was lost: only `repeat` with the same run ids is safe.
     LostReplyRepeatable {
-        reply: LostReply<RepairByRepeat>,
-        lost_call: LostCallFacts,
+        reply: Box<LostReply<RepairByRepeat>>,
+        lost_call: Box<LostCallFacts>,
     },
     /// The reply of a write that has a key (or a feed write) was lost: the same call again is safe.
-    LostReplySameCall(LostReply<RepairBySameCall>),
+    LostReplySameCall(Box<LostReply<RepairBySameCall>>),
     /// The reply of a command, a schedule create or a schedule fire was lost: the same call again reads the state.
-    LostReplyReadsTheState(LostReply<RepairByReadingTheState>),
+    LostReplyReadsTheState(Box<LostReply<RepairByReadingTheState>>),
     CoreOnly(CoreOnlyRefusal),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     TaskRunIsStepOfWorkflowRun(TaskRunIsStepOfWorkflowRun),
@@ -179,7 +179,7 @@ pub(crate) enum RefusalForm {
     /// As [`AnyRefusal::LostReplyRepeatable`].
     LostReplyRepeatable {
         reply: LostReply<RepairByRepeat>,
-        lost_call: LostCallFacts,
+        lost_call: Box<LostCallFacts>,
     },
     /// As [`AnyRefusal::LostReplySameCall`].
     LostReplySameCall(LostReply<RepairBySameCall>),
@@ -197,10 +197,15 @@ impl From<RefusalForm> for AnyRefusal {
             RefusalForm::KeyConflict { existing } => AnyRefusal::KeyConflict { existing },
             RefusalForm::ScheduleNameTaken => AnyRefusal::ScheduleNameTaken,
             RefusalForm::LostReplyRepeatable { reply, lost_call } => {
-                AnyRefusal::LostReplyRepeatable { reply, lost_call }
+                AnyRefusal::LostReplyRepeatable {
+                    reply: Box::new(reply),
+                    lost_call,
+                }
             }
-            RefusalForm::LostReplySameCall(reply) => AnyRefusal::LostReplySameCall(reply),
-            RefusalForm::LostReplyReadsTheState(reply) => AnyRefusal::LostReplyReadsTheState(reply),
+            RefusalForm::LostReplySameCall(reply) => AnyRefusal::LostReplySameCall(Box::new(reply)),
+            RefusalForm::LostReplyReadsTheState(reply) => {
+                AnyRefusal::LostReplyReadsTheState(Box::new(reply))
+            }
             RefusalForm::CoreOnly(refusal) => AnyRefusal::CoreOnly(refusal),
             RefusalForm::Reason(refusal) => refusal,
         }
@@ -234,9 +239,9 @@ macro_rules! struct_from_any {
                     Self::TransientError(found) => Some(found),
                     Self::DeployError(found) => Some(found),
                     Self::InvalidCall(found) => Some(found),
-                    Self::LostReplyRepeatable { reply, .. } => Some(reply),
-                    Self::LostReplySameCall(reply) => Some(reply),
-                    Self::LostReplyReadsTheState(reply) => Some(reply),
+                    Self::LostReplyRepeatable { reply, .. } => Some(&**reply),
+                    Self::LostReplySameCall(reply) => Some(&**reply),
+                    Self::LostReplyReadsTheState(reply) => Some(&**reply),
                     Self::KeyConflict { .. } | Self::ScheduleNameTaken | Self::CoreOnly(_) => None,
                 }
             }
@@ -248,10 +253,10 @@ macro_rules! struct_from_any {
                     Self::KeyConflict { existing } => RefusalForm::KeyConflict { existing },
                     Self::ScheduleNameTaken => RefusalForm::ScheduleNameTaken,
                     Self::LostReplyRepeatable { reply, lost_call } => {
-                        RefusalForm::LostReplyRepeatable { reply, lost_call }
+                        RefusalForm::LostReplyRepeatable { reply: *reply, lost_call }
                     }
-                    Self::LostReplySameCall(reply) => RefusalForm::LostReplySameCall(reply),
-                    Self::LostReplyReadsTheState(reply) => RefusalForm::LostReplyReadsTheState(reply),
+                    Self::LostReplySameCall(reply) => RefusalForm::LostReplySameCall(*reply),
+                    Self::LostReplyReadsTheState(reply) => RefusalForm::LostReplyReadsTheState(*reply),
                     Self::CoreOnly(refusal) => RefusalForm::CoreOnly(refusal),
                     refusal @ (Self::TransientError(_)
                     | Self::DeployError(_)
@@ -373,7 +378,7 @@ impl From<RefusedBatch> for AnyRefusal {
                 item,
                 subject: cause.subject.clone(),
                 detail: format!("item {item}: {}", cause.detail),
-                cause,
+                cause: Box::new(cause),
             }),
         }
     }
@@ -413,14 +418,16 @@ pub(crate) fn any_refusal_parts(
         RefusalKind::ScheduleNameTaken => AnyRefusal::ScheduleNameTaken,
         RefusalKind::OutcomeUnknown { lost_call, why } => AnyRefusal::LostReplyRepeatable {
             // The retry follows the keying that the core recorded with the lost call.
-            reply: LostReply::new(
-                subject,
-                detail,
-                crate::mirror::retry_condition_of_core(lost_call.keying().retry()),
-            )
-            .because(why_unknown_of(&why))
-            .with_lost_text(lost_call.text().as_str().to_owned()),
-            lost_call: LostCallFacts {
+            reply: Box::new(
+                LostReply::new(
+                    subject,
+                    detail,
+                    crate::mirror::retry_condition_of_core(lost_call.keying().retry()),
+                )
+                .because(why_unknown_of(&why))
+                .with_lost_text(lost_call.text().as_str().to_owned()),
+            ),
+            lost_call: Box::new(LostCallFacts {
                 run_ids: lost_call
                     .new_runs()
                     .ids()
@@ -429,16 +436,14 @@ pub(crate) fn any_refusal_parts(
                     .map(run_id_of)
                     .collect(),
                 text: lost_call.text().as_str().to_owned(),
-            },
+            }),
         },
-        RefusalKind::OutcomeUnknownCallAgain => AnyRefusal::LostReplySameCall(LostReply::new(
-            subject,
-            detail,
-            RetryCondition::SameCallAgain,
+        RefusalKind::OutcomeUnknownCallAgain => AnyRefusal::LostReplySameCall(Box::new(
+            LostReply::new(subject, detail, RetryCondition::SameCallAgain),
         )),
-        RefusalKind::OutcomeUnknownReadsTheState => AnyRefusal::LostReplyReadsTheState(
+        RefusalKind::OutcomeUnknownReadsTheState => AnyRefusal::LostReplyReadsTheState(Box::new(
             LostReply::new(subject, detail, RetryCondition::SameCallReadsTheState),
-        ),
+        )),
         RefusalKind::RunOfAnotherDefinition { found } => {
             AnyRefusal::RunOfAnotherDefinition(RunOfAnotherDefinition {
                 found: named_target_of(&found),
@@ -828,7 +833,7 @@ fn apply_refused(
         }
     };
     ApplyRefused {
-        cause,
+        cause: Box::new(cause),
         subject,
         detail,
     }
@@ -860,7 +865,7 @@ fn batch_item_refusal(
         core_refusal::BatchItemCause::InvalidCall { code, field } => {
             AnyRefusal::BatchItemRefused(BatchItemRefused {
                 item: u32::from(item),
-                cause: invalid_call(*code, *field, subject.clone(), detail.clone()),
+                cause: Box::new(invalid_call(*code, *field, subject.clone(), detail.clone())),
                 subject,
                 detail,
             })

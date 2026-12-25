@@ -525,6 +525,7 @@ pub fn prepare_task_rerun_from_source(
                 }
                 other @ (ValueCodecError::RecordedValueTooLarge { .. }
                 | ValueCodecError::CodecPanicked { .. }
+                | ValueCodecError::CodecReturnedFailure { .. }
                 | ValueCodecError::CodecMissingForEncodedValue { .. }
                 | ValueCodecError::MalformedHeader { .. }
                 | ValueCodecError::Erased(_)) => SendValidationError::ValueCodecRefused {
@@ -560,6 +561,7 @@ pub fn prepare_task_rerun_from_source(
         other @ (ValueCodecError::KeyTextTooLong { .. }
         | ValueCodecError::RecordedValueTooLarge { .. }
         | ValueCodecError::CodecPanicked { .. }
+        | ValueCodecError::CodecReturnedFailure { .. }
         | ValueCodecError::CodecMissingForEncodedValue { .. }
         | ValueCodecError::MalformedHeader { .. }
         | ValueCodecError::Erased(_)) => SendValidationError::ValueCodecRefused {
