@@ -77,6 +77,25 @@ blocking = true
 outcomes = ["StopRequested", "NoStopRequest"]
 
 [[call]]
+id = "attempt.wait_stop_request"
+capability = ["ATT-6"]
+surfaces = ["attempt"]
+name = "wait_stop_request"
+family = "answer"
+languages = ["python", "rust"]
+outcomes = ["StopRequested"]
+note = "It ends when the first stop request reaches the attempt, and at once when one reached it before. With no stop request it never ends: the caller runs it beside its work and cancels it. An async body only: a blocking body reads stop_request. The TypeScript form is attempt.stop_signal."
+
+[[call]]
+id = "attempt.stop_signal"
+capability = ["ATT-6"]
+surfaces = ["attempt"]
+name = "stop_signal"
+family = "value"
+languages = ["typescript"]
+returns = "AbortSignal: it aborts when the first stop request reaches the attempt while its body runs; stop_request gives the request"
+
+[[call]]
 id = "attempt.spawn"
 capability = ["ATT-6"]
 surfaces = ["attempt"]

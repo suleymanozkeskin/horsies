@@ -215,6 +215,72 @@ async def writes_each_stop_cause(attempt: horsies.AsyncAttempt, trace: Trace) ->
     return horsies.Ok(attempt.number)
 
 
+async def _work_until_a_stop(attempt: horsies.AsyncAttempt, trace: Trace) -> horsies.TaskResult[int]:
+    """Sleeps for `trace.seconds` in one piece beside a wait for the stop request, and writes the cause of the stop."""
+    append_line(trace.path, 'waiting')
+    work = asyncio.create_task(asyncio.sleep(trace.seconds))
+    stop = asyncio.create_task(attempt.wait_stop_request())
+    _ = await asyncio.wait({work, stop}, return_when=asyncio.FIRST_COMPLETED)
+    if not stop.done():
+        _ = stop.cancel()
+        return horsies.Ok(attempt.number)
+    _ = work.cancel()
+    append_line(trace.path, stop.result().cause.value)
+    return stop.result()
+
+
+@_shared('bs_shared_waits_for_the_stop', 60.0)
+async def shared_waits_for_the_stop(attempt: horsies.AsyncAttempt, trace: Trace) -> horsies.TaskResult[int]:
+    return await _work_until_a_stop(attempt, trace)
+
+
+@horsies.task(
+    'bs_isolated_waits_for_the_stop',
+    execution=horsies.Execution.ISOLATED,
+    timeout=timedelta(seconds=60),
+    cancel_grace=GRACE,
+    retention=WEEK,
+)
+async def isolated_waits_for_the_stop(attempt: horsies.AsyncAttempt, trace: Trace) -> horsies.TaskResult[int]:
+    return await _work_until_a_stop(attempt, trace)
+
+
+LONG_GRACE: Final[timedelta] = timedelta(seconds=30)
+"""A grace that a test notices: an attempt that waits for left work would end this much later."""
+
+
+async def _leave_a_wait_open(attempt: horsies.AsyncAttempt) -> horsies.TaskResult[int]:
+    """Starts a wait for the stop request, does not cancel it, and gives the id of its process."""
+    wait = asyncio.create_task(attempt.wait_stop_request())
+    await asyncio.sleep(0.1)
+    assert not wait.done()
+    return horsies.Ok(os.getpid())
+
+
+@horsies.task(
+    'bs_shared_leaves_a_wait_open',
+    execution=horsies.Execution.SHARED,
+    timeout=timedelta(seconds=60),
+    cancel_grace=LONG_GRACE,
+    retention=WEEK,
+)
+async def shared_leaves_a_wait_open(attempt: horsies.AsyncAttempt, trace: Trace) -> horsies.TaskResult[int]:
+    _ = trace
+    return await _leave_a_wait_open(attempt)
+
+
+@horsies.task(
+    'bs_isolated_leaves_a_wait_open',
+    execution=horsies.Execution.ISOLATED,
+    timeout=timedelta(seconds=60),
+    cancel_grace=LONG_GRACE,
+    retention=WEEK,
+)
+async def isolated_leaves_a_wait_open(attempt: horsies.AsyncAttempt, trace: Trace) -> horsies.TaskResult[int]:
+    _ = trace
+    return await _leave_a_wait_open(attempt)
+
+
 # --- a body that returns before its deadline a value that needs time to encode
 
 RETURNS_AFTER_SECONDS: Final[float] = 0.6
@@ -460,6 +526,10 @@ STOP_DEFS = horsies.Definitions(
         writes_at_its_start,
         helper_thread_reads_the_stop,
         writes_each_stop_cause,
+        shared_waits_for_the_stop,
+        isolated_waits_for_the_stop,
+        shared_leaves_a_wait_open,
+        isolated_leaves_a_wait_open,
         returns_a_slow_value,
         thread_returns_a_slow_value,
         isolated_returns_a_slow_value,
