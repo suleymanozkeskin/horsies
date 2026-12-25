@@ -14,9 +14,9 @@ use std::time::Duration;
 use crate::durable_calls::StartCallRunTypes;
 use crate::*;
 
-/// The runtime that runs the async call of each blocking call: the runtime of the wake-up for the context of a durable
-/// body ([`BlockingRuntime::of_wake_up`]), and one shared runtime for every other blocking type of the process
-/// ([`BlockingRuntime::shared`]).
+/// The runtime that runs the async call of each blocking call: for the context of a durable body and for an attempt, the
+/// runtime that runs the body ([`BlockingRuntime::of_body`]), and one shared runtime for every other blocking type of the
+/// process ([`BlockingRuntime::shared`]).
 #[derive(Debug, Clone)]
 pub(crate) struct BlockingRuntime {
     runtime: tokio::runtime::Handle,
@@ -44,12 +44,14 @@ impl BlockingRuntime {
         }
     }
 
-    /// The runtime `wake_up`, which runs the wake-up of the calling body and drives the database connections of the
+    /// The runtime `of_process`, which runs the calling body and drives the database connections and the link of its
     /// process. A context call spawns its work on the runtime that it is made on, and each statement of that work goes to
     /// the task that drives its connection. On one runtime both are tasks of the same threads; on the shared runtime each
     /// statement and its answer would pass from the threads of one runtime to the threads of the other.
-    pub(crate) fn of_wake_up(wake_up: tokio::runtime::Handle) -> BlockingRuntime {
-        BlockingRuntime { runtime: wake_up }
+    pub(crate) fn of_body(of_process: tokio::runtime::Handle) -> BlockingRuntime {
+        BlockingRuntime {
+            runtime: of_process,
+        }
     }
 
     /// Runs `future` to its end on the calling thread. `call` names the blocking call (`Ops::database_time`).
@@ -395,9 +397,15 @@ pub struct Attempt {
 }
 
 impl Attempt {
-    /// The blocking attempt of an async attempt: its output writer and its no-wait app run on the shared runtime.
-    pub(crate) fn of(inner: crate::Attempt) -> Attempt {
-        let runtime = BlockingRuntime::shared();
+    /// The blocking attempt of an async attempt, inside the scope of its blocking body: its calls, its output writer and
+    /// its no-wait app run on the runtime of that scope.
+    ///
+    /// Defect: a call outside the scope of a blocking body.
+    pub(crate) fn of_current_scope(inner: crate::Attempt) -> Attempt {
+        let runtime = match horsies_core::host::attempt_scope::runtime_of_blocking_attempt() {
+            Ok(runtime) => BlockingRuntime::of_body(runtime),
+            Err(missing) => crate::link::defect("Attempt".to_owned(), missing.to_string()),
+        };
         Attempt {
             output: OutputWriter {
                 inner: inner.output().clone(),
@@ -428,7 +436,7 @@ impl WorkflowContext {
     ) -> WorkflowContext {
         WorkflowContext {
             inner,
-            runtime: BlockingRuntime::of_wake_up(wake_up),
+            runtime: BlockingRuntime::of_body(wake_up),
         }
     }
 

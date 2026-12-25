@@ -1,19 +1,20 @@
 //! End-to-end PostgreSQL tests (`TestRuntime`) of the end of a wake-up whose body is a blocking `fn`: a context call
-//! that has to wait unwinds the body, and what the body does during the unwind never ends the process. One test counts
-//! the runtimes that the calls of such a body use.
+//! that has to wait unwinds the body, and what the body does during the unwind never ends the process. Two tests count
+//! the calls of a blocking body, durable and of a task, that run on another runtime than the one of its process.
 //!
 //! Each test makes its own database (`horsies_test_support::database::TestDatabase`) and drops it at the end.
 
 use std::time::Duration;
 
 use horsies::{
-    Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, Definitions,
-    Execution, FirstOf1, NoError, PublishedValue, QuarantineReason, RunDeadline, RunStop, Signal,
-    SignalOutcome, SignalReceived, StartOutcome, Task, TaskSpec, TestRuntime, TestRuntimeReason,
-    TestSettings, WaitAnswer, WorkflowRunState, blocking,
+    Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, BlockingTask,
+    BlockingTaskSpec, Definitions, Execution, FirstOf1, NoError, PublishedValue, QuarantineReason,
+    RunDeadline, RunStop, SendOutcome, Signal, SignalOutcome, SignalReceived, StartOutcome, Task,
+    TaskRunRef, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer,
+    WorkflowRunState, blocking,
 };
 use horsies_test_support::database::TestDatabase;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 
 const HOUR: Duration = Duration::from_secs(3_600);
 const STAGE: PublishedValue<String> = PublishedValue::new("blocking_stage");
@@ -187,6 +188,64 @@ impl BlockingDurableFunction for CountsStepsOfAnotherRuntime {
     }
 }
 
+/// A value that holds the id of the runtime that encoded it. The encode is a part of the call that sends the value.
+#[derive(Debug, Deserialize)]
+struct EncodedOn(String);
+
+impl Serialize for EncodedOn {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&runtime_here())
+    }
+}
+
+/// Returns the runtime that encoded its input.
+struct NamesTheRuntimeOfItsInput;
+
+#[horsies::task]
+impl Task for NamesTheRuntimeOfItsInput {
+    const NAME: &'static str = "blocking_names_the_runtime_of_its_input";
+    type Input = EncodedOn;
+    type Output = String;
+    type Error = NoError;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30))
+    }
+
+    async fn run(_attempt: Attempt, input: EncodedOn) -> Result<String, AttemptStop<NoError>> {
+        Ok(input.0)
+    }
+}
+
+type NamedRun = TaskRunRef<EncodedOn, String, NoError>;
+
+/// Sends [`NamesTheRuntimeOfItsInput`] as often as its input says, and gives the runs.
+struct SendsFromAThread;
+
+#[horsies::task]
+impl BlockingTask for SendsFromAThread {
+    const NAME: &'static str = "blocking_sends_from_a_thread";
+    type Input = u32;
+    type Output = Vec<NamedRun>;
+    type Error = NoError;
+
+    fn spec() -> BlockingTaskSpec<Self> {
+        BlockingTaskSpec::new(Execution::Shared, Duration::from_secs(30))
+    }
+
+    fn run(attempt: blocking::Attempt, input: u32) -> Result<Vec<NamedRun>, AttemptStop<NoError>> {
+        let mut runs = Vec::new();
+        for _send in 0..input {
+            let call = NamesTheRuntimeOfItsInput::call(EncodedOn("not encoded".to_owned()));
+            match attempt.app().send(call) {
+                SendOutcome::Sent(sent) => runs.push(sent.run),
+                other => panic!("the send commits: {other:?}"),
+            }
+        }
+        Ok(runs)
+    }
+}
+
 fn started<R: std::fmt::Debug, N: std::fmt::Debug, M: std::fmt::Debug>(
     outcome: StartOutcome<R, N, M>,
 ) -> R {
@@ -246,6 +305,43 @@ async fn no_step_of_a_blocking_body_runs_on_another_runtime() {
         elsewhere.expect("scope"),
         0,
         "steps of 3 that ran on a runtime other than the one of the wake-up"
+    );
+}
+
+/// The calls of the attempt of a blocking task run on the runtime of the process that runs its body.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_call_of_a_blocking_attempt_runs_on_another_runtime() {
+    let database = TestDatabase::create().await;
+    let answer: Result<Vec<String>, TestRuntimeReason> = TestRuntime::run(
+        Definitions::new()
+            .task::<NamesTheRuntimeOfItsInput>()
+            .blocking_task::<SendsFromAThread>(),
+        TestSettings::new(database.url().to_owned()),
+        async |runtime| {
+            let sender = match runtime.app().send(SendsFromAThread::call(3)).await {
+                SendOutcome::Sent(sent) => sent.run,
+                other => panic!("the send commits: {other:?}"),
+            };
+            let _steps = runtime.run_until_idle(100).await.expect("idle");
+            let runs = match runtime.app().wait(&sender, Duration::from_secs(1)).await {
+                Ok(WaitAnswer::Completed(runs)) => runs,
+                other => panic!("the sender did not complete: {other:?}"),
+            };
+            let mut encoded_on = Vec::new();
+            for run in &runs {
+                match runtime.app().wait(run, Duration::from_secs(1)).await {
+                    Ok(WaitAnswer::Completed(id)) => encoded_on.push(id),
+                    other => panic!("the run did not complete: {other:?}"),
+                }
+            }
+            Ok(encoded_on)
+        },
+    )
+    .await;
+    assert_eq!(
+        answer.expect("scope"),
+        vec![runtime_here(); 3],
+        "the runtime of each of the 3 sends"
     );
 }
 

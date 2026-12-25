@@ -247,7 +247,8 @@ impl<D: BlockingTask> BlockingTaskFn for BlockingBodyOf<D> {
         };
         let specs = Arc::clone(&self.specs);
         let body = || {
-            let attempt = blocking_forms::Attempt::of(Attempt::of_current_scope(specs));
+            let attempt =
+                blocking_forms::Attempt::of_current_scope(Attempt::of_current_scope(specs));
             result_of_return(D::run(attempt, input))
         };
         match panics::catch_defect(body) {
