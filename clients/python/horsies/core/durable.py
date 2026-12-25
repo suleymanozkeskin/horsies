@@ -120,7 +120,8 @@ from horsies._runs import (
 )
 from horsies.core.codec_failures import DecodeFailure
 from horsies.core.deadline_scope import deadline_first_attempt_only
-from horsies.core.declared_members import encode_as_declared
+from horsies.core.declared_members import encode_as_declared, encode_as_declared_in_pieces
+from horsies.core.pieces import Pieces, at_once, in_turns
 from horsies.core.retry_wire import stored_step_options
 from horsies.core.text_refusal import key_refusal, text_refusal
 from horsies.core.end_kind import run_end_kind_of
@@ -128,7 +129,9 @@ from horsies.core.body_log import durable_body, log_raised
 from horsies.core.exception_text import exception_message
 from horsies.core.codec import (
     cancelled_ordeadline_passed_end,
+    WalkWork,
     decode_bytes,
+    decode_in_pieces,
     decode_error_outcome,
     deadline_passed_end,
     encode_failed_outcome_error_data,
@@ -2820,8 +2823,8 @@ def decode_reply_answer(meta: bytes, values: bytes) -> None:
     _ = wc.decode_ctx_reply_answer(meta, values)
 
 
-# SAFETY: `result` is the return value of a user durable body (any type); `judge_body_end` and `encode_durable_return_dict` accept `Ok`, `Err`, `EndRunCancelled`, `NewSegment` or a failed outcome, and raise a defect for every other value. `ok_type` is the declared output type of the function (any typing form), which only `encode_as_declared` reads.
-def encode_durable_end(result: object, ledger: LookedAtLedger, ok_type: object) -> BridgeDict:
+# SAFETY: `result` is the return value of a user durable body (any type); `judge_body_end` and `durable_return_in_pieces` accept `Ok`, `Err`, `EndRunCancelled`, `NewSegment` or a failed outcome, and raise a defect for every other value. `ok_type` is the declared output type of the function (any typing form), which only `encode_as_declared` reads.
+def durable_end_in_pieces(result: object, ledger: LookedAtLedger, ok_type: object) -> Pieces[BridgeDict]:
     """The end of a durable body: its return value, or the end that the core builds for a failed outcome that the body
     left unlooked at (`UNHANDLED_FAILED_OUTCOME`, `UNHANDLED_MAYBE_OUTCOME` for a Maybe) or returned
     (`FAILED_OUTCOME_RETURNED`). The client names the call and the outcome. The core builds the code and the message.
@@ -2843,19 +2846,22 @@ def encode_durable_end(result: object, ledger: LookedAtLedger, ok_type: object) 
                 out['error_data'] = data
             return out
         case BodyEndClean():
-            return encode_durable_return_dict(result, ok_type)
+            return (yield from durable_return_in_pieces(result, ok_type))
 
 
 # SAFETY: `result` is the return value of a user durable body (any type); the `isinstance` checks below accept `Ok`, `Err`, `NewSegment` or `EndRunCancelled`, and the function raises a defect for every other value. `ok_type` is the declared output type of the function (any typing form), which only `encode_as_declared` reads.
-def encode_durable_return_dict(result: object, ok_type: object) -> BridgeDict:
+def durable_return_in_pieces(result: object, ok_type: object) -> Pieces[BridgeDict]:
     """Convert the return value of a durable body (`Ok`, `Err`, `EndRunCancelled`, `NewSegment`) to the bridge dict. The
     value of an `Ok` must fit the declared output type: a reader of the run could not read it otherwise."""
     from horsies._context import EndRunCancelled, NewSegment
 
     if isinstance(result, Ok):
-        # SAFETY: `isinstance(result, Ok)` above holds; the payload has any type, and `encoded_or_defect` checks that it fits `ok_type`.
+        # SAFETY: `isinstance(result, Ok)` above holds; the payload has any type, and `encode_as_declared_in_pieces` checks that it fits `ok_type`.
         val = cast('Ok[object]', result).value
-        return {'kind': 'COMPLETED', 'output': encoded_or_defect(val, 'durable body', 'the return value', declared=ok_type)}
+        encoded = yield from encode_as_declared_in_pieces(val, ok_type)
+        if isinstance(encoded, Err):
+            raise HorsiesDefect('durable body', f'the return value cannot be encoded: {encoded.error.message}')
+        return {'kind': 'COMPLETED', 'output': encoded.value}
     if isinstance(result, Err):
         # SAFETY: `isinstance(result, Err)` above holds; the payload has any type, and `extract_declared_error_payload` checks that it is a declared error.
         err_val = cast('Err[object]', result).error
@@ -2902,10 +2908,10 @@ def wrap_async_durable_body(
         ledger, token = begin_ledger()
         try:
             decoded_in = _decoded_or_unreadable(
-                decode_bytes(core_ctx.input_bytes, wf._input_type), 'RUN_INPUT', wf._input_type, 'the stored input'
+                await in_turns(decode_in_pieces(core_ctx.input_bytes, wf._input_type, WalkWork(limit=None)), None), 'RUN_INPUT', wf._input_type, 'the stored input'
             )
             res = await wf._body(ctx, decoded_in)
-            end: BridgeDict = encode_durable_end(res, ledger, wf._ok_type)
+            end: BridgeDict = await in_turns(durable_end_in_pieces(res, ledger, wf._ok_type), None)
         except _UnreadableRecord as exc:
             end = _unreadable_record_end(exc)
         except _HorsiesSuspend:
@@ -2935,7 +2941,7 @@ def wrap_blocking_durable_body(
                 decode_bytes(core_ctx.input_bytes, wf._input_type), 'RUN_INPUT', wf._input_type, 'the stored input'
             )
             res = wf._body(ctx, decoded_in)
-            end: BridgeDict = encode_durable_end(res, ledger, wf._ok_type)
+            end: BridgeDict = at_once(durable_end_in_pieces(res, ledger, wf._ok_type), None)
         except _UnreadableRecord as exc:
             end = _unreadable_record_end(exc)
         except _HorsiesSuspend:

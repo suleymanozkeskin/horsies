@@ -16,7 +16,8 @@ import sys
 import types
 import typing
 import uuid
-from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
+from abc import ABC, abstractmethod
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from time import perf_counter
@@ -55,6 +56,7 @@ from horsies._reasons import (
     ValueErased,
 )
 from horsies.core.end_kind import run_end_kind_of
+from horsies.core.pieces import Pieces, at_once
 from horsies.core.codec_failures import (
     BytesNotJson,
     CoreRefusedValue,
@@ -410,9 +412,15 @@ def encode_value_up_to(text_limit: int | None, value: object) -> Ok[bytes] | Err
 
     Failure: as `encode_value`, and `TextAboveLimit` as soon as the walk knows that the text is longer. The walk counts a lower
     bound: a text that is only a little longer than the limit is encoded, and the core refuses it by its real size."""
+    return at_once(encode_in_pieces(value, WalkWork(limit=text_limit)), None)
+
+
+# SAFETY: `value` is a value of the user of any type, as in `encode_value`: the walk checks the type of each part.
+def encode_in_pieces(value: object, work: WalkWork) -> Pieces[Ok[bytes] | Err[EncodeFailure]]:
+    """`encode_value_up_to` in pieces, with the limit of `work`. The write of the JSON text of the whole value is one piece."""
     if isinstance(value, EncodedValue):
         return Ok(value.text.encode('utf-8'))
-    native = end_of_walk(native_in_pieces(value, EncodeWork(limit=text_limit)))
+    native = yield from native_in_pieces(value, work)
     if isinstance(native, Err):
         return native
     try:
@@ -469,30 +477,31 @@ def _parts_and_texts(part: object) -> tuple[list[tuple[str, object]], list[str]]
 # SAFETY: `value` is a user value of any type: the function checks its type with `isinstance` and returns `Err(TypeCannotCrossWire)` for a type that has no wire form.
 def to_json_native(value: object, *, depth: int = 0) -> Ok[object] | Err[EncodeFailure]:
     """Convert a supported Python value into JSON-native objects (`None|bool|int|float|str|list|dict`)."""
-    return end_of_walk(native_in_pieces(value, EncodeWork(limit=None), depth=depth))
+    return at_once(native_in_pieces(value, WalkWork(limit=None), depth=depth), None)
 
 
-type EncodeWalk = Generator[None, None, Ok[object] | Err[EncodeFailure]]
+type EncodeWalk = Pieces[Ok[object] | Err[EncodeFailure]]
 """A walk over a value. It pauses at each `yield`, and it returns the JSON-native value."""
 
 WALK_PAUSES_AFTER: Final[float] = 0.005
 """Seconds. A walk pauses at the first look at the clock after this time. Engine tuning: a caller that lets its event loop
 turn at each pause holds it for about this time. A smaller value gives more pauses, and the value of the walk is the same."""
-WALK_LOOKS_EVERY: Final[int] = 64
+WALK_LOOKS_EVERY: Final[int] = 16
 """Items between two looks at the clock. Engine tuning: the read of the clock costs about as much as one item. A larger value
 makes a piece of items that take long run past `WALK_PAUSES_AFTER`."""
 
 
 @final
-class EncodeWork:
-    """What one encode has done, and where it stops. The walk writes it, and its caller reads it at a pause."""
+class WalkWork:
+    """What one walk over a value has done, and where it stops: the walk of an encode, or of a decode. The walk writes it, and its
+    caller reads it at a pause."""
 
     __slots__ = ('_next_look', '_piece_began', 'items', 'limit', 'size_at_least')
 
     items: int
-    """The items of lists and the members of records and mappings that the walk went over."""
+    """The items of lists and the members of records and mappings that the walk went over. It only grows."""
     size_at_least: int
-    """A lower bound of the bytes of the JSON text of what the walk went over."""
+    """A lower bound of the bytes of the JSON text of what the walk of an encode went over."""
     limit: int | None
     """The most bytes that the JSON text may have, or `None`: the walk stops at no size."""
 
@@ -521,16 +530,6 @@ class EncodeWork:
         self._piece_began = perf_counter()
 
 
-def end_of_walk(walk: EncodeWalk) -> Ok[object] | Err[EncodeFailure]:
-    """Runs a walk to its end, with nothing between its pieces."""
-    while True:
-        try:
-            next(walk)
-        except StopIteration as end:
-            # SAFETY: a `StopIteration` holds the value that the generator returned, and `EncodeWalk` names its type.
-            return cast('Ok[object] | Err[EncodeFailure]', end.value)
-
-
 # SAFETY: `value` is a JSON-native value that the walk made; the function reads its class and the length of a text.
 def _least_size(value: object) -> int:
     """A lower bound of the bytes of the JSON text of a value that is no container, with its separator."""
@@ -538,8 +537,8 @@ def _least_size(value: object) -> int:
 
 
 # SAFETY: `value` is a user value of any type, as in `to_json_native`: `_native_leaf` and `_compound_in_pieces` check its type.
-def native_in_pieces(value: object, work: EncodeWork, *, depth: int = 0) -> EncodeWalk:
-    """The JSON-native value of `value`, in pieces (`EncodeWork`).
+def native_in_pieces(value: object, work: WalkWork, *, depth: int = 0) -> EncodeWalk:
+    """The JSON-native value of `value`, in pieces (`WalkWork`).
 
     Failure: as `to_json_native`, and `TextAboveLimit` as soon as the JSON text of what the walk went over is above the
     limit of `work`: the rest of the value is not read."""
@@ -600,8 +599,8 @@ def _native_leaf(value: object, *, depth: int) -> Ok[object] | Err[EncodeFailure
 
 # SAFETY: the items are user values of any type, as in `to_json_native`; the result holds JSON-native values.
 def _items_in_pieces(
-    items: Sequence[object], work: EncodeWork, *, depth: int
-) -> Generator[None, None, Ok[list[object]] | Err[EncodeFailure]]:
+    items: Sequence[object], work: WalkWork, *, depth: int
+) -> Pieces[Ok[list[object]] | Err[EncodeFailure]]:
     out: list[object] = []
     for index, item in enumerate(items):
         kind = type(item)
@@ -625,8 +624,8 @@ def _items_in_pieces(
 
 # SAFETY: the values are user values of any type, as in `to_json_native`, which checks each one; the result holds JSON-native values.
 def _members_in_pieces(
-    members: Iterable[tuple[str, object]], work: EncodeWork, *, depth: int, place: Callable[[int, str], str]
-) -> Generator[None, None, Ok[dict[str, object]] | Err[EncodeFailure]]:
+    members: Iterable[tuple[str, object]], work: WalkWork, *, depth: int, place: Callable[[int, str], str]
+) -> Pieces[Ok[dict[str, object]] | Err[EncodeFailure]]:
     """The JSON members of a record or of a mapping. `place` names a member by its position and its name, for a failure."""
     # SAFETY: the values are JSON-native values (`None`, `bool`, `int`, `float`, `str`, `list`, `dict`) that the walk made.
     out: dict[str, object] = {}
@@ -708,7 +707,7 @@ def _workflow_run_ref_to_json(
 
 
 # SAFETY: `value` is a user value of any type: the function checks its type with `isinstance` and returns `Err(TypeCannotCrossWire)` for a type that has no wire form.
-def _compound_in_pieces(value: object, work: EncodeWork, *, depth: int) -> EncodeWalk:
+def _compound_in_pieces(value: object, work: WalkWork, *, depth: int) -> EncodeWalk:
     if isinstance(value, enum.Enum):
         return (yield from native_in_pieces(value.value, work, depth=depth + 1))
     if isinstance(value, (TaskRunId, WorkflowRunId, QuarantineId, WorkerId, FeedPosition, ChangeToken, PageCursor)):
@@ -904,6 +903,14 @@ def decode_bytes(
     Failure: `Err(DecodeFailure)` names why the bytes do not fit the type. A target type that the codec cannot
     decode at all is a `HorsiesDefect` (registration checks every declared type with `check_wire_type`).
     """
+    return at_once(decode_in_pieces(raw, target_type, WalkWork(limit=None), error_map=error_map), None)
+
+
+# SAFETY: `target_type` is a Python type expression, as in `decode_bytes`; the value that comes out has that type, which is known only at run time.
+def decode_in_pieces(
+    raw: bytes, target_type: object, work: WalkWork, *, error_map: Mapping[str, type] | None = None
+) -> _ReadWalk:
+    """`decode_bytes` in pieces (`WalkWork`). The parse of the JSON text is one piece, and so is the check of a pydantic model."""
     unwrapped = unwrap_type(target_type)
     if unwrapped is EncodedValue:
         try:
@@ -915,7 +922,11 @@ def decode_bytes(
     if isinstance(parsed, Err):
         return parsed
     try:
-        decoded = decode_parsed(parsed.value, unwrapped, error_map=error_map)
+        reader = _reader_of(unwrapped)
+        value = parsed.value
+        decoded = (
+            (yield from reader.in_pieces(value, error_map, work)) if isinstance(reader, _PausingReader) else reader(value, error_map)
+        )
     except RecursionError:
         return Err(ValueRefused('value', 'the value nests too deep for the stack of this thread'))
     if isinstance(decoded, Ok):
@@ -960,6 +971,38 @@ def decode_parsed(
 type _Reader = Callable[[object, Mapping[str, type] | None], Ok[object] | Err[DecodeFailure]]
 """Reads a parsed JSON value as the type that the reader was made for. The second argument holds the declared errors of a
 run by their codes: a union of node outcomes reads them, and a container passes them on."""
+
+
+type _ReadWalk = Pieces[Ok[object] | Err[DecodeFailure]]
+"""The read of a value that can hold many others. It pauses at each `yield`, and it returns the decoded value."""
+
+
+class _PausingReader(ABC):
+    """A reader whose read can pause, because its value can hold many others. The call reads the value with no pause."""
+
+    __slots__ = ()
+
+    @abstractmethod
+    # SAFETY: a reader takes parsed JSON of unknown shape and checks it before it uses a part of it.
+    def in_pieces(self, value: object, errors: Mapping[str, type] | None, work: WalkWork) -> _ReadWalk: ...
+
+    # SAFETY: as in `in_pieces`, which gets the value unread.
+    def __call__(self, value: object, errors: Mapping[str, type] | None) -> Ok[object] | Err[DecodeFailure]:
+        return at_once(self.in_pieces(value, errors, WalkWork(limit=None)), None)
+
+
+@final
+class _ContainerReader(_PausingReader):
+    """The reader of a container or a union, from the function that reads it in pieces."""
+
+    __slots__ = ('_read',)
+
+    def __init__(self, read: Callable[[object, Mapping[str, type] | None, WalkWork], _ReadWalk]) -> None:
+        self._read = read
+
+    # SAFETY: `value` is parsed JSON of unknown shape, which the function checks.
+    def in_pieces(self, value: object, errors: Mapping[str, type] | None, work: WalkWork) -> _ReadWalk:
+        return self._read(value, errors, work)
 
 
 # SAFETY: a parsed JSON object holds values of unknown shape: each reader checks the one that it gets.
@@ -1088,17 +1131,18 @@ def _completed_reader(args: tuple[object, ...]) -> _Reader:
     inner = _PartReader(args[0] if args else object)
 
     # SAFETY: `value` is parsed JSON of unknown shape: its kind is checked first.
-    def read_completed(value: object, errors: Mapping[str, type] | None) -> Ok[object] | Err[DecodeFailure]:
+    def read_completed(value: object, errors: Mapping[str, type] | None, work: WalkWork) -> _ReadWalk:
         if isinstance(value, dict):
             # SAFETY: `isinstance(value, dict)` above; every key read is a `str` literal and each value is checked before use.
             members = cast('dict[str, object]', value)
             if members.get('kind') == 'ok' and 'value' in members:
-                decoded = inner.get()(members['value'], errors)
+                reader, held = inner.get(), members['value']
+                decoded = (yield from reader.in_pieces(held, errors, work)) if isinstance(reader, _PausingReader) else reader(held, errors)
                 return Err(decoded.error.under('value')) if isinstance(decoded, Err) else Ok(Completed(decoded.value))
         # SAFETY: the cast only gives the value the type that `_found` takes; `_found` reads only its class name.
         return Err(WrongJsonKind('graph outcome ok object', _found(cast('object', value))))
 
-    return read_completed
+    return _ContainerReader(read_completed)
 
 
 # --- Unions
@@ -1122,7 +1166,7 @@ def _union_reader(members: tuple[object, ...]) -> _Reader:
     forms = _UnionForms.of(named)
 
     # SAFETY: `value` is parsed JSON of unknown shape, which each reader checks.
-    def read_union(value: object, errors: Mapping[str, type] | None) -> Ok[object] | Err[DecodeFailure]:
+    def read_union(value: object, errors: Mapping[str, type] | None, work: WalkWork) -> _ReadWalk:
         if value is None and takes_none:
             return Ok(None)
         whole = value
@@ -1136,9 +1180,9 @@ def _union_reader(members: tuple[object, ...]) -> _Reader:
                     return outcome
             if has_records:
                 tried = _without_other_records(readers, json_object)
-        return _read_by_the_writer(whole, tried, errors, compares=forms.more_than_one_reads(whole))
+        return (yield from _read_by_the_writer(whole, tried, errors, work, compares=forms.more_than_one_reads(whole)))
 
-    return read_union
+    return _ContainerReader(read_union)
 
 
 def _reader_or_none(reader: _Reader) -> _Reader:
@@ -1148,7 +1192,14 @@ def _reader_or_none(reader: _Reader) -> _Reader:
     def read_or_none(value: object, errors: Mapping[str, type] | None) -> Ok[object] | Err[DecodeFailure]:
         return Ok(None) if value is None else reader(value, errors)
 
-    return read_or_none
+    if not isinstance(reader, _PausingReader):
+        return read_or_none
+
+    # SAFETY: `value` is parsed JSON of unknown shape, which `reader` checks.
+    def read_in_pieces_or_none(value: object, errors: Mapping[str, type] | None, work: WalkWork) -> _ReadWalk:
+        return Ok(None) if value is None else (yield from reader.in_pieces(value, errors, work))
+
+    return _ContainerReader(read_in_pieces_or_none)
 
 
 # SAFETY: a member is a type expression, which the standard library has no type for; `json_object` holds parsed JSON of unknown shape.
@@ -1167,15 +1218,16 @@ def _read_by_the_writer(
     value: object,
     readers: tuple[tuple[object, _Reader], ...],
     errors: Mapping[str, type] | None,
+    work: WalkWork,
     *,
     compares: bool,
-) -> Ok[object] | Err[DecodeFailure]:
+) -> _ReadWalk:
     """The value that the first member of `readers` reads and writes back as `value`, or else that the first one reads.
     With `compares` false at most one member reads this kind of JSON value, and nothing is written back."""
     older: Ok[object] | None = None
     failed: list[tuple[object, DecodeFailure]] = []
     for member, reader in readers:
-        decoded = reader(value, errors)
+        decoded = (yield from reader.in_pieces(value, errors, work)) if isinstance(reader, _PausingReader) else reader(value, errors)
         if isinstance(decoded, Err):
             failed.append((member, decoded.error))
         elif not compares or _is_written_as(decoded.value, value):
@@ -1461,24 +1513,39 @@ def _decode_graph_err_object(
 
 
 # SAFETY: `args` are type expressions, which the standard library has no type for; the items have the declared element type, which is known only at run time.
-def _items_reader(
-    args: tuple[object, ...],
-) -> Callable[[object, Mapping[str, type] | None], Ok[list[object]] | Err[DecodeFailure]]:
+def _items_reader(args: tuple[object, ...]) -> _Reader:
+    """The reader of `list[T]` and `Sequence[T]`."""
+    return _ContainerReader(_items_walk(args))
+
+
+type _ItemsWalk = Callable[
+    [object, Mapping[str, type] | None, WalkWork], Pieces[Ok[list[object]] | Err[DecodeFailure]]
+]
+
+
+# SAFETY: `args` are type expressions, which the standard library has no type for; the items have the declared element type, which is known only at run time.
+def _items_walk(args: tuple[object, ...]) -> _ItemsWalk:
     """Reads the items of a JSON array, all as `args[0]`."""
     element = _PartReader(args[0] if args else object)
 
     # SAFETY: `value` is parsed JSON of unknown shape, checked to be a list; each item goes to the reader of the element type.
-    def read_items(value: object, errors: Mapping[str, type] | None) -> Ok[list[object]] | Err[DecodeFailure]:
+    def read_items(
+        value: object, errors: Mapping[str, type] | None, work: WalkWork
+    ) -> Pieces[Ok[list[object]] | Err[DecodeFailure]]:
         if not isinstance(value, list):
             return Err(WrongJsonKind('list', _found(value)))
         read_item = element.get()
         items: list[object] = []
         # SAFETY: `isinstance(value, list)` above.
         for item in cast('list[object]', value):
-            decoded = read_item(item, errors)
+            decoded = (yield from read_item.in_pieces(item, errors, work)) if isinstance(read_item, _PausingReader) else read_item(item, errors)
             if isinstance(decoded, Err):
                 return Err(decoded.error.under(f'[{len(items)}]'))
             items.append(decoded.value)
+            work.items += 1
+            if work.pauses_here():
+                yield
+                work.goes_on()
         return Ok(items)
 
     return read_items
@@ -1496,11 +1563,11 @@ def _frozenset_reader(args: tuple[object, ...]) -> _Reader:
 
 # SAFETY: `args` are type expressions, which the standard library has no type for; the items have the declared element type, which is known only at run time.
 def _set_reader_of(cls: type[set[object]] | type[frozenset[object]], args: tuple[object, ...]) -> _Reader:
-    read_items = _items_reader(args)
+    read_items = _items_walk(args)
 
     # SAFETY: `value` is parsed JSON of unknown shape, which `read_items` checks.
-    def read_set(value: object, errors: Mapping[str, type] | None) -> Ok[object] | Err[DecodeFailure]:
-        items = read_items(value, errors)
+    def read_set(value: object, errors: Mapping[str, type] | None, work: WalkWork) -> _ReadWalk:
+        items = yield from read_items(value, errors, work)
         if isinstance(items, Err):
             return items
         try:
@@ -1508,36 +1575,37 @@ def _set_reader_of(cls: type[set[object]] | type[frozenset[object]], args: tuple
         except TypeError as err:  # an item that Python cannot hash, such as the list that an array under `Any` reads as
             return Err(ValueRefused(cls.__name__, f'a {cls.__name__} does not hold this item: {err}'))
 
-    return read_set
+    return _ContainerReader(read_set)
 
 
 # SAFETY: `args` are type expressions, which the standard library has no type for.
 def _tuple_reader(args: tuple[object, ...]) -> _Reader:
     """The reader of `tuple` (any items), `tuple[T, ...]` and a tuple with one type for each place."""
     of_any_length = not args or (len(args) == 2 and args[1] is Ellipsis)
-    read_items = _items_reader(args[:1])
+    read_items = _items_walk(args[:1])
     places = tuple(_PartReader(arg) for arg in args)
 
     # SAFETY: `value` is parsed JSON of unknown shape, checked to be a list; each item goes to the reader of its place.
-    def read_tuple(value: object, errors: Mapping[str, type] | None) -> Ok[object] | Err[DecodeFailure]:
+    def read_tuple(value: object, errors: Mapping[str, type] | None, work: WalkWork) -> _ReadWalk:
         if not isinstance(value, list):
             return Err(WrongJsonKind('list for tuple', _found(value)))
         # SAFETY: `isinstance(value, list)` above.
         items = cast('list[object]', value)
         if of_any_length:
-            same = read_items(items, errors)
+            same = yield from read_items(items, errors, work)
             return same if isinstance(same, Err) else Ok(tuple(same.value))
         if len(items) != len(places):
             return Err(ValueRefused('tuple', f'expected tuple of length {len(places)}, got {len(items)}'))
         out: list[object] = []
         for item, place in zip(items, places, strict=True):
-            decoded = place.get()(item, errors)
+            reader = place.get()
+            decoded = (yield from reader.in_pieces(item, errors, work)) if isinstance(reader, _PausingReader) else reader(item, errors)
             if isinstance(decoded, Err):
                 return Err(decoded.error.under(f'[{len(out)}]'))
             out.append(decoded.value)
         return Ok(tuple(out))
 
-    return read_tuple
+    return _ContainerReader(read_tuple)
 
 
 # SAFETY: `args` are type expressions, which the standard library has no type for.
@@ -1546,7 +1614,7 @@ def _mapping_reader(args: tuple[object, ...]) -> _Reader:
     member_part = _PartReader(args[1] if len(args) >= 2 else object)
 
     # SAFETY: `value` is parsed JSON of unknown shape, checked to be a dict; the keys and the values have the declared types, which are known only at run time.
-    def read_mapping(value: object, errors: Mapping[str, type] | None) -> Ok[object] | Err[DecodeFailure]:
+    def read_mapping(value: object, errors: Mapping[str, type] | None, work: WalkWork) -> _ReadWalk:
         if not isinstance(value, dict):
             return Err(WrongJsonKind('dict', _found(value)))
         read_key, read_member = key_part.get(), member_part.get()
@@ -1556,13 +1624,17 @@ def _mapping_reader(args: tuple[object, ...]) -> _Reader:
             decoded_key = read_key(key, errors)
             if isinstance(decoded_key, Err):
                 return Err(decoded_key.error.under(key_place(position)))
-            decoded = read_member(member, errors)
+            decoded = (yield from read_member.in_pieces(member, errors, work)) if isinstance(read_member, _PausingReader) else read_member(member, errors)
             if isinstance(decoded, Err):
                 return Err(decoded.error.under(entry_place(position)))
             out[decoded_key.value] = decoded.value
+            work.items += 1
+            if work.pauses_here():
+                yield
+                work.goes_on()
         return Ok(out)
 
-    return read_mapping
+    return _ContainerReader(read_mapping)
 
 
 # --- Scalars
@@ -1909,14 +1981,16 @@ class _RecordFields:
     readers: Mapping[str, _Reader]
     final: bool
 
-    def read(self, members: _JsonObject, errors: Mapping[str, type] | None) -> Ok[_ReadMembers] | Err[DecodeFailure]:
+    def read(
+        self, members: _JsonObject, errors: Mapping[str, type] | None, work: WalkWork
+    ) -> Pieces[Ok[_ReadMembers] | Err[DecodeFailure]]:
         """The decoded values of the known members `members`, in their order."""
         read_members: _ReadMembers = {}
         for key, member in members.items():
             reader = self.readers.get(key)
             if reader is None:
                 continue
-            decoded = reader(member, errors)
+            decoded = (yield from reader.in_pieces(member, errors, work)) if isinstance(reader, _PausingReader) else reader(member, errors)
             if isinstance(decoded, Err):
                 return Err(decoded.error.under(key))
             read_members[key] = decoded.value
@@ -1932,7 +2006,9 @@ class _AliasedFields:
     fields: tuple[tuple[_Reader, tuple[MemberPlace, ...]], ...]
     final: bool
 
-    def read(self, members: _JsonObject, errors: Mapping[str, type] | None) -> Ok[_ReadMembers] | Err[DecodeFailure]:
+    def read(
+        self, members: _JsonObject, errors: Mapping[str, type] | None, work: WalkWork
+    ) -> Pieces[Ok[_ReadMembers] | Err[DecodeFailure]]:
         """`members` with the value at the place of each field decoded. Pydantic takes the first place of a field that the
         object has. Two fields can read one place: its value is decoded once."""
         read_members: _ReadMembers = dict(members)
@@ -1941,7 +2017,7 @@ class _AliasedFields:
             place = next((place for place in places if _has_place(members, place)), None)
             if place is None or place in read_places:
                 continue
-            decoded = _read_at(read_members[place.key], place.path, reader, errors)
+            decoded = yield from _read_at(read_members[place.key], place.path, reader, errors, work)
             if isinstance(decoded, Err):
                 return Err(decoded.error.under(place.key))
             read_members[place.key] = decoded.value
@@ -2037,7 +2113,7 @@ def _has_qualifier(hint: object, qualifier: object) -> bool:
 
 
 @final
-class _TypedDictReader:
+class _TypedDictReader(_PausingReader):
     __slots__ = ('_cls', 'fields')
 
     # SAFETY: `args` are type expressions, which the standard library has no type for.
@@ -2046,18 +2122,18 @@ class _TypedDictReader:
         self.fields = _KeptFields(lambda: _fields_by_name(cls, args, _names_of_typed_dict(cls)))
 
     # SAFETY: `value` is parsed JSON of unknown shape, checked to be a dict; the reader of each member checks its value.
-    def __call__(self, value: object, errors: Mapping[str, type] | None) -> Ok[object] | Err[DecodeFailure]:
+    def in_pieces(self, value: object, errors: Mapping[str, type] | None, work: WalkWork) -> _ReadWalk:
         if not isinstance(value, dict):
             return Err(WrongJsonKind(f'dict for {self._cls.__name__}', _found(value)))
         # SAFETY: `isinstance(value, dict)` above; the keys of a JSON object are texts.
         members = cast('dict[str, object]', value)
         fields = self.fields.get()
         misfit = fields.marks.misfit(members)
-        return fields.read(members, errors) if misfit is None else Err(misfit)
+        return (yield from fields.read(members, errors, work)) if misfit is None else Err(misfit)
 
 
 @final
-class _DataclassReader:
+class _DataclassReader(_PausingReader):
     __slots__ = ('_cls', '_defaults', 'fields')
 
     # SAFETY: `args` are type expressions, which the standard library has no type for.
@@ -2075,7 +2151,7 @@ class _DataclassReader:
         self.fields = _KeptFields(lambda: _fields_by_name(cls, args, names))
 
     # SAFETY: `value` is parsed JSON of unknown shape, checked to be a dict; the reader of each member checks its value.
-    def __call__(self, value: object, errors: Mapping[str, type] | None) -> Ok[object] | Err[DecodeFailure]:
+    def in_pieces(self, value: object, errors: Mapping[str, type] | None, work: WalkWork) -> _ReadWalk:
         if not isinstance(value, dict):
             return Err(WrongJsonKind(f'object for {self._cls.__name__}', _found(value)))
         # SAFETY: `isinstance(value, dict)` above; the keys of a JSON object are texts.
@@ -2084,7 +2160,7 @@ class _DataclassReader:
         misfit = fields.marks.misfit(members)
         if misfit is not None:
             return Err(misfit)
-        decoded = fields.read(members, errors)
+        decoded = yield from fields.read(members, errors, work)
         if isinstance(decoded, Err):
             return decoded
         arguments = decoded.value
@@ -2100,7 +2176,7 @@ class _DataclassReader:
 
 
 @final
-class _ModelReader:
+class _ModelReader(_PausingReader):
     """The reader of a pydantic model: the codec reads each member by the type of the field that takes it, and the model
     validates the Python values.
 
@@ -2115,7 +2191,7 @@ class _ModelReader:
         self.fields = _KeptFields(lambda: _fields_of_model(cls))
 
     # SAFETY: `value` is parsed JSON of unknown shape: a JSON object is read member by member, and any other value goes to the model, which validates it itself.
-    def __call__(self, value: object, errors: Mapping[str, type] | None) -> Ok[object] | Err[DecodeFailure]:
+    def in_pieces(self, value: object, errors: Mapping[str, type] | None, work: WalkWork) -> _ReadWalk:
         taken: object = value
         if isinstance(value, dict):
             # SAFETY: `isinstance(value, dict)` above; the keys of a JSON object are texts.
@@ -2125,7 +2201,7 @@ class _ModelReader:
             if wrong is None:
                 # A missing member is no mistake here: a validator of the model can add it, and the model refuses it else.
                 wrong = fields.marks.other_literal(members)
-            decoded = fields.read(members, errors) if wrong is None else Err(wrong)
+            decoded = (yield from fields.read(members, errors, work)) if wrong is None else Err(wrong)
             if isinstance(decoded, Err):
                 return decoded
             # A root model (`RootModel`) is written as its one member, and validates the value of that member.
@@ -2190,17 +2266,17 @@ def _has_place(raw: Mapping[str, object], place: MemberPlace) -> bool:
 
 # SAFETY: `value` is parsed JSON of unknown shape that has a value at `path` (`_has_place`), whose steps are texts and indexes.
 def _read_at(
-    value: object, path: Sequence[object], reader: _Reader, errors: Mapping[str, type] | None
-) -> Ok[object] | Err[DecodeFailure]:
+    value: object, path: Sequence[object], reader: _Reader, errors: Mapping[str, type] | None, work: WalkWork
+) -> _ReadWalk:
     """`value` with the part at `path` read by `reader`. An empty path reads the whole value. The recursion ends with the
     path, which the model declares."""
     if not path:
-        return reader(value, errors)
+        return (yield from reader.in_pieces(value, errors, work)) if isinstance(reader, _PausingReader) else reader(value, errors)
     step, below = path[0], path[1:]
     if isinstance(value, dict):
         # SAFETY: `isinstance(value, dict)` above; the copy changes one member.
         members = dict(cast('dict[object, object]', value))
-        part = _read_at(members[step], below, reader, errors)
+        part = yield from _read_at(members[step], below, reader, errors, work)
         if isinstance(part, Err):
             return Err(part.error.under(str(step)))
         members[step] = part.value
@@ -2208,7 +2284,7 @@ def _read_at(
     if isinstance(value, list) and isinstance(step, int):
         # SAFETY: `isinstance(value, list)` above; the copy changes one element.
         items = list(cast('list[object]', value))
-        part = _read_at(items[step], below, reader, errors)
+        part = yield from _read_at(items[step], below, reader, errors, work)
         if isinstance(part, Err):
             return Err(part.error.under(f'[{step}]'))
         items[step] = part.value

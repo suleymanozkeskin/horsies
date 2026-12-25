@@ -12,9 +12,10 @@ from typing import Any, cast
 import pytest
 
 from horsies import Err, Ok
-from horsies.core.codec import EncodeWork, encode_value_up_to, end_of_walk, native_in_pieces, to_json_native
+from horsies.core.codec import WalkWork, encode_value_up_to, native_in_pieces, to_json_native
 from horsies.core.codec_failures import TextAboveLimit
 from horsies.core.compile import text_limit_of, wrap_task_body
+from horsies.core.pieces import at_once
 
 
 @dataclass(frozen=True)
@@ -53,8 +54,8 @@ VALUES: list[object] = [
 @pytest.mark.parametrize('value', VALUES, ids=repr)
 def test_the_counted_size_is_never_above_the_size_of_the_text(value: object) -> None:  # SAFETY: a value of any type that the walk takes
     """The walk may only refuse what the core refuses too."""
-    work = EncodeWork(limit=None)
-    native = end_of_walk(native_in_pieces(value, work))
+    work = WalkWork(limit=None)
+    native = at_once(native_in_pieces(value, work), None)
     assert native == to_json_native(value)
     assert isinstance(native, Ok)
     # The count holds the separator of the value itself, which a whole text does not have.
