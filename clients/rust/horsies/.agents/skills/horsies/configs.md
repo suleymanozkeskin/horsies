@@ -123,7 +123,7 @@ How a worker starts in Rust:
   Build the client first in `main`, before work that has side effects, in the worker and in every child.
 - Register `app.ops().on_notice(handler)` before `serve`. A call with no worker, after `serve` started, or as the 33rd handler is a defect.
 - Form 1: `horsies::cli::create_and_run(definitions, config)` is the command line of the binary (`worker`, `check`, `check --live`). It creates the blocking client and serves worker children too: it hands a child process to the child host before it reads the command line.
-  Call it from a plain `fn main`. It closes the client before it returns. A refused `Client::create` prints its problems: `check` exits 2, `worker` exits 1.
+  Call it from a plain `fn main`. It closes the client before it returns. A refused `Client::create` prints its problems: `check` exits 8, `worker` exits 1.
   `horsies::cli::run(client)` is the same for a client that you created yourself, for example to register a notice handler.
 - Form 2: your own `main` calls `serve` and maps its refusal to an exit code with `WorkerExitCode::of_serve_reason`.
 
@@ -144,7 +144,7 @@ fn main() -> ExitCode {
 
 Exit codes of `worker` (`WorkerExitCode::number()`): 0 `Stopped`, 1 `ConfigInvalid`, 2 `WorkerConfigMissing`, 3 `DeploymentProblem`, 4 `DatabaseUnreachable`, 5 `SelfStoppedByLiveness`,
 64 `UsageInvalid`. Code 6 (`ModuleImportFailed`) is for the Python and TypeScript commands.
-Exit codes of `check`: 0 nothing listed, 1 findings only, 2 a problem. `check --live` adds 3 for a transient fault, and 2 when the deployment refused the live check. `worker` takes no flag.
+Exit codes of `check`: 0 nothing listed, 7 findings only, 8 a problem. `check --live` adds 4 for a transient fault, and 3 when the deployment refused the live check. `worker` takes no flag.
 Each problem and finding of `check` is three lines on stderr: the code with its subject and detail, the place in the code (`--> src/tasks.rs:18:1`) and a suggested fix (`= fix: ...`). A problem with no place in the code prints `--> no source:` and its cause.
 
 The `main` of form 2:

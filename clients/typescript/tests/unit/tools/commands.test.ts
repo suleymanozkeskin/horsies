@@ -80,10 +80,10 @@ describe("toolCommandOf", () => {
     assert.match(output.out.join("\n"), /get-docs.*\n.*skills install.*[\s\S]*-V, --version/u);
   });
 
-  test("a usage error writes the usage line and the error line, with exit code 2", () => {
+  test("a usage error writes the usage line and the error line, with exit code 64", () => {
     const output = recordedOutput();
 
-    assert.equal(runTool([], { output, packageFolder: newFolder(), getDocs: getDocsDeps(output, newFolder(), () => ok(undefined)) }), 2);
+    assert.equal(runTool([], { output, packageFolder: newFolder(), getDocs: getDocsDeps(output, newFolder(), () => ok(undefined)) }), 64);
     assert.deepEqual(output.error, ["usage: horsies [-h] [-V] {check,worker,get-docs,skills} ...", "horsies: error: the following arguments are required: command"]);
   });
 
@@ -127,11 +127,11 @@ describe("runSkillsInstall", () => {
     assert.equal(runSkillsInstall(["--target", target, "--force"], { output, packageFolder }), 0);
   });
 
-  test("a missing --target, an unknown flag and a positional argument are usage errors with exit code 2", () => {
+  test("a missing --target, an unknown flag and a positional argument are usage errors with exit code 64", () => {
     for (const args of [[], ["--target", "x", "--dest", "y"], ["x"]]) {
       const output = recordedOutput();
 
-      assert.equal(runSkillsInstall(args, { output, packageFolder: packageWith("0.8.1") }), 2, args.join(" "));
+      assert.equal(runSkillsInstall(args, { output, packageFolder: packageWith("0.8.1") }), 64, args.join(" "));
       assert.equal(output.error[0], "usage: horsies skills install [-h] --target TARGET [--force]");
     }
   });
@@ -188,11 +188,11 @@ describe("runGetDocs", () => {
     assert.match(output.error[0] ?? "", /^error: installed version "0\.9\.0-rc\.1" is not a release version.*--ref main/u);
   });
 
-  test("a --ref other than main and an unknown flag are usage errors with exit code 2", () => {
+  test("a --ref other than main and an unknown flag are usage errors with exit code 64", () => {
     for (const args of [["--ref", "dev"], ["--target", "x"]]) {
       const output = recordedOutput();
 
-      assert.equal(runGetDocs(args, getDocsDeps(output, packageWith("0.8.1"), () => ok(undefined))), 2, args.join(" "));
+      assert.equal(runGetDocs(args, getDocsDeps(output, packageWith("0.8.1"), () => ok(undefined))), 64, args.join(" "));
       assert.equal(output.error[0], "usage: horsies get-docs [-h] [--output OUTPUT] [--ref {main}]");
     }
   });

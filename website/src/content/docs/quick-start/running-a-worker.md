@@ -150,33 +150,7 @@ horsies worker app:app
 | `horsies worker <app>` | Runs the worker until a stop. |
 | `horsies installation reset <app> --current <uuid>` | Resets the installation id after a restore of a database copy. |
 
-The exit code of `horsies worker`:
-
-| Exit code | Meaning |
-|-----------|---------|
-| 0 | `STOPPED`. The worker stopped by a stop signal or a drain request. |
-| 1 | `CONFIG_INVALID`. The configuration or the call is invalid, or the object of the locator is not an app. |
-| 2 | `WORKER_CONFIG_MISSING`. The app has no `Worker`. |
-| 3 | `DEPLOYMENT_PROBLEM`. A deployment, schema, registration or child-pool problem, also a stored schema that serves only newer builds, at start or while the worker runs. Change the deployment. |
-| 4 | `DATABASE_UNREACHABLE`. A transient cause stopped the worker. The same command may succeed later. |
-| 5 | `SELF_STOPPED_BY_LIVENESS`. The liveness watchdog stopped the worker. |
-| 6 | `MODULE_IMPORT_FAILED`. Importing the app raised. |
-| 64 | `USAGE_INVALID`. The command line is wrong. |
-| 70 | `WORKER_DEFECT`. A defect ended the worker. The same command may succeed later. |
-
-The exit code of `horsies check`:
-
-| Exit code | Meaning |
-|-----------|---------|
-| 0 | No problem and no finding. |
-| 1 | Findings and no problem. |
-| 2 | At least one problem, or the database refused the check. |
-| 3 | A transient error. The same command may succeed later. |
-| 5 | Importing the app raised. |
-| 64 | The command line is wrong. |
-| 70 | An exception stopped the check. |
-
-See [CLI Reference](/horsies/cli/) for the output of each exit code.
+`horsies check` exits with 0 when it lists nothing, with 7 for findings only, and with 8 for at least one problem. `horsies worker` exits with 0 after a stop. Every other code names a cause: see [Exit Codes](/horsies/cli/#exit-codes).
 
 ## Run It from Your Own Program
 
