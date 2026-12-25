@@ -19,6 +19,7 @@ mod gated_wake_ups;
 mod graph_inputs;
 mod graph_shapes;
 mod handle_reads;
+mod held_statements;
 mod joins_and_patterns;
 mod limit_key_locks;
 mod limit_key_paths;

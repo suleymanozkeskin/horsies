@@ -36,7 +36,7 @@ impl LeafStatementBound {
 }
 
 /// The statement texts that the engine holds prepared for the leaves of one
-/// period of one retention class, 26 in six groups.
+/// period of one retention class, 33 in seven groups.
 ///
 /// Of a claim and a begin, 4:
 /// - the read of the task inputs, in its two forms (with and without the
@@ -77,13 +77,22 @@ impl LeafStatementBound {
 /// - the end after a success;
 /// - the end after a failure, with a retry and without one.
 ///
+/// Of a graph wake-up, 7:
+/// - the read of the run row, in its two forms (with and without the row
+///   lock);
+/// - the read of every step of the run;
+/// - the read of the outcomes of some steps;
+/// - the read of the static inputs of the nodes that start;
+/// - the update of the steps that changed;
+/// - the update of the step counters of the run.
+///
 /// Of the end hooks, 2:
 /// - the read of the facts of the run;
 /// - the read of the hook lists of the steps.
 ///
 /// A statement that begins to use `PooledConnection::query_leaf` adds its
 /// forms here.
-const TEXTS_OF_ONE_LEAF: usize = 26;
+const TEXTS_OF_ONE_LEAF: usize = 33;
 
 /// The leaves of one retention class that take work at one time: the leaf
 /// of now, and the leaf before it for the jobs that end after the change of
