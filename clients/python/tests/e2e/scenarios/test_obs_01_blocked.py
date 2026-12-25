@@ -40,7 +40,7 @@ async def test_obs_01_a_quarantine_and_a_refused_fire_are_counted_with_their_rea
         # The first fire takes the one place and stands at its gate; the later fires are refused.
         async def two_refused() -> bool | None:
             refused = [e for e in await history_of(app, observed_blocked.SCHEDULE) if isinstance(e, horsies.FireRefused)]
-            return True if sum(e.code is horsies.ReasonCode.RUN_LIMIT_FULL for e in refused) >= 2 else None
+            return True if sum(e.code is horsies.FireRefusalCode.RUN_LIMIT_FULL for e in refused) >= 2 else None
 
         await wait_until(two_refused, bound=STEP_BOUND, what='two fires refused at the full limit')
         paused = await app.schedules.pause(observed_blocked.SCHEDULE, reason='obs01: stop the fires')

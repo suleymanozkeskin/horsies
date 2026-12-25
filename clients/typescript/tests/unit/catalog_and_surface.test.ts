@@ -383,6 +383,7 @@ describe("the code of a refused fire", () => {
       STORED_INPUT_UNREADABLE: true,
       TARGET_IS_NOT_A_QUEUED_TASK: true,
     } satisfies Record<FireRefusalCode, true>;
+
     const ofTheFeed: Record<FireRefusalNotice, true> = ofTheClient;
     const ofTheList: Record<ListScheduleFiresAnsEntriesItemKindRefused["cause"], true> = ofTheClient;
     const backFromTheFeed: Record<FireRefusalCode, true> = ofTheFeed;
