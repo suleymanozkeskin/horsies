@@ -727,11 +727,53 @@ jobs:
       - name: Check every crate outside the root workspace
         run: .github/scripts/check-outside-crates.sh
 
+  # The program of the unit tests of the core, compiled once for every part of
+  # the job core-tests.
+  core-tests-build:
+    needs: scope
+    if: needs.scope.outputs.run_rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    env:
+      # See the job `rust`.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - name: Cache Cargo builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Add swap for the compile of the core tests
+        run: .github/scripts/add-swap.sh
+
+      - name: Compile and pack the unit tests of the core
+        run: .github/scripts/build-core-tests.sh "$RUNNER_TEMP/core-tests/core-tests.tar.zst"
+
+      - name: Upload the test program
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: core-tests-program
+          path: ${{ runner.temp }}/core-tests/core-tests.tar.zst
+          if-no-files-found: error
+          # The archive is compressed.
+          compression-level: 0
+          retention-days: 2
+
   # The unit tests of the core, in parts that run at the same time: one runner
   # needs more than an hour for all of them. A part skips what the parts above
   # it run, and the last part skips only that, so every test is in one part.
   core-tests:
-    needs: scope
+    needs: [scope, core-tests-build]
     if: needs.scope.outputs.run_rust == 'true'
     runs-on: ubuntu-latest
     strategy:
@@ -773,10 +815,6 @@ jobs:
     name: core-tests (${{ matrix.part.name }}, PostgreSQL ${{ matrix.postgres }})
     permissions:
       contents: read
-    env:
-      # See the job `rust`.
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
-      CARGO_PROFILE_TEST_DEBUG: line-tables-only
     services:
       postgres:
         image: postgres:${{ matrix.postgres }}
@@ -796,29 +834,21 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install the Rust toolchain
-        run: |
-          rustup toolchain install
-          rustc --version
-
-      - name: Cache Cargo builds
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-
       - name: Set the test server up
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         run: .github/scripts/prepare-test-server.sh "$POSTGRES_CONTAINER"
 
-      - name: Add swap for the compile of the core tests
-        run: .github/scripts/add-swap.sh
-
-      - name: Compile the core with its unit tests
-        run: cargo test -p horsies-core --features web,metrics-endpoint --lib --no-run
+      - name: Download the test program
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: core-tests-program
+          path: ${{ runner.temp }}/core-tests
 
       - name: Test the core
         env:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies-core
-        run: cargo test -p horsies-core --features web,metrics-endpoint --lib -- --test-threads ${{ matrix.part.threads }} ${{ matrix.part.tests }}
+        run: .github/scripts/run-core-tests.sh "$RUNNER_TEMP/core-tests/core-tests.tar.zst" --test-threads ${{ matrix.part.threads }} ${{ matrix.part.tests }}
 
   # horsies-codegen renders the catalog modules under clients/python/horsies/_catalog/
   # and the stubs clients/python/horsies/_core.pyi from horsies-core; the rendered
