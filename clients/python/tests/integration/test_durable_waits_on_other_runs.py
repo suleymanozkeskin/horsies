@@ -101,13 +101,13 @@ async def end_watcher(ctx: horsies.AsyncWorkflowContext, watched: WatchedEnd) ->
         if watched.kind == 'graph'
         else horsies.ChangeOf.end(ends.ref(watched.run))
     )
-    first = await ctx.wait_first(member, until=HOUR)
-    assert isinstance(first, horsies.First), first
-    horsies.ignore(first.value)
+    first = await ctx.wait(member, until=HOUR)
+    assert not isinstance(first, horsies.TimeReached), first
+    horsies.ignore(first)
     every = await ctx.wait_all(member, until=HOUR)
     assert isinstance(every, tuple), every
     horsies.ignore(every[0])
-    ANSWERS['wait_first'], ANSWERS['wait_all'] = first.value, every[0]
+    ANSWERS['wait_first'], ANSWERS['wait_all'] = first, every[0]
     return horsies.Ok('read')
 
 
@@ -165,8 +165,8 @@ async def test_a_durable_wait_on_the_end_of_a_graph_names_the_nodes_that_did_not
 
 
 async def _wait_for_go(ctx: horsies.AsyncWorkflowContext) -> None:
-    match await ctx.wait_first(Go.arrival(), until=timedelta(minutes=50)):
-        case horsies.First() | horsies.TimeReached():
+    match await ctx.wait(Go.arrival(), until=timedelta(minutes=50)):
+        case horsies.SignalReceived() | horsies.TimeReached():
             return
 
 
@@ -218,15 +218,15 @@ class Report:
 async def change_watcher(ctx: horsies.AsyncWorkflowContext, watch: WatchChange) -> horsies.WorkflowResult[Report]:
     run = publisher.ref(watch.run)
     if watch.fact == 'state':
-        change = await ctx.wait_first(horsies.ChangeOf.state(run, after=watch.after), until=timedelta(minutes=1))
+        change = await ctx.wait(horsies.ChangeOf.state(run, after=watch.after), until=timedelta(minutes=1))
     else:
         value = {'note': NOTE, 'unknown': UNKNOWN}.get(watch.fact, STAGE)
-        change = await ctx.wait_first(
+        change = await ctx.wait(
             horsies.ChangeOf.published(run, value, after=watch.after), until=timedelta(minutes=1)
         )
     if isinstance(change, horsies.TimeReached):
         return horsies.Ok(Report(token=None, skipped=0, refusal='no change came'))
-    match change.value:
+    match change:
         case horsies.Seen(token=token, skipped=skipped):
             return horsies.Ok(Report(token=token, skipped=skipped))
         case horsies.NotRead(reason):
@@ -375,7 +375,7 @@ async def patient(ctx: horsies.AsyncWorkflowContext, patience: Patience) -> hors
     longest = _LONGEST[patience.until]
     match patience.how:
         case 'wait_first':
-            answer = await ctx.wait_first(Go.arrival(), until=longest)
+            answer = await ctx.wait(Go.arrival(), until=longest)
             return horsies.Ok(type(answer).__name__)
         case 'wait_all':
             handle = await ctx.start_step(ok_task, Num(n=1))
@@ -429,11 +429,11 @@ async def reader_by_id(ctx: horsies.AsyncWorkflowContext, watch: WatchChange) ->
         case 'published':
             return horsies.Ok(await ctx.published(by_id, STAGE) == await ctx.published(typed, STAGE))
         case 'state_change':
-            first = await ctx.wait_first(horsies.ChangeOf.state(by_id), until=HOUR)
-            return horsies.Ok(first == await ctx.wait_first(horsies.ChangeOf.state(typed), until=HOUR))
+            first = await ctx.wait(horsies.ChangeOf.state(by_id), until=HOUR)
+            return horsies.Ok(first == await ctx.wait(horsies.ChangeOf.state(typed), until=HOUR))
         case _:
-            seen = await ctx.wait_first(horsies.ChangeOf.published(by_id, STAGE), until=HOUR)
-            return horsies.Ok(seen == await ctx.wait_first(horsies.ChangeOf.published(typed, STAGE), until=HOUR))
+            seen = await ctx.wait(horsies.ChangeOf.published(by_id, STAGE), until=HOUR)
+            return horsies.Ok(seen == await ctx.wait(horsies.ChangeOf.published(typed, STAGE), until=HOUR))
 
 
 BY_ID = horsies.Definitions(tasks=FLOW_TASKS, workflows=(publisher, reader_by_id))
@@ -480,11 +480,11 @@ async def mixes_up(ctx: horsies.AsyncWorkflowContext, watch: WatchChange) -> hor
         case 'read':
             answer: horsies.AnyOutcome = await ctx.state(run)
         case 'state':
-            state = await ctx.wait_first(horsies.ChangeOf.state(run), until=HOUR)
+            state = await ctx.wait(horsies.ChangeOf.state(run), until=HOUR)
             assert isinstance(state, horsies.First), state
             answer = state.value
         case _:
-            end = await ctx.wait_first(horsies.ChangeOf.end(run), until=HOUR)
+            end = await ctx.wait(horsies.ChangeOf.end(run), until=HOUR)
             assert isinstance(end, horsies.First), end
             answer = end.value
     match answer:
@@ -575,8 +575,8 @@ async def stage_reader(ctx: horsies.AsyncWorkflowContext, watch: WatchChange) ->
                 return horsies.Ok(value)
             case other:
                 raise AssertionError(other)
-    match await ctx.wait_first(horsies.ChangeOf.published(run, STAGE), until=HOUR):
-        case horsies.First(horsies.Seen(value)):
+    match await ctx.wait(horsies.ChangeOf.published(run, STAGE), until=HOUR):
+        case horsies.Seen(value):
             return horsies.Ok(value)
         case other:
             raise AssertionError(other)
@@ -601,7 +601,7 @@ async def failure_reader(ctx: horsies.AsyncWorkflowContext, how: str) -> horsies
         case _:
             started = await ctx.start(ends, 'declared_error')
             assert isinstance(started, horsies.Started), started
-            first = await ctx.wait_first(horsies.ChangeOf.end(started.run), until=HOUR)
+            first = await ctx.wait(horsies.ChangeOf.end(started.run), until=HOUR)
             assert isinstance(first, horsies.First), first
             horsies.ignore(first.value)
     return horsies.Ok('read')

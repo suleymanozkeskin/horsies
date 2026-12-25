@@ -435,6 +435,8 @@ class CheckProblemCode(StrEnum):
     """Two members of one `wait_first` have the same name, so the answer cannot say which of them came first."""
     WAIT_MEMBER_NAME_NOT_LITERAL = "WAIT_MEMBER_NAME_NOT_LITERAL"
     """The name of a member of a `wait_first` is a computed value; write it as a text in the call."""
+    WAIT_MEMBER_NAME_EMPTY = "WAIT_MEMBER_NAME_EMPTY"
+    """The name of a member of a `wait_first` is an empty text."""
 
 @final
 @dataclass(frozen=True)

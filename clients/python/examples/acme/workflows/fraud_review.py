@@ -25,7 +25,6 @@ from horsies import (
     Completed,
     Err,
     Execution,
-    First,
     NotCompleted,
     Ok,
     Signal,
@@ -96,10 +95,10 @@ def fraud_review(
             return failure
         case StoreUnavailable():
             ctx.publish(REVIEW_STAGE, ReviewStage.WAITING_FOR_PERSON)
-            match ctx.wait_first(
+            match ctx.wait(
                 RefundDecision.arrival(), until=tuning.HUMAN_DECISION_TIMEOUT,
             ):
-                case First(SignalReceived(payload=RefundDecision(choice=choice))):
+                case SignalReceived(payload=RefundDecision(choice=choice)):
                     ctx.publish(REVIEW_STAGE, ReviewStage.DECIDED)
                     match choice:
                         case RefundChoice.REFUND:

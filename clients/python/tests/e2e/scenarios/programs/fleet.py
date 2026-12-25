@@ -137,8 +137,8 @@ def program(mode: Mode, *, supervisor_signals: bool, inline_checkpoint: bool) ->
     )
     async def listener(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done, Any]:
         await ctx.publish(STATUS, 'waiting')
-        match await ctx.wait_first(Wake.arrival(), until=WAKE_WINDOW):
-            case horsies.First(horsies.SignalReceived()):
+        match await ctx.wait(Wake.arrival(), until=WAKE_WINDOW):
+            case horsies.SignalReceived():
                 pass
             case horsies.TimeReached():
                 raise RuntimeError(f'{value.label}: no Wake within the bound')

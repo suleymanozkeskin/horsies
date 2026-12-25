@@ -22,7 +22,6 @@ from horsies import (
     Completed,
     Err,
     Execution,
-    First,
     NotCompleted,
     Ok,
     Signal,
@@ -117,10 +116,10 @@ def returns_review(
             return Err(declared)
         case DamagedItem():
             ctx.publish(REVIEW_STAGE, ReviewStage.WAITING_FOR_PERSON)
-            match ctx.wait_first(
+            match ctx.wait(
                 ReturnDecision.arrival(), until=tuning.HUMAN_DECISION_TIMEOUT,
             ):
-                case First(SignalReceived(payload=ReturnDecision(choice=choice))):
+                case SignalReceived(payload=ReturnDecision(choice=choice)):
                     ctx.publish(REVIEW_STAGE, ReviewStage.DECIDED)
                     match choice:
                         case ReturnChoice.WRITE_OFF:

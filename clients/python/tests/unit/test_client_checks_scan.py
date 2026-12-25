@@ -36,6 +36,11 @@ Q = horsies.Queue('scan_q', priority=1)
 
 '''
 
+_GO_SIGNAL = '''
+class Go(horsies.Signal):
+    n: int
+'''
+
 
 def _load(tmp_path: Path, name: str, source: str) -> ModuleType:
     """The module `name`, from a real file, so that `inspect.getsource` can read its functions."""
@@ -503,6 +508,29 @@ def test_a_parameter_named_like_a_module_never_matches(tmp_path: Path) -> None:
 )
 def test_comprehensions_and_tuple_except_clauses_are_visited(tmp_path: Path, statement: str, code: str) -> None:
     assert _codes(tmp_path, 'd2_form', statement) == [code]
+
+
+@pytest.mark.parametrize(
+    ('members', 'code'),
+    [
+        pytest.param("horsies.Named('a', Go.arrival()), horsies.Named('a', horsies.EndRequest.arrival())", 'WAIT_MEMBER_NAME_REPEATED', id='repeated'),
+        pytest.param("horsies.Named(f'a{x}', Go.arrival()), horsies.Named('b', horsies.EndRequest.arrival())", 'WAIT_MEMBER_NAME_NOT_LITERAL', id='computed'),
+        pytest.param("horsies.Named('', Go.arrival()), horsies.Named('b', horsies.EndRequest.arrival())", 'WAIT_MEMBER_NAME_EMPTY', id='empty'),
+    ],
+)
+def test_the_name_of_a_wait_member_is_a_text_of_its_own_in_the_call(tmp_path: Path, members: str, code: str) -> None:
+    body = f'_ = await ctx.wait_first({members}, until=datetime.timedelta(minutes=1))\n'
+    assert _codes(tmp_path, 'd2_names', body, _GO_SIGNAL) == [code]
+
+
+def test_a_computed_name_of_a_member_that_a_variable_holds_is_found(tmp_path: Path) -> None:
+    body = "held = horsies.Named(str(x), Go.arrival())\n_ = await ctx.wait_first(held, horsies.Named('b', Go.arrival()), until=x)\n"
+    assert _codes(tmp_path, 'd2_held_name', body, _GO_SIGNAL) == ['WAIT_MEMBER_NAME_NOT_LITERAL']
+
+
+def test_one_name_in_two_waits_is_no_problem(tmp_path: Path) -> None:
+    wait = "_ = await ctx.wait_first(horsies.Named('a', Go.arrival()), horsies.Named('b', Go.arrival()), until=x)\n"
+    assert _codes(tmp_path, 'd2_two_waits', wait * 2, _GO_SIGNAL) == []
 
 
 def test_a_suppress_without_base_exception_is_no_problem(tmp_path: Path) -> None:

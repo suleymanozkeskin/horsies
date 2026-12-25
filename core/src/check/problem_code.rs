@@ -751,4 +751,7 @@ pub enum CheckProblemCode {
     /// The check problem `WAIT_MEMBER_NAME_NOT_LITERAL`.
     #[code_catalog(remedy = "Write the name of the member as a text in the call.")]
     WaitMemberNameNotLiteral,
+    /// The check problem `WAIT_MEMBER_NAME_EMPTY`.
+    #[code_catalog(remedy = "Write a text that says which member this is.")]
+    WaitMemberNameEmpty,
 }

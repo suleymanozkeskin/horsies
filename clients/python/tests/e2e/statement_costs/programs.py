@@ -189,7 +189,7 @@ async def stops(ctx: horsies.AsyncWorkflowContext, value: Units) -> horsies.Work
 async def first_waits(ctx: horsies.AsyncWorkflowContext, value: Units) -> horsies.WorkflowResult[int]:
     for number in range(value.count):
         pending = await ctx.start_step(echo, number)
-        assert isinstance(await ctx.wait_first(pending, until=SIGNAL_WINDOW), horsies.First)
+        assert isinstance(await ctx.wait(pending, until=SIGNAL_WINDOW), horsies.First)
     return horsies.Ok(value.count)
 
 
@@ -219,8 +219,8 @@ async def sleeps(ctx: horsies.AsyncWorkflowContext, value: Units) -> horsies.Wor
 )
 async def signals(ctx: horsies.AsyncWorkflowContext, value: Units) -> horsies.WorkflowResult[int]:
     for _ in range(value.count):
-        match await ctx.wait_first(Ping.arrival(), until=SIGNAL_WINDOW):
-            case horsies.First(horsies.SignalReceived() as received):
+        match await ctx.wait(Ping.arrival(), until=SIGNAL_WINDOW):
+            case horsies.SignalReceived() as received:
                 await ctx.reply(received, Answer(number=received.payload.number))
             case horsies.TimeReached():
                 raise AssertionError('no signal came within the window')
