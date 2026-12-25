@@ -218,7 +218,6 @@ impl CheckProblemCode {
             C::IdleTransactionTimeoutNotBelowWakeUpTimeLimit
             | C::SynchronousReplicationOff
             | C::IdleTransactionTimeoutOff
-            | C::AutovacuumNaptimeAboveOneSecond
             | C::ServerConnectionLimitUnreadable => K::ServerSetting,
             C::WaitingWorkOnUnservedRoute
             | C::ChildProcessExitNotSeen
@@ -361,7 +360,6 @@ impl CheckProblemCode {
             CheckProblemCode::SharedLockTableSmallForBatches => CheckOrigin::Live,
             CheckProblemCode::ValueCodecCannotDecode => CheckOrigin::Live,
             CheckProblemCode::TaskRunsWithoutLiveWorker => CheckOrigin::Live,
-            CheckProblemCode::AutovacuumNaptimeAboveOneSecond => CheckOrigin::Live,
             CheckProblemCode::ScheduleStoredInputDoesNotFit => CheckOrigin::Live,
             CheckProblemCode::GraphBuilderRemovedWithUnbuiltRuns => CheckOrigin::Live,
             CheckProblemCode::AppDatabaseIsHorsiesDatabase => CheckOrigin::Live,
