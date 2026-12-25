@@ -240,7 +240,7 @@ no_retry: ended on the first error | attempts: 1
 | `Retry.exponential({ maxAttempts, base, maxDelay, jitterPct, on })` | `min(base * 2^(n-2), maxDelay)`. |
 
 - `maxAttempts` counts every attempt, the first one too. It is from 2 to 32,767.
-- `jitterPct` (0 to 100) moves each delay by up to that percentage in both directions, after `maxDelay`. `delay` and `base` are at least 1 second, and no delay is below 1 second.
+- `jitterPct` (0 to 100) moves each delay by up to that percentage in both directions. The delay never exceeds `maxDelay`, with its jitter too. `delay` and `base` are at least 1 second, and no delay is below 1 second.
 - `on` is the closed list of failures that start a new attempt. A failure that is not in the list ends the run. `on` has no default: a policy always says what it retries.
 - A declared error in `on` must be in the `errors` list of the same task. The type checker refuses another error. `Horsies.create` and `horsies check` also refuse it.
 - `Retry.none()` has no `on`.

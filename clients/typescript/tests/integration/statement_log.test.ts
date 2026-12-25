@@ -3,28 +3,9 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { Definitions, Horsies, TestRuntime } from "../../horsies/src/index.ts";
-import { getAddon, unwrapSync } from "../../horsies/src/engine/bridge.ts";
-import type { NativeEnvelope } from "../../horsies/src/native/call/envelope.ts";
+import { configureLogging, Definitions, Horsies, TestRuntime } from "../../horsies/src/index.ts";
+import type { LogRecord } from "../../horsies/src/index.ts";
 import { withTempDatabase } from "../support/pg.ts";
-
-type LogRecord = {
-  readonly logger: string;
-  readonly message: string;
-};
-
-type LogAddon = {
-  setLogLevels(levels: {
-    readonly defaultLevel: "WARNING";
-    readonly loggers: ReadonlyArray<{ readonly logger: "horsies.sql"; readonly level: "INFO" }>;
-  }): NativeEnvelope<undefined>;
-  setLogSink(sink: (records: ReadonlyArray<LogRecord>) => boolean): NativeEnvelope<undefined>;
-  resetLogSink(): NativeEnvelope<undefined>;
-};
-
-function logAddon(): LogAddon {
-  return getAddon() as unknown as LogAddon;
-}
 
 async function waitFor(predicate: () => boolean, milliseconds: number): Promise<void> {
   const until = Date.now() + milliseconds;
@@ -38,25 +19,15 @@ describe("the SQL statement log setting", () => {
   test("logStatements logs SQL on horsies.sql and the default logs none", async () => {
     await withTempDatabase("stmt_log", async (dbUrl) => {
       const records: LogRecord[] = [];
-      const addon = logAddon();
-
-      unwrapSync("setLogLevels", () =>
-        addon.setLogLevels({ defaultLevel: "WARNING", loggers: [{ logger: "horsies.sql", level: "INFO" }] }),
-      );
-
-      const sinkAccepted = unwrapSync("setLogSink", () =>
-        addon.setLogSink((batch) => {
-          for (const record of batch) {
-            if (record.logger === "horsies.sql") {
-              records.push(record);
-            }
-          }
-
-          return true;
-        }),
-      );
-
-      assert.equal(sinkAccepted, undefined);
+      configureLogging({
+        levels: { default: "WARNING", loggers: { "horsies.sql": "INFO" } },
+        sink: {
+          kind: "FUNCTION",
+          sink: (batch) => {
+            records.push(...batch.filter((record) => record.logger === "horsies.sql"));
+          },
+        },
+      });
 
       const runtime = await TestRuntime.create(Definitions({}), { url: dbUrl });
 
@@ -91,10 +62,7 @@ describe("the SQL statement log setting", () => {
         await new Promise((resolve) => setTimeout(resolve, 100));
         assert.deepEqual(records, []);
       } finally {
-        unwrapSync("resetLogSink", () => addon.resetLogSink());
-        unwrapSync("setLogLevels", () =>
-          addon.setLogLevels({ defaultLevel: "WARNING", loggers: [] }),
-        );
+        configureLogging({ levels: { default: "WARNING" }, sink: { kind: "STDERR" } });
         await runtime.value.close();
       }
     });
