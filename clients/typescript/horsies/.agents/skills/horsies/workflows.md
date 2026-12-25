@@ -173,7 +173,7 @@ const orderFlowBody = implement(orderFlow, async (ctx, input): Promise<WorkflowR
 Rules of a durable function:
 
 - Required: `name`, `version` (1 to 32,767), `input`, `output`, `execution`, `deadline` (`null` is a written choice).
-  Options: `errors`, `queue`, `retention`, `signals`, `published`, `endHooks`, `runLimit`, `patches`, `maxStepsPerSegment` (1 to 10,000, default 1,000), `waitsOn`.
+  Options: `errors`, `queue`, `retention`, `signals`, `published`, `endHooks`, `runLimit`, `patches`, `maxStepsPerSegment` (1 to 10,000, default 1,000), `otherTargets`.
   A segment holds at most `maxStepsPerSegment` steps. A run past that limit is quarantined (`SEGMENT_FULL`). Read `ctx.segmentStepsLeft()`, and return the value of `ctx.newSegment(...)` before the limit.
   A workflow with a `WAIT` run limit takes a finite deadline (`LIMITED_WORKFLOW_WITHOUT_DEADLINE`).
 - Write the return type of the body: `Promise<WorkflowResult<O, E>>`.
@@ -206,7 +206,7 @@ Rules of a durable function:
 
 Wait members: `Signal.arrival({ matchKey })`, `EndRequest.arrival()`, `ChangeOf.end(run)`, `ChangeOf.state(run)`,
 `ChangeOf.published(run, value)`, `ChangeOf.reply(sent)`, and a `Pending` of a started step or a `ChildPending` of a child.
-List in `waitsOn` the definition of each run that the body reads (`ctx.state`, `ctx.published`) or watches with `ChangeOf`. `check` refuses a body that does so with an empty `waitsOn` (`WAIT_TARGETS_NOT_DECLARED`). It also refuses a call that writes a definition that the list does not have (`ctx.state(chargeCard.ref(runId))`). A ref whose definition the call does not write is checked at run time: the run is quarantined with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
+List in `otherTargets` the definition of each run that the body reads (`ctx.state`, `ctx.published`) or watches with `ChangeOf`. `check` refuses a body that does so with an empty `otherTargets` (`WAIT_TARGETS_NOT_DECLARED`). It also refuses a call that writes a definition that the list does not have (`ctx.state(chargeCard.ref(runId))`). A ref whose definition the call does not write is checked at run time: the run is quarantined with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
 Every `ctx` call that makes a run or sends a signal (`ctx.send`, `ctx.start`, `ctx.signal`, ...) is recorded and returns the same outcome kinds as the app, without the `MAYBE_...` kinds.
 
 ```ts
@@ -278,7 +278,7 @@ const recordSaleBody = implement(recordSale, async (tx, input): Promise<Database
 - `tx.connection.query(text, params)` takes `$1` placeholders and gives a `StatementAnswer`, `{ rows, rowCount }`. A row is an array of its values, each with the type `unknown`. A parameter is `null`, a boolean, a `bigint`, a number, a string, a `Uint8Array`, a `Date`, or an object (`jsonb`). Cast a value or a column of another type in the SQL (`$1::uuid`, `amount::text`).
 - A failed statement throws `DatabaseStatementFailed`. Its `cause.kind` is `REFUSED_BY_DATABASE` (with `sqlstate`), `CONNECTION_LOST` (the next wake-up runs the body again) or `REFUSED_BY_HORSIES` (with `code`).
 - A returned error, a thrown error or the timeout rolls the writes back. After a failed statement, let the error leave the body or return an error, never a value: nothing of the transaction can commit. A deadlock ends the step `UNHANDLED_EXCEPTION` too: list that code in `retry` when the body can meet one.
-- The body can run again after a lost connection, so it does nothing but SQL and the calls of `tx.now` and `tx.afterCommit`.
+- The body can run again after a lost connection, so it does nothing but SQL and the calls of `tx.now` and `tx.afterCommit`. A send or a start of `tx.now` exists if and only if the step commits.
 
 ### Signals
 
@@ -372,8 +372,8 @@ A row of a run list names the form of a child run and its id. `definition.ref(id
 A child outcome adds `END_JOIN_NOT_MET` when the child is a graph whose end join was not met. A child runs the version that the call names, and it has the retention of the root run of its tree.
 A run that waits for a run of the same definition in a cycle is refused at `check` (`GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR`, `RUN_LIMIT_WAIT_CYCLE`).
 The check names the target of a step or child call by the variable, or the member of an object, that holds the definition: it reads the source line of the `defineTask`, `defineDatabaseStepTask`, `defineDurableFunction` or `defineGraph` call. The definition can have any name.
-A step, child or node call that picks its target at run time lists the candidates at the call, by name: `ctx.runStep(picked, x, { among: [taskA, taskB] })`, `g.task("n", picked, x, { among: [taskA, taskB] })`. Without that list `check` refuses the call (`WAIT_TARGETS_NOT_DECLARED`), also beside a `waitsOn`. A pick outside the list quarantines the run (`STEP_NOT_IN_DEFINITIONS`; a graph: `GRAPH_BUILD_REFUSED`).
-`waitsOn: [...]` is for calls that the check does not follow: an import with another name (`import { sendEmail as mail }`), a definition that a function of the program makes, an unreadable body, and a `ctx` or a builder that goes to a helper. List every target there, also when the calls in the helper have an `among`. When a source file cannot be read, the check compares the name of the definition: `checkStock` names `"check_stock"`. The wait edges are the named targets, `among` and `waitsOn`.
+A step, child or node call that picks its target at run time lists the candidates at the call, by name: `ctx.runStep(picked, x, { among: [taskA, taskB] })`, `g.task("n", picked, x, { among: [taskA, taskB] })`. Without that list `check` refuses the call (`WAIT_TARGETS_NOT_DECLARED`), also beside an `otherTargets`. A pick outside the list quarantines the run (`STEP_NOT_IN_DEFINITIONS`; a graph: `GRAPH_BUILD_REFUSED`).
+`otherTargets: [...]` is for calls that the check does not follow: an import with another name (`import { sendEmail as mail }`), a definition that a function of the program makes, an unreadable body, and a `ctx` or a builder that goes to a helper. List every target there, also when the calls in the helper have an `among`. When a source file cannot be read, the check compares the name of the definition: `checkStock` names `"check_stock"`. The wait edges are the named targets, `among` and `otherTargets`.
 
 ## Start, command and wait
 

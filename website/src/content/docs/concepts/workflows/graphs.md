@@ -31,6 +31,7 @@ from horsies import (
     Execution,
     GraphBuilder,
     GraphEnd,
+    NodeNotEnded,
     NodeOutcome,
     NotCompleted,
     Ok,
@@ -96,7 +97,7 @@ async def summarize(attempt: AsyncAttempt, input: SummarizeInput) -> TaskResult[
                 total += size
             case Corrupt():
                 corrupt += 1
-            case NotCompleted():
+            case NotCompleted() | NodeNotEnded():
                 unfinished += 1
     return Ok(Summary(good=good, corrupt=corrupt, unfinished=unfinished, total_bytes=total))
 
@@ -395,7 +396,7 @@ failing ('unit', 'lint'): END_JOIN_NOT_MET
 | `deadline` | A `timedelta`, or `None` as a written choice for no deadline. A run that is open at its deadline ends `DeadlinePassed`. |
 | `check_inputs` | 1 to 100 example inputs. `horsies check` runs the builder on each one and validates the graph that it makes. Include the edge cases: an empty list, one item, the failing item. |
 | `signals` | The signals that the graph receives. A graph takes only signals with no reply. |
-| `queue`, `retention`, `published`, `end_hooks`, `run_limit`, `waits_on` | As for a durable function. For the targets of the nodes of a graph, see [Node Targets](#node-targets). |
+| `queue`, `retention`, `published`, `end_hooks`, `run_limit`, `other_targets` | As for a durable function. For the targets of the nodes of a graph, see [Node Targets](#node-targets). |
 
 The builder takes a `GraphBuilder` and the input and returns `GraphEnd[T]`: `T` is the output type of the run.
 
@@ -406,9 +407,9 @@ A run of a graph starts only the tasks and workflows that its version lists. The
 - the target of each `g.task` and `g.child` call of the builder, on each branch, and in each plain function that gets the builder object;
 - the definitions in `among=` of each of these calls;
 - the targets of the nodes that the check inputs build;
-- the definitions in `waits_on`.
+- the definitions in `other_targets`.
 
-`horsies check` reads the source of the builder for this list. A call whose target a variable or an expression gives lists its candidates, by name: `g.task("work", TASKS[kind], input, among=(small, large))`. Without that list the call is refused with `WAIT_TARGETS_NOT_DECLARED`, also beside a `waits_on`. `waits_on` is for a builder object that goes to code that the check does not follow.
+`horsies check` reads the source of the builder for this list. A call whose target a variable or an expression gives lists its candidates, by name: `g.task("work", TASKS[kind], input, among=(small, large))`. Without that list the call is refused with `WAIT_TARGETS_NOT_DECLARED`, also beside an `other_targets`. `other_targets` is for a builder object that goes to code that the check does not follow.
 
 A run whose builder makes a node outside the list of the version, or outside the `among` of its call (`NODE_DEFINITION_NOT_IN_CANDIDATES`), is quarantined with `GRAPH_BUILD_REFUSED`. `horsies check` finds a wrong pick when one of the check inputs makes it. The rule is the rule of a durable function: see [Durable Functions](/horsies/concepts/workflows/durable-functions/#declare-wait-targets).
 

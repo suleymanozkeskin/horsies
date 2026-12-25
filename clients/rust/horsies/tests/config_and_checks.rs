@@ -1,8 +1,7 @@
 //! Offline tests for configuration compilation, definitions, static checks,
 //! run limits, schedules, and graph shape validation.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use chrono_tz::Tz;
@@ -510,7 +509,7 @@ impl DurableFunction for SelfCycleLimitedWf {
         .queue(Q_DEFAULT)
         .retention(Retention::days(7))
         .run_limit(LIMIT_WAIT)
-        .waits_on(SelfCycleLimitedWf::definition())
+        .other_target(SelfCycleLimitedWf::definition())
     }
     async fn run(_ctx: WorkflowContext, _input: ()) -> Result<(), RunStop<NoError>> {
         Ok(())
@@ -1449,7 +1448,7 @@ fn definitions_refuse_invalid_retry_policies_hooks_limits_and_schedules() {
     horsies::check(&Definitions::new().durable_function::<LimitedRefuseNoDeadlineWf>())
         .expect("refuse-limited workflow without deadline must pass");
 
-    // Self-cycle via waits_on -> RunLimitWaitCycle
+    // Self-cycle via other_targets -> RunLimitWaitCycle
     let err = horsies::check(&Definitions::new().durable_function::<SelfCycleLimitedWf>())
         .expect_err("self wait cycle must fail");
     assert!(

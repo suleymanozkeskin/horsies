@@ -168,6 +168,7 @@ impl CheckProblemCode {
             | C::BuilderWithPendingChildChanged
             | C::WorkersDisagreeOnTaskMode
             | C::WorkersDisagreeOnTaskQueueOrOptions
+            | C::WorkersDisagreeOnSchedules
             | C::RunLimitDefinitionConflict
             | C::RunLimitLiveMaxOpenDiffersFromInitial
             | C::TaskRunLimitConflict
@@ -219,6 +220,7 @@ impl CheckProblemCode {
             C::AppImportRaised => K::Import,
             C::IdleTransactionTimeoutNotBelowWakeUpTimeLimit
             | C::SynchronousReplicationOff
+            | C::ServerDefaultIsolationNotReadCommitted
             | C::IdleTransactionTimeoutOff
             | C::ServerConnectionLimitUnreadable => K::ServerSetting,
             C::WaitingWorkOnUnservedRoute
@@ -349,6 +351,7 @@ impl CheckProblemCode {
             CheckProblemCode::WorkersDisagreeOnTaskQueueOrOptions => CheckOrigin::Live,
             CheckProblemCode::WaitingWorkOnUnservedRoute => CheckOrigin::Live,
             CheckProblemCode::WorkersDisagreeOnClusterSettings => CheckOrigin::Live,
+            CheckProblemCode::WorkersDisagreeOnSchedules => CheckOrigin::Live,
             CheckProblemCode::RunLimitDefinitionConflict => CheckOrigin::Live,
             CheckProblemCode::RunLimitLiveMaxOpenDiffersFromInitial => CheckOrigin::Live,
             CheckProblemCode::TaskRunLimitConflict => CheckOrigin::Live,
@@ -359,6 +362,7 @@ impl CheckProblemCode {
             CheckProblemCode::EndHookTargetMaximumReached => CheckOrigin::Live,
             CheckProblemCode::ChildProcessExitNotSeen => CheckOrigin::Live,
             CheckProblemCode::SynchronousReplicationOff => CheckOrigin::Live,
+            CheckProblemCode::ServerDefaultIsolationNotReadCommitted => CheckOrigin::Live,
             CheckProblemCode::IdleTransactionTimeoutOff => CheckOrigin::Live,
             CheckProblemCode::IdleTransactionTimeoutNotBelowWakeUpTimeLimit => CheckOrigin::Live,
             CheckProblemCode::SharedLockTableSmallForBatches => CheckOrigin::Live,

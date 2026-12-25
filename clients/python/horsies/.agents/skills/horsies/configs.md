@@ -31,7 +31,7 @@ DEFINITIONS = Definitions(tasks=(ping,), default_retention=Retention.days(7))
 ```
 
 - `tasks`, `workflows`, `schedules` each hold up to 10,000 definitions. Queues, run limits, signals and published values come from the definitions that name them.
-- A definition that another definition uses must be listed. The refusals by case: `DEFINITION_REFERENCED_NOT_LISTED` (an end hook, a schedule target, `waits_on`),
+- A definition that another definition uses must be listed. The refusals by case: `DEFINITION_REFERENCED_NOT_LISTED` (an end hook, a schedule target, `other_targets`),
   `STEP_CALL_NOT_IN_DEFINITIONS` (a step or child call in a durable body), `SENT_RUN_NOT_IN_DEFINITIONS` (a `ctx.send` or a `ctx.start`), `NODE_DEFINITION_NOT_IN_DEFINITIONS` (a graph node).
 - Two versions of one workflow are two entries with the same name and different `version`.
 
@@ -141,7 +141,8 @@ WITH_SCHEDULE = Definitions(tasks=(ping,), schedules=ScheduleSet('monitoring', (
 - A schedule fires a task, a durable function or a graph. A task target may take `priority=` and `start_within=`. A workflow target starts the version that the schedule names.
 - Give the app `scheduler=Scheduler()` (or `check_interval=`) to make its worker fire schedules: the ones of the code and the ones of the database. A worker without it fires none; `horsies check` gives the finding `WORKER_HAS_NO_SCHEDULER` when its definitions list one, and `create` does not refuse it. Every worker of a service must still list every schedule of its set, because its start deletes the others. Several schedulers never fire one slot twice.
 - The set name says which service owns the schedules. A worker that starts deletes only schedules of its own set. An empty set removes all of them, and definitions with no set delete nothing. A name of another set refuses the start (`SCHEDULE_NAME_OWNED_BY_OTHER_SET`). The pause of a deleted schedule stays stored under its name, and a later deploy that lists the schedule again gets it back.
-- Code schedules come from `Definitions.schedules`. Data schedules come from `app.schedules.create(name, target, input, pattern=, timezone=, catch_up=, reason=)`.
+- The list of the worker of the set that started last counts while that worker lives. After its stop, a live worker of the set writes its own list again. `horsies check --live` reports a live worker with another list (`WORKERS_DISAGREE_ON_SCHEDULES`).
+- Code schedules come from `Definitions.schedules`. Data schedules come from `app.schedules.create(name, target, input, pattern=, timezone=, catch_up=, reason=)`. The same `create` again answers `ScheduleAlreadyCreated(name, next_fire_at)` (`None` while the schedule is paused); another definition, or a code schedule with the name, answers `ScheduleNameTaken`.
   `change` and `remove` work only on data schedules. `pause`, `resume`, `fire(name, fire_time=, reason=)`, `state(name)` and `fires(name, page_size=)` work on both.
   A fire that made no run is a `FireRefused` with a `code` of the closed type `FireRefusalCode`.
 - `SchedulePattern.fire_times(zone, start, end, limit)` lists fire times with no database:

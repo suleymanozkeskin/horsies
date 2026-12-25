@@ -220,7 +220,7 @@ export function program(mode: Mode): Program {
     output: RanSchema,
     execution: workflowExecution,
     deadline: WORKFLOW_DEADLINE,
-    waitsOn: [reportGraph],
+    otherTargets: [reportGraph],
     retention: RETENTION,
   });
 

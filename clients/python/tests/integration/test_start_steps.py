@@ -37,7 +37,7 @@ def _text_of(outcome: horsies.StepOutcome[int, FlowError]) -> str:
 
 
 @horsies.durable_function(
-    'start_steps_fan_out', version=1, execution=horsies.Execution.SHARED, deadline=HOUR, retention=WEEK, waits_on=(halve,)
+    'start_steps_fan_out', version=1, execution=horsies.Execution.SHARED, deadline=HOUR, retention=WEEK, other_targets=(halve,)
 )
 async def fan_out(ctx: horsies.AsyncWorkflowContext, count: int) -> horsies.WorkflowResult[list[str]]:
     """Halves the numbers below `count`; the last one gets a deadline that passed long ago."""

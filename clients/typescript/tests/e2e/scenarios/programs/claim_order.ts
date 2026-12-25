@@ -67,7 +67,7 @@ export interface OrderIn {
 export interface NamedLikeOptions {
   readonly key: string;
   readonly priority: number;
-  readonly deadline: string;
+  readonly startBy: string;
   readonly endHooks: string;
 }
 
@@ -93,7 +93,7 @@ export function program(): Program {
   const named = h.object({
     key: h.string(),
     priority: h.int(),
-    deadline: h.string(),
+    startBy: h.string(),
     endHooks: h.string(),
   });
 

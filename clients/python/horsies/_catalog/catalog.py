@@ -70,8 +70,8 @@ class CallName(Enum):
     RUN_FOR_KEY = 'RUN_FOR_KEY'
     """The call `RUN_FOR_KEY`."""
 
-    CALL_ANSWER = 'CALL_ANSWER'
-    """The call `CALL_ANSWER`."""
+    HELD_ANSWER = 'HELD_ANSWER'
+    """The call `HELD_ANSWER`."""
 
     WAIT = 'WAIT'
     """The call `WAIT`."""
@@ -885,6 +885,9 @@ class RefusalCode(Enum):
     OUTCOME_UNKNOWN_CALL_AGAIN = 'OUTCOME_UNKNOWN_CALL_AGAIN'
     """The code of a domain or recovery class of refusal."""
 
+    OUTCOME_UNKNOWN_READS_THE_STATE = 'OUTCOME_UNKNOWN_READS_THE_STATE'
+    """The code of a domain or recovery class of refusal."""
+
     OUTCOME_UNKNOWABLE = 'OUTCOME_UNKNOWABLE'
     """The code of a domain or recovery class of refusal."""
 
@@ -1056,6 +1059,9 @@ class CheckProblemCode(Enum):
 
     RUN_LIMIT_KEY_OF_ANOTHER_INPUT = 'RUN_LIMIT_KEY_OF_ANOTHER_INPUT'
     """The check problem `RUN_LIMIT_KEY_OF_ANOTHER_INPUT`."""
+
+    RUN_LIMIT_KEY_FIELD_NOT_TEXT_OR_INTEGER = 'RUN_LIMIT_KEY_FIELD_NOT_TEXT_OR_INTEGER'
+    """The key field of a run limit has a type that gives no key: no text and no integer, or a field that an input can leave out."""
 
     RUN_LIMIT_WAIT_CYCLE = 'RUN_LIMIT_WAIT_CYCLE'
     """The check problem `RUN_LIMIT_WAIT_CYCLE`."""
@@ -1368,6 +1374,9 @@ class CheckProblemCode(Enum):
     WORKERS_DISAGREE_ON_CLUSTER_SETTINGS = 'WORKERS_DISAGREE_ON_CLUSTER_SETTINGS'
     """The check problem `WORKERS_DISAGREE_ON_CLUSTER_SETTINGS`."""
 
+    WORKERS_DISAGREE_ON_SCHEDULES = 'WORKERS_DISAGREE_ON_SCHEDULES'
+    """The check problem `WORKERS_DISAGREE_ON_SCHEDULES`."""
+
     RUN_LIMIT_DEFINITION_CONFLICT = 'RUN_LIMIT_DEFINITION_CONFLICT'
     """The check problem `RUN_LIMIT_DEFINITION_CONFLICT`."""
 
@@ -1388,6 +1397,9 @@ class CheckProblemCode(Enum):
 
     SYNCHRONOUS_REPLICATION_OFF = 'SYNCHRONOUS_REPLICATION_OFF'
     """The check problem `SYNCHRONOUS_REPLICATION_OFF`."""
+
+    SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED = 'SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED'
+    """The check problem `SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED`."""
 
     IDLE_TRANSACTION_TIMEOUT_OFF = 'IDLE_TRANSACTION_TIMEOUT_OFF'
     """The check problem `IDLE_TRANSACTION_TIMEOUT_OFF`."""
@@ -1462,7 +1474,7 @@ class CheckProblemCode(Enum):
     """A duration in days is not a whole number of days (a window of the cluster settings)."""
 
     SCHEDULE_OPTION_NOT_FOR_TARGET = 'SCHEDULE_OPTION_NOT_FOR_TARGET'
-    """A schedule names an option that its target does not take: an option of the target call (a schedule takes none), or a task-only option (`priority`, `deadline_after`) on a workflow target."""
+    """A schedule names an option that its target does not take: an option of the target call (a schedule takes none), or a task-only option (`priority`, `start_within`) on a workflow target."""
 
     TEXT_NOT_UTF8 = 'TEXT_NOT_UTF8'
     """A text of a check is not valid UTF-8 (a name, a node id, a worker command); the subject names which text."""
@@ -1480,7 +1492,7 @@ class CheckProblemCode(Enum):
     """A code schedule whose input lacks its target's `InputField` run limit key field, or holds a value that is not a canonical key text (or is not a strict JSON object)."""
 
     WAIT_TARGETS_NOT_DECLARED = 'WAIT_TARGETS_NOT_DECLARED'
-    """A durable body or a graph builder has an unnameable step, child or node target, an unreadable body, or passes its context or its builder on, or a durable body observes another run, without declaring the possible targets in `waits_on`."""
+    """A durable body or a graph builder has an unnameable step, child or node target, an unreadable body, or passes its context or its builder on, or a durable body observes another run, without declaring the possible targets in `other_targets`."""
 
     NAME_TEXT_INVALID = 'NAME_TEXT_INVALID'
     """A name has a character, or a first character, that its form does not allow (a worker name, the name of an app database)."""
@@ -1495,7 +1507,7 @@ class CheckProblemCode(Enum):
     """A node of a graph waits for the end of another node (`ended()`), and `completes_when` needs that other node to complete: when it does not complete, the run ends and the waiting node never runs."""
 
     WAIT_TARGET_NOT_NAMED = 'WAIT_TARGET_NOT_NAMED'
-    """A body or a graph builder declares `waits_on` and has a call whose step, child or node target the check cannot name: a finding that names the call, because a missing entry of `waits_on` quarantines the run."""
+    """A body or a graph builder declares `other_targets` and has a call whose step, child or node target the check cannot name: a finding that names the call, because a missing entry of `other_targets` quarantines the run."""
 
     STOP_REQUEST_NOT_READ = 'STOP_REQUEST_NOT_READ'
     """A task leaves a stop request to its body (`LEAVE_TO_BODY`), and the check finds no `stop_request` call in the body: a finding, because such a body runs to its end after a cancel."""
@@ -2356,6 +2368,7 @@ CALL_FIELDS_PYTHON: Final[tuple[str, ...]] = (
     'input',
     'delay',
     'deadline',
+    'start_by',
     'priority',
     'retention',
     'payload',
@@ -2370,7 +2383,7 @@ CALL_FIELDS_PYTHON: Final[tuple[str, ...]] = (
     'pattern',
     'timezone',
     'catch_up',
-    'deadline_after',
+    'start_within',
     'fire_time',
     'page_size',
     'after',

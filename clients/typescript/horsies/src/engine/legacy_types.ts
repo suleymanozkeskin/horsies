@@ -234,7 +234,7 @@ export interface OutcomeUnknown<S, R> extends FlatRefusal<"OUTCOME_UNKNOWN", "ON
 }
 
 export interface OutcomeUnknownNamespace {
-  /** Reads any stored lost reply (a signal, a command); `task.parseLostSend` and `workflow.parseLostStart` read a send
+  /** Reads any stored lost reply (a signal); `task.parseLostSend` and `workflow.parseLostStart` read a send
    * or a start with its types. Repeating a generically parsed `OutcomeUnknown` returns `EncodedValue` on success. */
   parse(text: string): Ok<OutcomeUnknown<EncodedValue, Refusal>> | InvalidCall;
 }
@@ -242,6 +242,10 @@ export interface OutcomeUnknownNamespace {
 /** The reply was lost, and the call sets a value (a publish, a write of live output, a feed reader call): the same
  * call again repairs it. */
 export interface OutcomeUnknownCallAgain extends FlatRefusal<"OUTCOME_UNKNOWN_CALL_AGAIN", "SAME_CALL_AGAIN"> {}
+
+/** The reply of a command, a schedule create or a schedule fire was lost: the same call again acts on the state that it
+ * finds. `app.repeat` does not take it. */
+export interface OutcomeUnknownReadsTheState extends FlatRefusal<"OUTCOME_UNKNOWN_READS_THE_STATE", "SAME_CALL_READS_THE_STATE"> {}
 
 /** Every refusal. A `default:` branch of a result switch narrows to a part of it. */
 export type Refusal =
@@ -300,6 +304,7 @@ export type Refusal =
   | ApplyRefused
   | OutcomeUnknown<unknown, unknown>
   | OutcomeUnknownCallAgain
+  | OutcomeUnknownReadsTheState
   | OutcomeUnknowable
   | CallerTransactionFailed;
 
@@ -608,9 +613,9 @@ export interface DurableFunctionDeclaration<I, O, X extends AnyErrorDefinition> 
   readonly patches?: readonly Patch[] | undefined;
   /** 1 to 10,000 (default 1,000); a run rolls its segment over with `ctx.newSegment` before it (`SEGMENT_FULL`). */
   readonly maxStepsPerSegment?: number | undefined;
-  /** The wait edges (for the run-limit cycle check) are derived from a scan of the body; `waitsOn` names a target that
+  /** The wait edges (for the run-limit cycle check) are derived from a scan of the body; `otherTargets` names a target that
    * the scan cannot see. */
-  readonly waitsOn?: readonly (AnyTaskDefinition | DatabaseStepTaskDefinition<unknown, unknown, unknown> | AnyWorkflowDefinition)[] | undefined;
+  readonly otherTargets?: readonly (AnyTaskDefinition | DatabaseStepTaskDefinition<unknown, unknown, unknown> | AnyWorkflowDefinition)[] | undefined;
 }
 /** Declares a durable function. 6 required members. `execution` places its wake-ups. Give the body with
  * `implement(definition, async (ctx, input) => ...)`. */
@@ -630,7 +635,7 @@ export interface GraphDeclaration<I, O> {
   readonly endHooks?: readonly EndHook<RunEndHookInput<NoInfer<I>, NoInfer<O>, never>>[] | undefined;
   readonly runLimit?: RunLimit | KeyedRunLimit<NoInfer<I>> | undefined;
   /** Additional wait targets for the static run-limit cycle check that the builder cannot see statically. */
-  readonly waitsOn?: readonly (AnyTaskDefinition | AnyWorkflowDefinition)[] | undefined;
+  readonly otherTargets?: readonly (AnyTaskDefinition | AnyWorkflowDefinition)[] | undefined;
 }
 /** Declares a graph. 6 required members. A graph takes no end request; a graceful stop is `cancel` with
  * `"LET_RUNNING_STEPS_FINISH"` and an end hook. Give the builder and its check inputs with `implement`. */

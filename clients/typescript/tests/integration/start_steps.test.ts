@@ -43,7 +43,7 @@ const halve = defineTask({
   retention: Retention.days(1),
 });
 
-const fanOut = defineDurableFunction({ ...FLOW, name: "start_steps_fan_out", input: h.int(), output: h.array(h.string()), waitsOn: [halve] });
+const fanOut = defineDurableFunction({ ...FLOW, name: "start_steps_fan_out", input: h.int(), output: h.array(h.string()), otherTargets: [halve] });
 
 const startAndCount = defineDurableFunction({
   ...FLOW,
@@ -51,10 +51,10 @@ const startAndCount = defineDurableFunction({
   input: h.int(),
   output: h.int(),
   maxStepsPerSegment: 2_000,
-  waitsOn: [halve],
+  otherTargets: [halve],
 });
 
-const withABadItem = defineDurableFunction({ ...FLOW, name: "start_steps_bad_item", input: h.none(), output: h.int(), waitsOn: [halve] });
+const withABadItem = defineDurableFunction({ ...FLOW, name: "start_steps_bad_item", input: h.none(), output: h.int(), otherTargets: [halve] });
 
 function numbersBelow(count: number): { readonly input: { readonly n: number } }[] {
   return Array.from({ length: count }, (_unused, n) => ({ input: { n } }));

@@ -15,16 +15,7 @@ use crate::definitions::{
     StartCall, TaskCall, Value,
 };
 use crate::outcomes::{
-    BatchSendOutcome, BatchSentOnCommit, BatchStartOutcome, ChangeWaitAnswer, CommandOutcome,
-    EncodedWorkflowRunRef, EndHooksReadAnswer, FeedReadOutcome, FeedRegisterOutcome,
-    FeedUnregisterOutcome, HeldAnswer, HeldCall, HeldKeyedRerun, HeldKeyedBatchSend, HeldKeyedSend,
-    HeldKeyedBatchStart, HeldKeyedStart, KeyedRerunOutcome, KeyedSendOutcome, KeyedStartOutcome,
-    LimitSetMaxOpenOutcome, LiveCheckAnswer, OutboxInstallOutcome, OutputWaitAnswer,
-    PublishedReadAnswer, PublishedWaitAnswer, Repeatable, ReplayAnswer, ReplyWaitAnswer,
-    RequestEndOutcome, RerunHeld, RerunOnCommit, RerunOutcome, RunForKeyAnswer,
-    ScheduleCreateOutcome, ScheduleFireOutcome, SendBatchHeld, SendHeld, SendOutcome, SentOnCommit,
-    SignalHeld, SignalOrStartHeld, SignalOrStartOutcome, SignalOutcome, Signaled, StartBatchHeld,
-    StartHeld, StartOutcome, VersionMoveOutcome, WaitAnswer, WaitError, WorkerStopped,
+    BatchSendOutcome, BatchSentOnCommit, BatchStartOutcome, BatchStartedOnCommit, ChangeWaitAnswer, CommandOutcome, EncodedWorkflowRunRef, EndHooksReadAnswer, FeedReadOutcome, FeedRegisterOutcome, FeedUnregisterOutcome, HeldAnswer, HeldCall, HeldKeyedBatchSend, HeldKeyedBatchStart, HeldKeyedRerun, HeldKeyedSend, HeldKeyedStart, KeyedRerunOutcome, KeyedSendOutcome, KeyedStartOutcome, LimitSetMaxOpenOutcome, LiveCheckAnswer, OutboxInstallOutcome, OutputWaitAnswer, PublishedReadAnswer, PublishedWaitAnswer, Repeatable, ReplayAnswer, ReplyWaitAnswer, RequestEndOutcome, RerunHeld, RerunOnCommit, RerunOutcome, RunForKeyAnswer, ScheduleCreateOutcome, ScheduleFireOutcome, SendBatchHeld, SendHeld, SendOutcome, SentOnCommit, SignalHeld, SignalOrStartHeld, SignalOrStartOutcome, SignalOutcome, Signaled, StartBatchHeld, StartHeld, StartOutcome, StartedOnCommit, VersionMoveOutcome, WaitAnswer, WaitError, WorkerStopped,
 };
 use crate::reasons::*;
 use crate::runs::{
@@ -578,6 +569,7 @@ pub enum CheckProblemCode {
     WorkersDisagreeOnTaskQueueOrOptions,
     WaitingWorkOnUnservedRoute,
     WorkersDisagreeOnClusterSettings,
+    WorkersDisagreeOnSchedules,
     RunLimitDefinitionConflict,
     RunLimitLiveMaxOpenDiffersFromInitial,
     TaskRunLimitConflict,
@@ -585,6 +577,7 @@ pub enum CheckProblemCode {
     ScheduleNameOwnedByOtherSet,
     ChildProcessExitNotSeen,
     SynchronousReplicationOff,
+    ServerDefaultIsolationNotReadCommitted,
     IdleTransactionTimeoutOff,
     SharedLockTableSmallForBatches,
     ValueCodecCannotDecode,
@@ -642,7 +635,7 @@ pub enum CheckProblemCode {
     ScheduleLimitKeyInvalid,
     /// A durable body or a graph builder has an unnameable step, child or node target, an unreadable body, or passes its
     /// context or its builder on, or a durable body observes another run, without declaring the possible targets in
-    /// `waits_on`.
+    /// `.other_target`.
     WaitTargetsNotDeclared,
     /// A name has a character, or a first character, that its form does not allow (a worker name, the name of an app database).
     NameTextInvalid,
@@ -651,8 +644,8 @@ pub enum CheckProblemCode {
     /// A node of a graph waits for the end of another node (`ended`), and the end join needs that other node to
     /// complete: when it does not complete, the run ends and the waiting node never runs.
     EndedNodeRequiredByEndJoin,
-    /// A body or a graph builder declares `waits_on` and has a call whose step, child or node target the check cannot
-    /// name: a finding that names the call, because a missing entry of `waits_on` quarantines the run.
+    /// A body or a graph builder declares `.other_target` and has a call whose step, child or node target the check cannot
+    /// name: a finding that names the call, because a missing entry of `.other_target` quarantines the run.
     WaitTargetNotNamed,
     /// A task leaves a stop request to its body (`OnStopRequest::LeaveToBody`), and the check finds no `stop_request`
     /// call in the body: a finding, because such a body runs to its end after a cancel.
@@ -783,7 +776,7 @@ pub struct DefinitionDefaults {
 
 /// `check` passed: the definitions checked and the graph builders run on their check inputs. `findings` lists what does
 /// not block (each with `CheckSeverity::Finding`): a body that the check could not read to its end, a target that the
-/// check cannot name beside a `.waits_on`, and a stop request that a body does not ask for. `defaults` lists the
+/// check cannot name beside an `.other_target`, and a stop request that a body does not ask for. `defaults` lists the
 /// defaults that each definition uses (queue, retry, retention, cancel grace), in the order of the definitions;
 /// `Display` prints them, one line each: `[DEFAULT] queue (task charge): default (priority 50)`.
 #[derive(Debug, Clone)]
@@ -908,19 +901,20 @@ impl<'c, C: TransactionConnection> CallerTransaction<'c, C> {
     pub fn connection(&mut self) -> &mut C {
         self.connection
     }
-    /// The calls that are written in this transaction: `send`, `send_batch` and `rerun`.
+    /// The calls that are written in this transaction: `send`, `start`, `send_batch`, `start_batch` and `rerun`.
     pub fn now(&mut self) -> CallsNow<'_, C> {
         unimplemented!("API design crate")
     }
-    /// The calls that horsies applies after this transaction commits: every keyed call, start and signal.
+    /// The calls that horsies applies after this transaction commits: every keyed call and every signal.
     pub fn after_commit(&mut self) -> CallsAfterCommit<'_, C> {
         unimplemented!("API design crate")
     }
 }
 
 /// `tx.now()`: the calls that horsies writes in the caller's transaction (`…OnCommit`). The run exists if and only if the
-/// transaction commits. An unkeyed send, an unkeyed send batch and an unkeyed rerun are the only calls that horsies can
-/// write there; every other call is in `tx.after_commit()`.
+/// transaction commits, and a refusal comes before the commit. A new run with no key is written there: a send, a start, a
+/// batch of each, and a rerun. Every other call is in `tx.after_commit()`. Nothing of the run executes at the call: a
+/// worker takes it after the commit.
 pub struct CallsNow<'t, C: TransactionConnection = StepConnection> {
     connection: &'t mut C,
 }
@@ -937,6 +931,19 @@ impl<'t, C: TransactionConnection> CallsNow<'t, C> {
         &mut self,
         calls: Vec<TaskCall<In, T, E>>,
     ) -> Result<BatchSentOnCommit<TaskRunRef<In, T, E>>, TxBatchSendReason> {
+        unimplemented!("API design crate")
+    }
+    pub async fn start<S: StartCall>(
+        &mut self,
+        call: S,
+    ) -> Result<StartedOnCommit<S::Run>, TxStartReason> {
+        unimplemented!("API design crate")
+    }
+    /// 1 to 1,000 unkeyed starts.
+    pub async fn start_batch<S: StartCall>(
+        &mut self,
+        calls: Vec<S>,
+    ) -> Result<BatchStartedOnCommit<S::Run>, TxBatchStartReason> {
         unimplemented!("API design crate")
     }
     pub async fn rerun<R: RunRef>(
@@ -976,23 +983,11 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
     > {
         unimplemented!("API design crate")
     }
-    pub async fn start<S: StartCall>(
-        &mut self,
-        call: S,
-    ) -> Result<StartHeld<S::Run>, TxStartReason> {
-        unimplemented!("API design crate")
-    }
     pub async fn start_keyed<S: StartCall>(
         &mut self,
         call: S,
         key: Once,
     ) -> Result<StartHeld<S::Run, HeldKeyedStart<S::Run>>, TxKeyedStartReason> {
-        unimplemented!("API design crate")
-    }
-    pub async fn start_batch<S: StartCall>(
-        &mut self,
-        calls: Vec<S>,
-    ) -> Result<StartBatchHeld<S::Run>, TxBatchStartReason> {
         unimplemented!("API design crate")
     }
     pub async fn start_batch_keyed<S: StartCall>(

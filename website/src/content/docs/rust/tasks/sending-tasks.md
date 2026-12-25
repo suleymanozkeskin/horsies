@@ -161,4 +161,4 @@ The library does not resend a send on its own after a `MaybeSent`. A retry polic
 
 ## Sending from a Transaction
 
-`app.transaction(&mut connection)` wraps a driver connection that holds an open transaction on the horsies database. An unkeyed send is written in that transaction: the run exists if and only if the caller commits. Horsies never commits or rolls back for the caller. See [Send in Your Transaction](/horsies/rust/operations/send-in-your-transaction/).
+`app.transaction(&mut connection)` wraps a driver connection that holds an open transaction on the horsies database. A send or a start with no key is written in that transaction: the run exists if and only if the caller commits. Horsies never commits or rolls back for the caller. See [Send in Your Transaction](/horsies/rust/operations/send-in-your-transaction/).

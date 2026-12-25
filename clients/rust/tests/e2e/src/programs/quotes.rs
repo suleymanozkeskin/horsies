@@ -218,7 +218,7 @@ macro_rules! async_program {
 
                 fn spec() -> DurableFunctionSpec<Self> {
                     DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE)
-                        .waits_on(Seller::definition())
+                        .other_target(Seller::definition())
                 }
 
                 async fn run(

@@ -378,6 +378,7 @@ class CheckProblemCode(StrEnum):
     WORKERS_DISAGREE_ON_TASK_QUEUE_OR_OPTIONS = "WORKERS_DISAGREE_ON_TASK_QUEUE_OR_OPTIONS"
     WAITING_WORK_ON_UNSERVED_ROUTE = "WAITING_WORK_ON_UNSERVED_ROUTE"
     WORKERS_DISAGREE_ON_CLUSTER_SETTINGS = "WORKERS_DISAGREE_ON_CLUSTER_SETTINGS"
+    WORKERS_DISAGREE_ON_SCHEDULES = "WORKERS_DISAGREE_ON_SCHEDULES"
     RUN_LIMIT_DEFINITION_CONFLICT = "RUN_LIMIT_DEFINITION_CONFLICT"
     RUN_LIMIT_LIVE_MAX_OPEN_DIFFERS_FROM_INITIAL = "RUN_LIMIT_LIVE_MAX_OPEN_DIFFERS_FROM_INITIAL"
     TASK_RUN_LIMIT_CONFLICT = "TASK_RUN_LIMIT_CONFLICT"
@@ -385,6 +386,7 @@ class CheckProblemCode(StrEnum):
     SCHEDULE_NAME_OWNED_BY_OTHER_SET = "SCHEDULE_NAME_OWNED_BY_OTHER_SET"
     CHILD_PROCESS_EXIT_NOT_SEEN = "CHILD_PROCESS_EXIT_NOT_SEEN"
     SYNCHRONOUS_REPLICATION_OFF = "SYNCHRONOUS_REPLICATION_OFF"
+    SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED = "SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED"
     IDLE_TRANSACTION_TIMEOUT_OFF = "IDLE_TRANSACTION_TIMEOUT_OFF"
     SHARED_LOCK_TABLE_SMALL_FOR_BATCHES = "SHARED_LOCK_TABLE_SMALL_FOR_BATCHES"
     VALUE_CODEC_CANNOT_DECODE = "VALUE_CODEC_CANNOT_DECODE"
@@ -426,8 +428,8 @@ class CheckProblemCode(StrEnum):
     """A node of a graph waits for the end of another node (`ended()`), and `completes_when` needs that other node to
     complete: when it does not complete, the run ends and the waiting node never runs."""
     WAIT_TARGET_NOT_NAMED = "WAIT_TARGET_NOT_NAMED"
-    """A body or a graph builder declares `waits_on` and has a call whose step, child or node target the check cannot
-    name: a finding that names the call, because a missing entry of `waits_on` quarantines the run."""
+    """A body or a graph builder declares `other_targets` and has a call whose step, child or node target the check cannot
+    name: a finding that names the call, because a missing entry of `other_targets` quarantines the run."""
     STOP_REQUEST_NOT_READ = "STOP_REQUEST_NOT_READ"
     """A task leaves a stop request to its body (`LEAVE_TO_BODY`), and the check finds no `stop_request` call in the
     body: a finding, because such a body runs to its end after a cancel."""
@@ -513,7 +515,7 @@ class DefinitionDefaults:
 class CheckPassed:
     """`check` found no problem that blocks a start. `findings` lists what does not block: a body that the check could
     not read (for example a body with no source), an outcome that a body drops, a target that the check cannot name
-    beside a `waits_on`, and a stop request that a body does not ask for. `defaults` lists the defaults that
+    beside an `other_targets`, and a stop request that a body does not ask for. `defaults` lists the defaults that
     each definition uses (queue, retry, retention, cancel grace), in the order of the definitions; `horsies check`
     prints one line for each: `[DEFAULT] queue (task charge): default (priority 50)`.
     """
@@ -644,8 +646,9 @@ class KeyedStartItem[In]:
 @final
 class AsyncCallsNow:
     """`tx.now`: the calls that horsies writes in the caller transaction (`...OnCommit`). The run exists if and only if
-    the transaction commits. An unkeyed send, an unkeyed send batch and an unkeyed rerun are the only calls that horsies
-    can write there; every other call is in `tx.after_commit`."""
+    the transaction commits, and a refusal comes before the commit. A new run with no key is written there: a send, a
+    start, a batch of each, and a rerun. Every other call is in `tx.after_commit`. Nothing of the run executes at the
+    call: a worker takes it after the commit."""
     async def send[In, T, E](
         self, task: Task[In, T, E], input: In, *, start_by: StartBy | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
@@ -654,6 +657,24 @@ class AsyncCallsNow:
     async def send_batch[In, T, E](
         self, task: Task[In, T, E], items: Sequence[SendItem[In]]
     ) -> TxBatchSendOutcome[TaskRunRef[In, T, E]]: ...
+    @overload
+    async def start[In, T, E](
+        self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None = None,
+        delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
+    ) -> TxStartOutcome[DurableRunRef[In, T, E]]: ...
+    @overload
+    async def start[In, T](
+        self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None = None,
+        delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
+    ) -> TxStartOutcome[GraphRunRef[In, T]]: ...
+    @overload
+    async def start_batch[In, T, E](
+        self, workflow: DurableFunction[In, T, E], items: Sequence[StartItem[In]]
+    ) -> TxBatchStartOutcome[DurableRunRef[In, T, E]]: ...
+    @overload
+    async def start_batch[In, T](
+        self, workflow: Graph[In, T], items: Sequence[StartItem[In]]
+    ) -> TxBatchStartOutcome[GraphRunRef[In, T]]: ...
     @overload
     async def rerun[In, T, E](
         self, source: TaskRunRef[In, T, E], *, reason: str
@@ -681,16 +702,6 @@ class AsyncCallsAfterCommit:
         self, task: Task[In, T, E], items: Sequence[KeyedSendItem[In]]
     ) -> TxKeyedBatchSendOutcome[TaskRunRef[In, T, E]]: ...
     @overload
-    async def start[In, T, E](
-        self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None = None,
-        delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
-    ) -> TxStartOutcome[DurableRunRef[In, T, E]]: ...
-    @overload
-    async def start[In, T](
-        self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None = None,
-        delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
-    ) -> TxStartOutcome[GraphRunRef[In, T]]: ...
-    @overload
     async def start_keyed[In, T, E](
         self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
@@ -700,14 +711,6 @@ class AsyncCallsAfterCommit:
         self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> TxKeyedStartOutcome[GraphRunRef[In, T]]: ...
-    @overload
-    async def start_batch[In, T, E](
-        self, workflow: DurableFunction[In, T, E], items: Sequence[StartItem[In]]
-    ) -> TxBatchStartOutcome[DurableRunRef[In, T, E]]: ...
-    @overload
-    async def start_batch[In, T](
-        self, workflow: Graph[In, T], items: Sequence[StartItem[In]]
-    ) -> TxBatchStartOutcome[GraphRunRef[In, T]]: ...
     @overload
     async def start_batch_keyed[In, T, E](
         self, workflow: DurableFunction[In, T, E], items: Sequence[KeyedStartItem[In]]
@@ -766,10 +769,10 @@ class AsyncCallerTransaction[C: AsyncDbConnection = AsyncStepConnection]:
         """The driver connection, for the SQL of the application in this transaction."""
     @property
     def now(self) -> AsyncCallsNow:
-        """The calls that are written in this transaction: `send`, `send_batch` and `rerun`."""
+        """The calls that are written in this transaction: `send`, `start`, `send_batch`, `start_batch` and `rerun`."""
     @property
     def after_commit(self) -> AsyncCallsAfterCommit:
-        """The calls that horsies applies after this transaction commits: every keyed call, start and signal."""
+        """The calls that horsies applies after this transaction commits: every keyed call and every signal."""
     async def __aenter__(self) -> Self: ...
     async def __aexit__(
         self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None

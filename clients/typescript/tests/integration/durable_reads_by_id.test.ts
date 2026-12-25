@@ -63,7 +63,7 @@ const reader = defineDurableFunction({
   execution: "SHARED_ASYNC",
   deadline: Duration.hours(1),
   retention: RETENTION,
-  waitsOn: [target, targetFlow],
+  otherTargets: [target, targetFlow],
 });
 
 const DEFINITIONS = Definitions({
@@ -175,7 +175,7 @@ const mistaken = defineDurableFunction({
   execution: "SHARED_ASYNC",
   deadline: Duration.hours(1),
   retention: RETENTION,
-  waitsOn: [targetFlow, otherFlow],
+  otherTargets: [targetFlow, otherFlow],
 });
 
 const waitingFlow = defineDurableFunction({

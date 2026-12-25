@@ -101,7 +101,7 @@ async fn run_scenario() {
     assert_eq!(server_problems(&dropping), baseline);
     let removed = program_problem_rows(&dropping);
     let workflow_version = format!("workflow {} version 1", PERMIT_WORKFLOW);
-    let waits_on = format!("{workflow_version} waits on it; this build does not declare it");
+    let other_targets = format!("{workflow_version} waits on it; this build does not declare it");
     let expected_removed = vec![
         (
             CheckProblemCode::VersionWithOpenRunsRemoved,
@@ -119,13 +119,13 @@ async fn run_scenario() {
             CheckProblemCode::ReferencedTaskRemoved,
             "PROBLEM",
             FILE_PERMIT_TASK_NAME.to_owned(),
-            waits_on.clone(),
+            other_targets.clone(),
         ),
         (
             CheckProblemCode::ReferencedTaskRemoved,
             "PROBLEM",
             LOOKUP_TASK_NAME.to_owned(),
-            waits_on,
+            other_targets,
         ),
     ];
     // guarantee: C21p

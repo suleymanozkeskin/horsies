@@ -16,9 +16,11 @@
 //!      period partition ranges (`horsies_id_range_admit`) and owing a relay
 //!      notice (`horsies_owe_notice('horsies_relay', 'command')`). The worker
 //!      relay applies them after commit.
-//!    - Starts (`kind = 1`), start batches (`kind = 6`), signals (`kind = 2`)
-//!      and signal-or-start calls (`kind = 5`) are always held the same way
-//!      (`held_workflow_calls`, `held_signal_calls`).
+//!    - Unkeyed starts and unkeyed start batches run inline too
+//!      (`crate::workflow_engine::start_statement::inline`). Keyed starts
+//!      (`kind = 1`), start batches with a key (`kind = 6`), signals
+//!      (`kind = 2`) and signal-or-start calls (`kind = 5`) are held the same
+//!      way as keyed sends (`held_workflow_calls`, `held_signal_calls`).
 //! 2. **Separate app database**:
 //!    - Every call (kinds 1 to 7) is inserted into `horsies_app_outbox` in the
 //!      declared schema of the app database ([`AppOutbox`]) inside the
@@ -1271,7 +1273,7 @@ impl RunDefinition {
                 buf.extend_from_slice(&version.to_be_bytes());
                 buf.push(
                     u8::try_from(form.as_i16()).map_err(|_| TextFormError::Malformed {
-                        expected: TextFormKind::DeferredCall,
+                        expected: TextFormKind::HeldCall,
                         reason: "workflow form code does not fit one byte",
                     })?,
                 );
@@ -1289,7 +1291,7 @@ impl RunDefinition {
                 buf.push(DEFINITION_TAG_WORKFLOW_BY_ID);
                 buf.push(
                     u8::try_from(form.as_i16()).map_err(|_| TextFormError::Malformed {
-                        expected: TextFormKind::DeferredCall,
+                        expected: TextFormKind::HeldCall,
                         reason: "workflow form code does not fit one byte",
                     })?,
                 );
@@ -1300,7 +1302,7 @@ impl RunDefinition {
 
     fn read_text(reader: &mut BinaryReader<'_>) -> Result<Self, TextFormError> {
         let malformed = |reason: &'static str| TextFormError::Malformed {
-            expected: TextFormKind::DeferredCall,
+            expected: TextFormKind::HeldCall,
             reason,
         };
         match reader.read_u8()? {
@@ -1363,11 +1365,11 @@ pub struct DeferredCallRecord {
 
 impl DeferredCallRecord {
     /// Encodes this record as a `dc_...` opaque text form, enforcing the
-    /// 32 KiB [`TextFormKind::DeferredCall`] cap.
+    /// 32 KiB [`TextFormKind::HeldCall`] cap.
     pub fn to_text(&self) -> Result<String, TextFormError> {
         if self.run_entries.is_empty() || self.run_entries.len() > BATCH_ITEM_MAXIMUM {
             return Err(TextFormError::Malformed {
-                expected: TextFormKind::DeferredCall,
+                expected: TextFormKind::HeldCall,
                 reason: "held call run_entries count out of range",
             });
         }
@@ -1388,7 +1390,7 @@ impl DeferredCallRecord {
         }
         let count =
             u16::try_from(self.run_entries.len()).map_err(|_| TextFormError::Malformed {
-                expected: TextFormKind::DeferredCall,
+                expected: TextFormKind::HeldCall,
                 reason: "held call run_entries count overflow",
             })?;
         buf.extend_from_slice(&count.to_be_bytes());
@@ -1415,47 +1417,47 @@ impl DeferredCallRecord {
     /// Parses a `dc_...` opaque text form back into a [`DeferredCallRecord`].
     pub fn parse(text: &str) -> Result<Self, TextFormError> {
         let wrapped = DeferredCallText::parse(text)?;
-        let mut reader = BinaryReader::new(&wrapped.0, TextFormKind::DeferredCall);
+        let mut reader = BinaryReader::new(&wrapped.0, TextFormKind::HeldCall);
         let version = reader.read_u8()?;
         if version == 0 {
             return Err(TextFormError::Malformed {
-                expected: TextFormKind::DeferredCall,
+                expected: TextFormKind::HeldCall,
                 reason: "held call version must be >= 1",
             });
         }
         if version > DEFERRED_CALL_VERSION {
             return Err(TextFormError::NewerFormat {
-                expected: TextFormKind::DeferredCall,
+                expected: TextFormKind::HeldCall,
                 version,
             });
         }
         if version < DEFERRED_CALL_VERSION {
             return Err(TextFormError::Malformed {
-                expected: TextFormKind::DeferredCall,
+                expected: TextFormKind::HeldCall,
                 reason: "held call version is older than the form that this build reads",
             });
         }
         let storage_byte = reader.read_u8()?;
         let storage =
             DeferredCallStorage::from_byte(storage_byte).ok_or(TextFormError::Malformed {
-                expected: TextFormKind::DeferredCall,
+                expected: TextFormKind::HeldCall,
                 reason: "unknown held call storage tag",
             })?;
         let verb_byte = reader.read_u8()?;
         let verb = DeferredVerb::from_byte(verb_byte).ok_or(TextFormError::Malformed {
-            expected: TextFormKind::DeferredCall,
+            expected: TextFormKind::HeldCall,
             reason: "unknown held call verb",
         })?;
         let db_name_raw = reader.read_string()?;
         let app_database =
             AppDatabaseName::parse(&db_name_raw).map_err(|_| TextFormError::Malformed {
-                expected: TextFormKind::DeferredCall,
+                expected: TextFormKind::HeldCall,
                 reason: "invalid app database name",
             })?;
         let command_id = reader.read_uuid()?;
         if !is_client_uuid7(command_id) {
             return Err(TextFormError::Malformed {
-                expected: TextFormKind::DeferredCall,
+                expected: TextFormKind::HeldCall,
                 reason: "command_id is not a client UUIDv7",
             });
         }
@@ -1464,7 +1466,7 @@ impl DeferredCallRecord {
             1 => Some(CallerTransactionId::from_i64(reader.read_i64()?)),
             _ => {
                 return Err(TextFormError::Malformed {
-                    expected: TextFormKind::DeferredCall,
+                    expected: TextFormKind::HeldCall,
                     reason: "unknown held call caller transaction tag",
                 })
             }
@@ -1472,7 +1474,7 @@ impl DeferredCallRecord {
         let count = usize::from(reader.read_u16()?);
         if count == 0 || count > BATCH_ITEM_MAXIMUM {
             return Err(TextFormError::Malformed {
-                expected: TextFormKind::DeferredCall,
+                expected: TextFormKind::HeldCall,
                 reason: "held call run_entries count out of range",
             });
         }
@@ -1488,7 +1490,7 @@ impl DeferredCallRecord {
                 RUN_ENTRY_TAG_NOT_YET_FOUND => DeferredRunEntry::NotYetFound { call_id: id },
                 _ => {
                     return Err(TextFormError::Malformed {
-                        expected: TextFormKind::DeferredCall,
+                        expected: TextFormKind::HeldCall,
                         reason: "unknown held call run entry tag",
                     })
                 }
@@ -2557,7 +2559,7 @@ pub(crate) fn decode_command_answer(
         reason: format!("missing answer_detail for {kind:?} answer {code:?}"),
     })?;
 
-    let mut reader = BinaryReader::new(bytes, TextFormKind::DeferredCall);
+    let mut reader = BinaryReader::new(bytes, TextFormKind::HeldCall);
     let version = reader
         .read_u8()
         .map_err(|_| OutboxError::CorruptCommandRecord {

@@ -135,7 +135,7 @@ export function program(): Program {
     deadline: WORKFLOW_DEADLINE,
     retention: RETENTION,
     signals: [FleetSignal],
-    waitsOn: [step],
+    otherTargets: [step],
   });
 
   const churnBody = implement(churn, async (ctx: WorkflowContext, value: ChurnIn) => {

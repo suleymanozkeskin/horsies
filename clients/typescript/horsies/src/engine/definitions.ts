@@ -231,7 +231,7 @@ export interface DurableFunctionDefinitionInternal<I, O, E>
   readonly _runLimitKeyField?: string | undefined;
   readonly _patches: readonly PatchType[];
   readonly _maxStepsPerSegment: number;
-  readonly _waitsOn: readonly (
+  readonly _otherTargets: readonly (
     | TaskDefinition<unknown, unknown, unknown>
     | DatabaseStepTaskDefinition<unknown, unknown, unknown>
     | WorkflowDefinition<unknown, unknown, unknown>
@@ -249,7 +249,7 @@ export interface GraphDefinitionInternal<I, O> extends GraphDefinition<I, O> {
   readonly _endHooks: readonly EndHookInternal<unknown>[];
   readonly _runLimit?: RunLimitInternal | undefined;
   readonly _runLimitKeyField?: string | undefined;
-  readonly _waitsOn: readonly (
+  readonly _otherTargets: readonly (
     | TaskDefinition<unknown, unknown, unknown>
     | WorkflowDefinition<unknown, unknown, unknown>
   )[];
@@ -1128,7 +1128,7 @@ export const defineDurableFunction: defineDurableFunctionApi = function defineDu
     _runLimitKeyField: limit?._keyField,
     _patches: [...(declaration.patches ?? [])],
     _maxStepsPerSegment: declaration.maxStepsPerSegment ?? WORKFLOW_MAX_STEPS_PER_SEGMENT,
-    _waitsOn: [...(declaration.waitsOn ?? [])],
+    _otherTargets: [...(declaration.otherTargets ?? [])],
     _site: callerSite(),
     ref(id: WorkflowRunId): DurableRunRef<I, O, ErrorOf<X>> {
       // SAFETY: the definition is a durable function, so the ref has the form DURABLE_FUNCTION.
@@ -1165,7 +1165,7 @@ export const defineGraph: defineGraphApi = function defineGraph<I, O>(
     _endHooks: [...((declaration.endHooks ?? []) as unknown as EndHookInternal<unknown>[])],
     _runLimit: limit,
     _runLimitKeyField: limit?._keyField,
-    _waitsOn: [...(declaration.waitsOn ?? [])],
+    _otherTargets: [...(declaration.otherTargets ?? [])],
     _site: callerSite(),
     ref(id: WorkflowRunId): GraphRunRef<I, O> {
       // SAFETY: the definition is a graph, so the ref has the form GRAPH.

@@ -92,7 +92,7 @@ def _refusal_text(outcome: horsies.AnyOutcome) -> str:
 
 
 @horsies.durable_function(
-    'refusals_commands', version=1, execution=horsies.Execution.SHARED, deadline=HOUR, retention=WEEK, waits_on=(target,)
+    'refusals_commands', version=1, execution=horsies.Execution.SHARED, deadline=HOUR, retention=WEEK, other_targets=(target,)
 )
 async def commands(ctx: horsies.AsyncWorkflowContext, ask: Ask) -> horsies.WorkflowResult[str]:
     run = target.ref(ask.run)
@@ -128,7 +128,7 @@ async def commands(ctx: horsies.AsyncWorkflowContext, ask: Ask) -> horsies.Workf
     execution=horsies.Execution.SHARED,
     deadline=HOUR,
     retention=WEEK,
-    waits_on=(target,),
+    other_targets=(target,),
 )
 def commands_blocking(ctx: horsies.WorkflowContext, ask: Ask) -> horsies.WorkflowResult[str]:
     run = target.ref(ask.run)
@@ -200,7 +200,7 @@ async def test_a_command_of_a_durable_body_refuses_a_reason_that_utf8_cannot_enc
     execution=horsies.Execution.SHARED,
     deadline=HOUR,
     retention=WEEK,
-    waits_on=(target,),
+    other_targets=(target,),
 )
 async def inputs(ctx: horsies.AsyncWorkflowContext, ask: Ask) -> horsies.WorkflowResult[str]:
     run = target.ref(ask.run)
@@ -220,7 +220,7 @@ async def inputs(ctx: horsies.AsyncWorkflowContext, ask: Ask) -> horsies.Workflo
             answer = await ctx.signal_or_start(target, 1, Go(n=wrong_int), key=once)
         case 'send_delay':
             answer = await ctx.send(ok_task, Num(n=1), delay=NO_ZONE)
-        case 'send_deadline':
+        case 'send_start_by':
             answer = await ctx.send(ok_task, Num(n=1), start_by=horsies.FirstAttempt(NO_ZONE))
         case 'start_delay':
             answer = await ctx.start(target, 1, delay=NO_ZONE)
@@ -254,7 +254,7 @@ async def inputs(ctx: horsies.AsyncWorkflowContext, ask: Ask) -> horsies.Workflo
         ('signal_or_start_input', 'NotSignaledOrStarted INPUT_REFUSED input'),
         ('signal_or_start_payload', 'NotSignaledOrStarted PAYLOAD_REFUSED payload'),
         ('send_delay', 'NotSent TIME_ZONE_MISSING delay'),
-        ('send_deadline', 'NotSent TIME_ZONE_MISSING deadline'),
+        ('send_start_by', 'NotSent TIME_ZONE_MISSING start_by'),
         ('start_delay', 'NotStarted TIME_ZONE_MISSING delay'),
         ('send_long_delay', 'NotSent DURATION_OUT_OF_RANGE delay'),
         ('start_long_deadline', 'NotStarted DURATION_OUT_OF_RANGE deadline'),
@@ -290,7 +290,7 @@ class Question(horsies.Signal[int]):
     execution=horsies.Execution.SHARED,
     deadline=HOUR,
     retention=WEEK,
-    waits_on=(ok_task, target),
+    other_targets=(ok_task, target),
     signals=(Question,),
     published=(STAGE,),
 )
@@ -365,7 +365,7 @@ async def test_a_value_of_a_durable_body_that_does_not_fit_its_declared_type_is_
     execution=horsies.Execution.SHARED,
     deadline=HOUR,
     retention=WEEK,
-    waits_on=(target,),
+    other_targets=(target,),
 )
 async def not_looked_at(ctx: horsies.AsyncWorkflowContext, ask: Ask) -> horsies.WorkflowResult[str]:
     """Makes a call that is refused before it leaves the client, and ends as if it had worked."""
@@ -439,7 +439,7 @@ async def test_two_calls_of_a_body_at_the_same_time_hold_the_run_also_when_the_b
 
 
 @horsies.durable_function(
-    'refusals_hidden', version=1, execution=horsies.Execution.SHARED, deadline=HOUR, retention=WEEK, waits_on=(ok_task,)
+    'refusals_hidden', version=1, execution=horsies.Execution.SHARED, deadline=HOUR, retention=WEEK, other_targets=(ok_task,)
 )
 async def hides_a_refusal(ctx: horsies.AsyncWorkflowContext, call: str) -> horsies.WorkflowResult[str]:
     """Makes a call that the engine refuses, catches what it raises, and ends as if the call had worked."""
@@ -488,7 +488,7 @@ def _end_text(end: horsies.StepOutcome[int, FlowError]) -> str:
 
 
 @horsies.durable_function(
-    'refusals_late_step', version=1, execution=horsies.Execution.SHARED, deadline=HOUR, retention=WEEK, waits_on=(ok_task,)
+    'refusals_late_step', version=1, execution=horsies.Execution.SHARED, deadline=HOUR, retention=WEEK, other_targets=(ok_task,)
 )
 async def runs_a_late_step(ctx: horsies.AsyncWorkflowContext, call: str) -> horsies.WorkflowResult[str]:
     """Makes a step whose deadline is a time in the past, reads its end, and sleeps, so that a second wake-up replays it."""
@@ -531,7 +531,7 @@ async def test_a_step_whose_deadline_passed_before_its_start_ends_with_the_deadl
     execution=horsies.Execution.SHARED,
     deadline=HOUR,
     retention=WEEK,
-    waits_on=(target,),
+    other_targets=(target,),
 )
 async def held_version(ctx: horsies.AsyncWorkflowContext, run: horsies.WorkflowRunId) -> horsies.WorkflowResult[str]:
     match await ctx.move_to_version(target.ref(run), version=1, reason='it is there already'):

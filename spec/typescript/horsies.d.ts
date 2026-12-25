@@ -1217,11 +1217,11 @@ export type QuarantineReason =
   /** The run's wake-ups crashed `WorkflowPolicy.wakeUpCrashLimit` consecutive times. */
   | "WAKE_UP_CRASH_LIMIT_REACHED"
   /** A step references a task or workflow that is not registered, or that the version does not list as a step
-   * target (`waitsOn` adds a target that the body scan cannot see). */
+   * target (`otherTargets` adds a target that the body scan cannot see). */
   | "STEP_NOT_IN_DEFINITIONS"
   /** A recorded send or start references a task or workflow missing from `Definitions`. */
   | "SENT_RUN_NOT_IN_DEFINITIONS"
-  /** A recorded read or `ChangeOf` wait names a run of a definition that the version does not list (`waitsOn` adds a
+  /** A recorded read or `ChangeOf` wait names a run of a definition that the version does not list (`otherTargets` adds a
    * target that the body scan cannot see). */
   | "OBSERVED_RUN_NOT_IN_DEFINITIONS"
   /** The segment reached `maxStepsPerSegment` without rolling over via `ctx.newSegment`. */
@@ -2245,6 +2245,14 @@ export interface SentOnCommit<R = AnyTaskRunRef> extends Outcome<"SENT_ON_COMMIT
 export interface BatchSentOnCommit<R = AnyTaskRunRef> extends Outcome<"BATCH_SENT_ON_COMMIT"> {
   readonly runs: readonly R[];
 }
+/** (caller transaction) The start is written in the transaction; the run exists if and only if it commits. */
+export interface StartedOnCommit<R = AnyWorkflowRunRef> extends Outcome<"STARTED_ON_COMMIT"> {
+  readonly run: R;
+}
+/** (caller transaction) The batch is written in the transaction; the runs exist if and only if it commits. */
+export interface BatchStartedOnCommit<R = AnyWorkflowRunRef> extends Outcome<"BATCH_STARTED_ON_COMMIT"> {
+  readonly runs: readonly R[];
+}
 /** (caller transaction) The rerun is written in the transaction; the run exists if and only if it commits. */
 export interface RerunOnCommit<R = AnyRunRef> extends Outcome<"RERUN_ON_COMMIT"> {
   readonly run: R;
@@ -2256,6 +2264,8 @@ export interface RerunOnCommit<R = AnyRunRef> extends Outcome<"RERUN_ON_COMMIT">
  * `HeldCall`, with its values left encoded. Only horsies makes one. */
 interface HeldCallOf<K extends string, R> {
   readonly kind: K;
+  /** The id of the held call. A `HeldCallRefusedEvent` of the call has the same id. */
+  readonly id: string;
   toText(): string;
   readonly [phantom]?: (run: R) => R;
 }
@@ -2443,15 +2453,22 @@ export interface ScheduleCreated extends Outcome<"SCHEDULE_CREATED"> {
   readonly name: string;
   readonly firstFireAt: Instant;
 }
-/** A schedule with this name exists (owned by code or by data); nothing was written. A name names one schedule. */
+/** A data schedule with this name and this definition exists; nothing was written. `nextFireAt` is its next fire time;
+ * absent while the schedule is paused. */
+export interface ScheduleAlreadyCreated extends Outcome<"SCHEDULE_ALREADY_CREATED"> {
+  readonly name: string;
+  readonly nextFireAt?: Instant | undefined;
+}
+/** A schedule with this name exists and has another definition, or the code owns it; nothing was written. A name names
+ * one schedule. */
 export interface ScheduleNameTaken extends Outcome<"SCHEDULE_NAME_TAKEN"> {}
 /** No schedule was created. */
 export interface ScheduleNotCreated<Why extends Reason = ScheduleCreateReason> extends Outcome<"SCHEDULE_NOT_CREATED"> {
   readonly reason: Why;
 }
 /** The create may have committed (`retry` is `"SAME_CALL_READS_THE_STATE"`). `app.repeat` does not take it. The same call
- * again is safe: it answers `SCHEDULE_NAME_TAKEN` when the first create committed (another create of the name answers the
- * same), and `SCHEDULE_CREATED` when it did not. */
+ * again is safe: it answers `SCHEDULE_ALREADY_CREATED` when the first create committed, and `SCHEDULE_CREATED` when it did
+ * not. */
 export interface MaybeScheduleCreated extends Outcome<"MAYBE_SCHEDULE_CREATED"> {
   readonly reason: LostReplyReadsTheState;
 }
@@ -3157,7 +3174,7 @@ export type ReplayTestReason = ReplayTestFaults;
 export type LiveCheckReason = OpsReadFaults;
 export type OutboxInstallReason = OutboxInstallFaults;
 
-export type ScheduleCreateOutcome = ScheduleCreated | ScheduleNameTaken | ScheduleNotCreated<ScheduleCreateReason> | MaybeScheduleCreated;
+export type ScheduleCreateOutcome = ScheduleCreated | ScheduleAlreadyCreated | ScheduleNameTaken | ScheduleNotCreated<ScheduleCreateReason> | MaybeScheduleCreated;
 export type ScheduleFireOutcome = Fired | AlreadyFired | NotFired<ScheduleFireReason> | MaybeFired;
 export type FeedRegisterOutcome =
   | ReaderRegistered
@@ -3751,8 +3768,11 @@ export declare function defineDatabaseStepTask<I, O, X extends AnyErrorDefinitio
 
 /** Declares a durable function. Required: `name`, `version` (1 to 32,767), `input`, `output`, `execution`, `deadline`
  * (`null`: none, a written choice; a `WAIT` run limit needs a finite one). A workflow has no cancel grace: the cleanup
- * time belongs on the tasks that do the work. `maxStepsPerSegment`: 1 to 10,000 (default 1,000). `waitsOn`: the wait
- * targets that the scan of the body cannot see (for the run-limit cycle check). */
+ * time belongs on the tasks that do the work. `maxStepsPerSegment`: 1 to 10,000 (default 1,000). `otherTargets`: the
+ * definitions that the check cannot see at a call. They are the definition of each run that the body reads (`ctx.state`,
+ * `ctx.published`) or waits on (`ChangeOf`), and each task or workflow that the body calls through a helper or by a
+ * name that the check does not follow (`import { sendEmail as mail }`). A call that picks its target at run time does
+ * not belong here: it names its candidates in `among`. */
 export declare function defineDurableFunction<I, O, X extends AnyErrorDefinition = never>(declaration: {
   readonly name: string;
   readonly version: number;
@@ -3770,12 +3790,14 @@ export declare function defineDurableFunction<I, O, X extends AnyErrorDefinition
   readonly runLimit?: RunLimit | KeyedRunLimit<NoInfer<I>> | undefined;
   readonly patches?: readonly Patch[] | undefined;
   readonly maxStepsPerSegment?: number | undefined;
-  readonly waitsOn?: readonly (AnyTaskDefinition | DatabaseStepTaskDefinition<unknown, unknown, unknown> | AnyWorkflowDefinition)[] | undefined;
+  readonly otherTargets?: readonly (AnyTaskDefinition | DatabaseStepTaskDefinition<unknown, unknown, unknown> | AnyWorkflowDefinition)[] | undefined;
 }): DurableFunctionDefinition<I, O, ErrorOf<X>>;
 
 /** Declares a graph. Required: `name`, `version`, `input`, `output`, `execution`, `deadline`. A graph takes no end
  * request and no signal with a reply; a graceful stop is `cancel` with `"LET_RUNNING_STEPS_FINISH"`. Give its check
- * inputs and its builder with `implement`. */
+ * inputs and its builder with `implement`. `otherTargets`: each task or workflow of a node that the builder adds
+ * through a helper or by a name that the check does not follow. A node that picks its target at run time names its
+ * candidates in `among`. */
 export declare function defineGraph<I, O>(declaration: {
   readonly name: string;
   readonly version: number;
@@ -3789,7 +3811,7 @@ export declare function defineGraph<I, O>(declaration: {
   readonly published?: readonly AnyPublishedValue[] | undefined;
   readonly endHooks?: readonly EndHook<RunEndHookInput<NoInfer<I>, NoInfer<O>, never>>[] | undefined;
   readonly runLimit?: RunLimit | KeyedRunLimit<NoInfer<I>> | undefined;
-  readonly waitsOn?: readonly (AnyTaskDefinition | AnyWorkflowDefinition)[] | undefined;
+  readonly otherTargets?: readonly (AnyTaskDefinition | AnyWorkflowDefinition)[] | undefined;
 }): GraphDefinition<I, O>;
 
 /** The body of a graph: `checkInputs` (1 to 100 sample inputs) lets `horsies check` build the graph of each and check
@@ -5132,6 +5154,7 @@ export type CheckProblemCode =
   | "WORKERS_DISAGREE_ON_TASK_QUEUE_OR_OPTIONS"
   | "WAITING_WORK_ON_UNSERVED_ROUTE"
   | "WORKERS_DISAGREE_ON_CLUSTER_SETTINGS"
+  | "WORKERS_DISAGREE_ON_SCHEDULES"
   | "RUN_LIMIT_DEFINITION_CONFLICT"
   | "RUN_LIMIT_LIVE_MAX_OPEN_DIFFERS_FROM_INITIAL"
   | "TASK_RUN_LIMIT_CONFLICT"
@@ -5139,6 +5162,7 @@ export type CheckProblemCode =
   | "SCHEDULE_NAME_OWNED_BY_OTHER_SET"
   | "CHILD_PROCESS_EXIT_NOT_SEEN"
   | "SYNCHRONOUS_REPLICATION_OFF"
+  | "SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED"
   | "IDLE_TRANSACTION_TIMEOUT_OFF"
   | "SHARED_LOCK_TABLE_SMALL_FOR_BATCHES"
   | "VALUE_CODEC_CANNOT_DECODE"
@@ -5222,7 +5246,7 @@ export interface DefinitionDefaults {
   readonly used: readonly [UsedDefault, ...UsedDefault[]];
 }
 /** `check` found no problem that blocks a start. `findings` lists what does not block: a body that the check could
- * not read (for example a body with no source), a target that the check cannot name beside a `waitsOn`, and a stop
+ * not read (for example a body with no source), a target that the check cannot name beside an `otherTargets`, and a stop
  * request that a body does not ask for.
  * `defaults` lists the defaults that each definition uses (queue, retry, retention, cancel grace), in the order of
  * the definitions; `horsies check` prints one line for each: `[DEFAULT] queue (task charge): default (priority 50)`. */
@@ -5304,8 +5328,9 @@ export interface StepConnection {
 }
 
 /** `tx.now`: the calls that horsies writes in the caller transaction (`…_ON_COMMIT`). The run exists if and only if the
- * transaction commits. An unkeyed send, an unkeyed send batch and an unkeyed rerun are the only calls that horsies can
- * write there; every other call is in `tx.afterCommit`. */
+ * transaction commits, and a refusal comes before the commit. A new run with no key is written there: a send, a start, a
+ * batch of each, and a rerun. Every other call is in `tx.afterCommit`. Nothing of the run executes at the call: a worker
+ * takes it after the commit. */
 export interface CallsNow {
   send<I, O, E>(
     task: TaskDefinition<I, O, E>,
@@ -5317,6 +5342,25 @@ export interface CallsNow {
     task: TaskDefinition<I, O, E>,
     items: readonly SendItem<NoInfer<I>>[],
   ): Promise<TxBatchSendOutcome<TaskRunRef<I, O, E>>>;
+  start<I, O, E>(
+    workflow: DurableFunctionDefinition<I, O, E>,
+    input: NoInfer<I>,
+    options?: StartOptions,
+  ): Promise<TxStartOutcome<DurableRunRef<I, O, E>>>;
+  start<I, O>(
+    workflow: GraphDefinition<I, O>,
+    input: NoInfer<I>,
+    options?: StartOptions,
+  ): Promise<TxStartOutcome<GraphRunRef<I, O>>>;
+  /** 1 to 1,000 items. */
+  startBatch<I, O, E>(
+    workflow: DurableFunctionDefinition<I, O, E>,
+    items: readonly StartItem<NoInfer<I>>[],
+  ): Promise<TxBatchStartOutcome<DurableRunRef<I, O, E>>>;
+  startBatch<I, O>(
+    workflow: GraphDefinition<I, O>,
+    items: readonly StartItem<NoInfer<I>>[],
+  ): Promise<TxBatchStartOutcome<GraphRunRef<I, O>>>;
   rerun<I, O, E>(source: TaskRunRef<I, O, E>, options: CommandOptions): Promise<TxTaskRerunOutcome<TaskRunRef<I, O, E>>>;
   rerun<I, O, E>(
     source: DurableRunRef<I, O, E>,
@@ -5339,16 +5383,6 @@ export interface CallsAfterCommit {
     task: TaskDefinition<I, O, E>,
     items: readonly KeyedSendItem<NoInfer<I>>[],
   ): Promise<TxKeyedBatchSendOutcome<TaskRunRef<I, O, E>>>;
-  start<I, O, E>(
-    workflow: DurableFunctionDefinition<I, O, E>,
-    input: NoInfer<I>,
-    options?: StartOptions,
-  ): Promise<TxStartOutcome<DurableRunRef<I, O, E>>>;
-  start<I, O>(
-    workflow: GraphDefinition<I, O>,
-    input: NoInfer<I>,
-    options?: StartOptions,
-  ): Promise<TxStartOutcome<GraphRunRef<I, O>>>;
   startKeyed<I, O, E>(
     workflow: DurableFunctionDefinition<I, O, E>,
     input: NoInfer<I>,
@@ -5359,14 +5393,6 @@ export interface CallsAfterCommit {
     input: NoInfer<I>,
     options: KeyedStartOptions,
   ): Promise<TxKeyedStartOutcome<GraphRunRef<I, O>>>;
-  startBatch<I, O, E>(
-    workflow: DurableFunctionDefinition<I, O, E>,
-    items: readonly StartItem<NoInfer<I>>[],
-  ): Promise<TxBatchStartOutcome<DurableRunRef<I, O, E>>>;
-  startBatch<I, O>(
-    workflow: GraphDefinition<I, O>,
-    items: readonly StartItem<NoInfer<I>>[],
-  ): Promise<TxBatchStartOutcome<GraphRunRef<I, O>>>;
   startBatchKeyed<I, O, E>(
     workflow: DurableFunctionDefinition<I, O, E>,
     items: readonly KeyedStartItem<NoInfer<I>>[],
@@ -6024,6 +6050,7 @@ export declare const TestRuntime: {
 /** Every outcome kind of horsies. */
 export type OutcomeKind =
   | "ALREADY_FIRED" | "ALREADY_IN_TARGET_STATE" | "APPLIED" | "BATCH_SENT" | "BATCH_SENT_ON_COMMIT" | "BATCH_STARTED"
+  | "BATCH_STARTED_ON_COMMIT" | "STARTED_ON_COMMIT"
   | "CALL_NOT_COMMITTED" | "CALL_NOT_COMMITTED_YET" | "CALL_NOT_YET_APPLIED" | "COMMITTED" | "COMPLETED" | "SCHEDULE_CREATED"
   | "EARLIER_END_REQUEST_KEPT" | "EIGHTH" | "END_REQUESTED" | "END_REQUEST_RECORDED" | "ERR" | "FEED_EMPTY"
   | "FEED_WINDOW" | "FIFTH" | "FIRED" | "FIRST" | "FOUND" | "FOURTH" | "KEY_CONFLICT" | "LIVE_CHECK_REPORT"
@@ -6038,7 +6065,7 @@ export type OutcomeKind =
   | "OUTPUT_READ" | "PUBLISHED" | "READER_ALREADY_ABSENT"
   | "READER_ALREADY_REGISTERED" | "READER_REGISTERED" | "READER_REMOVED" | "REPLAY_CLEAN" | "REPLAY_FOUND_PROBLEMS"
   | "REPLAY_INCOMPLETE" | "REPLIED" | "REPLY_NOT_COMING" | "RERUN" | "RERUN_HELD" | "RERUN_ON_COMMIT" | "ROLLED_BACK"
-  | "RUN_ENDED_VALUE_TOO_LARGE" | "SCHEDULE_NAME_TAKEN" | "SECOND" | "SEEN" | "SEND_BATCH_HELD" | "SEND_HELD" | "SENT"
+  | "RUN_ENDED_VALUE_TOO_LARGE" | "SCHEDULE_ALREADY_CREATED" | "SCHEDULE_NAME_TAKEN" | "SECOND" | "SEEN" | "SEND_BATCH_HELD" | "SEND_HELD" | "SENT"
   | "SENT_ON_COMMIT" | "SEVENTH" | "SIGNALED" | "SIGNALED_OPEN_RUN" | "SIGNAL_HELD" | "SIGNAL_OR_START_HELD"
   | "SIGNAL_RECEIVED" | "SIXTH" | "STARTED" | "STARTED_WITH_SIGNAL" | "START_BATCH_HELD" | "START_HELD" | "STILL_OPEN"
   | "STOP_REQUESTED" | "SUBJECT_NOT_ENDED" | "THIRD" | "TIME_REACHED" | "VERSION_MOVE_RECORDED";

@@ -553,6 +553,11 @@ pub enum CheckProblemCode {
     /// The check problem `WORKERS_DISAGREE_ON_CLUSTER_SETTINGS`.
     #[code_catalog(remedy = "Deploy the same cluster settings on every worker.")]
     WorkersDisagreeOnClusterSettings,
+    /// The check problem `WORKERS_DISAGREE_ON_SCHEDULES`.
+    #[code_catalog(
+        remedy = "Deploy the same schedules in this schedule set on every worker: finish the rollout."
+    )]
+    WorkersDisagreeOnSchedules,
     /// The check problem `RUN_LIMIT_DEFINITION_CONFLICT`.
     #[code_catalog(
         remedy = "Give the changed run limit a new name, or declare the stored values again."
@@ -588,6 +593,11 @@ pub enum CheckProblemCode {
         remedy = "Set `synchronous_standby_names` and `synchronous_commit` on the server when commits must survive a failover."
     )]
     SynchronousReplicationOff,
+    /// The check problem `SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED`.
+    #[code_catalog(
+        remedy = "Set `default_transaction_isolation` to `read committed` for the server, the database or the role, or begin each transaction that you give to `app.transaction` at READ COMMITTED."
+    )]
+    ServerDefaultIsolationNotReadCommitted,
     /// The check problem `IDLE_TRANSACTION_TIMEOUT_OFF`.
     #[code_catalog(
         remedy = "Set `idle_in_transaction_session_timeout` on the server, below the wake-up time limit."
@@ -712,9 +722,9 @@ pub enum CheckProblemCode {
         remedy = "Give the schedule input the key field of the target's run limit, with a canonical key text."
     )]
     ScheduleLimitKeyInvalid,
-    /// A durable body or a graph builder has an unnameable step, child or node target, an unreadable body, or passes its context or its builder on, or a durable body observes another run, without declaring the possible targets in `waits_on`.
+    /// A durable body or a graph builder has an unnameable step, child or node target, an unreadable body, or passes its context or its builder on, or a durable body observes another run, without declaring the possible targets in `other_targets`.
     #[code_catalog(
-        remedy = "Name each step, child or node target directly at its call site, or list every possible target in `waits_on`. List there also the definition of every run that the body observes."
+        remedy = "Name each step, child or node target directly at its call site, or list every possible target in `other_targets`. List there also the definition of every run that the body observes."
     )]
     WaitTargetsNotDeclared,
     /// A name has a character, or a first character, that its form does not allow (a worker name, the name of an app database).
@@ -735,9 +745,9 @@ pub enum CheckProblemCode {
         remedy = "Wait for the node itself instead of its `ended()`, or use its `ended()` in `completes_when` too, with an output node that does not need it."
     )]
     EndedNodeRequiredByEndJoin,
-    /// A body or a graph builder declares `waits_on` and has a call whose step, child or node target the check cannot name: a finding that names the call, because a missing entry of `waits_on` quarantines the run.
+    /// A body or a graph builder declares `other_targets` and has a call whose step, child or node target the check cannot name: a finding that names the call, because a missing entry of `other_targets` quarantines the run.
     #[code_catalog(
-        remedy = "Name the target directly at its call, or make sure that `waits_on` lists every target that this call can have."
+        remedy = "Name the target directly at its call, or make sure that `other_targets` lists every target that this call can have."
     )]
     WaitTargetNotNamed,
     /// A task leaves a stop request to its body (`LEAVE_TO_BODY`), and the check finds no `stop_request` call in the body: a finding, because such a body runs to its end after a cancel.

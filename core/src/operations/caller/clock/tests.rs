@@ -31,7 +31,7 @@ use crate::operations::caller::test_adapter::{TestCallerTransaction, TestDriverE
 use crate::operations::caller::workflow_start::{RerunWorkflowRunInCaller, StartWorkflowInCaller};
 use crate::operations::sends::task_send::SendTask;
 use crate::operations::sends::workflow_start::fixture::{
-    connected, failed_run, harness, prepared_start, rerun_request, DURABLE,
+    connected, failed_run, harness, prepared_keyed_start, prepared_start, rerun_request, DURABLE,
 };
 use crate::operations::{dispatch_caller, CallerOperation};
 use crate::refusal::RefusalKind;
@@ -60,6 +60,12 @@ fn send(h: &GraphTestHarness, once: Option<SendOnce>) -> SendTaskInCaller {
 
 fn start(h: &GraphTestHarness) -> StartWorkflowInCaller {
     let prepared = prepared_start(h, "{}");
+    let definition = test_definition_of(std::slice::from_ref(&prepared));
+    StartWorkflowInCaller::new(prepared, definition, main_database())
+}
+
+fn keyed_start(h: &GraphTestHarness) -> StartWorkflowInCaller {
+    let prepared = prepared_keyed_start(h, "{}", "order-1");
     let definition = test_definition_of(std::slice::from_ref(&prepared));
     StartWorkflowInCaller::new(prepared, definition, main_database())
 }
@@ -220,14 +226,15 @@ async fn a_client_goes_on_after_its_own_database_got_a_new_installation_id() {
     let pools = on.open_pools().expect("the pools of the client");
 
     let first = on.caller_installation(new_id).await.expect("an answer");
-    let sent = pools.main().statements_sent();
+    let before = pools.main().sent_by_name().so_far();
     let second = on.caller_installation(new_id).await.expect("an answer");
 
     assert_eq!(
         (first, second),
         (CallerInstallation::Own, CallerInstallation::Own)
     );
-    assert_eq!(pools.main().statements_sent(), sent, "the id is kept");
+    let sent = pools.main().sent_by_name().since(&before);
+    assert!(sent.is_empty(), "the id is kept: {sent:?}");
     let mut caller = TestCallerTransaction::begin(h.db.url()).await;
     let answer = dispatch_caller(&on, start(&h), &mut caller, &FaultSeam::Production).await;
     assert!(answer.is_ok(), "{answer:?}");
@@ -285,11 +292,15 @@ async fn the_check_of_a_right_call_sends_no_statement_of_its_own() {
         ran: Vec::new(),
     };
     let pools = on.open_pools().expect("the pools of the client");
-    let sent = pools.main().statements_sent();
+    let before = pools.main().sent_by_name().so_far();
 
-    let answer = dispatch_caller(&on, start(&h), &mut caller, &FaultSeam::Production).await;
+    let answer = dispatch_caller(&on, keyed_start(&h), &mut caller, &FaultSeam::Production).await;
 
-    assert_eq!(pools.main().statements_sent(), sent, "on the client's pool");
+    // The held call starts the watch of the caller's commit. Its reads are no part of the
+    // check, and the first one can come before or after this line.
+    let mut sent = pools.main().sent_by_name().since(&before);
+    let _reads_of_the_watch = sent.remove("caller_transaction_status");
+    assert!(sent.is_empty(), "on the client's pool: {sent:?}");
     assert!(answer.is_ok(), "{answer:?}");
     assert_eq!(
         caller.ran,

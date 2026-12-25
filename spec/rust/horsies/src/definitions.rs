@@ -440,11 +440,11 @@ impl RunLimit {
     /// refuses a field that the input does not have (`RUN_LIMIT_KEY_OF_ANOTHER_INPUT`), an optional field, and a field of another
     /// type (`RUN_LIMIT_KEY_FIELD_NOT_TEXT_OR_INTEGER`).
     pub const fn per_key(self, field: &'static str) -> KeyedRunLimit {
-        unimplemented!("API design crate")
+        panic!("API design crate")
     }
     /// The limit applies per creating run (top-level, scheduled and rerun runs share `LimitKey::CreatedByNoRun`).
     pub const fn per_creating_run(self) -> KeyedRunLimit {
-        unimplemented!("API design crate")
+        panic!("API design crate")
     }
 }
 
@@ -603,7 +603,7 @@ impl Patch {
     }
 }
 
-/// A definition as a value, typed by the ref of its runs (`R`): for a key read, a step read, an end hook, `waits_on`
+/// A definition as a value, typed by the ref of its runs (`R`): for a key read, a step read, an end hook, `.other_target`
 /// and a run list filter. Made by `D::definition()`.
 #[derive(Debug)]
 pub struct DefinitionRef<R> {
@@ -1221,11 +1221,13 @@ macro_rules! durable_function_spec {
             pub fn max_steps_per_segment(self, steps: u32) -> $spec<D> {
                 unimplemented!("API design crate")
             }
-            /// Declares a definition that the body scan cannot name: a step or a child that the body calls through a
-            /// helper or a variable (for the run-limit cycle check), and each run that the body reads (`ctx.state`,
-            /// `ctx.published`) or waits on (`ChangeOf`). A read or a wait of a run whose definition is not declared
-            /// quarantines the run with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
-            pub fn waits_on<R>(self, definition: DefinitionRef<R>) -> $spec<D> {
+            /// Declares a definition that the check cannot see at a call:
+            /// - the definition of each run that the body reads (`ctx.state`, `ctx.published`) or waits on (`ChangeOf`).
+            ///   Without it the run is quarantined with `OBSERVED_RUN_NOT_IN_DEFINITIONS`;
+            /// - each task or workflow that the body calls through a helper, or after the bound of the body scan.
+            ///
+            /// A call that picks its target at run time does not belong here: it names its candidates in `among`.
+            pub fn other_target<R>(self, definition: DefinitionRef<R>) -> $spec<D> {
                 unimplemented!("API design crate")
             }
         }
@@ -1314,8 +1316,10 @@ impl<D: Graph> GraphSpec<D> {
     pub fn run_limit(self, limit: impl RunLimitScope) -> GraphSpec<D> {
         unimplemented!("API design crate")
     }
-    /// Declares a definition that nodes wait on and `horsies::check` cannot see, for the run-limit cycle check.
-    pub fn waits_on<R>(self, definition: DefinitionRef<R>) -> GraphSpec<D> {
+    /// Declares a task or a workflow of a node that the check cannot see: the builder adds the node through a helper, or
+    /// after the bound of the scan. A node that picks its target at run time does not belong here: it names its
+    /// candidates in `among`.
+    pub fn other_target<R>(self, definition: DefinitionRef<R>) -> GraphSpec<D> {
         unimplemented!("API design crate")
     }
 }

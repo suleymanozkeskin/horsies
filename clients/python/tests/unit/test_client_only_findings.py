@@ -264,7 +264,7 @@ def test_create_does_not_refuse_a_discarded_outcome() -> None:
     assert isinstance(created, horsies.Ok)
 
 
-def _graph_with_a_builder_that_has_no_source(waits_on: tuple[horsies.AnyTask, ...]) -> horsies.Graph[_In, int]:
+def _graph_with_a_builder_that_has_no_source(other_targets: tuple[horsies.AnyTask, ...]) -> horsies.Graph[_In, int]:
     # SAFETY: the globals mapping of `exec` holds names of any type; Python types it as a mapping from str to any value
     namespace: dict[str, Any] = {'task': _open_error_task, 'AllOf': horsies.AllOf}
     exec(  # noqa: S102
@@ -281,7 +281,7 @@ def _graph_with_a_builder_that_has_no_source(waits_on: tuple[horsies.AnyTask, ..
         deadline=timedelta(hours=1),
         retention=horsies.Retention.days(1),
         check_inputs=(_In(value=1),),
-        waits_on=waits_on,
+        other_targets=other_targets,
     )(made)
 
 
@@ -295,7 +295,7 @@ def test_a_graph_builder_with_no_source_is_a_finding_that_check_lists_and_create
     assert isinstance(horsies.AsyncHorsies.create(definitions, database=_DATABASE), horsies.Ok)
 
 
-def test_a_graph_builder_with_no_source_and_no_waits_on_is_refused() -> None:
+def test_a_graph_builder_with_no_source_and_no_other_targets_is_refused() -> None:
     checked = horsies.check(horsies.Definitions(tasks=(_open_error_task,), workflows=(_graph_with_a_builder_that_has_no_source(()),)))
     assert isinstance(checked, horsies.Err), checked
     assert [p.code for p in checked.error.problems if p.severity == 'PROBLEM'] == [horsies.CheckProblemCode.WAIT_TARGETS_NOT_DECLARED]

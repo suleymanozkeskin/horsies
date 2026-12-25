@@ -117,7 +117,7 @@ macro_rules! async_program {
                 fn spec() -> TaskSpec<Self> {
                     TaskSpec::new($execution, GATED_BODY_TIMEOUT)
                         .retry(price_retry())
-                        .run_limit(LIMIT.per_creating_run::<PriceIn>())
+                        .run_limit(LIMIT.per_creating_run())
                 }
 
                 async fn run(
@@ -321,7 +321,7 @@ pub mod shared_thread {
         fn spec() -> BlockingTaskSpec<Self> {
             BlockingTaskSpec::new(Execution::Shared, GATED_BODY_TIMEOUT)
                 .retry(price_retry())
-                .run_limit(LIMIT.per_creating_run::<PriceIn>())
+                .run_limit(LIMIT.per_creating_run())
         }
 
         fn run(attempt: blocking::Attempt, value: PriceIn) -> Result<Price, AttemptStop<NoError>> {
