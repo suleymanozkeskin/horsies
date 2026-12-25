@@ -11,16 +11,14 @@
 )]
 
 use chrono::{DateTime, Utc};
-use serde_json::{json, Value};
 
 use super::convert::OnRun;
 use super::lifecycle::{applied_of, run_lifecycle, target_of_command, LifecycleRequest};
 use super::{RunCommand, WorkflowCommandFacts};
 use crate::catalog::EndingTaskPolicy;
 use crate::client::Connected;
-use crate::operations::commands::lost::{member, LostCommandName};
 use crate::operations::commands::refusal_sets::{refusal_set, INFRASTRUCTURE_CODES};
-use crate::operations::commands::support::{command_record, command_site, issuer_of, open_pools};
+use crate::operations::commands::support::{command_site, issuer_of, open_pools};
 use crate::operations::commands::types::{CommandApplied, CommandEffect, EndWindow, VersionNumber};
 use crate::operations::{
     sealed, CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
@@ -30,21 +28,13 @@ use crate::workflow_engine::lifecycle::{CommandAnswer, WorkflowRunCommandAction}
 use crate::workflow_engine::quarantine::QuarantineId;
 use crate::workflow_engine::signals::{request_end, EndRequestAnswer, EndRequestCommand};
 
-fn facts_json(facts: &WorkflowCommandFacts) -> Value {
-    json!({
-        member::RUN: facts.run.uuid(),
-        member::COMMAND_ID: facts.command_id.uuid(),
-        member::REASON: facts.reason.as_str(),
-    })
-}
-
 /// The refusals of a command on a workflow run that has `own` as its own
 /// refusals: the ended run, the read refusals of the run and the three kinds.
 macro_rules! workflow_refusals {
     ($($code:ident),* $(,)?) => {
         refusal_set!(
             INFRASTRUCTURE_CODES;
-            RunAlreadyEnded, OutcomeUnknown, CommandIdReused, RunNotFound, RunDroppedByRetention,
+            RunAlreadyEnded, OutcomeUnknownReadsTheState, CommandIdReused, RunNotFound, RunDroppedByRetention,
             RunNotFoundMayStillCommit, RunOfAnotherDefinition, $($code),*
         )
     };
@@ -54,16 +44,15 @@ macro_rules! workflow_refusals_no_wait {
     ($($code:ident),* $(,)?) => {
         refusal_set!(
             INFRASTRUCTURE_CODES;
-            RunAlreadyEnded, OutcomeUnknown, CommandIdReused, RunNotFound, RunDroppedByRetention,
+            RunAlreadyEnded, OutcomeUnknownReadsTheState, CommandIdReused, RunNotFound, RunDroppedByRetention,
             RunNotFoundMayStillCommit, RunOfAnotherDefinition, CommandOnOwnRun, AttemptLostClaim, $($code),*
         )
     };
 }
 
-/// A command whose answer is a [`CommandApplied`]: its action and its record
-/// are all that differ.
+/// A command whose answer is a [`CommandApplied`]: only its action differs.
 macro_rules! applied_command {
-    ($name:ident, $call:ident, $op:expr, $own:tt) => {
+    ($name:ident, $call:ident, $own:tt) => {
         impl sealed::Sealed for $name {}
 
         impl CoreOperation for $name {
@@ -76,7 +65,7 @@ macro_rules! applied_command {
             }
 
             fn lost_reply(&self) -> LostReplyRepair {
-                LostReplyRepair::Repeat(command_record(Self::CALL, $op, self.fields()))
+                LostReplyRepair::ReadsTheState
             }
 
             fn apply<'a>(
@@ -85,7 +74,7 @@ macro_rules! applied_command {
                 mode: CallMode,
             ) -> OperationFuture<'a, CommandApplied> {
                 Box::pin(async move {
-                    let site = command_site(Self::CALL, self.lost_reply());
+                    let site = command_site(Self::CALL);
                     let answer = run_lifecycle(LifecycleRequest {
                         on,
                         mode,
@@ -118,20 +107,9 @@ impl CancelWorkflowRun {
             running_steps: self.running_steps,
         }
     }
-
-    fn fields(&self) -> Value {
-        let mut fields = facts_json(&self.facts);
-        fields[member::RUNNING_STEPS] = json!(self.running_steps.as_str());
-        fields
-    }
 }
 
-applied_command!(
-    CancelWorkflowRun,
-    CancelRun,
-    LostCommandName::CancelWorkflowRun.as_str(),
-    (CommandNotAllowedInState)
-);
+applied_command!(CancelWorkflowRun, CancelRun, (CommandNotAllowedInState));
 
 /// Pauses a workflow run: nothing new starts; running work finishes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,16 +121,11 @@ impl PauseWorkflowRun {
     fn action(&self) -> WorkflowRunCommandAction {
         WorkflowRunCommandAction::Pause
     }
-
-    fn fields(&self) -> Value {
-        facts_json(&self.facts)
-    }
 }
 
 applied_command!(
     PauseWorkflowRun,
     PauseWorkflowRun,
-    LostCommandName::PauseWorkflowRun.as_str(),
     (CommandNotAllowedInState)
 );
 
@@ -166,16 +139,11 @@ impl ResumeWorkflowRun {
     fn action(&self) -> WorkflowRunCommandAction {
         WorkflowRunCommandAction::Resume
     }
-
-    fn fields(&self) -> Value {
-        facts_json(&self.facts)
-    }
 }
 
 applied_command!(
     ResumeWorkflowRun,
     ResumeWorkflowRun,
-    LostCommandName::ResumeWorkflowRun.as_str(),
     (CommandNotAllowedInState)
 );
 
@@ -192,18 +160,11 @@ impl UnblockWorkflowRun {
             quarantine: self.quarantine,
         }
     }
-
-    fn fields(&self) -> Value {
-        let mut fields = facts_json(&self.facts);
-        fields[member::QUARANTINE] = json!(self.quarantine.event_seq());
-        fields
-    }
 }
 
 applied_command!(
     UnblockWorkflowRun,
     UnblockWorkflowRun,
-    LostCommandName::UnblockWorkflowRun.as_str(),
     (
         CommandNotAllowedInState,
         NotQuarantined,
@@ -224,20 +185,9 @@ impl FailWorkflowRun {
             running_steps: self.running_steps,
         }
     }
-
-    fn fields(&self) -> Value {
-        let mut fields = facts_json(&self.facts);
-        fields[member::RUNNING_STEPS] = json!(self.running_steps.as_str());
-        fields
-    }
 }
 
-applied_command!(
-    FailWorkflowRun,
-    FailWorkflowRun,
-    LostCommandName::FailWorkflowRun.as_str(),
-    (CommandNotAllowedInState)
-);
+applied_command!(FailWorkflowRun, FailWorkflowRun, (CommandNotAllowedInState));
 
 /// What a version move answers: v9 `VersionMoveRecorded`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -270,13 +220,7 @@ impl CoreOperation for MoveWorkflowToVersion {
     }
 
     fn lost_reply(&self) -> LostReplyRepair {
-        let mut fields = facts_json(&self.facts);
-        fields[member::VERSION] = json!(self.version.get());
-        LostReplyRepair::Repeat(command_record(
-            Self::CALL,
-            LostCommandName::MoveWorkflowToVersion.as_str(),
-            fields,
-        ))
+        LostReplyRepair::ReadsTheState
     }
 
     fn apply<'a>(
@@ -285,7 +229,7 @@ impl CoreOperation for MoveWorkflowToVersion {
         mode: CallMode,
     ) -> OperationFuture<'a, VersionMoveRecorded> {
         Box::pin(async move {
-            let site = command_site(Self::CALL, self.lost_reply());
+            let site = command_site(Self::CALL);
             let answer = run_lifecycle(LifecycleRequest {
                 on,
                 mode,
@@ -347,13 +291,7 @@ impl CoreOperation for RequestWorkflowEnd {
     }
 
     fn lost_reply(&self) -> LostReplyRepair {
-        let mut fields = facts_json(&self.facts);
-        fields[member::WINDOW_MICROSECONDS] = json!(self.window.get().as_micros().to_string());
-        LostReplyRepair::Repeat(command_record(
-            Self::CALL,
-            LostCommandName::RequestWorkflowEnd.as_str(),
-            fields,
-        ))
+        LostReplyRepair::ReadsTheState
     }
 
     fn apply<'a>(
@@ -372,7 +310,7 @@ impl RunCommand for RequestWorkflowEnd {
 
 impl RequestWorkflowEnd {
     async fn request(self, on: &Connected, mode: CallMode) -> Result<EndRequestRecorded, Failure> {
-        let site = command_site(Self::CALL, self.lost_reply());
+        let site = command_site(Self::CALL);
         let target = target_of_command(on, &site, &self.facts).await?;
         let pools = open_pools(on, &site)?;
         let log = on.statement_log();

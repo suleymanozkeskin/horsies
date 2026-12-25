@@ -33,14 +33,14 @@ use crate::core::value_codec::ValueCodec;
 use crate::db::{Transaction, WorkDeadline};
 use crate::operations::caller::database::CallerDatabase;
 use crate::operations::caller::runner::CallerRun;
-use crate::operations::caller::workflow_start::answer::{held_failure, transaction_site};
-use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIENT_CODES};
-use crate::operations::{
-    sealed, CallName, CallSite, CallerOperation, LostReplyRepair, OperationFuture, StatementAccess,
+use crate::operations::caller::task_send::send::prelude_site;
+use crate::operations::caller::workflow_start::answer::{
+    held_failure, inline_failure, transaction_site,
 };
+use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIENT_CODES};
+use crate::operations::{sealed, CallName, CallSite, CallerOperation, OperationFuture};
 use crate::refusal::{Failure, RefusalCode, RefusalOf, RunId, SubjectTarget, WorkflowRunId};
 use crate::refusal_set;
-use crate::workflow_engine::start_statement::inline::InlineStartError;
 
 /// A rerun of an ended workflow run that did not complete, in the caller's
 /// transaction (v9: `transaction.rerun` and `transaction.rerun_keyed` of a
@@ -134,7 +134,7 @@ impl RerunWorkflowRunInCaller {
                     .map_err(|error| held_failure(error, &site));
             }
         };
-        let prelude = prelude_site();
+        let prelude = prelude_site(Self::CALL);
         let (command, definition) =
             prepare_workflow_rerun_in_caller(pool, log, Some(codec), &request, &database)
                 .await
@@ -200,25 +200,11 @@ impl RerunWorkflowRunInCaller {
     }
 }
 
-/// The site of the own-pool steps that run before the caller's statements:
-/// they read, and write only a pair that is never deleted, so a lost reply is
-/// a lost connection.
-fn prelude_site() -> CallSite {
-    CallSite {
-        call: CallName::Rerun,
-        access: StatementAccess::ReadOnly,
-        lost_reply: LostReplyRepair::ReadOnly,
-    }
-}
-
 /// The failure of the write on the caller's transaction.
 fn write_failure(error: CallerRerunWriteError, site: &CallSite) -> Failure {
     match error {
         CallerRerunWriteError::Held(held) => held_failure(held, site),
-        CallerRerunWriteError::Inline(InlineStartError::Start(start)) => start.failure(site),
-        CallerRerunWriteError::Inline(InlineStartError::Statement(statement)) => {
-            statement.failure(site)
-        }
+        CallerRerunWriteError::Inline(inline) => inline_failure(inline, site),
     }
 }
 
@@ -286,7 +272,7 @@ impl CallerOperation for RerunWorkflowRunInCaller {
                     })
                     .map_err(|error| held_failure(error, &site));
             }
-            let prelude = prelude_site();
+            let prelude = prelude_site(Self::CALL);
             let pools = on.open_pools().map_err(|error| error.failure(&prelude))?;
             self.apply_with_pool(
                 pools.main(),

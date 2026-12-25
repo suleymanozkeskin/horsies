@@ -484,8 +484,8 @@ def _database_steps(mode: Mode, notify: Any, reconcile: Any) -> dict[str, Any]: 
             tx.connection.execute(INSERT_ROW, (value.entry_id, 'post', number))
             sent = tx.now.send(notify, NotifyIn(entry_id=value.entry_id))
             assert isinstance(sent, horsies.SentOnCommit), sent
-            started = tx.after_commit.start(reconcile, ReconcileIn(entry_id=value.entry_id))
-            assert isinstance(started, horsies.StartHeld), started
+            started = tx.now.start(reconcile, ReconcileIn(entry_id=value.entry_id))
+            assert isinstance(started, horsies.StartedOnCommit), started
             ledger.record_start(POST_ENTRY_OPEN, value.entry_id, open_facts(number))
             closed = ledger.wait_gate(GATE_POST_ENTRY)
             if closed is not None:
@@ -520,8 +520,8 @@ def _database_steps(mode: Mode, notify: Any, reconcile: Any) -> dict[str, Any]: 
             await tx.connection.execute(INSERT_ROW, (value.entry_id, 'post', number))
             sent = await tx.now.send(notify, NotifyIn(entry_id=value.entry_id))
             assert isinstance(sent, horsies.SentOnCommit), sent
-            started = await tx.after_commit.start(reconcile, ReconcileIn(entry_id=value.entry_id))
-            assert isinstance(started, horsies.StartHeld), started
+            started = await tx.now.start(reconcile, ReconcileIn(entry_id=value.entry_id))
+            assert isinstance(started, horsies.StartedOnCommit), started
             await ledger.record_start_async(POST_ENTRY_OPEN, value.entry_id, open_facts(number))
             closed = await ledger.wait_gate_async(GATE_POST_ENTRY)
             if closed is not None:

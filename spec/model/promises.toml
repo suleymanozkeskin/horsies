@@ -1795,7 +1795,7 @@ promise = "Outbox calls reach horsies within the relay bound."
 id = "O22p"
 area = "Outbox and database steps"
 status = "planned"
-promise = "On the horsies database, unkeyed sends are visible at commit and held calls apply after it."
+promise = "On the horsies database, a new run with no key is visible at commit and held calls apply after it."
 
 [[promises]]
 id = "P1"
@@ -2013,7 +2013,7 @@ promise = "A retry policy that breaks a field rule is refused when the task is d
 id = "R07p"
 area = "The shared run"
 status = "planned"
-promise = "tx.after_commit.start writes a held call; rollback writes nothing; call_answer reads it."
+promise = "tx.now.start writes its run in the caller transaction; rollback writes nothing. tx.after_commit.start_keyed writes a held call; call_answer reads it."
 
 [[promises]]
 id = "R7"

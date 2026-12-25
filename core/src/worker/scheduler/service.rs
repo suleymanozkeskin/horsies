@@ -22,9 +22,8 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::broker::pools::OpenPools;
 use crate::broker::schedules::{
-    fire_schedule_slot_with_codec, sync_code_schedules, CodeScheduleInput, FireDeferral,
-    FireScheduleSlotOutcome, FireSlotOutcome, ScheduleError, SyncCodeSchedulesOutcome,
-    DEFAULT_SCHEDULE_FIRE_BATCH, MAX_SCHEDULE_FIRE_BATCH,
+    fire_schedule_slot_with_codec, FireDeferral, FireScheduleSlotOutcome, FireSlotOutcome,
+    ScheduleError, DEFAULT_SCHEDULE_FIRE_BATCH, MAX_SCHEDULE_FIRE_BATCH,
 };
 use crate::core::config::schedule::DEFAULT_SCHEDULE_CHECK_INTERVAL_SECONDS;
 use crate::core::value_codec::ValueCodec;
@@ -502,16 +501,6 @@ impl SchedulerService {
 
     pub fn stop_handle(&self) -> SchedulerStop {
         self.stop.clone()
-    }
-
-    /// Synchronize the code-owned schedules of the set `schedule_set` prior to entering the tick loop.
-    pub async fn sync_code_schedules(
-        &self,
-        schedule_set: &str,
-        schedules: &[CodeScheduleInput],
-        codec: Option<&dyn ValueCodec>,
-    ) -> Result<SyncCodeSchedulesOutcome, ScheduleError> {
-        sync_code_schedules(&self.pool, self.log, schedule_set, schedules, codec).await
     }
 
     /// Run one bounded scheduler tick: the start of a pass of its own.
