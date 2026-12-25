@@ -298,7 +298,7 @@ export function otherServiceDefinitions(): DefinitionsType {
   const permitReview = defineDurableFunction({
     name: PERMIT_WORKFLOW,
     version: 2,
-    input: permitSchema,
+    input: h.object({ permitId: h.string() }),
     output: h.string(),
     execution: "SHARED_ASYNC",
     deadline: WORKFLOW_DEADLINE,
