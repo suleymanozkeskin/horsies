@@ -175,13 +175,13 @@ function reasonExtraDataText(reason: Record<string, unknown>): string | null {
     return JSON.stringify({ node: String(reason["node"] ?? "") });
   }
 
-  if (reason["kind"] === "CHILD_STEP_RELEASED") {
+  if (reason["kind"] === "CHILD_STEP_KEPT_RUNNING") {
     const child = reason["child"];
-    const released = reason["releasedAt"];
+    const parentEndedAt = reason["parentEndedAt"];
 
     return JSON.stringify({
       child: child === undefined || child === null ? null : String(child),
-      released_at_micros: isInstant(released) ? Number(released.epochMicroseconds) : null,
+      parent_ended_at_micros: isInstant(parentEndedAt) ? Number(parentEndedAt.epochMicroseconds) : null,
     });
   }
 

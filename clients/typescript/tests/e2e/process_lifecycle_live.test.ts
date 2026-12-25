@@ -19,11 +19,11 @@ import {
   h,
   implement,
   ok,
-  type SendOutcome,
   type TaskDefinition,
   type TaskRunRef,
   type WorkerFacts,
 } from "../../horsies/src/index.ts";
+import type { SendOutcome } from "../../horsies/src/sets.ts";
 import { endedWithin, HORSIES_INDEX_URL, spawnWorker, untilLive } from "../support/cli_worker.ts";
 import { assertKind } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";

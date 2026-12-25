@@ -12,12 +12,14 @@ import psycopg
 import pytest
 
 import horsies
+
+import horsies.sets
 from tests.task_support import WEEK, shared_task
 
 RERUN_QUEUE_PRIORITY = 7
 Q_RERUN = horsies.Queue('rr_queue', priority=RERUN_QUEUE_PRIORITY)
 
-type _IntSendOutcome = horsies.SendOutcome[horsies.TaskRunRef[int, int, Never]]
+type _IntSendOutcome = horsies.sets.SendOutcome[horsies.TaskRunRef[int, int, Never]]
 
 
 class Failed(horsies.Error, code='RR_FAILED'):
@@ -324,9 +326,9 @@ async def test_a_blocking_read_of_a_run_that_does_not_exist_is_not_read_and_late
     async with await _open(db_url):
 
         def blocking() -> tuple[
-            horsies.StateReadOutcome[horsies.TaskRunFacts],
-            horsies.StateReadOutcome[horsies.TaskRunFacts],
-            horsies.DatabaseTimeOutcome,
+            horsies.sets.StateReadOutcome[horsies.TaskRunFacts],
+            horsies.sets.StateReadOutcome[horsies.TaskRunFacts],
+            horsies.sets.DatabaseTimeOutcome,
         ]:
             with _blocking_app(db_url) as sync_app:
                 ghost_run: horsies.TaskRunRef[int, int, Never] | None = None

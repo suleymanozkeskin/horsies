@@ -15,7 +15,6 @@ from horsies import (
     GraphBuilder,
     GraphEnd,
     NodeNotEnded,
-    NodeOutcome,
     NodeSkipped,
     NotCompleted,
     Ok,
@@ -26,6 +25,7 @@ from horsies import (
     BuiltInFailure,
     TaskResult,
 )
+from horsies.sets import NodeOutcome
 
 from .clients import (
     ApprovalLedgerUnavailable,

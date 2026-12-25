@@ -15,6 +15,8 @@ import psycopg
 import pytest
 
 import horsies
+
+import horsies.sets
 from tests.flow_support import ok_task, open_runtime
 
 _PY_CLIENT_DIR = Path(__file__).resolve().parents[2]
@@ -57,7 +59,7 @@ def _database_name(url: str) -> str:
 
 async def _check_live(
     db_url: str, worker: horsies.Worker | None = None, definitions: horsies.Definitions = DEFINITIONS
-) -> horsies.LiveCheckOutcome:
+) -> horsies.sets.LiveCheckOutcome:
     runtime = await open_runtime(definitions, db_url)
     async with runtime:
         created = horsies.AsyncHorsies.create(definitions, database=horsies.Database(url=db_url), worker=worker)

@@ -10,6 +10,8 @@ import psycopg
 import pytest
 
 import horsies
+
+import horsies.sets
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
@@ -86,7 +88,7 @@ async def check_refused_step(
     """The call of step `number` ended FAILED with no run, and its outcome is the refusal."""
     # SAFETY: the definition is a task, durable function or graph; each overload of app.step returns the step state of that definition kind, and all step states carry facts and an outcome
     found = cast(
-        'horsies.DurableStepReadOutcome[horsies.StepState[object, object, object]]',
+        'horsies.sets.DurableStepReadOutcome[horsies.StepState[object, object, object]]',
         await app.step(run, number, definition),  # pyright: ignore[reportCallIssue, reportArgumentType]  # SAFETY: the definition is a task, durable function or graph; each overload of app.step returns the step state of that definition kind, and all step states carry facts and an outcome
     )
     # guarantee: D20p
@@ -98,7 +100,6 @@ async def check_refused_step(
     assert isinstance(facts, horsies.StepEnded), facts
     # guarantee: W10
     assert facts.run == horsies.StepHasNoRun(), facts
-    # guarantee: S14
     assert facts.end is horsies.RunEndKind.FAILED, facts
     assert is_refused_call(found.value.outcome), found.value.outcome
     assert isinstance(found.value.outcome, horsies.NotCompleted) and isinstance(found.value.outcome.reason, horsies.BuiltInFailure)

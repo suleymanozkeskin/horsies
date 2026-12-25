@@ -1,4 +1,4 @@
-"""Writes horsies/_outcomes.py, horsies/_codes.py and the two modules of the caller transaction sets from the spec stubs.
+"""Writes horsies/_outcomes.py, horsies/_codes.py and horsies/_transaction_outcomes.py from the spec stubs.
 
 The stubs name every outcome class as properties plus `__match_args__`. This tool turns each of them into a frozen
 dataclass with the same fields, and copies the type aliases and enums unchanged. The methods that carry behaviour
@@ -367,8 +367,6 @@ def main(argv: list[str]) -> int:
     outcomes = render_module(stubs / '_outcomes.pyi', header, RUNTIME_IMPORTS_OUTCOMES)
     codes_imports = 'from __future__ import annotations\n\nfrom enum import StrEnum\nfrom typing import TYPE_CHECKING, Literal\n'
     codes = render_module(stubs / '_codes.pyi', header, codes_imports)
-    alias_imports = 'from __future__ import annotations\n\nfrom typing import TYPE_CHECKING, Literal\n'
-    transaction_codes = render_module(stubs / '_transaction_codes.pyi', header, alias_imports)
     # The stub has the same line: `_SignalTarget` and `_RerunSource` are parts of the outcomes that no module exports.
     private_parts = header + '# pyright: reportPrivateUsage=false\n'
     transaction_outcomes = render_module(stubs / '_transaction_outcomes.pyi', private_parts, 'from __future__ import annotations\n\nfrom typing import TYPE_CHECKING\n')
@@ -381,11 +379,10 @@ def main(argv: list[str]) -> int:
     (package / '_reasons.py').write_text(reasons)
     (package / '_outcomes.py').write_text(outcomes + runtime_names_of_aliases(outcomes, ('_reasons', '_codes'), ('_app', '_context', '_errors', '_runs')))
     (package / '_codes.py').write_text(codes + runtime_names_of_aliases(codes, ('_reasons',)))
-    (package / '_transaction_codes.py').write_text(transaction_codes + runtime_names_of_aliases(transaction_codes, ('_reasons',)))
     (package / '_transaction_outcomes.py').write_text(
-        transaction_outcomes + runtime_names_of_aliases(transaction_outcomes, ('_reasons', '_transaction_codes', '_outcomes'))
+        transaction_outcomes + runtime_names_of_aliases(transaction_outcomes, ('_reasons', '_codes', '_outcomes'))
     )
-    for name in ('_reasons.py', '_outcomes.py', '_codes.py', '_transaction_codes.py', '_transaction_outcomes.py'):
+    for name in ('_reasons.py', '_outcomes.py', '_codes.py', '_transaction_outcomes.py'):
         doc_texts.apply_texts(package / name, stubs)
     return 0
 

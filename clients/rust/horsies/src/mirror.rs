@@ -2647,8 +2647,8 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         ReasonCode::ItemLimitReached => Some(horsies_core::refusal::RefusalCode::ItemLimitReached),
         ReasonCode::EndJoinNotMet => None,
         ReasonCode::NodeSkipped => None,
-        ReasonCode::ChildStepReleased => {
-            Some(horsies_core::refusal::RefusalCode::ChildStepReleased)
+        ReasonCode::ChildStepKeptRunning => {
+            Some(horsies_core::refusal::RefusalCode::ChildStepKeptRunning)
         }
         ReasonCode::DatabaseUnreachable => {
             Some(horsies_core::refusal::RefusalCode::DatabaseUnreachable)
@@ -3694,8 +3694,8 @@ pub(crate) fn reason_code_of_core(value: horsies_core::refusal::RefusalCode) -> 
         horsies_core::refusal::RefusalCode::FeedReaderNotRegistered => {
             Some(ReasonCode::FeedReaderNotRegistered)
         }
-        horsies_core::refusal::RefusalCode::ChildStepReleased => {
-            Some(ReasonCode::ChildStepReleased)
+        horsies_core::refusal::RefusalCode::ChildStepKeptRunning => {
+            Some(ReasonCode::ChildStepKeptRunning)
         }
         horsies_core::refusal::RefusalCode::OutcomeUnknown => None,
         horsies_core::refusal::RefusalCode::OutcomeUnknownCallAgain => None,

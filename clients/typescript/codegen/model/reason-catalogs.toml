@@ -232,7 +232,7 @@ members = [
   "ITEM_LIMIT_REACHED",
   "END_JOIN_NOT_MET",
   "NODE_SKIPPED",
-  "CHILD_STEP_RELEASED",
+  "CHILD_STEP_KEPT_RUNNING",
 ]
 
 [catalog.BuiltInCode]

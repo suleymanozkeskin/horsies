@@ -7,9 +7,12 @@ use std::time::Duration;
 
 use horsies::{
     AttemptEnd, AttemptEnded, AttemptFacts, BlockingTask, CancelScope, KeyedSendOutcome, Once,
-    OutputWaitAnswer, PublishedReadAnswer, ReadReason, RunEndKind, SendInvalid, SendOutcome,
-    SendReason, StartBy, Task, TaskRunEndCancel, TaskRunEndDeadline, TaskRunEndFailure,
-    TaskRunQueue, TaskRunState, Timestamp, WaitAnswer, WaitError,
+    OutputWaitAnswer, PublishedReadAnswer, RunEndKind, SendOutcome, StartBy, Task, TaskRunQueue,
+    TaskRunState, Timestamp, WaitAnswer, WaitError,
+    sets::{
+        ReadReason, SendInvalid, SendReason, TaskRunEndCancel, TaskRunEndDeadline,
+        TaskRunEndFailure,
+    },
 };
 use horsies_test_worker::harness::{
     Must, Suite, cancelled, deadline_passed, failed, succeeded, system_failure, wait_running,

@@ -20,8 +20,6 @@ from horsies import (
     RerunOf,
     RunEnded,
     RunningSteps,
-    UnblockOutcome,
-    WorkflowCommandOutcome,
     WorkflowRunId,
     WorkflowRunOpen,
     WorkflowRunPaused,
@@ -29,6 +27,7 @@ from horsies import (
     WorkflowRunQuarantinedWhilePaused,
     WorkflowRunState,
 )
+from horsies.sets import UnblockOutcome, WorkflowCommandOutcome
 
 from .claim_graph import process_insurance_claim
 from .domain import (

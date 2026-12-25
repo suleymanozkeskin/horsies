@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use horsies::{
-    Client, GraphRunEndReason, Origin, RunEndKind, RunId, SignalDelivery, SignalOutcome,
-    StartOutcome, StepError, StepKind, WaitError, WorkerEntry, WorkerStateCode,
+    Client, Origin, RunEndKind, RunId, SignalDelivery, SignalOutcome, StartOutcome, StepError,
+    StepKind, WaitError, WorkerEntry, WorkerStateCode, sets::GraphRunEndReason,
 };
 use horsies_e2e::harness::{
     Scenario, WORKER_BOOT_BOUND, WorkerExit, live_worker_id, producer, wait_until, when_range_open,

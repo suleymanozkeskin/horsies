@@ -1,10 +1,11 @@
 //! Scenario CTL-05: the claims desk, a paused durable run that keeps taking facts.
 
 use horsies::{
-    ChildProcessFacts, ChildProcessState, Client, CommandOutcome, DurableRunEndReason, HistoryRow,
-    PauseReason, RunEndKind, RunId, RunningSteps, SignalDelivery, SignalOutcome, StartOutcome,
-    StateChangeCause, StepFacts, StepKind, StepStateCode, WaitError, WorkerEntry, WorkerStateCode,
-    WorkflowRef, WorkflowRunEndCancel, WorkflowRunEndDeadline, WorkflowRunEvent, WorkflowRunState,
+    ChildProcessFacts, ChildProcessState, Client, CommandOutcome, HistoryRow, PauseReason,
+    RunEndKind, RunId, RunningSteps, SignalDelivery, SignalOutcome, StartOutcome, StateChangeCause,
+    StepFacts, StepKind, StepStateCode, WaitError, WorkerEntry, WorkerStateCode, WorkflowRef,
+    WorkflowRunEvent, WorkflowRunState,
+    sets::{DurableRunEndReason, WorkflowRunEndCancel, WorkflowRunEndDeadline},
 };
 use horsies_e2e::harness::{
     Scenario, live_worker_id, producer, wait_for_workers, wait_until, when_range_open,
@@ -778,7 +779,9 @@ async fn ctl_05_a_signal_and_a_cancel_are_ordered_by_the_run_lock() {
     assert!(
         matches!(
             &refused,
-            SignalOutcome::NotSignaled(horsies::SignalReason::SignalRefusedWorkflowRunEnding(_))
+            SignalOutcome::NotSignaled(
+                horsies::sets::SignalReason::SignalRefusedWorkflowRunEnding(_)
+            )
         ),
         "the cancel held the lock first: {refused:?}"
     );

@@ -376,7 +376,7 @@ pub mod controls {
                 StepRun::StepHasRun(made) => Some((&made.run, step.state())),
                 StepRun::StepHasNoRun => None,
             },
-            StepFacts::Open(_) | StepFacts::Skipped(_) | StepFacts::Released(_) => None,
+            StepFacts::Open(_) | StepFacts::Skipped(_) | StepFacts::KeptRunning(_) => None,
         }
     }
 

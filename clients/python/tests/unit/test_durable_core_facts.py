@@ -1,4 +1,4 @@
-"""Unit tests for the facts that the core gives a durable body: a released step, a failed run's ended fact,
+"""Unit tests for the facts that the core gives a durable body: a kept step, a failed run's ended fact,
 and the workflow that `new_segment` continues."""
 
 from __future__ import annotations
@@ -12,26 +12,26 @@ from typing import Any, Literal, Never, cast
 import pytest
 
 import horsies
-from horsies import ChildStepReleased, HorsiesDefect, NameKind, NotCompleted, RunOfAnotherDefinition, WorkflowRunId
+from horsies import ChildStepKeptRunning, HorsiesDefect, NameKind, NotCompleted, RunOfAnotherDefinition, WorkflowRunId
 from horsies._catalog import wire_context as wc
 from horsies.core.durable import DurableContextEngine, decode_step_outcome_fields
 # SAFETY: the test pins the private result helper `_ended_failure_of`; no public name exposes it
 from horsies.core.durable import _ended_failure_of
 
-RELEASED_AT = datetime(2026, 12, 15, 12, 0, 0, 1, tzinfo=timezone.utc)
+PARENT_ENDED_AT = datetime(2026, 12, 15, 12, 0, 0, 1, tzinfo=timezone.utc)
 
 
 def test_a_released_step_answer_decodes_to_its_child_run_and_its_release_time() -> None:
     child = uuid.uuid4()
-    answer = wc.CtxRunChildAnsReleased(child_run=child, released_at=RELEASED_AT)
+    answer = wc.CtxRunChildAnsKeptRunning(child_run=child, parent_ended_at=PARENT_ENDED_AT)
     decoded = decode_step_outcome_fields(answer, ok_type=object, error_map={})
     assert isinstance(decoded, NotCompleted)
-    # SAFETY: the decoded released outcome is `NotCompleted` with a `ChildStepReleased` reason; the test checks its fields
-    decoded_not = cast('NotCompleted[ChildStepReleased]', decoded)
-    assert isinstance(decoded_not.reason, ChildStepReleased)
+    # SAFETY: the decoded released outcome is `NotCompleted` with a `ChildStepKeptRunning` reason; the test checks its fields
+    decoded_not = cast('NotCompleted[ChildStepKeptRunning]', decoded)
+    assert isinstance(decoded_not.reason, ChildStepKeptRunning)
     reason = decoded_not.reason
     assert reason.child == WorkflowRunId(child)
-    assert reason.released_at == RELEASED_AT
+    assert reason.parent_ended_at == PARENT_ENDED_AT
 
 
 def test_a_failed_run_with_a_given_message_gives_its_code_and_its_text() -> None:

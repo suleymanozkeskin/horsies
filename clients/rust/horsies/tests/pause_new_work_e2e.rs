@@ -8,8 +8,8 @@ use std::time::Duration;
 use horsies::{
     Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionSpec, Execution, NoError,
     PageRequest, PauseReason, Queue, Retention, Retry, RunFilter, RunStop, RunSummary, StepKind,
-    Task, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, WorkflowContext,
-    WorkflowRunState,
+    Task, TaskSpec, TestRuntime, TestSettings, WaitAnswer, WorkflowContext, WorkflowRunState,
+    sets::TestRuntimeReason,
 };
 
 #[path = "support/psql.rs"]

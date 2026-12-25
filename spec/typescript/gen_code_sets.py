@@ -1,20 +1,16 @@
-"""Writes the generated part of horsies.d.ts and of sets.d.ts: the exact code sets of each call, from the profiles of the
-model.
+"""Writes the generated part of sets.d.ts: the exact code sets of each call, from the profiles of the model.
 
-It reads `../model/catalog.toml` and replaces the part of each file that starts at the line of the section header
+It reads `../model/catalog.toml` and replaces the part of the file that starts at the line of the section header
 (the line before "The exact code sets of each call") with the aliases of every profile. Run from this folder:
 `python3 -I gen_code_sets.py`. Exit 0: written. Exit 1: the model has a profile cycle or an unknown class.
-`python3 -I gen_code_sets.py --check` writes nothing. Exit 0: the files hold the generated part. Exit 1: one differs.
+`python3 -I gen_code_sets.py --check` writes nothing. Exit 0: the file holds the generated part. Exit 1: it differs.
 """
 import sys, tomllib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 CATALOG = HERE.parent / "model" / "catalog.toml"
-SURFACE = HERE / "horsies.d.ts"
-# The module of the caller transaction sets: the profiles of `[sets_module]` in `../model/set-names.toml`.
-SETS_SURFACE = HERE / "sets.d.ts"
-SETS_PROFILES = frozenset(tomllib.loads((HERE.parent / "model" / "set-names.toml").read_text())["sets_module"]["profile"])
+SURFACE = HERE / "sets.d.ts"
 HEADER = "// The exact code sets of each call"
 
 # The suffix of each code-set alias: the same names as the Python projection (`python/horsies/_codes.pyi`).
@@ -89,7 +85,7 @@ def profiles_with_a_returned_outcome(model: Path) -> set[str]:
                 names.update(entry["codes"])
     return names
 
-def generate(path, in_sets_module: bool):
+def generate(path):
     data = tomllib.load(open(path, "rb"))
     families = data["family"]
     profiles = data["profile"]
@@ -102,8 +98,6 @@ def generate(path, in_sets_module: bool):
     out.append("// A coded reason class with no code is not in the reason set of a call that uses the profile.")
     out.append("// =====================================================================================================================")
     for name in profiles:
-        if (name in SETS_PROFILES) != in_sets_module:
-            continue
         sets = expand(profiles, families, name)
         P = pascal(name)
         out.append("")
@@ -133,7 +127,7 @@ def generate(path, in_sets_module: bool):
             out.append(f"export type {P}TransactionFailure = CallerTransactionFailed<{P}CallerCause>;")
     return "\n".join(out)
 
-def write_surface(surface: Path, in_sets_module: bool, check_only: bool) -> int:
+def write_surface(surface: Path, check_only: bool) -> int:
     """Writes the generated part of `surface`, or compares it. 0: written, or equal. 1: no single part, or it differs."""
     text = surface.read_text()
     lines = text.split("\n")
@@ -142,7 +136,7 @@ def write_surface(surface: Path, in_sets_module: bool, check_only: bool) -> int:
         print(f"expected one generated section in {surface.name}, found {len(starts)}")
         return 1
     head = "\n".join(lines[: starts[0] - 1])
-    wanted = head + "\n" + generate(CATALOG, in_sets_module) + "\n\nexport {};\n"
+    wanted = head + "\n" + generate(CATALOG) + "\n\nexport {};\n"
     if check_only:
         if wanted == text:
             print(f"{surface.name} holds the code sets of {CATALOG.name}")
@@ -159,8 +153,7 @@ def main():
     if sys.argv[1:] not in ([], ["--check"]):
         print("usage: gen_code_sets.py [--check]")
         return 2
-    results = [write_surface(SURFACE, False, check_only), write_surface(SETS_SURFACE, True, check_only)]
-    return max(results)
+    return write_surface(SURFACE, check_only)
 
 
 if __name__ == "__main__":

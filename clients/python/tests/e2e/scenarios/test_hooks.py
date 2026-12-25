@@ -9,6 +9,8 @@ from typing import Any, Final, cast
 import pytest
 
 import horsies
+
+import horsies.sets
 from tests.e2e.scenarios.helpers_feed import feed_since, watch_feed
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
@@ -100,7 +102,7 @@ async def node_step_number(
 ) -> int:
     # SAFETY: the definition is a task, durable function or graph; each overload of app.step returns the step state of that definition kind, and all step states carry facts
     read = cast(
-        'horsies.GraphStepReadOutcome[horsies.StepState[object, object, object]] | horsies.DurableStepReadOutcome[horsies.StepState[object, object, object]]',
+        'horsies.sets.GraphStepReadOutcome[horsies.StepState[object, object, object]] | horsies.sets.DurableStepReadOutcome[horsies.StepState[object, object, object]]',
         await app.step(run, node, definition),  # pyright: ignore[reportCallIssue, reportArgumentType]  # SAFETY: the definition is a task, durable function or graph; each overload of app.step returns the step state of that definition kind, and all step states carry facts
     )
     assert isinstance(read, horsies.Found), read

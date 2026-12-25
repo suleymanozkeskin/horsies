@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
 import * as H from "../../../horsies/src/index.ts";
+import type * as horsiesSets from "../../../horsies/src/sets.ts";
 
 import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
@@ -550,7 +551,7 @@ describe("ADP-24 the feature surface", () => {
 
           const bad = quarantined.run;
 
-          let change: H.Seen<H.WorkflowRunFacts> | H.NoChangeYet | H.NotRead<H.TokenChangeWaitReason> =
+          let change: H.Seen<H.WorkflowRunFacts> | H.NoChangeYet | H.NotRead<horsiesSets.TokenChangeWaitReason> =
 
             await app.waitChange(bad, { maxWait: BOUND });
 

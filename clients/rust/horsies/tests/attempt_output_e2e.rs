@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use horsies::{
     Attempt, AttemptStop, Definitions, Execution, NoError, OutputWaitAnswer, Retry, SendOutcome,
-    Task, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer,
+    Task, TaskSpec, TestRuntime, TestSettings, WaitAnswer, sets::TestRuntimeReason,
 };
 use horsies_test_support::database::TestDatabase;
 use serde::{Deserialize, Serialize};

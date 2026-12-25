@@ -6,8 +6,8 @@
 use std::collections::BTreeSet;
 
 use horsies::{
-    Client, HeldAnswer, HeldCall, HorsiesError, Reason, ReasonCode, RunRef, TaskRunEndReason,
-    TaskRunRef, WaitAnswer, WaitError,
+    Client, HeldAnswer, HeldCall, HorsiesError, Reason, ReasonCode, RunRef, TaskRunRef, WaitAnswer,
+    WaitError, sets::TaskRunEndReason,
 };
 use sysinfo::{Pid, ProcessesToUpdate, System};
 

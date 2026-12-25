@@ -27,8 +27,8 @@ use horsies::{
     Execution, FirstOf1, Graph, GraphBuilder, GraphCall, GraphEnd, GraphRunRef, GraphSpec,
     HorsiesError, KeyedSent, MatchKeyRequired, NoError, Once, Origin, PublishedValue, QuarantineId,
     RequestEndOutcome, RunStop, RunningSteps, Signal, StartOutcome, StepError, Task, TaskCall,
-    TaskRunEndReason, TaskRunRef, TaskSpec, VersionMoveOutcome, Worker, WorkflowContext,
-    WorkflowRunId,
+    TaskRunRef, TaskSpec, VersionMoveOutcome, Worker, WorkflowContext, WorkflowRunId,
+    sets::TaskRunEndReason,
 };
 use serde::{Deserialize, Serialize};
 

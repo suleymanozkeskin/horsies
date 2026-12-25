@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use horsies::{
     ChangeOf, Definitions, DurableFunction, DurableFunctionSpec, DurableRunRef, Execution,
-    FirstOf1, NoError, RefFact, ReplyAnswer, Retention, RunStop, Signal, TestRuntime,
-    TestRuntimeReason, TestSettings, WaitAnswer, WorkflowContext, WorkflowRunId,
+    FirstOf1, NoError, RefFact, ReplyAnswer, Retention, RunStop, Signal, TestRuntime, TestSettings,
+    WaitAnswer, WorkflowContext, WorkflowRunId, sets::TestRuntimeReason,
 };
 
 const DAY: Duration = Duration::from_secs(86_400);

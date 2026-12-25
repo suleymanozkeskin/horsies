@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use horsies::{
     AttemptFacts, CommandOutcome, Reason, RunEndKind, RunningSteps, SendOutcome, SignalDelivery,
-    SignalOutcome, SignalReason, StartOutcome, StepError, StepFacts, StepKind, StepStateCode,
-    WaitAnswer, WaitError, WorkflowRef, WorkflowRunEvent,
+    SignalOutcome, StartOutcome, StepError, StepFacts, StepKind, StepStateCode, WaitAnswer,
+    WaitError, WorkflowRef, WorkflowRunEvent, sets::SignalReason,
 };
 use horsies_e2e::harness::{
     Scenario, live_worker_id, producer, wait_for_workers, wait_until, when_range_open,

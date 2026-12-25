@@ -13,8 +13,8 @@ use horsies::{
     CallerTransaction, DatabaseStatementFailed, DatabaseStepSpec, DatabaseStepStop,
     DatabaseStepTask, Definitions, DurableFunction, DurableFunctionSpec, Execution, HorsiesError,
     NoError, Retry, RunDeadline, RunStop, SqlValue, StartOutcome, StatementFailureCause,
-    StatementRefusalCode, StepEndReason, StepError, TestRuntime, TestRuntimeReason, TestSettings,
-    WaitAnswer, WorkflowContext,
+    StatementRefusalCode, StepError, TestRuntime, TestSettings, WaitAnswer, WorkflowContext,
+    sets::{StepEndReason, TestRuntimeReason},
 };
 use horsies_test_support::database::TestDatabase;
 use serde::{Deserialize, Serialize};

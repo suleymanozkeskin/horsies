@@ -29,7 +29,7 @@ async fn wait_body(url: &str, body: &str, key: &str, what: &str) {
 async fn read_publish<W: WorkflowRef<Step = String>>(
     app: &Client,
     run: &W,
-) -> StepState<Result<i64, horsies::StepError<horsies::NoError, horsies::NodeEndReason>>> {
+) -> StepState<Result<i64, horsies::StepError<horsies::NoError, horsies::sets::NodeEndReason>>> {
     app.step(run, "publish".to_owned(), program::produce_definition())
         .await
         .unwrap_or_else(|reason| panic!("node publish: {reason}"))

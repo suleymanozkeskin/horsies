@@ -11,6 +11,8 @@ from typing import Never
 import pytest
 
 import horsies
+
+import horsies.sets
 from tests.flow_support import open_runtime, run_idle
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -165,7 +167,7 @@ DEFINITIONS = horsies.Definitions(
 
 async def _output_of[In](
     runtime: horsies.TestRuntime, body: horsies.DurableFunction[In, str, Never], value: In
-) -> horsies.DurableWaitOutcome[str, Never]:
+) -> horsies.sets.DurableWaitOutcome[str, Never]:
     started = await runtime.app.start(body, value)
     assert isinstance(started, horsies.Started), started
     await run_idle(runtime)

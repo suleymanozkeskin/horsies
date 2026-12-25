@@ -13,11 +13,13 @@ use horsies::{
     Client, CommandOutcome, DatabaseStepSpec, DatabaseStepStop, DatabaseStepTask, Definitions,
     DurableFunction, DurableFunctionSpec, DurableRunRef, EndRequestAnswer, Execution, FirstOf1,
     Graph, GraphBuilder, GraphEnd, GraphRunRef, GraphSpec, HeldAnswer, NameKind, NamedTarget,
-    NoError, PageRequest, PublishedValue, RecordedRequestEndReason, RecordedVersionMoveReason,
-    RequestEndOutcome, RequestEndReason, Retention, Retry, RunStop, RunningSteps, Signal,
-    SignalOutcome, StartOutcome, Task, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings,
-    Value, VersionMoveOutcome, VersionMoveReason, VersionMoveRecorded, WaitAnswer, WorkflowContext,
-    WorkflowRunId,
+    NoError, PageRequest, PublishedValue, RequestEndOutcome, Retention, Retry, RunStop,
+    RunningSteps, Signal, SignalOutcome, StartOutcome, Task, TaskSpec, TestRuntime, TestSettings,
+    Value, VersionMoveOutcome, VersionMoveRecorded, WaitAnswer, WorkflowContext, WorkflowRunId,
+    sets::{
+        RecordedRequestEndReason, RecordedVersionMoveReason, RequestEndReason, TestRuntimeReason,
+        VersionMoveReason,
+    },
 };
 use horsies_test_support::database::TestDatabase;
 

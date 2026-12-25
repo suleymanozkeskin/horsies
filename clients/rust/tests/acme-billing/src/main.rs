@@ -3,7 +3,10 @@
 use std::process::ExitCode;
 
 use billing::app::create_worker_app;
-use horsies::{Client, DeployError, ReplayAnswer, ServeDeploy, ServeReason};
+use horsies::{
+    Client, DeployError, ReplayAnswer,
+    sets::{ServeDeploy, ServeReason},
+};
 
 const REPLAY_MAX_RUNS: u32 = 1_000_000;
 const EXIT_STOPPED: u8 = 0;

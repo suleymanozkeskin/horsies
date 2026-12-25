@@ -9,11 +9,11 @@
 //! its gate before the parent returns. The gated bodies end at the first stop request.
 
 use horsies::{
-    AllOf, Attempt, AttemptStop, ChildAtParentEnd, DefinitionRef, Definitions,
-    DurableChildEndReason, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
-    DurableRunRef, EndHook, Execution, Graph, GraphBuilder, GraphChildEndReason, GraphEnd,
-    GraphRunRef, GraphSpec, NoError, RunStop, StepEnd, StepEndHookInput, StopRequestAnswer, Task,
-    TaskRunRef, TaskSpec, Worker, WorkflowContext,
+    AllOf, Attempt, AttemptStop, ChildAtParentEnd, DefinitionRef, Definitions, DurableFunction,
+    DurableFunctionCall, DurableFunctionSpec, DurableRunRef, EndHook, Execution, Graph,
+    GraphBuilder, GraphEnd, GraphRunRef, GraphSpec, NoError, RunStop, StepEnd, StepEndHookInput,
+    StopRequestAnswer, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext,
+    sets::{DurableChildEndReason, GraphChildEndReason},
 };
 use serde::{Deserialize, Serialize};
 
@@ -59,7 +59,7 @@ pub fn gate_name(stage: &str, label: &str) -> String {
 
 /// The business key of one step end hook run: the step of the parent and the child that it released.
 pub fn hook_key(step: u32, child: &str) -> String {
-    format!("{step}|CHILD_RELEASED|{child}")
+    format!("{step}|CHILD_KEPT_RUNNING|{child}")
 }
 
 fn ledger_defect(body: &str, key: &str, error: &LedgerError) -> ! {
@@ -104,7 +104,7 @@ async fn run_hook<N: std::fmt::Debug>(
     input: StepEndHookInput<Label, Done, NoError, N>,
 ) -> Result<HookDone, AttemptStop<NoError>> {
     let child = match input.end {
-        StepEnd::ChildReleased { child, .. } => child,
+        StepEnd::ChildKeptRunning { child, .. } => child,
         other => panic!("cmp06_record_child_end: a step that was not released: {other:?}"),
     };
     let key = hook_key(input.step, &child.to_string());

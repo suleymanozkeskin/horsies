@@ -21,6 +21,8 @@ from datetime import timedelta
 from typing import Any, Final
 
 import horsies
+
+import horsies.sets
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import BODY_TIMEOUT, Mode, facts_of, mixed_worker, worker_app
 from tests.e2e.scenarios.programs.gated import Done, Label, gate_name, gated_task
@@ -58,8 +60,8 @@ class StepIn:
 @dataclass(frozen=True)
 class AfterIn:
     chain_id: str
-    c: horsies.NodeOutcome[Done, Any]
-    d: horsies.NodeOutcome[Done, Any]
+    c: horsies.sets.NodeOutcome[Done, Any]
+    d: horsies.sets.NodeOutcome[Done, Any]
 
 
 @dataclass(frozen=True)

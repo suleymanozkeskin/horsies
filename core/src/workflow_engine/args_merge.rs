@@ -47,8 +47,8 @@ pub const NODE_SKIPPED_CODE: &str = "NODE_SKIPPED";
 /// Outcome sentinel code for a cancelled upstream graph step.
 pub const STEP_CANCELLED_CODE: &str = "STEP_CANCELLED";
 
-/// Outcome sentinel code for a released child workflow step (`ChildStepReleased`).
-pub const CHILD_STEP_RELEASED_CODE: &str = "CHILD_STEP_RELEASED";
+/// Outcome sentinel code for a kept child workflow step (`ChildStepKeptRunning`).
+pub const CHILD_STEP_KEPT_RUNNING_CODE: &str = "CHILD_STEP_KEPT_RUNNING";
 
 /// JSON whitespace bytes per RFC 8259.
 const JSON_WHITESPACE: [char; 4] = [' ', '\t', '\n', '\r'];
@@ -446,13 +446,13 @@ pub enum UpstreamStepOutcome {
         cancel_cause: Option<CancelCause>,
         deadline_cause: Option<DeadlineCause>,
     },
-    /// Upstream child workflow step was released (`ChildStepReleased`): the
+    /// Upstream child workflow step was released (`ChildStepKeptRunning`): the
     /// parent ended and the child run keeps running.
-    Released {
+    KeptRunning {
         node_id: String,
         step_seq: i32,
         child_run: Uuid,
-        released_at: DateTime<Utc>,
+        parent_ended_at: DateTime<Utc>,
     },
     /// Upstream join member has not ended yet at `input_rank_bound`.
     NotEnded { node_id: String, step_seq: i32 },
@@ -759,7 +759,7 @@ fn succeeded_source<'outcomes>(
         UpstreamStepOutcome::Failed { .. }
         | UpstreamStepOutcome::Skipped { .. }
         | UpstreamStepOutcome::Cancelled { .. }
-        | UpstreamStepOutcome::Released { .. }
+        | UpstreamStepOutcome::KeptRunning { .. }
         | UpstreamStepOutcome::NotEnded { .. } => Err(ArgsMergeError::ValueBindingNotSucceeded {
             field: field.to_owned(),
             source_step_seq,
@@ -964,24 +964,24 @@ fn write_plain_outcome_json(
             write_ended_facts_json(out, *ended_at, *cancel_cause, *deadline_cause);
             out.push(b'}');
         }
-        UpstreamStepOutcome::Released {
+        UpstreamStepOutcome::KeptRunning {
             node_id,
             step_seq,
             child_run,
-            released_at,
+            parent_ended_at,
         } => {
-            out.extend_from_slice(br#"{"kind":"released","code":"#);
-            write_json_string(out, CHILD_STEP_RELEASED_CODE);
+            out.extend_from_slice(br#"{"kind":"kept_running","code":"#);
+            write_json_string(out, CHILD_STEP_KEPT_RUNNING_CODE);
             out.extend_from_slice(br#","node_id":"#);
             write_json_string(out, node_id);
             out.extend_from_slice(br#","step_seq":"#);
             out.extend_from_slice(step_seq.to_string().as_bytes());
             out.extend_from_slice(br#","child_run":"#);
             write_json_string(out, &child_run.to_string());
-            out.extend_from_slice(br#","released_at":"#);
+            out.extend_from_slice(br#","parent_ended_at":"#);
             write_json_string(
                 out,
-                &released_at.to_rfc3339_opts(SecondsFormat::Micros, true),
+                &parent_ended_at.to_rfc3339_opts(SecondsFormat::Micros, true),
             );
             out.push(b'}');
         }
@@ -1521,15 +1521,15 @@ mod tests {
 
     #[test]
     fn a_released_node_outcome_carries_its_child_run_and_release_time() {
-        let released_at = DateTime::from_timestamp_micros(1_700_000_003_000_007).expect("time");
+        let parent_ended_at = DateTime::from_timestamp_micros(1_700_000_003_000_007).expect("time");
         let child_run = Uuid::from_u128(0x5eed);
         let outcomes = HashMap::from([(
             1,
-            UpstreamStepOutcome::Released {
+            UpstreamStepOutcome::KeptRunning {
                 node_id: "child".to_owned(),
                 step_seq: 1,
                 child_run,
-                released_at,
+                parent_ended_at,
             },
         )]);
         let bindings = [NodeInputBinding::NodeOutcome {
@@ -1541,11 +1541,11 @@ mod tests {
             assemble_step_input(None, &bindings, &outcomes, 1_048_576, no_codec_encoding())
                 .unwrap();
         let parsed: serde_json::Value = serde_json::from_slice(&assembled[1..]).unwrap();
-        assert_eq!(parsed["child"]["kind"], "released");
+        assert_eq!(parsed["child"]["kind"], "kept_running");
         assert_eq!(parsed["child"]["child_run"], child_run.to_string());
         assert_eq!(
-            parsed["child"]["released_at"],
-            released_at.to_rfc3339_opts(SecondsFormat::Micros, true)
+            parsed["child"]["parent_ended_at"],
+            parent_ended_at.to_rfc3339_opts(SecondsFormat::Micros, true)
         );
     }
 

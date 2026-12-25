@@ -126,7 +126,7 @@ pub async fn step_run_id<W: WorkflowRef>(
                 StepRun::StepHasRun(made) => Some(made.run),
                 StepRun::StepHasNoRun => None,
             },
-            StepFacts::Skipped(_) | StepFacts::Released(_) => None,
+            StepFacts::Skipped(_) | StepFacts::KeptRunning(_) => None,
         };
     }
     None
@@ -166,7 +166,7 @@ pub fn event_kind(event: &WorkflowRunEvent) -> &'static str {
         WorkflowRunEvent::CommandApplied { .. } => "CommandApplied",
         WorkflowRunEvent::EndRequested { .. } => "EndRequested",
         WorkflowRunEvent::EndHookNotStarted { .. } => "EndHookNotStarted",
-        WorkflowRunEvent::ChildStepReleased { .. } => "ChildStepReleased",
+        WorkflowRunEvent::ChildStepKeptRunning { .. } => "ChildStepKeptRunning",
         WorkflowRunEvent::StepRecorded { .. } => "StepRecorded",
         WorkflowRunEvent::DuplicateInboxItemDropped { .. } => "DuplicateInboxItemDropped",
         WorkflowRunEvent::VersionMoved { .. } => "VersionMoved",
@@ -841,7 +841,7 @@ pub async fn check_signals_once<W: WorkflowRef>(
             | WorkflowRunEvent::CommandApplied { .. }
             | WorkflowRunEvent::EndRequested { .. }
             | WorkflowRunEvent::EndHookNotStarted { .. }
-            | WorkflowRunEvent::ChildStepReleased { .. }
+            | WorkflowRunEvent::ChildStepKeptRunning { .. }
             | WorkflowRunEvent::StepRecorded { .. }
             | WorkflowRunEvent::DuplicateInboxItemDropped { .. }
             | WorkflowRunEvent::VersionMoved { .. }
@@ -1054,7 +1054,7 @@ pub fn is_graph_step_end(state: StepStateCode) -> bool {
         | StepStateCode::Failed
         | StepStateCode::Skipped
         | StepStateCode::Cancelled
-        | StepStateCode::Released => true,
+        | StepStateCode::KeptRunning => true,
         StepStateCode::Pending | StepStateCode::Ready | StepStateCode::Started => false,
     }
 }
@@ -1127,11 +1127,11 @@ pub async fn check_graph_end_order<W: WorkflowRef>(app: &Client, run: &W) {
         }
         match &step {
             StepFacts::Open(_) => panic!("{subject} is open at the run end: {step}"),
-            StepFacts::Released(released) => {
+            StepFacts::KeptRunning(released) => {
                 assert!(
-                    released.released_at <= end_at,
+                    released.parent_ended_at <= end_at,
                     "{subject} released at {}, after the run end at {end_at}",
-                    released.released_at
+                    released.parent_ended_at
                 );
             }
             StepFacts::Ended(ended) => match ended.kind {
@@ -2069,7 +2069,7 @@ pub async fn step_was_completed<W, In, T, E>(
 where
     W: WorkflowRef,
     TaskRunRef<In, T, E>:
-        RunRef<StepOutcome = Result<T, horsies::StepError<E, horsies::NodeEndReason>>>,
+        RunRef<StepOutcome = Result<T, horsies::StepError<E, horsies::sets::NodeEndReason>>>,
 {
     match app.step(run, step, definition).await {
         Ok(found) => matches!(found.outcome, Some(Ok(_))),
@@ -2090,7 +2090,7 @@ pub async fn check_completed_iff_effect<W, In, T, E>(
 ) where
     W: WorkflowRef,
     TaskRunRef<In, T, E>:
-        RunRef<StepOutcome = Result<T, horsies::StepError<E, horsies::NodeEndReason>>>,
+        RunRef<StepOutcome = Result<T, horsies::StepError<E, horsies::sets::NodeEndReason>>>,
 {
     let completed = step_was_completed(app, run, step, definition).await;
     let applied = ledger_effects(url)

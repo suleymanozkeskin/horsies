@@ -48,6 +48,8 @@ from typing import Any, Final, Never, cast
 from zoneinfo import ZoneInfo
 
 import horsies
+
+import horsies.sets
 from tests import environment
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.helpers_g import worker_app_with_scheduler
@@ -183,13 +185,13 @@ async def _send_through_alias(
     task: horsies.Task[Label, Done, Never],
     value: Label,
     retention: horsies.Retention,
-) -> horsies.RecordedSendOutcome[horsies.TaskRunRef[Label, Done, Never]]:
+) -> horsies.sets.RecordedSendOutcome[horsies.TaskRunRef[Label, Done, Never]]:
     return await ctx_like.send(task, value, retention=retention)
 
 
 async def _run_step_with_hooks_through_alias(
     ctx_like: horsies.AsyncWorkflowContext, task: horsies.Task[Label, Done, Never], value: Label
-) -> horsies.StepOutcome[Done, Never]:
+) -> horsies.sets.StepOutcome[Done, Never]:
     return await ctx_like.run_step(task, value, end_hooks=(horsies.EndHook.task(program().sr_ghost_hook),))
 
 

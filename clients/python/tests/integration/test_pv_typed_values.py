@@ -16,6 +16,8 @@ import psycopg
 import pytest
 
 import horsies
+
+import horsies.sets
 from tests.flow_support import Num, open_runtime, run_idle
 from tests.outcome_support import system_failure_text
 from tests.ss_support import uuid_of
@@ -158,7 +160,7 @@ async def test_an_int_that_a_float_type_receives_is_stored_as_the_int_and_read_b
     assert ended == horsies.Completed(1.0) and isinstance(ended, horsies.Completed) and type(ended.value) is float
 
 
-async def _run_with_stored_input(db_url: str, call: TaskCall, stored_json: str) -> horsies.TaskWaitOutcome[object, object]:
+async def _run_with_stored_input(db_url: str, call: TaskCall, stored_json: str) -> horsies.sets.TaskWaitOutcome[object, object]:
     runtime = await _open(db_url)
     async with runtime:
         assert isinstance(await runtime.app.queues.pause('default', reason='hold'), horsies.Applied)

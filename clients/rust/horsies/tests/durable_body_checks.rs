@@ -7,8 +7,8 @@ use std::time::Duration;
 use horsies::{
     Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, Definitions, DurableFunction,
     DurableFunctionSpec, Execution, NoError, Patch, PublishedValue, Retry, RunDeadline, RunLimit,
-    RunStop, StepError, Task, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, WhenFull,
-    WorkflowContext,
+    RunStop, StepError, Task, TaskSpec, TestRuntime, TestSettings, WhenFull, WorkflowContext,
+    sets::TestRuntimeReason,
 };
 
 const PROGRESS: PublishedValue<u32> = PublishedValue::new("body_checks_progress");

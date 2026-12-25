@@ -40,18 +40,15 @@ Deferred = "Held"
 Repeated = "Repeat"
 
 [sets_module]
-# The sets that a program imports from the module of the sets (`horsies.sets`, `horsies/sets`, `horsies::sets`), and not
-# from the root: the sets with one of these places, the code sets of these profiles (`TxSendDeploy`), and the sets
-# that the caller transactions name by other words.
-place = ["Tx", "Outbox", "Held"]
-profile = [
-  "held_answer", "tx_send", "tx_begin_commit", "tx_keyed_send", "tx_batch_send", "tx_keyed_batch_send", "tx_start",
-  "tx_keyed_start", "tx_batch_start", "tx_signal", "tx_signal_or_start", "tx_rerun", "tx_keyed_rerun", "outbox_call",
+# A program imports the exact sets from the module of the sets (`horsies.sets`, `horsies/sets`, `horsies::sets`), and not
+# from the root. A set is a type whose name ends with `Outcome`, `Reason` or `Answer`, or as a code set (`SendDeploy`,
+# `SendFaults`, `StepEndCancel`). In Rust, the outcome and answer enums stay in the root: a program matches their variants.
+# `in_root`: the classes and codes that end with one of these words and are no set: a program matches or reads them.
+in_root = [
+  "FailedOutcome", "PauseReason", "QuarantineReason", "Reason", "ReplayCouldNotTestReason", "StatementAnswer",
 ]
-also = [
-  "HeldAnswerOutcome", "HeldAnswerPending", "HeldAnswerReadReason", "HeldNewRunReason", "HeldBatchReason",
-  "HeldKeyedBatchReason", "OutboxCallReason", "OutboxBatchReason",
-]
+# The sets with another last word.
+also = ["HeldAnswerPending"]
 
 # The set names that the rule of the order does not judge, with the reason. `names`: outcomes, reasons and answers.
 # `code_sets`: the first words of the code sets of a profile (`Serve`: `ServeDeploy`, `ServeInvalid`, ...). An entry that no
@@ -115,6 +112,7 @@ names = [
   "Reason", "NotSentReason", "NotStartedReason", "NotSignaledReason", "NotRerunReason", "NotAppliedReason",
   "MaybeReason", "QuarantineReason", "ReplayCouldNotTestReason", "EndRequestReason", "HeldCallReason",
   "SignalTargetReason", "SignalOrStartTargetReason", "WaitReadReason",
+  "RerunTaskTargetReason", "RerunWorkflowTargetReason", "RunCommandTargetReason",
 ]
 code_sets = []
 

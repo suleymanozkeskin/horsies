@@ -17,8 +17,8 @@ use horsies::{
     Definitions, DurableFunction, DurableFunctionSpec, EndHook, Execution, FirstOf1, Graph,
     GraphBuilder, GraphEnd, GraphSpec, HorsiesError, NoError, NodeOutcome, NodeOutcomeValue,
     PublishedValue, RunDeadline, RunEndHookInput, RunStop, Signal, StartOutcome, StepError, Task,
-    TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, WorkflowContext,
-    WorkflowRunState, blocking,
+    TaskSpec, TestRuntime, TestSettings, WaitAnswer, WorkflowContext, WorkflowRunState, blocking,
+    sets::TestRuntimeReason,
 };
 use horsies_test_support::database::TestDatabase;
 use serde::{Deserialize, Serialize};

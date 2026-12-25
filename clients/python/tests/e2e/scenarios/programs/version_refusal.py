@@ -12,6 +12,8 @@ from datetime import timedelta
 from typing import Final, Never
 
 import horsies
+
+import horsies.sets
 from tests.e2e.scenarios.programs.common import BODY_TIMEOUT, Mode, mixed_worker, worker_app
 
 WORKFLOW_DEADLINE: Final = timedelta(minutes=15)
@@ -51,7 +53,7 @@ def program() -> Program:
         return horsies.Ok(value)
 
     async def rest_of(
-        ctx: horsies.AsyncWorkflowContext, ran: horsies.StepOutcome[MoveIn, Never], value: MoveIn
+        ctx: horsies.AsyncWorkflowContext, ran: horsies.sets.StepOutcome[MoveIn, Never], value: MoveIn
     ) -> horsies.WorkflowResult[MoveIn]:
         if isinstance(ran, horsies.NotCompleted):
             return ran

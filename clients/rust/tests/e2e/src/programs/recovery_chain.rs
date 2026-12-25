@@ -9,8 +9,8 @@
 
 use horsies::{
     AllOf, Attempt, AttemptStop, Cap, Definitions, Execution, Graph, GraphBuilder, GraphCall,
-    GraphEnd, GraphRunRef, GraphSpec, NoError, NodeEndReason, NodeOutcome, NodeOutcomeValue,
-    NodeValue, Queue, Reason, Task, TaskRunRef, TaskSpec, Worker,
+    GraphEnd, GraphRunRef, GraphSpec, NoError, NodeOutcome, NodeOutcomeValue, NodeValue, Queue,
+    Reason, Task, TaskRunRef, TaskSpec, Worker, sets::NodeEndReason,
 };
 use serde::{Deserialize, Serialize};
 

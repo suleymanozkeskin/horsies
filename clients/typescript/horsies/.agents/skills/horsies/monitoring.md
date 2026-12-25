@@ -60,7 +60,7 @@ async function describe(app: Horsies, run: RunRefOf<typeof checkedJob>): Promise
 | `app.state(run)` | `FOUND` with a task state or a workflow state: state, origin, times, idempotency key, limit place, trace id; a task adds the start bound, the queue, the operation key and the priority; a workflow adds the deadline, `allowedCommands`, version, form, pending version move. |
 | `app.input(run)` | `FOUND` with the input, typed from the ref. |
 | `app.attempts(taskRun)` | `FOUND` with an array of attempts: `OPEN`, `RELEASED_AT_DRAIN` or `ENDED` (`end`, `endedHow`, exit facts). Every state and attempt has a `text` form (`ENDED FAILED`). |
-| `app.steps(workflowRun, { pageSize })` | `FOUND` with a page of step facts: `OPEN` (state `PENDING`, `READY`, `STARTED`), `ENDED`, `SKIPPED`, `RELEASED`. |
+| `app.steps(workflowRun, { pageSize })` | `FOUND` with a page of step facts: `OPEN` (state `PENDING`, `READY`, `STARTED`), `ENDED`, `SKIPPED`, `KEPT_RUNNING`. |
 | `app.step(durableRun, 1, task)` / `app.step(graphRun, "nodeId", task)` | One step of a durable function by number, or one node of a graph by id, typed by the definition. A step of another definition, or of none (a recorded value, a sleep), gives `STEP_OF_ANOTHER_DEFINITION`. A send step and a start step run no definition: `app.steps` gives the run that they made. |
 | `app.step(graphRun, "nodeId", signal)` | One signal wait node of a graph: `COMPLETED` with the payload, or the failure `SIGNAL_WAIT_TIMED_OUT`. |
 | `app.history(workflowRun, { pageSize })` | The events of a workflow run with UTC times, in order. A task run has no history call: read its attempts. |

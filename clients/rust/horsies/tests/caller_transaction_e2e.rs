@@ -9,11 +9,14 @@ use std::time::Duration;
 
 use horsies::sets::{TxBatchSendReason, TxSendReason};
 use horsies::{
-    AppDatabase, BatchItemRefused, BatchSendOutcome, BatchSendReason, CallerStatementCause,
-    CallerTransactionFailed, Client, Config, Database, Definitions, Execution, InvalidCallCode,
-    NoError, OutboxInstallDeploy, OutboxInstallInvalid, OutboxInstallOutcome, OutboxInstallReason,
-    Queue, RelayWake, Retention, Retry, Task, TaskSpec, TestRuntime, TestRuntimeReason,
+    AppDatabase, BatchItemRefused, BatchSendOutcome, CallerStatementCause, CallerTransactionFailed,
+    Client, Config, Database, Definitions, Execution, InvalidCallCode, NoError,
+    OutboxInstallOutcome, Queue, RelayWake, Retention, Retry, Task, TaskSpec, TestRuntime,
     TestSettings, WaitAnswer,
+    sets::{
+        BatchSendReason, OutboxInstallDeploy, OutboxInstallInvalid, OutboxInstallReason,
+        TestRuntimeReason,
+    },
 };
 
 #[path = "support/psql.rs"]

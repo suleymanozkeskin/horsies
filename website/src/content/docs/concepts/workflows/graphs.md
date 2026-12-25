@@ -31,7 +31,6 @@ from horsies import (
     Execution,
     GraphBuilder,
     GraphEnd,
-    NodeOutcome,
     NotCompleted,
     Ok,
     QuorumOf,
@@ -40,6 +39,7 @@ from horsies import (
     outcomes_of,
     values_of,
 )
+from horsies.sets import NodeOutcome
 
 
 @dataclass(frozen=True)
@@ -485,7 +485,7 @@ The end rule decides the result of the run.
 
 ## Reading a Run
 
-`app.steps(run, page_size=)` lists the nodes of a graph run with their states: `StepEnded(node, end)`, `StepSkipped(node)`, `StepOpen`, `StepReleased`. `app.step(run, "node_id", task)` reads one node by its id. `app.step(run, "node_id", SignalClass)` reads a signal wait node: its outcome is `Completed(payload)`, `NotCompleted(BuiltInFailure)` with `SIGNAL_WAIT_TIMED_OUT`, `NotCompleted(Cancelled)` when the run ended first, or `NotCompleted(NodeSkipped)`. A node of another definition, or of none (a sleep, a join), gives `NotRead(InvalidCall)` with the code `STEP_OF_ANOTHER_DEFINITION`. A read before the first wake-up built the graph gives `NotRead(GraphNotBuiltYet)`.
+`app.steps(run, page_size=)` lists the nodes of a graph run with their states: `StepEnded(node, end)`, `StepSkipped(node)`, `StepOpen`, `StepKeptRunning`. `app.step(run, "node_id", task)` reads one node by its id. `app.step(run, "node_id", SignalClass)` reads a signal wait node: its outcome is `Completed(payload)`, `NotCompleted(BuiltInFailure)` with `SIGNAL_WAIT_TIMED_OUT`, `NotCompleted(Cancelled)` when the run ended first, or `NotCompleted(NodeSkipped)`. A node of another definition, or of none (a sleep, a join), gives `NotRead(InvalidCall)` with the code `STEP_OF_ANOTHER_DEFINITION`. A read before the first wake-up built the graph gives `NotRead(GraphNotBuiltYet)`.
 
 ## Next Steps
 

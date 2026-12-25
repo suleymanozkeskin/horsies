@@ -1086,15 +1086,15 @@ impl<'de> serde::Deserialize<'de> for RunEndKind {
     }
 }
 
-/// How a workflow step ended, as its step end hook sees it: the run end kinds, or `ChildReleased` (the parent run
-/// ended and released the step's child run, which keeps running).
+/// How a workflow step ended, as its step end hook sees it: the run end kinds, or `ChildKeptRunning` (the parent run
+/// ended and left the step's child run, which keeps running).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StepEndKind {
     Completed,
     Failed,
     Cancelled,
     DeadlinePassed,
-    ChildReleased,
+    ChildKeptRunning,
 }
 
 /// Why a workflow run failed when its code returned no declared error, as a run end event names it.
@@ -1666,7 +1666,7 @@ pub enum StepStateCode {
     Failed,
     Skipped,
     Cancelled,
-    Released,
+    KeptRunning,
 }
 
 /// What a step of a workflow run is.
@@ -1693,18 +1693,18 @@ pub enum StepKind {
     RecordedCommand,
 }
 
-/// One step of a workflow run, with no decoded value: open, ended (its run ended), skipped (it ran no run) or released
+/// One step of a workflow run, with no decoded value: open, ended (its run ended), skipped (it ran no run) or kept running
 /// (a child step whose run keeps running).
 #[derive(Debug, Clone, PartialEq)]
 pub enum StepFacts {
     Open(StepOpen),
     Ended(StepEnded),
     Skipped(StepSkipped),
-    Released(StepReleased),
+    KeptRunning(StepKeptRunning),
 }
 
 impl fmt::Display for StepFacts {
-    /// The text form: `OPEN <state>`, `ENDED <state word of the end> <end>`, `SKIPPED` or `RELEASED` (`OPEN STARTED`,
+    /// The text form: `OPEN <state>`, `ENDED <state word of the end> <end>`, `SKIPPED` or `KEPT_RUNNING` (`OPEN STARTED`,
     /// `ENDED SUCCEEDED COMPLETED`).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -1716,7 +1716,7 @@ impl fmt::Display for StepFacts {
                 screaming(&format!("{:?}", ended.end)),
             ),
             Self::Skipped(_) => f.write_str("SKIPPED"),
-            Self::Released(_) => f.write_str("RELEASED"),
+            Self::KeptRunning(_) => f.write_str("KEPT_RUNNING"),
         }
     }
 }
@@ -1728,7 +1728,7 @@ impl StepFacts {
             Self::Open(step) => step.number,
             Self::Ended(step) => step.number,
             Self::Skipped(step) => step.number,
-            Self::Released(step) => step.number,
+            Self::KeptRunning(step) => step.number,
         }
     }
 
@@ -1738,7 +1738,7 @@ impl StepFacts {
             Self::Open(step) => step.node.as_deref(),
             Self::Ended(step) => step.node.as_deref(),
             Self::Skipped(step) => step.node.as_deref(),
-            Self::Released(step) => step.node.as_deref(),
+            Self::KeptRunning(step) => step.node.as_deref(),
         }
     }
 
@@ -1748,11 +1748,11 @@ impl StepFacts {
             Self::Open(step) => step.kind,
             Self::Ended(step) => step.kind,
             Self::Skipped(step) => step.kind,
-            Self::Released(step) => step.kind,
+            Self::KeptRunning(step) => step.kind,
         }
     }
 
-    /// Where the step is in its life, as a state word: the field of an open step, the one state of a skipped or released
+    /// Where the step is in its life, as a state word: the field of an open step, the one state of a skipped or kept
     /// step, and for an ended step the word of its end (`Completed` is `Succeeded`, `Cancelled` is `Cancelled`, every
     /// other end is `Failed`).
     pub fn state(&self) -> StepStateCode {
@@ -1760,7 +1760,7 @@ impl StepFacts {
             Self::Open(step) => step.state.into(),
             Self::Ended(step) => step_state_of_end(step.end),
             Self::Skipped(_) => StepStateCode::Skipped,
-            Self::Released(_) => StepStateCode::Released,
+            Self::KeptRunning(_) => StepStateCode::KeptRunning,
         }
     }
 
@@ -1770,15 +1770,15 @@ impl StepFacts {
             Self::Open(step) => step.recorded_at,
             Self::Ended(step) => step.recorded_at,
             Self::Skipped(step) => step.recorded_at,
-            Self::Released(step) => step.recorded_at,
+            Self::KeptRunning(step) => step.recorded_at,
         }
     }
 
-    /// When the step ended; `None` for a step that has not ended (open, skipped or released).
+    /// When the step ended; `None` for a step that has not ended (open, skipped or kept running).
     pub fn ended_at(&self) -> Option<Timestamp> {
         match self {
             Self::Ended(step) => Some(step.ended_at),
-            Self::Open(_) | Self::Skipped(_) | Self::Released(_) => None,
+            Self::Open(_) | Self::Skipped(_) | Self::KeptRunning(_) => None,
         }
     }
 }
@@ -1867,18 +1867,18 @@ pub struct StepSkipped {
     pub recorded_at: Timestamp,
 }
 
-/// A child workflow step that the parent run released when it ended: `child` keeps running, so the step has no end.
-/// `released_at`: when the parent released it. Its state is `StepStateCode::Released` (the variant
-/// `StepFacts::Released` is that state).
+/// A child workflow step that the parent run left running when it ended: `child` keeps running, so the step has no end.
+/// `parent_ended_at`: when the parent run ended. Its state is `StepStateCode::KeptRunning` (the variant
+/// `StepFacts::KeptRunning` is that state).
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
-pub struct StepReleased {
+pub struct StepKeptRunning {
     pub number: u32,
     pub node: Option<String>,
     pub kind: StepKind,
     pub child: WorkflowRunId,
     pub recorded_at: Timestamp,
-    pub released_at: Timestamp,
+    pub parent_ended_at: Timestamp,
 }
 
 code_into!(
@@ -2584,8 +2584,8 @@ pub enum WorkflowRunEvent {
         hook: u32,
         code: EndHookNotStartedCause,
     },
-    /// A parent workflow ended and released a child started with `ChildAtParentEnd::KeepRunning`.
-    ChildStepReleased {
+    /// A parent workflow ended and left a child started with `ChildAtParentEnd::KeepRunning`.
+    ChildStepKeptRunning {
         run: WorkflowRunId,
         step: u32,
         child: WorkflowRunId,

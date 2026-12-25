@@ -3,9 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use horsies::{
-    AttemptEnd, AttemptFacts, Client, GraphRunEndReason, Origin, RunEndKind, RunId, SignalDelivery,
-    SignalOutcome, StartOutcome, StepError, StepFacts, StepKind, WaitError, WorkflowFailureCause,
-    WorkflowRunEndCause,
+    AttemptEnd, AttemptFacts, Client, Origin, RunEndKind, RunId, SignalDelivery, SignalOutcome,
+    StartOutcome, StepError, StepFacts, StepKind, WaitError, WorkflowFailureCause,
+    WorkflowRunEndCause, sets::GraphRunEndReason,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::{last_wake_up_suspended, wait_for_end};

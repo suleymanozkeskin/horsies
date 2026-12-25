@@ -390,7 +390,7 @@ These reasons name the item (`item`, from 0) that stopped the batch: `BatchItemR
 ```rust
 use std::time::Duration;
 
-use horsies::{TaskRunEndReason, TaskRunRef, WaitAnswer, WaitError};
+use horsies::{TaskRunRef, WaitAnswer, WaitError, sets::TaskRunEndReason};
 
 pub async fn wait_for_charge(app: &Client, run: &TaskRunRef<ChargeInput, Receipt, ChargeError>) -> String {
     match app.wait(run, Duration::from_secs(10)).await {
@@ -624,7 +624,7 @@ pub async fn run_retry_example(database_url: &str) -> Result<(), Box<dyn std::er
 A keyed send, a delay, a cancel and a rerun on the test runtime:
 
 ```rust
-use horsies::{CancelScope, CommandOutcome, KeyedSendOutcome, Once, RerunOutcome, TaskRunEndReason, WaitError};
+use horsies::{CancelScope, CommandOutcome, KeyedSendOutcome, Once, RerunOutcome, WaitError, sets::TaskRunEndReason};
 
 pub async fn run_key_cancel_rerun_example(database_url: &str) -> Result<(), Box<dyn std::error::Error>> {
     let definitions = Definitions::new().task::<ChargeCard>();

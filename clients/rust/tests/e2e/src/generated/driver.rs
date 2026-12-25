@@ -581,7 +581,7 @@ async fn signal_word<W: horsies::WorkflowRef>(
 }
 
 fn signal_answer<M>(
-    answer: SignalOutcome<std::convert::Infallible, horsies::SignalReason, M>,
+    answer: SignalOutcome<std::convert::Infallible, horsies::sets::SignalReason, M>,
 ) -> Result<(String, String), DriveFailure> {
     match answer {
         SignalOutcome::Signaled(signaled) => Ok((

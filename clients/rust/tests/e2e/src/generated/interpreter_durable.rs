@@ -75,7 +75,9 @@ async fn send_call_async(
                 }
             }
             Ok(KeyedSent::KeyConflict(_)) => "key_conflict".to_owned(),
-            Err(horsies::RecordedKeyedNewRunReason::RunLimitFull(_)) => "run_limit_full".to_owned(),
+            Err(horsies::sets::RecordedKeyedNewRunReason::RunLimitFull(_)) => {
+                "run_limit_full".to_owned()
+            }
             Err(other) => format!("unmodelled {other:?}"),
         }
     } else {
@@ -88,7 +90,9 @@ async fn send_call_async(
                     "sent".to_owned()
                 }
             }
-            Err(horsies::RecordedNewRunReason::RunLimitFull(_)) => "run_limit_full".to_owned(),
+            Err(horsies::sets::RecordedNewRunReason::RunLimitFull(_)) => {
+                "run_limit_full".to_owned()
+            }
             Err(other) => format!("unmodelled {other:?}"),
         }
     }

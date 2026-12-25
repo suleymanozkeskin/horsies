@@ -2,8 +2,8 @@
 
 use horsies::{
     AllOf, Attempt, AttemptStop, Definitions, Execution, Graph, GraphBuilder, GraphCall, GraphEnd,
-    GraphSpec, HorsiesError, NodeEndReason, NodeOutcome, NodeOutcomeValue, NodeValue, Reason,
-    Retry, Task, TaskSpec, Worker, outcomes_of, values_of,
+    GraphSpec, HorsiesError, NodeOutcome, NodeOutcomeValue, NodeValue, Reason, Retry, Task,
+    TaskSpec, Worker, outcomes_of, sets::NodeEndReason, values_of,
 };
 use serde::{Deserialize, Serialize};
 

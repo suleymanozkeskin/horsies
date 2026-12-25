@@ -5,9 +5,10 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use horsies::{
-    AttemptEnd, AttemptFacts, BuiltInCode, Client, CommandOutcome, DurableRunEndReason,
-    GraphRunEndReason, Origin, RunEndKind, RunId, RunningSteps, StartOutcome, StepError, StepFacts,
-    StepKind, WaitError, WorkflowRunId, WorkflowRunState,
+    AttemptEnd, AttemptFacts, BuiltInCode, Client, CommandOutcome, Origin, RunEndKind, RunId,
+    RunningSteps, StartOutcome, StepError, StepFacts, StepKind, WaitError, WorkflowRunId,
+    WorkflowRunState,
+    sets::{DurableRunEndReason, GraphRunEndReason},
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::{child_run, suspended_in_step_of_kind, wait_body_keys, wait_for_end};
@@ -143,7 +144,7 @@ fn describe_graph_wait(
 }
 
 fn describe_durable_step(
-    outcome: &Result<Settled, StepError<AccountFrozen, horsies::ChildStepEndReason>>,
+    outcome: &Result<Settled, StepError<AccountFrozen, horsies::sets::ChildStepEndReason>>,
 ) -> String {
     match outcome {
         Ok(_) => "COMPLETED".to_owned(),
@@ -151,48 +152,50 @@ fn describe_durable_step(
             format!("DECLARED ACCOUNT_FROZEN {reason}")
         }
         Err(StepError::NotCompleted(not_completed)) => match &not_completed.reason {
-            horsies::ChildStepEndReason::BuiltInFailure(reason) => {
+            horsies::sets::ChildStepEndReason::BuiltInFailure(reason) => {
                 format!("FAILED {}", reason.code.text())
             }
-            horsies::ChildStepEndReason::FailedOutcomeReturned(reason) => {
+            horsies::sets::ChildStepEndReason::FailedOutcomeReturned(reason) => {
                 format!("FAILED {}", horsies::Reason::code(reason).text())
             }
-            horsies::ChildStepEndReason::Cancelled(reason) => {
+            horsies::sets::ChildStepEndReason::Cancelled(reason) => {
                 format!("CANCELLED {}", reason.code.text())
             }
-            horsies::ChildStepEndReason::DeadlinePassed(reason) => {
+            horsies::sets::ChildStepEndReason::DeadlinePassed(reason) => {
                 format!("DEADLINE_PASSED {}", reason.code.text())
             }
-            horsies::ChildStepEndReason::NodeSkipped(_) => "SKIPPED".to_owned(),
-            horsies::ChildStepEndReason::ChildStepReleased(_) => "RELEASED".to_owned(),
+            horsies::sets::ChildStepEndReason::NodeSkipped(_) => "SKIPPED".to_owned(),
+            horsies::sets::ChildStepEndReason::ChildStepKeptRunning(_) => "KEPT_RUNNING".to_owned(),
         },
     }
 }
 
 fn describe_graph_step(
-    outcome: &Result<Done, StepError<horsies::NoError, horsies::GraphChildStepEndReason>>,
+    outcome: &Result<Done, StepError<horsies::NoError, horsies::sets::GraphChildStepEndReason>>,
 ) -> String {
     match outcome {
         Ok(_) => "COMPLETED".to_owned(),
         Err(StepError::Failed(never)) => match *never {},
         Err(StepError::NotCompleted(not_completed)) => match &not_completed.reason {
-            horsies::GraphChildStepEndReason::EndJoinNotMet(_) => {
+            horsies::sets::GraphChildStepEndReason::EndJoinNotMet(_) => {
                 "FAILED END_JOIN_NOT_MET".to_owned()
             }
-            horsies::GraphChildStepEndReason::NodeSkipped(_) => "SKIPPED".to_owned(),
-            horsies::GraphChildStepEndReason::BuiltInFailure(reason) => {
+            horsies::sets::GraphChildStepEndReason::NodeSkipped(_) => "SKIPPED".to_owned(),
+            horsies::sets::GraphChildStepEndReason::BuiltInFailure(reason) => {
                 format!("FAILED {}", reason.code.text())
             }
-            horsies::GraphChildStepEndReason::FailedOutcomeReturned(reason) => {
+            horsies::sets::GraphChildStepEndReason::FailedOutcomeReturned(reason) => {
                 format!("FAILED {}", horsies::Reason::code(reason).text())
             }
-            horsies::GraphChildStepEndReason::Cancelled(reason) => {
+            horsies::sets::GraphChildStepEndReason::Cancelled(reason) => {
                 format!("CANCELLED {}", reason.code.text())
             }
-            horsies::GraphChildStepEndReason::DeadlinePassed(reason) => {
+            horsies::sets::GraphChildStepEndReason::DeadlinePassed(reason) => {
                 format!("DEADLINE_PASSED {}", reason.code.text())
             }
-            horsies::GraphChildStepEndReason::ChildStepReleased(_) => "RELEASED".to_owned(),
+            horsies::sets::GraphChildStepEndReason::ChildStepKeptRunning(_) => {
+                "KEPT_RUNNING".to_owned()
+            }
         },
     }
 }
@@ -246,7 +249,7 @@ impl Child {
         &self,
         app: &Client,
         reason: &str,
-    ) -> CommandOutcome<horsies::WorkflowCommandReason> {
+    ) -> CommandOutcome<horsies::sets::WorkflowCommandReason> {
         match self {
             Child::Durable(run) => app.fail(run, RunningSteps::StopRunningSteps, reason).await,
             Child::Graph(run) => app.fail(run, RunningSteps::StopRunningSteps, reason).await,
@@ -257,7 +260,7 @@ impl Child {
         &self,
         app: &Client,
         reason: &str,
-    ) -> CommandOutcome<horsies::WorkflowCommandReason> {
+    ) -> CommandOutcome<horsies::sets::WorkflowCommandReason> {
         match self {
             Child::Durable(run) => {
                 app.cancel(run, RunningSteps::StopRunningSteps, reason)

@@ -24,7 +24,7 @@ use horsies_e2e::selection::{Mode, Program, Selection};
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 
 fn is_cancelled_by_operator(
-    end: &Result<Done, WaitError<NoError, horsies::GraphRunEndReason>>,
+    end: &Result<Done, WaitError<NoError, horsies::sets::GraphRunEndReason>>,
 ) -> bool {
     match end {
         Err(WaitError::NotCompleted(not_completed)) => {
@@ -160,7 +160,7 @@ async fn scenario(mode: Mode) {
             // guarantee: G4
             // guarantee: R32p
             assert!(
-                is_lost_with_worker::<Done, NoError, horsies::NodeEndReason>(outcome),
+                is_lost_with_worker::<Done, NoError, horsies::sets::NodeEndReason>(outcome),
                 "{}: {retried_read:?}",
                 retried.id()
             )
@@ -182,7 +182,7 @@ async fn scenario(mode: Mode) {
         Some(outcome) => {
             // guarantee: R31p
             assert!(
-                is_lost_with_worker::<Done, NoError, horsies::NodeEndReason>(outcome),
+                is_lost_with_worker::<Done, NoError, horsies::sets::NodeEndReason>(outcome),
                 "{default_read:?}"
             )
         }

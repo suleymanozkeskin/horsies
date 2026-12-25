@@ -15,6 +15,8 @@ from typing import Final
 import pytest
 
 import horsies
+
+import horsies.sets
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, when_range_open
@@ -70,7 +72,7 @@ def expected_end(name: str, mode: Mode) -> str:
 
 async def run_names(
     app: horsies.AsyncHorsies, prog: Program, names: tuple[str, ...], *, bound: timedelta
-) -> tuple[horsies.AnyDurableRunRef, horsies.DurableWaitOutcome[object, object]]:
+) -> tuple[horsies.AnyDurableRunRef, horsies.sets.DurableWaitOutcome[object, object]]:
     started = await when_range_open(lambda: app.start(prog.failure_catalogue, CatalogueIn(names=names)))
     # guarantee: B07
     assert isinstance(started, horsies.Started), started

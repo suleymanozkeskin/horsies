@@ -33,6 +33,8 @@ const ENTRY = path.resolve(process.argv[2] ?? `${SPEC_ROOT}/typescript/horsies.d
 const BASE_CONFIG = `${SPEC_ROOT}/typescript/tsconfig.base.json`;
 const PROBE = path.join(path.dirname(ENTRY), "__horsies_facts_probe__.ts");
 const ENTRY_SPECIFIER = `./${path.basename(ENTRY).replace(/\.d\.ts$|\.ts$/, "")}`;
+/** The module of the exact sets stands beside the entry: `sets` beside `horsies` in the spec, and beside `index` in the client. */
+const SETS_SPECIFIER = "./sets";
 
 /** The reason classes whose code is one of several catalog members. */
 const CODED = new Set(["TransientError", "DeployError", "InvalidCall", "BuiltInFailure", "Cancelled", "DeadlinePassed"]);
@@ -134,14 +136,15 @@ const variantKindByName = new Map(
 const probeOwners = [...new Set(["app", "no_wait_app"].flatMap((s) => (formsFile.surface[s] ?? "").split(" ")))];
 /** A lost write with no key for each Maybe kind that every owner repeats: `repeat` of it gives the outcome of the repeat. */
 const LOST_WRITES: Readonly<Record<string, string>> = {
-  MaybeSent: 'Extract<H.SendOutcome, { readonly kind: "MAYBE_SENT" }>',
-  MaybeBatchSent: 'Extract<H.BatchSendOutcome, { readonly kind: "MAYBE_BATCH_SENT" }>',
-  MaybeStarted: 'Extract<H.StartOutcome, { readonly kind: "MAYBE_STARTED" }>',
-  MaybeBatchStarted: 'Extract<H.BatchStartOutcome, { readonly kind: "MAYBE_BATCH_STARTED" }>',
-  MaybeSignaled: 'Extract<H.SignalOutcome<H.SignalSent, H.LostReply<"ONLY_AS_REPEAT">>, { readonly kind: "MAYBE_SIGNALED" }>',
+  MaybeSent: 'Extract<S.SendOutcome, { readonly kind: "MAYBE_SENT" }>',
+  MaybeBatchSent: 'Extract<S.BatchSendOutcome, { readonly kind: "MAYBE_BATCH_SENT" }>',
+  MaybeStarted: 'Extract<S.StartOutcome, { readonly kind: "MAYBE_STARTED" }>',
+  MaybeBatchStarted: 'Extract<S.BatchStartOutcome, { readonly kind: "MAYBE_BATCH_STARTED" }>',
+  MaybeSignaled: 'Extract<S.SignalOutcome<H.SignalSent, H.LostReply<"ONLY_AS_REPEAT">>, { readonly kind: "MAYBE_SIGNALED" }>',
 };
 const PROBE_TEXT = [
   `import type * as H from "${ENTRY_SPECIFIER}";`,
+  `import type * as S from "${SETS_SPECIFIER}";`,
   "declare const run: H.DurableRunRef<unknown, unknown, unknown>;",
   'declare const signal: H.SignalDefinition<"probe", { readonly probe: number }, never>;',
   "export declare const repeatable: H.Repeatable<unknown>;",
@@ -181,11 +184,17 @@ if (probeErrors.length > 0) {
   fail("probe", probeErrors.map((d) => ts.flattenDiagnosticMessageText(d.messageText, " ")).join("; "));
 }
 
-const moduleSymbol = checker.getSymbolAtLocation(entryFile) ?? fail(ENTRY, "the entry file is not a module");
+const SETS = path.join(path.dirname(ENTRY), ENTRY.endsWith(".d.ts") ? "sets.d.ts" : "sets.ts");
+const setsFile = program.getSourceFile(SETS) ?? fail(SETS, "the module of the exact sets is not in the program");
+/** The public names of the package: the ones of the entry and the ones of `horsies/sets`. No name is in both. */
 const exportsByName = new Map<string, ts.Symbol>();
-for (const exported of checker.getExportsOfModule(moduleSymbol)) {
-  const resolved = (exported.flags & ts.SymbolFlags.Alias) !== 0 ? checker.getAliasedSymbol(exported) : exported;
-  exportsByName.set(exported.name, resolved);
+for (const file of [entryFile, setsFile]) {
+  const moduleSymbol = checker.getSymbolAtLocation(file) ?? fail(file.fileName, "the file is not a module");
+  for (const exported of checker.getExportsOfModule(moduleSymbol)) {
+    if (exportsByName.has(exported.name)) fail(exported.name, "the root and the module of the exact sets both export it");
+    const resolved = (exported.flags & ts.SymbolFlags.Alias) !== 0 ? checker.getAliasedSymbol(exported) : exported;
+    exportsByName.set(exported.name, resolved);
+  }
 }
 const probeExports = new Map<string, ts.Type>();
 const probeSymbol = checker.getSymbolAtLocation(probeFile) ?? fail(PROBE, "the probe file is not a module");

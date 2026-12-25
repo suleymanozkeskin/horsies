@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use horsies::{
     Attempt, AttemptStop, Client, Config, Database, Definitions, Execution, NoError, Retry,
-    SendOutcome, Task, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer,
+    SendOutcome, Task, TaskSpec, TestRuntime, TestSettings, WaitAnswer, sets::TestRuntimeReason,
 };
 use horsies_test_support::database::TestDatabase;
 

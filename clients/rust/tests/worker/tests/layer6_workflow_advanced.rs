@@ -4,8 +4,8 @@
 use std::time::Duration;
 
 use horsies::{
-    DurableFunction, DurableRunEndReason, NotCompleted, PublishedReadAnswer, ReplyWaitAnswer,
-    RunningSteps, WaitError, WorkflowRunState,
+    DurableFunction, NotCompleted, PublishedReadAnswer, ReplyWaitAnswer, RunningSteps, WaitError,
+    WorkflowRunState, sets::DurableRunEndReason,
 };
 use horsies_test_support::poll;
 use horsies_test_worker::harness::{Must, Suite, failed, succeeded};

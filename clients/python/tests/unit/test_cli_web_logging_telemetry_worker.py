@@ -17,6 +17,8 @@ from typing import Any
 import pytest
 
 import horsies
+
+import horsies.sets
 import horsies._core as _core
 from horsies import (
     AsyncAttempt,
@@ -183,14 +185,14 @@ def test_cli_check_definitions_valid_invalid_and_live_rejected(monkeypatch: pyte
     ],
 )
 def test_cli_check_live_exit_codes(
-    monkeypatch: pytest.MonkeyPatch, live_outcome: horsies.LiveCheckOutcome, expected_rc: int
+    monkeypatch: pytest.MonkeyPatch, live_outcome: horsies.sets.LiveCheckOutcome, expected_rc: int
 ) -> None:
     """`horsies check --live` maps every live-check outcome to its documented exit code."""
     created = Horsies.create(_sample_defs(), database=Database(url='postgresql://postgres@127.0.0.1:55433/db'))
     assert isinstance(created, Ok)
     app = created.value
     # SAFETY: the monkeypatch replaces the method on the bound ops object; the test ignores the self argument
-    def _check_live(_self: object) -> horsies.LiveCheckOutcome:
+    def _check_live(_self: object) -> horsies.sets.LiveCheckOutcome:
         return live_outcome
 
     monkeypatch.setattr(type(app.ops), 'check_live', _check_live)
@@ -226,13 +228,13 @@ def test_cli_check_live_exit_codes(
     ],
 )
 def test_cli_worker_exit_codes(
-    monkeypatch: pytest.MonkeyPatch, serve_outcome: horsies.Ok[horsies.WorkerStopped] | horsies.Err[horsies.InvalidCall[horsies.ServeInvalid] | horsies.DeployError[horsies.ServeDeploy] | horsies.TransientError[horsies.ServeTransient]], expected_rc: int
+    monkeypatch: pytest.MonkeyPatch, serve_outcome: horsies.Ok[horsies.WorkerStopped] | horsies.Err[horsies.InvalidCall[horsies.sets.ServeInvalid] | horsies.DeployError[horsies.sets.ServeDeploy] | horsies.TransientError[horsies.sets.ServeTransient]], expected_rc: int
 ) -> None:
     """`horsies worker` maps `WorkerStopped`, `TransientError`, `InvalidCall`, import error, and wrong type."""
     created = Horsies.create(_sample_defs(), database=Database(url='postgresql://postgres@127.0.0.1:55433/db'))
     assert isinstance(created, Ok)
     app = created.value
-    def _serve(_self: Horsies) -> horsies.Ok[horsies.WorkerStopped] | horsies.Err[horsies.InvalidCall[horsies.ServeInvalid] | horsies.DeployError[horsies.ServeDeploy] | horsies.TransientError[horsies.ServeTransient]]:
+    def _serve(_self: Horsies) -> horsies.Ok[horsies.WorkerStopped] | horsies.Err[horsies.InvalidCall[horsies.sets.ServeInvalid] | horsies.DeployError[horsies.sets.ServeDeploy] | horsies.TransientError[horsies.sets.ServeTransient]]:
         return serve_outcome
 
     monkeypatch.setattr(Horsies, 'serve', _serve)
@@ -438,7 +440,7 @@ def test_logging_configure_levels_and_refresh(level_arg: int | str, expected_lev
         pytest.param(NotSent(TransientError(code=TransientCode.DATABASE_UNREACHABLE, subject=ReasonSubject(call=CallName.SEND, target=None), detail='t')), 'TRANSIENT_ERROR', id='label_transient_error'),
     ],
 )
-def test_telemetry_result_label_mapping(outcome: horsies.KeyedSendOutcome[Any], expected_label: str) -> None:
+def test_telemetry_result_label_mapping(outcome: horsies.sets.KeyedSendOutcome[Any], expected_label: str) -> None:
     """`_result_label` maps every outcome class to the exact metric catalog label."""
     # SAFETY: the test pins the private `_result_label`; no public name reaches it
     assert tel_mod._result_label(outcome) == expected_label  # pyright: ignore[reportPrivateUsage]

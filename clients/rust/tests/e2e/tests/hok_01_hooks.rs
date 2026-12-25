@@ -7,7 +7,7 @@ use std::time::Duration;
 use horsies::{
     BuiltInCode, Client, CommandOutcome, EndHookNotStartedCause, EndHooksReadAnswer, FeedEvent,
     Origin, Reason, ReasonCode, RunDeadline, RunEndKind, RunId, RunningSteps, SignalOutcome,
-    StepKind, TaskRunEndReason, WaitAnswer, WaitError, WorkflowRef, WorkflowRunEvent,
+    StepKind, WaitAnswer, WaitError, WorkflowRef, WorkflowRunEvent, sets::TaskRunEndReason,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::invariants::{self, BodyKey, StepAddress, body_key, completed_text, effect_set};
@@ -146,7 +146,10 @@ async fn scenario(mode: Mode) {
         Err(WaitError::NotCompleted(failure)) => {
             // guarantee: R19p
             assert!(
-                matches!(failure.reason, horsies::GraphRunEndReason::EndJoinNotMet(_)),
+                matches!(
+                    failure.reason,
+                    horsies::sets::GraphRunEndReason::EndJoinNotMet(_)
+                ),
                 "g2 end: {:?}",
                 failure.reason
             )
@@ -315,7 +318,10 @@ async fn scenario(mode: Mode) {
         Err(WaitError::NotCompleted(failure)) => {
             // guarantee: R28p
             assert!(
-                matches!(failure.reason, horsies::DurableRunEndReason::Cancelled(_)),
+                matches!(
+                    failure.reason,
+                    horsies::sets::DurableRunEndReason::Cancelled(_)
+                ),
                 "o2 end: {:?}",
                 failure.reason
             )
@@ -612,7 +618,7 @@ async fn scenario(mode: Mode) {
         Err(WaitError::NotCompleted(failure)) => assert!(
             matches!(
                 failure.reason,
-                horsies::DurableRunEndReason::DeadlinePassed(_)
+                horsies::sets::DurableRunEndReason::DeadlinePassed(_)
             ),
             "o3 end: {:?}",
             failure.reason

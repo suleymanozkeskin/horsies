@@ -298,10 +298,10 @@ fn domain_classes_4() -> Vec<ClassSample> {
             RefusalKind::FeedReaderNotRegistered,
         ),
         (
-            "CHILD_STEP_RELEASED",
-            RefusalKind::ChildStepReleased {
+            "CHILD_STEP_KEPT_RUNNING",
+            RefusalKind::ChildStepKeptRunning {
                 child: workflow_run(),
-                released_at: at(),
+                parent_ended_at: at(),
             },
         ),
         (

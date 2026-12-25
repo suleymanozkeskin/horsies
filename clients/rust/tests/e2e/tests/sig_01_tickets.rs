@@ -6,8 +6,8 @@ use std::convert::Infallible;
 
 use horsies::{
     AttemptEnd, AttemptFacts, Client, DurableFunction, Origin, RunEndKind, SignalDelivery,
-    SignalOutcome, SignalReason, StartOutcome, StepKind, WaitError, WakeUpEndCode,
-    WorkflowRunEvent,
+    SignalOutcome, StartOutcome, StepKind, WaitError, WakeUpEndCode, WorkflowRunEvent,
+    sets::SignalReason,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger, wait_for_end};
@@ -411,7 +411,7 @@ async fn scenario(mode: Mode) {
 
     let mut ends: BTreeMap<
         &str,
-        Result<Transcript, WaitError<program::TicketError, horsies::DurableRunEndReason>>,
+        Result<Transcript, WaitError<program::TicketError, horsies::sets::DurableRunEndReason>>,
     > = BTreeMap::new();
     for (ticket_id, run) in &runs {
         let end = wait_for_end(&app, run, RECOVERY_BOUND).await;

@@ -17,6 +17,8 @@ from typing import Literal, Never
 import pytest
 
 import horsies
+
+import horsies.sets
 import horsies._core as _core
 from tests.give_up_bounds import CLOSED_PORT_GIVE_UP
 
@@ -362,9 +364,9 @@ async def test_blocking_form_matches_async_form_outcome(
                     a_wait = await app.wait(wf_ref, max_wait=timedelta(seconds=5))
 
                 def _sync_wf() -> tuple[
-                    horsies.StateReadOutcome[horsies.WorkflowRunFacts],
-                    horsies.InputReadOutcome[int],
-                    horsies.DurableWaitOutcome[int, Never],
+                    horsies.sets.StateReadOutcome[horsies.WorkflowRunFacts],
+                    horsies.sets.InputReadOutcome[int],
+                    horsies.sets.DurableWaitOutcome[int, Never],
                 ]:
                     sc = horsies.Horsies.create(_EXT_DEFS, database=horsies.Database(url=db_url))
                     assert isinstance(sc, horsies.Ok)
@@ -391,8 +393,8 @@ async def test_blocking_form_matches_async_form_outcome(
                     a_in = await app.input(missing_ref)
 
                 def _sync_absent() -> tuple[
-                    horsies.StateReadOutcome[horsies.WorkflowRunFacts],
-                    horsies.InputReadOutcome[int],
+                    horsies.sets.StateReadOutcome[horsies.WorkflowRunFacts],
+                    horsies.sets.InputReadOutcome[int],
                 ]:
                     sc = horsies.Horsies.create(_EXT_DEFS, database=horsies.Database(url=db_url))
                     assert isinstance(sc, horsies.Ok)
@@ -411,7 +413,7 @@ async def test_blocking_form_matches_async_form_outcome(
                     a_h = await app.ops.health()
                     a_t = await app.ops.database_time()
 
-                def _sync_health() -> tuple[horsies.HealthOutcome, horsies.DatabaseTimeOutcome]:
+                def _sync_health() -> tuple[horsies.sets.HealthOutcome, horsies.sets.DatabaseTimeOutcome]:
                     sc = horsies.Horsies.create(_EXT_DEFS, database=horsies.Database(url=db_url))
                     assert isinstance(sc, horsies.Ok)
                     with sc.value as sync_app:

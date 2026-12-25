@@ -575,7 +575,7 @@ pub fn feed_event_type_name(event: &FeedEvent) -> &'static str {
             WorkflowRunEvent::EndRequested { .. } => "EndRequestedEvent",
             WorkflowRunEvent::EndHookNotStarted { .. } => "EndHookNotStartedEvent",
             WorkflowRunEvent::StepRecorded { .. } => "StepRecordedEvent",
-            WorkflowRunEvent::ChildStepReleased { .. } => "ChildStepReleasedEvent",
+            WorkflowRunEvent::ChildStepKeptRunning { .. } => "ChildStepKeptRunningEvent",
             WorkflowRunEvent::DuplicateInboxItemDropped { .. } => "DuplicateInboxItemDroppedEvent",
             WorkflowRunEvent::VersionMoved { .. } => "VersionMovedEvent",
             WorkflowRunEvent::VersionMoveRefused { .. } => "VersionMoveRefusedEvent",
@@ -607,7 +607,7 @@ pub fn feed_event_run_text(event: &FeedEvent) -> Option<String> {
             | WorkflowRunEvent::EndRequested { run, .. }
             | WorkflowRunEvent::EndHookNotStarted { run, .. }
             | WorkflowRunEvent::StepRecorded { run, .. }
-            | WorkflowRunEvent::ChildStepReleased { run, .. }
+            | WorkflowRunEvent::ChildStepKeptRunning { run, .. }
             | WorkflowRunEvent::DuplicateInboxItemDropped { run, .. }
             | WorkflowRunEvent::VersionMoved { run, .. }
             | WorkflowRunEvent::VersionMoveRefused { run, .. } => run.to_string(),

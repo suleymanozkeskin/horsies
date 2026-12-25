@@ -25,6 +25,8 @@ DECLARATION = {
 # The last words of a code set: the reason class, or the union of the classes of a call (TypeScript).
 CODE_SET_SUFFIX = r"(Transient|Deploy|Invalid|CallerCause|Faults|TransactionFailure)"
 CODE_SET = re.compile(rf"(\w+?){CODE_SET_SUFFIX}")
+# The code sets of the end of a run or a step.
+END_CODE_SET = re.compile(r"\w+End(Failure|Cancel|Deadline)")
 # The last word of every set name.
 SET_NAME = re.compile(rf"\w*(Outcome|Reason|Answer|{CODE_SET_SUFFIX})")
 SUFFIXES = {"python": (".py", ".pyi"), "typescript": (".ts",), "rust": (".rs",)}
@@ -34,14 +36,13 @@ PROJECTIONS = {"python": "python/horsies", "typescript": "typescript", "rust": "
 @dataclass(frozen=True)
 class SetNames:
     """The words of the names. `rank`: the place of each word in a name. `refused`: a word and the word in its place.
-    `sets_places`, `sets_profiles` and `sets_also`: what the module of the sets exports (`[sets_module]`). `outside` and
+    `sets_in_root` and `sets_also`: the exceptions of the module of the sets (`[sets_module]`). `outside` and
     `outside_code_sets`: the names, and the first words of the code sets, that the rule does not judge (`[[outside]]`)."""
 
     part_of: dict[str, str]
     rank: dict[str, int]
     refused: dict[str, str]
-    sets_places: frozenset[str]
-    sets_profiles: frozenset[str]
+    sets_in_root: frozenset[str]
     sets_also: frozenset[str]
     outside: frozenset[str]
     outside_code_sets: frozenset[str]
@@ -56,8 +57,7 @@ def load(path: Path = TABLE) -> SetNames:
             part_of[word] = part
             rank[word] = len(rank)
     module = data["sets_module"]
-    return SetNames(part_of, rank, dict(data["refused_word"]), frozenset(module["place"]), frozenset(module["profile"]),
-                    frozenset(module["also"]),
+    return SetNames(part_of, rank, dict(data["refused_word"]), frozenset(module["in_root"]), frozenset(module["also"]),
                     frozenset(name for group in data["outside"] for name in group["names"]),
                     frozenset(stem for group in data["outside"] for stem in group["code_sets"]))
 
@@ -130,22 +130,10 @@ def problem_of(table: SetNames, name: str) -> str | None:
 
 
 def is_in_sets_module(table: SetNames, name: str) -> bool:
-    """Whether the module of the sets exports the outcome, reason or answer set `name`. The code sets (`TxSendDeploy`)
-    follow their profile: `is_code_set_in_sets_module`."""
-    if name in table.sets_also:
-        return True
-    words = words_of(table, name)
-    if words is None or words[0] not in table.sets_places or any(word in table.refused for word in words):
+    """Whether the public type `name` is an exact set, which the module of the sets exports and the root does not. Pure."""
+    if name in table.sets_in_root:
         return False
-    parts = [table.part_of[word] for word in words]
-    return parts.count("verb") == 1 and parts.count("kind") == 1
-
-
-def is_code_set_in_sets_module(table: SetNames, name: str) -> bool:
-    """Whether `name` is a code set of a profile of the module: the profile in PascalCase and one more word or two
-    (`TxSendDeploy`, `TxSendTransactionFailure`)."""
-    return any(re.fullmatch("".join(part.capitalize() for part in profile.split("_")) + CODE_SET_SUFFIX, name)
-               for profile in table.sets_profiles)
+    return name in table.sets_also or SET_NAME.fullmatch(name) is not None or END_CODE_SET.fullmatch(name) is not None
 
 
 def type_names(language: str, path: Path) -> tuple[str, ...]:

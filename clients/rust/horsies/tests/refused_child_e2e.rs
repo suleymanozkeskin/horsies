@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use horsies::{
     ChildAtParentEnd, Definitions, DurableFunction, DurableFunctionSpec, Execution, NoError,
-    RunDeadline, RunLimit, RunStop, StartOutcome, StepError, TestRuntime, TestRuntimeReason,
-    TestSettings, WaitAnswer, WhenFull, WorkflowContext,
+    RunDeadline, RunLimit, RunStop, StartOutcome, StepError, TestRuntime, TestSettings, WaitAnswer,
+    WhenFull, WorkflowContext, sets::TestRuntimeReason,
 };
 use horsies_test_support::database::TestDatabase;
 

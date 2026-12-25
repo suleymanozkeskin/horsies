@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use horsies::{
     BlockingDurableFunction, BlockingDurableFunctionSpec, Definitions, DurableFunction,
-    DurableFunctionSpec, Execution, NoError, Queue, Retention, RunStop, TestRuntime,
-    TestRuntimeReason, TestSettings, WaitAnswer, WorkflowContext, blocking,
+    DurableFunctionSpec, Execution, NoError, Queue, Retention, RunStop, TestRuntime, TestSettings,
+    WaitAnswer, WorkflowContext, blocking, sets::TestRuntimeReason,
 };
 use horsies_test_support::database::TestDatabase;
 

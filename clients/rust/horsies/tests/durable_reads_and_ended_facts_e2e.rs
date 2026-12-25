@@ -9,7 +9,7 @@ use std::time::Duration;
 use horsies::{
     ChangeOf, Definitions, DurableFunction, DurableFunctionSpec, Execution, FirstOf1, NoError,
     PublishedValue, PublishedWaitAnswer, RunEndAnswer, RunStop, RunningSteps, StepError,
-    TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, WorkflowContext, WorkflowRunId,
+    TestRuntime, TestSettings, WaitAnswer, WorkflowContext, WorkflowRunId, sets::TestRuntimeReason,
 };
 use horsies_test_support::database::TestDatabase;
 
@@ -92,12 +92,18 @@ impl DurableFunction for Watcher {
 }
 
 /// Whether the end reason names an instant after the epoch (the `ended_at` fact of the end).
-fn ended_at_of(reason: &horsies::DurableRunEndReason) -> bool {
+fn ended_at_of(reason: &horsies::sets::DurableRunEndReason) -> bool {
     match reason {
-        horsies::DurableRunEndReason::Cancelled(cancelled) => cancelled.ended_at.timestamp() > 0,
-        horsies::DurableRunEndReason::DeadlinePassed(passed) => passed.ended_at.timestamp() > 0,
-        horsies::DurableRunEndReason::BuiltInFailure(failure) => failure.ended_at.timestamp() > 0,
-        horsies::DurableRunEndReason::FailedOutcomeReturned(returned) => {
+        horsies::sets::DurableRunEndReason::Cancelled(cancelled) => {
+            cancelled.ended_at.timestamp() > 0
+        }
+        horsies::sets::DurableRunEndReason::DeadlinePassed(passed) => {
+            passed.ended_at.timestamp() > 0
+        }
+        horsies::sets::DurableRunEndReason::BuiltInFailure(failure) => {
+            failure.ended_at.timestamp() > 0
+        }
+        horsies::sets::DurableRunEndReason::FailedOutcomeReturned(returned) => {
             returned.ended_at.timestamp() > 0
         }
     }

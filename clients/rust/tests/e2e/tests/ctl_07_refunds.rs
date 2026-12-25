@@ -4,10 +4,10 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use horsies::{
-    CommandOutcome, DurableRunEndReason, GraphRunEndReason, KeyedRerunOutcome, Once, Origin,
-    PageRequest, RerunOutcome, RunEndKind, RunFilter, RunId, RunSummary, RunningSteps, SendOutcome,
-    StartOutcome, TaskRunEndReason, WaitAnswer, WaitError, WorkflowRef, WorkflowRerunReason,
-    WorkflowRunState,
+    CommandOutcome, KeyedRerunOutcome, Once, Origin, PageRequest, RerunOutcome, RunEndKind,
+    RunFilter, RunId, RunSummary, RunningSteps, SendOutcome, StartOutcome, WaitAnswer, WaitError,
+    WorkflowRef, WorkflowRunState,
+    sets::{DurableRunEndReason, GraphRunEndReason, TaskRunEndReason, WorkflowRerunReason},
 };
 use horsies_e2e::harness::{Scenario, producer, wait_for_workers, wait_until, when_range_open};
 use horsies_e2e::helpers::wait_for_end;

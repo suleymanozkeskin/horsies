@@ -5,11 +5,11 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use horsies::{
-    BatchSendOutcome, BatchStartOutcome, ChangeWaitAnswer, Client, CommandOutcome,
-    DurableRunEndReason, FeedPosition, KeyedBatchSendReason, KeyedBatchStartReason,
+    BatchSendOutcome, BatchStartOutcome, ChangeWaitAnswer, Client, CommandOutcome, FeedPosition,
     KeyedRerunOutcome, Once, Origin, PublishedWaitAnswer, RunEndKind, RunFilter, RunId, RunSummary,
-    RunningSteps, SendOutcome, StartOutcome, StepKind, TaskRunEndReason, Timestamp, WaitAnswer,
-    WaitError, WorkflowRunId, WorkflowRunState,
+    RunningSteps, SendOutcome, StartOutcome, StepKind, Timestamp, WaitAnswer, WaitError,
+    WorkflowRunId, WorkflowRunState,
+    sets::{DurableRunEndReason, KeyedBatchSendReason, KeyedBatchStartReason, TaskRunEndReason},
 };
 use horsies_e2e::flt_helpers::start_run;
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
@@ -605,7 +605,7 @@ async fn adp_24_caller_change_and_published_waits() {
         "the bad run returned from wait while quarantined"
     );
     match app.wait_change_after(&bad, &watched_token, BOUND).await {
-        Err(horsies::TokenChangeWaitReason::TokenOfAnotherRun(_)) => {}
+        Err(horsies::sets::TokenChangeWaitReason::TokenOfAnotherRun(_)) => {}
         other => panic!("wait_change_after token of another run: {other:?}"),
     }
     let published_one = match app.wait_published(watched, PUB, BOUND).await {
@@ -697,7 +697,7 @@ async fn adp_24_caller_change_and_published_waits() {
         .wait_published_after(&task_run, PUB, &published_two.token, BOUND)
         .await
     {
-        Err(horsies::TokenPublishedWaitReason::TokenOfAnotherRun(_)) => {}
+        Err(horsies::sets::TokenPublishedWaitReason::TokenOfAnotherRun(_)) => {}
         other => panic!("wait_published cross token: {other:?}"),
     }
     expect_done(&app, &task_run, "pub-task").await;
@@ -843,7 +843,7 @@ async fn adp_24_durable_context_calls_and_task_body_commands() {
             // guarantee: R42p
             assert_eq!(
                 failure.code,
-                horsies::WorkflowRunEndFailure::FailedByRun,
+                horsies::sets::WorkflowRunEndFailure::FailedByRun,
                 "{failure:?}"
             );
         }

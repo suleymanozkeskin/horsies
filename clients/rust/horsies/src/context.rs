@@ -2903,10 +2903,10 @@ pub struct GraphRunEndHookInput<In, T> {
 pub enum StepEnd<T, E, N> {
     /// The step's task run or child run ended.
     Ended(Result<T, StepError<E, N>>),
-    /// The parent run ended and released the step's child run, which keeps running.
-    ChildReleased {
+    /// The parent run ended and left the step's child run, which keeps running.
+    ChildKeptRunning {
         child: WorkflowRunId,
-        released_at: Timestamp,
+        parent_ended_at: Timestamp,
     },
 }
 
@@ -3002,11 +3002,11 @@ impl<In, T, E, N> StepEndHookInput<In, T, E, N> {
 }
 
 impl<In, T, E, N: crate::error_codec::EndReasonWire> StepEndHookInput<In, T, E, N> {
-    /// How the step ended. A step end hook starts after the step ended or was released, so a skipped node is a defect.
+    /// How the step ended. A step end hook starts after the step ended, or after the parent run ended and the child kept running, so a skipped node is a defect.
     pub fn end_kind(&self) -> StepEndKind {
         use crate::error_codec::EndWire;
         match &self.end {
-            StepEnd::ChildReleased { .. } => StepEndKind::ChildReleased,
+            StepEnd::ChildKeptRunning { .. } => StepEndKind::ChildKeptRunning,
             StepEnd::Ended(Ok(_)) => StepEndKind::Completed,
             StepEnd::Ended(Err(StepError::Failed(_))) => StepEndKind::Failed,
             StepEnd::Ended(Err(StepError::NotCompleted(not_completed))) => {
@@ -3016,7 +3016,7 @@ impl<In, T, E, N: crate::error_codec::EndReasonWire> StepEndHookInput<In, T, E, 
                     | EndWire::EndJoinNotMet { .. } => StepEndKind::Failed,
                     EndWire::Cancelled { .. } => StepEndKind::Cancelled,
                     EndWire::DeadlinePassed { .. } => StepEndKind::DeadlinePassed,
-                    EndWire::ChildStepReleased { .. } => StepEndKind::ChildReleased,
+                    EndWire::ChildStepKeptRunning { .. } => StepEndKind::ChildKeptRunning,
                     EndWire::NodeSkipped { node } => crate::link::defect(
                         "StepEndHookInput::end_kind".to_owned(),
                         format!(
@@ -3231,11 +3231,11 @@ mod end_kind_tests {
             })))),
             StepEndKind::Cancelled
         );
-        let released = StepEnd::ChildReleased {
+        let kept = StepEnd::ChildKeptRunning {
             child: run_id(),
-            released_at: at(),
+            parent_ended_at: at(),
         };
-        assert_eq!(step_end(released), StepEndKind::ChildReleased);
+        assert_eq!(step_end(kept), StepEndKind::ChildKeptRunning);
     }
 
     #[test]

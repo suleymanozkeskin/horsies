@@ -11,6 +11,8 @@ from typing import Never
 import pytest
 
 import horsies
+
+import horsies.sets
 from tests.flow_support import open_runtime, run_idle, run_state_of
 from tests.task_support import WEEK
 
@@ -40,7 +42,7 @@ COMPUTES: dict[str, Callable[[], object]] = {
 }
 
 # SAFETY: the recorded values have several types; the answers are only compared.
-ANSWERS: list[horsies.Ok[object] | horsies.Err[horsies.InvalidCall[horsies.RecordedValueInvalid]]] = []
+ANSWERS: list[horsies.Ok[object] | horsies.Err[horsies.InvalidCall[horsies.sets.RecordedValueInvalid]]] = []
 
 
 @pytest.fixture(autouse=True)
@@ -99,8 +101,8 @@ async def _answers_of_both_wake_ups(
     db_url: str, body: horsies.DurableFunction[str, str, Never], which: str
 ) -> tuple[
     # SAFETY: the recorded values have several types; the answers are only compared.
-    horsies.Ok[object] | horsies.Err[horsies.InvalidCall[horsies.RecordedValueInvalid]],
-    horsies.Ok[object] | horsies.Err[horsies.InvalidCall[horsies.RecordedValueInvalid]],
+    horsies.Ok[object] | horsies.Err[horsies.InvalidCall[horsies.sets.RecordedValueInvalid]],
+    horsies.Ok[object] | horsies.Err[horsies.InvalidCall[horsies.sets.RecordedValueInvalid]],
 ]:
     runtime = await open_runtime(RECORDS, db_url)
     async with runtime:

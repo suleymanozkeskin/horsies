@@ -341,7 +341,7 @@ fn child_step_of(row: &TableRow) -> Result<ChildStep, String> {
             DurableStepState::Pending
             | DurableStepState::Ready
             | DurableStepState::Skipped
-            | DurableStepState::Released,
+            | DurableStepState::KeptRunning,
         )
         | None) => Err(format!("its step of the child is in state {other:?}")),
     }

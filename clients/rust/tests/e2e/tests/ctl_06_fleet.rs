@@ -4,10 +4,10 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use horsies::{
-    AttemptFacts, DurableRunEndReason, FeedEvent, Origin, PauseReason, RunEndKind, RunId,
-    SignalOutcome, StartOutcome, StateChangeCause, StepFacts, StepKind, StepRun, WaitAnswer,
-    WaitError, WakeUpEndCode, WorkflowRef, WorkflowRunEndCancel, WorkflowRunEvent,
-    WorkflowRunState,
+    AttemptFacts, FeedEvent, Origin, PauseReason, RunEndKind, RunId, SignalOutcome, StartOutcome,
+    StateChangeCause, StepFacts, StepKind, StepRun, WaitAnswer, WaitError, WakeUpEndCode,
+    WorkflowRef, WorkflowRunEvent, WorkflowRunState,
+    sets::{DurableRunEndReason, WorkflowRunEndCancel},
 };
 use horsies_e2e::harness::{
     Scenario, live_worker_id, producer, wait_for_workers, wait_until, when_range_open,

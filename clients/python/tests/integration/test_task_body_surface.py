@@ -15,6 +15,8 @@ import pytest
 
 import horsies
 
+import horsies.sets
+
 WAIT_NAMES: tuple[str, ...] = ('wait', 'wait_change', 'wait_output', 'wait_published', 'wait_reply')
 
 
@@ -148,7 +150,7 @@ async def _idle(rt: horsies.TestRuntime) -> None:
 
 async def _run_body_with_sends(
     task: horsies.Task[int, BodyFacts, Never], db_url: str
-) -> tuple[BodyFacts, horsies.TaskWaitOutcome[int, Never]]:
+) -> tuple[BodyFacts, horsies.sets.TaskWaitOutcome[int, Never]]:
     async with await _open(db_url) as rt:
         sent = await rt.app.send(task, 21)
         assert isinstance(sent, horsies.Sent), sent
@@ -190,7 +192,7 @@ async def _overwrite_stored_input(db_url: str, stored_text: str) -> None:
 
 async def _fail_with_stored_input[In, T, E](
     task: horsies.Task[In, T, E], valid_value: In, stored_text: str, db_url: str
-) -> horsies.TaskWaitOutcome[T, E]:
+) -> horsies.sets.TaskWaitOutcome[T, E]:
     async with await _open(db_url) as rt:
         sent = await rt.app.send(task, valid_value)
         assert isinstance(sent, horsies.Sent), sent

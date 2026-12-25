@@ -33,13 +33,12 @@ import {
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
   type ExecutionKind,
-  type GraphChildOutcome,
   type GraphDefinition,
   type Pending,
-  type StepOutcome,
   type TaskDefinition,
   type TaskImplementation,
 } from "../../../../horsies/src/index.ts";
+import type { GraphChildOutcome, StepOutcome } from "../../../../horsies/src/sets.ts";
 
 import * as ledger from "../ledger.ts";
 import {

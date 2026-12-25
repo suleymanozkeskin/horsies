@@ -7,11 +7,11 @@ use horsies::NoError;
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use horsies::{
-    AppDatabase, AttemptFailureCode, BatchError, BatchItem, HeldAnswer, CallAnswerError,
-    CallApplyRefusal, CancelScope, Cap, ChangeWaitError, CheckProblemCode, ChildProcessStart,
-    Client, Cluster, CodecContext, CommandError, Config, Database, DatabaseStepTask, DeployCode,
-    DrainError, DurableFunction, EndHooks, FeedError, FeedRead, FeedReadError, FeedStart, Fire,
-    FireRefusalCode, Graph, IncidentSuspects, InfrastructureRefusal, InvalidConfig,
+    AppDatabase, AttemptFailureCode, BatchError, BatchItem, CallAnswerError, CallApplyRefusal,
+    CancelScope, Cap, ChangeWaitError, CheckProblemCode, ChildProcessStart, Client, Cluster,
+    CodecContext, CommandError, Config, Database, DatabaseStepTask, DeployCode, DrainError,
+    DurableFunction, EndHooks, FeedError, FeedRead, FeedReadError, FeedStart, Fire,
+    FireRefusalCode, Graph, HeldAnswer, IncidentSuspects, InfrastructureRefusal, InvalidConfig,
     IsolatedProcesses, KeyedSendError, KeyedTaskRerunError, KeyedWorkflowRerunError, LimitKey,
     LimitRole, LiveCheck, LogFormat, NodeOutcome, Once, OperatorCommandError, OutputPosition,
     OutputRead, OutputWaitError, PageRequest, QuarantineId, QuarantineReason, ReadRefusal, Refusal,
@@ -744,7 +744,7 @@ pub async fn waits_and_reads(
                         hook,
                         code,
                     } => {}
-                    horsies::WorkflowRunEvent::ChildStepReleased { run, step, child } => {}
+                    horsies::WorkflowRunEvent::ChildStepKeptRunning { run, step, child } => {}
                     horsies::WorkflowRunEvent::StepRecorded {
                         run,
                         step,
@@ -1225,7 +1225,7 @@ pub async fn ops(app: Client, worker: WorkerId, at: DateTime<Utc>) {
         });
     }
     ops.on_notice(on_event);
-    let link: Result<TraceLink, horsies::InvalidCall<horsies::ParseInvalid>> =
+    let link: Result<TraceLink, horsies::InvalidCall<horsies::sets::ParseInvalid>> =
         "https://traces.example.com/{trace_id}".parse();
     let link = link.unwrap_or_else(|_| unreachable!());
     let _: String = link.to_string();

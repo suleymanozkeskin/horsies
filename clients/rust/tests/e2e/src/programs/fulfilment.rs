@@ -14,10 +14,11 @@ use horsies::blocking;
 use horsies::{
     AllOf, Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec,
     BlockingTask, BlockingTaskSpec, Definitions, DurableFunction, DurableFunctionSpec,
-    DurableRunRef, Execution, FirstOf1, Graph, GraphBuilder, GraphCall, GraphChildEndReason,
-    GraphEnd, GraphRunRef, GraphSpec, HorsiesError, MatchKeyRequired, NoError, NodeEndReason,
-    NodeOutcome, NodeOutcomeValue, NodeValue, RunStop, Signal, StepError, Task, TaskRunRef,
-    TaskSpec, Worker, WorkflowContext, outcomes_of, values_of,
+    DurableRunRef, Execution, FirstOf1, Graph, GraphBuilder, GraphCall, GraphEnd, GraphRunRef,
+    GraphSpec, HorsiesError, MatchKeyRequired, NoError, NodeOutcome, NodeOutcomeValue, NodeValue,
+    RunStop, Signal, StepError, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext, outcomes_of,
+    sets::{GraphChildEndReason, NodeEndReason},
+    values_of,
 };
 use serde::{Deserialize, Serialize};
 

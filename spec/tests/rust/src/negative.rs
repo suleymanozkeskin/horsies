@@ -126,7 +126,7 @@ pub mod t08 {
 #[cfg(feature = "t09_maybe_where_not_required")]
 pub mod t09 {
     use crate::fixtures::*;
-    use horsies::{Client, Reason, SendOutcome, SendReason, Task};
+    use horsies::{Client, Reason, SendOutcome, Task, sets::SendReason};
     fn count_not_sent(reason: SendReason) -> String {
         format!("not sent: {}", reason.code())
     }
@@ -235,7 +235,7 @@ pub mod t16 {
 #[cfg(feature = "t17_wait_answer_still_open_in_err")]
 pub mod t17 {
     use crate::fixtures::*;
-    use horsies::{TaskRunEndReason, WaitError};
+    use horsies::{WaitError, sets::TaskRunEndReason};
     /// `StillOpen` is an answer of `wait`, on the `Ok` side: `WaitError` has no `StillOpen` (E0599).
     pub fn case(error: WaitError<ChargeError, TaskRunEndReason>) {
         if let WaitError::StillOpen(_) = error {}
@@ -289,7 +289,7 @@ pub mod t21 {
 #[cfg(feature = "t22_held_answer_of_another_verb")]
 pub mod t22 {
     use crate::fixtures::*;
-    use horsies::{HeldAnswer, Client, HeldSend, KeyedSendOutcome, TaskRunRef};
+    use horsies::{Client, HeldAnswer, HeldSend, KeyedSendOutcome, TaskRunRef};
     /// `held_answer` gives the outcome of its own verb: an unkeyed held send never answers `KeyConflict` (E0308).
     pub async fn case(app: &Client, call: HeldSend<TaskRunRef<Order, Receipt, ChargeError>>) {
         if let Ok(HeldAnswer::Resolved(KeyedSendOutcome::KeyConflict(_))) =
@@ -300,7 +300,7 @@ pub mod t22 {
 
 #[cfg(feature = "t23_parsed_held_call_without_its_verb")]
 pub mod t23 {
-    use horsies::{Client, AnyHeldCall};
+    use horsies::{AnyHeldCall, Client};
     /// A parsed held call is the closed union of the held verbs: `held_answer` takes the verb's own type, never
     /// the union (E0277).
     pub async fn case(app: &Client, text: &str) {
@@ -368,7 +368,10 @@ pub mod t27 {
 #[cfg(feature = "t28_code_outside_the_exact_set")]
 pub mod t28 {
     use crate::fixtures::*;
-    use horsies::{Client, SendOutcome, SendReason, SendTransient, Task};
+    use horsies::{
+        Client, SendOutcome, Task,
+        sets::{SendReason, SendTransient},
+    };
     /// A coded reason carries the exact codes of its call: `send` never gives `DatabaseStatementCompletionUnknown` (a
     /// read code), so its `SendTransient` has no such variant (E0599).
     pub async fn case(app: &Client, order: Order) -> bool {
@@ -387,8 +390,8 @@ pub mod t28 {
 #[cfg(feature = "t29_transient_error_in_a_caller_transaction")]
 pub mod t29 {
     use crate::fixtures::*;
-    use horsies::{CallerTransaction, Task};
     use horsies::sets::TxSendReason;
+    use horsies::{CallerTransaction, Task};
     /// A fault of a statement on the caller connection aborts the caller's transaction: a call there answers
     /// `CallerTransactionFailed` with that code as its cause, never `TransientError` (E0599).
     pub async fn case(tx: &mut CallerTransaction<'_, TestConnection>, order: Order) -> bool {
@@ -419,7 +422,7 @@ pub mod t31 {
         match step {
             StepFacts::Open(open) => open.end,
             StepFacts::Ended(ended) => ended.end,
-            StepFacts::Skipped(_) | StepFacts::Released(_) => RunEndKind::Cancelled,
+            StepFacts::Skipped(_) | StepFacts::KeptRunning(_) => RunEndKind::Cancelled,
         }
     }
 }
@@ -433,7 +436,7 @@ pub mod t33 {
         match step {
             StepFacts::Skipped(skipped) => skipped.end,
             StepFacts::Ended(ended) => ended.end,
-            StepFacts::Open(_) | StepFacts::Released(_) => RunEndKind::Cancelled,
+            StepFacts::Open(_) | StepFacts::KeptRunning(_) => RunEndKind::Cancelled,
         }
     }
 }
@@ -712,7 +715,7 @@ pub mod task_call_as_wait_member {
 #[cfg(feature = "task_wait_match_forgets_not_read")]
 pub mod task_wait_match_forgets_not_read {
     use crate::fixtures::*;
-    use horsies::{TaskRunEndReason, WaitError};
+    use horsies::{WaitError, sets::TaskRunEndReason};
     /// A match on a wait names every failed fact (E0004).
     pub fn case(error: WaitError<ChargeError, TaskRunEndReason>) {
         match error {
@@ -819,7 +822,7 @@ pub mod call_not_committed_as_failure {
 
 #[cfg(feature = "not_published_as_failure")]
 pub mod not_published_as_failure {
-    use horsies::PublishedReadReason;
+    use horsies::sets::PublishedReadReason;
     /// "Not published yet" is an answer (`PublishedReadAnswer::NotPublishedYet`), not a reason (E0599).
     pub fn case(reason: PublishedReadReason) {
         if let PublishedReadReason::NotPublishedYet = reason {}
@@ -829,7 +832,7 @@ pub mod not_published_as_failure {
 #[cfg(feature = "end_join_on_task_wait")]
 pub mod end_join_on_task_wait {
     use crate::fixtures::*;
-    use horsies::{TaskRunEndReason, WaitError};
+    use horsies::{WaitError, sets::TaskRunEndReason};
     /// Only a graph run ends `EndJoinNotMet`: the reasons of a task run end have none (E0599).
     pub fn case(error: WaitError<ChargeError, TaskRunEndReason>) {
         if let WaitError::NotCompleted(failure) = error {
@@ -850,7 +853,7 @@ pub mod task_spec_without_timeout {
 
 #[cfg(feature = "defect_in_reason_set")]
 pub mod defect_in_reason_set {
-    use horsies::SendReason;
+    use horsies::sets::SendReason;
     /// A programmer defect is a panic, never a reason (E0599).
     pub fn case(reason: SendReason) {
         if let SendReason::AppCallInsideWorkerChildProcess(_) = reason {}
@@ -1099,7 +1102,7 @@ pub mod unblock_with_text {
 
 #[cfg(feature = "command_match_forgets_command_reason")]
 pub mod command_match_forgets_command_reason {
-    use horsies::WorkflowCommandReason as N;
+    use horsies::sets::WorkflowCommandReason as N;
     /// A match on a command's reasons names its own reason `CommandNotAllowedInState` (E0004).
     pub fn case(reason: N) -> &'static str {
         match reason {
@@ -1115,7 +1118,7 @@ pub mod command_match_forgets_command_reason {
 
 #[cfg(feature = "recorded_command_lost_reply")]
 pub mod recorded_command_lost_reply {
-    use horsies::RecordedWorkflowCommandReason;
+    use horsies::sets::RecordedWorkflowCommandReason;
     /// A recorded command has no lost reply: a replay gives the recorded answer (E0599).
     pub fn case(reason: RecordedWorkflowCommandReason) {
         if let RecordedWorkflowCommandReason::LostReply(_) = reason {}
@@ -1124,7 +1127,7 @@ pub mod recorded_command_lost_reply {
 
 #[cfg(feature = "client_command_on_own_run")]
 pub mod client_command_on_own_run {
-    use horsies::WorkflowCommandReason;
+    use horsies::sets::WorkflowCommandReason;
     /// A command of the client is never on its own run (E0599).
     pub fn case(reason: WorkflowCommandReason) {
         if let WorkflowCommandReason::CommandOnOwnRun(_) = reason {}
@@ -1144,7 +1147,7 @@ pub mod graph_child_node_reasons {
 
 #[cfg(feature = "node_outcome_end_join")]
 pub mod node_outcome_end_join {
-    use horsies::NodeEndReason;
+    use horsies::sets::NodeEndReason;
     /// A task node never ends `EndJoinNotMet` (E0599).
     pub fn case(reason: NodeEndReason) {
         if let NodeEndReason::EndJoinNotMet(_) = reason {}
@@ -1185,7 +1188,7 @@ pub mod change_of_reply_without_reply {
 #[cfg(feature = "key_read_of_another_kind")]
 pub mod key_read_of_another_kind {
     use crate::fixtures::*;
-    use horsies::{Client, DurableRunRef, RunForKeyAnswer, RunForKeyReason, Task};
+    use horsies::{Client, DurableRunRef, RunForKeyAnswer, Task, sets::RunForKeyReason};
     /// A key read answers a ref of its definition's run kind (E0308).
     pub async fn case(
         app: &Client,
@@ -1329,14 +1332,14 @@ pub mod own_run_ref {
         type StateCode = ();
         type Facts = ();
         type CancelHow = ();
-        type CancelReason = horsies::TaskCancelReason;
-        type NoWaitCancelReason = horsies::NoWaitTaskCancelReason;
-        type RecordedCancelReason = horsies::RecordedTaskCancelReason;
-        type RerunReason = horsies::TaskRerunReason;
-        type KeyedRerunReason = horsies::KeyedTaskRerunReason;
-        type RepeatRerunReason = horsies::RepeatTaskRerunReason;
+        type CancelReason = horsies::sets::TaskCancelReason;
+        type NoWaitCancelReason = horsies::sets::NoWaitTaskCancelReason;
+        type RecordedCancelReason = horsies::sets::RecordedTaskCancelReason;
+        type RerunReason = horsies::sets::TaskRerunReason;
+        type KeyedRerunReason = horsies::sets::KeyedTaskRerunReason;
+        type RepeatRerunReason = horsies::sets::RepeatTaskRerunReason;
         type TransactionRerunReason = horsies::sets::TxTaskRerunReason;
-        type ChangeOfEndReason = horsies::ChangeOfTaskEndReason;
+        type ChangeOfEndReason = horsies::sets::ChangeOfTaskEndReason;
         type StepOutcome = ();
         fn id(&self) -> &String {
             unimplemented!("negative case")
@@ -1571,7 +1574,7 @@ pub mod settings_unreadable_is_not_an_invalid_call_code {
 
 #[cfg(feature = "signal_or_start_reason_misses_key_kept_forever")]
 pub mod signal_or_start_reason_misses_key_kept_forever {
-    use horsies::SignalOrStartReason as N;
+    use horsies::sets::SignalOrStartReason as N;
     /// A match on the reasons of `signal_or_start` names `KeyRunEndedKeyKeptForever` too (E0004).
     pub fn case(reason: N) -> &'static str {
         match reason {
@@ -1612,7 +1615,7 @@ pub mod key_kept_forever_has_no_window_end {
 
 #[cfg(feature = "step_end_hooks_never_answers_value_erased")]
 pub mod step_end_hooks_never_answers_value_erased {
-    use horsies::DurableStepEndHooksReadReason;
+    use horsies::sets::DurableStepEndHooksReadReason;
     /// `step_end_hooks` reads no value, so its reasons have no `ValueErased` (E0599).
     pub fn case(reason: DurableStepEndHooksReadReason) {
         if let DurableStepEndHooksReadReason::ValueErased(_) = reason {}
@@ -1621,7 +1624,7 @@ pub mod step_end_hooks_never_answers_value_erased {
 
 #[cfg(feature = "change_wait_never_answers_token_of_another_run")]
 pub mod change_wait_never_answers_token_of_another_run {
-    use horsies::ChangeWaitReason;
+    use horsies::sets::ChangeWaitReason;
     /// `wait_change` with no token never answers `TokenOfAnotherRun` (E0599).
     pub fn case(reason: ChangeWaitReason) {
         if let ChangeWaitReason::TokenOfAnotherRun(_) = reason {}
@@ -1635,8 +1638,7 @@ pub mod inline_step_call_has_no_start_by {
     use std::time::Duration;
     /// An inline step call has no `start_by` method (E0599).
     pub fn case(order: Order) {
-        let _ = Charge::inline_call(order)
-            .start_by(StartBy::FirstAttempt(Duration::from_secs(60)));
+        let _ = Charge::inline_call(order).start_by(StartBy::FirstAttempt(Duration::from_secs(60)));
     }
 }
 

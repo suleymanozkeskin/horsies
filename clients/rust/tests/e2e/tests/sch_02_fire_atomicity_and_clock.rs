@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use chrono::Utc;
 use horsies::{
-    CommandOutcome, RunId, TaskRunId, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer,
+    CommandOutcome, RunId, TaskRunId, TestRuntime, TestSettings, WaitAnswer,
+    sets::TestRuntimeReason,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
 use horsies_e2e::invariants;

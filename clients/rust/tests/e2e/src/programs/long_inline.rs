@@ -10,7 +10,8 @@ use std::time::Duration;
 use horsies::{
     Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
     DurableRunRef, Execution, IsolatedProcesses, NoError, Reason, RunStop, SharedAsyncProcesses,
-    StepEndReason, StepError, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext, WorkflowPolicy,
+    StepError, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext, WorkflowPolicy,
+    sets::StepEndReason,
 };
 use serde::{Deserialize, Serialize};
 

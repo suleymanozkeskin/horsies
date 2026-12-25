@@ -750,9 +750,9 @@ export function convertWorkflowRunNotice(notice: WorkflowRunNotice): WorkflowRun
         stepKind: convertStepKindNotice(notice.kind),
         state: notice.state,
       };
-    case "ChildStepReleased":
+    case "ChildStepKeptRunning":
       return {
-        kind: "CHILD_STEP_RELEASED_EVENT",
+        kind: "CHILD_STEP_KEPT_RUNNING_EVENT",
         run,
         step: notice.step,
         child: makeWorkflowRunIdFromUuid(notice.child),

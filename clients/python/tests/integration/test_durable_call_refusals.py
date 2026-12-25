@@ -11,6 +11,8 @@ from typing import Never, cast
 import pytest
 
 import horsies
+
+import horsies.sets
 import horsies._core as _core
 from tests.flow_support import FLOW_TASKS, FlowError, Num, ok_task, open_runtime, run_idle, run_state_of, task_run_count
 from tests.task_support import WEEK
@@ -74,7 +76,7 @@ class Ask:
     run: horsies.WorkflowRunId
 
 
-def _refusal_text(outcome: horsies.AnyOutcome) -> str:
+def _refusal_text(outcome: horsies.sets.AnyOutcome) -> str:
     """`<outcome> <code> <field>` for a call that was refused as invalid, else the text of the outcome."""
     match outcome:
         case (
@@ -104,7 +106,7 @@ async def commands(ctx: horsies.AsyncWorkflowContext, ask: Ask) -> horsies.Workf
                 _refusal_text(await ctx.cancel(sent.run, scope=horsies.CancelScope.STOP_IF_RUNNING, reason=BAD_TEXT))
             )
         case 'cancel_workflow':
-            answer: horsies.AnyOutcome = await ctx.cancel(
+            answer: horsies.sets.AnyOutcome = await ctx.cancel(
                 run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason=BAD_TEXT
             )
         case 'pause':
@@ -140,7 +142,7 @@ def commands_blocking(ctx: horsies.WorkflowContext, ask: Ask) -> horsies.Workflo
                 _refusal_text(ctx.cancel(sent.run, scope=horsies.CancelScope.STOP_IF_RUNNING, reason=BAD_TEXT))
             )
         case 'cancel_workflow':
-            answer: horsies.AnyOutcome = ctx.cancel(run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason=BAD_TEXT)
+            answer: horsies.sets.AnyOutcome = ctx.cancel(run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason=BAD_TEXT)
         case 'pause':
             answer = ctx.pause(run, reason=BAD_TEXT)
         case 'resume':
@@ -168,7 +170,7 @@ async def _open_target(runtime: horsies.TestRuntime) -> horsies.DurableRunRef[in
 
 async def _ended_with(
     runtime: horsies.TestRuntime, body: horsies.DurableFunction[Ask, str, Never], ask: Ask
-) -> horsies.DurableWaitOutcome[str, Never]:
+) -> horsies.sets.DurableWaitOutcome[str, Never]:
     started = await runtime.app.start(body, ask)
     assert isinstance(started, horsies.Started), started
     await run_idle(runtime)
@@ -209,7 +211,7 @@ async def inputs(ctx: horsies.AsyncWorkflowContext, ask: Ask) -> horsies.Workflo
     once = horsies.Once('refusals', keep=MINUTE)
     match ask.call:
         case 'send_input':
-            answer: horsies.AnyOutcome = await ctx.send(ok_task, wrong_num)
+            answer: horsies.sets.AnyOutcome = await ctx.send(ok_task, wrong_num)
         case 'start_input':
             answer = await ctx.start(target, wrong_int)
         case 'signal_payload':
@@ -373,7 +375,7 @@ async def not_looked_at(ctx: horsies.AsyncWorkflowContext, ask: Ask) -> horsies.
     bad_key = horsies.Once(BAD_TEXT, keep=MINUTE)
     match ask.call:
         case 'send_keyed':
-            answer: horsies.AnyOutcome = await ctx.send_keyed(ok_task, Num(n=1), key=bad_key)
+            answer: horsies.sets.AnyOutcome = await ctx.send_keyed(ok_task, Num(n=1), key=bad_key)
         case 'start_keyed':
             answer = await ctx.start_keyed(target, 1, key=bad_key)
         case 'signal':
@@ -479,7 +481,7 @@ _LATE_ENDS_SEEN: list[str] = []
 """The end of the late step in each wake-up of `runs_a_late_step`."""
 
 
-def _end_text(end: horsies.StepOutcome[int, FlowError]) -> str:
+def _end_text(end: horsies.sets.StepOutcome[int, FlowError]) -> str:
     match end:
         case horsies.NotCompleted(reason=horsies.DeadlinePassed() as passed):
             return f'{passed.code.value} {passed.ended_at.isoformat()}'

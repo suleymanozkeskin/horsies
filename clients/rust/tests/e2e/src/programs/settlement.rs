@@ -15,9 +15,9 @@ use horsies::{
     AllOf, Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec,
     BlockingTask, BlockingTaskSpec, BuiltInCode, ChildAtParentEnd, Definitions, DurableFunction,
     DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, FirstOf1, Graph,
-    GraphBuilder, GraphChildEndReason, GraphEnd, GraphRunRef, GraphSpec, HorsiesError, NoError,
-    RunDeadline, RunStop, Signal, StepError, StopRequestAnswer, Task, TaskRunRef, TaskSpec, Worker,
-    WorkflowContext,
+    GraphBuilder, GraphEnd, GraphRunRef, GraphSpec, HorsiesError, NoError, RunDeadline, RunStop,
+    Signal, StepError, StopRequestAnswer, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext,
+    sets::GraphChildEndReason,
 };
 use serde::{Deserialize, Serialize};
 
@@ -92,7 +92,7 @@ pub fn gate_name(stage: &str, label: &str) -> String {
 }
 
 pub fn describe_durable_child(
-    outcome: Result<Settled, StepError<AccountFrozen, horsies::DurableChildEndReason>>,
+    outcome: Result<Settled, StepError<AccountFrozen, horsies::sets::DurableChildEndReason>>,
 ) -> String {
     match outcome {
         Ok(_) => "COMPLETED".to_owned(),
@@ -100,16 +100,16 @@ pub fn describe_durable_child(
             format!("DECLARED ACCOUNT_FROZEN {reason}")
         }
         Err(StepError::NotCompleted(not_completed)) => match not_completed.reason {
-            horsies::DurableChildEndReason::BuiltInFailure(reason) => {
+            horsies::sets::DurableChildEndReason::BuiltInFailure(reason) => {
                 format!("FAILED {}", reason.code.text())
             }
-            horsies::DurableChildEndReason::FailedOutcomeReturned(reason) => {
+            horsies::sets::DurableChildEndReason::FailedOutcomeReturned(reason) => {
                 format!("FAILED {}", horsies::Reason::code(&reason).text())
             }
-            horsies::DurableChildEndReason::Cancelled(reason) => {
+            horsies::sets::DurableChildEndReason::Cancelled(reason) => {
                 format!("CANCELLED {}", reason.code.text())
             }
-            horsies::DurableChildEndReason::DeadlinePassed(reason) => {
+            horsies::sets::DurableChildEndReason::DeadlinePassed(reason) => {
                 format!("DEADLINE_PASSED {}", reason.code.text())
             }
         },

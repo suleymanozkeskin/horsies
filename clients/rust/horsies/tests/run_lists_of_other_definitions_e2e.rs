@@ -8,7 +8,7 @@ use horsies::{
     AllOf, Attempt, AttemptStop, Client, Config, Database, Definitions, DurableFunction,
     DurableFunctionSpec, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, LimitKey, NoError,
     PageRequest, Retention, Retry, RunFilter, RunLimit, RunStop, RunSummary, Task, TaskSpec,
-    TestRuntime, TestRuntimeReason, TestSettings, WhenFull, WorkflowContext, WorkflowForm,
+    TestRuntime, TestSettings, WhenFull, WorkflowContext, WorkflowForm, sets::TestRuntimeReason,
 };
 use horsies_test_support::database::TestDatabase;
 

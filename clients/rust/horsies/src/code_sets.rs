@@ -74,7 +74,7 @@ pub enum ReasonCode {
     ItemLimitReached,
     EndJoinNotMet,
     NodeSkipped,
-    ChildStepReleased,
+    ChildStepKeptRunning,
     DatabaseUnreachable,
     DatabaseConnectionLost,
     DatabasePoolWaitTimedOut,
@@ -341,7 +341,7 @@ impl ReasonCode {
         ReasonCode::ItemLimitReached,
         ReasonCode::EndJoinNotMet,
         ReasonCode::NodeSkipped,
-        ReasonCode::ChildStepReleased,
+        ReasonCode::ChildStepKeptRunning,
         ReasonCode::DatabaseUnreachable,
         ReasonCode::DatabaseConnectionLost,
         ReasonCode::DatabasePoolWaitTimedOut,
@@ -610,7 +610,7 @@ impl ReasonCode {
             ReasonCode::ItemLimitReached => "ITEM_LIMIT_REACHED",
             ReasonCode::EndJoinNotMet => "END_JOIN_NOT_MET",
             ReasonCode::NodeSkipped => "NODE_SKIPPED",
-            ReasonCode::ChildStepReleased => "CHILD_STEP_RELEASED",
+            ReasonCode::ChildStepKeptRunning => "CHILD_STEP_KEPT_RUNNING",
             ReasonCode::DatabaseUnreachable => "DATABASE_UNREACHABLE",
             ReasonCode::DatabaseConnectionLost => "DATABASE_CONNECTION_LOST",
             ReasonCode::DatabasePoolWaitTimedOut => "DATABASE_POOL_WAIT_TIMED_OUT",
@@ -22656,7 +22656,7 @@ pub enum ChildStepEndReason {
     Cancelled(Cancelled<ChildEndCancel>),
     DeadlinePassed(DeadlinePassed<ChildEndDeadline>),
     NodeSkipped(NodeSkipped),
-    ChildStepReleased(ChildStepReleased),
+    ChildStepKeptRunning(ChildStepKeptRunning),
 }
 
 reason_set!(ChildStepEndReason {
@@ -22665,10 +22665,10 @@ reason_set!(ChildStepEndReason {
     Cancelled,
     DeadlinePassed,
     NodeSkipped,
-    ChildStepReleased
+    ChildStepKeptRunning
 });
 
-end_reason_wire! { ChildStepEndReason { BuiltInFailure, FailedOutcomeReturned, Cancelled, DeadlinePassed, NodeSkipped, ChildStepReleased } }
+end_reason_wire! { ChildStepEndReason { BuiltInFailure, FailedOutcomeReturned, Cancelled, DeadlinePassed, NodeSkipped, ChildStepKeptRunning } }
 
 /// The reasons of `value.step_graph`.
 #[derive(Debug, Clone, PartialEq)]
@@ -22679,7 +22679,7 @@ pub enum GraphChildStepEndReason {
     DeadlinePassed(DeadlinePassed<ChildEndDeadline>),
     EndJoinNotMet(EndJoinNotMet),
     NodeSkipped(NodeSkipped),
-    ChildStepReleased(ChildStepReleased),
+    ChildStepKeptRunning(ChildStepKeptRunning),
 }
 
 reason_set!(GraphChildStepEndReason {
@@ -22689,10 +22689,10 @@ reason_set!(GraphChildStepEndReason {
     DeadlinePassed,
     EndJoinNotMet,
     NodeSkipped,
-    ChildStepReleased
+    ChildStepKeptRunning
 });
 
-end_reason_wire! { GraphChildStepEndReason { BuiltInFailure, FailedOutcomeReturned, Cancelled, DeadlinePassed, EndJoinNotMet, NodeSkipped, ChildStepReleased } }
+end_reason_wire! { GraphChildStepEndReason { BuiltInFailure, FailedOutcomeReturned, Cancelled, DeadlinePassed, EndJoinNotMet, NodeSkipped, ChildStepKeptRunning } }
 
 /// The reasons of `value.step_signal`.
 #[derive(Debug, Clone, PartialEq)]
@@ -24968,53 +24968,61 @@ pub(crate) fn exact_code_sets() -> Vec<(&'static str, Vec<ReasonCode>)> {
 
 /// What the root of the crate exports.
 pub mod in_root {
+    pub use super::{CallerStatementCause, CallerTransactionCode, FailureCause, ReasonCode};
+}
+
+/// What `horsies::sets` exports: the exact codes and reasons of each call.
+pub mod in_sets {
     pub use super::{
         ApplyRefusedDeploy, ApplyRefusedInvalid, AttemptReadReason, BatchSendDeploy,
         BatchSendInvalid, BatchSendReason, BatchSendTransient, BatchStartDeploy, BatchStartInvalid,
-        BatchStartReason, BatchStartTransient, CallerStatementCause, CallerTransactionCode,
-        ChangeOfPublishedAfterReason, ChangeOfPublishedReason, ChangeOfReplyReason,
-        ChangeOfStateAfterReason, ChangeOfTaskEndReason, ChangeOfWorkflowEndReason,
-        ChangeWaitDeploy, ChangeWaitInvalid, ChangeWaitReason, ChangeWaitTransient, ChildEndCancel,
-        ChildEndDeadline, ChildEndFailure, ChildStepEndReason, ClockAdvanceReason, ClockNowReason,
-        CommandDeploy, CommandInvalid, CommandRequestEndDeploy, CommandRequestEndInvalid,
-        CommandRequestEndTransient, CommandTransient, DurableChildEndReason, DurableRunEndReason,
+        BatchStartReason, BatchStartTransient, ChangeOfPublishedAfterReason,
+        ChangeOfPublishedReason, ChangeOfReplyReason, ChangeOfStateAfterReason,
+        ChangeOfTaskEndReason, ChangeOfWorkflowEndReason, ChangeWaitDeploy, ChangeWaitInvalid,
+        ChangeWaitReason, ChangeWaitTransient, ChildEndCancel, ChildEndDeadline, ChildEndFailure,
+        ChildStepEndReason, ClockAdvanceReason, ClockNowReason, CommandDeploy, CommandInvalid,
+        CommandRequestEndDeploy, CommandRequestEndInvalid, CommandRequestEndTransient,
+        CommandTransient, DurableChildEndReason, DurableRunEndReason,
         DurableStepEndHooksReadReason, DurableStepReadDeploy, DurableStepReadInvalid,
         DurableStepReadReason, DurableStepReadTransient, EndHooksReadDeploy, EndHooksReadInvalid,
-        EndHooksReadTransient, FailureCause, FeedReadDeploy, FeedReadInvalid, FeedReadReason,
-        FeedReadTransient, FeedRegisterDeploy, FeedRegisterInvalid, FeedRegisterReason,
-        FeedRegisterTransient, FeedUnregisterDeploy, FeedUnregisterInvalid, FeedUnregisterReason,
-        FeedUnregisterTransient, FireTimesInvalid, GraphChildEndReason, GraphChildStepEndReason,
-        GraphNodeEndReason, GraphRunEndReason, GraphStepEndHooksReadReason, GraphStepReadDeploy,
-        GraphStepReadInvalid, GraphStepReadReason, GraphStepReadTransient, GraphStepsReadReason,
-        InputReadDeploy, InputReadInvalid, InputReadReason, InputReadTransient,
-        KeyedBatchSendDeploy, KeyedBatchSendInvalid, KeyedBatchSendReason, KeyedBatchSendTransient,
-        KeyedBatchStartDeploy, KeyedBatchStartInvalid, KeyedBatchStartReason,
-        KeyedBatchStartTransient, KeyedSendDeploy, KeyedSendInvalid, KeyedSendReason,
-        KeyedSendTransient, KeyedStartDeploy, KeyedStartInvalid, KeyedStartReason,
-        KeyedStartTransient, KeyedTaskRerunDeploy, KeyedTaskRerunInvalid, KeyedTaskRerunReason,
-        KeyedTaskRerunTransient, KeyedWorkflowRerunDeploy, KeyedWorkflowRerunInvalid,
-        KeyedWorkflowRerunReason, KeyedWorkflowRerunTransient, LimitReadDeploy, LimitReadInvalid,
-        LimitReadReason, LimitReadTransient, LimitRunsReadDeploy, LimitRunsReadInvalid,
-        LimitRunsReadReason, LimitRunsReadTransient, LimitSetMaxOpenDeploy, LimitSetMaxOpenInvalid,
-        LimitSetMaxOpenReason, LimitSetMaxOpenTransient, ListRunsDeploy, ListRunsInvalid,
-        ListRunsReason, ListRunsTransient, MaybeReason, NoWaitBatchSendReason,
-        NoWaitBatchStartReason, NoWaitKeyedBatchSendReason, NoWaitKeyedBatchStartReason,
-        NoWaitKeyedSendReason, NoWaitKeyedStartReason, NoWaitRepeatBatchSendReason,
-        NoWaitRepeatBatchStartReason, NoWaitRepeatSendReason, NoWaitRepeatSignalReason,
-        NoWaitRepeatStartReason, NoWaitRequestEndReason, NoWaitSendReason,
-        NoWaitSignalOrStartReason, NoWaitSignalReason, NoWaitStartReason, NoWaitTaskCancelReason,
-        NoWaitUnblockReason, NoWaitVersionMoveReason, NoWaitWorkflowCommandReason, NodeEndCancel,
-        NodeEndDeadline, NodeEndFailure, NodeEndReason, OpsReadDeploy, OpsReadReason,
-        OpsReadTransient, OpsRegisteredWorkflowDeploy, OpsRegisteredWorkflowInvalid,
-        OpsRegisteredWorkflowTransient, OutboxInstallDeploy, OutboxInstallInvalid,
-        OutboxInstallReason, OutboxInstallTransient, OutputWaitDeploy, OutputWaitInvalid,
-        OutputWaitReason, OutputWaitTransient, PageReadReason, ParseHeldCallInvalid, ParseInvalid,
-        ParseLostInvalid, PublishedReadDeploy, PublishedReadInvalid, PublishedReadReason,
-        PublishedReadTransient, PublishedWaitDeploy, PublishedWaitInvalid, PublishedWaitReason,
-        PublishedWaitTransient, QueueCommandDeploy, QueueCommandInvalid, QueueCommandReason,
-        QueueCommandTransient, QueueReadDeploy, QueueReadInvalid, QueueReadReason,
-        QueueReadTransient, ReadByIdDeploy, ReadByIdTransient, ReadPagesDeploy, ReadPagesInvalid,
-        ReadPagesTransient, ReadReason, ReasonCode, RecordedCommandInvalid,
+        EndHooksReadTransient, FeedReadDeploy, FeedReadInvalid, FeedReadReason, FeedReadTransient,
+        FeedRegisterDeploy, FeedRegisterInvalid, FeedRegisterReason, FeedRegisterTransient,
+        FeedUnregisterDeploy, FeedUnregisterInvalid, FeedUnregisterReason, FeedUnregisterTransient,
+        FireTimesInvalid, GraphChildEndReason, GraphChildStepEndReason, GraphNodeEndReason,
+        GraphRunEndReason, GraphStepEndHooksReadReason, GraphStepReadDeploy, GraphStepReadInvalid,
+        GraphStepReadReason, GraphStepReadTransient, GraphStepsReadReason, HeldAnswerDeploy,
+        HeldAnswerInvalid, HeldAnswerReadReason, HeldAnswerTransient, HeldBatchReason,
+        HeldKeyedBatchReason, HeldKeyedRerunReason, HeldNewRunReason, HeldRerunReason,
+        HeldSignalOrStartReason, HeldSignalReason, InputReadDeploy, InputReadInvalid,
+        InputReadReason, InputReadTransient, KeyedBatchSendDeploy, KeyedBatchSendInvalid,
+        KeyedBatchSendReason, KeyedBatchSendTransient, KeyedBatchStartDeploy,
+        KeyedBatchStartInvalid, KeyedBatchStartReason, KeyedBatchStartTransient, KeyedSendDeploy,
+        KeyedSendInvalid, KeyedSendReason, KeyedSendTransient, KeyedStartDeploy, KeyedStartInvalid,
+        KeyedStartReason, KeyedStartTransient, KeyedTaskRerunDeploy, KeyedTaskRerunInvalid,
+        KeyedTaskRerunReason, KeyedTaskRerunTransient, KeyedWorkflowRerunDeploy,
+        KeyedWorkflowRerunInvalid, KeyedWorkflowRerunReason, KeyedWorkflowRerunTransient,
+        LimitReadDeploy, LimitReadInvalid, LimitReadReason, LimitReadTransient,
+        LimitRunsReadDeploy, LimitRunsReadInvalid, LimitRunsReadReason, LimitRunsReadTransient,
+        LimitSetMaxOpenDeploy, LimitSetMaxOpenInvalid, LimitSetMaxOpenReason,
+        LimitSetMaxOpenTransient, ListRunsDeploy, ListRunsInvalid, ListRunsReason,
+        ListRunsTransient, MaybeReason, NoWaitBatchSendReason, NoWaitBatchStartReason,
+        NoWaitKeyedBatchSendReason, NoWaitKeyedBatchStartReason, NoWaitKeyedSendReason,
+        NoWaitKeyedStartReason, NoWaitRepeatBatchSendReason, NoWaitRepeatBatchStartReason,
+        NoWaitRepeatSendReason, NoWaitRepeatSignalReason, NoWaitRepeatStartReason,
+        NoWaitRequestEndReason, NoWaitSendReason, NoWaitSignalOrStartReason, NoWaitSignalReason,
+        NoWaitStartReason, NoWaitTaskCancelReason, NoWaitUnblockReason, NoWaitVersionMoveReason,
+        NoWaitWorkflowCommandReason, NodeEndCancel, NodeEndDeadline, NodeEndFailure, NodeEndReason,
+        OpsReadDeploy, OpsReadReason, OpsReadTransient, OpsRegisteredWorkflowDeploy,
+        OpsRegisteredWorkflowInvalid, OpsRegisteredWorkflowTransient, OutboxBatchReason,
+        OutboxCallCallerCause, OutboxCallDeploy, OutboxCallInvalid, OutboxCallReason,
+        OutboxInstallDeploy, OutboxInstallInvalid, OutboxInstallReason, OutboxInstallTransient,
+        OutputWaitDeploy, OutputWaitInvalid, OutputWaitReason, OutputWaitTransient, PageReadReason,
+        ParseHeldCallInvalid, ParseInvalid, ParseLostInvalid, PublishedReadDeploy,
+        PublishedReadInvalid, PublishedReadReason, PublishedReadTransient, PublishedWaitDeploy,
+        PublishedWaitInvalid, PublishedWaitReason, PublishedWaitTransient, QueueCommandDeploy,
+        QueueCommandInvalid, QueueCommandReason, QueueCommandTransient, QueueReadDeploy,
+        QueueReadInvalid, QueueReadReason, QueueReadTransient, ReadByIdDeploy, ReadByIdTransient,
+        ReadPagesDeploy, ReadPagesInvalid, ReadPagesTransient, ReadReason, RecordedCommandInvalid,
         RecordedKeyedNewRunReason, RecordedKeyedSendInvalid, RecordedNewRunReason,
         RecordedPublishedReadInvalid, RecordedPublishedReadReason, RecordedReadInvalid,
         RecordedReadReason, RecordedRequestEndInvalid, RecordedRequestEndReason,
@@ -25052,21 +25060,6 @@ pub mod in_root {
         TestRuntimeReason, TestServiceReason, TokenChangeWaitDeploy, TokenChangeWaitInvalid,
         TokenChangeWaitReason, TokenChangeWaitTransient, TokenPublishedWaitDeploy,
         TokenPublishedWaitInvalid, TokenPublishedWaitReason, TokenPublishedWaitTransient,
-        UnblockReason, VersionMoveDeploy, VersionMoveInvalid, VersionMoveReason,
-        VersionMoveTransient, WaitReadReason, WorkerDrainDeploy, WorkerDrainInvalid,
-        WorkerDrainReason, WorkerDrainTransient, WorkflowCommandReason, WorkflowRerunDeploy,
-        WorkflowRerunInvalid, WorkflowRerunReason, WorkflowRerunTransient, WorkflowRunEndCancel,
-        WorkflowRunEndDeadline, WorkflowRunEndFailure, WorkflowRunReadReason,
-    };
-}
-
-/// What `horsies::sets` exports: the sets of the calls of a caller transaction.
-pub mod in_sets {
-    pub use super::{
-        HeldAnswerDeploy, HeldAnswerInvalid, HeldAnswerReadReason, HeldAnswerTransient,
-        HeldBatchReason, HeldKeyedBatchReason, HeldKeyedRerunReason, HeldNewRunReason,
-        HeldRerunReason, HeldSignalOrStartReason, HeldSignalReason, OutboxBatchReason,
-        OutboxCallCallerCause, OutboxCallDeploy, OutboxCallInvalid, OutboxCallReason,
         TxBatchSendCallerCause, TxBatchSendDeploy, TxBatchSendInvalid, TxBatchSendReason,
         TxBatchStartCallerCause, TxBatchStartDeploy, TxBatchStartInvalid, TxBatchStartReason,
         TxKeyedBatchSendCallerCause, TxKeyedBatchSendDeploy, TxKeyedBatchSendInvalid,
@@ -25077,6 +25070,11 @@ pub mod in_sets {
         TxSendDeploy, TxSendInvalid, TxSendReason, TxSignalCallerCause, TxSignalDeploy,
         TxSignalInvalid, TxSignalOrStartCallerCause, TxSignalOrStartDeploy, TxSignalOrStartInvalid,
         TxSignalOrStartReason, TxSignalReason, TxStartCallerCause, TxStartDeploy, TxStartInvalid,
-        TxStartReason, TxTaskRerunReason, TxWorkflowRerunReason,
+        TxStartReason, TxTaskRerunReason, TxWorkflowRerunReason, UnblockReason, VersionMoveDeploy,
+        VersionMoveInvalid, VersionMoveReason, VersionMoveTransient, WaitReadReason,
+        WorkerDrainDeploy, WorkerDrainInvalid, WorkerDrainReason, WorkerDrainTransient,
+        WorkflowCommandReason, WorkflowRerunDeploy, WorkflowRerunInvalid, WorkflowRerunReason,
+        WorkflowRerunTransient, WorkflowRunEndCancel, WorkflowRunEndDeadline,
+        WorkflowRunEndFailure, WorkflowRunReadReason,
     };
 }

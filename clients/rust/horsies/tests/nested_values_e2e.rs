@@ -12,8 +12,8 @@ use horsies::{
     HorsiesError, NoError, NodeOutcome, NodeOutcomeValue, NodeValue, PublishedReadAnswer,
     PublishedValue, PublishedWaitAnswer, ReplyAnswer, ReplyWaitAnswer, RunDeadline, RunEndAnswer,
     RunEndHookInput, RunId, RunStop, SendOutcome, Signal, SignalOutcome, StartOutcome, StepError,
-    Task, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, WaitError,
-    WorkflowContext,
+    Task, TaskSpec, TestRuntime, TestSettings, WaitAnswer, WaitError, WorkflowContext,
+    sets::TestRuntimeReason,
 };
 use horsies_test_support::database::TestDatabase;
 use serde::{Deserialize, Serialize};

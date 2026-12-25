@@ -19,6 +19,8 @@ import pytest
 from pydantic.alias_generators import to_camel
 
 import horsies
+
+import horsies.sets
 from horsies.core.codec import check_wire_type, decode_bytes, encode_value
 from horsies.core.codec_failures import DatetimeOutsideUtcYears
 from tests.wire_answer_calls import CoreStandIn, outcome_of, surface_over
@@ -116,7 +118,7 @@ def _unreached_app() -> horsies.AsyncHorsies:
     return surface_over(CoreStandIn(True, WireReplyBytes(b'', b''))).app
 
 
-def _assert_input_refused[R](outcome: horsies.SendOutcome[R]) -> None:
+def _assert_input_refused[R](outcome: horsies.sets.SendOutcome[R]) -> None:
     match outcome:
         case horsies.NotSent(reason=horsies.InvalidCall(code=horsies.InvalidCallCode.INPUT_REFUSED, field='input')):
             return

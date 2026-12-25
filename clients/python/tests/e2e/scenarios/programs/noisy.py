@@ -24,6 +24,8 @@ from datetime import timedelta
 from typing import Final
 
 import horsies
+
+import horsies.sets
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import (
     BEAT_INTERVAL,
@@ -124,7 +126,7 @@ class Program:
     quick: horsies.Task[Hold, Held, None]
 
 
-def inline_result(outcome: horsies.StepOutcome[Held, None]) -> Held | InlineLost:
+def inline_result(outcome: horsies.sets.StepOutcome[Held, None]) -> Held | InlineLost:
     """The inline step has no retry policy: a kill of its wake-up ends it with the code of the kill, and the body goes on
     with that fact (a durable body decides what a lost step means to it)."""
     match outcome:

@@ -184,9 +184,9 @@ def _settle_step(step: JsonObject) -> bool:
                 return False
         case 'node_skipped':
             step.update(state='SKIPPED', end=None, node_id=outcome['node'])
-        case 'child_step_released':
-            step.update(state='RELEASED', end=None, kind='CHILD', child_workflow_run_id=outcome['child'])
-            step['ended_at'] = outcome['released_at']
+        case 'child_step_kept_running':
+            step.update(state='KEPT_RUNNING', end=None, kind='CHILD', child_workflow_run_id=outcome['child'])
+            step['ended_at'] = outcome['parent_ended_at']
         case kind:
             end = _END_BY_OUTCOME[kind]
             by_end = {'COMPLETED': 'SUCCEEDED', 'FAILED': 'FAILED'}
@@ -335,7 +335,7 @@ def _end_fits(end: JsonObject, codes: EndCodes) -> bool:
             if end['code'] == RETURNED_CODE:
                 end['message'] = MESSAGE
             return True
-        case 'completed' | 'succeeded' | 'signal_consumed' | 'node_skipped' | 'child_step_released':
+        case 'completed' | 'succeeded' | 'signal_consumed' | 'node_skipped' | 'child_step_kept_running':
             return True
         case 'end_join_not_met' | 'end_join_not_met_erased':
             return True

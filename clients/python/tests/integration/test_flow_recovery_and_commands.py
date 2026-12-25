@@ -11,6 +11,8 @@ from datetime import timedelta
 import pytest
 
 import horsies
+
+import horsies.sets
 from tests.flow_support import (
     FLOW_TASKS,
     FlowError,
@@ -131,7 +133,7 @@ DEFINITIONS = horsies.Definitions(
 )
 
 
-def _is_failed_end(end: horsies.GraphWaitOutcome[int]) -> bool:
+def _is_failed_end(end: horsies.sets.GraphWaitOutcome[int]) -> bool:
     return isinstance(end, horsies.NotCompleted) and isinstance(end.reason, horsies.EndJoinNotMet)
 
 

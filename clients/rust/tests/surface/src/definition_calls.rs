@@ -6,12 +6,12 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use horsies::{
-    BlockingDurableFunction, BlockingTask, ChangeToken, DatabaseStepTask, StartBy, AnyHeldCall,
+    check, AnyHeldCall, BlockingDurableFunction, BlockingTask, ChangeToken, DatabaseStepTask,
     Definitions, DurableFunction, EncodedValue, EndRequest, Execution, ExecutionKind, FeedPosition,
     Graph, HorsiesError, InvalidCall, InvalidConfig, Once, OutcomeUnknown, PageCursor,
-    QuarantineId, RefusalCode, Retention, RetryCondition, RunId, SUPPORTED_EXECUTION_KINDS,
-    Schedule, SchedulePattern, ScheduleSet, StepAddress, Task, TaskRunId, TaskRunRef, Weekday,
-    WorkerId, WorkflowRunId, WorkflowRunRef, check,
+    QuarantineId, RefusalCode, Retention, RetryCondition, RunId, Schedule, SchedulePattern,
+    ScheduleSet, StartBy, StepAddress, Task, TaskRunId, TaskRunRef, Weekday, WorkerId,
+    WorkflowRunId, WorkflowRunRef, SUPPORTED_EXECUTION_KINDS,
 };
 
 use crate::fixtures::*;

@@ -12,6 +12,8 @@ import pydantic
 
 import horsies
 
+import horsies.sets
+
 _URL = 'postgresql://user:pw@db.example/app'
 _SECONDS = timedelta(seconds=1)
 
@@ -167,5 +169,5 @@ def test_a_nested_union_in_a_list_names_its_location() -> None:
 
 def test_a_union_of_declared_errors_with_the_same_fields_is_no_record_union() -> None:
     # The decoder selects a declared error by its code, so the `E` of a node outcome may hold errors of one shape.
-    outcomes = tuple[horsies.NodeOutcome[int, _PackFailed | _ApprovalExpired], ...]
+    outcomes = tuple[horsies.sets.NodeOutcome[int, _PackFailed | _ApprovalExpired], ...]
     assert isinstance(_create(outcomes), horsies.Ok)

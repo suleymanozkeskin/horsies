@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use horsies::{
     Definitions, DurableFunction, DurableFunctionSpec, Execution, NoError, RunStop, StartOutcome,
-    TestRuntime, TestRuntimeReason, TestSettings, WorkflowContext,
+    TestRuntime, TestSettings, WorkflowContext, sets::TestRuntimeReason,
 };
 use horsies_core::text_forms::WorkflowRunIdText;
 use horsies_test_support::database::TestDatabase;

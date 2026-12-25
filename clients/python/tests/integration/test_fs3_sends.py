@@ -13,6 +13,8 @@ import psycopg
 import pytest
 
 import horsies
+
+import horsies.sets
 from tests.flow_support import open_runtime, run_idle, table_count
 from tests.task_support import shared_task
 
@@ -85,7 +87,7 @@ async def test_a_send_with_a_delay_of_zero_is_sent_due_at_once_and_runs_without_
         assert isinstance(sent, horsies.Sent), sent
         state = await _state(runtime, sent.run)
 
-        def blocking() -> horsies.SendOutcome[horsies.TaskRunRef[int, int, Never]]:
+        def blocking() -> horsies.sets.SendOutcome[horsies.TaskRunRef[int, int, Never]]:
             with _blocking_app(db_url) as sync_app:
                 return sync_app.send(_double, 5, delay=timedelta(0))
 
@@ -174,7 +176,7 @@ async def test_a_blocking_send_with_a_delay_outside_a_loop_is_sent_due_after_its
     runtime = await _open(db_url)
     async with runtime:
 
-        def blocking() -> horsies.SendOutcome[horsies.TaskRunRef[int, int, Never]]:
+        def blocking() -> horsies.sets.SendOutcome[horsies.TaskRunRef[int, int, Never]]:
             with _blocking_app(db_url) as sync_app:
                 return sync_app.send(_double, 6, delay=timedelta(seconds=5))
 

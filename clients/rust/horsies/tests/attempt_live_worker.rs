@@ -13,10 +13,9 @@ use std::time::{Duration, Instant};
 
 use horsies::{
     Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, CancelScope, Client, Config, Database,
-    Definitions, Execution, IsolatedProcesses, NoError, NoWaitSendReason, OutputWaitAnswer,
-    PublishedValue, Retry, SendOutcome, SharedAsyncProcesses, SharedProcessSpec,
-    SharedThreadProcesses, StopRequestAnswer, Task, TaskCall, TaskRunRef, TaskSpec, Value, Worker,
-    blocking,
+    Definitions, Execution, IsolatedProcesses, NoError, OutputWaitAnswer, PublishedValue, Retry,
+    SendOutcome, SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses, StopRequestAnswer,
+    Task, TaskCall, TaskRunRef, TaskSpec, Value, Worker, blocking, sets::NoWaitSendReason,
 };
 use horsies_test_support::checks::Checks;
 use horsies_test_support::database::TestDatabase;

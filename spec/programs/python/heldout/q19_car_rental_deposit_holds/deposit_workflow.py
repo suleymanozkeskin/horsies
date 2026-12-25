@@ -12,12 +12,12 @@ from horsies import (
     NotCompleted,
     Ok,
     Retention,
-    RunEndReason,
     Signal,
     SignalReceived,
     TimeReached,
     WorkflowResult,
 )
+from horsies.sets import RunEndReason
 
 from .domain import (
     HoldChargeRequest,

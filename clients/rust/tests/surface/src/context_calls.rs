@@ -7,17 +7,17 @@ use horsies::NoError;
 
 use chrono::{DateTime, Utc};
 use horsies::{
-    AllOf, AnyOf, Attempt, AttemptPublishError, CancelScope, ChangeOf, ChangeOfAfterError,
-    ChangeOfEndError, ChangeOfReplyError, ChangeOfStateError, ChildAtParentEnd, ChildError,
-    CommandNotAllowedInState, DatabaseStepTask, DurableFunction, EndHook, EndRequest, FirstOf1,
-    FirstOf2, FirstOf3, FirstOf4, FirstOf5, FirstOf6, FirstOf7, FirstOf8, Graph, GraphBuilder,
-    GraphEnd, Join, KeyedRecordedCallError, KeyedSendError, NoWaitCommandError, NodeOutcome, Once,
-    OutputWriteError, QuarantineId, QuorumOf, ReadRefusal, RecordedCallError, RecordedCommandError,
-    RecordedReadRefusal, RecordedSignalError, RecordedSignalOrStartError, RepeatError,
-    RequestEndRefusal, RunEnd, RunEndHookInput, RunEndKind, RunningSteps, SendError, SignalError,
-    SignalOrStartError, SignalReceived, StepEndHookInput, StepEndKind, StepError, Task,
-    TaskCancelRefusal, UnblockRefusal, ValueReadError, VersionMoveRefusal, WorkflowContext,
-    WorkflowResult, WorkflowRunRef, outcomes_of, values_of,
+    outcomes_of, values_of, AllOf, AnyOf, Attempt, AttemptPublishError, CancelScope, ChangeOf,
+    ChangeOfAfterError, ChangeOfEndError, ChangeOfReplyError, ChangeOfStateError, ChildAtParentEnd,
+    ChildError, CommandNotAllowedInState, DatabaseStepTask, DurableFunction, EndHook, EndRequest,
+    FirstOf1, FirstOf2, FirstOf3, FirstOf4, FirstOf5, FirstOf6, FirstOf7, FirstOf8, Graph,
+    GraphBuilder, GraphEnd, Join, KeyedRecordedCallError, KeyedSendError, NoWaitCommandError,
+    NodeOutcome, Once, OutputWriteError, QuarantineId, QuorumOf, ReadRefusal, RecordedCallError,
+    RecordedCommandError, RecordedReadRefusal, RecordedSignalError, RecordedSignalOrStartError,
+    RepeatError, RequestEndRefusal, RunEnd, RunEndHookInput, RunEndKind, RunningSteps, SendError,
+    SignalError, SignalOrStartError, SignalReceived, StepEndHookInput, StepEndKind, StepError,
+    Task, TaskCancelRefusal, UnblockRefusal, ValueReadError, VersionMoveRefusal, WorkflowContext,
+    WorkflowResult, WorkflowRunRef,
 };
 
 use crate::fixtures::*;
@@ -210,7 +210,10 @@ fn child_ended(end: RunEnd<Receipt, OrderError>) {
         RunEnd::Cancelled(cancelled) => {}
         RunEnd::DeadlinePassed(passed) => {}
         RunEnd::EndJoinNotMet(not_met) => {}
-        RunEnd::ChildStepReleased { child, released_at } => {}
+        RunEnd::ChildStepKeptRunning {
+            child,
+            parent_ended_at,
+        } => {}
     }
 }
 

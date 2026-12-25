@@ -265,10 +265,10 @@ async function checkCancelledChildren(app: H.Horsies, prog: Program, batch: Batc
   const step = await (app.step as any).call(app, batch.root, keepNumber, definition);
 
   assert.equal(step.kind, "FOUND", JSON.stringify(step));
-  assert.equal(step.value.facts.state, "RELEASED", JSON.stringify(step.value.facts));
+  assert.equal(step.value.facts.state, "KEPT_RUNNING", JSON.stringify(step.value.facts));
   assert.equal(step.value.facts.child.toText(), keep.id.toText());
   const events = await invariants.history(app, batch.root);
-  const releaseEvents = invariants.eventsOf(events, "CHILD_STEP_RELEASED_EVENT");
+  const releaseEvents = invariants.eventsOf(events, "CHILD_STEP_KEPT_RUNNING_EVENT");
 
   assert.deepEqual(
     releaseEvents.map((event) => [event.step, event.child.toText()] as const),
@@ -299,7 +299,7 @@ async function checkPausedBatch(app: H.Horsies, url: string, batch: Batch): Prom
   const causes = await invariants.stateCauses(app, batch.root);
 
   assert.deepEqual(causes.filter((cause) => pauseCycle.includes(cause)), pauseCycle, `${batch.label}: ${JSON.stringify(causes)}`);
-  assert.deepEqual(invariants.eventsOf(await invariants.history(app, batch.root), "CHILD_STEP_RELEASED_EVENT"), []);
+  assert.deepEqual(invariants.eventsOf(await invariants.history(app, batch.root), "CHILD_STEP_KEPT_RUNNING_EVENT"), []);
   const closeStarts = await ledger.startTimes(url, "close");
 
   for (const [role, child] of Object.entries(batch.children)) {

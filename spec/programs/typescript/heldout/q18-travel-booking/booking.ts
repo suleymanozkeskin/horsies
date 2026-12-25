@@ -18,19 +18,8 @@ import {
   implement,
   ok,
 } from "horsies";
-import type {
-  Attempt,
-  KeyedStartOutcome,
-  Once as OnceKey,
-  Pending,
-  Reason,
-  StepEndReason,
-  StepOutcome,
-  TaskResult,
-  WorkflowResult,
-  WorkflowRunEndReason,
-  RunRefOf,
-} from "horsies";
+import type { Attempt, Once as OnceKey, Pending, Reason, TaskResult, WorkflowResult, RunRefOf } from "horsies";
+import type { KeyedStartOutcome, StepEndReason, StepOutcome, WorkflowRunEndReason } from "horsies/sets";
 import type { AirlineClient, HotelClient } from "./clients.js";
 import {
   AIRLINES,

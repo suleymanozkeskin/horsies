@@ -233,6 +233,12 @@ describe("the entry horsies/sets", () => {
     assert.equal(res.status, 0, res.output);
   });
 
+  // A new public name changes one of the two counts here, on purpose: an exact set of a call belongs in `horsies/sets`, and a
+  // name that a program matches or calls belongs in the root.
+  it("leaves exactly these many names in the root and in the entry", () => {
+    assert.deepEqual([rootExports.length, specSets.length], [544, 566]);
+  });
+
   it("holds no name that the root exports", () => {
     assert.deepEqual(specSets.filter((name) => rootExports.includes(name)), []);
   });

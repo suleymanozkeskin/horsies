@@ -16,7 +16,8 @@ use horsies::{
     Config, Database, Definitions, DurableFunction, DurableFunctionSpec, EndHooksReadAnswer,
     Execution, FeedStart, HorsiesDefect, HorsiesError, NoError, OutputWaitAnswer, PageRequest,
     PublishedReadAnswer, PublishedValue, Queue, Retention, Retry, RunStop, Task, TaskSpec,
-    TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, WaitError, WorkflowContext, blocking,
+    TestRuntime, TestSettings, WaitAnswer, WaitError, WorkflowContext, blocking,
+    sets::TestRuntimeReason,
 };
 use serde::{Deserialize, Serialize};
 

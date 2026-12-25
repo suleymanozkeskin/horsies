@@ -25,12 +25,12 @@ import {
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
   type Schema,
-  type StepOutcome,
   type TaskDefinition,
   type TaskImplementation,
   type WorkflowImplementation,
   type Worker,
 } from "../../../../horsies/src/index.ts";
+import type { StepOutcome } from "../../../../horsies/src/sets.ts";
 
 import * as ledger from "../ledger.ts";
 import {

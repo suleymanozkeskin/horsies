@@ -26,7 +26,7 @@ from horsies import (
     StepHasNoRun,
     StepHasRun,
     StepOpen,
-    StepReleased,
+    StepKeptRunning,
     StepRun,
     StepRunNotMadeYet,
     OpenStepRun,
@@ -53,7 +53,6 @@ from horsies import (
     DeployError,
     DurableRunRef,
     EndHook,
-    EndHooksReadOutcome,
     EndJoinNotMet,
     EndRequest,
     Err,
@@ -101,9 +100,9 @@ from horsies import (
     WorkflowResult,
     WorkflowRunEndedEvent,
     WorkflowRunQuarantinedEvent,
-    ChangeWaitOutcome,
     ignore,
 )
+from horsies.sets import EndHooksReadOutcome, ChangeWaitOutcome
 
 from fixtures import KEY, PROGRESS, QUEUE, UTC, Ack, Approval, Declined, In, MailRejected, Out, PayError, Ping, Unavailable, batch, notify, notify_with_error, order, pay
 
@@ -371,7 +370,7 @@ def v26_open_step_has_no_end(step: StepFacts) -> RunEndKind | None:
             return step.end  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # NEG V26: an end read on an open step
         case StepEnded():
             return step.end
-        case StepSkipped() | StepReleased():
+        case StepSkipped() | StepKeptRunning():
             return None
 
 
@@ -381,7 +380,7 @@ def v28_skipped_step_has_no_end(step: StepFacts) -> RunEndKind | None:
             return step.end  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # NEG V28: an end read on a skipped step
         case StepEnded():
             return step.end
-        case StepOpen() | StepReleased():
+        case StepOpen() | StepKeptRunning():
             return None
 
 

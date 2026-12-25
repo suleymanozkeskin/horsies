@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use horsies::{
     AttemptEnd, AttemptFacts, BuiltInCode, Client, CrashPoint, EndedBy, RunEndKind, SignalOutcome,
-    StartOutcome, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, WakeUpEndCode,
-    WorkerEntry, WorkflowRunEvent,
+    StartOutcome, TestRuntime, TestSettings, WaitAnswer, WakeUpEndCode, WorkerEntry,
+    WorkflowRunEvent, sets::TestRuntimeReason,
 };
 use horsies_e2e::harness::Scenario;
 use horsies_e2e::invariants::{

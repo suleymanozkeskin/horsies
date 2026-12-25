@@ -5,11 +5,11 @@ use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
 use horsies::{
-    AttemptEnd, AttemptFacts, Client, CommandOutcome, DurableRunEndReason, Origin, Quarantine,
-    QuarantineId, QuarantineReason, RunEndKind, RunFilter, RunId, RunSummary, RunningSteps,
-    SignalOutcome, StartOutcome, StateChangeCause, StepFacts, TaskRunOpenCode, TaskRunState,
-    UnblockReason, WaitAnswer, WaitError, WorkflowRef, WorkflowRunEndCancel, WorkflowRunEvent,
-    WorkflowRunId, WorkflowRunOpenCode, WorkflowRunState,
+    AttemptEnd, AttemptFacts, Client, CommandOutcome, Origin, Quarantine, QuarantineId,
+    QuarantineReason, RunEndKind, RunFilter, RunId, RunSummary, RunningSteps, SignalOutcome,
+    StartOutcome, StateChangeCause, StepFacts, TaskRunOpenCode, TaskRunState, WaitAnswer,
+    WaitError, WorkflowRef, WorkflowRunEvent, WorkflowRunId, WorkflowRunOpenCode, WorkflowRunState,
+    sets::{DurableRunEndReason, UnblockReason, WorkflowRunEndCancel},
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::{

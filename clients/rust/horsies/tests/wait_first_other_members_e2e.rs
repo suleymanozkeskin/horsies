@@ -9,7 +9,7 @@ use horsies::{
     Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, ChildAtParentEnd,
     ChildOutcome, Definitions, DurableFunction, DurableFunctionSpec, DurableRunRef, Execution,
     FirstOf1, FirstOf2, FirstOfList, NoError, Reason, RunStop, StepError, Task, TaskSpec,
-    TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, WorkflowContext, blocking,
+    TestRuntime, TestSettings, WaitAnswer, WorkflowContext, blocking, sets::TestRuntimeReason,
 };
 use horsies_test_support::database::TestDatabase;
 

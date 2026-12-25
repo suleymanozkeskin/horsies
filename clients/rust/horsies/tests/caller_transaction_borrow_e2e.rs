@@ -12,7 +12,7 @@ use std::time::Duration;
 use horsies::{
     AppDatabase, Attempt, AttemptStop, CallerStatementError, Client, Config, Database, Definitions,
     DurableFunctionCall, Execution, NoError, OutboxInstallOutcome, RelayWake, Retention, Retry,
-    Task, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, blocking,
+    Task, TaskSpec, TestRuntime, TestSettings, blocking, sets::TestRuntimeReason,
 };
 use horsies_test_support::database::TestDatabase;
 use sqlx::Connection;

@@ -297,7 +297,7 @@ pub fn view_of_step_outcome(
 pub fn view_of_durable_child_outcome(
     outcome: &Result<
         crate::generated::palette_types::PaletteNodeValue,
-        StepError<GenError, horsies::DurableChildEndReason>,
+        StepError<GenError, horsies::sets::DurableChildEndReason>,
     >,
 ) -> Value {
     match outcome {
@@ -309,7 +309,7 @@ pub fn view_of_durable_child_outcome(
 pub fn view_of_graph_child_outcome(
     outcome: &Result<
         crate::generated::palette_types::PaletteNodeValue,
-        StepError<NoError, horsies::GraphChildEndReason>,
+        StepError<NoError, horsies::sets::GraphChildEndReason>,
     >,
 ) -> Value {
     match outcome {
@@ -389,7 +389,7 @@ pub fn view_of_raw_outcome(raw: &Value) -> Value {
             }
             unmodelled("Cancelled", "STEP_CANCELLED")
         }
-        "released" => unmodelled("ChildStepReleased", "CHILD_STEP_RELEASED"),
+        "kept_running" => unmodelled("ChildStepKeptRunning", "CHILD_STEP_KEPT_RUNNING"),
         "err" => {
             let code = object.get("code").and_then(Value::as_str).unwrap_or("");
             let message = object.get("message").and_then(Value::as_str).unwrap_or("");

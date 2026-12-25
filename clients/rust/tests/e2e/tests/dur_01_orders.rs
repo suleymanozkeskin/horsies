@@ -337,7 +337,7 @@ async fn scenario(mode: Mode) {
         Some(Err(WaitError::NotCompleted(lost))) => match lost.reason {
             // The body returned the lost ship step (`RunStop::from(lost)`): its cause is the failed outcome of the
             // step.
-            horsies::DurableRunEndReason::FailedOutcomeReturned(returned) => {
+            horsies::sets::DurableRunEndReason::FailedOutcomeReturned(returned) => {
                 // guarantee: RR4
                 assert!(
                     matches!(returned.cause, horsies::ReturnedOutcome::FailedOutcome(_)),
@@ -778,7 +778,7 @@ async fn dur_01_a_timer_wins_a_tie_with_a_signal() {
     assert!(
         matches!(
             &refused,
-            SignalOutcome::NotSignaled(horsies::SignalReason::SignalBufferFull(_))
+            SignalOutcome::NotSignaled(horsies::sets::SignalReason::SignalBufferFull(_))
         ),
         "the full buffer took a second signal: {refused:?}"
     );
@@ -921,7 +921,7 @@ async fn dur_01_a_queued_step_that_a_killed_worker_claimed_and_never_began_waits
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn dur_01_an_err_return_stops_the_open_steps_before_the_run_fails() {
-    use horsies::{TaskRunEndCancel, TaskRunEndReason};
+    use horsies::sets::{TaskRunEndCancel, TaskRunEndReason};
     use horsies_e2e::ledger;
     use horsies_e2e::programs::orders::OrderKey;
 

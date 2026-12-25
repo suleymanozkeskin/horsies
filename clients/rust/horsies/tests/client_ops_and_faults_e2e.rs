@@ -15,7 +15,7 @@ use horsies::{
     KeyedRerunOutcome, LimitKey, NoError, Once, PageRequest, Queue, QueueStateCode, RerunOutcome,
     Retention, Retry, RunFilter, RunLimit, RunRef, RunStop, RunningSteps, Schedule,
     SchedulePattern, ScheduleSet, ScheduleStateCode, Task, TaskRunRef, TaskSpec, TestRuntime,
-    TestRuntimeReason, TestSettings, WaitAnswer, WhenFull, WorkflowContext,
+    TestSettings, WaitAnswer, WhenFull, WorkflowContext, sets::TestRuntimeReason,
 };
 use horsies_test_support::database::TestDatabase;
 
@@ -496,11 +496,10 @@ async fn a_lost_call_read_back_from_its_text_has_the_definition_of_its_runs() {
             {
                 horsies::LostCall::SendBatch(read) => {
                     assert_eq!(read.runs.len(), 2);
-                    assert!(
-                        read.runs
-                            .iter()
-                            .all(|run| run.task_name() == horsies::RefFact::Known(DoubleTask::NAME))
-                    );
+                    assert!(read
+                        .runs
+                        .iter()
+                        .all(|run| run.task_name() == horsies::RefFact::Known(DoubleTask::NAME)));
                 }
                 other => panic!("expected a lost batch, got {other:?}"),
             }
@@ -532,7 +531,10 @@ async fn a_lost_call_read_back_from_its_text_has_the_definition_of_its_runs() {
             );
             let refused =
                 DoubleTask::parse_lost_send(&lost_start.to_text()).expect_err("a start is no send");
-            assert_eq!(refused.code, horsies::ParseLostInvalid::TextOfAnotherKind);
+            assert_eq!(
+                refused.code,
+                horsies::sets::ParseLostInvalid::TextOfAnotherKind
+            );
             Ok(())
         },
     )
@@ -672,15 +674,15 @@ async fn refuse_sends_and_starts_and_use_after_close_guards_work() {
                 .expect("create refused_client");
             assert!(matches!(
                 refused_client.send(DoubleTask::call(1)).await,
-                horsies::SendOutcome::NotSent(horsies::SendReason::DeployError(ref d)) if matches!(d.code, horsies::SendDeploy::SendsAndStartsTurnedOff)
+                horsies::SendOutcome::NotSent(horsies::sets::SendReason::DeployError(ref d)) if matches!(d.code, horsies::sets::SendDeploy::SendsAndStartsTurnedOff)
             ));
             assert!(matches!(
                 refused_client.send_keyed(DoubleTask::call(1), Once::keep("k1", Duration::from_secs(60))).await,
-                horsies::KeyedSendOutcome::NotSent(horsies::KeyedSendReason::DeployError(ref d)) if matches!(d.code, horsies::KeyedSendDeploy::SendsAndStartsTurnedOff)
+                horsies::KeyedSendOutcome::NotSent(horsies::sets::KeyedSendReason::DeployError(ref d)) if matches!(d.code, horsies::sets::KeyedSendDeploy::SendsAndStartsTurnedOff)
             ));
             assert!(matches!(
                 refused_client.start(SimpleWf::call(1)).await,
-                horsies::StartOutcome::NotStarted(horsies::StartReason::DeployError(ref d)) if matches!(d.code, horsies::StartDeploy::SendsAndStartsTurnedOff)
+                horsies::StartOutcome::NotStarted(horsies::sets::StartReason::DeployError(ref d)) if matches!(d.code, horsies::sets::StartDeploy::SendsAndStartsTurnedOff)
             ));
             // `close` takes the client by value, so only a client made from it can be used after the close.
             let client_for_close = refused_client.with_give_up_after(Duration::from_secs(1));

@@ -7,7 +7,7 @@ use horsies::{
     CallName, Client, CrashPoint, DurableFunction, DurableRunRef, Graph, GraphRunRef,
     KeyedSendOutcome, KeyedStartOutcome, NoError, Once, PageRequest, Reason, RetryCondition,
     RunFilter, RunId, SendOutcome, SignalDelivery, SignalOutcome, StartOutcome, Task, TestRuntime,
-    TestRuntimeReason, TestSettings, WaitAnswer, WorkflowRunEvent, WorkflowRunId,
+    TestSettings, WaitAnswer, WorkflowRunEvent, WorkflowRunId, sets::TestRuntimeReason,
 };
 use horsies_e2e::harness::Scenario;
 use horsies_e2e::invariants::{self, body_key, effect_set};

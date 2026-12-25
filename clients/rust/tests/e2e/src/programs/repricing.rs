@@ -91,7 +91,7 @@ fn probe_stopped_blocking(attempt: &blocking::Attempt) -> bool {
 }
 
 fn assert_completed(
-    outcome: Result<Probe, horsies::StepError<NoError, horsies::StepEndReason>>,
+    outcome: Result<Probe, horsies::StepError<NoError, horsies::sets::StepEndReason>>,
     region: &str,
 ) {
     match outcome {

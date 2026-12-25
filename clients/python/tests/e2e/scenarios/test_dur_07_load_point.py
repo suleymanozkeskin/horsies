@@ -16,6 +16,8 @@ from typing import Any, Final
 import pytest
 
 import horsies
+
+import horsies.sets
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
@@ -72,7 +74,7 @@ async def _check_load_end(
     app: horsies.AsyncHorsies,
     url: str,
     run: horsies.DurableRunRef[LoadIn, LoadDone, object],
-    end: horsies.DurableWaitOutcome[LoadDone, object],
+    end: horsies.sets.DurableWaitOutcome[LoadDone, object],
     *,
     expected_starts: dict[tuple[str, str], int],
     ends_together: bool,

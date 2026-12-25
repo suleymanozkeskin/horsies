@@ -9,6 +9,7 @@ import { performance } from "node:perf_hooks";
 
 import { WakeUpEndCode as WakeUpEndCodeValues } from "../../../horsies/src/_catalog/catalog.ts";
 import * as H from "../../../horsies/src/index.ts";
+import type * as horsiesSets from "../../../horsies/src/sets.ts";
 
 import * as ledger from "./ledger.ts";
 import { microsOf, microsText } from "./time.ts";
@@ -592,7 +593,7 @@ export function checkAttemptStarts(
 /** What a read of one or more run lists gives. */
 export type ListedRuns =
   | { readonly kind: "FOUND"; readonly value: { readonly items: readonly H.RunSummary[] } }
-  | H.NotRead<H.ListRunsReason>;
+  | H.NotRead<horsiesSets.ListRunsReason>;
 
 /** Every run of `workflow`, each run once. The ended runs are read last: a run that ends between the lists is in two of
  * them, and its ended row counts. */
@@ -784,7 +785,7 @@ export async function checkSignalsOnce(
         break;
       }
 
-      case "CHILD_STEP_RELEASED_EVENT":
+      case "CHILD_STEP_KEPT_RUNNING_EVENT":
       case "COMMAND_APPLIED_EVENT":
       case "DUPLICATE_INBOX_ITEM_DROPPED_EVENT":
       case "END_HOOK_NOT_STARTED_EVENT":
@@ -938,7 +939,7 @@ export const GRAPH_STEP_END_STATES: ReadonlySet<H.StepStateCode> = new Set([
   "FAILED",
   "SKIPPED",
   "CANCELLED",
-  "RELEASED",
+  "KEPT_RUNNING",
 ]);
 /** StepRecorded states that end a graph node step. */
 
@@ -983,12 +984,12 @@ export async function checkGraphEndOrder(app: H.Horsies, run: AnyGraphRunRef): P
       );
     }
 
-    if (step.state === "RELEASED") {
-      const releasedAt = microsOf(step.releasedAt);
+    if (step.state === "KEPT_RUNNING") {
+      const parentEndedAt = microsOf(step.parentEndedAt);
 
       assert.ok(
-        releasedAt <= endAt,
-        `${subject} released at ${microsText(releasedAt)}, after the run end at ${microsText(endAt)}`,
+        parentEndedAt <= endAt,
+        `${subject} released at ${microsText(parentEndedAt)}, after the run end at ${microsText(endAt)}`,
       );
     } else if (step.state === "ENDED") {
       if (step.kind === "TASK") {
@@ -1540,7 +1541,7 @@ export function stepHasRun(facts: H.StepFacts): H.StepHasRun {
       assert.fail(`step ${JSON.stringify(facts)} made no run`);
       break;
     case "SKIPPED":
-    case "RELEASED":
+    case "KEPT_RUNNING":
       assert.fail(`step ${JSON.stringify(facts)} has no run`);
   }
 }

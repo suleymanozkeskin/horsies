@@ -25,13 +25,12 @@ import {
   ok,
   type Attempt,
   type Definitions as DefinitionsType,
-  type DurableChildOutcome,
   type DurableFunctionDefinition,
-  type GraphChildOutcome,
   type GraphDefinition,
   type Pending,
   type TaskDefinition,
 } from "../../../../horsies/src/index.ts";
+import type { DurableChildOutcome, GraphChildOutcome } from "../../../../horsies/src/sets.ts";
 
 import * as ledger from "../ledger.ts";
 import {

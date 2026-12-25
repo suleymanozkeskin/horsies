@@ -5,8 +5,9 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use horsies::{
-    Client, DurableRunEndReason, Origin, RequestEndOutcome, RunEndKind, RunId, SignalOutcome,
-    StateChangeCause, StepFacts, WaitError, WorkflowRunEndCancel, WorkflowRunEvent,
+    Client, Origin, RequestEndOutcome, RunEndKind, RunId, SignalOutcome, StateChangeCause,
+    StepFacts, WaitError, WorkflowRunEvent,
+    sets::{DurableRunEndReason, WorkflowRunEndCancel},
 };
 use horsies_e2e::harness::{Scenario, producer, wait_for_workers};
 use horsies_e2e::helpers::{child_run, wait_body_keys, wait_for_end};
@@ -123,7 +124,7 @@ impl Child {
                             Err(WaitError::NotCompleted(not_completed))
                                 if matches!(
                                     &not_completed.reason,
-                                    horsies::GraphRunEndReason::Cancelled(cancelled)
+                                    horsies::sets::GraphRunEndReason::Cancelled(cancelled)
                                         if cancelled.code
                                             == WorkflowRunEndCancel::CancelledByParent
                                 )
@@ -348,9 +349,9 @@ async fn scenario(mode: Mode) {
             }
         };
         match definition {
-            StepFacts::Released(released) => {
+            StepFacts::KeptRunning(released) => {
                 // guarantee: D16p
-                assert_eq!(&released.child, keep.id(), "{job}: released child")
+                assert_eq!(&released.child, keep.id(), "{job}: kept child")
             }
             other => panic!("{job}: keep step facts {other}"),
         }

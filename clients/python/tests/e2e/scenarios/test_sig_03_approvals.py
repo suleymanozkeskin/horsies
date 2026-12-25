@@ -14,6 +14,8 @@ import psycopg
 import pytest
 
 import horsies
+
+import horsies.sets
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
@@ -270,7 +272,7 @@ async def test_sig_03_a_signal_racing_a_signal_wait_timeout_gives_exactly_one_ou
         now_db = await database_time(app)
         now_mono = time.monotonic()
 
-        async def send_at(run: horsies.AnyWorkflowRunRef, label: str, due: datetime, offset: float) -> horsies.SignalOutcome:
+        async def send_at(run: horsies.AnyWorkflowRunRef, label: str, due: datetime, offset: float) -> horsies.sets.SignalOutcome:
             target = now_mono + (due - now_db).total_seconds() + offset
             delay = target - time.monotonic()
             if delay > 0:

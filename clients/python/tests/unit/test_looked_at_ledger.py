@@ -13,6 +13,8 @@ from typing import Final, cast
 import pytest
 
 import horsies
+
+import horsies.sets
 from horsies._outcome_support import (
     begin_ledger,
     end_ledger,
@@ -107,7 +109,7 @@ def test_a_read_of_the_run_of_a_maybe_outcome_marks_it_as_looked_at() -> None:
     ledger, token = begin_ledger()
     try:
         # SAFETY: the reason is no lost reply on purpose: only the read of `run` counts here.
-        maybe = track_failed_outcome(horsies.MaybeSent(cast('horsies.MaybeReason', _REASON), 'the run'), 'SEND')
+        maybe = track_failed_outcome(horsies.MaybeSent(cast('horsies.sets.MaybeReason', _REASON), 'the run'), 'SEND')
         assert isinstance(judge_body_end(None, ledger), UnhandledMaybeOutcome)
         assert maybe.run == 'the run'
         assert isinstance(judge_body_end(None, ledger), BodyEndClean)

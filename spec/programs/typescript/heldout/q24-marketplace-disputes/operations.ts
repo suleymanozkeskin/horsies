@@ -7,7 +7,6 @@ import {
 } from "horsies";
 import type {
   AttemptFacts,
-  DurableStepsReadReason,
   Found,
   NotRead,
   Page,
@@ -19,6 +18,7 @@ import type {
   TaskRunState,
   WorkflowRunState,
 } from "horsies";
+import type { DurableStepsReadReason } from "horsies/sets";
 import { disputeEndAuditHook, marketplaceDisputeWorkflow } from "./disputes.js";
 
 /** The state of a run as text: its state code (the kind of a paused or ended run), and the end of an ended run. */
@@ -93,11 +93,11 @@ export async function requestDisputeEnd(
   }
 }
 
-/** The run that a step started, when it has one: the child of a released step, the run of an open or ended step that has
+/** The run that a step started, when it has one: the child of a kept step, the run of an open or ended step that has
  * one. A skipped step ran nothing. */
 function startedRunOf(step: Exclude<StepFacts, StepSkipped>): TaskRunId | WorkflowRunId | undefined {
   switch (step.state) {
-    case "RELEASED":
+    case "KEPT_RUNNING":
       return step.child;
     case "ENDED":
     case "PENDING":

@@ -5,10 +5,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use horsies::{
-    Client, CommandOutcome, DurableRunEndReason, GraphRunEndReason, HistoryRow, Origin,
-    PauseReason, RunEndKind, RunId, RunningSteps, StateChangeCause, StepFacts, WaitAnswer,
-    WaitError, WorkflowRef, WorkflowRunEndCancel, WorkflowRunEndDeadline, WorkflowRunEndFailure,
-    WorkflowRunEvent, WorkflowRunOpenCode, WorkflowRunState,
+    Client, CommandOutcome, HistoryRow, Origin, PauseReason, RunEndKind, RunId, RunningSteps,
+    StateChangeCause, StepFacts, WaitAnswer, WaitError, WorkflowRef, WorkflowRunEvent,
+    WorkflowRunOpenCode, WorkflowRunState,
+    sets::{
+        DurableRunEndReason, GraphRunEndReason, WorkflowRunEndCancel, WorkflowRunEndDeadline,
+        WorkflowRunEndFailure,
+    },
 };
 use horsies_e2e::harness::{wait_until, when_range_open};
 use horsies_e2e::helpers::wait_for_end;
@@ -558,7 +561,7 @@ pub async fn check_cancelled_children(app: &Client, batch: &Batch) {
     keep.check_completed(app, &completed_text(&done)).await;
     let released = parent_step_facts(app, batch, "keep").await;
     match &released {
-        StepFacts::Released(found) => assert_eq!(
+        StepFacts::KeptRunning(found) => assert_eq!(
             found.child,
             *keep.id(),
             "{}: released {}, the keep child is {}",
@@ -572,7 +575,9 @@ pub async fn check_cancelled_children(app: &Client, batch: &Batch) {
     let release_events: Vec<(u32, horsies::WorkflowRunId)> = events
         .iter()
         .filter_map(|row| match &row.event {
-            WorkflowRunEvent::ChildStepReleased { step, child, .. } => Some((*step, child.clone())),
+            WorkflowRunEvent::ChildStepKeptRunning { step, child, .. } => {
+                Some((*step, child.clone()))
+            }
             _ => None,
         })
         .collect();
@@ -631,7 +636,7 @@ pub async fn check_paused_batch(app: &Client, url: &str, batch: &Batch) {
         !invariants::history(app, &batch.root)
             .await
             .iter()
-            .any(|row| matches!(row.event, WorkflowRunEvent::ChildStepReleased { .. })),
+            .any(|row| matches!(row.event, WorkflowRunEvent::ChildStepKeptRunning { .. })),
         "{}: a child release event",
         batch.label
     );

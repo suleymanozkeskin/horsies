@@ -6,10 +6,12 @@ use std::time::Duration;
 use horsies::{
     AllOf, Attempt, AttemptStop, CallerTransaction, DatabaseStepSpec, DatabaseStepStop,
     DatabaseStepTask, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
-    DurableRunRef, Execution, FirstOf1, Graph, GraphBuilder, GraphCall, GraphChildEndReason,
-    GraphEnd, GraphRunRef, GraphSpec, HorsiesError, MatchKeyRequired, NoError, NodeEndReason,
-    NodeOutcome, NodeOutcomeValue, NodeValue, Reason, Retry, RunStop, Signal, StepError, Task,
-    TaskRunRef, TaskSpec, Worker, WorkflowContext, outcomes_of, values_of,
+    DurableRunRef, Execution, FirstOf1, Graph, GraphBuilder, GraphCall, GraphEnd, GraphRunRef,
+    GraphSpec, HorsiesError, MatchKeyRequired, NoError, NodeOutcome, NodeOutcomeValue, NodeValue,
+    Reason, Retry, RunStop, Signal, StepError, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext,
+    outcomes_of,
+    sets::{GraphChildEndReason, NodeEndReason},
+    values_of,
 };
 use serde::{Deserialize, Serialize};
 

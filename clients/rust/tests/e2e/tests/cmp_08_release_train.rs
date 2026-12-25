@@ -6,10 +6,13 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use horsies::{
-    AttemptFacts, ChildStepEndReason, Client, DefinitionRef, DurableRunEndReason,
-    GraphChildStepEndReason, GraphRunEndReason, NodeEndReason, Origin, RunEndKind, RunId,
-    SignalDelivery, SignalOutcome, StartOutcome, StepError, StepFacts, WaitAnswer, WaitError,
-    WorkflowRef, WorkflowRunId, WorkflowRunState,
+    AttemptFacts, Client, DefinitionRef, Origin, RunEndKind, RunId, SignalDelivery, SignalOutcome,
+    StartOutcome, StepError, StepFacts, WaitAnswer, WaitError, WorkflowRef, WorkflowRunId,
+    WorkflowRunState,
+    sets::{
+        ChildStepEndReason, DurableRunEndReason, GraphChildStepEndReason, GraphRunEndReason,
+        NodeEndReason,
+    },
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::{
@@ -210,8 +213,8 @@ fn describe_graph_child_end(reason: GraphChildStepEndReason) -> String {
         GraphChildStepEndReason::DeadlinePassed(reason) => {
             format!("DEADLINE_PASSED {}", reason.code.text())
         }
-        GraphChildStepEndReason::ChildStepReleased(reason) => {
-            format!("OTHER CHILD_STEP_RELEASED {}", reason.child)
+        GraphChildStepEndReason::ChildStepKeptRunning(reason) => {
+            format!("OTHER CHILD_STEP_KEPT_RUNNING {}", reason.child)
         }
     }
 }
@@ -229,8 +232,8 @@ fn describe_child_step_end(reason: ChildStepEndReason) -> String {
         ChildStepEndReason::DeadlinePassed(reason) => {
             format!("DEADLINE_PASSED {}", reason.code.text())
         }
-        ChildStepEndReason::ChildStepReleased(reason) => {
-            format!("OTHER CHILD_STEP_RELEASED {}", reason.child)
+        ChildStepEndReason::ChildStepKeptRunning(reason) => {
+            format!("OTHER CHILD_STEP_KEPT_RUNNING {}", reason.child)
         }
     }
 }

@@ -15,7 +15,7 @@ use horsies::{
     PublishedValue, PublishedWaitAnswer, Queue, RefFact, RelayWake, RerunOutcome, Retention, Retry,
     RunFilter, RunForKeyAnswer, RunLimit, RunStop, RunningSteps, Schedule, SchedulePattern,
     SendOutcome, Signal, StartBy, StartOutcome, Task, TaskRunRef, TaskSpec, TestRuntime,
-    TestRuntimeReason, TestSettings, ValueCodec, WhenFull, WorkflowContext,
+    TestSettings, ValueCodec, WhenFull, WorkflowContext, sets::TestRuntimeReason,
 };
 use horsies_test_support::database::TestDatabase;
 use serde::{Deserialize, Serialize};

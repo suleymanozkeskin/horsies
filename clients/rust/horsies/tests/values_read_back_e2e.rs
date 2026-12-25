@@ -11,9 +11,10 @@ use horsies::{
     AllOf, Attempt, AttemptStop, Client, Config, Database, Definitions, DurableFunction,
     DurableFunctionSpec, EndHook, Execution, Graph, GraphBuilder, GraphEnd, GraphRunEndHookInput,
     GraphSpec, HorsiesError, NoError, NodeOutcome, NodeOutcomeValue, Once, PublishedReadAnswer,
-    PublishedValue, Retention, Retry, RunEndHookInput, RunStop, SendOutcome, SendReason, Signal,
-    StartOutcome, StepEnd, StepEndHookInput, Task, TaskSpec, TestRuntime, TestRuntimeReason,
-    TestSettings, WaitAnswer, WorkflowContext,
+    PublishedValue, Retention, Retry, RunEndHookInput, RunStop, SendOutcome, Signal, StartOutcome,
+    StepEnd, StepEndHookInput, Task, TaskSpec, TestRuntime, TestSettings, WaitAnswer,
+    WorkflowContext,
+    sets::{SendReason, TestRuntimeReason},
 };
 use horsies_test_support::database::TestDatabase;
 use serde::{Deserialize, Serialize};
@@ -348,7 +349,7 @@ async fn an_input_with_a_number_that_json_cannot_write_is_refused_by_the_send() 
             matches!(
                 &answer,
                 SendOutcome::NotSent(SendReason::InvalidCall(invalid))
-                    if invalid.code == horsies::SendInvalid::InputRefused
+                    if invalid.code == horsies::sets::SendInvalid::InputRefused
             ),
             "{number}: {answer:?}"
         );
@@ -356,8 +357,8 @@ async fn an_input_with_a_number_that_json_cannot_write_is_refused_by_the_send() 
         assert!(
             matches!(
                 &answer,
-                StartOutcome::NotStarted(horsies::StartReason::InvalidCall(invalid))
-                    if invalid.code == horsies::StartInvalid::InputRefused
+                StartOutcome::NotStarted(horsies::sets::StartReason::InvalidCall(invalid))
+                    if invalid.code == horsies::sets::StartInvalid::InputRefused
             ),
             "{number}: {answer:?}"
         );
@@ -557,7 +558,7 @@ async fn a_value_nested_to_its_bound_of_200_levels_reads_back() {
                 matches!(
                     &refused,
                     SendOutcome::NotSent(SendReason::InvalidCall(invalid))
-                        if invalid.code == horsies::SendInvalid::InputRefused
+                        if invalid.code == horsies::sets::SendInvalid::InputRefused
                 ),
                 "{refused:?}"
             );

@@ -15,6 +15,8 @@ import psutil
 import pytest
 
 import horsies
+
+import horsies.sets
 from tests.e2e import integration_behaviour_apps as apps
 from tests.e2e.test_six_programs_live_worker import _id_range_not_open, _producer, _running_worker
 from tests.e2e.test_task_processes_live import _end, _until
@@ -99,7 +101,7 @@ async def _worker_ids(app: horsies.AsyncHorsies, run: horsies.AnyTaskRunRef) -> 
 
 async def _wait_all[In, T, E](
     app: horsies.AsyncHorsies, runs: list[horsies.TaskRunRef[In, T, E]], *, seconds: float = 60
-) -> list[horsies.TaskWaitOutcome[T, E]]:
+) -> list[horsies.sets.TaskWaitOutcome[T, E]]:
     return [await _end(app, run, seconds=seconds) for run in runs]
 
 

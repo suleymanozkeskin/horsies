@@ -226,7 +226,7 @@ import type {
   ChangeToken,
   ChildAtParentEnd,
   ChildPending,
-  ChildStepReleased,
+  ChildStepKeptRunning,
   CodecRole,
   CommandNotAllowedInState,
   CommandOnOwnRun,
@@ -1020,19 +1020,19 @@ export function decodeStepOutcome<O, E>(
       // SAFETY: the cancelled or deadline outcome belongs to the step outcome union.
       return reviveCancelledStep("ctx.step", endedFactsOf(ans), ledger) as StepOutcome<O, E>;
 
-    case "released": {
-      const released: ChildStepReleased = {
-        kind: "CHILD_STEP_RELEASED",
-        code: "CHILD_STEP_RELEASED",
+    case "kept_running": {
+      const keptRunning: ChildStepKeptRunning = {
+        kind: "CHILD_STEP_KEPT_RUNNING",
+        code: "CHILD_STEP_KEPT_RUNNING",
         retry: "NEVER",
         subject: makeSubject("STEP"),
-        detail: "the parent run ended and released the child run of the step",
+        detail: "the parent run ended and the child run of this step kept running",
         child: makeWorkflowRunIdFromUuid(ans.childRun),
-        releasedAt: microsToInstant(ans.releasedAt),
+        parentEndedAt: microsToInstant(ans.parentEndedAt),
       };
 
-      // SAFETY: a released child step belongs to the step outcome union of a child workflow step.
-      return notCompleted(released, ledger) as unknown as StepOutcome<O, E>;
+      // SAFETY: a kept child step belongs to the step outcome union of a child workflow step.
+      return notCompleted(keptRunning, ledger) as unknown as StepOutcome<O, E>;
     }
   }
 }

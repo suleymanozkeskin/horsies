@@ -9,6 +9,8 @@ from dataclasses import dataclass
 import pytest
 
 import horsies
+
+import horsies.sets
 from tests.task_support import WEEK, shared_graph, shared_task
 from tests.flow_support import (
     Num,
@@ -49,7 +51,7 @@ class Described:
 
 @dataclass(frozen=True)
 class ChildReport:
-    outcome: horsies.GraphChildNodeOutcome[int]
+    outcome: horsies.sets.GraphChildNodeOutcome[int]
 
 
 @dataclass(frozen=True)

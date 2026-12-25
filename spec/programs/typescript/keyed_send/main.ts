@@ -1,15 +1,7 @@
 // Keyed send, single lost-reply repair, and bounded 30 s wait for generate_report.
 
-import {
-  Definitions,
-  Duration,
-  Horsies,
-  Once,
-  type Database,
-  type Reason,
-  type TaskRunEndReason,
-  type Worker,
-} from "horsies";
+import { Definitions, Duration, Horsies, Once, type Database, type Reason, type Worker } from "horsies";
+import type { TaskRunEndReason } from "horsies/sets";
 
 import { exitProcess, printLine, readSetting } from "./clients";
 import type { ReportInput } from "./domain";

@@ -13,8 +13,8 @@ use horsies::{
     Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, BlockingTask,
     BlockingTaskSpec, BuiltInCode, Definitions, DurableFunction, DurableFunctionCall,
     DurableFunctionSpec, DurableRunRef, Execution, IsolatedProcesses, NoError, Reason, Retry,
-    RunStop, SharedAsyncProcesses, SharedThreadProcesses, StepEndReason, StepError, StepOutcome,
-    Task, TaskCall, TaskRunRef, TaskSpec, Worker, WorkflowContext, WorkflowPolicy,
+    RunStop, SharedAsyncProcesses, SharedThreadProcesses, StepError, StepOutcome, Task, TaskCall,
+    TaskRunRef, TaskSpec, Worker, WorkflowContext, WorkflowPolicy, sets::StepEndReason,
 };
 use serde::{Deserialize, Serialize};
 

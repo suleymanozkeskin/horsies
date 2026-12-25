@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use horsies::{
     Client, CommandOutcome, Origin, Reason, RunEndKind, RunId, RunningSteps, StartOutcome,
-    StepError, StepFacts, StepKind, WaitAnswer, WaitError, WorkflowCommandReason, WorkflowRunId,
+    StepError, StepFacts, StepKind, WaitAnswer, WaitError, WorkflowRunId,
+    sets::WorkflowCommandReason,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::{open_step_of_kind, wait_for_end, wait_for_open_step};
@@ -495,7 +496,7 @@ async fn scenario(mode: Mode) {
     {
         Ok(state) => match state.outcome {
             Some(Err(StepError::NotCompleted(not_completed))) => match not_completed.reason {
-                horsies::GraphChildStepEndReason::EndJoinNotMet(unmet) => {
+                horsies::sets::GraphChildStepEndReason::EndJoinNotMet(unmet) => {
                     // guarantee: E8
                     assert_eq!(
                         unmet.not_completed,
@@ -623,10 +624,13 @@ scenario_per_mode!(
 // The decode of the stored outcomes that the core writes for the children of the audit: a success, a failure code, a
 // deadline code, an end join and a cancellation.
 
-type GraphChildOutcome =
-    horsies::NodeOutcomeValue<program::WorkDone, horsies::NoError, horsies::GraphNodeEndReason>;
+type GraphChildOutcome = horsies::NodeOutcomeValue<
+    program::WorkDone,
+    horsies::NoError,
+    horsies::sets::GraphNodeEndReason,
+>;
 type DurableChildOutcome =
-    horsies::NodeOutcomeValue<program::WorkDone, horsies::NoError, horsies::NodeEndReason>;
+    horsies::NodeOutcomeValue<program::WorkDone, horsies::NoError, horsies::sets::NodeEndReason>;
 
 const STORED_OK: &str = r#"{"kind":"ok","value":{"name":"g_ok"}}"#;
 const STORED_END_JOIN: &str = r#"{"kind":"err","code":"END_JOIN_NOT_MET","message":"end join not met (BAD_WORK: the task failed with the declared error BAD_WORK)","data":{"not_completed_node_ids":["seal"],"total_not_completed":1,"primary_error_code":"BAD_WORK","primary_error_message":"the task failed with the declared error BAD_WORK"},"ended_at":"2026-12-19T08:22:18.910506Z","cancel_cause":null,"deadline_cause":null}"#;
@@ -664,7 +668,7 @@ fn the_stored_outcomes_of_a_child_run_that_ended_any_way_decode() {
         .into_inner()
     {
         horsies::NodeOutcome::NotCompleted(not_completed) => match not_completed.reason {
-            horsies::NodeEndReason::FailedOutcomeReturned(returned) => match returned.cause {
+            horsies::sets::NodeEndReason::FailedOutcomeReturned(returned) => match returned.cause {
                 horsies::ReturnedOutcome::FailedOutcome(cause) => {
                     assert_eq!(cause.code, horsies::ReasonCode::UnhandledException);
                 }

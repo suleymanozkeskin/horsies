@@ -20,6 +20,8 @@ from datetime import timedelta
 from typing import Any, Final
 
 import horsies
+
+import horsies.sets
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import BODY_TIMEOUT, Mode, facts_of, mixed_worker, worker_app
 
@@ -41,7 +43,7 @@ class GuardDone:
 
 async def _run_step_through_alias(
     ctx_like: horsies.AsyncWorkflowContext, task: horsies.Task[GuardIn, GuardDone, Any], value: GuardIn
-) -> horsies.StepOutcome[GuardDone, Any]:
+) -> horsies.sets.StepOutcome[GuardDone, Any]:
     return await ctx_like.run_step(task, value)
 
 

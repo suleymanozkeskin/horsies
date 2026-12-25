@@ -1133,7 +1133,7 @@ promise = "A builder failure never fails a node; it quarantines the run before t
 id = "G12"
 area = "Graph workflows"
 status = "released"
-promise = "Under a success policy the workflow result follows the output node. A SKIPPED output node gives `WORKFLOW_OUTPUT_SKIPPED`."
+promise = "The output of a graph run is the value of its output node. `horsies check` refuses an output node that the end of the graph does not require (`OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN`)."
 
 [[promises]]
 id = "G12p"
@@ -1145,7 +1145,7 @@ promise = "publish_as writes the published value with the node completion."
 id = "G13"
 area = "Graph workflows"
 status = "released"
-promise = "A FAILED workflow stores no output. `result_for()` is non-blocking and returns `RESULT_NOT_READY`, `NODE_NOT_FOUND` or `WORKFLOW_NOT_FOUND`."
+promise = "A FAILED workflow stores no output. `app.step(run, node_id, definition)` is non-blocking and answers `StepOpen` for a node that has not ended, `StepNotInGraph` or `RunNotFound`."
 
 [[promises]]
 id = "G13p"
@@ -1181,7 +1181,7 @@ promise = "The one start path is `builder.start(run_key, if_run_key_exists, **in
 id = "G16"
 area = "Graph workflows"
 status = "released"
-promise = "A `join=\"any\"` or `\"quorum\"` node whose `args_from` targets a parameter with no default is rejected (`WORKFLOW_INVALID_JOIN`)."
+promise = "A node input that reads `value()` of a node which the join of the node does not require to complete is refused (`NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR`). `outcome()` reads such a node."
 
 [[promises]]
 id = "G16p"
@@ -1274,7 +1274,7 @@ promise = "A graph is built once at its first wake-up and frozen."
 id = "G25"
 area = "Graph workflows"
 status = "released"
-promise = "A workflow node task row has a fixed id minted by the engine, `retain_rerun_input` false and no command fingerprint."
+promise = "The task run of a workflow step has an id that the engine mints, and no request fingerprint (`horsies_task_runs_request_by_origin`)."
 
 [[promises]]
 id = "H1"
@@ -1403,7 +1403,7 @@ promise = "A wrong value at workflow start is refused at its path."
 id = "K7"
 area = "Contracts and check"
 status = "released"
-promise = "`horsies check` imports tasks, runs `@app.check_workflow_builder` builders and validates every graph, queue and retry policy. It needs no worker and no database."
+promise = "`horsies check` imports tasks, runs the `@horsies.graph` builders on their `check_inputs` and validates every graph, queue and retry policy. It needs no worker and no database."
 
 [[promises]]
 id = "K8"
@@ -1493,7 +1493,7 @@ promise = "A worker that cannot write runner heartbeats for half of `running_sta
 id = "L7"
 area = "Worker liveness"
 status = "released"
-promise = "A config whose `running_stale_threshold_ms` is below `2 x (runner_heartbeat_interval_ms + 2 s)` is refused (`HRS-204`) when `fail_stale_running` is on."
+promise = "A `self_stop_after` that is not above `beat_interval` is refused (`SELF_STOP_NOT_ABOVE_BEAT_INTERVAL`)."
 
 [[promises]]
 id = "L8"
@@ -1505,7 +1505,7 @@ promise = "A worker id is new at each process start, so a restarted worker never
 id = "L9"
 area = "Worker liveness"
 status = "released"
-promise = "A liveness row is deleted only when its worker owns no CLAIMED or RUNNING row and no session holds its lock. At most `p_batch_size` rows."
+promise = "A snapshot of a worker that is older than `worker_snapshot_days` is deleted. A younger one stays."
 
 [[promises]]
 id = "L10"
@@ -1692,7 +1692,7 @@ promise = "A connection error in a database step commits nothing; the next wake-
 id = "O12"
 area = "Observability"
 status = "released"
-promise = "A web cancel of a task in a terminal state returns 409 `TASK_NOT_CANCELLABLE` with the current status."
+promise = "A web cancel of a task in a terminal state returns 409 `RUN_ALREADY_ENDED` with the end of the run."
 
 [[promises]]
 id = "O12p"
@@ -2460,7 +2460,7 @@ promise = "send_batch and start_batch are all-or-none; a REFUSE limit writes not
 id = "S2"
 area = "Send and keys"
 status = "released"
-promise = "A send with a wrong, missing, unknown or not-readable-back argument is refused and stores nothing (`TaskSendValidationFailed`)."
+promise = "A send with a wrong, missing, unknown or not-readable-back argument is refused and stores nothing (`INPUT_REFUSED`)."
 
 [[promises]]
 id = "S3"
@@ -2521,7 +2521,7 @@ promise = "A refused or replayed send leaves no reservation of its own."
 id = "S12"
 area = "Send and keys"
 status = "released"
-promise = "A resend of the same id with another command is `PAYLOAD_MISMATCH`, never a second run."
+promise = "A repeat of a keyed send with another request gives `KeyConflict` with the run that holds the key, never a second run."
 
 [[promises]]
 id = "S13"
@@ -2533,25 +2533,25 @@ promise = "A resend whose task already moved to history answers by comparison an
 id = "S14"
 area = "Send and keys"
 status = "released"
-promise = "`delay_seconds` is a whole number >= 0. Other values are refused before any write. The task is claimable after the delay."
+promise = "A `delay` below 0 is refused before any write (`DURATION_OUT_OF_RANGE`). The task run is not claimable before the delay has passed."
 
 [[promises]]
 id = "S15"
 area = "Send and keys"
 status = "released"
-promise = "A naive `good_until` is refused (`VALIDATION_FAILED`)."
+promise = "A `deadline` with no time zone is refused (`TIME_ZONE_MISSING`)."
 
 [[promises]]
 id = "S16"
 area = "Send and keys"
 status = "released"
-promise = "A sync send inside a running event loop returns `Err(TaskSendAsyncContext)` and touches no broker."
+promise = "A blocking call on a thread that runs an event loop is a defect of the program: it raises and sends nothing (`BLOCKING_CLIENT_ON_EVENT_LOOP`)."
 
 [[promises]]
 id = "S17"
 area = "Send and keys"
 status = "released"
-promise = "A send at module level (worker import) returns `Err(TaskSendSuppressed)`."
+promise = "A call of the app inside a task child process of a worker is a defect of the program (`APP_CALL_INSIDE_WORKER_CHILD_PROCESS`)."
 
 [[promises]]
 id = "S18"
@@ -2834,7 +2834,7 @@ reason = "The action model with its own retry policy, engine retry layer and rea
 id = "X3"
 area = "Execution modes"
 status = "released"
-promise = "A `SHARED_ASYNC` or `SHARED_THREAD` task needs a `timeout_ms` (and `cancel_grace_ms` for async). The decorator refuses a break (`HRS-107` to `HRS-111`)."
+promise = "Every task declares a `timeout`. A `cancel_grace` on a shared task with a blocking body is refused (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`)."
 
 [[promises]]
 id = "X04p"

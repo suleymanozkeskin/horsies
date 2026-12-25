@@ -1,6 +1,6 @@
 use horsies::{
-    Client, Config, Database, LiveCheckAnswer, OpsReadReason, Reason, ServeInvalid, ServeReason,
-    Worker, WorkerExitCode, WorkerStopCause,
+    Client, Config, Database, LiveCheckAnswer, Reason, Worker, WorkerExitCode, WorkerStopCause,
+    sets::{OpsReadReason, ServeInvalid, ServeReason},
 };
 
 use super::ci_check::{definitions, problem_to_diagnostic};

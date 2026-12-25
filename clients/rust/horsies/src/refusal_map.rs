@@ -679,10 +679,13 @@ pub(crate) fn any_refusal_parts(
             AnyRefusal::FeedReaderNotRegistered(FeedReaderNotRegistered { subject, detail })
         }
         // The end of a child step (`NotCompleted`). No operation of the core lists it as the refusal of a call.
-        RefusalKind::ChildStepReleased { child, released_at } => crate::link::defect(
+        RefusalKind::ChildStepKeptRunning {
+            child,
+            parent_ended_at,
+        } => crate::link::defect(
             format!("{:?}", subject.call),
             format!(
-                "the core refused the call with the release of the child run {child:?} at {released_at}, which is the end of a child step and no refusal"
+                "the core refused the call with the release of the child run {child:?} at {parent_ended_at}, which is the end of a child step and no refusal"
             ),
         ),
     }
@@ -1052,9 +1055,9 @@ mod tests {
     #[test]
     fn the_end_of_a_child_step_that_comes_as_a_refusal_is_a_defect_that_names_the_call() {
         let caught = std::panic::catch_unwind(|| {
-            any_refusal(core_refusal(RefusalKind::ChildStepReleased {
+            any_refusal(core_refusal(RefusalKind::ChildStepKeptRunning {
                 child: core_refusal::WorkflowRunId::new(uuid::Uuid::from_u128(7)),
-                released_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
+                parent_ended_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
             }))
         });
         let defect = caught

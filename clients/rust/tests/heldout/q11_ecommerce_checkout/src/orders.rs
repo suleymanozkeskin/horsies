@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use horsies::{
     AnyHeldCall, CallerConnection, CallerStatementError, Client, DurableFunction, DurableRunRef,
-    EncodedWorkflowRunRef, HeldAnswer, HeldKeyedStart, KeyedStartOutcome, Once, PublishedReadAnswer,
-    Reason, RetryCondition, StartHeld, WorkflowRunId,
+    EncodedWorkflowRunRef, HeldAnswer, HeldKeyedStart, KeyedStartOutcome, Once,
+    PublishedReadAnswer, Reason, RetryCondition, StartHeld, WorkflowRunId,
 };
 
 use super::domain::{

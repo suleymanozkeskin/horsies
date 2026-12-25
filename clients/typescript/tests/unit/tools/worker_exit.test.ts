@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import type { ServeFaults } from "../../../horsies/src/index.ts";
+import type { ServeFaults } from "../../../horsies/src/sets.ts";
 import { workerExitStatusOf } from "../../../horsies/src/tools/worker-exit.ts";
 
 const COMMON = { subject: { call: "SERVE" }, detail: "the detail" } as const;

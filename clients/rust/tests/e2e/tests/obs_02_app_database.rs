@@ -2,8 +2,8 @@
 //! unreachable app database does not refuse the boot.
 
 use horsies::{
-    CheckProblemCode, LiveCheckAnswer, OutboxInstallOutcome, OutboxInstallReason, Reason,
-    ReasonCode, SendOutcome, WaitAnswer,
+    CheckProblemCode, LiveCheckAnswer, OutboxInstallOutcome, Reason, ReasonCode, SendOutcome,
+    WaitAnswer, sets::OutboxInstallReason,
 };
 use horsies_e2e::harness::{
     Scenario, WORKER_STOP_BOUND, WorkerExit, WorkerStart, live_worker_id, producer, try_wait_until,

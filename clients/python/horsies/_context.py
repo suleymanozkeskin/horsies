@@ -43,7 +43,7 @@ from horsies._outcomes import (
     StepOutcome,
     TaskEndChange,
 )
-from horsies._reasons import ChildStepReleased, EndJoinNotMet, HorsiesDefect
+from horsies._reasons import ChildStepKeptRunning, EndJoinNotMet, HorsiesDefect
 from horsies._other_members import OtherMembers as OtherMembers
 from horsies._runs import (
     AnyRunRef,
@@ -930,14 +930,14 @@ class RunEndHookInput[In, T, E]:
 @final
 class StepEndHookInput[In, T, E]:
     """The input of a step end hook: the workflow run, the 1-based `step`, its input, and how it ended
-    (`NotCompleted(ChildStepReleased)` when the parent ended and released the child run of the step).
+    (`NotCompleted(ChildStepKeptRunning)` when the parent ended and left the child run of the step).
     """
 
     __slots__ = ('_run', '_step', '_input', '_end', '_end_kind', '_stored_text')
     _run: WorkflowRunId
     _step: int
     _input: In
-    _end: StepOutcome[T, E] | NotCompleted[EndJoinNotMet] | NotCompleted[ChildStepReleased]
+    _end: StepOutcome[T, E] | NotCompleted[EndJoinNotMet] | NotCompleted[ChildStepKeptRunning]
     _end_kind: StepEndKind
     _stored_text: bytes | None
 
@@ -947,7 +947,7 @@ class StepEndHookInput[In, T, E]:
         run: WorkflowRunId,
         step: int,
         input: In,
-        end: StepOutcome[T, E] | NotCompleted[EndJoinNotMet] | NotCompleted[ChildStepReleased],
+        end: StepOutcome[T, E] | NotCompleted[EndJoinNotMet] | NotCompleted[ChildStepKeptRunning],
         end_kind: StepEndKind,
     ) -> None:
         self._run = run
@@ -959,7 +959,7 @@ class StepEndHookInput[In, T, E]:
 
     @classmethod
     def for_check(
-        cls, *, input: In, end: StepOutcome[T, E] | NotCompleted[EndJoinNotMet] | NotCompleted[ChildStepReleased]
+        cls, *, input: In, end: StepOutcome[T, E] | NotCompleted[EndJoinNotMet] | NotCompleted[ChildStepKeptRunning]
     ) -> StepEndHookInput[In, T, E]:
         """A sample for the `check_inputs` of a graph that a step end hook starts, for example
         `StepEndHookInput[Order, int, Never].for_check(input=order, end=Completed(2))`: step 1 of a run with an id of zeros.
@@ -981,7 +981,7 @@ class StepEndHookInput[In, T, E]:
         return self._input
 
     @property
-    def end(self) -> StepOutcome[T, E] | NotCompleted[EndJoinNotMet] | NotCompleted[ChildStepReleased]:
+    def end(self) -> StepOutcome[T, E] | NotCompleted[EndJoinNotMet] | NotCompleted[ChildStepKeptRunning]:
         return self._end
 
     @property

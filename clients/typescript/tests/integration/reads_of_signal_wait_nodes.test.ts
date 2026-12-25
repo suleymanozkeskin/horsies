@@ -18,8 +18,8 @@ import {
   h,
   implement,
   ok,
-  type NodeOutcome,
 } from "horsies";
+import type { NodeOutcome } from "horsies/sets";
 
 import { assertDone, assertKind, assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";

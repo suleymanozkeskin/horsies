@@ -1,14 +1,7 @@
 // Entry point for quick_start: create the app, send send_welcome_email once, wait up to 10 s, print outcome.
 
-import {
-  Definitions,
-  Duration,
-  Horsies,
-  type Database,
-  type Reason,
-  type TaskRunEndReason,
-  type Worker,
-} from "horsies";
+import { Definitions, Duration, Horsies, type Database, type Reason, type Worker } from "horsies";
+import type { TaskRunEndReason } from "horsies/sets";
 
 import { exitProcess, printLine, readSetting } from "./clients";
 import type { WelcomeEmailInput } from "./domain";

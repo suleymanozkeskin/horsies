@@ -11,10 +11,10 @@ use chrono::{DateTime, Utc};
 use horsies::{
     AttemptEnd, AttemptFacts, Client, DurableRunRef, EncodedError, EncodedErrorData, EncodedValue,
     EndHooksReadAnswer, GraphRunRef, HistoryRow, PageRequest, PublishedReadAnswer, Reason,
-    RunFilter, RunId, RunSummary, StepFacts, TaskRunEndReason, TaskRunFacts, TaskRunId, TaskRunRef,
-    TaskRunState, TaskRunStateCode, WaitAnswer, WaitError, WorkflowForm,
-    WorkflowRef as WorkflowRefTrait, WorkflowRunEndCause, WorkflowRunEvent, WorkflowRunFacts,
-    WorkflowRunId, WorkflowRunState, WorkflowRunSummary,
+    RunFilter, RunId, RunSummary, StepFacts, TaskRunFacts, TaskRunId, TaskRunRef, TaskRunState,
+    TaskRunStateCode, WaitAnswer, WaitError, WorkflowForm, WorkflowRef as WorkflowRefTrait,
+    WorkflowRunEndCause, WorkflowRunEvent, WorkflowRunFacts, WorkflowRunId, WorkflowRunState,
+    WorkflowRunSummary, sets::TaskRunEndReason,
 };
 use serde_json::{Map, Value, json};
 
@@ -463,7 +463,7 @@ async fn steps_of<W: WorkflowRefTrait>(
                     let _ = open;
                     Some((Some(step.number()), step.node().map(str::to_owned)))
                 }
-                StepFacts::Ended(_) | StepFacts::Skipped(_) | StepFacts::Released(_) => {
+                StepFacts::Ended(_) | StepFacts::Skipped(_) | StepFacts::KeptRunning(_) => {
                     Some((Some(step.number()), step.node().map(str::to_owned)))
                 }
             };
@@ -720,8 +720,8 @@ fn event_json(row: &HistoryRow) -> Value {
             "hook": hook,
             "code": screaming(&format!("{code:?}")),
         }),
-        WorkflowRunEvent::ChildStepReleased { step, .. } => json!({
-            "event": "ChildStepReleased",
+        WorkflowRunEvent::ChildStepKeptRunning { step, .. } => json!({
+            "event": "ChildStepKeptRunning",
             "step": step,
         }),
         WorkflowRunEvent::StepRecorded {
@@ -776,12 +776,12 @@ fn step_json(step: &StepFacts) -> Value {
             "kind": kind,
             "state": "SKIPPED",
         }),
-        StepFacts::Released(_) => json!({
-            "event": "StepReleased",
+        StepFacts::KeptRunning(_) => json!({
+            "event": "StepKeptRunning",
             "number": number,
             "node": node,
             "kind": kind,
-            "state": "RELEASED",
+            "state": "KEPT_RUNNING",
         }),
     }
 }

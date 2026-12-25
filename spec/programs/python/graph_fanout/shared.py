@@ -3,7 +3,8 @@
 from dataclasses import dataclass
 
 import horsies
-from horsies import NodeOutcome, Queue
+from horsies import Queue
+from horsies.sets import NodeOutcome
 
 FILES = Queue("files", priority=1)
 WORKFLOWS = Queue("batch_workflows", priority=2)

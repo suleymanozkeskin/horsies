@@ -18,12 +18,11 @@ from horsies import (
     NotStarted,
     Ok,
     Reason,
-    RepeatStartOutcome,
-    StartOutcome,
     Started,
     StillOpen,
     BuiltInFailure,
 )
+from horsies.sets import RepeatStartOutcome, StartOutcome
 
 from .app import build_caller_app
 from .domain import BatchInput, BatchSummary

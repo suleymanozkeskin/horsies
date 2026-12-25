@@ -8,9 +8,9 @@ use std::time::Duration;
 
 use horsies::{
     AttemptStop, ChangeOf, ChildAtParentEnd, Definitions, DurableFunction, DurableFunctionSpec,
-    Execution, FirstOf1, NoError, RecordedSignalReason, Retention, RunDeadline, RunStop, Signal,
-    StartOutcome, Task, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, Value, WaitAnswer,
-    WorkflowContext,
+    Execution, FirstOf1, NoError, Retention, RunDeadline, RunStop, Signal, StartOutcome, Task,
+    TaskSpec, TestRuntime, TestSettings, Value, WaitAnswer, WorkflowContext,
+    sets::{RecordedSignalReason, TestRuntimeReason},
 };
 use horsies_test_support::database::TestDatabase;
 

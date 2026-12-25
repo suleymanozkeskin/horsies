@@ -6,7 +6,7 @@ use std::time::Duration;
 use horsies::{
     BatchSendOutcome, CancelScope, CommandOutcome, DefinitionRef, KeyedRun, KeyedSendOutcome, Once,
     PageRequest, QueueStateCode, RunEndKind, RunFilter, RunForKeyAnswer, RunSummary, SendOutcome,
-    SendReason, Task, TaskRunState, TestRuntime, TestSettings, WaitAnswer, WaitError,
+    Task, TaskRunState, TestRuntime, TestSettings, WaitAnswer, WaitError, sets::SendReason,
 };
 use horsies_program_test_support::database::ScratchDatabase;
 use standard_programs::quick_start::domain::WelcomeEmailInput;
@@ -169,7 +169,9 @@ async fn a_cancelled_waiting_run_ends_cancelled_a_second_cancel_is_refused_as_en
                 )
                 .await
             {
-                CommandOutcome::NotApplied(horsies::TaskCancelReason::RunAlreadyEnded(ended)) => {
+                CommandOutcome::NotApplied(horsies::sets::TaskCancelReason::RunAlreadyEnded(
+                    ended,
+                )) => {
                     assert_eq!(ended.end, RunEndKind::Cancelled);
                 }
                 other => {

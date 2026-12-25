@@ -11,7 +11,7 @@ use horsies::{
     AllOf, Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionSpec, DurableRunRef,
     Execution, Graph, GraphBuilder, GraphEnd, GraphRunRef, GraphSpec, NoError, Once, RerunOutcome,
     Retention, Retry, RunStop, SendOutcome, StartOutcome, Task, TaskRunId, TaskRunRef, TaskSpec,
-    TestRuntime, TestRuntimeReason, TestSettings, WorkflowContext, WorkflowRunId,
+    TestRuntime, TestSettings, WorkflowContext, WorkflowRunId, sets::TestRuntimeReason,
 };
 use horsies_test_support::database::TestDatabase;
 

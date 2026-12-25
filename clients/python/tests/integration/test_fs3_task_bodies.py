@@ -16,6 +16,8 @@ from typing import Never
 import pytest
 
 import horsies
+
+import horsies.sets
 from tests.flow_support import open_runtime, run_idle
 from tests.task_support import WEEK, shared_task, thread_task
 
@@ -65,7 +67,7 @@ DEFINITIONS = horsies.Definitions(
 )
 
 
-async def _end_of(db_url: str, task: horsies.Task[str, str, Never], value: str) -> horsies.TaskWaitOutcome[str, Never]:
+async def _end_of(db_url: str, task: horsies.Task[str, str, Never], value: str) -> horsies.sets.TaskWaitOutcome[str, Never]:
     runtime = await open_runtime(DEFINITIONS, db_url)
     async with runtime:
         sent = await runtime.app.send(task, value)

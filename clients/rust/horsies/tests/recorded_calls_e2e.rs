@@ -11,7 +11,7 @@ use horsies::{
     AttemptStop, ChangeOf, Definitions, DurableFunction, DurableFunctionSpec, Execution, FirstOf1,
     KeyedSendOutcome, KeyedSent, NoError, Once, PublishedReadAnswer, PublishedValue, Queue,
     ReplyAnswer, RunEndAnswer, RunStop, RunningSteps, Signal, SignaledOrStarted, Task, TaskSpec,
-    TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, WorkflowContext, WorkflowRunId,
+    TestRuntime, TestSettings, WaitAnswer, WorkflowContext, WorkflowRunId, sets::TestRuntimeReason,
 };
 use horsies_test_support::database::TestDatabase;
 
@@ -215,12 +215,13 @@ impl DurableFunction for Greeter {
         };
         let reply = ctx.wait_first((ChangeOf::reply(&started.sent),), DAY).await;
         let reply_b = ctx.wait_first((ChangeOf::reply(&open.sent),), DAY).await;
-        let text = |answer: FirstOf1<Result<ReplyAnswer<String>, horsies::ChangeOfReplyReason>>| {
-            match answer {
-                FirstOf1::First(Ok(ReplyAnswer::Replied(reply))) => reply,
-                other => format!("{other:?}"),
-            }
-        };
+        let text =
+            |answer: FirstOf1<Result<ReplyAnswer<String>, horsies::sets::ChangeOfReplyReason>>| {
+                match answer {
+                    FirstOf1::First(Ok(ReplyAnswer::Replied(reply))) => reply,
+                    other => format!("{other:?}"),
+                }
+            };
         Ok(format!(
             "{}|{}|same_run={}",
             text(reply),

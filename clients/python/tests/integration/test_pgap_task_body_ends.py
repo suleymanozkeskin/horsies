@@ -14,6 +14,8 @@ import pydantic
 import pytest
 
 import horsies
+
+import horsies.sets
 from tests.flow_support import Num, open_runtime, run_idle
 from tests.outcome_support import SystemFailureText, system_failure_text
 from tests.ss_support import uuid_of
@@ -142,7 +144,7 @@ DEFINITIONS = horsies.Definitions(
 
 async def _end_of[In, T, E: horsies.Error](
     runtime: horsies.TestRuntime, task: horsies.Task[In, T, E], value: In
-) -> horsies.TaskWaitOutcome[T, E]:
+) -> horsies.sets.TaskWaitOutcome[T, E]:
     sent = await runtime.app.send(task, value)
     assert isinstance(sent, horsies.Sent), sent
     await run_idle(runtime)
@@ -245,7 +247,7 @@ async def test_a_validation_error_raised_in_a_body_stores_no_part_of_the_value_t
 
 async def _end_with_stored_input[In, T, E: horsies.Error](
     db_url: str, task: horsies.Task[In, T, E], sent_value: In, stored_json: str
-) -> horsies.TaskWaitOutcome[T, E]:
+) -> horsies.sets.TaskWaitOutcome[T, E]:
     runtime = await open_runtime(horsies.Definitions(tasks=(task,)), db_url)
     async with runtime:
         assert isinstance(await runtime.app.queues.pause('default', reason='hold'), horsies.Applied)

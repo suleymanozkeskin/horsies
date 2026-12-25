@@ -1,4 +1,4 @@
-"""`horsies.sets` holds the exact sets of the calls of a caller transaction, and the root of the package does not."""
+"""`horsies.sets` holds the exact sets of the calls, and the root of the package does not."""
 
 from __future__ import annotations
 
@@ -11,14 +11,23 @@ from tests.spec_paths import SPEC_ROOT
 
 _STUBS = SPEC_ROOT / 'python' / 'horsies'
 
+# The names of the package root and of `horsies.sets`. A new public name changes one of the two counts here, on purpose:
+# an exact set of a call belongs in the module, and a name that a program matches or calls belongs in the root.
+_ROOT_NAMES = 560
+_SET_NAMES = 414
 
-def _aliases_of(stub: str) -> set[str]:
+
+def _names_that_the_stub_exports(stub: str) -> set[str]:
     tree = ast.parse((_STUBS / stub).read_text(encoding='utf-8'))
-    return {node.name.id for node in tree.body if isinstance(node, ast.TypeAlias)}
+    return {alias.asname or alias.name for node in tree.body if isinstance(node, ast.ImportFrom) for alias in node.names}
+
+
+def test_the_root_and_the_module_export_exactly_these_many_names() -> None:
+    assert (len(set(horsies.__all__)), len(set(sets.__all__))) == (_ROOT_NAMES, _SET_NAMES)
 
 
 def test_the_module_exports_the_names_of_the_spec_and_no_other() -> None:
-    assert set(sets.__all__) == _aliases_of('_transaction_codes.pyi') | _aliases_of('_transaction_outcomes.pyi')
+    assert set(sets.__all__) == _names_that_the_stub_exports('sets.pyi')
 
 
 def test_the_root_exports_no_name_of_the_module() -> None:

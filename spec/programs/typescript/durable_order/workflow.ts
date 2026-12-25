@@ -8,10 +8,10 @@ import {
   ok,
   Retention,
   type Err,
-  type StepEndReason,
   type WorkflowContext,
   type WorkflowResult,
 } from "horsies";
+import type { StepEndReason } from "horsies/sets";
 
 import type { OrderInput, ShipmentRecord } from "./domain";
 import {

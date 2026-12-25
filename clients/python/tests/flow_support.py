@@ -9,6 +9,8 @@ from typing import Never, overload
 
 import horsies
 
+import horsies.sets
+
 
 class FlowError(horsies.Error, code='FLOW_ERROR'):
     why: str
@@ -26,12 +28,12 @@ class Nums:
 
 @dataclass(frozen=True)
 class Seen:
-    outcomes: tuple[horsies.NodeOutcome[int, FlowError], ...]
+    outcomes: tuple[horsies.sets.NodeOutcome[int, FlowError], ...]
 
 
 @dataclass(frozen=True)
 class ErrorText:
-    outcome: horsies.NodeOutcome[int, FlowError] | horsies.GraphChildNodeOutcome[int]
+    outcome: horsies.sets.NodeOutcome[int, FlowError] | horsies.sets.GraphChildNodeOutcome[int]
 
 
 @horsies.task(
@@ -127,7 +129,7 @@ async def start_graph[In, T](runtime: horsies.TestRuntime, graph: horsies.Graph[
     return started.run
 
 
-async def end_of[In, T](runtime: horsies.TestRuntime, run: horsies.GraphRunRef[In, T]) -> horsies.GraphWaitOutcome[T]:
+async def end_of[In, T](runtime: horsies.TestRuntime, run: horsies.GraphRunRef[In, T]) -> horsies.sets.GraphWaitOutcome[T]:
     return await runtime.app.wait(run, max_wait=timedelta(seconds=5))
 
 

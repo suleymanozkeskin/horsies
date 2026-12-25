@@ -3387,7 +3387,7 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
         .await
         .unwrap()
         .get(0);
-    assert_eq!(keep_step_state, DurableStepState::Released.to_db_code());
+    assert_eq!(keep_step_state, DurableStepState::KeptRunning.to_db_code());
 
     // Drive both children: Cancel child sees cancel inbox -> drains to state 9 (Cancelled);
     // KeepRunning child has NO cancel -> runs normally and completes state 7 (Completed)!

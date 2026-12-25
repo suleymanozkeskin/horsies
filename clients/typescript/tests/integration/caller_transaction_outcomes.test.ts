@@ -21,8 +21,8 @@ import {
   type CallerConnection,
   type DurableRunRef,
   type TaskRunRef,
-  type TransactionOutcome,
 } from "../../horsies/src/index.ts";
+import type { TransactionOutcome } from "../../horsies/src/sets.ts";
 import { taskRunIdToUuid } from "../../horsies/src/engine/ids.ts";
 import { withTempDatabase } from "../support/pg.ts";
 import { assertDone } from "../support/outcomes.ts";

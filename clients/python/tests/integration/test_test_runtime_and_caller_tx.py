@@ -13,6 +13,8 @@ import pytest
 
 import horsies
 
+import horsies.sets
+
 Q_MAIN = horsies.Queue('main', priority=1)
 Q_WF = horsies.Queue('wf', priority=2)
 PROGRESS = horsies.PublishedValue('progress', int)
@@ -40,7 +42,7 @@ class _SumIn:
 
 @dataclass(frozen=True)
 class _OutcomeSumIn:
-    outcomes: tuple[horsies.NodeOutcome[int, _PermErr], ...]
+    outcomes: tuple[horsies.sets.NodeOutcome[int, _PermErr], ...]
 
 
 @horsies.task(

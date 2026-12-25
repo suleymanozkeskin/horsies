@@ -3,8 +3,8 @@ use std::time::Duration;
 use horsies::{
     Client, CommandOutcome, Graph, GraphRunRef, KeyedStartOutcome, LimitKey, LimitRole, Once,
     PageRequest, Quarantine, QuarantineReason, Reason, RunEndKind, RunFilter, RunSummary,
-    RunningSteps, TaskRunState, WorkflowCommandReason, WorkflowRunId, WorkflowRunOpenCode,
-    WorkflowRunQuarantinedCode, WorkflowRunState,
+    RunningSteps, TaskRunState, WorkflowRunId, WorkflowRunOpenCode, WorkflowRunQuarantinedCode,
+    WorkflowRunState, sets::WorkflowCommandReason,
 };
 
 use crate::domain::{

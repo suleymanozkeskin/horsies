@@ -233,7 +233,7 @@ async fn one_inline_step(ctx: &mut DurableContext) -> Result<DurableBodyResult, 
         DurableStepOutcome::Succeeded(output) => Ok(DurableBodyResult::Completed(output)),
         other @ (DurableStepOutcome::Failed { .. }
         | DurableStepOutcome::Cancelled { .. }
-        | DurableStepOutcome::Released { .. }) => panic!("the inline step ended {other:?}"),
+        | DurableStepOutcome::KeptRunning { .. }) => panic!("the inline step ended {other:?}"),
     }
 }
 

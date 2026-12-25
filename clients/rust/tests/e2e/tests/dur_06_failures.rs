@@ -4,7 +4,8 @@
 use std::collections::BTreeMap;
 
 use horsies::{
-    AttemptFacts, Client, DurableRunEndReason, NoError, Origin, RunEndKind, StepKind, WaitError,
+    AttemptFacts, Client, NoError, Origin, RunEndKind, StepKind, WaitError,
+    sets::DurableRunEndReason,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer};
 use horsies_e2e::helpers::wait_for_end;

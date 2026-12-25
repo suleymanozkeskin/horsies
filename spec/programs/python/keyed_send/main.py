@@ -11,7 +11,6 @@ from horsies import (
     Err,
     FailedOutcomeReturned,
     KeyConflict,
-    KeyedSendOutcome,
     MaybeSent,
     NotCompleted,
     NotRead,
@@ -23,6 +22,7 @@ from horsies import (
     BuiltInFailure,
     TaskRunRef,
 )
+from horsies.sets import KeyedSendOutcome
 
 from .app import build_sender_app
 from .domain import ReportFormat, ReportInput, ReportReady

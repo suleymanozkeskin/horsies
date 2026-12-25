@@ -193,9 +193,9 @@ fn run_payload_kind(class: &str, record: &Reader<'_>) -> Result<Option<RefusalKi
         "KeyRunEnding" => RefusalKind::KeyRunEnding {
             run: workflow_of(record, "run")?,
         },
-        "ChildStepReleased" => RefusalKind::ChildStepReleased {
+        "ChildStepKeptRunning" => RefusalKind::ChildStepKeptRunning {
             child: workflow_of(record, "child")?,
-            released_at: instant_of(record, "released_at")?,
+            parent_ended_at: instant_of(record, "parent_ended_at")?,
         },
         "KeyRunEndedInsideWindow" => RefusalKind::KeyRunEndedInsideWindow {
             ended_run: workflow_of(record, "ended_run")?,

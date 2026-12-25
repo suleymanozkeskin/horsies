@@ -12,6 +12,8 @@ import psycopg
 import pytest
 
 import horsies
+
+import horsies.sets
 from tests.flow_support import FlowError, Num, open_runtime, run_idle, table_count
 from tests.ss_support import uuid_of
 from tests.task_support import shared_task
@@ -47,7 +49,7 @@ async def _state(runtime: horsies.TestRuntime, run: horsies.AnyTaskRunRef) -> ho
 
 
 def _refused_call(
-    outcome: horsies.SendOutcome[horsies.AnyTaskRunRef] | horsies.KeyedSendOutcome[horsies.AnyTaskRunRef],
+    outcome: horsies.sets.SendOutcome[horsies.AnyTaskRunRef] | horsies.sets.KeyedSendOutcome[horsies.AnyTaskRunRef],
     code: horsies.InvalidCallCode,
     field_in_detail: str,
 ) -> None:
@@ -252,6 +254,7 @@ async def test_a_delayed_send_does_not_run_before_its_delay_and_runs_after_it(db
         assert isinstance(await runtime.clock.advance(timedelta(seconds=31)), horsies.Ok)
         await run_idle(runtime)
         ended = await runtime.app.wait(sent.run, max_wait=timedelta(seconds=5))
+    # guarantee: S14
     assert isinstance(waiting, horsies.StillOpen), waiting
     assert ended == horsies.Completed(3)
 

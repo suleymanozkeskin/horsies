@@ -10,6 +10,8 @@ from datetime import timedelta
 import pytest
 
 import horsies
+
+import horsies.sets
 from tests.flow_support import (
     FLOW_TASKS,
     ErrorText,
@@ -351,7 +353,7 @@ async def _run[T](db_url: str, graph: horsies.Graph[Num, T], value: Num) -> tupl
 
 
 def _failed_child_end[T](
-    outcome: horsies.GraphChildNodeOutcome[T] | horsies.GraphWaitOutcome[T] | horsies.GraphStepReadEnd | horsies.SubjectNotEnded,
+    outcome: horsies.sets.GraphChildNodeOutcome[T] | horsies.sets.GraphWaitOutcome[T] | horsies.GraphStepReadEnd | horsies.SubjectNotEnded,
 ) -> bool:
     return isinstance(outcome, horsies.NotCompleted) and isinstance(outcome.reason, horsies.EndJoinNotMet)
 
@@ -368,21 +370,21 @@ def _has_no_child_run(facts: horsies.StepFacts) -> bool:
 
 
 async def _child_end(runtime: horsies.TestRuntime, child_run: horsies.WorkflowRunId
-) -> horsies.GraphWaitOutcome[horsies.EncodedValue]:
+) -> horsies.sets.GraphWaitOutcome[horsies.EncodedValue]:
     ref = await runtime.app.workflow_run(child_run)
     assert isinstance(ref, horsies.Found), ref
     assert isinstance(ref.value, horsies.GraphRunRef), ref
     return await runtime.app.wait(ref.value, max_wait=timedelta(seconds=5))
 
 
-def _completed_text(end: horsies.GraphWaitOutcome[horsies.EncodedValue]) -> str:
+def _completed_text(end: horsies.sets.GraphWaitOutcome[horsies.EncodedValue]) -> str:
     """The stored text of the value of a completed run that a ref made from a run id reads (values stay encoded)."""
     assert isinstance(end, horsies.Completed), end
     assert isinstance(end.value, horsies.EncodedValue), end
     return end.value.text
 
 
-def _is_failed_parent[T](end: horsies.GraphChildNodeOutcome[T] | horsies.GraphWaitOutcome[T]) -> bool:
+def _is_failed_parent[T](end: horsies.sets.GraphChildNodeOutcome[T] | horsies.sets.GraphWaitOutcome[T]) -> bool:
     return isinstance(end, horsies.NotCompleted) and isinstance(end.reason, horsies.EndJoinNotMet)
 
 

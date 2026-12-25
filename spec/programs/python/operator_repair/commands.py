@@ -7,14 +7,12 @@ from horsies import (
     CommandNotAllowedInState,
     DurableRunRef,
     MaybeApplied,
-    VersionMoveOutcome,
     NotApplied,
     NotQuarantined,
     QuarantineId,
     QuarantineNotCurrent,
     RunAlreadyEnded,
     RunOfAnotherDefinition,
-    UnblockOutcome,
     VersionMoveChangesRunLimit,
     VersionMoveDropsBufferedSignal,
     VersionMoveRecorded,
@@ -22,6 +20,7 @@ from horsies import (
     EncodedError,
     EncodedWorkflowRunRef,
 )
+from horsies.sets import VersionMoveOutcome, UnblockOutcome
 
 from .domain import RepairAction, RunRepairReport
 

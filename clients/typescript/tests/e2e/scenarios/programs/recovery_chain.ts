@@ -14,11 +14,11 @@ import {
   type Attempt,
   type Definitions as DefinitionsType,
   type GraphDefinition,
-  type NodeOutcome,
   type TaskDefinition,
   type TaskImplementation,
   type WorkflowImplementation,
 } from "../../../../horsies/src/index.ts";
+import type { NodeOutcome } from "../../../../horsies/src/sets.ts";
 
 import * as ledger from "../ledger.ts";
 import {

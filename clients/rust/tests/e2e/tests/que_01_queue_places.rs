@@ -2,9 +2,9 @@
 //! wake-up each keep a place of their queue, and a wake-up waits on the queue that its function declares.
 
 use horsies::{
-    AttemptEnd, AttemptFacts, BatchSendOutcome, BatchSendReason, BatchSendTransient, CancelScope,
-    Client, CommandOutcome, RunEndKind, SignalOutcome, TaskRunOpenCode, TaskRunState,
-    WakeUpEndCode,
+    AttemptEnd, AttemptFacts, BatchSendOutcome, CancelScope, Client, CommandOutcome, RunEndKind,
+    SignalOutcome, TaskRunOpenCode, TaskRunState, WakeUpEndCode,
+    sets::{BatchSendReason, BatchSendTransient},
 };
 use horsies_e2e::harness::{Scenario, WorkerRef, live_worker_id, producer, wait_until};
 use horsies_e2e::helpers::{describe_run, last_wake_up_suspended};

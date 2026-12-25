@@ -393,16 +393,15 @@ def render_flat(name: str, doc: str, codes: list[str]) -> list[str]:
 
 
 def render_exports(code_sets: dict[str, CodeSet], reason_sets: list[ReasonSet]) -> list[str]:
-    """The two public parts of the module: what the root exports, and what `horsies::sets` exports (the sets of the
-    caller transactions, `[sets_module]` in model/set-names.toml)."""
+    """The two public parts of the module: what the root exports (the flat catalogs), and what `horsies::sets` exports
+    (the exact sets, `[sets_module]` in model/set-names.toml)."""
     table = set_names.load()
-    in_sets = sorted([name for name, code_set in code_sets.items() if code_set.profile in table.sets_profiles]
-                     + [group.name for group in reason_sets if set_names.is_in_sets_module(table, group.name)])
     names = {*code_sets, *(group.name for group in reason_sets), *FLAT_ENUMS}
+    in_sets = sorted(name for name in names if set_names.is_in_sets_module(table, name))
     lines: list[str] = []
     for module, doc, members in (
         ("in_root", "What the root of the crate exports.", sorted(names - set(in_sets))),
-        ("in_sets", "What `horsies::sets` exports: the sets of the calls of a caller transaction.", in_sets),
+        ("in_sets", "What `horsies::sets` exports: the exact codes and reasons of each call.", in_sets),
     ):
         lines += ["", f"/// {doc}", f"pub mod {module} {{", "    pub use super::{", *wrap(members, "        "), "    };", "}"]
     return lines

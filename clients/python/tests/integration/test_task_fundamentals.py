@@ -12,6 +12,8 @@ import pytest
 
 import horsies
 
+import horsies.sets
+
 Q_FAST = horsies.Queue('fast', priority=1)
 Q_SLOW = horsies.Queue('slow', priority=5)
 
@@ -271,7 +273,7 @@ async def _idle(rt: horsies.TestRuntime) -> None:
 
 async def _send_and_run[In, T, E](
     rt: horsies.TestRuntime, task: horsies.Task[In, T, E], value: In, *, start_by: horsies.StartBy | None = None
-) -> horsies.TaskWaitOutcome[T, E]:
+) -> horsies.sets.TaskWaitOutcome[T, E]:
     sent = await rt.app.send(task, value, start_by=start_by)
     assert isinstance(sent, horsies.Sent), sent
     await _idle(rt)

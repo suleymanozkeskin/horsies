@@ -9,8 +9,9 @@ use std::time::Duration;
 use horsies::{
     AnyHeldCall, Attempt, AttemptStop, CallName, ChangeToken, CodecContext, Config, Database,
     Decoded, Definitions, Execution, FeedPosition, HorsiesError, InvalidCall, NoError, PageCursor,
-    ParseInvalid, ParseLostInvalid, QuarantineId, Queue, ReasonCode, Retention, Retry, Task,
-    TaskRunId, TaskSpec, ValueCodec, WorkerId, WorkflowRunId,
+    QuarantineId, Queue, ReasonCode, Retention, Retry, Task, TaskRunId, TaskSpec, ValueCodec,
+    WorkerId, WorkflowRunId,
+    sets::{ParseInvalid, ParseLostInvalid},
 };
 use horsies_core::text_forms::TextFormKind;
 use serde::{Deserialize, Serialize};
@@ -166,12 +167,12 @@ fn a_document_with_an_id_text_above_its_bound_does_not_read() {
 fn failure_and_refusal_types_implement_std_error() {
     fn assert_is_error<E: Error + Send + Sync + 'static>() {}
 
-    assert_is_error::<horsies::WaitError<BillingErr, horsies::TaskRunEndReason>>();
-    assert_is_error::<horsies::WaitError<BillingErr, horsies::DurableRunEndReason>>();
+    assert_is_error::<horsies::WaitError<BillingErr, horsies::sets::TaskRunEndReason>>();
+    assert_is_error::<horsies::WaitError<BillingErr, horsies::sets::DurableRunEndReason>>();
     assert_is_error::<horsies::InvalidConfig>();
     assert_is_error::<horsies::InvalidCall>();
     assert_is_error::<horsies::InvalidCall<ParseInvalid>>();
-    assert_is_error::<horsies::ReadReason>();
+    assert_is_error::<horsies::sets::ReadReason>();
 
     // Verify `?` into Box<dyn Error> works ergonomically
     let err: Result<(), Box<dyn Error>> = (|| -> Result<(), Box<dyn Error>> {
@@ -186,7 +187,10 @@ fn held_call_and_lost_send_parse_refuse_corrupt_text() {
     let err = "not-valid-held-call"
         .parse::<AnyHeldCall>()
         .expect_err("corrupt text must fail");
-    assert_eq!(err.code, horsies::ParseHeldCallInvalid::TextFormMalformed);
+    assert_eq!(
+        err.code,
+        horsies::sets::ParseHeldCallInvalid::TextFormMalformed
+    );
 
     let err = ChargeTask::parse_lost_send("corrupt-lost-send")
         .expect_err("corrupt lost send text must fail");
@@ -202,7 +206,7 @@ fn a_held_call_text_above_its_bound_is_refused_as_malformed_with_its_size() {
         .expect_err("the text is no held call");
     assert_eq!(
         refused.code,
-        horsies::ParseHeldCallInvalid::TextFormMalformed
+        horsies::sets::ParseHeldCallInvalid::TextFormMalformed
     );
     names_the_size(&refused.detail, kind, size);
 }

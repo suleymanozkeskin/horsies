@@ -12,6 +12,8 @@ import psycopg
 import pytest
 
 import horsies
+
+import horsies.sets
 from tests.task_support import TEST_TIMEOUT, WEEK, shared_graph, shared_task
 
 DAY = timedelta(days=1)
@@ -107,7 +109,7 @@ def _run_id(text: str) -> horsies.WorkflowRunId:
     return parsed.value
 
 
-def _found_by(outcome: horsies.RecordedRequestEndOutcome | horsies.RecordedVersionMoveOutcome) -> str:
+def _found_by(outcome: horsies.sets.RecordedRequestEndOutcome | horsies.sets.RecordedVersionMoveOutcome) -> str:
     """The definition that a refused command found, or the whole outcome."""
     match outcome:
         case horsies.NotApplied(reason=horsies.RunOfAnotherDefinition(found=found)):

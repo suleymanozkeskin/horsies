@@ -3,7 +3,7 @@ from datetime import timedelta
 from horsies import (
     AsyncHorsies,
     Cancelled,
-    ChildStepReleased,
+    ChildStepKeptRunning,
     Completed,
     DeadlinePassed,
     EndJoinNotMet,
@@ -15,7 +15,6 @@ from horsies import (
     NotRead,
     Ok,
     Quarantine,
-    RunEndReason,
     RunEnded,
     StillOpen,
     SubjectNotEnded,
@@ -28,6 +27,7 @@ from horsies import (
     WorkflowRunQuarantinedWhilePaused,
     WorkflowRunState,
 )
+from horsies.sets import RunEndReason
 
 from .claim_graph import (
     ApprovalLedgerDownError,
@@ -69,7 +69,7 @@ def _not_completed_text(step_name: str, reason: RunEndReason) -> str | None:
             return f"{step_name} deadline passed: {cause.value}"
         case FailedOutcomeReturned(code=code):
             return f"{step_name} returned a failed outcome ({code.value})"
-        case NodeSkipped() | EndJoinNotMet() | ChildStepReleased():
+        case NodeSkipped() | EndJoinNotMet() | ChildStepKeptRunning():
             return None
 
 

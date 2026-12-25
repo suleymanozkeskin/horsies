@@ -15,11 +15,21 @@ from pathlib import Path
 PYPROJECT = Path(__file__).resolve().parent.parent / 'pyproject.toml'
 
 MODULES = (
-    '_app', '_blocking', '_codes', '_context', '_definitions', '_outcomes', '_reasons', '_runs', '_testing',
+    '_app', '_blocking', '_codes', '_context', '_definitions', '_outcomes', '_transaction_outcomes', '_reasons', '_runs',
+    '_testing',
 )
 
 
-SETS_MODULES = ('_transaction_codes', '_transaction_outcomes')
+def exported_names(stub: Path) -> list[tuple[str, list[str]]]:
+    """The names that the stub `__init__.pyi` or `sets.pyi` takes from each module of the package."""
+    found: list[tuple[str, list[str]]] = []
+    for node in ast.parse(stub.read_text(encoding='utf-8')).body:
+        match node:
+            case ast.ImportFrom(module=str(module), names=aliases):
+                found.append((module, [alias.asname or alias.name for alias in aliases]))
+            case _:
+                pass
+    return found
 
 
 def public_names_of(tree: ast.Module, *, own_only: bool) -> list[str]:
@@ -43,22 +53,22 @@ def public_names_of(tree: ast.Module, *, own_only: bool) -> list[str]:
 
 
 def sets_module_text(stubs: Path) -> str:
-    """The source of `horsies/sets.py`: the names of the stubs of `SETS_MODULES`."""
-    names = {module: public_names_of(ast.parse((stubs / f'{module}.pyi').read_text()), own_only=True) for module in SETS_MODULES}
+    """The source of `horsies/sets.py`: the names of the stub `sets.pyi`."""
+    names = exported_names(stubs / 'sets.pyi')
     lines = [
-        '"""The exact sets of the calls of a caller transaction: the outcomes of each call (`TxSendOutcome`), the answers of held',
-        'calls (`HeldSendAnswer`) and the codes of each reason (`TxSendDeploy`). A program names one of them to type a value that',
-        'it passes on. The outcomes themselves are in `horsies`.',
+        '"""The exact sets of the calls: the outcomes of each call (`SendOutcome`), its reasons, the answers of held calls',
+        '(`HeldSendAnswer`) and the codes of each reason (`SendDeploy`). A program names one of them to type a value that it',
+        'passes on. The classes that it matches (`Sent`, `NotSent`) are in `horsies`.',
         '',
-        'Written by tools/gen_init.py from the public names of the spec stubs. Do not edit.',
+        'Written by tools/gen_init.py from the spec stub of the same name. Do not edit.',
         '"""',
         '',
         'from __future__ import annotations',
         '',
     ]
-    for module, module_names in names.items():
+    for module, module_names in names:
         lines += [f'from horsies.{module} import (', *(f'    {n} as {n},' for n in module_names), ')']
-    lines += ['', '__all__ = [', *(f"    '{n}'," for n in sorted(n for ns in names.values() for n in ns)), ']', '']
+    lines += ['', '__all__ = [', *(f"    '{n}'," for n in sorted(n for _, ns in names for n in ns)), ']', '']
     return '\n'.join(lines)
 
 
@@ -92,13 +102,16 @@ def main(argv: list[str]) -> int:
     ]
     missing: list[str] = []
     all_names: list[str] = []
+    in_root = dict(exported_names(stubs / '__init__.pyi'))
     for module in MODULES:
-        wanted = public_names_of(ast.parse((stubs / f'{module}.pyi').read_text()), own_only=True)
+        wanted = in_root.get(module, [])
         real = set(public_names_of(ast.parse((package / f'{module}.py').read_text()), own_only=False))
         absent = [n for n in wanted if n not in real]
         missing.extend(f'{module}.{n}' for n in absent)
         present = [n for n in wanted if n in real]
         all_names.extend(present)
+        if not present:
+            continue
         lines.append(f'from horsies.{module} import (')
         lines.extend(f'    {n} as {n},' for n in present)
         lines.append(')')
@@ -106,13 +119,15 @@ def main(argv: list[str]) -> int:
         '',
         'horsies._outcomes.bind_runtime_names()',
         '',
+        'import horsies.sets as sets',
+        '',
         f"__version__ = '{version}'",
         '',
         '_core.set_defect_class(HorsiesDefect)',
         '',
         '__all__ = [',
         "    '__version__',",
-        *[f"    '{n}'," for n in sorted(set(all_names))],
+        *[f"    '{n}'," for n in sorted({*all_names, 'sets'})],
         ']',
         '',
     ]

@@ -10,8 +10,8 @@ use std::time::Duration;
 use horsies::{
     Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionSpec, Execution,
     HorsiesError, NoError, Retry, RunDeadline, RunLimit, RunStop, SendOutcome, StartOutcome,
-    StepEndReason, StepError, Task, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings,
-    WaitAnswer, WhenFull, WorkflowContext,
+    StepError, Task, TaskSpec, TestRuntime, TestSettings, WaitAnswer, WhenFull, WorkflowContext,
+    sets::{StepEndReason, TestRuntimeReason},
 };
 use horsies_test_support::database::TestDatabase;
 

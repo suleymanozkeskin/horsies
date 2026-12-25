@@ -14,6 +14,8 @@ import psutil
 import pytest
 
 import horsies
+
+import horsies.sets
 from tests.e2e import task_behaviour_apps as apps
 from tests.e2e.scenarios.exit_watch import ExitWatch
 from tests.e2e.test_six_programs_live_worker import (
@@ -67,19 +69,19 @@ async def _sent[In, T, E](
 @overload
 async def _end[In, T, E](
     app: horsies.AsyncHorsies, run: horsies.TaskRunRef[In, T, E], *, seconds: float = 30
-) -> horsies.TaskWaitOutcome[T, E]: ...
+) -> horsies.sets.TaskWaitOutcome[T, E]: ...
 
 
 @overload
 async def _end[In, T, E](
     app: horsies.AsyncHorsies, run: horsies.DurableRunRef[In, T, E], *, seconds: float = 30
-) -> horsies.DurableWaitOutcome[T, E]: ...
+) -> horsies.sets.DurableWaitOutcome[T, E]: ...
 
 
 @overload
 async def _end[In, T](
     app: horsies.AsyncHorsies, run: horsies.GraphRunRef[In, T], *, seconds: float = 30
-) -> horsies.GraphWaitOutcome[T]: ...
+) -> horsies.sets.GraphWaitOutcome[T]: ...
 
 
 async def _end(
@@ -87,11 +89,11 @@ async def _end(
     run: horsies.AnyTaskRunRef | horsies.AnyWorkflowRunRef,
     *,
     seconds: float = 30,
-) -> horsies.TaskWaitOutcome[object, object] | horsies.DurableWaitOutcome[object, object] | horsies.GraphWaitOutcome[object]:
+) -> horsies.sets.TaskWaitOutcome[object, object] | horsies.sets.DurableWaitOutcome[object, object] | horsies.sets.GraphWaitOutcome[object]:
     return await app.wait(run, max_wait=timedelta(seconds=seconds))
 
 
-def _failure_code(out: horsies.TaskWaitOutcome[object, object]) -> horsies.BuiltInCode:
+def _failure_code(out: horsies.sets.TaskWaitOutcome[object, object]) -> horsies.BuiltInCode:
     # guarantee: X9
     assert isinstance(out, horsies.NotCompleted) and isinstance(out.reason, horsies.BuiltInFailure), out
     return out.reason.code

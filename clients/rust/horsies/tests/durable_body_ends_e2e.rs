@@ -15,8 +15,8 @@ use chrono::{TimeZone, Utc};
 use horsies::{
     AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, Definitions,
     DurableFunction, DurableFunctionSpec, Execution, HorsiesDefect, HorsiesError, RunDeadline,
-    RunStop, StartBy, StartOutcome, StepError, Task, TaskSpec, TestRuntime, TestRuntimeReason,
-    TestSettings, Timestamp, WorkflowContext, WorkflowRunState, blocking,
+    RunStop, StartBy, StartOutcome, StepError, Task, TaskSpec, TestRuntime, TestSettings,
+    Timestamp, WorkflowContext, WorkflowRunState, blocking, sets::TestRuntimeReason,
 };
 use horsies_test_support::database::TestDatabase;
 use serde::{Deserialize, Serialize};

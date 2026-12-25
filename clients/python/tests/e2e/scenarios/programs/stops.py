@@ -18,6 +18,8 @@ from datetime import timedelta
 from typing import Final
 
 import horsies
+
+import horsies.sets
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import (
     BODY_TIMEOUT,
@@ -132,7 +134,7 @@ class ApprovalExpired(horsies.Error, code='APPROVAL_EXPIRED'):
 @dataclass(frozen=True)
 class SummaryIn:
     dispatch_id: str
-    outcome: horsies.NodeOutcome[Shipment, ApprovalExpired]
+    outcome: horsies.sets.NodeOutcome[Shipment, ApprovalExpired]
 
 
 @dataclass(frozen=True)

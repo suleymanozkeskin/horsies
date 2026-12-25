@@ -10,8 +10,9 @@ use horsies::{
     AllOf, AttemptStop, CallerTransaction, ChildAtParentEnd, DatabaseStepSpec, DatabaseStepStop,
     DatabaseStepTask, DefinitionRef, Definitions, DurableFunction, DurableFunctionSpec,
     DurableRunRef, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, NoError, RunDeadline,
-    RunStop, SendOutcome, SendReason, StartOutcome, StartReason, Task, TaskRunRef, TaskSpec,
-    TestRuntime, TestRuntimeReason, TestSettings, WorkflowContext, WorkflowRunState,
+    RunStop, SendOutcome, StartOutcome, Task, TaskRunRef, TaskSpec, TestRuntime, TestSettings,
+    WorkflowContext, WorkflowRunState,
+    sets::{SendReason, StartReason, TestRuntimeReason},
 };
 use horsies_test_support::database::TestDatabase;
 use serde::{Deserialize, Serialize};

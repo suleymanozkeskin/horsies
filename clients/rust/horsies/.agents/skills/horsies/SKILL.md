@@ -218,13 +218,17 @@ pub async fn run_first_program(database_url: &str) -> Result<(), Box<dyn std::er
 | `MaybeSent`, `MaybeStarted`, `MaybeSignaled`, `MaybeRerun`, `MaybeApplied` | The call may have worked. `maybe.reason.retry()` says the repair. `app.repeat` does not take `MaybeApplied`: make the same command again. |
 | `WaitAnswer::Completed(value)` | A run ended with a value. |
 | `WaitError::Failed(error)`, `StepError::Failed(error)` | A run or step ended with that declared error. It comes as itself. |
-| `NotCompleted { reason, .. }` | A run or step ended with no value and no declared error: `BuiltInFailure`, `FailedOutcomeReturned` (a body returned a failed outcome), `Cancelled`, `DeadlinePassed`, `NodeSkipped`, `EndJoinNotMet` or `ChildStepReleased`. `NotCompleted` is `#[non_exhaustive]`: a pattern on it ends with `..`. |
+| `NotCompleted { reason, .. }` | A run or step ended with no value and no declared error: `BuiltInFailure`, `FailedOutcomeReturned` (a body returned a failed outcome), `Cancelled`, `DeadlinePassed`, `NodeSkipped`, `EndJoinNotMet` or `ChildStepKeptRunning`. `NotCompleted` is `#[non_exhaustive]`: a pattern on it ends with `..`. |
 | `WaitAnswer::StillOpen(open)` | `max_wait` passed, the run is open. |
 | `KeyConflict(conflict)` | A keyed call named a run of another request. |
 | `Err(reason)` of a read or a wait | The call gave no answer (`WaitError::NotRead`, or the reason set of the read). |
 
 Reasons are `InvalidCall` (change the call), `DeployError` (change the deployment), `TransientError` (try later) and the named reasons of one call (`RunLimitFull`, `RunAlreadyEnded`, ...).
 A reason set is one closed enum for each call. A `match` on it has no wildcard, so a new variant fails the build.
+
+The types of one call have names by one rule: `[place][Keyed][Batch][target]Verb`, and then `Outcome`, `Reason` or `Answer`. `SendReason` holds the reasons of `app.send`, `KeyedBatchSendReason` those of `app.send_batch_keyed`. The place says where the call is made: `Tx` (in your transaction), `Outbox`, `Held`, `NoWait`, `Recorded` (in a durable body) or `Repeat`; no place is the app. So `TxKeyedSendReason` holds the reasons of `tx.after_commit().send_keyed`. The codes of one reason have the same name with `Transient`, `Deploy` or `Invalid` (`SendDeploy`). These exact sets are in `horsies::sets` and not in the root. The outcome and answer enums (`SendOutcome`, `WaitAnswer`) stay in the root, because you match their variants.
+
+A write that can lose its reply returns a flat outcome enum (`Sent`, `NotSent` or `MaybeSent`), never a `Result`, so `?` cannot treat an unknown outcome as a failure. A call with a certain answer that can fail (a step, a read, `app.wait`, a call in your transaction, `create`, `check`) returns a `Result`. `ctx.wait` returns an enum of its own. A task body returns `Result<T, AttemptStop<E>>`, and a durable body returns `Result<T, RunStop<E>>`. A declared error of the body goes through `E` (the variant `Failed`). In a durable body, `NotCompleted`, `NewSegment` and the error of a step that declares no error convert into `RunStop`, with `?` or `.into()`. The error of a step that declares one has no conversion: match it, and decide what it means for the run.
 
 ## Rust facts
 

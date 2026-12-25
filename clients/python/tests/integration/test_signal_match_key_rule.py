@@ -12,6 +12,8 @@ import psycopg
 import pytest
 
 import horsies
+
+import horsies.sets
 from tests.flow_support import FLOW_TASKS, Num, ok_task, open_runtime, run_idle, run_state_of
 from tests.task_support import WEEK
 
@@ -57,7 +59,7 @@ async def target(ctx: horsies.AsyncWorkflowContext, key: str) -> horsies.Workflo
             return horsies.Ok('no plain signal')
 
 
-def _refusal(outcome: horsies.AnyOutcome) -> tuple[horsies.InvalidCallCode, str | None]:
+def _refusal(outcome: horsies.sets.AnyOutcome) -> tuple[horsies.InvalidCallCode, str | None]:
     """The code and the field of a call that was refused as invalid."""
     match outcome:
         case (
@@ -102,7 +104,7 @@ async def test_a_caller_transaction_refuses_a_signal_of_the_wrong_form(db_url: s
     async with runtime:
         run = await _open_target(runtime, 'o-1')
         key = horsies.Once('rule', keep=HOUR)
-        calls: list[tuple[Callable[[horsies.AsyncCallerTransaction], Awaitable[horsies.AnyOutcome]], horsies.InvalidCallCode]] = [
+        calls: list[tuple[Callable[[horsies.AsyncCallerTransaction], Awaitable[horsies.sets.AnyOutcome]], horsies.InvalidCallCode]] = [
             (lambda tx: tx.after_commit.signal(run, Keyed(n=1)), MISSING),
             (lambda tx: tx.after_commit.signal(run, Plain(n=1), match_key='o-1'), NOT_TAKEN),
             (lambda tx: tx.after_commit.signal_or_start(target, 'o-2', Keyed(n=1), key=key), MISSING),
@@ -127,7 +129,7 @@ async def sender(ctx: horsies.AsyncWorkflowContext, ask: Ask) -> horsies.Workflo
     key = horsies.Once('rule', keep=HOUR)
     match ask.call:
         case 'signal keyed':
-            answer: horsies.AnyOutcome = await ctx.signal(run, Keyed(n=1))
+            answer: horsies.sets.AnyOutcome = await ctx.signal(run, Keyed(n=1))
         case 'signal plain':
             answer = await ctx.signal(run, Plain(n=1), match_key='o-1')
         case 'signal_or_start keyed':

@@ -19,6 +19,8 @@ from __future__ import annotations
 from typing import Any, cast
 
 import horsies
+
+import horsies.sets
 from tests.e2e.generated.case import (
     AllOf,
     AnyOf,
@@ -112,20 +114,20 @@ from tests.e2e.generated.interpreter_support import (
 from tests.e2e.generated.tasks import TaskSet
 from tests.e2e.generated.views import view_of_outcome
 
-type StepResult = horsies.StepOutcome[WorkOut, GenError]
+type StepResult = horsies.sets.StepOutcome[WorkOut, GenError]
 type PendingStep = horsies.Pending[StepResult]
 type TaskRef = horsies.TaskRunRef[WorkIn, WorkOut, GenError]
-type SendResult = horsies.RecordedSendOutcome[TaskRef] | horsies.RecordedKeyedSendOutcome[TaskRef]
+type SendResult = horsies.sets.RecordedSendOutcome[TaskRef] | horsies.sets.RecordedKeyedSendOutcome[TaskRef]
 type StartResult = (
-    horsies.RecordedStartOutcome[horsies.DurableRunRef[RunIn, RunSummary, GenError]]
-    | horsies.RecordedKeyedStartOutcome[horsies.DurableRunRef[RunIn, RunSummary, GenError]]
-    | horsies.RecordedStartOutcome[horsies.GraphRunRef[RunIn, NodeValue]]
-    | horsies.RecordedKeyedStartOutcome[horsies.GraphRunRef[RunIn, NodeValue]]
+    horsies.sets.RecordedStartOutcome[horsies.DurableRunRef[RunIn, RunSummary, GenError]]
+    | horsies.sets.RecordedKeyedStartOutcome[horsies.DurableRunRef[RunIn, RunSummary, GenError]]
+    | horsies.sets.RecordedStartOutcome[horsies.GraphRunRef[RunIn, NodeValue]]
+    | horsies.sets.RecordedKeyedStartOutcome[horsies.GraphRunRef[RunIn, NodeValue]]
 )
-type ChildResult = horsies.ChildOutcome[RunSummary, GenError] | horsies.GraphChildOutcome[NodeValue]
+type ChildResult = horsies.sets.ChildOutcome[RunSummary, GenError] | horsies.sets.GraphChildOutcome[NodeValue]
 type PendingChild = (
-    horsies.Pending[horsies.ChildOutcome[RunSummary, GenError]]
-    | horsies.Pending[horsies.GraphChildOutcome[NodeValue]]
+    horsies.Pending[horsies.sets.ChildOutcome[RunSummary, GenError]]
+    | horsies.Pending[horsies.sets.GraphChildOutcome[NodeValue]]
 )
 type StatementEnd = horsies.Err[GenError] | StepResult | ChildResult | None
 type DurableEnd = StatementEnd | horsies.Ok[RunSummary] | horsies.NewSegment

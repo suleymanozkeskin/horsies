@@ -19,7 +19,8 @@ import {
   ok,
   outcomesOf,
 } from "horsies";
-import type { NodeEndReason, NodeSkipped, Reason, TaskResult } from "horsies";
+import type { NodeSkipped, Reason, TaskResult } from "horsies";
+import type { NodeEndReason } from "horsies/sets";
 import type { ImageProcessor, ManifestStore } from "./clients.js";
 import {
   THUMBNAIL_SIZES,

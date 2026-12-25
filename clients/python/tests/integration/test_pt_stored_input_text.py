@@ -16,6 +16,8 @@ import pydantic
 import pytest
 
 import horsies
+
+import horsies.sets
 from tests.flow_support import open_runtime, run_idle
 from tests.outcome_support import system_failure_text
 from tests.ss_support import uuid_of
@@ -112,7 +114,7 @@ async def _model(attempt: horsies.AsyncAttempt, value: _Model) -> horsies.TaskRe
     return horsies.Ok('ran')
 
 
-async def _run_with_stored_input(db_url: str, call: TaskCall, stored_json: str) -> horsies.TaskWaitOutcome[object, object]:
+async def _run_with_stored_input(db_url: str, call: TaskCall, stored_json: str) -> horsies.sets.TaskWaitOutcome[object, object]:
     runtime = await open_runtime(horsies.Definitions(tasks=(call.task,)), db_url)
     async with runtime:
         assert isinstance(await runtime.app.queues.pause('default', reason='hold'), horsies.Applied)

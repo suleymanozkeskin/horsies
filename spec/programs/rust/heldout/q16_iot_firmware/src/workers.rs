@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use horsies::{
-    Client, Config, Database, Definitions, InvalidConfig, IsolatedProcesses, ServeReason,
-    SharedAsyncProcesses, SharedProcessSpec, Worker, WorkerStopCause, WorkerStopped,
+    Client, Config, Database, Definitions, InvalidConfig, IsolatedProcesses, SharedAsyncProcesses,
+    SharedProcessSpec, Worker, WorkerStopCause, WorkerStopped, sets::ServeReason,
 };
 
 use super::tasks::{CompressFirmwareDelta, SendTelemetryPing, SignFirmwareNative};

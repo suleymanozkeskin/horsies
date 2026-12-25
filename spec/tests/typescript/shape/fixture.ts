@@ -17,7 +17,6 @@ import {
   ok,
   type Err,
   type Horsies,
-  type KeyedSendOutcome,
   type LostReplyReadsTheState,
   type MaybeApplied,
   type MaybeScheduleCreated,
@@ -25,12 +24,11 @@ import {
   type NotCompleted,
   type OutcomeKind,
   type Reason,
-  type SendOutcome,
   type SignalSent,
-  type StepOutcome,
   type TaskRunRef,
   type WorkflowResult,
 } from "horsies";
+import type { KeyedSendOutcome, SendOutcome, StepOutcome } from "horsies/sets";
 
 export const OutOfStock = defineError("OUT_OF_STOCK", h.object({ sku: h.string() }));
 export const OrderOutOfStock = defineError("ORDER_OUT_OF_STOCK", h.object({ sku: h.string() }));

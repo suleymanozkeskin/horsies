@@ -14,12 +14,15 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use horsies::{
-    BatchSendOutcome, BatchStartOutcome, BatchStartReason, BatchStartTransient, Client, Config,
-    Database, Definitions, InvalidConfig, KeyedBatchSendReason, KeyedBatchSendTransient,
-    KeyedBatchStartReason, KeyedBatchStartTransient, KeyedSendOutcome, KeyedSendReason,
-    KeyedSendTransient, KeyedStartOutcome, KeyedStartReason, KeyedStartTransient, SendOutcome,
-    SendReason, SendTransient, SignalOrStartOutcome, SignalOrStartReason, SignalOrStartTransient,
-    StartOutcome, StartReason, StartTransient, WorkerEntry, WorkerId, WorkerStateCode,
+    BatchSendOutcome, BatchStartOutcome, Client, Config, Database, Definitions, InvalidConfig,
+    KeyedSendOutcome, KeyedStartOutcome, SendOutcome, SignalOrStartOutcome, StartOutcome,
+    WorkerEntry, WorkerId, WorkerStateCode,
+    sets::{
+        BatchStartReason, BatchStartTransient, KeyedBatchSendReason, KeyedBatchSendTransient,
+        KeyedBatchStartReason, KeyedBatchStartTransient, KeyedSendReason, KeyedSendTransient,
+        KeyedStartReason, KeyedStartTransient, SendReason, SendTransient, SignalOrStartReason,
+        SignalOrStartTransient, StartReason, StartTransient,
+    },
 };
 use horsies_program_test_support::database::ScratchDatabase;
 use horsies_program_test_support::error::SupportError;

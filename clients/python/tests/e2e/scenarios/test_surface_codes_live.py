@@ -17,6 +17,8 @@ import psycopg
 import pytest
 
 import horsies
+
+import horsies.sets
 from tests.conftest import create_temp_database, drop_temp_database
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
@@ -51,7 +53,7 @@ async def _cancel_quarantined(app: horsies.AsyncHorsies, run: horsies.AnyWorkflo
 
 
 def failed_with_no_definition(
-    read: horsies.DurableStepReadOutcome[horsies.StepState[object, object]], code: horsies.BuiltInCode
+    read: horsies.sets.DurableStepReadOutcome[horsies.StepState[object, object]], code: horsies.BuiltInCode
 ) -> bool:
     """Whether `app.step` refused the step because it runs no task and no workflow, and named `code` as its failure."""
     return (

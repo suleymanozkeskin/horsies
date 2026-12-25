@@ -16,20 +16,22 @@ use horsies::{
     AnyHeldCall, AnyRunRef, ApplyRefusedCause, AttemptEnd, AttemptFacts, BatchSendOutcome,
     BatchStartOutcome, BlockingTask, BuiltInCode, CallName, CancelScope, ChildProcessState, Client,
     CommandOutcome, Config, Database, Definitions, DrainClock, DurableFunction, DurableRunRef,
-    DurableStepReadReason, ExecutionKind, FeedPosition, FeedReadOutcome, FeedReadReason,
-    FeedRegisterOutcome, FeedStart, FeedUnregisterOutcome, Graph, GraphStepReadReason, HeldAnswer,
-    KeyedRun, KeyedSendOutcome, LimitKey, LimitPlace, LiveCheckAnswer, NameKind, NamedTarget,
-    NotCompleted, Once, OpsReadReason, Origin, OutboxInstallOutcome, PageRequest, PauseReason,
-    PublishedValue, QuarantineReason, Reason, ReasonCode, ReplayAnswer, RequestEndOutcome,
-    RerunOutcome, ReturnedOutcome, RunEndKind, RunFilter, RunForKeyAnswer, RunId, RunKey, RunRef,
-    RunStateCode, RunSummary, RunningSteps, Schedule, ScheduleCreateOutcome, ScheduleFireOutcome,
-    SchedulePattern, SendHeld, SendOutcome, SignalDelivery, SignalOrStartOutcome,
-    SignalOrStartReason, SignalOutcome, SignalReason, StartBy, StartOutcome, StepKind, Task,
-    TaskRunOpenCode, TaskRunQueue, TaskRunState, UnblockReason, VersionMoveOutcome,
-    VersionMoveReason, WaitError, WorkerDrainReason, WorkerEntry, WorkerFacts, WorkerId,
-    WorkerStateCode, WorkflowCommand, WorkflowCommandReason, WorkflowForm, WorkflowRerunReason,
-    WorkflowRunFacts, WorkflowRunOpenCode, WorkflowRunQuarantinedCode, WorkflowRunState,
-    WorkflowRunStateCode,
+    ExecutionKind, FeedPosition, FeedReadOutcome, FeedRegisterOutcome, FeedStart,
+    FeedUnregisterOutcome, Graph, HeldAnswer, KeyedRun, KeyedSendOutcome, LimitKey, LimitPlace,
+    LiveCheckAnswer, NameKind, NamedTarget, NotCompleted, Once, Origin, OutboxInstallOutcome,
+    PageRequest, PauseReason, PublishedValue, QuarantineReason, Reason, ReasonCode, ReplayAnswer,
+    RequestEndOutcome, RerunOutcome, ReturnedOutcome, RunEndKind, RunFilter, RunForKeyAnswer,
+    RunId, RunKey, RunRef, RunStateCode, RunSummary, RunningSteps, Schedule, ScheduleCreateOutcome,
+    ScheduleFireOutcome, SchedulePattern, SendHeld, SendOutcome, SignalDelivery,
+    SignalOrStartOutcome, SignalOutcome, StartBy, StartOutcome, StepKind, Task, TaskRunOpenCode,
+    TaskRunQueue, TaskRunState, VersionMoveOutcome, WaitError, WorkerEntry, WorkerFacts, WorkerId,
+    WorkerStateCode, WorkflowCommand, WorkflowForm, WorkflowRunFacts, WorkflowRunOpenCode,
+    WorkflowRunQuarantinedCode, WorkflowRunState, WorkflowRunStateCode,
+    sets::{
+        DurableStepReadReason, FeedReadReason, GraphStepReadReason, OpsReadReason,
+        SignalOrStartReason, SignalReason, UnblockReason, VersionMoveReason, WorkerDrainReason,
+        WorkflowCommandReason, WorkflowRerunReason,
+    },
 };
 use horsies_core::text_forms::{FeedPositionText, WorkerIdText};
 use horsies_e2e::flt_helpers::start_run;
@@ -522,7 +524,7 @@ async fn surface_02_single_run_reason_refusals() {
     assert!(
         matches!(
             &reason,
-            horsies::ReadReason::RunOfAnotherDefinition(other)
+            horsies::sets::ReadReason::RunOfAnotherDefinition(other)
                 if other.found == NamedTarget { kind: NameKind::Task, name: "sr_decline".to_owned() }
         ),
         "{reason:?}"
@@ -838,7 +840,7 @@ async fn surface_02_schedule_ownership_and_fire_time_reasons() {
     assert!(
         matches!(
             &changed,
-            CommandOutcome::NotApplied(horsies::ScheduleChangeReason::ScheduleOwnedByCode(reason))
+            CommandOutcome::NotApplied(horsies::sets::ScheduleChangeReason::ScheduleOwnedByCode(reason))
                 if reason.subject.call == CallName::ChangeSchedule
         ),
         "reason of the change of a code schedule: {changed:?}"
@@ -850,7 +852,7 @@ async fn surface_02_schedule_ownership_and_fire_time_reasons() {
     assert!(
         matches!(
             &removed,
-            CommandOutcome::NotApplied(horsies::ScheduleRemoveReason::ScheduleOwnedByCode(reason))
+            CommandOutcome::NotApplied(horsies::sets::ScheduleRemoveReason::ScheduleOwnedByCode(reason))
                 if reason.subject.call == CallName::RemoveSchedule
         ),
         "{removed:?}"
@@ -919,7 +921,7 @@ async fn surface_02_schedule_ownership_and_fire_time_reasons() {
     assert!(
         matches!(
             &again,
-            ScheduleFireOutcome::NotFired(horsies::ScheduleFireReason::FireTimeTakenByAnotherRun(reason))
+            ScheduleFireOutcome::NotFired(horsies::sets::ScheduleFireReason::FireTimeTakenByAnotherRun(reason))
                 if reason.run == RunId::Task(fired_run.id().clone())
                     && reason.subject.call == CallName::FireSchedule
         ),
@@ -1683,7 +1685,7 @@ async fn surface_02_feed_outcomes_replay_test_and_live_check() {
     assert!(
         matches!(
             &not_tested,
-            Err(horsies::ReplayTestReason::InvalidCall(reason))
+            Err(horsies::sets::ReplayTestReason::InvalidCall(reason))
                 if reason.code().text() == "COUNT_OUT_OF_RANGE"
                     && reason.field == "max_runs"
                     && reason.subject.call == CallName::ReplayTest

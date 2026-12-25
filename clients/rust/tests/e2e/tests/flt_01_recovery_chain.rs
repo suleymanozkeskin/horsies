@@ -177,7 +177,7 @@ async fn scenario(mode: Mode) {
             Some(outcome) => {
                 // guarantee: C4
                 assert!(
-                    is_lost_with_worker::<Done, NoError, horsies::NodeEndReason>(outcome),
+                    is_lost_with_worker::<Done, NoError, horsies::sets::NodeEndReason>(outcome),
                     "{node_id}: {outcome:?}"
                 )
             }

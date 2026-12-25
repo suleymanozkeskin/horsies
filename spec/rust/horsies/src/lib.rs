@@ -201,10 +201,9 @@ pub mod blocking {
 
 pub mod cli;
 
-/// The exact sets of the calls of a caller transaction: the reasons of each call ([`TxSendReason`](sets::TxSendReason)),
-/// the reasons of the answers of held calls, and the codes of each reason ([`TxSendDeploy`](sets::TxSendDeploy)). A
-/// program names one of them to type a value that it passes on, or to match its reasons. The outcomes themselves are in
-/// the root.
+/// The exact sets of the calls: the reasons of each call ([`SendReason`](sets::SendReason)) and the codes of each reason
+/// ([`SendDeploy`](sets::SendDeploy)). A program names one of them to type a value that it passes on, or to match its
+/// reasons. The outcome and answer enums are in the root.
 pub mod sets {
     pub use crate::code_sets::in_sets::*;
 }

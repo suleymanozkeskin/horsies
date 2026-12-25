@@ -18,7 +18,7 @@
 use uuid::Uuid;
 
 use super::commands::take_command_in;
-use super::run_steps::{RunSteps, StepEnd, STEP_RELEASED, STEP_SUCCEEDED};
+use super::run_steps::{RunSteps, StepEnd, STEP_KEPT_RUNNING, STEP_SUCCEEDED};
 use super::slice::{SliceContext, SliceState};
 use super::{
     error_code_id_in, inbox_shape_defect, inbox_step_missing, insert_step_outcome_in,
@@ -295,7 +295,7 @@ async fn take_child_end_in(
     let run_id = ctx.start.begun.workflow_run_id;
     let step_seq = step_of_item(run_id, &state.steps, item)?;
     let step_state = state.steps.row(step_seq).map(|step| step.state);
-    if step_state == Some(STEP_RELEASED) {
+    if step_state == Some(STEP_KEPT_RUNNING) {
         return Ok(());
     }
     if ended_before(&state.steps, item) {

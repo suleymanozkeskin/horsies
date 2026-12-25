@@ -4,12 +4,15 @@ use std::fmt::Debug;
 use std::time::Duration;
 
 use horsies::{
-    AttemptEnd, BatchSendOutcome, BatchSendReason, BatchStartOutcome, BatchStartReason, Client,
-    FeedEvent, GraphRunEndReason, KeyedSendOutcome, KeyedSendReason, LimitKey, LimitRole, Once,
-    PageRequest, Reason, ReasonCode, RunEndKind, RunFilter, RunId, RunSummary, SendOutcome,
-    SendReason, SignalOutcome, StartOutcome, StartReason, StepError, StepFacts, StepKind, StepRun,
-    StepState, StepStateCode, TaskRunState, WaitAnswer, WaitError, WakeUpEndCode, WorkflowRef,
+    AttemptEnd, BatchSendOutcome, BatchStartOutcome, Client, FeedEvent, KeyedSendOutcome, LimitKey,
+    LimitRole, Once, PageRequest, Reason, ReasonCode, RunEndKind, RunFilter, RunId, RunSummary,
+    SendOutcome, SignalOutcome, StartOutcome, StepError, StepFacts, StepKind, StepRun, StepState,
+    StepStateCode, TaskRunState, WaitAnswer, WaitError, WakeUpEndCode, WorkflowRef,
     WorkflowRunEvent,
+    sets::{
+        BatchSendReason, BatchStartReason, GraphRunEndReason, KeyedSendReason, SendReason,
+        StartReason,
+    },
 };
 use horsies_e2e::flt_helpers::start_run;
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
@@ -161,7 +164,6 @@ async fn scenario(mode: Mode) {
     let batch = app.send_batch(items).await;
     match &batch {
         BatchSendOutcome::NotSent(BatchSendReason::BatchItemRunLimitFull(full)) => {
-            // guarantee: S14
             assert_eq!(full.item, 1, "{full:?}");
             assert_eq!(full.limit, LIMIT_NAME, "{full:?}");
         }

@@ -10,6 +10,8 @@ from datetime import datetime, timedelta
 from typing import Any, Final, cast, overload
 
 import horsies
+
+import horsies.sets
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.harness import WorkerProcess, wait_until, when_range_open
@@ -48,10 +50,10 @@ async def start_run(
 ) -> horsies.AnyWorkflowRunRef:
     """Start a workflow run (the ID_RANGE_NOT_OPEN of a fresh database is retried); gives its ref."""
 
-    async def start_once() -> horsies.StartOutcome[horsies.AnyWorkflowRunRef]:
+    async def start_once() -> horsies.sets.StartOutcome[horsies.AnyWorkflowRunRef]:
         # SAFETY: the overloads of start_run tie the workflow kind and its input to the returned ref; app.start starts whichever kind the caller gives
         return cast(
-            'horsies.StartOutcome[horsies.AnyWorkflowRunRef]',
+            'horsies.sets.StartOutcome[horsies.AnyWorkflowRunRef]',
             await app.start(workflow, value, **options),  # pyright: ignore[reportCallIssue]  # SAFETY: the overloads of start_run tie the workflow kind and its input to the returned ref; app.start starts whichever kind the caller gives
         )
 
@@ -65,7 +67,7 @@ async def send_task[In, T, E](
 ) -> horsies.TaskRunRef[In, T, E]:
     """Send `value` to `task`; gives the ref of the run that the send made."""
 
-    async def send_once() -> horsies.SendOutcome[horsies.TaskRunRef[In, T, E]]:
+    async def send_once() -> horsies.sets.SendOutcome[horsies.TaskRunRef[In, T, E]]:
         return await app.send(task, value)
 
     sent = await when_range_open(send_once)

@@ -41,7 +41,7 @@ const SHORT_NAMES: [(&str, &str); 19] = [
 /// Reasons whose `detail` is a sentence of the client, not a text of the core, by their kind or their code.
 const OWN_DETAILS: [&str; 8] = [
     "CANCELLED",
-    "CHILD_STEP_RELEASED",
+    "CHILD_STEP_KEPT_RUNNING",
     "DEADLINE_PASSED",
     "END_JOIN_NOT_MET",
     "NODE_SKIPPED",
@@ -75,7 +75,7 @@ const PLACES: [(&str, &str); 3] = [("FIRST", "First"), ("SECOND", "Second"), ("T
 
 /// Members that only name the variant of the object in Python. Here the variant itself says it.
 const MEMBERS_OF_THE_VARIANT: [(&str, &str, &str); 3] = [
-    ("STEP_RELEASED", "state", "Released"),
+    ("STEP_KEPT_RUNNING", "state", "KeptRunning"),
     ("STEP_SKIPPED", "state", "Skipped"),
     ("TASK_RUN_SUMMARY", "form", "Task"),
 ];

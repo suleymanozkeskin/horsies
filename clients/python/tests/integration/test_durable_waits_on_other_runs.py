@@ -11,6 +11,8 @@ from typing import Any, Final, Literal, Never
 import pytest
 
 import horsies
+
+import horsies.sets
 from tests.flow_support import FLOW_TASKS, Num, fail_task, ok_task, open_runtime, run_idle, run_state_of
 from tests.task_support import WEEK
 
@@ -478,7 +480,7 @@ async def mixes_up(ctx: horsies.AsyncWorkflowContext, watch: WatchChange) -> hor
     run = twin.ref(watch.run)
     match watch.fact:
         case 'read':
-            answer: horsies.AnyOutcome = await ctx.state(run)
+            answer: horsies.sets.AnyOutcome = await ctx.state(run)
         case 'state':
             state = await ctx.wait_first(horsies.ChangeOf.state(run), until=HOUR)
             assert isinstance(state, horsies.First), state
@@ -525,7 +527,7 @@ async def commands_the_wrong_run(ctx: horsies.AsyncWorkflowContext, watch: Watch
     run = twin.ref(watch.run)
     match watch.fact:
         case 'pause':
-            answer: horsies.AnyOutcome = await ctx.pause(run, reason='wrong run')
+            answer: horsies.sets.AnyOutcome = await ctx.pause(run, reason='wrong run')
         case 'cancel':
             answer = await ctx.cancel(
                 run, running_steps=horsies.RunningSteps.LET_RUNNING_STEPS_FINISH, reason='wrong run'
@@ -612,7 +614,7 @@ UNREADABLE = horsies.Definitions(tasks=FLOW_TASKS, workflows=(ends, publisher, s
 
 async def _held_then_unblocked[In, T](
     runtime: horsies.TestRuntime, run: horsies.DurableRunRef[In, T, Never], fixed: pytest.MonkeyPatch
-) -> tuple[horsies.Quarantine, horsies.DurableWaitOutcome[T, Never]]:
+) -> tuple[horsies.Quarantine, horsies.sets.DurableWaitOutcome[T, Never]]:
     """The quarantine of the run under the code that cannot read it, and its end after the unblock on the fixed code."""
     await run_idle(runtime)
     state = await run_state_of(runtime, run)

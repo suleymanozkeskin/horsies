@@ -20,6 +20,8 @@ from datetime import timedelta
 from typing import Any, Final
 
 import horsies
+
+import horsies.sets
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import (
     BODY_TIMEOUT,
@@ -151,7 +153,7 @@ type OrderError = PackFailed | ApprovalExpired
 class SummaryIn:
     batch_id: str
     order_ids: tuple[str, ...]
-    outcomes: tuple[horsies.NodeOutcome[Shipment, OrderError], ...]
+    outcomes: tuple[horsies.sets.NodeOutcome[Shipment, OrderError], ...]
 
 
 @dataclass(frozen=True)

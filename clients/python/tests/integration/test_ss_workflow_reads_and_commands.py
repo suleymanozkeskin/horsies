@@ -14,6 +14,8 @@ import psycopg
 import pytest
 
 import horsies
+
+import horsies.sets
 from tests.flow_support import Num, node_of, open_runtime, run_idle, run_state_of, start_graph
 from tests.give_up_bounds import CLOSED_PORT_GIVE_UP
 from tests.ss_support import unknown_task_run_ref, unknown_workflow_run_ref, uuid_of
@@ -456,7 +458,7 @@ async def _cancel_that_waits_for_a_peer_that_locks_the_run_row_and_then_its_step
     runtime: horsies.TestRuntime,
     command_target: horsies.AnyWorkflowRunRef,
     lock_target: horsies.AnyWorkflowRunRef,
-) -> horsies.WorkflowCommandOutcome:
+) -> horsies.sets.WorkflowCommandOutcome:
     """The peer locks the run row of `lock_target` and then its step rows, as a completion does. The cancel of
     `command_target` waits for that run row, and it must finish after the peer commits."""
     async with await psycopg.AsyncConnection.connect(db_url) as peer:

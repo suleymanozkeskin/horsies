@@ -244,7 +244,7 @@ fn attempt_ended_at(attempt: &AttemptFacts) -> horsies::Timestamp {
 }
 
 fn describe_step_outcome<T, E: HorsiesError>(
-    outcome: &Result<T, StepError<E, horsies::NodeEndReason>>,
+    outcome: &Result<T, StepError<E, horsies::sets::NodeEndReason>>,
     type_name: &str,
 ) -> String {
     match outcome {

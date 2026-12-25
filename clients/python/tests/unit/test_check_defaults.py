@@ -16,6 +16,8 @@ from zoneinfo import ZoneInfo
 import pytest
 
 import horsies
+
+import horsies.sets
 import horsies._core as _core
 from horsies import (
     AsyncAttempt,
@@ -160,7 +162,7 @@ def test_live_check_carries_static_findings_into_output_and_exit_code(
         location=location,
     )
 
-    def run_live_check(live_outcome: horsies.LiveCheckOutcome) -> int:
+    def run_live_check(live_outcome: horsies.sets.LiveCheckOutcome) -> int:
         created = horsies.Horsies.create(
             _definitions(), database=horsies.Database(url='postgresql://postgres@127.0.0.1:55433/db')
         )
@@ -168,7 +170,7 @@ def test_live_check_carries_static_findings_into_output_and_exit_code(
         app = created.value
 
         # SAFETY: the monkeypatch replaces the method on the bound ops object; the test ignores the self argument
-        def fake_check_live(_self: horsies.Ops) -> horsies.LiveCheckOutcome:
+        def fake_check_live(_self: horsies.Ops) -> horsies.sets.LiveCheckOutcome:
             return live_outcome
 
         def fake_check(_definitions: horsies.Definitions) -> Ok[horsies.CheckPassed] | Err[horsies.InvalidConfig]:
@@ -235,7 +237,7 @@ def test_live_check_carries_static_findings_into_output_and_exit_code(
         run_live_check(
             # SAFETY: the live check of a database read reports a TransientError of its read-transient codes; the test builds that answer.
             cast(
-                'horsies.LiveCheckOutcome',
+                'horsies.sets.LiveCheckOutcome',
                 horsies.NotChecked(
                     reason=horsies.TransientError(
                         code=horsies.TransientCode.DATABASE_UNREACHABLE, subject=subj, detail='no route'
@@ -257,7 +259,7 @@ def test_live_check_carries_static_findings_into_output_and_exit_code(
         run_live_check(
             # SAFETY: the live check of a database read reports a DeployError of its read-deploy codes; the test builds that answer.
             cast(
-                'horsies.LiveCheckOutcome',
+                'horsies.sets.LiveCheckOutcome',
                 horsies.NotChecked(
                     reason=horsies.DeployError(
                         code=horsies.DeployCode.DATABASE_SCHEMA_OBJECT_MISSING, subject=subj, detail='no schema'

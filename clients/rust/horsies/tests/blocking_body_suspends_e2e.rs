@@ -8,8 +8,8 @@ use std::time::Duration;
 use horsies::{
     BlockingDurableFunction, BlockingDurableFunctionSpec, Definitions, Execution, FirstOf1,
     NoError, PublishedValue, QuarantineReason, RunDeadline, RunStop, Signal, SignalOutcome,
-    SignalReceived, StartOutcome, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer,
-    WorkflowRunState, blocking,
+    SignalReceived, StartOutcome, TestRuntime, TestSettings, WaitAnswer, WorkflowRunState,
+    blocking, sets::TestRuntimeReason,
 };
 use horsies_test_support::database::TestDatabase;
 use serde::{Deserialize, Serialize};

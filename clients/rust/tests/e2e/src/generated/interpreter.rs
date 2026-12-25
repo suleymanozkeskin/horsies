@@ -28,9 +28,9 @@ use crate::generated::wait_dispatch::arrival_member;
 
 pub type StepResult = Result<TaskOutput, StepError<GenError>>;
 pub type DurableChildResult =
-    Result<PaletteNodeValue, StepError<GenError, horsies::DurableChildEndReason>>;
+    Result<PaletteNodeValue, StepError<GenError, horsies::sets::DurableChildEndReason>>;
 pub type GraphChildResult =
-    Result<PaletteNodeValue, StepError<horsies::NoError, horsies::GraphChildEndReason>>;
+    Result<PaletteNodeValue, StepError<horsies::NoError, horsies::sets::GraphChildEndReason>>;
 pub type DurablePending =
     ChildPending<DurableChildResult, horsies::DurableRunRef<RunIn, PaletteNodeValue, GenError>>;
 pub type GraphPending =
@@ -401,8 +401,10 @@ pub fn text_of_rs(value: &str) -> String {
 // ----------------------------------------------------------------------------------------------------------------------------
 
 enum NodeRef {
-    Task(horsies::WorkNode<PaletteNodeValue, GenError, horsies::NodeEndReason>),
-    GraphChild(horsies::WorkNode<PaletteNodeValue, horsies::NoError, horsies::GraphNodeEndReason>),
+    Task(horsies::WorkNode<PaletteNodeValue, GenError, horsies::sets::NodeEndReason>),
+    GraphChild(
+        horsies::WorkNode<PaletteNodeValue, horsies::NoError, horsies::sets::GraphNodeEndReason>,
+    ),
     SignalWait(horsies::SignalWaitNode<PaletteNodeValue>),
     Sleep(SleepNode),
     Join(JoinNode),

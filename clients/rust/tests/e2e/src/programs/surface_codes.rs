@@ -20,9 +20,9 @@ use horsies::{
     Execution, FirstOf1, Graph, GraphBuilder, GraphEnd, GraphSpec, InvalidConfig, MatchKeyRequired,
     NoError, PublishedValue, Queue, Reason, RelayWake, Retention, Retry, RunEndAnswer,
     RunEndHookInput, RunLimit, RunStop, SharedAsyncProcesses, SharedProcessSpec,
-    SharedThreadProcesses, Signal, StartBy, StepEndHookInput, StepEndReason, StepError, StopCause,
-    StopRequestAnswer, Task, TaskRunEndReason, TaskSpec, WhenFull, Worker, WorkflowContext,
-    WorkflowPolicy,
+    SharedThreadProcesses, Signal, StartBy, StepEndHookInput, StepError, StopCause,
+    StopRequestAnswer, Task, TaskSpec, WhenFull, Worker, WorkflowContext, WorkflowPolicy,
+    sets::{StepEndReason, TaskRunEndReason},
 };
 use serde::{Deserialize, Serialize};
 

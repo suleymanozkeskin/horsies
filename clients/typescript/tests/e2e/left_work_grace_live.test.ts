@@ -19,9 +19,9 @@ import {
   h,
   implement,
   ok,
-  type SendOutcome,
   type TaskDefinition,
 } from "../../horsies/src/index.ts";
+import type { SendOutcome } from "../../horsies/src/sets.ts";
 import { getAddon, unwrapSync } from "../../horsies/src/engine/bridge.ts";
 import { endedWithin, HORSIES_INDEX_URL, spawnWorker, untilLive } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
