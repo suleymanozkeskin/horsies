@@ -322,6 +322,11 @@ pub enum CheckProblemCode {
         remedy = "Add the task or workflow of the node to `among` of the call, or pick one of its list."
     )]
     NodeDefinitionNotInCandidates,
+    /// The check problem `NODE_QUEUE_NOT_IN_DEFINITIONS`.
+    #[code_catalog(
+        remedy = "Name the queue on a task or a workflow of `Definitions`, or remove it from the node."
+    )]
+    NodeQueueNotInDefinitions,
     /// The check problem `GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR`.
     #[code_catalog(
         remedy = "Make the child node that starts this graph again wait for another node, or change its input, so that the nesting ends."

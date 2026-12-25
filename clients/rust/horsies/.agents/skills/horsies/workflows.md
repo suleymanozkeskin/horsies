@@ -137,7 +137,7 @@ Rules of a graph:
 - A node id is unique in the graph (1 to 255 bytes). A graph has at most 10,000 nodes.
 - Nodes: `g.task(id, call)`, `g.task_after(id, call, join)`, `g.child(id, call)`, `g.child_after(id, call, join)`,
   `g.signal_wait(id, SIGNAL.arrival(), until)`, `g.sleep(id, until)`, `g.join(id, join)`, `g.publish_as(&node, VALUE)`.
-  A `_after` form has a `waits_for` join. A `_with_end_hooks` form takes end hooks. A node deadline is the deadline of its call (`TaskCall::deadline`).
+  A `_after` form has a `waits_for` join. A `_with_end_hooks` form takes end hooks. A node deadline is the deadline of its call (`TaskCall::deadline`). A node queue (`.queue(..)` on the call of a task node) is a queue that a task or a workflow of `Definitions` names; `horsies::check` and `Client::create` refuse another one with `NODE_QUEUE_NOT_IN_DEFINITIONS`.
 - A node with no `waits_for` runs at once. A node whose join can never hold is skipped.
 - Data flows through inputs: `node.value()` stands for the output of a node that completes (`NodeValue<T>`); `node.outcome()` stands for its outcome (`NodeOutcomeValue<T, E>`).
   `values_of(&nodes)` and `outcomes_of(&nodes)` stand for a vector in order. Use them only as a field of the input of a later node.

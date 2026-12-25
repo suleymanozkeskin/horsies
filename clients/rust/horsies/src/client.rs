@@ -760,6 +760,7 @@ pub enum CheckProblemCode {
     SleepLongerThanDeadline,
     NodeDefinitionNotInDefinitions,
     NodeDefinitionNotInCandidates,
+    NodeQueueNotInDefinitions,
     GraphNestsItselfWithoutWaitsFor,
     ChildNestingCannotEnd,
     RunLimitKeyIsNodeReference,
