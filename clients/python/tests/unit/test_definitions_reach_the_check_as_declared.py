@@ -116,7 +116,7 @@ def _durable(
     published: tuple[horsies.AnyPublishedValue, ...] = (),
     deadline: timedelta = timedelta(minutes=5),
     end_hooks: tuple[horsies.EndHook, ...] = (),
-    waits_on: tuple[horsies.AnyTask | horsies.AnyWorkflow, ...] = (),
+    other_targets: tuple[horsies.AnyTask | horsies.AnyWorkflow, ...] = (),
     run_limit: horsies.RunLimit | horsies.KeyedRunLimit | None = None,
 ) -> horsies.DurableFunction[int, int, Any]:
     @horsies.durable_function(
@@ -128,7 +128,7 @@ def _durable(
         signals=signals,
         published=published,
         end_hooks=end_hooks,
-        waits_on=waits_on,
+        other_targets=other_targets,
         run_limit=run_limit,
     )
     async def body(ctx: horsies.AsyncWorkflowContext, value: int) -> horsies.WorkflowResult[int]:
@@ -583,7 +583,7 @@ def _workflow_published_value() -> Unreadable:
 
 
 def _wait_target() -> Unreadable:
-    workflow = _durable('rcd_waits_text', waits_on=(_shared_task(f'rcd_target{SURROGATE}'),))
+    workflow = _durable('rcd_waits_text', other_targets=(_shared_task(f'rcd_target{SURROGATE}'),))
     return Unreadable(
         horsies.Definitions(workflows=(workflow,)), horsies.CheckProblemCode.TEXT_NOT_UTF8, 'workflow rcd_waits_text version 1 wait target name'
     )

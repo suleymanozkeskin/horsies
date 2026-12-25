@@ -1204,11 +1204,11 @@ export type QuarantineReason =
   /** The run's wake-ups crashed `WorkflowPolicy.wakeUpCrashLimit` consecutive times. */
   | "WAKE_UP_CRASH_LIMIT_REACHED"
   /** A step references a task or workflow that is not registered, or that the version does not list as a step
-   * target (`waitsOn` adds a target that the body scan cannot see). */
+   * target (`otherTargets` adds a target that the body scan cannot see). */
   | "STEP_NOT_IN_DEFINITIONS"
   /** A recorded send or start references a task or workflow missing from `Definitions`. */
   | "SENT_RUN_NOT_IN_DEFINITIONS"
-  /** A recorded read or `ChangeOf` wait names a run of a definition that the version does not list (`waitsOn` adds a
+  /** A recorded read or `ChangeOf` wait names a run of a definition that the version does not list (`otherTargets` adds a
    * target that the body scan cannot see). */
   | "OBSERVED_RUN_NOT_IN_DEFINITIONS"
   /** The segment reached `maxStepsPerSegment` without rolling over via `ctx.newSegment`. */
@@ -3922,8 +3922,11 @@ export declare function defineDatabaseStepTask<I, O, X extends AnyErrorDefinitio
 
 /** Declares a durable function. Required: `name`, `version` (1 to 32,767), `input`, `output`, `execution`, `deadline`
  * (`null`: none, a written choice; a `WAIT` run limit needs a finite one). A workflow has no cancel grace: the cleanup
- * time belongs on the tasks that do the work. `maxStepsPerSegment`: 1 to 10,000 (default 1,000). `waitsOn`: the wait
- * targets that the scan of the body cannot see (for the run-limit cycle check). */
+ * time belongs on the tasks that do the work. `maxStepsPerSegment`: 1 to 10,000 (default 1,000). `otherTargets`: the
+ * definitions that the check cannot see at a call. They are the definition of each run that the body reads (`ctx.state`,
+ * `ctx.published`) or waits on (`ChangeOf`), and each task or workflow that the body calls through a helper or by a
+ * name that the check does not follow (`import { sendEmail as mail }`). A call that picks its target at run time does
+ * not belong here: it names its candidates in `among`. */
 export declare function defineDurableFunction<I, O, X extends AnyErrorDefinition = never>(declaration: {
   readonly name: string;
   readonly version: number;
@@ -3941,12 +3944,14 @@ export declare function defineDurableFunction<I, O, X extends AnyErrorDefinition
   readonly runLimit?: RunLimit | KeyedRunLimit<NoInfer<I>> | undefined;
   readonly patches?: readonly Patch[] | undefined;
   readonly maxStepsPerSegment?: number | undefined;
-  readonly waitsOn?: readonly (AnyTaskDefinition | DatabaseStepTaskDefinition<unknown, unknown, unknown> | AnyWorkflowDefinition)[] | undefined;
+  readonly otherTargets?: readonly (AnyTaskDefinition | DatabaseStepTaskDefinition<unknown, unknown, unknown> | AnyWorkflowDefinition)[] | undefined;
 }): DurableFunctionDefinition<I, O, ErrorOf<X>>;
 
 /** Declares a graph. Required: `name`, `version`, `input`, `output`, `execution`, `deadline`. A graph takes no end
  * request and no signal with a reply; a graceful stop is `cancel` with `"LET_RUNNING_STEPS_FINISH"`. Give its check
- * inputs and its builder with `implement`. */
+ * inputs and its builder with `implement`. `otherTargets`: each task or workflow of a node that the builder adds
+ * through a helper or by a name that the check does not follow. A node that picks its target at run time names its
+ * candidates in `among`. */
 export declare function defineGraph<I, O>(declaration: {
   readonly name: string;
   readonly version: number;
@@ -3960,7 +3965,7 @@ export declare function defineGraph<I, O>(declaration: {
   readonly published?: readonly AnyPublishedValue[] | undefined;
   readonly endHooks?: readonly EndHook<RunEndHookInput<NoInfer<I>, NoInfer<O>, never>>[] | undefined;
   readonly runLimit?: RunLimit | KeyedRunLimit<NoInfer<I>> | undefined;
-  readonly waitsOn?: readonly (AnyTaskDefinition | AnyWorkflowDefinition)[] | undefined;
+  readonly otherTargets?: readonly (AnyTaskDefinition | AnyWorkflowDefinition)[] | undefined;
 }): GraphDefinition<I, O>;
 
 /** The body of a graph: `checkInputs` (1 to 100 sample inputs) lets `horsies check` build the graph of each and check
@@ -4596,6 +4601,12 @@ interface StepOptions<I, O, E> {
   readonly priority?: number | undefined;
   readonly endHooks?: readonly EndHook<StepEndHookInput<NoInfer<I>, NoInfer<O>, NoInfer<E>>>[] | undefined;
 }
+/** The candidates of a step call, a child call or a graph node whose definition the code picks at run time.
+ * `among`: the definitions that this call can start. A pick outside the list quarantines the run: a durable function with
+ * `STEP_NOT_IN_DEFINITIONS`, a graph with `GRAPH_BUILD_REFUSED`. */
+export interface CandidateOptions<D> {
+  readonly among?: readonly D[] | undefined;
+}
 /** One item of `ctx.startSteps`: an input with the options of `ctx.startStep`. */
 export interface StepItem<I, O, E> extends StepOptions<I, O, E> {
   readonly input: NoInfer<I>;
@@ -4623,12 +4634,12 @@ export type GraphChildOutcome<O> = Completed<O> | NotCompleted<ChildEndReason | 
  * the clock, randomness, files, the network or the database directly. */
 export interface WorkflowContext extends RunCommands<"RECORDED"> {
   /** Runs a task as a queued step and waits for its end. */
-  runStep<I, O, E>(task: TaskDefinition<I, O, E>, input: NoInfer<I>, options?: StepOptions<I, O, E>): Promise<StepOutcome<O, E>>;
+  runStep<I, O, E>(task: TaskDefinition<I, O, E>, input: NoInfer<I>, options?: StepOptions<I, O, E> & CandidateOptions<TaskDefinition<I, O, E>>): Promise<StepOutcome<O, E>>;
   /** Starts a queued task step with no wait; wait for it with `waitFirst` or `waitAll`. */
   startStep<I, O, E>(
     task: TaskDefinition<I, O, E>,
     input: NoInfer<I>,
-    options?: StepOptions<I, O, E>,
+    options?: StepOptions<I, O, E> & CandidateOptions<TaskDefinition<I, O, E>>,
   ): Promise<Pending<StepOutcome<O, E>>>;
   /** Starts one queued step of `task` for each item (1 to 10,000) with no wait, and gives their `Pending` in item order:
    * pass them to `waitAllList`. An item that a full run limit or a passed deadline refuses is a step that failed; the
@@ -4636,41 +4647,43 @@ export interface WorkflowContext extends RunCommands<"RECORDED"> {
   startSteps<I, O, E>(
     task: TaskDefinition<I, O, E>,
     items: readonly StepItem<I, O, E>[],
+    options?: CandidateOptions<TaskDefinition<I, O, E>>,
   ): Promise<readonly Pending<StepOutcome<O, E>>[]>;
   /** Runs a short task in the seat of the wake-up, with no queue round trip. It takes no deadline and no priority. */
   runInlineStep<I, O, E>(
     task: TaskDefinition<I, O, E>,
     input: NoInfer<I>,
-    options?: { readonly endHooks?: StepOptions<I, O, E>["endHooks"] },
+    options?: { readonly endHooks?: StepOptions<I, O, E>["endHooks"] } & CandidateOptions<TaskDefinition<I, O, E>>,
   ): Promise<StepOutcome<O, E>>;
   /** Runs a database step task in the step transaction of the horsies database. */
   runDatabaseStep<I, O, E>(
     task: DatabaseStepTaskDefinition<I, O, E>,
     input: NoInfer<I>,
-    options?: { readonly endHooks?: StepOptions<I, O, E>["endHooks"] },
+    options?: { readonly endHooks?: StepOptions<I, O, E>["endHooks"] } & CandidateOptions<DatabaseStepTaskDefinition<I, O, E>>,
   ): Promise<StepOutcome<O, E>>;
   /** Starts a child workflow run and waits for its end. */
   runChild<I, O, E>(
     workflow: DurableFunctionDefinition<I, O, E>,
     input: NoInfer<I>,
-    options?: ChildOptions<I, O, E, ChildStepEndReason>,
+    options?: ChildOptions<I, O, E, ChildStepEndReason> & CandidateOptions<DurableFunctionDefinition<I, O, E>>,
   ): Promise<DurableChildOutcome<O, E>>;
   runChild<I, O>(
     workflow: GraphDefinition<I, O>,
     input: NoInfer<I>,
-    options?: ChildOptions<I, O, never, ChildStepEndReason | EndJoinNotMet>,
+    options?: ChildOptions<I, O, never, ChildStepEndReason | EndJoinNotMet> & CandidateOptions<GraphDefinition<I, O>>,
   ): Promise<GraphChildOutcome<O>>;
   /** Starts a child workflow run with no wait; `whenParentEnds` decides whether it is cancelled or keeps running when
    * this run ends first. */
   startChild<I, O, E>(
     workflow: DurableFunctionDefinition<I, O, E>,
     input: NoInfer<I>,
-    options: ChildOptions<I, O, E, ChildStepEndReason> & { readonly whenParentEnds: ChildAtParentEnd },
+    options: ChildOptions<I, O, E, ChildStepEndReason> & CandidateOptions<DurableFunctionDefinition<I, O, E>> & { readonly whenParentEnds: ChildAtParentEnd },
   ): Promise<ChildPending<DurableChildOutcome<O, E>, DurableRunRef<I, O, E>>>;
   startChild<I, O>(
     workflow: GraphDefinition<I, O>,
     input: NoInfer<I>,
-    options: ChildOptions<I, O, never, ChildStepEndReason | EndJoinNotMet> & { readonly whenParentEnds: ChildAtParentEnd },
+    options: ChildOptions<I, O, never, ChildStepEndReason | EndJoinNotMet> &
+      CandidateOptions<GraphDefinition<I, O>> & { readonly whenParentEnds: ChildAtParentEnd },
   ): Promise<ChildPending<GraphChildOutcome<O>, GraphRunRef<I, O>>>;
   /** Sends a task run that lives outside this run; the run does not wait for it. */
   send<I, O, E>(
@@ -4918,12 +4931,13 @@ interface NodeOptions {
 /** Builds the nodes of one graph run from its input. At most 10,000 nodes; node ids are unique (1 to 255 bytes). */
 export interface GraphBuilder {
   /** A node that runs `task`. `publishAs`: the run publishes the value of the node under this name. `endHooks`: 1 to 8
-   * hooks that start when this node ends. */
+   * hooks that start when this node ends. `among`: the build refuses a pick outside the list
+   * (`NODE_DEFINITION_NOT_IN_CANDIDATES`). */
   task<I, O, E>(
     nodeId: string,
     task: TaskDefinition<I, O, E>,
     input: NoInfer<I>,
-    options?: NodeOptions & {
+    options?: NodeOptions & CandidateOptions<TaskDefinition<I, O, E>> & {
       readonly deadline?: Deadline | undefined;
       readonly publishAs?: PublishedValue<NoInfer<O>> | undefined;
       readonly endHooks?: readonly EndHook<StepEndHookInput<NoInfer<I>, NoInfer<O>, NoInfer<E>>>[] | undefined;
@@ -4934,7 +4948,7 @@ export interface GraphBuilder {
     nodeId: string,
     workflow: DurableFunctionDefinition<I, O, E>,
     input: NoInfer<I>,
-    options?: NodeOptions & {
+    options?: NodeOptions & CandidateOptions<DurableFunctionDefinition<I, O, E>> & {
       readonly deadline?: Duration | undefined;
       readonly endHooks?: readonly EndHook<StepEndHookInput<NoInfer<I>, NoInfer<O>, NoInfer<E>, ChildStepEndReason>>[] | undefined;
     },
@@ -4944,7 +4958,7 @@ export interface GraphBuilder {
     nodeId: string,
     workflow: GraphDefinition<I, O>,
     input: NoInfer<I>,
-    options?: NodeOptions & {
+    options?: NodeOptions & CandidateOptions<GraphDefinition<I, O>> & {
       readonly deadline?: Duration | undefined;
       readonly endHooks?:
         | readonly EndHook<StepEndHookInput<NoInfer<I>, NoInfer<O>, never, ChildStepEndReason | EndJoinNotMet>>[]
@@ -5250,6 +5264,7 @@ export type CheckProblemCode =
   | "SLEEP_LONGER_THAN_DEADLINE"
   | "EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT"
   | "NODE_DEFINITION_NOT_IN_DEFINITIONS"
+  | "NODE_DEFINITION_NOT_IN_CANDIDATES"
   | "GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR"
   | "CHILD_NESTING_CANNOT_END"
   | "RUN_LIMIT_KEY_IS_NODE_REFERENCE"
@@ -5299,6 +5314,7 @@ export type CheckProblemCode =
   | "SCHEDULE_NAME_OWNED_BY_OTHER_SET"
   | "CHILD_PROCESS_EXIT_NOT_SEEN"
   | "SYNCHRONOUS_REPLICATION_OFF"
+  | "SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED"
   | "IDLE_TRANSACTION_TIMEOUT_OFF"
   | "SHARED_LOCK_TABLE_SMALL_FOR_BATCHES"
   | "VALUE_CODEC_CANNOT_DECODE"
@@ -5382,7 +5398,7 @@ export interface DefinitionDefaults {
   readonly used: readonly [UsedDefault, ...UsedDefault[]];
 }
 /** `check` found no problem that blocks a start. `findings` lists what does not block: a body that the check could
- * not read (for example a body with no source), a target that the check cannot name beside a `waitsOn`, and a stop
+ * not read (for example a body with no source), a target that the check cannot name beside an `otherTargets`, and a stop
  * request that a body does not ask for.
  * `defaults` lists the defaults that each definition uses (queue, retry, retention, cancel grace), in the order of
  * the definitions; `horsies check` prints one line for each: `[DEFAULT] queue (task charge): default (priority 50)`. */

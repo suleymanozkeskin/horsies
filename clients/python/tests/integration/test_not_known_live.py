@@ -47,7 +47,7 @@ async def _target(ctx: horsies.AsyncWorkflowContext, _: str) -> horsies.Workflow
     execution=horsies.Execution.SHARED,
     deadline=timedelta(minutes=5),
     retention=horsies.Retention.days(7),
-    waits_on=(_target,),
+    other_targets=(_target,),
 )
 async def _sender_by_id(ctx: horsies.AsyncWorkflowContext, inp: SendInput) -> horsies.WorkflowResult[str]:
     parsed = horsies.WorkflowRunId.parse(inp.target_id)

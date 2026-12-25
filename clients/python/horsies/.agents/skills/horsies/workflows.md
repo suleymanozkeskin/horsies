@@ -145,7 +145,7 @@ async def order_flow(ctx: AsyncWorkflowContext, input: Basket) -> WorkflowResult
 Rules of a durable function:
 
 - Required: `name`, `version` (1 to 32,767), `execution`, `deadline` (`None` is a written choice).
-  Options: `queue`, `retention`, `signals`, `published`, `end_hooks`, `run_limit`, `patches`, `max_steps_per_segment` (1,000), `waits_on`.
+  Options: `queue`, `retention`, `signals`, `published`, `end_hooks`, `run_limit`, `patches`, `max_steps_per_segment` (1,000), `other_targets`.
 - A body returns `Ok(value)`, `Err(declared error)`, a failed outcome of a `ctx` call (`NotCompleted`, `NotSent`, `NotRead`, ...), `EndRunCancelled` or the `NewSegment` that `ctx.new_segment` gives.
   Returning a failed outcome ends the run as failed, with that call as the cause. A declared error of a step is yours to map: say what it means for the run.
 - A failed outcome that the body never looks at ends the run as failed (`UNHANDLED_FAILED_OUTCOME`). A body looks at an outcome with a class pattern or `isinstance` that matches it, by returning it, or with `horsies.ignore(outcome)`.
@@ -176,7 +176,7 @@ Rules of a durable function:
 
 Wait members: `Signal.arrival(match_key=...)`, `EndRequest.arrival()`, `ChangeOf.end(run)`, `ChangeOf.state(run)`,
 `ChangeOf.published(run, value)`, `ChangeOf.reply(sent)`, and a `Pending` of a started step or a `ChildPending` of a child.
-List in `waits_on` the definition of each run that the body reads (`ctx.state`, `ctx.published`) or watches with `ChangeOf`. `check` refuses a body that does so with an empty `waits_on` (`WAIT_TARGETS_NOT_DECLARED`). It also refuses a call that writes a definition that the list does not have (`ctx.state(charge_card.ref(run_id))`). A ref whose definition the call does not write is checked at run time: the run is quarantined with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
+List in `other_targets` the definition of each run that the body reads (`ctx.state`, `ctx.published`) or watches with `ChangeOf`. `check` refuses a body that does so with an empty `other_targets` (`WAIT_TARGETS_NOT_DECLARED`). It also refuses a call that writes a definition that the list does not have (`ctx.state(charge_card.ref(run_id))`). A ref whose definition the call does not write is checked at run time: the run is quarantined with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
 Every `ctx` call that makes a run or sends a signal (`ctx.send`, `ctx.start`, `ctx.signal`, ...) is recorded. It returns the outcome types of the app without `Maybe...`, `DeployError` and `TransientError`.
 
 ```python
@@ -272,7 +272,7 @@ def wrapped_order(g: GraphBuilder, input: Basket) -> GraphEnd[int]:
 
 A child outcome adds `NotCompleted(EndJoinNotMet)` when the child is a graph whose end join was not met. A child runs the version that the call names, and it has the retention of the root run of its tree.
 `check` refuses two kinds of cycle. `GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR`: a graph node starts the same graph with the same input and waits for nothing. `RUN_LIMIT_WAIT_CYCLE`: definitions that hold run limits wait for each other in a cycle.
-A body with a step or child call whose target the engine cannot name, an unreadable body, or a context passed on must declare its possible targets in `waits_on=(...)`; `check` refuses it otherwise (`WAIT_TARGETS_NOT_DECLARED`). A graph builder has the same rule for its `g.task` and `g.child` calls, on each branch. With a `waits_on`, `check` lists each call that it cannot name (`WAIT_TARGET_NOT_NAMED`, a finding). The wait edges are the named call sites plus `waits_on`. A body that reads another run or waits on it (`ctx.state`, `ctx.published`, each `ChangeOf`) also lists the definition of that run in `waits_on`. `check` refuses a body with no `waits_on` at all, and one that writes an unlisted definition at the call (`ChangeOf.end(charge.ref(run_id))`); another missing entry quarantines the run (`OBSERVED_RUN_NOT_IN_DEFINITIONS`).
+A step, child or node call that picks its target at run time lists the candidates at the call, by name: `ctx.run_step(picked, x, among=(task_a, task_b))`, `g.task("n", picked, x, among=(task_a, task_b))`. Without that list `check` refuses the call (`WAIT_TARGETS_NOT_DECLARED`), also beside an `other_targets`. A pick outside the list quarantines the run (`STEP_NOT_IN_DEFINITIONS`; a graph: `GRAPH_BUILD_REFUSED`). `other_targets=(...)` is for calls that the check cannot see: an unreadable body, or a context that goes to code other than a plain function. The wait edges are the named targets, `among` and `other_targets`. A body that reads another run or waits on it (`ctx.state`, `ctx.published`, each `ChangeOf`) also lists the definition of that run in `other_targets`. `check` refuses a body with no `other_targets` at all, and one that writes an unlisted definition at the call (`ChangeOf.end(charge.ref(run_id))`); another missing entry quarantines the run (`OBSERVED_RUN_NOT_IN_DEFINITIONS`).
 
 ## Start, command and wait
 

@@ -32,6 +32,7 @@ use BodySpans
 use BuiltInTaskCode
 use CHILD_MODE_ARGUMENT
 use CHILD_START_HOOK_BOUND
+use CallCandidates
 use CallInFlight
 use CallLatch
 use CallWhileAnotherRuns

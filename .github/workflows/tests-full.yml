@@ -228,7 +228,7 @@ jobs:
   # The live scenarios of the Python client: worker processes, faults and a ledger
   # of what the bodies did. No core file: a killed child ends at once.
   python-scenarios:
-    name: python-scenarios (${{ matrix.part }} of 6)
+    name: python-scenarios (${{ matrix.part }} of 3)
     needs: wheel
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -237,7 +237,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6]
+        part: [1, 2, 3]
     services:
       postgres:
         image: postgres:18
@@ -286,11 +286,15 @@ jobs:
           PART: ${{ matrix.part }}
         run: |
           ulimit -c 0
-          files="$(.github/scripts/files-of-part.sh "$PART" 6 'clients/python/tests/e2e/scenarios/test_*.py')"
-          cd clients/python
-          # The paths have no space: they are module names.
-          # shellcheck disable=SC2086
-          uv run --no-sync pytest -v --tb=short ${files//clients\/python\//}
+          scripts/run_scenarios.py python --part "$PART/3"
+
+      - name: Upload the logs of the files
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: python-scenarios-logs-${{ matrix.part }}
+          path: target/scenario-logs
+          retention-days: 7
 
   # The generated programs of the three clients: the same cases run in each client
   # and must end alike. Also the typing tests of the Python client.
@@ -514,20 +518,9 @@ jobs:
       - name: Run the live files of this part
         env:
           PART: ${{ matrix.part }}
-        # Each file has a process of its own, and a red file does not hide the
-        # files after it.
         run: |
           ulimit -c 0
-          files="$(.github/scripts/files-of-part.sh "$PART" 2 ':(glob)clients/typescript/tests/e2e/*.test.ts')"
-          cd clients/typescript
-          failed=0
-          for file in $files; do
-            case "$file" in */pooler_smoke_live.test.ts | */spec_programs_live.test.ts) continue ;; esac
-            echo "::group::$file"
-            bun test "./${file#clients/typescript/}" --timeout 300000 || { echo "::error::red file: $file"; failed=1; }
-            echo "::endgroup::"
-          done
-          exit "$failed"
+          scripts/run_scenarios.py typescript-live --part "$PART/2"
 
       - name: Run the programs of the specification
         if: ${{ !cancelled() && matrix.part == 1 }}
@@ -536,9 +529,17 @@ jobs:
           ulimit -c 0
           bun test --preload ./tests/support/spec_programs_preload.ts ./tests/e2e/spec_programs_live.test.ts --timeout 120000
 
+      - name: Upload the logs of the files
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: typescript-live-logs-${{ matrix.part }}
+          path: target/scenario-logs
+          retention-days: 7
+
   # The live scenarios of the TypeScript client.
   typescript-scenarios:
-    name: typescript-scenarios (${{ matrix.part }} of 5)
+    name: typescript-scenarios (${{ matrix.part }} of 3)
     needs: typescript-addon
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -550,7 +551,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5]
+        part: [1, 2, 3]
     services:
       postgres:
         image: postgres:18
@@ -598,23 +599,21 @@ jobs:
       - name: Run the scenarios of this part
         env:
           PART: ${{ matrix.part }}
-        # Each file has a process of its own, and a red file does not hide the
-        # files after it.
         run: |
           ulimit -c 0
-          files="$(.github/scripts/files-of-part.sh "$PART" 5 'clients/typescript/tests/e2e/scenarios/*.test.ts')"
-          cd clients/typescript
-          failed=0
-          for file in $files; do
-            echo "::group::$file"
-            bun test "./${file#clients/typescript/}" --timeout 900000 || { echo "::error::red file: $file"; failed=1; }
-            echo "::endgroup::"
-          done
-          exit "$failed"
+          scripts/run_scenarios.py typescript --part "$PART/3"
+
+      - name: Upload the logs of the files
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: typescript-scenarios-logs-${{ matrix.part }}
+          path: target/scenario-logs
+          retention-days: 7
 
   # The live scenarios of the Rust client.
   rust-scenarios:
-    name: rust-scenarios (${{ matrix.part }} of 5)
+    name: rust-scenarios (${{ matrix.part }} of 3)
     runs-on: ubuntu-latest
     timeout-minutes: 120
     permissions:
@@ -626,7 +625,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5]
+        part: [1, 2, 3]
     services:
       postgres:
         image: postgres:18
@@ -668,14 +667,15 @@ jobs:
           PART: ${{ matrix.part }}
         run: |
           ulimit -c 0
-          files="$(.github/scripts/files-of-part.sh "$PART" 5 ':(glob)clients/rust/tests/e2e/tests/*.rs')"
-          targets=()
-          for file in $files; do
-            targets+=(--test "$(basename "$file" .rs)")
-          done
-          # The worker binaries of the scenarios.
-          cargo build --manifest-path clients/rust/tests/e2e/Cargo.toml --bins
-          cargo test --no-fail-fast --manifest-path clients/rust/tests/e2e/Cargo.toml "${targets[@]}" -- --test-threads 1
+          scripts/run_scenarios.py rust --part "$PART/3"
+
+      - name: Upload the logs of the files
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rust-scenarios-logs-${{ matrix.part }}
+          path: target/scenario-logs
+          retention-days: 7
 
   # The tests of the Rust crates that no other job runs: the span tests, the docs
   # reader and the showcase.

@@ -200,7 +200,7 @@ async def database_step(tx: horsies.AsyncCallerTransaction, value: int) -> horsi
     version=1,
     execution=horsies.Execution.SHARED,
     deadline=timedelta(minutes=5),
-    waits_on=(step, database_step),
+    other_targets=(step, database_step),
 )
 async def stepper(ctx: horsies.AsyncWorkflowContext, how: str) -> horsies.WorkflowResult[int]:
     if how == 'inline':

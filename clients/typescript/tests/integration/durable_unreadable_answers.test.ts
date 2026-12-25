@@ -68,7 +68,7 @@ const stageReader = defineDurableFunction({
   name: "unreadable_stage_reader",
   input: h.object({ run: h.string(), by: h.enumOf(["WAIT", "READ", "WAIT_WITH_FALLBACK"]) }),
   output: h.string(),
-  waitsOn: [publisher],
+  otherTargets: [publisher],
 });
 
 const failureReader = defineDurableFunction({
@@ -76,7 +76,7 @@ const failureReader = defineDurableFunction({
   name: "unreadable_failure_reader",
   input: h.enumOf(["STEP", "STARTED_STEP", "OTHER_RUN"]),
   output: h.string(),
-  waitsOn: [declines, flowDeclines],
+  otherTargets: [declines, flowDeclines],
 });
 
 const DEFINITIONS = Definitions({
@@ -116,9 +116,9 @@ const DEFINITIONS = Definitions({
 
       switch (how) {
         case "STEP":
-          return ok((await ctx.runStep(task, null)).kind);
+          return ok((await ctx.runStep(task, null, { among: [declines] })).kind);
         case "STARTED_STEP": {
-          const [ended] = await ctx.waitAll([await ctx.startStep(task, null)]);
+          const [ended] = await ctx.waitAll([await ctx.startStep(task, null, { among: [declines] })]);
 
           return ok(ended.kind);
         }

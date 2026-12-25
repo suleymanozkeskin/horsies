@@ -331,6 +331,7 @@ class CheckProblemCode(StrEnum):
     PUBLISHED_VALUE_NOT_DECLARED = "PUBLISHED_VALUE_NOT_DECLARED"
     SLEEP_LONGER_THAN_DEADLINE = "SLEEP_LONGER_THAN_DEADLINE"
     NODE_DEFINITION_NOT_IN_DEFINITIONS = "NODE_DEFINITION_NOT_IN_DEFINITIONS"
+    NODE_DEFINITION_NOT_IN_CANDIDATES = "NODE_DEFINITION_NOT_IN_CANDIDATES"
     GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR = "GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR"
     CHILD_NESTING_CANNOT_END = "CHILD_NESTING_CANNOT_END"
     RUN_LIMIT_KEY_IS_NODE_REFERENCE = "RUN_LIMIT_KEY_IS_NODE_REFERENCE"
@@ -381,6 +382,7 @@ class CheckProblemCode(StrEnum):
     SCHEDULE_NAME_OWNED_BY_OTHER_SET = "SCHEDULE_NAME_OWNED_BY_OTHER_SET"
     CHILD_PROCESS_EXIT_NOT_SEEN = "CHILD_PROCESS_EXIT_NOT_SEEN"
     SYNCHRONOUS_REPLICATION_OFF = "SYNCHRONOUS_REPLICATION_OFF"
+    SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED = "SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED"
     IDLE_TRANSACTION_TIMEOUT_OFF = "IDLE_TRANSACTION_TIMEOUT_OFF"
     SHARED_LOCK_TABLE_SMALL_FOR_BATCHES = "SHARED_LOCK_TABLE_SMALL_FOR_BATCHES"
     VALUE_CODEC_CANNOT_DECODE = "VALUE_CODEC_CANNOT_DECODE"
@@ -422,8 +424,8 @@ class CheckProblemCode(StrEnum):
     """A node of a graph waits for the end of another node (`ended()`), and `completes_when` needs that other node to
     complete: when it does not complete, the run ends and the waiting node never runs."""
     WAIT_TARGET_NOT_NAMED = "WAIT_TARGET_NOT_NAMED"
-    """A body or a graph builder declares `waits_on` and has a call whose step, child or node target the check cannot
-    name: a finding that names the call, because a missing entry of `waits_on` quarantines the run."""
+    """A body or a graph builder declares `other_targets` and has a call whose step, child or node target the check cannot
+    name: a finding that names the call, because a missing entry of `other_targets` quarantines the run."""
     STOP_REQUEST_NOT_READ = "STOP_REQUEST_NOT_READ"
     """A task leaves a stop request to its body (`LEAVE_TO_BODY`), and the check finds no `stop_request` call in the
     body: a finding, because such a body runs to its end after a cancel."""
@@ -509,7 +511,7 @@ class DefinitionDefaults:
 class CheckPassed:
     """`check` found no problem that blocks a start. `findings` lists what does not block: a body that the check could
     not read (for example a body with no source), an outcome that a body drops, a target that the check cannot name
-    beside a `waits_on`, and a stop request that a body does not ask for. `defaults` lists the defaults that
+    beside an `other_targets`, and a stop request that a body does not ask for. `defaults` lists the defaults that
     each definition uses (queue, retry, retention, cancel grace), in the order of the definitions; `horsies check`
     prints one line for each: `[DEFAULT] queue (task charge): default (priority 50)`.
     """

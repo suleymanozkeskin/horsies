@@ -219,8 +219,8 @@ before you upgrade a 0.8 deployment.
   `recycle_above_memory_bytes` on the group of a task that leaks memory.
 - **Worker liveness.** A beat, a watchdog and a reaper replace the heartbeat
   thresholds and the liveness lock. With the defaults, a lost worker is
-  declared dead after 185 s, and its running work is recovered within 310 s.
-  Set
+  declared dead 185 s after its last beat, and its running work is recovered
+  within 310 s of that beat. Set
   `idle_in_transaction_session_timeout` on the server above 0 and below the
   wake-up time limit (60 s by default): a frozen worker holds its locks until
   the server ends its session. `horsies check --live` reports
@@ -351,8 +351,12 @@ before you upgrade a 0.8 deployment.
   its memory in bytes (`memory_bytes`, `children_memory_bytes`) and its CPU
   use in thousandths of a core (`cpu_millicores`). The CPU use of its child
   processes is new (`children_cpu_millicores`), and `memory_percent` is gone.
-  In 0.8.2 the units were megabytes and percent. Migration: use the new
-  reads; SQL on the 0.8 tables has no 0.9.0 form.
+  In 0.8.2 the units were megabytes and percent. `app.ops.list_runs` takes
+  one filter for each question: `open_task_runs`, `ended_task_runs`,
+  `open_workflow_runs`, `ended_workflow_runs`, `quarantined_workflow_runs`,
+  `children_of`, `steps_of` and `reruns_of`. A list of ended runs starts with
+  the run that ended last. Migration: use the new reads; SQL on the 0.8
+  tables has no 0.9.0 form.
 - **Logs.** `Telemetry(logs=LogFormat.JSON)` replaces `log_format` and
   `logFormat`. The three clients write the same keys. `task_run_id`,
   `workflow_run_id` and `worker_id` hold the text form of the ids (`tr_...`,
@@ -390,10 +394,12 @@ before you upgrade a 0.8 deployment.
 ### Added
 - **Durable functions.** Steps, parallel steps, inline steps, database steps
   whose writes commit once with the record of the step, child workflows,
-  sleep with no worker seat, recorded times, ids and values, segments for
-  long loops, and `waits_on` for a body whose step or child calls cannot be
-  named (`WAIT_TARGETS_NOT_DECLARED`). `check` scans each durable body for
-  calls that a replay cannot repeat.
+  sleep with no worker seat, recorded times, ids and values, and segments for
+  long loops. `check` scans each durable body for calls that a replay cannot
+  repeat. A call that picks its target at run time lists its candidates in
+  `among`. `other_targets` lists the definitions that the check cannot see at
+  a call, for example of a run that the body reads or waits on. `check`
+  reports a target that is not listed (`WAIT_TARGETS_NOT_DECLARED`).
 - **Signals.** `app.signal` sends a typed payload to an open workflow run,
   with a buffer, a dedup key and an optional reply. A signal declares whether
   its sends and waits give a match key (`MatchKey.REQUIRED`).

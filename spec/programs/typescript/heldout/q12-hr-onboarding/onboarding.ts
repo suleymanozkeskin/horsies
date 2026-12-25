@@ -193,7 +193,7 @@ export const provisionEquipment = defineDurableFunction({
   deadline: Duration.days(14),
   queue: hrQueue,
   retention: Retention.days(365),
-  waitsOn: [orderEquipmentTask],
+  otherTargets: [orderEquipmentTask],
 });
 
 const onboardingInputSchema = h.object({

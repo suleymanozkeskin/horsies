@@ -110,7 +110,7 @@ export function program(mode: Mode): Program {
     execution,
     deadline: SELLER_DEADLINE,
     retention: RETENTION,
-    waitsOn: [seller],
+    otherTargets: [seller],
   });
 
   const buyerOrStart = defineDurableFunction({
@@ -122,7 +122,7 @@ export function program(mode: Mode): Program {
     execution,
     deadline: SELLER_DEADLINE,
     retention: RETENTION,
-    waitsOn: [seller],
+    otherTargets: [seller],
   });
 
   const sellerBody = implement(seller, async (ctx, value) => {

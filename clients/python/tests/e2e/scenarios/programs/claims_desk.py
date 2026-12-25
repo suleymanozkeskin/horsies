@@ -122,7 +122,7 @@ def program(mode: Mode, *, cooperative: bool = True) -> Program:
                     raise RuntimeError(f'{value.label}: no Evidence within the bound')
 
         @horsies.durable_function(
-            'ctl05_watch', version=1, execution=execution, deadline=None, waits_on=(watch_task,),
+            'ctl05_watch', version=1, execution=execution, deadline=None, other_targets=(watch_task,),
         )
         def watch(ctx: horsies.WorkflowContext, value: Label) -> horsies.WorkflowResult[Done, Any]:
             sent = ctx.send(watch_task, value)
@@ -142,7 +142,7 @@ def program(mode: Mode, *, cooperative: bool = True) -> Program:
             version=1,
             execution=execution,
             deadline=None,
-            waits_on=(inline_assess, settle),
+            other_targets=(inline_assess, settle),
         )
         def inline_then_settle(ctx: horsies.WorkflowContext, value: Label) -> horsies.WorkflowResult[Done, Any]:
             match ctx.run_inline_step(inline_assess, value):
@@ -201,7 +201,7 @@ def program(mode: Mode, *, cooperative: bool = True) -> Program:
                     raise RuntimeError(f'{value.label}: no Evidence within the bound')
 
         @horsies.durable_function(
-            'ctl05_watch', version=1, execution=execution, deadline=None, waits_on=(watch_task,),
+            'ctl05_watch', version=1, execution=execution, deadline=None, other_targets=(watch_task,),
         )
         async def watch(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done, Any]:
             sent = await ctx.send(watch_task, value)
@@ -221,7 +221,7 @@ def program(mode: Mode, *, cooperative: bool = True) -> Program:
             version=1,
             execution=execution,
             deadline=None,
-            waits_on=(inline_assess, settle),
+            other_targets=(inline_assess, settle),
         )
         async def inline_then_settle(
             ctx: horsies.AsyncWorkflowContext, value: Label
