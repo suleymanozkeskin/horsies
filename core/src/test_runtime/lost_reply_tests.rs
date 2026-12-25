@@ -657,8 +657,8 @@ async fn args_of_feed_and_ops(fx: &Fx, op: &str) -> Option<(Value, Vec<u8>)> {
             with(json!({}))
         }
         "list_runs" => with(json!({
-            "filter": {"kind": "task_runs", "target": {"kind": "every_task"},
-                       "scope": {"kind": "open_and_not_completed"}, "before": null},
+            "filter": {"kind": "open_task_runs", "target": {"kind": "every_task"},
+                       "states": ["WAITING", "CLAIMED"], "before": null},
             "page_size": 10, "after": null})),
         "drain_worker" => {
             let worker = fx.runtime.registered_ids().await.worker_id;

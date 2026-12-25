@@ -341,7 +341,7 @@ async fn open_task_runs(app: &Client) -> Result<Vec<String>, LiveFailure> {
     for _ in 0..100 {
         let read = app
             .ops()
-            .list_runs(RunFilter::task_runs(), page)
+            .list_runs(RunFilter::open_task_runs(), page)
             .await
             .map_err(|reason| LiveFailure::Engine {
                 call: "ops.list_runs".to_owned(),
@@ -371,7 +371,7 @@ async fn open_task_runs(app: &Client) -> Result<Vec<String>, LiveFailure> {
 async fn in_flight_task_runs(app: &Client) -> Result<usize, LiveFailure> {
     let read = app
         .ops()
-        .list_runs(RunFilter::task_runs(), PageRequest::first(PAGE_SIZE))
+        .list_runs(RunFilter::open_task_runs(), PageRequest::first(PAGE_SIZE))
         .await
         .map_err(|reason| LiveFailure::Engine {
             call: "ops.list_runs".to_owned(),

@@ -693,7 +693,7 @@ async def _check_carts_done(app: horsies.AsyncHorsies, url: str, cart_ids: set[s
 
     async def ended() -> bool | None:
         for open_runs in (
-            horsies.RunFilter.workflow_runs(state=horsies.WorkflowRunStateCode.ACTIVE), horsies.RunFilter.live_task_runs(),
+            horsies.RunFilter.open_workflow_runs(states=frozenset({horsies.WorkflowRunStateCode.ACTIVE})), horsies.RunFilter.open_task_runs(states=frozenset({horsies.TaskRunStateCode.CLAIMED, horsies.TaskRunStateCode.RUNNING, horsies.TaskRunStateCode.CANCELLING})),
         ):
             listed = await app.ops.list_runs(open_runs, page_size=1)
             assert isinstance(listed, horsies.Found), listed

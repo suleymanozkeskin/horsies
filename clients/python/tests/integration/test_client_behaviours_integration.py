@@ -957,12 +957,13 @@ async def test_ops_list_runs_all_run_filters(db_url: str) -> None:
         before = now_res.value + timedelta(seconds=5)
 
         filters = [
-            horsies.RunFilter.task_runs(task=_int_double, before=before),
-            horsies.RunFilter.live_task_runs(task=_int_double),
-            horsies.RunFilter.not_completed_task_runs(task=_int_double, before=before),
-            horsies.RunFilter.workflow_runs(workflow=_int_simple_flow, before=before),
-            horsies.RunFilter.not_completed_workflow_runs(workflow=_int_simple_flow, before=before),
-            horsies.RunFilter.quarantined(workflow=_int_simple_flow, before=before),
+            horsies.RunFilter.open_task_runs(task=_int_double, before=before),
+            horsies.RunFilter.open_task_runs(states=frozenset({horsies.TaskRunStateCode.CLAIMED, horsies.TaskRunStateCode.RUNNING, horsies.TaskRunStateCode.CANCELLING}), task=_int_double),
+            horsies.RunFilter.ended_task_runs(ends=horsies.NOT_COMPLETED_ENDS, task=_int_double, before=before),
+            horsies.RunFilter.open_workflow_runs(workflow=_int_simple_flow, before=before),
+            horsies.RunFilter.ended_workflow_runs(children=horsies.ChildRuns.INCLUDED, workflow=_int_simple_flow, before=before),
+            horsies.RunFilter.ended_workflow_runs(children=horsies.ChildRuns.LEFT_OUT, ends=horsies.NOT_COMPLETED_ENDS, workflow=_int_simple_flow, before=before),
+            horsies.RunFilter.quarantined_workflow_runs(workflow=_int_simple_flow, before=before),
             horsies.RunFilter.steps_of(w_ok.run),
             horsies.RunFilter.children_of(w_ok.run),
             horsies.RunFilter.reruns_of(s_err.run),
