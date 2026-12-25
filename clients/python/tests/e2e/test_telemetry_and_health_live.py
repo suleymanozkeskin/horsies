@@ -218,7 +218,7 @@ async def test_the_snapshot_of_a_worker_shows_a_draining_child_with_its_stuck_ru
             )
     draining = [child for child in facts.child_processes if child.state == 'DRAINING']
     # guarantee: O6
-    assert len(draining) == 1 and draining[0].mode is horsies.ExecutionKind.SHARED_THREAD, facts.child_processes
+    assert len(draining) == 1 and draining[0].execution is horsies.ExecutionKind.SHARED_THREAD, facts.child_processes
     # guarantee: O6
     assert (draining[0].occupants, draining[0].stuck) == (2, 1), draining[0]
     clock = draining[0].drain
