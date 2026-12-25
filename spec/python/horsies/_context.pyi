@@ -609,7 +609,8 @@ class GraphBuilder:
     """Builds the nodes of one graph run from its input (up to 10,000 nodes; unique ids of 1 to 255 bytes)."""
     def task[In, T, E](
         self, node_id: str, task: Task[In, T, E], input: In, *, waits_for: Join | None = None,
-        deadline: Deadline | None = None, publish_as: PublishedValue[T] | None = None,
+        deadline: Deadline | None = None, queue: Queue | None = None, priority: int | None = None,
+        publish_as: PublishedValue[T] | None = None,
         end_hooks: Sequence[EndHook] = (), among: Sequence[Task[In, T, E]] | None = None,
     ) -> WorkNode[T, E]:
         """A task node (no `waits_for`: it runs at once; a join that can no longer hold skips it).
@@ -619,14 +620,14 @@ class GraphBuilder:
     @overload
     def child[In, T, E](
         self, node_id: str, workflow: DurableFunction[In, T, E], input: In, *, waits_for: Join | None = None,
-        deadline: timedelta | None = None, end_hooks: Sequence[EndHook] = (),
+        deadline: timedelta | None = None, priority: int | None = None, end_hooks: Sequence[EndHook] = (),
         among: Sequence[DurableFunction[In, T, E]] | None = None,
     ) -> WorkNode[T, E]:
         """A child workflow node. `among`: as in `task`, for a `workflow` that the builder picks at run time."""
     @overload
     def child[In, T](
         self, node_id: str, workflow: Graph[In, T], input: In, *, waits_for: Join | None = None,
-        deadline: timedelta | None = None, end_hooks: Sequence[EndHook] = (),
+        deadline: timedelta | None = None, priority: int | None = None, end_hooks: Sequence[EndHook] = (),
         among: Sequence[Graph[In, T]] | None = None,
     ) -> GraphChildNode[T]: ...
     def signal_wait[S: Signal[Never]](

@@ -11,6 +11,7 @@ class GraphBuildMistakeCode(StrEnum):
 
     NODE_OF_ANOTHER_BUILDER = 'NODE_OF_ANOTHER_BUILDER'
     NODE_VALUE_USED_OUTSIDE_INPUT = 'NODE_VALUE_USED_OUTSIDE_INPUT'
+    VALUE_OUT_OF_BOUND = 'VALUE_OUT_OF_BOUND'
 
 
 class GraphBuildMistake(HorsiesDefect):

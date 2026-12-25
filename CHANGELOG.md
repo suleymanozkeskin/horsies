@@ -361,6 +361,8 @@ before you upgrade a 0.8 deployment.
   remove the old names from `Cargo.toml`.
 
 ### Added
+- **Graph node options.** `g.task` takes `queue` and `priority`, and `g.child`
+  takes `priority`, in Python and TypeScript, as in Rust.
 - **Durable functions.** Steps, parallel steps, inline steps, database steps
   whose writes commit once with the record of the step, child workflows,
   sleep with no worker seat, recorded times, ids and values, segments for

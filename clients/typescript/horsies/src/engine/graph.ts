@@ -16,6 +16,7 @@ import { hasLoneSurrogate } from "./text_utf8.ts";
 import { brand } from "./types.ts";
 import type {
   Deadline,
+  Queue,
   Duration,
   EndHook,
   EndJoinNotMet,
@@ -59,7 +60,11 @@ interface JoinTreeJson {
 }
 
 /** The mistakes of a graph builder that the check names with a code. */
-export type GraphBuildMistakeCode = "NODE_OF_ANOTHER_BUILDER" | "NODE_VALUE_USED_OUTSIDE_INPUT" | "TEXT_NOT_UTF8";
+export type GraphBuildMistakeCode =
+  | "NODE_OF_ANOTHER_BUILDER"
+  | "NODE_VALUE_USED_OUTSIDE_INPUT"
+  | "TEXT_NOT_UTF8"
+  | "VALUE_OUT_OF_BOUND";
 
 /** A mistake in the code of a graph builder, found while the builder runs. `check` reports it with `code`. */
 export class GraphBuildMistake extends HorsiesDefect {
@@ -70,6 +75,23 @@ export class GraphBuildMistake extends HorsiesDefect {
     this.name = "GraphBuildMistake";
     this.code = code;
   }
+}
+
+/** The largest priority that a node can carry to the core, as the `u8` of the Rust client. The core judges the bound of
+ * a priority (1 to 100). */
+const NODE_PRIORITY_MAXIMUM = 255;
+
+/** The priority of a node as the blueprint carries it: `null` for a node that names none. */
+function nodePriority(nodeId: string, priority: number | undefined): number | null {
+  if (priority === undefined) {
+    return null;
+  }
+
+  if (!Number.isInteger(priority) || priority < 0 || priority > NODE_PRIORITY_MAXIMUM) {
+    throw new GraphBuildMistake("VALUE_OUT_OF_BOUND", `the priority of the node ${JSON.stringify(nodeId)} is ${priority}, not 1 to 100`);
+  }
+
+  return priority;
 }
 
 /** The identity of one run of a graph builder. A node holds the identity of the run that made it. */
@@ -705,6 +727,8 @@ function buildGraph<I, O>({ body, input, origin, rootOrigin, siteOfNode }: {
       options?: {
         readonly waitsFor?: Node | Join | undefined;
         readonly deadline?: Deadline | undefined;
+        readonly queue?: Queue | undefined;
+        readonly priority?: number | undefined;
         readonly publishAs?: PublishedValue<NoInfer<TO>> | undefined;
         readonly endHooks?: readonly EndHook<StepEndHookInput<NoInfer<TI>, NoInfer<TO>, NoInfer<TE>>>[] | undefined;
         readonly among?: readonly TaskDefinition<TI, TO, TE>[] | undefined;
@@ -723,8 +747,8 @@ function buildGraph<I, O>({ body, input, origin, rootOrigin, siteOfNode }: {
         body: {
           TASK: {
             task_name: task.name,
-            queue_override: null,
-            priority_override: null,
+            queue_override: options?.queue?.name ?? null,
+            priority_override: nodePriority(nodeId, options?.priority),
             static_input_json: staticInputJson,
             input_bindings: bindings,
             publish_as: options?.publishAs?.name ?? null,
@@ -759,6 +783,7 @@ function buildGraph<I, O>({ body, input, origin, rootOrigin, siteOfNode }: {
       options?: {
         readonly waitsFor?: Node | Join | undefined;
         readonly deadline?: Duration | undefined;
+        readonly priority?: number | undefined;
         readonly endHooks?: readonly EndHook<unknown>[] | undefined;
         readonly among?: readonly WorkflowDefinition<CI, CO, CE>[] | undefined;
       },
@@ -777,7 +802,7 @@ function buildGraph<I, O>({ body, input, origin, rootOrigin, siteOfNode }: {
           CHILD_WORKFLOW: {
             workflow_name: workflow.name,
             version: encodeVersion(workflow.name, workflow.version),
-            priority_override: null,
+            priority_override: nodePriority(nodeId, options?.priority),
             static_input_json: staticInputJson,
             input_bindings: bindings,
             publish_as: null,

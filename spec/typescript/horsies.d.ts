@@ -4934,6 +4934,10 @@ export interface GraphBuilder {
     input: NoInfer<I>,
     options?: NodeOptions & CandidateOptions<TaskDefinition<I, O, E>> & {
       readonly deadline?: Deadline | undefined;
+      /** The queue of the node's task run, in place of the task's queue. */
+      readonly queue?: Queue | undefined;
+      /** 1 to 100, 1 first; absent: the priority of the queue of the run. */
+      readonly priority?: number | undefined;
       readonly publishAs?: PublishedValue<NoInfer<O>> | undefined;
       readonly endHooks?: readonly EndHook<StepEndHookInput<NoInfer<I>, NoInfer<O>, NoInfer<E>>>[] | undefined;
     },
@@ -4945,6 +4949,7 @@ export interface GraphBuilder {
     input: NoInfer<I>,
     options?: NodeOptions & CandidateOptions<DurableFunctionDefinition<I, O, E>> & {
       readonly deadline?: Duration | undefined;
+      readonly priority?: number | undefined;
       readonly endHooks?: readonly EndHook<StepEndHookInput<NoInfer<I>, NoInfer<O>, NoInfer<E>, ChildStepEndReason>>[] | undefined;
     },
   ): WorkNode<O, E>;
@@ -4955,6 +4960,7 @@ export interface GraphBuilder {
     input: NoInfer<I>,
     options?: NodeOptions & CandidateOptions<GraphDefinition<I, O>> & {
       readonly deadline?: Duration | undefined;
+      readonly priority?: number | undefined;
       readonly endHooks?:
         | readonly EndHook<StepEndHookInput<NoInfer<I>, NoInfer<O>, never, ChildStepEndReason | EndJoinNotMet>>[]
         | undefined;
