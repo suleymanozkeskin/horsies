@@ -352,7 +352,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         assert.equal(cmdCount.rows[0]?.c, "0");
 
         // The run of the inline start does not exist
-        assertKind(await rt.app.state(inlineStarted.run), "NOT_READ");
+        assert.equal((await rt.app.state(inlineStarted.run)).kind, "NOT_READ");
 
         // Inline sent task does not exist
         const inlineState = await rt.app.state(inlineSent.run);

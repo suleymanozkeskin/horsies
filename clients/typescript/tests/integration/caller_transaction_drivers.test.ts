@@ -157,7 +157,7 @@ describe("every call of a caller transaction", () => {
           assert.equal(startedRuns.length, 2);
 
           for (const run of startedRuns) {
-            assertKind(await rt.app.wait(run, soon), "COMPLETED");
+            assert.equal((await rt.app.wait(run, soon)).kind, "COMPLETED");
           }
 
           assert.equal((await rt.app.wait(assertKind(calls.rerun, "RERUN_ON_COMMIT").run, soon)).kind, "TX_DRIVERS_REFUSED");
