@@ -1658,7 +1658,10 @@ mod kept_session_tests {
                     AS enable_bitmapscan_source, \
                 current_setting('default_transaction_isolation') AS isolation, \
                 (SELECT source FROM pg_settings WHERE name = 'default_transaction_isolation') \
-                    AS isolation_source",
+                    AS isolation_source, \
+                current_setting('search_path') AS search_path, \
+                (SELECT source FROM pg_settings WHERE name = 'search_path') \
+                    AS search_path_source",
         &[],
     );
 
@@ -1680,6 +1683,8 @@ mod kept_session_tests {
         enable_bitmapscan_source: String,
         isolation: String,
         isolation_source: String,
+        search_path: String,
+        search_path_source: String,
     }
 
     impl KeptSessionSettings {
@@ -1695,6 +1700,8 @@ mod kept_session_tests {
                 enable_bitmapscan_source: "session".to_owned(),
                 isolation: "read committed".to_owned(),
                 isolation_source: "session".to_owned(),
+                search_path: crate::db::HORSIES_SEARCH_PATH.to_owned(),
+                search_path_source: "session".to_owned(),
             }
         }
     }
@@ -1735,6 +1742,10 @@ mod kept_session_tests {
             isolation_source: row
                 .try_get("isolation_source")
                 .expect("the isolation_source column"),
+            search_path: row.try_get("search_path").expect("the search_path column"),
+            search_path_source: row
+                .try_get("search_path_source")
+                .expect("the search_path_source column"),
         }
     }
 

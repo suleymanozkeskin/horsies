@@ -80,6 +80,7 @@ pub use environment::{
     PASSWORD_VARIABLE,
 };
 pub use schema::HORSIES_SCHEMA;
+pub(crate) use schema::{horsies_schema, horsies_search_path, HORSIES_SEARCH_PATH};
 // The name of the password file in the home directory, for the tests of a
 // plan that no longer loads.
 #[cfg(test)]
@@ -104,7 +105,7 @@ pub(crate) use payload::OversizedEvictions;
 #[cfg(test)]
 pub(crate) use pool::sent_statements;
 pub(crate) use pool::SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL;
-pub(crate) use pool::{core_planner_settings, runs_at_read_committed, server_planner_settings};
+pub(crate) use pool::{core_statement_settings, runs_at_read_committed, server_statement_settings};
 pub(crate) use pool::{CancelTarget, LateCancel, LoopWork};
 pub use pool::{
     CheckoutClass, ConnectionAge, CorePool, IdlePing, KeptOpen, PoolPlan, PoolRole, PoolSizing,

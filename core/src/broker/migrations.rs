@@ -73,7 +73,7 @@ use crate::core::length::postgres_millis_setting;
 use crate::db::{
     CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType, PooledConnection,
     RefusalCause, RollbackOutcome, Row, SqlScript, StatementFailure, Transaction, TypedStatement,
-    WorkDeadline, HORSIES_SCHEMA,
+    WorkDeadline, HORSIES_SCHEMA, HORSIES_SEARCH_PATH,
 };
 
 pub(crate) mod chain;
@@ -1557,11 +1557,9 @@ async fn enter_existing_schema(
     Ok(())
 }
 
-/// The search path of an install transaction: [`HORSIES_SCHEMA`], then
-/// `pg_temp`, so a temporary relation never takes the place of a baseline
-/// name. Pure.
+/// The search path of an install transaction ([`HORSIES_SEARCH_PATH`]). Pure.
 pub(crate) fn install_search_path() -> String {
-    format!("{HORSIES_SCHEMA}, pg_temp")
+    HORSIES_SEARCH_PATH.to_owned()
 }
 
 /// The first statements of the baseline transaction: its `lock_timeout`
