@@ -1000,6 +1000,14 @@ def check_held_answers(model: model_module.Model, package: PyPackage, resolver: 
     for verb, type_name in model.held_calls.items():
         if type_name not in package.classes:
             report.add("held answer", verb, f"no held call class {type_name}")
+    facts = {
+        item.name for item in package.classes["HeldCall"].node.body if isinstance(item, ast.FunctionDef)
+        and any(isinstance(d, ast.Name) and d.id == "property" for d in item.decorator_list)
+    }
+    want = model_module.shared_fields(model, "HeldCall")
+    if facts != want:
+        report.add("held call", "HeldCall", f"properties {sorted(facts)}, model {sorted(want)}")
+    report.count("held call")
     for name, uses in model.held_answers.items():
         alias = set_names.ruled_name(set_names.load(), "Held", name, "Answer")
         if alias not in package.aliases:
