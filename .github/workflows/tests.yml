@@ -431,7 +431,7 @@ jobs:
           # The generator renders the catalogs and the stubs from horsies-core
           # (which derives its catalogs with horsies-core-derive). A change to
           # an input or to a committed output can make a committed file stale.
-          if git diff --quiet "$base" HEAD -- core/ core/derive/ clients/python/codegen/ clients/python/horsies/_catalog/ clients/python/horsies/_core.pyi Cargo.toml Cargo.lock rust-toolchain.toml; then
+          if git diff --quiet "$base" HEAD -- core/ core/derive/ clients/python/codegen/ clients/python/horsies/_catalog/ clients/python/horsies/_core.pyi Cargo.toml Cargo.lock rust-toolchain.toml clients/typescript/horsies/src/api/types.ts website/src/content/docs/typescript/tasks/errors.md website/scripts/errors_reference_typescript.py; then
             echo 'run_generated=false' >> "$GITHUB_OUTPUT"
           else
             echo 'run_generated=true' >> "$GITHUB_OUTPUT"
@@ -829,6 +829,11 @@ jobs:
           python3 -I scripts/gen_code_sets.py --check
           python3 -I scripts/gen_mirror.py --check
           python3 -I scripts/gen_blocking.py --check
+
+      # The code lists of the TypeScript errors page come from the unions of the
+      # client. The fix is the script with --write.
+      - name: Check the generated code lists of the TypeScript errors page
+        run: python3 -I website/scripts/errors_reference_typescript.py --check
 
   # The TypeScript client (clients/typescript/) on Node 26 and Bun 1.4. The
   # steps are in clients/typescript/ci/unit.sh; the ts-unit job of
