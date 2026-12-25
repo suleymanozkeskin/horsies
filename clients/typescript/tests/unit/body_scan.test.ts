@@ -209,6 +209,14 @@ describe("body scan: the names of a ctx.waitFirst", () => {
     assert.equal(unnamedWaitsOf("{ paid: a, cancelled: b }"), 0);
   });
 
+  it("lists a call with a name that is no identifier, or __proto__", () => {
+    for (const members of ["{ 1: a, b }", `{ "a-b": a, b }`, "{ __proto__: a, b, c }"]) {
+      const outcome = durable(`async (ctx, x) => { await ctx.waitFirst(${members}, { until }); }`);
+
+      assert.equal(outcome.kind === "SCANNED" ? outcome.facts.misnamedWaits.length : -1, 1, members);
+    }
+  });
+
   it("lists a call with a member under the empty name", () => {
     const outcome = durable(`async (ctx, x) => { await ctx.waitFirst({ "": a, b }, { until }); }`);
 

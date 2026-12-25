@@ -973,6 +973,16 @@ export function serializeDefinitions(
             })),
           ),
         );
+        hostProblemsDto.push(
+          ...toHostProblemDtos(
+            bodyScan.facts.misnamedWaits.map((position) => ({
+              code: "WAIT_MEMBER_NAME_NOT_IDENTIFIER",
+              subject,
+              detail: `a member name of ctx.waitFirst is not an identifier, or is __proto__, at ${positionInBody(position)}`,
+              site: impl._site,
+            })),
+          ),
+        );
       }
 
       const explicitWaits = durDef._otherTargets.map((target) => serializeWaitTarget(target));

@@ -4009,8 +4009,15 @@ export type NamedWaitMembers = Readonly<Record<string, WaitMember<unknown>>>;
 export type FirstOf<M extends NamedWaitMembers> = {
   [K in keyof M & string]: First<K, AnswerOf<M[K]>>;
 }[keyof M & string];
-/** `M` when it names two members or more. A `waitFirst` of one member is `wait`. */
-export type TwoOrMoreMembers<M> = IsUnion<keyof M> extends true ? M : never;
+/** `M` when it names two members or more, with no numeric name and no `__proto__`. A `waitFirst` of one member is
+ * `wait`. The maximum of 8 is checked at run time. */
+export type TwoOrMoreMembers<M> = [keyof M] extends [never]
+  ? never
+  : IsUnion<keyof M> extends true
+    ? Extract<keyof M, number | `${number}` | "__proto__"> extends never
+      ? M
+      : never
+    : never;
 type IsUnion<T, All = T> = T extends unknown ? ([All] extends [T] ? false : true) : never;
 /** The return value that goes on with the run in a fresh segment with the same run id. Only `ctx.newSegment` makes
  * it. */
@@ -5170,7 +5177,7 @@ export type CheckProblemCode =
   | "NAME_TEXT_INVALID"
   | "ERROR_DATA_MEMBER_RESERVED"
   | "ENDED_NODE_REQUIRED_BY_END_JOIN"
-  | "WAIT_TARGET_NOT_NAMED" | "WAIT_MEMBER_NAME_NOT_LITERAL" | "WAIT_MEMBER_NAME_EMPTY"
+  | "WAIT_TARGET_NOT_NAMED" | "WAIT_MEMBER_NAME_NOT_LITERAL" | "WAIT_MEMBER_NAME_EMPTY" | "WAIT_MEMBER_NAME_NOT_IDENTIFIER"
   | "STOP_REQUEST_NOT_READ";
 
 /** What a problem or a finding of `Horsies.create`, `check` or `ops.checkLive` is about (a task, a workflow version, a

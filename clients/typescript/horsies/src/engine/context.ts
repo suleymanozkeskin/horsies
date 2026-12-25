@@ -1,6 +1,7 @@
 // Durable workflow runtime context (`WorkflowContext`), `ChangeOf` wait-member
 // builders, and `HorsiesSuspendSignal` internal control-flow exception.
 
+import { isMemberName } from "../check/member_names.ts";
 import { BuiltInCode } from "../_catalog/catalog.ts";
 import { BATCH_ITEM_MAXIMUM, STORED_VALUE_MAXIMUM } from "../_catalog/defaults.ts";
 import { callFieldOfWire } from "./call_field.ts";
@@ -2147,6 +2148,9 @@ type Dispatched<T> = { readonly answered: true; readonly answer: T } | { readonl
  * registered limit holds, as for a queued step. A smaller number here would be a second limit that no app declared. */
 const STEP_VALUE_LIMIT = STORED_VALUE_MAXIMUM;
 
+/** The most named members of one `waitFirst`: the surface of the call in the three clients. */
+const NAMED_MEMBER_MAXIMUM = 8;
+
 /** What `wait` and `waitFirst` do with a member that has not finished when the call names nothing: it goes on. */
 const DEFAULT_UNFINISHED: Unfinished = "LET_RUN";
 
@@ -3320,12 +3324,21 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     const listed: WaitMember<unknown>[] = Object.values(members);
 
     // The type refuses one name; a program with no type check can give it, or none.
-    if (names.length < 2) {
-      throw new HorsiesDefect("ctx.waitFirst", `waitFirst takes 2 to 8 named members, not ${names.length}; one member is \`wait\``);
+    const prototype: unknown = Object.getPrototypeOf(members);
+
+    // `{ __proto__: member }` sets the prototype: the member is not among the keys.
+    if (prototype !== Object.prototype && prototype !== null) {
+      throw new HorsiesDefect("ctx.waitFirst", "the members of waitFirst are not a plain object; `__proto__` is no member name");
     }
 
-    if (names.includes("")) {
-      throw new HorsiesDefect("ctx.waitFirst", "a member name of waitFirst is empty");
+    if (names.length < 2 || names.length > NAMED_MEMBER_MAXIMUM) {
+      throw new HorsiesDefect("ctx.waitFirst", `waitFirst takes 2 to ${NAMED_MEMBER_MAXIMUM} named members, not ${names.length}; one member is \`wait\`, a longer list is \`waitFirstList\``);
+    }
+
+    const misnamed = names.find((name) => !isMemberName(name));
+
+    if (misnamed !== undefined) {
+      throw new HorsiesDefect("ctx.waitFirst", `${JSON.stringify(misnamed)} is no member name: a name is an identifier, and not __proto__`);
     }
 
     const ans = await this.#waitFirstAt(listed, options);

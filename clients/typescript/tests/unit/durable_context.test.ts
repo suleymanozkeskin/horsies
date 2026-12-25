@@ -277,6 +277,26 @@ describe("waitFirst answers name their member", () => {
     assert.equal(answerFieldsOf(second)["kind"], "END_REQUESTED");
   });
 
+  it("fewer than 2 members, more than 8, and a name that is no identifier are defects before any call", async () => {
+    // A program with no type check reaches the run-time refusals.
+    const ctx = contextAnswering() as unknown as { waitFirst(members: object, options: object): Promise<unknown> };
+    const arrival = EndRequest.arrival();
+    const nine = Object.fromEntries(["a", "b", "c", "d", "e", "f", "g", "h", "i"].map((name) => [name, arrival]));
+
+    for (const members of [
+      {},
+      { only: arrival },
+      nine,
+      { 1: arrival, b: arrival },
+      { "a-b": arrival, b: arrival },
+      { "": arrival, b: arrival },
+      { __proto__: arrival, b: arrival, c: arrival },
+      { ["__proto__"]: arrival, b: arrival },
+    ]) {
+      await assert.rejects(ctx.waitFirst(members, { until: Duration.seconds(1) }), HorsiesDefect, JSON.stringify(Object.keys(members)));
+    }
+  });
+
   it("the bound reached gives TIME_REACHED", async () => {
     const ctx = contextAnswering({ answer: { kind: "time_reached", reached_at: ENDED_AT_MICROS } });
     const answer = await ctx.wait(EndRequest.arrival(), { until: Duration.seconds(1) });

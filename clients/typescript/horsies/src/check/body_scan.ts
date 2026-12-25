@@ -10,6 +10,7 @@
 // What it cannot see passes with no warning (a rule of the check). A body that it cannot read is
 // an `UNREADABLE` outcome, never a pass.
 
+import { isMemberName } from "./member_names.ts";
 import {
   BODY_SCAN_DEPTH_MAXIMUM,
   BODY_SCAN_SOURCE_MAXIMUM_BYTES,
@@ -116,7 +117,6 @@ export type AskedPatch =
 /** The context methods that read another run. */
 const OBSERVING_METHODS: ReadonlySet<string> = new Set(["state", "published"]);
 
-/** A member of `ChangeOf`, which waits for a change of another run: `ChangeOf.end`, `horsies.ChangeOf.published`. */
 /** Whether `members` is an object literal whose keys the source states: no spread and no computed key. */
 function hasFixedMemberNames(members: AstNode | undefined): boolean {
   return (
@@ -125,15 +125,20 @@ function hasFixedMemberNames(members: AstNode | undefined): boolean {
   );
 }
 
-/** Whether a key of the object literal `members` is the empty text. */
-function hasEmptyMemberName(members: AstNode | undefined): boolean {
-  return nodesOf(members === undefined ? undefined : field(members, "properties")).some((property) => {
+/** The names that the keys of the object literal `members` state: of an identifier key and of a literal key. */
+function memberNamesOf(members: AstNode | undefined): readonly string[] {
+  return nodesOf(members === undefined ? undefined : field(members, "properties")).map((property) => {
     const key = field(property, "key");
 
-    return isNode(key) && key.type === "Literal" && field(key, "value") === "";
+    if (!isNode(key)) {
+      return "";
+    }
+
+    return key.type === "Identifier" ? (stringField(key, "name") ?? "") : String(field(key, "value"));
   });
 }
 
+/** A member of `ChangeOf`, which waits for a change of another run: `ChangeOf.end`, `horsies.ChangeOf.published`. */
 const CHANGE_OF_MEMBER = /(?:^|\.)ChangeOf\.\w+$/u;
 
 /** The calls of the first parameter that the core scan facts are made from: the context of a durable body, the builder of a
@@ -150,6 +155,8 @@ export interface BodyCallFacts {
   readonly unnamedWaits: readonly SourcePosition[];
   /** The `ctx.waitFirst` calls with a member under the empty name. */
   readonly emptyNamedWaits: readonly SourcePosition[];
+  /** The `ctx.waitFirst` calls with a member name that is no identifier, or `__proto__`. */
+  readonly misnamedWaits: readonly SourcePosition[];
   /** The calls of a graph builder that make a node with a target. */
   readonly nodeCalls: readonly ContextTargetCall[];
   /** The members of the first parameter that the body names (`stopRequest` of `attempt.stopRequest()`), once each. */
@@ -568,6 +575,7 @@ export function scanBody(input: BodyScanInput, parse: ParseProgram): BodyScanOut
   const nodeCalls: ContextTargetCall[] = [];
   const unnamedWaits: SourcePosition[] = [];
   const emptyNamedWaits: SourcePosition[] = [];
+  const misnamedWaits: SourcePosition[] = [];
   const memberNames = new Set<string>();
   // The parameter that names the context is the declaration, not a use of it.
   const memberObjects = new WeakSet<AstNode>(params.slice(0, 1));
@@ -675,8 +683,10 @@ export function scanBody(input: BodyScanInput, parse: ParseProgram): BodyScanOut
     } else if (method === "waitFirst") {
       if (!hasFixedMemberNames(args[0])) {
         unnamedWaits.push(positionOf(node, parsed.shift));
-      } else if (hasEmptyMemberName(args[0])) {
+      } else if (memberNamesOf(args[0]).includes("")) {
         emptyNamedWaits.push(positionOf(node, parsed.shift));
+      } else if (!memberNamesOf(args[0]).every(isMemberName)) {
+        misnamedWaits.push(positionOf(node, parsed.shift));
       }
     } else if (method === "patchApplies") {
       askedPatches.push(askedPatchOf(args[0]));
@@ -764,7 +774,7 @@ export function scanBody(input: BodyScanInput, parse: ParseProgram): BodyScanOut
   return {
     kind: "SCANNED",
     findings,
-    facts: { stepCalls, inlineStepCalls, sendCalls, askedPatches, observingCalls, nodeCalls, unnamedWaits, emptyNamedWaits, memberNames, contextUse },
+    facts: { stepCalls, inlineStepCalls, sendCalls, askedPatches, observingCalls, nodeCalls, unnamedWaits, emptyNamedWaits, misnamedWaits, memberNames, contextUse },
   };
 }
 
