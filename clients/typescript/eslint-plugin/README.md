@@ -1,7 +1,7 @@
 # @horsies/eslint-plugin
 
-ESLint rules for the horsies TypeScript client. The package has four rules: `horsies/no-dropped-result`, `horsies/no-made-up-fact`, `horsies/no-default-value-on-closed-union` and `horsies/only-defects-thrown`. An app needs the first one. The config
-below turns it on, and also turns on `@typescript-eslint/switch-exhaustiveness-check` of typescript-eslint: a `switch` over a union
+ESLint rules for the horsies TypeScript client. The package has five rules: `horsies/no-dropped-result`, `horsies/implement-return-type`, `horsies/no-made-up-fact`, `horsies/no-default-value-on-closed-union` and `horsies/only-defects-thrown`. An app needs the first two. The config
+below turns them on, and also turns on `@typescript-eslint/switch-exhaustiveness-check` of typescript-eslint: a `switch` over a union
 that misses a member is an error. The version of the package is the version of `horsies`.
 
 ## Install
@@ -39,6 +39,7 @@ export default defineConfig({
   plugins: { horsies, "@typescript-eslint": tseslint.plugin },
   rules: {
     "horsies/no-dropped-result": "error",
+    "horsies/implement-return-type": "error",
     "@typescript-eslint/switch-exhaustiveness-check": "error",
   },
 });
@@ -85,6 +86,18 @@ depth of 3. The settled array of `Promise.allSettled` over outcomes is such a co
 
 `@typescript-eslint/no-floating-promises` refuses a `Promise` that is not awaited, of any type. This rule refuses an
 outcome that is dropped, awaited or not. The two rules can run together.
+
+### `implement-return-type`
+
+The body that `implement` gives to a task, a database step task or a durable function has a written return type.
+
+```ts
+implement(signup, async (ctx, input) => { ... }); // error: no return type
+implement(signup, async (ctx, input): Promise<WorkflowResult<Account, SignupExpired>> => { ... }); // passes
+```
+
+Without the return type, TypeScript infers it. A declared error that a step gets later is then reported on the
+`implement` line, not on the `return` that has it. A graph body is an object, and the rule does not look at it.
 
 ### `no-made-up-fact`
 

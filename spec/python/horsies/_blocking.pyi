@@ -69,8 +69,8 @@ from ._runs import (
     AnyDurableRunRef, AnyRunRef, AnyTaskRunRef, AnyWorkflowRunRef, CancelScope, ChangeToken, CreatedByNoRun,
     DurableFunctionStepReadEnd, DurableRunRef, FeedEvent, FeedPosition, FeedStart, GraphRunRef, GraphStepReadEnd,
     LimitPlace, Origin, OutputPosition, PageCursor, QuarantineId, RanOnTestRuntime, RunningSteps,
-    SignalAwaitingReply, SignalSent, SignalWaitStepReadEnd, StepState, TaskRunId, TaskRunRef, TaskRunFacts,
-    TaskRunStateCode, TraceLink, WorkerId, WorkflowRunId, WorkflowRunFacts, WorkflowRunStateCode,
+    SignalAwaitingReply, SignalSent, SignalWaitStepReadEnd, StepState, TaskRunFacts, TaskRunId, TaskRunRef,
+    TaskRunStateCode, TraceLink, WorkerId, WorkflowRunFacts, WorkflowRunId, WorkflowRunStateCode,
 )
 
 class DbConnection(Protocol):
@@ -1060,7 +1060,8 @@ class WorkflowContext:
     @overload
     def run_child[In, T, E](
         self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None = None,
-        end_hooks: Sequence[EndHook] = (), among: Sequence[DurableFunction[In, T, E]] | None = None,
+        priority: int | None = None, end_hooks: Sequence[EndHook] = (),
+        among: Sequence[DurableFunction[In, T, E]] | None = None,
     ) -> ChildOutcome[T, E]:
         """Starts a child run and waits for its end (nesting depth at most 32).
 
@@ -1068,19 +1069,19 @@ class WorkflowContext:
         the list quarantines the run with `STEP_NOT_IN_DEFINITIONS`."""
     @overload
     def run_child[In, T](
-        self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None = None, end_hooks: Sequence[EndHook] = (),
-        among: Sequence[Graph[In, T]] | None = None,
+        self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None = None, priority: int | None = None,
+        end_hooks: Sequence[EndHook] = (), among: Sequence[Graph[In, T]] | None = None,
     ) -> GraphChildOutcome[T]: ...
     @overload
     def start_child[In, T, E](
         self, workflow: DurableFunction[In, T, E], input: In, *, when_parent_ends: ChildAtParentEnd,
-        deadline: timedelta | None = None, end_hooks: Sequence[EndHook] = (),
+        deadline: timedelta | None = None, priority: int | None = None, end_hooks: Sequence[EndHook] = (),
         among: Sequence[DurableFunction[In, T, E]] | None = None,
     ) -> ChildPending[ChildOutcome[T, E], DurableRunRef[In, T, E]]: ...
     @overload
     def start_child[In, T](
         self, workflow: Graph[In, T], input: In, *, when_parent_ends: ChildAtParentEnd,
-        deadline: timedelta | None = None, end_hooks: Sequence[EndHook] = (),
+        deadline: timedelta | None = None, priority: int | None = None, end_hooks: Sequence[EndHook] = (),
         among: Sequence[Graph[In, T]] | None = None,
     ) -> ChildPending[GraphChildOutcome[T], GraphRunRef[In, T]]: ...
     def send[In, T, E](

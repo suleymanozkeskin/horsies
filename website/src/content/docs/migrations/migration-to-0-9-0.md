@@ -242,7 +242,8 @@ The model changes above apply to TypeScript too. The names of the TypeScript cli
 | `app.monitoring.*`, `app.pingDatabase()`, `app.pingWorkers()` | `app.ops.health()`, `app.ops.listRuns(...)`, `app.state(run)` |
 | `app.onEvent("AttemptEnded", ...)` | `app.ops.onNotice(handler)`, and `app.feed` |
 | `tracing: { kind: "otelTracing" }`, `logFormat: { kind: "jsonLogs" }` | `telemetry: { otlpTraceEndpoint, logs: "JSON" }` |
-| `configureLogging({ levels, sink })`, `--log-level` | No 0.9.0 form. The levels that a process writes are on [Logs](/horsies/observability/logs/#the-lines-of-the-worker). |
+| `configureLogging({ levels, sink })` | `configureLogging({ levels, sink })`. The kinds of a sink are `"STDERR"` and `"FUNCTION"`, and the kinds of a record are in capitals. `record.time` is an `Instant`. |
+| `--log-level` | No 0.9.0 form. Set the threshold with `configureLogging` where your program loads. |
 | `TaskRuntime` of a test | `TestRuntime` |
 | `CoreError`, `CoreDefect` and their classes | `HorsiesDefect` |
 

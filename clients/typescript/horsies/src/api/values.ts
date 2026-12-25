@@ -173,6 +173,7 @@ import { defineDatabaseStepTask as engine_defineDatabaseStepTask } from "../engi
 import { defineDurableFunction as engine_defineDurableFunction } from "../engine/definitions.ts";
 import { defineGraph as engine_defineGraph } from "../engine/definitions.ts";
 import { implement as engine_implement } from "../engine/definitions.ts";
+import { configureLogging as engine_configureLogging } from "../engine/logging.ts";
 import { SchedulePattern as engine_SchedulePattern } from "../engine/definitions.ts";
 import { Schedule as engine_Schedule } from "../engine/definitions.ts";
 import { ScheduleSet as engine_ScheduleSet } from "../engine/definitions.ts";
@@ -271,6 +272,7 @@ export const defineGraph: T.defineGraphApi = engine_defineGraph;
 /** Gives a definition its body: `(attempt, input)` for a task, `(tx, input)` for a database step task, `(ctx, input)`
  * for a durable function, and `{ checkInputs, build(g, input) }` for a graph. */
 export const implement: T.implementApi = engine_implement;
+export const configureLogging: T.configureLoggingApi = engine_configureLogging;
 export const SchedulePattern: T.SchedulePatternApi = engine_SchedulePattern;
 export const Schedule: T.ScheduleApi = engine_Schedule;
 export const ScheduleSet: T.ScheduleSetApi = engine_ScheduleSet;

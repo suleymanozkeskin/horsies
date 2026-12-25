@@ -5,7 +5,7 @@
 //! Python's default root level. The subscriber reads the snapshot on any
 //! thread; a change applies to the records of later events.
 
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use napi_derive::napi;
 
@@ -122,12 +122,31 @@ pub const DEFAULT_THRESHOLD: LogThreshold = LogThreshold::Warning;
 /// The threshold of each logger.
 pub struct LevelSnapshot {
     thresholds: [AtomicU8; LoggerName::COUNT],
+    /// Whether the program set the thresholds. A default of a process role
+    /// does not change thresholds that the program set.
+    chosen_by_program: AtomicBool,
 }
 
 impl LevelSnapshot {
     pub const fn new() -> Self {
         Self {
             thresholds: [const { AtomicU8::new(DEFAULT_THRESHOLD.number()) }; LoggerName::COUNT],
+            chosen_by_program: AtomicBool::new(false),
+        }
+    }
+
+    /// Set the thresholds that the program chose: they stay under every later
+    /// [`Self::store_default`].
+    pub fn store_chosen(&self, default: LogThreshold, named: &[(LoggerName, LogThreshold)]) {
+        self.chosen_by_program.store(true, Ordering::Relaxed);
+        self.store_all(default, named);
+    }
+
+    /// Set every logger to the default of a process role (a worker, a worker
+    /// child), unless the program set the thresholds.
+    pub fn store_default(&self, default: LogThreshold) {
+        if !self.chosen_by_program.load(Ordering::Relaxed) {
+            self.store_all(default, &[]);
         }
     }
 
@@ -184,7 +203,17 @@ pub fn set_log_levels(levels: LogLevelsArg) -> Envelope<()> {
             .into_iter()
             .map(|named| (named.logger, named.level))
             .collect();
-        LEVELS.store_all(default_level, &named);
+        LEVELS.store_chosen(default_level, &named);
+        Envelope::Value(())
+    })
+}
+
+/// Set every logger to `level`, the default of the role of this process,
+/// unless `set_log_levels` ran in it. Starts nothing.
+#[napi(ts_return_type = "NativeEnvelope<undefined>")]
+pub fn set_default_log_level(level: LogThreshold) -> Envelope<()> {
+    sync_call("set_default_log_level", move || {
+        LEVELS.store_default(level);
         Envelope::Value(())
     })
 }
@@ -192,6 +221,22 @@ pub fn set_log_levels(levels: LogLevelsArg) -> Envelope<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_role_default_applies_when_the_program_set_no_threshold() {
+        let levels = LevelSnapshot::new();
+        levels.store_default(LogThreshold::Info);
+        assert!(levels.enabled(LoggerName::Worker, RecordLevel::Info));
+    }
+
+    #[test]
+    fn a_role_default_keeps_the_thresholds_of_the_program() {
+        let levels = LevelSnapshot::new();
+        levels.store_chosen(LogThreshold::Error, &[]);
+        levels.store_default(LogThreshold::Info);
+        assert!(!levels.enabled(LoggerName::Worker, RecordLevel::Info));
+        assert!(levels.enabled(LoggerName::Worker, RecordLevel::Error));
+    }
 
     #[test]
     fn the_default_forwards_warning_and_above() {
