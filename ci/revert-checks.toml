@@ -808,29 +808,56 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
-id = "the-insert-of-a-step-task-run-reads-the-leaf-of-the-run"
+id = "the-insert-of-a-step-task-run-reads-no-row-of-the-run"
 file = "core/src/workflow_engine/durable/frontier.rs"
-find = "NULL, NULL, NULL, NULL, (SELECT r.run_trace_id FROM horsies.{run_leaf} r WHERE r.id = $2 AND"
-replace = "NULL, NULL, NULL, NULL, (SELECT r.run_trace_id FROM horsies.horsies_workflow_runs r WHERE r.id = $2 AND"
+find = "NULL, NULL, NULL, NULL, $17,"
+replace = "NULL, NULL, NULL, NULL, (SELECT r.run_trace_id FROM horsies.horsies_workflow_runs r WHERE r.id = $2 AND r.retention_class_id = $13),"
 command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::run_leaf_plan_tests::the_plans_run_in_a_process_of_their_own --exact'
 expect = "fail"
 timeout_minutes = 45
 
 [[check]]
-id = "the-insert-of-a-child-run-reads-the-leaf-of-its-parent-run"
+id = "the-insert-of-a-child-run-reads-no-row-of-its-parent-run"
 file = "core/src/workflow_engine/durable/frontier.rs"
-find = "NULL, NULL, NULL, (SELECT r.run_trace_id FROM horsies.{parent_run_leaf} r WHERE r.id = $3 AND"
-replace = "NULL, NULL, NULL, (SELECT r.run_trace_id FROM horsies.horsies_workflow_runs r WHERE r.id = $3 AND"
+find = "NULL, NULL, NULL, $20,"
+replace = "NULL, NULL, NULL, (SELECT r.run_trace_id FROM horsies.horsies_workflow_runs r WHERE r.id = $3 AND r.retention_class_id = $16),"
 command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::run_leaf_plan_tests::the_plans_run_in_a_process_of_their_own --exact'
 expect = "fail"
 timeout_minutes = 45
 
 [[check]]
-id = "the-insert-of-the-task-runs-of-a-batch-reads-the-leaf-of-the-run"
+id = "the-insert-of-the-task-runs-of-a-batch-reads-no-row-of-the-run"
 file = "core/src/workflow_engine/durable/frontier/step_batch_rows.rs"
-find = "CROSS JOIN (SELECT w.run_trace_id FROM horsies.{run_leaf} w"
-replace = "CROSS JOIN (SELECT w.run_trace_id FROM horsies.horsies_workflow_runs w"
+find = "NULL, NULL, NULL, NULL, $17,"
+replace = "NULL, NULL, NULL, NULL, (SELECT w.run_trace_id FROM horsies.horsies_workflow_runs w WHERE w.id = $1 AND w.retention_class_id = $2),"
 command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::run_leaf_plan_tests::the_plans_run_in_a_process_of_their_own --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-task-run-of-a-queued-step-has-the-trace-of-its-run"
+file = "core/src/workflow_engine/durable/frontier.rs"
+find = "NULL, NULL, NULL, NULL, $17,"
+replace = "NULL, NULL, NULL, NULL, $1,"
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::trace_of_the_run_tests::the_rows_that_a_step_call_starts_have_the_trace_of_the_run --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-child-run-has-the-trace-of-its-parent-run"
+file = "core/src/workflow_engine/durable/frontier.rs"
+find = "NULL, NULL, NULL, $20,"
+replace = "NULL, NULL, NULL, $1,"
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::trace_of_the_run_tests::the_rows_that_a_step_call_starts_have_the_trace_of_the_run --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-task-runs-of-a-batch-have-the-trace-of-their-run"
+file = "core/src/workflow_engine/durable/frontier/step_batch_rows.rs"
+find = "NULL, NULL, NULL, NULL, $17,"
+replace = "NULL, NULL, NULL, NULL, u.id,"
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::trace_of_the_run_tests::the_rows_that_a_step_call_starts_have_the_trace_of_the_run --exact'
 expect = "fail"
 timeout_minutes = 45
 
