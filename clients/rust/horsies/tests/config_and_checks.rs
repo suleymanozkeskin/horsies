@@ -1,8 +1,7 @@
 //! Offline tests for configuration compilation, definitions, static checks,
 //! run limits, schedules, and graph shape validation.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use chrono_tz::Tz;
