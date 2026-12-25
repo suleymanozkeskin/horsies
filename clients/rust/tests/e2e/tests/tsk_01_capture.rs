@@ -10,7 +10,9 @@ use horsies::{
     PublishedAnswer, Reason, ReasonCode, RunEndKind, SendOutcome, TaskRunState, WaitAnswer,
     WaitError,
 };
-use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
+use horsies_e2e::harness::{
+    Scenario, live_worker_id, producer, serving_worker_id, wait_until, when_range_open,
+};
 use horsies_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger};
 use horsies_e2e::invariants::{self, BodyKey, body_key, effect_set};
 use horsies_e2e::ledger;
@@ -195,8 +197,8 @@ async fn scenario(mode: Mode) {
     let first_pid = scenario.workers.pid(first);
     let second_pid = scenario.workers.pid(second);
     let app = producer(program::definitions(mode), &url).expect("the producer");
-    let _first_id = live_worker_id(&app, first_pid).await;
-    let _second_id = live_worker_id(&app, second_pid).await;
+    let _first_id = serving_worker_id(&app, first_pid).await;
+    let _second_id = serving_worker_id(&app, second_pid).await;
 
     let send_capture = async |case: &str, deadline: Option<Deadline>| {
         let call = program::capture_call(

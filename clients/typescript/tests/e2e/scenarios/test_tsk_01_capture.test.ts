@@ -478,7 +478,7 @@ describe("TSK-01 capture retries back off and stop at deadlines with output and 
 
         await harness.openApp(prog.definitions, url, async (app) => {
           for (const worker of started) {
-            await harness.liveWorkerId(app, worker.pid);
+            await harness.servingWorkerId(app, worker.pid);
           }
 
           await runCapture(app, prog, url);

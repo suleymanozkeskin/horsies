@@ -58,8 +58,8 @@ export const EVERY_ATTEMPT_START_BY = Duration.seconds(3);
  * claimed at the next claim poll, up to `CLAIM_POLL_INTERVAL` of 5 s later, so a deadline that blocks a later attempt of
  * `capture` would depend on that poll.) */
 export const FIRST_ATTEMPT_START_BY = Duration.seconds(1);
-/** `outlives`: its attempt has time to begin while the child processes of the workers still start, and its body lasts longer
- * than this deadline. */
+
+/** `outlives`: its attempt has time to wait for one of the few seats, and its body lasts longer than this deadline. */
 export const OUTLIVES_START_BY = Duration.seconds(5);
 export const OUTLIVES_FOR = Duration.seconds(6);
 export const SLOW_FOR = Duration.seconds(3);

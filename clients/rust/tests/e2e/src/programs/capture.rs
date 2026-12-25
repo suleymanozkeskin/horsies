@@ -33,8 +33,7 @@ pub const RECOVERS_ON: u32 = 3;
 pub const WIDE_RETRY_BASE: Duration = Duration::from_secs(4);
 pub const EVERY_ATTEMPT_START_BY: Duration = Duration::from_secs(3);
 pub const FIRST_ATTEMPT_START_BY: Duration = Duration::from_secs(1);
-/// `outlives`: its attempt has time to begin while the child processes of the workers still start, and its body lasts longer
-/// than this deadline.
+/// `outlives`: its attempt has time to wait for one of the few seats, and its body lasts longer than this deadline.
 pub const OUTLIVES_START_BY: Duration = Duration::from_secs(5);
 pub const OUTLIVES_FOR: Duration = Duration::from_secs(6);
 pub const SLOW_FOR: Duration = Duration::from_secs(3);

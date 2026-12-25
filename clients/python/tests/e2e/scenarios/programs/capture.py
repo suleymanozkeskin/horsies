@@ -46,8 +46,7 @@ claimed at the next claim poll, up to `CLAIM_POLL_INTERVAL` of 5 s later, so a d
 `capture` would depend on that poll.)"""
 FIRST_ATTEMPT_START_BY: Final = timedelta(seconds=1)
 OUTLIVES_START_BY: Final = timedelta(seconds=5)
-"""`outlives`: its attempt has time to begin while the child processes of the workers still start, and its body lasts longer
-than this deadline."""
+"""`outlives`: its attempt has time to wait for one of the few seats, and its body lasts longer than this deadline."""
 OUTLIVES_FOR: Final = timedelta(seconds=6)
 SLOW_FOR: Final = timedelta(seconds=3)
 BODY_TIMEOUT_LONG: Final = timedelta(seconds=30)
