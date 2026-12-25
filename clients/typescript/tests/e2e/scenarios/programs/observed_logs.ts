@@ -22,8 +22,6 @@ import {
   type Worker,
 } from "../../../../horsies/src/index.ts";
 
-import { getAddon, unwrapSync } from "../../../../horsies/src/engine/bridge.ts";
-import type { NativeEnvelope } from "../../../../horsies/src/native/call/envelope.ts";
 import {
   BEAT_INTERVAL,
   CLAIM_LEASE,
@@ -34,26 +32,6 @@ import {
   scenarioDefinitions,
   type WorkerProfileOptions,
 } from "./common.ts";
-
-interface LogLevelsAddon {
-  setLogLevels(levels: {
-    readonly defaultLevel: "INFO";
-    readonly loggers: readonly [];
-  }): NativeEnvelope<undefined>;
-}
-
-/** Raise the process log threshold to INFO, as the Python scenario raises its root logger level. */
-export function enableInfoLogs(): void {
-  const addon = getAddon() as Partial<LogLevelsAddon>;
-
-  if (addon.setLogLevels === undefined) {
-    throw new Error("the addon has no setLogLevels");
-  }
-
-  const setLogLevels = addon.setLogLevels.bind(addon);
-
-  unwrapSync("setLogLevels", () => setLogLevels({ defaultLevel: "INFO", loggers: [] }));
-}
 
 export const STEP_TIMEOUT = Duration.seconds(1);
 export const SLOW_SLEEP = Duration.seconds(5);
