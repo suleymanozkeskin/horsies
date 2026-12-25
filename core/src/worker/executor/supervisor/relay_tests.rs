@@ -24,8 +24,8 @@ use uuid::Uuid;
 
 use super::channel::{frame_that_fits, ReplyBound};
 use super::relay::{
-    Accepted, Admissions, AdmittedRun, AttemptCallFuture, AttemptCalls, AttemptRoute, ChannelRelay,
-    RelayEnd, RelayViolation, ReplyLine, ReplyNotSent,
+    Accepted, Admissions, AttemptCallFuture, AttemptCalls, AttemptRoute, ChannelRelay, RelayEnd,
+    RelayViolation, ReplyLine, ReplyNotSent,
 };
 use crate::core::lifecycle::AttemptFence;
 use crate::operations::wire::{WireCall, WireReply};
@@ -48,7 +48,7 @@ fn answer() -> AttemptReply {
 /// A runner that records the attempt of each call and holds each call until
 /// the test gives it a place.
 struct GatedRunner {
-    seen: Mutex<Vec<AdmittedRun>>,
+    seen: Mutex<Vec<QueuedAttempt>>,
     gate: Semaphore,
     started: AtomicUsize,
 }
@@ -74,7 +74,7 @@ impl GatedRunner {
 impl AttemptCalls for GatedRunner {
     fn run(
         &self,
-        run: AdmittedRun,
+        run: QueuedAttempt,
         _call: WireCall,
         _run_ended: CancellationToken,
     ) -> AttemptCallFuture<'_> {
@@ -129,13 +129,11 @@ impl ReplyLine for RecordedLine {
 
 /// The run of the task `task`: its attempt 2, as the step 4 of the workflow
 /// run `task + 2000`.
-fn admitted_run(task: u128) -> AdmittedRun {
-    AdmittedRun {
-        attempt: QueuedAttempt {
-            fence: AttemptFence::new(Uuid::from_u128(task), 11, 3, 2).expect("a fence"),
-            tree_root: crate::core::value_codec::CodecRoot::task_run(Uuid::from_u128(task + 1000)),
-            output_limit: crate::core::task::OutputLimit::Unlimited,
-        },
+fn admitted_run(task: u128) -> QueuedAttempt {
+    QueuedAttempt {
+        fence: AttemptFence::new(Uuid::from_u128(task), 11, 3, 2).expect("a fence"),
+        tree_root: crate::core::value_codec::CodecRoot::task_run(Uuid::from_u128(task + 1000)),
+        output_limit: crate::core::task::OutputLimit::Unlimited,
         step: LoggedStep::Step {
             workflow_run_id: Uuid::from_u128(task + 2000),
             step_seq: 4,
@@ -519,7 +517,7 @@ struct RunEndedFirstRunner;
 impl AttemptCalls for RunEndedFirstRunner {
     fn run(
         &self,
-        _run: AdmittedRun,
+        _run: QueuedAttempt,
         _call: WireCall,
         _run_ended: CancellationToken,
     ) -> AttemptCallFuture<'_> {
@@ -572,7 +570,7 @@ struct PanickingRunner;
 impl AttemptCalls for PanickingRunner {
     fn run(
         &self,
-        _run: AdmittedRun,
+        _run: QueuedAttempt,
         _call: WireCall,
         _run_ended: CancellationToken,
     ) -> AttemptCallFuture<'_> {

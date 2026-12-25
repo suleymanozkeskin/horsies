@@ -412,8 +412,8 @@ async fn a_write_after_a_known_cut_asks_no_database_and_records_nothing() {
 }
 
 /// PostgreSQL adds no block to a full table (`54000`). A trigger on the output table gives that
-/// error here. The body gets no defect and goes on, one error names the table, and the next write
-/// asks no database.
+/// error here. The body gets no defect and goes on, one error names the table and the step of the
+/// attempt, and the next write asks no database.
 #[tokio::test]
 async fn a_write_to_a_full_table_ends_the_output_of_the_attempt_and_the_body_goes_on() {
     let attempt = started_attempt("out-full-table", plain_codec()).await;
@@ -431,20 +431,37 @@ async fn a_write_to_a_full_table_ends_the_output_of_the_attempt_and_the_body_goe
         let pools = attempt.connected.open_pools().expect("the pools are open");
         pools.main().statements_sent()
     };
+    let workflow_run_id = uuid::Uuid::from_u128(7);
+    let mut origin = crate::operations::QueuedAttempt::of_own_root(attempt.fence);
+    origin.step = crate::telemetry::logged_step::LoggedStep::Step {
+        workflow_run_id,
+        step_seq: 4,
+    };
+    let handle = AttemptHandle::direct(
+        CallOrigin::Attempt(origin),
+        Arc::clone(&attempt.connected),
+        FaultSeam::Production,
+    );
     let capture = crate::test_support::LogCapture::new();
     let _capturing = capture.set_default();
 
     for (bytes, asks_the_database) in [(b"first".as_slice(), true), (b"second".as_slice(), false)] {
         let before = sent();
-        let answer = attempt.handle().run(write(&attempt, bytes)).await;
+        let answer = handle.run(write(&attempt, bytes)).await;
         answer.expect("the body goes on");
         assert_eq!(sent() > before, asks_the_database, "{bytes:?}");
     }
 
     let events = capture.events();
-    let errors = events
+    let errors: Vec<_> = events
         .iter()
-        .filter(|event| event.field("cause") == Some("54000"));
-    assert_eq!(errors.count(), 1, "one error for the attempt");
+        .filter(|event| event.field("cause") == Some("54000"))
+        .collect();
+    assert_eq!(errors.len(), 1, "one error for the attempt");
+    assert_eq!(
+        errors[0].field("workflow_run_id"),
+        Some(workflow_run_id.to_string().as_str())
+    );
+    assert_eq!(errors[0].field("step_seq"), Some("4"));
     assert!(stored_chunks(&attempt).await.is_empty());
 }

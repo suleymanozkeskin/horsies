@@ -79,6 +79,7 @@ async fn attempt_in_a_tree() -> (StartedAttempt, AttemptHandle) {
             fence: attempt.fence,
             tree_root: tree_root(),
             output_limit: crate::core::task::OutputLimit::Unlimited,
+            step: crate::telemetry::logged_step::LoggedStep::NotAStep,
         }),
         connected,
         FaultSeam::Production,
