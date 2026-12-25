@@ -176,8 +176,10 @@ jobs:
           rustup toolchain install
           rustfmt --version
 
-      - name: Run unit tests
-        run: uv run --no-sync pytest clients/python/tests/unit/ -v --tb=short
+      # tests/typing: strict pyright on the specification and on the client, and
+      # the two forms of the client method by method. It needs no database.
+      - name: Run unit and typing tests
+        run: uv run --no-sync pytest clients/python/tests/unit/ clients/python/tests/typing/ -v --tb=short
 
       # The unit tests of crossclient/: the package root with the client of
       # this checkout, and the perf harness with the released client that it is
