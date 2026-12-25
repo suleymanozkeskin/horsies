@@ -29,8 +29,8 @@ export class ToolDefect extends HorsiesDefect {
   }
 }
 
-/** The exit code of a command of the tool: 0 passed, 1 failed, 2 usage. */
-export type CommandExitCode = 0 | 1 | 2;
+/** The exit code of a command of the tool: 0 passed, 1 failed, 64 the arguments are wrong. */
+export type CommandExitCode = 0 | 1 | 64;
 
 /** Whether `value` is a `string`. Pure. */
 export function isString(value: unknown): value is string {

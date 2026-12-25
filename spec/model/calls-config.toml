@@ -10,7 +10,7 @@ family = "work_or_fail"
 blocking = true
 inputs = [
   { name = "definitions", type = "Definitions" }, { name = "database", type = "Database" },
-  { name = "worker", type = "Worker", default = "none (sender only)" }, { name = "scheduler", type = "Scheduler", default = "Scheduler() when the definitions have a code schedule, none otherwise" },
+  { name = "worker", type = "Worker", default = "none (sender only)" }, { name = "scheduler", type = "Scheduler", default = "none" },
   { name = "app_databases", type = "list of AppDatabase", default = "none", bound = "0..64" },
   { name = "telemetry", type = "Telemetry", default = "text logs, no metrics, no traces" },
   { name = "value_codec", type = "ValueCodec", default = "none" },
@@ -61,7 +61,7 @@ name = "create_and_run"
 family = "value"
 languages = ["rust"]
 inputs = [{ name = "definitions", type = "Definitions" }, { name = "config", type = "Config" }]
-returns = "std::process::ExitCode: creates the client and runs the command as cli.run; a refused create is an answer of the command (check exits 2, worker exits 1)"
+returns = "std::process::ExitCode: creates the client and runs the command as cli.run; a refused create is an answer of the command (check exits 8, worker exits 1)"
 note = "The commands of Python and TypeScript load the app themselves, so a refused app is an answer of the command there too."
 
 [[call]]

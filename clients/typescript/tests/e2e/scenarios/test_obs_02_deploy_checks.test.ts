@@ -34,12 +34,12 @@ const CLI_BOUND_MS = 60_000;
  * phases (one connect attempt waits at most 10 s). */
 const END_BOUND = H.Duration.seconds(60);
 const EXIT_OK = 0;
-const EXIT_FINDINGS = 1;
-const EXIT_REFUSED = 2;
-const EXIT_TRANSIENT = 3;
-const EXIT_IMPORT_ERROR = 5;
+const EXIT_TRANSIENT = 4;
+const EXIT_IMPORT_ERROR = 6;
+const EXIT_FINDINGS = 7;
+const EXIT_PROBLEMS = 8;
 
-/** The exit codes of `horsies check`: none, findings only, a problem, a transient fault, and an app module that raised. */
+/** The exit codes of `horsies check`: none, a transient fault, an app module that raised, findings only, and a problem. */
 const UNREACHABLE_URL = "postgresql://postgres:unused@127.0.0.1:1/horsies";
 
 /** A URL whose port has no server (port 1); it holds a password, so the connect reads no password source. */
@@ -128,7 +128,7 @@ function routeProblems(checked: H.CheckLiveOutcome): Map<string, H.ConfigProblem
 
 function expectedExit(server: readonly Problem[]): number {
   if (server.some((problem) => problem[1] === "PROBLEM")) {
-    return EXIT_REFUSED;
+    return EXIT_PROBLEMS;
   }
 
   return server.length > 0 ? EXIT_FINDINGS : EXIT_OK;
@@ -191,8 +191,8 @@ test("obs_02_check_live_names_what_a_deploy_would_break_and_the_command_exits_by
           ["REFERENCED_TASK_REMOVED", "PROBLEM", helpersH.must(permit.lookup, "missing lookup").name, waitsOn],
         ]);
 
-        // The command: the exit code says the worst kind of problem (none 0, findings 1, problems 2) and the lines name
-        // each problem. The build that drops the version exits 2 and prints the four problems of the program.
+        // The command: the exit code says the worst kind of problem (none 0, findings 7, problems 8) and the lines name
+        // each problem. The build that drops the version exits 8 and prints the four problems of the program.
         const sameRun = runCheck(url, PERMIT_BUILD);
 
         assert.equal(sameRun.status, expectedExit(baseline), `${String(sameRun.status)}: ${sameRun.stderr}`);
@@ -200,7 +200,7 @@ test("obs_02_check_live_names_what_a_deploy_would_break_and_the_command_exits_by
 
         const dropRun = runCheck(url, NOTICE_BUILD);
 
-        assert.equal(dropRun.status, EXIT_REFUSED, `${String(dropRun.status)}: ${dropRun.stderr}`);
+        assert.equal(dropRun.status, EXIT_PROBLEMS, `${String(dropRun.status)}: ${dropRun.stderr}`);
 
         for (const [code, , subject, detail] of removed) {
           assert.ok(
@@ -209,8 +209,8 @@ test("obs_02_check_live_names_what_a_deploy_would_break_and_the_command_exits_by
           );
         }
 
-        // A URL that the configuration refuses never reaches the database: the app module raises (exit 5) and the
-        // message names the cause. A port with no server is a transient fault of the connect (exit 3).
+        // A URL that the configuration refuses never reaches the database: the app module raises (exit 6) and the
+        // message names the cause. A port with no server is a transient fault of the connect (exit 4).
         const scheme = runCheck("postgresql+psycopg://postgres@127.0.0.1:55433/postgres", PERMIT_BUILD);
 
         assert.equal(scheme.status, EXIT_IMPORT_ERROR, scheme.stderr);
