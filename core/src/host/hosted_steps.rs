@@ -291,10 +291,11 @@ async fn run_task_body(
             let scope_attempt = crate::worker::executor::child_host::run_task_attempt().ok();
             let scope_cancel = crate::worker::executor::child_host::run_cancel_signal().ok();
             let held = hold_blocking_body()?;
+            let runtime = tokio::runtime::Handle::current();
             let joined = tokio::task::spawn_blocking(move || {
                 // Ends with the body, also when the body panics.
                 let _held = held;
-                let run = move || with_blocking_attempt(attempt, || task.execute(&input));
+                let run = move || with_blocking_attempt(attempt, runtime, || task.execute(&input));
                 match (scope_attempt, scope_cancel) {
                     (Some(run_attempt), Some(cancel)) => {
                         crate::worker::executor::child_host::with_blocking_inline_step_scope(

@@ -6,8 +6,9 @@
 //!   that holds its own outbox names its objects by the entry name.
 //! - An app declares at most [`MAX_APP_DATABASES`] entries.
 //! - [`AppDatabaseLocation::SameAsHorsiesDatabase`] means the caller's
-//!   transaction runs on the horsies database itself: unkeyed sends/batches run
-//!   inline and keyed sends/batches are held in `horsies_caller_commands`.
+//!   transaction runs on the horsies database itself: a new run
+//!   with no key (a send, a start, a batch of each, a rerun) is written inline,
+//!   and every other call is held in `horsies_caller_commands`.
 //! - [`AppDatabaseLocation::Separate`] means the caller's transaction runs on a
 //!   separate application PostgreSQL database holding its own
 //!   `horsies_app_outbox` table in its declared schema, drained by the worker
@@ -322,6 +323,7 @@ impl AppDatabases {
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum AppDatabaseManifest {
     /// The app's tables are in the horsies database.
+    #[serde(deserialize_with = "crate::core::config::no_member_after_the_tag")]
     SameAsHorsiesDatabase,
     /// The app's tables live in a separate PostgreSQL database with its own
     /// outbox table in `schema`, relayed as `relay_wake` says.
