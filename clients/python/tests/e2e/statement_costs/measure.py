@@ -97,7 +97,10 @@ class Counters:
         self.connection.execute(WAL_WORK_SQL.read_text(encoding='utf-8').encode())
 
     def position(self) -> str:
-        row = self.connection.execute('SELECT pg_current_wal_lsn()::text').fetchone()
+        """A WAL position: every record written before the call is flushed, and the window between two positions is never
+        empty, also when the measured programs wrote nothing."""
+        self.connection.execute('SELECT bench_wal_mark()')
+        row = self.connection.execute('SELECT pg_current_wal_flush_lsn()::text').fetchone()
         assert row is not None
         return str(row[0])
 
