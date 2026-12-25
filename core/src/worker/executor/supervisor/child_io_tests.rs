@@ -316,3 +316,32 @@ async fn a_notice_events_frame_with_no_route_is_dropped_and_the_child_lives() {
     let _ = channel.dispose().await;
     assert_eq!(spawner.stop(TEST_WAIT), SpawnerStopReport::AllReaped);
 }
+
+/// A kill request to a spawner whose thread ended gets its answer
+/// ([`KillOutcome::SpawnerStopped`]): the request does not wait in the queue
+/// of a thread that no longer reads it. A slot sends such a request after it
+/// read that the spawner stopped.
+#[tokio::test]
+async fn a_kill_request_to_a_spawner_whose_thread_ended_is_answered() {
+    let command = ChildCommand {
+        program: crate::test_support::SCRIPT_SHELL.into(),
+        args: vec!["-c".into(), "exit 0".into()],
+    };
+    let spawner = Spawner::start().unwrap();
+    let handle = spawner.handle();
+    let mut child = handle.spawn(command).await.unwrap();
+    assert_eq!(
+        wait_for_exit(&mut child.exit, TEST_WAIT).await,
+        ChildExit::Reaped(ReapedExit::ExitedWith(0))
+    );
+    assert_eq!(spawner.stop(TEST_WAIT), SpawnerStopReport::AllReaped);
+
+    let answered =
+        tokio::time::timeout(Duration::from_secs(2), handle.kill_session(child.id)).await;
+
+    assert_eq!(
+        answered.ok(),
+        Some(KillOutcome::SpawnerStopped),
+        "the kill request got no answer within 2 s after the spawner thread ended"
+    );
+}

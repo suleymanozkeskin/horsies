@@ -15,8 +15,11 @@
 //!   [`crate::worker::reconnect_flush::RECONNECT_RAMP`]), surge flushers scale
 //!   up to `flusher_bound` and flush full batches until fewer than a full batch
 //!   remains.
-//! - Each item carries its `span_end` deadline; expired items are answered
-//!   immediately with [`RowNotWritten::SpanEndedInQueue`] without sending SQL.
+//! - Each item carries its `span_end` deadline; expired items are given back
+//!   immediately with [`SubmitOutcome::SpanEndedInQueue`] without sending SQL,
+//!   and with the last answer that the database gave to a batch
+//!   ([`LastAnswer`]): the submitter can tell a silent database from a queue
+//!   that waited behind other ends.
 //! - The deadline of a batch is the first span end of its rows, so a row
 //!   shares a batch only when each row of it keeps at least half of the time
 //!   that a send of its own would have ([`SendTimes`]). A row near its span
@@ -179,14 +182,13 @@ impl RowFault {
     }
 }
 
-/// Why a submitted row was not sent to PostgreSQL, and is not given back.
+/// The last batch that the database wrote, or held back until its send was
+/// cancelled ([`EndBatchWriteError::send_waited`]): it worked at that time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RowNotWritten {
-    /// The row's `span_end` came before it was sent: at the submit, or
-    /// while it waited in the queue.
-    SpanEndedInQueue,
-    /// The batcher was closed before the item could be sent.
-    Closed,
+pub enum LastAnswer {
+    /// No batch of this batcher had such an answer yet.
+    NoneYet,
+    At(Instant),
 }
 
 /// Failure executing a batch write transaction.
@@ -282,8 +284,14 @@ pub enum SubmitOutcome {
     /// The queue held `max_queued_rows`: the item was not queued and comes
     /// back.
     QueueFull { item: EndTaskRunItem },
-    /// The item was never sent to PostgreSQL.
-    NotWritten(RowNotWritten),
+    /// The row's `span_end` came before it was sent: at the submit, or while it
+    /// waited in the queue. The item comes back.
+    SpanEndedInQueue {
+        item: EndTaskRunItem,
+        last_answer: LastAnswer,
+    },
+    /// The batcher was closed before the item could be sent.
+    Closed,
 }
 
 /// Report returned by [`FinalizeBatcher::close`].
@@ -373,12 +381,13 @@ impl QueuedRow {
             .min(longest_send)
     }
 
-    /// Answers the row, whose span ended before a send.
-    fn answer_span_ended(self) {
+    /// Gives the row back, whose span ended before a send.
+    fn answer_span_ended(self, last_answer: LastAnswer) {
         // The submitter may have gone away; its answer is then not needed.
-        let _ = self
-            .reply
-            .send(SubmitOutcome::NotWritten(RowNotWritten::SpanEndedInQueue));
+        let _ = self.reply.send(SubmitOutcome::SpanEndedInQueue {
+            item: self.item,
+            last_answer,
+        });
     }
 
     /// The item for the batch, and the rest of the row. Pure.
@@ -420,6 +429,7 @@ struct State {
     steady_running: usize,
     surge_running: usize,
     in_flight_rows: usize,
+    last_answer: LastAnswer,
     closed: bool,
     handles: Vec<JoinHandle<()>>,
 }
@@ -482,6 +492,7 @@ impl<W: EndBatchWriter> FinalizeBatcher<W> {
                     steady_running: 0,
                     surge_running: 0,
                     in_flight_rows: 0,
+                    last_answer: LastAnswer::NoneYet,
                     closed: false,
                     handles: Vec::new(),
                 }),
@@ -522,7 +533,8 @@ impl<W: EndBatchWriter> FinalizeBatcher<W> {
     ) -> SubmitOutcome {
         let now = Instant::now();
         if now >= span_end {
-            return SubmitOutcome::NotWritten(RowNotWritten::SpanEndedInQueue);
+            let last_answer = lock_state(&self.shared.state).last_answer;
+            return SubmitOutcome::SpanEndedInQueue { item, last_answer };
         }
 
         let estimated_bytes = estimated_item_bytes(&item);
@@ -532,7 +544,7 @@ impl<W: EndBatchWriter> FinalizeBatcher<W> {
         {
             let mut guard = lock_state(&self.shared.state);
             if guard.closed {
-                return SubmitOutcome::NotWritten(RowNotWritten::Closed);
+                return SubmitOutcome::Closed;
             }
             if guard.queue.len() >= self.shared.max_queued_rows {
                 return SubmitOutcome::QueueFull { item };
@@ -562,7 +574,7 @@ impl<W: EndBatchWriter> FinalizeBatcher<W> {
     fn outcome_of_dropped_row(&self, task_run_id: Uuid) -> SubmitOutcome {
         let closed = lock_state(&self.shared.state).closed;
         match closed {
-            true => SubmitOutcome::NotWritten(RowNotWritten::Closed),
+            true => SubmitOutcome::Closed,
             false => panic!(
                 "the end batch that held the end of task run {task_run_id} was dropped with no \
                  answer: its write panicked"
@@ -636,9 +648,7 @@ impl<W: EndBatchWriter> FinalizeBatcher<W> {
             }
             let unsent = guard.queue.len();
             while let Some(row) = guard.queue.pop_front() {
-                let _ = row
-                    .reply
-                    .send(SubmitOutcome::NotWritten(RowNotWritten::Closed));
+                let _ = row.reply.send(SubmitOutcome::Closed);
             }
             (guard.in_flight_rows, unsent)
         };
@@ -723,7 +733,10 @@ async fn flush_rows<W: EndBatchWriter>(shared: &Arc<Shared<W>>, rows: Vec<Queued
     let (written, items) = write_items(&shared.writer, items, deadline).await;
     match written {
         Ok(outcomes) => {
-            lock_state(&shared.state).left_flight(sent.len());
+            let mut guard = lock_state(&shared.state);
+            guard.left_flight(sent.len());
+            guard.last_answer = LastAnswer::At(Instant::now());
+            drop(guard);
             for (row, outcome) in sent.into_iter().zip(outcomes) {
                 // The submitter may have gone away; its outcome is then not needed.
                 let _ = row.reply.send(SubmitOutcome::Written(outcome));
@@ -733,7 +746,12 @@ async fn flush_rows<W: EndBatchWriter>(shared: &Arc<Shared<W>>, rows: Vec<Queued
             put_back_alone(shared, &error, sent, items);
         }
         Err(error) => {
-            lock_state(&shared.state).left_flight(sent.len());
+            let mut guard = lock_state(&shared.state);
+            guard.left_flight(sent.len());
+            if error.send_waited() {
+                guard.last_answer = LastAnswer::At(Instant::now());
+            }
+            drop(guard);
             answer_failed_batch(&error, sent, items);
         }
     }
@@ -916,7 +934,7 @@ fn next_batch_of(
         .is_some_and(|front| now >= front.span_end)
     {
         if let Some(expired) = state.queue.pop_front() {
-            expired.answer_span_ended();
+            expired.answer_span_ended(state.last_answer);
         }
     }
 
@@ -928,7 +946,7 @@ fn next_batch_of(
         }
     };
     match may_flush {
-        true => take_rows(&mut state.queue, now, longest_send),
+        true => take_rows(&mut state.queue, now, longest_send, state.last_answer),
         false => None,
     }
 }
@@ -942,6 +960,7 @@ fn take_rows(
     queue: &mut VecDeque<QueuedRow>,
     now: Instant,
     longest_send: Duration,
+    last_answer: LastAnswer,
 ) -> Option<Vec<QueuedRow>> {
     let first = queue.pop_front()?;
     let alone = first.batching == RowBatching::Alone || first.estimated_bytes >= batch_byte_cap();
@@ -953,7 +972,7 @@ fn take_rows(
             break;
         };
         if now >= row.span_end {
-            row.answer_span_ended();
+            row.answer_span_ended(last_answer);
             continue;
         }
         let own = row.own_send_time(now, longest_send);
