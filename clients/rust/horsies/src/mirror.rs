@@ -1993,9 +1993,6 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::TaskRunsWithoutLiveWorker => {
             horsies_core::check::CheckProblemCode::TaskRunsWithoutLiveWorker
         }
-        CheckProblemCode::AutovacuumNaptimeAboveOneSecond => {
-            horsies_core::check::CheckProblemCode::AutovacuumNaptimeAboveOneSecond
-        }
         CheckProblemCode::ScheduleStoredInputDoesNotFit => {
             horsies_core::check::CheckProblemCode::ScheduleStoredInputDoesNotFit
         }
@@ -2420,9 +2417,6 @@ pub(crate) fn check_problem_code_of_core(
         }
         horsies_core::check::CheckProblemCode::TaskRunsWithoutLiveWorker => {
             Some(CheckProblemCode::TaskRunsWithoutLiveWorker)
-        }
-        horsies_core::check::CheckProblemCode::AutovacuumNaptimeAboveOneSecond => {
-            Some(CheckProblemCode::AutovacuumNaptimeAboveOneSecond)
         }
         horsies_core::check::CheckProblemCode::ScheduleStoredInputDoesNotFit => {
             Some(CheckProblemCode::ScheduleStoredInputDoesNotFit)
