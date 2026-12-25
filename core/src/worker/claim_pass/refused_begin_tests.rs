@@ -1,7 +1,8 @@
 //! Live PostgreSQL tests of a claimed task run whose begin the database refuses.
-//! A refusal for a value of the run's own row counts one failed begin at each
-//! claim, and the run ends at its `max_attempts`. A refusal that meets every run
-//! ends none: the run waits, and the pass says so once.
+//! A refusal with a code that a value of the run's own row gives counts one failed
+//! begin at each claim whose pass began another run, and the run ends at its
+//! `max_attempts`. In a pass that began no run, and for every other refusal, nothing
+//! is counted: the run waits, and the pass says so once.
 
 #![deny(
     clippy::too_many_lines,
@@ -91,6 +92,54 @@ async fn a_run_whose_row_refuses_its_begin_ends_after_its_attempts() {
         );
         assert!(!names_an_attempt);
         assert_eq!(entry_of(&client, refused).await, None);
+    }
+}
+
+/// A cause that refuses every run, with a code that a value of a row gives too: no pass
+/// begins a run, so no run is counted, also one with a single attempt. The first pass
+/// that begins another run counts the refusal, and that run ends.
+#[tokio::test]
+async fn a_refusal_counts_only_in_a_pass_that_began_another_run() {
+    for sqlstate in ["22008", "23514", "23502"] {
+        let fx = TaskSendFixture::new().await;
+        let client = crate::test_support::connect(fx.pool.url()).await;
+        refuse_the_begins_of(&fx, &client, PLAIN_TASK, sqlstate).await;
+        let runs = [
+            sent_run(&fx, PLAIN_TASK).await,
+            sent_run(&fx, PLAIN_TASK).await,
+        ];
+        for _claim in 0..3 {
+            let mut pass = pass_of(&fx, None).await;
+
+            assert!(begun(&pass).is_empty(), "{sqlstate}");
+            assert!(pass.refused_task_run_ids.is_empty(), "{sqlstate}");
+            assert_eq!(
+                pass.refused_begins,
+                BTreeMap::from([(sqlstate.to_owned(), 2)])
+            );
+            assert_eq!(
+                pass.unbegun.len(),
+                2,
+                "{sqlstate}: the worker releases both"
+            );
+            for given_back in pass.unbegun.drain(..) {
+                release(&fx, given_back.claimed.task_run_id).await;
+            }
+            for run in runs {
+                assert_eq!(entry_of(&client, run).await, Some((1, 1, 0)), "{sqlstate}");
+            }
+        }
+        let good = sent_run(&fx, RETRYING_TASK).await;
+
+        let pass = pass_of(&fx, None).await;
+
+        assert_eq!(begun(&pass), vec![good], "{sqlstate}");
+        assert_eq!(pass.refused_task_run_ids.len(), 2, "{sqlstate}");
+        assert!(pass.refused_begins.is_empty(), "{sqlstate}");
+        for run in runs {
+            let (_, ended_by, ..) = end_of(&client, run).await;
+            assert_eq!(ended_by, AttemptEndedBy::TaskRunBeginRefused.to_db_code());
+        }
     }
 }
 

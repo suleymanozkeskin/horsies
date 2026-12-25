@@ -18,17 +18,14 @@
 use std::time::{Duration, Instant};
 
 use super::WorkerCoordinator;
-use crate::broker::claims::{
-    count_failed_begin, BeginAttemptOutcome, FailedBeginCause, RefusedForItsRow,
-};
+use crate::broker::claims::BeginAttemptOutcome;
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::error::BrokerError;
 use crate::worker::claim_pass::{
     begin_attempt_confirmation, AttemptConfirmation, AttemptConfirmationBegun, BeginFailure,
-    DroppedClaim, DroppedClaimCause, PreparedBegunAttempt, UNHOSTED_OR_CODEC_RELEASE_DELAY,
+    DroppedClaim, DroppedClaimCause, PreparedBegunAttempt,
 };
 use crate::worker::end_write_span::{write_held_statement, HeldEndWrite, HeldStatementWrite};
-use crate::worker::executor::slots::Settlement;
 use crate::worker::held_ends::EndSubject;
 use crate::worker::liveness::EndPathStop;
 
@@ -53,19 +50,13 @@ pub enum AttemptConfirmationBegin {
 pub enum ConfirmationBeginError {
     /// A send was refused, `waited` after the first send. The claim is to
     /// release, also when the cause may clear (a lock that another session
-    /// holds): the fresh child does not wait for it.
+    /// holds): the fresh child does not wait for it. No refusal is counted for the
+    /// run, whatever its code: this begin is alone, so nothing shows that the cause
+    /// belongs to the run.
     #[error("the begin was refused after {waited:?}: {error}")]
     Refused {
         error: BrokerError,
         waited: Duration,
-    },
-    /// The database refused the begin for a value of the run's own row. The failed
-    /// begin is counted, and the claim settled as `settlement`: the attempt waits
-    /// again, or the run ended.
-    #[error("{cause}")]
-    CountedForItsRow {
-        cause: String,
-        settlement: Settlement,
     },
     /// No send gave an answer for `T_self`: the worker stops by the liveness
     /// rule, and the reaper decides the row.
@@ -124,42 +115,6 @@ impl WorkerCoordinator {
         })
     }
 
-    /// Counts the begin of `confirmation`, which the database refused with `error`,
-    /// as a failed one when a value of the run's own row is the cause
-    /// ([`RefusedForItsRow::of`]). `None`: another cause, or the count was not
-    /// written, which is logged; the claim is to release then.
-    async fn count_if_of_its_row(
-        &self,
-        confirmation: &AttemptConfirmation,
-        error: &BrokerError,
-    ) -> Option<ConfirmationBeginError> {
-        let cause = FailedBeginCause::Refused(RefusedForItsRow::of(error)?);
-        let counted = count_failed_begin(
-            &self.main_pool,
-            self.log,
-            &confirmation.read.claimed,
-            self.worker_id,
-            &cause,
-            UNHOSTED_OR_CODEC_RELEASE_DELAY,
-            NoticeDrain::Pump(&self.notice_pump),
-        )
-        .await;
-        match counted {
-            Ok(outcome) => Some(ConfirmationBeginError::CountedForItsRow {
-                cause: cause.text(),
-                settlement: outcome.settlement(),
-            }),
-            Err(not_written) => {
-                tracing::warn!(
-                    task_run_id = %confirmation.read.claimed.task_run_id,
-                    error = %not_written,
-                    "the count of a failed begin was not written ({not_written})"
-                );
-                None
-            }
-        }
-    }
-
     /// Sends the begin of `confirmation` until a send is answered, by the begin
     /// or by its refusal, or the begin was held for `T_self`.
     async fn send_confirmation_begin(
@@ -185,13 +140,13 @@ impl WorkerCoordinator {
             HeldStatementWrite::Written(Ok(begun)) => Ok(begun),
             HeldStatementWrite::Written(Err(error))
             | HeldStatementWrite::Refused { error, sends: _ } => {
-                match self.count_if_of_its_row(confirmation, &error).await {
-                    Some(counted) => Err(counted),
-                    None => Err(ConfirmationBeginError::Refused {
-                        error,
-                        waited: first_send.elapsed(),
-                    }),
+                if let Some(state) = BeginFailure::of(&error).refused_with() {
+                    self.held_ends.telemetry().begins_refused(state, 1);
                 }
+                Err(ConfirmationBeginError::Refused {
+                    error,
+                    waited: first_send.elapsed(),
+                })
             }
             HeldStatementWrite::ReachedSelfStop { stop, sends } => {
                 Err(ConfirmationBeginError::HeldPastSelfStop { stop, sends })

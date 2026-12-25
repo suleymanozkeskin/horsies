@@ -226,9 +226,6 @@ fn left_by_begin(
                 ConfirmationBeginError::Refused { waited, .. } => {
                     BeginLeft::ClaimHeld(due_after_a_failure(waited))
                 }
-                ConfirmationBeginError::CountedForItsRow { settlement, .. } => {
-                    BeginLeft::Settled(settlement)
-                }
                 ConfirmationBeginError::HeldPastSelfStop { .. }
                 | ConfirmationBeginError::NotHeld { .. }
                 | ConfirmationBeginError::StoppedEndNotMade { .. } => {

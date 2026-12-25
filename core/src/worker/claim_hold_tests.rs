@@ -626,30 +626,42 @@ async fn claimed_confirmation(coordinator: &WorkerCoordinator, run: Uuid) -> Att
 /// send it again for the self-stop bound of 120 s.
 const FIRST_REFUSAL_BOUND: Duration = Duration::from_secs(20);
 
-/// The server refuses the begin of a fresh-process confirmation for a cause
-/// that may clear. The begin is not sent again while its child waits, so a lock
-/// of one workflow run cannot bring the worker to its self-stop bound.
+/// The server refuses the begin of a fresh-process confirmation, for a cause that may
+/// clear or with a code that a value of the row gives. The begin is not sent again while
+/// its child waits, so a lock of one workflow run cannot bring the worker to its self-stop
+/// bound. The begin is alone, so nothing is counted for the run, which has one attempt.
 #[tokio::test]
-async fn a_confirmation_whose_begin_is_refused_is_not_sent_again() {
-    let fx = TaskSendFixture::new().await;
-    let client = crate::test_support::connect(fx.pool.url()).await;
-    let coordinator = direct_coordinator(&fx);
-    let run = sent(&fx.core, "plain_task", fx.period_14d_class).await;
-    let confirmation = claimed_confirmation(&coordinator, run).await;
-    refuse_the_begin_of(&client, run, "55P03").await;
+async fn a_confirmation_whose_begin_is_refused_is_not_sent_again_and_counts_nothing() {
+    for sqlstate in ["55P03", "23514"] {
+        let fx = TaskSendFixture::new().await;
+        let client = crate::test_support::connect(fx.pool.url()).await;
+        let coordinator = direct_coordinator(&fx);
+        let run = sent(&fx.core, "plain_task", fx.period_14d_class).await;
+        let confirmation = claimed_confirmation(&coordinator, run).await;
+        refuse_the_begin_of(&client, run, sqlstate).await;
 
-    let begun = tokio::time::timeout(
-        FIRST_REFUSAL_BOUND,
-        coordinator.begin_attempt_confirmation(&confirmation),
-    )
-    .await
-    .expect("the begin ends at its first refusal");
+        let begun = tokio::time::timeout(
+            FIRST_REFUSAL_BOUND,
+            coordinator.begin_attempt_confirmation(&confirmation),
+        )
+        .await
+        .expect("the begin ends at its first refusal");
 
-    assert!(
-        matches!(&begun, Err(ConfirmationBeginError::Refused { .. })),
-        "{begun:?}"
-    );
-    assert_eq!(entry_state(&client, run).await, CLAIMED);
+        assert!(
+            matches!(&begun, Err(ConfirmationBeginError::Refused { .. })),
+            "{sqlstate}: {begun:?}"
+        );
+        assert_eq!(entry_state(&client, run).await, CLAIMED, "{sqlstate}");
+        let failed_begins: i16 = client
+            .query_one(
+                "SELECT failed_begins FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+                &[&run],
+            )
+            .await
+            .expect("read the count")
+            .get(0);
+        assert_eq!(failed_begins, 0, "{sqlstate}");
+    }
 }
 
 /// The begin of a fresh-process confirmation that commits and loses its reply

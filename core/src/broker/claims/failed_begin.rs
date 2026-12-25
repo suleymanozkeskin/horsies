@@ -39,7 +39,6 @@ use crate::catalog::{AttemptEndedBy, BuiltInCode};
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, RefusalCause, StatementFailure, TypedStatement,
 };
-use crate::worker::executor::slots::{Settlement, TerminalState, WrittenEnd};
 
 /// SQLSTATE `data_corrupted`: the server cannot give the stored bytes of a row.
 const DATA_CORRUPTED: &str = "XX001";
@@ -148,11 +147,15 @@ const NOT_NULL_VIOLATION: &str = "23502";
 /// SQLSTATE `check_violation`: also a rule of a row (`horsies_*_row_rules`).
 const CHECK_VIOLATION: &str = "23514";
 
-/// The refusal of a begin of one task run alone, for a value of its own row.
+/// The refusal of a begin of one task run alone, with a code that a value of its own row
+/// gives. A trigger or a defect of the begin gives the same codes for many runs, so the
+/// claim pass counts it only beside a begin that the database accepted
+/// (`Begins::settle_refused_for_a_row`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RefusedForItsRow {
-    /// The SQLSTATE and the text of the server.
-    text: String,
+    sqlstate: String,
+    /// The text of the server.
+    message: String,
 }
 
 impl RefusedForItsRow {
@@ -173,8 +176,13 @@ impl RefusedForItsRow {
         let of_the_row = code.starts_with(DATA_EXCEPTION_CLASS)
             || matches!(code, NOT_NULL_VIOLATION | CHECK_VIOLATION);
         of_the_row.then(|| Self {
-            text: format!("SQLSTATE {code}: {}", refused.message()),
+            sqlstate: code.to_owned(),
+            message: refused.message().to_owned(),
         })
+    }
+
+    pub(crate) fn sqlstate(&self) -> &str {
+        &self.sqlstate
     }
 }
 
@@ -211,8 +219,8 @@ impl FailedBeginCause {
                 format!("the stored record of the task run cannot be read: {cause}")
             }
             Self::Refused(refused) => format!(
-                "the database refuses the begin of the task run for a value of its row: {}",
-                refused.text
+                "the database refuses the begin of the task run for a value of its row: SQLSTATE {}: {}",
+                refused.sqlstate, refused.message
             ),
         }
     }
@@ -237,18 +245,6 @@ pub(crate) enum FailedBeginOutcome {
     /// The claim holds the attempt in a state that is not claimed. Nothing
     /// changed.
     SourceStateConflict,
-}
-
-impl FailedBeginOutcome {
-    /// How the claim settled by the count. Pure.
-    pub(crate) fn settlement(self) -> Settlement {
-        match self {
-            Self::Counted | Self::NotCounted => Settlement::Written(WrittenEnd::ClaimReleased),
-            Self::Ended => Settlement::Written(WrittenEnd::Terminal(TerminalState::Failed)),
-            Self::LostClaim | Self::TaskAbsent => Settlement::NotHeld,
-            Self::SourceStateConflict => Settlement::LeftToRecovery,
-        }
-    }
 }
 
 /// Counts the failed begin of the attempt `claimed`, which the worker
