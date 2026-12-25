@@ -490,6 +490,10 @@ jobs:
     timeout-minutes: 120
     permissions:
       contents: read
+    env:
+      # One build folder for the workspace and the crates outside it, so a crate
+      # reuses what the steps before it compiled.
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
     services:
       postgres:
         image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a

@@ -275,6 +275,9 @@ jobs:
       # As in the job `rust` of tests.yml.
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       CARGO_PROFILE_TEST_DEBUG: line-tables-only
+      # One build folder for the workspace and the crates outside it, so a crate
+      # reuses what the steps before it compiled.
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
     strategy:
       fail-fast: false
       matrix:
@@ -433,7 +436,7 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           P2_CARGO: ${{ github.workspace }}/.github/scripts/surface-cargo.sh
-          P2_TARGET_DIR: ${{ runner.temp }}/surface-target
+          P2_TARGET_DIR: ${{ github.workspace }}/target
         run: cargo test --locked --manifest-path clients/rust/tests/surface/Cargo.toml -- --test-threads 1
 
   # The end-to-end crates of the Rust client (clients/rust/tests/worker and
