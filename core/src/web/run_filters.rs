@@ -191,13 +191,15 @@ fn wanted_ends(query: &QueryValues) -> Result<Wanted<RunEndKind>, ApiError> {
     })
 }
 
+/// Whether the list has the child runs, with its name in the query.
+const CHILD_RUNS: &[(&str, ChildRuns)] = &[
+    ("INCLUDED", ChildRuns::Included),
+    ("LEFT_OUT", ChildRuns::LeftOut),
+];
+
 fn child_runs(query: &QueryValues) -> Result<ChildRuns, ApiError> {
-    let names = [
-        ("INCLUDED", ChildRuns::Included),
-        ("LEFT_OUT", ChildRuns::LeftOut),
-    ];
     match query.last("children") {
-        Some(text) => value_in("children", text, &names),
+        Some(text) => value_in("children", text, CHILD_RUNS),
         None => Err(ApiError::invalid(
             "ENDED_WORKFLOW_RUNS needs the parameter children",
         )),
@@ -346,6 +348,12 @@ fn limit_key_filter(query: &QueryValues) -> Result<LimitKeyFilter, ApiError> {
     }
 }
 
+/// What a run does with a place of the limit, with its name in the query.
+const LIMIT_ROLES: &[(&str, LimitRole)] = &[
+    ("HOLDS_PLACE", LimitRole::HoldsPlace),
+    ("WAITS_FOR_PLACE", LimitRole::WaitsForPlace),
+];
+
 /// The role and the key of the query of `GET /api/run-limits/{name}/runs`.
 ///
 /// Errors: 400 for an unknown parameter or a value outside its closed set.
@@ -359,13 +367,9 @@ pub(crate) fn limit_runs_parameters(query: &QueryValues) -> Result<LimitRunsQuer
         "value_text",
         "value_int",
     ])?;
-    let roles = [
-        ("HOLDS_PLACE", LimitRole::HoldsPlace),
-        ("WAITS_FOR_PLACE", LimitRole::WaitsForPlace),
-    ];
     let role = query
         .last("role")
-        .map(|role| value_in("role", role, &roles))
+        .map(|role| value_in("role", role, LIMIT_ROLES))
         .transpose()?;
     let key = limit_key_filter(query)?;
     Ok(LimitRunsQuery { role, key })
@@ -374,9 +378,32 @@ pub(crate) fn limit_runs_parameters(query: &QueryValues) -> Result<LimitRunsQuer
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::web::closed_values::assert_names_fit;
 
     fn filter_of(text: &str) -> Result<RunFilter, ApiError> {
         run_filter(&QueryValues::parse(Some(text)))
+    }
+
+    #[test]
+    fn each_name_of_the_query_stands_for_the_value_of_that_name() {
+        assert_names_fit(ListName::NAMES);
+        assert_names_fit(OPEN_TASK_STATES);
+        assert_names_fit(OPEN_WORKFLOW_STATES);
+        assert_names_fit(CHILD_RUNS);
+        assert_names_fit(LIMIT_ROLES);
+        assert_names_fit(KeyName::NAMES);
+    }
+
+    #[test]
+    fn the_source_of_a_rerun_is_of_the_kind_that_the_query_names() {
+        let run = Uuid::from_u128(7);
+        for (kind, source) in [
+            ("TASK_RUN", RunSubject::TaskRun(run)),
+            ("WORKFLOW_RUN", RunSubject::WorkflowRun(run)),
+        ] {
+            let filter = filter_of(&format!("list=RERUNS_OF&of={run}&of_kind={kind}"));
+            assert_eq!(filter.expect("filter"), RunFilter::RerunsOf { source });
+        }
     }
 
     #[test]

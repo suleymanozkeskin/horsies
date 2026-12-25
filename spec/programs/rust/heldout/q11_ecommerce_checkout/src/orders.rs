@@ -152,15 +152,17 @@ pub async fn reconcile_order_from_saved_row(
     app: &Client,
     saved_call_handle: &str,
 ) -> Result<OrderRunStatus, CheckoutOpsError> {
-    let held_start =
-        match DeferredCall::parse(saved_call_handle).map_err(|err| to_ops_error(&err))? {
-            DeferredCall::StartKeyed(held_start) => held_start,
-            other => {
-                return Err(saved_handle_error(format!(
-                    "the saved handle is a held call of another verb: {other:?}"
-                )));
-            }
-        };
+    let held_start = match saved_call_handle
+        .parse::<DeferredCall>()
+        .map_err(|err| to_ops_error(&err))?
+    {
+        DeferredCall::StartKeyed(held_start) => held_start,
+        other => {
+            return Err(saved_handle_error(format!(
+                "the saved handle is a held call of another verb: {other:?}"
+            )));
+        }
+    };
     match app.call_answer(&held_start).await {
         Ok(CallAnswer::Resolved(KeyedStartOutcome::Started(started))) => {
             Ok(OrderRunStatus::Exists {

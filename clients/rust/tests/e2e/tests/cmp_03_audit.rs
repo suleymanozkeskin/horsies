@@ -664,7 +664,7 @@ fn the_stored_outcomes_of_a_child_run_that_ended_any_way_decode() {
         .into_inner()
     {
         horsies::NodeOutcome::NotCompleted(not_completed) => match not_completed.reason {
-            horsies::NodeEndReason::FailedOutcomeReturned(returned) => match returned.cause {
+            horsies::NodeEndReason::FailedOutcomeReturned(returned) => match *returned.cause {
                 horsies::ReturnedOutcome::FailedOutcome(cause) => {
                     assert_eq!(cause.code, horsies::ReasonCode::UnhandledException);
                 }

@@ -150,11 +150,11 @@ impl Graph for QuietThenSays {
         GraphSpec::new(Execution::Shared, DAY, 1).retention(Retention::days(1))
     }
     fn build(g: &mut GraphBuilder, input: i64) -> GraphEnd<String> {
-        let quiet = g.task("quiet", Quiet::call(input));
+        let quiet = g.task("quiet", Quiet::node_call(input));
         let joined = g.join("joined", AllOf::new().completed(&quiet));
         let says = g.task_after(
             "says",
-            SaysWhatEnded::call(AfterQuiet {
+            SaysWhatEnded::node_call(AfterQuiet {
                 task: quiet.outcome(),
                 join: joined.outcome(),
             }),
@@ -199,7 +199,7 @@ impl DurableFunction for QuietStep {
     }
     async fn run(ctx: WorkflowContext, input: i64) -> Result<(), RunStop<NoError>> {
         ctx.run_step_with_end_hooks(
-            Quiet::call(input),
+            Quiet::step_call(input),
             [EndHook::task(QuietStepEnded::definition(), None)],
         )
         .await?;
@@ -464,11 +464,11 @@ impl Graph for WideGraph {
         GraphSpec::new(Execution::Shared, DAY, WIDE).retention(Retention::days(1))
     }
     fn build(g: &mut GraphBuilder, input: u128) -> GraphEnd<u128> {
-        let plain = g.task("plain", WidePlain::call(input));
+        let plain = g.task("plain", WidePlain::node_call(input));
         let joined = g.join("joined", AllOf::new().completed(&plain));
         let last = g.task_after(
             "last",
-            WideNode::call(WideAfter {
+            WideNode::node_call(WideAfter {
                 amount: input,
                 after: joined.outcome(),
             }),

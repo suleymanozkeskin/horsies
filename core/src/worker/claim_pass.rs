@@ -1737,6 +1737,7 @@ impl ClaimedInput {
             | ValueCodecError::KeyTextTooLong { .. }
             | ValueCodecError::RecordedValueTooLarge { .. }
             | ValueCodecError::CodecPanicked { .. }
+            | ValueCodecError::CodecReturnedFailure { .. }
             | ValueCodecError::CodecMissingForEncodedValue { .. } => Self::NotDecoded(text),
         }
     }
