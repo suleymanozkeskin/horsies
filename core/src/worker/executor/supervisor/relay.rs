@@ -7,7 +7,7 @@
 //! task for the call and goes back to the socket. The frames about runs and
 //! the calls of the bodies never wait for each other.
 //!
-//! Five guards hold:
+//! Six guards hold:
 //! 1. Order: the child writes every control frame before a call frame (its
 //!    frame writer), so a control frame waits behind at most one call frame.
 //! 2. Calls in flight: a seat occupant has at most
@@ -18,14 +18,19 @@
 //!    batch checkouts, which cannot take the connections that the worker pool
 //!    keeps free.
 //! 4. Orphans: a call whose run ends while it waits for its place never runs
-//!    ([`RelayEnd::RunEndedFirst`]). The parent runs each call that has its place
+//!    ([`RelayEnd::RunEndedFirst`]) and gets the reply `parent_defect`, as a call
+//!    that comes after the end of its run. The parent runs each call that has its place
 //!    to its end, and the reply goes to the child also when the run ended before:
 //!    a thread that outlives its attempt can wait for it, and the child drops a
 //!    reply that nobody waits for. A reply for a child that exited is dropped and
 //!    logged. A write call commits or not as one transaction, and it commits only
 //!    while the attempt holds its claim ([`crate::db::claim_of_call`]): after the
 //!    end of the attempt it answers `ATTEMPT_LOST_CLAIM`.
-//! 5. The socket: a reply waits for the writers before it, and it is written
+//! 5. The answer: each call that a child sent gets one reply, or its child ends.
+//!    The child waits for it with no time limit of its own: only the parent knows
+//!    whether the call can still run. A runner that panics is answered with
+//!    `parent_defect`.
+//! 6. The socket: a reply waits for the writers before it, and it is written
 //!    or its child ends. A child that does not take the frame within the write
 //!    bound is killed ([`ReplyNotSent::Stalled`]).
 //!
@@ -400,14 +405,15 @@ impl<L: ReplyLine> RunningCall<L> {
         let call_id = call.call_id;
         let task_id = call.occupant.task_id();
         let run = self.admitted.run;
-        let end = self
-            .runner
-            .run(run, call.into_call(), self.admitted.ended.clone())
-            .await;
+        let end = caught(
+            self.runner
+                .run(run, call.into_call(), self.admitted.ended.clone()),
+        )
+        .await;
         let _done = self.admitted.in_flight.fetch_sub(1, Ordering::SeqCst);
         let reply = match end {
-            RelayEnd::Reply(reply) => reply,
-            RelayEnd::RunEndedFirst => {
+            Ok(RelayEnd::Reply(reply)) => reply,
+            Ok(RelayEnd::RunEndedFirst) => {
                 tracing::warn!(
                     pid = self.pid,
                     task_run_id = %task_id,
@@ -416,9 +422,22 @@ impl<L: ReplyLine> RunningCall<L> {
                     step_seq = run.step.seq_field(),
                     call_id = call_id.get(),
                     "the run of a relayed call ended while the call waited for its place; \
-                     nothing ran",
+                     nothing ran, and the child got a parent defect",
                 );
-                return;
+                AttemptReply::ParentDefect
+            }
+            Err(panicked) => {
+                tracing::error!(
+                    pid = self.pid,
+                    task_run_id = %task_id,
+                    attempt = run.attempt.fence.attempt,
+                    workflow_run_id = run.step.run_field(),
+                    step_seq = run.step.seq_field(),
+                    call_id = call_id.get(),
+                    defect = %panicked.0,
+                    "the runner of a relayed call panicked; the child gets a parent defect",
+                );
+                AttemptReply::ParentDefect
             }
         };
         let frame = crate::worker::executor::protocol::AttemptReplyFrame::new(call_id, &reply);

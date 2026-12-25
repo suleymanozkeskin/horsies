@@ -192,7 +192,7 @@ impl DurableFunction for LoadPoint {
         let mut pending = Vec::new();
         for index in 0..value.members {
             pending.push(
-                ctx.start_step(MemberTask::call(MemberIn {
+                ctx.start_step(MemberTask::step_call(MemberIn {
                     index,
                     finish: value.finish && index != 0,
                 }))

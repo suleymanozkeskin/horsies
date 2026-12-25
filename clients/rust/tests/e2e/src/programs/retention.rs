@@ -225,7 +225,10 @@ impl DurableFunction for Parent {
 
     async fn run(ctx: WorkflowContext, value: RetIn) -> Result<RetOut, RunStop<NoError>> {
         let _pending = ctx
-            .start_child(Hold::call(value.clone()), ChildAtParentEnd::KeepRunning)
+            .start_child(
+                Hold::child_call(value.clone()),
+                ChildAtParentEnd::KeepRunning,
+            )
             .await;
         Ok(RetOut { label: value.label })
     }

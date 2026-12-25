@@ -98,14 +98,11 @@ describe("the worker command: a worker that cannot serve, and a usage error", ()
 
       writeFileSync(modulePath, workerModuleSource(DEFAULT_TASKS_SOURCE), "utf8");
 
-      // The server, user and password of the test database, with a database that does not exist. A URL with no password is
-      // another case: a server that asks for one refuses the login before it looks for the database.
-      const url = new URL(adminDatabaseUrl());
+      const missing = new URL(adminDatabaseUrl());
 
-      url.pathname = "/horsies_tsr_database_that_does_not_exist";
+      missing.pathname = "/horsies_tsr_database_that_does_not_exist";
 
-      const missing = url.toString();
-      const worker = spawnWorker([BIN_PATH, "worker", modulePath], missing);
+      const worker = spawnWorker([BIN_PATH, "worker", modulePath], missing.href);
       const end = await endedWithin(worker.ended);
 
       assert.equal(end.code, 3, worker.stderr());

@@ -936,7 +936,7 @@ macro_rules! async_program {
                     ctx: WorkflowContext,
                     value: ReconcileIn,
                 ) -> Result<Reconciled, RunStop<NoError>> {
-                    match ctx.run_step(ReconcileStep::call(value)).await {
+                    match ctx.run_step(ReconcileStep::step_call(value)).await {
                         Ok(done) => Ok(done),
                         Err(failure) => Err(failure.into()),
                     }
@@ -1489,7 +1489,7 @@ pub mod shared_thread {
             ctx: blocking::WorkflowContext,
             value: ReconcileIn,
         ) -> Result<Reconciled, RunStop<NoError>> {
-            match ctx.run_step(ReconcileStep::call(value)) {
+            match ctx.run_step(ReconcileStep::step_call(value)) {
                 Ok(done) => Ok(done),
                 Err(failure) => Err(failure.into()),
             }

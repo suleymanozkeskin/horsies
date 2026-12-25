@@ -886,7 +886,7 @@ domain_reasons! {
     /// (`change`, `remove`) Only a code change changes a code schedule.
     ScheduleOwnedByCode {} => AfterCallChange;
     /// One item of a batch failed its check, so the batch wrote nothing. `item`: its 0-based index.
-    BatchItemRefused { item: u32, cause: InvalidCall } => AfterCallChange;
+    BatchItemRefused { item: u32, cause: Box<InvalidCall> } => AfterCallChange;
     /// The key of one item names a run of another request, so the batch wrote nothing. `item`: 0-based; `existing`:
     /// that run.
     BatchItemKeyConflict { item: u32, existing: RunId } => AfterCallChange;
@@ -949,7 +949,7 @@ domain_reasons! {
     /// No feed reader has this name.
     FeedReaderNotRegistered {} => AfterTargetStateChange;
     /// (`call_answer`) The deferred call committed, and the deployment or the call check refused its apply.
-    ApplyRefused { cause: ApplyRefusedCause } => AfterDeploymentChange;
+    ApplyRefused { cause: Box<ApplyRefusedCause> } => AfterDeploymentChange;
     /// No call can tell whether the first call committed: retention removed the record that `repeat` or
     /// `call_answer` reads. Reconcile by `run_ids` (empty for a lost command that names no run: read the command's
     /// `subject`).
@@ -1588,7 +1588,7 @@ impl<'de> serde::Deserialize<'de> for ReturnedOutcome {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct FailedOutcomeReturned {
-    pub cause: ReturnedOutcome,
+    pub cause: Box<ReturnedOutcome>,
     pub ended_at: Timestamp,
     pub subject: ReasonSubject,
     pub detail: String,
@@ -1608,7 +1608,7 @@ impl Reason for FailedOutcomeReturned {
         Some(&self.detail)
     }
     fn returned_outcome(&self) -> Option<ReturnedOutcome> {
-        Some(self.cause.clone())
+        Some(ReturnedOutcome::clone(&self.cause))
     }
 }
 
@@ -1651,7 +1651,7 @@ impl<'de> serde::Deserialize<'de> for FailedOutcomeReturned {
             retry: String,
             subject: ReasonSubject,
             detail: String,
-            cause: ReturnedOutcome,
+            cause: Box<ReturnedOutcome>,
             ended_at: Timestamp,
         }
         let wire = <Wire as serde::Deserialize>::deserialize(deserializer)?;
