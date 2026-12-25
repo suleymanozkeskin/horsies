@@ -528,7 +528,16 @@ mod tests {
             assert_eq!(used.value_text(), text);
         }
         let texts: Vec<&str> = DefaultedOption::ALL.map(DefaultedOption::as_text).to_vec();
-        assert_eq!(texts, ["QUEUE", "RETRY", "RETENTION", "CANCEL_GRACE"]);
+        assert_eq!(
+            texts,
+            [
+                "QUEUE",
+                "RETRY",
+                "RETENTION",
+                "CANCEL_GRACE",
+                "OUTPUT_LIMIT"
+            ]
+        );
     }
 
     #[test]
