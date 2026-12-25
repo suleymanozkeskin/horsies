@@ -441,7 +441,7 @@ process.stdout.write(
     JSON.stringify({
       ok: true,
       cause: stopped.value.cause,
-      stoppedAt: stopped.value.stoppedAt.toISOString(),
+      stoppedAt: stopped.value.stoppedAt.toJSON(),
     }) +
     "\\n",
 );
@@ -737,7 +737,7 @@ process.stdout.write(
     JSON.stringify({
       ok: true,
       cause: stopped.value.cause,
-      stoppedAt: stopped.value.stoppedAt.toISOString(),
+      stoppedAt: stopped.value.stoppedAt.toJSON(),
     }) +
     "\\n",
 );

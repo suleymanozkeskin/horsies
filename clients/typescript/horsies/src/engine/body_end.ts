@@ -15,6 +15,7 @@ import type { OutcomeLedger, UnlookedOutcome } from "../api/outcomes.ts";
 import { HorsiesDefect } from "../defect.ts";
 import { thrownText } from "../thrown-facts.ts";
 import { MAX_STORED_JSON_DEPTH } from "./json_text.ts";
+import { isInstant } from "./value_kinds.ts";
 
 /** What the end of a body says. */
 export type BodyEndVerdict =
@@ -180,7 +181,7 @@ function reasonExtraDataText(reason: Record<string, unknown>): string | null {
 
     return JSON.stringify({
       child: child === undefined || child === null ? null : String(child),
-      released_at_micros: released instanceof Date ? Math.trunc(released.getTime() * 1000) : null,
+      released_at_micros: isInstant(released) ? Number(released.epochMicroseconds) : null,
     });
   }
 
@@ -190,7 +191,7 @@ function reasonExtraDataText(reason: Record<string, unknown>): string | null {
 function endedAtMicros(reason: Record<string, unknown>): number | null {
   const ended = reason["endedAt"];
 
-  return ended instanceof Date ? Math.trunc(ended.getTime() * 1000) : null;
+  return isInstant(ended) ? Number(ended.epochMicroseconds) : null;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {

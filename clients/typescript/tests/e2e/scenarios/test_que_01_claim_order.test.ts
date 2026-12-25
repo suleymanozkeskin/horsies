@@ -63,7 +63,7 @@ describe("QUE-01 the claim order of one queue", () => {
         await helpersH.liveWorkerId(app, worker.pid);
         await mix.sendTask(app, prog.hold, { key: SEAT });
         await mix.waitBodyStarts(url, "hold", SEAT, 1);
-        const earlier = new Date((await helpersG.databaseTime(app)).getTime() + FIRST_DUE_AFTER_MS);
+        const earlier = new Date((await helpersG.databaseTime(app)).toDate().getTime() + FIRST_DUE_AFTER_MS);
         const later = new Date(earlier.getTime() + 1_000);
 
         // The runs that are sent first have the lower ids and the later due time: an order by id alone puts them first.
@@ -200,8 +200,8 @@ describe("QUE-01 the claim order of one queue", () => {
         );
         // guarantee: D12p
         assert.equal(
-          state.value.deadline?.getTime(),
-          state.value.dueAt.getTime() + harness.durationMs(OPTION_START_BY),
+          state.value.deadline?.toDate().getTime(),
+          state.value.dueAt.toDate().getTime() + harness.durationMs(OPTION_START_BY),
           `the step has another deadline: ${JSON.stringify(state)}`,
         );
         await ledger.openGate(url, holdGate(SEAT));

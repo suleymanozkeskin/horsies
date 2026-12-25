@@ -154,8 +154,8 @@ async function runMode(scenario: harness.Scenario, mode: Mode): Promise<void> {
 
           // guarantee: RR5
           assert.ok(
-            secondAttempt.claimedAt.getTime() >= goneBy.getTime(),
-            `${key}: the retry was claimed at ${secondAttempt.claimedAt.toISOString()}, the last child was gone at ${goneBy.toISOString()}`,
+            secondAttempt.claimedAt.toDate().getTime() >= goneBy.getTime(),
+            `${key}: the retry was claimed at ${secondAttempt.claimedAt.toDate().toISOString()}, the last child was gone at ${goneBy.toISOString()}`,
           );
         }
 
