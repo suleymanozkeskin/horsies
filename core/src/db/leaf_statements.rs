@@ -36,16 +36,52 @@ impl LeafStatementBound {
 }
 
 /// The statement texts that the engine holds prepared for the leaves of one
-/// period of one retention class:
+/// period of one retention class, 30 in six groups.
+///
+/// Of a claim and a begin, 4:
 /// - the read of the task inputs, in its two forms (with and without the
 ///   join of the owning workflow runs);
-/// - of a durable wake-up: the linger read, the read of the run row in its
-///   two forms (with and without the row lock), the read of the open wait,
-///   and the read of the outcomes of the active segment.
+/// - the begin update of the claimed step attempts of workflow runs;
+/// - the read of the wake-ups that the claimed wake-ups replace.
+///
+/// Of a turn of a durable wake-up, 9:
+/// - the linger read;
+/// - the read of the run row, in its two forms (with and without the row
+///   lock);
+/// - the read of the open wait;
+/// - the read of the steps of the active segment;
+/// - the read of the outcomes of the active segment;
+/// - the write of the step limit of a segment;
+/// - the update of the step rows that end;
+/// - the update of the step counters of the run.
+///
+/// Of the start of steps, 5:
+/// - the insert of a queued step;
+/// - the insert of an inline step;
+/// - the count of one more open step on the run. A queued step and an inline
+///   step send the same text, so a connection holds one statement for both;
+/// - of a batch start: the insert of the queued steps, and the count of them
+///   on the run.
+///
+/// Of an inline step, at the begin and at the end of an attempt, 3:
+/// - the lock of the run;
+/// - the read of the attempts before the one that begins;
+/// - the update that sets the live facts of the next attempt.
+///
+/// Of the end of an inline step, 7:
+/// - after a success: the insert of the outcome, the update of the step, and
+///   the update of the counters of the run;
+/// - after a failure that ends the step: the insert of the outcome, the
+///   update of the step, and the update of the counters of the run;
+/// - after a failure with a retry: the update that clears the live facts.
+///
+/// Of the end hooks, 2:
+/// - the read of the facts of the run;
+/// - the read of the hook lists of the steps.
 ///
 /// A statement that begins to use `PooledConnection::query_leaf` adds its
 /// forms here.
-const TEXTS_OF_ONE_LEAF: usize = 7;
+const TEXTS_OF_ONE_LEAF: usize = 30;
 
 /// The leaves of one retention class that take work at one time: the leaf
 /// of now, and the leaf before it for the jobs that end after the change of
@@ -55,13 +91,21 @@ const LEAVES_IN_WORK_OF_ONE_CLASS: usize = 2;
 /// The retention classes whose statements a connection holds at one time:
 /// engine tuning.
 ///
-/// A larger value keeps more memory in the server process of each
-/// connection: a prepared statement stays there with its plan. A smaller
-/// value makes a connection that works for more classes prepare again at
-/// each turn: one more round trip and one more plan for a use, which is what
-/// the unnamed statement costs at every use. No answer depends on the value:
-/// a statement that is not held is prepared again.
-const CLASSES_HELD: usize = 16;
+/// The server keeps a prepared statement with its plan in the process of its
+/// connection. Measured with PostgreSQL 18.2 for one statement: a read by a
+/// whole key 20 kB, an update of the run row 38 kB, the linger read 173 kB.
+/// The [`TEXTS_OF_ONE_LEAF`] texts of one leaf are about 1 MB together. Every
+/// pooled connection of every process can reach the bound, so the value
+/// counts once for each connection of a deployment. With 4 classes the bound
+/// is about 8 MB for a connection, and a connection that works for two
+/// classes (about 4 MB) is below it.
+///
+/// A larger value lets the server keep more memory for each connection. A
+/// smaller value makes a connection that works for more classes at one time
+/// prepare again: one more round trip and one more plan for a use, which is
+/// what the unnamed statement costs at every use. No answer depends on the
+/// value: a statement that is not held is prepared again.
+const CLASSES_HELD: usize = 4;
 
 /// The bound of a pooled connection: the texts of the working set of
 /// [`CLASSES_HELD`] retention classes.
@@ -273,5 +317,7 @@ mod tests {
             LEAF_STATEMENTS_OF_A_CONNECTION.statements(),
             TEXTS_OF_ONE_LEAF * LEAVES_IN_WORK_OF_ONE_CLASS * CLASSES_HELD
         );
+        // 30 texts, 2 leaves of a class, 4 classes.
+        assert_eq!(LEAF_STATEMENTS_OF_A_CONNECTION.statements(), 240);
     }
 }

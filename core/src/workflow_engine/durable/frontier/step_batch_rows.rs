@@ -387,7 +387,7 @@ impl DurableContext {
             .collect();
         let sql = insert_steps_sql(&self.leaves.steps_leaf);
         let run = self.wake_up.location();
-        execute_unnamed_in(
+        execute_leaf_in(
             tx,
             self.log,
             "durable_batch_insert_steps",
@@ -561,7 +561,7 @@ impl DurableContext {
             self.leaves.run_leaf
         );
         let run = self.wake_up.location();
-        execute_unnamed_in(
+        execute_leaf_in(
             tx,
             self.log,
             "durable_batch_count_steps",

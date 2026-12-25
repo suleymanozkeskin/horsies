@@ -27,8 +27,8 @@ use super::{
 };
 use crate::broker::claims::{
     begin_attempt_batch, claim_attempts, claim_wake_ups, read_task_run_inputs, BeginAttemptItem,
-    ClaimAttemptsRequest, ClaimRouteInput, ClaimWakeUpsRequest, ClaimedAttempt, SkippedTaskNameIds,
-    TaskRunInputKey,
+    BeginAttemptOutcome, ClaimAttemptsRequest, ClaimRouteInput, ClaimWakeUpsRequest,
+    ClaimedAttempt, SkippedTaskNameIds, TaskRunInputKey,
 };
 use crate::broker::client_family::ClientFamily;
 use crate::broker::connect::{connect_process, ConnectingProcess};
@@ -916,6 +916,46 @@ async fn the_input_read_and_the_begin_of_a_step_attempt_stay_within_their_ceilin
     .await;
     assert_eq!(begun.expect("begin").outcomes.len(), 1);
     within("begin, step", begin_count, BEGIN_STEP);
+    h.teardown().await;
+}
+
+/// The begins of step attempts on one connection in the test that counts the
+/// prepares of their update.
+const STEP_BEGINS: usize = 3;
+
+/// The begin update of step attempts names the leaf of their workflow runs,
+/// and a connection holds it prepared for the leaf. The begins of three step
+/// attempts, of three runs on one leaf, prepare it once.
+#[tokio::test]
+async fn the_begin_update_of_step_attempts_is_prepared_once_for_a_connection_and_a_leaf() {
+    let h = graph_harness().await;
+    let one_connection = crate::broker::pools::session_core_pool_for_test_url(h.db.url(), 1);
+    for _ in 0..STEP_BEGINS {
+        let attempt = claimed_step_attempt(&h).await;
+        let key = TaskRunInputKey::of_claimed(&attempt);
+        let read = read_task_run_inputs(&h.pool, LOG, &[key])
+            .await
+            .expect("read");
+        let scope = read.found[&attempt.task_run_id].deadline_scope;
+        let begun = begin_attempt_batch(
+            &one_connection,
+            LOG,
+            h.ids.worker_id,
+            &[BeginAttemptItem::from_claimed(&attempt, scope)],
+            NoticeDrain::LeaveInOutbox,
+        )
+        .await
+        .expect("begin");
+        assert!(matches!(
+            begun.outcomes[&attempt.task_run_id],
+            BeginAttemptOutcome::Begun { .. }
+        ));
+    }
+    assert_eq!(
+        one_connection.leaf_statements_prepared_of("claims_begin_update_batch_steps"),
+        1
+    );
+    one_connection.close();
     h.teardown().await;
 }
 

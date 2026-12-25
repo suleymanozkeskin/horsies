@@ -22,7 +22,8 @@ Each ceiling below is the most round trips that one call of its path takes on a 
 | Every other send, of one item with no key and no run limit | 11 | `BEGIN`; the clock and the settings; the period ranges; their admission; the task registration; the attempt route; the route priority; the task run row with its feed event; the attempt queue row; the route notices owed; `COMMIT` |
 | Every other send, of one item with a key and no run limit | 12 | The send in the row above, and the statement that takes the key |
 | Claim, queues and cluster with no permit pool | 1 | One statement in autocommit: it locks the live worker row and claims the due attempts |
-| Claim, one queue with a permit pool | 5 | A statement that finds the pool and claims nothing; `BEGIN`; the pools with their first free stripes; the take; `COMMIT` |
+| Claim, one queue with a permit pool and a due entry | 5 | A statement that finds the pool and looks for due entries without a lock; `BEGIN`; the pools with their first free stripes; the take; `COMMIT` |
+| Claim, queues with a permit pool and nothing due | 1 | The same first statement. It locks no entry and no permit |
 | Input read before the begin of an attempt | 1 | One statement on the leaf of the retention class and the period |
 | Begin of a plain attempt | 1 | One batch update in autocommit |
 | Begin of a step attempt | 4 | `BEGIN`; the shared lock of the owning workflow run; the batch update; `COMMIT` |
@@ -41,6 +42,8 @@ Source: `core/src/broker/round_trip_ceilings.rs`.
 ## Claim Loop
 
 - A write owes one doorbell notice for each route that it makes ready. The channel is `horsies_route_<route id>`.
+- A returned permit owes one notice when it stays free: `horsies_permits_queue_<queue id>` for the cap of a queue, `horsies_permits_cluster` for the cap of the cluster. A worker hears the queues of its routes and the cluster, so a permit that another worker or another route gives back starts a claim at once.
+- A claim passes over a permit row that another session has locked. When a permit is free in such a row, the worker claims again after 5 ms, then after twice as long each time, up to the poll interval of 5 seconds.
 - A worker takes up to 100 pending doorbells past the one that woke it, then runs one claim pass.
 - A claim that took as many entries as it may is followed by another one at once. A claim that took fewer saw the end of the due entries.
 - A freed seat starts a claim only when due entries can wait for it: the last claim did not see the end of them, or the run that ended left an entry (a retry, a next wake-up).
@@ -127,8 +130,36 @@ A drain commits with `synchronous_commit` off. It does not wait for a synchronou
 
 Source: `core/src/core/defaults.rs`.
 
+## Prepared Statements of a Connection
+
+A connection that keeps its session holds the statements of the hot paths prepared. The server keeps each prepared statement with its plan in the process of that connection. A statement that names a partition leaf is prepared once for a connection and a leaf.
+
+| Bound | Value |
+|-------|-------|
+| Statement texts for the leaves of one period of one retention class | 30 |
+| Leaves of one class that take work at one time | 2 |
+| Retention classes whose statements one connection holds | 4 |
+| Leaf statements that one connection holds | 240 |
+
+When a connection holds 240 leaf statements and needs one more, it closes the one that it used longest ago. A statement that is not held is prepared again at its next use: one more round trip and one more plan. No answer changes.
+
+Memory of one prepared statement in its server process, measured with PostgreSQL 18.2:
+
+| Statement | Memory |
+|-----------|--------|
+| A read by a whole primary key | 20 kB |
+| An update of a workflow run row | 38 kB |
+| The linger read of a wake-up | 173 kB |
+
+The 30 texts of one leaf take about 1 MB. A connection that works for two retention classes holds about 4 MB, and a connection at the bound holds about 8 MB. This memory is private to the server process of the connection: it is not part of `shared_buffers`.
+
+A connection through PgBouncer in transaction mode prepares none of these statements.
+
+Source: `core/src/db/leaf_statements.rs`.
+
 ## Deployment Consequences
 
 - A usual send takes 1 round trip, for 1 to 1,000 items. A send takes the longer way of 11 round trips or more when its task has a run limit, when its key exists already, when more than one item has a key, or when an attempt or a wake-up makes it. Each end takes up to 5. Run workers and producers close to PostgreSQL.
 - A worker listens for notices on a session URL: see [Broker Connections](/horsies/configuration/broker-connections/).
+- Each pooled connection that keeps its session can hold up to 8 MB of prepared statements in its server process. For the memory of the server, count 8 MB for each connection of each pool, beside the usual memory of a PostgreSQL connection.
 - A capped queue takes 5 round trips for each claim and an uncapped queue takes 1. A cap costs round trips.
