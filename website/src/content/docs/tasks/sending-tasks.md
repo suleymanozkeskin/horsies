@@ -86,7 +86,7 @@ from horsies import (
     BatchSent,
     Completed,
     Database,
-    Deadline,
+    FirstAttempt,
     Err,
     KeyConflict,
     KeyedSendItem,
