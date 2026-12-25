@@ -2,6 +2,7 @@
 // and `GraphBuilder`) emitting `GRAPH_BLUEPRINT_DATA_VERSION` JSON.
 
 import { HorsiesDefect } from "../defect.ts";
+import { NODE_CHILD_KEYS, NODE_SIGNAL_KEYS, NODE_SLEEP_KEYS, NODE_TASK_KEYS, requireKnownOptions } from "./option_keys.ts";
 import { GRAPH_BLUEPRINT_DATA_VERSION } from "../_catalog/defaults.ts";
 import { writeJsonText } from "./json_text.ts";
 import type { WireValue } from "./json_text.ts";
@@ -734,6 +735,8 @@ function buildGraph<I, O>({ body, input, origin, rootOrigin, siteOfNode }: {
         readonly among?: readonly TaskDefinition<TI, TO, TE>[] | undefined;
       },
     ): WorkNode<TO, TE> {
+      requireKnownOptions(`g.task ${JSON.stringify(nodeId)}`, options, NODE_TASK_KEYS);
+
       const stepSeq = nextStepSeq++;
       const { staticInputJson, bindings } = splitInputAndBindings(inputSchemaOf(task), taskInput, builderId);
       const runLimitKeyField = extractRunLimitKeyField(task);
@@ -788,6 +791,8 @@ function buildGraph<I, O>({ body, input, origin, rootOrigin, siteOfNode }: {
         readonly among?: readonly WorkflowDefinition<CI, CO, CE>[] | undefined;
       },
     ): WorkNode<CO, CE | EndJoinNotMet> {
+      requireKnownOptions(`g.child ${JSON.stringify(nodeId)}`, options, NODE_CHILD_KEYS);
+
       const stepSeq = nextStepSeq++;
       const { staticInputJson, bindings } = splitInputAndBindings(inputSchemaOf(workflow), childInput, builderId);
       const runLimitKeyField = extractRunLimitKeyField(workflow);
@@ -842,6 +847,8 @@ function buildGraph<I, O>({ body, input, origin, rootOrigin, siteOfNode }: {
         readonly matchKey?: string | undefined;
       },
     ): SignalWaitNode<P> {
+      requireKnownOptions(`g.signalWait ${JSON.stringify(nodeId)}`, options, NODE_SIGNAL_KEYS);
+
       const stepSeq = nextStepSeq++;
 
       nodes.push({
@@ -876,6 +883,8 @@ function buildGraph<I, O>({ body, input, origin, rootOrigin, siteOfNode }: {
       until: Duration | Date | Instant,
       options?: { readonly waitsFor?: Node | Join | undefined },
     ): SleepNode {
+      requireKnownOptions(`g.sleep ${JSON.stringify(nodeId)}`, options, NODE_SLEEP_KEYS);
+
       const stepSeq = nextStepSeq++;
 
       nodes.push({

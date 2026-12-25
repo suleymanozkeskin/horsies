@@ -133,6 +133,7 @@ import {
 } from "./ids.ts";
 import { deadlineFact, matchKeyOnWire, onceFact, retentionFact } from "./definitions.ts";
 import { HorsiesDefect, makeInvalidCall, makeRunAlreadyEnded } from "./results.ts";
+import { AMONG_KEYS, CANCEL_TASK_KEYS, CANCEL_WORKFLOW_KEYS, CHILD_KEYS, COMMAND_KEYS, FAIL_KEYS, INLINE_STEP_KEYS, KEYED_SEND_KEYS, KEYED_START_KEYS, MOVE_VERSION_KEYS, REQUEST_END_KEYS, SEND_KEYS, SIGNAL_KEYS, SIGNAL_OR_START_KEYS, START_CHILD_KEYS, START_KEYS, STEP_ITEM_KEYS, STEP_KEYS, UNBLOCK_KEYS, UNTIL_KEYS, WAIT_ALL_KEYS, WAIT_FIRST_KEYS, requireKnownOptions, unknownOption } from "./option_keys.ts";
 import {
   decodeEncodedError,
   decodeEncodedValue,
@@ -2295,6 +2296,8 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     input: NoInfer<I>,
     options?: StepOptions<I, O, E> & CandidateOptions<TaskDefinition<I, O, E>>,
   ): Promise<StepOutcome<O, E>> {
+    requireKnownOptions("ctx.runStep", options, STEP_KEYS);
+
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as TaskDefinitionInternal<I, O, E>;
     const plainInput = encodedOrDefect(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
@@ -2327,6 +2330,8 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     input: NoInfer<I>,
     options?: StepOptions<I, O, E> & CandidateOptions<TaskDefinition<I, O, E>>,
   ): Promise<Pending<StepOutcome<O, E>>> {
+    requireKnownOptions("ctx.startStep", options, STEP_KEYS);
+
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as TaskDefinitionInternal<I, O, E>;
     const plainInput = encodedOrDefect(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
@@ -2357,6 +2362,9 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     items: readonly StepItem<I, O, E>[],
     options?: CandidateOptions<TaskDefinition<I, O, E>>,
   ): Promise<readonly Pending<StepOutcome<O, E>>[]> {
+    requireKnownOptions("ctx.startSteps", options, AMONG_KEYS);
+    items.forEach((item) => requireKnownOptions("ctx.startSteps", item, STEP_ITEM_KEYS));
+
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as TaskDefinitionInternal<I, O, E>;
 
@@ -2405,6 +2413,8 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     input: NoInfer<I>,
     options?: { readonly endHooks?: StepOptions<I, O, E>["endHooks"] } & CandidateOptions<TaskDefinition<I, O, E>>,
   ): Promise<StepOutcome<O, E>> {
+    requireKnownOptions("ctx.runInlineStep", options, INLINE_STEP_KEYS);
+
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as TaskDefinitionInternal<I, O, E>;
     const plainInput = encodedOrDefect(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
@@ -2438,6 +2448,8 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     input: NoInfer<I>,
     options?: { readonly endHooks?: StepOptions<I, O, E>["endHooks"] } & CandidateOptions<DatabaseStepTaskDefinition<I, O, E>>,
   ): Promise<StepOutcome<O, E>> {
+    requireKnownOptions("ctx.runDatabaseStep", options, INLINE_STEP_KEYS);
+
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as DatabaseStepTaskDefinitionInternal<I, O, E>;
     const plainInput = encodedOrDefect(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
@@ -2485,6 +2497,8 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       readonly endHooks?: readonly EndHook<never>[] | undefined;
     } & CandidateOptions<AnyWorkflowDefinition>,
   ): Promise<unknown> {
+    requireKnownOptions("ctx.runChild", options, CHILD_KEYS);
+
     // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const def = workflow as unknown as AnyWorkflowDefInternal;
     const plainInput = encodedOrDefect(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
@@ -2538,6 +2552,8 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       readonly endHooks?: readonly EndHook<never>[] | undefined;
     } & CandidateOptions<AnyWorkflowDefinition>,
   ): Promise<ChildPending<unknown, unknown>> {
+    requireKnownOptions("ctx.startChild", options, START_CHILD_KEYS);
+
     // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const def = workflow as unknown as AnyWorkflowDefInternal;
     const plainInput = encodedOrDefect(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
@@ -3284,6 +3300,8 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
   // ---- Waits ----
 
   async wait<A>(member: WaitMember<A>, options: { readonly until: Duration | Date | Instant }): Promise<A | TimeReached> {
+    requireKnownOptions("ctx.wait", options, UNTIL_KEYS);
+
     const members = [member];
     const ans = await this.#waitFirst(members, { until: options.until });
 
@@ -3355,6 +3373,8 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     First<A1> | Second<A2> | Third<A3> | Fourth<A4> | Fifth<A5> | Sixth<A6> | Seventh<A7> | Eighth<A8> | TimeReached
   >;
   async waitFirst(members: readonly WaitMember<unknown>[], options: WaitFirstOptions): Promise<unknown> {
+    requireKnownOptions("ctx.waitFirst", options, WAIT_FIRST_KEYS);
+
     const ans = await this.#waitFirst(members, options);
 
     if (options.others === "STOP") {
@@ -3539,6 +3559,8 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       readonly onSignal?: readonly WaitMember<unknown, "SignalArrival">[] | undefined;
     },
   ): Promise<never> {
+    requireKnownOptions("ctx.waitAllList", options, WAIT_ALL_KEYS);
+
     // SAFETY: the overloads above give the answer type that the wait decoder builds.
     return (await this.#runWaitAll(members, options)) as never;
   }

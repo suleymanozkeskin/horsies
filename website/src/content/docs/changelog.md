@@ -504,6 +504,10 @@ before you upgrade a 0.8 deployment.
 - **Agent skill files for the 0.9.0 API** in the three clients. The examples
   of the Python and TypeScript files run in the tests.
 
+### Changed
+- **TypeScript options.** A call refuses an option key that it does not take
+  and names it, as Python refuses an unknown keyword argument.
+
 ### Fixed
 - **A finished attempt is no longer read as lost when its child exits under
   load.** After a child exits, the worker reads the result frames that the

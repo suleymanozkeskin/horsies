@@ -4,12 +4,18 @@
 
 import type {
   CancelScope,
+  CandidateOptions,
   ChangeToken,
+  ChildAtParentEnd,
+  ChildOptions,
   CommandOptions,
   Duration,
+  FeedPosition,
+  Instant,
   KeyedSendOptions,
   KeyedStartOptions,
   Once,
+  OtherMembers,
   OutputPosition,
   PageOptions,
   QuarantineId,
@@ -18,7 +24,11 @@ import type {
   SignalOptions,
   SignalOrStartOptions,
   StartOptions,
+  StepItem,
+  StepOptions,
+  TraceLink,
 } from "../api/types.ts";
+import { HorsiesDefect } from "./results.ts";
 
 /** Every key of `T`, or of each member of a union `T`. */
 type KeyOfAny<T> = T extends unknown ? keyof T & string : never;
@@ -81,3 +91,39 @@ export const WAIT_OUTPUT_KEYS: OptionKeys<{ readonly maxWait: Duration; readonly
 export const END_HOOKS_KEYS: OptionKeys<{ readonly step?: number | undefined; readonly node?: string | undefined }> = { step: true, node: true };
 export const RERUN_KEYS: OptionKeys<CommandOptions> = COMMAND_KEYS;
 export const RERUN_KEYED_KEYS: OptionKeys<CommandOptions & { readonly key: Once }> = { ...COMMAND_KEYS, key: true };
+
+export const SCHEDULE_FIRE_KEYS: OptionKeys<CommandOptions & { readonly fireTime: Date | Instant }> = { ...COMMAND_KEYS, fireTime: true };
+export const SCHEDULE_FIRES_KEYS: OptionKeys<PageOptions & { readonly from?: Date | Instant | undefined; readonly to?: Date | Instant | undefined }> = { ...PAGE_KEYS, from: true, to: true };
+export const SET_MAX_OPEN_KEYS: OptionKeys<CommandOptions & { readonly maxOpen: number }> = { ...COMMAND_KEYS, maxOpen: true };
+export const LIMIT_RUNS_KEYS: OptionKeys<PageOptions & { readonly role?: string | undefined; readonly key?: unknown }> = { ...PAGE_KEYS, role: true, key: true };
+export const FEED_REGISTER_KEYS: OptionKeys<{ readonly start: FeedPosition; readonly maxLag: Duration }> = { start: true, maxLag: true };
+export const FEED_READ_KEYS: OptionKeys<{ readonly after: FeedPosition; readonly maxWait: Duration }> = { after: true, maxWait: true };
+export const REGISTERED_WORKFLOW_KEYS: OptionKeys<{ readonly version?: number | undefined }> = { version: true };
+export const REPLAY_TEST_KEYS: OptionKeys<{ readonly maxRuns: number }> = { maxRuns: true };
+export const WEB_UI_KEYS: OptionKeys<{ readonly allowCommands: boolean; readonly traceLink?: TraceLink; readonly styleSheetUrl?: string }> = { allowCommands: true, traceLink: true, styleSheetUrl: true };
+
+/** The options of a call of a body that has no refusal outcome: an unknown key is a defect of the program. */
+export function requireKnownOptions(call: string, options: object | undefined, known: Readonly<Record<string, true>>): void {
+  const unknown = unknownOption(options, known);
+
+  if (unknown !== undefined) {
+    throw new HorsiesDefect(call, unknown.message);
+  }
+}
+
+type AnyStepOptions = StepOptions<never, never, never>;
+type Among = CandidateOptions<unknown>;
+
+export const STEP_KEYS: OptionKeys<AnyStepOptions & Among> = { deadline: true, priority: true, endHooks: true, among: true };
+export const STEP_ITEM_KEYS: OptionKeys<StepItem<never, never, never>> = { input: true, deadline: true, priority: true, endHooks: true };
+export const AMONG_KEYS: OptionKeys<Among> = { among: true };
+export const INLINE_STEP_KEYS: OptionKeys<Pick<AnyStepOptions, "endHooks"> & Among> = { endHooks: true, among: true };
+export const CHILD_KEYS: OptionKeys<ChildOptions<never, never, never, never> & Among> = { ...STEP_KEYS };
+export const START_CHILD_KEYS: OptionKeys<ChildOptions<never, never, never, never> & Among & { readonly whenParentEnds: ChildAtParentEnd }> = { ...CHILD_KEYS, whenParentEnds: true };
+export const UNTIL_KEYS: OptionKeys<{ readonly until: Duration }> = { until: true };
+export const WAIT_FIRST_KEYS: OptionKeys<{ readonly until: Duration; readonly others?: OtherMembers | undefined }> = { until: true, others: true };
+export const WAIT_ALL_KEYS: OptionKeys<{ readonly until: Duration; readonly onSignal?: unknown }> = { until: true, onSignal: true };
+export const NODE_TASK_KEYS = { waitsFor: true, deadline: true, queue: true, priority: true, publishAs: true, endHooks: true, among: true } as const;
+export const NODE_CHILD_KEYS = { waitsFor: true, deadline: true, priority: true, endHooks: true, among: true } as const;
+export const NODE_SIGNAL_KEYS = { waitsFor: true, until: true, matchKey: true } as const;
+export const NODE_SLEEP_KEYS = { waitsFor: true } as const;
