@@ -3,7 +3,7 @@
 # that only a durable-function run takes (request_end, move_to_version) refuses a graph run by type.
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import Enum, StrEnum
 from typing import Final, Literal, final
 from uuid import UUID
