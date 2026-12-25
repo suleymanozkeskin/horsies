@@ -294,6 +294,17 @@ struct Literal {
     end: usize,
 }
 
+/// The length of the raw string at the start of `text`; `None` when there is none. No
+/// statement of the library stands in a raw string, so the scan steps over it.
+fn raw_string_length(text: &str) -> Option<usize> {
+    let after = text.strip_prefix('r')?;
+    let hashes = after.len() - after.trim_start_matches('#').len();
+    let body = after[hashes..].strip_prefix('"')?;
+    let close = format!("\"{}", "#".repeat(hashes));
+    let end = body.find(&close)?;
+    Some(1 + hashes + 1 + end + close.len())
+}
+
 /// The string literals of `source`.
 fn literals(source: &str) -> Vec<Literal> {
     let mut found = Vec::new();
@@ -320,6 +331,12 @@ fn literals(source: &str) -> Vec<Literal> {
             '\'' if source[index..].starts_with("'\"'") => {
                 let _quote = chars.next();
                 let _end = chars.next();
+            }
+            'r' if raw_string_length(&source[index..]).is_some() => {
+                let end = index + raw_string_length(&source[index..]).unwrap_or_default();
+                while let Some((_, c)) = chars.next_if(|(at, _)| *at < end) {
+                    lines += usize::from(c == '\n');
+                }
             }
             '"' => {
                 let line = lines;
@@ -447,6 +464,18 @@ fn the_order_is_the_one_of_the_fact_tables() {
         .take(DROP_ORDER.len())
         .collect();
     assert_eq!(found, DROP_ORDER);
+}
+
+/// A quote in a raw string, in a character or in a comment does not shift the scan.
+#[test]
+fn the_scan_finds_a_statement_after_quotes_that_open_no_string() {
+    let source = "fn before() { let a = r#\"{\"a\": 1}\"#; let b = '\"'; } // a \" here\n\
+                  fn read_sql() { \"SELECT 1\" }";
+    let found: Vec<(String, String)> = literals(source)
+        .into_iter()
+        .map(|literal| (literal.function, literal.text))
+        .collect();
+    assert_eq!(found, [("read_sql".to_owned(), "SELECT 1".to_owned())]);
 }
 
 /// The scan reads the order of the locks: `FROM` before the select list, and it follows a
