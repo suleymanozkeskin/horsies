@@ -23,29 +23,35 @@ const RESULT_BRAND = "horsies.Result";
  */
 export type HeldResult = "result" | "promisedResult" | "noResult";
 
-/** The key of `property` is a `unique symbol` and its type, without `undefined`, is the brand literal. Pure. */
-function isBrandProperty(checker: ts.TypeChecker, property: ts.Symbol): boolean {
+/** The text of the mark that `property` holds: its key is a `unique symbol` and its type, without `undefined`, is a
+ * text literal. `undefined` for any other property. Pure. */
+export function markTextOf(checker: ts.TypeChecker, property: ts.Symbol): string | undefined {
   const declaration = property.valueDeclaration;
 
   if (declaration === undefined) {
-    return false;
+    return undefined;
   }
 
   const name = ts.getNameOfDeclaration(declaration);
 
   if (name === undefined || !ts.isComputedPropertyName(name)) {
-    return false;
+    return undefined;
   }
 
   const keyType = checker.getTypeAtLocation(name.expression);
 
   if ((keyType.flags & ts.TypeFlags.UniqueESSymbol) === 0) {
-    return false;
+    return undefined;
   }
 
   const valueType = checker.getNonNullableType(checker.getTypeOfSymbol(property));
 
-  return valueType.isStringLiteral() && valueType.value === RESULT_BRAND;
+  return valueType.isStringLiteral() ? valueType.value : undefined;
+}
+
+/** `property` is the brand of an outcome. Pure. */
+function isBrandProperty(checker: ts.TypeChecker, property: ts.Symbol): boolean {
+  return markTextOf(checker, property) === RESULT_BRAND;
 }
 
 /** The deepest nesting of arrays and tuples that the rule reads for a `Result` (`Result[][]` is depth 2). */

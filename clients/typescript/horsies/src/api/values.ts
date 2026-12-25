@@ -120,6 +120,8 @@ export type ScheduleSet = T.ScheduleSet;
 
 /** The registry of an app: every body (at most 10,000 `tasks` and 10,000 `workflows`), the code schedules, the
  * retention of a definition that names none (default `Retention.days(7)`), and the settings of the whole database.
+ * A process that runs no body (an app with no `worker`, `check(definitions)`) can list a definition in place of its
+ * implementation. An app with a `worker` and a `TestRuntime` refuse it (`IMPLEMENTATION_NOT_LISTED`).
  * Queues, run limits, signals and published values come from the definitions that name them.
  * - `schedules`: the code schedules of this app (absent: it owns none, and a worker deletes none).
  * - `cluster`: the settings of the whole database (absent: the defaults of `Cluster`).
@@ -181,6 +183,7 @@ import { defineDatabaseStepTask as engine_defineDatabaseStepTask } from "../engi
 import { defineDurableFunction as engine_defineDurableFunction } from "../engine/definitions.ts";
 import { defineGraph as engine_defineGraph } from "../engine/definitions.ts";
 import { implement as engine_implement } from "../engine/definitions.ts";
+import { configureLogging as engine_configureLogging } from "../engine/logging.ts";
 import { SchedulePattern as engine_SchedulePattern } from "../engine/definitions.ts";
 import { Schedule as engine_Schedule } from "../engine/definitions.ts";
 import { ScheduleSet as engine_ScheduleSet } from "../engine/definitions.ts";
@@ -285,6 +288,11 @@ export const defineGraph: T.defineGraphApi = engine_defineGraph;
 /** Gives a definition its body: `(attempt, input)` for a task, `(tx, input)` for a database step task, `(ctx, input)`
  * for a durable function, and `{ checkInputs, build(g, input) }` for a graph. */
 export const implement: T.implementApi = engine_implement;
+
+/** Sets the thresholds and the sink of the log records of this process. It starts no core and can run at any time; a
+ * program calls it where it loads, so that its worker and its worker children take the same settings. With no call, a
+ * worker and its children write INFO and above, and another process writes WARNING and above. */
+export const configureLogging: T.configureLoggingApi = engine_configureLogging;
 export const SchedulePattern: T.SchedulePatternApi = engine_SchedulePattern;
 export const Schedule: T.ScheduleApi = engine_Schedule;
 export const ScheduleSet: T.ScheduleSetApi = engine_ScheduleSet;
