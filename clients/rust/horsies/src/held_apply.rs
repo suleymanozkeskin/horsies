@@ -283,6 +283,7 @@ fn failure_of<N: FromAnyRefusal>(refusal: AnyRefusal) -> Failure<N> {
         other @ (RefusalForm::ScheduleNameTaken
         | RefusalForm::LostReplyRepeatable { .. }
         | RefusalForm::LostReplySameCall(_)
+        | RefusalForm::LostReplyReadsTheState(_)
         | RefusalForm::CoreOnly(_)
         | RefusalForm::Reason(_)) => Failure::Reason(from_any(other.into())),
     }

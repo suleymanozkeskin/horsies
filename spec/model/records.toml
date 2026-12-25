@@ -4,7 +4,8 @@
 # [enum.X]: `members` (SCREAMING_SNAKE_CASE).
 # [union.X]: a closed union. `variants`: each has `name` (the record of the variant: the Python class name, and the
 #   Rust struct name where Rust gives the variant a struct) and `kind` (the state word: the TypeScript `kind` literal,
-#   and the Rust enum variant in PascalCase). `python` names the Python type alias when it differs from X.
+#   and the Rust enum variant in PascalCase). `fields`: the read-only facts of every variant of a union whose variants
+#   are no records. `python` names the Python type alias when it differs from X.
 #
 # Run-state reads are closed unions by state: the end exists only inside
 # the ended state, a quarantine only inside a quarantined state, a pause reason only inside a paused state, and the
@@ -193,6 +194,7 @@ fields = []
 
 [union.DeferredCall]
 python = "AnyDeferredCall"
+fields = ["id"]
 variants = [
   { name = "DeferredSend", kind = "SEND" }, { name = "DeferredSendKeyed", kind = "SEND_KEYED" },
   { name = "DeferredSendBatch", kind = "SEND_BATCH" }, { name = "DeferredSendBatchKeyed", kind = "SEND_BATCH_KEYED" },
@@ -201,7 +203,7 @@ variants = [
   { name = "DeferredSignal", kind = "SIGNAL" }, { name = "DeferredSignalOrStart", kind = "SIGNAL_OR_START" },
   { name = "DeferredRerun", kind = "RERUN" }, { name = "DeferredRerunKeyed", kind = "RERUN_KEYED" },
 ]
-meaning = "A stored held call read back by DeferredCall.parse, with its values left encoded: one variant per held verb. A rerun's source may be a task run or a workflow run (a language may split that variant in two, as Rust does)."
+meaning = "A stored held call read back by DeferredCall.parse, with its values left encoded: one variant per held verb. A rerun's source may be a task run or a workflow run (a language may split that variant in two, as Rust does). id: the read-only id of the call, which its stored text holds. The event of a refused held call names the call by the same id."
 
 [enum.PauseReason]
 members = ["OPERATOR", "RUN", "PARENT"]

@@ -15,6 +15,8 @@
 use std::time::Duration;
 
 use super::*;
+use crate::broker::registries::code_schedules::declare_code_schedules;
+use crate::broker::registries::CodeScheduleDeclaration;
 use crate::core::config::IntervalSchedule;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
@@ -43,19 +45,11 @@ fn plain_task() -> ScheduleTarget {
 
 /// Registers the code schedules of a build that lists `names`.
 async fn register(fx: &TaskSendFixture, names: &[&str]) {
-    let listed: Vec<CodeScheduleInput> = names
+    let listed = names
         .iter()
-        .map(|name| CodeScheduleInput {
-            name: (*name).to_owned(),
-            pattern: every_minute(),
-            timezone: "UTC".to_owned(),
-            target: plain_task(),
-            plain_input: b"{}".to_vec(),
-            retention_class_id: fx.period_14d_class,
-            catch_up: 1,
-        })
+        .map(|name| CodeScheduleDeclaration::test_of_task(name, "plain_task", every_minute()))
         .collect();
-    let _registered = sync_code_schedules(&fx.core, StatementLog::Off, "test-set", &listed, None)
+    let _ids = declare_code_schedules(fx.pool.url(), fx.ids.worker_id, listed)
         .await
         .expect("register the code schedules");
 }

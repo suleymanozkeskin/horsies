@@ -148,6 +148,7 @@ An event holds ids, names, codes, numbers and times. It never holds task input, 
 | `HeldCallRefusedEvent` | The apply of a call of `tx.after_commit` refused it | `call_id`, `verb` (`CallName`), `run`, `definition`, `item`, `code`, `refused_at` |
 
 - horsies writes the event in the transaction that writes the answer: one event for each refused call. A held call that rolled back gives no event.
+- `call_id` is the `id` of the held call (`held.call.id`). Compare the two to find the call of the event, also for a batch and a signal.
 - `run` is the run that the call would have made, or the run that a signal was sent to. For a batch it is `HeldCallRunsOfBatch`: the runs are in the outcome that held the batch.
 - `definition` is `HeldCallTask`, `HeldCallWorkflow`, `HeldCallWorkflowOfAnyVersion` (a signal), `HeldCallDefinitionNotRegistered`, `HeldCallDefinitionNotNamed` (a rerun or a signal by a ref made from an id) or `HeldCallNotReadable`.
 - `item` is the refused item of a batch, from 0. It is `None` when the refusal is of the whole call.
