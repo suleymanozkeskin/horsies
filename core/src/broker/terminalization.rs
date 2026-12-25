@@ -37,7 +37,7 @@ use self::batch_statement::{
     answer_of_rows, broken_answer, BatchAnswer, EndColumns, CALL_END_TASK_RUN_BATCH,
 };
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{query_in, query_on, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{query_in, query_leaf_in, query_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
@@ -54,8 +54,8 @@ use crate::core::value_codec::{
     STORED_VALUE_MAXIMUM, STORED_WRAPPER_MAXIMUM,
 };
 use crate::db::{
-    CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType, PooledConnection,
-    StatementFailure, Transaction, TypedStatement, WorkDeadline,
+    BoundStatement, CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType,
+    PooledConnection, StatementFailure, ToSql, Transaction, TypedStatement, WorkDeadline,
 };
 
 static CALL_END_DIRECT_STEP_TASK_BATCH: TypedStatement = TypedStatement::new(
@@ -1262,6 +1262,123 @@ pub(crate) struct DirectStepTaskEnd {
     pub time: EndBatchTime,
 }
 
+/// The columns of the end batch of one direct step attempt, one value each.
+struct DirectEndColumns<'a> {
+    task_run_ids: Vec<Uuid>,
+    retention_class_ids: Vec<i16>,
+    ended_bys: Vec<i16>,
+    outcomes: Vec<i16>,
+    worker_ids: Vec<Option<i32>>,
+    claim_generations: Vec<Option<i64>>,
+    attempts: Vec<Option<i16>>,
+    ended_hows: Vec<Option<i16>>,
+    exit_kinds: Vec<Option<i16>>,
+    exit_values: Vec<Option<i32>>,
+    error_codes: Vec<Option<&'a str>>,
+    error_messages: Vec<Option<String>>,
+    results: Vec<Option<&'a [u8]>>,
+    error_datas: Vec<Option<&'a [u8]>>,
+    retries: Vec<bool>,
+    retry_delay_us: Vec<Option<i64>>,
+    retry_route_ids: Vec<Option<i32>>,
+    next_suspect_counts: Vec<Option<i16>>,
+    key_digests: Vec<Option<Uuid>>,
+    lookup_key_digests: Vec<bool>,
+    direct_invocations: Vec<Option<i16>>,
+    direct_claimed_ats: Vec<Option<DateTime<Utc>>>,
+    direct_began_ats: Vec<Option<DateTime<Utc>>>,
+    direct_task_name_ids: Vec<Option<i32>>,
+    direct_workflow_run_ids: Vec<Option<Uuid>>,
+    run_locked_at: Option<DateTime<Utc>>,
+}
+
+impl<'a> DirectEndColumns<'a> {
+    /// The columns of the end `item`. Pure.
+    ///
+    /// Errors: a contract breach for an invocation that is not the one of a
+    /// direct step.
+    fn of(item: &'a DirectStepTaskEnd) -> Result<Self, TerminalizationError> {
+        if !matches!(item.invocation, 2 | 3) {
+            return Err(ContractBreach::impossible(
+                format!("the end of the direct step task run {}", item.task_run_id),
+                format!(
+                    "it names the invocation {}, which is neither inline (2) nor database (3)",
+                    item.invocation
+                ),
+            )
+            .into());
+        }
+        let retry_delay_us = item
+            .retry
+            .map(|r| i64::try_from(r.delay.as_micros()).unwrap_or(i64::MAX));
+        let (exit_kind, exit_value) = match item.exit_facts {
+            Some(f) => (Some(f.kind.to_db_code()), f.value),
+            None => (None, None),
+        };
+        Ok(Self {
+            task_run_ids: vec![item.task_run_id],
+            retention_class_ids: vec![item.retention_class_id],
+            ended_bys: vec![item.ended_by.to_db_code()],
+            outcomes: vec![item.outcome.to_db_code()],
+            worker_ids: vec![Some(item.worker_id)],
+            claim_generations: vec![Some(item.claim_generation)],
+            attempts: vec![Some(item.attempt)],
+            ended_hows: vec![Some(item.ended_how.to_db_code())],
+            exit_kinds: vec![exit_kind],
+            exit_values: vec![exit_value],
+            error_codes: vec![item.error_code.as_deref()],
+            error_messages: vec![item.error_message.as_deref().map(stored_error_message)],
+            results: vec![None],
+            error_datas: vec![item.error_data.as_deref()],
+            retries: vec![item.retry.is_some()],
+            retry_delay_us: vec![retry_delay_us],
+            retry_route_ids: vec![None],
+            next_suspect_counts: vec![None],
+            key_digests: vec![None],
+            lookup_key_digests: vec![false],
+            direct_invocations: vec![Some(item.invocation)],
+            direct_claimed_ats: vec![Some(item.claimed_at)],
+            direct_began_ats: vec![Some(item.began_at)],
+            direct_task_name_ids: vec![Some(item.task_name_id)],
+            direct_workflow_run_ids: vec![Some(item.workflow_run_id)],
+            run_locked_at: item.time.run_locked_at(),
+        })
+    }
+
+    /// The call of the end function with these columns. Pure.
+    fn statement(&self) -> BoundStatement<'_> {
+        CALL_END_DIRECT_STEP_TASK_BATCH
+            .bind()
+            .value(&self.task_run_ids)
+            .value(&self.retention_class_ids)
+            .value(&self.ended_bys)
+            .value(&self.outcomes)
+            .value(&self.worker_ids)
+            .value(&self.claim_generations)
+            .value(&self.attempts)
+            .value(&self.ended_hows)
+            .value(&self.exit_kinds)
+            .value(&self.exit_values)
+            .value(&self.error_codes)
+            .value(&self.error_messages)
+            .value(&self.results)
+            .value(&self.error_datas)
+            .value(&self.retries)
+            .value(&self.retry_delay_us)
+            .value(&self.retry_route_ids)
+            .value(&self.next_suspect_counts)
+            .value(&self.key_digests)
+            .value(&self.lookup_key_digests)
+            .value(&self.direct_invocations)
+            .value(&self.direct_claimed_ats)
+            .value(&self.direct_began_ats)
+            .value(&self.direct_task_name_ids)
+            .value(&self.direct_workflow_run_ids)
+            .value(&self.run_locked_at)
+            .finish()
+    }
+}
+
 /// Records an inline (`invocation = 2`) or database (`invocation = 3`) step
 /// attempt end or superseded attempt via `horsies_end_task_run_batch` inside
 /// an existing caller/wake-up transaction.
@@ -1271,95 +1388,85 @@ pub(crate) async fn end_direct_step_task_in_tx(
     item: &DirectStepTaskEnd,
     deadline: WorkDeadline,
 ) -> Result<EndTaskRunItemOutcome, TerminalizationError> {
-    if !matches!(item.invocation, 2 | 3) {
-        return Err(ContractBreach::impossible(
-            format!("the end of the direct step task run {}", item.task_run_id),
-            format!(
-                "it names the invocation {}, which is neither inline (2) nor database (3)",
-                item.invocation
-            ),
-        )
-        .into());
-    }
+    let columns = DirectEndColumns::of(item)?;
+    let rows = query_in(tx, log, &columns.statement(), deadline).await?;
+    direct_end_outcome(item.task_run_id, &rows)
+}
 
-    let stored_message = item.error_message.as_deref().map(stored_error_message);
+/// The writes that one statement does together with the end of a direct step
+/// attempt ([`end_direct_step_task_with_writes_in_tx`]).
+pub(crate) struct WritesWithTheEnd<'a> {
+    /// The name of the whole statement in errors and logs.
+    pub(crate) statement: &'static str,
+    /// The writes as common table expressions, with a comma between two of
+    /// them. Each write runs whatever the end function answered, so each one
+    /// reads the row of `ended` and compares its `write_status`. `ended` has the
+    /// columns `task_run_id`, `write_status`, `ended_at`, `next_attempt` and
+    /// `retry_due_at`. The writes change no row that the end function writes.
+    pub(crate) sql: &'a str,
+    /// The types of the parameters of the writes, from `$27` on: the call of
+    /// the end function has the 26 parameters before them.
+    pub(crate) parameter_types: &'a [ParameterType],
+    /// One value for each of `parameter_types`.
+    pub(crate) values: &'a [&'a (dyn ToSql + Sync)],
+}
 
-    let retry_flag = item.retry.is_some();
-    let retry_delay_us = item
-        .retry
-        .map(|r| i64::try_from(r.delay.as_micros()).unwrap_or(i64::MAX));
-    let (exit_kind, exit_value) = match item.exit_facts {
-        Some(f) => (Some(f.kind.to_db_code()), f.value),
-        None => (None, None),
-    };
+/// As [`end_direct_step_task_in_tx`], with the writes `writes` in the same
+/// statement. The text of the writes names a leaf, so the connection holds the
+/// statement prepared.
+///
+/// The end function runs once: its answer is a materialized part of the
+/// statement, and the writes and the answer to the caller read that part.
+///
+/// Errors: as [`end_direct_step_task_in_tx`]; a failed write. Nothing of the
+/// statement is written then.
+pub(crate) async fn end_direct_step_task_with_writes_in_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    item: &DirectStepTaskEnd,
+    writes: &WritesWithTheEnd<'_>,
+    deadline: WorkDeadline,
+) -> Result<EndTaskRunItemOutcome, TerminalizationError> {
+    let columns = DirectEndColumns::of(item)?;
+    let end = columns.statement();
+    let sql = format!(
+        "WITH ended AS MATERIALIZED ( {call} ), {writes} \
+         SELECT task_run_id, write_status, ended_at, next_attempt, retry_due_at FROM ended",
+        call = end.statement().sql(),
+        writes = writes.sql,
+    );
+    let parameter_types = [end.statement().parameter_types(), writes.parameter_types].concat();
+    let values = [end.values(), writes.values].concat();
+    let rows = query_leaf_in(
+        tx,
+        log,
+        writes.statement,
+        &sql,
+        &parameter_types,
+        &values,
+        deadline,
+    )
+    .await?;
+    direct_end_outcome(item.task_run_id, &rows)
+}
 
-    let task_run_ids = vec![item.task_run_id];
-    let retention_class_ids = vec![item.retention_class_id];
-    let ended_bys = vec![item.ended_by.to_db_code()];
-    let outcomes = vec![item.outcome.to_db_code()];
-    let worker_ids = vec![Some(item.worker_id)];
-    let claim_generations = vec![Some(item.claim_generation)];
-    let attempts = vec![Some(item.attempt)];
-    let ended_hows = vec![Some(item.ended_how.to_db_code())];
-    let exit_kinds = vec![exit_kind];
-    let exit_values = vec![exit_value];
-    let error_codes = vec![item.error_code.as_deref()];
-    let error_messages = vec![stored_message.as_deref()];
-    let results: Vec<Option<&[u8]>> = vec![None];
-    let error_datas = vec![item.error_data.as_deref()];
-    let retries = vec![retry_flag];
-    let retry_delays = vec![retry_delay_us];
-    let retry_route_ids: Vec<Option<i32>> = vec![None];
-    let next_suspect_counts: Vec<Option<i16>> = vec![None];
-    let key_digests: Vec<Option<Uuid>> = vec![None];
-    let lookup_key_digests = vec![false];
-    let direct_invocations = vec![Some(item.invocation)];
-    let direct_claimed_ats = vec![Some(item.claimed_at)];
-    let direct_began_ats = vec![Some(item.began_at)];
-    let direct_task_name_ids = vec![Some(item.task_name_id)];
-    let direct_workflow_run_ids = vec![Some(item.workflow_run_id)];
-    let run_locked_at = item.time.run_locked_at();
-
-    let stmt = CALL_END_DIRECT_STEP_TASK_BATCH
-        .bind()
-        .value(&task_run_ids)
-        .value(&retention_class_ids)
-        .value(&ended_bys)
-        .value(&outcomes)
-        .value(&worker_ids)
-        .value(&claim_generations)
-        .value(&attempts)
-        .value(&ended_hows)
-        .value(&exit_kinds)
-        .value(&exit_values)
-        .value(&error_codes)
-        .value(&error_messages)
-        .value(&results)
-        .value(&error_datas)
-        .value(&retries)
-        .value(&retry_delays)
-        .value(&retry_route_ids)
-        .value(&next_suspect_counts)
-        .value(&key_digests)
-        .value(&lookup_key_digests)
-        .value(&direct_invocations)
-        .value(&direct_claimed_ats)
-        .value(&direct_began_ats)
-        .value(&direct_task_name_ids)
-        .value(&direct_workflow_run_ids)
-        .value(&run_locked_at)
-        .finish();
-
-    let rows = query_in(tx, log, &stmt, deadline).await?;
+/// The outcome of the end of the direct step task run `task_run_id` from the
+/// rows that the end function answered. Pure.
+///
+/// Errors: no row, or a row that does not decode.
+fn direct_end_outcome(
+    task_run_id: Uuid,
+    rows: &[tokio_postgres::Row],
+) -> Result<EndTaskRunItemOutcome, TerminalizationError> {
     let row = rows.first().ok_or_else(|| {
         ContractBreach::impossible(
-            format!("the end of the direct step task run {}", item.task_run_id),
+            format!("the end of the direct step task run {task_run_id}"),
             "horsies_end_task_run_batch answered no row",
         )
     })?;
     let decoded =
         AttemptEndOutcome::decode_row(row).map_err(|source| TerminalizationError::Decode {
-            task_run_id: item.task_run_id,
+            task_run_id,
             source,
         })?;
 
@@ -2654,11 +2761,10 @@ mod tests {
         assert_eq!(truncate_utf8_to_bytes("ééé", 3), "é");
     }
 
-    /// Ending an attempt that held a queue permit on a capped queue owes one
-    /// route notice for its returned permit; ending an attempt on an uncapped
-    /// queue owes no route notice.
+    /// Ending an attempt that held a permit of its queue tells the workers of the
+    /// queue, once; ending an attempt on an uncapped queue tells no free permit.
     #[tokio::test]
-    async fn a_capped_plain_task_end_owes_one_route_notice_for_its_returned_permit() {
+    async fn a_capped_plain_task_end_owes_one_notice_of_the_free_permit_of_its_queue() {
         use crate::broker::claims::{
             begin_attempt_batch, claim_attempts, BeginAttemptItem, ClaimAttemptsRequest,
             ClaimRouteInput, SkippedTaskNameIds,
@@ -2763,19 +2869,18 @@ mod tests {
                 .fetch_all(&fx.pool)
                 .await
                 .expect("read outbox after capped end");
-        let expected_channel = format!("horsies_route_{capped_route}");
-        let route_notices: Vec<&(String, String)> = notices
+        let expected_channel = format!("horsies_permits_queue_{}", fx.ids.queues["capped"]);
+        let permit_notices: Vec<&(String, String)> = notices
             .iter()
             .filter(|(ch, _)| ch == &expected_channel)
             .collect();
         assert_eq!(
-            route_notices.len(),
+            permit_notices.len(),
             1,
-            "capped end must owe one route notice for its returned permit: {notices:?}"
+            "the end tells the free permit once: {notices:?}"
         );
-        assert_eq!(route_notices[0].1, capped_route.to_string());
+        assert_eq!(permit_notices[0].1, "permit");
 
-        // Uncapped plain task end owes no route notice.
         let uncapped_fence = send_and_begin(&fx, "uncapped", 1, None, None).await;
         sql::query("DELETE FROM horsies.horsies_notice_outbox")
             .execute(&fx.pool)
@@ -2799,24 +2904,24 @@ mod tests {
             uncapped_end.results[0].1,
             EndTaskRunItemOutcome::Applied { .. }
         ));
-        let uncapped_routes: Vec<(String, String)> = sql::query_as(
+        let uncapped_notices: Vec<(String, String)> = sql::query_as(
             "SELECT channel, payload FROM horsies.horsies_notice_outbox \
-             WHERE channel LIKE 'horsies_route_%'",
+             WHERE channel LIKE 'horsies\\_route\\_%' OR channel LIKE 'horsies\\_permits\\_%'",
         )
         .fetch_all(&fx.pool)
         .await
         .expect("read outbox after uncapped end");
         assert!(
-            uncapped_routes.is_empty(),
-            "uncapped end must owe no route notice: {uncapped_routes:?}"
+            uncapped_notices.is_empty(),
+            "no permit is free: {uncapped_notices:?}"
         );
     }
 
-    /// Ending a workflow step task on a capped queue owes both the task route
-    /// notice (for the returned permit) and the wake-up route notice (from
+    /// Ending a workflow step task on a capped queue owes both the notice of the
+    /// free permit of the queue and the wake-up route notice (from
     /// arming the owning workflow run).
     #[tokio::test]
-    async fn a_capped_workflow_step_end_owes_its_task_route_and_wake_up_route_notices() {
+    async fn a_capped_workflow_step_end_owes_its_free_permit_and_wake_up_route_notices() {
         use crate::workflow_engine::graph_runtime::{
             GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
         };
@@ -2937,13 +3042,13 @@ mod tests {
             .into_iter()
             .map(|row| (row.get(0), row.get(1)))
             .collect();
-        let task_channel = format!("horsies_route_{task_route_id}");
+        let permit_channel = format!("horsies_permits_queue_{qid}");
         let wake_up_channel = format!("horsies_route_{wake_up_route_id}");
         assert!(
             notices
                 .iter()
-                .any(|(ch, pl)| ch == &task_channel && pl == &task_route_id.to_string()),
-            "capped step end must owe task route notice {task_channel}: {notices:?}"
+                .any(|(ch, pl)| ch == &permit_channel && pl == "permit"),
+            "the end tells the free permit on {permit_channel}: {notices:?}"
         );
         assert!(
             notices

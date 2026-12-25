@@ -714,10 +714,45 @@ timeout_minutes = 45
 [[check]]
 id = "a-final-inline-failure-looks-its-error-code-up-once"
 file = "core/src/workflow_engine/durable/inline_step.rs"
-find = "        let env = failure.envelope();"
-replace = '''        let err_id = lookup_error_code_id_in(&mut tx, log, error_code_text, deadline).await?;
-        let env = failure.envelope();'''
+find = "        let step_end = FailedStepEnd {"
+replace = '''        let err_id = lookup_error_code_id_in(&mut tx, log, &failure.error_code, deadline).await?;
+        let step_end = FailedStepEnd {'''
 command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::inline_step_count_tests::the_counts_run_in_a_process_of_their_own --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-repeated-inline-success-end-counts-the-step-once"
+file = "core/src/workflow_engine/durable/inline_step.rs"
+find = '''                 next_ended_rank = r.next_ended_rank + 1 \
+             FROM ended \
+             WHERE ended.write_status = 'APPLIED' \
+               AND r.id = $27 AND r.retention_class_id = $28 \'''
+replace = '''                 next_ended_rank = r.next_ended_rank + 1 \
+             FROM ended \
+             WHERE r.id = $27 AND r.retention_class_id = $28 \'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::step_attempt_tests::an_inline_end_that_lost_its_connection_is_written_again_and_recorded_once --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "an-inline-begin-writes-its-step-row-beside-a-task-run-that-is-there"
+file = "core/src/workflow_engine/durable/inline_step.rs"
+find = '''             ) VALUES ( \
+                 $2, $1, $12, \
+                 $3, $3, $13, $3, \
+                 $14, $6, $15, horsies.horsies_step_span_id($2, $6), \
+                 horsies.horsies_active_wake_up_span_id($2, $8), \
+                 2::smallint, 3::smallint, $8, $16, $17 \
+             ) \'''
+replace = '''             ) SELECT \
+                 $2, $1, $12, \
+                 $3, $3, $13, $3, \
+                 $14, $6, $15, horsies.horsies_step_span_id($2, $6), \
+                 horsies.horsies_active_wake_up_span_id($2, $8), \
+                 2::smallint, 3::smallint, $8, $16, $17 \
+             FROM ins \'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::inline_step::begin_statement_tests::a_begin_of_a_step_whose_task_run_is_there_writes_the_step_and_its_count --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -747,5 +782,56 @@ find = '''            " AND wake_up_state = 2 AND wake_up_worker_id = $4 AND wak
 replace = '''            ""
 '''
 command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::inline_step::run_lock_tests::the_lock_statement_of_a_claimed_run_waits_for_no_lock_without_the_claim --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-begin-update-of-step-attempts-is-held-prepared-for-its-leaf"
+file = "core/src/broker/claims.rs"
+find = "        let result = query_leaf_in("
+replace = "        let result = crate::broker::core_rows::query_unnamed_in("
+command = 'cargo test -p horsies-core --lib -- broker::round_trip_ceilings::tests::the_begin_update_of_step_attempts_is_prepared_once_for_a_connection_and_a_leaf --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-update-of-the-ended-steps-is-held-prepared-for-its-leaf"
+file = "core/src/workflow_engine/durable/step_ends.rs"
+find = "    let rows = query_leaf_in("
+replace = "    let rows = crate::broker::core_rows::query_unnamed_in("
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::step_set_tests::the_update_of_the_ended_steps_is_prepared_once_for_a_connection_and_a_leaf --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-write-that-names-a-leaf-is-held-prepared"
+file = "core/src/broker/core_rows.rs"
+find = "    let run = query_leaf_in("
+replace = "    let run = query_unnamed_in("
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::step_set_tests::the_statements_of_a_queued_step_are_prepared_once_for_a_connection_and_a_leaf --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-inline-lock-statement-is-held-prepared-for-its-leaf"
+file = "core/src/workflow_engine/durable/inline_step.rs"
+find = '''    query_leaf_in(
+        tx,
+        log,
+        LOCK_RUN_STATEMENT,'''
+replace = '''    query_unnamed_in(
+        tx,
+        log,
+        LOCK_RUN_STATEMENT,'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::inline_step_count_tests::the_counts_run_in_a_process_of_their_own --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-read-of-the-step-hook-lists-is-held-prepared-for-its-leaf"
+file = "core/src/workflow_engine/durable/step_hooks.rs"
+find = "    let rows = query_leaf_in("
+replace = "    let rows = crate::broker::core_rows::query_unnamed_in("
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::inline_step_count_tests::the_counts_run_in_a_process_of_their_own --exact'
 expect = "fail"
 timeout_minutes = 45

@@ -24,9 +24,9 @@ export interface CheckExits {
   readonly appImportRaised: number;
   /** The command line was called wrong. */
   readonly usageInvalid: number;
-  /** The status of a check that listed `listed`: a problem 2, findings only 1, nothing 0. */
+  /** The status of a check that listed `listed`: a problem 8, findings only 7, nothing 0. */
   ofListed(listed: readonly Listed[]): number;
-  /** The status of a live check that could not run: transient 3, refused by the deployment 2. */
+  /** The status of a live check that could not run: transient 4, refused by the deployment 3. */
   ofNotRun(cause: NotRunCause): number;
 }
 

@@ -3,11 +3,19 @@
 //! that the claimed entries use.
 //!
 //! Each statement answers one row at least, with `worker_found` (the live
-//! worker row was locked), `pools_exist` (the statement was asked to claim
+//! worker row was locked), `saw_due` (it read a due entry, which another session can
+//! hold locked), `pools_exist` (the statement was asked to claim
 //! only without permit pools, and a pool of the served queues or the cluster
 //! exists: it claimed nothing), `next_due_seconds` (how far the first later
 //! due time of its routes is away) and, for each claimed entry, the columns of
 //! the entry.
+//!
+//! With a permit pool the two forms without queue caps only look: they lock no entry and no
+//! permit, and answer `due_queue_ids`, the queues that have a due entry. The look asks each
+//! served queue for itself: a queue with many due entries and no free permit hides no other.
+//! The look comes after the permits, read without a lock: it leaves out a queue whose permits
+//! are all taken, and reads no queue at all only when those of the cluster are. So a worker that
+//! also serves a queue without a cap, or one with a free permit, still finds the due work there.
 //!
 //! The order of a claim is queue priority, entry priority, due time, id. The
 //! routes of one pair of priorities (a level: the queues, execution modes and
@@ -111,17 +119,19 @@ macro_rules! stripes_of_the_taken {
 }
 
 /// The part `next_due` of a take statement: the first later due time among the
-/// waiting entries of the pairs that the statement reads, with one index probe
+/// waiting entries of the pairs in `$pairs`, with one index probe
 /// for each pair. It is NULL when the statement claims as many entries as it
 /// may (`$limit`): more due entries can wait then, and the pass claims again.
 /// `$claimed` is the part that holds the claimed entries. One source for the
 /// take statements.
 macro_rules! next_due {
-    ($queue:literal, $claimed:literal, $limit:literal) => {
+    ($pairs:literal, $queue:literal, $claimed:literal, $limit:literal) => {
         concat!(
             "next_due AS ( \
          SELECT min(later.due_at) AS due_at \
-         FROM pairs p \
+         FROM ",
+            $pairs,
+            " p \
          CROSS JOIN LATERAL ( \
              SELECT e.due_at \
              FROM horsies.",
@@ -171,14 +181,24 @@ pub(super) static CLAIM_ATTEMPTS_SIMPLE: TypedStatement = TypedStatement::new(
          WHERE kind = 2 OR (kind = 1 AND queue_id = ANY($2::int2[])) \
          LIMIT 1 \
      ), \
+     full_pools AS MATERIALIZED ( \
+         SELECT p.kind, p.queue_id \
+         FROM horsies.horsies_queue_permit_pools p \
+         WHERE $16::boolean \
+           AND (p.kind = 2 OR p.queue_id = ANY($2::int2[])) \
+           AND NOT EXISTS ( \
+               SELECT 1 \
+               FROM horsies.horsies_queue_permit_stripes s \
+               WHERE s.pool_id = p.pool_id AND s.free > 0 \
+           ) \
+     ), \
      routes AS ( \
          SELECT r.route_id, r.queue_id, r.queue_priority \
          FROM unnest($1::int4[], $2::int2[], $3::int2[]) \
               AS r(route_id, queue_id, queue_priority) \
          CROSS JOIN (SELECT 1 FROM w) AS locked \
-         WHERE NOT ($16::boolean AND EXISTS (SELECT 1 FROM permit_pools)) \
      ), \
-     pairs AS MATERIALIZED ( \
+     seen_pairs AS MATERIALIZED ( \
          SELECT \
              r.route_id, \
              r.queue_id, \
@@ -192,7 +212,35 @@ pub(super) static CLAIM_ATTEMPTS_SIMPLE: TypedStatement = TypedStatement::new(
              FROM horsies.horsies_queue_pauses qp \
              WHERE qp.queue_id = r.queue_id \
          ) \
+         AND NOT EXISTS ( \
+             SELECT 1 \
+             FROM full_pools f \
+             WHERE f.kind = 2 OR f.queue_id = r.queue_id \
+         ) \
          ORDER BY r.queue_priority, rp.priority, r.route_id \
+     ), \
+     pairs AS MATERIALIZED ( \
+         SELECT * FROM seen_pairs \
+         WHERE NOT ($16::boolean AND EXISTS (SELECT 1 FROM permit_pools)) \
+     ), \
+     due_queues AS ( \
+         SELECT DISTINCT p.queue_id \
+         FROM seen_pairs p \
+         WHERE $16::boolean AND EXISTS (SELECT 1 FROM permit_pools) \
+           AND EXISTS ( \
+               SELECT 1 \
+               FROM horsies.horsies_attempt_queue e \
+               WHERE e.route_id = p.route_id \
+                 AND e.priority = p.priority \
+                 AND e.claimed_at IS NULL \
+                 AND e.parked_at IS NULL \
+                 AND e.due_at <= horsies.horsies_now() \
+                 AND (e.deadline IS NULL OR e.deadline > horsies.horsies_now()) \
+                 AND NOT coalesce(e.task_name_id = ANY($4::int4[]), false) \
+                 ",
+        not_held_by_worker!("17"),
+        " \
+           ) \
      ), \
      heads AS MATERIALIZED ( \
          SELECT m.route_id, l.priority \
@@ -289,7 +337,7 @@ pub(super) static CLAIM_ATTEMPTS_SIMPLE: TypedStatement = TypedStatement::new(
          SELECT * FROM rest \
      ), \
      ",
-        next_due!("horsies_attempt_queue", "picked", "5"),
+        next_due!("seen_pairs", "horsies_attempt_queue", "picked", "5"),
         "numbered AS ( \
          SELECT \
              task_run_id, \
@@ -373,13 +421,22 @@ pub(super) static CLAIM_ATTEMPTS_SIMPLE: TypedStatement = TypedStatement::new(
      ) \
      SELECT \
          f.worker_found, \
+         f.saw_due, \
          f.pools_exist, \
+         f.due_queue_ids, \
+         f.cluster_is_full, \
+         f.full_queue_ids, \
          f.next_due_seconds, \
          c.* \
      FROM ( \
          SELECT \
              EXISTS (SELECT 1 FROM w) AS worker_found, \
+             EXISTS (SELECT 1 FROM heads) AS saw_due, \
              ($16::boolean AND EXISTS (SELECT 1 FROM permit_pools)) AS pools_exist, \
+             ARRAY(SELECT d.queue_id FROM due_queues d ORDER BY d.queue_id)::int2[] AS due_queue_ids, \
+             EXISTS (SELECT 1 FROM full_pools f WHERE f.kind = 2) AS cluster_is_full, \
+             ARRAY(SELECT f.queue_id FROM full_pools f WHERE f.kind = 1 \
+                   ORDER BY f.queue_id)::int2[] AS full_queue_ids, \
              ",
         next_due_seconds!(),
         "set_config('synchronous_commit', 'off', true) AS sync_setting \
@@ -593,7 +650,7 @@ pub(super) static CLAIM_ATTEMPTS_CAPPED: TypedStatement = TypedStatement::new(
          FROM (SELECT * FROM taken UNION ALL SELECT * FROM rest) picked \
      ), \
      ",
-        next_due!("horsies_attempt_queue", "bounded", "6"),
+        next_due!("pairs", "horsies_attempt_queue", "bounded", "6"),
         "assigned AS ( \
          SELECT \
              b.task_run_id, \
@@ -664,12 +721,14 @@ pub(super) static CLAIM_ATTEMPTS_CAPPED: TypedStatement = TypedStatement::new(
      ) \
      SELECT \
          f.worker_found, \
+         f.saw_due, \
          f.pools_exist, \
          f.next_due_seconds, \
          c.* \
      FROM ( \
          SELECT \
              EXISTS (SELECT 1 FROM w) AS worker_found, \
+             EXISTS (SELECT 1 FROM heads) AS saw_due, \
              ($17::boolean AND EXISTS (SELECT 1 FROM permit_pools)) AS pools_exist, \
              ",
         next_due_seconds!(),
@@ -744,14 +803,24 @@ pub(super) static CLAIM_WAKE_UPS_SIMPLE: TypedStatement = TypedStatement::new(
          WHERE kind = 2 OR (kind = 1 AND queue_id = ANY($2::int2[])) \
          LIMIT 1 \
      ), \
+     full_pools AS MATERIALIZED ( \
+         SELECT p.kind, p.queue_id \
+         FROM horsies.horsies_queue_permit_pools p \
+         WHERE $14::boolean \
+           AND (p.kind = 2 OR p.queue_id = ANY($2::int2[])) \
+           AND NOT EXISTS ( \
+               SELECT 1 \
+               FROM horsies.horsies_queue_permit_stripes s \
+               WHERE s.pool_id = p.pool_id AND s.free > 0 \
+           ) \
+     ), \
      routes AS ( \
          SELECT r.route_id, r.queue_id, r.queue_priority \
          FROM unnest($1::int4[], $2::int2[], $3::int2[]) \
               AS r(route_id, queue_id, queue_priority) \
          CROSS JOIN (SELECT 1 FROM w) AS locked \
-         WHERE NOT ($14::boolean AND EXISTS (SELECT 1 FROM permit_pools)) \
      ), \
-     pairs AS MATERIALIZED ( \
+     seen_pairs AS MATERIALIZED ( \
          SELECT \
              r.route_id, \
              r.queue_id, \
@@ -765,7 +834,31 @@ pub(super) static CLAIM_WAKE_UPS_SIMPLE: TypedStatement = TypedStatement::new(
              FROM horsies.horsies_queue_pauses qp \
              WHERE qp.queue_id = r.queue_id \
          ) \
+         AND NOT EXISTS ( \
+             SELECT 1 \
+             FROM full_pools f \
+             WHERE f.kind = 2 OR f.queue_id = r.queue_id \
+         ) \
          ORDER BY r.queue_priority, rp.priority, r.route_id \
+     ), \
+     pairs AS MATERIALIZED ( \
+         SELECT * FROM seen_pairs \
+         WHERE NOT ($14::boolean AND EXISTS (SELECT 1 FROM permit_pools)) \
+     ), \
+     due_queues AS ( \
+         SELECT DISTINCT p.queue_id \
+         FROM seen_pairs p \
+         WHERE $14::boolean AND EXISTS (SELECT 1 FROM permit_pools) \
+           AND EXISTS ( \
+               SELECT 1 \
+               FROM horsies.horsies_wake_up_queue e \
+               WHERE e.route_id = p.route_id \
+                 AND e.priority = p.priority \
+                 AND e.claimed_at IS NULL \
+                 AND e.parked_at IS NULL \
+                 AND e.due_at <= horsies.horsies_now() \
+                 AND e.workflow_run_id <> ALL($15::uuid[]) \
+           ) \
      ), \
      heads AS MATERIALIZED ( \
          SELECT m.route_id, l.priority \
@@ -850,7 +943,7 @@ pub(super) static CLAIM_WAKE_UPS_SIMPLE: TypedStatement = TypedStatement::new(
          SELECT * FROM rest \
      ), \
      ",
-        next_due!("horsies_wake_up_queue", "picked", "4"),
+        next_due!("seen_pairs", "horsies_wake_up_queue", "picked", "4"),
         "numbered AS ( \
          SELECT \
              workflow_run_id, \
@@ -924,13 +1017,22 @@ pub(super) static CLAIM_WAKE_UPS_SIMPLE: TypedStatement = TypedStatement::new(
      ) \
      SELECT \
          f.worker_found, \
+         f.saw_due, \
          f.pools_exist, \
+         f.due_queue_ids, \
+         f.cluster_is_full, \
+         f.full_queue_ids, \
          f.next_due_seconds, \
          c.* \
      FROM ( \
          SELECT \
              EXISTS (SELECT 1 FROM w) AS worker_found, \
+             EXISTS (SELECT 1 FROM heads) AS saw_due, \
              ($14::boolean AND EXISTS (SELECT 1 FROM permit_pools)) AS pools_exist, \
+             ARRAY(SELECT d.queue_id FROM due_queues d ORDER BY d.queue_id)::int2[] AS due_queue_ids, \
+             EXISTS (SELECT 1 FROM full_pools f WHERE f.kind = 2) AS cluster_is_full, \
+             ARRAY(SELECT f.queue_id FROM full_pools f WHERE f.kind = 1 \
+                   ORDER BY f.queue_id)::int2[] AS full_queue_ids, \
              ",
         next_due_seconds!(),
         "set_config('synchronous_commit', 'off', true) AS sync_setting \
@@ -1125,7 +1227,7 @@ pub(super) static CLAIM_WAKE_UPS_CAPPED: TypedStatement = TypedStatement::new(
          FROM (SELECT * FROM taken UNION ALL SELECT * FROM rest) picked \
      ), \
      ",
-        next_due!("horsies_wake_up_queue", "bounded", "5"),
+        next_due!("pairs", "horsies_wake_up_queue", "bounded", "5"),
         "assigned AS ( \
          SELECT \
              b.workflow_run_id, \
@@ -1186,12 +1288,14 @@ pub(super) static CLAIM_WAKE_UPS_CAPPED: TypedStatement = TypedStatement::new(
      ) \
      SELECT \
          f.worker_found, \
+         f.saw_due, \
          f.pools_exist, \
          f.next_due_seconds, \
          c.* \
      FROM ( \
          SELECT \
              EXISTS (SELECT 1 FROM w) AS worker_found, \
+             EXISTS (SELECT 1 FROM heads) AS saw_due, \
              ($15::boolean AND EXISTS (SELECT 1 FROM permit_pools)) AS pools_exist, \
              ",
         next_due_seconds!(),

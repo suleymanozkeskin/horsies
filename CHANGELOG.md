@@ -279,15 +279,19 @@ before you upgrade a 0.8 deployment.
   child processes that cannot start, at the start or while the worker runs,
   4 database unreachable at startup, 5 the
   worker stopped itself before its lease expired, 6 a module failed to
-  import, and 64 a wrong command line. The codes 77 and 79 are removed.
+  import, 64 a wrong command line, and 70 a defect. The codes 77 and 79 are
+  removed.
   Migration: a supervisor must not restart after 1, 2, 3, 6 and 64 until the
   configuration, the code, the schema or the build changes. A restart can
-  help after 4 and 5, and after 3 when the output names a cause of the child
+  help after 4, 5 and 70, and after 3 when the output names a cause of the child
   processes, such as `CHILD_START_HOOK_FAILED`.
-- **Exit codes of `horsies check`.** 0 clean, 1 findings only, 2 problems, or
-  a live check that the deployment refused, 3 a transient failure, 5 the
-  import of the app raised, and 64 a wrong command line. Migration: update a
-  script that reads these codes.
+- **Exit codes of `horsies check`.** 0 nothing found, 7 findings only, 8 at
+  least one problem, 3 a live check that the deployment refused, 4 a
+  transient failure, 6 the import of the app raised, 64 a wrong command line,
+  and 70 a defect of the check. It never ends with 1, the code of an error
+  that nobody caught. A number means the same for every command. Migration:
+  update a script that reads these codes; a CI job that accepts findings
+  accepts 7.
 - **Python: a child process runs the command line of its worker again.** It
   has the interpreter, the runtime flags, the script and the arguments of the
   worker. `serve()` refuses an entry that cannot run again

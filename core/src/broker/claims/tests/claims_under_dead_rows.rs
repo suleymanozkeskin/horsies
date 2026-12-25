@@ -165,3 +165,69 @@ async fn a_claim_gets_no_index_entry_of_a_task_that_ended() {
             .expect("tasks that come and go");
     }
 }
+
+/// How often the plan at `node` and below it scanned the table of the attempt queue. The
+/// update names the table too, and runs once also when it gets no row, so only scans count.
+fn queue_scans(node: &Value) -> f64 {
+    let text = |name: &str| node.get(name).and_then(Value::as_str);
+    let reads_queue = text("Relation Name") == Some("horsies_attempt_queue")
+        && text("Node Type").is_some_and(|kind| kind.ends_with("Scan"));
+    let here = match reads_queue {
+        true => node
+            .get("Actual Loops")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0),
+        false => 0.0,
+    };
+    let children = node.get("Plans").and_then(Value::as_array);
+    here + children.into_iter().flatten().map(queue_scans).sum::<f64>()
+}
+
+/// The first statement of a claim under a limit. While no permit of the cluster is free, it
+/// reads no entry, however many are due; the control has one free permit.
+#[tokio::test]
+async fn a_claim_at_a_full_cluster_limit_reads_no_queue() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    fill_attempt_queue(&client).await;
+    client
+        .batch_execute(NO_AUTOVACUUM)
+        .await
+        .expect("no vacuum of the queue");
+    let asks_for_the_look =
+        claim_values(fx.ids.worker_id).replace(", NULL, false,", ", NULL, true,");
+    client
+        .batch_execute(&format!(
+            "{KEPT_SESSION_SETUP_SQL}; \
+             INSERT INTO horsies.horsies_queue_permit_pools \
+                 (pool_id, permit_limit, queue_id, kind, stripe_count) VALUES (900, 1, NULL, 2, 1); \
+             INSERT INTO horsies.horsies_queue_permit_stripes \
+                 (pool_id, stripe, capacity, free) VALUES (900, 0, 1, 0); \
+             PREPARE claim (int4[], int2[], int2[], int4[], int4, int4, int8, int2[], int4[], \
+                            int2[], int4[], int2[], int2[], int2[], int2, bool, uuid[]) AS {}",
+            CLAIM_ATTEMPTS_SIMPLE.sql()
+        ))
+        .await
+        .expect("a full cluster limit and the claim");
+    let (mut scans, mut plans) = (Vec::new(), Vec::new());
+    for free in [0, 1] {
+        client
+            .batch_execute(&format!(
+                "UPDATE horsies.horsies_queue_permit_stripes SET free = {free} WHERE pool_id = 900"
+            ))
+            .await
+            .expect("the free permits");
+        let explained: Value = client
+            .query_one(
+                &format!("EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) EXECUTE claim ({asks_for_the_look})"),
+                &[],
+            )
+            .await
+            .expect("run the look")
+            .get(0);
+        scans.push(queue_scans(&explained[0]["Plan"]));
+        plans.push(explained);
+    }
+    assert_eq!(scans[0], 0.0, "a full limit reads no queue: {:#}", plans[0]);
+    assert!(scans[1] > 0.0, "the control looks for due entries");
+}

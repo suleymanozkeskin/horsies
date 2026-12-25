@@ -824,6 +824,22 @@ impl GraphTestHarness {
         }
     }
 
+    /// The name of the leaf of `horsies_workflow_runs` that holds the row of
+    /// `run`, read from the row. The leaves of the other tables of the run
+    /// differ from it only in the name of their table.
+    pub(crate) async fn run_leaf_of(&self, run: Uuid) -> String {
+        self.db
+            .client()
+            .query_one(
+                "SELECT c.relname::text FROM horsies.horsies_workflow_runs r \
+                 JOIN pg_class c ON c.oid = r.tableoid WHERE r.id = $1",
+                &[&run],
+            )
+            .await
+            .expect("the leaf of the run")
+            .get(0)
+    }
+
     /// Registers one more worker with the definitions of `cfg` on this
     /// harness's database.
     pub(crate) async fn register(
