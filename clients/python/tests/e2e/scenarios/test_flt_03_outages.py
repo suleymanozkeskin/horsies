@@ -27,7 +27,7 @@ from tests.e2e.scenarios.helpers_a import (
 )
 from tests.e2e.scenarios.helpers_i import DEATH_WATCH_BOUND, RECOVERED_WORK_BOUND, DatabaseOutage, attempt_interval
 from tests.e2e.scenarios.mix import start_run, wait_body_starts
-from tests.e2e.scenarios.programs.common import Mode
+from tests.e2e.scenarios.programs.common import BEAT_INTERVAL, Mode
 from tests.e2e.scenarios.programs.region_sync import (
     DURABLE_LEAF_KEY,
     FIRST_WAVE_KEYS,
@@ -49,12 +49,13 @@ from tests.e2e.scenarios.worker_outage import WorkerOutage
 MODE_PARAMS: Final = [pytest.param(mode, id=mode.value) for mode in (Mode.ISOLATED, Mode.SHARED_ASYNC)]
 REGION: Final = 'region-1'
 
-SHORT_OUTAGE: Final = timedelta(seconds=1.5)
-"""The short outage (the catalog): below `self_stop_after` (3 s), so the liveness of a worker survives it."""
+SHORT_OUTAGE: Final = BEAT_INTERVAL
+"""The short outage: one beat interval, so it always meets a beat, and the liveness of a worker survives it."""
 OUTAGE_AFTER_BEAT: Final = timedelta(milliseconds=300)
-"""The short outage begins this long after the scenario saw a beat of W1, so between two beats. The next beat and its
-retries after 250 ms and 750 ms (`BEAT_RETRY_FIRST_DELAY` of core/src/worker/runner_beats.rs, doubled each time) then meet
-the outage, and the retry after 1.75 s lands: W1 is silent for 2.75 s in every run, below its self-stop (3 s)."""
+"""The short outage begins this long after the scenario saw a beat of W1, so between two beats. The next beat, 1 s after that one,
+and its retry 250 ms later (`BEAT_RETRY_FIRST_DELAY` of core/src/worker/runner_beats.rs, doubled each time) meet the
+outage. The next retries come 1.75 s and 2.75 s after the beat, both before the self-stop (3 s): the first one lands
+with more than 1 s left, and on a slow machine the second one is still in time."""
 LONG_OUTAGE: Final = timedelta(seconds=8)
 """The long outage (the catalog): above `self_stop_after` + `liveness_margin` (4 s), so the worker stops itself."""
 SELF_STOPPED_BY_LIVENESS_EXIT: Final = 5
