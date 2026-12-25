@@ -147,7 +147,7 @@ from horsies.core.wire_sends import _encoded, _times_refused, buffered_count_of,
 
 if TYPE_CHECKING:
     from horsies._app import CodecRole, CodecRoot, ValueCodec
-    from horsies._codes import RecordedSendInvalid, RecordedSendKeyedInvalid
+    from horsies._codes import RecordedSendInvalid, RecordedSendKeyedInvalid, RecordedValueInvalid
     from horsies._context import (
         ChildAtParentEnd,
         NewSegment,
