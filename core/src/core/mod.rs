@@ -34,11 +34,11 @@ pub use task::{
     BlockingTaskFn, BuiltInTaskCode, CancelGraceOutOfRange, ContractCode, CustomCode,
     CustomCodeRefused, DeadlineScope, DeclaredCodeRefusal, DeclaredCodesRefused, DeclaredErrorCode,
     DeclaredErrorCodes, EnqueueFailureCause, ErrorCodeLabel, ExceptionRecord, ExecutionMode,
-    InvocationKind, OperationalCode, OutcomeCode, ProcessLossRetryCoverage, RegisteredTask,
-    ReportedExecution, ResultSlot, RetryPolicy, RetryPolicyError, SendOnce, SendOnceError, SentKey,
-    StoredErrorRefused, SubWorkflowFailure, SupersededAttemptFacts, TaskAttemptInfo, TaskEndFacts,
-    TaskError, TaskErrorCode, TaskErrorKind, TaskInfo, TaskOptions, TaskResult, TaskRunOrigin,
-    TaskSendError, TaskSendErrorCode, TaskSendPayload, TaskSendResult, DEFAULT_CANCEL_GRACE_MICROS,
+    InvocationKind, OperationalCode, OutcomeCode, RegisteredTask, ReportedExecution, ResultSlot,
+    RetryPolicy, RetryPolicyError, SendOnce, SendOnceError, SentKey, StoredErrorRefused,
+    SubWorkflowFailure, SupersededAttemptFacts, TaskAttemptInfo, TaskEndFacts, TaskError,
+    TaskErrorCode, TaskErrorKind, TaskInfo, TaskOptions, TaskResult, TaskRunOrigin, TaskSendError,
+    TaskSendErrorCode, TaskSendPayload, TaskSendResult, DEFAULT_CANCEL_GRACE_MICROS,
     DEFAULT_FIXED_JITTER_PERCENT, MAX_MAX_ATTEMPTS, MIN_MAX_ATTEMPTS, UNDECLARED_LABEL,
 };
 pub use types::{TaskAttemptOutcome, TaskStatus, TASK_TERMINAL_STATES, TASK_TERMINAL_VALUES};

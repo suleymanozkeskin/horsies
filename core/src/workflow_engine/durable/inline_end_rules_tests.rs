@@ -52,7 +52,7 @@ where
                     format!("\"{error_code}\"").into_bytes()
                 }
                 other @ (DurableStepOutcome::Cancelled { .. }
-                | DurableStepOutcome::Released { .. }) => panic!("the step ended {other:?}"),
+                | DurableStepOutcome::KeptRunning { .. }) => panic!("the step ended {other:?}"),
             };
             Ok(DurableBodyResult::Completed(ended))
         })

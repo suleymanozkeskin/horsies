@@ -220,7 +220,7 @@ fn workflow_fact_of(row: &FeedHeadRow) -> HeadFact {
         Some(
             WorkflowEventKind::NonTaskStepChange
             | WorkflowEventKind::DuplicateInboxDropped
-            | WorkflowEventKind::ReleasedChildStep
+            | WorkflowEventKind::ChildStepKeptRunning
             | WorkflowEventKind::NoStateChangeCommand
             | WorkflowEventKind::VersionMoveRefused
             | WorkflowEventKind::VersionMoved,

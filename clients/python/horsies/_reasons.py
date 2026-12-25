@@ -281,7 +281,7 @@ class ReasonCode(StrEnum):
     ITEM_LIMIT_REACHED = 'ITEM_LIMIT_REACHED'
     END_JOIN_NOT_MET = 'END_JOIN_NOT_MET'
     NODE_SKIPPED = 'NODE_SKIPPED'
-    CHILD_STEP_RELEASED = 'CHILD_STEP_RELEASED'
+    CHILD_STEP_KEPT_RUNNING = 'CHILD_STEP_KEPT_RUNNING'
 
 class BuiltInCode(StrEnum):
     """Failure codes that horsies writes (never declared by user code)."""
@@ -1583,29 +1583,29 @@ class NodeSkipped(_RetryNever):
         return self._node
 
 @final
-class ChildStepReleased(_RetryNever):
-    """Child workflow step: the parent run ended and released the child run (`ChildAtParentEnd.KEEP_RUNNING`), which
+class ChildStepKeptRunning(_RetryNever):
+    """Child workflow step: the parent run ended and left the child run (`ChildAtParentEnd.KEEP_RUNNING`), which
     keeps running."""
 
-    __slots__ = ('_child', '_released_at')
-    def __init__(self, *, child: WorkflowRunId, released_at: datetime, subject: ReasonSubject, detail: str) -> None:
-        super().__init__(code=ReasonCode.CHILD_STEP_RELEASED, subject=subject, detail=detail)
+    __slots__ = ('_child', '_parent_ended_at')
+    def __init__(self, *, child: WorkflowRunId, parent_ended_at: datetime, subject: ReasonSubject, detail: str) -> None:
+        super().__init__(code=ReasonCode.CHILD_STEP_KEPT_RUNNING, subject=subject, detail=detail)
         self._child = child
-        self._released_at = released_at
+        self._parent_ended_at = parent_ended_at
 
     @property
-    def code(self) -> Literal[ReasonCode.CHILD_STEP_RELEASED]:
-        return ReasonCode.CHILD_STEP_RELEASED
+    def code(self) -> Literal[ReasonCode.CHILD_STEP_KEPT_RUNNING]:
+        return ReasonCode.CHILD_STEP_KEPT_RUNNING
 
     @property
     def child(self) -> WorkflowRunId:
         return self._child
 
     @property
-    def released_at(self) -> datetime:
-        return self._released_at
+    def parent_ended_at(self) -> datetime:
+        return self._parent_ended_at
 
-type RunEndReason = BuiltInFailure | FailedOutcomeReturned | Cancelled | DeadlinePassed | EndJoinNotMet | NodeSkipped | ChildStepReleased
+type RunEndReason = BuiltInFailure | FailedOutcomeReturned | Cancelled | DeadlinePassed | EndJoinNotMet | NodeSkipped | ChildStepKeptRunning
 
 'The reasons that `NotCompleted` can carry.'
 

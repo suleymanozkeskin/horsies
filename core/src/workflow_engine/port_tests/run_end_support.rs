@@ -101,7 +101,7 @@ pub(crate) fn failed_code(step: &WorkflowStepRecord) -> Option<&str> {
             | WorkflowStepOutcomeRead::EndJoinNotMet { .. }
             | WorkflowStepOutcomeRead::EndJoinNotMetErased(_)
             | WorkflowStepOutcomeRead::NodeSkipped { .. }
-            | WorkflowStepOutcomeRead::ChildStepReleased { .. },
+            | WorkflowStepOutcomeRead::ChildStepKeptRunning { .. },
         )
         | None => None,
     }

@@ -438,7 +438,7 @@ async fn a_tree_that_stays_does_not_hide_the_tree_behind_it() {
     let h = harness().await;
     let stays = h.start_graph(KEEP, 1, br#"{}"#).await;
     let report = h.drive_until_quiescent(None, 80).await;
-    assert_eq!(report.running_attempts.len(), 1, "the released child runs");
+    assert_eq!(report.running_attempts.len(), 1, "the kept child runs");
     h.command_applies(
         stays,
         WorkflowRunCommandAction::Cancel {

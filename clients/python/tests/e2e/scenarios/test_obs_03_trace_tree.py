@@ -163,7 +163,7 @@ async def steps_of_runs(app: horsies.AsyncHorsies, root: horsies.AnyWorkflowRunR
                             made = made_run
                         case horsies.StepHasNoRun() | horsies.StepRunNotMadeYet():
                             continue
-                case horsies.StepReleased(child=child):
+                case horsies.StepKeptRunning(child=child):
                     made = child
                 case horsies.StepSkipped():
                     continue

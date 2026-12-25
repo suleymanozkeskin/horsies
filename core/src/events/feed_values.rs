@@ -462,7 +462,7 @@ pub enum StepStateNotice {
     Failed,
     Skipped,
     Cancelled,
-    Released,
+    KeptRunning,
 }
 
 /// The kind of a step.
@@ -701,8 +701,8 @@ pub enum WorkflowRunNotice {
         /// The state that the step has after the change.
         state: StepStateNotice,
     },
-    /// A child step was released.
-    ChildStepReleased {
+    /// The parent run ended and the child step kept running.
+    ChildStepKeptRunning {
         run: Uuid,
         event_seq: i64,
         step: StepNumber,

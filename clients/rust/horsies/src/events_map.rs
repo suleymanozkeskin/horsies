@@ -508,12 +508,12 @@ pub(crate) fn workflow_run_event_of(event: &WorkflowRunNotice) -> WorkflowRunEve
                 }
             },
         },
-        WorkflowRunNotice::ChildStepReleased {
+        WorkflowRunNotice::ChildStepKeptRunning {
             run,
             event_seq: _,
             step,
             child,
-        } => WorkflowRunEvent::ChildStepReleased {
+        } => WorkflowRunEvent::ChildStepKeptRunning {
             run_id: workflow_run_id_of(*run),
             step: step.get(),
             child: workflow_run_id_of(*child),
@@ -675,7 +675,7 @@ fn step_state_notice_of(state: StepStateNotice) -> StepStateCode {
         StepStateNotice::Failed => StepStateCode::Failed,
         StepStateNotice::Skipped => StepStateCode::Skipped,
         StepStateNotice::Cancelled => StepStateCode::Cancelled,
-        StepStateNotice::Released => StepStateCode::Released,
+        StepStateNotice::KeptRunning => StepStateCode::KeptRunning,
     }
 }
 

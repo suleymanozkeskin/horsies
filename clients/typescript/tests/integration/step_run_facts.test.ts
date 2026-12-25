@@ -337,7 +337,7 @@ describe("the run of a step read, on real runs", () => {
         assertOk(await rt.runUntilIdle({ maxItems: 500 }));
         const open = stepOfKind(assertOk(await rt.app.steps(waiting.run, { pageSize: 50 })).items, "CHILD");
 
-        assert.ok(open.state !== "ENDED" && open.state !== "SKIPPED" && open.state !== "RELEASED");
+        assert.ok(open.state !== "ENDED" && open.state !== "SKIPPED" && open.state !== "KEPT_RUNNING");
         assert.equal(open.run.kind, "RUN");
         assert.equal(open.run.kind === "RUN" ? open.run.runId.kind : undefined, "WORKFLOW_RUN_ID");
 
@@ -378,7 +378,7 @@ describe("the run of a step read, on real runs", () => {
         assert.ok(before !== undefined, "the graph run never built its shape");
         const second = before.find((step) => step.node === "second");
 
-        assert.ok(second !== undefined && second.state !== "ENDED" && second.state !== "SKIPPED" && second.state !== "RELEASED");
+        assert.ok(second !== undefined && second.state !== "ENDED" && second.state !== "SKIPPED" && second.state !== "KEPT_RUNNING");
         assert.deepEqual(second.run, { kind: "NOT_MADE_YET" });
 
         assertOk(await rt.runUntilIdle({ maxItems: 500 }));

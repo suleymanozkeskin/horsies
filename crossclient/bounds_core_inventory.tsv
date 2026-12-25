@@ -483,7 +483,6 @@ core/src/core/history/rerun/workflow.rs	RERUN_DETAIL_BYTES	usize	34	no
 core/src/core/length.rs	MICROS_PER_MILLI	u64	1_000	no
 core/src/core/lifecycle/attempt.rs	MAX_SUSPECT_COUNT	u8	2	no
 core/src/core/lifecycle/attempt.rs	MAX_TASK_ATTEMPTS	i16	32_767	no
-core/src/core/task/crash_rule.rs	MAX_ATTEMPTS	u32	MAX_RETRIES + 1	no
 core/src/core/task/error.rs	ERROR_DATA_DEPTH_LIMIT	usize	MAX_VALUE_JSON_DEPTH - 1	no
 core/src/core/task/error.rs	SUMMARY_OUTPUT_DEPTH_LIMIT	usize	MAX_VALUE_JSON_DEPTH - 2	no
 core/src/core/task/exception_text.rs	MAX_EXCEPTION_TEXT_BYTES	usize	16 * 1024	no
@@ -1045,9 +1044,9 @@ core/src/workflow_engine/start_statement/resolve.rs	WORKFLOW_FAMILY	i16	2	no
 core/src/workflow_engine/steps/run_steps.rs	CHILD_STEP	i16	WorkflowStepKind::ChildWorkflow as i16	no
 core/src/workflow_engine/steps/run_steps.rs	SIGNAL_WAIT_STEP	i16	WorkflowStepKind::SignalWait as i16	no
 core/src/workflow_engine/steps/run_steps.rs	SLEEP_STEP	i16	WorkflowStepKind::Sleep as i16	no
+core/src/workflow_engine/steps/run_steps.rs	STEP_KEPT_RUNNING	i16	WorkflowStepState::KeptRunning as i16	no
 core/src/workflow_engine/steps/run_steps.rs	STEP_PENDING	i16	WorkflowStepState::Pending as i16	no
 core/src/workflow_engine/steps/run_steps.rs	STEP_READY	i16	WorkflowStepState::Ready as i16	no
-core/src/workflow_engine/steps/run_steps.rs	STEP_RELEASED	i16	WorkflowStepState::Released as i16	no
 core/src/workflow_engine/steps/run_steps.rs	STEP_STARTED	i16	WorkflowStepState::Started as i16	no
 core/src/workflow_engine/steps/run_steps.rs	STEP_SUCCEEDED	i16	WorkflowStepState::Succeeded as i16	no
 core/src/workflow_engine/steps/run_steps.rs	TASK_STEP	i16	WorkflowStepKind::QueuedTask as i16	no

@@ -69,7 +69,7 @@ pub enum ReasonCode {
     ItemLimitReached,
     EndJoinNotMet,
     NodeSkipped,
-    ChildStepReleased,
+    ChildStepKeptRunning,
     DatabaseUnreachable,
     DatabaseConnectionLost,
     DatabasePoolWaitTimedOut,
@@ -10567,10 +10567,10 @@ pub enum ChildStepEndReason {
     Cancelled(Cancelled<ChildEndCancel>),
     DeadlinePassed(DeadlinePassed<ChildEndDeadline>),
     NodeSkipped(NodeSkipped),
-    ChildStepReleased(ChildStepReleased),
+    ChildStepKeptRunning(ChildStepKeptRunning),
 }
 
-reason_set!(ChildStepEndReason { BuiltInFailure, FailedOutcomeReturned, Cancelled, DeadlinePassed, NodeSkipped, ChildStepReleased });
+reason_set!(ChildStepEndReason { BuiltInFailure, FailedOutcomeReturned, Cancelled, DeadlinePassed, NodeSkipped, ChildStepKeptRunning });
 
 /// The reasons of `value.step_graph`.
 #[derive(Debug, Clone)]
@@ -10581,10 +10581,10 @@ pub enum GraphChildStepEndReason {
     DeadlinePassed(DeadlinePassed<ChildEndDeadline>),
     EndJoinNotMet(EndJoinNotMet),
     NodeSkipped(NodeSkipped),
-    ChildStepReleased(ChildStepReleased),
+    ChildStepKeptRunning(ChildStepKeptRunning),
 }
 
-reason_set!(GraphChildStepEndReason { BuiltInFailure, FailedOutcomeReturned, Cancelled, DeadlinePassed, EndJoinNotMet, NodeSkipped, ChildStepReleased });
+reason_set!(GraphChildStepEndReason { BuiltInFailure, FailedOutcomeReturned, Cancelled, DeadlinePassed, EndJoinNotMet, NodeSkipped, ChildStepKeptRunning });
 
 /// The reasons of `value.step_signal`.
 #[derive(Debug, Clone)]

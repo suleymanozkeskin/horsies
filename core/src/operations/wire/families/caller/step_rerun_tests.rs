@@ -310,7 +310,7 @@ fn result_of_run(step: DurableStepOutcome) -> DurableBodyResult {
             error_message: None,
             error_data: None,
         },
-        other @ (DurableStepOutcome::Cancelled { .. } | DurableStepOutcome::Released { .. }) => {
+        other @ (DurableStepOutcome::Cancelled { .. } | DurableStepOutcome::KeptRunning { .. }) => {
             panic!("the database step ended as {other:?}")
         }
     }

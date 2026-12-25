@@ -158,7 +158,7 @@ fn step_value_present(record: &WorkflowStepRecord) -> Result<(), Failure> {
             | WorkflowStepOutcomeRead::DeadlinePassed { .. }
             | WorkflowStepOutcomeRead::EndJoinNotMet { .. }
             | WorkflowStepOutcomeRead::NodeSkipped { .. }
-            | WorkflowStepOutcomeRead::ChildStepReleased { .. },
+            | WorkflowStepOutcomeRead::ChildStepKeptRunning { .. },
         )
         | None => Ok(()),
     }
@@ -271,7 +271,7 @@ fn step_with_no_definition(record: &WorkflowStepRecord) -> Failure {
             | WorkflowStepOutcomeRead::EndJoinNotMet { .. }
             | WorkflowStepOutcomeRead::EndJoinNotMetErased(_)
             | WorkflowStepOutcomeRead::NodeSkipped { .. }
-            | WorkflowStepOutcomeRead::ChildStepReleased { .. },
+            | WorkflowStepOutcomeRead::ChildStepKeptRunning { .. },
         )
         | None => None,
     };

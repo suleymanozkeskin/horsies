@@ -285,7 +285,7 @@ async fn scenario(mode: Mode) {
         .await
         .expect("the side gate opens");
 
-    // The cancel children end CANCELLED_BY_PARENT; the keep children are open, and the parent's steps read RELEASED
+    // The cancel children end CANCELLED_BY_PARENT; the keep children are open, and the parent's steps read KEPT_RUNNING
     // with the child id; the parent's history records the release twice.
     for label in CANCELLED {
         let child = &children[label];
@@ -396,11 +396,8 @@ async fn scenario(mode: Mode) {
     let mut released: Vec<(u32, String)> = Vec::new();
     let mut releasing: BTreeSet<String> = BTreeSet::new();
     for event in feed_since(&app, "cmp06", &feed_start).await {
-        if let FeedEvent::WorkflowRun(WorkflowRunEvent::ChildStepReleased {
-            run_id: run,
-            step,
-            child,
-        }) = event
+        if let FeedEvent::WorkflowRun(WorkflowRunEvent::ChildStepKeptRunning { run_id: run, step, child }) =
+            event
         {
             released.push((step, child.to_string()));
             let _new = releasing.insert(run.to_string());
@@ -412,14 +409,14 @@ async fn scenario(mode: Mode) {
         .map(|label| (step_of(label), children[label].id().to_string()))
         .collect();
     kept.sort();
-    // The parent released its two keep children, and no other run released a step.
+    // The parent left its two keep children running, and no other run has such a step.
     // guarantee: E11p
-    assert_eq!(released, kept, "feed released child steps");
+    assert_eq!(released, kept, "feed kept child steps");
     // guarantee: E11p
     assert_eq!(
         releasing,
         BTreeSet::from([root.id().to_string()]),
-        "feed released child steps"
+        "feed kept child steps"
     );
     for label in KEPT {
         let child = &children[label];
@@ -438,23 +435,23 @@ async fn scenario(mode: Mode) {
                     .await
                 {
                     Ok(state) => state,
-                    Err(reason) => panic!("{label}: released step read: {reason}"),
+                    Err(reason) => panic!("{label}: kept step read: {reason}"),
                 };
                 match &state.facts {
-                    StepFacts::Released(released) => {
+                    StepFacts::KeptRunning(released) => {
                         assert_eq!(&released.child, run.id(), "{label}: released facts")
                     }
-                    other => panic!("{label}: step facts {other:?}, expected Released"),
+                    other => panic!("{label}: step facts {other:?}, expected KeptRunning"),
                 }
                 assert_eq!(
                     state.facts.state(),
-                    StepStateCode::Released,
+                    StepStateCode::KeptRunning,
                     "{label}: step state"
                 );
                 match state.outcome {
                     Some(Err(StepError::NotCompleted(not_completed))) => {
                         match not_completed.reason {
-                            ChildStepEndReason::ChildStepReleased(released) => {
+                            ChildStepEndReason::ChildStepKeptRunning(released) => {
                                 assert_eq!(&released.child, run.id(), "{label}: released outcome")
                             }
                             other => panic!("{label}: outcome reason {other:?}"),
@@ -469,23 +466,23 @@ async fn scenario(mode: Mode) {
                     .await
                 {
                     Ok(state) => state,
-                    Err(reason) => panic!("{label}: released step read: {reason}"),
+                    Err(reason) => panic!("{label}: kept step read: {reason}"),
                 };
                 match &state.facts {
-                    StepFacts::Released(released) => {
+                    StepFacts::KeptRunning(released) => {
                         assert_eq!(&released.child, run.id(), "{label}: released facts")
                     }
-                    other => panic!("{label}: step facts {other:?}, expected Released"),
+                    other => panic!("{label}: step facts {other:?}, expected KeptRunning"),
                 }
                 assert_eq!(
                     state.facts.state(),
-                    StepStateCode::Released,
+                    StepStateCode::KeptRunning,
                     "{label}: step state"
                 );
                 match state.outcome {
                     Some(Err(StepError::NotCompleted(not_completed))) => {
                         match not_completed.reason {
-                            GraphChildStepEndReason::ChildStepReleased(released) => {
+                            GraphChildStepEndReason::ChildStepKeptRunning(released) => {
                                 assert_eq!(&released.child, run.id(), "{label}: released outcome")
                             }
                             other => panic!("{label}: outcome reason {other:?}"),
@@ -500,7 +497,7 @@ async fn scenario(mode: Mode) {
         .await
         .into_iter()
         .filter_map(|row| match row.event {
-            WorkflowRunEvent::ChildStepReleased { step, child, .. } => Some((step, child)),
+            WorkflowRunEvent::ChildStepKeptRunning { step, child, .. } => Some((step, child)),
             _ => None,
         })
         .collect();
@@ -516,7 +513,7 @@ async fn scenario(mode: Mode) {
         );
     }
 
-    // Released children finish when their gate opens; the step end hooks of the two released steps ran once each,
+    // Kept children finish when their gate opens; the step end hooks of the two kept steps ran once each,
     // with the release as their input.
     let hook_keys: Vec<String> = KEPT
         .iter()
@@ -580,7 +577,7 @@ async fn scenario(mode: Mode) {
     }
     fresh.close().await;
 
-    // effects_once and bodies_bounded: announce once, the two kept waves, one hook record per released step; the
+    // effects_once and bodies_bounded: announce once, the two kept waves, one hook record per kept step; the
     // cancelled children applied nothing past their gate.
     invariants::check_effects_once(
         &url,

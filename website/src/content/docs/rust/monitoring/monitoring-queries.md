@@ -38,7 +38,7 @@ pub async fn describe(app: &Client, run: &TaskRunRef<String, (), horsies::NoErro
 | `app.state(&run)` | `Ok(TaskRunFacts)` or `Ok(WorkflowRunFacts)`: state, origin, times, deadline, idempotency key, limit place and trace id. A task state adds the queue, the operation key and the priority. A workflow state adds `allowed_commands`, version, form and pending version move. |
 | `app.input(&run)` | `Ok(input)`, typed from the run ref. |
 | `app.attempts(&task_run)` | `Ok(Vec<AttemptFacts>)`: `Open`, `ReleasedAtDrain` or `Ended`, with the end and exit facts. |
-| `app.steps(&workflow_run, PageRequest::first(n))` | `Ok(Page<StepFacts>)` of step facts: `Open`, `Ended`, `Skipped`, `Released`. |
+| `app.steps(&workflow_run, PageRequest::first(n))` | `Ok(Page<StepFacts>)` of step facts: `Open`, `Ended`, `Skipped`, `KeptRunning`. |
 | `app.step(&workflow_run, step, Definition::definition())` | One step of a durable function by 1-based number, or one node of a graph by id. A step of another definition, or of none, gives `InvalidCall` with the code `StepOfAnotherDefinition`. A send step and a start step run no definition: `app.steps` gives the run that they made. |
 | `app.step(&graph_run, node, SIGNAL)` | One signal wait node of a graph: `Ok(payload)`, or `NotCompleted` with `SignalWaitTimedOut`, `CancelledByWorkflowEnding` or `NodeSkipped`. |
 | `app.history(&workflow_run, PageRequest::first(n))` | The events of a workflow run with UTC times, in order. |

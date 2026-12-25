@@ -91,7 +91,7 @@ fn step_has_run(step: &StepFacts) -> bool {
     match step {
         StepFacts::Open(open) => matches!(open.run, horsies::OpenStepRun::StepHasRun(_)),
         StepFacts::Ended(ended) => matches!(ended.run, horsies::StepRun::StepHasRun(_)),
-        StepFacts::Skipped(_) | StepFacts::Released(_) => false,
+        StepFacts::Skipped(_) | StepFacts::KeptRunning(_) => false,
     }
 }
 

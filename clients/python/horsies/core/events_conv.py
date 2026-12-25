@@ -27,7 +27,7 @@ from horsies._reasons import (
 from horsies._runs import (
     AttemptSupersededEvent,
     ChildProcessIncidentEvent,
-    ChildStepReleasedEvent,
+    ChildStepKeptRunningEvent,
     CommandAppliedEvent,
     DeclaredErrorCode,
     DroppedByRetention,
@@ -421,8 +421,8 @@ def _convert_workflow_notice(notice: ev.WorkflowRunNotice) -> WorkflowRunEvent:
                 kind=_convert_step_kind_notice(notice.kind),
                 state=StepStateCode(notice.state),
             )
-        case ev.WorkflowRunNoticeChildStepReleased():
-            return ChildStepReleasedEvent(
+        case ev.WorkflowRunNoticeChildStepKeptRunning():
+            return ChildStepKeptRunningEvent(
                 run_id=run_id,
                 step=notice.step,
                 child=WorkflowRunId._from_uuid(notice.child),

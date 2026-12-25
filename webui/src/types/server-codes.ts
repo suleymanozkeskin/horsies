@@ -184,7 +184,7 @@ export const STEP_STATES = [
   'FAILED',
   'SKIPPED',
   'CANCELLED',
-  'RELEASED',
+  'KEPT_RUNNING',
 ] as const;
 export type StepState = (typeof STEP_STATES)[number];
 

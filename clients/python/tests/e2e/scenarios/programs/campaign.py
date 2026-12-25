@@ -74,7 +74,7 @@ class Program:
 
 def hook_key(step: int, child: str) -> str:
     """The business key of one step end hook run: the step of the parent and the child that it released."""
-    return f'{step}|CHILD_RELEASED|{child}'
+    return f'{step}|CHILD_KEPT_RUNNING|{child}'
 
 
 @functools.cache
@@ -92,7 +92,7 @@ def program(mode: Mode) -> Program:
         facts: ledger.AttemptFacts, value: horsies.StepEndHookInput[Label, Done, Any]
     ) -> horsies.TaskResult[HookDone]:
         end = value.end
-        assert isinstance(end, horsies.NotCompleted) and isinstance(end.reason, horsies.ChildStepReleased), end
+        assert isinstance(end, horsies.NotCompleted) and isinstance(end.reason, horsies.ChildStepKeptRunning), end
         key = hook_key(value.step, end.reason.child.to_text())
         ledger.record_start('hook_record', key, facts)
         ledger.apply_effect('hook_record', key, facts)

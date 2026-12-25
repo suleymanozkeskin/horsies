@@ -173,7 +173,7 @@ describe("CMP-06 a returning parent cancels its cancel children and releases its
           await invariants.checkWorkflowEnd(app, root, "COMPLETED", end);
 
           // The cancel children end CANCELLED_BY_PARENT; the keep children are open, and the parent's steps read
-          // RELEASED with the child id; the parent's history records the release twice.
+          // KEPT_RUNNING with the child id; the parent's history records the release twice.
           const cancelledOutcomes = new Map<string, unknown>();
 
           for (const label of CANCELLED) {
@@ -247,7 +247,7 @@ describe("CMP-06 a returning parent cancels its cancel children and releases its
               continue;
             }
 
-            assert.equal(released.value.facts.state, "RELEASED", `${label}: ${JSON.stringify(released.value.facts)}`);
+            assert.equal(released.value.facts.state, "KEPT_RUNNING", `${label}: ${JSON.stringify(released.value.facts)}`);
             assert.ok(invariants.isSameId(released.value.facts.child, child.id), `${label}: child id`);
 
             const outcome = released.value.outcome;
@@ -257,8 +257,8 @@ describe("CMP-06 a returning parent cancels its cancel children and releases its
             if (outcome?.kind === "NOT_COMPLETED") {
               const reason = outcome.reason as { readonly kind: string; readonly child?: { toText(): string } };
 
-              assert.equal(reason.kind, "CHILD_STEP_RELEASED", `${label}: ${JSON.stringify(outcome)}`);
-              assert.notEqual(reason.child, undefined, `${label}: CHILD_STEP_RELEASED has no child id: ${JSON.stringify(outcome)}`);
+              assert.equal(reason.kind, "CHILD_STEP_KEPT_RUNNING", `${label}: ${JSON.stringify(outcome)}`);
+              assert.notEqual(reason.child, undefined, `${label}: CHILD_STEP_KEPT_RUNNING has no child id: ${JSON.stringify(outcome)}`);
               assert.ok(
                 reason.child !== undefined && invariants.isSameId(reason.child, child.id),
                 `${label}: release child id`,
@@ -267,18 +267,18 @@ describe("CMP-06 a returning parent cancels its cancel children and releases its
           }
 
           const released = (await feedSince(app, "cmp06", feedStart)).flatMap((event) =>
-            event.kind === "CHILD_STEP_RELEASED_EVENT" ? [event] : []
+            event.kind === "CHILD_STEP_KEPT_RUNNING_EVENT" ? [event] : []
           );
 
-          // The parent released its two keep children, and no other run released a step.
+          // The parent left its two keep children running, and no other run has such a step.
           // guarantee: E11p
           assert.deepEqual(
             released.map((event) => `${String(event.step)} ${event.child.toText()}`).sort(),
             KEPT.map((label) => `${String(STEP_OF[label])} ${childOf(children, label).id.toText()}`).sort(),
-            `feed released child steps: ${JSON.stringify(released)}`,
+            `feed kept child steps: ${JSON.stringify(released)}`,
           );
           assert.deepEqual(new Set(released.map((event) => event.runId.toText())), new Set([root.id.toText()]), JSON.stringify(released));
-          const releaseEvents = invariants.eventsOf(await invariants.history(app, root), "CHILD_STEP_RELEASED_EVENT");
+          const releaseEvents = invariants.eventsOf(await invariants.history(app, root), "CHILD_STEP_KEPT_RUNNING_EVENT");
 
           const orderedReleases = [...releaseEvents].sort((left, right) => left.step - right.step);
           const orderedKept = [...KEPT].sort((left, right) => (STEP_OF[left] ?? 0) - (STEP_OF[right] ?? 0));
@@ -292,7 +292,7 @@ describe("CMP-06 a returning parent cancels its cancel children and releases its
             assert.ok(event !== undefined && invariants.isSameId(event.child, child.id), JSON.stringify(releaseEvents));
           });
 
-          // Released children finish when their gate opens; the step end hooks of the two released steps ran once each,
+          // Kept children finish when their gate opens; the step end hooks of the two kept steps ran once each,
           // with the release as their input.
           const hookKeys = new Set(
             KEPT.map((label) => hookKey(STEP_OF[label] ?? 0, childOf(children, label).id.toText())),
@@ -411,7 +411,7 @@ describe("CMP-06 a returning parent cancels its cancel children and releases its
             step: announceStepInfo.number,
           });
 
-          // The released steps of the parent stay RELEASED after their children complete.
+          // The kept steps of the parent stay KEPT_RUNNING after their children complete.
           for (const label of KEPT) {
             const child = childOf(children, label);
             const definition = label === "send" ? prog.sendWave : prog.waveReport;
@@ -429,9 +429,9 @@ describe("CMP-06 a returning parent cancels its cancel children and releases its
 
             const facts = releasedAfter.value.facts;
 
-            assert.equal(facts.state, "RELEASED", `${label}: ${JSON.stringify(facts)}`);
+            assert.equal(facts.state, "KEPT_RUNNING", `${label}: ${JSON.stringify(facts)}`);
 
-            if (facts.state !== "RELEASED") {
+            if (facts.state !== "KEPT_RUNNING") {
               throw new Error(`${label}: ${JSON.stringify(facts)}`);
             }
 
@@ -443,14 +443,14 @@ describe("CMP-06 a returning parent cancels its cancel children and releases its
             } | undefined;
 
             assert.equal(outcome?.kind, "NOT_COMPLETED", `${label}: ${JSON.stringify(outcome)}`);
-            assert.equal(outcome?.reason?.kind, "CHILD_STEP_RELEASED", `${label}: ${JSON.stringify(outcome)}`);
+            assert.equal(outcome?.reason?.kind, "CHILD_STEP_KEPT_RUNNING", `${label}: ${JSON.stringify(outcome)}`);
             assert.ok(
               outcome?.reason?.child !== undefined && invariants.isSameId(outcome.reason.child, child.id),
               `${label}: release outcome child id`,
             );
           }
 
-          // effects_once and bodies_bounded: announce once, the two kept waves, one hook record per released step; the
+          // effects_once and bodies_bounded: announce once, the two kept waves, one hook record per kept step; the
           // cancelled children applied nothing past their gate.
           await invariants.checkEffectsOnce(url, {
             announce: new Set([CAMPAIGN_ID]),

@@ -498,12 +498,13 @@ pub(crate) fn step_end_read(
         PublicStepOutcome::NodeSkipped { node } => {
             EndRead::Other(EndWire::NodeSkipped { node: node.clone() })
         }
-        PublicStepOutcome::ChildStepReleased { child, released_at } => {
-            EndRead::Other(EndWire::ChildStepReleased {
-                child: workflow_run_of(*child),
-                released_at: *released_at,
-            })
-        }
+        PublicStepOutcome::ChildStepKeptRunning {
+            child,
+            parent_ended_at,
+        } => EndRead::Other(EndWire::ChildStepKeptRunning {
+            child: workflow_run_of(*child),
+            parent_ended_at: *parent_ended_at,
+        }),
         PublicStepOutcome::SignalConsumed { payload, .. } => match payload {
             Some(DecodedValue::Erased(_)) => EndRead::Erased,
             Some(payload) => EndRead::Value(payload.clone()),
@@ -805,7 +806,7 @@ fn step_kind_has_run_defect(step: &PublicWorkflowStep, kind: StepKind, run: &Run
     )
 }
 
-/// The facts of a step as the closed union by state: open, ended, skipped, or released.
+/// The facts of a step as the closed union by state: open, ended, skipped, or kept running.
 pub(crate) fn step_facts_of(step: &PublicWorkflowStep) -> StepFacts {
     let number = narrowed::<_, u32>("steps", step.step_seq);
     let node = step.node_id.clone();
@@ -854,17 +855,18 @@ pub(crate) fn step_facts_of(step: &PublicWorkflowStep) -> StepFacts {
             kind,
             recorded_at,
         }),
-        WorkflowStepState::Released => match &step.outcome {
-            Some(PublicStepOutcome::ChildStepReleased { child, released_at }) => {
-                StepFacts::Released(StepReleased {
-                    number,
-                    node,
-                    kind,
-                    child: workflow_run_of(*child),
-                    recorded_at,
-                    released_at: *released_at,
-                })
-            }
+        WorkflowStepState::KeptRunning => match &step.outcome {
+            Some(PublicStepOutcome::ChildStepKeptRunning {
+                child,
+                parent_ended_at,
+            }) => StepFacts::KeptRunning(StepKeptRunning {
+                number,
+                node,
+                kind,
+                child: workflow_run_of(*child),
+                recorded_at,
+                parent_ended_at: *parent_ended_at,
+            }),
             Some(
                 PublicStepOutcome::Succeeded { .. }
                 | PublicStepOutcome::Failed { .. }
@@ -878,7 +880,7 @@ pub(crate) fn step_facts_of(step: &PublicWorkflowStep) -> StepFacts {
             )
             | None => defect(
                 "steps".to_owned(),
-                format!("the released step {number} has no release record"),
+                format!("the kept step {number} has no record of the end of the parent"),
             ),
         },
     }

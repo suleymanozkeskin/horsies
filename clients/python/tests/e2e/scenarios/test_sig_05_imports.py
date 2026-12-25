@@ -170,7 +170,7 @@ async def test_sig_05_end_requests_reach_durable_parents_with_every_kind_of_open
                 run_id=keep.id, step=keep_step.value.facts.number
             )
             step = await app.step(root, CHILD_STEP_NUMBER['keep'], prog.child_definition(JOBS[job].child_form))
-            assert isinstance(step, horsies.Found) and isinstance(step.value.facts, horsies.StepReleased), step
+            assert isinstance(step, horsies.Found) and isinstance(step.value.facts, horsies.StepKeptRunning), step
             assert step.value.facts.child == keep.id, f'{job}: released {step.value.facts.child}'
             for role, child in kids[job].items():
                 await inv.check_origin(app, child, horsies.SentByRun(run_id=root.id, step=CHILD_STEP_NUMBER[role]))

@@ -2074,22 +2074,22 @@ fn build_upstream_outcome_map(
                     deadline_cause: None,
                 },
                 8 => {
-                    let (Some(child_run), Some(released_at)) =
+                    let (Some(child_run), Some(parent_ended_at)) =
                         (step.child_workflow_run_id, step.ended_at)
                     else {
                         return Err(QuarantineDetail::record_unreadable(
                             UnreadableRecord::StepOutcome,
                             &format!(
-                                "released step {} names no child run or no release time",
+                                "kept step {} names no child run or no release time",
                                 node.step_seq
                             ),
                         ));
                     };
-                    UpstreamStepOutcome::Released {
+                    UpstreamStepOutcome::KeptRunning {
                         node_id: node.node_id.clone(),
                         step_seq: node.step_seq,
                         child_run,
-                        released_at,
+                        parent_ended_at,
                     }
                 }
                 // `visible_ended` holds a state of at least 4; the CHECK
@@ -4421,16 +4421,16 @@ mod upstream_outcome_tests {
     #[test]
     fn a_released_step_is_an_upstream_outcome_with_its_child_run_and_release_time() {
         let child_run = Uuid::from_u128(9);
-        let released_at = DateTime::from_timestamp_micros(1_700_000_000_000_001).expect("time");
-        let steps = released_step(Some(child_run), Some(released_at));
+        let parent_ended_at = DateTime::from_timestamp_micros(1_700_000_000_000_001).expect("time");
+        let steps = released_step(Some(child_run), Some(parent_ended_at));
         let map = outcomes_of(&steps).expect("readable");
         assert_eq!(
             map[&1],
-            UpstreamStepOutcome::Released {
+            UpstreamStepOutcome::KeptRunning {
                 node_id: "child".to_owned(),
                 step_seq: 1,
                 child_run,
-                released_at,
+                parent_ended_at,
             }
         );
     }
@@ -4460,9 +4460,9 @@ mod upstream_outcome_tests {
 
     #[test]
     fn a_released_step_without_its_child_run_or_release_time_is_an_unreadable_record() {
-        let released_at = DateTime::from_timestamp_micros(1_700_000_000_000_001).expect("time");
+        let parent_ended_at = DateTime::from_timestamp_micros(1_700_000_000_000_001).expect("time");
         for steps in [
-            released_step(None, Some(released_at)),
+            released_step(None, Some(parent_ended_at)),
             released_step(Some(Uuid::from_u128(9)), None),
         ] {
             let refused = outcomes_of(&steps).expect_err("a refusal");

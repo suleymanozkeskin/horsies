@@ -1535,6 +1535,7 @@ async fn sweep_operational_tables_prunes_all_five_tables_and_keeps_sweep_marks_m
             .await
             .expect("sweep operational tables");
 
+    // guarantee: L9
     assert_eq!(report.worker_states_deleted, 1);
     assert_eq!(report.child_incidents_deleted, 1);
     assert_eq!(report.caller_commands_deleted, 1);

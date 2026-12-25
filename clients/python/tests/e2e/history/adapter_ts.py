@@ -31,7 +31,7 @@ EVENT_NAMES: Final[dict[str, str]] = {
     'END_REQUESTED_EVENT': 'EndRequestedEvent',
     'END_HOOK_NOT_STARTED_EVENT': 'EndHookNotStartedEvent',
     'STEP_RECORDED_EVENT': 'StepRecordedEvent',
-    'CHILD_STEP_RELEASED_EVENT': 'ChildStepReleasedEvent',
+    'CHILD_STEP_KEPT_RUNNING_EVENT': 'ChildStepKeptRunningEvent',
     'DUPLICATE_INBOX_ITEM_DROPPED_EVENT': 'DuplicateInboxItemDroppedEvent',
     'VERSION_MOVED_EVENT': 'VersionMovedEvent',
     'VERSION_MOVE_REFUSED_EVENT': 'VersionMoveRefusedEvent',
@@ -137,7 +137,7 @@ def _history_event(raw: RawRecord) -> RawRecord:
                 'kind': _text(raw.get('stepKind'), 'stepKind'),
                 'state': _text(raw.get('state'), 'state'),
             }
-        case 'CHILD_STEP_RELEASED_EVENT':
+        case 'CHILD_STEP_KEPT_RUNNING_EVENT':
             return {
                 'event': activity, 'run': run_id, 'step': raw.get('step'),
                 'child': _text(raw.get('child'), 'child'),
@@ -172,8 +172,8 @@ def _step(raw: RawRecord) -> RawRecord:
             }
         case 'SKIPPED':
             variant = 'StepSkipped'
-        case 'RELEASED':
-            variant = 'StepReleased'
+        case 'KEPT_RUNNING':
+            variant = 'StepKeptRunning'
         case _:
             variant = 'StepOpen'
     return {

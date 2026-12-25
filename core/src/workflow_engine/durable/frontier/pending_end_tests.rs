@@ -38,7 +38,7 @@ async fn steps_in_a_row(ctx: &mut DurableContext) -> Result<DurableBodyResult, D
             DurableStepOutcome::Succeeded(output) => outputs.extend(output),
             ended @ (DurableStepOutcome::Failed { .. }
             | DurableStepOutcome::Cancelled { .. }
-            | DurableStepOutcome::Released { .. }) => panic!("the step ended {ended:?}"),
+            | DurableStepOutcome::KeptRunning { .. }) => panic!("the step ended {ended:?}"),
         }
     }
     Ok(DurableBodyResult::Completed(outputs))

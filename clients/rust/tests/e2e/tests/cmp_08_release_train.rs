@@ -210,8 +210,8 @@ fn describe_graph_child_end(reason: GraphChildStepEndReason) -> String {
         GraphChildStepEndReason::DeadlinePassed(reason) => {
             format!("DEADLINE_PASSED {}", reason.code.text())
         }
-        GraphChildStepEndReason::ChildStepReleased(reason) => {
-            format!("OTHER CHILD_STEP_RELEASED {}", reason.child)
+        GraphChildStepEndReason::ChildStepKeptRunning(reason) => {
+            format!("OTHER CHILD_STEP_KEPT_RUNNING {}", reason.child)
         }
     }
 }
@@ -229,8 +229,8 @@ fn describe_child_step_end(reason: ChildStepEndReason) -> String {
         ChildStepEndReason::DeadlinePassed(reason) => {
             format!("DEADLINE_PASSED {}", reason.code.text())
         }
-        ChildStepEndReason::ChildStepReleased(reason) => {
-            format!("OTHER CHILD_STEP_RELEASED {}", reason.child)
+        ChildStepEndReason::ChildStepKeptRunning(reason) => {
+            format!("OTHER CHILD_STEP_KEPT_RUNNING {}", reason.child)
         }
     }
 }

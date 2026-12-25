@@ -501,7 +501,7 @@ _EVENT_CLASS_OF_TAG: Final[dict[tuple[str, str], str]] = {
     ('WorkflowRun', 'CommandApplied'): 'CommandAppliedEvent',
     ('WorkflowRun', 'EndHookNotStarted'): 'EndHookNotStartedEvent',
     ('WorkflowRun', 'StepRecorded'): 'StepRecordedEvent',
-    ('WorkflowRun', 'ChildStepReleased'): 'ChildStepReleasedEvent',
+    ('WorkflowRun', 'ChildStepKeptRunning'): 'ChildStepKeptRunningEvent',
     ('WorkflowRun', 'SignalNotConsumedAtEnd'): 'SignalNotConsumedAtEndEvent',
     ('WorkflowRun', 'DuplicateInboxItemDropped'): 'DuplicateInboxItemDroppedEvent',
     ('WorkflowRun', 'VersionMoved'): 'VersionMovedEvent',
