@@ -244,6 +244,10 @@ pub enum RefusalCode {
     TaskNotQueued,
     /// A libpq variable of the process environment is set, libpq would apply it to a connection, and horsies does not apply it. `detail` names the variable and what to do.
     DatabaseConnectionVariableRefused,
+    /// The server asks for a password and the connection has none. `detail` names the URL with its password masked.
+    DatabasePasswordMissing,
+    /// The client could not complete the login exchange the server asked for. `detail` names what to check.
+    DatabaseAuthenticationFailedInClient,
     /// Two workflow declarations have the same name. A workflow is declared once.
     /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
     InputRefused,
@@ -616,6 +620,10 @@ macro_rules! deploy_code_arms {
             DeployCode::TaskNotQueued => Self::TaskNotQueued,
             DeployCode::DatabaseConnectionVariableRefused => {
                 Self::DatabaseConnectionVariableRefused
+            }
+            DeployCode::DatabasePasswordMissing => Self::DatabasePasswordMissing,
+            DeployCode::DatabaseAuthenticationFailedInClient => {
+                Self::DatabaseAuthenticationFailedInClient
             }
         }
     };

@@ -46,6 +46,8 @@ mod feed_tap;
 #[cfg(test)]
 mod feed_tap_tests;
 mod leaf_statements;
+#[cfg(test)]
+mod login_refusal_tests;
 pub(crate) mod listener;
 mod notice;
 mod payload;

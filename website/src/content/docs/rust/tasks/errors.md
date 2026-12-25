@@ -75,6 +75,11 @@ A read or a wait gives `Result<answer, reason>` or a reason set:
 
 `TaskRunEndReason::FailedOutcomeReturned` is returned when a body returns the failed outcome of a call. `UnhandledFailedOutcome` and `UnhandledMaybeOutcome` describe Python and TypeScript bodies; a Rust body cannot end that way because the compiler refuses a dropped outcome.
 
+Two codes of `DeployError` say that a login failed before the server answered:
+
+- `DeployCode::DatabasePasswordMissing`: the server asks for a password, and the connection has none. Set the password in the URL, in `PGPASSWORD` or in `~/.pgpass`.
+- `DeployCode::DatabaseAuthenticationFailedInClient`: the client could not complete the login exchange that the server asked for. Check the login method of the server and the `channel_binding` of the URL. Check the identity of the server and the password.
+
 ## Programmer Defects
 
 No horsies call panics. Only a defect of the program panics, with a `HorsiesDefect` payload that names the subject and the cause. A `HorsiesDefect` that unwinds prints its subject and cause as `horsies defect at <subject>: <cause>` with the panic location, not `Box<dyn Any>`. `Client::create` installs the panic hook once per process; every other panic goes to the hook that was there before. A panic in a task body is stored as a run failure (the code `UNHANDLED_EXCEPTION`). Return `Err(error.into())` for an expected failure; do not use a panic for it.

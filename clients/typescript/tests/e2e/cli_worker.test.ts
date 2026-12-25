@@ -5,6 +5,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import type { Socket } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, test } from "node:test";
@@ -14,6 +16,36 @@ import { BIN_PATH, DEFAULT_TASKS_SOURCE, endedWithin, HORSIES_INDEX_URL, spawnWo
 import { adminDatabaseUrl, withTempDatabase } from "../support/pg.ts";
 
 const TEST_TIMEOUT_MS = 120_000;
+
+/** `AuthenticationCleartextPassword` of the PostgreSQL protocol. */
+const ASKS_FOR_CLEARTEXT_PASSWORD = Buffer.from([0x52, 0, 0, 0, 8, 0, 0, 0, 3]);
+
+/** A server on a local port that answers every startup message with a request for a cleartext password. */
+async function passwordAskingServer(): Promise<{ readonly port: number; readonly close: () => Promise<void> }> {
+  const sockets = new Set<Socket>();
+  const server = createServer((socket) => {
+    sockets.add(socket);
+    socket.on("error", () => socket.destroy());
+    socket.on("close", () => sockets.delete(socket));
+    socket.once("data", () => socket.write(ASKS_FOR_CLEARTEXT_PASSWORD));
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+
+  const address = server.address();
+
+  assert.ok(address !== null && typeof address !== "string");
+
+  const close = async (): Promise<void> => {
+    for (const socket of sockets) {
+      socket.destroy();
+    }
+
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  };
+
+  return { port: address.port, close };
+}
 
 
 describe("the worker command: stop signals", () => {
@@ -78,6 +110,29 @@ describe("the worker command: a worker that cannot serve, and a usage error", ()
       assert.equal(end.code, 3, worker.stderr());
       assert.match(worker.stderr(), /horsies worker refused \[DATABASE_DROPPED\]: /u);
     } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  // The test database trusts every login, so a server on a local socket asks for the password.
+  test("a worker whose URL has no password, on a server that asks for one, exits with 3 (DEPLOYMENT_PROBLEM) and names the missing password", { timeout: TEST_TIMEOUT_MS }, async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), "horsies-cli-password-"));
+    const server = await passwordAskingServer();
+
+    try {
+      const modulePath = path.join(directory, "worker_module.ts");
+
+      writeFileSync(modulePath, workerModuleSource(DEFAULT_TASKS_SOURCE), "utf8");
+
+      // No password from the URL, from PGPASSWORD or from a ~/.pgpass.
+      const worker = spawnWorker([BIN_PATH, "worker", modulePath], `postgresql://alice@127.0.0.1:${String(server.port)}/jobs?sslmode=disable`, { PGPASSWORD: "", HOME: directory });
+      const end = await endedWithin(worker.ended);
+
+      assert.equal(end.code, 3, worker.stderr());
+      assert.match(worker.stderr(), /horsies worker refused \[DATABASE_PASSWORD_MISSING\]: /u);
+      assert.match(worker.stderr(), /@127\.0\.0\.1:\d+\/jobs/u);
+    } finally {
+      await server.close();
       rmSync(directory, { recursive: true, force: true });
     }
   });
