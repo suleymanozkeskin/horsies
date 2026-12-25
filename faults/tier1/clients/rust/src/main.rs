@@ -3,42 +3,52 @@
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use axum::extract::{Request, State};
-use axum::http::StatusCode;
-use axum::response::IntoResponse;
+use axum::body::{Body, Bytes};
+use axum::extract::State;
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
 use axum::Router;
-use horsies::{Client, WebUi};
+use horsies::{Client, WebUi, WebUiRequest};
 use horsies_fault_worker::{build_client, run_ctl};
 
 #[derive(Clone)]
 struct ServerState {
     ui: Arc<WebUi>,
-    strip_prefix: Option<&'static str>,
+    /// The path under which the server mounts the web UI; empty at the root.
+    base_path: &'static str,
 }
 
-async fn handle_request(State(state): State<ServerState>, request: Request) -> impl IntoResponse {
-    let method = request.method().as_str().to_owned();
-    let uri = request
-        .uri()
-        .path_and_query()
-        .map_or_else(|| "/".to_owned(), |pq| pq.as_str().to_owned());
-    let path = match state.strip_prefix {
-        Some(prefix) => {
-            if uri == prefix {
-                "/".to_owned()
-            } else if let Some(rest) = uri.strip_prefix(&format!("{prefix}/")) {
-                format!("/{rest}")
-            } else {
-                uri
-            }
-        }
-        None => uri,
+/// Gives one HTTP request to the web UI and sends its answer. A header that is no text is left out.
+async fn handle_request(
+    State(state): State<ServerState>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let text_header = |(name, value): (&HeaderName, &HeaderValue)| {
+        Some((name.to_string(), value.to_str().ok()?.to_owned()))
     };
-    let (status, body) = state.ui.handle(&method, &path).await;
-    (
-        StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-        body,
-    )
+    let answer = state
+        .ui
+        .handle(WebUiRequest {
+            method: method.to_string(),
+            path: uri
+                .path_and_query()
+                .map_or("/", |text| text.as_str())
+                .to_owned(),
+            headers: headers.iter().filter_map(text_header).collect(),
+            body: body.to_vec(),
+            base_path: state.base_path.to_owned(),
+        })
+        .await;
+    let mut response = Response::builder().status(answer.status);
+    for (name, value) in answer.headers {
+        response = response.header(name, value);
+    }
+    response
+        .body(Body::from(answer.body))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 async fn shutdown_signal() {
@@ -66,9 +76,9 @@ async fn serve_ui(
     app: Client,
     ui: Arc<WebUi>,
     addr: &str,
-    strip_prefix: Option<&'static str>,
+    base_path: &'static str,
 ) -> Result<(), String> {
-    let state = ServerState { ui, strip_prefix };
+    let state = ServerState { ui, base_path };
     let router = Router::new().fallback(handle_request).with_state(state);
     let listener = tokio::net::TcpListener::bind(addr)
         .await
@@ -126,7 +136,7 @@ fn run_web_mount(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match runtime.block_on(serve_ui(app, ui, &bind_addr, Some("/monitoring"))) {
+    match runtime.block_on(serve_ui(app, ui, &bind_addr, "/monitoring")) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("horsies-fault-rust web-mount failed: {error}");
@@ -168,7 +178,7 @@ fn run_metrics(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match runtime.block_on(serve_ui(app, ui, &listen, None)) {
+    match runtime.block_on(serve_ui(app, ui, &listen, "")) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("horsies-fault-rust metrics failed: {error}");
