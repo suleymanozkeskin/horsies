@@ -1,6 +1,7 @@
 // Horsies application runtime: static `check`, native host callbacks,
 // `createHorsiesApp`, and `Horsies.create`.
 
+import { STORED_VALUE_MAXIMUM } from "../_catalog/defaults.ts";
 import { withChildStartHook } from "./child_start_hook.ts";
 import { applyLogFormat } from "./log_format.ts";
 import { readSeatMarker } from "./seat_marker.ts";
@@ -811,10 +812,21 @@ export function check(definitions: Definitions): Ok<CheckPassed> | Err<InvalidCo
 interface WireFailure {
   readonly ok: false;
   readonly message: string;
+  /** The value is over the stored value bound: the attempt ends `RESULT_TOO_LARGE`, not `RETURN_TYPE_MISMATCH`. */
+  readonly tooLarge?: boolean;
 }
 
 function wireFailure(message: string): WireFailure {
   return { ok: false, message };
+}
+
+/** The end of an attempt whose result or error data is over the stored value bound: nothing of it is sent. */
+function resultTooLargeAnswer(message: string): NativeTaskAnswer {
+  return { kind: "DECLARED_ERROR", errorCode: "RESULT_TOO_LARGE", errorMessage: message };
+}
+
+function errorDataTooLarge(code: string): WireFailure {
+  return { ok: false, message: `the data of the declared error ${code} is over ${STORED_VALUE_MAXIMUM} bytes`, tooLarge: true };
 }
 
 /** The end of an attempt whose stored input does not decode into the input type. No body runs. */
@@ -902,14 +914,21 @@ function extractDeclaredErrorForWire(
   if (matched?._dataSchema !== undefined) {
     const encoded = encodeSchemaBytes(matched._dataSchema, payloadFields);
 
-    // The core keeps no error data over the stored value bound, and keeps the declared code.
-    if (!encoded.ok && encoded.error.kind !== "VALUE_TOO_LARGE") {
-      return wireFailure(`the data of the declared error ${code} does not fit its schema: ${encoded.error.message}`);
+    if (!encoded.ok) {
+      return encoded.error.kind === "VALUE_TOO_LARGE"
+        ? errorDataTooLarge(code)
+        : wireFailure(`the data of the declared error ${code} does not fit its schema: ${encoded.error.message}`);
     }
 
-    errorData = encoded.ok ? encoded.value : null;
+    errorData = encoded.value;
   } else if (hasExtraFields) {
-    errorData = undeclaredErrorData(payloadFields);
+    const data = undeclaredErrorData(payloadFields);
+
+    if (data === null) {
+      return errorDataTooLarge(code);
+    }
+
+    errorData = data;
   }
 
   const msg = typeof record["message"] === "string" ? record["message"] : null;
@@ -947,11 +966,9 @@ export function encodeTaskResultToNativeAnswer(
     const outBytes = encodeSchemaBytes(outputSchema, rec["value"]);
 
     if (!outBytes.ok) {
-      return returnTypeMismatchAnswer(
-        outBytes.error.kind === "VALUE_TOO_LARGE"
-          ? `the return value is not stored: ${outBytes.error.message}`
-          : `the return value does not fit the declared type: ${outBytes.error.message}, got ${returnValueKind(rec["value"])}`,
-      );
+      return outBytes.error.kind === "VALUE_TOO_LARGE"
+        ? resultTooLargeAnswer(`the return value is not stored: ${outBytes.error.message}`)
+        : returnTypeMismatchAnswer(`the return value does not fit the declared type: ${outBytes.error.message}, got ${returnValueKind(rec["value"])}`);
     }
 
     return { kind: "OK", output: outBytes.value };
@@ -961,7 +978,7 @@ export function encodeTaskResultToNativeAnswer(
     const declared = extractDeclaredErrorForWire(rec["error"], declaredErrors);
 
     if (!declared.ok) {
-      return returnTypeMismatchAnswer(declared.message);
+      return declared.tooLarge === true ? resultTooLargeAnswer(declared.message) : returnTypeMismatchAnswer(declared.message);
     }
 
     const { errorCode, errorMessage, errorData } = declared;

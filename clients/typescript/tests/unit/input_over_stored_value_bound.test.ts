@@ -27,6 +27,13 @@ describe("writeJsonTextWithin", () => {
     assert.equal(writeJsonTextWithin("ab", 4), '"ab"');
     assert.equal(writeJsonTextWithin("ab", 3), undefined);
   });
+
+  it("counts UTF-8 bytes, not UTF-16 units", () => {
+    for (const [text, bytes] of [["é", 4], ["€", 5], ["𝄞", 6]] as const) {
+      assert.notEqual(writeJsonTextWithin(text, bytes), undefined);
+      assert.equal(writeJsonTextWithin(text, bytes - 1), undefined);
+    }
+  });
 });
 
 describe("a value over the stored value bound", () => {
@@ -50,6 +57,6 @@ describe("a value over the stored value bound", () => {
     const answer = encodeTaskResultToNativeAnswer(ok(repeated(MEBIBYTE_TEXT, 4096)), schema, [], new OutcomeLedger());
 
     assert.equal(answer.kind, "DECLARED_ERROR");
-    assert.equal(answer.errorCode, "RETURN_TYPE_MISMATCH");
+    assert.equal(answer.errorCode, "RESULT_TOO_LARGE");
   });
 });

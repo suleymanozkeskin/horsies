@@ -3596,9 +3596,13 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
 
     const encodedEncodedBytes = encodeSchemaBytes(value, computedVal);
 
-    // The core refuses such a value with this code too: it is not sent.
+    // Such a value is not sent: the core records the failure that it records for any value over the bound of a recorded
+    // value, and the slot of the record is closed.
     if (!encodedEncodedBytes.ok && encodedEncodedBytes.error.kind === "VALUE_TOO_LARGE") {
-      return this.#recordRefused(makeInvalidCall("VALUE_TOO_LARGE", "START", encodedEncodedBytes.error.message, "compute"));
+      const finishCall = encodeCtxRecordFinish({ slot: typedBegin.slot, computed: { kind: "above_stored_maximum" } });
+      const finished = await this.#dispatchChecked(finishCall, decodeCtxRecordFinishAnswer, "START");
+
+      return finished.answered ? this.#recordedValue(value, finished.answer) : this.#recordRefused(finished.invalid);
     }
 
     if (!encodedEncodedBytes.ok) {

@@ -484,7 +484,23 @@ export function writeJsonText(value: WireValue): string {
   return text;
 }
 
-/** The text of `scalar`, or `undefined` when it is longer than `maximum`. A text whose escaped form is past the longest
+/** The UTF-8 length of `text`, a part of a JSON text: it has no lone surrogate, as a stored value has none. Pure. */
+function utf8Length(text: string): number {
+  let length = text.length;
+
+  for (let at = 0; at < text.length; at += 1) {
+    const unit = text.charCodeAt(at);
+
+    // One byte up to 0x7F, two up to 0x7FF, then three; a surrogate pair is two units and four bytes.
+    if (unit > 0x7f) {
+      length += unit > 0x7ff && (unit < 0xd800 || unit > 0xdfff) ? 2 : 1;
+    }
+  }
+
+  return length;
+}
+
+/** The text of `scalar`, or `undefined` when it is longer than `maximum` units. A text whose escaped form is past the longest
  * string of the runtime makes `JSON.stringify` throw a `RangeError`: it is longer than every bound of a stored value. */
 function scalarTextWithin(scalar: null | boolean | number | bigint | string, maximum: number): string | undefined {
   if (typeof scalar === "string" && scalar.length > maximum) {
@@ -502,13 +518,13 @@ function scalarTextWithin(scalar: null | boolean | number | bigint | string, max
   }
 }
 
-/** As `writeJsonText`, but `undefined` as soon as the text is longer than `maximum` UTF-16 units, before its parts are
- * joined. A unit is at least one byte of UTF-8, so a longer text is over a bound of `maximum` bytes too. Pure. */
+/** As `writeJsonText`, but `undefined` as soon as the text is longer than `maximum` UTF-8 bytes, before its parts are
+ * joined. Pure. */
 export function writeJsonTextWithin(value: WireValue, maximum: number): string | undefined {
   if (value === null || typeof value !== "object") {
     const text = scalarTextWithin(value, maximum);
 
-    return text === undefined || text.length > maximum ? undefined : text;
+    return text === undefined || utf8Length(text) > maximum ? undefined : text;
   }
 
   const parts: string[] = [];
@@ -520,7 +536,7 @@ export function writeJsonTextWithin(value: WireValue, maximum: number): string |
   /** Adds `part`; `false` when the text is then longer than `maximum`. */
   const add = (part: string): boolean => {
     parts.push(part);
-    length += part.length;
+    length += utf8Length(part);
 
     return length <= maximum;
   };

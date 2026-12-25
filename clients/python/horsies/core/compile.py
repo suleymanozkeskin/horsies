@@ -13,6 +13,7 @@ from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Final, Literal, assert_never, cast
 
 import horsies._core as _core
+from horsies._catalog.defaults import STORED_VALUE_MAXIMUM
 from horsies.core.bridge_dict import BridgeDict
 from horsies._class_markers import error_code_of, signal_buffer_limit_of
 from horsies._outcome_support import (
@@ -731,6 +732,8 @@ def _encode_task_result(res: object, ok_tp: object) -> BridgeDict:
             return _built_in_failure_end(
                 BuiltInCode.RETURN_TYPE_MISMATCH, f'the return value cannot be encoded: {encoded.error.message}'
             )
+        if len(encoded.value) > STORED_VALUE_MAXIMUM:
+            return _result_too_large('the return value', len(encoded.value))
         read_back = decode_bytes(encoded.value, ok_tp)
         if isinstance(read_back, Err):
             return _built_in_failure_end(
@@ -747,11 +750,20 @@ def _encode_task_result(res: object, ok_tp: object) -> BridgeDict:
                 f'the data of the declared error cannot be encoded: {payload.error.message}',
             )
         code, msg, data_bytes = payload.value
+        if data_bytes is not None and len(data_bytes) > STORED_VALUE_MAXIMUM:
+            return _result_too_large('the data of the declared error', len(data_bytes))
         return {'kind': 'DECLARED_ERROR', 'error_code': code, 'error_message': msg, 'error_data': data_bytes}
     if isinstance(res, StopRequested):
         return {'kind': 'STOP_REQUESTED'}
     return _built_in_failure_end(
         BuiltInCode.RETURN_NOT_A_TASK_RESULT, f'the body returned {type(res).__name__}, not Ok or Err'
+    )
+
+
+def _result_too_large(what: str, size: int) -> BridgeDict:
+    """The end of a body whose value is over the stored value bound: nothing of it is sent."""
+    return _built_in_failure_end(
+        BuiltInCode.RESULT_TOO_LARGE, f'{what} is {size} bytes, over the stored value bound of {STORED_VALUE_MAXIMUM}'
     )
 
 

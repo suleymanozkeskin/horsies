@@ -942,7 +942,7 @@ export function encodeSchemaBytes<T>(schema: Schema<T>, value: T): SchemaResult<
   const text = writeJsonTextWithin(normalized.value as WireValue, STORED_VALUE_MAXIMUM);
 
   return text === undefined
-    ? schemaFailed({ kind: "VALUE_TOO_LARGE", message: `the encoded value is over  bytes, the largest stored value` })
+    ? schemaFailed({ kind: "VALUE_TOO_LARGE", message: `the encoded value is over ${STORED_VALUE_MAXIMUM} bytes, the largest stored value` })
     : schemaOk(UTF8_ENCODER.encode(text));
 }
 
