@@ -414,8 +414,18 @@ async def test_a_delay_that_ends_after_the_latest_readable_time_is_refused_and_a
         batch = await rt.app.send_batch(_echo, [horsies.SendItem(1), horsies.SendItem(2, delay=_TOO_LATE)])
         started = await rt.app.start(_receiver, 1, delay=_TOO_LATE)
         late = await rt.app.send(_echo, 1, delay=_LATE)
-    for refused in (sent, batch, started):
+        # Each time is readable, and the two lengths together end after the latest readable one.
+        send_deadline = await rt.app.send(_echo, 1, delay=_LATE, deadline=horsies.Deadline.first_attempt(_LATE))
+        start_deadline = await rt.app.start(_receiver, 1, delay=_LATE, deadline=_LATE)
+    for refused, field in (
+        (sent, 'delay'),
+        (batch, 'delay'),
+        (started, 'delay'),
+        (send_deadline, 'deadline'),
+        (start_deadline, 'deadline'),
+    ):
         assert isinstance(refused, (horsies.NotSent, horsies.NotStarted)), refused
         assert isinstance(refused.reason, horsies.InvalidCall), refused
         assert refused.reason.code is horsies.InvalidCallCode.DUE_TIME_OVER_MAXIMUM, refused
+        assert field in refused.reason.field, refused
     assert isinstance(late, horsies.Sent), late

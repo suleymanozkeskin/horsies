@@ -1962,6 +1962,7 @@ pub(crate) fn end_of_send(ended: &SendTaskError) -> EndOfRepeat {
         | SendTaskError::ClientClockSkewTooLarge { .. }
         | SendTaskError::DueTimeOverMaximum { .. }
         | SendTaskError::DeadlineNotAfterDueTime { .. }
+        | SendTaskError::DeadlineOverMaximum { .. }
         | SendTaskError::RetentionClassNotRegistered { .. }
         | SendTaskError::TaskNotRegistered { .. }
         | SendTaskError::TaskNotQueued { .. }
@@ -2894,6 +2895,8 @@ pub(crate) fn end_of_start(ended: &StartWorkflowError) -> EndOfRepeat {
         | StartWorkflowError::BatchTooLarge { .. }
         | StartWorkflowError::ClientClockSkewTooLarge { .. }
         | StartWorkflowError::DeadlineNotAfterDueTime { .. }
+        | StartWorkflowError::DueTimeOverMaximum { .. }
+        | StartWorkflowError::DeadlineOverMaximum { .. }
         | StartWorkflowError::RetentionClassNotRegistered { .. }
         | StartWorkflowError::WorkflowVersionNotRegistered { .. }
         | StartWorkflowError::WakeUpRouteNotRegistered { .. }

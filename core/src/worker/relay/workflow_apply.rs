@@ -323,6 +323,8 @@ pub(super) fn classify_start_failure(error: StartWorkflowError) -> StartApplyFai
         | StartWorkflowError::BatchTooLarge { .. }
         | StartWorkflowError::ClientClockSkewTooLarge { .. }
         | StartWorkflowError::DeadlineNotAfterDueTime { .. }
+        | StartWorkflowError::DueTimeOverMaximum { .. }
+        | StartWorkflowError::DeadlineOverMaximum { .. }
         | StartWorkflowError::RetentionClassNotRegistered { .. }
         | StartWorkflowError::WorkflowVersionNotRegistered { .. }
         | StartWorkflowError::WakeUpRouteNotRegistered { .. }
@@ -339,6 +341,8 @@ fn refusal_by_code(error: StartWorkflowError) -> StartApplyFailure {
         StartWorkflowError::ValueOverRegisteredLimit { item_index, .. }
         | StartWorkflowError::ClientClockSkewTooLarge { item_index, .. }
         | StartWorkflowError::DeadlineNotAfterDueTime { item_index, .. }
+        | StartWorkflowError::DueTimeOverMaximum { item_index, .. }
+        | StartWorkflowError::DeadlineOverMaximum { item_index, .. }
         | StartWorkflowError::RetentionClassNotRegistered { item_index, .. }
         | StartWorkflowError::WorkflowVersionNotRegistered { item_index, .. }
         | StartWorkflowError::WakeUpRouteNotRegistered { item_index, .. }

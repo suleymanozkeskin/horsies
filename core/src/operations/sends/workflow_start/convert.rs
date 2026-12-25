@@ -238,6 +238,20 @@ impl RefusalOf for StartWorkflowError {
             Self::ClientClockSkewTooLarge { .. } => {
                 deploy(DeployCode::ClientClockSkewTooLarge, detail)
             }
+            Self::DueTimeOverMaximum { item_index, .. } => item_invalid(
+                site,
+                item_index,
+                InvalidCallCode::DueTimeOverMaximum,
+                CallField::Delay,
+                detail,
+            ),
+            Self::DeadlineOverMaximum { item_index, .. } => item_invalid(
+                site,
+                item_index,
+                InvalidCallCode::DueTimeOverMaximum,
+                CallField::Deadline,
+                detail,
+            ),
             Self::DeadlineNotAfterDueTime { item_index, .. } => item_invalid(
                 site,
                 item_index,

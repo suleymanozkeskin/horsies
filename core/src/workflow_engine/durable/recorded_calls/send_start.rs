@@ -853,7 +853,8 @@ fn send_refusal(
             validation_refusal(step_seq, StepCallKind::Send, CallName::Send, refused)
         }
         refused @ (SendTaskError::DueTimeOverMaximum { .. }
-        | SendTaskError::DeadlineNotAfterDueTime { .. }) => Ok(RecordedRunRefusal::InputRefused {
+        | SendTaskError::DeadlineNotAfterDueTime { .. }
+        | SendTaskError::DeadlineOverMaximum { .. }) => Ok(RecordedRunRefusal::InputRefused {
             cause: refused.to_string(),
         }),
         SendTaskError::TaskNotRegistered { task_name, .. } => Err(sent_run_not_in_definitions(
@@ -959,11 +960,11 @@ pub(super) fn start_refusal(
         StartWorkflowError::Validation(refused) => {
             validation_refusal(step_seq, step_call_of(call), CallName::Start, refused)
         }
-        refused @ StartWorkflowError::DeadlineNotAfterDueTime { .. } => {
-            Ok(RecordedRunRefusal::InputRefused {
-                cause: refused.to_string(),
-            })
-        }
+        refused @ (StartWorkflowError::DeadlineNotAfterDueTime { .. }
+        | StartWorkflowError::DueTimeOverMaximum { .. }
+        | StartWorkflowError::DeadlineOverMaximum { .. }) => Ok(RecordedRunRefusal::InputRefused {
+            cause: refused.to_string(),
+        }),
         StartWorkflowError::WorkflowVersionNotRegistered {
             workflow_name,
             version,

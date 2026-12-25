@@ -30,7 +30,7 @@ use crate::core::history::enqueue::{
 use crate::core::history::identity::call_clock::{CallClock, IdTimeTooFar};
 use crate::core::history::identity::uuid7::uuid7_birth_at;
 use crate::core::width::item_index_i32;
-use crate::operations::wire::scalars::every_client_reads;
+use crate::operations::wire::scalars::{every_client_reads, latest_readable_time};
 use crate::workflow_engine::limit_keying::RegisteredRunLimit;
 
 /// The registration of a task name, as `horsies_task_names` holds it.
@@ -228,10 +228,11 @@ pub(crate) fn resolve_item_timings(
             }
         };
         if !every_client_reads(due_at) {
-            return Err(SendValidationError::DueTimeOverMaximum {
-                delay_secs: (due_at - called_at).num_seconds().unsigned_abs(),
-            }
-            .into());
+            return Err(SendTaskError::DueTimeOverMaximum {
+                item_index: idx,
+                due_at,
+                latest: latest_readable_time(),
+            });
         }
         let is_delayed = due_at > called_at;
 
@@ -270,6 +271,15 @@ pub(crate) fn resolve_item_timings(
                 (Some(instant), Some(scope.to_db_code()))
             }
         };
+
+        if let Some(deadline) = resolved_deadline.filter(|deadline| !every_client_reads(*deadline))
+        {
+            return Err(SendTaskError::DeadlineOverMaximum {
+                item_index: idx,
+                deadline,
+                latest: latest_readable_time(),
+            });
+        }
 
         resolved_times.push(ResolvedTiming {
             due_at,

@@ -401,7 +401,13 @@ impl InstantRefused {
 /// [`JSON_INTEGER_MAXIMUM`], in the year 2255. An answer with a later time
 /// cannot be read there, so no call may make one. Pure.
 pub(crate) fn every_client_reads(at: DateTime<Utc>) -> bool {
-    at.timestamp_micros() <= JSON_INTEGER_MAXIMUM
+    at <= latest_readable_time()
+}
+
+/// The latest time of [`every_client_reads`]. Pure.
+pub(crate) fn latest_readable_time() -> DateTime<Utc> {
+    DateTime::from_timestamp_micros(JSON_INTEGER_MAXIMUM)
+        .expect("the year 2255 is inside the range of a time")
 }
 
 /// The instant of `micros` whole microseconds since the Unix epoch.

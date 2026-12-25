@@ -231,6 +231,13 @@ impl RefusalOf for SendTaskError {
                 CallField::Delay,
                 &detail,
             ),
+            SendTaskError::DeadlineOverMaximum { item_index, .. } => item_invalid_call(
+                site,
+                item_index,
+                InvalidCallCode::DueTimeOverMaximum,
+                CallField::Deadline,
+                &detail,
+            ),
             SendTaskError::DeadlineNotAfterDueTime { item_index, .. } => item_invalid_call(
                 site,
                 item_index,

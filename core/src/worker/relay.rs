@@ -1223,6 +1223,7 @@ fn classify_relay_apply_error(err: SendTaskError) -> RelayApplyDisposition {
         | SendTaskError::ClientClockSkewTooLarge { .. }
         | SendTaskError::DueTimeOverMaximum { .. }
         | SendTaskError::DeadlineNotAfterDueTime { .. }
+        | SendTaskError::DeadlineOverMaximum { .. }
         | SendTaskError::RetentionClassNotRegistered { .. }
         | SendTaskError::TaskNotRegistered { .. }
         | SendTaskError::TaskNotQueued { .. }
@@ -1266,6 +1267,7 @@ fn item_index_of(err: &SendTaskError) -> u32 {
         | SendTaskError::ClientClockSkewTooLarge { item_index, .. }
         | SendTaskError::DueTimeOverMaximum { item_index, .. }
         | SendTaskError::DeadlineNotAfterDueTime { item_index, .. }
+        | SendTaskError::DeadlineOverMaximum { item_index, .. }
         | SendTaskError::RetentionClassNotRegistered { item_index, .. }
         | SendTaskError::IdRangeNotOpen { item_index, .. }
         | SendTaskError::TaskNotRegistered { item_index, .. }

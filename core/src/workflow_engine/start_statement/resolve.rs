@@ -29,7 +29,7 @@ use crate::core::defaults::STORED_VALUE_MAXIMUM;
 use crate::core::history::identity::call_clock::{CallClock, IdTimeTooFar};
 use crate::core::history::identity::uuid7::uuid7_birth_at;
 use crate::core::width::item_index_i32;
-use crate::operations::wire::scalars::every_client_reads;
+use crate::operations::wire::scalars::{every_client_reads, latest_readable_time};
 use crate::workflow_engine::limit_keying::{RegisteredLimitColumns, RegisteredRunLimit};
 use crate::workflow_engine::start::{
     PreparedWorkflowStart, WorkflowStartDeadline, WorkflowStartDue, WorkflowStartValidationError,
@@ -256,6 +256,7 @@ fn check_run_id_clock(
 /// before the call, so the `due_at >= started_at` check of the row holds under
 /// a slow client clock.
 fn due_of(
+    index: usize,
     item: &PreparedWorkflowStart,
     called_at: DateTime<Utc>,
 ) -> Result<DateTime<Utc>, StartWorkflowError> {
@@ -274,7 +275,11 @@ fn due_of(
     };
     match every_client_reads(due_at) {
         true => Ok(due_at),
-        false => Err(over_maximum((due_at - called_at).num_seconds().unsigned_abs()).into()),
+        false => Err(StartWorkflowError::DueTimeOverMaximum {
+            item_index: index,
+            due_at,
+            latest: latest_readable_time(),
+        }),
     }
 }
 
@@ -331,12 +336,22 @@ pub(super) fn resolve_timings(
         check_sizes(index, item, limit, &mut total_bytes)?;
         check_run_id_clock(index, item, db_now, mode)?;
         let called_at = db_now.counts_from();
-        let due_at = due_of(item, called_at)?;
+        let due_at = due_of(index, item, called_at)?;
+        let deadline = deadline_of(index, item, due_at)?;
+        if let TimingDeadline::At(instant) = deadline {
+            if !every_client_reads(instant) {
+                return Err(StartWorkflowError::DeadlineOverMaximum {
+                    item_index: index,
+                    deadline: instant,
+                    latest: latest_readable_time(),
+                });
+            }
+        }
         timings.push(ResolvedTiming {
             started_at: db_now.transaction_start,
             due_at,
             is_delayed: due_at > called_at,
-            deadline: deadline_of(index, item, due_at)?,
+            deadline,
         });
     }
     Ok(timings)
