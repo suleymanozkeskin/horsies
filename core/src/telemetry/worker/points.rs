@@ -27,10 +27,7 @@ use chrono::{DateTime, Utc};
 
 use super::{QueueLabel, TaskLabel, TelemetryOn, WorkerTelemetry};
 use crate::core::lifecycle::SlotWait;
-use crate::core::width::u64_of_usize;
-#[cfg(test)]
-use crate::telemetry::labels::ClaimReleaseReason;
-use crate::telemetry::labels::{ClaimPassResult, ListenerEvent};
+use crate::telemetry::labels::{ClaimPassResult, ClaimReleaseReason, ListenerEvent};
 use crate::worker::claim_pass::DroppedClaimCause;
 use crate::worker::executor::slots::{
     ChildPlacement, ClaimRead, ClaimedTask, ExecutionMode, Placed,
@@ -56,7 +53,6 @@ impl WorkerTelemetry {
         }
     }
 
-    #[cfg(test)]
     /// The worker released a claimed task before it reached a child, for
     /// `reason`.
     pub(crate) fn released(&self, reason: ClaimReleaseReason) {
@@ -64,20 +60,6 @@ impl WorkerTelemetry {
             Self::Off => {}
             Self::On(on) => {
                 let _recorded = on.metrics.claims_released.add((reason,), 1);
-            }
-        }
-    }
-
-    /// A claim pass released `claims` claims because this worker has no body for
-    /// their task.
-    pub(crate) fn released_without_body(&self, claims: usize) {
-        match (self, claims) {
-            (Self::Off, _) | (Self::On(_), 0) => {}
-            (Self::On(on), claims) => {
-                let _recorded = on
-                    .metrics
-                    .claims_released
-                    .add((ClaimReleaseReason::NoBody,), u64_of_usize(claims));
             }
         }
     }

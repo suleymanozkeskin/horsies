@@ -31,6 +31,7 @@ use crate::broker::registries::ExecutionMode;
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::task::SendOnce;
 use crate::core::value_codec::{CodecContext, ValueCodec};
+use crate::telemetry::labels::ClaimReleaseReason;
 use crate::test_support::broken_rows::{change_one_row, lift_checks};
 use crate::test_support::task_send_fixture::{TaskSendFixture, RETRYING_TASK};
 use crate::worker::held_claims::HeldClaims;
@@ -202,6 +203,11 @@ async fn assert_ends_after_three_failed_begins(
         match failed {
             1 | 2 => {
                 assert_eq!(
+                    pass.released,
+                    vec![ClaimReleaseReason::RecordUnreadable],
+                    "{part}"
+                );
+                assert_eq!(
                     entry_of(client, broken).await,
                     Some((1, 1, failed)),
                     "{part}"
@@ -260,6 +266,7 @@ async fn a_run_with_no_row_ends_at_its_first_claim_and_its_key_ends_with_it() {
     let pass = pass_of(&fx, None).await;
 
     assert_eq!(pass.unreadable_task_run_ids, vec![lost]);
+    assert!(pass.released.is_empty(), "an ended run is not released");
     assert_eq!(pass.settled_without_dispatch, 1);
     assert_ended_unreadable(&client, lost, "has no row in horsies_task_runs").await;
     let key = client

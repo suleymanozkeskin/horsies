@@ -146,7 +146,7 @@ async fn claim_pass_begins_hosted_tasks_and_releases_unhosted_bodies() {
 
     assert_eq!(out.claimed_count, 2);
     assert_eq!(out.missing_body_task_name_ids, vec![capped_task_name_id]);
-    assert_eq!(out.released_without_body, 1);
+    assert_eq!(out.released, vec![ClaimReleaseReason::NoBody]);
     assert_eq!(out.ready_to_dispatch.len(), 1);
     assert_eq!(out.ready_to_dispatch[0].task_run_id, hosted_id);
     assert_eq!(
@@ -254,6 +254,10 @@ async fn claim_pass_handles_codec_refusal_unstarted_and_erased_input_after_begin
     .await
     .expect("codec refusal handled cleanly");
     assert_eq!(out_refused.codec_refused_task_run_ids, vec![t_refused]);
+    assert_eq!(
+        out_refused.released,
+        vec![ClaimReleaseReason::ValueCodecRefused]
+    );
     assert!(out_refused.ready_to_dispatch.is_empty());
     let state_after_refusal: i16 = client
         .query_one(

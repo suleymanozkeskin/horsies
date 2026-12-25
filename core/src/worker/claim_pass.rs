@@ -549,9 +549,9 @@ pub struct ClaimPassOutcome {
     pub stopped_before_launch: Vec<PreparedBegunAttempt>,
     /// Distinct `task_name_id`s released because this worker has no body for them.
     pub missing_body_task_name_ids: Vec<i32>,
-    /// The claims released because this worker has no body for their task: one
-    /// for each release that the database confirmed.
-    pub released_without_body: usize,
+    /// Why the pass released each claim that it did not begin: one entry for each
+    /// release that the database confirmed.
+    pub released: Vec<ClaimReleaseReason>,
     /// The tasks whose claims were released because no seat of this worker runs
     /// their body for the claimed route, each once.
     pub tasks_without_seat: Vec<TaskWithoutSeat>,
@@ -785,12 +785,12 @@ impl ClaimPass<'_> {
                 }
                 Hosting::NoSeat { declared } => {
                     outcome.note_without_seat(&claim.claimed, declared);
-                    let _ = self.release_later(claim, outcome).await;
+                    self.release_later(claim, ClaimReleaseReason::NoSeat, outcome)
+                        .await;
                 }
                 Hosting::NoBody => {
-                    if self.release_later(claim, outcome).await {
-                        outcome.released_without_body += 1;
-                    }
+                    self.release_later(claim, ClaimReleaseReason::NoBody, outcome)
+                        .await;
                     if missing_body_seen.insert(task_name_id) {
                         outcome.missing_body_task_name_ids.push(task_name_id);
                     }
@@ -834,13 +834,18 @@ impl ClaimPass<'_> {
         if matches!(released, Ok(ReleaseAttemptOutcome::Released)) {
             outcome.moved_to_isolated_route += 1;
         }
-        Self::settle_release(claim, released, sent.elapsed(), outcome);
+        let reason = ClaimReleaseReason::MovedToIsolatedRoute;
+        Self::settle_release(claim, reason, (released, sent.elapsed()), outcome);
     }
 
     /// Releases `claim`, which the pass does not begin, due after the release
-    /// delay ([`Self::settle_release`]). Gives whether the database confirmed
-    /// the release: a failed one is sent again, and a lost claim has none.
-    async fn release_later(&self, claim: ClaimInPass, outcome: &mut ClaimPassOutcome) -> bool {
+    /// delay ([`Self::settle_release`]), for `reason`.
+    async fn release_later(
+        &self,
+        claim: ClaimInPass,
+        reason: ClaimReleaseReason,
+        outcome: &mut ClaimPassOutcome,
+    ) {
         let sent = Instant::now();
         let released = release_attempt(
             self.pool,
@@ -852,22 +857,23 @@ impl ClaimPass<'_> {
             self.drain,
         )
         .await;
-        let confirmed = matches!(released, Ok(ReleaseAttemptOutcome::Released));
-        Self::settle_release(claim, released, sent.elapsed(), outcome);
-        confirmed
+        Self::settle_release(claim, reason, (released, sent.elapsed()), outcome);
     }
 
-    /// Settles `claim` by `released`, what its release came to after `waited`,
-    /// and logs it ([`log_claim_release`]). A release that failed is logged, and
+    /// Settles `claim`, released for `reason`, by what its release came to and
+    /// after which wait, notes the reason of a confirmed release, and logs it ([`log_claim_release`]). A release that failed is logged, and
     /// the claim goes to `unbegun`: the worker sends it again.
     fn settle_release(
         claim: ClaimInPass,
-        released: Result<ReleaseAttemptOutcome, BrokerError>,
-        waited: Duration,
+        reason: ClaimReleaseReason,
+        (released, waited): (Result<ReleaseAttemptOutcome, BrokerError>, Duration),
         outcome: &mut ClaimPassOutcome,
     ) {
         match released {
             Ok(answer) => {
+                if matches!(answer, ReleaseAttemptOutcome::Released) {
+                    outcome.released.push(reason);
+                }
                 let release = ClaimRelease::of_unbegun(answer);
                 let named = AttemptLog::of_claim(&claim.claimed);
                 log_claim_release(claim.claimed.task_run_id, named, &release);
@@ -1058,7 +1064,8 @@ impl ClaimPass<'_> {
             }
             Err(error) => Err(error),
         };
-        Self::settle_release(claim, release, sent.elapsed(), outcome);
+        let reason = ClaimReleaseReason::RecordUnreadable;
+        Self::settle_release(claim, reason, (release, sent.elapsed()), outcome);
     }
 
     /// The rows of the task runs of `claims`, in one read.
@@ -1103,7 +1110,8 @@ impl ClaimPass<'_> {
                     "ValueCodec refused input before begin ({err}); releasing claim unstarted"
                 );
                 outcome.codec_refused_task_run_ids.push(claimed.task_run_id);
-                let _ = self.release_later(claim, outcome).await;
+                self.release_later(claim, ClaimReleaseReason::ValueCodecRefused, outcome)
+                    .await;
                 return None;
             }
             Ok(ClaimedInput::NoStoredForm(cause)) => {
@@ -1160,7 +1168,9 @@ impl ClaimPass<'_> {
                     read,
                     decoded_input,
                 };
-                let _ = self.release_later(unserved.into_claim(), outcome).await;
+                let claim = unserved.into_claim();
+                self.release_later(claim, ClaimReleaseReason::NoSeat, outcome)
+                    .await;
                 outcome.reconciled_without_dispatch += 1;
                 None
             }

@@ -38,14 +38,19 @@ use crate::broker::registries::{
     TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
 };
 use crate::broker::terminalization::EndBatchOptions;
+use crate::core::config::ByteSize;
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::telemetry::catalog::MetricId;
+use crate::telemetry::registry::SampleValue;
+use crate::telemetry::worker::WorkerTelemetry;
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use crate::test_support::telemetry::{counted_series_of, WatchedTelemetry};
 use crate::worker::cancel_router::LiveWakeUps;
 use crate::worker::claim_pass::{
     BeginRoom, RegisteredTaskBodies, RegisteredWorkflowVersions, UNHOSTED_OR_CODEC_RELEASE_DELAY,
 };
 use crate::worker::executor::slots::route::ClaimPlan;
-use crate::worker::held_ends::test_held_ends;
+use crate::worker::held_ends::test_held_ends_watched;
 use crate::worker::recovery::ReaperPassOptions;
 use crate::worker::relay::AppOutboxRelays;
 use crate::worker::worker::{
@@ -54,6 +59,9 @@ use crate::worker::worker::{
 
 /// The task of these tests. The build of the fixture declares it `SHARED_ASYNC`
 /// on the `default` queue; the later build declares it `SHARED_THREAD` there.
+/// The store of the ends that a worker holds: no test here holds an end.
+const HELD_SEATS: NonZeroUsize = NonZeroUsize::MIN;
+const HELD_BYTES: ByteSize = ByteSize::from_bytes(4_096);
 const TASK: &str = "shared_task";
 
 /// The priority of the sent runs: no other run has it, so a claim of another
@@ -163,13 +171,17 @@ fn route_of(ids: &RegisteredIds, mode: ExecutionMode) -> ClaimRouteInput {
 
 /// The coordinator of the worker `later` of the later build, which also claims
 /// the `SHARED_ASYNC` route of the old build.
-fn coordinator_of(fx: &TaskSendFixture, later: &RegisteredIds) -> WorkerCoordinator {
+fn coordinator_of(
+    fx: &TaskSendFixture,
+    later: &RegisteredIds,
+    telemetry: WorkerTelemetry,
+) -> WorkerCoordinator {
     let routes = vec![
         route_of(&fx.ids, ExecutionMode::SharedAsync),
         route_of(later, ExecutionMode::SharedThread),
         route_of(later, ExecutionMode::Isolated),
     ];
-    coordinator_on(fx, later, routes)
+    coordinator_on(fx, later, routes, telemetry)
 }
 
 /// The coordinator of the worker `later` of the later build, which claims
@@ -178,6 +190,7 @@ fn coordinator_on(
     fx: &TaskSendFixture,
     later: &RegisteredIds,
     routes: Vec<ClaimRouteInput>,
+    telemetry: WorkerTelemetry,
 ) -> WorkerCoordinator {
     let isolated_route = route_of(later, ExecutionMode::Isolated);
     WorkerCoordinator::new(
@@ -205,12 +218,17 @@ fn coordinator_on(
             end_batch_flushers: NonZeroUsize::MIN,
             end_batch_queue_capacity: 64,
             end_batch_options: EndBatchOptions::default(),
-            held_ends: test_held_ends(),
+            held_ends: test_held_ends_watched(HELD_SEATS, HELD_BYTES, telemetry),
             owner_death_span: Duration::from_secs(30),
             reaper_options: ReaperPassOptions::default(),
             live_wake_ups: LiveWakeUps::default(),
         },
     )
+}
+
+/// The claims that the worker of `watched` gave back, by reason.
+fn released_by_reason(watched: &WatchedTelemetry) -> Vec<(Vec<String>, SampleValue)> {
+    counted_series_of(&watched.registry, MetricId::TaskClaimsReleased)
 }
 
 /// One claim turn over the routes of `mode` of a worker with the children of
@@ -279,7 +297,8 @@ async fn a_run_whose_new_body_does_not_fit_its_route_moves_to_the_isolated_route
     let client = crate::test_support::connect(fx.pool.url()).await;
     let run = sent(&fx).await;
     let later = register_the_later_build(&fx).await;
-    let coordinator = coordinator_of(&fx, &later);
+    let watched = WatchedTelemetry::new();
+    let coordinator = coordinator_of(&fx, &later, watched.telemetry.clone());
     let every_kind = ClaimPlan::for_children(1, 1, 1);
 
     let old_route = claim_on(&coordinator, ExecutionMode::SharedAsync, every_kind).await;
@@ -290,6 +309,13 @@ async fn a_run_whose_new_body_does_not_fit_its_route_moves_to_the_isolated_route
         "no async seat gets a run with a blocking body"
     );
     assert_eq!(old_route.moved_to_isolated_route, 1);
+    assert_eq!(
+        released_by_reason(&watched),
+        vec![(
+            vec!["moved_to_isolated_route".to_owned()],
+            SampleValue::Counter(1)
+        )]
+    );
     assert_eq!(
         entry_of(&client, run).await,
         Entry {
@@ -318,7 +344,8 @@ async fn a_worker_with_no_isolated_child_skips_the_task_only_on_the_route_of_its
     let old_run = sent(&fx).await;
     let later = register_the_later_build(&fx).await;
     let new_run = sent(&fx).await;
-    let coordinator = coordinator_of(&fx, &later);
+    let watched = WatchedTelemetry::new();
+    let coordinator = coordinator_of(&fx, &later, watched.telemetry.clone());
     let no_isolated = ClaimPlan::for_children(0, 1, 1);
     let old_route_id = route_of(&fx.ids, ExecutionMode::SharedAsync).route_id;
     let released = |is_due: bool| Entry {
@@ -336,6 +363,10 @@ async fn a_worker_with_no_isolated_child_skips_the_task_only_on_the_route_of_its
         "no async seat gets a run with a blocking body"
     );
     assert_eq!(first.moved_to_isolated_route, 0);
+    assert_eq!(
+        released_by_reason(&watched),
+        vec![(vec!["no_seat".to_owned()], SampleValue::Counter(1))]
+    );
     assert_eq!(entry_of(&client, old_run).await, released(false));
 
     let _now = fx.advance_clock(UNHOSTED_OR_CODEC_RELEASE_DELAY).await;
@@ -371,7 +402,7 @@ async fn a_run_on_a_route_that_no_task_of_the_later_build_names_begins_on_a_work
         .keys()
         .map(|&(_queue_id, mode)| route_of(&later, mode))
         .collect();
-    let coordinator = coordinator_on(&fx, &later, routes);
+    let coordinator = coordinator_on(&fx, &later, routes, WorkerTelemetry::Off);
     let every_kind = ClaimPlan::for_children(1, 1, 1);
 
     let mut begun: Vec<Uuid> = Vec::new();

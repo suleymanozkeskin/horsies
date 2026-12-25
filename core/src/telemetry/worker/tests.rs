@@ -377,19 +377,13 @@ fn a_release_and_a_claim_pass_count_by_their_reason_and_result() {
     watched.telemetry.released(ClaimReleaseReason::QueueFull);
     watched.telemetry.released(ClaimReleaseReason::QueueFull);
     watched.telemetry.released(ClaimReleaseReason::PoolStopping);
-    watched.telemetry.released_without_body(3);
-    watched.telemetry.released_without_body(0);
-    WorkerTelemetry::Off.released_without_body(1);
+    WorkerTelemetry::Off.released(ClaimReleaseReason::NoBody);
     watched.telemetry.claim_pass(ClaimPassResult::Empty);
     WorkerTelemetry::Off.claim_pass(ClaimPassResult::Empty);
 
     assert_eq!(
         counter_of(&watched, MetricId::TaskClaimsReleased),
-        vec![
-            (texts(&["no_body"]), 3),
-            (texts(&["pool_stopping"]), 1),
-            (texts(&["queue_full"]), 2)
-        ]
+        vec![(texts(&["pool_stopping"]), 1), (texts(&["queue_full"]), 2)]
     );
     assert_eq!(
         counter_of(&watched, MetricId::ClaimPasses),
