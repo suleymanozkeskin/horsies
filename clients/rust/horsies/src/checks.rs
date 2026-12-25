@@ -111,6 +111,7 @@ fn definition_defaults_of(defaults: &CoreDefinitionDefaults) -> DefinitionDefaul
                     CoreDefaultedOption::Retry => DefaultedOption::Retry,
                     CoreDefaultedOption::Retention => DefaultedOption::Retention,
                     CoreDefaultedOption::CancelGrace => DefaultedOption::CancelGrace,
+                    CoreDefaultedOption::OutputLimit => DefaultedOption::OutputLimit,
                 },
                 value: used.value_text(),
             })

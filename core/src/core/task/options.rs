@@ -436,7 +436,7 @@ impl TaskOptions {
     ///   refused at enqueue (`stored_execution`), and a shared class without
     ///   `timeout_micros` is refused at a new send (`check_shared_timeout`).
     /// - `output_limit` is there only when the task declares one: a number of
-    ///   bytes, or `"NO_LIMIT"`.
+    ///   bytes, or `"UNLIMITED"`.
     ///
     /// Every task gets the text, as every Python task does: an `ISOLATED`
     /// task with no grace, no retry policy and no timeout stores the text

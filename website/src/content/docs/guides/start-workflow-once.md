@@ -217,10 +217,12 @@ check passed: 3 definitions, 1 builders
 [DEFAULT] retry (task create_profile): none (at most one attempt)
 [DEFAULT] retention (task create_profile): 7 days
 [DEFAULT] cancel_grace (task create_profile): 5 s
+[DEFAULT] output_limit (task create_profile): 1 GiB
 [DEFAULT] queue (task send_welcome): default (priority 50)
 [DEFAULT] retry (task send_welcome): none (at most one attempt)
 [DEFAULT] retention (task send_welcome): 7 days
 [DEFAULT] cancel_grace (task send_welcome): 5 s
+[DEFAULT] output_limit (task send_welcome): 1 GiB
 [DEFAULT] queue (workflow onboard_customer version 1): default (priority 50)
 [DEFAULT] retention (workflow onboard_customer version 1): 7 days
 started a new run

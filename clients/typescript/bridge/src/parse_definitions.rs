@@ -230,10 +230,10 @@ pub struct RunLimitBindingDto {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", deny_unknown_fields)]
 pub enum OutputLimitDto {
-    #[serde(rename = "BYTES")]
-    Bytes { bytes: WideNumber },
-    #[serde(rename = "NO_LIMIT")]
-    NoLimit,
+    #[serde(rename = "AT_MOST")]
+    AtMost { bytes: WideNumber },
+    #[serde(rename = "UNLIMITED")]
+    Unlimited,
 }
 
 /// Where a task runs. `null` / `NOT_SET` options are filled by the core check.
@@ -795,10 +795,10 @@ fn convert_task(dto: TaskDto) -> Result<DeclaredTask, String> {
             on_stop_request: parse_on_stop_request(on_stop_request.as_deref())?,
             output_limit: match output_limit {
                 None => DeclaredOutputLimit::NotSet,
-                Some(OutputLimitDto::Bytes { bytes }) => {
-                    DeclaredOutputLimit::Bytes(bytes.declared())
+                Some(OutputLimitDto::AtMost { bytes }) => {
+                    DeclaredOutputLimit::AtMost(bytes.declared())
                 }
-                Some(OutputLimitDto::NoLimit) => DeclaredOutputLimit::NoLimit,
+                Some(OutputLimitDto::Unlimited) => DeclaredOutputLimit::Unlimited,
             },
             retention: retention.map(convert_retention),
         },

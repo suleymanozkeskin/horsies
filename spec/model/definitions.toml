@@ -15,6 +15,7 @@ inputs = [
   { name = "retry", type = "Retry", default = "Retry.none(): at most one attempt" },
   { name = "retention", type = "Retention", default = "the default_retention of Definitions" },
   { name = "cancel_grace", type = "duration", default = "5 s", bound = "> 0, no maximum; an async body or ISOLATED only (CANCEL_GRACE_ON_BLOCKING_SHARED_TASK)" },
+  { name = "output_limit", type = "OutputLimit", default = "1 GiB for each attempt", bound = "OutputLimit.at_most(1..9,223,372,036,854,775,807 bytes) or OutputLimit.UNLIMITED" },
   { name = "on_stop_request", type = "OnStopRequest", default = "KILL_AFTER_GRACE", bound = "ISOLATED only" },
   { name = "published", type = "list of PublishedValue", default = "none" },
   { name = "run_limit", type = "RunLimit or KeyedRunLimit", default = "none" },

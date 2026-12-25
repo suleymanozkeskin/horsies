@@ -24,33 +24,33 @@ pub const OUTPUT_CHUNK_ROW_BYTES: u64 = 112;
 pub const DEFAULT_OUTPUT_LIMIT_BYTES: NonZeroU64 = NonZeroU64::new(1_073_741_824).unwrap();
 
 /// The greatest limit that a task can declare: the width of the stored byte count (`bigint`).
-/// A task that wants more declares [`OutputLimit::NoLimit`].
+/// A task that wants more declares [`OutputLimit::Unlimited`].
 pub const OUTPUT_LIMIT_MAXIMUM_BYTES: u64 = i64::MAX.unsigned_abs();
 
-/// The text of [`OutputLimit::NoLimit`] in the stored options of a task.
-pub(crate) const NO_OUTPUT_LIMIT_TEXT: &str = "NO_LIMIT";
+/// The text of [`OutputLimit::Unlimited`] in the stored options of a task.
+pub(crate) const UNLIMITED_OUTPUT_TEXT: &str = "UNLIMITED";
 
 /// The most live output that one attempt stores: its chunks, each with [`OUTPUT_CHUNK_ROW_BYTES`].
 /// The chunk that would pass the limit is not stored; the end marker takes its place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OutputLimit {
     /// From 1 to [`OUTPUT_LIMIT_MAXIMUM_BYTES`].
-    Bytes(NonZeroU64),
+    AtMost(NonZeroU64),
     /// The task declares that its output has no limit. The end marker then comes only before the
     /// chunk number runs out.
-    NoLimit,
+    Unlimited,
 }
 
 impl OutputLimit {
     /// The limit of a task that declares none.
-    pub const OF_NO_DECLARATION: Self = Self::Bytes(DEFAULT_OUTPUT_LIMIT_BYTES);
+    pub const OF_NO_DECLARATION: Self = Self::AtMost(DEFAULT_OUTPUT_LIMIT_BYTES);
 
     /// The limit for the statement that appends a chunk. The stored total stays far below the width
     /// of `bigint`: at most 2,147,483,646 chunks of 64 KiB, about 1.4e14 bytes.
     pub(crate) fn stored_bytes(self) -> i64 {
         match self {
-            Self::Bytes(bytes) => i64::try_from(bytes.get()).unwrap_or(i64::MAX),
-            Self::NoLimit => i64::MAX,
+            Self::AtMost(bytes) => i64::try_from(bytes.get()).unwrap_or(i64::MAX),
+            Self::Unlimited => i64::MAX,
         }
     }
 }
@@ -66,13 +66,13 @@ pub enum TaskOutputLimit {
 
 impl TaskOutputLimit {
     /// The member `output_limit` of the stored options, which `read_stored_options` reads: a number
-    /// of bytes, [`NO_OUTPUT_LIMIT_TEXT`], or no member for a task that declares none. Pure.
+    /// of bytes, [`UNLIMITED_OUTPUT_TEXT`], or no member for a task that declares none. Pure.
     pub(crate) fn stored(self) -> Option<StoredOutputLimit> {
         match self {
             Self::NotDeclared => None,
-            Self::Declared(OutputLimit::Bytes(bytes)) => Some(StoredOutputLimit::Bytes(bytes)),
-            Self::Declared(OutputLimit::NoLimit) => {
-                Some(StoredOutputLimit::NoLimit(NO_OUTPUT_LIMIT_TEXT))
+            Self::Declared(OutputLimit::AtMost(bytes)) => Some(StoredOutputLimit::AtMost(bytes)),
+            Self::Declared(OutputLimit::Unlimited) => {
+                Some(StoredOutputLimit::Unlimited(UNLIMITED_OUTPUT_TEXT))
             }
         }
     }
@@ -82,6 +82,6 @@ impl TaskOutputLimit {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub(crate) enum StoredOutputLimit {
-    Bytes(NonZeroU64),
-    NoLimit(&'static str),
+    AtMost(NonZeroU64),
+    Unlimited(&'static str),
 }

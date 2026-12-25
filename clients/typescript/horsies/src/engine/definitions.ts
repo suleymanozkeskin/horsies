@@ -27,7 +27,9 @@ import type {
   BuiltInCode,
   RetryableBuiltInCode,
   Cap as CapType,
+  OutputLimit as OutputLimitType,
   CapApi,
+  OutputLimitApi,
   PlaceReuseDelay as PlaceReuseDelayType,
   PlaceReuseDelayApi,
   defineDatabaseStepTaskApi,
@@ -98,6 +100,11 @@ import type {
 import { Instant, exactMicros, isTime, timeToMicros } from "./value_kinds.ts";
 
 // ---- Internal runtime metadata shapes ----
+
+export interface OutputLimitInternal extends OutputLimitType {
+  /** The most stored bytes of one attempt; `null`: no limit. */
+  readonly _limit: number | null;
+}
 
 export interface CapInternal extends CapType {
   readonly _limit: number | null;
@@ -201,6 +208,7 @@ export interface TaskDefinitionInternal<I, O, E> extends TaskDefinition<I, O, E>
   readonly _retry: RetryInternal<AnyErrorDefinition>;
   readonly _retryIsSet?: boolean | undefined;
   readonly _retention: RetentionInternal | undefined;
+  readonly _outputLimit: OutputLimitInternal | undefined;
   readonly _published: readonly AnyPublishedValue[];
   readonly _runLimit?: RunLimitInternal | undefined;
   readonly _runLimitKeyField?: string | undefined;
@@ -332,6 +340,17 @@ export const Cap: CapApi = Object.freeze({
     const cap: CapInternal = { [brand]: "Cap", _limit: limit };
 
     return Object.freeze(cap);
+  },
+});
+
+const UNLIMITED_OUTPUT: OutputLimitInternal = Object.freeze({ [brand]: "OutputLimit" as const, _limit: null });
+
+export const OutputLimit: OutputLimitApi = Object.freeze({
+  UNLIMITED: UNLIMITED_OUTPUT,
+  atMost(limit: number): OutputLimitType {
+    const atMost: OutputLimitInternal = { [brand]: "OutputLimit", _limit: limit };
+
+    return Object.freeze(atMost);
   },
 });
 
@@ -1039,6 +1058,7 @@ function defineTaskImpl<I, O, X extends AnyErrorDefinition>(declaration: {
   readonly execution: ExecutionKind;
   readonly cancelGrace?: Duration | undefined;
   readonly onStopRequest?: OnStopRequest | undefined;
+  readonly outputLimit?: OutputLimitType | undefined;
 }): TaskDefinition<I, O, ErrorOf<X>> {
   // SAFETY: a retry is made by `Retry`, which builds a `RetryInternal`; absent means no retry.
   const retry = (declaration.retry ?? Retry.none()) as unknown as RetryInternal<AnyErrorDefinition>;
@@ -1061,6 +1081,8 @@ function defineTaskImpl<I, O, X extends AnyErrorDefinition>(declaration: {
     _retryIsSet: declaration.retry !== undefined,
     // SAFETY: a retention is made by `Retention`, which builds a `RetentionInternal`; absent: the default of `Definitions`.
     _retention: declaration.retention as unknown as RetentionInternal | undefined,
+    // SAFETY: an output limit is made by `OutputLimit`, which builds an `OutputLimitInternal`.
+    _outputLimit: declaration.outputLimit as unknown as OutputLimitInternal | undefined,
     _published: [...(declaration.published ?? [])],
     _runLimit: limit,
     _runLimitKeyField: limit?._keyField,
@@ -1515,6 +1537,8 @@ export function Definitions(bundle: {
 export type _RefHelpers<I, O, E> = RunEndHookInput<I, O, E> | StepEndHookInput<I, O, E>;
 
 export type Cap = CapType;
+
+export type OutputLimit = OutputLimitType;
 
 export type Deadline = DeadlineType;
 

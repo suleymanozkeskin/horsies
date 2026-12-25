@@ -43,6 +43,7 @@ ALL_DEFAULTS: Final = (
     UsedDefault(DefaultedOption.RETRY, 'none (at most one attempt)'),
     UsedDefault(DefaultedOption.RETENTION, '7 days'),
     UsedDefault(DefaultedOption.CANCEL_GRACE, '5 s'),
+    UsedDefault(DefaultedOption.OUTPUT_LIMIT, '1 GiB'),
 )
 
 
@@ -107,6 +108,7 @@ def test_explicit_default_values_are_not_listed_and_isolated_leave_to_body_has_n
         retry=Retry.none(),
         retention=Retention.days(7),
         cancel_grace=5 * SECOND,
+        output_limit=horsies.OutputLimit.at_most(1_073_741_824),
     )
     async def explicit_defaults(attempt: AsyncAttempt, value: int) -> TaskResult[int]:
         _ = attempt
@@ -296,6 +298,7 @@ def test_the_check_command_prints_one_line_for_each_default_and_exits_0(
         '[DEFAULT] retry (task plain_task): none (at most one attempt)',
         '[DEFAULT] retention (task plain_task): 7 days',
         '[DEFAULT] cancel_grace (task plain_task): 5 s',
+        '[DEFAULT] output_limit (task plain_task): 1 GiB',
         '[DEFAULT] queue (workflow plain_flow version 1): default (priority 50)',
         '[DEFAULT] retention (workflow plain_flow version 1): 7 days',
     ]

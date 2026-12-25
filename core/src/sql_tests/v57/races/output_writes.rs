@@ -58,7 +58,7 @@ async fn write(fx: &TaskSendFixture, fence: AttemptFence, seq: i32) -> AppendOut
         retention_class_id: fx.period_14d_class,
         data: seq.to_string().into_bytes(),
         codec_root: crate::core::value_codec::CodecRoot::task_run(fence.task_run_id),
-        limit: crate::core::task::OutputLimit::NoLimit,
+        limit: crate::core::task::OutputLimit::Unlimited,
     };
     append_output_chunk(&fx.core, StatementLog::Off, &request, None)
         .await

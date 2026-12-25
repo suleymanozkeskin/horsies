@@ -762,8 +762,8 @@ fn parse_output_limit(dict: Option<&Bound<'_, PyDict>>) -> PyResult<DeclaredOutp
         return Ok(DeclaredOutputLimit::NotSet);
     };
     match req_str(dict, "kind")?.as_str() {
-        "NO_LIMIT" => Ok(DeclaredOutputLimit::NoLimit),
-        "BYTES" => Ok(DeclaredOutputLimit::Bytes(req_number(dict, "bytes")?)),
+        "UNLIMITED" => Ok(DeclaredOutputLimit::Unlimited),
+        "AT_MOST" => Ok(DeclaredOutputLimit::AtMost(req_number(dict, "bytes")?)),
         other => Err(PyValueError::new_err(format!(
             "unknown output limit kind {other:?}"
         ))),

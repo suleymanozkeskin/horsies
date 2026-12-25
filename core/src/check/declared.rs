@@ -274,8 +274,8 @@ pub enum DeclaredCancelGrace {
 pub enum DeclaredOutputLimit {
     /// The task names none: the core uses `DEFAULT_OUTPUT_LIMIT_BYTES`.
     NotSet,
-    Bytes(DeclaredNumber),
-    NoLimit,
+    AtMost(DeclaredNumber),
+    Unlimited,
 }
 
 /// The waits of a retry policy.

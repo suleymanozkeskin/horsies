@@ -248,10 +248,10 @@ fn checked_output_limit(
 ) -> Option<TaskOutputLimit> {
     let declared = match limit {
         DeclaredOutputLimit::NotSet => return Some(TaskOutputLimit::NotDeclared),
-        DeclaredOutputLimit::NoLimit => OutputLimit::NoLimit,
-        DeclaredOutputLimit::Bytes(bytes) => {
+        DeclaredOutputLimit::Unlimited => OutputLimit::Unlimited,
+        DeclaredOutputLimit::AtMost(bytes) => {
             let checked: i64 = bounded(found, (owner, "output_limit"), site, bytes, (1, i64::MAX))?;
-            OutputLimit::Bytes(NonZeroU64::new(checked.unsigned_abs())?)
+            OutputLimit::AtMost(NonZeroU64::new(checked.unsigned_abs())?)
         }
     };
     Some(TaskOutputLimit::Declared(declared))

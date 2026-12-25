@@ -384,7 +384,7 @@ async fn an_output_wait_answers_the_chunks_after_a_position_then_done_at_the_end
             retention_class_id: fx.period_14d_class,
             data: b"chunk-one".to_vec(),
             codec_root: crate::core::value_codec::CodecRoot::task_run(fence.task_run_id),
-            limit: crate::core::task::OutputLimit::NoLimit,
+            limit: crate::core::task::OutputLimit::Unlimited,
         },
         None,
     )

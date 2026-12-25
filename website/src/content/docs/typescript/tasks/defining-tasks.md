@@ -176,8 +176,10 @@ check passed: 3 definitions, 0 builders
 [DEFAULT] retry (task greet): none (at most one attempt)
 [DEFAULT] retention (task greet): 7 days
 [DEFAULT] cancel_grace (task greet): 5 s
+[DEFAULT] output_limit (task greet): 1 GiB
 [DEFAULT] retry (task checksum): none (at most one attempt)
 [DEFAULT] cancel_grace (task checksum): 5 s
+[DEFAULT] output_limit (task checksum): 1 GiB
 [DEFAULT] queue (task describe_attempt): default (priority 50)
 [DEFAULT] retry (task describe_attempt): none (at most one attempt)
 [DEFAULT] retention (task describe_attempt): 7 days
@@ -204,6 +206,7 @@ operation key is text: true | fencing token is a number: true
 | `retention` | no | `defaultRetention` of `Definitions`, 7 days | How long the record of an ended run is kept: `Retention.days(n)` (1 to 18,250) or `Retention.forever()`. |
 | `cancelGrace` | no | 5 seconds | `SHARED_ASYNC` and `ISOLATED` tasks only: a `SHARED_THREAD` task takes none. The time that the body has after a stop request, before horsies ends the attempt. A grace on an isolated task with `onStopRequest: "LEAVE_TO_BODY"` is not stored. See [Cancellation](/horsies/typescript/tasks/cancellation/). |
 | `onStopRequest` | no | `"KILL_AFTER_GRACE"` | Isolated tasks only: what happens after `cancelGrace`. `"LEAVE_TO_BODY"` leaves the stop to the body: the body must call `attempt.stopRequest()`. `horsies check` lists a body that never calls it with the finding `STOP_REQUEST_NOT_READ`. |
+| `outputLimit` | no | 1 GiB | How much live output one attempt stores: `OutputLimit.atMost(bytes)` or `OutputLimit.UNLIMITED`. See [Live Output](/horsies/typescript/tasks/retrieving-results/#live-output). |
 | `published` | no | none | The published values that the task writes. See [Retrieving Results](/horsies/typescript/tasks/retrieving-results/). |
 | `runLimit` | no | none | A `RunLimit` that bounds the open runs of this kind. See [Sending Tasks](/horsies/typescript/tasks/sending-tasks/). |
 

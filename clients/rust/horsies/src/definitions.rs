@@ -177,10 +177,10 @@ pub const SUPPORTED_EXECUTION_KINDS: &[ExecutionKind] = &[
 /// How much live output one attempt of a task stores.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OutputLimit {
-    /// This many stored bytes, from 1: the bytes of each chunk and 112 bytes for its row and index entry.
-    Bytes(u64),
+    /// At most this many stored bytes, from 1: the bytes of each chunk and 112 bytes for its row and index entry.
+    AtMost(u64),
     /// No limit. The output of an attempt then ends only before chunk number 2,147,483,647.
-    NoLimit,
+    Unlimited,
 }
 
 /// What an isolated task body does at a stop request.

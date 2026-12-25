@@ -220,9 +220,11 @@ check passed: 3 definitions, 0 builders
 [DEFAULT] queue (task price_item): default (priority 50)
 [DEFAULT] retry (task price_item): none (at most one attempt)
 [DEFAULT] cancel_grace (task price_item): 5 s
+[DEFAULT] output_limit (task price_item): 1 GiB
 [DEFAULT] queue (task check_stock): default (priority 50)
 [DEFAULT] retry (task check_stock): none (at most one attempt)
 [DEFAULT] cancel_grace (task check_stock): 5 s
+[DEFAULT] output_limit (task check_stock): 1 GiB
 [DEFAULT] queue (workflow checkout version 1): default (priority 50)
 receipt total: 600 approved by: ada
 declared error OUT_OF_STOCK for xylophone

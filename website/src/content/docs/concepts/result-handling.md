@@ -188,6 +188,7 @@ check passed: 1 definitions, 0 builders
 [DEFAULT] retry (task echo): none (at most one attempt)
 [DEFAULT] retention (task echo): 7 days
 [DEFAULT] cancel_grace (task echo): 5 s
+[DEFAULT] output_limit (task echo): 1 GiB
 sent, already_sent: False
 completed: hello
 not sent: COUNT_OUT_OF_RANGE | AFTER_CALL_CHANGE | change the call

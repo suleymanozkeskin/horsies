@@ -1399,6 +1399,7 @@ pub enum OutcomeKind {
     NoMoreValues,
     NoNewValueYet,
     OutputRead,
+    OutputCut,
     OutputDone,
     NoOutputYet,
     RunEndedValueTooLarge,

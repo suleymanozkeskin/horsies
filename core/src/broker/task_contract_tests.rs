@@ -2065,7 +2065,7 @@ async fn wait_task_run_output_streams_ordered_chunks_and_end_holding_zero_pooled
                 retention_class_id: class_id,
                 data: b"chunk-one".to_vec(),
                 codec_root: CodecRoot::task_run(fence.task_run_id),
-                limit: crate::core::task::OutputLimit::NoLimit,
+                limit: crate::core::task::OutputLimit::Unlimited,
             },
             None,
         )

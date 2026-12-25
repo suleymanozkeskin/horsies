@@ -28,7 +28,7 @@ mod stored_policy;
 
 use crate::core::codec::python_loads::{check_python_loads, PythonType};
 use crate::core::task::execution::MILLISECOND_OPTION_KEYS;
-use crate::core::task::{OutputLimit, NO_OUTPUT_LIMIT_TEXT, OUTPUT_LIMIT_MAXIMUM_BYTES};
+use crate::core::task::{OutputLimit, OUTPUT_LIMIT_MAXIMUM_BYTES, UNLIMITED_OUTPUT_TEXT};
 use stored_policy::{python_value, JsonInt, PolicyRead, PythonValue, RawMembers};
 
 /// The smallest stored `timeout_micros`: one second.
@@ -366,7 +366,7 @@ fn read_cancel_grace(raw: Option<&str>) -> StoredCancelGrace {
 }
 
 /// The stored `output_limit`: none is the limit of a task that declares none, a number is a limit
-/// in bytes, and [`NO_OUTPUT_LIMIT_TEXT`] is a declared "no limit". Pure.
+/// in bytes, and [`UNLIMITED_OUTPUT_TEXT`] is a declared "no limit". Pure.
 ///
 /// Errors: the reason, for a value that no declaration stores.
 fn read_output_limit(raw: Option<&str>) -> Result<OutputLimit, String> {
@@ -375,7 +375,9 @@ fn read_output_limit(raw: Option<&str>) -> Result<OutputLimit, String> {
     };
     let bytes = match python_value(raw) {
         PythonValue::None => return Ok(OutputLimit::OF_NO_DECLARATION),
-        PythonValue::Str(text) if text == NO_OUTPUT_LIMIT_TEXT => return Ok(OutputLimit::NoLimit),
+        PythonValue::Str(text) if text == UNLIMITED_OUTPUT_TEXT => {
+            return Ok(OutputLimit::Unlimited)
+        }
         PythonValue::Int(JsonInt::Natural(bytes)) if bytes <= OUTPUT_LIMIT_MAXIMUM_BYTES => {
             NonZeroU64::new(bytes)
         }
@@ -386,9 +388,9 @@ fn read_output_limit(raw: Option<&str>) -> Result<OutputLimit, String> {
         | PythonValue::List(_)
         | PythonValue::Dict => None,
     };
-    bytes.map(OutputLimit::Bytes).ok_or_else(|| {
+    bytes.map(OutputLimit::AtMost).ok_or_else(|| {
         format!(
-            "stored output_limit is neither {NO_OUTPUT_LIMIT_TEXT} nor a number of bytes from 1 to \
+            "stored output_limit is neither {UNLIMITED_OUTPUT_TEXT} nor a number of bytes from 1 to \
              {OUTPUT_LIMIT_MAXIMUM_BYTES}"
         )
     })

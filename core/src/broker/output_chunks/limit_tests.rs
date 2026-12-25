@@ -49,7 +49,7 @@ async fn rows(fx: &TaskSendFixture, run: Uuid) -> Vec<(i32, i16, Option<i32>, i6
 
 /// A limit in stored bytes.
 fn bytes(limit: u64) -> OutputLimit {
-    OutputLimit::Bytes(NonZeroU64::new(limit).expect("a limit above zero"))
+    OutputLimit::AtMost(NonZeroU64::new(limit).expect("a limit above zero"))
 }
 
 /// Two chunks of 6 bytes, each with its codec header byte and its row, fill the limit exactly. The
@@ -69,7 +69,7 @@ async fn the_chunk_that_would_pass_the_limit_is_replaced_by_the_end_marker() {
     }
     let cut = append(&fx, fence, b"!", limit).await;
     assert_eq!(cut, AppendOutputOutcome::CutHere { seq: 3 });
-    let after = append(&fx, fence, b"!", OutputLimit::NoLimit).await;
+    let after = append(&fx, fence, b"!", OutputLimit::Unlimited).await;
     assert_eq!(after, AppendOutputOutcome::OutputEnded);
 
     assert_eq!(
@@ -100,7 +100,7 @@ async fn small_chunks_reach_the_limit_by_their_rows() {
 async fn an_output_with_no_limit_is_cut_before_the_chunk_number_runs_out() {
     let fx = TaskSendFixture::new().await;
     let (run, fence) = send_and_begin(&fx, "out-last").await;
-    let first = append(&fx, fence, b"a", OutputLimit::NoLimit).await;
+    let first = append(&fx, fence, b"a", OutputLimit::Unlimited).await;
     assert!(matches!(
         first,
         AppendOutputOutcome::Appended { seq: 1, .. }
@@ -113,14 +113,14 @@ async fn an_output_with_no_limit_is_cut_before_the_chunk_number_runs_out() {
             .await
             .expect("move the first chunk near the last number");
 
-    let last = append(&fx, fence, b"b", OutputLimit::NoLimit).await;
+    let last = append(&fx, fence, b"b", OutputLimit::Unlimited).await;
     assert!(
         matches!(last, AppendOutputOutcome::Appended { seq, .. } if seq == i32::MAX - 1),
         "{last:?}"
     );
-    let cut = append(&fx, fence, b"c", OutputLimit::NoLimit).await;
+    let cut = append(&fx, fence, b"c", OutputLimit::Unlimited).await;
     assert_eq!(cut, AppendOutputOutcome::CutHere { seq: i32::MAX });
-    let after = append(&fx, fence, b"d", OutputLimit::NoLimit).await;
+    let after = append(&fx, fence, b"d", OutputLimit::Unlimited).await;
     assert_eq!(after, AppendOutputOutcome::OutputEnded);
 }
 

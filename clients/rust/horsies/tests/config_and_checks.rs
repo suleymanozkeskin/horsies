@@ -91,6 +91,7 @@ impl Task for HighQueueTask {
         TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
             .queue(Q_HIGH)
             .cancel_grace(Duration::from_secs(2))
+            .output_limit(OutputLimit::AtMost(1_073_741_824))
             .retry(Retry::none())
             .retention(Retention::days(7))
     }
@@ -3138,9 +3139,10 @@ fn check_lists_every_default_that_a_definition_uses() {
             default_of(DefaultedOption::Retry, "none (at most one attempt)"),
             default_of(DefaultedOption::Retention, "7 days"),
             default_of(DefaultedOption::CancelGrace, "5 s"),
+            default_of(DefaultedOption::OutputLimit, "1 GiB"),
         ]
     );
-    // `HighQueueTask` sets its queue, cancel grace, `Retry::none()`, and `Retention::days(7)` explicitly, so none of
+    // `HighQueueTask` sets its queue, cancel grace, output limit, `Retry::none()`, and `Retention::days(7)` explicitly, so none of
     // them are listed as defaults.
     assert_eq!(used_of(&passed, "task high_queue_task"), vec![]);
     assert_eq!(
@@ -3169,6 +3171,7 @@ fn check_prints_the_defaults_one_line_each() {
         "[DEFAULT] retry (task all_defaults_task): none (at most one attempt)",
         "[DEFAULT] retention (task all_defaults_task): 7 days",
         "[DEFAULT] cancel_grace (task all_defaults_task): 5 s",
+        "[DEFAULT] output_limit (task all_defaults_task): 1 GiB",
     ] {
         assert!(printed.contains(line), "{line} is not in:\n{printed}");
     }

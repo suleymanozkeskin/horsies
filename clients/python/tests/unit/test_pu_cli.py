@@ -22,6 +22,7 @@ def _definitions(queue_name: str = 'pu_cli_q') -> horsies.Definitions:
         execution=horsies.Execution.SHARED,
         timeout=timedelta(seconds=5),
         cancel_grace=timedelta(seconds=1),
+        output_limit=horsies.OutputLimit.UNLIMITED,
         retry=horsies.Retry.none(),
         retention=horsies.Retention.days(1),
         queue=horsies.Queue(queue_name, priority=1),
@@ -46,7 +47,7 @@ def test_a_passing_check_prints_the_counts_on_stdout_and_nothing_on_stderr_and_e
     code = cli_mod.main(['check', '_pu_cli_ok:DEFS'])
     captured = capsys.readouterr()
     assert code == cli_mod.EXIT_OK
-    # The task names its queue, its retry, its retention and its cancel grace explicitly: no default is listed.
+    # The task names its queue, its retry, its retention, its cancel grace and its output limit explicitly: no default is listed.
     assert captured.out == 'check passed: 1 definitions, 0 builders\n'
     assert captured.err == ''
 

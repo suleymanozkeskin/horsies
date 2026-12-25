@@ -774,7 +774,7 @@ pub(crate) async fn cut_output_for_test(
         retention_class_id,
         data: b"over the limit".to_vec(),
         codec_root: CodecRoot::task_run(fence.task_run_id),
-        limit: OutputLimit::Bytes(std::num::NonZeroU64::MIN),
+        limit: OutputLimit::AtMost(std::num::NonZeroU64::MIN),
     };
     append_output_chunk(pool, StatementLog::Off, &request, None).await
 }
@@ -870,7 +870,7 @@ mod tests {
                     retention_class_id: fx.period_14d_class,
                     data: Vec::new(),
                     codec_root: CodecRoot::task_run(fence.task_run_id),
-                    limit: OutputLimit::NoLimit,
+                    limit: OutputLimit::Unlimited,
                 },
                 Some(&codec),
             )
@@ -887,7 +887,7 @@ mod tests {
                 retention_class_id: fx.period_14d_class,
                 data: b"hello ".to_vec(),
                 codec_root: CodecRoot::task_run(fence.task_run_id),
-                limit: OutputLimit::NoLimit,
+                limit: OutputLimit::Unlimited,
             },
             Some(&codec),
         )
@@ -912,7 +912,7 @@ mod tests {
                 retention_class_id: fx.period_14d_class,
                 data: b"world!".to_vec(),
                 codec_root: CodecRoot::task_run(fence.task_run_id),
-                limit: OutputLimit::NoLimit,
+                limit: OutputLimit::Unlimited,
             },
             Some(&codec),
         )
@@ -999,7 +999,7 @@ mod tests {
                 retention_class_id: fx.period_14d_class,
                 data: b"stale".to_vec(),
                 codec_root: CodecRoot::task_run(wrong_gen.task_run_id),
-                limit: OutputLimit::NoLimit,
+                limit: OutputLimit::Unlimited,
             },
             None,
         )
@@ -1026,7 +1026,7 @@ mod tests {
                 retention_class_id: fx.period_14d_class,
                 data: b"final-flush".to_vec(),
                 codec_root: CodecRoot::task_run(fence.task_run_id),
-                limit: OutputLimit::NoLimit,
+                limit: OutputLimit::Unlimited,
             },
             None,
         )
@@ -1068,7 +1068,7 @@ mod tests {
                 retention_class_id: fx.period_14d_class,
                 data: b"too-late".to_vec(),
                 codec_root: CodecRoot::task_run(fence.task_run_id),
-                limit: OutputLimit::NoLimit,
+                limit: OutputLimit::Unlimited,
             },
             None,
         )
@@ -1118,7 +1118,7 @@ mod tests {
                 retention_class_id: fx.period_14d_class,
                 data: vec![b'z'; max_plain_len + 1],
                 codec_root: CodecRoot::task_run(fence.task_run_id),
-                limit: OutputLimit::NoLimit,
+                limit: OutputLimit::Unlimited,
             },
             None,
         )
@@ -1146,7 +1146,7 @@ mod tests {
                     retention_class_id: fx.period_14d_class,
                     data: full_chunk.clone(),
                     codec_root: CodecRoot::task_run(fence.task_run_id),
-                    limit: OutputLimit::NoLimit,
+                    limit: OutputLimit::Unlimited,
                 },
                 None,
             )
@@ -1214,7 +1214,7 @@ mod tests {
                 retention_class_id: fx.period_14d_class,
                 data: b"ghost".to_vec(),
                 codec_root: CodecRoot::task_run(fence.task_run_id),
-                limit: OutputLimit::NoLimit,
+                limit: OutputLimit::Unlimited,
             },
             None,
         )

@@ -283,7 +283,7 @@ pub(super) async fn write_chunk(
             retention_class_id: fx.period_14d_class,
             data: data.to_vec(),
             codec_root: crate::core::value_codec::CodecRoot::TaskRun(run),
-            limit: crate::core::task::OutputLimit::NoLimit,
+            limit: crate::core::task::OutputLimit::Unlimited,
         },
         None,
     )

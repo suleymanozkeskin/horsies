@@ -146,6 +146,7 @@ check passed: 1 definitions, 0 builders
 [DEFAULT] queue (task echo_profile): default (priority 50)
 [DEFAULT] retry (task echo_profile): none (at most one attempt)
 [DEFAULT] cancel_grace (task echo_profile): 5 s
+[DEFAULT] output_limit (task echo_profile): 1 GiB
 round trip: ada 3 2026-12-18T10:30:00.123Z admin,beta
 nickname is absent: true
 visits 1.5: INVALID_CALL INPUT_REFUSED

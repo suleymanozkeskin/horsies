@@ -2362,7 +2362,7 @@ async fn fault_sync_live_output_chunk_lost_reply_next_number_and_stale_fence() {
         retention_class_id: fx.period_14d_class,
         data: b"chunk-one-12345".to_vec(), // 15 bytes
         codec_root: crate::core::value_codec::CodecRoot::task_run(fence1.task_run_id),
-        limit: crate::core::task::OutputLimit::NoLimit,
+        limit: crate::core::task::OutputLimit::Unlimited,
     };
     proxy.arm_reset_next_commit_reply();
     let lost = append_output_chunk(&proxy_pool, StatementLog::Off, &chunk1_req, None)
@@ -2388,7 +2388,7 @@ async fn fault_sync_live_output_chunk_lost_reply_next_number_and_stale_fence() {
             retention_class_id: fx.period_14d_class,
             data: b"second-chunk-0123456".to_vec(),
             codec_root: crate::core::value_codec::CodecRoot::task_run(fence1.task_run_id),
-            limit: crate::core::task::OutputLimit::NoLimit,
+            limit: crate::core::task::OutputLimit::Unlimited,
         },
         None,
     )
@@ -2471,7 +2471,7 @@ async fn fault_sync_live_output_chunk_lost_reply_next_number_and_stale_fence() {
             retention_class_id: fx.period_14d_class,
             data: b"stale-bytes".to_vec(),
             codec_root: crate::core::value_codec::CodecRoot::task_run(fence1.task_run_id),
-            limit: crate::core::task::OutputLimit::NoLimit,
+            limit: crate::core::task::OutputLimit::Unlimited,
         },
         None,
     )
@@ -2499,7 +2499,7 @@ async fn fault_sync_live_output_chunk_lost_reply_next_number_and_stale_fence() {
             retention_class_id: fx.period_14d_class,
             data: b"attempt2!!".to_vec(),
             codec_root: crate::core::value_codec::CodecRoot::task_run(fence2.task_run_id),
-            limit: crate::core::task::OutputLimit::NoLimit,
+            limit: crate::core::task::OutputLimit::Unlimited,
         },
         None,
     )

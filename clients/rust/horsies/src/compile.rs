@@ -259,9 +259,9 @@ fn declared_on_stop_request(execution: &ExecutionData) -> DeclaredOnStopRequest 
 fn declared_output_limit(limit: Option<OutputLimit>) -> DeclaredOutputLimit {
     match limit {
         None => DeclaredOutputLimit::NotSet,
-        Some(OutputLimit::NoLimit) => DeclaredOutputLimit::NoLimit,
-        Some(OutputLimit::Bytes(bytes)) => {
-            DeclaredOutputLimit::Bytes(i64::try_from(bytes).map_or_else(
+        Some(OutputLimit::Unlimited) => DeclaredOutputLimit::Unlimited,
+        Some(OutputLimit::AtMost(bytes)) => {
+            DeclaredOutputLimit::AtMost(i64::try_from(bytes).map_or_else(
                 |_above| DeclaredNumber::WholeOutside64Bits {
                     sign: DeclaredSign::Positive,
                     text: bytes.to_string(),
@@ -352,10 +352,12 @@ fn stored_grace(grace: &DeclaredCancelGrace) -> Option<DeclaredMicroseconds> {
 fn stored_output_limit(limit: &DeclaredOutputLimit) -> Option<TaskOutputLimit> {
     match limit {
         DeclaredOutputLimit::NotSet => Some(TaskOutputLimit::NotDeclared),
-        DeclaredOutputLimit::NoLimit => Some(TaskOutputLimit::Declared(CoreOutputLimit::NoLimit)),
-        DeclaredOutputLimit::Bytes(bytes) => stored::<u64>(bytes)
+        DeclaredOutputLimit::Unlimited => {
+            Some(TaskOutputLimit::Declared(CoreOutputLimit::Unlimited))
+        }
+        DeclaredOutputLimit::AtMost(bytes) => stored::<u64>(bytes)
             .and_then(NonZeroU64::new)
-            .map(|bytes| TaskOutputLimit::Declared(CoreOutputLimit::Bytes(bytes))),
+            .map(|bytes| TaskOutputLimit::Declared(CoreOutputLimit::AtMost(bytes))),
     }
 }
 
