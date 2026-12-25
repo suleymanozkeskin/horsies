@@ -1,5 +1,5 @@
-//! Tests of the record of a lost command: each command names its operation
-//! and its command id in the text that a repeat reads.
+//! Tests of the repair of a lost command: the same call again reads the state,
+//! and no record of a command exists for a repeat.
 
 #![deny(
     clippy::too_many_lines,
@@ -13,19 +13,18 @@
 use crate::operations::reads::{ExpectedDefinition, ExpectedForm};
 use std::time::Duration;
 
-use serde_json::Value;
 use uuid::Uuid;
 
 use super::*;
 use crate::broker::ops::limits::{LimitKeyFilter, LimitRunsRequest};
-use crate::broker::repeat::{decode_text_form, TextFormKind, WorkerIdText};
+use crate::broker::repeat::WorkerIdText;
 use crate::broker::schedules::ScheduleTarget;
 use crate::broker::task_run_cancel::CancelScope;
 use crate::catalog::EndingTaskPolicy;
 use crate::core::config::{IntervalSchedule, SchedulePattern};
 use crate::operations::ops::DrainWorker;
-use crate::operations::{CallName, CoreOperation, LostCallKeying, LostReplyRepair};
-use crate::refusal::{RegisteredName, TaskRunId, WorkflowRunId};
+use crate::operations::{CallName, CoreOperation, LostReplyRepair};
+use crate::refusal::{RefusalCode, RegisteredName, TaskRunId, WorkflowRunId};
 use crate::workflow_engine::quarantine::QuarantineId;
 
 fn name(text: &str) -> RegisteredName {
@@ -33,7 +32,7 @@ fn name(text: &str) -> RegisteredName {
 }
 
 fn reason() -> OperatorReason {
-    OperatorReason::new("a record test".to_owned()).expect("a reason")
+    OperatorReason::new("a lost reply test".to_owned()).expect("a reason")
 }
 
 fn command_id() -> CommandId {
@@ -70,28 +69,16 @@ fn definition() -> ScheduleDefinition {
     }
 }
 
-/// The operation name and the command id that the record of `op` holds.
-fn record_of<O: CoreOperation>(op: &O, call: CallName) -> (String, String) {
-    let LostReplyRepair::Repeat(record) = op.lost_reply() else {
-        panic!("a command is repaired by a repeat")
-    };
-    assert_eq!(record.call(), call);
-    assert_eq!(record.keying(), LostCallKeying::ReadsTheState);
-    let payload = decode_text_form(TextFormKind::OutcomeUnknown, record.text().as_str())
-        .expect("the text form decodes");
-    let object: Value = serde_json::from_slice(&payload).expect("a JSON object");
-    let text = |key: &str| object[key].as_str().expect("a text member").to_owned();
-    (text("op"), text("command_id"))
-}
-
-fn assert_record<O: CoreOperation>(op: &O, call: CallName, expected: &str, id: CommandId) {
-    let (operation, command) = record_of(op, call);
-    assert_eq!(operation, expected);
-    assert_eq!(command, id.uuid().to_string());
+/// The lost reply of `op` of `call` has no record: the same call again repairs it.
+fn assert_reads_the_state<O: CoreOperation>(op: &O, call: CallName) {
+    assert_eq!(O::CALL, call);
+    assert_eq!(op.lost_reply(), LostReplyRepair::ReadsTheState);
+    assert!(O::REFUSALS.contains(&RefusalCode::OutcomeUnknownReadsTheState));
+    assert!(!O::REFUSALS.contains(&RefusalCode::OutcomeUnknown));
 }
 
 #[test]
-fn the_record_of_each_run_command_names_its_operation_and_its_command_id() {
+fn the_same_call_again_repairs_a_lost_command_on_a_run() {
     let id = command_id();
     let facts = WorkflowCommandFacts {
         command_id: id,
@@ -105,64 +92,44 @@ fn the_record_of_each_run_command_names_its_operation_and_its_command_id() {
         command_id: id,
         reason: reason(),
     };
-    assert_record(&cancel_task, CallName::CancelRun, "cancel_task_run", id);
+    assert_reads_the_state(&cancel_task, CallName::CancelRun);
     let cancel = CancelWorkflowRun {
         facts: facts.clone(),
         running_steps: steps,
     };
-    assert_record(&cancel, CallName::CancelRun, "cancel_workflow_run", id);
+    assert_reads_the_state(&cancel, CallName::CancelRun);
     let pause = PauseWorkflowRun {
         facts: facts.clone(),
     };
-    assert_record(&pause, CallName::PauseWorkflowRun, "pause_workflow_run", id);
+    assert_reads_the_state(&pause, CallName::PauseWorkflowRun);
     let resume = ResumeWorkflowRun {
         facts: facts.clone(),
     };
-    assert_record(
-        &resume,
-        CallName::ResumeWorkflowRun,
-        "resume_workflow_run",
-        id,
-    );
+    assert_reads_the_state(&resume, CallName::ResumeWorkflowRun);
     let unblock = UnblockWorkflowRun {
         facts: facts.clone(),
         quarantine: QuarantineId::from_event_seq(3),
     };
-    assert_record(
-        &unblock,
-        CallName::UnblockWorkflowRun,
-        "unblock_workflow_run",
-        id,
-    );
+    assert_reads_the_state(&unblock, CallName::UnblockWorkflowRun);
     let fail = FailWorkflowRun {
         facts: facts.clone(),
         running_steps: steps,
     };
-    assert_record(&fail, CallName::FailWorkflowRun, "fail_workflow_run", id);
+    assert_reads_the_state(&fail, CallName::FailWorkflowRun);
     let end = RequestWorkflowEnd {
         facts: facts.clone(),
         window: EndWindow::new(Duration::from_secs(5)).expect("a window"),
     };
-    assert_record(
-        &end,
-        CallName::RequestWorkflowEnd,
-        "request_workflow_end",
-        id,
-    );
+    assert_reads_the_state(&end, CallName::RequestWorkflowEnd);
     let moved = MoveWorkflowToVersion {
         facts,
         version: VersionNumber::new(2).expect("a version"),
     };
-    assert_record(
-        &moved,
-        CallName::MoveWorkflowToVersion,
-        "move_workflow_to_version",
-        id,
-    );
+    assert_reads_the_state(&moved, CallName::MoveWorkflowToVersion);
 }
 
 #[test]
-fn the_record_of_each_schedule_queue_limit_and_worker_command_names_its_operation() {
+fn the_same_call_again_repairs_a_lost_schedule_queue_limit_or_worker_command() {
     let id = command_id();
     let create = CreateSchedule {
         name: name("s"),
@@ -170,32 +137,32 @@ fn the_record_of_each_schedule_queue_limit_and_worker_command_names_its_operatio
         command_id: id,
         reason: reason(),
     };
-    assert_record(&create, CallName::CreateSchedule, "create_schedule", id);
+    assert_reads_the_state(&create, CallName::CreateSchedule);
     let change = ChangeSchedule {
         name: name("s"),
         definition: definition(),
         command_id: id,
         reason: reason(),
     };
-    assert_record(&change, CallName::ChangeSchedule, "change_schedule", id);
+    assert_reads_the_state(&change, CallName::ChangeSchedule);
     let remove = RemoveSchedule {
         name: name("s"),
         command_id: id,
         reason: reason(),
     };
-    assert_record(&remove, CallName::RemoveSchedule, "remove_schedule", id);
+    assert_reads_the_state(&remove, CallName::RemoveSchedule);
     let pause = PauseSchedule {
         name: name("s"),
         command_id: id,
         reason: reason(),
     };
-    assert_record(&pause, CallName::PauseSchedule, "pause_schedule", id);
+    assert_reads_the_state(&pause, CallName::PauseSchedule);
     let resume = ResumeSchedule {
         name: name("s"),
         command_id: id,
         reason: reason(),
     };
-    assert_record(&resume, CallName::ResumeSchedule, "resume_schedule", id);
+    assert_reads_the_state(&resume, CallName::ResumeSchedule);
     let fire = FireSchedule {
         name: name("s"),
         fire_time: crate::broker::schedules::ScheduleFireTime::new(chrono::DateTime::UNIX_EPOCH)
@@ -203,36 +170,36 @@ fn the_record_of_each_schedule_queue_limit_and_worker_command_names_its_operatio
         command_id: id,
         reason: reason(),
     };
-    assert_record(&fire, CallName::FireSchedule, "fire_schedule", id);
+    assert_reads_the_state(&fire, CallName::FireSchedule);
     let pause_queue = PauseQueue {
         queue: name("q"),
         command_id: id,
         reason: reason(),
     };
-    assert_record(&pause_queue, CallName::PauseQueue, "pause_queue", id);
+    assert_reads_the_state(&pause_queue, CallName::PauseQueue);
     let resume_queue = ResumeQueue {
         queue: name("q"),
         command_id: id,
         reason: reason(),
     };
-    assert_record(&resume_queue, CallName::ResumeQueue, "resume_queue", id);
+    assert_reads_the_state(&resume_queue, CallName::ResumeQueue);
     let set = SetMaxOpen {
         limit: name("l"),
         max_open: MaxOpen::new(3).expect("a bound"),
         command_id: id,
         reason: reason(),
     };
-    assert_record(&set, CallName::SetMaxOpen, "set_max_open", id);
+    assert_reads_the_state(&set, CallName::SetMaxOpen);
     let drain = DrainWorker {
         worker: WorkerIdText(4),
         command_id: id,
         reason: reason(),
     };
-    assert_record(&drain, CallName::DrainWorker, "drain_worker", id);
+    assert_reads_the_state(&drain, CallName::DrainWorker);
 }
 
 #[test]
-fn a_read_is_repaired_by_nothing_and_a_feed_call_by_the_same_call() {
+fn a_read_of_a_limit_or_a_queue_writes_nothing_that_a_lost_reply_leaves_unknown() {
     let request =
         LimitRunsRequest::new("l", LimitKeyFilter::EveryKey, None, 10, None).expect("a request");
     assert_eq!(

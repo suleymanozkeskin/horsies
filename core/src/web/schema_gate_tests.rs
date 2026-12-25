@@ -178,7 +178,10 @@ fn an_argument_refusal_is_400_and_two_arguments_have_their_own_code() {
 
 #[test]
 fn a_lost_reply_answers_503_outcome_unknown_and_tells_to_repeat_with_the_command_id() {
-    let error = api_error_of_kind(&RefusalKind::OutcomeUnknownCallAgain, "the reply was lost");
+    let error = api_error_of_kind(
+        &RefusalKind::OutcomeUnknownReadsTheState,
+        "the reply was lost",
+    );
 
     assert_eq!(error.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(error.code(), ApiCode::LostReply);

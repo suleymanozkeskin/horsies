@@ -122,7 +122,7 @@ class _RefusedCall(Protocol):
 _REFUSED_BY_THE_CLIENT: dict[str, _RefusedCall] = {
     'send': lambda tx: tx.now.send(_work, _MISFIT),
     'send_batch': lambda tx: tx.now.send_batch(_work, [horsies.SendItem(1), horsies.SendItem(_MISFIT)]),
-    'start': lambda tx: tx.after_commit.start(_flow, _NO_STEP),
+    'start': lambda tx: tx.now.start(_flow, _NO_STEP),
     'send_keyed': lambda tx: tx.after_commit.send_keyed(_work, 1, key=horsies.Once('a\ud800b', keep=timedelta(minutes=1))),
 }
 

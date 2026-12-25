@@ -1,5 +1,5 @@
 //! The answers of the calls in a caller's transaction on the wire: a call
-//! written inline (v9 `Sent`, `BatchSent`), held on the horsies database or
+//! written inline (`SentOnCommit`, `StartedOnCommit`), held on the horsies database or
 //! queued in the outbox of an app database (v9 `DeferredCall`). A held call
 //! carries the id of the caller's transaction, which the commit watch of the
 //! client reads; an inline call carries the routes whose notices the commit
@@ -28,7 +28,9 @@ use crate::operations::caller::signals::{HeldSignal, SignalInCallerAnswer};
 use crate::operations::caller::task_send::{
     CallerBatchAnswer, CallerRerunAnswer, CallerSendAnswer,
 };
-use crate::operations::caller::workflow_start::HeldCallAnswer;
+use crate::operations::caller::workflow_start::{
+    CallerStartAnswer, CallerStartBatchAnswer, HeldCallAnswer, WrittenStart,
+};
 use crate::operations::wire::families::sends::answers::{int4_of, raise_unwritable, Int4, Int8};
 use crate::operations::wire::read::{ReadFailure, ReadWire, Reader};
 use crate::operations::wire::scalars::{Decimal, Int, Items};
@@ -87,6 +89,50 @@ wire_union_rw!(HeldCallAnswer, "kind", {
         call: DeferredCallRecord = call.clone(),
         runs: PreAssignedWorkflowRuns = workflow_runs(call),
     } => { let _copies = runs; HeldCallAnswer::AppOutbox { call } },
+});
+
+wire_answer_rw!(WrittenStart {
+    run: WorkflowRunId = |start| WorkflowRunId::new(start.workflow_run_id),
+    due_at: DateTime<Utc> = |start| start.due_at,
+    limit: StartLimitDisposition = |start| start.limit,
+} reads WrittenStart { workflow_run_id: run.uuid(), due_at, limit });
+
+wire_union_rw!(CallerStartAnswer, "kind", {
+    CallerStartAnswer::Written { start, notice_routes: routes } => "written" {
+        start: WrittenStart = *start,
+        notice_routes: NoticeRoutes = notice_routes(routes),
+    } => CallerStartAnswer::Written { start, notice_routes: routes_of(notice_routes) },
+    CallerStartAnswer::Held(HeldCallAnswer::SameDatabase { call, caller_transaction_xid }) => "same_database" {
+        call: DeferredCallRecord = call.clone(),
+        runs: PreAssignedWorkflowRuns = workflow_runs(call),
+        caller_transaction_xid: Int8 = Decimal(*caller_transaction_xid),
+    } => {
+        let _copies = runs;
+        CallerStartAnswer::Held(HeldCallAnswer::SameDatabase { call, caller_transaction_xid: caller_transaction_xid.0 })
+    },
+    CallerStartAnswer::Held(HeldCallAnswer::AppOutbox { call }) => "app_outbox" {
+        call: DeferredCallRecord = call.clone(),
+        runs: PreAssignedWorkflowRuns = workflow_runs(call),
+    } => { let _copies = runs; CallerStartAnswer::Held(HeldCallAnswer::AppOutbox { call }) },
+});
+
+wire_union_rw!(CallerStartBatchAnswer, "kind", {
+    CallerStartBatchAnswer::Written { starts, notice_routes: routes } => "written" {
+        starts: Items<WrittenStart, BATCH_ITEM_MAXIMUM> = Items(starts.clone()),
+        notice_routes: NoticeRoutes = notice_routes(routes),
+    } => CallerStartBatchAnswer::Written { starts: starts.into_items(), notice_routes: routes_of(notice_routes) },
+    CallerStartBatchAnswer::Held(HeldCallAnswer::SameDatabase { call, caller_transaction_xid }) => "same_database" {
+        call: DeferredCallRecord = call.clone(),
+        runs: PreAssignedWorkflowRuns = workflow_runs(call),
+        caller_transaction_xid: Int8 = Decimal(*caller_transaction_xid),
+    } => {
+        let _copies = runs;
+        CallerStartBatchAnswer::Held(HeldCallAnswer::SameDatabase { call, caller_transaction_xid: caller_transaction_xid.0 })
+    },
+    CallerStartBatchAnswer::Held(HeldCallAnswer::AppOutbox { call }) => "app_outbox" {
+        call: DeferredCallRecord = call.clone(),
+        runs: PreAssignedWorkflowRuns = workflow_runs(call),
+    } => { let _copies = runs; CallerStartBatchAnswer::Held(HeldCallAnswer::AppOutbox { call }) },
 });
 
 wire_union_rw!(CallerSendOutcome, "kind", {
