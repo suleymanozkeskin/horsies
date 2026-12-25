@@ -456,7 +456,7 @@ async function runKeyBeforeLimit(app: H.Horsies, prog: Program, url: string): Pr
   const value: CallIn = { ref: "holder-key", hold: true };
   const first = await harness.whenRangeOpen(() => app.sendKeyed(prog.callVendor, value, { key }));
 
-  assert.ok(first.kind === "SENT" && !first.alreadySent, JSON.stringify(first));
+  assert.ok(first.kind === "SENT", JSON.stringify(first));
   await harness.waitUntil(
     async () => ((await ledger.bodyStarts(url, "vendor")).some((start) => start.key === "holder-key") ? true : undefined),
     { bound: STEP_BOUND, what: "the keyed holder at its gate" },
@@ -464,7 +464,7 @@ async function runKeyBeforeLimit(app: H.Horsies, prog: Program, url: string): Pr
   const replay = await app.sendKeyed(prog.callVendor, value, { key });
 
   // guarantee: R03p
-  assert.ok(replay.kind === "SENT" && replay.alreadySent, JSON.stringify(replay));
+  assert.ok(replay.kind === "ALREADY_SENT", JSON.stringify(replay));
   invariants.assertSameIds([replay.run.id], [first.run.id], "the replay at a full limit");
   const conflict = await app.sendKeyed(prog.callVendor, { ref: "other-input", hold: false }, { key });
 

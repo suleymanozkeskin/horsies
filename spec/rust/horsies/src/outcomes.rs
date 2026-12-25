@@ -190,6 +190,13 @@ pub enum KeyedBatchItemSent<R> {
     AlreadySent(AlreadySent<R>),
 }
 
+impl<R> KeyedBatchItemSent<R> {
+    /// The run of the item, whichever call made it.
+    pub fn run(&self) -> &R {
+        unimplemented!("API design crate")
+    }
+}
+
 /// Every item of a start batch committed in one transaction: one answer per item, in input order.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -209,6 +216,13 @@ pub struct KeyedBatchStarted<R> {
 pub enum KeyedBatchItemStarted<R> {
     Started(Started<R>),
     AlreadyStarted(AlreadyStarted<R>),
+}
+
+impl<R> KeyedBatchItemStarted<R> {
+    /// The run of the item, whichever call made it.
+    pub fn run(&self) -> &R {
+        unimplemented!("API design crate")
+    }
 }
 
 /// A send batch may have committed. `runs`: the runs that it has if it committed, in input order. A batch has its

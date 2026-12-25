@@ -107,14 +107,13 @@ async function withApp(
 }
 
 describe("send and sendKeyed", () => {
-  test("SENT: a send gives the run, alreadySent false", async () => {
+  test("SENT: a send gives the run", async () => {
     await withApp("sent", async (app) => {
       const sent = await app.send(echo, { text: "a" });
 
       assert.equal(sent.kind, "SENT");
 
       if (sent.kind === "SENT") {
-        assert.equal(sent.alreadySent, false);
         assert.match(sent.run.id.toText(), /^tr_/);
       }
     });
@@ -149,7 +148,7 @@ describe("send and sendKeyed", () => {
     });
   });
 
-  test("sendKeyed: same key and request is SENT alreadySent, another request is KEY_CONFLICT with the first run", async () => {
+  test("sendKeyed: same key and request is ALREADY_SENT, another request is KEY_CONFLICT with the first run", async () => {
     await withApp("keyed", async (app) => {
       const key = Once("writes-key", { keep: Duration.days(1) });
       const first = await app.sendKeyed(echo, { text: "a" }, { key });
@@ -157,11 +156,10 @@ describe("send and sendKeyed", () => {
       const other = await app.sendKeyed(echo, { text: "b" }, { key });
 
       assert.equal(first.kind, "SENT");
-      assert.equal(again.kind, "SENT");
+      assert.equal(again.kind, "ALREADY_SENT");
       assert.equal(other.kind, "KEY_CONFLICT");
 
-      if (first.kind === "SENT" && again.kind === "SENT" && other.kind === "KEY_CONFLICT") {
-        assert.equal(again.alreadySent, true);
+      if (first.kind === "SENT" && again.kind === "ALREADY_SENT" && other.kind === "KEY_CONFLICT") {
         assert.equal(again.run.id.toText(), first.run.id.toText());
         assert.equal(other.run.id.toText(), first.run.id.toText());
       }
@@ -199,7 +197,7 @@ describe("lost reply and repeat", () => {
     });
   });
 
-  test("a reply of a keyed send lost once is repaired inside the call: the same call again gives the run, alreadySent false", async () => {
+  test("a reply of a keyed send lost once is repaired inside the call: the same call again gives SENT", async () => {
     await withApp("lostkey", async (app, rt) => {
       const key = Once("writes-lost-key", { keep: Duration.days(1) });
 
@@ -209,9 +207,6 @@ describe("lost reply and repeat", () => {
 
       assert.equal(sent.kind, "SENT");
 
-      if (sent.kind === "SENT") {
-        assert.equal(sent.alreadySent, false);
-      }
     });
   });
 });
@@ -258,7 +253,7 @@ describe("batches", () => {
     });
   });
 
-  test("sendBatchKeyed: a key on each item; the same batch again is alreadySent", async () => {
+  test("sendBatchKeyed: a key on each item; the same batch again gives ALREADY_SENT for each", async () => {
     await withApp("batchkeyed", async (app) => {
       const items = [
         { input: { text: "a" }, key: Once("writes-bk-a", { keep: Duration.days(1) }) },
@@ -268,11 +263,12 @@ describe("batches", () => {
       const first = await app.sendBatchKeyed(echo, items);
       const again = await app.sendBatchKeyed(echo, items);
 
-      assert.equal(first.kind, "BATCH_SENT");
-      assert.equal(again.kind, "BATCH_SENT");
+      assert.equal(first.kind, "KEYED_BATCH_SENT");
+      assert.equal(again.kind, "KEYED_BATCH_SENT");
 
-      if (again.kind === "BATCH_SENT") {
-        assert.equal(again.answers[0]?.alreadySent, true);
+      if (first.kind === "KEYED_BATCH_SENT" && again.kind === "KEYED_BATCH_SENT") {
+        assert.deepEqual(first.answers.map((answer) => answer.kind), ["SENT", "SENT"]);
+        assert.deepEqual(again.answers.map((answer) => answer.kind), ["ALREADY_SENT", "ALREADY_SENT"]);
       }
     });
   });
@@ -368,7 +364,7 @@ describe("start, signal, signalOrStart, rerun and commands", () => {
       const keyedAgain = await app.rerunKeyed(sent.run, { reason: "again", key });
 
       assert.equal(keyed.kind, "RERUN");
-      assert.equal(keyedAgain.kind, "RERUN");
+      assert.equal(keyedAgain.kind, "ALREADY_RERUN");
     });
   });
 

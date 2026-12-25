@@ -359,7 +359,7 @@ pub async fn start_order(app: &Client) -> Result<Receipt, String> {
 }
 ```
 
-- `app.start(call)`, `start_keyed(call, key)`, `start_batch(calls)` and `start_batch_keyed(items)` give the same outcomes as `send`: `Started`, `NotStarted`, `MaybeStarted` and, for a keyed start, `KeyConflict`. Options are builder calls on the call: `.deadline(RunDeadline::After(..))`, `.delay(..)`, `.priority(n)` and `.retention(..)`. No `.retention(..)` carries none; the core uses the class of the registered workflow version.
+- `app.start(call)`, `start_keyed(call, key)`, `start_batch(calls)` and `start_batch_keyed(items)` give the same outcomes as `send`: `Started`, `NotStarted`, `MaybeStarted` and, for a keyed start, `AlreadyStarted` and `KeyConflict`. `start_batch_keyed` gives `KeyedBatchStarted`: `item.run()` is the run of an item, whichever call made it. Options are builder calls on the call: `.deadline(RunDeadline::After(..))`, `.delay(..)`, `.priority(n)` and `.retention(..)`. No `.retention(..)` carries none; the core uses the class of the registered workflow version.
 - A lost `MaybeStarted` of a keyed start is repaired by the same call again; an unkeyed `MaybeStarted` is repaired with `app.repeat(maybe)`. `maybe.to_text()` stores a `MaybeStarted`, and `Definition::parse_lost_start(text)` reads it back, typed for `repeat`, on a graph and on a durable function.
 - `app.wait(&run, max_wait)` gives `Ok(WaitAnswer::Completed(value))`, `Ok(WaitAnswer::StillOpen(..))`, `Err(WaitError::Failed(error))`, `Err(WaitError::NotCompleted(..))` or `Err(WaitError::NotRead(..))`. `Duration::ZERO` reads the current answer once.
 

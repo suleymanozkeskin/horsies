@@ -636,6 +636,7 @@ export async function bookTravelAndWait(
   let runRef: BookingRun;
   switch (started.kind) {
     case "STARTED":
+    case "ALREADY_STARTED":
       runRef = started.run;
       break;
     case "KEY_CONFLICT":

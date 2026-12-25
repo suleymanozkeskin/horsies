@@ -82,6 +82,7 @@ import os
 from datetime import timedelta
 
 from horsies import (
+    AlreadySent,
     AsyncHorsies,
     BatchSent,
     Completed,
@@ -147,12 +148,12 @@ async def main() -> None:
         # A key: the same request again names the same run; another request under the key is a conflict.
         key = Once("greeting-1", keep=timedelta(hours=1))
         match await app.send_keyed(echo, "hello", key=key):
-            case Sent(run, already_sent=False):
+            case Sent(run):
                 print("keyed: first send")
             case other:
                 raise SystemExit(f"keyed send: {other}")
         match await app.send_keyed(echo, "hello", key=key):
-            case Sent(already_sent=True):
+            case AlreadySent():
                 print("keyed: same request, same run")
             case other:
                 raise SystemExit(f"keyed repeat: {other}")
@@ -219,7 +220,7 @@ limit: second run refused by one_at_a_time, max_open 1
 | `app.send(task, input, ...)` | one run | No key. A lost reply gives `MaybeSent` with `retry` `ONLY_AS_REPEAT`. |
 | `app.send_keyed(task, input, key=Once(...), ...)` | one run, or names an existing run | A lost reply gives `MaybeSent` with `retry` `SAME_CALL_AGAIN`. |
 | `app.send_batch(task, items)` | 1 to 1,000 runs in one transaction | Items are `SendItem`. No key. |
-| `app.send_batch_keyed(task, items)` | 1 to 1,000 runs in one transaction | Items are `KeyedSendItem`. |
+| `app.send_batch_keyed(task, items)` | 1 to 1,000 runs in one transaction | Items are `KeyedSendItem`. `KeyedBatchSent(answers)` has one `Sent` or `AlreadySent` per item. |
 
 Each call takes these arguments, and each item of a batch takes them too:
 
@@ -247,7 +248,7 @@ The app's `give_up_after` setting (5 seconds by default) is the bound: a call re
 
 `Once(key, keep=)` names one request of one task or workflow. The same key text of two definitions names two requests. A key has 1 to 255 bytes and no NUL character (`TEXT_HAS_NUL`).
 
-A request is the input and the options of the call: the delay, the deadline, the priority, the retention and the queue. While the run is open, and for `keep` after it ends, the same request gives the existing run: `Sent(run, already_sent=True)`. Another input or another option under the key gives `KeyConflict(run)`, and the run of the first request is untouched. Give the delay and the deadline as a `timedelta`: a `datetime` that the code computes from its clock is another request at each call. A repeat that the library makes inside one call, after a lost reply, is the same call with the same run id, so it answers `Sent(run, already_sent=False)`. `keep=timedelta(0)` frees the key when the run ends. `Once.forever(key)` never frees it.
+A request is the input and the options of the call: the delay, the deadline, the priority, the retention and the queue. While the run is open, and for `keep` after it ends, the same request gives the existing run: `AlreadySent(run)`. Another input or another option under the key gives `KeyConflict(run)`, and the run of the first request is untouched. Give the delay and the deadline as a `timedelta`: a `datetime` that the code computes from its clock is another request at each call. A repeat that the library makes inside one call, after a lost reply, is the same call with the same run id, so it answers `Sent(run)`. `keep=timedelta(0)` frees the key when the run ends. `Once.forever(key)` never frees it.
 
 A key is the safe way to send from code that may run twice: a retried HTTP request, a redelivered message, a restarted job.
 
@@ -261,7 +262,7 @@ A database call can lose its reply: the write may have committed. The call then 
 
 - With a key, `MaybeSent.reason.retry` is `SAME_CALL_AGAIN`. Make the same call again. The key makes it safe.
 - Without a key, `retry` is `ONLY_AS_REPEAT`. Call `app.repeat(maybe)`. It uses the same run id as the first call, so it never writes a second run.
-- `maybe.to_text()` stores the outcome, and `task.parse_lost_send(text)` reads it back. The text holds the input: treat it as private data.
+- `maybe.to_text()` stores the outcome, and `task.parse_lost_send(text)` reads back the text of a send with no key. The text of a keyed send is refused with `TEXT_OF_ANOTHER_KIND`. The text holds the input: treat it as private data.
 - While the database does not answer, `app.repeat` gives `MaybeSent` again: the first call may still have written the run. Call `app.repeat` again later.
 - `app.repeat` can give `MaybeSent` with `OUTCOME_UNKNOWABLE` when retention removed the record of the first call. Then reconcile by run ids.
 

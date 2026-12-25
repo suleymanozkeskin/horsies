@@ -35,8 +35,6 @@ interface Held {
 interface Answer {
   readonly kind: string;
   readonly run?: invariants.AnyTaskRunRef;
-  readonly alreadySent?: boolean;
-  readonly alreadyRerun?: boolean;
 }
 
 async function countRows(url: string, sql: string): Promise<number> {
@@ -158,7 +156,6 @@ describe("TXN-03 the payout desk", () => {
           assert.equal(heldSend.kind, "SEND_HELD", JSON.stringify(heldSend));
           const sent = await answerOf(app, heldSend.call, "SENT", "the relay applied the keyed send");
 
-          assert.equal(sent.alreadySent, false, JSON.stringify(sent));
           assert.ok(sent.run !== undefined && invariants.isSameId(sent.run.id, heldSend.run.id), JSON.stringify(sent));
           const source = sent.run as invariants.AnyTaskRunRef;
           const sourceEnd = await helpers.waitForEnd(app, source, { bound: STEP_BOUND });
@@ -176,7 +173,6 @@ describe("TXN-03 the payout desk", () => {
           assert.equal(heldRerun.call.kind, "RERUN_KEYED", JSON.stringify(heldRerun.call));
           const rerun = await answerOf(app, heldRerun.call, "RERUN", "the relay applied the keyed rerun");
 
-          assert.equal(rerun.alreadyRerun, false, JSON.stringify(rerun));
           assert.ok(rerun.run !== undefined && invariants.isSameId(rerun.run.id, heldRerun.run.id), JSON.stringify(rerun));
           const rerunRun = rerun.run as invariants.AnyTaskRunRef;
 
@@ -200,9 +196,8 @@ describe("TXN-03 the payout desk", () => {
           const heldAgain = await inAppTransaction(app, appUrl, rerunCall);
 
           assert.ok(!invariants.isSameId(heldAgain.run.id, heldRerun.run.id), "a second held call names a run id of its own");
-          const again = await answerOf(app, heldAgain.call, "RERUN", "the relay applied the repeated rerun");
+          const again = await answerOf(app, heldAgain.call, "ALREADY_RERUN", "the relay applied the repeated rerun");
 
-          assert.equal(again.alreadyRerun, true, JSON.stringify(again));
           assert.ok(again.run !== undefined && invariants.isSameId(again.run.id, rerunRun.id), JSON.stringify(again));
 
           await harness.waitUntil(async () => ((await outboxRows(appUrl)) === 0 ? true : undefined), {

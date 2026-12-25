@@ -390,7 +390,7 @@ export function program(mode: Mode): Program {
       { key: Once.forever(rollupKey(value.day)) },
     );
 
-    if (started.kind !== "STARTED") {
+    if (started.kind !== "STARTED" && started.kind !== "ALREADY_STARTED") {
       throw new Error(`nightly_digest: start rollup failed: ${JSON.stringify(started)}`);
     }
 

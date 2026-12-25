@@ -445,7 +445,7 @@ test("ret_01_short_classes_drop_keyed_replay_pinned_projects_and_a_forever_class
         app.sendKeyed(prog.keyedTask, { label: "keyed-task" }, { key: taskWhen })
       );
 
-      assert.ok(keyedTaskSent.kind === "SENT" && !keyedTaskSent.alreadySent, JSON.stringify(keyedTaskSent));
+      assert.ok(keyedTaskSent.kind === "SENT", JSON.stringify(keyedTaskSent));
 
       if (keyedTaskSent.kind !== "SENT") {
         return;
@@ -677,8 +677,7 @@ test("ret_01_short_classes_drop_keyed_replay_pinned_projects_and_a_forever_class
 
       // guarantee: S9
       assert.ok(
-        replay.kind === "STARTED"
-        && replay.alreadyStarted
+        replay.kind === "ALREADY_STARTED"
         && invariants.isSameId(replay.run.id, keyedRun.id),
         JSON.stringify(replay),
       );
@@ -692,8 +691,7 @@ test("ret_01_short_classes_drop_keyed_replay_pinned_projects_and_a_forever_class
 
       // guarantee: S9
       assert.ok(
-        taskReplay.kind === "SENT"
-        && taskReplay.alreadySent
+        taskReplay.kind === "ALREADY_SENT"
         && invariants.isSameId(taskReplay.run.id, keyedTaskRun.id),
         `the keyed task send did not replay: ${JSON.stringify(taskReplay)}`,
       );

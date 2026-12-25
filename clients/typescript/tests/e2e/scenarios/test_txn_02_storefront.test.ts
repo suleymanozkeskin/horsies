@@ -319,7 +319,6 @@ describe("TXN-02 the storefront on its own database", () => {
               `${held.cartId}: the fresh relay applied it`,
             );
 
-            assert.equal(answer.alreadyStarted, false, JSON.stringify(answer));
             assert.ok(
               invariants.isSameId(answer.run.id, held.started.run.id),
               `${held.cartId}: ${JSON.stringify(answer)}`,
@@ -342,7 +341,6 @@ describe("TXN-02 the storefront on its own database", () => {
           for (const cart of carts) {
             const started = await startedAnswerOf(app, cart.started.call, `${cart.cartId}: checkout start applied`);
 
-            assert.equal(started.alreadyStarted, false, JSON.stringify(started));
             assert.ok(
               invariants.isSameId(started.run.id, cart.started.run.id),
               `${cart.cartId}: ${JSON.stringify(started)}`,
@@ -350,7 +348,6 @@ describe("TXN-02 the storefront on its own database", () => {
 
             const sent = await sentAnswerOf(app, cart.sent.call, `${cart.cartId}: email send applied`);
 
-            assert.equal(sent.alreadySent, false, JSON.stringify(sent));
             assert.ok(
               invariants.isSameId(sent.run.id, cart.sent.run.id),
               `${cart.cartId}: ${JSON.stringify(sent)}`,

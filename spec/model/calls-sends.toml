@@ -704,7 +704,7 @@ capability = ["SND-16"]
 surfaces = ["task"]
 name = "parse_lost_send"
 family = "work_or_fail"
-inputs = [{ name = "text", type = "text", bound = "a to_text() of a MaybeSent of this task" }]
+inputs = [{ name = "text", type = "text", bound = "a to_text() of a MaybeSent of this task, of a send with no key" }]
 outcomes = ["Ok", { name = "Err", reasons = ["InvalidCall"] }]
 codes = ["parse_lost"]
 
@@ -714,7 +714,7 @@ capability = ["SND-16"]
 surfaces = ["durable_function", "graph"]
 name = "parse_lost_start"
 family = "work_or_fail"
-inputs = [{ name = "text", type = "text", bound = "a to_text() of a MaybeStarted of this workflow" }]
+inputs = [{ name = "text", type = "text", bound = "a to_text() of a MaybeStarted of this workflow, of a start with no key" }]
 outcomes = ["Ok", { name = "Err", reasons = ["InvalidCall"] }]
 codes = ["parse_lost"]
 

@@ -203,47 +203,44 @@ describe("FLT-08 lost replies", () => {
         rt.loseNextReply("START");
         const quick = await app.start(prog.quick, { label: "quick" });
 
-        assert.equal(quick.kind, "STARTED", JSON.stringify(quick));
+        // guarantee: D19p
+        assert.equal(quick.kind, "STARTED", `a repaired start names an earlier start: ${JSON.stringify(quick)}`);
 
         if (quick.kind !== "STARTED") {
           throw new Error(JSON.stringify(quick));
         }
 
-        // guarantee: D19p
-        assert.equal(quick.alreadyStarted, false, `a repaired start names an earlier start: ${JSON.stringify(quick)}`);
         workflowRuns.push(quick.run);
 
         rt.loseNextReply("START");
         const graph = await app.start(prog.oneNode, { label: "graph" });
 
-        assert.equal(graph.kind, "STARTED", JSON.stringify(graph));
+        // guarantee: D19p
+        assert.equal(graph.kind, "STARTED", `a repaired start of a graph names an earlier start: ${JSON.stringify(graph)}`);
 
         if (graph.kind !== "STARTED") {
           throw new Error(JSON.stringify(graph));
         }
 
-        // guarantee: D19p
-        assert.equal(graph.alreadyStarted, false, `a repaired start of a graph names an earlier start: ${JSON.stringify(graph)}`);
         workflowRuns.push(graph.run);
 
         rt.loseNextReply("START");
         const startKey = H.Once.forever("flt08-start-keyed");
         const startedKeyed = await app.startKeyed(prog.quick, { label: "quick-keyed" }, { key: startKey });
 
-        assert.equal(startedKeyed.kind, "STARTED", JSON.stringify(startedKeyed));
+        // guarantee: D19p
+        assert.equal(startedKeyed.kind, "STARTED", `a repaired keyed start names an earlier start: ${JSON.stringify(startedKeyed)}`);
 
         if (startedKeyed.kind !== "STARTED") {
           throw new Error(JSON.stringify(startedKeyed));
         }
 
-        // guarantee: D19p
-        assert.equal(startedKeyed.alreadyStarted, false, `a repaired keyed start names an earlier start: ${JSON.stringify(startedKeyed)}`);
 
         // The same keyed start made later is another call: it names the run of the earlier one.
         const later = await app.startKeyed(prog.quick, { label: "quick-keyed" }, { key: startKey });
 
         assert.ok(
-          later.kind === "STARTED" && later.alreadyStarted && invariants.isSameId(later.run.id, startedKeyed.run.id),
+          later.kind === "ALREADY_STARTED" && invariants.isSameId(later.run.id, startedKeyed.run.id),
           JSON.stringify(later),
         );
         workflowRuns.push(startedKeyed.run);
@@ -263,8 +260,8 @@ describe("FLT-08 lost replies", () => {
 
         // guarantee: D19p
         assert.deepEqual(
-          startedBatch.answers.map((answer) => answer.alreadyStarted),
-          [false, false],
+          startedBatch.answers.map((answer) => answer.kind),
+          ["STARTED", "STARTED"],
           `a repaired batch names earlier starts: ${JSON.stringify(startedBatch)}`,
         );
         workflowRuns.push(...startedBatch.answers.map((answer) => answer.run));
@@ -387,9 +384,8 @@ describe("FLT-08 lost replies", () => {
         assert.equal(lostKeyed.reason.retry, "SAME_CALL_AGAIN", JSON.stringify(lostKeyed));
         const keyedAgain = await app.sendKeyed(prog.echo, { label: "m-keyed" }, { key });
 
-        assert.equal(keyedAgain.kind, "SENT", JSON.stringify(keyedAgain));
-
-        if (keyedAgain.kind !== "SENT") {
+        // A reply lost before the commit made no run, one lost after it did.
+        if (keyedAgain.kind !== "SENT" && keyedAgain.kind !== "ALREADY_SENT") {
           throw new Error(JSON.stringify(keyedAgain));
         }
 
@@ -466,9 +462,8 @@ describe("FLT-08 lost replies", () => {
 
         const keyedStartAgain = await app.startKeyed(prog.quick, { label: "m-quick-keyed" }, { key: startKey });
 
-        assert.equal(keyedStartAgain.kind, "STARTED", JSON.stringify(keyedStartAgain));
-
-        if (keyedStartAgain.kind !== "STARTED") {
+        // A reply lost before the commit made no run, one lost after it did.
+        if (keyedStartAgain.kind !== "STARTED" && keyedStartAgain.kind !== "ALREADY_STARTED") {
           throw new Error(JSON.stringify(keyedStartAgain));
         }
 

@@ -29,22 +29,6 @@ const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const BOUND: Duration = Duration::from_secs(90);
 const APPEARS: Duration = Duration::from_millis(250);
 
-/// The run of one item of a keyed batch, whoever made it.
-fn sent_run<R>(item: &KeyedBatchItemSent<R>) -> &R {
-    match item {
-        KeyedBatchItemSent::Sent(sent) => &sent.run,
-        KeyedBatchItemSent::AlreadySent(already) => &already.run,
-    }
-}
-
-/// The run of one item of a keyed start batch, whoever made it.
-fn started_run<R>(item: &KeyedBatchItemStarted<R>) -> &R {
-    match item {
-        KeyedBatchItemStarted::Started(started) => &started.run,
-        KeyedBatchItemStarted::AlreadyStarted(already) => &already.run,
-    }
-}
-
 async fn task_done<E>(
     app: &Client,
     run: &horsies::TaskRunRef<Label, Done, E>,
@@ -119,7 +103,7 @@ async fn adp_24_batches_keyed_reruns_feed_position_and_registered_workflow() {
     let batch_runs: Vec<_> = batch
         .answers
         .iter()
-        .map(|answer| sent_run(answer).clone())
+        .map(|answer| answer.run().clone())
         .collect();
     assert_ne!(batch_runs[0].id(), batch_runs[1].id(), "{batch_runs:?}");
     let replay = app
@@ -141,7 +125,7 @@ async fn adp_24_batches_keyed_reruns_feed_position_and_registered_workflow() {
         replay
             .answers
             .iter()
-            .map(|answer| sent_run(answer).id().clone())
+            .map(|answer| answer.run().id().clone())
             .collect::<Vec<_>>(),
         batch_runs
             .iter()
@@ -251,7 +235,7 @@ async fn adp_24_batches_keyed_reruns_feed_position_and_registered_workflow() {
     let keyed_runs: Vec<_> = start_keyed
         .answers
         .iter()
-        .map(|answer| started_run(answer).clone())
+        .map(|answer| answer.run().clone())
         .collect();
     let start_replay = app
         .start_batch_keyed(vec![
@@ -274,7 +258,7 @@ async fn adp_24_batches_keyed_reruns_feed_position_and_registered_workflow() {
         start_replay
             .answers
             .iter()
-            .map(|answer| started_run(answer).id().clone())
+            .map(|answer| answer.run().id().clone())
             .collect::<Vec<_>>(),
         keyed_runs
             .iter()
@@ -478,7 +462,7 @@ async fn adp_24_a_key_conflict_in_a_keyed_batch_answers_batch_item_key_conflict(
     // guarantee: S5
     assert_eq!(
         conflict.existing,
-        RunId::Task(sent_run(&first.answers[0]).id().clone()),
+        RunId::Task(first.answers[0].run().id().clone()),
         "{conflict:?}"
     );
 
@@ -510,7 +494,7 @@ async fn adp_24_a_key_conflict_in_a_keyed_batch_answers_batch_item_key_conflict(
     // guarantee: S5
     assert_eq!(
         start_conflict.existing,
-        RunId::Workflow(started_run(&first_start.answers[0]).id().clone()),
+        RunId::Workflow(first_start.answers[0].run().id().clone()),
         "{start_conflict:?}"
     );
 

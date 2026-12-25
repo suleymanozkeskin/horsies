@@ -550,7 +550,6 @@ describe("caller transactions on a live worker", () => {
                 const answer = asOutcome(await answerOf(() => app.heldAnswer(outcome["call"]), `heldAnswer of ${label}`));
 
                 assert.equal(answer.kind, "SENT");
-                assert.equal(answer["alreadySent"], false);
                 assert.equal(answer["run"].id.toText(), run.id.toText());
                 assert.equal(answer["run"].taskName, TX_EFFECT.name);
                 run = answer["run"];
@@ -600,13 +599,11 @@ describe("caller transactions on a live worker", () => {
       const firstAnswer = asOutcome(await answerOf(() => app.heldAnswer(first["call"]), "first call"));
 
       assert.equal(firstAnswer.kind, "SENT");
-      assert.equal(firstAnswer["alreadySent"], false);
 
       const second = asOutcome(await inTransaction(app, "horsies", true, call));
       const secondAnswer = asOutcome(await answerOf(() => app.heldAnswer(second["call"]), "second call"));
 
-      assert.equal(secondAnswer.kind, "SENT");
-      assert.equal(secondAnswer["alreadySent"], true);
+      assert.equal(secondAnswer.kind, "ALREADY_SENT");
       assert.equal(secondAnswer["run"].id.toText(), firstAnswer["run"].id.toText());
       await app.wait(firstAnswer["run"], { maxWait: RUN_WAIT });
       assert.equal(markers(label).length, 1);
@@ -719,7 +716,7 @@ describe("caller transactions on a live worker", () => {
 
               const answer = asOutcome(await answerOf(() => app.heldAnswer(outcome["call"]), `heldAnswer of ${base}`));
 
-              assert.equal(answer.kind, "BATCH_SENT");
+              assert.equal(answer.kind, keyed ? "KEYED_BATCH_SENT" : "BATCH_SENT");
               assert.deepEqual(
                 answer["answers"].map((sent: { readonly run: { readonly id: { readonly toText: () => string } } }) =>
                   sent.run.id.toText(),
@@ -787,7 +784,6 @@ describe("caller transactions on a live worker", () => {
                 const answer = asOutcome(await answerOf(() => app.heldAnswer(held["call"]), `heldAnswer of ${label}`));
 
                 assert.equal(answer.kind, "STARTED");
-                assert.equal(answer["alreadyStarted"], false);
                 assert.equal(answer["run"].id.toText(), held["run"].id.toText());
                 assert.equal(answer["run"].form, graph ? "GRAPH" : "DURABLE_FUNCTION");
                 assert.equal(answer["run"].workflowName, graph ? TX_GRAPH.name : TX_FLOW.name);
@@ -845,7 +841,7 @@ describe("caller transactions on a live worker", () => {
             if (commit) {
               const answer = asOutcome(await answerOf(() => app.heldAnswer(held["call"]), `heldAnswer of ${base}`));
 
-              assert.equal(answer.kind, "BATCH_STARTED");
+              assert.equal(answer.kind, keyed ? "KEYED_BATCH_STARTED" : "BATCH_STARTED");
 
               for (const [index, started] of answer["answers"].entries()) {
                 await app.wait(started.run, { maxWait: RUN_WAIT });
@@ -997,7 +993,6 @@ describe("caller transactions on a live worker", () => {
                   const answer = asOutcome(await answerOf(() => app.heldAnswer(outcome["call"]), `heldAnswer of ${label}`));
 
                   assert.equal(answer.kind, "RERUN");
-                  assert.equal(answer["alreadyRerun"], false);
                   assert.equal(answer["run"].id.toText(), newRun.id.toText());
                   newRun = answer["run"];
                 }
@@ -1059,7 +1054,6 @@ describe("caller transactions on a live worker", () => {
         const answer = asOutcome(await answerOf(() => app.heldAnswer(outcome["call"]), `heldAnswer of ${label}`));
 
         assert.equal(answer.kind, "RERUN");
-        assert.equal(answer["alreadyRerun"], false);
         assert.equal(answer["run"].id.toText(), newRun.id.toText());
 
         const rows = workflow
@@ -1277,7 +1271,6 @@ describe("a held call committed while no worker runs", () => {
           }
 
           assert.equal(answer.kind, "STARTED");
-          assert.equal(answer["alreadyStarted"], false);
           assert.equal(answer["run"].id.toText(), held["run"].id.toText());
 
           const done = asOutcome(await app.wait(answer["run"], { maxWait: RUN_WAIT }));

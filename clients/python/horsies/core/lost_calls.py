@@ -89,12 +89,16 @@ def _lost_reply(call: CallName) -> LostReply[Any]:
 
 
 def _read_text(text: str) -> tuple[_core.LostCallName, _LostRuns] | InvalidCall[ParseInvalid]:
-    """The call that a lost-call text names and the runs of that call, or the refusal of the text."""
+    """The call that a lost-call text names and the runs of that call, or the refusal of the text. The text of a call
+    with a key is refused: `app.repeat` takes a call with no key."""
     try:
         subtag = _core.lost_call_subtag(text)
+        key = _core.lost_call_key(text)
         runs = _core.lost_call_runs(text)
     except ValueError as err:
         return stored_text_refusal(err)
+    if key == 'KEYED':
+        return _another_kind(f'the text is of a {subtag} call with a key: the same call again repairs it')
     return subtag, runs
 
 

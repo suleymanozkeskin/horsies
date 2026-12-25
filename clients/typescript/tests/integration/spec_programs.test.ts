@@ -185,7 +185,6 @@ describe("frozen v10 programs on the test runtime", () => {
         const first = await rt.app.sendKeyed(tasksMod.generateReport, input1, { key: key1 });
 
         assert.equal(first.kind, "SENT", `expected SENT, got ${first.kind}`);
-        assert.equal(first.alreadySent, false);
         await driveUntilIdle(rt);
 
         const firstResult = await rt.app.wait(first.run, { maxWait: WAIT });
@@ -195,8 +194,7 @@ describe("frozen v10 programs on the test runtime", () => {
 
         const duplicate = await rt.app.sendKeyed(tasksMod.generateReport, input1, { key: key1 });
 
-        assert.equal(duplicate.kind, "SENT");
-        assert.equal(duplicate.alreadySent, true);
+        assert.equal(duplicate.kind, "ALREADY_SENT");
         assert.equal(duplicate.run.id.toText(), first.run.id.toText());
 
         const conflict = await rt.app.sendKeyed(tasksMod.generateReport, { reportId: "r-1", format: "CSV" }, { key: key1 });

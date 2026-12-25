@@ -18,7 +18,7 @@ use horsies::{
 };
 use horsies_core::text_forms::{TaskRunIdText, TextFormError};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::postgres::PgPoolOptions;
 use tokio_postgres::NoTls;
 use uuid::Uuid;
@@ -1828,20 +1828,8 @@ fn with_application_name(url: &str, app_name: &str) -> String {
 }
 
 fn parse_send_in_tx(args: &[String]) -> Result<TxRequest, String> {
-    let [
-        driver,
-        db_url,
-        app_name,
-        task_kind,
-        order_key,
-        on_conflict,
-        idem_key,
-        label,
-        run_id,
-        marker,
-        gate,
-        wait,
-    ] = args
+    let [driver, db_url, app_name, task_kind, order_key, on_conflict, idem_key, label, run_id, marker, gate, wait] =
+        args
     else {
         return Err(format!("send-in-tx takes 12 arguments, got {}", args.len()));
     };
@@ -1859,19 +1847,8 @@ fn parse_send_in_tx(args: &[String]) -> Result<TxRequest, String> {
 }
 
 fn parse_rerun_in_tx(args: &[String]) -> Result<TxRequest, String> {
-    let [
-        driver,
-        db_url,
-        app_name,
-        source_raw,
-        order_key,
-        on_conflict,
-        idem_key,
-        run_id,
-        marker,
-        gate,
-        wait,
-    ] = args
+    let [driver, db_url, app_name, source_raw, order_key, on_conflict, idem_key, run_id, marker, gate, wait] =
+        args
     else {
         return Err(format!(
             "rerun-in-tx takes 11 arguments, got {}",
@@ -2261,15 +2238,9 @@ pub async fn run_ctl(client: &Client, args: &[String]) -> Result<Value, String> 
                 "task_ids": send_l3_start(client, run_id, prefix, count, sleep_ms).await?
             }))
         }
-        [
-            cmd,
-            run_id,
-            ready_name,
-            gate_name,
-            prefix,
-            count_raw,
-            sleep_raw,
-        ] if cmd == "send-l3-start-gated" => {
+        [cmd, run_id, ready_name, gate_name, prefix, count_raw, sleep_raw]
+            if cmd == "send-l3-start-gated" =>
+        {
             let count = parse_count(count_raw)?;
             let sleep_ms: u64 = sleep_raw
                 .parse()

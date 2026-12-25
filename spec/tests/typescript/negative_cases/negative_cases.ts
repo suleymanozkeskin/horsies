@@ -255,7 +255,7 @@ export async function appCalls(
     const held = await tx.afterCommit.startKeyed(order, ORDER, { key: Once("k", { keep: Duration.days(1) }) });
     if (held.kind === "START_HELD") {
       // @ts-expect-error NEG 54: a held start does not know if its key named an earlier run; `heldAnswer` knows.
-      void held.alreadyStarted;
+      void (held.kind === "ALREADY_STARTED");
     }
   });
   void deferred;

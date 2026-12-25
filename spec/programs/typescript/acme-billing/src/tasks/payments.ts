@@ -207,10 +207,9 @@ export const sweepOverdueInvoicesBody = implement(
       const reminderSent = await attempt.app.sendKeyed(sendInvoiceEmail, reminder, { key });
       switch (reminderSent.kind) {
         case "SENT":
-          if (!reminderSent.alreadySent) {
-            sent += 1;
-          }
+          sent += 1;
           break;
+        case "ALREADY_SENT":
         case "KEY_CONFLICT":
           break; // an earlier sweep sent today's reminder
         case "NOT_SENT":

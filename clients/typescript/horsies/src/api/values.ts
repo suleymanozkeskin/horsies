@@ -77,7 +77,7 @@ export type Deadline = T.Deadline;
 
 /** The key of a keyed call. A key belongs to one definition name: the same text on two tasks or workflows is two keys.
  * While the run of the key is open, and for `keep` (>= 0) after its end (or forever with
- * `Once.forever`), the same request with the key gives that run (`alreadySent`), and another request gives
+ * `Once.forever`), the same request with the key gives that run (`ALREADY_SENT`, `ALREADY_STARTED`), and another request gives
  * `KEY_CONFLICT`. Key text: 1 to 255 bytes. */
 export type Once = T.Once;
 
