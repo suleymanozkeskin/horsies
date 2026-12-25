@@ -134,7 +134,8 @@ pub async fn pass_database_time(app: &Client, span: chrono::Duration, what: &str
 
 /// The fires that follow a pause or a downtime: the newest `catch_up` missed fire times of the first check in one
 /// pass, oldest first, as consecutive fire times; the older ones are skipped and counted in `skipped_before` of
-/// the first fire. A later fire is a regular one, made a step later.
+/// the first fire. A later fire is a regular one: its fire time comes after that pass, but it can follow the pass
+/// at once, when the pass ran just before a fire time.
 pub async fn check_catch_up<W>(
     app: &Client,
     target_ref: fn(WorkflowRunId) -> W,
@@ -151,21 +152,17 @@ pub async fn check_catch_up<W>(
         "{subject}: {} fires after {last_before}, catch-up {catch_up}",
         fires_after.len()
     );
-    let mut made_at: Vec<Timestamp> = Vec::new();
-    for fire in fires_after {
-        let id = match &fire.run_id {
-            horsies::RunId::Workflow(id) => id.clone(),
-            horsies::RunId::Task(id) => panic!("{subject}: a fired run of a task schedule: {id}"),
-        };
-        let target = target_ref(id);
-        let state = app.state(&target).await.expect("the fired run state");
-        made_at.push(state.started_at);
-    }
-    let half = step / 2;
+    let first_run = match &fires_after[0].run_id {
+        horsies::RunId::Workflow(id) => id.clone(),
+        horsies::RunId::Task(id) => panic!("{subject}: a fired run of a task schedule: {id}"),
+    };
+    let first = app
+        .state(&target_ref(first_run))
+        .await
+        .expect("the state of the first fired run");
     let block_len = fires_after
         .iter()
-        .zip(&made_at)
-        .filter(|(_, at)| **at - made_at[0] < half)
+        .filter(|fire| fire.fire_time <= first.started_at)
         .count();
     assert_eq!(
         block_len, catch_up,

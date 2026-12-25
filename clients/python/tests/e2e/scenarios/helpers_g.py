@@ -175,16 +175,15 @@ async def check_catch_up[In, T, E](
 ) -> None:
     """The fires that follow a pause or a downtime. The scheduler makes the newest `catch_up` due fire times of its
     check in one pass, oldest first, as consecutive fire times; the older due fire times are skipped and counted in
-    `skipped_before` of the first fire. A later fire is a regular one, made a step later. `fires_after` are the fires of
+    `skipped_before` of the first fire. A later fire is a regular one: its fire time comes after that pass, but it can
+    follow the pass at once, when the pass ran just before a fire time. `fires_after` are the fires of
     the workflow `target` with a fire time after `last_before`, oldest first."""
     assert len(fires_after) >= catch_up, f'{subject}: {len(fires_after)} fires after {last_before}, catch-up {catch_up}'
-    made_at: list[datetime] = []
-    for fire in fires_after:
-        assert isinstance(fire.run_id, horsies.WorkflowRunId), fire
-        state = await app.state(target.ref(fire.run_id))
-        assert isinstance(state, horsies.Found), state
-        made_at.append(state.value.started_at)
-    block = [fire for fire, at in zip(fires_after, made_at, strict=True) if at - made_at[0] < step / 2]
+    first_run = fires_after[0].run_id
+    assert isinstance(first_run, horsies.WorkflowRunId), fires_after[0]
+    first = await app.state(target.ref(first_run))
+    assert isinstance(first, horsies.Found), first
+    block = [fire for fire in fires_after if fire.fire_time <= first.value.started_at]
     assert len(block) == catch_up, f'{subject}: {len(block)} fires made in the first pass, catch-up {catch_up}: {fires_after}'
     times = [fire.fire_time for fire in block]
     assert all(later - earlier == step for earlier, later in zip(times, times[1:], strict=False)), (

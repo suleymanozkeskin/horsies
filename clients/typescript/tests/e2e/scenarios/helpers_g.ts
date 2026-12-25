@@ -155,28 +155,21 @@ export async function checkCatchUp(
     firesAfter.length >= catchUp,
     `${subject}: ${String(firesAfter.length)} fires after ${lastBefore.toJSON()}, catch-up ${String(catchUp)}`,
   );
-  const madeAt: H.Instant[] = [];
+  const firstFire = firesAfter[0];
 
-  for (const fire of firesAfter) {
-    const state = await app.state(target.ref(fire.runId as H.WorkflowRunId));
+  assert.ok(firstFire !== undefined, `${subject}: no fires after ${lastBefore.toJSON()}`);
+  const first = await app.state(target.ref(firstFire.runId as H.WorkflowRunId));
 
-    assert.equal(state.kind, "FOUND", JSON.stringify(state));
-
-    if (state.kind !== "FOUND") {
-      throw new Error(JSON.stringify(state));
-    }
-
-    madeAt.push(state.value.startedAt);
+  if (first.kind !== "FOUND") {
+    throw new Error(`${subject}: the first run was not found: ${JSON.stringify(first)}`);
   }
 
-  const stepMs = durationMs(step);
-  const stepMicros = stepMs * 1_000;
-  const firstAt = madeAt[0];
+  const firstMicros = microsOf(first.value.startedAt);
+  const stepMicros = durationMs(step) * 1_000;
 
-  assert.ok(firstAt !== undefined, `${subject}: no fires after ${lastBefore.toJSON()}`);
-  const firstMicros = microsOf(firstAt);
-  const madeMicros = madeAt.map((at) => microsOf(at));
-  const block = firesAfter.filter((_fire, index) => (madeMicros[index] ?? 0) - firstMicros < stepMicros / 2);
+  // The catch-up makes only fire times that had passed at its pass. A regular fire can follow at once, when the pass ran
+  // just before a fire time.
+  const block = firesAfter.filter((fire) => microsOf(fire.fireTime) <= firstMicros);
 
   assert.equal(
     block.length,
@@ -193,7 +186,7 @@ export async function checkCatchUp(
     assert.equal(
       microsOf(later) - microsOf(earlier),
       stepMicros,
-      `${subject}: the catch-up fire times ${JSON.stringify(times)} are not consecutive by ${String(stepMs / 1000)} s`,
+      `${subject}: the catch-up fire times ${JSON.stringify(times)} are not consecutive by ${String(stepMicros / 1_000_000)} s`,
     );
   }
 
