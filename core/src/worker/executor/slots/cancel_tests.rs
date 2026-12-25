@@ -934,6 +934,36 @@ async fn a_neighbour_that_outlasts_the_drain_of_a_stuck_cancelled_run_is_killed_
     stop_shared(pool, spawner).await;
 }
 
+/// A thread body that hangs after its cancel: the child reports the deadline
+/// after `cancel_fired`, and the slot kills the child. The run ends stuck, with
+/// the stop request on it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancelled_thread_run_past_its_deadline_ends_with_the_kill_of_its_child() {
+    let hangs = task(1, ExecutionMode::SharedThread);
+    let run = run_ref(&hangs, 1);
+    let reports = on_cancel(&[cancel_fired(run), ChildFrame::DeadlineFired(run)]);
+    let script = format!(
+        "{}{}",
+        boot(&shared_thread_init(2)),
+        act_on_runs(&[(&hangs, format!("{reports}sleep 60"))], 1)
+    );
+    let spawner = Spawner::start().unwrap();
+    let live = LiveDispatches::default();
+    let (pool, _board) = shared_pool(&spawner, ExecutionMode::SharedThread, 2, &script, &live);
+
+    let receiver = submit_shared(&pool, &hangs, work_of(ExecutionMode::SharedThread));
+    route_cancel_when_held(&live, &hangs).await;
+
+    let end = answer_of(receiver).await;
+    let (_exit, occupant) = exit_of(&end, &hangs);
+    assert!(
+        occupant.is_stuck && occupant.is_stop_requested,
+        "{occupant:?}"
+    );
+    assert_eq!(seat_end_of(&end, &hangs), SeatEndCode::StuckChildKilled);
+    stop_shared(pool, spawner).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_closed_live_dispatches_refuses_the_task_at_its_child() {
     use crate::worker::runner_beats::{ChildKillHook, ChildKillOutcome, SelfStopReason};
