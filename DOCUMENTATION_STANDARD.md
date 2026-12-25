@@ -219,7 +219,7 @@ DOCUMENTATION_STANDARD.md   # This file, for contributors
 
 ## Python Code Blocks Are Type-Checked
 
-A checker type-checks every `python` block of the site pages (`website/src/content/docs`) and of the agent skill files (`clients/python/horsies/.agents/skills`).
+A checker type-checks every `python` block of the site pages (`website/src/content/docs`) and of the agent skill files (`clients/python/horsies/.agents/skills`) with pyright in strict mode.
 
 - The blocks of one page share names: a block can use the names that the blocks above it define.
 - A fence with `title="name.py"` appends the block to the file `name.py` of the page. Blocks with no title go to one file in page order.
@@ -230,7 +230,7 @@ A checker type-checks every `python` block of the site pages (`website/src/conte
 - `check: run NAME` is for skill files. The block is chained as with no marker. The test `clients/python/tests/integration/test_skill_examples.py` runs the async function `NAME` of the block on the test runtime.
 - `check: skip KIND -- reason` leaves the block unchecked. `KIND` and the reason are required:
   - `elided`: the block shortens on purpose (pseudo-code, a signature, a deliberate wrong form).
-  - `partial`: the block is correct but needs context that the page does not show.
+  - `partial`: the block is correct but needs context that the page does not show, or a package that the project does not use.
   - `defect`: the block is wrong for the current API. Fix it. A `defect` skip is a known error, not a final state.
 - A block that does not parse needs `skip`. Never use `elided` or `partial` for a block that is wrong for the current API.
 - Run the check of the pages from `clients/python`: `.venv/bin/python -m tests.docs_examples.check`. Add `--repository ROOT` to read another checkout.

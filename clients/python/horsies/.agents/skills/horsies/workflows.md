@@ -311,8 +311,6 @@ async def start_and_approve(app: AsyncHorsies) -> int:
 
 <!-- check: run run_workflow_example -->
 ```python
-import os
-
 from horsies import Definitions, Replied, Signaled, TestRuntime
 
 
