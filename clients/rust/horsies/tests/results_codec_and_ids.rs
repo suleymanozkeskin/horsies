@@ -195,7 +195,7 @@ fn held_call_and_lost_send_parse_refuse_corrupt_text() {
 
 #[test]
 fn a_held_call_text_above_its_bound_is_refused_as_malformed_with_its_size() {
-    let kind = TextFormKind::AnyHeldCall;
+    let kind = TextFormKind::DeferredCall;
     let size = kind.max_bytes() + 1;
     let refused = filled(kind, size)
         .parse::<AnyHeldCall>()
