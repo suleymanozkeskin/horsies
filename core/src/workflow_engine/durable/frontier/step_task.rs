@@ -103,6 +103,8 @@ impl DurableContext {
         req: &DurableTaskRequest,
         deadline: WorkDeadline,
     ) -> Result<RegisteredStepTask, DurableBodyError> {
+        let target = DetailTarget::task(&req.task_name);
+        req.candidates.require(step_seq, &req.task_name, target)?;
         let meta = &LOOKUP_TASK_DISPATCH_META;
         let lookup = meta.bind().value(&req.task_name).finish();
         let rows = query_in(tx, self.log, &lookup, deadline).await?;

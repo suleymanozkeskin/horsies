@@ -231,7 +231,7 @@ pub(crate) const EXPECTED_REFUSAL_CODES: [&str; 215] = [
 ];
 
 /// The members of the v9 `CheckProblemCode`, in the order of the stub.
-pub(crate) const EXPECTED_CHECK_PROBLEM_CODES: [&str; 165] = [
+pub(crate) const EXPECTED_CHECK_PROBLEM_CODES: [&str; 166] = [
     "NODE_ID_REPEATED",
     "NODE_ID_INVALID",
     "NODE_INPUT_TYPE_MISMATCH",
@@ -301,6 +301,7 @@ pub(crate) const EXPECTED_CHECK_PROBLEM_CODES: [&str; 165] = [
     "SLEEP_LONGER_THAN_DEADLINE",
     "EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT",
     "NODE_DEFINITION_NOT_IN_DEFINITIONS",
+    "NODE_DEFINITION_NOT_IN_CANDIDATES",
     "GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR",
     "CHILD_NESTING_CANNOT_END",
     "RUN_LIMIT_SCOPE_INVALID",

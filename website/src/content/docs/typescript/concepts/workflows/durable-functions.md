@@ -235,26 +235,37 @@ declared error OUT_OF_STOCK for xylophone
 
 ## Declare Wait Targets
 
-The wait edges of a durable function version are the tasks and child workflows that its body names at step and child call sites, plus the targets declared in `waitsOn`. `waitsOn: [taskOrWorkflow, ...]` on `defineDurableFunction` (and `defineGraph`) declares possible step or child targets that the body scan cannot name: a call through a helper or a variable, a body the scan cannot read, or a context passed to another function.
+A version of a durable function lists the tasks and child workflows that its runs can start. These are its wait edges. The list holds:
+
+- the target that each step and child call of the body names;
+- the definitions in `among` of each call;
+- the definitions in `waitsOn` of `defineDurableFunction`.
+
+`horsies check` and `Horsies.create` read the source of the body for this list.
+
+**A call that picks its target at run time lists its candidates in `among`.** Each step and child call takes it: `ctx.runStep(picked, order, { among: [chargeCard, refundCard] })`. Write the list at the call, by name. The check cannot read a list that a variable holds.
+
+- With no `among`, a call with a variable of the body or with an expression is refused with `WAIT_TARGETS_NOT_DECLARED`. A `waitsOn` does not replace the list of the call.
+- When the code picks a definition outside the list, the run is quarantined with `STEP_NOT_IN_DEFINITIONS`, before the step is written. A step that is already recorded is not checked again, so a deploy can change the list.
 
 A call names a definition by the variable, or by the member of an object, that holds it. With `const sendEmail = defineTask({ name: "send_email_v2", ... })`, the call `ctx.runStep(sendEmail, input)` names `send_email_v2`. For this, `horsies check` and `Horsies.create` read the source line of each `defineTask`, `defineDatabaseStepTask`, `defineDurableFunction` and `defineGraph` call. An import with another name (`import { sendEmail as mail }`) and a definition that a function of the program makes are not followed: list them in `waitsOn`. When a source file cannot be read, the check compares the name of the definition: `sendEmail` names `send_email`.
 
-`horsies check` and `Horsies.create` refuse a durable body with an unnameable step or child call, an unreadable body, or a context passed on, when it declares no `waitsOn`, with the problem `WAIT_TARGETS_NOT_DECLARED`. Name every possible target in `waitsOn`, or name each target directly at its call site. The wait edges stay the same when the build adds an unrelated task or workflow, so the next deploy does not refuse the version with `VERSION_DEFINITION_CONFLICT`.
+**`waitsOn: [taskOrWorkflow, ...]` is for calls that the check cannot follow:** a body whose source it cannot read, a context that goes to another function, and a name that it does not follow, as above. The check does not read the helpers of a body. So a body whose calls stand in a helper lists every target in `waitsOn`, also when these calls have an `among`.
 
-`horsies check` does not compare `waitsOn` with the calls of the body. A step to a target outside the list quarantines the run with `STEP_NOT_IN_DEFINITIONS`. For a body with a `waitsOn`, `horsies check` lists each call that the scan cannot name with the finding `WAIT_TARGET_NOT_NAMED`: make sure that the list holds every target of that call. A finding does not refuse the app, and `horsies check` ends with the exit code 1.
+- With no `waitsOn`, `WAIT_TARGETS_NOT_DECLARED` refuses a body that the check cannot read and a context that goes to another function. `STEP_CALL_NOT_IN_DEFINITIONS` refuses a call by a name that the check does not follow.
+- With a `waitsOn`, `horsies check` lists each such place as the finding `WAIT_TARGET_NOT_NAMED`: make sure that the list holds every target of it. A finding does not refuse the app, and `horsies check` ends with the exit code 7.
+
+The wait edges stay the same when the build adds an unrelated task or workflow, so the next deploy does not refuse the version with `VERSION_DEFINITION_CONFLICT`.
 
 A body that reads another run (`ctx.state`, `ctx.published`) or waits on it (`ChangeOf.end`, `ChangeOf.state`, `ChangeOf.published`, `ChangeOf.reply`) lists the definition of that run in `waitsOn`. A child of the run is another run too. `horsies check` refuses such a body with `WAIT_TARGETS_NOT_DECLARED` when `waitsOn` is empty, and when the call writes a definition that `waitsOn` does not list (`ChangeOf.end(chargeCard.ref(runId))`). A ref whose definition the call does not write is checked at run time: a read or a wait of a run whose definition is not listed quarantines the run with `OBSERVED_RUN_NOT_IN_DEFINITIONS`. A read of a published value, or a wait on one, whose name the definition of the run does not register answers `NOT_READ` with the reason `INVALID_CALL` and the code `PUBLISHED_VALUE_NOT_DECLARED`, and the run goes on. The record keeps that answer, also after a deploy that registers the name. A token of another run, of another value or of the other kind of wait answers `TOKEN_OF_ANOTHER_RUN` at once.
 
-<!-- ts-check: skip partial -- shows waitsOn with a step chosen by a helper -->
+<!-- ts-check: skip partial -- shows a step chosen by a helper and its candidates -->
 ```ts
-export const settleOrder = defineDurableFunction({
-  name: "settle_order",
-  version: 1,
-  input: orderInput,
-  output: receipt,
-  execution: "SHARED_ASYNC",
-  deadline: Duration.hours(1),
-  waitsOn: [chargeCard, refundCard],
+implement(settleOrder, async (ctx, order) => {
+  const picked = pickCardTask(order);
+  const settled = await ctx.runStep(picked, order, { among: [chargeCard, refundCard] });
+
+  return settled.kind === "COMPLETED" ? ok({ orderId: order.orderId }) : settled;
 });
 ```
 
@@ -306,7 +317,7 @@ Replay needs a body that makes the same calls in the same order, given the same 
 
 `Horsies.create` and `horsies check` scan the body for direct reads of a clock, randomness, files, the network and the database. A body that calls `Date.now()` is refused with the problem `DURABLE_BODY_READS_CLOCK`. The other codes are `DURABLE_BODY_READS_RANDOMNESS`, `DURABLE_BODY_CALLS_NETWORK`, `DURABLE_BODY_CALLS_DATABASE`, `DURABLE_BODY_READS_ENVIRONMENT`, `DURABLE_BODY_READS_FILE` and `DURABLE_BODY_CONCURRENCY_PRIMITIVE`. The compute of `ctx.record` is scanned too: a call on the context or on horsies gives `RECORD_FUNCTION_CALLS_HORSIES`, and file, network or database work gives `RECORD_FUNCTION_DOES_IO`. A body whose source is not available gives `BODY_SOURCE_NOT_AVAILABLE`, and a body over a bound of the scan gives `BODY_SCAN_BOUND_REACHED`. See [Versions and Patches](#versions-and-patches) for a code change that keeps open runs valid.
 
-The body scan reads only direct calls in the body source. It cannot see a call through helpers, type aliases or renamed imports, and it cannot see a body whose source it cannot read. A step or child call that the scan cannot name needs `waitsOn`; a side effect in a helper that reaches no recorded context call can repeat on every replay.
+The body scan reads only direct calls in the body source. It cannot see a call through helpers, type aliases or renamed imports, and it cannot see a body whose source it cannot read. A body that gives its context to a helper needs `waitsOn`; a side effect in a helper that reaches no recorded context call can repeat on every replay.
 
 ## The Calls of the Context
 

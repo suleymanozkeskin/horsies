@@ -22,7 +22,7 @@ use uuid::Uuid;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::core::defaults::{
     BATCH_ITEM_MAXIMUM, HOOKS_PER_SUBJECT_MAXIMUM, QUEUE_NAME_MAX_BYTES, STOP_STEPS_MAXIMUM,
-    WAIT_MEMBER_MAXIMUM,
+    WAIT_MEMBER_MAXIMUM, WORKFLOW_DEFINITION_LIST_MAXIMUM,
 };
 use crate::core::history::enqueue::{OptionSource, TaskSendItem};
 use crate::host::hosted_steps::{DatabaseStepCall, InlineStepCall, StepTxToken};
@@ -47,20 +47,30 @@ use crate::operations::wire::scalars::{Decimal, Items, KeyTextWire, Text, UserJs
 use crate::workflow_engine::durable::database_step::DatabaseStepConfig;
 use crate::workflow_engine::durable::recorded_calls::DurableSignalOrStartRequest;
 use crate::workflow_engine::durable::{
-    DurableChildRequest, DurableSleepRequest, DurableTaskBatch, DurableTaskBatchItem,
-    DurableTaskRequest, InlineStepConfig,
+    CallCandidates, DurableChildRequest, DurableSleepRequest, DurableTaskBatch,
+    DurableTaskBatchItem, DurableTaskRequest, InlineStepConfig,
 };
 use crate::workflow_engine::signals::SignalSendRequest;
 use crate::workflow_engine::start::{ChildRunDeadline, WorkflowStartItem};
 
 /// The name of a queue.
 pub type QueueText = Text<QUEUE_NAME_MAX_BYTES>;
+/// The names of the definitions that a step or child call can start: at most as
+/// many as a version can list.
+pub type Candidates = Items<NameText, WORKFLOW_DEFINITION_LIST_MAXIMUM>;
 /// The end hooks of a step: the engine checks their count.
 pub type EndHooks = EngineList<HookTargetWire, HOOKS_PER_SUBJECT_MAXIMUM>;
 
 /// The plain inputs of the end hooks of a step.
 fn hook_specs(hooks: EndHooks) -> Vec<crate::broker::registries::HookTargetSpec> {
     hooks.0.into_iter().map(Into::into).collect()
+}
+
+/// The candidates that a call declares.
+fn candidates_of(among: Option<Candidates>) -> CallCandidates {
+    among.map_or(CallCandidates::NotDeclared, |names| {
+        CallCandidates::Among(names.0.into_iter().map(|name| name.0).collect())
+    })
 }
 
 context_record! {
@@ -80,6 +90,9 @@ context_record! {
         limit_key: Option<KeyTextWire> => Input,
         end_hooks: EndHooks => EndHooks,
         deadline: Option<TaskDeadlineWire> => Deadline,
+        /// The names of the definitions that the call can start, as it declares
+        /// them; `null` for a call that declares none.
+        among: Option<Candidates>,
     }
 }
 
@@ -93,6 +106,7 @@ impl From<TaskStepCall> for DurableTaskRequest {
             limit_key_json: call.limit_key.map(|key| key.0),
             end_hooks: hook_specs(call.end_hooks),
             deadline: call.deadline.map(Into::into),
+            candidates: candidates_of(call.among),
         }
     }
 }
@@ -129,6 +143,9 @@ context_record! {
         items: EngineList<StepItemWire, BATCH_ITEM_MAXIMUM> => Items,
         /// The items of the same list that the client gives in later calls.
         items_after: Count => Items,
+        /// The names of the definitions that the call can start, as it declares
+        /// them; `null` for a call that declares none.
+        among: Option<Candidates>,
     }
 }
 
@@ -138,6 +155,7 @@ impl From<StartStepsCall> for DurableTaskBatch {
             task_name: call.task_name.0,
             items: call.items.0.into_iter().map(Into::into).collect(),
             items_after: call.items_after.0,
+            candidates: candidates_of(call.among),
         }
     }
 }
@@ -166,6 +184,9 @@ context_record! {
         plain_input: UserJson => Input,
         config: InlineConfigWire,
         end_hooks: EndHooks => EndHooks,
+        /// The names of the definitions that the call can start, as it declares
+        /// them; `null` for a call that declares none.
+        among: Option<Candidates>,
     }
 }
 
@@ -178,6 +199,7 @@ impl From<InlineStepCallWire> for InlineStepCall {
                 retry: call.config.retry.into(),
                 attempt_timeout: call.config.attempt_timeout.map(|timeout| timeout.0),
                 stored_value_limit: call.config.stored_value_limit.0,
+                candidates: candidates_of(call.among),
             },
             end_hooks: hook_specs(call.end_hooks),
         }
@@ -201,6 +223,9 @@ context_record! {
         plain_input: UserJson => Input,
         config: DatabaseConfigWire,
         end_hooks: EndHooks => EndHooks,
+        /// The names of the definitions that the call can start, as it declares
+        /// them; `null` for a call that declares none.
+        among: Option<Candidates>,
     }
 }
 
@@ -213,6 +238,7 @@ impl From<DatabaseStepCallWire> for DatabaseStepCall {
                 retry: call.config.retry.into(),
                 step_timeout: call.config.step_timeout.map(|timeout| timeout.0),
                 stored_value_limit: call.config.stored_value_limit.0,
+                candidates: candidates_of(call.among),
             },
             end_hooks: hook_specs(call.end_hooks),
         }
@@ -269,6 +295,9 @@ context_record! {
         limit_key: Option<KeyTextWire> => Input,
         end_hooks: EndHooks => EndHooks,
         deadline: Option<ChildDeadlineWire> => Deadline,
+        /// The names of the definitions that the call can start, as it declares
+        /// them; `null` for a call that declares none.
+        among: Option<Candidates>,
     }
 }
 
@@ -285,6 +314,7 @@ impl From<ChildCall> for DurableChildRequest {
             deadline: call
                 .deadline
                 .map_or(ChildRunDeadline::OfVersion, Into::into),
+            candidates: candidates_of(call.among),
         }
     }
 }
