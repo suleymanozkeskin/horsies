@@ -10,7 +10,6 @@ use horsies::{
     RegisterOutcome, RunEndKind, RunFilter, RunSummary, SendOutcome, SignalOutcome, StepFacts,
     StepKind, StepRun, StepStateCode, TaskRunEvent, TaskRunId, Timestamp, UnregisterOutcome,
     VersionMoveOutcome, WaitAnswer, WaitError, WorkflowRef, WorkflowRunEvent, WorkflowRunId,
-    WorkflowRunStateCode,
 };
 use horsies_e2e::flt_helpers::start_run;
 use horsies_e2e::harness::{
@@ -221,7 +220,8 @@ async fn pack_task_runs(
     runs
 }
 
-async fn listed(app: &Client, filter: RunFilter, page_size: u32) -> Vec<RunSummary> {
+async fn listed(app: &Client, filter: impl Into<RunFilter>, page_size: u32) -> Vec<RunSummary> {
+    let filter = filter.into();
     let mut rows = Vec::new();
     let mut after = None;
     for _ in 0..invariants::PAGE_BOUND {
@@ -438,8 +438,18 @@ async fn scenario(_mode: Mode) {
     wait_body_keys(&url, "pack", &["o2:d", "o2:e"], 1).await;
     let mut live_packs: Vec<Vec<TaskRunId>> = Vec::new();
     for filter in [
-        RunFilter::live_task_runs(),
-        RunFilter::live_task_runs().definition(fulfilment::pack_item_definition()),
+        RunFilter::open_task_runs().states(&[
+            horsies::TaskRunOpenCode::Claimed,
+            horsies::TaskRunOpenCode::Running,
+            horsies::TaskRunOpenCode::Cancelling,
+        ]),
+        RunFilter::open_task_runs()
+            .states(&[
+                horsies::TaskRunOpenCode::Claimed,
+                horsies::TaskRunOpenCode::Running,
+                horsies::TaskRunOpenCode::Cancelling,
+            ])
+            .definition(fulfilment::pack_item_definition()),
     ] {
         live_packs.push(task_row_ids(
             &listed(&app, filter, invariants::PAGE_SIZE).await,
@@ -447,7 +457,13 @@ async fn scenario(_mode: Mode) {
     }
     let other = listed(
         &app,
-        RunFilter::live_task_runs().name("cmp01_seal_box"),
+        RunFilter::open_task_runs()
+            .states(&[
+                horsies::TaskRunOpenCode::Claimed,
+                horsies::TaskRunOpenCode::Running,
+                horsies::TaskRunOpenCode::Cancelling,
+            ])
+            .name("cmp01_seal_box"),
         invariants::PAGE_SIZE,
     )
     .await;
@@ -761,7 +777,12 @@ async fn scenario(_mode: Mode) {
         assert_eq!(end.recorded, end.other_steps, "feed recorded steps");
     }
 
-    let every = listed(&app, RunFilter::workflow_runs(), 2).await;
+    let every = listed(
+        &app,
+        RunFilter::ended_workflow_runs(horsies::ChildRuns::Included),
+        2,
+    )
+    .await;
     assert_eq!(every.len(), workflow_ids.len(), "{every:?}");
     assert_eq!(workflow_id_set(&every), workflow_ids);
 
@@ -789,42 +810,34 @@ async fn scenario(_mode: Mode) {
     ] {
         let rows = listed(
             &app,
-            RunFilter::workflow_runs().end(kind),
+            RunFilter::ended_workflow_runs(horsies::ChildRuns::Included).ends(&[kind]),
             invariants::PAGE_SIZE,
         )
         .await;
         assert_eq!(workflow_id_set(&rows), expected_ids, "{kind:?}: {rows:?}");
     }
-    for state in [
-        WorkflowRunStateCode::Active,
-        WorkflowRunStateCode::Paused,
-        WorkflowRunStateCode::Quarantined,
-    ] {
-        let rows = listed(
-            &app,
-            RunFilter::workflow_runs().workflow_state(state),
-            invariants::PAGE_SIZE,
-        )
-        .await;
-        assert!(rows.is_empty(), "{state:?}: {rows:?}");
-    }
+    let open = listed(&app, RunFilter::open_workflow_runs(), invariants::PAGE_SIZE).await;
+    assert!(open.is_empty(), "{open:?}");
     for (filter, expected_ids) in [
         (
-            RunFilter::workflow_runs().definition(fulfilment::fulfil_order_definition()),
+            RunFilter::ended_workflow_runs(horsies::ChildRuns::Included)
+                .definition(fulfilment::fulfil_order_definition()),
             ids_of_workflow_refs(orders.values().cloned())
                 .into_iter()
                 .chain(std::iter::once(top_order.id().clone()))
                 .collect::<HashSet<_>>(),
         ),
         (
-            RunFilter::workflow_runs().definition(fulfilment::pack_order_definition()),
+            RunFilter::ended_workflow_runs(horsies::ChildRuns::Included)
+                .definition(fulfilment::pack_order_definition()),
             ids_of_workflow_refs(pack_graphs.values().cloned())
                 .into_iter()
                 .chain(std::iter::once(top_graph.id().clone()))
                 .collect::<HashSet<_>>(),
         ),
         (
-            RunFilter::workflow_runs().definition(fulfilment::fulfil_batch_definition()),
+            RunFilter::ended_workflow_runs(horsies::ChildRuns::Included)
+                .definition(fulfilment::fulfil_batch_definition()),
             [root.id().clone()].into_iter().collect(),
         ),
     ] {
@@ -837,7 +850,8 @@ async fn scenario(_mode: Mode) {
         workflow_id_set(
             &listed(
                 &app,
-                RunFilter::not_completed_workflow_runs(),
+                RunFilter::ended_workflow_runs(horsies::ChildRuns::LeftOut)
+                    .ends(horsies::NOT_COMPLETED_ENDS),
                 invariants::PAGE_SIZE
             )
             .await
@@ -848,7 +862,7 @@ async fn scenario(_mode: Mode) {
         task_row_ids(
             &listed(
                 &app,
-                RunFilter::not_completed_task_runs(),
+                RunFilter::ended_task_runs().ends(horsies::NOT_COMPLETED_ENDS),
                 invariants::PAGE_SIZE
             )
             .await
@@ -861,7 +875,9 @@ async fn scenario(_mode: Mode) {
         task_row_ids(
             &listed(
                 &app,
-                RunFilter::not_completed_task_runs().definition(fulfilment::pack_item_definition()),
+                RunFilter::ended_task_runs()
+                    .ends(horsies::NOT_COMPLETED_ENDS)
+                    .definition(fulfilment::pack_item_definition()),
                 invariants::PAGE_SIZE,
             )
             .await
@@ -873,7 +889,9 @@ async fn scenario(_mode: Mode) {
     assert!(
         listed(
             &app,
-            RunFilter::not_completed_task_runs().name("cmp01_seal_box"),
+            RunFilter::ended_task_runs()
+                .ends(horsies::NOT_COMPLETED_ENDS)
+                .name("cmp01_seal_box"),
             invariants::PAGE_SIZE,
         )
         .await
@@ -883,7 +901,7 @@ async fn scenario(_mode: Mode) {
         !task_row_ids(
             &listed(
                 &app,
-                RunFilter::not_completed_task_runs(),
+                RunFilter::ended_task_runs().ends(horsies::NOT_COMPLETED_ENDS),
                 invariants::PAGE_SIZE
             )
             .await
@@ -892,20 +910,39 @@ async fn scenario(_mode: Mode) {
         .any(|id| id == damaged.id())
     );
     assert_eq!(
-        task_row_ids(&listed(&app, RunFilter::task_runs(), invariants::PAGE_SIZE).await)
-            .into_iter()
-            .collect::<HashSet<_>>(),
+        task_row_ids(
+            &listed(
+                &app,
+                RunFilter::ended_task_runs().ends(horsies::NOT_COMPLETED_ENDS),
+                invariants::PAGE_SIZE
+            )
+            .await
+        )
+        .into_iter()
+        .collect::<HashSet<_>>(),
         [top_task.id().clone()].into_iter().collect::<HashSet<_>>()
     );
     assert!(
-        listed(&app, RunFilter::live_task_runs(), invariants::PAGE_SIZE)
-            .await
-            .is_empty()
+        listed(
+            &app,
+            RunFilter::open_task_runs().states(&[
+                horsies::TaskRunOpenCode::Claimed,
+                horsies::TaskRunOpenCode::Running,
+                horsies::TaskRunOpenCode::Cancelling
+            ]),
+            invariants::PAGE_SIZE
+        )
+        .await
+        .is_empty()
     );
     assert!(
-        listed(&app, RunFilter::quarantined(), invariants::PAGE_SIZE)
-            .await
-            .is_empty()
+        listed(
+            &app,
+            RunFilter::quarantined_workflow_runs(),
+            invariants::PAGE_SIZE
+        )
+        .await
+        .is_empty()
     );
     assert_eq!(
         workflow_id_set(&listed(&app, RunFilter::children_of(&root), invariants::PAGE_SIZE).await),
@@ -980,7 +1017,7 @@ async fn scenario(_mode: Mode) {
     let older = workflow_id_set(
         &listed(
             &app,
-            RunFilter::workflow_runs().before(between_the_groups),
+            RunFilter::ended_workflow_runs(horsies::ChildRuns::Included).before(between_the_groups),
             invariants::PAGE_SIZE,
         )
         .await,
@@ -992,7 +1029,9 @@ async fn scenario(_mode: Mode) {
     assert_eq!(older, batch_ids, "run list before a time");
     let older_failed = listed(
         &app,
-        RunFilter::not_completed_task_runs().before(between_the_groups),
+        RunFilter::ended_task_runs()
+            .ends(horsies::NOT_COMPLETED_ENDS)
+            .before(between_the_groups),
         invariants::PAGE_SIZE,
     )
     .await;
@@ -1004,7 +1043,7 @@ async fn scenario(_mode: Mode) {
     let later = database_time(&app).await;
     let all_workflows = listed(
         &app,
-        RunFilter::workflow_runs().before(later),
+        RunFilter::ended_workflow_runs(horsies::ChildRuns::Included).before(later),
         invariants::PAGE_SIZE,
     )
     .await;
@@ -1016,7 +1055,9 @@ async fn scenario(_mode: Mode) {
     );
     let all_failed = listed(
         &app,
-        RunFilter::not_completed_task_runs().before(later),
+        RunFilter::ended_task_runs()
+            .ends(horsies::NOT_COMPLETED_ENDS)
+            .before(later),
         invariants::PAGE_SIZE,
     )
     .await;

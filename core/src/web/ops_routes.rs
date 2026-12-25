@@ -29,7 +29,7 @@ use crate::broker::ops::limits::{
     LimitKeyFilter, LimitRole, LimitRunsCursor, LimitRunsRequest, LimitedRun, MemberStanding,
 };
 use crate::broker::ops::list_runs::{
-    RunFilter, RunListCursor, RunListRequest, RunPageScan, RunState, RunSubject,
+    RunFilter, RunListCursor, RunListRequest, RunState, RunSubject,
 };
 use crate::broker::ops::worker_facts::read_listed_workers;
 use crate::broker::ops::worker_facts::WorkerFactsError;
@@ -242,16 +242,14 @@ impl From<&PublicRunSummary> for RunSummaryView {
     }
 }
 
-/// One page of a run list: the runs, the cursor of the next page, the feed
-/// position of the snapshot that read it, and whether the bounded scan of a
-/// live list stopped early.
+/// One page of a run list: the runs, the cursor of the next page and the feed
+/// position of the snapshot that read it.
 #[derive(Debug, Serialize)]
 pub(crate) struct RunPageView {
     pub(super) entries: Vec<RunSummaryView>,
     pub(super) next_cursor: Option<String>,
     pub(super) has_more: bool,
     pub(super) position: String,
-    pub(super) scan_limit_reached: bool,
 }
 
 fn text_of<E: std::fmt::Display>(what: &str, text: Result<String, E>) -> Result<String, ApiError> {
@@ -268,10 +266,6 @@ fn run_page_view(page: &PublicRunPage) -> Result<RunPageView, ApiError> {
         has_more: next_cursor.is_some(),
         next_cursor,
         position: text_of("feed position", page.position.to_text())?,
-        scan_limit_reached: match page.scan {
-            RunPageScan::Complete => false,
-            RunPageScan::ScanLimitReached => true,
-        },
     })
 }
 

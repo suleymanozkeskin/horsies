@@ -8,7 +8,8 @@ import { MAX_RUNS } from "./bounds.ts";
 export const PAGE_SIZE = 1000;
 export const PAGE_BOUND = 100;
 
-export const OPEN_WORKFLOW_STATES: readonly string[] = ["ACTIVE", "ENDING", "PAUSED", "QUARANTINED"];
+/** The lists of the workflow runs that have not ended. */
+const NOT_ENDED_WORKFLOW_RUNS: readonly H.RunFilter[] = [H.RunFilter.openWorkflowRuns(), H.RunFilter.quarantinedWorkflowRuns()];
 
 export interface EngineFailure {
   readonly call: string;
@@ -358,17 +359,26 @@ async function discoverHookRuns(
 }
 
 async function indexPass(app: any, pal: Palette): Promise<Map<string, RunHandle> | EngineFailure | RunMadeDuringIndexing> {
-  const listed = await pages(app, H.RunFilter.workflowRuns());
+  const listed = new Map<string, H.RunSummary>();
 
-  if (isEngineFailure(listed)) {
-    return listed;
+  // The ended runs are read last: a run that ends between the lists is in two of them, and its ended row counts.
+  for (const filter of [...NOT_ENDED_WORKFLOW_RUNS, H.RunFilter.endedWorkflowRuns({ children: "INCLUDED" })]) {
+    const rows = await pages(app, filter);
+
+    if (isEngineFailure(rows)) {
+      return rows;
+    }
+
+    for (const row of rows as readonly H.RunSummary[]) {
+      listed.set(row.run.toText(), row);
+    }
   }
 
   const found = new Map<string, RunHandle>();
   const makers: Array<{ readonly path: string; readonly ref: unknown }> = [];
   const pathOfRun = new Map<string, string>();
 
-  for (const item of listed as any[]) {
+  for (const item of listed.values()) {
     const ref = workflowRefOf(pal, item);
     const path = await pathOfWorkflow(app, ref);
 
@@ -470,8 +480,8 @@ export async function indexRuns(app: any, pal: Palette): Promise<Map<string, Run
 export async function openRunCount(app: any): Promise<number | EngineFailure> {
   let count = 0;
 
-  for (const code of OPEN_WORKFLOW_STATES) {
-    const found = await app.ops.listRuns(H.RunFilter.workflowRuns({ state: code as never }), { pageSize: PAGE_SIZE });
+  for (const filter of NOT_ENDED_WORKFLOW_RUNS) {
+    const found = await app.ops.listRuns(filter, { pageSize: PAGE_SIZE });
 
     if (asRecord(found).kind !== "FOUND") {
       return { call: "ops.list_runs", detail: JSON.stringify(found) };
@@ -480,13 +490,13 @@ export async function openRunCount(app: any): Promise<number | EngineFailure> {
     count += (asRecord(asRecord(found).value).items as unknown[]).length;
   }
 
-  const live = await app.ops.listRuns(H.RunFilter.liveTaskRuns(), { pageSize: PAGE_SIZE });
+  const live = await app.ops.listRuns(H.RunFilter.openTaskRuns({ states: ["CLAIMED", "RUNNING", "CANCELLING"] }), { pageSize: PAGE_SIZE });
 
   if (asRecord(live).kind !== "FOUND") {
     return { call: "ops.list_runs", detail: JSON.stringify(live) };
   }
 
-  const waiting = await app.ops.listRuns(H.RunFilter.taskRuns({ state: "WAITING" }), { pageSize: PAGE_SIZE });
+  const waiting = await app.ops.listRuns(H.RunFilter.openTaskRuns({ states: ["WAITING"] }), { pageSize: PAGE_SIZE });
 
   if (asRecord(waiting).kind !== "FOUND") {
     return { call: "ops.list_runs", detail: JSON.stringify(waiting) };

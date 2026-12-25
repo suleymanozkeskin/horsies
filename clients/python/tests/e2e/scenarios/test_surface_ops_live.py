@@ -73,7 +73,7 @@ async def test_surface_01_batches_keyed_reruns_feed_position_and_registered_work
         assert isinstance(replay, horsies.BatchSent), replay
         assert all(a.already_sent for a in replay.answers), replay
         assert [a.run.id for a in replay.answers] == [r.id for r in batch_runs], replay
-        listed = await app.ops.list_runs(horsies.RunFilter.task_runs(), page_size=100)
+        listed = await app.ops.list_runs(horsies.RunFilter.open_task_runs(), page_size=100)
         assert isinstance(listed, horsies.Found), listed
         assert {row.run for row in listed.value.items} == {r.id for r in batch_runs}, listed.value.items
         for run, expected in zip(batch_runs, ('batch-a', 'batch-b'), strict=True):

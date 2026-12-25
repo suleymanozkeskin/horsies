@@ -476,10 +476,7 @@ async function runKeyScenario(app: H.Horsies, url: string, mode: Mode): Promise<
     }
 
     if (form.name === "graph" || form.name === "durable") {
-      const listed = await app.ops.listRuns(
-        H.RunFilter.workflowRuns({ workflow: form.definition as invariants.AnyWorkflowDefinition }),
-        { pageSize: invariants.PAGE_SIZE },
-      );
+      const listed = await invariants.everyWorkflowRun(app, form.definition as invariants.AnyWorkflowDefinition);
 
       assert.equal(listed.kind, "FOUND", JSON.stringify(listed));
 

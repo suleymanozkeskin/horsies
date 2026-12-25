@@ -1295,27 +1295,23 @@ class EndHooksStarted:
 @final
 class RunPage:
     """One page of a run list (up to `page_size` items, 1 to 1,000). `position` is the page's snapshot feed position.
-    Bounded scans such as `live_task_runs` scan at most `LIVE_SCAN_MAXIMUM` (10,000) open entries per page: when
-    `scan_limit_reached` is true, `items` may be short or empty while `next_page` is set; keep paging until `next_page` is `None`.
+    `next_page` is `None` on the last page.
     """
 
-    __slots__ = ('_items', '_next_page', '_position', '_scan_limit_reached')
+    __slots__ = ('_items', '_next_page', '_position')
     _items: tuple[RunSummary, ...]
     _next_page: PageCursor | None
     _position: FeedPosition
-    _scan_limit_reached: bool
 
     def __init__(
         self,
         items: tuple[RunSummary, ...],
         next_page: PageCursor | None,
         position: FeedPosition,
-        scan_limit_reached: bool,
     ) -> None:
         self._items = items
         self._next_page = next_page
         self._position = position
-        self._scan_limit_reached = scan_limit_reached
 
     @property
     def items(self) -> tuple[RunSummary, ...]:
@@ -1329,14 +1325,10 @@ class RunPage:
     def position(self) -> FeedPosition:
         return self._position
 
-    @property
-    def scan_limit_reached(self) -> bool:
-        return self._scan_limit_reached
-
     def __repr__(self) -> str:
         return (
             f'RunPage(items={self._items!r}, next_page={self._next_page!r}, '
-            f'position={self._position!r}, scan_limit_reached={self._scan_limit_reached!r})'
+            f'position={self._position!r})'
         )
 
 

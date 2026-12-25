@@ -31,9 +31,9 @@ use crate::runs::{
     AttemptFacts, ChangeToken, DurableRunRef, FeedEvent, FeedPosition, FeedStart, Fire,
     HealthReport, HistoryRow, LimitRole, OutputPosition, Page, PageCursor, QuarantineId,
     QuarantineReason, QueueState, RegisteredWorkflow, RunEndKind, RunLimitState, RunPage, RunRef,
-    RunningSteps, ScheduleState, StepFacts, StepReadDefinition, StepState, TaskRunId, TaskRunRef,
-    TaskRunStateCode, Timestamp, TraceLink, WorkerId, WorkflowRef, WorkflowRunId, WorkflowRunState,
-    WorkflowRunStateCode,
+    RunningSteps, ScheduleState, StepFacts, StepReadDefinition, StepState, TaskRunId,
+    TaskRunOpenCode, TaskRunRef, Timestamp, TraceLink, WorkerId, WorkflowRef, WorkflowRunId,
+    WorkflowRunState,
 };
 use crate::sql_values::{DatabaseStatementFailed, SqlValue, StatementAnswer};
 
@@ -1109,71 +1109,230 @@ impl PageRequest {
     }
 }
 
-/// A filter of `ops().list_runs`: one named list, narrowed by its builders.
+/// The ends of a run that did not complete.
+pub const NOT_COMPLETED_ENDS: &[RunEndKind] = &[
+    RunEndKind::Failed,
+    RunEndKind::Cancelled,
+    RunEndKind::DeadlinePassed,
+];
+
+/// The state of a workflow run that did not end and is not quarantined.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OpenWorkflowRunState {
+    Active,
+    Paused,
+    Ending,
+}
+
+/// Whether a list of ended workflow runs holds the child runs too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ChildRuns {
+    Included,
+    LeftOut,
+}
+
+/// The filter of `ops().list_runs`: one list for each question. Each list has a type of its own with the narrowings
+/// that it takes. A set of states, ends or reasons that is not given is every one; an empty set is an `InvalidCall`.
 #[derive(Debug, Clone)]
 pub struct RunFilter {
     list: u8,
 }
 
 impl RunFilter {
-    /// Open and non-completed task runs. Takes `definition`, `name`, `task_state` (open states), `end` and `before`.
-    pub fn task_runs() -> RunFilter {
+    /// The task runs that did not end, the newest first, the runs of steps included.
+    pub fn open_task_runs() -> OpenTaskRuns {
         unimplemented!("API design crate")
     }
-    /// Workflow runs. Takes `definition`, `name`, `workflow_state`, `end` and `before`.
-    pub fn workflow_runs() -> RunFilter {
+    /// The task runs that ended, the last end first. The runs of steps are left out: `steps_of` lists them.
+    pub fn ended_task_runs() -> EndedTaskRuns {
         unimplemented!("API design crate")
     }
-    /// Quarantined workflow runs of every version. Takes `definition`, `name`, `reasons` and `before`.
-    pub fn quarantined() -> RunFilter {
+    /// The workflow runs that did not end and are not quarantined, the newest first, child runs included.
+    pub fn open_workflow_runs() -> OpenWorkflowRuns {
         unimplemented!("API design crate")
     }
-    /// Non-completed task runs that are not steps.
-    pub fn not_completed_task_runs() -> RunFilter {
+    /// The workflow runs that ended, the last end first. `children`: whether the list holds the child runs too.
+    pub fn ended_workflow_runs(children: ChildRuns) -> EndedWorkflowRuns {
         unimplemented!("API design crate")
     }
-    /// Non-completed workflow runs.
-    pub fn not_completed_workflow_runs() -> RunFilter {
+    /// The quarantined workflow runs, also the ones that were paused or ending, child runs included.
+    pub fn quarantined_workflow_runs() -> QuarantinedWorkflowRuns {
         unimplemented!("API design crate")
     }
-    /// `CLAIMED`, `RUNNING` and `CANCELLING` task runs (a bounded scan of at most 10,000 open entries per page: see
-    /// `RunPage::scan_limit_reached`).
-    pub fn live_task_runs() -> RunFilter {
-        unimplemented!("API design crate")
-    }
+    /// The child runs of a workflow run, in step order.
     pub fn children_of<W: WorkflowRef>(run: &W) -> RunFilter {
         unimplemented!("API design crate")
     }
+    /// The task runs of the steps of a workflow run, in step order.
     pub fn steps_of<W: WorkflowRef>(run: &W) -> RunFilter {
         unimplemented!("API design crate")
     }
+    /// The reruns of a run, the newest first.
     pub fn reruns_of<R: RunRef>(run: &R) -> RunFilter {
         unimplemented!("API design crate")
     }
-    /// Only runs of this definition (a workflow: this version only).
-    pub fn definition<R>(self, definition: DefinitionRef<R>) -> RunFilter {
+}
+
+/// The list of [`RunFilter::open_task_runs`].
+#[derive(Debug, Clone)]
+pub struct OpenTaskRuns {
+    list: u8,
+}
+
+impl OpenTaskRuns {
+    /// Only the runs of this task definition. The last call of `definition` or `name` counts.
+    pub fn definition<In, T, E>(
+        self,
+        definition: DefinitionRef<TaskRunRef<In, T, E>>,
+    ) -> OpenTaskRuns {
         unimplemented!("API design crate")
     }
-    /// Only runs of this registered task or workflow name (every version of a workflow).
-    pub fn name(self, name: &str) -> RunFilter {
+    /// Only the runs of the task with this registered name.
+    pub fn name(self, name: &str) -> OpenTaskRuns {
         unimplemented!("API design crate")
     }
-    pub fn task_state(self, state: TaskRunStateCode) -> RunFilter {
+    /// Only runs in one of `states`.
+    pub fn states(self, states: &[TaskRunOpenCode]) -> OpenTaskRuns {
         unimplemented!("API design crate")
     }
-    pub fn workflow_state(self, state: WorkflowRunStateCode) -> RunFilter {
+    /// Only runs whose id was made before `at`.
+    pub fn before(self, at: Timestamp) -> OpenTaskRuns {
         unimplemented!("API design crate")
     }
-    pub fn end(self, end: RunEndKind) -> RunFilter {
+}
+
+impl From<OpenTaskRuns> for RunFilter {
+    fn from(filter: OpenTaskRuns) -> RunFilter {
         unimplemented!("API design crate")
     }
-    pub fn reasons(self, reasons: &[QuarantineReason]) -> RunFilter {
+}
+
+/// The list of [`RunFilter::ended_task_runs`].
+#[derive(Debug, Clone)]
+pub struct EndedTaskRuns {
+    list: u8,
+}
+
+impl EndedTaskRuns {
+    /// Only the runs of this task definition. The last call of `definition` or `name` counts.
+    pub fn definition<In, T, E>(
+        self,
+        definition: DefinitionRef<TaskRunRef<In, T, E>>,
+    ) -> EndedTaskRuns {
         unimplemented!("API design crate")
     }
-    /// Only runs whose ordered time is before `at` (a stable cutoff for a page loop). The ordered time of a list: the
-    /// id time of the run (task runs, workflow runs, live task runs, reruns), the end time (the not-completed lists),
-    /// or the time the quarantine began (quarantined runs).
-    pub fn before(self, at: Timestamp) -> RunFilter {
+    /// Only the runs of the task with this registered name.
+    pub fn name(self, name: &str) -> EndedTaskRuns {
+        unimplemented!("API design crate")
+    }
+    /// Only runs with one of `ends`. [`NOT_COMPLETED_ENDS`]: the runs that did not complete.
+    pub fn ends(self, ends: &[RunEndKind]) -> EndedTaskRuns {
+        unimplemented!("API design crate")
+    }
+    /// Only runs that ended before `at`.
+    pub fn before(self, at: Timestamp) -> EndedTaskRuns {
+        unimplemented!("API design crate")
+    }
+}
+
+impl From<EndedTaskRuns> for RunFilter {
+    fn from(filter: EndedTaskRuns) -> RunFilter {
+        unimplemented!("API design crate")
+    }
+}
+
+/// The list of [`RunFilter::open_workflow_runs`].
+#[derive(Debug, Clone)]
+pub struct OpenWorkflowRuns {
+    list: u8,
+}
+
+impl OpenWorkflowRuns {
+    /// Only the runs of this workflow definition: its version. The last call of `definition` or `name` counts.
+    pub fn definition<W: WorkflowRef>(self, definition: DefinitionRef<W>) -> OpenWorkflowRuns {
+        unimplemented!("API design crate")
+    }
+    /// Only the runs of the workflow with this registered name: every version.
+    pub fn name(self, name: &str) -> OpenWorkflowRuns {
+        unimplemented!("API design crate")
+    }
+    /// Only runs in one of `states`.
+    pub fn states(self, states: &[OpenWorkflowRunState]) -> OpenWorkflowRuns {
+        unimplemented!("API design crate")
+    }
+    /// Only runs whose id was made before `at`.
+    pub fn before(self, at: Timestamp) -> OpenWorkflowRuns {
+        unimplemented!("API design crate")
+    }
+}
+
+impl From<OpenWorkflowRuns> for RunFilter {
+    fn from(filter: OpenWorkflowRuns) -> RunFilter {
+        unimplemented!("API design crate")
+    }
+}
+
+/// The list of [`RunFilter::ended_workflow_runs`].
+#[derive(Debug, Clone)]
+pub struct EndedWorkflowRuns {
+    list: u8,
+}
+
+impl EndedWorkflowRuns {
+    /// Only the runs of this workflow definition: its version. The last call of `definition` or `name` counts.
+    pub fn definition<W: WorkflowRef>(self, definition: DefinitionRef<W>) -> EndedWorkflowRuns {
+        unimplemented!("API design crate")
+    }
+    /// Only the runs of the workflow with this registered name: every version.
+    pub fn name(self, name: &str) -> EndedWorkflowRuns {
+        unimplemented!("API design crate")
+    }
+    /// Only runs with one of `ends`. [`NOT_COMPLETED_ENDS`]: the runs that did not complete.
+    pub fn ends(self, ends: &[RunEndKind]) -> EndedWorkflowRuns {
+        unimplemented!("API design crate")
+    }
+    /// Only runs that ended before `at`.
+    pub fn before(self, at: Timestamp) -> EndedWorkflowRuns {
+        unimplemented!("API design crate")
+    }
+}
+
+impl From<EndedWorkflowRuns> for RunFilter {
+    fn from(filter: EndedWorkflowRuns) -> RunFilter {
+        unimplemented!("API design crate")
+    }
+}
+
+/// The list of [`RunFilter::quarantined_workflow_runs`].
+#[derive(Debug, Clone)]
+pub struct QuarantinedWorkflowRuns {
+    list: u8,
+}
+
+impl QuarantinedWorkflowRuns {
+    /// Only the runs of this workflow definition: its version. The last call of `definition` or `name` counts.
+    pub fn definition<W: WorkflowRef>(
+        self,
+        definition: DefinitionRef<W>,
+    ) -> QuarantinedWorkflowRuns {
+        unimplemented!("API design crate")
+    }
+    /// Only the runs of the workflow with this registered name: every version.
+    pub fn name(self, name: &str) -> QuarantinedWorkflowRuns {
+        unimplemented!("API design crate")
+    }
+    /// Only runs with one of `reasons`.
+    pub fn reasons(self, reasons: &[QuarantineReason]) -> QuarantinedWorkflowRuns {
+        unimplemented!("API design crate")
+    }
+    /// Only runs whose quarantine began before `at`.
+    pub fn before(self, at: Timestamp) -> QuarantinedWorkflowRuns {
+        unimplemented!("API design crate")
+    }
+}
+
+impl From<QuarantinedWorkflowRuns> for RunFilter {
+    fn from(filter: QuarantinedWorkflowRuns) -> RunFilter {
         unimplemented!("API design crate")
     }
 }
@@ -1387,7 +1546,7 @@ pub struct Ops {
 impl Ops {
     pub async fn list_runs(
         &self,
-        filter: RunFilter,
+        filter: impl Into<RunFilter>,
         page: PageRequest,
     ) -> Result<RunPage, ListRunsReason> {
         unimplemented!("API design crate")

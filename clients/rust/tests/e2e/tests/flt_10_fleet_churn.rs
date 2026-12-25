@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use horsies::{
     AttemptEnd, AttemptFacts, Client, LimitKey, LimitRole, PageRequest, RunEndKind, RunFilter,
-    SignalDelivery, SignalOutcome, StartOutcome, TaskRunStateCode, WorkerId, WorkflowRunEvent,
+    SignalDelivery, SignalOutcome, StartOutcome, WorkerId, WorkflowRunEvent,
 };
 use horsies_e2e::harness::{
     Scenario, WorkerRef, live_worker_id, producer, wait_until, when_range_open,
@@ -111,7 +111,7 @@ async fn check_bounds(app: &Client, roots: &BTreeMap<String, ChurnRef>) {
     let page = app
         .ops()
         .list_runs(
-            RunFilter::task_runs().task_state(TaskRunStateCode::Running),
+            RunFilter::open_task_runs().states(&[horsies::TaskRunOpenCode::Running]),
             PageRequest::first(invariants::PAGE_SIZE),
         )
         .await

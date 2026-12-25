@@ -80,11 +80,11 @@ Waits that read changes: `app.wait(run, { maxWait })` (the end), `app.waitChange
 ## List runs
 
 ```ts
-import { RunFilter } from "horsies";
+import { NOT_COMPLETED_ENDS, RunFilter } from "horsies";
 import type { RunSummary } from "horsies";
 
 async function listFailed(app: Horsies): Promise<readonly RunSummary[]> {
-  const listed = await app.ops.listRuns(RunFilter.notCompletedTaskRuns(), { pageSize: 100 });
+  const listed = await app.ops.listRuns(RunFilter.endedTaskRuns({ ends: NOT_COMPLETED_ENDS }), { pageSize: 100 });
 
   switch (listed.kind) {
     case "FOUND":
@@ -108,13 +108,13 @@ function runText(summary: RunSummary): string {
 }
 ```
 
-- Filters: `RunFilter.taskRuns({ task, state, before })` (open task runs) or `taskRuns({ task, end, before })`, `workflowRuns({ workflow, state, before })` or `workflowRuns({ workflow, end, before })`,
-  `quarantined({ workflow, reasons, before })`, `notCompletedTaskRuns({ task, before })`, `notCompletedWorkflowRuns({ workflow, before })`,
-  `liveTaskRuns({ task })` (claimed, running and cancelling), `childrenOf(run)`, `stepsOf(run)`, `rerunsOf(run)`.
+- Filters: `RunFilter.openTaskRuns({ task, states, before })`, `endedTaskRuns({ task, ends, before })` (without the runs of steps),
+  `openWorkflowRuns({ workflow, states, before })` (active, paused and ending), `endedWorkflowRuns({ children, workflow, ends, before })` (`children` is needed: `"INCLUDED"` or `"LEFT_OUT"`),
+  `quarantinedWorkflowRuns({ workflow, reasons, before })`, `childrenOf(run)`, `stepsOf(run)`, `rerunsOf(run)`.
+- An option that you leave out is every state, end or reason; an empty list does not type-check. `NOT_COMPLETED_ENDS` holds `"FAILED"`, `"CANCELLED"` and `"DEADLINE_PASSED"`.
 - A name string matches every registered version of a workflow. A definition matches one version.
-- `pageSize` is 1 to 1,000. Page with `after: page.nextPage` until it is absent. A bounded scan (`liveTaskRuns`) can give a short or empty page while `nextPage` is set (`scanLimitReached`): keep paging.
-- Completed task runs are not in the list: read them from the event feed.
-- Pass `before` from `app.ops.databaseTime()` to pin a snapshot while you page.
+- `pageSize` is 1 to 1,000. Page with `after: page.nextPage` until it is absent.
+- No filter lists the open and the ended runs together. Read the open list first and the ended list after it: a run that ends in between is in both, and none is missed. Pass `before` from `app.ops.databaseTime()` to pin the end of a list while you page.
 - A row names the run and its form (`form`), so you can act on it with no read for each run. Make the ref of a workflow run from the definition: `definition.ref(id)`. `DurableRunRef.ofId(id)` and `GraphRunRef.ofId(id)` make a ref with encoded values for a tool that has no definition.
 
 ## Event feed
@@ -238,7 +238,7 @@ async function repairIfQuarantined(app: Horsies, run: DurableRunRef<unknown, unk
 - `unblock` returns the run to the state that it had (running, paused or ending). A quarantine id never becomes current again: read the state again after a change.
 - A run quarantined by `STEP_INPUT_CHANGED` can move to a version that matches. Record the move first with `app.moveToVersion(run, { version: 2, reason })`, then unblock the run with `app.unblock(run, { quarantine: quarantine.id, reason })`: the run has no wake-up until the unblock, and the next wake-up replays on the new version. A graph run has no version move.
 - A cancel of a run that is quarantined while ending lifts the quarantine and keeps the end.
-- Find them with `RunFilter.quarantined({ workflow: "name" })`. Find them before a deploy with `app.ops.replayTest({ maxRuns })`.
+- Find them with `RunFilter.quarantinedWorkflowRuns({ workflow: "name" })`. Find them before a deploy with `app.ops.replayTest({ maxRuns })`.
 
 ## Web UI
 
@@ -299,7 +299,7 @@ export async function runMonitoringExample(url: string): Promise<void> {
     assert.ok(sent.kind === "SENT");
     ignore(await runtime.runUntilIdle({ maxItems: 50 }));
 
-    const failed = await app.ops.listRuns(RunFilter.notCompletedTaskRuns(), { pageSize: 10 });
+    const failed = await app.ops.listRuns(RunFilter.endedTaskRuns({ ends: NOT_COMPLETED_ENDS }), { pageSize: 10 });
 
     assert.ok(failed.kind === "FOUND");
     assert.deepEqual(
@@ -344,7 +344,7 @@ export async function runMonitoringExample(url: string): Promise<void> {
     assert.ok(started.kind === "STARTED");
     ignore(await runtime.runUntilIdle({ maxItems: 50 }));
 
-    const quarantined = await app.ops.listRuns(RunFilter.quarantined({ workflow: "broken_flow" }), { pageSize: 10 });
+    const quarantined = await app.ops.listRuns(RunFilter.quarantinedWorkflowRuns({ workflow: "broken_flow" }), { pageSize: 10 });
 
     assert.ok(quarantined.kind === "FOUND");
 

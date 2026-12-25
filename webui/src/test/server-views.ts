@@ -392,8 +392,7 @@ export const runPage = {
   ],
   "next_cursor": "next",
   "has_more": true,
-  "position": "fp_1",
-  "scan_limit_reached": false
+  "position": "fp_1"
 } satisfies RunPage;
 
 export const limitRunsPage = {

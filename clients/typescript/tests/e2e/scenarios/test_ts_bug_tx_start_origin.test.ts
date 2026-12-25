@@ -9,7 +9,6 @@ import {
   Definitions,
   Duration,
   Retention,
-  RunFilter,
   TestRuntime,
   defineDatabaseStepTask,
   defineDurableFunction,
@@ -105,10 +104,7 @@ describe("TypeScript finding: tx.start inside a database step", () => {
           assert.equal(idle.kind, "OK", JSON.stringify(idle));
         }
 
-        const runs = await rt.app.ops.listRuns(
-          RunFilter.workflowRuns({ workflow: CHILD }),
-          { pageSize: invariants.PAGE_SIZE },
-        );
+        const runs = await invariants.everyWorkflowRun(rt.app, CHILD);
 
         assert.equal(runs.kind, "FOUND", JSON.stringify(runs));
 

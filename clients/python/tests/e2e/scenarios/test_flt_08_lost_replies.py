@@ -43,16 +43,19 @@ async def drive_until_ended(rt: horsies.TestRuntime, runs: Sequence[horsies.AnyW
 
 
 async def listed_task_runs(app: horsies.AsyncHorsies) -> set[horsies.TaskRunId]:
-    found = await app.ops.list_runs(horsies.RunFilter.task_runs(), page_size=LIST_PAGE)
+    found = await app.ops.list_runs(horsies.RunFilter.open_task_runs(), page_size=LIST_PAGE)
     # guarantee: P8-8
     assert isinstance(found, horsies.Found), found
     return {row.run for row in found.value.items if isinstance(row.run, horsies.TaskRunId)}
 
 
 async def listed_workflow_runs(app: horsies.AsyncHorsies) -> set[horsies.WorkflowRunId]:
-    found = await app.ops.list_runs(horsies.RunFilter.workflow_runs(), page_size=LIST_PAGE)
-    assert isinstance(found, horsies.Found), found
-    return {row.run for row in found.value.items if isinstance(row.run, horsies.WorkflowRunId)}
+    runs: set[horsies.WorkflowRunId] = set()
+    for run_filter in (horsies.RunFilter.open_workflow_runs(), horsies.RunFilter.ended_workflow_runs(children=horsies.ChildRuns.INCLUDED)):
+        found = await app.ops.list_runs(run_filter, page_size=LIST_PAGE)
+        assert isinstance(found, horsies.Found), found
+        runs.update(row.run for row in found.value.items if isinstance(row.run, horsies.WorkflowRunId))
+    return runs
 
 
 @pytest.mark.e2e

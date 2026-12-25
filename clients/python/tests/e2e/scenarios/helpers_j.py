@@ -124,6 +124,6 @@ async def stop_worker(app: horsies.AsyncHorsies, worker: WorkerProcess) -> None:
 
 async def run_states(app: horsies.AsyncHorsies, state: OpenTaskState) -> list[str]:
     """The task names of the task runs that are in `state` now."""
-    found = await app.ops.list_runs(horsies.RunFilter.task_runs(state=state), page_size=inv.PAGE_SIZE)
+    found = await app.ops.list_runs(horsies.RunFilter.open_task_runs(states=frozenset({state})), page_size=inv.PAGE_SIZE)
     assert isinstance(found, horsies.Found), found
     return sorted(item.name for item in found.value.items)

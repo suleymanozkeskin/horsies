@@ -1205,7 +1205,7 @@ async def test_surface_02_run_states_summaries_and_keyed_open_ended(scenario: Sc
             horsies.WorkflowCommand.CANCEL,
             horsies.WorkflowCommand.MOVE_TO_VERSION,
         }), paused_state.allowed_commands
-        rows = await list_run_rows(app, horsies.RunFilter.workflow_runs(workflow=prog.sr_wait_go))
+        rows = await list_run_rows(app, horsies.RunFilter.open_workflow_runs(workflow=prog.sr_wait_go))
         paused_rows = [row for row in rows if row.run == paused_run.id]
         assert len(paused_rows) == 1, paused_rows
         paused_row = paused_rows[0]
@@ -1256,7 +1256,7 @@ async def test_surface_02_run_states_summaries_and_keyed_open_ended(scenario: Sc
         assert isinstance(failed_task, horsies.Sent), failed_task
         failed_end = await app.wait(failed_task.run, max_wait=BOUND)
         assert isinstance(failed_end, horsies.NotCompleted), failed_end
-        task_rows = await list_run_rows(app, horsies.RunFilter.task_runs(task=prog.sr_raise_task))
+        task_rows = await list_run_rows(app, horsies.RunFilter.ended_task_runs(task=prog.sr_raise_task))
         failed_rows = [row for row in task_rows if row.run == failed_task.run.id]
         assert len(failed_rows) == 1, failed_rows
         failed_row = failed_rows[0]
@@ -1336,7 +1336,7 @@ async def test_surface_02_run_states_summaries_and_keyed_open_ended(scenario: Sc
         graph_state_read = await app.state(graph_run)
         assert isinstance(graph_state_read, horsies.Found), graph_state_read
         assert graph_state_read.value.form is horsies.RunForm.GRAPH, graph_state_read
-        graph_rows = await list_run_rows(app, horsies.RunFilter.workflow_runs(workflow=prog.sr_graph))
+        graph_rows = await list_run_rows(app, horsies.RunFilter.ended_workflow_runs(children=horsies.ChildRuns.INCLUDED, workflow=prog.sr_graph))
         graph_summary = [row for row in graph_rows if row.run == graph_run.id]
         assert len(graph_summary) == 1, graph_summary
         row = graph_summary[0]
@@ -1688,7 +1688,7 @@ async def test_surface_02_call_name_enum_and_live_subject_calls(scenario: Scenar
     try:
         called(await unreachable.value.feed.current_position(), horsies.CallName.FEED_POSITION)
         called(
-            await unreachable.value.ops.list_runs(horsies.RunFilter.task_runs(), page_size=10),
+            await unreachable.value.ops.list_runs(horsies.RunFilter.open_task_runs(), page_size=10),
             horsies.CallName.LIST_RUNS,
         )
         called(await unreachable.value.ops.health(), horsies.CallName.HEALTH)

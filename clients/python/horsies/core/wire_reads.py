@@ -1743,7 +1743,7 @@ def decode_list_limit_runs_reply(answered: bool, meta: bytes, values: bytes) -> 
     ans = wo.decode_list_limit_runs_answer(meta, values)
     items = tuple(_decode_run_summary(r.summary) for r in ans.runs)
     nxt = None if ans.next is None else PageCursor._from_raw(ans.next)
-    return Found(RunPage(items, nxt, _parse_feed_pos_trusted(ans.position), False))
+    return Found(RunPage(items, nxt, _parse_feed_pos_trusted(ans.position)))
 
 
 def build_register_feed_call(name: str, *, start: FeedStart | FeedPosition, max_lag: timedelta) -> tuple[bytes, bytes]:
@@ -1804,11 +1804,7 @@ def decode_feed_position_reply(answered: bool, meta: bytes, values: bytes) -> Fe
 
 
 type _FilterTarget = (
-    wo.ListRunsReqFilterTaskRunsTarget
-    | wo.ListRunsReqFilterWorkflowRunsTarget
-    | wo.ListRunsReqFilterQuarantinedTarget
-    | wo.ListRunsReqFilterNotCompletedWorkflowRunsTarget
-    | wo.ListRunsReqFilterLiveTaskRunsTarget
+    wo.ListRunsReqFilterOpenTaskRunsTarget | wo.ListRunsReqFilterEndedWorkflowRunsTarget
 )
 
 
@@ -1816,14 +1812,14 @@ def _name_of_target(target: _FilterTarget) -> str | None:
     """The name of the task or the workflow that a filter names; `None` for a filter of every one. Pure."""
     match target:
         case (
-            wo.ListRunsReqFilterTaskRunsTargetTask(name=name)
-            | wo.ListRunsReqFilterWorkflowRunsTargetAllVersions(name=name)
-            | wo.ListRunsReqFilterWorkflowRunsTargetOneVersion(name=name)
+            wo.ListRunsReqFilterOpenTaskRunsTargetTask(name=name)
+            | wo.ListRunsReqFilterEndedWorkflowRunsTargetAllVersions(name=name)
+            | wo.ListRunsReqFilterEndedWorkflowRunsTargetOneVersion(name=name)
         ):
             return name
         case (
-            wo.ListRunsReqFilterTaskRunsTargetEveryTask()
-            | wo.ListRunsReqFilterWorkflowRunsTargetEveryWorkflow()
+            wo.ListRunsReqFilterOpenTaskRunsTargetEveryTask()
+            | wo.ListRunsReqFilterEndedWorkflowRunsTargetEveryWorkflow()
         ):
             return None
         case _:
@@ -1835,11 +1831,11 @@ def _refused_filter(wire_filter: wo.ListRunsReqFilter) -> InvalidCall | None:
     the wire encoder takes. Pure."""
     match wire_filter:
         case (
-            wo.ListRunsReqFilterTaskRuns()
-            | wo.ListRunsReqFilterWorkflowRuns()
-            | wo.ListRunsReqFilterQuarantined()
-            | wo.ListRunsReqFilterNotCompletedWorkflowRuns()
-            | wo.ListRunsReqFilterLiveTaskRuns()
+            wo.ListRunsReqFilterOpenTaskRuns()
+            | wo.ListRunsReqFilterEndedTaskRuns()
+            | wo.ListRunsReqFilterOpenWorkflowRuns()
+            | wo.ListRunsReqFilterEndedWorkflowRuns()
+            | wo.ListRunsReqFilterQuarantinedWorkflowRuns()
         ):
             return text_refusal(
                 CallName.LIST_RUNS, 'filter', _name_of_target(wire_filter.target)
@@ -1871,14 +1867,7 @@ def decode_list_runs_reply(answered: bool, meta: bytes, values: bytes) -> ListRu
     ans = wo.decode_list_runs_answer(meta, values)
     items = tuple(_decode_run_summary(it) for it in ans.items)
     nxt = None if ans.next_page is None else PageCursor._from_raw(ans.next_page)
-    match ans.scan:
-        case 'COMPLETE':
-            scan_limit_reached = False
-        case 'SCAN_LIMIT_REACHED':
-            scan_limit_reached = True
-        case _:
-            assert_never(ans.scan)
-    return Found(RunPage(items, nxt, _parse_feed_pos_trusted(ans.position), scan_limit_reached))
+    return Found(RunPage(items, nxt, _parse_feed_pos_trusted(ans.position)))
 
 
 def _parse_worker_id_trusted(text: str) -> WorkerId:

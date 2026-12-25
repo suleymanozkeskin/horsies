@@ -6,9 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use horsies::{
     AttemptEnd, AttemptFacts, BuiltInCode, ChildProcessExitKind, Client, EndedBy, HistoryRow,
-    HorsiesError, Origin, PageRequest, Reason, RunEndKind, RunFilter, RunId, RunSummary,
-    StartOutcome, StepError, StepKind, TaskRunId, TaskRunQueue, TaskRunState, TaskRunStatus,
-    Timestamp, WakeUpEndCode, WorkerId, WorkflowRunEvent,
+    HorsiesError, Origin, Reason, RunEndKind, RunId, RunSummary, StartOutcome, StepError, StepKind,
+    TaskRunId, TaskRunQueue, TaskRunState, TaskRunStatus, Timestamp, WakeUpEndCode, WorkerId,
+    WorkflowRunEvent,
 };
 use horsies_core::text_forms::TaskRunIdText;
 use horsies_e2e::harness::{
@@ -16,7 +16,7 @@ use horsies_e2e::harness::{
 };
 use horsies_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger, wait_for_end};
 use horsies_e2e::invariants::{
-    self, BodyKey, PAGE_SIZE, StepAddress, body_key, completed_text, effect_set, task_id,
+    self, BodyKey, StepAddress, body_key, completed_text, effect_set, task_id,
 };
 use horsies_e2e::ledger;
 use horsies_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND, WAKE_UP_CRASH_LIMIT};
@@ -809,17 +809,8 @@ async fn scenario(mode: Mode) {
     }
 
     // The run that the committed transaction of post_entry started: exactly one, completed.
-    let reconcile_runs: Vec<RunSummary> = match app
-        .ops()
-        .list_runs(
-            RunFilter::workflow_runs().definition(program::reconcile_definition()),
-            PageRequest::first(PAGE_SIZE),
-        )
-        .await
-    {
-        Ok(page) => page.items,
-        Err(reason) => panic!("list the reconcile runs: {reason}"),
-    };
+    let reconcile_runs: Vec<RunSummary> =
+        invariants::every_workflow_run(&app, program::reconcile_definition()).await;
     assert_eq!(reconcile_runs.len(), 1, "{reconcile_runs:?}");
     let reconcile_id = match &reconcile_runs[0] {
         RunSummary::Workflow(row) => row.run.clone(),
@@ -1313,17 +1304,8 @@ async fn tx_start_repro() {
         Ok(posted) => assert_eq!(posted.entry, "COMPLETED EntryPosted", "{posted:?}"),
         Err(failure) => panic!("post_ledger end: {failure}"),
     }
-    let reconciles: Vec<RunSummary> = match app
-        .ops()
-        .list_runs(
-            RunFilter::workflow_runs().definition(program::reconcile_definition()),
-            PageRequest::first(PAGE_SIZE),
-        )
-        .await
-    {
-        Ok(page) => page.items,
-        Err(reason) => panic!("list the reconcile runs: {reason}"),
-    };
+    let reconciles: Vec<RunSummary> =
+        invariants::every_workflow_run(&app, program::reconcile_definition()).await;
     assert_eq!(reconciles.len(), 1, "reconcile runs: {reconciles:?}");
     app.close().await;
     scenario.finish().expect("no child process leaked");

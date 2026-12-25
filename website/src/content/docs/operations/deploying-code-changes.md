@@ -119,7 +119,7 @@ A run holds the name of its task. A worker that does not know the name gives the
 
 1. Deploy workers whose `Definitions` list the old and the new task.
 2. Deploy the producers that send the new task, and change the schedules.
-3. Remove the old task when no open run has it. `app.ops.list_runs(RunFilter.task_runs(task="old_name"), page_size=50)` lists the open runs of a name first, and then the runs that ended not completed.
+3. Remove the old task when no open run has it. `app.ops.list_runs(RunFilter.open_task_runs(task="old_name"), page_size=50)` lists the open runs of a name; an empty page means that none is open.
 
 A task that a workflow version with open runs uses must stay too: `horsies check --live` reports `REFERENCED_TASK_REMOVED`.
 

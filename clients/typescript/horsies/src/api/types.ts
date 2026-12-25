@@ -1467,14 +1467,12 @@ export interface WorkflowRunSummary {
 /** One row of a run list: a task run or a workflow run. */
 export type RunSummary = TaskRunSummary | WorkflowRunSummary;
 /** A page of a run list (at most 1,000 items). `position`: the feed position of the page's snapshot (one per page, not
- * per row); read the feed from it after the list and no event is missed (some may be read twice). On bounded-scan lists
- * (`RunFilter.liveTaskRuns`, scanning at most 10,000 entries per page), `scanLimitReached` is `true` when the scan limit
- * stopped the page early — `items` may be empty with `nextPage` still present; continue paging until `nextPage` is absent. */
+ * per row); read the feed from it after the list and no event is missed (some may be read twice).
+ * `nextPage` is absent on the last page. */
 export interface RunPage {
   readonly items: readonly RunSummary[];
   readonly nextPage?: PageCursor | undefined;
   readonly position: FeedPosition;
-  readonly scanLimitReached: boolean;
 }
 /** The run that an idempotency key names, not ended. */
 export interface KeyedRunOpen<R> {
@@ -5365,46 +5363,56 @@ export interface OutboxTransaction<Conn extends CallerConnection = CallerConnect
 // Sub-surfaces of the app (the model: `model/calls-operations.toml`)
 // =====================================================================================================================
 
-/** Which runs a list holds. A filter with `before` holds only runs recorded before that time. */
+/** The state of a task run that did not end. */
+export type OpenTaskRunState = Exclude<TaskRunStateCode, "ENDED">;
+/** The state of a workflow run that did not end and is not quarantined. */
+export type OpenWorkflowRunState = "ACTIVE" | "PAUSED" | "ENDING";
+/** The filter of `ops.listRuns`: one list for each question. A `task` or a `workflow` is a definition or a registered
+ * name. A workflow definition names one version, and a name names every version. States, ends or reasons that are absent
+ * are every one; an empty list does not type-check. `before` holds only runs whose time is before that time: the time of
+ * the id of an open run, the end of an ended run, and the start of the quarantine of a quarantined run. */
 export interface RunFilter {
   readonly [brand]: "RunFilter";
 }
 export type RunFilterApi = {
-  /** Open or not-completed task runs (completed task runs are read from the feed). `task`: a definition or a name. */
-  taskRuns(options?: {
+  /** The task runs that did not end, the newest first, the runs of steps included. */
+  openTaskRuns(options?: {
     readonly task?: AnyTaskDefinition | string | undefined;
-    readonly before?: Date | undefined;
-  } & (
-    | { readonly state?: Exclude<TaskRunStateCode, "ENDED"> | undefined; readonly end?: undefined }
-    | { readonly state?: undefined; readonly end?: Exclude<RunEndKind, "COMPLETED"> | undefined }
-  )): RunFilter;
-  /** Workflow runs. `workflow`: a definition (one version) or a name (every version). */
-  workflowRuns(options?: {
-    readonly workflow?: AnyWorkflowDefinition | string | undefined;
-    readonly before?: Date | undefined;
-  } & (
-    | { readonly state?: WorkflowRunStateCode | undefined; readonly end?: undefined }
-    | { readonly state?: undefined; readonly end?: RunEndKind | undefined }
-  )): RunFilter;
-  /** Quarantined workflow runs. `reasons` absent: every reason. */
-  quarantined(options?: {
-    readonly workflow?: AnyWorkflowDefinition | string | undefined;
-    readonly reasons?: readonly QuarantineReason[] | undefined;
+    readonly states?: readonly [OpenTaskRunState, ...OpenTaskRunState[]] | undefined;
     readonly before?: Date | undefined;
   }): RunFilter;
-  notCompletedTaskRuns(options?: {
+  /** The task runs that ended, the last end first. The runs of steps are left out: `stepsOf` lists them.
+   * `ends: NOT_COMPLETED_ENDS`: the runs that did not complete. */
+  endedTaskRuns(options?: {
     readonly task?: AnyTaskDefinition | string | undefined;
+    readonly ends?: readonly [RunEndKind, ...RunEndKind[]] | undefined;
     readonly before?: Date | undefined;
   }): RunFilter;
-  notCompletedWorkflowRuns(options?: {
+  /** The workflow runs that did not end and are not quarantined, the newest first, child runs included. */
+  openWorkflowRuns(options?: {
     readonly workflow?: AnyWorkflowDefinition | string | undefined;
+    readonly states?: readonly [OpenWorkflowRunState, ...OpenWorkflowRunState[]] | undefined;
     readonly before?: Date | undefined;
   }): RunFilter;
-  /** Task runs in `CLAIMED`, `RUNNING` or `CANCELLING`, by a bounded scan (at most 10,000 entries per page; a page can
-   * be empty with `nextPage` present and `scanLimitReached`; go on until `nextPage` is absent). */
-  liveTaskRuns(options?: { readonly task?: AnyTaskDefinition | string | undefined }): RunFilter;
+  /** The workflow runs that ended, the last end first. `children`: whether the list holds the child runs too.
+   * `ends: NOT_COMPLETED_ENDS`: the runs that did not complete. */
+  endedWorkflowRuns(options: {
+    readonly children: "INCLUDED" | "LEFT_OUT";
+    readonly workflow?: AnyWorkflowDefinition | string | undefined;
+    readonly ends?: readonly [RunEndKind, ...RunEndKind[]] | undefined;
+    readonly before?: Date | undefined;
+  }): RunFilter;
+  /** The quarantined workflow runs, also the ones that were paused or ending, child runs included. */
+  quarantinedWorkflowRuns(options?: {
+    readonly workflow?: AnyWorkflowDefinition | string | undefined;
+    readonly reasons?: readonly [QuarantineReason, ...QuarantineReason[]] | undefined;
+    readonly before?: Date | undefined;
+  }): RunFilter;
+  /** The child runs of a workflow run, in step order. */
   childrenOf(run: AnyWorkflowRunRef): RunFilter;
+  /** The task runs of the steps of a workflow run, in step order. */
   stepsOf(run: AnyWorkflowRunRef): RunFilter;
+  /** The reruns of a run, the newest first. */
   rerunsOf(run: AnyRunRef): RunFilter;
 };
 

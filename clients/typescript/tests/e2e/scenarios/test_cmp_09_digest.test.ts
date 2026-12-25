@@ -142,10 +142,7 @@ describe("CMP-09 runs that runs make and never wait for survive a kill and a rep
             JSON.stringify(steps),
           );
 
-          const rollups = await app.ops.listRuns(
-            H.RunFilter.workflowRuns({ workflow: prog.rollup }),
-            { pageSize: invariants.PAGE_SIZE },
-          );
+          const rollups = await invariants.everyWorkflowRun(app, prog.rollup);
 
           assert.equal(rollups.kind, "FOUND", JSON.stringify(rollups));
 
@@ -316,10 +313,7 @@ describe("CMP-09 runs that runs make and never wait for survive a kill and a rep
 
           // Lineage of the runs that a task body made: their origin is the aggregate attempt's run, with no step; their
           // root origin is the caller that started the digest.
-          const cleanups = await app.ops.listRuns(
-            H.RunFilter.workflowRuns({ workflow: prog.cleanup }),
-            { pageSize: invariants.PAGE_SIZE },
-          );
+          const cleanups = await invariants.everyWorkflowRun(app, prog.cleanup);
 
           assert.equal(cleanups.kind, "FOUND", JSON.stringify(cleanups));
 

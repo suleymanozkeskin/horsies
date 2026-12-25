@@ -752,7 +752,7 @@ impl Feed {
 impl Ops {
     pub fn list_runs(
         &self,
-        filter: RunFilter,
+        filter: impl Into<RunFilter>,
         page: PageRequest,
     ) -> Result<RunPage, ListRunsReason> {
         self.runtime

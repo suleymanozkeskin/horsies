@@ -7,7 +7,7 @@ use std::time::Duration;
 use horsies::{
     Client, DurableRunEndReason, EndHookNotStartedCause, EndHooksAnswer, Origin, PageRequest,
     RunEndKind, RunFilter, RunId, StartOutcome, StepError, WaitError, WorkflowRunEvent,
-    WorkflowRunId, WorkflowRunStateCode,
+    WorkflowRunId,
 };
 use horsies_e2e::harness::{
     Scenario, live_worker_id, producer, wait_for_workers, wait_until, when_range_open,
@@ -49,22 +49,23 @@ async fn wait_hook_runs(
 }
 
 async fn no_open_workflow_run(app: &Client) -> bool {
-    for code in [WorkflowRunStateCode::Active, WorkflowRunStateCode::Ending] {
-        let found = app
-            .ops()
-            .list_runs(
-                RunFilter::workflow_runs().workflow_state(code),
-                PageRequest::first(PAGE_SIZE),
-            )
-            .await;
-        match found {
-            Ok(page) => {
-                if !page.items.is_empty() {
-                    return false;
-                }
+    let found = app
+        .ops()
+        .list_runs(
+            RunFilter::open_workflow_runs().states(&[
+                horsies::OpenWorkflowRunState::Active,
+                horsies::OpenWorkflowRunState::Ending,
+            ]),
+            PageRequest::first(PAGE_SIZE),
+        )
+        .await;
+    match found {
+        Ok(page) => {
+            if !page.items.is_empty() {
+                return false;
             }
-            Err(reason) => panic!("list the workflow runs in state {code}: {reason}"),
         }
+        Err(reason) => panic!("list the open workflow runs: {reason}"),
     }
     true
 }

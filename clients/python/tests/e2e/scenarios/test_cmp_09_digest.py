@@ -109,8 +109,8 @@ async def test_cmp_09_runs_that_runs_make_and_never_wait_for_survive_a_kill_and_
             (1, horsies.StepKind.SEND), (2, horsies.StepKind.SEND), (3, horsies.StepKind.SEND),
             (ROLLUP_STEP, horsies.StepKind.START), (MARK_STEP, horsies.StepKind.TASK),
         ], steps
-        rollups = await app.ops.list_runs(horsies.RunFilter.workflow_runs(workflow=prog.rollup), page_size=inv.PAGE_SIZE)
-        assert isinstance(rollups, horsies.Found) and [r.run for r in rollups.value.items] == [rollup.id], rollups
+        rollups = await inv.every_workflow_run(app, prog.rollup)
+        assert [r.run for r in rollups] == [rollup.id], rollups
 
         # The three emails ended COMPLETED, each read through the step of the digest; the rollup failed by its node.
         emails: dict[int, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
@@ -173,9 +173,9 @@ async def test_cmp_09_runs_that_runs_make_and_never_wait_for_survive_a_kill_and_
 
         # Lineage of the runs that a task body made: their origin is the aggregate attempt's run, with no step; their
         # root origin is the caller that started the digest.
-        cleanups = await app.ops.list_runs(horsies.RunFilter.workflow_runs(workflow=prog.cleanup), page_size=inv.PAGE_SIZE)
-        assert isinstance(cleanups, horsies.Found) and len(cleanups.value.items) == 1, cleanups
-        cleanup_run = cleanups.value.items[0].run
+        cleanups = await inv.every_workflow_run(app, prog.cleanup)
+        assert len(cleanups) == 1, cleanups
+        cleanup_run = cleanups[0].run
         assert isinstance(cleanup_run, horsies.WorkflowRunId), cleanups
         cleanup = prog.cleanup.ref(cleanup_run)
         cleanup_end = await app.wait(cleanup, max_wait=timedelta(0))

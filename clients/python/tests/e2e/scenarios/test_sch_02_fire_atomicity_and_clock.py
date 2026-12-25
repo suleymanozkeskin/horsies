@@ -101,7 +101,7 @@ async def test_sch_02_a_worker_killed_mid_fire_leaves_no_partial_fire_write(scen
             assert isinstance(state, horsies.Found), (fire, state)
             assert await app.wait(ref, max_wait=STEP_BOUND) == horsies.Completed(Done(label='atomic'))
         not_completed = await app.ops.list_runs(
-            horsies.RunFilter.not_completed_task_runs(task=prog.atomic_task),
+            horsies.RunFilter.ended_task_runs(ends=horsies.NOT_COMPLETED_ENDS, task=prog.atomic_task),
             page_size=inv.PAGE_SIZE,
         )
         assert isinstance(not_completed, horsies.Found), not_completed

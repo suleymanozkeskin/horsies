@@ -101,8 +101,8 @@ async def _answers(web: Web, *, commands: bool) -> list[tuple[str, int, Any]]:
     for path in READ_ROUTES:
         status, body = await web.get(path)
         answers.append((path, status, body))
-    status, body = await web.get('/api/runs', query='list=TASK_RUNS')
-    answers.append(('/api/runs?list=TASK_RUNS', status, body))
+    status, body = await web.get('/api/runs', query='list=OPEN_TASK_RUNS')
+    answers.append(('/api/runs?list=OPEN_TASK_RUNS', status, body))
     if commands:
         status, body = await web.command('/api/queues/default/pause', PAUSE_BODY)
         answers.append(('POST /api/queues/default/pause', status, body))

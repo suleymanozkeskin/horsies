@@ -162,11 +162,11 @@ async def test_obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_fil
         # Every pack body stands at the gate, so each pack task run that started is live until the gate opens.
         await wait_body_keys(url, 'pack', {'o2:d', 'o2:e'})
         live_packs: list[list[horsies.RunSummary]] = []
-        for filter in (horsies.RunFilter.live_task_runs(), horsies.RunFilter.live_task_runs(task=prog.pack_item)):
+        for filter in (horsies.RunFilter.open_task_runs(states=frozenset({horsies.TaskRunStateCode.CLAIMED, horsies.TaskRunStateCode.RUNNING, horsies.TaskRunStateCode.CANCELLING})), horsies.RunFilter.open_task_runs(states=frozenset({horsies.TaskRunStateCode.CLAIMED, horsies.TaskRunStateCode.RUNNING, horsies.TaskRunStateCode.CANCELLING}), task=prog.pack_item)):
             found = await app.ops.list_runs(filter, page_size=inv.PAGE_SIZE)
             assert isinstance(found, horsies.Found), found
             live_packs.append(list(found.value.items))
-        other = await app.ops.list_runs(horsies.RunFilter.live_task_runs(task='cmp01_seal_box'), page_size=inv.PAGE_SIZE)
+        other = await app.ops.list_runs(horsies.RunFilter.open_task_runs(states=frozenset({horsies.TaskRunStateCode.CLAIMED, horsies.TaskRunStateCode.RUNNING, horsies.TaskRunStateCode.CANCELLING}), task='cmp01_seal_box'), page_size=inv.PAGE_SIZE)
         # guarantee: E01p
         assert isinstance(other, horsies.Found) and list(other.value.items) == [], other
         ledger.open_gate(url, PACK_GATE)
@@ -310,7 +310,7 @@ async def test_obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_fil
                     return rows
             raise AssertionError('more pages than the bound')
 
-        every = await listed(horsies.RunFilter.workflow_runs(), page_size=2)
+        every = await listed(horsies.RunFilter.ended_workflow_runs(children=horsies.ChildRuns.INCLUDED), page_size=2)
         assert len(every) == len(workflow_ids) and {row.run for row in every} == workflow_ids, every
         by_end = {
             horsies.RunEndKind.COMPLETED: {root.id, orders['o1'].id, orders['o2'].id, pack_graphs['o1'].id, pack_graphs['o2'].id},
@@ -318,27 +318,26 @@ async def test_obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_fil
             horsies.RunEndKind.CANCELLED: set(),
         }
         for kind, expected in by_end.items():
-            rows = await listed(horsies.RunFilter.workflow_runs(end=kind))
+            rows = await listed(horsies.RunFilter.ended_workflow_runs(children=horsies.ChildRuns.INCLUDED, ends=frozenset({kind})))
             assert {row.run for row in rows} == expected, (kind, rows)
-        for state in (horsies.WorkflowRunStateCode.ACTIVE, horsies.WorkflowRunStateCode.PAUSED, horsies.WorkflowRunStateCode.QUARANTINED):
-            assert await listed(horsies.RunFilter.workflow_runs(state=state)) == [], state
+        assert await listed(horsies.RunFilter.open_workflow_runs()) == []
         for definition, expected in (
             (prog.fulfil_order, {*(r.id for r in orders.values()), top_order.id}),
             (prog.pack_order, {*(r.id for r in pack_graphs.values()), top_graph.id}),
             (prog.fulfil_batch, {root.id}),
         ):
-            rows = await listed(horsies.RunFilter.workflow_runs(workflow=definition))
+            rows = await listed(horsies.RunFilter.ended_workflow_runs(children=horsies.ChildRuns.INCLUDED, workflow=definition))
             assert {row.run for row in rows} == expected, (definition, rows)
         # The not-completed lists hold the runs that an operator can rerun: top-level runs. A failed child run and a failed
         # step task are not in them, and they are in the lists by end.
-        assert {row.run for row in await listed(horsies.RunFilter.not_completed_workflow_runs())} == {top_order.id}
-        assert {row.run for row in await listed(horsies.RunFilter.not_completed_task_runs())} == {top_task.id}
-        assert {row.run for row in await listed(horsies.RunFilter.not_completed_task_runs(task=prog.pack_item))} == {top_task.id}
-        assert await listed(horsies.RunFilter.not_completed_task_runs(task='cmp01_seal_box')) == []
-        assert damaged.id not in {row.run for row in await listed(horsies.RunFilter.not_completed_task_runs())}
-        assert {row.run for row in await listed(horsies.RunFilter.task_runs())} == {top_task.id}
-        assert await listed(horsies.RunFilter.live_task_runs()) == []
-        assert await listed(horsies.RunFilter.quarantined()) == []
+        assert {row.run for row in await listed(horsies.RunFilter.ended_workflow_runs(children=horsies.ChildRuns.LEFT_OUT, ends=horsies.NOT_COMPLETED_ENDS))} == {top_order.id}
+        assert {row.run for row in await listed(horsies.RunFilter.ended_task_runs(ends=horsies.NOT_COMPLETED_ENDS))} == {top_task.id}
+        assert {row.run for row in await listed(horsies.RunFilter.ended_task_runs(ends=horsies.NOT_COMPLETED_ENDS, task=prog.pack_item))} == {top_task.id}
+        assert await listed(horsies.RunFilter.ended_task_runs(ends=horsies.NOT_COMPLETED_ENDS, task='cmp01_seal_box')) == []
+        assert damaged.id not in {row.run for row in await listed(horsies.RunFilter.ended_task_runs(ends=horsies.NOT_COMPLETED_ENDS))}
+        assert {row.run for row in await listed(horsies.RunFilter.ended_task_runs(ends=horsies.NOT_COMPLETED_ENDS))} == {top_task.id}
+        assert await listed(horsies.RunFilter.open_task_runs()) == []
+        assert await listed(horsies.RunFilter.quarantined_workflow_runs()) == []
         assert {row.run for row in await listed(horsies.RunFilter.children_of(root))} == {r.id for r in orders.values()}
         assert {row.run for row in await listed(horsies.RunFilter.children_of(orders['o1']))} == {pack_graphs['o1'].id}
         assert await listed(horsies.RunFilter.children_of(pack_graphs['o1'])) == []
@@ -352,16 +351,16 @@ async def test_obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_fil
         assert [row.name for row in steps_of_o1] == ['cmp01_reserve_stock', 'cmp01_ship_order'], steps_of_o1
         assert await listed(horsies.RunFilter.reruns_of(root)) == []
         # `before` cuts at a database time between the batch and the two runs that the caller made after it.
-        older = {row.run for row in await listed(horsies.RunFilter.workflow_runs(before=between_the_groups))}
+        older = {row.run for row in await listed(horsies.RunFilter.ended_workflow_runs(children=horsies.ChildRuns.INCLUDED, before=between_the_groups))}
         # guarantee: E01p
         assert older == workflow_ids - {top_order.id, top_graph.id}, older
         # guarantee: E01p
-        assert await listed(horsies.RunFilter.not_completed_task_runs(before=between_the_groups)) == []
+        assert await listed(horsies.RunFilter.ended_task_runs(ends=horsies.NOT_COMPLETED_ENDS, before=between_the_groups)) == []
         later = await database_time(app)
         # guarantee: E01p
-        assert {row.run for row in await listed(horsies.RunFilter.workflow_runs(before=later))} == workflow_ids
+        assert {row.run for row in await listed(horsies.RunFilter.ended_workflow_runs(children=horsies.ChildRuns.INCLUDED, before=later))} == workflow_ids
         # guarantee: E01p
-        assert {row.run for row in await listed(horsies.RunFilter.not_completed_task_runs(before=later))} == {top_task.id}
+        assert {row.run for row in await listed(horsies.RunFilter.ended_task_runs(ends=horsies.NOT_COMPLETED_ENDS, before=later))} == {top_task.id}
 
         # Ids that no run has: every read answers RunNotFound, never a retry.
         absent_graph = unknown_workflow_run_ref()

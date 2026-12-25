@@ -137,7 +137,7 @@ pub async fn bulk_unblock_before_cutoff(
     operator_reason: &str,
 ) -> Result<BulkUnblockReport, LogisticsOpsError> {
     let cutoff_text = cutoff.to_rfc3339();
-    let filter = RunFilter::quarantined()
+    let filter = RunFilter::quarantined_workflow_runs()
         .definition(RouteShipmentV1::definition())
         .reasons(&[reason_filter])
         .before(cutoff);

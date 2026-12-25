@@ -97,7 +97,7 @@ async def check_bounds(
     app: horsies.AsyncHorsies, url: str, roots: dict[str, horsies.DurableRunRef[fc.ChurnIn, fc.ChurnOut, Never]]
 ) -> None:
     running = await app.ops.list_runs(
-        horsies.RunFilter.task_runs(state=horsies.TaskRunStateCode.RUNNING), page_size=inv.PAGE_SIZE
+        horsies.RunFilter.open_task_runs(states=frozenset({horsies.TaskRunStateCode.RUNNING})), page_size=inv.PAGE_SIZE
     )
     assert isinstance(running, horsies.Found), running
     # guarantee: C5
