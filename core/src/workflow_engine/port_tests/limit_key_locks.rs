@@ -53,7 +53,7 @@ pub(super) fn config_with_a_keyed_task() -> HarnessConfig {
     let limit = RunLimitDeclaration {
         name: LIMIT.to_owned(),
         initial_max_open: 1,
-        place_reuse_after: None,
+        place_reuse: None,
         when_full: RunLimitWhenFull::Wait,
         key_field: Some(KEY_FIELD.to_owned()),
         scope: RunLimitScope::InputField,

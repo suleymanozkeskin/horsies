@@ -256,6 +256,8 @@ INSERT INTO rrp.base_rows VALUES
      $b$lower_id = '07000000-0000-0000-0000-000000000000', upper_id = '08000000-0000-0000-0000-000000000000', closed_at = '2026-12-07 12:00+00', state = 2$b$),
     ('horsies_run_limit_places', 'held_place',
      $b$holder_id = '019af000-0000-7000-8000-000000000001', taken_from = '2026-12-07 12:00+00', place = 1, holder_kind = 1$b$),
+    ('horsies_run_limits', 'limit_with_a_reuse_delay',
+     $b$place_reuse_after = interval '1 day', place_reuse_from = 1$b$),
     ('horsies_worker_states', 'worker_with_two_children',
      $b$memory_bytes = 104857600, children_memory_bytes = 209715200, cpu_millicores = 250, attempts_running = 3, attempts_claimed = 1, wake_ups_running = 2, seats_isolated = 4, seats_shared_async = 2, seats_shared_thread = 0, seats_down = 0, child_process_count = 2, tasks_without_body_count = 1, telemetry_state = 3, handler_child_state = 1, queue_ids = '{1,2}', child_pids = '{5001,5002}', child_modes = '{2,3}', child_states = '{1,1}', child_occupants = '{12,3}', child_stuck = '{0,0}', child_drain_started_at = '{}', child_drain_deadline = '{}', tasks_without_body = '{7}', hostname = 'host-a', profile_name = 'default'$b$),
     ('horsies_workflow_run_steps', 'ended_step',

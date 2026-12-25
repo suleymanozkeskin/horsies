@@ -13,7 +13,7 @@ from datetime import timedelta
 from typing import Final
 from zoneinfo import ZoneInfo
 
-from horsies import Definitions, Error, Schedule, SchedulePattern, Task, Weekday
+from horsies import Definitions, Error, Schedule, SchedulePattern, ScheduleSet, Task, Weekday
 
 from . import tuning
 from .tasks.analytics import (
@@ -357,7 +357,7 @@ DEFINITIONS: Final[Definitions] = Definitions(
         seasonal_markdown,
         warehouse_transfer,
     ),
-    schedules=(
+    schedules=ScheduleSet('acme', (
         *_supplier_feeds(),
         *_regional_rollups(),
         *_cache_warms(),
@@ -366,5 +366,5 @@ DEFINITIONS: Final[Definitions] = Definitions(
         *_weekly(),
         *_monthly(),
         *_cron(),
-    ),
+    )),
 )

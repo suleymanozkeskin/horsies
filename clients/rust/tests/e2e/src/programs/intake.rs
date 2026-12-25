@@ -12,8 +12,8 @@ use std::time::Duration;
 use horsies::{
     AllOf, Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionCall,
     DurableFunctionSpec, DurableRunRef, Execution, FirstOf1, Graph, GraphBuilder, GraphCall,
-    GraphEnd, GraphRunRef, GraphSpec, NoError, RunStop, Signal, StepError, Task, TaskCall,
-    TaskRunRef, TaskSpec, Worker, WorkflowContext,
+    GraphEnd, GraphRunRef, GraphSpec, MatchKeyRequired, NoError, RunStop, Signal, StepError, Task,
+    TaskCall, TaskRunRef, TaskSpec, Worker, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -24,7 +24,8 @@ pub const PAID_WINDOW: Duration = Duration::from_secs(5 * 60);
 pub const ISOLATED_PROCESSES: u32 = 2;
 
 /// The signal of a payment: two payments may wait in the buffer of one order.
-pub const PAID: Signal<Paid, Infallible> = Signal::new("paid", 2);
+pub const PAID: Signal<Paid, Infallible, MatchKeyRequired> =
+    Signal::new("paid", 2).match_key_required();
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrderRef {

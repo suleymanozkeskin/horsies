@@ -90,11 +90,15 @@ async def test_sig_02_signal_or_start_keeps_one_run_per_customer_on_both_forms(s
 
         # 1. A customer: the first signal starts the run, the second signals it.
         first = await when_range_open(
-            lambda: app.signal_or_start(prog.meter_session, MeterIn(customer='c1'), Usage(units=5), key=key_of('c1'))
+            lambda: app.signal_or_start(
+                prog.meter_session, MeterIn(customer='c1'), Usage(units=5), key=key_of('c1'), dedup_key='c1-usage-1'
+            )
         )
         assert isinstance(first, horsies.StartedWithSignal), first
         c1 = first.run
-        second = await app.signal_or_start(prog.meter_session, MeterIn(customer='c1'), Usage(units=7), key=key_of('c1'))
+        second = await app.signal_or_start(
+            prog.meter_session, MeterIn(customer='c1'), Usage(units=7), key=key_of('c1'), dedup_key='c1-usage-2'
+        )
         assert isinstance(second, horsies.SignaledOpenRun) and second.run.id == c1.id, second
 
         # 2. Eight concurrent callers, eight dedup keys: one run, eight accepted signals.
@@ -112,10 +116,14 @@ async def test_sig_02_signal_or_start_keeps_one_run_per_customer_on_both_forms(s
         c2 = started[0].run
 
         # 3. The graph: the first signal starts it, the second is buffered and never consumed.
-        g_first = await app.signal_or_start(prog.session_graph, MeterIn(customer='g1'), Usage(units=3), key=key_of('g1'))
+        g_first = await app.signal_or_start(
+            prog.session_graph, MeterIn(customer='g1'), Usage(units=3), key=key_of('g1'), dedup_key='g1-usage-1'
+        )
         assert isinstance(g_first, horsies.StartedWithSignal), g_first
         g1 = g_first.run
-        g_second = await app.signal_or_start(prog.session_graph, MeterIn(customer='g1'), Usage(units=4), key=key_of('g1'))
+        g_second = await app.signal_or_start(
+            prog.session_graph, MeterIn(customer='g1'), Usage(units=4), key=key_of('g1'), dedup_key='g1-usage-2'
+        )
         assert isinstance(g_second, horsies.SignaledOpenRun) and g_second.run.id == g1.id, g_second
 
         # 4. Close the two sessions after they took every usage; wait for the ends.
@@ -132,7 +140,9 @@ async def test_sig_02_signal_or_start_keeps_one_run_per_customer_on_both_forms(s
         assert end_g1 == horsies.Completed(Billed(customer='units-3')), end_g1
 
         # 5. Inside the keep window the key of an ended run is refused; a plain signal to it is refused too.
-        refused = await app.signal_or_start(prog.meter_session, MeterIn(customer='c1'), Usage(units=1), key=key_of('c1'))
+        refused = await app.signal_or_start(
+            prog.meter_session, MeterIn(customer='c1'), Usage(units=1), key=key_of('c1'), dedup_key='c1-usage-3'
+        )
         assert isinstance(refused, horsies.NotSignaledOrStarted), refused
         assert isinstance(refused.reason, horsies.KeyRunEndedInsideWindow), refused
         late = await app.signal(c1, Usage(units=1))

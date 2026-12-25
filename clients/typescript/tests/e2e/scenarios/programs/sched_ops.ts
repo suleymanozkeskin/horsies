@@ -10,6 +10,7 @@ import {
   Duration,
   Retry,
   Schedule,
+  ScheduleSet,
   SchedulePattern,
   defineDurableFunction,
   defineGraph,
@@ -177,7 +178,7 @@ export function program(mode: Mode): Program {
   const definitions = scenarioDefinitions({
     tasks: [tick.body, rollNode.body, auditStep.body],
     workflows: [nightlyGraphBody, auditBody],
-    schedules,
+    schedules: ScheduleSet({ name: "test", schedules }),
   });
 
   return {

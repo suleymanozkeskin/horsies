@@ -23,10 +23,13 @@ from horsies._catalog.catalog import (
 from horsies._outcomes import Completed, Err, NotCompleted, Ok, SubjectNotEnded
 from horsies._reasons import (
     BuiltInCode as BuiltInCode,
+    CallName,
     CancelCause as CancelCause,
     DeadlineCause as DeadlineCause,
     HorsiesDefect,
     InvalidCall,
+    InvalidCallCode,
+    DeployCode,
     Cancelled,
     ChildStepReleased,
     DeadlinePassed,
@@ -1986,6 +1989,108 @@ class ScheduleFireRefusedEvent:
 
 @final
 @dataclass(frozen=True)
+class HeldCallRunsOfBatch:
+    """The held call is a batch: its runs are in the outcome that held it."""
+
+
+@final
+@dataclass(frozen=True)
+class HeldCallNotReadable:
+    """The stored call does not read, so this fact of it is not known."""
+
+
+@final
+@dataclass(frozen=True)
+class HeldCallTask:
+    """The registered task of a held send or rerun."""
+
+    name: str
+
+
+@final
+@dataclass(frozen=True)
+class HeldCallWorkflow:
+    """The registered workflow version of a held start or rerun."""
+
+    name: str
+    version: int
+
+
+@final
+@dataclass(frozen=True)
+class HeldCallWorkflowOfAnyVersion:
+    """The workflow of a held signal: its run ref does not name the version."""
+
+    name: str
+
+
+@final
+@dataclass(frozen=True)
+class HeldCallDefinitionNotRegistered:
+    """No registered definition has this name (and version)."""
+
+    name: str
+
+
+@final
+@dataclass(frozen=True)
+class HeldCallDefinitionNotNamed:
+    """The call holds a run ref made from an id, which names no definition."""
+
+
+type HeldCallRun = TaskRunId | WorkflowRunId | HeldCallRunsOfBatch | HeldCallNotReadable
+type HeldCallDefinition = (
+    HeldCallTask
+    | HeldCallWorkflow
+    | HeldCallWorkflowOfAnyVersion
+    | HeldCallDefinitionNotRegistered
+    | HeldCallDefinitionNotNamed
+    | HeldCallNotReadable
+)
+type HeldCallRefusalCode = Literal[
+    'KEY_CONFLICT',
+    'RUN_LIMIT_FULL',
+    'ID_RANGE_CLOSED',
+    'VALUE_ERASED',
+    'RERUN_REFUSED_SOURCE_COMPLETED',
+    'RERUN_REFUSED_SOURCE_NOT_ENDED',
+    'RERUN_SOURCE_IS_CHILD',
+    'RUN_NOT_FOUND',
+    'RUN_DROPPED_BY_RETENTION',
+    'RUN_NOT_FOUND_MAY_STILL_COMMIT',
+    'RUN_OF_ANOTHER_DEFINITION',
+    'RUN_ALREADY_ENDED',
+    'SIGNAL_REFUSED_WORKFLOW_RUN_ENDING',
+    'SIGNAL_BUFFER_FULL',
+    'SIGNAL_DEDUP_KEY_CONFLICT',
+    'KEY_RUN_ENDING',
+    'KEY_RUN_ENDED_INSIDE_WINDOW',
+    'KEY_RUN_ENDED_KEY_KEPT_FOREVER',
+    'RUN_ID_TAKEN',
+    'CALL_NOT_READABLE',
+]
+
+
+@final
+@dataclass(frozen=True)
+class HeldCallRefusedEvent:
+    """A call held by `tx.after_commit` was refused at its apply. The transaction of the caller committed, and nothing of
+    the call was written. `run` is the run that the call would have made, or the run that a signal was sent to. `item` is
+    the refused item of a batch, from 0 (`None`: the whole call). `code` is the code of the reason that
+    `app.call_answer` gives, and for `ApplyRefused` the code of its cause. `RUN_ID_TAKEN` and `CALL_NOT_READABLE` are
+    defects of the stored call."""
+
+    call_id: uuid.UUID
+    verb: CallName
+    run: HeldCallRun
+    definition: HeldCallDefinition
+    item: int | None
+    code: HeldCallRefusalCode | DeployCode | InvalidCallCode
+    refused_at: datetime
+
+
+@final
+@dataclass(frozen=True)
 class VersionMovedEvent:
     run: WorkflowRunId
     version: int
@@ -2018,7 +2123,9 @@ type WorkflowRunEvent = (
     | VersionMovedEvent
     | VersionMoveRefusedEvent
 )
-type FeedEvent = TaskRunEvent | WorkflowRunEvent | ChildProcessIncidentEvent | ScheduleFireRefusedEvent
+type FeedEvent = (
+    TaskRunEvent | WorkflowRunEvent | ChildProcessIncidentEvent | ScheduleFireRefusedEvent | HeldCallRefusedEvent
+)
 
 
 @final

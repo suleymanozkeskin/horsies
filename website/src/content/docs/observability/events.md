@@ -141,6 +141,20 @@ An event holds ids, names, codes, numbers and times. It never holds task input, 
 | `ChildProcessIncidentEvent` | A shared child process died with no known culprit | `incident_id`, `worker`, `execution_mode`, `exit_kind`, `exit_value`, `suspect_count`, `suspects` (groups of runs, or `DroppedByRetention`) |
 | `ScheduleFireRefusedEvent` | The scheduler refused a fire time | `schedule`, `fire` |
 
+### Held calls
+
+| Event | When | Fields |
+|-------|------|--------|
+| `HeldCallRefusedEvent` | The apply of a call of `tx.after_commit` refused it | `call_id`, `verb` (`CallName`), `run`, `definition`, `item`, `code`, `refused_at` |
+
+- horsies writes the event in the transaction that writes the answer: one event for each refused call. A held call that rolled back gives no event.
+- `run` is the run that the call would have made, or the run that a signal was sent to. For a batch it is `HeldCallRunsOfBatch`: the runs are in the outcome that held the batch.
+- `definition` is `HeldCallTask`, `HeldCallWorkflow`, `HeldCallWorkflowOfAnyVersion` (a signal), `HeldCallDefinitionNotRegistered`, `HeldCallDefinitionNotNamed` (a rerun or a signal by a ref made from an id) or `HeldCallNotReadable`.
+- `item` is the refused item of a batch, from 0. It is `None` when the refusal is of the whole call.
+- `code` is the code of the reason that `app.call_answer(call)` gives, for example `KEY_CONFLICT` or `ID_RANGE_CLOSED`. For `ApplyRefused` it is the code of its cause, a `DeployCode` or an `InvalidCallCode`. `RUN_ID_TAKEN` and `CALL_NOT_READABLE` are defects of the stored call.
+
+See [Send in Your Transaction](/horsies/operations/send-in-your-transaction/).
+
 ## The Handler Child
 
 The worker starts one handler child when the app has an `on_notice` handler, or when the OTLP trace endpoint of `Telemetry` is set. With neither, it starts no child and builds no event.

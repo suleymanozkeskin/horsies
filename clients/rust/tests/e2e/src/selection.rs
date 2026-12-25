@@ -7,6 +7,8 @@ use std::fmt;
 
 use horsies::Execution;
 
+use crate::programs::schedule_sets::SetBuild;
+
 pub const PROGRAM_VARIABLE: &str = "HORSIES_E2E_PROGRAM";
 pub const MODE_VARIABLE: &str = "HORSIES_E2E_MODE";
 pub const BUILD_VARIABLE: &str = "HORSIES_E2E_BUILD";
@@ -36,6 +38,8 @@ pub enum Program {
     ReleaseTrain,
     /// DUR-03: bulk re-pricing under a per-creating-run limit.
     Repricing,
+    /// DUR-03: a first wait whose other members are stopped, or go on.
+    RacedWaits,
     /// DUR-03: members of one creating run that end one at a time.
     MemberPlaces,
     /// DUR-03: a step whose first attempt does not end well, on one shared seat.
@@ -192,6 +196,8 @@ pub enum Program {
     DeployRefusalsSubset,
     /// REF-01: deployment refusals with a conflicting worker.
     DeployRefusalsConflict,
+    /// SCH-03: two services with two schedule sets.
+    ScheduleSets(SetBuild),
     /// VER-03: pricing.
     Pricing,
     /// VER-04: reports.
@@ -310,6 +316,7 @@ impl Program {
             Program::Campaign => "campaign",
             Program::ReleaseTrain => "release_train",
             Program::Repricing => "repricing",
+            Program::RacedWaits => "raced_waits",
             Program::MemberPlaces => "member_places",
             Program::RetryRoute => "retry_route",
             Program::LoadPoint => "load_point",
@@ -388,6 +395,7 @@ impl Program {
             Program::EndingPoison => "ending_poison",
             Program::DeployRefusalsSubset => "deploy_refusals_subset",
             Program::DeployRefusalsConflict => "deploy_refusals_conflict",
+            Program::ScheduleSets(build) => build.program_name(),
             Program::Pricing => "pricing",
             Program::MonthlyReport => "monthly_report",
             Program::Claims => "claims",
@@ -455,6 +463,7 @@ impl Program {
             "campaign" => Ok(Program::Campaign),
             "release_train" => Ok(Program::ReleaseTrain),
             "repricing" => Ok(Program::Repricing),
+            "raced_waits" => Ok(Program::RacedWaits),
             "member_places" => Ok(Program::MemberPlaces),
             "retry_route" => Ok(Program::RetryRoute),
             "load_point" => Ok(Program::LoadPoint),
@@ -584,10 +593,14 @@ impl Program {
             "nested_waits" => Ok(Program::NestedWaits),
             "siblings" => Ok(Program::Siblings),
             "fault_on_signal" => Ok(Program::FaultOnSignal),
-            other => Err(SelectionError::Unknown {
-                variable: PROGRAM_VARIABLE,
-                text: other.to_owned(),
-            }),
+            other => SetBuild::ALL
+                .into_iter()
+                .find(|build| build.program_name() == other)
+                .map(Program::ScheduleSets)
+                .ok_or_else(|| SelectionError::Unknown {
+                    variable: PROGRAM_VARIABLE,
+                    text: other.to_owned(),
+                }),
         }
     }
 }

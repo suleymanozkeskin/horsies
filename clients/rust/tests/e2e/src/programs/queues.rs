@@ -405,6 +405,7 @@ macro_rules! async_program {
                     .blocking_durable_function::<PauseWatch>()
                     .blocking_durable_function::<CappedFan>()
                     .blocking_durable_function::<ClusterFan>()
+                    .cluster(Cluster::new().cluster_cap(Cap::AtMost(CLUSTER_CAP)))
             }
 
             pub fn blocker_call(input: StepIn) -> TaskCall<StepIn, Stepped, NoError> {
@@ -486,7 +487,6 @@ pub fn worker(mode: Mode, build: Build) -> Worker {
         max_drain_time: MAX_DRAIN_TIME,
     }))
     .workflows(WorkflowPolicy::new(WAKE_UP_CRASH_LIMIT))
-    .cluster(Cluster::new().cluster_cap(Cap::AtMost(CLUSTER_CAP)))
     .claim_lease(CLAIM_LEASE)
     .beat_interval(BEAT_INTERVAL)
     .self_stop_after(SELF_STOP_AFTER)

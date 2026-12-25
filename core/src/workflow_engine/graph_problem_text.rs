@@ -40,7 +40,7 @@ pub(crate) enum NodeNames<'a> {
 impl NodeNames<'_> {
     /// The words for the node with the number `step_seq`. A number that no node
     /// with an id has stays a number. Pure.
-    fn of(self, step_seq: i32) -> String {
+    pub(crate) fn of(self, step_seq: i32) -> String {
         match self {
             Self::Ids(graph) => match node_id_at(graph, step_seq) {
                 Some(node_id) => node_words(node_id),
@@ -313,6 +313,9 @@ impl GraphValidationProblem {
                 "{} waits for a signal, and the name of the signal is empty",
                 node(step_seq)
             ),
+            Self::SignalWaitMatchKeyRefused { step_seq, refused } => {
+                format!("{} waits for a signal: {refused}", node(step_seq))
+            }
             Self::RunLimitFieldIsNodeReference { step_seq, field } => format!(
                 "the run limit of {} takes its key from {}, and another node gives that field",
                 node(step_seq),

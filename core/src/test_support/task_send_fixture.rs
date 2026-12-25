@@ -110,7 +110,7 @@ fn task_registration() -> RegistrationRequest {
             RunLimitDeclaration {
                 name: "wait_whole".to_owned(),
                 initial_max_open: 2,
-                place_reuse_after: None,
+                place_reuse: None,
                 when_full: RunLimitWhenFull::Wait,
                 key_field: None,
                 scope: RunLimitScope::WholeLimit,
@@ -118,7 +118,7 @@ fn task_registration() -> RegistrationRequest {
             RunLimitDeclaration {
                 name: "refuse_whole".to_owned(),
                 initial_max_open: 1,
-                place_reuse_after: None,
+                place_reuse: None,
                 when_full: RunLimitWhenFull::Refuse,
                 key_field: None,
                 scope: RunLimitScope::WholeLimit,
@@ -126,7 +126,7 @@ fn task_registration() -> RegistrationRequest {
             RunLimitDeclaration {
                 name: "wait_reuse".to_owned(),
                 initial_max_open: 1,
-                place_reuse_after: Some(Duration::from_secs(60)),
+                place_reuse: Some(crate::broker::registries::PlaceReuse::from_take(Duration::from_secs(60))),
                 when_full: RunLimitWhenFull::Wait,
                 key_field: None,
                 scope: RunLimitScope::WholeLimit,
@@ -134,7 +134,7 @@ fn task_registration() -> RegistrationRequest {
             RunLimitDeclaration {
                 name: "refuse_reuse".to_owned(),
                 initial_max_open: 1,
-                place_reuse_after: Some(Duration::from_secs(60)),
+                place_reuse: Some(crate::broker::registries::PlaceReuse::from_take(Duration::from_secs(60))),
                 when_full: RunLimitWhenFull::Refuse,
                 key_field: None,
                 scope: RunLimitScope::WholeLimit,
@@ -142,7 +142,7 @@ fn task_registration() -> RegistrationRequest {
             RunLimitDeclaration {
                 name: "wait_per_field".to_owned(),
                 initial_max_open: 1,
-                place_reuse_after: None,
+                place_reuse: None,
                 when_full: RunLimitWhenFull::Wait,
                 key_field: Some("tenant".to_owned()),
                 scope: RunLimitScope::InputField,
@@ -150,7 +150,7 @@ fn task_registration() -> RegistrationRequest {
             RunLimitDeclaration {
                 name: "wait_per_creating_run".to_owned(),
                 initial_max_open: 1,
-                place_reuse_after: None,
+                place_reuse: None,
                 when_full: RunLimitWhenFull::Wait,
                 key_field: None,
                 scope: RunLimitScope::CreatingRun,
@@ -158,7 +158,7 @@ fn task_registration() -> RegistrationRequest {
             RunLimitDeclaration {
                 name: "wait_delayed".to_owned(),
                 initial_max_open: 1,
-                place_reuse_after: None,
+                place_reuse: None,
                 when_full: RunLimitWhenFull::Wait,
                 key_field: None,
                 scope: RunLimitScope::WholeLimit,
@@ -166,7 +166,7 @@ fn task_registration() -> RegistrationRequest {
             RunLimitDeclaration {
                 name: "refuse_delayed".to_owned(),
                 initial_max_open: 1,
-                place_reuse_after: None,
+                place_reuse: None,
                 when_full: RunLimitWhenFull::Refuse,
                 key_field: None,
                 scope: RunLimitScope::WholeLimit,
@@ -247,7 +247,7 @@ fn task_registration() -> RegistrationRequest {
         ],
         workflows: vec![],
         workflow_versions: vec![],
-        code_schedules: vec![],
+        code_schedules: crate::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
             cluster_cap: None,

@@ -47,7 +47,7 @@ def build_l19_definitions() -> horsies.Definitions:
             catch_up=L19_SCHEDULE_MAX_CATCHUP_RUNS,
         ),
     )
-    return horsies.Definitions(tasks=(task_latest, task_catchup), schedules=schedules)
+    return horsies.Definitions(tasks=(task_latest, task_catchup), schedules=horsies.ScheduleSet('test', schedules))
 
 
 def build_l19_scheduler_app() -> horsies.AsyncHorsies:

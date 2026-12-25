@@ -10,7 +10,7 @@ use std::time::Duration;
 use horsies_core::testing::{AttemptView, StandInFailure, StandInResult};
 
 use crate::blocking_forms;
-use crate::client::{CallerTransaction, Client, Cluster, SecretUrl};
+use crate::client::{CallerTransaction, Client, SecretUrl};
 use crate::code_sets::*;
 use crate::context::{Attempt, AttemptStop, DatabaseStepStop};
 use crate::definitions::{
@@ -213,10 +213,8 @@ impl TestRuntime {
         definitions: Definitions,
         settings: TestSettings,
     ) -> Result<TestRuntime, TestRuntimeReason> {
-        let cluster = Cluster::new();
         let compiled = crate::compile::compile(
             definitions.registry(),
-            &cluster,
             None,
             None,
             crate::compile::PanicStrategy::of_this_build(),
@@ -258,7 +256,7 @@ impl TestRuntime {
         )
         .with_give_up_after(settings.give_up_after);
         let registry = Arc::new(definitions.into_registry());
-        let specs = registry.call_specs(crate::compile::stored_value_limit_of(&cluster));
+        let specs = registry.call_specs(crate::compile::stored_value_limit_of(&registry.cluster));
         let app = Client::over_test_runtime(link, registry, Arc::clone(&specs));
         Ok(TestRuntime {
             app,

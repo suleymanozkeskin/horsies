@@ -45,6 +45,7 @@ export const Approval = defineSignal({
   name: "ver01_approval",
   payload: h.object({ approver: h.string() }),
   bufferLimit: 2,
+  matchKey: "REQUIRED",
 });
 
 export interface Loan {

@@ -198,7 +198,8 @@ async fn end_in_the_feed(h: &GraphTestHarness, run: Uuid) -> (RunEndKind, Workfl
             FeedEvent::WorkflowRun(_)
             | FeedEvent::TaskRun(_)
             | FeedEvent::ChildProcessIncident(_)
-            | FeedEvent::ScheduleFireRefused(_) => None,
+            | FeedEvent::ScheduleFireRefused(_)
+            | FeedEvent::HeldCallRefused(_) => None,
         })
         .collect();
     assert_eq!(ends.len(), 1, "one end event of the run: {events:?}");

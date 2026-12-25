@@ -80,8 +80,8 @@ The scheduler is a loop in a worker process. A fire is one transaction that writ
 
 A send or a signal can join the transaction of the caller.
 
-- An unkeyed send, an unkeyed send batch and an unkeyed rerun on the horsies database are written in the caller's transaction. The run exists exactly when the caller's own writes commit.
-- Every other call is held. On the horsies database, the command is held in `horsies_caller_commands`, in the caller's transaction.
+- An unkeyed send, an unkeyed send batch and an unkeyed rerun on the horsies database (`tx.now`) are written in the caller's transaction. The run exists exactly when the caller's own writes commit.
+- Every other call is held (`tx.after_commit`). On the horsies database, the command is held in `horsies_caller_commands`, in the caller's transaction.
 - When the caller's database is another database (`AppDatabase`), every call is written to an outbox table in that database, in the caller's transaction.
 
 A relay in a worker applies each held command to the horsies database after the commit. For a separate outbox, one relay at a time applies the rows, oldest first.
@@ -100,7 +100,7 @@ A relay pass ends after 64 answered commands. A relay wake (a notice, a safety p
 | Queue cap | `Queue(name, priority=, cap=Cap.at_most(n))` | Attempts and wake-ups of the queue that are claimed or running, cluster wide. |
 | Run limit | `RunLimit(name, initial_max_open=, when_full=)` | Open runs that name the limit, per limit or per key. |
 | Seats | `seats_per_process`, `count` of the groups of a `Worker` | Runs that one worker holds at once. |
-| Cluster cap | `Cluster(cluster_cap=Cap.at_most(n))` of a `Worker` | Runs that all workers of the cluster hold at once. |
+| Cluster cap | `Cluster(cluster_cap=Cap.at_most(n))` of the `Definitions` | Runs that all workers of the cluster hold at once. |
 
 See [Queues](/horsies/concepts/queue-modes/) and [Queues, Run Limits and the Event Feed](/horsies/monitoring/broker-methods/).
 

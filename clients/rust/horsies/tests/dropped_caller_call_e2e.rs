@@ -173,7 +173,10 @@ async fn every_stored_run_runs(test: impl AsyncFnOnce(&TestRuntime, &mut tokio_p
 async fn a_send_that_the_caller_drops_is_stored_whole_or_not_at_all() {
     every_stored_run_runs(async |runtime, session| {
         dropped_then_committed(runtime, session, async |caller| {
-            format!("{:?}", caller.send(Echo::call("dropped".to_owned())).await)
+            format!(
+                "{:?}",
+                caller.now().send(Echo::call("dropped".to_owned())).await
+            )
         })
         .await;
     })
@@ -188,7 +191,7 @@ async fn a_batch_that_the_caller_drops_is_stored_whole_or_not_at_all() {
                 Echo::call("first".to_owned()),
                 Echo::call("second".to_owned()),
             ];
-            format!("{:?}", caller.send_batch(calls).await)
+            format!("{:?}", caller.now().send_batch(calls).await)
         })
         .await;
     })
@@ -211,7 +214,7 @@ async fn a_rerun_of_a_task_run_that_the_caller_drops_is_stored_whole_or_not_at_a
         );
         let _steps = runtime.run_until_idle(50).await.expect("the source ends");
         dropped_then_committed(runtime, session, async |caller| {
-            format!("{:?}", caller.rerun(&source, "once more").await)
+            format!("{:?}", caller.now().rerun(&source, "once more").await)
         })
         .await;
     })
@@ -233,7 +236,7 @@ async fn a_rerun_of_a_workflow_run_that_the_caller_drops_is_stored_whole_or_not_
         );
         let _steps = runtime.run_until_idle(50).await.expect("the source ends");
         dropped_then_committed(runtime, session, async |caller| {
-            format!("{:?}", caller.rerun(&source, "once more").await)
+            format!("{:?}", caller.now().rerun(&source, "once more").await)
         })
         .await;
     })

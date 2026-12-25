@@ -188,7 +188,8 @@ def program(mode: Mode) -> Program:
         return horsies.Ok(Ran(label=value.label, detail=','.join(ends)))
 
     definitions = horsies.Definitions(
-        tasks=tuple(tasks.values()), workflows=(report_graph, sweep, rush, pause_watch, capped_fan, cluster_fan)
+        tasks=tuple(tasks.values()), workflows=(report_graph, sweep, rush, pause_watch, capped_fan, cluster_fan),
+        cluster=horsies.Cluster(cluster_cap=horsies.Cap.at_most(CLUSTER_CAP)),
     )
     return Program(
         mode=mode, definitions=definitions, tasks=tasks, sweep=sweep, rush=rush, pause_watch=pause_watch,
@@ -215,7 +216,6 @@ def _worker(name: str, mode: Mode, *, one_seat: bool) -> horsies.Worker:
         shared_async=horsies.SharedAsyncProcesses(count=1, seats_per_process=task_seats, max_drain_time=MAX_DRAIN_TIME),
         shared_thread=horsies.SharedThreadProcesses(count=1, seats_per_process=THREAD_SEATS, max_drain_time=MAX_DRAIN_TIME),
         workflows=horsies.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT),
-        cluster=horsies.Cluster(cluster_cap=horsies.Cap.at_most(CLUSTER_CAP)),
         claim_lease=CLAIM_LEASE,
         beat_interval=BEAT_INTERVAL,
         self_stop_after=SELF_STOP_AFTER,

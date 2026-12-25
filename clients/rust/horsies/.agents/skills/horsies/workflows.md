@@ -148,6 +148,7 @@ Rules of a graph:
 - Joins: `AllOf::new()`, `AnyOf::new()`, `QuorumOf::new(min)`. Add members with `.completed(&node)` (needs it to complete), `.ended(&node)` (any end), `.all_completed(&nodes)`, `.all_ended(&nodes)` and `.join(other_join)`.
 - `NodeOutcome<T, E>` is an enum: `Completed(value)`, `Failed(error)`, `NotCompleted(not_completed)` or `NodeNotEnded(..)`. `not_completed.reason` is a `NodeEndReason`: `BuiltInFailure`, `FailedOutcomeReturned`, `Cancelled`, `DeadlinePassed` or `NodeSkipped`. A child-graph node adds `EndJoinNotMet`. `NotCompleted` is `#[non_exhaustive]`: a pattern ends with `..`.
 - `g.end(&node, join)`: the node is a task, a child or a signal wait (a sleep and a join have no value). Every sink node must be in the join (`SINK_NODE_NOT_IN_END_JOIN`). If the join cannot hold, horsies skips the nodes that did not start, the running attempts finish, and then the run ends `NotCompleted` with `EndJoinNotMet`.
+  A node behind `.ended(&x)` is refused when the end join needs `x` to complete, directly or through a later node (`ENDED_NODE_REQUIRED_BY_END_JOIN`): it never runs after a failure of `x`. For a cleanup node, end with `g.end(&cleanup, AllOf::new().completed(&cleanup).ended(&report))`.
 - A graph signal takes no reply (`Signal<P, Infallible>`). A graph cannot wait for the end request.
 - A graph declares no error: its `wait` has `NoError`.
 
@@ -239,6 +240,7 @@ Rules of a durable function:
 | `ctx.start_child(call, ChildAtParentEnd::Cancel).await` | Start a child with no wait. Gives a `ChildPending` with `run` as the child's typed run ref. `ChildAtParentEnd::KeepRunning` lets it outlive the parent. A signal to the parent is never routed to the child; forward with `ctx.signal(&pending.run, SIGNAL.with(payload)).await`. |
 | `ctx.wait(member, until).await` | One member: a signal, the end request, a pending step or child, or a `ChangeOf`. The answer is `BoundedWaitAnswer::Member(x)` or `TimeReached`. |
 | `ctx.wait_first((m1, m2, ...), until).await` | The first of 1 to 8 members, or `until`. The answer is `FirstOfN::First(x)`, `Second(x)`, ..., or `TimeReached`. |
+| `ctx.wait_first_and_stop_others((m1, ..), until).await`, `wait_first_list_and_stop_others(vec, until)` | As `wait_first`, and the open steps and children that did not come first are stopped. The answer comes when they have ended. |
 | `ctx.wait_first_list(vec, until).await` | The first of a vector of members of one type, or `until`. The answer is `FirstOfList`. |
 | `ctx.wait_all((p1, p2, ...)).await` | Every pending member (1 to 8). Gives a tuple of their outcomes. |
 | `ctx.wait_all_until((p1, p2), until).await`, `wait_all_or_signal` | The same with a time bound, or with an early member (`EndRequest::arrival()`). |
@@ -246,7 +248,7 @@ Rules of a durable function:
 | `ctx.sleep(until).await` | Suspend with no worker seat. `until` is a `Duration` or an instant. |
 | `ctx.stop_steps((p1, ..)).await`, `stop_steps_list(vec)` | Ask open steps and children to stop. |
 | `ctx.now().await`, `ctx.new_id().await`, `ctx.record(closure).await` | Recorded time, UUID and value. The closure does no I/O and calls no horsies. |
-| `ctx.patch_applies(PATCH).await` | True in a run that reaches this call for the first time on a build with the patch. False in a run whose record already goes past it. |
+| `ctx.patch_applies(PATCH).await` | True in a run that first asks for the patch on a build that has it. False in a run whose record already goes past that first call. Each later call gives the same answer, until a new segment. |
 | `ctx.new_segment::<D>(input)` | Continue in a fresh record with the same run id (long-lived loops). It gives `Result<NewSegment, NewSegmentWithOpenSteps>`: on `Ok(segment)` return `Err(segment.into())`. With open steps it gives `Err(NewSegmentWithOpenSteps)`: wait for or stop them first. `ctx.segment_steps_left()` gives the steps left in the segment. |
 
 Wait members: `Signal::arrival()`, `Signal::arrival_matching(key)`, `EndRequest::arrival()`, `ChangeOf::end(&run)`, `ChangeOf::state(&run)`,
@@ -340,23 +342,23 @@ impl DatabaseStepTask for CountSku {
 
 - List it with `.database_step_task::<CountSku>()`. A durable body runs it with `ctx.run_database_step(CountSku::call(item)).await`.
 - `execute(sql, params)` gives a `StatementAnswer`: `rows` (the values of each row) and `row_count` (`None` for a command with no count). A parameter and a value are an `SqlValue`: `input.cents.into()` makes one, and `None` makes `Null`. Cast a value of another type, and an array, in the SQL (`$1::numeric`, `ids::text`).
-- `?` gives back a declared error or the refusal of a call of `tx` (`tx.send(call).await?` ends the step with `FAILED_OUTCOME_RETURNED`).
+- `?` gives back a declared error or the refusal of a call of `tx` (`tx.now().send(call).await?` ends the step with `FAILED_OUTCOME_RETURNED`).
 - A failed statement gives `DatabaseStatementFailed`. Its `cause` is `RefusedByDatabase { sqlstate }`, `ConnectionLost` (the next wake-up runs the body again) or `RefusedByHorsies { code }`.
 - A returned error, a panic or the timeout rolls the writes back. After a failed statement, return an error, never `Ok`: nothing of the transaction can commit. A deadlock is a failed statement too: list the code of the returned error in `.retry(..)` when the body can meet one.
-- The body can run again after a lost connection, so it does nothing but SQL and calls of `tx` (`tx.send`, `tx.start`, `tx.signal`).
+- The body can run again after a lost connection, so it does nothing but SQL and the calls of `tx.now()` and `tx.after_commit()`.
 
 ### Signals
 
 - Declare a signal as a constant: `const APPROVAL: Signal<Approval, String> = Signal::new("approval", 5)`. The first type is the payload, the second is the reply type.
   `Signal<P, Infallible>` takes no reply. The buffer limit is 1 to 10,000. List the signal in `.signal(APPROVAL)` of each workflow that waits for it.
-- Send: `app.signal(&run, APPROVAL.with(payload)).await`. `.match_key("k")` routes. `.dedup_key("d")` makes a repeat of the same signal write nothing (`SignalDelivery::Duplicate`). The same key with another payload gives `NotSignaled` with `SIGNAL_DEDUP_KEY_CONFLICT`.
+- Send: `app.signal(&run, APPROVAL.with(payload)).await`. `.dedup_key("d")` makes a repeat of the same signal write nothing (`SignalDelivery::Duplicate`). The same key with another payload gives `NotSignaled` with `SIGNAL_DEDUP_KEY_CONFLICT`.
   A buffered signal waits until a wait takes it. A signal to an ended run gives `NotSignaled` with `RunAlreadyEnded`. A payload that serde cannot encode gives an `InvalidCall` with `PAYLOAD_REFUSED`.
 - A signal with a dedup key is a keyed write: its `MaybeSignaled` is repaired by the same call again. Without a dedup key, call `app.repeat(maybe)`.
-- `app.signal_or_start(call, Once::keep(..), SIGNAL.with(payload))` signals the open run of the key, or starts it with the signal.
-  A lost reply gives `MaybeSignaledOrStarted`, and `app.repeat` does not take it. With a dedup key on the signal, the same call again is safe: after an applied first call it answers `SignaledOpenRun` with delivery `SignalDelivery::Duplicate`. Without a dedup key the lost reply cannot be repaired: the same call again can deliver the signal twice. Give the signal a dedup key.
+- `app.signal_or_start(call, Once::keep(..), SIGNAL.with(payload).dedup_key(text))` signals the open run of the key, or starts it with the signal.
+  The dedup key is required here: a signal with none does not compile. After a lost reply (`MaybeSignaledOrStarted`) make the same call again: after an applied first call it answers `SignaledOpenRun` with delivery `SignalDelivery::Duplicate`. In a caller transaction and in a durable body the dedup key is optional.
 - A reply: the body calls `ctx.reply(&received, value)` once. A second reply is a defect. The sender calls `app.wait_reply(&signaled, max_wait)`.
   A signal with a reply goes only to a durable function.
-- `match_key` routes: `APPROVAL.arrival_matching("order-1")` takes only a signal sent with that key. `APPROVAL.arrival()` takes only a signal sent with no key.
+- A match key routes a signal to the wait with the same key. Declare it: `const PAID: Signal<Paid, Infallible, MatchKeyRequired> = Signal::new("paid", 5).match_key_required()`. Each send and each wait then gives the key: `PAID.with_match_key(payload, "order-1")`, `PAID.arrival_matching("order-1")`. A signal with no such declaration has `with` and `arrival()` only. A call of the other form does not compile.
 - A body that accepts the end request (`EndRequest::arrival()` as a member) returns `Err(requested.end_run_cancelled())`: the run ends cancelled.
 
 ### Published values
@@ -369,7 +371,7 @@ A graph node can publish its output with `g.publish_as(&node, STAGE)`.
 
 A start runs the version that it names, and the run keeps it. A rerun runs the version of its source. Deploy a new version beside the old one: a second type with the same `NAME` and a higher `VERSION`. List both in `Definitions`.
 Do not remove a version that has open runs (`VERSION_WITH_OPEN_RUNS_REMOVED`).
-Declare a `Patch::new("name")` constant and list it with `.patch(PATCH)` for a small change of an existing body. Branch on `ctx.patch_applies(PATCH).await`. Call it at one place and keep the answer in a variable: each call answers for its own place in the record, so one run can get false and later true.
+Declare a `Patch::new("name")` constant and list it with `.patch(PATCH)` for a small change of an existing body. Branch on `ctx.patch_applies(PATCH).await`. The first call decides the answer for the run, until a new segment: each later call gives the same answer and records nothing. For a second change, declare a second patch.
 A replay that finds a different step than the record quarantines the run (see `monitoring.md`). A run input or a recorded value that does not decode into the type of this build quarantines it with `RECORD_UNREADABLE`.
 `app.ops().replay_test(max_runs)` finds such runs before a deploy, and `app.ops().check_live()` reports a changed output type of a task, a step or a workflow version (`STORED_OUTCOME_TYPE_CHANGED`).
 `app.move_to_version(&run, version, reason)` moves an open durable-function run to another version. A graph run has no version move. The next wake-up replays on that version. A quarantined run has no wake-up until you unblock it, so move it first and then unblock it.
@@ -476,7 +478,7 @@ impl Graph for WrappedOrder {
 
 A child outcome adds `EndJoinNotMet` when the child is a graph whose end join was not met (`GraphChildEndReason`, `GraphNodeEndReason`). A child runs the version of its type, and it has the retention of the root run of its tree.
 A run that waits for a run of the same definition in a cycle is refused at `check` (`GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR`, `RUN_LIMIT_WAIT_CYCLE`).
-A body with a step or child call whose target the engine cannot name, an unreadable body, or a context passed on must declare its possible targets with `.waits_on(Definition::definition())`; `check` refuses it otherwise (`WAIT_TARGETS_NOT_DECLARED`). The wait edges are the named call sites plus `waits_on`.
+A body with a step or child call whose target the engine cannot name, an unreadable body, or a context passed on must declare its possible targets with `.waits_on(Definition::definition())`; `check` refuses it otherwise (`WAIT_TARGETS_NOT_DECLARED`). A graph builder has the same rule for its `g.task` and `g.child` calls, on each branch. With a `.waits_on`, `check` lists each call that names no target (`WAIT_TARGET_NOT_NAMED`, a finding). The wait edges are the named call sites plus `waits_on`.
 A body that reads another run (`ctx.state`, `ctx.published`) or waits on it (`ChangeOf`) declares the definition of that run in `.waits_on` too. `check` refuses a body with no `.waits_on` at all, and a call that writes a definition that no `.waits_on` names. A missing one behind any other ref quarantines the run at the read or the wait (`OBSERVED_RUN_NOT_IN_DEFINITIONS`).
 List every child and step (`STEP_CALL_NOT_IN_DEFINITIONS`), the definition of every node (`NODE_DEFINITION_NOT_IN_DEFINITIONS`) and every hook target (`DEFINITION_REFERENCED_NOT_LISTED`) in `Definitions`.
 

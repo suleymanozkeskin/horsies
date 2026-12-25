@@ -23,11 +23,13 @@ use super::tests::{
 };
 use super::*;
 use crate::broker::registries::{
-    RetentionFamily, RunLimitBinding, RunLimitScope, RunLimitWhenFull,
+    PlaceReuseStart, RetentionFamily, RunLimitBinding, RunLimitScope, RunLimitWhenFull,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{EndingTaskPolicy, WorkflowRunState};
-use crate::check::{DeclaredNumber, DeclaredRunDeadline, DeclaredRunLimit, DefinitionSite};
+use crate::check::{
+    DeclaredNumber, DeclaredPlaceReuse, DeclaredRunDeadline, DeclaredRunLimit, DefinitionSite,
+};
 use crate::core::history::identity::uuid7::mint_workflow_id;
 use crate::operations::wire::families::sends::test_support::run_of;
 use crate::operations::wire::test_support::answered;
@@ -180,7 +182,10 @@ fn hourly_limited_sleep() -> TestRuntimeInputs {
     inputs.definitions.run_limits.push(DeclaredRunLimit {
         name: HOURLY_LIMIT.to_owned(),
         initial_max_open: 1.into(),
-        place_reuse_after_micros: Some(DeclaredNumber::microseconds_of(NOT_BEFORE)),
+        place_reuse: Some(DeclaredPlaceReuse {
+            delay_micros: DeclaredNumber::microseconds_of(NOT_BEFORE),
+            counts_from: PlaceReuseStart::Take,
+        }),
         when_full: RunLimitWhenFull::Wait,
         key_field: None,
         scope: RunLimitScope::WholeLimit,

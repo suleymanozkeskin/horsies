@@ -7,6 +7,7 @@ from horsies import (
     Err,
     KeyConflict,
     MaybeSent,
+    NoMoreValues,
     NoNewValueYet,
     NoOutputYet,
     NotCompleted,
@@ -130,6 +131,8 @@ async def follow_ocr_progress(
             return ProgressSnapshot(progress=progress, token_text=seen_token.to_text(), skipped=skipped)
         case NoNewValueYet(state=state):
             return ProgressUnchanged(state=state.value)
+        case NoMoreValues(end=end_kind):
+            return OcrJobFinished(end_kind=end_kind.value)
         case NotRead(ValueErased()):
             return OcrPollRefused(code="VALUE_ERASED", detail="progress erased")
         case NotRead(reason):

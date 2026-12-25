@@ -186,7 +186,7 @@ describe("v10 public surface parity with frozen horsies.d.ts", () => {
     const expected = parseFrozenRuntimeExports(frozenDts);
     const actual = Object.keys(horsies).sort();
 
-    assert.equal(expected.length, 56);
+    assert.equal(expected.length, 58);
     assert.deepEqual(
       expected.filter((name) => !actual.includes(name)),
       [],
@@ -323,14 +323,14 @@ describe("generated catalog, defaults, and package metadata", () => {
     assert.equal(CLIENT_DEFAULTS.workflow.maxStepsPerSegment, WORKFLOW_MAX_STEPS_PER_SEGMENT);
   });
 
-  it("matches PACKAGE_VERSION to horsies/package.json and pins GRAPH_BLUEPRINT_DATA_VERSION === 4", () => {
+  it("matches PACKAGE_VERSION to horsies/package.json and pins GRAPH_BLUEPRINT_DATA_VERSION === 5", () => {
     // SAFETY: horsies/package.json is a valid JSON object containing a string `version` field.
     const pkgJson = JSON.parse(
       readFileSync(path.join(HORSIES_ROOT, "package.json"), "utf8"),
     ) as { readonly version: string };
 
     assert.equal(PACKAGE_VERSION, pkgJson.version);
-    assert.equal(GRAPH_BLUEPRINT_DATA_VERSION, 4);
+    assert.equal(GRAPH_BLUEPRINT_DATA_VERSION, 5);
   });
 });
 

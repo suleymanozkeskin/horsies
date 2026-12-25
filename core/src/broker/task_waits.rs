@@ -32,7 +32,7 @@ use crate::broker::process_listener::{ProcessListener, RUN_CHANGE_CHANNEL, TASK_
 use crate::broker::published_values::TaskPublishedValue;
 use crate::broker::wait_limit::WaitLimit;
 use crate::broker::wait_wakes::{NextRead, Rereads, WaitPace};
-use crate::catalog::TaskRunStateCode;
+use crate::catalog::{RunEndKind, TaskRunStateCode};
 use crate::core::history::reads::{
     TaskAbsenceReason, TaskEndRead, TaskOutputRead, TaskPublishedValueRead, TaskReadOutcome,
     TaskRunEndRecord,
@@ -301,9 +301,10 @@ fn pace_of(options: &TaskWaitOptions) -> WaitPace {
 pub enum TaskPublishedWaitOutcome {
     /// A published value strictly newer than `after_publish_count` was read.
     Published(TaskPublishedValue),
-    /// No newer value came: the wait limit expired before a newer published value or run end
-    /// appeared, or the task run ended without publishing a value newer than
-    /// `after_publish_count` (`last_state` is then [`TaskRunStateCode::Ended`]).
+    /// The task run ended, and it published no value newer than `after_publish_count`. An ended
+    /// run cannot publish, so no later wait finds a newer value.
+    NoMoreValues { task_run_id: Uuid, end: RunEndKind },
+    /// The wait limit expired on an open run before a newer published value appeared.
     TimedOut {
         task_run_id: Uuid,
         last_state: TaskRunStateCode,
@@ -397,7 +398,7 @@ async fn probe_published_once(
     )
     .await?
     {
-        TaskReadOutcome::Found(TaskEndRead::Ended(_)) => {
+        TaskReadOutcome::Found(TaskEndRead::Ended(record)) => {
             // Re-probe published value once after observing terminal end so a
             // publish committed immediately before end is never missed.
             if let TaskReadOutcome::Found(TaskPublishedValueRead::Found(val)) =
@@ -416,9 +417,9 @@ async fn probe_published_once(
                     return Ok(Some(TaskPublishedWaitOutcome::Published(val)));
                 }
             }
-            Ok(Some(TaskPublishedWaitOutcome::TimedOut {
+            Ok(Some(TaskPublishedWaitOutcome::NoMoreValues {
                 task_run_id,
-                last_state: TaskRunStateCode::Ended,
+                end: record.outcome,
             }))
         }
         TaskReadOutcome::Found(TaskEndRead::Pending { state, .. }) => {
@@ -898,13 +899,7 @@ mod tests {
         );
         let (published, _connection) = tokio::join!(wait, ends(run_id, server));
         assert!(
-            matches!(
-                published,
-                Ok(TaskPublishedWaitOutcome::TimedOut {
-                    last_state: TaskRunStateCode::Ended,
-                    ..
-                })
-            ),
+            matches!(published, Ok(TaskPublishedWaitOutcome::NoMoreValues { .. })),
             "the published wait sees that the run ended: {published:?}"
         );
 

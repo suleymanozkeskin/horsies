@@ -376,6 +376,7 @@ export function program(mode: Mode): Program {
   const definitions = scenarioDefinitions({
     tasks: [quoteFeedBody, persistBody],
     workflows: [priceWatchBody, peerBody],
+    cluster: { storedValueLimitBytes: STORED_VALUE_LIMIT_BYTES },
   });
 
   const result: Program = {
@@ -396,7 +397,6 @@ export function workerProfile(_mode: Mode): WorkerProfileOptions {
   return {
     isolated: ISOLATED_PROCESSES,
     sharedSeats: SEATS_PER_SHARED_PROCESS,
-    storedValueLimitBytes: STORED_VALUE_LIMIT_BYTES,
   };
 }
 

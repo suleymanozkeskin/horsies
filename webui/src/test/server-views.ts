@@ -452,7 +452,7 @@ export const runLimitPage = {
       "name": "per_customer",
       "max_open": 4,
       "when_full": "WAIT",
-      "place_reuse_after_seconds": null,
+      "place_reuse": null,
       "key_field": "customer",
       "keys_in_use": 12,
       "full_keys": 1,
@@ -465,7 +465,10 @@ export const runLimitPage = {
       "name": "burst",
       "max_open": 10,
       "when_full": "REFUSE",
-      "place_reuse_after_seconds": 60.0,
+      "place_reuse": {
+        "seconds": 60.0,
+        "counts_from": "TAKE"
+      },
       "key_field": null,
       "keys_in_use": 1,
       "full_keys": 0,
@@ -2489,6 +2492,15 @@ export const feedGroup = {
     },
     {
       "kind": "SCHEDULE_FIRE_REFUSED",
+      "subject": "wr_AQIBkKPAAABwAIAAAAAAAAAK8EOg-w",
+      "other": "tr_AQEBkKPAAABwAIAAAAAAAAAB2c0lIQ",
+      "code": 1,
+      "detail": 0,
+      "number": 4,
+      "at": "2026-12-23T04:28:39Z"
+    },
+    {
+      "kind": "HELD_CALL_REFUSED",
       "subject": "wr_AQIBkKPAAABwAIAAAAAAAAAK8EOg-w",
       "other": "tr_AQEBkKPAAABwAIAAAAAAAAAB2c0lIQ",
       "code": 1,

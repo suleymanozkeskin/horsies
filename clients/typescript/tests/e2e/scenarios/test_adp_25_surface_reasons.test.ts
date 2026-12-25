@@ -161,10 +161,10 @@ test("surface_02_ending_run_refuses_signal_fail_and_keyed_calls", async () => {
     await harness.openApp(prog.definitions, url, async (app) => {
       await harness.liveWorkerId(app, worker.pid);
       const key = H.Once.forever("sr-keyed-key");
-      const keyed = { key, matchKey: "keyed" } as const;
+      const keyed = (dedupKey: string) => ({ key, matchKey: "keyed", dedupKey });
 
       const first = await harness.whenRangeOpen(() =>
-        app.signalOrStart(prog.keyed, { label: "keyed" }, Go, { note: "start" }, keyed)
+        app.signalOrStart(prog.keyed, { label: "keyed" }, Go, { note: "start" }, keyed("keyed-start"))
       );
 
       assert.equal(first.kind, "STARTED_WITH_SIGNAL", JSON.stringify(first));
@@ -217,7 +217,7 @@ test("surface_02_ending_run_refuses_signal_fail_and_keyed_calls", async () => {
         JSON.stringify(lateFail),
       );
 
-      const lateKeyed = await app.signalOrStart(prog.keyed, { label: "keyed" }, Go, { note: "again" }, keyed);
+      const lateKeyed = await app.signalOrStart(prog.keyed, { label: "keyed" }, Go, { note: "again" }, keyed("keyed-again"));
 
       assert.ok(
         lateKeyed.kind === "NOT_SIGNALED_OR_STARTED"
@@ -235,7 +235,7 @@ test("surface_02_ending_run_refuses_signal_fail_and_keyed_calls", async () => {
         JSON.stringify(end),
       );
 
-      const afterEnd = await app.signalOrStart(prog.keyed, { label: "keyed" }, Go, { note: "after end" }, keyed);
+      const afterEnd = await app.signalOrStart(prog.keyed, { label: "keyed" }, Go, { note: "after end" }, keyed("keyed-after end"));
 
       assert.ok(
         afterEnd.kind === "NOT_SIGNALED_OR_STARTED"
@@ -982,7 +982,7 @@ test("surface_02_call_answer_reports_pending_rollback_apply_and_refusal", async 
 
         await assert.rejects(
           app.inTransaction(connection, async (tx) => {
-            const held = await tx.sendKeyed(prog.echo, { label: "call-answer-rolled" }, {
+            const held = await tx.afterCommit.sendKeyed(prog.echo, { label: "call-answer-rolled" }, {
               key: H.Once.forever("call-answer-rolled-key"),
             });
 
@@ -1015,7 +1015,7 @@ test("surface_02_call_answer_reports_pending_rollback_apply_and_refusal", async 
 
       const committed = await withConnection(url, async (connection) => {
         const outcome = await app.inTransaction(connection, async (tx) => {
-          const made = await tx.sendKeyed(prog.echo, { label: "call-answer-committed" }, {
+          const made = await tx.afterCommit.sendKeyed(prog.echo, { label: "call-answer-committed" }, {
             key: H.Once.forever("call-answer-committed-key"),
           });
 
@@ -1095,7 +1095,7 @@ test("surface_02_apply_refused_for_a_task_the_worker_does_not_register", async (
 
         const held = await withConnection(appUrl, async (connection) => {
           const outcome = await app.inTransaction(connection, { database: OUTBOX_NAME }, async (tx) => {
-            const made = await tx.sendKeyed(prog.gated, { label: "apply-refused" }, {
+            const made = await tx.afterCommit.sendKeyed(prog.gated, { label: "apply-refused" }, {
               key: H.Once.forever("apply-refused-key"),
             });
 
@@ -1709,68 +1709,68 @@ test("surface_02_every_held_call_text_parses_to_its_deferred_variant", async () 
             app.inTransaction(connection, { database: OUTBOX_NAME }, async (tx) => {
               const cases: [string, H.DeferredCall["kind"], { readonly kind: string; toText(): string }][] = [];
 
-              const send = await tx.send(prog.echo, { label: "dc-send" });
+              const send = await tx.afterCommit.send(prog.echo, { label: "dc-send" });
 
               mustBe(send, "SEND_HELD");
               cases.push(["send", "SEND", send.call]);
 
-              const sendKeyed = await tx.sendKeyed(prog.echo, { label: "dc-send-keyed" }, {
+              const sendKeyed = await tx.afterCommit.sendKeyed(prog.echo, { label: "dc-send-keyed" }, {
                 key: H.Once.forever("dc-send-key"),
               });
 
               mustBe(sendKeyed, "SEND_HELD");
               cases.push(["send_keyed", "SEND_KEYED", sendKeyed.call]);
-              const sendBatch = await tx.sendBatch(prog.echo, [{ input: { label: "dc-batch" } }]);
+              const sendBatch = await tx.afterCommit.sendBatch(prog.echo, [{ input: { label: "dc-batch" } }]);
 
               mustBe(sendBatch, "SEND_BATCH_HELD");
               cases.push(["send_batch", "SEND_BATCH", sendBatch.call]);
 
-              const sendBatchKeyed = await tx.sendBatchKeyed(prog.echo, [
+              const sendBatchKeyed = await tx.afterCommit.sendBatchKeyed(prog.echo, [
                 { input: { label: "dc-batch-keyed" }, key: H.Once.forever("dc-batch-key") },
               ]);
 
               mustBe(sendBatchKeyed, "SEND_BATCH_HELD");
               cases.push(["send_batch_keyed", "SEND_BATCH_KEYED", sendBatchKeyed.call]);
-              const start = await tx.start(prog.waitGo, { label: "dc-start" });
+              const start = await tx.afterCommit.start(prog.waitGo, { label: "dc-start" });
 
               mustBe(start, "START_HELD");
               cases.push(["start", "START", start.call]);
 
-              const startKeyed = await tx.startKeyed(prog.waitGo, { label: "dc-start-keyed" }, {
+              const startKeyed = await tx.afterCommit.startKeyed(prog.waitGo, { label: "dc-start-keyed" }, {
                 key: H.Once.forever("dc-start-key"),
               });
 
               mustBe(startKeyed, "START_HELD");
               cases.push(["start_keyed", "START_KEYED", startKeyed.call]);
-              const startBatch = await tx.startBatch(prog.waitGo, [{ input: { label: "dc-start-batch" } }]);
+              const startBatch = await tx.afterCommit.startBatch(prog.waitGo, [{ input: { label: "dc-start-batch" } }]);
 
               mustBe(startBatch, "START_BATCH_HELD");
               cases.push(["start_batch", "START_BATCH", startBatch.call]);
 
-              const startBatchKeyed = await tx.startBatchKeyed(prog.waitGo, [
+              const startBatchKeyed = await tx.afterCommit.startBatchKeyed(prog.waitGo, [
                 { input: { label: "dc-start-batch-keyed" }, key: H.Once.forever("dc-start-batch-key") },
               ]);
 
               mustBe(startBatchKeyed, "START_BATCH_HELD");
               cases.push(["start_batch_keyed", "START_BATCH_KEYED", startBatchKeyed.call]);
-              const signal = await tx.signal(openRun, Go, { note: "dc-signal" }, { matchKey: "dc-open" });
+              const signal = await tx.afterCommit.signal(openRun, Go, { note: "dc-signal" }, { matchKey: "dc-open" });
 
               mustBe(signal, "SIGNAL_HELD");
               cases.push(["signal", "SIGNAL", signal.call]);
 
-              const signalOrStart = await tx.signalOrStart(prog.waitGo, { label: "dc-sos" }, Go, { note: "dc-sos" }, {
+              const signalOrStart = await tx.afterCommit.signalOrStart(prog.waitGo, { label: "dc-sos" }, Go, { note: "dc-sos" }, {
                 key: H.Once.forever("dc-sos-key"),
                 matchKey: "dc-sos",
               });
 
               mustBe(signalOrStart, "SIGNAL_OR_START_HELD");
               cases.push(["signal_or_start", "SIGNAL_OR_START", signalOrStart.call]);
-              const rerun = await tx.rerun(source.run, { reason: "dc-rerun" });
+              const rerun = await tx.afterCommit.rerun(source.run, { reason: "dc-rerun" });
 
               mustBe(rerun, "RERUN_HELD");
               cases.push(["rerun", "RERUN", rerun.call]);
 
-              const rerunKeyed = await tx.rerunKeyed(source.run, {
+              const rerunKeyed = await tx.afterCommit.rerunKeyed(source.run, {
                 reason: "dc-rerun-keyed",
                 key: H.Once.forever("dc-rerun-key"),
               });
@@ -1879,6 +1879,7 @@ test("surface_02_call_name_enum_and_live_subject_calls", async () => {
         await app.signalOrStart(prog.waitGo, { label: "cn-sos" }, Go, { note: "cn" }, {
           key: H.Once.forever("k".repeat(300)),
           matchKey: "cn",
+          dedupKey: "cn",
         }),
         "SIGNAL_OR_START",
       );

@@ -32,13 +32,31 @@ impl Found {
         detail: &str,
         location: ProblemLocation,
     ) {
-        self.0.push(CheckProblem::new(
-            code,
-            CheckSeverity::Problem,
-            subject,
-            detail,
-            location,
-        ));
+        self.push(code, CheckSeverity::Problem, subject, detail, location);
+    }
+
+    /// Adds the finding `code` about `subject`, with its `location`. A finding
+    /// does not stop `create`.
+    pub(crate) fn add_finding(
+        &mut self,
+        code: CheckProblemCode,
+        subject: &str,
+        detail: &str,
+        location: ProblemLocation,
+    ) {
+        self.push(code, CheckSeverity::Finding, subject, detail, location);
+    }
+
+    fn push(
+        &mut self,
+        code: CheckProblemCode,
+        severity: CheckSeverity,
+        subject: &str,
+        detail: &str,
+        location: ProblemLocation,
+    ) {
+        self.0
+            .push(CheckProblem::new(code, severity, subject, detail, location));
     }
 
     /// The problems, in the order found.

@@ -50,6 +50,7 @@ from horsies import (
     WorkflowResult,
     ignore,
 )
+from horsies._definitions import code_schedules_of
 from tests.e2e.generated.invalid import CheckExpectation, Panics, Passes, Refuses, check_refuses
 from tests.e2e.generated.palette import Palette
 
@@ -97,7 +98,7 @@ def with_extra(pal: Palette, extra: Extra) -> horsies.Definitions:
     return horsies.Definitions(
         tasks=(*pal.definitions._tasks, *extra.tasks),
         workflows=(*pal.definitions._workflows, *extra.workflows),
-        schedules=(*pal.definitions._schedules, *extra.schedules),
+        schedules=horsies.ScheduleSet('invalid', (*code_schedules_of(pal.definitions), *extra.schedules)),
     )
 
 
@@ -795,6 +796,43 @@ def body_discards_an_outcome() -> Extra:
     return Extra((task,), (make_workflow('inv_flow', body),))
 
 
+def body_picks_a_task_beside_its_waits_on() -> Extra:
+    task = make_task('inv_task', Retry.none())
+
+    async def body(ctx: AsyncWorkflowContext, value: int) -> WorkflowResult[int]:
+        picked = task
+        horsies.ignore(await ctx.run_step(picked, value))
+        return Ok(value)
+
+    flow = horsies.durable_function(
+        'inv_flow', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, waits_on=(task,)
+    )(body)
+    return Extra((task,), (flow,))
+
+
+def body_leaves_a_stop_request_unread() -> Extra:
+    @horsies.task(
+        'inv_task', execution=Execution.ISOLATED, timeout=TASK_TIMEOUT, on_stop_request=horsies.OnStopRequest.LEAVE_TO_BODY
+    )
+    def task(attempt: horsies.Attempt, value: int) -> TaskResult[int]:
+        _ = attempt
+        return Ok(value)
+
+    return Extra((task,), ())
+
+
+def graph_cleans_up_behind_a_node_that_must_complete() -> Extra:
+    task = make_task('inv_task', Retry.none())
+
+    @horsies.graph('inv_graph', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, check_inputs=(1,))
+    def graph(g: GraphBuilder, value: int) -> GraphEnd[int]:
+        work = g.task('work', task, value)
+        cleanup = g.task('cleanup', task, value, waits_for=AllOf(work.ended()))
+        return g.end(output=work, completes_when=AllOf(work, cleanup))
+
+    return Extra((task,), (graph,))
+
+
 def body_without_a_source() -> Extra:
     namespace: dict[str, object] = {'Ok': Ok}  # SAFETY: the namespace of a generated program text: names of different kinds that `exec` reads
     exec('async def body(ctx, value):\n    return Ok(value)\n', namespace)  # noqa: S102
@@ -940,6 +978,12 @@ def _schedule_and_finding_mutations() -> tuple[DefinitionMutation, ...]:
         ),
         _m('body_discards_an_outcome', body_discards_an_outcome, Passes(frozenset({'OUTCOME_DISCARDED_WITHOUT_IGNORE'}))),
         _m(
+            'body_picks_a_task_beside_its_waits_on',
+            body_picks_a_task_beside_its_waits_on,
+            Passes(frozenset({'WAIT_TARGET_NOT_NAMED'})),
+        ),
+        _m('body_leaves_a_stop_request_unread', body_leaves_a_stop_request_unread, Passes(frozenset({'STOP_REQUEST_NOT_READ'}))),
+        _m(
             'body_without_a_source',
             body_without_a_source,
             check_refuses('BODY_SOURCE_NOT_AVAILABLE', 'WAIT_TARGETS_NOT_DECLARED'),
@@ -949,6 +993,11 @@ def _schedule_and_finding_mutations() -> tuple[DefinitionMutation, ...]:
 
 def _graph_builder_mutations() -> tuple[DefinitionMutation, ...]:
     return (
+        _m(
+            'graph_cleans_up_behind_a_node_that_must_complete',
+            graph_cleans_up_behind_a_node_that_must_complete,
+            check_refuses('ENDED_NODE_REQUIRED_BY_END_JOIN'),
+        ),
         _m(
             'graph_waits_for_a_signal_it_does_not_declare',
             graph_waits_for_a_signal_it_does_not_declare,

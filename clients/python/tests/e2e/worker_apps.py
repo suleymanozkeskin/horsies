@@ -339,7 +339,7 @@ async def e2e_db_step_task(tx: horsies.AsyncCallerTransaction, x: int) -> horsie
     assert len(rows_list) == 1
     # SAFETY: the one row of `SELECT $1::int + 7` holds one int column
     computed = int(cast('int', rows_list[0][0]))
-    sent = await tx.send(e2e_db_target_task, computed)
+    sent = await tx.now.send(e2e_db_target_task, computed)
     assert isinstance(sent, horsies.SentOnCommit), sent
     sent_text = sent.run.id.to_text()
     result: dict[str, object] = {'computed': computed, 'sent_task_id': sent_text}  # SAFETY: the result maps computed and sent id keys to an int and a str

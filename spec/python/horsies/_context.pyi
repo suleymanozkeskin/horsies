@@ -152,6 +152,14 @@ class ChildAtParentEnd(Enum):
     CANCEL = "CANCEL"
     KEEP_RUNNING = "KEEP_RUNNING"
 
+class OtherMembers(Enum):
+    """What `wait_first` does with the members that did not come first (each member, when `until` passed)."""
+    LET_RUN = "LET_RUN"
+    """They go on: a step or a child that the body does not stop runs to its end."""
+    STOP = "STOP"
+    """The open steps and children among them are stopped, as `stop_steps` does. The answer comes when they have ended, so
+    the body never goes on beside one."""
+
 @final
 class ChangeOf:
     """Wait members that observe another run inside `wait_first` and `wait_all`."""
@@ -258,7 +266,7 @@ class AsyncWorkflowContext:
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
     ) -> RecordedKeyedStartOutcome[GraphRunRef[In, T]]: ...
     @overload
-    async def signal(  # pyright: ignore[reportOverlappingOverload]
+    async def signal(  # pyright: ignore[reportOverlappingOverload]  # SAFETY: a `Signal[Never]` fits the overload of `Signal[R]` too, with `R = Never`; the first overload wins.
         self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None = None,
         dedup_key: str | None = None,
     ) -> RecordedSignalOutcome[SignalSent]: ...
@@ -267,10 +275,12 @@ class AsyncWorkflowContext:
         self, run: AnyDurableRunRef, payload: Signal[R], *, match_key: str | None = None, dedup_key: str | None = None,
     ) -> RecordedSignalOutcome[SignalAwaitingReply[R]]: ...
     @overload
-    async def signal_or_start[In, T, E](  # pyright: ignore[reportOverlappingOverload]
+    async def signal_or_start[In, T, E](  # pyright: ignore[reportOverlappingOverload]  # SAFETY: a `Signal[Never]` fits the overload of `Signal[R]` too, with `R = Never`; the first overload wins.
         self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once,
         match_key: str | None = None, dedup_key: str | None = None,
-    ) -> RecordedSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]: ...
+    ) -> RecordedSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:
+        """Signals the open run of `key`, or starts a new run with `key` and the signal, in one step. Recorded.
+        `dedup_key` is optional here: the record of this run holds the call, so a replay sends no second signal."""
     @overload
     async def signal_or_start[In, T](
         self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None = None,
@@ -297,41 +307,50 @@ class AsyncWorkflowContext:
     # Variadic waits take 1 to 8 members (one overload per arity). A wait_first answer names its member by position.
     @overload
     async def wait_first[A](
-        self, a: WaitMember[A], /, *, until: timedelta | datetime
+        self, a: WaitMember[A], /, *, until: timedelta | datetime,
+        others: OtherMembers = OtherMembers.LET_RUN,
     ) -> First[A] | TimeReached:
         """Waits for the first of 1 to 8 members, or `until` (> 0, no maximum). The answer names the member that came
-        first (`First(value)`, `Second(value)`, ...); it stops no other member."""
+        first (`First(value)`, `Second(value)`, ...). `others` says what happens to the other members: they go on, or
+        they are stopped before the answer."""
     @overload
     async def wait_first[A, B](
-        self, a: WaitMember[A], b: WaitMember[B], /, *, until: timedelta | datetime
+        self, a: WaitMember[A], b: WaitMember[B], /, *, until: timedelta | datetime,
+        others: OtherMembers = OtherMembers.LET_RUN,
     ) -> First[A] | Second[B] | TimeReached: ...
     @overload
     async def wait_first[A, B, C](
-        self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], /, *, until: timedelta | datetime
+        self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], /, *, until: timedelta | datetime,
+        others: OtherMembers = OtherMembers.LET_RUN,
     ) -> First[A] | Second[B] | Third[C] | TimeReached: ...
     @overload
     async def wait_first[A, B, C, D](
-        self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], /, *, until: timedelta | datetime
+        self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], /, *, until: timedelta | datetime,
+        others: OtherMembers = OtherMembers.LET_RUN,
     ) -> First[A] | Second[B] | Third[C] | Fourth[D] | TimeReached: ...
     @overload
     async def wait_first[A, B, C, D, E](
         self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C],
         d: WaitMember[D], e: WaitMember[E], /, *, until: timedelta | datetime,
+        others: OtherMembers = OtherMembers.LET_RUN,
     ) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | TimeReached: ...
     @overload
     async def wait_first[A, B, C, D, E, F](
         self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C],
         d: WaitMember[D], e: WaitMember[E], f: WaitMember[F], /, *, until: timedelta | datetime,
+        others: OtherMembers = OtherMembers.LET_RUN,
     ) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | TimeReached: ...
     @overload
     async def wait_first[A, B, C, D, E, F, G](
         self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D],
         e: WaitMember[E], f: WaitMember[F], g: WaitMember[G], /, *, until: timedelta | datetime,
+        others: OtherMembers = OtherMembers.LET_RUN,
     ) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | Seventh[G] | TimeReached: ...
     @overload
     async def wait_first[A, B, C, D, E, F, G, H](
         self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D],
         e: WaitMember[E], f: WaitMember[F], g: WaitMember[G], h: WaitMember[H], /, *, until: timedelta | datetime,
+        others: OtherMembers = OtherMembers.LET_RUN,
     ) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | Seventh[G] | Eighth[H] | TimeReached: ...
     @overload
     async def wait_all[A](
@@ -434,8 +453,8 @@ class AsyncWorkflowContext:
     async def new_id(self) -> UUID:
         """A recorded UUID."""
     async def patch_applies(self, patch: Patch) -> bool:
-        """Recorded: true in a run that reaches this call after the deploy that adds `patch`, false in a run that passed
-        this point before it. A replay gives the recorded answer."""
+        """Recorded: true in a run that first asks for `patch` after the deploy that adds it, false in a run that passed that
+        first call before the deploy. The first call decides: each later call gives the same answer, until a new segment."""
     def segment_steps_left(self) -> int:
         """The steps left in this segment before `SEGMENT_FULL`."""
     def new_segment[In](

@@ -20,7 +20,7 @@ describe("deferred call", () => {
   });
 
   test("the call that the core held is the call that was made", () => {
-    const made = makeHeldDeferredCall(SEND_CALL, { verb: "SEND_KEYED", runsOf: { kind: "TASK", taskName: "pay" } }, "tx.sendKeyed");
+    const made = makeHeldDeferredCall(SEND_CALL, { verb: "SEND_KEYED", runsOf: { kind: "TASK", taskName: "pay" } }, "tx.afterCommit.sendKeyed");
 
     assert.equal(made.kind, "SEND_KEYED");
     assert.equal(made.toText(), "held:text");
@@ -28,14 +28,14 @@ describe("deferred call", () => {
 
   test("a call that the core held with another verb is a defect that names both", () => {
     assert.throws(
-      () => makeHeldDeferredCall(SEND_CALL, { verb: "SEND", runsOf: { kind: "TASK", taskName: "pay" } }, "tx.send"),
+      () => makeHeldDeferredCall(SEND_CALL, { verb: "SEND", runsOf: { kind: "TASK", taskName: "pay" } }, "tx.now.send"),
       (error: unknown) => error instanceof HorsiesDefect && /SEND.*SEND_KEYED/.test(error.message),
     );
   });
 
   test("a call that the core held with another definition is a defect", () => {
     assert.throws(
-      () => makeHeldDeferredCall(SEND_CALL, { verb: "SEND_KEYED", runsOf: { kind: "TASK", taskName: "ship" } }, "tx.sendKeyed"),
+      () => makeHeldDeferredCall(SEND_CALL, { verb: "SEND_KEYED", runsOf: { kind: "TASK", taskName: "ship" } }, "tx.afterCommit.sendKeyed"),
       (error: unknown) => error instanceof HorsiesDefect && /pay/.test(error.message),
     );
   });

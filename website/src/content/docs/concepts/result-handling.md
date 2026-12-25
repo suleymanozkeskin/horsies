@@ -46,7 +46,8 @@ Every `Not...` and `NotRead` outcome carries one reason. A reason has four facts
 | `AFTER_DEPLOYMENT_CHANGE` | The deployment is not ready: a registration, a grant, a schema or a setting. The same call can work after a change. |
 | `LATER` | Nothing was written. The same call later can work with no other change. |
 | `AFTER_TARGET_STATE_CHANGE` | The state of the target refuses the call now. |
-| `ONLY_AS_REPEAT` | The write may have happened and the call had no key. After a send, a start, a signal or a rerun, call `app.repeat(maybe)`. A command, a schedule write or a schedule fire sets a state: the same call again is safe, and `app.repeat` does not take its `Maybe`. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again). |
+| `ONLY_AS_REPEAT` | The write may have happened and the call had no key. Call `app.repeat(maybe)`. |
+| `SAME_CALL_READS_THE_STATE` | A command, a schedule write or a schedule fire may have happened. The same call again is safe: its answer says which state it found. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again). |
 | `SAME_CALL_AGAIN` | The write may have happened and the call had a key. The same call again is safe. |
 | `RECONCILE_BY_IDS` | No call can tell whether the first call committed. Reconcile by the run ids. |
 | `AFTER_CALLER_TRANSACTION_RESTART` | The caller transaction can only roll back. Run the whole transaction again. |

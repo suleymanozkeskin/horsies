@@ -15,8 +15,8 @@ use std::time::Duration;
 
 use horsies::{
     Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
-    DurableRunRef, Execution, FirstOf1, NoError, Queue, RunStop, Signal, Task, TaskRunRef,
-    TaskSpec, Worker, WorkflowContext,
+    DurableRunRef, Execution, FirstOf1, MatchKeyRequired, NoError, Queue, RunStop, Signal, Task,
+    TaskRunRef, TaskSpec, Worker, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -34,7 +34,8 @@ pub const ASSESSMENT_RULES: &str = "rules-1";
 pub const CHANGED_ASSESSMENT_RULES: &str = "rules-2";
 pub const WORKFLOW_NAME: &str = "ver02_claim_flow";
 
-pub const DECISION: Signal<Decision, Infallible> = Signal::new("ver02_decision", 2);
+pub const DECISION: Signal<Decision, Infallible, MatchKeyRequired> =
+    Signal::new("ver02_decision", 2).match_key_required();
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Decision {

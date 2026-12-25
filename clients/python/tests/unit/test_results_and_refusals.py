@@ -547,8 +547,8 @@ def test_required_dedup_digest_gives_the_digest_and_refuses_a_missing_one_as_a_d
         required_dedup_digest(without_digest, 'test')
 
 
-def test_maybe_outcomes_carry_the_calling_again_lost_reply() -> None:
-    assert horsies.LostReplyCallingAgain is not None
-    assert horsies.MaybeApplied.__annotations__['reason'] == 'LostReplyCallingAgain'
-    assert horsies.MaybeScheduleCreated.__annotations__['reason'] == 'LostReplyCallingAgain'
-    assert horsies.MaybeFired.__annotations__['reason'] == 'LostReplyCallingAgain'
+def test_the_maybe_outcomes_of_commands_and_schedules_carry_the_lost_reply_that_reads_the_state() -> None:
+    assert horsies.LostReplyReadsTheState is not None
+    assert horsies.MaybeApplied.__annotations__['reason'] == 'LostReplyReadsTheState'
+    assert horsies.MaybeScheduleCreated.__annotations__['reason'] == 'LostReplyReadsTheState'
+    assert horsies.MaybeFired.__annotations__['reason'] == 'LostReplyReadsTheState'

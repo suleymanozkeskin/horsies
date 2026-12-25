@@ -385,6 +385,12 @@ impl CoreClient {
         }
     }
 
+    /// The findings of the check of the config of the app, as `check_definitions` gives its
+    /// findings: `horsies check` lists them.
+    fn config_findings<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, pyo3::types::PyList>> {
+        check_problems_to_py(py, self.client.config_findings())
+    }
+
     /// Serves the worker of the app. From here on, the core records of the
     /// process go to the output of `Telemetry.logs` ([`RecordOutput`]).
     fn serve_async<'py>(

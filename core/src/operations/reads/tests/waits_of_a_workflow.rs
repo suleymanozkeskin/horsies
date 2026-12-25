@@ -16,8 +16,8 @@ use super::support::{
     connect_app, defect_of_panic_payload, refusal_of, run, ErasableCodec, LONG_WAIT, NO_RUN,
 };
 use super::workflow_world::{
-    completes, durable_turn, durable_turn_with_codec, name_of, named, publishes_one, publishes_two,
-    raises, run_id, send_owed_notices, world, yields,
+    completes, durable_turn, durable_turn_with_codec, name_of, named, publishes_one,
+    publishes_one_and_completes, publishes_two, raises, run_id, send_owed_notices, world, yields,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::workflow_reads::WorkflowRunLocation;
@@ -428,6 +428,33 @@ async fn a_published_wait_times_out_in_the_state_of_the_run() {
             state: WorkflowRunStateCode::Active
         }
     );
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_published_wait_of_an_ended_run_gives_the_unseen_value_first_and_then_that_none_can_come()
+{
+    let (h, on) = world().await;
+    let id = h.start_graph("dur.w", 1, b"{}").await;
+    durable_turn(&h, publishes_one).await;
+    durable_turn(&h, publishes_one_and_completes).await;
+    let WorkflowPublishedWaitAnswer::Published(seen) = run(&on, wait_status(run_id(id), LONG_WAIT))
+        .await
+        .expect("the wait")
+    else {
+        panic!("the value of before the end comes first");
+    };
+    assert_eq!(seen.value.as_bytes(), b"\"one\"");
+    let asked = Instant::now();
+    assert_eq!(
+        run(&on, wait_status_after(run_id(id), seen.token, LONG_WAIT))
+            .await
+            .expect("the wait after the token"),
+        WorkflowPublishedWaitAnswer::NoMoreValues {
+            end: RunEndKind::Completed
+        }
+    );
+    assert!(asked.elapsed() < NOTICE_ANSWER_BOUND, "at once");
     h.teardown().await;
 }
 

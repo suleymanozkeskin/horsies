@@ -200,6 +200,19 @@ async fn a_task_published_wait_crosses_the_value_and_a_token_that_the_next_wait_
         answer,
         json!({"kind": "timed_out", "last_state": "RUNNING"})
     );
+    end_completed(&fixture.fx, run, generation).await;
+    let after_the_end = fixture
+        .call(
+            "wait_task_published_after",
+            wait(json!(token), LONG_WAIT_MICROS),
+            &[],
+        )
+        .await;
+    let (answer, _values) = answered(after_the_end);
+    assert_eq!(
+        answer,
+        json!({"kind": "no_more_values", "end": "COMPLETED"})
+    );
 }
 
 #[tokio::test]

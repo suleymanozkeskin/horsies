@@ -15,8 +15,9 @@ use chrono_tz::Tz;
 use horsies::{
     Attempt, AttemptStop, Client, Config, Database, Definitions, DurableFunction,
     DurableFunctionSpec, Execution, NoError, Reason, Retention, Retry, RunStop, Schedule,
-    SchedulePattern, Scheduler, SendOutcome, SharedAsyncProcesses, SharedProcessSpec, StartOutcome,
-    Task, TaskRunId, TaskSpec, WaitAnswer, WaitError, Worker, WorkflowContext, WorkflowPolicy,
+    SchedulePattern, ScheduleSet, Scheduler, SendOutcome, SharedAsyncProcesses, SharedProcessSpec,
+    StartOutcome, Task, TaskRunId, TaskSpec, WaitAnswer, WaitError, Worker, WorkflowContext,
+    WorkflowPolicy,
 };
 
 const DATABASE_URL_ENV: &str = "HORSIES_XLANG_DATABASE_URL";
@@ -73,7 +74,7 @@ fn definitions() -> Definitions {
     Definitions::new()
         .task::<XlangTask>()
         .durable_function::<XlangWorkflow>()
-        .schedule(schedule)
+        .schedules(ScheduleSet::new("test").schedule(schedule))
 }
 
 fn database_url() -> Result<String, String> {

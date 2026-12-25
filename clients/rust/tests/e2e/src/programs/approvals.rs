@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use horsies::{
     AllOf, Attempt, AttemptStop, Definitions, Execution, Graph, GraphBuilder, GraphCall, GraphEnd,
-    GraphSpec, NoError, NodeValue, SharedAsyncProcesses, Signal, StopRequestAnswer, Task, TaskCall,
-    TaskSpec, Worker, WorkflowPolicy,
+    GraphSpec, MatchKeyRequired, NoError, NodeValue, SharedAsyncProcesses, Signal,
+    StopRequestAnswer, Task, TaskCall, TaskSpec, Worker, WorkflowPolicy,
 };
 use serde::{Deserialize, Serialize};
 
@@ -26,11 +26,12 @@ pub const COOL_OFF: Duration = Duration::from_secs(2);
 pub const NAP: Duration = Duration::from_secs(5);
 pub const ISOLATED_PROCESSES: u32 = 6;
 
-pub const MANAGER_APPROVAL: Signal<ManagerApproval, Infallible> =
-    Signal::new("sig03_manager_approval", 2);
+pub const MANAGER_APPROVAL: Signal<ManagerApproval, Infallible, MatchKeyRequired> =
+    Signal::new("sig03_manager_approval", 2).match_key_required();
 pub const FINANCE_APPROVAL: Signal<FinanceApproval, Infallible> =
     Signal::new("sig03_finance_approval", 1);
-pub const RACE_SIGNAL: Signal<RaceSignal, Infallible> = Signal::new("sig03_race_signal", 1);
+pub const RACE_SIGNAL: Signal<RaceSignal, Infallible, MatchKeyRequired> =
+    Signal::new("sig03_race_signal", 1).match_key_required();
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ManagerApproval {
@@ -331,7 +332,7 @@ macro_rules! async_program {
                         Audit::call(AuditIn {
                             expense_id: value.expense_id,
                         }),
-                        AllOf::new().ended(&manager).ended(&finance),
+                        AllOf::new().completed(&manager).ended(&finance),
                     );
                     g.end(
                         &paid,

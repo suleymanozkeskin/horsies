@@ -152,7 +152,7 @@ impl Task for RenderReport {
 - Shared thread: a blocking body cannot be cancelled in place. A `BlockingTaskSpec` with `Execution::Shared` takes no `cancel_grace` (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`).
 - An attempt over its timeout ends with `TASK_TIMEOUT`, or with `TASK_STUCK` when the body does not stop and horsies kills its child process.
 - Isolated: the process is the boundary. `cancel_grace` after a cancel it is killed (`OnStopRequest::KillAfterGrace`, the default),
-  or it is left to the body (`OnStopRequest::LeaveToBody`): the body checks `attempt.stop_request()`. Its timeout is a stop request too: a body that goes on is killed after `cancel_grace` (5 s with `LeaveToBody`). A shared task takes no `on_stop_request` (`ON_STOP_REQUEST_ON_SHARED_TASK`).
+  or it is left to the body (`OnStopRequest::LeaveToBody`): the body checks `attempt.stop_request()` in its loop. `check` lists a body that never does (`STOP_REQUEST_NOT_READ`, a finding). Its timeout is a stop request too: a body that goes on is killed after `cancel_grace` (5 s with `LeaveToBody`). A shared task takes no `on_stop_request` (`ON_STOP_REQUEST_ON_SHARED_TASK`).
 - A shared child that dies with two or more runs in it and no known culprit ends each attempt in it with `AttemptLostWithSharedChildProcess` (a member of `PROCESS_LOSS_CODES`).
   A run whose retry policy lists that code runs again alone in an isolated child, to find the culprit. After a crash, a retry and the next wake-up of a workflow wait until a worker has an `IsolatedProcesses` group. Give at least one worker such a group.
   With the default `Retry::none()` the run ends failed.
@@ -248,7 +248,7 @@ impl Task for SyncAccount {
 - A `RunLimit` bounds the open runs under one name. `WhenFull::Wait` queues the run in arrival order (bounded by its deadline).
   `WhenFull::Refuse` gives `NotSent(RunLimitFull)` and writes nothing.
   `per_key(field, key_fn)` limits per text key of the input (`per_key_int` for an integer key). `field` names the input field that the function reads. `per_creating_run()` limits per creating run (the run whose body makes the call). Runs that no run makes (a call of the app, a fire of a schedule, a rerun) count together, as one creating run.
-  `.place_reuse_delay(..)` is the least time from the start of one run to the start of the next in the same place. It counts from the take of the place, so it is no pause after the end: a run that takes longer than the delay (a batch of variable length) is followed at once. For a gap from end to start, the body sleeps at its end.
+  `.place_reuse_delay(..)` keeps a place closed for a time. `PlaceReuseDelay::FromTake(d)` is a rate, from the start of one run to the start of the next: a run longer than the delay is followed at once. `PlaceReuseDelay::FromEnd(d)` is a gap, from the end of one run to the start of the next, also after a crash or a timeout. Do not sleep in the body for a gap.
 - Change the live bound with `app.limits().set_max_open(name, n, reason)`. See `monitoring.md`.
 
 ## The attempt
@@ -309,7 +309,7 @@ impl Task for ImportRows {
 ```
 
 A task that uses a published value lists it in `.publish(VALUE)` of its spec.
-Read the latest value with `app.published(&run, PROGRESS)` or wait for a newer one with `app.wait_published(&run, PROGRESS, max_wait)`.
+Read the latest value with `app.published(&run, PROGRESS)` or wait for a newer one with `app.wait_published(&run, PROGRESS, max_wait)`: `PublishedWaitAnswer::Seen(seen)`, `NoNewValueYet { state }` (the run is open: wait again) or `NoMoreValues { end }` (the run ended: stop).
 
 ## Send a task
 
@@ -424,12 +424,13 @@ pub async fn wait_for_charge(app: &Client, run: &TaskRunRef<ChargeInput, Receipt
 ## Lost replies
 
 A reply can be lost after the commit. The outcome is then `MaybeSent`, `MaybeStarted`, `MaybeSignaled` or `MaybeRerun` (a command gives `MaybeApplied`).
-`maybe.reason.retry()` says the repair. A command, a schedule write and a schedule fire have no key. Their maybe has `OnlyAsRepeat`, and `app.repeat` does not take it (it does not compile). They set a state, so make the same call again: its answer shows whether the first call was applied.
+`maybe.reason.retry()` says the repair.
 
 | `reason.retry()` | Repair |
 |---|---|
 | `RetryCondition::SameCallAgain` | The call had a key (or a signal dedup key). Call it again. |
-| `RetryCondition::OnlyAsRepeat` | The call had no key. After a send, a start, a signal or a rerun, call `app.repeat(maybe)`. Never call `send` again: it writes a second run. |
+| `RetryCondition::OnlyAsRepeat` | The call had no key. Call `app.repeat(maybe)`. Never call `send` again: it writes a second run. |
+| `RetryCondition::SameCallReadsTheState` | A command, a schedule write or a schedule fire. Make the same call again: its answer says which state it found. `app.repeat` does not take it (it does not compile). |
 | `RetryCondition::ReconcileByIds` | Only `app.repeat` gives it (`OutcomeUnknowable`): no call can tell whether the first call committed. Read the runs that `reason` names by their ids. |
 
 ```rust
@@ -489,7 +490,12 @@ pub async fn cancel_then_rerun(app: &Client, run: &TaskRunRef<ChargeInput, Recei
 ## Caller transactions
 
 `app.transaction(&mut connection)` wraps a driver connection that holds an open transaction on the horsies database.
-An unkeyed send is written in that transaction. The run exists if and only if the caller commits.
+The object of a call says when the call takes effect:
+
+- `tx.now()` writes the call in that transaction: `send`, `send_batch`, `rerun`. The run exists if and only if the caller commits.
+- `tx.after_commit()` holds the call: `send_keyed`, `send_batch_keyed`, `start`, `start_keyed`, `start_batch`, `start_batch_keyed`, `signal`, `signal_or_start`, `rerun_keyed`. horsies applies it after the commit, and the apply can refuse it.
+
+The transaction has no call of its own.
 Horsies never commits or rolls back for the caller.
 
 The adapters are Cargo features: `tokio-postgres` (for `tokio_postgres::Transaction`) and `sqlx` (for `sqlx::Transaction`).
@@ -507,7 +513,7 @@ pub async fn send_with_the_order(app: &Client, database_url: &str, order_id: &st
     let sent = {
         let mut tx = app.transaction(&mut pg_tx);
         let call = ChargeCard::call(ChargeInput { account: order_id.to_owned(), cents: 500 });
-        let sent = tx.send(call).await;
+        let sent = tx.now().send(call).await;
         sent
     };
     let answer: Result<String, Box<dyn std::error::Error>> = match sent {
@@ -526,13 +532,13 @@ pub async fn send_with_the_order(app: &Client, database_url: &str, order_id: &st
 ```
 
 - A caller-transaction call gives `Result<..., reason>`. It gives no `Maybe`: the caller's commit decides.
-  An unkeyed send gives `Ok(SentOnCommit { run })`, or `Err(TransactionSendReason::CallerTransactionFailed(..))`.
+  `tx.now().send` gives `Ok(SentOnCommit { run })`, or `Err(TransactionSendReason::CallerTransactionFailed(..))`.
 - A failed call leaves the caller transaction able only to roll back. Run the whole transaction again (`AFTER_CALLER_TRANSACTION_RESTART`).
-- Every call except an unkeyed send, send batch and rerun is held and applied after the commit. It gives its held value with a `call`: `SendHeld { run, call }` for a keyed send, `StartHeld` for a start, `SendBatchHeld { runs, call }` for a keyed batch. Read its answer with `app.call_answer(&held.call)`.
+- A call of `tx.after_commit()` gives its held value with a `call`: `SendHeld { run, call }` for a keyed send, `StartHeld` for a start, `SendBatchHeld { runs, call }` for a keyed batch. Read its answer with `app.call_answer(&held.call)`. A refusal at the apply also writes a `FeedEvent::HeldCallRefused` to the feed and to `on_notice`.
   `held.call.to_string()` is the text to store, and `DeferredCall::parse(text)` reads it back.
 - `app.transaction_in(&mut connection, "name")` wraps a connection to a separate app database declared with `AppDatabase`.
   Install the outbox once for each app database: `app.ops().install_outbox("name").await` (idempotent). Without it each call is refused `DATABASE_SCHEMA_OBJECT_MISSING`.
-  Each call then writes one outbox row, and a worker relays it. See `configs.md`.
+  It has only `tx.after_commit()`, with every call. Each call writes one outbox row, and a worker relays it. See `configs.md`.
 
 ## The blocking client
 

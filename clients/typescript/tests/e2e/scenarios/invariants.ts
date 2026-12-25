@@ -97,6 +97,20 @@ export function isSameId(left: { toText(): string }, right: { toText(): string }
   return idRuntimeKind(left) === idRuntimeKind(right) && idText(left) === idText(right);
 }
 
+/** The value of `facts` as plain data, for equality across two reads: an ID compares by its text, and no method function
+ * takes part. */
+export function plainFacts(facts: unknown): unknown {
+  return JSON.parse(
+    JSON.stringify(facts, (_key, value: unknown) => {
+      if (value !== null && typeof value === "object" && "toText" in value && typeof value.toText === "function") {
+        return String(value.toText());
+      }
+
+      return value;
+    }),
+  );
+}
+
 /** Compare two ID lists as unordered sets of typed IDs (sorted by canonical text only to align pairs). */
 export function assertSameIds(
   actual: readonly { toText(): string }[],

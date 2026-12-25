@@ -47,6 +47,7 @@ export const Letter = defineSignal({
   name: "obs01_letter",
   payload: h.object({ text: h.string() }),
   bufferLimit: 4,
+  matchKey: "REQUIRED",
 });
 
 /** The bound of the wait for a letter: far above the run time of the scenario, so only a letter ends the wait. */

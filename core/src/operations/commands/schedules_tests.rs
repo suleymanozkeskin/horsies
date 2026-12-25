@@ -280,7 +280,7 @@ async fn a_schedule_of_the_code_refuses_a_change_and_a_remove_but_takes_a_pause(
         retention_class_id: fx.period_14d_class,
         catch_up: 1,
     };
-    sync_code_schedules(&fx.core, StatementLog::Off, &[input], None)
+    sync_code_schedules(&fx.core, StatementLog::Off, "test-set", &[input], None)
         .await
         .expect("the code schedule syncs");
     assert_eq!(

@@ -416,6 +416,7 @@ def program() -> Program:
     definitions = horsies.Definitions(
         tasks=(*steps, text_length, inflate_text),
         workflows=(echo_all, reject_flow, blob_session, customer_import, blob_relay),
+        cluster=horsies.Cluster(stored_value_limit_bytes=STORED_VALUE_LIMIT_BYTES),
     )
     return Program(
         definitions=definitions, customer_import=customer_import, blob_relay=blob_relay, echo_all=echo_all,
@@ -444,7 +445,6 @@ def _app() -> horsies.AsyncHorsies:
         'dat01-shared-async',
         shared_async=horsies.SharedAsyncProcesses(count=1, seats_per_process=SEATS, max_drain_time=MAX_DRAIN_TIME),
         workflows=horsies.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT),
-        cluster=horsies.Cluster(stored_value_limit_bytes=STORED_VALUE_LIMIT_BYTES),
         claim_lease=CLAIM_LEASE,
         beat_interval=BEAT_INTERVAL,
         self_stop_after=SELF_STOP_AFTER,

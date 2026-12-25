@@ -25,7 +25,7 @@ import {
   WorkflowRunId,
   DurableRunRef,
 } from "../../horsies/src/index.ts";
-import type { SignalAwaitingReply } from "../../horsies/src/index.ts";
+import type { Cluster, SignalAwaitingReply } from "../../horsies/src/index.ts";
 import type { RefusalRecord, WireJsonObject } from "../../horsies/src/_catalog/wire_common.ts";
 import { getAddon, unwrapSync } from "../../horsies/src/engine/bridge.ts";
 import { refusalFromRecord } from "../../horsies/src/engine/results.ts";
@@ -74,10 +74,11 @@ function DefinitionsForTasksAndWorkflows() {
 
 import { Definitions } from "../../horsies/src/index.ts";
 
-function createBundle(withWorkflow: boolean) {
+function createBundle(withWorkflow: boolean, cluster: Cluster = {}) {
   return Definitions({
     tasks: [implement(sampleTask, async (_attempt, input) => ok(input))],
     workflows: withWorkflow ? [implement(sampleWorkflow, async (_ctx, input) => ok(input))] : [],
+    cluster,
   });
 }
 
@@ -98,7 +99,15 @@ describe("Horsies.create pure configuration validation", () => {
   });
 
   it("accepts a full worker configuration with sharedAsync, isolated, childProcessStart, workflows, cluster, scheduler, appDatabases, telemetry, and valueCodec", async () => {
-    const res = Horsies.create(fullDefs, {
+    const res = Horsies.create(createBundle(true, {
+      storedValueLimitBytes: 4 * 1024 * 1024,
+      repeatRecords: Duration.days(2),
+      workerSnapshots: Duration.days(7),
+      incidentRecords: Duration.days(30),
+      batchesAtOnce: 4,
+      lockEntriesForOtherApps: 1000,
+      clusterCap: Cap.atMost(32),
+    }), {
       database: {
         url: VALID_DB_URL,
         poolerSessionUrl: VALID_SESSION_URL,
@@ -130,15 +139,6 @@ describe("Horsies.create pure configuration validation", () => {
         childProcessStart: {
           run: async () => {},
           maxDuration: Duration.seconds(5),
-        },
-        cluster: {
-          storedValueLimitBytes: 4 * 1024 * 1024,
-          repeatRecords: Duration.days(2),
-          workerSnapshots: Duration.days(7),
-          incidentRecords: Duration.days(30),
-          batchesAtOnce: 4,
-          lockEntriesForOtherApps: 1000,
-          clusterCap: Cap.atMost(32),
         },
         claimLease: Duration.seconds(60),
         beatInterval: Duration.seconds(20),
@@ -376,13 +376,12 @@ describe("Horsies.create pure configuration validation", () => {
   });
 
   it("rejects clusterCap combined with non-zero prefetchBuffer (CLUSTER_CAP_WITH_PREFETCH)", () => {
-    const res = Horsies.create(taskOnlyDefs, {
+    const res = Horsies.create(createBundle(false, { clusterCap: Cap.atMost(10) }), {
       database: { url: VALID_DB_URL },
       worker: {
         name: "cap-and-prefetch",
         sharedAsync: { count: 1, seatsPerProcess: 4, maxDrainTime: Duration.seconds(10) },
         prefetchBuffer: 4,
-        cluster: { clusterCap: Cap.atMost(10) },
       },
     });
 
@@ -391,12 +390,11 @@ describe("Horsies.create pure configuration validation", () => {
   });
 
   it("rejects invalid clusterCap limit", () => {
-    const res = Horsies.create(taskOnlyDefs, {
+    const res = Horsies.create(createBundle(false, { clusterCap: Cap.atMost(0) }), {
       database: { url: VALID_DB_URL },
       worker: {
         name: "bad-cap",
         sharedAsync: { count: 1, seatsPerProcess: 4, maxDrainTime: Duration.seconds(10) },
-        cluster: { clusterCap: Cap.atMost(0) },
       },
     });
 
