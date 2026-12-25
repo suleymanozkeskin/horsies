@@ -189,6 +189,7 @@ pub enum ScheduleTaskOptions {
     /// the text that a plain send of the task stores.
     Encoded { json: String },
     /// The task has no options.
+    #[serde(deserialize_with = "crate::core::config::no_member_after_the_tag")]
     NoOptions,
 }
 
@@ -239,6 +240,7 @@ pub enum ScheduleActivation {
         send: ScheduleSendManifest,
     },
     /// The schedule does not fire.
+    #[serde(deserialize_with = "crate::core::config::no_member_after_the_tag")]
     Disabled,
 }
 
