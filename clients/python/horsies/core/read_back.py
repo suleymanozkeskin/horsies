@@ -10,11 +10,11 @@ from __future__ import annotations
 
 import dataclasses
 import functools
-from collections.abc import Collection, Sequence
-from typing import ClassVar, Final, Protocol, cast, get_origin, runtime_checkable
+from collections.abc import Collection, Mapping, Sequence
+from typing import ClassVar, Final, Protocol, cast, get_args, get_origin, runtime_checkable
 
 from horsies._outcomes import Err
-from horsies.core.codec import TypeWithNoEnd, decode_bytes, encode_value, is_same_json, parse_json_bytes, place_in_record, wire_type_parts
+from horsies.core.codec import TYPE_PARTS_MAXIMUM, TypeWithNoEnd, decode_bytes, encode_value, is_same_json, parse_json_bytes, place_in_record, wire_type_parts
 from horsies.core.codec_failures import ReadsBackAsAnother
 
 _ANSWERS_KEPT: Final[int] = 1_024
@@ -32,6 +32,14 @@ class _PydanticDecorators(Protocol):
     model_validators: Collection[str]
 
 
+class _FieldInfo(Protocol):
+    """The part of a pydantic `FieldInfo` that can hold a validator: the marks beside the type, and the type itself."""
+
+    # SAFETY: pydantic types them `list[Any]` and `type[Any] | None`: marks of any class, and a Python type expression.
+    metadata: Sequence[object]
+    annotation: object
+
+
 @runtime_checkable
 class _ModelWithCode(Protocol):
     """The part of a pydantic model class that tells whether its own code runs when it is made."""
@@ -39,6 +47,7 @@ class _ModelWithCode(Protocol):
     __pydantic_custom_init__: ClassVar[bool]
     # SAFETY: pydantic types it `None | Literal['model_post_init']`: the name of the method that runs after the fields are set.
     __pydantic_post_init__: ClassVar[object]
+    model_fields: ClassVar[Mapping[str, _FieldInfo]]
 
 
 class _DataclassParams(Protocol):
@@ -88,11 +97,32 @@ def _runs_code_when_made(cls: object) -> bool:
     ):
         return True
     if isinstance(cls, _ModelWithCode):
-        return cls.__pydantic_custom_init__ or cls.__pydantic_post_init__ is not None
+        return (
+            cls.__pydantic_custom_init__
+            or cls.__pydantic_post_init__ is not None
+            or any(_holds_a_validator(field) for field in cls.model_fields.values())
+        )
     if not dataclasses.is_dataclass(cls):
         return False
     has_own_init = isinstance(cls, _DataclassWithParams) and not cls.__dataclass_params__.init
     return has_own_init or hasattr(cls, '__post_init__') or any(not field.init for field in dataclasses.fields(cls))
+
+
+def _holds_a_validator(field: _FieldInfo) -> bool:
+    """Whether a validator (`AfterValidator`, `BeforeValidator`, ...) stands beside the type of the field, or inside it, as in
+    `list[Annotated[int, AfterValidator(f)]]`. A type with more parts than
+    `TYPE_PARTS_MAXIMUM` counts as one that holds a validator: its values are compared."""
+    # SAFETY: the marks and the type arguments have any class; only the module of the class is read.
+    waiting: list[object] = [*field.metadata, field.annotation]
+    for _ in range(TYPE_PARTS_MAXIMUM):
+        if not waiting:
+            return False
+        part = waiting.pop()
+        if type(part).__module__ == 'pydantic.functional_validators':
+            return True
+        # The arguments of an `Annotated` hold its marks too.
+        waiting.extend(get_args(part))
+    return True
 
 
 # SAFETY: `read` is the value that a reader gets from `written`, of any type, and `declared` is the type expression that both had.

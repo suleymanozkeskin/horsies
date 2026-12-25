@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import dataclasses
 from dataclasses import dataclass
-from typing import Any
+from typing import Annotated, Any
 
 import pydantic
 import pytest
@@ -57,6 +57,18 @@ class DoubledByValidator(pydantic.BaseModel):
         return size * 2
 
 
+def _double(size: int) -> int:
+    return size * 2
+
+
+class DoubledByMark(pydantic.BaseModel):
+    size: Annotated[int, pydantic.AfterValidator(_double)]
+
+
+class DoubledItems(pydantic.BaseModel):
+    sizes: list[Annotated[int, pydantic.AfterValidator(_double)]]
+
+
 class DoubledByInit(pydantic.BaseModel):
     size: int
 
@@ -93,7 +105,7 @@ class Plain:
 
 
 class PlainModel(pydantic.BaseModel):
-    size: int
+    size: Annotated[int, pydantic.Field(ge=0)]
 
 
 class SizeRefused(horsies.Error, code='SIZE_REFUSED'):
@@ -108,6 +120,8 @@ CHANGED = [
     pytest.param(Doubled(3), Doubled, 'size', 'Doubled', id='post-init'),
     pytest.param(DoubledModel(size=3), DoubledModel, 'size', 'DoubledModel', id='model-post-init'),
     pytest.param(DoubledByValidator(size=3), DoubledByValidator, 'size', 'DoubledByValidator', id='field-validator'),
+    pytest.param(DoubledByMark(size=3), DoubledByMark, 'size', 'DoubledByMark', id='validator-beside-the-type'),
+    pytest.param(DoubledItems(sizes=[3]), DoubledItems, 'sizes[0]', 'DoubledItems', id='validator-inside-the-type'),
     pytest.param(DoubledByInit(size=3), DoubledByInit, 'size', 'DoubledByInit', id='own-init-of-a-model'),
     pytest.param(DoubledByOwnInit(3), DoubledByOwnInit, 'size', 'DoubledByOwnInit', id='own-init-of-a-dataclass'),
     pytest.param([Doubled(0), Doubled(3)], list[Doubled], '[1].size', 'Doubled', id='item-of-a-list'),
