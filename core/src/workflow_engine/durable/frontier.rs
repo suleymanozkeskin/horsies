@@ -6875,7 +6875,7 @@ where
 
 /// The message of the failure of a run whose result is above the stored
 /// value limit.
-const RESULT_TOO_LARGE_MESSAGE: &str =
+pub(crate) const RESULT_TOO_LARGE_MESSAGE: &str =
     "the result of the durable function is above the stored value limit";
 
 /// Whether the result `plain_output` of the run is above its stored value

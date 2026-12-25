@@ -33,13 +33,14 @@ use horsies_core::host::{
     AppCodeParts, AppCodec, AsyncTaskFn, BlockingTaskFn, ChildHookFailure, ChildStartFacts,
     ChildStartFuture, ChildStartHook, CustomCode, DatabaseStepBody, DatabaseStepBodyError,
     DatabaseStepFuture, DatabaseStepTx, DurableBody, DurableBodyFuture, DurableBodyResult,
-    DurableContextHandle, EndRunCancelled, EventHandlerRefused, EventHandlerSet, GraphBuildContext,
-    GraphBuildUserError, GraphInputUnreadable, GraphTextBuilder, GraphTextFailure, GraphTextFuture,
-    HandlerError, HostBodyEnd, HostWork, HostWorkRefused, NamedChildStartHook, OperationalCode,
-    RawTaskResult, RegisteredTask, ResultBlocks, ReturnedFailedOutcome, RunHandleRefused,
-    StoredValueOwner, StoredValueTypeCheck, TaskError, TaskErrorCode, TaskErrorKind, TaskMetadata,
-    TaskRegistrationRefused, TaskRegistry, TextGraphBuilder, TypeMismatch, UnhandledFailedOutcome,
-    UnhandledMaybeOutcome, UnreadableRecord, WorkflowCode, WorkflowCodeKey, WorkflowVersionNumber,
+    DurableContextHandle, EndAboveStoredMaximum, EndRunCancelled, EventHandlerRefused,
+    EventHandlerSet, GraphBuildContext, GraphBuildUserError, GraphInputUnreadable,
+    GraphTextBuilder, GraphTextFailure, GraphTextFuture, HandlerError, HostBodyEnd, HostWork,
+    HostWorkRefused, NamedChildStartHook, OperationalCode, RawTaskResult, RegisteredTask,
+    ResultBlocks, ReturnedFailedOutcome, RunHandleRefused, StoredValueOwner, StoredValueTypeCheck,
+    TaskError, TaskErrorCode, TaskErrorKind, TaskMetadata, TaskRegistrationRefused, TaskRegistry,
+    TextGraphBuilder, TypeMismatch, UnhandledFailedOutcome, UnhandledMaybeOutcome,
+    UnreadableRecord, WorkflowCode, WorkflowCodeKey, WorkflowVersionNumber,
 };
 use horsies_core::operations::CallOrigin;
 use horsies_core::refusal::{BoundedText, RegisteredName, RegisteredNameRefused};
@@ -1369,7 +1370,7 @@ impl BodyOutcomeEnd {
             Self::MaybeNeverLookedAt(_) => {
                 horsies_core::catalog::BuiltInCode::UnhandledMaybeOutcome
             }
-            Self::Returned(_) => horsies_core::catalog::BuiltInCode::FailedOutcomeReturned,
+            Self::Returned(end) => end.code(),
         }
     }
 
@@ -1501,8 +1502,8 @@ fn declared_error_data(d: &Bound<'_, PyDict>, subject: &str) -> Option<JsonText>
     }
 }
 
-/// Reads the dict of a body end of kind `UNHANDLED_FAILED_OUTCOME`, `UNHANDLED_MAYBE_OUTCOME`, or
-/// `FAILED_OUTCOME_RETURNED`. A name that the core refuses (empty, over the bound) and any other
+/// Reads the dict of a body end of kind `UNHANDLED_FAILED_OUTCOME`, `UNHANDLED_MAYBE_OUTCOME`,
+/// `FAILED_OUTCOME_RETURNED` or `RETURNED_CAUSE_ABOVE_STORED_MAXIMUM` (the data of the returned outcome was not sent). A name that the core refuses (empty, over the bound) and any other
 /// kind are an `Err` with the reason as text.
 fn parse_body_outcome_end(kind: &str, d: &Bound<'_, PyDict>) -> Result<BodyOutcomeEnd, String> {
     let subject = format!("body outcome end {kind}");
@@ -1526,6 +1527,14 @@ fn parse_body_outcome_end(kind: &str, d: &Bound<'_, PyDict>) -> Result<BodyOutco
                 None => returned,
             };
             Ok(BodyOutcomeEnd::Returned(returned))
+        }
+        "RETURNED_CAUSE_ABOVE_STORED_MAXIMUM" => {
+            let reason_code = required_text(d, "reason_code", &subject);
+            ReturnedFailedOutcome::new(&call, &outcome, &reason_code)
+                .map(|returned| {
+                    BodyOutcomeEnd::Returned(returned.with_cause_above_stored_maximum())
+                })
+                .map_err(|refused| refused.to_string())
         }
         other => Err(format!("{other:?} is not the kind of a body outcome end")),
     }
@@ -1575,7 +1584,9 @@ fn decode_raw_task_result(py: Python<'_>, obj: &Py<PyAny>) -> RawTaskResult {
         }
         failed_outcome @ ("UNHANDLED_FAILED_OUTCOME"
         | "UNHANDLED_MAYBE_OUTCOME"
-        | "FAILED_OUTCOME_RETURNED") => match parse_body_outcome_end(failed_outcome, d) {
+        | "FAILED_OUTCOME_RETURNED"
+        | "RETURNED_CAUSE_ABOVE_STORED_MAXIMUM") => match parse_body_outcome_end(failed_outcome, d)
+        {
             Ok(end) => RawTaskResult::Err(end.into_task_error()),
             Err(refused) => task_unhandled(&refused),
         },
@@ -1610,7 +1621,9 @@ fn decode_stand_in_result(py: Python<'_>, obj: &Py<PyAny>) -> StandInResult {
         }
         failed_outcome @ ("UNHANDLED_FAILED_OUTCOME"
         | "UNHANDLED_MAYBE_OUTCOME"
-        | "FAILED_OUTCOME_RETURNED") => match parse_body_outcome_end(failed_outcome, d) {
+        | "FAILED_OUTCOME_RETURNED"
+        | "RETURNED_CAUSE_ABOVE_STORED_MAXIMUM") => match parse_body_outcome_end(failed_outcome, d)
+        {
             Ok(end) => StandInResult::Failed(StandInFailure {
                 error_code: end.code().as_str().to_owned(),
                 error_message: Some(end.message()),
@@ -1662,7 +1675,9 @@ fn decode_db_step_result(
         ))),
         failed_outcome @ ("UNHANDLED_FAILED_OUTCOME"
         | "UNHANDLED_MAYBE_OUTCOME"
-        | "FAILED_OUTCOME_RETURNED") => match parse_body_outcome_end(failed_outcome, d) {
+        | "FAILED_OUTCOME_RETURNED"
+        | "RETURNED_CAUSE_ABOVE_STORED_MAXIMUM") => match parse_body_outcome_end(failed_outcome, d)
+        {
             Ok(end) => Err(DatabaseStepBodyError::Declared {
                 error_code: end.code().as_str().to_owned(),
                 error_message: Some(end.message()),
@@ -1698,6 +1713,19 @@ fn decode_durable_returned(kind: &str, d: &Bound<'_, PyDict>) -> HostBodyEnd {
                 error_data: optional_bytes(d, "error_data", subject),
             })
         }
+        "OUTPUT_ABOVE_STORED_MAXIMUM" => {
+            HostBodyEnd::Returned(EndAboveStoredMaximum::Output.into_body_result())
+        }
+        "ERROR_DATA_ABOVE_STORED_MAXIMUM" => {
+            let end = EndAboveStoredMaximum::ErrorData {
+                error_code: required_text(
+                    d,
+                    "error_code",
+                    "durable body result ERROR_DATA_ABOVE_STORED_MAXIMUM",
+                ),
+            };
+            HostBodyEnd::Returned(end.into_body_result())
+        }
         "NEW_SEGMENT" => {
             let carry_bytes = required_bytes(d, "carry", "durable body result NEW_SEGMENT");
             let target_version =
@@ -1709,7 +1737,9 @@ fn decode_durable_returned(kind: &str, d: &Bound<'_, PyDict>) -> HostBodyEnd {
         }
         failed_outcome @ ("UNHANDLED_FAILED_OUTCOME"
         | "UNHANDLED_MAYBE_OUTCOME"
-        | "FAILED_OUTCOME_RETURNED") => match parse_body_outcome_end(failed_outcome, d) {
+        | "FAILED_OUTCOME_RETURNED"
+        | "RETURNED_CAUSE_ABOVE_STORED_MAXIMUM") => match parse_body_outcome_end(failed_outcome, d)
+        {
             Ok(end) => HostBodyEnd::Returned(end.into_body_result()),
             Err(refused) => HostBodyEnd::Raised {
                 error_type: BoundedText::new("ValueError"),

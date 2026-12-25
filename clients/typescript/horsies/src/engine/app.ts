@@ -139,7 +139,7 @@ import type {
   WaitWorkflowRunAnsEndedDetail,
   WorkflowRunForKeyAns,
 } from "../_catalog/wire_ops.ts";
-import { bodyOutcomeEndAnswer, encodeReturnedFailedOutcomeCause, judgeBodyEnd, thrownEndText } from "./body_end.ts";
+import { bodyOutcomeEndAnswer, judgeBodyEnd, returnedOutcomeAnswer, thrownEndText } from "./body_end.ts";
 import { LOOP_MARKS_OFF } from "./loop_marks.ts";
 import type { LoopMarks } from "./loop_marks.ts";
 import { createAttempt, registerNoWaitAppFactory } from "./attempt.ts";
@@ -811,13 +811,19 @@ export function check(definitions: Definitions): Ok<CheckPassed> | Err<InvalidCo
 /** A body end that the client refuses to encode: the body gave a value that does not fit. No value is stored. */
 interface WireFailure {
   readonly ok: false;
+  readonly kind: "NOT_ENCODED";
   readonly message: string;
-  /** The value is over the stored value bound: the attempt ends `RESULT_TOO_LARGE`, not `RETURN_TYPE_MISMATCH`. */
-  readonly tooLarge?: boolean;
+}
+
+/** The data of the declared error `code` is over the stored value bound: the body ends `RESULT_TOO_LARGE`. */
+interface ErrorDataTooLarge {
+  readonly ok: false;
+  readonly kind: "DATA_TOO_LARGE";
+  readonly code: string;
 }
 
 function wireFailure(message: string): WireFailure {
-  return { ok: false, message };
+  return { ok: false, kind: "NOT_ENCODED", message };
 }
 
 /** The end of an attempt whose result or error data is over the stored value bound: nothing of it is sent. */
@@ -825,8 +831,8 @@ function resultTooLargeAnswer(message: string): NativeTaskAnswer {
   return { kind: "DECLARED_ERROR", errorCode: "RESULT_TOO_LARGE", errorMessage: message };
 }
 
-function errorDataTooLarge(code: string): WireFailure {
-  return { ok: false, message: `the data of the declared error ${code} is over ${STORED_VALUE_MAXIMUM} bytes`, tooLarge: true };
+function errorDataTooLarge(code: string): ErrorDataTooLarge {
+  return { ok: false, kind: "DATA_TOO_LARGE", code };
 }
 
 /** The end of an attempt whose stored input does not decode into the input type. No body runs. */
@@ -881,7 +887,8 @@ function extractDeclaredErrorForWire(
       readonly errorMessage: string | null;
       readonly errorData: Uint8Array | null;
     }
-  | WireFailure {
+  | WireFailure
+  | ErrorDataTooLarge {
   if (errorValue === null || typeof errorValue !== "object") {
     return wireFailure("declared error value must be an object with a string `kind`");
   }
@@ -946,9 +953,7 @@ export function encodeTaskResultToNativeAnswer(
   const verdict = judgeBodyEnd(result, ledger);
 
   if (verdict.kind === "RETURNED_FAILED_OUTCOME") {
-    const errorData = encodeReturnedFailedOutcomeCause(result);
-
-    return { ...bodyOutcomeEndAnswer(verdict), ...(errorData !== null ? { errorData } : {}) };
+    return returnedOutcomeAnswer(result, verdict);
   }
 
   if (verdict.kind !== "CLEAN") {
@@ -978,7 +983,9 @@ export function encodeTaskResultToNativeAnswer(
     const declared = extractDeclaredErrorForWire(rec["error"], declaredErrors);
 
     if (!declared.ok) {
-      return declared.tooLarge === true ? resultTooLargeAnswer(declared.message) : returnTypeMismatchAnswer(declared.message);
+      return declared.kind === "DATA_TOO_LARGE"
+        ? resultTooLargeAnswer(`the data of the declared error ${declared.code} is over ${STORED_VALUE_MAXIMUM} bytes`)
+        : returnTypeMismatchAnswer(declared.message);
     }
 
     const { errorCode, errorMessage, errorData } = declared;
@@ -1023,9 +1030,7 @@ export function encodeDurableResultToNativeAnswer(
   const verdict = judgeBodyEnd(result, ledger);
 
   if (verdict.kind === "RETURNED_FAILED_OUTCOME") {
-    const errorData = encodeReturnedFailedOutcomeCause(result);
-
-    return { ...bodyOutcomeEndAnswer(verdict), ...(errorData !== null ? { errorData } : {}) };
+    return returnedOutcomeAnswer(result, verdict);
   }
 
   if (verdict.kind !== "CLEAN") {
@@ -1079,6 +1084,10 @@ export function encodeDurableResultToNativeAnswer(
   if (rec["kind"] === "OK") {
     const output = encodeSchemaBytes(outputSchema, rec["value"]);
 
+    if (!output.ok && output.error.kind === "VALUE_TOO_LARGE") {
+      return { kind: "OUTPUT_ABOVE_STORED_MAXIMUM" };
+    }
+
     if (!output.ok) {
       throw new HorsiesDefect("durable body", `the return value does not fit the declared type: ${output.error.message}, got ${returnValueKind(rec["value"])}`);
     }
@@ -1088,6 +1097,10 @@ export function encodeDurableResultToNativeAnswer(
 
   if (rec["kind"] === "ERR" && "error" in rec) {
     const declared = extractDeclaredErrorForWire(rec["error"], declaredErrors);
+
+    if (!declared.ok && declared.kind === "DATA_TOO_LARGE") {
+      return { kind: "ERROR_DATA_ABOVE_STORED_MAXIMUM", errorCode: declared.code };
+    }
 
     if (!declared.ok) {
       throw new HorsiesDefect("durable body", declared.message);

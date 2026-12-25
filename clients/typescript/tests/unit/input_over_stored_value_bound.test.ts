@@ -6,9 +6,10 @@ import { describe, it } from "node:test";
 
 import { STORED_VALUE_MAXIMUM } from "../../horsies/src/_catalog/defaults.ts";
 import { OutcomeLedger } from "../../horsies/src/api/outcomes.ts";
-import { encodeTaskResultToNativeAnswer } from "../../horsies/src/engine/app.ts";
+import { encodeDurableResultToNativeAnswer, encodeTaskResultToNativeAnswer } from "../../horsies/src/engine/app.ts";
 import { writeJsonTextWithin } from "../../horsies/src/engine/json_text.ts";
-import { ok } from "../../horsies/src/engine/results.ts";
+import { defineError } from "../../horsies/src/index.ts";
+import { err, ok } from "../../horsies/src/engine/results.ts";
 import { encodeSchemaBytes, h } from "../../horsies/src/engine/schema.ts";
 
 /** `count` references to one text: the value is small in memory, and its JSON text is `count` times the text. */
@@ -58,5 +59,18 @@ describe("a value over the stored value bound", () => {
 
     assert.equal(answer.kind, "DECLARED_ERROR");
     assert.equal(answer.errorCode, "RESULT_TOO_LARGE");
+  });
+
+  it("ends the durable body that returned it, and nothing of it is sent", () => {
+    const TooMuch = defineError("TOO_MUCH", h.object({ rows: schema }));
+    const rows = repeated(MEBIBYTE_TEXT, 4096);
+
+    assert.deepEqual(encodeDurableResultToNativeAnswer(ok(rows), schema, [TooMuch], new OutcomeLedger()), {
+      kind: "OUTPUT_ABOVE_STORED_MAXIMUM",
+    });
+    assert.deepEqual(encodeDurableResultToNativeAnswer(err(TooMuch({ rows })), schema, [TooMuch], new OutcomeLedger()), {
+      kind: "ERROR_DATA_ABOVE_STORED_MAXIMUM",
+      errorCode: "TOO_MUCH",
+    });
   });
 });

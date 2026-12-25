@@ -323,7 +323,7 @@ fn step_output_bytes<T: serde::Serialize>(output: &T) -> Result<Vec<u8>, Databas
 fn step_call_failure(failure: &AttemptCallFailure) -> DatabaseStepBodyError {
     let returned = returned_call_failure(failure);
     DatabaseStepBodyError::Declared {
-        error_code: CoreBuiltInCode::FailedOutcomeReturned.as_str().to_owned(),
+        error_code: returned.code().as_str().to_owned(),
         error_message: Some(returned.message()),
         error_data: returned.error_data().map(<[u8]>::to_vec),
     }

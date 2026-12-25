@@ -23,6 +23,7 @@ pub mod callback_mark;
 pub mod code;
 pub mod context_calls;
 pub mod context_handle;
+pub mod end_above_stored_maximum;
 pub mod hosted_steps;
 pub mod step_statements;
 pub mod task_body_built_in_end;
@@ -59,6 +60,7 @@ mod tests;
 pub use attempt_scope::{
     current_attempt, with_async_attempt, with_blocking_attempt, NoAttemptInScope,
 };
+pub use end_above_stored_maximum::EndAboveStoredMaximum;
 pub use hosted_steps::{
     DatabaseStepCall, HostedCode, InlineStepCall, StepCallerOutcome, StepConnection,
     StepConnectionOpened, StepTxHandle, StepTxToken,
