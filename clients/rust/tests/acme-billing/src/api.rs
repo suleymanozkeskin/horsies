@@ -5,10 +5,10 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use horsies::{
-    Client, StartBy, DurableFunction, DurableRunRef, Graph, InvalidCall, KeyedSendOutcome, Once,
+    Client, DurableFunction, DurableRunRef, Graph, InvalidCall, KeyedSendOutcome, Once,
     ParseInvalid, PublishedReadAnswer, Reason, ReasonCode, ReplyWaitAnswer, RequestEndOutcome,
-    RetryCondition, RunRef, ScheduleCreateOutcome, SendOutcome, SignalOutcome, Signaled, StartHeld,
-    StartOutcome, StartReason, Task, TaskRunRef, WaitAnswer, WaitError, WorkflowRunId,
+    RetryCondition, RunRef, ScheduleCreateOutcome, SendOutcome, SignalOutcome, Signaled, StartBy,
+    StartHeld, StartOutcome, StartReason, Task, TaskRunRef, WaitAnswer, WaitError, WorkflowRunId,
     WorkflowRunState,
 };
 use tokio_postgres::types::ToSql;

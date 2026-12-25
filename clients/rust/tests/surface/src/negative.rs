@@ -1856,8 +1856,7 @@ pub mod inline_step_call_has_no_start_by {
     use std::time::Duration;
     /// An inline step call has no `start_by` method (E0599).
     pub fn case(order: Order) {
-        let _ = Charge::inline_call(order)
-            .start_by(StartBy::FirstAttempt(Duration::from_secs(60)));
+        let _ = Charge::inline_call(order).start_by(StartBy::FirstAttempt(Duration::from_secs(60)));
     }
 }
 

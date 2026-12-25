@@ -6,9 +6,9 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use horsies::{
-    AttemptEnd, AttemptFacts, Client, StartBy, Origin, OutputPosition, OutputWaitAnswer,
-    PublishedReadAnswer, Reason, ReasonCode, RunEndKind, SendOutcome, TaskRunState, WaitAnswer,
-    WaitError,
+    AttemptEnd, AttemptFacts, Client, Origin, OutputPosition, OutputWaitAnswer,
+    PublishedReadAnswer, Reason, ReasonCode, RunEndKind, SendOutcome, StartBy, TaskRunState,
+    WaitAnswer, WaitError,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger};

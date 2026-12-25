@@ -4,10 +4,10 @@
 use std::time::Duration;
 
 use horsies::{
-    AllOf, AnyOf, Attempt, AttemptStop, StartBy, Definitions, Execution, Graph, GraphBuilder,
-    GraphCall, GraphEnd, GraphSpec, HorsiesError, IsolatedProcesses, NoError, QuorumOf, Retry,
-    SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses, StopRequestAnswer, Task,
-    TaskSpec, Worker, WorkflowPolicy,
+    AllOf, AnyOf, Attempt, AttemptStop, Definitions, Execution, Graph, GraphBuilder, GraphCall,
+    GraphEnd, GraphSpec, HorsiesError, IsolatedProcesses, NoError, QuorumOf, Retry,
+    SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses, StartBy, StopRequestAnswer,
+    Task, TaskSpec, Worker, WorkflowPolicy,
 };
 use serde::{Deserialize, Serialize};
 

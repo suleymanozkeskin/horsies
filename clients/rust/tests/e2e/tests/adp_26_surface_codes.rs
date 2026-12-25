@@ -10,11 +10,11 @@ use horsies::sets::OutboxCallReason;
 use horsies::{
     AttemptEnd, AttemptEndCode, AttemptFacts, BuiltInCode, CheckProblemCode, Client, CodecContext,
     CommandOutcome, Config, Database, Decoded, DurableFunction, DurableFunctionCall,
-    DurableRunEndReason, DurableRunRef, EndHooksReadAnswer, ScheduleFireOutcome, Graph, HeldAnswer, LimitPlace,
+    DurableRunEndReason, DurableRunRef, EndHooksReadAnswer, Graph, HeldAnswer, LimitPlace,
     LiveCheckAnswer, NoError, NodeEndReason, OutboxInstallOutcome, PublishedWaitAnswer,
     QuarantineReason, Reason, ReasonCode, RefFact, RequestEndOutcome, RunningSteps, Schedule,
-    ScheduleCreateOutcome, ScheduleCreateReason, SchedulePattern, SendOutcome, SendReason,
-    SignalOutcome, StartOutcome, StartReason, StepError, StepFacts, StepKind, Task,
+    ScheduleCreateOutcome, ScheduleCreateReason, ScheduleFireOutcome, SchedulePattern, SendOutcome,
+    SendReason, SignalOutcome, StartOutcome, StartReason, StepError, StepFacts, StepKind, Task,
     TaskRunEndReason, TaskRunId, ValueCodec, WaitError, WaitReadReason, WorkflowRunOpenCode,
     WorkflowRunState,
 };
@@ -534,11 +534,7 @@ async fn check_schedule_options(app: &Client, url: &str) {
     assert_eq!(state.priority, program::SCHEDULE_PRIORITY, "{state:?}");
     let start_within =
         chrono::Duration::from_std(program::SCHEDULE_DEADLINE_AFTER).expect("the deadline fits");
-    assert_eq!(
-        state.start_by,
-        Some(fire_time + start_within),
-        "{state:?}"
-    );
+    assert_eq!(state.start_by, Some(fire_time + start_within), "{state:?}");
     let uuid = TaskRunIdText::parse(&scheduled.id().to_string())
         .expect("the task run id text")
         .0;

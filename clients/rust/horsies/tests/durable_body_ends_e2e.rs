@@ -13,10 +13,10 @@ use std::time::Duration;
 
 use chrono::{TimeZone, Utc};
 use horsies::{
-    AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, StartBy, Definitions,
+    AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, Definitions,
     DurableFunction, DurableFunctionSpec, Execution, HorsiesDefect, HorsiesError, RunDeadline,
-    RunStop, StartOutcome, StepError, Task, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings,
-    WorkflowContext, WorkflowRunState, blocking,
+    RunStop, StartBy, StartOutcome, StepError, Task, TaskSpec, TestRuntime, TestRuntimeReason,
+    TestSettings, WorkflowContext, WorkflowRunState, blocking,
 };
 use horsies_test_support::database::TestDatabase;
 use serde::{Deserialize, Serialize};

@@ -6,10 +6,10 @@
 use std::time::Duration;
 
 use horsies::{
-    AttemptEnd, AttemptEnded, AttemptFacts, BlockingTask, CancelScope, StartBy, KeyedSendOutcome,
-    Once, OutputWaitAnswer, PublishedReadAnswer, ReadReason, RunEndKind, SendInvalid, SendOutcome,
-    SendReason, Task, TaskRunEndCancel, TaskRunEndDeadline, TaskRunEndFailure, TaskRunQueue,
-    TaskRunState, Timestamp, WaitAnswer, WaitError,
+    AttemptEnd, AttemptEnded, AttemptFacts, BlockingTask, CancelScope, KeyedSendOutcome, Once,
+    OutputWaitAnswer, PublishedReadAnswer, ReadReason, RunEndKind, SendInvalid, SendOutcome,
+    SendReason, StartBy, Task, TaskRunEndCancel, TaskRunEndDeadline, TaskRunEndFailure,
+    TaskRunQueue, TaskRunState, Timestamp, WaitAnswer, WaitError,
 };
 use horsies_test_worker::harness::{
     Must, Suite, cancelled, deadline_passed, failed, succeeded, system_failure, wait_running,
@@ -657,9 +657,7 @@ async fn test_start_deadlines() {
     assert!(matches!(
         suite
             .app
-            .send(
-                Simple::call(SimpleInput { x: 1 }).start_by(StartBy::FirstAttempt(past))
-            )
+            .send(Simple::call(SimpleInput { x: 1 }).start_by(StartBy::FirstAttempt(past)))
             .await,
         SendOutcome::NotSent(_)
     ));
@@ -678,10 +676,7 @@ async fn test_start_deadlines() {
     // (c) a retry whose delay (60 s) is past the start-by of every attempt is not made.
     let no_room = suite
         .app
-        .send(
-            RetryLongInterval::call(())
-                .start_by(StartBy::EveryAttempt(Duration::from_secs(10))),
-        )
+        .send(RetryLongInterval::call(()).start_by(StartBy::EveryAttempt(Duration::from_secs(10))))
         .await
         .must("send a run with no room to retry");
     let end = failed(&suite.app, &no_room.run, RESULT_WAIT).await;

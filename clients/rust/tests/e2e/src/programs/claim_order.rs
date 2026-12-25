@@ -17,9 +17,9 @@
 use std::time::Duration;
 
 use horsies::{
-    Attempt, AttemptStop, StartBy, Definitions, DurableFunction, DurableFunctionCall,
-    DurableFunctionSpec, Execution, HorsiesError, IsolatedProcesses, NoError, Retry, RunStop,
-    SharedAsyncProcesses, Task, TaskCall, TaskRunId, TaskRunRef, TaskSpec, Worker, WorkflowContext,
+    Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
+    Execution, HorsiesError, IsolatedProcesses, NoError, Retry, RunStop, SharedAsyncProcesses,
+    StartBy, Task, TaskCall, TaskRunId, TaskRunRef, TaskSpec, Worker, WorkflowContext,
     WorkflowPolicy,
 };
 use serde::{Deserialize, Serialize};

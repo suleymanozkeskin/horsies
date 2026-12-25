@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use horsies::{
-    Client, CommandOutcome, StartBy, LimitKey, LimitPlace, LimitRole, PageRequest, Reason,
-    ReasonCode, RunDeadline, RunEndKind, RunSummary, RunningSteps, LimitSetMaxOpenOutcome, WaitAnswer,
+    Client, CommandOutcome, LimitKey, LimitPlace, LimitRole, LimitSetMaxOpenOutcome, PageRequest,
+    Reason, ReasonCode, RunDeadline, RunEndKind, RunSummary, RunningSteps, StartBy, WaitAnswer,
     WaitError, WorkflowRunState,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until};

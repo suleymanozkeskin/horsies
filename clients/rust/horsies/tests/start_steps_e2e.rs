@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use chrono::{TimeZone, Utc};
 use horsies::{
-    AttemptStop, StartBy, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
-    Execution, HorsiesError, NoError, RunDeadline, RunStop, StepError, Task, TaskCall, TaskSpec,
+    AttemptStop, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec, Execution,
+    HorsiesError, NoError, RunDeadline, RunStop, StartBy, StepError, Task, TaskCall, TaskSpec,
     TestRuntime, TestRuntimeReason, TestSettings, Value, WorkflowContext, WorkflowRunState,
 };
 use horsies_test_support::database::TestDatabase;

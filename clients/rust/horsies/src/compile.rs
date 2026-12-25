@@ -1499,9 +1499,7 @@ fn declared_schedule_target(
                 DeclaredScheduleTarget::Task {
                     task_name: entry.target.name.to_owned(),
                     priority: entry.priority.map(DeclaredNumber::from),
-                    deadline_after_micros: entry
-                        .start_within
-                        .map(DeclaredNumber::microseconds_of),
+                    deadline_after_micros: entry.start_within.map(DeclaredNumber::microseconds_of),
                     retention,
                 },
                 unlisted,

@@ -8,9 +8,9 @@ use std::time::Duration;
 use horsies::blocking;
 use horsies::{
     Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, BlockingTask,
-    BlockingTaskSpec, Client, Cluster, StartBy, Definitions, DurableFunction, DurableFunctionCall,
+    BlockingTaskSpec, Client, Cluster, Definitions, DurableFunction, DurableFunctionCall,
     DurableFunctionSpec, DurableRunRef, Execution, HorsiesError, IsolatedProcesses, NoError,
-    RunStop, SendOutcome, SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses,
+    RunStop, SendOutcome, SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses, StartBy,
     StepEndReason, StepError, StepFacts, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext,
     WorkflowPolicy,
 };
@@ -462,14 +462,13 @@ macro_rules! async_program {
                                 describe(&ctx.run_step(ReturnsRefusal::call(input)).await)
                             }
                             "exhausts" => describe(&ctx.run_step(Exhausts::call(input)).await),
-                            "blocked_by_deadline" => {
-                                describe(
-                                    &ctx.run_step(Blocked::call(input).start_by(
-                                        StartBy::EveryAttempt(BLOCKED_DEADLINE),
-                                    ))
-                                    .await,
+                            "blocked_by_deadline" => describe(
+                                &ctx.run_step(
+                                    Blocked::call(input)
+                                        .start_by(StartBy::EveryAttempt(BLOCKED_DEADLINE)),
                                 )
-                            }
+                                .await,
+                            ),
                             unknown => panic!("no such step {unknown}"),
                         };
                         ends.push(text);
@@ -815,12 +814,9 @@ pub mod shared_thread {
                     "drops_refusal" => describe(&ctx.run_step(DropsRefusal::call(input))),
                     "returns_refusal" => describe(&ctx.run_step(ReturnsRefusal::call(input))),
                     "exhausts" => describe(&ctx.run_step(Exhausts::call(input))),
-                    "blocked_by_deadline" => describe(
-                        &ctx.run_step(
-                            Blocked::call(input)
-                                .start_by(StartBy::EveryAttempt(BLOCKED_DEADLINE)),
-                        ),
-                    ),
+                    "blocked_by_deadline" => describe(&ctx.run_step(
+                        Blocked::call(input).start_by(StartBy::EveryAttempt(BLOCKED_DEADLINE)),
+                    )),
                     unknown => panic!("no such step {unknown}"),
                 };
                 ends.push(text);

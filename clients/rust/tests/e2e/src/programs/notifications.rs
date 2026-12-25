@@ -15,12 +15,12 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::{
-    AllOf, Attempt, AttemptStop, BuiltInCode, StartBy, Definitions, DurableFunction,
-    DurableFunctionCall, DurableFunctionSpec, DurableRunRef, EndHook, Execution, FirstOf1, Graph,
-    GraphBuilder, GraphCall, GraphEnd, GraphRunEndHookInput, GraphRunRef, GraphSpec, HorsiesError,
+    AllOf, Attempt, AttemptStop, BuiltInCode, Definitions, DurableFunction, DurableFunctionCall,
+    DurableFunctionSpec, DurableRunRef, EndHook, Execution, FirstOf1, Graph, GraphBuilder,
+    GraphCall, GraphEnd, GraphRunEndHookInput, GraphRunRef, GraphSpec, HorsiesError,
     MatchKeyRequired, NoError, Queue, Reason, Retry, RunEndHookInput, RunLimit, RunStop, Signal,
-    StepEnd, StepEndHookInput, StepError, StopRequestAnswer, Task, TaskRunRef, TaskSpec, WhenFull,
-    Worker, WorkflowContext,
+    StartBy, StepEnd, StepEndHookInput, StepError, StopRequestAnswer, Task, TaskRunRef, TaskSpec,
+    WhenFull, Worker, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -427,8 +427,7 @@ macro_rules! async_program {
                 fn build(g: &mut GraphBuilder, value: ShipIn) -> GraphEnd<Labelled> {
                     let late = g.task_with_end_hooks(
                         "late_label",
-                        LateLabelTask::call(value)
-                            .start_by(StartBy::FirstAttempt(LATE_START_BY)),
+                        LateLabelTask::call(value).start_by(StartBy::FirstAttempt(LATE_START_BY)),
                         [EndHook::task(NotifyLate::definition(), None)],
                     );
                     g.end(&late, AllOf::new().completed(&late))

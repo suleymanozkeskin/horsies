@@ -9,12 +9,12 @@ use std::time::Duration;
 use chrono_tz::Tz;
 use horsies::{
     AllOf, AppDatabase, Attempt, AttemptStop, BatchSendOutcome, CallName, CancelScope, Client,
-    CodecContext, Config, Database, StartBy, Decoded, Definitions, DurableFunction,
-    DurableFunctionSpec, DurableRunRef, EncodedWorkflowRunRef, Execution, FeedPosition, FeedStart,
-    FirstOf1, Graph, GraphBuilder, GraphEnd, GraphSpec, HorsiesDefect, NoError, Once, PageCursor,
-    PageRequest, PublishedValue, PublishedWaitAnswer, Queue, RefFact, RelayWake, RerunOutcome,
-    Retention, Retry, RunFilter, RunForKeyAnswer, RunLimit, RunStop, RunningSteps, Schedule,
-    SchedulePattern, SendOutcome, Signal, StartOutcome, Task, TaskRunRef, TaskSpec, TestRuntime,
+    CodecContext, Config, Database, Decoded, Definitions, DurableFunction, DurableFunctionSpec,
+    DurableRunRef, EncodedWorkflowRunRef, Execution, FeedPosition, FeedStart, FirstOf1, Graph,
+    GraphBuilder, GraphEnd, GraphSpec, HorsiesDefect, NoError, Once, PageCursor, PageRequest,
+    PublishedValue, PublishedWaitAnswer, Queue, RefFact, RelayWake, RerunOutcome, Retention, Retry,
+    RunFilter, RunForKeyAnswer, RunLimit, RunStop, RunningSteps, Schedule, SchedulePattern,
+    SendOutcome, Signal, StartBy, StartOutcome, Task, TaskRunRef, TaskSpec, TestRuntime,
     TestRuntimeReason, TestSettings, ValueCodec, WhenFull, WorkflowContext,
 };
 use horsies_test_support::database::TestDatabase;
@@ -289,8 +289,7 @@ async fn a_held_send_that_is_applied_after_its_deadline_answers_the_refusal_of_i
                 caller
                     .after_commit()
                     .send_keyed(
-                        Echo::call("late".to_owned())
-                            .start_by(StartBy::FirstAttempt(now + MINUTE)),
+                        Echo::call("late".to_owned()).start_by(StartBy::FirstAttempt(now + MINUTE)),
                         Once::keep("late", DAY),
                     )
                     .await
@@ -321,10 +320,7 @@ async fn a_repeat_of_a_send_that_did_not_commit_answers_that_its_deadline_passed
             rt.lose_reply_until_give_up(CallName::Send);
             let lost = match rt
                 .app()
-                .send(
-                    Echo::call("lost".to_owned())
-                        .start_by(StartBy::FirstAttempt(now + MINUTE)),
-                )
+                .send(Echo::call("lost".to_owned()).start_by(StartBy::FirstAttempt(now + MINUTE)))
                 .await
             {
                 SendOutcome::MaybeSent(lost) => lost,
@@ -364,8 +360,7 @@ async fn a_repeat_of_a_batch_that_did_not_commit_names_the_item_whose_deadline_p
                 .app()
                 .send_batch(vec![
                     Echo::call("no deadline".to_owned()),
-                    Echo::call("late".to_owned())
-                        .start_by(StartBy::FirstAttempt(now + MINUTE)),
+                    Echo::call("late".to_owned()).start_by(StartBy::FirstAttempt(now + MINUTE)),
                 ])
                 .await;
             match answer {
