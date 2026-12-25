@@ -101,7 +101,7 @@ A body reads a stop request with `attempt.stop_request()`. `TaskSpec::cancel_gra
 | Seat | After a cancel | At the timeout | At a worker drain |
 |---|---|---|---|
 | Shared async | The child drops the future when the grace passes. | As after a cancel. | The worker waits for the body, up to `shutdown_wait_limit`. |
-| Shared thread | The body runs on. A thread cannot be cancelled. | The body runs on. The child process takes no new run. The worker kills it when only stuck runs remain in it, or `max_drain_time` later at the latest. | The worker waits for the body, up to `shutdown_wait_limit`. |
+| Shared thread | The body runs on: a thread cannot be cancelled. Its `timeout` still applies. | The body runs on. The child process takes no new run. The worker kills it when only stuck runs remain in it, or `max_drain_time` later at the latest. | The worker waits for the body, up to `shutdown_wait_limit`. |
 | Isolated | The child process is killed when the grace passes (`OnStopRequest::KillAfterGrace`, the default). With `OnStopRequest::LeaveToBody` the body stops itself: it must call `attempt.stop_request()` or `attempt.wait_stop_request()`, and `horsies::check` lists a body that calls neither with the finding `STOP_REQUEST_NOT_READ`. | As after a cancel. With `OnStopRequest::LeaveToBody` the child process is killed 5 s after the timeout. The attempt ends with `TASK_TIMEOUT`. | The worker waits for the body, up to `shutdown_wait_limit`. |
 
 A request does not interrupt an `.await`. An `async fn` body waits for a request with `attempt.wait_stop_request().await`, which gives the `StopRequested`, and at once when a request came before. With no stop request the future does not end, so wait beside the work with `tokio::select!`:
