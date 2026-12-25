@@ -139,20 +139,25 @@ async fn a_claim_under_permits_says_that_more_can_be_due_as_long_as_it_claims() 
     assert_next_due(left, SOONER);
 
     let _due_now = send_cap_task(&fx, "cap_task", b"{}").await;
-    assert_eq!(claim().await, (1, LeftInRoutes::MoreCanBeDue));
-    let _due_now = send_cap_task(&fx, "cap_task", b"{}").await;
-    assert_eq!(claim().await, (1, LeftInRoutes::MoreCanBeDue));
-    let (claimed, left) = claim().await;
-    assert_eq!(claimed, 0, "no permit is free, and nothing is due");
-    assert_next_due(left, SOONER);
-
+    assert_eq!(
+        claim().await,
+        (1, LeftInRoutes::MoreCanBeDue),
+        "one permit is left"
+    );
     let _due_now = send_cap_task(&fx, "cap_task", b"{}").await;
     let (claimed, left) = claim().await;
     let LeftInRoutes::QueueWithoutPermit(next_due) = left else {
-        panic!("a due entry waits for a permit, not {left:?}");
+        panic!("the claim used the last permit, so none can follow, not {left:?}");
     };
-    assert_eq!(claimed, 0);
+    assert_eq!(claimed, 1);
     assert_next_due(LeftInRoutes::NoneDue(next_due), SOONER);
+
+    let _due_now = send_cap_task(&fx, "cap_task", b"{}").await;
+    assert_eq!(
+        claim().await,
+        (0, LeftInRoutes::QueueWithoutPermit(NextDue::NoneWaits)),
+        "nothing of the queue is read while its permits are taken"
+    );
 }
 
 /// The queue `capped` (4 permits) comes before the queue `default` (no cap).
@@ -206,9 +211,16 @@ async fn a_queue_without_a_permit_hides_no_due_entry_of_another_queue() {
     for _ in 0..12 {
         let _sent = send_plain(&queues.fx, "capped_task", b"{}").await;
     }
-    assert_eq!(queues.claim(4).await, (4, LeftInRoutes::MoreCanBeDue));
+    assert_eq!(
+        queues.claim(4).await,
+        (4, LeftInRoutes::QueueWithoutPermit(NextDue::NoneWaits))
+    );
     let _sent = send_plain(&queues.fx, "plain_task", b"{}").await;
-    assert_eq!(queues.claim(2).await, (1, LeftInRoutes::MoreCanBeDue));
+    assert_eq!(
+        queues.claim(2).await,
+        (1, LeftInRoutes::MoreCanBeDue),
+        "the queue without a cap gives its due work in the same claim"
+    );
 }
 
 #[tokio::test]
@@ -332,11 +344,15 @@ async fn a_claim_that_leaves_out_a_queue_without_a_permit_says_so() {
     for _ in 0..5 {
         let _sent = send_plain(&fx, "capped_task", b"{}").await;
     }
-    assert_eq!(claim().await, (4, LeftInRoutes::MoreCanBeDue));
-    assert_eq!(
-        claim().await,
-        (0, LeftInRoutes::QueueWithoutPermit(NextDue::NoneWaits))
-    );
+    for claimed in [4, 0] {
+        assert_eq!(
+            claim().await,
+            (
+                claimed,
+                LeftInRoutes::QueueWithoutPermit(NextDue::NoneWaits)
+            )
+        );
+    }
 
     send_due_after(&fx.core, fx.period_14d_class, "plain_task", SOONER).await;
     let (claimed, left) = claim().await;
@@ -387,4 +403,70 @@ async fn a_claim_of_wake_ups_answers_the_first_later_due_time_of_its_routes() {
     assert_eq!(claimed, 0);
     assert_next_due(left, SOONER);
     h.teardown().await;
+}
+
+/// Every permit is taken and tasks are due: one statement tells it.
+#[tokio::test]
+async fn a_claim_of_a_full_queue_takes_one_round_trip() {
+    let mut queues = TwoQueues::new().await;
+    queues.routes = vec![queues.routes[0]];
+    for _ in 0..6 {
+        let _sent = send_plain(&queues.fx, "capped_task", b"{}").await;
+    }
+    let full = LeftInRoutes::QueueWithoutPermit(NextDue::NoneWaits);
+    assert_eq!(queues.claim(5).await, (4, full));
+    let _warm = queues.claim(5).await;
+    let before = queues.fx.core.statements_sent();
+    assert_eq!(queues.claim(5).await, (0, full));
+    assert_eq!(
+        queues.fx.core.statements_sent() - before,
+        crate::broker::round_trip_ceilings::CLAIM_WITHOUT_A_PERMIT
+    );
+}
+
+/// A permit comes back between the snapshot of the claim and the wait of the worker. The claim
+/// cannot see it, so the notice must come after that snapshot: it commits with the permit.
+#[tokio::test]
+async fn a_permit_that_comes_back_after_the_snapshot_of_a_claim_is_told() {
+    let mut queues = TwoQueues::new().await;
+    queues.routes = vec![queues.routes[0]];
+    for _ in 0..5 {
+        let _sent = send_plain(&queues.fx, "capped_task", b"{}").await;
+    }
+    let full = LeftInRoutes::QueueWithoutPermit(NextDue::NoneWaits);
+    assert_eq!(queues.claim(4).await, (4, full));
+    let told = format!("horsies_permits_queue_{}", queues.routes[0].queue_id);
+    let mut other = crate::test_support::connect(queues.fx.pool.url()).await;
+    let observer = crate::test_support::connect(queues.fx.pool.url()).await;
+    let notices = || async {
+        observer
+            .query_one(
+                "SELECT count(*) FROM horsies.horsies_notice_outbox WHERE channel = $1",
+                &[&told],
+            )
+            .await
+            .expect("count the notices")
+            .get::<_, i64>(0)
+    };
+    let returning = other.transaction().await.expect("begin");
+    let _returned = returning
+        .execute(
+            "SELECT horsies.horsies_return_permits( \
+                 ARRAY[s.pool_id], ARRAY[s.stripe], ARRAY[1]) \
+             FROM horsies.horsies_queue_permit_stripes s \
+             JOIN horsies.horsies_queue_permit_pools p USING (pool_id) \
+             WHERE p.queue_id = $1 LIMIT 1",
+            &[&queues.routes[0].queue_id],
+        )
+        .await
+        .expect("a permit comes back");
+    assert_eq!(
+        queues.claim(5).await,
+        (0, full),
+        "the return is not visible"
+    );
+    assert_eq!(notices().await, 0, "and it has told nobody yet");
+    returning.commit().await.expect("commit");
+    assert_eq!(notices().await, 1);
+    assert_eq!(queues.claim(5).await.0, 1);
 }

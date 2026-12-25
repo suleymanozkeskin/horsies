@@ -24,6 +24,7 @@ Each ceiling below is the most round trips that one call of its path takes on a 
 | Claim, queues and cluster with no permit pool | 1 | One statement in autocommit: it locks the live worker row and claims the due attempts |
 | Claim, one queue with a permit pool and a due entry | 5 | A statement that finds the pool and looks for due entries without a lock; `BEGIN`; the pools with their first free stripes; the take; `COMMIT` |
 | Claim, queues with a permit pool and nothing due | 1 | The same first statement. It locks no entry and no permit |
+| Claim while every permit of the queues, or of the cluster, is taken | 1 | The same first statement. It reads the free permits first and then no entry of a queue |
 | Input read before the begin of an attempt | 1 | One statement on the leaf of the retention class and the period |
 | Begin of a plain attempt | 1 | One batch update in autocommit |
 | Begin of a step attempt | 4 | `BEGIN`; the shared lock of the owning workflow run; the batch update; `COMMIT` |
