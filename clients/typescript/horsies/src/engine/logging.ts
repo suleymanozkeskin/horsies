@@ -101,7 +101,7 @@ function keyedThreshold(logger: LoggerName, keyed: Readonly<Partial<Record<Logge
   const longest = keys
     .filter((key) => logger === key || logger.startsWith(`${key}.`))
     .filter((key) => keyed[key] !== undefined)
-    .toSorted((left, right) => right.length - left.length)[0];
+    .sort((left, right) => right.length - left.length)[0];
 
   return longest === undefined ? undefined : keyed[longest];
 }

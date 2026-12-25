@@ -5,7 +5,8 @@
 //! Python's default root level. The subscriber reads the snapshot on any
 //! thread; a change applies to the records of later events.
 
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use napi_derive::napi;
 
@@ -123,29 +124,39 @@ pub const DEFAULT_THRESHOLD: LogThreshold = LogThreshold::Warning;
 pub struct LevelSnapshot {
     thresholds: [AtomicU8; LoggerName::COUNT],
     /// Whether the program set the thresholds. A default of a process role
-    /// does not change thresholds that the program set.
-    chosen_by_program: AtomicBool,
+    /// does not change thresholds that the program set. The lock makes the
+    /// read of this fact and the write of the thresholds one step: the child
+    /// host and the JavaScript thread both set thresholds.
+    chosen_by_program: Mutex<bool>,
 }
 
 impl LevelSnapshot {
     pub const fn new() -> Self {
         Self {
             thresholds: [const { AtomicU8::new(DEFAULT_THRESHOLD.number()) }; LoggerName::COUNT],
-            chosen_by_program: AtomicBool::new(false),
+            chosen_by_program: Mutex::new(false),
         }
     }
 
     /// Set the thresholds that the program chose: they stay under every later
     /// [`Self::store_default`].
     pub fn store_chosen(&self, default: LogThreshold, named: &[(LoggerName, LogThreshold)]) {
-        self.chosen_by_program.store(true, Ordering::Relaxed);
+        let mut chosen = self
+            .chosen_by_program
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *chosen = true;
         self.store_all(default, named);
     }
 
     /// Set every logger to the default of a process role (a worker, a worker
     /// child), unless the program set the thresholds.
     pub fn store_default(&self, default: LogThreshold) {
-        if !self.chosen_by_program.load(Ordering::Relaxed) {
+        let chosen = self
+            .chosen_by_program
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !*chosen {
             self.store_all(default, &[]);
         }
     }

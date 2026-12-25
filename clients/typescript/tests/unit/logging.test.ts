@@ -64,7 +64,7 @@ test("a batch that the sink throws on is not taken, and one line names the cause
   );
 
   assert.equal(guarded([RECORD]), false);
-  assert.deepEqual(lines, ["horsies: the log sink threw: sink down\n"]);
+  assert.deepEqual(lines, ["horsies: the log sink threw: Error: sink down\n"]);
 });
 
 test("a sink that gives a rejecting Promise is reported with the count, and the wrapper takes the batch", async () => {
@@ -80,5 +80,5 @@ test("a sink that gives a rejecting Promise is reported with the count, and the 
   assert.equal(guarded([RECORD]), true);
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(lines.length, 1);
-  assert.match(lines[0] ?? "", /rejected batches: 1\); the records are lost: sink down/);
+  assert.match(lines[0] ?? "", /rejected batches: 1\); the records are lost: Error: sink down/);
 });

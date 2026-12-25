@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { check, Definitions, defineTask, Duration, h, Horsies, implement, ok } from "../../horsies/src/index.ts";
+import { AllOf, check, Definitions, defineDatabaseStepTask, defineDurableFunction, defineGraph, defineTask, Duration, h, Horsies, implement, ok } from "../../horsies/src/index.ts";
 
 const greet = defineTask({
   name: "greet",
@@ -39,5 +39,54 @@ test("an app with a worker refuses a definition with no body, and takes its impl
   const body = implement(greet, async (_attempt, input) => ok(input));
   const created = Horsies.create(Definitions({ tasks: [body] }), { database: DATABASE, worker });
 
-  assert.doesNotMatch(JSON.stringify(created), /IMPLEMENTATION_NOT_LISTED/);
+  assert.equal(created.kind, "OK", JSON.stringify(created));
+});
+
+const writeAudit = defineDatabaseStepTask({ name: "write_audit", input: h.string(), output: h.string(), timeout: Duration.seconds(5) });
+
+const flow = defineDurableFunction({ name: "flow", version: 1, input: h.string(), output: h.string(), execution: "SHARED_ASYNC", deadline: Duration.minutes(5) });
+
+const fan = defineGraph({ name: "fan", version: 1, input: h.string(), output: h.string(), execution: "SHARED_ASYNC", deadline: Duration.minutes(5) });
+
+const BARE_KINDS = {
+  "a database step task": Definitions({ tasks: [writeAudit] }),
+  "a durable function": Definitions({ workflows: [flow] }),
+  "a graph": Definitions({ workflows: [fan] }),
+};
+
+for (const [kind, definitions] of Object.entries(BARE_KINDS)) {
+  test(`${kind} with no body passes the check and an app with no worker`, () => {
+    const checked = check(definitions);
+    const created = Horsies.create(definitions, { database: DATABASE });
+
+    assert.equal(checked.kind, "OK", JSON.stringify(checked));
+    assert.equal(created.kind, "OK", JSON.stringify(created));
+  });
+
+  test(`an app with a worker refuses ${kind} with no body`, () => {
+    const refused = Horsies.create(definitions, { database: DATABASE, worker: { name: "w", isolated: { count: 1 } } });
+
+    assert.equal(refused.kind, "ERR");
+    assert.match(JSON.stringify(refused), /IMPLEMENTATION_NOT_LISTED/);
+  });
+}
+
+test("a workflow implementation and a workflow definition stand in one list", () => {
+  const body = implement(flow, async (_ctx, input) => ok(input));
+
+
+  const built = implement(fan, {
+    checkInputs: ["a"],
+    build: (g, input) => {
+      const first = g.task("first", greet, input);
+
+      return g.end({ output: first, completesWhen: AllOf([first]) });
+    },
+  });
+
+  const mixed = check(Definitions({ tasks: [greet], workflows: [body, fan] }));
+  const other = check(Definitions({ tasks: [greet], workflows: [flow, built] }));
+
+  assert.equal(mixed.kind, "OK", JSON.stringify(mixed));
+  assert.equal(other.kind, "OK", JSON.stringify(other));
 });

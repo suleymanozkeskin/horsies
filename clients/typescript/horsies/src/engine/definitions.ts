@@ -1508,6 +1508,7 @@ function registryEntry<I extends TaskImplementation | WorkflowImplementation>(
   // SAFETY: public branded handle was constructed by this package with its internal metadata.
   const site = (definition as unknown as { readonly _site: SourceSite })._site;
 
+  // SAFETY: `bare` is the implementation of a definition of the list of `entry`, so it is of the kind `I`.
   return Object.freeze({ ...bare, _site: site }) as unknown as I;
 }
 

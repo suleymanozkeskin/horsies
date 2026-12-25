@@ -887,6 +887,17 @@ export function serializeDefinitions(
     return out;
   }
 
+  /** The count of check inputs of a graph version. The core bounds it (1 to 100) because `check` runs the builder once
+   * for each input, and nothing else reads it. A process that runs no body can list a graph definition with no builder:
+   * no builder runs there, so the count is the smallest that the rule takes. */
+  function checkInputCountOf(impl: WorkflowImplementationInternal): number {
+    if (impl._graphBody !== undefined) {
+      return impl._graphBody.checkInputs.length;
+    }
+
+    return options?.bodies === "NOT_RUN_BY_THIS_PROCESS" ? 1 : 0;
+  }
+
   function processWorkflowImpl(impl: WorkflowImplementationInternal): void {
     const def = impl._definition;
 
@@ -1266,7 +1277,7 @@ export function serializeDefinitions(
         run_limit: serializeRunLimitBinding(graphDef._runLimit),
         retention: graphDef._retention !== undefined ? serializeRetention(graphDef._retention) : null,
         run_deadline_us: graphDef._deadline !== null ? declaredMicros(graphDef._deadline, "deadline") : null,
-        body: { kind: "GRAPH", check_input_count: impl._graphBody?.checkInputs.length ?? 0 },
+        body: { kind: "GRAPH", check_input_count: checkInputCountOf(impl) },
         run_hooks: graphDef._endHooks.map(serializeHookTarget),
         step_definitions: dedupeTargets(graphStepTargets),
         signals: graphDef._signals.map((s) => s.name),

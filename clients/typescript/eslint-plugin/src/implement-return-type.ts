@@ -12,6 +12,8 @@
 import { AST_NODE_TYPES, ESLintUtils, type TSESLint, type TSESTree } from "@typescript-eslint/utils";
 import ts from "typescript";
 
+import { markTextOf } from "./result-brand.ts";
+
 /** The page that documents the rules of this package. */
 const RULE_DOCS_URL = "https://github.com/suleymanozkeskin/horsies/tree/main/clients/typescript/eslint-plugin#implement-return-type";
 
@@ -24,25 +26,19 @@ export type ImplementReturnTypeMessage = "missingReturnType";
 const createRule = ESLintUtils.RuleCreator(() => RULE_DOCS_URL);
 
 /** Whether `type` has the mark of a horsies implementation. A union has it when each member has it. */
-function isImplementation(checker: ts.TypeChecker, type: ts.Type, node: ts.Node): boolean {
+function isImplementation(checker: ts.TypeChecker, type: ts.Type): boolean {
   const members = type.isUnion() ? type.types : [type];
 
   return members.every((member) =>
-    member.getProperties().some((property) => {
-      if (!property.getName().startsWith("__@")) {
-        return false;
-      }
-
-      const mark = checker.getTypeOfSymbolAtLocation(property, node);
-
-      return mark.isStringLiteral() && IMPLEMENTATION_MARKS.has(mark.value);
-    }),
+    checker.getPropertiesOfType(member).some((property) => IMPLEMENTATION_MARKS.has(markTextOf(checker, property) ?? "")),
   );
 }
 
 /** Whether a signature of `body` is declared with no return type. A value with no call signature is no function body. */
 function lacksReturnType(body: ts.Type): boolean {
   return body.getCallSignatures().some((signature) => {
+    // SAFETY: a signature that TypeScript made with no source (a union or a mapped type) has no declaration, although
+    // the compiler API types it as always present.
     const declaration = signature.getDeclaration() as ts.SignatureDeclaration | undefined;
 
     return declaration !== undefined && declaration.type === undefined;
@@ -76,9 +72,7 @@ export const implementReturnType: TSESLint.RuleModule<ImplementReturnTypeMessage
           return;
         }
 
-        const node = services.esTreeNodeToTSNodeMap.get(call);
-
-        if (!isImplementation(checker, services.getTypeAtLocation(call), node)) {
+        if (!isImplementation(checker, services.getTypeAtLocation(call))) {
           return;
         }
 

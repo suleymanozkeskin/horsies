@@ -578,6 +578,18 @@ mod tests {
     }
 
     #[test]
+    fn the_child_setup_keeps_the_thresholds_of_the_program() {
+        LEVELS.store_chosen(LogThreshold::Error, &[]);
+        let setup = child_log_setup();
+        assert!(matches!(setup, ChildLogSetup::Install(_)));
+        if let ChildLogSetup::Install(install) = setup {
+            install(ChildLogLevel::Info);
+        }
+        assert!(!LEVELS.enabled(LoggerName::Worker, RecordLevel::Info));
+        assert!(LEVELS.enabled(LoggerName::Worker, RecordLevel::Error));
+    }
+
+    #[test]
     fn a_push_after_the_forwarder_ended_goes_to_stderr_and_not_to_the_channel() {
         let (sink, receiver) = LogSink::new(4);
         sink.push(record(RecordLevel::Error));

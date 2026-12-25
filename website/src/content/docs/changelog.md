@@ -374,9 +374,6 @@ before you upgrade a 0.8 deployment.
   of each `implement` body.
 - **Child priority.** `ctx.run_child` and `ctx.start_child` take `priority` in
   Python, as in TypeScript and Rust.
-- **TypeScript logs.** `configureLogging({ levels, sink })` sets the thresholds
-  and the sink of the log records. A worker process writes INFO and above, as
-  its children do.
 - **Durable functions.** Steps, parallel steps, inline steps, database steps
   whose writes commit once with the record of the step, child workflows,
   sleep with no worker seat, recorded times, ids and values, segments for
@@ -510,6 +507,11 @@ before you upgrade a 0.8 deployment.
 - **`horsies --version`** in the Python command.
 - **Agent skill files for the 0.9.0 API** in the three clients. The examples
   of the Python and TypeScript files run in the tests.
+
+### Changed
+- **TypeScript logs.** A worker process writes INFO and above, as its children
+  do. `configureLogging` sets other thresholds. `record.time` of a sink is an
+  `Instant` (it was a `Temporal.Instant`).
 
 ### Fixed
 - **A finished attempt is no longer read as lost when its child exits under

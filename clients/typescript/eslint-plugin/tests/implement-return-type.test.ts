@@ -29,6 +29,17 @@ import { defineTask, h, implement, ok, type TaskResult } from "horsies";
 const task = defineTask({ name: "t", input: h.string(), output: h.string(), execution: "SHARED_ASYNC" });
 `;
 
+const durable = `
+import { defineDurableFunction, Duration, h, implement, ok } from "horsies";
+const flow = defineDurableFunction({ name: "f", version: 1, input: h.string(), output: h.string(), execution: "SHARED_ASYNC", deadline: Duration.minutes(5) });
+`;
+
+const graph = `
+import { AllOf, defineGraph, defineTask, Duration, h, implement } from "horsies";
+const task = defineTask({ name: "t", input: h.string(), output: h.string(), execution: "SHARED_ASYNC" });
+const fan = defineGraph({ name: "g", version: 1, input: h.string(), output: h.string(), execution: "SHARED_ASYNC", deadline: Duration.minutes(5) });
+`;
+
 const missing = [{ messageId: "missingReturnType" }] as const;
 
 ruleTester.run("implement-return-type", implementReturnType, {
@@ -42,6 +53,7 @@ ruleTester.run("implement-return-type", implementReturnType, {
       name: "a function named implement that is not of horsies",
       code: `function implement(name: string, body: () => number): number { return name.length + body(); }\nexport const n = implement("x", () => 1);`,
     },
+    { name: "a graph body, which is no function", code: `${graph}export const body = implement(fan, { checkInputs: ["a"], build: (g, input) => { const n = g.task("n", task, input); return g.end({ output: n, completesWhen: AllOf([n]) }); } });` },
   ],
   invalid: [
     { name: "an arrow body with no return type", code: `${definition}export const body = implement(task, async (_a, input) => ok(input));`, errors: [...missing] },
@@ -55,5 +67,6 @@ ruleTester.run("implement-return-type", implementReturnType, {
       code: `${definition}async function run(_a: unknown, input: string) { return ok(input); }\nexport const body = implement(task, run);`,
       errors: [...missing],
     },
+    { name: "a durable function body with no return type", code: `${durable}export const body = implement(flow, async (_ctx, input) => ok(input));`, errors: [...missing] },
   ],
 });

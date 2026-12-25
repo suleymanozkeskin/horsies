@@ -10,7 +10,7 @@ An import names each name once per page. Later blocks of a page use the names of
 
 `Definitions` is the registry of every task, workflow and code schedule. It is pure: `horsies check` reads it with no database.
 The workers of one database share one registry in the database. The newest start wins for the options of a task and for the cluster settings.
-It lists implementations: the result of `implement(definition, body)`. A definition with no `implement` is not a registry entry.
+It lists implementations: the result of `implement(definition, body)`. A process that runs no body (an app with no `worker`, `check(definitions)`) can list a definition in place of its implementation. An app with a `worker` and a `TestRuntime` refuse it (`IMPLEMENTATION_NOT_LISTED`).
 
 ```ts
 import { Definitions, Duration, Retention, defineTask, h, implement, ok } from "horsies";
@@ -68,7 +68,7 @@ function buildApp(): Ok<Horsies> | Err<InvalidConfig> {
   Switch on `kind`: `created.kind === "OK"` gives `created.value`.
 - An app with no `worker` only sends, reads and commands. An app with a `worker` can also `await app.serve()`.
 - `database`: `{ url, poolSize: 15, acquireTimeout: 30 s, recycleAfter: 30 min, tcpUserTimeout: 30 s, poolerSessionUrl, logStatements: false }`. Only `url` is required.
-  `logStatements: true` makes one INFO record for each SQL statement of the client on the `horsies.sql` logger. The worker process and a process that only sends do not write INFO records to stderr (see `monitoring.md`, `Telemetry`).
+  `logStatements: true` makes one INFO record for each SQL statement of the client on the `horsies.sql` logger. A process that only sends writes these records only with the threshold INFO on `horsies.sql` (`configureLogging`; see `monitoring.md`, `Telemetry`).
   Behind a transaction pooler, give `poolerSessionUrl`: a direct session URL for listeners.
 - Other `create` options: `scheduler`, `appDatabases`, `telemetry`, `valueCodec`, `refuseSendsAndStarts` (a rolling deploy), `giveUpAfter` (5 s).
 - `await app.close()` closes the connections. `await using app = ...` closes them at the end of the block. A call after close is a defect.
