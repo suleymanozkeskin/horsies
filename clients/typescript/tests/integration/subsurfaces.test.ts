@@ -18,6 +18,7 @@ import { OutcomeLedger } from "../../horsies/src/api/outcomes.ts";
 import { failedOutcome } from "../../horsies/src/engine/subsurfaces.ts";
 import type { WireRefusal } from "../../horsies/src/engine/results.ts";
 import { withTempDatabase } from "../support/pg.ts";
+import { isInstant } from "../../horsies/src/engine/value_kinds.ts";
 
 const QUEUE = Queue("subs_q", { priority: 50 });
 const LIMIT = RunLimit("subs_limit", { initialMaxOpen: 3, whenFull: "REFUSE" });
@@ -83,12 +84,12 @@ describe("subsurfaces give v10 outcomes", () => {
 
         assert.equal(created.kind, "SCHEDULE_CREATED");
         assert.ok(created.kind === "SCHEDULE_CREATED" && created.name === "s_one");
-        assert.ok(created.kind === "SCHEDULE_CREATED" && created.firstFireAt instanceof Date);
+        assert.ok(created.kind === "SCHEDULE_CREATED" && isInstant(created.firstFireAt));
 
         const createdAgain = await rt.app.schedules.create(scheduleDeclaration("s_one", "a"));
 
         assert.equal(createdAgain.kind, "SCHEDULE_ALREADY_CREATED");
-        assert.ok(createdAgain.kind === "SCHEDULE_ALREADY_CREATED" && createdAgain.name === "s_one" && createdAgain.nextFireAt instanceof Date);
+        assert.ok(createdAgain.kind === "SCHEDULE_ALREADY_CREATED" && createdAgain.name === "s_one" && createdAgain.nextFireAt !== undefined && isInstant(createdAgain.nextFireAt));
 
         const taken = await rt.app.schedules.create(scheduleDeclaration("s_one", "b"));
 
@@ -102,7 +103,7 @@ describe("subsurfaces give v10 outcomes", () => {
         const paused = await rt.app.schedules.pause("s_one", { reason: "p" });
 
         assert.equal(paused.kind, "APPLIED");
-        assert.ok(paused.kind === "APPLIED" && paused.appliedAt instanceof Date);
+        assert.ok(paused.kind === "APPLIED" && isInstant(paused.appliedAt));
         assert.equal((await rt.app.schedules.pause("s_one", { reason: "p" })).kind, "ALREADY_IN_TARGET_STATE");
         assert.equal((await rt.app.schedules.resume("s_one", { reason: "r" })).kind, "APPLIED");
 

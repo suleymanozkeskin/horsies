@@ -16,6 +16,7 @@ import type { SchemaResult } from "../../horsies/src/engine/schema.ts";
 import { completed, reviveCancelledStep, reviveDeclaredOrSystemError, reviveFailedStep } from "../../horsies/src/engine/schema.ts";
 import { serializeDefinitions } from "../../horsies/src/engine/serialize.ts";
 import { refusalRecordOf as record } from "../support/refusal_records.ts";
+import { Instant } from "../../horsies/src/engine/value_kinds.ts";
 
 const RUN_TEXT_PATTERN = /^tr_/;
 
@@ -180,7 +181,7 @@ describe("reasons of the wire", () => {
 
     if (reason.kind === "RUN_ALREADY_ENDED") {
       assert.equal(reason.end, "CANCELLED");
-      assert.equal(reason.endedAt.getTime(), 1_700_000_000_000);
+      assert.equal(reason.endedAt.toDate().getTime(), 1_700_000_000_000);
     }
   });
 
@@ -280,7 +281,7 @@ describe("definitions", () => {
 });
 
 describe("run ends", () => {
-  const facts = { endedAt: new Date(1000), cancelCause: undefined, deadlineCause: undefined } as const;
+  const facts = { endedAt: Instant.fromDate(new Date(1000)), cancelCause: undefined, deadlineCause: undefined } as const;
 
   it("a cancelled step is NOT_COMPLETED with a CANCELLED reason that has the end time", () => {
     const step = reviveCancelledStep("test", { ...facts, cancelCause: "CANCELLED_BY_OPERATOR" });
@@ -288,7 +289,7 @@ describe("run ends", () => {
     assert.equal(step.kind, "NOT_COMPLETED");
     assert.equal(step.reason.kind, "CANCELLED");
     assert.equal(step.reason.retry, "NEVER");
-    assert.deepEqual(step.reason.endedAt, new Date(1000));
+    assert.deepEqual(step.reason.endedAt, Instant.fromDate(new Date(1000)));
   });
 
   it("a cancelled step with neither cause is a defect", () => {

@@ -27,6 +27,7 @@ import { getAddon, unwrapSync } from "../../horsies/src/engine/bridge.ts";
 import { buildGraphBlueprintJson, isWholeValueInput } from "../../horsies/src/engine/graph.ts";
 import { GRAPH_BLUEPRINT_DATA_VERSION } from "../../horsies/src/_catalog/defaults.ts";
 import type { Origin, WorkNode } from "../../horsies/src/index.ts";
+import { Instant } from "../../horsies/src/engine/value_kinds.ts";
 
 interface BlueprintJson {
   readonly data_version: number;
@@ -390,7 +391,7 @@ describe("buildGraphBlueprintJson v2 blueprint encoding", () => {
     const expectedOrigin: Origin = {
       kind: "SCHEDULED_FIRE",
       schedule: "nightly",
-      fireTime: fixedInstant,
+      fireTime: Instant.fromDate(fixedInstant),
     };
 
     const expectedRootOrigin: Origin = { kind: "SENT_BY_CALLER" };

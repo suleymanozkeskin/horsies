@@ -8,8 +8,9 @@ import { describe, it } from "node:test";
 
 import { defineError } from "../../horsies/src/engine/definitions.ts";
 import { h, reviveFailedStep } from "../../horsies/src/engine/schema.ts";
+import { Instant } from "../../horsies/src/engine/value_kinds.ts";
 
-const ENDED_AT = new Date("2026-12-19T08:00:00.000Z");
+const ENDED_AT = Instant.fromDate(new Date("2026-12-19T08:00:00.000Z"));
 const FACTS = { endedAt: ENDED_AT, cancelCause: undefined, deadlineCause: undefined };
 
 function reasonOf(code: string, data: unknown = undefined): Record<string, unknown> {

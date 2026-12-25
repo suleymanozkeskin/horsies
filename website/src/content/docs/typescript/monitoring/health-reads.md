@@ -145,7 +145,7 @@ try {
 
   const time = await app.ops.databaseTime();
   if (time.kind === "FOUND") {
-    const skewMilliseconds = Math.abs(Date.now() - time.value.getTime());
+    const skewMilliseconds = Math.abs(Date.now() - time.value.toDate().getTime());
     console.log(`database clock within 5 s of this host: ${skewMilliseconds < 5000}`);
   }
 

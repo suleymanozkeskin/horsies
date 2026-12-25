@@ -11,11 +11,12 @@ import { defineError, defineTask } from "../../horsies/src/engine/definitions.ts
 import { makeValueUnreadable } from "../../horsies/src/engine/results.ts";
 import { decodeSchemaBytes, h, reviveFailedStep } from "../../horsies/src/engine/schema.ts";
 import { Duration } from "../../horsies/src/engine/units.ts";
+import { Instant } from "../../horsies/src/engine/value_kinds.ts";
 
 const NEW_CODE = "CARD_EXPIRED";
 const DETAIL = "the stored error code 'CARD_EXPIRED' is not declared by the definition of this reader";
 const DECLINED = defineError("DECLINED", h.object({ note: h.string() }));
-const ENDED_AT = new Date("2026-12-01T00:00:00Z");
+const ENDED_AT = Instant.fromDate(new Date("2026-12-01T00:00:00Z"));
 
 const charge = defineTask({
   name: "charge",
@@ -54,7 +55,7 @@ describe("an error code that the definition of the reader does not declare", () 
   });
 
   test("in the outcome of a node that a body takes as its input, makes the input unreadable", () => {
-    const outcome = { kind: "ERR", error_code: NEW_CODE, ended_at: ENDED_AT.toISOString() };
+    const outcome = { kind: "ERR", error_code: NEW_CODE, ended_at: ENDED_AT.toJSON() };
     const decoded = decodeSchemaBytes(h.nodeOutcome(charge), bytes(JSON.stringify(outcome)));
 
     assert.ok(!decoded.ok, JSON.stringify(decoded));
