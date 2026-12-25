@@ -4,13 +4,13 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { Definitions, Duration, Queue, Retention, Retry, TestRuntime, defineTask, h, ok } from "../../horsies/src/index.ts";
+import { Definitions, Duration, Queue, Retention, Retry, TestRuntime, defineTask, h, implement, ok } from "../../horsies/src/index.ts";
 import { assertKind, assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const QUEUE = Queue("give_up_work", { priority: 50 });
 
-const echo = defineTask({
+const Echo = defineTask({
   name: "give_up_echo",
   input: h.object({ n: h.int() }),
   output: h.int(),
@@ -20,7 +20,9 @@ const echo = defineTask({
   timeout: Duration.seconds(30),
   retry: Retry.none(),
   retention: Retention.days(1),
-}).implement(async (_attempt, input) => ok(input.n));
+});
+
+const echo = implement(Echo, async (_attempt, input) => ok(input.n));
 
 async function withRuntime(label: string, body: (runtime: TestRuntime) => Promise<void>): Promise<void> {
   await withTempDatabase(label, async (dbUrl) => {
@@ -40,10 +42,10 @@ describe("app.withGiveUpAfter", () => {
       const oneTry = runtime.app.withGiveUpAfter(Duration.seconds(0));
 
       runtime.loseNextReply("SEND");
-      assertKind(await oneTry.send(echo, { n: 1 }), "MAYBE_SENT");
+      assertKind(await oneTry.send(Echo, { n: 1 }), "MAYBE_SENT");
 
       runtime.loseNextReply("SEND");
-      assertKind(await runtime.app.send(echo, { n: 2 }), "SENT");
+      assertKind(await runtime.app.send(Echo, { n: 2 }), "SENT");
     });
   });
 
