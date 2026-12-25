@@ -1449,6 +1449,16 @@ fn limited_child<'a>(
         }))
 }
 
+/// Starts the task step `step` in memory: its task run is `task_run_id`, and its
+/// input reads the ends below `rank_bound`.
+fn start_task_step(step: &mut StepRow, task_run_id: Uuid, now: DateTime<Utc>, rank_bound: i32) {
+    step.state = 3;
+    step.task_run_id = Some(task_run_id);
+    step.started_at = Some(now);
+    step.input_rank_bound = Some(rank_bound);
+    step.dirty = true;
+}
+
 /// Prepares the start of task step `step_seq`: its input, its place under its
 /// run limit, and its record in `starts`; the step is started in memory.
 ///
@@ -1539,11 +1549,7 @@ pub(super) async fn prepare_task_root_in(
         deadline_scope,
     });
     if let Some(step) = steps.get_mut(&step_seq) {
-        step.state = 3;
-        step.task_run_id = Some(task_run_id);
-        step.started_at = Some(ctx.db_now);
-        step.input_rank_bound = Some(rank_bound);
-        step.dirty = true;
+        start_task_step(step, task_run_id, ctx.db_now, rank_bound);
     }
     run.open_steps += 1;
     Ok(DispatchStepResult::Started)
