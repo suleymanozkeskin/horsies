@@ -1106,6 +1106,11 @@ export const PROCESS_LOSS_CODES: ReadonlyArray<BuiltInCode> = Object.freeze([
   BuiltInCode.NEIGHBOUR_STUCK,
 ]);
 
+export const TIMEOUT_CODES: ReadonlyArray<BuiltInCode> = Object.freeze([
+  BuiltInCode.TASK_TIMEOUT,
+  BuiltInCode.TASK_STUCK,
+]);
+
 export const CALL_FIELDS = [
   "key",
   "key.keep",

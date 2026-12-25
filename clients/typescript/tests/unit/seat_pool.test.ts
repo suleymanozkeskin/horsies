@@ -485,11 +485,10 @@ function realSeatPool(mode: FixtureMode): RealSeat {
   return { runner, workers, ready, ended };
 }
 
-/** The first seat worker of a pool that has been given a run, once it has said `ready` and the pool has had time to
- * post the run to it: the worker loads its module first, which takes seconds when many test files load the addon at
- * once, and a message that a test posts earlier is its first run. A bound of the test: a worker that is never ready is
- * a failure. */
-async function busyWorkerOf(seat: RealSeat): Promise<Worker> {
+/** The first seat worker of a pool that has been given a run, once it has said `ready`: the worker loads its module
+ * first, which takes seconds when many test files load the addon at once. A bound of the test: a worker that is never
+ * ready is a failure. */
+async function readyWorkerOf(seat: RealSeat): Promise<Worker> {
   const deadline = Date.now() + WORKER_START_BOUND_MS;
 
   while (seat.ready[0] === undefined && Date.now() < deadline) {
@@ -499,6 +498,15 @@ async function busyWorkerOf(seat: RealSeat): Promise<Worker> {
   const worker = seat.ready[0];
 
   assert.ok(worker !== undefined, "the seat worker never said ready");
+
+  return worker;
+}
+
+/** The worker of `readyWorkerOf`, once the pool has had time to post the run to it: a message that a test posts earlier
+ * is its first run. */
+async function busyWorkerOf(seat: RealSeat): Promise<Worker> {
+  const worker = await readyWorkerOf(seat);
+
   await tick(300);
 
   return worker;
@@ -571,6 +579,7 @@ describe("a defect of the protocol code of a real seat worker", () => {
     const seat = realSeatPool("RETURN_THEN_FAIL_RESULT_POST");
     const answering = seat.runner.run(countedRun("hold", "ANSWERS_ATTEMPT_FACTS", NONE_INPUT).inv);
 
+    await readyWorkerOf(seat);
     await untilEnded(seat.ended);
 
     assert.equal(seat.ended.length, 1, `the pool did not end the child: ${JSON.stringify(seat.ended)}`);
