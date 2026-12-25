@@ -86,7 +86,7 @@ An open transaction that has written something makes the claims slower until it 
 
 The read that finds 10 waiting tasks beside 15,000 ended ones touches 467 pages, and 13,207 pages while such a transaction is open (PostgreSQL 18.7, no vacuum in between). After the transaction ends, the next claim marks the entries. No action is needed on the tables.
 
-Find the oldest open transactions of the whole server:
+`horsies check app:app --live` prints the oldest one on its `[TRANSACTION]` line, with its database and its age. This query finds the oldest open transactions of the whole server:
 
 ```sql
 SELECT datname, pid, usename, state,
