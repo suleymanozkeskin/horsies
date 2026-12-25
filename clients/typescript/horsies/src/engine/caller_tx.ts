@@ -129,8 +129,8 @@ import { runLimitOrRefusal } from "./run_limit_key.ts";
 import { firstTextNotUtf8, onceKeyText } from "./text_utf8.ts";
 import { deadlineFact, matchKeyOnWire, onceFact, retentionFact } from "./definitions.ts";
 import { DurationNotWholeMicroseconds, durationToMicros } from "./units.ts";
-import { Instant, instantText } from "./value_kinds.ts";
-import { dateToMicros, workflowFormOnWire } from "./wire_convert.ts";
+import { Instant, instantText, isTime, timeToMicros } from "./value_kinds.ts";
+import { workflowFormOnWire } from "./wire_convert.ts";
 
 type AnyWorkflowDefInternal =
   | DurableFunctionDefinitionInternal<unknown, unknown, unknown>
@@ -268,13 +268,13 @@ function encodeRetention(ret: Retention | undefined): SendTaskInCallerReqCallIte
   return fact.kind === "FOREVER" ? { kind: "forever" } : { kind: "days", days: fact.days };
 }
 
-function encodeDue(delay: Date | Duration | undefined): SendTaskInCallerReqCallItemDue {
+function encodeDue(delay: Date | Instant | Duration | undefined): SendTaskInCallerReqCallItemDue {
   if (delay === undefined) {
     return { kind: "now" };
   }
 
-  if (delay instanceof Date) {
-    return { kind: "at", at: dateToMicros(delay) };
+  if (isTime(delay)) {
+    return { kind: "at", at: timeToMicros(delay) };
   }
 
   return { kind: "after", delay: durationToMicros(delay, "delay") };
@@ -289,19 +289,19 @@ function encodeTaskDeadline(deadline: Deadline | undefined): SendTaskInCallerReq
   const scope = fact.scope === "BEFORE_EVERY_ATTEMPT" ? "every_attempt" : "first_attempt";
 
   if (fact.kind === "AT") {
-    return { kind: "at", at: dateToMicros(fact.instant), scope };
+    return { kind: "at", at: timeToMicros(fact.instant), scope };
   }
 
   return { kind: "after_due", after: durationToMicros(fact.duration, "deadline"), scope };
 }
 
-function encodeWorkflowDeadline(deadline: Duration | Date | undefined): StartWorkflowInCallerReqCallItemDeadline {
+function encodeWorkflowDeadline(deadline: Duration | Date | Instant | undefined): StartWorkflowInCallerReqCallItemDeadline {
   if (deadline === undefined) {
     return { kind: "of_version" };
   }
 
-  if (deadline instanceof Date) {
-    return { kind: "at", at: dateToMicros(deadline) };
+  if (isTime(deadline)) {
+    return { kind: "at", at: timeToMicros(deadline) };
   }
 
   return { kind: "after_due", after: durationToMicros(deadline, "deadline") };

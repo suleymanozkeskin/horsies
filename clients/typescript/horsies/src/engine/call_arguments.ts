@@ -12,7 +12,7 @@ import type { CallName } from "./types.ts";
 export interface CheckedArguments {
   readonly texts?: Readonly<Record<string, string | null | undefined>> | undefined;
   readonly counts?: Readonly<Record<string, number | null | undefined>> | undefined;
-  /** Each time as its microseconds since the Unix epoch (`dateToMicros`). An invalid `Date` has none: `NaN`. */
+  /** Each time as its microseconds since the Unix epoch (`timeToMicros`). An invalid `Date` has none: `NaN`. */
   readonly times?: Readonly<Record<string, number | null | undefined>> | undefined;
 }
 

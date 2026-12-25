@@ -302,13 +302,12 @@ import { runEndKindOf } from "./end_kind.ts";
 import { firstSendOptionRefusal } from "./send_option_checks.ts";
 import { firstTextNotUtf8, onceKeyText } from "./text_utf8.ts";
 import { DurationNotWholeMicroseconds, durationToMicros, encodingDurations, wholeMicrosOrRefusal } from "./units.ts";
-import { Instant } from "./value_kinds.ts";
+import { Instant, isTime, timeToMicros } from "./value_kinds.ts";
 import type { Instant as InstantType } from "./value_kinds.ts";
 import {
-  dateToMicros,
   decodeTaskRunState,
   decodeWorkflowRunState,
-  microsToDate,
+  microsToInstant,
   parseOriginJson,
 } from "./wire_convert.ts";
 
@@ -596,19 +595,19 @@ export function encodeStepDeadline(deadline: Deadline | undefined): CtxSendReqDe
   const fact = deadlineFact(deadline);
 
   if (fact.kind === "AT") {
-    return { kind: "at", instant: dateToMicros(fact.instant), scope: fact.scope };
+    return { kind: "at", instant: timeToMicros(fact.instant), scope: fact.scope };
   }
 
   return { kind: "after_due", duration: durationToMicros(fact.duration, "deadline"), scope: fact.scope };
 }
 
-function encodeCtxDue(delay: Date | Duration | undefined): CtxSendReqDue {
+function encodeCtxDue(delay: Date | Instant | Duration | undefined): CtxSendReqDue {
   if (delay === undefined) {
     return { kind: "immediate" };
   }
 
-  if (delay instanceof Date) {
-    return { kind: "at", instant: dateToMicros(delay) };
+  if (isTime(delay)) {
+    return { kind: "at", instant: timeToMicros(delay) };
   }
 
   return { kind: "after_delay", delay: durationToMicros(delay, "delay") };
@@ -805,8 +804,8 @@ function makeEndRequested(
   return makeOutcome(
     "END_REQUESTED",
     {
-      requestedAt: microsToDate(requestedAt),
-      windowEndsAt: microsToDate(windowEndsAt),
+      requestedAt: microsToInstant(requestedAt),
+      windowEndsAt: microsToInstant(windowEndsAt),
       reason,
       endRunCancelled(): EndRunCancelled {
         return makeEndRunCancelled(commandId);
@@ -1023,7 +1022,7 @@ export function decodeStepOutcome<O, E>(
         subject: makeSubject("STEP"),
         detail: "the parent run ended and released the child run of the step",
         child: makeWorkflowRunIdFromUuid(ans.childRun),
-        releasedAt: microsToDate(ans.releasedAt),
+        releasedAt: microsToInstant(ans.releasedAt),
       };
 
       // SAFETY: a released child step belongs to the step outcome union of a child workflow step.
@@ -1093,7 +1092,7 @@ function endedFactsOf(ans: {
   readonly deadlineCause: DeadlineCause | null;
 }): EndedFacts {
   return {
-    endedAt: ans.endedAt === null ? undefined : microsToDate(ans.endedAt),
+    endedAt: ans.endedAt === null ? undefined : microsToInstant(ans.endedAt),
     cancelCause: ans.cancelCause ?? undefined,
     deadlineCause: ans.deadlineCause ?? undefined,
   };
@@ -1699,14 +1698,14 @@ function encodeWaitAllEarly(member: WaitMember<unknown, "SignalArrival">): CtxWa
 
 /** The time of a wait or a sleep on the wire. It has no maximum, and the wire carries whole microseconds up to
  * `Number.MAX_SAFE_INTEGER` (the year 2255), so a later time crosses as that one. */
-function encodeWaitUntil(until: Duration | Date):
+function encodeWaitUntil(until: Duration | Date | Instant):
   | { readonly kind: "after_duration"; readonly durationMicros: number }
   | { readonly kind: "until"; readonly instant: number } {
-  if (!(until instanceof Date)) {
+  if (!(isTime(until))) {
     return { kind: "after_duration", durationMicros: durationToMicros(until, "until") };
   }
 
-  const instant = dateToMicros(until);
+  const instant = timeToMicros(until);
 
   if (Number.isNaN(instant)) {
     throw new HorsiesDefect("ctx.wait", "`until` is an invalid Date");
@@ -1747,7 +1746,7 @@ function decodeSignalReceived(
     signal: sigDef.name,
     payload: decodedPayload,
     ...(sig.matchKey !== null ? { matchKey: sig.matchKey } : {}),
-    sentAt: microsToDate(sig.sentAt),
+    sentAt: microsToInstant(sig.sentAt),
     _signalSeq: sig.signalSeq,
     _rawPayload: sig.payload,
     _dedupDigest: sig.dedupDigest,
@@ -1792,7 +1791,7 @@ function decodeCtxSignalRefusal(
         subject,
         detail: "workflow run ended",
         end: sig.end,
-        endedAt: microsToDate(sig.endedAt),
+        endedAt: microsToInstant(sig.endedAt),
       });
     case "run_of_another_definition":
       return {
@@ -1821,7 +1820,7 @@ function decodeCtxSignalRefusal(
         retry: "AFTER_CALL_CHANGE",
         subject,
         detail: "signal dedup key conflict",
-        firstSentAt: microsToDate(sig.firstSentAt),
+        firstSentAt: microsToInstant(sig.firstSentAt),
       };
     case "payload_over_limit":
       return makeInvalidCall(
@@ -1883,7 +1882,7 @@ function decodeCtxSignalOrStartRefusal(
         subject,
         detail: "key ended inside window",
         endedRun,
-        windowEndsAt: microsToDate(ref.windowEndsAt),
+        windowEndsAt: microsToInstant(ref.windowEndsAt),
       };
     }
 
@@ -1907,7 +1906,7 @@ function decodeCtxSignalOrStartRefusal(
             retry: "AFTER_CALL_CHANGE",
             subject,
             detail: "signal dedup key conflict",
-            firstSentAt: microsToDate(sig.firstSentAt),
+            firstSentAt: microsToInstant(sig.firstSentAt),
           };
         case "not_declared":
           return makeInvalidCall("SIGNAL_NOT_DECLARED", "SIGNAL_OR_START", "signal not declared", "payload");
@@ -1983,7 +1982,7 @@ function decodeCtxWorkflowCommandRefusal(
         subject,
         detail: "workflow run already ended",
         end: mapWfWireStateToEndKind(ref.state, `ctx.${call}`),
-        endedAt: microsToDate(ref.endedAt),
+        endedAt: microsToInstant(ref.endedAt),
       };
     case "not_quarantined":
       return {
@@ -3244,7 +3243,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
         signalSeq: rec._signalSeq,
         payload: rec._rawPayload,
         matchKey: rec.matchKey ?? null,
-        sentAt: dateToMicros(rec.sentAt),
+        sentAt: timeToMicros(rec.sentAt),
         dedupDigest: rec._dedupDigest,
       },
       plainValue,
@@ -3256,12 +3255,12 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
 
   // ---- Waits ----
 
-  async wait<A>(member: WaitMember<A>, options: { readonly until: Duration | Date }): Promise<A | TimeReached> {
+  async wait<A>(member: WaitMember<A>, options: { readonly until: Duration | Date | Instant }): Promise<A | TimeReached> {
     const members = [member];
     const ans = await this.#waitFirst(members, { until: options.until });
 
     if (ans.kind === "time_reached") {
-      return makeOutcome("TIME_REACHED", { reachedAt: microsToDate(ans.reachedAt) }, undefined, "ctx.wait");
+      return makeOutcome("TIME_REACHED", { reachedAt: microsToInstant(ans.reachedAt) }, undefined, "ctx.wait");
     }
 
     // SAFETY: the answer decoded with the types of `member`.
@@ -3342,7 +3341,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     }
 
     if (ans.kind === "time_reached") {
-      return makeOutcome("TIME_REACHED", { reachedAt: microsToDate(ans.reachedAt) }, undefined, "ctx.waitFirst");
+      return makeOutcome("TIME_REACHED", { reachedAt: microsToInstant(ans.reachedAt) }, undefined, "ctx.waitFirst");
     }
 
     const position = ans.member;
@@ -3400,7 +3399,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
   async #runWaitAll(
     members: readonly WaitMember<unknown>[],
     options?: {
-      readonly until?: Duration | Date | undefined;
+      readonly until?: Duration | Date | Instant | undefined;
       readonly onSignal?: readonly WaitMember<unknown, "SignalArrival">[] | undefined;
     },
   ): Promise<unknown> {
@@ -3419,7 +3418,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
 
     switch (ans.kind) {
       case "time_reached":
-        return makeOutcome("TIME_REACHED", { reachedAt: microsToDate(ans.reachedAt) }, undefined, "ctx.waitAll");
+        return makeOutcome("TIME_REACHED", { reachedAt: microsToInstant(ans.reachedAt) }, undefined, "ctx.waitAll");
 
       case "early_signal": {
         // SAFETY: runtime check and wire contract guarantee this narrowed type.
@@ -3487,12 +3486,12 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     const S extends readonly WaitMember<unknown, "SignalArrival">[] = readonly [],
   >(
     members: M & { readonly length: WaitMemberCount },
-    options: { readonly until: Duration | Date; readonly onSignal?: S | undefined },
+    options: { readonly until: Duration | Date | Instant; readonly onSignal?: S | undefined },
   ): Promise<{ readonly [K in keyof M]: AnswerOf<M[K]> } | AnswerOf<S[number]> | TimeReached>;
   async waitAll(
     members: readonly WaitMember<unknown>[],
     options?: {
-      readonly until?: Duration | Date | undefined;
+      readonly until?: Duration | Date | Instant | undefined;
       readonly onSignal?: readonly WaitMember<unknown, "SignalArrival">[] | undefined;
     },
   ): Promise<never> {
@@ -3503,12 +3502,12 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
   waitAllList<A>(pending: readonly Pending<A>[]): Promise<readonly A[]>;
   waitAllList<A, const S extends readonly WaitMember<unknown, "SignalArrival">[] = readonly []>(
     members: readonly WaitMember<A, "Pending" | "ChangeOf">[],
-    options: { readonly until: Duration | Date; readonly onSignal?: S | undefined },
+    options: { readonly until: Duration | Date | Instant; readonly onSignal?: S | undefined },
   ): Promise<readonly A[] | AnswerOf<S[number]> | TimeReached>;
   async waitAllList(
     members: readonly WaitMember<unknown>[],
     options?: {
-      readonly until?: Duration | Date | undefined;
+      readonly until?: Duration | Date | Instant | undefined;
       readonly onSignal?: readonly WaitMember<unknown, "SignalArrival">[] | undefined;
     },
   ): Promise<never> {
@@ -3538,7 +3537,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     }
   }
 
-  async sleep(until: Duration | Date): Promise<void> {
+  async sleep(until: Duration | Date | Instant): Promise<void> {
     const call = encodeCtxSleep({ target: encodeWaitUntil(until) });
     await this.#dispatch(call, decodeCtxSleepAnswer, "WAIT");
   }
@@ -3747,7 +3746,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     switch (answer.kind) {
       case "applied":
       case "already_applied":
-        return this.#outcome("APPLIED", { appliedAt: microsToDate(answer.appliedAt) }, subject);
+        return this.#outcome("APPLIED", { appliedAt: microsToInstant(answer.appliedAt) }, subject);
       case "already_in_target_state":
         return this.#outcome("ALREADY_IN_TARGET_STATE", {}, subject);
       case "version_move_recorded":
@@ -3857,7 +3856,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
 
     switch (typedAns.kind) {
       case "applied":
-        return this.#outcome("APPLIED", { appliedAt: microsToDate(typedAns.appliedAt) }, "ctx.cancel");
+        return this.#outcome("APPLIED", { appliedAt: microsToInstant(typedAns.appliedAt) }, "ctx.cancel");
       case "already_cancelling":
         return this.#outcome("ALREADY_IN_TARGET_STATE", {}, "ctx.cancel");
       case "already_ended":
@@ -3869,7 +3868,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
             subject,
             detail: "task run already ended",
             end: typedAns.outcome,
-            endedAt: microsToDate(typedAns.endedAt),
+            endedAt: microsToInstant(typedAns.endedAt),
           } satisfies RunAlreadyEnded,
           "ctx.cancel",
         );
@@ -4004,7 +4003,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
 
     switch (typedAns.kind) {
       case "answered": {
-        const windowEndsAt = microsToDate(typedAns.answer.windowEndsAt);
+        const windowEndsAt = microsToInstant(typedAns.answer.windowEndsAt);
 
         switch (typedAns.answer.kind) {
           case "recorded":
@@ -4042,7 +4041,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
               subject: reasonSubject,
               detail: "workflow run already ended",
               end: mapWfWireStateToEndKind(ref.state, subject),
-              endedAt: microsToDate(ref.endedAt),
+              endedAt: microsToInstant(ref.endedAt),
             } satisfies RunAlreadyEnded);
           case "command_on_own_run":
             return notApplied({
@@ -4113,7 +4112,7 @@ function runLimitFull(call: CallName, runLimit: RunLimitInternal | undefined, ma
 /** The options of `waitFirst`: the bound of the wait (a length of time > 0, or a time), and what happens to the members
  * that did not come first. */
 interface WaitFirstOptions {
-  readonly until: Duration | Date;
+  readonly until: Duration | Date | Instant;
   readonly others?: OtherMembers | undefined;
 }
 

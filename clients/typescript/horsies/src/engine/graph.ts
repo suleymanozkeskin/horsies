@@ -39,6 +39,8 @@ import type {
   WorkNode,
   WorkflowDefinition,
 } from "./types.ts";
+import { isTime, timeText } from "./value_kinds.ts";
+import type { Instant } from "./value_kinds.ts";
 
 interface EdgeDataJson {
   readonly from_step_seq: number;
@@ -503,9 +505,9 @@ function toBindingJson(field: string, placeholder: BindingPlaceholder): BindingD
   }
 }
 
-function encodeTimerTarget(until: Duration | Date): unknown {
-  if (until instanceof Date) {
-    return { UNTIL: { instant: until.toISOString() } };
+function encodeTimerTarget(until: Duration | Date | Instant): unknown {
+  if (isTime(until)) {
+    return { UNTIL: { instant: timeText(until) } };
   }
 
   return { AFTER_DURATION: { duration_micros: durationToMicros(until, "until") } };
@@ -519,7 +521,7 @@ function encodeTaskDeadline(deadline: Deadline | undefined): unknown {
   const fact = deadlineFact(deadline);
 
   if (fact.kind === "AT") {
-    return { AT: { instant: fact.instant.toISOString(), scope: fact.scope } };
+    return { AT: { instant: timeText(fact.instant), scope: fact.scope } };
   }
 
   return { AFTER_DUE: { micros: encodeDeadlineMicros(fact.duration, "deadline"), scope: fact.scope } };
@@ -807,7 +809,7 @@ function buildGraph<I, O>({ body, input, origin, rootOrigin, siteOfNode }: {
       signal: SignalDefinition<N, P, never>,
       options: {
         readonly waitsFor?: Node | Join | undefined;
-        readonly until: Duration | Date;
+        readonly until: Duration | Date | Instant;
         readonly matchKey?: string | undefined;
       },
     ): SignalWaitNode<P> {
@@ -842,7 +844,7 @@ function buildGraph<I, O>({ body, input, origin, rootOrigin, siteOfNode }: {
 
     sleep(
       nodeId: string,
-      until: Duration | Date,
+      until: Duration | Date | Instant,
       options?: { readonly waitsFor?: Node | Join | undefined },
     ): SleepNode {
       const stepSeq = nextStepSeq++;

@@ -42,7 +42,7 @@ import { readSourceFile } from "./source_text.ts";
 import { thrownEndText } from "./body_end.ts";
 import { LOOP_MARKS_OFF } from "./loop_marks.ts";
 import { DurationNotWholeMicroseconds, wholeMicrosOrRefusal } from "./units.ts";
-import { microsToDate } from "./wire_convert.ts";
+import { microsToInstant } from "./wire_convert.ts";
 import type {
   Attempt,
   CallerTransaction,
@@ -73,6 +73,7 @@ import type {
   TestRuntime as TestRuntimeType,
   TestRuntimeApi,
 } from "./types.ts";
+import type { Instant } from "./value_kinds.ts";
 
 /** The `Err` of a test runtime call that the core refused. A wire fact that no reason of this call has is a defect. */
 function errOfRefusal<F>(refusal: WireRefusal, subject: string): Err<F> {
@@ -181,7 +182,7 @@ function buildTestRuntimeInstance(
   const app = createHorsiesApp(nativeApp, definitions, { replayTestFn });
 
   const clock: TestClock = {
-    async advance(by: Duration): Promise<Ok<Date> | Err<TestClockAdvanceFaults>> {
+    async advance(by: Duration): Promise<Ok<Instant> | Err<TestClockAdvanceFaults>> {
       const byMicros = wholeMicrosOrRefusal(by, "by");
 
       if (byMicros instanceof DurationNotWholeMicroseconds) {
@@ -203,10 +204,10 @@ function buildTestRuntimeInstance(
         return errOfRefusal<TestClockAdvanceFaults>(refusalFromWireMeta(reply.meta), "TestRuntime.clock.advance");
       }
 
-      return ok(microsToDate(decodeTestClockAdvanceAnswer(reply.meta, reply.values)));
+      return ok(microsToInstant(decodeTestClockAdvanceAnswer(reply.meta, reply.values)));
     },
 
-    async now(): Promise<Ok<Date> | Err<TestClockNowFaults>> {
+    async now(): Promise<Ok<Instant> | Err<TestClockNowFaults>> {
       const call = encodeTestClockNow();
 
       const reply = await unwrapAsync("TestClock.now", () =>
@@ -217,7 +218,7 @@ function buildTestRuntimeInstance(
         return errOfRefusal<TestClockNowFaults>(refusalFromWireMeta(reply.meta), "TestRuntime.clock.now");
       }
 
-      return ok(microsToDate(decodeTestClockNowAnswer(reply.meta, reply.values)));
+      return ok(microsToInstant(decodeTestClockNowAnswer(reply.meta, reply.values)));
     },
   };
 

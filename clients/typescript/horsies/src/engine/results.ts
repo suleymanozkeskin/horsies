@@ -37,6 +37,7 @@ import type {
   WorkflowRunId,
   WorkflowRunStateCode,
 } from "./types.ts";
+import { Instant } from "./value_kinds.ts";
 
 export { HorsiesDefect };
 
@@ -79,7 +80,7 @@ export interface RunAlreadyEndedFacts {
   /** How the run ended; `undefined` when the core did not send it. */
   readonly end: RunEndKind | undefined;
   /** When the run ended; `undefined` when the core did not send it. */
-  readonly endedAt: Date | undefined;
+  readonly endedAt: Instant | undefined;
 }
 
 /**
@@ -367,20 +368,20 @@ function recordObject(obj: WireJsonObject, key: string): WireJsonObject {
 }
 
 /** An instant that the core writes as whole microseconds since the epoch. Anything else is a defect. */
-function instantOf(val: WireJson | undefined, key: string): Date {
+function instantOf(val: WireJson | undefined, key: string): Instant {
   if (typeof val !== "number" || !Number.isSafeInteger(val)) {
     throw new HorsiesDefect(REFUSAL_SUBJECT, `core fact missing: the record of the core has no instant (whole microseconds) at key ${key}`);
   }
 
-  return new Date(Math.trunc(val / 1_000));
+  return Instant.fromEpochMicroseconds(BigInt(val));
 }
 
-function recordInstant(obj: WireJsonObject, key: string): Date {
+function recordInstant(obj: WireJsonObject, key: string): Instant {
   return instantOf(obj[key], key);
 }
 
 /** The instant at `key`, or `undefined` when the record has no such key (the spec names a run end whose time is not known). */
-function optionalRecordInstant(obj: WireJsonObject, key: string): Date | undefined {
+function optionalRecordInstant(obj: WireJsonObject, key: string): Instant | undefined {
   const val = obj[key];
 
   return val === undefined || val === null ? undefined : instantOf(val, key);

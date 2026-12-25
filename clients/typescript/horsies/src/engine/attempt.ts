@@ -47,7 +47,7 @@ import type {
   ValueErased,
   WorkerId,
 } from "./types.ts";
-import { microsToDate, parseOriginJson } from "./wire_convert.ts";
+import { microsToInstant, parseOriginJson } from "./wire_convert.ts";
 
 /** Builds the `attempt.app` of one attempt: the write calls and the commands over the attempt's own wire, with the
  * outcomes registered in the ledger of the body. The app module registers it. */
@@ -244,7 +244,7 @@ class TaskAttemptRuntime implements Attempt {
 
     return makeOutcome(
       "STOP_REQUESTED",
-      { cause: mapStopCause(raw.cause), requestedAt: microsToDate(Number(raw.requestedAtUs)) },
+      { cause: mapStopCause(raw.cause), requestedAt: microsToInstant(Number(raw.requestedAtUs)) },
       this.#ledger,
       "attempt.stopRequest",
     );

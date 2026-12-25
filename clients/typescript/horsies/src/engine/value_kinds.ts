@@ -252,6 +252,26 @@ export function isInstant(value: unknown): value is InstantType {
   return value instanceof InstantValue;
 }
 
+/** Whether an argument of a caller is a time, and not a length of time. */
+export function isTime(value: unknown): value is Date | InstantType {
+  return value instanceof Date || isInstant(value);
+}
+
+/** The microseconds since the epoch of a time that a caller gave. An invalid `Date` has none: `NaN`. */
+export function timeToMicros(time: Date | InstantType): number {
+  return isInstant(time) ? Number(time.epochMicroseconds) : time.getTime() * 1_000;
+}
+
+/** The exact microseconds since the epoch of a valid time that a caller gave. */
+export function exactMicros(time: Date | InstantType): bigint {
+  return isInstant(time) ? time.epochMicroseconds : BigInt(time.getTime()) * 1_000n;
+}
+
+/** The UTC text of a valid time that a caller gave. */
+export function timeText(time: Date | InstantType): string {
+  return isInstant(time) ? instantText(time) : time.toISOString();
+}
+
 /** `YYYY-MM-DDTHH:MM:SS[.ffffff]Z`: UTC, and a six-digit fraction when the microsecond is not 0. */
 export function instantText(instant: InstantType): string {
   const micros = instant.epochMicroseconds;
