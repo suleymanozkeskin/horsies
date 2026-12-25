@@ -9,6 +9,7 @@
 
 from datetime import datetime
 from typing import Never, final
+from uuid import UUID
 
 from ._app import ConfigProblem, ReplayQuarantineGroup, ReplayReport, ShortSample
 from ._codes import (
@@ -307,6 +308,20 @@ class BatchSentOnCommit[R = AnyTaskRunRef]:
     def runs(self) -> tuple[R, ...]: ...
 
 @final
+class StartedOnCommit[R = AnyWorkflowRunRef]:
+    """The start is written in the caller transaction; the run exists if and only if that transaction commits."""
+    __match_args__ = ("run",)
+    @property
+    def run(self) -> R: ...
+
+@final
+class BatchStartedOnCommit[R = AnyWorkflowRunRef]:
+    """The batch is written in the caller transaction; the runs exist if and only if it commits."""
+    __match_args__ = ("runs",)
+    @property
+    def runs(self) -> tuple[R, ...]: ...
+
+@final
 class RerunOnCommit[R = AnyRunRef]:
     """The rerun is written in the caller transaction; the new run exists if and only if it commits."""
     __match_args__ = ("run",)
@@ -320,6 +335,9 @@ class DeferredCall:
     variant a `match` narrows before `call_answer`."""
     # One deferred-call type per held verb; no program matches the answers of every verb. pyright expands a union
     # argument over the overloads of call_answer, so Python narrows by match (TypeScript and Rust refuse the union).
+    @property
+    def id(self) -> UUID:
+        """The id of the held call. A `HeldCallRefusedEvent` of the call has the same id."""
     def to_text(self) -> str: ...
     @staticmethod
     def parse(text: str) -> Ok[AnyDeferredCall] | Err[InvalidCall[ParseDeferredInvalid]]: ...
@@ -494,7 +512,7 @@ class NotApplied[R: Reason = Reason]:
 
 @final
 class MaybeApplied:
-    """The command may have been applied (`retry` is `ONLY_AS_REPEAT`). `app.repeat` does not take it. A command sets
+    """The command may have been applied (`retry` is `SAME_CALL_READS_THE_STATE`). `app.repeat` does not take it. A command sets
     a state, so the same command again is safe: after an applied first command it finds the state set and answers so
     (`AlreadyInTargetState`, or the refusal of that state: `RunAlreadyEnded` after a cancel or a fail ended the run,
     `CommandNotAllowedInState` while a failed run ends, `NotQuarantined` after an unblock, `ScheduleWasRemoved` after a
@@ -548,8 +566,19 @@ class ScheduleCreated:
     def first_fire_at(self) -> datetime: ...
 
 @final
+class ScheduleAlreadyCreated:
+    """A data schedule with this name and this definition exists; nothing was written. `next_fire_at` is its next fire
+    time, and `None` while the schedule is paused."""
+    __match_args__ = ("name", "next_fire_at")
+    @property
+    def name(self) -> str: ...
+    @property
+    def next_fire_at(self) -> datetime | None: ...
+
+@final
 class ScheduleNameTaken:
-    """A schedule with this name exists (owned by code or by data); nothing was written. A name names one schedule."""
+    """A schedule with this name exists and has another definition, or the code owns it; nothing was written. A name
+    names one schedule."""
 
 @final
 class ScheduleNotCreated[R: Reason = Reason]:
@@ -560,9 +589,9 @@ class ScheduleNotCreated[R: Reason = Reason]:
 
 @final
 class MaybeScheduleCreated:
-    """The create may have committed (`retry` is `ONLY_AS_REPEAT`). `app.repeat` does not take it. The same call again
-    is safe: it answers `ScheduleNameTaken` when the first create committed (another create of the name answers the
-    same), and `ScheduleCreated` when it did not."""
+    """The create may have committed (`retry` is `SAME_CALL_READS_THE_STATE`). `app.repeat` does not take it. The same
+    call again is safe: it answers `ScheduleAlreadyCreated` when the first create committed, and `ScheduleCreated` when
+    it did not."""
     __match_args__ = ("reason",)
     @property
     def reason(self) -> LostReplyReadsTheState: ...
@@ -598,7 +627,7 @@ class NotFired[R: Reason = Reason]:
 
 @final
 class MaybeFired:
-    """The fire may have committed (`retry` is `ONLY_AS_REPEAT`). `app.repeat` does not take it. The same call again is
+    """The fire may have committed (`retry` is `SAME_CALL_READS_THE_STATE`). `app.repeat` does not take it. The same call again is
     safe: the schedule name and the fire time fix the id of the run, so it answers `AlreadyFired` with that run when
     the first fire committed, and `Fired` when it did not. After a change of the input or the target of the schedule,
     a fired time answers `NotFired(FireTimeTakenByAnotherRun)` with that run."""
@@ -1256,7 +1285,7 @@ type TxSendBatchKeyedOutcome[R] = (
     | NotSent[DeployError[TxSendBatchKeyedDeploy]]
 )
 type TxStartOutcome[R] = (
-    StartHeld[R, DeferredStart[R]] | NotStarted[CallerTransactionFailed[TxStartCallerCause]]
+    StartedOnCommit[R] | NotStarted[CallerTransactionFailed[TxStartCallerCause]]
     | NotStarted[InvalidCall[TxStartInvalid]] | NotStarted[DeployError[TxStartDeploy]]
 )
 type TxStartKeyedOutcome[R] = (
@@ -1264,7 +1293,7 @@ type TxStartKeyedOutcome[R] = (
     | NotStarted[InvalidCall[TxStartKeyedInvalid]] | NotStarted[DeployError[TxStartKeyedDeploy]]
 )
 type TxStartBatchOutcome[R] = (
-    StartBatchHeld[R, DeferredStartBatch[R]] | NotStarted[BatchItemRefused]
+    BatchStartedOnCommit[R] | NotStarted[BatchItemRefused]
     | NotStarted[CallerTransactionFailed[TxStartBatchCallerCause]] | NotStarted[InvalidCall[TxStartBatchInvalid]]
     | NotStarted[DeployError[TxStartBatchDeploy]]
 )
@@ -1517,7 +1546,7 @@ type RecordedMoveToVersionOutcome = (
 
 # Schedules, queues, limits, the feed, operations
 type ScheduleCreateOutcome = (
-    ScheduleCreated | ScheduleNameTaken | ScheduleNotCreated[InvalidCall[ScheduleCreateInvalid]]
+    ScheduleCreated | ScheduleAlreadyCreated | ScheduleNameTaken | ScheduleNotCreated[InvalidCall[ScheduleCreateInvalid]]
     | ScheduleNotCreated[DeployError[ScheduleCreateDeploy]] | ScheduleNotCreated[TransientError[ScheduleCreateTransient]] | MaybeScheduleCreated
 )
 type ScheduleChangeOutcome = (
@@ -1710,10 +1739,11 @@ type AnyOutcome = (
     Ok[object] | Err[object] | Sent | NotSent | MaybeSent | KeyConflict | BatchSent | MaybeBatchSent | Started
     | NotStarted | MaybeStarted | BatchStarted | MaybeBatchStarted | Signaled | NotSignaled | MaybeSignaled
     | SignaledOpenRun | StartedWithSignal | NotSignaledOrStarted | MaybeSignaledOrStarted | Rerun | NotRerun | MaybeRerun
-    | SentOnCommit | BatchSentOnCommit | RerunOnCommit | SendHeld | SendBatchHeld | StartHeld | StartBatchHeld
+    | SentOnCommit | BatchSentOnCommit | StartedOnCommit | BatchStartedOnCommit | RerunOnCommit
+    | SendHeld | SendBatchHeld | StartHeld | StartBatchHeld
     | SignalHeld | SignalOrStartHeld | RerunHeld | CallNotCommittedYet | CallNotYetApplied | CallNotCommitted | Applied
     | AlreadyInTargetState | NotApplied | MaybeApplied | EndRequestRecorded | EarlierEndRequestKept
-    | VersionMoveRecorded | MaxOpenChanged | ScheduleCreated | ScheduleNameTaken | ScheduleNotCreated | MaybeScheduleCreated | Fired
+    | VersionMoveRecorded | MaxOpenChanged | ScheduleCreated | ScheduleAlreadyCreated | ScheduleNameTaken | ScheduleNotCreated | MaybeScheduleCreated | Fired
     | AlreadyFired | NotFired | MaybeFired | ReaderRegistered | ReaderAlreadyRegistered | ReaderNotRegistered | MaybeReaderRegistered
     | ReaderRemoved | ReaderAlreadyAbsent | ReaderNotRemoved | MaybeReaderRemoved | FeedWindow | FeedEmpty | MaybeAcknowledged | Completed
     | NotCompleted | StillOpen | NotRead | Replied | ReplyNotComing | Found | Published | NotPublishedYet | NoRunForKey

@@ -151,6 +151,7 @@ fn payloadless_kind(class: &str) -> Option<RefusalKind> {
         "RunNotFoundMayStillCommit" => RefusalKind::RunNotFoundMayStillCommit,
         "CancelRefusedTaskRunning" => RefusalKind::CancelRefusedTaskRunning,
         "OutcomeUnknownCallAgain" => RefusalKind::OutcomeUnknownCallAgain,
+        "OutcomeUnknownReadsTheState" => RefusalKind::OutcomeUnknownReadsTheState,
         "TokenOfAnotherRun" => RefusalKind::TokenOfAnotherRun,
         "WaitTargetRunsInsideWakeUp" => RefusalKind::WaitTargetRunsInsideWakeUp,
         "CommandOnOwnRun" => RefusalKind::CommandOnOwnRun,

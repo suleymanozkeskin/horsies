@@ -2,9 +2,9 @@
 //! unblock, fail, request the end of, and move to a version one workflow run.
 //!
 //! Each command is one typed operation with its v9 call name and its v9
-//! refusals. A command carries the id of its first copy (a client-made
-//! UUIDv7): the repeat of a lost command runs the same value again, and the
-//! database answers it with the stored answer of the first copy. The commands
+//! refusals. A command carries an id (a client-made UUIDv7): the next try after
+//! a lost reply inside the call runs the same value again, and the database
+//! answers it with the stored answer of the first copy. The commands
 //! of `attempt.app` are [`NoWait`] wrappers of the same values: they add the
 //! refusals `COMMAND_ON_OWN_RUN` and `ATTEMPT_LOST_CLAIM`, and they take the
 //! issuer from the fence of the attempt.
@@ -25,14 +25,11 @@ mod workflow;
 #[cfg(test)]
 mod tests;
 
-use serde_json::json;
-
 use self::convert::{cancel_outcome, CancelDone, OnRun};
 use crate::broker::task_run_cancel::{cancel_task_run, CancelScope, TaskRunCancel};
 use crate::client::Connected;
-use crate::operations::commands::lost::{cancel_scope_text, member, LostCommandName};
 use crate::operations::commands::refusal_sets::{refusal_set, INFRASTRUCTURE_CODES};
-use crate::operations::commands::support::{command_record, command_site, issuer_of, open_pools};
+use crate::operations::commands::support::{command_site, issuer_of, open_pools};
 use crate::operations::commands::types::{
     CommandApplied, CommandEffect, CommandId, OperatorReason,
 };
@@ -115,8 +112,8 @@ impl CoreOperation for CancelTaskRun {
     const CALL: CallName = CallName::CancelRun;
     const REFUSALS: &'static [RefusalCode] = refusal_set!(
         INFRASTRUCTURE_CODES;
-        RunAlreadyEnded, CancelRefusedTaskRunning, TaskRunIsStepOfWorkflowRun, OutcomeUnknown,
-        CommandIdReused, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit,
+        RunAlreadyEnded, CancelRefusedTaskRunning, TaskRunIsStepOfWorkflowRun,
+        OutcomeUnknownReadsTheState, CommandIdReused, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit,
         RunOfAnotherDefinition,
     );
     type Answer = CommandApplied;
@@ -126,16 +123,7 @@ impl CoreOperation for CancelTaskRun {
     }
 
     fn lost_reply(&self) -> LostReplyRepair {
-        LostReplyRepair::Repeat(command_record(
-            Self::CALL,
-            LostCommandName::CancelTaskRun.as_str(),
-            json!({
-                member::RUN: self.run.uuid(),
-                member::SCOPE: cancel_scope_text(self.scope),
-                member::COMMAND_ID: self.command_id.uuid(),
-                member::REASON: self.reason.as_str(),
-            }),
-        ))
+        LostReplyRepair::ReadsTheState
     }
 
     fn apply<'a>(self, on: &'a Connected, mode: CallMode) -> OperationFuture<'a, CommandApplied> {
@@ -146,8 +134,8 @@ impl CoreOperation for CancelTaskRun {
 impl RunCommand for CancelTaskRun {
     const NO_WAIT_REFUSALS: &'static [RefusalCode] = refusal_set!(
         INFRASTRUCTURE_CODES;
-        RunAlreadyEnded, CancelRefusedTaskRunning, TaskRunIsStepOfWorkflowRun, OutcomeUnknown,
-        CommandIdReused, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit,
+        RunAlreadyEnded, CancelRefusedTaskRunning, TaskRunIsStepOfWorkflowRun,
+        OutcomeUnknownReadsTheState, CommandIdReused, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit,
         RunOfAnotherDefinition,
         CommandOnOwnRun, AttemptLostClaim,
     );
@@ -156,7 +144,7 @@ impl RunCommand for CancelTaskRun {
 impl CancelTaskRun {
     /// Runs the cancel in one transaction and reads its outcome.
     async fn cancel(self, on: &Connected, mode: CallMode) -> Result<CommandApplied, Failure> {
-        let site = command_site(Self::CALL, self.lost_reply());
+        let site = command_site(Self::CALL);
         check_task_run_target(on, Self::CALL, self.run, &self.expected).await?;
         let pools = open_pools(on, &site)?;
         let cancel = TaskRunCancel {
