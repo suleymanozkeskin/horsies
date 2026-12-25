@@ -166,13 +166,14 @@ app = build_app()
 import asyncio
 import os
 from datetime import timedelta
+from typing import Never
 
 from horsies import AsyncHorsies, Completed, Database, Err, NotCompleted, Ok, Sent, Task
 
 from tasks import DEFINITIONS, Pause, fetch, fetch_then_die, hash_blocking, render
 
 
-async def run_one(app: AsyncHorsies, task: Task[Pause, str, object], seconds: float) -> None:
+async def run_one(app: AsyncHorsies, task: Task[Pause, str, Never], seconds: float) -> None:
     match await app.send(task, Pause(seconds)):
         case Sent(run):
             pass

@@ -130,9 +130,9 @@ app = build_app()
 import asyncio
 import os
 from datetime import timedelta
+from typing import Never
 
 from horsies import (
-    AnyTaskRunRef,
     Applied,
     AsyncHorsies,
     Cancelled,
@@ -147,6 +147,7 @@ from horsies import (
     Sent,
     StillOpen,
     BuiltInFailure,
+    TaskRunRef,
 )
 
 from tasks import DEFINITIONS, careless, deliberate, forwarding, slow, until_stopped
@@ -154,7 +155,7 @@ from tasks import DEFINITIONS, careless, deliberate, forwarding, slow, until_sto
 WAIT = timedelta(seconds=30)
 
 
-async def describe(app: AsyncHorsies, label: str, run: AnyTaskRunRef) -> None:
+async def describe(app: AsyncHorsies, label: str, run: TaskRunRef[str, str, Never]) -> None:
     match await app.wait(run, max_wait=WAIT):
         case Completed(value):
             print(f"{label}: completed {value!r}")
