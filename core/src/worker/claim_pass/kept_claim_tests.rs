@@ -306,3 +306,99 @@ async fn the_end_of_a_step_and_the_give_back_of_its_runs_wake_up_do_not_wait_for
     h.teardown().await;
     assert!(given_back.is_ok(), "{report}");
 }
+
+/// The cluster stripe that the claimed entry of `run` holds.
+async fn cluster_stripe_of(client: &Client, run: Uuid) -> Option<i16> {
+    client
+        .query_one(
+            "SELECT cluster_stripe FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
+            &[&run],
+        )
+        .await
+        .expect("the entry of the run")
+        .get(0)
+}
+
+/// Three runs wait for a wake-up under a cluster cap of two permits in two
+/// stripes. After the claims of this function the second run holds stripe 2 and
+/// the third run holds stripe 1: the first claim took stripe 1 and went back.
+async fn claims_on_stripes_in_falling_order(h: &GraphTestHarness) -> (Uuid, Uuid) {
+    let _first = h.start_graph(DURABLE, 1, b"{}").await;
+    let _second = h.start_graph(DURABLE, 1, b"{}").await;
+    let _third = h.start_graph(DURABLE, 1, b"{}").await;
+    let first = claim_one_wake_up(h).await;
+    let second = claim_one_wake_up(h).await;
+    let _released = give_back_unbegun_wake_up(
+        &h.pool,
+        StatementLog::Off,
+        first.workflow_run_id,
+        h.ids.worker_id,
+        first.claim_generation,
+        Duration::from_secs(3_600),
+    )
+    .await
+    .expect("the first claim goes back");
+    let third = claim_one_wake_up(h).await;
+    (second.workflow_run_id, third.workflow_run_id)
+}
+
+/// The expiry pass gives two expired wake-up claims back. The older claim
+/// holds stripe 2 of the cluster pool and the newer one stripe 1. Another
+/// transaction returns permits to stripe 1 and then to stripe 2: the ascending
+/// order of every permit return. The pass and that transaction must both end.
+#[tokio::test]
+async fn the_expiry_pass_of_wake_up_claims_locks_its_permit_stripes_in_ascending_order() {
+    let spec = WorkflowSpecConfig {
+        form: WorkflowForm::DurableFunction,
+        ..WorkflowSpecConfig::graph(DURABLE)
+    };
+    let config = HarnessConfig::default()
+        .with_workflow(spec)
+        .with_cluster_cap(2, 2);
+    let h = GraphTestHarness::new(config).await;
+    h.install_test_clock().await;
+    let (older, newer) = claims_on_stripes_in_falling_order(&h).await;
+    let watcher = h.db.connect().await;
+    let stripes = (
+        cluster_stripe_of(&watcher, older).await,
+        cluster_stripe_of(&watcher, newer).await,
+    );
+    assert_eq!(stripes, (Some(2), Some(1)), "the stripes of the two claims");
+    // Past the claim lease of the tests (60 s), with no beat of the worker.
+    h.advance_clock(61).await;
+    let pool: i16 = watcher
+        .query_one(
+            "SELECT pool_id FROM horsies.horsies_queue_permit_pools WHERE kind = 2",
+            &[],
+        )
+        .await
+        .expect("the cluster pool")
+        .get(0);
+
+    let (other, passer) = (h.db.connect().await, h.db.connect().await);
+    let return_none = "SELECT horsies.horsies_return_permits( \
+                       ARRAY[$1::smallint], ARRAY[$2::smallint], ARRAY[0])";
+    other.batch_execute("BEGIN").await.expect("begin");
+    let _stripe_1 = other
+        .execute(return_none, &[&pool, &1_i16])
+        .await
+        .expect("the return to stripe 1");
+    let pass = passer.query_one("SELECT horsies.horsies_wake_up_claim_expiry_pass(10)", &[]);
+    let return_to_stripe_2 = async {
+        wait_for_a_lock_wait_in(&watcher, "horsies_wake_up_claim_expiry_pass").await;
+        other.execute(return_none, &[&pool, &2_i16]).await
+    };
+    let (passed, returned) = tokio::join!(pass, return_to_stripe_2);
+    let _ended = other.batch_execute("ROLLBACK").await;
+
+    let report = format!(
+        "the expiry pass: {:?}; the return to stripe 2 after stripe 1: {:?}",
+        passed
+            .as_ref()
+            .map(|row| row.get::<_, i32>(0))
+            .map_err(ToString::to_string),
+        returned.as_ref().map_err(ToString::to_string),
+    );
+    h.teardown().await;
+    assert!(passed.is_ok() && returned.is_ok(), "{report}");
+}
