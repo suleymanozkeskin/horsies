@@ -291,11 +291,9 @@ source = "the Rust projection form of this call, as its kind and names state"
 
 [[form]]
 call = "workflow_context.wait_first"
-kind = "input_method"
-input = "unfinished"
-names = ["wait_first_and_stop_others"]
-text = "Unfinished.STOP; wait_first is Unfinished.LET_RUN"
-source = "the Rust projection form of this call, as its kind and names state"
+kind = "feature"
+text = "`wait_first!(ctx, until = bound, unfinished = option, { name = member => { .. }, timeout(reached) => { .. } })`, and `blocking::wait_first!`: a name is the answer of its member in its arm; a repeated name is a compile error"
+source = "the Rust projection form of this call, as its kind and text state"
 
 [[form]]
 call = "workflow_context.wait_first_list"
@@ -393,6 +391,18 @@ source = "a Rust language member, not a model call"
 owners = ["Task", "BlockingTask", "DurableFunction", "BlockingDurableFunction", "Graph"]
 names = ["definition"]
 text = "Definition::definition(): the definition as a value, for Definitions and EndHook::task / EndHook::workflow"
+source = "a Rust language member, not a model call"
+
+[[member]]
+owners = ["WorkflowContext", "blocking::WorkflowContext"]
+names = ["unfinished"]
+text = "the option `unfinished` of `wait`, in front of the call: ctx.unfinished(Unfinished::Stop).wait(member, until)"
+source = "Rust has no optional argument; both contexts have one form"
+
+[[member]]
+owners = ["WorkflowContext", "blocking::WorkflowContext"]
+names = ["first_of_named_members"]
+text = "the call that `wait_first!` writes; hidden from the documentation"
 source = "a Rust language member, not a model call"
 
 # A record field that Rust carries as the variant of a union.

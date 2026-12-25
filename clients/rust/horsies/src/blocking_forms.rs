@@ -428,6 +428,15 @@ impl WorkflowContext {
     }
 }
 
+/// The wait of a blocking durable body with the option [`Unfinished`](crate::Unfinished):
+/// `ctx.unfinished(Unfinished::Stop).wait(member, until)`.
+#[derive(Debug)]
+#[must_use = "the option belongs to the wait that comes after it"]
+pub struct UnfinishedWait<'c> {
+    inner: crate::UnfinishedWait<'c>,
+    runtime: BlockingRuntime,
+}
+
 impl<'c, C: TransactionConnection> CallerTransaction<'c, C> {
     /// The driver connection of this open transaction.
     pub fn connection(&mut self) -> &mut C {
@@ -1834,7 +1843,8 @@ impl WorkflowContext {
         self.runtime
             .run("WorkflowContext::reply", self.inner.reply(received, value));
     }
-    /// Waits for one member, or for `until` (a `Duration` from now, or an instant). It stops no work.
+    /// Waits for one member, or for `until` (a `Duration` from now, or an instant). A member that has not finished goes on:
+    /// `ctx.unfinished(Unfinished::Stop).wait(member, until)` stops it.
     pub fn wait<M: AnyWaitMember>(
         &self,
         member: M,
@@ -1843,25 +1853,25 @@ impl WorkflowContext {
         self.runtime
             .run("WorkflowContext::wait", self.inner.wait(member, until))
     }
-    /// Waits for the first member that comes, or for `until` (a `Duration` from now, or an instant). The other members go
-    /// on: `wait_first_and_stop_others` stops them.
-    pub fn wait_first<M: WaitFirstMembers>(&self, members: M, until: impl TimeBound) -> M::Answer {
-        self.runtime.run(
-            "WorkflowContext::wait_first",
-            self.inner.wait_first(members, until),
-        )
+    /// The wait for one member with a choice of what happens to a member that has not finished.
+    pub fn unfinished(&self, unfinished: Unfinished) -> UnfinishedWait<'_> {
+        UnfinishedWait {
+            inner: self.inner.unfinished(unfinished),
+            runtime: self.runtime.clone(),
+        }
     }
-    /// As `wait_first`, and stops the open steps and child runs among the members that did not come first (every one
-    /// when `until` passed), as `stop_steps` does. The answer comes when they have ended, so the body never goes on
-    /// beside one.
-    pub fn wait_first_and_stop_others<M: WaitFirstMembers>(
+    /// The wait that `wait_first!` writes: `Answer` is `FirstOf2` to `FirstOf8`, by the position of the member.
+    #[doc(hidden)]
+    pub fn first_of_named_members<M: WaitFirstMembers>(
         &self,
         members: M,
         until: impl TimeBound,
+        unfinished: Unfinished,
     ) -> M::Answer {
         self.runtime.run(
-            "WorkflowContext::wait_first_and_stop_others",
-            self.inner.wait_first_and_stop_others(members, until),
+            "WorkflowContext::first_of_named_members",
+            self.inner
+                .first_of_named_members(members, until, unfinished),
         )
     }
     /// Waits for the first member of a runtime-length list that comes, or for `until` (a `Duration` from now, or an
@@ -1877,7 +1887,7 @@ impl WorkflowContext {
         )
     }
     /// As `wait_first_list`, and stops the open steps and child runs among the members that did not come first, as
-    /// `wait_first_and_stop_others` does. At most 1,000 members are steps or child runs.
+    /// `Unfinished::Stop` does. At most 1,000 members are steps or child runs.
     pub fn wait_first_list_and_stop_others<M: AnyWaitMember>(
         &self,
         members: Vec<M>,
@@ -2090,5 +2100,17 @@ impl WorkflowContext {
             "WorkflowContext::move_to_version",
             self.inner.move_to_version(run, version, reason),
         )
+    }
+}
+
+impl UnfinishedWait<'_> {
+    /// Waits for one member, or for `until` (a `Duration` from now, or an instant).
+    pub fn wait<M: AnyWaitMember>(
+        &self,
+        member: M,
+        until: impl TimeBound,
+    ) -> BoundedWaitAnswer<M::Answer> {
+        self.runtime
+            .run("UnfinishedWait::wait", self.inner.wait(member, until))
     }
 }

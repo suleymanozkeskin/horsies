@@ -115,6 +115,11 @@ fn is_punct(token: Option<&TokenTree>, character: char) -> bool {
     matches!(token, Some(TokenTree::Punct(punct)) if punct.as_char() == character)
 }
 
+/// Whether the word `text` stands there.
+fn is_word(token: Option<&TokenTree>, text: &str) -> bool {
+    matches!(token, Some(TokenTree::Ident(word)) if word == text)
+}
+
 /// Whether `=>` stands at `at`.
 fn is_arrow(tokens: &[TokenTree], at: usize) -> bool {
     is_punct(tokens.get(at), '=') && is_punct(tokens.get(at + 1), '>')
@@ -199,7 +204,7 @@ fn read_timeout_arm(
     tokens: &[TokenTree],
     at: usize,
 ) -> Result<Option<(TimeoutArm, usize)>, CallRefused> {
-    if !matches!(tokens.get(at), Some(TokenTree::Ident(word)) if word == TIMEOUT) {
+    if !is_word(tokens.get(at), TIMEOUT) {
         return Ok(None);
     }
     let (binding, arrow) = match tokens.get(at + 1) {
@@ -233,7 +238,7 @@ fn read_member_arm(tokens: &[TokenTree], at: usize) -> Result<(MemberArm, usize)
             "an arm is `name = member => ..`; the last one is `timeout => ..`",
         );
     };
-    if name == "_" {
+    if is_word(tokens.get(at), "_") {
         return refused(name.span(), "`_` names no member: give the member a name");
     }
     if !is_punct(tokens.get(at + 1), '=') || is_arrow(tokens, at + 1) {
@@ -325,7 +330,7 @@ fn read_option(
     at: usize,
     name: &str,
 ) -> Result<Option<(Vec<TokenTree>, usize)>, CallRefused> {
-    if !matches!(tokens.get(at), Some(TokenTree::Ident(word)) if word == name) {
+    if !is_word(tokens.get(at), name) {
         return Ok(None);
     }
     let start = at + 2;
