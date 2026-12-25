@@ -234,7 +234,8 @@ struct OccupantCalls {
 
 impl OccupantCalls {
     /// One call: waits for its place, sends its frame, waits for its reply. A
-    /// call that does not fit a frame sends nothing.
+    /// call that does not fit a frame sends nothing. The wait for the reply ends
+    /// with the reply, which the parent gives to each call, or with the link.
     async fn call_inner(&self, call: WireCall) -> RelayOutcome {
         let Ok(place) = Arc::clone(&self.in_flight).acquire_owned().await else {
             return RelayOutcome::LinkEnded;
@@ -271,9 +272,9 @@ impl OccupantCalls {
 }
 
 impl Drop for OccupantCalls {
-    /// The attempt is gone, so it makes no further call. The parent gives no
-    /// reply for a run that ended: the calls that the body dropped leave the
-    /// table here.
+    /// The attempt is gone, so it makes no further call and nobody waits for a
+    /// reply: the calls that the body dropped leave the table here, and their
+    /// replies find no entry ([`ChildRelay::deliver`]).
     fn drop(&mut self) {
         self.relay
             .shared

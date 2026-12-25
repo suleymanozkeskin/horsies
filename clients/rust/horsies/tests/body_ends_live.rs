@@ -1223,7 +1223,7 @@ impl DurableFunction for WaitsForAStep {
     }
     async fn run(ctx: WorkflowContext, job: Job) -> Result<String, RunStop<NoError>> {
         let mut lines = lines_of_a_body_that_suspends(&job);
-        let step = ctx.run_step(ReturnsAtOnce::call(()));
+        let step = ctx.run_step(ReturnsAtOnce::step_call(()));
         let _output = lines.beside(step).await?;
         lines.end_by_the_code();
         Ok(returned())

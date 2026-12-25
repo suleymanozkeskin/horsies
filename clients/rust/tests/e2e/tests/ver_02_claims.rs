@@ -1698,7 +1698,7 @@ async fn unreadable_step_input(mode: Mode) {
                 if matches!(
                     &not_completed.reason,
                     DurableRunEndReason::FailedOutcomeReturned(returned) if matches!(
-                        &returned.cause,
+                        &*returned.cause,
                         ReturnedOutcome::FailedOutcome(cause) if cause.code == ReasonCode::StoredInputUnreadable
                     )
                 )

@@ -138,14 +138,14 @@ impl Graph for AccountFlow {
     fn build(g: &mut GraphBuilder, value: AccountIn) -> GraphEnd<Worked> {
         let resolved = g.task(
             "resolve",
-            Resolve::call(AccountIn {
+            Resolve::node_call(AccountIn {
                 account: value.account,
                 reference: value.reference,
             }),
         );
         let keyed = g.task_after(
             "work",
-            Work::call(resolved.value()),
+            Work::node_call(resolved.value()),
             AllOf::new().completed(&resolved),
         );
         g.end(&keyed, AllOf::new().completed(&keyed))

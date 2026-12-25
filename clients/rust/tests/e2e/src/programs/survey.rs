@@ -229,7 +229,7 @@ impl DurableFunction for ReportSites {
     async fn run(ctx: WorkflowContext, input: ReportIn) -> Result<Report, RunStop<NoError>> {
         let read_here = lineage(ctx.origin(), ctx.root_origin());
         let filed = ctx
-            .run_step(FileReport::call(ReportIn {
+            .run_step(FileReport::step_call(ReportIn {
                 survey_id: input.survey_id,
                 sites: input.sites,
                 read_by: with_reader(input.read_by, read_here),
@@ -275,7 +275,7 @@ impl Graph for VisitSites {
             .map(|site| {
                 g.task(
                     format!("visit_{site}"),
-                    VisitSite::call(SiteRef {
+                    VisitSite::node_call(SiteRef {
                         survey_id: survey_id.clone(),
                         site,
                     }),
@@ -285,7 +285,7 @@ impl Graph for VisitSites {
         let read_here = lineage(g.origin(), g.root_origin());
         let report = g.child_after(
             "report",
-            ReportSites::call(ReportIn {
+            ReportSites::child_call(ReportIn {
                 survey_id,
                 sites: input.report.into_inner(),
                 read_by: vec![read_here],
@@ -319,11 +319,11 @@ impl Graph for Survey {
             survey_id: input.survey_id.clone(),
             name: name.to_owned(),
         };
-        let north = g.task("north", ListSites::call(region("north")));
-        let south = g.task("south", ListSites::call(region("south")));
+        let north = g.task("north", ListSites::node_call(region("north")));
+        let south = g.task("south", ListSites::node_call(region("south")));
         let visits = g.child_after(
             "visits",
-            VisitSites::call(VisitsIn {
+            VisitSites::child_call(VisitsIn {
                 survey_id: input.survey_id.clone(),
                 visit: north.value(),
                 report: south.value(),

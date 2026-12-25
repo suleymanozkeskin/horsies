@@ -75,7 +75,7 @@ impl DurableFunction for FlowFails {
         DurableFunctionSpec::new(Execution::Shared, DAY).retention(Retention::days(1))
     }
     async fn run(ctx: WorkflowContext, input: String) -> Result<String, RunStop<NoError>> {
-        Ok(ctx.run_step(Fails::call(input)).await?)
+        Ok(ctx.run_step(Fails::step_call(input)).await?)
     }
 }
 
@@ -110,7 +110,7 @@ impl Graph for GraphFails {
         GraphSpec::new(Execution::Shared, DAY, "check".to_owned()).retention(Retention::days(1))
     }
     fn build(g: &mut GraphBuilder, input: String) -> GraphEnd<String> {
-        let node = g.task("node", Fails::call(input));
+        let node = g.task("node", Fails::node_call(input));
         g.end(&node, AllOf::new().completed(&node))
     }
 }
