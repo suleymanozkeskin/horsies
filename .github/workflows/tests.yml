@@ -596,12 +596,11 @@ jobs:
           --out core/baseline/0002_row_rules.sql
           --check
 
-      - name: Check the workspace
-        run: cargo check --workspace --all-targets
-
       # Clippy on every crate of the workspace and every target, with the core
       # features that change its code (none, web, web and the metrics endpoint);
-      # a finding fails the job. The lint levels: [workspace.lints] of Cargo.toml.
+      # a finding fails the job. It reports each compile error too, so no `cargo
+      # check` of the workspace runs before it. The lint levels: [workspace.lints]
+      # of Cargo.toml.
       - name: Lint the workspace with clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
