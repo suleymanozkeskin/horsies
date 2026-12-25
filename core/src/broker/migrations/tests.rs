@@ -1375,7 +1375,7 @@ const BOUND_SEARCH_PATH: &str = "search_path=horsies, pg_temp";
 
 /// The row rule functions of `0002_row_rules.sql`, one for each table of
 /// `0001_schema.sql` that has a CHECK.
-const ROW_RULE_FUNCTIONS: usize = 57;
+const ROW_RULE_FUNCTIONS: usize = 58;
 
 /// Whether `name` is a row rule function: a statement calls it once per
 /// written row, and its body names no object of the schema, so it binds no
