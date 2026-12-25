@@ -9,8 +9,8 @@ use chrono::{DateTime, Utc};
 use horsies_core::operations::commands::types::VersionNumber;
 use horsies_core::operations::commands::{
     ChangeSchedule, CreateSchedule, FireSchedule, FiredRunTarget, ListScheduleFires, PauseSchedule,
-    ReadScheduleState, RemoveSchedule, ResumeSchedule, ScheduleFireEntryKind, ScheduleFired,
-    ScheduleRefusalCause,
+    ReadScheduleState, RemoveSchedule, ResumeSchedule, ScheduleCreateAnswer, ScheduleFireEntryKind,
+    ScheduleFired, ScheduleRefusalCause,
 };
 use horsies_core::operations::ops::public_runs::PublicRunSummary;
 use horsies_core::operations::ops::{
@@ -164,10 +164,16 @@ pub(crate) async fn schedule_create(
         }
     };
     match shared.link.run::<CreateSchedule>(request).await {
-        Ok(created) => ScheduleCreateOutcome::ScheduleCreated {
+        Ok(ScheduleCreateAnswer::Created(created)) => ScheduleCreateOutcome::ScheduleCreated {
             name: entry.name,
             first_fire_at: created.first_fire_at,
         },
+        Ok(ScheduleCreateAnswer::AlreadyCreated { next_fire_at }) => {
+            ScheduleCreateOutcome::ScheduleAlreadyCreated {
+                name: entry.name,
+                next_fire_at,
+            }
+        }
         Err(refusal) => create_result(refusal),
     }
 }
@@ -181,16 +187,15 @@ fn create_result(refusal: horsies_core::refusal::Refusal) -> ScheduleCreateOutco
 fn create_result_of(any: AnyRefusal) -> ScheduleCreateOutcome {
     match any.form() {
         RefusalForm::ScheduleNameTaken => ScheduleCreateOutcome::ScheduleNameTaken,
-        RefusalForm::LostReplyRepeatable { reply, .. } => {
-            ScheduleCreateOutcome::MaybeScheduleCreated(MaybeScheduleCreated {
-                reason: reply.reading_the_state("schedules.create"),
-            })
+        RefusalForm::LostReplyReadsTheState(reply) => {
+            ScheduleCreateOutcome::MaybeScheduleCreated(MaybeScheduleCreated { reason: reply })
         }
-        RefusalForm::LostReplySameCall(_) => crate::link::defect(
-            "schedules.create".to_owned(),
-            "expected a lost reply with retry SAME_CALL_READS_THE_STATE, got SAME_CALL_AGAIN"
-                .to_owned(),
-        ),
+        RefusalForm::LostReplyRepeatable { reply, .. } => {
+            crate::commands::another_repair("schedules.create", reply.retry())
+        }
+        RefusalForm::LostReplySameCall(reply) => {
+            crate::commands::another_repair("schedules.create", reply.retry())
+        }
         other @ (RefusalForm::KeyConflict { .. }
         | RefusalForm::CoreOnly(_)
         | RefusalForm::Reason(_)) => {
@@ -373,14 +378,15 @@ fn fire_failure(refusal: horsies_core::refusal::Refusal) -> FireOutcome {
 
 fn fire_failure_of(any: AnyRefusal) -> FireOutcome {
     match any.form() {
-        RefusalForm::LostReplyRepeatable { reply, .. } => FireOutcome::MaybeFired(MaybeFired {
-            reason: reply.reading_the_state("schedules.fire"),
-        }),
-        RefusalForm::LostReplySameCall(_) => crate::link::defect(
-            "schedules.fire".to_owned(),
-            "expected a lost reply with retry SAME_CALL_READS_THE_STATE, got SAME_CALL_AGAIN"
-                .to_owned(),
-        ),
+        RefusalForm::LostReplyReadsTheState(reply) => {
+            FireOutcome::MaybeFired(MaybeFired { reason: reply })
+        }
+        RefusalForm::LostReplyRepeatable { reply, .. } => {
+            crate::commands::another_repair("schedules.fire", reply.retry())
+        }
+        RefusalForm::LostReplySameCall(reply) => {
+            crate::commands::another_repair("schedules.fire", reply.retry())
+        }
         other @ (RefusalForm::KeyConflict { .. }
         | RefusalForm::ScheduleNameTaken
         | RefusalForm::CoreOnly(_)
@@ -870,6 +876,14 @@ pub(crate) async fn feed_register(
     }
 }
 
+/// The defect of a lost feed write whose repair is not the same call.
+fn not_the_same_call(subject: &str, retry: RetryCondition) -> ! {
+    crate::link::defect(
+        subject.to_owned(),
+        format!("expected a lost reply with retry SAME_CALL_AGAIN, got {retry:?}"),
+    )
+}
+
 /// THE PLACE of `MaybeReaderRegistered`: the core refusal of a feed register as the outcome of `register`.
 fn register_failure(refusal: horsies_core::refusal::Refusal) -> RegisterOutcome {
     register_failure_of(any_refusal(refusal))
@@ -880,13 +894,12 @@ fn register_failure_of(any: AnyRefusal) -> RegisterOutcome {
         RefusalForm::LostReplySameCall(reply) => {
             RegisterOutcome::MaybeReaderRegistered(MaybeReaderRegistered { reason: reply })
         }
-        RefusalForm::LostReplyRepeatable { reply, .. } => crate::link::defect(
-            "feed.register".to_owned(),
-            format!(
-                "expected a lost reply with retry SAME_CALL_AGAIN, got {:?}",
-                reply.retry()
-            ),
-        ),
+        RefusalForm::LostReplyRepeatable { reply, .. } => {
+            not_the_same_call("feed.register", reply.retry())
+        }
+        RefusalForm::LostReplyReadsTheState(reply) => {
+            not_the_same_call("feed.register", reply.retry())
+        }
         other @ (RefusalForm::KeyConflict { .. }
         | RefusalForm::ScheduleNameTaken
         | RefusalForm::CoreOnly(_)
@@ -924,13 +937,12 @@ fn unregister_failure_of(any: AnyRefusal) -> UnregisterOutcome {
         RefusalForm::LostReplySameCall(reply) => {
             UnregisterOutcome::MaybeReaderRemoved(MaybeReaderRemoved { reason: reply })
         }
-        RefusalForm::LostReplyRepeatable { reply, .. } => crate::link::defect(
-            "feed.unregister".to_owned(),
-            format!(
-                "expected a lost reply with retry SAME_CALL_AGAIN, got {:?}",
-                reply.retry()
-            ),
-        ),
+        RefusalForm::LostReplyRepeatable { reply, .. } => {
+            not_the_same_call("feed.unregister", reply.retry())
+        }
+        RefusalForm::LostReplyReadsTheState(reply) => {
+            not_the_same_call("feed.unregister", reply.retry())
+        }
         other @ (RefusalForm::KeyConflict { .. }
         | RefusalForm::ScheduleNameTaken
         | RefusalForm::CoreOnly(_)
@@ -994,13 +1006,10 @@ fn feed_read_failure_of(any: AnyRefusal) -> FeedReadOutcome {
         RefusalForm::LostReplySameCall(reply) => {
             FeedReadOutcome::MaybeAcknowledged(MaybeAcknowledged { reason: reply })
         }
-        RefusalForm::LostReplyRepeatable { reply, .. } => crate::link::defect(
-            "feed.read".to_owned(),
-            format!(
-                "expected a lost reply with retry SAME_CALL_AGAIN, got {:?}",
-                reply.retry()
-            ),
-        ),
+        RefusalForm::LostReplyRepeatable { reply, .. } => {
+            not_the_same_call("feed.read", reply.retry())
+        }
+        RefusalForm::LostReplyReadsTheState(reply) => not_the_same_call("feed.read", reply.retry()),
         other @ (RefusalForm::KeyConflict { .. }
         | RefusalForm::ScheduleNameTaken
         | RefusalForm::CoreOnly(_)
@@ -1586,6 +1595,14 @@ mod lost_reply_reason_tests {
         )
     }
 
+    fn lost_reads_the_state(call: CoreCallName) -> AnyRefusal {
+        let subject = RefusalSubject {
+            call,
+            target: SubjectTarget::NoTarget,
+        };
+        any_refusal_parts(RefusalKind::OutcomeUnknownReadsTheState, &subject, "lost")
+    }
+
     fn lost_call_again(call: CoreCallName) -> AnyRefusal {
         let subject = RefusalSubject {
             call,
@@ -1609,10 +1626,7 @@ mod lost_reply_reason_tests {
 
     #[test]
     fn schedule_and_feed_lost_replies_match_core_and_reject_mismatches() {
-        match create_result_of(lost_repeat(
-            CoreCallName::CreateSchedule,
-            LostCallKeying::ReadsTheState,
-        )) {
+        match create_result_of(lost_reads_the_state(CoreCallName::CreateSchedule)) {
             ScheduleCreateOutcome::MaybeScheduleCreated(maybe) => {
                 assert_eq!(maybe.reason.retry(), RetryCondition::SameCallReadsTheState);
             }
@@ -1628,10 +1642,7 @@ mod lost_reply_reason_tests {
             ));
         });
 
-        match fire_failure_of(lost_repeat(
-            CoreCallName::FireSchedule,
-            LostCallKeying::ReadsTheState,
-        )) {
+        match fire_failure_of(lost_reads_the_state(CoreCallName::FireSchedule)) {
             FireOutcome::MaybeFired(maybe) => {
                 assert_eq!(maybe.reason.retry(), RetryCondition::SameCallReadsTheState);
             }

@@ -167,7 +167,7 @@ function inTransaction(body: (tx: any) => Promise<unknown>, database?: string): 
 }
 
 /** The calls that a transaction on the horsies database writes (`tx.now`); every other call is in `tx.afterCommit`. */
-const WRITTEN_CALL = /^(?:send|send_batch|rerun\.task|rerun\.workflow)(?: \(|$)/u;
+const WRITTEN_CALL = /^(?:send|send_batch|start|start_batch|rerun\.task|rerun\.workflow)(?: \(|$)/u;
 
 /** Each call in a caller transaction on the horsies database, and in one on an app database. `calls`: the object of the
  * transaction that has the call. The spec has one rerun for each kind of run in the first transaction, and one for both
