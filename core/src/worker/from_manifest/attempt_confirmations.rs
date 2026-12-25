@@ -230,17 +230,23 @@ fn left_by_begin(
                 %error,
                 "the begin of the fresh-process confirmation failed ({error})"
             );
-            match error {
-                ConfirmationBeginError::Refused { waited, .. } => BeginLeft::ClaimHeld {
-                    due: due_after_a_failure(waited),
-                    reason: ClaimReleaseReason::DatabaseRefused,
-                },
-                ConfirmationBeginError::HeldPastSelfStop { .. }
-                | ConfirmationBeginError::NotHeld { .. }
-                | ConfirmationBeginError::StoppedEndNotMade { .. } => {
-                    BeginLeft::Settled(Settlement::LeftToRecovery)
-                }
-            }
+            left_by_failed_begin(&error)
+        }
+    }
+}
+
+/// What the failed begin `error` leaves. A refused begin wrote nothing, so the
+/// worker still holds the claim. Pure.
+fn left_by_failed_begin(error: &ConfirmationBeginError) -> BeginLeft {
+    match error {
+        ConfirmationBeginError::Refused { waited, .. } => BeginLeft::ClaimHeld {
+            due: due_after_a_failure(*waited),
+            reason: ClaimReleaseReason::DatabaseRefused,
+        },
+        ConfirmationBeginError::HeldPastSelfStop { .. }
+        | ConfirmationBeginError::NotHeld { .. }
+        | ConfirmationBeginError::StoppedEndNotMade { .. } => {
+            BeginLeft::Settled(Settlement::LeftToRecovery)
         }
     }
 }
