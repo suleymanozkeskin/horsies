@@ -396,7 +396,9 @@ pub enum ValueAboveLimit {
     /// The write reads the limit that the cluster registered, and refuses the
     /// value only above that one. A worker that declares a lower limit than a
     /// newer registration so refuses no value that the cluster takes. A write
-    /// with no value above its limit reads nothing.
+    /// with no value above its limit reads nothing: a worker that declares a
+    /// higher limit than a newer registration keeps its own limit until it
+    /// stops, because a read for each end costs more than that window.
     JudgedByTheRegisteredLimit,
 }
 
