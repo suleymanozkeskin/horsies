@@ -108,11 +108,11 @@ async def render_report(attempt: AsyncAttempt, input: ChargeInput) -> TaskResult
   A cancel, the timeout and a drain first give a stop request (`attempt.stop_request()`), and the body runs on. When it has not ended `cancel_grace` after a cancel or the timeout, `asyncio.CancelledError` is raised at its current `await`.
 - An async attempt ends when its body and the asyncio tasks that it started have ended. After the return of the body, horsies waits up to `cancel_grace` for them, then cancels them and replaces the child process.
   Await them. Open a connection pool in `ChildProcessStart`, not in a body on its first use: the pool keeps tasks of its own. For work that goes on after the attempt, use `attempt.app.send(...)`.
-- No call waits for a stop request. A body that sleeps (a `Retry-After`) sleeps in short parts and reads `attempt.stop_request()` between them. At a drain no grace runs: the worker waits for the body up to `shutdown_wait_limit`.
+- An `async def` body waits for a stop request with `await attempt.wait_stop_request()`. To sleep (a `Retry-After`) and wake at a stop: `await asyncio.wait_for(attempt.wait_stop_request(), seconds)`, where `TimeoutError` means that no stop came. horsies cancels a wait that is open when the body returns. A `def` body sleeps in short parts and reads `attempt.stop_request()` between them. At a drain no grace runs: the worker waits for the body up to `shutdown_wait_limit`.
 - Shared thread: a `def` body cannot be cancelled in place. It takes no `cancel_grace` (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`).
 - An attempt over its `timeout` ends with `TASK_TIMEOUT`, or with `TASK_STUCK` when the body does not stop and horsies kills its child process.
 - Isolated: the process is the boundary. `cancel_grace` after a cancel it is killed (`KILL_AFTER_GRACE`, the default),
-  or it is left to the body (`LEAVE_TO_BODY`): the body checks `attempt.stop_request()` in its loop. `check` lists a body that never does (`STOP_REQUEST_NOT_READ`, a finding). Its timeout is a stop request too: a body that goes on is killed after `cancel_grace` (5 s with `LEAVE_TO_BODY`).
+  or it is left to the body (`LEAVE_TO_BODY`): the body checks `attempt.stop_request()` in its loop, or waits with `attempt.wait_stop_request()`. `check` lists a body that never does (`STOP_REQUEST_NOT_READ`, a finding). Its timeout is a stop request too: a body that goes on is killed after `cancel_grace` (5 s with `LEAVE_TO_BODY`).
 - Every `async def` body awaits the asyncio tasks and the `asyncio.to_thread` calls that it starts. The attempt ends only after they have ended.
   An isolated run that leaves such work costs its child process.
 - A shared child that dies without a known culprit: each attempt that ran in it ends with `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`.
@@ -137,7 +137,7 @@ FLAKY_NETWORK = Retry.exponential(
 STEADY = Retry.fixed(max_attempts=3, delay=timedelta(seconds=5), on=(CardDeclined,))
 ```
 
-- `max_attempts` counts every attempt (2 to 32,767). The delay before attempt `n` is `min(base * 2^(n-2), max_delay)`, moved by up to `jitter_pct` percent.
+- `max_attempts` counts every attempt (2 to 32,767). The delay before attempt `n` is `min(base * 2^(n-2), max_delay)`, moved by up to `jitter_pct` percent. The delay never exceeds `max_delay`, with its jitter too.
 - `on` lists declared errors of this task and built-in codes. `PROCESS_LOSS_CODES` are the codes of a lost process that the attempt did not cause. `TIMEOUT_CODES` are `TASK_TIMEOUT` and `TASK_STUCK`: a body that does not stop after its timeout ends with the second one, so write `on=(*TIMEOUT_CODES,)` to retry after every timeout.
 - `UNHANDLED_FAILED_OUTCOME` and `FAILED_OUTCOME_RETURNED` retry only when listed. `UNHANDLED_MAYBE_OUTCOME` never retries: `create` refuses a policy that names it.
   `create` also refuses `STORED_INPUT_UNREADABLE`, `TASK_RUN_RECORD_UNREADABLE`, `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED` and `SIGNAL_WAIT_TIMED_OUT`.
@@ -191,6 +191,7 @@ The first argument of a body is the attempt. It is `AsyncAttempt` for `async def
 | `attempt.output` | Live output chunks (`await attempt.output.write(b'...')`, 1 to 65,536 bytes each). |
 | `attempt.publish(value_decl, value)` | Publish a named value that readers see (see below). |
 | `attempt.stop_request()` | `StopRequested` or `NoStopRequest`. |
+| `await attempt.wait_stop_request()` | Waits for a stop request and gives its `StopRequested` (`async def` only). |
 
 A body that sees a stop request returns the `StopRequested` that it got. A cancel ends the run `Cancelled`.
 A drain (`WORKER_DRAINING`) releases the attempt with no failure and no retry.

@@ -443,7 +443,8 @@ impl<E: HorsiesError> Retry<E> {
             on_built_in: Vec::new(),
         }
     }
-    /// Symmetric jitter (`±pct%`, 0 to 100) on the delays. No call: no jitter.
+    /// Symmetric jitter (`±pct%`, 0 to 100) on the delays. A delay of `exponential` is never above its `max_delay`,
+    /// with its jitter too. No call: no jitter.
     pub fn jitter_pct(mut self, pct: u32) -> Retry<E> {
         match &mut self.policy {
             RetryPolicy::Fixed { jitter_pct, .. } | RetryPolicy::Exponential { jitter_pct, .. } => {
@@ -1282,11 +1283,11 @@ impl BodyFacts {
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StopRequestUse {
-    /// The body calls `stop_request`.
+    /// The body calls `stop_request` or `wait_stop_request`.
     Read,
-    /// The body does not call `stop_request`, and gives its attempt to code that the scan does not read.
+    /// The body calls neither, and gives its attempt to code that the scan does not read.
     AttemptPassedOn,
-    /// The body does not call `stop_request`, and keeps its attempt.
+    /// The body calls neither, and keeps its attempt.
     NotRead,
 }
 

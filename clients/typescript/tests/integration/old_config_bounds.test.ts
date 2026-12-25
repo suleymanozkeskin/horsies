@@ -97,7 +97,8 @@ const BOUNDS: readonly Bound[] = [
   { field: "workflows.wakeUpTimeSlice seconds", make: (v) => worker({ workflows: { wakeUpCrashLimit: 3, wakeUpTimeSlice: seconds(v), wakeUpTimeLimit: seconds(3600) } }), accepted: [1, 600], refused: [0, 601] },
   { field: "workflows.linger seconds", make: (v) => worker({ workflows: { wakeUpCrashLimit: 3, linger: seconds(v) } }), accepted: [0, 20], refused: [61] },
   { field: "scheduler.checkInterval seconds", make: (v) => ({ database: { url: URL }, scheduler: { checkInterval: seconds(v) } }) as Config, accepted: [1, 60], refused: [0, 61] },
-  { field: "telemetry.metricsPort", make: (v) => ({ database: { url: URL }, telemetry: { metricsPort: v } }) as Config, accepted: [1, 65_535], refused: [0, 65_536] },
+  { field: "telemetry.metrics.port", make: (v) => ({ database: { url: URL }, telemetry: { metrics: { port: v } } }) as Config, accepted: [1, 65_535], refused: [0, 65_536] },
+  { field: "telemetry.metrics.host bytes", make: (v) => ({ database: { url: URL }, telemetry: { metrics: { port: 9100, host: "h".repeat(v) } } }) as Config, accepted: [1, 253], refused: [0, 254] },
   { field: "relay POLL every milliseconds", make: (v) => ({ database: { url: URL }, appDatabases: [{ name: "app", url: URL, relayWake: { kind: "POLL", every: milliseconds(v) } }] }) as Config, accepted: [100, 5000], refused: [99, 0] },
 ];
 

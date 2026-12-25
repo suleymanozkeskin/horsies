@@ -167,6 +167,15 @@ jobs:
         working-directory: clients/python
         run: uv run --no-sync python -m tests.docs_examples.check
 
+      # A unit test runs the generators of the specification, and those of the
+      # Rust files format their text with the pinned rustfmt. rustup is
+      # preinstalled on the runner; with no argument it installs the toolchain
+      # and components that rust-toolchain.toml names.
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustfmt --version
+
       - name: Run unit tests
         run: uv run --no-sync pytest clients/python/tests/unit/ -v --tb=short
 
@@ -175,6 +184,15 @@ jobs:
       # written for.
       - name: Run the unit tests of the cross-client harnesses
         run: .github/scripts/crossclient-unit.sh
+
+      # Also: every entry of ci/revert-checks.toml names a file that exists and
+      # a text that stands in it once. A change of that code makes it stale.
+      - name: Run the tests of the CI scripts
+        run: >-
+          uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . -v --tb=short
+          .github/scripts/test_revert_checks_apply.py
+          .github/scripts/test_group_verify.py
+          ci/test_select_tests.py
 
       - name: Cancel the run, because this job is red
         if: ${{ failure() && !inputs.report_every_job }}

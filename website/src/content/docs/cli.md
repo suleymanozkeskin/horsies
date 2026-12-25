@@ -21,7 +21,7 @@ The package installs one command, `horsies`. It has five commands and the flag `
 
 The exit codes of all commands are in [one table](#exit-codes).
 
-The commands of 0.8 `scheduler`, `web`, `metrics` and `upgrade`, and the flags `--profile` and `--log-level`, do not exist. A scheduler runs inside the worker. The web UI is an ASGI app that you mount (see [Web UI Mount](/horsies/monitoring/web-ui-mount/)). Metrics come from `Telemetry(metrics_port=...)`.
+The commands of 0.8 `scheduler`, `web`, `metrics` and `upgrade`, and the flags `--profile` and `--log-level`, do not exist. A scheduler runs inside the worker. The web UI is an ASGI app that you mount (see [Web UI Mount](/horsies/monitoring/web-ui-mount/)). Metrics come from `Telemetry(metrics=MetricsEndpoint(port=...))`.
 
 ## The App Locator
 
@@ -46,7 +46,7 @@ A number has one meaning, whichever command gives it. A supervisor or a CI job c
 | 6 | The import of the app failed. | `worker`, `check`, `installation reset` |
 | 7 | The check listed findings only. | `check` |
 | 8 | The check listed at least one problem. | `check` |
-| 64 | The arguments are wrong, or the command does not take the object of the locator. | all |
+| 64 | The arguments are wrong (all commands), or `check` or `installation reset` does not take the object of the locator. | all |
 | 70 | A defect ended the command. The traceback is on stderr. | `worker`, `check` |
 
 - `check` never exits with 1. Python itself exits with 1 after an error that nobody caught, so a CI job that accepts findings (7) does not accept such a crash.
@@ -224,7 +224,7 @@ After an unknown outcome, read the stored id. An id other than `--current` means
 | `SIGTERM` | A graceful stop. The cause is `STOP_SIGNAL`. |
 | `SIGINT` | A graceful stop. The cause is `STOP_SIGNAL`. |
 
-`horsies check` and `horsies installation reset` run to the end.
+`horsies check` and `horsies installation reset` handle no signal: a signal ends them.
 
 ## Module Entry
 

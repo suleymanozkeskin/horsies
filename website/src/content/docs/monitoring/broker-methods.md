@@ -10,7 +10,7 @@ tags: [monitoring, queues, run limits, feed, operator commands]
 
 Three parts of the app serve operators and monitors: `app.queues`, `app.limits` and `app.feed`. The program of [Health Reads](/horsies/monitoring/health-reads/) (`tasks.py` and `app.py`) declares the queue `reports` and the run limit `exports` that this page uses.
 
-A command takes a `reason` of up to 1,024 bytes. A reason with the character U+0000 is refused with `TEXT_FORM_MALFORMED`. A command whose reply was lost gives a `Maybe...` outcome with `retry` set to `SAME_CALL_READS_THE_STATE`: the same command again is safe, and its answer says which state it found. `app.repeat` does not take it. For example, a second `pause` answers `AlreadyInTargetState`. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again).
+A command takes a `reason` of 1 to 1,024 bytes. An empty or a longer reason is refused with `TEXT_SIZE_OUT_OF_RANGE`, and a reason with the character U+0000 with `TEXT_HAS_NUL`. A command whose reply was lost gives a `Maybe...` outcome with `retry` set to `SAME_CALL_READS_THE_STATE`: the same command again is safe, and its answer says which state it found. `app.repeat` does not take it. For example, a second `pause` answers `AlreadyInTargetState`. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again).
 
 ## Queues
 
