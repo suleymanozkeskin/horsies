@@ -3,8 +3,8 @@
 //!
 //! Each closed code type is emitted as an `as const` object from member name
 //! to wire value plus the literal union type of the same name (compatible with
-//! `erasableSyntaxOnly` and `isolatedDeclarations`). `PROCESS_LOSS_CODES` and
-//! `CALL_FIELDS` (rendered with `ClientFamily::TypeScript`) are exported as
+//! `erasableSyntaxOnly` and `isolatedDeclarations`). `PROCESS_LOSS_CODES`,
+//! `TIMEOUT_CODES` and `CALL_FIELDS` (rendered with `ClientFamily::TypeScript`) are exported as
 //! frozen readonly arrays.
 
 use std::collections::BTreeSet;
@@ -14,6 +14,7 @@ use horsies_core::catalog::{
     DeployCode, InvalidCallCode, LimitPlace, QuarantineReason, RetryCondition, RunEndKind,
     SeatEndCode, TaskRunStateCode, TransientCode, WakeUpEndCode, WorkflowCommand,
     WorkflowFailureCause, WorkflowRunStateCode, WorkflowStateChangeCause, PROCESS_LOSS_CODES,
+    TIMEOUT_CODES,
 };
 use horsies_core::check::CheckProblemCode;
 use horsies_core::client::ClientFamily;
@@ -230,12 +231,13 @@ fn weekday_texts() -> [&'static str; 7] {
 /// Render the full text of `catalog.ts`. Pure.
 pub fn render_catalog_module() -> String {
     let specs = all_catalog_specs();
-    let mut sections = Vec::with_capacity(specs.len() * 2 + 2);
+    let mut sections = Vec::with_capacity(specs.len() * 2 + 3);
     for spec in &specs {
         sections.push(render_catalog_object(spec));
         sections.push(render_catalog_type(spec));
     }
-    sections.push(render_process_loss_codes());
+    sections.push(render_code_set("PROCESS_LOSS_CODES", &PROCESS_LOSS_CODES));
+    sections.push(render_code_set("TIMEOUT_CODES", &TIMEOUT_CODES));
     sections.push(render_call_fields());
     module_text(&sections)
 }
@@ -263,11 +265,10 @@ fn render_catalog_type(spec: &CatalogSpec) -> String {
     format!("export type {name} = (typeof {name})[keyof typeof {name}];")
 }
 
-fn render_process_loss_codes() -> String {
-    let mut text = String::from(
-        "export const PROCESS_LOSS_CODES: ReadonlyArray<BuiltInCode> = Object.freeze([\n",
-    );
-    for code in PROCESS_LOSS_CODES {
+/// The frozen list `name` of the built-in codes `codes`. Pure.
+fn render_code_set(name: &str, codes: &[BuiltInCode]) -> String {
+    let mut text = format!("export const {name}: ReadonlyArray<BuiltInCode> = Object.freeze([\n");
+    for code in codes {
         text.push_str(&format!("  BuiltInCode.{},\n", code.as_str()));
     }
     text.push_str("]);");
@@ -335,6 +336,9 @@ mod tests {
             );
         }
         assert!(rendered.contains("export const PROCESS_LOSS_CODES: ReadonlyArray<BuiltInCode>"));
+        assert!(rendered.contains(
+            "export const TIMEOUT_CODES: ReadonlyArray<BuiltInCode> = Object.freeze([\n  BuiltInCode.TASK_TIMEOUT,\n  BuiltInCode.TASK_STUCK,\n]);"
+        ));
         assert!(rendered.contains("export const CALL_FIELDS = [\n"));
         assert!(rendered.contains("\"maxWait\""));
         assert!(rendered.contains("\"key.keep\""));
