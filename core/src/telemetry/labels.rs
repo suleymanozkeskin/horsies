@@ -518,7 +518,7 @@ impl LabelValue for MetricId {
 closed_label! {
     /// Why the worker released or dropped a claimed task before it ran (the
     /// `reason` label of `horsies.task.claims.released`).
-    ClaimReleaseReason, 7 {
+    ClaimReleaseReason, 8 {
         PoolStopping => "pool_stopping",
         PoolFailed => "pool_failed",
         QueueFull => "queue_full",
@@ -526,6 +526,7 @@ closed_label! {
         RunnerBeatsFailedClosed => "runner_beats_failed_closed",
         SourceStateConflict => "source_state_conflict",
         TaskAbsent => "task_absent",
+        NoBody => "no_body",
     }
 }
 

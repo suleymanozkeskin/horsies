@@ -146,6 +146,7 @@ async fn claim_pass_begins_hosted_tasks_and_releases_unhosted_bodies() {
 
     assert_eq!(out.claimed_count, 2);
     assert_eq!(out.missing_body_task_name_ids, vec![capped_task_name_id]);
+    assert_eq!(out.released_without_body, 1);
     assert_eq!(out.ready_to_dispatch.len(), 1);
     assert_eq!(out.ready_to_dispatch[0].task_run_id, hosted_id);
     assert_eq!(

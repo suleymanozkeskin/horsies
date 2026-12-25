@@ -967,6 +967,9 @@ impl WorkerCoordinator {
         for dropped in &pass.dropped_claims {
             self.note_dropped_claim(dropped);
         }
+        self.held_ends
+            .telemetry()
+            .released_without_body(pass.released_without_body);
         if !pass.missing_body_task_name_ids.is_empty() || !pass.tasks_without_seat.is_empty() {
             let now = TokioInstant::now();
             let mut skips = self

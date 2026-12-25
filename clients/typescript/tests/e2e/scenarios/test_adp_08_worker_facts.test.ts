@@ -68,7 +68,7 @@ describe("the facts of a live worker", () => {
     });
   }, 180_000);
 
-  test("adp_08_a_worker_without_the_body_of_a_task_reports_it_in_its_snapshot_and_in_the_health_checks", async () => {
+  test("adp_08_a_worker_without_the_body_of_a_task_reports_it_and_the_run_waits_for_a_worker_that_has_the_body", async () => {
     await harness.withScenario("adp08_without_body", async ({ url, workers }) => {
       await harness.openApp(definitionsOf("full"), url, async (app) => {
         // The first worker registers every task, then stops.
@@ -94,6 +94,14 @@ describe("the facts of a live worker", () => {
 
         // The run is released, not failed: it waits for a worker that has the body.
         assert.ok(state.kind === "FOUND" && state.value.state.kind === "OPEN", JSON.stringify(state));
+        // A worker with the body joins, and the worker without it goes on: the run ends with its first attempt.
+        workers.start("worker_facts_full:shared_async", { name: "w3" });
+        const ended = await app.wait(run, { maxWait: H.Duration.seconds(60) });
+
+        assert.equal(ended.kind, "COMPLETED", JSON.stringify(ended));
+        const attempts = await app.attempts(run);
+
+        assert.ok(attempts.kind === "FOUND" && attempts.value.length === 1, JSON.stringify(attempts));
       });
     });
   }, 240_000);

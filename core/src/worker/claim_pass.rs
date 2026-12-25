@@ -549,6 +549,9 @@ pub struct ClaimPassOutcome {
     pub stopped_before_launch: Vec<PreparedBegunAttempt>,
     /// Distinct `task_name_id`s released because this worker has no body for them.
     pub missing_body_task_name_ids: Vec<i32>,
+    /// The claims released because this worker has no body for their task: one
+    /// for each release that the database confirmed.
+    pub released_without_body: usize,
     /// The tasks whose claims were released because no seat of this worker runs
     /// their body for the claimed route, each once.
     pub tasks_without_seat: Vec<TaskWithoutSeat>,
@@ -782,10 +785,12 @@ impl ClaimPass<'_> {
                 }
                 Hosting::NoSeat { declared } => {
                     outcome.note_without_seat(&claim.claimed, declared);
-                    self.release_later(claim, outcome).await;
+                    let _ = self.release_later(claim, outcome).await;
                 }
                 Hosting::NoBody => {
-                    self.release_later(claim, outcome).await;
+                    if self.release_later(claim, outcome).await {
+                        outcome.released_without_body += 1;
+                    }
                     if missing_body_seen.insert(task_name_id) {
                         outcome.missing_body_task_name_ids.push(task_name_id);
                     }
@@ -833,8 +838,9 @@ impl ClaimPass<'_> {
     }
 
     /// Releases `claim`, which the pass does not begin, due after the release
-    /// delay ([`Self::settle_release`]).
-    async fn release_later(&self, claim: ClaimInPass, outcome: &mut ClaimPassOutcome) {
+    /// delay ([`Self::settle_release`]). Gives whether the database confirmed
+    /// the release: a failed one is sent again, and a lost claim has none.
+    async fn release_later(&self, claim: ClaimInPass, outcome: &mut ClaimPassOutcome) -> bool {
         let sent = Instant::now();
         let released = release_attempt(
             self.pool,
@@ -846,7 +852,9 @@ impl ClaimPass<'_> {
             self.drain,
         )
         .await;
+        let confirmed = matches!(released, Ok(ReleaseAttemptOutcome::Released));
         Self::settle_release(claim, released, sent.elapsed(), outcome);
+        confirmed
     }
 
     /// Settles `claim` by `released`, what its release came to after `waited`,
@@ -1095,7 +1103,7 @@ impl ClaimPass<'_> {
                     "ValueCodec refused input before begin ({err}); releasing claim unstarted"
                 );
                 outcome.codec_refused_task_run_ids.push(claimed.task_run_id);
-                self.release_later(claim, outcome).await;
+                let _ = self.release_later(claim, outcome).await;
                 return None;
             }
             Ok(ClaimedInput::NoStoredForm(cause)) => {
@@ -1152,7 +1160,7 @@ impl ClaimPass<'_> {
                     read,
                     decoded_input,
                 };
-                self.release_later(unserved.into_claim(), outcome).await;
+                let _ = self.release_later(unserved.into_claim(), outcome).await;
                 outcome.reconciled_without_dispatch += 1;
                 None
             }
