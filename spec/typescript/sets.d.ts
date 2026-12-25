@@ -4,16 +4,17 @@
 // `horsies`.
 
 import type {
-  ApplyRefused, ApplyRefusedFaults, BatchItemKeyConflict, BatchItemRefused, BatchItemRunLimitFull, BatchSent,
-  BatchSentOnCommit, BatchStarted, CallNotCommitted, CallNotCommittedYet, CallNotYetApplied, CallerTransactionFailed,
-  DeployError, HeldRerun, HeldRerunKeyed, HeldSend, HeldSendBatch, HeldSendBatchKeyed, HeldSendKeyed, HeldStart,
-  HeldStartBatch, HeldStartBatchKeyed, HeldStartKeyed, IdRangeClosed, InvalidCall, KeyConflict, MaybeBatchSent,
-  MaybeBatchStarted, MaybeRerun, MaybeSent, MaybeSignaled, MaybeSignaledOrStarted, MaybeStarted, NotRead, NotRerun,
-  NotSent, NotSignaled, NotSignaledOrStarted, NotStarted, OutcomeUnknowable, Rerun, RerunHeld, RerunOnCommit,
-  RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunDroppedByRetention, RunLimitFull,
-  RunNotFound, RunOfAnotherDefinition, SendBatchHeld, SendHeld, Sent, SentOnCommit, SignalHeld, SignalOrStartHeld,
-  SignalSent, Signaled, SignaledOpenRun, StartBatchHeld, StartHeld, Started, StartedWithSignal, TargetNotReadable,
-  TransientError, ValueErased,
+  AlreadyRerun, AlreadySent, AlreadyStarted, ApplyRefused, ApplyRefusedFaults, BatchItemKeyConflict, BatchItemRefused,
+  BatchItemRunLimitFull, BatchSent, BatchSentOnCommit, BatchStarted, CallNotCommitted, CallNotCommittedYet,
+  CallNotYetApplied, CallerTransactionFailed, DeployError, HeldRerun, HeldRerunKeyed, HeldSend, HeldSendBatch,
+  HeldSendBatchKeyed, HeldSendKeyed, HeldStart, HeldStartBatch, HeldStartBatchKeyed, HeldStartKeyed, IdRangeClosed,
+  InvalidCall, KeyConflict, KeyedBatchSent, KeyedBatchStarted, MaybeBatchSent, MaybeBatchStarted, MaybeRerun,
+  MaybeSent, MaybeSignaled, MaybeSignaledOrStarted, MaybeStarted, NotRead, NotRerun, NotSent, NotSignaled,
+  NotSignaledOrStarted, NotStarted, OutcomeUnknowable, Rerun, RerunHeld, RerunOnCommit, RerunRefusedSourceCompleted,
+  RerunRefusedSourceNotEnded, RerunSourceIsChild, RunDroppedByRetention, RunLimitFull, RunNotFound,
+  RunOfAnotherDefinition, SendBatchHeld, SendHeld, Sent, SentOnCommit, SignalHeld, SignalOrStartHeld, SignalSent,
+  Signaled, SignaledOpenRun, StartBatchHeld, StartHeld, Started, StartedWithSignal, TargetNotReadable, TransientError,
+  ValueErased,
 } from "./horsies";
 import type {
   AnyRunRef, AnyTaskRunRef, AnyWorkflowRunRef, SignalOrStartTargetReason, SignalTargetReason,

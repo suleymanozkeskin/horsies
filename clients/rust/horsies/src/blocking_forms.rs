@@ -983,8 +983,7 @@ impl Client {
     pub fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
         &self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
-    ) -> BatchSendOutcome<TaskRunRef<In, T, E>, KeyedBatchSendReason, LostReply<RepairBySameCall>>
-    {
+    ) -> KeyedBatchSendOutcome<TaskRunRef<In, T, E>> {
         self.runtime.run(
             "Client::send_batch_keyed",
             self.inner.send_batch_keyed(items),
@@ -1008,7 +1007,7 @@ impl Client {
     pub fn start_batch_keyed<S: StartCall>(
         &self,
         items: Vec<(S, Once)>,
-    ) -> BatchStartOutcome<S::Run, KeyedBatchStartReason, LostReply<RepairBySameCall>> {
+    ) -> KeyedBatchStartOutcome<S::Run> {
         self.runtime.run(
             "Client::start_batch_keyed",
             self.inner.start_batch_keyed(items),
@@ -1377,11 +1376,7 @@ impl NoWaitApp {
     pub fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
         &self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
-    ) -> BatchSendOutcome<
-        TaskRunRef<In, T, E>,
-        NoWaitKeyedBatchSendReason,
-        LostReply<RepairBySameCall>,
-    > {
+    ) -> KeyedBatchSendOutcome<TaskRunRef<In, T, E>, NoWaitKeyedBatchSendReason> {
         self.runtime.run(
             "NoWaitApp::send_batch_keyed",
             self.inner.send_batch_keyed(items),
@@ -1410,7 +1405,7 @@ impl NoWaitApp {
     pub fn start_batch_keyed<S: StartCall>(
         &self,
         items: Vec<(S, Once)>,
-    ) -> BatchStartOutcome<S::Run, NoWaitKeyedBatchStartReason, LostReply<RepairBySameCall>> {
+    ) -> KeyedBatchStartOutcome<S::Run, NoWaitKeyedBatchStartReason> {
         self.runtime.run(
             "NoWaitApp::start_batch_keyed",
             self.inner.start_batch_keyed(items),

@@ -21,12 +21,16 @@ from typing import TYPE_CHECKING, Any, Literal, NoReturn, Protocol, assert_never
 import horsies._core as _core
 from horsies._catalog import wire_ops as wo
 from horsies._outcomes import (
+    AlreadyRerun,
+    AlreadySent,
+    AlreadyStarted,
     BatchSent,
     BatchSentOnCommit,
     BatchStarted,
     CallNotCommitted,
     CallNotCommittedYet,
     CallNotYetApplied,
+    Err,
     HeldCall,
     HeldRerun,
     HeldRerunKeyed,
@@ -40,16 +44,17 @@ from horsies._outcomes import (
     HeldStartBatch,
     HeldStartBatchKeyed,
     HeldStartKeyed,
-    Err,
     KeyConflict,
+    KeyedBatchSent,
+    KeyedBatchStarted,
     NotRead,
     Ok,
     Rerun,
     RerunHeld,
     RerunOnCommit,
-    Sent,
     SendBatchHeld,
     SendHeld,
+    Sent,
     SentOnCommit,
     SignalHeld,
     SignalOrStartHeld,
@@ -106,6 +111,10 @@ from horsies.core.wire_sends import (
     _build_signal_obj,
     _signal_delivery_from_wire,
     _signal_from_wire_ans,
+    keyed_sent,
+    keyed_started,
+    unkeyed_sent,
+    unkeyed_started,
 )
 
 if TYPE_CHECKING:
@@ -115,10 +124,15 @@ if TYPE_CHECKING:
 
 type HeldAppliedAnswer = (
     Sent[AnyRunRef]
+    | AlreadySent[AnyRunRef]
     | BatchSent[AnyRunRef]
+    | KeyedBatchSent[AnyRunRef]
     | Rerun[AnyRunRef]
+    | AlreadyRerun[AnyRunRef]
     | Started[AnyRunRef]
+    | AlreadyStarted[AnyRunRef]
     | BatchStarted[AnyRunRef]
+    | KeyedBatchStarted[AnyRunRef]
     | Signaled
     | StartedWithSignal[AnyRunRef]
     | SignaledOpenRun[AnyRunRef]
@@ -424,24 +438,36 @@ class HeldApply:
             )
         match outcome:
             case wo.CallAnswerAnsAppliedOutcomeTaskSent(run=run):
-                return Sent(self.make_ref(run), False)
+                return Sent(self.make_ref(run))
             case wo.CallAnswerAnsAppliedOutcomeTaskKeyReplayed(run=run):
                 ref = self.make_ref(run)
-                return Rerun(ref, True) if self.verb is HeldVerb.TASK_RERUN_KEYED else Sent(ref, True)
+                return AlreadyRerun(ref) if self.verb is HeldVerb.TASK_RERUN_KEYED else AlreadySent(ref)
             case wo.CallAnswerAnsAppliedOutcomeTaskBatchApplied(items=items):
-                return BatchSent(tuple(Sent(self.make_ref(item.run), item.replayed) for item in items))
+                if self.verb is HeldVerb.TASK_SEND_BATCH_KEYED:
+                    return KeyedBatchSent(
+                        tuple(keyed_sent(self.make_ref(item.run), replayed=item.replayed) for item in items)
+                    )
+                return BatchSent(
+                    tuple(unkeyed_sent(self.make_ref(item.run), replayed=item.replayed) for item in items)
+                )
             case wo.CallAnswerAnsAppliedOutcomeTaskRerunApplied(run=run):
-                return Rerun(self.make_ref(run), False)
+                return Rerun(self.make_ref(run))
             case wo.CallAnswerAnsAppliedOutcomeWorkflowStarted(run=run):
-                return Started(self.make_ref(run), False)
+                return Started(self.make_ref(run))
             case wo.CallAnswerAnsAppliedOutcomeWorkflowKeyReplayed(run=run):
-                return Started(self.make_ref(run), True)
+                return AlreadyStarted(self.make_ref(run))
             case wo.CallAnswerAnsAppliedOutcomeWorkflowBatchApplied(items=items):
-                return BatchStarted(tuple(Started(self.make_ref(item.run), item.replayed) for item in items))
+                if self.verb is HeldVerb.WORKFLOW_START_BATCH_KEYED:
+                    return KeyedBatchStarted(
+                        tuple(keyed_started(self.make_ref(item.run), replayed=item.replayed) for item in items)
+                    )
+                return BatchStarted(
+                    tuple(unkeyed_started(self.make_ref(item.run), replayed=item.replayed) for item in items)
+                )
             case wo.CallAnswerAnsAppliedOutcomeWorkflowRerunApplied(run=run, form=form):
-                return Rerun(self._located_form_ref(run, form), False)
+                return Rerun(self._located_form_ref(run, form))
             case wo.CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed(run=run, form=form):
-                return Rerun(self._located_form_ref(run, form), True)
+                return AlreadyRerun(self._located_form_ref(run, form))
             case wo.CallAnswerAnsAppliedOutcomeSignalSent(receiver=receiver, answer=answer):
                 return Signaled(_signal_from_wire_ans(answer, WorkflowRunId._from_uuid(receiver.run), self.reply_type))
             case wo.CallAnswerAnsAppliedOutcomeRunStartedWithSignal():

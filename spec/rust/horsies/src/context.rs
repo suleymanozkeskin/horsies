@@ -12,12 +12,13 @@ use crate::definitions::{
     PublishedValue, SignalCall, StartCall, TaskCall, TimeBound, Value,
 };
 use crate::outcomes::{
-    BatchSendOutcome, BatchStartOutcome, KeyedBatchSendOutcome, KeyedBatchStartOutcome, CommandApplied, CommandOutcome, EndRequestAnswer,
-    RequestEndOutcome, KeyedSendOutcome, KeyedSent, KeyedStartOutcome, KeyedStarted,
-    MaybeBatchSent, MaybeBatchStarted, MaybeSent, MaybeSignaled, MaybeSignaledOrStarted,
-    MaybeStarted, NoWaitRepeatable, NotCompleted, OutcomeKind, PublishedReadAnswer, ReplyNotComing,
-    SendOutcome, Sent, SignalOrStartOutcome, SignalOutcome, Signaled, SignaledOrStarted,
-    StartOutcome, Started, StepError, StepOutcome, VersionMoveOutcome, VersionMoveRecorded,
+    BatchSendOutcome, BatchStartOutcome, CommandApplied, CommandOutcome, EndRequestAnswer,
+    KeyedBatchSendOutcome, KeyedBatchStartOutcome, KeyedSendOutcome, KeyedSent, KeyedStartOutcome,
+    KeyedStarted, MaybeBatchSent, MaybeBatchStarted, MaybeSent, MaybeSignaled,
+    MaybeSignaledOrStarted, MaybeStarted, NoWaitRepeatable, NotCompleted, OutcomeKind,
+    PublishedReadAnswer, ReplyNotComing, RequestEndOutcome, SendOutcome, Sent,
+    SignalOrStartOutcome, SignalOutcome, Signaled, SignaledOrStarted, StartOutcome, Started,
+    StepError, StepOutcome, VersionMoveOutcome, VersionMoveRecorded,
 };
 use crate::reasons::*;
 use crate::runs::{
@@ -84,8 +85,7 @@ impl NoWaitApp {
     pub async fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
         &self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
-    ) -> KeyedBatchSendOutcome<
-        TaskRunRef<In, T, E>, NoWaitKeyedBatchSendReason> {
+    ) -> KeyedBatchSendOutcome<TaskRunRef<In, T, E>, NoWaitKeyedBatchSendReason> {
         unimplemented!("API design crate")
     }
     pub async fn start<S: StartCall>(&self, call: S) -> StartOutcome<S::Run, NoWaitStartReason> {

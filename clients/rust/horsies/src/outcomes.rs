@@ -731,7 +731,7 @@ impl<R: crate::held_apply::HeldRun> HeldCall for HeldSendBatch<R> {
     type ApplyOutcome = BatchSendOutcome<R, HeldBatchReason, OutcomeUnknowable>;
 }
 
-held_run_call!(HeldSendBatchKeyed<R>, KeyedBatchSendOutcome<R, HeldKeyedBatchReason, OutcomeUnknowable>, send_batch);
+held_run_call!(HeldSendBatchKeyed<R>, KeyedBatchSendOutcome<R, HeldKeyedBatchReason, OutcomeUnknowable>, send_batch_keyed);
 /// A held keyed send batch.
 impl<R: crate::held_apply::HeldRun> HeldCall for HeldSendBatchKeyed<R> {
     type ApplyOutcome = KeyedBatchSendOutcome<R, HeldKeyedBatchReason, OutcomeUnknowable>;
@@ -755,7 +755,7 @@ impl<R: crate::held_apply::HeldRun> HeldCall for HeldStartBatch<R> {
     type ApplyOutcome = BatchStartOutcome<R, HeldBatchReason, OutcomeUnknowable>;
 }
 
-held_run_call!(HeldStartBatchKeyed<R>, KeyedBatchStartOutcome<R, HeldKeyedBatchReason, OutcomeUnknowable>, start_batch);
+held_run_call!(HeldStartBatchKeyed<R>, KeyedBatchStartOutcome<R, HeldKeyedBatchReason, OutcomeUnknowable>, start_batch_keyed);
 /// A held keyed start batch.
 impl<R: crate::held_apply::HeldRun> HeldCall for HeldStartBatchKeyed<R> {
     type ApplyOutcome = KeyedBatchStartOutcome<R, HeldKeyedBatchReason, OutcomeUnknowable>;
@@ -1674,6 +1674,11 @@ pub enum OutcomeKind {
     MaybeScheduleCreated,
     Fired,
     AlreadyFired,
+    AlreadySent,
+    AlreadyStarted,
+    AlreadyRerun,
+    KeyedBatchSent,
+    KeyedBatchStarted,
     NotFired,
     MaybeFired,
     ReaderRegistered,
@@ -1790,6 +1795,11 @@ impl OutcomeKind {
             Self::MaybeScheduleCreated => "MAYBE_SCHEDULE_CREATED",
             Self::Fired => "FIRED",
             Self::AlreadyFired => "ALREADY_FIRED",
+            Self::AlreadySent => "ALREADY_SENT",
+            Self::AlreadyStarted => "ALREADY_STARTED",
+            Self::AlreadyRerun => "ALREADY_RERUN",
+            Self::KeyedBatchSent => "KEYED_BATCH_SENT",
+            Self::KeyedBatchStarted => "KEYED_BATCH_STARTED",
             Self::NotFired => "NOT_FIRED",
             Self::MaybeFired => "MAYBE_FIRED",
             Self::ReaderRegistered => "READER_REGISTERED",

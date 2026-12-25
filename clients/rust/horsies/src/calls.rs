@@ -149,9 +149,14 @@ fn sent_of<In: Value, T: Value, E: HorsiesError>(
     name: &str,
     outcome: &SendItemOutcome,
 ) -> Sent<TaskRunRef<In, T, E>> {
-    match keyed_sent_of(name, outcome) {
+    sent_without_a_key(keyed_sent_of(name, outcome), "send")
+}
+
+/// The item `item` of the call `call`, which has no key.
+fn sent_without_a_key<R>(item: KeyedBatchItemSent<R>, call: &str) -> Sent<R> {
+    match item {
         KeyedBatchItemSent::Sent(sent) => sent,
-        KeyedBatchItemSent::AlreadySent(_) => replayed_without_a_key("send"),
+        KeyedBatchItemSent::AlreadySent(_) => replayed_without_a_key(call),
     }
 }
 
@@ -365,7 +370,7 @@ fn result_of_keyed_send_outcome<R, N: CountedReason, M>(
     outcome: &KeyedSendOutcome<R, N, M>,
 ) -> CallResult {
     match outcome {
-        KeyedSendOutcome::Sent(_) => CallResult::Ok,
+        KeyedSendOutcome::Sent(_) | KeyedSendOutcome::AlreadySent(_) => CallResult::Ok,
         KeyedSendOutcome::KeyConflict(_) => CallResult::KeyConflict,
         KeyedSendOutcome::NotSent(reason) => reason.call_result(),
         KeyedSendOutcome::MaybeSent(_) => CallResult::LostReply,
@@ -382,6 +387,16 @@ fn result_of_batch_send_outcome<R, N: CountedReason, M>(
     }
 }
 
+fn result_of_keyed_batch_send_outcome<R, N: CountedReason, M>(
+    outcome: &KeyedBatchSendOutcome<R, N, M>,
+) -> CallResult {
+    match outcome {
+        KeyedBatchSendOutcome::KeyedBatchSent(_) => CallResult::Ok,
+        KeyedBatchSendOutcome::NotSent(reason) => reason.call_result(),
+        KeyedBatchSendOutcome::MaybeBatchSent(_) => CallResult::LostReply,
+    }
+}
+
 fn result_of_start_outcome<R, N: CountedReason, M>(outcome: &StartOutcome<R, N, M>) -> CallResult {
     match outcome {
         StartOutcome::Started(_) => CallResult::Ok,
@@ -394,7 +409,7 @@ fn result_of_keyed_start_outcome<R, N: CountedReason, M>(
     outcome: &KeyedStartOutcome<R, N, M>,
 ) -> CallResult {
     match outcome {
-        KeyedStartOutcome::Started(_) => CallResult::Ok,
+        KeyedStartOutcome::Started(_) | KeyedStartOutcome::AlreadyStarted(_) => CallResult::Ok,
         KeyedStartOutcome::KeyConflict(_) => CallResult::KeyConflict,
         KeyedStartOutcome::NotStarted(reason) => reason.call_result(),
         KeyedStartOutcome::MaybeStarted(_) => CallResult::LostReply,
@@ -408,6 +423,16 @@ fn result_of_batch_start_outcome<R, N: CountedReason, M>(
         BatchStartOutcome::BatchStarted(_) => CallResult::Ok,
         BatchStartOutcome::NotStarted(reason) => reason.call_result(),
         BatchStartOutcome::MaybeBatchStarted(_) => CallResult::LostReply,
+    }
+}
+
+fn result_of_keyed_batch_start_outcome<R, N: CountedReason, M>(
+    outcome: &KeyedBatchStartOutcome<R, N, M>,
+) -> CallResult {
+    match outcome {
+        KeyedBatchStartOutcome::KeyedBatchStarted(_) => CallResult::Ok,
+        KeyedBatchStartOutcome::NotStarted(reason) => reason.call_result(),
+        KeyedBatchStartOutcome::MaybeBatchStarted(_) => CallResult::LostReply,
     }
 }
 
@@ -550,7 +575,7 @@ pub(crate) async fn send_batch_keyed<In: Value, T: Value, E: HorsiesError, N: Co
     runner: &CallRunner,
     specs: &CallSpecs,
     items: Vec<(TaskCall<In, T, E>, Once)>,
-) -> BatchSendOutcome<TaskRunRef<In, T, E>, N, LostReply<RepairBySameCall>> {
+) -> KeyedBatchSendOutcome<TaskRunRef<In, T, E>, N> {
     let started_at = Instant::now();
     let refs: Vec<(&TaskCall<In, T, E>, Option<&Once>)> =
         items.iter().map(|(call, key)| (call, Some(key))).collect();
@@ -559,7 +584,7 @@ pub(crate) async fn send_batch_keyed<In: Value, T: Value, E: HorsiesError, N: Co
     producer_metrics::record_task_send(
         task_label,
         queue_label,
-        result_of_batch_send_outcome(&outcome),
+        result_of_keyed_batch_send_outcome(&outcome),
         started_at,
     );
     outcome
@@ -579,7 +604,7 @@ async fn send_batch_of<In: Value, T: Value, E: HorsiesError, N: FromAnyRefusal>(
     runner: &CallRunner,
     specs: &CallSpecs,
     items: &[(&TaskCall<In, T, E>, Option<&Once>)],
-) -> Result<BatchSent<TaskRunRef<In, T, E>>, BatchRefused<TaskRunRef<In, T, E>, N>> {
+) -> Result<Vec<KeyedBatchItemSent<TaskRunRef<In, T, E>>>, BatchRefused<TaskRunRef<In, T, E>, N>> {
     let request = match wire::send_task_batch_request(specs, items) {
         Ok(request) => request,
         Err(refused) => return Err(BatchRefused::Reason(from_any(refused.into()))),
@@ -592,13 +617,11 @@ async fn send_batch_of<In: Value, T: Value, E: HorsiesError, N: FromAnyRefusal>(
         ),
     };
     match runner.run::<SendTaskBatch>(request).await {
-        Ok(answer) => Ok(BatchSent {
-            answers: answer
-                .items
-                .iter()
-                .map(|item| sent_of(name, item))
-                .collect(),
-        }),
+        Ok(answer) => Ok(answer
+            .items
+            .iter()
+            .map(|item| keyed_sent_of(name, item))
+            .collect()),
         Err(refusal) => Err(match split::<N>(refusal) {
             Split::Reason(reason) => BatchRefused::Reason(reason),
             Split::Lost { reply, run_ids } => BatchRefused::Lost {
@@ -644,9 +667,14 @@ fn started_of<S: StartCall>(
     call: &S,
     outcome: &horsies_core::operations::sends::workflow_start::StartWorkflowItemOutcome,
 ) -> Started<S::Run> {
-    match keyed_started_of(call, outcome) {
+    started_without_a_key(keyed_started_of(call, outcome), "start")
+}
+
+/// The item `item` of the call `call`, which has no key.
+fn started_without_a_key<R>(item: KeyedBatchItemStarted<R>, call: &str) -> Started<R> {
+    match item {
         KeyedBatchItemStarted::Started(started) => started,
-        KeyedBatchItemStarted::AlreadyStarted(_) => replayed_without_a_key("start"),
+        KeyedBatchItemStarted::AlreadyStarted(_) => replayed_without_a_key(call),
     }
 }
 
@@ -736,7 +764,7 @@ pub(crate) async fn start_batch_keyed<S: StartCall, N: CountedReason>(
     runner: &CallRunner,
     specs: &CallSpecs,
     items: Vec<(S, Once)>,
-) -> BatchStartOutcome<S::Run, N, LostReply<RepairBySameCall>> {
+) -> KeyedBatchStartOutcome<S::Run, N> {
     let started_at = Instant::now();
     let wf_label = items
         .first()
@@ -750,7 +778,7 @@ pub(crate) async fn start_batch_keyed<S: StartCall, N: CountedReason>(
     let outcome = batch_start_keyed_outcome(start_batch_of(runner, specs, &refs).await);
     producer_metrics::record_workflow_start(
         wf_label,
-        result_of_batch_start_outcome(&outcome),
+        result_of_keyed_batch_start_outcome(&outcome),
         started_at,
     );
     outcome
@@ -760,7 +788,7 @@ async fn start_batch_of<S: StartCall, N: FromAnyRefusal>(
     runner: &CallRunner,
     specs: &CallSpecs,
     items: &[(&S, Option<&Once>)],
-) -> Result<BatchStarted<S::Run>, BatchRefused<S::Run, N>> {
+) -> Result<Vec<KeyedBatchItemStarted<S::Run>>, BatchRefused<S::Run, N>> {
     let request = match wire::start_workflow_batch_request(specs, items) {
         Ok(request) => request,
         Err(refused) => return Err(BatchRefused::Reason(from_any(refused.into()))),
@@ -773,14 +801,12 @@ async fn start_batch_of<S: StartCall, N: FromAnyRefusal>(
         ),
     };
     match runner.run::<StartWorkflowBatch>(request).await {
-        Ok(answered) => Ok(BatchStarted {
-            answers: answered
-                .answer
-                .items
-                .iter()
-                .map(|item| started_of(first, item))
-                .collect(),
-        }),
+        Ok(answered) => Ok(answered
+            .answer
+            .items
+            .iter()
+            .map(|item| keyed_started_of(first, item))
+            .collect()),
         Err(refusal) => Err(match split::<N>(refusal) {
             Split::Reason(reason) => BatchRefused::Reason(reason),
             Split::Lost { reply, run_ids } => BatchRefused::Lost {
@@ -987,10 +1013,15 @@ pub(crate) fn send_keyed_result<In: Value, T: Value, E: HorsiesError, N>(
 
 /// Send batch: the answer of the core, or how its refusal is placed.
 fn batch_send_outcome<R: RunRef, N>(
-    raw: Result<BatchSent<R>, BatchRefused<R, N>>,
+    raw: Result<Vec<KeyedBatchItemSent<R>>, BatchRefused<R, N>>,
 ) -> BatchSendOutcome<R, N> {
     match raw {
-        Ok(sent) => BatchSendOutcome::BatchSent(sent),
+        Ok(items) => BatchSendOutcome::BatchSent(BatchSent {
+            answers: items
+                .into_iter()
+                .map(|item| sent_without_a_key(item, "send_batch"))
+                .collect(),
+        }),
         Err(BatchRefused::Reason(reason)) => BatchSendOutcome::NotSent(reason),
         Err(BatchRefused::Lost { reply, runs }) => {
             BatchSendOutcome::MaybeBatchSent(MaybeBatchSent {
@@ -1007,13 +1038,13 @@ fn batch_send_outcome<R: RunRef, N>(
 
 /// Send batch, keyed: the answer of the core, or how its refusal is placed.
 fn batch_send_keyed_outcome<R: RunRef, N>(
-    raw: Result<BatchSent<R>, BatchRefused<R, N>>,
-) -> BatchSendOutcome<R, N, LostReply<RepairBySameCall>> {
+    raw: Result<Vec<KeyedBatchItemSent<R>>, BatchRefused<R, N>>,
+) -> KeyedBatchSendOutcome<R, N> {
     match raw {
-        Ok(sent) => BatchSendOutcome::BatchSent(sent),
-        Err(BatchRefused::Reason(reason)) => BatchSendOutcome::NotSent(reason),
+        Ok(answers) => KeyedBatchSendOutcome::KeyedBatchSent(KeyedBatchSent { answers }),
+        Err(BatchRefused::Reason(reason)) => KeyedBatchSendOutcome::NotSent(reason),
         Err(BatchRefused::Lost { reply, runs }) => {
-            BatchSendOutcome::MaybeBatchSent(MaybeBatchSent {
+            KeyedBatchSendOutcome::MaybeBatchSent(MaybeBatchSent {
                 runs,
                 reason: same_call_reply(reply),
             })
@@ -1080,10 +1111,15 @@ pub(crate) fn start_keyed_result<S: StartCall, N>(
 
 /// Start batch: the answer of the core, or how its refusal is placed.
 fn batch_start_outcome<R: RunRef, N>(
-    raw: Result<BatchStarted<R>, BatchRefused<R, N>>,
+    raw: Result<Vec<KeyedBatchItemStarted<R>>, BatchRefused<R, N>>,
 ) -> BatchStartOutcome<R, N> {
     match raw {
-        Ok(started) => BatchStartOutcome::BatchStarted(started),
+        Ok(items) => BatchStartOutcome::BatchStarted(BatchStarted {
+            answers: items
+                .into_iter()
+                .map(|item| started_without_a_key(item, "start_batch"))
+                .collect(),
+        }),
         Err(BatchRefused::Reason(reason)) => BatchStartOutcome::NotStarted(reason),
         Err(BatchRefused::Lost { reply, runs }) => {
             BatchStartOutcome::MaybeBatchStarted(MaybeBatchStarted {
@@ -1100,13 +1136,13 @@ fn batch_start_outcome<R: RunRef, N>(
 
 /// Start batch, keyed: the answer of the core, or how its refusal is placed.
 fn batch_start_keyed_outcome<R: RunRef, N>(
-    raw: Result<BatchStarted<R>, BatchRefused<R, N>>,
-) -> BatchStartOutcome<R, N, LostReply<RepairBySameCall>> {
+    raw: Result<Vec<KeyedBatchItemStarted<R>>, BatchRefused<R, N>>,
+) -> KeyedBatchStartOutcome<R, N> {
     match raw {
-        Ok(started) => BatchStartOutcome::BatchStarted(started),
-        Err(BatchRefused::Reason(reason)) => BatchStartOutcome::NotStarted(reason),
+        Ok(answers) => KeyedBatchStartOutcome::KeyedBatchStarted(KeyedBatchStarted { answers }),
+        Err(BatchRefused::Reason(reason)) => KeyedBatchStartOutcome::NotStarted(reason),
         Err(BatchRefused::Lost { reply, runs }) => {
-            BatchStartOutcome::MaybeBatchStarted(MaybeBatchStarted {
+            KeyedBatchStartOutcome::MaybeBatchStarted(MaybeBatchStarted {
                 runs,
                 reason: same_call_reply(reply),
             })
@@ -1239,10 +1275,9 @@ pub(crate) fn repeat_refusal<N: FromAnyRefusal>(
 
 fn task_id_of_item(call: &str, outcome: &SendItemOutcome) -> RunId {
     let id = match outcome {
-        SendItemOutcome::Sent { task_run_id, .. }
-        | SendItemOutcome::Replayed { task_run_id, .. } => *task_run_id,
+        SendItemOutcome::Sent { task_run_id, .. } => *task_run_id,
+        SendItemOutcome::Replayed { .. } => replayed_without_a_key(call),
     };
-    let _ = call;
     RunId::Task(TaskRunId::of_core(horsies_core::refusal::TaskRunId::new(
         id,
     )))
@@ -1255,10 +1290,8 @@ fn workflow_id_of_item(
     let id = match outcome {
         Item::Started {
             workflow_run_id, ..
-        }
-        | Item::Replayed {
-            workflow_run_id, ..
         } => *workflow_run_id,
+        Item::Replayed { .. } => replayed_without_a_key("repeat"),
     };
     RunId::Workflow(WorkflowRunId::of_core(
         horsies_core::refusal::WorkflowRunId::new(id),
@@ -1280,7 +1313,6 @@ pub(crate) async fn repeat_sent<R: RunRef, N: FromAnyRefusal>(
     match repeat_text(runner, lost_text_of(&maybe.reason)).await {
         Ok(RepeatedAnswer::TaskSend(sent)) => SendOutcome::Sent(Sent {
             run: maybe.run.with_run(&task_id_of_item("repeat", &sent.item)),
-            already_sent: matches!(sent.item, SendItemOutcome::Replayed { .. }),
         }),
         Ok(answer) => unexpected_repeat("repeat", &answer),
         Err(refusal) => match repeat_refusal::<N>("repeat", refusal) {
@@ -1327,7 +1359,6 @@ impl<R: RunRef, N: FromAnyRefusal> RepeatOps<BatchSendOutcome<R, N, MaybeReason>
                             .iter()
                             .map(|item| Sent {
                                 run: template.with_run(&task_id_of_item("repeat", item)),
-                                already_sent: matches!(item, SendItemOutcome::Replayed { .. }),
                             })
                             .collect(),
                     })
@@ -1355,10 +1386,6 @@ pub(crate) async fn repeat_started<R: RunRef, N: FromAnyRefusal>(
             run: maybe
                 .run
                 .with_run(&workflow_id_of_item(&started.answer.item)),
-            already_started: matches!(
-                started.answer.item,
-                StartWorkflowItemOutcome::Replayed { .. }
-            ),
         }),
         Ok(answer) => unexpected_repeat("repeat", &answer),
         Err(refusal) => match repeat_refusal::<N>("repeat", refusal) {
@@ -1406,10 +1433,6 @@ impl<R: RunRef, N: FromAnyRefusal> RepeatOps<BatchStartOutcome<R, N, MaybeReason
                             .iter()
                             .map(|item| Started {
                                 run: template.with_run(&workflow_id_of_item(item)),
-                                already_started: matches!(
-                                    item,
-                                    StartWorkflowItemOutcome::Replayed { .. }
-                                ),
                             })
                             .collect(),
                     })
@@ -1955,7 +1978,6 @@ mod tests {
                 "charge",
                 &run_id(1),
             ),
-            already_sent: false,
         });
         let _ = finish_send("charge", "payments", started_at, ok_send);
 
@@ -2015,7 +2037,6 @@ mod tests {
                 "order".to_owned(),
                 1,
             ),
-            already_started: false,
         });
         let _ = finish_start("order", started_at, ok_start);
 

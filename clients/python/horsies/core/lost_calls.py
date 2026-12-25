@@ -58,6 +58,9 @@ from horsies.core.wire_sends import (
     rerun_replayed,
     send_replayed,
     start_replayed,
+    unkeyed_rerun,
+    unkeyed_sent,
+    unkeyed_started,
 )
 
 if TYPE_CHECKING:
@@ -141,13 +144,13 @@ def encoded_task_decoder(
         match raw:
             case wo.RepeatAnsRepairedSendTask() as sent:
                 item = sent.answer.item
-                return Sent(_task_ref(item.run, task_name), send_replayed(item))
+                return unkeyed_sent(_task_ref(item.run, task_name), replayed=send_replayed(item))
             case wo.RepeatAnsRepairedSendTaskBatch() as batch:
                 return BatchSent(
-                    tuple(Sent(_task_ref(item.run, task_name), send_replayed(item)) for item in batch.answer.items)
+                    tuple(unkeyed_sent(_task_ref(item.run, task_name), replayed=send_replayed(item)) for item in batch.answer.items)
                 )
             case wo.RepeatAnsRepairedRerunTaskRun() as rerun:
-                return Rerun(_task_ref(rerun.answer.run, task_name), rerun_replayed(rerun.answer))
+                return unkeyed_rerun(_task_ref(rerun.answer.run, task_name), replayed=rerun_replayed(rerun.answer))
             case _:
                 raise repaired_of_other_call('task call', raw)
 
@@ -164,16 +167,18 @@ def encoded_workflow_decoder(
         match raw:
             case wo.RepeatAnsRepairedStartWorkflow() as started:
                 item = started.answer.answer.item
-                return Started(_workflow_ref(item.run, runs), start_replayed(item))
+                return unkeyed_started(_workflow_ref(item.run, runs), replayed=start_replayed(item))
             case wo.RepeatAnsRepairedStartWorkflowBatch() as batch:
                 return BatchStarted(
                     tuple(
-                        Started(_workflow_ref(item.run, runs), start_replayed(item))
+                        unkeyed_started(_workflow_ref(item.run, runs), replayed=start_replayed(item))
                         for item in batch.answer.answer.items
                     )
                 )
             case wo.RepeatAnsRepairedRerunWorkflowRun() as rerun:
-                return Rerun(_workflow_ref(rerun.answer.answer.run, runs), rerun_replayed(rerun.answer.answer))
+                return unkeyed_rerun(
+                    _workflow_ref(rerun.answer.answer.run, runs), replayed=rerun_replayed(rerun.answer.answer)
+                )
             case _:
                 raise repaired_of_other_call('workflow call', raw)
 

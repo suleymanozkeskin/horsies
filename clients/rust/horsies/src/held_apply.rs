@@ -416,10 +416,12 @@ impl<R: HeldRun> Decode<'_, R> {
             }) => {
                 let mut answers = Vec::with_capacity(items.len());
                 for item in &items {
-                    answers.push(Sent {
-                        run: self.run(task_id(item.task_run_id)).await,
-                        already_sent: item.replayed,
-                    });
+                    match item.replayed {
+                        false => answers.push(Sent {
+                            run: self.run(task_id(item.task_run_id)).await,
+                        }),
+                        true => crate::calls::replayed_without_a_key("held_answer"),
+                    }
                 }
                 BatchSendOutcome::BatchSent(BatchSent { answers })
             }
@@ -429,6 +431,39 @@ impl<R: HeldRun> Decode<'_, R> {
                 Failure::Unknowable(unknowable) => {
                     let ids = unknowable_runs(&unknowable, self.pre_assigned);
                     BatchSendOutcome::MaybeBatchSent(MaybeBatchSent {
+                        runs: many(self.template, self.definition, &ids).await,
+                        reason: unknowable,
+                    })
+                }
+                Failure::KeyConflict(_) => no_key_conflict("held_answer"),
+            },
+        }
+    }
+
+    pub(crate) async fn send_batch_keyed<N: FromAnyRefusal>(
+        &self,
+        applied: AppliedOrRefused,
+    ) -> KeyedBatchSendOutcome<R, N, OutcomeUnknowable> {
+        match applied {
+            AppliedOrRefused::Applied(AppliedCommandOutcome::TaskBatchApplied {
+                items, ..
+            }) => {
+                let mut answers = Vec::with_capacity(items.len());
+                for item in &items {
+                    let run = self.run(task_id(item.task_run_id)).await;
+                    answers.push(match item.replayed {
+                        false => KeyedBatchItemSent::Sent(Sent { run }),
+                        true => KeyedBatchItemSent::AlreadySent(AlreadySent { run }),
+                    });
+                }
+                KeyedBatchSendOutcome::KeyedBatchSent(KeyedBatchSent { answers })
+            }
+            AppliedOrRefused::Applied(other) => unexpected("held_answer", &other),
+            AppliedOrRefused::Refused(refusal) => match failure_of::<N>(refusal) {
+                Failure::Reason(reason) => KeyedBatchSendOutcome::NotSent(reason),
+                Failure::Unknowable(unknowable) => {
+                    let ids = unknowable_runs(&unknowable, self.pre_assigned);
+                    KeyedBatchSendOutcome::MaybeBatchSent(MaybeBatchSent {
                         runs: many(self.template, self.definition, &ids).await,
                         reason: unknowable,
                     })
@@ -507,10 +542,12 @@ impl<R: HeldRun> Decode<'_, R> {
             }) => {
                 let mut answers = Vec::with_capacity(items.len());
                 for item in &items {
-                    answers.push(Started {
-                        run: self.run(workflow_id(item.workflow_run_id)).await,
-                        already_started: item.replayed,
-                    });
+                    match item.replayed {
+                        false => answers.push(Started {
+                            run: self.run(workflow_id(item.workflow_run_id)).await,
+                        }),
+                        true => crate::calls::replayed_without_a_key("held_answer"),
+                    }
                 }
                 BatchStartOutcome::BatchStarted(BatchStarted { answers })
             }
@@ -520,6 +557,40 @@ impl<R: HeldRun> Decode<'_, R> {
                 Failure::Unknowable(unknowable) => {
                     let ids = unknowable_runs(&unknowable, self.pre_assigned);
                     BatchStartOutcome::MaybeBatchStarted(MaybeBatchStarted {
+                        runs: many(self.template, self.definition, &ids).await,
+                        reason: unknowable,
+                    })
+                }
+                Failure::KeyConflict(_) => no_key_conflict("held_answer"),
+            },
+        }
+    }
+
+    pub(crate) async fn start_batch_keyed<N: FromAnyRefusal>(
+        &self,
+        applied: AppliedOrRefused,
+    ) -> KeyedBatchStartOutcome<R, N, OutcomeUnknowable> {
+        match applied {
+            AppliedOrRefused::Applied(AppliedCommandOutcome::WorkflowBatchApplied {
+                items,
+                ..
+            }) => {
+                let mut answers = Vec::with_capacity(items.len());
+                for item in &items {
+                    let run = self.run(workflow_id(item.workflow_run_id)).await;
+                    answers.push(match item.replayed {
+                        false => KeyedBatchItemStarted::Started(Started { run }),
+                        true => KeyedBatchItemStarted::AlreadyStarted(AlreadyStarted { run }),
+                    });
+                }
+                KeyedBatchStartOutcome::KeyedBatchStarted(KeyedBatchStarted { answers })
+            }
+            AppliedOrRefused::Applied(other) => unexpected("held_answer", &other),
+            AppliedOrRefused::Refused(refusal) => match failure_of::<N>(refusal) {
+                Failure::Reason(reason) => KeyedBatchStartOutcome::NotStarted(reason),
+                Failure::Unknowable(unknowable) => {
+                    let ids = unknowable_runs(&unknowable, self.pre_assigned);
+                    KeyedBatchStartOutcome::MaybeBatchStarted(MaybeBatchStarted {
                         runs: many(self.template, self.definition, &ids).await,
                         reason: unknowable,
                     })
@@ -892,7 +963,6 @@ mod tests {
             AppliedOrRefused::Applied(AppliedCommandOutcome::TaskSent { task_run_id: id(5) });
         match decode.send(applied).await {
             SendOutcome::Sent(sent) => {
-                assert!(!sent.already_sent);
                 assert_eq!(sent.run.id().to_string(), run_id(5).to_string());
                 assert_eq!(
                     sent.run.task_name(),
@@ -914,8 +984,21 @@ mod tests {
         let applied =
             AppliedOrRefused::Applied(AppliedCommandOutcome::TaskSent { task_run_id: id(9) });
         match decode.send_keyed(applied).await {
-            KeyedSendOutcome::Sent(sent) => assert!(!sent.already_sent),
+            KeyedSendOutcome::Sent(sent) => {
+                assert_eq!(sent.run.id().to_string(), run_id(9).to_string())
+            }
             other => panic!("expected Sent, got {other:?}"),
+        }
+        let replayed = AppliedOrRefused::Applied(AppliedCommandOutcome::TaskKeyReplayed {
+            task_run_id: id(8),
+            end_kind: horsies_core::broker::enqueue_task::ReplayedRunEnd::NotEnded,
+            kept_until: None,
+        });
+        match decode.send_keyed(replayed).await {
+            KeyedSendOutcome::AlreadySent(already) => {
+                assert_eq!(already.run.id().to_string(), run_id(8).to_string());
+            }
+            other => panic!("expected AlreadySent, got {other:?}"),
         }
         let conflict = AppliedOrRefused::Refused(AnyRefusal::KeyConflict {
             existing: run_id(7),

@@ -2671,12 +2671,9 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
 
     switch (ans.kind) {
       case "sent":
+        return this.#outcome("SENT", { run: task.ref(makeTaskRunIdFromUuid(ans.taskRunId)) }, "ctx.send");
       case "key_replayed":
-        return this.#outcome(
-          "SENT",
-          { run: task.ref(makeTaskRunIdFromUuid(ans.taskRunId)), alreadySent: ans.kind === "key_replayed" },
-          "ctx.send",
-        );
+        return this.#outcome("ALREADY_SENT", { run: task.ref(makeTaskRunIdFromUuid(ans.taskRunId)) }, "ctx.send");
       case "refused": {
         const ref = ans.refusal;
 
@@ -2803,10 +2800,11 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
 
     switch (ans.kind) {
       case "started":
+        return this.#outcome("STARTED", { run: workflow.ref(makeWorkflowRunIdFromUuid(ans.workflowRunId)) }, "ctx.start");
       case "key_replayed":
         return this.#outcome(
-          "STARTED",
-          { run: workflow.ref(makeWorkflowRunIdFromUuid(ans.workflowRunId)), alreadyStarted: ans.kind === "key_replayed" },
+          "ALREADY_STARTED",
+          { run: workflow.ref(makeWorkflowRunIdFromUuid(ans.workflowRunId)) },
           "ctx.start",
         );
       case "refused": {
