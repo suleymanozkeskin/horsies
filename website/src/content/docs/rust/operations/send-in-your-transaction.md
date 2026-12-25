@@ -61,6 +61,14 @@ pub async fn send_with_the_order(
 - A failed call leaves the caller transaction able only to roll back. Run the whole transaction again (`AFTER_CALLER_TRANSACTION_RESTART`). A failed statement on the caller connection gives `CallerTransactionFailed` with its cause.
 - The rule is the same for `tx` in a database step. After a failed call, a later statement or call of the body fails too, and the writes of the attempt do not commit.
 
+## Isolation Level
+
+The calls run in your transaction, so they take its isolation level. Begin it at READ COMMITTED, the default of PostgreSQL. horsies sets the level of its own transactions itself.
+
+At REPEATABLE READ or SERIALIZABLE, PostgreSQL can refuse a call with the SQLSTATE `40001`, when another transaction changed a row that the call needs. The call then gives `CallerTransactionFailed`. Roll back and run the whole transaction again.
+
+`horsies check --live` gives the finding `SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED` when a transaction that names no level gets another one.
+
 ## Separate App Database and Outbox
 
 `Config::app_database(AppDatabase::new("billing", url, RelayWake::ListenOnDatabaseUrl))` declares a second database.

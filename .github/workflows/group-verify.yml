@@ -355,6 +355,11 @@ jobs:
     timeout-minutes: 120
     permissions:
       contents: read
+    env:
+      # Debug information as line tables only: the compile of the core with its
+      # tests then needs less memory (.github/scripts/add-swap.sh).
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
     services:
       postgres:
         image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
@@ -422,6 +427,9 @@ jobs:
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         run: docker exec "$POSTGRES_CONTAINER" createdb -U postgres horsies-core
+
+      - name: Add swap for the compile of the core tests
+        run: .github/scripts/add-swap.sh
 
       - name: Setup complete
         id: ready
@@ -525,12 +533,12 @@ jobs:
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: group-verify-step.sh derive cargo test -p horsies-derive
 
-      - name: Test the client with default features
+      # The client has no code for "driver off", so its tests run one time, with
+      # both drivers. This step proves that it compiles with none.
+      - name: Check the client with no driver
         id: client-default
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
-        run: group-verify-step.sh client-default cargo test -p horsies --lib --tests -- --test-threads 1
+        run: group-verify-step.sh client-default cargo check -p horsies --lib --tests
 
       - name: Test the client with both database drivers
         id: client-all-features
@@ -713,8 +721,9 @@ jobs:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
           POSTGRES_DB: horsies
+        # The Python tests refuse a server on the default port 5432.
         ports:
-          - 5432:5432
+          - 55433:5432
         options: >-
           --health-cmd pg_isready
           --health-interval 10s
@@ -773,14 +782,14 @@ jobs:
         id: python-integration
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
         run: group-verify-step.sh python-integration uv run --no-sync pytest clients/python/tests/integration/ -v --tb=short
 
       - name: Run the extension module tests
         id: python-extension
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
         run: group-verify-step.sh python-extension uv run --no-sync pytest clients/python/tests/extension/ -v --tb=short
 
       - name: Upload the logs
@@ -1369,9 +1378,8 @@ jobs:
   # client, the core or the CI changed.
   # A tested commit with no faults/ folder records its steps as skipped; a
   # commit with faults/ and without one of the folders or files the steps use
-  # fails. `--resolve-only` builds the cargo test targets that the manifest
-  # names; the job saves its Cargo cache under the shared key
-  # fault-manifest-resolve, so the next run on the same ref starts warm.
+  # fails. `--resolve-only` finds the Rust tests of the manifest in the source
+  # text, so the job compiles nothing.
   fault-unit:
     needs: [resolve, fault-plan, python-wheel]
     if: >-
@@ -1429,19 +1437,6 @@ jobs:
             done
             exit "$missing"
           ' fault-folders "${paths[@]}"
-
-      - name: Install the Rust toolchain
-        if: ${{ steps.fault-folders.outputs.has_faults == 'true' }}
-        run: |
-          rustup toolchain install
-          rustc --version
-
-      - name: Restore and save Cargo builds
-        if: ${{ steps.fault-folders.outputs.has_faults == 'true' }}
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: fault-manifest-resolve
-          save-if: true
 
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         if: ${{ steps.fault-folders.outputs.has_faults == 'true' }}
