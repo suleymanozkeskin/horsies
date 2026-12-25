@@ -3,7 +3,9 @@
 //! - Each separate app database that the app declares has, on each worker,
 //!   one relay pool of `APP_OUTBOX_RELAY_CONNECTIONS` (1) connection and its
 //!   relay wake (the `wake` module): one LISTEN connection when its relay
-//!   listens, none when it polls ([`AppOutboxRelays`]). An entry on the
+//!   listens, none when it polls ([`AppOutboxRelays`]). An app database that
+//!   does not answer stops neither the start of the worker nor the relays of
+//!   the others: its relay polls until its LISTEN is set up. An entry on the
 //!   horsies database has neither. The worker owns them and closes the pools
 //!   when it shuts down.
 //! - The relay of each database runs on its own: one bounded pass (at most
@@ -35,7 +37,9 @@ use std::time::Duration;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
-use super::wake::{set_up_wake, AppOutboxRelayRefusal, RelayWakeSource, WaitEnd};
+use super::wake::{
+    AppOutboxRelayRefusal, FirstListen, RelayWakeSource, WaitEnd, APP_DATABASE_START_WAIT,
+};
 use super::{
     relay_outbox, CallOfNewerVersion, CallWithoutRange, PassLimits, RelayError, RelayFailure,
     RelayInputs, RelayPassReport, RelayWalk, WaitingSignal,
@@ -49,9 +53,10 @@ use crate::core::history::periods::uuid_utc_datetime;
 use crate::core::value_codec::ValueCodec;
 use crate::core::PostgresConfig;
 use crate::db::{ConnectionEnvironment, CorePool, LoopWork, MaskedUrl, PoolRole};
+use crate::worker::backoff::StartRetrySchedule;
 use crate::worker::connection_fit::{
     connections_by_server, log_server_connection_fit, server_connection_fit_on,
-    AppDatabaseRelayConnections, ServerAddress, WorkerConnectionNeed,
+    AppDatabaseRelayConnections, ServerAddress, ServerConnectionCount, WorkerConnectionNeed,
 };
 
 /// The relays of a worker: one for each separate app database that the app
@@ -59,6 +64,14 @@ use crate::worker::connection_fit::{
 /// bound).
 pub struct AppOutboxRelays {
     relays: Vec<Arc<AppOutboxRelay>>,
+    servers: Vec<RelayServer>,
+}
+
+/// One server that relays connect to: the connections of one worker to it, and
+/// the first relay on it, whose pool reads its slots.
+struct RelayServer {
+    count: ServerConnectionCount,
+    relay: Arc<AppOutboxRelay>,
 }
 
 /// The relay of one separate app database: its outbox, its relay pool, its
@@ -116,41 +129,46 @@ pub(crate) struct RelayLoopInputs {
 impl AppOutboxRelays {
     /// No separate app database: the worker relays no outbox.
     pub fn none() -> Self {
-        Self { relays: Vec::new() }
+        Self {
+            relays: Vec::new(),
+            servers: Vec::new(),
+        }
     }
 
     /// Starts the relay of each separate app database of `app_databases`, in
     /// name order: its pool ([`app_outbox_relay_pool`] with the worker's
     /// `config`, `loops` and `environment`), its outbox (in its schema), and
-    /// its wake (a listen wake runs the LISTEN probe and subscribes; a poll
-    /// wake connects to nothing).
+    /// its wake. Then every listen wake tries its LISTEN once, side by side, for
+    /// at most [`APP_DATABASE_START_WAIT`]; a poll wake connects to nothing. A relay
+    /// whose app database does not answer starts without its LISTEN and is
+    /// logged as a warning.
     ///
-    /// Then logs, for each server that a relay connects to, the connections
-    /// of one worker to it ([`log_connections_by_server`]): on the server of
-    /// the horsies database, `worker_own` (the worker's own connections) and
-    /// the relays of the app databases on it; on every other server, the
-    /// relays of the app databases on it together. A count above a server's
-    /// slots is a warning, not a refusal.
+    /// Counts the connections of one worker to each server of a relay
+    /// ([`servers_of`]): on the server of the horsies database, `worker_own`
+    /// (the worker's own connections) and the relays of the app databases on
+    /// it; on every other server, the relays of the app databases on it
+    /// together. The start reads no slots of a server, so a server that does
+    /// not answer holds it back by its LISTEN alone;
+    /// [`Self::run_until_stopped`] compares and logs the counts.
     ///
-    /// Errors: [`AppOutboxRelayRefused`] for the first database whose relay
-    /// cannot start; every pool opened before is closed.
+    /// Errors: [`AppOutboxRelayRefused`] for the first database, in name order,
+    /// whose relay can never start with its settings; every pool opened before
+    /// is closed.
     pub(crate) async fn start(
         app_databases: &AppDatabases,
         config: &PostgresConfig,
         worker_own: &WorkerConnectionNeed,
         loops: LoopWork,
         environment: &ConnectionEnvironment,
-        log: StatementLog,
     ) -> Result<Self, AppOutboxRelayRefused> {
         let settings = RelaySettings {
             config,
             loops,
             environment,
-            log,
         };
         let mut started = Self::none();
         for (database, declared) in app_databases.separate_entries() {
-            match start_relay(database, declared, settings).await {
+            match relay_of(database, declared, settings) {
                 Ok(relay) => started.relays.push(Arc::new(relay)),
                 Err(cause) => {
                     started.close();
@@ -161,8 +179,61 @@ impl AppOutboxRelays {
                 }
             }
         }
-        log_connections_by_server(&started.relays, worker_own, settings).await;
+        if let Err(refused) = started.first_listens().await {
+            started.close();
+            return Err(refused);
+        }
+        started.servers = servers_of(&started.relays, worker_own, settings);
         Ok(started)
+    }
+
+    /// The first LISTEN attempt of every relay, side by side. Logs a warning for
+    /// each relay that starts without its LISTEN.
+    ///
+    /// Errors: [`AppOutboxRelayRefused`] for the first database in name order
+    /// whose LISTEN no later attempt can set up.
+    async fn first_listens(&self) -> Result<(), AppOutboxRelayRefused> {
+        let mut attempts = JoinSet::new();
+        for (place, relay) in self.relays.iter().enumerate() {
+            let relay = Arc::clone(relay);
+            let _task = attempts.spawn(async move {
+                let first = relay
+                    .wake
+                    .first_listen(&relay.pool, APP_DATABASE_START_WAIT);
+                (place, first.await)
+            });
+        }
+        let mut ended = attempts.join_all().await;
+        ended.sort_unstable_by_key(|(place, _)| *place);
+        for (relay, (_, first)) in self.relays.iter().zip(ended) {
+            let database = relay.outbox.database();
+            match first {
+                Ok(FirstListen::WakeReady) => {}
+                Ok(FirstListen::Missed(cause)) => tracing::warn!(
+                    database = %database,
+                    error = %cause,
+                    "the relay of app database {database} starts without its LISTEN ({cause}); \
+                     it polls, and the worker tries the LISTEN again"
+                ),
+                Err(cause) => {
+                    return Err(AppOutboxRelayRefused {
+                        database: database.clone(),
+                        cause,
+                    })
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The names of the databases whose relay should listen and has no LISTEN
+    /// now, in name order: such a relay polls.
+    pub(crate) fn without_listen(&self) -> Vec<String> {
+        self.relays
+            .iter()
+            .filter(|relay| relay.wake.lacks_its_listen())
+            .map(|relay| relay.outbox.database().as_str().to_owned())
+            .collect()
     }
 
     /// The names of the databases that have a relay, in name order.
@@ -179,7 +250,9 @@ impl AppOutboxRelays {
     }
 
     /// Runs the relay of every database, each on its own task, until `stop`
-    /// is cancelled. With no separate app database it waits for `stop`.
+    /// is cancelled. With no separate app database it waits for `stop`. Beside
+    /// the relays, it logs once for each server how the connections of one
+    /// worker compare with its slots; a count above them is a warning.
     ///
     /// Errors: [`AppOutboxListenStopped`] when the listener of a relay stopped
     /// while the relays ran; every other relay is ended then. A panic of a
@@ -195,13 +268,26 @@ impl AppOutboxRelays {
         }
         let mut relays = JoinSet::new();
         for relay in &self.relays {
-            let relayed = relay_until_stopped(Arc::clone(relay), inputs.clone(), stop.clone());
+            let relayed = relay_and_listen_again(Arc::clone(relay), inputs.clone(), stop.clone());
             #[cfg(test)]
             let relayed = crate::worker::from_manifest::loop_tasks::reporting(
                 crate::worker::from_manifest::ServiceLoop::AppOutboxRelays,
                 relayed,
             );
             let _task = relays.spawn(relayed);
+        }
+        for server in &self.servers {
+            let (count, relay) = (server.count.clone(), Arc::clone(&server.relay));
+            let (log, stop) = (inputs.log, stop.clone());
+            let _task = relays.spawn(async move {
+                tokio::select! {
+                    () = stop.cancelled() => {}
+                    fit = server_connection_fit_on(count, &relay.pool, log) => {
+                        log_server_connection_fit(&fit);
+                    }
+                }
+                Ok(())
+            });
         }
         while let Some(ended) = relays.join_next().await {
             match ended {
@@ -251,14 +337,13 @@ struct RelaySettings<'a> {
     config: &'a PostgresConfig,
     loops: LoopWork,
     environment: &'a ConnectionEnvironment,
-    log: StatementLog,
 }
 
-/// Starts the relay of one database: its server (the hosts and ports of its
-/// URL), its pool, its outbox and its wake.
+/// The relay of one database: its server (the hosts and ports of its URL), its
+/// pool, its outbox and its wake. Connects to nothing.
 ///
-/// Errors: [`AppOutboxRelayRefusal`]; the pool of a refused wake is closed.
-async fn start_relay(
+/// Errors: [`AppOutboxRelayRefusal::PoolSettings`]; nothing stays open.
+fn relay_of(
     database: &AppDatabaseName,
     declared: &SeparateAppDatabase,
     settings: RelaySettings<'_>,
@@ -267,7 +352,6 @@ async fn start_relay(
         config,
         loops,
         environment,
-        log: _,
     } = settings;
     let server = ServerAddress::of_url(declared.database_url(), environment).map_err(|cause| {
         AppOutboxRelayRefusal::PoolSettings(PoolSettingsError::of_url(
@@ -278,13 +362,8 @@ async fn start_relay(
     let pool = app_outbox_relay_pool(declared.database_url(), config, loops, environment)
         .map_err(AppOutboxRelayRefusal::PoolSettings)?;
     let outbox = AppOutbox::of_declaration(database.clone(), declared);
-    let wake = match set_up_wake(declared, &outbox, &pool, config.socket_settings()).await {
-        Ok(wake) => wake,
-        Err(refusal) => {
-            pool.close();
-            return Err(refusal);
-        }
-    };
+    let wake =
+        RelayWakeSource::of_declaration(database.clone(), declared, config.socket_settings());
     Ok(AppOutboxRelay {
         outbox,
         pool,
@@ -294,17 +373,17 @@ async fn start_relay(
     })
 }
 
-/// Logs, for each server that a relay of `relays` connects to, the
-/// connections of one worker to it ([`connections_by_server`]), compared
-/// with the server's usable slots read through the pool of the first relay
-/// on it. The server of the horsies database (`settings.config`'s database
-/// URL) counts `worker_own` too; with no relay on it, it is not read here
-/// (the worker's own count is compared at its boot). Writes nothing.
-async fn log_connections_by_server(
+/// The servers that `relays` connect to, each with the connections of one
+/// worker to it ([`connections_by_server`]). The server of the horsies database
+/// (`settings.config`'s database URL) counts `worker_own` too; with no relay on
+/// it, it is not in the list (the worker's own count is compared at its boot).
+/// Connects to nothing. A URL of the horsies database that names no server gives
+/// an empty list and a warning.
+fn servers_of(
     relays: &[Arc<AppOutboxRelay>],
     worker_own: &WorkerConnectionNeed,
     settings: RelaySettings<'_>,
-) {
+) -> Vec<RelayServer> {
     let horsies_url = &settings.config.database_url;
     let horsies_server = match ServerAddress::of_url(horsies_url, settings.environment) {
         Ok(server) => server,
@@ -314,7 +393,7 @@ async fn log_connections_by_server(
                 "the server of the horsies database could not be read from its URL ({cause}); \
                  the relay connections of the app databases were not compared with any server"
             );
-            return;
+            return Vec::new();
         }
     };
     let counts = connections_by_server(
@@ -324,12 +403,33 @@ async fn log_connections_by_server(
             .map(|relay| (relay.server.clone(), relay.connections.clone()))
             .collect(),
     );
-    for count in counts {
-        let Some(on_server) = relays.iter().find(|relay| relay.server == count.server) else {
-            continue;
-        };
-        let fit = server_connection_fit_on(count, &on_server.pool, settings.log).await;
-        log_server_connection_fit(&fit);
+    let on_server = |count: ServerConnectionCount| {
+        let relay = relays.iter().find(|relay| relay.server == count.server)?;
+        Some(RelayServer {
+            relay: Arc::clone(relay),
+            count,
+        })
+    };
+    counts.into_iter().filter_map(on_server).collect()
+}
+
+/// The relay of one database until `stop`, and beside it the later attempts of
+/// a missing LISTEN. An attempt never holds a pass back, and a pass that takes
+/// long never ends an attempt.
+///
+/// Errors: as [`relay_until_stopped`].
+async fn relay_and_listen_again(
+    relay: Arc<AppOutboxRelay>,
+    inputs: RelayLoopInputs,
+    stop: CancellationToken,
+) -> Result<(), AppOutboxListenStopped> {
+    let passes = relay_until_stopped(Arc::clone(&relay), inputs, stop.clone());
+    let schedule = StartRetrySchedule::WORKER_START;
+    let listen = relay.wake.listen_again(&relay.pool, &schedule, &stop);
+    tokio::pin!(passes, listen);
+    tokio::select! {
+        ended = &mut passes => ended,
+        () = &mut listen => passes.await,
     }
 }
 
@@ -784,7 +884,6 @@ mod tests {
             &super::super::worker_pass_tests::test_worker_own_connections(),
             LoopWork::NoLoops,
             &ConnectionEnvironment::isolated(),
-            StatementLog::Off,
         )
         .await
     }

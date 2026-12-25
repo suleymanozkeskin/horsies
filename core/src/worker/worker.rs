@@ -1545,6 +1545,12 @@ impl WorkerCoordinator {
             .await
     }
 
+    /// The app databases whose relay should listen and has no LISTEN now, in
+    /// name order: such a relay polls.
+    pub(crate) fn app_databases_without_listen(&self) -> Vec<String> {
+        self.app_outboxes.without_listen()
+    }
+
     /// The relays of the app's separate app databases, for the tests that
     /// read the report of each pass.
     #[cfg(test)]

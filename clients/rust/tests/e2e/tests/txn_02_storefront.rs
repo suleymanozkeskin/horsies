@@ -8,9 +8,10 @@ use std::convert::Infallible;
 use std::time::{Duration, Instant};
 
 use horsies::{
-    CallAnswer, Client, DurableRunRef, NoError, Once, OutboxInstallOutcome, PageRequest, Reason,
-    ReasonCode, RelayWake, RunEndKind, RunFilter, SendHeld, SendOutcome, SignalOrStartHeld,
-    SignalOrStartOutcome, StartHeld, StartOutcome, TaskRunRef,
+    CallAnswer, Client, DurableRunRef, HealthCheckName, HealthCheckStatus, NoError, Once,
+    OutboxInstallOutcome, PageRequest, Reason, ReasonCode, RelayWake, RunEndKind, RunFilter,
+    SendHeld, SendOutcome, SignalOrStartHeld, SignalOrStartOutcome, StartHeld, StartOutcome,
+    TaskRunRef, WorkerEntry,
 };
 use horsies_e2e::harness::{
     Scenario, WorkerExit, WorkerRef, WorkerStart, live_worker_id, wait_until, worker_start,
@@ -811,13 +812,13 @@ async fn txn_02_a_polling_relay_applies_a_call_within_its_interval_and_holds_no_
 
 /// How a worker refuses its start when the LISTEN of its relay cannot work.
 struct ListenRefusal {
-    /// The exit code of `horsies worker` for the refusal: 3 a deployment problem, 4 a database that cannot be reached.
+    /// The exit code of `horsies worker` for the refusal: 3 a deployment problem.
     exit_code: i32,
     line: &'static str,
 }
 
-/// There is no fallback to polling: the worker exits at its start, names the cause, and the committed calls stay in the
-/// outbox. The same worker program with a session URL of the app database relays them.
+/// A LISTEN that can never work is a wrong configuration: the worker exits at its start, names the cause, and the
+/// committed calls stay in the outbox. The same worker program with a session URL of the app database relays them.
 async fn a_worker_that_cannot_listen_refuses(
     mut relay: RelayScenario,
     session_url: &str,
@@ -882,14 +883,51 @@ async fn txn_02_a_worker_whose_relay_cannot_listen_refuses_its_start_and_relays_
     a_worker_that_cannot_listen_refuses(relay, &horsies_url, &refusal).await;
 }
 
+/// Nothing answers on the URL of the LISTEN. The worker starts and serves, the relay applies each held call by its poll,
+/// and the health report names the app database.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn txn_02_a_worker_whose_relay_cannot_listen_refuses_its_start_and_relays_nothing_nothing_answers_the_listen()
+async fn txn_02_a_worker_whose_app_database_does_not_answer_its_listen_serves_and_relays_by_polling()
  {
-    let relay = RelayScenario::start("txn02_deaf_none").await;
-    let refusal = ListenRefusal {
-        exit_code: 4,
-        line: "worker transient error (DATABASE_UNREACHABLE)",
+    let mut relay = RelayScenario::start("txn02_polls_for_now").await;
+    let app_url = relay.app_url.clone();
+    let app = relay.application(poll());
+    let worker = relay.start_worker(
+        "polls_for_now",
+        &[
+            (WAKE_VARIABLE, "listen_on_session_url"),
+            (
+                SESSION_URL_VARIABLE,
+                "postgresql://postgres@127.0.0.1:1/no_server",
+            ),
+        ],
+    );
+    let worker_id = live_worker_id(&app, relay.scenario.workers.pid(worker)).await;
+    commit_cart(&app, &app_url, "c1").await;
+    relay.check_carts_done(&app, &["c1"]).await;
+    let deadline = Instant::now() + STEP_BOUND;
+    let relays = loop {
+        let health = app.ops().health().await.expect("the health report reads");
+        let named = health.workers.iter().any(|entry| match entry {
+            WorkerEntry::Reported(facts) => {
+                facts.id == worker_id && facts.app_databases_without_listen.len() == 1
+            }
+            WorkerEntry::WithoutSnapshot { .. } => false,
+        });
+        if named {
+            break health
+                .checks
+                .into_iter()
+                .find(|check| check.name == HealthCheckName::AppDatabaseRelays)
+                .expect("the report holds the check");
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the snapshot of the worker names no app database without a LISTEN"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
     };
-    let nobody = "postgresql://postgres@127.0.0.1:1/no_server";
-    a_worker_that_cannot_listen_refuses(relay, nobody, &refusal).await;
+    // guarantee: O19p
+    assert_eq!(relays.status, HealthCheckStatus::Failing, "{relays:?}");
+    app.close().await;
+    relay.finish();
 }

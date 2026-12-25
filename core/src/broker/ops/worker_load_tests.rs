@@ -40,12 +40,12 @@ async fn insert_snapshots(client: &tokio_postgres::Client, worker_id: i32, snaps
                      child_process_count, tasks_without_body_count, telemetry_state, \
                      handler_child_state, queue_ids, child_pids, child_modes, child_states, \
                      child_occupants, child_stuck, child_drain_started_at, child_drain_deadline, \
-                     tasks_without_body, hostname, profile_name \
+                     tasks_without_body, hostname, profile_name, app_databases_without_listen \
                  ) VALUES ( \
                      $1, horsies.horsies_now() - make_interval(secs => $2), \
                      horsies.horsies_now() - interval '30 days', $6, NULL, \
                      9001, NULL, $7, $3, $5, $4, 2, 8, 4, 1, 0, 0, 1, 1, '{}', '{}', '{}', '{}', \
-                     '{}', '{}', '{}', '{}', '{}', 'test-worker-host', NULL \
+                     '{}', '{}', '{}', '{}', '{}', 'test-worker-host', NULL, '{}' \
                  )",
                 &[
                     &worker_id,
@@ -180,12 +180,12 @@ async fn a_week_of_snapshots_gives_one_point_for_each_bucket_by_the_index() {
                  child_process_count, tasks_without_body_count, telemetry_state, \
                  handler_child_state, queue_ids, child_pids, child_modes, child_states, \
                  child_occupants, child_stuck, child_drain_started_at, child_drain_deadline, \
-                 tasks_without_body, hostname, profile_name \
+                 tasks_without_body, hostname, profile_name, app_databases_without_listen \
              ) \
              SELECT w, horsies.horsies_now() - g * interval '1 minute', \
                     horsies.horsies_now() - interval '30 days', 1000 + g, NULL, 9001, 500, \
                     g % 7, 0, 0, 7, 0, 0, 0, 0, 0, 1, 1, '{}', '{}', '{}', '{}', '{}', '{}', \
-                    '{}', '{}', '{}', 'test-worker-host', NULL \
+                    '{}', '{}', '{}', 'test-worker-host', NULL, '{}' \
              FROM generate_series(1, 10079) g, unnest(ARRAY[$1, $1 + 1, $1 + 2]) w",
             &[&worker],
         )

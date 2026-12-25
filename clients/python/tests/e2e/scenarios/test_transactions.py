@@ -802,7 +802,7 @@ class ListenRefusal:
     session_url_of: Callable[[str], str]
     """The session URL, from the URL of the horsies database."""
     exit_code: int
-    """The exit code of `horsies worker` for the refusal: 3 a deployment problem, 4 a database that cannot be reached."""
+    """The exit code of `horsies worker` for the refusal: 3 a deployment problem."""
     line: str
 
 
@@ -816,15 +816,9 @@ LISTEN_REFUSALS: Final = [
         ),
         id='listen_on_another_database',
     ),
-    pytest.param(
-        ListenRefusal(
-            session_url_of=lambda _horsies_url: 'postgresql://postgres@127.0.0.1:1/no_server',
-            exit_code=4,
-            line='worker transient error (DATABASE_UNREACHABLE)',
-        ),
-        id='nothing_answers_the_listen',
-    ),
 ]
+
+NOTHING_ANSWERS_URL: Final = 'postgresql://postgres@127.0.0.1:1/no_server'
 
 
 @pytest.mark.e2e
@@ -833,8 +827,8 @@ LISTEN_REFUSALS: Final = [
 async def test_txn_02_a_worker_whose_relay_cannot_listen_refuses_its_start_and_relays_nothing(
     scenario: Scenario, refusal: ListenRefusal
 ) -> None:
-    """There is no fallback to polling: the worker exits at its start, names the cause, and the committed calls stay in
-    the outbox. The same worker app with a session URL of the app database relays them."""
+    """A LISTEN that can never work is a wrong configuration: the worker exits at its start, names the cause, and the
+    committed calls stay in the outbox. The same worker app with a session URL of the app database relays them."""
     prog = storefront.program()
     locator = 'tests.e2e.scenarios.programs.storefront:app_listen_on_session_url'
     async with _app_database_with_outbox(scenario, prog) as app_db_url:
@@ -864,3 +858,43 @@ async def test_txn_02_a_worker_whose_relay_cannot_listen_refuses_its_start_and_r
             )
             await live_worker_id(app, hearing.pid)
             await _check_carts_done(app, scenario.url, {'c1'})
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_txn_02_a_worker_whose_app_database_does_not_answer_its_listen_serves_and_relays_by_polling(
+    scenario: Scenario,
+) -> None:
+    """Nothing answers on the URL of the LISTEN. The worker starts and serves, the relay applies each held call by its
+    poll, and the health report names the app database."""
+    prog = storefront.program()
+    async with _app_database_with_outbox(scenario, prog) as app_db_url:
+        worker = scenario.workers.start(
+            'tests.e2e.scenarios.programs.storefront:app_listen_on_session_url', name='polls_for_now',
+            env={storefront.APP_DATABASE_URL_VARIABLE: app_db_url, storefront.SESSION_URL_VARIABLE: NOTHING_ANSWERS_URL},
+        )
+        async with _producer_with_app_database(prog, scenario.url, app_db_url) as app:
+            worker_id = await live_worker_id(app, worker.pid)
+            applied = await _apply_times(app, prog, app_db_url, 'c1')
+            waited = applied.applied_by - applied.committed_at
+            # guarantee: O21p
+            assert waited < (SAFETY_PASS_EVERY + PASS_MARGIN).total_seconds(), f'applied {waited:.2f} s after its commit'
+            await _check_carts_done(app, scenario.url, {'c1'})
+
+            async def named() -> horsies.HealthCheck | None:
+                health = await app.ops.health()
+                if not isinstance(health, horsies.Found):
+                    return None
+                facts = [entry for entry in health.value.workers if entry.id == worker_id]
+                if not any(
+                    isinstance(entry, horsies.WorkerFacts)
+                    and entry.app_databases_without_listen == (storefront.SALES_DATABASE,)
+                    for entry in facts
+                ):
+                    return None
+                return next(c for c in health.value.checks if c.name is horsies.HealthCheckName.APP_DATABASE_RELAYS)
+
+            check = await wait_until(named, bound=STEP_BOUND, what='the snapshot of the worker names the app database')
+            # guarantee: O19p
+            assert check.status is horsies.HealthCheckStatus.FAILING, check
+            assert storefront.SALES_DATABASE in check.detail, check

@@ -208,6 +208,9 @@ pub struct WorkerStateSnapshot {
     pub tasks_without_body: Vec<i32>,
     pub hostname: String,
     pub profile_name: Option<String>,
+    /// The app databases whose relay should listen and has no LISTEN now (at most
+    /// [`MAX_APP_DATABASES`], the bound of the declared set).
+    pub app_databases_without_listen: Vec<String>,
 }
 
 /// One decoded row returned from `horsies_worker_states`.
@@ -238,6 +241,7 @@ pub struct WorkerStateRow {
     pub tasks_without_body: Vec<i32>,
     pub hostname: String,
     pub profile_name: Option<String>,
+    pub app_databases_without_listen: Vec<String>,
 }
 
 /// Validation or database errors from worker state snapshot persistence/reads.
@@ -465,7 +469,8 @@ static INSERT_WORKER_STATE_SNAPSHOT: TypedStatement = TypedStatement::new(
          child_process_count, tasks_without_body_count, telemetry_state, queue_ids, \
          child_pids, child_modes, child_states, child_occupants, child_stuck, \
          tasks_without_body, hostname, profile_name, handler_child_state, \
-         child_drain_started_at, child_drain_deadline, children_cpu_millicores \
+         child_drain_started_at, child_drain_deadline, children_cpu_millicores, \
+         app_databases_without_listen \
      ) VALUES ( \
          $1, COALESCE($2, horsies.horsies_now()), $3, $4, $5, \
          $6, $7, $8, $9, $10, \
@@ -473,7 +478,7 @@ static INSERT_WORKER_STATE_SNAPSHOT: TypedStatement = TypedStatement::new(
          $15, $16, $17, $18, \
          $19, $20, $21, $22, $23, \
          $24, $25, $26, $27, \
-         $28, $29, $30 \
+         $28, $29, $30, $31 \
      ) \
      RETURNING snapshot_at",
     &[
@@ -507,6 +512,7 @@ static INSERT_WORKER_STATE_SNAPSHOT: TypedStatement = TypedStatement::new(
         ParameterType::TimestamptzArray, // $28 child_drain_started_at
         ParameterType::TimestamptzArray, // $29 child_drain_deadline
         ParameterType::Int4,             // $30 children_cpu_millicores
+        ParameterType::TextArray,        // $31 app_databases_without_listen
     ],
 );
 
@@ -519,7 +525,8 @@ static READ_LATEST_WORKER_STATES: TypedStatement = TypedStatement::new(
          child_process_count, tasks_without_body_count, telemetry_state, queue_ids, \
          child_pids, child_modes, child_states, child_occupants, child_stuck, \
          tasks_without_body, hostname, profile_name, handler_child_state, \
-         child_drain_started_at, child_drain_deadline, children_cpu_millicores \
+         child_drain_started_at, child_drain_deadline, children_cpu_millicores, \
+         app_databases_without_listen \
      FROM horsies.horsies_worker_states \
      ORDER BY worker_id, snapshot_at DESC",
     &[],
@@ -596,6 +603,7 @@ pub async fn write_worker_state_snapshot(
         .value(&child_drain_started_at)
         .value(&child_drain_deadline)
         .value(&normalized.children_cpu_millicores)
+        .value(&normalized.app_databases_without_listen)
         .finish();
     log.log(stmt);
     let rows = pool
@@ -708,6 +716,7 @@ pub async fn read_latest_worker_states(
             tasks_without_body: column(row, stmt, "tasks_without_body")?,
             hostname: column(row, stmt, "hostname")?,
             profile_name: column(row, stmt, "profile_name")?,
+            app_databases_without_listen: column(row, stmt, "app_databases_without_listen")?,
         });
     }
     Ok(out)

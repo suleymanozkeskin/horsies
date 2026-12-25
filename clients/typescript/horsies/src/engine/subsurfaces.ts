@@ -1959,6 +1959,7 @@ export function createOps(
             tasksWithoutBodyCount: s.tasksWithoutBodyCount,
             childProcesses,
             childProcessCount: s.childProcessCount,
+            appDatabasesWithoutListen: s.appDatabasesWithoutListen,
           };
 
           return facts;

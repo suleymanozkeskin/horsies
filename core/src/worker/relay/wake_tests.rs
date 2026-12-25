@@ -3,10 +3,11 @@
 //! a call committed in an app database whose relay listens is relayed at its
 //! notice (LISTEN on the database URL, and on a session URL); a call whose
 //! notice is lost is relayed by the safety pass; a polling relay relays
-//! within its interval; the outbox lives in the declared schema; a worker
-//! refuses to start when a LISTEN cannot be set up or does not receive the
-//! notices of the app database; and a listener that stops while the relays
-//! run ends every relay with the database and the cause.
+//! within its interval; the outbox lives in the declared schema; a relay whose
+//! app database does not answer starts without its LISTEN, relays by its safety
+//! pass and listens once the database answers; a worker refuses to start when a
+//! LISTEN does not receive the notices of the app database; and a listener that
+//! stops while the relays run ends every relay with the database and the cause.
 
 #![deny(
     clippy::too_many_lines,
@@ -21,8 +22,9 @@ use std::time::{Duration, Instant};
 
 use tokio_util::sync::CancellationToken;
 
+use super::wake::APP_DATABASE_START_WAIT;
 use super::worker_pass_tests::{
-    commit_outbox_call, commit_outbox_call_into, orders, outbox_answer, outbox_ids,
+    commit_outbox_call, commit_outbox_call_into, orders, outbox_answer, outbox_ids, relay_world_on,
     relay_world_with, start_relays, task_send, wait_until_applied, with_running_relays, OutboxCall,
     RelayWorld, WorldWake, RELAY_WAIT_BOUND,
 };
@@ -30,14 +32,20 @@ use super::{AppOutboxRelayRefusal, AppOutboxRelayRefused, RELAY_LISTEN_SAFETY_PA
 use crate::broker::outbox::{AppOutbox, CallAnswerOutcome, OutboxNotice};
 use crate::broker::process_listener::ProcessListener;
 use crate::core::config::app_databases::{
-    AppDatabaseLocation, AppDatabases, OutboxSchema, RelayWake, SeparateAppDatabase,
+    AppDatabaseLocation, AppDatabases, OutboxSchema, RelayPollEvery, RelayWake, SeparateAppDatabase,
 };
 use crate::core::PostgresConfig;
 use crate::db::ConnectPurpose;
+use crate::test_support::gated_server::GatedServer;
+use crate::test_support::silent_server::SilentServer;
 use crate::test_support::TestDatabase;
 
 /// A URL with nothing listening on its port.
 const UNREACHABLE_URL: &str = "postgresql://user@127.0.0.1:1/none";
+
+/// The longest a test waits for one later LISTEN attempt: the longest wait of
+/// the retries with its jitter, and time for the attempt.
+const LISTEN_AGAIN_BOUND: Duration = Duration::from_secs(45);
 
 /// Commits one send and waits until the relay applied it: the relay runs and
 /// waits for its next wake after the pass that applied it.
@@ -246,33 +254,159 @@ async fn a_worker_refuses_to_start_when_its_listen_url_does_not_receive_the_noti
     other.drop().await;
 }
 
-/// A LISTEN that cannot be set up (nothing listens on its port), on the
-/// database URL or on a session URL, refuses the start with its cause.
+/// An app database that nothing answers for, on the database URL or on a
+/// session URL: the relays start, and that relay is without its LISTEN. A relay
+/// that polls lacks no LISTEN.
 #[tokio::test]
-async fn a_worker_refuses_to_start_when_the_listen_of_an_app_database_cannot_be_set_up() {
+async fn an_app_database_that_cannot_be_reached_starts_its_relay_without_its_listen() {
     let app_db = TestDatabase::create_empty().await;
-    for declared in [
-        orders_at(UNREACHABLE_URL, RelayWake::ListenOnDatabaseUrl),
-        orders_at(
-            app_db.url(),
-            RelayWake::ListenOnSessionUrl {
-                session_url: UNREACHABLE_URL.to_owned(),
-            },
+    let every = RelayPollEvery::parse(Duration::from_secs(1)).expect("interval");
+    for (declared, expected) in [
+        (
+            orders_at(UNREACHABLE_URL, RelayWake::ListenOnDatabaseUrl),
+            vec!["orders"],
+        ),
+        (
+            orders_at(
+                app_db.url(),
+                RelayWake::ListenOnSessionUrl {
+                    session_url: UNREACHABLE_URL.to_owned(),
+                },
+            ),
+            vec!["orders"],
+        ),
+        (
+            orders_at(UNREACHABLE_URL, RelayWake::Poll { every }),
+            vec![],
         ),
     ] {
-        let refused = start_relays(&declared, app_db.url()).await.err();
-        assert!(
-            matches!(
-                &refused,
-                Some(AppOutboxRelayRefused {
-                    database,
-                    cause: AppOutboxRelayRefusal::ListenNotSetUp(_),
-                }) if *database == orders()
-            ),
-            "{refused:?}"
-        );
+        let relays = start_relays(&declared, app_db.url())
+            .await
+            .expect("an app database that does not answer stops no start");
+        assert_eq!(relays.without_listen(), expected);
+        relays.close();
     }
     app_db.drop().await;
+}
+
+/// An app database that does not exist answers with an error that no later
+/// attempt clears: the relay that listens refuses the start and names it.
+#[tokio::test]
+async fn an_app_database_that_does_not_exist_refuses_the_start_of_a_relay_that_listens() {
+    let app_db = TestDatabase::create_empty().await;
+    let missing = crate::test_support::with_database(app_db.url(), "horsies_no_such_app_database");
+    let refused = start_relays(
+        &orders_at(&missing, RelayWake::ListenOnDatabaseUrl),
+        app_db.url(),
+    )
+    .await
+    .err();
+    assert!(
+        matches!(
+            &refused,
+            Some(AppOutboxRelayRefused {
+                database,
+                cause: AppOutboxRelayRefusal::ListenNotSetUp(_),
+            }) if *database == orders()
+        ),
+        "{refused:?}"
+    );
+    app_db.drop().await;
+}
+
+/// Two app databases accept a connection and never answer, and a third one
+/// answers. The start waits for one bound, not for one per database, and the
+/// third relay listens.
+#[tokio::test]
+async fn app_databases_that_never_answer_hold_the_start_for_one_bound_and_no_other_relay() {
+    let answering = TestDatabase::create_empty().await;
+    let (first, second) = (SilentServer::start().await, SilentServer::start().await);
+    let listening = |url: &str| {
+        AppDatabaseLocation::Separate(SeparateAppDatabase::new(
+            url,
+            OutboxSchema::public(),
+            RelayWake::ListenOnDatabaseUrl,
+        ))
+    };
+    let declared = AppDatabases::new([
+        ("billing", listening(&first.url())),
+        ("orders", listening(answering.url())),
+        ("stock", listening(&second.url())),
+    ])
+    .expect("app databases");
+    let started = Instant::now();
+    let relays = start_relays(&declared, answering.url())
+        .await
+        .expect("a silent app database stops no start");
+    let waited = started.elapsed();
+    assert_eq!(relays.without_listen(), ["billing", "stock"]);
+    assert!(
+        waited >= APP_DATABASE_START_WAIT && waited < APP_DATABASE_START_WAIT * 2,
+        "the start waited {waited:?}; one bound is {APP_DATABASE_START_WAIT:?}"
+    );
+    relays.close();
+    drop(relays);
+    answering.drop().await;
+}
+
+/// The LISTEN URL of the relay cannot be reached at the start. The relay applies
+/// a call by its safety pass. Then the URL answers: the relay listens without a
+/// restart of the worker, and a later call is applied at its notice.
+#[tokio::test]
+async fn a_relay_without_its_listen_polls_and_listens_once_its_app_database_answers() {
+    let app_db = TestDatabase::create_empty().await;
+    let gate = GatedServer::closed(app_db.url()).await;
+    let wake = RelayWake::ListenOnSessionUrl {
+        session_url: gate.url_for(app_db.url()),
+    };
+    let world = relay_world_on(app_db, wake, OutboxSchema::public()).await;
+    assert_eq!(world.worker.app_databases_without_listen(), ["orders"]);
+    assert!(gate.refused() >= 1, "the start tried the LISTEN");
+    with_running_relays(&world, async {
+        relay_one_send(&world).await;
+        assert_eq!(
+            world.worker.app_databases_without_listen(),
+            ["orders"],
+            "the call was applied with no LISTEN"
+        );
+        let refused_before = gate.refused();
+        until("the relay tries its LISTEN again", || {
+            gate.refused() > refused_before
+        })
+        .await;
+        gate.open();
+        until("the relay listens", || {
+            world.worker.app_databases_without_listen().is_empty()
+        })
+        .await;
+        // The switch wakes the relay for one pass; the send after it is the one
+        // that only a notice applies in time.
+        relay_one_send(&world).await;
+        let send = task_send(&world.h, None);
+        let call = commit_outbox_call(&world, OutboxCall::Send(&send)).await;
+        let waited = wait_until_applied(&world, &call, RELAY_WAIT_BOUND).await;
+        assert!(
+            waited < RELAY_LISTEN_SAFETY_PASS_EVERY / 2,
+            "relayed after {waited:?}, not at its notice"
+        );
+    })
+    .await;
+    assert!(outbox_ids(&world).await.is_empty());
+    world.teardown().await;
+}
+
+/// Waits until `holds`, at most [`LISTEN_AGAIN_BOUND`].
+///
+/// Panics when the bound passes first.
+async fn until(what: &str, holds: impl Fn() -> bool) {
+    let started = Instant::now();
+    while !holds() {
+        assert!(
+            started.elapsed() < LISTEN_AGAIN_BOUND,
+            "{what}: not within {LISTEN_AGAIN_BOUND:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 /// The variable of the transaction pooler URL of the PgBouncer fixture

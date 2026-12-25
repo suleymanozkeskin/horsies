@@ -629,6 +629,11 @@ pub enum CheckProblemCode {
     /// Live check: an `AppDatabase` cannot be read, so its outbox cannot be checked.
     #[code_catalog(remedy = "Check the URL of the app database and grant its role read access.")]
     AppDatabaseUnreadable,
+    /// Live check: the relay of an app database on a live worker should listen and has no LISTEN now, so it polls: every call is relayed, only later. A finding.
+    #[code_catalog(
+        remedy = "Check that the app database answers on its LISTEN URL. The worker tries the LISTEN again by itself; its log has the cause."
+    )]
+    AppDatabaseRelayWithoutListen,
     /// Live check: the server's connection limit cannot be read, so `CONNECTIONS_ABOVE_SERVER_LIMIT` cannot be checked.
     #[code_catalog(remedy = "Grant the role of horsies the right to read `max_connections`.")]
     ServerConnectionLimitUnreadable,

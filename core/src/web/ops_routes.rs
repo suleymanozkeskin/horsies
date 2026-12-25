@@ -78,6 +78,7 @@ const fn check_name_text(name: HealthCheckName) -> &'static str {
         HealthCheckName::PinnedRanges => "PINNED_RANGES",
         HealthCheckName::EndingRuns => "ENDING_RUNS",
         HealthCheckName::UnservedRoutes => "UNSERVED_ROUTES",
+        HealthCheckName::AppDatabaseRelays => "APP_DATABASE_RELAYS",
     }
 }
 

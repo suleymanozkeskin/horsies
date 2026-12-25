@@ -408,6 +408,7 @@ mod tests {
                 },
             }],
             child_process_count: 4,
+            app_databases_without_listen: vec!["billing".to_owned(), "crm".to_owned()],
         }
     }
 

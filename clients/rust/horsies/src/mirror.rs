@@ -2040,6 +2040,9 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::AppDatabaseUnreadable => {
             horsies_core::check::CheckProblemCode::AppDatabaseUnreadable
         }
+        CheckProblemCode::AppDatabaseRelayWithoutListen => {
+            horsies_core::check::CheckProblemCode::AppDatabaseRelayWithoutListen
+        }
         CheckProblemCode::ServerConnectionLimitUnreadable => {
             horsies_core::check::CheckProblemCode::ServerConnectionLimitUnreadable
         }
@@ -2470,6 +2473,9 @@ pub(crate) fn check_problem_code_of_core(
         }
         horsies_core::check::CheckProblemCode::AppDatabaseUnreadable => {
             Some(CheckProblemCode::AppDatabaseUnreadable)
+        }
+        horsies_core::check::CheckProblemCode::AppDatabaseRelayWithoutListen => {
+            Some(CheckProblemCode::AppDatabaseRelayWithoutListen)
         }
         horsies_core::check::CheckProblemCode::ServerConnectionLimitUnreadable => {
             Some(CheckProblemCode::ServerConnectionLimitUnreadable)

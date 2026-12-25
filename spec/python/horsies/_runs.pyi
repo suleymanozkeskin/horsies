@@ -916,6 +916,8 @@ class WorkerFacts:
     tasks_without_body_count: int
     child_processes: tuple[ChildProcessFacts, ...]
     child_process_count: int
+    app_databases_without_listen: tuple[str, ...]
+    """The app databases whose relay should listen and has no LISTEN now: the relay polls, and the worker tries the LISTEN again."""
 
 @final
 @dataclass(frozen=True)
@@ -944,6 +946,8 @@ class HealthCheckName(Enum):
     """Workflow runs in `ENDING` are making progress toward terminal state."""
     UNSERVED_ROUTES = "UNSERVED_ROUTES"
     """A live worker serves each queue and execution mode with due work."""
+    APP_DATABASE_RELAYS = "APP_DATABASE_RELAYS"
+    """Each relay of an app database that should listen has its LISTEN; without it the relay polls."""
 
 class HealthCheckStatus(Enum):
     PASSING = "PASSING"

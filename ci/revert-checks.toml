@@ -1125,3 +1125,22 @@ replace = "    if let CallLockState::HeldByAnotherCopy(first_id) = CallLockState
 command = 'cargo test -p horsies-core --lib -- sql_tests::v57::races::late_sends::a_repeat_beside_another_copy_waits_for_the_call_lock_before_it_commits --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "a-relay-without-its-listen-tries-it-again"
+file = "core/src/worker/relay/app_databases.rs"
+find = "    let listen = relay.wake.listen_again(&relay.pool, &schedule, &stop);"
+replace = '''    let _never_again = &schedule;
+    let listen = std::future::pending::<()>();'''
+command = 'cargo test -p horsies-core --lib -- worker::relay::wake_tests::a_relay_without_its_listen_polls_and_listens_once_its_app_database_answers --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "an-app-database-that-does-not-answer-stops-no-start"
+file = "core/src/worker/relay/wake.rs"
+find = "            Ok(Err(cause)) if cause.is_retryable() => {"
+replace = "            Ok(Err(cause)) if false && cause.is_retryable() => {"
+command = 'cargo test -p horsies-core --lib -- worker::from_manifest::tests::an_unreachable_app_database_whose_relay_listens_does_not_refuse_the_boot --exact'
+expect = "fail"
+timeout_minutes = 45

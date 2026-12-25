@@ -449,10 +449,11 @@ async fn seed_workers_and_feed(fixture: &TaskSendFixture) {
     .expect("register the reader");
     client
         .batch_execute(
-            "UPDATE horsies.horsies_feed_readers SET moved_at = moved_at - interval '5 minutes'",
+            "UPDATE horsies.horsies_feed_readers SET moved_at = moved_at - interval '5 minutes'; \
+             UPDATE horsies.horsies_worker_states SET app_databases_without_listen = '{orders}'",
         )
         .await
-        .expect("age the reader");
+        .expect("age the reader, and take the LISTEN of a relay away");
     let event = event_of(
         FeedEventKind::TaskRunSent,
         Uuid::new_v4(),
@@ -503,6 +504,9 @@ async fn a_served_health_read_wires_the_workers_the_feed_and_the_horizon() {
     );
     let body = check_named(&report, HealthCheckName::TaskBodyMissing);
     assert_eq!(body.status, HealthStatus::Failing, "{}", body.detail);
+    let relays = check_named(&report, HealthCheckName::AppDatabaseRelays);
+    assert_eq!(relays.status, HealthStatus::Failing, "{}", relays.detail);
+    assert!(relays.detail.contains("(orders)"), "{}", relays.detail);
     let horizon = check_named(&report, HealthCheckName::FutureIdRanges);
     assert_eq!(horizon.status, HealthStatus::Failing, "{}", horizon.detail);
     assert!(

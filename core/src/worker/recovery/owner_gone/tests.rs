@@ -1450,6 +1450,7 @@ async fn sweep_operational_tables_prunes_all_five_tables_and_keeps_sweep_marks_m
         tasks_without_body: vec![],
         hostname: "sweep-host".to_owned(),
         profile_name: None,
+        app_databases_without_listen: vec![],
     };
     write_worker_state_snapshot(&pool, StatementLog::Off, &make_snap(old_20d))
         .await

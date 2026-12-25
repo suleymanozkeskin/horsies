@@ -1654,6 +1654,8 @@ export interface WorkerFacts {
   readonly tasksWithoutBodyCount: number;
   readonly childProcesses: readonly ChildProcessFacts[];
   readonly childProcessCount: number;
+  /** The app databases whose relay should listen and has no LISTEN now: the relay polls, and the worker tries the LISTEN again. */
+  readonly appDatabasesWithoutListen: readonly string[];
 }
 /** A worker that has registered but has not written a snapshot yet (it holds no snapshot fields). */
 export interface WorkerWithoutSnapshot {
@@ -1680,7 +1682,9 @@ export type HealthCheckName =
   /** Reports workflow runs remaining in `ENDING` beyond expected drain bounds. */
   | "ENDING_RUNS"
   /** Reports due work on a queue and execution mode that no live worker serves. */
-  | "UNSERVED_ROUTES";
+  | "UNSERVED_ROUTES"
+  /** Reports a relay of an app database that should listen and polls, because its LISTEN is not set up. */
+  | "APP_DATABASE_RELAYS";
 export type HealthCheckStatus = "PASSING" | "FAILING";
 export interface HealthCheck {
   readonly name: HealthCheckName;
@@ -4915,7 +4919,7 @@ export interface Database {
 export interface AppDatabase {
   readonly name: string;
   readonly url: string;
-  /** Required; there is no fallback. */
+  /** Required. A relay that listens polls until its LISTEN works, when the database does not answer. */
   readonly relayWake: RelayWake;
   /** The schema of the app database that holds the outbox table (1 to 63 bytes, the PostgreSQL name limit; default
    * `"public"`). */
@@ -5286,6 +5290,7 @@ export type CheckProblemCode =
   | "GRAPH_BUILDER_REMOVED_WITH_UNBUILT_RUNS"
   | "APP_DATABASE_IS_HORSIES_DATABASE"
   | "APP_DATABASE_UNREADABLE"
+  | "APP_DATABASE_RELAY_WITHOUT_LISTEN"
   | "SERVER_CONNECTION_LIMIT_UNREADABLE"
   | "BODY_SOURCE_NOT_AVAILABLE"
   | "BODY_SCAN_BOUND_REACHED"

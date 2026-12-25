@@ -13,6 +13,7 @@ pub(crate) mod allocator;
 pub(crate) mod broken_rows;
 pub(crate) mod commit_waits;
 mod database;
+pub(crate) mod gated_server;
 pub(crate) mod isolation;
 pub(crate) mod listening;
 mod log_capture;

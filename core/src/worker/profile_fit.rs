@@ -12,8 +12,8 @@
 //!   pooler.
 //!
 //! - Isolated retries, before the database start: the tasks whose retry can
-//!   need an isolated child, when the profile starts none. Another worker can
-//!   have one, so the worker starts, and the log says what waits.
+//!   need an isolated child, when the profile starts none. The worker starts one
+//!   on demand in the place of a shared seat, and the log says so.
 //!
 //! The worker builder calls them.
 
@@ -93,9 +93,10 @@ fn tasks_with_isolated_retries<'a>(
 }
 
 /// Logs a warning when `selected` starts no isolated child and a task that it
-/// serves can need one for a retry: that retry waits, with no end when no
-/// other worker has isolated children. Never refuses. Returns the line that
-/// it logged.
+/// serves can need one for a retry: the worker then starts one isolated child on
+/// demand, which takes the place of a shared seat and runs one such retry at a
+/// time ([`crate::worker::executor::slots::on_demand`]). Never refuses. Returns
+/// the line that it logged.
 pub(crate) fn log_isolated_retries_at_boot(
     selected: &SelectedProfile,
     served: &ServedQueues,
@@ -116,8 +117,9 @@ pub(crate) fn log_isolated_retries_at_boot(
     let codes = ISOLATED_RETRY_CODES.map(BuiltInCode::as_str).join(", ");
     let line = format!(
         "Worker profile {}: no isolated child process. The retry of an attempt that ended with \
-         one of {codes} runs in an isolated child process only: it waits until a worker with \
-         isolated child processes serves its queue. Tasks with such a retry: {listed}{more}",
+         one of {codes} runs in an isolated child process only: this worker starts one on \
+         demand, in the place of a shared seat, and it runs one such retry at a time. Tasks with \
+         such a retry: {listed}{more}",
         quoted_profile_name(&selected.name)
     );
     tracing::warn!("{line}");

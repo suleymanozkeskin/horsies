@@ -1058,7 +1058,7 @@ async fn start_relays_and_notices(
     let report = super::WorkerBootReport {
         app_databases: check_app_database_installations(
             &relay_start,
-            context.pools.pools().main_shared().as_ref(),
+            &context.pools.pools().main_shared(),
         )
         .await,
     };

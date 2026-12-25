@@ -123,6 +123,10 @@ fn a_worker_with_no_isolated_child_warns_of_the_tasks_whose_retry_needs_one() {
     let line = log_isolated_retries_at_boot(&shared_only(), &served, &tasks).expect("a warning");
     assert!(line.starts_with(PROFILE_RECORD), "{line}");
     assert!(
+        line.contains("this worker starts one on demand, in the place of a shared seat"),
+        "{line}"
+    );
+    assert!(
         line.ends_with(
             "Tasks with such a retry: on.TASK_STUCK, on.TASK_BLOCKED_EVENT_LOOP, \
              on.ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS and 1 more"

@@ -302,7 +302,7 @@ async fn a_wire_list_of_a_task_with_an_empty_name_is_refused_on_filter() {
 }
 
 #[tokio::test]
-async fn a_wire_health_read_answers_the_workers_and_each_of_the_seven_checks() {
+async fn a_wire_health_read_answers_the_workers_and_each_check() {
     let fixture = WireFixture::new().await;
     let (report, _) = answered(fixture.call("read_health", json!({}), &[]).await);
     let names: Vec<&str> = report["checks"]
@@ -322,6 +322,7 @@ async fn a_wire_health_read_answers_the_workers_and_each_of_the_seven_checks() {
             "PINNED_RANGES",
             "ENDING_RUNS",
             "UNSERVED_ROUTES",
+            "APP_DATABASE_RELAYS",
         ]
     );
     let workers = &report["workers"];

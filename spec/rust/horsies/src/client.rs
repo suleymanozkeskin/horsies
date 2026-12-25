@@ -100,7 +100,8 @@ impl AppDatabase {
     }
 }
 
-/// How a worker learns that an app database's outbox has new rows. Required; there is no fallback.
+/// How a worker learns that an app database's outbox has new rows. Required.
+/// A relay that listens polls until its LISTEN works, when the database does not answer.
 #[derive(Debug, Clone)]
 pub enum RelayWake {
     /// LISTEN through the app database URL; a worker refuses to start when that URL goes through a transaction pooler.
@@ -598,6 +599,8 @@ pub enum CheckProblemCode {
     AppDatabaseIsHorsiesDatabase,
     /// Live check: an `AppDatabase` cannot be read, so its outbox cannot be checked.
     AppDatabaseUnreadable,
+    /// Live check, a finding: the relay of an `AppDatabase` on a live worker should listen and has no LISTEN now.
+    AppDatabaseRelayWithoutListen,
     /// Live check: the server's connection limit cannot be read.
     ServerConnectionLimitUnreadable,
     /// A finding of `horsies check`: a body is above the scan bound (source size or nesting depth).
