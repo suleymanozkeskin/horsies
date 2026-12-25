@@ -42,11 +42,13 @@ def _campaign(prefix: str, *, both_reject: bool, limit: int = 500) -> str | None
     return None
 
 
-def _start_sale(campaign_id: str, sku: str, label: str) -> None:
+def _start_sale(campaign_id: str, sku: str, label: str) -> bool:
     """Start one flash sale run and print its address."""
     run_id = start(flash_sale, CampaignParams(campaign_id=campaign_id, sku=sku))
-    if run_id is not None:
-        say(f'{campaign_id}  ({label})  ->  {run_url(run_id)}')
+    if run_id is None:
+        return False
+    say(f'{campaign_id}  ({label})  ->  {run_url(run_id)}')
+    return True
 
 
 def run() -> int:
@@ -71,8 +73,8 @@ def run() -> int:
         return 1
 
     heading('two campaigns')
-    _start_sale(landing, skus[0], 'completes: one target is enough')
-    _start_sale(missing, skus[1], 'both targets reject: the end is not met')
+    landing_started = _start_sale(landing, skus[0], 'completes: one target is enough')
+    missing_started = _start_sale(missing, skus[1], 'both targets reject: the end is not met')
 
     start_by = FirstAttempt(
         timedelta(seconds=tuning.PRICE_GOOD_UNTIL_SECONDS),
@@ -93,4 +95,5 @@ def run() -> int:
     bullet('Tasks: update_price runs that ended because the deadline passed')
     bullet('Durable functions: compare the two flash_sale runs')
     bullet('  a failed prewarm_search does not change the result of a sale')
-    return 0
+    all_sent = accepted == tuning.EXPIRING_PRICE_SENDS
+    return 0 if landing_started and missing_started and all_sent else 1

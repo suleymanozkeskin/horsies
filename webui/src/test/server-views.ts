@@ -2541,3 +2541,14 @@ export const refusal = {
   "code": "RUN_ALREADY_ENDED",
   "detail": "the run ended before the command"
 } satisfies ErrorBody;
+
+export const queryValueRefusal = {
+  "code": "QUERY_VALUE_NOT_ACCEPTED",
+  "detail": "owner \"LOST\" is not accepted; accepted values: CODE, DATA",
+  "parameter": "owner",
+  "value": "LOST",
+  "accepted": [
+    "CODE",
+    "DATA"
+  ]
+} satisfies ErrorBody;

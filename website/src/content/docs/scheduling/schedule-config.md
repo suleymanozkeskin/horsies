@@ -155,6 +155,7 @@ check passed: 5 definitions, 1 builders
 [DEFAULT] cancel_grace (task rollup_step): 5 s
 [DEFAULT] queue (workflow nightly_rollup version 1): default (priority 50)
 [DEFAULT] retention (workflow nightly_rollup version 1): 7 days
+[WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
 ```
 
 The worker installs the schedules in the database, then fires `digest_every_2s` every 2 seconds. `rollup_daily` fires at 02:30 in `Europe/Berlin`.
@@ -375,7 +376,7 @@ refused: SCHEDULE_OWNED_BY_CODE
 removed
 ```
 
-Each call takes a `reason` of up to 1,024 bytes. A reason with the character U+0000 is refused with `TEXT_FORM_MALFORMED`. A call whose reply was lost gives a `Maybe...` outcome with `retry` set to `SAME_CALL_READS_THE_STATE`: the same call again is safe, and its answer says which state it found. `app.repeat` does not take it. The same `create` again answers `ScheduleAlreadyCreated` with the next fire time, and a name that has another definition answers `ScheduleNameTaken`. A second `fire` answers `AlreadyFired` with the run of the first fire. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again).
+Each call takes a `reason` of 1 to 1,024 bytes. An empty or a longer reason is refused with `TEXT_SIZE_OUT_OF_RANGE`, and a reason with the character U+0000 with `TEXT_HAS_NUL`. A call whose reply was lost gives a `Maybe...` outcome with `retry` set to `SAME_CALL_READS_THE_STATE`: the same call again is safe, and its answer says which state it found. `app.repeat` does not take it. The same `create` again answers `ScheduleAlreadyCreated` with the next fire time, and a name that has another definition answers `ScheduleNameTaken`. A second `fire` answers `AlreadyFired` with the run of the first fire. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again).
 
 | Call | Outcomes |
 |------|----------|
@@ -402,7 +403,7 @@ Each call takes a `reason` of up to 1,024 bytes. A reason with the character U+0
 | `horsies check`, `AsyncHorsies.create` | `TIME_ZONE_UNKNOWN` | The time zone is not an IANA name in its exact form. |
 | `horsies check`, `AsyncHorsies.create` | `CRON_EXPRESSION_MALFORMED` | A cron expression has a wrong number of fields, an empty term, or a term that is not a number, a range or a step. |
 | `horsies check`, `AsyncHorsies.create` | `DURATION_NOT_WHOLE_SECONDS` | The interval is not a whole number of seconds. |
-| `horsies check`, `AsyncHorsies.create` | `VALUE_OUT_OF_BOUND` | A value of the pattern is out of its bound, such as a cron number outside its range. |
+| `horsies check`, `AsyncHorsies.create` | `VALUE_OUT_OF_BOUND` | A value of the pattern is out of its bound, such as a cron minute, hour or day of the month outside its range. |
 | `schedules.create`, `schedules.change` | `TEXT_FORM_MALFORMED` | The pattern text does not parse. |
 | `app.serve()` | `SCHEDULE_NAME_OWNED_BY_DATA` | A data schedule has the name of a code schedule. Remove the data schedule or rename the code schedule. |
 | `app.serve()` | `SCHEDULE_NAME_OWNED_BY_OTHER_SET` | Another schedule set has the name. Rename the schedule, or deploy the other set without it first. |

@@ -119,6 +119,8 @@ pub struct DunningSweepInput {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DunningSummary {
     pub reminders_sent: u32,
+    /// Refused, or the reply was lost; the next sweep tries again.
+    pub reminders_not_confirmed: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

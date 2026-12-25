@@ -128,6 +128,7 @@ check passed: 5 definitions, 1 builders
 [DEFAULT] retention (task rollup_step): 7 days
 [DEFAULT] cancel_grace (task rollup_step): 5 s
 [DEFAULT] queue (workflow nightly_rollup version 1): default (priority 50)
+[WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
 ```
 
 The worker installs the schedules in the database. Then it fires `digest_every_2s` every 2 seconds. `rollup_daily` fires at 02:30 in `Europe/Berlin`.
@@ -162,14 +163,14 @@ Two services on one database have two set names. A worker that starts deletes on
 
 | Constructor | Fires |
 |-------------|-------|
-| `SchedulePattern.interval(every)` | Every `every` (at least 1 second, whole seconds), counted from the first registration or the last change of the pattern. |
+| `SchedulePattern.interval(every)` | Every `every` (at least 1 second, whole seconds), counted from the first registration or the last change of the pattern or the time zone. |
 | `SchedulePattern.hourly({ minute, second })` | Once an hour. `second` is optional, 0 by default. |
 | `SchedulePattern.daily({ hour, minute })` | Once a day. |
 | `SchedulePattern.weekly({ days, hour, minute })` | On each listed weekday. `days` is a non-empty list of `"MONDAY"` to `"SUNDAY"`. |
 | `SchedulePattern.monthly({ day, hour, minute })` | Once a month. A month with fewer days has no fire time for `day`. |
 | `SchedulePattern.cron(expression)` | By a five-field cron expression, at most 255 bytes. |
 
-`pattern.fireTimes({ timezone, start, end, limit })` lists the fire times in `[start, end)`. It reads no clock and no database. `limit` is 1 to 10,000. `start` and `end` are each a `Date` or an `Instant`. The answer is `OK` with a list of [`Instant`](/horsies/typescript/tasks/wire-types/#times) values, or `ERR` with an `InvalidCall` and a closed code.
+`pattern.fireTimes({ timezone, start, end, limit })` lists the fire times in `[start, end)`. It reads no clock and no database. `limit` is 1 to 10,000. `start` and `end` are each a `Date` or an `Instant`. The answer is `OK` with a list of [`Instant`](/horsies/typescript/tasks/wire-types/#times) values, or `ERR` with an `InvalidCall` and a closed code. For an `interval` pattern the list starts at `start`: it shows the distance, not the fire times of a stored schedule. Read `nextFireAt` of `app.schedules.state(name)` for those.
 
 `preview.ts`:
 

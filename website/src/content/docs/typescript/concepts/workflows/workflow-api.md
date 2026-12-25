@@ -322,6 +322,7 @@ check passed: 8 definitions, 5 builders
 [DEFAULT] queue (workflow process_batch version 1): default (priority 50)
 [DEFAULT] queue (workflow release version 1): default (priority 50)
 [DEFAULT] queue (workflow gate version 1): default (priority 50)
+[WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
 batch: {"good":2,"corrupt":1,"unfinished":0,"totalBytes":100}
 release: 1.0.0 published, approved by ada
 failing []: deployed 2.0.0
@@ -390,7 +391,7 @@ A join is a rule over nodes. It is the value of `waitsFor` and of `completesWhen
 | `AnyOf([a, b])` | At least one member holds. |
 | `QuorumOf(n, [a, b, c])` | At least `n` members hold. An `n` above the number of members is refused with `QUORUM_ABOVE_DEPENDENCY_COUNT`. |
 
-A member is a node, or `node.ended()`. A node as a member holds when the node **completed**. `node.ended()` holds when the node ended with any outcome: completed, a declared error, a failure, a cancel or a skip. Use `ended()` for a node that must run after a failure, such as the summary of mixed outcomes in `process_batch`. A node that waits for `ended()` runs only while `completesWhen` can still hold (see [The End of the Run](#the-end-of-the-run)).
+A member is a node, `node.ended()`, or another join (at most 16 levels and 16,384 items). A node as a member holds when the node **completed**. `node.ended()` holds when the node ended with any outcome: completed, a declared error, a failure, a cancel or a skip. Use `ended()` for a node that must run after a failure, such as the summary of mixed outcomes in `process_batch`. A node that waits for `ended()` runs only while `completesWhen` can still hold (see [The End of the Run](#the-end-of-the-run)).
 
 A join that can no longer hold **skips** the nodes that wait for it. A join needs at least one member (`GRAPH_JOIN_WITHOUT_MEMBERS`), names a member once (`GRAPH_JOIN_MEMBER_REPEATED`), and a `QuorumOf` needs an `n` above 0 (`QUORUM_NOT_ABOVE_ZERO`). A skipped node never runs and has the outcome `NOT_COMPLETED` with `NODE_SKIPPED`. In `gate`, the node `deploy` waits for two of three checks. When two checks fail, the join cannot hold, and `deploy` is skipped.
 
@@ -402,7 +403,7 @@ The input of a node can hold the result of an earlier node. The builder writes t
 - `node.outcome()` stands for the outcome of a node: `COMPLETED` with a value, the declared error as itself, `NOT_COMPLETED`, or `NODE_NOT_ENDED`. Each kind of node has it. The outcome of a sleep or a join that completes is `COMPLETED` with `null`. Its schema is `h.nodeOutcome(definition)` for a task or a child, `h.nodeOutcome(signal)` for a signal wait, and `h.nodeOutcome()` for a sleep or a join.
 - `valuesOf(nodes)` and `outcomesOf(nodes)` stand for the values or the outcomes of a list of nodes, in order. `outcomesOf` is the way to fan in a list whose members can fail. The task that takes it declares the field with `h.array(h.nodeOutcome(task))`, as `summarize` does.
 
-A stand-in is passed as a whole value of a field of the input of a node. A stand-in that the builder reads, such as `approval.value().by`, is refused with `NODE_VALUE_USED_OUTSIDE_INPUT`. A node that reads the value or the outcome of another node must wait for it: the source is a member of its `waitsFor`, or of a join that holds only if the source ended. A binding to a node that is not a dependency is refused with `NODE_INPUT_NOT_A_DEPENDENCY`. A `value()` of a node that its `waitsFor` does not require to complete is refused with `NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR`. A `value()` of a sleep or a join node is refused with `NODE_VALUE_OF_NODE_WITHOUT_VALUE`.
+A stand-in is the whole value of one field of the input of a node. A `node.value()` can also be the whole input. A stand-in that the builder reads, such as `approval.value().by`, is refused with `NODE_VALUE_USED_OUTSIDE_INPUT`. A node that reads the value or the outcome of another node must wait for it. For `outcome()` and `outcomesOf()`, the source is a member of the `waitsFor` of the node itself; in an `AnyOf` or a `QuorumOf` the outcome can be `NODE_NOT_ENDED`. For `value()` and `valuesOf()`, the source can also be behind a `g.join` node. A binding to a node that is not a dependency is refused with `NODE_INPUT_NOT_A_DEPENDENCY`. A `value()` of a node that its `waitsFor` does not require to complete is refused with `NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR`. A `value()` of a sleep or a join node is refused with `NODE_VALUE_OF_NODE_WITHOUT_VALUE`.
 
 horsies holds each input to the declared input type of the task when the node starts.
 

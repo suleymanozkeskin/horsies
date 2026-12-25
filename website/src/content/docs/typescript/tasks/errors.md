@@ -9,7 +9,7 @@ tags: [typescript, errors, codes, reasons, reference]
 
 horsies has two kinds of code. A **run end code** says why a task run or a workflow run ended without a value. A **reason code** says why a call of the client did not happen, or may not have happened. Every code is part of a closed set, and a `switch` over a set is exhaustive: end it with `satisfies never`.
 
-A declared error of the author is a third kind: a value of `defineError(code, data)` with its own code. A declared code starts with `A-Z` and then uses `A-Z`, `0-9` and `_` (1 to 64 bytes); another text gives `ERROR_CODE_TEXT_INVALID`. A code that equals a built-in failure code, `WORKFLOW_STOPPED`, an outcome kind, or a reason name or code is refused by `Horsies.create` with `ERROR_CODE_RESERVED`. The data of an error has no member `kind`: a declared error is one flat object, and its `kind` is its code (`ERROR_DATA_MEMBER_RESERVED`). A declared error is the answer of `app.wait` itself: its `kind` is its code.
+A declared error of the author is a third kind: a value of `defineError(code, data)` with its own code. A declared code starts with `A-Z` and then uses `A-Z`, `0-9` and `_` (1 to 64 bytes); another text gives `ERROR_CODE_TEXT_INVALID`. A code that equals a built-in failure code, `WORKFLOW_STOPPED`, an outcome kind, or the `kind` of a reason is refused by `Horsies.create` with `ERROR_CODE_RESERVED`. The data of an error has no member `kind`: a declared error is one flat object, and its `kind` is its code (`ERROR_DATA_MEMBER_RESERVED`). A declared error is the answer of `app.wait` itself: its `kind` is its code.
 
 An expected failure is a value: a declared error or a reason code. A defect of the program throws a `HorsiesDefect` with its `subject` and `cause`; it is not an outcome to match. A library defect that ends the process prints its subject and cause.
 
@@ -64,7 +64,7 @@ The codes of 0.8 that 0.9.0 does not write are not in `BuiltInCode`. The [migrat
 | Code | Meaning |
 |------|---------|
 | `FAILED_BY_OPERATOR` | An operator ended the run with `app.fail`. |
-| `FAILED_BY_RUN` | Another run ended it with `ctx.fail`. |
+| `FAILED_BY_RUN` | Another run ended it with `ctx.fail` or `attempt.app.fail`. |
 | `END_JOIN_NOT_MET` | A graph: every node ended and `completesWhen` did not hold. |
 
 ### Cancel Causes (`CancelCause`)
@@ -75,7 +75,7 @@ The codes of 0.8 that 0.9.0 does not write are not in `BuiltInCode`. The [migrat
 | `CANCELLED_BY_WORKFLOW_ENDING` | A step was cancelled because its workflow run was ending. |
 | `STOPPED_BY_WORKFLOW_CODE` | The durable body stopped the step with `ctx.stopSteps`. |
 | `CANCELLED_BY_OPERATOR` | An operator cancelled the workflow run. |
-| `CANCELLED_BY_RUN` | Another run cancelled it with `ctx.cancel`. |
+| `CANCELLED_BY_RUN` | Another run cancelled it with `ctx.cancel` or `attempt.app.cancel`. |
 | `CANCELLED_BY_PARENT` | The parent run ended or stopped the child. |
 | `END_REQUEST_ACCEPTED_BY_CODE` | The durable body took the end request and returned `endRunCancelled()`. |
 | `END_WINDOW_PASSED` | The window of an end request passed with the run open. |
@@ -130,7 +130,7 @@ Every `NOT_...` outcome and `NOT_READ` carries a reason with the facts `code`, `
 | `InvalidCall` | from a call catalog | `AFTER_CALL_CHANGE` | An argument failed the check at the boundary. Nothing was written. `field` names the argument. |
 | `InvalidConfig` | `INVALID_CONFIG` | `AFTER_CALL_CHANGE` | create or check found problems in the configuration or the definitions. |
 | `LostReply` | `LOST_REPLY` | `SAME_CALL_AGAIN`, `ONLY_AS_REPEAT` or `SAME_CALL_READS_THE_STATE` | The reply of a write was lost after every repeat inside giveUpAfter; the write may have happened. SAME_CALL_AGAIN when the call had a key (a key, a dedup key, a feed reader name); ONLY_AS_REPEAT for a send, a start, a signal or a rerun with none; SAME_CALL_READS_THE_STATE for a command, a schedule write and a schedule fire. |
-| `OutcomeUnknowable` | `OUTCOME_UNKNOWABLE` | `RECONCILE_BY_IDS` | Only from app.repeat and app.heldAnswer: retention removed the record of the first call, so no call can tell whether it committed. |
+| `OutcomeUnknowable` | `OUTCOME_UNKNOWABLE` | `RECONCILE_BY_IDS` | No call can tell whether the call committed. From `app.repeat` and `app.heldAnswer`: retention removed the record of the first call. From `app.inTransaction` (`MAYBE_COMMITTED`): the reply of the `COMMIT` was lost. Reconcile by `runIds`. |
 | `CallerTransactionFailed` | `CALLER_TRANSACTION_FAILED` | `AFTER_CALLER_TRANSACTION_RESTART` | A statement failed on the caller connection; the caller transaction can only roll back. |
 | `ApplyRefused` | `APPLY_REFUSED` | `AFTER_DEPLOYMENT_CHANGE` | The caller transaction committed a held call, and its apply was refused. The call never applies. |
 | `RunLimitFull` | `RUN_LIMIT_FULL` | `AFTER_TARGET_STATE_CHANGE` | The limit key of the run has no free place, and the limit uses whenFull REFUSE. Nothing was written. |

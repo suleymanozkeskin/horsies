@@ -227,6 +227,7 @@ python producer.py
 check passed: 1 definitions, 0 builders
 [DEFAULT] queue (workflow basket version 1): default (priority 50)
 [DEFAULT] retention (workflow basket version 1): 7 days
+[WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
 started with the first item
 reply: position 1
 signalled the open run
@@ -256,8 +257,8 @@ A graph takes only signals with no reply.
 
 | Outcome | Meaning |
 |---------|---------|
-| `Signaled(sent)` | The signal committed. `sent.delivery` is `DELIVERED` (a wait took it), `BUFFERED` (stored until a wait takes it), or `DUPLICATE` (an earlier signal has the same dedup key and payload; nothing was written). |
-| `NotSignaled(reason)` | Nothing was written. `RUN_ALREADY_ENDED`, `SIGNAL_REFUSED_WORKFLOW_RUN_ENDING`, `SIGNAL_BUFFER_FULL` (retry after the target changes), `SIGNAL_DEDUP_KEY_CONFLICT` (the key names a different payload), and the reasons of every call. A payload that does not fit the fields of the signal gives `InvalidCall` with `PAYLOAD_REFUSED`. |
+| `Signaled(sent)` | The signal committed. `sent.delivery` is `DELIVERED` (a wait took it), `BUFFERED` (stored until a wait takes it), or `DUPLICATE` (an earlier signal has the same dedup key, signal, match key and payload; nothing was written). |
+| `NotSignaled(reason)` | Nothing was written. `RUN_ALREADY_ENDED`, `SIGNAL_REFUSED_WORKFLOW_RUN_ENDING`, `SIGNAL_BUFFER_FULL` (retry after the target changes), `SIGNAL_DEDUP_KEY_CONFLICT` (the key names another signal, match key or payload), and the reasons of every call. A payload that does not fit the fields of the signal gives `InvalidCall` with `PAYLOAD_REFUSED`. |
 | `MaybeSignaled(reason)` | The reply was lost. With a `dedup_key`, `retry` is `SAME_CALL_AGAIN`. Without one, it is `ONLY_AS_REPEAT`: call `app.repeat(maybe)`. |
 
 A signal with a reply type goes only to a durable function. `Signaled(sent)` then carries a `SignalAwaitingReply[R]`.
@@ -279,7 +280,7 @@ A key with a wrong text is not refused: the signal stays in the buffer. When the
 
 ## Dedup Keys
 
-`dedup_key` makes a send safe to repeat. A second send with the same dedup key and the same payload writes nothing and gives `delivery` `DUPLICATE`. A second send with the same dedup key and another payload gives `NotSignaled(SignalDedupKeyConflict)`.
+`dedup_key` makes a send safe to repeat. A second send with the same dedup key, signal, match key and payload writes nothing and gives `delivery` `DUPLICATE`. When one of them differs, it gives `NotSignaled(SignalDedupKeyConflict)`.
 
 ## Replies
 
@@ -303,7 +304,7 @@ A durable body can wait for the reply of a signal that it sent with `ChangeOf.re
 | Outcome | Meaning |
 |---------|---------|
 | `StartedWithSignal(run, sent)` | No open run had the key. A run started with the signal. |
-| `SignaledOpenRun(run, sent)` | The key named an open run. The signal went to it. |
+| `SignaledOpenRun(run, sent)` | The key named an open run. The signal went to it. The call does not compare its `input` with the input of that run. |
 | `KeyConflict(run)` | The key names a run that was made from another request. |
 | `NotSignaledOrStarted(reason)` | The key run is ending (`KEY_RUN_ENDING`), the run ended inside the keep window (`KEY_RUN_ENDED_INSIDE_WINDOW`), or the key is kept for ever (`KEY_RUN_ENDED_KEY_KEPT_FOREVER`). It also gives `RunLimitFull`, `SignalBufferFull` and `SignalDedupKeyConflict`, and the reasons of every call. |
 | `MaybeSignaledOrStarted(reason)` | The reply was lost, and `retry` is `SAME_CALL_AGAIN`. Make the same call again with the same `dedup_key`: after an applied first call it answers `SignaledOpenRun` with delivery `DUPLICATE`. This holds while the key refuses a new start: also when the run ends, and after its end inside the window of the key. After the window, the same call starts a new run, as a keyed start does. |
