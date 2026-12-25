@@ -3,8 +3,9 @@
 //! [`BlockingDatabaseStepTask`](crate::BlockingDatabaseStepTask)).
 //!
 //! Each blocking type has the same calls, names and outcomes as its async form; a call blocks until its answer. A
-//! blocking type holds its async twin (`inner`) and runs each async call on the shared runtime; a blocking transaction
-//! makes its async twin for each call. Written by `scripts/gen_blocking.py` from the async surfaces; do not edit.
+//! blocking type holds its async twin (`inner`) and runs each async call on its [`BlockingRuntime`]; a blocking
+//! transaction makes its async twin for each call. Written by `scripts/gen_blocking.py` from the async surfaces; do
+//! not edit.
 
 use std::future::Future;
 use std::sync::{Arc, OnceLock};
@@ -13,33 +14,42 @@ use std::time::Duration;
 use crate::durable_calls::StartCallRunTypes;
 use crate::*;
 
-/// The runtime that runs the async call of each blocking call. One runtime serves every blocking type of the process.
+/// The runtime that runs the async call of each blocking call: the runtime of the wake-up for the context of a durable
+/// body ([`BlockingRuntime::of_wake_up`]), and one shared runtime for every other blocking type of the process
+/// ([`BlockingRuntime::shared`]).
 #[derive(Debug, Clone)]
 pub(crate) struct BlockingRuntime {
-    runtime: Arc<tokio::runtime::Runtime>,
+    runtime: tokio::runtime::Handle,
 }
 
 impl BlockingRuntime {
     /// The shared runtime. A runtime that cannot start is a defect of the process (no thread, no memory).
     pub(crate) fn shared() -> BlockingRuntime {
-        static SHARED: OnceLock<Result<Arc<tokio::runtime::Runtime>, String>> = OnceLock::new();
+        static SHARED: OnceLock<Result<tokio::runtime::Runtime, String>> = OnceLock::new();
         let built = SHARED.get_or_init(|| {
             tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .thread_name("horsies-blocking")
                 .build()
-                .map(Arc::new)
                 .map_err(|cause| cause.to_string())
         });
         match built {
             Ok(runtime) => BlockingRuntime {
-                runtime: Arc::clone(runtime),
+                runtime: runtime.handle().clone(),
             },
             Err(cause) => std::panic::panic_any(HorsiesDefect {
                 subject: "blocking runtime".to_owned(),
                 cause: cause.clone(),
             }),
         }
+    }
+
+    /// The runtime `wake_up`, which runs the wake-up of the calling body and drives the database connections of the
+    /// process. A context call spawns its work on the runtime that it is made on, and each statement of that work goes to
+    /// the task that drives its connection. On one runtime both are tasks of the same threads; on the shared runtime each
+    /// statement and its answer would pass from the threads of one runtime to the threads of the other.
+    pub(crate) fn of_wake_up(wake_up: tokio::runtime::Handle) -> BlockingRuntime {
+        BlockingRuntime { runtime: wake_up }
     }
 
     /// Runs `future` to its end on the calling thread. `call` names the blocking call (`Ops::database_time`).
@@ -411,11 +421,14 @@ pub struct WorkflowContext {
 }
 
 impl WorkflowContext {
-    /// The blocking context of an async context.
-    pub(crate) fn of(inner: crate::WorkflowContext) -> WorkflowContext {
+    /// The blocking context of an async context. Its calls run on `wake_up`, the runtime that runs the wake-up.
+    pub(crate) fn of(
+        inner: crate::WorkflowContext,
+        wake_up: tokio::runtime::Handle,
+    ) -> WorkflowContext {
         WorkflowContext {
             inner,
-            runtime: BlockingRuntime::shared(),
+            runtime: BlockingRuntime::of_wake_up(wake_up),
         }
     }
 

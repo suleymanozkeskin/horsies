@@ -851,13 +851,10 @@ impl<D: BlockingDurableFunction> DurableBody for BlockingDurableBodyOf<D> {
                 Ok(input) => input,
                 Err(unreadable) => return settle_body_defect(&handle, unreadable).await,
             };
-            let ctx = blocking_forms::WorkflowContext::of(WorkflowContext::new(
-                context,
-                specs,
-                codec,
-                D::NAME,
-                SuspendMode::BlockingUnwind,
-            ));
+            let ctx = blocking_forms::WorkflowContext::of(
+                WorkflowContext::new(context, specs, codec, D::NAME, SuspendMode::BlockingUnwind),
+                tokio::runtime::Handle::current(),
+            );
             let end_run_slot = ctx.end_run_cancelled_slot();
             let held = match hold_blocking_durable_body() {
                 Ok(held) => held,

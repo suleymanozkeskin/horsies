@@ -1,15 +1,16 @@
 //! End-to-end PostgreSQL tests (`TestRuntime`) of the end of a wake-up whose body is a blocking `fn`: a context call
-//! that has to wait unwinds the body, and what the body does during the unwind never ends the process.
+//! that has to wait unwinds the body, and what the body does during the unwind never ends the process. One test counts
+//! the runtimes that the calls of such a body use.
 //!
 //! Each test makes its own database (`horsies_test_support::database::TestDatabase`) and drops it at the end.
 
 use std::time::Duration;
 
 use horsies::{
-    BlockingDurableFunction, BlockingDurableFunctionSpec, Definitions, Execution, FirstOf1,
-    NoError, PublishedValue, QuarantineReason, RunDeadline, RunStop, Signal, SignalOutcome,
-    SignalReceived, StartOutcome, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer,
-    WorkflowRunState, blocking,
+    Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, Definitions,
+    Execution, FirstOf1, NoError, PublishedValue, QuarantineReason, RunDeadline, RunStop, Signal,
+    SignalOutcome, SignalReceived, StartOutcome, Task, TaskSpec, TestRuntime, TestRuntimeReason,
+    TestSettings, WaitAnswer, WorkflowRunState, blocking,
 };
 use horsies_test_support::database::TestDatabase;
 use serde::{Deserialize, Serialize};
@@ -137,6 +138,55 @@ impl BlockingDurableFunction for FailsWithARefusedCall {
     }
 }
 
+/// The id of the runtime that polls the calling code, as text.
+fn runtime_here() -> String {
+    tokio::runtime::Handle::current().id().to_string()
+}
+
+/// Gives the runtime that ran it.
+struct NamesItsRuntime;
+
+#[horsies::task]
+impl Task for NamesItsRuntime {
+    const NAME: &'static str = "blocking_names_its_runtime";
+    type Input = ();
+    type Output = String;
+    type Error = NoError;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30))
+    }
+
+    async fn run(_attempt: Attempt, _input: ()) -> Result<String, AttemptStop<NoError>> {
+        Ok(runtime_here())
+    }
+}
+
+/// Runs `input` inline steps, and gives the number of them that another runtime ran than the one of the body.
+struct CountsStepsOfAnotherRuntime;
+
+#[horsies::workflow]
+impl BlockingDurableFunction for CountsStepsOfAnotherRuntime {
+    const NAME: &'static str = "blocking_counts_steps_of_another_runtime";
+    const VERSION: u16 = 1;
+    type Input = u32;
+    type Output = u32;
+    type Error = NoError;
+
+    fn spec() -> BlockingDurableFunctionSpec<Self> {
+        BlockingDurableFunctionSpec::new(Execution::Shared, RunDeadline::NoDeadline)
+    }
+
+    fn run(ctx: blocking::WorkflowContext, input: u32) -> Result<u32, RunStop<NoError>> {
+        let mut elsewhere = 0;
+        for _step in 0..input {
+            let ran_on = ctx.run_inline_step(NamesItsRuntime::inline_call(()))?;
+            elsewhere += u32::from(ran_on != runtime_here());
+        }
+        Ok(elsewhere)
+    }
+}
+
 fn started<R: std::fmt::Debug, N: std::fmt::Debug, M: std::fmt::Debug>(
     outcome: StartOutcome<R, N, M>,
 ) -> R {
@@ -165,6 +215,38 @@ async fn a_blocking_body_that_sleeps_completes_after_its_replay() {
     )
     .await;
     assert_eq!(answer.expect("scope"), 5);
+}
+
+/// The calls of a blocking body run on the runtime of its wake-up. On a second runtime, each call and each statement
+/// would pass between the threads of two runtimes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_step_of_a_blocking_body_runs_on_another_runtime() {
+    let database = TestDatabase::create().await;
+    let elsewhere: Result<u32, TestRuntimeReason> = TestRuntime::run(
+        Definitions::new()
+            .task::<NamesItsRuntime>()
+            .blocking_durable_function::<CountsStepsOfAnotherRuntime>(),
+        TestSettings::new(database.url().to_owned()),
+        async |runtime| {
+            let run = started(
+                runtime
+                    .app()
+                    .start(CountsStepsOfAnotherRuntime::call(3))
+                    .await,
+            );
+            let _steps = runtime.run_until_idle(100).await.expect("idle");
+            match runtime.app().wait(&run, Duration::from_secs(1)).await {
+                Ok(WaitAnswer::Completed(value)) => Ok(value),
+                other => panic!("the run did not complete: {other:?}"),
+            }
+        },
+    )
+    .await;
+    assert_eq!(
+        elsewhere.expect("scope"),
+        0,
+        "steps of 3 that ran on a runtime other than the one of the wake-up"
+    );
 }
 
 /// The call of the destructor is a call after the suspend, so the run is quarantined with the step of the suspend.
