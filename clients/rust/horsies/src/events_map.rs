@@ -675,7 +675,7 @@ fn step_state_notice_of(state: StepStateNotice) -> StepStateCode {
         StepStateNotice::Failed => StepStateCode::Failed,
         StepStateNotice::Skipped => StepStateCode::Skipped,
         StepStateNotice::Cancelled => StepStateCode::Cancelled,
-        StepStateNotice::Released => StepStateCode::KeptRunning,
+        StepStateNotice::KeptRunning => StepStateCode::KeptRunning,
     }
 }
 

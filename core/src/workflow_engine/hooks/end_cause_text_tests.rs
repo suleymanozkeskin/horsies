@@ -470,7 +470,7 @@ async fn a_durable_child_step_released_at_the_run_end_gives_both_hook_targets_th
     })
     .await;
     let text = hook_text(&h, run).await;
-    assert_eq!(text["step_state"], "RELEASED");
+    assert_eq!(text["step_state"], "KEPT_RUNNING");
     assert_eq!(text["end_cause"], json!({"kind": "CHILD_KEPT_RUNNING"}));
     assert_eq!(text["work"]["kind"], "CHILD_RUN");
     assert_eq!(text["outcome"], json!({"kind": "NONE"}));

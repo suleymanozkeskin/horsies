@@ -854,7 +854,7 @@ pub(crate) fn step_facts_of(step: &PublicWorkflowStep) -> StepFacts {
             kind,
             recorded_at,
         }),
-        WorkflowStepState::Released => match &step.outcome {
+        WorkflowStepState::KeptRunning => match &step.outcome {
             Some(PublicStepOutcome::ChildStepKeptRunning { child, released_at }) => {
                 StepFacts::KeptRunning(StepKeptRunning {
                     number,

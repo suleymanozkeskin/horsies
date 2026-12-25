@@ -22,7 +22,7 @@
 //!   `{"kind":"REQUESTED","window_ends_at":..}`).
 //! - Step end: `end_hook_input` (2), `subject` (`"STEP_END"`), `run_id`,
 //!   `step_seq` (the stored step number), `step_state` (`SUCCEEDED`, `FAILED`,
-//!   `CANCELLED`, `RELEASED`), `end_cause`, `work`
+//!   `CANCELLED`, `KEPT_RUNNING`), `end_cause`, `work`
 //!   (`{"kind":"TASK_RUN","id":..,"superseded_attempts":..}` or
 //!   `{"kind":"CHILD_RUN","id":..}`, or `{"kind":"NO_RUN"}` for a step whose
 //!   start was refused), `input` (the input of the step's task run or child
@@ -261,7 +261,7 @@ fn step_end_text(end: &ResolvedStepEnd, codec: Option<&dyn ValueCodec>) -> Resul
         ResolvedStepState::Succeeded => "SUCCEEDED",
         ResolvedStepState::Failed => "FAILED",
         ResolvedStepState::Cancelled => "CANCELLED",
-        ResolvedStepState::Released => "RELEASED",
+        ResolvedStepState::Released => "KEPT_RUNNING",
     };
     text.text_member("step_state", state);
     let cause = match &end.end_cause {

@@ -295,7 +295,7 @@ fn a_step_end_text_names_the_step_its_state_its_cause_its_work_its_outcome_and_i
     assert_eq!(text(&succeeded, None), expected);
     for (state, name) in [
         (ResolvedStepState::Cancelled, "CANCELLED"),
-        (ResolvedStepState::Released, "RELEASED"),
+        (ResolvedStepState::Released, "KEPT_RUNNING"),
     ] {
         let ended = step_end(state, ResolvedStepOutcome::NoOutcomeRow);
         let parsed: serde_json::Value =

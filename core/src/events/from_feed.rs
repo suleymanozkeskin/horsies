@@ -164,7 +164,7 @@ fn step_state_notice(state: WorkflowStepState) -> StepStateNotice {
         WorkflowStepState::Failed => StepStateNotice::Failed,
         WorkflowStepState::Skipped => StepStateNotice::Skipped,
         WorkflowStepState::Cancelled => StepStateNotice::Cancelled,
-        WorkflowStepState::Released => StepStateNotice::Released,
+        WorkflowStepState::KeptRunning => StepStateNotice::KeptRunning,
     }
 }
 

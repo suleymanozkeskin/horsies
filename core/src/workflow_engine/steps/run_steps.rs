@@ -32,7 +32,7 @@ pub(super) const STEP_PENDING: i16 = WorkflowStepState::Pending as i16;
 pub(super) const STEP_READY: i16 = WorkflowStepState::Ready as i16;
 pub(super) const STEP_STARTED: i16 = WorkflowStepState::Started as i16;
 pub(super) const STEP_SUCCEEDED: i16 = WorkflowStepState::Succeeded as i16;
-pub(super) const STEP_KEPT_RUNNING: i16 = WorkflowStepState::Released as i16;
+pub(super) const STEP_KEPT_RUNNING: i16 = WorkflowStepState::KeptRunning as i16;
 
 /// The stored kinds of a graph step that the phases of a slice tell apart
 /// (`horsies_workflow_run_steps.kind`).

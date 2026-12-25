@@ -462,7 +462,7 @@ pub enum StepStateNotice {
     Failed,
     Skipped,
     Cancelled,
-    Released,
+    KeptRunning,
 }
 
 /// The kind of a step.
