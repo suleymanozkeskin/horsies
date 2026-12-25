@@ -21,6 +21,7 @@ from horsies._outcomes import (
     MaybeRerun,
     MaybeSent,
     MaybeSignaled,
+    MaybeSignaledOrStarted,
     MaybeStarted,
     Ok,
     Rerun,
@@ -28,7 +29,9 @@ from horsies._outcomes import (
     BatchSent,
     BatchStarted,
     Signaled,
+    SignaledOpenRun,
     Started,
+    StartedWithSignal,
 )
 from horsies._reasons import (
     CallName,
@@ -52,6 +55,7 @@ from horsies.core.text_refusal import refused_stored_text, stored_text_refusal
 from horsies.core.wire_sends import (
     LostWrite,
     decode_repeat_signal,
+    decode_repeat_sos,
     decode_repeat_task_send,
     decode_repeat_workflow_start,
     repaired_of_other_call,
@@ -120,7 +124,9 @@ def _task_runs(runs: _LostRuns, subtag: _core.LostTaskCallName) -> _core.LostTas
     return runs
 
 
-def _workflow_runs(runs: _LostRuns, subtag: _core.LostWorkflowCallName) -> _core.LostWorkflowRuns:
+def _workflow_runs(
+    runs: _LostRuns, subtag: _core.LostWorkflowCallName | Literal['SIGNAL_OR_START']
+) -> _core.LostWorkflowRuns:
     if runs['kind'] != 'WORKFLOW':
         raise HorsiesDefect('lost_call_runs', f'the {subtag} text names {runs["kind"]} runs, not workflow runs')
     return runs
@@ -188,6 +194,14 @@ def _signal_decoder(run: uuid.UUID) -> Callable[[object], Signaled]:
     return decode
 
 
+def _maybe_of_signal_or_start_text(text: str, runs: _core.LostWorkflowRuns) -> LostWrite:
+    # SAFETY: `raw` is the `repaired` answer of the core for a repeat, of any class of its catalog; `decode_repeat_sos` refuses every class but the repaired answer of a lost signal_or_start.
+    def decode(raw: object) -> SignaledOpenRun | StartedWithSignal:
+        return decode_repeat_sos(raw, lambda run: _workflow_ref(run._uuid, runs), typing.Never)
+
+    return MaybeSignaledOrStarted(_lost_reply(CallName.SIGNAL_OR_START), _workflow_ref(runs['runs'][0], runs), text, decode)
+
+
 def _maybe_of_task_text(text: str, subtag: _core.LostTaskCallName, runs: _core.LostTaskRuns) -> LostWrite:
     refs = tuple(_task_ref(run, runs['task_name']) for run in runs['runs'])
     decoder = encoded_task_decoder(runs['task_name'])
@@ -230,7 +244,7 @@ def parse_lost_call_text(text: str) -> Ok[Any] | Err[InvalidCall[ParseInvalid]]:
         case 'SIGNAL':
             return Ok(MaybeSignaled(_lost_reply(CallName.SIGNAL), text, _signal_decoder(_signaled_run(runs))))
         case 'SIGNAL_OR_START':
-            return Err(_another_kind('a SIGNAL_OR_START lost call is not one that app.repeat takes'))
+            return Ok(_maybe_of_signal_or_start_text(text, _workflow_runs(runs, subtag)))
         case _:
             assert_never(subtag)
 

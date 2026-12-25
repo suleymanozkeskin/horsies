@@ -837,15 +837,16 @@ pub(crate) async fn signal_or_start<
     S: StartCall,
     P: Value,
     R: Send + 'static,
+    K: SignalRepair,
     N: FromAnyRefusal,
 >(
     runner: &CallRunner,
     specs: &CallSpecs,
     call: S,
     key: Once,
-    signal: SignalCall<P, R, RepairBySameCall>,
-) -> SignalOrStartOutcome<S::Run, R, N> {
-    let request = match wire::deduped_signal_or_start_request(specs, &call, &key, signal) {
+    signal: SignalCall<P, R, K>,
+) -> SignalOrStartOutcome<S::Run, R, N, LostReply<K>> {
+    let request = match wire::signal_or_start_request(specs, &call, &key, signal) {
         Ok(request) => request,
         Err(invalid) => {
             return SignalOrStartOutcome::NotSignaledOrStarted(reason_of_invalid(invalid));
@@ -860,14 +861,15 @@ pub(crate) async fn signal_or_start<
     )
 }
 
-fn signal_or_start_of<S: StartCall, R>(
-    call: &S,
+/// The facts of a `signal_or_start` or of its repeat, as an outcome; `ref_of` makes the ref of a run of the workflow.
+fn signal_or_start_of<W, R, N, M>(
+    ref_of: impl Fn(WorkflowRunId) -> W,
     answer: horsies_core::host::SignalOrStartAnswer,
-) -> SignaledOrStarted<S::Run, R> {
+) -> SignalOrStartOutcome<W, R, N, M> {
     use horsies_core::host::SignalOrStartAnswer as Core;
     let retention = horsies_core::operations::wire::families::sends::values::RetentionWire::Forever;
     let run_of = |id: uuid::Uuid| {
-        call.run_of(WorkflowRunId::of_core(
+        ref_of(WorkflowRunId::of_core(
             horsies_core::refusal::WorkflowRunId::new(id),
         ))
     };
@@ -880,16 +882,29 @@ fn signal_or_start_of<S: StartCall, R>(
             ..
         } => {
             let delivery = signal_delivery_of(delivery);
-            SignaledOrStarted::StartedWithSignal(StartedWithSignal {
+            SignalOrStartOutcome::StartedWithSignal(StartedWithSignal {
                 run: run_of(workflow_run_id),
                 sent: Signaled::of_core(sent, delivery, Some(buffered), retention.into()),
+            })
+        }
+        Core::StartedByEarlierCopy {
+            workflow_run_id,
+            delivery,
+            buffered,
+            sent,
+            ..
+        } => {
+            let delivery = signal_delivery_of(delivery);
+            SignalOrStartOutcome::StartedWithSignal(StartedWithSignal {
+                run: run_of(workflow_run_id),
+                sent: Signaled::of_core(sent, delivery, buffered, retention.into()),
             })
         }
         Core::SignaledOpenRun {
             workflow_run_id,
             signal,
             ..
-        } => SignaledOrStarted::SignaledOpenRun(SignaledOpenRun {
+        } => SignalOrStartOutcome::SignaledOpenRun(SignaledOpenRun {
             run: run_of(workflow_run_id),
             sent: signaled_of(signal),
         }),
@@ -1096,20 +1111,12 @@ pub(crate) fn signal_result<W: WorkflowRef, R: Send + 'static, K: SignalRepair, 
 }
 
 /// Signal or start: the answer of the core, or its refusal, as the outcome of `signal_or_start`.
-pub(crate) fn signal_or_start_result<S: StartCall, R, N>(
+pub(crate) fn signal_or_start_result<S: StartCall, R, K: SignalRepair, N>(
     call: &S,
     raw: Result<horsies_core::host::SignalOrStartAnswer, Split<N>>,
-) -> SignalOrStartOutcome<S::Run, R, N> {
+) -> SignalOrStartOutcome<S::Run, R, N, LostReply<K>> {
     match raw {
-        Ok(answer) => match signal_or_start_of(call, answer) {
-            SignaledOrStarted::SignaledOpenRun(signaled) => {
-                SignalOrStartOutcome::SignaledOpenRun(signaled)
-            }
-            SignaledOrStarted::StartedWithSignal(started) => {
-                SignalOrStartOutcome::StartedWithSignal(started)
-            }
-            SignaledOrStarted::KeyConflict(conflict) => SignalOrStartOutcome::KeyConflict(conflict),
-        },
+        Ok(answer) => signal_or_start_of(|id| call.run_of(id), answer),
         Err(split) => match split {
             Split::Reason(reason) => SignalOrStartOutcome::NotSignaledOrStarted(reason),
             Split::KeyConflict(existing) => SignalOrStartOutcome::KeyConflict(KeyConflict {
@@ -1179,7 +1186,12 @@ pub(crate) fn repeat_refusal<N: FromAnyRefusal>(
     call: &str,
     refusal: CoreRefusal,
 ) -> Result<N, MaybeReason> {
-    match any_refusal(refusal).form() {
+    repeat_refusal_form(call, any_refusal(refusal).form())
+}
+
+/// The reason of a repeat whose refusal has the form `form` and names no key conflict.
+fn repeat_refusal_form<N: FromAnyRefusal>(call: &str, form: RefusalForm) -> Result<N, MaybeReason> {
+    match form {
         RefusalForm::LostReplyRepeatable { reply, .. } => Err(MaybeReason::LostReply(reply)),
         RefusalForm::Reason(AnyRefusal::OutcomeUnknowable(found)) => {
             Err(MaybeReason::OutcomeUnknowable(found))
@@ -1413,6 +1425,52 @@ impl<R: Send + 'static, N: FromAnyRefusal> RepeatOps<SignalOutcome<R, N, MaybeRe
         Self: 'a,
     {
         Box::pin(async move { repeat_signaled(runner, self).await })
+    }
+}
+
+/// The repeat of a lost `signal_or_start` (`Client::repeat`, `NoWaitApp::repeat`).
+async fn repeat_signaled_or_started<W: WorkflowRef, R: Send + 'static, N: FromAnyRefusal>(
+    runner: &CallRunner,
+    maybe: MaybeSignaledOrStarted<W, R, LostReply>,
+) -> SignalOrStartOutcome<W, R, N, MaybeReason> {
+    let refusal = match repeat_text(runner, lost_text_of(&maybe.reason)).await {
+        Ok(RepeatedAnswer::SignalOrStart(answer)) => {
+            return signal_or_start_of(|id| maybe.run.with_run(&RunId::Workflow(id)), answer);
+        }
+        Ok(answer) => unexpected_repeat("repeat", &answer),
+        Err(refusal) => refusal,
+    };
+    match any_refusal(refusal).form() {
+        RefusalForm::KeyConflict { existing } => SignalOrStartOutcome::KeyConflict(KeyConflict {
+            run: maybe.run.with_run(&existing),
+        }),
+        other @ (RefusalForm::LostReplyRepeatable { .. }
+        | RefusalForm::LostReplySameCall(_)
+        | RefusalForm::ScheduleNameTaken
+        | RefusalForm::CoreOnly(_)
+        | RefusalForm::Reason(_)) => match repeat_refusal_form::<N>("repeat", other) {
+            Ok(reason) => SignalOrStartOutcome::NotSignaledOrStarted(reason),
+            Err(reason) => SignalOrStartOutcome::MaybeSignaledOrStarted(MaybeSignaledOrStarted {
+                run: maybe.run,
+                reason,
+                reply: std::marker::PhantomData,
+            }),
+        },
+    }
+}
+
+impl<W: WorkflowRef, R: Send + 'static, N: FromAnyRefusal>
+    RepeatOps<SignalOrStartOutcome<W, R, N, MaybeReason>>
+    for MaybeSignaledOrStarted<W, R, LostReply>
+{
+    fn repeat_with<'a>(
+        self,
+        runner: &'a CallRunner,
+    ) -> BoxedCall<'a, SignalOrStartOutcome<W, R, N, MaybeReason>>
+    where
+        Self: 'a,
+    {
+        Box::pin(repeat_signaled_or_started(runner, self))
     }
 }
 

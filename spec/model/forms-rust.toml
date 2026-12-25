@@ -499,7 +499,7 @@ source = "a write that can end in a Maybe gives one flat outcome enum"
 
 [[outcome_enum]]
 enum = "SignalOrStartOutcome"
-calls = ["app.signal_or_start", "no_wait_app.signal_or_start"]
+calls = ["app.signal_or_start", "app.repeat.signal_or_start", "no_wait_app.signal_or_start", "no_wait_app.repeat.signal_or_start"]
 source = "a write that can end in a Maybe gives one flat outcome enum"
 
 [[outcome_enum]]

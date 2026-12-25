@@ -4430,6 +4430,40 @@ code_set!(RepeatSignalInvalid => InvalidCallCode {
     SignalNotDeclared,
 });
 
+/// The `DeployError` codes of the calls of profile `repeat_signal_or_start`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RepeatSignalOrStartDeploy {
+    WorkflowVersionNotRegistered,
+    RetentionClassNotRegistered,
+    RunLimitNotRegistered,
+    RunLimitOfDefinitionDiffers,
+    ClusterSettingsNotRegistered,
+    SendsAndStartsTurnedOff,
+    ClientClockSkewTooLarge,
+    ValueOverRegisteredLimit,
+    RunValueUnreadable,
+    ValueCodecRefused,
+    WakeUpRouteNotRegistered,
+}
+
+code_set!(RepeatSignalOrStartDeploy => DeployCode {
+    WorkflowVersionNotRegistered, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
+    ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
+    RunValueUnreadable, ValueCodecRefused, WakeUpRouteNotRegistered,
+});
+
+/// The `InvalidCall` codes of the calls of profile `repeat_signal_or_start`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RepeatSignalOrStartInvalid {
+    DeadlineNotAfterDueTime,
+    DueTimeOverMaximum,
+    SignalNotDeclared,
+}
+
+code_set!(RepeatSignalOrStartInvalid => InvalidCallCode {
+    DeadlineNotAfterDueTime, DueTimeOverMaximum, SignalNotDeclared,
+});
+
 /// The `DeployError` codes of the calls of profile `repeat_start_batch`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RepeatStartBatchDeploy {
@@ -12187,7 +12221,7 @@ impl FromAnyRefusal for RepeatSendReason {
     }
 }
 
-/// The reasons of `app.repeat.send:MaybeSent`, `no_wait_app.repeat.send:MaybeSent`, `app.repeat.send_batch:MaybeBatchSent`, `no_wait_app.repeat.send_batch:MaybeBatchSent`, `app.repeat.start:MaybeStarted`, `no_wait_app.repeat.start:MaybeStarted`, `app.repeat.start_batch:MaybeBatchStarted`, `no_wait_app.repeat.start_batch:MaybeBatchStarted`, `app.repeat.signal:MaybeSignaled`, `no_wait_app.repeat.signal:MaybeSignaled`, `app.repeat.rerun_task:MaybeRerun`, `app.repeat.rerun_workflow:MaybeRerun`.
+/// The reasons of `app.repeat.send:MaybeSent`, `no_wait_app.repeat.send:MaybeSent`, `app.repeat.send_batch:MaybeBatchSent`, `no_wait_app.repeat.send_batch:MaybeBatchSent`, `app.repeat.start:MaybeStarted`, `no_wait_app.repeat.start:MaybeStarted`, `app.repeat.start_batch:MaybeBatchStarted`, `no_wait_app.repeat.start_batch:MaybeBatchStarted`, `app.repeat.signal:MaybeSignaled`, `app.repeat.signal_or_start:MaybeSignaledOrStarted`, `no_wait_app.repeat.signal:MaybeSignaled`, `no_wait_app.repeat.signal_or_start:MaybeSignaledOrStarted`, `app.repeat.rerun_task:MaybeRerun`, `app.repeat.rerun_workflow:MaybeRerun`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum MaybeReason {
     LostReply(LostReply),
@@ -13022,6 +13056,111 @@ impl FromAnyRefusal for RepeatSignalReason {
     }
 }
 
+/// The reasons of `app.repeat.signal_or_start:NotSignaledOrStarted`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RepeatSignalOrStartReason {
+    RepeatRefusedFirstCallNotCommitted(RepeatRefusedFirstCallNotCommitted),
+    KeyRunEnding(KeyRunEnding),
+    KeyRunEndedInsideWindow(KeyRunEndedInsideWindow),
+    KeyRunEndedKeyKeptForever(KeyRunEndedKeyKeptForever),
+    RunLimitFull(RunLimitFull),
+    SignalBufferFull(SignalBufferFull),
+    SignalDedupKeyConflict(SignalDedupKeyConflict),
+    InvalidCall(InvalidCall<RepeatSignalOrStartInvalid>),
+    DeployError(DeployError<RepeatSignalOrStartDeploy>),
+}
+
+reason_set!(RepeatSignalOrStartReason {
+    RepeatRefusedFirstCallNotCommitted,
+    KeyRunEnding,
+    KeyRunEndedInsideWindow,
+    KeyRunEndedKeyKeptForever,
+    RunLimitFull,
+    SignalBufferFull,
+    SignalDedupKeyConflict,
+    InvalidCall,
+    DeployError
+});
+
+impl FromAnyRefusal for RepeatSignalOrStartReason {
+    fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
+        match any {
+            AnyRefusal::RepeatRefusedFirstCallNotCommitted(found) => {
+                Ok(RepeatSignalOrStartReason::RepeatRefusedFirstCallNotCommitted(found))
+            }
+            AnyRefusal::KeyRunEnding(found) => Ok(RepeatSignalOrStartReason::KeyRunEnding(found)),
+            AnyRefusal::KeyRunEndedInsideWindow(found) => {
+                Ok(RepeatSignalOrStartReason::KeyRunEndedInsideWindow(found))
+            }
+            AnyRefusal::KeyRunEndedKeyKeptForever(found) => {
+                Ok(RepeatSignalOrStartReason::KeyRunEndedKeyKeptForever(found))
+            }
+            AnyRefusal::RunLimitFull(found) => Ok(RepeatSignalOrStartReason::RunLimitFull(found)),
+            AnyRefusal::SignalBufferFull(found) => {
+                Ok(RepeatSignalOrStartReason::SignalBufferFull(found))
+            }
+            AnyRefusal::SignalDedupKeyConflict(found) => {
+                Ok(RepeatSignalOrStartReason::SignalDedupKeyConflict(found))
+            }
+            AnyRefusal::InvalidCall(found) => found
+                .narrow()
+                .map(RepeatSignalOrStartReason::InvalidCall)
+                .map_err(AnyRefusal::InvalidCall),
+            AnyRefusal::DeployError(found) => found
+                .narrow()
+                .map(RepeatSignalOrStartReason::DeployError)
+                .map_err(AnyRefusal::DeployError),
+            other @ (AnyRefusal::TransientError(_)
+            | AnyRefusal::KeyConflict { .. }
+            | AnyRefusal::ScheduleNameTaken
+            | AnyRefusal::LostReplyRepeatable { .. }
+            | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::CoreOnly(_)
+            | AnyRefusal::RunOfAnotherDefinition(_)
+            | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
+            | AnyRefusal::ItemLimitReached(_)
+            | AnyRefusal::RerunSourceIsChild(_)
+            | AnyRefusal::TokenOfAnotherRun(_)
+            | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
+            | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
+            | AnyRefusal::NewSegmentWithOpenSteps(_)
+            | AnyRefusal::VersionMoveChangesRunLimit(_)
+            | AnyRefusal::VersionMoveDropsBufferedSignal(_)
+            | AnyRefusal::FireTimeTakenByAnotherRun(_)
+            | AnyRefusal::FeedPositionAheadOfReader(_)
+            | AnyRefusal::ScheduleOwnedByCode(_)
+            | AnyRefusal::BatchItemRefused(_)
+            | AnyRefusal::BatchItemKeyConflict(_)
+            | AnyRefusal::RunNotFound(_)
+            | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunAlreadyEnded(_)
+            | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
+            | AnyRefusal::ScheduleWasRemoved(_)
+            | AnyRefusal::NotQuarantined(_)
+            | AnyRefusal::QuarantineNotCurrent(_)
+            | AnyRefusal::RerunRefusedSourceCompleted(_)
+            | AnyRefusal::StepNotInGraph(_)
+            | AnyRefusal::FeedGap(_)
+            | AnyRefusal::IdRangeClosed(_)
+            | AnyRefusal::WorkerNotFound(_)
+            | AnyRefusal::WorkerAlreadyDeclaredDead(_)
+            | AnyRefusal::ValueErased(_)
+            | AnyRefusal::RunNotFoundMayStillCommit(_)
+            | AnyRefusal::CommandNotAllowedInState(_)
+            | AnyRefusal::CancelRefusedTaskRunning(_)
+            | AnyRefusal::BatchItemRunLimitFull(_)
+            | AnyRefusal::RerunRefusedSourceNotEnded(_)
+            | AnyRefusal::StepNotRecordedYet(_)
+            | AnyRefusal::GraphNotBuiltYet(_)
+            | AnyRefusal::FeedReaderNotRegistered(_)
+            | AnyRefusal::ApplyRefused(_)
+            | AnyRefusal::OutcomeUnknowable(_)
+            | AnyRefusal::CallerTransactionFailed(_)) => Err(other),
+        }
+    }
+}
+
 /// The reasons of `no_wait_app.repeat.signal:NotSignaled`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum NoWaitRepeatSignalReason {
@@ -13131,6 +13270,119 @@ impl FromAnyRefusal for NoWaitRepeatSignalReason {
             | AnyRefusal::KeyRunEnding(_)
             | AnyRefusal::KeyRunEndedInsideWindow(_)
             | AnyRefusal::KeyRunEndedKeyKeptForever(_)
+            | AnyRefusal::StepNotRecordedYet(_)
+            | AnyRefusal::GraphNotBuiltYet(_)
+            | AnyRefusal::FeedReaderNotRegistered(_)
+            | AnyRefusal::ApplyRefused(_)
+            | AnyRefusal::OutcomeUnknowable(_)
+            | AnyRefusal::CallerTransactionFailed(_)) => Err(other),
+        }
+    }
+}
+
+/// The reasons of `no_wait_app.repeat.signal_or_start:NotSignaledOrStarted`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NoWaitRepeatSignalOrStartReason {
+    RepeatRefusedFirstCallNotCommitted(RepeatRefusedFirstCallNotCommitted),
+    KeyRunEnding(KeyRunEnding),
+    KeyRunEndedInsideWindow(KeyRunEndedInsideWindow),
+    KeyRunEndedKeyKeptForever(KeyRunEndedKeyKeptForever),
+    RunLimitFull(RunLimitFull),
+    SignalBufferFull(SignalBufferFull),
+    SignalDedupKeyConflict(SignalDedupKeyConflict),
+    AttemptLostClaim(AttemptLostClaim),
+    InvalidCall(InvalidCall<RepeatSignalOrStartInvalid>),
+    DeployError(DeployError<RepeatSignalOrStartDeploy>),
+}
+
+reason_set!(NoWaitRepeatSignalOrStartReason {
+    RepeatRefusedFirstCallNotCommitted,
+    KeyRunEnding,
+    KeyRunEndedInsideWindow,
+    KeyRunEndedKeyKeptForever,
+    RunLimitFull,
+    SignalBufferFull,
+    SignalDedupKeyConflict,
+    AttemptLostClaim,
+    InvalidCall,
+    DeployError
+});
+
+impl FromAnyRefusal for NoWaitRepeatSignalOrStartReason {
+    fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
+        match any {
+            AnyRefusal::RepeatRefusedFirstCallNotCommitted(found) => {
+                Ok(NoWaitRepeatSignalOrStartReason::RepeatRefusedFirstCallNotCommitted(found))
+            }
+            AnyRefusal::KeyRunEnding(found) => {
+                Ok(NoWaitRepeatSignalOrStartReason::KeyRunEnding(found))
+            }
+            AnyRefusal::KeyRunEndedInsideWindow(found) => Ok(
+                NoWaitRepeatSignalOrStartReason::KeyRunEndedInsideWindow(found),
+            ),
+            AnyRefusal::KeyRunEndedKeyKeptForever(found) => Ok(
+                NoWaitRepeatSignalOrStartReason::KeyRunEndedKeyKeptForever(found),
+            ),
+            AnyRefusal::RunLimitFull(found) => {
+                Ok(NoWaitRepeatSignalOrStartReason::RunLimitFull(found))
+            }
+            AnyRefusal::SignalBufferFull(found) => {
+                Ok(NoWaitRepeatSignalOrStartReason::SignalBufferFull(found))
+            }
+            AnyRefusal::SignalDedupKeyConflict(found) => Ok(
+                NoWaitRepeatSignalOrStartReason::SignalDedupKeyConflict(found),
+            ),
+            AnyRefusal::AttemptLostClaim(found) => {
+                Ok(NoWaitRepeatSignalOrStartReason::AttemptLostClaim(found))
+            }
+            AnyRefusal::InvalidCall(found) => found
+                .narrow()
+                .map(NoWaitRepeatSignalOrStartReason::InvalidCall)
+                .map_err(AnyRefusal::InvalidCall),
+            AnyRefusal::DeployError(found) => found
+                .narrow()
+                .map(NoWaitRepeatSignalOrStartReason::DeployError)
+                .map_err(AnyRefusal::DeployError),
+            other @ (AnyRefusal::TransientError(_)
+            | AnyRefusal::KeyConflict { .. }
+            | AnyRefusal::ScheduleNameTaken
+            | AnyRefusal::LostReplyRepeatable { .. }
+            | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::CoreOnly(_)
+            | AnyRefusal::RunOfAnotherDefinition(_)
+            | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
+            | AnyRefusal::ItemLimitReached(_)
+            | AnyRefusal::RerunSourceIsChild(_)
+            | AnyRefusal::TokenOfAnotherRun(_)
+            | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
+            | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::NewSegmentWithOpenSteps(_)
+            | AnyRefusal::VersionMoveChangesRunLimit(_)
+            | AnyRefusal::VersionMoveDropsBufferedSignal(_)
+            | AnyRefusal::FireTimeTakenByAnotherRun(_)
+            | AnyRefusal::FeedPositionAheadOfReader(_)
+            | AnyRefusal::ScheduleOwnedByCode(_)
+            | AnyRefusal::BatchItemRefused(_)
+            | AnyRefusal::BatchItemKeyConflict(_)
+            | AnyRefusal::RunNotFound(_)
+            | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunAlreadyEnded(_)
+            | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
+            | AnyRefusal::ScheduleWasRemoved(_)
+            | AnyRefusal::NotQuarantined(_)
+            | AnyRefusal::QuarantineNotCurrent(_)
+            | AnyRefusal::RerunRefusedSourceCompleted(_)
+            | AnyRefusal::StepNotInGraph(_)
+            | AnyRefusal::FeedGap(_)
+            | AnyRefusal::IdRangeClosed(_)
+            | AnyRefusal::WorkerNotFound(_)
+            | AnyRefusal::WorkerAlreadyDeclaredDead(_)
+            | AnyRefusal::ValueErased(_)
+            | AnyRefusal::RunNotFoundMayStillCommit(_)
+            | AnyRefusal::CommandNotAllowedInState(_)
+            | AnyRefusal::CancelRefusedTaskRunning(_)
+            | AnyRefusal::BatchItemRunLimitFull(_)
+            | AnyRefusal::RerunRefusedSourceNotEnded(_)
             | AnyRefusal::StepNotRecordedYet(_)
             | AnyRefusal::GraphNotBuiltYet(_)
             | AnyRefusal::FeedReaderNotRegistered(_)
@@ -22682,7 +22934,9 @@ pub(crate) const REASON_SET_USES: &[(&str, &[&str])] = &[
             "app.repeat.start_batch:MaybeBatchStarted",
             "no_wait_app.repeat.start_batch:MaybeBatchStarted",
             "app.repeat.signal:MaybeSignaled",
+            "app.repeat.signal_or_start:MaybeSignaledOrStarted",
             "no_wait_app.repeat.signal:MaybeSignaled",
+            "no_wait_app.repeat.signal_or_start:MaybeSignaledOrStarted",
             "app.repeat.rerun_task:MaybeRerun",
             "app.repeat.rerun_workflow:MaybeRerun",
         ],
@@ -22711,8 +22965,16 @@ pub(crate) const REASON_SET_USES: &[(&str, &[&str])] = &[
     ),
     ("RepeatSignalReason", &["app.repeat.signal:NotSignaled"]),
     (
+        "RepeatSignalOrStartReason",
+        &["app.repeat.signal_or_start:NotSignaledOrStarted"],
+    ),
+    (
         "NoWaitRepeatSignalReason",
         &["no_wait_app.repeat.signal:NotSignaled"],
+    ),
+    (
+        "NoWaitRepeatSignalOrStartReason",
+        &["no_wait_app.repeat.signal_or_start:NotSignaledOrStarted"],
     ),
     ("RepeatTaskRerunReason", &["app.repeat.rerun_task:NotRerun"]),
     (
@@ -23802,6 +24064,20 @@ pub(crate) fn exact_code_sets() -> Vec<(&'static str, Vec<ReasonCode>)> {
         (
             "RepeatSignalInvalid",
             RepeatSignalInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "RepeatSignalOrStartDeploy",
+            RepeatSignalOrStartDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "RepeatSignalOrStartInvalid",
+            RepeatSignalOrStartInvalid::ALL
                 .iter()
                 .map(|code| ReasonCode::from(*code))
                 .collect(),

@@ -274,12 +274,12 @@ pub enum SignaledOrStarted<W, R> {
     KeyConflict(KeyConflict<W>),
 }
 
-/// `signal_or_start` may have committed. `run`: the run that a start would make. After a lost reply (`SameCallAgain`)
-/// the same call again is safe: its dedup key stops a second signal, and a signal that was written answers
-/// `SignalDelivery::Duplicate`.
+/// `signal_or_start` may have committed. `run`: the run that a start would make. `reason.retry()`: `SameCallAgain` with a
+/// dedup key: the same call again is safe, and a signal that was written answers `SignalDelivery::Duplicate`.
+/// `OnlyAsRepeat` without one: `repeat` repairs it.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-pub struct MaybeSignaledOrStarted<W, R, M = LostReply<RepairBySameCall>> {
+pub struct MaybeSignaledOrStarted<W, R, M = LostReply> {
     pub run: W,
     pub reason: M,
     reply: PhantomData<fn() -> R>,
@@ -289,7 +289,7 @@ pub struct MaybeSignaledOrStarted<W, R, M = LostReply<RepairBySameCall>> {
 /// committed.
 #[derive(Debug, Clone)]
 #[must_use = "signal_or_start answers SignaledOpenRun, StartedWithSignal, KeyConflict, NotSignaledOrStarted or MaybeSignaledOrStarted"]
-pub enum SignalOrStartOutcome<W, R, N = SignalOrStartReason, M = LostReply<RepairBySameCall>> {
+pub enum SignalOrStartOutcome<W, R, N = SignalOrStartReason, M = LostReply> {
     SignaledOpenRun(SignaledOpenRun<W, R>),
     StartedWithSignal(StartedWithSignal<W, R>),
     KeyConflict(KeyConflict<W>),
@@ -346,9 +346,9 @@ pub enum KeyedRerunOutcome<R, N, M = LostReply<RepairBySameCall>> {
 /// answers with the flat outcome of its call: a repeat of a `MaybeSent` answers `SendOutcome::{Sent, NotSent,
 /// MaybeSent}`.
 ///
-/// `repeat` is the repair of a send, a batch send, a start, a batch start, a signal and a rerun with no key
+/// `repeat` is the repair of a send, a batch send, a start, a batch start, a signal, a `signal_or_start` and a rerun with no key
 /// (`OnlyAsRepeat`). A write with a key (`SameCallAgain`: a key, a dedup key, a feed reader name) is repaired by the
-/// same call again. `MaybeApplied`, `MaybeScheduleCreated`, `MaybeFired` and `MaybeSignaledOrStarted` are not `Repeatable`:
+/// same call again. `MaybeApplied`, `MaybeScheduleCreated` and `MaybeFired` are not `Repeatable`:
 /// each type states its repair.
 pub trait Repeatable: Sealed {
     type Outcome;
@@ -396,6 +396,13 @@ impl<R> Repeatable for MaybeSignaled<R, LostReply> {
 impl<R> NoWaitRepeatable for MaybeSignaled<R, LostReply> {
     type NoWaitOutcome = SignalOutcome<R, NoWaitRepeatSignalReason, MaybeReason>;
 }
+impl<W, R, M> Sealed for MaybeSignaledOrStarted<W, R, M> {}
+impl<W: WorkflowRef, R> Repeatable for MaybeSignaledOrStarted<W, R, LostReply> {
+    type Outcome = SignalOrStartOutcome<W, R, RepeatSignalOrStartReason, MaybeReason>;
+}
+impl<W: WorkflowRef, R> NoWaitRepeatable for MaybeSignaledOrStarted<W, R, LostReply> {
+    type NoWaitOutcome = SignalOrStartOutcome<W, R, NoWaitRepeatSignalOrStartReason, MaybeReason>;
+}
 impl<R, M> Sealed for MaybeRerun<R, M> {}
 impl<R: RunRef> Repeatable for MaybeRerun<R, LostReply> {
     type Outcome = RerunOutcome<R, R::RepeatRerunReason, MaybeReason>;
@@ -418,6 +425,7 @@ lost_text!(
     MaybeStarted<R>,
     MaybeBatchStarted<R>,
     MaybeSignaled<R>,
+    MaybeSignaledOrStarted<W, R>,
     MaybeRerun<R>
 );
 
@@ -450,6 +458,8 @@ pub enum LostCall {
     StartBatchDurable(MaybeBatchStarted<EncodedDurableRunRef>),
     StartBatchGraph(MaybeBatchStarted<EncodedGraphRunRef>),
     Signal(MaybeSignaled<EncodedValue>),
+    SignalOrStartDurable(MaybeSignaledOrStarted<EncodedDurableRunRef, EncodedValue>),
+    SignalOrStartGraph(MaybeSignaledOrStarted<EncodedGraphRunRef, EncodedValue>),
     RerunTask(MaybeRerun<EncodedTaskRunRef>),
     RerunDurable(MaybeRerun<EncodedDurableRunRef>),
     RerunGraph(MaybeRerun<EncodedGraphRunRef>),

@@ -305,7 +305,6 @@ import type {
   DatabaseStepTaskDefinition,
   Deadline,
   DeadlineCause,
-  DedupedSignalOrStartOptions,
   Definitions,
   Duration,
   EncodedError,
@@ -331,6 +330,7 @@ import type {
   RunEndKind,
   Scheduler,
   Schema,
+  SignalOrStartOptions,
   SignalAwaitingReply,
   SignalDefinition,
   SignalDelivery,
@@ -2485,7 +2485,8 @@ function decodeSignalOrStartAnswerObject<R>(
   readonly started: boolean;
   readonly signal: SignalSent | SignalAwaitingReply<R>;
 } {
-  if (ans.kind === "started_with_signal") {
+  // A run that an earlier copy of the call started is a start of the call.
+  if (ans.kind === "started_with_signal" || ans.kind === "started_by_earlier_copy") {
     const runId = makeWorkflowRunIdFromUuid(ans.run);
     const delivery: SignalDelivery = ans.delivery.kind === "delivered" ? "DELIVERED" : "BUFFERED";
 
@@ -2712,6 +2713,8 @@ function parsedRepeatPlan(maybe: ParsedLostWrite<unknown>, ledger: LedgerSlot): 
       subject,
       ledger,
       maybeFields: (runs) => maybeWrittenRuns(maybeKind, runs, refOf, subject),
+      // Only a signal-or-start has a key among the writes that `app.repeat` takes.
+      ...(maybeKind === "MAYBE_SIGNALED_OR_STARTED" ? { keyConflict: (run) => ({ run: refs.workflow(run) }) } : {}),
     },
     (repaired) => decodeRepairedWrite(repaired, refs),
   );
@@ -3765,13 +3768,14 @@ export function createHorsiesApp(
     return makeOutcome("SIGNALED", { sent: decodeSignalAnswerObject(ans, run.id, sigInternal._replySchema) }, undefined, subject);
   };
 
-  /** Signals the run of a key, or starts it with the signal (`signalOrStart`). The call always has a key. */
+  /** Signals the run of a key, or starts it with the signal (`signalOrStart`). `dedupKey` present: the same call again
+   * repairs a lost reply; else `app.repeat` does. */
   const writeSignalOrStart = async <I, O, E, N extends string, P, R>(
     workflow: WorkflowDefinition<I, O, E>,
     input: I,
     signalDef: SignalDefinition<N, P, R>,
     payload: P,
-    sosOptions: DedupedSignalOrStartOptions,
+    sosOptions: SignalOrStartOptions,
   ): Promise<object> => {
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const wfDef = workflow as unknown as DurableFunctionDefinitionInternal<I, O, E> | GraphDefinitionInternal<I, O>;
@@ -3788,7 +3792,7 @@ export function createHorsiesApp(
     const spec = specWithPlan(
       {
         kinds: { not: "NOT_SIGNALED_OR_STARTED", maybe: "MAYBE_SIGNALED_OR_STARTED" },
-        keyed: true,
+        keyed: sosOptions.dedupKey !== undefined,
         subject,
         ledger,
         maybeFields: (runs) => ({ run: refs.workflow(onlyRun(runs, subject)) }),
@@ -3855,7 +3859,7 @@ export function createHorsiesApp(
           name: signalDef.name,
           payload: payloadBytes,
           matchKey: matchKeyOnWire(signalDef, sosOptions.matchKey),
-          dedupKey: sosOptions.dedupKey,
+          dedupKey: sosOptions.dedupKey ?? null,
         },
       }),
     );
@@ -4111,7 +4115,7 @@ export function createHorsiesApp(
       input: unknown,
       signalDef: SignalDefinition<string, unknown, unknown>,
       payload: unknown,
-      sosOptions: DedupedSignalOrStartOptions,
+      sosOptions: SignalOrStartOptions,
     ): Promise<object> => writeSignalOrStart(workflow, input, signalDef, payload, sosOptions)) as unknown as Horsies["signalOrStart"],
 
     async rerun<I, O, E>(

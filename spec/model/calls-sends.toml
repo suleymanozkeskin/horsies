@@ -383,15 +383,15 @@ inputs = [
   { name = "workflow", type = "DurableFunction[In, T, E] or Graph[In, T] (a reply signal: DurableFunction only)" },
   { name = "input", type = "In" }, { name = "payload", type = "a payload of a declared Signal" },
   { name = "key", type = "Once" }, { name = "match_key", type = "text", default = "none", bound = "required when the signal declares MatchKey.REQUIRED, refused when it does not" },
-  { name = "dedup_key", type = "text" },
+  { name = "dedup_key", type = "text", default = "none", bound = "1..255 bytes" },
 ]
 outcomes = [
   "SignaledOpenRun", "StartedWithSignal", "KeyConflict",
   { name = "NotSignaledOrStarted", reasons = ["KeyRunEnding", "KeyRunEndedInsideWindow", "KeyRunEndedKeyKeptForever", "RunLimitFull", "SignalBufferFull", "SignalDedupKeyConflict", "InvalidCall", "DeployError", "TransientError"] },
   { name = "MaybeSignaledOrStarted", reasons = ["LostReply"] },
 ]
-lost_reply = "SAME_CALL_AGAIN"
-called_again = "After an applied first call: SignaledOpenRun with delivery DUPLICATE for as long as the key refuses a new start. After a first call that wrote nothing, the same call again is a first call."
+lost_reply = { key_input = "dedup_key", with_key = "SAME_CALL_AGAIN", without_key = "ONLY_AS_REPEAT" }
+called_again = "With a dedup key, after an applied first call: SignaledOpenRun with delivery DUPLICATE for as long as the key refuses a new start. After a first call that wrote nothing, the same call again is a first call."
 codes = ["signal_or_start"]
 
 [[call]]
@@ -406,15 +406,15 @@ inputs = [
   { name = "workflow", type = "DurableFunction[In, T, E] or Graph[In, T] (a reply signal: DurableFunction only)" },
   { name = "input", type = "In" }, { name = "payload", type = "a payload of a declared Signal" },
   { name = "key", type = "Once" }, { name = "match_key", type = "text", default = "none", bound = "required when the signal declares MatchKey.REQUIRED, refused when it does not" },
-  { name = "dedup_key", type = "text" },
+  { name = "dedup_key", type = "text", default = "none", bound = "1..255 bytes" },
 ]
 outcomes = [
   "SignaledOpenRun", "StartedWithSignal", "KeyConflict",
   { name = "NotSignaledOrStarted", reasons = ["KeyRunEnding", "KeyRunEndedInsideWindow", "KeyRunEndedKeyKeptForever", "RunLimitFull", "SignalBufferFull", "SignalDedupKeyConflict", "AttemptLostClaim", "InvalidCall", "DeployError", "TransientError"] },
   { name = "MaybeSignaledOrStarted", reasons = ["LostReply"] },
 ]
-lost_reply = "SAME_CALL_AGAIN"
-called_again = "After an applied first call: SignaledOpenRun with delivery DUPLICATE for as long as the key refuses a new start. After a first call that wrote nothing, the same call again is a first call."
+lost_reply = { key_input = "dedup_key", with_key = "SAME_CALL_AGAIN", without_key = "ONLY_AS_REPEAT" }
+called_again = "With a dedup key, after an applied first call: SignaledOpenRun with delivery DUPLICATE for as long as the key refuses a new start. After a first call that wrote nothing, the same call again is a first call."
 codes = ["signal_or_start"]
 
 [[call]]
@@ -646,6 +646,23 @@ lost_reply = "ONLY_AS_REPEAT"
 codes = ["repeat_signal"]
 
 [[call]]
+id = "app.repeat.signal_or_start"
+capability = ["SND-15"]
+surfaces = ["app"]
+name = "repeat"
+family = "write"
+blocking = true
+repeat_of = "MaybeSignaledOrStarted"
+inputs = [{ name = "maybe", type = "MaybeSignaledOrStarted with LostReply ONLY_AS_REPEAT" }]
+outcomes = [
+  "SignaledOpenRun", "StartedWithSignal", "KeyConflict",
+  { name = "NotSignaledOrStarted", reasons = ["RepeatRefusedFirstCallNotCommitted", "KeyRunEnding", "KeyRunEndedInsideWindow", "KeyRunEndedKeyKeptForever", "RunLimitFull", "SignalBufferFull", "SignalDedupKeyConflict", "InvalidCall", "DeployError"] },
+  { name = "MaybeSignaledOrStarted", reasons = ["LostReply", "OutcomeUnknowable"] },
+]
+lost_reply = "ONLY_AS_REPEAT"
+codes = ["repeat_signal_or_start"]
+
+[[call]]
 id = "no_wait_app.repeat.signal"
 capability = ["SND-15"]
 surfaces = ["no_wait_app"]
@@ -661,6 +678,23 @@ outcomes = [
 ]
 lost_reply = "ONLY_AS_REPEAT"
 codes = ["repeat_signal"]
+
+[[call]]
+id = "no_wait_app.repeat.signal_or_start"
+capability = ["SND-15"]
+surfaces = ["no_wait_app"]
+name = "repeat"
+family = "write"
+blocking = true
+repeat_of = "MaybeSignaledOrStarted"
+inputs = [{ name = "maybe", type = "MaybeSignaledOrStarted with LostReply ONLY_AS_REPEAT" }]
+outcomes = [
+  "SignaledOpenRun", "StartedWithSignal", "KeyConflict",
+  { name = "NotSignaledOrStarted", reasons = ["RepeatRefusedFirstCallNotCommitted", "KeyRunEnding", "KeyRunEndedInsideWindow", "KeyRunEndedKeyKeptForever", "RunLimitFull", "SignalBufferFull", "SignalDedupKeyConflict", "AttemptLostClaim", "InvalidCall", "DeployError"] },
+  { name = "MaybeSignaledOrStarted", reasons = ["LostReply", "OutcomeUnknowable"] },
+]
+lost_reply = "ONLY_AS_REPEAT"
+codes = ["repeat_signal_or_start"]
 
 [[call]]
 id = "app.repeat.rerun_task"

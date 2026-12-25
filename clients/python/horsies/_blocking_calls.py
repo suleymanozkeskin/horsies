@@ -29,6 +29,7 @@ from horsies._outcomes import (
     MaybeRerun,
     MaybeSent,
     MaybeSignaled,
+    MaybeSignaledOrStarted,
     MaybeStarted,
     NotApplied,
     ScheduleNotCreated,
@@ -358,6 +359,8 @@ def _repeat_verb(maybe: object) -> WriteVerb:
             return WriteVerb.START_BATCH
         case MaybeSignaled():
             return WriteVerb.SIGNAL
+        case MaybeSignaledOrStarted():
+            return WriteVerb.SIGNAL_OR_START
         case MaybeRerun():
             return WriteVerb.RERUN
         case _:
@@ -591,16 +594,26 @@ class NoWaitApp:
         )
 
     @overload
-    def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str) -> NoWaitSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
-        """Signals the open run of `key`, or starts a new run with `key` and the signal, in one step. `dedup_key` makes the
-        same call again safe after a lost reply: the signal is delivered once.
+    def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: None=None) -> NoWaitSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
+        """Signals the open run of `key`, or starts a new run with `key` and the signal, in one step. With no dedup key, a
+        lost reply gives `MaybeSignaledOrStarted` with `retry` `ONLY_AS_REPEAT`.
         """
 
     @overload
-    def signal_or_start[In, T](self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str) -> NoWaitSignalOrStartOutcome[GraphRunRef[In, T], SignalSent]: ...
+    def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str) -> NoWaitDedupSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
+        """With a dedup key, a lost reply gives `MaybeSignaledOrStarted` with `retry` `SAME_CALL_AGAIN`."""
 
     @overload
-    def signal_or_start[In, T, E, R](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[R], *, key: Once, match_key: str | None=None, dedup_key: str) -> NoWaitSignalOrStartOutcome[DurableRunRef[In, T, E], SignalAwaitingReply[R]]: ...
+    def signal_or_start[In, T](self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: None=None) -> NoWaitSignalOrStartOutcome[GraphRunRef[In, T], SignalSent]: ...
+
+    @overload
+    def signal_or_start[In, T](self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str) -> NoWaitDedupSignalOrStartOutcome[GraphRunRef[In, T], SignalSent]: ...
+
+    @overload
+    def signal_or_start[In, T, E, R](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[R], *, key: Once, match_key: str | None=None, dedup_key: None=None) -> NoWaitSignalOrStartOutcome[DurableRunRef[In, T, E], SignalAwaitingReply[R]]: ...
+
+    @overload
+    def signal_or_start[In, T, E, R](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[R], *, key: Once, match_key: str | None=None, dedup_key: str) -> NoWaitDedupSignalOrStartOutcome[DurableRunRef[In, T, E], SignalAwaitingReply[R]]: ...
 
     def signal_or_start(
         self,
@@ -610,10 +623,12 @@ class NoWaitApp:
         *,
         key: Once,
         match_key: str | None = None,
-        dedup_key: str,
+        dedup_key: str | None = None,
     ) -> Any:
-        """Signals the open run of `key`, or starts a new run with `key` and the signal, in one step. `dedup_key` makes the
-        same call again safe after a lost reply: the signal is delivered once.
+        """Signals the open run of `key`, or starts a new run with `key` and the signal, in one step. With no dedup key, a
+        lost reply gives `MaybeSignaledOrStarted` with `retry` `ONLY_AS_REPEAT`.
+
+        With a dedup key, a lost reply gives `MaybeSignaledOrStarted` with `retry` `SAME_CALL_AGAIN`.
         """
         return _run_sync(
             self._core,
@@ -639,6 +654,9 @@ class NoWaitApp:
 
     @overload
     def repeat[S](self, maybe: MaybeSignaled[S, LostReplyOnlyAsRepeat]) -> NoWaitRepeatSignalOutcome[S]: ...
+
+    @overload
+    def repeat[R, S](self, maybe: MaybeSignaledOrStarted[R, S, LostReplyOnlyAsRepeat]) -> NoWaitRepeatSignalOrStartOutcome[R, S]: ...
 
     def repeat(self, maybe: Any) -> Any:
         """Repairs a lost write that had no key, with the same run id: the first call if it committed, else the same
@@ -1065,16 +1083,26 @@ class Horsies(NoWaitApp):
         )
 
     @overload
-    def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str) -> SignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
-        """Signals the open run of `key`, or starts a new run with `key` and the signal, in one step. `dedup_key` makes the
-        same call again safe after a lost reply: the signal is delivered once.
+    def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: None=None) -> SignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
+        """Signals the open run of `key`, or starts a new run with `key` and the signal, in one step. With no dedup key, a
+        lost reply gives `MaybeSignaledOrStarted` with `retry` `ONLY_AS_REPEAT`.
         """
 
     @overload
-    def signal_or_start[In, T](self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str) -> SignalOrStartOutcome[GraphRunRef[In, T], SignalSent]: ...
+    def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str) -> DedupSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
+        """With a dedup key, a lost reply gives `MaybeSignaledOrStarted` with `retry` `SAME_CALL_AGAIN`."""
 
     @overload
-    def signal_or_start[In, T, E, R](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[R], *, key: Once, match_key: str | None=None, dedup_key: str) -> SignalOrStartOutcome[DurableRunRef[In, T, E], SignalAwaitingReply[R]]: ...
+    def signal_or_start[In, T](self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: None=None) -> SignalOrStartOutcome[GraphRunRef[In, T], SignalSent]: ...
+
+    @overload
+    def signal_or_start[In, T](self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str) -> DedupSignalOrStartOutcome[GraphRunRef[In, T], SignalSent]: ...
+
+    @overload
+    def signal_or_start[In, T, E, R](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[R], *, key: Once, match_key: str | None=None, dedup_key: None=None) -> SignalOrStartOutcome[DurableRunRef[In, T, E], SignalAwaitingReply[R]]: ...
+
+    @overload
+    def signal_or_start[In, T, E, R](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[R], *, key: Once, match_key: str | None=None, dedup_key: str) -> DedupSignalOrStartOutcome[DurableRunRef[In, T, E], SignalAwaitingReply[R]]: ...
 
     def signal_or_start(
         self,
@@ -1084,10 +1112,12 @@ class Horsies(NoWaitApp):
         *,
         key: Once,
         match_key: str | None = None,
-        dedup_key: str,
+        dedup_key: str | None = None,
     ) -> Any:
-        """Signals the open run of `key`, or starts a new run with `key` and the signal, in one step. `dedup_key` makes the
-        same call again safe after a lost reply: the signal is delivered once.
+        """Signals the open run of `key`, or starts a new run with `key` and the signal, in one step. With no dedup key, a
+        lost reply gives `MaybeSignaledOrStarted` with `retry` `ONLY_AS_REPEAT`.
+
+        With a dedup key, a lost reply gives `MaybeSignaledOrStarted` with `retry` `SAME_CALL_AGAIN`.
         """
         return _run_sync(
             self._core,
@@ -1152,6 +1182,9 @@ class Horsies(NoWaitApp):
 
     @overload
     def repeat[S](self, maybe: MaybeSignaled[S, LostReplyOnlyAsRepeat]) -> RepeatSignalOutcome[S]: ...
+
+    @overload
+    def repeat[R, S](self, maybe: MaybeSignaledOrStarted[R, S, LostReplyOnlyAsRepeat]) -> RepeatSignalOrStartOutcome[R, S]: ...
 
     @overload
     def repeat[In, T, E](self, maybe: MaybeRerun[TaskRunRef[In, T, E], LostReplyOnlyAsRepeat]) -> RepeatTaskRerunOutcome[TaskRunRef[In, T, E]]: ...

@@ -29,7 +29,7 @@ use horsies_core::operations::wire::shape::JSON_INTEGER_MAXIMUM;
 use horsies_core::refusal::{RegisteredName, TextHasNul};
 
 use crate::definitions::{Deadline, Once, RunDeadline, SignalCall, StartCall, TaskCall, Value};
-use crate::reasons::{CallName, InvalidCall, InvalidCallCode, ReasonSubject, RepairBySameCall};
+use crate::reasons::{CallName, InvalidCall, InvalidCallCode, ReasonSubject};
 use crate::refusal_map::RefusedBatch;
 use crate::registry::{Bound, CallSpecs, KeyFn, RunLimitData, ScopeData};
 use crate::runs::{TaskRunId, WorkflowRunId};

@@ -147,7 +147,7 @@ verb = "signal_or_start"
 fact = "maybe"
 params = ["R", "S", "Reason"]
 fields = { run = "R (the run a start would make)", reason = "LostReply or OutcomeUnknowable" }
-meaning = "The call may have committed. After a lost reply (retry SAME_CALL_AGAIN) the same call again is safe: its dedup key stops a second signal, and a signal that was written answers delivery DUPLICATE."
+meaning = "The call may have committed. After a lost reply, retry is SAME_CALL_AGAIN with a dedup key: the same call again is safe, and a signal that was written answers delivery DUPLICATE. Without a dedup key it is ONLY_AS_REPEAT: app.repeat repairs it."
 
 [outcome.Rerun]
 verb = "rerun"
