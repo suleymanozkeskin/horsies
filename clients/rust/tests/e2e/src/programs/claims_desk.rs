@@ -7,8 +7,9 @@ use horsies::blocking;
 use horsies::{
     Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, BlockingTask,
     BlockingTaskSpec, ChildAtParentEnd, Definitions, DurableFunction, DurableFunctionCall,
-    DurableFunctionSpec, DurableRunRef, Execution, FirstOf1, NoError, RunDeadline, RunStop, Signal,
-    StopRequestAnswer, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext,
+    DurableFunctionSpec, DurableRunRef, Execution, FirstOf1, MatchKeyRequired, NoError,
+    RunDeadline, RunStop, Signal, StopRequestAnswer, Task, TaskRunRef, TaskSpec, Worker,
+    WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -49,7 +50,8 @@ pub struct Evidence {
     pub note: String,
 }
 
-pub const EVIDENCE: Signal<Evidence, Infallible> = Signal::new("evidence", 4);
+pub const EVIDENCE: Signal<Evidence, Infallible, MatchKeyRequired> =
+    Signal::new("evidence", 4).match_key_required();
 
 pub fn gate_name(stage: &str, label: &str) -> String {
     format!("{stage}:{label}")

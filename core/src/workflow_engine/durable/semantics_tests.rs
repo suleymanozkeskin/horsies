@@ -282,6 +282,101 @@ async fn a_patch_that_finds_another_patch_marker_answers_false_and_the_other_pat
     assert_eq!(*answers.lock().expect("answers"), vec![false, true]);
 }
 
+/// The first call of a patch decides its answer for the whole run: a run whose
+/// history goes past the first call gets false there, and false again at a
+/// later call that is new to the run. The later call writes no marker, and the
+/// next replay gives the same answers.
+#[tokio::test]
+async fn a_patch_that_answered_false_answers_false_at_every_later_call() {
+    let fx = DurableFixture::new().await;
+    let run = run_with_history(&fx).await;
+    let answers = Arc::new(Mutex::new(Vec::new()));
+    for wake_up in 0..2 {
+        let seen = Arc::clone(&answers);
+        let report = wake_up!(
+            &fx,
+            &DurableRunOptions::for_test_url(fx.db.url()),
+            move |ctx| {
+                Box::pin(async move {
+                    let first = ctx.patch("faster_algorithm").await?;
+                    let _ = ctx.record(|| b"never runs".to_vec()).await?;
+                    let _ = ctx
+                        .run_task(DurableTaskRequest::new("work.echo", b"1".to_vec()))
+                        .await?;
+                    let later = ctx.patch("faster_algorithm").await?;
+                    seen.lock().expect("answers").extend([first, later]);
+                    let _ = ctx
+                        .run_task(DurableTaskRequest::new("work.echo", b"2".to_vec()))
+                        .await?;
+                    Ok(DurableBodyResult::Completed(b"1".to_vec()))
+                })
+            }
+        );
+        match wake_up {
+            0 => {
+                assert!(matches!(report.outcome, DurableTurnOutcome::Suspend { .. }));
+                let _ = fx.complete_one_queued_task(b"\"done\"").await;
+            }
+            _ => assert!(matches!(
+                report.outcome,
+                DurableTurnOutcome::Completed { .. }
+            )),
+        }
+    }
+    assert_eq!(*answers.lock().expect("answers"), vec![false; 4]);
+    let kinds: Vec<i16> = step_rows(&fx, run)
+        .await
+        .into_iter()
+        .map(|(_, kind, _)| kind)
+        .collect();
+    assert_eq!(kinds, vec![9, 1, 1], "no call of the patch wrote a step");
+}
+
+/// A patch that applies records one marker: each later call answers true from
+/// the first answer, and writes no second marker.
+#[tokio::test]
+async fn a_patch_that_applies_records_one_marker_for_all_its_calls() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let answers = Arc::new(Mutex::new(Vec::new()));
+    for wake_up in 0..2 {
+        let seen = Arc::clone(&answers);
+        let report = wake_up!(
+            &fx,
+            &DurableRunOptions::for_test_url(fx.db.url()),
+            move |ctx| {
+                Box::pin(async move {
+                    let first = ctx.patch("faster_algorithm").await?;
+                    let second = ctx.patch("faster_algorithm").await?;
+                    let _ = ctx
+                        .run_task(DurableTaskRequest::new("work.echo", b"1".to_vec()))
+                        .await?;
+                    let third = ctx.patch("faster_algorithm").await?;
+                    seen.lock().expect("answers").extend([first, second, third]);
+                    Ok(DurableBodyResult::Completed(b"1".to_vec()))
+                })
+            }
+        );
+        match wake_up {
+            0 => {
+                assert!(matches!(report.outcome, DurableTurnOutcome::Suspend { .. }));
+                let _ = fx.complete_one_queued_task(b"\"done\"").await;
+            }
+            _ => assert!(matches!(
+                report.outcome,
+                DurableTurnOutcome::Completed { .. }
+            )),
+        }
+    }
+    assert_eq!(*answers.lock().expect("answers"), vec![true; 3]);
+    let kinds: Vec<i16> = step_rows(&fx, run)
+        .await
+        .into_iter()
+        .map(|(_, kind, _)| kind)
+        .collect();
+    assert_eq!(kinds, vec![9, 1], "one marker step, then the task step");
+}
+
 /// A step has one operation key (the id of its task run): it is the same in
 /// every wake-up that replays the step and in every attempt of its retries.
 #[tokio::test]

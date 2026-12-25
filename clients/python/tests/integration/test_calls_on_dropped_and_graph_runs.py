@@ -67,7 +67,7 @@ def _graph(g: horsies.GraphBuilder, value: int) -> horsies.GraphEnd[int]:
 @horsies.database_step_task('other_runs_signal_in_step', timeout=TEST_TIMEOUT, retry=horsies.Retry.none())
 async def _signal_in_step(tx: horsies.AsyncCallerTransaction, receiver: str) -> horsies.DatabaseStepResult[str]:
     """Signals the run of its input in the step's transaction, and gives the text of the held call."""
-    match await tx.signal(_receiver.ref(_run_id(receiver)), _Go(tag='late')):
+    match await tx.after_commit.signal(_receiver.ref(_run_id(receiver)), _Go(tag='late')):
         case horsies.SignalHeld(call=call):
             return horsies.Ok(call.to_text())
         case refused:
@@ -158,7 +158,7 @@ async def test_a_signal_in_a_caller_transaction_to_a_dropped_run_is_held_and_its
         run = await _dropped_run(rt)
         async with await psycopg.AsyncConnection.connect(db_url) as connection:
             async with connection.transaction():
-                held = await rt.app.transaction(connection).signal(run, _Go(tag='late'))
+                held = await rt.app.transaction(connection).after_commit.signal(run, _Go(tag='late'))
         assert isinstance(held, horsies.SignalHeld), held
         await _idle(rt)
         answer = await rt.app.call_answer(held.call)
@@ -387,10 +387,10 @@ async def test_a_rerun_by_a_ref_of_another_definition_answers_the_definition_of_
         async with await psycopg.AsyncConnection.connect(db_url) as connection:
             async with connection.transaction():
                 transaction = rt.app.transaction(connection)
-                of_task.append(await transaction.rerun(task, reason='again'))
-                of_task.append(await transaction.rerun_keyed(task, reason='again', key=key))
-                of_workflow.append(await transaction.rerun(workflow, reason='again'))
-                of_workflow.append(await transaction.rerun_keyed(workflow, reason='again', key=key))
+                of_task.append(await transaction.now.rerun(task, reason='again'))
+                of_task.append(await transaction.after_commit.rerun_keyed(task, reason='again', key=key))
+                of_workflow.append(await transaction.now.rerun(workflow, reason='again'))
+                of_workflow.append(await transaction.after_commit.rerun_keyed(workflow, reason='again', key=key))
         same_task = await rt.app.rerun(_echo.ref(task_run), reason='again')
         same_workflow = await rt.app.rerun(_receiver.ref(workflow_run), reason='again')
     for outcomes, found in [(of_task, ECHO_NAME), (of_workflow, RECEIVER_NAME)]:

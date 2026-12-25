@@ -137,6 +137,7 @@ pub mod queue_places;
 pub mod queue_wakes;
 pub mod queues;
 pub mod quotes;
+pub mod raced_waits;
 pub mod records;
 pub mod recovery_bound;
 pub mod recovery_chain;
@@ -153,6 +154,7 @@ pub mod reviews;
 pub mod rolling_restart;
 pub mod sch_fire;
 pub mod sched_ops;
+pub mod schedule_sets;
 pub mod settlement;
 pub mod siblings;
 pub mod signal_window;
@@ -197,6 +199,12 @@ pub fn worker_client(selection: Selection, database_url: &str) -> Result<Client,
     }
     if matches!(selection.program, Program::BackOffice) {
         return back_office::create_worker_client(selection, database_url);
+    }
+    if let Program::ScheduleSets(build) = selection.program {
+        return Client::create(
+            schedule_sets::definitions(build),
+            schedule_sets::config(build, database_url),
+        );
     }
     if matches!(selection.program, Program::SchedOps) {
         return sched_ops::create_worker_client(selection, database_url);
@@ -289,6 +297,10 @@ pub fn worker_client(selection: Selection, database_url: &str) -> Result<Client,
         Program::Repricing => (
             repricing::definitions(selection.mode),
             repricing::worker(selection.mode),
+        ),
+        Program::RacedWaits => (
+            raced_waits::definitions(selection.mode),
+            raced_waits::worker(selection.mode),
         ),
         Program::MemberPlaces => (member_places::definitions(), member_places::worker()),
         Program::RetryRoute => (retry_route::definitions(), retry_route::worker()),
@@ -571,12 +583,15 @@ pub fn worker_client(selection: Selection, database_url: &str) -> Result<Client,
             deploy_refusals::conflict_definitions(),
             deploy_refusals::worker(),
         ),
+        Program::ScheduleSets(build) => {
+            (schedule_sets::definitions(build), schedule_sets::worker())
+        }
         Program::SurfaceCodes => (surface_codes::definitions(), surface_codes::worker()),
         Program::SurfaceCodesInline => {
             (surface_codes::definitions(), surface_codes::inline_worker())
         }
         Program::SurfaceCodesCluster => (
-            surface_codes::definitions(),
+            surface_codes::definitions_with_other_cluster_settings(),
             surface_codes::cluster_worker("surface-codes-cluster"),
         ),
         Program::SurfaceCodesIsolatedOne => (

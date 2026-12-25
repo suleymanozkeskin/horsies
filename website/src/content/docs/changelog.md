@@ -53,8 +53,7 @@ before you upgrade a 0.8 deployment.
   rerun is repaired only by `app.repeat(maybe)`, which keeps the run id
   (`ONLY_AS_REPEAT`). A command, a schedule write and a schedule fire set a
   state: the same call again is safe, and its answer shows whether the first
-  call was applied. A `signal_or_start` with no dedup key cannot be
-  repaired: give it a dedup key.
+  call was applied (`SAME_CALL_READS_THE_STATE`).
 - **Declared errors.** A task declares its expected failures as error types
   with a code (Python `horsies.Error` with `code=`, TypeScript
   `defineError`, Rust `#[derive(HorsiesError)]`). A task body returns
@@ -217,8 +216,9 @@ before you upgrade a 0.8 deployment.
   after 100 tasks for each seat. Migration: set `recycle_after_count` or
   `recycle_above_memory_bytes` on the group of a task that leaks memory.
 - **Worker liveness.** A beat, a watchdog and a reaper replace the heartbeat
-  thresholds and the liveness lock. With the defaults, the running work of a
-  dead worker is recovered after 185 s. Set
+  thresholds and the liveness lock. With the defaults, a lost worker is
+  declared dead after 185 s, and its running work is recovered within 310 s.
+  Set
   `idle_in_transaction_session_timeout` on the server above 0 and below the
   wake-up time limit (60 s by default): a frozen worker holds its locks until
   the server ends its session. `horsies check --live` reports
@@ -226,7 +226,7 @@ before you upgrade a 0.8 deployment.
   `IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`. Migration: replace
   `RecoveryConfig` with the settings of `Worker`.
 - **One size limit for stored values.** `stored_value_limit_bytes` of
-  `Cluster` (8 MiB by default, 1 KiB to 256 MiB) replaces `PayloadPolicy`,
+  `Definitions(cluster=Cluster(...))` (8 MiB by default, 1 KiB to 256 MiB) replaces `PayloadPolicy`,
   which had no limit by default. A call with a larger value is refused with
   `VALUE_OVER_REGISTERED_LIMIT`, and a larger result ends the run with
   `RESULT_TOO_LARGE`. Migration: set the limit when a stored value is larger
@@ -259,12 +259,13 @@ before you upgrade a 0.8 deployment.
   `catch_up` are required; `catch_up` is the number of missed fires that run
   after a downtime. `enabled`, `catch_up_missed` and `max_catch_up_runs` are
   removed. A schedule fires a task, a graph or a durable function, and a
-  workflow target runs the version that the schedule names. The scheduler
-  runs in the worker (`scheduler=Scheduler()`). A worker that starts deletes
-  each code schedule of the database that its own `Definitions` does not
-  list; 0.8.2 deleted none. Migration: move each schedule to
-  `Definitions(schedules=...)`, and give every worker of one database the
-  same list.
+  workflow target runs the version that the schedule names. The code
+  schedules are a named set, `Definitions(schedules=ScheduleSet("billing",
+  (...)))`. A worker whose definitions have a schedule runs the scheduler. A
+  worker that starts deletes each schedule of its own set that its list does
+  not name; 0.8.2 deleted none. Migration: move the schedules to a
+  `ScheduleSet`, give all workers of one service the same set, and give each
+  service on one database a set name of its own.
 - **Removed commands and flags.** `horsies scheduler`, `horsies web`,
   `horsies metrics`, `--profile`, `--log-level` and `--metrics-listen` are
   removed in the three clients. A TypeScript worker starts with
@@ -387,8 +388,10 @@ before you upgrade a 0.8 deployment.
   named (`WAIT_TARGETS_NOT_DECLARED`). `check` scans each durable body for
   calls that a replay cannot repeat.
 - **Signals.** `app.signal` sends a typed payload to an open workflow run,
-  with a buffer, a match key, a dedup key and an optional reply.
-  `app.signal_or_start` signals the open run of a key or starts it. A signal
+  with a buffer, a dedup key and an optional reply. A signal declares whether
+  its sends and waits give a match key (`MatchKey.REQUIRED`).
+  `app.signal_or_start` signals the open run of a key or starts it, and needs
+  a dedup key. A signal
   to an ended run is refused with `RUN_ALREADY_ENDED`.
 - **Published values and live output.** A body publishes named values and
   writes output chunks of 1 to 65,536 bytes while it runs. `app.published`,
@@ -418,15 +421,17 @@ before you upgrade a 0.8 deployment.
   target is refused at `check` and `create` (`SCHEDULE_LIMIT_KEY_INVALID`).
 - **Caller transactions.** `app.transaction(connection)` (TypeScript
   `app.inTransaction(connection, body)`) joins calls to a transaction of
-  yours. On the horsies database, an unkeyed send, send batch and rerun are
-  written in that transaction: the run exists if and only if you commit
-  (`SentOnCommit`). Every other call is held and applied after the commit
-  (`...Held`), and `app.call_answer` reads its answer. A failed call answers
+  yours. `tx.now` writes an unkeyed send, send batch or rerun in that
+  transaction: the run exists if and only if you commit (`SentOnCommit`).
+  `tx.after_commit` (TypeScript `tx.afterCommit`) holds every other call and
+  applies it after the commit (`...Held`), and `app.call_answer` reads its
+  answer. A failed call answers
   `CallerTransactionFailed`, and a call after the end of the transaction
   `CALLER_TRANSACTION_NOT_OPEN` (Python, TypeScript).
 - **An outbox for a separate application database.** `AppDatabase(name, url=,
-  relay_wake=)` names the database. A caller transaction on it writes outbox
-  rows, and a worker relays them in order after the commit.
+  relay_wake=)` names the database. A caller transaction on it has only
+  `tx.after_commit`: it writes outbox rows, and a worker relays them in order
+  after the commit.
   `app.ops.install_outbox(name)` installs the table. A worker refuses to
   start when the application database is the horsies database
   (`APP_DATABASE_IS_HORSIES_DATABASE`), or when a LISTEN goes through a

@@ -28,6 +28,8 @@ import type {
   RetryableBuiltInCode,
   Cap as CapType,
   CapApi,
+  PlaceReuseDelay as PlaceReuseDelayType,
+  PlaceReuseDelayApi,
   defineDatabaseStepTaskApi,
   defineDurableFunctionApi,
   defineGraphApi,
@@ -36,6 +38,7 @@ import type {
   DatabaseStepTaskDefinition,
   Deadline as DeadlineType,
   DeadlineApi,
+  Cluster,
   Definitions as DefinitionsType,
   DurableFunctionDefinition,
   Duration,
@@ -71,6 +74,7 @@ import type {
   RunEndHookInput,
   RunLimit as RunLimitType,
   Schedule as ScheduleType,
+  ScheduleSet as ScheduleSetType,
   SchedulePattern as SchedulePatternType,
   SchedulePatternApi,
   Schema,
@@ -84,6 +88,7 @@ import type {
   TaskRunRef,
   Weekday,
   WhenFull,
+  MatchKey,
   WorkflowContext,
   WorkflowDefinition,
   WorkflowImplementation,
@@ -157,18 +162,23 @@ export interface PublishedValueInternal<V> extends PublishedValue<V> {
   readonly _site?: SourceSite | undefined;
 }
 
+export interface PlaceReuseDelayInternal extends PlaceReuseDelayType {
+  readonly _delay: Duration;
+  readonly _countsFrom: "TAKE" | "HOLDER_END";
+}
+
 export interface RunLimitInternal extends RunLimitType {
   readonly _initialMaxOpen: number;
   readonly _whenFull: WhenFull;
-  readonly _placeReuseAfter?: Duration | undefined;
+  readonly _placeReuseDelay?: PlaceReuseDelayInternal | undefined;
   readonly _scope: "WHOLE_LIMIT" | "INPUT_FIELD" | "CREATING_RUN";
   readonly _keyField?: string | undefined;
   readonly _keyFn?: ((input: unknown) => string | number) | undefined;
   readonly _site?: SourceSite | undefined;
 }
 
-export interface SignalDefinitionInternal<N extends string, P, R>
-  extends SignalDefinition<N, P, R> {
+export interface SignalDefinitionInternal<N extends string, P, R, M extends MatchKey = MatchKey>
+  extends SignalDefinition<N, P, R, M> {
   readonly _payloadSchema: Schema<P>;
   readonly _replySchema?: Schema<R> | undefined;
   readonly _bufferLimit: number;
@@ -288,14 +298,27 @@ export interface ScheduleInternal extends ScheduleType {
   readonly _site?: SourceSite | undefined;
 }
 
+export interface ScheduleSetInternal extends ScheduleSetType {
+  readonly _schedules: readonly ScheduleInternal[];
+  readonly _site?: SourceSite | undefined;
+}
+
 export interface DefinitionsInternal extends DefinitionsType {
   /** The retention of a definition that names none (default 7 days). */
   readonly _defaultRetention: RetentionInternal;
   readonly _defaultRetentionIsSet?: boolean | undefined;
   readonly _tasks: readonly TaskImplementationInternal[];
   readonly _workflows: readonly WorkflowImplementationInternal[];
-  readonly _schedules: readonly ScheduleInternal[];
+  /** Absent: the app owns no code schedule. */
+  readonly _scheduleSet?: ScheduleSetInternal | undefined;
+  /** Absent: the defaults of `Cluster`. */
+  readonly _cluster?: Cluster | undefined;
   readonly _site?: SourceSite | undefined;
+}
+
+/** The schedules of the schedule set of `defs`; none for definitions with no set. Pure. */
+export function codeSchedulesOf(defs: DefinitionsInternal): readonly ScheduleInternal[] {
+  return defs._scheduleSet?._schedules ?? [];
 }
 
 // ---- Public value implementations ----
@@ -691,11 +714,22 @@ export function definePublishedValue<V>(declaration: {
   return Object.freeze(pv);
 }
 
+function placeReuseDelay(delay: Duration, countsFrom: "TAKE" | "HOLDER_END"): PlaceReuseDelayType {
+  const reuse: PlaceReuseDelayInternal = { [brand]: "PlaceReuseDelay", _delay: delay, _countsFrom: countsFrom };
+
+  return Object.freeze(reuse);
+}
+
+export const PlaceReuseDelay: PlaceReuseDelayApi = Object.freeze({
+  fromTake: (delay: Duration) => placeReuseDelay(delay, "TAKE"),
+  fromEnd: (delay: Duration) => placeReuseDelay(delay, "HOLDER_END"),
+});
+
 function makeRunLimitObject(
   name: string,
   initialMaxOpen: number,
   whenFull: WhenFull,
-  placeReuseAfter: Duration | undefined,
+  placeReuseDelay: PlaceReuseDelayInternal | undefined,
   scope: "WHOLE_LIMIT" | "INPUT_FIELD" | "CREATING_RUN",
   keyField?: string,
   keyFn?: (input: unknown) => string | number,
@@ -705,7 +739,7 @@ function makeRunLimitObject(
     name,
     _initialMaxOpen: initialMaxOpen,
     _whenFull: whenFull,
-    _placeReuseAfter: placeReuseAfter,
+    _placeReuseDelay: placeReuseDelay,
     _scope: scope,
     _keyField: keyField,
     _keyFn: keyFn,
@@ -719,7 +753,7 @@ function makeRunLimitObject(
         name,
         _initialMaxOpen: initialMaxOpen,
         _whenFull: whenFull,
-        _placeReuseAfter: placeReuseAfter,
+        _placeReuseDelay: placeReuseDelay,
         _scope: "INPUT_FIELD" as const,
         _keyField: options.field,
         _keyFn: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ key as (input: unknown) => string | number,
@@ -734,7 +768,7 @@ function makeRunLimitObject(
         name,
         _initialMaxOpen: initialMaxOpen,
         _whenFull: whenFull,
-        _placeReuseAfter: placeReuseAfter,
+        _placeReuseDelay: placeReuseDelay,
         _scope: "CREATING_RUN" as const,
       };
 
@@ -751,38 +785,50 @@ export function RunLimit(
   options: {
     readonly initialMaxOpen: number;
     readonly whenFull: WhenFull;
-    readonly placeReuseDelay?: Duration | undefined;
+    readonly placeReuseDelay?: PlaceReuseDelayType | undefined;
   },
 ): RunLimitType {
   return makeRunLimitObject(
     name,
     options.initialMaxOpen,
     options.whenFull,
-    options.placeReuseDelay,
+    // SAFETY: a delay is made by `PlaceReuseDelay`, which builds a `PlaceReuseDelayInternal`.
+    options.placeReuseDelay as PlaceReuseDelayInternal | undefined,
     "WHOLE_LIMIT",
   );
 }
 
-export function defineSignal<const N extends string, P, R = never>(declaration: {
+/** The match key of one send or one wait on the wire, beside the declaration of its signal: the core compares the two. */
+export function matchKeyOnWire(
+  signal: { readonly matchKey: MatchKey },
+  key: string | undefined,
+): { readonly declared: MatchKey; readonly key: string | null } {
+  return { declared: signal.matchKey, key: key ?? null };
+}
+
+export function defineSignal<const N extends string, P, R = never, const M extends MatchKey = "NOT_TAKEN">(declaration: {
   readonly name: N;
   readonly payload: Schema<P>;
   readonly reply?: Schema<R> | undefined;
   readonly bufferLimit: number;
-}): SignalDefinition<N, P, R> {
-  const sig: SignalDefinitionInternal<N, P, R> = {
+  readonly matchKey?: M | undefined;
+}): SignalDefinition<N, P, R, M> {
+  const sig: SignalDefinitionInternal<N, P, R, M> = {
     name: declaration.name,
+    // SAFETY: with no `matchKey` in the declaration, `M` is its default `"NOT_TAKEN"`.
+    matchKey: declaration.matchKey ?? ("NOT_TAKEN" as M),
     _payloadSchema: declaration.payload,
     _replySchema: declaration.reply,
     _bufferLimit: declaration.bufferLimit,
     _site: callerSite(),
-    arrival(options?: { readonly matchKey?: string | undefined }) {
+    arrival(...[options]: readonly [{ readonly matchKey?: string | undefined }?]) {
       // SAFETY: runtime check and wire contract guarantee this narrowed type.
       return Object.freeze({
         [brand]: "SignalArrival" as const,
         _waitKind: "SIGNAL" as const,
         _signal: sig,
         _matchKey: options?.matchKey,
-      }) as unknown as ReturnType<SignalDefinition<N, P, R>["arrival"]>;
+      }) as unknown as ReturnType<SignalDefinition<N, P, R, M>["arrival"]>;
     },
   };
 
@@ -1426,11 +1472,27 @@ export function Schedule<T extends AnyTaskDefinition | AnyWorkflowDefinition>(
   return Object.freeze(sched);
 }
 
+export function ScheduleSet(declaration: {
+  readonly name: string;
+  readonly schedules: readonly ScheduleType[];
+}): ScheduleSetType {
+  const set: ScheduleSetInternal = {
+    [brand]: "ScheduleSet",
+    name: declaration.name,
+    // SAFETY: a schedule is made by `Schedule`, which builds a `ScheduleInternal`.
+    _schedules: [...(declaration.schedules as unknown as ScheduleInternal[])],
+    _site: callerSite(),
+  };
+
+  return Object.freeze(set);
+}
+
 export function Definitions(bundle: {
   readonly tasks?: readonly TaskImplementation[] | undefined;
   readonly workflows?: readonly WorkflowImplementation[] | undefined;
-  readonly schedules?: readonly ScheduleType[] | undefined;
+  readonly schedules?: ScheduleSetType | undefined;
   readonly defaultRetention?: RetentionType | undefined;
+  readonly cluster?: Cluster | undefined;
 }): DefinitionsType {
   const defs: DefinitionsInternal = {
     [brand]: "Definitions",
@@ -1439,7 +1501,9 @@ export function Definitions(bundle: {
     _defaultRetentionIsSet: bundle.defaultRetention !== undefined,
     _tasks: [...(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ (bundle.tasks ?? []) as unknown as TaskImplementationInternal[])],
     _workflows: [...(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ (bundle.workflows ?? []) as unknown as WorkflowImplementationInternal[])],
-    _schedules: [...(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ (bundle.schedules ?? []) as unknown as ScheduleInternal[])],
+    // SAFETY: a schedule set is made by `ScheduleSet`, which builds a `ScheduleSetInternal`.
+    _scheduleSet: bundle.schedules as unknown as ScheduleSetInternal | undefined,
+    _cluster: bundle.cluster,
     _site: callerSite(),
   };
 
@@ -1470,6 +1534,8 @@ export type Retry<X extends AnyErrorDefinition = never> = RetryType<X>;
 export type RunLimit = RunLimitType;
 
 export type Schedule = ScheduleType;
+
+export type ScheduleSet = ScheduleSetType;
 
 export type SchedulePattern = SchedulePatternType;
 

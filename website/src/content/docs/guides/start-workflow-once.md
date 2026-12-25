@@ -258,7 +258,7 @@ The key names a run for `keep` after the end, so a repeat of an old request is s
 
 ## Start or Signal
 
-A workflow that takes signals can be addressed by one call: `app.signal_or_start(workflow, input, payload, key=Once(...))` signals the open run of the key, or starts a new run with the signal. See [Signals](/horsies/concepts/workflows/signals/#start-or-signal).
+A workflow that takes signals can be addressed by one call: `app.signal_or_start(workflow, input, payload, key=Once(...), dedup_key=...)` signals the open run of the key, or starts a new run with the signal. See [Signals](/horsies/concepts/workflows/signals/#start-or-signal).
 
 ## Batches
 

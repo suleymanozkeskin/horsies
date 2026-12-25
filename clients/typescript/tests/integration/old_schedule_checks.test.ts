@@ -14,6 +14,7 @@ import {
   implement,
   Retention,
   Schedule,
+  ScheduleSet,
   SchedulePattern,
   TestRuntime,
 } from "../../horsies/src/index.ts";
@@ -61,7 +62,7 @@ function scheduleOf(overrides: Record<string, unknown> = {}): ReturnType<typeof 
 }
 
 function definitionsOf(...schedules: ReturnType<typeof Schedule>[]): ReturnType<typeof Definitions> {
-  return Definitions({ tasks: [WORK_BODY], schedules });
+  return Definitions({ tasks: [WORK_BODY], schedules: ScheduleSet({ name: "test", schedules }) });
 }
 
 function problemCodes(definitions: ReturnType<typeof Definitions>): string[] {
@@ -134,7 +135,7 @@ describe("a schedule declaration that the checks refuse", () => {
     const withInput = (input: string): ReturnType<typeof Definitions> =>
       Definitions({
         tasks: [implement(Text, async () => ok(1))],
-        schedules: [Schedule({ name: "big", target: Text, input, pattern: HOURLY, timezone: "UTC", catchUp: 1 })],
+        schedules: ScheduleSet({ name: "test", schedules: [Schedule({ name: "big", target: Text, input, pattern: HOURLY, timezone: "UTC", catchUp: 1 })] }),
       });
 
     const limitBytes = 8_388_608;

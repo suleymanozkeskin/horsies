@@ -143,7 +143,7 @@ CHARGE_PROGRESS = PublishedValue("charge_progress_pct", int)
 INVOICE_STAGE = PublishedValue("invoice_stage", InvoiceStage)
 
 
-@horsies.signal("finance_approval", buffer_limit=10)
+@horsies.signal("finance_approval", buffer_limit=10, match_key=horsies.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class FinanceApproval(Signal[ApprovalAck]):
     approved: bool

@@ -362,7 +362,7 @@ async def rerun_task(app: AsyncHorsies, run: AnyTaskRunRef) -> str:
 - The attempts of the new task run have the operation key of the source, so an outside system sees the same operation. See [Fencing Token](/horsies/concepts/fencing-token/).
 - A rerun of a workflow run starts the version of its source. A child workflow run is refused with `RERUN_SOURCE_IS_CHILD`: rerun its root, `reason.root`.
 - `app.rerun_keyed(run, reason=, key=Once(...))` gives one new run for a key. `already_rerun` is true when the key named an earlier, equal rerun.
-- `tx.rerun(run, reason=)` writes the rerun in your own transaction. See [Send in Your Transaction](/horsies/operations/send-in-your-transaction/).
+- `tx.now.rerun(run, reason=)` writes the rerun in your own transaction. See [Send in Your Transaction](/horsies/operations/send-in-your-transaction/).
 
 ## Next Steps
 

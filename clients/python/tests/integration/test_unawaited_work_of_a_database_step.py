@@ -38,7 +38,7 @@ async def _hurried_step(tx: horsies.AsyncCallerTransaction, how: str) -> horsies
         return 'the late statement ran'
 
     _LEFT.append(asyncio.ensure_future(tx.connection.execute("INSERT INTO app_orders (id) VALUES ('hurried')", ())))
-    _LEFT.append(asyncio.ensure_future(tx.send(_work, 1)))
+    _LEFT.append(asyncio.ensure_future(tx.now.send(_work, 1)))
     _LEFT.append(asyncio.ensure_future(late()))
     if how == 'AFTER_A_TURN':
         await asyncio.sleep(0)

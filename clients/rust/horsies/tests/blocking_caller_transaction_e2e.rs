@@ -135,9 +135,11 @@ fn send_in_a_blocking_transaction(
     let (written, held) = {
         let mut transaction = client.transaction(&mut driver);
         let written = transaction
+            .now()
             .send(Echo::call("written".to_owned()))
             .expect("the send is written in the transaction");
         let held = transaction
+            .after_commit()
             .send_keyed(
                 Echo::call("held".to_owned()),
                 Once::keep("blocking-key", Duration::from_secs(60)),

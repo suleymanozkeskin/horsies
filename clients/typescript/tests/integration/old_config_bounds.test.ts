@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
 import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
-import { Definitions, defineTask, Horsies, implement, Retention } from "../../horsies/src/index.ts";
+import { check, Definitions, defineTask, Horsies, implement, Retention, type Cluster } from "../../horsies/src/index.ts";
 import { ok } from "../../horsies/src/engine/results.ts";
 import { h } from "../../horsies/src/engine/schema.ts";
 import { Duration } from "../../horsies/src/engine/units.ts";
@@ -21,7 +21,8 @@ const Work = defineTask({
   retention: Retention.days(1),
 });
 
-const DEFINITIONS = Definitions({ tasks: [implement(Work, async (_attempt, input) => ok(input))] });
+const WORK_BODY = implement(Work, async (_attempt, input) => ok(input));
+const DEFINITIONS = Definitions({ tasks: [WORK_BODY] });
 const URL = "postgresql://postgres@127.0.0.1:55433/horsies_bounds_never_opened";
 const SHARED_ASYNC = { count: 1, seatsPerProcess: 2, maxDrainTime: Duration.seconds(5) };
 
@@ -49,6 +50,40 @@ interface Bound {
   readonly refused: readonly number[];
 }
 
+/** A setting of the whole database: a part of the definitions. */
+interface ClusterBound {
+  readonly field: string;
+  readonly make: (value: number) => Cluster;
+  readonly accepted: readonly number[];
+  readonly refused: readonly number[];
+}
+
+const CLUSTER_BOUNDS: readonly ClusterBound[] = [
+  { field: "cluster.storedValueLimitBytes", make: (v) => ({ storedValueLimitBytes: v }), accepted: [1024, 268_435_456], refused: [1023, 268_435_457] },
+  { field: "cluster.repeatRecords days", make: (v) => ({ repeatRecords: Duration.days(v) }), accepted: [1, 1825], refused: [0, 1826] },
+  { field: "cluster.workerSnapshots days", make: (v) => ({ workerSnapshots: Duration.days(v) }), accepted: [1, 1825], refused: [0, 1826] },
+  { field: "cluster.incidentRecords days", make: (v) => ({ incidentRecords: Duration.days(v) }), accepted: [1, 1825], refused: [0, 1826] },
+  { field: "cluster.batchesAtOnce", make: (v) => ({ batchesAtOnce: v }), accepted: [0, 10_000], refused: [-1, 10_001] },
+];
+
+for (const bound of CLUSTER_BOUNDS) {
+  describe(`the bound of ${bound.field}`, () => {
+    const checked = (value: number) => check(Definitions({ tasks: [WORK_BODY], cluster: bound.make(value) })).kind;
+
+    for (const value of bound.accepted) {
+      test(`${value} is accepted`, () => {
+        assert.equal(checked(value), "OK");
+      });
+    }
+
+    for (const value of bound.refused) {
+      test(`${value} is refused`, () => {
+        assert.equal(checked(value), "ERR");
+      });
+    }
+  });
+}
+
 const BOUNDS: readonly Bound[] = [
   { field: "sharedAsync.count", make: (v) => withShared({ count: v }), accepted: [1, 1024], refused: [0, 1025] },
   { field: "sharedAsync.seatsPerProcess", make: (v) => withShared({ seatsPerProcess: v }), accepted: [1, 1000], refused: [0, 1001] },
@@ -61,11 +96,6 @@ const BOUNDS: readonly Bound[] = [
   { field: "workflows.wakeUpTimeLimit seconds", make: (v) => worker({ workflows: { wakeUpCrashLimit: 3, wakeUpTimeLimit: seconds(v) } }), accepted: [30, 3600], refused: [0, 3601] },
   { field: "workflows.wakeUpTimeSlice seconds", make: (v) => worker({ workflows: { wakeUpCrashLimit: 3, wakeUpTimeSlice: seconds(v), wakeUpTimeLimit: seconds(3600) } }), accepted: [1, 600], refused: [0, 601] },
   { field: "workflows.linger seconds", make: (v) => worker({ workflows: { wakeUpCrashLimit: 3, linger: seconds(v) } }), accepted: [0, 20], refused: [61] },
-  { field: "cluster.storedValueLimitBytes", make: (v) => worker({ cluster: { storedValueLimitBytes: v } }), accepted: [1024, 268_435_456], refused: [1023, 268_435_457] },
-  { field: "cluster.repeatRecords days", make: (v) => worker({ cluster: { repeatRecords: Duration.days(v) } }), accepted: [1, 1825], refused: [0, 1826] },
-  { field: "cluster.workerSnapshots days", make: (v) => worker({ cluster: { workerSnapshots: Duration.days(v) } }), accepted: [1, 1825], refused: [0, 1826] },
-  { field: "cluster.incidentRecords days", make: (v) => worker({ cluster: { incidentRecords: Duration.days(v) } }), accepted: [1, 1825], refused: [0, 1826] },
-  { field: "cluster.batchesAtOnce", make: (v) => worker({ cluster: { batchesAtOnce: v } }), accepted: [0, 10_000], refused: [-1, 10_001] },
   { field: "scheduler.checkInterval seconds", make: (v) => ({ database: { url: URL }, scheduler: { checkInterval: seconds(v) } }) as Config, accepted: [1, 60], refused: [0, 61] },
   { field: "telemetry.metricsPort", make: (v) => ({ database: { url: URL }, telemetry: { metricsPort: v } }) as Config, accepted: [1, 65_535], refused: [0, 65_536] },
   { field: "relay POLL every milliseconds", make: (v) => ({ database: { url: URL }, appDatabases: [{ name: "app", url: URL, relayWake: { kind: "POLL", every: milliseconds(v) } }] }) as Config, accepted: [100, 5000], refused: [99, 0] },

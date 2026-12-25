@@ -75,6 +75,7 @@ fn blueprint(after: i32) -> GraphBlueprint {
     }
     let wait = GraphSignalWaitNodeSpec {
         signal_name: APPROVAL.to_owned(),
+        match_key_rule: crate::workflow_engine::signals::MatchKeyRule::Required,
         match_key_digest: Some(MATCH_KEY),
         until: GraphTimerTarget::after_duration(Duration::from_secs(3_600)),
         publish_as: None,

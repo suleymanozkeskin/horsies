@@ -5,7 +5,7 @@
 //!
 //! | bytes | field |
 //! |---|---|
-//! | 2 | kind (1 to 10) |
+//! | 2 | kind (1 to 11) |
 //! | 16 | subject (the zero UUID: none) |
 //! | 16 | other (the zero UUID: none) |
 //! | 2 | code |
@@ -65,11 +65,12 @@ pub(crate) enum FeedEventKind {
     WorkflowRunEvent,
     ChildProcessIncident,
     ScheduleFireRefused,
+    HeldCallRefused,
 }
 
 impl FeedEventKind {
     /// Every kind, in code order.
-    pub(crate) const ALL: [Self; 9] = [
+    pub(crate) const ALL: [Self; 10] = [
         Self::TaskRunSent,
         Self::TaskRunEnded,
         Self::AttemptSuperseded,
@@ -79,6 +80,7 @@ impl FeedEventKind {
         Self::WorkflowRunEvent,
         Self::ChildProcessIncident,
         Self::ScheduleFireRefused,
+        Self::HeldCallRefused,
     ];
 
     /// The stored code of the kind (the first two bytes of an event). Pure.
@@ -93,6 +95,7 @@ impl FeedEventKind {
             Self::WorkflowRunEvent => 8,
             Self::ChildProcessIncident => 9,
             Self::ScheduleFireRefused => 10,
+            Self::HeldCallRefused => 11,
         }
     }
 
@@ -108,6 +111,7 @@ impl FeedEventKind {
             8 => Some(Self::WorkflowRunEvent),
             9 => Some(Self::ChildProcessIncident),
             10 => Some(Self::ScheduleFireRefused),
+            11 => Some(Self::HeldCallRefused),
             _ => None,
         }
     }
@@ -147,7 +151,7 @@ pub(crate) enum PackedDecodeError {
         byte_offset: usize,
         needed: usize,
     },
-    #[error("event {event_index} has the kind code {code}; the kinds are 1 to 10")]
+    #[error("event {event_index} has the kind code {code}; the kinds are 1 to 11")]
     UnknownKind { event_index: usize, code: i16 },
     #[error("event {event_index} has a time of {micros} microseconds from 2000-01-01 outside the readable range")]
     TimeOutOfRange { event_index: usize, micros: i64 },

@@ -221,7 +221,7 @@ def test_create_with_a_worker_of_a_cluster_setting_outside_64_bits_answers_one_p
     cluster: Callable[[int], horsies.Cluster], field: str, bound: str, db_url: str
 ) -> None:
     created = horsies.AsyncHorsies.create(
-        horsies.Definitions(tasks=(ok_task,)), database=horsies.Database(url=db_url), worker=_worker(cluster(WIDE))
+        horsies.Definitions(tasks=(ok_task,), cluster=cluster(WIDE)), database=horsies.Database(url=db_url), worker=_worker()
     )
     assert _problems_of(created) == [('VALUE_OUT_OF_BOUND', 'cluster settings', _detail(field, WIDE, bound))]
 
@@ -370,9 +370,9 @@ async def test_create_of_a_program_with_every_cause_answers_each_problem_once(db
 @pytest.mark.e2e
 def test_create_with_a_worker_of_a_cluster_window_of_36_hours_answers_one_duration_not_whole_days(db_url: str) -> None:
     created = horsies.AsyncHorsies.create(
-        horsies.Definitions(tasks=(ok_task,)),
+        horsies.Definitions(tasks=(ok_task,), cluster=horsies.Cluster(worker_snapshots=timedelta(hours=36))),
         database=horsies.Database(url=db_url),
-        worker=_worker(horsies.Cluster(worker_snapshots=timedelta(hours=36))),
+        worker=_worker(),
     )
     assert _problems_of(created) == [
         ('DURATION_NOT_WHOLE_DAYS', 'cluster settings', '`worker_snapshot_days` is 1.5; a duration is a whole number of days')

@@ -637,7 +637,8 @@ def _held_send(
 def decode_send_in_caller_reply(
     answered: bool, meta: bytes, values: bytes, task: Task[Any, Any, Any], *, keyed: bool
 ) -> NotWrittenOutcome[Reason] | SentOnCommit[AnyTaskRunRef] | SendHeld[AnyTaskRunRef, DeferredCall]:
-    """`tx.send`, `tx.send_keyed`: `SentOnCommit` for an unkeyed send on the horsies database, `SendHeld` otherwise."""
+    """The sends of `tx.now` and `tx.after_commit`: `SentOnCommit` for an unkeyed send on the horsies database, `SendHeld`
+    otherwise."""
     if not answered:
         return not_written(WriteVerb.SEND, caller_refusal(decode_refusal(meta), 'send'), lambda r: r)
     verb = HeldVerb.TASK_SEND_KEYED if keyed else HeldVerb.TASK_SEND
@@ -676,7 +677,7 @@ def _held_send_batch(
 def decode_send_batch_in_caller_reply(
     answered: bool, meta: bytes, values: bytes, task: Task[Any, Any, Any], *, keyed: bool
 ) -> NotWrittenOutcome[Reason] | BatchSentOnCommit[AnyTaskRunRef] | SendBatchHeld[AnyTaskRunRef, DeferredCall]:
-    """`tx.send_batch`, `tx.send_batch_keyed`: `BatchSentOnCommit` for an unkeyed batch on the horsies database,
+    """The send batches of `tx.now` and `tx.after_commit`: `BatchSentOnCommit` for an unkeyed batch on the horsies database,
     `SendBatchHeld` otherwise."""
     if not answered:
         return not_written(WriteVerb.SEND_BATCH, caller_refusal(decode_refusal(meta), 'send_batch'), lambda r: r)
@@ -712,7 +713,7 @@ def _held_start(
 def decode_start_in_caller_reply(
     answered: bool, meta: bytes, values: bytes, workflow: WorkflowDefinition, *, keyed: bool
 ) -> NotWrittenOutcome[Reason] | StartHeld[AnyWorkflowRunRef, DeferredCall]:
-    """`tx.start`, `tx.start_keyed`: `StartHeld`."""
+    """`tx.after_commit.start`, `tx.after_commit.start_keyed`: `StartHeld`."""
     if not answered:
         return not_written(WriteVerb.START, caller_refusal(decode_refusal(meta), 'start'), lambda r: r)
     verb = HeldVerb.WORKFLOW_START_KEYED if keyed else HeldVerb.WORKFLOW_START
@@ -737,7 +738,7 @@ def _held_start_batch(
 def decode_start_batch_in_caller_reply(
     answered: bool, meta: bytes, values: bytes, workflow: WorkflowDefinition, *, keyed: bool
 ) -> NotWrittenOutcome[Reason] | StartBatchHeld[AnyWorkflowRunRef, DeferredCall]:
-    """`tx.start_batch`, `tx.start_batch_keyed`: `StartBatchHeld`."""
+    """`tx.after_commit.start_batch`, `tx.after_commit.start_batch_keyed`: `StartBatchHeld`."""
     if not answered:
         return not_written(WriteVerb.START_BATCH, caller_refusal(decode_refusal(meta), 'start_batch'), lambda r: r)
     verb = HeldVerb.WORKFLOW_START_BATCH_KEYED if keyed else HeldVerb.WORKFLOW_START_BATCH
@@ -763,7 +764,7 @@ def _held_signal(call: _HeldCallWire, payload: Signal[Any]) -> SignalHeld:
 def decode_signal_in_caller_reply(
     answered: bool, meta: bytes, values: bytes, run: AnyWorkflowRunRef, payload: Signal[Any]
 ) -> NotWrittenOutcome[Reason] | SignalHeld:
-    """`tx.signal`: `SignalHeld`."""
+    """`tx.after_commit.signal`: `SignalHeld`."""
     if not answered:
         return not_written(WriteVerb.SIGNAL, caller_refusal(decode_refusal(meta), 'signal'), lambda r: r)
     ans = wo.decode_signal_workflow_in_caller_answer(meta, values)
@@ -791,7 +792,7 @@ def _held_signal_or_start(
 def decode_signal_or_start_in_caller_reply(
     answered: bool, meta: bytes, values: bytes, workflow: WorkflowDefinition, payload: Signal[Any]
 ) -> NotWrittenOutcome[Reason] | SignalOrStartHeld[AnyWorkflowRunRef]:
-    """`tx.signal_or_start`: `SignalOrStartHeld`."""
+    """`tx.after_commit.signal_or_start`: `SignalOrStartHeld`."""
     if not answered:
         return not_written(WriteVerb.SIGNAL_OR_START, caller_refusal(decode_refusal(meta), 'signal_or_start'), lambda r: r)
     ans = wo.decode_signal_or_start_workflow_in_caller_answer(meta, values)
@@ -812,7 +813,7 @@ def decode_rerun_in_caller_reply(
     *,
     keyed: bool,
 ) -> NotWrittenOutcome[Reason] | RerunOnCommit[AnyRunRef] | RerunHeld[AnyRunRef, DeferredCall]:
-    """`tx.rerun`, `tx.rerun_keyed`: `RerunOnCommit` for an unkeyed rerun on the horsies database, `RerunHeld`
+    """The reruns of `tx.now` and `tx.after_commit`: `RerunOnCommit` for an unkeyed rerun on the horsies database, `RerunHeld`
     otherwise."""
     if not answered:
         return not_written(WriteVerb.RERUN, caller_refusal(decode_refusal(meta), 'rerun'), lambda r: r)

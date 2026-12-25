@@ -15,9 +15,9 @@
 
 use horsies_core::catalog::{
     BuiltInCode, CancelCause, ChildProcessExitKind, CodeCatalog, CodeEnum, DeadlineCause,
-    LimitPlace, QuarantineReason, RetryCondition, RunEndKind, SeatEndCode, TaskRunStateCode,
-    WakeUpEndCode, WorkflowCommand, WorkflowFailureCause, WorkflowRunStateCode,
-    WorkflowStateChangeCause, PROCESS_LOSS_CODES,
+    DeployCode, InvalidCallCode, LimitPlace, QuarantineReason, RetryCondition, RunEndKind,
+    SeatEndCode, TaskRunStateCode, WakeUpEndCode, WorkflowCommand, WorkflowFailureCause,
+    WorkflowRunStateCode, WorkflowStateChangeCause, PROCESS_LOSS_CODES,
 };
 use horsies_core::check::CheckProblemCode;
 use horsies_core::client::ClientFamily;
@@ -288,6 +288,8 @@ fn catalog_enum_specs() -> Vec<EnumSpec> {
         .collect();
     let cancel: Vec<&str> = CancelCause::ALL.iter().map(|c| c.as_str()).collect();
     let deadline: Vec<&str> = DeadlineCause::ALL.iter().map(|c| c.as_str()).collect();
+    let deploy: Vec<&str> = DeployCode::ALL.iter().map(|c| c.as_str()).collect();
+    let invalid_call: Vec<&str> = InvalidCallCode::ALL.iter().map(|c| c.as_str()).collect();
     let quarantine: Vec<&str> = QuarantineReason::ALL.iter().map(|c| c.as_str()).collect();
     let retry_cond: Vec<&str> = RetryCondition::ALL.iter().map(|c| c.as_str()).collect();
     vec![
@@ -312,6 +314,8 @@ fn catalog_enum_specs() -> Vec<EnumSpec> {
             "Where a run waited when its deadline passed.",
             &deadline,
         ),
+        from_wire_texts("DeployCode", "Why the deployment refuses a call.", &deploy),
+        from_wire_texts("InvalidCallCode", "Why a call is not valid.", &invalid_call),
         from_wire_texts(
             "QuarantineReason",
             "Why the engine quarantined a workflow run.",
@@ -554,6 +558,8 @@ mod tests {
             "class DefectCauseCode(Enum):",
             "class CheckProblemCode(Enum):",
             "class BuiltInCode(Enum):",
+            "class DeployCode(Enum):",
+            "class InvalidCallCode(Enum):",
             "class WakeUpEndCode(Enum):",
             "class StateChangeCause(Enum):",
             "class CrashPoint(Enum):",

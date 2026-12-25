@@ -159,7 +159,7 @@ def reason_table(reasons: dict[str, dict[str, object]]) -> str:
         code = body.get("code", CODE_SOURCE.get(name, "from a call catalog"))
         retry = body["retry"]
         if retry == "BY_CALL":
-            retry = "`SAME_CALL_AGAIN` with a key, `ONLY_AS_REPEAT` without"
+            retry = "`SAME_CALL_AGAIN`, `ONLY_AS_REPEAT` or `SAME_CALL_READS_THE_STATE`"
         else:
             retry = f"`{retry}`"
         code_text = f"`{code}`" if "code" in body else code
@@ -238,14 +238,15 @@ Every `Not...` and `NotRead` outcome carries a reason with the facts `code`, `re
 | `AFTER_DEPLOYMENT_CHANGE` | The same call can work after a deployment change (registration, grant, schema, setting, build). |
 | `LATER` | Nothing was written. The same call later can work with no other change. |
 | `AFTER_TARGET_STATE_CHANGE` | Nothing was written. The state of the target refuses the call now. |
-| `ONLY_AS_REPEAT` | The write may have happened and the call had no key. After a send, a batch send, a start, a batch start, a signal or a rerun, only `app.repeat(maybe)` is safe: it keeps the run id. `app.repeat` takes no other `Maybe`. A command, a schedule write and a schedule fire set a state, so the same call again is safe, and its answer shows whether the first call was applied (see [The Same Call Again](#the-same-call-again)). A `signal_or_start` with no dedup key cannot be repaired. |
+| `ONLY_AS_REPEAT` | The write may have happened and the call had no key. Only `app.repeat(maybe)` is safe: it keeps the ids of the first call. |
 | `SAME_CALL_AGAIN` | The write may have happened and the call had a key (a key, a dedup key, a feed reader name). The same call again is safe. |
+| `SAME_CALL_READS_THE_STATE` | The write may have happened (a command, a schedule write, a schedule fire). The same call again is safe: it finds the state that the first call set, or sets it now, and its answer says which state it found. `app.repeat` does not take it. See [The Same Call Again](#the-same-call-again). |
 | `RECONCILE_BY_IDS` | No call can tell whether the first call committed. Reconcile by the run ids. |
 | `AFTER_CALLER_TRANSACTION_RESTART` | The caller transaction can only roll back. Run the whole transaction again. |
 
 ### The Same Call Again
 
-A command, a schedule write and a schedule fire have no key. When the reply of such a call is lost, the call gives a `Maybe` outcome with `retry` `ONLY_AS_REPEAT`, and `app.repeat` does not take it. Each of these calls sets a state, so the same call again is safe. Its answer shows whether the first call was applied:
+When the reply of a command, a schedule write or a schedule fire is lost, the call gives a `Maybe` outcome with `retry` `SAME_CALL_READS_THE_STATE`, and `app.repeat` does not take it. Each of these calls sets a state, so the same call again is safe: it finds the state that the first call set, or sets it now. Its answers:
 
 | Call | The same call again, after an applied first call | After a first call that wrote nothing |
 |---|---|---|
@@ -259,13 +260,13 @@ A command, a schedule write and a schedule fire have no key. When the reply of s
 | pause, resume of a queue | `AlreadyInTargetState` | `Applied` |
 | set_max_open | `MaxOpenChanged` with the same `max_open` | `MaxOpenChanged` |
 | drain_worker | `AlreadyInTargetState`; `NotApplied(WorkerAlreadyDeclaredDead)` once the worker is declared dead | `Applied` |
-| schedule create | `ScheduleNameTaken`. A create of the same name by another caller answers the same: read the schedule with `schedules.state` | `Created` |
+| schedule create | `ScheduleNameTaken`. A create of the same name by another caller answers the same: read the schedule with `schedules.state` | `ScheduleCreated` |
 | schedule change | `Applied` (the call writes the same values again) | `Applied` |
 | schedule remove | `NotApplied(ScheduleWasRemoved)` | `Applied` |
 | pause, resume of a schedule | `AlreadyInTargetState` | `Applied` |
 | schedule fire | `AlreadyFired` with the run of the first fire; `NotFired(FireTimeTakenByAnotherRun)` with that run when the input or the target of the schedule changed since | `Fired` |
 
-A `signal_or_start` with no dedup key cannot be repaired. `app.repeat` does not take `MaybeSignaledOrStarted`, and after an applied first call the same call again signals the open run of the key once more: the run holds the signal twice. Give a dedup key. Then the `Maybe` outcome has `retry` `SAME_CALL_AGAIN`, and after an applied first call the same call again answers `SignaledOpenRun` with delivery `DUPLICATE`.
+A `signal_or_start` of an app takes a required `dedup_key`, so its lost reply has `retry` `SAME_CALL_AGAIN`: after an applied first call the same call again answers `SignaledOpenRun` with delivery `DUPLICATE`.
 
 ### The Coded Reasons
 

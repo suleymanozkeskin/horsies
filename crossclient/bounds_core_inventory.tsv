@@ -582,6 +582,13 @@ core/src/events/values.rs	MAX_EVENT_WORKER_ID_CHARS	usize	255	no
 core/src/events/values.rs	MAX_RETRY_COUNT	u32	i32::MAX as u32	no
 core/src/feed/health.rs	PENDING_COUNT_CAP	i64	100_000	no
 core/src/feed/health.rs	READER_LIST_CAP	i64	1_000	no
+core/src/feed/held_call_refused.rs	DEFINITION_NOT_NAMED	u8	5	no
+core/src/feed/held_call_refused.rs	DEFINITION_NOT_READABLE	u8	0	no
+core/src/feed/held_call_refused.rs	DEFINITION_NOT_REGISTERED	u8	3	no
+core/src/feed/held_call_refused.rs	DEFINITION_TASK	u8	1	no
+core/src/feed/held_call_refused.rs	DEFINITION_VERSIONED_WORKFLOW	u8	2	no
+core/src/feed/held_call_refused.rs	DEFINITION_WORKFLOW_NAME	u8	4	no
+core/src/feed/held_call_refused.rs	NO_ITEM	i64	-1	no
 core/src/feed/layouts.rs	STEP_CHANGE_KIND_OFFSET	usize	8	no
 core/src/feed/layouts.rs	WORKFLOW_EVENT_TRAILER_BYTES	usize	6	no
 core/src/feed/reader.rs	DOORBELL_SUBSCRIBE_BOUND	Duration	Duration::from_secs(2)	no
@@ -987,7 +994,7 @@ core/src/workflow_engine/durable/run_stop_watch.rs	FIRST_LOOK_AFTER	Duration	Dur
 core/src/workflow_engine/durable/step_definitions.rs	EDGE_KIND_STEP	i16	1	no
 core/src/workflow_engine/durable/waits/answers.rs	ROOM_OF_EACH_MEMBER	usize	128	no
 core/src/workflow_engine/graph_blueprint_data.rs	GRAPH_BLUEPRINT_DATA_TEXT_MAXIMUM	usize	64 * 1024 * 1024	no
-core/src/workflow_engine/graph_blueprint_data.rs	GRAPH_BLUEPRINT_DATA_VERSION	u32	4	no
+core/src/workflow_engine/graph_blueprint_data.rs	GRAPH_BLUEPRINT_DATA_VERSION	u32	5	no
 core/src/workflow_engine/graph_runtime.rs	CHILD_WORKFLOW_ID_DOMAIN	&[u8]	b"horsies:0.9:child_workflow"	no
 core/src/workflow_engine/graph_runtime.rs	DEFAULT_SHAPE_TRIES	usize	8	no
 core/src/workflow_engine/graph_runtime.rs	GRAPH_NODE_ID_MAX_BYTES	usize	255	no

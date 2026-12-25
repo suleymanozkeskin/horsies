@@ -54,7 +54,7 @@ use uuid::Uuid;
 
 use crate::broker::workflow_waits::{ChangeSeen, ChangeToken};
 use crate::catalog::{RunEndKind, WorkflowRunState};
-use crate::core::defaults::{FRONTIER_TARGETS_MAXIMUM, WAIT_MEMBER_MAXIMUM};
+use crate::core::defaults::{FRONTIER_TARGETS_MAXIMUM, STOP_STEPS_MAXIMUM, WAIT_MEMBER_MAXIMUM};
 use crate::refusal::{ContractDefect, CoreComponent, DefectCause, DefectSubject, HorsiesDefect};
 use crate::workflow_engine::change_waiters::{
     ChangeMemberRefusal, ObservedFact, SeenToken, TaskRunFact, TokenMismatch, WatchedFact,
@@ -341,6 +341,29 @@ impl From<WaitMember> for WaitMemberRequest {
                     dedup_digest: sent.dedup_digest,
                 })
             }
+        }
+    }
+}
+
+/// What the end of a wait for first does with its other members: the member that
+/// came first is not one of them, and each member is one when the time came.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum OtherMembers {
+    /// They go on.
+    LetRun,
+    /// The open steps and child runs among them are stopped as
+    /// [`DurableContext::stop_steps`](super::DurableContext::stop_steps) does,
+    /// before the wait answers. A signal and a change of another run have
+    /// nothing to stop.
+    Stop,
+}
+
+impl OtherMembers {
+    /// Whether the other members go on. Pure.
+    const fn go_on(&self) -> bool {
+        match self {
+            Self::LetRun => true,
+            Self::Stop => false,
         }
     }
 }
@@ -667,6 +690,10 @@ struct DigestForm<'a> {
     members: Vec<DigestMember<'a>>,
     until_after_micros: Option<i64>,
     until_at_micros: Option<i64>,
+    /// Absent for a wait that stops nothing, which is each wait for all: the
+    /// digest of such a call does not name the option.
+    #[serde(skip_serializing_if = "OtherMembers::go_on")]
+    others: OtherMembers,
 }
 
 impl WaitPlan {
@@ -676,10 +703,41 @@ impl WaitPlan {
         early: &[SignalArrival],
         until: WaitUntil,
     ) -> Result<Self, DurableBodyError> {
+        Self::ending_with(kind, main, early, until, OtherMembers::LetRun)
+    }
+
+    /// The plan of a wait for first that does `others` with its other members.
+    ///
+    /// Errors: as [`Self::new`]; a wait that stops its other members and has
+    /// more steps than one `stop_steps` call takes.
+    pub(super) fn first(
+        members: &[WaitMemberRequest],
+        until: WaitUntil,
+        others: OtherMembers,
+    ) -> Result<Self, DurableBodyError> {
+        let steps = members
+            .iter()
+            .filter(|member| matches!(member, WaitMemberRequest::Step(_)))
+            .count();
+        if others == OtherMembers::Stop && steps > STOP_STEPS_MAXIMUM {
+            return Err(DurableBodyError::InvalidCall(
+                InvalidDurableCall::WaitStopsTooManySteps { given: steps },
+            ));
+        }
+        Self::ending_with(StoredWaitKind::First, members, &[], until, others)
+    }
+
+    fn ending_with(
+        kind: StoredWaitKind,
+        main: &[WaitMemberRequest],
+        early: &[SignalArrival],
+        until: WaitUntil,
+        others: OtherMembers,
+    ) -> Result<Self, DurableBodyError> {
         let mut members = main.to_vec();
         members.extend(early.iter().cloned().map(WaitMemberRequest::Signal));
         validate_members(kind, &members, main.len(), until)?;
-        let input_digest = digest_of(kind, &members, main.len(), until);
+        let input_digest = digest_of(kind, &members, main.len(), until, others);
         Ok(Self {
             kind,
             members,
@@ -776,6 +834,7 @@ fn digest_of(
     members: &[WaitMemberRequest],
     main_members: usize,
     until: WaitUntil,
+    others: OtherMembers,
 ) -> Uuid {
     let digest_members = members.iter().map(digest_member).collect();
     let (after, at) = match until {
@@ -791,6 +850,7 @@ fn digest_of(
         members: digest_members,
         until_after_micros: after,
         until_at_micros: at,
+        others,
     };
     let canonical = serde_json::to_vec(&form).unwrap_or_else(|_| raise_wait_state_not_writable());
     let step_kind = match kind {
@@ -860,6 +920,8 @@ mod many_replies_tests;
 #[cfg(test)]
 mod many_runs_tests;
 #[cfg(test)]
+mod other_members_tests;
+#[cfg(test)]
 mod unanswered_wait_tests;
 
 #[cfg(test)]
@@ -909,6 +971,40 @@ mod pure_tests {
         let c =
             WaitPlan::new(StoredWaitKind::First, &[handle(1).into()], &[], other).expect("plan");
         assert_ne!(a.input_digest, c.input_digest);
+    }
+
+    #[test]
+    fn the_input_digest_covers_the_stop_of_the_other_members() {
+        let members = [handle(1).into(), handle(2).into()];
+        let until = WaitUntil::Bound(GraphTimerTarget::after_duration(Duration::from_secs(60)));
+        let plain =
+            WaitPlan::new(StoredWaitKind::First, &members, &[], until).expect("a plain plan");
+        let lets_run =
+            WaitPlan::first(&members, until, OtherMembers::LetRun).expect("a plan that stops none");
+        let stops =
+            WaitPlan::first(&members, until, OtherMembers::Stop).expect("a plan that stops");
+        assert_eq!(plain.input_digest, lets_run.input_digest);
+        assert_ne!(lets_run.input_digest, stops.input_digest);
+    }
+
+    #[test]
+    fn a_wait_stops_as_many_steps_as_one_stop_steps_call() {
+        let steps = |count: usize| -> Vec<WaitMemberRequest> {
+            (1..=count)
+                .map(|step| handle(i32::try_from(step).expect("a small number")).into())
+                .collect()
+        };
+        let at_the_maximum = steps(STOP_STEPS_MAXIMUM);
+        let above = steps(STOP_STEPS_MAXIMUM + 1);
+        let none = WaitUntil::NoTimeBound;
+        assert!(WaitPlan::first(&at_the_maximum, none, OtherMembers::Stop).is_ok());
+        assert!(WaitPlan::first(&above, none, OtherMembers::LetRun).is_ok());
+        assert!(matches!(
+            WaitPlan::first(&above, none, OtherMembers::Stop),
+            Err(DurableBodyError::InvalidCall(
+                InvalidDurableCall::WaitStopsTooManySteps { given }
+            )) if given == STOP_STEPS_MAXIMUM + 1
+        ));
     }
 
     #[test]

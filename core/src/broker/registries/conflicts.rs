@@ -18,8 +18,8 @@
 use std::collections::BTreeSet;
 
 use super::{
-    RegistrationError, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WaitEdgeKind,
-    WaitEdgeSpec, WaitTarget, WorkflowForm,
+    PlaceReuseStart, RegistrationError, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
+    WaitEdgeKind, WaitEdgeSpec, WaitTarget, WorkflowForm,
 };
 use crate::workflow_engine::hooks::target_ids::HOOK_TARGET_ROWS_MAXIMUM;
 
@@ -29,6 +29,8 @@ use crate::workflow_engine::hooks::target_ids::HOOK_TARGET_ROWS_MAXIMUM;
 pub(crate) struct RunLimitDefinition {
     /// The reuse delay in whole microseconds; none: no delay.
     pub reuse_micros: Option<i64>,
+    /// The stored `place_reuse_from` code; none: no delay.
+    pub reuse_from_code: Option<i16>,
     /// The stored `when_full` code.
     pub when_full_code: i16,
     pub key_field: Option<String>,
@@ -41,6 +43,7 @@ impl RunLimitDefinition {
     pub(crate) fn declared(limit: &RunLimitDeclaration, reuse_micros: Option<i64>) -> Self {
         Self {
             reuse_micros,
+            reuse_from_code: limit.place_reuse.map(|reuse| reuse.counts_from.as_i16()),
             when_full_code: limit.when_full.as_i16(),
             key_field: limit.key_field.clone(),
             scope: limit.scope,
@@ -49,8 +52,8 @@ impl RunLimitDefinition {
 }
 
 /// Compares the stored definition of the run limit `limit_name` with the
-/// declared one, field by field in the order: reuse delay, when full, key
-/// field, scope. Pure.
+/// declared one, field by field in the order: reuse delay, the point
+/// from which it counts, when full, key field, scope. Pure.
 ///
 /// Errors: [`RegistrationError::RunLimitDefinitionConflict`] for the first
 /// field that differs; [`RegistrationError::StoredCodeUnexpected`] for a stored
@@ -71,9 +74,16 @@ pub(crate) fn compare_run_limit_definition(
         };
     if stored.reuse_micros != declared.reuse_micros {
         return conflict(
-            "place_reuse_after",
+            "place_reuse_delay",
             format!("{:?} us", stored.reuse_micros),
             format!("{:?} us", declared.reuse_micros),
+        );
+    }
+    if stored.reuse_from_code != declared.reuse_from_code {
+        return conflict(
+            "place_reuse_from",
+            format!("{:?}", reuse_start_of(stored.reuse_from_code)?),
+            format!("{:?}", reuse_start_of(declared.reuse_from_code)?),
         );
     }
     if stored.when_full_code != declared.when_full_code {
@@ -98,6 +108,22 @@ pub(crate) fn compare_run_limit_definition(
         );
     }
     Ok(())
+}
+
+/// The point from which a reuse delay counts, by its stored code. `None`: the
+/// limit has no delay. Pure.
+///
+/// Errors: [`RegistrationError::StoredCodeUnexpected`] for a code that is no
+/// member of the enum.
+fn reuse_start_of(code: Option<i16>) -> Result<Option<PlaceReuseStart>, RegistrationError> {
+    let Some(code) = code else { return Ok(None) };
+    match PlaceReuseStart::of_stored(code) {
+        Some(start) => Ok(Some(start)),
+        None => Err(RegistrationError::StoredCodeUnexpected {
+            column: "place_reuse_from",
+            code,
+        }),
+    }
 }
 
 /// The run limit of a task name: the stored columns or the declared binding,
@@ -363,34 +389,52 @@ fn wait_edge_text(edge: &WaitEdgeSpec) -> String {
 }
 
 /// Who owns a stored schedule name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ScheduleOwner {
-    /// The code of an app declares the schedule (stored owner 1).
-    Code,
+    /// The code of an app declares the schedule in this schedule set (stored
+    /// owner 1).
+    ScheduleSet(String),
     /// An operator command made the schedule (stored owner 2).
     Data,
 }
 
 impl ScheduleOwner {
-    /// The owner of a stored `owner` code; none for a code outside 1 and 2.
-    pub(crate) const fn of_stored(code: i16) -> Option<Self> {
-        match code {
-            1 => Some(Self::Code),
-            2 => Some(Self::Data),
-            _ => None,
+    /// The owner of the stored columns `owner` and `schedule_set`. Pure.
+    ///
+    /// Errors: [`RegistrationError::StoredCodeUnexpected`] for a pair that the
+    /// CHECK of the table refuses.
+    pub(crate) fn of_stored(
+        owner: i16,
+        schedule_set: Option<String>,
+    ) -> Result<Self, RegistrationError> {
+        match (owner, schedule_set) {
+            (1, Some(set)) => Ok(Self::ScheduleSet(set)),
+            (2, None) => Ok(Self::Data),
+            (code, _) => Err(RegistrationError::StoredCodeUnexpected {
+                column: "owner",
+                code,
+            }),
         }
     }
 }
 
-/// Refuses a code schedule whose name data owns. Pure.
+/// Refuses the schedule `name` of the schedule set `declared_set` when data or
+/// another set owns the name. Pure.
 ///
-/// Errors: [`RegistrationError::ScheduleNameOwnedByData`].
-pub(crate) fn refuse_schedule_name_owned_by_data(
+/// Errors: [`RegistrationError::ScheduleNameOwnedByData`];
+/// [`RegistrationError::ScheduleNameOwnedByOtherSet`].
+pub(crate) fn refuse_schedule_name_of_another_owner(
     name: &str,
-    owner: ScheduleOwner,
+    declared_set: &str,
+    owner: &ScheduleOwner,
 ) -> Result<(), RegistrationError> {
     match owner {
-        ScheduleOwner::Code => Ok(()),
+        ScheduleOwner::ScheduleSet(set) if set == declared_set => Ok(()),
+        ScheduleOwner::ScheduleSet(set) => Err(RegistrationError::ScheduleNameOwnedByOtherSet {
+            name: name.to_owned(),
+            declared_set: declared_set.to_owned(),
+            owner_set: set.clone(),
+        }),
         ScheduleOwner::Data => Err(RegistrationError::ScheduleNameOwnedByData {
             name: name.to_owned(),
         }),

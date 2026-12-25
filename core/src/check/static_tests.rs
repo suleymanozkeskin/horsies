@@ -21,11 +21,11 @@ use super::*;
 use crate::broker::client_family::ClientFamily;
 use crate::broker::registries::{
     test_durable_body, ClusterCapDeclaration, ClusterSettingsDeclaration, CodeScheduleDeclaration,
-    EndHookDeadline, ExecutionMode, HookTargetSpec, QueueDeclaration, RetentionClassDeclaration,
-    RetentionFamily, RetentionKind, RunLimitBinding, RunLimitDeclaration, RunLimitScope,
-    RunLimitWhenFull, ScheduleTargetSpec, SignalDeclaration, TaskDeclaration, TaskKind,
-    TaskOptionsSpec, TaskPlacement, WaitTarget, WorkflowDeclaration, WorkflowForm,
-    WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration,
+    EndHookDeadline, ExecutionMode, HookTargetSpec, PlaceReuseStart, QueueDeclaration,
+    RetentionClassDeclaration, RetentionFamily, RetentionKind, RunLimitBinding,
+    RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, ScheduleTargetSpec, SignalDeclaration,
+    TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WaitTarget, WorkflowDeclaration,
+    WorkflowForm, WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration,
     RESERVED_END_REQUEST_SIGNAL,
 };
 use crate::catalog::BuiltInCode;
@@ -182,7 +182,7 @@ pub(super) fn clean_definitions() -> AppDefinitions {
             version("wf.g", vec![WaitTarget::Task("t.a".to_owned())], &["go"]),
             durable,
         ],
-        code_schedules: Vec::new(),
+        code_schedules: crate::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
             cluster_cap: None,
@@ -604,7 +604,60 @@ rule_case!(
             "w",
             GraphSignalWaitNodeSpec {
                 signal_name: RESERVED_END_REQUEST_SIGNAL.to_owned(),
+                match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
                 match_key_digest: None,
+                until: GraphTimerTarget::after_duration(Duration::from_secs(5)),
+                publish_as: None,
+            },
+            vec![],
+        );
+        set_blueprint(
+            &mut f,
+            bp(
+                vec![wait],
+                GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1)]),
+            ),
+        );
+    }
+);
+
+rule_case!(
+    a_signal_wait_with_no_key_for_a_signal_that_requires_one_is_signal_match_key_missing,
+    SignalMatchKeyMissing,
+    |f| {
+        let wait = GraphNodeSpec::signal_wait(
+            1,
+            "w",
+            GraphSignalWaitNodeSpec {
+                signal_name: "go".to_owned(),
+                match_key_rule: crate::workflow_engine::signals::MatchKeyRule::Required,
+                match_key_digest: None,
+                until: GraphTimerTarget::after_duration(Duration::from_secs(5)),
+                publish_as: None,
+            },
+            vec![],
+        );
+        set_blueprint(
+            &mut f,
+            bp(
+                vec![wait],
+                GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1)]),
+            ),
+        );
+    }
+);
+
+rule_case!(
+    a_signal_wait_with_a_key_for_a_signal_that_takes_none_is_signal_match_key_not_taken,
+    SignalMatchKeyNotTaken,
+    |f| {
+        let wait = GraphNodeSpec::signal_wait(
+            1,
+            "w",
+            GraphSignalWaitNodeSpec {
+                signal_name: "go".to_owned(),
+                match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
+                match_key_digest: Some(uuid::Uuid::from_u128(7)),
                 until: GraphTimerTarget::after_duration(Duration::from_secs(5)),
                 publish_as: None,
             },
@@ -726,6 +779,7 @@ rule_case!(
             "w",
             GraphSignalWaitNodeSpec {
                 signal_name: "nope".to_owned(),
+                match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
                 match_key_digest: None,
                 until: GraphTimerTarget::after_duration(Duration::from_secs(5)),
                 publish_as: None,
@@ -789,7 +843,7 @@ fn limit(name: &str, scope: RunLimitScope) -> RunLimitDeclaration {
     RunLimitDeclaration {
         name: name.to_owned(),
         initial_max_open: 3,
-        place_reuse_after: None,
+        place_reuse: None,
         when_full: RunLimitWhenFull::Wait,
         key_field: match scope {
             RunLimitScope::InputField => Some("k".to_owned()),
@@ -1295,12 +1349,125 @@ rule_case!(
     a_schedule_declared_twice_is_schedule_name_repeated,
     ScheduleNameRepeated,
     |f| {
-        f.defs.code_schedules = vec![schedule("s", Vec::new()), schedule("s", Vec::new())];
+        f.defs.code_schedules = crate::CodeSchedules::test_set(vec![
+            schedule("s", Vec::new()),
+            schedule("s", Vec::new()),
+        ]);
         f.scheduler = SchedulerSettings::RunScheduler {
             check_interval: std::time::Duration::from_secs(5),
         };
     }
 );
+
+/// The findings of the config of `fixture`, and whether its worker runs the
+/// scheduler. A fixture with no worker runs none.
+fn config_findings_of(fixture: Fixture) -> (Vec<crate::check::CheckProblem>, bool) {
+    use crate::worker_manifest::SchedulerChoice;
+    let checked = fixture
+        .checked()
+        .unwrap_or_else(|invalid| panic!("a finding refuses nothing: {:?}", invalid.problems));
+    let runs_the_scheduler = match checked.config().worker() {
+        crate::client::config::CheckedWorker::Worker(manifest) => match manifest.scheduler {
+            SchedulerChoice::RunScheduler { .. } => true,
+            SchedulerChoice::NoScheduler => false,
+        },
+        crate::client::config::CheckedWorker::NoWorker => false,
+    };
+    (checked.config_findings().to_vec(), runs_the_scheduler)
+}
+
+/// Two schedules in the set `test-set`.
+fn two_schedules() -> crate::CodeSchedules {
+    crate::CodeSchedules::test_set(vec![
+        schedule("s", b"{}".to_vec()),
+        schedule("t", b"{}".to_vec()),
+    ])
+}
+
+#[test]
+fn a_worker_with_schedules_and_no_scheduler_is_the_finding_worker_has_no_scheduler() {
+    let mut fixture = Fixture::clean();
+    fixture.defs.code_schedules = two_schedules();
+
+    let (findings, runs_the_scheduler) = config_findings_of(fixture);
+
+    let [finding] = findings.as_slice() else {
+        panic!("one finding for the worker: {findings:?}");
+    };
+    assert_eq!(finding.code, CheckProblemCode::WorkerHasNoScheduler);
+    assert_eq!(finding.severity, crate::check::CheckSeverity::Finding);
+    assert_eq!(
+        finding.subject.as_str(),
+        format!("worker profile {}", clean_worker().name)
+    );
+    assert_eq!(
+        finding.detail.as_str(),
+        "the schedule set test-set lists 2 schedule(s), and the app has no scheduler: they do \
+         not fire on this worker"
+    );
+    assert!(!runs_the_scheduler, "the schedules turn no scheduler on");
+}
+
+#[test]
+fn a_worker_with_a_scheduler_or_with_no_schedule_and_an_app_with_no_worker_have_no_finding() {
+    use WorkerPresence::{Absent, Present};
+    let scheduler = SchedulerSettings::with_defaults();
+    let empty = || crate::CodeSchedules::test_set(Vec::new());
+    let none = SchedulerSettings::NoScheduler;
+    let cases = [
+        ("a scheduler", two_schedules(), scheduler, Present, true),
+        ("no set", crate::CodeSchedules::NoSet, none, Present, false),
+        ("an empty set", empty(), none, Present, false),
+        ("no worker", two_schedules(), none, Absent, false),
+    ];
+    for (case, code_schedules, scheduler, worker_presence, runs) in cases {
+        let mut fixture = Fixture::clean();
+        fixture.defs.code_schedules = code_schedules;
+        fixture.scheduler = scheduler;
+        fixture.worker_presence = worker_presence;
+        assert_eq!(config_findings_of(fixture), (Vec::new(), runs), "{case}");
+    }
+}
+
+/// A list of problems that refuses `create` holds the problems alone.
+#[test]
+fn the_finding_of_the_scheduler_is_not_in_the_list_that_refuses_create() {
+    let mut fixture = Fixture::clean();
+    fixture.defs.code_schedules = two_schedules();
+    fixture.worker.isolated = IsolatedProcessesSettings::NoProcesses;
+    fixture.worker.shared_async = SharedProcessesSettings::NoProcesses;
+    fixture.worker.shared_thread = SharedProcessesSettings::NoProcesses;
+    let problems = fixture.problems();
+    assert!(
+        problems.contains(&CheckProblemCode::WorkerHasNoChildProcesses),
+        "{problems:?}"
+    );
+    assert!(
+        !problems.contains(&CheckProblemCode::WorkerHasNoScheduler),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn a_schedule_set_name_outside_its_bound_is_one_name_invalid() {
+    for (name, expected) in [
+        ("s".repeat(255), Vec::new()),
+        ("s".repeat(256), vec![CheckProblemCode::NameInvalid]),
+        (String::new(), vec![CheckProblemCode::NameInvalid]),
+    ] {
+        let mut fixture = Fixture::clean();
+        fixture.defs.code_schedules = crate::CodeSchedules::Set(crate::ScheduleSetDeclaration {
+            name: name.clone(),
+            schedules: Vec::new(),
+        });
+        assert_eq!(
+            fixture.problems(),
+            expected,
+            "a name of {} bytes",
+            name.len()
+        );
+    }
+}
 
 /// The texts that are no IANA time zone name: an unknown name, an offset, a
 /// name of the wrong case, and the empty text.
@@ -1312,7 +1479,7 @@ fn a_schedule_time_zone_that_is_no_iana_name_is_time_zone_unknown() {
         let mut f = Fixture::clean();
         let mut declared = schedule("s", Vec::new());
         declared.time_zone = time_zone.to_owned();
-        f.defs.code_schedules = vec![declared];
+        f.defs.code_schedules = crate::CodeSchedules::test_set(vec![declared]);
         f.scheduler = SchedulerSettings::RunScheduler {
             check_interval: std::time::Duration::from_secs(5),
         };
@@ -1332,7 +1499,7 @@ fn a_schedule_interval_with_a_part_below_a_second_is_duration_not_whole_seconds(
         crate::core::config::SchedulePattern::Interval(crate::core::config::IntervalSchedule {
             every: std::time::Duration::from_millis(1500),
         });
-    f.defs.code_schedules = vec![declared];
+    f.defs.code_schedules = crate::CodeSchedules::test_set(vec![declared]);
     f.scheduler = SchedulerSettings::RunScheduler {
         check_interval: std::time::Duration::from_secs(5),
     };
@@ -1382,9 +1549,9 @@ fn a_schedule_pattern_text_that_parses_has_no_problem() {
 /// The problems of definitions with one schedule of the pattern `text`.
 fn problems_of_a_pattern(text: String) -> Vec<CheckProblemCode> {
     let mut f = Fixture::clean();
-    f.defs.code_schedules = vec![schedule("s", Vec::new())];
+    f.defs.code_schedules = crate::CodeSchedules::test_set(vec![schedule("s", Vec::new())]);
     f.declared_edits.push(Box::new(move |declared| {
-        for schedule in &mut declared.code_schedules {
+        for schedule in declared.code_schedules.listed_mut() {
             schedule.pattern_text = text.clone();
         }
     }));
@@ -1427,7 +1594,7 @@ fn a_schedule_time_zone_that_is_an_iana_name_passes_the_check() {
         let mut f = Fixture::clean();
         let mut declared = schedule("s", Vec::new());
         declared.time_zone = time_zone.to_owned();
-        f.defs.code_schedules = vec![declared];
+        f.defs.code_schedules = crate::CodeSchedules::test_set(vec![declared]);
         f.scheduler = SchedulerSettings::RunScheduler {
             check_interval: std::time::Duration::from_secs(5),
         };
@@ -1445,7 +1612,7 @@ rule_case!(
             version: 30_000,
             retention: RetentionKind::Forever,
         };
-        f.defs.code_schedules = vec![declared];
+        f.defs.code_schedules = crate::CodeSchedules::test_set(vec![declared]);
         f.scheduler = SchedulerSettings::RunScheduler {
             check_interval: std::time::Duration::from_secs(5),
         };
@@ -1456,7 +1623,8 @@ rule_case!(
     a_schedule_input_above_the_stored_limit_is_schedule_input_too_large,
     ScheduleInputTooLarge,
     |f| {
-        f.defs.code_schedules = vec![schedule("s", vec![0; 2_000_000])];
+        f.defs.code_schedules =
+            crate::CodeSchedules::test_set(vec![schedule("s", vec![0; 2_000_000])]);
     }
 );
 
@@ -1475,7 +1643,7 @@ fn fixture_with_keyed_schedule(input: &[u8]) -> Fixture {
             });
         }
     }
-    f.defs.code_schedules = vec![schedule("s", input.to_vec())];
+    f.defs.code_schedules = crate::CodeSchedules::test_set(vec![schedule("s", input.to_vec())]);
     f.scheduler = SchedulerSettings::RunScheduler {
         check_interval: std::time::Duration::from_secs(5),
     };
@@ -1763,6 +1931,35 @@ fn a_value_of_a_node_that_is_no_dependency_is_not_the_waits_for_code() {
     let found = fixture.problems();
     assert!(found.contains(&CheckProblemCode::NodeInputNotADependency));
     assert!(!found.contains(&CheckProblemCode::NodeValueNotRequiredByWaitsFor));
+}
+
+rule_case!(
+    a_node_after_the_end_of_a_node_that_must_complete_is_ended_node_required_by_end_join,
+    EndedNodeRequiredByEndJoin,
+    |f| {
+        set_blueprint(
+            &mut f,
+            bp(
+                vec![
+                    node(1, "work", vec![]),
+                    node(2, "cleanup", vec![GraphEdge::ended(1)]),
+                ],
+                both_end(),
+            ),
+        );
+    }
+);
+
+#[test]
+fn a_node_after_the_end_of_a_node_that_may_fail_has_no_problem() {
+    let found = blueprint_problems_of(bp(
+        vec![
+            node(1, "work", vec![]),
+            node(2, "cleanup", vec![GraphEdge::ended(1)]),
+        ],
+        GraphEndRule::all_of(Some(2), vec![GraphEdge::ended(1), GraphEdge::succeeded(2)]),
+    ));
+    assert_eq!(found, Vec::new());
 }
 
 rule_case!(
@@ -2258,7 +2455,8 @@ fn a_slice_and_linger_not_below_the_limit_is_reported_with_no_workflow_in_the_de
 fn a_stored_value_limit_outside_its_bound_makes_no_size_problem() {
     let mut fixture = Fixture::clean();
     fixture.defs.cluster_settings.stored_value_limit = 1;
-    fixture.defs.code_schedules = vec![schedule("s", vec![0; 2_000])];
+    fixture.defs.code_schedules =
+        crate::CodeSchedules::test_set(vec![schedule("s", vec![0; 2_000])]);
     let found = fixture.problems();
     assert!(found.contains(&CheckProblemCode::ValueOutOfBound));
     assert!(!found.contains(&CheckProblemCode::ScheduleInputTooLarge));
@@ -2421,7 +2619,7 @@ rule_case!(
             deadline_after: None,
             retention: RetentionKind::Forever,
         };
-        f.defs.code_schedules = vec![declared];
+        f.defs.code_schedules = crate::CodeSchedules::test_set(vec![declared]);
         f.scheduler = SchedulerSettings::RunScheduler {
             check_interval: std::time::Duration::from_secs(5),
         };
@@ -2449,7 +2647,7 @@ rule_case!(
             deadline_after: None,
             retention: RetentionKind::Forever,
         };
-        f.defs.code_schedules = vec![declared];
+        f.defs.code_schedules = crate::CodeSchedules::test_set(vec![declared]);
         f.scheduler = SchedulerSettings::RunScheduler {
             check_interval: std::time::Duration::from_secs(5),
         };
@@ -2621,6 +2819,28 @@ fn a_discarded_outcome_is_a_finding_and_does_not_stop_create() {
         crate::check::CheckSeverity::Finding
     );
     assert_eq!(passed.findings[0].subject.as_str(), "task t.a");
+}
+
+#[test]
+fn a_target_with_no_name_and_an_unread_stop_request_are_findings() {
+    use crate::check::{CheckSeverity, CheckSubject, ClientCheckCode, ClientCheckProblem};
+    for code in [
+        ClientCheckCode::WaitTargetNotNamed,
+        ClientCheckCode::StopRequestNotRead,
+    ] {
+        let subject = CheckSubject::Task {
+            name: "t.a".to_owned(),
+        };
+        let problem = ClientCheckProblem::new(code, subject, "line 4");
+        assert_eq!(
+            problem.listed().severity,
+            CheckSeverity::Finding,
+            "{code:?}"
+        );
+        let mut fixture = Fixture::clean();
+        fixture.host_problems = vec![problem];
+        assert_eq!(fixture.problems(), Vec::new(), "{code:?}");
+    }
 }
 
 #[test]
@@ -3329,7 +3549,7 @@ fn codes_of(fixture: Fixture) -> Vec<CheckProblemCode> {
 /// A fixture with one schedule `s` of the task `t.b` and a scheduler.
 fn with_one_schedule() -> Fixture {
     let mut fixture = Fixture::clean();
-    fixture.defs.code_schedules = vec![schedule("s", Vec::new())];
+    fixture.defs.code_schedules = crate::CodeSchedules::test_set(vec![schedule("s", Vec::new())]);
     fixture.scheduler = SchedulerSettings::RunScheduler {
         check_interval: Duration::from_secs(5),
     };
@@ -3342,7 +3562,7 @@ fn with_one_schedule() -> Fixture {
 fn a_time_zone_outside_1_to_64_bytes_is_one_time_zone_unknown() {
     for time_zone in [String::new(), "A".repeat(65)] {
         let mut fixture = with_one_schedule();
-        fixture.defs.code_schedules[0].time_zone = time_zone.clone();
+        fixture.defs.code_schedules.listed_mut()[0].time_zone = time_zone.clone();
         assert_eq!(
             codes_of(fixture),
             vec![CheckProblemCode::TimeZoneUnknown],
@@ -3439,6 +3659,22 @@ fn an_inline_step_timeout_above_its_bound_is_one_value_out_of_bound() {
     assert_eq!(codes_of(fixture), vec![CheckProblemCode::ValueOutOfBound]);
 }
 
+/// A run limit whose reuse delay is `delay_micros`.
+fn run_limit_with_reuse_delay(delay_micros: DeclaredNumber) -> DeclaredRunLimit {
+    DeclaredRunLimit {
+        name: "lim".to_owned(),
+        initial_max_open: 2.into(),
+        place_reuse: Some(DeclaredPlaceReuse {
+            delay_micros,
+            counts_from: PlaceReuseStart::Take,
+        }),
+        when_full: RunLimitWhenFull::Refuse,
+        key_field: None,
+        scope: RunLimitScope::WholeLimit,
+        site: DefinitionSite::NotCaptured,
+    }
+}
+
 /// The declared durations of a run limit, a run deadline, an end hook and a
 /// schedule target reach the check wide: zero or below is
 /// `DURATION_NOT_ABOVE_ZERO`, a fraction of a microsecond is
@@ -3448,15 +3684,7 @@ fn an_inline_step_timeout_above_its_bound_is_one_value_out_of_bound() {
 fn every_declared_deadline_length_is_one_problem_of_its_cause() {
     let edits: [(&str, NumberEdit); 4] = [
         ("place reuse", |d, n| {
-            d.run_limits.push(DeclaredRunLimit {
-                name: "lim".to_owned(),
-                initial_max_open: 2.into(),
-                place_reuse_after_micros: Some(n),
-                when_full: RunLimitWhenFull::Refuse,
-                key_field: None,
-                scope: RunLimitScope::WholeLimit,
-                site: DefinitionSite::NotCaptured,
-            });
+            d.run_limits.push(run_limit_with_reuse_delay(n));
         }),
         ("run deadline", |d, n| {
             d.workflow_versions[0].run_deadline = DeclaredRunDeadline::AfterDueMicros(n);
@@ -3473,7 +3701,7 @@ fn every_declared_deadline_length_is_one_problem_of_its_cause() {
             if let DeclaredScheduleTarget::Task {
                 deadline_after_micros,
                 ..
-            } = &mut d.code_schedules[0].target
+            } = &mut d.code_schedules.listed_mut()[0].target
             {
                 *deadline_after_micros = Some(n);
             }
@@ -4115,7 +4343,7 @@ fn a_run_limit_declared_twice_with_two_scopes_is_one_run_limit_name_repeated() {
         let declared = |scope: RunLimitScope, key_field: Option<&str>| DeclaredRunLimit {
             name: "lim".to_owned(),
             initial_max_open: 2.into(),
-            place_reuse_after_micros: None,
+            place_reuse: None,
             when_full: RunLimitWhenFull::Refuse,
             key_field: key_field.map(str::to_owned),
             scope,
@@ -4365,7 +4593,7 @@ fn a_live_finding_about_a_definition_carries_its_site_and_a_server_finding_names
     defs.run_limits.push(RunLimitDeclaration {
         name: "lim".to_owned(),
         initial_max_open: 3,
-        place_reuse_after: None,
+        place_reuse: None,
         when_full: RunLimitWhenFull::Wait,
         key_field: None,
         scope: RunLimitScope::WholeLimit,

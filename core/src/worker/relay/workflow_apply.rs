@@ -30,9 +30,8 @@ use super::{
 use crate::broker::core_rows::{column, query_in, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::outbox::{
-    decode_held_workflow_payload, decode_workflow_rerun_payload, encode_refused_answer,
-    encode_workflow_applied_answer, encode_workflow_rerun_answer, CallRefusedAtApply,
-    HeldCallOrigin, HeldWorkflowKind,
+    decode_held_workflow_payload, decode_workflow_rerun_payload, encode_workflow_applied_answer,
+    encode_workflow_rerun_answer, CallRefusedAtApply, HeldCallOrigin, HeldWorkflowKind,
 };
 use crate::broker::registries::WorkflowForm;
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
@@ -68,7 +67,9 @@ pub(super) async fn apply_held_workflow_command(
     deadline: WorkDeadline,
 ) -> Result<InnerTxApplyResult, RelayError> {
     let Ok((mut command, origin)) = decode_held_workflow_payload(kind, payload) else {
-        return refused(&CallRefusedAtApply::PayloadMalformed);
+        return Ok(InnerTxApplyResult::Refused(
+            CallRefusedAtApply::PayloadMalformed,
+        ));
     };
     apply_held_workflow_items(tx, log, kind, command.items_mut(), origin, deadline).await
 }
@@ -115,7 +116,7 @@ pub(super) async fn apply_held_workflow_items(
                     .await
                     .map_err(BrokerError::from)?;
                 release_savepoint(tx, log, deadline).await?;
-                refused(&refusal)
+                Ok(InnerTxApplyResult::Refused(refusal))
             }
             StartApplyFailure::RangeNotOpen(not_open) => {
                 take_back_apply(tx, log, deadline).await?;
@@ -136,7 +137,9 @@ pub(super) async fn apply_held_workflow_rerun(
     deadline: WorkDeadline,
 ) -> Result<InnerTxApplyResult, RelayError> {
     let Ok((mut command, origin)) = decode_workflow_rerun_payload(payload) else {
-        return refused(&CallRefusedAtApply::PayloadMalformed);
+        return Ok(InnerTxApplyResult::Refused(
+            CallRefusedAtApply::PayloadMalformed,
+        ));
     };
     apply_workflow_rerun_command(tx, log, &mut command, origin, None, deadline).await
 }
@@ -203,7 +206,7 @@ pub(super) async fn apply_workflow_rerun_command(
                     .await
                     .map_err(BrokerError::from)?;
                 release_savepoint(tx, log, deadline).await?;
-                refused(&refusal)
+                Ok(InnerTxApplyResult::Refused(refusal))
             }
             StartApplyFailure::RangeNotOpen(not_open) => {
                 take_back_apply(tx, log, deadline).await?;
@@ -258,14 +261,6 @@ async fn release_savepoint(
         .await
         .map_err(BrokerError::from)?;
     Ok(())
-}
-
-fn refused(refusal: &CallRefusedAtApply) -> Result<InnerTxApplyResult, RelayError> {
-    let (answer_code, answer_detail) = encode_refused_answer(refusal)?;
-    Ok(InnerTxApplyResult::Refused {
-        answer_code,
-        answer_detail,
-    })
 }
 
 fn index(item_index: usize) -> u32 {

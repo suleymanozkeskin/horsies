@@ -71,6 +71,7 @@ export const Go = defineSignal({
   name: "surface_go",
   payload: h.object({ note: h.string() }),
   bufferLimit: 4,
+  matchKey: "REQUIRED",
 });
 
 export const Declined = defineError("SURFACE_DECLINED", h.object({ label: h.string() }));

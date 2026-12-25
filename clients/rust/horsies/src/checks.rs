@@ -11,7 +11,7 @@ use horsies_core::client::ClientFamily;
 use horsies_core::host::{AppCode, ChildCommand};
 
 use crate::client::{
-    CheckPassed, CheckProblemCode, CheckSeverity, CheckSubject, Cluster, Config, ConfigProblem,
+    CheckPassed, CheckProblemCode, CheckSeverity, CheckSubject, Config, ConfigProblem,
     DefaultedOption, DefinitionDefaults, NoSourceCause, ProblemLocation, SourceLocation,
     UsedDefault,
 };
@@ -196,8 +196,7 @@ pub(crate) fn check_definitions_only(
     registry: &Registry,
     panic_strategy: PanicStrategy,
 ) -> Result<CheckPassed, InvalidConfig> {
-    let cluster = Cluster::new();
-    let compiled = compile(registry, &cluster, None, None, panic_strategy);
+    let compiled = compile(registry, None, None, panic_strategy);
     let code = AppCode::new(compiled.parts);
     let inputs = DefinitionInputs {
         family: ClientFamily::Rust,
@@ -231,14 +230,12 @@ pub(crate) fn check_config(
     config: &Config,
     panic_strategy: PanicStrategy,
 ) -> Result<CheckedClient, InvalidConfig> {
-    let cluster = config.cluster();
     let child_start = config
         .worker
         .as_ref()
         .and_then(|worker| worker.child_process_start.as_ref());
     let compiled = compile(
         registry,
-        &cluster,
         config.value_codec.as_ref(),
         child_start,
         panic_strategy,
@@ -279,7 +276,6 @@ pub(crate) fn check_config(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::Cluster;
     use crate::registry::Registry;
     use horsies_core::check::{
         CheckProblemCode as CoreCheckCode, RecordLiteralField, RecordMemberShape,
@@ -297,13 +293,7 @@ mod tests {
 
     fn union_problems(members: Vec<RecordMemberShape>) -> Vec<CoreCheckCode> {
         let registry = Registry::new();
-        let compiled = compile(
-            &registry,
-            &Cluster::new(),
-            None,
-            None,
-            PanicStrategy::Unwind,
-        );
+        let compiled = compile(&registry, None, None, PanicStrategy::Unwind);
         let code = AppCode::new(compiled.parts);
         let record_unions = [RecordUnionDeclaration {
             subject: "task rust_union".to_owned(),

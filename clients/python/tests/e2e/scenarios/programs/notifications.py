@@ -106,7 +106,7 @@ class LabelRefused(horsies.Error, code='LABEL_REFUSED'):
     order_id: str
 
 
-@horsies.signal('release', buffer_limit=2)
+@horsies.signal('release', buffer_limit=2, match_key=horsies.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class Release(horsies.Signal):
     reason: str

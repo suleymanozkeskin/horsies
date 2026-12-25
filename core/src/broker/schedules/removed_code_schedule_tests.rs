@@ -55,7 +55,7 @@ async fn register(fx: &TaskSendFixture, names: &[&str]) {
             catch_up: 1,
         })
         .collect();
-    let _registered = sync_code_schedules(&fx.core, StatementLog::Off, &listed, None)
+    let _registered = sync_code_schedules(&fx.core, StatementLog::Off, "test-set", &listed, None)
         .await
         .expect("register the code schedules");
 }

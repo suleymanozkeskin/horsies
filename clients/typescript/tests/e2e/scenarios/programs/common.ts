@@ -2,7 +2,6 @@
 // ledger facts of an attempt.
 
 import {
-  Cap,
   Definitions,
   Duration,
   PROCESS_LOSS_CODES,
@@ -15,6 +14,7 @@ import {
   type Worker,
 } from "../../../../horsies/src/index.ts";
 import { parseWithAcorn } from "../../../../horsies/src/check/acorn_parser.ts";
+import { targetKindOf } from "../../../../horsies/src/check/body_rules.ts";
 import { scanBody } from "../../../../horsies/src/check/body_scan.ts";
 import type { SourceSite } from "../../../../horsies/src/engine/caller_site.ts";
 import { readSourceFile } from "../../../../horsies/src/engine/source_text.ts";
@@ -126,8 +126,6 @@ export interface WorkerProfileOptions {
   /** Seats of the shared thread child process, when the profile has one (the Python `mixed_worker` always does). */
   readonly sharedThread?: number | undefined;
   readonly databaseStepConnections?: number;
-  readonly storedValueLimitBytes?: number;
-  readonly clusterCap?: number | undefined;
   readonly shutdownWaitLimit?: Duration | undefined;
   readonly prefetchBuffer?: number | undefined;
   readonly claimLease?: Duration | undefined;
@@ -135,18 +133,6 @@ export interface WorkerProfileOptions {
 }
 
 export function mixedWorker(name: string, options: WorkerProfileOptions): Worker {
-  const cluster =
-    options.storedValueLimitBytes === undefined && options.clusterCap === undefined
-      ? {}
-      : {
-          cluster: {
-            ...(options.storedValueLimitBytes === undefined
-              ? {}
-              : { storedValueLimitBytes: options.storedValueLimitBytes }),
-            ...(options.clusterCap === undefined ? {} : { clusterCap: Cap.atMost(options.clusterCap) }),
-          },
-        };
-
   return {
     name,
     ...(options.isolated === undefined ? {} : { isolated: { count: options.isolated } }),
@@ -169,7 +155,6 @@ export function mixedWorker(name: string, options: WorkerProfileOptions): Worker
         }),
     workflows: { wakeUpCrashLimit: WAKE_UP_CRASH_LIMIT },
     ...(options.prefetchBuffer === undefined ? {} : { prefetchBuffer: options.prefetchBuffer }),
-    ...cluster,
     claimLease: options.claimLease ?? CLAIM_LEASE,
     beatInterval: BEAT_INTERVAL,
     selfStopAfter: options.selfStopAfter ?? SELF_STOP_AFTER,
@@ -190,14 +175,24 @@ export function factsOf(attempt: {
   };
 }
 
-const STEP_METHODS: ReadonlySet<string> = new Set(["runStep", "startStep", "runInlineStep", "runDatabaseStep"]);
-const CHILD_METHODS: ReadonlySet<string> = new Set(["runChild", "startChild"]);
+/** What the scan sees of a durable body or of a graph builder. */
+function scannedSites(source: string, bodyKind: "DURABLE_BODY" | "GRAPH_BUILDER"): SeenCallSites {
+  const outcome = scanBody({ source, bodyKind }, parseWithAcorn);
+
+  if (outcome.kind !== "SCANNED") {
+    return { kind: "NOT_SCANNED" };
+  }
+
+  const { stepCalls, inlineStepCalls, nodeCalls, contextUse } = outcome.facts;
+
+  return { kind: "SCANNED", calls: [...stepCalls, ...inlineStepCalls, ...nodeCalls], contextUse };
+}
 
 /**
- * The definitions of a scenario program, with the `waitsOn` of a durable function whose body has an unnameable step or
- * child call, passes its context on, or cannot be read extended to the definitions of that kind, the wait edges that
- * these programs had before an unnameable call was refused. A body whose call sites all name their targets keeps its
- * declared `waitsOn`. Pure for the returned definitions: each extended wait target list is changed once.
+ * The definitions of a scenario program, with an extended `waitsOn` for each workflow whose body or builder has a call
+ * with a target that the scan cannot name, passes its context or its builder on, or cannot be read: it lists every
+ * definition of that kind. A workflow whose calls all name their targets keeps its declared `waitsOn`. Pure for the
+ * returned definitions: each extended wait target list is changed once.
  */
 export function scenarioDefinitions(input: Parameters<typeof Definitions>[0]): DefinitionsType {
   const definitions = Definitions(input);
@@ -208,7 +203,7 @@ export function scenarioDefinitions(input: Parameters<typeof Definitions>[0]): D
     readonly _site?: SourceSite | undefined;
   };
 
-  type MutableDurable = {
+  type MutableWorkflow = {
     readonly _waitsOn: { readonly kind: string; readonly name: string }[];
   };
 
@@ -216,8 +211,9 @@ export function scenarioDefinitions(input: Parameters<typeof Definitions>[0]): D
     readonly _tasks: readonly { readonly _definition: NamedDefinition }[];
     readonly _workflows: readonly {
       readonly _kind: "DURABLE_FUNCTION" | "GRAPH";
-      readonly _definition: MutableDurable & NamedDefinition;
+      readonly _definition: MutableWorkflow & NamedDefinition;
       readonly _durableBody?: ((ctx: unknown, input: unknown) => Promise<unknown>) | undefined;
+      readonly _graphBody?: { readonly build: (g: never, input: never) => unknown } | undefined;
     }[];
   };
 
@@ -227,20 +223,10 @@ export function scenarioDefinitions(input: Parameters<typeof Definitions>[0]): D
   const candidates = targetCandidates({ tasks: taskTargets, workflows: workflowTargets }, readSourceFile);
 
   for (const workflow of internal._workflows) {
-    if (workflow._kind !== "DURABLE_FUNCTION") {
-      continue;
-    }
-
-    const bodySource = workflow._durableBody?.toString() ?? "";
-    const outcome = scanBody({ source: bodySource, bodyKind: "DURABLE_BODY" }, parseWithAcorn);
-
-    const sites: SeenCallSites = outcome.kind === "SCANNED"
-      ? {
-          kind: "SCANNED",
-          calls: [...outcome.facts.stepCalls, ...outcome.facts.inlineStepCalls],
-          contextUse: outcome.facts.contextUse,
-        }
-      : { kind: "NOT_SCANNED" };
+    const sites =
+      workflow._kind === "GRAPH"
+        ? scannedSites(workflow._graphBody?.build.toString() ?? "", "GRAPH_BUILDER")
+        : scannedSites(workflow._durableBody?.toString() ?? "", "DURABLE_BODY");
 
     if (unresolvedTargetReason(sites, candidates) === undefined) {
       continue;
@@ -248,11 +234,11 @@ export function scenarioDefinitions(input: Parameters<typeof Definitions>[0]): D
 
     const addAllTasks = sites.kind === "NOT_SCANNED"
       || sites.contextUse === "PASSED_ON"
-      || sites.calls.some((call) => STEP_METHODS.has(call.method) && matchCall(candidates.tasks, call).length === 0);
+      || sites.calls.some((call) => targetKindOf(call.method) === "TASK" && matchCall(candidates.tasks, call).length === 0);
 
     const addAllWorkflows = sites.kind === "NOT_SCANNED"
       || sites.contextUse === "PASSED_ON"
-      || sites.calls.some((call) => CHILD_METHODS.has(call.method) && matchCall(candidates.workflows, call).length === 0);
+      || sites.calls.some((call) => targetKindOf(call.method) === "WORKFLOW" && matchCall(candidates.workflows, call).length === 0);
 
     const waits = workflow._definition._waitsOn;
 

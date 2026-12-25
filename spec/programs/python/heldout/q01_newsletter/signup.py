@@ -46,6 +46,7 @@ def answer_for_not_sent(reason: Reason) -> SignupRefused | SignupRetryLater:
             RetryCondition.LATER
             | RetryCondition.AFTER_TARGET_STATE_CHANGE
             | RetryCondition.SAME_CALL_AGAIN
+            | RetryCondition.SAME_CALL_READS_THE_STATE
             | RetryCondition.ONLY_AS_REPEAT
             | RetryCondition.RECONCILE_BY_IDS
             | RetryCondition.AFTER_CALLER_TRANSACTION_RESTART

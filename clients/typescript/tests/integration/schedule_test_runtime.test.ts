@@ -9,6 +9,7 @@ import {
   ok,
   Queue,
   Schedule,
+  ScheduleSet,
   SchedulePattern,
   TestRuntime,
   defineTask,
@@ -47,12 +48,12 @@ const daysAndWeekdays = Schedule({
 
 const DEFINITIONS = Definitions({
   tasks: [implement(scheduledTask, async (_attempt, input) => ok({ tag: input.tag }))],
-  schedules: [everyMinute],
+  schedules: ScheduleSet({ name: "test", schedules: [everyMinute] }),
 });
 
 const CRON_DEFINITIONS = Definitions({
   tasks: [implement(scheduledTask, async (_attempt, input) => ok({ tag: input.tag }))],
-  schedules: [daysAndWeekdays],
+  schedules: ScheduleSet({ name: "test", schedules: [daysAndWeekdays] }),
 });
 
 describe("a step of the test runtime fires a due schedule", () => {
