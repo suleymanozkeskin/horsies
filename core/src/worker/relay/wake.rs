@@ -165,7 +165,7 @@ pub(super) enum FirstListen {
 /// How the relay of one app database learns of new outbox rows.
 pub(super) enum RelayWakeSource {
     /// A LISTEN on the notice channel, with the safety pass.
-    Listen(ListenWake),
+    Listen(Box<ListenWake>),
     /// No LISTEN: a pass every `every`.
     Poll { every: Duration },
 }
@@ -221,13 +221,13 @@ impl RelayWakeSource {
             RelayWake::ListenOnDatabaseUrl => declared.database_url(),
             RelayWake::ListenOnSessionUrl { session_url } => session_url.as_str(),
         };
-        Self::Listen(ListenWake {
+        Self::Listen(Box::new(ListenWake {
             database,
             listen_url: listen_url.to_owned(),
             socket,
             notices: OnceLock::new(),
             set_up_later: Notify::new(),
-        })
+        }))
     }
 
     /// Whether the relay should listen and has no LISTEN now. Pure.
@@ -312,7 +312,7 @@ impl RelayWakeSource {
     ) -> WaitEnd {
         let (every, listen) = match self {
             Self::Poll { every } => (*every, None),
-            Self::Listen(listen) => (safety_pass_every, Some(listen)),
+            Self::Listen(listen) => (safety_pass_every, Some(listen.as_ref())),
         };
         tokio::select! {
             () = stop.cancelled() => WaitEnd::Stop,
