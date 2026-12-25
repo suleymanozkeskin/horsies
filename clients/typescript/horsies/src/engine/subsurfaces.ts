@@ -111,7 +111,7 @@ import { firstTextNotUtf8 } from "./text_utf8.ts";
 import { HorsiesDefect, isWireReason, makeInvalidCall, refusalFromWireMeta } from "./results.ts";
 import type { WireRefusal } from "./results.ts";
 import { encodeRefusalCode, encodeSchemaBytes } from "./schema.ts";
-import { DurationNotWholeMicroseconds, wholeMicrosOrRefusal } from "./units.ts";
+import { DurationNotWholeMicroseconds, waitBoundMicros, wholeMicrosOrRefusal } from "./units.ts";
 import { convertDrainClock, convertFeedEventNotice, convertWorkflowRunNotice, microsToInstant, taskRunStatus, workflowRunStatus } from "./wire_convert.ts";
 import { brand } from "./types.ts";
 
@@ -1616,17 +1616,7 @@ export function createFeed(client: NativeCoreClient, ledger: LedgerSlot): Feed {
         );
       }
 
-      const maxWait = wholeMicrosOrRefusal(options.maxWait, "maxWait");
-
-      if (maxWait instanceof DurationNotWholeMicroseconds) {
-        return failedOutcome(
-          makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "READ_FEED", maxWait.message, maxWait.field),
-          "NOT_READ",
-          "MAYBE_ACKNOWLEDGED",
-          ledger,
-          "feed.read",
-        );
-      }
+      const maxWait = waitBoundMicros(options.maxWait);
 
       const call = encodeReadFeed({
         name,

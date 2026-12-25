@@ -440,26 +440,32 @@ macro_rules! async_program {
                     for name in value.names {
                         let input = StepIn { name: name.clone() };
                         let text = match name.as_str() {
-                            "raises" => describe(&ctx.run_step(Raises::call(input)).await),
-                            "wrong_type" => describe(&ctx.run_step(WrongType::call(input)).await),
+                            "raises" => describe(&ctx.run_step(Raises::step_call(input)).await),
+                            "wrong_type" => {
+                                describe(&ctx.run_step(WrongType::step_call(input)).await)
+                            }
                             "unencodable" => {
-                                describe(&ctx.run_step(UnencodableTask::call(input)).await)
+                                describe(&ctx.run_step(UnencodableTask::step_call(input)).await)
                             }
                             "returns_none" => {
-                                describe(&ctx.run_step(ReturnsNone::call(input)).await)
+                                describe(&ctx.run_step(ReturnsNone::step_call(input)).await)
                             }
-                            "times_out" => describe(&ctx.run_step(TimesOut::call(input)).await),
-                            "too_large" => describe(&ctx.run_step(TooLarge::call(input)).await),
+                            "times_out" => {
+                                describe(&ctx.run_step(TimesOut::step_call(input)).await)
+                            }
+                            "too_large" => {
+                                describe(&ctx.run_step(TooLarge::step_call(input)).await)
+                            }
                             "drops_refusal" => {
-                                describe(&ctx.run_step(DropsRefusal::call(input)).await)
+                                describe(&ctx.run_step(DropsRefusal::step_call(input)).await)
                             }
                             "returns_refusal" => {
-                                describe(&ctx.run_step(ReturnsRefusal::call(input)).await)
+                                describe(&ctx.run_step(ReturnsRefusal::step_call(input)).await)
                             }
-                            "exhausts" => describe(&ctx.run_step(Exhausts::call(input)).await),
+                            "exhausts" => describe(&ctx.run_step(Exhausts::step_call(input)).await),
                             "blocked_by_deadline" => {
                                 describe(
-                                    &ctx.run_step(Blocked::call(input).deadline(
+                                    &ctx.run_step(Blocked::step_call(input).deadline(
                                         Deadline::every_attempt_start_by(BLOCKED_DEADLINE),
                                     ))
                                     .await,
@@ -801,18 +807,18 @@ pub mod shared_thread {
             for name in value.names {
                 let input = StepIn { name: name.clone() };
                 let text = match name.as_str() {
-                    "raises" => describe(&ctx.run_step(Raises::call(input))),
-                    "wrong_type" => describe(&ctx.run_step(WrongType::call(input))),
-                    "unencodable" => describe(&ctx.run_step(UnencodableTask::call(input))),
-                    "returns_none" => describe(&ctx.run_step(ReturnsNone::call(input))),
-                    "times_out" => describe(&ctx.run_step(TimesOut::call(input))),
-                    "too_large" => describe(&ctx.run_step(TooLarge::call(input))),
-                    "drops_refusal" => describe(&ctx.run_step(DropsRefusal::call(input))),
-                    "returns_refusal" => describe(&ctx.run_step(ReturnsRefusal::call(input))),
-                    "exhausts" => describe(&ctx.run_step(Exhausts::call(input))),
+                    "raises" => describe(&ctx.run_step(Raises::step_call(input))),
+                    "wrong_type" => describe(&ctx.run_step(WrongType::step_call(input))),
+                    "unencodable" => describe(&ctx.run_step(UnencodableTask::step_call(input))),
+                    "returns_none" => describe(&ctx.run_step(ReturnsNone::step_call(input))),
+                    "times_out" => describe(&ctx.run_step(TimesOut::step_call(input))),
+                    "too_large" => describe(&ctx.run_step(TooLarge::step_call(input))),
+                    "drops_refusal" => describe(&ctx.run_step(DropsRefusal::step_call(input))),
+                    "returns_refusal" => describe(&ctx.run_step(ReturnsRefusal::step_call(input))),
+                    "exhausts" => describe(&ctx.run_step(Exhausts::step_call(input))),
                     "blocked_by_deadline" => describe(
                         &ctx.run_step(
-                            Blocked::call(input)
+                            Blocked::step_call(input)
                                 .deadline(Deadline::every_attempt_start_by(BLOCKED_DEADLINE)),
                         ),
                     ),

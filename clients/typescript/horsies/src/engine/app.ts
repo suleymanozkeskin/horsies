@@ -267,6 +267,7 @@ import {
   durationToMicros,
   encodingDurations,
   MICROS_PER_SECOND,
+  waitBoundMicros,
   wholeMicrosOrRefusal,
 } from "./units.ts";
 import {
@@ -1974,15 +1975,6 @@ function refusedByEncoder(call: CallName, cause: unknown): InvalidCall {
   return cause instanceof DurationNotWholeMicroseconds
     ? makeInvalidCall(cause.code, call, cause.message, cause.field)
     : makeInvalidCall("INPUT_REFUSED", call, cause instanceof Error ? cause.message : String(cause), "input");
-}
-
-function notReadOfDuration(error: DurationNotWholeMicroseconds, call: CallName, subject: string, ledger: LedgerSlot): NotRead {
-  return makeOutcome(
-    "NOT_READ",
-    { reason: makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", call, error.message, error.field) },
-    ledger,
-    subject,
-  );
 }
 
 /** `NOT_READ` with the reason `VALUE_ERASED`: the stored value was erased by its codec. */
@@ -4349,12 +4341,7 @@ export function createHorsiesApp(
       waitOptions: { readonly maxWait: Duration },
     ): Promise<never> {
       // `maxWait` of zero reads the current answer once (the core gives that answer; the client sends it as it is).
-      const maxWaitUs = wholeMicrosOrRefusal(waitOptions.maxWait, "maxWait");
-
-      if (maxWaitUs instanceof DurationNotWholeMicroseconds) {
-        // SAFETY: the refusal gives the `NOT_READ` outcome of the overload.
-        return notReadOfDuration(maxWaitUs, "WAIT", "app.wait", ledger) as never;
-      }
+      const maxWaitUs = waitBoundMicros(waitOptions.maxWait);
 
       if (isTaskRunRefValue(run)) {
         const meta = getTaskRefMeta(run);
@@ -4415,12 +4402,7 @@ export function createHorsiesApp(
       changeOptions: { readonly after?: ChangeToken | undefined; readonly maxWait: Duration },
     ): Promise<never> {
       const meta = getWorkflowRefMeta(run);
-      const maxWaitUs = wholeMicrosOrRefusal(changeOptions.maxWait, "maxWait");
-
-      if (maxWaitUs instanceof DurationNotWholeMicroseconds) {
-        // SAFETY: the refusal gives the `NOT_READ` outcome of the overload.
-        return notReadOfDuration(maxWaitUs, "WAIT_CHANGE", "app.waitChange", ledger) as never;
-      }
+      const maxWaitUs = waitBoundMicros(changeOptions.maxWait);
 
       const call =
         changeOptions.after === undefined
@@ -4470,12 +4452,7 @@ export function createHorsiesApp(
     ): Promise<never> {
       // SAFETY: the value was declared by this package with its schema.
       const pubInternal = published as unknown as PublishedValueInternal<V>;
-      const maxWaitUs = wholeMicrosOrRefusal(pubOptions.maxWait, "maxWait");
-
-      if (maxWaitUs instanceof DurationNotWholeMicroseconds) {
-        // SAFETY: the refusal gives the `NOT_READ` outcome of the overload.
-        return notReadOfDuration(maxWaitUs, "WAIT_PUBLISHED", "app.waitPublished", ledger) as never;
-      }
+      const maxWaitUs = waitBoundMicros(pubOptions.maxWait);
 
       const after = pubOptions.after;
 
@@ -4560,12 +4537,7 @@ export function createHorsiesApp(
       // SAFETY: the value was made by this package with its internal metadata.
       const internal = sent as unknown as SignalAwaitingReplyInternal<R>;
 
-      const replyMaxWait = wholeMicrosOrRefusal(replyOptions.maxWait, "maxWait");
-
-      if (replyMaxWait instanceof DurationNotWholeMicroseconds) {
-        // SAFETY: the refusal gives the `NOT_READ` outcome of the call.
-        return notReadOfDuration(replyMaxWait, "WAIT_REPLY", "app.waitReply", ledger) as never;
-      }
+      const replyMaxWait = waitBoundMicros(replyOptions.maxWait);
 
       const call = encodeWaitReply({
         sent: {
@@ -4616,12 +4588,7 @@ export function createHorsiesApp(
     async waitOutput(run: AnyTaskRunRef, outputOptions: { readonly after?: OutputPosition | undefined; readonly maxWait: Duration }): Promise<never> {
       const meta = getTaskRefMeta(run);
 
-      const outputMaxWait = wholeMicrosOrRefusal(outputOptions.maxWait, "maxWait");
-
-      if (outputMaxWait instanceof DurationNotWholeMicroseconds) {
-        // SAFETY: the refusal gives the `NOT_READ` outcome of the call.
-        return notReadOfDuration(outputMaxWait, "WAIT_OUTPUT", "app.waitOutput", ledger) as never;
-      }
+      const outputMaxWait = waitBoundMicros(outputOptions.maxWait);
 
       const call = encodeWaitOutput({
         run: taskRunIdToUuid(run.id),

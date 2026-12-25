@@ -110,7 +110,7 @@ pub mod shared_async {
 
         async fn run(ctx: WorkflowContext, value: Walk) -> Result<Depth, RunStop<NoError>> {
             let key = format!("{}:{}", value.label, value.level);
-            match ctx.run_step(Visit::call(Stamp { key })).await {
+            match ctx.run_step(Visit::step_call(Stamp { key })).await {
                 Ok(_) => {}
                 Err(failure) => return Err(failure.into()),
             }
@@ -121,7 +121,7 @@ pub mod shared_async {
                 });
             }
             match ctx
-                .run_child(WalkDefinition::call(Walk {
+                .run_child(WalkDefinition::child_call(Walk {
                     label: value.label,
                     level: value.level + 1,
                 }))
@@ -188,7 +188,7 @@ pub mod shared_async {
 
         async fn run(ctx: WorkflowContext, _value: C0) -> Result<Done, RunStop<NoError>> {
             match ctx
-                .run_step(StampTask::call(Stamp {
+                .run_step(StampTask::step_call(Stamp {
                     key: "0".to_owned(),
                 }))
                 .await
@@ -216,7 +216,7 @@ pub mod shared_async {
 
         async fn run(ctx: WorkflowContext, _value: C1) -> Result<Done, RunStop<NoError>> {
             match ctx
-                .run_step(StampTask::call(Stamp {
+                .run_step(StampTask::step_call(Stamp {
                     key: "1".to_owned(),
                 }))
                 .await
@@ -244,7 +244,7 @@ pub mod shared_async {
 
         async fn run(ctx: WorkflowContext, _value: C2) -> Result<Done, RunStop<NoError>> {
             match ctx
-                .run_step(StampTask::call(Stamp {
+                .run_step(StampTask::step_call(Stamp {
                     key: "2".to_owned(),
                 }))
                 .await
@@ -272,7 +272,7 @@ pub mod shared_async {
 
         async fn run(ctx: WorkflowContext, _value: C3) -> Result<Done, RunStop<NoError>> {
             match ctx
-                .run_step(StampTask::call(Stamp {
+                .run_step(StampTask::step_call(Stamp {
                     key: "3".to_owned(),
                 }))
                 .await
@@ -300,7 +300,7 @@ pub mod shared_async {
 
         async fn run(ctx: WorkflowContext, _value: C4) -> Result<Done, RunStop<NoError>> {
             match ctx
-                .run_step(StampTask::call(Stamp {
+                .run_step(StampTask::step_call(Stamp {
                     key: "4".to_owned(),
                 }))
                 .await
@@ -328,7 +328,7 @@ pub mod shared_async {
 
         async fn run(ctx: WorkflowContext, _value: C5) -> Result<Done, RunStop<NoError>> {
             match ctx
-                .run_step(StampTask::call(Stamp {
+                .run_step(StampTask::step_call(Stamp {
                     key: "5".to_owned(),
                 }))
                 .await
@@ -356,7 +356,7 @@ pub mod shared_async {
 
         async fn run(ctx: WorkflowContext, _value: C6) -> Result<Done, RunStop<NoError>> {
             match ctx
-                .run_step(StampTask::call(Stamp {
+                .run_step(StampTask::step_call(Stamp {
                     key: "6".to_owned(),
                 }))
                 .await
@@ -384,7 +384,7 @@ pub mod shared_async {
 
         async fn run(ctx: WorkflowContext, _value: C7) -> Result<Done, RunStop<NoError>> {
             match ctx
-                .run_step(StampTask::call(Stamp {
+                .run_step(StampTask::step_call(Stamp {
                     key: "7".to_owned(),
                 }))
                 .await
@@ -412,7 +412,7 @@ pub mod shared_async {
 
         async fn run(ctx: WorkflowContext, _value: C8) -> Result<Done, RunStop<NoError>> {
             match ctx
-                .run_step(StampTask::call(Stamp {
+                .run_step(StampTask::step_call(Stamp {
                     key: "8".to_owned(),
                 }))
                 .await
@@ -440,7 +440,7 @@ pub mod shared_async {
 
         async fn run(ctx: WorkflowContext, _value: C9) -> Result<Done, RunStop<NoError>> {
             match ctx
-                .run_step(StampTask::call(Stamp {
+                .run_step(StampTask::step_call(Stamp {
                     key: "9".to_owned(),
                 }))
                 .await
@@ -468,7 +468,7 @@ pub mod shared_async {
 
         async fn run(ctx: WorkflowContext, _value: C10) -> Result<Done, RunStop<NoError>> {
             match ctx
-                .run_step(StampTask::call(Stamp {
+                .run_step(StampTask::step_call(Stamp {
                     key: "10".to_owned(),
                 }))
                 .await
@@ -496,7 +496,7 @@ pub mod shared_async {
 
         async fn run(ctx: WorkflowContext, _value: C11) -> Result<Done, RunStop<NoError>> {
             match ctx
-                .run_step(StampTask::call(Stamp {
+                .run_step(StampTask::step_call(Stamp {
                     key: "11".to_owned(),
                 }))
                 .await
@@ -524,7 +524,7 @@ pub mod shared_async {
 
         async fn run(ctx: WorkflowContext, _value: C12) -> Result<Done, RunStop<NoError>> {
             match ctx
-                .run_step(StampTask::call(Stamp {
+                .run_step(StampTask::step_call(Stamp {
                     key: "12".to_owned(),
                 }))
                 .await
@@ -552,7 +552,7 @@ pub mod shared_async {
 
         async fn run(ctx: WorkflowContext, _value: C13) -> Result<Done, RunStop<NoError>> {
             match ctx
-                .run_step(StampTask::call(Stamp {
+                .run_step(StampTask::step_call(Stamp {
                     key: "13".to_owned(),
                 }))
                 .await
@@ -580,7 +580,7 @@ pub mod shared_async {
 
         async fn run(ctx: WorkflowContext, _value: C14) -> Result<Done, RunStop<NoError>> {
             match ctx
-                .run_step(StampTask::call(Stamp {
+                .run_step(StampTask::step_call(Stamp {
                     key: "14".to_owned(),
                 }))
                 .await
@@ -608,7 +608,7 @@ pub mod shared_async {
 
         async fn run(ctx: WorkflowContext, _value: C15) -> Result<Done, RunStop<NoError>> {
             match ctx
-                .run_step(StampTask::call(Stamp {
+                .run_step(StampTask::step_call(Stamp {
                     key: "15".to_owned(),
                 }))
                 .await
@@ -636,7 +636,7 @@ pub mod shared_async {
 
         async fn run(ctx: WorkflowContext, _value: C16) -> Result<Done, RunStop<NoError>> {
             match ctx
-                .run_step(StampTask::call(Stamp {
+                .run_step(StampTask::step_call(Stamp {
                     key: "16".to_owned(),
                 }))
                 .await
@@ -664,7 +664,7 @@ pub mod shared_async {
 
         async fn run(ctx: WorkflowContext, _value: C17) -> Result<Done, RunStop<NoError>> {
             match ctx
-                .run_step(StampTask::call(Stamp {
+                .run_step(StampTask::step_call(Stamp {
                     key: "17".to_owned(),
                 }))
                 .await
@@ -692,7 +692,7 @@ pub mod shared_async {
 
         async fn run(ctx: WorkflowContext, _value: C18) -> Result<Done, RunStop<NoError>> {
             match ctx
-                .run_step(StampTask::call(Stamp {
+                .run_step(StampTask::step_call(Stamp {
                     key: "18".to_owned(),
                 }))
                 .await
@@ -720,7 +720,7 @@ pub mod shared_async {
 
         async fn run(ctx: WorkflowContext, _value: C19) -> Result<Done, RunStop<NoError>> {
             match ctx
-                .run_step(StampTask::call(Stamp {
+                .run_step(StampTask::step_call(Stamp {
                     key: "19".to_owned(),
                 }))
                 .await
@@ -748,7 +748,7 @@ pub mod shared_async {
 
         async fn run(ctx: WorkflowContext, _value: C20) -> Result<Done, RunStop<NoError>> {
             match ctx
-                .run_step(StampTask::call(Stamp {
+                .run_step(StampTask::step_call(Stamp {
                     key: "20".to_owned(),
                 }))
                 .await
@@ -776,7 +776,7 @@ pub mod shared_async {
 
         async fn run(ctx: WorkflowContext, _value: C21) -> Result<Done, RunStop<NoError>> {
             match ctx
-                .run_step(StampTask::call(Stamp {
+                .run_step(StampTask::step_call(Stamp {
                     key: "21".to_owned(),
                 }))
                 .await
@@ -804,7 +804,7 @@ pub mod shared_async {
 
         async fn run(ctx: WorkflowContext, _value: C22) -> Result<Done, RunStop<NoError>> {
             match ctx
-                .run_step(StampTask::call(Stamp {
+                .run_step(StampTask::step_call(Stamp {
                     key: "22".to_owned(),
                 }))
                 .await
@@ -832,7 +832,7 @@ pub mod shared_async {
 
         async fn run(ctx: WorkflowContext, _value: C23) -> Result<Done, RunStop<NoError>> {
             match ctx
-                .run_step(StampTask::call(Stamp {
+                .run_step(StampTask::step_call(Stamp {
                     key: "23".to_owned(),
                 }))
                 .await
@@ -860,7 +860,7 @@ pub mod shared_async {
 
         async fn run(ctx: WorkflowContext, _value: C24) -> Result<Done, RunStop<NoError>> {
             match ctx
-                .run_step(StampTask::call(Stamp {
+                .run_step(StampTask::step_call(Stamp {
                     key: "24".to_owned(),
                 }))
                 .await
@@ -888,7 +888,7 @@ pub mod shared_async {
 
         async fn run(ctx: WorkflowContext, _value: C25) -> Result<Done, RunStop<NoError>> {
             match ctx
-                .run_step(StampTask::call(Stamp {
+                .run_step(StampTask::step_call(Stamp {
                     key: "25".to_owned(),
                 }))
                 .await
@@ -916,7 +916,7 @@ pub mod shared_async {
 
         async fn run(ctx: WorkflowContext, _value: C26) -> Result<Done, RunStop<NoError>> {
             match ctx
-                .run_step(StampTask::call(Stamp {
+                .run_step(StampTask::step_call(Stamp {
                     key: "26".to_owned(),
                 }))
                 .await
@@ -944,7 +944,7 @@ pub mod shared_async {
 
         async fn run(ctx: WorkflowContext, _value: C27) -> Result<Done, RunStop<NoError>> {
             match ctx
-                .run_step(StampTask::call(Stamp {
+                .run_step(StampTask::step_call(Stamp {
                     key: "27".to_owned(),
                 }))
                 .await
@@ -972,7 +972,7 @@ pub mod shared_async {
 
         async fn run(ctx: WorkflowContext, _value: C28) -> Result<Done, RunStop<NoError>> {
             match ctx
-                .run_step(StampTask::call(Stamp {
+                .run_step(StampTask::step_call(Stamp {
                     key: "28".to_owned(),
                 }))
                 .await
@@ -1000,7 +1000,7 @@ pub mod shared_async {
 
         async fn run(ctx: WorkflowContext, _value: C29) -> Result<Done, RunStop<NoError>> {
             match ctx
-                .run_step(StampTask::call(Stamp {
+                .run_step(StampTask::step_call(Stamp {
                     key: "29".to_owned(),
                 }))
                 .await
@@ -1028,7 +1028,7 @@ pub mod shared_async {
 
         async fn run(ctx: WorkflowContext, _value: C30) -> Result<Done, RunStop<NoError>> {
             match ctx
-                .run_step(StampTask::call(Stamp {
+                .run_step(StampTask::step_call(Stamp {
                     key: "30".to_owned(),
                 }))
                 .await
@@ -1056,7 +1056,7 @@ pub mod shared_async {
 
         async fn run(ctx: WorkflowContext, _value: C31) -> Result<Done, RunStop<NoError>> {
             match ctx
-                .run_step(StampTask::call(Stamp {
+                .run_step(StampTask::step_call(Stamp {
                     key: "31".to_owned(),
                 }))
                 .await
@@ -1084,7 +1084,7 @@ pub mod shared_async {
 
         async fn run(ctx: WorkflowContext, _value: C32) -> Result<Done, RunStop<NoError>> {
             match ctx
-                .run_step(StampTask::call(Stamp {
+                .run_step(StampTask::step_call(Stamp {
                     key: "32".to_owned(),
                 }))
                 .await
@@ -1111,7 +1111,7 @@ pub mod shared_async {
 
         async fn run(ctx: WorkflowContext, _value: C33) -> Result<Done, RunStop<NoError>> {
             match ctx
-                .run_step(StampTask::call(Stamp {
+                .run_step(StampTask::step_call(Stamp {
                     key: "33".to_owned(),
                 }))
                 .await

@@ -55,7 +55,7 @@ impl Graph for Order {
         let refund = g.signal_wait("refund", REFUND.arrival(), HOUR);
         let closed = g.task_after(
             "closed",
-            Close::call(order),
+            Close::node_call(order),
             AllOf::new().ended(&payment).ended(&refund),
         );
         g.end(&closed, AllOf::new().completed(&closed))
@@ -180,7 +180,7 @@ impl Graph for Paid {
         let gate = g.join("gate", AllOf::new().completed(&payment));
         let read = g.task_after(
             "read",
-            ReadGates::call(Gates {
+            ReadGates::node_call(Gates {
                 payment: payment.outcome(),
                 refund: refund.outcome(),
                 pause: pause.outcome(),

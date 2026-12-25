@@ -278,10 +278,12 @@ fn end_of_value_not_encoded(
         ValueCodecError::StoredSizeExceeded { actual, limit, .. } => {
             DurableBodyError::InvalidCall(too_large(*actual, *limit))
         }
-        ValueCodecError::CodecPanicked { .. } => DurableBodyError::CallDeferred {
-            step_seq,
-            cause: DeferredCallCause::ValueCodecRefused,
-        },
+        ValueCodecError::CodecPanicked { .. } | ValueCodecError::CodecReturnedFailure { .. } => {
+            DurableBodyError::CallDeferred {
+                step_seq,
+                cause: DeferredCallCause::ValueCodecRefused,
+            }
+        }
         ValueCodecError::KeyTextTooLong { .. }
         | ValueCodecError::RecordedValueTooLarge { .. }
         | ValueCodecError::CodecMissingForEncodedValue { .. }

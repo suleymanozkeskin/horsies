@@ -37,11 +37,11 @@ impl Graph for ProcessBatch {
             .map(|(i, file_name)| {
                 g.task(
                     format!("file_{i}"),
-                    ProcessFile::call(ProcessFileInput { file_name }),
+                    ProcessFile::node_call(ProcessFileInput { file_name }),
                 )
             })
             .collect();
-        let summarize_call = Summarize::call(SummarizeInput {
+        let summarize_call = Summarize::node_call(SummarizeInput {
             outcomes: outcomes_of(&file_nodes),
         });
         let summary = if file_nodes.is_empty() {

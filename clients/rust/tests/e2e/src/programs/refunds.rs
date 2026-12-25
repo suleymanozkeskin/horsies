@@ -195,7 +195,7 @@ pub mod shared_async {
         }
 
         fn build(g: &mut GraphBuilder, value: Label) -> GraphEnd<Refunded> {
-            let pay = g.task("pay", RefundNode::call(value));
+            let pay = g.task("pay", RefundNode::node_call(value));
             g.end(&pay, AllOf::new().completed(&pay))
         }
     }
@@ -215,7 +215,7 @@ pub mod shared_async {
         }
 
         async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
-            match ctx.run_step(FlowStep::call(value)).await {
+            match ctx.run_step(FlowStep::step_call(value)).await {
                 Ok(done) => Ok(done),
                 Err(failure) => Err(failure.into()),
             }
