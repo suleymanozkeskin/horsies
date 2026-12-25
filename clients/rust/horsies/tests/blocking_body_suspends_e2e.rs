@@ -1,18 +1,20 @@
 //! End-to-end PostgreSQL tests (`TestRuntime`) of the end of a wake-up whose body is a blocking `fn`: a context call
-//! that has to wait unwinds the body, and what the body does during the unwind never ends the process.
+//! that has to wait unwinds the body, and what the body does during the unwind never ends the process. Two tests count
+//! the calls of a blocking body, durable and of a task, that run on another runtime than the one of its process.
 //!
 //! Each test makes its own database (`horsies_test_support::database::TestDatabase`) and drops it at the end.
 
 use std::time::Duration;
 
 use horsies::{
-    BlockingDurableFunction, BlockingDurableFunctionSpec, Definitions, Execution, FirstOf1,
-    NoError, PublishedValue, QuarantineReason, RunDeadline, RunStop, Signal, SignalOutcome,
+    AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, BlockingTask,
+    BlockingTaskSpec, Definitions, Execution, FirstOf1, NoError, PublishedReadAnswer,
+    PublishedValue, QuarantineReason, RunDeadline, RunStop, SendOutcome, Signal, SignalOutcome,
     SignalReceived, StartOutcome, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer,
     WorkflowRunState, blocking,
 };
 use horsies_test_support::database::TestDatabase;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 
 const HOUR: Duration = Duration::from_secs(3_600);
 const STAGE: PublishedValue<String> = PublishedValue::new("blocking_stage");
@@ -137,6 +139,100 @@ impl BlockingDurableFunction for FailsWithARefusedCall {
     }
 }
 
+/// The id of the runtime that polls the calling code, as text.
+fn runtime_here() -> String {
+    tokio::runtime::Handle::current().id().to_string()
+}
+
+/// Gives the runtime that ran it.
+struct NamesItsRuntime;
+
+#[horsies::task]
+impl BlockingTask for NamesItsRuntime {
+    const NAME: &'static str = "blocking_names_its_runtime";
+    type Input = ();
+    type Output = String;
+    type Error = NoError;
+
+    fn spec() -> BlockingTaskSpec<Self> {
+        BlockingTaskSpec::new(Execution::Shared, Duration::from_secs(30))
+    }
+
+    fn run(_attempt: blocking::Attempt, _input: ()) -> Result<String, AttemptStop<NoError>> {
+        Ok(runtime_here())
+    }
+}
+
+/// Runs `input` inline steps, and gives the number of them that another runtime ran than the one of the body.
+struct CountsStepsOfAnotherRuntime;
+
+#[horsies::workflow]
+impl BlockingDurableFunction for CountsStepsOfAnotherRuntime {
+    const NAME: &'static str = "blocking_counts_steps_of_another_runtime";
+    const VERSION: u16 = 1;
+    type Input = u32;
+    type Output = u32;
+    type Error = NoError;
+
+    fn spec() -> BlockingDurableFunctionSpec<Self> {
+        BlockingDurableFunctionSpec::new(Execution::Shared, RunDeadline::NoDeadline)
+    }
+
+    fn run(ctx: blocking::WorkflowContext, input: u32) -> Result<u32, RunStop<NoError>> {
+        let mut elsewhere = 0;
+        for _step in 0..input {
+            let ran_on = ctx.run_inline_step(NamesItsRuntime::inline_call(()))?;
+            elsewhere += u32::from(ran_on != runtime_here());
+        }
+        Ok(elsewhere)
+    }
+}
+
+/// A value that holds the id of the runtime that encoded it. A publish encodes its value inside the call.
+#[derive(Debug, Deserialize)]
+struct EncodedOn(String);
+
+impl Serialize for EncodedOn {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&runtime_here())
+    }
+}
+
+const ENCODED: [PublishedValue<EncodedOn>; 3] = [
+    PublishedValue::new("blocking_encoded_first"),
+    PublishedValue::new("blocking_encoded_second"),
+    PublishedValue::new("blocking_encoded_third"),
+];
+
+/// Publishes each value of [`ENCODED`], and gives the runtime of the process that runs its body. The thread of the body
+/// belongs to no runtime, so the core tells which one it is.
+struct PublishesFromAThread;
+
+#[horsies::task]
+impl BlockingTask for PublishesFromAThread {
+    const NAME: &'static str = "blocking_publishes_from_a_thread";
+    type Input = ();
+    type Output = String;
+    type Error = NoError;
+
+    fn spec() -> BlockingTaskSpec<Self> {
+        let [first, second, third] = ENCODED;
+        BlockingTaskSpec::new(Execution::Shared, Duration::from_secs(30))
+            .publish(first)
+            .publish(second)
+            .publish(third)
+    }
+
+    fn run(attempt: blocking::Attempt, _input: ()) -> Result<String, AttemptStop<NoError>> {
+        for value in ENCODED {
+            attempt.publish(value, EncodedOn("not encoded".to_owned()));
+        }
+        let of_process = horsies_core::host::attempt_scope::runtime_of_blocking_attempt()
+            .expect("a blocking body has an attempt in scope");
+        Ok(of_process.id().to_string())
+    }
+}
+
 fn started<R: std::fmt::Debug, N: std::fmt::Debug, M: std::fmt::Debug>(
     outcome: StartOutcome<R, N, M>,
 ) -> R {
@@ -165,6 +261,75 @@ async fn a_blocking_body_that_sleeps_completes_after_its_replay() {
     )
     .await;
     assert_eq!(answer.expect("scope"), 5);
+}
+
+/// The calls of a blocking body run on the runtime of its wake-up. On a second runtime, each call and each statement
+/// would pass between the threads of two runtimes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_step_of_a_blocking_body_runs_on_another_runtime() {
+    let database = TestDatabase::create().await;
+    let elsewhere: Result<u32, TestRuntimeReason> = TestRuntime::run(
+        Definitions::new()
+            .blocking_task::<NamesItsRuntime>()
+            .blocking_durable_function::<CountsStepsOfAnotherRuntime>(),
+        TestSettings::new(database.url().to_owned()),
+        async |runtime| {
+            let run = started(
+                runtime
+                    .app()
+                    .start(CountsStepsOfAnotherRuntime::call(3))
+                    .await,
+            );
+            let _steps = runtime.run_until_idle(100).await.expect("idle");
+            match runtime.app().wait(&run, Duration::from_secs(1)).await {
+                Ok(WaitAnswer::Completed(value)) => Ok(value),
+                other => panic!("the run did not complete: {other:?}"),
+            }
+        },
+    )
+    .await;
+    assert_eq!(
+        elsewhere.expect("scope"),
+        0,
+        "steps of 3 that ran on a runtime other than the one of the wake-up"
+    );
+}
+
+/// The calls of the attempt of a blocking task run on the runtime of the process that runs its body.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_call_of_a_blocking_attempt_runs_on_another_runtime() {
+    let database = TestDatabase::create().await;
+    let answer: Result<(String, Vec<EncodedOn>), TestRuntimeReason> = TestRuntime::run(
+        Definitions::new().blocking_task::<PublishesFromAThread>(),
+        TestSettings::new(database.url().to_owned()),
+        async |runtime| {
+            let run = match runtime.app().send(PublishesFromAThread::call(())).await {
+                SendOutcome::Sent(sent) => sent.run,
+                other => panic!("the send commits: {other:?}"),
+            };
+            let _steps = runtime.run_until_idle(100).await.expect("idle");
+            let of_process = match runtime.app().wait(&run, Duration::from_secs(1)).await {
+                Ok(WaitAnswer::Completed(id)) => id,
+                other => panic!("the task did not complete: {other:?}"),
+            };
+            let mut encoded = Vec::new();
+            for value in ENCODED {
+                match runtime.app().published(&run, value).await {
+                    Ok(PublishedReadAnswer::Published(on)) => encoded.push(on),
+                    other => panic!("the task published its value: {other:?}"),
+                }
+            }
+            Ok((of_process, encoded))
+        },
+    )
+    .await;
+    let (of_process, encoded) = answer.expect("scope");
+    let elsewhere = encoded.iter().filter(|on| on.0 != of_process).count();
+    assert_eq!(
+        (encoded.len(), elsewhere),
+        (3, 0),
+        "the publishes, and those that ran on a runtime other than {of_process}: {encoded:?}"
+    );
 }
 
 /// The call of the destructor is a call after the suspend, so the run is quarantined with the step of the suspend.
