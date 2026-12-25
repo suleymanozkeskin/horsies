@@ -182,6 +182,17 @@ When the apply refuses a held call, horsies writes a `HELD_CALL_REFUSED_EVENT` i
 
 Keep the wait shorter than the retention of the run. After that time retention can have removed the day of the call. Then the apply refuses the call with `ID_RANGE_CLOSED`, and the run is not made.
 
+### Name the Type of an Outcome
+
+A `switch` on a call needs no type name. To give the outcome to a function of your own, import the type from `horsies/sets`. The entry `horsies` does not export these names.
+
+<!-- check: skip partial -- shows the imports of a larger program -->
+```ts
+import type { HeldKeyedSendAnswer, TxKeyedSendOutcome, TxKeyedSendReason } from "horsies/sets";
+```
+
+Each name has the same order of words: `Tx` or `Outbox` or `Held`, then `Keyed`, then `Batch`, then the call, then `Outcome`, `Reason` or `Answer`. The codes of a reason have the name of the call and the kind of the reason, for example `TxSendDeploy`.
+
 ## A Separate Application Database
 
 An application database that is not the horsies database holds its own outbox table. Declare it in `Horsies.create`:

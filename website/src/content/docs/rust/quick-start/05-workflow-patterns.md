@@ -215,6 +215,6 @@ durable function): a blocking durable body suspends by unwinding.
 - A graph runs a durable function or another graph as a node with `g.child(id, Child::call(input))` and `g.child_after(id, call, join)`.
 - Deploy a new version as a second type with the same `NAME` and a higher `VERSION`; list both in `Definitions`. A run keeps its version. Never remove a version with open runs (`VERSION_WITH_OPEN_RUNS_REMOVED`).
 - Declare a `Patch::new("name")` constant, list it with `.patch(PATCH)` in the spec and branch on `ctx.patch_applies(PATCH).await` for a small change of an existing body.
-- `.end_hook(EndHook::task(Hook::definition(), Some(deadline)))` starts a task when a workflow run ends. A task hook input is `RunEndHookInput<Input, Output, Error>` (a graph: `GraphRunEndHookInput<Input, Output>`).
+- `.end_hook(EndHook::task(Hook::definition(), Some(deadline_after)))` starts a task when a workflow run ends. A task hook input is `RunEndHookInput<Input, Output, Error>` (a graph: `GraphRunEndHookInput<Input, Output>`).
 
 See [Typed Node Builder](/horsies/rust/concepts/workflows/typed-node-builder/) and [Subworkflows](/horsies/rust/concepts/workflows/subworkflows/).

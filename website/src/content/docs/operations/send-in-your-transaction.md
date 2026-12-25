@@ -219,6 +219,22 @@ The transaction of `o-1` commits: the order row and the receipt run exist. The t
 
 `call.to_text()` gives a text that you can store, and `HeldCall.parse(text)` reads it back. A call whose record retention removed answers `MaybeSent` with `OUTCOME_UNKNOWABLE`: reconcile by the run ids.
 
+### Name the Type of an Outcome
+
+A `match` on a call needs no type name. To give the outcome to a function of your own, take the type of the call from `horsies.sets`. The root of the package does not export these names.
+
+<!-- check: skip partial -- shows one function of a larger program -->
+```python
+from horsies import AnyTaskRunRef
+from horsies.sets import HeldKeyedSendAnswer, TxKeyedSendOutcome
+
+
+def log_send(outcome: TxKeyedSendOutcome[AnyTaskRunRef]) -> None: ...
+def log_answer(answer: HeldKeyedSendAnswer[AnyTaskRunRef]) -> None: ...
+```
+
+Each name has the same order of words: `Tx` or `Outbox` or `Held`, then `Keyed`, then `Batch`, then the call, then `Outcome` or `Answer`. The codes of a reason have the name of the call and the kind of the reason, for example `TxSendDeploy`.
+
 ### How Long a Held Call Waits
 
 A held call waits in `CallNotYetApplied` until a worker applies it. The wait can take days, for example when no worker runs, or when the value codec raises for a value of the call. A later apply still makes the run, with the id that the call gave you.
