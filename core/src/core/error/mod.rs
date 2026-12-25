@@ -48,6 +48,13 @@ impl std::fmt::Display for HorsiesErrorCategory {
     }
 }
 
+/// The codes that a released version had and that no check gives any more. A
+/// new code never takes one of them: a reader of an old log would take the old
+/// meaning for the new one.
+pub const RETIRED_ERROR_CODES: [&str; 7] = [
+    "HRS-016", "HRS-017", "HRS-022", "HRS-023", "HRS-032", "HRS-033", "HRS-106",
+];
+
 /// Error codes for startup/validation errors.
 ///
 /// Organized by category:
@@ -56,7 +63,7 @@ impl std::fmt::Display for HorsiesErrorCategory {
 /// - HRS-200-HRS-299: Config/broker
 /// - HRS-300-HRS-399: Registry
 ///
-/// HRS-023 and HRS-106 are retired and are not used again.
+/// The numbers of [`RETIRED_ERROR_CODES`] are not used again.
 ///
 /// This enum is the one list of the codes of both clients. `horsies-codegen`
 /// renders it for each client: the member name is the variant name in
@@ -122,12 +129,6 @@ pub enum HorsiesErrorCode {
     /// The priority of a node is not resolved.
     #[code_catalog(value = "HRS-015")]
     WorkflowUnresolvedPriority,
-    /// A workflow definition or spec has no `definition_key`.
-    #[code_catalog(value = "HRS-016")]
-    WorkflowNoDefinitionKey,
-    /// Two workflow definitions have the same `definition_key`.
-    #[code_catalog(value = "HRS-017")]
-    WorkflowDuplicateDefinitionKey,
     /// A sub-workflow has no app reference.
     #[code_catalog(value = "HRS-018")]
     WorkflowSubworkflowAppMissing,
@@ -142,10 +143,6 @@ pub enum HorsiesErrorCode {
     /// A node's input object and its `args_from` name the same member.
     #[code_catalog(value = "HRS-021")]
     WorkflowKwargsArgsFromOverlap,
-    /// A sub-workflow node gives params to a child workflow whose definition
-    /// takes none.
-    #[code_catalog(value = "HRS-022")]
-    WorkflowSubworkflowParamsRequireBuildWith,
     /// The result type of an `args_from` source does not match the type of
     /// the parameter that it fills.
     #[code_catalog(value = "HRS-024")]
@@ -177,13 +174,6 @@ pub enum HorsiesErrorCode {
     /// input type of its task or child workflow.
     #[code_catalog(value = "HRS-031")]
     WorkflowKwargsNotSerializable,
-    /// A given `workflow_id` is not a UUID.
-    #[code_catalog(value = "HRS-032")]
-    WorkflowInvalidId,
-    /// A `WorkflowDefinition` class defines `Meta`, or sets `config` to a
-    /// value that is not a `WorkflowDefinitionConfig`.
-    #[code_catalog(value = "HRS-033")]
-    WorkflowInvalidDefinitionConfig,
     /// A node's priority is outside 1 to 100.
     #[code_catalog(value = "HRS-034")]
     WorkflowInvalidPriority,
@@ -430,13 +420,10 @@ impl HorsiesErrorCode {
             | Self::WorkflowInvalidJoin
             | Self::WorkflowUnresolvedQueue
             | Self::WorkflowUnresolvedPriority
-            | Self::WorkflowNoDefinitionKey
-            | Self::WorkflowDuplicateDefinitionKey
             | Self::WorkflowSubworkflowAppMissing
             | Self::WorkflowInvalidKwargKey
             | Self::WorkflowMissingRequiredParams
             | Self::WorkflowKwargsArgsFromOverlap
-            | Self::WorkflowSubworkflowParamsRequireBuildWith
             | Self::WorkflowArgsFromTypeMismatch
             | Self::WorkflowOutputTypeMismatch
             | Self::WorkflowPositionalArgsNotSupported
@@ -445,8 +432,6 @@ impl HorsiesErrorCode {
             | Self::WorkflowCheckBuilderException
             | Self::WorkflowCheckUndecoratedBuilder
             | Self::WorkflowKwargsNotSerializable
-            | Self::WorkflowInvalidId
-            | Self::WorkflowInvalidDefinitionConfig
             | Self::WorkflowInvalidPriority
             | Self::WorkflowNaiveGoodUntil
             | Self::WorkflowSubworkflowDepthLimit
@@ -872,6 +857,14 @@ mod tests {
                 "{code:?}: {text} is outside the range of {}",
                 code.category()
             );
+        }
+    }
+
+    #[test]
+    fn no_code_has_a_retired_number() {
+        for code in <HorsiesErrorCode as CodeEnum>::VARIANTS {
+            let text = code.as_code_str();
+            assert!(!RETIRED_ERROR_CODES.contains(&text), "{code:?}: {text}");
         }
     }
 
