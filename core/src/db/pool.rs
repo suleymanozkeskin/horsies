@@ -504,6 +504,13 @@ impl PoolDeadlines {
     /// of the pool, and the longest end of a statement after its deadline. A
     /// client that runs starts no statement after the deadline of its unit, so
     /// only a client that stands still meets it.
+    ///
+    /// It is a sum of values that have their own source, not a value of its own.
+    /// With the defaults it is 40 s: 30 s for a unit (the bound of a caller's
+    /// work, which is also the default beat interval), and 5 s each for a cancel
+    /// request and for its reply. A longer unit makes it longer, and then a client
+    /// that stands still keeps its locks longer. No answer depends on it: the
+    /// server rolls the transaction back, as for a lost connection.
     fn idle_transaction_bound(&self) -> Duration {
         self.caller_unit
             .max(self.worker_parent_work_bound())
