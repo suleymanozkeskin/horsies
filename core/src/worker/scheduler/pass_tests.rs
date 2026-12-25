@@ -103,7 +103,8 @@ impl<'a> Scheduled<'a> {
             CreateDataScheduleOutcome::Applied {
                 schedule_name_id, ..
             } => schedule_name_id,
-            other @ CreateDataScheduleOutcome::AlreadyApplied { .. } => {
+            other @ (CreateDataScheduleOutcome::AlreadyApplied { .. }
+            | CreateDataScheduleOutcome::SameDefinitionExists { .. }) => {
                 panic!("expected a new schedule, got {other:?}")
             }
         }

@@ -6,6 +6,8 @@ refusal of the core that no parse call declares is a defect that names it.
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import uuid
 from collections.abc import Callable
 from datetime import timedelta
@@ -284,3 +286,62 @@ def test_a_repeat_that_is_answered_for_another_call_is_a_defect_that_names_both_
         if answer not in own_answers:
             with pytest.raises(HorsiesDefect, match=rf'a lost {lost} got the answer of a .+ \({answer.__name__}\)'):
                 decode(answer(answer=None))
+
+
+# --- The id of a held call
+
+
+def _held_call_text(verb: int, storage: int, definition: bytes, call_id: uuid.UUID) -> str:
+    """The text of a held call with one run, as the core writes it (`DeferredCallRecord::to_text`)."""
+    database = b'sales'
+    record = (
+        bytes((5, storage, verb))
+        + len(database).to_bytes(4, 'big')
+        + database
+        + call_id.bytes
+        + bytes((0,))  # no transaction id of the caller
+        + (1).to_bytes(2, 'big')
+        + bytes((1,))  # a run in a retention class
+        + _RUN.bytes
+        + (7).to_bytes(2, 'big')
+        + definition
+    )
+    framed = bytes((1, 8)) + record
+    checksum = hashlib.sha256(_CHECKSUM_DOMAIN + framed).digest()[:4]
+    return 'dc_' + base64.urlsafe_b64encode(framed + checksum).decode('ascii').rstrip('=')
+
+
+_CHECKSUM_DOMAIN: Final = b'horsies.text_form.v1\0'
+_CALL_ID: Final = uuid.UUID('01900000-0000-7000-8000-00000000000c')
+_TASK_DEFINITION: Final = bytes((1,)) + (4).to_bytes(4, 'big') + b'echo'
+_SIGNAL_TARGET: Final = bytes((3,))
+
+
+@pytest.mark.parametrize('storage', [2, 3], ids=['horsies database', 'app database'])
+@pytest.mark.parametrize(
+    ('verb', 'definition', 'call_class'),
+    [
+        (2, _TASK_DEFINITION, horsies.DeferredSendKeyed),
+        (4, _TASK_DEFINITION, horsies.DeferredSendBatchKeyed),
+        (13, _SIGNAL_TARGET, horsies.DeferredSignal),
+    ],
+    ids=['send', 'batch', 'signal'],
+)
+def test_a_held_call_gives_the_id_that_its_text_holds(
+    verb: int, definition: bytes, call_class: type[horsies.DeferredCall], storage: int
+) -> None:
+    parsed = horsies.DeferredCall.parse(_held_call_text(verb, storage, definition, _CALL_ID))
+    assert isinstance(parsed, horsies.Ok), parsed
+    call = parsed.value
+    assert type(call) is call_class
+    assert call.id == _CALL_ID
+    again = horsies.DeferredCall.parse(call.to_text())
+    assert isinstance(again, horsies.Ok) and again.value.id == _CALL_ID
+
+
+def test_the_id_of_a_held_call_is_read_only() -> None:
+    parsed = horsies.DeferredCall.parse(_held_call_text(2, 2, _TASK_DEFINITION, _CALL_ID))
+    assert isinstance(parsed, horsies.Ok), parsed
+    with pytest.raises(AttributeError):
+        setattr(parsed.value, 'id', _RUN)
+    assert parsed.value.id == _CALL_ID

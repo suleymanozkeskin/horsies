@@ -48,7 +48,6 @@ mod tests;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
-use serde_json::json;
 
 use crate::broker::ops::database_time::read_database_time;
 use crate::broker::ops::drain::{drain_worker, DrainOutcome, DrainWorkerRequest};
@@ -59,9 +58,8 @@ use crate::broker::repeat::WorkerIdText;
 use crate::catalog::DeployCode;
 use crate::client::Connected;
 use crate::core::defaults::LEAF_LEAD_TIME_REQUIRED_LEAVES;
-use crate::operations::commands::lost::{member, LostCommandName};
 use crate::operations::commands::refusal_sets::{refusal_set, INFRASTRUCTURE_CODES, SERVICE_CODES};
-use crate::operations::commands::support::{command_record, command_site, open_pools, read_site};
+use crate::operations::commands::support::{command_site, open_pools, read_site};
 use crate::operations::commands::types::{
     CommandApplied, CommandEffect, CommandId, OperatorReason, VersionNumber,
 };
@@ -156,7 +154,7 @@ impl CoreOperation for DrainWorker {
     const CALL: CallName = CallName::DrainWorker;
     const REFUSALS: &'static [RefusalCode] = refusal_set!(
         INFRASTRUCTURE_CODES;
-        WorkerNotFound, WorkerAlreadyDeclaredDead, OutcomeUnknown, CommandIdReused
+        WorkerNotFound, WorkerAlreadyDeclaredDead, OutcomeUnknownReadsTheState, CommandIdReused
     );
     type Answer = CommandApplied;
 
@@ -165,20 +163,12 @@ impl CoreOperation for DrainWorker {
     }
 
     fn lost_reply(&self) -> LostReplyRepair {
-        LostReplyRepair::Repeat(command_record(
-            Self::CALL,
-            LostCommandName::DrainWorker.as_str(),
-            json!({
-                member::WORKER: self.worker.0,
-                member::COMMAND_ID: self.command_id.uuid(),
-                member::REASON: self.reason.as_str(),
-            }),
-        ))
+        LostReplyRepair::ReadsTheState
     }
 
     fn apply<'a>(self, on: &'a Connected, _mode: CallMode) -> OperationFuture<'a, CommandApplied> {
         Box::pin(async move {
-            let site = command_site(Self::CALL, self.lost_reply());
+            let site = command_site(Self::CALL);
             let pools = open_pools(on, &site)?;
             let request = DrainWorkerRequest {
                 worker_id: self.worker.0,
