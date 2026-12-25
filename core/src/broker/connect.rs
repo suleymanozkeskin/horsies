@@ -6,21 +6,25 @@
 //! 1. the core pools ([`CoreHandle`]) of the settings that the caller parsed
 //!    ([`ConnectInputs`]): no connection opens; the password, the TLS files
 //!    and `~/.pgpass` are read here;
-//! 2. the schema step ([`SchemaStep`] of the process): the install of the
+//! 2. the session check of a worker ([`check_worker_session`]): the LISTEN probe
+//!    of the session URL ([`probe_session_listen_capability`]), then `SELECT 1`
+//!    on a separate session pool. It comes before every statement that needs
+//!    the session URL: a URL that keeps no session state (a transaction
+//!    pooler), or that names another database, is refused before the install
+//!    locks or writes there, and before any prepared statement is left on a
+//!    connection that other processes share;
+//! 3. the schema step ([`SchemaStep`] of the process): the install of the
 //!    chain on the session-work pool ([`install_schema_on`]), which records
 //!    the client family in a new database and refuses a database of another
 //!    family; or, for a process that does not install, no schema statement;
-//! 3. the family admission of a process that does not install, on the main
+//! 4. the family admission of a process that does not install, on the main
 //!    pool ([`admit_family_on`]): a wait for the install lock in share mode
 //!    (a concurrent install is waited out), the catalog read of the schema
 //!    `horsies` (no schema, or an empty one, was never installed), one read
 //!    of the family row and one read of the migration chain, which must be
 //!    the chain of this build ([`shipped_chain`]); an install has admitted
-//!    the family in step 2;
-//! 4. the installation id: one read on the main pool;
-//! 5. the session check of a worker ([`check_worker_session`]): `SELECT 1`
-//!    on a separate session pool, then the LISTEN probe of the session URL
-//!    ([`probe_session_listen_capability`]).
+//!    the family in step 3;
+//! 5. the installation id: one read on the main pool.
 //!
 //! A failure closes the pools of step 1 and returns the error of its step
 //! ([`ProcessConnectError`]); an install that committed stays committed. A
@@ -527,18 +531,18 @@ async fn run_connect_steps(
     log: StatementLog,
 ) -> Result<(InstallationId, SchemaStepOutcome), ProcessConnectError> {
     let open = core.pools().map_err(settings_error)?;
-    let schema = run_schema_step(&open, family, plan, log).await?;
-    let installation = read_installation(&open, log).await?;
     match plan.session {
         SessionUse::CheckedListener => check_worker_session(&open, listener, log)
             .await
             .map_err(ProcessConnectError::SessionCheck)?,
         SessionUse::Listener => {}
     }
+    let schema = run_schema_step(&open, family, plan, log).await?;
+    let installation = read_installation(&open, log).await?;
     Ok((installation, schema))
 }
 
-/// Steps 2 and 3: the install of a process that installs, on the
+/// Steps 3 and 4: the install of a process that installs, on the
 /// session-work pool under the fleet install lock (it admits the family);
 /// the family and chain admission of any other, on the main pool.
 ///
@@ -583,7 +587,7 @@ async fn run_schema_step(
     }
 }
 
-/// Step 4: the installation id, read once on the main pool.
+/// Step 5: the installation id, read once on the main pool.
 ///
 /// Errors: [`ProcessConnectError::InstallationReadFailed`],
 /// [`ProcessConnectError::InstallationNotRecorded`],
@@ -603,13 +607,13 @@ async fn read_installation(
     }
 }
 
-/// Step 5, the session check of a worker on `open` and `listener`:
+/// Step 2, the session check of a worker on `open` and `listener`:
 ///
-/// 1. `SELECT 1` on the session pool when the session URL differs from the
-///    main URL (the main pool's first statement ran in an earlier step);
-/// 2. the LISTEN probe: a LISTEN on `listener`, a NOTIFY on the main pool,
+/// 1. the LISTEN probe: a LISTEN on `listener`, a NOTIFY on the main pool,
 ///    and a wait of at most [`SESSION_CAPABILITY_TIMEOUT`] for it
-///    ([`probe_session_listen_capability`]).
+///    ([`probe_session_listen_capability`]);
+/// 2. `SELECT 1` on the session pool when the session URL differs from the
+///    main URL. It is a prepared statement, so it follows the probe.
 ///
 /// The probe's subscription is dropped at the end. Writes nothing but the
 /// NOTIFY.
@@ -621,6 +625,9 @@ pub(crate) async fn check_worker_session(
     listener: &ProcessListener,
     log: StatementLog,
 ) -> Result<(), SessionCheckFailure> {
+    probe_session_listen_capability(open.main(), listener, SESSION_CAPABILITY_TIMEOUT)
+        .await
+        .map_err(SessionCheckFailure::from)?;
     match open.pools().session() {
         SessionPool::SameAsMain => {}
         SessionPool::Separate { pool } => {
@@ -636,7 +643,5 @@ pub(crate) async fn check_worker_session(
                 .map_err(SessionCheckFailure::SessionPool)?;
         }
     }
-    probe_session_listen_capability(open.main(), listener, SESSION_CAPABILITY_TIMEOUT)
-        .await
-        .map_err(SessionCheckFailure::from)
+    Ok(())
 }

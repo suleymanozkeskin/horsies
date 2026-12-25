@@ -32,7 +32,7 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::partition_maintenance::ensure_partition_coverage;
 use crate::broker::pools::{CoreHandle, PoolProfile};
-use crate::broker::process_listener::ProcessListener;
+use crate::broker::process_listener::{ProcessListener, SessionCheckFailure};
 use crate::broker::registries::{
     register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
     RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
@@ -473,9 +473,9 @@ async fn a_session_pooled_url_installs_delivers_a_notify_and_sends() {
 
 /// Python `test_pgbouncer_contract.py::test_statement_pool_fails_loudly_for_runtime_transactions`,
 /// with the decided flag: a statement-pooled runtime URL cannot keep a
-/// transaction. The worker connect installs through the direct session URL,
-/// and its first statement on the main URL (the installation id read) is
-/// refused by the statement-pooling check of the main pool, not retryable.
+/// transaction. The first statement of the worker connect on the main URL is
+/// the NOTIFY of the session check. The statement-pooling check of the main
+/// pool refuses it, not retryable, and nothing is installed.
 #[tokio::test]
 #[cfg_attr(
     not(feature = "pgbouncer-fixture-tests"),
@@ -493,7 +493,10 @@ async fn a_statement_pooled_runtime_url_fails_the_connect_as_not_retryable() {
     .expect("a statement pool keeps no transaction");
 
     assert!(
-        matches!(refused, ProcessConnectError::InstallationReadFailed(_)),
+        matches!(
+            refused,
+            ProcessConnectError::SessionCheck(SessionCheckFailure::Notify(_))
+        ),
         "{refused:?}"
     );
     assert!(!refused.is_retryable(), "{refused}");
