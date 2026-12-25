@@ -4,7 +4,7 @@
 //! enum names a new variant at each `match` instead: the build of the program fails there. A new variant comes in a
 //! minor release with a migration note.
 //!
-//! Both crates are parsed with `syn`, with the enums inside item macros.
+//! Both crates are read as tokens (`proc_macro2`), in every folder below `src`, with the enums inside item macros.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -60,16 +60,29 @@ fn read_tokens(tokens: TokenStream, found: &mut Found) {
     }
 }
 
-fn read_crate(relative: &str) -> Found {
-    let source: PathBuf = Path::new(env!("CARGO_MANIFEST_DIR")).join(relative);
-    let mut found = Found::default();
-    for entry in
-        fs::read_dir(&source).unwrap_or_else(|error| panic!("read {}: {error}", source.display()))
-    {
-        let path = entry.expect("a source entry").path();
-        if path.extension().is_none_or(|extension| extension != "rs") {
-            continue;
+/// Every `.rs` file in `source` and in each folder below it.
+fn source_files(source: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let mut folders = vec![source.to_owned()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(&folder)
+            .unwrap_or_else(|error| panic!("read {}: {error}", folder.display()))
+        {
+            let path = entry.expect("a source entry").path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                files.push(path);
+            }
         }
+    }
+    files
+}
+
+fn read_crate(relative: &str) -> Found {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join(relative);
+    let mut found = Found::default();
+    for path in source_files(&source) {
         let text = fs::read_to_string(&path)
             .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
         let tokens: TokenStream = text
@@ -91,6 +104,12 @@ fn no_enum_of_the_client_or_of_its_spec_is_non_exhaustive() {
             found.enums
         );
     }
+}
+
+#[test]
+fn the_files_of_the_folders_below_the_source_are_read() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../horsies/src");
+    assert!(source_files(&source).contains(&source.join("runs/json_form.rs")));
 }
 
 #[test]

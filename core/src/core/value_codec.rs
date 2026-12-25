@@ -344,9 +344,6 @@ pub enum CodecCrash {
     /// `error_type`. The text of the exception is not here: it can hold a part
     /// of the value.
     Raised { error_type: String },
-    /// The codec of a host language returned a failure with this message. The
-    /// author of the codec wrote it for this refusal.
-    Failed { message: String },
 }
 
 impl fmt::Display for CodecCrash {
@@ -354,7 +351,6 @@ impl fmt::Display for CodecCrash {
         match self {
             Self::Panicked => f.write_str("panicked"),
             Self::Raised { error_type } => write!(f, "raised {error_type}"),
-            Self::Failed { message } => write!(f, "failed ({message})"),
         }
     }
 }
@@ -370,7 +366,7 @@ pub struct CodecRaised {
 
 /// The panic payload of a host language whose codec returned a failure
 /// ([`std::panic::resume_unwind`], so no panic hook runs). The refusal of the
-/// codec then holds the message ([`CodecCrash::Failed`]).
+/// codec then holds the message ([`ValueCodecError::CodecReturnedFailure`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodecReturnedFailure {
     /// The message that the codec gave.
@@ -406,14 +402,25 @@ pub enum ValueCodecError {
     /// Recorded value exceeded `RECORDED_VALUE_MAXIMUM`.
     #[error("recorded value of {actual} bytes exceeds limit of {limit} bytes")]
     RecordedValueTooLarge { actual: usize, limit: usize },
-    /// Custom codec panicked, raised or returned a failure during encode or
-    /// decode.
+    /// Custom codec panicked or raised during encode or decode.
     #[error("value codec {crash} during {operation} for role {role} in run tree {root}")]
     CodecPanicked {
         role: CodecRole,
         root: CodecRoot,
         operation: CodecOperation,
         crash: CodecCrash,
+    },
+    /// Custom codec returned a failure during encode or decode. The author of
+    /// the codec wrote `message` for this refusal.
+    #[error(
+        "value codec returned a failure during {operation} for role {role} in run tree {root}: \
+         {message}"
+    )]
+    CodecReturnedFailure {
+        role: CodecRole,
+        root: CodecRoot,
+        operation: CodecOperation,
+        message: String,
     },
     /// Stored value has custom header `0x01`, but no custom codec is configured.
     #[error(
@@ -446,7 +453,9 @@ impl ValueCodecError {
     /// value: the same value can pass when the codec works again. Pure.
     pub(crate) const fn is_failure_of_the_codec(&self) -> bool {
         match self {
-            Self::CodecPanicked { .. } | Self::CodecMissingForEncodedValue { .. } => true,
+            Self::CodecPanicked { .. }
+            | Self::CodecReturnedFailure { .. }
+            | Self::CodecMissingForEncodedValue { .. } => true,
             Self::StoredSizeExceeded { .. }
             | Self::KeyTextTooLong { .. }
             | Self::RecordedValueTooLarge { .. }
@@ -459,6 +468,7 @@ impl ValueCodecError {
     pub(crate) const fn refusal_class(&self) -> ValueCodecRefusalClass {
         match self {
             Self::CodecPanicked { .. }
+            | Self::CodecReturnedFailure { .. }
             | Self::CodecMissingForEncodedValue { .. }
             | Self::MalformedHeader { .. } => {
                 ValueCodecRefusalClass::Deploy(crate::catalog::DeployCode::ValueCodecRefused)
@@ -535,9 +545,14 @@ fn codec_panic(
             error_type: raised.error_type,
         },
         Err(other_payload) => match other_payload.downcast::<CodecReturnedFailure>() {
-            Ok(failed) => CodecCrash::Failed {
-                message: failed.message,
-            },
+            Ok(failed) => {
+                return ValueCodecError::CodecReturnedFailure {
+                    role,
+                    root,
+                    operation,
+                    message: failed.message,
+                }
+            }
             Err(_other_payload) => CodecCrash::Panicked,
         },
     };
@@ -1024,8 +1039,8 @@ mod tests {
             assert_eq!(
                 error.to_string(),
                 format!(
-                    "value codec failed (the key service is away) during {operation} for role INPUT in run tree \
-                     sc_00000000-0000-0000-0000-000000000001"
+                    "value codec returned a failure during {operation} for role INPUT in run tree \
+                     sc_00000000-0000-0000-0000-000000000001: the key service is away"
                 )
             );
             assert_eq!(

@@ -980,7 +980,7 @@ pub mod database_step_call_as_step {
     use horsies::{DatabaseStepTask, WorkflowContext};
     /// A database step task runs only as a database step (E0308).
     pub async fn case(ctx: WorkflowContext, order: Order) {
-        let _ = ctx.run_step(Ledger::step_call(order)).await;
+        let _ = ctx.run_step(Ledger::call(order)).await;
     }
 }
 
@@ -1684,6 +1684,23 @@ pub mod lost_call_has_no_display {
     /// The text of a lost call holds the input of the request, so a lost call has no `Display` (E0277).
     pub fn case(maybe: &MaybeSent<TaskRunRef<Order, Receipt, ChargeError>, LostReply>) -> String {
         format!("{maybe}")
+    }
+}
+
+#[cfg(feature = "deferred_call_has_no_parse")]
+pub mod deferred_call_has_no_parse {
+    use horsies::DeferredCall;
+    /// A held call is read back with `text.parse::<DeferredCall>()` only (E0599).
+    pub fn case(text: &str) {
+        let _ = DeferredCall::parse(text);
+    }
+}
+
+#[cfg(feature = "parse_lost_call_is_gone")]
+pub mod parse_lost_call_is_gone {
+    /// A lost call is read back with `text.parse::<LostCall>()` only (E0425).
+    pub fn case(text: &str) {
+        let _ = horsies::parse_lost_call(text);
     }
 }
 

@@ -439,6 +439,7 @@ fn end_request_event(
         }
         Err(
             refused @ (ValueCodecError::CodecPanicked { .. }
+            | ValueCodecError::CodecReturnedFailure { .. }
             | ValueCodecError::CodecMissingForEncodedValue { .. }
             | ValueCodecError::MalformedHeader { .. }),
         ) => Err(HistoryBuildError::EndRequestCodecRefused(
