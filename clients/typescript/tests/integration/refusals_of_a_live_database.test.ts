@@ -194,7 +194,7 @@ async function idle(rt: TestRuntime): Promise<void> {
 async function inOneMinute(rt: TestRuntime): Promise<Deadline> {
   const now = assertOk(await rt.clock.now());
 
-  return Deadline.firstAttempt({ startBy: new Date(now.getTime() + 60_000) });
+  return Deadline.firstAttempt({ startBy: new Date(now.toDate().getTime() + 60_000) });
 }
 
 /** A run of `STAGES` that published its two values and waits. */
@@ -453,7 +453,7 @@ describe("a stored value that the call cannot use", () => {
         "SCHEDULE_CREATED",
       ));
 
-      const fireTime = assertOk(await rt.clock.now());
+      const fireTime = assertOk(await rt.clock.now()).toDate();
 
       fireTime.setUTCMinutes(0, 0, 0);
 
