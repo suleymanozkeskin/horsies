@@ -2832,6 +2832,7 @@ fn every_live_finding_has_a_problem_with_a_live_code() {
         LiveFinding::AppDatabaseRelayWithoutListen {
             worker_id: 1,
             database: "orders".to_owned(),
+            since: chrono::DateTime::from_timestamp(1_800_000_000, 0).expect("a time"),
         },
         LiveFinding::TaskRunsWithoutLiveWorker {
             task: "t".to_owned(),

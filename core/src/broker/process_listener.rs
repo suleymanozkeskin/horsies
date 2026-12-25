@@ -35,10 +35,10 @@ use crate::process_runtime::process_runtime;
 
 use crate::db::{
     parse_connection_url, ChannelName, CheckoutClass, ConnectPlan, ConnectPlanError,
-    ConnectPurpose, ConnectionEnvironment, CorePool, EnvironmentError, Listener, MaskedUrl,
-    NotSentCause, ParameterType, PayloadFilter, PayloadSubscription, QueueCapacity, SocketSettings,
-    StatementFailure, SubscribeError, Transience, UrlError, WakeEvent, WakeSubscription,
-    WorkDeadline, DEFAULT_PAYLOAD_QUEUE_CAPACITY,
+    ConnectPurpose, ConnectionEnvironment, CorePool, EnvironmentError, Listener, ListenerLink,
+    MaskedUrl, NotSentCause, ParameterType, PayloadFilter, PayloadSubscription, QueueCapacity,
+    SocketSettings, StatementFailure, SubscribeError, Transience, UrlError, WakeEvent,
+    WakeSubscription, WorkDeadline, DEFAULT_PAYLOAD_QUEUE_CAPACITY,
 };
 
 /// The channel of task completions; the payload is the task id.
