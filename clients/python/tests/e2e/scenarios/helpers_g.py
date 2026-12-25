@@ -184,8 +184,10 @@ async def check_catch_up[In, T, E](
         state = await app.state(target.ref(fire.run))
         assert isinstance(state, horsies.Found), state
         made_at.append(state.value.started_at)
-    block = [fire for fire, at in zip(fires_after, made_at, strict=True) if at - made_at[0] < step / 2]
-    assert len(block) == catch_up, f'{subject}: {len(block)} fires made in the first pass, catch-up {catch_up}: {fires_after}'
+    # A regular fire can follow within milliseconds of one step, so the due time tells the two apart, not the gap.
+    block = [fire for fire in fires_after if fire.fire_time <= made_at[0]]
+    assert len(block) == catch_up, f'{subject}: {len(block)} fires due at the first pass, catch-up {catch_up}: {fires_after}'
+    assert made_at[len(block) - 1] - made_at[0] < step / 2, f'{subject}: the catch-up fires were not made in one pass: {made_at}'
     times = [fire.fire_time for fire in block]
     assert all(later - earlier == step for earlier, later in zip(times, times[1:], strict=False)), (
         f'{subject}: the catch-up fire times {times} are not consecutive by {step}'
