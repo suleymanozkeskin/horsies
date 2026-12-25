@@ -3339,7 +3339,7 @@ export function createHorsiesApp(
       return record(notWritten(spec, "TEXT_NOT_UTF8", "SEND", notUtf8.message, notUtf8.field));
     }
 
-    const optionRefusal = firstSendOptionRefusal(sendOptions);
+    const optionRefusal = firstSendOptionRefusal(sendOptions, key === undefined ? SEND_KEYS : KEYED_SEND_KEYS);
 
     if (optionRefusal !== undefined) {
       return record(notWritten(spec, optionRefusal.code, "SEND", optionRefusal.message, optionRefusal.field));
@@ -3437,7 +3437,7 @@ export function createHorsiesApp(
       return record(notWritten(spec, "TEXT_NOT_UTF8", "START", notUtf8.message, notUtf8.field));
     }
 
-    const startOptionRefusal = firstSendOptionRefusal(startOptions);
+    const startOptionRefusal = firstSendOptionRefusal(startOptions, key === undefined ? START_KEYS : KEYED_START_KEYS);
 
     if (startOptionRefusal !== undefined) {
       return record(notWritten(spec, startOptionRefusal.code, "START", startOptionRefusal.message, startOptionRefusal.field));
@@ -3546,7 +3546,7 @@ export function createHorsiesApp(
     const wireItems: SendTaskBatchReqItemsItem[] = [];
 
     for (const [index, item] of items.entries()) {
-      const refused = firstItemRefusal(item);
+      const refused = firstItemRefusal(item, keyed ? KEYED_SEND_KEYS : SEND_KEYS);
 
       if (refused !== undefined) {
         return record(itemNotWritten(spec, index, makeInvalidCall(refused.code, "SEND_BATCH", refused.message, refused.field)));
@@ -3630,7 +3630,7 @@ export function createHorsiesApp(
     const wireItems: StartWorkflowBatchReqItemsItem[] = [];
 
     for (const [index, item] of items.entries()) {
-      const refused = firstItemRefusal(item);
+      const refused = firstItemRefusal(item, keyed ? KEYED_START_KEYS : START_KEYS);
 
       if (refused !== undefined) {
         return record(itemNotWritten(spec, index, makeInvalidCall(refused.code, "START_BATCH", refused.message, refused.field)));
@@ -3721,6 +3721,12 @@ export function createHorsiesApp(
       (repaired) => decodeRepairedWrite(repaired, refs),
     );
 
+    const unknownOfSignal = unknownOption(sigOptions, SIGNAL_KEYS);
+
+    if (unknownOfSignal !== undefined) {
+      return notWritten(spec, unknownOfSignal.code, "SIGNAL", unknownOfSignal.message, unknownOfSignal.field);
+    }
+
     const notUtf8 = firstTextNotUtf8({ matchKey: sigOptions?.matchKey, dedupKey: sigOptions?.dedupKey });
 
     if (notUtf8 !== undefined) {
@@ -3803,7 +3809,7 @@ export function createHorsiesApp(
       return notWritten(spec, "TEXT_NOT_UTF8", "SIGNAL_OR_START", notUtf8.message, notUtf8.field);
     }
 
-    const optionRefusal = firstSendOptionRefusal(sosOptions);
+    const optionRefusal = firstSendOptionRefusal(sosOptions, SIGNAL_OR_START_KEYS);
 
     if (optionRefusal !== undefined) {
       return notWritten(spec, optionRefusal.code, "SIGNAL_OR_START", optionRefusal.message, optionRefusal.field);
@@ -3904,6 +3910,12 @@ export function createHorsiesApp(
       },
       (repaired) => decodeRepairedWrite(repaired, refs),
     );
+
+    const unknownOfRerun = unknownOption(rerunOptions, keyed ? RERUN_KEYED_KEYS : RERUN_KEYS);
+
+    if (unknownOfRerun !== undefined) {
+      return notWritten(spec, unknownOfRerun.code, "RERUN", unknownOfRerun.message, unknownOfRerun.field);
+    }
 
     const notUtf8 = firstTextNotUtf8({ reason: rerunOptions.reason, key: onceKeyText(rerunOptions.key) });
 
@@ -4019,16 +4031,24 @@ export function createHorsiesApp(
     subject: string,
     name: CallName,
     options: { readonly reason: string; readonly version?: number | undefined },
+    known: Readonly<Record<string, true>>,
     encode: () => { readonly meta: Uint8Array; readonly values: Uint8Array },
     onAnswer: (reply: { readonly meta: Uint8Array; readonly values: Uint8Array }) => object,
   ): Promise<object> => {
-    const reply = await replyTo(subject, name, { texts: { reason: options.reason }, counts: { version: options.version } }, encode);
+    const reply = await replyTo(subject, name, { options: { given: options, known }, texts: { reason: options.reason }, counts: { version: options.version } }, encode);
 
     if (!reply.answered) {
       return failedCommand(refusalFromWireMeta(reply.meta), subject, ledger);
     }
 
     return onAnswer(reply);
+  };
+
+  /** The `NOT_READ` outcome of a read with an option that it does not take, or `undefined`. */
+  const unknownRead = (options: object | undefined, known: Readonly<Record<string, true>>, name: CallName, subject: string): object | undefined => {
+    const unknown = unknownOption(options, known);
+
+    return unknown === undefined ? undefined : notReadOfRefusal(refusedReply(name, unknown).meta, subject, ledger);
   };
 
   const app: HorsiesApp = {
@@ -4237,6 +4257,13 @@ export function createHorsiesApp(
       run: TaskRunRef<I, O, E> | DurableRunRef<I, O, E> | GraphRunRef<I, O>,
       waitOptions: { readonly maxWait: Duration },
     ): Promise<never> {
+      const unknown = unknownRead(waitOptions, WAIT_KEYS, "WAIT", "app.wait");
+
+      if (unknown !== undefined) {
+        // SAFETY: the refusal gives the `NOT_READ` outcome of the call.
+        return unknown as never;
+      }
+
       // `maxWait` of zero reads the current answer once (the core gives that answer; the client sends it as it is).
       const maxWaitUs = wholeMicrosOrRefusal(waitOptions.maxWait, "maxWait");
 
@@ -4303,6 +4330,13 @@ export function createHorsiesApp(
       run: AnyWorkflowRunRef,
       changeOptions: { readonly after?: ChangeToken | undefined; readonly maxWait: Duration },
     ): Promise<never> {
+      const unknown = unknownRead(changeOptions, WAIT_CHANGE_KEYS, "WAIT_CHANGE", "app.waitChange");
+
+      if (unknown !== undefined) {
+        // SAFETY: the refusal gives the `NOT_READ` outcome of the call.
+        return unknown as never;
+      }
+
       const meta = getWorkflowRefMeta(run);
       const maxWaitUs = wholeMicrosOrRefusal(changeOptions.maxWait, "maxWait");
 
@@ -4357,6 +4391,13 @@ export function createHorsiesApp(
       published: PublishedValue<V>,
       pubOptions: { readonly after?: ChangeToken | undefined; readonly maxWait: Duration },
     ): Promise<never> {
+      const unknown = unknownRead(pubOptions, WAIT_CHANGE_KEYS, "WAIT_PUBLISHED", "app.waitPublished");
+
+      if (unknown !== undefined) {
+        // SAFETY: the refusal gives the `NOT_READ` outcome of the call.
+        return unknown as never;
+      }
+
       // SAFETY: the value was declared by this package with its schema.
       const pubInternal = published as unknown as PublishedValueInternal<V>;
       const maxWaitUs = wholeMicrosOrRefusal(pubOptions.maxWait, "maxWait");
@@ -4446,6 +4487,13 @@ export function createHorsiesApp(
     },
 
     async waitReply<R>(sent: SignalAwaitingReply<R>, replyOptions: { readonly maxWait: Duration }): Promise<never> {
+      const unknown = unknownRead(replyOptions, WAIT_KEYS, "WAIT_REPLY", "app.waitReply");
+
+      if (unknown !== undefined) {
+        // SAFETY: the refusal gives the `NOT_READ` outcome of the call.
+        return unknown as never;
+      }
+
       // SAFETY: the value was made by this package with its internal metadata.
       const internal = sent as unknown as SignalAwaitingReplyInternal<R>;
 
@@ -4503,6 +4551,13 @@ export function createHorsiesApp(
     },
 
     async waitOutput(run: AnyTaskRunRef, outputOptions: { readonly after?: OutputPosition | undefined; readonly maxWait: Duration }): Promise<never> {
+      const unknown = unknownRead(outputOptions, WAIT_OUTPUT_KEYS, "WAIT_OUTPUT", "app.waitOutput");
+
+      if (unknown !== undefined) {
+        // SAFETY: the refusal gives the `NOT_READ` outcome of the call.
+        return unknown as never;
+      }
+
       const meta = getTaskRefMeta(run);
 
       const outputMaxWait = wholeMicrosOrRefusal(outputOptions.maxWait, "maxWait");
@@ -4765,6 +4820,13 @@ export function createHorsiesApp(
     },
 
     async steps(run: AnyWorkflowRunRef, pageOptions: PageOptions): Promise<never> {
+      const unknown = unknownRead(pageOptions, PAGE_KEYS, "STEPS", "app.steps");
+
+      if (unknown !== undefined) {
+        // SAFETY: the refusal gives the `NOT_READ` outcome of the call.
+        return unknown as never;
+      }
+
       const meta = getWorkflowRefMeta(run);
 
       const encode = () => encodeReadSteps({
@@ -4858,6 +4920,13 @@ export function createHorsiesApp(
       run: AnyWorkflowRunRef,
       hookOptions?: { readonly step?: number | undefined; readonly node?: string | undefined },
     ): Promise<never> {
+      const unknown = unknownRead(hookOptions, END_HOOKS_KEYS, "END_HOOKS", "app.endHooks");
+
+      if (unknown !== undefined) {
+        // SAFETY: the refusal gives the `NOT_READ` outcome of the call.
+        return unknown as never;
+      }
+
       const meta = getWorkflowRefMeta(run);
 
       const target =
@@ -4898,6 +4967,13 @@ export function createHorsiesApp(
     },
 
     async history(run: AnyWorkflowRunRef, pageOptions: PageOptions): Promise<never> {
+      const unknown = unknownRead(pageOptions, PAGE_KEYS, "HISTORY", "app.history");
+
+      if (unknown !== undefined) {
+        // SAFETY: the refusal gives the `NOT_READ` outcome of the call.
+        return unknown as never;
+      }
+
       const meta = getWorkflowRefMeta(run);
 
       const encode = () => encodeReadHistory({
@@ -4953,7 +5029,7 @@ export function createHorsiesApp(
         });
 
         // SAFETY: the result is the exact outcome of a command.
-        return (await runCommand(subject, "CANCEL_RUN", cancelOptions, encodeTaskCancel, (reply) =>
+        return (await runCommand(subject, "CANCEL_RUN", cancelOptions, CANCEL_TASK_KEYS, encodeTaskCancel, (reply) =>
           appliedOutcome(decodeCancelTaskRunAnswer(reply.meta, reply.values), subject),
         )) as never;
       }
@@ -4970,7 +5046,7 @@ export function createHorsiesApp(
       });
 
       // SAFETY: the result is the exact outcome of a command.
-      return (await runCommand(subject, "CANCEL_RUN", cancelOptions, encode, (reply) =>
+      return (await runCommand(subject, "CANCEL_RUN", cancelOptions, CANCEL_WORKFLOW_KEYS, encode, (reply) =>
         appliedOutcome(decodeCancelWorkflowRunAnswer(reply.meta, reply.values), subject),
       )) as never;
     },
@@ -4986,7 +5062,7 @@ export function createHorsiesApp(
       });
 
       // SAFETY: the result is the exact outcome of a command.
-      return (await runCommand(subject, "PAUSE_WORKFLOW_RUN", pauseOptions, encode, (reply) =>
+      return (await runCommand(subject, "PAUSE_WORKFLOW_RUN", pauseOptions, COMMAND_KEYS, encode, (reply) =>
         appliedOutcome(decodePauseWorkflowRunAnswer(reply.meta, reply.values), subject),
       )) as never;
     },
@@ -5002,7 +5078,7 @@ export function createHorsiesApp(
       });
 
       // SAFETY: the result is the exact outcome of a command.
-      return (await runCommand(subject, "RESUME_WORKFLOW_RUN", resumeOptions, encode, (reply) =>
+      return (await runCommand(subject, "RESUME_WORKFLOW_RUN", resumeOptions, COMMAND_KEYS, encode, (reply) =>
         appliedOutcome(decodeResumeWorkflowRunAnswer(reply.meta, reply.values), subject),
       )) as never;
     },
@@ -5019,7 +5095,7 @@ export function createHorsiesApp(
       });
 
       // SAFETY: the result is the exact outcome of a command.
-      return (await runCommand(subject, "UNBLOCK_WORKFLOW_RUN", unblockOptions, encode, (reply) =>
+      return (await runCommand(subject, "UNBLOCK_WORKFLOW_RUN", unblockOptions, UNBLOCK_KEYS, encode, (reply) =>
         appliedOutcome(decodeUnblockWorkflowRunAnswer(reply.meta, reply.values), subject),
       )) as never;
     },
@@ -5036,7 +5112,7 @@ export function createHorsiesApp(
       });
 
       // SAFETY: the result is the exact outcome of a command.
-      return (await runCommand(subject, "FAIL_WORKFLOW_RUN", failOptions, encode, (reply) =>
+      return (await runCommand(subject, "FAIL_WORKFLOW_RUN", failOptions, FAIL_KEYS, encode, (reply) =>
         appliedOutcome(decodeFailWorkflowRunAnswer(reply.meta, reply.values), subject),
       )) as never;
     },
@@ -5060,7 +5136,7 @@ export function createHorsiesApp(
       });
 
       // SAFETY: the result is the exact outcome of a command.
-      return (await runCommand(subject, "REQUEST_WORKFLOW_END", endOptions, encode, (reply) => {
+      return (await runCommand(subject, "REQUEST_WORKFLOW_END", endOptions, REQUEST_END_KEYS, encode, (reply) => {
         const ans = decodeRequestWorkflowEndAnswer(reply.meta, reply.values);
 
         return makeOutcome(
@@ -5084,7 +5160,7 @@ export function createHorsiesApp(
       });
 
       // SAFETY: the result is the exact outcome of a command.
-      return (await runCommand(subject, "MOVE_WORKFLOW_TO_VERSION", moveOptions, encode, (reply) =>
+      return (await runCommand(subject, "MOVE_WORKFLOW_TO_VERSION", moveOptions, MOVE_VERSION_KEYS, encode, (reply) =>
         makeOutcome(
           "VERSION_MOVE_RECORDED",
           { version: decodeMoveWorkflowToVersionAnswer(reply.meta, reply.values).version },
