@@ -65,12 +65,18 @@ class CannotRun(Exception):
 
 def union_codes(types: str, name: str) -> list[str]:
     """The text members of the exported union `name`, in their order. A doc comment inside a union can hold `;` and
-    quoted words, so comments are left out first."""
+    quoted words, so comments are left out first. A member that is no quoted text (a type name, for example) stops the
+    script: its codes would be missing from the page with no sign."""
     types = re.sub(r'/\*.*?\*/', '', types, flags=re.DOTALL)
+    types = re.sub(r'//[^\n]*', '', types)
     found = re.search(rf'^export type {name} =([^;]*);', types, re.MULTILINE)
-    codes = [] if found is None else re.findall(r'"([A-Z0-9_]+)"', found.group(1))
-    if not codes:
+    if found is None:
         raise CannotRun(f'the types have no union of codes `{name}`')
+    members = [member.strip() for member in found.group(1).split('|') if member.strip()]
+    codes = [literal.group(1) for member in members if (literal := re.fullmatch(r'"([A-Z0-9_]+)"', member))]
+    if not members or len(codes) != len(members):
+        other = [member for member in members if not re.fullmatch(r'"[A-Z0-9_]+"', member)]
+        raise CannotRun(f'the union `{name}` has members that are no quoted code: {other}')
     return codes
 
 

@@ -86,6 +86,21 @@ describe("errors_reference_typescript.py", () => {
     expect(checked.stderr).toContain("CancelCause: the table lacks ['CANCELCAUSE_B']");
   });
 
+  test("a member that is no quoted code stops the program, so no code is missing with no sign", () => {
+    const stopped = run("--write", PAGE, TYPES.replace('"CANCELCAUSE_A";', '"CANCELCAUSE_A" | OtherCauses;'));
+
+    expect(stopped.status).toBe(2);
+    expect(stopped.stderr).toContain("OtherCauses");
+    expect(stopped.page).toBe(PAGE);
+  });
+
+  test("a line comment with a semicolon does not cut a union short", () => {
+    const types = TYPES.replace('"CANCELCAUSE_A";', '"CANCELCAUSE_A" // one; two\n  | "CANCELCAUSE_B";');
+    const written = run("--write", PAGE, types);
+
+    expect(written.stderr).toContain("CancelCause: the table lacks ['CANCELCAUSE_B']");
+  });
+
   test("a union that is not there stops the program", () => {
     const stopped = run("--check", PAGE, TYPES.replace("export type DeployCode", "type Gone"));
 
