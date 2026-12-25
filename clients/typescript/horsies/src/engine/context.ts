@@ -161,6 +161,7 @@ import type {
   AnyDurableRunRef,
   AnyTaskRunRef,
   Applied,
+  CandidateOptions,
   ChildOptions,
   ChildStepEndReason,
   CommandFaults,
@@ -553,6 +554,11 @@ function decodeCtxRetention(wire: CtxRetentionWire): RetentionInternal {
   }
 
   return Object.freeze({ [brand]: "Retention" as const, _kind: "PERIOD" as const, _days: wire.days });
+}
+
+/** The names of the definitions that a call can start, as it declares them; `null` for a call that declares none. */
+function namesOf(among: readonly { readonly name: string }[] | undefined): readonly string[] | null {
+  return among === undefined ? null : among.map((definition) => definition.name);
 }
 
 function encodeEndHooks(hooks: readonly EndHook<never>[] | undefined): CtxEndHookWire[] {
@@ -2287,7 +2293,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
   async runStep<I, O, E>(
     task: TaskDefinition<I, O, E>,
     input: NoInfer<I>,
-    options?: StepOptions<I, O, E>,
+    options?: StepOptions<I, O, E> & CandidateOptions<TaskDefinition<I, O, E>>,
   ): Promise<StepOutcome<O, E>> {
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as TaskDefinitionInternal<I, O, E>;
@@ -2301,6 +2307,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       limitKey: stepLimitKey(def._runLimit, input, "ctx.runStep"),
       endHooks: encodeEndHooks(options?.endHooks),
       deadline: encodeStepDeadline(options?.deadline),
+      among: namesOf(options?.among),
     });
 
     const ans = await this.#dispatch(call, decodeCtxRunStepAnswer, "SEND");
@@ -2318,7 +2325,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
   async startStep<I, O, E>(
     task: TaskDefinition<I, O, E>,
     input: NoInfer<I>,
-    options?: StepOptions<I, O, E>,
+    options?: StepOptions<I, O, E> & CandidateOptions<TaskDefinition<I, O, E>>,
   ): Promise<Pending<StepOutcome<O, E>>> {
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as TaskDefinitionInternal<I, O, E>;
@@ -2332,6 +2339,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       limitKey: stepLimitKey(def._runLimit, input, "ctx.startStep"),
       endHooks: encodeEndHooks(options?.endHooks),
       deadline: encodeStepDeadline(options?.deadline),
+      among: namesOf(options?.among),
     });
 
     const ans = await this.#dispatch(call, decodeCtxStartStepAnswer, "SEND");
@@ -2347,6 +2355,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
   async startSteps<I, O, E>(
     task: TaskDefinition<I, O, E>,
     items: readonly StepItem<I, O, E>[],
+    options?: CandidateOptions<TaskDefinition<I, O, E>>,
   ): Promise<readonly Pending<StepOutcome<O, E>>[]> {
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as TaskDefinitionInternal<I, O, E>;
@@ -2366,7 +2375,13 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     // A list that the core refuses (empty, or too long) goes to it as it is.
     do {
       const end = start + BATCH_ITEM_MAXIMUM;
-      const call = encodeCtxStartSteps({ taskName: def.name, items: encoded.slice(start, end), itemsAfter: Math.max(0, encoded.length - end) });
+
+      const call = encodeCtxStartSteps({
+        taskName: def.name,
+        items: encoded.slice(start, end),
+        itemsAfter: Math.max(0, encoded.length - end),
+        among: namesOf(options?.among),
+      });
 
       for (const ans of await this.#dispatch(call, decodeCtxStartStepsAnswer, "SEND")) {
         pending.push(
@@ -2388,7 +2403,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
   async runInlineStep<I, O, E>(
     task: TaskDefinition<I, O, E>,
     input: NoInfer<I>,
-    options?: { readonly endHooks?: StepOptions<I, O, E>["endHooks"] },
+    options?: { readonly endHooks?: StepOptions<I, O, E>["endHooks"] } & CandidateOptions<TaskDefinition<I, O, E>>,
   ): Promise<StepOutcome<O, E>> {
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as TaskDefinitionInternal<I, O, E>;
@@ -2403,6 +2418,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
         storedValueLimit: STEP_VALUE_LIMIT,
       },
       endHooks: encodeEndHooks(options?.endHooks),
+      among: namesOf(options?.among),
     });
 
     const ans = await this.#dispatch(call, decodeCtxRunInlineStepAnswer, "SEND");
@@ -2420,7 +2436,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
   async runDatabaseStep<I, O, E>(
     task: DatabaseStepTaskDefinition<I, O, E>,
     input: NoInfer<I>,
-    options?: { readonly endHooks?: StepOptions<I, O, E>["endHooks"] },
+    options?: { readonly endHooks?: StepOptions<I, O, E>["endHooks"] } & CandidateOptions<DatabaseStepTaskDefinition<I, O, E>>,
   ): Promise<StepOutcome<O, E>> {
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as DatabaseStepTaskDefinitionInternal<I, O, E>;
@@ -2435,6 +2451,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
         storedValueLimit: STEP_VALUE_LIMIT,
       },
       endHooks: encodeEndHooks(options?.endHooks),
+      among: namesOf(options?.among),
     });
 
     const ans = await this.#dispatch(call, decodeCtxRunDatabaseStepAnswer, "SEND");
@@ -2452,12 +2469,12 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
   runChild<I, O, E>(
     workflow: DurableFunctionDefinition<I, O, E>,
     input: NoInfer<I>,
-    options?: ChildOptions<I, O, E, ChildStepEndReason>,
+    options?: ChildOptions<I, O, E, ChildStepEndReason> & CandidateOptions<DurableFunctionDefinition<I, O, E>>,
   ): Promise<DurableChildOutcome<O, E>>;
   runChild<I, O>(
     workflow: GraphDefinition<I, O>,
     input: NoInfer<I>,
-    options?: ChildOptions<I, O, never, ChildStepEndReason | EndJoinNotMet>,
+    options?: ChildOptions<I, O, never, ChildStepEndReason | EndJoinNotMet> & CandidateOptions<GraphDefinition<I, O>>,
   ): Promise<GraphChildOutcome<O>>;
   async runChild<I, O, E>(
     workflow: WorkflowDefinition<I, O, E>,
@@ -2466,7 +2483,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       readonly deadline?: Duration | undefined;
       readonly priority?: number | undefined;
       readonly endHooks?: readonly EndHook<never>[] | undefined;
-    },
+    } & CandidateOptions<AnyWorkflowDefinition>,
   ): Promise<unknown> {
     // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const def = workflow as unknown as AnyWorkflowDefInternal;
@@ -2484,6 +2501,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
         options?.deadline !== undefined
           ? { kind: "after_due", duration: durationToMicros(options.deadline, "deadline") }
           : { kind: "of_version" },
+      among: namesOf(options?.among),
     });
 
     const ans = await this.#dispatch(call, decodeCtxRunChildAnswer, "START");
@@ -2502,12 +2520,13 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
   startChild<I, O, E>(
     workflow: DurableFunctionDefinition<I, O, E>,
     input: NoInfer<I>,
-    options: ChildOptions<I, O, E, ChildStepEndReason> & { readonly whenParentEnds: ChildAtParentEnd },
+    options: ChildOptions<I, O, E, ChildStepEndReason> & CandidateOptions<DurableFunctionDefinition<I, O, E>> & { readonly whenParentEnds: ChildAtParentEnd },
   ): Promise<ChildPending<DurableChildOutcome<O, E>, DurableRunRef<I, O, E>>>;
   startChild<I, O>(
     workflow: GraphDefinition<I, O>,
     input: NoInfer<I>,
-    options: ChildOptions<I, O, never, ChildStepEndReason | EndJoinNotMet> & { readonly whenParentEnds: ChildAtParentEnd },
+    options: ChildOptions<I, O, never, ChildStepEndReason | EndJoinNotMet> &
+      CandidateOptions<GraphDefinition<I, O>> & { readonly whenParentEnds: ChildAtParentEnd },
   ): Promise<ChildPending<GraphChildOutcome<O>, GraphRunRef<I, O>>>;
   async startChild<I, O, E>(
     workflow: WorkflowDefinition<I, O, E>,
@@ -2517,7 +2536,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       readonly deadline?: Duration | undefined;
       readonly priority?: number | undefined;
       readonly endHooks?: readonly EndHook<never>[] | undefined;
-    },
+    } & CandidateOptions<AnyWorkflowDefinition>,
   ): Promise<ChildPending<unknown, unknown>> {
     // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const def = workflow as unknown as AnyWorkflowDefInternal;
@@ -2535,6 +2554,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
         options.deadline !== undefined
           ? { kind: "after_due", duration: durationToMicros(options.deadline, "deadline") }
           : { kind: "of_version" },
+      among: namesOf(options.among),
     });
 
     const ans = await this.#dispatch(call, decodeCtxStartChildAnswer, "START");
