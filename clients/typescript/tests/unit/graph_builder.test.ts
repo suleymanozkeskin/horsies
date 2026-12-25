@@ -149,9 +149,18 @@ function assertCoreAcceptsBlueprint(blueprintJson: string): void {
 
 describe("a whole-value node with a keyed run limit", () => {
   it("stores no key", () => {
+    const tenantOfTask = defineTask({
+      name: "tenant_of",
+      input: h.object({ id: h.string() }),
+      output: h.object({ tenant: h.string() }),
+      execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: defaultQueue,
+      timeout: Duration.seconds(10),
+      retry: Retry.none(),
+      retention: Retention.days(7),
+    });
     const keyedTask = defineTask({
       name: "keyed_whole_value",
-      input: h.int(),
+      input: h.object({ tenant: h.string() }),
       output: h.int(),
       execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: defaultQueue,
       timeout: Duration.seconds(10),
@@ -164,7 +173,7 @@ describe("a whole-value node with a keyed run limit", () => {
       {
         checkInputs: [null],
         build(g) {
-          const a = g.task("a", fetchTask, { tenantId: "t1", id: "1" });
+          const a = g.task("a", tenantOfTask, { id: "1" });
           const b = g.task("b", keyedTask, a.value(), { waitsFor: AllOf([a]) });
 
           return g.end({ output: b, completesWhen: AllOf([b]) });
