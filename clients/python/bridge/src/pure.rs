@@ -227,6 +227,14 @@ pub fn parse_deferred_call<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'
     Ok(answer)
 }
 
+/// The id of the held call that `text` holds.
+#[pyfunction]
+pub fn deferred_call_id(text: &str) -> PyResult<Uuid> {
+    DeferredCallRecord::parse(text)
+        .map(|record| record.command_id)
+        .map_err(|e| text_form_err(&e))
+}
+
 /// Sets `kind` and the fields of the definition `definition` on `answer`.
 fn set_definition(answer: &Bound<'_, PyDict>, definition: &RunDefinition) -> PyResult<()> {
     match definition {
@@ -465,6 +473,7 @@ pub fn add_pure(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(format_published_change_token, module)?)?;
     module.add_function(wrap_pyfunction!(parse_page_cursor, module)?)?;
     module.add_function(wrap_pyfunction!(parse_deferred_call, module)?)?;
+    module.add_function(wrap_pyfunction!(deferred_call_id, module)?)?;
     module.add_function(wrap_pyfunction!(lost_call_subtag, module)?)?;
     module.add_function(wrap_pyfunction!(lost_call_runs, module)?)?;
     module.add_function(wrap_pyfunction!(schedule_fire_times, module)?)?;
