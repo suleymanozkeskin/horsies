@@ -369,7 +369,9 @@ def main(argv: list[str]) -> int:
     codes = render_module(stubs / '_codes.pyi', header, codes_imports)
     alias_imports = 'from __future__ import annotations\n\nfrom typing import TYPE_CHECKING, Literal\n'
     transaction_codes = render_module(stubs / '_transaction_codes.pyi', header, alias_imports)
-    transaction_outcomes = render_module(stubs / '_transaction_outcomes.pyi', header, 'from __future__ import annotations\n\nfrom typing import TYPE_CHECKING\n')
+    # The stub has the same line: `_SignalTarget` and `_RerunSource` are parts of the outcomes that no module exports.
+    private_parts = header + '# pyright: reportPrivateUsage=false\n'
+    transaction_outcomes = render_module(stubs / '_transaction_outcomes.pyi', private_parts, 'from __future__ import annotations\n\nfrom typing import TYPE_CHECKING\n')
     reasons_imports = (
         'from __future__ import annotations\n\nfrom dataclasses import dataclass\n'
         'from enum import Enum, StrEnum\nfrom typing import TYPE_CHECKING, Literal, cast, final\n'
