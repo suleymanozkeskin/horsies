@@ -264,7 +264,7 @@ pub enum WorkflowStartValidationError {
     InvalidKey { actual_bytes: usize },
     #[error("idempotency keep window of {keep_micros}us overflows representable interval")]
     KeyWindowOutOfRange { keep_micros: u64 },
-    #[error("delay of {delay_secs}s overflows representable timestamp duration")]
+    #[error("a due time {delay_secs}s after the call is later than the latest time that every client reads")]
     DueTimeOverMaximum { delay_secs: u64 },
     #[error("deadline must be strictly after due time")]
     DeadlineNotAfterDueTime,

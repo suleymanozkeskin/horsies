@@ -46,6 +46,7 @@ from horsies.core.codec import (
     extract_declared_error_payload,
 )
 from horsies.core.retry_wire import retry_declaration, td_us
+from horsies.core.worker.import_path import module_arguments
 from horsies.core.worker.child_entry import (
     LOCATOR_KIND,
     PRELOAD_MODULE,
@@ -992,8 +993,8 @@ def _default_child_launch(child_preload: ChildPreload) -> BridgeDict:
     if app_locator:
         options = list(interpreter_options(list(sys.orig_argv)))
         return _child_launch(
-            [*options, '-m', 'horsies.core.worker.child_main', '--app', app_locator],
-            [*options, '-m', PRELOAD_MODULE, LOCATOR_KIND, app_locator],
+            [*options, *module_arguments('horsies.core.worker.child_main', ['--app', app_locator])],
+            [*options, *module_arguments(PRELOAD_MODULE, [LOCATOR_KIND, app_locator])],
             child_preload,
         )
     entry = read_worker_entry(list(sys.orig_argv), interactive=bool(sys.flags.interactive))

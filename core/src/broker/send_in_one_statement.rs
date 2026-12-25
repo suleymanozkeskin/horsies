@@ -317,6 +317,13 @@ struct Targets<'a> {
     of_item: Vec<i64>,
 }
 
+/// The longest delay that this statement takes: 100 years. Engine tuning: the
+/// statement adds the delay to the clock of the database and does not compare
+/// the due time with the latest one that every client reads
+/// (`operations::wire::scalars::every_client_reads`, the year 2255). A longer
+/// delay goes to the send transaction, which compares it.
+const DELAY_WITHOUT_A_CHECK: Duration = Duration::from_secs(100 * 365 * 86_400);
+
 /// `length` in whole microseconds, or [`NotAsked::OutOfRange`]. Pure.
 fn exact_micros(length: Duration) -> Result<i64, NotAsked> {
     i64::try_from(length.as_micros())
@@ -339,6 +346,9 @@ fn times_of(item: &PreparedTaskSend) -> Result<ItemTimes, NotAsked> {
         }
     };
     if let Some(delay) = after_call {
+        if delay > DELAY_WITHOUT_A_CHECK {
+            return Err(NotAsked::OutOfRange);
+        }
         times.due_after = Some(exact_micros(delay)?);
     }
     match (item.deadline, item.due, after_call) {

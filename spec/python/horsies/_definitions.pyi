@@ -467,6 +467,8 @@ class Definitions:
     `default_retention` (7 days by default) is the retention of a definition that names none. `cluster`: the settings of
     the whole database.
 
+    An object in the wrong list, or one that is no definition, raises `HorsiesDefect`: no check and no worker would see it.
+
     The workers of one database share one registry in the database. Each worker writes its definitions there at its
     start, and the newest registration wins: the queue, the options and the retention of a task, and the cluster
     settings, are those of the newest worker."""

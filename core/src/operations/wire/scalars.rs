@@ -396,6 +396,14 @@ impl InstantRefused {
     }
 }
 
+/// Whether every client can read the time `at`. The TypeScript client reads the
+/// microseconds of a time from a JSON integer, so the latest time is the one of
+/// [`JSON_INTEGER_MAXIMUM`], in the year 2255. An answer with a later time
+/// cannot be read there, so no call may make one. Pure.
+pub(crate) fn every_client_reads(at: DateTime<Utc>) -> bool {
+    at.timestamp_micros() <= JSON_INTEGER_MAXIMUM
+}
+
 /// The instant of `micros` whole microseconds since the Unix epoch.
 ///
 /// Errors: [`InstantRefused::BeforeMinimum`] for a count below 0;

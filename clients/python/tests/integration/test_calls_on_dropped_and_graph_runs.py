@@ -398,3 +398,24 @@ async def test_a_rerun_by_a_ref_of_another_definition_answers_the_definition_of_
             assert _source_found(outcome) == found, outcome
     assert isinstance(same_task, horsies.Rerun), same_task
     assert isinstance(same_workflow, horsies.Rerun), same_workflow
+
+
+# From the call to this time are about 240 years: the due time is in the year 2266, and the latest time that every client
+# reads is in 2255.
+_TOO_LATE = timedelta(days=240 * 365)
+_LATE = timedelta(days=200 * 365)
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_delay_that_ends_after_the_latest_readable_time_is_refused_and_a_shorter_one_is_taken(db_url: str) -> None:
+    async with await _open(db_url) as rt:
+        sent = await rt.app.send(_echo, 1, delay=_TOO_LATE)
+        batch = await rt.app.send_batch(_echo, [horsies.SendItem(1), horsies.SendItem(2, delay=_TOO_LATE)])
+        started = await rt.app.start(_receiver, 1, delay=_TOO_LATE)
+        late = await rt.app.send(_echo, 1, delay=_LATE)
+    for refused in (sent, batch, started):
+        assert isinstance(refused, (horsies.NotSent, horsies.NotStarted)), refused
+        assert isinstance(refused.reason, horsies.InvalidCall), refused
+        assert refused.reason.code is horsies.InvalidCallCode.DUE_TIME_OVER_MAXIMUM, refused
+    assert isinstance(late, horsies.Sent), late

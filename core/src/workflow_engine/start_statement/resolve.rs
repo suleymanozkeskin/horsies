@@ -29,6 +29,7 @@ use crate::core::defaults::STORED_VALUE_MAXIMUM;
 use crate::core::history::identity::call_clock::{CallClock, IdTimeTooFar};
 use crate::core::history::identity::uuid7::uuid7_birth_at;
 use crate::core::width::item_index_i32;
+use crate::operations::wire::scalars::every_client_reads;
 use crate::workflow_engine::limit_keying::{RegisteredLimitColumns, RegisteredRunLimit};
 use crate::workflow_engine::start::{
     PreparedWorkflowStart, WorkflowStartDeadline, WorkflowStartDue, WorkflowStartValidationError,
@@ -260,16 +261,20 @@ fn due_of(
 ) -> Result<DateTime<Utc>, StartWorkflowError> {
     let over_maximum =
         |delay_secs: u64| WorkflowStartValidationError::DueTimeOverMaximum { delay_secs };
-    match item.due {
-        WorkflowStartDue::Immediate => Ok(called_at),
-        WorkflowStartDue::At(at) => Ok(at.max(called_at)),
+    let due_at = match item.due {
+        WorkflowStartDue::Immediate => called_at,
+        WorkflowStartDue::At(at) => at.max(called_at),
         WorkflowStartDue::AfterDelay(delay) => {
             let delta =
                 ChronoDuration::from_std(delay).map_err(|_| over_maximum(delay.as_secs()))?;
             called_at
                 .checked_add_signed(delta)
-                .ok_or_else(|| over_maximum(delay.as_secs()).into())
+                .ok_or_else(|| over_maximum(delay.as_secs()))?
         }
+    };
+    match every_client_reads(due_at) {
+        true => Ok(due_at),
+        false => Err(over_maximum((due_at - called_at).num_seconds().unsigned_abs()).into()),
     }
 }
 

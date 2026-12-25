@@ -8,6 +8,7 @@ import contextlib
 import os
 import pathlib
 import signal
+import site
 import subprocess
 import sys
 from collections.abc import AsyncGenerator, Sequence
@@ -132,6 +133,37 @@ async def test_a_program_started_with_dash_m_runs_again_as_a_module_in_each_chil
         assert facts.argv[1:] == ['first', '--flag'], facts
 
 
+_OWN_PROGRAM = 'from tests.e2e.serve_programs.serve_blocking_script import main\nraise SystemExit(main())\n'
+_WORKER_COMMAND = (
+    'from horsies.core.cli import main\n'
+    "raise SystemExit(main(['worker', 'tests.e2e.serve_programs.vendored_app:app']))\n"
+)
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize('program', [_OWN_PROGRAM, _WORKER_COMMAND], ids=['its-own-serve', 'the-worker-command'])
+async def test_a_program_that_finds_horsies_in_a_vendor_folder_starts_its_children(
+    db_url: str, tmp_path: pathlib.Path, program: str
+) -> None:
+    """The interpreter of the worker finds no `horsies`: `-S` leaves out the site-packages and `-E` the `PYTHONPATH`. The
+    program adds the folders itself, and only its children get them from the worker."""
+    vendor = tmp_path / 'vendor'
+    vendor.mkdir()
+    (vendor / 'horsies').symlink_to(pathlib.Path(horsies.__file__).parent, target_is_directory=True)
+    folders = [str(vendor), str(_PY_ROOT), *site.getsitepackages()]
+    script = tmp_path / 'vendored_worker.py'
+    body = program.replace('\n', '\n    ')
+    script.write_text(f"import sys\nsys.path[1:1] = {folders!r}\nif __name__ == '__main__':\n    {body}", encoding='utf-8')
+    without = subprocess.run([sys.executable, '-E', '-S', '-c', 'import horsies'], capture_output=True, text=True, check=False)  # noqa: ASYNC221 -- a short interpreter run
+    assert 'No module named' in without.stderr, without
+    async with _program_worker(['-E', '-S', str(script)], db_url, tmp_path) as worker:
+        async with _producer(serve_tasks.DEFINITIONS, db_url) as app:
+            await _wait_for_live_worker(app, timeout_s=60)
+            found = await _facts_of_each_seat(app)
+    _assert_each_seat_ran_in_its_own_child(found, worker.pid, optimize=0, dev_mode=False)
+
+
 @pytest.mark.e2e
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
@@ -214,7 +246,7 @@ async def test_a_worker_started_with_dash_c_is_refused_when_serve_starts(db_url:
         code = await helpers_wait_for_exit(worker)
     out = (tmp_path / 'out.log').read_text(encoding='utf-8')
     assert code == 1, (code, out)
-    assert "WORKER_ENTRY_NOT_RERUNNABLE" in out and "field=sys.orig_argv" in out and 'COMMAND_TEXT' in out, out
+    assert 'WORKER_ENTRY_NOT_RERUNNABLE' in out and 'field=sys.orig_argv' in out and 'COMMAND_TEXT' in out, out
 
 
 @pytest.mark.e2e

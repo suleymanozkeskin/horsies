@@ -30,6 +30,7 @@ use crate::core::history::enqueue::{
 use crate::core::history::identity::call_clock::{CallClock, IdTimeTooFar};
 use crate::core::history::identity::uuid7::uuid7_birth_at;
 use crate::core::width::item_index_i32;
+use crate::operations::wire::scalars::every_client_reads;
 use crate::workflow_engine::limit_keying::RegisteredRunLimit;
 
 /// The registration of a task name, as `horsies_task_names` holds it.
@@ -226,6 +227,12 @@ pub(crate) fn resolve_item_timings(
                 }
             }
         };
+        if !every_client_reads(due_at) {
+            return Err(SendValidationError::DueTimeOverMaximum {
+                delay_secs: (due_at - called_at).num_seconds().unsigned_abs(),
+            }
+            .into());
+        }
         let is_delayed = due_at > called_at;
 
         let (resolved_deadline, deadline_scope) = match item.deadline {
