@@ -67,7 +67,7 @@ impl DurableFunction for KeyedStepFlow {
             .retention(Retention::days(7))
     }
     async fn run(ctx: WorkflowContext, input: KeyedInput) -> Result<String, RunStop<NoError>> {
-        match ctx.run_step(KeyedWork::call(input)).await {
+        match ctx.run_step(KeyedWork::step_call(input)).await {
             Ok(reference) => Ok(reference),
             Err(StepError::Failed(error)) => match error {},
             Err(StepError::NotCompleted(failure)) => Err(failure.into()),

@@ -53,7 +53,7 @@ impl DurableFunction for FraudReview {
     }
 
     async fn run(ctx: WorkflowContext, _input: ()) -> Result<PaymentRefund, RunStop<AcmeCode>> {
-        let reconcile = ReconcilePayments::call(ReconcilePaymentsInput {
+        let reconcile = ReconcilePayments::step_call(ReconcilePaymentsInput {
             window: format!("dispute-{ORDER_ID}"),
         });
         match ctx.run_step(reconcile).await {
@@ -80,7 +80,7 @@ impl DurableFunction for FraudReview {
             Err(StepError::NotCompleted(failure)) => return Err(failure.into()),
         }
 
-        let refund = RefundPayment::call(RefundPaymentInput {
+        let refund = RefundPayment::step_call(RefundPaymentInput {
             order_id: ORDER_ID.to_owned(),
             amount_cents: AMOUNT_CENTS,
         });

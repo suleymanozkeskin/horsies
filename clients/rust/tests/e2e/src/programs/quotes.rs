@@ -178,7 +178,7 @@ macro_rules! async_program {
                         label: value.item.clone(),
                     };
                     if value.plan != Plan::Normal {
-                        match ctx.run_step(Hold::call(item.clone())).await {
+                        match ctx.run_step(Hold::step_call(item.clone())).await {
                             Ok(_) => {}
                             Err(failure) => return Err(failure.into()),
                         }
@@ -188,7 +188,7 @@ macro_rules! async_program {
                     }
                     match ctx.wait(QUOTE.arrival(), QUOTE_WINDOW).await {
                         BoundedWaitAnswer::Member(received) => {
-                            match ctx.run_step(Price::call(item)).await {
+                            match ctx.run_step(Price::step_call(item)).await {
                                 Ok(_) => {}
                                 Err(failure) => return Err(failure.into()),
                             }

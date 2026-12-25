@@ -36,7 +36,13 @@ EXTRA_FIELDS: dict[str, tuple[str, ...]] = {
     for name in TYPE_PARAMETER_OF_A_LOST_WRITE
 }
 
+PASSED_UP = """\
+    def passed_up(self) -> Self:
+        return self"""
+
 METHODS: dict[tuple[str, str], str] = {
+    ('Completed', 'passed_up'): PASSED_UP,
+    ('NotCompleted', 'passed_up'): PASSED_UP,
     **{(name, 'to_text'): to_text_of(name) for name in EXTRA_FIELDS},
     ('MaybeSignaled', '_sent_type'): SENT_TYPE_MARKER,
     ('MaybeSignaledOrStarted', '_sent_type'): SENT_TYPE_MARKER,

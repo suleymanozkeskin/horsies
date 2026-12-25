@@ -113,7 +113,7 @@ impl DurableFunction for Checkout {
     }
 
     async fn run(ctx: WorkflowContext, input: CartRef) -> Result<Done, RunStop<NoError>> {
-        match ctx.run_step(CheckoutStep::call(input)).await {
+        match ctx.run_step(CheckoutStep::step_call(input)).await {
             Ok(done) => Ok(done),
             Err(StepError::Failed(never)) => match never {},
             Err(StepError::NotCompleted(failure)) => Err(failure.into()),

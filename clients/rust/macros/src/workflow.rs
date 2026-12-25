@@ -340,11 +340,20 @@ fn let_value_at(tokens: &[TokenTree], after_name: usize) -> Option<usize> {
     None
 }
 
-/// The type path `X` of `X::call(..)` or `X::inline_call(..)` at the start of `tokens`. Options of the call can follow
-/// (`X::call(..).deadline(..)`): the call keeps its definition.
+/// The type path `X` of a call of `X` at the start of `tokens`: `X::call(..)`, `X::step_call(..)`, `X::inline_call(..)`,
+/// `X::node_call(..)` or `X::child_call(..)`. Options of the call can follow (`X::step_call(..).deadline(..)`): the call keeps its definition.
 fn call_type_path(tokens: &[TokenTree]) -> Option<TokenStream> {
-    type_path_of(tokens, &["call", "inline_call"])
+    type_path_of(tokens, &CALL_FUNCTIONS)
 }
+
+/// The functions of a definition that make a call of it.
+const CALL_FUNCTIONS: [&str; 5] = [
+    "call",
+    "step_call",
+    "inline_call",
+    "node_call",
+    "child_call",
+];
 
 /// What a call writes as `among`, the definitions that it can start.
 enum Among {
@@ -532,7 +541,8 @@ pub(crate) struct SegmentTarget {
     pub(crate) span: Span,
 }
 
-/// A step, child or node call whose argument names no target: it is not `X::call(..)` or a name bound to it.
+/// A step, child or node call whose argument names no target: it is no call of a definition `X` (`X::step_call(..)`,
+/// `X::node_call(..)`) and no name bound to one.
 #[derive(Debug, Clone)]
 pub(crate) struct UnnamedCall {
     pub(crate) method: String,
@@ -557,12 +567,12 @@ pub(crate) struct BodyScan {
     pub(crate) findings: Vec<Finding>,
     /// Each patch that `patch_applies` names as a constant path or `Patch::new("..")`.
     pub(crate) patches: Vec<TokenStream>,
-    /// The type path of each task or database step that a step method or a node method names as `X::call(..)` or
-    /// `X::inline_call(..)`.
+    /// The type path of each task or database step that a step method or a node method names as `X::step_call(..)`,
+    /// `X::inline_call(..)` or `X::node_call(..)`.
     pub(crate) task_targets: Vec<TokenStream>,
     /// The type paths of `task_targets` that the body runs as inline steps.
     pub(crate) inline_targets: Vec<TokenStream>,
-    /// The type path of each child workflow that `run_child`, `start_child` or a node method names as `X::call(..)`.
+    /// The type path of each child workflow that `run_child`, `start_child` or a node method names as `X::child_call(..)`.
     pub(crate) child_targets: Vec<TokenStream>,
     /// The type path of each task that a send method of the context names as `X::call(..)`. Another argument gives no
     /// fact: a send makes no wait edge, so the check asks for no declaration of it.
@@ -1120,7 +1130,7 @@ impl Scanner<'_> {
         }
     }
 
-    /// `let name = X::call(..)` gives `name` the call of `X`, so a later `ctx.run_step(name)` names `X`. Any other value
+    /// `let name = X::step_call(..)` gives `name` the call of `X`, so a later `ctx.run_step(name)` names `X`. Any other value
     /// takes the call from the name. Answers the index to go on from: the `=`, or the pattern of another form of `let`.
     fn read_let(&mut self, tokens: &[TokenTree], at: usize) -> usize {
         let is_mutable = ident_text(tokens.get(at + 1)).is_some_and(|word| word == "mut");
@@ -1140,7 +1150,7 @@ impl Scanner<'_> {
         equals_at
     }
 
-    /// `let name = <a value with X::call>;` or `let name = Vec::new();` gives `name` a list of calls. Any other value
+    /// `let name = <a value with X::step_call>;` or `let name = Vec::new();` gives `name` a list of calls. Any other value
     /// takes the list from the name.
     fn read_let_list(&mut self, name: &str, value: &[TokenTree]) {
         let end = value
@@ -1198,8 +1208,9 @@ impl Scanner<'_> {
         paths
     }
 
-    /// The type path `X` of each `X::call` in `tokens`, at any depth, and of each name that holds a call or a list of
-    /// calls. A list writes a call as an element (`vec![X::call(1)]`) or as the function of an iterator (`.map(X::call)`).
+    /// The type path `X` of each `X::step_call` in `tokens`, at any depth, and of each name that holds a call or a list of
+    /// calls. A list writes a call as an element (`vec![X::step_call(1)]`) or as the function of an iterator
+    /// (`.map(X::step_call)`).
     fn call_type_paths_in(&self, tokens: &[TokenTree]) -> Vec<TokenStream> {
         let mut paths = Vec::new();
         let mut pending = vec![tokens.to_vec()];
@@ -1216,7 +1227,7 @@ impl Scanner<'_> {
                 let is_member =
                     is_punct(at.checked_sub(1).and_then(|before| level.get(before)), '.');
                 if let [.., owner, function] = segments.as_slice() {
-                    if function == "call" && starts_uppercase(owner) {
+                    if function == "step_call" && starts_uppercase(owner) {
                         add_path(&mut paths, level[at..end - 3].iter().cloned().collect());
                     }
                 } else if !is_member {
@@ -1258,7 +1269,8 @@ impl Scanner<'_> {
         self.scan.task_targets.extend(paths);
     }
 
-    /// The type path of the call that a value is: `X::call(..)`, or a name that holds one.
+    /// The type path of the call that a value is: a call of `X` by one of `CALL_FUNCTIONS` (`X::node_call(..)`,
+    /// `X::child_call(..)`), or a name that holds one.
     fn call_type_path_of(&self, value: &[TokenTree]) -> Option<TokenStream> {
         call_type_path(value).or_else(|| {
             let name = name_of_value(value)?;
@@ -1267,8 +1279,8 @@ impl Scanner<'_> {
         })
     }
 
-    /// The argument of a step method or a node method that names its target: `X::call(..)`, `X::inline_call(..)` or a name
-    /// that holds one, and each `X::definition()` of its `.among([..])`, gives a fact `X`: a task target for a step and for a task node (an inline step also gives an inline
+    /// The argument of a step method or a node method that names its target: `X::step_call(..)`, `X::inline_call(..)`,
+    /// `X::node_call(..)`, `X::child_call(..)` or a name that holds one, and each `X::definition()` of its `.among([..])`, gives a fact `X`: a task target for a step and for a task node (an inline step also gives an inline
     /// target), and a child target for a child call and for a child node (with or without end hooks). Any other argument
     /// is an unnamed call of `method` at `span`.
     fn read_step_target(
@@ -1825,7 +1837,7 @@ mod tests {
     fn a_step_target_is_a_fact_only_as_the_call_of_a_step_method() {
         let found = scan(
             ImplKind::DurableFunction,
-            "{ ctx.run_step(Charge::call(i)).await; ctx.start_child(Settle::call(i)).await; other.run(Charge::call(i)); let x = Foo::call(1); ctx.run_step(helper::call(i)); }",
+            "{ ctx.run_step(Charge::step_call(i)).await; ctx.start_child(Settle::child_call(i)).await; other.run(Charge::call(i)); let x = Foo::call(1); ctx.run_step(helper::step_call(i)); }",
         );
         let tasks: Vec<String> = found.task_targets.iter().map(ToString::to_string).collect();
         let children: Vec<String> = found
@@ -1861,7 +1873,7 @@ mod tests {
     fn an_inline_step_is_a_task_target_and_an_inline_target() {
         let found = scan(
             ImplKind::DurableFunction,
-            "{ ctx.run_step(Charge::call(i)).await; ctx.run_inline_step(Quote::inline_call(i)).await; let fee = Fee::inline_call(i); ctx.run_inline_step(fee).await; ctx.run_inline_step_with_end_hooks(Tax::inline_call(i), []).await; ctx.run_inline_step(pick(i)).await; }",
+            "{ ctx.run_step(Charge::step_call(i)).await; ctx.run_inline_step(Quote::inline_call(i)).await; let fee = Fee::inline_call(i); ctx.run_inline_step(fee).await; ctx.run_inline_step_with_end_hooks(Tax::inline_call(i), []).await; ctx.run_inline_step(pick(i)).await; }",
         );
         let text = |targets: &[TokenStream]| -> Vec<String> {
             targets.iter().map(ToString::to_string).collect()
@@ -1875,7 +1887,7 @@ mod tests {
     fn a_name_bound_to_a_call_names_its_target_and_another_argument_is_an_unresolved_site() {
         let found = scan(
             ImplKind::DurableFunction,
-            "{ let first = Charge::call(i); let mut second = Settle::call(i); ctx.run_step(first).await; ctx.run_child(second).await; ctx.run_step(make()).await; ctx.start_child(pick(i)).await; }",
+            "{ let first = Charge::step_call(i); let mut second = Settle::child_call(i); ctx.run_step(first).await; ctx.run_child(second).await; ctx.run_step(make()).await; ctx.start_child(pick(i)).await; }",
         );
         let tasks: Vec<String> = found.task_targets.iter().map(ToString::to_string).collect();
         let children: Vec<String> = found
@@ -1893,7 +1905,7 @@ mod tests {
     fn a_name_bound_to_a_call_names_its_target_beside_end_hooks_too() {
         let found = scan(
             ImplKind::DurableFunction,
-            "{ let first = Charge::call(i); let second = Settle::call(i); ctx.run_step_with_end_hooks(first, [hook]).await; ctx.start_child_with_end_hooks(second, hooks).await; ctx.run_step_with_end_hooks(pick.call, hooks).await; }",
+            "{ let first = Charge::step_call(i); let second = Settle::child_call(i); ctx.run_step_with_end_hooks(first, [hook]).await; ctx.start_child_with_end_hooks(second, hooks).await; ctx.run_step_with_end_hooks(pick.call, hooks).await; }",
         );
         let tasks: Vec<String> = found.task_targets.iter().map(ToString::to_string).collect();
         let children: Vec<String> = found
@@ -1911,53 +1923,53 @@ mod tests {
     fn a_list_of_calls_names_the_task_of_its_calls() {
         for (body, tasks, unresolved) in [
             (
-                "{ let p = ctx.start_steps(vec![Charge::call(1), Charge::call(2)]).await; }",
+                "{ let p = ctx.start_steps(vec![Charge::step_call(1), Charge::step_call(2)]).await; }",
                 vec!["Charge"],
                 0,
             ),
             (
-                "{ let p = ctx.start_steps(ids.into_iter().map(Charge::call).collect()).await; }",
+                "{ let p = ctx.start_steps(ids.into_iter().map(Charge::step_call).collect()).await; }",
                 vec!["Charge"],
                 0,
             ),
             (
-                "{ let p = ctx.start_steps(ids.iter().map(|id| steps::Charge::call(*id).priority(3)).collect()).await; }",
+                "{ let p = ctx.start_steps(ids.iter().map(|id| steps::Charge::step_call(*id).priority(3)).collect()).await; }",
                 vec!["steps :: Charge"],
                 0,
             ),
             (
-                "{ let p = ctx.start_steps_with_end_hooks(vec![(Charge::call(1), vec![hook])]).await; }",
+                "{ let p = ctx.start_steps_with_end_hooks(vec![(Charge::step_call(1), vec![hook])]).await; }",
                 vec!["Charge"],
                 0,
             ),
             ("{ let p = ctx.start_steps(calls).await; }", vec![], 1),
             (
-                "{ let calls = vec![Charge::call(1)]; let p = ctx.start_steps(calls).await; }",
+                "{ let calls = vec![Charge::step_call(1)]; let p = ctx.start_steps(calls).await; }",
                 vec!["Charge"],
                 0,
             ),
             (
-                "{ let calls: Vec<TaskCall<i64, i64, Never>> = ids.iter().map(Charge::call).collect(); ctx.start_steps(calls).await; }",
+                "{ let calls: Vec<StepCall<i64, i64, Never>> = ids.iter().map(Charge::step_call).collect(); ctx.start_steps(calls).await; }",
                 vec!["Charge"],
                 0,
             ),
             (
-                "{ let mut calls = Vec::new(); for id in ids { calls.push(Charge::call(id)); } ctx.start_steps(calls).await; }",
+                "{ let mut calls = Vec::new(); for id in ids { calls.push(Charge::step_call(id)); } ctx.start_steps(calls).await; }",
                 vec!["Charge"],
                 0,
             ),
             (
-                "{ let late = Charge::call(9); let mut calls = vec![]; calls.push(late); ctx.start_steps(calls).await; }",
+                "{ let late = Charge::step_call(9); let mut calls = vec![]; calls.push(late); ctx.start_steps(calls).await; }",
                 vec!["Charge"],
                 0,
             ),
             (
-                "{ let calls = if b { vec![Charge::call(1)] } else { vec![Refund::call(1)] }; ctx.start_steps(calls).await; }",
+                "{ let calls = if b { vec![Charge::step_call(1)] } else { vec![Refund::step_call(1)] }; ctx.start_steps(calls).await; }",
                 vec!["Refund", "Charge"],
                 0,
             ),
             (
-                "{ let calls = vec![Charge::call(1)]; match k { K::A => ctx.start_steps(calls).await, K::B => ctx.start_steps(calls).await } }",
+                "{ let calls = vec![Charge::step_call(1)]; match k { K::A => ctx.start_steps(calls).await, K::B => ctx.start_steps(calls).await } }",
                 vec!["Charge", "Charge"],
                 0,
             ),
@@ -1973,10 +1985,10 @@ mod tests {
         for body in [
             "{ let calls = Vec::new(); ctx.start_steps(calls).await; }",
             "{ let calls = pick(i); ctx.start_steps(calls).await; }",
-            "{ let calls = vec![Charge::call(1)]; let calls = pick(i); ctx.start_steps(calls).await; }",
-            "{ let mut calls = vec![Charge::call(1)]; calls = pick(i); ctx.start_steps(calls).await; }",
-            "{ let mut calls = vec![Charge::call(1)]; calls.push(pick(i)); ctx.start_steps(calls).await; }",
-            "{ let calls = vec![Charge::call(1)]; for calls in batches { ctx.start_steps(calls).await; } }",
+            "{ let calls = vec![Charge::step_call(1)]; let calls = pick(i); ctx.start_steps(calls).await; }",
+            "{ let mut calls = vec![Charge::step_call(1)]; calls = pick(i); ctx.start_steps(calls).await; }",
+            "{ let mut calls = vec![Charge::step_call(1)]; calls.push(pick(i)); ctx.start_steps(calls).await; }",
+            "{ let calls = vec![Charge::step_call(1)]; for calls in batches { ctx.start_steps(calls).await; } }",
         ] {
             let (tasks, children, unresolved) = targets(body);
             assert!(tasks.is_empty() && children.is_empty(), "{body}: {tasks:?}");
@@ -1997,7 +2009,7 @@ mod tests {
                 2,
             ),
             (
-                "{ let ran = ctx.run_step(Charge::call(i)).await?; ctx.publish(PRICE, 1).await?; other.state(); }",
+                "{ let ran = ctx.run_step(Charge::step_call(i)).await?; ctx.publish(PRICE, 1).await?; other.state(); }",
                 0,
             ),
         ] {
@@ -2023,11 +2035,11 @@ mod tests {
     fn a_wait_first_reads_its_members_and_its_arms_as_code_of_the_body() {
         let found = scan(
             ImplKind::DurableFunction,
-            "{ let paid = Charge::call(input); \
+            "{ let paid = Charge::step_call(input); \
              let first = horsies::wait_first!(ctx, until = DAY, unfinished = Unfinished::Stop, { \
                  ended = ChangeOf::end(&Billing::ref_of(id)) => { ctx.run_step(paid).await? }, \
                  other = ChangeOf::end(&run) => { let at = Utc::now(); ctx.run_step(paid).await? }, \
-                 timeout(reached) => ctx.run_child(Refund::call(input)).await?, \
+                 timeout(reached) => ctx.run_child(Refund::child_call(input)).await?, \
              }); }",
         );
         let text = |types: &[TokenStream]| -> Vec<String> {
@@ -2045,14 +2057,14 @@ mod tests {
     fn the_name_of_a_member_is_no_assignment_and_holds_no_call_in_its_arm() {
         let found = scan(
             ImplKind::DurableFunction,
-            "{ let charge = Charge::call(input); ctx.run_step(charge).await?; \
+            "{ let charge = Charge::step_call(input); ctx.run_step(charge).await?; \
              wait_first!(ctx, until = DAY, { charge = step => {}, other = two => {}, timeout => {} }); }",
         );
         assert_eq!(found.task_targets.len(), 1);
         assert!(found.unnamed_calls.is_empty());
         let in_the_arm = scan(
             ImplKind::DurableFunction,
-            "{ let charge = Charge::call(input); \
+            "{ let charge = Charge::step_call(input); \
              wait_first!(ctx, until = DAY, { charge = step => { ctx.run_step(charge).await? }, other = two => {}, timeout => {} }); }",
         );
         assert!(in_the_arm.task_targets.is_empty());
@@ -2109,17 +2121,17 @@ mod tests {
     #[test]
     fn a_name_that_can_hold_another_call_is_an_unresolved_site() {
         for body in [
-            "{ let call = Charge::call(i); let call = pick(i); ctx.run_step(call).await; }",
-            "{ let call = Charge::call(i); let (call, rest) = pair; ctx.run_step(call).await; }",
-            "{ let call = Charge::call(i); let call: AnyCall = pick(i); ctx.run_step(call).await; }",
-            "{ let mut call = Charge::call(i); if b { call = Refund::call(i); } ctx.run_step(call).await; }",
-            "{ let mut call = Charge::call(i); loop { ctx.run_step(call).await; call = Refund::call(i); } }",
-            "{ let call = Charge::call(i); for call in calls { ctx.run_step(call).await; } }",
-            "{ let call = Charge::call(i); for (call, at) in calls { ctx.run_step(call).await; } }",
-            "{ let call = Charge::call(i); if let Some(call) = next { ctx.run_step(call).await; } }",
-            "{ let call = Charge::call(i); match next { Some(call) => ctx.run_step(call).await, None => none } }",
-            "{ let call = Charge::call(i); match next { Next { call, .. } => ctx.run_step(call).await } }",
-            "{ let call = Charge::call(i); pick(|call| ctx.run_step(call)).await; }",
+            "{ let call = Charge::step_call(i); let call = pick(i); ctx.run_step(call).await; }",
+            "{ let call = Charge::step_call(i); let (call, rest) = pair; ctx.run_step(call).await; }",
+            "{ let call = Charge::step_call(i); let call: AnyCall = pick(i); ctx.run_step(call).await; }",
+            "{ let mut call = Charge::step_call(i); if b { call = Refund::step_call(i); } ctx.run_step(call).await; }",
+            "{ let mut call = Charge::step_call(i); loop { ctx.run_step(call).await; call = Refund::step_call(i); } }",
+            "{ let call = Charge::step_call(i); for call in calls { ctx.run_step(call).await; } }",
+            "{ let call = Charge::step_call(i); for (call, at) in calls { ctx.run_step(call).await; } }",
+            "{ let call = Charge::step_call(i); if let Some(call) = next { ctx.run_step(call).await; } }",
+            "{ let call = Charge::step_call(i); match next { Some(call) => ctx.run_step(call).await, None => none } }",
+            "{ let call = Charge::step_call(i); match next { Next { call, .. } => ctx.run_step(call).await } }",
+            "{ let call = Charge::step_call(i); pick(|call| ctx.run_step(call)).await; }",
         ] {
             let (tasks, children, unresolved) = targets(body);
             assert!(tasks.is_empty() && children.is_empty(), "{body}: {tasks:?}");
@@ -2130,17 +2142,17 @@ mod tests {
     #[test]
     fn a_name_that_is_bound_again_to_a_call_names_the_call_that_it_holds_at_the_step() {
         let (tasks, _children, unresolved) = targets(
-            "{ let call = Charge::call(i); ctx.run_step(call).await; let call = Refund::call(i); ctx.run_step(call).await; }",
+            "{ let call = Charge::step_call(i); ctx.run_step(call).await; let call = Refund::step_call(i); ctx.run_step(call).await; }",
         );
         assert_eq!(tasks, ["Charge", "Refund"]);
         assert_eq!(unresolved, 0);
         let (tasks, _children, unresolved) = targets(
-            "{ let call = Charge::call(i); if b { let call = Refund::call(i); ctx.run_step(call).await; } ctx.run_step(call).await; }",
+            "{ let call = Charge::step_call(i); if b { let call = Refund::step_call(i); ctx.run_step(call).await; } ctx.run_step(call).await; }",
         );
         assert_eq!(tasks, ["Refund", "Charge"]);
         assert_eq!(unresolved, 0);
         let (tasks, _children, unresolved) = targets(
-            "{ let call = Charge::call(i); match kind { Kind::A => ctx.run_step(call).await, Kind::B => ctx.start_step(call).await } }",
+            "{ let call = Charge::step_call(i); match kind { Kind::A => ctx.run_step(call).await, Kind::B => ctx.start_step(call).await } }",
         );
         assert_eq!(tasks, ["Charge", "Charge"]);
         assert_eq!(unresolved, 0);
@@ -2149,7 +2161,7 @@ mod tests {
     #[test]
     fn the_options_of_a_call_keep_its_target() {
         let (tasks, children, unresolved) = targets(
-            "{ let call = Charge::call(i).delay(d); let call = call.deadline(d); ctx.run_step(call).await; let mut child = Settle::call(i); if b { child = child.deadline(d); } ctx.run_child(child.retention(r)).await; let other = child; }",
+            "{ let call = Charge::step_call(i).priority(3); let call = call.deadline(d); ctx.run_step(call).await; let mut child = Settle::child_call(i); if b { child = child.deadline(d); } ctx.run_child(child.priority(3)).await; let other = child; }",
         );
         assert_eq!(tasks, ["Charge"]);
         assert_eq!(children, ["Settle"]);
@@ -2204,7 +2216,7 @@ mod tests {
     fn a_node_target_is_the_call_in_the_second_argument_of_a_builder_method() {
         let found = scan(
             ImplKind::Graph,
-            "{ let a = ctx.task(\"a\", Fetch::call(i)); let sum = Total::call(i); let b = if x { ctx.task(format!(\"b{}\", 1), sum) } else { ctx.task_after(\"b\", sum, AllOf::new()) }; ctx.child_after_with_end_hooks(\"c\", Settle::call(i).retention(r), join, hooks); ctx.sleep(\"d\", pick(i)); other.task(\"e\", pick(i)); }",
+            "{ let a = ctx.task(\"a\", Fetch::node_call(i)); let sum = Total::node_call(i); let b = if x { ctx.task(format!(\"b{}\", 1), sum) } else { ctx.task_after(\"b\", sum, AllOf::new()) }; ctx.child_after_with_end_hooks(\"c\", Settle::child_call(i).priority(3), join, hooks); ctx.sleep(\"d\", pick(i)); other.task(\"e\", pick(i)); }",
         );
         let text = |targets: &[TokenStream]| -> Vec<String> {
             targets.iter().map(ToString::to_string).collect()
@@ -2255,7 +2267,7 @@ mod tests {
     fn the_body_function_of_each_form_is_denied_unused_must_use() {
         let attribute = "# [deny (unused_must_use)]";
         let durable = expanded(
-            "impl DurableFunction for Pay { const NAME: &'static str = \"pay\"; async fn run(ctx: WorkflowContext, value: In) -> Out { ctx.run_step(Charge::call(value)).await; } }",
+            "impl DurableFunction for Pay { const NAME: &'static str = \"pay\"; async fn run(ctx: WorkflowContext, value: In) -> Out { ctx.run_step(Charge::step_call(value)).await; } }",
         );
         assert!(
             durable.contains(&format!("{attribute} async fn run")),

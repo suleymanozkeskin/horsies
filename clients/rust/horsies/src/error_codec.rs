@@ -453,7 +453,7 @@ macro_rules! end_arm_to_wire {
     };
     (FailedOutcomeReturned, $v:expr) => {
         $crate::error_codec::EndWire::FailedOutcomeReturned {
-            cause: $v.cause.clone(),
+            cause: $crate::reasons::ReturnedOutcome::clone(&$v.cause),
             detail: $v.detail.clone(),
             ended_at: $v.ended_at,
         }
@@ -515,7 +515,7 @@ macro_rules! end_arm_from_wire {
         } = $w
         {
             return Ok($set::FailedOutcomeReturned(FailedOutcomeReturned {
-                cause,
+                cause: Box::new(cause),
                 ended_at,
                 subject: $crate::error_codec::wire_subject(),
                 detail,
@@ -2380,7 +2380,7 @@ mod tests {
             crate::outcomes::NodeOutcome::NotCompleted(NotCompleted {
                 reason: NodeEndReason::FailedOutcomeReturned(returned),
             }) => assert_eq!(
-                returned.cause,
+                *returned.cause,
                 ReturnedOutcome::FailedOutcome(FailedOutcome {
                     code: ReasonCode::UnhandledException,
                     detail: None,

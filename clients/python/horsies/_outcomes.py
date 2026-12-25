@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Callable, Never, cast, final
+from typing import TYPE_CHECKING, Any, Callable, Never, Self, cast, final
 
 from horsies._outcome_support import FailedOutcomeKind, MaybeOutcomeKind, discard_outcome
 from horsies._reasons import HorsiesDefect
@@ -12,7 +12,7 @@ from horsies._reasons import HorsiesDefect
 
 if TYPE_CHECKING:
     from datetime import datetime
-    from typing import LiteralString, Never, final
+    from typing import LiteralString, Never, Self, final
     from uuid import UUID
     from ._app import ConfigProblem, ReplayQuarantineGroup, ReplayReport, ShortSample
     from ._codes import ChildEndCancel, ChildEndDeadline, ChildEndFailure, CommandDeploy, CommandInvalid, VersionMoveDeploy, VersionMoveInvalid, VersionMoveTransient, CommandRequestEndDeploy, CommandRequestEndInvalid, CommandRequestEndTransient, CommandTransient, FeedReadDeploy, FeedReadInvalid, FeedReadTransient, FeedRegisterDeploy, FeedRegisterInvalid, FeedRegisterTransient, FeedUnregisterDeploy, FeedUnregisterInvalid, FeedUnregisterTransient, LimitSetMaxOpenDeploy, LimitSetMaxOpenInvalid, LimitSetMaxOpenTransient, LimitRunsReadDeploy, LimitRunsReadInvalid, LimitRunsReadTransient, LimitReadDeploy, LimitReadInvalid, LimitReadTransient, ListRunsDeploy, ListRunsInvalid, ListRunsTransient, NodeEndCancel, NodeEndDeadline, NodeEndFailure, WorkerDrainDeploy, WorkerDrainInvalid, WorkerDrainTransient, OpsReadDeploy, OpsReadTransient, OpsRegisteredWorkflowDeploy, OpsRegisteredWorkflowInvalid, OpsRegisteredWorkflowTransient, OutboxInstallDeploy, OutboxInstallInvalid, OutboxInstallTransient, ParseHeldCallInvalid, ParseInvalid, QueueCommandDeploy, QueueCommandInvalid, QueueCommandTransient, QueueReadDeploy, QueueReadInvalid, QueueReadTransient, ReadByIdDeploy, ReadByIdTransient, EndHooksReadDeploy, EndHooksReadInvalid, EndHooksReadTransient, ReadPagesDeploy, ReadPagesInvalid, ReadPagesTransient, PublishedReadDeploy, PublishedReadInvalid, PublishedReadTransient, StateReadDeploy, StateReadInvalid, StateReadTransient, DurableStepReadDeploy, GraphStepReadDeploy, DurableStepReadInvalid, GraphStepReadInvalid, DurableStepReadTransient, GraphStepReadTransient, InputReadDeploy, InputReadInvalid, InputReadTransient, RecordedCommandInvalid, RecordedVersionMoveInvalid, RecordedPublishedReadInvalid, RecordedReadInvalid, RecordedRequestEndInvalid, RecordedSendInvalid, RecordedKeyedSendInvalid, RecordedSignalInvalid, RecordedSignalOrStartInvalid, RepeatTaskRerunDeploy, RepeatWorkflowRerunDeploy, RepeatBatchSendDeploy, RepeatBatchSendInvalid, RepeatSendDeploy, RepeatSendInvalid, RepeatSignalDeploy, RepeatSignalInvalid, RepeatBatchStartDeploy, RepeatBatchStartInvalid, RepeatStartDeploy, RepeatStartInvalid, ReplayTestDeploy, ReplayTestInvalid, ReplayTestTransient, TaskRerunDeploy, TaskRerunInvalid, KeyedTaskRerunDeploy, KeyedTaskRerunInvalid, KeyedTaskRerunTransient, TaskRerunTransient, WorkflowRerunDeploy, WorkflowRerunInvalid, KeyedWorkflowRerunDeploy, KeyedWorkflowRerunInvalid, KeyedWorkflowRerunTransient, WorkflowRerunTransient, RunForKeyDeploy, RunForKeyInvalid, RunForKeyTransient, ScheduleChangeDeploy, ScheduleChangeInvalid, ScheduleChangeTransient, SchedulePauseDeploy, SchedulePauseInvalid, SchedulePauseTransient, ScheduleCreateDeploy, ScheduleCreateInvalid, ScheduleCreateTransient, ScheduleFireDeploy, ScheduleFireInvalid, ScheduleFireTransient, ScheduleFiresDeploy, ScheduleFiresInvalid, ScheduleFiresTransient, ScheduleReadDeploy, ScheduleReadInvalid, ScheduleReadTransient, BatchSendDeploy, BatchSendInvalid, KeyedBatchSendDeploy, KeyedBatchSendInvalid, KeyedBatchSendTransient, BatchSendTransient, SendDeploy, SendInvalid, KeyedSendDeploy, KeyedSendInvalid, KeyedSendTransient, SendTransient, SignalDeploy, SignalInvalid, SignalOrStartDeploy, SignalOrStartInvalid, SignalOrStartTransient, SignalTransient, BatchStartDeploy, BatchStartInvalid, KeyedBatchStartDeploy, KeyedBatchStartInvalid, KeyedBatchStartTransient, BatchStartTransient, StartDeploy, StartInvalid, KeyedStartDeploy, KeyedStartInvalid, KeyedStartTransient, StartTransient, StepEndCancel, StepEndDeadline, StepEndFailure, TaskRunEndCancel, TaskRunEndDeadline, TaskRunEndFailure, TokenChangeWaitDeploy, TokenChangeWaitInvalid, TokenChangeWaitTransient, ChangeWaitDeploy, ChangeWaitInvalid, ChangeWaitTransient, OutputWaitDeploy, OutputWaitInvalid, OutputWaitTransient, TokenPublishedWaitDeploy, TokenPublishedWaitInvalid, TokenPublishedWaitTransient, PublishedWaitDeploy, PublishedWaitInvalid, PublishedWaitTransient, ReplyWaitDeploy, ReplyWaitInvalid, ReplyWaitTransient, RunWaitDeploy, RunWaitInvalid, RunWaitTransient, WorkflowRunEndCancel, WorkflowRunEndDeadline, WorkflowRunEndFailure
@@ -843,6 +843,9 @@ class Completed[T = object]:
     value: T
     def __init__(self, value: T) -> None:
         object.__setattr__(self, 'value', value)
+    def passed_up(self) -> Self:
+        """This outcome itself. See `NotCompleted.passed_up`."""
+        return self
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
@@ -853,6 +856,14 @@ class NotCompleted[R: RunEndReason = RunEndReason](metaclass=FailedOutcomeKind):
     reason: R
     def __init__(self, reason: R) -> None:
         object.__setattr__(self, 'reason', reason)
+    def passed_up(self) -> Self:
+        """This outcome itself, for the body to return. Each member of the outcome of a step or a child has `passed_up`:
+        `Completed` and `NotCompleted` stay as they are, and a declared error `error` becomes `Err(error)`. So a durable
+        body passes every failure up with one `case failure: return failure`. The call is not a look at the outcome, and
+        neither is a `case Err(...)` on what it gives: handle a failure on the outcome itself. A failure that the body does
+        not return and never looks at ends the run with `UNHANDLED_FAILED_OUTCOME`.
+        """
+        return self
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True)

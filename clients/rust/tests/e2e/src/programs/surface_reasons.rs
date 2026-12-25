@@ -398,7 +398,7 @@ async fn run_step_with_ghost_hook(
     value: Label,
 ) -> StepOutcome<Done, NoError> {
     let hook = EndHook::task(SrGhostHook::definition(), None);
-    ctx.run_step_with_end_hooks(SrEcho::call(value), vec![hook])
+    ctx.run_step_with_end_hooks(SrEcho::step_call(value), vec![hook])
         .await
 }
 
@@ -751,7 +751,7 @@ impl DurableFunction for Keyed {
 
     async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
         let done = ctx
-            .run_step(SrGated::call(Label {
+            .run_step(SrGated::step_call(Label {
                 label: format!("{}:step", value.label),
             }))
             .await?;
@@ -795,7 +795,7 @@ impl DurableFunction for SrParent {
 
     async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
         let done = ctx
-            .run_child(SrChild::call(Label {
+            .run_child(SrChild::child_call(Label {
                 label: format!("{}:child", value.label),
             }))
             .await?;
@@ -840,7 +840,7 @@ impl DurableFunction for SrReturnFailed {
     }
 
     async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
-        let done = ctx.run_step(SrRaiseTask::call(value)).await?;
+        let done = ctx.run_step(SrRaiseTask::step_call(value)).await?;
         Ok(done)
     }
 }
@@ -862,7 +862,7 @@ impl DurableFunction for SrReturnNested {
 
     async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
         let done = ctx
-            .run_child(SrReturnFailed::call(Label {
+            .run_child(SrReturnFailed::child_call(Label {
                 label: format!("{}:inner", value.label),
             }))
             .await?;
@@ -890,7 +890,7 @@ impl Graph for SrGraph {
     }
 
     fn build(g: &mut GraphBuilder, value: Label) -> GraphEnd<Done> {
-        let node = g.task("echo", SrEcho::call(value));
+        let node = g.task("echo", SrEcho::node_call(value));
         g.end(&node, AllOf::new().completed(&node))
     }
 }

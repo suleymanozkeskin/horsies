@@ -49,14 +49,14 @@ impl Graph for NightlyReconcile {
                     tenant_id: input.tenant_id.clone(),
                     account_id: account_id.clone(),
                 };
-                g.task(format!("verify_{i}"), VerifyLedgerRow::call(row))
+                g.task(format!("verify_{i}"), VerifyLedgerRow::node_call(row))
             })
             .collect();
         let at_least = (checks.len() * QUORUM_PERCENT / 100).max(1);
         let quorum = g.join("quorum", QuorumOf::new(at_least).all_completed(&checks));
         // The finalizer gets the outcome of every account node, so it waits for every node to end,
         // with any outcome.
-        let finalize = FinalizeReconciliation::call(FinalizeReconcileInput {
+        let finalize = FinalizeReconciliation::node_call(FinalizeReconcileInput {
             tenant_id: input.tenant_id.clone(),
             outcomes: outcomes_of(&checks),
         });

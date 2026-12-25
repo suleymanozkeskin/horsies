@@ -412,6 +412,7 @@ pub async fn wait_for_charge(app: &Client, run: &TaskRunRef<ChargeInput, Receipt
 
 - A declared error of the task comes back as itself in `WaitError::Failed`, not wrapped. The compiler checks the match.
 - `wait` reads the end of the run. `Duration::ZERO` reads the current answer once.
+- A `max_wait` can be the time left until a deadline (`deadline.saturating_duration_since(Instant::now())`): the client rounds a part below one microsecond up. A length that horsies stores (a timeout, a delay, a key window) is a whole number of microseconds, else the call is refused with `DURATION_NOT_WHOLE_MICROSECONDS`.
 - `WaitAnswer::StillOpen` means `max_wait` passed. It is not a failure.
 - `?` passes a failure on: `WaitError` implements `std::error::Error`.
 - Do not wait inside a task body. `attempt.app()` has no waits.

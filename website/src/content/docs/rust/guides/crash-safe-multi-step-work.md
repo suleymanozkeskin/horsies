@@ -96,12 +96,12 @@ impl DurableFunction for Checkout {
     }
 
     async fn run(ctx: WorkflowContext, input: Order) -> Result<Receipt, RunStop<PaymentError>> {
-        let receipt = match ctx.run_step(ChargeCard::call(input)).await {
+        let receipt = match ctx.run_step(ChargeCard::step_call(input)).await {
             Ok(receipt) => receipt,
             Err(horsies::StepError::Failed(error)) => return Err(error.into()),
             Err(horsies::StepError::NotCompleted(failure)) => return Err(failure.into()),
         };
-        let _ = ctx.run_step(EmailReceipt::call(receipt.clone())).await?;
+        let _ = ctx.run_step(EmailReceipt::step_call(receipt.clone())).await?;
         ctx.sleep(Duration::from_secs(60)).await;
         Ok(receipt)
     }

@@ -1,82 +1,70 @@
-//! Calls of the async client, its caller transaction, its sub-surfaces and its configuration.
+//! Calls of the async client: its configuration, writes, repairs, reruns, signals, caller transactions, waits, reads,
+//! commands and sub-surfaces. Each outcome and each reason set is matched with no wildcard, so a new variant fails this
+//! crate.
 
 use std::time::Duration;
 
-use horsies::NoError;
-
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
-use horsies::{
-    AppDatabase, AttemptFailureCode, BatchError, BatchItem, HeldAnswer, CallAnswerError,
-    CallApplyRefusal, CancelScope, Cap, ChangeWaitError, CheckProblemCode, ChildProcessStart,
-    Client, Cluster, CodecContext, CommandError, Config, Database, DatabaseStepTask, DeployCode,
-    DrainError, DurableFunction, EndHooks, FeedError, FeedRead, FeedReadError, FeedStart, Fire,
-    FireRefusalCode, Graph, IncidentSuspects, InfrastructureRefusal, InvalidConfig,
-    IsolatedProcesses, KeyedSendError, KeyedTaskRerunError, KeyedWorkflowRerunError, LimitKey,
-    LimitRole, LiveCheck, LogFormat, NodeOutcome, Once, OperatorCommandError, OutputPosition,
-    OutputRead, OutputWaitError, PageRequest, QuarantineId, QuarantineReason, ReadRefusal, Refusal,
-    RefusalCode, RelayWake, RepeatRefusal, ReplayCouldNotTestReason, ReplyWaitError,
-    ReplyWaitRefusal, Retention, RetryCondition, RunEndKind, RunFilter, RunningSteps,
-    ScheduleChangeError, ScheduleCreateError, ScheduleFireError, SchedulePattern,
-    SchedulePauseError, ScheduleReadError, Scheduler, SendError, ServiceRefusal,
-    SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses, SignalError,
-    SignalOrStartError, StateChangeCause, StateWaitError, StepOutcome, StepReadError,
-    StepsReadError, Task, TaskRerunError, TaskRunEndCause, TaskRunRef, TaskRunStateCode,
-    TaskTransactionRerunError, TaskWaitError, Telemetry, TransactionBatchError,
-    TransactionCallError, ValueCodec, ValueReadError, Worker, WorkerId, WorkflowPolicy,
-    WorkflowRerunError, WorkflowRunEndCause, WorkflowRunId, WorkflowRunRef, WorkflowRunStateCode,
-    WorkflowTransactionRerunError, WorkflowWaitError,
-};
-use horsies::{CommandApplied, ParentCpu, ReplayStopStep, TelemetryState, WorkerEntry};
+use horsies::sets::*;
+use horsies::*;
 
+use crate::blocking_calls::Reconcile;
 use crate::definition_calls::registry;
 use crate::fixtures::*;
+use crate::{read, read_reason};
 
-/// A value codec of the tests.
-pub struct TestCodec;
+/// A value codec that keeps the bytes as they are.
+pub struct PlainCodec;
 
-impl ValueCodec for TestCodec {
-    fn encode(&self, data: &[u8], context: &CodecContext) -> Vec<u8> {
-        let _ = (context.role, &context.root);
-        data.to_vec()
+impl ValueCodec for PlainCodec {
+    fn encode(&self, data: &[u8], context: &CodecContext) -> Result<Vec<u8>, CodecFailure> {
+        let _known = (context.role, context.root.to_string());
+        Ok(data.to_vec())
     }
-    fn decode(&self, data: &[u8], context: &CodecContext) -> Option<Vec<u8>> {
-        Some(data.to_vec())
+    fn decode(&self, data: &[u8], _context: &CodecContext) -> Result<Decoded, CodecFailure> {
+        match data {
+            [] => Ok(Decoded::KeyDestroyed),
+            [0, ..] => Err(CodecFailure {
+                message: "the text has no key id".to_owned(),
+            }),
+            bytes => Ok(Decoded::Bytes(bytes.to_vec())),
+        }
     }
 }
 
-fn start_child_process() {}
+fn start_child_process() -> Result<(), ChildStartFailure> {
+    Ok(())
+}
 
-/// Every setting of the database, with every default changed once.
+/// Every setting of the database.
 pub fn cluster() -> Cluster {
+    let day = Duration::from_secs(86_400);
     Cluster::new()
         .stored_value_limit_bytes(1 << 20)
-        .repeat_records(Duration::from_secs(86_400))
-        .worker_snapshots(Duration::from_secs(86_400))
-        .incident_records(Duration::from_secs(86_400))
+        .repeat_records(day)
+        .worker_snapshots(day)
+        .incident_records(day)
         .batches_at_once(2)
         .lock_entries_for_other_apps(10)
-        .cluster_cap(Cap::at_most(100))
+        .cluster_cap(Cap::AtMost(100))
 }
 
-/// Every configuration builder, with every default changed once.
-pub fn config(url: &str) -> Config {
-    let shared_async = SharedAsyncProcesses::new(SharedProcessSpec {
+/// A worker with every group of child processes and every setting.
+pub fn worker() -> Worker {
+    let spec = SharedProcessSpec {
         count: 1,
         seats_per_process: 8,
         max_drain_time: Duration::from_secs(10),
-    })
-    .database_step_connections(2)
-    .recycle_after_count(1_000)
-    .recycle_above_memory_bytes(1 << 30);
-    let shared_thread = SharedThreadProcesses::new(SharedProcessSpec {
-        count: 1,
-        seats_per_process: 4,
-        max_drain_time: Duration::from_secs(10),
-    })
-    .database_step_connections(1)
-    .recycle_after_count(100)
-    .recycle_above_memory_bytes(1 << 30);
+    };
+    let shared_async = SharedAsyncProcesses::new(spec.clone())
+        .database_step_connections(2)
+        .recycle_after_count(1_000)
+        .recycle_above_memory_bytes(1 << 30);
+    let shared_thread = SharedThreadProcesses::new(spec)
+        .database_step_connections(1)
+        .recycle_after_count(100)
+        .recycle_above_memory_bytes(1 << 30);
     let isolated = IsolatedProcesses::new(2)
         .recycle_after_count(10)
         .recycle_above_memory_bytes(1 << 30);
@@ -84,7 +72,7 @@ pub fn config(url: &str) -> Config {
         .wake_up_time_limit(Duration::from_secs(30))
         .wake_up_time_slice(Duration::from_secs(5))
         .linger(Duration::from_secs(1));
-    let worker = Worker::new("w")
+    Worker::new("w")
         .shared_async(shared_async)
         .shared_thread(shared_thread)
         .isolated(isolated)
@@ -99,1288 +87,1547 @@ pub fn config(url: &str) -> Config {
         .self_stop_after(Duration::from_secs(20))
         .liveness_margin(Duration::from_secs(5))
         .shutdown_wait_limit(Duration::from_secs(60))
-        .parent_cpu(ParentCpu::OwnCore);
+        .parent_cpu(ParentCpu::OwnCore)
+}
+
+/// Every setting of a client.
+pub fn config(url: &str) -> Config {
     let database = Database::new(url)
         .pool_size(2)
         .acquire_timeout(Duration::from_secs(5))
         .recycle_after(Duration::from_secs(600))
         .tcp_user_timeout(Duration::from_secs(10))
-        .pooler_session_url(url);
+        .pooler_session_url(url)
+        .log_statements(true);
     let telemetry = Telemetry::new()
         .logs(LogFormat::Json)
         .metrics_port(9_100)
         .otlp_trace_endpoint("http://otel:4317");
-    let _defaults = (
-        Cluster::default(),
-        Scheduler::default(),
-        Telemetry::default(),
-    );
+    let orders = AppDatabase::new("orders", url, RelayWake::ListenOnDatabaseUrl).schema("horsies");
+    let billing = AppDatabase::new("billing", url, RelayWake::Poll(Duration::from_secs(1)));
     Config::new(database)
-        .worker(worker)
+        .give_up_after(Duration::from_secs(2))
+        .worker(worker())
         .scheduler(Scheduler::new().check_interval(Duration::from_secs(2)))
-        .app_database(
-            AppDatabase::new("orders", url, RelayWake::ListenOnDatabaseUrl).schema("horsies"),
-        )
+        .app_database(orders)
+        .app_database(billing)
         .telemetry(telemetry)
-        .value_codec(TestCodec)
+        .value_codec(PlainCodec)
         .refuse_sends_and_starts()
 }
 
-pub fn create(url: &str) -> Option<Client> {
-    match Client::create(
-        registry(Order {
-            account: "a".to_string(),
-            cents: 1,
-        }),
-        config(url),
-    ) {
-        Ok(app) => Some(app),
-        Err(InvalidConfig { problems, .. }) => {
-            let _ = problems.first().map(|problem| {
-                (
-                    problem.code.as_text(),
-                    problem.severity,
-                    &problem.subject,
-                    &problem.detail,
-                )
-            });
+pub fn create(order: Order, url: &str) -> Result<Client, InvalidConfig> {
+    let app = Client::create(registry(order), config(url))?;
+    Ok(app.with_give_up_after(Duration::ZERO))
+}
+
+fn once(key: &str) -> Once {
+    Once::keep(key, Duration::from_secs(60))
+}
+
+/// The sends of a client, and the repair of a lost one.
+pub async fn sends(app: &Client, order: Order) {
+    match app.send(Charge::call(order.clone())).await {
+        SendOutcome::Sent(sent) => {
+            let _facts: (TaskRunRef<Order, Receipt, ChargeError>, bool) =
+                (sent.run, sent.already_sent);
+        }
+        SendOutcome::NotSent(reason) => {
+            reasons!(reason, SendReason::{InvalidCall, RunLimitFull, DeployError, TransientError})
+        }
+        SendOutcome::MaybeSent(maybe) => repair_send(app, maybe).await,
+    }
+    match app.send_keyed(Charge::call(order.clone()), once("c")).await {
+        KeyedSendOutcome::Sent(sent) => read(sent.run),
+        KeyedSendOutcome::KeyConflict(conflict) => read(conflict.run),
+        KeyedSendOutcome::NotSent(reason) => {
+            reasons!(reason, KeyedSendReason::{InvalidCall, RunLimitFull, DeployError, TransientError})
+        }
+        KeyedSendOutcome::MaybeSent(maybe) => read((maybe.run, maybe.reason.retry())),
+    }
+    match app.send_batch(vec![Charge::call(order.clone())]).await {
+        BatchSendOutcome::BatchSent(sent) => read(sent.answers),
+        BatchSendOutcome::NotSent(reason) => {
+            reasons!(reason, BatchSendReason::{BatchItemRefused, BatchItemRunLimitFull, InvalidCall, DeployError, TransientError})
+        }
+        BatchSendOutcome::MaybeBatchSent(maybe) => match app.repeat(maybe).await {
+            BatchSendOutcome::BatchSent(sent) => read(sent.answers),
+            BatchSendOutcome::NotSent(reason) => {
+                reasons!(reason, RepeatBatchSendReason::{RepeatRefusedFirstCallNotCommitted, BatchItemRefused, BatchItemRunLimitFull, InvalidCall, DeployError})
+            }
+            BatchSendOutcome::MaybeBatchSent(maybe) => maybe_reason(maybe.reason),
+        },
+    }
+    let items = vec![(Charge::call(order), once("i"))];
+    match app.send_batch_keyed(items).await {
+        BatchSendOutcome::BatchSent(sent) => read(sent.answers),
+        BatchSendOutcome::NotSent(reason) => {
+            reasons!(reason, KeyedBatchSendReason::{BatchItemRefused, BatchItemKeyConflict, BatchItemRunLimitFull, InvalidCall, DeployError, TransientError})
+        }
+        BatchSendOutcome::MaybeBatchSent(maybe) => read(maybe.runs),
+    }
+}
+
+async fn repair_send(app: &Client, maybe: MaybeSent<TaskRunRef<Order, Receipt, ChargeError>>) {
+    let _stored = maybe.to_text();
+    match app.repeat(maybe).await {
+        SendOutcome::Sent(sent) => read(sent.run),
+        SendOutcome::NotSent(reason) => {
+            reasons!(reason, RepeatSendReason::{RepeatRefusedFirstCallNotCommitted, RunLimitFull, InvalidCall, DeployError})
+        }
+        SendOutcome::MaybeSent(maybe) => maybe_reason(maybe.reason),
+    }
+}
+
+/// Why a repair has no certain answer either.
+fn maybe_reason(reason: MaybeReason) {
+    match reason {
+        MaybeReason::LostReply(lost) => read(lost.detail),
+        MaybeReason::OutcomeUnknowable(unknowable) => read(unknowable.run_ids),
+    }
+}
+
+/// The starts of a client.
+pub async fn starts(app: &Client, order: Order) {
+    match app.start(Fulfill::call(order.clone())).await {
+        StartOutcome::Started(started) => {
+            let _facts: (DurableRunRef<Order, Receipt, OrderError>, bool) =
+                (started.run, started.already_started);
+        }
+        StartOutcome::NotStarted(reason) => {
+            reasons!(reason, StartReason::{InvalidCall, RunLimitFull, DeployError, TransientError})
+        }
+        StartOutcome::MaybeStarted(maybe) => match app.repeat(maybe).await {
+            StartOutcome::Started(started) => read(started.run),
+            StartOutcome::NotStarted(reason) => {
+                reasons!(reason, RepeatStartReason::{RepeatRefusedFirstCallNotCommitted, RunLimitFull, InvalidCall, DeployError})
+            }
+            StartOutcome::MaybeStarted(maybe) => maybe_reason(maybe.reason),
+        },
+    }
+    match app
+        .start_keyed(Batch::call(vec![order.clone()]), once("b"))
+        .await
+    {
+        KeyedStartOutcome::Started(started) => {
+            let _run: GraphRunRef<Vec<Order>, Receipt> = started.run;
+        }
+        KeyedStartOutcome::KeyConflict(conflict) => read(conflict.run),
+        KeyedStartOutcome::NotStarted(reason) => {
+            reasons!(reason, KeyedStartReason::{InvalidCall, RunLimitFull, DeployError, TransientError})
+        }
+        KeyedStartOutcome::MaybeStarted(maybe) => read(maybe.run),
+    }
+    match app.start_batch(vec![Fulfill::call(order.clone())]).await {
+        BatchStartOutcome::BatchStarted(started) => read(started.answers),
+        BatchStartOutcome::NotStarted(reason) => {
+            reasons!(reason, BatchStartReason::{BatchItemRefused, BatchItemRunLimitFull, InvalidCall, DeployError, TransientError})
+        }
+        BatchStartOutcome::MaybeBatchStarted(maybe) => match app.repeat(maybe).await {
+            BatchStartOutcome::BatchStarted(started) => read(started.answers),
+            BatchStartOutcome::NotStarted(reason) => {
+                reasons!(reason, RepeatBatchStartReason::{RepeatRefusedFirstCallNotCommitted, BatchItemRefused, BatchItemRunLimitFull, InvalidCall, DeployError})
+            }
+            BatchStartOutcome::MaybeBatchStarted(maybe) => maybe_reason(maybe.reason),
+        },
+    }
+    let items = vec![(Reconcile::call(order), once("i"))];
+    match app.start_batch_keyed(items).await {
+        BatchStartOutcome::BatchStarted(started) => read(started.answers),
+        BatchStartOutcome::NotStarted(reason) => {
+            reasons!(reason, KeyedBatchStartReason::{BatchItemRefused, BatchItemKeyConflict, BatchItemRunLimitFull, InvalidCall, DeployError, TransientError})
+        }
+        BatchStartOutcome::MaybeBatchStarted(maybe) => read(maybe.runs),
+    }
+}
+
+/// The signals of a client, and the wait for a reply.
+pub async fn signals(app: &Client, order: Order, run: DurableRunRef<Order, Receipt, OrderError>) {
+    let approval = APPROVAL_OF_ORDER.with_match_key(Approval { approved: true }, "a");
+    match app.signal(&run, approval).await {
+        SignalOutcome::Signaled(signaled) => reply(app, &signaled).await,
+        SignalOutcome::NotSignaled(reason) => {
+            reasons!(reason, SignalReason::{RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, RunAlreadyEnded, SignalRefusedWorkflowRunEnding, SignalBufferFull, SignalDedupKeyConflict, InvalidCall, DeployError, TransientError})
+        }
+        SignalOutcome::MaybeSignaled(maybe) => match app.repeat(maybe).await {
+            SignalOutcome::Signaled(signaled) => read(signaled.run_id),
+            SignalOutcome::NotSignaled(reason) => {
+                reasons!(reason, RepeatSignalReason::{RepeatRefusedFirstCallNotCommitted, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, RunAlreadyEnded, SignalRefusedWorkflowRunEnding, SignalBufferFull, SignalDedupKeyConflict, InvalidCall, DeployError})
+            }
+            SignalOutcome::MaybeSignaled(maybe) => maybe_reason(maybe.reason),
+        },
+    }
+    let nudge = NUDGE
+        .with(Nudge {
+            text: "x".to_owned(),
+        })
+        .dedup_key("n-1");
+    match app
+        .signal_or_start(Fulfill::call(order), once("s"), nudge)
+        .await
+    {
+        SignalOrStartOutcome::SignaledOpenRun(signaled) => read((signaled.run, signaled.sent.run_id)),
+        SignalOrStartOutcome::StartedWithSignal(started) => read((started.run, started.sent.run_id)),
+        SignalOrStartOutcome::KeyConflict(conflict) => read(conflict.run),
+        SignalOrStartOutcome::NotSignaledOrStarted(reason) => {
+            reasons!(reason, SignalOrStartReason::{KeyRunEnding, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, RunLimitFull, SignalBufferFull, SignalDedupKeyConflict, InvalidCall, DeployError, TransientError})
+        }
+        SignalOrStartOutcome::MaybeSignaledOrStarted(maybe) => read(maybe.run),
+    }
+}
+
+async fn reply(app: &Client, signaled: &Signaled<Ack>) {
+    let _known = (&signaled.run_id, signaled.buffered);
+    match signaled.delivery {
+        SignalDelivery::Delivered | SignalDelivery::Buffered | SignalDelivery::Duplicate => {}
+    }
+    match app.wait_reply(signaled, Duration::from_secs(5)).await {
+        Ok(ReplyWaitAnswer::Replied(ack)) => read(ack.accepted),
+        Ok(ReplyWaitAnswer::ReplyNotComing(not_coming)) => match not_coming.cause {
+            ReplyNotComingCause::SignalNotConsumed | ReplyNotComingCause::ConsumedWithNoReply => {}
+        },
+        Ok(ReplyWaitAnswer::StillOpen(open)) => read(open.state),
+        Err(reason) => {
+            reasons!(reason, ReplyWaitReason::{RunDroppedByRetention, ValueErased, InvalidCall, DeployError, TransientError})
+        }
+    }
+}
+
+/// The reruns of a client, by the kind of the source run.
+pub async fn reruns(
+    app: &Client,
+    task_run: TaskRunRef<Order, Receipt, ChargeError>,
+    workflow_run: DurableRunRef<Order, Receipt, OrderError>,
+) {
+    match app.rerun(&task_run, "retry by hand").await {
+        RerunOutcome::Rerun(rerun) => {
+            let _facts: (TaskRunRef<Order, Receipt, ChargeError>, bool) =
+                (rerun.run, rerun.already_rerun);
+        }
+        RerunOutcome::NotRerun(reason) => {
+            reasons!(reason, TaskRerunReason::{RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RunLimitFull, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError})
+        }
+        RerunOutcome::MaybeRerun(maybe) => match app.repeat(maybe).await {
+            RerunOutcome::Rerun(rerun) => read(rerun.run),
+            RerunOutcome::NotRerun(reason) => {
+                reasons!(reason, RepeatTaskRerunReason::{RepeatRefusedFirstCallNotCommitted, RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RunLimitFull, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, DeployError})
+            }
+            RerunOutcome::MaybeRerun(maybe) => maybe_reason(maybe.reason),
+        },
+    }
+    match app.rerun_keyed(&task_run, once("rt"), "retry").await {
+        KeyedRerunOutcome::Rerun(rerun) => read(rerun.run),
+        KeyedRerunOutcome::KeyConflict(conflict) => read(conflict.run),
+        KeyedRerunOutcome::NotRerun(reason) => {
+            reasons!(reason, KeyedTaskRerunReason::{RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RunLimitFull, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError})
+        }
+        KeyedRerunOutcome::MaybeRerun(maybe) => read(maybe.run),
+    }
+    match app.rerun(&workflow_run, "retry by hand").await {
+        RerunOutcome::Rerun(rerun) => read(rerun.run),
+        RerunOutcome::NotRerun(reason) => {
+            reasons!(reason, WorkflowRerunReason::{RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunLimitFull, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError})
+        }
+        RerunOutcome::MaybeRerun(maybe) => match app.repeat(maybe).await {
+            RerunOutcome::Rerun(rerun) => read(rerun.run),
+            RerunOutcome::NotRerun(reason) => {
+                reasons!(reason, RepeatWorkflowRerunReason::{RepeatRefusedFirstCallNotCommitted, RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunLimitFull, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, DeployError})
+            }
+            RerunOutcome::MaybeRerun(maybe) => maybe_reason(maybe.reason),
+        },
+    }
+    match app.rerun_keyed(&workflow_run, once("rw"), "retry").await {
+        KeyedRerunOutcome::Rerun(rerun) => read(rerun.run),
+        KeyedRerunOutcome::KeyConflict(conflict) => read(conflict.run),
+        KeyedRerunOutcome::NotRerun(reason) => {
+            reasons!(reason, KeyedWorkflowRerunReason::{RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunLimitFull, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError})
+        }
+        KeyedRerunOutcome::MaybeRerun(maybe) => read(maybe.run),
+    }
+}
+
+/// The calls that a transaction on the horsies database writes in itself.
+pub async fn transaction_now(
+    app: &Client,
+    connection: &mut TestConnection,
+    order: Order,
+    task_run: TaskRunRef<Order, Receipt, ChargeError>,
+    workflow_run: DurableRunRef<Order, Receipt, OrderError>,
+) {
+    let mut tx = app.transaction(connection);
+    let _rows = tx.connection().execute("SELECT 1", &[]).await;
+    match tx.now().send(Charge::call(order.clone())).await {
+        Ok(sent) => read(sent.run),
+        Err(reason) => {
+            reasons!(reason, TxSendReason::{CallerTransactionFailed, InvalidCall, DeployError})
+        }
+    }
+    match tx.now().send_batch(vec![Charge::call(order.clone())]).await {
+        Ok(sent) => read(sent.runs),
+        Err(reason) => {
+            reasons!(reason, TxBatchSendReason::{BatchItemRefused, CallerTransactionFailed, InvalidCall, DeployError})
+        }
+    }
+    match tx.now().start(Fulfill::call(order.clone())).await {
+        Ok(started) => read(started.run),
+        Err(reason) => {
+            reasons!(reason, TxStartReason::{CallerTransactionFailed, InvalidCall, DeployError})
+        }
+    }
+    match tx.now().start_batch(vec![Fulfill::call(order)]).await {
+        Ok(started) => read(started.runs),
+        Err(reason) => {
+            reasons!(reason, TxBatchStartReason::{BatchItemRefused, CallerTransactionFailed, InvalidCall, DeployError})
+        }
+    }
+    match tx.now().rerun(&task_run, "again").await {
+        Ok(rerun) => read(rerun.run),
+        Err(reason) => {
+            reasons!(reason, TxTaskRerunReason::{RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, CallerTransactionFailed, InvalidCall, DeployError})
+        }
+    }
+    match tx.now().rerun(&workflow_run, "again").await {
+        Ok(rerun) => read(rerun.run),
+        Err(reason) => {
+            reasons!(reason, TxWorkflowRerunReason::{RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, CallerTransactionFailed, InvalidCall, DeployError})
+        }
+    }
+}
+
+/// The calls that a transaction on the horsies database holds until its commit.
+pub async fn transaction_after_commit(
+    app: &Client,
+    connection: &mut TestConnection,
+    order: Order,
+    run: DurableRunRef<Order, Receipt, OrderError>,
+) {
+    let mut tx = app.transaction(connection);
+    match tx
+        .after_commit()
+        .send_keyed(Charge::call(order.clone()), once("s"))
+        .await
+    {
+        Ok(held) => read((held.run, held.call.to_string())),
+        Err(reason) => {
+            reasons!(reason, TxKeyedSendReason::{CallerTransactionFailed, InvalidCall, DeployError})
+        }
+    }
+    let items = vec![(Charge::call(order.clone()), once("bk"))];
+    match tx.after_commit().send_batch_keyed(items).await {
+        Ok(held) => read((held.runs, held.call.to_string())),
+        Err(reason) => {
+            reasons!(reason, TxKeyedBatchSendReason::{BatchItemRefused, CallerTransactionFailed, InvalidCall, DeployError})
+        }
+    }
+    match tx
+        .after_commit()
+        .start_keyed(Fulfill::call(order.clone()), once("t"))
+        .await
+    {
+        Ok(held) => read((held.run, held.call.to_string())),
+        Err(reason) => {
+            reasons!(reason, TxKeyedStartReason::{CallerTransactionFailed, InvalidCall, DeployError})
+        }
+    }
+    let items = vec![(Fulfill::call(order.clone()), once("sk"))];
+    let _held = tx.after_commit().start_batch_keyed(items).await;
+    let nudge = Nudge {
+        text: "x".to_owned(),
+    };
+    match tx
+        .after_commit()
+        .signal(&run, NUDGE.with(nudge.clone()))
+        .await
+    {
+        Ok(held) => read(held.call.to_string()),
+        Err(reason) => {
+            reasons!(reason, TxSignalReason::{CallerTransactionFailed, InvalidCall, DeployError})
+        }
+    }
+    let start = Fulfill::call(order);
+    match tx
+        .after_commit()
+        .signal_or_start(start, once("o"), NUDGE.with(nudge))
+        .await
+    {
+        Ok(held) => read((held.run, held.call.to_string())),
+        Err(reason) => {
+            reasons!(reason, TxSignalOrStartReason::{CallerTransactionFailed, InvalidCall, DeployError})
+        }
+    }
+    match tx
+        .after_commit()
+        .rerun_keyed(&run, once("rk"), "keyed")
+        .await
+    {
+        Ok(held) => read((held.run, held.call.to_string())),
+        Err(reason) => {
+            reasons!(reason, TxKeyedRerunReason::{RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, CallerTransactionFailed, InvalidCall, DeployError})
+        }
+    }
+}
+
+async fn held_start(app: &Client, call: &HeldStart<DurableRunRef<Order, Receipt, OrderError>>) {
+    match app.held_answer(call).await {
+        Ok(HeldAnswer::Resolved(StartOutcome::Started(started))) => read(started.run),
+        Ok(HeldAnswer::Resolved(StartOutcome::NotStarted(reason))) => {
+            reasons!(reason, HeldNewRunReason::{RunLimitFull, IdRangeClosed, ValueErased, ApplyRefused})
+        }
+        Ok(HeldAnswer::Resolved(StartOutcome::MaybeStarted(maybe))) => read(maybe.reason.run_ids),
+        Ok(HeldAnswer::CallNotCommittedYet) => {}
+        Ok(HeldAnswer::CallNotYetApplied) => {}
+        Ok(HeldAnswer::CallNotCommitted) => {}
+        Err(reason) => {
+            reasons!(reason, HeldAnswerReadReason::{InvalidCall, DeployError, TransientError})
+        }
+    }
+}
+
+/// The outcome of the apply of a held call, when horsies applied it.
+async fn resolved<D: HeldCall>(app: &Client, call: &D) -> Option<D::ApplyOutcome> {
+    match app.held_answer(call).await {
+        Ok(HeldAnswer::Resolved(outcome)) => Some(outcome),
+        Ok(
+            HeldAnswer::CallNotCommittedYet
+            | HeldAnswer::CallNotYetApplied
+            | HeldAnswer::CallNotCommitted,
+        ) => None,
+        Err(reason) => {
+            read(reason.to_string());
             None
         }
     }
 }
 
-pub async fn sends(app: &Client, order: Order) {
-    match app.send(Charge::call(order.clone())).await {
-        Ok(sent) => {}
-        Err(refusal) => {
-            refusals!(refusal, SendError::{RunLimitFull, OutcomeUnknown, InvalidCall, DeployError, TransientError})
-        }
-    }
-    match app
-        .send_keyed(
-            Charge::call(order.clone()),
-            Once::new("c", Duration::from_secs(60)),
-        )
-        .await
-    {
-        Ok(sent) => {}
-        Err(KeyedSendError::OutcomeUnknown(lost)) => match app.repeat(lost).await {
-            Ok(repaired) => {}
-            Err(horsies::RepeatError::Refused(refused)) => refusals!(refused, RepeatRefusal::{
-                KeyConflict, KeyRunEnding, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, RunLimitFull, BatchItemRefused,
-                BatchItemRunLimitFull, SignalBufferFull, SignalDedupKeyConflict, SignalRefusedWorkflowRunEnding,
-                RunAlreadyEnded, CommandOnOwnRun, CancelRefusedTaskRunning,
-                TaskRunIsStepOfWorkflowRun, CommandNotAllowedInState, NotQuarantined, QuarantineNotCurrent,
-                GraphRunRefusesEndRequest, VersionMoveOfGraphRun, VersionMoveChangesRunLimit,
-                VersionMoveDropsBufferedSignal, ScheduleNameTaken, ScheduleOwnedByCode, ScheduleWasRemoved,
-                FireTimeTakenByAnotherRun, IdRangeClosed, WorkerNotFound, WorkerAlreadyDeclaredDead,
-                RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, Refused
-            }),
-            Err(refusal) => {}
+/// The outcome of each kind of held call, read back from its stored text.
+pub async fn stored_held_answers(app: &Client, held: &AnyHeldCall) {
+    read(held.id());
+    match held {
+        AnyHeldCall::Send(call) => match resolved(app, call).await {
+            None => {}
+            Some(SendOutcome::Sent(sent)) => read(sent.run),
+            Some(SendOutcome::NotSent(reason)) => {
+                reasons!(reason, HeldNewRunReason::{RunLimitFull, IdRangeClosed, ValueErased, ApplyRefused})
+            }
+            Some(SendOutcome::MaybeSent(maybe)) => read(maybe.reason.run_ids),
         },
-        Err(refusal) => {
-            refusals!(refusal, KeyedSendError::{KeyConflict, RunLimitFull, OutcomeUnknown, InvalidCall, DeployError, TransientError})
-        }
-    }
-    let _ = (
-        app.start(Fulfill::call(order.clone())).await,
-        app.start_keyed(
-            Batch::call(vec![order.clone()]),
-            Once::new("b", Duration::ZERO),
-        )
-        .await,
-    );
-    let items = vec![
-        BatchItem::new(Charge::call(order.clone())),
-        BatchItem::keyed(Charge::call(order.clone()), Once::new("i", Duration::ZERO)),
-    ];
-    match app.send_batch(items).await {
-        Ok(sent) => {
-            let _ = sent.answers;
-        }
-        Err(refusal) => {
-            refusals!(refusal, BatchError::{BatchItemRefused, BatchItemRunLimitFull, OutcomeUnknown, InvalidCall, DeployError, TransientError})
-        }
-    }
-    let _ = app
-        .start_batch(vec![BatchItem::new(Fulfill::call(order.clone()))])
-        .await;
-    match app
-        .signal_or_start(
-            Fulfill::call(order.clone()),
-            Once::new("s", Duration::ZERO),
-            APPROVAL.with(Approval { approved: false }),
-        )
-        .await
-    {
-        Ok(done) => {}
-        Err(refusal) => refusals!(refusal, SignalOrStartError::{
-            KeyConflict, KeyRunEnding, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, RunLimitFull,
-            SignalBufferFull, SignalDedupKeyConflict, OutcomeUnknown, InvalidCall, DeployError, TransientError
-        }),
-    }
-    match app.run_for_key(Charge::definition(), "c").await {
-        Ok(Some(keyed)) => {
-            let _: (TaskRunRef<Order, Receipt, ChargeError>, Option<RunEndKind>) =
-                (keyed.run, keyed.end);
-        }
-        Ok(None) => {}
-        Err(refusal) => {}
-    }
-}
-
-pub async fn reruns(
-    app: &Client,
-    task_run: TaskRunRef<Order, Receipt, ChargeError>,
-    workflow_run: WorkflowRunRef<Order, Receipt, OrderError>,
-) {
-    match app.rerun(&task_run, "retry by hand").await {
-        Ok(sent) => {
-            let _: TaskRunRef<Order, Receipt, ChargeError> = sent.run;
-        }
-        Err(refusal) => refusals!(refusal, TaskRerunError::{
-            RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RunLimitFull, OutcomeUnknown, Refused
-        }),
-    }
-    match app
-        .rerun_keyed(&task_run, Once::new("rt", Duration::ZERO), "retry")
-        .await
-    {
-        Ok(sent) => {
-            let _: TaskRunRef<Order, Receipt, ChargeError> = sent.run;
-        }
-        Err(refusal) => refusals!(refusal, KeyedTaskRerunError::{
-            RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, KeyConflict, RunLimitFull, OutcomeUnknown, Refused
-        }),
-    }
-    match app.rerun(&workflow_run, "retry by hand").await {
-        Ok(started) => {
-            let _: WorkflowRunRef<Order, Receipt, OrderError> = started.run;
-        }
-        Err(refusal) => refusals!(refusal, WorkflowRerunError::{
-            RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunLimitFull, OutcomeUnknown, Refused
-        }),
-    }
-    match app
-        .rerun_keyed(&workflow_run, Once::new("r", Duration::ZERO), "retry")
-        .await
-    {
-        Ok(started) => {
-            let _: WorkflowRunRef<Order, Receipt, OrderError> = started.run;
-        }
-        Err(refusal) => refusals!(refusal, KeyedWorkflowRerunError::{
-            RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, KeyConflict, RunLimitFull,
-            OutcomeUnknown, Refused
-        }),
+        AnyHeldCall::SendKeyed(call) => match resolved(app, call).await {
+            None => {}
+            Some(KeyedSendOutcome::Sent(sent)) => read(sent.run),
+            Some(KeyedSendOutcome::KeyConflict(conflict)) => read(conflict.run),
+            Some(KeyedSendOutcome::NotSent(reason)) => read_reason(&reason),
+            Some(KeyedSendOutcome::MaybeSent(maybe)) => read(maybe.reason.run_ids),
+        },
+        AnyHeldCall::SendBatch(call) => match resolved(app, call).await {
+            None => {}
+            Some(BatchSendOutcome::BatchSent(sent)) => read(sent.answers),
+            Some(BatchSendOutcome::NotSent(reason)) => {
+                reasons!(reason, HeldBatchReason::{BatchItemRunLimitFull, IdRangeClosed, ValueErased, ApplyRefused})
+            }
+            Some(BatchSendOutcome::MaybeBatchSent(maybe)) => read(maybe.reason.run_ids),
+        },
+        AnyHeldCall::SendBatchKeyed(call) => match resolved(app, call).await {
+            None => {}
+            Some(BatchSendOutcome::BatchSent(sent)) => read(sent.answers),
+            Some(BatchSendOutcome::NotSent(reason)) => {
+                reasons!(reason, HeldKeyedBatchReason::{BatchItemKeyConflict, BatchItemRunLimitFull, IdRangeClosed, ValueErased, ApplyRefused})
+            }
+            Some(BatchSendOutcome::MaybeBatchSent(maybe)) => read(maybe.reason.run_ids),
+        },
+        AnyHeldCall::Start(call) => read(resolved(app, call).await),
+        AnyHeldCall::StartKeyed(call) => read(resolved(app, call).await),
+        AnyHeldCall::StartBatch(call) => read(resolved(app, call).await),
+        AnyHeldCall::StartBatchKeyed(call) => read(resolved(app, call).await),
+        AnyHeldCall::Signal(call) => match resolved(app, call).await {
+            None => {}
+            Some(SignalOutcome::Signaled(signaled)) => read(signaled.run_id),
+            Some(SignalOutcome::NotSignaled(reason)) => {
+                reasons!(reason, HeldSignalReason::{RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, RunAlreadyEnded, SignalRefusedWorkflowRunEnding, SignalBufferFull, SignalDedupKeyConflict, ValueErased, ApplyRefused})
+            }
+            Some(SignalOutcome::MaybeSignaled(maybe)) => read(maybe.reason.run_ids),
+        },
+        AnyHeldCall::SignalOrStart(call) => match resolved(app, call).await {
+            None => {}
+            Some(SignalOrStartOutcome::SignaledOpenRun(signaled)) => read(signaled.run),
+            Some(SignalOrStartOutcome::StartedWithSignal(started)) => read(started.run),
+            Some(SignalOrStartOutcome::KeyConflict(conflict)) => read(conflict.run),
+            Some(SignalOrStartOutcome::NotSignaledOrStarted(reason)) => {
+                reasons!(reason, HeldSignalOrStartReason::{KeyRunEnding, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, RunLimitFull, SignalBufferFull, SignalDedupKeyConflict, IdRangeClosed, ValueErased, ApplyRefused});
+            }
+            Some(SignalOrStartOutcome::MaybeSignaledOrStarted(maybe)) => {
+                read(maybe.reason.run_ids);
+            }
+        },
+        AnyHeldCall::RerunTask(call) => match resolved(app, call).await {
+            None => {}
+            Some(RerunOutcome::Rerun(rerun)) => read(rerun.run),
+            Some(RerunOutcome::NotRerun(reason)) => {
+                reasons!(reason, HeldRerunReason::{RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunLimitFull, RunNotFound, RunDroppedByRetention, RunOfAnotherDefinition, IdRangeClosed, ApplyRefused})
+            }
+            Some(RerunOutcome::MaybeRerun(maybe)) => read(maybe.reason.run_ids),
+        },
+        AnyHeldCall::RerunWorkflow(call) => read(resolved(app, call).await),
+        AnyHeldCall::RerunKeyedTask(call) => match resolved(app, call).await {
+            None => {}
+            Some(KeyedRerunOutcome::Rerun(rerun)) => read(rerun.run),
+            Some(KeyedRerunOutcome::KeyConflict(conflict)) => read(conflict.run),
+            Some(KeyedRerunOutcome::NotRerun(reason)) => {
+                reasons!(reason, HeldKeyedRerunReason::{RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunLimitFull, RunNotFound, RunDroppedByRetention, RunOfAnotherDefinition, IdRangeClosed, ValueErased, ApplyRefused})
+            }
+            Some(KeyedRerunOutcome::MaybeRerun(maybe)) => read(maybe.reason.run_ids),
+        },
+        AnyHeldCall::RerunKeyedWorkflow(call) => read(resolved(app, call).await),
     }
 }
 
-pub async fn signals(app: &Client, run: WorkflowRunRef<Order, Receipt, OrderError>) {
-    match app
-        .signal(
-            &run,
-            NUDGE.with(Nudge {
-                text: "x".to_string(),
-            }),
-        )
-        .await
-    {
-        Ok(sent) => {
-            let _ = (sent.run, sent.delivery, sent.buffered);
-        }
-        Err(refusal) => refusals!(refusal, SignalError::{
-            RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition,
-            SignalRefusedWorkflowRunEnding, RunAlreadyEnded, SignalBufferFull, SignalDedupKeyConflict,
-            OutcomeUnknown, InvalidCall, DeployError, TransientError
-        }),
-    }
-    let sent = match app
-        .signal(
-            &run,
-            APPROVAL_OF_ORDER.with_match_key(Approval { approved: true }, "a"),
-        )
-        .await
-    {
-        Ok(sent) => sent,
-        Err(refusal) => return,
-    };
-    match app.wait_reply(&sent, Duration::from_secs(5)).await {
-        Ok(ack) => {
-            let _: bool = ack.accepted;
-        }
-        Err(ReplyWaitError::ReplyNotComing(not_coming)) => {
-            let _ = (not_coming.cause, not_coming.receiver_end);
-        }
-        Err(ReplyWaitError::WaitTimedOut(timed_out)) => {
-            let _: WorkflowRunStateCode = timed_out.state;
-        }
-        Err(ReplyWaitError::ValueErased(erased)) => {}
-        Err(ReplyWaitError::Refused(refusal)) => {
-            refusals!(refusal, ReplyWaitRefusal::{RunDroppedByRetention, InvalidCall, DeployError, TransientError})
-        }
-    }
-}
-
-pub async fn caller_transaction(
+/// The calls of a transaction on an app database: each one is held.
+pub async fn outbox(
     app: &Client,
     connection: &mut TestConnection,
     order: Order,
-    task_run: TaskRunRef<Order, Receipt, ChargeError>,
-    workflow_run: WorkflowRunRef<Order, Receipt, OrderError>,
+    run: DurableRunRef<Order, Receipt, OrderError>,
 ) {
-    {
-        let mut outbox = app.transaction_in(connection, "orders");
-        let _ = outbox.connection();
-        let _: Result<horsies::AnyHeldCall<horsies::Sent<_>>, TransactionCallError> = outbox
-            .after_commit()
-            .send(Charge::call(order.clone()))
-            .await;
-        let _ = outbox.after_commit().rerun(&workflow_run, "outbox").await;
-    }
-    let mut tx = app.transaction(connection);
-    let _ = tx.connection();
-    match tx.now().send(Charge::call(order.clone())).await {
-        Ok(sent) => {}
-        Err(refusal) => {
-            refusals!(refusal, TransactionCallError::{CallerTransactionFailed, InvalidCall, DeployError, TransientError})
-        }
-    }
-    let _: Result<horsies::AnyHeldCall<horsies::Started<_>>, TransactionCallError> =
-        tx.after_commit().start(Fulfill::call(order.clone())).await;
-    let _ = tx
-        .after_commit()
-        .send_keyed(Charge::call(order.clone()), Once::new("s", Duration::ZERO))
-        .await
-        .map(|call| call.to_text());
-    let _ = tx
-        .after_commit()
-        .signal(
-            &workflow_run,
-            NUDGE.with(Nudge {
-                text: "x".to_string(),
-            }),
-        )
-        .await;
-    let _ = tx
-        .after_commit()
-        .signal_or_start(
-            Fulfill::call(order.clone()),
-            Once::new("o", Duration::ZERO),
-            NUDGE.with(Nudge {
-                text: "y".to_string(),
-            }),
-        )
-        .await;
-    match tx.now().rerun(&task_run, "again").await {
-        Ok(sent) => {
-            let _: TaskRunRef<Order, Receipt, ChargeError> = sent.run;
-        }
-        Err(refusal) => refusals!(refusal, TaskTransactionRerunError::{
-            RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RunNotFound,
-            RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, CallerTransactionFailed,
-            InvalidCall, DeployError, TransientError
-        }),
-    }
-    match tx.now().rerun(&workflow_run, "again").await {
-        Ok(started) => {
-            let _: WorkflowRunRef<Order, Receipt, OrderError> = started.run;
-        }
-        Err(refusal) => refusals!(refusal, WorkflowTransactionRerunError::{
-            RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunNotFound,
-            RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, CallerTransactionFailed,
-            InvalidCall, DeployError, TransientError
-        }),
-    }
-    let _ = (
-        tx.after_commit()
-            .rerun_keyed(&task_run, Once::new("rk1", Duration::ZERO), "keyed")
-            .await,
-        tx.after_commit()
-            .rerun_keyed(&workflow_run, Once::new("rk2", Duration::ZERO), "keyed")
-            .await,
-    );
-    match tx.now().send_batch(vec![Charge::call(order.clone())]).await {
-        Ok(sent) => {
-            let _ = sent.answers;
-        }
-        Err(refusal) => {
-            refusals!(refusal, TransactionBatchError::{BatchItemRefused, CallerTransactionFailed, InvalidCall, DeployError, TransientError})
+    let mut tx = app.transaction_in(connection, "orders");
+    let _rows = tx.connection().query("SELECT 1", &[]).await;
+    match tx.after_commit().send(Charge::call(order.clone())).await {
+        Ok(held) => read((held.run, held.call.to_string())),
+        Err(reason) => {
+            reasons!(reason, OutboxCallReason::{CallerTransactionFailed, InvalidCall, DeployError})
         }
     }
     match tx
         .after_commit()
-        .send_batch_keyed(vec![(
-            Charge::call(order.clone()),
-            Once::new("bk", Duration::ZERO),
-        )])
+        .send_batch(vec![Charge::call(order.clone())])
         .await
     {
-        Ok(call) => {}
-        Err(refusal) => {
-            refusals!(refusal, TransactionBatchError::{BatchItemRefused, CallerTransactionFailed, InvalidCall, DeployError, TransientError})
+        Ok(held) => read((held.runs, held.call.to_string())),
+        Err(reason) => {
+            reasons!(reason, OutboxBatchReason::{BatchItemRefused, CallerTransactionFailed, InvalidCall, DeployError})
         }
     }
-    let _ = tx
-        .after_commit()
-        .start_batch(vec![BatchItem::new(Fulfill::call(order.clone()))])
-        .await;
-    let call = match tx
-        .after_commit()
-        .start_keyed(Fulfill::call(order), Once::new("t", Duration::ZERO))
-        .await
-    {
-        Ok(call) => call,
-        Err(refusal) => return,
+    let call = || Charge::call(order.clone());
+    let start = || Fulfill::call(order.clone());
+    let nudge = || {
+        NUDGE.with(Nudge {
+            text: "x".to_owned(),
+        })
     };
-    match app.held_answer(&call).await {
-        Ok(HeldAnswer::Applied(started)) => {}
-        Ok(HeldAnswer::NotCommittedYet) => {}
-        Ok(HeldAnswer::NotYetApplied) => {}
-        Ok(HeldAnswer::NotCommitted) => {}
-        Err(CallAnswerError::Refused(refused)) => refusals!(refused, CallApplyRefusal::{
-            KeyConflict, RunLimitFull, RunNotFound, RunDroppedByRetention, RunOfAnotherDefinition,
-            SignalRefusedWorkflowRunEnding, RunAlreadyEnded, SignalBufferFull, SignalDedupKeyConflict,
-            KeyRunEnding, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, BatchItemRefused, BatchItemRunLimitFull,
-            RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, IdRangeClosed, InvalidCall,
-            RunNotFoundMayStillCommit, ValueErased
-        }),
-        Err(refusal) => {
-            refusals!(refusal, CallAnswerError::{Refused, ApplyRefused, OutcomeUnknowable, DeployError, TransientError})
+    let _send_keyed = tx.after_commit().send_keyed(call(), once("1")).await;
+    let _batch_keyed = tx
+        .after_commit()
+        .send_batch_keyed(vec![(call(), once("2"))])
+        .await;
+    if let Ok(held) = tx.after_commit().start(start()).await {
+        held_start(app, &held.call).await;
+    }
+    let _start_keyed = tx.after_commit().start_keyed(start(), once("3")).await;
+    let _start_batch = tx.after_commit().start_batch(vec![start()]).await;
+    let _starts_keyed = tx
+        .after_commit()
+        .start_batch_keyed(vec![(start(), once("4"))])
+        .await;
+    let _signal = tx.after_commit().signal(&run, nudge()).await;
+    let _signal_or_start = tx
+        .after_commit()
+        .signal_or_start(start(), once("5"), nudge())
+        .await;
+    let _rerun = tx.after_commit().rerun(&run, "outbox").await;
+    let _rerun_keyed = tx
+        .after_commit()
+        .rerun_keyed(&run, once("6"), "outbox")
+        .await;
+}
+
+/// The waits for the end of a run, by its kind.
+pub async fn waits(
+    app: &Client,
+    task_run: TaskRunRef<Order, Receipt, ChargeError>,
+    durable_run: DurableRunRef<Order, Receipt, OrderError>,
+    graph_run: GraphRunRef<Vec<Order>, Receipt>,
+) {
+    let bound = Duration::from_secs(5);
+    match app.wait(&task_run, bound).await {
+        Ok(WaitAnswer::Completed(receipt)) => read(receipt.id),
+        Ok(WaitAnswer::StillOpen(open)) => {
+            let _state: TaskRunStateCode = open.state;
         }
+        Err(WaitError::Failed(ChargeError::CardDeclined { code })) => read(code),
+        Err(WaitError::Failed(ChargeError::GatewayTimeout)) => {}
+        Err(WaitError::NotCompleted(end)) => {
+            reasons!(end.reason, TaskRunEndReason::{BuiltInFailure, FailedOutcomeReturned, Cancelled, DeadlinePassed})
+        }
+        Err(WaitError::NotRead(reason)) => {
+            reasons!(reason, WaitReadReason::{RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall, DeployError, TransientError})
+        }
+    }
+    match app.wait(&durable_run, bound).await {
+        Ok(WaitAnswer::Completed(receipt)) => read(receipt.id),
+        Ok(WaitAnswer::StillOpen(open)) => {
+            let _state: WorkflowRunStateCode = open.state;
+        }
+        Err(WaitError::Failed(OrderError::Rejected(why))) => read(why),
+        Err(WaitError::NotCompleted(end)) => {
+            reasons!(end.reason, DurableRunEndReason::{BuiltInFailure, FailedOutcomeReturned, Cancelled, DeadlinePassed})
+        }
+        Err(WaitError::NotRead(reason)) => read(reason.to_string()),
+    }
+    match app.wait(&graph_run, bound).await {
+        Ok(WaitAnswer::Completed(receipt)) => read(receipt.id),
+        Ok(WaitAnswer::StillOpen(open)) => read(open.state),
+        Err(WaitError::Failed(never)) => match never {},
+        Err(WaitError::NotCompleted(end)) => {
+            reasons!(end.reason, GraphRunEndReason::{BuiltInFailure, FailedOutcomeReturned, Cancelled, DeadlinePassed, EndJoinNotMet})
+        }
+        Err(WaitError::NotRead(reason)) => read(reason.to_string()),
     }
 }
 
-pub async fn waits_and_reads(
+/// The waits for a change of an open run.
+pub async fn change_waits(
     app: &Client,
     task_run: TaskRunRef<Order, Receipt, ChargeError>,
-    workflow_run: WorkflowRunRef<Order, Receipt, OrderError>,
-    token: horsies::ChangeToken,
+    run: DurableRunRef<Order, Receipt, OrderError>,
+    token: ChangeToken,
 ) {
-    match app.wait(&task_run, Duration::from_secs(5)).await {
-        Ok(receipt) => {}
-        Err(TaskWaitError::Failed(ChargeError::CardDeclined { code })) => {}
-        Err(TaskWaitError::Failed(ChargeError::GatewayTimeout)) => {}
-        Err(TaskWaitError::BuiltInFailure(failure)) => {}
-        Err(TaskWaitError::Cancelled(cancelled)) => {}
-        Err(TaskWaitError::DeadlinePassed(passed)) => {}
-        Err(TaskWaitError::WaitTimedOut(timed_out)) => {
-            let _: TaskRunStateCode = timed_out.state;
+    let bound = Duration::from_secs(5);
+    match app.wait_change(&run, bound).await {
+        Ok(ChangeWaitAnswer::Seen(seen)) => read((seen.value.state, seen.token, seen.skipped)),
+        Ok(ChangeWaitAnswer::NoChangeYet { state }) => read(format!("{state:?}")),
+        Err(reason) => {
+            reasons!(reason, ChangeWaitReason::{RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError})
         }
-        Err(TaskWaitError::ValueErased(erased)) => {}
-        Err(TaskWaitError::Refused(refusal)) => refusals!(refusal, ReadRefusal::{
-            RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError
-        }),
     }
-    match app.wait(&workflow_run, Duration::from_secs(5)).await {
-        Ok(receipt) => {}
-        Err(WorkflowWaitError::Failed(OrderError::Rejected(reason))) => {}
-        Err(WorkflowWaitError::BuiltInFailure(failure)) => {}
-        Err(WorkflowWaitError::Cancelled(cancelled)) => {}
-        Err(WorkflowWaitError::DeadlinePassed(passed)) => {}
-        Err(WorkflowWaitError::EndJoinNotMet(not_met)) => {}
-        Err(WorkflowWaitError::WaitTimedOut(timed_out)) => {
-            let _: WorkflowRunStateCode = timed_out.state;
+    match app.wait_change_after(&run, &token, bound).await {
+        Ok(_answer) => {}
+        Err(reason) => {
+            reasons!(reason, TokenChangeWaitReason::{TokenOfAnotherRun, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError})
         }
-        Err(WorkflowWaitError::ValueErased(erased)) => {}
-        Err(WorkflowWaitError::Refused(refusal)) => {}
     }
-    match app.wait_change(&workflow_run, Duration::from_secs(5)).await {
-        Ok(seen) => {
-            let _ = (seen.value.state, seen.token, seen.skipped);
+    match app.wait_published(&task_run, PROGRESS, bound).await {
+        Ok(PublishedWaitAnswer::Seen(seen)) => {
+            let _percent: u8 = seen.value;
         }
-        Err(StateWaitError::WaitTimedOut(timed_out)) => {}
-        Err(StateWaitError::Refused(refusal)) => {}
+        Ok(PublishedWaitAnswer::NoMoreValues { end }) => read(format!("{end:?}")),
+        Ok(PublishedWaitAnswer::NoNewValueYet { state }) => read(format!("{state:?}")),
+        Err(reason) => {
+            reasons!(reason, PublishedWaitReason::{RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall, DeployError, TransientError})
+        }
     }
-    match app
-        .wait_change_after(&workflow_run, &token, Duration::from_secs(5))
-        .await
-    {
-        Ok(seen) => {}
-        Err(ChangeWaitError::WaitTimedOut(timed_out)) => {}
-        Err(ChangeWaitError::TokenOfAnotherRun(other)) => {}
-        Err(ChangeWaitError::Refused(refusal)) => {}
+    match app.wait_published_after(&run, STAGE, &token, bound).await {
+        Ok(_answer) => {}
+        Err(reason) => {
+            reasons!(reason, TokenPublishedWaitReason::{TokenOfAnotherRun, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall, DeployError, TransientError})
+        }
     }
-    match app
-        .wait_published(&task_run, PROGRESS, Duration::from_secs(5))
-        .await
-    {
-        Ok(seen) => {}
-        Err(OutputWaitError::WaitTimedOut(timed_out)) => {}
-        Err(OutputWaitError::ValueErased(erased)) => {}
-        Err(OutputWaitError::Refused(refusal)) => {}
-    }
-    let _ = app
-        .wait_published_after(&workflow_run, STAGE, &token, Duration::from_secs(5))
-        .await;
-    match app
-        .wait_output(
-            &task_run,
-            Some(OutputPosition {
-                attempt: 1,
-                number: 0,
-            }),
-            Duration::from_secs(5),
-        )
-        .await
-    {
-        Ok(OutputRead::Chunks {
+    let after = OutputPosition {
+        attempt: 1,
+        number: 0,
+    };
+    match app.wait_output(&task_run, Some(after), bound).await {
+        Ok(OutputWaitAnswer::OutputRead {
             attempt,
             chunks,
             end_marker,
         }) => {
-            let _ = chunks.first().map(|chunk| (chunk.number, chunk.data.len()));
+            let sizes: Vec<(u32, usize)> = chunks
+                .iter()
+                .map(|chunk| (chunk.number, chunk.data.len()))
+                .collect();
+            read((attempt, sizes, end_marker));
         }
-        Ok(OutputRead::Done { end }) => {}
-        Err(OutputWaitError::WaitTimedOut(timed_out)) => {}
-        Err(OutputWaitError::ValueErased(erased)) => {}
-        Err(OutputWaitError::Refused(refusal)) => {}
-    }
-    match app.state(&task_run).await {
-        Ok(state) => {
-            let _ = (
-                state.state,
-                state.task_name,
-                state.queue,
-                state.origin,
-                state.sent_at,
-                state.due_at,
-                state.start_by,
-                state.idempotency_key,
-                state.operation_key,
-                state.priority,
-                state.limit_place,
-                state.trace_id,
-                state.end,
-            );
+        Ok(OutputWaitAnswer::OutputDone { end }) => read(format!("{end:?}")),
+        Ok(OutputWaitAnswer::NoOutputYet { state }) => read(format!("{state:?}")),
+        Err(reason) => {
+            reasons!(reason, OutputWaitReason::{RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall, DeployError, TransientError})
         }
-        Err(refusal) => {}
-    }
-    match app.state(&workflow_run).await {
-        Ok(state) => {
-            let _ = (
-                state.state,
-                state.workflow_name,
-                state.form,
-                state.allowed_commands,
-                state.workflow_version,
-                state.origin,
-                state.started_at,
-                state.due_at,
-                state.deadline,
-                state.limit_place,
-                state.idempotency_key,
-                state.pause_reason,
-                state.end_requested_at,
-                state.end_window_ends_at,
-                state.pending_version_move,
-                state.trace_id,
-                state.end,
-            );
-            if let Some(quarantine) = state.quarantine {
-                let _ = (
-                    quarantine.id,
-                    quarantine.reason,
-                    quarantine.detail,
-                    quarantine.since,
-                );
-            }
-        }
-        Err(refusal) => {}
-    }
-    match app.input(&workflow_run).await {
-        Ok(order) => {
-            let _: Order = order;
-        }
-        Err(refusal) => refusals!(refusal, ValueReadError::{ValueErased, Refused}),
-    }
-    match app.published(&task_run, PROGRESS).await {
-        Ok(Some(percent)) => {}
-        Ok(None) => {}
-        Err(refusal) => {}
-    }
-    match app.attempts(&task_run).await {
-        Ok(attempts) => {
-            for attempt in attempts {
-                let _ = (
-                    attempt.number,
-                    attempt.worker,
-                    attempt.claims,
-                    attempt.claimed_at,
-                    attempt.began_at,
-                    attempt.ended_how,
-                    attempt.exit_kind,
-                    attempt.exit_value,
-                );
-                match attempt.end {
-                    Some(horsies::AttemptEnd::Completed { ended_at }) => {}
-                    Some(horsies::AttemptEnd::Failed { error, ended_at }) => {}
-                    Some(horsies::AttemptEnd::EndedByHorsies {
-                        code,
-                        ended_by,
-                        ended_at,
-                    }) => {}
-                    Some(horsies::AttemptEnd::Cancelled {
-                        cause,
-                        ended_at,
-                        ended_how,
-                        exit_kind,
-                        exit_value,
-                    }) => {}
-                    Some(horsies::AttemptEnd::ReleasedAtDrain { released_at }) => {}
-                    None => {}
-                }
-            }
-        }
-        Err(refusal) => {}
-    }
-    match app.steps(&workflow_run, PageRequest::first(100)).await {
-        Ok(page) => {
-            let _ = (page.items, page.next_page);
-        }
-        Err(refusal) => refusals!(refusal, StepsReadError::{GraphNotBuiltYet, Refused}),
-    }
-    match app
-        .step(&workflow_run, "charge_0", Charge::definition())
-        .await
-    {
-        Ok(step) => {
-            let _ = (
-                step.facts.number,
-                step.facts.state,
-                step.facts.node,
-                step.facts.kind,
-                step.facts.run,
-                step.facts.recorded_at,
-                step.facts.end,
-            );
-            let _: Option<NodeOutcome<Receipt, ChargeError>> = step.outcome;
-        }
-        Err(refusal) => {
-            refusals!(refusal, StepReadError::{StepNotInGraph, StepNotRecordedYet, GraphNotBuiltYet, Refused})
-        }
-    }
-    let _ = app.step(&workflow_run, 1, Ledger::definition()).await;
-    if let Ok(child_step) = app.step(&workflow_run, 2, Fulfill::definition()).await {
-        let _: Option<StepOutcome<Receipt, OrderError>> = child_step.outcome;
-    }
-    match app.end_hooks(&workflow_run).await {
-        Ok(EndHooks::Started(runs)) => {}
-        Ok(EndHooks::SubjectNotEnded) => {}
-        Err(refusal) => {}
-    }
-    match app.step_end_hooks(&workflow_run, 3).await {
-        Ok(EndHooks::Started(runs)) => {}
-        Ok(EndHooks::SubjectNotEnded) => {}
-        Err(StepReadError::StepNotInGraph(refused)) => {}
-        Err(StepReadError::StepNotRecordedYet(refused)) => {}
-        Err(StepReadError::GraphNotBuiltYet(refused)) => {}
-        Err(StepReadError::Refused(refusal)) => {
-            let _: ReadRefusal = refusal;
-        }
-    }
-    if let Err(StepReadError::Refused(refusal)) =
-        app.step(&workflow_run, 1, Ledger::definition()).await
-    {
-        match refusal {
-            ValueReadError::ValueErased(erased) => {}
-            ValueReadError::Refused(refusal) => {}
-        }
-    }
-    match app.history(&workflow_run, PageRequest::first(50)).await {
-        Ok(page) => {
-            for (at, event) in page.items {
-                let _: DateTime<Utc> = at;
-                match event {
-                    horsies::WorkflowRunEvent::Started {
-                        run_id: run,
-                        workflow_name,
-                        workflow_version,
-                        origin,
-                    } => {}
-                    horsies::WorkflowRunEvent::Ended { run_id: run, end, cause } => {}
-                    horsies::WorkflowRunEvent::SignalAccepted {
-                        run_id: run,
-                        signal,
-                        delivery,
-                    } => {}
-                    horsies::WorkflowRunEvent::SignalConsumed { run_id: run, signal, step } => {}
-                    horsies::WorkflowRunEvent::SignalNotConsumedAtEnd { run_id: run, signal } => {}
-                    horsies::WorkflowRunEvent::WakeUpEnded {
-                        run_id: run,
-                        began_at,
-                        ended_at,
-                        steps_recorded,
-                        ended_how,
-                        exit_kind,
-                        exit_value,
-                        generation,
-                        worker,
-                    } => {
-                        let _: horsies::WakeUpEndCode = ended_how;
-                    }
-                    horsies::WorkflowRunEvent::StateChanged { run_id: run, state, cause } => {
-                        if let horsies::StateChangeCause::RefusedByRunLimit = cause {}
-                    }
-                    horsies::WorkflowRunEvent::Quarantined {
-                        run_id: run,
-                        quarantine_id,
-                        reason,
-                        since,
-                    } => {}
-                    horsies::WorkflowRunEvent::CommandApplied {
-                        run_id: run,
-                        command,
-                        reason,
-                        issued_by,
-                    } => {}
-                    horsies::WorkflowRunEvent::EndRequested {
-                        run_id: run,
-                        window_ends_at,
-                        reason,
-                    } => {}
-                    horsies::WorkflowRunEvent::EndHookNotStarted {
-                        run_id: run,
-                        step,
-                        hook,
-                        code,
-                    } => {}
-                    horsies::WorkflowRunEvent::ChildStepKeptRunning { run_id: run, step, child } => {}
-                    horsies::WorkflowRunEvent::StepRecorded {
-                        run_id: run,
-                        step,
-                        kind,
-                        state,
-                    } => {}
-                    horsies::WorkflowRunEvent::DuplicateInboxItemDropped { run_id: run, item_kind } => {}
-                    horsies::WorkflowRunEvent::VersionMoved { run_id: run, version } => {}
-                    horsies::WorkflowRunEvent::VersionMoveRefused {
-                        run_id: run,
-                        version,
-                        detail,
-                    } => {}
-                }
-            }
-        }
-        Err(refusal) => {}
     }
 }
 
+/// The reads of one run.
+pub async fn run_reads(
+    app: &Client,
+    task_run: TaskRunRef<Order, Receipt, ChargeError>,
+    run: DurableRunRef<Order, Receipt, OrderError>,
+) {
+    match app.state(&task_run).await {
+        Ok(facts) => read(task_facts(&facts)),
+        Err(reason) => {
+            reasons!(reason, ReadReason::{RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError})
+        }
+    }
+    match app.state(&run).await {
+        Ok(facts) => read(workflow_facts(&facts)),
+        Err(reason) => read(reason.to_string()),
+    }
+    match app.input(&run).await {
+        Ok(order) => read(order.account),
+        Err(reason) => {
+            reasons!(reason, InputReadReason::{RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall, DeployError, TransientError})
+        }
+    }
+    match app.published(&task_run, PROGRESS).await {
+        Ok(PublishedReadAnswer::Published(percent)) => read(percent),
+        Ok(PublishedReadAnswer::NotPublishedYet) => {}
+        Err(reason) => {
+            reasons!(reason, PublishedReadReason::{RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall, DeployError, TransientError})
+        }
+    }
+    if let Ok(attempts) = app.attempts(&task_run).await {
+        read(attempts.iter().map(attempt_text).collect::<Vec<_>>());
+    }
+    match app.workflow_run(run.id()).await {
+        Ok(EncodedWorkflowRunRef::DurableFunction(found)) => read(found.id().to_string()),
+        Ok(EncodedWorkflowRunRef::Graph(found)) => read(found.id().to_string()),
+        Err(reason) => {
+            reasons!(reason, WorkflowRunReadReason::{RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, DeployError, TransientError})
+        }
+    }
+    match app.run_for_key(Charge::definition(), "c").await {
+        Ok(RunForKeyAnswer::Found(KeyedRun::Open(open))) => read(open.run),
+        Ok(RunForKeyAnswer::Found(KeyedRun::Ended(ended))) => {
+            let _end: RunEndKind = ended.end;
+        }
+        Ok(RunForKeyAnswer::NoRunForKey) => {}
+        Err(reason) => {
+            reasons!(reason, RunForKeyReason::{InvalidCall, DeployError, TransientError})
+        }
+    }
+}
+
+fn task_facts(facts: &TaskRunFacts) -> String {
+    let state = match &facts.state {
+        TaskRunState::Open(open) => format!("{:?}", open.code),
+        TaskRunState::Ended(ended) => format!("{:?}", ended.end),
+    };
+    let queue = match &facts.queue {
+        TaskRunQueue::OnQueue(on) => on.name.as_str(),
+        TaskRunQueue::InlineStepRun => "inline",
+        TaskRunQueue::DatabaseStepRun => "database step",
+    };
+    let key = match &facts.idempotency_key {
+        RunKey::NotKeyed => "no key",
+        RunKey::Value(key) => key.as_str(),
+        RunKey::Erased => "erased",
+    };
+    let times = (facts.sent_at, facts.due_at, facts.start_by);
+    let rest = (&facts.operation_key, facts.priority, &facts.trace_id);
+    let place = limit_place(&facts.limit_place);
+    let origin = origin_text(&facts.origin);
+    format!(
+        "{} {state} {queue} {key} {place} {origin} {times:?} {rest:?}",
+        facts.task_name
+    )
+}
+
+fn limit_place(place: &LimitPlace) -> &'static str {
+    match place {
+        LimitPlace::NoRunLimit => "no limit",
+        LimitPlace::HoldsPlace => "holds a place",
+        LimitPlace::WaitsForPlace => "waits for a place",
+        LimitPlace::ArrivesWhenDue => "arrives when due",
+        LimitPlace::PlaceReleased => "released",
+    }
+}
+
+pub fn origin_text(origin: &Origin) -> String {
+    match origin {
+        Origin::SentByCaller => "caller".to_owned(),
+        Origin::ScheduledFire {
+            schedule,
+            fire_time,
+        } => format!("{schedule} {fire_time}"),
+        Origin::SentByRun { run_id: run, step } => format!("{run:?} {step:?}"),
+        Origin::RerunOf { source } => format!("{source:?}"),
+        Origin::EndHookOf { run_id: run, step } => format!("{run} {step:?}"),
+    }
+}
+
+fn workflow_facts(facts: &WorkflowRunFacts) -> String {
+    let state = match &facts.state {
+        WorkflowRunState::Open(open) => format!("{:?}", open.code),
+        WorkflowRunState::Paused(paused) => format!("{:?}", paused.pause_reason),
+        WorkflowRunState::Quarantined(held) => {
+            format!("{:?} {}", held.code, quarantine_text(&held.quarantine))
+        }
+        WorkflowRunState::QuarantinedWhilePaused(held) => {
+            format!(
+                "{:?} {}",
+                held.pause_reason,
+                quarantine_text(&held.quarantine)
+            )
+        }
+        WorkflowRunState::Ended(ended) => format!("{:?}", ended.end),
+    };
+    let named = (&facts.workflow_name, facts.workflow_version, facts.form);
+    let times = (facts.started_at, facts.due_at, facts.deadline);
+    let end_request = (facts.end_requested_at, facts.end_window_ends_at);
+    let rest = (
+        &facts.allowed_commands,
+        facts.pending_version_move,
+        &facts.trace_id,
+    );
+    let place = limit_place(&facts.limit_place);
+    let origin = origin_text(&facts.origin);
+    let key = &facts.idempotency_key;
+    format!("{named:?} {state} {place} {origin} {key:?} {times:?} {end_request:?} {rest:?}")
+}
+
+fn quarantine_text(held: &Quarantine) -> String {
+    format!(
+        "{} {} {} {}",
+        held.id,
+        held.reason.text(),
+        held.detail,
+        held.since
+    )
+}
+
+fn attempt_text(attempt: &AttemptFacts) -> String {
+    let known = (
+        attempt.number(),
+        attempt.claims(),
+        attempt.claimed_at(),
+        attempt.began_at(),
+    );
+    let end = match attempt {
+        AttemptFacts::Open(_) => "open".to_owned(),
+        AttemptFacts::ReleasedAtDrain(released) => released.released_at.to_string(),
+        AttemptFacts::Ended(ended) => {
+            let exit = (ended.ended_how, ended.exit_kind, ended.exit_value);
+            let end = match &ended.end {
+                AttemptEnd::Completed { ended_at } => ended_at.to_string(),
+                AttemptEnd::Failed { error, ended_at } => format!("{} {ended_at}", error.code),
+                AttemptEnd::EndedByHorsies {
+                    code,
+                    ended_by,
+                    ended_at,
+                } => format!("{} {ended_by:?} {ended_at}", code.text()),
+                AttemptEnd::Cancelled { cause, ended_at } => format!("{cause:?} {ended_at}"),
+            };
+            format!("{exit:?} {end}")
+        }
+    };
+    format!("{} {known:?} {end}", attempt.worker())
+}
+
+/// The step reads of a durable function and of a graph.
+pub async fn step_reads(
+    app: &Client,
+    durable: DurableRunRef<Order, Receipt, OrderError>,
+    graph: GraphRunRef<Vec<Order>, Receipt>,
+) {
+    let page = || PageRequest::first(100);
+    match app.steps(&durable, page()).await {
+        Ok(page) => read((
+            page.items.iter().map(step_text).collect::<Vec<_>>(),
+            page.next_page,
+        )),
+        Err(reason) => {
+            reasons!(reason, PageReadReason::{RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError})
+        }
+    }
+    match app.steps(&graph, page()).await {
+        Ok(page) => read(page.items),
+        Err(reason) => {
+            reasons!(reason, GraphStepsReadReason::{GraphNotBuiltYet, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError})
+        }
+    }
+    match app.step(&durable, 1_u32, Ledger::definition()).await {
+        Ok(step) => {
+            let _outcome: Option<Result<u64, StepError<NoError, NodeEndReason>>> = step.outcome;
+        }
+        Err(reason) => {
+            reasons!(reason, DurableStepReadReason::{StepNotRecordedYet, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall, DeployError, TransientError})
+        }
+    }
+    match app.step(&graph, "charge_0", Charge::definition()).await {
+        Ok(step) => read((step.facts, step.outcome)),
+        Err(reason) => {
+            reasons!(reason, GraphStepReadReason::{StepNotInGraph, GraphNotBuiltYet, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall, DeployError, TransientError})
+        }
+    }
+    if let Ok(step) = app.step(&graph, "nudge", NUDGE).await
+        && let Some(Err(StepError::NotCompleted(end))) = step.outcome
+    {
+        reasons!(end.reason, SignalWaitEndReason::{BuiltInFailure, Cancelled, NodeSkipped});
+    }
+    if let Ok(step) = app.step(&durable, 2_u32, Fulfill::definition()).await
+        && let Some(Err(StepError::NotCompleted(end))) = step.outcome
+    {
+        reasons!(end.reason, ChildStepEndReason::{BuiltInFailure, FailedOutcomeReturned, Cancelled, DeadlinePassed, NodeSkipped, ChildStepKeptRunning});
+    }
+    if let Ok(step) = app.step(&durable, 3_u32, Batch::definition()).await
+        && let Some(Err(StepError::NotCompleted(end))) = step.outcome
+    {
+        reasons!(end.reason, GraphChildStepEndReason::{BuiltInFailure, FailedOutcomeReturned, Cancelled, DeadlinePassed, EndJoinNotMet, NodeSkipped, ChildStepKeptRunning});
+    }
+    match app.end_hooks(&durable).await {
+        Ok(EndHooksReadAnswer::Found(runs)) => read(runs),
+        Ok(EndHooksReadAnswer::SubjectNotEnded) => {}
+        Err(reason) => read(reason.to_string()),
+    }
+    match app.step_end_hooks(&durable, 3_u32).await {
+        Ok(_answer) => {}
+        Err(reason) => {
+            reasons!(reason, DurableStepEndHooksReadReason::{StepNotRecordedYet, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError})
+        }
+    }
+    match app.step_end_hooks(&graph, "charge_0").await {
+        Ok(_answer) => {}
+        Err(reason) => {
+            reasons!(reason, GraphStepEndHooksReadReason::{StepNotInGraph, GraphNotBuiltYet, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError})
+        }
+    }
+}
+
+fn step_text(step: &StepFacts) -> String {
+    let known = (step.number(), step.node(), step.kind(), step.state());
+    let times = (step.recorded_at(), step.ended_at());
+    let run = match step {
+        StepFacts::Open(open) => match &open.run {
+            OpenStepRun::StepHasRun(made) => format!("{:?}", made.run_id),
+            OpenStepRun::StepHasNoRun => "no run".to_owned(),
+            OpenStepRun::StepRunNotMadeYet => "not made yet".to_owned(),
+        },
+        StepFacts::Ended(ended) => match &ended.run {
+            StepRun::StepHasRun(made) => format!("{:?} {:?}", made.run_id, ended.end),
+            StepRun::StepHasNoRun => "no run".to_owned(),
+        },
+        StepFacts::Skipped(_) => "skipped".to_owned(),
+        StepFacts::KeptRunning(kept) => format!("{} {}", kept.child, kept.parent_ended_at),
+    };
+    format!("{known:?} {times:?} {run}")
+}
+
+/// The history of a workflow run: every event with its facts.
+pub async fn history(app: &Client, run: DurableRunRef<Order, Receipt, OrderError>) -> Vec<String> {
+    match app.history(&run, PageRequest::first(50)).await {
+        Ok(page) => page
+            .items
+            .iter()
+            .map(|row| format!("{} {}", row.at, workflow_event(&row.event)))
+            .collect(),
+        Err(reason) => {
+            reasons!(reason, PageReadReason::{RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError});
+            Vec::new()
+        }
+    }
+}
+
+fn workflow_event(event: &WorkflowRunEvent) -> String {
+    use WorkflowRunEvent as E;
+    match event {
+        E::Started {
+            run_id: run,
+            workflow_name,
+            workflow_version,
+            origin,
+        } => format!(
+            "{run} {workflow_name} {workflow_version} {}",
+            origin_text(origin)
+        ),
+        E::Ended { run_id: run, end, cause } => format!("{run} {end:?} {}", workflow_end_cause(cause)),
+        E::SignalAccepted {
+            run_id: run,
+            signal,
+            delivery,
+        } => format!("{run} {signal} {delivery:?}"),
+        E::SignalConsumed { run_id: run, signal, step } => format!("{run} {signal} {step}"),
+        E::SignalNotConsumedAtEnd { run_id: run, signal } => format!("{run} {signal}"),
+        E::WakeUpEnded {
+            run_id: run,
+            began_at,
+            ended_at,
+            steps_recorded,
+            ended_how,
+            exit_kind,
+            exit_value,
+            generation,
+            worker,
+        } => {
+            let exit = (ended_how, exit_kind, exit_value);
+            format!("{run} {began_at} {ended_at} {steps_recorded} {exit:?} {generation} {worker}")
+        }
+        E::StateChanged { run_id: run, state, cause } => format!("{run} {state:?} {cause:?}"),
+        E::Quarantined {
+            run_id: run,
+            quarantine_id,
+            reason,
+            since,
+        } => format!("{run} {quarantine_id} {} {since}", reason.text()),
+        E::CommandApplied {
+            run_id: run,
+            command,
+            reason,
+            issued_by,
+        } => format!("{run} {command:?} {reason:?} {issued_by:?}"),
+        E::EndRequested {
+            run_id: run,
+            window_ends_at,
+            reason,
+        } => match reason {
+            EndRequestReason::Given(reason) => format!("{run} {window_ends_at} {reason}"),
+            EndRequestReason::Erased(_) => format!("{run} {window_ends_at}"),
+        },
+        E::EndHookNotStarted {
+            run_id: run,
+            step,
+            hook,
+            code,
+        } => format!("{run} {step:?} {hook} {code:?}"),
+        E::ChildStepKeptRunning { run_id: run, step, child } => format!("{run} {step} {child}"),
+        E::StepRecorded {
+            run_id: run,
+            step,
+            kind,
+            state,
+        } => format!("{run} {step} {kind:?} {state:?}"),
+        E::DuplicateInboxItemDropped { run_id: run, item_kind } => format!("{run} {item_kind:?}"),
+        E::VersionMoved { run_id: run, version } => format!("{run} {version}"),
+        E::VersionMoveRefused {
+            run_id: run,
+            version,
+            detail,
+        } => format!("{run} {version} {detail}"),
+    }
+}
+
+fn workflow_end_cause(cause: &Option<WorkflowRunEndCause>) -> String {
+    match cause {
+        None => String::new(),
+        Some(WorkflowRunEndCause::BuiltIn(code)) => code.text().to_owned(),
+        Some(WorkflowRunEndCause::Failure(cause)) => cause.text().to_owned(),
+        Some(WorkflowRunEndCause::Cancel(cause)) => cause.text().to_owned(),
+        Some(WorkflowRunEndCause::Deadline(cause)) => cause.text().to_owned(),
+        Some(WorkflowRunEndCause::DeclaredError(declared)) => declared.code.clone(),
+    }
+}
+
+/// The commands of a client.
 pub async fn commands(
     app: &Client,
     task_run: TaskRunRef<Order, Receipt, ChargeError>,
-    workflow_run: WorkflowRunRef<Order, Receipt, OrderError>,
-    graph_run: WorkflowRunRef<Vec<Order>, Receipt, NoError>,
+    run: DurableRunRef<Order, Receipt, OrderError>,
+    graph: GraphRunRef<Vec<Order>, Receipt>,
     quarantine: QuarantineId,
 ) {
     match app
-        .cancel(&task_run, CancelScope::OnlyIfNotRunning, "no longer needed")
+        .cancel(&task_run, CancelScope::OnlyIfNotRunning, "not needed")
         .await
     {
-        Ok(CommandApplied::Applied { applied_at }) => {
-            let _ = applied_at;
+        CommandOutcome::Applied { applied_at } => read(applied_at.to_string()),
+        CommandOutcome::AlreadyInTargetState => {}
+        CommandOutcome::NotApplied(reason) => {
+            reasons!(reason, TaskCancelReason::{CancelRefusedTaskRunning, TaskRunIsStepOfWorkflowRun, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError})
         }
-        Ok(CommandApplied::AlreadyInTargetState) => {}
-        Err(refusal) => {
-            refusals!(refusal, CommandError::{RunAlreadyEnded, Command, OutcomeUnknown, Refused})
-        }
+        CommandOutcome::MaybeApplied(maybe) => read(maybe.reason.retry()),
     }
-    let _ = (
-        app.cancel(&workflow_run, RunningSteps::StopRunningSteps, "operator")
-            .await,
-        app.cancel(
-            &graph_run,
-            RunningSteps::LetRunningStepsFinish,
-            "graceful stop of a graph",
-        )
-        .await,
-        app.pause(&workflow_run, "pause").await,
-        app.resume(&workflow_run, "resume").await,
-        app.unblock(&workflow_run, &quarantine, "fixed").await,
-        app.fail(&workflow_run, RunningSteps::StopRunningSteps, "give up")
-            .await,
-        app.move_to_version(&workflow_run, 2, "migrate").await,
-    );
     match app
-        .request_end(&workflow_run, Duration::from_secs(600), "shutdown")
+        .cancel(&graph, RunningSteps::LetRunningStepsFinish, "stop")
         .await
     {
-        Ok(recorded) => {
-            let _ = (recorded.window_ends_at, recorded.earlier_request_kept);
+        CommandOutcome::Applied { .. } | CommandOutcome::AlreadyInTargetState => {}
+        CommandOutcome::NotApplied(reason) => {
+            reasons!(reason, WorkflowCommandReason::{CommandNotAllowedInState, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError})
         }
-        Err(CommandError::Command(horsies::RequestEndRefusal::GraphRunRefusesEndRequest(
-            refused,
-        ))) => {}
-        Err(refusal) => {}
+        CommandOutcome::MaybeApplied(maybe) => read(maybe.reason.detail),
+    }
+    let _paused = app.pause(&run, "pause").await;
+    let _resumed = app.resume(&run, "resume").await;
+    let _failed = app
+        .fail(&run, RunningSteps::StopRunningSteps, "give up")
+        .await;
+    if let CommandOutcome::NotApplied(reason) = app.unblock(&run, &quarantine, "fixed").await {
+        reasons!(reason, UnblockReason::{CommandNotAllowedInState, NotQuarantined, QuarantineNotCurrent, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError});
+    }
+    match app
+        .request_end(&run, Duration::from_secs(600), "shutdown")
+        .await
+    {
+        RequestEndOutcome::EndRequestRecorded { window_ends_at }
+        | RequestEndOutcome::EarlierEndRequestKept { window_ends_at } => {
+            read(window_ends_at.to_string());
+        }
+        RequestEndOutcome::NotApplied(reason) => {
+            reasons!(reason, RequestEndReason::{CommandNotAllowedInState, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError})
+        }
+        RequestEndOutcome::MaybeApplied(maybe) => read(maybe.reason.detail),
+    }
+    match app.move_to_version(&run, 2, "migrate").await {
+        VersionMoveOutcome::VersionMoveRecorded(moved) => read(moved.version),
+        VersionMoveOutcome::NotApplied(reason) => {
+            reasons!(reason, VersionMoveReason::{CommandNotAllowedInState, VersionMoveChangesRunLimit, VersionMoveDropsBufferedSignal, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError})
+        }
+        VersionMoveOutcome::MaybeApplied(maybe) => read(maybe.reason.detail),
     }
 }
 
+/// The schedule calls of a client.
 pub async fn schedules(app: &Client, order: Order, at: DateTime<Utc>) {
     let schedules = app.schedules();
-    match schedules
-        .create(
+    let tenant = || {
+        let every_day = SchedulePattern::daily(3, 30);
+        Schedule::new(
             "tenant",
             Fulfill::call(order.clone()),
-            SchedulePattern::daily(3, 30),
+            every_day,
             Tz::UTC,
             1,
-            Some(Retention::days(30)),
-            None,
-            None,
-            "enabled",
         )
-        .await
-    {
-        Ok(created) => {
-            let _ = created.first_fire_at;
+        .retention(Retention::days(30))
+    };
+    match schedules.create(tenant(), "enabled").await {
+        ScheduleCreateOutcome::ScheduleCreated {
+            name,
+            first_fire_at,
+        } => read((name, first_fire_at.to_string())),
+        ScheduleCreateOutcome::ScheduleAlreadyCreated { name, next_fire_at } => {
+            read((name, next_fire_at.map(|at| at.to_string())))
         }
-        Err(refusal) => {
-            refusals!(refusal, ScheduleCreateError::{ScheduleNameTaken, OutcomeUnknown, InvalidCall, DeployError, TransientError})
+        ScheduleCreateOutcome::ScheduleNameTaken => {}
+        ScheduleCreateOutcome::ScheduleNotCreated(reason) => {
+            reasons!(reason, ScheduleCreateReason::{InvalidCall, DeployError, TransientError})
         }
+        ScheduleCreateOutcome::MaybeScheduleCreated(maybe) => read(maybe.reason.detail),
     }
-    match schedules
-        .change(
-            "tenant",
-            Charge::call(order),
-            SchedulePattern::hourly(5, 0),
-            Tz::Europe__Berlin,
-            2,
-            Some(Retention::days(7)),
-            Some(Duration::from_secs(60)),
-            Some(5),
-            "changed",
-        )
-        .await
-    {
-        Ok(applied) => {}
-        Err(refusal) => {
-            refusals!(refusal, ScheduleChangeError::{ScheduleOwnedByCode, ScheduleWasRemoved, OutcomeUnknown, InvalidCall, DeployError, TransientError})
-        }
+    if let CommandOutcome::NotApplied(reason) = schedules.change(tenant(), "changed").await {
+        reasons!(reason, ScheduleChangeReason::{ScheduleOwnedByCode, ScheduleWasRemoved, InvalidCall, DeployError, TransientError});
     }
-    let _ = schedules.remove("tenant", "removed").await;
-    match schedules.pause("tenant", "maintenance").await {
-        Ok(applied) => {}
-        Err(refusal) => {
-            refusals!(refusal, SchedulePauseError::{ScheduleWasRemoved, OutcomeUnknown, InvalidCall, DeployError, TransientError})
-        }
+    if let CommandOutcome::NotApplied(reason) = schedules.pause("tenant", "maintenance").await {
+        reasons!(reason, SchedulePauseReason::{ScheduleWasRemoved, InvalidCall, DeployError, TransientError});
     }
-    let _ = schedules.resume("tenant", "back").await;
+    let _resumed = schedules.resume("tenant", "back").await;
     match schedules.fire("tenant", at, "by hand").await {
-        Ok(fired) => {
-            let _ = (
-                fired.fire_time,
-                fired.run,
-                fired.skipped_before,
-                fired.already_fired,
-            );
+        ScheduleFireOutcome::Fired {
+            fire_time,
+            run,
+            skipped_before,
+        } => read((fire_time.to_string(), any_run_id(&run), skipped_before)),
+        ScheduleFireOutcome::AlreadyFired { fire_time, run } => {
+            read((fire_time.to_string(), any_run_id(&run)));
         }
-        Err(refusal) => {
-            refusals!(refusal, ScheduleFireError::{FireTimeTakenByAnotherRun, RunLimitFull, IdRangeClosed, ScheduleWasRemoved, OutcomeUnknown, InvalidCall, DeployError, TransientError})
+        ScheduleFireOutcome::NotFired(reason) => {
+            reasons!(reason, ScheduleFireReason::{FireTimeTakenByAnotherRun, RunLimitFull, IdRangeClosed, ScheduleWasRemoved, InvalidCall, DeployError, TransientError})
         }
+        ScheduleFireOutcome::MaybeFired(maybe) => read(maybe.reason.detail),
     }
     match schedules.state("tenant").await {
         Ok(state) => {
-            let _ = (state.state, state.owner, state.target, state.next_fire_at);
+            let known = (state.state, state.owner, state.next_fire_at);
+            read(format!("{} {known:?}", state.target));
         }
-        Err(refusal) => {
-            refusals!(refusal, ScheduleReadError::{ScheduleWasRemoved, InvalidCall, DeployError, TransientError})
+        Err(reason) => {
+            reasons!(reason, ScheduleReadReason::{ScheduleWasRemoved, InvalidCall, DeployError, TransientError})
         }
     }
-    if let Ok(page) = schedules
+    match schedules
         .fires("tenant", Some(at), None, PageRequest::first(10))
         .await
     {
-        for fire in page.items {
-            match fire {
-                Fire::Fired(fired) => {
-                    let _ = fired.already_fired;
-                }
-                Fire::Refused(refused) => match refused.code {
-                    FireRefusalCode::IdRangeClosed => {}
-                    FireRefusalCode::RunLimitFull => {}
-                    FireRefusalCode::QueueNotServedForTaskMode => {}
-                    FireRefusalCode::ValueOverRegisteredLimit => {}
-                    FireRefusalCode::FireTimeTakenByAnotherRun => {}
-                },
+        Ok(page) => read(page.items.iter().map(fire_text).collect::<Vec<_>>()),
+        Err(reason) => {
+            reasons!(reason, ScheduleFiresReadReason::{ScheduleWasRemoved, InvalidCall, DeployError, TransientError})
+        }
+    }
+    if let CommandOutcome::NotApplied(reason) = schedules.remove("tenant", "removed").await {
+        reasons!(reason, ScheduleRemoveReason::{ScheduleOwnedByCode, ScheduleWasRemoved, InvalidCall, DeployError, TransientError});
+    }
+}
+
+fn any_run_id(run: &AnyRunRef) -> String {
+    match run {
+        AnyRunRef::Task(run) => run.id().to_string(),
+        AnyRunRef::DurableFunction(run) => run.id().to_string(),
+        AnyRunRef::Graph(run) => run.id().to_string(),
+    }
+}
+
+fn fire_text(fire: &Fire) -> String {
+    match fire {
+        Fire::Fired {
+            fire_time,
+            run_id: run,
+            skipped_before,
+        } => format!("{fire_time} {run:?} {skipped_before}"),
+        Fire::Refused(refused) => refused_fire_text(refused),
+    }
+}
+
+fn refused_fire_text(refused: &FireRefused) -> String {
+    let cause = match refused.code {
+        FireRefusalCode::IdRangeClosed => "id range closed",
+        FireRefusalCode::RunLimitFull => "run limit full",
+        FireRefusalCode::QueueNotServedForTaskMode => "queue not served",
+        FireRefusalCode::ValueOverRegisteredLimit => "value too large",
+        FireRefusalCode::FireTimeTakenByAnotherRun => "fire time taken",
+        FireRefusalCode::LimitKeyInvalid => "limit key",
+        FireRefusalCode::StoredInputUnreadable => "stored input",
+        FireRefusalCode::TargetIsNotAQueuedTask => "target",
+    };
+    format!("{} {cause} {}", refused.fire_time, refused.skipped_before)
+}
+
+/// The queue calls and the run limit calls of a client.
+pub async fn queues_and_limits(app: &Client, cursor: PageCursor) {
+    match app.queues().state("payments").await {
+        Ok(state) => read(format!(
+            "{:?} {} {}",
+            state.state, state.waiting, state.claimed
+        )),
+        Err(reason) => {
+            reasons!(reason, QueueReadReason::{InvalidCall, DeployError, TransientError})
+        }
+    }
+    if let CommandOutcome::NotApplied(reason) = app.queues().pause("payments", "incident").await {
+        reasons!(reason, QueueCommandReason::{InvalidCall, DeployError, TransientError});
+    }
+    let _resumed = app.queues().resume("payments", "over").await;
+    match app.limits().set_max_open("per_account", 10, "peak").await {
+        LimitSetMaxOpenOutcome::MaxOpenChanged(changed) => {
+            read((changed.max_open, changed.holders_above));
+        }
+        LimitSetMaxOpenOutcome::NotApplied(reason) => {
+            reasons!(reason, LimitSetMaxOpenReason::{InvalidCall, DeployError, TransientError})
+        }
+        LimitSetMaxOpenOutcome::MaybeApplied(maybe) => read(maybe.reason.detail),
+    }
+    match app.limits().state("per_account").await {
+        Ok(state) => read((state.max_open, state.initial_max_open, state.when_full)),
+        Err(reason) => {
+            reasons!(reason, LimitReadReason::{InvalidCall, DeployError, TransientError})
+        }
+    }
+    let keys = [
+        (LimitKey::All, None),
+        (LimitKey::Text("acme"), Some(LimitRole::HoldsPlace)),
+        (LimitKey::Int(42), Some(LimitRole::WaitsForPlace)),
+        (LimitKey::CreatedByNoRun, None),
+    ];
+    for (key, role) in keys {
+        let page = PageRequest::after(cursor.clone(), 10);
+        match app.limits().list_runs("per_account", key, role, page).await {
+            Ok(page) => {
+                let _position: FeedPosition = page.position;
+            }
+            Err(reason) => {
+                reasons!(reason, LimitRunsReadReason::{InvalidCall, DeployError, TransientError})
             }
         }
     }
 }
 
-pub async fn queues_limits_feed(
-    app: &Client,
-    position: horsies::FeedPosition,
-    cursor: horsies::PageCursor,
-) {
-    match app.queues().state("payments").await {
-        Ok(state) => {
-            let _ = (state.state, state.waiting, state.claimed);
-        }
-        Err(refusal) => {
-            refusals!(refusal, InfrastructureRefusal::{InvalidCall, DeployError, TransientError})
-        }
-    }
-    match app.queues().pause("payments", "incident").await {
-        Ok(applied) => {}
-        Err(refusal) => {
-            refusals!(refusal, OperatorCommandError::{OutcomeUnknown, InvalidCall, DeployError, TransientError})
-        }
-    }
-    let _ = app.queues().resume("payments", "over").await;
-    match app.limits().set_max_open("per_account", 10, "peak").await {
-        Ok(changed) => {
-            let _ = (changed.max_open, changed.holders_above);
-        }
-        Err(refusal) => {}
-    }
-    if let Ok(state) = app.limits().state("per_account").await {
-        let _ = (state.max_open, state.initial_max_open, state.when_full);
-    }
-    if let Ok(page) = app
-        .limits()
-        .list_runs(
-            "per_account",
-            LimitKey::Text("acme"),
-            Some(LimitRole::HoldsPlace),
-            PageRequest::first(10),
-        )
+/// The event feed of a client.
+pub async fn feed(app: &Client, position: FeedPosition) {
+    let day = Duration::from_secs(86_400);
+    let feed = app.feed();
+    match feed
+        .register("audit", FeedStart::After(position.clone()), day)
         .await
     {
-        let _: horsies::FeedPosition = page.position;
-    }
-    let _ = (
-        app.limits()
-            .list_runs(
-                "per_account",
-                LimitKey::All,
-                None,
-                PageRequest::after(cursor.clone(), 10),
-            )
-            .await,
-        app.limits()
-            .list_runs(
-                "per_account",
-                LimitKey::Int(42),
-                Some(LimitRole::WaitsForPlace),
-                PageRequest::first(10),
-            )
-            .await,
-        app.limits()
-            .list_runs(
-                "per_account",
-                LimitKey::CreatedByNoRun,
-                None,
-                PageRequest::first(10),
-            )
-            .await,
-    );
-    match app
-        .feed()
-        .register(
-            "audit",
-            FeedStart::After(position.clone()),
-            Duration::from_secs(86_400),
-        )
-        .await
-    {
-        Ok(registered) => {
-            let _ = (registered.position, registered.already_registered);
+        FeedRegisterOutcome::ReaderRegistered { position }
+        | FeedRegisterOutcome::ReaderAlreadyRegistered { position } => read(position),
+        FeedRegisterOutcome::ReaderNotRegistered(reason) => {
+            reasons!(reason, FeedRegisterReason::{InvalidCall, DeployError, TransientError})
         }
-        Err(refusal) => {
-            refusals!(refusal, FeedError::{OutcomeUnknownCallAgain, InvalidCall, DeployError, TransientError})
-        }
+        FeedRegisterOutcome::MaybeReaderRegistered(maybe) => read(maybe.reason.detail),
     }
-    let _ = (
-        app.feed()
-            .register("other", FeedStart::Now, Duration::from_secs(60))
-            .await,
-        app.feed()
-            .register("old", FeedStart::Oldest, Duration::from_secs(60))
-            .await,
-    );
-    match app
-        .feed()
-        .read("audit", &position, Duration::from_secs(20))
-        .await
-    {
-        Ok(FeedRead::Window {
+    let _from_now = feed.register("other", FeedStart::Now, day).await;
+    let _from_oldest = feed.register("old", FeedStart::Oldest, day).await;
+    match feed.read("audit", &position, Duration::from_secs(20)).await {
+        FeedReadOutcome::FeedWindow {
             events,
             last_position,
-        }) => {
-            for event in events {
-                match event.event {
-                    horsies::FeedEvent::TaskRun(horsies::TaskRunEvent::Sent {
-                        run_id: run,
-                        task_name,
-                        origin,
-                    }) => {}
-                    horsies::FeedEvent::TaskRun(horsies::TaskRunEvent::Ended {
-                        run_id: run,
-                        end,
-                        cause,
-                    }) => match cause {
-                        Some(TaskRunEndCause::DeclaredError(declared)) => {
-                            let _: String = declared.code;
-                        }
-                        Some(TaskRunEndCause::StoppedAtStopRequest) => {}
-                        Some(
-                            TaskRunEndCause::BuiltIn(_)
-                            | TaskRunEndCause::Cancel(_)
-                            | TaskRunEndCause::Deadline(_),
-                        )
-                        | None => {}
-                    },
-                    horsies::FeedEvent::TaskRun(horsies::TaskRunEvent::AttemptSuperseded {
-                        run_id: run,
-                        attempt,
-                        code,
-                    }) => match code {
-                        AttemptFailureCode::DeclaredError(declared) => {
-                            let _: String = declared.code;
-                        }
-                        AttemptFailureCode::BuiltIn(_) => {}
-                    },
-                    horsies::FeedEvent::WorkflowRun(event) => {}
-                    horsies::FeedEvent::ChildProcessIncident {
-                        incident_id,
-                        worker,
-                        execution,
-                        exit_kind,
-                        exit_value,
-                        suspect_count,
-                        suspects,
-                    } => match suspects {
-                        IncidentSuspects::Groups(groups) => {
-                            let _ = groups.len();
-                        }
-                        IncidentSuspects::DroppedByRetention => {}
-                    },
-                    horsies::FeedEvent::ScheduleFireRefused { schedule, fire } => {
-                        let _ = fire.code;
-                    }
-                    horsies::FeedEvent::HeldCallRefused {
-                        call_id,
-                        verb,
-                        run,
-                        definition,
-                        item,
-                        code,
-                        refused_at,
-                    } => match code {
-                        horsies::HeldCallRefusalCode::Reason(_) => {}
-                        horsies::HeldCallRefusalCode::Deploy(_) => {}
-                        horsies::HeldCallRefusalCode::InvalidCall(_) => {}
-                    },
-                }
-            }
+        } => {
+            let texts: Vec<String> = events
+                .iter()
+                .map(|row| format!("{} {} {}", row.position, row.at, feed_event(&row.event)))
+                .collect();
+            read((texts, last_position));
         }
-        Ok(FeedRead::Empty { position }) => {}
-        Err(refusal) => {
-            refusals!(refusal, FeedReadError::{FeedGap, FeedReaderNotRegistered, FeedPositionAheadOfReader, OutcomeUnknownCallAgain, InvalidCall, DeployError, TransientError})
+        FeedReadOutcome::FeedEmpty { position } => read(position),
+        FeedReadOutcome::NotRead(reason) => {
+            reasons!(reason, FeedReadReason::{FeedGap, FeedReaderNotRegistered, FeedPositionAheadOfReader, InvalidCall, DeployError, TransientError})
         }
+        FeedReadOutcome::MaybeAcknowledged(maybe) => read(maybe.reason.detail),
     }
-    if let Ok(removed) = app.feed().unregister("audit").await {
-        let _ = removed.already_absent;
+    match feed.unregister("audit").await {
+        FeedUnregisterOutcome::ReaderRemoved | FeedUnregisterOutcome::ReaderAlreadyAbsent => {}
+        FeedUnregisterOutcome::ReaderNotRemoved(reason) => {
+            reasons!(reason, FeedUnregisterReason::{InvalidCall, DeployError, TransientError})
+        }
+        FeedUnregisterOutcome::MaybeReaderRemoved(maybe) => read(maybe.reason.detail),
     }
-    match app.feed().current_position().await {
-        Ok(_pos) => {}
-        Err(refusal) => refusals!(refusal, ServiceRefusal::{DeployError, TransientError}),
+    match feed.current_position().await {
+        Ok(position) => read(position),
+        Err(reason) => reasons!(reason, OpsReadReason::{DeployError, TransientError}),
     }
 }
 
-fn on_event(event: &horsies::FeedEvent) {}
+fn feed_event(event: &FeedEvent) -> String {
+    match event {
+        FeedEvent::TaskRun(event) => task_event(event),
+        FeedEvent::WorkflowRun(event) => workflow_event(event),
+        FeedEvent::ChildProcessIncident {
+            incident_id,
+            worker,
+            execution,
+            exit_kind,
+            exit_value,
+            suspect_count,
+            suspects,
+        } => {
+            let groups = match suspects {
+                IncidentSuspects::Groups(groups) => groups.len(),
+                IncidentSuspects::DroppedByRetention => 0,
+            };
+            let exit = (execution, exit_kind, exit_value);
+            format!("{incident_id} {worker} {exit:?} {suspect_count} {groups}")
+        }
+        FeedEvent::ScheduleFireRefused { schedule, fire } => {
+            format!("{schedule} {}", refused_fire_text(fire))
+        }
+        FeedEvent::HeldCallRefused {
+            call_id,
+            verb,
+            run,
+            definition,
+            item,
+            code,
+            refused_at,
+        } => {
+            let code = match code {
+                HeldCallRefusalCode::Reason(reason) => format!("{reason:?}"),
+                HeldCallRefusalCode::Deploy(code) => code.text().to_owned(),
+                HeldCallRefusalCode::InvalidCall(code) => code.text().to_owned(),
+            };
+            format!("{call_id} {verb:?} {run:?} {definition:?} {item:?} {code} {refused_at}")
+        }
+    }
+}
 
-pub async fn ops(app: Client, worker: WorkerId, at: DateTime<Utc>) {
-    let ops = app.ops();
-    let filters: [RunFilter; 5] = [
+fn task_event(event: &TaskRunEvent) -> String {
+    match event {
+        TaskRunEvent::Sent {
+            run_id: run,
+            task_name,
+            origin,
+        } => format!("{run} {task_name} {}", origin_text(origin)),
+        TaskRunEvent::Ended { run_id: run, end, cause } => {
+            let cause = match cause {
+                None => "completed",
+                Some(TaskRunEndCause::BuiltIn(code)) => code.text(),
+                Some(TaskRunEndCause::Cancel(cause)) => cause.text(),
+                Some(TaskRunEndCause::Deadline(cause)) => cause.text(),
+                Some(TaskRunEndCause::DeclaredError(declared)) => declared.code.as_str(),
+                Some(TaskRunEndCause::StoppedAtStopRequest) => "stopped",
+            };
+            format!("{run} {end:?} {cause}")
+        }
+        TaskRunEvent::AttemptSuperseded { run_id: run, attempt, code } => {
+            let code = match code {
+                AttemptFailureCode::BuiltIn(code) => code.text(),
+                AttemptFailureCode::DeclaredError(declared) => declared.code.as_str(),
+            };
+            format!("{run} {attempt} {code}")
+        }
+    }
+}
+
+/// The run lists of a client.
+pub async fn run_lists(
+    app: &Client,
+    task_run: TaskRunRef<Order, Receipt, ChargeError>,
+    run: DurableRunRef<Order, Receipt, OrderError>,
+    at: DateTime<Utc>,
+) {
+    let filters: Vec<RunFilter> = vec![
         RunFilter::open_task_runs()
             .definition(Charge::definition())
-            .states(&[horsies::TaskRunOpenCode::Running])
+            .states(&[TaskRunOpenCode::Running])
+            .before(at)
+            .into(),
+        RunFilter::ended_task_runs()
+            .name("charge")
+            .ends(NOT_COMPLETED_ENDS)
             .into(),
         RunFilter::open_workflow_runs()
             .definition(Fulfill::definition())
-            .states(&[horsies::OpenWorkflowRunState::Paused])
+            .states(&[OpenWorkflowRunState::Paused])
+            .into(),
+        RunFilter::ended_workflow_runs(ChildRuns::LeftOut)
+            .definition(Batch::definition())
+            .ends(&[RunEndKind::Failed])
             .into(),
         RunFilter::quarantined_workflow_runs()
             .name("fulfill")
             .reasons(&[QuarantineReason::WorkflowCodeRaised])
             .before(at)
             .into(),
-        RunFilter::ended_task_runs()
-            .ends(horsies::NOT_COMPLETED_ENDS)
-            .into(),
-        RunFilter::ended_workflow_runs(horsies::ChildRuns::LeftOut)
-            .ends(&[RunEndKind::Failed])
-            .definition(Batch::definition())
-            .into(),
+        RunFilter::children_of(&run),
+        RunFilter::steps_of(&run),
+        RunFilter::reruns_of(&task_run),
+        RunFilter::reruns_of(&run),
     ];
     for filter in filters {
-        if let Ok(page) = ops.list_runs(filter, PageRequest::first(100)).await {
-            let _: (horsies::FeedPosition, Option<horsies::PageCursor>) =
-                (page.position, page.next_page);
-            for run in page.items {
-                let _ = (
-                    run.run_id(),
-                    run.name,
-                    run.workflow_version,
-                    run.state,
-                    run.sent_at,
-                    run.end,
-                    run.quarantine,
-                );
+        match app.ops().list_runs(filter, PageRequest::first(100)).await {
+            Ok(page) => read(page.items.iter().map(summary_text).collect::<Vec<_>>()),
+            Err(reason) => {
+                reasons!(reason, ListRunsReason::{InvalidCall, DeployError, TransientError})
             }
         }
     }
-    match ops.health().await {
-        Ok(report) => {
-            let _ = report.workers.first().map(|entry| match entry {
-                WorkerEntry::Reported(w) => (
-                    w.id.clone(),
-                    w.profile.clone(),
-                    w.state,
-                    w.hostname.clone(),
-                    w.pid,
-                    w.telemetry_state,
-                    w.seats_down,
-                    w.child_process_count,
-                ),
-                WorkerEntry::WithoutSnapshot {
-                    id,
-                    state,
-                    started_at,
-                    last_beat_at,
-                } => (
-                    id.clone(),
-                    None,
-                    *state,
-                    String::new(),
-                    0,
-                    TelemetryState::Off,
-                    0,
-                    0,
-                ),
-            });
-            let _ = report
-                .checks
-                .first()
-                .map(|check| (check.name, check.status, check.detail.clone()));
+}
+
+fn summary_text(row: &RunSummary) -> String {
+    let state = match row {
+        RunSummary::Task(row) => format!("{:?}", row.state),
+        RunSummary::Workflow(row) => {
+            format!("{:?} {:?} {}", row.state, row.form, row.workflow_version)
         }
-        Err(refusal) => refusals!(refusal, ServiceRefusal::{DeployError, TransientError}),
-    }
-    match ops.drain_worker(&worker, "deploy").await {
-        Ok(applied) => {}
-        Err(refusal) => {
-            refusals!(refusal, DrainError::{WorkerNotFound, WorkerAlreadyDeclaredDead, OutcomeUnknown, InvalidCall, DeployError, TransientError})
+    };
+    format!("{:?} {} {} {state}", row.run_id(), row.name(), row.sent_at())
+}
+
+/// The operations of a client: health, workers, registered workflows, the live check, the outbox and the replay test.
+pub async fn ops(app: &Client, worker: WorkerId) {
+    let ops = app.ops();
+    if let Ok(report) = ops.health().await {
+        read(report.workers.iter().map(worker_text).collect::<Vec<_>>());
+        for check in &report.checks {
+            read(format!(
+                "{:?} {:?} {}",
+                check.name, check.status, check.detail
+            ));
         }
     }
-    if let Ok(registered) = ops.registered_workflow("fulfill", Some(1)).await {
-        let _ = registered.versions.first().map(|version| {
-            (
-                version.version,
-                version.queue.clone(),
-                version.execution,
-                version.registered_at,
-            )
-        });
+    if let CommandOutcome::NotApplied(reason) = ops.drain_worker(&worker, "deploy").await {
+        reasons!(reason, WorkerDrainReason::{WorkerNotFound, WorkerAlreadyDeclaredDead, InvalidCall, DeployError, TransientError});
     }
-    let _ = ops.database_time().await;
+    match ops.registered_workflow("fulfill", Some(1)).await {
+        Ok(registered) => {
+            for version in &registered.versions {
+                let known = (version.version, version.execution, version.registered_at);
+                read(format!("{} {} {known:?}", registered.name, version.queue));
+            }
+        }
+        Err(reason) => {
+            reasons!(reason, RegisteredWorkflowReason::{InvalidCall, DeployError, TransientError})
+        }
+    }
+    let _now = ops.database_time().await;
     match ops.check_live().await {
-        Ok(LiveCheck::Passed(passed, _installation)) => {}
-        Ok(LiveCheck::Problems(problems, _installation)) => {}
-        Err(refusal) => refusals!(refusal, ServiceRefusal::{DeployError, TransientError}),
+        Ok(LiveCheckAnswer::LiveCheckPassed {
+            installation,
+            short_samples,
+        }) => read((installation, short_samples)),
+        Ok(LiveCheckAnswer::LiveCheckReport {
+            problems,
+            findings,
+            installation,
+            short_samples,
+        }) => read((problems, findings, installation, short_samples)),
+        Err(reason) => read(reason.to_string()),
     }
-    if let Ok(report) = ops.replay_test(1_000).await {
-        let _ = (report.clean(), report.tested, report.not_tested);
-        let _ = report.groups.first().map(|group| {
-            (
-                group.workflow_name.clone(),
-                group.workflow_version,
-                group.first_difference.clone(),
-                group.runs.len(),
-                group.total,
-            )
-        });
-        let _ = report.could_not_test.first().map(|group| {
-            let reason = match group.reason {
-                ReplayCouldNotTestReason::NoBodyInThisBuild => "no body",
-                ReplayCouldNotTestReason::ReadFailed => "read failed",
-                ReplayCouldNotTestReason::RunEndedDuringTest => "run ended",
-                ReplayCouldNotTestReason::BodyNewSegmentRefused => "new segment refused",
-                ReplayCouldNotTestReason::BodyWorkflowFailed => "workflow failed",
-                ReplayCouldNotTestReason::BodyCallInvalid => "call invalid",
-                ReplayCouldNotTestReason::BodyCallDeferred => "call deferred",
-                ReplayCouldNotTestReason::RecordUnreadable => "record unreadable",
-            };
-            let step = match group.step {
-                ReplayStopStep::NoStepReached => None,
-                ReplayStopStep::Step(number) => Some(number),
-            };
-            (
-                group.workflow_name.clone(),
-                group.workflow_version,
-                step,
-                reason,
-                group.runs.len(),
-                group.total,
-            )
-        });
-    }
-    ops.on_notice(on_event);
-    let link: Result<TraceLink, horsies::InvalidCall<horsies::ParseInvalid>> =
-        "https://traces.example.com/{trace_id}".parse();
-    let link = link.unwrap_or_else(|_| unreachable!());
-    let _: String = link.to_string();
-    let ui = ops
-        .web_ui(false)
-        .trace_link(&link)
-        .style_sheet_url("/brand.css");
-    let answer = ui
-        .handle(WebUiRequest {
-            method: "POST".to_owned(),
-            headers: vec![("x-horsies-intent".to_owned(), "command".to_owned())],
-            body: b"{}".to_vec(),
-            base_path: "/ops".to_owned(),
-            ..WebUiRequest::get("/ops/api/meta")
-        })
-        .await;
-    let _: (u16, Vec<(String, String)>, Vec<u8>) = (answer.status, answer.headers, answer.body);
-    let filter = RunFilter::children_of(&Fulfill::ref_of(
-        horsies::WorkflowRunId::parse("x").unwrap_or_else(|_| unreachable!()),
-    ));
-    match app.serve().await {
-        Ok(stopped) => {
-            let _ = (stopped.cause, stopped.stopped_at);
+    match ops.install_outbox("orders").await {
+        OutboxInstallOutcome::OutboxInstalled | OutboxInstallOutcome::OutboxAlreadyCurrent => {}
+        OutboxInstallOutcome::OutboxNotInstalled(reason) => {
+            reasons!(reason, OutboxInstallReason::{InvalidCall, DeployError, TransientError})
         }
-        Err(refusal) => {}
+    }
+    match ops.replay_test(1_000).await {
+        Ok(ReplayAnswer::ReplayClean { report } | ReplayAnswer::ReplayIncomplete { report }) => {
+            read(replay_text(&report));
+        }
+        Ok(ReplayAnswer::ReplayFoundProblems { groups, report }) => {
+            for group in &groups {
+                let named = (&group.workflow_name, group.workflow_version, group.total);
+                read(format!(
+                    "{named:?} {} {}",
+                    group.first_difference,
+                    group.runs.len()
+                ));
+            }
+            read(replay_text(&report));
+        }
+        Err(reason) => {
+            reasons!(reason, ReplayTestReason::{InvalidCall, DeployError, TransientError})
+        }
+    }
+}
+
+fn replay_text(report: &ReplayReport) -> Vec<String> {
+    let mut texts = vec![format!("{} {}", report.tested, report.not_tested)];
+    for group in &report.could_not_test {
+        let reason = match group.reason {
+            ReplayCouldNotTestReason::NoBodyInThisBuild => "no body",
+            ReplayCouldNotTestReason::ReadFailed => "read failed",
+            ReplayCouldNotTestReason::RunEndedDuringTest => "run ended",
+            ReplayCouldNotTestReason::BodyNewSegmentRefused => "new segment refused",
+            ReplayCouldNotTestReason::BodyWorkflowFailed => "workflow failed",
+            ReplayCouldNotTestReason::BodyCallInvalid => "call invalid",
+            ReplayCouldNotTestReason::BodyCallDeferred => "call deferred",
+            ReplayCouldNotTestReason::RecordUnreadable => "record unreadable",
+        };
+        let step = match group.step {
+            ReplayStopStep::NoStepReached => None,
+            ReplayStopStep::Step(number) => Some(number),
+        };
+        let named = (&group.workflow_name, group.workflow_version, group.total);
+        texts.push(format!("{named:?} {step:?} {reason} {}", group.runs.len()));
+    }
+    texts
+}
+
+fn worker_text(entry: &WorkerEntry) -> String {
+    match entry {
+        WorkerEntry::Reported(worker) => {
+            let drains: Vec<Option<DateTime<Utc>>> = worker
+                .child_processes
+                .iter()
+                .map(|child| match &child.drain {
+                    DrainClock::NoDrainClock => None,
+                    DrainClock::DrainClockRunning(clock) => Some(clock.deadline),
+                })
+                .collect();
+            format!(
+                "{} {:?} {:?} {drains:?}",
+                worker.id, worker.state, worker.telemetry_state
+            )
+        }
+        WorkerEntry::WithoutSnapshot {
+            id,
+            state,
+            started_at,
+            last_beat_at,
+        } => format!("{id} {state:?} {started_at} {last_beat_at}"),
+    }
+}
+
+/// The web UI, the notice handler, and the end of a client.
+pub async fn serve_and_close(app: Client, link: &TraceLink) -> u16 {
+    app.ops().on_notice(|event| read(feed_event(event)));
+    let ui = app
+        .ops()
+        .web_ui(false)
+        .trace_link(link)
+        .style_sheet_url("/brand.css");
+    let request = WebUiRequest {
+        method: "POST".to_owned(),
+        headers: vec![("x-horsies-intent".to_owned(), "command".to_owned())],
+        body: b"{}".to_vec(),
+        base_path: "/ops".to_owned(),
+        ..WebUiRequest::get("/ops/api/meta")
+    };
+    let answer = ui.handle(request).await;
+    let _content: (Vec<(String, String)>, Vec<u8>) = (answer.headers, answer.body);
+    match app.serve().await {
+        Ok(stopped) => match stopped.cause {
+            WorkerStopCause::StopSignal | WorkerStopCause::DrainRequest => {
+                read(stopped.stopped_at.to_string());
+            }
+        },
+        Err(reason) => reasons!(reason, ServeReason::{InvalidCall, DeployError, TransientError}),
     }
     app.close().await;
-}
-
-pub fn more_filters(
-    task_run: TaskRunRef<Order, Receipt, ChargeError>,
-    workflow_run: WorkflowRunRef<Order, Receipt, OrderError>,
-) -> [RunFilter; 3] {
-    [
-        RunFilter::steps_of(&workflow_run),
-        RunFilter::reruns_of(&task_run),
-        RunFilter::reruns_of(&workflow_run),
-    ]
-}
-
-/// A workflow run end cause names every form, `BuiltIn` included; the run limit key refusals are `InvalidCall` codes.
-pub fn workflow_end_cause_and_limit_key_codes(
-    cause: WorkflowRunEndCause,
-    code: horsies::InvalidCallCode,
-) -> &'static str {
-    let key_refusal = match code {
-        horsies::InvalidCallCode::RunLimitHasNoKeyField => "no key field",
-        horsies::InvalidCallCode::RunLimitNotKeyedByCreatingRun => "not keyed by creating run",
-        _ => "",
-    };
-    match cause {
-        WorkflowRunEndCause::BuiltIn(_) => key_refusal,
-        WorkflowRunEndCause::Failure(_)
-        | WorkflowRunEndCause::Cancel(_)
-        | WorkflowRunEndCause::Deadline(_)
-        | WorkflowRunEndCause::DeclaredError(_) => "",
-    }
-}
-
-/// A cancel that lifts the quarantine of a run quarantined while ending has two causes, one per source.
-pub fn quarantine_lift_is_cancel(cause: StateChangeCause) -> bool {
-    matches!(
-        cause,
-        StateChangeCause::QuarantineLiftedByOperatorCancel
-            | StateChangeCause::QuarantineLiftedByRunCancel
-    )
-}
-
-/// `Once::forever(key)` names an ended run: only another key can start a run. The answer has `ended_run`, no window end.
-pub async fn signal_or_start_key_kept_forever(
-    app: &Client,
-    order: Order,
-) -> Option<(WorkflowRunId, RetryCondition, RefusalCode)> {
-    match app
-        .signal_or_start(
-            Fulfill::call(order),
-            Once::new("k", Duration::from_secs(60)),
-            NUDGE.with(Nudge {
-                text: "n".to_string(),
-            }),
-        )
-        .await
-    {
-        Err(SignalOrStartError::KeyRunEndedKeyKeptForever(kept)) => Some((
-            kept.ended_run.clone(),
-            Refusal::retry(&kept),
-            Refusal::code(&kept),
-        )),
-        Err(
-            SignalOrStartError::KeyConflict(_)
-            | SignalOrStartError::KeyRunEnding(_)
-            | SignalOrStartError::KeyRunEndedInsideWindow(_)
-            | SignalOrStartError::RunLimitFull(_)
-            | SignalOrStartError::SignalBufferFull(_)
-            | SignalOrStartError::SignalDedupKeyConflict(_)
-            | SignalOrStartError::OutcomeUnknown(_)
-            | SignalOrStartError::InvalidCall(_)
-            | SignalOrStartError::DeployError(_)
-            | SignalOrStartError::TransientError(_),
-        ) => None,
-        Ok(_) => None,
-    }
-}
-
-/// The four sibling codes split from a merged cause; each has its own variant.
-pub fn split_check_codes(code: CheckProblemCode) -> &'static str {
-    match code {
-        CheckProblemCode::NodeValueNotRequiredByWaitsFor => "value not required",
-        CheckProblemCode::QuorumNotAboveZero => "quorum zero",
-        CheckProblemCode::PoolerSessionUrlEqualsDatabaseUrl => "session url",
-        CheckProblemCode::DurationNotWholeMicroseconds => "microseconds",
-        _ => "",
-    }
-}
-
-/// The three definition-shape codes that `check` gives; none of them is a `DeployCode` any more.
-pub fn definition_shape_check_codes(code: CheckProblemCode) -> &'static str {
-    match code {
-        CheckProblemCode::WorkerServesNoQueue => "no queue",
-        CheckProblemCode::EndHookTargetNotQueuedTask => "target",
-        CheckProblemCode::WorkflowFormMismatch => "form",
-        _ => "",
-    }
-}
-
-/// A transient failure before the caller's statements: retry `Later`; the caller's transaction is untouched.
-pub async fn caller_transaction_transient(
-    app: &Client,
-    connection: &mut TestConnection,
-    order: Order,
-) -> Option<RetryCondition> {
-    let mut tx = app.transaction(connection);
-    match tx.now().send(Charge::call(order)).await {
-        Err(TransactionCallError::TransientError(transient)) => Some(Refusal::retry(&transient)),
-        Err(
-            TransactionCallError::CallerTransactionFailed(_)
-            | TransactionCallError::InvalidCall(_)
-            | TransactionCallError::DeployError(_),
-        ) => None,
-        Ok(_) => None,
-    }
-}
-
-/// An unreadable connection setting and a refused libpq variable are a `DeployCode` each; the four live-check codes name what the check cannot read or accept.
-pub fn settings_and_live_check_codes(code: DeployCode, check: CheckProblemCode) -> &'static str {
-    let settings = match code {
-        DeployCode::DatabaseConnectionSettingsUnreadable => "settings",
-        DeployCode::DatabaseConnectionVariableRefused => "variable",
-        _ => "",
-    };
-    match check {
-        CheckProblemCode::GraphBuilderRemovedWithUnbuiltRuns => "builder removed",
-        CheckProblemCode::AppDatabaseIsHorsiesDatabase
-        | CheckProblemCode::AppDatabaseUnreadable => "app database",
-        CheckProblemCode::ServerConnectionLimitUnreadable => "connection limit",
-        _ => settings,
-    }
+    answer.status
 }

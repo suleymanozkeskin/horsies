@@ -122,13 +122,16 @@ impl DurableFunction for Ends {
 
     async fn run(ctx: WorkflowContext, input: End) -> Result<Wide, RunStop<Declined>> {
         if input == End::FailedStep {
-            match ctx.run_step(Breaks::call(1)).await {
+            match ctx.run_step(Breaks::step_call(1)).await {
                 Err(StepError::NotCompleted(failure)) => return Err(failure.into()),
                 other => panic!("the step fails: {other:?}"),
             }
         }
         if input == End::StepAfterItsDeadline {
-            match ctx.run_step(Breaks::call(1).start_by(long_ago())).await {
+            match ctx
+                .run_step(Breaks::step_call(1).start_by(long_ago()))
+                .await
+            {
                 Err(StepError::NotCompleted(failure)) => {
                     let code = horsies::Reason::code(&failure.reason);
                     assert_eq!(code.text(), "DEADLINE_PASSED_BEFORE_ATTEMPT");
@@ -157,13 +160,13 @@ impl BlockingDurableFunction for BlockingEnds {
 
     fn run(ctx: blocking::WorkflowContext, input: End) -> Result<Wide, RunStop<Declined>> {
         if input == End::FailedStep {
-            match ctx.run_step(Breaks::call(1)) {
+            match ctx.run_step(Breaks::step_call(1)) {
                 Err(StepError::NotCompleted(failure)) => return Err(failure.into()),
                 other => panic!("the step fails: {other:?}"),
             }
         }
         if input == End::StepAfterItsDeadline {
-            match ctx.run_step(Breaks::call(1).start_by(long_ago())) {
+            match ctx.run_step(Breaks::step_call(1).start_by(long_ago())) {
                 Err(StepError::NotCompleted(failure)) => {
                     let code = horsies::Reason::code(&failure.reason);
                     assert_eq!(code.text(), "DEADLINE_PASSED_BEFORE_ATTEMPT");

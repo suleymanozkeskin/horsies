@@ -242,7 +242,7 @@ macro_rules! async_program {
                             (call_text(first), call_text(second))
                         }
                         Awaited::EndRequest => {
-                            let stand = ctx.start_step(Stand::call(of_desk)).await;
+                            let stand = ctx.start_step(Stand::step_call(of_desk)).await;
                             let first = wait_first!(ctx, until = SHORT_BOUND, {
                                 _requested = EndRequest::arrival() => END_REQUESTED.to_owned(),
                                 stood = stand.clone() => format!("STAND {stood:?}"),
@@ -361,7 +361,7 @@ pub mod shared_thread {
                     (call_text(first), call_text(second))
                 }
                 Awaited::EndRequest => {
-                    let stand = ctx.start_step(Stand::call(of_desk));
+                    let stand = ctx.start_step(Stand::step_call(of_desk));
                     let first = blocking::wait_first!(ctx, until = SHORT_BOUND, {
                         _requested = EndRequest::arrival() => END_REQUESTED.to_owned(),
                         stood = stand.clone() => format!("STAND {stood:?}"),

@@ -468,7 +468,7 @@ pub type EncodedDurableRunRef = DurableRunRef<EncodedValue, EncodedValue, Encode
 /// A graph run ref whose values stay encoded.
 pub type EncodedGraphRunRef = GraphRunRef<EncodedValue, EncodedValue>;
 
-/// A stored lost call read back by [`parse_lost_call`], with its values encoded: one variant per repeatable write.
+/// A stored lost call read back by `text.parse::<LostCall>()`, with its values encoded: one variant per repeatable write.
 #[derive(Debug, Clone, PartialEq)]
 pub enum LostCall {
     Send(MaybeSent<EncodedTaskRunRef>),
@@ -483,10 +483,13 @@ pub enum LostCall {
     RerunGraph(MaybeRerun<EncodedGraphRunRef>),
 }
 
-/// Reads the stored text of any lost call that `repeat` takes (`maybe.to_text()`), its values encoded. A send or a
-/// start of a known definition reads typed with `Task::parse_lost_send` or `DurableFunction::parse_lost_start`.
-pub fn parse_lost_call(text: &str) -> Result<LostCall, InvalidCall<ParseInvalid>> {
-    crate::lost_parse::parse_lost_encoded(text)
+impl std::str::FromStr for LostCall {
+    type Err = InvalidCall<ParseInvalid>;
+    /// Reads the stored text of any lost call that `repeat` takes (`maybe.to_text()`), its values encoded. A send or a
+    /// start of a known definition reads typed with `Task::parse_lost_send` or `DurableFunction::parse_lost_start`.
+    fn from_str(text: &str) -> Result<LostCall, InvalidCall<ParseInvalid>> {
+        crate::lost_parse::parse_lost_encoded(text)
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -860,7 +863,6 @@ impl AnyHeldCall {
 
 impl std::str::FromStr for AnyHeldCall {
     type Err = InvalidCall<ParseHeldCallInvalid>;
-
     /// Reads a stored held call; its values stay encoded. Refuses `TextFormMalformed`, `TextOfAnotherKind`,
     /// `TextFromNewerFormat`, `CallOfAnotherDatabase`.
     fn from_str(text: &str) -> Result<AnyHeldCall, InvalidCall<ParseHeldCallInvalid>> {

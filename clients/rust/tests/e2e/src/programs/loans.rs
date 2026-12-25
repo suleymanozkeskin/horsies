@@ -127,7 +127,7 @@ macro_rules! async_program {
                     value: Loan,
                 ) -> Result<Disbursed, RunStop<NoError>> {
                     let loan_id = value.loan_id.clone();
-                    ctx.run_step(Check::call(CheckIn {
+                    ctx.run_step(Check::step_call(CheckIn {
                         loan_id: loan_id.clone(),
                         kind: CREDIT.to_owned(),
                     }))
@@ -141,7 +141,7 @@ macro_rules! async_program {
                             panic!("loan {loan_id}: no approval within the window")
                         }
                     };
-                    let done = ctx.run_step(Disburse::call(Loan { loan_id })).await?;
+                    let done = ctx.run_step(Disburse::step_call(Loan { loan_id })).await?;
                     Ok(Disbursed {
                         loan_id: done.loan_id,
                         approver,
@@ -170,13 +170,13 @@ macro_rules! async_program {
                     value: Loan,
                 ) -> Result<Disbursed, RunStop<NoError>> {
                     let loan_id = value.loan_id.clone();
-                    ctx.run_step(Check::call(CheckIn {
+                    ctx.run_step(Check::step_call(CheckIn {
                         loan_id: loan_id.clone(),
                         kind: CREDIT.to_owned(),
                     }))
                     .await?;
                     if ctx.patch_applies(FRAUD_PATCH).await {
-                        ctx.run_step(Check::call(CheckIn {
+                        ctx.run_step(Check::step_call(CheckIn {
                             loan_id: loan_id.clone(),
                             kind: FRAUD.to_owned(),
                         }))
@@ -191,7 +191,7 @@ macro_rules! async_program {
                             panic!("loan {loan_id}: no approval within the window")
                         }
                     };
-                    let done = ctx.run_step(Disburse::call(Loan { loan_id })).await?;
+                    let done = ctx.run_step(Disburse::step_call(Loan { loan_id })).await?;
                     Ok(Disbursed {
                         loan_id: done.loan_id,
                         approver,

@@ -355,6 +355,7 @@ async function waitForCharge(app: Horsies, run: RunRefOf<typeof chargeCard>): Pr
 
 - A declared error of the task comes back as itself, not wrapped: its `kind` is its code. A `case "CARD_DECLINED"` is proven by the type checker.
 - `wait` reads the end of the run. `maxWait: Duration.seconds(0)` reads the current answer once.
+- A `maxWait` can be the time left until a deadline (`Duration.milliseconds(deadline - performance.now())`): the client rounds a part below one microsecond up. A length that horsies stores (a timeout, a delay, a key window) is a whole number of microseconds, else the call is refused with `DURATION_NOT_WHOLE_MICROSECONDS`.
 - `STILL_OPEN` (`state`) means `maxWait` passed. It is not a failure.
 - Do not wait inside a task body. `attempt.app` has no waits.
 - Reads: `app.state(run)`, `app.input(run)`, `app.attempts(run)`, `app.history(run, { pageSize })` (workflow runs). See `monitoring.md`.

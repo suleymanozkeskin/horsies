@@ -68,6 +68,12 @@ macro_rules! catalog_codes {
                 unimplemented!("API design crate")
             }
         }
+        impl TryFrom<crate::code_sets::ReasonCode> for $name {
+            type Error = crate::reasons::CodeOutsideSet;
+            fn try_from(code: crate::code_sets::ReasonCode) -> Result<$name, crate::reasons::CodeOutsideSet> {
+                unimplemented!("API design crate")
+            }
+        }
     )*};
 }
 
@@ -96,6 +102,18 @@ macro_rules! code_set {
         impl From<$name> for crate::code_sets::ReasonCode {
             fn from(code: $name) -> crate::code_sets::ReasonCode {
                 match code { $($name::$variant => crate::code_sets::ReasonCode::$variant,)* }
+            }
+        }
+        impl TryFrom<crate::code_sets::ReasonCode> for $name {
+            type Error = crate::reasons::CodeOutsideSet;
+            fn try_from(code: crate::code_sets::ReasonCode) -> Result<$name, crate::reasons::CodeOutsideSet> {
+                unimplemented!("API design crate")
+            }
+        }
+        impl TryFrom<$catalog> for $name {
+            type Error = crate::reasons::CodeOutsideSet;
+            fn try_from(code: $catalog) -> Result<$name, crate::reasons::CodeOutsideSet> {
+                unimplemented!("API design crate")
             }
         }
         impl crate::reasons::CodeSet for $name {

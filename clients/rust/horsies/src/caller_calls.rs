@@ -45,7 +45,7 @@ fn workflow_run_of(id: uuid::Uuid) -> WorkflowRunId {
 /// transaction of a database step (through its service loop).
 pub(crate) enum Route<'a, C: CallerConnection> {
     Client {
-        shared: &'a crate::client::ClientShared,
+        shared: &'a crate::client_shared::ClientShared,
         connection: &'a mut C,
     },
     Step {

@@ -242,12 +242,12 @@ macro_rules! async_program {
                 }
 
                 fn build(g: &mut GraphBuilder, value: GraphIn) -> GraphEnd<NodeOut> {
-                    let p1 = g.task("p1", BoomNode::call(node_in(&value, "p1")));
-                    let p2 = g.task("p2", BoomNode::call(node_in(&value, "p2")));
-                    let p3 = g.task("p3", SlowNode::call(node_in(&value, "p3")));
+                    let p1 = g.task("p1", BoomNode::node_call(node_in(&value, "p1")));
+                    let p2 = g.task("p2", BoomNode::node_call(node_in(&value, "p2")));
+                    let p3 = g.task("p3", SlowNode::node_call(node_in(&value, "p3")));
                     let after = g.task_after(
                         "after",
-                        OkNode::call(node_in(&value, "after")),
+                        OkNode::node_call(node_in(&value, "after")),
                         QuorumOf::new(3)
                             .completed(&p1)
                             .completed(&p2)
@@ -277,12 +277,12 @@ macro_rules! async_program {
                 }
 
                 fn build(g: &mut GraphBuilder, value: GraphIn) -> GraphEnd<NodeOut> {
-                    let a1 = g.task("a1", BoomNode::call(node_in(&value, "a1")));
-                    let a2 = g.task("a2", BoomNode::call(node_in(&value, "a2")));
-                    let a3 = g.task("a3", BoomNode::call(node_in(&value, "a3")));
+                    let a1 = g.task("a1", BoomNode::node_call(node_in(&value, "a1")));
+                    let a2 = g.task("a2", BoomNode::node_call(node_in(&value, "a2")));
+                    let a3 = g.task("a3", BoomNode::node_call(node_in(&value, "a3")));
                     let after = g.task_after(
                         "after",
-                        OkNode::call(node_in(&value, "after")),
+                        OkNode::node_call(node_in(&value, "after")),
                         AnyOf::new().completed(&a1).completed(&a2).completed(&a3),
                     );
                     g.end(&after, AllOf::new().completed(&after))
@@ -309,9 +309,9 @@ macro_rules! async_program {
                 }
 
                 fn build(g: &mut GraphBuilder, value: GraphIn) -> GraphEnd<NodeOut> {
-                    let a = g.task("a", BoomNode::call(node_in(&value, "a")));
-                    let b = g.task("b", OkNode::call(node_in(&value, "b")));
-                    let out = g.task("out", OkNode::call(node_in(&value, "out")));
+                    let a = g.task("a", BoomNode::node_call(node_in(&value, "a")));
+                    let b = g.task("b", OkNode::node_call(node_in(&value, "b")));
+                    let out = g.task("out", OkNode::node_call(node_in(&value, "out")));
                     g.end(
                         &out,
                         AllOf::new()
@@ -341,10 +341,10 @@ macro_rules! async_program {
                 }
 
                 fn build(g: &mut GraphBuilder, value: GraphIn) -> GraphEnd<NodeOut> {
-                    let a = g.task("a", BoomNode::call(node_in(&value, "a")));
-                    let b = g.task("b", OkNode::call(node_in(&value, "b")));
-                    let c = g.task("c", OkNode::call(node_in(&value, "c")));
-                    let out = g.task("out", OkNode::call(node_in(&value, "out")));
+                    let a = g.task("a", BoomNode::node_call(node_in(&value, "a")));
+                    let b = g.task("b", OkNode::node_call(node_in(&value, "b")));
+                    let c = g.task("c", OkNode::node_call(node_in(&value, "c")));
+                    let out = g.task("out", OkNode::node_call(node_in(&value, "out")));
                     g.end(
                         &out,
                         AllOf::new()
@@ -374,10 +374,13 @@ macro_rules! async_program {
                 }
 
                 fn build(g: &mut GraphBuilder, value: GraphIn) -> GraphEnd<NodeOut> {
-                    let blocker = g.task("blocker", BlockerNode::call(node_in(&value, "blocker")));
+                    let blocker = g.task(
+                        "blocker",
+                        BlockerNode::node_call(node_in(&value, "blocker")),
+                    );
                     let late = g.task(
                         "late",
-                        LateNode::call(node_in(&value, "late"))
+                        LateNode::node_call(node_in(&value, "late"))
                             .start_by(StartBy::FirstAttempt(LATE_START_BY)),
                     );
                     g.end(&blocker, AllOf::new().completed(&blocker).completed(&late))
@@ -406,12 +409,12 @@ macro_rules! async_program {
                 fn build(g: &mut GraphBuilder, value: GraphIn) -> GraphEnd<NodeOut> {
                     let flaky = g.task(
                         "flaky",
-                        FlakyNode::call(node_in(&value, "flaky"))
+                        FlakyNode::node_call(node_in(&value, "flaky"))
                             .start_by(StartBy::EveryAttempt(RETRY_START_BY)),
                     );
                     let after = g.task_after(
                         "after",
-                        OkNode::call(node_in(&value, "after")),
+                        OkNode::node_call(node_in(&value, "after")),
                         AllOf::new().completed(&flaky),
                     );
                     g.end(&after, AllOf::new().completed(&after))
@@ -442,14 +445,14 @@ macro_rules! async_program {
                         .map(|n| {
                             g.task(
                                 format!("p{n}"),
-                                OkNode::call(node_in(&value, &format!("p{n}"))),
+                                OkNode::node_call(node_in(&value, &format!("p{n}"))),
                             )
                         })
                         .collect();
                     let fan = g.join("fan", AllOf::new().all_completed(&parents));
                     let final_node = g.task_after(
                         "final",
-                        OkNode::call(node_in(&value, "final")),
+                        OkNode::node_call(node_in(&value, "final")),
                         AllOf::new().completed(&fan),
                     );
                     g.end(&final_node, AllOf::new().completed(&final_node))

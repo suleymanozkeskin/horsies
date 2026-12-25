@@ -36,9 +36,9 @@ impl Graph for TooManyNodesGraph {
             .retention(Retention::days(1))
     }
     fn build(g: &mut GraphBuilder, input: i64) -> GraphEnd<i64> {
-        let first = g.task("n0", LimitStep::call(input));
+        let first = g.task("n0", LimitStep::node_call(input));
         for i in 1..=GRAPH_NODE_LIMIT {
-            let _ = g.task(format!("n{i}"), LimitStep::call(i as i64));
+            let _ = g.task(format!("n{i}"), LimitStep::node_call(i as i64));
         }
         g.end(&first, AllOf::new().completed(&first))
     }

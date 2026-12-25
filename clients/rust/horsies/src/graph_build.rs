@@ -31,7 +31,7 @@ use serde_json::value::RawValue;
 use uuid::Uuid;
 
 use crate::context::{SignalArrival, SignalKind, SignalReceived};
-use crate::definitions::{EndHook, Graph, HorsiesError, StartCall, TaskCall, TimeBound, Value};
+use crate::definitions::{ChildCall, EndHook, Graph, HorsiesError, NodeCall, TimeBound, Value};
 use crate::error_codec::{OUTCOME_PLACEHOLDER_KEY, OutcomePlaceholderMarker, PlaceholderOf};
 use crate::graph::{GraphBuilder, GraphEnd, Join, JoinNode, SignalWaitNode, SleepNode, WorkNode};
 use crate::json_values::value_of_json;
@@ -519,7 +519,7 @@ impl GraphBuilderInner {
     pub(crate) fn add_task<In: Value, T: Value, E: HorsiesError, I>(
         &mut self,
         node_id: String,
-        call: &TaskCall<In, T, E>,
+        call: &NodeCall<In, T, E>,
         waits_for: Option<Join>,
         hooks: impl IntoIterator<Item = EndHook<I>>,
     ) -> WorkNode<T, E> {
@@ -534,14 +534,7 @@ impl GraphBuilderInner {
         let (run_limit_key_field, limit_key_json) =
             self.limit_fields_of(run_limit.as_ref(), static_input.as_deref(), &input_bindings);
 
-        let opts = call.options();
-        if opts.delay.is_some() {
-            self.record_error("graph task nodes do not accept a delay option (use a sleep node)");
-        }
-        if opts.retention.is_some() {
-            self.record_error("graph task nodes inherit the workflow's retention");
-        }
-        let deadline: Option<TaskSendDeadline> = match opts.start_by.as_ref() {
+        let deadline: Option<TaskSendDeadline> = match call.node_start_by() {
             None => None,
             Some(start_by) => match crate::wire::task_send_deadline_of(CallName::Check, start_by) {
                 Ok(wire) => Some(wire),
@@ -554,8 +547,8 @@ impl GraphBuilderInner {
 
         let spec = GraphTaskNodeSpec {
             task_name: call.task_name().to_owned(),
-            queue_override: opts.queue.map(|q| q.name().to_owned()),
-            priority_override: opts.priority.map(i16::from),
+            queue_override: call.node_queue().map(|queue| queue.name().to_owned()),
+            priority_override: call.node_priority().map(i16::from),
             static_input,
             input_bindings,
             publish_as: None,
@@ -563,7 +556,7 @@ impl GraphBuilderInner {
             run_limit_key_field,
             limit_key_json,
             deadline,
-            candidates: crate::durable_calls::candidates_of(opts.candidates.as_deref()),
+            candidates: crate::durable_calls::candidates_of(call.candidates()),
         };
         self.nodes.push(GraphNodeSpec {
             step_seq,
@@ -575,7 +568,7 @@ impl GraphBuilderInner {
     }
 
     #[track_caller]
-    pub(crate) fn add_child<S: StartCall, I>(
+    pub(crate) fn add_child<S: ChildCall, I>(
         &mut self,
         node_id: String,
         call: &S,
@@ -586,7 +579,7 @@ impl GraphBuilderInner {
         <S::Run as RunRef>::Error,
         <S::Run as RunRef>::NodeEndReason,
     > {
-        let parts = call.start_parts();
+        let parts = call.child_parts();
         let step_seq = self.next_step_seq();
         let waits_for = waits_for.map(|join| self.lower_join(join.into_data()));
         let (static_input, input_bindings) = self.extract_inputs(parts.encoded_input);
@@ -607,14 +600,7 @@ impl GraphBuilderInner {
         let (run_limit_key_field, limit_key_json) =
             self.limit_fields_of(run_limit.as_ref(), static_input.as_deref(), &input_bindings);
 
-        let opts = parts.options;
-        if opts.delay.is_some() {
-            self.record_error("graph child nodes do not accept a delay option (use a sleep node)");
-        }
-        if opts.retention.is_some() {
-            self.record_error("graph child nodes inherit the workflow's retention");
-        }
-        let deadline = match crate::wire::child_run_deadline_of(CallName::Check, opts.deadline) {
+        let deadline = match crate::wire::child_run_deadline_of(CallName::Check, parts.deadline) {
             Ok(deadline) => deadline,
             Err(refused) => {
                 self.record_error(format!("graph child node deadline: {}", refused.detail));
@@ -625,7 +611,7 @@ impl GraphBuilderInner {
         let spec = GraphChildNodeSpec {
             workflow_name: parts.name.to_owned(),
             version: version_i16,
-            priority_override: opts.priority.map(i16::from),
+            priority_override: parts.priority.map(i16::from),
             static_input,
             input_bindings,
             publish_as: None,
@@ -634,7 +620,7 @@ impl GraphBuilderInner {
             run_limit_key_field,
             limit_key_json,
             deadline,
-            candidates: crate::durable_calls::candidates_of(opts.candidates.as_deref()),
+            candidates: crate::durable_calls::candidates_of(parts.candidates),
         };
         self.nodes.push(GraphNodeSpec {
             step_seq,
@@ -1039,7 +1025,7 @@ mod tests {
     use serde::{Deserialize, Serialize};
 
     use super::*;
-    use crate::definitions::{BodyFacts, Execution, GraphSpec, NoError, Retention};
+    use crate::definitions::{BodyFacts, Execution, GraphSpec, NoError};
     use crate::graph::{AllOf, AnyOf, NodeValue, QuorumOf, outcomes_of, values_of};
     use crate::registry::CallSpecs;
 
@@ -1086,8 +1072,8 @@ mod tests {
         )
     }
 
-    fn fetch_call(url: &str) -> TaskCall<Fetch, String, NoError> {
-        TaskCall::new(
+    fn fetch_call(url: &str) -> NodeCall<Fetch, String, NoError> {
+        NodeCall::new(
             "fetch",
             Fetch {
                 url: url.to_owned(),
@@ -1118,7 +1104,7 @@ mod tests {
         let fetch = g.task("fetch", fetch_call("a"));
         let parse = g.task_after(
             "parse",
-            TaskCall::<Parse, String, NoError>::new(
+            NodeCall::<Parse, String, NoError>::new(
                 "parse",
                 Parse {
                     page: fetch.value(),
@@ -1258,7 +1244,7 @@ mod tests {
         }
         let mut g = builder();
         let fetch = g.task("fetch", fetch_call("a"));
-        let call = TaskCall::<Transfer, String, NoError>::new(
+        let call = NodeCall::<Transfer, String, NoError>::new(
             "transfer",
             Transfer {
                 page: fetch.value(),
@@ -1297,7 +1283,7 @@ mod tests {
         let fetch = g.task("fetch", fetch_call("a"));
         let judge = g.task_after(
             "judge",
-            TaskCall::<Judge, String, NoError>::new(
+            NodeCall::<Judge, String, NoError>::new(
                 "judge",
                 Judge {
                     verdict: fetch.outcome(),
@@ -1326,7 +1312,7 @@ mod tests {
         let nodes = [first, second];
         let merge = g.task_after(
             "merge",
-            TaskCall::<Merge, String, NoError>::new(
+            NodeCall::<Merge, String, NoError>::new(
                 "merge",
                 Merge {
                     pages: values_of(&nodes),
@@ -1336,7 +1322,7 @@ mod tests {
         );
         let report = g.task_after(
             "report",
-            TaskCall::<Report, String, NoError>::new(
+            NodeCall::<Report, String, NoError>::new(
                 "report",
                 Report {
                     outcomes: outcomes_of(&nodes),
@@ -1391,7 +1377,7 @@ mod tests {
         assert_eq!(join_marker[OUTCOME_PLACEHOLDER_KEY]["of"], "outcome");
         let watch = g.task_after(
             "watch",
-            TaskCall::<Watch, String, NoError>::new(
+            NodeCall::<Watch, String, NoError>::new(
                 "watch",
                 Watch {
                     sleep: sleep.outcome(),
@@ -1458,7 +1444,7 @@ mod tests {
         let local = g.task("local", fetch_call("b"));
         let _ = g.task(
             "parse",
-            TaskCall::<Parse, String, NoError>::new(
+            NodeCall::<Parse, String, NoError>::new(
                 "parse",
                 Parse {
                     page: foreign.value(),
@@ -1669,20 +1655,6 @@ mod tests {
     }
 
     #[test]
-    fn a_task_node_refuses_a_delay_and_a_retention() {
-        let mut g = builder();
-        let fetch = g.task(
-            "fetch",
-            fetch_call("a")
-                .delay(Duration::from_secs(5))
-                .retention(Retention::days(1)),
-        );
-        let end = g.end(&fetch, AllOf::new().completed(&fetch));
-        let message = finish_message(&mut g, &end);
-        assert!(message.contains("delay option"), "{message}");
-    }
-
-    #[test]
     fn a_node_value_writes_its_marker_and_reads_back_a_real_value() {
         let mut g = builder();
         let fetch = g.task("fetch", fetch_call("a"));
@@ -1744,7 +1716,7 @@ mod tests {
             let url = input.url.clone();
             let node = g.task(
                 "fetch",
-                TaskCall::<Fetch, String, NoError>::new("fetch", input),
+                NodeCall::<Fetch, String, NoError>::new("fetch", input),
             );
             match url.as_str() {
                 "read a value" => drop(node.value().into_inner()),

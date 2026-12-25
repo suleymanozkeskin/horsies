@@ -567,6 +567,15 @@ impl CallSpecs {
     }
 }
 
+/// The options that a step call sets.
+#[derive(Debug, Default)]
+pub(crate) struct StepCallOptions {
+    pub(crate) start_by: Option<crate::definitions::StartBy<Bound>>,
+    pub(crate) priority: Option<u8>,
+    /// The names that `among` gave.
+    pub(crate) candidates: Option<Vec<&'static str>>,
+}
+
 /// The options that a task call sets.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct TaskCallOptions {
@@ -575,8 +584,6 @@ pub(crate) struct TaskCallOptions {
     pub(crate) priority: Option<u8>,
     pub(crate) queue: Option<Queue>,
     pub(crate) retention: Option<Retention>,
-    /// The names that `among` gave.
-    pub(crate) candidates: Option<Vec<&'static str>>,
 }
 
 /// The distinct retention periods of the definitions, in whole days.
@@ -732,8 +739,6 @@ pub struct WorkflowCallOptions {
     pub(crate) delay: Option<Bound>,
     pub(crate) priority: Option<u8>,
     pub(crate) retention: Option<Retention>,
-    /// The names that `among` gave.
-    pub(crate) candidates: Option<Vec<&'static str>>,
 }
 
 /// What a schedule fires, as a schedule target call gives it.

@@ -27,6 +27,7 @@ import {
   DurableRunRef,
   GraphRunRef,
 } from "../../horsies/src/index.ts";
+import { waitBoundMicros } from "../../horsies/src/engine/units.ts";
 import { getAddon, unwrapSync } from "../../horsies/src/engine/bridge.ts";
 import { makeEncodedValue } from "../../horsies/src/engine/ids.ts";
 import { decodeEncodedValue } from "../../horsies/src/engine/schema.ts";
@@ -125,6 +126,18 @@ describe("Duration unit constructors and validation", () => {
 
     assert.equal(negMs.microseconds, -1_000);
     assert.equal(negSec.microseconds, -5_000_000);
+  });
+});
+
+describe("the bound of a wait in microseconds", () => {
+  it("rounds a part below one microsecond up", () => {
+    assert.equal(waitBoundMicros(Duration.milliseconds(4_999.8734)), 4_999_874);
+    assert.equal(waitBoundMicros(Duration.microseconds(0.5)), 1);
+  });
+
+  it("keeps a whole number of microseconds and zero", () => {
+    assert.equal(waitBoundMicros(Duration.seconds(1.5)), 1_500_000);
+    assert.equal(waitBoundMicros(Duration.seconds(0)), 0);
   });
 });
 

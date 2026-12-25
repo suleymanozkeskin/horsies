@@ -234,7 +234,7 @@ A reason set is one closed enum for each call. A `match` on it has no wildcard, 
   `#[horsies::workflow]` is required on `impl DurableFunction`, `impl BlockingDurableFunction` and `impl Graph`; it denies `unused_must_use` on the body and scans it at compile time.
 - Input, output, payload and reply types need `Serialize + DeserializeOwned + Send + Sync + 'static`. They are stored as JSON.
 - Units: `std::time::Duration`, `chrono::DateTime<Utc>` (`horsies::Timestamp`) and `chrono_tz::Tz`.
-- No outcome or reason enum is `#[non_exhaustive]`. A result struct can be: `NotCompleted`, `TaskRunOpen`, `RunEnded` and `QueueState` are. A pattern on a struct like that ends with `..`.
+- No public enum is `#[non_exhaustive]`: a `match` with no `_` arm names each new variant at compile time. A new variant comes in a minor release with a migration note. A result struct can be: `NotCompleted`, `TaskRunOpen`, `RunEnded` and `QueueState` are. A pattern on a struct like that ends with `..`.
   `Box<dyn Error>` and `anyhow` take a reason, but not a `Maybe...`.
 - Build with `panic = "unwind"` (the default). In a build that does not unwind (`panic = "abort"`), `Client::create` and the `check` command refuse the program with `PANIC_STRATEGY_IS_ABORT`, and each blocking durable function with `BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND`. A test build always unwinds, so a check in a `#[test]` does not report these two codes.
 

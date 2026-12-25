@@ -90,11 +90,11 @@ impl DurableFunction for Race {
 
     async fn run(ctx: WorkflowContext, input: String) -> Result<String, RunStop<NoError>> {
         let child = ctx
-            .start_child(Sleeper::call(1), ChildAtParentEnd::Cancel)
+            .start_child(Sleeper::child_call(1), ChildAtParentEnd::Cancel)
             .await;
         let answer = match input.as_str() {
             STEP_AND_STOP => {
-                let step = ctx.start_step(Quick::call(7)).await;
+                let step = ctx.start_step(Quick::step_call(7)).await;
                 wait_first!(ctx, until = BOUND, unfinished = Unfinished::Stop, {
                     _child = child.clone() => "child",
                     _step = step => "step",
@@ -121,7 +121,7 @@ impl DurableFunction for Race {
                 }
             }
             _ => {
-                let step = ctx.start_step(Quick::call(7)).await;
+                let step = ctx.start_step(Quick::step_call(7)).await;
                 wait_first!(ctx, until = BOUND, {
                     _child = child.clone() => "child",
                     _step = step => "step",
@@ -149,8 +149,8 @@ impl BlockingDurableFunction for BlockingRace {
     }
 
     fn run(ctx: blocking::WorkflowContext, _input: String) -> Result<String, RunStop<NoError>> {
-        let child = ctx.start_child(Sleeper::call(1), ChildAtParentEnd::Cancel);
-        let step = ctx.start_step(Quick::call(7));
+        let child = ctx.start_child(Sleeper::child_call(1), ChildAtParentEnd::Cancel);
+        let step = ctx.start_step(Quick::step_call(7));
         let answer = blocking::wait_first!(ctx, until = BOUND, unfinished = Unfinished::Stop, {
             _child = child.clone() => "child",
             _step = step => "step",

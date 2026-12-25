@@ -139,7 +139,7 @@ impl DurableFunction for NoticeBoard {
     }
 
     async fn run(ctx: WorkflowContext, value: Permit) -> Result<Stamped, RunStop<NoError>> {
-        let done = ctx.run_step(Note::call(value)).await?;
+        let done = ctx.run_step(Note::step_call(value)).await?;
         Ok(done)
     }
 }
@@ -160,7 +160,7 @@ impl DurableFunction for PermitReview {
 
     async fn run(ctx: WorkflowContext, value: Permit) -> Result<Filed, RunStop<NoError>> {
         let permit_id = value.permit_id.clone();
-        ctx.run_step(Lookup::call(value)).await?;
+        ctx.run_step(Lookup::step_call(value)).await?;
         let officer = match ctx
             .wait(VERDICT.arrival_matching(&permit_id), VERDICT_WINDOW)
             .await
@@ -171,7 +171,7 @@ impl DurableFunction for PermitReview {
             }
         };
         let filed = ctx
-            .run_step(FilePermit::call(FileIn {
+            .run_step(FilePermit::step_call(FileIn {
                 permit_id: permit_id.clone(),
                 officer,
             }))

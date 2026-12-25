@@ -20,7 +20,8 @@ use horsies_core::operations::reads::{
 use serde::de::DeserializeOwned;
 
 use crate::calls::reason_of_invalid;
-use crate::client::{ClientShared, PageRequest};
+use crate::client::PageRequest;
+use crate::client_shared::ClientShared;
 use crate::code_sets::*;
 use crate::definitions::{DefinitionRef, NoError, PublishedValue, Value};
 use crate::error_codec::EndReasonWire;

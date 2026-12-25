@@ -427,7 +427,8 @@ macro_rules! async_program {
                 fn build(g: &mut GraphBuilder, value: ShipIn) -> GraphEnd<Labelled> {
                     let late = g.task_with_end_hooks(
                         "late_label",
-                        LateLabelTask::call(value).start_by(StartBy::FirstAttempt(LATE_START_BY)),
+                        LateLabelTask::node_call(value)
+                            .start_by(StartBy::FirstAttempt(LATE_START_BY)),
                         [EndHook::task(NotifyLate::definition(), None)],
                     );
                     g.end(&late, AllOf::new().completed(&late))
@@ -456,7 +457,7 @@ macro_rules! async_program {
                 fn build(g: &mut GraphBuilder, value: ShipIn) -> GraphEnd<Labelled> {
                     let boom = g.task_with_end_hooks(
                         "boom_label",
-                        BoomLabelTask::call(value),
+                        BoomLabelTask::node_call(value),
                         [EndHook::task(NotifyBoom::definition(), None)],
                     );
                     g.end(&boom, AllOf::new().completed(&boom))
@@ -636,7 +637,7 @@ macro_rules! async_program {
                         order_id: value.input.order_id,
                         end_kind,
                     };
-                    match ctx.run_step(AuditStep::call(audit)).await {
+                    match ctx.run_step(AuditStep::step_call(audit)).await {
                         Ok(done) => Ok(done),
                         Err(failure) => Err(failure.into()),
                     }
@@ -668,7 +669,7 @@ macro_rules! async_program {
                     let order_id = value.order_id.clone();
                     match ctx
                         .run_step_with_end_hooks(
-                            ChargeTask::call(ChargeIn {
+                            ChargeTask::step_call(ChargeIn {
                                 order_id: order_id.clone(),
                             }),
                             [EndHook::task(NotifyCharge::definition(), None)],
@@ -680,7 +681,7 @@ macro_rules! async_program {
                     }
                     let _pack = ctx
                         .start_step_with_end_hooks(
-                            PackTask::call(value),
+                            PackTask::step_call(value),
                             [EndHook::task(NotifyPack::definition(), None)],
                         )
                         .await;
@@ -723,12 +724,12 @@ macro_rules! async_program {
                 fn build(g: &mut GraphBuilder, value: ShipIn) -> GraphEnd<Dispatched> {
                     let label = g.task_with_end_hooks(
                         "label",
-                        LabelTask::call(value.clone()),
+                        LabelTask::node_call(value.clone()),
                         [EndHook::task(NotifyLabel::definition(), None)],
                     );
                     let dispatch = g.task_after(
                         "dispatch",
-                        DispatchTask::call(value),
+                        DispatchTask::node_call(value),
                         AllOf::new().completed(&label),
                     );
                     g.end(&dispatch, AllOf::new().completed(&dispatch))

@@ -272,7 +272,7 @@ macro_rules! async_program {
                 }
 
                 fn build(g: &mut GraphBuilder, input: ChildIn) -> GraphEnd<WorkDone> {
-                    let work = g.task("work", OkWork::call(input));
+                    let work = g.task("work", OkWork::node_call(input));
                     g.end(&work, AllOf::new().completed(&work))
                 }
             }
@@ -291,9 +291,12 @@ macro_rules! async_program {
                 }
 
                 fn build(g: &mut GraphBuilder, input: ChildIn) -> GraphEnd<WorkDone> {
-                    let bad = g.task("bad", BadWorkTask::call(input.clone()));
-                    let seal =
-                        g.task_after("seal", OkWork::call(input), AllOf::new().completed(&bad));
+                    let bad = g.task("bad", BadWorkTask::node_call(input.clone()));
+                    let seal = g.task_after(
+                        "seal",
+                        OkWork::node_call(input),
+                        AllOf::new().completed(&bad),
+                    );
                     g.end(&seal, AllOf::new().completed(&seal))
                 }
             }
@@ -313,8 +316,11 @@ macro_rules! async_program {
 
                 fn build(g: &mut GraphBuilder, input: ChildIn) -> GraphEnd<WorkDone> {
                     let hold = g.signal_wait("hold", HOLD.arrival(), HOLD_WINDOW);
-                    let finish =
-                        g.task_after("finish", OkWork::call(input), AllOf::new().completed(&hold));
+                    let finish = g.task_after(
+                        "finish",
+                        OkWork::node_call(input),
+                        AllOf::new().completed(&hold),
+                    );
                     g.end(&finish, AllOf::new().completed(&finish))
                 }
             }
@@ -334,8 +340,11 @@ macro_rules! async_program {
 
                 fn build(g: &mut GraphBuilder, input: ChildIn) -> GraphEnd<WorkDone> {
                     let nap = g.sleep("nap", NAP);
-                    let finish =
-                        g.task_after("finish", OkWork::call(input), AllOf::new().completed(&nap));
+                    let finish = g.task_after(
+                        "finish",
+                        OkWork::node_call(input),
+                        AllOf::new().completed(&nap),
+                    );
                     g.end(&finish, AllOf::new().completed(&finish))
                 }
             }
@@ -358,7 +367,7 @@ macro_rules! async_program {
                     ctx: WorkflowContext,
                     input: ChildIn,
                 ) -> Result<WorkDone, RunStop<NoError>> {
-                    let done = ctx.run_step(Explode::call(input)).await?;
+                    let done = ctx.run_step(Explode::step_call(input)).await?;
                     Ok(done)
                 }
             }
@@ -413,20 +422,20 @@ macro_rules! async_program {
                     let child = |name: &str| ChildIn {
                         name: name.to_owned(),
                     };
-                    let g_ok = g.child("g_ok", OkGraph::call(child("g_ok")));
-                    let g_join = g.child("g_join", JoinGraph::call(child("g_join")));
-                    let g_failed = g.child("g_failed", HoldGraph::call(child("g_failed")));
-                    let g_cancel = g.child("g_cancel", HoldGraph::call(child("g_cancel")));
+                    let g_ok = g.child("g_ok", OkGraph::child_call(child("g_ok")));
+                    let g_join = g.child("g_join", JoinGraph::child_call(child("g_join")));
+                    let g_failed = g.child("g_failed", HoldGraph::child_call(child("g_failed")));
+                    let g_cancel = g.child("g_cancel", HoldGraph::child_call(child("g_cancel")));
                     let g_late = g.child(
                         "g_late",
-                        NapGraph::call(child("g_late"))
+                        NapGraph::child_call(child("g_late"))
                             .deadline(RunDeadline::After(CHILD_DEADLINE)),
                     );
-                    let d_failed = g.child("d_failed", FailDurable::call(child("d_failed")));
-                    let d_cancel = g.child("d_cancel", HoldDurable::call(child("d_cancel")));
+                    let d_failed = g.child("d_failed", FailDurable::child_call(child("d_failed")));
+                    let d_cancel = g.child("d_cancel", HoldDurable::child_call(child("d_cancel")));
                     let d_late = g.child(
                         "d_late",
-                        HoldDurable::call(child("d_late"))
+                        HoldDurable::child_call(child("d_late"))
                             .deadline(RunDeadline::After(CHILD_DEADLINE)),
                     );
                     let graph_nodes = [g_ok, g_join, g_failed, g_cancel, g_late];
@@ -447,8 +456,11 @@ macro_rules! async_program {
                     let every_child_ended = AllOf::new()
                         .all_ended(&graph_nodes)
                         .all_ended(&durable_nodes);
-                    let tally =
-                        g.task_after("tally", TallyTask::call(tally_input), every_child_ended);
+                    let tally = g.task_after(
+                        "tally",
+                        TallyTask::node_call(tally_input),
+                        every_child_ended,
+                    );
                     g.end(&tally, AllOf::new().completed(&tally))
                 }
             }

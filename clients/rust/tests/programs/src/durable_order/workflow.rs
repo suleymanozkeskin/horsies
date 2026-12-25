@@ -41,7 +41,7 @@ impl DurableFunction for ProcessOrder {
         input: OrderInput,
     ) -> Result<ShipmentRecord, RunStop<OrderError>> {
         // Step 1: reserve stock.
-        let reserve_call = ReserveStock::call(ReserveStockInput {
+        let reserve_call = ReserveStock::step_call(ReserveStockInput {
             order_id: input.order_id.clone(),
             sku: input.sku.clone(),
             quantity: input.quantity,
@@ -72,7 +72,7 @@ impl DurableFunction for ProcessOrder {
                 received.payload.payment_id
             }
             BoundedWaitAnswer::TimeReached(_) => {
-                let release_call = ReleaseStock::call(ReleaseStockInput {
+                let release_call = ReleaseStock::step_call(ReleaseStockInput {
                     reservation_id: reservation.reservation_id,
                     reason: "payment expired".to_string(),
                 });
@@ -89,7 +89,7 @@ impl DurableFunction for ProcessOrder {
         ctx.sleep(Duration::from_secs(HOUR)).await;
 
         // Step 4: ship the order, with compensation when the carrier rejects it.
-        let ship_call = ShipOrder::call(ShipOrderInput {
+        let ship_call = ShipOrder::step_call(ShipOrderInput {
             order_id: input.order_id.clone(),
             reservation_id: reservation.reservation_id.clone(),
             destination: input.destination,
@@ -97,12 +97,12 @@ impl DurableFunction for ProcessOrder {
         match ctx.run_step(ship_call).await {
             Ok(shipment) => Ok(shipment),
             Err(StepError::Failed(ShipOrderError::CarrierRejected { reason })) => {
-                let release_call = ReleaseStock::call(ReleaseStockInput {
+                let release_call = ReleaseStock::step_call(ReleaseStockInput {
                     reservation_id: reservation.reservation_id,
                     reason: format!("carrier rejected: {reason}"),
                 });
                 ctx.run_step(release_call).await?;
-                let refund_call = RefundPayment::call(RefundPaymentInput {
+                let refund_call = RefundPayment::step_call(RefundPaymentInput {
                     payment_id,
                     order_id: input.order_id,
                     reason: format!("carrier rejected: {reason}"),
