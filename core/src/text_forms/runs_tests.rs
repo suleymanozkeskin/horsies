@@ -450,17 +450,20 @@ fn a_lost_signal_has_a_key_when_its_caller_gave_a_dedup_key() {
 }
 
 #[test]
-fn a_lost_signal_or_start_always_has_a_key() {
-    let start = workflow_start(b"{}");
-    let signal = signal_to(start.workflow_run_id);
-    let form = WorkflowForm::Graph;
-    let lost = OutcomeUnknownSignalOrStart {
-        start,
-        signal,
-        form,
+fn a_lost_signal_or_start_has_a_key_when_its_caller_gave_a_dedup_key() {
+    let of = |dedup| {
+        let start = workflow_start(b"{}");
+        let signal = signal_with(start.workflow_run_id, dedup);
+        let form = WorkflowForm::Graph;
+        let lost = OutcomeUnknownSignalOrStart {
+            start,
+            signal,
+            form,
+        };
+        key_of_text(&lost.to_text().expect("text")).expect("a key fact")
     };
-    let text = lost.to_text().expect("text");
-    assert_eq!(key_of_text(&text).expect("a key fact"), LostCallKey::Keyed);
+    assert_eq!(of(SignalDedup::ByRequestId), LostCallKey::Unkeyed);
+    assert_eq!(of(SignalDedup::ByKey("a".to_owned())), LostCallKey::Keyed);
 }
 
 #[test]

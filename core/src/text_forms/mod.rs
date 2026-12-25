@@ -37,7 +37,7 @@ use crate::broker::repeat::{
 };
 use crate::core::history::rerun::RerunKey;
 use crate::refusal::{TaskRunId, WorkflowRunId};
-use crate::workflow_engine::signals::SignalDedupOrigin;
+use crate::workflow_engine::signals::{PreparedSignal, SignalDedupOrigin};
 use crate::workflow_engine::start::PreparedWorkflowStart;
 use signal::OutcomeUnknownSignal;
 use signal_or_start::OutcomeUnknownSignalOrStart;
@@ -136,9 +136,18 @@ impl LostCallKey {
     }
 }
 
+/// Whether the caller of the signal gave it a dedup key.
+fn has_dedup_key(signal: &PreparedSignal) -> bool {
+    match signal.dedup_origin() {
+        SignalDedupOrigin::CallerKey => true,
+        SignalDedupOrigin::RequestId => false,
+    }
+}
+
 /// Whether the lost call of the text `text` had a key of its caller. Pure:
-/// reads the text only. A batch is keyed when an item has a key, and a signal
-/// when its caller gave a dedup key. A signal or start always has a key.
+/// reads the text only. A batch is keyed when an item has a key. A signal is
+/// keyed when its caller gave a dedup key, and so is a signal or start: the key
+/// of its start does not stop a second delivery of the signal.
 ///
 /// Errors: [`TextFormError`] for a text that is not a well-formed
 /// `OutcomeUnknown` text form of one of the eight subtags.
@@ -157,13 +166,9 @@ pub fn key_of_text(text: &str) -> Result<LostCallKey, TextFormError> {
             let batch = OutcomeUnknownWorkflowStartBatch::parse(text)?.batch;
             batch.items.iter().any(|item| item.once.is_some())
         }
-        LostCallSubtag::Signal => match OutcomeUnknownSignal::parse(text)?.signal.dedup_origin() {
-            SignalDedupOrigin::CallerKey => true,
-            SignalDedupOrigin::RequestId => false,
-        },
+        LostCallSubtag::Signal => has_dedup_key(&OutcomeUnknownSignal::parse(text)?.signal),
         LostCallSubtag::SignalOrStart => {
-            let _signal_or_start = OutcomeUnknownSignalOrStart::parse(text)?;
-            true
+            has_dedup_key(&OutcomeUnknownSignalOrStart::parse(text)?.signal)
         }
         LostCallSubtag::TaskRerun => OutcomeUnknownTaskRerun::parse(text)?.request.once.is_some(),
         LostCallSubtag::WorkflowRerun => match LostWorkflowRerun::parse(text)?.request.key {
