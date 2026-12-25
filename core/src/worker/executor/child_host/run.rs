@@ -358,7 +358,8 @@ pub(super) fn checked_stop_return(
 /// The body of blocking task `task_name` (defined in `module`) on the
 /// calling thread, inside `span`, with `attempt`, `cancel`, and `latch`.
 /// The body reads the calls of its attempt as `calls`
-/// ([`crate::host::current_attempt`]).
+/// ([`crate::host::current_attempt`]), and they run on `runtime`, the runtime
+/// of the child.
 pub(super) fn run_blocking_body(
     task: &Arc<dyn crate::core::task::fn_trait::BlockingTaskFn>,
     input: &[u8],
@@ -369,10 +370,11 @@ pub(super) fn run_blocking_body(
     cancel: RunCancelSignal,
     latch: BlockingLatch,
     calls: AttemptHandle,
+    runtime: tokio::runtime::Handle,
 ) -> RawTaskResult {
     let body = || {
         in_blocking_run(attempt, cancel, latch, || {
-            with_blocking_attempt(calls, || as_blocking_body(|| task.execute(input)))
+            with_blocking_attempt(calls, runtime, || as_blocking_body(|| task.execute(input)))
         })
     };
     match span.in_scope(|| catch_body_panic(body)) {
