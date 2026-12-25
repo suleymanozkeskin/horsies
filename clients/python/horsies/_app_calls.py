@@ -210,6 +210,7 @@ if TYPE_CHECKING:
     from horsies._outcomes import *  # noqa: F403
     from horsies._reasons import *  # noqa: F403
     from horsies._runs import *  # noqa: F403
+    from horsies._transaction_outcomes import *  # noqa: F403
 
 
 class _AsyncWire(Protocol):

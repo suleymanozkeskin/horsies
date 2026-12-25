@@ -27,6 +27,7 @@ import pytest
 from psycopg.rows import TupleRow
 
 import horsies
+from horsies import sets
 from tests.conftest import create_temp_database, drop_temp_database
 from tests.e2e.caller_tx_apps import (
     APP_DATABASE_NAME,
@@ -62,58 +63,58 @@ _RECOVERY_CHECK_INTERVAL = timedelta(seconds=30)
 interval after it serves."""
 
 type _HeldVerbAnswer = (
-    horsies.HeldSendAnswer[horsies.AnyTaskRunRef]
-    | horsies.HeldKeyedSendAnswer[horsies.AnyTaskRunRef]
-    | horsies.HeldBatchSendAnswer[horsies.AnyTaskRunRef]
-    | horsies.HeldKeyedBatchSendAnswer[horsies.AnyTaskRunRef]
-    | horsies.HeldStartAnswer[horsies.AnyWorkflowRunRef]
-    | horsies.HeldKeyedStartAnswer[horsies.AnyWorkflowRunRef]
-    | horsies.HeldBatchStartAnswer[horsies.AnyWorkflowRunRef]
-    | horsies.HeldKeyedBatchStartAnswer[horsies.AnyWorkflowRunRef]
-    | horsies.HeldSignalAnswer[horsies.SignalSent]
-    | horsies.HeldSignalOrStartAnswer[horsies.AnyWorkflowRunRef, horsies.SignalSent]
-    | horsies.HeldRerunAnswer[horsies.AnyRunRef]
-    | horsies.HeldKeyedRerunAnswer[horsies.AnyRunRef]
+    sets.HeldSendAnswer[horsies.AnyTaskRunRef]
+    | sets.HeldKeyedSendAnswer[horsies.AnyTaskRunRef]
+    | sets.HeldBatchSendAnswer[horsies.AnyTaskRunRef]
+    | sets.HeldKeyedBatchSendAnswer[horsies.AnyTaskRunRef]
+    | sets.HeldStartAnswer[horsies.AnyWorkflowRunRef]
+    | sets.HeldKeyedStartAnswer[horsies.AnyWorkflowRunRef]
+    | sets.HeldBatchStartAnswer[horsies.AnyWorkflowRunRef]
+    | sets.HeldKeyedBatchStartAnswer[horsies.AnyWorkflowRunRef]
+    | sets.HeldSignalAnswer[horsies.SignalSent]
+    | sets.HeldSignalOrStartAnswer[horsies.AnyWorkflowRunRef, horsies.SignalSent]
+    | sets.HeldRerunAnswer[horsies.AnyRunRef]
+    | sets.HeldKeyedRerunAnswer[horsies.AnyRunRef]
 )
-type _HeldAnswer = horsies.HeldAnswerOutcome[_HeldVerbAnswer]
+type _HeldAnswer = sets.HeldAnswerOutcome[_HeldVerbAnswer]
 type _TaskSendOutcome = (
-    horsies.TxSendOutcome[horsies.AnyTaskRunRef]
-    | horsies.OutboxSendOutcome[horsies.AnyTaskRunRef]
-    | horsies.TxKeyedSendOutcome[horsies.AnyTaskRunRef]
-    | horsies.OutboxKeyedSendOutcome[horsies.AnyTaskRunRef]
+    sets.TxSendOutcome[horsies.AnyTaskRunRef]
+    | sets.OutboxSendOutcome[horsies.AnyTaskRunRef]
+    | sets.TxKeyedSendOutcome[horsies.AnyTaskRunRef]
+    | sets.OutboxKeyedSendOutcome[horsies.AnyTaskRunRef]
 )
 type _TaskSendBatchOutcome = (
-    horsies.TxBatchSendOutcome[horsies.AnyTaskRunRef]
-    | horsies.OutboxBatchSendOutcome[horsies.AnyTaskRunRef]
-    | horsies.TxKeyedBatchSendOutcome[horsies.AnyTaskRunRef]
-    | horsies.OutboxKeyedBatchSendOutcome[horsies.AnyTaskRunRef]
+    sets.TxBatchSendOutcome[horsies.AnyTaskRunRef]
+    | sets.OutboxBatchSendOutcome[horsies.AnyTaskRunRef]
+    | sets.TxKeyedBatchSendOutcome[horsies.AnyTaskRunRef]
+    | sets.OutboxKeyedBatchSendOutcome[horsies.AnyTaskRunRef]
 )
 type _StartOutcome = (
-    horsies.TxStartOutcome[horsies.AnyWorkflowRunRef]
-    | horsies.OutboxStartOutcome[horsies.AnyWorkflowRunRef]
-    | horsies.TxKeyedStartOutcome[horsies.AnyWorkflowRunRef]
-    | horsies.OutboxKeyedStartOutcome[horsies.AnyWorkflowRunRef]
+    sets.TxStartOutcome[horsies.AnyWorkflowRunRef]
+    | sets.OutboxStartOutcome[horsies.AnyWorkflowRunRef]
+    | sets.TxKeyedStartOutcome[horsies.AnyWorkflowRunRef]
+    | sets.OutboxKeyedStartOutcome[horsies.AnyWorkflowRunRef]
 )
 type _StartBatchOutcome = (
-    horsies.TxBatchStartOutcome[horsies.AnyWorkflowRunRef]
-    | horsies.OutboxBatchStartOutcome[horsies.AnyWorkflowRunRef]
-    | horsies.TxKeyedBatchStartOutcome[horsies.AnyWorkflowRunRef]
-    | horsies.OutboxKeyedBatchStartOutcome[horsies.AnyWorkflowRunRef]
+    sets.TxBatchStartOutcome[horsies.AnyWorkflowRunRef]
+    | sets.OutboxBatchStartOutcome[horsies.AnyWorkflowRunRef]
+    | sets.TxKeyedBatchStartOutcome[horsies.AnyWorkflowRunRef]
+    | sets.OutboxKeyedBatchStartOutcome[horsies.AnyWorkflowRunRef]
 )
 type _SignalOutcome = (
-    horsies.TxSignalOutcome[horsies.SignalAwaitingReply[None]]
-    | horsies.OutboxSignalOutcome[horsies.SignalAwaitingReply[None]]
+    sets.TxSignalOutcome[horsies.SignalAwaitingReply[None]]
+    | sets.OutboxSignalOutcome[horsies.SignalAwaitingReply[None]]
 )
 type _SignalOrStartOutcome = (
-    horsies.TxSignalOrStartOutcome[horsies.AnyWorkflowRunRef, horsies.SignalAwaitingReply[None]]
-    | horsies.OutboxSignalOrStartOutcome[horsies.AnyWorkflowRunRef, horsies.SignalAwaitingReply[None]]
+    sets.TxSignalOrStartOutcome[horsies.AnyWorkflowRunRef, horsies.SignalAwaitingReply[None]]
+    | sets.OutboxSignalOrStartOutcome[horsies.AnyWorkflowRunRef, horsies.SignalAwaitingReply[None]]
 )
 type _RerunOutcome = (
-    horsies.TxTaskRerunOutcome[horsies.AnyTaskRunRef]
-    | horsies.TxWorkflowRerunOutcome[horsies.AnyWorkflowRunRef]
-    | horsies.OutboxRerunOutcome[horsies.AnyRunRef]
-    | horsies.TxKeyedRerunOutcome[horsies.AnyRunRef]
-    | horsies.OutboxKeyedRerunOutcome[horsies.AnyRunRef]
+    sets.TxTaskRerunOutcome[horsies.AnyTaskRunRef]
+    | sets.TxWorkflowRerunOutcome[horsies.AnyWorkflowRunRef]
+    | sets.OutboxRerunOutcome[horsies.AnyRunRef]
+    | sets.TxKeyedRerunOutcome[horsies.AnyRunRef]
+    | sets.OutboxKeyedRerunOutcome[horsies.AnyRunRef]
 )
 
 

@@ -6,12 +6,13 @@
 
 use std::time::Duration;
 
+use horsies::sets::TxSendReason;
 use horsies::{
     BlockingDatabaseStepSpec, BlockingDatabaseStepTask, CallerStatementCause, CallerTransaction,
     DatabaseStepSpec, DatabaseStepStop, DatabaseStepTask, Definitions, DurableFunction,
     DurableFunctionSpec, Execution, HorsiesError, NoError, Retry, RunStop, StepEndReason,
-    StepError, Task, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, TxSendReason,
-    WaitAnswer, WorkflowContext, blocking,
+    StepError, Task, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer,
+    WorkflowContext, blocking,
 };
 use serde::{Deserialize, Serialize};
 

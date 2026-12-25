@@ -11,18 +11,19 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use chrono_tz::UTC;
+use horsies::sets::HeldNewRunReason;
 use horsies::{
     AnyHeldCall, AnyRunRef, ApplyRefusedCause, AttemptEnd, AttemptFacts, BatchSendOutcome,
     BatchStartOutcome, BlockingTask, BuiltInCode, CallName, CancelScope, ChildProcessState, Client,
     CommandOutcome, Config, Database, Deadline, Definitions, DrainClock, DrainReason,
-    DurableFunction, DurableRunRef, DurableStepReadReason, RequestEndOutcome, ExecutionKind,
-    FeedPosition, FeedReadOutcome, FeedReadReason, FeedStart, FireOutcome, Graph,
-    GraphStepReadReason, HeldAnswer, HeldNewRunReason, KeyedRun, KeyedSendOutcome, LimitKey,
-    LimitPlace, LiveCheckAnswer, NameKind, NamedTarget, NotCompleted, Once, OpsReadReason, Origin,
-    OutboxInstallOutcome, PageRequest, PauseReason, PublishedValue, QuarantineReason, Reason,
-    ReasonCode, RegisterOutcome, ReplayAnswer, RerunOutcome, ReturnedOutcome, RunEndKind,
-    RunFilter, RunForKeyAnswer, RunId, RunKey, RunRef, RunStateCode, RunSummary, RunningSteps,
-    Schedule, ScheduleCreateOutcome, SchedulePattern, SendHeld, SendOutcome, SignalDelivery,
+    DurableFunction, DurableRunRef, DurableStepReadReason, ExecutionKind, FeedPosition,
+    FeedReadOutcome, FeedReadReason, FeedStart, FireOutcome, Graph, GraphStepReadReason,
+    HeldAnswer, KeyedRun, KeyedSendOutcome, LimitKey, LimitPlace, LiveCheckAnswer, NameKind,
+    NamedTarget, NotCompleted, Once, OpsReadReason, Origin, OutboxInstallOutcome, PageRequest,
+    PauseReason, PublishedValue, QuarantineReason, Reason, ReasonCode, RegisterOutcome,
+    ReplayAnswer, RequestEndOutcome, RerunOutcome, ReturnedOutcome, RunEndKind, RunFilter,
+    RunForKeyAnswer, RunId, RunKey, RunRef, RunStateCode, RunSummary, RunningSteps, Schedule,
+    ScheduleCreateOutcome, SchedulePattern, SendHeld, SendOutcome, SignalDelivery,
     SignalOrStartOutcome, SignalOrStartReason, SignalOutcome, SignalReason, StartOutcome, StepKind,
     Task, TaskRunOpenCode, TaskRunQueue, TaskRunState, UnblockReason, UnregisterOutcome,
     VersionMoveOutcome, VersionMoveReason, WaitError, WorkerEntry, WorkerFacts, WorkerId,

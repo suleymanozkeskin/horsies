@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use horsies::{
-    RequestEndOutcome, PublishedAnswer, ReasonCode, RunDeadline, RunEndKind, SendOutcome,
+    PublishedAnswer, ReasonCode, RequestEndOutcome, RunDeadline, RunEndKind, SendOutcome,
     SignalOutcome, StartOutcome, StateChangeCause, StepFacts, Task, WaitAnswer, WorkflowRunEvent,
 };
 use horsies_e2e::harness::{

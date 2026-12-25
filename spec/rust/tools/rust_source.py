@@ -2,7 +2,8 @@
 
 The reader starts at `src/lib.rs`, follows `mod` declarations (`mod x;` is `x.rs` or `x/mod.rs`; an inline `mod x {
 ... }` is read in place) and records where each module's items are public: a `pub use m::*;` in a public module puts
-the items of `m` there (the root, or `blocking::` for the `blocking` module). No file is chosen by its name.
+the items of `m` there (the root, or `blocking::` for the `blocking` module), and a `pub use m::{A, B};` puts the named
+items of `m` there. No file is chosen by its name.
 
 It reads: structs (generics with defaults, fields), enums (variants and payloads), traits (methods, associated types),
 impls (inherent and trait: methods, associated types), type aliases, `macro_rules!` definitions and their invocations.
@@ -412,6 +413,7 @@ class Module:
     public: bool
     parent: str
     globs: list[str]  # the module paths that a `pub use <path>::*;` of this module re-exports
+    named: list[tuple[str, tuple[str, ...]]]  # the module path and the names of each `pub use <path>::{A, B};`
 
 
 def collect_modules(file: Path, text: str, path: str, public: bool, parent: str, depth: int,
@@ -419,7 +421,7 @@ def collect_modules(file: Path, text: str, path: str, public: bool, parent: str,
     """The module tree from one module body: `mod x;` (x.rs or x/mod.rs) and inline `mod x { ... }`."""
     if depth > MAX_MODULE_DEPTH:
         raise SystemExit(f"{file}: module depth above {MAX_MODULE_DEPTH}")
-    module = Module(path, "", public, parent, [])
+    module = Module(path, "", public, parent, [], [])
     modules.append(module)
     kept: list[str] = []
     index = 0
@@ -455,15 +457,35 @@ def collect_modules(file: Path, text: str, path: str, public: bool, parent: str,
             index = found.end()
     module.text = "".join(kept)
     for glob in re.finditer(r"(?m)^\s*pub\s+use\s+((?:crate|self|super)?(?:::)?(?:\w+::)*)\*\s*;", module.text):
-        target = glob.group(1).rstrip(":")
-        if target.startswith("crate"):
-            module.globs.append(target)
-        elif target.startswith("self::"):
-            module.globs.append(f"{path}::{target[6:]}")
-        elif target.startswith("super::"):
-            module.globs.append(f"{parent}::{target[7:]}")
-        else:
-            module.globs.append(f"{path}::{target}")
+        module.globs.append(module_path(glob.group(1).rstrip(":"), path, parent))
+    for named in re.finditer(r"(?m)^\s*pub\s+use\s+((?:\w+::)+)\{([\w\s,]*)\}\s*;", module.text):
+        names = tuple(name.strip() for name in named.group(2).split(",") if name.strip())
+        module.named.append((module_path(named.group(1).rstrip(":"), path, parent), names))
+
+
+def module_path(target: str, path: str, parent: str) -> str:
+    """The path from the crate root of the module that a `use` in the module `path` names as `target`."""
+    if target.startswith("crate"):
+        return target
+    if target == "super":
+        return parent
+    if target.startswith("self::"):
+        return f"{path}::{target[6:]}"
+    if target.startswith("super::"):
+        return f"{parent}::{target[7:]}"
+    return f"{path}::{target}"
+
+
+def named_items(modules: list[Module], prefixes: dict[str, str]) -> dict[str, dict[str, str]]:
+    """The named items that a public module re-exports, by their module, with the prefix where each is seen."""
+    seen: dict[str, dict[str, str]] = {}
+    for module in modules:
+        prefix = prefixes.get(module.path)
+        if prefix is None:
+            continue
+        for target, names in module.named:
+            seen.setdefault(target, {}).update(dict.fromkeys(names, prefix))
+    return seen
 
 
 def module_prefixes(modules: list[Module]) -> dict[str, str]:
@@ -493,8 +515,9 @@ def module_prefixes(modules: list[Module]) -> dict[str, str]:
     return prefixes
 
 
-def read_items(crate: Crate, text: str, prefix: str) -> None:
-    """The items of one module body (its child modules already cut out)."""
+def read_items(crate: Crate, text: str, prefix: str, named: dict[str, str]) -> None:
+    """The items of one module body (its child modules already cut out). `named`: the prefix of each type that another
+    module re-exports by its name; `prefix` is the prefix of all other items."""
     index = 0
     while index < len(text):
         invocation = INVOCATION.match(text, index)
@@ -540,7 +563,8 @@ def read_items(crate: Crate, text: str, prefix: str) -> None:
             index = close
         else:
             index = end + 1
-        add_item(crate, kind, header, body, public, prefix)
+        declared = re.match(r"(?:struct|enum|trait|type)\s+(\w+)", header)
+        add_item(crate, kind, header, body, public, named.get(declared.group(1), prefix) if declared else prefix)
 
 
 def add_item(crate: Crate, kind: str, header: str, body: str, public: bool, prefix: str) -> None:
@@ -631,11 +655,12 @@ def read_crate(crate_dir: Path) -> Crate:
     modules: list[Module] = []
     collect_modules(root, strip_comments(root.read_text()), "crate", True, "", 0, modules)
     prefixes = module_prefixes(modules)
+    named = named_items(modules, prefixes)
     crate = Crate()
     for module in modules:
         prefix = prefixes.get(module.path)
         # A module that no public path reaches still holds impls of public types and macros.
-        read_items(crate, module.text, prefix if prefix is not None else "<private>")
+        read_items(crate, module.text, prefix if prefix is not None else "<private>", named.get(module.path, {}))
     for name, items in list(crate.types.items()):
         crate.types[name] = [item for item in items if item.module != "<private>"]
         if not crate.types[name]:

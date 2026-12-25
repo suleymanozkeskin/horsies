@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { parseWithAcorn } from "../../horsies/src/check/acorn_parser.ts";
 import { raiseSite } from "../../horsies/src/engine/caller_site.ts";
 import { serializeDefinitions } from "../../horsies/src/engine/serialize.ts";
-import { AllOf, check, defineDurableFunction, defineGraph, Definitions, defineTask, Duration, h, ignore, implement, ok, QuorumOf, RunLimit } from "../../horsies/src/index.ts";
+import { AllOf, check, defineDurableFunction, defineGraph, Definitions, defineTask, Duration, h, ignore, implement, type KeyedRunLimit, ok, QuorumOf, RunLimit } from "../../horsies/src/index.ts";
 
 const THIS_FILE = fileURLToPath(import.meta.url);
 const LINES = readFileSync(THIS_FILE, "utf8").split("\n");

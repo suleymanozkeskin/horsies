@@ -20,12 +20,12 @@ use crate::definitions::{
 };
 use crate::outcomes::{
     BatchSendOutcome, BatchSentOnCommit, BatchStartOutcome, CommandOutcome, EncodedWorkflowRunRef,
-    EndHooksAnswer, RequestEndOutcome, FeedReadOutcome, FireOutcome, HeldAnswer, HeldCall,
-    HeldRerun, HeldRerunKeyed, HeldSend, HeldSendBatch, HeldSendBatchKeyed, HeldSendKeyed,
-    HeldSignal, HeldSignalOrStart, HeldStart, HeldStartBatch, HeldStartBatchKeyed, HeldStartKeyed,
-    KeyedRerunOutcome, KeyedSendOutcome, KeyedStartOutcome, LiveCheckAnswer, OutboxInstallOutcome,
-    OutputWaitAnswer, PublishedAnswer, PublishedWaitAnswer, RegisterOutcome, Repeatable,
-    ReplayAnswer, ReplyWaitAnswer, RerunHeld, RerunOnCommit, RerunOutcome, RunForKeyAnswer,
+    EndHooksAnswer, FeedReadOutcome, FireOutcome, HeldAnswer, HeldCall, HeldRerun, HeldRerunKeyed,
+    HeldSend, HeldSendBatch, HeldSendBatchKeyed, HeldSendKeyed, HeldSignal, HeldSignalOrStart,
+    HeldStart, HeldStartBatch, HeldStartBatchKeyed, HeldStartKeyed, KeyedRerunOutcome,
+    KeyedSendOutcome, KeyedStartOutcome, LiveCheckAnswer, OutboxInstallOutcome, OutputWaitAnswer,
+    PublishedAnswer, PublishedWaitAnswer, RegisterOutcome, Repeatable, ReplayAnswer,
+    ReplyWaitAnswer, RequestEndOutcome, RerunHeld, RerunOnCommit, RerunOutcome, RunForKeyAnswer,
     ScheduleCreateOutcome, SendBatchHeld, SendHeld, SendOutcome, SentOnCommit, SetMaxOpenOutcome,
     SignalHeld, SignalOrStartHeld, SignalOrStartOutcome, SignalOutcome, Signaled, StartBatchHeld,
     StartHeld, StartOutcome, StateWaitAnswer, UnregisterOutcome, VersionMoveOutcome, WaitAnswer,
@@ -1297,14 +1297,12 @@ impl<'t, C: TransactionConnection> CallsNow<'t, C> {
     ) -> Result<BatchSentOnCommit<TaskRunRef<In, T, E>>, TxBatchSendReason> {
         let items: Vec<(&TaskCall<In, T, E>, Option<&Once>)> =
             calls.iter().map(|call| (call, None)).collect();
-        let runs = crate::caller_calls::send_batch_written::<
-            C::Driver,
-            In,
-            T,
-            E,
-            TxBatchSendReason,
-        >(&mut self.route, &items)
-        .await?;
+        let runs =
+            crate::caller_calls::send_batch_written::<C::Driver, In, T, E, TxBatchSendReason>(
+                &mut self.route,
+                &items,
+            )
+            .await?;
         Ok(BatchSentOnCommit { runs })
     }
     pub async fn rerun<R: RunRef>(
@@ -1338,13 +1336,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         SendHeld<TaskRunRef<In, T, E>, HeldSendKeyed<TaskRunRef<In, T, E>>>,
         TxKeyedSendReason,
     > {
-        let (run, text) = crate::caller_calls::send_held::<
-            C::Driver,
-            In,
-            T,
-            E,
-            TxKeyedSendReason,
-        >(
+        let (run, text) = crate::caller_calls::send_held::<C::Driver, In, T, E, TxKeyedSendReason>(
             &mut self.route,
             horsies_core::operations::wire::families::caller::database::CallerDatabaseWire::Horsies,
             &call,
@@ -1404,11 +1396,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         call: S,
         key: Once,
     ) -> Result<StartHeld<S::Run, HeldStartKeyed<S::Run>>, TxKeyedStartReason> {
-        let (run, text) = crate::caller_calls::start_held::<
-            C::Driver,
-            S,
-            TxKeyedStartReason,
-        >(
+        let (run, text) = crate::caller_calls::start_held::<C::Driver, S, TxKeyedStartReason>(
             &mut self.route,
             horsies_core::operations::wire::families::caller::database::CallerDatabaseWire::Horsies,
             &call,
@@ -1443,8 +1431,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
     pub async fn start_batch_keyed<S: StartCall>(
         &mut self,
         items: Vec<(S, Once)>,
-    ) -> Result<StartBatchHeld<S::Run, HeldStartBatchKeyed<S::Run>>, TxBatchStartReason>
-    {
+    ) -> Result<StartBatchHeld<S::Run, HeldStartBatchKeyed<S::Run>>, TxBatchStartReason> {
         let refs: Vec<(&S, Option<&Once>)> =
             items.iter().map(|(call, key)| (call, Some(key))).collect();
         let (runs, text) = crate::caller_calls::start_batch_held::<
@@ -1514,11 +1501,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         key: Once,
         reason: &str,
     ) -> Result<RerunHeld<R, HeldRerunKeyed<R>>, TxKeyedRerunReason> {
-        let (run, text) = crate::caller_calls::rerun_held::<
-            C::Driver,
-            R,
-            TxKeyedRerunReason,
-        >(
+        let (run, text) = crate::caller_calls::rerun_held::<C::Driver, R, TxKeyedRerunReason>(
             &mut self.route,
             horsies_core::operations::wire::families::caller::database::CallerDatabaseWire::Horsies,
             source,

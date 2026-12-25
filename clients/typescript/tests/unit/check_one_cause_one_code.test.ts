@@ -41,7 +41,7 @@ import {
   SchedulePattern,
   AllOf,
 } from "../../horsies/src/index.ts";
-import type { SchedulePattern as SchedulePatternType } from "../../horsies/src/index.ts";
+import type { KeyedRunLimit, SchedulePattern as SchedulePatternType } from "../../horsies/src/index.ts";
 import { HorsiesDefect } from "../../horsies/src/defect.ts";
 import { configProblemOf, nativeProblemOf, problemsOfRefusedCheck } from "../../horsies/src/engine/native_problems.ts";
 import { serializeDefinitions } from "../../horsies/src/engine/serialize.ts";

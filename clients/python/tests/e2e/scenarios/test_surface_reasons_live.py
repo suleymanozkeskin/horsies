@@ -18,6 +18,7 @@ import pytest
 from opentelemetry.sdk.trace import TracerProvider
 
 import horsies
+from horsies import sets
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
@@ -765,11 +766,11 @@ PENDING_CALL: Final = (horsies.CallNotCommittedYet, horsies.CallNotYetApplied)
 
 
 async def wait_held_answer[A](
-    read_answer: Callable[[], Awaitable[horsies.HeldAnswerOutcome[A]]], *, what: str,
-) -> horsies.HeldAnswerOutcome[A]:
+    read_answer: Callable[[], Awaitable[sets.HeldAnswerOutcome[A]]], *, what: str,
+) -> sets.HeldAnswerOutcome[A]:
     """Polls `read_answer`, one `app.held_answer` of a held call, until it leaves the pending states, within `BOUND`."""
 
-    async def read() -> horsies.HeldAnswerOutcome[A] | None:
+    async def read() -> sets.HeldAnswerOutcome[A] | None:
         answer = await read_answer()
         return None if isinstance(answer, PENDING_CALL) else answer
 
@@ -784,8 +785,8 @@ async def transaction_send[In, T, E, Seen](
     *,
     key: horsies.Once,
     commit: bool,
-    before_commit: Callable[[horsies.TxKeyedSendOutcome[horsies.TaskRunRef[In, T, E]]], Awaitable[Seen]] | None = None,
-) -> tuple[horsies.TxKeyedSendOutcome[horsies.TaskRunRef[In, T, E]], Seen | None]:
+    before_commit: Callable[[sets.TxKeyedSendOutcome[horsies.TaskRunRef[In, T, E]]], Awaitable[Seen]] | None = None,
+) -> tuple[sets.TxKeyedSendOutcome[horsies.TaskRunRef[In, T, E]], Seen | None]:
     """Sends with a key in a caller transaction and commits or rolls it back; `before_commit(held)` runs inside the
     transaction. Gives `(held outcome, before_commit result)`."""
     inside: list[Seen] = []
@@ -814,7 +815,7 @@ async def test_surface_02_held_answer_reports_pending_rollback_apply_and_refusal
 
         # CallNotCommittedYet: the caller transaction is still open; then CallNotCommitted after rollback.
         async def read_while_open(
-            held: horsies.TxKeyedSendOutcome[horsies.TaskRunRef[Label, Done, Never]],
+            held: sets.TxKeyedSendOutcome[horsies.TaskRunRef[Label, Done, Never]],
         ) -> horsies.CallNotCommittedYet:
             assert isinstance(held, horsies.SendHeld), held
             answer = await app.held_answer(held.call)

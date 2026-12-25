@@ -48,6 +48,7 @@ def _api_dir() -> Path:
 API_DIR = _api_dir()
 sys.path.insert(0, str(API_DIR / "tools"))
 import model as model_module  # noqa: E402
+import set_names  # noqa: E402
 
 LINE_WIDTH = 120
 # The code-set suffix of each coded reason class (the Python alias names: scripts/gen_code_sets.py ALIAS_KIND).
@@ -70,6 +71,8 @@ MODEL_CATALOGS = {
     "Cancelled": ("CancelCause",), "DeadlinePassed": ("DeadlineCause",),
 }
 CODED = tuple(SUFFIX)
+# The flat enums that the script writes beside the sets.
+FLAT_ENUMS = ("ReasonCode", "FailureCause", "CallerTransactionCode", "CallerStatementCause")
 # The parts of the flat ReasonCode, in output order.
 FLAT_PARTS = ("ReasonCode", "TransientCode", "DeployCode", "InvalidCallCode", "BuiltInCode", "WorkflowFailureCause",
               "CancelCause", "DeadlineCause", "CallerTransactionCode")
@@ -497,6 +500,22 @@ def render_registries(code_sets: dict[str, CodeSet], reason_sets: list[ReasonSet
     return lines
 
 
+def render_exports(code_sets: dict[str, CodeSet], reason_sets: list[ReasonSet]) -> list[str]:
+    """The two public parts of the module: what the root exports, and what `horsies::sets` exports (the sets of the
+    caller transactions, `[sets_module]` in model/set-names.toml)."""
+    table = set_names.load()
+    in_sets = sorted([name for name, code_set in code_sets.items() if code_set.profile in table.sets_profiles]
+                     + [group.name for group in reason_sets if set_names.is_in_sets_module(table, group.name)])
+    names = {*code_sets, *(group.name for group in reason_sets), *FLAT_ENUMS}
+    lines: list[str] = []
+    for module, doc, members in (
+        ("in_root", "What the root of the crate exports.", sorted(names - set(in_sets))),
+        ("in_sets", "What `horsies::sets` exports: the sets of the calls of a caller transaction.", in_sets),
+    ):
+        lines += ["", f"/// {doc}", f"pub mod {module} {{", "    pub use super::{", *wrap(members, "        "), "    };", "}"]
+    return lines
+
+
 def render(model: model_module.Model) -> str:
     code_sets, reason_sets = collect(model)
     refusals = refusal_patterns()
@@ -594,6 +613,7 @@ def render(model: model_module.Model) -> str:
         out.extend(render_wire_impls(group, refusals))
     out.append("")
     out.extend(render_registries(code_sets, reason_sets))
+    out.extend(render_exports(code_sets, reason_sets))
     return "\n".join(out) + "\n"
 
 

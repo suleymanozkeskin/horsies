@@ -21,6 +21,7 @@ import {
   h,
   implement,
   ok,
+  type KeyedRunLimit,
   RunLimit,
   type Schema,
 } from "../../horsies/src/index.ts";

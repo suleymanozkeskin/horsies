@@ -22,3 +22,17 @@ kind = ["Outcome", "Reason", "Answer"]
 # Another word for a place, with the word of this table.
 Transaction = "Tx"
 Repeated = "Repeat"
+
+[sets_module]
+# The sets that a program imports from the module of the sets (`horsies.sets`, `horsies/sets`, `horsies::sets`), and not
+# from the root: the sets with one of these places, the code sets of these profiles (`TxSendDeploy`), and the sets
+# that the caller transactions name by other words.
+place = ["Tx", "Outbox", "Held"]
+profile = [
+  "held_answer", "tx_send", "tx_begin_commit", "tx_send_keyed", "tx_send_batch", "tx_send_batch_keyed", "tx_start",
+  "tx_start_keyed", "tx_start_batch", "tx_signal", "tx_signal_or_start", "tx_rerun", "tx_rerun_keyed", "outbox_call",
+]
+also = [
+  "HeldAnswerOutcome", "HeldAnswerPending", "HeldAnswerReadReason", "HeldNewRunReason", "HeldBatchReason",
+  "HeldKeyedBatchReason", "OutboxCallReason", "OutboxBatchReason",
+]

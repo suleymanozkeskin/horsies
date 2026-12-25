@@ -6,6 +6,7 @@ import { describe, test } from "bun:test";
 import { Client } from "pg";
 
 import * as H from "../../../horsies/src/index.ts";
+import type * as Sets from "../../../horsies/src/sets.ts";
 
 import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
@@ -19,11 +20,11 @@ const STEP_BOUND = harness.STEP_BOUND;
 
 interface RawPlaced {
   readonly orderId: string;
-  readonly sent: H.TxSendOutcome<H.TaskRunRef<OrderRef, Done, never>>;
-  readonly started: H.TxStartOutcome<H.DurableRunRef<OrderRef, Done, never>>;
-  readonly signalled: H.TxSignalOutcome<H.SignalSent>;
-  readonly invoiced: H.TxStartOutcome<H.GraphRunRef<OrderRef, Done>>;
-  readonly keyed: H.TxKeyedSendOutcome<H.TaskRunRef<OrderRef, Done, never>>;
+  readonly sent: Sets.TxSendOutcome<H.TaskRunRef<OrderRef, Done, never>>;
+  readonly started: Sets.TxStartOutcome<H.DurableRunRef<OrderRef, Done, never>>;
+  readonly signalled: Sets.TxSignalOutcome<H.SignalSent>;
+  readonly invoiced: Sets.TxStartOutcome<H.GraphRunRef<OrderRef, Done>>;
+  readonly keyed: Sets.TxKeyedSendOutcome<H.TaskRunRef<OrderRef, Done, never>>;
 }
 
 interface Placed {

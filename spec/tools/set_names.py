@@ -22,17 +22,23 @@ DECLARATION = {
     "typescript": re.compile(r"^export (?:type|interface) ([A-Z]\w*)", re.M),
     "rust": re.compile(r"^pub (?:type|enum|struct) ([A-Z]\w*)", re.M),
 }
+# The last words of a code set: the reason class, or the union of the classes of a call (TypeScript).
+CODE_SET_SUFFIX = r"(Transient|Deploy|Invalid|CallerCause|Faults|TransactionFailure)"
 SUFFIXES = {"python": (".py", ".pyi"), "typescript": (".ts",), "rust": (".rs",)}
 PROJECTIONS = {"python": "python/horsies", "typescript": "typescript", "rust": "rust/horsies/src"}
 
 
 @dataclass(frozen=True)
 class SetNames:
-    """The words of the names. `rank`: the place of each word in a name. `refused`: a word and the word in its place."""
+    """The words of the names. `rank`: the place of each word in a name. `refused`: a word and the word in its place.
+    `sets_places`, `sets_profiles` and `sets_also`: what the module of the sets exports (`[sets_module]`)."""
 
     part_of: dict[str, str]
     rank: dict[str, int]
     refused: dict[str, str]
+    sets_places: frozenset[str]
+    sets_profiles: frozenset[str]
+    sets_also: frozenset[str]
 
 
 def load(path: Path = TABLE) -> SetNames:
@@ -43,7 +49,9 @@ def load(path: Path = TABLE) -> SetNames:
         for word in data["order"][part]:
             part_of[word] = part
             rank[word] = len(rank)
-    return SetNames(part_of, rank, dict(data["refused_word"]))
+    module = data["sets_module"]
+    return SetNames(part_of, rank, dict(data["refused_word"]), frozenset(module["place"]), frozenset(module["profile"]),
+                    frozenset(module["also"]))
 
 
 def words_of(table: SetNames, name: str) -> tuple[str, ...] | None:
@@ -86,6 +94,25 @@ def problem_of(table: SetNames, name: str) -> str | None:
         return None
     ruled = in_order(table, meant)
     return None if ruled == name else f"the name of this set is {ruled}"
+
+
+def is_in_sets_module(table: SetNames, name: str) -> bool:
+    """Whether the module of the sets exports the outcome, reason or answer set `name`. The code sets (`TxSendDeploy`)
+    follow their profile: `is_code_set_in_sets_module`."""
+    if name in table.sets_also:
+        return True
+    words = words_of(table, name)
+    if words is None or words[0] not in table.sets_places or any(word in table.refused for word in words):
+        return False
+    parts = [table.part_of[word] for word in words]
+    return parts.count("verb") == 1 and parts.count("kind") == 1
+
+
+def is_code_set_in_sets_module(table: SetNames, name: str) -> bool:
+    """Whether `name` is a code set of a profile of the module: the profile in PascalCase and one more word or two
+    (`TxSendDeploy`, `TxSendTransactionFailure`)."""
+    return any(re.fullmatch("".join(part.capitalize() for part in profile.split("_")) + CODE_SET_SUFFIX, name)
+               for profile in table.sets_profiles)
 
 
 def type_names(language: str, path: Path) -> tuple[str, ...]:

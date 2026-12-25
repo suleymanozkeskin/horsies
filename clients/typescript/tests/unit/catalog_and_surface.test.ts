@@ -135,13 +135,13 @@ function collectSourceFiles(dir: string, extensions: readonly string[]): string[
 /** Type names that the client exports beyond the frozen d.ts: none. */
 const LEAD_DECISION_EXTRA_NAMES: readonly RegExp[] = [];
 
-/** Runs tsc on a probe file that imports every name from the client index; returns the exit code and the output. */
-function typeCheckImportOfNames(names: readonly string[]): { readonly status: number | null; readonly output: string } {
+/** Runs tsc on a probe file that imports every name from the client file `entry`; returns the exit code and the output. */
+function typeCheckImportOfNames(names: readonly string[], entry: string): { readonly status: number | null; readonly output: string } {
   const dir = mkdtempSync(path.join(os.tmpdir(), "horsies-surface-"));
 
   try {
     const probe = path.join(dir, "probe.ts");
-    const indexPath = path.join(HORSIES_ROOT, "src/index.ts");
+    const indexPath = path.join(HORSIES_ROOT, entry);
 
     writeFileSync(probe, `import type {\n  ${names.join(",\n  ")},\n} from ${JSON.stringify(indexPath)};\n`, "utf8");
 
@@ -203,7 +203,7 @@ describe("v10 public surface parity with frozen horsies.d.ts", () => {
     const expected = parseFrozenTypeExports(frozenDts);
 
     assert.ok(expected.length > 1000, `only ${expected.length} type names in the d.ts`);
-    const res = typeCheckImportOfNames(expected);
+    const res = typeCheckImportOfNames(expected, "src/index.ts");
 
     assert.equal(res.status, 0, res.output);
   });
@@ -215,6 +215,26 @@ describe("v10 public surface parity with frozen horsies.d.ts", () => {
     const extra = exported.filter((name) => !expected.has(name) && !isLeadDecision(name));
 
     assert.deepEqual(extra, [], `extra type exports in index.ts: ${extra.join(", ")}`);
+  });
+});
+
+describe("the entry horsies/sets", () => {
+  const specSets = parseFrozenTypeExports(readFileSync(path.resolve(TS_ROOT, "../../spec/typescript/sets.d.ts"), "utf8"));
+  const rootExports = parseIndexTypeExports(readFileSync(path.join(HORSIES_ROOT, "src/index.ts"), "utf8"));
+
+  it("exports each name of the spec, and no other name", () => {
+    assert.ok(specSets.length > 100, `only ${specSets.length} names in sets.d.ts`);
+    assert.deepEqual(parseIndexTypeExports(readFileSync(path.join(HORSIES_ROOT, "src/sets.ts"), "utf8")), specSets);
+  });
+
+  it("exports names that the compiler resolves", () => {
+    const res = typeCheckImportOfNames(specSets, "src/sets.ts");
+
+    assert.equal(res.status, 0, res.output);
+  });
+
+  it("holds no name that the root exports", () => {
+    assert.deepEqual(specSets.filter((name) => rootExports.includes(name)), []);
   });
 });
 

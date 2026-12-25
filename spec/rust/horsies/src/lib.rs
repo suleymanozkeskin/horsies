@@ -201,8 +201,16 @@ pub mod blocking {
 
 pub mod cli;
 
+/// The exact sets of the calls of a caller transaction: the reasons of each call ([`TxSendReason`](sets::TxSendReason)),
+/// the reasons of the answers of held calls, and the codes of each reason ([`TxSendDeploy`](sets::TxSendDeploy)). A
+/// program names one of them to type a value that it passes on, or to match its reasons. The outcomes themselves are in
+/// the root.
+pub mod sets {
+    pub use crate::code_sets::in_sets::*;
+}
+
 pub use client::*;
-pub use code_sets::*;
+pub use code_sets::in_root::*;
 pub use context::*;
 pub use definitions::*;
 pub use graph::*;

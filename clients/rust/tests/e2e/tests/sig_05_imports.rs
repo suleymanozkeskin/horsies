@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use horsies::{
-    Client, DurableRunEndReason, RequestEndOutcome, Origin, RunEndKind, RunId, SignalOutcome,
+    Client, DurableRunEndReason, Origin, RequestEndOutcome, RunEndKind, RunId, SignalOutcome,
     StateChangeCause, StepFacts, WaitError, WorkflowRunEndCancel, WorkflowRunEvent,
 };
 use horsies_e2e::harness::{Scenario, producer, wait_for_workers};

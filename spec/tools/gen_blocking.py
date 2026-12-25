@@ -89,7 +89,7 @@ def to_blocking(block: str) -> str:
     return out
 
 
-SOURCE_MODULES = ("_app", "_codes", "_context", "_definitions", "_outcomes", "_reasons", "_runs")
+SOURCE_MODULES = ("_app", "_codes", "_context", "_definitions", "_outcomes", "_reasons", "_runs", "_transaction_outcomes")
 
 
 def top_level_names(text: str) -> set[str]:

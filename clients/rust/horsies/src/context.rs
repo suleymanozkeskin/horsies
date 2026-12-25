@@ -21,11 +21,12 @@ use crate::definitions::{
 use crate::durable_calls::{self, DurableInner, StartCallRunTypes, SuspendMode};
 use crate::outcomes::{
     BatchSendOutcome, BatchStartOutcome, CommandApplied, CommandOutcome, EndRequestAnswer,
-    RequestEndOutcome, KeyedSendOutcome, KeyedSent, KeyedStartOutcome, KeyedStarted,
-    MaybeBatchSent, MaybeBatchStarted, MaybeSent, MaybeSignaled, MaybeSignaledOrStarted,
-    MaybeStarted, NoWaitRepeatable, NotCompleted, OutcomeKind, PublishedAnswer, ReplyNotComing,
-    SendOutcome, Sent, SignalOrStartOutcome, SignalOutcome, Signaled, SignaledOrStarted,
-    StartOutcome, Started, StepError, StepOutcome, VersionMoveOutcome, VersionMoveRecorded,
+    KeyedSendOutcome, KeyedSent, KeyedStartOutcome, KeyedStarted, MaybeBatchSent,
+    MaybeBatchStarted, MaybeSent, MaybeSignaled, MaybeSignaledOrStarted, MaybeStarted,
+    NoWaitRepeatable, NotCompleted, OutcomeKind, PublishedAnswer, ReplyNotComing,
+    RequestEndOutcome, SendOutcome, Sent, SignalOrStartOutcome, SignalOutcome, Signaled,
+    SignaledOrStarted, StartOutcome, Started, StepError, StepOutcome, VersionMoveOutcome,
+    VersionMoveRecorded,
 };
 use crate::reasons::*;
 use crate::registry::Bound;

@@ -15,6 +15,7 @@ import {
   Queue,
   Retention,
   Retry,
+  type KeyedRunLimit,
   RunLimit,
   Schedule,
   ScheduleSet,

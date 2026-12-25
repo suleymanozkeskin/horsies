@@ -7,12 +7,13 @@
 
 use std::time::Duration;
 
+use horsies::sets::{TxBatchSendReason, TxSendReason};
 use horsies::{
     AppDatabase, BatchItemRefused, BatchSendOutcome, BatchSendReason, CallerStatementCause,
     CallerTransactionFailed, Client, Config, Database, Definitions, Execution, InvalidCallCode,
     NoError, OutboxInstallDeploy, OutboxInstallInvalid, OutboxInstallOutcome, OutboxInstallReason,
     Queue, RelayWake, Retention, Retry, Task, TaskSpec, TestRuntime, TestRuntimeReason,
-    TestSettings, TxBatchSendReason, TxSendReason, WaitAnswer,
+    TestSettings, WaitAnswer,
 };
 
 #[path = "support/psql.rs"]

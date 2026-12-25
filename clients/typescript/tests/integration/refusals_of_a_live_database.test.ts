@@ -36,7 +36,7 @@ import {
   implement,
   ok,
 } from "horsies";
-import type { AppDatabase, ValueCodec } from "horsies";
+import type { AppDatabase, KeyedRunLimit, ValueCodec } from "horsies";
 
 import { LOST_REPLY_GIVE_UP } from "../support/give_up_bounds.ts";
 import { assertDone, assertKind, assertOk } from "../support/outcomes.ts";

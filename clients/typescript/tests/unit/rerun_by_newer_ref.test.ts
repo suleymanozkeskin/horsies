@@ -7,7 +7,7 @@ import { describe, it } from "node:test";
 
 import { Definitions, Duration, DurableRunRef, NOT_KNOWN, Once, Retention, defineDurableFunction, h, ignore, implement, ok } from "../../horsies/src/index.ts";
 import type { CallerConnection } from "../../horsies/src/index.ts";
-import type { TxKeyedRerunOutcome, TxWorkflowRerunOutcome } from "../../horsies/src/api/types.ts";
+import type { TxKeyedRerunOutcome, TxWorkflowRerunOutcome } from "../../horsies/src/sets.ts";
 import { createHorsiesApp } from "../../horsies/src/engine/app.ts";
 import type { NativeCoreClient } from "../../horsies/src/engine/bridge.ts";
 import { makeWorkflowRunIdFromUuid } from "../../horsies/src/engine/ids.ts";

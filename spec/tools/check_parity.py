@@ -159,10 +159,15 @@ def _module_file(package_dir: Path, dotted: str) -> Path | None:
     return None
 
 
+# The modules that a program imports beside the package: the root does not import them.
+PUBLIC_SUBMODULES = ("sets",)
+
+
 def package_modules(package_dir: Path) -> list[Path]:
     """The files of the package's module tree in Python's execution order: a module's imports (relative `from .x import
     ...`, `from . import x`, absolute `<package>.x`) run depth first, in the order of the import statements, before the
-    rest of the module's body, so the module comes after the modules it imports and the package __init__ comes last; a
+    rest of the module's body, so the module comes after the modules it imports and the package __init__ comes last (after
+    the PUBLIC_SUBMODULES too); a
     module that was reached once keeps its first place (a cycle does not run a module twice). At most PYTHON_IMPORT_DEPTH imports deep. No file is chosen by
     name."""
     start = _module_file(package_dir, "")
@@ -185,7 +190,11 @@ def package_modules(package_dir: Path) -> list[Path]:
         reached.append(path)
 
     visit(start, "", 0)
-    return reached
+    for name in PUBLIC_SUBMODULES:
+        found = _module_file(package_dir, name)
+        if found is not None:
+            visit(found, name, 0)
+    return [path for path in reached if path != start] + [start]
 
 
 def _imported_modules(tree: ast.Module, package: str, package_name: str) -> list[str]:
