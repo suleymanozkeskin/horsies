@@ -90,7 +90,7 @@ The names in this table are the names of the Python client. The names of the oth
 | `RetryPolicy.exponential(base_seconds=, max_retries=, retry_for=)`, `RetryPolicy.fixed([...], retry_for=)` | `Retry.exponential(max_attempts=, base=, max_delay=, jitter_pct=, on=)`, `Retry.fixed(max_attempts=, delay=, on=)`, `Retry.none()` |
 | `max_retries=3` | `max_attempts=4`: `max_attempts` counts the first attempt too |
 | A list of different intervals | No 0.9.0 form: `Retry.fixed` has one delay, and `Retry.exponential` doubles it up to `max_delay` |
-| `max_delay_seconds`, not set by default: the delay grew with no limit. It limited the delay after the jitter. | `max_delay=` is required. The jitter comes after it: with `jitter_pct=25`, a delay can be 25% longer than `max_delay`. |
+| `max_delay_seconds`, not set by default: the delay grew with no limit. | `max_delay=` is required. |
 | `jitter=True` (the default) adds up to 25% to a delay | `jitter_pct=` (0 to 100) moves a delay by up to that percentage in both directions. `Retry.fixed` has 0 by default. |
 | `retry_for=[...]`, a list of codes | `on=(...)`, a tuple of declared error classes and `BuiltInCode` members. See [Codes of a Retry Policy](#codes-of-a-retry-policy). |
 | `exception_mapper`, `default_unhandled_error_code` | No 0.9.0 form. An exception that leaves the body ends the attempt with `UNHANDLED_EXCEPTION`. Catch the exception in the body and return a declared error. |
