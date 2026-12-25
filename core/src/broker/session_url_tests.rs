@@ -1,7 +1,7 @@
 //! The split of the main URL and the session URL against PostgreSQL, on the
-//! connect path ([`crate::broker::connect::connect_process`]): the line
-//! check and the schema install run on the session URL, the worker session
-//! check LISTENs through the session URL and NOTIFYs through the main URL,
+//! connect path ([`crate::broker::connect::connect_process`]): the worker
+//! session check LISTENs through the session URL and NOTIFYs through the main
+//! URL, then the line check and the schema install run on the session URL,
 //! and the installation id is read through the main URL.
 //!
 //! The two URLs name two databases, or one database under two application
@@ -72,7 +72,8 @@ async fn backends_named(database: &TestDatabase, application_name: &str) -> i64 
 /// the main URL. With the session URL on another database the NOTIFY never
 /// reaches the LISTEN, so the connect fails at the session check as
 /// `NotCapable`, which is not retryable. A listener on the main URL would
-/// have received it.
+/// have received it. The check comes before the install, so the other
+/// database gets no schema.
 #[tokio::test]
 async fn a_session_url_on_another_database_fails_the_session_check_as_not_retryable() {
     let main = TestDatabase::create().await;
@@ -97,6 +98,16 @@ async fn a_session_url_on_another_database_fails_the_session_check_as_not_retrya
         "{refused:?}"
     );
     assert!(!refused.is_retryable(), "{refused}");
+    let schema: Option<String> = session
+        .client()
+        .query_one("SELECT to_regnamespace('horsies')::text", &[])
+        .await
+        .expect("read the schemas of the other database")
+        .get(0);
+    assert_eq!(
+        schema, None,
+        "the refused start installed into another database"
+    );
     main.drop().await;
     session.drop().await;
 }
@@ -129,40 +140,63 @@ async fn a_split_session_url_passes_the_session_check_on_its_own_connection() {
     database.drop().await;
 }
 
-/// The install runs through the session URL. With the two URLs on two empty
-/// databases, the session URL's database is installed and the main URL's
-/// database stays empty, so the installation id read through the main URL
-/// finds no installation table and refuses the connect, not retryable.
+/// The install runs through the session URL, not through the main URL. The two URLs name
+/// one empty database under two application names, and an event trigger records the
+/// application name of each session that makes a table.
 #[tokio::test]
 async fn a_split_config_installs_the_schema_through_the_session_url() {
-    let main = TestDatabase::create_empty().await;
-    let session = TestDatabase::create_empty().await;
+    let database = TestDatabase::create_empty().await;
+    let suffix = Uuid::new_v4().simple().to_string();
+    let main_name = format!("install_main_{suffix}");
+    let session_name = format!("install_session_{suffix}");
+    let client = database.client();
+    client
+        .batch_execute(
+            "CREATE TABLE public.table_makers (application_name text NOT NULL);
+             CREATE FUNCTION public.record_table_maker() RETURNS event_trigger
+                 LANGUAGE plpgsql AS $$
+             BEGIN
+                 INSERT INTO public.table_makers VALUES (current_setting('application_name'));
+             END $$;
+             CREATE EVENT TRIGGER record_table_maker ON ddl_command_end
+                 WHEN TAG IN ('CREATE TABLE')
+                 EXECUTE FUNCTION public.record_table_maker();",
+        )
+        .await
+        .expect("record the sessions that make tables");
 
-    let refused = connect_process(
-        &split_config(main.url().to_owned(), session.url().to_owned()),
+    let connection = connect_process(
+        &split_config(
+            with_application_name(database.url(), &main_name),
+            with_application_name(database.url(), &session_name),
+        ),
         ClientFamily::Rust,
         ConnectingProcess::Worker {
             loops: WORKER_LOOPS,
         },
     )
     .await
-    .err()
-    .expect("the main URL's database holds no installation");
+    .expect("the worker installs the schema");
 
-    assert!(
-        matches!(refused, ProcessConnectError::NoInstallationTable),
-        "{refused:?}"
-    );
-    assert!(!refused.is_retryable());
-    assert!(holds_the_bookkeeping(&session).await);
-    assert!(!holds_the_bookkeeping(&main).await);
-    main.drop().await;
-    session.drop().await;
+    assert!(holds_the_bookkeeping(&database).await);
+    let makers: Vec<String> = client
+        .query(
+            "SELECT DISTINCT application_name FROM public.table_makers",
+            &[],
+        )
+        .await
+        .expect("read the sessions that made tables")
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(makers, [session_name]);
+    let _closed = connection.close().await;
+    database.drop().await;
 }
 
-/// A session URL that nothing listens on refuses the connect. The install
-/// runs on the session URL, so the refusal is the install's: its statement
-/// was not sent, and the refusal may clear.
+/// A session URL that nothing listens on refuses the connect at the session
+/// check: its LISTEN found no server. Nothing is installed, and the refusal
+/// may clear.
 #[tokio::test]
 async fn an_unreachable_session_url_refuses_the_connect_and_the_refusal_may_clear() {
     const UNREACHABLE_URL: &str = "postgresql://postgres@127.0.0.1:1/horsies";
@@ -180,7 +214,10 @@ async fn an_unreachable_session_url_refuses_the_connect_and_the_refusal_may_clea
     .expect("nothing listens on the session URL's port");
 
     assert!(
-        matches!(&refused, ProcessConnectError::SchemaInstall(_)),
+        matches!(
+            &refused,
+            ProcessConnectError::SessionCheck(SessionCheckFailure::Subscribe(_))
+        ),
         "{refused:?}"
     );
     assert!(refused.is_retryable(), "{refused}");

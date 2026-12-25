@@ -213,12 +213,9 @@ def sink_outside_the_end_join(graph: Graph) -> Graph:
 
 
 def output_not_required_by_the_end_join(graph: Graph) -> Graph:
-    """The end join only needs the output node to END."""
-    output = output_node(graph).id
-    others = tuple(ref for ref in graph.end.completes_when.refs if ref.node != output)
-    return dataclasses.replace(
-        graph, end=dataclasses.replace(graph.end, completes_when=AllOf((Ref(output, True), *others)))
-    )
+    """The end join only needs each node to END. A node that must complete can require the output node through its own join."""
+    ended = tuple(Ref(ref.node, True) for ref in graph.end.completes_when.refs)
+    return dataclasses.replace(graph, end=dataclasses.replace(graph.end, completes_when=AllOf(ended)))
 
 
 def sleep_of_zero(graph: Graph) -> Graph:

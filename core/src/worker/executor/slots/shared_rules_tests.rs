@@ -13,6 +13,7 @@ use super::reception_hold::ReceptionHold;
 use super::seat_runs::*;
 use super::shared_stop::*;
 use super::RetryPlacement;
+use crate::worker::cancel_router::StopCause;
 use crate::worker::executor::protocol::{
     BlockedWhere, BodyEnd, CancelGraceMicros, ChildAfterFrame, DispatchNumber, LeftoverCancelFrame,
     LeftoverName, LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit, ProcessId, ResultEnvelopeText,
@@ -487,6 +488,25 @@ fn a_backstop_kills_only_a_child_that_did_not_report_the_due_step() {
     );
     assert_eq!(
         backstop_step(first, thread_work(), &RunStopReport::DeadlineReported),
+        BackstopStep::WaitForEnd
+    );
+    // A stop does not remove the time limit of a thread run: its deadline is
+    // the due step after the stop too.
+    let cause = StopCause::OperatorCancel;
+    assert_eq!(
+        backstop_step(
+            first,
+            thread_work(),
+            &RunStopReport::CancelReported { cause }
+        ),
+        BackstopStep::KillChild
+    );
+    assert_eq!(
+        backstop_step(
+            first,
+            thread_work(),
+            &RunStopReport::CancelDeadlineReported { cause }
+        ),
         BackstopStep::WaitForEnd
     );
     assert_eq!(
