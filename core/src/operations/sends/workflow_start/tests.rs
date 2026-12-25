@@ -35,6 +35,7 @@ use crate::operations::{
     CallCopy, CallMode, CallName, CallOrigin, CallSite, CoreOperation, LostReplyRepair,
     StatementAccess,
 };
+use crate::refusal::WhyUnknown;
 use crate::refusal::{Failure, RefusalCode, RefusalKind, RefusalOf, WorkflowRunId};
 use crate::text_forms::workflow_rerun::LostWorkflowRerun;
 use crate::workflow_engine::start::{
@@ -615,7 +616,11 @@ fn the_lost_reply_of_a_keyed_start_repeats_the_same_call_and_of_an_unkeyed_start
         let LostReplyRepair::Repeat(record) = start.lost_reply() else {
             panic!("a start is repaired by a repeat");
         };
-        RefusalKind::OutcomeUnknown { lost_call: record }.retry()
+        RefusalKind::OutcomeUnknown {
+            why: WhyUnknown::AnswerLost,
+            lost_call: record,
+        }
+        .retry()
     };
     assert_eq!(retry_of(&keyed), RetryCondition::SameCallAgain);
     assert_eq!(retry_of(&unkeyed), RetryCondition::OnlyAsRepeat);
@@ -632,7 +637,11 @@ fn the_lost_reply_of_a_keyed_workflow_rerun_repeats_the_same_call_and_of_an_unke
         let LostReplyRepair::Repeat(record) = rerun.lost_reply() else {
             panic!("a rerun is repaired by a repeat");
         };
-        RefusalKind::OutcomeUnknown { lost_call: record }.retry()
+        RefusalKind::OutcomeUnknown {
+            why: WhyUnknown::AnswerLost,
+            lost_call: record,
+        }
+        .retry()
     };
     assert_eq!(retry_of(rerun_key()), RetryCondition::SameCallAgain);
     assert_eq!(retry_of(RerunKey::Unkeyed), RetryCondition::OnlyAsRepeat);

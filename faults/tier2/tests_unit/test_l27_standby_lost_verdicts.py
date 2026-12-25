@@ -15,6 +15,7 @@ import pytest
 
 from horsies import (
     CallName,
+    AnswerLost,
     LostReply,
     MaybeSent,
     NotSent,
@@ -789,6 +790,7 @@ def test_classify_producer_send_result_variants() -> None:
     lost_reply = MaybeSent(
         LostReply(
             retry=RetryCondition.ONLY_AS_REPEAT,
+            why=AnswerLost(),
             subject=subject,
             detail='lost reply',
         ),

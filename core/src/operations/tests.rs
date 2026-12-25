@@ -33,6 +33,7 @@ use crate::core::history::rerun::{
 };
 use crate::core::lifecycle::AttemptFence;
 use crate::core::value_codec::NoValueCodec;
+use crate::refusal::WhyUnknown;
 use crate::refusal::{
     BoundedRunIds, CallerStatementCause, ContractDefect, CoreComponent, DefectCause, DefectSubject,
     Failure, HorsiesDefect, RefusalCode, RefusalDetail, RefusalKind, RunId, SubjectTarget,
@@ -342,6 +343,7 @@ async fn an_armed_lost_reply_of_a_creating_call_answers_its_record_for_a_repeat(
     assert_eq!(
         refusal.kind,
         RefusalKind::OutcomeUnknown {
+            why: WhyUnknown::AnswerLost,
             lost_call: record()
         }
     );
@@ -561,6 +563,7 @@ async fn a_repeat_of_an_attempt_that_meets_a_fault_answers_that_its_lost_call_is
     assert_eq!(
         stopped.kind,
         RefusalKind::OutcomeUnknown {
+            why: WhyUnknown::AnswerLost,
             lost_call: record()
         }
     );

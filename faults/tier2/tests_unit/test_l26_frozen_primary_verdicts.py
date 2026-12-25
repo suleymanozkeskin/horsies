@@ -16,6 +16,7 @@ from horsies import (
     CallName,
     Completed,
     Err as HorsiesErr,
+    AnswerLost,
     LostReply,
     MaybeSent,
     NotSent,
@@ -399,6 +400,7 @@ def test_classify_l26_send_outcome_uses_typed_core_causes() -> None:
         MaybeSent(
             LostReply(
                 retry=RetryCondition.ONLY_AS_REPEAT,
+                why=AnswerLost(),
                 subject=subject,
                 detail='lost reply',
             ),

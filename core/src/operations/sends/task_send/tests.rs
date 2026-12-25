@@ -39,6 +39,7 @@ use crate::operations::{
     dispatch, CallCopy, CallMode, CallName, CallOrigin, CallSite, CoreOperation, LostReplyRepair,
     StatementAccess,
 };
+use crate::refusal::WhyUnknown;
 use crate::refusal::{CallField, Failure};
 use crate::refusal::{Refusal, RefusalCode, RefusalKind, RefusalOf, RunId, TaskRunId};
 use crate::test_support::sql;
@@ -356,7 +357,11 @@ fn retry_of_lost_reply(repair: LostReplyRepair) -> RetryCondition {
     let LostReplyRepair::Repeat(record) = repair else {
         panic!("the call is repaired by a repeat");
     };
-    RefusalKind::OutcomeUnknown { lost_call: record }.retry()
+    RefusalKind::OutcomeUnknown {
+        why: WhyUnknown::AnswerLost,
+        lost_call: record,
+    }
+    .retry()
 }
 
 #[tokio::test]

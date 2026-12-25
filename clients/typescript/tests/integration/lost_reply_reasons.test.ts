@@ -24,7 +24,7 @@ import {
 } from "../../horsies/src/index.ts";
 import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
 import { failedCommand } from "../../horsies/src/api/write_outcomes.ts";
-import { makeLostReply } from "../../horsies/src/engine/results.ts";
+import { ANSWER_LOST, makeLostReply } from "../../horsies/src/engine/results.ts";
 import { failedOutcome } from "../../horsies/src/engine/subsurfaces.ts";
 import { assertDone, assertKind, assertOk } from "../support/outcomes.ts";
 import { LOST_REPLY_GIVE_UP, REPAIR_GIVE_UP } from "../support/give_up_bounds.ts";
@@ -71,8 +71,8 @@ const wfBody = implement(wfDef, async (ctx) => {
 
 describe("lost reply retry reasons", () => {
   test("failedOutcome throws HorsiesDefect when retry does not match the outcome", () => {
-    const sameCall = makeLostReply({ call: "CANCEL_RUN" }, "lost", { retry: "SAME_CALL_AGAIN" });
-    const onlyRepeat = makeLostReply({ call: "REGISTER_FEED_READER" }, "lost", { retry: "ONLY_AS_REPEAT", text: "t", runs: [] });
+    const sameCall = makeLostReply({ call: "CANCEL_RUN" }, "lost", { retry: "SAME_CALL_AGAIN", why: ANSWER_LOST });
+    const onlyRepeat = makeLostReply({ call: "REGISTER_FEED_READER" }, "lost", { retry: "ONLY_AS_REPEAT", why: ANSWER_LOST, text: "t", runs: [] });
 
     assert.throws(
       () => failedCommand(sameCall, "app.cancel", undefined),

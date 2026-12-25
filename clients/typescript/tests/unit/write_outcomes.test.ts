@@ -6,7 +6,7 @@ import { describe, it } from "node:test";
 import { OutcomeLedger } from "../../horsies/src/api/outcomes.ts";
 import { failedCommand, failedWrite, isMaybeWrittenKind, maybeWrittenRuns, notWrittenKindOf } from "../../horsies/src/api/write_outcomes.ts";
 import type { FailedWriteSpec, MaybeWrittenKind, NotWrittenKind } from "../../horsies/src/api/write_outcomes.ts";
-import { makeLostReply } from "../../horsies/src/engine/results.ts";
+import { ANSWER_LOST, makeLostReply } from "../../horsies/src/engine/results.ts";
 import type { HeldSendAnswer, MaybeSent, SendOutcome, TaskRunId } from "../../horsies/src/index.ts";
 import type { WireRefusal } from "../../horsies/src/engine/results.ts";
 import { appOver } from "../support/wire_answer_calls.ts";
@@ -51,8 +51,8 @@ describe("failed writes", () => {
   });
 
   it("a lost reply is the MAYBE_ outcome; its retry follows the key", () => {
-    const lostUnkeyed = makeLostReply(SUBJECT, "lost", { retry: "ONLY_AS_REPEAT", text: "t", runs: [RUN] });
-    const lostKeyed = makeLostReply(SUBJECT, "lost", { retry: "SAME_CALL_AGAIN", text: "t", runs: [RUN] });
+    const lostUnkeyed = makeLostReply(SUBJECT, "lost", { retry: "ONLY_AS_REPEAT", why: ANSWER_LOST, text: "t", runs: [RUN] });
+    const lostKeyed = makeLostReply(SUBJECT, "lost", { retry: "SAME_CALL_AGAIN", why: ANSWER_LOST, text: "t", runs: [RUN] });
     const plain = failedWrite(lostUnkeyed, specOf(undefined, false)) as { kind: string; reason: { retry: string } };
     const keyed = failedWrite(lostKeyed, specOf(undefined, true)) as { kind: string; reason: { retry: string } };
 
@@ -62,7 +62,7 @@ describe("failed writes", () => {
   });
 
   it("only a lost write that a later call can read back has a text", () => {
-    const lost = makeLostReply(SUBJECT, "lost", { retry: "ONLY_AS_REPEAT", text: "t", runs: [RUN] });
+    const lost = makeLostReply(SUBJECT, "lost", { retry: "ONLY_AS_REPEAT", why: ANSWER_LOST, text: "t", runs: [RUN] });
     const signalOrStart: FailedWriteSpec = { ...specOf(undefined, false), kinds: { not: "NOT_SIGNALED_OR_STARTED", maybe: "MAYBE_SIGNALED_OR_STARTED" } };
     const unknowable: WireRefusal = { kind: "OUTCOME_UNKNOWABLE", code: "OUTCOME_UNKNOWABLE", retry: "RECONCILE_BY_IDS", subject: SUBJECT, detail: "gone", runIds: [RUN] };
     const sent = failedWrite(lost, specOf(undefined, false)) as { readonly toText: () => string };
@@ -93,7 +93,7 @@ describe("failed writes", () => {
   });
 
   it("a lost command is MAYBE_APPLIED with SAME_CALL_READS_THE_STATE; a refused one is NOT_APPLIED", () => {
-    const lost = makeLostReply(SUBJECT, "lost", { retry: "SAME_CALL_READS_THE_STATE", text: "t", runs: [] });
+    const lost = makeLostReply(SUBJECT, "lost", { retry: "SAME_CALL_READS_THE_STATE", why: ANSWER_LOST, text: "t", runs: [] });
     const maybe = failedCommand(lost, "app.pause", undefined) as { kind: string; reason: { retry: string } };
     const not = failedCommand(RUN_LIMIT_FULL, "app.pause", undefined) as { kind: string };
 
@@ -129,7 +129,7 @@ describe("the kinds of a write that may have happened", () => {
   it("app.repeat refuses an outcome that is no lost write", async () => {
     const app = appOver({ answered: false, meta: new Uint8Array(), values: new Uint8Array() });
     // The call of a program with no type check: the type of `app.repeat` does not take a `MAYBE_APPLIED`.
-    const applied = failedCommand(makeLostReply(SUBJECT, "lost", { retry: "SAME_CALL_READS_THE_STATE", text: "t", runs: [] }), "app.pause", undefined);
+    const applied = failedCommand(makeLostReply(SUBJECT, "lost", { retry: "SAME_CALL_READS_THE_STATE", why: ANSWER_LOST, text: "t", runs: [] }), "app.pause", undefined);
 
     await assert.rejects(async () => Reflect.apply(app.repeat, app, [applied]), { name: "HorsiesDefect", message: /MAYBE_APPLIED is not a lost write/ });
   });

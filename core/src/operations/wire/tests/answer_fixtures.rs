@@ -59,6 +59,7 @@ use crate::operations::wire::shape::{Presence, ValueSlot, WireField, WireShape, 
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::operations::{CallName, LostCallKeying, LostCallRecord, LostCallText};
 use crate::refusal::tests::one_of_each_domain_class;
+use crate::refusal::WhyUnknown;
 use crate::refusal::{
     ApplyRefusedCause, BatchIndex, BatchItemCause, BoundedRunIds, CallField, CallerStatementCause,
     CurrentQuarantine, NameKind, NamedTarget, NonEmptyRunIds, Refusal, RefusalCode, RefusalDetail,
@@ -273,6 +274,7 @@ const NAME_KINDS: [NameKind; 5] = [
 
 fn lost(keying: LostCallKeying, runs: Vec<RunId>) -> RefusalKind {
     RefusalKind::OutcomeUnknown {
+        why: WhyUnknown::AnswerLost,
         lost_call: LostCallRecord::new(
             CallName::Send,
             BoundedRunIds::new(runs).expect("a short list of ids"),

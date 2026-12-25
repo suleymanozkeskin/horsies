@@ -27,8 +27,11 @@
 //! call that a try may have written: a fault that stops it before it looks for
 //! the lost call answers `OutcomeUnknown` with the same text
 //! ([`beside_earlier_call`]). A refusal that comes after the look (a full run
-//! limit, a missing registration) proves that the lost call wrote nothing, so
-//! it is the answer.
+//! limit, a missing registration) is the answer only when no first copy can commit any
+//! more. A send that writes in one statement can still arrive after its repeat was refused:
+//! then the answer is `OutcomeUnknown`, with the refusal in its reason ([`WhyUnknown`]). It
+//! ends the call when the first copy may only arrive later, and the call repeats again
+//! inside its bound while the first copy runs.
 //! `OutcomeUnknowable` comes only from a repeat and ends the call at once. A
 //! call that has no such refusal answers the `OutcomeUnknown` of its lost try,
 //! and a later `app.repeat` of the text answers `OutcomeUnknowable`.
@@ -75,6 +78,7 @@ use crate::operations::operation::{EarlierCall, OutsideWait, WaitTry};
 use crate::operations::{
     sealed, CallCopy, CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
 };
+use crate::refusal::WhyUnknown;
 use crate::refusal::{
     Failure, Refusal, RefusalCode, RefusalDetail, RefusalKind, RefusalSubject, SubjectTarget,
 };
@@ -125,6 +129,13 @@ fn class_of(failure: &Failure) -> FailureClass {
 }
 
 fn class_of_kind(kind: &RefusalKind) -> FailureClass {
+    if let RefusalKind::OutcomeUnknown {
+        why: WhyUnknown::RepeatRefusedFirstMayArrive { .. },
+        ..
+    } = kind
+    {
+        return FailureClass::Final;
+    }
     match kind.retry() {
         RetryCondition::Later => FailureClass::Transient,
         // A command, a schedule create and a schedule fire repeat inside the call by their command id.
@@ -274,6 +285,7 @@ pub(crate) fn beside_earlier_call(refusal: Refusal, earlier: &EarlierCall) -> Re
             FailureClass::Transient | FailureClass::DatabaseRefused,
         ) => Refusal {
             kind: RefusalKind::OutcomeUnknown {
+                why: WhyUnknown::AnswerLost,
                 lost_call: lost_call.clone(),
             },
             detail: detail_with_fault(EARLIER_CALL_LOST_DETAIL, &refusal.kind, &refusal.detail),
@@ -299,7 +311,10 @@ fn before_the_first_try(earlier: EarlierCall) -> (WriteReach, Option<Failure>) {
         EarlierCall::LostItsReply(lost_call) => (
             WriteReach::MayHaveWritten,
             Some(Failure::refused(
-                RefusalKind::OutcomeUnknown { lost_call },
+                RefusalKind::OutcomeUnknown {
+                    lost_call,
+                    why: WhyUnknown::AnswerLost,
+                },
                 EARLIER_CALL_LOST_DETAIL,
             )),
         ),
@@ -312,6 +327,9 @@ fn before_the_first_try(earlier: EarlierCall) -> (WriteReach, Option<Failure>) {
 /// its key; the call answers it when a write may have committed, with the
 /// fault that stopped the last try in its detail. Pure.
 fn given_up(again: Again, lost: Option<Failure>) -> (Failure, RepairEvent) {
+    if first_copy_ran_at(&again.held) {
+        return (again.held, RepairEvent::GaveUpOutcomeUnknown);
+    }
     match (again.reach, lost) {
         (WriteReach::MayHaveWritten, Some(lost)) => (
             with_last_fault(lost, &again.held),
@@ -324,6 +342,21 @@ fn given_up(again: Again, lost: Option<Failure>) -> (Failure, RepairEvent) {
             RepairEvent::GaveUpNothingWritten,
         ),
     }
+}
+
+/// Whether `last` is a repeat that was refused while the first copy ran: it says more than
+/// the lost answer before it. Pure.
+fn first_copy_ran_at(last: &Failure) -> bool {
+    matches!(
+        last,
+        Failure::Refused {
+            kind: RefusalKind::OutcomeUnknown {
+                why: WhyUnknown::RepeatRefusedFirstStillRuns { .. },
+                ..
+            },
+            ..
+        }
+    )
 }
 
 /// The failure of a call that no try wrote. The answer of a repeat that found

@@ -1008,6 +1008,21 @@ impl<C: CodeSet> CallerTransactionFailed<C> {
     }
 }
 
+/// Why the outcome of a write is unknown.
+#[derive(Debug, Clone, PartialEq)]
+pub enum WhyUnknown {
+    /// The answer of the call, or of its repeat, was lost.
+    AnswerLost,
+    /// The repeat was refused with the code `refusal` and wrote nothing. The first call did not run then, and it can
+    /// still arrive and write. A repeat at `final_from` or later gives a final answer.
+    RepeatRefusedFirstMayArrive {
+        refusal: ReasonCode,
+        final_from: Timestamp,
+    },
+    /// The repeat was refused with the code `refusal` and wrote nothing, while the first call ran. Repeat it again.
+    RepeatRefusedFirstStillRuns { refusal: ReasonCode },
+}
+
 /// The reply of a write was lost after the commit may have happened, and `give_up_after` ran out. Its `retry()`
 /// says the repair: `SameCallAgain` for a call with a key (a key, a dedup key, a feed reader name), `OnlyAsRepeat` for a
 /// send, a start, a signal or a rerun without one, `SameCallReadsTheState` for a command, a schedule create and a
@@ -1024,6 +1039,7 @@ pub struct LostReply<K = RepairByRepeat> {
     pub subject: ReasonSubject,
     pub detail: String,
     retry: RetryCondition,
+    why: WhyUnknown,
     /// The stored text of the lost call, when the core gave one (`Maybe…::to_text`, `repeat`).
     lost_text: Option<String>,
     repair: std::marker::PhantomData<fn() -> K>,
@@ -1040,9 +1056,21 @@ impl<K> LostReply<K> {
             subject,
             detail,
             retry,
+            why: WhyUnknown::AnswerLost,
             lost_text: None,
             repair: std::marker::PhantomData,
         }
+    }
+
+    /// What is unknown: after a refused repeat it holds the refusal, and from when a repeat gives
+    /// a final answer.
+    pub fn why(&self) -> &WhyUnknown {
+        &self.why
+    }
+
+    /// The same lost reply, for the reason `why`.
+    pub(crate) fn because(self, why: WhyUnknown) -> LostReply<K> {
+        LostReply { why, ..self }
     }
 
     /// The same lost reply, holding the stored text of the lost call.
@@ -1074,6 +1102,7 @@ impl<K> LostReply<K> {
             subject: self.subject,
             detail: self.detail,
             retry: RetryCondition::SameCallAgain,
+            why: self.why,
             lost_text: None,
             repair: std::marker::PhantomData,
         }
@@ -1095,6 +1124,7 @@ impl<K> LostReply<K> {
             subject: self.subject,
             detail: self.detail,
             retry: RetryCondition::SameCallReadsTheState,
+            why: self.why,
             lost_text: self.lost_text,
             repair: std::marker::PhantomData,
         }
@@ -1116,6 +1146,7 @@ impl<K> LostReply<K> {
             subject: self.subject,
             detail: self.detail,
             retry: self.retry,
+            why: self.why,
             lost_text: self.lost_text,
             repair: std::marker::PhantomData,
         }
