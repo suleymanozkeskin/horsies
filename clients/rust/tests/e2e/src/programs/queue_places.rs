@@ -141,7 +141,7 @@ impl DurableFunction for HoldAPlaceAwake {
     async fn run(ctx: WorkflowContext, value: PlaceIn) -> Result<Placed, RunStop<NoError>> {
         let mut steps = Vec::new();
         for key in awake_step_keys(&value.key) {
-            steps.push(ctx.start_step(HoldPlace::call(PlaceIn { key })).await);
+            steps.push(ctx.start_step(HoldPlace::step_call(PlaceIn { key })).await);
         }
         match ctx
             .run_inline_step(StayAwake::inline_call(value.clone()))

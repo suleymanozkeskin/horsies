@@ -26,9 +26,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use chrono::{DateTime, TimeZone, Utc};
 use horsies::blocking::Attempt as BlockingAttempt;
 use horsies::{
-    Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, ChildProcessStart, Client, Config,
-    Database, Definitions, Execution, FeedEvent, HorsiesError, IsolatedProcesses, LogFormat,
-    NoError, RunEndKind, SendOutcome, SharedAsyncProcesses, SharedProcessSpec,
+    Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, ChildProcessStart, ChildStartFailure,
+    Client, Config, Database, Definitions, Execution, FeedEvent, HorsiesError, IsolatedProcesses,
+    LogFormat, NoError, RunEndKind, SendOutcome, SharedAsyncProcesses, SharedProcessSpec,
     SharedThreadProcesses, StopRequestAnswer, Task, TaskCall, TaskRunEvent, TaskRunId, TaskSpec,
     Telemetry, Value, Worker,
 };
@@ -318,7 +318,7 @@ fn ensure_probes() {
     }
 }
 
-fn start_child() {
+fn start_child() -> Result<(), ChildStartFailure> {
     let (rss_before, _) = memory_kb();
     let started = Instant::now();
     let specs: Vec<ValueSpec> =
@@ -339,6 +339,7 @@ fn start_child() {
         "build_s": started.elapsed().as_secs_f64(), "v_kb": rss_after.saturating_sub(rss_before),
         "v_kb_by_kind": v_kb_by_kind,
     }));
+    Ok(())
 }
 
 macro_rules! big_task_struct {

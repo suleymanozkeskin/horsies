@@ -126,7 +126,7 @@ impl DurableFunction for FleetChurn {
         let mut pending = Vec::new();
         for number in 1..=STEPS_PER_RUN {
             pending.push(
-                ctx.start_step(FleetStep::call(StepIn {
+                ctx.start_step(FleetStep::step_call(StepIn {
                     label: value.label.clone(),
                     number,
                 }))

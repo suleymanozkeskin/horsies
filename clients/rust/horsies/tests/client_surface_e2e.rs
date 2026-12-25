@@ -191,7 +191,7 @@ impl DurableFunction for SimpleWf {
     async fn run(ctx: WorkflowContext, input: String) -> Result<String, RunStop<NoError>> {
         ctx.publish(STAGE, format!("wf:{input}")).await;
         let out = ctx
-            .run_step(EchoTask::call(input))
+            .run_step(EchoTask::step_call(input))
             .await
             .expect("echo step should succeed");
         Ok(out)
@@ -419,15 +419,23 @@ async fn reads_waits_reruns_feed_ops_and_web_ui_work_on_test_runtime() {
 struct ForgetfulCodec(Arc<AtomicBool>);
 
 impl horsies::ValueCodec for ForgetfulCodec {
-    fn encode(&self, data: &[u8], _context: &horsies::CodecContext) -> Vec<u8> {
-        data.iter().map(|byte| byte ^ 0xff).collect()
+    fn encode(
+        &self,
+        data: &[u8],
+        _context: &horsies::CodecContext,
+    ) -> Result<Vec<u8>, horsies::CodecFailure> {
+        Ok(data.iter().map(|byte| byte ^ 0xff).collect())
     }
 
-    fn decode(&self, data: &[u8], _context: &horsies::CodecContext) -> horsies::Decoded {
-        match self.0.load(Ordering::SeqCst) {
+    fn decode(
+        &self,
+        data: &[u8],
+        _context: &horsies::CodecContext,
+    ) -> Result<horsies::Decoded, horsies::CodecFailure> {
+        Ok(match self.0.load(Ordering::SeqCst) {
             true => horsies::Decoded::KeyDestroyed,
             false => horsies::Decoded::Bytes(data.iter().map(|byte| byte ^ 0xff).collect()),
-        }
+        })
     }
 }
 

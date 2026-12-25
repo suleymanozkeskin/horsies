@@ -257,7 +257,7 @@ macro_rules! async_program {
                     ctx: WorkflowContext,
                     value: Hold,
                 ) -> Result<Watched, RunStop<NoError>> {
-                    let pending = ctx.start_step(HeldStep::call(value.clone())).await;
+                    let pending = ctx.start_step(HeldStep::step_call(value.clone())).await;
                     let inline = inline_result(
                         ctx.run_inline_step(HeldInline::inline_call(value.clone()))
                             .await,
@@ -402,7 +402,7 @@ pub mod shared_thread {
         }
 
         fn run(ctx: blocking::WorkflowContext, value: Hold) -> Result<Watched, RunStop<NoError>> {
-            let pending = ctx.start_step(HeldStep::call(value.clone()));
+            let pending = ctx.start_step(HeldStep::step_call(value.clone()));
             let inline = inline_result(ctx.run_inline_step(HeldInline::inline_call(value.clone())));
             let outcomes = ctx.wait_all_list(vec![pending]);
             let stepped = outcomes.into_iter().next().expect("one outcome");

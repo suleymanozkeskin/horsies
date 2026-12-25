@@ -48,6 +48,31 @@ impl std::fmt::Display for HorsiesErrorCategory {
     }
 }
 
+/// A code that a released version had and that no check gives any more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetiredErrorCode {
+    pub number: &'static str,
+    /// The name of the member in the clients of that version.
+    pub name: &'static str,
+}
+
+const fn retired(number: &'static str, name: &'static str) -> RetiredErrorCode {
+    RetiredErrorCode { number, name }
+}
+
+/// The retired codes. A new code never takes the number or the name of one of
+/// them: a reader of an old log, or a program that names the old member, would
+/// take the old meaning for the new one.
+pub const RETIRED_ERROR_CODES: [RetiredErrorCode; 7] = [
+    retired("HRS-016", "WORKFLOW_NO_DEFINITION_KEY"),
+    retired("HRS-017", "WORKFLOW_DUPLICATE_DEFINITION_KEY"),
+    retired("HRS-022", "WORKFLOW_SUBWORKFLOW_PARAMS_REQUIRE_BUILD_WITH"),
+    retired("HRS-023", "WORKFLOW_SUBWORKFLOW_BUILD_WITH_BINDING"),
+    retired("HRS-032", "WORKFLOW_INVALID_ID"),
+    retired("HRS-033", "WORKFLOW_INVALID_DEFINITION_CONFIG"),
+    retired("HRS-106", "TASK_ASYNC_FUNCTION_NOT_SUPPORTED"),
+];
+
 /// Error codes for startup/validation errors.
 ///
 /// Organized by category:
@@ -56,7 +81,7 @@ impl std::fmt::Display for HorsiesErrorCategory {
 /// - HRS-200-HRS-299: Config/broker
 /// - HRS-300-HRS-399: Registry
 ///
-/// HRS-023 and HRS-106 are retired and are not used again.
+/// The numbers and the names of [`RETIRED_ERROR_CODES`] are not used again.
 ///
 /// This enum is the one list of the codes of both clients. `horsies-codegen`
 /// renders it for each client: the member name is the variant name in
@@ -122,12 +147,6 @@ pub enum HorsiesErrorCode {
     /// The priority of a node is not resolved.
     #[code_catalog(value = "HRS-015")]
     WorkflowUnresolvedPriority,
-    /// A workflow definition or spec has no `definition_key`.
-    #[code_catalog(value = "HRS-016")]
-    WorkflowNoDefinitionKey,
-    /// Two workflow definitions have the same `definition_key`.
-    #[code_catalog(value = "HRS-017")]
-    WorkflowDuplicateDefinitionKey,
     /// A sub-workflow has no app reference.
     #[code_catalog(value = "HRS-018")]
     WorkflowSubworkflowAppMissing,
@@ -142,10 +161,6 @@ pub enum HorsiesErrorCode {
     /// A node's input object and its `args_from` name the same member.
     #[code_catalog(value = "HRS-021")]
     WorkflowKwargsArgsFromOverlap,
-    /// A sub-workflow node gives params to a child workflow whose definition
-    /// takes none.
-    #[code_catalog(value = "HRS-022")]
-    WorkflowSubworkflowParamsRequireBuildWith,
     /// The result type of an `args_from` source does not match the type of
     /// the parameter that it fills.
     #[code_catalog(value = "HRS-024")]
@@ -177,13 +192,6 @@ pub enum HorsiesErrorCode {
     /// input type of its task or child workflow.
     #[code_catalog(value = "HRS-031")]
     WorkflowKwargsNotSerializable,
-    /// A given `workflow_id` is not a UUID.
-    #[code_catalog(value = "HRS-032")]
-    WorkflowInvalidId,
-    /// A `WorkflowDefinition` class defines `Meta`, or sets `config` to a
-    /// value that is not a `WorkflowDefinitionConfig`.
-    #[code_catalog(value = "HRS-033")]
-    WorkflowInvalidDefinitionConfig,
     /// A node's priority is outside 1 to 100.
     #[code_catalog(value = "HRS-034")]
     WorkflowInvalidPriority,
@@ -430,13 +438,10 @@ impl HorsiesErrorCode {
             | Self::WorkflowInvalidJoin
             | Self::WorkflowUnresolvedQueue
             | Self::WorkflowUnresolvedPriority
-            | Self::WorkflowNoDefinitionKey
-            | Self::WorkflowDuplicateDefinitionKey
             | Self::WorkflowSubworkflowAppMissing
             | Self::WorkflowInvalidKwargKey
             | Self::WorkflowMissingRequiredParams
             | Self::WorkflowKwargsArgsFromOverlap
-            | Self::WorkflowSubworkflowParamsRequireBuildWith
             | Self::WorkflowArgsFromTypeMismatch
             | Self::WorkflowOutputTypeMismatch
             | Self::WorkflowPositionalArgsNotSupported
@@ -445,8 +450,6 @@ impl HorsiesErrorCode {
             | Self::WorkflowCheckBuilderException
             | Self::WorkflowCheckUndecoratedBuilder
             | Self::WorkflowKwargsNotSerializable
-            | Self::WorkflowInvalidId
-            | Self::WorkflowInvalidDefinitionConfig
             | Self::WorkflowInvalidPriority
             | Self::WorkflowNaiveGoodUntil
             | Self::WorkflowSubworkflowDepthLimit
@@ -872,6 +875,16 @@ mod tests {
                 "{code:?}: {text} is outside the range of {}",
                 code.category()
             );
+        }
+    }
+
+    #[test]
+    fn no_code_has_the_number_or_the_name_of_a_retired_code() {
+        for member in <HorsiesErrorCode as CodeEnum>::CATALOG.members {
+            for retired in RETIRED_ERROR_CODES {
+                assert_ne!(member.value, retired.number, "{}", member.name);
+                assert_ne!(member.name, retired.name, "{}", member.value);
+            }
         }
     }
 

@@ -196,7 +196,7 @@ macro_rules! async_program {
                     let mut priced = Vec::new();
                     for sku in 0..value.skus {
                         priced.push(
-                            ctx.start_step(PriceSku::call(PriceIn {
+                            ctx.start_step(PriceSku::step_call(PriceIn {
                                 sku,
                                 gated: sku < value.gated,
                             }))
@@ -207,31 +207,31 @@ macro_rules! async_program {
                         let _price: Price = outcome?;
                     }
                     let p0 = ctx
-                        .start_step(ProbeTask::call(ProbeIn {
+                        .start_step(ProbeTask::step_call(ProbeIn {
                             region: 0,
                             hold: false,
                         }))
                         .await;
                     let p1 = ctx
-                        .start_step(ProbeTask::call(ProbeIn {
+                        .start_step(ProbeTask::step_call(ProbeIn {
                             region: 1,
                             hold: false,
                         }))
                         .await;
                     let p2 = ctx
-                        .start_step(ProbeTask::call(ProbeIn {
+                        .start_step(ProbeTask::step_call(ProbeIn {
                             region: 2,
                             hold: true,
                         }))
                         .await;
                     let p3 = ctx
-                        .start_step(ProbeTask::call(ProbeIn {
+                        .start_step(ProbeTask::step_call(ProbeIn {
                             region: 3,
                             hold: true,
                         }))
                         .await;
                     let p4 = ctx
-                        .start_step(ProbeTask::call(ProbeIn {
+                        .start_step(ProbeTask::step_call(ProbeIn {
                             region: 4,
                             hold: true,
                         }))
@@ -394,7 +394,7 @@ pub mod shared_thread {
         ) -> Result<Repriced, RunStop<NoError>> {
             let mut priced = Vec::new();
             for sku in 0..value.skus {
-                priced.push(ctx.start_step(PriceSku::call(PriceIn {
+                priced.push(ctx.start_step(PriceSku::step_call(PriceIn {
                     sku,
                     gated: sku < value.gated,
                 })));
@@ -402,23 +402,23 @@ pub mod shared_thread {
             for outcome in ctx.wait_all_list(priced) {
                 let _price: Price = outcome?;
             }
-            let p0 = ctx.start_step(ProbeTask::call(ProbeIn {
+            let p0 = ctx.start_step(ProbeTask::step_call(ProbeIn {
                 region: 0,
                 hold: false,
             }));
-            let p1 = ctx.start_step(ProbeTask::call(ProbeIn {
+            let p1 = ctx.start_step(ProbeTask::step_call(ProbeIn {
                 region: 1,
                 hold: false,
             }));
-            let p2 = ctx.start_step(ProbeTask::call(ProbeIn {
+            let p2 = ctx.start_step(ProbeTask::step_call(ProbeIn {
                 region: 2,
                 hold: true,
             }));
-            let p3 = ctx.start_step(ProbeTask::call(ProbeIn {
+            let p3 = ctx.start_step(ProbeTask::step_call(ProbeIn {
                 region: 3,
                 hold: true,
             }));
-            let p4 = ctx.start_step(ProbeTask::call(ProbeIn {
+            let p4 = ctx.start_step(ProbeTask::step_call(ProbeIn {
                 region: 4,
                 hold: true,
             }));

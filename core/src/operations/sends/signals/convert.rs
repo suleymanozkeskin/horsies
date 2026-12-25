@@ -115,6 +115,7 @@ fn codec_failure(cause: &ValueCodecError, detail: &str) -> Failure {
         ValueCodecError::KeyTextTooLong { .. }
         | ValueCodecError::RecordedValueTooLarge { .. }
         | ValueCodecError::CodecPanicked { .. }
+        | ValueCodecError::CodecReturnedFailure { .. }
         | ValueCodecError::CodecMissingForEncodedValue { .. }
         | ValueCodecError::MalformedHeader { .. } => deploy(DeployCode::ValueCodecRefused, detail),
     }

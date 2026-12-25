@@ -211,19 +211,22 @@ impl DurableFunction for PassesItOn {
     async fn run(ctx: WorkflowContext, input: i64) -> Result<Self::Output, RunStop<NoError>> {
         let mut found = Vec::new();
         let mut note = |call: &str, page: &Nested| found.push((call.to_owned(), levels_of(page)));
-        let queued = ctx.run_step(Echoes::call(nested(MOST))).await?;
+        let queued = ctx.run_step(Echoes::step_call(nested(MOST))).await?;
         note("a queued step", &queued);
         let inline = ctx
             .run_inline_step(Echoes::inline_call(nested(MOST)))
             .await?;
         note("an inline step", &inline);
-        match ctx.run_step(Rejects::call(nested(MOST_IN_AN_ERROR))).await {
+        match ctx
+            .run_step(Rejects::step_call(nested(MOST_IN_AN_ERROR)))
+            .await
+        {
             Err(StepError::Failed(Rejected::Rejected { page })) => note("a declared error", &page),
             other => panic!("the step fails with its error: {other:?}"),
         }
         let recorded = ctx.record(|| nested(MOST)).await?;
         note("a recorded value", &recorded);
-        let child = ctx.run_child(GivesAPage::call(input)).await?;
+        let child = ctx.run_child(GivesAPage::child_call(input)).await?;
         note("a child", &child);
 
         let turning = ctx.start(Turns::call(input)).await?.run;
@@ -306,11 +309,11 @@ impl Graph for CollectsPages {
     }
 
     fn build(g: &mut GraphBuilder, _input: i64) -> GraphEnd<Vec<usize>> {
-        let echoed = g.task("echoed", Echoes::call(nested(MOST)));
-        let rejected = g.task("rejected", Rejects::call(nested(MOST_IN_AN_ERROR)));
+        let echoed = g.task("echoed", Echoes::node_call(nested(MOST)));
+        let rejected = g.task("rejected", Rejects::node_call(nested(MOST_IN_AN_ERROR)));
         let measured = g.task_after(
             "measured",
-            Measures::call(Collected {
+            Measures::node_call(Collected {
                 page: echoed.value(),
                 outcome: echoed.outcome(),
                 rejected: rejected.outcome(),
@@ -355,7 +358,7 @@ impl Graph for EchoesItsInput {
     }
 
     fn build(g: &mut GraphBuilder, input: Nested) -> GraphEnd<Nested> {
-        let echoed = g.task("echoed", Echoes::call(input));
+        let echoed = g.task("echoed", Echoes::node_call(input));
         g.end(&echoed, AllOf::new().completed(&echoed))
     }
 }

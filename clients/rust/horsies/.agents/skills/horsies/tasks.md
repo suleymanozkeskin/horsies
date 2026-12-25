@@ -195,7 +195,7 @@ pub fn steady_policy() -> Retry<ChargeError> {
 }
 ```
 
-- `max_attempts` counts every attempt (2 to 32,767). The delay before attempt `n` is `min(base * 2^(n-2), max_delay)`, moved by up to `jitter_pct` percent (0 to 100).
+- `max_attempts` counts every attempt (2 to 32,767). The delay before attempt `n` is `min(base * 2^(n-2), max_delay)`, moved by up to `jitter_pct` percent (0 to 100). The delay never exceeds `max_delay`, with its jitter too.
   A `delay` and a `max_delay` are at least 1 s.
 - `on(Error::CODE)` lists a declared error of this task. `on_built_in(codes)` lists built-in codes. Each call adds to the list.
   A policy cannot list `StoredInputUnreadable`, `TaskRunRecordUnreadable`, `StepInputRefused`, `RunLimitFull`, `ChildDepthLimitReached` or `SignalWaitTimedOut`: `create` refuses it.
@@ -412,6 +412,7 @@ pub async fn wait_for_charge(app: &Client, run: &TaskRunRef<ChargeInput, Receipt
 
 - A declared error of the task comes back as itself in `WaitError::Failed`, not wrapped. The compiler checks the match.
 - `wait` reads the end of the run. `Duration::ZERO` reads the current answer once.
+- A `max_wait` can be the time left until a deadline (`deadline.saturating_duration_since(Instant::now())`): the client rounds a part below one microsecond up. A length that horsies stores (a timeout, a delay, a key window) is a whole number of microseconds, else the call is refused with `DURATION_NOT_WHOLE_MICROSECONDS`.
 - `WaitAnswer::StillOpen` means `max_wait` passed. It is not a failure.
 - `?` passes a failure on: `WaitError` implements `std::error::Error`.
 - Do not wait inside a task body. `attempt.app()` has no waits.

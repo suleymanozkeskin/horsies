@@ -1069,6 +1069,7 @@ pub(crate) fn value_of_another_run(
         Err(ValueCodecError::Erased(erased)) => DecodedValue::Erased(erased),
         Err(
             refused @ (ValueCodecError::CodecPanicked { .. }
+            | ValueCodecError::CodecReturnedFailure { .. }
             | ValueCodecError::MalformedHeader { .. }),
         ) => crate::link::unreadable_record(record, context.role.as_str(), refused.to_string()),
         Err(

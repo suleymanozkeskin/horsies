@@ -80,6 +80,7 @@ impl CheckProblemCode {
             | C::SleepLongerThanDeadline
             | C::NodeDefinitionNotInDefinitions
             | C::NodeDefinitionNotInCandidates
+            | C::NodeQueueNotInDefinitions
             | C::GraphNestsItselfWithoutWaitsFor
             | C::RunLimitKeyIsNodeReference
             | C::NodeInputTooLarge
@@ -288,6 +289,7 @@ impl CheckProblemCode {
             CheckProblemCode::ExecutionModeNotSupportedByClient => CheckOrigin::CoreStatic,
             CheckProblemCode::NodeDefinitionNotInDefinitions => CheckOrigin::CoreStatic,
             CheckProblemCode::NodeDefinitionNotInCandidates => CheckOrigin::CoreStatic,
+            CheckProblemCode::NodeQueueNotInDefinitions => CheckOrigin::CoreStatic,
             CheckProblemCode::GraphNestsItselfWithoutWaitsFor => CheckOrigin::CoreStatic,
             CheckProblemCode::ChildNestingCannotEnd => CheckOrigin::Client,
             CheckProblemCode::RunLimitScopeInvalid => CheckOrigin::CoreStatic,

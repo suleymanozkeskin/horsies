@@ -194,7 +194,7 @@ impl DurableFunction for Writes {
 
     async fn run(ctx: WorkflowContext, input: Writing) -> Result<Self::Output, RunStop<NoError>> {
         match input {
-            Writing::StepOutput => match ctx.run_step(Ratio::call((0, 0))).await {
+            Writing::StepOutput => match ctx.run_step(Ratio::step_call((0, 0))).await {
                 Ok(value) => Ok(Ok(format!("completed {value:?}"))),
                 Err(StepError::NotCompleted(failure)) => {
                     Ok(Ok(horsies::Reason::code(&failure.reason).text().to_owned()))
@@ -429,12 +429,12 @@ impl Graph for CollectsOutcomes {
     }
 
     fn build(g: &mut GraphBuilder, input: i64) -> GraphEnd<String> {
-        let noted = g.task("noted", Notes::call(input));
+        let noted = g.task("noted", Notes::node_call(input));
         let slept = g.sleep("slept", Duration::from_secs(60));
         let joined = g.join("joined", AllOf::new().ended(&noted).ended(&slept));
         let collected = g.task_after(
             "collected",
-            Collects::call(Collected {
+            Collects::node_call(Collected {
                 noted: noted.outcome(),
                 slept: slept.outcome(),
                 joined: joined.outcome(),
@@ -500,7 +500,7 @@ impl Graph for WaitsForARelease {
         let release = g.signal_wait("release", RELEASE.arrival(), Duration::from_secs(60));
         let decided = g.task_after(
             "decided",
-            Decides::call(Released {
+            Decides::node_call(Released {
                 release: release.outcome(),
             }),
             AllOf::new().ended(&release),
@@ -547,7 +547,7 @@ impl DurableFunction for NoValue {
     }
 
     async fn run(ctx: WorkflowContext, input: i64) -> Result<(), RunStop<NoError>> {
-        let () = ctx.run_step(Notes::call(input)).await?;
+        let () = ctx.run_step(Notes::step_call(input)).await?;
         Ok(())
     }
 }

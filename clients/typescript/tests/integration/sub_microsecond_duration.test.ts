@@ -1,5 +1,6 @@
 // A length of time with a part below one microsecond is refused as the `InvalidCall` outcome of the call, in every
-// call family that takes one: the caller transaction, a durable body (`ctx`), the schedules and the feed.
+// call family that stores one: the caller transaction, a durable body (`ctx`), the schedules and the feed. The bound of a
+// wait is not stored, so it is rounded up.
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
@@ -141,7 +142,7 @@ describe("a length with a part below one microsecond, in the other call families
     });
   });
 
-  test("schedules.create and feed.register and feed.read answer InvalidCall", async () => {
+  test("schedules.create and feed.register answer InvalidCall, and the wait of feed.read is rounded up", async () => {
     await withRuntime("fraction_subs", async (rt) => {
       const created = await rt.app.schedules.create({
         name: "frac",
@@ -183,8 +184,8 @@ describe("a length with a part below one microsecond, in the other call families
       assert.equal(read.kind, "NOT_READ");
 
       if (read.kind === "NOT_READ") {
-        assert.equal(read.reason.kind, "INVALID_CALL");
-        assert.equal(read.reason.field, "maxWait");
+        // The call passed the check of its arguments: the reader was not registered above.
+        assert.equal(read.reason.kind, "FEED_READER_NOT_REGISTERED");
       }
     });
   });

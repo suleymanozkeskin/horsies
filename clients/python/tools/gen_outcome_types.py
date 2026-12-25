@@ -2,7 +2,7 @@
 
 The stubs name every outcome class as properties plus `__match_args__`. This tool turns each of them into a frozen
 dataclass with the same fields, and copies the type aliases and enums unchanged. The methods that carry behaviour
-(`to_text`, `parse`, `_answer`, `_sent_type`) and the functions come from `tools/outcome_methods.py` by name.
+(`to_text`, `parse`, `passed_up`, `_answer`, `_sent_type`) and the functions come from `tools/outcome_methods.py` by name.
 
 Usage: python tools/gen_outcome_types.py <stub directory> <package directory>
 Exit 0: files written. Exit 2: a stub construct that the tool does not know (it never skips one).
@@ -23,7 +23,7 @@ RUNTIME_IMPORTS_OUTCOMES = """\
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Callable, Never, cast, final
+from typing import TYPE_CHECKING, Any, Callable, Never, Self, cast, final
 
 from horsies._outcome_support import FailedOutcomeKind, MaybeOutcomeKind, discard_outcome
 from horsies._reasons import HorsiesDefect

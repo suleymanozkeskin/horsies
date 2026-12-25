@@ -159,7 +159,7 @@ const FLAKY_NETWORK = Retry.exponential({
 const STEADY = Retry.fixed({ maxAttempts: 3, delay: Duration.seconds(5), on: [CardDeclined] });
 ```
 
-- `maxAttempts` counts every attempt. The delay before attempt `n` is `min(base * 2^(n-2), maxDelay)`, moved by up to `jitterPct` percent.
+- `maxAttempts` counts every attempt. The delay before attempt `n` is `min(base * 2^(n-2), maxDelay)`, moved by up to `jitterPct` percent. The delay never exceeds `maxDelay`, with its jitter too.
 - `on` lists declared errors of this task and built-in codes. `PROCESS_LOSS_CODES` are the codes of a lost process that the attempt did not cause. `TIMEOUT_CODES` are `TASK_TIMEOUT` and `TASK_STUCK`: a body that does not stop after its timeout ends with the second one, so write `on: [...TIMEOUT_CODES]` to retry after every timeout.
 - `UNHANDLED_FAILED_OUTCOME` and `FAILED_OUTCOME_RETURNED` retry only when listed. `UNHANDLED_MAYBE_OUTCOME` never retries: the type of `on` refuses it, and `create` refuses a policy that names it.
   `create` also refuses `STORED_INPUT_UNREADABLE`, `TASK_RUN_RECORD_UNREADABLE`, `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED` and `SIGNAL_WAIT_TIMED_OUT`.
@@ -355,6 +355,7 @@ async function waitForCharge(app: Horsies, run: RunRefOf<typeof chargeCard>): Pr
 
 - A declared error of the task comes back as itself, not wrapped: its `kind` is its code. A `case "CARD_DECLINED"` is proven by the type checker.
 - `wait` reads the end of the run. `maxWait: Duration.seconds(0)` reads the current answer once.
+- A `maxWait` can be the time left until a deadline (`Duration.milliseconds(deadline - performance.now())`): the client rounds a part below one microsecond up. A length that horsies stores (a timeout, a delay, a key window) is a whole number of microseconds, else the call is refused with `DURATION_NOT_WHOLE_MICROSECONDS`.
 - `STILL_OPEN` (`state`) means `maxWait` passed. It is not a failure.
 - Do not wait inside a task body. `attempt.app` has no waits.
 - Reads: `app.state(run)`, `app.input(run)`, `app.attempts(run)`, `app.history(run, { pageSize })` (workflow runs). See `monitoring.md`.

@@ -285,6 +285,7 @@ fn codec_failure(error: &ValueCodecError) -> Failure {
     let detail = error.to_string();
     match error {
         ValueCodecError::CodecPanicked { .. }
+        | ValueCodecError::CodecReturnedFailure { .. }
         | ValueCodecError::CodecMissingForEncodedValue { .. }
         | ValueCodecError::MalformedHeader { .. } => deploy(DeployCode::ValueCodecRefused, &detail),
         ValueCodecError::StoredSizeExceeded { .. } => {

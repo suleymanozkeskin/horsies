@@ -88,7 +88,8 @@ class Retry:
         on: tuple[type[Error] | BuiltInCode, ...],
     ) -> Retry:
         """`max_attempts` 2 to 32,767 counts every attempt; the delay before attempt n is
-        `min(base * 2^(n-2), max_delay)`, moved by up to `jitter_pct` percent (0 to 100; at least 1 s)."""
+        `min(base * 2^(n-2), max_delay)`, moved by up to `jitter_pct` percent (0 to 100). A delay is at least
+        1 s and never above `max_delay`."""
     @staticmethod
     def fixed(
         *, max_attempts: int, delay: timedelta, on: tuple[type[Error] | BuiltInCode, ...], jitter_pct: int = 0
@@ -183,10 +184,13 @@ class Error:
     gives an instance of a prepared subclass, to see whether the code looked at it (`DECLARED_ERROR_IS_FINAL`).
 
     `code` tells the code of an error (`error.code`), so a program needs no match over its error classes to name it. No
-    field of the data has this name (`ERROR_DATA_MEMBER_RESERVED`)."""
+    field of the data has the name `code` or `passed_up` (`ERROR_DATA_MEMBER_RESERVED`)."""
     code: ClassVar[str]
     # The code is the class keyword `code=` (explicit, so renaming the class never changes a stored code).
     def __init_subclass__(cls, *, code: str) -> None: ...
+    def passed_up(self) -> Err[Self]:
+        """`Err(self)`, for a durable body that ends its run with this declared error of a step or a child. A type checker
+        refuses the return when the errors of the body do not include this class. See `NotCompleted.passed_up`."""
 
 # --- Signals and the end request
 

@@ -79,7 +79,7 @@ impl Graph for FulfilOrder {
     }
 
     fn build(g: &mut GraphBuilder, input: OrderInput) -> GraphEnd<Receipt> {
-        let stock = g.task("reserve", ReserveStock::call(input));
+        let stock = g.task("reserve", ReserveStock::node_call(input));
         g.end(&stock, AllOf::new().completed(&stock))
     }
 }
@@ -87,7 +87,7 @@ impl Graph for FulfilOrder {
 
 - Required on a graph: `NAME`, `VERSION` (1 to 32,767), the execution word, the deadline (`RunDeadline::After(..)` or `RunDeadline::NoDeadline`) and one check input in `GraphSpec::new(execution, deadline, check_input)`. `.check_input(input)` adds more check inputs, up to 100 in all.
 - A graph builder is pure. `#[horsies::workflow]` scans the `build` body at compile time and refuses a clock read (`GRAPH_BUILDER_READS_CLOCK`). It returns `g.end(..)`.
-- A node id is unique in the graph (1 to 255 bytes). A graph has at most 10,000 nodes. Nodes are `g.task(id, call)`, `g.task_after(id, call, join)`, `g.child(id, call)`, `g.child_after(id, call, join)`, `g.signal_wait(id, signal.arrival(), until)`, `g.sleep(id, until)`, `g.join(id, join)` and `g.publish_as(&node, VALUE)`. A node deadline is the deadline of its call (`TaskCall::deadline`).
+- A node id is unique in the graph (1 to 255 bytes). A graph has at most 10,000 nodes. Nodes are `g.task(id, call)`, `g.task_after(id, call, join)`, `g.child(id, call)`, `g.child_after(id, call, join)`, `g.signal_wait(id, signal.arrival(), until)`, `g.sleep(id, until)`, `g.join(id, join)` and `g.publish_as(&node, VALUE)`. A task node takes `Task::node_call(input)` and a child node `Flow::child_call(input)`. A node deadline is the deadline of its call (`NodeCall::deadline`). A node queue is a queue that a task or a workflow of `Definitions` names; `horsies::check` and `Client::create` refuse another one with `NODE_QUEUE_NOT_IN_DEFINITIONS`. The check reads the nodes that the check inputs build. A node that only another input builds is found at run time.
 - A graph declares no error: its wait has `NoError`. A graph signal takes no reply (`Signal<P, Infallible>`). A graph cannot wait for the end request.
 
 A durable function is a type with an `async fn run(ctx: WorkflowContext, input) -> Result<Output, RunStop<Error>>`
@@ -137,7 +137,7 @@ impl DurableFunction for OrderFlow {
 
     async fn run(ctx: WorkflowContext, input: OrderInput) -> Result<Receipt, RunStop<OrderError>> {
         let order_id = input.order_id.clone();
-        let receipt = ctx.run_step(ReserveStock::call(input)).await?;
+        let receipt = ctx.run_step(ReserveStock::step_call(input)).await?;
         match ctx.wait(APPROVAL.arrival(), Duration::from_secs(600)).await {
             BoundedWaitAnswer::Member(_approval) => Ok(receipt),
             BoundedWaitAnswer::TimeReached(_) => Err(OrderError::NotApproved { order_id }.into()),
@@ -147,12 +147,12 @@ impl DurableFunction for OrderFlow {
 ```
 
 - Required on a durable function: `NAME`, `VERSION` (1 to 32,767), the execution word and the deadline (`DurableFunctionSpec::new(execution, deadline)`; `RunDeadline::NoDeadline` is a written choice). Spec options: `.queue`, `.retention`, `.signal`, `.publish`, `.end_hook`, `.run_limit`, `.patch`, `.max_steps_per_segment` (1,000) and `.other_target`.
-- A step or child call that picks its target at run time lists its candidates: `ctx.run_step(picked.among([ChargeCard::definition(), RefundCard::definition()]))`. Each call type has `.among([..])`, also the calls of `g.task` and `g.child` in a graph. Write it in the argument of the call: the attribute reads the tokens `X::definition()` there, and no list that a variable holds. With no `.among`, `horsies::check` and `Client::create` refuse a call that names no target with `WAIT_TARGETS_NOT_DECLARED`, also beside an `.other_target`. When the code picks a definition outside the list, a run of a durable function is quarantined with `STEP_NOT_IN_DEFINITIONS` before the step is written, and a run of a graph with `GRAPH_BUILD_REFUSED` (`NODE_DEFINITION_NOT_IN_CANDIDATES`). A step that is already recorded is not checked again. A send and a start refuse a call with `.among`.
+- A step or child call that picks its target at run time lists its candidates: `ctx.run_step(picked.among([ChargeCard::definition(), RefundCard::definition()]))`. The call types of a step, a node and a child have `.among([..])`: `StepCall`, `InlineStepCall`, `DatabaseStepCall`, `NodeCall`, `DurableChildCall` and `GraphChildCall`. Write it in the argument of the call: the attribute reads the tokens `X::definition()` there, and no list that a variable holds. With no `.among`, `horsies::check` and `Client::create` refuse a call that names no target with `WAIT_TARGETS_NOT_DECLARED`, also beside an `.other_target`. When the code picks a definition outside the list, a run of a durable function is quarantined with `STEP_NOT_IN_DEFINITIONS` before the step is written, and a run of a graph with `GRAPH_BUILD_REFUSED` (`NODE_DEFINITION_NOT_IN_CANDIDATES`). A step that is already recorded is not checked again. The call of a send or of a start (`TaskCall`, `DurableFunctionCall`, `GraphCall`) has no `.among`, so a program that writes it does not compile.
 - `.other_target(Definition::definition())` in a `DurableFunctionSpec` or a `GraphSpec` is for calls that the scan cannot see: a context or a builder that goes to another function, and a body that the scan cuts short. The scan does not read helpers, so a body whose calls stand in a helper names every target with `.other_target`, also when these calls have an `.among`. Without an `.other_target` such a body is refused with `WAIT_TARGETS_NOT_DECLARED`. With one, `horsies::check` lists each place where the context or the builder goes to other code as the finding `WAIT_TARGET_NOT_NAMED`.
 - The wait edges of a version are the named targets, the definitions of `.among`, and `.other_target`. They stay the same when an unrelated definition is added, so the next deploy does not refuse the version with `VERSION_DEFINITION_CONFLICT`.
 - A body that reads another run (`ctx.state`, `ctx.published`) or waits on it (`ChangeOf::end`, `ChangeOf::state`, `ChangeOf::published`, `ChangeOf::reply`) names the definition of that run with `.other_target(Definition::definition())`. A child of the run is another run too. `horsies::check` refuses such a body with `WAIT_TARGETS_NOT_DECLARED` when it declares no `.other_target`, and when the call writes a definition that no `.other_target` names (`ChangeOf::end(&ChargeCard::ref_of(run_id))`). A ref whose definition the call does not write is checked at run time: a read or a wait of a run whose definition is not listed quarantines the run with `OBSERVED_RUN_NOT_IN_DEFINITIONS`. A read of a published value, or a wait on one, whose name the definition of the run does not register answers `InvalidCall` with the code `PUBLISHED_VALUE_NOT_DECLARED`, and the run goes on. The record keeps that answer, also after a deploy that registers the name. A token of another run, of another value or of the other kind of wait answers `TokenOfAnotherRun` at once.
 - The compile-time body scan reads only direct calls in the body source. It cannot see a call through helpers, type aliases or renamed imports, and it cannot see a body whose source it cannot read. The scan reads the list of `ctx.start_steps` in the call itself and through a name of the same body: a `let` with the calls, and `push`, `extend` or `insert` on it. A side effect in a helper that reaches no recorded context call can repeat on every replay.
-- A body returns `Result<T, RunStop<E>>`. `Ok(value)` completes the run. `Err(error.into())` ends it with a declared error. `Err(failure.into())` ends it failed with a step or a child that did not complete as the cause. `Err(RunStop::ReturnedDeclaredError(error))` returns the declared error of a step or child as the outcome of the run: the run ends failed with `FailedOutcomeReturned`. `?` does the same for a step with no declared error; it does not compile for a step with a declared error: say what that error means for the run.
+- A body returns `Result<T, RunStop<E>>`. `Ok(value)` completes the run. `Err(error.into())` ends it with a declared error. `Err(failure.into())` ends it failed with a step or a child that did not complete as the cause. `Err(RunStop::ReturnedDeclaredError(error))` returns the declared error of a step or child as the outcome of the run: the run ends failed with `FailedOutcomeReturned`. `?` passes the failure of a step or a child up: see [Pass a Failure Up](#pass-a-failure-up).
 - A recorded value that does not read as its declared type quarantines the run with `RECORD_UNREADABLE`: the `ctx` call panics. A call that has no `InvalidCall` outcome quarantines the run with `WORKFLOW_CODE_RAISED` when the engine refuses it (a step input above the stored value limit, a step deadline of zero length, a sleep of zero, a second reply to one signal): it panics too, and the detail of the quarantine names the call and the code of the refusal. A body that takes the panic (the `JoinError` of a spawned task, `catch_unwind` in a helper) does not change that, and each later `ctx` call panics too. A call that has an `InvalidCall` outcome, for example `ctx.signal`, gives the refusal to the body, and the body goes on. A step input, a published value or a reply that `serde` does not encode is different: the panic comes before the call is made, and it quarantines the run only when it ends the body. A body that takes the panic goes on, and the run can complete without that call.
 - The failed outcome of a `ctx` call converts with `?` into `RunStop::CallFailed`. The run ends failed with `FailedOutcomeReturned`.
 - A durable function has no cancel grace. Cleanup time belongs on the tasks that do the work.
@@ -197,9 +197,9 @@ impl DurableFunction for SettleOrder {
 
 | Call | Meaning |
 |---|---|
-| `ctx.run_step(Task::call(input)).await` | Run a queued task and wait for its end. Gives `StepOutcome<T, E>`: `Ok(value)`, `Err(StepError::Failed(error))` or `Err(StepError::NotCompleted(..))`. A step whose deadline is a time that passed before the start of the step sends no task run: it gives `NotCompleted` with `DEADLINE_PASSED_BEFORE_ATTEMPT`. |
+| `ctx.run_step(Task::step_call(input)).await` | Run a queued task and wait for its end. `Task::step_call(input)` gives a `StepCall`: it takes `.start_by(..)`, `.priority(..)` and `.among(..)`, and it has no `delay`, `queue` or `retention`. Gives `StepOutcome<T, E>`: `Ok(value)`, `Err(StepError::Failed(error))` or `Err(StepError::NotCompleted(..))`. A step whose deadline is a time that passed before the start of the step sends no task run: it gives `NotCompleted` with `DEADLINE_PASSED_BEFORE_ATTEMPT`. |
 | `ctx.start_step(call).await` | Start a step with no wait. Gives a `Pending`. |
-| `ctx.start_steps(calls).await` | Start one step for each `TaskCall` of a `Vec`, 1 to 10,000 calls of one task. Gives a `Vec` of `Pending` in the order of the calls, for `wait_all_list`. A call that a full run limit or a passed deadline refuses is a step that failed; the other calls start. A list that does not fit into the segment starts nothing: raise `.max_steps_per_segment` (default 1,000). A wait takes one place of the segment too, so with a wait the largest list is 9,999. `start_steps_with_end_hooks` takes pairs of a call and its hooks. |
+| `ctx.start_steps(calls).await` | Start one step for each `StepCall` of a `Vec`, 1 to 10,000 calls of one task. Gives a `Vec` of `Pending` in the order of the calls, for `wait_all_list`. A call that a full run limit or a passed deadline refuses is a step that failed; the other calls start. A list that does not fit into the segment starts nothing: raise `.max_steps_per_segment` (default 1,000). A wait takes one place of the segment too, so with a wait the largest list is 9,999. `start_steps_with_end_hooks` takes pairs of a call and its hooks. |
 | `ctx.run_inline_step(Task::inline_call(input)).await` | Run a short task in the seat of the wake-up. No queue, no deadline, no priority. A step that passes its timeout gets a stop request, and is cancelled when the `cancel_grace` of its task passed, or just before the time limit of its wake-up when that comes first. The step ends when its code has stopped, so a retry never starts beside it. It also gets a stop request when the run is cancelled or failed with its running steps, and when the deadline of the run passes (`WORKFLOW_RUN_ENDING`): it has the same grace, its result is dropped, it ends cancelled, and then the run ends. When its worker stops (`WORKER_DRAINING`), it gets a stop request and can run on up to the drain deadline of the worker. The retry policy of the task applies. `check` refuses `INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`, `INLINE_STEP_OF_LIMITED_TASK`, `INLINE_STEP_TASK_PUBLISHES_VALUE` and `INLINE_STEP_ISOLATION_REFUSED`. |
 | `ctx.run_database_step(call).await` | Run a `DatabaseStepTask` call inside the step transaction. Its writes commit once, together with the record of the step. A body that returns after a refused call or a failed statement of its transaction stores nothing: the attempt ends with `STEP_TRANSACTION_ABORTED`, and a retry policy can name this code. A deadlock or a serialization failure (SQLSTATE class 40) uses no attempt: the next wake-up runs the step again. The body holds no lock of the run: a signal, a cancel and a pause of the run do not wait for it. When another worker took the run during the body, nothing of the step is written. See [Database Steps](#database-steps). |
 | `ctx.run_child(call).await` | Start a child workflow (a graph or a durable function) and wait. Nesting depth is at most 32. |
@@ -236,6 +236,22 @@ much after `until`. The history of the run shows the stop as a step of its own a
 When the body returns, horsies stops every step that is still open: a waiting step is cancelled, and a running step
 gets a stop request. A child of `start_child` follows its `ChildAtParentEnd`. For work that must go on after the run,
 use `ctx.send` or `ctx.start`: the run that they make is not a part of this run.
+
+### Pass a Failure Up
+
+When a failure of a step or a child is also the failure of the run, use `?` on the outcome:
+
+<!-- rust-check: skip partial -- one line of a durable body; the page shows no body around it -->
+```rust
+let receipt = ctx.run_step(ReserveStock::step_call(order)).await?;
+```
+
+- A declared error becomes `RunStop::Failed(error)`: the run ends with that error. The step and the run must declare the same error type.
+- A step that did not complete becomes `RunStop::StepNotCompleted`: the run ends failed with that step as the cause.
+- `?` compiles for a step with no declared error (`NoError`) in every body.
+- `?` does not compile when the step declares another error type than the run. Match `StepError::Failed(error)` and say what the error means for the run.
+
+This works for `run_step`, `run_inline_step`, `run_database_step` and `run_child`, and for each outcome that `wait_all` gives for a `Pending`.
 
 ### Database Steps
 

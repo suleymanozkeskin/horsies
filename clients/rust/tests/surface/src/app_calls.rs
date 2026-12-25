@@ -7,17 +7,17 @@ use horsies::NoError;
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use horsies::{
-    AppDatabase, AttemptFailureCode, BatchError, BatchItem, HeldAnswer, CallAnswerError,
-    CallApplyRefusal, CancelScope, Cap, ChangeWaitError, CheckProblemCode, ChildProcessStart,
-    Client, Cluster, CodecContext, CommandError, Config, Database, DatabaseStepTask, DeployCode,
-    DrainError, DurableFunction, EndHooks, FeedError, FeedRead, FeedReadError, FeedStart, Fire,
-    FireRefusalCode, Graph, IncidentSuspects, InfrastructureRefusal, InvalidConfig,
-    IsolatedProcesses, KeyedSendError, KeyedTaskRerunError, KeyedWorkflowRerunError, LimitKey,
-    LimitRole, LiveCheck, LogFormat, NodeOutcome, Once, OperatorCommandError, OutputPosition,
-    OutputRead, OutputWaitError, PageRequest, QuarantineId, QuarantineReason, ReadRefusal, Refusal,
-    RefusalCode, RelayWake, RepeatRefusal, ReplayCouldNotTestReason, ReplyWaitError,
-    ReplyWaitRefusal, Retention, RetryCondition, RunEndKind, RunFilter, RunningSteps,
-    ScheduleChangeError, ScheduleCreateError, ScheduleFireError, SchedulePattern,
+    AppDatabase, AttemptFailureCode, BatchError, BatchItem, CallAnswerError, CallApplyRefusal,
+    CancelScope, Cap, ChangeWaitError, CheckProblemCode, ChildProcessStart, ChildStartFailure,
+    Client, Cluster, CodecContext, CodecFailure, CommandError, Config, Database, DatabaseStepTask,
+    Decoded, DeployCode, DrainError, DurableFunction, EndHooks, FeedError, FeedRead, FeedReadError,
+    FeedStart, Fire, FireRefusalCode, Graph, HeldAnswer, IncidentSuspects, InfrastructureRefusal,
+    InvalidConfig, IsolatedProcesses, KeyedSendError, KeyedTaskRerunError, KeyedWorkflowRerunError,
+    LimitKey, LimitRole, LiveCheck, LogFormat, NodeOutcome, Once, OperatorCommandError,
+    OutputPosition, OutputRead, OutputWaitError, PageRequest, QuarantineId, QuarantineReason,
+    ReadRefusal, Refusal, RefusalCode, RelayWake, RepeatRefusal, ReplayCouldNotTestReason,
+    ReplyWaitError, ReplyWaitRefusal, Retention, RetryCondition, RunEndKind, RunFilter,
+    RunningSteps, ScheduleChangeError, ScheduleCreateError, ScheduleFireError, SchedulePattern,
     SchedulePauseError, ScheduleReadError, Scheduler, SendError, ServiceRefusal,
     SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses, SignalError,
     SignalOrStartError, StateChangeCause, StateWaitError, StepOutcome, StepReadError,
@@ -36,16 +36,18 @@ use crate::fixtures::*;
 pub struct TestCodec;
 
 impl ValueCodec for TestCodec {
-    fn encode(&self, data: &[u8], context: &CodecContext) -> Vec<u8> {
+    fn encode(&self, data: &[u8], context: &CodecContext) -> Result<Vec<u8>, CodecFailure> {
         let _ = (context.role, &context.root);
-        data.to_vec()
+        Ok(data.to_vec())
     }
-    fn decode(&self, data: &[u8], context: &CodecContext) -> Option<Vec<u8>> {
-        Some(data.to_vec())
+    fn decode(&self, data: &[u8], context: &CodecContext) -> Result<Decoded, CodecFailure> {
+        Ok(Decoded::Bytes(data.to_vec()))
     }
 }
 
-fn start_child_process() {}
+fn start_child_process() -> Result<(), ChildStartFailure> {
+    Ok(())
+}
 
 /// Every setting of the database, with every default changed once.
 pub fn cluster() -> Cluster {

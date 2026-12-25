@@ -41,7 +41,7 @@ impl Graph for Shipping {
     fn build(g: &mut GraphBuilder, params: ShippingParams) -> GraphEnd<TrackingSeed> {
         let book = g.task(
             "book_courier",
-            BookCourier::call(BookCourierInput {
+            BookCourier::node_call(BookCourierInput {
                 order_id: params.order_id.clone(),
                 courier: params.courier,
                 express: params.express,
@@ -49,7 +49,7 @@ impl Graph for Shipping {
         );
         let label = g.task_after(
             "print_label",
-            PrintLabel::call(PrintLabelInput {
+            PrintLabel::node_call(PrintLabelInput {
                 order_id: params.order_id.clone(),
                 booking: book.outcome(),
             }),
@@ -57,7 +57,7 @@ impl Graph for Shipping {
         );
         let tracking = g.task_after(
             "tracking_seed",
-            TrackingSeedTask::call(TrackingSeedInput {
+            TrackingSeedTask::node_call(TrackingSeedInput {
                 order_id: params.order_id,
                 label: label.outcome(),
             }),

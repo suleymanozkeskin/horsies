@@ -515,7 +515,7 @@ export type ErrorOf<X> = X extends ErrorDefinition<infer C, infer D>
  * `horsies check` refuses a malformed or repeated code, a built-in code, a reserved name, and a data field named `kind` or `ok`. */
 
 /** `maxAttempts` (2 to 32,767; `smallint` storage ceiling) counts every attempt including the initial one; the delay before attempt `n` is
- * `base * 2^(n - 2)`, capped at `maxDelay`, then uniformly jittered by ±`jitterPct`% (`0` to `100`, floored at 1 s). */
+ * `base * 2^(n - 2)`, uniformly jittered by ±`jitterPct`% (`0` to `100`), never above `maxDelay` and floored at 1 s. */
 interface ExponentialRetry<On> {
   readonly maxAttempts: number;
   readonly base: Duration;

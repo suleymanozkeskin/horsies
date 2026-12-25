@@ -90,7 +90,7 @@ impl Graph for OneNode {
         GraphSpec::new(Execution::Shared, DAY, "check".to_owned()).retention(Retention::days(1))
     }
     fn build(g: &mut GraphBuilder, input: String) -> GraphEnd<String> {
-        let node = g.task("node", Echo::call(input));
+        let node = g.task("node", Echo::node_call(input));
         g.end(&node, AllOf::new().completed(&node))
     }
 }
