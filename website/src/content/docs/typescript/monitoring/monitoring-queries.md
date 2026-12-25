@@ -248,7 +248,6 @@ approve_report: OPEN ACTIVE, DURABLE_FUNCTION, allows PAUSE FAIL CANCEL REQUEST_
 report_batch: ENDED COMPLETED, GRAPH
 stage: AWAITING_APPROVAL
 progress: started slow
-list: WORKFLOW report_batch ENDED COMPLETED
 list: WORKFLOW approve_report OPEN ACTIVE
 steps of report_batch: 2
 registered: approve_report v1 on default (SHARED_ASYNC)
