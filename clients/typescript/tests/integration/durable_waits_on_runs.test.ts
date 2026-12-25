@@ -108,7 +108,7 @@ const watchEnd = defineDurableFunction({
   execution: "SHARED_ASYNC",
   deadline: Duration.hours(5),
   retention: RETENTION,
-  waitsOn: [ending, endingFlow, endingGraph],
+  otherTargets: [ending, endingFlow, endingGraph],
 });
 
 /** The compared fields of an answer of a wait on an end. */
@@ -173,7 +173,7 @@ const watchChange = defineDurableFunction({
   execution: "SHARED_ASYNC",
   deadline: Duration.hours(5),
   retention: RETENTION,
-  waitsOn: [watched],
+  otherTargets: [watched],
 });
 
 const DEFINITIONS = Definitions({

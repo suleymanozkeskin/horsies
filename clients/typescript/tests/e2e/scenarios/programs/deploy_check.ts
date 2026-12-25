@@ -222,7 +222,7 @@ export function program(build: number): Program {
   });
 
   // The body scan names a step target by the name of the variable in the call (`obs02Lookup` is `obs02_lookup`). A call
-  // that the scan cannot name (`lookup.definition`) is refused with WAIT_TARGETS_NOT_DECLARED unless `waitsOn`
+  // that the scan cannot name (`lookup.definition`) is refused with WAIT_TARGETS_NOT_DECLARED unless `otherTargets`
   // declares its possible targets. These bindings name the targets.
   const obs02Lookup = lookup.definition;
   const obs02FilePermit = filePermit.definition;

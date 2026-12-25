@@ -115,7 +115,7 @@ export function program(mode: Mode): Program {
     execution,
     deadline: WORKFLOW_DEADLINE,
     retention: RETENTION,
-    waitsOn: [concurrent],
+    otherTargets: [concurrent],
   });
 
   const guardStepBody = implement(guardStep, async (attempt: Attempt, value) => {
