@@ -191,36 +191,34 @@ describe("body scan: the calls that observe another run", () => {
 });
 
 describe("body scan: the names of a ctx.waitFirst", () => {
-  function unnamedWaitsOf(members: string): number {
+  function faultsOf(members: string): readonly string[] {
     const outcome = durable(`async (ctx, x) => { await ctx.waitFirst(${members}, { until }); }`);
 
     assert.equal(outcome.kind, "SCANNED", members);
 
-    return outcome.kind === "SCANNED" ? outcome.facts.unnamedWaits.length : 0;
+    return outcome.kind === "SCANNED" ? outcome.facts.namedWaitFaults.map((fault) => fault.code) : [];
   }
 
-  it("lists a call whose members are a variable, hold a spread or have a computed key", () => {
-    for (const members of ["x.members", "{ ...x.members, b }", "{ [x.name]: a, b }"]) {
-      assert.equal(unnamedWaitsOf(members), 1, members);
+  it("gives each cause its own code", () => {
+    const cases: readonly (readonly [string, string])[] = [
+      ["x.members", "WAIT_MEMBER_LIST_NOT_LITERAL"],
+      ["{ ...x.members, b }", "WAIT_MEMBER_LIST_NOT_LITERAL"],
+      ["{ [x.name]: a, b }", "WAIT_MEMBER_NAME_NOT_LITERAL"],
+      ["{ a, b, c, d, e, f, g, h, i }", "WAIT_MEMBER_COUNT_ABOVE_MAXIMUM"],
+      [`{ "": a, b }`, "WAIT_MEMBER_NAME_EMPTY"],
+      ["{ 1: a, b }", "WAIT_MEMBER_NAME_NOT_IDENTIFIER"],
+      [`{ "a-b": a, b }`, "WAIT_MEMBER_NAME_NOT_IDENTIFIER"],
+      ["{ __proto__: a, b, c }", "WAIT_MEMBER_NAME_NOT_IDENTIFIER"],
+    ];
+
+    for (const [members, code] of cases) {
+      assert.deepEqual(faultsOf(members), [code], members);
     }
   });
 
-  it("lists no call whose members are an object literal with fixed names", () => {
-    assert.equal(unnamedWaitsOf("{ paid: a, cancelled: b }"), 0);
-  });
-
-  it("lists a call with a name that is no identifier, or __proto__", () => {
-    for (const members of ["{ 1: a, b }", `{ "a-b": a, b }`, "{ __proto__: a, b, c }"]) {
-      const outcome = durable(`async (ctx, x) => { await ctx.waitFirst(${members}, { until }); }`);
-
-      assert.equal(outcome.kind === "SCANNED" ? outcome.facts.misnamedWaits.length : -1, 1, members);
-    }
-  });
-
-  it("lists a call with a member under the empty name", () => {
-    const outcome = durable(`async (ctx, x) => { await ctx.waitFirst({ "": a, b }, { until }); }`);
-
-    assert.equal(outcome.kind === "SCANNED" ? outcome.facts.emptyNamedWaits.length : -1, 1);
+  it("refuses no object literal with 2 to 8 identifier names", () => {
+    assert.deepEqual(faultsOf("{ paid: a, cancelled: b }"), []);
+    assert.deepEqual(faultsOf(`{ a, b, c, d, e, f, g, "h_1": x.h }`), []);
   });
 });
 

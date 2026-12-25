@@ -13,7 +13,7 @@ import { walkChildNesting } from "../check/child_nesting.ts";
 import type { ChildStarts, NestedGraphRun } from "../check/child_nesting.ts";
 import { buildGraphBlueprintJson, buildGraphForCheck, GraphBuildMistake } from "./graph.ts";
 import { scanBody } from "../check/body_scan.ts";
-import type { AskedPatch, ParseProgram } from "../check/body_scan.ts";
+import type { AskedPatch, NamedWaitFaultCode, ParseProgram } from "../check/body_scan.ts";
 import { unreadStopRequestProblems } from "../check/stop_request.ts";
 import { positionInBody, problemsOfScan, toHostProblemDtos } from "../check/host_problems.ts";
 import type { ReadSource } from "../check/declared_names.ts";
@@ -76,6 +76,15 @@ import type {
   Schema,
   ValueCodec,
 } from "./types.ts";
+
+/** What each fault of the members of a `ctx.waitFirst` says. */
+const NAMED_WAIT_FAULT_TEXT: Readonly<Record<NamedWaitFaultCode, string>> = {
+  WAIT_MEMBER_LIST_NOT_LITERAL: "the members of ctx.waitFirst are not an object literal that the call writes; a list built at run time is ctx.waitFirstList",
+  WAIT_MEMBER_NAME_NOT_LITERAL: "a member name of ctx.waitFirst is computed",
+  WAIT_MEMBER_COUNT_ABOVE_MAXIMUM: "ctx.waitFirst names more than 8 members",
+  WAIT_MEMBER_NAME_EMPTY: "a member of ctx.waitFirst has the empty name",
+  WAIT_MEMBER_NAME_NOT_IDENTIFIER: "a member name of ctx.waitFirst is not an identifier, or is __proto__",
+};
 
 /** The schema of the published value declaration `published`. Pure. */
 function publishedSchema(published: AnyPublishedValue): Schema<unknown> {
@@ -955,30 +964,10 @@ export function serializeDefinitions(
         hostProblemsDto.push(...toHostProblemDtos(problems.map((detail) => ({ code: "PATCH_NOT_DECLARED", subject, detail, site: impl._site }))));
         hostProblemsDto.push(
           ...toHostProblemDtos(
-            bodyScan.facts.unnamedWaits.map((position) => ({
-              code: "WAIT_MEMBER_NAME_NOT_LITERAL",
+            bodyScan.facts.namedWaitFaults.map(({ code, position }) => ({
+              code,
               subject,
-              detail: `the members of ctx.waitFirst are not an object literal with fixed names, at ${positionInBody(position)}`,
-              site: impl._site,
-            })),
-          ),
-        );
-        hostProblemsDto.push(
-          ...toHostProblemDtos(
-            bodyScan.facts.emptyNamedWaits.map((position) => ({
-              code: "WAIT_MEMBER_NAME_EMPTY",
-              subject,
-              detail: `a member of ctx.waitFirst has the empty name, at ${positionInBody(position)}`,
-              site: impl._site,
-            })),
-          ),
-        );
-        hostProblemsDto.push(
-          ...toHostProblemDtos(
-            bodyScan.facts.misnamedWaits.map((position) => ({
-              code: "WAIT_MEMBER_NAME_NOT_IDENTIFIER",
-              subject,
-              detail: `a member name of ctx.waitFirst is not an identifier, or is __proto__, at ${positionInBody(position)}`,
+              detail: `${NAMED_WAIT_FAULT_TEXT[code]}, at ${positionInBody(position)}`,
               site: impl._site,
             })),
           ),

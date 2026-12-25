@@ -10,7 +10,7 @@
 // What it cannot see passes with no warning (a rule of the check). A body that it cannot read is
 // an `UNREADABLE` outcome, never a pass.
 
-import { isMemberName } from "./member_names.ts";
+import { isMemberName, NAMED_MEMBER_MAXIMUM } from "./member_names.ts";
 import {
   BODY_SCAN_DEPTH_MAXIMUM,
   BODY_SCAN_SOURCE_MAXIMUM_BYTES,
@@ -117,17 +117,41 @@ export type AskedPatch =
 /** The context methods that read another run. */
 const OBSERVING_METHODS: ReadonlySet<string> = new Set(["state", "published"]);
 
-/** Whether `members` is an object literal whose keys the source states: no spread and no computed key. */
-function hasFixedMemberNames(members: AstNode | undefined): boolean {
-  return (
-    members?.type === "ObjectExpression" &&
-    nodesOf(field(members, "properties")).every((property) => property.type === "Property" && field(property, "computed") !== true)
-  );
+/** Why the check refuses the members of a `ctx.waitFirst`. */
+export type NamedWaitFaultCode =
+  | "WAIT_MEMBER_LIST_NOT_LITERAL"
+  | "WAIT_MEMBER_NAME_NOT_LITERAL"
+  | "WAIT_MEMBER_COUNT_ABOVE_MAXIMUM"
+  | "WAIT_MEMBER_NAME_EMPTY"
+  | "WAIT_MEMBER_NAME_NOT_IDENTIFIER";
+
+export interface NamedWaitFault {
+  readonly code: NamedWaitFaultCode;
+  readonly position: SourcePosition;
 }
 
-/** The names that the keys of the object literal `members` state: of an identifier key and of a literal key. */
-function memberNamesOf(members: AstNode | undefined): readonly string[] {
-  return nodesOf(members === undefined ? undefined : field(members, "properties")).map((property) => {
+/** The first fault of the members of a `waitFirst`, or `undefined`. `members`: the first argument of the call. */
+function faultOfNamedMembers(members: AstNode | undefined): NamedWaitFaultCode | undefined {
+  if (members?.type !== "ObjectExpression") {
+    return "WAIT_MEMBER_LIST_NOT_LITERAL";
+  }
+
+  const properties = nodesOf(field(members, "properties"));
+
+  if (properties.some((property) => property.type !== "Property")) {
+    return "WAIT_MEMBER_LIST_NOT_LITERAL";
+  }
+
+  if (properties.some((property) => field(property, "computed") === true)) {
+    return "WAIT_MEMBER_NAME_NOT_LITERAL";
+  }
+
+  if (properties.length > NAMED_MEMBER_MAXIMUM) {
+    return "WAIT_MEMBER_COUNT_ABOVE_MAXIMUM";
+  }
+
+  // The name that each key states: of an identifier key and of a literal key.
+  const names = properties.map((property) => {
     const key = field(property, "key");
 
     if (!isNode(key)) {
@@ -136,6 +160,12 @@ function memberNamesOf(members: AstNode | undefined): readonly string[] {
 
     return key.type === "Identifier" ? (stringField(key, "name") ?? "") : String(field(key, "value"));
   });
+
+  if (names.includes("")) {
+    return "WAIT_MEMBER_NAME_EMPTY";
+  }
+
+  return names.every(isMemberName) ? undefined : "WAIT_MEMBER_NAME_NOT_IDENTIFIER";
 }
 
 /** A member of `ChangeOf`, which waits for a change of another run: `ChangeOf.end`, `horsies.ChangeOf.published`. */
@@ -150,13 +180,8 @@ export interface BodyCallFacts {
   readonly askedPatches: readonly AskedPatch[];
   /** The calls that read another run (`ctx.state`, `ctx.published`) or wait for its change (`ChangeOf.end(..)`). */
   readonly observingCalls: readonly ObservingCall[];
-  /** The `ctx.waitFirst` calls whose members are not an object literal with fixed names: a variable, a spread or a
-   * computed key. The check cannot read the names of such a wait; a list built at run time is `waitFirstList`. */
-  readonly unnamedWaits: readonly SourcePosition[];
-  /** The `ctx.waitFirst` calls with a member under the empty name. */
-  readonly emptyNamedWaits: readonly SourcePosition[];
-  /** The `ctx.waitFirst` calls with a member name that is no identifier, or `__proto__`. */
-  readonly misnamedWaits: readonly SourcePosition[];
+  /** The `ctx.waitFirst` calls whose members the check refuses, one fault for each call. */
+  readonly namedWaitFaults: readonly NamedWaitFault[];
   /** The calls of a graph builder that make a node with a target. */
   readonly nodeCalls: readonly ContextTargetCall[];
   /** The members of the first parameter that the body names (`stopRequest` of `attempt.stopRequest()`), once each. */
@@ -573,9 +598,7 @@ export function scanBody(input: BodyScanInput, parse: ParseProgram): BodyScanOut
   const askedPatches: AskedPatch[] = [];
   const observingCalls: ObservingCall[] = [];
   const nodeCalls: ContextTargetCall[] = [];
-  const unnamedWaits: SourcePosition[] = [];
-  const emptyNamedWaits: SourcePosition[] = [];
-  const misnamedWaits: SourcePosition[] = [];
+  const namedWaitFaults: NamedWaitFault[] = [];
   const memberNames = new Set<string>();
   // The parameter that names the context is the declaration, not a use of it.
   const memberObjects = new WeakSet<AstNode>(params.slice(0, 1));
@@ -681,12 +704,10 @@ export function scanBody(input: BodyScanInput, parse: ParseProgram): BodyScanOut
     } else if (OBSERVING_METHODS.has(method)) {
       observingCalls.push({ path, definition: definitionOfRun(args[0], declared.names) });
     } else if (method === "waitFirst") {
-      if (!hasFixedMemberNames(args[0])) {
-        unnamedWaits.push(positionOf(node, parsed.shift));
-      } else if (memberNamesOf(args[0]).includes("")) {
-        emptyNamedWaits.push(positionOf(node, parsed.shift));
-      } else if (!memberNamesOf(args[0]).every(isMemberName)) {
-        misnamedWaits.push(positionOf(node, parsed.shift));
+      const code = faultOfNamedMembers(args[0]);
+
+      if (code !== undefined) {
+        namedWaitFaults.push({ code, position: positionOf(node, parsed.shift) });
       }
     } else if (method === "patchApplies") {
       askedPatches.push(askedPatchOf(args[0]));
@@ -774,7 +795,7 @@ export function scanBody(input: BodyScanInput, parse: ParseProgram): BodyScanOut
   return {
     kind: "SCANNED",
     findings,
-    facts: { stepCalls, inlineStepCalls, sendCalls, askedPatches, observingCalls, nodeCalls, unnamedWaits, emptyNamedWaits, misnamedWaits, memberNames, contextUse },
+    facts: { stepCalls, inlineStepCalls, sendCalls, askedPatches, observingCalls, nodeCalls, namedWaitFaults, memberNames, contextUse },
   };
 }
 

@@ -1,7 +1,7 @@
 // Durable workflow runtime context (`WorkflowContext`), `ChangeOf` wait-member
 // builders, and `HorsiesSuspendSignal` internal control-flow exception.
 
-import { isMemberName } from "../check/member_names.ts";
+import { isMemberName, NAMED_MEMBER_MAXIMUM } from "../check/member_names.ts";
 import { BuiltInCode } from "../_catalog/catalog.ts";
 import { BATCH_ITEM_MAXIMUM, STORED_VALUE_MAXIMUM } from "../_catalog/defaults.ts";
 import { callFieldOfWire } from "./call_field.ts";
@@ -2147,9 +2147,6 @@ type Dispatched<T> = { readonly answered: true; readonly answer: T } | { readonl
  * The core takes the smaller of it and the limit that the cluster registered (`cluster.storedValueLimitBytes`), so the
  * registered limit holds, as for a queued step. A smaller number here would be a second limit that no app declared. */
 const STEP_VALUE_LIMIT = STORED_VALUE_MAXIMUM;
-
-/** The most named members of one `waitFirst`: the surface of the call in the three clients. */
-const NAMED_MEMBER_MAXIMUM = 8;
 
 /** What `wait` and `waitFirst` do with a member that has not finished when the call names nothing: it goes on. */
 const DEFAULT_UNFINISHED: Unfinished = "LET_RUN";

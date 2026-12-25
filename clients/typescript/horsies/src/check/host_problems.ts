@@ -50,6 +50,8 @@ export type ClientCheckCode =
   | "WAIT_MEMBER_NAME_NOT_LITERAL"
   | "WAIT_MEMBER_NAME_EMPTY"
   | "WAIT_MEMBER_NAME_NOT_IDENTIFIER"
+  | "WAIT_MEMBER_COUNT_ABOVE_MAXIMUM"
+  | "WAIT_MEMBER_LIST_NOT_LITERAL"
   | "STOP_REQUEST_NOT_READ";
 
 /** The wire object of a host problem. `site`: `null` when the client has no place for it. */
