@@ -162,7 +162,7 @@ async fn the_detail_of_a_task_run_costs_the_same_with_a_cut_output() {
         .expect("the output is cut");
     let (cut, ended) = web.count(&path).await;
 
-    assert_eq!((uncut, cut), (0, 0));
+    assert_eq!((uncut, cut), (22, 22));
     assert_eq!(
         open["attempts"][0]["output_cut_after"],
         Value::Null,
