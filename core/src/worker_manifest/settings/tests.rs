@@ -3,7 +3,6 @@
 //! refused with its v9 path.
 
 use std::ffi::OsString;
-use std::num::NonZeroU16;
 use std::os::unix::ffi::OsStringExt;
 
 use super::*;
@@ -12,6 +11,7 @@ use crate::broker::PoolProfile;
 use crate::client::worker_settings::SharedProcessSettings;
 use crate::client::{ConnectInputs, LogFormat, OtlpEndpointText};
 use crate::manifest::core_database_url;
+use crate::telemetry::listen::ListenAddress;
 use crate::worker_manifest::{ChildProgram, WorkerLogLevel};
 
 /// The settings of a worker of two isolated child processes, one shared
@@ -123,7 +123,9 @@ fn built_with_trace_endpoint(
         ConnectInputs::parse(&database, PoolProfile::Producer).expect("the settings parse");
     let telemetry = TelemetrySettings {
         logs: LogFormat::Text,
-        metrics: MetricsPort::Port(NonZeroU16::new(9100).expect("a port above 0")),
+        metrics: MetricsEndpoint::of_address(
+            ListenAddress::parse("0.0.0.0:9100").expect("a listen address"),
+        ),
         otlp_trace,
     };
     WorkerManifest::of_settings(&WorkerManifestParts {
@@ -229,10 +231,12 @@ fn the_worker_settings_give_the_sections_of_their_values() {
                 .expect("an endpoint"),
         }
     );
-    assert!(matches!(
+    assert_eq!(
         manifest.metrics_endpoint,
-        MetricsEndpoint::ListenAddress { .. }
-    ));
+        MetricsEndpoint::of_address(
+            ListenAddress::parse("0.0.0.0:9100").expect("a listen address")
+        )
+    );
     assert_eq!(manifest.child_launch.command.args, ["--child"]);
     assert_eq!(
         manifest.child_launch.start_hook,
@@ -424,7 +428,7 @@ fn the_worker_manifest_keeps_subsecond_database_durations() {
         scheduler: &SchedulerSettings::NoScheduler,
         telemetry: &TelemetrySettings {
             logs: LogFormat::Text,
-            metrics: MetricsPort::Off,
+            metrics: MetricsEndpoint::NoMetricsEndpoint,
             otlp_trace: OtlpEndpoint::Off,
         },
         cluster: &cluster(),
