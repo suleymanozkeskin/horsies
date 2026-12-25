@@ -327,13 +327,6 @@ const KNOWN_SITES: &[Known] = &[
         allowed: Allowed::NotUserValue("not a serde_json Value: `from_value` of a statement field decodes the core's own `StatementValue` of a caller row"),
     },
     Known {
-        file: "core/src/operations/commands/lost/read.rs",
-        item: "RecordMembers::of_payload",
-        kind: SiteKind::TypedLetParse,
-        count: 1,
-        allowed: Allowed::NotUserValue("the command record that the core wrote: its members are texts, integers, UUIDs, decimal texts and hex bytes, and a user value travels in them as hex bytes"),
-    },
-    Known {
         file: "core/src/operations/wire/families/attempts/relayed.rs",
         item: "read_reply",
         kind: SiteKind::TypedLetParse,
@@ -1304,7 +1297,7 @@ fn every_read_into_value_of_active_core_modules_is_listed() {
 
 #[test]
 fn each_listed_site_has_a_reason_and_a_file_of_a_scanned_crate() {
-    assert_eq!(KNOWN_SITES.len(), 26);
+    assert_eq!(KNOWN_SITES.len(), 25);
     for site in KNOWN_SITES {
         assert!(!site.allowed.reason().is_empty(), "{}", site.file);
         assert!(site.count > 0, "{}", site.file);
