@@ -844,3 +844,30 @@ replace = "    let rows = crate::broker::core_rows::query_unnamed_in("
 command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::inline_step_count_tests::the_counts_run_in_a_process_of_their_own --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "one-direct-item-ends-in-the-early-branch-of-the-end-function"
+file = "core/baseline/0004_task_functions.sql"
+find = "    IF v_n = 1"
+replace = "    IF false AND v_n = 1"
+command = 'cargo test -p horsies-core --lib -- sql_tests::terminalization_functions::one_direct_item_ends_in_the_early_branch_as_in_a_batch --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-early-branch-of-a-direct-end-looks-for-a-waiter"
+file = "core/baseline/0004_task_functions.sql"
+find = "            FROM (SELECT v_tid AS task_run_id, v_direct_ended_at AS ended_at) AS u"
+replace = "            FROM (SELECT NULL::uuid AS task_run_id, v_direct_ended_at AS ended_at) AS u"
+command = 'cargo test -p horsies-core --lib -- sql_tests::terminalization_functions::one_direct_item_ends_in_the_early_branch_as_in_a_batch --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-early-branch-of-a-direct-end-ends-no-earlier-than-its-begin"
+file = "core/baseline/0004_task_functions.sql"
+find = "            v_direct_ended_at := greatest(v_now, v_direct_begun_at);"
+replace = "            v_direct_ended_at := v_now;"
+command = 'cargo test -p horsies-core --lib -- sql_tests::terminalization_functions::one_direct_item_ends_in_the_early_branch_as_in_a_batch --exact'
+expect = "fail"
+timeout_minutes = 45
