@@ -361,7 +361,7 @@ before you upgrade a 0.8 deployment.
   `workflow_run_id` and `worker_id` hold the text form of the ids (`tr_...`,
   `wr_...`, `wk_...`); `task_id` and `task_name` are gone. The Rust keys
   `timestamp`, `target`, `span` and `spans` are gone too. In TypeScript,
-  `configureLogging` is removed, and the log level has no setting. Migration:
+  `configureLogging` stays, with kinds in capitals, and there is no `--log-level`. Migration:
   change the log queries that read these keys.
 - **Tracing.** `Telemetry(otlp_trace_endpoint=)` replaces `OtelTracing`. The
   core makes the spans and exports them over OTLP/HTTP; a worker needs no
@@ -391,6 +391,12 @@ before you upgrade a 0.8 deployment.
   remove the old names from `Cargo.toml`.
 
 ### Added
+- **TypeScript senders.** `Definitions` takes definitions too. A process that
+  runs no body (an app with no `worker`) imports no code of the worker.
+- **ESLint rule `horsies/implement-return-type`.** It asks for the return type
+  of each `implement` body.
+- **Child priority.** `ctx.run_child` and `ctx.start_child` take `priority` in
+  Python, as in TypeScript and Rust.
 - **Durable functions.** Steps, parallel steps, inline steps, database steps
   whose writes commit once with the record of the step, child workflows,
   sleep with no worker seat, recorded times, ids and values, segments for
@@ -530,6 +536,11 @@ before you upgrade a 0.8 deployment.
 - **`horsies --version`** in the Python command.
 - **Agent skill files for the 0.9.0 API** in the three clients. The examples
   of the Python and TypeScript files run in the tests.
+
+### Changed
+- **TypeScript logs.** A worker process writes INFO and above, as its children
+  do. `configureLogging` sets other thresholds. `record.time` of a sink is an
+  `Instant` (it was a `Temporal.Instant`).
 
 ### Fixed
 - **A finished attempt is no longer read as lost when its child exits under

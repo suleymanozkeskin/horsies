@@ -3056,12 +3056,8 @@ impl<In: serde::Serialize, T: serde::Serialize, E: Send + Sync + 'static> serde:
         )
     }
 }
-impl<
-        'de,
-        In: serde::de::DeserializeOwned,
-        T: serde::de::DeserializeOwned,
-        E: Send + Sync + 'static,
-    > serde::Deserialize<'de> for RunEndHookInput<In, T, E>
+impl<'de, In: serde::de::DeserializeOwned, T: serde::de::DeserializeOwned, E: Send + Sync + 'static>
+    serde::Deserialize<'de> for RunEndHookInput<In, T, E>
 {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let parts = crate::error_codec::deserialize_run_end_hook::<In, T, E, DurableRunEndReason, D>(
@@ -3110,11 +3106,11 @@ impl<'de, In: serde::de::DeserializeOwned, T: serde::de::DeserializeOwned> serde
     }
 }
 impl<
-        In: serde::Serialize,
-        T: serde::Serialize,
-        E: Send + Sync + 'static,
-        N: crate::error_codec::EndReasonWire,
-    > serde::Serialize for StepEndHookInput<In, T, E, N>
+    In: serde::Serialize,
+    T: serde::Serialize,
+    E: Send + Sync + 'static,
+    N: crate::error_codec::EndReasonWire,
+> serde::Serialize for StepEndHookInput<In, T, E, N>
 {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         crate::error_codec::serialize_step_end_hook(
@@ -3127,12 +3123,12 @@ impl<
     }
 }
 impl<
-        'de,
-        In: serde::de::DeserializeOwned,
-        T: serde::de::DeserializeOwned,
-        E: Send + Sync + 'static,
-        N: crate::error_codec::EndReasonWire,
-    > serde::Deserialize<'de> for StepEndHookInput<In, T, E, N>
+    'de,
+    In: serde::de::DeserializeOwned,
+    T: serde::de::DeserializeOwned,
+    E: Send + Sync + 'static,
+    N: crate::error_codec::EndReasonWire,
+> serde::Deserialize<'de> for StepEndHookInput<In, T, E, N>
 {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let (run, step, input, end) =

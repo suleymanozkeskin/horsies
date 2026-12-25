@@ -407,17 +407,6 @@ def encode_value(value: object) -> Ok[bytes] | Err[EncodeFailure]:
     return encode_value_up_to(None, value)
 
 
-STORED_HEADER_BYTES: Final[int] = 1
-"""The core puts one byte before the text of a stored value, and the limit counts it (`VALUE_CODEC_HEADER_LENGTH`)."""
-
-
-def text_limit_of(stored_value_limit: int, value_codec: ValueCodec | None) -> int | None:
-    """The most bytes of the JSON text of a result, so that a client can stop its encode early. `None`: it cannot, because
-    the limit counts the bytes that the value codec of the app gives, and a codec can make a text shorter. The core checks the
-    size of every value in each case."""
-    return stored_value_limit - STORED_HEADER_BYTES if value_codec is None else None
-
-
 # SAFETY: `value` is a value of the user of any type, as in `encode_value`: the walk checks the type of each part.
 def encode_value_up_to(text_limit: int | None, value: object) -> Ok[bytes] | Err[EncodeFailure]:
     """`encode_value` for a text of at most about `text_limit` bytes (`None`: no limit).
@@ -532,6 +521,11 @@ class WalkWork:
         self.items += 1
         self.size_at_least += size
 
+    def is_above_limit(self) -> bool:
+        """Whether the JSON text of the whole value is above the limit for sure. The count holds one separator more than a text
+        that is a value alone has."""
+        return self.limit is not None and self.size_at_least - 1 > self.limit
+
     def pauses_here(self) -> bool:
         """Whether the walk pauses now: true at most once for each `WALK_PAUSES_AFTER`."""
         if self.items < self._next_look:
@@ -562,7 +556,7 @@ def native_in_pieces(value: object, work: WalkWork, *, depth: int = 0) -> Encode
     if isinstance(native, Err):
         return native
     work.add(_least_size(native.value))
-    return Err(TextAboveLimit(work.limit)) if work.limit is not None and work.size_at_least > work.limit else native
+    return Err(TextAboveLimit(work.limit)) if work.limit is not None and work.is_above_limit() else native
 
 
 # SAFETY: `value` is a user value of any type: the function checks its type, and answers `_NOT_HANDLED` for one that it does not know.
@@ -628,7 +622,7 @@ def _items_in_pieces(
                 return Err(native.error.under(f'[{index}]'))
             out.append(native.value)
             work.add(_least_size(native.value))
-        if work.limit is not None and work.size_at_least > work.limit:
+        if work.limit is not None and work.is_above_limit():
             return Err(TextAboveLimit(work.limit))
         if work.pauses_here():
             yield
@@ -656,7 +650,7 @@ def _members_in_pieces(
                 return Err(native.error.under(place(position, name)))
             out[name] = native.value
             work.add(_least_size(native.value))
-        if work.limit is not None and work.size_at_least > work.limit:
+        if work.limit is not None and work.is_above_limit():
             return Err(TextAboveLimit(work.limit))
         if work.pauses_here():
             yield

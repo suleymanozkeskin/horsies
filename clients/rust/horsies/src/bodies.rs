@@ -26,7 +26,7 @@ use horsies_core::host::{
 use horsies_core::refusal::BoundedText;
 use horsies_core::values::{
     CodecContext as CoreCodecContext, CodecRole as CoreCodecRole, CodecRoot as CoreCodecRoot,
-    ValueCodec as CoreValueCodec,
+    STORED_VALUE_MAXIMUM, ValueCodec as CoreValueCodec,
 };
 use serde::de::DeserializeOwned;
 
@@ -145,10 +145,10 @@ fn result_of_stop<E: HorsiesError>(stop: &AttemptStop<E>) -> RawTaskResult {
     }
 }
 
-/// The result of a body that returned `output`, whose text has at most `text_limit` bytes (`None`: the core alone judges
-/// the size).
-fn result_of_output<T: serde::Serialize>(output: &T, text_limit: Option<usize>) -> RawTaskResult {
-    let bytes = match output_bytes_up_to(output, text_limit) {
+/// The result of a body that returned `output`. The write stops at `STORED_VALUE_MAXIMUM` bytes. The limit that the cluster
+/// registered can be lower, and only the core knows it: the core judges the size of what this function gives.
+fn result_of_output<T: serde::Serialize>(output: &T) -> RawTaskResult {
+    let bytes = match output_bytes_up_to(output, STORED_VALUE_MAXIMUM) {
         Ok(bytes) => bytes,
         Err(OutputRefused::AboveLimit { limit }) => {
             return RawTaskResult::Err(TaskError::from_built_in_code(
@@ -195,14 +195,13 @@ fn first_event_of_run() -> FirstEvent {
 /// against the stop.
 fn result_of_return<T: serde::Serialize, E: HorsiesError>(
     returned: Result<T, AttemptStop<E>>,
-    text_limit: Option<usize>,
 ) -> RawTaskResult {
     if let Err(AttemptStop::Stopped(_requested)) = &returned {
         return RawTaskResult::StopRequested;
     }
     match first_event_of_run() {
         FirstEvent::Return => in_end_path(|| match &returned {
-            Ok(output) => result_of_output(output, text_limit),
+            Ok(output) => result_of_output(output),
             Err(stop) => result_of_stop(stop),
         }),
         FirstEvent::Stop => RawTaskResult::StopRequested,
@@ -230,14 +229,10 @@ impl<D: Task> AsyncTaskFn for AsyncBodyOf<D> {
                 Ok(input) => input,
                 Err(cause) => return unreadable_input(&cause),
             };
-            let text_limit = specs.output_text_limit();
             // The call of `run` is in the caught future too: a body that is a plain function can raise a defect before
             // its future exists. So is the encode of what it returned.
             let body = async move {
-                result_of_return(
-                    D::run(Attempt::of_current_scope(specs), input).await,
-                    text_limit,
-                )
+                result_of_return(D::run(Attempt::of_current_scope(specs), input).await)
             };
             match panics::caught_defect(body).await {
                 Ok(result) => result,
@@ -260,11 +255,10 @@ impl<D: BlockingTask> BlockingTaskFn for BlockingBodyOf<D> {
             Err(cause) => return unreadable_input(&cause),
         };
         let specs = Arc::clone(&self.specs);
-        let text_limit = specs.output_text_limit();
         let body = || {
             let attempt =
                 blocking_forms::Attempt::of_current_scope(Attempt::of_current_scope(specs));
-            result_of_return(D::run(attempt, input), text_limit)
+            result_of_return(D::run(attempt, input))
         };
         match panics::catch_defect(body) {
             Ok(result) => result,

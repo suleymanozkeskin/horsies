@@ -198,7 +198,7 @@ pub fn steady_policy() -> Retry<ChargeError> {
 }
 ```
 
-- `max_attempts` counts every attempt (2 to 32,767). The delay before attempt `n` is `min(base * 2^(n-2), max_delay)`, moved by up to `jitter_pct` percent (0 to 100).
+- `max_attempts` counts every attempt (2 to 32,767). The delay before attempt `n` is `min(base * 2^(n-2), max_delay)`, moved by up to `jitter_pct` percent (0 to 100). The delay never exceeds `max_delay`, with its jitter too.
   A `delay` and a `max_delay` are at least 1 s.
 - `on(Error::CODE)` lists a declared error of this task. `on_built_in(codes)` lists built-in codes. Each call adds to the list.
   A policy cannot list `StoredInputUnreadable`, `TaskRunRecordUnreadable`, `ResultTooLarge`, `StepInputRefused`, `RunLimitFull`, `ChildDepthLimitReached` or `SignalWaitTimedOut`: `create` refuses it.

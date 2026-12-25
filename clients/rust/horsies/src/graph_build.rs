@@ -1084,7 +1084,6 @@ mod tests {
             database_steps: Vec::new(),
             workflows: Vec::new(),
             stored_value_limit: StoredValueLimit::Bytes(1 << 20),
-            output_text_limit: crate::registry::OutputTextLimit::OfTheStoredValue,
         }
     }
 
