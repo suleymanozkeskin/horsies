@@ -19,7 +19,7 @@ use horsies_e2e::invariants::{
     self, StepAddress, body_key, completed_text, effect_set, task_id, workflow_id,
 };
 use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
+use horsies_e2e::liveness::{BEAT_INTERVAL, STEP_BOUND};
 use horsies_e2e::programs::region_sync::{
     self as program, DURABLE_LEAF_KEY, FIRST_WAVE_KEYS, GRAPH_IN_DURABLE_KEY, GRAPH_LEAF_KEY,
     REGION_A_KEY, REGION_B_KEY, ROOT_KEY, RegionDone, RegionIn, STEP_KEYS, SYNC_GATE, Synced,
@@ -30,11 +30,12 @@ use horsies_e2e::worker_outage::WorkerOutage;
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const REGION: &str = "region-1";
-/// The short outage: below `self_stop_after` (3 s), so the liveness of a worker survives it.
-const SHORT_OUTAGE: Duration = Duration::from_millis(1500);
-/// The short outage begins this long after the scenario saw a beat of W1, so between two beats. The next beat and its
-/// retries after 250 ms and 750 ms (`BEAT_RETRY_FIRST_DELAY` of `core/src/worker/runner_beats.rs`, doubled each time) then
-/// meet the outage, and the retry after 1.75 s lands: W1 is silent for 2.75 s in every run, below its self-stop (3 s).
+/// The short outage: one beat interval, so it always meets a beat, and the liveness of a worker survives it.
+const SHORT_OUTAGE: Duration = BEAT_INTERVAL;
+/// The short outage begins this long after the scenario saw a beat of W1, so between two beats. The next beat, 1 s after that one,
+/// and its retry 250 ms later (`BEAT_RETRY_FIRST_DELAY` of core/src/worker/runner_beats.rs, doubled each time) meet the
+/// outage. The next retries come 1.75 s and 2.75 s after the beat, both before the self-stop (3 s): the first one lands
+/// with more than 1 s left, and on a slow machine the second one is still in time.
 const OUTAGE_AFTER_BEAT: Duration = Duration::from_millis(300);
 /// The long outage: above `self_stop_after` + `liveness_margin` (4 s), so the worker stops itself.
 const LONG_OUTAGE: Duration = Duration::from_secs(8);
