@@ -244,13 +244,15 @@ A schedule call whose reply was lost gives a `Maybe...` outcome with `SameCallRe
 
 | Call | Purpose |
 |---|---|
-| `.telemetry(Telemetry::new().logs(LogFormat::Json).metrics_port(9464).otlp_trace_endpoint("http://collector:4318"))` | Logs, a Prometheus port (bound on localhost), OTLP traces. The default is text logs, no port and no traces. |
+| `.telemetry(Telemetry::new().logs(LogFormat::Json).metrics(MetricsEndpoint::new(9464)).otlp_trace_endpoint("http://collector:4318"))` | Logs, the metrics and probe endpoint (on `localhost` unless `.host(..)` names another host), OTLP traces. The default is text logs, no endpoint and no traces. |
 | `.value_codec(codec)` | A type that implements `ValueCodec`: `encode(&self, data, context)` and `decode(&self, data, context)`. It encrypts or compresses stored values. Every process must use the same codec. `decode` gives `Decoded::KeyDestroyed` when the key was destroyed: the value reads as erased. |
 | `.app_database(AppDatabase::new("billing", url, RelayWake::ListenOnDatabaseUrl))` | A separate application database. A caller transaction on it (`app.transaction_in`) writes an outbox row, and a worker relays it after the commit. Install the outbox table once with `app.ops().install_outbox("billing").await` (idempotent): without it each call is refused `DATABASE_SCHEMA_OBJECT_MISSING`. `RelayWake` is required: `ListenOnDatabaseUrl`, `ListenOnSessionUrl(url)` or `Poll(every)` (at least 100 ms). `.schema(name)` names the outbox schema. |
 | `.give_up_after(Duration::from_secs(5))` | How long a call repeats a lost write or retries a passing fault before it gives `NotSent` or `MaybeSent`. `Duration::ZERO` is one try. |
 
 ```rust
-use horsies::{AppDatabase, CodecContext, Decoded, LogFormat, RelayWake, Scheduler, Telemetry, ValueCodec};
+use horsies::{
+    AppDatabase, CodecContext, Decoded, LogFormat, MetricsEndpoint, RelayWake, Scheduler, Telemetry, ValueCodec,
+};
 
 pub struct PassThroughCodec;
 
@@ -267,7 +269,7 @@ impl ValueCodec for PassThroughCodec {
 pub fn app_with_settings(database_url: &str, billing_url: &str) -> Result<Client, InvalidConfig> {
     let telemetry = Telemetry::new()
         .logs(LogFormat::Json)
-        .metrics_port(9464)
+        .metrics(MetricsEndpoint::new(9464))
         .otlp_trace_endpoint("http://collector:4318");
     let config = Config::new(Database::new(database_url))
         .worker(full_worker())

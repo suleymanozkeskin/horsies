@@ -1283,11 +1283,11 @@ impl BodyFacts {
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StopRequestUse {
-    /// The body calls `stop_request`.
+    /// The body calls `stop_request` or `wait_stop_request`.
     Read,
-    /// The body does not call `stop_request`, and gives its attempt to code that the scan does not read.
+    /// The body calls neither, and gives its attempt to code that the scan does not read.
     AttemptPassedOn,
-    /// The body does not call `stop_request`, and keeps its attempt.
+    /// The body calls neither, and keeps its attempt.
     NotRead,
 }
 

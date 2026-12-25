@@ -320,7 +320,7 @@ fn config_data(sends_and_starts: SendsAndStarts) -> ClientConfigData {
         scheduler: SchedulerSettings::NoScheduler,
         telemetry: TelemetrySettings {
             logs: LogFormat::Text,
-            metrics: MetricsPort::Off,
+            metrics: MetricsEndpoint::NoMetricsEndpoint,
             otlp_trace: OtlpEndpoint::Off,
         },
         codec: AppCodec::PlainValues,

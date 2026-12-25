@@ -7,12 +7,8 @@
 
 A scenario waits for most of its time (a lease, a beat, the start of a worker) and has a database of its own, so files can
 run beside each other. The list of files comes from the folder of the scenarios. `--part K/N` takes every N-th file from the
-K-th on, so N parts run each file once.
-
-A scenario also checks times: a beat, a deadline, a cancel grace. Files beside each other can starve it of the processor, so
-each red file runs once more alone, after all the others. The exit code is 1 when a file is red alone too, and when the part
-holds no file. A file that is red beside others and green alone is a warning with its name: it needs a look, because a race
-can hide there.
+K-th on, so N parts run each file once. The exit code is 1 when a file failed or passed its time limit, and also when the
+part holds no file.
 
 Needs: HORSIES_TEST_DATABASE_URL; the built client (Python: the installed extension; TypeScript: the addon of
 HORSIES_NATIVE_ADDON_PATH; Rust: this script builds the test programs).
@@ -36,6 +32,10 @@ RUST_MANIFEST = ROOT / 'clients/rust/tests/e2e/Cargo.toml'
 FILE_SECONDS_MOST = 1_800
 """The longest run of one file. The longest file took 421 s with six files at a time on a 16-core host; a file that needs
 this long hangs."""
+FILES_AT_ONCE = 2
+"""Engine tuning, for a runner with four cores. A scenario checks times (a beat, a deadline, a cancel grace) and starts several
+worker processes. With four files at a time six of 362 files missed a time; 16 cores held six files at a time. A higher number
+ends the suite sooner and starves the workers; it changes no rule of a scenario."""
 TIMED_OUT = 124
 """The exit code that the output shows for a file that was stopped, as the program `timeout` gives it."""
 TAIL_LINES = 80
@@ -100,8 +100,9 @@ def rust_files() -> list[ScenarioFile]:
     ]
 
 
-def run_file(file: ScenarioFile, slot: int, prefix: str, log: pathlib.Path) -> Ended:
+def run_file(file: ScenarioFile, slot: int, prefix: str, logs: pathlib.Path) -> Ended:
     """Run `file`. Its databases have a prefix of their own, so no other file sees or drops them."""
+    log = logs / f'{file.name}.log'
     environment = os.environ | {'HORSIES_TEST_DATABASE_PREFIX': f'{prefix}{slot}_'}
     began = time.monotonic()
     with open(log, 'w', encoding='utf-8') as handle:
@@ -118,11 +119,6 @@ def run_file(file: ScenarioFile, slot: int, prefix: str, log: pathlib.Path) -> E
             handle.write(f'\nstopped after {FILE_SECONDS_MOST} s\n')
             exit_code = TIMED_OUT
     return Ended(file, exit_code, time.monotonic() - began, log)
-
-
-def show_tail(ended: Ended) -> None:
-    print(f'\n===== {ended.file.name}: exit code {ended.exit_code}, the last {TAIL_LINES} lines of {ended.log}')
-    print('\n'.join(ended.log.read_text(encoding='utf-8', errors='replace').splitlines()[-TAIL_LINES:]), flush=True)
 
 
 def part_of(text: str) -> tuple[int, int]:
@@ -142,7 +138,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description='Run the live scenarios of one client.')
     parser.add_argument('client', choices=sorted(files_of))
     parser.add_argument('--part', type=part_of, default=(1, 1), help='K/N: every N-th file from the K-th on')
-    parser.add_argument('--at-once', type=int, default=4, help='how many files run at the same time')
+    parser.add_argument('--at-once', type=int, default=FILES_AT_ONCE, help='how many files run at the same time')
     parser.add_argument('--logs', type=pathlib.Path, default=ROOT / 'target/scenario-logs')
     arguments = parser.parse_args()
     number, count = arguments.part
@@ -156,27 +152,17 @@ def main() -> int:
     red: list[Ended] = []
     began = time.monotonic()
     with concurrent.futures.ThreadPoolExecutor(arguments.at_once) as pool:
-        running = [pool.submit(run_file, file, slot, prefix, logs / f'{file.name}.log') for slot, file in enumerate(files)]
+        running = [pool.submit(run_file, file, slot, prefix, logs) for slot, file in enumerate(files)]
         for done in concurrent.futures.as_completed(running):
             ended = done.result()
             print(f'{"ok " if ended.exit_code == 0 else "RED"} {ended.seconds:6.0f} s  {ended.file.name}', flush=True)
             if ended.exit_code != 0:
                 red.append(ended)
-    red_alone: list[Ended] = []
-    for slot, first in enumerate(red, start=len(files)):
-        show_tail(first)
-        alone = run_file(first.file, slot, prefix, logs / f'{first.file.name}.alone.log')
-        print(f'{"ok " if alone.exit_code == 0 else "RED"} {alone.seconds:6.0f} s  {first.file.name}, alone', flush=True)
-        if alone.exit_code == 0:
-            print(f'::warning::{first.file.name} was red beside other files and is green alone')
-        else:
-            show_tail(alone)
-            red_alone.append(alone)
-    print(
-        f'\n{len(files)} files in {time.monotonic() - began:.0f} s, red beside others: '
-        f'{[ended.file.name for ended in red]}, red alone too: {[ended.file.name for ended in red_alone]}'
-    )
-    return 1 if red_alone else 0
+    for ended in red:
+        print(f'\n===== {ended.file.name}: exit code {ended.exit_code}, the last {TAIL_LINES} lines of {ended.log}')
+        print('\n'.join(ended.log.read_text(encoding='utf-8', errors='replace').splitlines()[-TAIL_LINES:]))
+    print(f'\n{len(files)} files in {time.monotonic() - began:.0f} s, {len(red)} red: {[ended.file.name for ended in red]}')
+    return 1 if red else 0
 
 
 if __name__ == '__main__':

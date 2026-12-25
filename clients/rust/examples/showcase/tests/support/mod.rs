@@ -1,4 +1,4 @@
-//! What the database tests share: the opt-in database, and a worker of the
+//! What the database tests share: the database, and a worker of the
 //! `acme` binary.
 //!
 //! A Rust worker runs every task body in a child that is its own binary in
@@ -28,16 +28,26 @@ const STOP_POLLS: u32 = 300;
 /// The looks at a starting worker before it is used.
 const START_POLLS: u32 = 300;
 
-/// The showcase database and its store, when `ACME_DATABASE_URL` is set.
-/// The database tests are opt-in: without the variable they pass with no
-/// check.
-pub async fn database() -> Option<(DatabaseSettings, Store)> {
-    std::env::var(ACME_URL_VARIABLE).ok()?;
+/// Panics when [`ACME_URL_VARIABLE`] is not set: a test without its database
+/// proves nothing, so it fails. The settings of the app also read a `.env`
+/// file and have a default, which can name a database with data to keep.
+pub fn require_database_variable() {
+    assert!(
+        std::env::var(ACME_URL_VARIABLE).is_ok_and(|url| !url.trim().is_empty()),
+        "{ACME_URL_VARIABLE} is not set. The tests of the showcase need a PostgreSQL database that \
+         can be dropped, for example {ACME_URL_VARIABLE}=postgresql://postgres:postgres@127.0.0.1:5432/acme_test"
+    );
+}
+
+/// The showcase database and its store. Panics without
+/// [`ACME_URL_VARIABLE`].
+pub async fn database() -> (DatabaseSettings, Store) {
+    require_database_variable();
     let settings = resolve_database_settings().expect("showcase settings");
     ensure_database(&settings).await.expect("showcase database");
     let store = Store::connect(&settings).await.expect("showcase store");
     store.ensure_schema().await.expect("showcase schema");
-    Some((settings, store))
+    (settings, store)
 }
 
 /// A worker of the `acme` binary with the Acme profile. Dropping it sends

@@ -32,6 +32,8 @@ type Basket = h.infer<typeof Basket>;
 
 const OutOfStock = defineError("OUT_OF_STOCK", h.object({ sku: h.string() }));
 type OutOfStock = h.infer<typeof OutOfStock>;
+const SizeNotKnown = defineError("SIZE_NOT_KNOWN");
+type SizeNotKnown = ReturnType<typeof SizeNotKnown>;
 
 const checkStock = defineTask({
   name: "check_stock",
@@ -48,6 +50,7 @@ const sumSizes = defineTask({
   name: "sum_sizes",
   input: SizesInput,
   output: h.int(),
+  errors: [SizeNotKnown],
   execution: "SHARED_ASYNC",
   timeout: Duration.seconds(30),
 });
@@ -60,12 +63,24 @@ const checkStockBody = implement(checkStock, async (_attempt, input): Promise<Ta
   return ok(input.sku.length);
 });
 
-const sumSizesBody = implement(sumSizes, async (_attempt, input): Promise<TaskResult<number>> => {
+const sumSizesBody = implement(sumSizes, async (_attempt, input): Promise<TaskResult<number, SizeNotKnown>> => {
   let total = 0;
 
   for (const outcome of input.sizes) {
-    // An out-of-stock item, a skipped node or a failed node adds nothing.
-    total += outcome.kind === "COMPLETED" ? outcome.value : 0;
+    switch (outcome.kind) {
+      case "COMPLETED":
+        total += outcome.value;
+        break;
+      case "OUT_OF_STOCK":
+        // An out-of-stock item adds nothing.
+        break;
+      case "NOT_COMPLETED":
+      case "NODE_NOT_ENDED":
+        // A total without this size would look complete.
+        return err(SizeNotKnown());
+      default:
+        return outcome satisfies never;
+    }
   }
 
   return ok(total);
@@ -380,22 +395,26 @@ A step, child or node call that picks its target at run time lists the candidate
 ```ts
 import type { Horsies } from "horsies";
 
-async function startAndApprove(app: Horsies): Promise<number | undefined> {
+async function startAndApprove(app: Horsies): Promise<number> {
   const started = await app.start(orderFlow, { skus: ["aa", "b"] });
 
   if (started.kind !== "STARTED") {
-    return undefined;
+    throw new Error(`start did not commit: ${started.kind}`);
   }
 
   const signaled = await app.signal(started.run, Approval, { by: "ann" });
 
   if (signaled.kind !== "SIGNALED") {
-    return undefined;
+    throw new Error(`signal did not commit: ${signaled.kind}`);
   }
 
   const done = await app.wait(started.run, { maxWait: Duration.seconds(30) });
 
-  return done.kind === "COMPLETED" ? done.value : undefined;
+  if (done.kind !== "COMPLETED") {
+    throw new Error(`no total: ${done.kind}`);
+  }
+
+  return done.value;
 }
 ```
 

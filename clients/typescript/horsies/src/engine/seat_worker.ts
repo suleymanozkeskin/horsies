@@ -13,6 +13,7 @@ import type {
   NativeCoreAttempt,
   NativeEndPathAnswer,
   NativeStopRequested,
+  NativeStopWaitEnd,
   NativeTaskAnswer,
   NativeWireReply,
 } from "./bridge.ts";
@@ -47,6 +48,8 @@ interface WorkerJob {
   readonly pending: Map<number, PendingWire>;
   /** Takes the answer of the main thread to the return of the body; `undefined` while the seat does not wait for it. */
   takeEndPath: ((envelope: NativeEnvelope<NativeEndPathAnswer>) => void) | undefined;
+  /** Ends the wait of the body for a stop request; `undefined` while the body does not wait for one. */
+  takeStopWaitEnd: ((end: NativeStopWaitEnd) => void) | undefined;
   /** True once the result of the job is encoded: the attempt is over and its calls are refused. */
   ended: boolean;
 }
@@ -104,6 +107,26 @@ function attemptProxy(
         default:
           return reading satisfies never;
       }
+    },
+    waitStopRequest(): Promise<NativeEnvelope<NativeStopWaitEnd>> {
+      return new Promise((resolve) => {
+        const end = (value: NativeStopWaitEnd): void => {
+          job.takeStopWaitEnd = undefined;
+          resolve({ kind: "value", value });
+        };
+
+        // The message of a stop that the cell holds already can have come before this wait.
+        if (readSeatStopCell(stopCell).kind === "none") {
+          job.takeStopWaitEnd = end;
+        } else {
+          end("STOP_REQUESTED");
+        }
+      });
+    },
+    endStopWait(): NativeEnvelope<undefined> {
+      job.takeStopWaitEnd?.("BODY_ENDED");
+
+      return { kind: "value", value: undefined };
     },
     enterEndPath(): Promise<NativeEnvelope<NativeEndPathAnswer>> {
       return sayBodyReturned(job);
@@ -234,7 +257,7 @@ export function serveSeatWorker(options: SeatWorkerOptions): Promise<never> {
           );
         }
 
-        const job: WorkerJob = { id: message.jobId, metadata: message.metadata, pending: new Map(), takeEndPath: undefined, ended: false };
+        const job: WorkerJob = { id: message.jobId, metadata: message.metadata, pending: new Map(), takeEndPath: undefined, takeStopWaitEnd: undefined, ended: false };
 
         current = job;
         // `runJob` catches what the body throws; a rejection of `runJob` itself is a defect of the protocol code.
@@ -258,6 +281,13 @@ export function serveSeatWorker(options: SeatWorkerOptions): Promise<never> {
         return;
       }
 
+      case "stopRequested":
+        // The message of a stop from before the run, and one that comes after the end of its run, change nothing.
+        if (current?.id === message.jobId) {
+          current.takeStopWaitEnd?.("STOP_REQUESTED");
+        }
+
+        return;
       case "wireReply": {
         const pending = pendingOf(message.jobId, message.id);
 

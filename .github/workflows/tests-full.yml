@@ -291,9 +291,8 @@ jobs:
           ulimit -c 0
           scripts/run_scenarios.py python --part "$PART/3"
 
-      # Also of a green part: a file that is green only alone needs a look.
       - name: Upload the logs of the files
-        if: ${{ !cancelled() }}
+        if: ${{ failure() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: python-scenarios-logs-${{ matrix.part }}
@@ -533,9 +532,8 @@ jobs:
           ulimit -c 0
           bun test --preload ./tests/support/spec_programs_preload.ts ./tests/e2e/spec_programs_live.test.ts --timeout 120000
 
-      # Also of a green part: a file that is green only alone needs a look.
       - name: Upload the logs of the files
-        if: ${{ !cancelled() }}
+        if: ${{ failure() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: typescript-live-logs-${{ matrix.part }}
@@ -608,9 +606,8 @@ jobs:
           ulimit -c 0
           scripts/run_scenarios.py typescript --part "$PART/3"
 
-      # Also of a green part: a file that is green only alone needs a look.
       - name: Upload the logs of the files
-        if: ${{ !cancelled() }}
+        if: ${{ failure() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: typescript-scenarios-logs-${{ matrix.part }}
@@ -675,9 +672,8 @@ jobs:
           ulimit -c 0
           scripts/run_scenarios.py rust --part "$PART/3"
 
-      # Also of a green part: a file that is green only alone needs a look.
       - name: Upload the logs of the files
-        if: ${{ !cancelled() }}
+        if: ${{ failure() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rust-scenarios-logs-${{ matrix.part }}
