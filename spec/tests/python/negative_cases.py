@@ -723,7 +723,7 @@ def graph_end_of_a_join(g: GraphBuilder) -> object:
 
 
 async def send_takes_no_list_of_candidates(app: AsyncHorsies, data: In) -> object:
-    return await app.send(pay, data, among=[pay])  # pyright: ignore[reportCallIssue, reportUnknownVariableType]  # NEG P64: a send names one task, so it takes no `among`
+    return await app.send(pay, data, among=[pay])  # pyright: ignore[reportCallIssue, reportUnknownVariableType]  # NEG P67: a send names one task, so it takes no `among`
 
 
 async def start_takes_no_list_of_candidates(app: AsyncHorsies, data: In) -> object:
