@@ -354,8 +354,8 @@ impl DatabaseStepTask for CountSku {
 - Send: `app.signal(&run, APPROVAL.with(payload)).await`. `.dedup_key("d")` makes a repeat of the same signal write nothing (`SignalDelivery::Duplicate`). The same key with another payload gives `NotSignaled` with `SIGNAL_DEDUP_KEY_CONFLICT`.
   A buffered signal waits until a wait takes it. A signal to an ended run gives `NotSignaled` with `RunAlreadyEnded`. A payload that serde cannot encode gives an `InvalidCall` with `PAYLOAD_REFUSED`.
 - A signal with a dedup key is a keyed write: its `MaybeSignaled` is repaired by the same call again. Without a dedup key, call `app.repeat(maybe)`.
-- `app.signal_or_start(call, Once::keep(..), SIGNAL.with(payload).dedup_key(text))` signals the open run of the key, or starts it with the signal.
-  The dedup key is required here: a signal with none does not compile. After a lost reply (`MaybeSignaledOrStarted`) make the same call again: after an applied first call it answers `SignaledOpenRun` with delivery `SignalDelivery::Duplicate`. In a caller transaction and in a durable body the dedup key is optional.
+- `app.signal_or_start(call, Once::keep(..), SIGNAL.with(payload))` signals the open run of the key, or starts it with the signal.
+  After a lost reply (`MaybeSignaledOrStarted`) call `app.repeat(maybe)`. With the optional `.dedup_key(text)`, make the same call again instead: after an applied first call it answers `SignaledOpenRun` with delivery `SignalDelivery::Duplicate`.
 - A reply: the body calls `ctx.reply(&received, value)` once. A second reply is a defect. The sender calls `app.wait_reply(&signaled, max_wait)`.
   A signal with a reply goes only to a durable function.
 - A match key routes a signal to the wait with the same key. Declare it: `const PAID: Signal<Paid, Infallible, MatchKeyRequired> = Signal::new("paid", 5).match_key_required()`. Each send and each wait then gives the key: `PAID.with_match_key(payload, "order-1")`, `PAID.arrival_matching("order-1")`. A signal with no such declaration has `with` and `arrival()` only. A call of the other form does not compile.

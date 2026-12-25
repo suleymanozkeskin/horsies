@@ -13,7 +13,7 @@
 // - A lost reply: horsies repeats a lost write inside `giveUpAfter`, always with the same run id. After that the
 //   outcome is `MAYBE_…` with the reason `LostReply`. Its `retry` says the repair. `"SAME_CALL_AGAIN"`: the call
 //   had a key (a key, a dedup key, a feed reader name), and the same call again is safe. `"ONLY_AS_REPEAT"`: a send, a
-//   start, a signal or a rerun without a key, and only `app.repeat` is safe. `"SAME_CALL_READS_THE_STATE"`: a command,
+//   start, a signal, a signal-or-start or a rerun without a key, and only `app.repeat` is safe. `"SAME_CALL_READS_THE_STATE"`: a command,
 //   a schedule create or a schedule fire, and the same call again is safe, because it acts on the state that it finds.
 // - A failed outcome that a task or durable body never looked at ends the run as failed
 //   (`UNHANDLED_FAILED_OUTCOME`; a Maybe outcome that it never looked at: `UNHANDLED_MAYBE_OUTCOME`). A task body can
@@ -687,7 +687,7 @@ export interface InvalidConfig extends FlatReason<"INVALID_CONFIG", "AFTER_CALL_
 
 /** The reply of a write was lost after every repeat inside `giveUpAfter`; the write may have happened. `R` says the
  * repair: `"SAME_CALL_AGAIN"` for a call with a key (a key, a dedup key, a feed reader name), `"ONLY_AS_REPEAT"` for a
- * send, a start, a signal or a rerun without one, `"SAME_CALL_READS_THE_STATE"` for a command, a schedule create and a
+ * send, a start, a signal, a signal-or-start or a rerun without one, `"SAME_CALL_READS_THE_STATE"` for a command, a schedule create and a
  * schedule fire. */
 export interface LostReply<R extends LostReplyRetry = LostReplyRetry> extends ReasonShape<"LOST_REPLY", "LOST_REPLY", R> {}
 /** The lost reply of a command, a schedule create or a schedule fire: the same call again is safe, and its answer says

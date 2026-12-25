@@ -16,7 +16,6 @@ from horsies import (
     DeferredSend,
     LostReplyCallAgain,
     MaybeSignaled,
-    MaybeSignaledOrStarted,
     Quarantine,
     RunEnded,
     RunEndKind,
