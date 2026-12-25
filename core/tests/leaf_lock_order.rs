@@ -224,7 +224,7 @@ fn fault_of(sql: &str, after: &str) -> Option<String> {
     }
     [WithPart::First, WithPart::Last]
         .into_iter()
-        .find_map(|with_part| fault_in(lock_order(sql, with_part)))
+        .find_map(|with_part| fault_in(&lock_order(sql, with_part)))
 }
 
 /// The leaves of `sql` that the first call of `leaves_in_drop_order` in `after` does not name.
@@ -252,7 +252,7 @@ fn leaves_that_the_call_forgets(sql: &str, after: &str) -> Option<String> {
 }
 
 /// What is wrong with `names`, the leaves of one statement in the order of their locks.
-fn fault_in(names: Vec<String>) -> Option<String> {
+fn fault_in(names: &[String]) -> Option<String> {
     if names.iter().collect::<BTreeSet<_>>().len() < 2 {
         return None;
     }
@@ -260,7 +260,7 @@ fn fault_in(names: Vec<String>) -> Option<String> {
         .iter()
         .any(|name| place_of(name, false).is_some_and(|place| place >= 6) || name == "run_leaf");
     let mut places = Vec::with_capacity(names.len());
-    for name in &names {
+    for name in names {
         match place_of(name, of_workflow) {
             Some(place) => places.push(place),
             None => {

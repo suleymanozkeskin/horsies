@@ -106,14 +106,19 @@ async fn the_end_read_takes_the_leaves_of_a_run_in_the_order_of_the_drop_of_thei
     );
     let lock_of_the_ends_leaf = async {
         wait_for_a_lock_wait_on(&watcher, &runs_leaf).await;
-        dropper
+        let locked = dropper
             .batch_execute(&format!(
                 "LOCK TABLE horsies.\"{ends_leaf}\" IN ACCESS EXCLUSIVE MODE"
             ))
+            .await;
+        // The drop ends by itself; the read waits for its locks until then.
+        dropper
+            .batch_execute("ROLLBACK")
             .await
+            .expect("the drop ends");
+        locked
     };
     let (read, locked) = tokio::join!(read, lock_of_the_ends_leaf);
-    let _ended = dropper.batch_execute("ROLLBACK").await;
 
     let report = format!(
         "the end read: {:?}; the lock of the ends leaf after the runs leaf: {:?}",
@@ -146,14 +151,19 @@ async fn the_output_read_takes_the_leaves_of_a_run_in_the_order_of_the_drop_of_t
     let read = read_output_chunks(&h.pool, StatementLog::Off, &request, None);
     let lock_of_the_output_leaf = async {
         wait_for_a_lock_wait_on(&watcher, &ends_leaf).await;
-        dropper
+        let locked = dropper
             .batch_execute(&format!(
                 "LOCK TABLE horsies.\"{output_leaf}\" IN ACCESS EXCLUSIVE MODE"
             ))
+            .await;
+        // The drop ends by itself; the read waits for its locks until then.
+        dropper
+            .batch_execute("ROLLBACK")
             .await
+            .expect("the drop ends");
+        locked
     };
     let (read, locked) = tokio::join!(read, lock_of_the_output_leaf);
-    let _ended = dropper.batch_execute("ROLLBACK").await;
     let report = format!(
         "the output read: {:?}; the lock of the output leaf after the ends leaf: {:?}",
         read.as_ref()
