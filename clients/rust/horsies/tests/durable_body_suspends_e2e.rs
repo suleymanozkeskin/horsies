@@ -94,7 +94,7 @@ impl DurableFunction for CallsInAnotherTask {
 
     fn spec() -> DurableFunctionSpec<Self> {
         DurableFunctionSpec::new(Execution::Shared, RunDeadline::NoDeadline)
-            .waits_on(Echo::definition())
+            .other_target(Echo::definition())
     }
 
     async fn run(ctx: WorkflowContext, input: i64) -> Result<i64, RunStop<NoError>> {
@@ -157,7 +157,7 @@ impl DurableFunction for SelectsWithATimer {
 
     fn spec() -> DurableFunctionSpec<Self> {
         DurableFunctionSpec::new(Execution::Shared, RunDeadline::NoDeadline)
-            .waits_on(Echo::definition())
+            .other_target(Echo::definition())
     }
 
     async fn run(ctx: WorkflowContext, _input: i64) -> Result<String, RunStop<NoError>> {

@@ -437,6 +437,7 @@ impl DurableContext {
             due_at,
             stored: &stored,
             remaining_members: remaining,
+            wake_up_span_id: self.wake_up.claimed_span_id("open a wait"),
         };
         insert_open_wait_step_in_tx(tx, self.log, &self.leaves, &open, deadline).await?;
         let draft = match at_call.answer.take() {

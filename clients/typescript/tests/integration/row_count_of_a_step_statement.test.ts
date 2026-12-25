@@ -70,7 +70,7 @@ const flow = defineDurableFunction({
   execution: "SHARED_ASYNC",
   deadline: Duration.minutes(5),
   queue: QUEUE,
-  waitsOn: [countRows],
+  otherTargets: [countRows],
 });
 
 const DEFINITIONS = Definitions({

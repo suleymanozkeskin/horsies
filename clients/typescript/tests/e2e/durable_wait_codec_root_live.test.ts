@@ -35,8 +35,8 @@ const RUN_BOUND = Duration.seconds(30);
 const DEFINITIONS_SOURCE = [
   `const STAGE = definePublishedValue({ name: "codec_root_stage", value: h.int() });`,
   `const publishes = defineTask({ name: "codec_root_step", input: h.none(), output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(20), retention: Retention.days(1), published: [STAGE] });`,
-  `const parent = defineDurableFunction({ name: "codec_root_parent", version: 1, input: h.none(), output: h.int(), execution: "SHARED_ASYNC", deadline: Duration.minutes(5), retention: Retention.days(1), waitsOn: [publishes] });`,
-  `const watcher = defineDurableFunction({ name: "codec_root_watcher", version: 1, input: h.object({ run: h.string() }), output: h.array(h.string()), execution: "SHARED_ASYNC", deadline: Duration.minutes(5), retention: Retention.days(1), waitsOn: [publishes] });`,
+  `const parent = defineDurableFunction({ name: "codec_root_parent", version: 1, input: h.none(), output: h.int(), execution: "SHARED_ASYNC", deadline: Duration.minutes(5), retention: Retention.days(1), otherTargets: [publishes] });`,
+  `const watcher = defineDurableFunction({ name: "codec_root_watcher", version: 1, input: h.object({ run: h.string() }), output: h.array(h.string()), execution: "SHARED_ASYNC", deadline: Duration.minutes(5), retention: Retention.days(1), otherTargets: [publishes] });`,
 ].join("\n");
 
 /** A codec that writes the root before the data, and gives the data back only for the same root. */
@@ -108,7 +108,7 @@ const parent = defineDurableFunction({
   input: h.none(),
   output: h.int(),
   deadline: Duration.minutes(5),
-  waitsOn: [publishes],
+  otherTargets: [publishes],
   ...SHARED,
 });
 
@@ -118,7 +118,7 @@ const watcher = defineDurableFunction({
   input: h.object({ run: h.string() }),
   output: h.array(h.string()),
   deadline: Duration.minutes(5),
-  waitsOn: [publishes],
+  otherTargets: [publishes],
   ...SHARED,
 });
 

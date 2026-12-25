@@ -42,7 +42,7 @@ export const processOrder = defineDurableFunction({
   queue: WORKFLOWS,
   retention: Retention.days(30),
   signals: [paymentConfirmed],
-  waitsOn: [reserveStock, releaseStock, shipOrder, refundPayment],
+  otherTargets: [reserveStock, releaseStock, shipOrder, refundPayment],
 });
 
 /** What the body returns: the shipment, an order error, or the failure of a step. */

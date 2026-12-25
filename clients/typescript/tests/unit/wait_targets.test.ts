@@ -1,5 +1,5 @@
 // The wait targets of a durable function (`horsies/src/engine/wait_targets.ts`) and the `WAIT_TARGETS_NOT_DECLARED` rule:
-// named sites plus `waitsOn` only, never expanding unnameable calls to every definition in the build.
+// named sites plus `otherTargets` only, never expanding unnameable calls to every definition in the build.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -68,7 +68,7 @@ function targetsOf(sites: SeenCallSites, declared: readonly WaitTargetDto[] = []
 }
 
 describe("the step targets of a durable function", () => {
-  it("a body with no call site lists only what its waitsOn declares", () => {
+  it("a body with no call site lists only what its otherTargets declares", () => {
     assert.deepEqual(targetsOf(scanned([])), []);
     assert.deepEqual(targetsOf(scanned([]), [{ kind: "TASK", name: "send_email" }]), ["TASK:send_email"]);
   });
@@ -142,9 +142,9 @@ describe("the step targets of a durable function", () => {
     const texts = reasonsOf(scanned([call("runStep", "sendEmail"), picked, call("runChild", "other")], "PASSED_ON"));
 
     assert.equal(texts.length, 3);
-    assert.match(texts[0] ?? "", /^the body gives its context to code that the check does not read; waitsOn must list/u);
+    assert.match(texts[0] ?? "", /^the body gives its context to code that the check does not read; otherTargets must list/u);
     assert.match(texts[1] ?? "", /^the body calls startStep at .* list each task that this call can start in its `among`/u);
-    assert.match(texts[2] ?? "", /^the body calls runChild at .* call it by the name of its declaration, or list it in waitsOn$/u);
+    assert.match(texts[2] ?? "", /^the body calls runChild at .* call it by the name of its declaration, or list it in otherTargets$/u);
   });
 
   it("the definitions that a call lists in among are its targets, whatever its first argument is", () => {
@@ -231,10 +231,10 @@ describe("WAIT_TARGETS_NOT_DECLARED in check", () => {
     queue,
     deadline: Duration.minutes(5),
     retention: Retention.days(1),
-    waitsOn: [targetTask],
+    otherTargets: [targetTask],
   });
 
-  it("refuses an unnameable call without waitsOn with WAIT_TARGETS_NOT_DECLARED", () => {
+  it("refuses an unnameable call without otherTargets with WAIT_TARGETS_NOT_DECLARED", () => {
     const defs = Definitions({
       tasks: [implement(targetTask, async (_attempt, x) => ok(x))],
       workflows: [
@@ -273,7 +273,7 @@ describe("WAIT_TARGETS_NOT_DECLARED in check", () => {
     assert.ok(checked.error.problems.some((p) => p.code === "WAIT_TARGETS_NOT_DECLARED"));
   });
 
-  it("refuses a body that observes a run and lists no definition, and accepts it with waitsOn", () => {
+  it("refuses a body that observes a run and lists no definition, and accepts it with otherTargets", () => {
     const observing = (flow: typeof undeclaredFlow) =>
       check(
         Definitions({
@@ -295,7 +295,7 @@ describe("WAIT_TARGETS_NOT_DECLARED in check", () => {
     assert.equal(observing(declaredFlow).kind, "OK");
   });
 
-  it("refuses a run whose definition the call writes and waitsOn does not list", () => {
+  it("refuses a run whose definition the call writes and otherTargets does not list", () => {
     const observing = (path: string, definition: CallTarget, declared: readonly WaitTargetDto[]) =>
       undeclaredObservedRuns({
         calls: [{ path, definition }],
@@ -308,14 +308,14 @@ describe("WAIT_TARGETS_NOT_DECLARED in check", () => {
     const otherTask: WaitTargetDto = { kind: "TASK", name: "charge_card" };
 
     assert.deepEqual(observing("ctx.state", sendEmail, [otherTask]), [
-      'the body observes another run (ctx.state), and waitsOn does not list "send_email"; list its definition in waitsOn',
+      'the body observes another run (ctx.state), and otherTargets does not list "send_email"; list its definition in otherTargets',
     ]);
     assert.deepEqual(observing("ctx.state", sendEmail, [otherTask, { kind: "TASK", name: "send_email" }]), []);
     assert.match(observing("ChangeOf.end", { kind: "PATH", path: "flows.refundFlow" }, [otherTask])[0] ?? "", /"refund_flow"/u);
     assert.match(observing("ctx.state", { kind: "PATH", path: "notInDefinitions" }, [otherTask])[0] ?? "", /"not_in_definitions"/u);
   });
 
-  it("refuses a run whose definition the call does not write only when waitsOn is empty", () => {
+  it("refuses a run whose definition the call does not write only when otherTargets is empty", () => {
     for (const definition of [{ kind: "EXPRESSION" }, { kind: "SET_IN_BODY", path: "own" }, { kind: "PATH", path: "elsewhere" }] as const) {
       const calls = [{ path: "ChangeOf.end", definition }];
       const rest = { calls, candidates: CANDIDATES, definitionInFile: () => undefined };
@@ -325,7 +325,7 @@ describe("WAIT_TARGETS_NOT_DECLARED in check", () => {
     }
   });
 
-  it("check refuses a body that observes a run of a definition outside a waitsOn that is not empty", () => {
+  it("check refuses a body that observes a run of a definition outside an otherTargets that is not empty", () => {
     const checked = check(
       Definitions({
         tasks: [implement(targetTask, async (_attempt, x) => ok(x)), implement(unrelatedTask, async (_attempt, x) => ok(x))],
@@ -341,7 +341,7 @@ describe("WAIT_TARGETS_NOT_DECLARED in check", () => {
 
     assert.equal(checked.kind, "ERR");
     assert.deepEqual(checked.error.problems.map((problem) => problem.code), ["WAIT_TARGETS_NOT_DECLARED"]);
-    assert.match(checked.error.problems[0]?.detail ?? "", /waitsOn does not list/u);
+    assert.match(checked.error.problems[0]?.detail ?? "", /otherTargets does not list/u);
   });
 
   it("accepts a call that lists its candidates in among and keeps its edges stable when an unrelated task is added", () => {
@@ -386,7 +386,7 @@ describe("WAIT_TARGETS_NOT_DECLARED in check", () => {
       }),
     );
 
-    assert.ok(withoutList.kind === "ERR", "a waitsOn does not replace the list of the call");
+    assert.ok(withoutList.kind === "ERR", "an otherTargets does not replace the list of the call");
     assert.deepEqual(withoutList.error.problems.map((problem) => problem.code), ["WAIT_TARGETS_NOT_DECLARED"]);
     assert.match(withoutList.error.problems[0]?.detail ?? "", /^the body calls runStep at line \d+, column \d+ of the body with `picked`/u);
 

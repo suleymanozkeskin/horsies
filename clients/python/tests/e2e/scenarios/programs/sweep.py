@@ -168,7 +168,7 @@ def program() -> Program:
 
     @horsies.durable_function(
         'flt07_fulfil_order', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Approved,),
-        waits_on=(reserve_stock, ship_order, record_order_row, pack_order),
+        other_targets=(reserve_stock, ship_order, record_order_row, pack_order),
     )
     async def fulfil_order(ctx: horsies.AsyncWorkflowContext, value: OrderIn) -> horsies.WorkflowResult[Shipment, OrderError]:
         order_id = value.order.order_id
