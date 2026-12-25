@@ -1128,7 +1128,7 @@ class TransactionCalls {
 
   /** The subject text of an unkeyed send, send batch or rerun: a call of `tx.now` on the horsies database, and of
    * `tx.afterCommit` on an app database. */
-  #unkeyedSubject(verb: "send" | "sendBatch" | "rerun"): string {
+  #unkeyedSubject(verb: "send" | "sendBatch" | "start" | "startBatch" | "rerun"): string {
     return this.#isOutbox ? `tx.afterCommit.${verb}` : `tx.now.${verb}`;
   }
 
@@ -1376,7 +1376,7 @@ class TransactionCalls {
     options: StartOptionsOf | undefined,
     keyed: boolean,
   ): Promise<unknown> {
-    const subject = keyed ? "tx.afterCommit.startKeyed" : "tx.afterCommit.start";
+    const subject = keyed ? "tx.afterCommit.startKeyed" : this.#unkeyedSubject("start");
     const notUtf8 = this.#textNotUtf8("NOT_STARTED", "START", subject, { key: onceKeyText(options?.key) });
 
     if (notUtf8 !== undefined) {
@@ -1421,6 +1421,15 @@ class TransactionCalls {
     }
 
     const ans = decodeStartWorkflowInCallerAnswer(reply.meta, reply.values);
+
+    if (ans.kind === "written") {
+      if (keyed) {
+        throw new HorsiesDefect(subject, "expected a held keyed start, got written");
+      }
+
+      return makeOutcome("STARTED_ON_COMMIT", { run: this.#workflowRun(workflow, ans.start.run) }, this.#env.ledger, subject);
+    }
+
     const run = this.#workflowRun(workflow, onlyRun(preAssignedRuns(ans.call, subject), subject));
 
     const held = makeHeldDeferredCall(
@@ -1836,7 +1845,7 @@ class TransactionCalls {
     items: readonly (StartOptionsOf & { readonly input: I })[],
     keyed: boolean,
   ): Promise<unknown> {
-    const subject = keyed ? "tx.afterCommit.startBatchKeyed" : "tx.afterCommit.startBatch";
+    const subject = keyed ? "tx.afterCommit.startBatchKeyed" : this.#unkeyedSubject("startBatch");
     // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const def = workflow as unknown as AnyWorkflowDefInternal;
     const encodedItems: StartWorkflowInCallerReqCallItem[] = [];
@@ -1889,6 +1898,17 @@ class TransactionCalls {
     }
 
     const ans = decodeStartWorkflowBatchInCallerAnswer(reply.meta, reply.values);
+
+    if (ans.kind === "written") {
+      if (keyed) {
+        throw new HorsiesDefect(subject, "expected a held keyed start batch, got written");
+      }
+
+      const started = ans.starts.map((start) => this.#workflowRun(workflow, start.run));
+
+      return makeOutcome("BATCH_STARTED_ON_COMMIT", { runs: started }, this.#env.ledger, subject);
+    }
+
     const runs = preAssignedRuns(ans.call, subject).map((uuid) => this.#workflowRun(workflow, uuid));
 
     return makeOutcome(
@@ -1910,28 +1930,28 @@ class TransactionCalls {
 
 type Running = (call: Promise<unknown>) => Promise<unknown>;
 
-/** The unkeyed send, send batch and rerun: the calls of `tx.now`, and calls of `tx.afterCommit` on an app database. */
+/** The calls that make a new run with no key: the calls of `tx.now`, and calls of `tx.afterCommit` on an app database. */
 function unkeyedCalls(inner: TransactionCalls, running: Running) {
   return {
     send: (task: AnyTaskDefinition, input: unknown, options?: SendOptionsOf) => running(inner.send(task, input, options, false)),
     sendBatch: (task: AnyTaskDefinition, items: readonly (SendOptionsOf & { readonly input: unknown })[]) =>
       running(inner.sendBatch(task, items, false)),
+    start: (workflow: AnyWorkflowDefinition, input: unknown, options?: StartOptionsOf) =>
+      running(inner.start(workflow, input, options, false)),
+    startBatch: (workflow: AnyWorkflowDefinition, items: readonly (StartOptionsOf & { readonly input: unknown })[]) =>
+      running(inner.startBatch(workflow, items, false)),
     rerun: (source: AnyRunRef, options: CommandOptions) => running(inner.rerun(source, options, undefined)),
   };
 }
 
-/** The calls that are held on each database: every keyed call, start and signal. */
+/** The calls that are held on each database: every keyed call and every signal. */
 function heldCalls(inner: TransactionCalls, running: Running) {
   return {
     sendKeyed: (task: AnyTaskDefinition, input: unknown, options: SendOptionsOf) => running(inner.send(task, input, options, true)),
     sendBatchKeyed: (task: AnyTaskDefinition, items: readonly (SendOptionsOf & { readonly input: unknown })[]) =>
       running(inner.sendBatch(task, items, true)),
-    start: (workflow: AnyWorkflowDefinition, input: unknown, options?: StartOptionsOf) =>
-      running(inner.start(workflow, input, options, false)),
     startKeyed: (workflow: AnyWorkflowDefinition, input: unknown, options: StartOptionsOf) =>
       running(inner.start(workflow, input, options, true)),
-    startBatch: (workflow: AnyWorkflowDefinition, items: readonly (StartOptionsOf & { readonly input: unknown })[]) =>
-      running(inner.startBatch(workflow, items, false)),
     startBatchKeyed: (workflow: AnyWorkflowDefinition, items: readonly (StartOptionsOf & { readonly input: unknown })[]) =>
       running(inner.startBatch(workflow, items, true)),
     signal: (run: AnyWorkflowRunRef, signal: AnySignalDefinition, payload: unknown, options?: SignalOptions) =>

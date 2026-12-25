@@ -1,13 +1,16 @@
 //! The registry refresh of a serving worker: every
 //! [`REGISTRY_REFRESH_INTERVAL`], the worker reads whether the worker that
 //! wrote the registry last is gone, and writes its own declaration again when
-//! the registry is now its own (`broker::registries::refresh`).
+//! the registry is now its own, or the rows of its tasks and the schedules of
+//! its schedule set when only those are (`broker::registries::refresh`).
 //!
-//! - Inputs: the main pool, the worker id, the declaration that the worker
+//! - Inputs: the main pool for the read of the duty, the session pool for its
+//!   writes, the worker id, the declaration that the worker
 //!   registered with, and the value codec of the app, which encodes the inputs
 //!   of the code schedules.
 //! - Effects: a pass that has nothing to write is one statement with no lock.
-//!   A pass that writes is one transaction more, with the locks and the work
+//!   A pass that writes is one transaction more, and a second one when the
+//!   schedule set of the worker is its duty. Each has the locks and the work
 //!   bound of a registration.
 //! - Not done here: the registration itself, and no process cache is read or
 //!   kept.
@@ -22,12 +25,14 @@
 )]
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
 use crate::broker::core_rows::StatementLog;
-use crate::broker::registries::refresh::{do_registry_duty, read_registry_duty, RegistryDuty};
+use crate::broker::registries::refresh::{
+    do_registry_duty, read_registry_duty, RefreshDone, RefreshFailure, RegistryDuty,
+    ScheduleSetWrite, WrittenRows,
+};
 use crate::broker::registries::{
     RegistrationError, RegistrationRequest, REGISTRY_REFRESH_INTERVAL,
 };
@@ -55,19 +60,21 @@ pub(super) struct RegistryRefresh {
 pub(super) enum RefreshFailed {
     #[error("no connection for the registry refresh: {0}")]
     Checkout(CheckoutFailure),
-    /// The bound also covers the commit, so the write may be done.
-    #[error("the registry refresh did not end within its bound of {bound:?}")]
-    TimeLimitPassed { bound: Duration },
-    #[error("the registry refresh was refused: {0}")]
-    Refused(RegistrationError),
+    /// The read of the duty failed: no transaction began.
+    #[error("the registry refresh could not read its duty: {0}")]
+    Read(RegistrationError),
+    /// The first transaction failed. The write may be done when it passed its
+    /// bound or its outcome is unknown.
+    #[error("the registry refresh wrote no row: {0}")]
+    Write(RefreshFailure),
 }
 
-/// Runs one refresh pass of `refresh` and gives the duty that it did.
+/// Runs one refresh pass of `refresh` and gives what it did.
 ///
 /// Errors: [`RefreshFailed`]; the next pass reads the duty again.
 pub(super) async fn refresh_registrations(
     refresh: &RegistryRefresh,
-) -> Result<RegistryDuty, RefreshFailed> {
+) -> Result<RefreshDone, RefreshFailed> {
     let duty = read_registry_duty(
         &refresh.main,
         refresh.log,
@@ -75,42 +82,63 @@ pub(super) async fn refresh_registrations(
         &refresh.declaration,
     )
     .await
-    .map_err(RefreshFailed::Refused)?;
+    .map_err(RefreshFailed::Read)?;
     match duty {
-        RegistryDuty::Nothing | RegistryDuty::LeftToTheNewestWorker => Ok(duty),
-        RegistryDuty::WholeDeclaration | RegistryDuty::TaskRows(_) => write_again(refresh).await,
+        RegistryDuty::Nothing => Ok(RefreshDone::Done {
+            rows: WrittenRows::NoRow,
+            schedule_set: ScheduleSetWrite::NotOwed,
+        }),
+        RegistryDuty::LeftToTheNewestWorker => Ok(RefreshDone::LeftToTheNewestWorker),
+        RegistryDuty::WholeDeclaration
+        | RegistryDuty::TaskRows(_)
+        | RegistryDuty::ScheduleSet(_)
+        | RegistryDuty::TaskRowsAndScheduleSet { .. } => write_again(refresh).await,
     }
 }
 
-/// Does the duty of the worker on a connection that keeps its session, within
-/// the caller work bound of the pool, as a registration.
-async fn write_again(refresh: &RegistryRefresh) -> Result<RegistryDuty, RefreshFailed> {
+/// Does the duty of the worker on a connection that keeps its session. Each
+/// transaction has the caller work bound of the pool, as a registration has.
+async fn write_again(refresh: &RegistryRefresh) -> Result<RefreshDone, RefreshFailed> {
     let bound = refresh.session_work.caller_work_bound();
     let mut connection = refresh
         .session_work
         .checkout(CheckoutClass::Batch)
         .await
         .map_err(RefreshFailed::Checkout)?;
-    let write = do_registry_duty(
+    let done = do_registry_duty(
         connection.session_client_mut(),
+        bound,
         refresh.worker_id,
         &refresh.declaration,
         refresh.codec.as_deref(),
-    );
-    match tokio::time::timeout(bound, write).await {
-        Ok(Ok(duty)) => Ok(duty),
-        Ok(Err(refused)) => Err(RefreshFailed::Refused(refused)),
-        Err(_elapsed) => {
-            // The cut may leave a transaction open on the connection.
-            connection.discard();
-            Err(RefreshFailed::TimeLimitPassed { bound })
-        }
+    )
+    .await;
+    if passed_its_bound(&done) {
+        // The cut may leave a transaction open on the connection.
+        connection.discard();
     }
+    done.map_err(RefreshFailed::Write)
+}
+
+/// Whether one of the transactions of a refresh was cut at its bound. Pure.
+fn passed_its_bound(done: &Result<RefreshDone, RefreshFailure>) -> bool {
+    matches!(
+        done,
+        Err(RefreshFailure::TimeLimitPassed { .. })
+            | Ok(RefreshDone::Done {
+                schedule_set: ScheduleSetWrite::NotWritten {
+                    cause: RefreshFailure::TimeLimitPassed { .. },
+                    ..
+                },
+                ..
+            })
+    )
 }
 
 /// Runs a refresh pass of `refresh` every [`REGISTRY_REFRESH_INTERVAL`]
-/// until `stop` is cancelled. A pass that wrote is logged at info level; a
-/// failed pass is logged with its cause, and the next pass runs.
+/// until `stop` is cancelled. A pass that wrote is logged at info level. A
+/// failed pass, and a schedule set that a pass could not write, are logged with
+/// their cause at each pass, and the next pass runs.
 pub(super) async fn run_registry_refresh(refresh: &RegistryRefresh, stop: &CancellationToken) {
     loop {
         tokio::select! {
@@ -119,7 +147,11 @@ pub(super) async fn run_registry_refresh(refresh: &RegistryRefresh, stop: &Cance
             () = tokio::time::sleep(REGISTRY_REFRESH_INTERVAL) => {}
         }
         match refresh_registrations(refresh).await {
-            Ok(duty) => log_duty(refresh.worker_id, &duty),
+            Ok(RefreshDone::LeftToTheNewestWorker) => {}
+            Ok(RefreshDone::Done { rows, schedule_set }) => {
+                log_rows(refresh.worker_id, &rows);
+                log_schedule_set(refresh.worker_id, &schedule_set);
+            }
             Err(failed) => tracing::warn!(
                 worker_id = refresh.worker_id,
                 error = %failed,
@@ -130,20 +162,43 @@ pub(super) async fn run_registry_refresh(refresh: &RegistryRefresh, stop: &Cance
     }
 }
 
-/// Logs what a refresh pass wrote.
-fn log_duty(worker_id: i32, duty: &RegistryDuty) {
-    match duty {
-        RegistryDuty::Nothing | RegistryDuty::LeftToTheNewestWorker => {}
-        RegistryDuty::WholeDeclaration => tracing::info!(
+/// Logs the rows that a refresh pass wrote before the schedules.
+fn log_rows(worker_id: i32, rows: &WrittenRows) {
+    match rows {
+        WrittenRows::NoRow => {}
+        WrittenRows::WholeDeclaration => tracing::info!(
             worker_id,
             "the worker wrote its whole declaration into the registry again: the worker that \
              wrote the registry last is gone, or is older than this one"
         ),
-        RegistryDuty::TaskRows(tasks) => tracing::info!(
+        WrittenRows::Tasks(tasks) => tracing::info!(
             worker_id,
             tasks = ?tasks,
             "the worker wrote the registry rows of some of its tasks again: the workers that \
              registered them are gone, or are older than this one"
+        ),
+    }
+}
+
+/// Logs what a refresh pass did with the schedule set of the worker.
+fn log_schedule_set(worker_id: i32, schedule_set: &ScheduleSetWrite) {
+    match schedule_set {
+        ScheduleSetWrite::NotOwed => {}
+        ScheduleSetWrite::Written(schedule_set) => tracing::info!(
+            worker_id,
+            schedule_set,
+            "the worker wrote the schedules of its schedule set again: the worker that \
+             registered the set is gone, or is older than this one"
+        ),
+        ScheduleSetWrite::NotWritten {
+            schedule_set,
+            cause,
+        } => tracing::warn!(
+            worker_id,
+            schedule_set,
+            error = %cause,
+            "the worker could not write the schedules of its schedule set again ({cause}); the \
+             other rows of the refresh are written, and the next refresh tries the set again"
         ),
     }
 }

@@ -465,8 +465,8 @@ def can_read(operation: str, call: str, answer: Json) -> bool:
     if not all(_names_the_target(call, definition) for definition in definitions):
         return False
     is_written = kind == 'written' or object_of(members.get('outcome', {})).get('kind') == 'written'
-    may_be_written = kind in ('written', 'horsies', 'held') and 'rerun' in call or 'send' in call
-    return kind in _OUTBOX_ANSWERS or not may_be_written or is_written != ('_keyed' in call)
+    # On the horsies database a call with no key is written, and a call with a key is held. A signal is always held.
+    return kind in _OUTBOX_ANSWERS or 'signal' in call or is_written != ('_keyed' in call)
 
 
 # --- The kinds of an outcome
@@ -492,7 +492,7 @@ def kinds_of_spec() -> Mapping[str, frozenset[OutcomeKinds]]:
 
 
 _REASON_KINDS: Final[Mapping[str, str]] = dict.fromkeys(LOST_REPLY_REASONS, 'LOST_REPLY')
-"""The spec names the lost reply by its two repairs; the outcome holds one kind of reason with its `retry`."""
+"""The spec names the lost reply by its three repairs; the outcome holds one kind of reason with its `retry`."""
 
 
 def spec_id_of(call: str) -> str:
@@ -580,13 +580,27 @@ def refusal_records() -> list[JsonObject]:
 _REPAIRED_BY_THE_SAME_CALL: Final[frozenset[str]] = frozenset(
     {'register_feed_reader', 'unregister_feed_reader', 'read_feed'}
 )
-"""The writes whose lost reply the core repairs by the same call (`LostReplyRepair::CallAgain`); a repeat of its record
-repairs every other one."""
+"""The writes whose lost reply the core repairs by the same call (`LostReplyRepair::CallAgain`)."""
+
+_REPAIRED_BY_READING_THE_STATE: Final[frozenset[str]] = frozenset(
+    {
+        'cancel_task_run', 'cancel_workflow_run', 'pause_workflow_run', 'resume_workflow_run', 'unblock_workflow_run',
+        'fail_workflow_run', 'request_workflow_end', 'move_workflow_to_version', 'create_schedule', 'change_schedule',
+        'remove_schedule', 'pause_schedule', 'resume_schedule', 'fire_schedule', 'pause_queue', 'resume_queue',
+        'set_max_open', 'drain_worker',
+    }
+)
+"""The commands (`LostReplyRepair::ReadsTheState`): the same call again acts on the state that it finds. A repeat of its
+record repairs every other write."""
 
 
 def _lost_reply_code_of(operation: str) -> str:
     """The code of a lost reply of `operation`. The refusal list of an operation does not name it."""
-    return 'OUTCOME_UNKNOWN_CALL_AGAIN' if operation in _REPAIRED_BY_THE_SAME_CALL else 'OUTCOME_UNKNOWN'
+    if operation in _REPAIRED_BY_THE_SAME_CALL:
+        return 'OUTCOME_UNKNOWN_CALL_AGAIN'
+    if operation in _REPAIRED_BY_READING_THE_STATE:
+        return 'OUTCOME_UNKNOWN_READS_THE_STATE'
+    return 'OUTCOME_UNKNOWN'
 
 
 _CODES_OF_AN_ATTEMPT: Final[frozenset[str]] = frozenset({'COMMAND_ON_OWN_RUN', 'ATTEMPT_LOST_CLAIM'})
