@@ -14,6 +14,7 @@ import { h } from "../../horsies/src/engine/schema.ts";
 import { TestRuntime } from "../../horsies/src/engine/test_runtime.ts";
 import { Duration } from "../../horsies/src/engine/units.ts";
 import { withTempDatabase } from "../support/pg.ts";
+import type { Instant } from "../../horsies/src/index.ts";
 
 requireDevAddon();
 
@@ -175,10 +176,10 @@ describe("the delay of a send as a Date", () => {
     await withRuntime("oldroute9", async (runtime) => {
       const due = new Date(Date.now() + 60_000);
       const sent = await sendWith(runtime, "x", { delay: due });
-      const state = (await runtime.app.state(sent.run as never)) as unknown as { readonly value: { readonly dueAt: string } };
+      const state = (await runtime.app.state(sent.run as never)) as unknown as { readonly value: { readonly dueAt: Instant } };
 
       assert.equal(sent.kind, "SENT");
-      assert.ok(Math.abs(new Date(state.value.dueAt).getTime() - due.getTime()) <= 1);
+      assert.equal(state.value.dueAt.toDate().getTime(), due.getTime());
     });
   });
 });

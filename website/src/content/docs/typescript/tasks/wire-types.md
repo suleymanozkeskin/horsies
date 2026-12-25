@@ -193,7 +193,7 @@ Each time that a call gives is an `Instant`: `sentAt` of a run, `endedAt` of a r
 | `String(a)`, `a.toJSON()` | The text `YYYY-MM-DDTHH:MM:SS[.ffffff]Z`. |
 | `a.toDate()` | The `Date`, with the part below one millisecond dropped. |
 
-The compiler refuses `a - b`. In a program without a type check, `a - b` is a `bigint` of microseconds, and a sum or a difference of that `bigint` and a number throws a `TypeError`.
+The compiler refuses `a - b`. In a program without a type check, `a - b` is a `bigint` of microseconds, and a sum or a difference of that `bigint` and a number throws a `TypeError`. `new Date(a)` throws a `TypeError` too: use `a.toDate()`.
 
 `h.infer<typeof schema>` gives the type of a schema. `h.infer<typeof Error>` gives the error value type of an error definition. Write a type once, from its schema, and use it in the body and in the code that sends.
 

@@ -156,7 +156,7 @@ export async function runFireTimesExample(_url: string): Promise<void> {
   assert.ok(times.kind === "OK");
   // The Mondays of the window.
   assert.deepEqual(
-    times.value.map((time) => time.getUTCDate()),
+    times.value.map((time) => time.toDate().getUTCDate()),
     [4, 11, 18],
   );
 }
