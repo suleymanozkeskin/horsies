@@ -154,7 +154,9 @@ pub(super) fn cluster_differences(
         .collect()
 }
 
-/// The findings of the facts that live workers registered.
+/// The findings of the facts that live workers registered. Both reads run on one
+/// connection of `pool`: a second checkout while the first connection is held
+/// can only end at the checkout timeout of a pool of one.
 pub(super) async fn registration_findings(
     pool: &CorePool,
     log: StatementLog,
@@ -184,7 +186,6 @@ pub(super) async fn registration_findings(
             findings.extend(task_disagreements(&registered, declared));
         }
     }
-    let mut conn = checkout_batch(pool, &CLUSTER_REGISTRATION, deadline).await?;
     let rows = query_on(
         &mut conn,
         log,
