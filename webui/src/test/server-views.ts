@@ -141,8 +141,7 @@ export const runningTask = {
       "exit_kind": null,
       "exit_value": null,
       "error_code": "TASK_TIMEOUT",
-      "error_message": "the attempt passed its timeout of 30 s",
-      "output_cut_after": 8412
+      "error_message": "the attempt passed its timeout of 30 s"
     },
     {
       "attempt": 2,
@@ -159,8 +158,7 @@ export const runningTask = {
       "exit_kind": null,
       "exit_value": null,
       "error_code": null,
-      "error_message": null,
-      "output_cut_after": null
+      "error_message": null
     },
     {
       "attempt": 2,
@@ -178,10 +176,13 @@ export const runningTask = {
       "exit_kind": null,
       "exit_value": null,
       "error_code": null,
-      "error_message": null,
-      "output_cut_after": null
+      "error_message": null
     }
   ],
+  "output": {
+    "kind": "stored",
+    "cuts": []
+  },
   "published_values": []
 } satisfies TaskDetail;
 
@@ -241,8 +242,7 @@ export const failedTask = {
       "exit_kind": null,
       "exit_value": null,
       "error_code": "TASK_TIMEOUT",
-      "error_message": "the attempt passed its timeout of 30 s",
-      "output_cut_after": 8412
+      "error_message": "the attempt passed its timeout of 30 s"
     },
     {
       "attempt": 3,
@@ -260,10 +260,18 @@ export const failedTask = {
       "exit_kind": "OS_SIGNAL",
       "exit_value": 9,
       "error_code": "ATTEMPT_CRASHED_ITS_CHILD_PROCESS",
-      "error_message": "the child process ended by signal 9",
-      "output_cut_after": null
+      "error_message": "the child process ended by signal 9"
     }
   ],
+  "output": {
+    "kind": "stored",
+    "cuts": [
+      {
+        "attempt": 1,
+        "last_chunk": 8412
+      }
+    ]
+  },
   "published_values": []
 } satisfies TaskDetail;
 
@@ -325,10 +333,13 @@ export const completedTask = {
       "exit_kind": null,
       "exit_value": null,
       "error_code": null,
-      "error_message": null,
-      "output_cut_after": null
+      "error_message": null
     }
   ],
+  "output": {
+    "kind": "gone",
+    "partition": "horsies_task_run_output_c1_20261223"
+  },
   "published_values": [
     {
       "name": "customer",
