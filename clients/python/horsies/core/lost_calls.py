@@ -15,6 +15,8 @@ from typing import TYPE_CHECKING, Any, Literal, assert_never, cast
 import horsies._core as _core
 from horsies._catalog import wire_ops as wo
 from horsies._outcomes import (
+    BatchSent,
+    BatchStarted,
     Err,
     MaybeBatchSent,
     MaybeBatchStarted,
@@ -25,8 +27,6 @@ from horsies._outcomes import (
     Ok,
     Rerun,
     Sent,
-    BatchSent,
-    BatchStarted,
     Signaled,
     Started,
 )
@@ -37,6 +37,7 @@ from horsies._reasons import (
     InvalidCallCode,
     LostReply,
     ReasonSubject,
+    ReplyLost,
     RetryCondition,
 )
 from horsies._runs import (
@@ -80,6 +81,7 @@ def _another_definition(detail: str) -> InvalidCall[Literal[InvalidCallCode.TEXT
 def _lost_reply(call: CallName) -> LostReply[Any]:
     return LostReply(
         retry=RetryCondition.ONLY_AS_REPEAT,
+        why=ReplyLost(),
         subject=ReasonSubject(call=call, target=None),
         detail='the reply of the call was lost; its stored text was read back',
     )

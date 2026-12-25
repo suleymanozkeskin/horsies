@@ -27,6 +27,7 @@ use crate::broker::ops::limit_list::list_limits;
 use crate::broker::ops::workflow_view::{read_workflow_view, StepFacts, WorkflowViewBounds};
 use crate::broker::published_values::{list_task_published_values, TaskPublishedValueList};
 use crate::broker::queue_pauses::{list_paused_queues, PausedQueueInfo, QueuePauseError};
+use crate::broker::registries::WorkflowForm;
 use crate::broker::schedules::{
     list_schedules, ScheduleError, ScheduleFiringState, ScheduleListCursor,
     ScheduleListPageRequest, ScheduleOwner,
@@ -48,6 +49,7 @@ use crate::workflow_engine::quarantine::list::{
 };
 
 use super::app::{open_pools_of, WebState};
+use super::closed_values::{value_by_name, value_in};
 use super::codec::RunDetailCodec;
 use super::common::{parse_run_id, ApiCode, ApiError, QueryValues};
 use super::run_parts::{published_value_views, SHOWN_VALUE_STORED_BYTES};
@@ -173,14 +175,6 @@ pub(super) fn found_run<T>(
     }
 }
 
-pub(crate) fn parse_enum<T: serde::de::DeserializeOwned>(
-    name: &str,
-    raw: &str,
-) -> Result<T, ApiError> {
-    serde_plain::from_str::<T>(raw)
-        .map_err(|_| ApiError::invalid(format!("{name} {raw:?} is not a known value")))
-}
-
 pub(super) fn cursor_text<E: std::fmt::Display>(
     cursor: Result<String, E>,
 ) -> Result<String, ApiError> {
@@ -207,7 +201,7 @@ async fn list_tasks(
         request = request.with_task_name(name);
     }
     if let Some(origin) = query.last("origin") {
-        request = request.with_origin(parse_enum::<TaskRunOrigin>("origin", origin)?);
+        request = request.with_origin(value_by_name::<TaskRunOrigin>("origin", origin)?);
     }
     request = request.with_live_only(query.flag("live_only")?);
     let pools = state.open().await?;
@@ -292,27 +286,22 @@ fn workflow_request(query: &QueryValues) -> Result<WorkflowListPageRequest, ApiE
         request = request.with_version(version);
     }
     if let Some(form) = query.last("form") {
-        request = request.with_form(parse_form(form)?);
+        request = request.with_form(value_in("form", form, WORKFLOW_FORMS)?);
     }
     if let Some(state) = query.last("state") {
-        request = request.with_state(parse_enum::<WorkflowRunState>("state", state)?);
+        request = request.with_state(value_by_name::<WorkflowRunState>("state", state)?);
     }
     if let Some(origin) = query.last("origin") {
-        request = request.with_origin(parse_enum("origin", origin)?);
+        request = request.with_origin(value_by_name("origin", origin)?);
     }
     Ok(request.with_open_only(query.flag("open_only")?))
 }
 
-fn parse_form(raw: &str) -> Result<crate::broker::registries::WorkflowForm, ApiError> {
-    use crate::broker::registries::WorkflowForm;
-    match raw {
-        "GRAPH" => Ok(WorkflowForm::Graph),
-        "DURABLE_FUNCTION" => Ok(WorkflowForm::DurableFunction),
-        other => Err(ApiError::invalid(format!(
-            "form {other:?} is not GRAPH or DURABLE_FUNCTION"
-        ))),
-    }
-}
+/// The names of the forms in the query.
+const WORKFLOW_FORMS: &[(&str, WorkflowForm)] = &[
+    ("GRAPH", WorkflowForm::Graph),
+    ("DURABLE_FUNCTION", WorkflowForm::DurableFunction),
+];
 
 async fn list_workflows(
     State(state): State<WebState>,
@@ -416,7 +405,7 @@ fn quarantine_request(query: &QueryValues) -> Result<QuarantinedRunListRequest, 
     }
     if let Some(reason) = query.last("reason") {
         request.reasons =
-            ReasonFilter::Only(vec![parse_enum::<QuarantineReason>("reason", reason)?]);
+            ReasonFilter::Only(vec![value_by_name::<QuarantineReason>("reason", reason)?]);
     }
     request.versions = match (query.last("workflow_name"), query.last("version")) {
         (None, None) => VersionFilter::Every,
@@ -547,22 +536,19 @@ async fn list_data_schedules(
     }
     request.owner = query
         .last("owner")
-        .map(|owner| match owner {
-            "CODE" => Ok(ScheduleOwner::Code),
-            "DATA" => Ok(ScheduleOwner::Data),
-            other => Err(ApiError::invalid(format!(
-                "owner {other:?} is not CODE or DATA"
-            ))),
+        .map(|owner| {
+            let owners = [("CODE", ScheduleOwner::Code), ("DATA", ScheduleOwner::Data)];
+            value_in("owner", owner, &owners)
         })
         .transpose()?;
     request.firing_state = query
         .last("firing_state")
-        .map(|state| match state {
-            "FIRING" => Ok(ScheduleFiringState::Firing),
-            "PAUSED" => Ok(ScheduleFiringState::Paused),
-            other => Err(ApiError::invalid(format!(
-                "firing_state {other:?} is not FIRING or PAUSED"
-            ))),
+        .map(|state| {
+            let states = [
+                ("FIRING", ScheduleFiringState::Firing),
+                ("PAUSED", ScheduleFiringState::Paused),
+            ];
+            value_in("firing_state", state, &states)
         })
         .transpose()?;
     let pools = state.open().await?;

@@ -85,7 +85,7 @@ After a failed attempt, the retry policy of the task decides. The default is `Re
 |--------|------|
 | `Retry.none()` | No retry. |
 | `Retry.fixed(max_attempts=, delay=, on=, jitter_pct=0)` | A constant delay of at least 1 second. |
-| `Retry.exponential(max_attempts=, base=, max_delay=, jitter_pct=, on=)` | The delay before attempt `n` is `min(base * 2^(n-2), max_delay)`, changed by up to `jitter_pct` percent in both directions. |
+| `Retry.exponential(max_attempts=, base=, max_delay=, jitter_pct=, on=)` | The delay before attempt `n` is `min(base * 2^(n-2), max_delay)`, changed by up to `jitter_pct` percent in both directions and never above `max_delay`. |
 
 `on` lists the failures that start another attempt: declared error classes and built-in codes. A failure that `on` does not list ends the run as `FAILED`. `horsies check` refuses a declared error that the task does not declare, and the built-in codes that a retry never names. See [What `on` Can Name](/horsies/tasks/retry-policy/#what-on-can-name).
 
