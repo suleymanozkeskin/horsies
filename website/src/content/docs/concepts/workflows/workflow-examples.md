@@ -421,6 +421,7 @@ check passed: 9 definitions, 0 builders
 [DEFAULT] retention (workflow expense_approval version 1): 7 days
 [DEFAULT] queue (workflow poll_job version 1): default (priority 50)
 [DEFAULT] retention (workflow poll_job version 1): 7 days
+[WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
 o-1: shipped o-1 from res-o-1
 o-2: card declined, stage compensated
 escalated past the manager

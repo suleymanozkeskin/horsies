@@ -74,7 +74,7 @@ EXECUTION_MODE_BODY_KIND_MISMATCH (workflow thread_flow version 1): a shared thr
 A body on a `"SHARED_ASYNC"` seat that blocks the event loop with a synchronous call holds the whole child process. The worker kills a child whose loop does not turn for 5 seconds, and the encode of the returned value counts too. Run such work as `"SHARED_THREAD"` for a worker thread of a shared child, or as `"ISOLATED"` for a child process of its own.
 
 - **Preloads on Bun:** A Bun worker thread reads neither `BUN_OPTIONS` nor the preload flags of its process, so the pool collects preload files from `--preload`, `-r`, `--require`, and `--import` in `process.execArgv` and then `BUN_OPTIONS` (deduplicated in order) and passes them to each seat worker thread via its `preload` option. A Node worker thread inherits `process.execArgv` itself.
-- **Seat setup at child boot:** If a child's seats cannot start, the child exits immediately with code `73` (`BAD_ARGUMENTS`) before reporting ready.
+- **Seat setup at child boot:** Before it is ready, a child whose app has a `"SHARED_THREAD"` task checks its seat setup. If the script to load is not known, or `BUN_OPTIONS` cannot be read, it exits with code `73` (`BAD_ARGUMENTS`). A seat thread itself starts at its first run.
 - **Seat loss while holding runs:** If a seat is lost while the child holds runs, the child exits immediately with code `85` (`SEAT_LOST`). No Node or Bun exit handler runs while other seats execute bodies, and the worker settles the held runs as a lost child process.
 
 ## Choose by the Work
