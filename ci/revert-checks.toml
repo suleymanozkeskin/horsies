@@ -1050,6 +1050,19 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
+id = "a-database-step-puts-the-settings-of-its-session-back"
+file = "core/src/workflow_engine/durable/database_step.rs"
+find = '''        SessionSetup::Ran(script) => {
+            format!("RESET SESSION AUTHORIZATION; RESET ROLE; RESET ALL; {script}")
+'''
+replace = '''        SessionSetup::Ran(_script) => {
+            format!("RESET ROLE; {}", core_statement_settings!("SET LOCAL"))
+'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::step_session_tests::what_a_body_sets_for_the_session_ends_with_its_step --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
 id = "the-read-of-the-step-hook-lists-is-held-prepared-for-its-leaf"
 file = "core/src/workflow_engine/durable/step_hooks.rs"
 find = "    let rows = query_leaf_in("

@@ -122,9 +122,9 @@ mod step_run_lock_tests;
 #[cfg(test)]
 mod step_run_read_tests;
 #[cfg(test)]
-mod step_set_tests;
-#[cfg(test)]
 mod step_session_tests;
+#[cfg(test)]
+mod step_set_tests;
 #[cfg(test)]
 mod step_settings_tests;
 pub(crate) mod step_without_body;
