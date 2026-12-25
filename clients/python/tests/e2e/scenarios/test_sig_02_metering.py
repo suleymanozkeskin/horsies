@@ -163,16 +163,10 @@ async def test_sig_02_signal_or_start_keeps_one_run_per_customer_on_both_forms(s
         for run, end in ((c1, end_c1), (c2, end_c2), (g1, end_g1)):
             await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, end)
             await inv.check_origin(app, run, horsies.SentByCaller())
-        sessions = await app.ops.list_runs(
-            horsies.RunFilter.workflow_runs(workflow=prog.meter_session), page_size=inv.PAGE_SIZE
-        )
-        assert isinstance(sessions, horsies.Found), sessions
-        assert {item.run for item in sessions.value.items} == {c1.id, c2.id}, sessions.value.items
-        graphs = await app.ops.list_runs(
-            horsies.RunFilter.workflow_runs(workflow=prog.session_graph), page_size=inv.PAGE_SIZE
-        )
-        assert isinstance(graphs, horsies.Found), graphs
-        assert {item.run for item in graphs.value.items} == {g1.id}, graphs.value.items
+        sessions = await inv.every_workflow_run(app, prog.meter_session)
+        assert {item.run for item in sessions} == {c1.id, c2.id}, sessions
+        graphs = await inv.every_workflow_run(app, prog.session_graph)
+        assert {item.run for item in graphs} == {g1.id}, graphs
         await check_fresh_app_reads(prog.definitions, url, [(c1, end_c1), (c2, end_c2), (g1, end_g1)])
 
         # Task-run end surfaces of the bill steps and the graph record node.

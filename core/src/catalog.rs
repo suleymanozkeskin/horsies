@@ -25,6 +25,7 @@ pub use closed_codes::{
     TaskRunStateCode, TransientCode, UnknownCatalogCode, WakeUpEndCode, WakeUpQueueState,
     WorkflowCommand, WorkflowEventKind, WorkflowFailureCause, WorkflowOrigin, WorkflowRunState,
     WorkflowRunStateCode, WorkflowStateChangeCause, PROCESS_LOSS_CODES, TASK_CANCELLED_CODE,
+    TIMEOUT_CODES,
 };
 
 use crate::core::task::SeatRelayCode;

@@ -375,7 +375,7 @@ async def test_a_paused_run_starts_no_new_task_step_after_its_sleep_and_resumes_
         assert [step.kind for step in while_paused] == [horsies.StepKind.SLEEP], while_paused
         state = await rt.app.state(started.run)
         assert isinstance(state, horsies.Found) and isinstance(state.value.state, horsies.WorkflowRunPaused), state
-        listed = await rt.app.ops.list_runs(horsies.RunFilter.workflow_runs(workflow=_sr_parent), page_size=20)
+        listed = await rt.app.ops.list_runs(horsies.RunFilter.open_workflow_runs(workflow=_sr_parent), page_size=20)
         assert isinstance(listed, horsies.Found), listed
         summaries = [row for row in listed.value.items if isinstance(row, horsies.WorkflowRunSummary)]
         assert len(summaries) == 1 and summaries[0].run == started.run.id, summaries

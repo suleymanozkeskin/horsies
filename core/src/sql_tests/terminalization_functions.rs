@@ -761,3 +761,191 @@ async fn idempotent_duplicate_call_lost_claim_conflict_absent_and_superseded_aud
     assert_eq!(st2, "ALREADY_APPLIED");
     assert_eq!((ended2, next2, due2), (ended1, next1, due1));
 }
+
+/// The proof that one direct item gets the same end alone as in a batch; the
+/// file states its method.
+const DIRECT_END_PROOF_SQL: &str = include_str!("cases/direct_end_proof.sql");
+
+/// What the call of a case of `direct_end_proof.sql` answers.
+#[derive(Debug, Clone, Copy)]
+enum DirectEndAnswer {
+    /// The end is written: one end row, one feed event and one `task_done`
+    /// notice.
+    Applied,
+    /// The call fails with this SQLSTATE and writes nothing.
+    Refused(&'static str),
+    /// The attempt of the call has a row already. The call writes nothing
+    /// and answers this status from the statements of a batch.
+    ThereAlready(&'static str),
+}
+
+/// Whether the call of two items of a case scans the attempt queue.
+#[derive(Debug, Clone, Copy)]
+enum BatchQueueScans {
+    /// The call fails at the check of its arguments, before its first read.
+    None,
+    Some,
+}
+
+/// One case of `direct_end_proof.sql`.
+#[derive(Debug, Clone, Copy)]
+struct DirectEndCase {
+    /// The name of the case, with `_` for each space.
+    name: &'static str,
+    answer: DirectEndAnswer,
+    /// The change notices of the task run after the call.
+    change_notices: u8,
+    batch: BatchQueueScans,
+}
+
+impl DirectEndCase {
+    /// A case whose end is written, with no run that waits for it.
+    const fn applied(name: &'static str) -> Self {
+        Self {
+            name,
+            answer: DirectEndAnswer::Applied,
+            change_notices: 0,
+            batch: BatchQueueScans::Some,
+        }
+    }
+
+    /// A case whose call fails with `sqlstate`.
+    const fn refused(name: &'static str, sqlstate: &'static str, batch: BatchQueueScans) -> Self {
+        Self {
+            name,
+            answer: DirectEndAnswer::Refused(sqlstate),
+            change_notices: 0,
+            batch,
+        }
+    }
+
+    /// A case whose attempt has a row already: both calls answer `status`.
+    const fn there_already(name: &'static str, status: &'static str) -> Self {
+        Self {
+            name,
+            answer: DirectEndAnswer::ThereAlready(status),
+            change_notices: 0,
+            batch: BatchQueueScans::Some,
+        }
+    }
+
+    /// The line of the case: both calls answer and write the same. The call
+    /// of one item scans no entry of the attempt queue, but for an attempt
+    /// that has a row already. Pure.
+    fn line(&self) -> String {
+        let (answer, written, alone) = match self.answer {
+            DirectEndAnswer::Applied => ("APPLIED".to_owned(), 1, "none"),
+            DirectEndAnswer::Refused(sqlstate) => (format!("ERROR_{sqlstate}"), 0, "none"),
+            DirectEndAnswer::ThereAlready(status) => (status.to_owned(), 0, "some"),
+        };
+        let batch = match self.batch {
+            BatchQueueScans::None => "none",
+            BatchQueueScans::Some => "some",
+        };
+        format!(
+            "DIRECTEND case={} answer={answer} same_answer=t same_end_row=t same_events=t \
+             same_notices=t same_change_notices=t same_waiting_run_notices=t end_rows={written} \
+             events={written} notices={written} change_notices={} ends_after_begin=t \
+             queue_reads_alone={alone} queue_reads_in_a_batch={batch}",
+            self.name, self.change_notices,
+        )
+    }
+
+    /// The line of the repeat of a case that wrote an end: both calls answer
+    /// the stored end, nothing more is written, and the call of one item
+    /// takes the statements of a batch. A case that wrote no end has no
+    /// repeat. Pure.
+    fn line_of_the_repeat(&self) -> Option<String> {
+        match self.answer {
+            DirectEndAnswer::Applied => Some(format!(
+                "DIRECTENDAGAIN case={} answer=ALREADY_APPLIED same_answer=t \
+                 answers_the_stored_end_time=t nothing_more_written=t queue_reads_alone=some",
+                self.name,
+            )),
+            DirectEndAnswer::Refused(_) | DirectEndAnswer::ThereAlready(_) => None,
+        }
+    }
+}
+
+/// The cases of `direct_end_proof.sql`, in its order.
+const DIRECT_END_CASES: [DirectEndCase; 21] = [
+    DirectEndCase::applied("an_inline_step_that_succeeds"),
+    DirectEndCase::applied("a_database_step_that_succeeds"),
+    DirectEndCase::applied("an_inline_step_that_fails_for_good"),
+    DirectEndCase::applied("a_third_attempt_that_fails_for_good"),
+    DirectEndCase::applied("a_success_with_the_time_of_the_caller"),
+    DirectEndCase::applied("a_time_of_the_caller_before_the_begin"),
+    DirectEndCase::applied("a_begin_time_before_the_claim"),
+    DirectEndCase::applied("a_lost_attempt_that_the_recovery_ends"),
+    DirectEndCase::applied("an_attempt_that_the_stop_of_the_run_ends"),
+    DirectEndCase::applied("a_step_that_ends_between_two_attempts"),
+    DirectEndCase::applied("no_attempt_named_beside_the_facts_of_an_attempt"),
+    DirectEndCase::applied("a_success_that_names_an_error_code"),
+    DirectEndCase {
+        change_notices: 1,
+        ..DirectEndCase::applied("a_step_whose_end_a_run_waits_for")
+    },
+    DirectEndCase::there_already("an_attempt_that_is_superseded_already", "ALREADY_APPLIED"),
+    DirectEndCase::refused(
+        "an_error_code_that_is_not_registered",
+        "22H02",
+        BatchQueueScans::Some,
+    ),
+    DirectEndCase::refused(
+        "a_failure_with_no_error_code",
+        "22H02",
+        BatchQueueScans::Some,
+    ),
+    DirectEndCase::refused(
+        "an_ended_by_code_out_of_range",
+        "P0001",
+        BatchQueueScans::None,
+    ),
+    DirectEndCase::refused(
+        "a_direct_invocation_out_of_range",
+        "P0001",
+        BatchQueueScans::None,
+    ),
+    DirectEndCase::refused(
+        "an_id_of_a_day_with_no_leaf",
+        "23514",
+        BatchQueueScans::Some,
+    ),
+    DirectEndCase::refused("no_outcome", "23502", BatchQueueScans::Some),
+    DirectEndCase::refused(
+        "a_seat_end_that_the_rules_of_the_row_refuse",
+        "23514",
+        BatchQueueScans::Some,
+    ),
+];
+
+/// `horsies_end_task_run_batch` ends one direct step attempt that asks for no
+/// retry in its early branch. For each case of `direct_end_proof.sql` the call
+/// of one item answers and writes what the call of two items answers and
+/// writes for the same facts: the answer or the error, the end row, the feed
+/// event and the notices. The call of one item scans no entry of the attempt
+/// queue. A repeated call answers the stored end, from the statements of a
+/// batch.
+#[tokio::test]
+async fn one_direct_item_ends_in_the_early_branch_as_in_a_batch() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    client
+        .batch_execute(DIRECT_END_PROOF_SQL)
+        .await
+        .expect("install the functions of the proof");
+
+    let lines: Vec<String> = client
+        .query("SELECT line FROM dep.lines()", &[])
+        .await
+        .expect("run the cases of the proof")
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+
+    let expected: Vec<String> = DIRECT_END_CASES
+        .iter()
+        .flat_map(|case| std::iter::once(case.line()).chain(case.line_of_the_repeat()))
+        .collect();
+    assert_eq!(lines, expected);
+}

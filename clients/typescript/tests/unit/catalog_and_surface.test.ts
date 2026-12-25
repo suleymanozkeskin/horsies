@@ -31,7 +31,10 @@ import {
   WORKFLOW_POLICY_WAKE_UP_TIME_LIMIT_SECONDS,
   WORKFLOW_POLICY_WAKE_UP_TIME_SLICE_SECONDS,
 } from "../../horsies/src/_catalog/defaults.ts";
+import type { FireRefusalNotice } from "../../horsies/src/_catalog/events.ts";
 import { PACKAGE_VERSION } from "../../horsies/src/_catalog/package_version.ts";
+import type { ListScheduleFiresAnsEntriesItemKindRefused } from "../../horsies/src/_catalog/wire_ops.ts";
+import type { FireRefusalCode } from "../../horsies/src/index.ts";
 import * as horsies from "../../horsies/src/index.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -183,7 +186,7 @@ describe("v10 public surface parity with frozen horsies.d.ts", () => {
     const expected = parseFrozenRuntimeExports(frozenDts);
     const actual = Object.keys(horsies).sort();
 
-    assert.equal(expected.length, 57);
+    assert.equal(expected.length, 59);
     assert.deepEqual(
       expected.filter((name) => !actual.includes(name)),
       [],
@@ -276,6 +279,15 @@ describe("generated catalog, defaults, and package metadata", () => {
     }
   });
 
+  it("exports TIMEOUT_CODES as the two ends of an attempt over its timeout, and a retry policy takes them", () => {
+    assert.ok(Object.isFrozen(horsies.TIMEOUT_CODES));
+    assert.deepEqual(horsies.TIMEOUT_CODES, ["TASK_TIMEOUT", "TASK_STUCK"]);
+    assert.deepEqual(horsies.TIMEOUT_CODES, catalog.TIMEOUT_CODES);
+    assert.doesNotThrow(() =>
+      horsies.Retry.fixed({ maxAttempts: 2, delay: horsies.Duration.seconds(1), on: [...horsies.TIMEOUT_CODES] }),
+    );
+  });
+
   it("exports SUPPORTED_EXECUTION_KINDS as frozen ['ISOLATED', 'SHARED_ASYNC', 'SHARED_THREAD']", () => {
     assert.ok(Object.isFrozen(horsies.SUPPORTED_EXECUTION_KINDS));
     assert.deepEqual(horsies.SUPPORTED_EXECUTION_KINDS, ["ISOLATED", "SHARED_ASYNC", "SHARED_THREAD"]);
@@ -365,4 +377,28 @@ describe("zero stub markers in TypeScript client, bridge, and codegen sources", 
       assert.deepEqual(hits, []);
     });
   }
+});
+
+describe("the code of a refused fire", () => {
+  it("has the codes of the list of the fires and of the feed, and no other", () => {
+    // The three records are checked by the compiler: a missing or an additional code does not compile.
+    const ofTheClient = {
+      ID_RANGE_CLOSED: true,
+      RUN_LIMIT_FULL: true,
+      QUEUE_NOT_SERVED_FOR_TASK_MODE: true,
+      VALUE_OVER_REGISTERED_LIMIT: true,
+      FIRE_TIME_TAKEN_BY_ANOTHER_RUN: true,
+      LIMIT_KEY_INVALID: true,
+      STORED_INPUT_UNREADABLE: true,
+      TARGET_IS_NOT_A_QUEUED_TASK: true,
+    } satisfies Record<FireRefusalCode, true>;
+
+    const ofTheFeed: Record<FireRefusalNotice, true> = ofTheClient;
+    const ofTheList: Record<ListScheduleFiresAnsEntriesItemKindRefused["cause"], true> = ofTheClient;
+    const backFromTheFeed: Record<FireRefusalCode, true> = ofTheFeed;
+    const backFromTheList: Record<FireRefusalCode, true> = ofTheList;
+
+    assert.equal(Object.keys(backFromTheFeed).length, 8);
+    assert.equal(Object.keys(backFromTheList).length, 8);
+  });
 });

@@ -23,6 +23,7 @@ use RetryCondition
 use RunEndKind
 use SeatEndCode
 use TASK_CANCELLED_CODE
+use TIMEOUT_CODES
 use TaskRunStateCode
 use TransientCode
 use UnknownCatalogCode

@@ -278,6 +278,10 @@ pub const PROCESS_LOSS_CODES: &[BuiltInCode] = &[
     BuiltInCode::NeighbourStuck,
 ];
 
+/// The codes of an attempt that ran longer than its timeout: `TASK_TIMEOUT`, or `TASK_STUCK` when its body did not stop.
+/// A retry policy that names only `TASK_TIMEOUT` does not retry a stuck attempt.
+pub const TIMEOUT_CODES: &[BuiltInCode] = &[BuiltInCode::TaskTimeout, BuiltInCode::TaskStuck];
+
 /// A retry policy of a task whose error enum is `E`. A spec with no `retry(..)` runs at most one attempt
 /// (`Retry::none()`). An exponential or fixed policy names at least one code with `on` or `on_built_in`
 /// (`horsies::check`: `RetryPolicyHasNoCodes`).

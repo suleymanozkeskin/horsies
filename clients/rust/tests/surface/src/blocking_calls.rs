@@ -207,7 +207,7 @@ pub fn blocking_client(
     );
     let ops = app.ops();
     let _ = (
-        ops.list_runs(RunFilter::task_runs(), PageRequest::first(10)),
+        ops.list_runs(RunFilter::open_task_runs(), PageRequest::first(10)),
         ops.health(),
         ops.drain_worker(&worker, "d"),
         ops.registered_workflow("w", None),

@@ -156,8 +156,10 @@ before you upgrade a 0.8 deployment.
   writes, so a type checker reports an old code in a retry policy.
   Migration: name `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` and
   `PROCESS_LOSS_CODES` in the retry policy of a task that may run again after
-  a crash, and replace the other old codes. The migration page has tables of
-  the old codes.
+  a crash. Replace `TASK_TIMEOUT` with `TIMEOUT_CODES`, which holds
+  `TASK_STUCK` too: a policy with `TASK_TIMEOUT` alone does not run again
+  after a body that did not stop. Replace the other old codes. The migration
+  page has tables of the old codes.
 - **A retry policy counts attempts.** `Retry.fixed` and `Retry.exponential`
   take `max_attempts`, which counts the first attempt too, from 2 to 32,767.
   `max_retries` of 0.8.2 counted the retries. `jitter_pct`, from 0 to 100,

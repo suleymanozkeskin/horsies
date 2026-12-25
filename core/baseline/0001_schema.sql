@@ -1631,12 +1631,11 @@ CREATE TABLE horsies_task_run_ends (
         AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 9, 11, 12, 13, 14, 16, 17, 20, 21, 24, 25)))
     )
 ) PARTITION BY LIST (retention_class_id);
--- the run list NotCompletedTaskRuns: task runs that ended failed, cancelled or expired and allow a rerun; step task
--- runs (origin 4) are commanded through their workflow run, so they are not here. The predicate names error_code_id
--- (set exactly when the outcome is not completed) and origin (never changes), no state. A page runs with a custom
--- plan.
-CREATE INDEX horsies_task_run_ends_not_completed ON horsies_task_run_ends (task_name_id, outcome, xact_id, task_run_id)
-    WHERE error_code_id IS NOT NULL AND origin <> 4;
+-- the run list EndedTaskRuns: the ended task runs of one task and one outcome by end time, the order in which the list
+-- shows them and that its time bound compares; the end position and the run part equal times. Step task runs (origin 4)
+-- are listed by their workflow run, so they are not here. The predicate names origin only (it never changes).
+CREATE INDEX horsies_task_run_ends_by_end_time
+    ON horsies_task_run_ends (task_name_id, outcome, ended_at, xact_id, task_run_id) WHERE origin <> 4;
 
 -- the ordered output chunks of a queued attempt. A fact table: written once, partitioned by LIST (retention_class_id)
 -- then RANGE (task_run_id), as horsies_task_run_ends; kept with its task run's record and dropped with the partition.
@@ -2090,14 +2089,13 @@ CREATE INDEX horsies_workflow_runs_stopped ON horsies_workflow_runs (workflow_ve
 -- buffers per page for 5,334 matching runs; measured). The shape sweeper: a shape that no workflow run row names is
 -- deleted.
 CREATE INDEX horsies_workflow_runs_shape ON horsies_workflow_runs (shape_id) WHERE shape_id IS NOT NULL;
--- ended runs by version, end state and end position: the run list NotCompletedWorkflowRuns (a page reads one
--- (version, state) range; the completed runs are another range). The end update is not HOT already (it changes
--- ended_at, a predicate column of open), so this index costs one entry per root and end hook run end. the list names
--- root runs and end hook runs (a child is rerun through its root), so the predicate leaves out child runs (origin
--- never changes after the insert). A page states origin <> 3 as a constant; a statement that names a run by its id
--- states no origin.
-CREATE INDEX horsies_workflow_runs_ended ON horsies_workflow_runs (workflow_version_id, state, ended_xact_id, id)
-    WHERE ended_xact_id IS NOT NULL AND origin <> 3;
+-- ended runs by version, end state, child or not, and end time: the run list EndedWorkflowRuns. A page reads one range
+-- for each state, and one more when it holds the child runs too (origin 3; origin never changes after the insert). The
+-- end time is the order of the list and of its time bound; the end position and the run part equal times. The end update
+-- is not HOT already (it changes ended_at, a predicate column of open), so this index costs one entry per run end.
+CREATE INDEX horsies_workflow_runs_ended
+    ON horsies_workflow_runs (workflow_version_id, state, (origin = 3), ended_at, ended_xact_id, id)
+    WHERE ended_xact_id IS NOT NULL;
 -- the fires of one schedule by fire time (FiresOf), as for task runs; only scheduled runs have entries.
 CREATE INDEX horsies_workflow_runs_fires ON horsies_workflow_runs (schedule_name_id, id) WHERE origin = 2;
 -- the reruns of a workflow run; only reruns have entries.

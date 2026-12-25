@@ -14,7 +14,7 @@ use horsies::{
     GraphRunEndReason, KeyedSendOutcome, KeyedStartOutcome, NoError, NotCompleted, PageRequest,
     Rerun, RerunOutcome, RunRef, SendOutcome, Sent, SignalOutcome, Signaled, StartOutcome, Started,
     StepStateCode, Task, TaskCall, TaskRunEndCancel, TaskRunEndDeadline, TaskRunEndFailure,
-    TaskRunEndReason, TaskRunOpenCode, TaskRunRef, TaskRunStatus, Value, WaitAnswer, WaitError,
+    TaskRunEndReason, TaskRunOpenCode, TaskRunRef, TaskRunState, Value, WaitAnswer, WaitError,
     WorkflowRef,
 };
 use horsies_test_support::database::{TestDatabase, Topology};
@@ -428,8 +428,8 @@ pub async fn wait_running<In: Value, T: Value, E: HorsiesError>(
     poll::poll_until(limit, "the task run is running", async || {
         match app.state(run).await {
             Ok(state) => match state.state {
-                TaskRunStatus::Open(open) if open.code == TaskRunOpenCode::Running => Some(()),
-                TaskRunStatus::Open(_) | TaskRunStatus::Ended(_) => None,
+                TaskRunState::Open(open) if open.code == TaskRunOpenCode::Running => Some(()),
+                TaskRunState::Open(_) | TaskRunState::Ended(_) => None,
             },
             Err(_) => None,
         }
@@ -461,8 +461,8 @@ pub async fn wait_claimed<In: Value, T: Value, E: HorsiesError>(
     poll::poll_until(limit, "the task run is claimed", async || {
         match app.state(run).await {
             Ok(state) => match state.state {
-                TaskRunStatus::Open(open) if open.code == TaskRunOpenCode::Waiting => None,
-                TaskRunStatus::Open(_) | TaskRunStatus::Ended(_) => Some(()),
+                TaskRunState::Open(open) if open.code == TaskRunOpenCode::Waiting => None,
+                TaskRunState::Open(_) | TaskRunState::Ended(_) => Some(()),
             },
             Err(_) => None,
         }

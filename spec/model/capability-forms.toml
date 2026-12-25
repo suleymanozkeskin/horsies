@@ -31,9 +31,9 @@ ts = "retry?: Retry.exponential({ ..., on: [GatewayTimeout, ...PROCESS_LOSS_CODE
 note = "at-most-once is the default; Retry.on takes only declared errors and built-in codes"
 
 [row.DEF-8]
-py = "BuiltInCode (StrEnum; + UNHANDLED_FAILED_OUTCOME, FAILED_OUTCOME_RETURNED, UNHANDLED_MAYBE_OUTCOME), PROCESS_LOSS_CODES"
-rs = "BuiltInCode, PROCESS_LOSS_CODES"
-ts = "BuiltInCode string union, PROCESS_LOSS_CODES"
+py = "BuiltInCode (StrEnum; + UNHANDLED_FAILED_OUTCOME, FAILED_OUTCOME_RETURNED, UNHANDLED_MAYBE_OUTCOME), PROCESS_LOSS_CODES, TIMEOUT_CODES"
+rs = "BuiltInCode, PROCESS_LOSS_CODES, TIMEOUT_CODES"
+ts = "BuiltInCode string union, PROCESS_LOSS_CODES, TIMEOUT_CODES"
 
 [row.DEF-9]
 py = "timeout=timedelta (required; 1 s to 49.7 days, whole microseconds)"

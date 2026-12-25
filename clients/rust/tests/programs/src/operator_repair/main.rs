@@ -1,6 +1,6 @@
 //! Operator repair tool: list up to 100 quarantined runs of one workflow name across all versions and act by reason.
 
-use horsies::{Client, PageRequest, QuarantineReason, RunFilter, RunSummary, WorkflowRunStatus};
+use horsies::{Client, PageRequest, QuarantineReason, RunFilter, RunSummary, WorkflowRunState};
 
 use crate::operator_repair::app::{build_app, exit_with};
 use crate::operator_repair::commands::{move_run_to_version, unblock_run};
@@ -13,7 +13,7 @@ pub async fn repair_quarantined_runs(
     app: &Client,
     workflow_name: &str,
 ) -> Result<Vec<RepairRecord>, String> {
-    let filter = RunFilter::quarantined().name(workflow_name);
+    let filter = RunFilter::quarantined_workflow_runs().name(workflow_name);
     let page_request = PageRequest::first(MAX_RUNS);
     let page = match app.ops().list_runs(filter, page_request).await {
         Ok(page) => page,
@@ -27,13 +27,13 @@ pub async fn repair_quarantined_runs(
                 let run_id_text = row.run.to_string();
                 let state = &row.state;
                 let quarantine = match state {
-                    WorkflowRunStatus::Quarantined(quarantined) => Some(&quarantined.quarantine),
-                    WorkflowRunStatus::QuarantinedWhilePaused(quarantined) => {
+                    WorkflowRunState::Quarantined(quarantined) => Some(&quarantined.quarantine),
+                    WorkflowRunState::QuarantinedWhilePaused(quarantined) => {
                         Some(&quarantined.quarantine)
                     }
-                    WorkflowRunStatus::Open(_)
-                    | WorkflowRunStatus::Paused(_)
-                    | WorkflowRunStatus::Ended(_) => None,
+                    WorkflowRunState::Open(_)
+                    | WorkflowRunState::Paused(_)
+                    | WorkflowRunState::Ended(_) => None,
                 };
                 let action = match quarantine {
                     Some(quarantine) => {

@@ -246,7 +246,7 @@ describe("subsurfaces give v10 outcomes", () => {
         assert.equal((await rt.app.ops.health()).kind, "FOUND");
         assert.equal((await rt.app.ops.registeredWorkflow("none")).kind, "NOT_READ");
 
-        const listed = await rt.app.ops.listRuns(RunFilter.taskRuns({ task: schedTask }), { pageSize: 10 });
+        const listed = await rt.app.ops.listRuns(RunFilter.openTaskRuns({ task: schedTask }), { pageSize: 10 });
 
         assert.equal(listed.kind, "FOUND");
         assert.ok(["LIVE_CHECK_PASSED", "LIVE_CHECK_REPORT"].includes((await rt.app.ops.checkLive()).kind));

@@ -16,7 +16,9 @@
 //! - Active-segment step loading queries `WHERE step_seq > $segment_first_seq`
 //!   so replay cost is strictly `O(segment)`.
 
-use crate::workflow_engine::durable::context_database::{ContextDatabase, PoolUse, RunWrite};
+use crate::workflow_engine::durable::context_database::{
+    ContextDatabase, LeafRead, PoolUse, RunWrite,
+};
 use crate::workflow_engine::durable::invalid_call::{
     step_input_not_encoded, InvalidDurableCall, StepHandleArgument,
 };
@@ -258,19 +260,50 @@ static READ_WAKE_UP_CLAIMED_AT: TypedStatement = TypedStatement::new(
     ],
 );
 
+/// The name of the read of an accepted stop.
+const READ_STOP_ACCEPTED: &str = "durable_frontier_read_stop_accepted";
+
+/// Statement used only for the checkout of a connection by name: the read
+/// itself names the leaf of the run.
+static READ_STOP_ACCEPTED_CHECKOUT: TypedStatement =
+    TypedStatement::new(READ_STOP_ACCEPTED, "SELECT 1", &[]);
+
+/// The parameters of [`read_stop_accepted_sql`]: the run and its class.
+const READ_STOP_ACCEPTED_TYPES: [ParameterType; 2] = [ParameterType::Uuid, ParameterType::Int2];
+
 /// Whether the run has accepted a stop that its wake-up has not applied: a
 /// cancel or a fail command in its inbox (commands 3 and 5), or a deadline in
-/// the past.
-static READ_STOP_ACCEPTED: TypedStatement = TypedStatement::new(
-    "durable_frontier_read_stop_accepted",
-    "SELECT (EXISTS ( \
-                 SELECT 1 FROM horsies.horsies_workflow_run_inbox \
-                 WHERE workflow_run_id = $1 AND kind = 4 AND command IN (3, 5)) \
-             OR coalesce((SELECT deadline <= horsies.horsies_now() \
-                          FROM horsies.horsies_workflow_runs \
-                          WHERE id = $1 AND retention_class_id = $2), false)) AS stop_accepted",
-    &[ParameterType::Uuid, ParameterType::Int2],
+/// the past. `run_leaf` is the leaf that holds the row of the run. Pure.
+fn read_stop_accepted_sql(run_leaf: &str) -> String {
+    format!(
+        "SELECT (EXISTS ( \
+                     SELECT 1 FROM horsies.horsies_workflow_run_inbox \
+                     WHERE workflow_run_id = $1 AND kind = 4 AND command IN (3, 5)) \
+                 OR coalesce((SELECT deadline <= horsies.horsies_now() \
+                              FROM horsies.{run_leaf} \
+                              WHERE id = $1 AND retention_class_id = $2), false)) AS stop_accepted"
+    )
+}
+
+/// Whether the inbox of a run holds a cancel or a fail command (commands 3 and
+/// 5): the look for an accepted stop of a run whose leaf is gone. Such a run
+/// has no row, so it has no deadline to read.
+static READ_STOP_COMMAND_IN_THE_INBOX: TypedStatement = TypedStatement::new(
+    "durable_frontier_read_stop_command_in_the_inbox",
+    "SELECT EXISTS ( \
+         SELECT 1 FROM horsies.horsies_workflow_run_inbox \
+         WHERE workflow_run_id = $1 AND kind = 4 AND command IN (3, 5)) AS stop_accepted",
+    &[ParameterType::Uuid],
 );
+
+/// The answer in the row of [`read_stop_accepted_sql`] and of
+/// [`READ_STOP_COMMAND_IN_THE_INBOX`]. Pure.
+///
+/// Errors: the statement gave no row, or the column does not decode.
+fn stop_accepted_of(rows: Vec<tokio_postgres::Row>) -> Result<bool, BrokerError> {
+    let row = one_row(rows, &READ_STOP_ACCEPTED_CHECKOUT).map_err(BrokerError::from)?;
+    get_col(&row, READ_STOP_ACCEPTED, "stop_accepted")
+}
 
 static LOAD_INBOX_ITEMS: TypedStatement = TypedStatement::new(
     "durable_frontier_load_inbox",
@@ -387,6 +420,9 @@ static CALL_RUN_LIMIT_ARRIVE_LOCKED: TypedStatement = TypedStatement::new(
     ],
 );
 
+/// The task run of one queued step with its feed event. The trace of the task
+/// run is the trace of the run: `$17`, which the wake-up of the call holds. The
+/// statement reads no row of the run.
 static INSERT_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
     "durable_frontier_insert_step_task_run_with_feed",
     "WITH ins AS ( \
@@ -400,12 +436,12 @@ static INSERT_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
              trace_carrier, key_text \
          ) VALUES ( \
              $1, $2, NULL, $3, NULL, \
-             NULL, NULL, NULL, NULL, (SELECT r.run_trace_id FROM horsies.horsies_workflow_runs r WHERE r.id = $2 AND r.retention_class_id = $13), \
+             NULL, NULL, NULL, NULL, $17, \
              $4, $5, $15, $6, $7, \
              $8, $9, NULL, $10, NULL, \
              NULL, $11, $12, $13, 4::smallint, \
              NULL, NULL, $16, 1::smallint, $14, \
-             horsies.horsies_span_carrier((SELECT r.run_trace_id FROM horsies.horsies_workflow_runs r WHERE r.id = $2 AND r.retention_class_id = $13), horsies.horsies_step_span_id($2, $9)), \
+             horsies.horsies_span_carrier($17, horsies.horsies_step_span_id($2, $9)), \
              NULL \
          ) \
          ON CONFLICT (id, retention_class_id) DO NOTHING \
@@ -445,6 +481,7 @@ static INSERT_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
         ParameterType::Bytea,       // $14 input
         ParameterType::Timestamptz, // $15 deadline
         ParameterType::Int2,        // $16 deadline_scope
+        ParameterType::Uuid,        // $17 the trace of the run
     ],
 );
 
@@ -483,6 +520,9 @@ static INSERT_STEP_ATTEMPT_QUEUE: TypedStatement = TypedStatement::new(
     ],
 );
 
+/// A child run with its feed event. The trace of the child is the trace of its
+/// parent run: `$20`, which the wake-up of the call holds. The statement reads
+/// no row of the parent run.
 static INSERT_CHILD_WORKFLOW_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
     "durable_frontier_insert_child_workflow_run_with_feed",
     "WITH ins AS ( \
@@ -505,8 +545,8 @@ static INSERT_CHILD_WORKFLOW_RUN_WITH_FEED: TypedStatement = TypedStatement::new
          ) VALUES ( \
              $1, $2, $3, $4, NULL, \
              $5, NULL, NULL, \
-             NULL, NULL, NULL, (SELECT r.run_trace_id FROM horsies.horsies_workflow_runs r WHERE r.id = $3 AND r.retention_class_id = $16), \
-             (SELECT r.run_trace_id FROM horsies.horsies_workflow_runs r WHERE r.id = $3 AND r.retention_class_id = $16), horsies.horsies_mint_span_id(), \
+             NULL, NULL, NULL, $20, \
+             $20, horsies.horsies_mint_span_id(), \
              $6, $7, NULL, NULL, $18, NULL, \
              NULL, NULL, NULL, NULL, \
              NULL, NULL, $8, NULL, \
@@ -516,7 +556,7 @@ static INSERT_CHILD_WORKFLOW_RUN_WITH_FEED: TypedStatement = TypedStatement::new
              1::smallint, NULL, NULL, NULL, $13, $14, \
              1::smallint, 0::smallint, 0::smallint, 1::smallint, \
              $15, 3::smallint, NULL, NULL, NULL, NULL, \
-             $16, $17, NULL, NULL, NULL, horsies.horsies_span_carrier((SELECT r.run_trace_id FROM horsies.horsies_workflow_runs r WHERE r.id = $3 AND r.retention_class_id = $16), horsies.horsies_step_span_id($3, $9)), 1, $19 \
+             $16, $17, NULL, NULL, NULL, horsies.horsies_span_carrier($20, horsies.horsies_step_span_id($3, $9)), 1, $19 \
          ) \
          ON CONFLICT (id, retention_class_id) DO NOTHING \
          RETURNING id, parent_workflow_run_id, origin, form, workflow_version_id, started_at, parent_step_seq \
@@ -558,6 +598,7 @@ static INSERT_CHILD_WORKFLOW_RUN_WITH_FEED: TypedStatement = TypedStatement::new
         ParameterType::Bytea,       // $17 input
         ParameterType::Timestamptz, // $18 deadline (the version's run deadline)
         ParameterType::Int2,        // $19 start_priority
+        ParameterType::Uuid,        // $20 the trace of the parent run
     ],
 );
 
@@ -1275,6 +1316,13 @@ impl ContextWakeUp {
     pub(super) fn claimed_generation(&self, what: &str) -> i64 {
         self.claimed_facts(what).begun.claim_generation
     }
+
+    /// The trace of the run, for a row that a write of the wake-up adds to that
+    /// trace. The begin of the wake-up read it, and no statement changes the
+    /// trace of a run after its start. Panics for a dry replay.
+    pub(super) fn claimed_run_trace_id(&self, what: &str) -> Uuid {
+        self.claimed_facts(what).begun.run_trace_id
+    }
 }
 
 /// Live deterministic execution context passed to a durable function body
@@ -1780,6 +1828,7 @@ impl DurableContext {
                     .value(&encoded_input)
                     .value(&step_deadline)
                     .value(&deadline_scope)
+                    .value(&self.wake_up.claimed_run_trace_id("start a queued step"))
                     .finish(),
                 deadline,
             )
@@ -2486,6 +2535,7 @@ impl DurableContext {
                     .value(&encoded_input)
                     .value(&resolved_deadline)
                     .value(&req.priority_override)
+                    .value(&self.wake_up.claimed_run_trace_id("start a child run"))
                     .finish(),
                 deadline,
             )
@@ -2736,14 +2786,17 @@ impl DurableContext {
     ) -> Result<bool, BrokerError> {
         let workflow_run_id = self.wake_up.workflow_run_id();
         let retention_class_id = self.wake_up.retention_class_id();
-        let statement = READ_STOP_ACCEPTED
-            .bind()
-            .value(&workflow_run_id)
-            .value(&retention_class_id)
-            .finish();
-        let rows = query_in(tx, self.log, &statement, deadline).await?;
-        let row = one_row(rows, &READ_STOP_ACCEPTED).map_err(BrokerError::from)?;
-        column(&row, &READ_STOP_ACCEPTED, "stop_accepted").map_err(BrokerError::from)
+        let rows = query_leaf_in(
+            tx,
+            self.log,
+            READ_STOP_ACCEPTED,
+            &read_stop_accepted_sql(&self.leaves.run_leaf),
+            &READ_STOP_ACCEPTED_TYPES,
+            &[&workflow_run_id, &retention_class_id],
+            deadline,
+        )
+        .await?;
+        stop_accepted_of(rows)
     }
 
     /// Starts a durable child workflow run and awaits its completion.
@@ -4686,19 +4739,31 @@ impl DurableContext {
         let deadline = self.database.work_deadline();
         let mut read = self
             .database
-            .for_a_read(&READ_STOP_ACCEPTED, deadline)
+            .for_a_read(&READ_STOP_ACCEPTED_CHECKOUT, deadline)
             .await?;
         let location = self.wake_up.location();
-        let statement = READ_STOP_ACCEPTED
-            .bind()
-            .value(&location.workflow_run_id)
-            .value(&location.retention_class_id)
-            .finish();
-        let rows = read.query(self.log, &statement, deadline).await?;
-        let row = one_row(rows, &READ_STOP_ACCEPTED).map_err(BrokerError::from)?;
-        let accepted: bool =
-            column(&row, &READ_STOP_ACCEPTED, "stop_accepted").map_err(BrokerError::from)?;
-        match accepted {
+        let look_sql = read_stop_accepted_sql(&self.leaves.run_leaf);
+        let look = LeafRead {
+            label: READ_STOP_ACCEPTED,
+            sql: &look_sql,
+            types: &READ_STOP_ACCEPTED_TYPES,
+            values: &[&location.workflow_run_id, &location.retention_class_id],
+        };
+        let rows = match read.query_leaf(self.log, look, deadline).await {
+            Ok(rows) => rows,
+            // The leaf of the run is gone, so the run has no row and no deadline.
+            // The look is then the look at its inbox alone, and the begin of the
+            // call answers that the run is absent.
+            Err(failure) if is_undefined_table(&failure) => {
+                let in_the_inbox = READ_STOP_COMMAND_IN_THE_INBOX
+                    .bind()
+                    .value(&location.workflow_run_id)
+                    .finish();
+                read.query(self.log, &in_the_inbox, deadline).await?
+            }
+            Err(failure) => return Err(failure.into()),
+        };
+        match stop_accepted_of(rows)? {
             true => {
                 let signal = stop_pending_signal(step_seq, self.wake_up.generation());
                 self.cursor.arm_suspend(signal.clone());

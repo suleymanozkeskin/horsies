@@ -33,9 +33,9 @@ from horsies import (
     StepSkipped,
     TaskRunId,
     TaskRunOpen,
-    TaskRunStatus,
+    TaskRunState,
     WorkflowRunId,
-    WorkflowRunState,
+    WorkflowRunFacts,
     AsyncAttempt,
     AsyncDbConnection,
     AsyncHorsies,
@@ -326,7 +326,7 @@ def v19_open_task_run_has_no_end_code() -> TaskRunOpen:
     return TaskRunOpen(code=TaskRunStateCode.ENDED)  # pyright: ignore[reportArgumentType]  # NEG V19: an open task run never has the code ENDED
 
 
-def v20_open_task_run_has_no_end(status: TaskRunStatus) -> RunEndKind | None:
+def v20_open_task_run_has_no_end(status: TaskRunState) -> RunEndKind | None:
     match status:
         case TaskRunOpen():
             return status.end  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # NEG V20: the end exists only in RunEnded
@@ -352,7 +352,7 @@ async def v23_dedup_keyed_signal_has_no_repeat(app: AsyncHorsies, maybe: MaybeSi
     ignore(await app.repeat(maybe))  # pyright: ignore[reportArgumentType, reportCallIssue, reportUnknownArgumentType]  # NEG V23: a signal with a dedup key is repaired by the same call again, never by repeat
 
 
-def v24_workflow_state_has_no_quarantine_field(state: WorkflowRunState) -> None:
+def v24_workflow_state_has_no_quarantine_field(state: WorkflowRunFacts) -> None:
     ignore(state.quarantine)  # pyright: ignore[reportAttributeAccessIssue, reportUnknownArgumentType, reportUnknownMemberType]  # NEG V24: a quarantine is read from the quarantined state, not a field of every state
 
 
@@ -543,7 +543,7 @@ async def bounds(ctx: AsyncWorkflowContext, app: AsyncHorsies, data: In) -> None
     ignore(await app.start_batch(order, [StartItem(data, deadline=Deadline.first_attempt(timedelta(hours=1)))]))  # pyright: ignore[reportArgumentType]  # NEG P31: a start item takes no task Deadline
     print(StartItem(data, queue=QUEUE))  # pyright: ignore[reportCallIssue, reportUnknownArgumentType]  # NEG P32: a start item has no queue
     ignore(await app.start_batch(order, [SendItem(data)]))  # pyright: ignore[reportArgumentType, reportCallIssue, reportUnknownArgumentType]  # NEG P33: start_batch takes StartItem
-    print(RunFilter.task_runs(state=TaskRunStateCode.ENDED))  # pyright: ignore[reportArgumentType]  # NEG P34: task_runs lists only open task runs
+    print(RunFilter.open_task_runs(states=frozenset({TaskRunStateCode.ENDED})))  # pyright: ignore[reportArgumentType]  # NEG P34: open_task_runs takes only the open states
     match await ctx.signal_or_start(order, data, Ping(note="x"), key=Once("k", keep=timedelta(days=1))):
         case NotSignaledOrStarted(DeployError()):  # pyright: ignore[reportUnnecessaryComparison]  # NEG P35: a recorded call never gives DeployError
             pass

@@ -35,6 +35,7 @@ __all__ = [
     'CrashPoint',
     'WorkflowStateChangeCause',
     'PROCESS_LOSS_CODES',
+    'TIMEOUT_CODES',
     'CALL_FIELDS_PYTHON',
 ]
 
@@ -2334,6 +2335,12 @@ PROCESS_LOSS_CODES: Final[tuple[BuiltInCode, ...]] = (
     BuiltInCode.ATTEMPT_LOST_SEAT_DEFECT,
     BuiltInCode.NEIGHBOUR_BLOCKED_LOOP,
     BuiltInCode.NEIGHBOUR_STUCK,
+)
+
+
+TIMEOUT_CODES: Final[tuple[BuiltInCode, ...]] = (
+    BuiltInCode.TASK_TIMEOUT,
+    BuiltInCode.TASK_STUCK,
 )
 
 

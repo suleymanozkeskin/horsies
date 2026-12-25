@@ -201,6 +201,7 @@ pub fn steady_policy() -> Retry<ChargeError> {
   A policy cannot list `StoredInputUnreadable`, `TaskRunRecordUnreadable`, `StepInputRefused`, `RunLimitFull`, `ChildDepthLimitReached` or `SignalWaitTimedOut`: `create` refuses it.
   `on` takes only a code of the task's own error type, so a foreign code does not compile.
   `PROCESS_LOSS_CODES` are the codes of a lost process that the attempt did not cause.
+  `TIMEOUT_CODES` are `TaskTimeout` and `TaskStuck`: a body that does not stop after its timeout ends with the second one, so write `on_built_in(TIMEOUT_CODES)` to retry after every timeout.
 - `FailedOutcomeReturned` retries only when listed. `create` refuses a policy that names `UnhandledMaybeOutcome` (`RETRY_ON_UNHANDLED_MAYBE_OUTCOME`).
   `UnhandledFailedOutcome` and `UnhandledMaybeOutcome` are written for Python and TypeScript bodies. A Rust body cannot end that way: the compiler refuses a body that does not look at an outcome (`#[horsies::task]` denies `unused_must_use` on the task body `run`, and `#[horsies::workflow]` denies it on the `run` and `build` bodies it owns).
 - A policy that retries `AttemptCrashedItsChildProcess` must also name `PROCESS_LOSS_CODES` (`CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`).

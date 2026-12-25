@@ -24,7 +24,9 @@ static UPSERT_PRIORITIES_OF_ROUTE: TypedStatement = TypedStatement::new(
     &[ParameterType::Int4, ParameterType::Int2Array],
 );
 
-/// The task runs of the steps with one group of their feed events, in step order.
+/// The task runs of the steps with one group of their feed events, in step order. Their
+/// trace is the trace of the run: `$17`, which the wake-up of the call holds. The
+/// statement reads no row of the run.
 static INSERT_TASK_RUNS_WITH_FEED: TypedStatement = TypedStatement::new(
     "durable_batch_insert_step_task_runs_with_feed",
     "WITH ins AS ( \
@@ -39,18 +41,16 @@ static INSERT_TASK_RUNS_WITH_FEED: TypedStatement = TypedStatement::new(
          ) \
          SELECT \
              u.id, $1, NULL, u.limit_key_digest, NULL, \
-             NULL, NULL, NULL, NULL, r.run_trace_id, \
+             NULL, NULL, NULL, NULL, $17, \
              $3, u.due_at, u.deadline, $4, $5, \
              $6, u.step_seq, NULL, $7, NULL, \
              NULL, u.priority, $8, $2, 4::smallint, \
              NULL, NULL, u.deadline_scope, 1::smallint, u.input, \
-             horsies.horsies_span_carrier(r.run_trace_id, horsies.horsies_step_span_id($1, u.step_seq)), \
+             horsies.horsies_span_carrier($17, horsies.horsies_step_span_id($1, u.step_seq)), \
              NULL \
          FROM unnest($9::uuid[], $10::int4[], $11::uuid[], $12::timestamptz[], \
                      $13::timestamptz[], $14::int2[], $15::int2[], $16::bytea[]) \
               AS u(id, step_seq, limit_key_digest, due_at, deadline, deadline_scope, priority, input) \
-         CROSS JOIN (SELECT w.run_trace_id FROM horsies.horsies_workflow_runs w \
-                     WHERE w.id = $1 AND w.retention_class_id = $2) AS r \
          ORDER BY u.id \
          ON CONFLICT (id, retention_class_id) DO NOTHING \
          RETURNING id, workflow_run_id, origin, invocation, task_name_id, sent_at, step_seq \
@@ -86,6 +86,7 @@ static INSERT_TASK_RUNS_WITH_FEED: TypedStatement = TypedStatement::new(
         ParameterType::Int2Array,        // $14 deadline_scope
         ParameterType::Int2Array,        // $15 priority
         ParameterType::ByteaArray,       // $16 input
+        ParameterType::Uuid,             // $17 the trace of the run
     ],
 );
 
@@ -293,17 +294,10 @@ impl DurableContext {
         }
         let run = self.wake_up.location();
         let ids: Vec<Uuid> = starting.iter().map(|(step, _)| step.task_run_id).collect();
-        let step_seqs: Vec<i32> = starting.iter().map(|(step, _)| step.step_seq).collect();
-        let inputs: Vec<&[u8]> = starting
-            .iter()
-            .map(|(step, _)| step.encoded_input.as_slice())
-            .collect();
         let digests: Vec<Option<Uuid>> = starting.iter().map(|(_, e)| e.limit_key_digest).collect();
-        let run_due: Vec<DateTime<Utc>> = starting.iter().map(|(_, e)| e.run_due_at).collect();
         let due: Vec<DateTime<Utc>> = starting.iter().map(|(_, e)| e.due_at).collect();
         let deadlines: Vec<Option<DateTime<Utc>>> =
             starting.iter().map(|(_, e)| e.deadline).collect();
-        let scopes: Vec<Option<i16>> = starting.iter().map(|(_, e)| e.deadline_scope).collect();
         let priorities: Vec<i16> = starting.iter().map(|(_, e)| e.priority).collect();
         let wait_seqs: Vec<Option<i64>> = starting.iter().map(|(_, e)| e.limit_wait_seq).collect();
         let states: Vec<i16> = starting.iter().map(|(_, e)| e.queue_state()).collect();
@@ -314,6 +308,53 @@ impl DurableContext {
             .value(&priorities)
             .finish();
         let _priorities: u64 = execute_in(tx, self.log, &upsert, deadline).await?;
+        self.insert_run_rows_in(tx, task, now, starting, deadline)
+            .await?;
+        let attempts = INSERT_ATTEMPTS
+            .bind()
+            .value(&run.workflow_run_id)
+            .value(&run.retention_class_id)
+            .value(&now)
+            .value(&task.route_id)
+            .value(&task.task_name_id)
+            .value(&task.run_limit_id)
+            .value(&ids)
+            .value(&digests)
+            .value(&due)
+            .value(&wait_seqs)
+            .value(&deadlines)
+            .value(&priorities)
+            .value(&states)
+            .finish();
+        let _entries: u64 = execute_in(tx, self.log, &attempts, deadline).await?;
+        Ok(())
+    }
+
+    /// Writes the rows of the task runs of the steps that start, with their feed events.
+    async fn insert_run_rows_in(
+        &self,
+        tx: &mut Transaction<'_>,
+        task: &RegisteredStepTask,
+        now: DateTime<Utc>,
+        starting: &[(&NewBatchStep, &StepEntry)],
+        deadline: WorkDeadline,
+    ) -> Result<(), BrokerError> {
+        let run = self.wake_up.location();
+        let ids: Vec<Uuid> = starting.iter().map(|(step, _)| step.task_run_id).collect();
+        let step_seqs: Vec<i32> = starting.iter().map(|(step, _)| step.step_seq).collect();
+        let inputs: Vec<&[u8]> = starting
+            .iter()
+            .map(|(step, _)| step.encoded_input.as_slice())
+            .collect();
+        let digests: Vec<Option<Uuid>> = starting.iter().map(|(_, e)| e.limit_key_digest).collect();
+        let run_due: Vec<DateTime<Utc>> = starting.iter().map(|(_, e)| e.run_due_at).collect();
+        let deadlines: Vec<Option<DateTime<Utc>>> =
+            starting.iter().map(|(_, e)| e.deadline).collect();
+        let scopes: Vec<Option<i16>> = starting.iter().map(|(_, e)| e.deadline_scope).collect();
+        let priorities: Vec<i16> = starting.iter().map(|(_, e)| e.priority).collect();
+        let run_trace_id = self
+            .wake_up
+            .claimed_run_trace_id("start the steps of a group");
         let runs = INSERT_TASK_RUNS_WITH_FEED
             .bind()
             .value(&run.workflow_run_id)
@@ -332,25 +373,9 @@ impl DurableContext {
             .value(&scopes)
             .value(&priorities)
             .value(&inputs)
+            .value(&run_trace_id)
             .finish();
         let _groups: u64 = execute_in(tx, self.log, &runs, deadline).await?;
-        let attempts = INSERT_ATTEMPTS
-            .bind()
-            .value(&run.workflow_run_id)
-            .value(&run.retention_class_id)
-            .value(&now)
-            .value(&task.route_id)
-            .value(&task.task_name_id)
-            .value(&task.run_limit_id)
-            .value(&ids)
-            .value(&digests)
-            .value(&due)
-            .value(&wait_seqs)
-            .value(&deadlines)
-            .value(&priorities)
-            .value(&states)
-            .finish();
-        let _entries: u64 = execute_in(tx, self.log, &attempts, deadline).await?;
         Ok(())
     }
 

@@ -385,17 +385,7 @@ impl<'de> serde::Deserialize<'de> for BuiltInCode {
     }
 }
 
-/// The codes of an attempt that a process loss ended and that the attempt did not cause.
-pub const PROCESS_LOSS_CODES: &[BuiltInCode] = &[
-    BuiltInCode::AttemptLostWithSharedChildProcess,
-    BuiltInCode::AttemptLostWhenReusedChildProcessDied,
-    BuiltInCode::AttemptLostWithWorker,
-    BuiltInCode::AttemptLostAtWorkerShutdown,
-    BuiltInCode::AttemptLostSeatLeaseExpired,
-    BuiltInCode::AttemptLostSeatDefect,
-    BuiltInCode::NeighbourBlockedLoop,
-    BuiltInCode::NeighbourStuck,
-];
+pub use crate::mirror::{PROCESS_LOSS_CODES, TIMEOUT_CODES};
 
 /// A retry policy of a task whose error enum is `E`. A spec with no `retry(..)` runs at most one attempt
 /// (`Retry::none()`). An exponential or fixed policy names at least one code with `on` or `on_built_in`
@@ -3456,13 +3446,13 @@ mod tests {
     }
 
     #[test]
-    fn process_loss_codes_match_the_core_list() {
-        let client: Vec<&str> = PROCESS_LOSS_CODES.iter().map(|code| code.text()).collect();
-        let core: Vec<&str> = horsies_core::catalog::PROCESS_LOSS_CODES
-            .iter()
-            .map(|code| code.as_str())
-            .collect();
-        assert_eq!(client, core);
+    fn the_code_sets_match_the_core_lists() {
+        let texts = |set: &[BuiltInCode]| -> Vec<&'static str> {
+            set.iter().map(|code| code.text()).collect()
+        };
+        let core = horsies_core::catalog::PROCESS_LOSS_CODES.map(|code| code.as_str());
+        assert_eq!(texts(PROCESS_LOSS_CODES), core);
+        assert_eq!(texts(TIMEOUT_CODES), ["TASK_TIMEOUT", "TASK_STUCK"]);
     }
 
     #[test]

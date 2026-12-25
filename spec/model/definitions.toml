@@ -117,7 +117,7 @@ forms = [
   "Retry.fixed(max_attempts, delay, on, jitter_pct)",
   "Retry.none()",
 ]
-rule = "`on` names declared errors of the task and built-in codes (UNHANDLED_FAILED_OUTCOME and FAILED_OUTCOME_RETURNED only when listed); PROCESS_LOSS_CODES is the list of process-loss codes. `on` never names UNHANDLED_MAYBE_OUTCOME: create refuses a policy that does (RETRY_ON_UNHANDLED_MAYBE_OUTCOME), because the forgotten Maybe may be the Maybe of an unkeyed call and a retry could write twice. A language whose type cannot refuse it (all three: `on` takes any built-in code) reports it at create."
+rule = "`on` names declared errors of the task and built-in codes (UNHANDLED_FAILED_OUTCOME and FAILED_OUTCOME_RETURNED only when listed); PROCESS_LOSS_CODES is the list of process-loss codes, and TIMEOUT_CODES the list of the two codes of an attempt over its timeout (TASK_TIMEOUT, TASK_STUCK). `on` never names UNHANDLED_MAYBE_OUTCOME: create refuses a policy that does (RETRY_ON_UNHANDLED_MAYBE_OUTCOME), because the forgotten Maybe may be the Maybe of an unkeyed call and a retry could write twice. A language whose type cannot refuse it (all three: `on` takes any built-in code) reports it at create."
 
 [definition.deadline]
 capability = ["SND-3"]

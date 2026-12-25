@@ -926,6 +926,13 @@ DECLARE
     v_rowcount integer;
     v_exists boolean;
 
+    -- The values of the one direct item that the early branch ends.
+    v_direct_error_code_id integer;
+    v_direct_final_error_code_id integer;
+    v_direct_claimed_at timestamptz;
+    v_direct_begun_at timestamptz;
+    v_direct_ended_at timestamptz;
+
     -- Deleted-item summary arrays populated by the single set-based CTE.
     v_del_ords integer[];
     v_del_ids uuid[];
@@ -1021,6 +1028,167 @@ BEGIN
         RETURN;
     END IF;
     v_xact_id := pg_current_xact_id()::text::bigint;
+
+    -- One direct step attempt that asks for no retry: the end that a wake-up writes for a step that it ran itself.
+    -- A direct item has no queue entry. So it takes no lock of a run or of a limit key, returns no permit, starts no
+    -- next attempt and wakes no parent, and the statements below would read the queue for nothing. An item that has
+    -- no end and no superseded attempt yet gets its end row with its feed event and the notices of an end here, with
+    -- the values that the statements below give it, and the function returns.
+    -- Every other case goes on below: a batch of more than one item, a queued item, an item that asks for a retry,
+    -- and an item that is there already (its answer comes from the classification at the end of the function).
+    IF v_n = 1
+       AND p_direct_invocations IS NOT NULL
+       AND p_direct_invocations[1] IS NOT NULL
+       AND (p_retries IS NULL OR p_retries[1] IS NOT TRUE) THEN
+        IF p_ended_bys[1] IS NULL OR p_ended_bys[1] NOT BETWEEN 1 AND 9 THEN
+            RAISE EXCEPTION 'horsies_end_task_run: invalid ended_by code %', p_ended_bys[1];
+        END IF;
+        IF p_direct_invocations[1] NOT IN (2, 3) THEN
+            RAISE EXCEPTION 'horsies_end_task_run: invalid direct invocation %', p_direct_invocations[1];
+        END IF;
+        v_tid := p_task_run_ids[1];
+        v_cls := p_retention_class_ids[1];
+        v_att := CASE WHEN p_attempts IS NOT NULL THEN p_attempts[1] END;
+
+        -- The wake-up holds the lock of the run: the end time is read now, or it is the time that the caller read.
+        v_now := CASE
+            WHEN p_run_locked_at IS NOT NULL THEN p_run_locked_at
+            ELSE horsies.horsies_clock_timestamp()
+        END;
+
+        v_direct_error_code_id := NULL;
+        IF p_error_codes IS NOT NULL AND p_error_codes[1] IS NOT NULL THEN
+            SELECT ec.error_code_id
+            INTO v_direct_error_code_id
+            FROM horsies.horsies_error_codes ec
+            WHERE ec.code = p_error_codes[1];
+        END IF;
+
+        -- The admission of a direct item, as below: it has no end, and no superseded attempt of its number. Each
+        -- look names one leaf, so it locks one leaf and not every partition of the parent.
+        v_exists := false;
+        v_leaf := horsies.horsies_task_fact_leaf_name('horsies_task_run_ends', v_cls, v_tid);
+        IF v_leaf IS NOT NULL AND to_regclass(format('horsies.%I', v_leaf)) IS NOT NULL THEN
+            EXECUTE format(
+                'SELECT EXISTS (SELECT 1 FROM horsies.%I WHERE task_run_id = $1 AND retention_class_id = $2)',
+                v_leaf
+            )
+            INTO v_exists
+            USING v_tid, v_cls;
+        END IF;
+        IF NOT v_exists AND v_att IS NOT NULL THEN
+            v_leaf := horsies.horsies_task_fact_leaf_name('horsies_task_run_superseded_attempts', v_cls, v_tid);
+            IF v_leaf IS NOT NULL AND to_regclass(format('horsies.%I', v_leaf)) IS NOT NULL THEN
+                EXECUTE format(
+                    'SELECT EXISTS (SELECT 1 FROM horsies.%I '
+                    'WHERE task_run_id = $1 AND retention_class_id = $2 AND attempt = $3)',
+                    v_leaf
+                )
+                INTO v_exists
+                USING v_tid, v_cls, v_att;
+            END IF;
+        END IF;
+
+        IF NOT v_exists THEN
+            -- SQLSTATE 22H02, as below: an end with an error needs a registered code.
+            IF p_outcomes[1] <> 1 AND v_direct_error_code_id IS NULL THEN
+                RAISE EXCEPTION 'horsies_end_task_run: error code % is not registered in horsies_error_codes',
+                    coalesce(CASE WHEN p_error_codes IS NOT NULL THEN p_error_codes[1] END, '<NULL>')
+                    USING ERRCODE = '22H02';
+            END IF;
+
+            v_direct_final_error_code_id := CASE WHEN p_outcomes[1] = 1 THEN NULL ELSE v_direct_error_code_id END;
+            v_direct_claimed_at := CASE WHEN p_direct_claimed_ats IS NOT NULL THEN p_direct_claimed_ats[1] END;
+            v_direct_begun_at := greatest(
+                CASE WHEN p_direct_began_ats IS NOT NULL THEN p_direct_began_ats[1] END,
+                v_direct_claimed_at
+            );
+            v_direct_ended_at := greatest(v_now, v_direct_begun_at);
+
+            -- The end row and its feed event in one statement. A step whose task run ends between two attempts
+            -- names no attempt: then the row holds no fact of an attempt. A step end stores no message, no result
+            -- and no data on its task run (origin 4).
+            WITH ended AS (
+                INSERT INTO horsies.horsies_task_run_ends (
+                    task_run_id, xact_id, ended_at, claimed_at, began_at,
+                    claim_generation, worker_id, error_code_id, exit_value,
+                    task_name_id, final_attempt, claims, ended_how, exit_kind,
+                    outcome, ended_by, retention_class_id, origin,
+                    error_message, result, error_data
+                )
+                VALUES (
+                    v_tid,
+                    v_xact_id,
+                    v_direct_ended_at,
+                    CASE WHEN v_att IS NOT NULL THEN v_direct_claimed_at END,
+                    CASE WHEN v_att IS NOT NULL THEN v_direct_begun_at END,
+                    CASE WHEN v_att IS NOT NULL AND p_claim_generations IS NOT NULL THEN p_claim_generations[1] END,
+                    CASE WHEN v_att IS NOT NULL AND p_worker_ids IS NOT NULL THEN p_worker_ids[1] END,
+                    v_direct_final_error_code_id,
+                    CASE WHEN v_att IS NOT NULL AND p_exit_values IS NOT NULL THEN p_exit_values[1] END,
+                    CASE WHEN p_direct_task_name_ids IS NOT NULL THEN p_direct_task_name_ids[1] END,
+                    v_att,
+                    CASE WHEN v_att IS NOT NULL THEN 1::smallint END,
+                    CASE WHEN v_att IS NOT NULL AND p_ended_hows IS NOT NULL THEN p_ended_hows[1] END,
+                    CASE WHEN v_att IS NOT NULL AND p_exit_kinds IS NOT NULL THEN p_exit_kinds[1] END,
+                    p_outcomes[1],
+                    p_ended_bys[1],
+                    v_cls,
+                    4::smallint,
+                    NULL,
+                    NULL,
+                    NULL
+                )
+            )
+            INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events)
+            VALUES (
+                v_xact_id,
+                nextval('horsies.horsies_feed_pending_seq'),
+                1::smallint,
+                horsies.horsies_feed_event(
+                    2::smallint,
+                    v_tid,
+                    CASE WHEN p_direct_workflow_run_ids IS NOT NULL THEN p_direct_workflow_run_ids[1] END,
+                    p_outcomes[1],
+                    p_ended_bys[1],
+                    coalesce(v_direct_final_error_code_id, 0)::bigint,
+                    v_direct_ended_at,
+                    NULL::bytea,
+                    NULL::text
+                )
+            );
+
+            -- The look for a waiter is a statement of its own after the end row, as below: it reads with a snapshot
+            -- of its own, so it sees a waiter that committed while the insert of the end row waited.
+            INSERT INTO horsies.horsies_run_change_notices (
+                target_id, noticed_at, value_name_id, target_kind, fact_kind
+            )
+            SELECT u.task_run_id, u.ended_at, 0, 1::smallint, 1::smallint
+            FROM (SELECT v_tid AS task_run_id, v_direct_ended_at AS ended_at) AS u
+            CROSS JOIN LATERAL (
+                SELECT 1
+                FROM horsies.horsies_run_change_waiters w
+                WHERE w.target_id = u.task_run_id
+                  AND w.target_kind = 1
+                  AND w.fact_kind = 1
+                LIMIT 1
+            ) AS waited_for
+            ON CONFLICT (target_id, fact_kind, value_name_id) DO NOTHING;
+            IF FOUND THEN
+                PERFORM horsies.horsies_owe_notice('horsies_waiting_runs', 'change');
+            END IF;
+            PERFORM horsies.horsies_owe_notice('task_done', v_tid::text);
+
+            task_run_id := v_tid;
+            write_status := 'APPLIED';
+            ended_at := v_direct_ended_at;
+            next_attempt := NULL;
+            retry_due_at := NULL;
+            missing_leaf := NULL;
+            RETURN NEXT;
+            RETURN;
+        END IF;
+    END IF;
 
     v_max_attempts_arr := array_fill(NULL::smallint, ARRAY[v_n]);
     v_run_states := array_fill(NULL::smallint, ARRAY[v_n]);

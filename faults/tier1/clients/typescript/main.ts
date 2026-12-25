@@ -11,8 +11,8 @@ import type {
   AttemptFacts,
   CallerConnection,
   Horsies as HorsiesApp,
+  TaskRunFacts,
   TaskRunState,
-  TaskRunStatus,
 } from "../../../../clients/typescript/horsies/src/index.ts";
 import { makeTaskRunIdFromUuid, taskRunIdToUuid } from "../../../../clients/typescript/horsies/src/engine/ids.ts";
 import { requireDevAddon } from "../../../../clients/typescript/horsies/src/native/dev-addon.ts";
@@ -81,7 +81,7 @@ function utcText(date: Date | undefined): string | null {
   return date === undefined ? null : date.toISOString();
 }
 
-function taskStatusText(status: TaskRunStatus): string {
+function taskStatusText(status: TaskRunState): string {
   if (status.kind === "OPEN") {
     switch (status.code) {
       case "WAITING":
@@ -171,7 +171,7 @@ function normalizeAttempt(fact: AttemptFacts): Record<string, unknown> {
 
 function normalizeDetail(
   rawId: string,
-  state: TaskRunState,
+  state: TaskRunFacts,
   attempts: readonly AttemptFacts[],
 ): Record<string, unknown> {
   const status = taskStatusText(state.state);
@@ -606,7 +606,8 @@ async function readCommand(
   const deadlineMs = Date.now() + 30_000;
   for (;;) {
     const answer = await app.callAnswer(parsed.value as never);
-    const kind = Reflect.get(answer, "kind");
+    // The call is of a kind that only its stored text names, so the answer can be the one of a send or of a rerun.
+    const kind: string = answer.kind;
     if (
       waitApplied &&
       (kind === "CALL_NOT_COMMITTED_YET" || kind === "CALL_NOT_YET_APPLIED") &&
@@ -872,7 +873,7 @@ async function runCallerTx(app: HorsiesApp, request: TxRequest): Promise<Record<
       return { outcome: "not_opened", error: phaseErrorOf("connect", error, "postgres-js") };
     }
     connection = {
-      async query(text: string, params?: readonly unknown[]): Promise<unknown> {
+      async query(text: string, params?: readonly postgres.ParameterOrJSON<never>[]): Promise<unknown> {
         return await reserved.unsafe(text, params === undefined ? [] : [...params]);
       },
     };
@@ -918,7 +919,7 @@ async function runCallerTx(app: HorsiesApp, request: TxRequest): Promise<Record<
         });
       }
       const heldKind = Reflect.get(queued, "kind");
-      if (heldKind === "NOT_SENT" || heldKind === "NOT_RERUN" || heldKind === "NOT_READ") {
+      if (heldKind === "NOT_SENT" || heldKind === "NOT_RERUN") {
         const reason = Reflect.get(queued, "reason");
         sendError = {
           phase: "send_in",

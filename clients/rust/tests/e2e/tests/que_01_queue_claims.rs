@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use horsies::{
-    AttemptEnd, AttemptFacts, Client, NoError, SendOutcome, TaskRunOpenCode, TaskRunRef,
-    TaskRunState, TaskRunStatus, WorkerId, WorkerStateCode,
+    AttemptEnd, AttemptFacts, Client, NoError, SendOutcome, TaskRunFacts, TaskRunOpenCode,
+    TaskRunRef, TaskRunState, WorkerId, WorkerStateCode,
 };
 use horsies_e2e::claim_writes::{
     AttemptClaim, ClaimState, WriteAnswer, attempt_claim, find_attempt_claim, release_attempt,
@@ -58,12 +58,12 @@ async fn wait_task_code<E>(
     code: TaskRunOpenCode,
     what: &str,
 ) where
-    TaskRunRef<ClaimIn, Claimed, E>: horsies::RunRef<State = TaskRunState>,
+    TaskRunRef<ClaimIn, Claimed, E>: horsies::RunRef<Facts = TaskRunFacts>,
 {
     wait_until(
         async || match app.state(run).await {
             Ok(state) => {
-                matches!(&state.state, TaskRunStatus::Open(open) if open.code == code).then_some(())
+                matches!(&state.state, TaskRunState::Open(open) if open.code == code).then_some(())
             }
             Err(reason) => panic!("state of task run: {reason}"),
         },
@@ -431,7 +431,7 @@ async fn scenario_claim_loss(loss: ClaimLoss) {
     // guarantee: R8
     // guarantee: R7
     assert!(
-        matches!(&status, TaskRunStatus::Open(open) if open.code == TaskRunOpenCode::Waiting),
+        matches!(&status, TaskRunState::Open(open) if open.code == TaskRunOpenCode::Waiting),
         "{loss:?}: {status}"
     );
     // The state of the holder tells the causes apart: only the reaper needs a dead worker, only the lease a live one.
@@ -649,7 +649,7 @@ async fn lose_claim_in_outage(
     outage.begin().await;
     let status = task_status_within(app, run, TaskRunOpenCode::Waiting, STEP_BOUND).await;
     assert!(
-        matches!(&status, TaskRunStatus::Open(open) if open.code == TaskRunOpenCode::Waiting),
+        matches!(&status, TaskRunState::Open(open) if open.code == TaskRunOpenCode::Waiting),
         "the claim did not end: {status}"
     );
     let last_beat = worker_beat(app, worker).await.last_beat_at;

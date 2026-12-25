@@ -6,7 +6,7 @@ use std::time::Duration;
 use horsies::{
     AttemptEnd, AttemptFacts, BuiltInCode, Client, GraphRunEndReason, NodeEndReason, OpenStepRun,
     RunEndKind, StepError, StepFacts, StepKind, StepOpenCode, StepRun, StepState, WaitAnswer,
-    WaitError, WorkflowRef, WorkflowRunStateCode, WorkflowRunStatus,
+    WaitError, WorkflowRef, WorkflowRunState, WorkflowRunStateCode,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::wait_for_end;
@@ -154,7 +154,7 @@ async fn check_open_graph(app: &Client, run: &InvoiceDagRef, url: &str) {
     }
     let state = app.state(run).await.expect("state of the dag");
     match state.state {
-        WorkflowRunStatus::Open(open) => {
+        WorkflowRunState::Open(open) => {
             // guarantee: G2
             assert_eq!(open.code, horsies::WorkflowRunOpenCode::Active)
         }
