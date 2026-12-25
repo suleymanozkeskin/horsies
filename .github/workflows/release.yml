@@ -1,14 +1,33 @@
 name: Release
 
+# A start with no input publishes nothing: every publish switch is off by default.
+# Name each input in every start, so that the command shows what it publishes.
+#
+# Dry run, on the release candidate: it builds and checks every package.
+#   gh workflow run release.yml --ref <candidate branch> \
+#     -f publish_pypi=false -f publish_crates=false \
+#     -f publish_npm=false -f publish_npm_musl=false
+#   Then the jobs publish, publish-horsies-core-derive, publish-horsies-core,
+#   publish-horsies-derive, publish-horsies and publish-npm must be "skipped".
+#
+# Release, on main after the release commit is merged:
+#   gh workflow run release.yml --ref main \
+#     -f publish_pypi=true \
+#     -f publish_crates=true -f crates_auth=<trusted or token> \
+#     -f publish_npm=true -f npm_auth=<token or trusted> \
+#     -f publish_npm_musl=<true or false>
+#   A registry that this release leaves out gets false. The workflow makes no
+#   git tag and no GitHub release.
 on:
   workflow_dispatch:
     inputs:
-      # Each registry has its own input. With publish_pypi off, the Python
-      # jobs still build and check the source distribution and every wheel.
+      # Each registry has its own input. Off unless the dispatch turns it on.
+      # With publish_pypi off, the Python jobs still build and check the source
+      # distribution and every wheel.
       publish_pypi:
         description: Publish the built distributions to PyPI
         required: true
-        default: true
+        default: false
         type: boolean
       # Off unless the dispatch turns it on. With it off, the crate jobs
       # still package and verify the four crates, and publish nothing.
