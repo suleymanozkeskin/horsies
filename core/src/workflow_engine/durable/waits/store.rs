@@ -376,7 +376,32 @@ pub(super) struct OpenWaitStep<'a> {
     pub stored: &'a StoredMembers,
     /// A wait for all: the members that have not answered.
     pub remaining_members: Option<i32>,
+    /// The span of the wake-up that opens the wait, which the row of the step
+    /// stores.
+    pub wake_up_span_id: i64,
 }
+
+/// The parameter types of the insert of an open wait step, in the order of its
+/// parameters: the last one is the span of the wake-up.
+const OPEN_WAIT_STEP_TYPES: [ParameterType; 17] = [
+    ParameterType::Uuid,
+    ParameterType::Int4,
+    ParameterType::Int2,
+    ParameterType::Int2,
+    ParameterType::Int4,
+    ParameterType::Uuid,
+    ParameterType::Timestamptz,
+    ParameterType::Timestamptz,
+    ParameterType::Int4Array,
+    ParameterType::UuidArray,
+    ParameterType::Int4Array,
+    ParameterType::UuidArray,
+    ParameterType::Int2Array,
+    ParameterType::Int4Array,
+    ParameterType::Int4,
+    ParameterType::Bytea,
+    ParameterType::Int8,
+];
 
 /// Inserts the wait step (state 3) and its open wait row.
 pub(super) async fn insert_open_wait_step_in_tx(
@@ -395,7 +420,7 @@ pub(super) async fn insert_open_wait_step_in_tx(
              started_at, recorded_at, due_at, signal_name_ids, signal_match_key_digests, wait_member_step_seqs, \
              change_target_ids, change_fact_kinds, change_value_name_ids, remaining_members, \
              static_input, wake_up_span_id \
-         ) VALUES ($1, $2, $3, horsies.horsies_step_span_id($1, $2), $4, 3::smallint, $5, $6, $7, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, horsies.horsies_active_wake_up_span_id($1, $3))",
+         ) VALUES ($1, $2, $3, horsies.horsies_step_span_id($1, $2), $4, 3::smallint, $5, $6, $7, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)",
         leaves.steps_leaf
     );
     query_unnamed_in(
@@ -403,24 +428,7 @@ pub(super) async fn insert_open_wait_step_in_tx(
         log,
         "durable_waits_insert_open_step",
         &sql,
-        &[
-            ParameterType::Uuid,
-            ParameterType::Int4,
-            ParameterType::Int2,
-            ParameterType::Int2,
-            ParameterType::Int4,
-            ParameterType::Uuid,
-            ParameterType::Timestamptz,
-            ParameterType::Timestamptz,
-            ParameterType::Int4Array,
-            ParameterType::UuidArray,
-            ParameterType::Int4Array,
-            ParameterType::UuidArray,
-            ParameterType::Int2Array,
-            ParameterType::Int4Array,
-            ParameterType::Int4,
-            ParameterType::Bytea,
-        ],
+        &OPEN_WAIT_STEP_TYPES,
         &[
             &step.run.workflow_run_id,
             &step.step_seq,
@@ -438,6 +446,7 @@ pub(super) async fn insert_open_wait_step_in_tx(
             &columns.change_value_name_ids,
             &step.remaining_members,
             &static_input,
+            &step.wake_up_span_id,
         ],
         deadline,
     )

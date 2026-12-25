@@ -111,6 +111,8 @@ struct RunFacts {
     depth: i16,
     workflow_version_id: i32,
     ended_at: Option<DateTime<Utc>>,
+    run_trace_id: Uuid,
+    run_span_id: i64,
 }
 
 async fn read_run_facts_in(
@@ -123,8 +125,9 @@ async fn read_run_facts_in(
         return Ok(None);
     };
     let sql = format!(
-        "SELECT root_workflow_run_id, depth, workflow_version_id, ended_at FROM horsies.{} \
-         WHERE id = $1 AND retention_class_id = $2",
+        "SELECT root_workflow_run_id, depth, workflow_version_id, ended_at, run_trace_id, \
+                run_span_id \
+         FROM horsies.{} WHERE id = $1 AND retention_class_id = $2",
         leaves.run
     );
     let rows = query_leaf_in(
@@ -145,6 +148,8 @@ async fn read_run_facts_in(
         depth: facts_column(&row, "depth")?,
         workflow_version_id: facts_column(&row, "workflow_version_id")?,
         ended_at: facts_column(&row, "ended_at")?,
+        run_trace_id: facts_column(&row, "run_trace_id")?,
+        run_span_id: facts_column(&row, "run_span_id")?,
     }))
 }
 
@@ -182,6 +187,8 @@ pub(crate) async fn read_run_hook_plan_in(
         root_workflow_run_id: facts.root_workflow_run_id,
         depth: facts.depth,
         wake_up_priority: priority,
+        run_trace_id: facts.run_trace_id,
+        run_span_id: facts.run_span_id,
     };
     Ok(Some(RunHookPlan {
         owner,
@@ -499,5 +506,7 @@ pub(crate) async fn read_hook_owner_in(
         root_workflow_run_id: facts.root_workflow_run_id,
         depth: facts.depth,
         wake_up_priority: column(&version_row, &READ_VERSION_HOOKS, "wake_up_priority")?,
+        run_trace_id: facts.run_trace_id,
+        run_span_id: facts.run_span_id,
     }))
 }
