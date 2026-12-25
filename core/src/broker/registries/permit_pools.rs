@@ -15,6 +15,9 @@
 //! that still names a stripe of a removed pool returns nothing, and a later
 //! pool of the same owner gives it a new stripe.
 //!
+//! A changed cap that leaves a permit free, and a removed cap, owe the notice of a free
+//! permit, as a return does.
+//!
 //! Locks, after every other write of the registration: the claimed entries
 //! that a new pool counts, in the order of their ids, then every stripe of
 //! each pool that changes, in ascending (pool, stripe) order.
@@ -165,6 +168,8 @@ const UPDATE_POOL_SQL: &str = "UPDATE horsies.horsies_queue_permit_pools \
      SET permit_limit = $2, stripe_count = $3 \
      WHERE pool_id = $1";
 
+const OWE_PERMIT_NOTICE_SQL: &str = "SELECT horsies.horsies_owe_permit_notice($1::int2, $2::int2)";
+
 const DELETE_POOL_SQL: &str = "DELETE FROM horsies.horsies_queue_permit_pools WHERE pool_id = $1";
 
 const WRITE_STRIPES_SQL: &str = "INSERT INTO horsies.horsies_queue_permit_stripes \
@@ -220,7 +225,10 @@ pub(super) async fn settle_permit_pools(
                 change_pool(tx, pool, cap).await?;
                 let _none = pool_ids.insert(pool.owner, pool.pool_id);
             }
-            DeclaredCap::Unlimited => remove_pool(tx, pool.pool_id).await?,
+            DeclaredCap::Unlimited => {
+                remove_pool(tx, pool.pool_id).await?;
+                owe_permit_notice(tx, pool.owner).await?;
+            }
         }
     }
     Ok(pool_ids)
@@ -342,7 +350,27 @@ async fn change_pool(
             &[&pool.pool_id, &cap.limit, &cap.stripe_count],
         )
         .await?;
-    write_stripes(tx, pool.pool_id, &planned_stripes(cap, &in_use_of(&locked))).await
+    let planned = planned_stripes(cap, &in_use_of(&locked));
+    write_stripes(tx, pool.pool_id, &planned).await?;
+    if planned.values().any(|permits| permits.free > 0) {
+        owe_permit_notice(tx, pool.owner).await?;
+    }
+    Ok(())
+}
+
+/// Owes the notice that a permit of `owner` is free: a raised or a removed cap lets a worker
+/// claim an entry that it was refused for.
+async fn owe_permit_notice(
+    tx: &Transaction<'_>,
+    owner: PoolOwner,
+) -> Result<(), RegistrationError> {
+    let _owed = tx
+        .query(
+            OWE_PERMIT_NOTICE_SQL,
+            &[&owner.kind().as_i16(), &owner.queue_id()],
+        )
+        .await?;
+    Ok(())
 }
 
 /// Deletes the pool `pool_id` with its stripes, after the claims and the

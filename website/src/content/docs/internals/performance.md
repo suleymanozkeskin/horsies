@@ -22,7 +22,8 @@ Each ceiling below is the most round trips that one call of its path takes on a 
 | Every other send, of one item with no key and no run limit | 11 | `BEGIN`; the clock and the settings; the period ranges; their admission; the task registration; the attempt route; the route priority; the task run row with its feed event; the attempt queue row; the route notices owed; `COMMIT` |
 | Every other send, of one item with a key and no run limit | 12 | The send in the row above, and the statement that takes the key |
 | Claim, queues and cluster with no permit pool | 1 | One statement in autocommit: it locks the live worker row and claims the due attempts |
-| Claim, one queue with a permit pool | 5 | A statement that finds the pool and claims nothing; `BEGIN`; the pools with their first free stripes; the take; `COMMIT` |
+| Claim, one queue with a permit pool and a due entry | 5 | A statement that finds the pool and looks for due entries without a lock; `BEGIN`; the pools with their first free stripes; the take; `COMMIT` |
+| Claim, queues with a permit pool and nothing due | 1 | The same first statement. It locks no entry and no permit |
 | Input read before the begin of an attempt | 1 | One statement on the leaf of the retention class and the period |
 | Begin of a plain attempt | 1 | One batch update in autocommit |
 | Begin of a step attempt | 4 | `BEGIN`; the shared lock of the owning workflow run; the batch update; `COMMIT` |
@@ -41,6 +42,8 @@ Source: `core/src/broker/round_trip_ceilings.rs`.
 ## Claim Loop
 
 - A write owes one doorbell notice for each route that it makes ready. The channel is `horsies_route_<route id>`.
+- A returned permit owes one notice when it stays free: `horsies_permits_queue_<queue id>` for the cap of a queue, `horsies_permits_cluster` for the cap of the cluster. A worker hears the queues of its routes and the cluster, so a permit that another worker or another route gives back starts a claim at once.
+- A claim passes over a permit row that another session has locked. When a permit is free in such a row, the worker claims again after 5 ms, then after twice as long each time, up to the poll interval of 5 seconds.
 - A worker takes up to 100 pending doorbells past the one that woke it, then runs one claim pass.
 - A claim that took as many entries as it may is followed by another one at once. A claim that took fewer saw the end of the due entries.
 - A freed seat starts a claim only when due entries can wait for it: the last claim did not see the end of them, or the run that ended left an entry (a retry, a next wake-up).

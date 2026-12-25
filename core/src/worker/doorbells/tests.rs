@@ -93,7 +93,7 @@ fn burst_routes() -> BTreeMap<i32, RingDemand> {
 async fn a_burst_on_several_doorbells_wakes_once_and_a_wake_takes_at_most_its_bound() {
     let database = TestDatabase::create_empty().await;
     let listener = listener_on(&database);
-    let wakes = ClaimWakes::subscribe(&listener, &burst_routes())
+    let wakes = ClaimWakes::subscribe(&listener, &burst_routes(), &[])
         .await
         .expect("subscribe the claim wakes");
     let marker = listener
@@ -148,7 +148,7 @@ async fn a_burst_on_several_doorbells_wakes_once_and_a_wake_takes_at_most_its_bo
 async fn the_notice_for_a_held_wake_up_rings_no_claim_loop() {
     let database = TestDatabase::create_empty().await;
     let listener = listener_on(&database);
-    let wakes = ClaimWakes::subscribe(&listener, &burst_routes())
+    let wakes = ClaimWakes::subscribe(&listener, &burst_routes(), &[])
         .await
         .expect("subscribe the claim wakes");
     let marker = listener
@@ -185,7 +185,7 @@ async fn a_stopped_listener_wakes_once_as_stopped_and_then_never_again() {
     let database = TestDatabase::create_empty().await;
     let listener = listener_on(&database);
     let routes: BTreeMap<i32, RingDemand> = [(1, RingDemand::EveryTurn)].into_iter().collect();
-    let mut wakes = ClaimWakes::subscribe(&listener, &routes)
+    let mut wakes = ClaimWakes::subscribe(&listener, &routes, &[])
         .await
         .expect("subscribe the claim wakes");
 
