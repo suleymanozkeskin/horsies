@@ -279,8 +279,8 @@ class EndHook:
     """A task or workflow that starts when a workflow run or a step ends, with `RunEndHookInput` or
     `StepEndHookInput` (`horsies check`: `END_HOOK_INPUT_TYPE_MISMATCH`)."""
     @staticmethod
-    def task[In, T, E](target: Task[In, T, E], *, deadline: timedelta | None = None) -> EndHook:
-        """`deadline`: none, or a positive length."""
+    def task[In, T, E](target: Task[In, T, E], *, deadline_after: timedelta | None = None) -> EndHook:
+        """`deadline_after`: none, or a length above 0 from the end of the run or the step."""
     @overload
     @staticmethod
     def workflow[In, T, E](target: DurableFunction[In, T, E]) -> EndHook: ...

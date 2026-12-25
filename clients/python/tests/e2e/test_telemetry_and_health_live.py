@@ -178,8 +178,8 @@ async def test_the_snapshot_of_a_worker_with_isolated_and_shared_children_counts
     assert (facts.seats_isolated, facts.seats_shared_async, facts.seats_shared_thread) == (1, 8, 0), facts
     assert facts.seats_total == 9 and facts.seats_down == 0, facts
     # Each child process by its mode: the running task is on one of the two shared children, and no run is stuck.
-    shared = [child for child in facts.child_processes if child.mode is horsies.ExecutionKind.SHARED_ASYNC]
-    isolated = [child for child in facts.child_processes if child.mode is horsies.ExecutionKind.ISOLATED]
+    shared = [child for child in facts.child_processes if child.execution is horsies.ExecutionKind.SHARED_ASYNC]
+    isolated = [child for child in facts.child_processes if child.execution is horsies.ExecutionKind.ISOLATED]
     # guarantee: O6
     assert sorted(child.occupants for child in shared) == [0, 1], f'occupants of the serving shared children: {facts.child_processes}'
     # guarantee: O6

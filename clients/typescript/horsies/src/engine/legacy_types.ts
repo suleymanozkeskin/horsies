@@ -564,9 +564,9 @@ type AnyTaskDefinition = TaskDefinition<unknown, unknown, unknown>;
 type AnyWorkflowDefinition = WorkflowDefinition<unknown, unknown, unknown>;
 
 export interface EndHookNamespace {
-  /** Starts a task run when the subject ends. `deadline`: positive duration (no maximum), or `null` / absent for no
-   * hook deadline. */
-  task<H>(task: TaskDefinition<H, unknown, unknown>, options?: { readonly deadline?: Duration | null | undefined }): EndHook<H>;
+  /** Starts a task run when the subject ends. `deadlineAfter`: a length above 0 (no maximum) from that end, or
+   * `null` / absent for no hook deadline. */
+  task<H>(task: TaskDefinition<H, unknown, unknown>, options?: { readonly deadlineAfter?: Duration | null | undefined }): EndHook<H>;
   /** Starts a workflow run of the version that `workflow` names. Bounded by the workflow's own deadline (takes no hook
    * deadline). */
   workflow<H>(workflow: WorkflowDefinition<H, unknown, unknown>): EndHook<H>;

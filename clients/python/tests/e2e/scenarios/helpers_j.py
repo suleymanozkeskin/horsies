@@ -83,7 +83,7 @@ async def wait_child_modes(
         for facts in health.value.workers:
             if not isinstance(facts, horsies.WorkerFacts) or facts.pid != worker_pid or not facts.child_processes:
                 continue
-            modes = {child.pid: child.mode for child in facts.child_processes}
+            modes = {child.pid: child.execution for child in facts.child_processes}
             return True if all(modes.get(pid) is mode for pid in wanted) else None
         return None
 
@@ -98,7 +98,7 @@ async def children_modes(app: horsies.AsyncHorsies, pid: int) -> frozenset[horsi
         assert isinstance(health, horsies.Found), health
         for facts in health.value.workers:
             if isinstance(facts, horsies.WorkerFacts) and facts.pid == pid and facts.child_processes:
-                return frozenset(child.mode for child in facts.child_processes)
+                return frozenset(child.execution for child in facts.child_processes)
         return None
 
     return await wait_until(read, bound=SNAPSHOT_BOUND, what=f'the snapshot of worker {pid} with its child processes')

@@ -577,8 +577,8 @@ function encodeEndHooks(hooks: readonly EndHook<never>[] | undefined): CtxEndHoo
         kind: "task",
         taskName: requiredRefFact(internal._taskName, "a task end hook", "task name"),
         deadline:
-          internal._deadline !== undefined
-            ? { kind: "after_end", length: durationToMicros(internal._deadline, "endHooks.deadline") }
+          internal._deadlineAfter !== undefined
+            ? { kind: "after_end", length: durationToMicros(internal._deadlineAfter, "endHooks.deadlineAfter") }
             : { kind: "no_deadline" },
       });
     } else {

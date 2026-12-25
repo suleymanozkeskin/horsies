@@ -489,7 +489,7 @@ export function program(): Program {
   const endHookFlow = defineDurableFunction({
     name: "surface_codes_end_hook_flow",
     ...durable,
-    endHooks: [EndHook.task(hookTask, { deadline: Duration.milliseconds(HOOK_DEADLINE_MS) })],
+    endHooks: [EndHook.task(hookTask, { deadlineAfter: Duration.milliseconds(HOOK_DEADLINE_MS) })],
   });
 
   const endHookFlowBody = implement(endHookFlow, async (_ctx, value) => ok({ label: value.label }));

@@ -1502,7 +1502,7 @@ pub struct DrainClockRunning {
 #[non_exhaustive]
 pub struct ChildProcessFacts {
     pub pid: u32,
-    pub mode: ExecutionKind,
+    pub execution: ExecutionKind,
     pub state: ChildProcessState,
     pub occupants: u32,
     /// The number of occupants that are stuck.
@@ -2004,7 +2004,7 @@ pub enum FeedEvent {
     ChildProcessIncident {
         incident_id: i64,
         worker: WorkerId,
-        execution_mode: ExecutionKind,
+        execution: ExecutionKind,
         exit_kind: ChildProcessExitKind,
         exit_value: Option<i32>,
         suspect_count: u16,

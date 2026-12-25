@@ -138,7 +138,7 @@ An event holds ids, names, codes, numbers and times. It never holds task input, 
 
 | Event | When | Fields |
 |-------|------|--------|
-| `ChildProcessIncidentEvent` | A shared child process died with no known culprit | `incident_id`, `worker`, `execution_mode`, `exit_kind`, `exit_value`, `suspect_count`, `suspects` (groups of runs, or `DroppedByRetention`) |
+| `ChildProcessIncidentEvent` | A shared child process died with no known culprit | `incident_id`, `worker`, `execution`, `exit_kind`, `exit_value`, `suspect_count`, `suspects` (groups of runs, or `DroppedByRetention`) |
 | `ScheduleFireRefusedEvent` | The scheduler refused a fire time | `schedule`, `fire` |
 
 ### Held calls

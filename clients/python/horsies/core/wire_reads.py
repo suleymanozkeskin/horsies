@@ -1882,7 +1882,7 @@ def _worker_facts(w: wo.ReadHealthAnsWorkersWorkersItemReportedWorker) -> Worker
     children = tuple(
         ChildProcessFacts(
             pid=cp.pid,
-            mode=ExecutionKind(cp.mode),
+            execution=ExecutionKind(cp.mode),
             state=cp.state,
             occupants=cp.occupants,
             stuck=cp.stuck_occupants,

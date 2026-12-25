@@ -758,7 +758,7 @@ test("surface_02_child_drain_clock_reads_running_while_a_thread_occupant_is_stuc
 
       // guarantee: O6
       assert.ok(child.occupants >= 1 && child.stuck >= 1, `occupants of the draining child: ${JSON.stringify(child)}`);
-      assert.ok(["ISOLATED", "SHARED_ASYNC", "SHARED_THREAD"].includes(child.mode), JSON.stringify(child));
+      assert.ok(["ISOLATED", "SHARED_ASYNC", "SHARED_THREAD"].includes(child.execution), JSON.stringify(child));
       assert.ok(microsOf(clock.startedAt) <= microsOf(clock.deadline), JSON.stringify(clock));
       assert.equal(
         clock.deadline.toDate().getTime() - clock.startedAt.toDate().getTime(),

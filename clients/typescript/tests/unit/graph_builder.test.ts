@@ -422,7 +422,7 @@ describe("buildGraphBlueprintJson v2 blueprint encoding", () => {
               waitsFor: AllOf([sig]),
               deadline: Deadline.everyAttempt({ startBy: Duration.seconds(45) }),
               publishAs: progressValue,
-              endHooks: [EndHook.task(stepHookTask, { deadline: Duration.minutes(2) })],
+              endHooks: [EndHook.task(stepHookTask, { deadlineAfter: Duration.minutes(2) })],
             },
           );
 

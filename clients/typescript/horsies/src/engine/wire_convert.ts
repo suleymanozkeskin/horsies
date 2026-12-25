@@ -815,7 +815,7 @@ export function convertFeedEventNotice(notice: FeedEventNotice): FeedEvent {
         kind: "CHILD_PROCESS_INCIDENT_EVENT",
         incidentId: Number(notice.incidentId),
         worker: makeWorkerId(notice.workerId),
-        executionMode: notice.executionMode,
+        execution: notice.executionMode,
         exitKind: notice.exitKind,
         ...(notice.exitValue.tag === "Present" ? { exitValue: notice.exitValue.value } : {}),
         suspectCount: notice.suspectCount,

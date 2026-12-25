@@ -189,7 +189,7 @@ export interface SignalDefinitionInternal<N extends string, P, R, M extends Matc
 export interface EndHookInternal<H> extends EndHookType<H> {
   readonly _kind: "TASK" | "WORKFLOW";
   readonly _taskName?: string | undefined;
-  readonly _deadline?: Duration | undefined;
+  readonly _deadlineAfter?: Duration | undefined;
   readonly _workflowName?: string | undefined;
   readonly _workflowVersion?: number | undefined;
 }
@@ -853,13 +853,13 @@ export function Patch(name: string): PatchType {
 export const EndHook: EndHookApi = Object.freeze({
   task<H>(
     task: TaskDefinition<H, unknown, unknown>,
-    options?: { readonly deadline?: Duration | null | undefined },
+    options?: { readonly deadlineAfter?: Duration | null | undefined },
   ): EndHookType<H> {
     const hook: EndHookInternal<H> = {
       [brand]: "EndHook",
       _kind: "TASK",
       _taskName: task.name,
-      _deadline: options?.deadline ?? undefined,
+      _deadlineAfter: options?.deadlineAfter ?? undefined,
     };
 
     return Object.freeze(hook);

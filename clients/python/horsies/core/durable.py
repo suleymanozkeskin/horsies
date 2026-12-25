@@ -511,7 +511,7 @@ def _encode_hooks_for[T, W, A, N](
     for hook in hooks:
         match hook._kind:
             case 'TASK':
-                dl = no_dl_cls() if hook._deadline is None else after_cls(length=hook._deadline)
+                dl = no_dl_cls() if hook._deadline_after is None else after_cls(length=hook._deadline_after)
                 out.append(task_cls(task_name=hook._target.name, deadline=dl))
             case 'WORKFLOW_VERSION':
                 out.append(wf_cls(workflow_name=hook._target.name, version=workflow_hook_version(hook)))

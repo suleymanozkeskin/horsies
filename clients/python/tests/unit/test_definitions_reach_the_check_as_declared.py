@@ -724,7 +724,7 @@ def _negative_run_deadline() -> tuple[horsies.Definitions, str, str]:
 
 
 def _negative_hook_deadline() -> tuple[horsies.Definitions, str, str]:
-    workflow = _durable('rcd_hook_deadline', end_hooks=(horsies.EndHook.task(_hook_task, deadline=NEGATIVE),))
+    workflow = _durable('rcd_hook_deadline', end_hooks=(horsies.EndHook.task(_hook_task, deadline_after=NEGATIVE),))
     definitions = horsies.Definitions(tasks=(_hook_task,), workflows=(workflow,))
     return definitions, 'workflow rcd_hook_deadline version 1', 'hook rcd_hook_task deadline'
 

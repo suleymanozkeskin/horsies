@@ -413,7 +413,7 @@ describe("a declared length reaches the check as given", () => {
       ["DURATION_NOT_ABOVE_ZERO", "run limit occ_reuse_limit"],
     ]);
     assertBoth(durables(durableNamed("occ_deadline", { deadline: NEGATIVE })), [["DURATION_NOT_ABOVE_ZERO", "workflow occ_deadline version 1"]]);
-    const hooked = durableNamed("occ_hook", { endHooks: [EndHook.task(hookTarget, { deadline: NEGATIVE })] });
+    const hooked = durableNamed("occ_hook", { endHooks: [EndHook.task(hookTarget, { deadlineAfter: NEGATIVE })] });
 
     assertBoth(
       Definitions({

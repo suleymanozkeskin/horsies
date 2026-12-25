@@ -247,7 +247,7 @@ export const bookTravel = defineDurableFunction({
   queue: bookingQueue,
   retention: Retention.days(30),
   published: [bookedSeatPublished],
-  endHooks: [EndHook.task(cleanupTravelEndHook, { deadline: Duration.minutes(5) })],
+  endHooks: [EndHook.task(cleanupTravelEndHook, { deadlineAfter: Duration.minutes(5) })],
   waitsOn: [validateBookingTask, requestAirlineSeat, cancelExtraSeatTask, reserveHotelTask],
 });
 

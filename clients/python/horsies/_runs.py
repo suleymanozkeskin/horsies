@@ -1560,7 +1560,7 @@ class ChildProcessFacts:
     """Snapshot of one child process managed by a worker."""
 
     pid: int
-    mode: ExecutionKind
+    execution: ExecutionKind
     state: Literal['SERVING', 'CLOSING', 'DRAINING', 'KILLED_EXIT_NOT_SEEN']
     occupants: int
     stuck: int
@@ -1970,7 +1970,7 @@ class ChildProcessIncidentEvent:
 
     incident_id: int
     worker: WorkerId
-    execution_mode: ExecutionKind
+    execution: ExecutionKind
     exit_kind: ChildProcessExitKind
     exit_value: int | None
     suspect_count: int

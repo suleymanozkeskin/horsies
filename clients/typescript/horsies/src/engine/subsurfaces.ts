@@ -1932,7 +1932,7 @@ export function createOps(
 
           const childProcesses: ChildProcessFacts[] = s.childProcesses.map((cp) => ({
             pid: cp.pid,
-            mode: cp.mode,
+            execution: cp.mode,
             state: cp.state,
             occupants: cp.occupants,
             stuck: cp.stuckOccupants,

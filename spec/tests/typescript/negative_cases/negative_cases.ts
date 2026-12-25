@@ -104,7 +104,7 @@ export const neg8 = defineDurableFunction({
   execution: "SHARED_ASYNC",
   deadline: null,
   // @ts-expect-error NEG 8: an end hook task takes the RunEndHookInput of its own workflow.
-  endHooks: [EndHook.task(notify, { deadline: Duration.hours(1) })],
+  endHooks: [EndHook.task(notify, { deadlineAfter: Duration.hours(1) })],
 });
 
 export const neg9 = implement(batch, {

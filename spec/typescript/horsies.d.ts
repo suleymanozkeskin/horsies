@@ -1623,7 +1623,7 @@ export type DrainClock = NoDrainClock | DrainClockRunning;
 /** Runtime snapshot of one worker child process. */
 export interface ChildProcessFacts {
   readonly pid: number;
-  readonly mode: ExecutionKind;
+  readonly execution: ExecutionKind;
   readonly state: "SERVING" | "CLOSING" | "DRAINING" | "KILLED_EXIT_NOT_SEEN";
   readonly occupants: number;
   /** The number of occupants that are stuck. */
@@ -1961,7 +1961,7 @@ export interface ChildProcessIncidentEvent {
   readonly kind: "CHILD_PROCESS_INCIDENT_EVENT";
   readonly incidentId: number;
   readonly worker: WorkerId;
-  readonly executionMode: ExecutionKind;
+  readonly execution: ExecutionKind;
   readonly exitKind: ChildProcessExitKind;
   readonly exitValue?: number | undefined;
   readonly suspectCount: number;
@@ -3878,8 +3878,8 @@ export interface EndHook<H> {
   readonly [phantom]?: (input: H) => void;
 }
 export declare const EndHook: {
-  /** Starts a task run when the subject ends. `deadline`: > 0, or absent for none. */
-  task<H>(task: TaskDefinition<H, unknown, unknown>, options?: { readonly deadline?: Duration | undefined }): EndHook<H>;
+  /** Starts a task run when the subject ends. `deadlineAfter`: a length above 0 from that end, or absent for none. */
+  task<H>(task: TaskDefinition<H, unknown, unknown>, options?: { readonly deadlineAfter?: Duration | undefined }): EndHook<H>;
   /** Starts a run of the workflow version that `workflow` names. Its own deadline bounds it. */
   workflow<H>(workflow: DurableFunctionDefinition<H, unknown, unknown> | GraphDefinition<H, unknown>): EndHook<H>;
 };

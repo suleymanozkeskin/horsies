@@ -232,7 +232,7 @@ export const marketplaceDisputeWorkflow = defineDurableFunction({
   queue: disputeQueue,
   retention: Retention.days(365),
   signals: [proofSubmittedSignal],
-  endHooks: [EndHook.task(disputeEndAuditHook, { deadline: Duration.hours(1) })],
+  endHooks: [EndHook.task(disputeEndAuditHook, { deadlineAfter: Duration.hours(1) })],
   waitsOn: [
     holdFundsTask,
     checkEvidenceImageTask,

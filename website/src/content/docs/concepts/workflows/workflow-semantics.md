@@ -427,7 +427,7 @@ async def report_import(
     version=1,
     execution=Execution.SHARED,
     deadline=timedelta(hours=1),
-    end_hooks=(EndHook.task(report_import, deadline=timedelta(minutes=10)),),
+    end_hooks=(EndHook.task(report_import, deadline_after=timedelta(minutes=10)),),
 )
 async def import_file(ctx: AsyncWorkflowContext, input: ImportInput) -> WorkflowResult[int, EmptyFile]:
     if input.file == "":
@@ -435,7 +435,7 @@ async def import_file(ctx: AsyncWorkflowContext, input: ImportInput) -> Workflow
     return Ok(3)
 ```
 
-- `EndHook.task(task, deadline=)` starts a task run. `deadline` is a length above 0. With no `deadline` the run has none. `EndHook.workflow(workflow)` starts a run of a durable function or a graph.
+- `EndHook.task(task, deadline_after=)` starts a task run. `deadline_after` is a length above 0, from the end of the run or the step. With no `deadline_after` the run has no deadline. `EndHook.workflow(workflow)` starts a run of a durable function or a graph.
 - A definition takes 0 to 8 `end_hooks`. One step, child call or node takes up to 8: `ctx.run_step(task, input, end_hooks=[...])`, `g.task(id, task, input, end_hooks=[...])`.
 - The input of the target is `RunEndHookInput[In, T, E]`, with `run`, `input`, `end` and `end_kind`. `In`, `T` and `E` are the input, the output and the declared errors of the definition. `end` is a `Completed`, a declared error or a `NotCompleted`.
 - The input of the target of a step hook is `StepEndHookInput[In, T, E]`. Its `run` is the id of the workflow run, and `step` is the number of the step. `horsies check` refuses a target with another input with `END_HOOK_INPUT_TYPE_MISMATCH`.

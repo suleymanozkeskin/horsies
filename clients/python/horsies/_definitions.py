@@ -1145,20 +1145,20 @@ class EndHook:
     `StepEndHookInput` (`horsies check`: `END_HOOK_INPUT_TYPE_MISMATCH`).
     """
 
-    __slots__ = ('_kind', '_target', '_deadline')
+    __slots__ = ('_kind', '_target', '_deadline_after')
     _kind: str
     _target: AnyTask | AnyWorkflow
-    _deadline: timedelta | None
+    _deadline_after: timedelta | None
 
-    def __init__(self, kind: str, target: AnyTask | AnyWorkflow, deadline: timedelta | None = None) -> None:
+    def __init__(self, kind: str, target: AnyTask | AnyWorkflow, deadline_after: timedelta | None = None) -> None:
         self._kind = kind
         self._target = target
-        self._deadline = deadline
+        self._deadline_after = deadline_after
 
     @staticmethod
-    def task[In, T, E](target: Task[In, T, E], *, deadline: timedelta | None = None) -> EndHook:
-        """`deadline`: none, or a positive length."""
-        return EndHook('TASK', target, deadline)
+    def task[In, T, E](target: Task[In, T, E], *, deadline_after: timedelta | None = None) -> EndHook:
+        """`deadline_after`: none, or a length above 0 from the end of the run or the step."""
+        return EndHook('TASK', target, deadline_after)
 
     @overload
     @staticmethod

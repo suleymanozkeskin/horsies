@@ -36,7 +36,7 @@ import {
 } from "../shared";
 import { chargeCard, emitInvoiceMetrics, postPayment, refundCharge, sendInvoiceEmail } from "../tasks/payments";
 
-const ON_INVOICE_END = EndHook.task(emitInvoiceMetrics, { deadline: Duration.hours(1) });
+const ON_INVOICE_END = EndHook.task(emitInvoiceMetrics, { deadlineAfter: Duration.hours(1) });
 const APPROVAL_THRESHOLD_CENTS = 100_000;
 export const APPROVAL_WINDOW = Duration.hours(24);
 // The customer gets notice this long before the card is charged.

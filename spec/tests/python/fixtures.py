@@ -177,7 +177,7 @@ async def record_payment(tx: AsyncCallerTransaction, input: In) -> DatabaseStepR
     deadline=timedelta(days=7),
     signals=(Approval, Ping),
     published=(PROGRESS,),
-    end_hooks=(EndHook.task(on_order_end, deadline=timedelta(hours=1)),),
+    end_hooks=(EndHook.task(on_order_end, deadline_after=timedelta(hours=1)),),
     patches=(PATCH,),
     max_steps_per_segment=500,
 )

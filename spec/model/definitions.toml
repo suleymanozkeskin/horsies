@@ -135,7 +135,7 @@ inputs = [{ name = "name", type = "text" }]
 
 [definition.end_hook]
 capability = ["DEF-27", "DEF-28", "DEF-29", "DEF-30"]
-forms = ["EndHook.task(task, deadline=none)", "EndHook.workflow(durable function or graph)"]
+forms = ["EndHook.task(task, deadline_after=none)", "EndHook.workflow(durable function or graph)"]
 inputs_of_target = ["RunEndHookInput[In, T, E]", "StepEndHookInput[In, T, E]"]
 
 [definition.schedule]

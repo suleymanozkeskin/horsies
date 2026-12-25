@@ -794,7 +794,7 @@ pub async fn wait_child_modes(
                 let known: BTreeMap<u32, horsies::ExecutionKind> = facts
                     .child_processes
                     .iter()
-                    .map(|child| (child.pid, child.mode))
+                    .map(|child| (child.pid, child.execution))
                     .collect();
                 let all_match = pids.iter().all(|pid| known.get(pid).copied() == Some(mode));
                 return all_match.then_some(());

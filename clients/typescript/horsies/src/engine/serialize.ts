@@ -461,7 +461,7 @@ function serializeHookTarget(hook: EndHookInternal<unknown>): unknown {
     return {
       kind: "TASK",
       task_name: hook._taskName,
-      deadline_us: hook._deadline !== undefined ? declaredMicros(hook._deadline, "endHooks.deadline") : null,
+      deadline_us: hook._deadlineAfter !== undefined ? declaredMicros(hook._deadlineAfter, "endHooks.deadlineAfter") : null,
     };
   }
 

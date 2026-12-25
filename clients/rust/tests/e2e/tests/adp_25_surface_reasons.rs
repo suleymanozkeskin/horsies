@@ -1100,7 +1100,7 @@ async fn surface_02_child_drain_clock_reads_running_while_a_thread_occupant_is_s
     );
     assert!(
         matches!(
-            child.mode,
+            child.execution,
             ExecutionKind::Isolated | ExecutionKind::SharedAsync | ExecutionKind::SharedThread
         ),
         "{child:?}"

@@ -404,7 +404,7 @@ def program() -> Program:
         version=1,
         execution=execution,
         deadline=WORKFLOW_DEADLINE,
-        end_hooks=(horsies.EndHook.task(hook_task, deadline=HOOK_DEADLINE),),
+        end_hooks=(horsies.EndHook.task(hook_task, deadline_after=HOOK_DEADLINE),),
     )
     async def end_hook_flow(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
         _ = ctx

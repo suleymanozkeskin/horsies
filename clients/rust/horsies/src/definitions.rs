@@ -1985,15 +1985,16 @@ pub struct EndHook<I> {
 }
 
 impl<I> EndHook<I> {
-    /// A task end hook. `deadline`: `Some(d)` (above 0, no maximum) or `None` (no deadline).
+    /// A task end hook. `deadline_after`: `Some(d)`, a length above 0 (no maximum) from the end of the run or the
+    /// step, or `None` (no deadline).
     pub fn task<T, E>(
         target: DefinitionRef<TaskRunRef<I, T, E>>,
-        deadline: Option<Duration>,
+        deadline_after: Option<Duration>,
     ) -> EndHook<I> {
         EndHook {
             data: EndHookTargetData::Task {
                 name: target.name(),
-                deadline,
+                deadline: deadline_after,
             },
             input: PhantomData,
         }

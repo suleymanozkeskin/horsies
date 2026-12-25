@@ -98,9 +98,9 @@ rs = "END_REQUEST.arrival()"
 ts = "END_REQUEST.arrival()"
 
 [row.DEF-27]
-py = "EndHook.task(task, deadline=None)"
-rs = "EndHook::task(T::definition(), deadline)"
-ts = "EndHook.task(task, { deadline? })"
+py = "EndHook.task(task, deadline_after=None)"
+rs = "EndHook::task(T::definition(), deadline_after)"
+ts = "EndHook.task(task, { deadlineAfter? })"
 
 [row.DEF-28]
 py = "EndHook.workflow(durable_function | graph) (no deadline)"

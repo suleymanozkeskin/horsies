@@ -1043,7 +1043,7 @@ pub async fn queues_limits_feed(
                     horsies::FeedEvent::ChildProcessIncident {
                         incident_id,
                         worker,
-                        execution_mode,
+                        execution,
                         exit_kind,
                         exit_value,
                         suspect_count,

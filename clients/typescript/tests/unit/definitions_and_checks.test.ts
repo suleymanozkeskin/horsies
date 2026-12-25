@@ -218,7 +218,7 @@ describe("definition constructors and SchedulePattern.fireTimes", () => {
       retention: Retention.days(7),
     });
 
-    assert.ok(Object.isFrozen(EndHook.task(hookTarget, { deadline: Duration.minutes(1) })));
+    assert.ok(Object.isFrozen(EndHook.task(hookTarget, { deadlineAfter: Duration.minutes(1) })));
     assert.ok(Object.isFrozen(EndHook.workflow(hookWfTarget)));
   });
 

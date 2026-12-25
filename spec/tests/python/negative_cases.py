@@ -539,7 +539,7 @@ async def bounds(ctx: AsyncWorkflowContext, app: AsyncHorsies, data: In) -> None
     print(ctx.new_segment(batch, data))  # pyright: ignore[reportArgumentType]  # NEG P27: a graph has no segments
     print(horsies.Schedule("s", pay, Out(id="x"), pattern=horsies.SchedulePattern.hourly(minute=0), timezone=UTC, catch_up=1))  # pyright: ignore[reportArgumentType, reportCallIssue]  # NEG P28: a schedule input of another type
     print(horsies.Schedule("s", order, data, pattern=horsies.SchedulePattern.hourly(minute=0), timezone=UTC, catch_up=1, priority=1))  # pyright: ignore[reportArgumentType]  # NEG P29: a workflow schedule takes no priority
-    print(EndHook.workflow(order, deadline=timedelta(hours=1)))  # pyright: ignore[reportCallIssue, reportUnknownArgumentType]  # NEG P30: a workflow end hook takes no deadline
+    print(EndHook.workflow(order, deadline_after=timedelta(hours=1)))  # pyright: ignore[reportCallIssue, reportUnknownArgumentType]  # NEG P30: a workflow end hook takes no deadline
     ignore(await app.start_batch(order, [StartItem(data, deadline=Deadline.first_attempt(timedelta(hours=1)))]))  # pyright: ignore[reportArgumentType]  # NEG P31: a start item takes no task Deadline
     print(StartItem(data, queue=QUEUE))  # pyright: ignore[reportCallIssue, reportUnknownArgumentType]  # NEG P32: a start item has no queue
     ignore(await app.start_batch(order, [SendItem(data)]))  # pyright: ignore[reportArgumentType, reportCallIssue, reportUnknownArgumentType]  # NEG P33: start_batch takes StartItem

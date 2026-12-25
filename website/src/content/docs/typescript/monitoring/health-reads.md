@@ -267,7 +267,7 @@ The report has `workers` and `checks`. A worker is `WORKER_FACTS` (a snapshot) o
 | `memoryBytes`, `childrenMemoryBytes`, `cpuMillicores`, `childrenCpuMillicores` | The memory and the CPU use of the worker process and of its children. Each can be absent. |
 | `queues` | The queues that the worker claims from. |
 | `tasksWithoutBody`, `tasksWithoutBodyCount` | Tasks that the worker released because it holds no body for them, and their count. |
-| `childProcesses`, `childProcessCount` | One entry per child process: `pid`, `mode`, `state` (`SERVING`, `CLOSING`, `DRAINING` or `KILLED_EXIT_NOT_SEEN`), `occupants`, `stuck`, `drain`. `drain` is `NO_DRAIN_CLOCK` or `RUNNING` with `startedAt` and `deadline`: the time at which the worker kills the draining child at the latest. |
+| `childProcesses`, `childProcessCount` | One entry per child process: `pid`, `execution`, `state` (`SERVING`, `CLOSING`, `DRAINING` or `KILLED_EXIT_NOT_SEEN`), `occupants`, `stuck`, `drain`. `drain` is `NO_DRAIN_CLOCK` or `RUNNING` with `startedAt` and `deadline`: the time at which the worker kills the draining child at the latest. |
 
 The lists `tasksWithoutBody` and `childProcesses` hold up to 64 items each. The count fields hold the full number.
 

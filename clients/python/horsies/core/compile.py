@@ -148,7 +148,7 @@ def _hook_target_dict(hook: EndHook) -> BridgeDict:
         return {
             'kind': 'TASK',
             'task_name': hook._target.name,
-            'deadline_us': None if hook._deadline is None else td_us(hook._deadline),
+            'deadline_us': None if hook._deadline_after is None else td_us(hook._deadline_after),
         }
     return {
         'kind': 'WORKFLOW_VERSION',

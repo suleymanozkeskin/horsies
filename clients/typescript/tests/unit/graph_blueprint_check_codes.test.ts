@@ -230,7 +230,7 @@ describe("check answers for a number that the blueprint cannot hold", () => {
 
     const hookCodes = (deadline: Duration): readonly string[] =>
       codesOf("ccc_node_hook", (g) => {
-        const endHooks = [EndHook.task(hookTask, { deadline })];
+        const endHooks = [EndHook.task(hookTask, { deadlineAfter: deadline })];
         const a = g.task("a", stepTask, { id: "a", upstream: undefined }, { endHooks });
 
         return g.end({ output: a, completesWhen: AllOf([a]) });

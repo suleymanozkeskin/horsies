@@ -105,10 +105,10 @@ def _encode_hooks(hooks: Sequence[EndHook]) -> list[BridgeDict]:
     for hook in hooks:
         match hook._kind:
             case 'TASK':
-                if hook._deadline is None:
+                if hook._deadline_after is None:
                     dl: str | dict[str, dict[str, int]] = 'NO_DEADLINE'
                 else:
-                    us = _timedelta_to_micros(hook._deadline)
+                    us = _timedelta_to_micros(hook._deadline_after)
                     dl = {'AFTER_END': {'micros': max(0, us)}}
                 out.append({'TASK': {'task_name': hook._target.name, 'deadline': dl}})
             case 'WORKFLOW_VERSION':

@@ -49,7 +49,7 @@ pub(crate) fn feed_event_of(event: &FeedEventNotice) -> FeedEvent {
         } => FeedEvent::ChildProcessIncident {
             incident_id: *incident_id,
             worker: WorkerId::of_core(WorkerIdText(*worker_id)),
-            execution_mode: match execution_mode {
+            execution: match execution_mode {
                 IncidentModeNotice::SharedAsync => ExecutionKind::SharedAsync,
                 IncidentModeNotice::SharedThread => ExecutionKind::SharedThread,
             },

@@ -1141,7 +1141,7 @@ fn worker_entry_of(entry: horsies_core::operations::ops::WorkerEntry) -> WorkerE
                     .into_iter()
                     .map(|child| ChildProcessFacts {
                         pid: crate::link::narrowed::<_, u32>("health", child.pid),
-                        mode: execution_kind_of_mode(child.mode),
+                        execution: execution_kind_of_mode(child.mode),
                         state: child_state_of(child.state),
                         occupants: crate::link::narrowed::<_, u32>("health", child.occupants),
                         stuck: crate::link::narrowed::<_, u32>("health", child.stuck_occupants),

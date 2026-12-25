@@ -545,7 +545,7 @@ export function encodeEndHooks(hooks: readonly unknown[] | undefined): readonly 
     const h = hook as unknown as {
       readonly _kind: "TASK" | "WORKFLOW";
       readonly _taskName?: string;
-      readonly _deadline?: Duration;
+      readonly _deadlineAfter?: Duration;
       readonly _workflowName?: string;
       readonly _workflowVersion?: number;
     };
@@ -559,8 +559,8 @@ export function encodeEndHooks(hooks: readonly unknown[] | undefined): readonly 
         TASK: {
           task_name: h._taskName,
           deadline:
-            h._deadline !== undefined
-              ? { AFTER_END: { micros: encodeDeadlineMicros(h._deadline, "endHooks.deadline") } }
+            h._deadlineAfter !== undefined
+              ? { AFTER_END: { micros: encodeDeadlineMicros(h._deadlineAfter, "endHooks.deadlineAfter") } }
               : "NO_DEADLINE",
         },
       };

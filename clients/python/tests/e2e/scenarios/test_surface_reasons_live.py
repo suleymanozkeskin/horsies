@@ -612,7 +612,7 @@ async def test_surface_02_child_drain_clock_reads_running_while_a_thread_occupan
         )
         # guarantee: O6
         assert child.occupants >= 1 and child.stuck >= 1, f'occupants of the draining child: {child}'
-        assert isinstance(child.mode, horsies.ExecutionKind), child
+        assert isinstance(child.execution, horsies.ExecutionKind), child
         assert clock.started_at <= clock.deadline, clock
         assert clock.deadline - clock.started_at == timedelta(seconds=DRAIN_DEADLINE_SECONDS), clock
         assert child.pid > 0, child

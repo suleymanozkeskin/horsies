@@ -207,7 +207,7 @@ async fn adp_08_the_snapshot_shows_each_child_process_with_its_occupants() {
         let mut found: Vec<u32> = facts
             .child_processes
             .iter()
-            .filter(|child| child.mode == mode)
+            .filter(|child| child.execution == mode)
             .map(|child| child.occupants)
             .collect();
         found.sort_unstable();
@@ -294,7 +294,7 @@ async fn adp_08_the_snapshot_shows_a_draining_child_with_its_stuck_run_and_its_d
         .collect();
     // guarantee: O6
     assert_eq!(
-        draining.iter().map(|child| child.mode).collect::<Vec<_>>(),
+        draining.iter().map(|child| child.execution).collect::<Vec<_>>(),
         vec![ExecutionKind::SharedThread],
         "{facts:?}"
     );

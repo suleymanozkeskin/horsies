@@ -56,7 +56,7 @@ from billing.tasks.payments import (
     send_invoice_email,
 )
 
-ON_INVOICE_END = EndHook.task(emit_invoice_metrics, deadline=timedelta(hours=1))
+ON_INVOICE_END = EndHook.task(emit_invoice_metrics, deadline_after=timedelta(hours=1))
 APPROVAL_THRESHOLD_CENTS = 100_000
 APPROVAL_WINDOW = timedelta(hours=24)
 # The customer gets notice this long before the card is charged.

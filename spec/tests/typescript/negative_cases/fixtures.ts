@@ -127,7 +127,7 @@ export const order = defineDurableFunction({
   retention: Retention.days(90),
   signals: [Approval, Ping],
   published: [STAGE],
-  endHooks: [EndHook.task(onOrderEnd, { deadline: Duration.hours(1) })],
+  endHooks: [EndHook.task(onOrderEnd, { deadlineAfter: Duration.hours(1) })],
   runLimit: PER_TENANT_WAIT,
 });
 
