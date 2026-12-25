@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 
 use tokio_util::sync::CancellationToken;
 
+use super::app_databases::RelayWithoutListen;
 use super::wake::APP_DATABASE_START_WAIT;
 use super::worker_pass_tests::{
     commit_outbox_call, commit_outbox_call_into, orders, outbox_answer, outbox_ids, relay_world_on,
@@ -283,7 +284,7 @@ async fn an_app_database_that_cannot_be_reached_starts_its_relay_without_its_lis
         let relays = start_relays(&declared, app_db.url())
             .await
             .expect("an app database that does not answer stops no start");
-        assert_eq!(relays.without_listen(), expected);
+        assert_eq!(names_of(relays.without_listen()), expected);
         relays.close();
     }
     app_db.drop().await;
@@ -339,12 +340,7 @@ async fn app_databases_that_never_answer_hold_the_start_for_one_bound_and_no_oth
         .await
         .expect("a silent app database stops no start");
     let waited = started.elapsed();
-    let names: Vec<String> = relays
-        .without_listen()
-        .into_iter()
-        .map(|relay| relay.database.as_str().to_owned())
-        .collect();
-    assert_eq!(names, ["billing", "stock"]);
+    assert_eq!(names_of(relays.without_listen()), ["billing", "stock"]);
     assert!(
         waited >= APP_DATABASE_START_WAIT && waited < APP_DATABASE_START_WAIT * 2,
         "the start waited {waited:?}; one bound is {APP_DATABASE_START_WAIT:?}"
@@ -437,6 +433,14 @@ async fn a_relay_that_loses_its_listen_is_named_until_it_listens_again() {
     .await;
     assert!(outbox_ids(&world).await.is_empty());
     world.teardown().await;
+}
+
+/// The names of `databases`, in their order.
+fn names_of(databases: Vec<RelayWithoutListen>) -> Vec<String> {
+    databases
+        .into_iter()
+        .map(|relay| relay.database.as_str().to_owned())
+        .collect()
 }
 
 /// The names of the app databases without a LISTEN that the worker reports.
