@@ -4,8 +4,8 @@
 //! one. Here the worker under test reaches the database through a TCP forwarder of the scenario, and the scenario cuts
 //! the forwarder.
 //!
-//! The forwarder can also watch for one commit of the worker, and begin the outage with the answer to it: the
-//! transaction is committed, and the worker cannot know it.
+//! The forwarder can also watch for one call of a SQL function that the worker sends alone, and begin the outage with
+//! the answer to it: the call is committed, and the worker cannot know it.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,11 +32,11 @@ const CONNECTIONS: u32 = 4096;
 
 /// The most bytes that one read forwards. It changes no result: a longer message takes more reads.
 const READ_BYTES: usize = 65_536;
-/// The message of a worker that commits a transaction: a simple query of the PostgreSQL protocol (type, length, text),
-/// as `run_command` of `core/src/db/statement.rs` sends it.
-const COMMIT_QUERY: &[u8] = b"Q\x00\x00\x00\x0bCOMMIT\x00";
-/// The message of PostgreSQL that the transaction is committed. The commit of a failed transaction gets `ROLLBACK`.
-const COMMIT_ANSWER: &[u8] = b"C\x00\x00\x00\x0bCOMMIT\x00";
+/// The message of PostgreSQL that a call which gives one row is complete (type, length, text). It is not committed yet.
+const CALL_COMPLETE: &[u8] = b"C\x00\x00\x00\x0dSELECT 1\x00";
+/// The next message of PostgreSQL after a statement that was sent alone: its transaction is committed, and none is
+/// open. After a statement inside a transaction the last byte is `T`.
+const READY_WITH_NO_TRANSACTION: &[u8] = b"Z\x00\x00\x00\x05I";
 
 /// What the worker gets of the answer to a watched commit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,7 +46,7 @@ pub enum CommitAnswer {
     Lost,
 }
 
-/// The next commit of the worker after a call of one SQL function.
+/// The next call of one SQL function that the worker sends alone, so that the call commits by itself.
 #[derive(Debug, Clone)]
 pub struct WatchedCommit {
     function: String,
@@ -65,7 +65,7 @@ impl WatchedCommit {
         wait_until(
             async || self.is_answered().then_some(()),
             bound,
-            &format!("a commit of the worker after its call of {}", self.function),
+            &format!("the committed call of {} by the worker", self.function),
         )
         .await;
     }
@@ -201,29 +201,25 @@ async fn forward(
         .unwrap_or_else(PoisonError::into_inner)
         .clone()
         .filter(|commit| !commit.is_answered());
-    let committing = AtomicBool::new(false);
+    let called = AtomicBool::new(false);
     let (worker_read, worker_write) = from_worker.into_split();
     let (database_read, database_write) = to_database.into_split();
     tokio::select! {
-        () = forward_requests(worker_read, database_write, watching.as_ref(), &committing) => {}
-        () = forward_answers(database_read, worker_write, watching.as_ref(), &committing, &link) => {}
+        () = forward_requests(worker_read, database_write, watching.as_ref(), &called) => {}
+        () = forward_answers(database_read, worker_write, watching.as_ref(), &called, &link) => {}
         () = until_cut(&mut state) => {}
     }
 }
 
-/// Forward every byte of the worker. `committing` turns true once the worker sent the call of the watched function and
-/// then a commit.
+/// Forward every byte of the worker. `called` turns true once the worker sent the call of the watched function.
 async fn forward_requests(
     mut from_worker: OwnedReadHalf,
     mut to_database: OwnedWriteHalf,
     watching: Option<&WatchedCommit>,
-    committing: &AtomicBool,
+    called: &AtomicBool,
 ) {
     let mut texts = watching.map(|commit| {
-        TextsInOrder::new(vec![
-            format!("horsies.{}(", commit.function).into_bytes(),
-            COMMIT_QUERY.to_vec(),
-        ])
+        TextsInOrder::new(vec![format!("horsies.{}(", commit.function).into_bytes()])
     });
     let mut piece = vec![0_u8; READ_BYTES];
     loop {
@@ -234,7 +230,7 @@ async fn forward_requests(
         if let Some(texts) = &mut texts
             && texts.all_found_with(&piece[..read])
         {
-            committing.store(true, Ordering::SeqCst);
+            called.store(true, Ordering::SeqCst);
         }
         if to_database.write_all(&piece[..read]).await.is_err() {
             return;
@@ -247,10 +243,13 @@ async fn forward_answers(
     mut from_database: OwnedReadHalf,
     mut to_worker: OwnedWriteHalf,
     watching: Option<&WatchedCommit>,
-    committing: &AtomicBool,
+    called: &AtomicBool,
     link: &watch::Sender<Link>,
 ) {
-    let mut answer = TextsInOrder::new(vec![COMMIT_ANSWER.to_vec()]);
+    let mut answer = TextsInOrder::new(vec![
+        CALL_COMPLETE.to_vec(),
+        READY_WITH_NO_TRANSACTION.to_vec(),
+    ]);
     let mut piece = vec![0_u8; READ_BYTES];
     loop {
         let read = match from_database.read(&mut piece).await {
@@ -258,7 +257,7 @@ async fn forward_answers(
             Ok(read) => read,
         };
         if let Some(commit) = watching
-            && committing.load(Ordering::SeqCst)
+            && called.load(Ordering::SeqCst)
             && answer.all_found_with(&piece[..read])
         {
             match commit.answer {
