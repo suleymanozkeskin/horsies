@@ -227,7 +227,12 @@ fn decode_result_envelope(task: &ClaimedTask, text: &str, policy: &PayloadPolicy
         }
         Ok(TaskResultText::Err(err)) => {
             let error_code = err.error_code.to_string();
-            let retry_delay = compute_retry_delay(task, Some(&error_code));
+            // A value over a size bound is not tried again, whether the core
+            // or a client finds it.
+            let retry_delay = match error_code == BuiltInCode::ResultTooLarge.as_str() {
+                true => None,
+                false => compute_retry_delay(task, Some(&error_code)),
+            };
             let error_data = err.data.as_ref().and_then(|v| serde_json::to_vec(v).ok());
             ReadEnd::Failed {
                 seat_end: SeatEndCode::BodyEnded,

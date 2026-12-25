@@ -411,11 +411,22 @@ export interface NativeHostCallbacks {
  * applies. `ALREADY_STOPPED`: its timeout, a cancel or a lost claim, so the core drops what the body returned. */
 export type NativeEndPathAnswer = "ENTERED" | "ALREADY_STOPPED";
 
+/** What ended the wait for a stop request of an attempt: a stop request, or the end of the body. */
+export type NativeStopWaitEnd = "STOP_REQUESTED" | "BODY_ENDED";
+
 export interface NativeCoreAttempt {
   metadata(): NativeEnvelope<NativeAttemptMeta>;
   stopRequest(): NativeEnvelope<NativeStopRequested | null>;
+  /** Settles when a stop request reaches the attempt, or when `endStopWait` says that the body ended. Called at most
+   * once. */
+  waitStopRequest(): Promise<NativeEnvelope<NativeStopWaitEnd>>;
+  /** The body ended: `waitStopRequest` settles with `BODY_ENDED`. */
+  endStopWait(): NativeEnvelope<undefined>;
   /** The body returned a value or an error. The answer comes later in a seat worker, which asks its main thread. */
   enterEndPath(): NativeEnvelope<NativeEndPathAnswer> | Promise<NativeEnvelope<NativeEndPathAnswer>>;
+  /** One piece of the encode of the result is done, after `enterEndPath` answered `ENTERED`. A run that shows no progress
+   * after its return is ended. */
+  endPathStep(): NativeEnvelope<undefined>;
   runWire(meta: Uint8Array, values: Uint8Array): Promise<NativeEnvelope<NativeWireReply>>;
 }
 

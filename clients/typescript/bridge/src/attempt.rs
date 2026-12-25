@@ -1,6 +1,8 @@
 //! `CoreAttempt`: N-API wrapper around `horsies_core::client::AttemptHandle`
 //! plus attempt facts and live stop-request state.
 
+use std::sync::Arc;
+
 use horsies_core::client::{AttemptHandle, ClientFamily, HeldFence};
 use horsies_core::host::{
     run_cancel_signal, run_stop_request, AttemptOrigin, AttemptPlace, CancelCause, EndPathEntry,
@@ -13,6 +15,7 @@ use napi::bindgen_prelude::{BigInt, Object, Uint8Array};
 use napi::Env;
 use napi_derive::napi;
 use serde_json::json;
+use tokio::sync::Notify;
 
 use crate::call::guard::{sync_call, CallKind};
 use crate::call::operation::spawn_operation;
@@ -79,6 +82,16 @@ pub enum EndPathAnswer {
     AlreadyStopped,
 }
 
+/// What ended the wait for a stop request of an attempt.
+#[napi(string_enum = "UPPER_SNAKE")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopWaitEnd {
+    /// A stop request reached the attempt.
+    StopRequested,
+    /// The body ended, and no stop request had reached it.
+    BodyEnded,
+}
+
 /// Attempt handle passed to a TypeScript task body or TestRuntime stand-in.
 #[napi]
 pub struct CoreAttempt {
@@ -90,6 +103,9 @@ pub struct CoreAttempt {
     /// The latch of the end path of the run; none for a stand-in of the test
     /// runtime.
     end_path: Option<EndPathLatch>,
+    /// Told once when the body ended: it ends the wait for a stop request,
+    /// which JavaScript cannot cancel.
+    body_ended: Arc<Notify>,
 }
 
 impl CoreAttempt {
@@ -143,6 +159,7 @@ impl CoreAttempt {
             meta,
             cancel_signal,
             end_path,
+            body_ended: Arc::default(),
         }
     }
 
@@ -169,6 +186,7 @@ impl CoreAttempt {
             meta,
             cancel_signal: run_cancel_signal().ok(),
             end_path: None,
+            body_ended: Arc::default(),
         }
     }
 
@@ -269,6 +287,32 @@ impl CoreAttempt {
         })
     }
 
+    /// Wait until a stop request reaches the attempt, or until
+    /// [`Self::end_stop_wait`] says that the body ended. The attempt of a
+    /// stand-in that no stop reaches waits for the second only. The package
+    /// calls it at most once for an attempt.
+    #[napi(ts_return_type = "Promise<NativeEnvelope<StopWaitEnd>>")]
+    pub fn wait_stop_request<'env>(&self, env: &'env Env) -> napi::Result<Object<'env>> {
+        let signal = self.cancel_signal.clone();
+        let body_ended = Arc::clone(&self.body_ended);
+        spawn_operation(
+            env,
+            "CoreAttempt.wait_stop_request",
+            CallKind::Read,
+            move |_core| async move { stop_wait_end(signal, &body_ended).await },
+        )
+    }
+
+    /// The body ended: a wait for a stop request ends with `BODY_ENDED`.
+    #[napi(ts_return_type = "NativeEnvelope<undefined>")]
+    pub fn end_stop_wait(&self) -> Envelope<()> {
+        sync_call("CoreAttempt.end_stop_wait", || {
+            // The permit stays when the wait has not begun on its thread yet.
+            self.body_ended.notify_one();
+            Envelope::Value(())
+        })
+    }
+
     /// The body returned a value or an error: ask the core what came first,
     /// the return or a stop of the attempt. The return fixes the end of the
     /// attempt, so call this before the encode of the result: the timeout
@@ -284,6 +328,20 @@ impl CoreAttempt {
                 Some(EndPathEntry::Latched) | None => EndPathAnswer::Entered,
                 Some(EndPathEntry::AlreadyStopped { cause: _ }) => EndPathAnswer::AlreadyStopped,
             })
+        })
+    }
+
+    /// Count one piece of the end path, the encode of the result, which
+    /// `enter_end_path` let run. The parent sees the count grow, so a run
+    /// whose encode takes long keeps its seat. A stop of the run changes
+    /// nothing here: the core drops what the encode gives. A stand-in of a
+    /// queued task has no run, and nothing is counted.
+    #[napi(ts_return_type = "NativeEnvelope<undefined>")]
+    pub fn end_path_step(&self) -> Envelope<()> {
+        const ONE_PIECE: u64 = 1;
+        sync_call("CoreAttempt.end_path_step", || {
+            let _stop_or_no_run = self.end_path.as_ref().map(|latch| latch.step(ONE_PIECE));
+            Envelope::Value(())
         })
     }
 
@@ -305,6 +363,22 @@ impl CoreAttempt {
                 NativeWireReply::from(reply)
             },
         )
+    }
+}
+
+/// The end of the wait for a stop of `signal`: the stop, or the end of the
+/// body that `body_ended` tells. A stop that came before wins.
+async fn stop_wait_end(signal: Option<RunCancelSignal>, body_ended: &Notify) -> StopWaitEnd {
+    let stopped = async {
+        match signal {
+            Some(signal) => signal.cancelled().await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::select! {
+        biased;
+        () = stopped => StopWaitEnd::StopRequested,
+        () = body_ended.notified() => StopWaitEnd::BodyEnded,
     }
 }
 
@@ -402,6 +476,18 @@ mod tests {
             requested_at: chrono::Utc.timestamp_micros(456).single().expect("a time"),
         };
         assert_eq!(stop_request_of(&request), Some(("OPERATOR", 456)));
+    }
+
+    /// The wait of an attempt that no stop reaches ends with its body, also
+    /// when the body ended before the wait began.
+    #[tokio::test]
+    async fn the_wait_for_a_stop_request_ends_with_the_body() {
+        let body_ended = Notify::new();
+        body_ended.notify_one();
+        assert_eq!(
+            stop_wait_end(None, &body_ended).await,
+            StopWaitEnd::BodyEnded
+        );
     }
 
     #[test]

@@ -37,6 +37,7 @@ from horsies._other_members import OtherMembers
 from horsies._reasons import CallName, HorsiesDefect, InvalidCall
 from horsies._outcomes import NoStopRequest, StopRequested
 from horsies._runs import CancelScope, RunningSteps, StopCause, TaskRunId, TaskRunRef, WorkerId, RanOnTestRuntime, WorkflowRunId, workflow_form_of
+from horsies.core.codec_failures import AboveStoredMaximum
 from horsies.core.declared_members import encode_as_declared
 from horsies.core.durable import (
     LENGTH_MICROSECONDS_MAXIMUM,
@@ -100,7 +101,11 @@ def _parse_stop_request(core_attempt: _core.CoreAttempt) -> StopRequested | NoSt
     request = core_attempt.stop_request()
     if request is None:
         return NoStopRequest()
-    raw_cause, micros = request
+    return _stop_requested_of(*request)
+
+
+def _stop_requested_of(raw_cause: str, micros: int) -> StopRequested:
+    """The stop request that the core names with its cause and its time in microseconds."""
     match raw_cause:
         case 'DEADLINE':
             cause = StopCause.TIMEOUT_PASSED
@@ -369,6 +374,7 @@ if self._root_origin is None:
 return self._root_origin
 '''
 BODIES[(_ATT, 'stop_request')] = 'return _parse_stop_request(self._core)'
+BODIES[(_ATT, 'wait_stop_request')] = 'return _stop_requested_of(*await self._core.wait_stop_request_async())'
 BODIES[(_ATT, 'publish')] = '''\
 retention_class = _attempt_retention_class(self._core, 'attempt.publish')
 built = build_attempt_publish_call(self._run._uuid, retention_class, published, value)
@@ -772,7 +778,7 @@ except (Exception, KeyboardInterrupt, SystemExit) as exc:
     )
     raise
 encoded = encode_as_declared(val, ret_tp)
-if isinstance(encoded, Err):
+if isinstance(encoded, Err) and not isinstance(encoded.error, AboveStoredMaximum):
     f_meta, f_values = wc.encode_ctx_record_finish(
         wc.CtxRecordFinishReq(
             slot=slot,
@@ -783,9 +789,13 @@ if isinstance(encoded, Err):
         f_meta, f_values, wc.decode_ctx_record_finish_answer, call=CallName.START, invalid_as=Err
     )
     raise HorsiesDefect('ctx.record', f'the computed value cannot be encoded: {encoded.error.message}')
-raw = encoded.value
 f_meta, f_values = wc.encode_ctx_record_finish(
-    wc.CtxRecordFinishReq(slot=slot, computed=wc.CtxRecordFinishReqComputedValue(value=raw))
+    wc.CtxRecordFinishReq(
+        slot=slot,
+        computed=wc.CtxRecordFinishReqComputedAboveStoredMaximum()
+        if isinstance(encoded, Err)
+        else wc.CtxRecordFinishReqComputedValue(value=encoded.value),
+    )
 )
 fin = cast(
     'wc.CtxRecordFinishAns | Err[InvalidCall[RecordedValueInvalid]]',

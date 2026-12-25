@@ -2,7 +2,7 @@
 // and wire refusal-record decoding into the closed 60-member v9 `Refusal` union.
 
 import { HorsiesDefect } from "../defect.ts";
-import { BuiltInCode, PROCESS_LOSS_CODES as CORE_PROCESS_LOSS_CODES, TIMEOUT_CODES as CORE_TIMEOUT_CODES } from "../_catalog/catalog.ts";
+import { type BuiltInCode, PROCESS_LOSS_CODES as CORE_PROCESS_LOSS_CODES, TIMEOUT_CODES as CORE_TIMEOUT_CODES } from "../_catalog/catalog.ts";
 import { decodeRefusalRecord } from "../_catalog/wire_common.ts";
 import type { DomainRefusalRecord, RefusalRecord, WireJson, WireJsonObject } from "../_catalog/wire_common.ts";
 import { makeErr, makeOk } from "../api/outcomes.ts";
@@ -54,7 +54,10 @@ function valueUnreadableCodeOf(failure: SchemaFailure): ValueUnreadableCode {
     case "BYTES_NOT_JSON":
     case "HOOK_INPUT_MALFORMED":
     case "ERROR_DATA_NOT_STORED":
+    case "VALUE_TOO_LARGE":
       return "RUN_VALUE_UNREADABLE";
+    case "TEXT_ABOVE_LIMIT":
+      throw new HorsiesDefect("the read of a stored value", `a read has no text limit: ${failure.message}`);
   }
 }
 
@@ -131,9 +134,20 @@ export function err<E>(error: E): Err<E> {
   return makeErr(error, undefined, "err");
 }
 
-/** The codes of `set` that a retry policy can name. No retry takes `UNHANDLED_MAYBE_OUTCOME`. */
+/** The codes that no retry policy can name. The type makes the list complete. */
+const CODES_OF_NO_POLICY: Readonly<Record<Exclude<BuiltInCode, RetryableBuiltInCode>, true>> = {
+  UNHANDLED_MAYBE_OUTCOME: true,
+  STORED_INPUT_UNREADABLE: true,
+  TASK_RUN_RECORD_UNREADABLE: true,
+  STEP_INPUT_REFUSED: true,
+  RUN_LIMIT_FULL: true,
+  CHILD_DEPTH_LIMIT_REACHED: true,
+  SIGNAL_WAIT_TIMED_OUT: true,
+};
+
+/** The codes of `set` that a retry policy can name. */
 function retryableCodes(set: readonly BuiltInCode[]): readonly RetryableBuiltInCode[] {
-  return Object.freeze(set.filter((code): code is RetryableBuiltInCode => code !== BuiltInCode.UNHANDLED_MAYBE_OUTCOME));
+  return Object.freeze(set.filter((code): code is RetryableBuiltInCode => !Object.hasOwn(CODES_OF_NO_POLICY, code)));
 }
 
 /** The process-loss codes of the core catalog. */

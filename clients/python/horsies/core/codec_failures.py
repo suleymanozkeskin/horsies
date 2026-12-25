@@ -132,6 +132,18 @@ class NestingTooDeep(_FailureOfTheWhole):
 
 @final
 @dataclass(frozen=True, slots=True)
+class TextAboveLimit(_FailureOfTheWhole):
+    """The JSON text of a value is above the limit that its walk got. Only a walk with a limit gives it."""
+
+    limit: int
+
+    @property
+    def problem(self) -> str:
+        return f'the JSON text of the value is above the limit of {self.limit} bytes'
+
+
+@final
+@dataclass(frozen=True, slots=True)
 class ObjectKeyNotText(_FailureOfAPart):
     """A mapping has a key that is not text."""
 
@@ -168,6 +180,19 @@ class CoreRefusedValue(_FailureOfAPart):
 
 @final
 @dataclass(frozen=True, slots=True)
+class AboveStoredMaximum(_FailureOfTheWhole):
+    """The JSON of the value is above the size that the core stores. The encoder stops at the bound, so the size of the
+    value is not known."""
+
+    limit_bytes: int
+
+    @property
+    def problem(self) -> str:
+        return f'the JSON of the value is above {self.limit_bytes} bytes, the most that horsies stores'
+
+
+@final
+@dataclass(frozen=True, slots=True)
 class MemberNotInType:
     """A record has a member that its type does not name (an attribute set after construction, or an extra member of a
     model that allows them). `path` is the place of the member from the encoded root, for example `order.line[entry 3]`:
@@ -194,9 +219,11 @@ type EncodeFailure = (
     | DatetimeNotTimezoneAware
     | DatetimeOutsideUtcYears
     | NestingTooDeep
+    | TextAboveLimit
     | ObjectKeyNotText
     | KeyKindNotCanonical
     | CoreRefusedValue
+    | AboveStoredMaximum
     | MemberNotInType
 )
 

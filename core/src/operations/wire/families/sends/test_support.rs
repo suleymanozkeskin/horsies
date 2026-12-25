@@ -26,7 +26,7 @@ use crate::client::config::CheckedWorker;
 use crate::client::SchedulerSettings;
 use crate::client::{
     CallForm, ClientConfig, ClientConfigData, ClientCore, ConnectInputs, FaultSeam, IdClock,
-    LogFormat, MetricsPort, OtlpEndpoint, SendsAndStarts, TelemetrySettings, WorkerChoice,
+    LogFormat, MetricsEndpoint, OtlpEndpoint, SendsAndStarts, TelemetrySettings, WorkerChoice,
 };
 use crate::core::config::app_databases::AppDatabasesManifest;
 use crate::core::defaults::STORED_VALUE_MAXIMUM;
@@ -219,7 +219,7 @@ fn client_parts(
         scheduler: SchedulerSettings::NoScheduler,
         telemetry: TelemetrySettings {
             logs: LogFormat::Text,
-            metrics: MetricsPort::Off,
+            metrics: MetricsEndpoint::NoMetricsEndpoint,
             otlp_trace: OtlpEndpoint::Off,
         },
         codec,

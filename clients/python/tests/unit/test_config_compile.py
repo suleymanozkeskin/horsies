@@ -42,6 +42,7 @@ from horsies import (
 )
 from horsies.core import compile as compile_mod
 from horsies.core.bridge_dict import BridgeDict
+from horsies.core.client_checks.bounds import MetricsEndpointWire
 
 _VALID_URL = 'postgresql://postgres:secret@127.0.0.1:55433/app_db'
 _SESSION_URL = 'postgresql://postgres:secret@127.0.0.1:55433/session_db'
@@ -267,26 +268,45 @@ def test_compile_cluster_settings_and_cap(cap: Cap, expected_cap: int | None) ->
 
 
 @pytest.mark.parametrize(
-    ('logs', 'metrics_port', 'otlp', 'refuse_sends'),
+    ('logs', 'metrics', 'compiled_metrics', 'otlp', 'refuse_sends'),
     [
-        pytest.param(LogFormat.TEXT, None, None, False, id='telemetry_text_defaults'),
-        pytest.param(LogFormat.JSON, 9100, 'http://127.0.0.1:4318/v1/traces', True, id='telemetry_json_metrics_otlp_refuse_sends'),
+        pytest.param(LogFormat.TEXT, None, None, None, False, id='telemetry_text_defaults'),
+        pytest.param(
+            LogFormat.JSON,
+            horsies.MetricsEndpoint(port=9100),
+            {'port': 9100, 'host': 'localhost'},
+            'http://127.0.0.1:4318/v1/traces',
+            True,
+            id='telemetry_json_metrics_otlp_refuse_sends',
+        ),
+        pytest.param(
+            LogFormat.TEXT,
+            horsies.MetricsEndpoint(port=9100, host='0.0.0.0'),
+            {'port': 9100, 'host': '0.0.0.0'},
+            None,
+            False,
+            id='metrics_on_every_address',
+        ),
     ],
 )
 def test_compile_telemetry_scheduler_and_refuse_sends(
-    logs: LogFormat, metrics_port: int | None, otlp: str | None, refuse_sends: bool
+    logs: LogFormat,
+    metrics: horsies.MetricsEndpoint | None,
+    compiled_metrics: MetricsEndpointWire | None,
+    otlp: str | None,
+    refuse_sends: bool,
 ) -> None:
     """`Telemetry`, `Scheduler`, and `refuse_sends_and_starts` compile cleanly into client config."""
     cfg = _compile_cfg(
         scheduler=Scheduler(check_interval=timedelta(seconds=2)),
-        telemetry=Telemetry(logs=logs, metrics_port=metrics_port, otlp_trace_endpoint=otlp),
+        telemetry=Telemetry(logs=logs, metrics=metrics, otlp_trace_endpoint=otlp),
         refuse_sends_and_starts=refuse_sends,
     )
     assert cfg['sends_and_starts_allowed'] is (not refuse_sends)
     assert cfg['scheduler'] == {'check_interval_us': 2_000_000}
     t_cfg: Any = cfg['telemetry']
     assert t_cfg['logs'] == logs.value
-    assert t_cfg['metrics_port'] == metrics_port
+    assert t_cfg['metrics'] == compiled_metrics
     assert t_cfg['otlp_trace'] == otlp
 
 

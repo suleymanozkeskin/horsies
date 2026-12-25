@@ -432,14 +432,16 @@ def test_a_returned_failed_outcome_ends_as_returned_with_its_call_class_and_reas
 
 
 def test_the_end_of_a_task_body_names_the_core_end_kinds() -> None:
-    # SAFETY: the test pins the private `_encode_task_end`; no public name reaches the end kinds of a task body
-    from horsies.core.compile import _encode_task_end  # pyright: ignore[reportPrivateUsage]
+    # SAFETY: the test pins the private `_task_end_in_pieces`; no public name reaches the end kinds of a task body
+    from horsies.core.codec import WalkWork
+    from horsies.core.compile import _task_end_in_pieces  # pyright: ignore[reportPrivateUsage]  # SAFETY: the comment above says why
+    from horsies.core.pieces import at_once
 
     ledger, token = begin_ledger()
     try:
         # SAFETY: the reason is the class `NotCompleted` itself on purpose: the test needs an outcome of that class, not a real run end reason
         _ = track_failed_outcome(horsies.NotCompleted(horsies.NotCompleted), 'WAIT')  # type: ignore[arg-type]
-        assert _encode_task_end(None, ledger, object) == {
+        assert at_once(_task_end_in_pieces(None, ledger, object, WalkWork(limit=None)), None) == {
             'kind': 'UNHANDLED_FAILED_OUTCOME',
             'call': 'WAIT',
             'outcome': 'NotCompleted',

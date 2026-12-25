@@ -155,6 +155,7 @@ fn seated(
             answer: super::Answer::new(tx),
             beats: super::Beats::Ended,
             backstop: super::Backstop::Done,
+            hold_record: super::HoldRecord::NotHeld,
             log: AttemptLog::FIRST_UNTRACED,
         },
     };

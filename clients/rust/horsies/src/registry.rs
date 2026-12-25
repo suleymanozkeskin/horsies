@@ -535,6 +535,30 @@ impl StoredValueLimit {
     }
 }
 
+/// Whether a body can stop the encode of its output early, at the stored value limit of a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OutputTextLimit {
+    /// The app has no value codec: the limit counts the JSON text and the header of a stored value.
+    OfTheStoredValue,
+    /// The limit counts the bytes that the value codec of the app gives, and a codec can make a text shorter. The core
+    /// alone judges the size.
+    NoneBesideAValueCodec,
+}
+
+impl CallSpecs {
+    /// The most bytes of the JSON text of an output; none: a body cannot know it. Pure.
+    pub(crate) fn output_text_limit(&self) -> Option<usize> {
+        match self.output_text_limit {
+            OutputTextLimit::OfTheStoredValue => Some(
+                self.stored_value_limit
+                    .of_a_run()
+                    .saturating_sub(horsies_core::values::VALUE_CODEC_HEADER_LENGTH),
+            ),
+            OutputTextLimit::NoneBesideAValueCodec => None,
+        }
+    }
+}
+
 /// Lightweight, body-free lookup table for building task sends, workflow starts, and graph nodes.
 #[derive(Debug, Clone)]
 pub struct CallSpecs {
@@ -542,6 +566,7 @@ pub struct CallSpecs {
     pub(crate) database_steps: Vec<DatabaseStepCallSpec>,
     pub(crate) workflows: Vec<WorkflowCallSpec>,
     pub(crate) stored_value_limit: StoredValueLimit,
+    pub(crate) output_text_limit: OutputTextLimit,
 }
 
 impl CallSpecs {
@@ -722,6 +747,7 @@ impl Registry {
             database_steps,
             workflows,
             stored_value_limit,
+            output_text_limit: OutputTextLimit::NoneBesideAValueCodec,
         }
     }
 }

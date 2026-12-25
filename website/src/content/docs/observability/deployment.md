@@ -12,22 +12,44 @@ Two kinds of process serve metrics. Prometheus or an OpenTelemetry Collector scr
 
 | Process | Serves | Turn on |
 |---------|--------|---------|
-| Each worker | `GET /metrics`, `GET /livez`, `GET /readyz` on `localhost` and its own port | The metrics port of `Telemetry` in the app of the worker (Python `metrics_port`, TypeScript `metricsPort`, Rust `.metrics_port(port)`) |
+| Each worker | `GET /metrics`, `GET /livez`, `GET /readyz` on its own host and port | The metrics endpoint of `Telemetry` in the app of the worker (Python `metrics=MetricsEndpoint(port=9464)`, TypeScript `metrics: { port: 9464 }`, Rust `.metrics(MetricsEndpoint::new(9464))`) |
 | One web process per database | `GET <mount>/metrics`: the fleet metrics | A web UI with commands off (Python `app.ops.web_ui(allow_commands=False)`, TypeScript `app.ops.webUi({ allowCommands: false })`, Rust `app.ops().web_ui(false)`) mounted in a site. See [Web UI Mount](/horsies/monitoring/web-ui-mount/) |
 
 ## Where a Worker Binds
 
-The metrics endpoint of a worker of every client binds the host name `localhost`. No setting and no flag names another host. The endpoint takes the first address that `localhost` resolves to and that binds, in the order of the resolver of the host. It is not reachable from another host, from another pod, or from a container with its own network namespace.
+The metrics endpoint of a worker binds the `host` of its `MetricsEndpoint`. The default is `localhost`. The endpoint takes the first address that the host name resolves to and that binds, in the order of the resolver of the host.
 
-Condition and result: on a macOS host where `localhost` resolves to `::1` first, the endpoint listened on `[::1]:<port>` only, and a request to `http://127.0.0.1:<port>/livez` was refused. A request to `http://localhost:<port>/livez` answered 200. Write the target as `localhost:<port>`, not as `127.0.0.1:<port>`.
+| `host` | Who reaches the endpoint |
+|--------|--------------------------|
+| `localhost` (the default) | A process in the same network namespace: the same host, container or pod. Not another host, not another pod, and not a Kubernetes `httpGet` probe |
+| `0.0.0.0` | Every host that reaches an IPv4 address of the machine or of the pod |
+| `::` | Every host that reaches an IPv6 address of the machine or of the pod |
+| A name or an address of the machine | Every host that reaches that address |
+
+The endpoint has no authentication. With a host other than `localhost`, let only the scraper and the probes reach the port, for example with a network policy.
+
+Condition and result for the default host: on a macOS host where `localhost` resolves to `::1` first, the endpoint listened on `[::1]:<port>` only, and a request to `http://127.0.0.1:<port>/livez` was refused. A request to `http://localhost:<port>/livez` answered 200. Write the target as `localhost:<port>`, not as `127.0.0.1:<port>`.
 
 | Deployment | How to reach the endpoint |
 |------------|---------------------------|
-| One host | A Prometheus or a Collector on the same host, with the target `localhost:9464` |
-| Containers | Run the scraper in the network namespace of the worker: a sidecar container of the same pod, or `network_mode: service:<worker>` in docker compose |
-| Probes | A probe that runs inside the container: `curl --fail --silent http://localhost:9464/readyz` |
+| One host | The default host. A Prometheus or a Collector on the same host, with the target `localhost:9464` |
+| Containers, a scraper of the platform | `host` `0.0.0.0`. The scraper uses the address of the container or of the pod: `<address>:9464` |
+| Containers, a scraper beside the worker | The default host. Run the scraper in the network namespace of the worker: a sidecar container of the same pod, or `network_mode: service:<worker>` in docker compose |
+| Kubernetes `httpGet` probes | `host` `0.0.0.0`. The kubelet sends the probe to the address of the pod, so it does not reach the default host |
+| Probes that run in the container | Each host. With the default host: `curl --fail --silent http://localhost:9464/readyz` |
 
-A probe that the platform sends to the address of the pod, such as a Kubernetes `httpGet` probe, does not reach a loopback endpoint.
+The probes of a worker with `MetricsEndpoint(port=9464, host="0.0.0.0")` in a Kubernetes pod:
+
+```yaml
+livenessProbe:
+  httpGet:
+    path: /livez
+    port: 9464
+readinessProbe:
+  httpGet:
+    path: /readyz
+    port: 9464
+```
 
 Each worker process needs its own port. Two workers in one network namespace need two ports.
 
@@ -48,7 +70,7 @@ scrape_configs:
 
 - Scrape one web process per database. Two web processes give two copies of each fleet series. See [Fleet Collector](/horsies/observability/fleet-collector/).
 - The fleet route needs the access that the guard of your site gives. Give the scraper the token, or scrape from inside the network that the guard trusts.
-- `deploy/prometheus/README.md` and `deploy/otel-collector/README.md` hold the scrape jobs for the files of the repository. Use `localhost:<port>` as the worker target. In a Kubernetes pod, run the Collector as a sidecar or a container of the worker pod and scrape `localhost:<port>`.
+- `deploy/prometheus/README.md` and `deploy/otel-collector/README.md` hold the scrape jobs for the files of the repository. Use `localhost:<port>` as the worker target for a scraper beside the worker, and `<address>:<port>` for a worker that listens on `0.0.0.0`.
 
 ## Alert Rules
 
@@ -63,10 +85,10 @@ See [Dashboards and Alerts](/horsies/observability/dashboards-and-alerts/) for t
 
 ## OpenTelemetry
 
-`deploy/otel-collector/collector.yaml` scrapes the two kinds of target and exports OTLP. See [OpenTelemetry Collector](/horsies/observability/opentelemetry-collector/). The Collector follows the same network rule: it reaches a worker only from the host or the pod of that worker.
+`deploy/otel-collector/collector.yaml` scrapes the two kinds of target and exports OTLP. See [OpenTelemetry Collector](/horsies/observability/opentelemetry-collector/). The Collector follows the same network rule: it reaches a worker with the default host only from the host or the pod of that worker.
 
 ## Things to Avoid
 
-**Don't point a remote Prometheus at a worker address.** The endpoint binds `localhost`, and the connection is refused.
+**Don't point a remote Prometheus at a worker with the default host.** The endpoint binds `localhost`, and the connection is refused. Set the `host` of the endpoint.
 
 **Don't use `/readyz` as a liveness probe.** A worker with a closed claim gate is not ready, but it is not stuck. Use `/livez` for liveness.

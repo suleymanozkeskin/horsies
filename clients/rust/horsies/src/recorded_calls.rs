@@ -1573,6 +1573,7 @@ mod tests {
             database_steps: Vec::new(),
             workflows: Vec::new(),
             stored_value_limit: crate::registry::StoredValueLimit::Bytes(1 << 20),
+            output_text_limit: crate::registry::OutputTextLimit::OfTheStoredValue,
         };
         let request = send_call_of(&specs, &Ships::call(1), None).expect("a request");
         assert_eq!(
@@ -1601,6 +1602,7 @@ mod tests {
             database_steps: Vec::new(),
             workflows: Vec::new(),
             stored_value_limit: crate::registry::StoredValueLimit::Bytes(1 << 20),
+            output_text_limit: crate::registry::OutputTextLimit::OfTheStoredValue,
         };
         let request = |call: TaskCall<i64, i64, crate::NoError>| {
             send_call_of(&specs, &call, None).expect("a request")

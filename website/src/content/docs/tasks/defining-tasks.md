@@ -244,7 +244,7 @@ explode: failed with UNHANDLED_EXCEPTION
 | `retry` | no | `Retry.none()` | Which failures start a new attempt. See [Retry Policy](/horsies/tasks/retry-policy/). |
 | `retention` | no | `Definitions(default_retention=...)`, 7 days | How long the record of an ended run is kept. |
 | `cancel_grace` | no | 5 seconds | The time that the body has to stop after a cancel, and on an async seat or in an isolated child after the timeout too. Then horsies stops it. A shared `def` body takes none. An isolated task with `LEAVE_TO_BODY` takes no default grace. |
-| `on_stop_request` | no | `OnStopRequest.KILL_AFTER_GRACE` | Isolated tasks only: what happens after `cancel_grace`. `LEAVE_TO_BODY` leaves the stop to the body: the body must call `attempt.stop_request()`. `horsies check` lists a body that never calls it with the finding `STOP_REQUEST_NOT_READ`. |
+| `on_stop_request` | no | `OnStopRequest.KILL_AFTER_GRACE` | Isolated tasks only: what happens after `cancel_grace`. `LEAVE_TO_BODY` leaves the stop to the body: the body must call `attempt.stop_request()` or `attempt.wait_stop_request()`. `horsies check` lists a body that calls neither with the finding `STOP_REQUEST_NOT_READ`. |
 | `published` | no | none | The published values that the task writes. See [Retrieving Results](/horsies/tasks/retrieving-results/). |
 | `run_limit` | no | none | A `RunLimit` or `KeyedRunLimit` that bounds the open runs of this kind. |
 
@@ -280,6 +280,7 @@ The body takes the attempt and one input value and returns a `TaskResult`.
 - To change a type while runs hold values of it, add a field with a default and deploy the workers before the producers. A stored value that does not fit is refused when it is read. See [Change a Stored Type](/horsies/operations/deploying-code-changes/#change-a-stored-type).
 - An `async def` body awaits the asyncio tasks that it starts. horsies waits for a task that the body leaves, and then cancels it: see [Tasks That the Body Leaves](/horsies/workers/shared-async-tasks/#tasks-that-the-body-leaves).
 - `Ok(value)` ends the run as completed with the value.
+- A value that a body returned belongs to horsies until the end of the run is stored. Other code must not change it: no asyncio task, thread or shared cache may write to a list, dict or object that the body returned. A large value is encoded in pieces, and other code of the process runs between them, so a change can be stored in part. When other code keeps the object, return a copy.
 - `Err(error)` ends the run with a declared error. The error is an instance of a class that extends `horsies.Error` and names its code with `code=`. The result type lists it: `TaskResult[int, DivisionByZero]`. The code starts with `A-Z` and then uses `A-Z`, `0-9` and `_`, and has 1 to 64 bytes; another text gives `ERROR_CODE_TEXT_INVALID`. A code that equals a built-in code, `WORKFLOW_STOPPED`, another end code of a run (such as `CANCELLED_BY_RUN`), an outcome kind, or a reason name or code is refused with `ERROR_CODE_RESERVED`.
 - An exception that the body does not catch ends the attempt with the code `UNHANDLED_EXCEPTION`. A returned value of the wrong type ends it with `RETURN_TYPE_MISMATCH`. Neither is a declared error.
 
@@ -322,6 +323,7 @@ The attempt gives the facts of this try:
 | `attempt.publish(declaration, value)`, `attempt.read_published(declaration)` | Write a published value, and read the latest one that this run wrote. See [Published Values](/horsies/tasks/retrieving-results/#published-values). |
 | `attempt.output.write(chunk)` | Append a chunk to the live output. See [Live Output](/horsies/tasks/retrieving-results/#live-output). |
 | `attempt.stop_request()` | The stop request that reached the attempt, or `NoStopRequest`. See [Stop Requests](/horsies/tasks/error-handling/#stop-requests). |
+| `await attempt.wait_stop_request()` | Waits until a stop request reaches the attempt, and gives it (`async def` bodies only). See [Wait for a Stop Request](/horsies/tasks/error-handling/#wait-for-a-stop-request). |
 
 ## Definitions
 

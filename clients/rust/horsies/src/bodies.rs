@@ -41,7 +41,9 @@ use crate::definitions::{
     DurableFunction, Graph, HorsiesError, Task,
 };
 use crate::durable_calls::SuspendMode;
-use crate::json_values::{json_bytes_of, json_text_of, value_of_json};
+use crate::json_values::{
+    OutputRefused, json_bytes_of, json_text_of, output_bytes_up_to, value_of_json,
+};
 use crate::panics::{self, DefectPayload, UnreadableRecordDefect};
 use crate::reasons::{
     FailedOutcome, Reason, ReasonSubject, ReturnedDeclaredError, ReturnedOutcome,
@@ -143,11 +145,18 @@ fn result_of_stop<E: HorsiesError>(stop: &AttemptStop<E>) -> RawTaskResult {
     }
 }
 
-/// The result of a body that returned `output`.
-fn result_of_output<T: serde::Serialize>(output: &T) -> RawTaskResult {
-    let bytes = match json_bytes_of(output) {
+/// The result of a body that returned `output`, whose text has at most `text_limit` bytes (`None`: the core alone judges
+/// the size).
+fn result_of_output<T: serde::Serialize>(output: &T, text_limit: Option<usize>) -> RawTaskResult {
+    let bytes = match output_bytes_up_to(output, text_limit) {
         Ok(bytes) => bytes,
-        Err(cause) => {
+        Err(OutputRefused::AboveLimit { limit }) => {
+            return RawTaskResult::Err(TaskError::from_built_in_code(
+                CoreBuiltInCode::ResultTooLarge,
+                format!("the JSON text of the value is above the limit of {limit} bytes"),
+            ));
+        }
+        Err(OutputRefused::NotJson(cause)) => {
             return RawTaskResult::Err(TaskError::from_built_in_code(
                 CoreBuiltInCode::ReturnTypeMismatch,
                 format!("the output does not encode as JSON: {cause}"),
@@ -186,13 +195,14 @@ fn first_event_of_run() -> FirstEvent {
 /// against the stop.
 fn result_of_return<T: serde::Serialize, E: HorsiesError>(
     returned: Result<T, AttemptStop<E>>,
+    text_limit: Option<usize>,
 ) -> RawTaskResult {
     if let Err(AttemptStop::Stopped(_requested)) = &returned {
         return RawTaskResult::StopRequested;
     }
     match first_event_of_run() {
         FirstEvent::Return => in_end_path(|| match &returned {
-            Ok(output) => result_of_output(output),
+            Ok(output) => result_of_output(output, text_limit),
             Err(stop) => result_of_stop(stop),
         }),
         FirstEvent::Stop => RawTaskResult::StopRequested,
@@ -220,10 +230,14 @@ impl<D: Task> AsyncTaskFn for AsyncBodyOf<D> {
                 Ok(input) => input,
                 Err(cause) => return unreadable_input(&cause),
             };
+            let text_limit = specs.output_text_limit();
             // The call of `run` is in the caught future too: a body that is a plain function can raise a defect before
             // its future exists. So is the encode of what it returned.
             let body = async move {
-                result_of_return(D::run(Attempt::of_current_scope(specs), input).await)
+                result_of_return(
+                    D::run(Attempt::of_current_scope(specs), input).await,
+                    text_limit,
+                )
             };
             match panics::caught_defect(body).await {
                 Ok(result) => result,
@@ -246,10 +260,11 @@ impl<D: BlockingTask> BlockingTaskFn for BlockingBodyOf<D> {
             Err(cause) => return unreadable_input(&cause),
         };
         let specs = Arc::clone(&self.specs);
+        let text_limit = specs.output_text_limit();
         let body = || {
             let attempt =
                 blocking_forms::Attempt::of_current_scope(Attempt::of_current_scope(specs));
-            result_of_return(D::run(attempt, input))
+            result_of_return(D::run(attempt, input), text_limit)
         };
         match panics::catch_defect(body) {
             Ok(result) => result,
@@ -324,7 +339,7 @@ fn step_output_bytes<T: serde::Serialize>(output: &T) -> Result<Vec<u8>, Databas
 fn step_call_failure(failure: &AttemptCallFailure) -> DatabaseStepBodyError {
     let returned = returned_call_failure(failure);
     DatabaseStepBodyError::Declared {
-        error_code: CoreBuiltInCode::FailedOutcomeReturned.as_str().to_owned(),
+        error_code: returned.code().as_str().to_owned(),
         error_message: Some(returned.message()),
         error_data: returned.error_data().map(<[u8]>::to_vec),
     }
