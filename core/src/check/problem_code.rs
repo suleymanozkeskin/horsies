@@ -764,4 +764,14 @@ pub enum CheckProblemCode {
         remedy = "Write a name of ASCII letters, digits and `_` that does not start with a digit."
     )]
     WaitMemberNameNotIdentifier,
+    /// The check problem `WAIT_MEMBER_COUNT_ABOVE_MAXIMUM`.
+    #[code_catalog(
+        remedy = "Wait for at most 8 named members, or pass a list to `wait_first_list`."
+    )]
+    WaitMemberCountAboveMaximum,
+    /// The check problem `WAIT_MEMBER_LIST_NOT_LITERAL`.
+    #[code_catalog(
+        remedy = "Write each member in the call, or pass the list to `wait_first_list`."
+    )]
+    WaitMemberListNotLiteral,
 }

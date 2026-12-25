@@ -80,6 +80,7 @@ CheckProblemCode = [
   { add = "WAIT_TARGET_NOT_NAMED", source = "a finding of horsies check, never a refusal at create: a body or a graph builder that declares other_targets has a call whose target the scan cannot name; WAIT_TARGETS_NOT_DECLARED is the refusal with no other_targets" },
   { add = "STOP_REQUEST_NOT_READ", source = "a finding of horsies check, never a refusal at create: a task with LEAVE_TO_BODY whose body has no call of stop_request; a body can give its attempt to code that the scan does not read, so it is not proven wrong" },
   { add = "WAIT_MEMBER_NAME_REPEATED", source = "two members of one wait_first have the same name, so an answer cannot say which of them came first; the sibling of NODE_ID_REPEATED" },
+  { add = "WAIT_MEMBER_LIST_NOT_LITERAL", source = "a wait_first takes its members from a list or an object that the call does not write (*members in Python): their count and their names are not fixed in the call" },
   { add = "WAIT_MEMBER_COUNT_ABOVE_MAXIMUM", source = "a wait_first with more than 8 members in the call; the types refuse it, and an untyped caller can write it; the sibling of END_HOOK_COUNT_ABOVE_MAXIMUM" },
   { add = "WAIT_MEMBER_NAME_EMPTY", source = "the name of a member of a wait_first is an empty text, which says nothing about the member; another remedy than the two sibling codes" },
   { add = "WAIT_MEMBER_NAME_NOT_IDENTIFIER", source = "the name of a member of a wait_first is a text that is no identifier (an ASCII letter or _ first, then ASCII letters, digits or _): the Rust macro and the member access of TypeScript take identifiers only, so one name reads the same in the three clients" },
@@ -331,6 +332,7 @@ members = [
   "ENDED_NODE_REQUIRED_BY_END_JOIN", "WAIT_TARGET_NOT_NAMED", "STOP_REQUEST_NOT_READ",
   "WAIT_MEMBER_NAME_REPEATED", "WAIT_MEMBER_NAME_NOT_LITERAL", "WAIT_MEMBER_NAME_EMPTY",
   "WAIT_MEMBER_NAME_NOT_IDENTIFIER", "WAIT_MEMBER_COUNT_ABOVE_MAXIMUM",
+  "WAIT_MEMBER_LIST_NOT_LITERAL",
 ]
 
 [catalog.ReasonCode]
@@ -395,6 +397,7 @@ DURABLE_BODY_CONCURRENCY_PRIMITIVE = ["python", "typescript"]  # a Rust body, bu
 WAIT_MEMBER_NAME_REPEATED = ["python"]  # a TypeScript object literal and the arms of the Rust macro with a repeated name do not compile
 WAIT_MEMBER_NAME_NOT_LITERAL = ["python", "typescript"]  # a member of a Rust wait is an arm of the macro, so its name is always written
 WAIT_MEMBER_NAME_NOT_IDENTIFIER = ["python", "typescript"]  # the name of an arm of the Rust macro is an identifier
+WAIT_MEMBER_LIST_NOT_LITERAL = ["python", "typescript"]  # each member of a Rust wait is an arm of the macro
 WAIT_MEMBER_COUNT_ABOVE_MAXIMUM = ["python", "typescript"]  # the macro of a Rust wait does not compile with more arms
 WAIT_MEMBER_NAME_EMPTY = ["python", "typescript"]  # the name of an arm of the Rust macro is an identifier, which is never empty
 RECORD_FUNCTION_CALLS_HORSIES = ["python", "typescript"]  # a Rust body, builder or record function with this mistake does not compile
@@ -1573,6 +1576,7 @@ NAME_TEXT_INVALID = "Change the name to the allowed form; the detail states the 
 ON_STOP_REQUEST_ON_SHARED_TASK = "Remove `on_stop_request`, or run the task isolated."
 ERROR_DATA_MEMBER_RESERVED = "Rename the member that the detail names: its name belongs to the code of the error."
 ENDED_NODE_REQUIRED_BY_END_JOIN = "Wait for the node itself instead of its `ended()`, or use its `ended()` in `completes_when` too, with an output node that does not need it."
+WAIT_MEMBER_LIST_NOT_LITERAL = "Write each member in the call, or pass the list to `wait_first_list`."
 WAIT_MEMBER_COUNT_ABOVE_MAXIMUM = "Wait for at most 8 named members, or pass a list to `wait_first_list`."
 WAIT_MEMBER_NAME_EMPTY = "Write a text that says which member this is."
 WAIT_MEMBER_NAME_NOT_IDENTIFIER = "Write a name of ASCII letters, digits and `_` that does not start with a digit."

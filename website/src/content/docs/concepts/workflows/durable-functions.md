@@ -520,7 +520,8 @@ match await ctx.wait_first(
 
 - Match the name first, and then the answer in a second `match`. A type checker does not see `First("primary", Completed(receipt))` beside `First("primary", NotCompleted())` as complete.
 - A name is a text that is written in the call, and it is an identifier: an ASCII letter or `_` first, then ASCII letters, digits or `_`. `horsies check` refuses a computed name (`WAIT_MEMBER_NAME_NOT_LITERAL`), an empty name (`WAIT_MEMBER_NAME_EMPTY`), another text (`WAIT_MEMBER_NAME_NOT_IDENTIFIER`) and a name that two members have (`WAIT_MEMBER_NAME_REPEATED`).
-- For one member, use `ctx.wait`. For members that the run makes in a loop, use `ctx.wait_first_list`.
+- The check reads each member that the body writes, in the call or in a variable. A member that a helper function builds is not read: the call itself refuses its bad name when the body runs, and the run is quarantined.
+- A call with more than 8 members is refused (`WAIT_MEMBER_COUNT_ABOVE_MAXIMUM`), and so is a call that takes its members from a list (`WAIT_MEMBER_LIST_NOT_LITERAL`). For one member, use `ctx.wait`. For members that the run makes in a loop, use `ctx.wait_first_list`.
 - The record of the run holds the position of the member, not its name. A deploy that changes the order of the members of an open wait is a change of the body: use a new version or a patch.
 
 ## Members That Have Not Finished

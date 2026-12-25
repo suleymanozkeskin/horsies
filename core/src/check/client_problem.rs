@@ -68,6 +68,8 @@ pub enum ClientCheckCode {
     WaitMemberNameNotLiteral,
     WaitMemberNameEmpty,
     WaitMemberNameNotIdentifier,
+    WaitMemberCountAboveMaximum,
+    WaitMemberListNotLiteral,
 }
 
 /// Why a code is not a client check code.
@@ -83,7 +85,7 @@ pub enum ClientCheckCodeRefused {
 
 impl ClientCheckCode {
     /// Every client check code, in the order of the catalog.
-    pub const ALL: [ClientCheckCode; 40] = [
+    pub const ALL: [ClientCheckCode; 46] = [
         ClientCheckCode::NodeValueUsedOutsideInput,
         ClientCheckCode::NodeOfAnotherBuilder,
         ClientCheckCode::GraphBuilderReadsClock,
@@ -128,6 +130,8 @@ impl ClientCheckCode {
         ClientCheckCode::WaitMemberNameNotLiteral,
         ClientCheckCode::WaitMemberNameEmpty,
         ClientCheckCode::WaitMemberNameNotIdentifier,
+        ClientCheckCode::WaitMemberCountAboveMaximum,
+        ClientCheckCode::WaitMemberListNotLiteral,
     ];
 
     /// The member of the closed catalog of check problem codes. Pure.
@@ -185,6 +189,8 @@ impl ClientCheckCode {
             Self::WaitMemberNameNotLiteral => CheckProblemCode::WaitMemberNameNotLiteral,
             Self::WaitMemberNameEmpty => CheckProblemCode::WaitMemberNameEmpty,
             Self::WaitMemberNameNotIdentifier => CheckProblemCode::WaitMemberNameNotIdentifier,
+            Self::WaitMemberCountAboveMaximum => CheckProblemCode::WaitMemberCountAboveMaximum,
+            Self::WaitMemberListNotLiteral => CheckProblemCode::WaitMemberListNotLiteral,
         }
     }
 
@@ -225,6 +231,8 @@ impl ClientCheckCode {
             | ClientCheckCode::WaitMemberNameNotLiteral
             | ClientCheckCode::WaitMemberNameEmpty
             | ClientCheckCode::WaitMemberNameNotIdentifier
+            | ClientCheckCode::WaitMemberCountAboveMaximum
+            | ClientCheckCode::WaitMemberListNotLiteral
             | ClientCheckCode::DurableBodyConcurrencyPrimitive
             | ClientCheckCode::DurableBodySwallowsSuspend
             | ClientCheckCode::RecordFunctionCallsHorsies

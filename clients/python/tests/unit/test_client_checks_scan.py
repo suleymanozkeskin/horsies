@@ -526,6 +526,33 @@ def test_the_name_of_a_wait_member_is_a_text_of_its_own_in_the_call(tmp_path: Pa
     assert _codes(tmp_path, 'd2_names', body, _GO_SIGNAL) == [code]
 
 
+def test_a_wait_of_nine_members_is_above_the_maximum_and_a_wait_of_eight_is_not(tmp_path: Path) -> None:
+    members = [f"horsies.Named('m{index}', Go.arrival())" for index in range(9)]
+    nine = f"_ = await ctx.wait_first({', '.join(members)}, until=x)\n"
+    eight = f"_ = await ctx.wait_first({', '.join(members[:8])}, until=x)\n"
+    assert _codes(tmp_path, 'd2_nine_members', nine, _GO_SIGNAL) == ['WAIT_MEMBER_COUNT_ABOVE_MAXIMUM']
+    assert _codes(tmp_path, 'd2_eight_members', eight, _GO_SIGNAL) == []
+
+
+@pytest.mark.parametrize(
+    ('body', 'codes'),
+    [
+        pytest.param("a = horsies.Named('a', Go.arrival())\nb = horsies.Named('a', Go.arrival())\n_ = await ctx.wait_first(a, b, until=x)\n", ['WAIT_MEMBER_NAME_REPEATED'], id='two_variables'),
+        pytest.param("a = horsies.Named('a', Go.arrival())\n_ = await ctx.wait_first(a, a, until=x)\n", ['WAIT_MEMBER_NAME_REPEATED'], id='one_variable_twice'),
+        pytest.param("from horsies import Named as N\n_ = await ctx.wait_first(N('a', Go.arrival()), N('a', Go.arrival()), until=x)\n", ['WAIT_MEMBER_NAME_REPEATED'], id='an_import_in_the_body'),
+        pytest.param("import horsies as h\n_ = await ctx.wait_first(h.Named('', Go.arrival()), h.Named('b', Go.arrival()), until=x)\n", ['WAIT_MEMBER_NAME_EMPTY'], id='a_module_import_in_the_body'),
+        pytest.param("a = horsies.Named('a', Go.arrival())\na = horsies.Named('b', Go.arrival())\n_ = await ctx.wait_first(a, horsies.Named('a', Go.arrival()), until=x)\n", [], id='a_variable_bound_twice_is_not_read'),
+    ],
+)
+def test_a_member_is_read_through_its_variable_and_through_an_import_in_the_body(tmp_path: Path, body: str, codes: list[str]) -> None:
+    assert _codes(tmp_path, 'd2_member_paths', body, _GO_SIGNAL) == codes
+
+
+def test_a_wait_whose_members_come_from_a_list_is_a_problem(tmp_path: Path) -> None:
+    body = "members = [horsies.Named('a', Go.arrival()), horsies.Named('b', Go.arrival())]\n_ = await ctx.wait_first(*members, until=x)\n"
+    assert _codes(tmp_path, 'd2_starred', body, _GO_SIGNAL) == ['WAIT_MEMBER_LIST_NOT_LITERAL']
+
+
 def test_a_computed_name_of_a_member_that_a_variable_holds_is_found(tmp_path: Path) -> None:
     body = "held = horsies.Named(str(x), Go.arrival())\n_ = await ctx.wait_first(held, horsies.Named('b', Go.arrival()), until=x)\n"
     assert _codes(tmp_path, 'd2_held_name', body, _GO_SIGNAL) == ['WAIT_MEMBER_NAME_NOT_LITERAL']

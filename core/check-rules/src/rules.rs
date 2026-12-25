@@ -30,7 +30,7 @@ const fn rule(
 }
 
 /// The rules, grouped by kind of mistake.
-pub const RULES: [Rule; 44] = [
+pub const RULES: [Rule; 46] = [
     rule(
         "NODE_VALUE_USED_OUTSIDE_INPUT",
         "The builder of a graph uses the value of a node as a plain value instead of placing it in the input of a node.",
@@ -189,6 +189,20 @@ pub const RULES: [Rule; 44] = [
         "WAIT_MEMBER_NAME_NOT_IDENTIFIER",
         "The name of a member of a wait_first is no identifier: an ASCII letter or _ first, then ASCII letters, digits or _.",
         Replace("write a name of ASCII letters, digits and _ that does not start with a digit"),
+        NoFloorList,
+        Clients::Only(&[Language::Python, Language::TypeScript]),
+    ),
+    rule(
+        "WAIT_MEMBER_COUNT_ABOVE_MAXIMUM",
+        "A wait_first has more than 8 members in the call.",
+        Replace("wait for at most 8 named members, or pass a list to wait_first_list"),
+        NoFloorList,
+        Clients::Only(&[Language::Python, Language::TypeScript]),
+    ),
+    rule(
+        "WAIT_MEMBER_LIST_NOT_LITERAL",
+        "A wait_first takes its members from a list or an object that the call does not write, so their count and names are not fixed.",
+        Replace("write each member in the call, or pass the list to wait_first_list"),
         NoFloorList,
         Clients::Only(&[Language::Python, Language::TypeScript]),
     ),

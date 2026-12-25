@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, Never, Protocol, assert_n
 
 import horsies._core as _core
 from horsies.core.bridge_dict import BridgeDict
-from horsies.core.wait_member_names import is_wait_member_identifier
+from horsies.core.wait_member_names import WAIT_MEMBERS_MAXIMUM, WAIT_MEMBERS_MINIMUM, is_wait_member_identifier
 from horsies._class_markers import MatchKeyRule, signal_match_key_rule_of, signal_name_of
 from horsies._catalog import wire_context as wc
 from horsies._catalog.defaults import BATCH_ITEM_MAXIMUM, CLUSTER_STORED_VALUE_LIMIT_BYTES
@@ -1119,25 +1119,33 @@ def _step_handle_kind(member: Pending[Any]) -> _StepHandleKind:
     return cast('_StepHandleKind', member._kind)
 
 
-_WAIT_FIRST_MEMBERS: Final = range(2, 9)
-"""The member counts of `ctx.wait_first`: one overload of the public signature for each count."""
+# SAFETY: an untyped caller can pass any object as a member; the function checks the class of each one.
+def checked_named_members(members: Sequence[object]) -> list[Named[Any, Any]]:
+    """Gives the members back when their count is 2 to 8 and each one is a `Named` with a name of its own that is an
+    identifier. Another list is a defect of the body: `horsies check` finds a name before the deploy, and this is the last
+    guard."""
+    from horsies._context import Named
 
-
-def checked_named_members(members: Sequence[Named[Any, Any]]) -> Sequence[Named[Any, Any]]:
-    """Gives `members` back when their count is 2 to 8 and each one has a name of its own that is not empty. Another list
-    is a defect of the body: `horsies check` finds a name before the deploy, and this is the last guard."""
-    if len(members) not in _WAIT_FIRST_MEMBERS:
+    if not WAIT_MEMBERS_MINIMUM <= len(members) <= WAIT_MEMBERS_MAXIMUM:
         raise HorsiesDefect('ctx.wait_first', f'the call has {len(members)} members, and it takes 2 to 8; `ctx.wait` takes one')
+    checked: list[Named[Any, Any]] = []
     names: set[str] = set()
-    for named in members:
-        if named._name == '':
-            raise HorsiesDefect('ctx.wait_first', 'the name of a member is empty')
-        if not is_wait_member_identifier(named._name):
-            raise HorsiesDefect('ctx.wait_first', f'the name {named._name!r} of a member is no identifier')
-        if named._name in names:
-            raise HorsiesDefect('ctx.wait_first', f'two members have the name {named._name!r}')
-        names.add(named._name)
-    return members
+    for position, member in enumerate(members, start=1):
+        if not isinstance(member, Named):
+            kind = type(member).__name__
+            raise HorsiesDefect('ctx.wait_first', f'member {position} is a {kind}: wrap it in Named(name, member)')
+        # SAFETY: the check above holds; a `Named` of any caller has a name and a member of any type.
+        named = cast('Named[Any, Any]', member)
+        name: str = named._name
+        if name == '':
+            raise HorsiesDefect('ctx.wait_first', f'the name of member {position} is empty')
+        if not is_wait_member_identifier(name):
+            raise HorsiesDefect('ctx.wait_first', f'the name {name!r} of member {position} is no identifier')
+        if name in names:
+            raise HorsiesDefect('ctx.wait_first', f'two members have the name {name!r}')
+        names.add(name)
+        checked.append(named)
+    return checked
 
 
 def encode_wait_first_member(member: WaitMember[Any]) -> wc.CtxWaitFirstReqMembersItem:
@@ -1170,7 +1178,7 @@ def encode_wait_first_member(member: WaitMember[Any]) -> wc.CtxWaitFirstReqMembe
 
 
 # SAFETY: the members of a wait have answers of different types; the caller reads the member by its class.
-def _member_at[Member: WaitMember[Any]](members: Sequence[Member], index: int) -> Member:
+def _member_at[Member](members: Sequence[Member], index: int) -> Member:
     """The member of a wait that the core names in its answer. An index that the wait does not have is a defect."""
     if index not in range(len(members)):
         raise HorsiesDefect('ctx.wait', f'the core answered the wait member {index}, and the wait has {len(members)} members')
@@ -2264,14 +2272,14 @@ class DurableContextEngine:
         """`First(name, answer)` for the member that came first, or `TimeReached`."""
         if isinstance(ans, wc.CtxWaitFirstAnsTimeReached):
             return _time_reached(ans)
-        plain = [named._member for named in members]
-        answer = self._answer_of_member(ans, plain)
-        return First(members[ans.member]._name, answer)
+        first = _member_at(members, ans.member)
+        return First(first._name, self._answer_of_member(ans, [named._member for named in members]))
 
     def decode_wait_first_list_answer(self, ans: wc.CtxWaitFirstAns, members: Sequence[WaitMember[Any]]) -> object:
         """`FirstOfList(index, answer)` for the member that came first, or `TimeReached`."""
         if isinstance(ans, wc.CtxWaitFirstAnsTimeReached):
             return _time_reached(ans)
+        _ = _member_at(members, ans.member)
         return FirstOfList(ans.member, self._answer_of_member(ans, members))
 
     def decode_wait_answer(self, ans: wc.CtxWaitFirstAns, member: WaitMember[Any]) -> object:

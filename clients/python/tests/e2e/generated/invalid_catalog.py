@@ -158,8 +158,8 @@ NOT_MET_CHECK_CODES: Final[dict[str, str]] = {
     'RECORD_FUNCTION_DOES_IO': GRAMMAR_HAS_NONE + 'a recorded value (`record`; a later grammar extension adds it)',
     'RUN_LIMIT_KEY_OF_ANOTHER_INPUT': NOT_BUILT + '; a run limit keyed by a field that the input does not have',
     **{
-        code: NOT_BUILT + '; the name of a member of `wait_first` (the palette bodies wait with `wait_first_list`, whose members have no name)'
-        for code in ('WAIT_MEMBER_NAME_REPEATED', 'WAIT_MEMBER_NAME_NOT_LITERAL', 'WAIT_MEMBER_NAME_EMPTY', 'WAIT_MEMBER_NAME_NOT_IDENTIFIER')
+        code: NOT_BUILT + '; the members of `wait_first` (the palette bodies wait with `wait_first_list`, whose members have no name)'
+        for code in ('WAIT_MEMBER_NAME_REPEATED', 'WAIT_MEMBER_NAME_NOT_LITERAL', 'WAIT_MEMBER_NAME_EMPTY', 'WAIT_MEMBER_NAME_NOT_IDENTIFIER', 'WAIT_MEMBER_COUNT_ABOVE_MAXIMUM', 'WAIT_MEMBER_LIST_NOT_LITERAL')
     },
     'RUN_LIMIT_KEY_FIELD_NOT_TEXT_OR_INTEGER': NOT_BUILT + '; a run limit keyed by an optional field, or by a field that is no text and no integer',
     'NODE_INPUT_TYPE_MISMATCH': NOT_BUILT + '; a graph node with a static input of another type than the input type of its task or workflow (the palette graph builds node inputs from the generated work)',

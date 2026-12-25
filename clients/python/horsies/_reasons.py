@@ -1781,3 +1781,7 @@ class CheckProblemCode(StrEnum):
     'The name of a member of a `wait_first` is an empty text.'
     WAIT_MEMBER_NAME_NOT_IDENTIFIER = 'WAIT_MEMBER_NAME_NOT_IDENTIFIER'
     'The name of a member of a `wait_first` is no identifier: an ASCII letter or `_` first, then ASCII letters, digits\n    or `_`.'
+    WAIT_MEMBER_COUNT_ABOVE_MAXIMUM = 'WAIT_MEMBER_COUNT_ABOVE_MAXIMUM'
+    'A `wait_first` has more than 8 members in the call. `wait_first_list` takes a list of up to 10,000.'
+    WAIT_MEMBER_LIST_NOT_LITERAL = 'WAIT_MEMBER_LIST_NOT_LITERAL'
+    'A `wait_first` takes its members from a list (`*members`). `wait_first_list` waits for a list.'

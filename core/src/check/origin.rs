@@ -117,7 +117,9 @@ impl CheckProblemCode {
             | C::WaitMemberNameRepeated
             | C::WaitMemberNameNotLiteral
             | C::WaitMemberNameEmpty
-            | C::WaitMemberNameNotIdentifier => K::Body,
+            | C::WaitMemberNameNotIdentifier
+            | C::WaitMemberCountAboveMaximum
+            | C::WaitMemberListNotLiteral => K::Body,
             C::GraphTooManyNodes
             | C::GraphTooLarge
             | C::RunLimitKeyOfAnotherInput
@@ -416,6 +418,8 @@ impl CheckProblemCode {
             CheckProblemCode::WaitMemberNameNotLiteral => CheckOrigin::Client,
             CheckProblemCode::WaitMemberNameEmpty => CheckOrigin::Client,
             CheckProblemCode::WaitMemberNameNotIdentifier => CheckOrigin::Client,
+            CheckProblemCode::WaitMemberCountAboveMaximum => CheckOrigin::Client,
+            CheckProblemCode::WaitMemberListNotLiteral => CheckOrigin::Client,
         }
     }
 }
