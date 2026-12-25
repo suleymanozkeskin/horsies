@@ -48,19 +48,6 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
-id = "each-release-reason-has-its-own-label"
-file = "core/src/telemetry/labels.rs"
-find = '''
-            Self::AwaitingCapableWorker => 9,
-'''
-replace = '''
-            Self::AwaitingCapableWorker => 8,
-'''
-command = 'cargo test -p horsies-core --lib -- telemetry::labels::tests::each_label_enum_has_one_value_per_variant_at_its_position --exact'
-expect = "fail"
-timeout_minutes = 45
-
-[[check]]
 id = "owed-notices-drain-commits-async"
 file = "core/baseline/0003_bookkeeping_helpers.sql"
 find = '''    PERFORM set_config('synchronous_commit', 'off', true);

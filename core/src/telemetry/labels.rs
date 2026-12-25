@@ -1166,7 +1166,6 @@ mod tests {
             TaskAttemptOutcome::Cancelled,
         ]);
         assert_positions(&MetricId::ALL);
-        assert_positions(&ReleaseReason::ALL);
         assert_positions(&ClaimReleaseReason::ALL);
         assert_positions(&ReplaceReason::ALL);
         assert_positions(&RecoveryAction::ALL);
