@@ -517,11 +517,13 @@ async fn the_update_of_the_ended_steps_is_prepared_once_for_a_connection_and_a_l
 
 /// The statements that the wake-ups of a run with a queued step send, and that a
 /// connection holds prepared for the leaves of the run. The first wake-up stores the
-/// step limit of the segment and writes the step: its row, and one more open step on
-/// the run. The second wake-up writes the counters of the run with the end of the
-/// step. Both read the steps of the segment.
-const HELD_STATEMENTS_OF_A_QUEUED_STEP: [&str; 5] = [
+/// step limit of the segment, looks for an accepted stop and writes the step: its task
+/// run, its row, and one more open step on the run. The second wake-up writes the
+/// counters of the run with the end of the step. Both read the steps of the segment.
+const HELD_STATEMENTS_OF_A_QUEUED_STEP: [&str; 7] = [
     "durable_phase1_store_segment_step_limit",
+    "durable_frontier_read_stop_accepted",
+    "durable_frontier_insert_step_task_run_with_feed",
     "durable_insert_queued_task_step",
     "durable_task_bump_open_steps",
     "durable_load_active_segment_steps",
@@ -567,13 +569,13 @@ async fn the_statements_of_a_queued_step_are_prepared_once_for_a_connection_and_
 async fn the_kept_plans_of_the_statements_of_a_queued_step_read_no_leaf_as_a_whole() {
     let h = harness().await;
     let run = h.start_graph(PARENT, 1, b"{}").await;
-    let [limit, insert, bump, steps, counters] = HELD_STATEMENTS_OF_A_QUEUED_STEP;
+    let [limit, stop, insert_run, insert, bump, steps, counters] = HELD_STATEMENTS_OF_A_QUEUED_STEP;
 
     let (_waits, first) = logged_turn(&h, PARENT, waits_for_tasks(1)).await;
     end_tasks(&h, 1).await;
     let (_ended, second) = logged_turn(&h, PARENT, waits_for_tasks(1)).await;
 
-    let mut texts = logged_texts_of(&first, &[limit, insert, bump, steps]);
+    let mut texts = logged_texts_of(&first, &[limit, stop, insert_run, insert, bump, steps]);
     texts.extend(logged_texts_of(&second, &[counters]));
     let client = h.db.connect().await;
     assert_no_whole_read_of_a_leaf_of_the_run(&client, run, &texts).await;
