@@ -100,6 +100,8 @@ mod fresh_child_tests;
 #[cfg(test)]
 mod host_tests;
 #[cfg(test)]
+mod idle_count_tests;
+#[cfg(test)]
 mod isolated_timeout_tests;
 #[cfg(test)]
 mod killed_span_tests;
