@@ -111,9 +111,7 @@ async fn run_order(order: Order, url: &str) -> String {
 #[tokio::test]
 #[serial]
 async fn order_fulfillment_happy_path_completes_and_moves_stock() {
-    let Some((settings, store)) = support::database().await else {
-        return;
-    };
+    let (settings, store) = support::database().await;
     let order = seed_successful_order(&store, "happy", 4, 1).await;
     let outcome = run_order(order.clone(), settings.sqlx_url()).await;
     assert!(
@@ -139,9 +137,7 @@ async fn order_fulfillment_happy_path_completes_and_moves_stock() {
 #[tokio::test]
 #[serial]
 async fn order_fulfillment_courier_retry_records_attempts_before_success() {
-    let Some((settings, store)) = support::database().await else {
-        return;
-    };
+    let (settings, store) = support::database().await;
     let identity_prefix = Uuid::new_v4().simple().to_string();
     let order_id = (0..100_000)
         .map(|index| format!("s3-courier-{identity_prefix}-{index}"))
@@ -181,9 +177,7 @@ async fn order_fulfillment_courier_retry_records_attempts_before_success() {
 #[tokio::test]
 #[serial]
 async fn order_fulfillment_insufficient_stock_ends_with_the_notice_before_payment() {
-    let Some((settings, store)) = support::database().await else {
-        return;
-    };
+    let (settings, store) = support::database().await;
     let order = seed_order(&store, "short", 0, 1).await;
     let outcome = run_order(order.clone(), settings.sqlx_url()).await;
     assert_eq!(
@@ -216,9 +210,7 @@ fn all_showcase_workflows_validate() {
 #[tokio::test]
 #[serial]
 async fn compressed_schedule_sends_a_due_task() {
-    let Some((settings, store)) = support::database().await else {
-        return;
-    };
+    let (settings, store) = support::database().await;
     let marker = format!("s3-schedule-{}", Uuid::new_v4().simple());
     let showcase = build_app_for_url(settings.sqlx_url()).expect("the showcase app");
     let _worker = support::WorkerProcess::start(&showcase).await;

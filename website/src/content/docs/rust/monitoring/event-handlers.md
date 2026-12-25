@@ -32,7 +32,8 @@ pub fn install_notice_handler(app: &Client) {
 - The handler never blocks the worker: keep it short. For slow work, hand the event to a channel or write it to your
   own store.
 - `FeedEvent` is the same event union that `app.feed().acknowledge_and_read(..)` returns: task run events, workflow run events,
-  schedule fire refusals, signals, step records and child process incidents. The shared
+  schedule fire refusals, refused held calls and child process incidents. The signals and the step records of a run
+  are workflow run events. The shared
   [Event Handlers](/horsies/workers/event-handlers/) page states the meaning of each event.
 
 ## Durable Feed
@@ -75,7 +76,7 @@ pub async fn drain_feed(app: &Client, after: Option<FeedPosition>) -> Result<Fee
 - `NotRead(FeedGap)`: the reader lagged past `max_lag` and events were lost. `NotRead(FeedReaderNotRegistered)`:
   register first.
 - A feed write (`register`, `unregister`, `read`) has a `Maybe` outcome that the same call again repairs.
-- `app.ops().registered_workflow(name, version)` lists the registered versions of a workflow.
+- `app.ops().registered_workflow(name, None)` lists every registered version of a workflow; `Some(version)` reads one.
 
 The checks and health reads are on [Health Reads](/horsies/rust/monitoring/health-reads/). Run lists, queues, limits
 and quarantine commands are on [Monitoring and Operations](/horsies/rust/monitoring/monitoring-queries/).
