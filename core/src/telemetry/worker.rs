@@ -29,7 +29,9 @@ use tokio::sync::mpsc::error::{TryRecvError, TrySendError};
 use crate::broker::schedules::ScheduleRefusalCause;
 use crate::catalog::{QuarantineReason, RunEndKind, SeatEndCode};
 use crate::core::task::ExecutionMode;
-use crate::events::{AnyEvent, EventTypeName, UnionEvent};
+use crate::events::{
+    AnyEvent, EventTypeName, HeldCallRefusalNotice, HeldCallVerbNotice, UnionEvent,
+};
 use crate::feed::packed::FeedEventKind;
 use crate::telemetry::catalog::MetricId;
 use crate::telemetry::declared::{self, CauseCodeValue, DeclaredValue, ErrorCodeValue};
@@ -202,6 +204,7 @@ struct PointMetrics {
     steps_recorded: Counter<()>,
     fires_refused: Counter<(ScheduleLabel, ScheduleRefusalCause)>,
     relay_commands: Counter<(RelaySource, RelayResult)>,
+    held_calls_refused: Counter<(HeldCallVerbNotice, HeldCallRefusalNotice)>,
     children_started: Counter<(ExecutionMode,)>,
     children_replaced: Counter<(ExecutionMode, ReplaceReason)>,
     child_boot: Histogram<(ExecutionMode,)>,
@@ -254,6 +257,7 @@ impl PointMetrics {
             steps_recorded: registry.counter(MetricId::WorkflowStepsRecorded)?,
             fires_refused: registry.counter(MetricId::ScheduleFiresRefused)?,
             relay_commands: registry.counter(MetricId::RelayCommands)?,
+            held_calls_refused: registry.counter(MetricId::HeldCallsRefused)?,
             children_started: registry.counter(MetricId::ChildrenStarted)?,
             children_replaced: registry.counter(MetricId::ChildrenReplaced)?,
             child_boot: registry.histogram(MetricId::ChildBootDuration)?,

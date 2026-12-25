@@ -232,7 +232,7 @@ pub(crate) const EXPECTED_REFUSAL_CODES: [&str; 216] = [
 ];
 
 /// The members of the v9 `CheckProblemCode`, in the order of the stub.
-pub(crate) const EXPECTED_CHECK_PROBLEM_CODES: [&str; 175] = [
+pub(crate) const EXPECTED_CHECK_PROBLEM_CODES: [&str; 176] = [
     "NODE_ID_REPEATED",
     "NODE_ID_INVALID",
     "NODE_INPUT_TYPE_MISMATCH",
@@ -408,6 +408,7 @@ pub(crate) const EXPECTED_CHECK_PROBLEM_CODES: [&str; 175] = [
     "WAIT_MEMBER_NAME_NOT_IDENTIFIER",
     "WAIT_MEMBER_COUNT_ABOVE_MAXIMUM",
     "WAIT_MEMBER_LIST_NOT_LITERAL",
+    "HELD_CALLS_REFUSED",
 ];
 
 /// The members of the v9 `CallName`, in the order of the stub.

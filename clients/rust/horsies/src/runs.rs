@@ -2274,11 +2274,31 @@ pub struct HealthCheck {
     pub detail: String,
 }
 
+/// The refused held calls of one refusal code, as the event of a refused held call names it.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct RefusedHeldCallCount {
+    pub code: HeldCallRefusalCode,
+    pub calls: u64,
+}
+
+/// Held calls that were refused at their apply: the transaction of the caller committed, and the run was not made.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct RefusedHeldCalls {
+    /// How far back the counts go: 24 hours, or less when that time has more than 10,000 refusals.
+    pub window: std::time::Duration,
+    /// Each code that refused a call, the most frequent first.
+    pub by_code: Vec<RefusedHeldCallCount>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct HealthReport {
     pub workers: Vec<WorkerEntry>,
     pub checks: Vec<HealthCheck>,
+    /// A fact for an operator: no check fails for it.
+    pub refused_held_calls: RefusedHeldCalls,
 }
 
 #[derive(Debug, Clone, PartialEq)]

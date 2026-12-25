@@ -53,6 +53,7 @@ A problem needs a decision before the deploy. A finding is advice. The details a
 | `WORKERS_DISAGREE_ON_TASK_MODE`, `WORKERS_DISAGREE_ON_TASK_QUEUE_OR_OPTIONS`, `WORKERS_DISAGREE_ON_CLUSTER_SETTINGS` | FINDING | A live worker registered another mode, another queue or options, or other cluster settings than this build declares. |
 | `WORKERS_DISAGREE_ON_SCHEDULES` | FINDING | A live worker registered other schedules of the schedule set than this build declares. The subject is the name of the set. The detail names the worker, the schedules that only that worker lists, the schedules that only this build lists, and the schedules that both list with another definition. |
 | `WAITING_WORK_ON_UNSERVED_ROUTE` | FINDING | Due work waits on a queue and an execution mode that no live worker can claim: no worker serves them, or every seat is down, or a drain was requested. A delayed send and a run that sleeps are due from their time on. |
+| `HELD_CALLS_REFUSED` | FINDING | `<n> held calls were refused at their apply in the last <m> minutes, and their runs were not made: <code> <count>, ...`. |
 | `TASK_RUNS_WITHOUT_LIVE_WORKER` | FINDING | `<k> task runs wait, and the worker that registered the task is dead`. |
 | `CHILD_PROCESS_EXIT_NOT_SEEN` | FINDING | A child process was killed and its exit was not seen. |
 | `SHARED_LOCK_TABLE_SMALL_FOR_BATCHES`, `SERVER_CONNECTION_LIMIT_UNREADABLE` | FINDING | The lock table of the server is small for the batches, or the connection limit could not be read. |

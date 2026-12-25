@@ -650,6 +650,8 @@ pub enum CheckProblemCode {
     /// A task leaves a stop request to its body (`OnStopRequest::LeaveToBody`), and the check finds no `stop_request`
     /// call in the body: a finding, because such a body runs to its end after a cancel.
     StopRequestNotRead,
+    /// Held calls were refused at their apply in the last 24 hours: a finding of the live check with the count of each code.
+    HeldCallsRefused,
 }
 
 impl CheckProblemCode {

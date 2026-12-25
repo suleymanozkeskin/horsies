@@ -1530,6 +1530,9 @@ class CheckProblemCode(Enum):
     WAIT_MEMBER_LIST_NOT_LITERAL = 'WAIT_MEMBER_LIST_NOT_LITERAL'
     """The check problem `WAIT_MEMBER_LIST_NOT_LITERAL`."""
 
+    HELD_CALLS_REFUSED = 'HELD_CALLS_REFUSED'
+    """The check problem `HELD_CALLS_REFUSED`."""
+
 
 class ClientFamily(Enum):
     """The client library that installed a database."""

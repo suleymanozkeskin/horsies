@@ -1709,9 +1709,23 @@ export interface HealthCheck {
   readonly status: HealthCheckStatus;
   readonly detail: string;
 }
+/** The refused held calls of one refusal code, as `HeldCallRefusedEvent.code` names it. */
+export interface RefusedHeldCallCount {
+  readonly code: HeldCallRefusalCode | DeployCode | InvalidCallCode;
+  readonly calls: number;
+}
+/** Held calls that were refused at their apply: the transaction of the caller committed, and the run was not made.
+ * `window` is how far back the counts go: 24 hours, or less when that time has more than 10,000 refusals. `byCode` has
+ * each code that refused a call, the most frequent first. */
+export interface RefusedHeldCalls {
+  readonly window: Duration;
+  readonly byCode: readonly RefusedHeldCallCount[];
+}
+/** `refusedHeldCalls` is a fact for an operator, and no check fails for it. */
 export interface HealthReport {
   readonly workers: readonly (WorkerFacts | WorkerWithoutSnapshot)[];
   readonly checks: readonly HealthCheck[];
+  readonly refusedHeldCalls: RefusedHeldCalls;
 }
 export interface RegisteredVersion {
   readonly version: number;
@@ -5196,7 +5210,8 @@ export type CheckProblemCode =
   | "ERROR_DATA_MEMBER_RESERVED"
   | "ENDED_NODE_REQUIRED_BY_END_JOIN"
   | "WAIT_TARGET_NOT_NAMED"
-  | "STOP_REQUEST_NOT_READ";
+  | "STOP_REQUEST_NOT_READ"
+  | "HELD_CALLS_REFUSED";
 
 /** What a problem or a finding of `Horsies.create`, `check` or `ops.checkLive` is about (a task, a workflow version, a
  * schedule, a queue, a run limit, a setting), as the core writes it: `task charge`, `workflow order version 2`,

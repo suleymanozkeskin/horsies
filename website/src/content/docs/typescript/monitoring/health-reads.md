@@ -286,6 +286,10 @@ A check has a `name`, a `status` (`PASSING` or `FAILING`) and a `detail`. The or
 
 `FUTURE_ID_RANGES` is the readiness check for sends. A send, a start or a fire by hand during a worker's first boot is refused with `ID_RANGE_NOT_OPEN` (a `TransientError` with retry `LATER`). The refusal clears when the worker's coverage pass ends; repeat the call after the check passes. Before any worker has registered its definitions, `FUTURE_ID_RANGES` passes with `0 classes have their ranges ahead`, a send is refused with `TASK_NOT_REGISTERED`, and a start with `WORKFLOW_VERSION_NOT_REGISTERED`. So a program that waits for its first worker waits for both: the entry of the worker is of kind `WORKER_FACTS`, and the check passes.
 
+### Refused Held Calls
+
+`refusedHeldCalls` counts the calls of `tx.afterCommit`, and of an app outbox, that were refused at their apply. The transaction of the caller committed, and the run was not made. `window` is how far back the counts go: 24 hours, or less when that time has more than 10,000 refusals. `byCode` has one entry for each refusal code, with `code` and `calls`, the most frequent first. It is a fact, and no check fails for it: a key conflict or a full run limit is a normal result of a call. A deploy code or an invalid call code needs a repair. The metric [`horsies.held_calls.refused`](/horsies/observability/metric-reference/#horsiesheld_callsrefused) counts the same refusals.
+
 ## `app.ops.replayTest({ maxRuns })`
 
 The call replays the open runs of each durable function on this build. The replay has no side effect and runs no step. A run whose next inline or database step has no body in this build is a problem. The call answers:

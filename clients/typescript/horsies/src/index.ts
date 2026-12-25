@@ -275,6 +275,8 @@ export type {
   HealthCheckName,
   HealthCheckStatus,
   HealthReport,
+  RefusedHeldCallCount,
+  RefusedHeldCalls,
   HistoryReadReason,
   IdRangeClosed,
   InlineStepRun,

@@ -446,6 +446,8 @@ class CheckProblemCode(StrEnum):
     """A `wait_first` has more than 8 members in the call. `wait_first_list` takes a list of up to 10,000."""
     WAIT_MEMBER_LIST_NOT_LITERAL = "WAIT_MEMBER_LIST_NOT_LITERAL"
     """A `wait_first` takes its members from a list (`*members`). `wait_first_list` waits for a list."""
+    HELD_CALLS_REFUSED = "HELD_CALLS_REFUSED"
+    """Held calls were refused at their apply in the last 24 hours: a finding of `check --live` with the count of each code."""
 
 @final
 @dataclass(frozen=True)

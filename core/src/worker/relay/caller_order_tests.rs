@@ -362,7 +362,7 @@ async fn a_signal_waits_for_its_failing_start(world: &RelayWorld, queue: Queue, 
     accept_wake_ups(h).await;
     let passed = relay_pass(world, queue).await;
     assert_eq!(
-        (passed.applied, passed.refused),
+        (passed.applied, passed.refused.len()),
         (2, 0),
         "{queue:?}, {form:?}: {passed:?}"
     );
@@ -409,7 +409,7 @@ async fn the_calls_behind_a_failing_call_of_their_transaction_wait(
 
     accept_wake_ups(h).await;
     let passed = relay_pass(world, queue).await;
-    assert_eq!((passed.applied, passed.refused), (3, 0), "{queue:?}");
+    assert_eq!((passed.applied, passed.refused.len()), (3, 0), "{queue:?}");
     assert_eq!(arrivals(h, &signal).await, 1, "{queue:?}");
 }
 
@@ -448,7 +448,7 @@ async fn a_signal_to_a_locked_run_waits_with_its_transaction(world: &RelayWorld,
 
     step.batch_execute("COMMIT").await.expect("end the step");
     let after = relay_pass(world, queue).await;
-    assert_eq!((after.applied, after.refused), (2, 0), "{queue:?}");
+    assert_eq!((after.applied, after.refused.len()), (2, 0), "{queue:?}");
     assert_eq!(arrivals(h, &signal).await, 1, "{queue:?}");
 }
 
@@ -535,13 +535,17 @@ async fn a_signal_whose_transaction_began_before_the_transaction_of_its_start_ar
 
     let first = relay_pass(&world, Queue::HorsiesDatabase).await;
     assert_eq!(
-        (first.applied, first.refused, first.waiting_for_start.len()),
+        (
+            first.applied,
+            first.refused.len(),
+            first.waiting_for_start.len()
+        ),
         (1, 0, 1),
         "the pass meets the signal before the start: {first:?}"
     );
     assert!(first.asks_for_another_pass());
     let second = relay_pass(&world, Queue::HorsiesDatabase).await;
-    assert_eq!((second.applied, second.refused), (1, 0), "{second:?}");
+    assert_eq!((second.applied, second.refused.len()), (1, 0), "{second:?}");
     assert_eq!(arrivals(h, &signal).await, 1);
     world.teardown().await;
 }

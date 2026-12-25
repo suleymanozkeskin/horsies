@@ -205,7 +205,7 @@ fn held_call_reason_of(reason: HeldCallReasonNotice) -> HeldCallReason {
     }
 }
 
-fn held_call_code_of(refusal: HeldCallRefusalNotice) -> HeldCallRefusalCode {
+pub(crate) fn held_call_code_of(refusal: HeldCallRefusalNotice) -> HeldCallRefusalCode {
     match refusal {
         HeldCallRefusalNotice::Reason { code } => {
             HeldCallRefusalCode::Reason(held_call_reason_of(code))

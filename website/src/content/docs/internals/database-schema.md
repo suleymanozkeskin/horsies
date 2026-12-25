@@ -1540,6 +1540,7 @@ Indexes:
 
 - `horsies_caller_commands_applied`: `(applied_at)` where `(applied_at IS NOT NULL)`
 - `horsies_caller_commands_queued`: `(queued_at)` where `(applied_at IS NULL)`
+- `horsies_caller_commands_refused`: `(applied_at)` where `(answer = 3)`
 
 #### `horsies_operator_commands`
 

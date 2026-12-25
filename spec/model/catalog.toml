@@ -85,6 +85,7 @@ CheckProblemCode = [
   { add = "WAIT_MEMBER_NAME_EMPTY", source = "the name of a member of a wait_first is an empty text, which says nothing about the member; another remedy than the two sibling codes" },
   { add = "WAIT_MEMBER_NAME_NOT_IDENTIFIER", source = "the name of a member of a wait_first is a text that is no identifier ([A-Za-z_][A-Za-z0-9_]*, and not _ alone, which names nothing): the Rust macro and the member access of TypeScript take identifiers only, so one name reads the same in the three clients" },
   { add = "WAIT_MEMBER_NAME_NOT_LITERAL", source = "the name of a member of a wait_first is a computed value, so the check cannot compare it and the type of the answer cannot carry it" },
+  { add = "HELD_CALLS_REFUSED", source = "a finding of check --live, never a problem: held calls were refused at their apply in the last 24 hours, with the count of each refusal code; a program that never reads the answer of a held call does not learn of the refusal" },
   { remove = "COMMAND_NOT_UTF8", source = "withdrawn before release; TEXT_NOT_UTF8 owns the cause" },
   { add = "ON_STOP_REQUEST_ON_SHARED_TASK", source = "a shared task that names on_stop_request got no effect and no word; the choice is between a killed child process and a child process that is left to the body, so only an isolated task has it" },
   { add = "SIGNAL_MATCH_KEY_MISSING", source = "a signal wait of a graph gives no match key, and the declaration of its signal requires one; the InvalidCall code of the same cause has the same name" },
@@ -334,6 +335,7 @@ members = [
   "WAIT_MEMBER_NAME_REPEATED", "WAIT_MEMBER_NAME_NOT_LITERAL", "WAIT_MEMBER_NAME_EMPTY",
   "WAIT_MEMBER_NAME_NOT_IDENTIFIER", "WAIT_MEMBER_COUNT_ABOVE_MAXIMUM",
   "WAIT_MEMBER_LIST_NOT_LITERAL",
+  "HELD_CALLS_REFUSED",
 ]
 
 [catalog.ReasonCode]
@@ -1585,4 +1587,5 @@ WAIT_MEMBER_NAME_NOT_IDENTIFIER = "Write a name of ASCII letters, digits and `_`
 WAIT_MEMBER_NAME_NOT_LITERAL = "Write the name of the member as a text in the call."
 WAIT_MEMBER_NAME_REPEATED = "Give each member of the wait a name of its own."
 WAIT_TARGET_NOT_NAMED = "Name the target directly at its call, or make sure that `other_targets` lists every target that this call can have."
+HELD_CALLS_REFUSED = "Read the code of each refusal in the feed (`HeldCallRefusedEvent`) or with the answer of the call; a deploy or invalid call code needs a repair of the deployment or of the call."
 STOP_REQUEST_NOT_READ = "Call `stop_request` of the attempt in the loop of the body and end when it gives a request, or use `KILL_AFTER_GRACE`."

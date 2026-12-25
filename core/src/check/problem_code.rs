@@ -779,4 +779,9 @@ pub enum CheckProblemCode {
         remedy = "Write each member in the call, or pass the list to `wait_first_list`."
     )]
     WaitMemberListNotLiteral,
+    /// The check problem `HELD_CALLS_REFUSED`.
+    #[code_catalog(
+        remedy = "Read the code of each refusal in the feed (`HeldCallRefusedEvent`) or with the answer of the call; a deploy or invalid call code needs a repair of the deployment or of the call."
+    )]
+    HeldCallsRefused,
 }
