@@ -10,7 +10,7 @@ import { isTime, timeToMicros } from "./value_kinds.ts";
 import type { Instant } from "./value_kinds.ts";
 
 export interface SendOptionRefusal {
-  readonly code: "COUNT_OUT_OF_RANGE" | "DUE_TIME_OVER_MAXIMUM" | "INPUT_REFUSED";
+  readonly code: "COUNT_OUT_OF_RANGE" | "DUE_TIME_OVER_MAXIMUM" | "OPTION_KEY_UNKNOWN";
   readonly field: string;
   readonly message: string;
 }

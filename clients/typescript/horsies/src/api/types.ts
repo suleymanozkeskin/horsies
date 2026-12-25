@@ -205,6 +205,7 @@ export type DeployCode =
 /** The causes of `InvalidCall`: a value refused at the call boundary. Each call gives only the codes of its own set. */
 export type InvalidCallCode =
   | "INPUT_REFUSED"
+  | "OPTION_KEY_UNKNOWN"
   | "PAYLOAD_REFUSED"
   | "VALUE_TOO_LARGE"
   | "DEADLINE_NOT_AFTER_DUE_TIME"

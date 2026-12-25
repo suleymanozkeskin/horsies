@@ -21,7 +21,7 @@ export interface CheckedArguments {
 
 /** The first argument of a call that the wire cannot carry. */
 export interface RefusedArgument {
-  readonly code: "INPUT_REFUSED" | "TEXT_NOT_UTF8" | "COUNT_OUT_OF_RANGE" | "DUE_TIME_OVER_MAXIMUM";
+  readonly code: "OPTION_KEY_UNKNOWN" | "TEXT_NOT_UTF8" | "COUNT_OUT_OF_RANGE" | "DUE_TIME_OVER_MAXIMUM";
   readonly field: string;
   readonly message: string;
 }
