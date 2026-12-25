@@ -99,17 +99,32 @@ def outside_entry(table: SetNames, name: str) -> str | None:
     return code_set[1] if code_set is not None and code_set[1] in table.outside_code_sets else None
 
 
-def problem_of(table: SetNames, name: str) -> str | None:
-    """Why `name` is refused, with the name of the rule when the table gives one, or `None`. Pure."""
-    if outside_entry(table, name) is not None:
-        return None
+def wrong_order(table: SetNames, name: str) -> str | None:
+    """Why the words of the set name `name` are not in the order of the table, with the ruled name. `None`: they are, the
+    table lists the name outside the rule, or `name` is not made of one verb, one kind and other words of the table. Pure."""
     words = words_of(table, name)
-    meant = [table.refused.get(word, word) for word in words or ()]
+    if words is None or outside_entry(table, name) is not None:
+        return None
+    meant = [table.refused.get(word, word) for word in words]
     parts = [table.part_of[word] for word in meant]
-    if parts.count("verb") == 1 and parts.count("kind") == 1:
-        ruled = in_order(table, meant)
-        return None if ruled == name else f"the name of this set is {ruled}"
-    if SET_NAME.fullmatch(name) is None:
+    if parts.count("verb") != 1 or parts.count("kind") != 1:
+        return None
+    ruled = in_order(table, meant)
+    return None if ruled == name else f"the name of this set is {ruled}"
+
+
+def is_ruled(table: SetNames, name: str) -> bool:
+    """Whether one verb, one kind and other words of the table make `name`. Pure."""
+    parts = [table.part_of[table.refused.get(word, word)] for word in words_of(table, name) or ()]
+    return parts.count("verb") == 1 and parts.count("kind") == 1
+
+
+def problem_of(table: SetNames, name: str) -> str | None:
+    """Why the public type name `name` is refused, or `None`: its words are in another order, or it is a set name that the
+    table does not rule and does not list. Pure."""
+    if (order := wrong_order(table, name)) is not None:
+        return order
+    if SET_NAME.fullmatch(name) is None or outside_entry(table, name) is not None or is_ruled(table, name):
         return None
     return "no place, target, verb and kind of the table make this set name, and [[outside]] does not list it"
 
@@ -144,9 +159,13 @@ def type_names(language: str, path: Path) -> tuple[str, ...]:
 
 
 def refused_names(language: str, path: Path) -> list[tuple[str, str]]:
-    """Each refused type name of the sources at `path`, with its problem."""
+    """Each refused type name of the sources at `path`, with its problem. The three projections hold public types only, so
+    the closed rule judges them (`problem_of`). A client package also holds internal types and wire types: there, only the
+    order of the words is judged (`wrong_order`)."""
     table = load()
-    found = ((name, problem_of(table, name)) for name in type_names(language, path))
+    is_projection = path.resolve() == (API_DIR / PROJECTIONS[language]).resolve()
+    judge = problem_of if is_projection else wrong_order
+    found = ((name, judge(table, name)) for name in type_names(language, path))
     return [(name, problem) for name, problem in found if problem is not None]
 
 
