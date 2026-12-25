@@ -4,6 +4,12 @@
 import { checkSubject } from "../api/invalid_config.ts";
 import {
   COMMAND_KEYS,
+  ENDED_TASK_RUNS_KEYS,
+  ENDED_WORKFLOW_RUNS_KEYS,
+  OPEN_TASK_RUNS_KEYS,
+  OPEN_WORKFLOW_RUNS_KEYS,
+  QUARANTINED_RUNS_KEYS,
+  requireKnownOptions,
   FEED_READ_KEYS,
   FEED_REGISTER_KEYS,
   LIMIT_RUNS_KEYS,
@@ -16,6 +22,7 @@ import {
   unknownOption,
   WEB_UI_KEYS,
 } from "./option_keys.ts";
+import { SCHEDULE_WRITE_KEYS } from "./definition_keys.ts";
 import { decodeEvent, isEventDecodeError } from "../_catalog/events.ts";
 import type { EventWireValue } from "../_catalog/events.ts";
 import { QuarantineReason as QuarantineReasonCatalog, RunEndKind as RunEndKindCatalog } from "../_catalog/catalog.ts";
@@ -689,6 +696,8 @@ export const RunFilter: RunFilterApi = Object.freeze({
     readonly states?: readonly [OpenTaskRunState, ...OpenTaskRunState[]] | undefined;
     readonly before?: Date | Instant | undefined;
   }): RunFilterType {
+    requireKnownOptions("RunFilter.openTaskRuns", options, OPEN_TASK_RUNS_KEYS);
+
     return makeRunFilter({
       kind: "open_task_runs",
       target: toTaskTarget(options?.task),
@@ -702,6 +711,8 @@ export const RunFilter: RunFilterApi = Object.freeze({
     readonly ends?: readonly [RunEndKind, ...RunEndKind[]] | undefined;
     readonly before?: Date | Instant | undefined;
   }): RunFilterType {
+    requireKnownOptions("RunFilter.endedTaskRuns", options, ENDED_TASK_RUNS_KEYS);
+
     return makeRunFilter({
       kind: "ended_task_runs",
       target: toTaskTarget(options?.task),
@@ -715,6 +726,8 @@ export const RunFilter: RunFilterApi = Object.freeze({
     readonly states?: readonly [OpenWorkflowRunState, ...OpenWorkflowRunState[]] | undefined;
     readonly before?: Date | Instant | undefined;
   }): RunFilterType {
+    requireKnownOptions("RunFilter.openWorkflowRuns", options, OPEN_WORKFLOW_RUNS_KEYS);
+
     return makeRunFilter({
       kind: "open_workflow_runs",
       target: toWorkflowTarget(options?.workflow),
@@ -729,6 +742,8 @@ export const RunFilter: RunFilterApi = Object.freeze({
     readonly ends?: readonly [RunEndKind, ...RunEndKind[]] | undefined;
     readonly before?: Date | Instant | undefined;
   }): RunFilterType {
+    requireKnownOptions("RunFilter.endedWorkflowRuns", options, ENDED_WORKFLOW_RUNS_KEYS);
+
     return makeRunFilter({
       kind: "ended_workflow_runs",
       target: toWorkflowTarget(options.workflow),
@@ -743,6 +758,8 @@ export const RunFilter: RunFilterApi = Object.freeze({
     readonly reasons?: readonly [QuarantineReason, ...QuarantineReason[]] | undefined;
     readonly before?: Date | Instant | undefined;
   }): RunFilterType {
+    requireKnownOptions("RunFilter.quarantinedWorkflowRuns", options, QUARANTINED_RUNS_KEYS);
+
     return makeRunFilter({
       kind: "quarantined_workflow_runs",
       target: toWorkflowTarget(options?.workflow),
@@ -846,7 +863,7 @@ export function createSchedules(
 ): Schedules {
   return {
     async create(declaration) {
-      const refused = firstRefusedArgument(scheduleArguments(declaration));
+      const refused = firstRefusedArgument(scheduleArguments(declaration, SCHEDULE_WRITE_KEYS));
 
       if (refused !== undefined) {
         return failedOutcome(
@@ -947,7 +964,7 @@ export function createSchedules(
     },
 
     async change(declaration) {
-      const refused = firstRefusedArgument(scheduleArguments(declaration));
+      const refused = firstRefusedArgument(scheduleArguments(declaration, SCHEDULE_WRITE_KEYS));
 
       if (refused !== undefined) {
         return failedOutcome(

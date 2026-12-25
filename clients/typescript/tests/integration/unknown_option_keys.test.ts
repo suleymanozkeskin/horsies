@@ -14,6 +14,7 @@ import {
   Horsies,
   implement,
   ok,
+  SchedulePattern,
   TestRuntime,
 } from "../../horsies/src/index.ts";
 import { withTempDatabase } from "../support/pg.ts";
@@ -103,4 +104,37 @@ test("an app keeps its own keys when a call takes them", () => {
   const created = Horsies.create(Definitions({ tasks: [greet] }), { database: { url: "postgresql://user@127.0.0.1:1/none" } });
 
   assert.equal(created.kind, "OK", JSON.stringify(created));
+});
+
+test("a schedule create with an unknown key answers InvalidCall and names it", async () => {
+  await withTempDatabase("unknown_schedule_key", async (url) => {
+    const runtime = await TestRuntime.create(Definitions({ tasks: [greetBody] }), { url });
+
+    assert.equal(runtime.kind, "OK", JSON.stringify(runtime));
+    assert.ok(runtime.kind === "OK");
+
+    try {
+      const declaration = {
+        name: "typo_schedule",
+        target: greet,
+        input: "a",
+        pattern: SchedulePattern.daily({ hour: 1, minute: 0 }),
+        timezone: "UTC",
+        catchUp: 0,
+        reason: "typo",
+        timeZone: "UTC",
+      };
+      const created = await runtime.value.app.schedules.create(untyped(declaration));
+
+      assert.equal(created.kind, "SCHEDULE_NOT_CREATED", JSON.stringify(created));
+      assert.deepEqual(refusal(created), { code: "INPUT_REFUSED", field: "timeZone" });
+
+      const changed = await runtime.value.app.schedules.change(untyped(declaration));
+
+      assert.equal(changed.kind, "NOT_APPLIED", JSON.stringify(changed));
+      assert.deepEqual(refusal(changed), { code: "INPUT_REFUSED", field: "timeZone" });
+    } finally {
+      await runtime.value.close();
+    }
+  });
 });

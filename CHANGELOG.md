@@ -498,8 +498,9 @@ before you upgrade a 0.8 deployment.
   of the Python and TypeScript files run in the tests.
 
 ### Changed
-- **TypeScript options.** A call refuses an option key that it does not take
-  and names it, as Python refuses an unknown keyword argument.
+- **TypeScript options.** Calls, definition functions, `RunFilter` builders and
+  the app configuration refuse a key that they do not take and name it, as
+  Python refuses an unknown keyword argument.
 
 ### Fixed
 - **A finished attempt is no longer read as lost when its child exits under

@@ -28,16 +28,15 @@ import type {
   StepOptions,
   TraceLink,
 } from "../api/types.ts";
-import { HorsiesDefect } from "./results.ts";
-
-/** Every key of `T`, or of each member of a union `T`. */
-type KeyOfAny<T> = T extends unknown ? keyof T & string : never;
+import { HorsiesDefect } from "../defect.ts";
 
 /** The keys that a call takes: exactly the keys of its option type `T`. A key with the type `never` is not taken. */
-export type OptionKeys<T> = Readonly<Record<Exclude<KeyOfAny<T>, NeverKey<T>>, true>>;
+export type OptionKeys<T> = Readonly<Record<PossibleKey<T>, true>>;
 
-/** The keys of `T` that no value can have (`readonly key?: never`). */
-type NeverKey<T> = { [K in keyof T]-?: [Exclude<T[K], undefined>] extends [never] ? K : never }[keyof T] & string;
+/** The keys that a value of `T`, or of a member of a union `T`, can have: not a key of the type `never`. */
+type PossibleKey<T> = T extends unknown
+  ? { [K in keyof T]-?: [Exclude<T[K], undefined>] extends [never] ? never : K }[keyof T] & string
+  : never;
 
 export const SEND_KEYS: OptionKeys<SendOptions> = { deadline: true, delay: true, priority: true, retention: true, queue: true };
 export const KEYED_SEND_KEYS: OptionKeys<KeyedSendOptions> = { ...SEND_KEYS, key: true };
@@ -127,3 +126,9 @@ export const NODE_TASK_KEYS = { waitsFor: true, deadline: true, queue: true, pri
 export const NODE_CHILD_KEYS = { waitsFor: true, deadline: true, priority: true, endHooks: true, among: true } as const;
 export const NODE_SIGNAL_KEYS = { waitsFor: true, until: true, matchKey: true } as const;
 export const NODE_SLEEP_KEYS = { waitsFor: true } as const;
+
+export const OPEN_TASK_RUNS_KEYS = { task: true, states: true, before: true } as const;
+export const ENDED_TASK_RUNS_KEYS = { task: true, ends: true, before: true } as const;
+export const OPEN_WORKFLOW_RUNS_KEYS = { workflow: true, states: true, before: true } as const;
+export const ENDED_WORKFLOW_RUNS_KEYS = { children: true, workflow: true, ends: true, before: true } as const;
+export const QUARANTINED_RUNS_KEYS = { workflow: true, reasons: true, before: true } as const;
