@@ -133,10 +133,6 @@ export type ReconcileSummary = h.infer<typeof ReconcileSummary>;
 // At most one open reconciliation per tenant. A second start is refused while one is open.
 export const PER_TENANT_RECONCILE = RunLimit("per_tenant_reconcile", { initialMaxOpen: 1, whenFull: "REFUSE" });
 
-export function tenantOf(input: ReconcileInput): string {
-  return input.tenantId;
-}
-
 // Published values (read with `app.published`).
 export const CHARGE_PROGRESS = definePublishedValue({ name: "charge_progress_pct", value: h.int() });
 export const INVOICE_STAGE = definePublishedValue({ name: "invoice_stage", value: InvoiceStage });

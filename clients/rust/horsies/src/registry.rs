@@ -28,18 +28,12 @@ pub enum Bound {
     At(DateTime<Utc>),
 }
 
-/// The key of a keyed run limit, computed from the typed input of a call.
-#[derive(Clone)]
-pub(crate) enum KeyFn {
-    Text(Arc<dyn Fn(&dyn Any) -> Option<String> + Send + Sync>),
-    Int(Arc<dyn Fn(&dyn Any) -> Option<i64> + Send + Sync>),
-}
-
 /// What a run limit counts.
 #[derive(Clone)]
 pub(crate) enum ScopeData {
     WholeLimit,
-    InputField { field: &'static str, key: KeyFn },
+    /// The runs of one value of this top-level field of the input.
+    InputField { field: &'static str },
     CreatingRun,
 }
 

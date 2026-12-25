@@ -22,10 +22,6 @@ pub const SAMPLE_CONCURRENCY_LIMIT: RunLimit =
 /// The share of sample runs that must complete before the cohort manifest is written.
 const QUORUM_PERCENT: usize = 95;
 
-fn sample_cohort_key(input: &SampleSpec) -> String {
-    input.cohort_id.clone()
-}
-
 fn check_sample_input() -> SampleSpec {
     SampleSpec {
         cohort_id: "check-cohort".to_string(),
@@ -70,7 +66,7 @@ impl Graph for SampleAnalysis {
         )
         .queue(GENOMICS_WORKFLOW_QUEUE)
         .retention(Retention::days(180))
-        .run_limit(SAMPLE_CONCURRENCY_LIMIT.per_key("cohort_id", sample_cohort_key))
+        .run_limit(SAMPLE_CONCURRENCY_LIMIT.per_key("cohort_id"))
     }
 
     fn build(g: &mut GraphBuilder, input: SampleSpec) -> GraphEnd<SampleVariantReport> {

@@ -219,10 +219,6 @@ pub const BULK: Queue = Queue::new("bulk", 80).cap(Cap::AtMost(20));
 
 pub const PER_ACCOUNT: RunLimit = RunLimit::new("per_account", 2, WhenFull::Wait);
 
-pub fn account_of(input: &ChargeInput) -> String {
-    input.account.clone()
-}
-
 pub struct SyncAccount;
 
 #[horsies::task]
@@ -235,7 +231,7 @@ impl Task for SyncAccount {
     fn spec() -> TaskSpec<Self> {
         TaskSpec::new(Execution::Shared, Duration::from_secs(120))
             .queue(BULK)
-            .run_limit(PER_ACCOUNT.per_key("account", account_of))
+            .run_limit(PER_ACCOUNT.per_key("account"))
     }
 
     async fn run(_attempt: Attempt, _input: ChargeInput) -> Result<(), AttemptStop<NoError>> {
@@ -248,7 +244,7 @@ impl Task for SyncAccount {
 - `Retention::days(n)` (1 to 18,250) or `Retention::forever()` sets how long an ended run is kept. `Definitions::default_retention(...)` sets the default.
 - A `RunLimit` bounds the open runs under one name. `WhenFull::Wait` queues the run in arrival order (bounded by its deadline).
   `WhenFull::Refuse` gives `NotSent(RunLimitFull)` and writes nothing.
-  `per_key(field, key_fn)` limits per text key of the input (`per_key_int` for an integer key). `field` names the input field that the function reads. `per_creating_run()` limits per creating run (the run whose body makes the call). Runs that no run makes (a call of the app, a fire of a schedule, a rerun) count together, as one creating run.
+  `per_key(field)` limits per key: the value of that top-level field of the input, a text or an integer. `per_creating_run()` limits per creating run (the run whose body makes the call). Runs that no run makes (a call of the app, a fire of a schedule, a rerun) count together, as one creating run.
   `.place_reuse_delay(..)` keeps a place closed for a time. `PlaceReuseDelay::FromTake(d)` is a rate, from the start of one run to the start of the next: a run longer than the delay is followed at once. `PlaceReuseDelay::FromEnd(d)` is a gap, from the end of one run to the start of the next, also after a crash or a timeout. Do not sleep in the body for a gap.
 - Change the live bound with `app.limits().set_max_open(name, n, reason)`. See `monitoring.md`.
 

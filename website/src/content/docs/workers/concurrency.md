@@ -39,7 +39,7 @@ Start from what you want to bound:
 | Prefetch buffer | `Worker(prefetch_buffer=n)` | `worker: { prefetchBuffer: n }` | `Worker::new(name).prefetch_buffer(n)` |
 | Run limit | `RunLimit(name, initial_max_open=, when_full=WhenFull.WAIT, place_reuse_delay=)` | `RunLimit(name, { initialMaxOpen, whenFull: "WAIT", placeReuseDelay })` | `RunLimit::new(name, initial_max_open, WhenFull::Wait).place_reuse_delay(delay)` |
 | Apply one bound to all runs | `run_limit=limit` | `runLimit: limit` | `.run_limit(limit)` |
-| Apply a bound per key | `limit.per_key(function, field="name")` | `limit.perKey(function, { field: "name" })` | `limit.per_key("name", function)`; `limit.per_key_int("name", function)` for an integer key |
+| Apply a bound per key | `limit.per_key(field="name")` | `limit.perKey({ field: "name" })` | `limit.per_key("name")` |
 | Apply a bound per creating run | `limit.per_creating_run()` | `limit.perCreatingRun()` | `limit.per_creating_run()` |
 | Pause a queue | `app.queues.pause(name, reason=)` | `app.queues.pause(name, { reason })` | `app.queues().pause(name, reason)` |
 | Resume a queue | `app.queues.resume(name, reason=)` | `app.queues.resume(name, { reason })` | `app.queues().resume(name, reason)` |
@@ -81,7 +81,7 @@ A `RunLimit` bounds the open runs that name it.
 
 TypeScript: `PlaceReuseDelay.fromTake(duration)` and `PlaceReuseDelay.fromEnd(duration)`. Rust: `PlaceReuseDelay::FromTake(duration)` and `PlaceReuseDelay::FromEnd(duration)`. The delay and its start are part of the definition of the limit: a registration with another value is refused (`RUN_LIMIT_DEFINITION_CONFLICT`). For a change, use a new limit name.
 
-`run_limit=limit` applies one bound to all runs of the definition. `run_limit=limit.per_key(function, field="name")` applies the bound per key. `function` reads the key (a text or an integer, 1 to 255 bytes) from the input, and `field` names the top-level input field that it reads. `limit.per_creating_run()` applies the bound per creating run: the run whose body makes the call. Runs that no run makes (a call of the app, a fire of a schedule, a rerun) count together, as one creating run.
+`run_limit=limit` applies one bound to all runs of the definition. `run_limit=limit.per_key(field="name")` applies the bound per key. The key is the value of the top-level input field `name`: a text or an integer in the signed 64-bit range. A send of an input with another value in that field is refused with `INPUT_REFUSED`. `horsies check` refuses a field that the input type does not have (`RUN_LIMIT_KEY_OF_ANOTHER_INPUT`). `limit.per_creating_run()` applies the bound per creating run: the run whose body makes the call. Runs that no run makes (a call of the app, a fire of a schedule, a rerun) count together, as one creating run.
 
 A workflow with a `WhenFull.WAIT` limit needs a finite `deadline` (`LIMITED_WORKFLOW_WITHOUT_DEADLINE`).
 
@@ -117,16 +117,12 @@ class Export:
     seconds: float
 
 
-def customer_of(input: Import) -> str:
-    return input.customer
-
-
 @horsies.task(
     "import_rows",
     execution=Execution.SHARED,
     timeout=timedelta(seconds=30),
     queue=IMPORT_QUEUE,
-    run_limit=PER_CUSTOMER.per_key(customer_of, field="customer"),
+    run_limit=PER_CUSTOMER.per_key(field="customer"),
 )
 async def import_rows(attempt: AsyncAttempt, input: Import) -> TaskResult[float]:
     started = time.time()

@@ -114,10 +114,6 @@ class KeyedInput:
     tenant: str
 
 
-def tenant_of(value: KeyedInput) -> str:
-    return value.tenant
-
-
 class InvErrorA(horsies.Error, code='INV_ERR_A'):
     detail: str
 
@@ -421,7 +417,7 @@ def one_limit_with_two_scopes() -> Extra:
         execution=Execution.SHARED,
         timeout=TASK_TIMEOUT,
         retry=Retry.none(),
-        run_limit=shared.per_key(tenant_of, field='tenant'),
+        run_limit=shared.per_key(field='tenant'),
     )
     async def keyed(attempt: AsyncAttempt, value: KeyedInput) -> TaskResult[int]:
         _ = attempt
@@ -440,7 +436,7 @@ def end_hook_target_with_a_limit_of_a_shared_name() -> Extra:
         execution=Execution.SHARED,
         timeout=TASK_TIMEOUT,
         retry=Retry.none(),
-        run_limit=shared.per_key(tenant_of, field='tenant'),
+        run_limit=shared.per_key(field='tenant'),
     )
     async def keyed(attempt: AsyncAttempt, value: KeyedInput) -> TaskResult[int]:
         _ = attempt
@@ -462,15 +458,12 @@ def end_hook_target_with_a_keyed_limit() -> Extra:
     may not be keyed."""
     keyed_limit = RunLimit('inv_hook_limit', initial_max_open=2, when_full=WhenFull.WAIT)
 
-    def hook_key(ended: RunEndHookInput[int, int, object]) -> str:
-        return str(ended.run)
-
     @horsies.task(
         'inv_hook',
         execution=Execution.SHARED,
         timeout=TASK_TIMEOUT,
         retry=Retry.none(),
-        run_limit=keyed_limit.per_key(hook_key, field='run'),
+        run_limit=keyed_limit.per_key(field='run'),
     )
     async def hook(attempt: AsyncAttempt, ended: RunEndHookInput[int, int, object]) -> TaskResult[None]:
         _ = (attempt, ended)

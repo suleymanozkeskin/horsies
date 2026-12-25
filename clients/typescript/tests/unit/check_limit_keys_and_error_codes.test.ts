@@ -40,7 +40,8 @@ function hostProblems(definitions: Definitions): readonly { readonly code: strin
 
 /** The problems of a task with the input `input` whose limit has a key for each value of `field`. */
 function problemsOfKey<I>(input: Schema<I>, field: string): readonly { readonly code: string; readonly subject: unknown; readonly detail: string }[] {
-  const task = defineTask({ name: "keyed_task", ...BASE, input, runLimit: LIMIT.perKey((value: I) => String(value), { field }) });
+  // SAFETY: the type refuses this key field; the test gives it to the check at run time.
+  const task = defineTask({ name: "keyed_task", ...BASE, input, runLimit: LIMIT.perKey({ field }) as unknown as KeyedRunLimit<unknown> });
 
   return hostProblems(Definitions({ tasks: [implement(task, async () => ok(1))] }));
 }
@@ -78,7 +79,8 @@ describe("the key field of a run limit", () => {
 
   it("is judged for a workflow too", () => {
     const input = h.object({ customer: h.string() });
-    const runLimit = LIMIT.perKey((value: { readonly customer: string }) => value.customer, { field: "tenant" });
+    // SAFETY: the type refuses this key field; the test gives it to the check at run time.
+    const runLimit = LIMIT.perKey({ field: "tenant" }) as unknown as KeyedRunLimit<unknown>;
     const flow = defineDurableFunction({ name: "keyed_flow", version: 1, input, output: h.int(), execution: "SHARED_ASYNC", deadline: Duration.minutes(5), runLimit });
     const graph = defineGraph({ name: "keyed_graph", version: 1, input, output: h.int(), execution: "SHARED_ASYNC", deadline: Duration.minutes(5), runLimit });
     const step = defineTask({ name: "keyed_step", ...BASE, input: h.int() });

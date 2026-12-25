@@ -404,7 +404,7 @@ Each call takes a `reason` of 1 to 1,024 bytes. A call whose reply was lost give
 |-------|------|-------|
 | `horsies check`, `Horsies.create` | `DEFINITION_REFERENCED_NOT_LISTED` | The target is not in `Definitions`. |
 | `horsies check`, `Horsies.create` | `SCHEDULE_INPUT_DOES_NOT_FIT` | The input does not fit the input type of the target. |
-| `horsies check`, `Horsies.create` | `SCHEDULE_LIMIT_KEY_INVALID` | The schedule input lacks the field that `RunLimit.perKey(key, { field })` of the target names, holds a non-canonical key value, is not valid UTF-8, or is not strict JSON. |
+| `horsies check`, `Horsies.create` | `SCHEDULE_LIMIT_KEY_INVALID` | The schedule input lacks the field that `RunLimit.perKey({ field })` of the target names, holds a non-canonical key value, is not valid UTF-8, or is not strict JSON. |
 | `Horsies.create` | `TIME_ZONE_UNKNOWN` | The time zone is not an IANA name. |
 | `Horsies.create` | `CRON_EXPRESSION_MALFORMED` | The cron expression does not parse. |
 | `Horsies.create` | `DURATION_NOT_WHOLE_SECONDS` | The interval is not a whole number of seconds. |
@@ -416,7 +416,7 @@ Each call takes a `reason` of 1 to 1,024 bytes. A call whose reply was lost give
 | `schedules.change`, `schedules.remove` | `SCHEDULE_OWNED_BY_CODE` | The schedule is a code schedule. Change the definition and deploy. |
 | `schedules.*` | `SCHEDULE_WAS_REMOVED` | The schedule existed and is removed. |
 | `schedules.fire` | `NOT_A_FIRE_TIME_OF_PATTERN` | `fireTime` is not a fire time of the pattern. |
-| Scheduled fire (refused fire row) | `LIMIT_KEY_INVALID` | The stored schedule input lacks the field that `RunLimit.perKey(key, { field })` of the target names, or holds a non-canonical key text. The fire row is recorded and the schedule advances. |
+| Scheduled fire (refused fire row) | `LIMIT_KEY_INVALID` | The stored schedule input lacks the field that `RunLimit.perKey({ field })` of the target names, or holds a non-canonical key text. The fire row is recorded and the schedule advances. |
 | Scheduled fire (refused fire row) | `STORED_INPUT_UNREADABLE` | The stored schedule input cannot be read (codec decode refused, invalid UTF-8, invalid strict JSON, or not a JSON object). The fire row is recorded and the schedule advances. |
 | Scheduled fire (refused fire row) | `TARGET_IS_NOT_A_QUEUED_TASK` | A later deploy made the target task a database step task. Remove the schedule, or give it a queued task. The fire row is recorded and the schedule advances. |
 | Scheduled fire (refused fire row) | `ID_RANGE_CLOSED` | Retention deletes the day of the fire time, or deleted it. The fire row is recorded and the schedule advances. |

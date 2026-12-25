@@ -542,13 +542,9 @@ class _Keyed:
     account: str
 
 
-def _account_of(data: _Keyed) -> str:
-    return data.account
-
-
 def _run_limit_key_field() -> Unreadable:
     limit = horsies.RunLimit('rcd_keyed', initial_max_open=1, when_full=horsies.WhenFull.WAIT)
-    keyed = limit.per_key(_account_of, field=f'acc{SURROGATE}')
+    keyed = limit.per_key(field=f'acc{SURROGATE}')
 
     @horsies.task(
         'rcd_keyed_task',

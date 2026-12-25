@@ -72,9 +72,8 @@ const PER_TENANT = defineTask({
   timeout: Duration.seconds(10),
   retry: Retry.none(),
   retention: Retention.days(7),
-  runLimit: TENANTS.perKey((input: { readonly tenant?: string | undefined }) => input.tenant ?? "none", {
-    field: "tenant",
-  }),
+  // SAFETY: the type refuses this key field; the test gives it to the check at run time.
+  runLimit: TENANTS.perKey({ field: "tenant" }) as unknown as KeyedRunLimit<unknown>,
 });
 
 /** A task that no worker of these tests registers. */

@@ -6,7 +6,6 @@
 //! nothing else. Every value is checked by the core in `ClientCore::run_request`, which reads the request back: a value
 //! outside its bound is an `InvalidCall`, never a panic.
 
-use std::any::Any;
 
 use horsies_core::operations::wire::context::request_members::ChildRunDeadline;
 use horsies_core::operations::wire::families::reads::MaxWait;
@@ -31,7 +30,7 @@ use horsies_core::refusal::{RegisteredName, TextHasNul};
 use crate::definitions::{Deadline, Once, RunDeadline, SignalCall, StartCall, TaskCall, Value};
 use crate::reasons::{CallName, InvalidCall, InvalidCallCode, ReasonSubject, RepairBySameCall};
 use crate::refusal_map::RefusedBatch;
-use crate::registry::{Bound, CallSpecs, KeyFn, RunLimitData, ScopeData};
+use crate::registry::{Bound, CallSpecs, RunLimitData, ScopeData};
 use crate::runs::{TaskRunId, WorkflowRunId};
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -514,7 +513,7 @@ pub(crate) fn run_limit_wire_of(
     call: CallName,
     subject_field: &str,
     limit: Option<&RunLimitData>,
-    input: &dyn Any,
+    input: &[u8],
 ) -> Result<Option<RunLimitWire>, InvalidCall> {
     let Some(limit) = limit else {
         return Ok(None);
@@ -523,58 +522,45 @@ pub(crate) fn run_limit_wire_of(
     Ok(Some(match &limit.scope {
         ScopeData::WholeLimit => RunLimitWire::Whole { limit: name },
         ScopeData::CreatingRun => RunLimitWire::CreatingRun { limit: name },
-        ScopeData::InputField { field, key } => RunLimitWire::InputField {
+        ScopeData::InputField { field } => RunLimitWire::InputField {
             limit: name,
             field: text(call, "input", field)?,
-            value: key_text_wire(call, "input", &limit_key_json_of(call, key, input)?)?,
+            value: key_text_wire(call, "input", limit_key_text_of(call, field, input)?.as_bytes())?,
         },
     }))
 }
 
-/// The plain canonical JSON of the key value that the key function `key` of a run limit gives for `input`: the bytes
-/// of every path that keys a run by an input field (a send, a recorded call, a durable step, a graph node).
+/// The canonical key text of a run limit keyed by the top-level field `field` of the input whose JSON is `input`: the
+/// key of every path that keys a run by an input field (a send, a recorded call, a durable step, a graph node). The
+/// core reads the key of a code schedule from its stored input by the same rule.
 ///
-/// Errors: `INPUT_REFUSED` when the key function reads another input type, or its text has no JSON form.
-pub(crate) fn limit_key_json_of(
+/// Errors: `INPUT_REFUSED` when the input has no such field, or its value is neither a text nor an integer in the signed
+/// 64-bit range. Pure.
+pub(crate) fn limit_key_text_of(
     call: CallName,
-    key: &KeyFn,
-    input: &dyn Any,
-) -> Result<Vec<u8>, InvalidCall> {
-    let value = match key {
-        KeyFn::Text(key) => key(input).map(|text| serde_json::to_vec(&text)),
-        KeyFn::Int(key) => key(input).map(|number| serde_json::to_vec(&number)),
-    };
-    match value {
-        Some(Ok(bytes)) => Ok(bytes),
-        Some(Err(cause)) => Err(invalid_call(
+    field: &str,
+    input: &[u8],
+) -> Result<horsies_core::host::CanonicalKeyText, InvalidCall> {
+    horsies_core::host::input_field_key_text(input, field).map_err(|refused| {
+        invalid_call(
             call,
             InvalidCallCode::InputRefused,
             "input",
-            cause.to_string(),
-        )),
-        None => Err(invalid_call(
-            call,
-            InvalidCallCode::InputRefused,
-            "input",
-            "the run limit key reads another input type",
-        )),
-    }
+            refused.to_string(),
+        )
+    })
 }
 
-/// The encoded input of a call as a stored-value request member, or why it does not encode.
-fn input_member(
-    call: CallName,
-    encoded: &Result<Vec<u8>, String>,
-) -> Result<UserJson, InvalidCall> {
-    match encoded {
-        Ok(bytes) => user_json(call, "input", bytes.clone()),
-        Err(cause) => Err(invalid_call(
+/// The JSON bytes of the encoded input of a call, or why it does not encode.
+fn input_bytes(call: CallName, encoded: &Result<Vec<u8>, String>) -> Result<&[u8], InvalidCall> {
+    encoded.as_deref().map_err(|cause| {
+        invalid_call(
             call,
             InvalidCallCode::InputRefused,
             "input",
             cause.clone(),
-        )),
-    }
+        )
+    })
 }
 
 /// The queue that a send names. A name with a NUL character is refused here; the core answers every other name that is not
@@ -596,7 +582,7 @@ fn queue_option(call: CallName, queue: &str) -> Result<QueueOption, InvalidCall>
 ///
 /// Errors: `InvalidCall` for an input that does not encode, a key window outside bounds, or a name that the core
 /// refuses. Pure.
-pub(crate) fn task_target_and_item<In: 'static, T, E>(
+pub(crate) fn task_target_and_item<In, T, E>(
     specs: &CallSpecs,
     call: &TaskCall<In, T, E>,
     key: Option<&Once>,
@@ -605,13 +591,14 @@ pub(crate) fn task_target_and_item<In: 'static, T, E>(
     let entry = specs.task(call.task_name());
     let options = call.options();
     refuse_candidates(name_of_call, options.candidates.as_deref())?;
-    let input = input_member(name_of_call, call.encoded_input())?;
+    let input_json = input_bytes(name_of_call, call.encoded_input())?;
+    let input = user_json(name_of_call, "input", input_json.to_vec())?;
     let run_limit = match entry {
         Some(entry) => run_limit_wire_of(
             name_of_call,
             "task",
             entry.run_limit.as_ref(),
-            call.input() as &dyn Any,
+            input_json,
         )?,
         None => None,
     };
@@ -650,7 +637,7 @@ pub(crate) fn task_target_and_item<In: 'static, T, E>(
 }
 
 /// The request of the core for the send of `call`, with the idempotency key `key` when it has one.
-pub(crate) fn send_task_request<In: 'static, T, E>(
+pub(crate) fn send_task_request<In, T, E>(
     specs: &CallSpecs,
     call: &TaskCall<In, T, E>,
     key: Option<&Once>,
@@ -676,7 +663,7 @@ fn refused_item(index: usize, cause: InvalidCall) -> RefusedBatch {
 /// the first one.
 ///
 /// Errors: the item that fails a check and its check, or the refusal of the whole batch.
-pub(crate) fn send_task_batch_request<In: 'static, T, E>(
+pub(crate) fn send_task_batch_request<In, T, E>(
     specs: &CallSpecs,
     calls: &[(&TaskCall<In, T, E>, Option<&Once>)],
 ) -> Result<SendTaskBatchRequest, RefusedBatch> {
@@ -741,13 +728,14 @@ pub(crate) fn workflow_target_and_item<S: StartCall>(
     let entry = specs.workflow(parts.name, parts.version);
     let options = parts.options;
     refuse_candidates(name_of_call, options.candidates.as_deref())?;
-    let input = input_member(name_of_call, parts.encoded_input)?;
+    let input_json = input_bytes(name_of_call, parts.encoded_input)?;
+    let input = user_json(name_of_call, "input", input_json.to_vec())?;
     let run_limit = match entry {
         Some(entry) => run_limit_wire_of(
             name_of_call,
             "workflow",
             entry.run_limit.as_ref(),
-            parts.input,
+            input_json,
         )?,
         None => None,
     };
@@ -1466,44 +1454,38 @@ mod tests {
     }
 
     #[test]
-    fn every_canonical_key_text_vector_writes_its_bytes() {
-        use std::any::Any;
-        use std::sync::Arc;
-
-        use crate::registry::KeyFn;
-
+    fn the_key_field_of_an_input_gives_the_key_text_of_every_vector_or_a_refusal() {
         let fixture: serde_json::Value = serde_json::from_str(include_str!(
             "../../../../core/tests/fixtures/key_text/vectors.json"
         ))
         .expect("the key text fixture is JSON");
         let vectors = fixture["vectors"].as_array().expect("vectors");
-        let mut accepted = 0usize;
+        let (mut accepted, mut refused) = (0usize, 0usize);
         for vector in vectors {
+            let name = vector["name"].as_str().expect("a vector name");
+            let input = serde_json::to_vec(&serde_json::json!({ "key": vector["value"] }))
+                .expect("an input object");
+            let answer = limit_key_text_of(CallName::Send, "key", &input);
             if vector["refused"].as_bool() == Some(true) {
+                let refusal = answer.expect_err(name);
+                assert_eq!(refusal.code, InvalidCallCode::InputRefused, "{name}");
+                refused += 1;
                 continue;
             }
-            let name = vector["name"].as_str().expect("a vector name");
-            let expected = vector["key_text"]
-                .as_str()
-                .expect("a key text vector has its key text")
-                .as_bytes();
-            let value = &vector["value"];
-            let bytes = match value {
-                serde_json::Value::String(text) => {
-                    let text = text.clone();
-                    let key = KeyFn::Text(Arc::new(move |_: &dyn Any| Some(text.clone())));
-                    limit_key_json_of(CallName::Send, &key, &()).expect("a text key")
-                }
-                serde_json::Value::Number(number) => {
-                    let number = number.as_i64().expect("an integer key vector");
-                    let key = KeyFn::Int(Arc::new(move |_: &dyn Any| Some(number)));
-                    limit_key_json_of(CallName::Send, &key, &()).expect("an integer key")
-                }
-                other => panic!("{name}: the fixture has an unlisted key value {other:?}"),
-            };
-            assert_eq!(bytes, expected, "{name}");
+            let expected = vector["key_text"].as_str().expect("a key text");
+            assert_eq!(answer.expect(name).as_bytes(), expected.as_bytes(), "{name}");
             accepted += 1;
         }
         assert_eq!(accepted, 6, "the fixture lists six accepted key vectors");
+        assert_eq!(accepted + refused, vectors.len());
+    }
+
+    #[test]
+    fn an_input_without_the_key_field_is_refused_by_the_name_of_the_field() {
+        for input in [&br#"{"other":"a"}"#[..], &br#""a""#[..]] {
+            let refusal = limit_key_text_of(CallName::Send, "tenant", input).expect_err("no field");
+            assert_eq!(refusal.code, InvalidCallCode::InputRefused);
+            assert!(refusal.detail.contains("tenant"), "{}", refusal.detail);
+        }
     }
 }

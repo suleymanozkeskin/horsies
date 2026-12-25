@@ -35,7 +35,8 @@ const keyed = defineTask({ // the definition with the wrong key
   name: "sites_keyed",
   ...WORK,
   input: h.object({ customer: h.string() }),
-  runLimit: LIMIT.perKey((input: { readonly customer: string }) => input.customer, { field: "tenant" }),
+  // SAFETY: the type refuses this key field; the test gives it to the check at run time.
+  runLimit: LIMIT.perKey({ field: "tenant" }) as unknown as KeyedRunLimit<unknown>,
 });
 
 const flow = defineDurableFunction({ name: "sites_flow", ...RUNS });

@@ -66,10 +66,7 @@ const fetchTask = defineTask({
   retry: Retry.fixed({ maxAttempts: 3, delay: Duration.seconds(1), on: [StepFailed] }),
   retention: Retention.days(7),
   published: [progressValue],
-  runLimit: tenantLimit.perKey(
-    (input: { readonly tenantId: string; readonly id: string }) => input.tenantId,
-    { field: "tenantId" },
-  ),
+  runLimit: tenantLimit.perKey({ field: "tenantId" }),
 });
 
 const summarizeTask = defineTask({
@@ -151,7 +148,7 @@ function assertCoreAcceptsBlueprint(blueprintJson: string): void {
 }
 
 describe("a whole-value node with a keyed run limit", () => {
-  it("stores no key and calls no key function on the stand-in", () => {
+  it("stores no key", () => {
     const keyedTask = defineTask({
       name: "keyed_whole_value",
       input: h.int(),
@@ -160,12 +157,7 @@ describe("a whole-value node with a keyed run limit", () => {
       timeout: Duration.seconds(10),
       retry: Retry.none(),
       retention: Retention.days(7),
-      runLimit: tenantLimit.perKey(
-        () => {
-          throw new Error("the key function must not run on the whole-value stand-in");
-        },
-        { field: "tenant" },
-      ),
+      runLimit: tenantLimit.perKey({ field: "tenant" }),
     });
 
     const json = buildGraphBlueprintJson(

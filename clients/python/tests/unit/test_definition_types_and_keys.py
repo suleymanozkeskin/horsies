@@ -139,15 +139,10 @@ class Colour(enum.Enum):
     RED = 'RED'
 
 
-# SAFETY: the key function takes the input of each case, of any type.
-def _key_of(value: Any) -> str:
-    return str(value)
-
-
 @pytest.mark.parametrize('input_type', [ModelInput, DictInput, ClassInput, ClassInput | ModelInput])
 # SAFETY: `input_type` is a type expression (a class, a union), and Python 3.13 has no type for those.
 def test_a_key_field_that_each_input_has_is_no_problem(input_type: object) -> None:
-    task = _task_with_input(input_type, LIMIT.per_key(_key_of, field='tenant'))
+    task = _task_with_input(input_type, LIMIT.per_key(field='tenant'))
     assert _host_problems(horsies.Definitions(tasks=(task,))) == []
 
 
@@ -156,14 +151,14 @@ def test_a_key_field_that_each_input_has_is_no_problem(input_type: object) -> No
 )
 # SAFETY: `input_type` is a type expression (a class, a union, a generic alias), and Python 3.13 has no type for those.
 def test_a_key_field_that_the_input_does_not_have_is_run_limit_key_of_another_input(input_type: object) -> None:
-    task = _task_with_input(input_type, LIMIT.per_key(_key_of, field='account'))
+    task = _task_with_input(input_type, LIMIT.per_key(field='account'))
     ((code, detail),) = _host_problems(horsies.Definitions(tasks=(task,)))
     assert code == 'RUN_LIMIT_KEY_OF_ANOTHER_INPUT'
     assert '`account`' in detail
 
 
 def test_a_key_field_that_one_form_of_the_input_does_not_have_is_the_same_problem() -> None:
-    task = _task_with_input(ClassInput | OtherInput, LIMIT.per_key(_key_of, field='tenant'))
+    task = _task_with_input(ClassInput | OtherInput, LIMIT.per_key(field='tenant'))
     ((code, detail),) = _host_problems(horsies.Definitions(tasks=(task,)))
     assert code == 'RUN_LIMIT_KEY_OF_ANOTHER_INPUT'
     assert 'customer' in detail
@@ -172,7 +167,7 @@ def test_a_key_field_that_one_form_of_the_input_does_not_have_is_the_same_proble
 @pytest.mark.parametrize('input_type', [dict[str, str], Mapping[str, int], Any, object])
 # SAFETY: `input_type` is a type expression (a generic alias, `Any`, `object`), and Python 3.13 has no type for those.
 def test_the_key_field_of_an_input_with_no_closed_list_of_fields_is_not_judged(input_type: object) -> None:
-    task = _task_with_input(input_type, LIMIT.per_key(_key_of, field='tenant'))
+    task = _task_with_input(input_type, LIMIT.per_key(field='tenant'))
     assert _host_problems(horsies.Definitions(tasks=(task,))) == []
 
 

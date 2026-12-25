@@ -109,21 +109,10 @@ class _JobInput:
     value: int
 
 
-def key_of_job_input(x: _JobInput) -> str:
-    return x.tenant_id
-
-
-def key_of_hook_input(h: RunEndHookInput[_JobInput, int, object]) -> str:
-    return h.input.tenant_id
-
-
 def test_full_valid_definitions_pass_static_check() -> None:
     """Task, database step, durable function, graph, and schedule pass `horsies.check` together."""
     limit = RunLimit('per_tenant', initial_max_open=5, when_full=WhenFull.WAIT)
-    def key_of_input(x: _JobInput) -> str:
-        return x.tenant_id
-
-    keyed = limit.per_key(key_of_input, field='tenant_id')
+    keyed = limit.per_key(field='tenant_id')
     progress = PublishedValue('progress', int)
     patch = Patch('v2_path')
 
@@ -478,7 +467,7 @@ def test_check_flags_one_run_limit_shared_with_two_scopes() -> None:
         timeout=timedelta(seconds=5),
         retry=Retry.none(),
         retention=_RET_7D,
-        run_limit=shared_limit.per_key(key_of_job_input, field='tenant_id'),
+        run_limit=shared_limit.per_key(field='tenant_id'),
     )
     async def lim_input(attempt: AsyncAttempt, d: _JobInput) -> TaskResult[int]:
         _ = attempt
@@ -524,7 +513,7 @@ def test_check_flags_an_end_hook_target_with_a_run_limit_keyed_by_an_input_field
         timeout=timedelta(seconds=5),
         retry=Retry.none(),
         retention=_RET_7D,
-        run_limit=hook_limit.per_key(key_of_hook_input, field='run'),
+        run_limit=hook_limit.per_key(field='run'),
     )
     async def lim_keyed_hook(attempt: AsyncAttempt, h: RunEndHookInput[_JobInput, int, object]) -> TaskResult[None]:
         _ = (attempt, h)

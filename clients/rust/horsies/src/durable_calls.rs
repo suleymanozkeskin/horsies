@@ -610,25 +610,15 @@ fn end_hooks_of<I>(
 }
 
 /// The canonical key text of a run limit that keys by an input field; `None` for another limit.
-fn limit_key_json_of(
+fn limit_key_text_of(
     call: CallName,
     limit: Option<&RunLimitData>,
-    input: &dyn std::any::Any,
+    input: &[u8],
 ) -> Result<Option<horsies_core::host::CanonicalKeyText>, InvalidCall> {
     match limit.map(|limit| &limit.scope) {
         None | Some(ScopeData::WholeLimit | ScopeData::CreatingRun) => Ok(None),
-        Some(ScopeData::InputField { key, .. }) => {
-            let raw = crate::wire::limit_key_json_of(call, key, input)?;
-            horsies_core::host::canonical_key_text(&raw)
-                .map(Some)
-                .map_err(|refused| {
-                    crate::wire::invalid_call(
-                        call,
-                        InvalidCallCode::InputRefused,
-                        "input",
-                        refused.to_string(),
-                    )
-                })
+        Some(ScopeData::InputField { field }) => {
+            crate::wire::limit_key_text_of(call, field, input).map(Some)
         }
     }
 }
@@ -681,10 +671,10 @@ fn build_task_step_request<In: Value, T, E>(
         crate::wire::invalid_call(name, InvalidCallCode::InputRefused, "input", cause)
     })?;
     let spec = inner.specs.task(call.task_name());
-    let limit_key_json = limit_key_json_of(
+    let limit_key_json = limit_key_text_of(
         name,
         spec.and_then(|spec| spec.run_limit.as_ref()),
-        call.input(),
+        &plain_input,
     )?;
     Ok(DurableTaskRequest {
         task_name: call.task_name().to_owned(),
@@ -902,7 +892,7 @@ fn build_child_request<S: crate::definitions::StartCall>(
     })?;
     let entry = inner.specs.workflow(parts.name, parts.version);
     let limit = entry.and_then(|entry| entry.run_limit.as_ref());
-    let limit_key_json = limit_key_json_of(name, limit, parts.input)?;
+    let limit_key_json = limit_key_text_of(name, limit, &plain_input)?;
     Ok(DurableChildRequest {
         workflow_name: parts.name.to_owned(),
         version: Some(version),

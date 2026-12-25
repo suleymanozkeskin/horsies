@@ -19,9 +19,8 @@ use crate::broker::core_rows::{column, first_row, query_in, StatementLog};
 use crate::broker::enqueue_task::SendTaskError;
 use crate::broker::error::BrokerError;
 use crate::broker::registries::TaskKind;
-use crate::core::codec::object_members;
 use crate::core::history::enqueue::{DeclaredRunLimitBinding, RunLimitKeying};
-use crate::core::history::identity::key_text::canonical_key_text;
+use crate::core::history::identity::key_text::input_field_key_text;
 use crate::core::history::reads::TaskRunRecord;
 use crate::db::{ParameterType, Row, Transaction, TypedStatement, WorkDeadline};
 use crate::worker::retry::stored_max_retries;
@@ -204,26 +203,15 @@ pub(super) fn rerun_run_limit(
             }))
         }
         (RerunInput::OfSource(plain), false) | (RerunInput::Replaced(plain), _) => {
-            let key_value = key_value_of(plain, key_field).ok_or_else(|| {
+            let key_value = input_field_key_text(plain, key_field).map_err(|_| {
                 TaskRerunError::Send(SendTaskError::RunLimitOfDefinitionDiffers {
                     item_index: 0,
                     task_name: source.task_name.clone(),
                 })
             })?;
             Ok(Some(DeclaredRunLimitBinding::input_field(
-                name, key_field, &key_value,
+                name, key_field, key_value.as_bytes(),
             )))
         }
     }
-}
-
-/// The canonical text of the top-level field `key_field` of the JSON text
-/// `plain`; none for an input with no such field, or with a value that is no
-/// key. Pure.
-fn key_value_of(plain: &[u8], key_field: &str) -> Option<Vec<u8>> {
-    let text = std::str::from_utf8(plain).ok()?;
-    let members = object_members(text).ok()?;
-    let (_, value) = members.iter().find(|(name, _)| name == key_field)?;
-    let key = canonical_key_text(value.as_bytes()).ok()?;
-    Some(key.as_bytes().to_vec())
 }

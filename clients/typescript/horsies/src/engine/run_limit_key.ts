@@ -1,6 +1,6 @@
 // The key value of a run limit keyed by an input field, in the one form of every path that makes a keyed run: a send,
 // a recorded send or start, a durable step or child, and a graph node. The key is the plain canonical JSON of the value
-// that the key function of the limit gives for the run's input; the core digests it with the limit name and the key
+// that the key field of the limit has in the run's input; the core digests it with the limit name and the key
 // field that the limit stores, so every path of one key value takes one key, and `limits.listRuns` finds its runs.
 
 import type { RunLimitInternal } from "./definitions.ts";
@@ -40,23 +40,56 @@ function isWellFormedText(text: string): boolean {
   return true;
 }
 
-/**
- * The plain canonical JSON text of the key value of the INPUT_FIELD limit `limit` for `input` (the input of the run, as
- * the definition types it): a text or a safe integer. `perKey` sets the key function: a limit without one is a defect
- * named by `subject`, and so is a key of another kind (a float, `NaN`, an infinity, a boolean, `null`, an object, an
- * array or an unpaired surrogate text), because that kind has no canonical key text. Effects: runs the key function,
- * which may throw.
- */
-export function limitKeyJsonText<I>(limit: RunLimitInternal, input: I, subject: string): string {
-  if (limit._keyFn === undefined) {
-    throw new HorsiesDefect(subject, `the run limit ${limit.name} has scope INPUT_FIELD and no key function`);
+/** The top-level field that keys the INPUT_FIELD limit `limit`. `perKey` sets it: a limit without one is a defect named by
+ * `subject`. Pure. */
+function keyFieldOf(limit: RunLimitInternal, subject: string): string {
+  if (limit._keyField === undefined) {
+    throw new HorsiesDefect(subject, `the run limit ${limit.name} has scope INPUT_FIELD and no key field`);
   }
 
-  const key: unknown = limit._keyFn(input);
+  return limit._keyField;
+}
+
+/** The value of the own field `field` of `input`; `undefined` for an input that has no such field. Pure. */
+function fieldValue(input: unknown, field: string): unknown {
+  if (typeof input !== "object" || input === null || !Object.hasOwn(input, field)) {
+    return undefined;
+  }
+
+  // SAFETY: the check above proves that the object has the field.
+  return (input as Readonly<Record<string, unknown>>)[field];
+}
+
+const MINIMUM_KEY_INTEGER = -(2n ** 63n);
+const MAXIMUM_KEY_INTEGER = 2n ** 63n - 1n;
+
+/** What a value with no canonical key text is, for the text of the defect. Pure. */
+function kindOfNoKey(value: unknown): string {
+  switch (typeof value) {
+    case "undefined":
+      return "no value";
+    case "number":
+      return "a non-integer number";
+    case "bigint":
+      return "an integer outside the signed 64-bit range";
+    default:
+      return value === null ? "null" : typeof value;
+  }
+}
+
+/**
+ * The plain canonical JSON text of the key value of the INPUT_FIELD limit `limit` for `input` (the input of the run, as
+ * the definition types it): the value of the key field, a text or an integer. A value of another kind (an absent field, a
+ * float, `NaN`, an infinity, a boolean, `null`, an object, an array or a text with an unpaired surrogate) is a defect named by
+ * `subject`, because that kind has no canonical key text. Pure.
+ */
+export function limitKeyJsonText(limit: RunLimitInternal, input: unknown, subject: string): string {
+  const field = keyFieldOf(limit, subject);
+  const key = fieldValue(input, field);
 
   if (typeof key === "string") {
     if (!isWellFormedText(key)) {
-      throw new HorsiesDefect(subject, `the key function of the run limit ${limit.name} gave text with an unpaired surrogate, which has no canonical key text`);
+      throw new HorsiesDefect(subject, `the input field ${field} keys the run limit ${limit.name}, and its text has an unpaired surrogate, which has no canonical key text`);
     }
 
     return JSON.stringify(key);
@@ -66,9 +99,11 @@ export function limitKeyJsonText<I>(limit: RunLimitInternal, input: I, subject: 
     return String(key);
   }
 
-  const kind = typeof key === "number" ? "a non-integer number" : String(key === null ? "null" : typeof key);
+  if (typeof key === "bigint" && key >= MINIMUM_KEY_INTEGER && key <= MAXIMUM_KEY_INTEGER) {
+    return String(key);
+  }
 
-  throw new HorsiesDefect(subject, `the key function of the run limit ${limit.name} gave ${kind}, which has no canonical key text; a run limit key is a text or an integer in the signed 64-bit range`);
+  throw new HorsiesDefect(subject, `the input field ${field} keys the run limit ${limit.name}, and it has ${kindOfNoKey(key)}; a run limit key is a text or an integer in the signed 64-bit range`);
 }
 
 /** The UTF-8 bytes of `limitKeyJsonText`, as a request slot carries them. */
@@ -84,17 +119,13 @@ export function runLimitWireOf<I>(limit: RunLimitInternal, input: I, subject: st
     case "CREATING_RUN":
       return { kind: "creating_run", limit: limit.name };
     case "INPUT_FIELD": {
-      if (limit._keyField === undefined) {
-        throw new HorsiesDefect(subject, `the run limit ${limit.name} has scope INPUT_FIELD and no key field`);
-      }
-
-      return { kind: "input_field", limit: limit.name, field: limit._keyField, value: limitKeyJson(limit, input, subject) };
+      return { kind: "input_field", limit: limit.name, field: keyFieldOf(limit, subject), value: limitKeyJson(limit, input, subject) };
     }
   }
 }
 
-/** The run limit of a definition for `input` (`null`: the definition names none), or why the input is refused: the key
- * function threw, or it gave no text and no whole number. Effects: runs the key function. */
+/** The run limit of a definition for `input` (`null`: the definition names none), or why the input is refused: its
+ * key field has no text and no integer. Pure. */
 export function runLimitOrRefusal<I>(limit: RunLimitInternal | undefined, input: I, subject: string): SchemaResult<RunLimitWireForm | null> {
   if (limit === undefined) {
     return { ok: true, value: null };

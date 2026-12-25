@@ -153,9 +153,7 @@ describe("definition constructors and SchedulePattern.fireTimes", () => {
 
     assert.equal(limit.name, "api_limit");
 
-    const keyed = limit.perKey((input: { readonly tenant: string }) => input.tenant, {
-      field: "tenant",
-    });
+    const keyed = limit.perKey({ field: "tenant" });
 
     const perCreator = limit.perCreatingRun();
 
@@ -500,10 +498,7 @@ describe("check(definitions) static verification", () => {
       }),
       retention: Retention.days(7),
       published: [progress],
-      runLimit: limit.perKey(
-        (i: { readonly tenantId: string; readonly orderId: string }) => i.tenantId,
-        { field: "tenantId" },
-      ),
+      runLimit: limit.perKey({ field: "tenantId" }),
     });
 
     const dbStep = defineDatabaseStepTask({

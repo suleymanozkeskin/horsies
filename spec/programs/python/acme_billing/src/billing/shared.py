@@ -134,10 +134,6 @@ class ReconcileSummary:
 PER_TENANT_RECONCILE = RunLimit("per_tenant_reconcile", initial_max_open=1, when_full=WhenFull.REFUSE)
 
 
-def tenant_of(input: ReconcileInput) -> str:
-    return input.tenant_id
-
-
 # Published values (read with `app.published`).
 CHARGE_PROGRESS = PublishedValue("charge_progress_pct", int)
 INVOICE_STAGE = PublishedValue("invoice_stage", InvoiceStage)

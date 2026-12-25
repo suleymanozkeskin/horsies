@@ -558,7 +558,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         timeout: Duration.seconds(30),
         retry: Retry.none(),
         retention: Retention.days(7),
-        runLimit: keyLim.perKey((i: { readonly tenant: string }) => i.tenant, { field: "tenant" }),
+        runLimit: keyLim.perKey({ field: "tenant" }),
       });
 
       const creatorLimitedTask = defineTask({

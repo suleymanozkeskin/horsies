@@ -20,10 +20,7 @@ import { Cap, defineTask, Definitions, Duration, h, implement, ok, Queue, Retent
 export const REPORTS = Queue("reports", { priority: 20, cap: Cap.atMost(4) });
 
 // At most 2 open runs for each customer. A run that finds the limit full is refused.
-const PER_CUSTOMER = RunLimit("report_per_customer", { initialMaxOpen: 2, whenFull: "REFUSE" }).perKey(
-  (input: { customerId: string }) => input.customerId,
-  { field: "customerId" },
-);
+const PER_CUSTOMER = RunLimit("report_per_customer", { initialMaxOpen: 2, whenFull: "REFUSE" }).perKey({ field: "customerId" });
 
 export const buildReport = defineTask({
   name: "build_report",
@@ -175,7 +172,7 @@ A definition names its queue with `queue:`. A definition that names none uses `Q
 
 ## Run Limits
 
-`RunLimit(name, { initialMaxOpen, whenFull })` bounds the open runs that name it. `perKey(key, { field })` applies it for each key that `key` computes from the input. `field` names the top-level input field that `key` reads. `perCreatingRun()` applies it for each creating run: the run whose body makes the call. Runs that no run makes (a call of the app, a fire of a schedule, a rerun) count together, as one creating run.
+`RunLimit(name, { initialMaxOpen, whenFull })` bounds the open runs that name it. `perKey({ field })` applies it for each value of the top-level input field `field`, a text or an integer. `perCreatingRun()` applies it for each creating run: the run whose body makes the call. Runs that no run makes (a call of the app, a fire of a schedule, a rerun) count together, as one creating run.
 
 - `whenFull: "REFUSE"`: a send or start gives `NOT_SENT` with `RUN_LIMIT_FULL`.
 - `whenFull: "WAIT"`: the run waits for a place, bounded by its deadline. A workflow with a `WAIT` limit declares a finite deadline (`LIMITED_WORKFLOW_WITHOUT_DEADLINE`).

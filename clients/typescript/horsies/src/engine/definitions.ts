@@ -174,7 +174,6 @@ export interface RunLimitInternal extends RunLimitType {
   readonly _placeReuseDelay?: PlaceReuseDelayInternal | undefined;
   readonly _scope: "WHOLE_LIMIT" | "INPUT_FIELD" | "CREATING_RUN";
   readonly _keyField?: string | undefined;
-  readonly _keyFn?: ((input: unknown) => string | number) | undefined;
   readonly _site?: SourceSite | undefined;
 }
 
@@ -204,7 +203,6 @@ export interface TaskDefinitionInternal<I, O, E> extends TaskDefinition<I, O, E>
   readonly _published: readonly AnyPublishedValue[];
   readonly _runLimit?: RunLimitInternal | undefined;
   readonly _runLimitKeyField?: string | undefined;
-  readonly _runLimitKeyFn?: ((input: unknown) => string | number) | undefined;
   readonly _maxAttempts: number;
   readonly _site?: SourceSite | undefined;
 }
@@ -229,7 +227,6 @@ export interface DurableFunctionDefinitionInternal<I, O, E>
   readonly _endHooks: readonly EndHookInternal<unknown>[];
   readonly _runLimit?: RunLimitInternal | undefined;
   readonly _runLimitKeyField?: string | undefined;
-  readonly _runLimitKeyFn?: ((input: unknown) => string | number) | undefined;
   readonly _patches: readonly PatchType[];
   readonly _maxStepsPerSegment: number;
   readonly _waitsOn: readonly (
@@ -250,7 +247,6 @@ export interface GraphDefinitionInternal<I, O> extends GraphDefinition<I, O> {
   readonly _endHooks: readonly EndHookInternal<unknown>[];
   readonly _runLimit?: RunLimitInternal | undefined;
   readonly _runLimitKeyField?: string | undefined;
-  readonly _runLimitKeyFn?: ((input: unknown) => string | number) | undefined;
   readonly _waitsOn: readonly (
     | TaskDefinition<unknown, unknown, unknown>
     | WorkflowDefinition<unknown, unknown, unknown>
@@ -733,7 +729,6 @@ function makeRunLimitObject(
   placeReuseDelay: PlaceReuseDelayInternal | undefined,
   scope: "WHOLE_LIMIT" | "INPUT_FIELD" | "CREATING_RUN",
   keyField?: string,
-  keyFn?: (input: unknown) => string | number,
 ): RunLimitInternal {
   const base: RunLimitInternal = {
     [brand]: "RunLimit",
@@ -743,12 +738,8 @@ function makeRunLimitObject(
     _placeReuseDelay: placeReuseDelay,
     _scope: scope,
     _keyField: keyField,
-    _keyFn: keyFn,
     _site: callerSite(),
-    perKey<I>(
-      key: (input: I) => string | number,
-      options: { readonly field: string },
-    ): KeyedRunLimit<I> {
+    perKey<const F extends string>(options: { readonly field: F }): KeyedRunLimit<{ readonly [K in F]: string | number | bigint }> {
       const keyed = {
         limit: base,
         name,
@@ -757,11 +748,10 @@ function makeRunLimitObject(
         _placeReuseDelay: placeReuseDelay,
         _scope: "INPUT_FIELD" as const,
         _keyField: options.field,
-        _keyFn: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ key as (input: unknown) => string | number,
       };
 
       // SAFETY: runtime check and wire contract guarantee this narrowed type.
-      return Object.freeze(keyed) as unknown as KeyedRunLimit<I>;
+      return Object.freeze(keyed) as unknown as KeyedRunLimit<{ readonly [K in F]: string | number | bigint }>;
     },
     perCreatingRun(): KeyedRunLimit<unknown> {
       const keyed = {
@@ -1064,7 +1054,6 @@ function defineTaskImpl<I, O, X extends AnyErrorDefinition>(declaration: {
     _published: [...(declaration.published ?? [])],
     _runLimit: limit,
     _runLimitKeyField: limit?._keyField,
-    _runLimitKeyFn: limit?._keyFn,
     _maxAttempts: retry._maxAttempts,
     _site: callerSite(),
     ref(id: TaskRunId): TaskRunRef<I, O, ErrorOf<X>> {
@@ -1132,7 +1121,6 @@ export const defineDurableFunction: defineDurableFunctionApi = function defineDu
     _endHooks: [...((declaration.endHooks ?? []) as unknown as EndHookInternal<unknown>[])],
     _runLimit: limit,
     _runLimitKeyField: limit?._keyField,
-    _runLimitKeyFn: limit?._keyFn,
     _patches: [...(declaration.patches ?? [])],
     _maxStepsPerSegment: declaration.maxStepsPerSegment ?? WORKFLOW_MAX_STEPS_PER_SEGMENT,
     _waitsOn: [...(declaration.waitsOn ?? [])],
@@ -1172,7 +1160,6 @@ export const defineGraph: defineGraphApi = function defineGraph<I, O>(
     _endHooks: [...((declaration.endHooks ?? []) as unknown as EndHookInternal<unknown>[])],
     _runLimit: limit,
     _runLimitKeyField: limit?._keyField,
-    _runLimitKeyFn: limit?._keyFn,
     _waitsOn: [...(declaration.waitsOn ?? [])],
     _site: callerSite(),
     ref(id: WorkflowRunId): GraphRunRef<I, O> {

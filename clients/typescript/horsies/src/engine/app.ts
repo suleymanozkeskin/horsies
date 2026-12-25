@@ -1840,7 +1840,7 @@ function notReadOfTextNotUtf8(refused: TextNotUtf8, call: CallName, subject: str
 }
 
 /** The check that a batch item fails while its arguments are encoded: a length with a part below one microsecond, else
- * its input (its schema, or the key function of the run limit). Pure. */
+ * its input (its schema, or the key field of the run limit). Pure. */
 function refusedByEncoder(call: CallName, cause: unknown): InvalidCall {
   return cause instanceof DurationNotWholeMicroseconds
     ? makeInvalidCall(cause.code, call, cause.message, cause.field)

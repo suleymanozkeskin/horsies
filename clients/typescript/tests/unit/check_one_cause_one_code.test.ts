@@ -368,7 +368,8 @@ describe("a text with a lone surrogate is one TEXT_NOT_UTF8 whose subject names 
   });
 
   it("the key field of a run limit", () => {
-    const limit = RunLimit("occ_keyed", { initialMaxOpen: 1, whenFull: "REFUSE" }).perKey((input: number) => input, { field: lone });
+    // SAFETY: the type refuses this key field; the test gives it to the check at run time.
+    const limit = RunLimit("occ_keyed", { initialMaxOpen: 1, whenFull: "REFUSE" }).perKey({ field: lone }) as unknown as KeyedRunLimit<unknown>;
 
     assertBoth(tasks(taskNamed("occ_lone_key", { runLimit: limit })), [["TEXT_NOT_UTF8", "run limit occ_keyed key field"]]);
   });

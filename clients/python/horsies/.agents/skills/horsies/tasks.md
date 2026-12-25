@@ -154,16 +154,12 @@ BULK = Queue('bulk', priority=80, cap=Cap.at_most(20))
 PER_ACCOUNT = RunLimit('per_account', initial_max_open=2, when_full=WhenFull.WAIT)
 
 
-def account_of(input: ChargeInput) -> str:
-    return input.account
-
-
 @horsies.task(
     'sync_account',
     execution=Execution.SHARED,
     timeout=timedelta(minutes=2),
     queue=BULK,
-    run_limit=PER_ACCOUNT.per_key(account_of, field='account'),
+    run_limit=PER_ACCOUNT.per_key(field='account'),
 )
 async def sync_account(attempt: AsyncAttempt, input: ChargeInput) -> TaskResult[None]:
     return Ok(None)

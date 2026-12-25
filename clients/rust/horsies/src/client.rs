@@ -1930,7 +1930,7 @@ pub enum LimitKey<'a> {
     All,
     /// A text key of a limit keyed by an input field (`RunLimit::per_key`).
     Text(&'a str),
-    /// An integer key of a limit keyed by an input field (`RunLimit::per_key_int`).
+    /// An integer key of a limit keyed by an input field (`RunLimit::per_key`).
     Int(i64),
     /// The runs made by one run (`RunLimit::per_creating_run`).
     CreatingRun(RunId),

@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import inspect
 import types
 import typing
 from collections.abc import Sequence
@@ -46,7 +45,7 @@ def _check_wire_types_for(
             problems.append(host_problem(CheckProblemCode.UNION_MEMBERS_SHARE_JSON_FORM, subject, f'{shared.place}: {shared.detail}', site))
 
 
-# SAFETY: `input_type` is the declared input type of a definition, in any annotation form; `unwrap_type` and the isinstance checks below read the form and ignore one they cannot read.
+# SAFETY: `input_type` is the declared input type of a definition, in any annotation form; `_input_that_lacks` reads the form and ignores one it cannot read.
 def _check_run_limit_key(
     subject: HostSubject,
     run_limit: RunLimit | KeyedRunLimit | None,
@@ -71,32 +70,6 @@ def _check_run_limit_key(
                 site,
             )
         )
-        return
-    u = unwrap_type(input_type)
-    if run_limit._key_fn is not None:
-        try:
-            hints = typing.get_type_hints(run_limit._key_fn)
-            params = list(inspect.signature(run_limit._key_fn).parameters)
-            if params and params[0] in hints:
-                fn_in = unwrap_type(hints[params[0]])
-                if (
-                    isinstance(fn_in, type)
-                    and isinstance(u, type)
-                    and u not in (object, Any)
-                    and fn_in not in (object, Any)
-                    and not issubclass(u, fn_in)
-                ):
-                    problems.append(
-                        host_problem(
-                            CheckProblemCode.RUN_LIMIT_KEY_OF_ANOTHER_INPUT,
-                            subject,
-                            f'key function expects {fn_in.__name__}, but definition input is {u.__name__}',
-                            site,
-                        )
-                    )
-        # kein-slop: ignore[no-swallowed-failure] -- a key function whose hints cannot be resolved (a forward reference to a name that is not importable here, a callable without a signature) has no input type to compare: the check has nothing to report
-        except (NameError, AttributeError, TypeError, ValueError):
-            pass
 
 
 # SAFETY: `input_type` is the declared input type of a definition, in any annotation form.

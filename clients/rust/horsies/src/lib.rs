@@ -275,8 +275,7 @@ pub(crate) mod sealed {
         fn schedule_target(&self) -> crate::registry::ScheduleTargetData;
     }
 
-    /// The run limit that a [`RunLimitScope`](crate::RunLimitScope) holds, as plain data for an input type that is
-    /// `'static`. The trait is unnameable outside the crate.
+    /// The run limit that a [`RunLimitScope`](crate::RunLimitScope) holds, as plain data. The trait is unnameable outside the crate.
     /// The registry id of a graph node: its builder and its step number. The trait is unnameable outside the crate.
     pub trait NodeRef {
         fn node_ref(&self) -> (u64, i32);
@@ -290,7 +289,6 @@ pub(crate) mod sealed {
         pub form: horsies_core::definitions::WorkflowForm,
         pub encoded_input: &'a Result<Vec<u8>, String>,
         pub options: &'a crate::registry::WorkflowCallOptions,
-        pub input: &'a dyn std::any::Any,
     }
 
     /// The parts of a start call. The trait is unnameable outside the crate.
@@ -302,10 +300,8 @@ pub(crate) mod sealed {
         fn run_of(&self, id: crate::WorkflowRunId) -> Self::RunOf;
     }
 
-    pub trait LimitSource<In> {
-        fn to_data(&self) -> crate::registry::RunLimitData
-        where
-            In: 'static;
+    pub trait LimitSource {
+        fn to_data(&self) -> crate::registry::RunLimitData;
     }
 }
 

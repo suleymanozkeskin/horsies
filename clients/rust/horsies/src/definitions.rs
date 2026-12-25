@@ -28,7 +28,7 @@ use crate::outcomes::{MaybeSent, MaybeStarted};
 use crate::reasons::*;
 use crate::registry::{
     CodeScheduleEntry, DatabaseStepEntry, DatabaseStepSpecData, DeclaredRetention,
-    DurableFunctionSpecData, EndHookTargetData, ExecutionData, GraphSpecData, KeyFn, PatternData,
+    DurableFunctionSpecData, EndHookTargetData, ExecutionData, GraphSpecData, PatternData,
     Registry, RetryData, RetryPolicy, RunLimitData, ScheduleSetEntry, ScheduleTargetData,
     ScheduleTargetKind, ScopeData, SignalSpecData, TaskCallOptions, TaskEntry, TaskSpecData,
     WaitTargetData, WorkflowCallOptions, WorkflowEntry, WorkflowExecutionData, WorkflowKindEntry,
@@ -627,37 +627,17 @@ impl RunLimit {
     pub fn name(&self) -> &'static str {
         self.name
     }
-    /// The limit applies per text key computed from the run's input when the run is made. `field` names the
-    /// top-level input field that `key` reads (1 to 255 bytes).
-    pub fn per_key<In>(
-        self,
-        field: &'static str,
-        key: impl Fn(&In) -> String + Send + Sync + 'static,
-    ) -> KeyedRunLimit<In> {
+    /// The limit applies per key: the value of the top-level field `field` (1 to 255 bytes) of the run's input, as the
+    /// JSON form of the input names it. The value is a text or an integer in the signed 64-bit range. `horsies check`
+    /// refuses a field that the input does not have (`RUN_LIMIT_KEY_OF_ANOTHER_INPUT`).
+    pub const fn per_key(self, field: &'static str) -> KeyedRunLimit {
         KeyedRunLimit {
             limit: self,
-            key: KeyScope::Text {
-                field,
-                key: std::sync::Arc::new(key),
-            },
-        }
-    }
-    /// The limit applies per integer key computed from the run's input. `field` as for `per_key`.
-    pub fn per_key_int<In>(
-        self,
-        field: &'static str,
-        key: impl Fn(&In) -> i64 + Send + Sync + 'static,
-    ) -> KeyedRunLimit<In> {
-        KeyedRunLimit {
-            limit: self,
-            key: KeyScope::Int {
-                field,
-                key: std::sync::Arc::new(key),
-            },
+            key: KeyScope::InputField(field),
         }
     }
     /// The limit applies per creating run (top-level, scheduled and rerun runs share `LimitKey::CreatedByNoRun`).
-    pub fn per_creating_run<In>(self) -> KeyedRunLimit<In> {
+    pub const fn per_creating_run(self) -> KeyedRunLimit {
         KeyedRunLimit {
             limit: self,
             key: KeyScope::CreatingRun,
@@ -666,47 +646,18 @@ impl RunLimit {
 }
 
 /// A run limit applied per key.
-#[derive(Clone)]
-pub struct KeyedRunLimit<In> {
+#[derive(Debug, Clone, Copy)]
+pub struct KeyedRunLimit {
     limit: RunLimit,
-    key: KeyScope<In>,
+    key: KeyScope,
 }
 
-/// What the key of a keyed run limit reads, typed by the input.
-enum KeyScope<In> {
-    Text {
-        field: &'static str,
-        key: std::sync::Arc<dyn Fn(&In) -> String + Send + Sync>,
-    },
-    Int {
-        field: &'static str,
-        key: std::sync::Arc<dyn Fn(&In) -> i64 + Send + Sync>,
-    },
+/// What the key of a keyed run limit is.
+#[derive(Debug, Clone, Copy)]
+enum KeyScope {
+    /// The value of this top-level field of the run's input.
+    InputField(&'static str),
     CreatingRun,
-}
-
-impl<In> Clone for KeyScope<In> {
-    fn clone(&self) -> Self {
-        match self {
-            KeyScope::Text { field, key } => KeyScope::Text {
-                field,
-                key: std::sync::Arc::clone(key),
-            },
-            KeyScope::Int { field, key } => KeyScope::Int {
-                field,
-                key: std::sync::Arc::clone(key),
-            },
-            KeyScope::CreatingRun => KeyScope::CreatingRun,
-        }
-    }
-}
-
-impl<In> std::fmt::Debug for KeyedRunLimit<In> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("KeyedRunLimit")
-            .field("limit", &self.limit)
-            .finish()
-    }
 }
 
 impl RunLimit {
@@ -722,47 +673,23 @@ impl RunLimit {
 }
 
 /// A run limit as a spec takes it: the whole limit, or one key per run.
-pub trait RunLimitScope<In>: Sealed + crate::sealed::LimitSource<In> {}
+pub trait RunLimitScope: Sealed + crate::sealed::LimitSource {}
 
 impl Sealed for RunLimit {}
-impl<In> RunLimitScope<In> for RunLimit {}
-impl<In> crate::sealed::LimitSource<In> for RunLimit {
-    fn to_data(&self) -> RunLimitData
-    where
-        In: 'static,
-    {
+impl RunLimitScope for RunLimit {}
+impl crate::sealed::LimitSource for RunLimit {
+    fn to_data(&self) -> RunLimitData {
         self.data(ScopeData::WholeLimit)
     }
 }
-impl<In> Sealed for KeyedRunLimit<In> {}
-impl<In> RunLimitScope<In> for KeyedRunLimit<In> {}
-impl<In> crate::sealed::LimitSource<In> for KeyedRunLimit<In> {
-    fn to_data(&self) -> RunLimitData
-    where
-        In: 'static,
-    {
-        let scope = match &self.key {
+impl Sealed for KeyedRunLimit {}
+impl RunLimitScope for KeyedRunLimit {}
+impl crate::sealed::LimitSource for KeyedRunLimit {
+    fn to_data(&self) -> RunLimitData {
+        self.limit.data(match self.key {
             KeyScope::CreatingRun => ScopeData::CreatingRun,
-            KeyScope::Text { field, key } => {
-                let key = std::sync::Arc::clone(key);
-                ScopeData::InputField {
-                    field,
-                    key: KeyFn::Text(std::sync::Arc::new(move |input: &dyn std::any::Any| {
-                        input.downcast_ref::<In>().map(|input| key(input))
-                    })),
-                }
-            }
-            KeyScope::Int { field, key } => {
-                let key = std::sync::Arc::clone(key);
-                ScopeData::InputField {
-                    field,
-                    key: KeyFn::Int(std::sync::Arc::new(move |input: &dyn std::any::Any| {
-                        input.downcast_ref::<In>().map(|input| key(input))
-                    })),
-                }
-            }
-        };
-        self.limit.data(scope)
+            KeyScope::InputField(field) => ScopeData::InputField { field },
+        })
     }
 }
 
@@ -1546,8 +1473,8 @@ impl<D: Task> TaskSpec<D> {
         self.draft.published.push(value.name());
         self
     }
-    pub fn run_limit(mut self, limit: impl RunLimitScope<D::Input>) -> TaskSpec<D> {
-        self.draft.run_limit = Some(crate::sealed::LimitSource::<D::Input>::to_data(&limit));
+    pub fn run_limit(mut self, limit: impl RunLimitScope) -> TaskSpec<D> {
+        self.draft.run_limit = Some(crate::sealed::LimitSource::to_data(&limit));
         self
     }
 }
@@ -1598,8 +1525,8 @@ impl<D: BlockingTask> BlockingTaskSpec<D> {
         self.draft.published.push(value.name());
         self
     }
-    pub fn run_limit(mut self, limit: impl RunLimitScope<D::Input>) -> BlockingTaskSpec<D> {
-        self.draft.run_limit = Some(crate::sealed::LimitSource::<D::Input>::to_data(&limit));
+    pub fn run_limit(mut self, limit: impl RunLimitScope) -> BlockingTaskSpec<D> {
+        self.draft.run_limit = Some(crate::sealed::LimitSource::to_data(&limit));
         self
     }
 }
@@ -1950,7 +1877,6 @@ impl<In: Value, T: Value, E: HorsiesError> crate::sealed::StartCallData
             form: horsies_core::definitions::WorkflowForm::DurableFunction,
             encoded_input: &self.encoded_input,
             options: &self.options,
-            input: &self.input,
         }
     }
     fn run_of(&self, id: WorkflowRunId) -> DurableRunRef<In, T, E> {
@@ -1967,7 +1893,6 @@ impl<In: Value, T: Value> crate::sealed::StartCallData for GraphCall<In, T> {
             form: horsies_core::definitions::WorkflowForm::Graph,
             encoded_input: &self.encoded_input,
             options: &self.options,
-            input: &self.input,
         }
     }
     fn run_of(&self, id: WorkflowRunId) -> GraphRunRef<In, T> {
@@ -2067,9 +1992,9 @@ macro_rules! durable_function_spec {
                 self.draft.shared.end_hooks.push(hook.into_data());
                 self
             }
-            pub fn run_limit(mut self, limit: impl RunLimitScope<D::Input>) -> $spec<D> {
+            pub fn run_limit(mut self, limit: impl RunLimitScope) -> $spec<D> {
                 self.draft.shared.run_limit =
-                    Some(crate::sealed::LimitSource::<D::Input>::to_data(&limit));
+                    Some(crate::sealed::LimitSource::to_data(&limit));
                 self
             }
             pub fn patch(mut self, patch: Patch) -> $spec<D> {
@@ -2208,8 +2133,8 @@ impl<D: Graph> GraphSpec<D> {
         self.draft.shared.end_hooks.push(hook.into_data());
         self
     }
-    pub fn run_limit(mut self, limit: impl RunLimitScope<D::Input>) -> GraphSpec<D> {
-        self.draft.shared.run_limit = Some(crate::sealed::LimitSource::<D::Input>::to_data(&limit));
+    pub fn run_limit(mut self, limit: impl RunLimitScope) -> GraphSpec<D> {
+        self.draft.shared.run_limit = Some(crate::sealed::LimitSource::to_data(&limit));
         self
     }
     /// Declares a definition that nodes wait on and `horsies::check` cannot see, for the run-limit cycle check.
@@ -2988,9 +2913,6 @@ impl<In, T, E> TaskCall<In, T, E> {
     pub(crate) fn send_facts(&self) -> TaskSendFacts {
         (self.send_facts)()
     }
-    pub(crate) fn input(&self) -> &In {
-        &self.input
-    }
     pub(crate) fn encoded_input(&self) -> &Result<Vec<u8>, String> {
         &self.encoded_input
     }
@@ -3123,9 +3045,6 @@ macro_rules! workflow_call_data {
             }
             pub(crate) fn workflow_version(&self) -> u16 {
                 self.workflow_version
-            }
-            pub(crate) fn input(&self) -> &In {
-                &self.input
             }
             pub(crate) fn encoded_input(&self) -> &Result<Vec<u8>, String> {
                 &self.encoded_input
@@ -3360,7 +3279,6 @@ fn fire_times_refusal(
 
 #[cfg(test)]
 mod tests {
-    use std::any::Any;
     use std::time::Duration;
 
     use chrono::TimeZone;
@@ -3574,7 +3492,7 @@ mod tests {
     fn a_whole_run_limit_holds_its_settings() {
         let limit = RunLimit::new("gateway", 3, WhenFull::Refuse)
             .place_reuse_delay(PlaceReuseDelay::FromTake(Duration::from_secs(2)));
-        let data = crate::sealed::LimitSource::<Order>::to_data(&limit);
+        let data = crate::sealed::LimitSource::to_data(&limit);
         assert_eq!(data.name, "gateway");
         assert_eq!(data.initial_max_open, 3);
         assert_eq!(data.when_full, WhenFull::Refuse);
@@ -3586,46 +3504,21 @@ mod tests {
     }
 
     #[test]
-    fn a_text_key_limit_reads_its_input_and_refuses_another_type() {
-        let limit = RunLimit::new("per_tenant", 2, WhenFull::Wait)
-            .per_key("tenant", |order: &Order| order.tenant.clone());
-        let data = crate::sealed::LimitSource::<Order>::to_data(&limit);
-        let ScopeData::InputField {
-            field,
-            key: KeyFn::Text(read),
-        } = data.scope
-        else {
-            panic!("expected a text key on an input field");
-        };
-        assert_eq!(field, "tenant");
-        assert_eq!(read(&order() as &dyn Any), Some("acme".to_owned()));
-        assert_eq!(read(&"another type" as &dyn Any), None);
+    fn a_limit_per_key_names_the_input_field() {
+        let limit = RunLimit::new("per_tenant", 2, WhenFull::Wait).per_key("tenant");
+        let data = crate::sealed::LimitSource::to_data(&limit);
+        assert_eq!(data.name, "per_tenant");
+        assert!(matches!(
+            data.scope,
+            ScopeData::InputField { field: "tenant" }
+        ));
     }
 
     #[test]
-    fn an_integer_key_limit_reads_its_input() {
-        let limit = RunLimit::new("per_order", 2, WhenFull::Wait)
-            .per_key_int("id", |order: &Order| order.id);
-        let data = crate::sealed::LimitSource::<Order>::to_data(&limit);
-        let ScopeData::InputField {
-            field,
-            key: KeyFn::Int(read),
-        } = data.scope
-        else {
-            panic!("expected an integer key on an input field");
-        };
-        assert_eq!((field, read(&order() as &dyn Any)), ("id", Some(7)));
-    }
-
-    #[test]
-    fn a_limit_per_creating_run_has_that_scope_and_a_clone_keeps_the_key() {
-        let limit = RunLimit::new("per_parent", 2, WhenFull::Wait).per_creating_run::<Order>();
-        let data = crate::sealed::LimitSource::<Order>::to_data(&limit.clone());
+    fn a_limit_per_creating_run_has_that_scope() {
+        let limit = RunLimit::new("per_parent", 2, WhenFull::Wait).per_creating_run();
+        let data = crate::sealed::LimitSource::to_data(&limit);
         assert!(matches!(data.scope, ScopeData::CreatingRun));
-        let keyed = RunLimit::new("k", 1, WhenFull::Wait)
-            .per_key("tenant", |order: &Order| order.tenant.clone());
-        let copy = crate::sealed::LimitSource::<Order>::to_data(&keyed.clone());
-        assert!(matches!(copy.scope, ScopeData::InputField { .. }));
     }
 
     // ---- Specs
@@ -3778,7 +3671,6 @@ mod tests {
         let copy = call.clone();
         for call in [&call, &copy] {
             assert_eq!(call.task_name(), "charge");
-            assert_eq!(call.input(), &order());
             let options = call.options();
             assert_eq!(options.priority, Some(3));
             assert_eq!(options.queue.map(|queue| queue.name()), Some("fast"));
@@ -3823,7 +3715,6 @@ mod tests {
         let parts = crate::sealed::StartCallData::start_parts(&call);
         assert_eq!((parts.name, parts.version), ("order", 2));
         assert_eq!(parts.options.priority, Some(9));
-        assert!(parts.input.downcast_ref::<Order>().is_some());
     }
 
     #[test]

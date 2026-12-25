@@ -147,7 +147,7 @@ def _encode_once[K, W, F](
     return key_cls(key=key._key, keep=keep)
 
 
-# SAFETY: `input_val` is the caller's input of any type; it goes unchanged to `limit_key_json`, which hands it to the key function that the run limit declared for that input.
+# SAFETY: `input_val` is the caller's input of any type; it goes unchanged to `limit_key_json`, which reads the key field of the limit from it.
 def encode_run_limit[W, I, C](
     run_limit: RunLimit | KeyedRunLimit | None,
     input_val: object,

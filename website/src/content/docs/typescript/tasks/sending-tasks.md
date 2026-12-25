@@ -267,7 +267,7 @@ A key is the safe way to send from code that may run twice: a retried HTTP reque
 
 ## Run Limits
 
-A task that names a `runLimit` takes a place when its run is sent. With `whenFull: "REFUSE"`, a send at a full limit gives `NOT_SENT` with the code `RUN_LIMIT_FULL` and writes nothing. With `whenFull: "WAIT"`, the run waits for a place in arrival order, bounded by its deadline. `limit.perKey(key, { field })` on a `RunLimit` value keeps one limit per key that the input gives.
+A task that names a `runLimit` takes a place when its run is sent. With `whenFull: "REFUSE"`, a send at a full limit gives `NOT_SENT` with the code `RUN_LIMIT_FULL` and writes nothing. With `whenFull: "WAIT"`, the run waits for a place in arrival order, bounded by its deadline. `limit.perKey({ field })` on a `RunLimit` value keeps one limit for each value of that input field.
 
 ## When the Reply Is Lost
 

@@ -98,7 +98,8 @@ describe("a schedule whose target run limit key cannot be made", () => {
       timeout: Duration.seconds(30),
       retry: Retry.none(),
       retention: Retention.days(7),
-      runLimit: keyedLimit.perKey((inp: { readonly other: string }) => inp.other, { field: "tenant" }),
+      // SAFETY: the type refuses this key field; the test gives it to the check at run time.
+      runLimit: keyedLimit.perKey({ field: "tenant" }) as unknown as KeyedRunLimit<unknown>,
     });
 
     const defs = Definitions({
@@ -134,7 +135,7 @@ describe("a schedule whose target run limit key cannot be made", () => {
       timeout: Duration.seconds(30),
       retry: Retry.none(),
       retention: Retention.days(7),
-      runLimit: keyedLimit.perKey((inp: { readonly tenant: number }) => String(inp.tenant), { field: "tenant" }),
+      runLimit: keyedLimit.perKey({ field: "tenant" }),
     });
 
     const defs = Definitions({

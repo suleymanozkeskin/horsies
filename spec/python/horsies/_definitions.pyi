@@ -161,8 +161,9 @@ class RunLimit:
     def __init__(
         self, name: str, *, initial_max_open: int, when_full: WhenFull, place_reuse_delay: PlaceReuseDelay | None = None
     ) -> None: ...
-    def per_key[In](self, key: Callable[[In], str | int], *, field: str) -> KeyedRunLimit:
-        """Per key from the input; `field` names the top-level input field that `key` reads (1 to 255 bytes)."""
+    def per_key(self, *, field: str) -> KeyedRunLimit:
+        """Per key: the value of the top-level input field `field` (1 to 255 bytes), a text or an integer in the signed 64-bit
+        range. `horsies check` refuses a field that the input does not have (`RUN_LIMIT_KEY_OF_ANOTHER_INPUT`)."""
     def per_creating_run(self) -> KeyedRunLimit:
         """Per creating run (a step, child, hook or recorded call); runs made by no run share one bucket."""
 

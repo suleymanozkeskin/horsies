@@ -133,9 +133,7 @@ export const campaignReportWorkflow = defineDurableFunction({
   deadline: Duration.hours(4),
   queue: reportQueue,
   retention: Retention.days(30),
-  runLimit: advertiserReportLimit.perKey((input: CampaignReportRequest) => input.advertiserId, {
-    field: "advertiserId",
-  }),
+  runLimit: advertiserReportLimit.perKey({ field: "advertiserId" }),
   waitsOn: [buildCampaignReportTask],
 });
 

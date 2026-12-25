@@ -442,43 +442,31 @@ impl RunLimit {
     pub fn name(&self) -> &'static str {
         self.name
     }
-    /// The limit applies per text key computed from the run's input when the run is made. `field` names the
-    /// top-level input field that `key` reads (1 to 255 bytes).
-    pub fn per_key<In>(
-        self,
-        field: &'static str,
-        key: impl Fn(&In) -> String + Send + Sync + 'static,
-    ) -> KeyedRunLimit<In> {
-        unimplemented!("API design crate")
-    }
-    /// The limit applies per integer key computed from the run's input. `field` as for `per_key`.
-    pub fn per_key_int<In>(
-        self,
-        field: &'static str,
-        key: impl Fn(&In) -> i64 + Send + Sync + 'static,
-    ) -> KeyedRunLimit<In> {
+    /// The limit applies per key: the value of the top-level field `field` (1 to 255 bytes) of the run's input, as the
+    /// JSON form of the input names it. The value is a text or an integer in the signed 64-bit range. `horsies check`
+    /// refuses a field that the input does not have (`RUN_LIMIT_KEY_OF_ANOTHER_INPUT`).
+    pub const fn per_key(self, field: &'static str) -> KeyedRunLimit {
         unimplemented!("API design crate")
     }
     /// The limit applies per creating run (top-level, scheduled and rerun runs share `LimitKey::CreatedByNoRun`).
-    pub fn per_creating_run<In>(self) -> KeyedRunLimit<In> {
+    pub const fn per_creating_run(self) -> KeyedRunLimit {
         unimplemented!("API design crate")
     }
 }
 
 /// A run limit applied per key.
 #[derive(Debug, Clone, Copy)]
-pub struct KeyedRunLimit<In> {
+pub struct KeyedRunLimit {
     limit: RunLimit,
-    input: PhantomData<fn(&In)>,
 }
 
 /// A run limit as a spec takes it: the whole limit, or one key per run.
-pub trait RunLimitScope<In>: Sealed {}
+pub trait RunLimitScope: Sealed {}
 
 impl Sealed for RunLimit {}
-impl<In> RunLimitScope<In> for RunLimit {}
-impl<In> Sealed for KeyedRunLimit<In> {}
-impl<In> RunLimitScope<In> for KeyedRunLimit<In> {}
+impl RunLimitScope for RunLimit {}
+impl Sealed for KeyedRunLimit {}
+impl RunLimitScope for KeyedRunLimit {}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Signals, the end request, patches, definition values
@@ -850,7 +838,7 @@ impl<D: Task> TaskSpec<D> {
     pub fn publish<V: Value>(self, value: PublishedValue<V>) -> TaskSpec<D> {
         unimplemented!("API design crate")
     }
-    pub fn run_limit(self, limit: impl RunLimitScope<D::Input>) -> TaskSpec<D> {
+    pub fn run_limit(self, limit: impl RunLimitScope) -> TaskSpec<D> {
         unimplemented!("API design crate")
     }
 }
@@ -888,7 +876,7 @@ impl<D: BlockingTask> BlockingTaskSpec<D> {
     pub fn publish<V: Value>(self, value: PublishedValue<V>) -> BlockingTaskSpec<D> {
         unimplemented!("API design crate")
     }
-    pub fn run_limit(self, limit: impl RunLimitScope<D::Input>) -> BlockingTaskSpec<D> {
+    pub fn run_limit(self, limit: impl RunLimitScope) -> BlockingTaskSpec<D> {
         unimplemented!("API design crate")
     }
 }
@@ -1228,7 +1216,7 @@ macro_rules! durable_function_spec {
             ) -> $spec<D> {
                 unimplemented!("API design crate")
             }
-            pub fn run_limit(self, limit: impl RunLimitScope<D::Input>) -> $spec<D> {
+            pub fn run_limit(self, limit: impl RunLimitScope) -> $spec<D> {
                 unimplemented!("API design crate")
             }
             pub fn patch(self, patch: Patch) -> $spec<D> {
@@ -1328,7 +1316,7 @@ impl<D: Graph> GraphSpec<D> {
     ) -> GraphSpec<D> {
         unimplemented!("API design crate")
     }
-    pub fn run_limit(self, limit: impl RunLimitScope<D::Input>) -> GraphSpec<D> {
+    pub fn run_limit(self, limit: impl RunLimitScope) -> GraphSpec<D> {
         unimplemented!("API design crate")
     }
     /// Declares a definition that nodes wait on and `horsies::check` cannot see, for the run-limit cycle check.

@@ -620,7 +620,7 @@ function boundFieldsOf(bindings: readonly BindingDataJson[]): ReadonlySet<string
  * The plain canonical JSON text of the key value of a node's run limit keyed by an input field: the bytes that a send of
  * the node's input carries. `null` for a target whose limit has another scope or that names no limit, for a key
  * field that the node binds (the core refuses that graph: `RUN_LIMIT_FIELD_IS_NODE_REFERENCE`), and for a whole-value
- * node (the core keys it from the real upstream value). A key function that throws throws out of the graph body.
+ * node (the core keys it from the real upstream value). An input whose key field has no key text is a defect.
  */
 function nodeLimitKeyJson(def: unknown, input: unknown, boundFields: ReadonlySet<string>, wholeValueInput: boolean): string | null {
   // SAFETY: every definition built by `defineTask`, `defineGraph` or `defineDurableFunction` holds `_runLimit`.

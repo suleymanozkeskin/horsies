@@ -50,7 +50,7 @@ async def _echo(attempt: horsies.AsyncAttempt, value: str) -> horsies.TaskResult
     return horsies.Ok(value)
 
 
-@shared_task('refusals_per_tenant', retention=WEEK, run_limit=TENANTS.per_key(_tenant, field='tenant'))
+@shared_task('refusals_per_tenant', retention=WEEK, run_limit=TENANTS.per_key(field='tenant'))
 async def _per_tenant(attempt: horsies.AsyncAttempt, value: _ForTenant) -> horsies.TaskResult[str]:
     _ = attempt
     return horsies.Ok(_tenant(value))

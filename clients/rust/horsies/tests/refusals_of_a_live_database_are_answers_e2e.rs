@@ -74,7 +74,7 @@ impl Task for PerTenant {
             .cancel_grace(Duration::from_secs(1))
             .retry(Retry::none())
             .retention(Retention::days(1))
-            .run_limit(PER_TENANT.per_key("tenant", tenant_of))
+            .run_limit(PER_TENANT.per_key("tenant"))
     }
     async fn run(_attempt: Attempt, input: ForTenant) -> Result<String, AttemptStop<NoError>> {
         Ok(tenant_of(&input))

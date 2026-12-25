@@ -184,6 +184,7 @@ def _format_iso_interval(every: timedelta) -> str:
 
 
 from ._generated_defaults import DEFAULT_RETENTION_DAYS as DEFAULT_RETENTION_DAYS
+
 """The retention of a definition that names none, when the `Definitions` of the app names no other."""
 
 
@@ -612,11 +613,10 @@ class PublishedValue[V](AnyPublishedValue):
 class KeyedRunLimit:
     """A run limit applied per key (from the input by `per_key`, or per creating run)."""
 
-    __slots__ = ('_limit', '_scope', '_field', '_key_fn')
+    __slots__ = ('_limit', '_scope', '_field')
     _limit: RunLimit
     _scope: str
     _field: str | None
-    _key_fn: Callable[[Any], str | int] | None
 
     def __init__(
         self,
@@ -624,12 +624,10 @@ class KeyedRunLimit:
         *,
         scope: str,
         field: str | None = None,
-        key_fn: Callable[[Any], str | int] | None = None,
     ) -> None:
         self._limit = limit
         self._scope = scope
         self._field = field
-        self._key_fn = key_fn
 
 
 @final
@@ -687,9 +685,10 @@ class RunLimit:
         self._place_reuse_delay = place_reuse_delay
         self._site = caller_site()
 
-    def per_key[In](self, key: Callable[[In], str | int], *, field: str) -> KeyedRunLimit:
-        """Per key from the input; `field` names the top-level input field that `key` reads (1 to 255 bytes)."""
-        return KeyedRunLimit(self, scope='INPUT_FIELD', field=field, key_fn=key)
+    def per_key(self, *, field: str) -> KeyedRunLimit:
+        """Per key: the value of the top-level input field `field` (1 to 255 bytes), a text or an integer in the signed 64-bit
+        range. `horsies check` refuses a field that the input does not have (`RUN_LIMIT_KEY_OF_ANOTHER_INPUT`)."""
+        return KeyedRunLimit(self, scope='INPUT_FIELD', field=field)
 
     def per_creating_run(self) -> KeyedRunLimit:
         """Per creating run (a step, child, hook or recorded call); runs made by no run share one bucket."""

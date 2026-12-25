@@ -92,8 +92,8 @@ export const neg7 = defineTask({
   output: receipt,
   execution: "SHARED_ASYNC",
   timeout: Duration.seconds(1),
-  // @ts-expect-error NEG 7: a run limit key function takes the definition's input.
-  runLimit: PER_TENANT.perKey((input: { readonly batchId: string }) => input.batchId, { field: "batchId" }),
+  // @ts-expect-error NEG 7: the key field of a run limit is a field of the definition's input.
+  runLimit: PER_TENANT.perKey({ field: "batchId" }),
 });
 
 export const neg8 = defineDurableFunction({

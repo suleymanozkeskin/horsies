@@ -253,7 +253,7 @@ A key is the safe way to send from code that may run twice: a retried HTTP reque
 
 ## Run Limits
 
-A task that names a `run_limit` takes a place when its run is sent. A delayed run, or a run of a caller transaction, takes its place when it arrives. With `WhenFull.REFUSE`, a send at a full limit gives `NotSent(RunLimitFull)` and writes nothing. A delayed or caller-transaction run that arrives at a full REFUSE limit ends `Cancelled(REFUSED_BY_RUN_LIMIT)`. With `WhenFull.WAIT`, the run waits for a place in arrival order, bounded by its deadline. `RunLimit.per_key(key, field=)` keeps one limit per key that the input gives.
+A task that names a `run_limit` takes a place when its run is sent. A delayed run, or a run of a caller transaction, takes its place when it arrives. With `WhenFull.REFUSE`, a send at a full limit gives `NotSent(RunLimitFull)` and writes nothing. A delayed or caller-transaction run that arrives at a full REFUSE limit ends `Cancelled(REFUSED_BY_RUN_LIMIT)`. With `WhenFull.WAIT`, the run waits for a place in arrival order, bounded by its deadline. `RunLimit.per_key(field=)` keeps one limit for each value of that input field.
 
 ## When the Reply Is Lost
 

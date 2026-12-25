@@ -774,16 +774,6 @@ pub mod end_hook_input_mismatch {
     }
 }
 
-#[cfg(feature = "run_limit_key_of_another_input")]
-pub mod run_limit_key_of_another_input {
-    use crate::fixtures::*;
-    use horsies::TaskSpec;
-    /// The key function of a run limit takes the definition's own input (E0277).
-    pub fn case(spec: TaskSpec<Notify>) -> TaskSpec<Notify> {
-        spec.run_limit(LIMIT.per_key("account", account_of))
-    }
-}
-
 #[cfg(feature = "reply_to_signal_without_reply")]
 pub mod reply_to_signal_without_reply {
     use crate::fixtures::*;

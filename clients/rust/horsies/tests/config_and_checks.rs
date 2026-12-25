@@ -1697,7 +1697,7 @@ impl Task for MisspelledKeyTask {
     fn spec() -> TaskSpec<Self> {
         TaskSpec::new(Execution::Shared, Duration::from_secs(30))
             .queue(Q_DEFAULT)
-            .run_limit(LIMIT_REFUSE.per_key("tennant", |input: &KeyedIn| input.tenant.clone()))
+            .run_limit(LIMIT_REFUSE.per_key("tennant"))
     }
     async fn run(_attempt: Attempt, _input: KeyedIn) -> Result<(), AttemptStop<NoError>> {
         Ok(())
@@ -1714,7 +1714,7 @@ impl Graph for KeyOfAWholeNumberGraph {
     fn spec() -> GraphSpec<Self> {
         GraphSpec::new(Execution::Shared, RunDeadline::NoDeadline, 3)
             .queue(Q_DEFAULT)
-            .run_limit(LIMIT_REFUSE.per_key_int("id", |input: &i64| *input))
+            .run_limit(LIMIT_REFUSE.per_key("id"))
     }
     fn build(g: &mut GraphBuilder, _input: i64) -> GraphEnd<()> {
         let work = g.task("work", HighQueueTask::call(()));
@@ -1796,34 +1796,6 @@ fn check_reports_a_check_input_that_does_not_encode_with_its_own_code_and_subjec
             == CheckProblemCode::GraphCheckInputDoesNotEncode
             && *subject == "workflow unencodable_graph version 1 check input 0"),
         "{listed:?}"
-    );
-}
-
-#[test]
-fn run_limit_per_key_drops_closure_without_leaking() {
-    let drops = Arc::new(AtomicUsize::new(0));
-    struct DropGuard(Arc<AtomicUsize>);
-    impl Drop for DropGuard {
-        fn drop(&mut self) {
-            self.0.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-    {
-        let guard = DropGuard(Arc::clone(&drops));
-        let _scope = LIMIT_WAIT.per_key("tenant", move |i: &KeyedIn| {
-            let _ = &guard;
-            i.tenant.clone()
-        });
-        let guard2 = DropGuard(Arc::clone(&drops));
-        let _scope_int = LIMIT_WAIT.per_key_int("id", move |i: &KeyedIn| {
-            let _ = &guard2;
-            i.id
-        });
-    }
-    assert_eq!(
-        drops.load(Ordering::SeqCst),
-        2,
-        "RunLimit closures must be dropped via Arc"
     );
 }
 

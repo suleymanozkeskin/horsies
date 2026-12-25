@@ -91,7 +91,7 @@ export const charge = defineTask({
   }),
   retention: Retention.days(30),
   published: [PROGRESS],
-  runLimit: PER_TENANT.perKey((input: OrderInput) => input.tenantId, { field: "tenantId" }),
+  runLimit: PER_TENANT.perKey({ field: "tenantId" }),
 });
 
 export const notify = defineTask({
@@ -153,7 +153,7 @@ export const batch = defineGraph({
   queue: QUEUE,
   deadline: Duration.days(1),
   retention: Retention.days(30),
-  runLimit: PER_TENANT_WAIT.perKey((input: BatchInput) => input.tenantId, { field: "tenantId" }),
+  runLimit: PER_TENANT_WAIT.perKey({ field: "tenantId" }),
 });
 
 // ---------------------------------------------------------------------------------------------------------------------

@@ -3683,9 +3683,10 @@ export type PlaceReuseDelayApi = {
 export interface RunLimit {
   readonly [brand]: "RunLimit";
   readonly name: string;
-  /** The limit applies per key; `key` computes the key of a run from its input, in the client. `field` names the
-   * top-level input field that `key` reads (1 to 255 bytes). */
-  perKey<I>(key: (input: I) => string | number, options: { readonly field: string }): KeyedRunLimit<I>;
+  /** The limit applies per key: the value of the top-level input field `field` (1 to 255 bytes), a text or an integer in
+   * the signed 64-bit range. The input of the definition has the field: another field does not compile, and `horsies
+   * check` refuses it (`RUN_LIMIT_KEY_OF_ANOTHER_INPUT`). */
+  perKey<const F extends string>(options: { readonly field: F }): KeyedRunLimit<{ readonly [K in F]: string | number | bigint }>;
   /** The limit applies per creating run. Runs made outside every run share one key. */
   perCreatingRun(): KeyedRunLimit<unknown>;
 }
