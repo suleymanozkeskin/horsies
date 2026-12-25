@@ -238,7 +238,7 @@ The core resolves the retention of a run. A send or start with no `retention` op
 
 ## Telemetry
 
-`telemetry: { logs, metricsPort, otlpTraceEndpoint }`. `logs` is `"TEXT"` (the default) or `"JSON"` (one JSON object per line), and it applies to the TypeScript worker process and its child processes. The levels that they write are on [Logs](/horsies/observability/logs/#the-lines-of-the-worker). `metricsPort` starts the Prometheus-format metrics server on that TCP port. Absent: no metrics server. `otlpTraceEndpoint` turns on trace export. See [Tracing Setup](/horsies/typescript/observability/tracing-setup/).
+`telemetry: { logs, metrics, otlpTraceEndpoint }`. `logs` is `"TEXT"` (the default) or `"JSON"` (one JSON object per line), and it applies to the TypeScript worker process and its child processes. The levels that they write are on [Logs](/horsies/observability/logs/#the-lines-of-the-worker). `metrics: { port, host }` serves the metrics of the worker in the Prometheus text format, and its health probes. `host` is `"localhost"` when it is absent; `"0.0.0.0"` listens on every IPv4 address. With no `metrics` the worker serves no endpoint. `otlpTraceEndpoint` turns on trace export. See [Tracing Setup](/horsies/typescript/observability/tracing-setup/).
 
 ## Value Codec
 

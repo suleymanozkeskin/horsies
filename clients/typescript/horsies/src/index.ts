@@ -369,6 +369,7 @@ export type {
   MaybeSignaled,
   MaybeSignaledOrStarted,
   MaybeStarted,
+  MetricsEndpoint,
   VersionMoveReason,
   NameKind,
   NamedTarget,

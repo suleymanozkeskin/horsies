@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
 import { serializeAppConfigForBridge } from "../../horsies/src/engine/app.ts";
-import { type AppDatabase, Definitions, defineTask, Duration, h, Horsies, implement, ok, Queue, Retention } from "../../horsies/src/index.ts";
+import { type AppDatabase, Definitions, defineTask, Duration, h, Horsies, implement, ok, Queue, Retention, type Telemetry } from "../../horsies/src/index.ts";
 
 const LONE_SURROGATE = "a\ud800b";
 const URL_TEXT = "postgresql://user@127.0.0.1:55433/horsies_never_opened";
@@ -146,5 +146,26 @@ describe("an app database with the name of a member that each object has", () =>
     const text = serializeAppConfigForBridge({ database: DATABASE, appDatabases: [{ ...LEDGER, name: "__proto__" }] }, null);
 
     assert.match(text, /"app_databases":\{"__proto__":\{"kind":"SEPARATE"/u);
+  });
+});
+
+describe("the metrics endpoint in the client configuration", () => {
+  const sentMetricsOf = (telemetry: Telemetry | undefined): unknown => {
+    const json: unknown = JSON.parse(serializeAppConfigForBridge({ database: DATABASE, telemetry }, null));
+
+    // SAFETY: the serializer writes a JSON object with the section `telemetry`.
+    return (json as { readonly telemetry: { readonly metrics: unknown } }).telemetry.metrics;
+  };
+
+  test("an endpoint with no host listens on localhost", () => {
+    assert.deepEqual(sentMetricsOf({ metrics: { port: 9100 } }), { port: 9100, host: "localhost" });
+  });
+
+  test("an endpoint with a host keeps it", () => {
+    assert.deepEqual(sentMetricsOf({ metrics: { port: 9100, host: "0.0.0.0" } }), { port: 9100, host: "0.0.0.0" });
+  });
+
+  test("no endpoint is sent as null", () => {
+    assert.equal(sentMetricsOf(undefined), null);
   });
 });

@@ -212,10 +212,21 @@ class LogFormat(Enum):
     JSON = "JSON"
 
 @final
+class MetricsEndpoint:
+    """Where a worker serves its Prometheus metrics and its health probes (`/metrics`, `/livez`, `/readyz`).
+
+    - `port`: a TCP port, 1 to 65,535.
+    - `host`: the host name or IP address that it listens on, 1 to 253 bytes; an IPv6 address without brackets. With
+      `localhost` (the default) only the same machine or container reaches it. `0.0.0.0` listens on every IPv4 address,
+      for a Prometheus or a Kubernetes probe that comes from outside. The endpoint has no authentication.
+    """
+    def __init__(self, *, port: int, host: str = "localhost") -> None: ...
+
+@final
 class Telemetry:
-    """Logging, Prometheus metrics port (bound on localhost when set), and OTLP trace export. Defaults: text logs, off."""
+    """Logging, the metrics endpoint of the worker, and OTLP trace export. Defaults: text logs, no endpoint, no export."""
     def __init__(
-        self, *, logs: LogFormat = ..., metrics_port: int | None = None, otlp_trace_endpoint: str | None = None
+        self, *, logs: LogFormat = ..., metrics: MetricsEndpoint | None = None, otlp_trace_endpoint: str | None = None
     ) -> None: ...
 
 class CodecRole(Enum):

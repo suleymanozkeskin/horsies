@@ -784,13 +784,13 @@ fn unread_stop_request_problems(registry: &Registry) -> Vec<ClientCheckProblem> 
             let detail = match entry.stop_request {
                 StopRequestUse::Read => return None,
                 StopRequestUse::AttemptPassedOn => {
-                    "the task leaves a stop request to its body, and the check finds no call of `stop_request`; the body \
-                     gives its attempt to code that the check does not read, so make sure that this code asks for the \
-                     stop request"
+                    "the task leaves a stop request to its body, and the check finds no call of `stop_request` or \
+                     `wait_stop_request`; the body gives its attempt to code that the check does not read, so make \
+                     sure that this code asks for the stop request"
                 }
                 StopRequestUse::NotRead => {
-                    "the task leaves a stop request to its body, and the body never calls `stop_request` of its \
-                     attempt: after a cancel the body runs to its end"
+                    "the task leaves a stop request to its body, and the body never calls `stop_request` or \
+                     `wait_stop_request` of its attempt: after a cancel the body runs to its end"
                 }
             };
             let subject = CheckSubject::Task {

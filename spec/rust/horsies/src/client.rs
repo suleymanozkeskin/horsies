@@ -356,6 +356,25 @@ pub enum LogFormat {
     Json,
 }
 
+/// Where a worker serves its Prometheus metrics and its health probes (`/metrics`, `/livez`, `/readyz`): a TCP port, 1
+/// to 65535, and the host that it listens on. The host is `localhost` when none is given: only the same machine or
+/// container reaches it. `0.0.0.0` listens on every IPv4 address, for a Prometheus or a Kubernetes probe that comes
+/// from outside. The endpoint has no authentication.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MetricsEndpoint {
+    port: u16,
+}
+
+impl MetricsEndpoint {
+    pub fn new(port: u16) -> MetricsEndpoint {
+        unimplemented!("API design crate")
+    }
+    /// A host name or an IP address, 1 to 253 bytes; an IPv6 address without brackets.
+    pub fn host(self, host: impl Into<String>) -> MetricsEndpoint {
+        unimplemented!("API design crate")
+    }
+}
+
 /// Logs, metrics and traces. Defaults: text logs, no metrics endpoint, no trace export.
 #[derive(Debug, Clone)]
 pub struct Telemetry {
@@ -369,7 +388,8 @@ impl Telemetry {
     pub fn logs(self, format: LogFormat) -> Telemetry {
         unimplemented!("API design crate")
     }
-    pub fn metrics_port(self, port: u16) -> Telemetry {
+    /// The worker serves its metrics and its health probes at `endpoint`.
+    pub fn metrics(self, endpoint: MetricsEndpoint) -> Telemetry {
         unimplemented!("API design crate")
     }
     pub fn otlp_trace_endpoint(self, endpoint: impl Into<String>) -> Telemetry {

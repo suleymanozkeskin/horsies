@@ -276,8 +276,16 @@ impl Attempt {
     }
 }
 
-// The blocking attempt has no `spawn`: the work of a thread belongs to no attempt.
+// The blocking attempt has no `spawn` (the work of a thread belongs to no attempt) and no `wait_stop_request` (the wait
+// would hold the thread of the body).
 impl Attempt {
+    /// Waits until a stop request reaches the attempt, and gives it; at once when one reached it before. An attempt that
+    /// no stop request reaches never ends this wait, so wait beside the work with `tokio::select!`. The end of the body
+    /// follows [`Attempt::stop_request`]: return the request with `Err(requested.into())`.
+    pub async fn wait_stop_request(&self) -> StopRequested {
+        unimplemented!("API design crate")
+    }
+
     /// Starts `future` as work of this attempt, named `name` in the reports of the attempt, and gives its handle.
     ///
     /// The attempt ends only when its body returned and this work ended. After the return of the body the work has the
