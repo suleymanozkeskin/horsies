@@ -82,10 +82,6 @@ impl DurableFunction for FraudReview {
             order_id: ORDER_ID.to_owned(),
             amount_cents: AMOUNT_CENTS,
         });
-        match ctx.run_step(refund).await {
-            Ok(refund) => Ok(refund),
-            Err(StepError::Failed(code)) => Err(code.into()),
-            Err(StepError::NotCompleted(failure)) => Err(failure.into()),
-        }
+        Ok(ctx.run_step(refund).await?)
     }
 }
