@@ -22,7 +22,7 @@ use super::support::{
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::test_support::partitions::covered_feed_leaf;
-use crate::test_support::TestDatabase;
+use crate::test_support::{TestDatabase, TERMINATE_WAIT_MS};
 
 /// The longest wait for a backend to show in `pg_stat_activity`.
 const BACKEND_WAIT: Duration = Duration::from_secs(20);
@@ -76,13 +76,65 @@ async fn wait_until_sleeping(observer: &tokio_postgres::Client, pid: i32) {
     }
 }
 
+/// Terminates the backend `pid` and waits until its process is gone. The server sends
+/// the error to the client of a terminated session first, and ends the session after it:
+/// for some milliseconds the client has its error and the session still holds its locks.
 async fn terminate(observer: &tokio_postgres::Client, pid: i32) {
-    let terminated: bool = observer
-        .query_one("SELECT pg_terminate_backend($1)", &[&pid])
+    let gone: bool = observer
+        .query_one(
+            "SELECT pg_terminate_backend($1, $2)",
+            &[&pid, &TERMINATE_WAIT_MS],
+        )
         .await
         .expect("terminate the backend")
         .get(0);
-    assert!(terminated, "the backend {pid} was not terminated");
+    assert!(gone, "the backend {pid} is not gone");
+}
+
+/// The rounds of the test of [`terminate`]. Without the wait the lock was held in 14 of
+/// 100 rounds on a host with 16 processors, so 40 rounds miss it with a chance of 1 in
+/// 400.
+const TERMINATE_ROUNDS: usize = 40;
+
+#[tokio::test]
+async fn a_terminated_session_holds_no_lock_after_the_wait_for_its_end() {
+    const LOCK_OF_THE_TEST: i64 = 7;
+    let database = TestDatabase::create_empty().await;
+    let observer = database.connect().await;
+    let mut held_rounds = 0;
+    for _round in 0..TERMINATE_ROUNDS {
+        let client = database.connect().await;
+        let pid: i32 = client
+            .query_one("SELECT pg_backend_pid()", &[])
+            .await
+            .expect("read the pid")
+            .get(0);
+        let held = tokio::spawn(async move {
+            client
+                .batch_execute(&format!(
+                    "BEGIN; SELECT pg_advisory_xact_lock({LOCK_OF_THE_TEST}); \
+                     SELECT pg_sleep(60); COMMIT"
+                ))
+                .await
+        });
+        wait_until_sleeping(&observer, pid).await;
+        terminate(&observer, pid).await;
+        assert!(held.await.expect("the task ends").is_err());
+        let free: bool = observer
+            .query_one("SELECT pg_try_advisory_lock($1)", &[&LOCK_OF_THE_TEST])
+            .await
+            .expect("try the lock")
+            .get(0);
+        match free {
+            true => observer
+                .batch_execute(&format!("SELECT pg_advisory_unlock({LOCK_OF_THE_TEST})"))
+                .await
+                .expect("release the lock"),
+            false => held_rounds += 1,
+        }
+    }
+    assert_eq!(held_rounds, 0, "of {TERMINATE_ROUNDS} rounds");
+    database.drop().await;
 }
 
 #[tokio::test]
@@ -126,7 +178,10 @@ async fn sequencer_fault_a_sequencer_backend_terminated_in_mid_transaction_leave
     let moved = sequence_once(&fx.core, StatementLog::Off, SequenceBatch::DESIGN, None)
         .await
         .expect("the next sequencer");
-    assert!(matches!(moved, SequencerOutcome::Moved { groups: 5, .. }));
+    assert!(
+        matches!(moved, SequencerOutcome::Moved { groups: 5, .. }),
+        "{moved:?}"
+    );
     let positions: Vec<i64> = sequenced_groups(&observer)
         .await
         .iter()
