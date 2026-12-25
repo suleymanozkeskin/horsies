@@ -290,9 +290,10 @@ async fn on_another_thread(
 ) -> RawTaskResult {
     let attempt = run_task_attempt().expect("a body runs in the scope of its run");
     let signal = run_cancel_signal().expect("a body runs in the scope of its run");
+    let runtime = Handle::current();
     let thread = tokio::task::spawn_blocking(move || {
         with_blocking_inline_step_scope(attempt, signal, || {
-            with_blocking_attempt(handle.clone(), || body(handle, view))
+            with_blocking_attempt(handle.clone(), runtime, || body(handle, view))
         })
     });
     match thread.await.map_err(tokio::task::JoinError::try_into_panic) {
