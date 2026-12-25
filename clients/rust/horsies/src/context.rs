@@ -15,8 +15,9 @@ use std::time::Duration;
 
 use crate::code_sets::*;
 use crate::definitions::{
-    ChildCall, DatabaseStepCall, DurableFunction, EndHook, HorsiesError, InlineStepCall, NoError,
-    Once, Patch, PublishedValue, SignalCall, StartCall, StepCall, TaskCall, TimeBound, Value,
+    ChildCall, DatabaseStepCall, DurableFunction, EndHook, ErrorOfRun, HorsiesError,
+    InlineStepCall, NoError, Once, Patch, PublishedValue, SignalCall, StartCall, StepCall,
+    TaskCall, TimeBound, Value,
 };
 use crate::durable_calls::{self, DurableInner, StartCallRunTypes, SuspendMode};
 use crate::outcomes::{
@@ -2203,8 +2204,10 @@ impl<E, W: WorkflowRef, R> From<MaybeSignaledOrStarted<W, R, LostReply<RepairByS
 /// with `.into()`, and so do a step that did not complete (`failure.into()`) and the failed outcome of a `ctx` call.
 /// A body also returns the declared-error outcome of a step or child as `RunStop::ReturnedDeclaredError`, which ends
 /// the run with `FailedOutcomeReturned`.
-/// `?` passes on a step with no declared error (`StepError<NoError>`); for a step with a declared error `?` does not
-/// compile, so a declared error that a task adds later fails the build on that line.
+/// `?` passes the failure of a step or a child up unchanged: a declared error ends the run with that error, and a step
+/// that did not complete is the cause of the end of the run. It compiles when the step declares the error type of the
+/// run, or no error. For another error type `?` does not compile: the author maps the error, and a declared error that a
+/// task adds later fails the build on that line.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RunStop<E> {
     /// The run fails with a declared error.
@@ -2235,11 +2238,12 @@ macro_rules! step_stop_from {
                 RunStop::StepNotCompleted(StepNotCompleted::$variant(failure))
             }
         }
-        /// `?` on a step or a child with no declared error. A step with a declared error has no conversion.
-        impl<E> From<StepError<NoError, $reason>> for RunStop<E> {
-            fn from(failure: StepError<NoError, $reason>) -> RunStop<E> {
+        /// `?` on a step or a child whose declared error is the error of the run, or that has none. A step with another
+        /// declared error has no conversion.
+        impl<E, S: ErrorOfRun<E>> From<StepError<S, $reason>> for RunStop<E> {
+            fn from(failure: StepError<S, $reason>) -> RunStop<E> {
                 match failure {
-                    StepError::Failed(never) => match never {},
+                    StepError::Failed(error) => RunStop::Failed(error.into_error_of_run()),
                     StepError::NotCompleted(failure) => RunStop::StepNotCompleted(StepNotCompleted::$variant(failure)),
                 }
             }
@@ -3150,6 +3154,64 @@ impl<
             input,
             end,
         })
+    }
+}
+
+#[cfg(test)]
+mod step_failure_passed_up_tests {
+    use super::*;
+    use crate::error_codec::{EndReasonWire, EndWire};
+
+    /// The declared error of the step and of the run, as `#[derive(HorsiesError)]` writes its conversion.
+    #[derive(Debug, Clone, PartialEq)]
+    struct OutOfStock;
+
+    impl ErrorOfRun<OutOfStock> for OutOfStock {
+        fn into_error_of_run(self) -> OutOfStock {
+            self
+        }
+    }
+
+    fn cancelled() -> EndWire {
+        EndWire::Cancelled {
+            cause: WorkflowRunEndCancel::ALL[0].into(),
+            ended_at: "2026-12-17T10:00:00Z".parse().expect("an instant"),
+        }
+    }
+
+    fn child<S: ErrorOfRun<OutOfStock>>(
+        outcome: Result<u32, StepError<S, DurableChildEndReason>>,
+    ) -> Result<u32, RunStop<OutOfStock>> {
+        Ok(outcome? + 1)
+    }
+
+    fn step(outcome: StepOutcome<u32, OutOfStock>) -> Result<u32, RunStop<OutOfStock>> {
+        Ok(outcome? + 1)
+    }
+
+    #[test]
+    fn a_completed_step_gives_its_value() {
+        assert_eq!(step(Ok(1)), Ok(2));
+    }
+
+    #[test]
+    fn the_declared_error_of_a_step_is_the_error_of_the_run() {
+        assert_eq!(
+            step(Err(StepError::Failed(OutOfStock))),
+            Err(RunStop::Failed(OutOfStock))
+        );
+    }
+
+    #[test]
+    fn a_child_that_did_not_complete_is_the_cause_of_the_end_of_the_run() {
+        let failure = NotCompleted {
+            reason: DurableChildEndReason::from_wire(cancelled()).expect("a listed reason"),
+        };
+        let stop = RunStop::StepNotCompleted(StepNotCompleted::DurableChild(failure.clone()));
+        let with_error = child::<OutOfStock>(Err(StepError::NotCompleted(failure.clone())));
+        let with_no_error = child::<NoError>(Err(StepError::NotCompleted(failure)));
+        assert_eq!(with_error, Err(stop.clone()));
+        assert_eq!(with_no_error, Err(stop));
     }
 }
 

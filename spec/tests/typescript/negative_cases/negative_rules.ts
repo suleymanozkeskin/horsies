@@ -10,11 +10,13 @@ import {
   defineTask,
   Duration,
   err,
+  h,
   Horsies,
   ignore,
   implement,
   Once,
   ok,
+  passedUp,
   Retry,
   type Attempt,
   type AttemptFacts,
@@ -42,6 +44,8 @@ import {
 import {
   Approval,
   batch,
+  charge,
+  Declined,
   KeyedPing,
   notify,
   order,
@@ -52,6 +56,7 @@ import {
   Rejected,
   refund,
   STAGE,
+  Timeout,
   type OrderInput,
 } from "./fixtures";
 import { DEFINITIONS } from "./definitions";
@@ -413,6 +418,27 @@ export async function transactionHasNoVerbOfItsOwn(app: Horsies, connection: Cal
     void tx.now;
   });
   void outbox;
+}
+
+export async function passedUpErrorIsAnErrorOfTheRun(
+  ctx: WorkflowContext,
+  input: OrderInput,
+): Promise<WorkflowResult<string, h.infer<typeof Declined> | h.infer<typeof Timeout>>> {
+  const charged = passedUp(await ctx.runStep(charge, input));
+  if (charged.kind !== "COMPLETED") return charged;
+  return ok(charged.value.chargeId);
+}
+
+export async function passedUpErrorIsNotAnErrorOfTheRun(ctx: WorkflowContext, input: OrderInput): Promise<WorkflowResult<string>> {
+  const charged = passedUp(await ctx.runStep(charge, input));
+  // @ts-expect-error NEG v10-50: the errors of the run do not include the declared errors of the step.
+  if (charged.kind !== "COMPLETED") return charged;
+  return ok(charged.value.chargeId);
+}
+
+export async function passedUpTakesOnlyTheOutcomeOfAStep(app: Horsies): Promise<void> {
+  // @ts-expect-error NEG v10-51: the outcome of a send is no outcome of a step or a child.
+  passedUp(await app.send(notify, ORDER));
 }
 
 export async function sendAndStartTakeNoListOfCandidates(app: Horsies): Promise<void> {

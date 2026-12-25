@@ -152,7 +152,7 @@ impl DurableFunction for OrderFlow {
 - The wait edges of a version are the named targets, the definitions of `.among`, and `.other_target`. They stay the same when an unrelated definition is added, so the next deploy does not refuse the version with `VERSION_DEFINITION_CONFLICT`.
 - A body that reads another run (`ctx.state`, `ctx.published`) or waits on it (`ChangeOf::end`, `ChangeOf::state`, `ChangeOf::published`, `ChangeOf::reply`) names the definition of that run with `.other_target(Definition::definition())`. A child of the run is another run too. `horsies::check` refuses such a body with `WAIT_TARGETS_NOT_DECLARED` when it declares no `.other_target`, and when the call writes a definition that no `.other_target` names (`ChangeOf::end(&ChargeCard::ref_of(run_id))`). A ref whose definition the call does not write is checked at run time: a read or a wait of a run whose definition is not listed quarantines the run with `OBSERVED_RUN_NOT_IN_DEFINITIONS`. A read of a published value, or a wait on one, whose name the definition of the run does not register answers `InvalidCall` with the code `PUBLISHED_VALUE_NOT_DECLARED`, and the run goes on. The record keeps that answer, also after a deploy that registers the name. A token of another run, of another value or of the other kind of wait answers `TokenOfAnotherRun` at once.
 - The compile-time body scan reads only direct calls in the body source. It cannot see a call through helpers, type aliases or renamed imports, and it cannot see a body whose source it cannot read. The scan reads the list of `ctx.start_steps` in the call itself and through a name of the same body: a `let` with the calls, and `push`, `extend` or `insert` on it. A side effect in a helper that reaches no recorded context call can repeat on every replay.
-- A body returns `Result<T, RunStop<E>>`. `Ok(value)` completes the run. `Err(error.into())` ends it with a declared error. `Err(failure.into())` ends it failed with a step or a child that did not complete as the cause. `Err(RunStop::ReturnedDeclaredError(error))` returns the declared error of a step or child as the outcome of the run: the run ends failed with `FailedOutcomeReturned`. `?` does the same for a step with no declared error; it does not compile for a step with a declared error: say what that error means for the run.
+- A body returns `Result<T, RunStop<E>>`. `Ok(value)` completes the run. `Err(error.into())` ends it with a declared error. `Err(failure.into())` ends it failed with a step or a child that did not complete as the cause. `Err(RunStop::ReturnedDeclaredError(error))` returns the declared error of a step or child as the outcome of the run: the run ends failed with `FailedOutcomeReturned`. `?` passes the failure of a step or a child up: see [Pass a Failure Up](#pass-a-failure-up).
 - A recorded value that does not read as its declared type quarantines the run with `RECORD_UNREADABLE`: the `ctx` call panics. A call that has no `InvalidCall` outcome quarantines the run with `WORKFLOW_CODE_RAISED` when the engine refuses it (a step input above the stored value limit, a step deadline of zero length, a sleep of zero, a second reply to one signal): it panics too, and the detail of the quarantine names the call and the code of the refusal. A body that takes the panic (the `JoinError` of a spawned task, `catch_unwind` in a helper) does not change that, and each later `ctx` call panics too. A call that has an `InvalidCall` outcome, for example `ctx.signal`, gives the refusal to the body, and the body goes on. A step input, a published value or a reply that `serde` does not encode is different: the panic comes before the call is made, and it quarantines the run only when it ends the body. A body that takes the panic goes on, and the run can complete without that call.
 - The failed outcome of a `ctx` call converts with `?` into `RunStop::CallFailed`. The run ends failed with `FailedOutcomeReturned`.
 - A durable function has no cancel grace. Cleanup time belongs on the tasks that do the work.
@@ -236,6 +236,22 @@ much after `until`. The history of the run shows the stop as a step of its own a
 When the body returns, horsies stops every step that is still open: a waiting step is cancelled, and a running step
 gets a stop request. A child of `start_child` follows its `ChildAtParentEnd`. For work that must go on after the run,
 use `ctx.send` or `ctx.start`: the run that they make is not a part of this run.
+
+### Pass a Failure Up
+
+When a failure of a step or a child is also the failure of the run, use `?` on the outcome:
+
+<!-- rust-check: skip partial -- one line of a durable body; the page shows no body around it -->
+```rust
+let receipt = ctx.run_step(ReserveStock::step_call(order)).await?;
+```
+
+- A declared error becomes `RunStop::Failed(error)`: the run ends with that error. The step and the run must declare the same error type.
+- A step that did not complete becomes `RunStop::StepNotCompleted`: the run ends failed with that step as the cause.
+- `?` compiles for a step with no declared error (`NoError`) in every body.
+- `?` does not compile when the step declares another error type than the run. Match `StepError::Failed(error)` and say what the error means for the run.
+
+This works for `run_step`, `run_inline_step`, `run_database_step` and `run_child`, and for each outcome that `wait_all` gives for a `Pending`.
 
 ### Database Steps
 

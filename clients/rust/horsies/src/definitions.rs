@@ -201,6 +201,9 @@ impl From<Duration> for RunDeadline {
 /// The closed error enum of a task or a durable function: `#[derive(HorsiesError)]` with
 /// `#[horsies(code = "CODE")]` on each variant (the enum also derives `Serialize` and `Deserialize`). No declared
 /// error: [`NoError`].
+///
+/// The derive also lets `?` pass the declared error of a step or a child up to a run with the same error type. An `impl`
+/// of this trait by hand gets no such `?`: the body maps the error itself.
 pub trait HorsiesError: Serialize + DeserializeOwned + Send + Sync + 'static {
     /// Every code of the enum, in variant order.
     const CODES: &'static [&'static str];
@@ -216,6 +219,23 @@ impl HorsiesError for NoError {
     const CODES: &'static [&'static str] = &[];
     fn code(&self) -> &'static str {
         match *self {}
+    }
+}
+
+/// The declared error of a step or a child that `?` passes up as the error `E` of the run: each error type as itself
+/// (written by `#[derive(HorsiesError)]`), and [`NoError`], which has no value, as every error.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "the declared error `{Self}` of the step or child is not the error `{E}` of the run",
+    label = "the run declares another error: match `StepError::Failed(error)` and map it to an error of the run"
+)]
+pub trait ErrorOfRun<E> {
+    fn into_error_of_run(self) -> E;
+}
+
+impl<E> ErrorOfRun<E> for NoError {
+    fn into_error_of_run(self) -> E {
+        match self {}
     }
 }
 

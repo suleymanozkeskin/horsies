@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use crate::code_sets::*;
 use crate::definitions::{
-    ChildCall, DatabaseStepCall, DurableFunction, EndHook, HorsiesError, InlineStepCall, NoError,
-    Once, Patch, PublishedValue, SignalCall, StartCall, StepCall, TaskCall, TimeBound, Value,
+    ChildCall, DatabaseStepCall, DurableFunction, EndHook, ErrorOfRun, HorsiesError, InlineStepCall,
+    NoError, Once, Patch, PublishedValue, SignalCall, StartCall, StepCall, TaskCall, TimeBound, Value,
 };
 use crate::outcomes::{
     BatchSendOutcome, BatchStartOutcome, CommandApplied, CommandOutcome, EndRequestAnswer,
@@ -1025,8 +1025,10 @@ attempt_read_failure_from!(
 /// with `.into()`, and so do a step that did not complete (`failure.into()`) and the failed outcome of a `ctx` call.
 /// A body also returns the declared-error outcome of a step or child as `RunStop::ReturnedDeclaredError`, which ends
 /// the run with `FailedOutcomeReturned`.
-/// `?` passes on a step with no declared error (`StepError<NoError>`); for a step with a declared error `?` does not
-/// compile, so a declared error that a task adds later fails the build on that line.
+/// `?` passes the failure of a step or a child up unchanged: a declared error ends the run with that error, and a step
+/// that did not complete is the cause of the end of the run. It compiles when the step declares the error type of the
+/// run, or no error. For another error type `?` does not compile: the author maps the error, and a declared error that a
+/// task adds later fails the build on that line.
 #[derive(Debug, Clone)]
 pub enum RunStop<E> {
     /// The run fails with a declared error.
@@ -1057,11 +1059,12 @@ macro_rules! step_stop_from {
                 RunStop::StepNotCompleted(StepNotCompleted::$variant(failure))
             }
         }
-        /// `?` on a step or a child with no declared error. A step with a declared error has no conversion.
-        impl<E> From<StepError<NoError, $reason>> for RunStop<E> {
-            fn from(failure: StepError<NoError, $reason>) -> RunStop<E> {
+        /// `?` on a step or a child whose declared error is the error of the run, or that has none. A step with another
+        /// declared error has no conversion.
+        impl<E, S: ErrorOfRun<E>> From<StepError<S, $reason>> for RunStop<E> {
+            fn from(failure: StepError<S, $reason>) -> RunStop<E> {
                 match failure {
-                    StepError::Failed(never) => match never {},
+                    StepError::Failed(error) => RunStop::Failed(error.into_error_of_run()),
                     StepError::NotCompleted(failure) => RunStop::StepNotCompleted(StepNotCompleted::$variant(failure)),
                 }
             }

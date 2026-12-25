@@ -735,9 +735,9 @@ pub enum CheckProblemCode {
     /// A shared task names what it does at a stop request (`on_stop_request`): only an isolated task has the choice.
     #[code_catalog(remedy = "Remove `on_stop_request`, or run the task isolated.")]
     OnStopRequestOnSharedTask,
-    /// The data of a declared error has a member with the name of the fact that holds its code: `kind` in the TypeScript client, `code` in the Python client. The member would replace the code.
+    /// The data of a declared error has a member with a name that every declared error uses: the fact that holds its code (`kind` in the TypeScript client, `code` in the Python client) or the method `passed_up` in the Python client. The member would replace it.
     #[code_catalog(
-        remedy = "Rename the member that the detail names: its name belongs to the code of the error."
+        remedy = "Rename the member that the detail names: its name belongs to a member that every declared error has."
     )]
     ErrorDataMemberReserved,
     /// A node of a graph waits for the end of another node (`ended()`), and `completes_when` needs that other node to complete: when it does not complete, the run ends and the waiting node never runs.
