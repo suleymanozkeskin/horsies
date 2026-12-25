@@ -138,6 +138,7 @@ impl CheckProblemCode {
             | C::QueueNameRepeated
             | C::SignalNameRepeated
             | C::SignalBufferLimitConflict
+            | C::SignalMatchKeyRuleConflict
             | C::PublishedValueNameRepeated
             | C::RunLimitNameRepeated
             | C::ScheduleNameRepeated
@@ -302,6 +303,7 @@ impl CheckProblemCode {
             CheckProblemCode::InlineStepOfLimitedTask => CheckOrigin::CoreStatic,
             CheckProblemCode::RetryPolicyHasNoCodes => CheckOrigin::CoreStatic,
             CheckProblemCode::SignalBufferLimitConflict => CheckOrigin::CoreStatic,
+            CheckProblemCode::SignalMatchKeyRuleConflict => CheckOrigin::CoreStatic,
             CheckProblemCode::StepCallNotInDefinitions => CheckOrigin::CoreStatic,
             CheckProblemCode::InlineStepIsolationRefused => CheckOrigin::CoreStatic,
             CheckProblemCode::ObservedRunNotInDefinitions => CheckOrigin::CoreStatic,

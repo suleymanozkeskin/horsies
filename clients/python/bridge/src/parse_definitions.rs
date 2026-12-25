@@ -43,6 +43,7 @@ use horsies_core::definitions::{
     ExecutionMode, PlaceReuseStart, RetentionFamily, RunLimitBinding, RunLimitScope,
     RunLimitWhenFull, WaitTarget, WorkflowForm,
 };
+use horsies_core::host::MatchKeyRule;
 use horsies_core::refusal::{CoreComponent, DefectCause, DefectSubject, HorsiesDefect, WirePath};
 use pyo3::exceptions::{PyOverflowError, PyValueError};
 use pyo3::prelude::*;
@@ -843,6 +844,19 @@ fn parse_backoff(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredBackoff> {
     }
 }
 
+/// The match key rule of a signal declaration, by its word.
+///
+/// Errors: `ValueError` for another word.
+fn parse_match_key_rule(word: &str) -> PyResult<MatchKeyRule> {
+    match word {
+        "NOT_TAKEN" => Ok(MatchKeyRule::NotTaken),
+        "REQUIRED" => Ok(MatchKeyRule::Required),
+        other => Err(PyValueError::new_err(format!(
+            "unknown match key rule {other:?}"
+        ))),
+    }
+}
+
 fn parse_workflow(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredWorkflow> {
     let form = match req_str(dict, "form")?.as_str() {
         "GRAPH" => WorkflowForm::Graph,
@@ -863,6 +877,7 @@ fn parse_workflow(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredWorkflow> {
         signals.push(DeclaredSignal {
             name: req_str(signal, "name")?,
             buffer_limit: req_number(signal, "buffer_limit")?,
+            match_key_rule: parse_match_key_rule(&req_str(signal, "match_key_rule")?)?,
             site,
         });
     }

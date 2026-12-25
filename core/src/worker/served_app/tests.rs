@@ -53,6 +53,7 @@ fn app_of(observed: &[&str], signals: &[&str]) -> AppDefinitions {
             .map(|name| SignalDeclaration {
                 name: (*name).to_owned(),
                 buffer_limit: 1_000,
+                match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
             })
             .collect(),
         published_value_names: Vec::new(),

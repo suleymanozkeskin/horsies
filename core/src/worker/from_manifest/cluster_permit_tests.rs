@@ -101,6 +101,7 @@ impl Capped {
             workflow.signals = vec![SignalDeclaration {
                 name: WAITED_SIGNAL.to_owned(),
                 buffer_limit: 1,
+                match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
             }];
         }
         for version in &mut definitions.workflow_versions {

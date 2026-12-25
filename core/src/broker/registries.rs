@@ -30,6 +30,7 @@ use crate::workflow_engine::hooks::target_ids::{
     HookTargetKey, COUNT_HOOK_TARGETS_SQL, HOOK_TARGET_ROWS_MAXIMUM, INSERT_HOOK_TARGET_SQL,
     READ_TASK_HOOK_TARGET_SQL, READ_WORKFLOW_HOOK_TARGET_SQL,
 };
+use crate::workflow_engine::signals::MatchKeyRule;
 use code_schedules::{lock_code_schedules_in_tx, write_code_schedules_in_tx};
 use conflicts::{
     compare_run_limit_definition, compare_task_run_limit, compare_version_definition,
@@ -913,6 +914,8 @@ impl TaskDeclaration {
 pub struct SignalDeclaration {
     pub name: String,
     pub buffer_limit: i32,
+    /// Whether each send and each wait of the signal gives a match key.
+    pub match_key_rule: MatchKeyRule,
 }
 
 /// Workflow identity declaration for `horsies_workflows`, `horsies_signal_names`,

@@ -222,6 +222,7 @@ fn validation_rejects_reserved_signal_and_graph_end_request() {
         signals: vec![SignalDeclaration {
             name: RESERVED_END_REQUEST_SIGNAL.to_owned(),
             buffer_limit: 1,
+            match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
         }],
         published_value_names: vec![],
     });
@@ -237,6 +238,7 @@ fn validation_rejects_reserved_signal_and_graph_end_request() {
         signals: vec![SignalDeclaration {
             name: RESERVED_END_REQUEST_SIGNAL.to_owned(),
             buffer_limit: 1,
+            match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
         }],
         published_value_names: vec![],
     });
@@ -445,6 +447,7 @@ async fn full_registration_round_trip_populates_every_registry_table() {
                 signals: vec![SignalDeclaration {
                     name: "approval".to_owned(),
                     buffer_limit: 5,
+                    match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
                 }],
                 published_value_names: vec!["graph_stage".to_owned()],
             },
@@ -454,6 +457,7 @@ async fn full_registration_round_trip_populates_every_registry_table() {
                 signals: vec![SignalDeclaration {
                     name: "update".to_owned(),
                     buffer_limit: 12,
+                    match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
                 }],
                 published_value_names: vec!["durable_state".to_owned()],
             },
@@ -1130,6 +1134,7 @@ async fn registration_conflicts_roll_back_cleanly_and_live_max_open_emits_findin
         .push(SignalDeclaration {
             name: RESERVED_END_REQUEST_SIGNAL.to_owned(),
             buffer_limit: 1,
+            match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
         });
     assert!(matches!(
         register_worker(&mut client, &bad_sig_durable).await,
@@ -1140,6 +1145,7 @@ async fn registration_conflicts_roll_back_cleanly_and_live_max_open_emits_findin
     bad_sig_graph.workflows[0].signals.push(SignalDeclaration {
         name: RESERVED_END_REQUEST_SIGNAL.to_owned(),
         buffer_limit: 1,
+        match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
     });
     assert!(matches!(
         register_worker(&mut client, &bad_sig_graph).await,
@@ -2054,6 +2060,7 @@ async fn registration_writes_the_signals_that_a_version_accepts_once_and_refuses
         workflow.signals.push(SignalDeclaration {
             name: name.to_owned(),
             buffer_limit: 4,
+            match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
         });
     }
     base.workflows.push(workflow);

@@ -232,7 +232,7 @@ pub(crate) const EXPECTED_REFUSAL_CODES: [&str; 216] = [
 ];
 
 /// The members of the v9 `CheckProblemCode`, in the order of the stub.
-pub(crate) const EXPECTED_CHECK_PROBLEM_CODES: [&str; 168] = [
+pub(crate) const EXPECTED_CHECK_PROBLEM_CODES: [&str; 169] = [
     "NODE_ID_REPEATED",
     "NODE_ID_INVALID",
     "NODE_INPUT_TYPE_MISMATCH",
@@ -286,6 +286,7 @@ pub(crate) const EXPECTED_CHECK_PROBLEM_CODES: [&str; 168] = [
     "QUEUE_NAME_REPEATED",
     "SIGNAL_NAME_REPEATED",
     "SIGNAL_BUFFER_LIMIT_CONFLICT",
+    "SIGNAL_MATCH_KEY_RULE_CONFLICT",
     "PUBLISHED_VALUE_NAME_REPEATED",
     "RUN_LIMIT_NAME_REPEATED",
     "SCHEDULE_NAME_REPEATED",

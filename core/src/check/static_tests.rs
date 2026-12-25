@@ -168,6 +168,7 @@ pub(super) fn clean_definitions() -> AppDefinitions {
                 signals: vec![SignalDeclaration {
                     name: "go".to_owned(),
                     buffer_limit: 2,
+                    match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
                 }],
                 published_value_names: vec!["out".to_owned()],
             },
@@ -1048,6 +1049,7 @@ rule_case!(
         f.defs.workflows[1].signals = vec![SignalDeclaration {
             name: RESERVED_END_REQUEST_SIGNAL.to_owned(),
             buffer_limit: 1,
+            match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
         }];
     }
 );
@@ -1059,6 +1061,7 @@ rule_case!(
         f.defs.workflows[0].signals.push(SignalDeclaration {
             name: RESERVED_END_REQUEST_SIGNAL.to_owned(),
             buffer_limit: 1,
+            match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
         });
     }
 );
@@ -1339,6 +1342,7 @@ rule_case!(
         f.defs.workflows[0].signals.push(SignalDeclaration {
             name: "go".to_owned(),
             buffer_limit: 2,
+            match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
         });
     }
 );
@@ -1350,6 +1354,19 @@ rule_case!(
         f.defs.workflows[0].signals.push(SignalDeclaration {
             name: "go".to_owned(),
             buffer_limit: 3,
+            match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
+        });
+    }
+);
+
+rule_case!(
+    a_signal_declared_with_two_match_key_rules_is_signal_match_key_rule_conflict,
+    SignalMatchKeyRuleConflict,
+    |f| {
+        f.defs.workflows[0].signals.push(SignalDeclaration {
+            name: "go".to_owned(),
+            buffer_limit: 2,
+            match_key_rule: crate::workflow_engine::signals::MatchKeyRule::Required,
         });
     }
 );

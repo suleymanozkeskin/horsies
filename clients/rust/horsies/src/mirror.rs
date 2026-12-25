@@ -1841,6 +1841,9 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::SignalBufferLimitConflict => {
             horsies_core::check::CheckProblemCode::SignalBufferLimitConflict
         }
+        CheckProblemCode::SignalMatchKeyRuleConflict => {
+            horsies_core::check::CheckProblemCode::SignalMatchKeyRuleConflict
+        }
         CheckProblemCode::PublishedValueNameRepeated => {
             horsies_core::check::CheckProblemCode::PublishedValueNameRepeated
         }
@@ -2246,6 +2249,9 @@ pub(crate) fn check_problem_code_of_core(
         }
         horsies_core::check::CheckProblemCode::SignalBufferLimitConflict => {
             Some(CheckProblemCode::SignalBufferLimitConflict)
+        }
+        horsies_core::check::CheckProblemCode::SignalMatchKeyRuleConflict => {
+            Some(CheckProblemCode::SignalMatchKeyRuleConflict)
         }
         horsies_core::check::CheckProblemCode::PublishedValueNameRepeated => {
             Some(CheckProblemCode::PublishedValueNameRepeated)

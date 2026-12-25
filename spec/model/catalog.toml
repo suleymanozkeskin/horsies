@@ -84,6 +84,7 @@ CheckProblemCode = [
   { add = "SIGNAL_MATCH_KEY_MISSING", source = "a signal wait of a graph gives no match key, and the declaration of its signal requires one; the InvalidCall code of the same cause has the same name" },
   { add = "SIGNAL_MATCH_KEY_NOT_TAKEN", source = "a signal wait of a graph gives a match key, and the declaration of its signal takes none; the InvalidCall code of the same cause has the same name" },
   { add = "SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE", source = "a signal wait of a graph gives a match key of 0 bytes or of more than 255; no send can have such a key, so the wait never ends before its bound; a send and a wait of a durable function give TEXT_SIZE_OUT_OF_RANGE for the same key; all clients" },
+  { add = "SIGNAL_MATCH_KEY_RULE_CONFLICT", source = "two declarations of one signal name of a workflow differ in the match key rule, so a send of one form never reaches the wait of the other; the sibling of SIGNAL_BUFFER_LIMIT_CONFLICT; all clients" },
   { add = "NAME_TEXT_INVALID", source = "the name of a worker or of an app database has a character that its form does not allow; an empty name and a name above its bound stay NAME_INVALID, whose remedy is a length" },
 ]
 TransientCode = [
@@ -284,7 +285,7 @@ members = [
   "WORKFLOW_POLICY_MISSING", "WORKER_HAS_NO_CHILD_PROCESSES", "WORKER_SERVES_NO_QUEUE",
   "WAKE_UP_SLICE_AND_LINGER_NOT_BELOW_TIME_LIMIT", "SELF_STOP_NOT_ABOVE_BEAT_INTERVAL", "CLUSTER_CAP_WITH_PREFETCH",
   "TASK_NAME_REPEATED", "WORKFLOW_VERSION_LISTED_TWICE", "QUEUE_NAME_REPEATED",
-  "SIGNAL_NAME_REPEATED", "SIGNAL_BUFFER_LIMIT_CONFLICT", "PUBLISHED_VALUE_NAME_REPEATED",
+  "SIGNAL_NAME_REPEATED", "SIGNAL_BUFFER_LIMIT_CONFLICT", "SIGNAL_MATCH_KEY_RULE_CONFLICT", "PUBLISHED_VALUE_NAME_REPEATED",
   "RUN_LIMIT_NAME_REPEATED", "SCHEDULE_NAME_REPEATED", "WORKFLOW_NAME_REPEATED",
   "WORKFLOW_FORM_MISMATCH", "SCHEDULE_INPUT_DOES_NOT_FIT", "DURABLE_BODY_READS_CLOCK",
   "DURABLE_BODY_READS_RANDOMNESS", "DURABLE_BODY_CALLS_NETWORK", "DURABLE_BODY_CALLS_DATABASE",
@@ -1445,6 +1446,7 @@ WORKFLOW_VERSION_LISTED_TWICE = "List each workflow version once."
 QUEUE_NAME_REPEATED = "Give each queue its own name."
 SIGNAL_NAME_REPEATED = "Declare each signal name once in the workflow and in the version."
 SIGNAL_BUFFER_LIMIT_CONFLICT = "Declare one buffer limit for the signal name in every place that declares it."
+SIGNAL_MATCH_KEY_RULE_CONFLICT = "Declare one match key rule for the signal name in every place that declares it."
 PUBLISHED_VALUE_NAME_REPEATED = "Give each published value its own name."
 RUN_LIMIT_NAME_REPEATED = "Give each run limit its own name."
 SCHEDULE_NAME_REPEATED = "Give each schedule its own name."

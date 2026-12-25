@@ -251,6 +251,11 @@ pub enum CheckProblemCode {
         remedy = "Declare one buffer limit for the signal name in every place that declares it."
     )]
     SignalBufferLimitConflict,
+    /// The check problem `SIGNAL_MATCH_KEY_RULE_CONFLICT`.
+    #[code_catalog(
+        remedy = "Declare one match key rule for the signal name in every place that declares it."
+    )]
+    SignalMatchKeyRuleConflict,
     /// The check problem `PUBLISHED_VALUE_NAME_REPEATED`.
     #[code_catalog(remedy = "Give each published value its own name.")]
     PublishedValueNameRepeated,

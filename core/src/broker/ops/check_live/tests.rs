@@ -135,6 +135,7 @@ fn declared(tasks: &[&str], workflows: &[(&str, &[&str])]) -> RegistrationReques
                     .map(|signal| SignalDeclaration {
                         name: (*signal).to_owned(),
                         buffer_limit: 2,
+                        match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
                     })
                     .collect(),
                 published_value_names: Vec::new(),

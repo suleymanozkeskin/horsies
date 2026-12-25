@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, assert_never, cast
 
 import horsies._core as _core
 from horsies.core.bridge_dict import BridgeDict
-from horsies._class_markers import error_code_of, signal_buffer_limit_of
+from horsies._class_markers import MatchKeyRule, error_code_of, signal_buffer_limit_of, signal_match_key_rule_of
 from horsies._outcome_support import (
     BodyEndClean,
     FailedOutcomeReturned,
@@ -392,7 +392,7 @@ def compile_app_definitions(
         )
         declaration.merge_version(
             [
-                (name, _declared_buffer_limit(s), _class_site_of(s))
+                _SignalDeclaration(name, _declared_buffer_limit(s), signal_match_key_rule_of(s), _class_site_of(s))
                 for name, s in zip(sig_names, wf_impl._signals, strict=True)
             ],
             [(p.name, p) for p in wf_impl._published],
@@ -453,6 +453,20 @@ def compile_app_definitions(
     return app_defs
 
 
+@dataclasses.dataclass(frozen=True)
+class _SignalDeclaration:
+    """One declaration of a signal in a workflow, with the site of its class."""
+
+    name: str
+    buffer_limit: int
+    match_key_rule: MatchKeyRule
+    site: BridgeDict | None
+
+    def facts(self) -> BridgeDict:
+        """The facts that the bridge reads (`parse_workflow`). Two declarations with equal facts are one. Pure."""
+        return {'name': self.name, 'buffer_limit': self.buffer_limit, 'match_key_rule': self.match_key_rule}
+
+
 @dataclasses.dataclass
 class _WorkflowDeclaration:
     """The one declaration of a workflow name, merged from its versions in the order of the definitions: the form of
@@ -461,29 +475,28 @@ class _WorkflowDeclaration:
     name: str
     form: str
     site: BridgeDict | None = None
-    signals: list[tuple[str, int, BridgeDict | None]] = dataclasses.field(
-        default_factory=list[tuple[str, int, BridgeDict | None]]
-    )
+    signals: list[_SignalDeclaration] = dataclasses.field(default_factory=list[_SignalDeclaration])
     published_values: list[tuple[str, object]] = dataclasses.field(default_factory=list[tuple[str, object]])
 
     def merge_version(
         self,
-        signals: list[tuple[str, int, BridgeDict | None]],
+        signals: list[_SignalDeclaration],
         published: list[tuple[str, object]],
     ) -> None:
         """Merges the signals and the published values of one version.
 
-        - `signals`: each distinct `(name, buffer_limit)` pair once, in the order of the versions. A name with two
-          limits is two entries, and the core reports `SIGNAL_BUFFER_LIMIT_CONFLICT`.
+        - `signals`: each distinct declaration (`_SignalDeclaration.facts`) once, in the order of the versions. A name
+          with two buffer limits or two match key rules is two entries, and the core reports
+          `SIGNAL_BUFFER_LIMIT_CONFLICT` or `SIGNAL_MATCH_KEY_RULE_CONFLICT`.
         - `published`: a name is appended until the list holds it as many times as this version lists it. A
           version that lists a name twice gives two entries, and the core reports `PUBLISHED_VALUE_NAME_REPEATED`;
           two versions that list it once each give one entry.
 
         A version of another form is not merged into the form: the core reports `WORKFLOW_FORM_MISMATCH`. The client
         reports none of these codes itself. Effects: it changes this declaration only."""
-        for pair in signals:
-            if all((pair[0], pair[1]) != (existing[0], existing[1]) for existing in self.signals):
-                self.signals.append(pair)
+        for signal in signals:
+            if all(signal.facts() != existing.facts() for existing in self.signals):
+                self.signals.append(signal)
         for index, entry in enumerate(published):
             value_name = entry[0]
             times_in_version = sum(1 for name, _ in published[: index + 1] if name == value_name)
@@ -495,8 +508,8 @@ class _WorkflowDeclaration:
         return {
             'name': self.name,
             'form': self.form,
-            'signals': [{'name': name, 'buffer_limit': limit} for name, limit, _ in self.signals],
-            'signal_sites': [site for _, _, site in self.signals],
+            'signals': [signal.facts() for signal in self.signals],
+            'signal_sites': [signal.site for signal in self.signals],
             'published_value_names': [name for name, _ in self.published_values],
             'published_value_sites': [_site_of(value) for _, value in self.published_values],
             'site': self.site,

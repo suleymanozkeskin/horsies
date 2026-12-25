@@ -265,6 +265,11 @@ mod workflow_attribute_tests;
 pub(crate) mod sealed {
     pub trait Sealed {}
 
+    /// The match key rule that a [`MatchKey`](crate::MatchKey) stands for. The trait is unnameable outside the crate.
+    pub trait MatchKeyRuleSource {
+        const RULE: horsies_core::host::MatchKeyRule;
+    }
+
     /// The time bound that a [`TimeBound`](crate::TimeBound) holds. The trait is unnameable outside the crate.
     pub trait BoundSource {
         fn to_bound(&self) -> crate::registry::Bound;

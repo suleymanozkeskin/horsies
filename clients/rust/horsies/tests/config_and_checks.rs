@@ -26,6 +26,8 @@ const LIMIT_REFUSE: RunLimit = RunLimit::new("lim_refuse", 2, WhenFull::Refuse);
 const SIG_PING: Signal<String, std::convert::Infallible> = Signal::new("ping", 8);
 const SIG_KEYED: Signal<String, std::convert::Infallible, MatchKeyRequired> =
     Signal::new("keyed", 8).match_key_required();
+const SIG_PING_KEYED: Signal<String, std::convert::Infallible, MatchKeyRequired> =
+    Signal::new("ping", 8).match_key_required();
 const SIG_PING_16: Signal<String, std::convert::Infallible> = Signal::new("ping", 16);
 const PUB_STAGE: PublishedValue<String> = PublishedValue::new("stage");
 
@@ -434,6 +436,28 @@ impl DurableFunction for SimpleDurableV2ConflictSignal {
         .queue(Q_DEFAULT)
         .retention(Retention::days(7))
         .signal(SIG_PING_16)
+    }
+    async fn run(_ctx: WorkflowContext, _input: ()) -> Result<(), RunStop<NoError>> {
+        Ok(())
+    }
+}
+
+struct SimpleDurableV2KeyedSignal;
+impl DurableFunction for SimpleDurableV2KeyedSignal {
+    const NAME: &'static str = "simple_durable";
+    const VERSION: u16 = 2;
+    const BODY_FACTS: BodyFacts = BodyFacts::written_by_workflow_attribute();
+    type Input = ();
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> DurableFunctionSpec<Self> {
+        DurableFunctionSpec::new(
+            Execution::Shared,
+            RunDeadline::After(Duration::from_secs(60)),
+        )
+        .queue(Q_DEFAULT)
+        .retention(Retention::days(7))
+        .signal(SIG_PING_KEYED)
     }
     async fn run(_ctx: WorkflowContext, _input: ()) -> Result<(), RunStop<NoError>> {
         Ok(())
@@ -2623,6 +2647,22 @@ fn a_signal_with_two_buffer_limits_on_two_versions_is_one_core_conflict() {
             CheckProblemCode::SignalBufferLimitConflict,
             "workflow simple_durable".to_owned(),
             "signal `ping` is declared with the buffer limits [8, 16]".to_owned(),
+        )],
+    );
+}
+
+#[test]
+fn a_signal_with_two_match_key_rules_on_two_versions_is_one_core_conflict() {
+    refused_with(
+        || {
+            Definitions::new()
+                .durable_function::<SimpleDurableV1>()
+                .durable_function::<SimpleDurableV2KeyedSignal>()
+        },
+        &[(
+            CheckProblemCode::SignalMatchKeyRuleConflict,
+            "workflow simple_durable".to_owned(),
+            "signal `ping` is declared with the match key rules [NOT_TAKEN, REQUIRED]".to_owned(),
         )],
     );
 }
