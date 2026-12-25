@@ -71,13 +71,13 @@ static ECHO: TypedStatement = TypedStatement::new(
 
 static RAISE: TypedStatement = TypedStatement::new(
     "stmt_test_raise",
-    "SELECT stmt_raise($1)",
+    "SELECT public.stmt_raise($1)",
     &[ParameterType::Text],
 );
 
 static INSERT_ITEM: TypedStatement = TypedStatement::new(
     "stmt_test_insert_item",
-    "INSERT INTO stmt_items (id, label) VALUES ($1, $2)",
+    "INSERT INTO public.stmt_items (id, label) VALUES ($1, $2)",
     &[ParameterType::Int4, ParameterType::Text],
 );
 
@@ -95,29 +95,30 @@ static ADD: TypedStatement = TypedStatement::new(
 
 static COUNT_ITEMS: TypedStatement = TypedStatement::new(
     "stmt_test_count_items",
-    "SELECT count(*) AS total FROM stmt_items WHERE id = $1",
+    "SELECT count(*) AS total FROM public.stmt_items WHERE id = $1",
     &[ParameterType::Int4],
 );
 
 static INSERT_DEFERRED: TypedStatement = TypedStatement::new(
     "stmt_test_insert_deferred",
-    "INSERT INTO stmt_deferred (id) VALUES ($1)",
+    "INSERT INTO public.stmt_deferred (id) VALUES ($1)",
     &[ParameterType::Int4],
 );
 
 static INSERT_SLOW_COMMIT: TypedStatement = TypedStatement::new(
     "stmt_test_insert_slow_commit",
-    "INSERT INTO stmt_slow_commit (id) VALUES ($1)",
+    "INSERT INTO public.stmt_slow_commit (id) VALUES ($1)",
     &[ParameterType::Int4],
 );
 
 static COUNT_SLOW_COMMIT: TypedStatement = TypedStatement::new(
     "stmt_test_count_slow_commit",
-    "SELECT count(*) AS total FROM stmt_slow_commit WHERE id = $1",
+    "SELECT count(*) AS total FROM public.stmt_slow_commit WHERE id = $1",
     &[ParameterType::Int4],
 );
 
-static WARN: TypedStatement = TypedStatement::new("stmt_test_warn", "SELECT stmt_warn()", &[]);
+static WARN: TypedStatement =
+    TypedStatement::new("stmt_test_warn", "SELECT public.stmt_warn()", &[]);
 
 const EVENT_BOUND: Duration = Duration::from_secs(15);
 
@@ -1938,11 +1939,11 @@ const SYNC_STANDBY_URL_VARIABLE: &str = "HORSIES_TEST_DATABASE_URL_SYNC_STANDBY"
 /// The table of the synchronous-standby tests. Each test writes rows with
 /// its own ids, so runs do not meet.
 const SYNC_STANDBY_TABLE_SQL: &str = "SET synchronous_commit = local; \
-     CREATE TABLE IF NOT EXISTS stmt_sync_standby_items (id uuid PRIMARY KEY)";
+     CREATE TABLE IF NOT EXISTS public.stmt_sync_standby_items (id uuid PRIMARY KEY)";
 
 static INSERT_SYNC_STANDBY_ITEM: TypedStatement = TypedStatement::new(
     "stmt_test_insert_sync_standby_item",
-    "INSERT INTO stmt_sync_standby_items (id) VALUES ($1)",
+    "INSERT INTO public.stmt_sync_standby_items (id) VALUES ($1)",
     &[ParameterType::Uuid],
 );
 
@@ -1974,7 +1975,7 @@ async fn local_commit_session(url: &str) -> (Client, JoinHandle<()>) {
 async fn sync_standby_rows(client: &Client, id: Uuid) -> i64 {
     let row = client
         .query_one(
-            "SELECT count(*) FROM stmt_sync_standby_items WHERE id = $1",
+            "SELECT count(*) FROM public.stmt_sync_standby_items WHERE id = $1",
             &[&id],
         )
         .await

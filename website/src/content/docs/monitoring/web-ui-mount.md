@@ -27,7 +27,7 @@ The ops site below has no worker. It connects to the same database as the worker
 ```python title="ops_site.py"
 import hmac
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 from typing import cast
@@ -72,7 +72,7 @@ class RequireToken:
 
 
 @asynccontextmanager
-async def lifespan(site: FastAPI) -> AsyncIterator[None]:
+async def lifespan(site: FastAPI) -> AsyncGenerator[None]:
     async with ops_app:
         yield
 
