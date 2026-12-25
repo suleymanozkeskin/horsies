@@ -240,3 +240,59 @@ async fn a_run_whose_quarantine_is_refused_too_goes_back_and_holds_up_no_other_r
     assert_eq!(quarantine_reason_of(&client, refused).await, None);
     h.teardown().await;
 }
+
+/// The entry of a quarantined run with a deadline stays, and waits for it. The begin at the
+/// deadline is refused too, at the limit again: the quarantine answers that the run is
+/// quarantined already, and the claim still goes back. The count starts again at each limit.
+#[tokio::test]
+async fn a_quarantined_run_whose_begin_at_its_deadline_is_refused_gives_its_claim_back() {
+    let h = fixture().await;
+    let client = h.db.connect().await;
+    let worker = watched_worker(&h, &WatchedTelemetry::new());
+    let refused = start_with_its_own_priority(&h).await;
+    set_deadline(&client, refused, "+ interval '1 hour'").await;
+    refuse(&h, &client, refused, Refuses::TheBegin).await;
+    let mut held = Vec::new();
+    for round in ["to the quarantine", "at the deadline"] {
+        for count in 1..=CRASH_LIMIT {
+            let healthy = start_with_its_own_priority(&h).await;
+            assert_eq!(
+                turn(&worker, &held).await,
+                vec![healthy],
+                "{round}, {count}"
+            );
+            held.push(healthy);
+            let counted = if count < CRASH_LIMIT { count } else { 0 };
+            assert_eq!(
+                entry_of(&client, refused).await,
+                Some((1, counted, true)),
+                "{round}, {count}: the entry waits, so it holds no claim and no permit"
+            );
+            if count == CRASH_LIMIT {
+                set_deadline(&client, refused, "").await;
+            }
+            due_now(&client, refused).await;
+        }
+        assert_eq!(
+            quarantine_reason_of(&client, refused).await,
+            Some(QuarantineReason::DatabaseStatementRefused.to_db_code()),
+            "{round}"
+        );
+    }
+    h.teardown().await;
+}
+
+/// Sets the deadline of `run` to now, moved by `offset`.
+async fn set_deadline(client: &Client, run: Uuid, offset: &str) {
+    let changed = client
+        .execute(
+            &format!(
+                "UPDATE horsies.horsies_workflow_runs \
+                 SET deadline = horsies.horsies_now() {offset} WHERE id = $1"
+            ),
+            &[&run],
+        )
+        .await
+        .expect("set the deadline");
+    assert_eq!(changed, 1);
+}

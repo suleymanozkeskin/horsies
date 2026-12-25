@@ -2261,10 +2261,21 @@ pub struct PreparedBegunWakeUp {
     pub wake_up_span_id: i64,
 }
 
-/// A claimed wake-up whose begin the database refused for a cause that stays.
+/// The statement of the pass that the database refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefusedStatement {
+    /// The begin of the wake-up.
+    Begin,
+    /// The release of a wake-up whose version this worker does not serve. No begin was
+    /// tried, so it says nothing of the run and is not counted.
+    Release,
+}
+
+/// A claimed wake-up whose begin or release the database refused for a cause that stays.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RefusedWakeUp {
     pub claimed: ClaimedWakeUp,
+    pub refused: RefusedStatement,
     /// The SQLSTATE of the refusal.
     pub sqlstate: String,
     /// The statement, the SQLSTATE and the text of the server, for the quarantine of the run.
@@ -2272,16 +2283,17 @@ pub struct RefusedWakeUp {
 }
 
 impl RefusedWakeUp {
-    /// The refusal of the begin of `claimed` that `error` tells. `None`: the cause can
-    /// clear, or the begin can have committed. Pure.
-    fn of(claimed: ClaimedWakeUp, error: &BrokerError) -> Option<Self> {
+    /// The refusal of the statement `refused` for `claimed` that `error` tells. `None`: the
+    /// cause can clear, or the statement can have committed. Pure.
+    fn of(claimed: &ClaimedWakeUp, refused: RefusedStatement, error: &BrokerError) -> Option<Self> {
         let BrokerError::Statement(StatementFailure::StatementRefused { cause, .. }) = error else {
             return None;
         };
         match EngineFailure::of(error) {
             EngineFailure::DatabaseFailed => None,
             EngineFailure::RunCannotGoOn(detail) => Some(Self {
-                claimed,
+                claimed: claimed.clone(),
+                refused,
                 sqlstate: cause.server_error().code().code().to_owned(),
                 detail,
             }),
@@ -2432,6 +2444,22 @@ pub async fn run_wake_up_claim_and_begin_pass(
 }
 
 impl WakeUpClaimPassOutcome {
+    /// Puts `claimed`, whose statement `refused` failed with `error`, into the refused
+    /// entries when the database refused it for a cause that stays: that says nothing of the
+    /// next entry.
+    ///
+    /// Errors: every other failure, as it came.
+    fn note_refused(
+        &mut self,
+        claimed: &ClaimedWakeUp,
+        refused: RefusedStatement,
+        error: BrokerError,
+    ) -> Result<(), BrokerError> {
+        let refusal = RefusedWakeUp::of(claimed, refused, &error).ok_or(error)?;
+        self.refused.push(refusal);
+        Ok(())
+    }
+
     /// Whether an error can take the place of this outcome: the worker has
     /// nothing to run and nothing to give back. Pure.
     fn holds_nothing_for_the_worker(&self) -> bool {
@@ -2454,29 +2482,6 @@ struct WakeUpBegins<'a> {
 }
 
 impl WakeUpBegins<'_> {
-    /// [`Self::begin_or_release`], with a refusal of the database for a cause that stays
-    /// put into the refused entries of `outcome`: it says nothing of the next entry.
-    ///
-    /// Errors: every other failure of a release or of the begin.
-    async fn begin_claimed(
-        &self,
-        entry: ClaimedWakeUp,
-        unserved_seen: &mut HashSet<i32>,
-        outcome: &mut WakeUpClaimPassOutcome,
-    ) -> Result<(), BrokerError> {
-        let kept = entry.clone();
-        let Err(error) = self.begin_or_release(entry, unserved_seen, outcome).await else {
-            return Ok(());
-        };
-        match RefusedWakeUp::of(kept, &error) {
-            Some(refused) => {
-                outcome.refused.push(refused);
-                Ok(())
-            }
-            None => Err(error),
-        }
-    }
-
     /// Begins the claimed `entry` into `outcome`: a fresh-process
     /// confirmation of a served version is kept not begun; an entry of a
     /// version that this worker does not serve is released unhosted; a
@@ -2484,8 +2489,9 @@ impl WakeUpBegins<'_> {
     /// to the entries behind a lock; every other answer of the begin is counted
     /// as reconciled without dispatch.
     ///
-    /// Errors: a release or the begin failed ([`BrokerError`]).
-    async fn begin_or_release(
+    /// Errors: a release or the begin failed ([`BrokerError`]), and the database did not
+    /// refuse it for a cause that stays ([`WakeUpClaimPassOutcome::note_refused`]).
+    async fn begin_claimed(
         &self,
         entry: ClaimedWakeUp,
         unserved_seen: &mut HashSet<i32>,
@@ -2500,7 +2506,7 @@ impl WakeUpBegins<'_> {
             return Ok(());
         }
         if !versions.is_empty() && !versions.contains(entry.workflow_version_id) {
-            let _released = release_wake_up_unhosted(
+            let released = release_wake_up_unhosted(
                 self.pool,
                 self.log,
                 entry.workflow_run_id,
@@ -2510,7 +2516,10 @@ impl WakeUpBegins<'_> {
                 None,
                 None,
             )
-            .await?;
+            .await;
+            if let Err(error) = released {
+                return outcome.note_refused(&entry, RefusedStatement::Release, error);
+            }
             if unserved_seen.insert(entry.workflow_version_id) {
                 outcome
                     .released_unserved_version_ids
@@ -2542,7 +2551,7 @@ impl WakeUpBegins<'_> {
                 outcome.behind_a_lock.push(entry);
                 return Ok(());
             }
-            Err(error) => return Err(error),
+            Err(error) => return outcome.note_refused(&entry, RefusedStatement::Begin, error),
         };
         crash_site(CrashPoint::AfterWakeUpBeginCommit);
         self.note_begin(entry, begin_res, unserved_seen, outcome);

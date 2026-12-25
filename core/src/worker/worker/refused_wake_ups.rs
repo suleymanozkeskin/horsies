@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use super::WorkerCoordinator;
-use crate::worker::claim_pass::{RefusedWakeUp, WakeUpClaimPassOutcome};
+use crate::worker::claim_pass::{RefusedStatement, RefusedWakeUp, WakeUpClaimPassOutcome};
 use crate::workflow_engine::quarantine::render_quarantine_detail;
 use crate::workflow_engine::refused_wake_up::{count_refused_wake_up, CountedRefusal};
 use crate::workflow_engine::wake_up::give_back_unbegun_wake_up;
@@ -26,7 +26,8 @@ impl WorkerCoordinator {
     /// quarantine the run ([`count_refused_wake_up`]). When the pass began none, the cause
     /// can be one that meets every run. Nothing is counted then, and the wake-up is given
     /// back. Its delay grows with each time in a row, as for a run that another session
-    /// holds. Each refusal is in the metric, and the uncounted ones are in one log line.
+    /// holds. Each refused begin is in the metric, and the uncounted ones are in one log
+    /// line. A refused release says nothing of the begin, and is never counted.
     ///
     /// The price: a refused run that is alone in each of its passes comes back until a
     /// wake-up begins beside it. The limit: a cause that refuses every run of one workflow
@@ -39,15 +40,20 @@ impl WorkerCoordinator {
         };
         let mut uncounted: BTreeMap<&str, usize> = BTreeMap::new();
         for refused in &pass.refused {
-            self.held_ends
-                .telemetry()
-                .wake_up_begin_refused(&refused.sqlstate);
             let delay = self
                 .locked_runs
                 .delay_of(refused.claimed.workflow_run_id, Instant::now());
-            let counted = match crash_limit {
-                Some(limit) => self.count_refused(refused, limit, delay).await,
-                None => false,
+            let counted = match (refused.refused, crash_limit) {
+                (RefusedStatement::Begin, limit) => {
+                    self.held_ends
+                        .telemetry()
+                        .wake_up_begin_refused(&refused.sqlstate);
+                    match limit {
+                        Some(limit) => self.count_refused(refused, limit, delay).await,
+                        None => false,
+                    }
+                }
+                (RefusedStatement::Release, _) => false,
             };
             if !counted {
                 *uncounted.entry(&refused.sqlstate).or_default() += 1;
@@ -139,7 +145,7 @@ impl WorkerCoordinator {
     }
 }
 
-/// Logs the refused begins of one pass that were not counted, one line for the pass: each
+/// Logs the refused wake-ups of one pass that were not counted, one line for the pass: each
 /// SQLSTATE and its wake-ups.
 fn log_uncounted(worker_id: i32, uncounted: &BTreeMap<&str, usize>) {
     if uncounted.is_empty() {
@@ -155,7 +161,7 @@ fn log_uncounted(worker_id: i32, uncounted: &BTreeMap<&str, usize>) {
         worker_id,
         wake_ups,
         by_state = by_state.as_str(),
-        "the database refused the begin of {wake_ups} claimed wake-up(s) ({by_state}); each waits \
+        "the database refused {wake_ups} claimed wake-up(s) ({by_state}); each waits \
          again after a delay that grows, with nothing counted"
     );
 }

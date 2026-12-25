@@ -2306,12 +2306,15 @@ $horsies$;
 
 -- Counts a begin of a claimed wake-up that the database refused. The answer is the count of refused begins in a row, or
 -- NULL when the caller does not hold the claim, or the run has no row. The caller goes on in the same transaction: it
--- gives the claim back, or quarantines the run at the crash limit. Lock order: the run row, X(R), the entry.
+-- gives the claim back, or quarantines the run at the crash limit. At the limit the entry starts to count again: it can
+-- outlive the quarantine (it waits for the deadline of the run), and a resumed run has the whole limit before it.
+-- Lock order: the run row, X(R), the entry.
 CREATE FUNCTION horsies_count_refused_wake_up(
     p_workflow_run_id uuid,
     p_retention_class_id smallint,
     p_worker_id integer,
-    p_claim_generation bigint
+    p_claim_generation bigint,
+    p_crash_limit smallint
 ) RETURNS smallint
 LANGUAGE plpgsql
 SET search_path = horsies, pg_temp
@@ -2339,13 +2342,21 @@ BEGIN
     END IF;
     PERFORM pg_advisory_xact_lock(1213354823, horsies_workflow_run_lock_key(p_workflow_run_id));
 
+    SELECT least(q.refused_begins::integer + 1, 32767)::smallint
+    INTO v_refused_begins
+    FROM horsies_wake_up_queue q
+    WHERE q.workflow_run_id = p_workflow_run_id
+      AND q.state = 2
+      AND q.worker_id = p_worker_id
+      AND q.claim_generation = p_claim_generation
+    FOR UPDATE;
+    IF NOT FOUND THEN
+        RETURN NULL;
+    END IF;
+
     UPDATE horsies_wake_up_queue
-    SET refused_begins = least(refused_begins::integer + 1, 32767)::smallint
-    WHERE workflow_run_id = p_workflow_run_id
-      AND state = 2
-      AND worker_id = p_worker_id
-      AND claim_generation = p_claim_generation
-    RETURNING refused_begins INTO v_refused_begins;
+    SET refused_begins = CASE WHEN v_refused_begins < p_crash_limit THEN v_refused_begins ELSE 0::smallint END
+    WHERE workflow_run_id = p_workflow_run_id;
     RETURN v_refused_begins;
 END;
 $horsies$;

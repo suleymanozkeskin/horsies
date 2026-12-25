@@ -29,12 +29,13 @@ use crate::workflow_engine::wake_up::give_back_unbegun_wake_up_in;
 
 static COUNT_REFUSED_WAKE_UP: TypedStatement = TypedStatement::new(
     "wake_up_count_refused_begin",
-    "SELECT horsies.horsies_count_refused_wake_up($1, $2, $3, $4) AS refused_begins",
+    "SELECT horsies.horsies_count_refused_wake_up($1, $2, $3, $4, $5) AS refused_begins",
     &[
         ParameterType::Uuid,
         ParameterType::Int2,
         ParameterType::Int4,
         ParameterType::Int8,
+        ParameterType::Int2,
     ],
 );
 
@@ -44,7 +45,8 @@ pub(crate) enum CountedRefusal {
     /// `refused` begins in a row were refused, fewer than the crash limit: the entry
     /// waits again.
     WaitsAgain { refused: i16 },
-    /// The count reached the crash limit: the answer of the quarantine.
+    /// The count reached the crash limit: the answer of the quarantine. The entry is gone,
+    /// or it waits again.
     AtTheLimit(QuarantineWrite),
     /// The worker does not hold the claim any more, or the run is gone. Nothing was
     /// written.
@@ -76,30 +78,46 @@ pub(crate) async fn count_refused_wake_up(
         .value(&claimed.retention_class_id)
         .value(&worker_id)
         .value(&claimed.claim_generation)
+        .value(&crash_limit)
         .finish();
     let row = one_row(
         query_in(&mut tx, log, &count, deadline).await?,
         &COUNT_REFUSED_WAKE_UP,
     )?;
     let refused: Option<i16> = column(&row, &COUNT_REFUSED_WAKE_UP, "refused_begins")?;
+    let run = claimed.workflow_run_id;
+    let fence = WakeUpFence {
+        worker_id,
+        claim_generation: claimed.claim_generation,
+    };
     let settled = match refused {
         None => CountedRefusal::LostClaim,
         Some(refused) if refused < crash_limit => {
-            let fence = WakeUpFence {
-                worker_id,
-                claim_generation: claimed.claim_generation,
-            };
-            let run = claimed.workflow_run_id;
             let _released =
                 give_back_unbegun_wake_up_in(&mut tx, log, run, fence, due_after, deadline).await?;
             CountedRefusal::WaitsAgain { refused }
         }
         Some(_at_the_limit) => {
-            let run = WorkflowRunLocation {
-                workflow_run_id: claimed.workflow_run_id,
+            let location = WorkflowRunLocation {
+                workflow_run_id: run,
                 retention_class_id: claimed.retention_class_id,
             };
-            let written = quarantine_unbegun_run_in(&mut tx, log, run, detail, deadline).await?;
+            let written =
+                quarantine_unbegun_run_in(&mut tx, log, location, detail, deadline).await?;
+            match written {
+                // The quarantine deleted the entry, or gave it back for the deadline.
+                QuarantineWrite::Quarantined(_) => {}
+                // It wrote nothing: the entry is still claimed, with its permits.
+                QuarantineWrite::AlreadyQuarantined(_)
+                | QuarantineWrite::AlreadyEnded(_)
+                | QuarantineWrite::StateKept(_)
+                | QuarantineWrite::LostClaim
+                | QuarantineWrite::RunAbsent => {
+                    let _released =
+                        give_back_unbegun_wake_up_in(&mut tx, log, run, fence, due_after, deadline)
+                            .await?;
+                }
+            }
             CountedRefusal::AtTheLimit(written)
         }
     };
