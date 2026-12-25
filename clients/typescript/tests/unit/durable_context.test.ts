@@ -12,6 +12,7 @@ import { makeTaskRunIdFromUuid } from "../../horsies/src/engine/ids.ts";
 import { HorsiesDefect } from "../../horsies/src/engine/results.ts";
 import { h } from "../../horsies/src/engine/schema.ts";
 import { Duration } from "../../horsies/src/engine/units.ts";
+import { Instant } from "../../horsies/src/engine/value_kinds.ts";
 
 const RUN_UUID = "01990000-0000-7000-8000-000000000001";
 const OTHER_RUN_UUID = "01990000-0000-7000-8000-000000000002";
@@ -191,7 +192,7 @@ describe("the outcome of a step", () => {
 
     assert.equal(outcome.kind, "NOT_COMPLETED");
     assert.equal(reason["kind"], "CHILD_STEP_RELEASED");
-    assert.deepEqual(reason["releasedAt"], new Date(Math.floor(ENDED_AT_MICROS / 1000)));
+    assert.deepEqual(reason["releasedAt"], Instant.fromEpochMicroseconds(BigInt(ENDED_AT_MICROS)));
   });
 });
 

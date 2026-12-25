@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import type { DrainClock } from "../../horsies/src/api/types.ts";
+import { Instant } from "../../horsies/src/engine/value_kinds.ts";
 import { convertDrainClock } from "../../horsies/src/engine/wire_convert.ts";
 
 describe("the drain clock of a child process", () => {
@@ -14,8 +15,8 @@ describe("the drain clock of a child process", () => {
     assert.deepEqual(read, { kind: "NO_DRAIN_CLOCK" });
   });
 
-  it("reads a running wire clock with its start and its deadline as dates", () => {
-    const startedAtMicros = Date.UTC(2026, 11, 20, 12, 0, 0) * 1_000;
+  it("reads a running wire clock with the microseconds of its start and its deadline", () => {
+    const startedAtMicros = Date.UTC(2026, 11, 20, 12, 0, 0) * 1_000 + 21;
     const deadlineMicros = Date.UTC(2026, 11, 20, 12, 5, 0) * 1_000;
 
     const read: DrainClock = convertDrainClock({
@@ -26,8 +27,8 @@ describe("the drain clock of a child process", () => {
 
     assert.deepEqual(read, {
       kind: "RUNNING",
-      startedAt: new Date(Date.UTC(2026, 11, 20, 12, 0, 0)),
-      deadline: new Date(Date.UTC(2026, 11, 20, 12, 5, 0)),
+      startedAt: Instant.fromEpochMicroseconds(BigInt(startedAtMicros)),
+      deadline: Instant.fromEpochMicroseconds(BigInt(deadlineMicros)),
     });
   });
 });

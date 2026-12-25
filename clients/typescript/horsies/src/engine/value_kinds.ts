@@ -6,6 +6,7 @@
 
 import { HorsiesDefect } from "../defect.ts";
 import { brand } from "./types.ts";
+import { MICROS_PER_MILLISECOND } from "./units.ts";
 import type { Instant as InstantType, InstantApi, PlainDate, PlainDateTime, PlainTime } from "./types.ts";
 
 const MICROS_PER_SECOND = 1_000_000n;
@@ -271,7 +272,7 @@ export function isTime(value: unknown): value is Date | InstantType {
 
 /** The microseconds since the epoch of a time that a caller gave. An invalid `Date` has none: `NaN`. */
 export function timeToMicros(time: Date | InstantType): number {
-  return isInstant(time) ? Number(time.epochMicroseconds) : time.getTime() * 1_000;
+  return isInstant(time) ? Number(time.epochMicroseconds) : time.getTime() * MICROS_PER_MILLISECOND;
 }
 
 /** The exact microseconds since the epoch of a valid time that a caller gave. */
