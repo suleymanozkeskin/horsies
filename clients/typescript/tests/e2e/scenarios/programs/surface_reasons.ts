@@ -488,7 +488,7 @@ export function program(): Program {
     switch (answer.kind) {
       case "FIRST": {
         const requested = answer.value;
-        const window = requested.windowEndsAt.getTime() - requested.requestedAt.getTime();
+        const window = requested.windowEndsAt.toDate().getTime() - requested.requestedAt.toDate().getTime();
 
         return ok({
           position: 1,

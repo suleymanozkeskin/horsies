@@ -13,6 +13,7 @@ import { beginRanksOf, endOfOutcome, readsJson } from "./observe.ts";
 import { palette } from "./palette.ts";
 import { runCase } from "./run_case.ts";
 import { digestOfBound, payloadText, valueJson, viewOfOutcome } from "./views.ts";
+import { Instant } from "../../../horsies/src/engine/value_kinds.ts";
 
 describe("generated programs: palette", () => {
   test("all four case modes pass horsies check", () => {
@@ -182,9 +183,9 @@ describe("generated programs: canonical JSON and views", () => {
 
     const ranks = beginRanksOf(
       new Map([
-        ["r.s1", new Date(2000)],
-        ["r.s0", new Date(1000)],
-        ["r.s2", new Date(2000)],
+        ["r.s1", Instant.fromEpochMicroseconds(1_001n)],
+        ["r.s0", Instant.fromEpochMicroseconds(1_000n)],
+        ["r.s2", Instant.fromEpochMicroseconds(1_001n)],
       ]),
     );
 

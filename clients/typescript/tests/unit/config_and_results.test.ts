@@ -73,6 +73,7 @@ function DefinitionsForTasksAndWorkflows() {
 }
 
 import { Definitions } from "../../horsies/src/index.ts";
+import { Instant } from "../../horsies/src/engine/value_kinds.ts";
 
 function createBundle(withWorkflow: boolean, cluster: Cluster = {}) {
   return Definitions({
@@ -565,7 +566,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     assert.equal(sigDedup.retry, "AFTER_CALL_CHANGE");
 
     if (sigDedup.kind === "SIGNAL_DEDUP_KEY_CONFLICT") {
-      assert.equal(sigDedup.firstSentAt.getTime(), Math.trunc(tsUs / 1_000));
+      assert.equal(sigDedup.firstSentAt.toDate().getTime(), Math.trunc(tsUs / 1_000));
     }
 
     const schedTaken = refusalFromRecord(domainRecord("SCHEDULE_NAME_TAKEN"));
@@ -655,7 +656,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
 
     if (alreadyEnded.kind === "RUN_ALREADY_ENDED") {
       assert.equal(alreadyEnded.end, "COMPLETED");
-      assert.equal(alreadyEnded.endedAt.getTime(), Math.trunc(tsUs / 1_000));
+      assert.equal(alreadyEnded.endedAt.toDate().getTime(), Math.trunc(tsUs / 1_000));
     }
 
     const sigReplied = refusalFromRecord(
@@ -699,7 +700,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     assert.equal(workerDead.retry, "NEVER");
 
     if (workerDead.kind === "WORKER_ALREADY_DECLARED_DEAD") {
-      assert.equal(workerDead.deadAt.getTime(), Math.trunc(tsUs / 1_000));
+      assert.equal(workerDead.deadAt.toDate().getTime(), Math.trunc(tsUs / 1_000));
     }
 
     const limitFull = refusalFromRecord(
@@ -766,7 +767,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
 
     if (keyWindow.kind === "KEY_RUN_ENDED_INSIDE_WINDOW") {
       assert.equal(keyWindow.endedRun.toText(), wfIdText);
-      assert.equal(keyWindow.windowEndsAt.getTime(), Math.trunc(tsUs / 1_000));
+      assert.equal(keyWindow.windowEndsAt.toDate().getTime(), Math.trunc(tsUs / 1_000));
     }
 
     const keyForever = refusalFromRecord(
@@ -952,7 +953,7 @@ describe("RunFilter (9 builders) and ChangeOf (5 builders)", () => {
       [brand]: "SignalAwaitingReply",
       run: parsedWfId.value,
       signal: "approve",
-      sentAt: new Date("2026-07-01T00:00:00.000Z"),
+      sentAt: Instant.fromDate(new Date("2026-07-01T00:00:00.000Z")),
     } as unknown as SignalAwaitingReply<string>;
 
     const cReply = ChangeOf.reply(fakeSent);
