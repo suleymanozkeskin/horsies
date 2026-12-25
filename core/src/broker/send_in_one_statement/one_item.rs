@@ -19,11 +19,20 @@ use super::{
 };
 use crate::broker::core_rows::{checkout_batch, query_on, StatementLog};
 use crate::broker::enqueue_task::{SendTaskError, SEND_DOORBELL_PAYLOAD};
+use crate::core::defaults::LOCK_NS_CALL;
 use crate::core::history::enqueue::PreparedTaskSend;
 use crate::core::history::partitions::range_of_id::range_of_id;
 use crate::db::{runs_at_read_committed, CorePool, ParameterType, TypedStatement, WorkDeadline};
 use crate::worker::doorbells::ROUTE_DOORBELL_PREFIX;
 
+/// The call lock comes first, and the age of the id is read after it: a repeat that got the
+/// lock after the last moment of the id knows that no copy runs, and that none can start.
+/// `held.at` is NULL when a repeat holds the lock, and above READ COMMITTED, where the lock is
+/// not asked for; then nothing is written.
+///
+/// A send with no key does not wait for the route pair before it writes its run. No other
+/// session waits for the new rows of such a send, so the order takes no part in a deadlock.
+///
 /// An expected fact that is NULL is not compared. The admission of the id range has no
 /// range when none is open: then it answers that NULL is not open, and nothing is written.
 ///
@@ -32,13 +41,18 @@ use crate::worker::doorbells::ROUTE_DOORBELL_PREFIX;
 /// of the id range, which locks a row at such a level, is not called.
 static SEND_ONE_ITEM: TypedStatement = TypedStatement::new(
     "enqueue_send_one_item",
-    concat!("WITH go AS MATERIALIZED ( \
+    concat!("WITH held AS MATERIALIZED ( \
+         SELECT CASE WHEN NOT (", runs_at_read_committed!(), ") THEN NULL \
+             WHEN pg_try_advisory_xact_lock($29::integer, hashtext($1::uuid::text)) \
+             THEN horsies.horsies_clock_timestamp() END AS at \
+     ), go AS MATERIALIZED ( \
          SELECT t.task_name_id, t.options_id, r.route_id, d.due_at, d.deadline \
          FROM (SELECT horsies.horsies_now() AS db_now, horsies.horsies_clock_timestamp() AS called_at) c \
          CROSS JOIN LATERAL ( \
              SELECT coalesce($6::timestamptz, greatest(c.called_at, c.db_now) + $7::bigint * interval '1 microsecond') AS due_at, \
                  coalesce($8::timestamptz, greatest(c.called_at, c.db_now) + $9::bigint * interval '1 microsecond') AS deadline \
          ) d \
+         CROSS JOIN held \
          CROSS JOIN horsies.horsies_cluster_settings s \
          JOIN horsies.horsies_task_names t ON t.name = $19::text AND t.kind = 1 AND t.run_limit_id IS NULL \
          JOIN horsies.horsies_queues q ON q.queue_id = CASE WHEN $20::text IS NULL THEN t.queue_id \
@@ -50,8 +64,9 @@ static SEND_ONE_ITEM: TypedStatement = TypedStatement::new(
              AND t.retention_class_id = coalesce($23::smallint, t.retention_class_id) \
              AND $28::bigint <= s.stored_value_limit \
              AND (d.deadline IS NULL OR d.deadline > d.due_at) \
+             AND held.at IS NOT NULL \
              AND ($24::timestamptz IS NULL \
-                 OR (c.db_now - $24::timestamptz <= $25::bigint * interval '1 microsecond' \
+                 OR (held.at - $24::timestamptz <= $25::bigint * interval '1 microsecond' \
                      AND $24::timestamptz - c.called_at <= $25::bigint * interval '1 microsecond')) \
              AND CASE WHEN NOT (", runs_at_read_committed!(), ") THEN false \
                  WHEN $18::boolean THEN horsies.horsies_id_range_admit_one(( \
@@ -123,6 +138,7 @@ static SEND_ONE_ITEM: TypedStatement = TypedStatement::new(
         ParameterType::Text, // $26 the prefix of a route doorbell
         ParameterType::Text, // $27 the payload of the doorbell
         ParameterType::Int8, // $28 stored bytes of the item
+        ParameterType::Int4, // $29 the class id of the call lock
     ],
 );
 
@@ -178,6 +194,7 @@ pub(super) async fn send_one_item(
         .value(&ROUTE_DOORBELL_PREFIX)
         .value(&SEND_DOORBELL_PAYLOAD)
         .value(&facts.total_bytes)
+        .value(&LOCK_NS_CALL)
         .finish();
     let mut connection = checkout_batch(pool, &SEND_ONE_ITEM, deadline).await?;
     query_on(&mut connection, log, &bound, deadline)

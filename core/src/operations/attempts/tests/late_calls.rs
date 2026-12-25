@@ -30,7 +30,7 @@ use crate::operations::wire::families::repeat::{LostCallArgument, RepeatRequest}
 use crate::operations::wire::families::sends::test_support::{task, task_item, whole};
 use crate::operations::wire::{WireCall, WireReply};
 use crate::operations::{CoreOperation, LostReplyRepair};
-use crate::refusal::{Refusal, RefusalKind};
+use crate::refusal::{Refusal, RefusalCode, RefusalKind, WhyUnknown};
 use crate::test_support::sql;
 
 /// The task that the calls send and cancel.
@@ -188,7 +188,21 @@ async fn a_late_repeat_answers_a_first_call_that_committed_and_writes_no_call_th
         matches!(&found, Ok(answer) if answer.first_call == FirstCall::Committed),
         "{found:?}"
     );
-    let refused = refused.expect_err("the first call did not commit, and the attempt is over");
-    assert_eq!(refused.kind, RefusalKind::AttemptLostClaim, "{refused:?}");
+    // The repeat is refused because the attempt is over. The text does not say who made the first
+    // call, so a first copy of it can still arrive.
+    let refused = refused.expect_err("the attempt is over");
+    assert!(
+        matches!(
+            refused.kind,
+            RefusalKind::OutcomeUnknown {
+                why: WhyUnknown::RepeatRefusedFirstMayArrive {
+                    refusal: RefusalCode::AttemptLostClaim,
+                    ..
+                },
+                ..
+            }
+        ),
+        "{refused:?}"
+    );
     assert_eq!(written_rows(&attempt).await, before);
 }

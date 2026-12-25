@@ -17,6 +17,7 @@ use crate::broker::client_family::ClientFamily;
 use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
 use crate::operations::wire::refusal_record::refusal_record;
 use crate::refusal::tests::one_of_each_domain_class;
+use crate::refusal::WhyUnknown;
 use crate::refusal::{BatchIndex, RunId, TaskRunId};
 
 fn subject() -> RefusalSubject {
@@ -247,7 +248,10 @@ fn an_outcome_unknown_record_carries_the_retry_of_its_keying_and_reads_back() {
             keying,
         );
         let refusal = Refusal::new(
-            RefusalKind::OutcomeUnknown { lost_call },
+            RefusalKind::OutcomeUnknown {
+                lost_call,
+                why: WhyUnknown::AnswerLost,
+            },
             subject(),
             RefusalDetail::new("the detail"),
         );
@@ -269,7 +273,10 @@ fn an_outcome_unknown_record_without_its_keying_is_unreadable() {
         LostCallKeying::Unkeyed,
     );
     let refusal = Refusal::new(
-        RefusalKind::OutcomeUnknown { lost_call },
+        RefusalKind::OutcomeUnknown {
+            lost_call,
+            why: WhyUnknown::AnswerLost,
+        },
         subject(),
         RefusalDetail::new("the detail"),
     );

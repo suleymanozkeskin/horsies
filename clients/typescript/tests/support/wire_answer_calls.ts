@@ -196,6 +196,7 @@ function repeatOf(lostCall: Call, call: string, runs: "task" | "workflow"): Call
     retry: "ONLY_AS_REPEAT",
     subject: { call, target: { kind: "run", run } },
     detail: "the detail",
+    why: { kind: "ANSWER_LOST" },
     lost_call: { call, new_runs: call === "SIGNAL" ? [] : [run], text: "sample lost call", keying: "UNKEYED" },
   };
 

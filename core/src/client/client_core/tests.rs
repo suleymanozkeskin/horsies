@@ -27,6 +27,7 @@ use crate::core::history::rerun::{CallerCommit, CallerResult, CallerStatement, S
 use crate::core::PostgresConfig;
 use crate::host::{with_host_callback_mark, AppCode, AppCodeParts, WorkflowCode};
 use crate::operations::{sealed, CallCopy, CallMode, CallOrigin, LostReplyRepair, OperationFuture};
+use crate::refusal::WhyUnknown;
 use crate::refusal::{RefusalCode, SubjectTarget};
 use crate::test_support::TestDatabase;
 use crate::worker::executor::child_host::ChildStartHook;
@@ -1584,7 +1585,10 @@ async fn a_repeat_whose_connect_is_refused_until_give_up_after_answers_that_its_
         .expect_err("no server answers");
     assert_eq!(
         refused.kind,
-        RefusalKind::OutcomeUnknown { lost_call: lost },
+        RefusalKind::OutcomeUnknown {
+            why: WhyUnknown::AnswerLost,
+            lost_call: lost
+        },
         "{}",
         refused.detail.as_str()
     );

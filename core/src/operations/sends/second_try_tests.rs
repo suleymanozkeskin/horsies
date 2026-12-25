@@ -53,6 +53,7 @@ use crate::operations::wire::families::sends::test_support::{failed_run_of, fail
 use crate::operations::{
     dispatch, sealed, CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
 };
+use crate::refusal::WhyUnknown;
 use crate::refusal::{Refusal, RefusalKind};
 use crate::test_runtime::CrashPoint;
 use crate::test_support::task_send_fixture::TaskSendFixture;
@@ -305,7 +306,10 @@ async fn a_batch_whose_lost_answer_cannot_be_known_any_more_answers_that_its_out
 
     let answer = called(&on, batch, Step::CommitThenLoseReply, moves).await;
     let text = lost.text().as_str().to_owned();
-    let unknown = RefusalKind::OutcomeUnknown { lost_call: lost };
+    let unknown = RefusalKind::OutcomeUnknown {
+        why: WhyUnknown::AnswerLost,
+        lost_call: lost,
+    };
     assert!(
         matches!(&answer, Ok(Err(refusal)) if refusal.kind == unknown),
         "a send has no answer that its outcome cannot be known: {answer:?}"

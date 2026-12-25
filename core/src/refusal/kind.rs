@@ -29,6 +29,21 @@ use crate::refusal::ids::{BatchIndex, KeyText, RunId, RunsToReconcile, WorkflowR
 use crate::refusal::subject::{NamedTarget, RegisteredName};
 use crate::workflow_engine::quarantine::QuarantineId;
 
+/// Why the outcome of a call is unknown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WhyUnknown {
+    /// The answer of the call, or of its repeat, was lost.
+    AnswerLost,
+    /// The repeat was refused for `refusal`. The first copy did not run then, and it can
+    /// still arrive. A repeat at `final_from` or later gives a final answer.
+    RepeatRefusedFirstMayArrive {
+        refusal: RefusalCode,
+        final_from: DateTime<Utc>,
+    },
+    /// The repeat was refused for `refusal` while the first copy ran.
+    RepeatRefusedFirstStillRuns { refusal: RefusalCode },
+}
+
 /// The state of a run of either kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RunStateCode {
@@ -153,7 +168,11 @@ pub enum RefusalKind {
     /// The caller transaction committed the deferred call and applying it was refused for `cause`.
     ApplyRefused { cause: ApplyRefusedCause },
     /// The reply was lost after the commit may have happened; `lost_call` repairs it through a repeat.
-    OutcomeUnknown { lost_call: LostCallRecord },
+    /// `why` says what is unknown about it.
+    OutcomeUnknown {
+        lost_call: LostCallRecord,
+        why: WhyUnknown,
+    },
     /// The reply was lost; the same call again repairs it.
     OutcomeUnknownCallAgain,
     /// The record of the call is gone; reconcile with `run_ids`, or with the
@@ -372,7 +391,7 @@ impl RefusalKind {
             | Self::FeedReaderNotRegistered => RetryCondition::AfterTargetStateChange,
             Self::CommandIdReused => RetryCondition::AfterCallChange,
             Self::ApplyRefused { .. } => RetryCondition::AfterDeploymentChange,
-            Self::OutcomeUnknown { lost_call } => lost_call.keying().retry(),
+            Self::OutcomeUnknown { lost_call, .. } => lost_call.keying().retry(),
             Self::OutcomeUnknownCallAgain => RetryCondition::SameCallAgain,
             Self::OutcomeUnknowable { .. } => RetryCondition::ReconcileByIds,
             Self::CallerTransactionFailed { .. } => RetryCondition::AfterCallerTransactionRestart,

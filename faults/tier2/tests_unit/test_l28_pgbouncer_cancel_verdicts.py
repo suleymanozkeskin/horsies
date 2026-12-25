@@ -15,6 +15,7 @@ import pytest
 
 from horsies import (
     CallName,
+    AnswerLost,
     LostReply,
     MaybeSent,
     NotSent,
@@ -173,6 +174,7 @@ def test_classify_l28_send_outcome_uses_typed_core_causes() -> None:
         MaybeSent(
             LostReply(
                 retry=RetryCondition.ONLY_AS_REPEAT,
+                why=AnswerLost(),
                 subject=subject,
                 detail='lost reply',
             ),
