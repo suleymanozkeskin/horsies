@@ -28,9 +28,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tokio_postgres::types::ToSql;
 
-use crate::broker::core_rows::{
-    checkout_batch, query_on, query_unnamed_on, roll_back, StatementLog,
-};
+use crate::broker::core_rows::{checkout_batch, query_leaf_on, query_on, roll_back, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::db::{
     BoundStatement, CorePool, IsolationLevel, ParameterType, PooledConnection, Row,
@@ -124,8 +122,8 @@ pub(super) struct ContextTransaction<'a> {
 /// A connection for one read in autocommit.
 pub(super) struct ReadConnection(PooledConnection);
 
-/// An unnamed statement with its parameters: a statement that names a leaf.
-pub(super) struct UnnamedRead<'a> {
+/// A read that names a leaf, with its parameters.
+pub(super) struct LeafRead<'a> {
     pub(super) label: &'static str,
     pub(super) sql: &'a str,
     pub(super) types: &'a [ParameterType],
@@ -331,21 +329,22 @@ impl ReadConnection {
         query_on(&mut self.0, log, statement, deadline).await
     }
 
-    /// The rows of the unnamed statement `read`.
+    /// The rows of `read`. The connection holds the statement prepared for its leaf
+    /// ([`query_leaf_on`]).
     ///
     /// Errors: the statement failed.
-    pub(super) async fn query_unnamed(
+    pub(super) async fn query_leaf(
         &mut self,
         log: StatementLog,
-        read: UnnamedRead<'_>,
+        read: LeafRead<'_>,
         deadline: WorkDeadline,
     ) -> Result<Vec<Row>, StatementFailure> {
-        let UnnamedRead {
+        let LeafRead {
             label,
             sql,
             types,
             values,
         } = read;
-        query_unnamed_on(&mut self.0, log, label, sql, types, values, deadline).await
+        query_leaf_on(&mut self.0, log, label, sql, types, values, deadline).await
     }
 }
