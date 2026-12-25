@@ -160,34 +160,13 @@ const MEMBERS: Readonly<Record<string, SampleMember>> = {
   reply: { make: async () => ChangeOf.reply(await sentQuestion()) },
 };
 
-/** The answer of a first wait in the form of the record: the record names the member by its position (`FIRST`,
- * `SECOND`) and holds its answer in `value`. */
-function recordedPosition(kind: "FIRST" | "SECOND", value: unknown): unknown {
-  return { kind, value };
-}
+/** The first wait for the signal and `member`, under the names of the record. */
+const firstOfSignalAnd = (ctx: WorkflowContext, member: WaitMember<unknown>): Promise<unknown> =>
+  ctx.waitFirst({ signal: SIGNAL_ARRIVAL, waited: member }, { until: WAIT });
 
-/** A first wait for a list of one member, in the form of the record. */
-async function firstOfOne(ctx: WorkflowContext, member: WaitMember<unknown>): Promise<unknown> {
-  const first = await ctx.waitFirstList([member], { until: WAIT });
-
-  return first.kind === "TIME_REACHED" ? first : recordedPosition("FIRST", first.answer);
-}
-
-/** A first wait for the signal and `member`, in the form of the record. */
-async function firstOfSignalAnd(ctx: WorkflowContext, member: WaitMember<unknown>): Promise<unknown> {
-  const first = await ctx.waitFirst({ signal: SIGNAL_ARRIVAL, other: member }, { until: WAIT });
-
-  if (first.kind === "TIME_REACHED") {
-    return first;
-  }
-
-  switch (first.member) {
-    case "signal":
-      return recordedPosition("FIRST", first.answer);
-    case "other":
-      return recordedPosition("SECOND", first.answer);
-  }
-}
+/** The first wait for `arrival` and the end of the sample task run, under the names of the record. */
+const firstOfArrival = (ctx: WorkflowContext, arrival: WaitMember<unknown>): Promise<unknown> =>
+  ctx.waitFirst({ waited: arrival, task_end: ChangeOf.end(TASK_RUN) }, { until: WAIT });
 
 /** The calls of a wait, one for each member: `ctx.wait_first (reply)`. */
 function waitsFor(
@@ -292,10 +271,14 @@ export const CONTEXT_CALLS: Readonly<Record<string, Readonly<Record<string, Cont
     "ctx.wait (signal)": { body: (ctx) => ctx.wait(SIGNAL_ARRIVAL, { until: WAIT }) },
     "ctx.wait (question)": { body: (ctx) => ctx.wait(SampleQuestion.arrival(), { until: WAIT }) },
     "ctx.wait (end request)": { body: (ctx) => ctx.wait(EndRequest.arrival(), { until: WAIT }) },
-    "ctx.wait_first (signal)": { body: (ctx) => firstOfOne(ctx, SIGNAL_ARRIVAL) },
-    "ctx.wait_first (question)": { body: (ctx) => firstOfOne(ctx, SampleQuestion.arrival()) },
-    "ctx.wait_first (end request)": { body: (ctx) => firstOfOne(ctx, EndRequest.arrival()) },
+    "ctx.wait_first (signal)": { body: (ctx) => firstOfArrival(ctx, SIGNAL_ARRIVAL) },
+    "ctx.wait_first (question)": { body: (ctx) => firstOfArrival(ctx, SampleQuestion.arrival()) },
+    "ctx.wait_first (end request)": { body: (ctx) => firstOfArrival(ctx, EndRequest.arrival()) },
     ...waitsFor("ctx.wait_first", MEMBERS, firstOfSignalAnd),
+    "ctx.wait_first_list (task step)": {
+      body: async (ctx) => ctx.waitFirstList([await taskStep(ctx)], { until: WAIT }),
+      before: [TASK_STEP],
+    },
   },
   wait_all: {
     ...waitsFor("ctx.wait_all", MEMBERS, (ctx, member) =>

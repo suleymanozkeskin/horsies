@@ -1086,6 +1086,32 @@ uses = [
 # Structural numbers of the Python library code (not bounds)
 # ---------------------------------------------------------------------------------------------------------------------
 
+[[bound]]
+name = "WAIT_MEMBERS_MINIMUM"
+value = 2
+unit = "count"
+kind = "PROTOCOL"
+status = "reasoned"
+reason = "The members of a wait for the first of several: with one member there is no first one, and `ctx.wait` takes it."
+reason_source = "clients/python/horsies/core/wait_member_names.py (the comment of the constants)"
+uses = [
+  { language = "python", file = "clients/python/horsies/core/wait_member_names.py", name = "WAIT_MEMBERS_MINIMUM", expr = "2" },
+  { language = "typescript", file = "clients/typescript/horsies/src/check/member_names.ts", name = "NAMED_MEMBER_MINIMUM", expr = "2" },
+]
+
+[[bound]]
+name = "WAIT_MEMBERS_MAXIMUM"
+value = 8
+unit = "count"
+kind = "PROTOCOL"
+status = "reasoned"
+reason = "The named members that one call of `ctx.wait_first` takes: the public signature has one overload for each count, so that each member keeps its own type. `ctx.wait_first_list` takes more members, of one type."
+reason_source = "clients/python/horsies/core/wait_member_names.py (the comment of the constants)"
+uses = [
+  { language = "python", file = "clients/python/horsies/core/wait_member_names.py", name = "WAIT_MEMBERS_MAXIMUM", expr = "8" },
+  { language = "typescript", file = "clients/typescript/horsies/src/check/member_names.ts", name = "NAMED_MEMBER_MAXIMUM", expr = "8" },
+]
+
 [[structural]]
 language = "python"
 file = "clients/python/horsies/_sites.py"

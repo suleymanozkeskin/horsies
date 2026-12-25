@@ -116,6 +116,36 @@ export const CHECK_RULES: readonly CheckRule[] = [
     floors: { kind: "BODY_SCAN", floors: { python: { kind: "REFUSES", entries: [{ kind: "PATH", text: "open" }, { kind: "PATH", text: "os.listdir" }, { kind: "PATH", text: "os.scandir" }, { kind: "PATH", text: "os.remove" }, { kind: "PATH", text: "os.unlink" }, { kind: "PATH", text: "os.mkdir" }, { kind: "PATH", text: "os.makedirs" }, { kind: "FORM", text: "a read or write method on a `pathlib.Path(..)` written in place" }] }, typescript: { kind: "REFUSES", entries: [{ kind: "PATH", text: "fs.*" }, { kind: "PATH", text: "fsPromises.*" }, { kind: "PATH", text: "Bun.file" }, { kind: "PATH", text: "Bun.write" }] }, rust: { kind: "REFUSES", entries: [{ kind: "PATH", text: "std::fs::*" }, { kind: "PATH", text: "tokio::fs::*" }, { kind: "PATH", text: "File::open" }, { kind: "PATH", text: "File::create" }, { kind: "PATH", text: "OpenOptions::new" }] } } },
   },
   {
+    code: CheckProblemCode.WAIT_MEMBER_NAME_NOT_LITERAL,
+    text: "The name of a member of a wait_first is a computed value. The scan and the type of the answer need a written text.",
+    replacement: { kind: "REPLACE_WITH", text: "write the name of the member as a text in the call" },
+    floors: { kind: "NO_FLOOR_LIST" },
+  },
+  {
+    code: CheckProblemCode.WAIT_MEMBER_NAME_EMPTY,
+    text: "The name of a member of a wait_first is an empty text.",
+    replacement: { kind: "REPLACE_WITH", text: "write a text that says which member this is" },
+    floors: { kind: "NO_FLOOR_LIST" },
+  },
+  {
+    code: CheckProblemCode.WAIT_MEMBER_NAME_NOT_IDENTIFIER,
+    text: "The name of a member of a wait_first is no identifier: an ASCII letter or _ first, then ASCII letters, digits or _.",
+    replacement: { kind: "REPLACE_WITH", text: "write a name of ASCII letters, digits and _ that does not start with a digit" },
+    floors: { kind: "NO_FLOOR_LIST" },
+  },
+  {
+    code: CheckProblemCode.WAIT_MEMBER_COUNT_ABOVE_MAXIMUM,
+    text: "A wait_first has more than 8 members in the call.",
+    replacement: { kind: "REPLACE_WITH", text: "wait for at most 8 named members, or pass a list to wait_first_list" },
+    floors: { kind: "NO_FLOOR_LIST" },
+  },
+  {
+    code: CheckProblemCode.WAIT_MEMBER_LIST_NOT_LITERAL,
+    text: "A wait_first takes its members from a list or an object that the call does not write, so their count and names are not fixed.",
+    replacement: { kind: "REPLACE_WITH", text: "write each member in the call, or pass the list to wait_first_list" },
+    floors: { kind: "NO_FLOOR_LIST" },
+  },
+  {
     code: CheckProblemCode.DURABLE_BODY_CONCURRENCY_PRIMITIVE,
     text: "The body of a durable function runs calls at once or starts tasks or threads; the context allows one call at a time.",
     replacement: { kind: "REPLACE_WITH", text: "wait for all of the steps with one call, or run steps one after the other" },

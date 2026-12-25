@@ -189,7 +189,7 @@ async def stops(ctx: horsies.AsyncWorkflowContext, value: Units) -> horsies.Work
 async def first_waits(ctx: horsies.AsyncWorkflowContext, value: Units) -> horsies.WorkflowResult[int]:
     for number in range(value.count):
         pending = await ctx.start_step(echo, number)
-        assert isinstance(await ctx.wait(pending, until=SIGNAL_WINDOW), horsies.First)
+        assert isinstance(await ctx.wait(pending, until=SIGNAL_WINDOW), horsies.Completed)
     return horsies.Ok(value.count)
 
 

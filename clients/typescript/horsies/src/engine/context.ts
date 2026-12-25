@@ -1,7 +1,7 @@
 // Durable workflow runtime context (`WorkflowContext`), `ChangeOf` wait-member
 // builders, and `HorsiesSuspendSignal` internal control-flow exception.
 
-import { isMemberName, NAMED_MEMBER_MAXIMUM } from "../check/member_names.ts";
+import { isMemberName, NAMED_MEMBER_MAXIMUM, NAMED_MEMBER_MINIMUM } from "../check/member_names.ts";
 import { BuiltInCode } from "../_catalog/catalog.ts";
 import { BATCH_ITEM_MAXIMUM, STORED_VALUE_MAXIMUM } from "../_catalog/defaults.ts";
 import { callFieldOfWire } from "./call_field.ts";
@@ -3328,8 +3328,8 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       throw new HorsiesDefect("ctx.waitFirst", "the members of waitFirst are not a plain object; `__proto__` is no member name");
     }
 
-    if (names.length < 2 || names.length > NAMED_MEMBER_MAXIMUM) {
-      throw new HorsiesDefect("ctx.waitFirst", `waitFirst takes 2 to ${NAMED_MEMBER_MAXIMUM} named members, not ${names.length}; one member is \`wait\`, a longer list is \`waitFirstList\``);
+    if (names.length < NAMED_MEMBER_MINIMUM || names.length > NAMED_MEMBER_MAXIMUM) {
+      throw new HorsiesDefect("ctx.waitFirst", `waitFirst takes ${NAMED_MEMBER_MINIMUM} to ${NAMED_MEMBER_MAXIMUM} named members, not ${names.length}; one member is \`wait\`, a longer list is \`waitFirstList\``);
     }
 
     const misnamed = names.find((name) => !isMemberName(name));

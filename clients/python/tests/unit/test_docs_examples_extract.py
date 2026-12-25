@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.docs_examples.check import page_line_of
+from tests.docs_examples.check import page_line_of, pyright_config
 from tests.docs_examples.extract import (
     Block,
     BlockMode,
@@ -20,6 +20,7 @@ from tests.docs_examples.extract import (
     Ok,
     SkipWithoutKind,
     SkipWithoutReason,
+    UnclosedFence,
     UnknownMarker,
     UnparsableBlock,
     describe_error,
@@ -52,6 +53,12 @@ class TestReadBlocks:
     def test_unmarked_block_is_chained(self) -> None:
         [block] = _blocks('text\n\n```python\nx = 1\n```\n')
         assert (block.mode, block.line, block.code, block.title) == (BlockMode.CHAINED, 3, 'x = 1', None)
+
+    @pytest.mark.parametrize('language', ['python', 'bash'])
+    def test_fence_without_a_closing_fence_is_an_error(self, language: str) -> None:
+        [error] = _errors(f'text\n\n```{language}\nx = 1\n')
+        assert error == UnclosedFence(page=PAGE, line=3)
+        assert describe_error(error) == 'docs/page.md:3: the fence has no closing fence'
 
     def test_alone_marker(self) -> None:
         [block] = _blocks('<!-- check: alone -->\n```python\nx = 1\n```\n')
@@ -201,3 +208,10 @@ class TestExtractAll:
         (root / 'clients' / 'python' / 'horsies' / '.agents' / 'skills').mkdir(parents=True)
         errors = extract_all(root, tmp_path / 'out')
         assert sorted(type(error).__name__ for error in errors) == ['UnknownMarker', 'UnparsableBlock']
+
+
+def test_the_check_runs_pyright_in_strict_mode() -> None:
+    config = pyright_config(Path('repository'))
+    turned_off = sorted(rule for rule, setting in config.items() if setting == 'none')
+    assert config['typeCheckingMode'] == 'strict'
+    assert turned_off == ['reportRedeclaration', 'reportUnusedExpression']
