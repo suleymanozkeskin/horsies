@@ -79,7 +79,7 @@ pub enum AnyRefusal {
     /// The reply of a write with no key was lost: only `repeat` with the same run ids is safe.
     LostReplyRepeatable {
         reply: LostReply<RepairByRepeat>,
-        lost_call: LostCallFacts,
+        lost_call: Box<LostCallFacts>,
     },
     /// The reply of a write that has a key (or a command, a schedule write, a feed write) was lost: the same call
     /// again is safe.
@@ -178,7 +178,7 @@ pub(crate) enum RefusalForm {
     /// As [`AnyRefusal::LostReplyRepeatable`].
     LostReplyRepeatable {
         reply: LostReply<RepairByRepeat>,
-        lost_call: LostCallFacts,
+        lost_call: Box<LostCallFacts>,
     },
     /// As [`AnyRefusal::LostReplySameCall`].
     LostReplySameCall(LostReply<RepairBySameCall>),
@@ -413,7 +413,7 @@ pub(crate) fn any_refusal_parts(
                 crate::mirror::retry_condition_of_core(lost_call.keying().retry()),
             )
             .with_lost_text(lost_call.text().as_str().to_owned()),
-            lost_call: LostCallFacts {
+            lost_call: Box::new(LostCallFacts {
                 run_ids: lost_call
                     .new_runs()
                     .ids()
@@ -422,7 +422,7 @@ pub(crate) fn any_refusal_parts(
                     .map(run_id_of)
                     .collect(),
                 text: lost_call.text().as_str().to_owned(),
-            },
+            }),
         },
         RefusalKind::OutcomeUnknownCallAgain => AnyRefusal::LostReplySameCall(LostReply::new(
             subject,
