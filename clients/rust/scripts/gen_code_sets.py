@@ -318,7 +318,18 @@ def profile_of(call_id: str, class_name: str, profiles: tuple[str, ...], model: 
     giving = [p for p in profiles if model.profiles.get(p, {}).get(class_name)]
     if len(giving) != 1:
         raise SystemExit(f"{call_id}: {len(giving)} profiles give {class_name} codes ({giving})")
-    return giving[0]
+    return rust_profile(giving[0], class_name, model)
+
+
+def rust_profile(profile: str, class_name: str, model: model_module.Model) -> str:
+    """A profile that adds to its `from` parent only the code of an unknown option key, which Rust cannot give, is the
+    parent in Rust: one code set has one name."""
+    parent = model_module._read("catalog.toml")["profile"][profile].get("from")
+    if not isinstance(parent, str) or class_name not in model.profiles[parent]:
+        return profile
+    own, inherited = model.profiles[profile], model.profiles[parent]
+    added = {code for key in own for code in set(own[key]) - set(inherited.get(key, ()))}
+    return parent if set(own) == set(inherited) and added == {"OPTION_KEY_UNKNOWN"} else profile
 
 
 def split_reasons() -> dict[str, tuple[str, ...]]:

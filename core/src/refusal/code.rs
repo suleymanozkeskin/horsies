@@ -247,8 +247,6 @@ pub enum RefusalCode {
     /// Two workflow declarations have the same name. A workflow is declared once.
     /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
     InputRefused,
-    /// The code of an `InvalidCall` refusal: an option object has a key that the call does not take.
-    OptionKeyUnknown,
     /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
     PayloadRefused,
     /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
@@ -633,7 +631,6 @@ impl From<InvalidCallCode> for RefusalCode {
     fn from(code: InvalidCallCode) -> Self {
         match code {
             InvalidCallCode::InputRefused => Self::InputRefused,
-            InvalidCallCode::OptionKeyUnknown => Self::OptionKeyUnknown,
             InvalidCallCode::PayloadRefused => Self::PayloadRefused,
             InvalidCallCode::ValueTooLarge => Self::ValueTooLarge,
             InvalidCallCode::DeadlineNotAfterDueTime => Self::DeadlineNotAfterDueTime,

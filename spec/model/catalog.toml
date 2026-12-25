@@ -1068,7 +1068,12 @@ InvalidCall = ["i_text", "i_name", "i_count", "i_text_utf8", "i_text_nul", "i_op
 [profile.read_state]
 TransientError = ["t_database", "t_read_completion"]
 DeployError = ["d_database", "d_connect", "d_decode"]
-InvalidCall = ["i_name", "i_text_utf8", "i_text_nul", "i_option_key"]
+InvalidCall = ["i_name", "i_text_utf8", "i_text_nul"]
+
+# `app.end_hooks` of a run: the read of a state, with an option object.
+[profile.end_hooks_read]
+from = "read_state"
+add_InvalidCall = ["i_option_key"]
 
 [profile.read_by_id]
 TransientError = ["t_database", "t_read_completion"]
@@ -1085,7 +1090,7 @@ add_InvalidCall = ["i_published"]
 
 [profile.read_pages]
 from = "read_state"
-add_InvalidCall = ["i_count", "i_cursor"]
+add_InvalidCall = ["i_count", "i_cursor", "i_option_key"]
 
 [profile.read_step]
 from = "read_value"
@@ -1093,7 +1098,7 @@ add_InvalidCall = ["i_step", "i_count", "i_text", "i_text_nul"]
 
 [profile.read_end_hooks]
 from = "read_state"
-add_InvalidCall = ["i_step", "i_count", "i_text", "i_text_nul"]
+add_InvalidCall = ["i_step", "i_count", "i_text", "i_text_nul", "i_option_key"]
 
 [profile.wait_run]
 from = "read_value"
@@ -1101,7 +1106,7 @@ add_InvalidCall = ["i_duration", "i_option_key"]
 
 [profile.wait_change]
 from = "read_state"
-add_InvalidCall = ["i_duration"]
+add_InvalidCall = ["i_duration", "i_option_key"]
 
 [profile.wait_published]
 from = "read_published"
