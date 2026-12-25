@@ -63,6 +63,7 @@ from horsies.core.codec import (
     extract_signal_reply_type,
     is_never_type,
     )
+from horsies.core.codec_failures import AboveStoredMaximum
 from horsies.core.deadline_scope import deadline_first_attempt_only
 from horsies.core.text_refusal import key_refusal, text_refusal
 from horsies.core.declared_members import encode_as_declared
@@ -255,12 +256,14 @@ def _encoded(
     *,
     declared: object = object,
 ) -> bytes | InvalidCall:
-    """The wire bytes of `value`, or the `InvalidCall` (with `code`) that names why the value cannot cross the wire.
+    """The wire bytes of `value`, or the `InvalidCall` that names why the value cannot cross the wire: `VALUE_TOO_LARGE` for
+    a value above the stored maximum, as the core gives it, and `code` for every other cause.
 
     `declared` is the type that the definition declares for the value (`encode_as_declared` checks the fit)."""
     encoded = encode_as_declared(value, declared)
     if isinstance(encoded, Err):
-        return _input_invalid(call, field, encoded.error.message, code)
+        refused = InvalidCallCode.VALUE_TOO_LARGE if isinstance(encoded.error, AboveStoredMaximum) else code
+        return _input_invalid(call, field, encoded.error.message, refused)
     return encoded.value
 
 

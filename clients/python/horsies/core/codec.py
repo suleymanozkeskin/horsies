@@ -22,7 +22,7 @@ from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Final, Literal, Never, Protocol, TypeIs, cast, final, get_args, get_origin, runtime_checkable
 
 import horsies._core as _core
-from horsies._catalog.defaults import MAX_VALUE_JSON_DEPTH
+from horsies._catalog.defaults import MAX_VALUE_JSON_DEPTH, STORED_VALUE_MAXIMUM
 from horsies._class_markers import error_code_mark_of, error_code_of
 from horsies._outcomes import Completed, Err, NodeNotEnded, NotCompleted, Ok
 from horsies._reasons import (
@@ -56,6 +56,7 @@ from horsies._reasons import (
 from horsies.core.end_kind import run_end_kind_of
 from horsies.core.codec_failures import (
     BytesNotJson,
+    AboveStoredMaximum,
     CoreRefusedValue,
     DatetimeNotTimezoneAware,
     DatetimeOutsideUtcYears,
@@ -406,6 +407,8 @@ def encode_value(value: object) -> Ok[bytes] | Err[EncodeFailure]:
         return native
     try:
         return Ok(_core.encode_user_value(native.value))
+    except OverflowError:
+        return Err(AboveStoredMaximum(STORED_VALUE_MAXIMUM))
     except (TypeError, ValueError) as err:
         return Err(CoreRefusedValue(str(err), path=_place_of_a_text_that_is_not_utf8(value)))
 
@@ -545,6 +548,8 @@ def _in_text_order(items: Sequence[object], native: list[object]) -> Ok[object] 
     of a durable run compares the encoded input of each step with the recorded one."""
     try:
         return Ok(sorted(native, key=_core.encode_user_value))
+    except OverflowError:
+        return Err(AboveStoredMaximum(STORED_VALUE_MAXIMUM))
     except (TypeError, ValueError) as err:
         return Err(CoreRefusedValue(str(err), path=_place_of_a_text_that_is_not_utf8(items)))
 
