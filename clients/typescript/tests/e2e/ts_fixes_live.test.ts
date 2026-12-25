@@ -10,7 +10,7 @@ import { describe, test } from "node:test";
 
 import { Client } from "pg";
 
-import { Definitions, defineDurableFunction, defineTask, Duration, h, Horsies, ignore, implement, Once, ok, Retention, RunFilter } from "../../horsies/src/index.ts";
+import { Definitions, defineDurableFunction, defineTask, Duration, h, Horsies, ignore, implement, Once, ok, Retention, RunFilter, type CallerTransaction } from "../../horsies/src/index.ts";
 import { endedWithin, HORSIES_INDEX_URL, spawnWorker, untilLive, workerScriptSource } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
@@ -343,26 +343,26 @@ describe("a live worker ends and refuses as the spec says", () => {
       await pg.connect();
 
       try {
-        let committed: Parameters<Parameters<Horsies["inTransaction"]>[1] & ((tx: never) => unknown)>[0] | undefined;
-        let rolledBack: typeof committed;
+        const ended: CallerTransaction<Client>[] = [];
 
         ignore(await client.inTransaction(pg, async (tx) => {
-          committed = tx as never;
+          ended.push(tx);
         }));
         await assert.rejects(
           client.inTransaction(pg, async (tx) => {
-            rolledBack = tx as never;
+            ended.push(tx);
             throw new Error("rolled back");
           }),
         );
+        assert.equal(ended.length, 2, "one transaction committed and one rolled back");
 
         const before = Number((await pg.query("SELECT count(*)::int AS n FROM horsies.horsies_task_runs")).rows[0]?.n);
 
-        for (const tx of [committed, rolledBack]) {
-          const late = (await (tx as unknown as { send(task: unknown, input: unknown): Promise<{ kind: string; reason?: { code: string } }> }).send(ECHO, 1));
+        for (const tx of ended) {
+          const late = await tx.now.send(ECHO, 1);
 
-          assert.equal(late.kind, "NOT_SENT");
-          assert.equal(late.reason?.code, "CALLER_TRANSACTION_NOT_OPEN");
+          assert.ok(late.kind === "NOT_SENT", late.kind);
+          assert.equal(late.reason.code, "CALLER_TRANSACTION_NOT_OPEN");
         }
 
         assert.equal(Number((await pg.query("SELECT count(*)::int AS n FROM horsies.horsies_task_runs")).rows[0]?.n), before);
