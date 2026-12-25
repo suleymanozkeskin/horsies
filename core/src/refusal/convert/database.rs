@@ -35,6 +35,7 @@ use crate::db::{
 use crate::operations::{CallSite, LostReplyRepair, StatementAccess};
 use crate::process_runtime::ProcessRuntimeRefusal;
 use crate::refusal::convert::{Failure, RefusalOf};
+use crate::refusal::WhyUnknown;
 use crate::refusal::{
     CallerStatementCause, ContractDefect, CoreComponent, DefectCause, DefectSubject, HorsiesDefect,
     RefusalKind, UnclassifiedSqlState,
@@ -292,6 +293,7 @@ fn outcome_unknown(site: &CallSite, detail: &str) -> Failure {
     match &site.lost_reply {
         LostReplyRepair::Repeat(record) => Failure::refused(
             RefusalKind::OutcomeUnknown {
+                why: WhyUnknown::AnswerLost,
                 lost_call: record.clone(),
             },
             detail,

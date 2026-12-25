@@ -489,6 +489,13 @@ pub const LOCK_NS_SCHEMA_REGISTRATION: i32 = 1_213_354_834;
 /// lost worker left open.
 pub const LOCK_NS_DATABASE_STEP: i32 = 1_213_354_835;
 
+/// Class id of the call lock: `pg_try_advisory_xact_lock(LOCK_NS_CALL, hashtext(id))`, with
+/// the first run id of a call that writes in one statement. The statement holds it to the
+/// end of its commit, so a repeat of the call that finds it taken knows that the first copy
+/// runs. It is tried and never waited for. Two ids with one hash share a lock: then a repeat
+/// cannot tell for a moment, or a send takes the transaction, and both are right answers.
+pub const LOCK_NS_CALL: i32 = 1_213_354_836;
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -557,14 +557,39 @@ type _LostReplyRetry = Literal[
 ]
 
 @final
+@dataclass(frozen=True)
+class AnswerLost:
+    """The answer of the call, or of its repeat, was lost."""
+
+@final
+@dataclass(frozen=True)
+class RepeatRefusedFirstMayArrive:
+    """The repeat was refused with the code `refusal` and wrote nothing. The first call did not run then, and it can
+    still arrive and write. A repeat at `final_from` or later gives a final answer."""
+    refusal: ReasonCode | TransientCode | DeployCode | InvalidCallCode
+    final_from: datetime
+
+@final
+@dataclass(frozen=True)
+class RepeatRefusedFirstStillRuns:
+    """The repeat was refused with the code `refusal` and wrote nothing, while the first call ran. Repeat it again."""
+    refusal: ReasonCode | TransientCode | DeployCode | InvalidCallCode
+
+type WhyUnknown = AnswerLost | RepeatRefusedFirstMayArrive | RepeatRefusedFirstStillRuns
+"""Why the outcome of a write is unknown."""
+
+@final
 class LostReply[Y: _LostReplyRetry = _LostReplyRetry](_ReasonWithDetail):
     """The reply of a write was lost after every repeat inside `give_up_after`; the write may have happened.
     `retry` says the repair: `SAME_CALL_AGAIN` for a call with a key, `ONLY_AS_REPEAT` for a send, a start, a signal or
-    a rerun without one, `SAME_CALL_READS_THE_STATE` for a command, a schedule create and a schedule fire."""
+    a rerun without one, `SAME_CALL_READS_THE_STATE` for a command, a schedule create and a schedule fire. `why` says
+    what is unknown: after a refused repeat it holds the refusal, and from when a repeat gives a final answer."""
     @property
     def code(self) -> Literal[ReasonCode.LOST_REPLY]: ...
     @property
     def retry(self) -> Y: ...
+    @property
+    def why(self) -> WhyUnknown: ...
 
 type LostReplyOnlyAsRepeat = LostReply[Literal[RetryCondition.ONLY_AS_REPEAT]]
 """The lost reply of a send, a batch send, a start, a batch start, a signal or a rerun with no key. Only `app.repeat(maybe)` repairs it, with the ids of the first call."""

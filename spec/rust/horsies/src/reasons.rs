@@ -742,6 +742,21 @@ impl<C: CodeSet> fmt::Display for CallerTransactionFailed<C> {
 
 impl<C: CodeSet> std::error::Error for CallerTransactionFailed<C> {}
 
+/// Why the outcome of a write is unknown.
+#[derive(Debug, Clone, PartialEq)]
+pub enum WhyUnknown {
+    /// The answer of the call, or of its repeat, was lost.
+    AnswerLost,
+    /// The repeat was refused with the code `refusal` and wrote nothing. The first call did not run then, and it can
+    /// still arrive and write. A repeat at `final_from` or later gives a final answer.
+    RepeatRefusedFirstMayArrive {
+        refusal: ReasonCode,
+        final_from: Timestamp,
+    },
+    /// The repeat was refused with the code `refusal` and wrote nothing, while the first call ran. Repeat it again.
+    RepeatRefusedFirstStillRuns { refusal: ReasonCode },
+}
+
 /// The reply of a write was lost after the commit may have happened, and `give_up_after` ran out. Its `retry()`
 /// says the repair: `SameCallAgain` for a call with a key (a key, a dedup key, a feed reader name), `OnlyAsRepeat` for a
 /// send, a start, a signal or a rerun without one, `SameCallReadsTheState` for a command, a schedule create and a
@@ -758,7 +773,16 @@ pub struct LostReply<K = RepairByRepeat> {
     pub subject: ReasonSubject,
     pub detail: String,
     retry: RetryCondition,
+    why: WhyUnknown,
     repair: std::marker::PhantomData<fn() -> K>,
+}
+
+impl<K> LostReply<K> {
+    /// What is unknown: after a refused repeat it holds the refusal, and from when a repeat gives
+    /// a final answer.
+    pub fn why(&self) -> &WhyUnknown {
+        &self.why
+    }
 }
 
 /// The marker of a lost send, batch send, start, batch start, signal or rerun with no key (`OnlyAsRepeat`). Only

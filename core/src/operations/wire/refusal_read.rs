@@ -29,6 +29,7 @@ use crate::operations::wire::read::{
     ReadFailure, ReadWire, Reader, ShapeCause, ShapeRefused, ValueArea,
 };
 use crate::operations::{CallName, LostCallKeying, LostCallRecord, LostCallText};
+use crate::refusal::WhyUnknown;
 use crate::refusal::{
     ApplyRefusedCause, BatchIndex, BatchItemCause, BoundedRunIds, CallField, CallerStatementCause,
     CurrentQuarantine, KeyText, NameKind, NamedTarget, NonEmptyRunIds, Refusal, RefusalCode,
@@ -206,12 +207,28 @@ fn run_payload_kind(class: &str, record: &Reader<'_>) -> Result<Option<RefusalKi
         },
         "OutcomeUnknown" => RefusalKind::OutcomeUnknown {
             lost_call: lost_call_of(&record.member("lost_call")?)?,
+            why: why_of(&record.member("why")?)?,
         },
         "OutcomeUnknowable" => RefusalKind::OutcomeUnknowable {
             run_ids: runs_to_reconcile_of(&record.member("run_ids")?)?,
         },
         _ => return Ok(None),
     }))
+}
+
+fn why_of(from: &Reader<'_>) -> Result<WhyUnknown, ReadFailure> {
+    let kind = from.member("kind")?;
+    match kind.text()? {
+        "ANSWER_LOST" => Ok(WhyUnknown::AnswerLost),
+        "REPEAT_REFUSED_FIRST_MAY_ARRIVE" => Ok(WhyUnknown::RepeatRefusedFirstMayArrive {
+            refusal: code_of(from, "refusal", RefusalCode::from_wire_value)?,
+            final_from: instant_of(from, "final_from")?,
+        }),
+        "REPEAT_REFUSED_FIRST_STILL_RUNS" => Ok(WhyUnknown::RepeatRefusedFirstStillRuns {
+            refusal: code_of(from, "refusal", RefusalCode::from_wire_value)?,
+        }),
+        _ => Err(kind.shape(ShapeCause::VariantUnknown)),
+    }
 }
 
 fn lost_call_of(from: &Reader<'_>) -> Result<LostCallRecord, ReadFailure> {

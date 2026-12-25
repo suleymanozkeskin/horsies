@@ -1,0 +1,49 @@
+"""The three reasons of an unknown outcome, read from the refusal record of the core."""
+# pyright: reportPrivateUsage=false
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+import pytest
+
+import horsies
+from horsies._catalog.wire_common import WireDecodeError
+from horsies.core.refusals import _why_unknown
+
+_AT = datetime(2026, 12, 25, 3, 30, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ('record', 'expected'),
+    [
+        ({'kind': 'ANSWER_LOST'}, horsies.AnswerLost()),
+        (
+            {
+                'kind': 'REPEAT_REFUSED_FIRST_MAY_ARRIVE',
+                'refusal': 'TASK_NOT_REGISTERED',
+                'final_from': int(_AT.timestamp()) * 1_000_000,
+            },
+            horsies.RepeatRefusedFirstMayArrive(refusal=horsies.DeployCode.TASK_NOT_REGISTERED, final_from=_AT),
+        ),
+        (
+            {'kind': 'REPEAT_REFUSED_FIRST_STILL_RUNS', 'refusal': 'RUN_LIMIT_FULL'},
+            horsies.RepeatRefusedFirstStillRuns(refusal=horsies.ReasonCode.RUN_LIMIT_FULL),
+        ),
+    ],
+)
+def test_each_reason_of_an_unknown_outcome_is_read(record: dict[str, object], expected: horsies.WhyUnknown) -> None:
+    assert _why_unknown(record) == expected
+
+
+@pytest.mark.parametrize(
+    'record',
+    [
+        {'kind': 'ANOTHER'},
+        {'kind': 'REPEAT_REFUSED_FIRST_STILL_RUNS', 'refusal': 'NO_SUCH_CODE'},
+        {'kind': 'REPEAT_REFUSED_FIRST_MAY_ARRIVE', 'refusal': 'RUN_LIMIT_FULL'},
+    ],
+)
+def test_a_record_that_the_client_does_not_know_is_refused(record: dict[str, object]) -> None:
+    with pytest.raises(WireDecodeError):
+        _why_unknown(record)

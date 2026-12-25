@@ -107,7 +107,7 @@ impl Holder {
         self.client
             .batch_execute(sql)
             .await
-            .unwrap_or_else(|error| panic!("holder {}: {sql}: {error}", self.pid));
+            .unwrap_or_else(|error| panic!("holder {}: {sql}: {error:?}", self.pid));
     }
 
     /// Runs one statement; returns the rows it changed.

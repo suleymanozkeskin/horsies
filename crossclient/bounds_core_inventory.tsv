@@ -358,6 +358,7 @@ core/src/core/defaults.rs	LEAVES_PER_PERIOD	u16	16	no
 core/src/core/defaults.rs	LIVE_SCAN_MAXIMUM	usize	10_000	no
 core/src/core/defaults.rs	LOCK_NS_APP_OUTBOX_CALL	i32	1_213_354_830	no
 core/src/core/defaults.rs	LOCK_NS_APP_OUTBOX_RELAY	i32	1_213_354_832	no
+core/src/core/defaults.rs	LOCK_NS_CALL	i32	1_213_354_836	no
 core/src/core/defaults.rs	LOCK_NS_DATABASE_STEP	i32	1_213_354_835	no
 core/src/core/defaults.rs	LOCK_NS_FEED_REGISTRY	i32	1_213_354_827	no
 core/src/core/defaults.rs	LOCK_NS_FEED_SEQUENCER	i32	1_213_354_831	no

@@ -16,7 +16,7 @@
     clippy::unused_result_ok
 )]
 
-use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
+use crate::catalog::{CodeEnum, DeployCode, InvalidCallCode, TransientCode};
 
 /// Every refusal code of the public API.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, horsies_core_derive::CodeCatalog)]
@@ -467,6 +467,16 @@ pub enum RefusalCode {
     TransactionAlreadyAborted,
     /// The code of a domain or recovery class of refusal.
     CommandIdReused,
+}
+
+impl RefusalCode {
+    /// The code of the wire text `text`; `None` for any other text. Pure.
+    pub(crate) fn from_wire_value(text: &str) -> Option<Self> {
+        Self::VARIANTS
+            .iter()
+            .copied()
+            .find(|code| code.wire_value() == text)
+    }
 }
 
 impl From<TransientCode> for RefusalCode {

@@ -37,6 +37,7 @@ use crate::operations::sends::task_send::SendTask;
 use crate::operations::{
     sealed, CallName, LostCallRecord, LostCallText, LostReplyRepair, OperationFuture,
 };
+use crate::refusal::WhyUnknown;
 use crate::refusal::{BoundedRunIds, RunId, SubjectTarget, TaskRunId};
 use crate::test_runtime::CrashPoint;
 use crate::test_support::sql;
@@ -94,6 +95,7 @@ fn transient() -> Failure {
 fn lost_reply() -> Failure {
     Failure::refused(
         RefusalKind::OutcomeUnknown {
+            why: WhyUnknown::AnswerLost,
             lost_call: record(),
         },
         "scripted lost reply",
@@ -111,6 +113,7 @@ fn read_only() -> Failure {
 /// The answer of a call that may have written.
 fn outcome_unknown() -> RefusalKind {
     RefusalKind::OutcomeUnknown {
+        why: WhyUnknown::AnswerLost,
         lost_call: record(),
     }
 }
@@ -486,6 +489,7 @@ async fn the_bound_passed_after_a_lost_reply_of_an_unkeyed_call_answers_its_text
     assert_eq!(
         refusal.kind,
         RefusalKind::OutcomeUnknown {
+            why: WhyUnknown::AnswerLost,
             lost_call: record()
         }
     );
@@ -852,6 +856,7 @@ impl FaultScript {
     fn lost(&self) -> Failure {
         Failure::refused(
             RefusalKind::OutcomeUnknown {
+                why: WhyUnknown::AnswerLost,
                 lost_call: self.lost_call.clone(),
             },
             "scripted lost reply",

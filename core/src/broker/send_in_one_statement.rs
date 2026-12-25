@@ -46,7 +46,7 @@ use crate::broker::enqueue_task::{
 use crate::broker::error::BrokerError;
 use crate::broker::registries::RetentionFamily;
 use crate::broker::send_defaults_cache::TaskSendDefaults;
-use crate::core::defaults::{MAX_CLIENT_CLOCK_SKEW_SECS, STORED_VALUE_MAXIMUM};
+use crate::core::defaults::{LOCK_NS_CALL, MAX_CLIENT_CLOCK_SKEW_SECS, STORED_VALUE_MAXIMUM};
 use crate::core::history::enqueue::{PreparedTaskSend, TaskSendDeadline, TaskSendDue};
 use crate::core::history::identity::uuid7::uuid7_birth_at;
 use crate::core::history::partitions::range_of_id::range_of_id;
@@ -111,11 +111,16 @@ pub(crate) enum NotAsked {
 }
 
 /// Parameters: the items `$1` to `$19`, the targets (a task with a queue) `$20` to `$24`,
-/// and the facts of the call `$25` to `$30`. An expected fact of a target that is NULL is
+/// and the facts of the call `$25` to `$31`. The call lock on the first item comes first, and
+/// the age of the ids is read after it, as in [`one_item`]. An expected fact of a target that is NULL is
 /// not compared.
 static SEND_ITEMS: TypedStatement = TypedStatement::new(
     "enqueue_send_in_one_statement",
-    concat!("WITH call AS MATERIALIZED ( \
+    concat!("WITH held AS MATERIALIZED ( \
+         SELECT CASE WHEN NOT (", runs_at_read_committed!(), ") THEN NULL \
+                     WHEN pg_try_advisory_xact_lock($31::integer, hashtext(($1::uuid[])[1]::text)) \
+                     THEN horsies.horsies_clock_timestamp() END AS at \
+     ), call AS MATERIALIZED ( \
          SELECT c.db_now, c.called_at, greatest(c.called_at, c.db_now) AS counts_from, \
                 s.stored_value_limit \
          FROM (SELECT horsies.horsies_now() AS db_now, \
@@ -166,10 +171,12 @@ static SEND_ITEMS: TypedStatement = TypedStatement::new(
      ), fits AS MATERIALIZED ( \
          SELECT 1 \
          FROM call c \
+         CROSS JOIN held \
          WHERE ", runs_at_read_committed!(), " \
            AND $25::bigint <= c.stored_value_limit \
+           AND held.at IS NOT NULL \
            AND ($26::timestamptz IS NULL \
-                OR (c.db_now - $26::timestamptz <= $28::bigint * interval '1 microsecond' \
+                OR (held.at - $26::timestamptz <= $28::bigint * interval '1 microsecond' \
                     AND $27::timestamptz - c.called_at <= $28::bigint * interval '1 microsecond')) \
            AND (SELECT count(*) FROM target) = cardinality($20::text[]) \
            AND NOT EXISTS (SELECT 1 FROM item i WHERE i.deadline <= i.due_at) \
@@ -280,6 +287,7 @@ static SEND_ITEMS: TypedStatement = TypedStatement::new(
         ParameterType::Int8,             // $28 the clock skew in microseconds
         ParameterType::Text,             // $29 the prefix of a route doorbell
         ParameterType::Text,             // $30 the payload of the doorbell
+        ParameterType::Int4,             // $31 the class id of the call lock
     ],
 );
 
@@ -676,6 +684,7 @@ async fn send_list(
         .value(&CLOCK_SKEW_MICROS)
         .value(&ROUTE_DOORBELL_PREFIX)
         .value(&SEND_DOORBELL_PAYLOAD)
+        .value(&LOCK_NS_CALL)
         .finish();
     let mut connection = checkout_batch(pool, &SEND_ITEMS, deadline).await?;
     query_on(&mut connection, log, &bound, deadline)

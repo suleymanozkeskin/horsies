@@ -279,6 +279,7 @@ def _repeat_of(lost_call: Call, call: horsies.CallName, runs: Literal['task', 'w
         'retry': 'ONLY_AS_REPEAT',
         'subject': {'call': call.value, 'target': {'kind': 'run', 'run': {'kind': runs, 'id': str(run_id)}}},
         'detail': 'the detail',
+        'why': {'kind': 'ANSWER_LOST'},
         'lost_call': {
             'call': call.value,
             'new_runs': [] if call is horsies.CallName.SIGNAL else [{'kind': runs, 'id': str(run_id)}],

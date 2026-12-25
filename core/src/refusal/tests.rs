@@ -33,6 +33,7 @@ use crate::refusal::expected_lists::{
     EXPECTED_RETRY_CONDITIONS, EXPECTED_TRANSIENT_CODES,
 };
 use crate::refusal::AbortNotConfirmed;
+use crate::refusal::WhyUnknown;
 
 fn task_run() -> RunId {
     RunId::Task(TaskRunId::new(Uuid::nil()))
@@ -307,6 +308,7 @@ fn domain_classes_4() -> Vec<ClassSample> {
         (
             "OUTCOME_UNKNOWN",
             RefusalKind::OutcomeUnknown {
+                why: WhyUnknown::AnswerLost,
                 lost_call: lost_record(),
             },
         ),
@@ -812,6 +814,7 @@ fn an_outcome_unknown_retries_by_the_keying_of_its_lost_call() {
         )
     };
     let kind = |keying| RefusalKind::OutcomeUnknown {
+        why: WhyUnknown::AnswerLost,
         lost_call: record(keying),
     };
     assert_eq!(

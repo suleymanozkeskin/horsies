@@ -42,6 +42,7 @@ from horsies._reasons import (
     DeployCode,
     DeployError,
     HorsiesDefect,
+    AnswerLost,
     LostReply,
     LostReplyCallAgain,
     LostReplyOnlyAsRepeat,
@@ -119,11 +120,11 @@ def lost_reply_of(lost: LostWriteWire) -> LostReplyCallAgain | LostReplyOnlyAsRe
     """The reason of a lost reply. `retry` is the value that the core gives in `lost_call.keying`."""
     match lost.retry:
         case RetryCondition.SAME_CALL_AGAIN:
-            return LostReply(retry=RetryCondition.SAME_CALL_AGAIN, subject=lost.subject, detail=lost.detail)
+            return LostReply(retry=RetryCondition.SAME_CALL_AGAIN, why=lost.why, subject=lost.subject, detail=lost.detail)
         case RetryCondition.ONLY_AS_REPEAT:
-            return LostReply(retry=RetryCondition.ONLY_AS_REPEAT, subject=lost.subject, detail=lost.detail)
+            return LostReply(retry=RetryCondition.ONLY_AS_REPEAT, why=lost.why, subject=lost.subject, detail=lost.detail)
         case RetryCondition.SAME_CALL_READS_THE_STATE:
-            return LostReply(retry=RetryCondition.SAME_CALL_READS_THE_STATE, subject=lost.subject, detail=lost.detail)
+            return LostReply(retry=RetryCondition.SAME_CALL_READS_THE_STATE, why=lost.why, subject=lost.subject, detail=lost.detail)
         case _:
             assert_never(lost.retry)
 
@@ -171,7 +172,7 @@ def _same_call_only(
     verb: WriteVerb,
 ) -> LostReplyCallAgain:
     if not isinstance(reason, OutcomeUnknowable) and reason.retry is RetryCondition.SAME_CALL_AGAIN:
-        return LostReply(retry=RetryCondition.SAME_CALL_AGAIN, subject=reason.subject, detail=reason.detail)
+        return LostReply(retry=RetryCondition.SAME_CALL_AGAIN, why=reason.why, subject=reason.subject, detail=reason.detail)
     raise HorsiesDefect(
         f'outcome_map.{verb.value}',
         f'expected a lost reply with retry SAME_CALL_AGAIN, got {reason.retry.value}',
@@ -183,7 +184,7 @@ def _reads_the_state_only(
     verb: WriteVerb,
 ) -> LostReplyReadsTheState:
     if not isinstance(reason, OutcomeUnknowable) and reason.retry is RetryCondition.SAME_CALL_READS_THE_STATE:
-        return LostReply(retry=RetryCondition.SAME_CALL_READS_THE_STATE, subject=reason.subject, detail=reason.detail)
+        return LostReply(retry=RetryCondition.SAME_CALL_READS_THE_STATE, why=reason.why, subject=reason.subject, detail=reason.detail)
     raise HorsiesDefect(
         f'outcome_map.{verb.value}',
         f'expected a lost reply with retry SAME_CALL_READS_THE_STATE, got {reason.retry.value}',
@@ -272,7 +273,7 @@ def failed_write[R: Reason](
         case CallAgainWire() as again:
             return maybe_written(
                 verb,
-                LostReply(retry=RetryCondition.SAME_CALL_AGAIN, subject=again.subject, detail=again.detail),
+                LostReply(retry=RetryCondition.SAME_CALL_AGAIN, why=AnswerLost(), subject=again.subject, detail=again.detail),
                 decoder=decoder,
                 runs=(),
                 text=None,

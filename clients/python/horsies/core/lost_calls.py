@@ -35,6 +35,7 @@ from horsies._reasons import (
     HorsiesDefect,
     InvalidCall,
     InvalidCallCode,
+    AnswerLost,
     LostReply,
     ReasonSubject,
     RetryCondition,
@@ -80,6 +81,7 @@ def _another_definition(detail: str) -> InvalidCall[Literal[InvalidCallCode.TEXT
 def _lost_reply(call: CallName) -> LostReply[Any]:
     return LostReply(
         retry=RetryCondition.ONLY_AS_REPEAT,
+        why=AnswerLost(),
         subject=ReasonSubject(call=call, target=None),
         detail='the reply of the call was lost; its stored text was read back',
     )

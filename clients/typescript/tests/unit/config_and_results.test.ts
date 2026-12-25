@@ -806,7 +806,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
 
     const outcomeUnknown = refusalFromRecord(
       domainRecord("OUTCOME_UNKNOWN", {
-        lost_call: { keying: "UNKEYED", text: "ou_test", new_runs: [{ kind: "task", id: SAMPLE_UUID }] },
+        why: { kind: "ANSWER_LOST" }, lost_call: { keying: "UNKEYED", text: "ou_test", new_runs: [{ kind: "task", id: SAMPLE_UUID }] },
       }),
     );
 

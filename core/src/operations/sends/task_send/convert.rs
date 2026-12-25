@@ -17,19 +17,20 @@
 
 use crate::broker::enqueue_task::SendTaskError;
 use crate::broker::history_reads::TaskReadError;
-use crate::broker::repeat::RepeatOutcome;
+use crate::broker::repeat::{RepeatOutcome, RepeatSendError, UnsettledFirstCopy};
 use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
 use crate::core::history::enqueue::SendValidationError;
 use crate::core::history::reads::TaskAbsenceReason;
 use crate::core::history::rerun::{TaskRerunError, TaskRerunRefusal};
 use crate::core::value_codec::ValueCodecError;
 use crate::db::StatementFailure;
-use crate::operations::{CallCopy, CallName, CallSite};
+use crate::operations::{CallCopy, CallName, CallSite, LostReplyRepair};
 use crate::refusal::convert::database::{database_failure, defect};
+use crate::refusal::WhyUnknown;
 use crate::refusal::{
     BatchIndex, BatchItemCause, CallField, ContractDefect, CoreComponent, DefectCause, Failure,
-    NonEmptyRunIds, RefusalKind, RefusalOf, RegisteredName, RunId, RunsToReconcile, StoredWhat,
-    TaskRunId,
+    NonEmptyRunIds, RefusalCode, RefusalKind, RefusalOf, RegisteredName, RunId, RunsToReconcile,
+    StoredWhat, TaskRunId,
 };
 
 /// An `InvalidCall` refusal of `code` at `field`.
@@ -278,6 +279,37 @@ impl RefusalOf for SendTaskError {
             SendTaskError::OutcomeUnknown { source, .. } => statement_failure(&source, site),
             SendTaskError::Broker(error) => error.failure(site),
         }
+    }
+}
+
+impl RefusalOf for RepeatSendError {
+    fn failure(self, site: &CallSite) -> Failure {
+        let detail = self.to_string();
+        let (refusal, first) = match self {
+            Self::Send(error) => return error.failure(site),
+            Self::RefusedWhileFirstCanCommit { refusal, first } => (refusal, first),
+        };
+        match (refusal.failure(site), &site.lost_reply) {
+            (Failure::Refused { kind, .. }, LostReplyRepair::Repeat(record)) => Failure::refused(
+                RefusalKind::OutcomeUnknown {
+                    lost_call: record.clone(),
+                    why: why_unknown(kind.code(), first),
+                },
+                &detail,
+            ),
+            (failure, _) => failure,
+        }
+    }
+}
+
+/// Why the outcome of a call is unknown whose repeat was refused for `refusal`. Pure.
+fn why_unknown(refusal: RefusalCode, first: UnsettledFirstCopy) -> WhyUnknown {
+    match first {
+        UnsettledFirstCopy::MayArrive { final_from } => WhyUnknown::RepeatRefusedFirstMayArrive {
+            refusal,
+            final_from,
+        },
+        UnsettledFirstCopy::StillRuns => WhyUnknown::RepeatRefusedFirstStillRuns { refusal },
     }
 }
 

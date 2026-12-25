@@ -33,7 +33,7 @@ _SUBJECT = ReasonSubject(call=CallName.SEND, target=None)
 
 def _maybe_sent(retry: RetryCondition = RetryCondition.ONLY_AS_REPEAT) -> horsies.MaybeSent[Any, Any]:
     # SAFETY: the test's `LostReply` carries the retry condition that its caller passes; the decoder accepts both values of `RetryCondition`
-    reason = horsies.LostReply(retry=cast('Any', retry), subject=_SUBJECT, detail='the reply was lost')
+    reason = horsies.LostReply(retry=cast('Any', retry), why=horsies.AnswerLost(), subject=_SUBJECT, detail='the reply was lost')
     return horsies.MaybeSent(reason, None)
 
 

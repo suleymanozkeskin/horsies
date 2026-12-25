@@ -22,7 +22,10 @@ import type {
   NameKind,
   NamedTarget,
   Ok,
+  AnswerLost,
+  AnyReasonCode,
   LostReply,
+  WhyUnknown,
   LostReplyRetry,
   ParseLostInvalid,
   Reason,
@@ -183,6 +186,9 @@ export interface LostCallFacts {
   readonly runs: readonly (TaskRunId | WorkflowRunId)[];
 }
 
+/** The reason of every lost answer; it holds no data. */
+export const ANSWER_LOST: AnswerLost = { kind: "ANSWER_LOST" };
+
 const LOST_CALL_FACTS: WeakMap<object, LostCallFacts> = new WeakMap();
 
 /**
@@ -192,7 +198,12 @@ const LOST_CALL_FACTS: WeakMap<object, LostCallFacts> = new WeakMap();
 export function makeLostReply<R extends LostReplyRetry>(
   subject: ReasonSubject,
   detail: string,
-  options: { readonly retry: R; readonly text?: string | undefined; readonly runs?: readonly (TaskRunId | WorkflowRunId)[] },
+  options: {
+    readonly retry: R;
+    readonly why: WhyUnknown;
+    readonly text?: string | undefined;
+    readonly runs?: readonly (TaskRunId | WorkflowRunId)[];
+  },
 ): LostReply<R> {
   const reason: LostReply<R> = {
     kind: "LOST_REPLY",
@@ -200,6 +211,7 @@ export function makeLostReply<R extends LostReplyRetry>(
     retry: options.retry,
     subject,
     detail,
+    why: options.why,
   };
 
   LOST_CALL_FACTS.set(reason, { text: options.text, runs: options.runs ?? [] });
@@ -381,6 +393,36 @@ function instantOf(val: WireJson | undefined, key: string): Date {
 
 function recordInstant(obj: WireJsonObject, key: string): Date {
   return instantOf(obj[key], key);
+}
+
+/** Why the outcome is unknown whose record is `why`. `finalFrom` is rounded up to the next millisecond: a repeat at the
+ * instant that the client gives is never before the one of the core. */
+function whyUnknownOf(why: WireJsonObject): WhyUnknown {
+  const kind = recordText(why, "kind");
+
+  switch (kind) {
+    case "ANSWER_LOST":
+      return ANSWER_LOST;
+    case "REPEAT_REFUSED_FIRST_MAY_ARRIVE":
+      return { kind, refusal: refusedRepeatCode(why), finalFrom: instantAtOrAfter(why, "final_from") };
+    case "REPEAT_REFUSED_FIRST_STILL_RUNS":
+      return { kind, refusal: refusedRepeatCode(why) };
+    default:
+      throw new HorsiesDefect(REFUSAL_SUBJECT, `core fact unknown: ${kind} is no reason of an unknown outcome`);
+  }
+}
+
+function refusedRepeatCode(why: WireJsonObject): AnyReasonCode {
+  // SAFETY: the core writes the code of a refusal of its own closed catalog here.
+  return recordText(why, "refusal") as AnyReasonCode;
+}
+
+/** The first whole millisecond at or after the instant at `key`. */
+function instantAtOrAfter(obj: WireJsonObject, key: string): Date {
+  const micros = obj[key];
+  const at = instantOf(micros, key);
+
+  return typeof micros === "number" && micros % 1_000 !== 0 ? new Date(at.getTime() + 1) : at;
 }
 
 /** The instant at `key`, or `undefined` when the record has no such key (the spec names a run end whose time is not known). */
@@ -1015,14 +1057,15 @@ function domainRefusalOf(record: DomainRefusalRecord, subject: ReasonSubject): W
       const rawKeying = recordText(rawLostCall, "keying");
       const text = recordText(rawLostCall, "text");
       const runs = parseRunIdList(rawLostCall["new_runs"], "new_runs");
+      const why = whyUnknownOf(recordObject(p, "why"));
 
       switch (rawKeying) {
         case "KEYED":
-          return makeLostReply(subject, detail, { retry: "SAME_CALL_AGAIN", text, runs });
+          return makeLostReply(subject, detail, { retry: "SAME_CALL_AGAIN", why, text, runs });
         case "UNKEYED":
-          return makeLostReply(subject, detail, { retry: "ONLY_AS_REPEAT", text, runs });
+          return makeLostReply(subject, detail, { retry: "ONLY_AS_REPEAT", why, text, runs });
         case "READS_THE_STATE":
-          return makeLostReply(subject, detail, { retry: "SAME_CALL_READS_THE_STATE", text, runs });
+          return makeLostReply(subject, detail, { retry: "SAME_CALL_READS_THE_STATE", why, text, runs });
         default:
           throw new HorsiesDefect(
             REFUSAL_SUBJECT,
@@ -1032,7 +1075,7 @@ function domainRefusalOf(record: DomainRefusalRecord, subject: ReasonSubject): W
     }
 
     case "OUTCOME_UNKNOWN_CALL_AGAIN":
-      return makeLostReply(subject, detail, { retry: "SAME_CALL_AGAIN" });
+      return makeLostReply(subject, detail, { retry: "SAME_CALL_AGAIN", why: ANSWER_LOST });
     case "OUTCOME_UNKNOWABLE": {
       const rawRunIds = recordObject(p, "run_ids");
       const runIdsKind = recordText(rawRunIds, "kind");

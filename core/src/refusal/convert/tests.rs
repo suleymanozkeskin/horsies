@@ -44,6 +44,7 @@ use crate::operations::{
 use crate::process_runtime::{OsErrorCode, ProcessRuntimeRefusal};
 use crate::refusal::convert::connect::schema_stop_failure;
 use crate::refusal::convert::database::database_failure;
+use crate::refusal::WhyUnknown;
 use crate::refusal::{
     BoundedRunIds, CallerStatementCause, ContractDefect, CoreComponent, DefectCause, DefectSubject,
     HorsiesDefect, RefusalKind, RunId, SchemaVersions, StoredWhat, SubjectTarget, TaskRunId,
@@ -244,6 +245,7 @@ fn a_lost_reply_of_a_write_is_answered_by_how_the_call_is_repaired() {
     assert_eq!(
         kind_of(&repeat),
         &RefusalKind::OutcomeUnknown {
+            why: WhyUnknown::AnswerLost,
             lost_call: record()
         }
     );
@@ -313,6 +315,7 @@ async fn a_session_that_the_server_ended_during_a_write_is_outcome_unknown_for_e
         assert_eq!(
             kind_of(&answer),
             &RefusalKind::OutcomeUnknown {
+                why: WhyUnknown::AnswerLost,
                 lost_call: record()
             },
             "SQLSTATE {code}"

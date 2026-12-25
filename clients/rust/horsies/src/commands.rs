@@ -511,6 +511,7 @@ mod lost_reply_reason_tests {
         };
         any_refusal_parts(
             RefusalKind::OutcomeUnknown {
+                why: horsies_core::refusal::WhyUnknown::AnswerLost,
                 lost_call: LostCallRecord::new(
                     call,
                     BoundedRunIds::new(Vec::new()).expect("empty runs"),

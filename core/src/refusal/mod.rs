@@ -46,7 +46,7 @@ pub use ids::{
 };
 pub use kind::{
     ApplyRefusedCause, BatchItemCause, CallerStatementCause, CurrentQuarantine, RefusalKind,
-    RunStateCode,
+    RunStateCode, WhyUnknown,
 };
 pub use nul::TextHasNul;
 pub(crate) use panic_hook::install_defect_panic_hook;

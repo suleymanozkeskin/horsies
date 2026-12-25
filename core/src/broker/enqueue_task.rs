@@ -52,7 +52,7 @@ use crate::broker::run_limits::{
 };
 use crate::catalog::{DeployCode, InvalidCallCode, RunEndKind, TransientCode};
 use crate::core::defaults::{
-    BATCH_ITEM_MAXIMUM, LOCK_NS_LIMIT_KEY, MAX_CLIENT_CLOCK_SKEW_SECS,
+    BATCH_ITEM_MAXIMUM, LOCK_NS_CALL, LOCK_NS_LIMIT_KEY, MAX_CLIENT_CLOCK_SKEW_SECS,
     RUN_TO_ARRIVE_NOTICE_PAYLOAD, STORED_VALUE_MAXIMUM, WAITING_RUNS_NOTICE_CHANNEL,
 };
 use crate::core::history::enqueue::resolve::{
@@ -77,15 +77,28 @@ use crate::db::{
 use crate::worker::doorbells::route_doorbell_channel;
 use crate::workflow_engine::limit_keying::{RegisteredLimitColumns, RegisteredRunLimit};
 
+/// Reads the clock and the settings, and takes the call lock of `$2` ([`CallLock`]): a first
+/// copy waits for it, a repeat (`$3`) tries it. `call_lock` is NULL when `$2` is.
 pub(crate) static READ_CLOCK_AND_SETTINGS: TypedStatement = TypedStatement::new(
     "enqueue_read_clock_and_settings",
     "SELECT \
          horsies.horsies_now() AS db_now, \
          horsies.horsies_clock_timestamp() AS called_at, \
-         cs.stored_value_limit \
+         cs.stored_value_limit, \
+         CASE WHEN $2::uuid IS NULL THEN NULL \
+              WHEN $3::boolean THEN pg_try_advisory_xact_lock($1::integer, hashtext($2::uuid::text)) \
+              ELSE pg_advisory_xact_lock($1::integer, hashtext($2::uuid::text)) IS NOT NULL \
+         END AS call_lock \
      FROM (SELECT 1) AS _probe \
      LEFT JOIN horsies.horsies_cluster_settings cs ON true",
-    &[],
+    &[ParameterType::Int4, ParameterType::Uuid, ParameterType::Bool],
+);
+
+/// Waits for the call lock of `$2`.
+static TAKE_CALL_LOCK: TypedStatement = TypedStatement::new(
+    "enqueue_take_call_lock",
+    "SELECT pg_advisory_xact_lock($1::integer, hashtext($2::uuid::text))",
+    &[ParameterType::Int4, ParameterType::Uuid],
 );
 
 /// Reads the classes `$1` with the count of the partitions that a forever class
@@ -518,6 +531,28 @@ pub enum SendMode {
     Repeat,
 }
 
+/// Whether a send takes the lock of its call ([`LOCK_NS_CALL`]) for the rest of its transaction.
+///
+/// A copy of a call holds it until its commit has ended, also while the commit waits for a
+/// standby. So a refused repeat sees whether another copy can still commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CallLock {
+    /// The transaction is that of the send alone; the id is the first one of the call.
+    Asked(Uuid),
+    /// The transaction belongs to a caller, a relay, an attempt or a schedule: no client
+    /// repeats the send by itself.
+    NotAsked,
+}
+
+/// What became of the call lock of a send.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CallLockState {
+    Held,
+    NotAsked,
+    /// A repeat tried it, and another copy of the call holds it.
+    HeldByAnotherCopy(Uuid),
+}
+
 /// Provenance attached when an enqueued task run is a rerun (`origin = 3`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RerunLineage {
@@ -573,6 +608,7 @@ pub(crate) struct AppliedSendBatch {
     pub(crate) notice_routes: Vec<i32>,
     pub(crate) state7_drained: usize,
     pub(crate) to_arrive: RunsToArrive,
+    pub(crate) call_lock: CallLockState,
 }
 
 impl AppliedSendBatch {
@@ -1283,9 +1319,7 @@ async fn send_items_in_tx_with_lineage(
         .map_err(BrokerError::from)?;
 
     let applied =
-        match apply_send_items_with_lineage_on_tx(&mut tx, log, items, lineages, mode, deadline)
-            .await
-        {
+        match apply_send_items_of_own_tx(&mut tx, log, items, lineages, mode, deadline).await {
             Ok(applied) => applied,
             Err(err) => {
                 let needs_replication_wait = matches!(err, SendTaskError::KeyConflict { .. });
@@ -1306,6 +1340,39 @@ async fn send_items_in_tx_with_lineage(
     Ok(applied.answer)
 }
 
+/// Applies `items` in the transaction of the send alone, which holds the call lock when this
+/// succeeded.
+///
+/// A repeat that found the lock taken waits for it only here, when it is about to commit. A
+/// refused one answers without the wait. The other copy wrote the same run ids, so this copy
+/// has already waited for its end at the insert of its own rows.
+async fn apply_send_items_of_own_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    items: &[PreparedTaskSend],
+    lineages: Option<&[Option<SendTaskLineage>]>,
+    mode: SendMode,
+    deadline: WorkDeadline,
+) -> Result<AppliedSendBatch, SendTaskError> {
+    let call_lock = items.first().map_or(CallLock::NotAsked, |first| {
+        CallLock::Asked(first.task_run_id)
+    });
+    let applied =
+        apply_send_items_with_lineage_on_tx(tx, log, items, lineages, mode, call_lock, deadline)
+            .await?;
+    if let CallLockState::HeldByAnotherCopy(first_id) = applied.call_lock {
+        let bound = TAKE_CALL_LOCK
+            .bind()
+            .value(&LOCK_NS_CALL)
+            .value(&first_id)
+            .finish();
+        let _held = query_in(tx, log, &bound, deadline)
+            .await
+            .map_err(BrokerError::from)?;
+    }
+    Ok(applied)
+}
+
 /// Applies `items` inside an already-open `READ COMMITTED` transaction `tx`
 /// without committing or rolling back `tx`.
 ///
@@ -1317,7 +1384,8 @@ pub(crate) async fn apply_send_items_on_tx(
     mode: SendMode,
     deadline: WorkDeadline,
 ) -> Result<AppliedSendBatch, SendTaskError> {
-    apply_send_items_with_lineage_on_tx(tx, log, items, None, mode, deadline).await
+    apply_send_items_with_lineage_on_tx(tx, log, items, None, mode, CallLock::NotAsked, deadline)
+        .await
 }
 
 /// Applies one task rerun (`origin = 3`) inside an already-open `READ COMMITTED`
@@ -1339,6 +1407,7 @@ pub(crate) async fn apply_rerun_item_on_tx(
         std::slice::from_ref(item),
         Some(&lineages),
         mode,
+        CallLock::NotAsked,
         deadline,
     )
     .await
@@ -1365,6 +1434,7 @@ pub(crate) async fn apply_schedule_fire_item_on_tx(
         std::slice::from_ref(item),
         Some(&lineages),
         SendMode::Repeat,
+        CallLock::NotAsked,
         deadline,
     )
     .await
@@ -1494,6 +1564,7 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
     items: &[PreparedTaskSend],
     lineages: Option<&[Option<SendTaskLineage>]>,
     mode: SendMode,
+    call_lock: CallLock,
     deadline: WorkDeadline,
 ) -> Result<AppliedSendBatch, SendTaskError> {
     if items.is_empty() {
@@ -1525,10 +1596,28 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
     }
 
     // 1. Read database clock + cluster stored_value_limit.
-    let clock_rows = query_in(tx, log, &READ_CLOCK_AND_SETTINGS.bind().finish(), deadline)
+    let first_id = match call_lock {
+        CallLock::Asked(first_id) => Some(first_id),
+        CallLock::NotAsked => None,
+    };
+    let only_tries = mode == SendMode::Repeat;
+    let bound = READ_CLOCK_AND_SETTINGS
+        .bind()
+        .value(&LOCK_NS_CALL)
+        .value(&first_id)
+        .value(&only_tries)
+        .finish();
+    let clock_rows = query_in(tx, log, &bound, deadline)
         .await
         .map_err(BrokerError::from)?;
     let clock_row = one_row(clock_rows, &READ_CLOCK_AND_SETTINGS).map_err(BrokerError::from)?;
+    let lock_answer: Option<bool> =
+        column(&clock_row, &READ_CLOCK_AND_SETTINGS, "call_lock").map_err(BrokerError::from)?;
+    let call_lock = match (first_id, lock_answer) {
+        (Some(first_id), Some(false)) => CallLockState::HeldByAnotherCopy(first_id),
+        (Some(_), _) => CallLockState::Held,
+        (None, _) => CallLockState::NotAsked,
+    };
     let db_now = CallClock {
         transaction_start: column(&clock_row, &READ_CLOCK_AND_SETTINGS, "db_now")
             .map_err(BrokerError::from)?,
@@ -1930,6 +2019,7 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
             }
         }
         return Ok(AppliedSendBatch {
+            call_lock,
             answer: SendTaskBatchAnswer { items: ordered },
             all_replayed: true,
             notice_routes: Vec::new(),
@@ -2396,6 +2486,7 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
     }
 
     Ok(AppliedSendBatch {
+        call_lock,
         answer: SendTaskBatchAnswer { items: ordered },
         all_replayed: false,
         notice_routes,

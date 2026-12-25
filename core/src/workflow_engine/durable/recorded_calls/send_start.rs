@@ -36,8 +36,8 @@ use super::{
 };
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::enqueue_task::{
-    apply_send_items_with_lineage_on_tx, DurableSendLineage, ReplayedRunEnd, SendItemOutcome,
-    SendLimitDisposition, SendMode, SendTaskError, SendTaskLineage,
+    apply_send_items_with_lineage_on_tx, CallLock, DurableSendLineage, ReplayedRunEnd,
+    SendItemOutcome, SendLimitDisposition, SendMode, SendTaskError, SendTaskLineage,
 };
 use crate::broker::error::BrokerError;
 use crate::catalog::{DeployCode, RunEndKind};
@@ -541,6 +541,7 @@ impl DurableContext {
             std::slice::from_ref(prepared),
             Some(&lineage),
             SendMode::Repeat,
+            CallLock::NotAsked,
             deadline,
         )
         .await;

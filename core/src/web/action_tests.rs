@@ -21,6 +21,7 @@ use crate::operations::wire::families::sends::test_support::{client_giving_up_af
 use crate::operations::{
     sealed, CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
 };
+use crate::refusal::WhyUnknown;
 use crate::refusal::{
     ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure, HorsiesDefect, RefusalCode,
     RefusalDetail, RefusalKind, StoredWhat, SubjectTarget,
@@ -1036,7 +1037,10 @@ fn every_refusal_of_every_web_command_maps_to_its_own_status_and_code() {
             ApiCode::ScheduleWasRemoved,
         ),
         (
-            RefusalKind::OutcomeUnknown { lost_call: lost },
+            RefusalKind::OutcomeUnknown {
+                why: WhyUnknown::AnswerLost,
+                lost_call: lost,
+            },
             StatusCode::SERVICE_UNAVAILABLE,
             ApiCode::LostReply,
         ),

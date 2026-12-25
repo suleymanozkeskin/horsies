@@ -689,7 +689,28 @@ export interface InvalidConfig extends FlatReason<"INVALID_CONFIG", "AFTER_CALL_
  * repair: `"SAME_CALL_AGAIN"` for a call with a key (a key, a dedup key, a feed reader name), `"ONLY_AS_REPEAT"` for a
  * send, a start, a signal or a rerun without one, `"SAME_CALL_READS_THE_STATE"` for a command, a schedule create and a
  * schedule fire. */
-export interface LostReply<R extends LostReplyRetry = LostReplyRetry> extends ReasonShape<"LOST_REPLY", "LOST_REPLY", R> {}
+export interface LostReply<R extends LostReplyRetry = LostReplyRetry> extends ReasonShape<"LOST_REPLY", "LOST_REPLY", R> {
+  /** What is unknown: after a refused repeat it holds the refusal, and from when a repeat gives a final answer. */
+  readonly why: WhyUnknown;
+}
+/** The answer of the call, or of its repeat, was lost. */
+export interface AnswerLost {
+  readonly kind: "ANSWER_LOST";
+}
+/** The repeat was refused with the code `refusal` and wrote nothing. The first call did not run then, and it can still
+ * arrive and write. A repeat at `finalFrom` or later gives a final answer. */
+export interface RepeatRefusedFirstMayArrive {
+  readonly kind: "REPEAT_REFUSED_FIRST_MAY_ARRIVE";
+  readonly refusal: AnyReasonCode;
+  readonly finalFrom: Date;
+}
+/** The repeat was refused with the code `refusal` and wrote nothing, while the first call ran. Repeat it again. */
+export interface RepeatRefusedFirstStillRuns {
+  readonly kind: "REPEAT_REFUSED_FIRST_STILL_RUNS";
+  readonly refusal: AnyReasonCode;
+}
+/** Why the outcome of a write is unknown. */
+export type WhyUnknown = AnswerLost | RepeatRefusedFirstMayArrive | RepeatRefusedFirstStillRuns;
 /** The lost reply of a command, a schedule create or a schedule fire: the same call again is safe, and its answer says
  * which state it found. `app.repeat` does not take the `MAYBE_…`. */
 export type LostReplyReadsTheState = LostReply<"SAME_CALL_READS_THE_STATE">;

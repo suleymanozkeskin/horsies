@@ -25,6 +25,7 @@ use crate::catalog::CodeEnum;
 use crate::operations::wire::run::raise_unwritable;
 use crate::operations::wire::scalars::*;
 use crate::operations::wire::write::{WireOut, WriteWire};
+use crate::refusal::WhyUnknown;
 use crate::refusal::{
     ApplyRefusedCause, BatchItemCause, CallerStatementCause, CurrentQuarantine, NameKind, Refusal,
     RefusalKind, RunStateCode, RunsToReconcile, SubjectTarget,
@@ -168,6 +169,25 @@ fn apply_cause_json(cause: &ApplyRefusedCause) -> Value {
     }
 }
 
+/// Why an outcome is unknown.
+fn why_json(why: &WhyUnknown) -> Value {
+    match why {
+        WhyUnknown::AnswerLost => json!({"kind": "ANSWER_LOST"}),
+        WhyUnknown::RepeatRefusedFirstMayArrive {
+            refusal,
+            final_from,
+        } => json!({
+            "kind": "REPEAT_REFUSED_FIRST_MAY_ARRIVE",
+            "refusal": refusal.wire_value(),
+            "final_from": instant_json(final_from),
+        }),
+        WhyUnknown::RepeatRefusedFirstStillRuns { refusal } => json!({
+            "kind": "REPEAT_REFUSED_FIRST_STILL_RUNS",
+            "refusal": refusal.wire_value(),
+        }),
+    }
+}
+
 /// The payload members of `kind`: the data of its class.
 #[expect(
     clippy::too_many_lines,
@@ -231,15 +251,18 @@ fn payload(kind: &RefusalKind) -> Map<String, Value> {
         }
         RefusalKind::ItemLimitReached { items } => vec![("items", json!(items))],
         RefusalKind::ApplyRefused { cause } => vec![("cause", apply_cause_json(cause))],
-        RefusalKind::OutcomeUnknown { lost_call } => vec![(
-            "lost_call",
-            json!({
-                "call": lost_call.call().wire_value(),
-                "new_runs": runs_json(lost_call.new_runs().ids()),
-                "text": lost_call.text().as_str(),
-                "keying": lost_call.keying().as_str(),
-            }),
-        )],
+        RefusalKind::OutcomeUnknown { lost_call, why } => vec![
+            ("why", why_json(why)),
+            (
+                "lost_call",
+                json!({
+                    "call": lost_call.call().wire_value(),
+                    "new_runs": runs_json(lost_call.new_runs().ids()),
+                    "text": lost_call.text().as_str(),
+                    "keying": lost_call.keying().as_str(),
+                }),
+            ),
+        ],
         RefusalKind::OutcomeUnknowable { run_ids } => vec![(
             "run_ids",
             match run_ids {
