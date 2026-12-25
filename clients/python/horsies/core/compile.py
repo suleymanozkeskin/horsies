@@ -13,6 +13,7 @@ from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Final, Literal, assert_never, cast
 
 import horsies._core as _core
+from horsies.core.codec_failures import AboveStoredMaximum
 from horsies.core.bridge_dict import BridgeDict
 from horsies._class_markers import error_code_of, signal_buffer_limit_of
 from horsies._outcome_support import (
@@ -728,6 +729,8 @@ def _encode_task_result(res: object, ok_tp: object) -> BridgeDict:
         # SAFETY: the isinstance above makes `res` an `Ok` with unknown type argument; `encode_value` takes any value, so `object` is the type read.
         encoded = encode_value(cast('Ok[object]', res).value)
         if isinstance(encoded, Err):
+            if isinstance(encoded.error, AboveStoredMaximum):
+                return _result_too_large('the return value', encoded.error)
             return _built_in_failure_end(
                 BuiltInCode.RETURN_TYPE_MISMATCH, f'the return value cannot be encoded: {encoded.error.message}'
             )
@@ -742,6 +745,8 @@ def _encode_task_result(res: object, ok_tp: object) -> BridgeDict:
         # SAFETY: the isinstance above makes `res` an `Err` with unknown type argument; `extract_declared_error_payload` takes the error as `object`.
         payload = extract_declared_error_payload(cast('Err[object]', res).error)
         if isinstance(payload, Err):
+            if isinstance(payload.error, AboveStoredMaximum):
+                return _result_too_large('the data of the declared error', payload.error)
             return _built_in_failure_end(
                 BuiltInCode.RETURN_TYPE_MISMATCH,
                 f'the data of the declared error cannot be encoded: {payload.error.message}',
@@ -753,6 +758,11 @@ def _encode_task_result(res: object, ok_tp: object) -> BridgeDict:
     return _built_in_failure_end(
         BuiltInCode.RETURN_NOT_A_TASK_RESULT, f'the body returned {type(res).__name__}, not Ok or Err'
     )
+
+
+def _result_too_large(what: str, failure: AboveStoredMaximum) -> BridgeDict:
+    """The end of a body whose value is over the stored value bound: nothing of it is sent."""
+    return _built_in_failure_end(BuiltInCode.RESULT_TOO_LARGE, f'{what}: {failure.message}')
 
 
 def _wrap_graph_builder(wf: Graph[Any, Any]) -> Callable[[str, int, bytes, BridgeDict, BridgeDict], BridgeDict]:

@@ -22,6 +22,8 @@ use crate::core::task::{OperationalCode, TaskError};
 ///
 /// `RETURN_TYPE_MISMATCH`, `RETURN_NOT_A_TASK_RESULT` and
 /// `STORED_INPUT_UNREADABLE` end the attempt with that code and `message`.
+/// `RESULT_TOO_LARGE` does too: a client gives it for a result or error data
+/// over the stored value bound, which it does not send.
 /// Any other built-in code ends it `UNHANDLED_EXCEPTION`, with a message that
 /// names the refused code: a body cannot claim an end that the core gives.
 /// Pure.
@@ -29,12 +31,12 @@ pub fn task_body_built_in_end(code: BuiltInCode, message: String) -> RawTaskResu
     match code {
         BuiltInCode::ReturnTypeMismatch
         | BuiltInCode::ReturnNotATaskResult
-        | BuiltInCode::StoredInputUnreadable => {
+        | BuiltInCode::StoredInputUnreadable
+        | BuiltInCode::ResultTooLarge => {
             RawTaskResult::Err(TaskError::from_built_in_code(code, message))
         }
         BuiltInCode::UnhandledException
         | BuiltInCode::TaskRunRecordUnreadable
-        | BuiltInCode::ResultTooLarge
         | BuiltInCode::TaskTimeout
         | BuiltInCode::TaskStuck
         | BuiltInCode::InlineStepStoppedByWakeUpTimeLimit
@@ -89,11 +91,12 @@ mod tests {
     }
 
     #[test]
-    fn the_three_codes_that_a_client_judges_end_the_attempt_with_that_code() {
+    fn the_codes_that_a_client_judges_end_the_attempt_with_that_code() {
         for code in [
             BuiltInCode::ReturnTypeMismatch,
             BuiltInCode::ReturnNotATaskResult,
             BuiltInCode::StoredInputUnreadable,
+            BuiltInCode::ResultTooLarge,
         ] {
             let end = task_body_built_in_end(code, "why".to_owned());
             assert_eq!(code_of(&end), Some(code));
