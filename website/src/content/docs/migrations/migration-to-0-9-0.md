@@ -117,7 +117,7 @@ Check each code in a retry policy. `BuiltInCode` holds only the codes that 0.9.0
 | 0.8.2 | 0.9.0 |
 |-------|-------|
 | `WORKER_CRASHED` | `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`: the task was alone in a fresh child process, and the child process died. The eight codes of `PROCESS_LOSS_CODES`: the process was lost for another cause. Write `on=(BuiltInCode.ATTEMPT_CRASHED_ITS_CHILD_PROCESS, *PROCESS_LOSS_CODES)`. |
-| `TASK_TIMEOUT` | `TASK_TIMEOUT`, and `TASK_STUCK` for a body in a shared child process that did not stop after its timeout |
+| `TASK_TIMEOUT` | `TASK_TIMEOUT`, and `TASK_STUCK` for a body in a shared child process that did not stop after its timeout. Write `on=(*TIMEOUT_CODES,)` for both: a policy with `TASK_TIMEOUT` alone does not run again after `TASK_STUCK`. |
 | `TASK_BLOCKED_LOOP` | `TASK_BLOCKED_EVENT_LOOP` |
 | `TASK_EXCEPTION` | `UNHANDLED_EXCEPTION` |
 | `UNHANDLED_EXCEPTION`, `RETURN_TYPE_MISMATCH` | The same names |
