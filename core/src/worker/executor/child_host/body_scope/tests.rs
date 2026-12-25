@@ -686,6 +686,7 @@ fn the_end_of_a_stopped_body_is_the_first_cause_of_its_signal() {
 /// and leaves it when it returns.
 #[test]
 fn a_thread_seat_body_runs_inside_the_span_on_the_seat_thread() {
+    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
     let spans = RecordingSpans::new();
     let seen_inside: SeenInside = Arc::new(Mutex::new(Vec::new()));
     let task: Arc<dyn BlockingTaskFn> = Arc::new(SeeingBlocking {
@@ -719,6 +720,7 @@ fn a_thread_seat_body_runs_inside_the_span_on_the_seat_thread() {
         RunCancelSignal::new(),
         BlockingLatch::Signal,
         no_relay_attempt(),
+        runtime.handle().clone(),
     );
     assert!(matches!(result, RawTaskResult::Ok(_)));
     assert_eq!(seen(&seen_inside), vec![Some(span_number(&span))]);
