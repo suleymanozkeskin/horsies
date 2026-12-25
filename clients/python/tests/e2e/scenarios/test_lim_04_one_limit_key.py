@@ -37,7 +37,7 @@ async def runs_at(
     found = await app.limits.list_runs(TENANT_NAME, role=role, key=key, page_size=inv.PAGE_SIZE)
     # guarantee: R08p
     assert isinstance(found, horsies.Found), found
-    return [str(item.run) for item in found.value.items]
+    return [str(item.run_id) for item in found.value.items]
 
 
 async def wait_waiting(app: horsies.AsyncHorsies, count: int, what: str) -> list[str]:

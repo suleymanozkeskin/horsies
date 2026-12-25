@@ -136,7 +136,7 @@ async def test_que_01_queues_claim_by_priority_pause_past_a_deadline_and_cap_wak
             graphs = await inv.every_workflow_run(app, prog.report_graph)
             if len(graphs) != 1:
                 return None
-            child_run = graphs[0].run
+            child_run = graphs[0].run_id
             assert isinstance(child_run, horsies.WorkflowRunId), graphs
             nodes = [
                 s for s in await inv.steps(app, prog.report_graph.ref(child_run))
@@ -175,7 +175,7 @@ async def test_que_01_queues_claim_by_priority_pause_past_a_deadline_and_cap_wak
             assert await queue_of(app, rush.run, number, prog.tasks['urgent_step']) == URGENT_QUEUE
         graphs = await inv.every_workflow_run(app, prog.report_graph)
         assert len(graphs) == 1, graphs
-        child_run = graphs[0].run
+        child_run = graphs[0].run_id
         assert isinstance(child_run, horsies.WorkflowRunId), graphs
         child = prog.report_graph.ref(child_run)
         for node_id in ('first', 'second'):
@@ -332,7 +332,7 @@ def completion_of(key: str) -> horsies.Completed[Stepped]:
 async def _graphs(app: horsies.AsyncHorsies, prog: Program) -> str:
     descriptions: list[str] = []
     for item in await inv.every_workflow_run(app, prog.report_graph):
-        child_run = item.run
+        child_run = item.run_id
         assert isinstance(child_run, horsies.WorkflowRunId), item
         descriptions.append(await describe_run(app, prog.report_graph.ref(child_run)))
     return '; '.join(descriptions)[:1500]

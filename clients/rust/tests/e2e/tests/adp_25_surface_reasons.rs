@@ -2039,7 +2039,7 @@ async fn surface_02_run_states_summaries_and_keyed_open_ended() {
     .await;
     let paused_rows: Vec<_> = rows
         .iter()
-        .filter(|row| row.run() == RunId::Workflow(paused_run.id().clone()))
+        .filter(|row| row.run_id() == RunId::Workflow(paused_run.id().clone()))
         .collect();
     assert_eq!(paused_rows.len(), 1, "{paused_rows:?}");
     let RunSummary::Workflow(paused_row) = paused_rows[0] else {
@@ -2127,7 +2127,7 @@ async fn surface_02_run_states_summaries_and_keyed_open_ended() {
     .await;
     let failed_rows: Vec<_> = task_rows
         .iter()
-        .filter(|row| row.run() == RunId::Task(failed_task.id().clone()))
+        .filter(|row| row.run_id() == RunId::Task(failed_task.id().clone()))
         .collect();
     assert_eq!(failed_rows.len(), 1, "{failed_rows:?}");
     let RunSummary::Task(failed_row) = failed_rows[0] else {
@@ -2290,7 +2290,7 @@ async fn surface_02_run_states_summaries_and_keyed_open_ended() {
     .await;
     let graph_summary: Vec<_> = graph_rows
         .iter()
-        .filter(|row| row.run() == RunId::Workflow(graph_run.id().clone()))
+        .filter(|row| row.run_id() == RunId::Workflow(graph_run.id().clone()))
         .collect();
     assert_eq!(graph_summary.len(), 1, "{graph_summary:?}");
     let RunSummary::Workflow(row) = graph_summary[0] else {

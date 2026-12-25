@@ -69,8 +69,8 @@ from ._runs import (
     AnyDurableRunRef, AnyRunRef, AnyTaskRunRef, AnyWorkflowRunRef, CancelScope, ChangeToken, CreatedByNoRun,
     DurableFunctionStepReadEnd, DurableRunRef, FeedEvent, FeedPosition, FeedStart, GraphRunRef, GraphStepReadEnd,
     LimitPlace, Origin, OutputPosition, PageCursor, QuarantineId, RanOnTestRuntime, RunningSteps,
-    SignalAwaitingReply, SignalSent, SignalWaitStepReadEnd, StepState, TaskRunId, TaskRunRef, TaskRunFacts,
-    TaskRunStateCode, TraceLink, WorkerId, WorkflowRunId, WorkflowRunFacts, WorkflowRunStateCode,
+    SignalAwaitingReply, SignalSent, SignalWaitStepReadEnd, StepState, TaskRunFacts, TaskRunId, TaskRunRef,
+    TaskRunStateCode, TraceLink, WorkerId, WorkflowRunFacts, WorkflowRunId, WorkflowRunStateCode,
 )
 
 class DbConnection(Protocol):
@@ -990,7 +990,7 @@ class Attempt:
     def app(self) -> NoWaitApp:
         """The calls that a task body may make (no waits)."""
     @property
-    def run(self) -> TaskRunId: ...
+    def run_id(self) -> TaskRunId: ...
     @property
     def number(self) -> int:
         """The 1-based attempt number (1 to 32,767)."""

@@ -158,7 +158,7 @@ export async function checkCatchUp(
   const madeAt: H.Instant[] = [];
 
   for (const fire of firesAfter) {
-    const state = await app.state(target.ref(fire.run as H.WorkflowRunId));
+    const state = await app.state(target.ref(fire.runId as H.WorkflowRunId));
 
     assert.equal(state.kind, "FOUND", JSON.stringify(state));
 

@@ -110,7 +110,7 @@ async fn listed_task_runs(app: &Client) -> BTreeSet<String> {
     found
         .items
         .iter()
-        .map(|row| format!("{:?}", row.run()))
+        .map(|row| format!("{:?}", row.run_id()))
         .collect()
 }
 
@@ -125,7 +125,7 @@ async fn listed_workflow_runs(app: &Client) -> BTreeSet<String> {
             .list_runs(filter, PageRequest::first(LIST_PAGE))
             .await
             .expect("list workflow runs");
-        runs.extend(found.items.iter().map(|row| format!("{:?}", row.run())));
+        runs.extend(found.items.iter().map(|row| format!("{:?}", row.run_id())));
     }
     runs
 }

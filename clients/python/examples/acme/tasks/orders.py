@@ -83,7 +83,7 @@ def validate_order(
 def _step_of(attempt: Attempt) -> tuple[str | None, int | None]:
     """The workflow run and step that made this task run, when one did."""
     match attempt.origin:
-        case SentByRun(run=WorkflowRunId() as run, step=step):
+        case SentByRun(run_id=WorkflowRunId() as run, step=step):
             return run.to_text(), step
         case _:
             return None, None

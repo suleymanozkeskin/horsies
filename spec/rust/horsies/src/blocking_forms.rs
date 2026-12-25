@@ -1040,7 +1040,7 @@ impl Attempt {
     pub fn app(&self) -> &NoWaitApp {
         &self.app
     }
-    pub fn run(&self) -> &TaskRunId {
+    pub fn run_id(&self) -> &TaskRunId {
         unimplemented!("API design crate")
     }
     /// 1-based attempt number.

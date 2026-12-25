@@ -172,10 +172,10 @@ async fn list_pages(
 
 fn workflow_ref_of(ops: &PaletteOps, summary: &WorkflowRunSummary) -> PaletteRef {
     match summary.form {
-        WorkflowForm::Graph => PaletteRef::Graph((ops.graph_ref)(summary.run.clone())),
+        WorkflowForm::Graph => PaletteRef::Graph((ops.graph_ref)(summary.run_id.clone())),
         WorkflowForm::DurableFunction => match summary.workflow_version {
-            1 => PaletteRef::Durable((ops.durable_v1_ref)(summary.run.clone())),
-            2 => PaletteRef::Durable((ops.durable_v2_ref)(summary.run.clone())),
+            1 => PaletteRef::Durable((ops.durable_v1_ref)(summary.run_id.clone())),
+            2 => PaletteRef::Durable((ops.durable_v2_ref)(summary.run_id.clone())),
             other => panic!("a gen_durable of version {other}"),
         },
     }
@@ -245,7 +245,9 @@ async fn index_pass(
         RunFilter::ended_workflow_runs(horsies::ChildRuns::Included).into(),
     ] {
         match list_pages(app, filter).await {
-            Ok(items) => listed.extend(items.into_iter().map(|row| (row.run().to_string(), row))),
+            Ok(items) => {
+                listed.extend(items.into_iter().map(|row| (row.run_id().to_string(), row)))
+            }
             Err(failure) => return PassResult::Failure(failure),
         }
     }
@@ -278,7 +280,7 @@ async fn index_pass(
                 workflow_version: row.workflow_version,
             },
         );
-        path_of_run.insert(row.run.to_string(), path.clone());
+        path_of_run.insert(row.run_id.to_string(), path.clone());
         makers.push((path, reference));
     }
     for sent in sends {
@@ -316,7 +318,7 @@ async fn index_pass(
                 continue;
             };
             let task_ref =
-                TaskRunRef::<EncodedValue, EncodedValue, EncodedError>::of_id(row.run.clone());
+                TaskRunRef::<EncodedValue, EncodedValue, EncodedError>::of_id(row.run_id.clone());
             let path = match path_of_task(app, &task_ref).await {
                 Ok(path) => path,
                 Err(failure) => return PassResult::Failure(failure),
@@ -328,7 +330,7 @@ async fn index_pass(
                     kind: HandleKind::Task,
                     name: row.name.clone(),
                     workflow_ref: None,
-                    task_id: Some(row.run.clone()),
+                    task_id: Some(row.run_id.clone()),
                     maker: Some(maker.clone()),
                     workflow_version: 0,
                 },

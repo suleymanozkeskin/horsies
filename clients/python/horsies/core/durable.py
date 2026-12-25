@@ -1220,7 +1220,7 @@ def _encode_change_member_first(cm: _ChangeMember[Any]) -> wc.CtxWaitFirstReqMem
         return wc.CtxWaitFirstReqMembersItemChangeMemberReply(
             sent=wc.CtxWaitFirstReqMembersItemChangeMemberReplySent(
                 receiver=wc.CtxWaitFirstReqMembersItemChangeMemberReplySentReceiver(
-                    workflow_run_id=sent.run._uuid,
+                    workflow_run_id=sent.run_id._uuid,
                     retention=encode_ctx_location_retention(
                         sent._retention,
                         wc.CtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetentionDays,
@@ -1317,7 +1317,7 @@ def _encode_change_member_all(cm: _ChangeMember[Any]) -> wc.CtxWaitAllReqMembers
         return wc.CtxWaitAllReqMembersItemChangeMemberReply(
             sent=wc.CtxWaitAllReqMembersItemChangeMemberReplySent(
                 receiver=wc.CtxWaitAllReqMembersItemChangeMemberReplySentReceiver(
-                    workflow_run_id=sent.run._uuid,
+                    workflow_run_id=sent.run_id._uuid,
                     retention=encode_ctx_location_retention(
                         sent._retention,
                         wc.CtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetentionDays,
@@ -2682,7 +2682,7 @@ def _decode_ctx_sos_refusal(ref: wc.CtxSignalOrStartAnsRefusedRefusal, workflow:
     subj = _subject(CallName.SIGNAL_OR_START)
     match ref:
         case wc.CtxSignalOrStartAnsRefusedRefusalKeyRunEnding(workflow_run_id=wid):
-            return NotSignaledOrStarted(KeyRunEnding(run=WorkflowRunId._from_uuid(wid), subject=subj, detail='key run ending'))
+            return NotSignaledOrStarted(KeyRunEnding(run_id=WorkflowRunId._from_uuid(wid), subject=subj, detail='key run ending'))
         case wc.CtxSignalOrStartAnsRefusedRefusalKeyRunEndedInsideWindow(workflow_run_id=wid, window_ends_at=at):
             ended = WorkflowRunId._from_uuid(wid)
             if at is None:

@@ -187,25 +187,25 @@ async def test_cmp_02_onboarding_three_levels_deep_survives_a_worker_kill(scenar
                 if step.kind is horsies.StepKind.INLINE_TASK:
                     task_runs[('validate', 't1')] = prog.validate_tenant.ref(made)
                     task_outcomes[('validate', 't1')] = horsies.Completed(Validated(tenant_id='t1'))
-                    task_origin[('validate', 't1')] = horsies.SentByRun(run=root.id, step=step.number)
+                    task_origin[('validate', 't1')] = horsies.SentByRun(run_id=root.id, step=step.number)
                 else:
                     task_runs[('notify', 't1')] = prog.notify_owner.ref(made)
                     task_outcomes[('notify', 't1')] = horsies.Completed(Notified(tenant_id='t1'))
-                    task_origin[('notify', 't1')] = horsies.SentByRun(run=root.id, step=step.number)
+                    task_origin[('notify', 't1')] = horsies.SentByRun(run_id=root.id, step=step.number)
         dns_step = await app.step(provision, 'dns', prog.allocate_dns)
         assert isinstance(dns_step, horsies.Found), dns_step
         dns_id = await inv.step_run_id(app, provision, 'dns', prog.allocate_dns)
         assert dns_id is not None
         task_runs[('dns', 't1')] = prog.allocate_dns.ref(dns_id)
         task_outcomes[('dns', 't1')] = horsies.Completed(DnsRecord(tenant_id='t1', host=host_of('t1')))
-        task_origin[('dns', 't1')] = horsies.SentByRun(run=provision.id, step=dns_step.value.facts.number)
+        task_origin[('dns', 't1')] = horsies.SentByRun(run_id=provision.id, step=dns_step.value.facts.number)
         smoke_step = await app.step(provision, 'smoke', prog.smoke_test)
         assert isinstance(smoke_step, horsies.Found), smoke_step
         smoke_id = await inv.step_run_id(app, provision, 'smoke', prog.smoke_test)
         assert smoke_id is not None
         task_runs[('smoke', 't1')] = prog.smoke_test.ref(smoke_id)
         task_outcomes[('smoke', 't1')] = EXPECTED_PROVISION
-        task_origin[('smoke', 't1')] = horsies.SentByRun(run=provision.id, step=smoke_step.value.facts.number)
+        task_origin[('smoke', 't1')] = horsies.SentByRun(run_id=provision.id, step=smoke_step.value.facts.number)
         for name, run in services.items():
             for number, body, task, outcome in (
                 (1, 'schema', prog.create_schema, horsies.Completed(StepDone(tenant_id='t1', name=name))),
@@ -214,7 +214,7 @@ async def test_cmp_02_onboarding_three_levels_deep_survives_a_worker_kill(scenar
                 task_run = await child_run(app, run, number, task, what=f'the run of step {number} of {name}')
                 task_runs[(body, f't1:{name}')] = task_run
                 task_outcomes[(body, f't1:{name}')] = outcome
-                task_origin[(body, f't1:{name}')] = horsies.SentByRun(run=run.id, step=number)
+                task_origin[(body, f't1:{name}')] = horsies.SentByRun(run_id=run.id, step=number)
                 facts = await inv.attempts(app, task_run)
                 lost = inv.check_lost_then_retried(facts, worker=killed_worker, subject=f'{name} step {number}')
                 assert lost == 1, f'{name} step {number}: {lost} lost attempts'
@@ -229,7 +229,7 @@ async def test_cmp_02_onboarding_three_levels_deep_survives_a_worker_kill(scenar
                 assert made is not None, node
                 task_runs[(node_id, f't1:{name}')] = task.ref(made)
                 task_outcomes[(node_id, f't1:{name}')] = outcome
-                task_origin[(node_id, f't1:{name}')] = horsies.SentByRun(run=migrates[name].id, step=node.value.facts.number)
+                task_origin[(node_id, f't1:{name}')] = horsies.SentByRun(run_id=migrates[name].id, step=node.value.facts.number)
         await check_attempts_match_ledger(app, scenario.url, task_runs)
         inv.check_tokens_grow(
             scenario.url, 'schema',
@@ -255,13 +255,13 @@ async def test_cmp_02_onboarding_three_levels_deep_survives_a_worker_kill(scenar
 
         # lineage: each workflow, child and task run names the step or node that made it.
         await inv.check_origin(app, root, horsies.SentByCaller())
-        await inv.check_origin(app, provision, horsies.SentByRun(run=root.id, step=3))
+        await inv.check_origin(app, provision, horsies.SentByRun(run_id=root.id, step=3))
         for name, run in services.items():
             node = await app.step(provision, f'svc_{name}', prog.configure_service)
             # guarantee: W4
             assert isinstance(node, horsies.Found)
-            await inv.check_origin(app, run, horsies.SentByRun(run=provision.id, step=node.value.facts.number))
-            await inv.check_origin(app, migrates[name], horsies.SentByRun(run=run.id, step=4))
+            await inv.check_origin(app, run, horsies.SentByRun(run_id=provision.id, step=node.value.facts.number))
+            await inv.check_origin(app, migrates[name], horsies.SentByRun(run_id=run.id, step=4))
         for (body, key), task_run in task_runs.items():
             await inv.check_origin(app, task_run, task_origin[(body, key)])
         await inv.check_no_stuck_run(app)
@@ -530,11 +530,11 @@ async def test_cmp_02_a_child_graph_has_the_nodes_that_its_parents_values_name_a
         report = await child_run(app, visits, 'report', prog.report_sites, what='the run of the child function report')
         position = {step.node: step.number for step in (*await inv.steps(app, root), *await inv.steps(app, visits))}
         parents = [
-            horsies.SentByRun(run=root.id, step=position['visits']),
-            horsies.SentByRun(run=visits.id, step=position['report']),
-            horsies.SentByRun(run=report.id, step=1),
+            horsies.SentByRun(run_id=root.id, step=position['visits']),
+            horsies.SentByRun(run_id=visits.id, step=position['report']),
+            horsies.SentByRun(run_id=report.id, step=1),
         ]
-        started_by = horsies.SentByRun(run=opener.run.id, step=None)
+        started_by = horsies.SentByRun(run_id=opener.run.id, step=None)
         await inv.check_origin(app, root, started_by)
         read_by = end.value.read_by[1:]
         assert [read.origin for read in read_by] == [repr(parent) for parent in parents[1:]], end.value.read_by

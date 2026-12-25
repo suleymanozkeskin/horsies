@@ -287,7 +287,7 @@ describe("GRF-02 join edge cases skip fail and complete as the joins say", () =>
             if (flakyState.facts.run.kind === "RUN") {
               const flakyAttempts = await invariants.attempts(
                 app,
-                prog.flakyNode.ref(flakyState.facts.run.run as H.TaskRunId),
+                prog.flakyNode.ref(flakyState.facts.run.runId as H.TaskRunId),
               );
 
               assert.equal(flakyAttempts.length, 1, JSON.stringify(flakyAttempts));
@@ -408,7 +408,7 @@ async function lineOfTurns(app: H.Horsies): Promise<string[]> {
   for (const role of ["HOLDS_PLACE", "WAITS_FOR_PLACE"] as const) {
     const found = await app.limits.listRuns(siblings.TURNS_LIMIT_NAME, { role, pageSize: invariants.PAGE_SIZE });
 
-    line.push(...ofKind(found, "FOUND", `the ${role} runs of the limit`).value.items.map((row) => row.run.toText()));
+    line.push(...ofKind(found, "FOUND", `the ${role} runs of the limit`).value.items.map((row) => row.runId.toText()));
   }
 
   return line;

@@ -231,7 +231,7 @@ async def inspect_failed_steps(
                             continue
                         case StepEnded():
                             match step.run:
-                                case StepHasRun(run=made):
+                                case StepHasRun(run_id=made):
                                     match made:
                                         case TaskRunId():
                                             failed.append(

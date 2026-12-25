@@ -2420,7 +2420,7 @@ def _decode_step_end_hook_input(
     return Ok(
         StepEndHookInput[Any, Any, Any](
             # SAFETY: the generic parameters of `StepEndHookInput` are the declared types of the step, which exist only at run time; the end value was decoded for them.
-            run=run_id, step=step_seq, input=decoded_input.value, end=cast('Any', end_val), end_kind=end_kind
+            run_id=run_id, step=step_seq, input=decoded_input.value, end=cast('Any', end_val), end_kind=end_kind
         )
     )
 

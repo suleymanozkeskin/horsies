@@ -43,7 +43,7 @@ pub fn register(client: &Client, instance: Instance) {
                 panic!("the handler that panics on every event");
             });
             client.ops().on_notice(|event| {
-                if let FeedEvent::TaskRun(TaskRunEvent::Ended { run, .. }) = event {
+                if let FeedEvent::TaskRun(TaskRunEvent::Ended { run_id: run, .. }) = event {
                     let line = task_ended_line(&run.to_string());
                     let _ = markers::append_line(TASK_ENDED_MARKER, &line);
                 }

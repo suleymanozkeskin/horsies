@@ -129,12 +129,12 @@ async def test_cmp_05_children_quarantined_by_a_deploy_bug_hold_their_parents_un
         # guarantee: G10p
         assert isinstance(listed, horsies.Found), listed
         # guarantee: D34p
-        assert {row.run for row in listed.value.items} == {children[name].id for name in QUARANTINED}, listed.value.items
+        assert {row.run_id for row in listed.value.items} == {children[name].id for name in QUARANTINED}, listed.value.items
 
         async def quarantined_runs(filter: horsies.RunFilter) -> set[object]:
             found = await app.ops.list_runs(filter, page_size=inv.PAGE_SIZE)
             assert isinstance(found, horsies.Found), found
-            return {row.run for row in found.value.items}
+            return {row.run_id for row in found.value.items}
 
         refused_builds = frozenset({horsies.QuarantineReason.GRAPH_BUILD_REFUSED})
         refused = {children[name].id for name, reason in QUARANTINED.items() if reason in refused_builds}
@@ -216,7 +216,7 @@ async def test_cmp_05_children_quarantined_by_a_deploy_bug_hold_their_parents_un
             expected = horsies.Completed(Normalized(sku, f'normalized:{sku}'))
             task_runs[('normalize', sku)] = ref
             task_outcomes.append((ref, expected))
-            task_origins.append((ref, horsies.SentByRun(run=child.id, step=1)))
+            task_origins.append((ref, horsies.SentByRun(run_id=child.id, step=1)))
         for graph_name, label, count in (
             ('import/shards', 'import', SHARDS),
             ('import/explode', 'explode', 4),
@@ -231,19 +231,19 @@ async def test_cmp_05_children_quarantined_by_a_deploy_bug_hold_their_parents_un
                 key = f'{label}:{number}'
                 task_runs[('shard', key)] = ref
                 task_outcomes.append((ref, horsies.Completed(ShardPart(label=label, number=number))))
-                task_origins.append((ref, horsies.SentByRun(run=graph.id, step=step.value.facts.number)))
+                task_origins.append((ref, horsies.SentByRun(run_id=graph.id, step=step.value.facts.number)))
             collect_step = await app.step(graph, 'collect', prog.collect_task)
             assert isinstance(collect_step, horsies.Found), collect_step
             ref = prog.collect_task.ref(inv.task_run_id_of_step(collect_step.value.facts))
             task_runs[('collect', label)] = ref
             task_outcomes.append((ref, horsies.Completed(Sharded(label=label, parts=tuple(range(count))))))
-            task_origins.append((ref, horsies.SentByRun(run=graph.id, step=collect_step.value.facts.number)))
+            task_origins.append((ref, horsies.SentByRun(run_id=graph.id, step=collect_step.value.facts.number)))
         report_step = await app.step(import_run, 'report', prog.report_task)
         assert isinstance(report_step, horsies.Found), report_step
         report_ref = prog.report_task.ref(inv.task_run_id_of_step(report_step.value.facts))
         task_runs[('report', CATALOG_ID)] = report_ref
         task_outcomes.append((report_ref, EXPECTED_IMPORT))
-        task_origins.append((report_ref, horsies.SentByRun(run=import_run.id, step=report_step.value.facts.number)))
+        task_origins.append((report_ref, horsies.SentByRun(run_id=import_run.id, step=report_step.value.facts.number)))
         await check_attempts_match_ledger(app, scenario.url, task_runs)
         for ref, outcome in task_outcomes:
             waited_task = await app.wait(ref, max_wait=timedelta(0))
@@ -294,10 +294,10 @@ async def test_cmp_05_children_quarantined_by_a_deploy_bug_hold_their_parents_un
             parent, _, label = name.partition('/')
             if parent == 'import':
                 position = {'A1': 1, 'X2': 2, 'X3': 3, 'shards': 4, 'explode': 5}[label]
-                await inv.check_origin(app, child, horsies.SentByRun(run=import_run.id, step=position))
+                await inv.check_origin(app, child, horsies.SentByRun(run_id=import_run.id, step=position))
             else:
                 position = {'shards': 1, 'X4': 2}[label]
-                await inv.check_origin(app, child, horsies.SentByRun(run=rebuild_run.id, step=position))
+                await inv.check_origin(app, child, horsies.SentByRun(run_id=rebuild_run.id, step=position))
         await inv.check_no_stuck_run(app)
 
 

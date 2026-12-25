@@ -232,7 +232,7 @@ async def test_flt_03_outages_a_short_one_loses_nothing_and_a_long_one_stops_eve
 
             # crash_traceable, no_overlap: each first-wave attempt was lost with the stopped worker by recovery and
             # its retry began after it; the fencing tokens grow.
-            region_b_id = [s for s in await inv.steps(app, runs['d_child']) if s.kind is horsies.StepKind.TASK][1].run.run
+            region_b_id = [s for s in await inv.steps(app, runs['d_child']) if s.kind is horsies.StepKind.TASK][1].run.run_id
             region_b = prog.sync.ref(region_b_id)
             for key, run in first_wave.items():
                 facts = await inv.attempts(app, run)

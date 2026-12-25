@@ -674,7 +674,7 @@ async fn lim_01_the_feed_holds_the_end_of_a_refused_task_step() {
             .into_iter()
             .filter_map(|event| match event {
                 FeedEvent::WorkflowRun(WorkflowRunEvent::StepRecorded {
-                    run: of,
+                    run_id: of,
                     step,
                     kind,
                     state,

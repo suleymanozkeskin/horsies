@@ -95,7 +95,7 @@ function stepRunIdOf(step: H.StepFacts, subject: string): H.TaskRunId {
     throw new Error(`${subject}: step has no run: ${JSON.stringify(step)}`);
   }
 
-  const runId = step.run.run;
+  const runId = step.run.runId;
 
   // guarantee: D55p
   assert.equal(runId.kind, "TASK_RUN_ID", `${subject}: run id is not a TaskRunId: ${JSON.stringify(step)}`);

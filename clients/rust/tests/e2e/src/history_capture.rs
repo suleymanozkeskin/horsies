@@ -67,7 +67,7 @@ pub(crate) fn end_request_reason_json(reason: &horsies::EndRequestReason) -> Val
 fn event_json(event: &WorkflowRunEvent) -> Value {
     match event {
         WorkflowRunEvent::Started {
-            run,
+            run_id: run,
             workflow_name,
             workflow_version,
             ..
@@ -77,14 +77,18 @@ fn event_json(event: &WorkflowRunEvent) -> Value {
             "workflow_name": workflow_name,
             "workflow_version": workflow_version,
         }),
-        WorkflowRunEvent::Ended { run, end, cause } => json!({
+        WorkflowRunEvent::Ended {
+            run_id: run,
+            end,
+            cause,
+        } => json!({
             "event": "WorkflowRunEnded",
             "run": run_id_text(run),
             "end": code_of(end),
             "cause": end_cause_text(cause),
         }),
         WorkflowRunEvent::SignalAccepted {
-            run,
+            run_id: run,
             signal,
             delivery,
         } => json!({
@@ -93,19 +97,26 @@ fn event_json(event: &WorkflowRunEvent) -> Value {
             "signal": signal,
             "delivery": code_of(delivery),
         }),
-        WorkflowRunEvent::SignalConsumed { run, signal, step } => json!({
+        WorkflowRunEvent::SignalConsumed {
+            run_id: run,
+            signal,
+            step,
+        } => json!({
             "event": "SignalConsumed",
             "run": run_id_text(run),
             "signal": signal,
             "step": step,
         }),
-        WorkflowRunEvent::SignalNotConsumedAtEnd { run, signal } => json!({
+        WorkflowRunEvent::SignalNotConsumedAtEnd {
+            run_id: run,
+            signal,
+        } => json!({
             "event": "SignalNotConsumedAtEnd",
             "run": run_id_text(run),
             "signal": signal,
         }),
         WorkflowRunEvent::WakeUpEnded {
-            run,
+            run_id: run,
             steps_recorded,
             ended_how,
             generation,
@@ -119,19 +130,27 @@ fn event_json(event: &WorkflowRunEvent) -> Value {
             "steps_recorded": steps_recorded,
             "ended_how": code_of(ended_how),
         }),
-        WorkflowRunEvent::StateChanged { run, state, cause } => json!({
+        WorkflowRunEvent::StateChanged {
+            run_id: run,
+            state,
+            cause,
+        } => json!({
             "event": "StateChanged",
             "run": run_id_text(run),
             "state": code_of(state),
             "cause": code_of(cause),
         }),
-        WorkflowRunEvent::Quarantined { run, reason, .. } => json!({
+        WorkflowRunEvent::Quarantined {
+            run_id: run,
+            reason,
+            ..
+        } => json!({
             "event": "Quarantined",
             "run": run_id_text(run),
             "reason": code_of(reason),
         }),
         WorkflowRunEvent::CommandApplied {
-            run,
+            run_id: run,
             command,
             reason,
             issued_by,
@@ -142,13 +161,17 @@ fn event_json(event: &WorkflowRunEvent) -> Value {
             "reason": reason,
             "issued_by": issued_by.as_ref().map(ToString::to_string),
         }),
-        WorkflowRunEvent::EndRequested { run, reason, .. } => json!({
+        WorkflowRunEvent::EndRequested {
+            run_id: run,
+            reason,
+            ..
+        } => json!({
             "event": "EndRequested",
             "run": run_id_text(run),
             "reason": end_request_reason_json(reason),
         }),
         WorkflowRunEvent::EndHookNotStarted {
-            run,
+            run_id: run,
             step,
             hook,
             code,
@@ -159,14 +182,18 @@ fn event_json(event: &WorkflowRunEvent) -> Value {
             "hook": hook,
             "code": code_of(code),
         }),
-        WorkflowRunEvent::ChildStepReleased { run, step, child } => json!({
+        WorkflowRunEvent::ChildStepReleased {
+            run_id: run,
+            step,
+            child,
+        } => json!({
             "event": "ChildStepReleased",
             "run": run_id_text(run),
             "step": step,
             "child": child.to_string(),
         }),
         WorkflowRunEvent::StepRecorded {
-            run,
+            run_id: run,
             step,
             kind,
             state,
@@ -177,18 +204,24 @@ fn event_json(event: &WorkflowRunEvent) -> Value {
             "kind": code_of(kind),
             "state": code_of(state),
         }),
-        WorkflowRunEvent::DuplicateInboxItemDropped { run, item_kind } => json!({
+        WorkflowRunEvent::DuplicateInboxItemDropped {
+            run_id: run,
+            item_kind,
+        } => json!({
             "event": "DuplicateInboxItemDropped",
             "run": run_id_text(run),
             "item_kind": code_of(item_kind),
         }),
-        WorkflowRunEvent::VersionMoved { run, version } => json!({
+        WorkflowRunEvent::VersionMoved {
+            run_id: run,
+            version,
+        } => json!({
             "event": "VersionMoved",
             "run": run_id_text(run),
             "version": version,
         }),
         WorkflowRunEvent::VersionMoveRefused {
-            run,
+            run_id: run,
             version,
             detail,
         } => json!({
@@ -204,7 +237,7 @@ fn step_json(step: &StepFacts) -> Value {
     match step {
         StepFacts::Open(open) => {
             let linked = match &open.run {
-                horsies::OpenStepRun::StepHasRun(has) => Some(has.run.to_string()),
+                horsies::OpenStepRun::StepHasRun(has) => Some(has.run_id.to_string()),
                 horsies::OpenStepRun::StepHasNoRun | horsies::OpenStepRun::StepRunNotMadeYet => {
                     None
                 }
@@ -220,7 +253,7 @@ fn step_json(step: &StepFacts) -> Value {
         }
         StepFacts::Ended(ended) => {
             let linked = match &ended.run {
-                horsies::StepRun::StepHasRun(has) => Some(has.run.to_string()),
+                horsies::StepRun::StepHasRun(has) => Some(has.run_id.to_string()),
                 horsies::StepRun::StepHasNoRun => None,
             };
             let state = match ended.end {

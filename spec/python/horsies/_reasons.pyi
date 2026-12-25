@@ -811,11 +811,11 @@ class RerunRefusedSourceNotEnded(_RetryAfterTargetStateChange):
 
 @final
 class KeyRunEnding(_RetryAfterTargetStateChange):
-    """`signal_or_start`: the run of the key (`run`) is ending."""
+    """`signal_or_start`: the run of the key (`run_id`) is ending."""
     @property
     def code(self) -> Literal[ReasonCode.KEY_RUN_ENDING]: ...
     @property
-    def run(self) -> WorkflowRunId: ...
+    def run_id(self) -> WorkflowRunId: ...
 
 @final
 class KeyRunEndedInsideWindow(_RetryAfterTargetStateChange):
@@ -858,11 +858,11 @@ class NewSegmentWithOpenSteps(_RetryAfterCallChange):
 
 @final
 class FireTimeTakenByAnotherRun(_RetryAfterCallChange):
-    """`schedules.fire`: another run (`run`) holds this fire time."""
+    """`schedules.fire`: another run (`run_id`) holds this fire time."""
     @property
     def code(self) -> Literal[ReasonCode.FIRE_TIME_TAKEN_BY_ANOTHER_RUN]: ...
     @property
-    def run(self) -> TaskRunId | WorkflowRunId: ...
+    def run_id(self) -> TaskRunId | WorkflowRunId: ...
 
 @final
 class ScheduleOwnedByCode(_RetryAfterCallChange):

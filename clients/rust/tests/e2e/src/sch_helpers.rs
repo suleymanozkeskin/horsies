@@ -80,7 +80,7 @@ pub async fn fires_of(app: &Client, name: &str, allowed: &[FireRefusalCode]) -> 
             ),
             Fire::Fired {
                 fire_time,
-                run,
+                run_id: run,
                 skipped_before,
             } => fired.push(FiredFire {
                 fire_time,
@@ -153,7 +153,7 @@ pub async fn check_catch_up<W>(
     );
     let mut made_at: Vec<Timestamp> = Vec::new();
     for fire in fires_after {
-        let id = match &fire.run {
+        let id = match &fire.run_id {
             horsies::RunId::Workflow(id) => id.clone(),
             horsies::RunId::Task(id) => panic!("{subject}: a fired run of a task schedule: {id}"),
         };

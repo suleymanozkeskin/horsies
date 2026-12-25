@@ -161,12 +161,12 @@ pub fn origin_text(origin: &Origin) -> String {
             "ScheduledFire(schedule={schedule}, fire_time={})",
             fire_time.to_rfc3339()
         ),
-        Origin::SentByRun { run, step } => format!(
+        Origin::SentByRun { run_id: run, step } => format!(
             "SentByRun(run={run}, step={})",
             step.map_or_else(|| "None".to_owned(), |number| format!("Some({number})"))
         ),
         Origin::RerunOf { source } => format!("RerunOf(source={source})"),
-        Origin::EndHookOf { run, step } => format!(
+        Origin::EndHookOf { run_id: run, step } => format!(
             "EndHookOf(run={run}, step={})",
             step.map_or_else(|| "None".to_owned(), |number| format!("Some({number})"))
         ),

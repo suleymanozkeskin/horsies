@@ -126,7 +126,7 @@ async function graphsDescription(app: H.Horsies, prog: Program): Promise<string>
   const descriptions: string[] = [];
 
   for (const item of graphs.value.items) {
-    descriptions.push(await helpers.describeRun(app, prog.reportGraph.ref(item.run as H.WorkflowRunId)));
+    descriptions.push(await helpers.describeRun(app, prog.reportGraph.ref(item.runId as H.WorkflowRunId)));
   }
 
   return descriptions.join("; ").slice(0, 1500);
@@ -184,7 +184,7 @@ async function runQueues(app: H.Horsies, prog: Program, url: string, managed: ha
 
     assert.ok(graphItem !== undefined, JSON.stringify(graphs.value.items));
 
-    const nodes = (await invariants.steps(app, prog.reportGraph.ref(graphItem.run as H.WorkflowRunId))).filter(
+    const nodes = (await invariants.steps(app, prog.reportGraph.ref(graphItem.runId as H.WorkflowRunId))).filter(
       (step) => step.kind === "TASK",
     );
 
@@ -275,7 +275,7 @@ async function runQueues(app: H.Horsies, prog: Program, url: string, managed: ha
   const graphItem = graphs.value.items[0];
 
   assert.ok(graphItem !== undefined, JSON.stringify(graphs.value.items));
-  const child = prog.reportGraph.ref(graphItem.run as H.WorkflowRunId);
+  const child = prog.reportGraph.ref(graphItem.runId as H.WorkflowRunId);
 
   for (const nodeId of ["first", "second"]) {
     const made = await invariants.stepRunId(app, child, nodeId, prog.tasks.report_task);

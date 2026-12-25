@@ -834,7 +834,7 @@ function makeSignalSentOrAwaiting<R>(
   if (replySchema !== undefined) {
     const awaiting: SignalAwaitingReplyInternal<R> = {
       [brand]: "SignalAwaitingReply",
-      run,
+      runId: run,
       delivery,
       ...(delivery === "BUFFERED" && buffered !== null ? { buffered } : {}),
       _signalSeq: signalSeq,
@@ -847,7 +847,7 @@ function makeSignalSentOrAwaiting<R>(
   }
 
   const sent: SignalSentInternal = {
-    run,
+    runId: run,
     delivery,
     ...(delivery === "BUFFERED" && buffered !== null ? { buffered } : {}),
     _signalSeq: signalSeq,
@@ -1553,7 +1553,7 @@ function encodeChangeMember(
       kind: "reply",
       sent: {
         receiver: {
-          workflowRunId: workflowRunIdToUuid(sent.run),
+          workflowRunId: workflowRunIdToUuid(sent.runId),
           retention: encodeCtxLocationRetention(sent._retention),
         },
         dedupDigest: sent._dedupDigest,
@@ -1865,7 +1865,7 @@ function decodeCtxSignalOrStartRefusal(
         retry: "AFTER_TARGET_STATE_CHANGE",
         subject,
         detail: "key run ending",
-        run: makeWorkflowRunIdFromUuid(ref.workflowRunId),
+        runId: makeWorkflowRunIdFromUuid(ref.workflowRunId),
       };
     case "key_run_ended_inside_window": {
       const endedRun = makeWorkflowRunIdFromUuid(ref.workflowRunId);
@@ -2125,7 +2125,7 @@ const changeOfMembers = {
       _waitKind: "CHANGE",
       _changeKind: "REPLY",
       _isWorkflow: true,
-      _runUuid: workflowRunIdToUuid(internal.run),
+      _runUuid: workflowRunIdToUuid(internal.runId),
       _schema: /* SAFETY: schema runtime validator guarantees the value conforms to the declared type. */ internal._replySchema as Schema<unknown> | undefined,
       _declaredErrors: [],
       _isUntyped: internal._replySchema === undefined,

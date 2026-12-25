@@ -232,7 +232,7 @@ async def _line_of_turns(app: horsies.AsyncHorsies) -> list[horsies.TaskRunId | 
     for role in (horsies.LimitPlace.HOLDS_PLACE, horsies.LimitPlace.WAITS_FOR_PLACE):
         found = await app.limits.list_runs(siblings.TURNS_LIMIT_NAME, role=role, page_size=inv.PAGE_SIZE)
         assert isinstance(found, horsies.Found), found
-        line.extend(row.run for row in found.value.items)
+        line.extend(row.run_id for row in found.value.items)
     return line
 
 

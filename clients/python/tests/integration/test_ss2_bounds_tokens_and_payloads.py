@@ -84,7 +84,7 @@ def _four_attempts() -> horsies.Retry:
 
 @isolated_task('ss2_token_isolated_def', retry=_four_attempts(), retention=horsies.Retention.days(1))
 def _isolated_def(attempt: horsies.Attempt, value: int) -> horsies.TaskResult[str, Retried]:
-    _SEEN.append(('isolated_def', attempt.number, attempt.fencing_token, attempt.run.to_text()))
+    _SEEN.append(('isolated_def', attempt.number, attempt.fencing_token, attempt.run_id.to_text()))
     if attempt.number < 4:
         return horsies.Err(Retried(number=attempt.number))
     return horsies.Ok(f'{value}')
@@ -92,7 +92,7 @@ def _isolated_def(attempt: horsies.Attempt, value: int) -> horsies.TaskResult[st
 
 @isolated_task('ss2_token_isolated_async', retry=_four_attempts(), retention=horsies.Retention.days(1))
 async def _isolated_async(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[str, Retried]:
-    _SEEN.append(('isolated_async', attempt.number, attempt.fencing_token, attempt.run.to_text()))
+    _SEEN.append(('isolated_async', attempt.number, attempt.fencing_token, attempt.run_id.to_text()))
     if attempt.number < 4:
         return horsies.Err(Retried(number=attempt.number))
     return horsies.Ok(f'{value}')
@@ -100,7 +100,7 @@ async def _isolated_async(attempt: horsies.AsyncAttempt, value: int) -> horsies.
 
 @thread_task('ss2_token_thread', retry=_four_attempts(), retention=horsies.Retention.days(1))
 def _thread(attempt: horsies.Attempt, value: int) -> horsies.TaskResult[str, Retried]:
-    _SEEN.append(('thread', attempt.number, attempt.fencing_token, attempt.run.to_text()))
+    _SEEN.append(('thread', attempt.number, attempt.fencing_token, attempt.run_id.to_text()))
     if attempt.number < 4:
         return horsies.Err(Retried(number=attempt.number))
     return horsies.Ok(f'{value}')

@@ -83,7 +83,7 @@ impl Task for SendAndRead {
             .await
             .expect("the state read of the step is answered");
         let step = Origin::SentByRun {
-            run: RunId::Task(attempt.run().clone()),
+            run_id: RunId::Task(attempt.run_id().clone()),
             step: None,
         };
         Ok(SentByStep {

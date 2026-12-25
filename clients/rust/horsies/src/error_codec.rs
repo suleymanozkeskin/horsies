@@ -2028,7 +2028,7 @@ mod tests {
 
     fn step_hook(end: StepEnd<u32, Declined, StepEndReason>) -> StepHook {
         StepEndHookInput {
-            run: run_id(),
+            run_id: run_id(),
             step: 4,
             input: OrderInput { order: 2 },
             end,
@@ -2051,7 +2051,7 @@ mod tests {
         let back = step_round_trip(&step_hook(StepEnd::Ended(Ok(8))));
         assert_eq!((back.step, back.input), (4, OrderInput { order: 2 }));
         assert!(matches!(back.end, StepEnd::Ended(Ok(8))));
-        assert_eq!(back.run.to_string(), run_id().to_string());
+        assert_eq!(back.run_id.to_string(), run_id().to_string());
     }
 
     #[test]
@@ -2194,7 +2194,7 @@ mod tests {
         });
         register_error::<Declined>();
         let hook: StepEndHookInput<OrderInput, u32, Declined, NodeEndReason> = StepEndHookInput {
-            run: run_id(),
+            run_id: run_id(),
             step: 1,
             input: OrderInput { order: 1 },
             end: StepEnd::Ended(not_completed(skipped)),
@@ -2293,7 +2293,7 @@ mod tests {
         let back: WideRunHook = serde_json::from_str(&written).expect("reads back");
         assert_eq!(back.end, failed.end);
         let step: WideStepHook = StepEndHookInput {
-            run: run_id(),
+            run_id: run_id(),
             step: 1,
             input: WideInput {
                 amount: u128::MAX,
@@ -2310,7 +2310,7 @@ mod tests {
         assert_eq!(back.input, step.input);
         assert_eq!(back.end, StepEnd::Ended(Ok(u128::MAX)));
         let failed_step: WideStepHook = StepEndHookInput {
-            run: run_id(),
+            run_id: run_id(),
             step: 1,
             input: step.input,
             end: StepEnd::Ended(Err(StepError::Failed(WideDeclined::Wide {

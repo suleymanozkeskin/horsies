@@ -331,7 +331,7 @@ describe("HOK-01 end hooks on every trigger with typed inputs, a failing hook, a
           );
 
           const notStarted = (await feedSince(app, "hok01", feedStart)).flatMap((event) =>
-            event.kind === "END_HOOK_NOT_STARTED_EVENT" ? [[event.run.toText(), event.step, event.code]] : []
+            event.kind === "END_HOOK_NOT_STARTED_EVENT" ? [[event.runId.toText(), event.step, event.code]] : []
           );
 
           // guarantee: E11p
@@ -418,7 +418,7 @@ describe("HOK-01 end hooks on every trigger with typed inputs, a failing hook, a
 
             const attempts = await invariants.attempts(
               app,
-              prog.auditStep.ref(facts.run.run as H.TaskRunId),
+              prog.auditStep.ref(facts.run.runId as H.TaskRunId),
             );
 
             assert.equal(attempts.length, 1, `${orderId}: ${JSON.stringify(attempts)}`);
@@ -446,11 +446,11 @@ describe("HOK-01 end hooks on every trigger with typed inputs, a failing hook, a
 
             await invariants.checkOrigin(app, prog.notifyGraphEnd.ref(graphHookId as H.TaskRunId), {
               kind: "END_HOOK_OF",
-              run: run.id,
+              runId: run.id,
             });
             await invariants.checkOrigin(app, prog.notifyLabel.ref(labelHookId as H.TaskRunId), {
               kind: "END_HOOK_OF",
-              run: run.id,
+              runId: run.id,
               step: labelStep[orderId] ?? -1,
             });
           }
@@ -461,16 +461,16 @@ describe("HOK-01 end hooks on every trigger with typed inputs, a failing hook, a
 
             await invariants.checkOrigin(app, prog.notifyCharge.ref(chargeHookId as H.TaskRunId), {
               kind: "END_HOOK_OF",
-              run: run.id,
+              runId: run.id,
               step: 1,
             });
             await invariants.checkOrigin(app, prog.auditTrail.ref(orderHookId as H.WorkflowRunId), {
               kind: "END_HOOK_OF",
-              run: run.id,
+              runId: run.id,
             });
           }
 
-          await invariants.checkOrigin(app, slow, { kind: "END_HOOK_OF", run: o1.id });
+          await invariants.checkOrigin(app, slow, { kind: "END_HOOK_OF", runId: o1.id });
 
           // o3: its deadline passes at the Release wait; its run end hooks start on DEADLINE_PASSED.
           const startedO3 = await app.start(prog.orderFlow, { orderId: "o3", holdPack: false }, { deadline: H.Duration.seconds(2) });
@@ -496,7 +496,7 @@ describe("HOK-01 end hooks on every trigger with typed inputs, a failing hook, a
             kind: "COMPLETED",
             value: { orderId: "o3" },
           });
-          await invariants.checkOrigin(app, o3Audit, { kind: "END_HOOK_OF", run: o3.id });
+          await invariants.checkOrigin(app, o3Audit, { kind: "END_HOOK_OF", runId: o3.id });
 
           // late_label ends DEADLINE_PASSED while its queue is paused; boom_label raises.
           const pausedLate = await app.queues.pause(LATE_QUEUE.name, { reason: "hok01: hold late_label past its deadline" });
@@ -733,9 +733,9 @@ describe("HOK-01 end hooks on every trigger with typed inputs, a failing hook, a
               assert.ok("run" in facts && facts.run.kind === "RUN", `${orderId}: ${JSON.stringify(facts)}`);
 
               if ("run" in facts && facts.run.kind === "RUN") {
-                await invariants.checkOrigin(app, prog.labelTask.ref(facts.run.run as H.TaskRunId), {
+                await invariants.checkOrigin(app, prog.labelTask.ref(facts.run.runId as H.TaskRunId), {
                   kind: "SENT_BY_RUN",
-                  run: g.id,
+                  runId: g.id,
                   step: facts.number,
                 });
               }
@@ -762,9 +762,9 @@ describe("HOK-01 end hooks on every trigger with typed inputs, a failing hook, a
               assert.ok("run" in facts && facts.run.kind === "RUN", `${orderId}: ${JSON.stringify(facts)}`);
 
               if ("run" in facts && facts.run.kind === "RUN") {
-                await invariants.checkOrigin(app, prog.dispatchTask.ref(facts.run.run as H.TaskRunId), {
+                await invariants.checkOrigin(app, prog.dispatchTask.ref(facts.run.runId as H.TaskRunId), {
                   kind: "SENT_BY_RUN",
-                  run: g.id,
+                  runId: g.id,
                   step: facts.number,
                 });
               }
@@ -785,9 +785,9 @@ describe("HOK-01 end hooks on every trigger with typed inputs, a failing hook, a
             assert.ok("run" in facts && facts.run.kind === "RUN", `${orderId}: ${JSON.stringify(facts)}`);
 
             if ("run" in facts && facts.run.kind === "RUN") {
-              await invariants.checkOrigin(app, prog.chargeTask.ref(facts.run.run as H.TaskRunId), {
+              await invariants.checkOrigin(app, prog.chargeTask.ref(facts.run.runId as H.TaskRunId), {
                 kind: "SENT_BY_RUN",
-                run: o.id,
+                runId: o.id,
                 step: facts.number,
               });
             }

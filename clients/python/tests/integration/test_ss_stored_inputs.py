@@ -176,8 +176,8 @@ async def _open(db_url: str) -> horsies.TestRuntime:
 def _task_ref_of[In, T, E](step: horsies.StepState[T, E], definition: horsies.Task[In, T, E]) -> horsies.TaskRunRef[In, T, E]:
     assert isinstance(step.facts, horsies.StepEnded | horsies.StepOpen), step.facts
     assert isinstance(step.facts.run, horsies.StepHasRun), step.facts
-    assert isinstance(step.facts.run.run, horsies.TaskRunId), step.facts
-    return definition.ref(step.facts.run.run)
+    assert isinstance(step.facts.run.run_id, horsies.TaskRunId), step.facts
+    return definition.ref(step.facts.run.run_id)
 
 
 async def _stored_input_text(runtime: horsies.TestRuntime, ref: horsies.AnyRunRef) -> JsonValue:
@@ -300,13 +300,13 @@ async def test_a_root_node_a_child_graph_and_a_node_of_that_child_each_store_the
         root = await node_of(runtime, run, 'root', _const)
         child_step = await node_of(runtime, run, 'child', _child_with_nodes)
         assert isinstance(child_step.facts, horsies.StepEnded) and isinstance(child_step.facts.run, horsies.StepHasRun)
-        assert isinstance(child_step.facts.run.run, horsies.WorkflowRunId)
-        child_ref = _child_with_nodes.ref(child_step.facts.run.run)
+        assert isinstance(child_step.facts.run.run_id, horsies.WorkflowRunId)
+        child_ref = _child_with_nodes.ref(child_step.facts.run.run_id)
         child_node = await node_of(runtime, child_ref, 'echo', _plan)
         root_input = await runtime.app.input(_task_ref_of(root, _const))
         child_input = await runtime.app.input(child_ref)
         node_input = await runtime.app.input(_task_ref_of(child_node, _plan))
-        raw_child_input = await _stored_input_text(runtime, horsies.GraphRunRef.of_id(child_step.facts.run.run))
+        raw_child_input = await _stored_input_text(runtime, horsies.GraphRunRef.of_id(child_step.facts.run.run_id))
     expected = Plan(title='release', steps=[3, 2, 3], meta={'n': 3, 'k': 5})
     assert root_input == horsies.Found(Num(n=10))
     assert child_input == horsies.Found(expected)

@@ -59,7 +59,7 @@ class AsyncAttempt:
     def app(self) -> AsyncNoWaitApp:
         """The calls that a task body may make (no waits)."""
     @property
-    def run(self) -> TaskRunId: ...
+    def run_id(self) -> TaskRunId: ...
     @property
     def number(self) -> int:
         """The 1-based attempt number (1 to 32,767)."""
@@ -675,7 +675,7 @@ class StepEndHookInput[In, T, E]:
         `StepEndHookInput[Order, int, Never].for_check(input=order, end=Completed(2))`: step 1 of a run with an id of zeros.
         A sample is no input of a call."""
     @property
-    def run(self) -> WorkflowRunId: ...
+    def run_id(self) -> WorkflowRunId: ...
     @property
     def step(self) -> int: ...
     @property

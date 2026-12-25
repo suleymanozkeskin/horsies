@@ -227,7 +227,7 @@ pub enum SignalDelivery {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct Signaled<R> {
-    pub run: WorkflowRunId,
+    pub run_id: WorkflowRunId,
     pub delivery: SignalDelivery,
     pub buffered: Option<u32>,
     pub(crate) sent: horsies_core::operations::reads::SentSignalRef,
@@ -246,7 +246,7 @@ impl<R> Signaled<R> {
         receiver_retention: horsies_core::operations::wire::families::sends::values::LocationRetentionWire,
     ) -> Signaled<R> {
         Signaled {
-            run: WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(
+            run_id: WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(
                 sent.receiver.workflow_run_id,
             )),
             delivery,
@@ -265,7 +265,7 @@ impl<R> Signaled<R> {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct MaybeSignaled<R, M = LostReply> {
-    pub run: WorkflowRunId,
+    pub run_id: WorkflowRunId,
     pub reason: M,
     pub(crate) reply: PhantomData<fn() -> R>,
 }

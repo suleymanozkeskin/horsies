@@ -710,7 +710,7 @@ pub(crate) fn signal<R>(
                 let ids = unknowable_runs(&unknowable, pre_assigned);
                 match ids.first() {
                     Some(RunId::Workflow(run)) => SignalOutcome::MaybeSignaled(MaybeSignaled {
-                        run: run.clone(),
+                        run_id: run.clone(),
                         reason: unknowable,
                         reply: std::marker::PhantomData,
                     }),

@@ -204,7 +204,7 @@ async fn check_completed_dispatch(
         app,
         order,
         &Origin::SentByRun {
-            run: RunId::Workflow(root.id().clone()),
+            run_id: RunId::Workflow(root.id().clone()),
             step: Some(node_number),
         },
     )

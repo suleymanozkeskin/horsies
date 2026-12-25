@@ -67,7 +67,7 @@ describe("the calls of an inline step on its app", () => {
       return ok({
         run: sent.run.id.toText(),
         state: state.kind,
-        originIsTheStep: origin.kind === "SENT_BY_RUN" && origin.run.toText() === attempt.run.toText(),
+        originIsTheStep: origin.kind === "SENT_BY_RUN" && origin.runId.toText() === attempt.runId.toText(),
       });
     });
 

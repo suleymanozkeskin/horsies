@@ -236,7 +236,7 @@ impl Attempt {
     pub fn app(&self) -> &NoWaitApp {
         &self.app
     }
-    pub fn run(&self) -> &TaskRunId {
+    pub fn run_id(&self) -> &TaskRunId {
         unimplemented!("API design crate")
     }
     /// 1-based attempt number.
@@ -1517,7 +1517,7 @@ pub enum StepEnd<T, E, N> {
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct StepEndHookInput<In, T, E, N = StepEndReason> {
-    pub run: WorkflowRunId,
+    pub run_id: WorkflowRunId,
     pub step: u32,
     pub input: In,
     pub end: StepEnd<T, E, N>,

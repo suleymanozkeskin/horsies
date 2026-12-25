@@ -167,7 +167,7 @@ export function parseOriginJson(jsonText: string): Origin {
           throw new HorsiesDefect("wire.origin", `core fact broken: the field run_kind of the origin ${kind} is ${JSON.stringify(runKind)}, which is neither TASK nor WORKFLOW`);
       }
 
-      return step === undefined ? { kind: "SENT_BY_RUN", run } : { kind: "SENT_BY_RUN", run, step };
+      return step === undefined ? { kind: "SENT_BY_RUN", runId: run } : { kind: "SENT_BY_RUN", runId: run, step };
     }
 
     case "RERUN_OF": {
@@ -193,7 +193,7 @@ export function parseOriginJson(jsonText: string): Origin {
       const run = makeWorkflowRunIdFromWire(originText(obj, "run_id", kind));
       const step = originStep(obj, kind);
 
-      return step === undefined ? { kind: "END_HOOK_OF", run } : { kind: "END_HOOK_OF", run, step };
+      return step === undefined ? { kind: "END_HOOK_OF", runId: run } : { kind: "END_HOOK_OF", runId: run, step };
     }
 
     default:
@@ -230,8 +230,8 @@ export function convertOpsOrigin(origin: ReadTaskStateAnsRunOrigin | ReadWorkflo
           : makeWorkflowRunIdFromUuid(origin.run.id);
 
       return origin.step !== null
-        ? { kind: "SENT_BY_RUN", run, step: origin.step }
-        : { kind: "SENT_BY_RUN", run };
+        ? { kind: "SENT_BY_RUN", runId: run, step: origin.step }
+        : { kind: "SENT_BY_RUN", runId: run };
     }
 
     case "rerun_of": {
@@ -247,8 +247,8 @@ export function convertOpsOrigin(origin: ReadTaskStateAnsRunOrigin | ReadWorkflo
       const run = makeWorkflowRunIdFromUuid(origin.run);
 
       return origin.step !== null
-        ? { kind: "END_HOOK_OF", run, step: origin.step }
-        : { kind: "END_HOOK_OF", run };
+        ? { kind: "END_HOOK_OF", runId: run, step: origin.step }
+        : { kind: "END_HOOK_OF", runId: run };
     }
   }
 }
@@ -434,8 +434,8 @@ function convertOriginNotice(origin: OriginNotice): Origin {
       const run = convertRunRefNotice(origin.run);
 
       return origin.step.tag === "Present"
-        ? { kind: "SENT_BY_RUN", run, step: origin.step.value }
-        : { kind: "SENT_BY_RUN", run };
+        ? { kind: "SENT_BY_RUN", runId: run, step: origin.step.value }
+        : { kind: "SENT_BY_RUN", runId: run };
     }
 
     case "RerunOf":
@@ -447,8 +447,8 @@ function convertOriginNotice(origin: OriginNotice): Origin {
       const run = makeWorkflowRunIdFromUuid(origin.run);
 
       return origin.step.tag === "Present"
-        ? { kind: "END_HOOK_OF", run, step: origin.step.value }
-        : { kind: "END_HOOK_OF", run };
+        ? { kind: "END_HOOK_OF", runId: run, step: origin.step.value }
+        : { kind: "END_HOOK_OF", runId: run };
     }
   }
 }
@@ -629,20 +629,20 @@ export function convertTaskRunNotice(notice: TaskRunNotice): FeedEvent {
     case "Sent":
       return {
         kind: "TASK_RUN_SENT_EVENT",
-        run,
+        runId: run,
         taskName: notice.taskName,
         origin: convertOriginNotice(notice.origin),
       };
     case "Ended":
       return {
         kind: "TASK_RUN_ENDED_EVENT",
-        run,
+        runId: run,
         ended: convertTaskEndFacts(notice.end, notice.cause),
       };
     case "AttemptSuperseded":
       return {
         kind: "ATTEMPT_SUPERSEDED_EVENT",
-        run,
+        runId: run,
         attempt: notice.attempt,
         code: convertFailureNotice(notice.code),
       };
@@ -656,7 +656,7 @@ export function convertWorkflowRunNotice(notice: WorkflowRunNotice): WorkflowRun
     case "Started":
       return {
         kind: "WORKFLOW_RUN_STARTED_EVENT",
-        run,
+        runId: run,
         workflowName: notice.workflowName,
         workflowVersion: notice.workflowVersion,
         origin: convertOriginNotice(notice.origin),
@@ -664,33 +664,33 @@ export function convertWorkflowRunNotice(notice: WorkflowRunNotice): WorkflowRun
     case "Ended":
       return {
         kind: "WORKFLOW_RUN_ENDED_EVENT",
-        run,
+        runId: run,
         ended: convertWorkflowEndFacts(notice.end, notice.cause),
       };
     case "SignalAccepted":
       return {
         kind: "SIGNAL_ACCEPTED_EVENT",
-        run,
+        runId: run,
         signal: notice.signal,
         delivery: notice.delivery,
       };
     case "SignalConsumed":
       return {
         kind: "SIGNAL_CONSUMED_EVENT",
-        run,
+        runId: run,
         signal: notice.signal,
         step: notice.step,
       };
     case "SignalNotConsumedAtEnd":
       return {
         kind: "SIGNAL_NOT_CONSUMED_AT_END_EVENT",
-        run,
+        runId: run,
         signal: notice.signal,
       };
     case "WakeUpEnded":
       return {
         kind: "WAKE_UP_ENDED_EVENT",
-        run,
+        runId: run,
         beganAt: nanosToInstant(notice.beganAt),
         endedAt: nanosToInstant(notice.endedAt),
         stepsRecorded: notice.stepsRecorded,
@@ -703,14 +703,14 @@ export function convertWorkflowRunNotice(notice: WorkflowRunNotice): WorkflowRun
     case "StateChanged":
       return {
         kind: "WORKFLOW_RUN_STATE_CHANGED_EVENT",
-        run,
+        runId: run,
         state: notice.state,
         cause: notice.cause,
       };
     case "Quarantined":
       return {
         kind: "WORKFLOW_RUN_QUARANTINED_EVENT",
-        run,
+        runId: run,
         quarantineId: makeQuarantineIdFromParts(notice.quarantineSeq, notice.run),
         reason: notice.reason,
         since: nanosToInstant(notice.since),
@@ -720,7 +720,7 @@ export function convertWorkflowRunNotice(notice: WorkflowRunNotice): WorkflowRun
 
       return {
         kind: "COMMAND_APPLIED_EVENT",
-        run,
+        runId: run,
         command: notice.action,
         ...(notice.reason.tag === "Present" ? { reason: notice.reason.value } : {}),
         ...(issuedBy !== undefined ? { issuedBy } : {}),
@@ -730,14 +730,14 @@ export function convertWorkflowRunNotice(notice: WorkflowRunNotice): WorkflowRun
     case "EndRequested":
       return {
         kind: "END_REQUESTED_EVENT",
-        run,
+        runId: run,
         windowEndsAt: nanosToInstant(notice.windowEndsAt),
         reason: endRequestReasonOf(notice.reason),
       };
     case "EndHookNotStarted":
       return {
         kind: "END_HOOK_NOT_STARTED_EVENT",
-        run,
+        runId: run,
         ...(notice.step.tag === "Present" ? { step: notice.step.value } : {}),
         hook: notice.hook,
         code: notice.cause,
@@ -745,7 +745,7 @@ export function convertWorkflowRunNotice(notice: WorkflowRunNotice): WorkflowRun
     case "StepRecorded":
       return {
         kind: "STEP_RECORDED_EVENT",
-        run,
+        runId: run,
         step: notice.step,
         stepKind: convertStepKindNotice(notice.kind),
         state: notice.state,
@@ -753,26 +753,26 @@ export function convertWorkflowRunNotice(notice: WorkflowRunNotice): WorkflowRun
     case "ChildStepReleased":
       return {
         kind: "CHILD_STEP_RELEASED_EVENT",
-        run,
+        runId: run,
         step: notice.step,
         child: makeWorkflowRunIdFromUuid(notice.child),
       };
     case "DuplicateInboxItemDropped":
       return {
         kind: "DUPLICATE_INBOX_ITEM_DROPPED_EVENT",
-        run,
+        runId: run,
         itemKind: notice.itemKind,
       };
     case "VersionMoved":
       return {
         kind: "VERSION_MOVED_EVENT",
-        run,
+        runId: run,
         version: notice.version,
       };
     case "VersionMoveRefused":
       return {
         kind: "VERSION_MOVE_REFUSED_EVENT",
-        run,
+        runId: run,
         version: notice.version,
         detail: notice.detail,
       };

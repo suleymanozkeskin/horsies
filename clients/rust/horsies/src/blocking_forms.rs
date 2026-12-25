@@ -1554,8 +1554,8 @@ impl Attempt {
     pub fn app(&self) -> &NoWaitApp {
         &self.app
     }
-    pub fn run(&self) -> &TaskRunId {
-        self.inner.run()
+    pub fn run_id(&self) -> &TaskRunId {
+        self.inner.run_id()
     }
     /// 1-based attempt number.
     pub fn number(&self) -> u32 {

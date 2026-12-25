@@ -71,7 +71,7 @@ async function taskRefs(
       continue;
     }
 
-    const made = step.run.run;
+    const made = step.run.runId;
 
     if (made.kind === "TASK_RUN_ID") {
       refs.set(String(step.number - 1), H.TaskRunRef.ofId(made));
@@ -182,10 +182,10 @@ async function checkLoadEnd(
       continue;
     }
 
-    assert.equal(step.run.run.kind, "TASK_RUN_ID", JSON.stringify(step.run.run));
+    assert.equal(step.run.runId.kind, "TASK_RUN_ID", JSON.stringify(step.run.runId));
 
-    if (step.run.run.kind === "TASK_RUN_ID") {
-      memberRuns.push(step.run.run);
+    if (step.run.runId.kind === "TASK_RUN_ID") {
+      memberRuns.push(step.run.runId);
     }
   }
 

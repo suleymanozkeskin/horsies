@@ -36,7 +36,7 @@ pub struct FenceRun {
 
 fn fence_from_async(attempt: &Attempt) -> Fence {
     Fence {
-        task_id: attempt.run().to_string(),
+        task_id: attempt.run_id().to_string(),
         value: attempt.fencing_token(),
         attempt: attempt.number(),
     }
@@ -44,7 +44,7 @@ fn fence_from_async(attempt: &Attempt) -> Fence {
 
 fn fence_from_blocking(attempt: &blocking::Attempt) -> Fence {
     Fence {
-        task_id: attempt.run().to_string(),
+        task_id: attempt.run_id().to_string(),
         value: attempt.fencing_token(),
         attempt: attempt.number(),
     }

@@ -147,7 +147,7 @@ function endedTaskRun(
     throw new Error(`${subject}: ${JSON.stringify(facts)}`);
   }
 
-  return { run: task.ref(facts.run.run as never), number: facts.number };
+  return { run: task.ref(facts.run.runId as never), number: facts.number };
 }
 
 describe("CMP-08 release train joins skips and nested failures through a worker kill", () => {
@@ -312,7 +312,7 @@ describe("CMP-08 release train joins skips and nested failures through a worker 
           assert.equal(textOf(innerEnd), "FAILED EndJoinNotMet", JSON.stringify(innerEnd));
           await invariants.checkOrigin(app, inner as invariants.AnyWorkflowRunRef, {
             kind: "SENT_BY_RUN",
-            run: deep.id,
+            runId: deep.id,
             step: 1,
           });
 
@@ -404,7 +404,7 @@ describe("CMP-08 release train joins skips and nested failures through a worker 
               `${spec.childName} ${spec.nodeId}`,
             );
 
-            recordTask(spec.key, made.run, { kind: "SENT_BY_RUN", run: graph.id, step: made.number });
+            recordTask(spec.key, made.run, { kind: "SENT_BY_RUN", runId: graph.id, step: made.number });
           }
 
           const buildC = childOf(children, "build_c");
@@ -419,7 +419,7 @@ describe("CMP-08 release train joins skips and nested failures through a worker 
 
           recordTask(K("break", "c"), breakRun, {
             kind: "SENT_BY_RUN",
-            run: buildC.id,
+            runId: buildC.id,
             step: breakMade.number,
           });
 
@@ -431,7 +431,7 @@ describe("CMP-08 release train joins skips and nested failures through a worker 
 
           recordTask(K("inner_break", "deep-inner"), innerStepMade.run, {
             kind: "SENT_BY_RUN",
-            run: inner.id,
+            runId: inner.id,
             step: innerStepMade.number,
           });
 
@@ -446,7 +446,7 @@ describe("CMP-08 release train joins skips and nested failures through a worker 
               spec.nodeId,
             );
 
-            recordTask(spec.key, made.run, { kind: "SENT_BY_RUN", run: root.id, step: made.number });
+            recordTask(spec.key, made.run, { kind: "SENT_BY_RUN", runId: root.id, step: made.number });
           }
 
           const lintMade = endedTaskRun(
@@ -475,7 +475,7 @@ describe("CMP-08 release train joins skips and nested failures through a worker 
 
           await invariants.checkOrigin(app, lintRun, {
             kind: "SENT_BY_RUN",
-            run: root.id,
+            runId: root.id,
             step: lintMade.number,
           });
           const testX = childOf(children, "test_x");
@@ -487,7 +487,7 @@ describe("CMP-08 release train joins skips and nested failures through a worker 
 
           recordTask(K("test", "x"), xStep as invariants.AnyTaskRunRef, {
             kind: "SENT_BY_RUN",
-            run: testX.id,
+            runId: testX.id,
             step: endedTaskRun(
               await readStep(app, testX, 1, prog.testGatedStep),
               prog.testGatedStep,
@@ -501,7 +501,7 @@ describe("CMP-08 release train joins skips and nested failures through a worker 
 
           recordTask(K("test", "y"), yStep as invariants.AnyTaskRunRef, {
             kind: "SENT_BY_RUN",
-            run: testY.id,
+            runId: testY.id,
             step: endedTaskRun(
               await readStep(app, testY, 1, prog.testOkStep),
               prog.testOkStep,
@@ -567,7 +567,7 @@ describe("CMP-08 release train joins skips and nested failures through a worker 
 
             await invariants.checkOrigin(app, child, {
               kind: "SENT_BY_RUN",
-              run: root.id,
+              runId: root.id,
               step: step.value.facts.number,
             });
           }

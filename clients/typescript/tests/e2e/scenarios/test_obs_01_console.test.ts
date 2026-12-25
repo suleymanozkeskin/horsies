@@ -362,8 +362,8 @@ function oneStartAndOneEndPerRun(events: readonly H.EventAtPosition<H.FeedEvent>
   const ends = new Map<string, number>();
 
   for (const [index, item] of events.entries()) {
-    const event = item.event as { readonly kind: string; readonly run?: { toText(): string } };
-    const run = event.run;
+    const event = item.event as { readonly kind: string; readonly runId?: { toText(): string } };
+    const run = event.runId;
 
     if (event.kind === "TASK_RUN_SENT_EVENT" || event.kind === "WORKFLOW_RUN_STARTED_EVENT") {
       assert.ok(run !== undefined, `start event without run: ${JSON.stringify(event)}`);
@@ -403,14 +403,14 @@ function checkEventTimes(events: readonly H.EventAtPosition<H.FeedEvent>[], earl
     assert.ok(microsOf(earliest) <= microsOf(item.at) && microsOf(item.at) <= microsOf(latest), `${event.kind} at ${item.at.toJSON()}, outside ${earliest.toJSON()} to ${latest.toJSON()}`);
 
     if (event.kind === "TASK_RUN_SENT_EVENT" || event.kind === "WORKFLOW_RUN_STARTED_EVENT") {
-      started.set(event.run.toText(), item.at);
+      started.set(event.runId.toText(), item.at);
     }
 
     if (event.kind === "TASK_RUN_ENDED_EVENT" || event.kind === "WORKFLOW_RUN_ENDED_EVENT") {
-      const startedAt = helpersH.must(started.get(event.run.toText()), `no start of ${event.run.toText()}`);
+      const startedAt = helpersH.must(started.get(event.runId.toText()), `no start of ${event.runId.toText()}`);
 
       // guarantee: O1
-      assert.ok(microsOf(startedAt) <= microsOf(item.at), `${event.run.toText()} ended at ${item.at.toJSON()}, before its start at ${startedAt.toJSON()}`);
+      assert.ok(microsOf(startedAt) <= microsOf(item.at), `${event.runId.toText()} ended at ${item.at.toJSON()}, before its start at ${startedAt.toJSON()}`);
     }
   }
 }
@@ -425,8 +425,8 @@ function eventsPerRun<K extends "SIGNAL_ACCEPTED_EVENT" | "SIGNAL_CONSUMED_EVENT
   for (const item of events) {
     const event = item.event;
 
-    if (event.kind === kind && "run" in event) {
-      counted.set(event.run.toText(), (counted.get(event.run.toText()) ?? 0) + 1);
+    if (event.kind === kind && "runId" in event) {
+      counted.set(event.runId.toText(), (counted.get(event.runId.toText()) ?? 0) + 1);
     }
   }
 
@@ -443,7 +443,7 @@ function uuidOfRun(text: string): string {
 
 /** The task runs of the sent events, in feed order. */
 function sentRuns(events: readonly H.EventAtPosition<H.FeedEvent>[]): string[] {
-  return events.flatMap((item) => (item.event.kind === "TASK_RUN_SENT_EVENT" ? [item.event.run.toText()] : []));
+  return events.flatMap((item) => (item.event.kind === "TASK_RUN_SENT_EVENT" ? [item.event.runId.toText()] : []));
 }
 
 /** Read window by window after `after` until a window holds the sent event of `run`. Gives the events up to that event,
@@ -474,7 +474,7 @@ async function readToSentEvent(
     for (const item of window.events) {
       seen.push(item);
 
-      if (item.event.kind === "TASK_RUN_SENT_EVENT" && invariants.isSameId(item.event.run, run)) {
+      if (item.event.kind === "TASK_RUN_SENT_EVENT" && invariants.isSameId(item.event.runId, run)) {
         return { seen, position: item.position };
       }
     }
@@ -573,7 +573,7 @@ test("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filters_and_
       const packIds = new Set([...packs.values()].map((run) => run.id.toText()));
 
       for (const listedLive of livePacks) {
-        const live = new Set(listedLive.map((row) => row.run.toText()));
+        const live = new Set(listedLive.map((row) => row.runId.toText()));
         const gated = ["o2:d", "o2:e"].map((key) => helpersH.must(packs.get(key), `missing pack ${key}`).id.toText());
 
         // guarantee: E01p
@@ -636,7 +636,7 @@ test("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filters_and_
       const priceRun = helpersH.must(await invariants.stepRunId(app, root, "price", prog.priceBatch), "the price node made no run");
 
       const superseded = whole.flatMap((item) =>
-        item.event.kind === "ATTEMPT_SUPERSEDED_EVENT" ? [[item.event.run.toText(), item.event.attempt]] : []
+        item.event.kind === "ATTEMPT_SUPERSEDED_EVENT" ? [[item.event.runId.toText(), item.event.attempt]] : []
       );
 
       // The price body fails its first attempt by construction and succeeds on the second.
@@ -685,10 +685,10 @@ test("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filters_and_
       const feedEvents = new Map<string, number>();
 
       for (const item of whole) {
-        const event = item.event as { readonly kind: H.FeedEvent["kind"]; readonly run?: { toText(): string } };
+        const event = item.event as { readonly kind: H.FeedEvent["kind"]; readonly runId?: { toText(): string } };
 
-        if (event.run !== undefined) {
-          const key = `${eventTypeName(event.kind)}\u0000${event.run.toText()}`;
+        if (event.runId !== undefined) {
+          const key = `${eventTypeName(event.kind)}\u0000${event.runId.toText()}`;
 
           feedEvents.set(key, (feedEvents.get(key) ?? 0) + 1);
         }
@@ -776,13 +776,13 @@ test("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filters_and_
       const damaged = helpersH.must(packs.get("o3:g"), "missing damaged pack o3:g");
 
       const endedTaskRuns = new Set(
-        whole.flatMap((item) => (item.event.kind === "TASK_RUN_ENDED_EVENT" ? [item.event.run.toText()] : [])),
+        whole.flatMap((item) => (item.event.kind === "TASK_RUN_ENDED_EVENT" ? [item.event.runId.toText()] : [])),
       );
 
       for (const workflowRun of [root, ...orders.values(), ...packGraphs.values()]) {
         const recorded = new Set(
           whole.flatMap((item) =>
-            item.event.kind === "STEP_RECORDED_EVENT" && invariants.isSameId(item.event.run, workflowRun.id) &&
+            item.event.kind === "STEP_RECORDED_EVENT" && invariants.isSameId(item.event.runId, workflowRun.id) &&
               invariants.GRAPH_STEP_END_STATES.has(item.event.state)
               ? [item.event.step]
               : []
@@ -795,7 +795,7 @@ test("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filters_and_
         // The end of a task step that made a task run is the end of that run. Each other step has its step event.
         const taskRuns = new Map(steps.flatMap((step) =>
           step.kind === "TASK" && step.state === "ENDED" && step.run.kind === "RUN"
-            ? [[step.number, step.run.run.toText()] as const]
+            ? [[step.number, step.run.runId.toText()] as const]
             : []
         ));
 
@@ -841,7 +841,7 @@ test("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filters_and_
           throw new Error(JSON.stringify(row));
         }
 
-        return row.run;
+        return row.runId;
       };
 
       const taskIdOf = (row: H.RunSummary): H.TaskRunId => {
@@ -851,7 +851,7 @@ test("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filters_and_
           throw new Error(JSON.stringify(row));
         }
 
-        return row.run;
+        return row.runId;
       };
 
       const every = await listed(H.RunFilter.endedWorkflowRuns({ children: "INCLUDED" }), 2);
@@ -859,7 +859,7 @@ test("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filters_and_
       assert.equal(every.length, workflowIds.length, JSON.stringify(every));
       assert.ok(
         helpersH.sameIdSet(every.map(workflowIdOf), workflowIds),
-        JSON.stringify(every.map((row) => row.run.toText())),
+        JSON.stringify(every.map((row) => row.runId.toText())),
       );
 
       const byEnd = new Map<H.RunEndKind, H.WorkflowRunId[]>([
@@ -1123,14 +1123,14 @@ test("obs_01_the_feed_holds_a_refused_version_move", async () => {
       assert.deepEqual(end, { kind: "COMPLETED", value: { label: "m1" } }, JSON.stringify(end));
 
       const fed = await feedSince(app, "refused_move", feedStart);
-      const applied = fed.flatMap((event) => (event.kind === "COMMAND_APPLIED_EVENT" ? [event.run.toText()] : []));
+      const applied = fed.flatMap((event) => (event.kind === "COMMAND_APPLIED_EVENT" ? [event.runId.toText()] : []));
 
       // The move is a command that changes no state: it has its own event.
       // guarantee: E11p
       assert.deepEqual(applied, [run.id.toText()], `feed applied commands: ${JSON.stringify(applied)}`);
 
       const refused = fed.flatMap((event) =>
-        event.kind === "VERSION_MOVE_REFUSED_EVENT" ? [[event.run.toText(), event.version]] : []
+        event.kind === "VERSION_MOVE_REFUSED_EVENT" ? [[event.runId.toText(), event.version]] : []
       );
 
       // guarantee: E11p
@@ -1167,7 +1167,7 @@ test("obs_01_the_feed_holds_the_end_of_a_skipped_task_node", async () => {
       const fed = await feedSince(app, "skipped_node", feedStart);
 
       const recorded = fed.flatMap((event) =>
-        event.kind === "STEP_RECORDED_EVENT" && invariants.isSameId(event.run, run.id)
+        event.kind === "STEP_RECORDED_EVENT" && invariants.isSameId(event.runId, run.id)
           ? [[event.step, event.state]]
           : []
       );

@@ -219,7 +219,7 @@ def program(mode: Mode) -> Program:
         attempt: horsies.AsyncAttempt, value: horsies.StepEndHookInput[ShipIn, Labelled, LabelRefused]
     ) -> horsies.TaskResult[HookDone]:
         await ledger.record_start_async('label_hook', value.input.order_id, facts_of(attempt))
-        key = f'{value.run.to_text()}|{value.step}|{value.input.order_id}|{value.end_kind.value}|{outcome_tag(value.end)}'
+        key = f'{value.run_id.to_text()}|{value.step}|{value.input.order_id}|{value.end_kind.value}|{outcome_tag(value.end)}'
         await ledger.apply_effect_async('label_hook', key, facts_of(attempt))
         raise RuntimeError('the label hook always fails')
 
@@ -228,7 +228,7 @@ def program(mode: Mode) -> Program:
         attempt: horsies.AsyncAttempt, value: horsies.StepEndHookInput[ChargeIn, Charged, Never]
     ) -> horsies.TaskResult[HookDone]:
         await ledger.record_start_async('charge_hook', value.input.order_id, facts_of(attempt))
-        key = f'{value.run.to_text()}|{value.step}|{value.input.order_id}|{value.end_kind.value}|{outcome_tag(value.end)}'
+        key = f'{value.run_id.to_text()}|{value.step}|{value.input.order_id}|{value.end_kind.value}|{outcome_tag(value.end)}'
         await ledger.apply_effect_async('charge_hook', key, facts_of(attempt))
         return horsies.Ok(HookDone(hook='charge'))
 

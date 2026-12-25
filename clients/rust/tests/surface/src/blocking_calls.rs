@@ -232,7 +232,7 @@ pub fn blocking_attempt(
     let read: Result<Option<u8>, ValueReadError<InfrastructureRefusal>> =
         attempt.read_published(PROGRESS);
     let _ = (
-        attempt.run(),
+        attempt.run_id(),
         attempt.number(),
         attempt.worker(),
         attempt.origin(),

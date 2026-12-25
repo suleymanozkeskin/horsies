@@ -158,7 +158,7 @@ pub async fn read_schedule_audit(
         .map(|fire| match fire {
             Fire::Fired {
                 fire_time,
-                run,
+                run_id: run,
                 skipped_before,
             } => FireOutcomeView::Started {
                 fire_time,

@@ -305,7 +305,7 @@ async fn scenario(mode: Mode) {
     check_node_skipped(&app, &retry_run, "after", program::ok_definition()).await;
     let flaky_run = match &flaky_state.facts {
         StepFacts::Ended(ended) => match &ended.run {
-            StepRun::StepHasRun(made) => made.run.clone(),
+            StepRun::StepHasRun(made) => made.run_id.clone(),
             other => panic!("flaky run: {other:?}"),
         },
         other => panic!("flaky facts: {other}"),

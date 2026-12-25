@@ -127,12 +127,12 @@ async def test_sig_05_end_requests_reach_durable_parents_with_every_kind_of_open
                 assert ledger_end is not None and ledger_end <= flush_effect_at, (ledger_end, flush_effect_at)
                 assert isinstance(flush_step.value.facts, (horsies.StepEnded, horsies.StepOpen)), flush_step.value.facts
                 assert isinstance(flush_step.value.facts.run, horsies.StepHasRun), flush_step.value.facts
-                flush_run_id = flush_step.value.facts.run.run
+                flush_run_id = flush_step.value.facts.run.run_id
                 assert isinstance(flush_run_id, horsies.TaskRunId), flush_run_id
                 flush_run = prog.flush.ref(flush_run_id)
                 flush_run_seen = True
                 task_runs[('flush', 'JA')] = flush_run
-                task_origins[('flush', 'JA')] = horsies.SentByRun(run=root.id, step=flush_steps[0].number)
+                task_origins[('flush', 'JA')] = horsies.SentByRun(run_id=root.id, step=flush_steps[0].number)
             for role in ('cancel', 'waited'):
                 child = kids[job][role]
                 await inv.check_workflow_not_completed(
@@ -147,11 +147,11 @@ async def test_sig_05_end_requests_reach_durable_parents_with_every_kind_of_open
                     job, role, child_step,
                 )
                 if isinstance(child_step.value.facts.run, horsies.StepHasRun):
-                    child_run_id = child_step.value.facts.run.run
+                    child_run_id = child_step.value.facts.run.run_id
                     assert isinstance(child_run_id, horsies.TaskRunId), child_run_id
                     task_runs[('child', child_label(job, role))] = prog.child_step.ref(child_run_id)
                     task_origins[('child', child_label(job, role))] = horsies.SentByRun(
-                        run=child.id, step=child_step.value.facts.number
+                        run_id=child.id, step=child_step.value.facts.number
                     )
             keep = kids[job]['keep']
             done = await app.wait(keep, max_wait=timedelta(0))
@@ -163,17 +163,17 @@ async def test_sig_05_end_requests_reach_durable_parents_with_every_kind_of_open
             )
             assert isinstance(keep_step, horsies.Found) and isinstance(keep_step.value.facts, horsies.StepEnded), keep_step
             assert isinstance(keep_step.value.facts.run, horsies.StepHasRun), keep_step.value.facts
-            keep_run_id = keep_step.value.facts.run.run
+            keep_run_id = keep_step.value.facts.run.run_id
             assert isinstance(keep_run_id, horsies.TaskRunId), keep_run_id
             task_runs[('child', child_label(job, 'keep'))] = prog.child_step.ref(keep_run_id)
             task_origins[('child', child_label(job, 'keep'))] = horsies.SentByRun(
-                run=keep.id, step=keep_step.value.facts.number
+                run_id=keep.id, step=keep_step.value.facts.number
             )
             step = await app.step(root, CHILD_STEP_NUMBER['keep'], prog.child_definition(JOBS[job].child_form))
             assert isinstance(step, horsies.Found) and isinstance(step.value.facts, horsies.StepReleased), step
             assert step.value.facts.child == keep.id, f'{job}: released {step.value.facts.child}'
             for role, child in kids[job].items():
-                await inv.check_origin(app, child, horsies.SentByRun(run=root.id, step=CHILD_STEP_NUMBER[role]))
+                await inv.check_origin(app, child, horsies.SentByRun(run_id=root.id, step=CHILD_STEP_NUMBER[role]))
             await inv.check_origin(app, root, horsies.SentByCaller())
         assert flush_run_seen and flush_run is not None
         for key, run in task_runs.items():

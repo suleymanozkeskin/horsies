@@ -581,12 +581,12 @@ pub enum Origin {
     },
     /// A run's code sent or started it: a workflow run (`step`: the step that made it, when it is a step), or a task
     /// run whose attempt sent or started it through `attempt.app()` (`step` is `None`).
-    SentByRun { run: RunId, step: Option<u32> },
+    SentByRun { run_id: RunId, step: Option<u32> },
     /// A rerun of `source`.
     RerunOf { source: RunId },
-    /// An end hook of `run` (`step`: the step whose end started it; `None`: the run's end).
+    /// An end hook of the run `run_id` (`step`: the step whose end started it; `None`: the run's end).
     EndHookOf {
-        run: WorkflowRunId,
+        run_id: WorkflowRunId,
         step: Option<u32>,
     },
 }
@@ -1168,7 +1168,7 @@ pub enum OpenStepRun {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct StepHasRun {
-    pub run: RunId,
+    pub run_id: RunId,
 }
 
 /// A step that never ran: it has no run and no end. Its state is `StepStateCode::Skipped` (the variant
@@ -1225,11 +1225,11 @@ pub enum RunSummary {
 }
 
 impl RunSummary {
-    /// The run of the row, of either kind.
-    pub fn run(&self) -> RunId {
+    /// The id of the run of the row, of either kind.
+    pub fn run_id(&self) -> RunId {
         match self {
-            Self::Task(row) => RunId::Task(row.run.clone()),
-            Self::Workflow(row) => RunId::Workflow(row.run.clone()),
+            Self::Task(row) => RunId::Task(row.run_id.clone()),
+            Self::Workflow(row) => RunId::Workflow(row.run_id.clone()),
         }
     }
 
@@ -1256,7 +1256,7 @@ impl RunSummary {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct TaskRunSummary {
-    pub run: TaskRunId,
+    pub run_id: TaskRunId,
     pub name: String,
     pub state: TaskRunState,
     pub sent_at: Timestamp,
@@ -1267,7 +1267,7 @@ pub struct TaskRunSummary {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct WorkflowRunSummary {
-    pub run: WorkflowRunId,
+    pub run_id: WorkflowRunId,
     pub form: WorkflowForm,
     pub name: String,
     pub workflow_version: u16,
@@ -1402,7 +1402,7 @@ pub struct FireRefused {
 pub enum Fire {
     Fired {
         fire_time: Timestamp,
-        run: RunId,
+        run_id: RunId,
         skipped_before: u32,
     },
     Refused(FireRefused),
@@ -1724,17 +1724,17 @@ pub enum WorkflowRunEndCause {
 #[derive(Debug, Clone)]
 pub enum TaskRunEvent {
     Sent {
-        run: TaskRunId,
+        run_id: TaskRunId,
         task_name: String,
         origin: Origin,
     },
     Ended {
-        run: TaskRunId,
+        run_id: TaskRunId,
         end: RunEndKind,
         cause: Option<TaskRunEndCause>,
     },
     AttemptSuperseded {
-        run: TaskRunId,
+        run_id: TaskRunId,
         attempt: u32,
         code: AttemptFailureCode,
     },
@@ -1818,33 +1818,33 @@ pub enum EndRequestReason {
 #[derive(Debug, Clone)]
 pub enum WorkflowRunEvent {
     Started {
-        run: WorkflowRunId,
+        run_id: WorkflowRunId,
         workflow_name: String,
         workflow_version: u16,
         origin: Origin,
     },
     /// `cause` is `None` when `end` is `RunEndKind::Completed`.
     Ended {
-        run: WorkflowRunId,
+        run_id: WorkflowRunId,
         end: RunEndKind,
         cause: Option<WorkflowRunEndCause>,
     },
     SignalAccepted {
-        run: WorkflowRunId,
+        run_id: WorkflowRunId,
         signal: String,
         delivery: crate::outcomes::SignalDelivery,
     },
     SignalConsumed {
-        run: WorkflowRunId,
+        run_id: WorkflowRunId,
         signal: String,
         step: u32,
     },
     SignalNotConsumedAtEnd {
-        run: WorkflowRunId,
+        run_id: WorkflowRunId,
         signal: String,
     },
     WakeUpEnded {
-        run: WorkflowRunId,
+        run_id: WorkflowRunId,
         began_at: Timestamp,
         ended_at: Timestamp,
         steps_recorded: u32,
@@ -1855,60 +1855,60 @@ pub enum WorkflowRunEvent {
         worker: WorkerId,
     },
     StateChanged {
-        run: WorkflowRunId,
+        run_id: WorkflowRunId,
         state: WorkflowRunStateCode,
         cause: StateChangeCause,
     },
     /// No `detail` (it can hold user exception text); read the run's [`Quarantine`] for it.
     Quarantined {
-        run: WorkflowRunId,
+        run_id: WorkflowRunId,
         quarantine_id: QuarantineId,
         reason: QuarantineReason,
         since: Timestamp,
     },
-    /// A command that changed no state was applied to workflow run `run`. `issued_by` is `None` for an operator, and
+    /// A command that changed no state was applied to workflow run `run_id`. `issued_by` is `None` for an operator, and
     /// `reason` is `None` when the command gave none.
     CommandApplied {
-        run: WorkflowRunId,
+        run_id: WorkflowRunId,
         command: WorkflowCommand,
         reason: Option<String>,
         issued_by: Option<RunId>,
     },
     EndRequested {
-        run: WorkflowRunId,
+        run_id: WorkflowRunId,
         window_ends_at: Timestamp,
         reason: EndRequestReason,
     },
     /// `step` is `Some` for a step end hook and `None` for a run end hook; `step` and `hook` are 1-based.
     EndHookNotStarted {
-        run: WorkflowRunId,
+        run_id: WorkflowRunId,
         step: Option<u32>,
         hook: u32,
         code: EndHookNotStartedCause,
     },
     /// A parent workflow ended and released a child started with `ChildAtParentEnd::KeepRunning`.
     ChildStepReleased {
-        run: WorkflowRunId,
+        run_id: WorkflowRunId,
         step: u32,
         child: WorkflowRunId,
     },
     StepRecorded {
-        run: WorkflowRunId,
+        run_id: WorkflowRunId,
         step: u32,
         kind: StepKind,
         state: StepStateCode,
     },
     /// A duplicate inbox item (equal to a delivery already recorded) was dropped.
     DuplicateInboxItemDropped {
-        run: WorkflowRunId,
+        run_id: WorkflowRunId,
         item_kind: InboxItemKind,
     },
     VersionMoved {
-        run: WorkflowRunId,
+        run_id: WorkflowRunId,
         version: u16,
     },
     VersionMoveRefused {
-        run: WorkflowRunId,
+        run_id: WorkflowRunId,
         version: u16,
         detail: String,
     },

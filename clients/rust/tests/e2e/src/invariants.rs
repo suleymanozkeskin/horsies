@@ -116,13 +116,13 @@ pub async fn step_run_id<W: WorkflowRef>(
         }
         return match facts {
             StepFacts::Open(open) => match open.run {
-                horsies::OpenStepRun::StepHasRun(made) => Some(made.run),
+                horsies::OpenStepRun::StepHasRun(made) => Some(made.run_id),
                 horsies::OpenStepRun::StepHasNoRun | horsies::OpenStepRun::StepRunNotMadeYet => {
                     None
                 }
             },
             StepFacts::Ended(ended) => match ended.run {
-                StepRun::StepHasRun(made) => Some(made.run),
+                StepRun::StepHasRun(made) => Some(made.run_id),
                 StepRun::StepHasNoRun => None,
             },
             StepFacts::Skipped(_) | StepFacts::Released(_) => None,
@@ -676,7 +676,7 @@ pub async fn every_workflow_run<W: WorkflowRef>(
         rows.extend(
             page.items
                 .into_iter()
-                .map(|row| (row.run().to_string(), row)),
+                .map(|row| (row.run_id().to_string(), row)),
         );
     }
     rows.into_values().collect()
@@ -933,7 +933,7 @@ fn feed_ends_of(
         .iter()
         .filter_map(|item| match &item.event {
             FeedEvent::WorkflowRun(WorkflowRunEvent::Ended {
-                run: ended,
+                run_id: ended,
                 end,
                 cause,
             }) if ended == run => Some(EndFacts {
@@ -1093,7 +1093,7 @@ pub async fn check_graph_end_order<W: WorkflowRef>(app: &Client, run: &W) {
     let ends: Vec<DateTime<Utc>> = rows
         .iter()
         .filter_map(|row| match &row.event {
-            WorkflowRunEvent::Ended { run: ended, .. } if ended == run.id() => Some(row.at),
+            WorkflowRunEvent::Ended { run_id: ended, .. } if ended == run.id() => Some(row.at),
             _ => None,
         })
         .collect();
@@ -1105,7 +1105,7 @@ pub async fn check_graph_end_order<W: WorkflowRef>(app: &Client, run: &W) {
             .iter()
             .filter_map(|row| match &row.event {
                 WorkflowRunEvent::StepRecorded {
-                    run: recorded,
+                    run_id: recorded,
                     step: number,
                     state,
                     ..
@@ -1136,7 +1136,7 @@ pub async fn check_graph_end_order<W: WorkflowRef>(app: &Client, run: &W) {
             StepFacts::Ended(ended) => match ended.kind {
                 StepKind::Task => {
                     if let StepRun::StepHasRun(made) = &ended.run {
-                        let task = TaskRunRef::of_id(task_id(made.run.clone(), &subject));
+                        let task = TaskRunRef::of_id(task_id(made.run_id.clone(), &subject));
                         check_node_attempts(app, &task, &subject, end_at).await;
                     }
                 }
@@ -1830,22 +1830,22 @@ pub fn same_origin(left: &Origin, right: &Origin) -> bool {
         ) => a == b && at == bt,
         (
             Origin::SentByRun {
-                run: a,
+                run_id: a,
                 step: astep,
             },
             Origin::SentByRun {
-                run: b,
+                run_id: b,
                 step: bstep,
             },
         ) => a == b && astep == bstep,
         (Origin::RerunOf { source: a }, Origin::RerunOf { source: b }) => a == b,
         (
             Origin::EndHookOf {
-                run: a,
+                run_id: a,
                 step: astep,
             },
             Origin::EndHookOf {
-                run: b,
+                run_id: b,
                 step: bstep,
             },
         ) => a == b && astep == bstep,
@@ -2049,7 +2049,7 @@ pub async fn state_causes<W: WorkflowRef>(app: &Client, run: &W) -> Vec<horsies:
         .into_iter()
         .filter_map(|row| match row.event {
             WorkflowRunEvent::StateChanged {
-                run: changed,
+                run_id: changed,
                 cause,
                 ..
             } if &changed == run.id() => Some(cause),
@@ -2137,7 +2137,7 @@ mod tests {
             .single()
             .expect("valid ended_at");
         WorkflowRunEvent::WakeUpEnded {
-            run: run.clone(),
+            run_id: run.clone(),
             began_at,
             ended_at,
             steps_recorded: 0,

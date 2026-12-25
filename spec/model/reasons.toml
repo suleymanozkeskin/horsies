@@ -203,7 +203,7 @@ meaning = "The source run has not ended yet."
 [reason.KeyRunEnding]
 code = "KEY_RUN_ENDING"
 retry = "AFTER_TARGET_STATE_CHANGE"
-fields = { run = "WorkflowRunId" }
+fields = { run_id = "WorkflowRunId" }
 meaning = "signal_or_start: the run of the key is ending."
 
 [reason.KeyRunEndedInsideWindow]
@@ -237,7 +237,7 @@ meaning = "new_segment: steps or children are still open."
 [reason.FireTimeTakenByAnotherRun]
 code = "FIRE_TIME_TAKEN_BY_ANOTHER_RUN"
 retry = "AFTER_CALL_CHANGE"
-fields = { run = "TaskRunId or WorkflowRunId" }
+fields = { run_id = "TaskRunId or WorkflowRunId" }
 meaning = "schedules.fire: another run holds this fire time."
 
 [reason.ScheduleOwnedByCode]

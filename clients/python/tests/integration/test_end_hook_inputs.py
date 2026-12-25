@@ -131,7 +131,7 @@ async def test_the_step_hook_of_a_child_run_that_an_operator_cancelled_reads_a_c
         assert isinstance(step, horsies.Found), step
         assert isinstance(step.value.facts, horsies.StepOpen), step
         assert isinstance(step.value.facts.run, horsies.StepHasRun), step
-        child = step.value.facts.run.run
+        child = step.value.facts.run.run_id
         assert isinstance(child, horsies.WorkflowRunId), step
         cancelled = await runtime.app.cancel(
             long_child.ref(child), running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='not needed'

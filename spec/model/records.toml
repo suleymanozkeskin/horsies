@@ -25,12 +25,12 @@ variants = [{ name = "TaskRunSummary", kind = "TASK" }, { name = "WorkflowRunSum
 meaning = "One row of a run list. A task run and a workflow run are two variants, so a task row has no version and no workflow state. `form` names the kind of the run, so a tool makes the ref of that form with of_id."
 
 [record.TaskRunSummary]
-fields = ["run", "form", "name", "state", "sent_at"]
-types = { run = "TaskRunId", form = "RunForm.TASK", state = "TaskRunState" }
+fields = ["run_id", "form", "name", "state", "sent_at"]
+types = { run_id = "TaskRunId", form = "RunForm.TASK", state = "TaskRunState" }
 
 [record.WorkflowRunSummary]
-fields = ["run", "form", "name", "workflow_version", "state", "sent_at"]
-types = { run = "WorkflowRunId", form = "RunForm.DURABLE_FUNCTION or RunForm.GRAPH", state = "WorkflowRunState" }
+fields = ["run_id", "form", "name", "workflow_version", "state", "sent_at"]
+types = { run_id = "WorkflowRunId", form = "RunForm.DURABLE_FUNCTION or RunForm.GRAPH", state = "WorkflowRunState" }
 decision = "A listed workflow row carries the same WorkflowRunState as the state read, so a paused row names its pause reason; the core's list row has no pause reason yet (core/src/operations/ops/public_runs.rs PublicRunSummary): the core needs this change."
 
 [union.TaskRunState]
@@ -137,9 +137,9 @@ fields = []
 meaning = "The step has not made its run yet."
 
 [record.StepHasRun]
-fields = ["run"]
-types = { run = "TaskRunId or WorkflowRunId" }
-meaning = "The step made a run; `run` is its task run or child workflow run."
+fields = ["run_id"]
+types = { run_id = "TaskRunId or WorkflowRunId" }
+meaning = "The step made a run; `run_id` is the id of its task run or child workflow run."
 
 [record.StepHasNoRun]
 fields = []

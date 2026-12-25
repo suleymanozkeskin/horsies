@@ -860,6 +860,25 @@ def check_records(model: model_module.Model, package: PyPackage, report: Report)
     _compare_enum(package, "OutcomeKind", model.outcome_kinds(), report)
 
 
+RAW_RUN_IDS = frozenset({"TaskRunId", "WorkflowRunId"})
+
+
+def check_run_fields(package: PyPackage, report: Report) -> None:
+    """A public attribute `run` is a run ref or a fact about a run. An attribute that is a raw run id is `run_id`."""
+    for name, cls in sorted(package.classes.items()):
+        for item in cls.node.body:
+            annotation: ast.expr | None = None
+            if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name) and item.target.id == "run":
+                annotation = item.annotation
+            elif isinstance(item, ast.FunctionDef) and item.name == "run" and _is_property(item):
+                annotation = item.returns
+            if annotation is None:
+                continue
+            report.count("run field")
+            if any(_base_name(member) in RAW_RUN_IDS for member in _union_members(annotation)):
+                report.add("run field", name, f"`run` is {ast.unparse(annotation)}: a raw run id is `run_id`")
+
+
 def check_text_forms(model: model_module.Model, package: PyPackage, report: Report) -> None:
     """Every variant class of a union with a text form has `__str__` (the one Python spelling of the text form)."""
     for name, union in model.unions.items():
@@ -1029,6 +1048,7 @@ def run_python(model: model_module.Model, package_dir: Path) -> Report:
     check_types(model, package, resolver, report)
     check_held_answers(model, package, resolver, report)
     check_records(model, package, report)
+    check_run_fields(package, report)
     check_text_forms(model, package, report)
     check_found_values(model, package, resolver, report)
     check_repeat(model, package, report)

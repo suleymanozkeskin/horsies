@@ -100,7 +100,7 @@ async def test_obs_01_the_feed_holds_the_end_of_a_skipped_task_node(scenario: Sc
         skipped = [s.number for s in await inv.steps(app, run) if isinstance(s, horsies.StepSkipped)]
         assert len(skipped) == 1, skipped
         fed = await feed_since(app, 'skipped_node', feed_start)
-        recorded = [(e.step, e.state) for e in fed if isinstance(e, horsies.StepRecordedEvent) and e.run == run.id]
+        recorded = [(e.step, e.state) for e in fed if isinstance(e, horsies.StepRecordedEvent) and e.run_id == run.id]
         # A skipped node made no task run, so only a step event can tell its end.
         # guarantee: E11p
         assert recorded == [(skipped[0], horsies.StepStateCode.SKIPPED)], f'feed end of the skipped node: {recorded}'
@@ -184,7 +184,7 @@ async def test_obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_fil
         after_end = await database_time(app)
         pack_ids = {ref.id for ref in packs.values()}
         for listed_live in live_packs:
-            live = {row.run for row in listed_live}
+            live = {row.run_id for row in listed_live}
             # guarantee: E01p
             assert {packs['o2:d'].id, packs['o2:e'].id} <= live <= pack_ids, listed_live
 
@@ -211,13 +211,13 @@ async def test_obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_fil
                 assert not (names & forbidden_payload_fields), f'an event carries payload fields: {names}'
         price_run = await inv.step_run_id(app, root, 'price', prog.price_batch)
         assert price_run is not None, 'the price node made no run'
-        superseded = [(e.event.run, e.event.attempt) for e in whole if isinstance(e.event, horsies.AttemptSupersededEvent)]
+        superseded = [(e.event.run_id, e.event.attempt) for e in whole if isinstance(e.event, horsies.AttemptSupersededEvent)]
         # The price body fails its first attempt by construction and succeeds on the second.
         # guarantee: E11p
         assert superseded == [(price_run, 1)], superseded
         approved = Counter([orders['o1'].id, orders['o2'].id])
-        accepted = Counter(e.event.run for e in whole if isinstance(e.event, horsies.SignalAcceptedEvent))
-        consumed = Counter(e.event.run for e in whole if isinstance(e.event, horsies.SignalConsumedEvent))
+        accepted = Counter(e.event.run_id for e in whole if isinstance(e.event, horsies.SignalAcceptedEvent))
+        consumed = Counter(e.event.run_id for e in whole if isinstance(e.event, horsies.SignalConsumedEvent))
         # The test sends one approval to o1 and one to o2, and none to o3.
         # guarantee: E11p
         assert accepted == approved, accepted
@@ -228,7 +228,7 @@ async def test_obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_fil
             wake_up_rows = connection.execute(
                 'SELECT workflow_run_id, count(*) FROM horsies.horsies_workflow_run_wake_ups GROUP BY workflow_run_id'
             ).fetchall()
-        wake_up_events = Counter(uuid_of(e.event.run) for e in whole if isinstance(e.event, horsies.WakeUpEndedEvent))
+        wake_up_events = Counter(uuid_of(e.event.run_id) for e in whole if isinstance(e.event, horsies.WakeUpEndedEvent))
         # The wake-up table is not the feed: each wake-up of each run has its event.
         # guarantee: E11p
         assert dict(wake_up_events) == {run_id: count for run_id, count in wake_up_rows}, (wake_up_events, wake_up_rows)
@@ -240,9 +240,9 @@ async def test_obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_fil
         # the worker ended has its ended event in the notices, and no notice is an event that the feed lacks.
         feed_events: Counter[tuple[str, str]] = Counter()
         for e in whole:
-            run = getattr(e.event, 'run', None)  # kein-slop: ignore[no-dynamic-getattr] -- the feed event union mixes events with and without a run field; the notice keys read only the events that carry one
-            if run is not None:
-                feed_events[(type(e.event).__name__, run.to_text())] += 1
+            run_id = getattr(e.event, 'run_id', None)  # kein-slop: ignore[no-dynamic-getattr] -- the feed event union mixes events with and without a run_id field; the notice keys read only the events that carry one
+            if run_id is not None:
+                feed_events[(type(e.event).__name__, run_id.to_text())] += 1
         ended_in_feed = {key for key in feed_events if key[0] in ENDED_EVENTS}
 
         async def notices_complete() -> bool | None:
@@ -278,18 +278,18 @@ async def test_obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_fil
         workflow_ids = {root.id, *(r.id for r in orders.values()), *(r.id for r in pack_graphs.values()), top_order.id, top_graph.id}
         damaged = packs['o3:g']
 
-        ended_task_runs = {e.event.run for e in whole if isinstance(e.event, horsies.TaskRunEndedEvent)}
+        ended_task_runs = {e.event.run_id for e in whole if isinstance(e.event, horsies.TaskRunEndedEvent)}
         for workflow_run in (root, *orders.values(), *pack_graphs.values()):
             recorded = {
                 e.event.step
                 for e in whole
-                if isinstance(e.event, horsies.StepRecordedEvent) and e.event.run == workflow_run.id
+                if isinstance(e.event, horsies.StepRecordedEvent) and e.event.run_id == workflow_run.id
                 and e.event.state in inv.GRAPH_STEP_END_STATES
             }
             steps = [s for s in await inv.steps(app, workflow_run) if not isinstance(s, horsies.StepOpen)]
             # The end of a task step that made a task run is the end of that run. Each other step has its step event.
             task_runs = {
-                s.number: s.run.run for s in steps
+                s.number: s.run.run_id for s in steps
                 if s.kind is horsies.StepKind.TASK and isinstance(s, horsies.StepEnded) and isinstance(s.run, horsies.StepHasRun)
             }
             other_steps = {s.number for s in steps} - task_runs.keys()
@@ -311,7 +311,7 @@ async def test_obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_fil
             raise AssertionError('more pages than the bound')
 
         every = await listed(horsies.RunFilter.ended_workflow_runs(children=horsies.ChildRuns.INCLUDED), page_size=2)
-        assert len(every) == len(workflow_ids) and {row.run for row in every} == workflow_ids, every
+        assert len(every) == len(workflow_ids) and {row.run_id for row in every} == workflow_ids, every
         by_end = {
             horsies.RunEndKind.COMPLETED: {root.id, orders['o1'].id, orders['o2'].id, pack_graphs['o1'].id, pack_graphs['o2'].id},
             horsies.RunEndKind.FAILED: {orders['o3'].id, pack_graphs['o3'].id, top_order.id, top_graph.id},
@@ -319,7 +319,7 @@ async def test_obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_fil
         }
         for kind, expected in by_end.items():
             rows = await listed(horsies.RunFilter.ended_workflow_runs(children=horsies.ChildRuns.INCLUDED, ends=frozenset({kind})))
-            assert {row.run for row in rows} == expected, (kind, rows)
+            assert {row.run_id for row in rows} == expected, (kind, rows)
         assert await listed(horsies.RunFilter.open_workflow_runs()) == []
         for definition, expected in (
             (prog.fulfil_order, {*(r.id for r in orders.values()), top_order.id}),
@@ -327,40 +327,40 @@ async def test_obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_fil
             (prog.fulfil_batch, {root.id}),
         ):
             rows = await listed(horsies.RunFilter.ended_workflow_runs(children=horsies.ChildRuns.INCLUDED, workflow=definition))
-            assert {row.run for row in rows} == expected, (definition, rows)
+            assert {row.run_id for row in rows} == expected, (definition, rows)
         # The not-completed lists hold the runs that an operator can rerun: top-level runs. A failed child run and a failed
         # step task are not in them, and they are in the lists by end.
-        assert {row.run for row in await listed(horsies.RunFilter.ended_workflow_runs(children=horsies.ChildRuns.LEFT_OUT, ends=horsies.NOT_COMPLETED_ENDS))} == {top_order.id}
-        assert {row.run for row in await listed(horsies.RunFilter.ended_task_runs(ends=horsies.NOT_COMPLETED_ENDS))} == {top_task.id}
-        assert {row.run for row in await listed(horsies.RunFilter.ended_task_runs(ends=horsies.NOT_COMPLETED_ENDS, task=prog.pack_item))} == {top_task.id}
+        assert {row.run_id for row in await listed(horsies.RunFilter.ended_workflow_runs(children=horsies.ChildRuns.LEFT_OUT, ends=horsies.NOT_COMPLETED_ENDS))} == {top_order.id}
+        assert {row.run_id for row in await listed(horsies.RunFilter.ended_task_runs(ends=horsies.NOT_COMPLETED_ENDS))} == {top_task.id}
+        assert {row.run_id for row in await listed(horsies.RunFilter.ended_task_runs(ends=horsies.NOT_COMPLETED_ENDS, task=prog.pack_item))} == {top_task.id}
         assert await listed(horsies.RunFilter.ended_task_runs(ends=horsies.NOT_COMPLETED_ENDS, task='cmp01_seal_box')) == []
-        assert damaged.id not in {row.run for row in await listed(horsies.RunFilter.ended_task_runs(ends=horsies.NOT_COMPLETED_ENDS))}
-        assert {row.run for row in await listed(horsies.RunFilter.ended_task_runs(ends=horsies.NOT_COMPLETED_ENDS))} == {top_task.id}
+        assert damaged.id not in {row.run_id for row in await listed(horsies.RunFilter.ended_task_runs(ends=horsies.NOT_COMPLETED_ENDS))}
+        assert {row.run_id for row in await listed(horsies.RunFilter.ended_task_runs(ends=horsies.NOT_COMPLETED_ENDS))} == {top_task.id}
         assert await listed(horsies.RunFilter.open_task_runs()) == []
         assert await listed(horsies.RunFilter.quarantined_workflow_runs()) == []
-        assert {row.run for row in await listed(horsies.RunFilter.children_of(root))} == {r.id for r in orders.values()}
-        assert {row.run for row in await listed(horsies.RunFilter.children_of(orders['o1']))} == {pack_graphs['o1'].id}
+        assert {row.run_id for row in await listed(horsies.RunFilter.children_of(root))} == {r.id for r in orders.values()}
+        assert {row.run_id for row in await listed(horsies.RunFilter.children_of(orders['o1']))} == {pack_graphs['o1'].id}
         assert await listed(horsies.RunFilter.children_of(pack_graphs['o1'])) == []
         # steps_of lists the task runs of the steps, in step order: the nodes `price` and `report` of the batch (its other
         # nodes are child runs), the three packs of o3 (its seal was skipped), and the reserve and the ship of o1.
         steps_of_root = await listed(horsies.RunFilter.steps_of(root))
         assert [row.name for row in steps_of_root] == ['cmp01_price_batch', 'cmp01_summarize'], steps_of_root
         steps_of_o3_graph = await listed(horsies.RunFilter.steps_of(pack_graphs['o3']))
-        assert {row.run for row in steps_of_o3_graph} == {packs[f'o3:{item}'].id for item in 'fgh'}, steps_of_o3_graph
+        assert {row.run_id for row in steps_of_o3_graph} == {packs[f'o3:{item}'].id for item in 'fgh'}, steps_of_o3_graph
         steps_of_o1 = await listed(horsies.RunFilter.steps_of(orders['o1']))
         assert [row.name for row in steps_of_o1] == ['cmp01_reserve_stock', 'cmp01_ship_order'], steps_of_o1
         assert await listed(horsies.RunFilter.reruns_of(root)) == []
         # `before` cuts at a database time between the batch and the two runs that the caller made after it.
-        older = {row.run for row in await listed(horsies.RunFilter.ended_workflow_runs(children=horsies.ChildRuns.INCLUDED, before=between_the_groups))}
+        older = {row.run_id for row in await listed(horsies.RunFilter.ended_workflow_runs(children=horsies.ChildRuns.INCLUDED, before=between_the_groups))}
         # guarantee: E01p
         assert older == workflow_ids - {top_order.id, top_graph.id}, older
         # guarantee: E01p
         assert await listed(horsies.RunFilter.ended_task_runs(ends=horsies.NOT_COMPLETED_ENDS, before=between_the_groups)) == []
         later = await database_time(app)
         # guarantee: E01p
-        assert {row.run for row in await listed(horsies.RunFilter.ended_workflow_runs(children=horsies.ChildRuns.INCLUDED, before=later))} == workflow_ids
+        assert {row.run_id for row in await listed(horsies.RunFilter.ended_workflow_runs(children=horsies.ChildRuns.INCLUDED, before=later))} == workflow_ids
         # guarantee: E01p
-        assert {row.run for row in await listed(horsies.RunFilter.ended_task_runs(ends=horsies.NOT_COMPLETED_ENDS, before=later))} == {top_task.id}
+        assert {row.run_id for row in await listed(horsies.RunFilter.ended_task_runs(ends=horsies.NOT_COMPLETED_ENDS, before=later))} == {top_task.id}
 
         # Ids that no run has: every read answers RunNotFound, never a retry.
         absent_graph = unknown_workflow_run_ref()
@@ -449,9 +449,9 @@ def check_event_times(
         # guarantee: O1
         assert earliest <= e.at <= latest, f'{e.event!r} at {e.at}, outside {earliest} to {latest}'
         match e.event:
-            case horsies.TaskRunSentEvent(run=key) | horsies.WorkflowRunStartedEvent(run=key):
+            case horsies.TaskRunSentEvent(run_id=key) | horsies.WorkflowRunStartedEvent(run_id=key):
                 started[key] = e.at
-            case horsies.TaskRunEndedEvent(run=key) | horsies.WorkflowRunEndedEvent(run=key):
+            case horsies.TaskRunEndedEvent(run_id=key) | horsies.WorkflowRunEndedEvent(run_id=key):
                 # guarantee: O1
                 assert started[key] <= e.at, f'{key} ended at {e.at}, before its start at {started[key]}'
             case _:
@@ -466,10 +466,10 @@ def check_one_start_and_one_end_per_run(
     ends: dict[horsies.TaskRunId | horsies.WorkflowRunId, int] = {}
     for index, e in enumerate(events):
         match e.event:
-            case horsies.TaskRunSentEvent(run=key) | horsies.WorkflowRunStartedEvent(run=key):
+            case horsies.TaskRunSentEvent(run_id=key) | horsies.WorkflowRunStartedEvent(run_id=key):
                 assert key not in starts, f'{key} started twice'
                 starts[key] = index
-            case horsies.TaskRunEndedEvent(run=key) | horsies.WorkflowRunEndedEvent(run=key):
+            case horsies.TaskRunEndedEvent(run_id=key) | horsies.WorkflowRunEndedEvent(run_id=key):
                 assert key not in ends, f'{key} ended twice'
                 ends[key] = index
             case _:
@@ -549,7 +549,7 @@ async def test_obs_01_a_reader_never_skips_an_event_that_commits_after_a_later_o
 
 def sent_runs(events: list[horsies.EventAtPosition[horsies.FeedEvent]]) -> list[horsies.TaskRunId]:
     """The task runs of the sent events, in feed order."""
-    return [e.event.run for e in events if isinstance(e.event, horsies.TaskRunSentEvent)]
+    return [e.event.run_id for e in events if isinstance(e.event, horsies.TaskRunSentEvent)]
 
 
 async def read_to_sent_event(
@@ -566,7 +566,7 @@ async def read_to_sent_event(
         assert isinstance(window, horsies.FeedWindow), window
         for e in window.events:
             seen.append(e)
-            if isinstance(e.event, horsies.TaskRunSentEvent) and e.event.run == run:
+            if isinstance(e.event, horsies.TaskRunSentEvent) and e.event.run_id == run:
                 return seen, e.position
         after = window.last_position
     raise AssertionError(f'no sent event of {run.to_text()} within {END_BOUND}: {[repr(e.event) for e in seen]}')
@@ -592,11 +592,11 @@ async def test_obs_01_the_feed_holds_a_refused_version_move(scenario: Scenario) 
         end = await app.wait(run, max_wait=END_BOUND)
         assert end == horsies.Completed(version_refusal.MoveIn(label='m1')), end
         fed = await feed_since(app, 'refused_move', feed_start)
-        applied = [e.run for e in fed if isinstance(e, horsies.CommandAppliedEvent)]
+        applied = [e.run_id for e in fed if isinstance(e, horsies.CommandAppliedEvent)]
         # The move is a command that changes no state: it has its own event.
         # guarantee: E11p
         assert applied == [run.id], applied
         refused = [e for e in fed if isinstance(e, horsies.VersionMoveRefusedEvent)]
         # guarantee: E11p
-        assert [(e.run, e.version) for e in refused] == [(run.id, 2)], refused
+        assert [(e.run_id, e.version) for e in refused] == [(run.id, 2)], refused
         await inv.check_no_stuck_run(app)

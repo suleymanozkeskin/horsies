@@ -104,45 +104,45 @@ def _event_fields(event: object) -> _EventFields:  # SAFETY: the value is an out
             return (('number', number), ('node', node), ('kind', kind), ('state', state), ('recorded_at', recorded_at))
         case horsies.StepReleased(number=number, node=node, kind=kind, state=state, child=child, recorded_at=recorded_at, released_at=released_at):
             return (('number', number), ('node', node), ('kind', kind), ('state', state), ('child', child), ('recorded_at', recorded_at), ('released_at', released_at))
-        case horsies.TaskRunSentEvent(run=run, task_name=task_name, origin=origin):
+        case horsies.TaskRunSentEvent(run_id=run, task_name=task_name, origin=origin):
             return (('run', run), ('task_name', task_name), ('origin', origin))
-        case horsies.TaskRunEndedEvent(run=run, end=end, cause=cause):
+        case horsies.TaskRunEndedEvent(run_id=run, end=end, cause=cause):
             return (('run', run), ('end', end), ('cause', cause))
-        case horsies.AttemptSupersededEvent(run=run, attempt=attempt, code=code):
+        case horsies.AttemptSupersededEvent(run_id=run, attempt=attempt, code=code):
             return (('run', run), ('attempt', attempt), ('code', code))
-        case horsies.WorkflowRunStartedEvent(run=run, workflow_name=workflow_name, workflow_version=workflow_version, origin=origin):
+        case horsies.WorkflowRunStartedEvent(run_id=run, workflow_name=workflow_name, workflow_version=workflow_version, origin=origin):
             return (('run', run), ('workflow_name', workflow_name), ('workflow_version', workflow_version), ('origin', origin))
-        case horsies.WorkflowRunEndedEvent(run=run, end=end, cause=cause):
+        case horsies.WorkflowRunEndedEvent(run_id=run, end=end, cause=cause):
             return (('run', run), ('end', end), ('cause', cause))
-        case horsies.SignalAcceptedEvent(run=run, signal=signal, delivery=delivery):
+        case horsies.SignalAcceptedEvent(run_id=run, signal=signal, delivery=delivery):
             return (('run', run), ('signal', signal), ('delivery', delivery))
-        case horsies.SignalConsumedEvent(run=run, signal=signal, step=step):
+        case horsies.SignalConsumedEvent(run_id=run, signal=signal, step=step):
             return (('run', run), ('signal', signal), ('step', step))
-        case horsies.SignalNotConsumedAtEndEvent(run=run, signal=signal):
+        case horsies.SignalNotConsumedAtEndEvent(run_id=run, signal=signal):
             return (('run', run), ('signal', signal))
         case horsies.WakeUpEndedEvent(
-            run=run, worker=worker, generation=generation, began_at=began_at, ended_at=ended_at,
+            run_id=run, worker=worker, generation=generation, began_at=began_at, ended_at=ended_at,
             steps_recorded=steps_recorded, ended_how=ended_how, exit_kind=exit_kind, exit_value=exit_value,
         ):
             return (
                 ('run', run), ('worker', worker), ('generation', generation), ('began_at', began_at), ('ended_at', ended_at),
                 ('steps_recorded', steps_recorded), ('ended_how', ended_how), ('exit_kind', exit_kind), ('exit_value', exit_value),
             )
-        case horsies.WorkflowRunStateChangedEvent(run=run, state=state, cause=cause):
+        case horsies.WorkflowRunStateChangedEvent(run_id=run, state=state, cause=cause):
             return (('run', run), ('state', state), ('cause', cause))
-        case horsies.WorkflowRunQuarantinedEvent(run=run, quarantine_id=quarantine_id, reason=reason, since=since):
+        case horsies.WorkflowRunQuarantinedEvent(run_id=run, quarantine_id=quarantine_id, reason=reason, since=since):
             return (('run', run), ('quarantine_id', quarantine_id), ('reason', reason), ('since', since))
-        case horsies.CommandAppliedEvent(run=run, command=command, reason=reason, issued_by=issued_by):
+        case horsies.CommandAppliedEvent(run_id=run, command=command, reason=reason, issued_by=issued_by):
             return (('run', run), ('command', command), ('reason', reason), ('issued_by', issued_by))
-        case horsies.EndRequestedEvent(run=run, window_ends_at=window_ends_at, reason=reason):
+        case horsies.EndRequestedEvent(run_id=run, window_ends_at=window_ends_at, reason=reason):
             return (('run', run), ('window_ends_at', window_ends_at), ('reason', reason))
-        case horsies.EndHookNotStartedEvent(run=run, step=step, hook=hook, code=code):
+        case horsies.EndHookNotStartedEvent(run_id=run, step=step, hook=hook, code=code):
             return (('run', run), ('step', step), ('hook', hook), ('code', code))
-        case horsies.StepRecordedEvent(run=run, step=step, kind=kind, state=state):
+        case horsies.StepRecordedEvent(run_id=run, step=step, kind=kind, state=state):
             return (('run', run), ('step', step), ('kind', kind), ('state', state))
-        case horsies.ChildStepReleasedEvent(run=run, step=step, child=child):
+        case horsies.ChildStepReleasedEvent(run_id=run, step=step, child=child):
             return (('run', run), ('step', step), ('child', child))
-        case horsies.DuplicateInboxItemDroppedEvent(run=run, item_kind=item_kind):
+        case horsies.DuplicateInboxItemDroppedEvent(run_id=run, item_kind=item_kind):
             return (('run', run), ('item_kind', item_kind))
         case horsies.ChildProcessIncidentEvent(
             incident_id=incident_id, worker=worker, execution_mode=execution_mode, exit_kind=exit_kind,
@@ -161,9 +161,9 @@ def _event_fields(event: object) -> _EventFields:  # SAFETY: the value is an out
                 ('call_id', str(call_id)), ('verb', verb), ('run', run), ('definition', definition), ('item', item),
                 ('code', code), ('refused_at', refused_at),
             )
-        case horsies.VersionMovedEvent(run=run, version=version):
+        case horsies.VersionMovedEvent(run_id=run, version=version):
             return (('run', run), ('version', version))
-        case horsies.VersionMoveRefusedEvent(run=run, version=version, detail=detail):
+        case horsies.VersionMoveRefusedEvent(run_id=run, version=version, detail=detail):
             return (('run', run), ('version', version), ('detail', detail))
         case _:
             raise AssertionError(f'not a history event or a step fact: {event!r}')

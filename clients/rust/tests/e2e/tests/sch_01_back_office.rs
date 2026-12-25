@@ -57,7 +57,7 @@ async fn check_scheduled_targets<W>(
     W::EndReason: Reason,
 {
     for fire in fires {
-        let id = match &fire.run {
+        let id = match &fire.run_id {
             RunId::Workflow(id) => id.clone(),
             RunId::Task(id) => panic!("{name}: a fired run of a task schedule: {id}"),
         };
@@ -297,7 +297,7 @@ async fn sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_with_catc
         "a rollup fire while its queue is paused",
     )
     .await;
-    let unbuilt_id = match &unbuilt_fire.run {
+    let unbuilt_id = match &unbuilt_fire.run_id {
         RunId::Workflow(id) => id.clone(),
         RunId::Task(id) => panic!("rollup fired a task run {id}"),
     };
@@ -450,7 +450,7 @@ async fn sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_with_catc
     check_scheduled_targets(&app, "quota", &fired["quota"], program::quota_ref).await;
     let mut ended_quota_runs: BTreeSet<String> = fired["quota"]
         .iter()
-        .map(|fire| fire.run.to_string())
+        .map(|fire| fire.run_id.to_string())
         .collect();
     let _inserted = ended_quota_runs.insert(held.id().to_string());
     assert_eq!(
@@ -474,7 +474,7 @@ async fn sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_with_catc
             .await
             .expect("the hook run state");
         match state.origin {
-            Origin::EndHookOf { run, step } => {
+            Origin::EndHookOf { run_id: run, step } => {
                 assert!(step.is_none(), "a run end hook names a step");
                 let _inserted = origins.insert(run.to_string());
             }

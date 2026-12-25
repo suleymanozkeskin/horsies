@@ -180,7 +180,7 @@ describe("SCH-01 a scheduler fires a graph a durable and a limited flow with cat
 
         if (places.kind === "FOUND") {
           invariants.assertSameIds(
-            places.value.items.map((item) => item.run),
+            places.value.items.map((item) => item.runId),
             [held.run.id],
             "quota places held",
           );
@@ -218,7 +218,7 @@ describe("SCH-01 a scheduler fires a graph a durable and a limited flow with cat
           { bound: STEP_BOUND, what: "a rollup fire while its queue is paused" },
         );
 
-        const unbuiltRef = prog.dailyRollup.ref(unbuiltFire.run as H.WorkflowRunId);
+        const unbuiltRef = prog.dailyRollup.ref(unbuiltFire.runId as H.WorkflowRunId);
         const buildsWhilePaused = rollupBuildPids(url).length;
         const unbuiltStep = await app.step(unbuiltRef, "roll", prog.rollupNode);
 
@@ -291,7 +291,7 @@ describe("SCH-01 a scheduler fires a graph a durable and a limited flow with cat
           ["quota", prog.quotaCheck],
         ] as const) {
           for (const fire of fired[name] ?? []) {
-            const ref = target.ref(fire.run as H.WorkflowRunId);
+            const ref = target.ref(fire.runId as H.WorkflowRunId);
 
             await invariants.checkOrigin(app, ref, {
               kind: "SCHEDULED_FIRE",
@@ -308,7 +308,7 @@ describe("SCH-01 a scheduler fires a graph a durable and a limited flow with cat
         const endedQuotaMap = new Map<string, H.WorkflowRunId>();
 
         for (const fire of fired["quota"] ?? []) {
-          endedQuotaMap.set(fire.run.toText(), fire.run as H.WorkflowRunId);
+          endedQuotaMap.set(fire.runId.toText(), fire.runId as H.WorkflowRunId);
         }
 
         endedQuotaMap.set(held.run.id.toText(), held.run.id);
@@ -331,7 +331,7 @@ describe("SCH-01 a scheduler fires a graph a durable and a limited flow with cat
           const origins = new Set<string>();
 
           for (const item of hooks.value.items) {
-            const ref = prog.quotaReport.ref(item.run as H.WorkflowRunId);
+            const ref = prog.quotaReport.ref(item.runId as H.WorkflowRunId);
             const state = await app.state(ref);
 
             assert.equal(state.kind, "FOUND", JSON.stringify(state));
@@ -345,14 +345,14 @@ describe("SCH-01 a scheduler fires a graph a durable and a limited flow with cat
                 throw new Error(`hook run origin is ${JSON.stringify(origin)}`);
               }
 
-              const runId = origin.run.toText();
+              const runId = origin.runId.toText();
 
               assert.ok(endedQuotaMap.has(runId), JSON.stringify(origin));
               const wantedRun = endedQuotaMap.get(runId);
 
               assert.ok(wantedRun !== undefined, `no ended quota run ${runId}`);
               assert.ok(
-                origin.step === undefined && invariants.isSameId(origin.run, wantedRun),
+                origin.step === undefined && invariants.isSameId(origin.runId, wantedRun),
                 JSON.stringify(origin),
               );
               origins.add(runId);

@@ -75,7 +75,7 @@ def test_an_open_task_step_with_a_run_id_has_a_run() -> None:
     facts = _step_facts_from_wire(_row('TASK', 'STARTED', task_run_id=_RUN_UUID))
     assert isinstance(facts, horsies.StepOpen)
     assert isinstance(facts.run, horsies.StepHasRun)
-    assert isinstance(facts.run.run, horsies.TaskRunId)
+    assert isinstance(facts.run.run_id, horsies.TaskRunId)
 
 
 def test_an_open_sleep_step_has_no_run() -> None:
@@ -130,7 +130,7 @@ def test_a_refused_call_step_has_no_run_and_an_accepted_one_has_its_target() -> 
     assert isinstance(refused, horsies.StepEnded) and refused.run == horsies.StepHasNoRun()
     accepted = _step_facts_from_wire(_row('START', 'SUCCEEDED', target_workflow_run_id=_RUN_UUID, end='COMPLETED'))
     assert isinstance(accepted, horsies.StepEnded) and isinstance(accepted.run, horsies.StepHasRun)
-    assert isinstance(accepted.run.run, horsies.WorkflowRunId)
+    assert isinstance(accepted.run.run_id, horsies.WorkflowRunId)
 
 
 @pytest.mark.parametrize(
@@ -354,7 +354,7 @@ async def test_open_sleep_ended_sleep_and_ended_task_steps(db_url: str) -> None:
         ended_task = _step_of_kind(steps, horsies.StepKind.TASK)
         assert isinstance(ended_task, horsies.StepEnded)
         assert isinstance(ended_task.run, horsies.StepHasRun)
-        assert isinstance(ended_task.run.run, horsies.TaskRunId)
+        assert isinstance(ended_task.run.run_id, horsies.TaskRunId)
         assert str(ended_task) == 'ENDED SUCCEEDED COMPLETED'
 
 
@@ -378,7 +378,7 @@ async def test_a_paused_run_starts_no_new_task_step_after_its_sleep_and_resumes_
         listed = await rt.app.ops.list_runs(horsies.RunFilter.open_workflow_runs(workflow=_sr_parent), page_size=20)
         assert isinstance(listed, horsies.Found), listed
         summaries = [row for row in listed.value.items if isinstance(row, horsies.WorkflowRunSummary)]
-        assert len(summaries) == 1 and summaries[0].run == started.run.id, summaries
+        assert len(summaries) == 1 and summaries[0].run_id == started.run.id, summaries
         assert summaries[0].state == horsies.WorkflowRunPaused(pause_reason=horsies.PauseReason.OPERATOR), summaries
         resumed = await rt.app.resume(started.run, reason='go on')
         assert isinstance(resumed, horsies.Applied), resumed
@@ -402,7 +402,7 @@ async def test_open_child_step_with_a_run_and_a_child_step_that_its_parent_cance
         open_child = _step_of_kind(await _steps_of(rt, waiting.run), horsies.StepKind.CHILD)
         assert isinstance(open_child, horsies.StepOpen)
         assert isinstance(open_child.run, horsies.StepHasRun)
-        assert isinstance(open_child.run.run, horsies.WorkflowRunId)
+        assert isinstance(open_child.run.run_id, horsies.WorkflowRunId)
 
         cancelling = await rt.app.start(_sr_parent, _SrIn(mode='CANCEL_CHILD'))
         assert isinstance(cancelling, horsies.Started), cancelling

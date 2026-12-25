@@ -60,7 +60,7 @@ async def test_sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedu
         # guarantee: SC2
         assert len({f.fire_time for f in ticks}) == len(ticks), 'a fire time listed twice'
         # guarantee: SC10
-        assert len({f.run for f in ticks}) == len(ticks), f'one run for two fire times: {ticks}'
+        assert len({f.run_id for f in ticks}) == len(ticks), f'one run for two fire times: {ticks}'
 
         # Pause and resume of the graph schedule: no fire while paused; after the resume, the newest catch_up fire
         # times that were missed fire once each, oldest first, and the older ones are skipped and counted.
@@ -119,7 +119,7 @@ async def test_sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedu
         assert isinstance(again, horsies.AlreadyFired) and again.run == run and again.fire_time == fired.fire_time, again
         assert isinstance(await app.wait(run, max_wait=STEP_BOUND), horsies.Completed)
         listed = [f for f in await fires_of(app, 'tick') if f.fire_time == fired.fire_time]
-        assert len(listed) == 1 and listed[0].run == run.id, listed
+        assert len(listed) == 1 and listed[0].run_id == run.id, listed
 
         # A data schedule: made, changed (its next fire is recomputed) and removed (no more fires).
         created = await app.schedules.create(
@@ -191,13 +191,13 @@ async def test_sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedu
             ('tick', tick_fires, prog.tick), ('nightly', nightly_fires, prog.nightly_graph), ('audit', audit_fires, prog.audit),
         ):
             assert len({f.fire_time for f in fires}) == len(fires), f'{name}: a fire time listed twice'
-            assert len({f.run for f in fires}) == len(fires), f'{name}: one run for two fire times: {fires}'
+            assert len({f.run_id for f in fires}) == len(fires), f'{name}: one run for two fire times: {fires}'
             for fire in fires:
                 origin = horsies.ScheduledFire(schedule=name, fire_time=fire.fire_time)
                 expected_end = horsies.Completed(Done(label=name))
                 if isinstance(target, horsies.Task):
-                    assert isinstance(fire.run, horsies.TaskRunId), fire
-                    task_ref = target.ref(fire.run)
+                    assert isinstance(fire.run_id, horsies.TaskRunId), fire
+                    task_ref = target.ref(fire.run_id)
                     await inv.check_origin(app, task_ref, origin)
                     # guarantee: T05p
                     assert await app.wait(task_ref, max_wait=timedelta(0)) == expected_end, (fire, expected_end)
@@ -210,8 +210,8 @@ async def test_sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedu
                     assert state.value.sent_at >= fire.fire_time, (name, fire, state.value.sent_at)
                     fresh_reads.append((task_ref, expected_end))
                 else:
-                    assert isinstance(fire.run, horsies.WorkflowRunId), fire
-                    workflow_ref = target.ref(fire.run)
+                    assert isinstance(fire.run_id, horsies.WorkflowRunId), fire
+                    workflow_ref = target.ref(fire.run_id)
                     wf_state = await app.state(workflow_ref)
                     assert isinstance(wf_state, horsies.Found), (fire, wf_state)
                     # No workflow run is made before its fire time.

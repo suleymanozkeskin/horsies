@@ -158,7 +158,7 @@ async function runOfFirstStep(client: Horsies, run: AnyDurableRunRef): Promise<T
   assert.ok(first !== undefined && first.state === "ENDED" && first.run.kind === "RUN", JSON.stringify(first));
 
   // SAFETY: the first step of the parent is a task step, so its run is a task run.
-  return first.run.run as TaskRunId;
+  return first.run.runId as TaskRunId;
 }
 
 describe("a durable function that reads a value of a step of another workflow run through a value codec", () => {

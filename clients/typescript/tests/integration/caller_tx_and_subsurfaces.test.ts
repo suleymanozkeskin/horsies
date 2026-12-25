@@ -1129,7 +1129,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         );
 
         assert.equal(fQuar.items.length, 1);
-        assert.equal(fQuar.items[0]?.run.toText(), qRun.run.id.toText());
+        assert.equal(fQuar.items[0]?.runId.toText(), qRun.run.id.toText());
 
         const fNotCompTasks = assertOk(
           await rt.app.ops.listRuns(RunFilter.endedTaskRuns({ ends: NOT_COMPLETED_ENDS, task: streamingTask }), {
@@ -1170,7 +1170,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         );
 
         assert.equal(fRerunsTask.items.length, 1);
-        assert.equal(fRerunsTask.items[0]?.run.toText(), taskRerun.run.id.toText());
+        assert.equal(fRerunsTask.items[0]?.runId.toText(), taskRerun.run.id.toText());
 
         const fRerunsWf = assertOk(
           await rt.app.ops.listRuns(RunFilter.rerunsOf(toFailWf.run), { pageSize: 20 }),

@@ -54,8 +54,8 @@ pub async fn drain_feed(app: &Client, after: Option<FeedPosition>) -> Result<Fee
     match app.feed().read("audit", &current, Duration::from_secs(1)).await {
         FeedReadOutcome::FeedWindow { events, last_position } => {
             for item in &events {
-                if let FeedEvent::TaskRun(TaskRunEvent::Ended { run, end, .. }) = &item.event {
-                    println!("{} {} {:?}", item.at.to_rfc3339(), run, end);
+                if let FeedEvent::TaskRun(TaskRunEvent::Ended { run_id, end, .. }) = &item.event {
+                    println!("{} {} {:?}", item.at.to_rfc3339(), run_id, end);
                 }
             }
             Ok(last_position)

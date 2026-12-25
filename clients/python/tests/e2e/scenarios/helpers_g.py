@@ -180,8 +180,8 @@ async def check_catch_up[In, T, E](
     assert len(fires_after) >= catch_up, f'{subject}: {len(fires_after)} fires after {last_before}, catch-up {catch_up}'
     made_at: list[datetime] = []
     for fire in fires_after:
-        assert isinstance(fire.run, horsies.WorkflowRunId), fire
-        state = await app.state(target.ref(fire.run))
+        assert isinstance(fire.run_id, horsies.WorkflowRunId), fire
+        state = await app.state(target.ref(fire.run_id))
         assert isinstance(state, horsies.Found), state
         made_at.append(state.value.started_at)
     block = [fire for fire, at in zip(fires_after, made_at, strict=True) if at - made_at[0] < step / 2]

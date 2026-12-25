@@ -41,7 +41,7 @@ pub async fn attempt_calls(attempt: Attempt) -> (String, u64) {
         Err(refusal) => refusals!(refusal, ValueReadError::{ValueErased, Refused}),
     }
     let _ = (
-        attempt.run(),
+        attempt.run_id(),
         attempt.number(),
         attempt.worker(),
         attempt.origin(),
@@ -624,7 +624,7 @@ pub fn hook_inputs(
     let _ = (
         run_hook.run.id(),
         &run_hook.input,
-        step_hook.run.to_text(),
+        step_hook.run_id.to_text(),
         step_hook.step,
         &step_hook.input,
     );

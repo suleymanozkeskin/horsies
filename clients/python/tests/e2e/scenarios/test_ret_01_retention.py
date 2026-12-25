@@ -292,7 +292,7 @@ async def test_ret_01_short_classes_drop_keyed_replay_pinned_projects_and_a_fore
             )
             if not isinstance(listed, horsies.Found) or not listed.value.items:
                 return None
-            child_id = listed.value.items[0].run
+            child_id = listed.value.items[0].run_id
             assert isinstance(child_id, horsies.WorkflowRunId), child_id
             return prog.hold.ref(child_id)
 

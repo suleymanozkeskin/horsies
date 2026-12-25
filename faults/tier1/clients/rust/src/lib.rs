@@ -383,7 +383,7 @@ impl horsies::BlockingTask for FaultL3StartProbe {
         attempt: BlockingAttempt,
         input: L3StartProbeInput,
     ) -> Result<String, AttemptStop<FaultError>> {
-        let task_id = task_id_uuid(attempt.run());
+        let task_id = task_id_uuid(attempt.run_id());
         append_marker_jsonl(
             &input.run_id,
             &format!("body_{task_id}.jsonl"),

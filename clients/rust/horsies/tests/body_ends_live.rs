@@ -719,7 +719,7 @@ fn no_left_work(job: &Job) -> ! {
 
 /// An attempt of an async body.
 async fn play(attempt: &Attempt, job: &Job) -> Result<String, AttemptStop<NoError>> {
-    let mut lines = Lines::of_attempt(job, attempt.run(), attempt.number());
+    let mut lines = Lines::of_attempt(job, attempt.run_id(), attempt.number());
     let ended = match lines.is_first() {
         true => play_the_first(attempt, job, &mut lines).await,
         false => Ok(returned()),
@@ -770,7 +770,7 @@ async fn play_the_first(
 
 /// An attempt of a blocking body. Nothing cancels a thread, so a body that goes on does that by itself.
 fn play_blocking(attempt: &blocking::Attempt, job: &Job) -> Result<String, AttemptStop<NoError>> {
-    let mut lines = Lines::of_attempt(job, attempt.run(), attempt.number());
+    let mut lines = Lines::of_attempt(job, attempt.run_id(), attempt.number());
     let ended = match lines.is_first() {
         true => play_the_first_blocking(attempt, job, &mut lines),
         false => Ok(returned()),
@@ -1333,7 +1333,7 @@ impl Task for AsyncHolder {
         TaskSpec::new(Execution::Shared, LONG_TIMEOUT)
     }
     async fn run(attempt: Attempt, hold: Hold) -> Result<String, AttemptStop<NoError>> {
-        let mut lines = Lines::of_holder(&hold.lines, attempt.run());
+        let mut lines = Lines::of_holder(&hold.lines, attempt.run_id());
         tokio::time::sleep(hold.time).await;
         lines.end_by_the_code();
         Ok(returned())
@@ -1353,7 +1353,7 @@ impl BlockingTask for ThreadHolder {
         BlockingTaskSpec::new(Execution::Shared, LONG_TIMEOUT)
     }
     fn run(attempt: blocking::Attempt, hold: Hold) -> Result<String, AttemptStop<NoError>> {
-        let mut lines = Lines::of_holder(&hold.lines, attempt.run());
+        let mut lines = Lines::of_holder(&hold.lines, attempt.run_id());
         std::thread::sleep(hold.time);
         lines.end_by_the_code();
         Ok(returned())
@@ -1373,7 +1373,7 @@ impl Task for IsolatedHolder {
         TaskSpec::new(Execution::Isolated, LONG_TIMEOUT)
     }
     async fn run(attempt: Attempt, hold: Hold) -> Result<String, AttemptStop<NoError>> {
-        let mut lines = Lines::of_holder(&hold.lines, attempt.run());
+        let mut lines = Lines::of_holder(&hold.lines, attempt.run_id());
         tokio::time::sleep(hold.time).await;
         lines.end_by_the_code();
         Ok(returned())
@@ -2058,7 +2058,7 @@ impl Stage {
         for step in &steps {
             if let StepFacts::Ended(ended) = step
                 && let StepRun::StepHasRun(made) = &ended.run
-                && let RunId::Task(id) = &made.run
+                && let RunId::Task(id) = &made.run_id
             {
                 return self.attempts(&TaskRunRef::of_id(id.clone())).await;
             }
