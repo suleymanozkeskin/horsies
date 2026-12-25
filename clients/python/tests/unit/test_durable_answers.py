@@ -10,7 +10,7 @@ from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from typing import Final, cast
+from typing import Any, Final, LiteralString, cast
 
 import pytest
 
@@ -19,7 +19,7 @@ import horsies._core as _core
 from horsies._catalog import wire_context as wc
 from horsies.core.bridge_dict import BridgeDict
 from horsies.core.compile import compile_app_code
-from horsies.core.durable import DurableContextEngine
+from horsies.core.durable import DurableContextEngine, checked_named_members
 
 ENDS_AT = datetime(2026, 12, 15, 12, 0, 0, 1, tzinfo=timezone.utc)
 RUN = uuid.UUID('01930000-0000-7000-8000-0000000000aa')
@@ -174,7 +174,7 @@ def test_a_stored_value_that_no_codec_reads_ends_the_wake_up_as_an_unreadable_re
     )
     member = horsies.ChangeOf.end(receiver.ref(horsies.WorkflowRunId(RUN)))
     with pytest.raises(BaseException, match=rf'WAIT_ANSWER \(OUTPUT\): {cause}') as unreadable:
-        engine.decode_wait_first_answer(ended, [member])
+        engine.decode_wait_answer(ended, member)
     assert not isinstance(unreadable.value, Exception), 'a handler of the body must not catch it'
 
 
@@ -332,7 +332,7 @@ def test_a_wait_gives_the_codec_the_role_and_the_root_that_the_core_names(
     fact: wc.CtxWaitFirstAnsChangedAnswerObservedFact, member: horsies.WaitMember[object], expected: horsies.CodecContext
 ) -> None:
     codec = _CodecThatKeepsContexts()
-    _ = _engine_with(codec).decode_wait_first_answer(_observed(fact), [member])
+    _ = _engine_with(codec).decode_wait_answer(_observed(fact), member)
     assert codec.contexts == [expected]
 
 
@@ -351,3 +351,45 @@ def test_a_recorded_read_gives_the_codec_the_role_and_the_root_that_the_core_nam
         horsies.CodecContext(role=horsies.CodecRole.OUTPUT, root=horsies.WorkflowRunId(TREE_ROOT)),
         horsies.CodecContext(role=horsies.CodecRole.PUBLISHED_VALUE, root=horsies.TaskRunId(CHAIN_ROOT)),
     ]
+
+
+# --- the names and the positions of the members of `wait_first` and `wait_first_list`
+
+
+class _Go(horsies.Signal):
+    n: int
+
+
+def _named(*names: str) -> list[horsies.Named[Any, Any]]:
+    """Members with `names`, as a caller without a type checker writes them."""
+    return [horsies.Named(cast('Any', name), _Go.arrival()) for name in names]
+
+
+@pytest.mark.parametrize(
+    ('names', 'cause'),
+    [
+        (('a',), 'the call has 1 members, and it takes 2 to 8'),
+        (tuple('abcdefghi'), 'the call has 9 members, and it takes 2 to 8'),
+        (('a', ''), 'the name of a member is empty'),
+        (('a', 'b', 'a'), "two members have the name 'a'"),
+    ],
+    ids=['one_member', 'nine_members', 'an_empty_name', 'a_repeated_name'],
+)
+def test_wait_first_refuses_members_that_an_answer_cannot_name(names: tuple[str, ...], cause: str) -> None:
+    with pytest.raises(horsies.HorsiesDefect, match=cause):
+        _ = checked_named_members(_named(*names))
+
+
+def test_wait_first_answers_the_name_and_wait_first_list_the_index_of_the_member_that_came_first() -> None:
+    engine = _engine_with(_CodecThatKeepsContexts())
+    requested = wc.CtxWaitFirstAnsEndRequested(
+        member=1, requested=wc.CtxWaitFirstAnsEndRequestedRequested(requested_at=ENDS_AT, window_ends_at=ENDS_AT, reason='stop', command_id=RUN)
+    )
+    members = checked_named_members(_named('go', 'end'))
+    first = cast('horsies.First[LiteralString, object]', engine.decode_wait_first_answer(requested, members))
+    assert (type(first), first.member, type(first.answer)) == (horsies.First, 'end', horsies.EndRequested)
+    listed = cast(
+        'horsies.FirstOfList[object]',
+        engine.decode_wait_first_list_answer(requested, [_Go.arrival(), horsies.EndRequest.arrival()]),
+    )
+    assert (type(listed), listed.index, type(listed.answer)) == (horsies.FirstOfList, 1, horsies.EndRequested)

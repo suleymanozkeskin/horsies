@@ -649,6 +649,13 @@ params = ["K", "A"]
 fields = { member = "K (the name of the member)", answer = "A (the answer of that member)" }
 meaning = "The member `member` of the wait came first; `answer` is its answer. The caller gives the names in the call."
 
+[outcome.FirstOfList]
+verb = "ctx.wait_first_list"
+fact = "answer"
+params = ["A"]
+fields = { index = "count", answer = "A (the answer of that member)" }
+meaning = "The member at `index` of the list of the caller came first (0 is the first member); `answer` is its answer."
+
 [outcome.Committed]
 verb = "in_transaction (TypeScript)"
 fact = "happened"

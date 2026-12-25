@@ -923,6 +923,15 @@ class First[K: LiteralString, A]:
     @property
     def answer(self) -> A: ...
 
+@final
+class FirstOfList[A]:
+    """The member at `index` of the list of `wait_first_list` came first (0 is the first member); `answer` is its answer."""
+    __match_args__ = ("index", "answer")
+    @property
+    def index(self) -> int: ...
+    @property
+    def answer(self) -> A: ...
+
 # --- attempt.stop_request()
 
 @final
@@ -1495,7 +1504,7 @@ type AnyOutcome = (
     | SubjectNotEnded | Seen | NoChangeYet | NoMoreValues | NoNewValueYet | OutputRead | OutputDone | NoOutputYet
     | RunEndedValueTooLarge | ReplayClean | ReplayFoundProblems | ReplayIncomplete | NotTested | LiveCheckPassed
     | LiveCheckReport | NotChecked | OutboxInstalled | OutboxAlreadyCurrent | OutboxNotInstalled
-    | First[LiteralString, object]
+    | First[LiteralString, object] | FirstOfList[object]
 )
 """Every outcome of a call (no base class joins them)."""
 

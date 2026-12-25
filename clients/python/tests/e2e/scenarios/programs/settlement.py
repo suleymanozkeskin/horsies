@@ -164,8 +164,8 @@ def program(mode: Mode) -> Program:
                         case horsies.NotCompleted() as failure:
                             return failure
                 case _:
-                    match ctx.wait_first(Hold.arrival(), until=HOLD_WINDOW):
-                        case horsies.First():
+                    match ctx.wait(Hold.arrival(), until=HOLD_WINDOW):
+                        case horsies.SignalReceived():
                             return horsies.Ok(Settled(name=value.name))
                         case horsies.TimeReached():
                             return horsies.Ok(Settled(name=f'{value.name} expired'))
@@ -219,8 +219,8 @@ def program(mode: Mode) -> Program:
                         case horsies.NotCompleted() as failure:
                             return failure
                 case _:
-                    match await ctx.wait_first(Hold.arrival(), until=HOLD_WINDOW):
-                        case horsies.First():
+                    match await ctx.wait(Hold.arrival(), until=HOLD_WINDOW):
+                        case horsies.SignalReceived():
                             return horsies.Ok(Settled(name=value.name))
                         case horsies.TimeReached():
                             return horsies.Ok(Settled(name=f'{value.name} expired'))

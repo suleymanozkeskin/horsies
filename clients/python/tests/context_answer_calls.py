@@ -233,14 +233,14 @@ _MEMBERS: Final[Mapping[str, _SampleMember]] = {
 def _wait_first_of(member: _SampleMember) -> ContextCall:
     async def body(ctx: horsies.AsyncWorkflowContext) -> object:
         waited = await member.make(ctx)
-        return await ctx.wait_first(SampleSignal.arrival(), waited, until=_WAIT)
+        return await ctx.wait_first(horsies.Named('signal', SampleSignal.arrival()), horsies.Named('waited', waited), until=_WAIT)
 
     return ContextCall(body, member.before, members=('SIGNAL', member.kind))
 
 
 def _wait_first_arrival(kind: MemberKind, arrival: horsies.SignalArrival[Any]) -> ContextCall:
     async def body(ctx: horsies.AsyncWorkflowContext) -> object:
-        return await ctx.wait_first(arrival, until=_WAIT)
+        return await ctx.wait(arrival, until=_WAIT)
 
     return ContextCall(body, members=(kind,))
 
@@ -269,7 +269,7 @@ def _wait_all_list_of(member: _SampleMember) -> ContextCall:
 
 
 async def _reply(ctx: horsies.AsyncWorkflowContext) -> object:
-    received = await ctx.wait_first(SampleQuestion.arrival(), until=_WAIT)
+    received = await ctx.wait(SampleQuestion.arrival(), until=_WAIT)
     assert isinstance(received, horsies.First), received
     return await ctx.reply(received.value, 1)
 

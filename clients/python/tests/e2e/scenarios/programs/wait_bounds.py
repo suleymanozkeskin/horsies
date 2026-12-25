@@ -26,7 +26,7 @@ import functools
 from dataclasses import dataclass
 from datetime import timedelta
 from enum import Enum
-from typing import Final, Never
+from typing import Final, LiteralString, Never
 
 import horsies
 from tests.e2e.scenarios import ledger
@@ -100,14 +100,19 @@ class Delivered:
     desk: str
 
 
+def answer_of[A](first: horsies.First[LiteralString, A] | horsies.TimeReached) -> A | horsies.TimeReached:
+    """The answer of the member that came first, without its name."""
+    return first if isinstance(first, horsies.TimeReached) else first.answer
+
+
 def describe(answer: object) -> str:  # SAFETY: `answer` is the answer of a wait of any member kind; the function matches its class before it reads it
     """The text of a wait's answer that `DeskOut` carries."""
     match answer:
         case horsies.TimeReached():
             return 'TIME_REACHED'
-        case horsies.First(horsies.SignalReceived(payload=Call(note=note))):
+        case horsies.SignalReceived(payload=Call(note=note)):
             return f'CALL {note}'
-        case horsies.First(horsies.EndRequested()):
+        case horsies.EndRequested():
             return 'END_REQUESTED'
         case _:
             return f'OTHER {answer!r}'
@@ -165,20 +170,24 @@ def program(mode: Mode) -> Program:
         def desk(ctx: horsies.WorkflowContext, value: DeskIn) -> horsies.WorkflowResult[DeskOut]:
             match value.awaited:
                 case Awaited.SIGNAL:
-                    first = describe(ctx.wait_first(Call.arrival(), until=SHORT_BOUND))
-                    second = describe(ctx.wait_first(Call.arrival(), until=FAR_BOUND))
+                    first = describe(ctx.wait(Call.arrival(), until=SHORT_BOUND))
+                    second = describe(ctx.wait(Call.arrival(), until=FAR_BOUND))
                 case Awaited.END_REQUEST:
                     open_step = ctx.start_step(stand, Label(label=value.awaited.value))
-                    first = describe(ctx.wait_first(horsies.EndRequest.arrival(), open_step, until=SHORT_BOUND))
-                    second = describe(ctx.wait_first(horsies.EndRequest.arrival(), open_step, until=FAR_BOUND))
+                    first = describe(answer_of(ctx.wait_first(
+                        horsies.Named('end_request', horsies.EndRequest.arrival()), horsies.Named('step', open_step), until=SHORT_BOUND
+                    )))
+                    second = describe(answer_of(ctx.wait_first(
+                        horsies.Named('end_request', horsies.EndRequest.arrival()), horsies.Named('step', open_step), until=FAR_BOUND
+                    )))
                 case Awaited.PUBLISHED_VALUE:
                     match ctx.send(courier, CourierIn(desk=value.awaited.value)):
                         case horsies.Sent(sent, _):
                             pass
                         case refused:
                             raise AssertionError(f'send refused: {refused}')
-                    first = describe(ctx.wait_first(horsies.ChangeOf.published(sent, POSITION), until=SHORT_BOUND))
-                    second = describe(ctx.wait_first(Call.arrival(), until=FAR_BOUND))
+                    first = describe(ctx.wait(horsies.ChangeOf.published(sent, POSITION), until=SHORT_BOUND))
+                    second = describe(ctx.wait(Call.arrival(), until=FAR_BOUND))
             return horsies.Ok(DeskOut(awaited=value.awaited, first_wait=first, second_wait=second))
 
     else:
@@ -190,20 +199,24 @@ def program(mode: Mode) -> Program:
         async def desk(ctx: horsies.AsyncWorkflowContext, value: DeskIn) -> horsies.WorkflowResult[DeskOut]:
             match value.awaited:
                 case Awaited.SIGNAL:
-                    first = describe(await ctx.wait_first(Call.arrival(), until=SHORT_BOUND))
-                    second = describe(await ctx.wait_first(Call.arrival(), until=FAR_BOUND))
+                    first = describe(await ctx.wait(Call.arrival(), until=SHORT_BOUND))
+                    second = describe(await ctx.wait(Call.arrival(), until=FAR_BOUND))
                 case Awaited.END_REQUEST:
                     open_step = await ctx.start_step(stand, Label(label=value.awaited.value))
-                    first = describe(await ctx.wait_first(horsies.EndRequest.arrival(), open_step, until=SHORT_BOUND))
-                    second = describe(await ctx.wait_first(horsies.EndRequest.arrival(), open_step, until=FAR_BOUND))
+                    first = describe(answer_of(await ctx.wait_first(
+                        horsies.Named('end_request', horsies.EndRequest.arrival()), horsies.Named('step', open_step), until=SHORT_BOUND
+                    )))
+                    second = describe(answer_of(await ctx.wait_first(
+                        horsies.Named('end_request', horsies.EndRequest.arrival()), horsies.Named('step', open_step), until=FAR_BOUND
+                    )))
                 case Awaited.PUBLISHED_VALUE:
                     match await ctx.send(courier, CourierIn(desk=value.awaited.value)):
                         case horsies.Sent(sent, _):
                             pass
                         case refused:
                             raise AssertionError(f'send refused: {refused}')
-                    first = describe(await ctx.wait_first(horsies.ChangeOf.published(sent, POSITION), until=SHORT_BOUND))
-                    second = describe(await ctx.wait_first(Call.arrival(), until=FAR_BOUND))
+                    first = describe(await ctx.wait(horsies.ChangeOf.published(sent, POSITION), until=SHORT_BOUND))
+                    second = describe(await ctx.wait(Call.arrival(), until=FAR_BOUND))
             return horsies.Ok(DeskOut(awaited=value.awaited, first_wait=first, second_wait=second))
 
     definitions = horsies.Definitions(tasks=(stand, courier, tick), workflows=(desk,))

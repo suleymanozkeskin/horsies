@@ -49,8 +49,8 @@ def program() -> Program:
         signals=(Fail,),
     )
     async def fault_on_signal(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Label]:
-        match await ctx.wait_first(Fail.arrival(), until=SIGNAL_WINDOW):
-            case horsies.First():
+        match await ctx.wait(Fail.arrival(), until=SIGNAL_WINDOW):
+            case horsies.SignalReceived():
                 raise RuntimeError(f'fault_on_signal {value.label}: deliberate fault')
             case horsies.TimeReached():
                 return horsies.Ok(value)

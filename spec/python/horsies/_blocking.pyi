@@ -27,31 +27,31 @@ from ._outcomes import (
     AttemptPublishedReadOutcome, AttemptsReadOutcome, BatchSendOutcome, BatchStartOutcome, ChangeWaitOutcome,
     ChildOutcome, DatabaseTimeOutcome, DedupSignalOutcome, DurableStepEndHooksReadOutcome, DurableStepReadOutcome,
     DurableStepsReadOutcome, DurableWaitOutcome, EndHooksReadOutcome, Err, FeedPositionOutcome, FeedReadOutcome,
-    FeedRegisterOutcome, FeedUnregisterOutcome, First, GraphChildOutcome, GraphStepEndHooksReadOutcome,
-    GraphStepReadOutcome, GraphStepsReadOutcome, GraphWaitOutcome, HealthOutcome, HeldBatchSend, HeldBatchStart,
-    HeldKeyedBatchSend, HeldKeyedBatchStart, HeldKeyedRerun, HeldKeyedSend, HeldKeyedStart, HeldRerun, HeldSend,
-    HeldSignal, HeldSignalOrStart, HeldStart, HistoryReadOutcome, InputReadOutcome, KeyedBatchSendOutcome,
-    KeyedBatchStartOutcome, KeyedSendOutcome, KeyedStartOutcome, KeyedTaskRerunOutcome, KeyedWorkflowRerunOutcome,
-    LimitReadOutcome, LimitRunsReadOutcome, LimitSetMaxOpenOutcome, ListRunsOutcome, LiveCheckOutcome,
-    MaybeBatchSent, MaybeBatchStarted, MaybeRerun, MaybeSent, MaybeSignaled, MaybeStarted, NoStopRequest,
-    NoWaitBatchSendOutcome, NoWaitBatchStartOutcome, NoWaitDedupSignalOutcome, NoWaitKeyedBatchSendOutcome,
-    NoWaitKeyedBatchStartOutcome, NoWaitKeyedSendOutcome, NoWaitKeyedStartOutcome, NoWaitRepeatBatchSendOutcome,
-    NoWaitRepeatBatchStartOutcome, NoWaitRepeatSendOutcome, NoWaitRepeatSignalOutcome, NoWaitRepeatStartOutcome,
-    NoWaitRequestEndOutcome, NoWaitSendOutcome, NoWaitSignalOrStartOutcome, NoWaitSignalOutcome,
-    NoWaitStartOutcome, NoWaitTaskCancelOutcome, NoWaitUnblockOutcome, NoWaitVersionMoveOutcome,
-    NoWaitWorkflowCommandOutcome, Ok, OutboxInstallOutcome, OutputWaitOutcome, PublishedReadOutcome,
-    PublishedWaitOutcome, QueueCommandOutcome, QueueReadOutcome, RecordedKeyedSendOutcome,
-    RecordedKeyedStartOutcome, RecordedPublishedReadOutcome, RecordedRequestEndOutcome, RecordedSendOutcome,
-    RecordedSignalOrStartOutcome, RecordedSignalOutcome, RecordedStartOutcome, RecordedStateReadOutcome,
-    RecordedTaskCancelOutcome, RecordedUnblockOutcome, RecordedVersionMoveOutcome, RecordedWorkflowCommandOutcome,
-    RegisteredWorkflowOutcome, RepeatBatchSendOutcome, RepeatBatchStartOutcome, RepeatSendOutcome,
-    RepeatSignalOutcome, RepeatStartOutcome, RepeatTaskRerunOutcome, RepeatWorkflowRerunOutcome, ReplayTestOutcome,
-    ReplyWaitOutcome, RequestEndOutcome, RunForKeyOutcome, ScheduleChangeOutcome, ScheduleCreateOutcome,
-    ScheduleFireOutcome, ScheduleFiresReadOutcome, SchedulePauseOutcome, ScheduleReadOutcome,
-    ScheduleRemoveOutcome, SendOutcome, SignalOrStartOutcome, SignalOutcome, StartOutcome, StateReadOutcome,
-    StepOutcome, StopRequested, TaskCancelOutcome, TaskRerunOutcome, TaskWaitOutcome, TokenChangeWaitOutcome,
-    TokenPublishedWaitOutcome, UnblockOutcome, VersionMoveOutcome, WorkerDrainOutcome, WorkflowCommandOutcome,
-    WorkflowRerunOutcome, WorkflowRunReadOutcome,
+    FeedRegisterOutcome, FeedUnregisterOutcome, First, FirstOfList, GraphChildOutcome,
+    GraphStepEndHooksReadOutcome, GraphStepReadOutcome, GraphStepsReadOutcome, GraphWaitOutcome, HealthOutcome,
+    HeldBatchSend, HeldBatchStart, HeldKeyedBatchSend, HeldKeyedBatchStart, HeldKeyedRerun, HeldKeyedSend,
+    HeldKeyedStart, HeldRerun, HeldSend, HeldSignal, HeldSignalOrStart, HeldStart, HistoryReadOutcome,
+    InputReadOutcome, KeyedBatchSendOutcome, KeyedBatchStartOutcome, KeyedSendOutcome, KeyedStartOutcome,
+    KeyedTaskRerunOutcome, KeyedWorkflowRerunOutcome, LimitReadOutcome, LimitRunsReadOutcome,
+    LimitSetMaxOpenOutcome, ListRunsOutcome, LiveCheckOutcome, MaybeBatchSent, MaybeBatchStarted, MaybeRerun,
+    MaybeSent, MaybeSignaled, MaybeStarted, NoStopRequest, NoWaitBatchSendOutcome, NoWaitBatchStartOutcome,
+    NoWaitDedupSignalOutcome, NoWaitKeyedBatchSendOutcome, NoWaitKeyedBatchStartOutcome, NoWaitKeyedSendOutcome,
+    NoWaitKeyedStartOutcome, NoWaitRepeatBatchSendOutcome, NoWaitRepeatBatchStartOutcome, NoWaitRepeatSendOutcome,
+    NoWaitRepeatSignalOutcome, NoWaitRepeatStartOutcome, NoWaitRequestEndOutcome, NoWaitSendOutcome,
+    NoWaitSignalOrStartOutcome, NoWaitSignalOutcome, NoWaitStartOutcome, NoWaitTaskCancelOutcome,
+    NoWaitUnblockOutcome, NoWaitVersionMoveOutcome, NoWaitWorkflowCommandOutcome, Ok, OutboxInstallOutcome,
+    OutputWaitOutcome, PublishedReadOutcome, PublishedWaitOutcome, QueueCommandOutcome, QueueReadOutcome,
+    RecordedKeyedSendOutcome, RecordedKeyedStartOutcome, RecordedPublishedReadOutcome, RecordedRequestEndOutcome,
+    RecordedSendOutcome, RecordedSignalOrStartOutcome, RecordedSignalOutcome, RecordedStartOutcome,
+    RecordedStateReadOutcome, RecordedTaskCancelOutcome, RecordedUnblockOutcome, RecordedVersionMoveOutcome,
+    RecordedWorkflowCommandOutcome, RegisteredWorkflowOutcome, RepeatBatchSendOutcome, RepeatBatchStartOutcome,
+    RepeatSendOutcome, RepeatSignalOutcome, RepeatStartOutcome, RepeatTaskRerunOutcome, RepeatWorkflowRerunOutcome,
+    ReplayTestOutcome, ReplyWaitOutcome, RequestEndOutcome, RunForKeyOutcome, ScheduleChangeOutcome,
+    ScheduleCreateOutcome, ScheduleFireOutcome, ScheduleFiresReadOutcome, SchedulePauseOutcome,
+    ScheduleReadOutcome, ScheduleRemoveOutcome, SendOutcome, SignalOrStartOutcome, SignalOutcome, StartOutcome,
+    StateReadOutcome, StepOutcome, StopRequested, TaskCancelOutcome, TaskRerunOutcome, TaskWaitOutcome,
+    TokenChangeWaitOutcome, TokenPublishedWaitOutcome, UnblockOutcome, VersionMoveOutcome, WorkerDrainOutcome,
+    WorkflowCommandOutcome, WorkflowRerunOutcome, WorkflowRunReadOutcome,
 )
 from ._reasons import (
     DeployError, InvalidCall, LostReplyOnlyAsRepeat, NewSegmentWithOpenSteps, TransientError,
@@ -1219,6 +1219,13 @@ class WorkflowContext:
         First[KA, A] | First[KB, B] | First[KC, C] | First[KD, D] | First[KE, E] | First[KF, F] | First[KG, G] |
         First[KH, H] | TimeReached
     ): ...
+    def wait_first_list[A](
+        self, members: Sequence[WaitMember[A]], *, until: timedelta | datetime,
+        unfinished: Unfinished = Unfinished.LET_RUN,
+    ) -> FirstOfList[A] | TimeReached:
+        """Waits for the first member of one list (1 to 10,000), or `until` (> 0, no maximum): the list form of
+        `wait_first`, for members that the run makes. The answer is `FirstOfList(index, answer)` with the index in
+        `members`. `unfinished`: as in `wait_first`."""
     @overload
     def wait_all[A](
         self, a: Pending[A], /,

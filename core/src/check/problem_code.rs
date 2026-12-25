@@ -588,6 +588,11 @@ pub enum CheckProblemCode {
         remedy = "Set `synchronous_standby_names` and `synchronous_commit` on the server when commits must survive a failover."
     )]
     SynchronousReplicationOff,
+    /// The check problem `SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED`.
+    #[code_catalog(
+        remedy = "Set `default_transaction_isolation` to `read committed` for the server, the database or the role, or begin each transaction that you give to `app.transaction` at READ COMMITTED."
+    )]
+    ServerDefaultIsolationNotReadCommitted,
     /// The check problem `IDLE_TRANSACTION_TIMEOUT_OFF`.
     #[code_catalog(
         remedy = "Set `idle_in_transaction_session_timeout` on the server, below the wake-up time limit."
@@ -751,4 +756,7 @@ pub enum CheckProblemCode {
     /// The check problem `WAIT_MEMBER_NAME_NOT_LITERAL`.
     #[code_catalog(remedy = "Write the name of the member as a text in the call.")]
     WaitMemberNameNotLiteral,
+    /// The check problem `WAIT_MEMBER_NAME_EMPTY`.
+    #[code_catalog(remedy = "Write a text that says which member this is.")]
+    WaitMemberNameEmpty,
 }

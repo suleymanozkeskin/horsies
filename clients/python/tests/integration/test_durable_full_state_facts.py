@@ -81,7 +81,7 @@ async def _fs_reader(ctx: horsies.AsyncWorkflowContext, x: int) -> horsies.Workf
     _SEEN.workflow_state = await ctx.state(started.run)
 
     _SEEN.cancel = await ctx.cancel(task_ref, scope=horsies.CancelScope.STOP_IF_RUNNING, reason='fs')
-    ended = await ctx.wait_first(horsies.ChangeOf.end(task_ref), until=timedelta(minutes=5))
+    ended = await ctx.wait(horsies.ChangeOf.end(task_ref), until=timedelta(minutes=5))
     # A failed outcome is looked at (an `isinstance` check) before the body ends: v10 refuses a body that ends with an unlooked-at failed outcome.
     assert isinstance(ended, horsies.First), ended
     assert isinstance(ended.value, horsies.NotCompleted), ended

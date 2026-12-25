@@ -54,10 +54,10 @@ def _locator(mode: Mode) -> str:
 
 
 async def _start_race(
-    app: horsies.AsyncHorsies, prog: Program, ends_by: EndsBy, others: horsies.OtherMembers, url: str
+    app: horsies.AsyncHorsies, prog: Program, ends_by: EndsBy, unfinished: horsies.Unfinished, url: str
 ) -> horsies.DurableRunRef[RaceIn, Raced, Never]:
     """Starts the race, waits until the slow body stands at its gate, and sends the signal when the signal ends the wait."""
-    run = await start_workflow(app, prog.race, RaceIn(label=LABEL, ends_by=ends_by, others=others))
+    run = await start_workflow(app, prog.race, RaceIn(label=LABEL, ends_by=ends_by, unfinished=unfinished))
     await wait_body_started(url, SLOW, {LABEL}, what='the slow body at its gate')
     match ends_by:
         case EndsBy.SIGNAL:
@@ -148,7 +148,7 @@ async def test_dur_03_a_first_wait_that_stops_the_others_answers_when_the_slow_s
     worker = scenario.workers.start(_locator(mode), name='w1')
     async with open_app(prog.definitions, url) as app:
         await live_worker_id(app, worker.pid)
-        run = await _start_race(app, prog, ends_by, horsies.OtherMembers.STOP, url)
+        run = await _start_race(app, prog, ends_by, horsies.Unfinished.STOP, url)
 
         # The stopped body still runs, so the body of the race stands in its wait.
         await _check_body_waits_for_the_stopped_step(app, run, url)
@@ -182,7 +182,7 @@ async def test_dur_03_a_first_wait_that_lets_the_others_run_goes_on_beside_the_s
     worker = scenario.workers.start(_locator(mode), name='w1')
     async with open_app(prog.definitions, url) as app:
         await live_worker_id(app, worker.pid)
-        run = await _start_race(app, prog, EndsBy.SIGNAL, horsies.OtherMembers.LET_RUN, url)
+        run = await _start_race(app, prog, EndsBy.SIGNAL, horsies.Unfinished.LET_RUN, url)
 
         # The body goes on while the slow step stands at its gate, and nothing asks the step to stop.
         await wait_body_started(url, FOLLOW, {LABEL}, what='the body after the wait')
@@ -216,7 +216,7 @@ async def test_dur_03_a_first_wait_that_stops_the_others_keeps_its_answer_and_it
     first = scenario.workers.start(_locator(mode), name='w1')
     async with open_app(prog.definitions, url) as app:
         first_id = await live_worker_id(app, first.pid)
-        run = await _start_race(app, prog, EndsBy.SIGNAL, horsies.OtherMembers.STOP, url)
+        run = await _start_race(app, prog, EndsBy.SIGNAL, horsies.Unfinished.STOP, url)
         await _check_body_waits_for_the_stopped_step(app, run, url)
         first.kill_tree()
 

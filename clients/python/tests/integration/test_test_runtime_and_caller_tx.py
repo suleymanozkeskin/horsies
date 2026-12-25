@@ -210,8 +210,8 @@ async def _parent_flow(ctx: horsies.AsyncWorkflowContext, x: int) -> horsies.Wor
     patched = await ctx.patch_applies(horsies.Patch('v1-extra'))
     child_res = await ctx.run_child(_child_flow, x, deadline=timedelta(minutes=5))
     assert isinstance(child_res, horsies.Completed), child_res
-    match await ctx.wait_first(_ApproveSignal.arrival(match_key=f'k-{x}'), until=timedelta(hours=2)):
-        case horsies.First(horsies.SignalReceived(payload=_ApproveSignal(reviewer=rev)) as sig):
+    match await ctx.wait(_ApproveSignal.arrival(match_key=f'k-{x}'), until=timedelta(hours=2)):
+        case horsies.SignalReceived(payload=_ApproveSignal(reviewer=rev)) as sig:
             await ctx.reply(sig, f'ack:{rev}')
         case _:
             return horsies.Ok('timed-out')
@@ -315,7 +315,7 @@ async def _observer_flow(ctx: horsies.AsyncWorkflowContext, tag: str) -> horsies
     sent = await ctx.send(_echo_task, tag, retention=horsies.Retention.days(7))
     assert isinstance(sent, horsies.Sent), f'ctx.send failed: {sent}'
     run_ref = sent.run
-    ended = await ctx.wait_first(horsies.ChangeOf.end(run_ref), until=timedelta(minutes=5))
+    ended = await ctx.wait(horsies.ChangeOf.end(run_ref), until=timedelta(minutes=5))
     assert isinstance(ended, horsies.First) and isinstance(ended.value, horsies.Completed), f'ChangeOf.end failed: {ended}'
     st = await ctx.state(run_ref)
     assert isinstance(st, horsies.Found) and isinstance(st.value.state, horsies.RunEnded)
