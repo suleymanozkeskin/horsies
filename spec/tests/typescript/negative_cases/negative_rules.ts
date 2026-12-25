@@ -435,7 +435,7 @@ export async function passedUpTakesOnlyTheOutcomeOfAStep(app: Horsies): Promise<
 }
 
 export async function sendAndStartTakeNoListOfCandidates(app: Horsies): Promise<void> {
-  // @ts-expect-error NEG v10-48: a send names one task, so it takes no `among`.
+  // @ts-expect-error NEG v10-52: a send names one task, so it takes no `among`.
   void (await app.send(notify, ORDER, { among: [notify] }));
   // @ts-expect-error NEG v10-49: a start names one workflow, so it takes no `among`.
   void (await app.start(order, ORDER, { among: [order] }));
