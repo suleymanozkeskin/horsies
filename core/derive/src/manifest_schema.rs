@@ -570,8 +570,10 @@ fn check_unit_variant_attributes(variant: &syn::Ident, attrs: &[Attribute]) -> s
         true => Ok(()),
         false => Err(syn::Error::new_spanned(
             variant,
-            "a unit variant of a tagged enum needs #[serde(deserialize_with = \
-             \"no_member_after_the_tag\")]: serde drops the members after its tag",
+            format!(
+                "the unit variant {variant} of a tagged enum needs #[serde(deserialize_with = \
+                 \"{NO_MEMBER_AFTER_THE_TAG}\")]: serde drops the members after its tag"
+            ),
         )),
     }
 }
@@ -625,7 +627,8 @@ mod tests {
         })
         .expect_err("the derive refuses the variant");
         assert!(
-            refused.contains("serde drops the members after its tag"),
+            refused.contains("the unit variant Never of a tagged enum")
+                && refused.contains("serde drops the members after its tag"),
             "{refused}"
         );
     }

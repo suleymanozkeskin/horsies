@@ -48,11 +48,29 @@ impl std::fmt::Display for HorsiesErrorCategory {
     }
 }
 
-/// The codes that a released version had and that no check gives any more. A
-/// new code never takes one of them: a reader of an old log would take the old
-/// meaning for the new one.
-pub const RETIRED_ERROR_CODES: [&str; 7] = [
-    "HRS-016", "HRS-017", "HRS-022", "HRS-023", "HRS-032", "HRS-033", "HRS-106",
+/// A code that a released version had and that no check gives any more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetiredErrorCode {
+    pub number: &'static str,
+    /// The name of the member in the clients of that version.
+    pub name: &'static str,
+}
+
+const fn retired(number: &'static str, name: &'static str) -> RetiredErrorCode {
+    RetiredErrorCode { number, name }
+}
+
+/// The retired codes. A new code never takes the number or the name of one of
+/// them: a reader of an old log, or a program that names the old member, would
+/// take the old meaning for the new one.
+pub const RETIRED_ERROR_CODES: [RetiredErrorCode; 7] = [
+    retired("HRS-016", "WORKFLOW_NO_DEFINITION_KEY"),
+    retired("HRS-017", "WORKFLOW_DUPLICATE_DEFINITION_KEY"),
+    retired("HRS-022", "WORKFLOW_SUBWORKFLOW_PARAMS_REQUIRE_BUILD_WITH"),
+    retired("HRS-023", "WORKFLOW_SUBWORKFLOW_BUILD_WITH_BINDING"),
+    retired("HRS-032", "WORKFLOW_INVALID_ID"),
+    retired("HRS-033", "WORKFLOW_INVALID_DEFINITION_CONFIG"),
+    retired("HRS-106", "TASK_ASYNC_FUNCTION_NOT_SUPPORTED"),
 ];
 
 /// Error codes for startup/validation errors.
@@ -63,7 +81,7 @@ pub const RETIRED_ERROR_CODES: [&str; 7] = [
 /// - HRS-200-HRS-299: Config/broker
 /// - HRS-300-HRS-399: Registry
 ///
-/// The numbers of [`RETIRED_ERROR_CODES`] are not used again.
+/// The numbers and the names of [`RETIRED_ERROR_CODES`] are not used again.
 ///
 /// This enum is the one list of the codes of both clients. `horsies-codegen`
 /// renders it for each client: the member name is the variant name in
@@ -861,10 +879,12 @@ mod tests {
     }
 
     #[test]
-    fn no_code_has_a_retired_number() {
-        for code in <HorsiesErrorCode as CodeEnum>::VARIANTS {
-            let text = code.as_code_str();
-            assert!(!RETIRED_ERROR_CODES.contains(&text), "{code:?}: {text}");
+    fn no_code_has_the_number_or_the_name_of_a_retired_code() {
+        for member in <HorsiesErrorCode as CodeEnum>::CATALOG.members {
+            for retired in RETIRED_ERROR_CODES {
+                assert_ne!(member.value, retired.number, "{}", member.name);
+                assert_ne!(member.name, retired.name, "{}", member.value);
+            }
         }
     }
 
