@@ -65,7 +65,7 @@ use tokio_postgres::error::SqlState;
 use tokio_postgres::{AsyncMessage, CancelToken, Row};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
-use super::connect::{open_connection, ConnectPlan, DriverConnection};
+use super::connect::{open_connection, ConnectPlan, ConnectPurpose, DriverConnection};
 use super::ddl::PartitionDdl;
 use super::deadline::{PartitionDdlBound, WorkDeadline};
 use super::failure::{
@@ -177,6 +177,13 @@ pub(crate) use server_planner_settings;
 ///   ended row again, and the index scan costs more: 10 waiting entries and 15,000
 ///   ended ones took 5.0 to 6.7 ms and 13,260 pages, with a bitmap scan 3.5 ms and
 ///   2,107 pages. After it ends, the next index scan marks them.
+/// - `search_path`: the path that the baseline functions bind ([`HORSIES_SEARCH_PATH`]).
+///   PostgreSQL keeps a plan for one search path. A function that binds none (a rule of a
+///   row, the note of an owed notice) takes the path of its caller, so with two paths on one
+///   session its plans are made again at each change. Measured: a function of six statements,
+///   one call from the session and one from inside a function that binds the path, PostgreSQL
+///   18.2: 46 us with the default path of the session, 9 us with this one. Each statement of
+///   the core names its objects with their schema, so no answer depends on it.
 /// - `default_transaction_isolation = 'read committed'`: a statement that the core
 ///   sends alone runs at the level that the core's own `BEGIN` names, whatever
 ///   default the server, the database or the role has.
@@ -186,8 +193,26 @@ pub(crate) use server_planner_settings;
 /// statement that the core sends alone runs at the default level of the server.
 pub const KEPT_SESSION_SETUP_SQL: &str = concat!(
     core_planner_settings!("SET"),
+    "; SET search_path = ",
+    crate::db::horsies_search_path!(),
     "; SET default_transaction_isolation = 'read committed'"
 );
+
+/// The session settings of a connection for database steps: those of [`KEPT_SESSION_SETUP_SQL`]
+/// without the search path. The body of a step needs the path of the server, and a session that
+/// changes its path twice in each step plans its functions again at each change.
+const STEP_SESSION_SETUP_SQL: &str = concat!(
+    core_planner_settings!("SET"),
+    "; SET default_transaction_isolation = 'read committed'"
+);
+
+/// The setup of a session for `purpose`. Pure.
+const fn session_setup_sql(purpose: ConnectPurpose) -> &'static str {
+    match purpose {
+        ConnectPurpose::DatabaseSteps => STEP_SESSION_SETUP_SQL,
+        ConnectPurpose::Writes | ConnectPurpose::MonitoringReads => KEPT_SESSION_SETUP_SQL,
+    }
+}
 
 /// The SQL condition that a statement asks before its first write, when the
 /// core sends it alone and it is right only at READ COMMITTED: the transaction
@@ -648,7 +673,7 @@ impl Manager for CoreManager {
     }
 }
 
-/// Runs [`KEPT_SESSION_SETUP_SQL`] on a new connection of a pool that keeps
+/// Runs the setup of [`session_setup_sql`] on a new connection of a pool that keeps
 /// its session, within the plan's connection attempt bound. A pool in
 /// PgBouncer transaction mode runs nothing.
 ///
@@ -664,17 +689,15 @@ async fn set_up_session(
         StatementProtocol::UnnamedOnly => Ok(()),
         StatementProtocol::PreparedPerConnection => {
             let bound = plan.attempt_bound();
-            let cause =
-                match tokio::time::timeout(bound, client.batch_execute(KEPT_SESSION_SETUP_SQL))
-                    .await
-                {
-                    Ok(Ok(())) => return Ok(()),
-                    Ok(Err(error)) => ConnectFailure::SessionSetupFailed {
-                        statement: KEPT_SESSION_SETUP_SQL,
-                        error,
-                    },
-                    Err(_elapsed) => ConnectFailure::TimedOut { bound },
-                };
+            let setup = session_setup_sql(plan.purpose());
+            let cause = match tokio::time::timeout(bound, client.batch_execute(setup)).await {
+                Ok(Ok(())) => return Ok(()),
+                Ok(Err(error)) => ConnectFailure::SessionSetupFailed {
+                    statement: setup,
+                    error,
+                },
+                Err(_elapsed) => ConnectFailure::TimedOut { bound },
+            };
             Err(ConnectError {
                 masked_url: plan.masked_url().clone(),
                 cause,

@@ -80,6 +80,7 @@ pub use environment::{
     PASSWORD_VARIABLE,
 };
 pub use schema::HORSIES_SCHEMA;
+pub(crate) use schema::{horsies_schema, horsies_search_path, HORSIES_SEARCH_PATH};
 // The name of the password file in the home directory, for the tests of a
 // plan that no longer loads.
 #[cfg(test)]

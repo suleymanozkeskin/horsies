@@ -125,4 +125,6 @@ pub enum CloseOutcome {
 }
 
 #[cfg(test)]
+mod close_tests;
+#[cfg(test)]
 mod tests;

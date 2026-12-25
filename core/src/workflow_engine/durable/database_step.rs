@@ -230,8 +230,8 @@ static INSERT_DB_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
 
 const SAVEPOINT_NAME: &str = "horsies_db_step_body";
 
-/// The last script before the body: the planner settings of the server, because
-/// the SQL of the body is the user's, and then the savepoint. The settings stand
+/// The last script before the body: the planner settings of the server,
+/// because the SQL of the body is the user's, and then the savepoint. The settings stand
 /// before the savepoint, so a rollback to it keeps them.
 static OPEN_BODY_SCOPE_SCRIPT: SqlScript = SqlScript::new(
     "durable_db_step_open_body_scope",

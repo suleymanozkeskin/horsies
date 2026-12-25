@@ -126,6 +126,9 @@ pub enum ConnectPurpose {
     /// still sends), every worker, scheduler and child, and the writing tools
     /// (`installation reset`, `check --live`).
     Writes,
+    /// The connections of the database steps of a child. They write, and the SQL of a user's
+    /// body runs on them, so they keep the search path of the server.
+    DatabaseSteps,
     /// The connections of the monitoring commands (`horsies web`,
     /// `horsies metrics`): reads, and the actions of the web page. A read
     /// replica, or a primary that a read-only role reaches, serves them.
@@ -509,7 +512,10 @@ fn target_session_attrs(
     purpose: ConnectPurpose,
 ) -> Result<TargetSessionAttrs, ReadOnlyTargetForWrites> {
     match (parameter, purpose) {
-        (TargetSessionParameter::NotGiven, ConnectPurpose::Writes)
+        (
+            TargetSessionParameter::NotGiven,
+            ConnectPurpose::Writes | ConnectPurpose::DatabaseSteps,
+        )
         | (TargetSessionParameter::Given(TargetSession::ReadWrite), _) => {
             Ok(TargetSessionAttrs::ReadWrite)
         }
@@ -519,9 +525,10 @@ fn target_session_attrs(
             TargetSessionParameter::Given(TargetSession::ReadOnly),
             ConnectPurpose::MonitoringReads,
         ) => Ok(TargetSessionAttrs::ReadOnly),
-        (TargetSessionParameter::Given(TargetSession::ReadOnly), ConnectPurpose::Writes) => {
-            Err(ReadOnlyTargetForWrites)
-        }
+        (
+            TargetSessionParameter::Given(TargetSession::ReadOnly),
+            ConnectPurpose::Writes | ConnectPurpose::DatabaseSteps,
+        ) => Err(ReadOnlyTargetForWrites),
     }
 }
 

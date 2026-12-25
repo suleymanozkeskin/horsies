@@ -1215,7 +1215,7 @@ fn probe_verdict(purpose: ConnectPurpose, server: ServerWrites) -> ProbeVerdict 
             ConnectPurpose::MonitoringReads,
             ServerWrites::Refused(ReadOnlyServer::ReadOnlyTransactions),
         ) => ProbeVerdict::Keep,
-        (ConnectPurpose::Writes, ServerWrites::Refused(reason))
+        (ConnectPurpose::Writes | ConnectPurpose::DatabaseSteps, ServerWrites::Refused(reason))
         | (
             ConnectPurpose::MonitoringReads,
             ServerWrites::Refused(reason @ ReadOnlyServer::InRecovery),
