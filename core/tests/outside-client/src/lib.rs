@@ -28,8 +28,8 @@ use horsies_core::check::{
 };
 use horsies_core::client::{
     ChildLaunchSettings, ClientConfigData, DatabaseSettings, IsolatedProcessesSettings, LogFormat,
-    MetricsPort, OtlpEndpoint, PreloadSettings, RecycleSettings, SchedulerSettings, SendsAndStarts,
-    TelemetrySettings, WorkerChoice, WorkerSettings, WorkflowPolicySettings,
+    MetricsEndpoint, OtlpEndpoint, PreloadSettings, RecycleSettings, SchedulerSettings,
+    SendsAndStarts, TelemetrySettings, WorkerChoice, WorkerSettings, WorkflowPolicySettings,
 };
 use horsies_core::definitions::{ExecutionMode, RetentionFamily, WaitTarget, WorkflowForm};
 use horsies_core::host::{
@@ -493,7 +493,7 @@ pub fn client_config(url: &str, worker: WorkerChoice) -> ClientConfigData {
         scheduler: SchedulerSettings::NoScheduler,
         telemetry: TelemetrySettings {
             logs: LogFormat::Text,
-            metrics: MetricsPort::Off,
+            metrics: MetricsEndpoint::NoMetricsEndpoint,
             otlp_trace: OtlpEndpoint::Off,
         },
         codec: AppCodec::PlainValues,

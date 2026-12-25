@@ -9,7 +9,7 @@ from __future__ import annotations
 import ast
 import dataclasses
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any, Self
+from typing import TYPE_CHECKING, Any, Final, Self
 
 from horsies._catalog.catalog import CheckProblemCode
 from horsies._sites import SourceSite, source_site_of
@@ -19,6 +19,10 @@ from horsies.core.client_checks.subject import HostProblem, HostSubject, host_pr
 
 if TYPE_CHECKING:
     from horsies._definitions import Task
+
+
+_STOP_REQUEST_METHODS: Final[frozenset[str]] = frozenset({'stop_request', 'wait_stop_request'})
+"""The methods of the attempt that give the stop request."""
 
 
 @dataclasses.dataclass(slots=True)
@@ -31,7 +35,7 @@ class _AttemptUses:
 
 def unread_stop_request_problems(task: Task[Any, Any, Any]) -> list[HostProblem]:
     """`STOP_REQUEST_NOT_READ` when `task` is isolated and leaves a stop request to its body, and the body and the
-    functions that get its attempt never name `stop_request`. A body with no readable source is
+    functions that get its attempt never name a method of `_STOP_REQUEST_METHODS`. A body with no readable source is
     `BODY_SOURCE_NOT_AVAILABLE` or `BODY_SCAN_BOUND_REACHED`. No problem for a task of another kind: the core refuses the
     choice on a shared task."""
     from horsies._definitions import ExecutionKind, OnStopRequest
@@ -51,13 +55,14 @@ def unread_stop_request_problems(task: Task[Any, Any, Any]) -> list[HostProblem]
         return []
     if uses.passed_on:
         detail = (
-            'the task leaves a stop request to its body, and the check finds no call of attempt.stop_request(); the body gives '
-            'its attempt to code that the check does not read, so make sure that this code asks for the stop request'
+            'the task leaves a stop request to its body, and the check finds no call of attempt.stop_request() or '
+            'attempt.wait_stop_request(); the body gives its attempt to code that the check does not read, so make sure that '
+            'this code asks for the stop request'
         )
         return [host_problem(CheckProblemCode.STOP_REQUEST_NOT_READ, subject, detail, uses.passed_on[0] or source_site_of(task))]
     detail = (
-        'the task leaves a stop request to its body, and the body never calls attempt.stop_request(): '
-        'after a cancel the body runs to its end'
+        'the task leaves a stop request to its body, and the body never calls attempt.stop_request() or '
+        'attempt.wait_stop_request(): after a cancel the body runs to its end'
     )
     return [host_problem(CheckProblemCode.STOP_REQUEST_NOT_READ, subject, detail, source_site_of(task))]
 
@@ -73,7 +78,7 @@ class _AttemptScanner(HandleScanner):
         return type(self)(function, function_tree, self._uses)
 
     def _is_read_by_its_call(self, method: str) -> bool:
-        return False  # The scan asks only whether the body names `stop_request`: a method as a value counts too.
+        return False  # The scan asks only whether the body names such a method: a method as a value counts too.
 
     def _handle_passed_on(self, node: ast.expr) -> None:
         self._uses.passed_on.append(self._site_of(node))
@@ -86,7 +91,7 @@ class _AttemptScanner(HandleScanner):
                 case ast.Assign(targets=[ast.Name(id='_')], value=value):
                     self._note_discard(value)
                 case ast.Attribute() | ast.Name(ctx=ast.Load()):
-                    if isinstance(node, ast.Attribute) and node.attr == 'stop_request' and self._is_handle(node.value):
+                    if isinstance(node, ast.Attribute) and node.attr in _STOP_REQUEST_METHODS and self._is_handle(node.value):
                         self._uses.reads_stop_request = True
                     self._check_handle_use(node)
                 case ast.Call():

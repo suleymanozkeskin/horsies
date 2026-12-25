@@ -568,8 +568,25 @@ impl Attempt {
     }
 }
 
-// The blocking attempt has no `spawn`: the generator of the blocking forms copies the first block only.
+// The blocking attempt has no `spawn` and no `wait_stop_request`: the generator of the blocking forms copies the first
+// block only.
 impl Attempt {
+    /// Waits until a stop request reaches the attempt, and gives it; at once when one reached it before. An attempt that
+    /// no stop request reaches never ends this wait, so wait beside the work with `tokio::select!`. The end of the body
+    /// follows [`Attempt::stop_request`]: return the request with `Err(requested.into())`.
+    pub async fn wait_stop_request(&self) -> StopRequested {
+        match &self.stop {
+            StopSource::OfRun(signal) => {
+                let requested = signal.wait_stop_request().await;
+                StopRequested {
+                    cause: stop_cause_of_cancel(requested.cause),
+                    requested_at: requested.requested_at,
+                }
+            }
+            StopSource::NoStop => std::future::pending().await,
+        }
+    }
+
     /// Starts `future` as work of this attempt, named `name` in the reports of the attempt, and gives its handle.
     ///
     /// The attempt ends only when its body returned and this work ended. After the return of the body the work has the

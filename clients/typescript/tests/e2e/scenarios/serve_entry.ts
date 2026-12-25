@@ -702,14 +702,14 @@ function build(locator: string): Built {
       profile = observedBlockedProfile();
       workerName = observedBlockedWorkerName();
       scheduler = { checkInterval: SCHEDULER_CHECK_INTERVAL };
-      telemetry = port === undefined ? {} : { metricsPort: port };
+      telemetry = port === undefined ? {} : { metrics: { port } };
       break;
     }
 
     case "observed_metrics": {
       const port = optionalIntegerEnvironment(METRICS_PORT_VARIABLE);
 
-      telemetry = port === undefined ? {} : { metricsPort: port };
+      telemetry = port === undefined ? {} : { metrics: { port } };
 
       if (mode === "isolated") {
         definitions = observedMetricsReceiverProgram().definitions;

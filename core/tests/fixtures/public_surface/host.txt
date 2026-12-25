@@ -219,6 +219,7 @@ use RecordedWorkflowCommand
 use RefusalOfCall
 use RegisteredTask
 use ReplayedRunState
+use RequestedStop
 use RerunEpoch
 use ResultBlocks
 use ResultOverBound

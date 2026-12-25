@@ -21,7 +21,7 @@ The package installs one command, `horsies`. It has five commands and the flag `
 
 The exit codes of all commands are in [one table](#exit-codes).
 
-The commands of 0.8 `scheduler`, `web`, `metrics` and `upgrade`, and the flags `--profile` and `--log-level`, do not exist. A scheduler runs inside the worker. The web UI is an ASGI app that you mount (see [Web UI Mount](/horsies/monitoring/web-ui-mount/)). Metrics come from `Telemetry(metrics_port=...)`.
+The commands of 0.8 `scheduler`, `web`, `metrics` and `upgrade`, and the flags `--profile` and `--log-level`, do not exist. A scheduler runs inside the worker. The web UI is an ASGI app that you mount (see [Web UI Mount](/horsies/monitoring/web-ui-mount/)). Metrics come from `Telemetry(metrics=MetricsEndpoint(port=...))`.
 
 ## The App Locator
 
