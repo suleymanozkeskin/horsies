@@ -327,13 +327,6 @@ const KNOWN_SITES: &[Known] = &[
         allowed: Allowed::NotUserValue("not a serde_json Value: `from_value` of a statement field decodes the core's own `StatementValue` of a caller row"),
     },
     Known {
-        file: "core/src/operations/commands/lost/read.rs",
-        item: "RecordMembers::of_payload",
-        kind: SiteKind::TypedLetParse,
-        count: 1,
-        allowed: Allowed::NotUserValue("the command record that the core wrote: its members are texts, integers, UUIDs, decimal texts and hex bytes, and a user value travels in them as hex bytes"),
-    },
-    Known {
         file: "core/src/operations/wire/families/attempts/relayed.rs",
         item: "read_reply",
         kind: SiteKind::TypedLetParse,

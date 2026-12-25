@@ -36,7 +36,7 @@ class SelectionTests(unittest.TestCase):
             self.assertIn(name, self.names(selection))
 
     def test_a_group_whose_tests_another_selected_group_runs_is_left_out(self) -> None:
-        narrow = self.names(self.select("core/src/operations/commands/lost.rs"))
+        narrow = self.names(self.select("core/src/operations/commands/queues.rs"))
         self.assertIn("core-operations-commands", narrow)
         self.assertNotIn("core-operations", narrow)
 
