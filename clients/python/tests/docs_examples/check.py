@@ -1,7 +1,7 @@
 """Type-check the python examples of the docs and the skill files with pyright.
 
 Reads every page (``extract.py``), writes one folder per page, runs pyright in
-standard mode over all folders, and prints each finding at its page line.
+strict mode over all folders, and prints each finding at its page line.
 
 Run from ``clients/python`` with the interpreter of its virtual environment:
 ``.venv/bin/python -m tests.docs_examples.check [--repository ROOT] [OUTPUT_DIR]``.
@@ -59,7 +59,7 @@ def pyright_config(repo_root: Path) -> dict[str, object]:  # SAFETY: a pyright c
     return {
         'include': ['.'],
         'extraPaths': [str(repo_root / CLIENT_DIR)],
-        'typeCheckingMode': 'standard',
+        'typeCheckingMode': 'strict',
         'pythonVersion': '3.13',
         **{rule: 'none' for rule in RELAXED_RULES},
     }
