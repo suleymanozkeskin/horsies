@@ -73,9 +73,7 @@ async fn status_of(store: &Store, order_id: &str) -> String {
 #[tokio::test]
 #[serial]
 async fn a_capture_after_a_lost_run_is_given_again_and_marks_the_order() {
-    let Some((_settings, store)) = support::database().await else {
-        return;
-    };
+    let (_settings, store) = support::database().await;
     let order_id = seed_order(&store).await;
     let hold = hold_of(&order_id, "psp-first");
     // The run before it: the capture is recorded, and the process ended before the status.
@@ -103,9 +101,7 @@ async fn a_capture_after_a_lost_run_is_given_again_and_marks_the_order() {
 #[tokio::test]
 #[serial]
 async fn a_first_capture_is_recorded_and_marks_the_order() {
-    let Some((_settings, store)) = support::database().await else {
-        return;
-    };
+    let (_settings, store) = support::database().await;
     let order_id = seed_order(&store).await;
 
     let captured = runtime::capture(&store, &order_id, &hold_of(&order_id, "psp-first"))
@@ -119,9 +115,7 @@ async fn a_first_capture_is_recorded_and_marks_the_order() {
 #[tokio::test]
 #[serial]
 async fn a_capture_of_another_hold_is_refused() {
-    let Some((_settings, store)) = support::database().await else {
-        return;
-    };
+    let (_settings, store) = support::database().await;
     let order_id = seed_order(&store).await;
     let _first = runtime::capture(&store, &order_id, &hold_of(&order_id, "psp-first"))
         .await
