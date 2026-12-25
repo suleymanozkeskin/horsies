@@ -593,7 +593,7 @@ async fn the_key_whole_limit_is_refused_as_an_unknown_key_on_a_limit_of_every_sc
         )
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{limit}: {body}");
-        assert_eq!(body["code"], "INVALID_INPUT", "{limit}: {body}");
+        assert_eq!(body["code"], "QUERY_VALUE_NOT_ACCEPTED", "{limit}: {body}");
     }
 }
 
