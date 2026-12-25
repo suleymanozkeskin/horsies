@@ -177,6 +177,7 @@ impl InvalidDurableCall {
     /// The code and the argument of the cause. Pure.
     pub fn coded_argument(&self) -> CodedArgument {
         let coded = |code, field| CodedArgument { code, field };
+        let on_hooks = |code| coded(code, CallField::EndHooks);
         match self {
             Self::SleepNotAboveZero | Self::WaitUntilNotAboveZero => {
                 coded(InvalidCallCode::DurationOutOfRange, CallField::Until)
@@ -216,12 +217,8 @@ impl InvalidDurableCall {
             | Self::WaitAllWithoutMainMember => {
                 coded(InvalidCallCode::CountOutOfRange, CallField::Members)
             }
-            Self::EndHooksAboveMaximum { .. } => {
-                coded(InvalidCallCode::CountOutOfRange, CallField::EndHooks)
-            }
-            Self::EndHookDeadlineRefused { .. } => {
-                coded(InvalidCallCode::DurationOutOfRange, CallField::EndHooks)
-            }
+            Self::EndHooksAboveMaximum { .. } => on_hooks(InvalidCallCode::CountOutOfRange),
+            Self::EndHookDeadlineRefused { .. } => on_hooks(InvalidCallCode::DurationOutOfRange),
             Self::WireValueRefused { code, field, .. } => coded(*code, *field),
             Self::StepHandleNotInSegment { argument, .. } => {
                 coded(InvalidCallCode::StepNotInSegment, argument.field())
@@ -232,14 +229,12 @@ impl InvalidDurableCall {
             Self::DeclaredErrorCodeRefused(_) => {
                 coded(InvalidCallCode::ErrorCodeTextInvalid, CallField::ErrorCode)
             }
-            Self::EndHookTargetNotQueuedTask { .. } => coded(
-                InvalidCallCode::EndHookTargetNotQueuedTask,
-                CallField::EndHooks,
-            ),
-            Self::EndHookTargetKeyedByInputField { .. } => coded(
-                InvalidCallCode::RunLimitKeyOnEndHookTarget,
-                CallField::EndHooks,
-            ),
+            Self::EndHookTargetNotQueuedTask { .. } => {
+                on_hooks(InvalidCallCode::EndHookTargetNotQueuedTask)
+            }
+            Self::EndHookTargetKeyedByInputField { .. } => {
+                on_hooks(InvalidCallCode::RunLimitKeyOnEndHookTarget)
+            }
             Self::WaitOutsideMemberWithoutUntil => {
                 coded(InvalidCallCode::WaitNeedsUntil, CallField::Until)
             }
