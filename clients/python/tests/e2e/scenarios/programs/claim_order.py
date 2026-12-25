@@ -71,7 +71,7 @@ class NamedLikeOptions:
 
     key: str
     priority: int
-    deadline: str
+    start_by: str
     end_hooks: str
 
 

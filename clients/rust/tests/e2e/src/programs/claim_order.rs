@@ -59,7 +59,7 @@ pub struct Ordered {
 pub struct NamedLikeOptions {
     pub key: String,
     pub priority: u32,
-    pub deadline: String,
+    pub start_by: String,
     pub end_hooks: String,
 }
 

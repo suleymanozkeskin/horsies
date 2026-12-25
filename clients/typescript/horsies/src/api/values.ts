@@ -79,6 +79,9 @@ export type FirstAttempt = T.FirstAttempt;
  * `Date` or `Instant`. */
 export type EveryAttempt = T.EveryAttempt;
 
+/** The latest time at which an attempt of a task run may begin. A workflow run has a `deadline`: its latest end. */
+export type StartBy = T.StartBy;
+
 /** The key of a keyed call. A key belongs to one definition name: the same text on two tasks or workflows is two keys.
  * While the run of the key is open, and for `keep` (>= 0) after its end (or forever with
  * `Once.forever`), the same request with the key gives that run (`alreadySent`), and another request gives
