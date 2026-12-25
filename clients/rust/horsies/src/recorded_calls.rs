@@ -60,9 +60,9 @@ use crate::definitions::{
 };
 use crate::durable_calls::DurableInner;
 use crate::outcomes::{
-    CommandApplied, EndRequestAnswer, KeyConflict, KeyedSent, KeyedStarted, PublishedReadAnswer,
-    Sent, SignalDelivery, Signaled, SignaledOpenRun, SignaledOrStarted, Started, StartedWithSignal,
-    VersionMoveRecorded,
+    AlreadySent, AlreadyStarted, CommandApplied, EndRequestAnswer, KeyConflict, KeyedSent,
+    KeyedStarted, PublishedReadAnswer, Sent, SignalDelivery, Signaled, SignaledOpenRun,
+    SignaledOrStarted, Started, StartedWithSignal, VersionMoveRecorded,
 };
 use crate::reasons::*;
 use crate::refusal_map::{AnyRefusal, FromAnyRefusal, from_any};

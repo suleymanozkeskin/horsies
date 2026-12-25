@@ -991,7 +991,7 @@ mod tests {
         }
         let replayed = AppliedOrRefused::Applied(AppliedCommandOutcome::TaskKeyReplayed {
             task_run_id: id(8),
-            end_kind: horsies_core::broker::enqueue_task::ReplayedRunEnd::NotEnded,
+            end_kind: horsies_core::operations::sends::task_send::ReplayedRunEnd::NotEnded,
             kept_until: None,
         });
         match decode.send_keyed(replayed).await {

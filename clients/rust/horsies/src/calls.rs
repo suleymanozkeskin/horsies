@@ -13,9 +13,7 @@ use horsies_core::client::CancellationToken;
 use horsies_core::operations::repeat::{Repeat, RepeatedAnswer};
 use horsies_core::operations::sends::signals::{SignalOrStartWorkflow, SignalWorkflow};
 use horsies_core::operations::sends::task_send::{SendItemOutcome, SendTask, SendTaskBatch};
-use horsies_core::operations::sends::workflow_start::{
-    StartWorkflow, StartWorkflowBatch, StartWorkflowItemOutcome,
-};
+use horsies_core::operations::sends::workflow_start::{StartWorkflow, StartWorkflowBatch};
 use horsies_core::operations::wire::families::repeat::RepeatRequest;
 use horsies_core::refusal::Refusal as CoreRefusal;
 use horsies_core::telemetry::labels::CallResult;
