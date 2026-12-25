@@ -55,6 +55,7 @@ pub(crate) fn leaves_in_drop_order(leaves: &[(&'static str, &str)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::lock_waits::wait_for_a_lock_wait_on;
     use crate::test_support::TestDatabase;
 
     #[test]
@@ -75,6 +76,7 @@ mod tests {
     async fn read_beside_a_drop(database: &TestDatabase, sql: &str) -> Result<i64, String> {
         let dropper = database.connect().await;
         let reader = database.connect().await;
+        let watcher = database.connect().await;
         dropper
             .batch_execute("BEGIN; LOCK TABLE first_leaf IN ACCESS EXCLUSIVE MODE")
             .await
@@ -83,7 +85,7 @@ mod tests {
         // As `query_unnamed` sends it: the text goes with each run.
         let read = reader.query_typed(sql, &[(&seven, tokio_postgres::types::Type::INT4)]);
         let goes_on = async {
-            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            wait_for_a_lock_wait_on(&watcher, "first_leaf").await;
             dropper
                 .batch_execute("LOCK TABLE second_leaf IN ACCESS EXCLUSIVE MODE; COMMIT")
                 .await

@@ -3,9 +3,11 @@
 //! `core/src/core/history/names.rs`).
 //!
 //! In another order the read and the drop can each hold the leaf that the other waits for
-//! (`40P01`). PostgreSQL locks the tables of a `SELECT` in this order: the `WITH` part, the
-//! `FROM` part, the select list, the rest; a part in parentheses at its place. The scan
-//! follows that order, not the order of the text.
+//! (`40P01`). PostgreSQL locks the tables of a statement in this order when it reads the
+//! text: the `WITH` part, the table that the statement writes, the `FROM` part, the select
+//! list, the rest; a part in parentheses at its place. A prepared statement is read once, and
+//! its later runs lock the `WITH` part last. The scan does not know how a statement is sent,
+//! so a statement keeps the rule in both orders.
 //!
 //! What it does not see: the order of two statements of one transaction, and a text that is
 //! put together from pieces, when only the whole names two leaves.
@@ -109,22 +111,34 @@ fn place_of(name: &str, of_workflow: bool) -> Option<usize> {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Part {
     With,
+    /// The table that an `INSERT`, an `UPDATE` or a `DELETE` writes.
+    Written,
     From,
     SelectList,
     Rest,
 }
 
+/// When PostgreSQL locks the tables of a `WITH` part.
+#[derive(Clone, Copy)]
+enum WithPart {
+    /// Before the main part: the server reads the text of the statement.
+    First,
+    /// After it: a later run of a prepared statement.
+    Last,
+}
+
 /// The placeholders of the leaves in `sql`, in the order in which PostgreSQL locks them.
-fn lock_order(sql: &str) -> Vec<String> {
+fn lock_order(sql: &str, with_part: WithPart) -> Vec<String> {
     let mut whole = Vec::new();
     let mut parts: Vec<(Part, Vec<String>)> = Vec::new();
     let mut part = Part::Rest;
     let mut rest = sql;
     let mut earlier_word = String::new();
+    let mut deletes = false;
     while let Some(first) = rest.chars().next() {
         if first == '(' {
             let end = closing(rest);
-            parts.push((part, lock_order(&rest[1..end])));
+            parts.push((part, lock_order(&rest[1..end], with_part)));
             rest = &rest[(end + 1).min(rest.len())..];
         } else if let Some(after) = rest.strip_prefix("horsies.{") {
             let end = after.find('}').unwrap_or(after.len());
@@ -144,13 +158,25 @@ fn lock_order(sql: &str) -> Vec<String> {
                 {
                     part = Part::With;
                 }
-                "select" => part = Part::SelectList,
+                "select" | "set" => part = Part::SelectList,
+                "into" => part = Part::Written,
+                "update"
+                    if earlier_word != "for" && earlier_word != "key" && earlier_word != "do" =>
+                {
+                    part = Part::Written;
+                }
+                "delete" => deletes = true,
+                "from" if deletes => {
+                    deletes = false;
+                    part = Part::Written;
+                }
+                "using" => part = Part::From,
                 "from" if earlier_word != "distinct" => part = Part::From,
                 "where" | "group" | "order" | "limit" | "offset" | "having" | "returning" => {
                     part = Part::Rest;
                 }
                 "union" => {
-                    whole.extend(in_order(std::mem::take(&mut parts)));
+                    whole.extend(in_order(std::mem::take(&mut parts), with_part));
                     part = Part::Rest;
                 }
                 _ => {}
@@ -161,12 +187,15 @@ fn lock_order(sql: &str) -> Vec<String> {
             rest = &rest[first.len_utf8()..];
         }
     }
-    whole.extend(in_order(parts));
+    whole.extend(in_order(parts, with_part));
     whole
 }
 
-fn in_order(mut parts: Vec<(Part, Vec<String>)>) -> Vec<String> {
-    parts.sort_by_key(|(part, _)| *part);
+fn in_order(mut parts: Vec<(Part, Vec<String>)>, with_part: WithPart) -> Vec<String> {
+    parts.sort_by_key(|(part, _)| match with_part {
+        WithPart::First => (false, *part),
+        WithPart::Last => (*part == Part::With, *part),
+    });
     parts.into_iter().flat_map(|(_, names)| names).collect()
 }
 
@@ -186,11 +215,44 @@ fn closing(text: &str) -> usize {
 
 /// What is wrong with the order of the leaves in `sql`; `None` for a statement that keeps
 /// the rule.
-fn fault_of(sql: &str) -> Option<String> {
+///
+/// `after` is the source after the text: a statement that starts with the unused `WITH` part
+/// names in the call of `leaves_in_drop_order` each leaf that its text names.
+fn fault_of(sql: &str, after: &str) -> Option<String> {
     if sql.starts_with(ORDERED_BY_ITS_WITH_PART) {
-        return None;
+        return leaves_that_the_call_forgets(sql, after);
     }
-    let names = lock_order(sql);
+    [WithPart::First, WithPart::Last]
+        .into_iter()
+        .find_map(|with_part| fault_in(lock_order(sql, with_part)))
+}
+
+/// The leaves of `sql` that the first call of `leaves_in_drop_order` in `after` does not name.
+fn leaves_that_the_call_forgets(sql: &str, after: &str) -> Option<String> {
+    let call = after
+        .split("leaves_in_drop_order(&[")
+        .nth(1)
+        .and_then(|call| call.split(']').next())
+        .unwrap_or_default();
+    let named: BTreeSet<&str> = call.split('"').skip(1).step_by(2).collect();
+    let of_workflow = named
+        .iter()
+        .any(|table| table.starts_with("horsies_workflow_run"));
+    let forgotten: Vec<String> = lock_order(sql, WithPart::First)
+        .into_iter()
+        .filter(|name| {
+            !place_of(name, of_workflow).is_some_and(|place| named.contains(DROP_ORDER[place]))
+        })
+        .collect();
+    (!forgotten.is_empty()).then(|| {
+        format!(
+            "its call of leaves_in_drop_order names {named:?}, and not the leaves {forgotten:?}"
+        )
+    })
+}
+
+/// What is wrong with `names`, the leaves of one statement in the order of their locks.
+fn fault_in(names: Vec<String>) -> Option<String> {
     if names.iter().collect::<BTreeSet<_>>().len() < 2 {
         return None;
     }
@@ -223,8 +285,17 @@ fn fault_of(sql: &str) -> Option<String> {
     None
 }
 
-/// The string literals of `source` with the line and the function of each.
-fn literals(source: &str) -> Vec<(usize, String, String)> {
+/// A string literal of a source file.
+struct Literal {
+    line: usize,
+    function: String,
+    text: String,
+    /// The place in the source after it.
+    end: usize,
+}
+
+/// The string literals of `source`.
+fn literals(source: &str) -> Vec<Literal> {
     let mut found = Vec::new();
     let mut function = String::new();
     let mut lines = 1;
@@ -268,7 +339,12 @@ fn literals(source: &str) -> Vec<(usize, String, String)> {
                         }
                     }
                 }
-                found.push((line, function.clone(), text));
+                found.push(Literal {
+                    line,
+                    function: function.clone(),
+                    text,
+                    end: chars.peek().map_or(source.len(), |(index, _)| *index),
+                });
             }
             _ => {}
         }
@@ -314,12 +390,18 @@ fn every_statement_takes_the_leaves_of_a_run_in_the_order_of_their_drop() {
             .expect("a file of the library")
             .to_string_lossy()
             .into_owned();
-        for (line, function, text) in literals(library) {
-            if lock_order(&text).len() < 2 {
+        for Literal {
+            line,
+            function,
+            text,
+            end,
+        } in literals(library)
+        {
+            if lock_order(&text, WithPart::First).len() < 2 {
                 continue;
             }
             checked += 1;
-            let Some(fault) = fault_of(&text) else {
+            let Some(fault) = fault_of(&text, &library[end..]) else {
                 continue;
             };
             let exempt = NO_DROP_BESIDE_IT
@@ -378,14 +460,20 @@ fn the_scan_refuses_the_statements_that_gave_a_deadlock() {
         "SELECT EXISTS (SELECT 1 FROM horsies.{sup_leaf}) OR EXISTS (SELECT 1 FROM horsies.{ends_leaf})",
         "SELECT 1 FROM horsies.{runs} r LEFT JOIN horsies.{published} p ON true \
          LEFT JOIN horsies.{steps} s ON true",
+        "WITH old AS (SELECT 1 FROM horsies.{runs}) SELECT 1 FROM horsies.{steps} s, old",
+        "INSERT INTO horsies.{steps} SELECT 1 FROM horsies.{runs}",
+        "UPDATE horsies.{steps} s SET state = 1 FROM horsies.{runs} r WHERE true",
+        "DELETE FROM horsies.{outcomes} o USING horsies.{steps} s WHERE true",
+        "{in_drop_order}SELECT 1 FROM horsies.{steps} s JOIN horsies.{runs} r ON true",
     ] {
-        assert!(fault_of(wrong).is_some(), "{wrong}");
+        assert!(fault_of(wrong, "").is_some(), "{wrong}");
     }
+    let call = "leaves_in_drop_order(&[(\"horsies_workflow_runs\", &r), (\"horsies_workflow_run_steps\", &s)])";
     for right in [
         "SELECT 1 FROM horsies.{runs_leaf} t LEFT JOIN horsies.{ends_leaf} e ON true",
         "SELECT (SELECT 1 FROM horsies.{outcomes}) FROM horsies.{runs} r JOIN horsies.{steps} s ON true",
         "{in_drop_order}SELECT 1 FROM horsies.{steps} s JOIN horsies.{runs} r ON true",
     ] {
-        assert_eq!(fault_of(right), None, "{right}");
+        assert_eq!(fault_of(right, call), None, "{right}");
     }
 }
