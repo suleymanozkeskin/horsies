@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import urllib.error
 
 
@@ -11,7 +12,7 @@ class ErrorBodyNotRead(OSError):
     The text names the method, the URL, the status and the cause.
     """
 
-    def __init__(self, *, method: str, url: str, status: int, cause: OSError) -> None:
+    def __init__(self, *, method: str, url: str, status: int, cause: OSError | http.client.HTTPException) -> None:
         super().__init__(
             f'{method} {url} answered HTTP {status}, and its body was not read: {type(cause).__name__}: {cause}',
         )
@@ -26,10 +27,11 @@ def read_error_body(answer: urllib.error.HTTPError, *, method: str, url: str) ->
     read.
 
     Raises:
-        ErrorBodyNotRead: the read timed out (`TimeoutError`) or the connection broke (`OSError`).
+        ErrorBodyNotRead: the read timed out (`TimeoutError`), the connection broke (`OSError`), or it closed before the
+            whole body came (`http.client.IncompleteRead`, which is no `OSError`).
     """
     with answer:
         try:
             return answer.read()
-        except OSError as cause:
+        except (OSError, http.client.HTTPException) as cause:
             raise ErrorBodyNotRead(method=method, url=url, status=answer.code, cause=cause) from cause

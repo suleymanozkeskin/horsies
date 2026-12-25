@@ -316,8 +316,6 @@ fn an_unknown_field_or_a_missing_one_is_refused_with_its_path() {
     );
 }
 
-/// The metrics endpoint is an address with a host and a port in 1 to
-/// 65535, or no endpoint; the field has no default.
 /// Reads `{"kind": tag}` as `T`, then the same object with one more member.
 fn reads_alone_and_refuses_a_member<T: serde::de::DeserializeOwned>(tag: &str) {
     let alone = serde_json::from_value::<T>(json!({ "kind": tag }));
@@ -338,6 +336,8 @@ fn a_member_after_the_tag_of_a_choice_with_no_fields_is_refused_and_not_dropped(
     reads_alone_and_refuses_a_member::<crate::manifest::SessionDatabase>("SAME_AS_DATABASE_URL");
 }
 
+/// The metrics endpoint is an address with a host and a port in 1 to
+/// 65535, or no endpoint; the field has no default.
 #[test]
 fn a_metrics_endpoint_is_an_address_in_bounds_or_none() {
     for (endpoint, host, port) in [
