@@ -7,15 +7,15 @@ does not have, and it cannot lack one that the client has.
 Run with the Python of the client (no `uv run`: it would build the extension):
 
     clients/python/.venv/bin/python website/scripts/errors_reference.py --check
-    clients/python/.venv/bin/python website/scripts/errors_reference.py --write --reasons PATH/reasons.toml
+    clients/python/.venv/bin/python website/scripts/errors_reference.py --write
 
-`--check` compares the codes of each section of the page, and the number of codes
-that the page names, with the enum of the section, and the reason names of the table
-with the reason classes of the client.
-With `--reasons PATH` it also compares the whole page with the generated text.
-`--write` needs `--reasons`: the meanings and the `retry` condition of each reason
-come from the `reasons.toml` of the API model. The meanings of the codes of an
-enum are in this file; a code of an enum without a meaning stops the script.
+`--check` compares the whole page with the generated text, so a change by hand that
+this file does not hold is a difference. It also names each code that a section of the
+page lacks or has too many, against the enum of the section.
+The meanings and the `retry` condition of each reason come from the `reasons.toml` of
+the API model (`--reasons PATH` names another file). The meanings of the codes of an
+enum, and the other text of the page, are in this file; a code of an enum without a
+meaning stops the script.
 
 Exit codes: 0 the page matches, 1 the page differs, 2 the script cannot run.
 """
@@ -37,6 +37,7 @@ from horsies import _app  # noqa: E402  (the client of this checkout, not an ins
 from horsies import _reasons as r  # noqa: E402
 
 PAGE: Final[Path] = REPOSITORY / 'website' / 'src' / 'content' / 'docs' / 'tasks' / 'errors.md'
+REASONS: Final[Path] = REPOSITORY / 'spec' / 'model' / 'reasons.toml'
 
 # The reasons whose code comes from an end catalog, not from a call catalog.
 CODE_SOURCE: Final[dict[str, str]] = {
@@ -403,32 +404,42 @@ def check_structure(page: str) -> list[str]:
     return problems
 
 
+def read_reasons(path: Path) -> dict[str, dict[str, object]]:
+    """The reasons of the API model, each under its name."""
+    return tomllib.loads(path.read_text())['reason']
+
+
+def check_page(page: str, reasons: dict[str, dict[str, object]]) -> list[str]:
+    """Compare the codes of the page with the client, and its whole text with the generated text. Return one line per
+    difference."""
+    problems = check_structure(page)
+    if generate(reasons) != page:
+        problems.append('the page differs from the generated text: change the text in this script and run --write')
+    return problems
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description='Generate or check tasks/errors.md.')
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument('--check', action='store_true', help='compare the page with the enums of the client')
-    mode.add_argument('--write', action='store_true', help='write the page (needs --reasons)')
-    parser.add_argument('--reasons', type=Path, help='path of reasons.toml of the API model')
+    mode.add_argument('--check', action='store_true', help='compare the page with the generated text and the enums of the client')
+    mode.add_argument('--write', action='store_true', help='write the page')
+    parser.add_argument('--reasons', type=Path, default=REASONS, help='path of reasons.toml of the API model')
     arguments = parser.parse_args()
-    reasons: dict[str, dict[str, object]] | None = None
-    if arguments.reasons is not None:
-        reasons = tomllib.loads(arguments.reasons.read_text())['reason']
+    try:
+        reasons = read_reasons(arguments.reasons)
+    except (OSError, tomllib.TOMLDecodeError) as problem:
+        print(f'errors_reference: the reasons of the model cannot be read: {arguments.reasons}: {problem}', file=sys.stderr)
+        return EXIT_CANNOT_RUN
     if arguments.write:
-        if reasons is None:
-            print('errors_reference: --write needs --reasons', file=sys.stderr)
-            return EXIT_CANNOT_RUN
         PAGE.write_text(generate(reasons))
         print(f'written {PAGE}')
         return EXIT_MATCHES
-    page = PAGE.read_text()
-    problems = check_structure(page)
-    if reasons is not None and generate(reasons) != page:
-        problems.append('the page differs from the generated text: run --write')
+    problems = check_page(PAGE.read_text(), reasons)
     for line in problems:
         print(f'errors_reference: {line}', file=sys.stderr)
     if problems:
         return EXIT_DIFFERS
-    print('errors_reference: the page matches the enums of the client')
+    print('errors_reference: the page matches the generated text and the enums of the client')
     return EXIT_MATCHES
 
 
