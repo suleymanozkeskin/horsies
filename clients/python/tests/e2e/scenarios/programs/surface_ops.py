@@ -258,7 +258,7 @@ def program() -> Program:
         version=1,
         execution=execution,
         deadline=WORKFLOW_DEADLINE,
-        waits_on=(surface_echo, surface_graph, surface_versioned_1, surface_versioned_2),
+        other_targets=(surface_echo, surface_graph, surface_versioned_1, surface_versioned_2),
     )
     async def surface_flow(ctx: horsies.AsyncWorkflowContext, value: FlowInput) -> horsies.WorkflowResult[FlowOut]:
         origin = repr(ctx.origin())
@@ -359,7 +359,7 @@ def program() -> Program:
         version=1,
         execution=execution,
         deadline=WORKFLOW_DEADLINE,
-        waits_on=(surface_quarantine, surface_versioned_1, surface_versioned_2),
+        other_targets=(surface_quarantine, surface_versioned_1, surface_versioned_2),
     )
     async def surface_admin_flow(ctx: horsies.AsyncWorkflowContext, value: AdminInput) -> horsies.WorkflowResult[AdminOut]:
         parsed_run = horsies.WorkflowRunId.parse(value.quarantine_run_id)

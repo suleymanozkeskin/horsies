@@ -199,7 +199,7 @@ def order_sync(ctx: WorkflowContext, input: In) -> WorkflowResult[Out]:
     deadline=timedelta(hours=1),
     check_inputs=(In(customer="c", amount=1),),
     end_hooks=(EndHook.workflow(order),),
-    waits_on=(pay,),
+    other_targets=(pay,),
 )
 def batch(g: GraphBuilder, input: In) -> GraphEnd[Out]:
     first = g.task("first", pay, input)

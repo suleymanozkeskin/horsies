@@ -219,7 +219,7 @@ export const customerSubscription = defineDurableFunction({
   retention: billingRetention,
   signals: [signupSignal, planChangedSignal, cancelSubscriptionSignal],
   maxStepsPerSegment: 500,
-  waitsOn: [chargeMonthlyTask, checkTaxRuleTask],
+  otherTargets: [chargeMonthlyTask, checkTaxRuleTask],
 });
 
 type SubscriptionRun = RunRefOf<typeof customerSubscription>;

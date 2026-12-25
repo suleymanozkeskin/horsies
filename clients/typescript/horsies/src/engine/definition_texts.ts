@@ -105,7 +105,7 @@ function workflowTexts(impl: WorkflowImplementationInternal, add: AddText): void
     add(owner, "published value name", published.name);
   }
 
-  for (const target of def._waitsOn) {
+  for (const target of def._otherTargets) {
     add(version, "wait target name", target.name);
   }
 

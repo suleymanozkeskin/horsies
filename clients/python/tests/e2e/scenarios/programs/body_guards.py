@@ -5,7 +5,7 @@
   run quarantines.
 - `swallow`: the body catches the suspend token with `contextlib.suppress(BaseException)` and returns; the core sees
   a body that returned after its suspend was armed and quarantines `DURABLE_SUSPEND_SWALLOWED`.
-- `undeclared`: the body calls `ctx.run_step` through a plain helper with an alias of the context, and its `waits_on`
+- `undeclared`: the body calls `ctx.run_step` through a plain helper with an alias of the context, and its `other_targets`
   names another definition, so the task is not in the version's `step_definitions`; the call quarantines
   `STEP_NOT_IN_DEFINITIONS` before a step row is written.
 """
@@ -80,7 +80,7 @@ def program(mode: Mode) -> Program:
         return horsies.Ok(GuardDone(label=value.label))
 
     @horsies.durable_function(
-        'ver02_guard_undeclared', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, waits_on=(concurrent,)
+        'ver02_guard_undeclared', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, other_targets=(concurrent,)
     )
     async def undeclared(ctx: horsies.AsyncWorkflowContext, value: GuardIn) -> horsies.WorkflowResult[GuardDone]:
         ctx_alias = ctx

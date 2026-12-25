@@ -782,6 +782,7 @@ export type {
   BatchStartDeploy,
   BatchStartFaults,
   StartBatchHeld,
+  StartBy,
   BatchStartInvalid,
   KeyedBatchStartDeploy,
   KeyedBatchStartFaults,

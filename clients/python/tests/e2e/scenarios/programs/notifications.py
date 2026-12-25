@@ -332,7 +332,7 @@ def program(mode: Mode) -> Program:
     @horsies.durable_function(
         'hok01_order_flow', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Release,),
         end_hooks=(horsies.EndHook.workflow(audit_trail), horsies.EndHook.task(slow_hook)),
-        waits_on=(charge_task, pack_task),
+        other_targets=(charge_task, pack_task),
     )
     async def order_flow(ctx: horsies.AsyncWorkflowContext, value: OrderIn) -> horsies.WorkflowResult[Receipt, Any]:
         charge = ChargeIn(order_id=value.order_id)

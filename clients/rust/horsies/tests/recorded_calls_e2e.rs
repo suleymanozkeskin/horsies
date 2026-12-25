@@ -84,7 +84,7 @@ impl DurableFunction for Commander {
     type Output = String;
     type Error = NoError;
     fn spec() -> DurableFunctionSpec<Self> {
-        DurableFunctionSpec::new(Execution::Shared, DAY).waits_on(Sleeper::definition())
+        DurableFunctionSpec::new(Execution::Shared, DAY).other_target(Sleeper::definition())
     }
     async fn run(ctx: WorkflowContext, input: String) -> Result<String, RunStop<NoError>> {
         let id: WorkflowRunId = input.parse().expect("the input names a workflow run");
@@ -126,7 +126,7 @@ impl DurableFunction for Reader {
     type Output = String;
     type Error = NoError;
     fn spec() -> DurableFunctionSpec<Self> {
-        DurableFunctionSpec::new(Execution::Shared, DAY).waits_on(Sleeper::definition())
+        DurableFunctionSpec::new(Execution::Shared, DAY).other_target(Sleeper::definition())
     }
     async fn run(ctx: WorkflowContext, input: String) -> Result<String, RunStop<NoError>> {
         let id: WorkflowRunId = input.parse().expect("the input names a workflow run");
@@ -187,7 +187,7 @@ impl DurableFunction for Greeter {
     type Output = String;
     type Error = NoError;
     fn spec() -> DurableFunctionSpec<Self> {
-        DurableFunctionSpec::new(Execution::Shared, DAY).waits_on(Receiver::definition())
+        DurableFunctionSpec::new(Execution::Shared, DAY).other_target(Receiver::definition())
     }
     async fn run(ctx: WorkflowContext, input: String) -> Result<String, RunStop<NoError>> {
         let key = || Once::keep(format!("receiver-{input}"), Duration::from_secs(60));
@@ -241,7 +241,7 @@ impl DurableFunction for Pinger {
     type Output = String;
     type Error = NoError;
     fn spec() -> DurableFunctionSpec<Self> {
-        DurableFunctionSpec::new(Execution::Shared, DAY).waits_on(Receiver::definition())
+        DurableFunctionSpec::new(Execution::Shared, DAY).other_target(Receiver::definition())
     }
     async fn run(ctx: WorkflowContext, input: String) -> Result<String, RunStop<NoError>> {
         let id: WorkflowRunId = input.parse().expect("the input names a workflow run");

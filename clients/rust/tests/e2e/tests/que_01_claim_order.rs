@@ -195,7 +195,7 @@ async fn que_01_the_options_of_a_step_call_apply_beside_input_fields_of_the_same
     let value = NamedLikeOptions {
         key: "named".to_owned(),
         priority: 99,
-        deadline: "the deadline field".to_owned(),
+        start_by: "the start_by field".to_owned(),
         end_hooks: "the end_hooks field".to_owned(),
     };
     take_the_seat(&app, &url).await;
@@ -215,7 +215,7 @@ async fn que_01_the_options_of_a_step_call_apply_beside_input_fields_of_the_same
     assert_eq!(
         state.start_by,
         Some(state.due_at + OPTION_START_BY),
-        "the step has another deadline: {state:?}"
+        "the step has another start bound: {state:?}"
     );
     open_gate(&url, &hold_gate(SEAT)).await;
     let echoed = wait_completed(&app, &run, STEP_BOUND).await;

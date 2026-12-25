@@ -207,7 +207,7 @@ export const refund = defineDurableFunction({
   retention: Retention.days(30),
   patches: [NEW_PRICING],
   maxStepsPerSegment: 500,
-  waitsOn: [charge],
+  otherTargets: [charge],
   runLimit: RunLimit("per_parent", { initialMaxOpen: 3, whenFull: "WAIT" }).perCreatingRun(),
 });
 
@@ -235,7 +235,7 @@ export const approvalGraph = defineGraph({
   retention: Retention.days(7),
   signals: [Ping, KeyedPing],
   published: [PROGRESS],
-  waitsOn: [order],
+  otherTargets: [order],
 });
 
 /** A durable function whose run end hook is a workflow (`auditOrderEnd` takes its run end; no hook deadline). */
