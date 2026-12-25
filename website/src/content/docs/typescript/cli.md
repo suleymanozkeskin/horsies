@@ -19,11 +19,34 @@ The `horsies` bin of the package has two commands for a module, and two tool com
 
 `<module>` is the path of a TypeScript or JavaScript module. The command imports it. The runtime that starts the bin must run the module: Bun runs `.ts` files, and Node 26 strips the types of `.ts` files.
 
-`horsies --help` and `horsies -h` print the usage and exit with 0. No command, a missing module path, a second module path, an unknown command and an unknown option print the usage and exit with 64 (`USAGE_INVALID`). The command then imports no module.
+`horsies --help` and `horsies -h` print the usage. No command, a missing module path, a second module path, an unknown command and an unknown option print the usage and exit with 64. The command then imports no module.
 
-`get-docs`, `skills install` and `--version` load no native addon. They exit with 0 when they succeed, with 1 when they fail, and with 2 when their arguments do not parse.
+`get-docs`, `skills install` and `--version` load no native addon.
 
 The scheduler, the monitoring web UI and the metrics endpoint are not commands. The scheduler and the metrics endpoint are the `Scheduler` and `Telemetry` values of the app, and the web UI is mounted from `app.ops.webUi`. See [App Config](/horsies/typescript/configuration/app-config/).
+
+## Exit Codes
+
+A number has one meaning, whichever command gives it. A supervisor or a CI job can read the number alone.
+
+| Exit code | Meaning | Commands |
+|-----------|---------|----------|
+| 0 | The command did its work: the worker stopped by a stop signal or a drain request (`STOPPED`), the check listed nothing, the copy is done. | all |
+| 1 | `worker`: it was refused for its configuration (`CONFIG_INVALID`). The other commands: they failed. | `worker`, `get-docs`, `skills install`, `--version` |
+| 2 | The module has no `app`, or the app has no `worker` (`WORKER_CONFIG_MISSING`). | `worker` |
+| 3 | The deployment refused the command (a `DeployError`), for example a database with no schema, child processes that cannot start, or a stored schema that serves only newer builds, at start or while the worker runs (`DEPLOYMENT_PROBLEM`). | `worker`, `check --live` |
+| 4 | A transient cause stopped the command, for example a database that could not be reached (`DATABASE_UNREACHABLE`). The same command again can succeed. | `worker`, `check --live` |
+| 5 | The worker stopped itself because its liveness check failed (`SELF_STOPPED_BY_LIVENESS`). | `worker` |
+| 6 | Importing the module raised (`MODULE_IMPORT_FAILED`). For `check` also: the module has no app and no `definitions`. | `worker`, `check` |
+| 7 | The check listed findings only. | `check` |
+| 8 | The check listed at least one problem. | `check` |
+| 64 | The command line is wrong (`USAGE_INVALID`), or the module of `check --live` has no `app`. | all |
+| 70 | A defect ended the command, for example a service loop of the worker that died. The stack and `WORKER_DEFECT: <error>` or `CHECK_CRASHED: <error>` are on stderr. | `worker`, `check` |
+
+- `check` never exits with 1. The runtime itself exits with 1 after an error that nobody caught, so a CI job that accepts findings (7) does not accept such a crash.
+- Start `horsies worker` again after 4, 5 and 70. After the other codes a restart alone ends in the same way (systemd: `RestartPreventExitStatus=1 2 3 6 64`).
+
+A panic in a background thread of the core is a defect of horsies. The process then writes one line on stderr and ends with the signal `SIGABRT`, not with a code of this table.
 
 ## What the Module Exports
 
@@ -38,11 +61,11 @@ Each command reads the export of the name above, and then the `default` export. 
 
 | Command | Missing export | Message | Exit code |
 |---------|----------------|---------|-----------|
-| `check` | `app` and `definitions` | `no 'definitions' export found` | 5 |
+| `check` | `app` and `definitions` | `no 'definitions' export found` | 6 |
 | `check --live` | `app` | `no Horsies 'app' export found` | 64 |
 | `worker` | `app` | `no Horsies 'app' export found` | 2 |
 
-A module that throws when it is imported writes its stack, and then the line `APP_IMPORT_RAISED: <message>`, on stderr. The exit code is 5 for `check` and 6 for `worker`.
+A module that throws when it is imported writes its stack, and then the line `APP_IMPORT_RAISED: <message>`, on stderr. The exit code is 6.
 
 `tasks.ts` and `app.ts` of [Getting Started](/horsies/typescript/quick-start/getting-started/) show a module with both exports.
 
@@ -77,14 +100,7 @@ Each problem and each finding is three lines on stderr:
 2. The place where you change the code: `<file>:<line>:<column>`, with the file relative to the current directory when it is inside it. A problem with no place in the code gives `no source:` and its cause, for example `no source: a setting of the database server`. The problems that the client finds itself (a scan of a durable body or of a graph builder, a value that does not fit its type) give `no source: the client could not read the site`.
 3. The suggested fix of the code.
 
-| Exit code | Meaning |
-|-----------|---------|
-| 0 | The check listed nothing. |
-| 1 | The check listed findings only. |
-| 2 | The check listed at least one problem. |
-| 5 | Importing the module raised, or the module has no app and no `definitions`. |
-| 64 | The command line is wrong. |
-| 70 | An error stopped the check. The stack and `CHECK_CRASHED: <error>` are on stderr. |
+The [exit code](#exit-codes) says the worst entry: 0 for none, 7 for findings only, 8 for at least one problem.
 
 ### `--live`
 
@@ -102,10 +118,10 @@ live check passed
 | Result | Output | Exit code |
 |--------|--------|-----------|
 | Passed | `installation id: <id>` and `live check passed` on stdout | 0 |
-| Findings only | the `installation id` line on stdout and three lines per finding on stderr | 1 |
-| At least one problem | the `installation id` line on stdout and three lines per problem and finding on stderr | 2 |
-| The live check did not run, for a transient cause | `transient error (CODE): detail` on stderr | 3 |
-| The live check did not run, because the deployment refused it (for example, a database with no schema: `DATABASE_SCHEMA_OBJECT_MISSING`) | `deploy error (CODE): detail` on stderr | 2 |
+| Findings only | the `installation id` line on stdout and three lines per finding on stderr | 7 |
+| At least one problem | the `installation id` line on stdout and three lines per problem and finding on stderr | 8 |
+| The live check did not run, for a transient cause | `transient error (CODE): detail` on stderr | 4 |
+| The live check did not run, because the deployment refused it (for example, a database with no schema: `DATABASE_SCHEMA_OBJECT_MISSING`) | `deploy error (CODE): detail` on stderr | 3 |
 | No `app` export | a message on stderr | 64 |
 
 ## `horsies worker`
@@ -122,21 +138,7 @@ worker stopped (STOP_SIGNAL) at 2026-12-18T13:27:15.785000+00:00
 
 The cause is `STOP_SIGNAL` or `DRAIN_REQUEST`.
 
-| Exit code | Meaning |
-|-----------|---------|
-| 0 | The worker stopped after a stop signal or a drain request (`STOPPED`). |
-| 1 | The worker was refused for its configuration (`CONFIG_INVALID`). |
-| 2 | The module has no `app`, or the app has no `worker` (`WORKER_CONFIG_MISSING`). |
-| 3 | The worker was refused for its deployment (a `DeployError`), for example a missing database, child processes that cannot start, or a stored schema that serves only newer builds, at start or while the worker runs (`DEPLOYMENT_PROBLEM`). |
-| 4 | The database could not be reached (a transient refusal, `DATABASE_UNREACHABLE`). |
-| 5 | The worker stopped itself because its liveness check failed (`SELF_STOPPED_BY_LIVENESS`). |
-| 6 | Importing the module raised (`MODULE_IMPORT_FAILED`). |
-| 64 | The command line is wrong (`USAGE_INVALID`). |
-| 70 | A defect ended the worker (`WORKER_DEFECT`), for example a service loop of the worker that died. The settings were accepted: start the worker again. The stack and `WORKER_DEFECT: <error>` are on stderr. |
-
-A process supervisor that does not start the worker again after a refusal must start it again after 70 (systemd: `RestartPreventExitStatus=1 2 3 64`).
-
-A panic in a background thread of the core is a defect of horsies. The process then writes one line on stderr and ends with the signal `SIGABRT`, not with a code of this table.
+The [exit code](#exit-codes) names the cause of every other end.
 
 A refusal is one line on stderr:
 
