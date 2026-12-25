@@ -54,8 +54,8 @@ choices."""
 _ENDS_OF_A_WAKE_UP: Final = frozenset({SUSPENDED, DEFECT, UNREADABLE_RECORD})
 """What a call gives when the body does not go on after it."""
 
-_PLACES: Final = frozenset({'FIRST', 'SECOND'})
-"""The outcomes of `wait_first` that hold the answer of a member."""
+_PLACES: Final = frozenset({'FIRST', 'FIRST_OF_LIST'})
+"""The outcomes of `wait_first` and `wait_first_list` that hold the answer of a member."""
 
 _OF_ARRIVALS: Final = frozenset({OutcomeKinds('SIGNAL_RECEIVED', None), OutcomeKinds('END_REQUESTED', None)})
 """The answers of the signals that a wait names."""
@@ -92,7 +92,7 @@ def _answers_of_members(outcome: Json) -> Sequence[Json]:
     if isinstance(outcome, list):
         return outcome
     found = object_of(outcome)
-    return [found['value']] if found['kind'] in _PLACES else []
+    return [found['answer']] if found['kind'] in _PLACES else []
 
 
 @pytest.mark.parametrize('operation', CONTEXT_CALLS)

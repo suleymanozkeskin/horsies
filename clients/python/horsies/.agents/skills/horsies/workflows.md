@@ -165,7 +165,7 @@ Rules of a durable function:
 | `await ctx.run_child(workflow, input)` | Start a child workflow (graph or durable) and wait. Nesting depth is at most 32. |
 | `await ctx.start_child(workflow, input, when_parent_ends=ChildAtParentEnd.CANCEL)` | Start a child with no wait. Gives a `ChildPending` (a `Pending` with `run`, the child's typed run ref). `KEEP_RUNNING` lets it outlive the parent. A signal to the parent is never routed to the child; forward with `ctx.signal(pending.run, payload)`. |
 | `await ctx.wait(member, until=...)` | One member: a signal, the end request, a pending step or child, or a `ChangeOf`. The answer is the answer of the member itself, or `TimeReached`. |
-| `await ctx.wait_first(Named('a', m1), Named('b', m2), until=...)` | The first of 2 to 8 members, or `until`. The answer is `First('a', answer)` or `TimeReached`. Match the name first, then the answer in a second `match`: a type checker does not see a nested pattern as complete. A name is written text, an identifier of ASCII letters, digits and `_`, and unique in the call (`WAIT_MEMBER_NAME_NOT_LITERAL`, `WAIT_MEMBER_NAME_EMPTY`, `WAIT_MEMBER_NAME_NOT_IDENTIFIER`, `WAIT_MEMBER_NAME_REPEATED`). The record holds positions: do not reorder the members of an open wait without a new version or a patch. |
+| `await ctx.wait_first(Named('a', m1), Named('b', m2), until=...)` | The first of 2 to 8 members, or `until`. The answer is `First('a', answer)` or `TimeReached`. Match the name first, then the answer in a second `match`: a type checker does not see a nested pattern as complete. A name is written text, an identifier of ASCII letters, digits and `_` (not `_` alone), and unique in the call (`WAIT_MEMBER_NAME_NOT_LITERAL`, `WAIT_MEMBER_NAME_EMPTY`, `WAIT_MEMBER_NAME_NOT_IDENTIFIER`, `WAIT_MEMBER_NAME_REPEATED`). The record holds positions: do not reorder the members of an open wait without a new version or a patch. |
 | `await ctx.wait_first_list(members, until=...)` | The first of a list of 1 to 10,000 members of one answer type. The answer is `FirstOfList(index, answer)` or `TimeReached`. |
 | `unfinished=horsies.Unfinished.STOP` | An option of these three waits. The open steps and children that have not finished are stopped, and the answer comes when they have ended. The default `LET_RUN` lets them go on. |
 | `await ctx.wait_all(p1, p2, ...)` | Every member (`Pending`, `ChangeOf.end(...)`). Optional `on_signal=` and `until=`. `until=` is required when `on_signal=` is given or a member is a `ChangeOf` member (`WAIT_NEEDS_UNTIL`). Without it the body raises a defect and the run is quarantined. |
@@ -304,8 +304,6 @@ async def start_and_approve(app: AsyncHorsies) -> int | None:
 
 <!-- check: run run_workflow_example -->
 ```python
-import os
-
 from horsies import Definitions, Replied, Signaled, TestRuntime
 
 

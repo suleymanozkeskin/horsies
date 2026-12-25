@@ -735,7 +735,7 @@ def _negative_schedule_deadline() -> tuple[horsies.Definitions, str, str]:
         catch_up=1,
         start_within=NEGATIVE,
     )
-    return horsies.Definitions(tasks=(ok_task,), schedules=horsies.ScheduleSet('test', (schedule,))), 'schedule rcd_schedule_deadline', 'deadline_after'
+    return horsies.Definitions(tasks=(ok_task,), schedules=horsies.ScheduleSet('test', (schedule,))), 'schedule rcd_schedule_deadline', 'start_within'
 
 
 @pytest.mark.parametrize(

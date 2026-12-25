@@ -83,7 +83,7 @@ CheckProblemCode = [
   { add = "WAIT_MEMBER_LIST_NOT_LITERAL", source = "a wait_first takes its members from a list or an object that the call does not write (*members in Python): their count and their names are not fixed in the call" },
   { add = "WAIT_MEMBER_COUNT_ABOVE_MAXIMUM", source = "a wait_first with more than 8 members in the call; the types refuse it, and an untyped caller can write it; the sibling of END_HOOK_COUNT_ABOVE_MAXIMUM" },
   { add = "WAIT_MEMBER_NAME_EMPTY", source = "the name of a member of a wait_first is an empty text, which says nothing about the member; another remedy than the two sibling codes" },
-  { add = "WAIT_MEMBER_NAME_NOT_IDENTIFIER", source = "the name of a member of a wait_first is a text that is no identifier (an ASCII letter or _ first, then ASCII letters, digits or _): the Rust macro and the member access of TypeScript take identifiers only, so one name reads the same in the three clients" },
+  { add = "WAIT_MEMBER_NAME_NOT_IDENTIFIER", source = "the name of a member of a wait_first is a text that is no identifier ([A-Za-z_][A-Za-z0-9_]*, and not _ alone, which names nothing): the Rust macro and the member access of TypeScript take identifiers only, so one name reads the same in the three clients" },
   { add = "WAIT_MEMBER_NAME_NOT_LITERAL", source = "the name of a member of a wait_first is a computed value, so the check cannot compare it and the type of the answer cannot carry it" },
   { remove = "COMMAND_NOT_UTF8", source = "withdrawn before release; TEXT_NOT_UTF8 owns the cause" },
   { add = "ON_STOP_REQUEST_ON_SHARED_TASK", source = "a shared task that names on_stop_request got no effect and no word; the choice is between a killed child process and a child process that is left to the body, so only an isolated task has it" },
@@ -1579,7 +1579,7 @@ ENDED_NODE_REQUIRED_BY_END_JOIN = "Wait for the node itself instead of its `ende
 WAIT_MEMBER_LIST_NOT_LITERAL = "Write each member in the call, or pass the list to `wait_first_list`."
 WAIT_MEMBER_COUNT_ABOVE_MAXIMUM = "Wait for at most 8 named members, or pass a list to `wait_first_list`."
 WAIT_MEMBER_NAME_EMPTY = "Write a text that says which member this is."
-WAIT_MEMBER_NAME_NOT_IDENTIFIER = "Write a name of ASCII letters, digits and `_` that does not start with a digit."
+WAIT_MEMBER_NAME_NOT_IDENTIFIER = "Write a name of ASCII letters, digits and `_` that does not start with a digit and is not `_` alone."
 WAIT_MEMBER_NAME_NOT_LITERAL = "Write the name of the member as a text in the call."
 WAIT_MEMBER_NAME_REPEATED = "Give each member of the wait a name of its own."
 WAIT_TARGET_NOT_NAMED = "Name the target directly at its call, or make sure that `other_targets` lists every target that this call can have."

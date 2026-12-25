@@ -316,12 +316,12 @@ async def _observer_flow(ctx: horsies.AsyncWorkflowContext, tag: str) -> horsies
     assert isinstance(sent, horsies.Sent), f'ctx.send failed: {sent}'
     run_ref = sent.run
     ended = await ctx.wait(horsies.ChangeOf.end(run_ref), until=timedelta(minutes=5))
-    assert isinstance(ended, horsies.First) and isinstance(ended.value, horsies.Completed), f'ChangeOf.end failed: {ended}'
+    assert isinstance(ended, horsies.Completed), f'ChangeOf.end failed: {ended}'
     st = await ctx.state(run_ref)
     assert isinstance(st, horsies.Found) and isinstance(st.value.state, horsies.RunEnded)
     pub = await ctx.published(run_ref, PROGRESS)
     assert isinstance(pub, horsies.Published) and pub.value == 100
-    return horsies.Ok(f'obs={ended.value.value}:pub={pub.value}')
+    return horsies.Ok(f'obs={ended.value}:pub={pub.value}')
 
 
 @horsies.graph(

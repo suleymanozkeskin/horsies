@@ -4,6 +4,8 @@
 -- census's own relations, the pg_locks view and the virtual transaction id.
 -- A deferred constraint trigger runs at the commit, after every statement of
 -- the transaction, so the row holds every lock that the transaction kept.
+-- Each function binds the search path of the session that makes it: a session
+-- of the core has another one, and the text of a relation name depends on it.
 CREATE TABLE bench_lock_census (
     xid xid8 NOT NULL,
     noted_at timestamptz NOT NULL DEFAULT clock_timestamp(),
@@ -16,7 +18,7 @@ CREATE TABLE bench_lock_census (
 
 CREATE INDEX bench_lock_census_xid ON bench_lock_census (xid);
 
-CREATE FUNCTION bench_note_locks() RETURNS trigger LANGUAGE plpgsql AS $f$
+CREATE FUNCTION bench_note_locks() RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS $f$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM bench_lock_census WHERE xid = pg_current_xact_id()) THEN
         INSERT INTO bench_lock_census (xid, locktype, mode, relation, fastpath, entries)
@@ -39,7 +41,7 @@ $f$;
 CREATE FUNCTION bench_lock_census_by_transaction()
 RETURNS TABLE (xid text, noted_at double precision, advisory bigint, relation_fast_path bigint,
                relation_shared bigint, tuple bigint, transaction_id bigint, other_shared bigint, written text[])
-LANGUAGE sql STABLE AS $f$
+LANGUAGE sql STABLE SET search_path FROM CURRENT AS $f$
 SELECT c.xid::text,
        extract(epoch FROM min(c.noted_at))::double precision,
        coalesce(sum(c.entries) FILTER (WHERE c.locktype = 'advisory'), 0),

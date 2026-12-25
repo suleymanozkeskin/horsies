@@ -35,9 +35,9 @@ class SendInput:
 )
 async def _target(ctx: horsies.AsyncWorkflowContext, _: str) -> horsies.WorkflowResult[str]:
     arrived = await ctx.wait(GreetPayload.arrival(), until=timedelta(minutes=5))
-    assert isinstance(arrived, horsies.First)
-    payload = arrived.value.payload
-    await ctx.reply(arrived.value, f'ack:{payload.text}')
+    assert isinstance(arrived, horsies.SignalReceived)
+    payload = arrived.payload
+    await ctx.reply(arrived, f'ack:{payload.text}')
     return horsies.Ok(payload.text)
 
 
@@ -58,9 +58,8 @@ async def _sender_by_id(ctx: horsies.AsyncWorkflowContext, inp: SendInput) -> ho
     signaled = await ctx.signal(by_id, GreetPayload(text=inp.text))
     assert isinstance(signaled, horsies.Signaled), signaled
     reply = await ctx.wait(horsies.ChangeOf.reply(signaled.sent), until=timedelta(minutes=5))
-    assert isinstance(reply, horsies.First), reply
-    assert isinstance(reply.value, horsies.Replied), reply
-    return horsies.Ok(reply.value.value)
+    assert isinstance(reply, horsies.Replied), reply
+    return horsies.Ok(reply.value)
 
 
 @pytest.mark.integration

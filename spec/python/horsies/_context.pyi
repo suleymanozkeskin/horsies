@@ -163,7 +163,8 @@ class Unfinished(Enum):
 @final
 class Named[K: LiteralString, A]:
     """One member of `wait_first` with its name: `Named("primary", step)`. The name is a fixed text that is an
-    identifier: an ASCII letter or `_` first, then ASCII letters, digits or `_`."""
+    identifier: an ASCII letter or `_` first, then ASCII letters, digits or `_`, and not `_`
+    alone."""
     def __init__(self, name: K, member: WaitMember[A], /) -> None: ...
 
 @final

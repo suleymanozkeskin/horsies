@@ -48,8 +48,8 @@ async def _waiting(ctx: horsies.AsyncWorkflowContext, data: Num) -> horsies.Work
     """Waits for one `_Nudge`: a run that stays open until a command ends it."""
     _ = data
     got = await ctx.wait(_Nudge.arrival(), until=timedelta(minutes=1))
-    if isinstance(got, horsies.First):
-        return horsies.Ok(got.value.payload.value)
+    if isinstance(got, horsies.SignalReceived):
+        return horsies.Ok(got.payload.value)
     return horsies.Ok(0)
 
 

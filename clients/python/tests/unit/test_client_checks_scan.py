@@ -518,6 +518,7 @@ def test_comprehensions_and_tuple_except_clauses_are_visited(tmp_path: Path, sta
         pytest.param("horsies.Named('', Go.arrival()), horsies.Named('b', horsies.EndRequest.arrival())", 'WAIT_MEMBER_NAME_EMPTY', id='empty'),
         pytest.param("horsies.Named('2nd', Go.arrival()), horsies.Named('b', horsies.EndRequest.arrival())", 'WAIT_MEMBER_NAME_NOT_IDENTIFIER', id='a_digit_first'),
         pytest.param("horsies.Named('end-request', Go.arrival()), horsies.Named('b', horsies.EndRequest.arrival())", 'WAIT_MEMBER_NAME_NOT_IDENTIFIER', id='a_hyphen'),
+        pytest.param("horsies.Named('_', Go.arrival()), horsies.Named('b', horsies.EndRequest.arrival())", 'WAIT_MEMBER_NAME_NOT_IDENTIFIER', id='an_underscore_alone'),
         pytest.param("horsies.Named('prüfung', Go.arrival()), horsies.Named('b', horsies.EndRequest.arrival())", 'WAIT_MEMBER_NAME_NOT_IDENTIFIER', id='a_letter_outside_ascii'),
     ],
 )
