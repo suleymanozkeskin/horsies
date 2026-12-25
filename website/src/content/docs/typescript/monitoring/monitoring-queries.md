@@ -94,7 +94,7 @@ async function approve(
 ): Promise<WorkflowResult<string, never>> {
   await ctx.publish(STAGE, "BUILDING");
   const built = await ctx.runStep(buildReport, { name: input.name, seconds: 1 });
-  if (built.kind !== "COMPLETED") return ok("not built");
+  if (built.kind !== "COMPLETED") return built;
   await ctx.publish(STAGE, "AWAITING_APPROVAL");
   const arrival = await ctx.wait(APPROVAL.arrival(), { until: Duration.minutes(30) });
   if (arrival.kind === "TIME_REACHED") return ok("not approved");
@@ -248,7 +248,6 @@ approve_report: OPEN ACTIVE, DURABLE_FUNCTION, allows PAUSE FAIL CANCEL REQUEST_
 report_batch: ENDED COMPLETED, GRAPH
 stage: AWAITING_APPROVAL
 progress: started slow
-list: WORKFLOW report_batch ENDED COMPLETED
 list: WORKFLOW approve_report OPEN ACTIVE
 steps of report_batch: 2
 registered: approve_report v1 on default (SHARED_ASYNC)
