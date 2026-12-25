@@ -33,6 +33,8 @@ use super::serve::{log_settlement, offer_lost_span};
 use super::supervision::SettleTasks;
 use crate::broker::claims::ReleaseDue;
 use crate::broker::terminalization::EndTaskRunItemOutcome;
+use crate::telemetry::labels::ClaimReleaseReason;
+use crate::telemetry::worker::release_reason_of;
 use crate::worker::children::{attempt_end, WorkerChildren};
 use crate::worker::claim_pass::{due_after_a_failure, AttemptConfirmation};
 use crate::worker::end_write_span::HeldEndWrite;
@@ -80,8 +82,11 @@ enum BeginLeft {
     /// The attempt began: its claimed task.
     Begun(Box<ClaimedTask>),
     /// The begin began no attempt, and the worker still holds the claim: it
-    /// is to release, due again as it says.
-    ClaimHeld(ReleaseDue),
+    /// is to release for `reason`, due again as `due` says.
+    ClaimHeld {
+        due: ReleaseDue,
+        reason: ClaimReleaseReason,
+    },
     /// The begin began no attempt, and the story of the claim ended so.
     Settled(Settlement),
 }
@@ -143,7 +148,7 @@ fn begin_on_ready(
             let left = left_by_begin(&paths, &confirmation, begun);
             let answer = match &left {
                 BeginLeft::Begun(task) => AttemptBegin::Begun(task.clone()),
-                BeginLeft::NoAnswer | BeginLeft::ClaimHeld(_) | BeginLeft::Settled(_) => {
+                BeginLeft::NoAnswer | BeginLeft::ClaimHeld { .. } | BeginLeft::Settled(_) => {
                     AttemptBegin::NotBegun
                 }
             };
@@ -199,7 +204,10 @@ fn left_by_begin(
                 | HeldEndWrite::StoreAtBound { .. } => Settlement::LeftToRecovery,
             })
         }
-        Ok(AttemptConfirmationBegin::NotDue) => BeginLeft::ClaimHeld(ReleaseDue::AtOnce),
+        Ok(AttemptConfirmationBegin::NotDue) => BeginLeft::ClaimHeld {
+            due: ReleaseDue::AtOnce,
+            reason: ClaimReleaseReason::NotDue,
+        },
         Ok(AttemptConfirmationBegin::NotBegun(outcome)) => {
             tracing::info!(
                 task_run_id = %claimed.task_run_id,
@@ -223,9 +231,10 @@ fn left_by_begin(
                 "the begin of the fresh-process confirmation failed ({error})"
             );
             match error {
-                ConfirmationBeginError::Refused { waited, .. } => {
-                    BeginLeft::ClaimHeld(due_after_a_failure(waited))
-                }
+                ConfirmationBeginError::Refused { waited, .. } => BeginLeft::ClaimHeld {
+                    due: due_after_a_failure(waited),
+                    reason: ClaimReleaseReason::DatabaseRefused,
+                },
                 ConfirmationBeginError::HeldPastSelfStop { .. }
                 | ConfirmationBeginError::NotHeld { .. }
                 | ConfirmationBeginError::StoppedEndNotMade { .. } => {
@@ -292,12 +301,17 @@ async fn settlement_of_end(
         (AttemptEnd::NotBegun | AttemptEnd::NotDispatched(_), BeginLeft::Settled(settlement)) => {
             settlement
         }
-        (AttemptEnd::NotBegun | AttemptEnd::NotDispatched(_), BeginLeft::ClaimHeld(due)) => {
-            release_unreached(paths, confirmation, due, "its begin began no attempt").await
+        (
+            AttemptEnd::NotBegun | AttemptEnd::NotDispatched(_),
+            BeginLeft::ClaimHeld { due, reason },
+        ) => {
+            let cause = "its begin began no attempt";
+            release_unreached(paths, confirmation, (due, reason), cause).await
         }
         (AttemptEnd::NotDispatched(cause), BeginLeft::NoAnswer) => {
+            let release = (ReleaseDue::AtOnce, release_reason_of(cause));
             let cause = format!("it reached no fresh isolated child: {cause}");
-            release_unreached(paths, confirmation, ReleaseDue::AtOnce, &cause).await
+            release_unreached(paths, confirmation, release, &cause).await
         }
         (AttemptEnd::LostWithChild(share), BeginLeft::Begun(task)) => {
             let (settlement, decision) =
@@ -331,7 +345,7 @@ async fn settlement_of_end(
             | AttemptEnd::ClaimLost(_)),
             left @ (BeginLeft::NoAnswer
             | BeginLeft::Begun(_)
-            | BeginLeft::ClaimHeld(_)
+            | BeginLeft::ClaimHeld { .. }
             | BeginLeft::Settled(_)),
         ) => panic!(
             "the fresh-process confirmation of task run {} ended as {end:?}, and its begin left \
@@ -343,11 +357,11 @@ async fn settlement_of_end(
 
 /// Releases the claim of `confirmation`, which no child took for `cause`,
 /// with no attempt row, due again as `due` says. The writer logs what came of
-/// the release.
+/// the release, and counts it under `reason`.
 async fn release_unreached(
     paths: &ConfirmationPaths,
     confirmation: &AttemptConfirmation,
-    due: ReleaseDue,
+    (due, reason): (ReleaseDue, ClaimReleaseReason),
     cause: &str,
 ) -> Settlement {
     let claimed = &confirmation.read.claimed;
@@ -363,5 +377,5 @@ async fn release_unreached(
         "the fresh-process confirmation ran on no child ({cause}); the worker releases its claim \
          with no attempt row"
     );
-    paths.writer.release_unreached(claimed, due).await
+    paths.writer.release_unreached(claimed, due, reason).await
 }

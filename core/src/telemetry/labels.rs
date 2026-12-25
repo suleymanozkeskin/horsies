@@ -518,7 +518,7 @@ impl LabelValue for MetricId {
 closed_label! {
     /// Why the worker released or dropped a claimed task before it ran (the
     /// `reason` label of `horsies.task.claims.released`).
-    ClaimReleaseReason, 12 {
+    ClaimReleaseReason, 16 {
         PoolStopping => "pool_stopping",
         PoolFailed => "pool_failed",
         QueueFull => "queue_full",
@@ -531,6 +531,15 @@ closed_label! {
         MovedToIsolatedRoute => "moved_to_isolated_route",
         ValueCodecRefused => "value_codec_refused",
         RecordUnreadable => "record_unreadable",
+        /// The worker stops, or a statement of the pass failed in a way that
+        /// may clear: the pass sent no more statement.
+        ClaimPassEndedEarly => "claim_pass_ended_early",
+        /// The database refused a statement for this attempt; the pass went on.
+        DatabaseRefused => "database_refused",
+        /// The begin found that the attempt is not due yet.
+        NotDue => "not_due",
+        /// The attempt waited for a seat longer than the worker keeps a claim.
+        NotBegunInTime => "not_begun_in_time",
     }
 }
 

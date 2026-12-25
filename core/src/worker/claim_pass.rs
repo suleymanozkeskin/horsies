@@ -350,17 +350,20 @@ pub struct UnbegunClaim {
     pub hold: HeldClaim,
     /// When the attempt is due again after its release.
     pub due: ReleaseDue,
+    /// Why the worker does not begin it.
+    pub reason: ClaimReleaseReason,
 }
 
 impl UnbegunClaim {
     /// The claim of `attempt`, which waited for a seat or for the answer of
-    /// its begin, and which the worker does not begin any more: due at once
-    /// for any worker. Pure.
-    pub fn of_waiting(attempt: ClaimedAheadAttempt) -> Self {
+    /// its begin, and which the worker does not begin any more for `reason`: due
+    /// at once for any worker. Pure.
+    pub fn of_waiting(attempt: ClaimedAheadAttempt, reason: ClaimReleaseReason) -> Self {
         Self {
             claimed: attempt.read.claimed,
             hold: attempt.read.hold,
             due: ReleaseDue::AtOnce,
+            reason,
         }
     }
 }
@@ -706,7 +709,7 @@ impl ClaimPass<'_> {
         match self.state(outcome) {
             PassState::Closed(due) => {
                 let claims = ready_for_begin.into_iter().map(ReadyForBegin::into_claim);
-                outcome.give_back(claims, due);
+                outcome.give_back(claims, due, ClaimReleaseReason::ClaimPassEndedEarly);
             }
             PassState::Open => {
                 let begins = Begins {
@@ -748,7 +751,7 @@ impl ClaimPass<'_> {
         match self.state(outcome) {
             PassState::Open => Some(claim),
             PassState::Closed(due) => {
-                outcome.give_back([claim], due);
+                outcome.give_back([claim], due, ClaimReleaseReason::ClaimPassEndedEarly);
                 None
             }
         }
@@ -1270,7 +1273,8 @@ impl ClaimPassOutcome {
     }
 
     /// Notes that a statement for `claims` failed with `error` after `waited`:
-    /// each is released ([`due_after_a_failure`]).
+    /// each is released ([`due_after_a_failure`]). A failure that may clear ends
+    /// the pass; another one is a refusal of these claims alone.
     fn failed(
         &mut self,
         claims: impl IntoIterator<Item = ClaimInPass>,
@@ -1278,7 +1282,12 @@ impl ClaimPassOutcome {
         waited: Duration,
     ) {
         self.note_failure(error);
-        self.give_back(claims, due_after_a_failure(waited));
+        let reason = if error.is_retryable() {
+            ClaimReleaseReason::ClaimPassEndedEarly
+        } else {
+            ClaimReleaseReason::DatabaseRefused
+        };
+        self.give_back(claims, due_after_a_failure(waited), reason);
     }
 
     /// Keeps `item`, whose begin got no reply, for the same begin again. One
@@ -1293,6 +1302,7 @@ impl ClaimPassOutcome {
             None => self.give_back(
                 [item.into_claim()],
                 ReleaseDue::After(UNHOSTED_OR_CODEC_RELEASE_DELAY),
+                ClaimReleaseReason::ClaimPassEndedEarly,
             ),
         }
     }
@@ -1322,13 +1332,19 @@ impl ClaimPassOutcome {
         self.tasks_without_seat.push(task);
     }
 
-    /// Notes `claims` to release, each due again as `due` says.
-    fn give_back(&mut self, claims: impl IntoIterator<Item = ClaimInPass>, due: ReleaseDue) {
+    /// Notes `claims` to release for `reason`, each due again as `due` says.
+    fn give_back(
+        &mut self,
+        claims: impl IntoIterator<Item = ClaimInPass>,
+        due: ReleaseDue,
+        reason: ClaimReleaseReason,
+    ) {
         self.unbegun
             .extend(claims.into_iter().map(|claim| UnbegunClaim {
                 claimed: claim.claimed,
                 hold: claim.hold,
                 due,
+                reason,
             }));
     }
 
@@ -1412,7 +1428,8 @@ impl Begins<'_> {
         match refused.len() {
             0 | 1 => {
                 let claims = refused.into_iter().map(ReadyForBegin::into_claim);
-                outcome.give_back(claims, due_after_a_failure(sent.elapsed()));
+                let due = due_after_a_failure(sent.elapsed());
+                outcome.give_back(claims, due, ClaimReleaseReason::DatabaseRefused);
             }
             _ => self.begin_each_alone(refused, outcome).await,
         }
@@ -1432,13 +1449,21 @@ impl Begins<'_> {
                 let claims = std::iter::once(item)
                     .chain(left)
                     .map(ReadyForBegin::into_claim);
-                outcome.give_back(claims, ReleaseDue::AtOnce);
+                outcome.give_back(
+                    claims,
+                    ReleaseDue::AtOnce,
+                    ClaimReleaseReason::ClaimPassEndedEarly,
+                );
                 return;
             }
             let locks = BeginLocks::of(&item.read.claimed);
             let same_lock = busy.iter().find(|(held, _)| held.share_one_with(locks));
             if let Some((_, due)) = same_lock {
-                outcome.give_back([item.into_claim()], *due);
+                outcome.give_back(
+                    [item.into_claim()],
+                    *due,
+                    ClaimReleaseReason::DatabaseRefused,
+                );
                 continue;
             }
             let sent = Instant::now();
@@ -1456,10 +1481,18 @@ impl Begins<'_> {
                 }
                 BeginFailure::Refused(Refusal::MayClear) => {
                     busy.push((locks, due));
-                    outcome.give_back([item.into_claim()], due);
+                    outcome.give_back(
+                        [item.into_claim()],
+                        due,
+                        ClaimReleaseReason::DatabaseRefused,
+                    );
                 }
                 BeginFailure::Refused(Refusal::ForGood) => {
-                    outcome.give_back([item.into_claim()], due);
+                    outcome.give_back(
+                        [item.into_claim()],
+                        due,
+                        ClaimReleaseReason::DatabaseRefused,
+                    );
                 }
             }
         }
@@ -1668,7 +1701,8 @@ fn route_begin_outcome(
         // The begin wrote nothing, and the claim stays: the attempt waits for
         // its due time in the queue, not in this worker.
         BeginAttemptOutcome::NotDue { .. } => {
-            outcome.give_back([item.into_claim()], ReleaseDue::AtOnce);
+            let claims = [item.into_claim()];
+            outcome.give_back(claims, ReleaseDue::AtOnce, ClaimReleaseReason::NotDue);
             outcome.reconciled_without_dispatch += 1;
         }
         BeginAttemptOutcome::LostClaim

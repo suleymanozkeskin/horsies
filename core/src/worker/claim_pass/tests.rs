@@ -763,11 +763,11 @@ fn begun_again(out: &ClaimPassOutcome) -> Vec<Uuid> {
         .collect()
 }
 
-/// The runs whose claim `out` gives back, and when each is due again.
-fn given_back(out: &ClaimPassOutcome) -> Vec<(Uuid, ReleaseDue)> {
+/// The runs whose claim `out` gives back, when each is due again, and why.
+fn given_back(out: &ClaimPassOutcome) -> Vec<(Uuid, ReleaseDue, ClaimReleaseReason)> {
     out.unbegun
         .iter()
-        .map(|claim| (claim.claimed.task_run_id, claim.due))
+        .map(|claim| (claim.claimed.task_run_id, claim.due, claim.reason))
         .collect()
 }
 
@@ -795,8 +795,12 @@ fn an_attempt_whose_begin_got_no_reply_is_begun_again_unless_its_input_was_erase
     assert_eq!(
         given_back(&out),
         vec![
-            (erased, due_after_a_failure(Duration::ZERO)),
-            (not_due, ReleaseDue::AtOnce),
+            (
+                erased,
+                due_after_a_failure(Duration::ZERO),
+                ClaimReleaseReason::ClaimPassEndedEarly
+            ),
+            (not_due, ReleaseDue::AtOnce, ClaimReleaseReason::NotDue),
         ]
     );
 }
