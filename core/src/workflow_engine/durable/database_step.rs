@@ -125,7 +125,7 @@ use crate::core::value_codec::{
     encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
 };
 use crate::db::{classify_transient_or_deploy, SqlStateClassification};
-use crate::db::{core_planner_settings, server_planner_settings};
+use crate::db::{core_statement_settings, server_statement_settings};
 use crate::db::{
     AbortedBy, CancelRequestOutcome, CancelTarget, CheckoutFailure, CorePool, CountedFirstRows,
     CountedRows, DiscardReason, IsolationLevel, LateCancel, NotSentCause, ParameterType, PoolRole,
@@ -230,13 +230,13 @@ static INSERT_DB_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
 
 const SAVEPOINT_NAME: &str = "horsies_db_step_body";
 
-/// The last script before the body: the planner settings of the server, because
-/// the SQL of the body is the user's, and then the savepoint. The settings stand
+/// The last script before the body: the planner settings and the search path of the server,
+/// because the SQL of the body is the user's, and then the savepoint. The settings stand
 /// before the savepoint, so a rollback to it keeps them.
 static OPEN_BODY_SCOPE_SCRIPT: SqlScript = SqlScript::new(
     "durable_db_step_open_body_scope",
     concat!(
-        server_planner_settings!(),
+        server_statement_settings!(),
         "; SAVEPOINT horsies_db_step_body"
     ),
 );
@@ -260,7 +260,7 @@ static RESTORE_ENGINE_SESSION_SCRIPT: SqlScript = SqlScript::new(
     "durable_db_step_restore_engine_session",
     concat!(
         "RESET ROLE; SET LOCAL statement_timeout = '30000ms'; SET LOCAL lock_timeout = '10000ms'; ",
-        core_planner_settings!("SET LOCAL")
+        core_statement_settings!("SET LOCAL")
     ),
 );
 
