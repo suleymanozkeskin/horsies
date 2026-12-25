@@ -15,7 +15,7 @@ import { buildGraphBlueprintJson, buildGraphForCheck, GraphBuildMistake } from "
 import { scanBody } from "../check/body_scan.ts";
 import type { AskedPatch, ParseProgram } from "../check/body_scan.ts";
 import { unreadStopRequestProblems } from "../check/stop_request.ts";
-import { problemsOfScan, toHostProblemDtos } from "../check/host_problems.ts";
+import { positionInBody, problemsOfScan, toHostProblemDtos } from "../check/host_problems.ts";
 import type { ReadSource } from "../check/declared_names.ts";
 import {
   dedupe,
@@ -953,6 +953,16 @@ export function serializeDefinitions(
         const subject = { kind: "WORKFLOW_VERSION", name: durDef.name, version: durDef.version } as const;
 
         hostProblemsDto.push(...toHostProblemDtos(problems.map((detail) => ({ code: "PATCH_NOT_DECLARED", subject, detail, site: impl._site }))));
+        hostProblemsDto.push(
+          ...toHostProblemDtos(
+            bodyScan.facts.unnamedWaits.map((position) => ({
+              code: "WAIT_MEMBER_NAME_NOT_LITERAL",
+              subject,
+              detail: `the members of ctx.waitFirst are not an object literal with fixed names, at ${positionInBody(position)}`,
+              site: impl._site,
+            })),
+          ),
+        );
       }
 
       const explicitWaits = durDef._otherTargets.map((target) => serializeWaitTarget(target));
