@@ -5,7 +5,7 @@
 //! 1. the run has a row;
 //! 2. the run is a run of the definition and the form that the ref names, else
 //!    `RUN_OF_ANOTHER_DEFINITION`;
-//! 3. its definition is in the version's `waits_on`, else the run of the wait is
+//! 3. its definition is in the version's `other_targets`, else the run of the wait is
 //!    quarantined;
 //! 4. the definition registers the published value, else
 //!    `PUBLISHED_VALUE_NOT_DECLARED`;
@@ -75,7 +75,7 @@ enum Checked<T> {
 /// The stored form of the member that asks for `watched` after `after`.
 ///
 /// Errors: the quarantine of a run whose definition is not in the version's
-/// `waits_on`; a failed statement.
+/// `other_targets`; a failed statement.
 pub(super) async fn resolve_observe_member(
     tx: &mut Transaction<'_>,
     of: WaitingStep<'_>,
@@ -279,7 +279,7 @@ async fn watched_task_run(
     Ok(Checked::Go(WatchedFact::TaskRun { run, fact }))
 }
 
-/// Checks `definition` against the version's `waits_on`, when the bulk read did
+/// Checks `definition` against the version's `other_targets`, when the bulk read did
 /// not find it there.
 async fn require_member_observed(
     tx: &mut Transaction<'_>,

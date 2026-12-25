@@ -343,7 +343,7 @@ export function program(mode: Mode): Program {
     execution,
     deadline: WORKFLOW_DEADLINE,
     signals: [PaymentConfirmed],
-    waitsOn: [openStep],
+    otherTargets: [openStep],
     retention: RETENTION,
   });
 

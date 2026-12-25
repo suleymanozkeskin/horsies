@@ -81,7 +81,7 @@ describe("check flags a task that a definition names and the definitions do not 
   });
 
   it("a durable function that declares a wait on a task that is not listed", () => {
-    const durable = defineDurableFunction({ name: "ref_durable_declared", ...WORKFLOW_OPTIONS, waitsOn: [UNLISTED] });
+    const durable = defineDurableFunction({ name: "ref_durable_declared", ...WORKFLOW_OPTIONS, otherTargets: [UNLISTED] });
 
     const result = check(
       Definitions({
