@@ -402,3 +402,54 @@ async fn the_expiry_pass_of_wake_up_claims_locks_its_permit_stripes_in_ascending
     h.teardown().await;
     assert!(passed.is_ok() && returned.is_ok(), "{report}");
 }
+
+/// As the test of the give-back, with the lease expiry statement of a second
+/// worker in its place: the claim lease of the worker ended with no beat. The
+/// end of the step and the expiry statement are two writers of the engine. The
+/// expiry statement has no lock bound of its own, so only PostgreSQL can break
+/// a wait between them. Each must end with no help.
+#[tokio::test]
+async fn the_end_of_a_step_and_the_expiry_of_its_runs_wake_up_claim_do_not_wait_for_each_other() {
+    use crate::broker::expiry_and_orphans::{run_lease_expiry_pass, PassBatchSize};
+
+    let mut h = GraphTestHarness::new(HarnessConfig::default().with_cluster_cap(8, 1)).await;
+    h.install_test_clock().await;
+    h.register_builder(GRAPH, 1, |_| Ok(two_steps_side_by_side()));
+    let run = h.start_graph(GRAPH, 1, b"{}").await;
+    let _built = h.pump_one_wake_up(None).await.expect("the build wake-up");
+    let first = h.claim_and_begin_one_task().await.expect("the first step");
+    let second = h.claim_and_begin_one_task().await.expect("the second step");
+    let done = TaskHandlerOutcome::ok_json(&json!({}));
+    h.finish_running_attempt(&first, done.clone(), None).await;
+    let claimed = claim_one_wake_up(&h).await;
+    assert_eq!(claimed.workflow_run_id, run);
+    // Past the claim lease of the tests (60 s), with no beat of the worker.
+    h.advance_clock(61).await;
+
+    let watcher = h.db.connect().await;
+    let blocker = h.db.connect().await;
+    hold_the_outcome_row_of(&h, &blocker, run, second.claimed.task_run_id).await;
+    let step_end = h.finish_running_attempt(&second, done, None);
+    let expiry = async {
+        wait_for_a_lock_wait_in(&watcher, "horsies_end_task_run_batch").await;
+        let batch = PassBatchSize::from_constant(64);
+        let pass = run_lease_expiry_pass(&h.pool, StatementLog::Off, batch);
+        let release = async {
+            wait_for_a_lock_wait_in(&watcher, "horsies_wake_up_claim_expiry_pass").await;
+            blocker
+                .batch_execute("ROLLBACK")
+                .await
+                .expect("the blocker lets go");
+        };
+        tokio::join!(pass, release).0
+    };
+    let ((), expired) = tokio::join!(step_end, expiry);
+
+    let entry = entry_of(&watcher, run).await;
+    let report = format!(
+        "the lease expiry statement: {expired:?}; entry (state, worker, generation) of the run: \
+         {entry:?}"
+    );
+    h.teardown().await;
+    assert!(expired.is_ok(), "{report}");
+}
