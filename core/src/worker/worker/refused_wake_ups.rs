@@ -123,8 +123,10 @@ impl WorkerCoordinator {
         true
     }
 
-    /// Gives the claim of `refused` back with nothing counted, due again after `delay`. A
-    /// claim that is not given back stays claimed until its claim lease ends.
+    /// Gives the claim of `refused` back with nothing counted, due again after `delay`. When
+    /// that fails, the entry can stay claimed, and the claim lease does not end it while this
+    /// worker gives beats. So the next claim step reconciles the claims of the worker, which
+    /// releases it.
     async fn give_back_refused(&self, refused: &RefusedWakeUp, delay: Duration) {
         let (run, generation) = (
             refused.claimed.workflow_run_id,
@@ -134,12 +136,13 @@ impl WorkerCoordinator {
         if let Err(error) =
             give_back_unbegun_wake_up(pool, log, run, worker_id, generation, delay).await
         {
+            self.note_wake_up_claim_reconcile_needed();
             tracing::warn!(
                 workflow_run_id = %run,
                 wake_up_generation = generation,
                 %error,
                 "the claim of the refused wake-up of workflow run {run} was not given back \
-                 ({error}); it waits for the end of the claim lease"
+                 ({error}); the next claim step reconciles it"
             );
         }
     }
