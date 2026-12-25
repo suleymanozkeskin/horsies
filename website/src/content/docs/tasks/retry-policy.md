@@ -247,6 +247,9 @@ no_retry: ended on the first error | attempts: 1
 | a class that extends `horsies.Error` | The declared error that the body returns with `Err(...)`. The task must declare the class in its result type. |
 | `BuiltInCode.UNHANDLED_EXCEPTION`, `BuiltInCode.TASK_TIMEOUT`, ... | An attempt that ends with that horsies code. |
 | `*PROCESS_LOSS_CODES` | An attempt that was lost with its process: the six `ATTEMPT_LOST_*` codes, `NEIGHBOUR_BLOCKED_LOOP` and `NEIGHBOUR_STUCK`. The attempt itself did not cause these. |
+| `*TIMEOUT_CODES` | An attempt that ran longer than its `timeout`: `TASK_TIMEOUT` and `TASK_STUCK`. |
+
+A body that does not stop after its timeout ends with `TASK_STUCK`, not with `TASK_TIMEOUT`. So a policy with `on=(BuiltInCode.TASK_TIMEOUT,)` alone does not retry it. Write `on=(*TIMEOUT_CODES,)` to retry after every timeout.
 
 A retry after a code of a dead or stuck child process runs in an isolated child process: `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`, `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED`, `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, `TASK_BLOCKED_EVENT_LOOP` and `TASK_STUCK`. A worker with an `isolated=` group must serve the queue of the task, or the retry waits. See [Where the Next Attempt Runs](/horsies/workers/execution-modes/#where-the-next-attempt-runs).
 

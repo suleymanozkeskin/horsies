@@ -36,6 +36,7 @@ export {
   Schedule,
   ScheduleSet,
   SchedulePattern,
+  TIMEOUT_CODES,
   TaskRunId,
   TaskRunRef,
   TestRuntime,

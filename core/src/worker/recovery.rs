@@ -2250,7 +2250,8 @@ mod dead_worker_releaser_tests {
                     crate::db::Reserve::KeepFree(crate::db::WORKER_RESERVED_CONNECTIONS),
                 )
                 .expect("sizing"),
-                checkout_wait: Duration::from_millis(250),
+                // It also bounds the opening of a connection, on a loaded machine too.
+                checkout_wait: Duration::from_secs(5),
                 idle_ping: crate::db::IdlePing::Off,
                 max_age: crate::db::ConnectionAge::Unlimited,
                 protocol: crate::db::StatementProtocol::PreparedPerConnection,
