@@ -590,7 +590,7 @@ async function observeTask(
   app: any,
   handle: RunHandle,
   defects: ReadDefects,
-  firstBegins: Map<string, Date>,
+  firstBegins: Map<string, Instant>,
 ): Promise<JsonObject | EngineFailure> {
   const ref = handle.taskRef;
   const ended = await readOrDefect(defects, "app.wait", handle.path, () => app.wait(ref, { maxWait: NO_WAIT }));
@@ -796,7 +796,7 @@ export async function observe(
   const runs: Record<string, JsonObject> = {};
   const works: Record<string, JsonObject> = {};
   const defects: ReadDefects = [];
-  const firstBegins = new Map<string, Date>();
+  const firstBegins = new Map<string, Instant>();
   const paths = [...indexed.keys()].sort();
 
   for (const path of paths) {
