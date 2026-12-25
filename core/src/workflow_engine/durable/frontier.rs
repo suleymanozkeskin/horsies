@@ -420,34 +420,12 @@ static CALL_RUN_LIMIT_ARRIVE_LOCKED: TypedStatement = TypedStatement::new(
     ],
 );
 
-/// The name of the insert of the task run of one queued step.
-const INSERT_STEP_TASK_RUN_WITH_FEED: &str = "durable_frontier_insert_step_task_run_with_feed";
-
-/// The parameters of [`insert_step_task_run_with_feed_sql`].
-const INSERT_STEP_TASK_RUN_WITH_FEED_TYPES: [ParameterType; 16] = [
-    ParameterType::Uuid,        // $1 id
-    ParameterType::Uuid,        // $2 workflow_run_id
-    ParameterType::Uuid,        // $3 limit_key_digest
-    ParameterType::Timestamptz, // $4 sent_at
-    ParameterType::Timestamptz, // $5 due_at
-    ParameterType::Int4,        // $6 task_name_id
-    ParameterType::Int4,        // $7 route_id
-    ParameterType::Int4,        // $8 options_id
-    ParameterType::Int4,        // $9 step_seq
-    ParameterType::Int4,        // $10 run_limit_id
-    ParameterType::Int2,        // $11 priority
-    ParameterType::Int2,        // $12 max_attempts
-    ParameterType::Int2,        // $13 retention_class_id
-    ParameterType::Bytea,       // $14 input
-    ParameterType::Timestamptz, // $15 deadline
-    ParameterType::Int2,        // $16 deadline_scope
-];
-
 /// The task run of one queued step with its feed event. The trace of the task
-/// run is the trace of the run, read from its row in `run_leaf`. Pure.
-fn insert_step_task_run_with_feed_sql(run_leaf: &str) -> String {
-    format!(
-        "WITH ins AS ( \
+/// run is the trace of the run: `$17`, which the wake-up of the call holds. The
+/// statement reads no row of the run.
+static INSERT_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
+    "durable_frontier_insert_step_task_run_with_feed",
+    "WITH ins AS ( \
          INSERT INTO horsies.horsies_task_runs ( \
              id, workflow_run_id, sent_by_workflow_run_id, limit_key_digest, request_digest, \
              key_digest, rerun_of_task_run_id, rerun_root_task_run_id, fire_command_id, trace_id, \
@@ -458,12 +436,12 @@ fn insert_step_task_run_with_feed_sql(run_leaf: &str) -> String {
              trace_carrier, key_text \
          ) VALUES ( \
              $1, $2, NULL, $3, NULL, \
-             NULL, NULL, NULL, NULL, (SELECT r.run_trace_id FROM horsies.{run_leaf} r WHERE r.id = $2 AND r.retention_class_id = $13), \
+             NULL, NULL, NULL, NULL, $17, \
              $4, $5, $15, $6, $7, \
              $8, $9, NULL, $10, NULL, \
              NULL, $11, $12, $13, 4::smallint, \
              NULL, NULL, $16, 1::smallint, $14, \
-             horsies.horsies_span_carrier((SELECT r.run_trace_id FROM horsies.{run_leaf} r WHERE r.id = $2 AND r.retention_class_id = $13), horsies.horsies_step_span_id($2, $9)), \
+             horsies.horsies_span_carrier($17, horsies.horsies_step_span_id($2, $9)), \
              NULL \
          ) \
          ON CONFLICT (id, retention_class_id) DO NOTHING \
@@ -485,9 +463,27 @@ fn insert_step_task_run_with_feed_sql(run_leaf: &str) -> String {
              int4send(ins.step_seq), \
              NULL::text \
          ) \
-     FROM ins"
-    )
-}
+     FROM ins",
+    &[
+        ParameterType::Uuid,        // $1 id
+        ParameterType::Uuid,        // $2 workflow_run_id
+        ParameterType::Uuid,        // $3 limit_key_digest
+        ParameterType::Timestamptz, // $4 sent_at
+        ParameterType::Timestamptz, // $5 due_at
+        ParameterType::Int4,        // $6 task_name_id
+        ParameterType::Int4,        // $7 route_id
+        ParameterType::Int4,        // $8 options_id
+        ParameterType::Int4,        // $9 step_seq
+        ParameterType::Int4,        // $10 run_limit_id
+        ParameterType::Int2,        // $11 priority
+        ParameterType::Int2,        // $12 max_attempts
+        ParameterType::Int2,        // $13 retention_class_id
+        ParameterType::Bytea,       // $14 input
+        ParameterType::Timestamptz, // $15 deadline
+        ParameterType::Int2,        // $16 deadline_scope
+        ParameterType::Uuid,        // $17 the trace of the run
+    ],
+);
 
 static INSERT_STEP_ATTEMPT_QUEUE: TypedStatement = TypedStatement::new(
     "durable_frontier_insert_step_attempt_queue",
@@ -524,39 +520,12 @@ static INSERT_STEP_ATTEMPT_QUEUE: TypedStatement = TypedStatement::new(
     ],
 );
 
-/// The name of the insert of a child run.
-const INSERT_CHILD_WORKFLOW_RUN_WITH_FEED: &str =
-    "durable_frontier_insert_child_workflow_run_with_feed";
-
-/// The parameters of [`insert_child_workflow_run_with_feed_sql`].
-const INSERT_CHILD_WORKFLOW_RUN_WITH_FEED_TYPES: [ParameterType; 19] = [
-    ParameterType::Uuid,        // $1 id
-    ParameterType::Uuid,        // $2 root_workflow_run_id
-    ParameterType::Uuid,        // $3 parent_workflow_run_id
-    ParameterType::Uuid,        // $4 request_digest
-    ParameterType::Uuid,        // $5 limit_key_digest
-    ParameterType::Timestamptz, // $6 started_at
-    ParameterType::Timestamptz, // $7 due_at
-    ParameterType::Int4,        // $8 workflow_version_id
-    ParameterType::Int4,        // $9 parent_step_seq
-    ParameterType::Int4,        // $10 segment
-    ParameterType::Int4,        // $11 segment_first_seq
-    ParameterType::Int4,        // $12 run_limit_id
-    ParameterType::Int2,        // $13 form
-    ParameterType::Int2,        // $14 depth
-    ParameterType::Int2,        // $15 build_stage
-    ParameterType::Int2,        // $16 retention_class_id
-    ParameterType::Bytea,       // $17 input
-    ParameterType::Timestamptz, // $18 deadline (the version's run deadline)
-    ParameterType::Int2,        // $19 start_priority
-];
-
 /// A child run with its feed event. The trace of the child is the trace of its
-/// parent run, read from the row of the parent in `parent_run_leaf`. The child
-/// itself goes into the leaf of its own id. Pure.
-fn insert_child_workflow_run_with_feed_sql(parent_run_leaf: &str) -> String {
-    format!(
-        "WITH ins AS ( \
+/// parent run: `$20`, which the wake-up of the call holds. The statement reads
+/// no row of the parent run.
+static INSERT_CHILD_WORKFLOW_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
+    "durable_frontier_insert_child_workflow_run_with_feed",
+    "WITH ins AS ( \
          INSERT INTO horsies.horsies_workflow_runs ( \
              id, root_workflow_run_id, parent_workflow_run_id, request_digest, key_digest, \
              limit_key_digest, rerun_of_workflow_run_id, rerun_root_workflow_run_id, \
@@ -576,8 +545,8 @@ fn insert_child_workflow_run_with_feed_sql(parent_run_leaf: &str) -> String {
          ) VALUES ( \
              $1, $2, $3, $4, NULL, \
              $5, NULL, NULL, \
-             NULL, NULL, NULL, (SELECT r.run_trace_id FROM horsies.{parent_run_leaf} r WHERE r.id = $3 AND r.retention_class_id = $16), \
-             (SELECT r.run_trace_id FROM horsies.{parent_run_leaf} r WHERE r.id = $3 AND r.retention_class_id = $16), horsies.horsies_mint_span_id(), \
+             NULL, NULL, NULL, $20, \
+             $20, horsies.horsies_mint_span_id(), \
              $6, $7, NULL, NULL, $18, NULL, \
              NULL, NULL, NULL, NULL, \
              NULL, NULL, $8, NULL, \
@@ -587,7 +556,7 @@ fn insert_child_workflow_run_with_feed_sql(parent_run_leaf: &str) -> String {
              1::smallint, NULL, NULL, NULL, $13, $14, \
              1::smallint, 0::smallint, 0::smallint, 1::smallint, \
              $15, 3::smallint, NULL, NULL, NULL, NULL, \
-             $16, $17, NULL, NULL, NULL, horsies.horsies_span_carrier((SELECT r.run_trace_id FROM horsies.{parent_run_leaf} r WHERE r.id = $3 AND r.retention_class_id = $16), horsies.horsies_step_span_id($3, $9)), 1, $19 \
+             $16, $17, NULL, NULL, NULL, horsies.horsies_span_carrier($20, horsies.horsies_step_span_id($3, $9)), 1, $19 \
          ) \
          ON CONFLICT (id, retention_class_id) DO NOTHING \
          RETURNING id, parent_workflow_run_id, origin, form, workflow_version_id, started_at, parent_step_seq \
@@ -608,9 +577,30 @@ fn insert_child_workflow_run_with_feed_sql(parent_run_leaf: &str) -> String {
              int4send(ins.parent_step_seq), \
              NULL::text \
          ) \
-     FROM ins"
-    )
-}
+     FROM ins",
+    &[
+        ParameterType::Uuid,        // $1 id
+        ParameterType::Uuid,        // $2 root_workflow_run_id
+        ParameterType::Uuid,        // $3 parent_workflow_run_id
+        ParameterType::Uuid,        // $4 request_digest
+        ParameterType::Uuid,        // $5 limit_key_digest
+        ParameterType::Timestamptz, // $6 started_at
+        ParameterType::Timestamptz, // $7 due_at
+        ParameterType::Int4,        // $8 workflow_version_id
+        ParameterType::Int4,        // $9 parent_step_seq
+        ParameterType::Int4,        // $10 segment
+        ParameterType::Int4,        // $11 segment_first_seq
+        ParameterType::Int4,        // $12 run_limit_id
+        ParameterType::Int2,        // $13 form
+        ParameterType::Int2,        // $14 depth
+        ParameterType::Int2,        // $15 build_stage
+        ParameterType::Int2,        // $16 retention_class_id
+        ParameterType::Bytea,       // $17 input
+        ParameterType::Timestamptz, // $18 deadline (the version's run deadline)
+        ParameterType::Int2,        // $19 start_priority
+        ParameterType::Uuid,        // $20 the trace of the parent run
+    ],
+);
 
 static INSERT_CHILD_WAKE_UP_QUEUE: TypedStatement = TypedStatement::new(
     "durable_frontier_insert_child_wake_up_queue",
@@ -1326,6 +1316,13 @@ impl ContextWakeUp {
     pub(super) fn claimed_generation(&self, what: &str) -> i64 {
         self.claimed_facts(what).begun.claim_generation
     }
+
+    /// The trace of the run, for a row that a write of the wake-up adds to that
+    /// trace. The begin of the wake-up read it, and no statement changes the
+    /// trace of a run after its start. Panics for a dry replay.
+    pub(super) fn claimed_run_trace_id(&self, what: &str) -> Uuid {
+        self.claimed_facts(what).begun.run_trace_id
+    }
 }
 
 /// Live deterministic execution context passed to a durable function body
@@ -1810,31 +1807,29 @@ impl DurableContext {
             )
             .await?;
 
-            let ins_run_sql = insert_step_task_run_with_feed_sql(&self.leaves.run_leaf);
-            execute_leaf_in(
+            let _ = execute_in(
                 &mut tx,
                 self.log,
-                INSERT_STEP_TASK_RUN_WITH_FEED,
-                &ins_run_sql,
-                &INSERT_STEP_TASK_RUN_WITH_FEED_TYPES,
-                &[
-                    &task_run_id,
-                    &self.wake_up.workflow_run_id(),
-                    &limit_key_digest,
-                    &db_now,
-                    &run_due_at,
-                    &task_name_id,
-                    &route_id,
-                    &options_id,
-                    &step_seq,
-                    &run_limit_id,
-                    &priority,
-                    &max_attempts,
-                    &self.wake_up.retention_class_id(),
-                    &encoded_input,
-                    &step_deadline,
-                    &deadline_scope,
-                ],
+                &INSERT_STEP_TASK_RUN_WITH_FEED
+                    .bind()
+                    .value(&task_run_id)
+                    .value(&self.wake_up.workflow_run_id())
+                    .value(&limit_key_digest)
+                    .value(&db_now)
+                    .value(&run_due_at)
+                    .value(&task_name_id)
+                    .value(&route_id)
+                    .value(&options_id)
+                    .value(&step_seq)
+                    .value(&run_limit_id)
+                    .value(&priority)
+                    .value(&max_attempts)
+                    .value(&self.wake_up.retention_class_id())
+                    .value(&encoded_input)
+                    .value(&step_deadline)
+                    .value(&deadline_scope)
+                    .value(&self.wake_up.claimed_run_trace_id("start a queued step"))
+                    .finish(),
                 deadline,
             )
             .await?;
@@ -2516,34 +2511,32 @@ impl DurableContext {
             );
             let entry_due_at = first_wake_up_due(due_at, resolved_deadline);
 
-            let ins_child_sql = insert_child_workflow_run_with_feed_sql(&self.leaves.run_leaf);
-            execute_leaf_in(
+            let _ = execute_in(
                 &mut tx,
                 self.log,
-                INSERT_CHILD_WORKFLOW_RUN_WITH_FEED,
-                &ins_child_sql,
-                &INSERT_CHILD_WORKFLOW_RUN_WITH_FEED_TYPES,
-                &[
-                    &child_run_id,
-                    &self.root_workflow_run_id,
-                    &self.wake_up.workflow_run_id(),
-                    &req_digest,
-                    &limit_key_digest,
-                    &db_now,
-                    &run_due_at,
-                    &child_version_id,
-                    &step_seq,
-                    &child_seg,
-                    &child_first_seq,
-                    &run_limit_id,
-                    &child_form,
-                    &child_depth,
-                    &child_build_stage,
-                    &self.wake_up.retention_class_id(),
-                    &encoded_input,
-                    &resolved_deadline,
-                    &req.priority_override,
-                ],
+                &INSERT_CHILD_WORKFLOW_RUN_WITH_FEED
+                    .bind()
+                    .value(&child_run_id)
+                    .value(&self.root_workflow_run_id)
+                    .value(&self.wake_up.workflow_run_id())
+                    .value(&req_digest)
+                    .value(&limit_key_digest)
+                    .value(&db_now)
+                    .value(&run_due_at)
+                    .value(&child_version_id)
+                    .value(&step_seq)
+                    .value(&child_seg)
+                    .value(&child_first_seq)
+                    .value(&run_limit_id)
+                    .value(&child_form)
+                    .value(&child_depth)
+                    .value(&child_build_stage)
+                    .value(&self.wake_up.retention_class_id())
+                    .value(&encoded_input)
+                    .value(&resolved_deadline)
+                    .value(&req.priority_override)
+                    .value(&self.wake_up.claimed_run_trace_id("start a child run"))
+                    .finish(),
                 deadline,
             )
             .await?;
