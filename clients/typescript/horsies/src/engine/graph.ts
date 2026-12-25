@@ -705,6 +705,7 @@ function buildGraph<I, O>({ body, input, origin, rootOrigin, siteOfNode }: {
         readonly deadline?: Deadline | undefined;
         readonly publishAs?: PublishedValue<NoInfer<TO>> | undefined;
         readonly endHooks?: readonly EndHook<StepEndHookInput<NoInfer<TI>, NoInfer<TO>, NoInfer<TE>>>[] | undefined;
+        readonly among?: readonly TaskDefinition<TI, TO, TE>[] | undefined;
       },
     ): WorkNode<TO, TE> {
       const stepSeq = nextStepSeq++;
@@ -729,6 +730,7 @@ function buildGraph<I, O>({ body, input, origin, rootOrigin, siteOfNode }: {
             run_limit_key_field: runLimitKeyField,
             limit_key_json: limitKeyJsonText,
             deadline: encodeTaskDeadline(options?.deadline),
+            among: options?.among?.map((definition) => definition.name) ?? null,
           },
         },
       });
@@ -756,6 +758,7 @@ function buildGraph<I, O>({ body, input, origin, rootOrigin, siteOfNode }: {
         readonly waitsFor?: Node | Join | undefined;
         readonly deadline?: Duration | undefined;
         readonly endHooks?: readonly EndHook<unknown>[] | undefined;
+        readonly among?: readonly WorkflowDefinition<CI, CO, CE>[] | undefined;
       },
     ): WorkNode<CO, CE | EndJoinNotMet> {
       const stepSeq = nextStepSeq++;
@@ -781,6 +784,7 @@ function buildGraph<I, O>({ body, input, origin, rootOrigin, siteOfNode }: {
             run_limit_key_field: runLimitKeyField,
             limit_key_json: limitKeyJsonText,
             deadline: encodeChildDeadline(options?.deadline),
+            among: options?.among?.map((definition) => definition.name) ?? null,
           },
         },
       });

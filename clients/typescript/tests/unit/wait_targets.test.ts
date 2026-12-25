@@ -19,17 +19,16 @@ import {
   Retry,
 } from "../../horsies/src/index.ts";
 import type { NodeMethod, TargetMethod } from "../../horsies/src/check/body_rules.ts";
-import type { CallTarget, ContextTargetCall } from "../../horsies/src/check/body_scan.ts";
+import type { CallTarget, CallAmong, ContextTargetCall } from "../../horsies/src/check/body_scan.ts";
 import { parseWithAcorn } from "../../horsies/src/check/acorn_parser.ts";
 import { makeTaskRunIdFromUuid } from "../../horsies/src/engine/ids.ts";
 import { serializeDefinitions } from "../../horsies/src/engine/serialize.ts";
 import {
   durableStepTargets,
   identifierForm,
+  hiddenCalls,
   undeclaredObservedRuns,
-  unnamedTargetFindings,
-  unresolvedTargetReason,
-  unresolvedTargets,
+  unresolvedCalls,
   type SeenCallSites,
   type TargetCandidate,
   type TargetCandidates,
@@ -45,8 +44,15 @@ const CANDIDATES: TargetCandidates = {
 
 const SELF = "order_flow";
 
-function callOf(method: TargetMethod | NodeMethod, target: CallTarget): ContextTargetCall {
-  return { method, target, position: { kind: "NOT_KNOWN" } };
+function callOf(method: TargetMethod | NodeMethod, target: CallTarget, among: CallAmong = { kind: "NOT_WRITTEN" }): ContextTargetCall {
+  return { method, target, among, position: { kind: "NOT_KNOWN" } };
+}
+
+/** The texts of the targets that the scan cannot name, and of the calls that it cannot see. */
+function reasonsOf(sites: SeenCallSites): readonly string[] {
+  const hidden = hiddenCalls(sites);
+
+  return [...(hidden.kind === "NONE" ? [] : [hidden.reason]), ...unresolvedCalls(sites, CANDIDATES).map((entry) => entry.reason)];
 }
 
 function call(method: TargetMethod | NodeMethod, path: string): ContextTargetCall {
@@ -70,38 +76,38 @@ describe("the step targets of a durable function", () => {
   it("a call site whose target is named like a definition lists that definition only", () => {
     assert.deepEqual(targetsOf(scanned([call("runStep", "sendEmail")])), ["TASK:send_email"]);
     assert.deepEqual(targetsOf(scanned([call("runChild", "deps.refundFlow")])), ["WORKFLOW:refund_flow"]);
-    assert.equal(unresolvedTargetReason(scanned([call("runStep", "sendEmail")]), CANDIDATES), undefined);
+    assert.deepEqual(reasonsOf(scanned([call("runStep", "sendEmail")])), []);
   });
 
   it("an unnameable task or child call does not expand to every definition", () => {
     const stepSites = scanned([call("startStep", "taskFromElsewhere")]);
     assert.deepEqual(targetsOf(stepSites), []);
     assert.deepEqual(targetsOf(stepSites, [{ kind: "TASK", name: "send_email" }]), ["TASK:send_email"]);
-    assert.notEqual(unresolvedTargetReason(stepSites, CANDIDATES), undefined);
+    assert.equal(reasonsOf(stepSites).length, 1);
 
     const listSites = scanned([call("startSteps", "taskFromElsewhere")]);
-    assert.notEqual(unresolvedTargetReason(listSites, CANDIDATES), undefined);
+    assert.equal(reasonsOf(listSites).length, 1);
     assert.deepEqual(targetsOf(scanned([call("startSteps", "sendEmail")]), [{ kind: "TASK", name: "send_email" }]), ["TASK:send_email"]);
 
     const childSites = scanned([call("runChild", "child")]);
     assert.deepEqual(targetsOf(childSites), []);
-    assert.notEqual(unresolvedTargetReason(childSites, CANDIDATES), undefined);
+    assert.equal(reasonsOf(childSites).length, 1);
   });
 
   it("a name that the body sets lists nothing, also when it is the name of a definition", () => {
     const sites = scanned([callOf("runStep", { kind: "SET_IN_BODY", path: "sendEmail" })]);
     assert.deepEqual(targetsOf(sites), []);
-    assert.match(unresolvedTargetReason(sites, CANDIDATES) ?? "", /`sendEmail`, a name that the body sets itself/u);
+    assert.match(reasonsOf(sites)[0] ?? "", /`sendEmail`, a name that the body sets itself/u);
   });
 
   it("the reason of an unnamed target says what the call gives: an unlisted name or an expression", () => {
     assert.match(
-      unresolvedTargetReason(scanned([call("runStep", "mailer")]), CANDIDATES) ?? "",
-      /^the body calls runStep with `mailer`, and no listed task is declared under that name;/u,
+      reasonsOf(scanned([call("runStep", "mailer")]))[0] ?? "",
+      /^the body calls runStep at .* with `mailer`, and no listed task is declared under that name;/u,
     );
     assert.match(
-      unresolvedTargetReason(scanned([callOf("runChild", { kind: "EXPRESSION" })]), CANDIDATES) ?? "",
-      /^the body calls runChild with an expression that names no workflow;/u,
+      reasonsOf(scanned([callOf("runChild", { kind: "EXPRESSION" })]))[0] ?? "",
+      /^the body calls runChild at .* with an expression that names no workflow;/u,
     );
   });
 
@@ -113,38 +119,60 @@ describe("the step targets of a durable function", () => {
     const passedOn = scanned([call("runChild", "orderFlow")], "PASSED_ON");
     assert.deepEqual(targetsOf(passedOn), ["WORKFLOW:order_flow"]);
     assert.deepEqual(targetsOf(passedOn, [{ kind: "TASK", name: "charge_card" }]), ["TASK:charge_card", "WORKFLOW:order_flow"]);
-    assert.notEqual(unresolvedTargetReason(passedOn, CANDIDATES), undefined);
+    assert.equal(reasonsOf(passedOn).length, 1);
 
     assert.deepEqual(targetsOf({ kind: "NOT_SCANNED" }), []);
     assert.deepEqual(targetsOf({ kind: "NOT_SCANNED" }, [{ kind: "TASK", name: "send_email" }]), ["TASK:send_email"]);
-    assert.notEqual(unresolvedTargetReason({ kind: "NOT_SCANNED" }, CANDIDATES), undefined);
+    assert.equal(reasonsOf({ kind: "NOT_SCANNED" }).length, 1);
   });
 
   it("a node call names its target as a step or child call does", () => {
     const sites = scanned([call("task", "sendEmail"), call("child", "deps.refundFlow"), call("task", "refundFlow")]);
 
     assert.deepEqual(targetsOf(sites), ["TASK:send_email", "WORKFLOW:refund_flow"]);
-    assert.deepEqual(
-      unresolvedTargets(sites, CANDIDATES, "builder").map((entry) => entry.reason),
-      [
-        "the builder calls task with `refundFlow`, and no listed task is declared under that name; list the task in the definitions and call it by the name of its declaration, or declare the possible targets in waitsOn",
-      ],
-    );
+
+    const [reason, ...others] = unresolvedCalls(sites, CANDIDATES, "builder").map((entry) => entry.reason);
+
+    assert.deepEqual(others, []);
+    assert.match(reason ?? "", /^the builder calls task at .* with `refundFlow`, and no listed task is declared under that name;/u);
   });
 
-  it("beside a waitsOn there is one finding for each call that names no listed definition, and one for a context passed on", () => {
+  it("a context passed on hides calls, and it hides no call that the scan sees", () => {
     const picked = callOf("startStep", { kind: "SET_IN_BODY", path: "picked" });
-    const texts = unnamedTargetFindings(scanned([call("runStep", "sendEmail"), picked, call("runChild", "other")], "PASSED_ON"), CANDIDATES, "body");
+    const texts = reasonsOf(scanned([call("runStep", "sendEmail"), picked, call("runChild", "other")], "PASSED_ON"));
 
     assert.equal(texts.length, 3);
-    assert.match(texts[0] ?? "", /^the body gives its context to code that the check does not read;/u);
-    assert.match(texts[1] ?? "", /^the body calls startStep\(picked\) .* the check cannot name the task;/u);
-    assert.match(texts[2] ?? "", /^the body calls runChild\(other\) .* the check cannot name the workflow;/u);
+    assert.match(texts[0] ?? "", /^the body gives its context to code that the check does not read; waitsOn must list/u);
+    assert.match(texts[1] ?? "", /^the body calls startStep at .* list each task that this call can start in its `among`/u);
+    assert.match(texts[2] ?? "", /^the body calls runChild at .* call it by the name of its declaration, or list it in waitsOn$/u);
   });
 
-  it("a body that names each target, and one that was not scanned, have no such finding", () => {
-    assert.deepEqual(unnamedTargetFindings(scanned([call("runStep", "sendEmail")]), CANDIDATES, "body"), []);
-    assert.deepEqual(unnamedTargetFindings({ kind: "NOT_SCANNED" }, CANDIDATES, "body"), []);
+  it("the definitions that a call lists in among are its targets, whatever its first argument is", () => {
+    const among: CallAmong = {
+      kind: "LISTED",
+      targets: [
+        { kind: "PATH", path: "sendEmail" },
+        { kind: "PATH", path: "deps.chargeCard" },
+      ],
+    };
+
+    const sites = scanned([callOf("runStep", { kind: "SET_IN_BODY", path: "picked" }, among)]);
+
+    assert.deepEqual(targetsOf(sites), ["TASK:send_email", "TASK:charge_card"]);
+    assert.deepEqual(reasonsOf(sites), []);
+  });
+
+  it("an among that is no written list, and one with a name that no definition has, leave the call unnamed", () => {
+    const picked: CallTarget = { kind: "SET_IN_BODY", path: "picked" };
+
+    assert.match(
+      reasonsOf(scanned([callOf("runStep", picked, { kind: "NOT_READABLE" })]))[0] ?? "",
+      /with an `among` that is no written list of names; list each task/u,
+    );
+    assert.match(
+      reasonsOf(scanned([callOf("runStep", picked, { kind: "LISTED", targets: [{ kind: "PATH", path: "mailer" }] })]))[0] ?? "",
+      /with `mailer`, and no listed task is declared under that name;/u,
+    );
   });
 
   it("a target is listed once", () => {
@@ -316,10 +344,10 @@ describe("WAIT_TARGETS_NOT_DECLARED in check", () => {
     assert.match(checked.error.problems[0]?.detail ?? "", /waitsOn does not list/u);
   });
 
-  it("accepts an unnameable call with waitsOn and keeps its edges stable when an unrelated task is added", () => {
+  it("accepts a call that lists its candidates in among and keeps its edges stable when an unrelated task is added", () => {
     const body = async (ctx: Parameters<Parameters<typeof implement<typeof declaredFlow>>[1]>[0], x: number) => {
       const picked = pickTask();
-      const res = await ctx.runStep(picked, x);
+      const res = await ctx.runStep(picked, x, { among: [targetTask] });
 
       return res.kind === "COMPLETED" ? ok(res.value) : ok(-1);
     };
@@ -341,12 +369,26 @@ describe("WAIT_TARGETS_NOT_DECLARED in check", () => {
       const checked = check(definitions);
 
       assert.equal(checked.kind, "OK");
-      assert.deepEqual(
-        checked.value.findings.map((finding) => [finding.code, finding.severity]),
-        [["WAIT_TARGET_NOT_NAMED", "FINDING"]],
-      );
-      assert.match(checked.value.findings[0]?.detail ?? "", /^the body calls runStep\(picked\) at line \d+, column \d+ of the body,/u);
+      assert.deepEqual(checked.value.findings, []);
     }
+
+    const withoutList = check(
+      Definitions({
+        tasks: [implement(targetTask, async (_attempt, x) => ok(x))],
+        workflows: [
+          implement(declaredFlow, async (ctx, x) => {
+            const picked = pickTask();
+            const res = await ctx.runStep(picked, x);
+
+            return res.kind === "COMPLETED" ? ok(res.value) : ok(-1);
+          }),
+        ],
+      }),
+    );
+
+    assert.ok(withoutList.kind === "ERR", "a waitsOn does not replace the list of the call");
+    assert.deepEqual(withoutList.error.problems.map((problem) => problem.code), ["WAIT_TARGETS_NOT_DECLARED"]);
+    assert.match(withoutList.error.problems[0]?.detail ?? "", /^the body calls runStep at line \d+, column \d+ of the body with `picked`/u);
 
     const edgesOf = (definitions: Definitions): readonly unknown[] | undefined => {
       // SAFETY: the bundle is the JSON object that the serializer writes.
