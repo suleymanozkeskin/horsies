@@ -334,16 +334,16 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
       node_id: "child_step",
       step_seq: 2,
       child_run: "01a280de-3852-7000-9c5d-fc8707f5100c",
-      released_at: "2026-06-15T10:06:00.000006Z",
+      parent_ended_at: "2026-06-15T10:06:00.000006Z",
     });
 
     assert.equal(released.kind, "NOT_COMPLETED");
 
     // SAFETY: the node outcome type of a plain node omits the reason of a released child step; the wire gives it.
-    const releasedReason = (released as unknown as { reason: { kind: string; releasedAt: Instant } }).reason;
+    const releasedReason = (released as unknown as { reason: { kind: string; parentEndedAt: Instant } }).reason;
 
     assert.equal(releasedReason.kind, "CHILD_STEP_KEPT_RUNNING");
-    assert.equal(releasedReason.releasedAt.toJSON(), "2026-06-15T10:06:00.000006Z");
+    assert.equal(releasedReason.parentEndedAt.toJSON(), "2026-06-15T10:06:00.000006Z");
 
     const cancelled = fromWireJsonValue(outcomeSchema, {
       kind: "CANCELLED",
@@ -558,7 +558,7 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
 
     if (releasedStepHook.end.kind === "NOT_COMPLETED" && releasedStepHook.end.reason.kind === "CHILD_STEP_KEPT_RUNNING") {
       assert.ok(releasedStepHook.end.reason.child.toText().startsWith("wr_"));
-      assert.equal(releasedStepHook.end.reason.releasedAt.toDate().toISOString(), "2026-06-15T11:00:00.000Z");
+      assert.equal(releasedStepHook.end.reason.parentEndedAt.toDate().toISOString(), "2026-06-15T11:00:00.000Z");
     } else {
       assert.fail("a released step gives NOT_COMPLETED with a CHILD_STEP_KEPT_RUNNING reason");
     }
@@ -667,7 +667,7 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
       notEnded: { kind: "not_ended", node_id: "a", step_seq: 1 },
       cancelled: { kind: "cancelled", node_id: "a", ended_at, cancel_cause: "CANCELLED_BY_OPERATOR", deadline_cause: null },
       deadlinePassed: { kind: "cancelled", node_id: "a", ended_at, cancel_cause: null, deadline_cause: "TASK_EXPIRED" },
-      released: { kind: "kept_running", node_id: "a", child_run: SAMPLE_CHILD_UUID, released_at: ended_at },
+      released: { kind: "kept_running", node_id: "a", child_run: SAMPLE_CHILD_UUID, parent_ended_at: ended_at },
     };
 
     for (const [end, form] of Object.entries(forms)) {

@@ -114,7 +114,7 @@ async def test_cmp_06_a_returning_parent_cancels_its_cancel_children_and_release
             assert isinstance(outcome, horsies.NotCompleted) and isinstance(outcome.reason, horsies.ChildStepKeptRunning), outcome
             assert outcome.reason.child == children[label].id
         released = [e for e in await feed_since(app, 'cmp06', feed_start) if isinstance(e, horsies.ChildStepKeptRunningEvent)]
-        # The parent released its two keep children, and no other run released a step.
+        # The parent left its two keep children running, and no other run has such a step.
         # guarantee: E11p
         assert sorted((e.step, e.child.to_text()) for e in released) == sorted((STEP_OF[label], children[label].id.to_text()) for label in KEPT), released
         assert {e.run for e in released} == {root.id}, released

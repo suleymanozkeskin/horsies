@@ -597,7 +597,7 @@ def test_codec_released_graph_node_outcome_carries_its_child_run_and_release_tim
             'node_id': 'child',
             'step_seq': 1,
             'child_run': str(child),
-            'released_at': '2026-01-02T03:04:05.000006Z',
+            'parent_ended_at': '2026-01-02T03:04:05.000006Z',
         },
         tp,
         error_map=extract_error_classes(_PaymentDeclined),
@@ -607,7 +607,7 @@ def test_codec_released_graph_node_outcome_carries_its_child_run_and_release_tim
     released_not = cast('NotCompleted[ChildStepKeptRunning]', released)
     assert isinstance(released_not.reason, ChildStepKeptRunning)
     assert released_not.reason.child == WorkflowRunId(child)
-    assert released_not.reason.released_at == datetime(2026, 1, 2, 3, 4, 5, 6, tzinfo=timezone.utc)
+    assert released_not.reason.parent_ended_at == datetime(2026, 1, 2, 3, 4, 5, 6, tzinfo=timezone.utc)
     with pytest.raises(horsies.HorsiesDefect):
         _dec_parsed({'kind': 'kept_running', 'node_id': 'child', 'step_seq': 1}, tp, error_map={})
 
@@ -1526,7 +1526,7 @@ def test_codec_graph_node_outcome_values_round_trip_through_the_core_wire_form()
         ('skipped', NotCompleted(NodeSkipped(node='n1', subject=subject, detail='skipped'))),
         ('cancelled', NotCompleted(Cancelled(code=CancelCause.CANCELLED_BY_OPERATOR, ended_at=ended, subject=subject, detail='op'))),
         ('deadline', NotCompleted(DeadlinePassed(code=DeadlineCause.DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE, ended_at=ended, subject=subject, detail='dl'))),
-        ('kept_running', NotCompleted(ChildStepKeptRunning(child=child_id, released_at=ended, subject=subject, detail='rel'))),
+        ('kept_running', NotCompleted(ChildStepKeptRunning(child=child_id, parent_ended_at=ended, subject=subject, detail='rel'))),
         ('system', NotCompleted(BuiltInFailure(code=BuiltInCode.UNHANDLED_EXCEPTION, ended_at=ended, subject=subject, detail='boom'))),
         ('end_join', NotCompleted(EndJoinNotMet(not_completed=('a',), total=1, ended_at=ended, subject=subject, detail='unmet'))),
         (

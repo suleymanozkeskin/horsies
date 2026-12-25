@@ -27,7 +27,7 @@ _LATE = horsies.NotCompleted(
 )
 _JOIN = horsies.NotCompleted(horsies.EndJoinNotMet(not_completed=('a',), total=1, ended_at=_AT, subject=_SUBJECT, detail='x'))
 _RELEASED = horsies.NotCompleted(
-    horsies.ChildStepKeptRunning(child=horsies.WorkflowRunId(uuid.UUID(int=1)), released_at=_AT, subject=_SUBJECT, detail='x')
+    horsies.ChildStepKeptRunning(child=horsies.WorkflowRunId(uuid.UUID(int=1)), parent_ended_at=_AT, subject=_SUBJECT, detail='x')
 )
 
 

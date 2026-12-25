@@ -1128,9 +1128,9 @@ pub async fn check_graph_end_order<W: WorkflowRef>(app: &Client, run: &W) {
             StepFacts::Open(_) => panic!("{subject} is open at the run end: {step}"),
             StepFacts::KeptRunning(released) => {
                 assert!(
-                    released.released_at <= end_at,
+                    released.parent_ended_at <= end_at,
                     "{subject} released at {}, after the run end at {end_at}",
-                    released.released_at
+                    released.parent_ended_at
                 );
             }
             StepFacts::Ended(ended) => match ended.kind {

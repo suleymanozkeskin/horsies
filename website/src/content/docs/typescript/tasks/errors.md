@@ -183,7 +183,7 @@ Every `NOT_...` outcome and `NOT_READ` carries a reason with the facts `code`, `
 | `DeadlinePassed` | from a call catalog | `NEVER` | The deadline of the run passed before it ended. |
 | `EndJoinNotMet` | `END_JOIN_NOT_MET` | `NEVER` | Graph run: every node ended and completesWhen did not hold. |
 | `NodeSkipped` | `NODE_SKIPPED` | `NEVER` | Graph node: the node never ran because its waits_for join could no longer hold. |
-| `ChildStepKeptRunning` | `CHILD_STEP_KEPT_RUNNING` | `NEVER` | Child workflow step: the parent run ended and released the child run (`"KEEP_RUNNING"`), which keeps running. |
+| `ChildStepKeptRunning` | `CHILD_STEP_KEPT_RUNNING` | `NEVER` | Child workflow step: the parent run ended and left the child run (`"KEEP_RUNNING"`), which keeps running. |
 
 ### Reading a Reason
 

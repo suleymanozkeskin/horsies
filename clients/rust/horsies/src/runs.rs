@@ -1087,7 +1087,7 @@ impl<'de> serde::Deserialize<'de> for RunEndKind {
 }
 
 /// How a workflow step ended, as its step end hook sees it: the run end kinds, or `ChildKeptRunning` (the parent run
-/// ended and released the step's child run, which keeps running).
+/// ended and left the step's child run, which keeps running).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StepEndKind {
     Completed,
@@ -1866,8 +1866,8 @@ pub struct StepSkipped {
     pub recorded_at: Timestamp,
 }
 
-/// A child workflow step that the parent run released when it ended: `child` keeps running, so the step has no end.
-/// `released_at`: when the parent released it. Its state is `StepStateCode::KeptRunning` (the variant
+/// A child workflow step that the parent run left running when it ended: `child` keeps running, so the step has no end.
+/// `parent_ended_at`: when the parent run ended. Its state is `StepStateCode::KeptRunning` (the variant
 /// `StepFacts::KeptRunning` is that state).
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -1877,7 +1877,7 @@ pub struct StepKeptRunning {
     pub kind: StepKind,
     pub child: WorkflowRunId,
     pub recorded_at: Timestamp,
-    pub released_at: Timestamp,
+    pub parent_ended_at: Timestamp,
 }
 
 code_into!(
@@ -2583,7 +2583,7 @@ pub enum WorkflowRunEvent {
         hook: u32,
         code: EndHookNotStartedCause,
     },
-    /// A parent workflow ended and released a child started with `ChildAtParentEnd::KeepRunning`.
+    /// A parent workflow ended and left a child started with `ChildAtParentEnd::KeepRunning`.
     ChildStepKeptRunning {
         run: WorkflowRunId,
         step: u32,

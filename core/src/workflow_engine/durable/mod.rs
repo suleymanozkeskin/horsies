@@ -710,7 +710,7 @@ pub enum DurableStepOutcome {
     /// The parent run ended and left the child run running.
     KeptRunning {
         child: Uuid,
-        released_at: DateTime<Utc>,
+        parent_ended_at: DateTime<Utc>,
     },
 }
 

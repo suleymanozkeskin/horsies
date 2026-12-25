@@ -168,7 +168,7 @@ fn a_step_reads_back_as_written_for_each_outcome() {
         }),
         Some(PublicStepOutcome::ChildStepKeptRunning {
             child: id(9),
-            released_at: at(7),
+            parent_ended_at: at(7),
         }),
     ];
     for outcome in outcomes {

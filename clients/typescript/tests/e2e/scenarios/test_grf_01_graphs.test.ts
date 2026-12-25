@@ -236,7 +236,7 @@ function stepView(step: H.StepFacts): unknown {
   }
 
   if (step.state === "KEPT_RUNNING") {
-    return { ...base, child: step.child.toText(), releasedAt: step.releasedAt.toDate().toISOString() };
+    return { ...base, child: step.child.toText(), parentEndedAt: step.parentEndedAt.toDate().toISOString() };
   }
 
   const run = step.run.kind === "RUN"

@@ -76,7 +76,7 @@ pub enum ResolvedEndCause {
 pub enum ResolvedStepEndCause {
     /// The step's task run or child run ended for this cause.
     WorkEnded(ResolvedEndCause),
-    /// The run ended and released its child run, which goes on running.
+    /// The run ended and left its child run, which goes on running.
     ChildKeptRunning,
 }
 

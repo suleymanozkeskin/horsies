@@ -270,7 +270,7 @@ describe("CMP-06 a returning parent cancels its cancel children and releases its
             event.kind === "CHILD_STEP_KEPT_RUNNING_EVENT" ? [event] : []
           );
 
-          // The parent released its two keep children, and no other run released a step.
+          // The parent left its two keep children running, and no other run has such a step.
           // guarantee: E11p
           assert.deepEqual(
             released.map((event) => `${String(event.step)} ${event.child.toText()}`).sort(),

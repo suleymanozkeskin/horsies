@@ -10,13 +10,13 @@ import {
 } from "../../horsies/src/engine/context.ts";
 import type { Instant } from "../../horsies/src/engine/value_kinds.ts";
 
-const RELEASED_AT_MICROS = 1_765_800_000_000_001;
+const PARENT_ENDED_AT_MICROS = 1_765_800_000_000_001;
 const CHILD_RUN = "01990000-0000-7000-8000-000000000001";
 
 describe("the facts that the core gives a durable body", () => {
   it("a released step answer decodes to a ChildStepKeptRunning with its child run and its release time", () => {
     const outcome = decodeStepOutcome(
-      { kind: "kept_running", childRun: CHILD_RUN, releasedAt: RELEASED_AT_MICROS },
+      { kind: "kept_running", childRun: CHILD_RUN, parentEndedAt: PARENT_ENDED_AT_MICROS },
       // SAFETY: a released answer returns before the output schema is read.
       null as never,
       [],
@@ -27,12 +27,12 @@ describe("the facts that the core gives a durable body", () => {
     // SAFETY: the released answer decodes to NOT_COMPLETED whose reason is the ChildStepKeptRunning record.
     const released = outcome as unknown as {
       readonly kind: string;
-      readonly reason: { readonly kind: string; readonly releasedAt: Instant };
+      readonly reason: { readonly kind: string; readonly parentEndedAt: Instant };
     };
 
     assert.equal(released.kind, "NOT_COMPLETED");
     assert.equal(released.reason.kind, "CHILD_STEP_KEPT_RUNNING");
-    assert.equal(released.reason.releasedAt.epochMicroseconds, BigInt(RELEASED_AT_MICROS));
+    assert.equal(released.reason.parentEndedAt.epochMicroseconds, BigInt(PARENT_ENDED_AT_MICROS));
   });
 
   it("a failure with a given message gives its text", () => {

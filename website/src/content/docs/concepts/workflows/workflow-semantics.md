@@ -347,7 +347,7 @@ Each task, child, wait or sleep that a run makes is a **step**. A durable functi
 | `STARTED` | The task run or the child run exists and is open. |
 | `SUCCEEDED`, `FAILED`, `CANCELLED` | The step ended. `app.steps` reads it as `StepEnded` with the end kind. |
 | `SKIPPED` | The node never ran: its join could no longer hold. |
-| `KEPT_RUNNING` | A child run that its parent released when it ended (`ChildAtParentEnd.KEEP_RUNNING`). |
+| `KEPT_RUNNING` | A child run that its parent left running when it ended (`ChildAtParentEnd.KEEP_RUNNING`). |
 
 A task run that is a step has the state `WAITS_FOR_WORKFLOW_RUN` while its workflow run is paused. A task run that is a step cannot be cancelled on its own: `app.cancel(task_run)` gives `TASK_RUN_IS_STEP_OF_WORKFLOW_RUN`. Cancel the workflow run.
 

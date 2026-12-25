@@ -886,7 +886,8 @@ impl ReplayCursor {
                 });
             }
             DurableStepState::Released => {
-                let (Some(child), Some(released_at)) = (step.child_workflow_run_id, step.ended_at)
+                let (Some(child), Some(parent_ended_at)) =
+                    (step.child_workflow_run_id, step.ended_at)
                 else {
                     return Err(ReplayMismatch::of(
                         step_seq,
@@ -899,7 +900,10 @@ impl ReplayCursor {
                     )
                     .into());
                 };
-                return Ok(DurableStepOutcome::KeptRunning { child, released_at });
+                return Ok(DurableStepOutcome::KeptRunning {
+                    child,
+                    parent_ended_at,
+                });
             }
             DurableStepState::Succeeded | DurableStepState::Failed => {}
         }
@@ -1169,7 +1173,7 @@ mod released_step_tests {
             decode(released_step(Some(child), Some(at))).expect("decodes"),
             DurableStepOutcome::KeptRunning {
                 child,
-                released_at: at
+                parent_ended_at: at
             }
         );
     }
