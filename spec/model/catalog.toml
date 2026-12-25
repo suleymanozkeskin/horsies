@@ -97,7 +97,7 @@ DeployCode = [
   { add = "DATABASE_CONNECTION_VARIABLE_REFUSED", source = "a set libpq variable that horsies does not apply (PGSSLMODE with no sslmode in the URL, PGSERVICE): the variable was read and is refused; it was refused with DATABASE_CONNECTION_SETTINGS_UNREADABLE" },
   { add = "DATABASE_PASSWORD_MISSING", source = "the server asks for a password and the connection has none (the URL, PGPASSWORD and ~/.pgpass give none): the driver stops with no SQLSTATE, and a retry meets the same configuration" },
   { add = "DATABASE_AUTHENTICATION_FAILED_IN_CLIENT", source = "the client could not complete the login exchange the server asked for (a login method that the driver does not have, a required channel binding that the server does not use, a wrong SCRAM proof of the server): no SQLSTATE, and a retry meets the same exchange" },
-  { add = "APP_PRELOAD_REFUSED", source ="Worker(child_preload=ChildPreload.APP), Python only: the preload process did not load the app that the children would share (its import failed, or it left a thread or a socket behind); in every other mode, and in the other clients, no worker gives it" },
+  { add = "APP_PRELOAD_REFUSED", source = "Worker(child_preload=ChildPreload.APP), Python only: the preload process did not load the app that the children would share (its import failed, or it left a thread or a socket behind); in every other mode, and in the other clients, no worker gives it" },
 ]
 InvalidCallCode = [
   { add = "TEXT_NOT_UTF8", source = "a key or a name text that UTF-8 cannot encode (a lone surrogate) is its own cause, and has its own code, apart from TEXT_SIZE_OUT_OF_RANGE; clients = python, typescript (a Rust String cannot hold such a text)" },

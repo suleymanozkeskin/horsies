@@ -431,7 +431,10 @@ fn driver_error_kind(error: &tokio_postgres::Error) -> DriverErrorKind {
     }
 }
 
-/// The cause of a driver error that carries no server error. Pure.
+/// The cause of a driver error that carries no server error. With no password,
+/// "invalid configuration" is the missing password: the driver gives it also for
+/// host and port lists of unequal length, and the connection plan sets one host
+/// and one port. Pure.
 fn client_side_cause(password: ConfiguredPassword, error: tokio_postgres::Error) -> ConnectFailure {
     match (driver_error_kind(&error), password) {
         (DriverErrorKind::Authentication, _) => ConnectFailure::AuthenticationFailedInClient(error),

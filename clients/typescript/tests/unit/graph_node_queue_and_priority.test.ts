@@ -67,7 +67,8 @@ test("a priority that the blueprint cannot carry is a mistake of the builder wit
 test("check answers VALUE_OUT_OF_BOUND for a priority that the blueprint cannot carry", () => {
   const graph = defineGraph({ name: "node_priority", version: 1, input: h.int(), output: h.int(), execution: "SHARED_ASYNC", deadline: Duration.minutes(5) });
 
-  for (const priority of [-1, 256, 1.5]) {
+  // 0 and 101 reach the core, which judges them; the client answers the others.
+  for (const priority of [-1, 0, 101, 256, 1.5]) {
     const body = implement(graph, {
       checkInputs: [1],
       build: (g, input) => {

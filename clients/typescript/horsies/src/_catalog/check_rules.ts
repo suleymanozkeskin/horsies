@@ -176,6 +176,12 @@ export const CHECK_RULES: readonly CheckRule[] = [
     floors: { kind: "NO_FLOOR_LIST" },
   },
   {
+    code: CheckProblemCode.CONFIG_KEY_UNKNOWN,
+    text: "The configuration of the app has a key that it does not take. The key would be ignored, so the setting that it names would have no effect.",
+    replacement: { kind: "REPLACE_WITH", text: "remove the key, or write the name of a setting that the configuration takes" },
+    floors: { kind: "NO_FLOOR_LIST" },
+  },
+  {
     code: CheckProblemCode.WAIT_TARGETS_NOT_DECLARED,
     text: "A durable body or a graph builder has an unnameable step, child or node target, an unreadable body, or passes its context or its builder on, or a durable body observes another run, without declaring the possible targets in other_targets.",
     replacement: { kind: "REPLACE_WITH", text: "name every step, child or node target directly at the call site, or declare the possible targets and the definition of every observed run in other_targets" },
