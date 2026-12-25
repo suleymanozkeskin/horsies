@@ -199,7 +199,8 @@ pub(super) struct WrittenGroup {
 }
 
 /// The statement that writes the step rows of a group into `steps_leaf`, a leaf name of
-/// the engine: a step with a rank ended at its start. Pure.
+/// the engine: a step with a rank ended at its start. `$13` is the span of the wake-up
+/// that writes them. Pure.
 fn insert_steps_sql(steps_leaf: &str) -> String {
     format!(
         "INSERT INTO horsies.{steps_leaf} ( \
@@ -211,12 +212,11 @@ fn insert_steps_sql(steps_leaf: &str) -> String {
          SELECT \
              $1, u.task_run_id, u.input_digest, \
              $3, CASE WHEN u.ended_rank IS NOT NULL THEN $3 END, $3, u.step_seq, u.ended_rank, $4, \
-             horsies.horsies_step_span_id($1, u.step_seq), w.span_id, 1::smallint, \
+             horsies.horsies_step_span_id($1, u.step_seq), $13, 1::smallint, \
              CASE WHEN u.ended_rank IS NULL THEN $6 ELSE $7 END, $2, \
              $5, u.hook_target_ids::int4[] \
          FROM unnest($8::int4[], $9::uuid[], $10::uuid[], $11::int4[], $12::text[]) \
               AS u(step_seq, task_run_id, input_digest, ended_rank, hook_target_ids) \
-         CROSS JOIN (SELECT horsies.horsies_active_wake_up_span_id($1, $2) AS span_id) AS w \
          ORDER BY u.step_seq"
     )
 }
@@ -430,6 +430,7 @@ impl DurableContext {
                 ParameterType::UuidArray,
                 ParameterType::Int4Array,
                 ParameterType::TextArray,
+                ParameterType::Int8,
             ],
             &[
                 &run.workflow_run_id,
@@ -444,6 +445,7 @@ impl DurableContext {
                 &input_digests,
                 &ranks,
                 &hooks,
+                &self.wake_up.claimed_span_id("start the steps of a group"),
             ],
             deadline,
         )
