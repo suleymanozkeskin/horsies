@@ -781,6 +781,16 @@ impl<In, T, E> TaskCall<In, T, E> {
     pub fn retention(self, retention: Retention) -> TaskCall<In, T, E> {
         unimplemented!("API design crate")
     }
+    /// The definitions that this step call can start, for a call whose definition the code picks at run time:
+    /// `ctx.run_step(picked.among([ByRoad::definition(), BySea::definition()]))`. The check reads the list at the call and
+    /// adds each definition to those that the version waits for. A pick outside the list quarantines the run with
+    /// `STEP_NOT_IN_DEFINITIONS`. A node of a graph takes the list too. A send refuses it.
+    pub fn among(
+        self,
+        definitions: impl IntoIterator<Item = DefinitionRef<TaskRunRef<In, T, E>>>,
+    ) -> TaskCall<In, T, E> {
+        unimplemented!("API design crate")
+    }
 }
 
 /// A call of one task as an inline step. It has no `deadline` and no `priority` method: an inline step runs in the
@@ -790,6 +800,18 @@ pub struct InlineStepCall<In, T, E> {
     task_name: &'static str,
     input: In,
     types: PhantomData<fn() -> (T, E)>,
+}
+
+impl<In, T, E> InlineStepCall<In, T, E> {
+    /// The definitions that this step call can run, for a call whose definition the code picks at run time. The check reads
+    /// the list at the call and adds each definition to those that the version waits for. A pick outside the list
+    /// quarantines the run with `STEP_NOT_IN_DEFINITIONS`.
+    pub fn among(
+        self,
+        definitions: impl IntoIterator<Item = DefinitionRef<TaskRunRef<In, T, E>>>,
+    ) -> InlineStepCall<In, T, E> {
+        unimplemented!("API design crate")
+    }
 }
 
 /// The spec of a task with an `async fn` body. Required: the execution word and the timeout.
@@ -916,6 +938,18 @@ pub struct DatabaseStepCall<In, T, E> {
     task_name: &'static str,
     input: In,
     types: PhantomData<fn() -> (T, E)>,
+}
+
+impl<In, T, E> DatabaseStepCall<In, T, E> {
+    /// The definitions that this step call can run, for a call whose definition the code picks at run time. The check reads
+    /// the list at the call and adds each definition to those that the version waits for. A pick outside the list
+    /// quarantines the run with `STEP_NOT_IN_DEFINITIONS`.
+    pub fn among(
+        self,
+        definitions: impl IntoIterator<Item = DefinitionRef<TaskRunRef<In, T, E>>>,
+    ) -> DatabaseStepCall<In, T, E> {
+        unimplemented!("API design crate")
+    }
 }
 
 /// The spec of a database step task. Required: `timeout`, below the wake-up time limit. Its retention follows the
@@ -1088,6 +1122,30 @@ macro_rules! workflow_call_options {
 
 workflow_call_options!(DurableFunctionCall<In, T, E>);
 workflow_call_options!(GraphCall<In, T>);
+
+impl<In, T, E> DurableFunctionCall<In, T, E> {
+    /// The definitions that this child call can start, for a call whose definition the code picks at run time. The check
+    /// reads the list at the call and adds each definition to those that the version waits for. A pick outside the list
+    /// quarantines the run with `STEP_NOT_IN_DEFINITIONS`. A node of a graph takes the list too. A start refuses it.
+    pub fn among(
+        self,
+        definitions: impl IntoIterator<Item = DefinitionRef<DurableRunRef<In, T, E>>>,
+    ) -> DurableFunctionCall<In, T, E> {
+        unimplemented!("API design crate")
+    }
+}
+
+impl<In, T> GraphCall<In, T> {
+    /// The definitions that this child call can start, for a call whose definition the code picks at run time. The check
+    /// reads the list at the call and adds each definition to those that the version waits for. A pick outside the list
+    /// quarantines the run with `STEP_NOT_IN_DEFINITIONS`. A node of a graph takes the list too. A start refuses it.
+    pub fn among(
+        self,
+        definitions: impl IntoIterator<Item = DefinitionRef<GraphRunRef<In, T>>>,
+    ) -> GraphCall<In, T> {
+        unimplemented!("API design crate")
+    }
+}
 
 /// A call that starts a workflow run: a durable-function call or a graph call. `Run` is the ref type of its run.
 pub trait StartCall: Sealed {

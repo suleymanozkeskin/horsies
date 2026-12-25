@@ -75,11 +75,20 @@ export type CallTarget =
   /** No argument, or an expression that is no path of names. */
   | { readonly kind: "EXPRESSION" };
 
+/** What the options of a call write as `among`, the definitions that the call can start. */
+export type CallAmong =
+  | { readonly kind: "NOT_WRITTEN" }
+  /** A list that the call writes out: `among: [byRoad, bySea]`. */
+  | { readonly kind: "LISTED"; readonly targets: readonly CallTarget[] }
+  /** A value that is no written list (`among: CARRIERS`), or a list with a spread. */
+  | { readonly kind: "NOT_READABLE" };
+
 /** A call of the context that names a step target by its first argument, or a call of the builder that names the target
  * of its node by its second one. */
 export interface ContextTargetCall {
   readonly method: TargetMethod | NodeMethod;
   readonly target: CallTarget;
+  readonly among: CallAmong;
   readonly position: SourcePosition;
 }
 
@@ -231,6 +240,23 @@ function targetArgument(args: readonly AstNode[], position: number, namesOfBody:
   const isKnown = !args.slice(0, position + 1).some((argument) => argument.type === "SpreadElement");
 
   return callTargetOf(isKnown ? args[position] : undefined, namesOfBody);
+}
+
+/** What the options argument writes as `among`. Pure. */
+function amongOf(options: AstNode | undefined, namesOfBody: ReadonlySet<string>): CallAmong {
+  const properties = options?.type === "ObjectExpression" ? nodesOf(field(options, "properties")) : [];
+  const written = properties.find((property) => nodesOf(field(property, "key")).some((key) => field(key, "name") === "among"));
+
+  if (written === undefined) {
+    return { kind: "NOT_WRITTEN" };
+  }
+
+  const list = nodesOf(field(written, "value"))[0];
+  const elements = list?.type === "ArrayExpression" ? nodesOf(field(list, "elements")) : [];
+
+  return elements.length === 0 || elements.some((element) => element.type === "SpreadElement")
+    ? { kind: "NOT_READABLE" }
+    : { kind: "LISTED", targets: elements.map((element) => callTargetOf(element, namesOfBody)) };
 }
 
 /** The floor lists of a kind of body. Pure. */
@@ -590,9 +616,10 @@ export function scanBody(input: BodyScanInput, parse: ParseProgram): BodyScanOut
     const method = path.slice(path.indexOf(".") + 1);
 
     if (isNodeMethod(method)) {
-      const target = targetArgument(nodesOf(field(node, "arguments")), 1, declared.names);
+      const args = nodesOf(field(node, "arguments"));
+      const target = targetArgument(args, 1, declared.names);
 
-      nodeCalls.push({ method, target, position: positionOf(node, parsed.shift) });
+      nodeCalls.push({ method, target, among: amongOf(args[3], declared.names), position: positionOf(node, parsed.shift) });
     }
   };
 
@@ -602,7 +629,12 @@ export function scanBody(input: BodyScanInput, parse: ParseProgram): BodyScanOut
     const args = nodesOf(field(node, "arguments"));
 
     if (isTargetMethod(method)) {
-      const fact: ContextTargetCall = { method, target: callTargetOf(args[0], declared.names), position: positionOf(node, parsed.shift) };
+      const fact: ContextTargetCall = {
+        method,
+        target: callTargetOf(args[0], declared.names),
+        among: amongOf(args[2], declared.names),
+        position: positionOf(node, parsed.shift),
+      };
 
       switch (TARGET_METHODS[method].form) {
         case "STEP_CALL":
