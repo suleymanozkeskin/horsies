@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
 use horsies::{
-    Client, CommandMoveVersionDeploy, Config, Database, FeedEvent, Origin, PageRequest, RunEndKind,
+    Client, VersionMoveDeploy, Config, Database, FeedEvent, Origin, PageRequest, RunEndKind,
     RunFilter, RunId, RunSummary, SendDeploy, SendOutcome, SendReason, SignalDelivery,
     SignalOutcome, StartDeploy, StartOutcome, StartReason, StepKind, VersionMoveOutcome,
     VersionMoveReason, WaitAnswer, WorkflowRunEvent, WorkflowRunId,
@@ -218,7 +218,7 @@ async fn scenario() {
         VersionMoveOutcome::NotApplied(VersionMoveReason::DeployError(error)) => {
             assert_eq!(
                 error.code,
-                CommandMoveVersionDeploy::WorkflowVersionNotRegistered
+                VersionMoveDeploy::WorkflowVersionNotRegistered
             )
         }
         other => panic!("move Q to version 3 before registration: {other:?}"),

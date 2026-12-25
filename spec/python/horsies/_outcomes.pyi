@@ -12,12 +12,12 @@ from typing import Never, final
 
 from ._app import ConfigProblem, ReplayQuarantineGroup, ReplayReport, ShortSample
 from ._codes import (
-    ChildEndCancel, ChildEndDeadline, ChildEndFailure, CommandDeploy, CommandInvalid, CommandMoveVersionDeploy,
-    CommandMoveVersionInvalid, CommandMoveVersionTransient, CommandRequestEndDeploy, CommandRequestEndInvalid,
+    ChildEndCancel, ChildEndDeadline, ChildEndFailure, CommandDeploy, CommandInvalid, VersionMoveDeploy,
+    VersionMoveInvalid, VersionMoveTransient, CommandRequestEndDeploy, CommandRequestEndInvalid,
     CommandRequestEndTransient, CommandTransient, FeedReadDeploy, FeedReadInvalid, FeedReadTransient,
     FeedRegisterDeploy, FeedRegisterInvalid, FeedRegisterTransient, FeedUnregisterDeploy, FeedUnregisterInvalid,
-    FeedUnregisterTransient, LimitSetMaxOpenDeploy, LimitSetMaxOpenInvalid, LimitSetMaxOpenTransient, LimitListDeploy,
-    LimitListInvalid, LimitListTransient, LimitReadDeploy, LimitReadInvalid, LimitReadTransient, ListRunsDeploy,
+    FeedUnregisterTransient, LimitSetMaxOpenDeploy, LimitSetMaxOpenInvalid, LimitSetMaxOpenTransient, LimitRunsReadDeploy,
+    LimitRunsReadInvalid, LimitRunsReadTransient, LimitReadDeploy, LimitReadInvalid, LimitReadTransient, ListRunsDeploy,
     ListRunsInvalid, ListRunsTransient, NodeEndCancel, NodeEndDeadline, NodeEndFailure, WorkerDrainDeploy,
     WorkerDrainInvalid, WorkerDrainTransient, OpsReadDeploy, OpsReadTransient, OpsRegisteredWorkflowDeploy,
     OpsRegisteredWorkflowInvalid, OpsRegisteredWorkflowTransient, OutboxInstallDeploy, OutboxInstallInvalid,
@@ -36,8 +36,8 @@ from ._codes import (
     TaskRerunInvalid, KeyedTaskRerunDeploy, KeyedTaskRerunInvalid, KeyedTaskRerunTransient, TaskRerunTransient,
     WorkflowRerunDeploy, WorkflowRerunInvalid, KeyedWorkflowRerunDeploy, KeyedWorkflowRerunInvalid,
     KeyedWorkflowRerunTransient, WorkflowRerunTransient, RunForKeyDeploy, RunForKeyInvalid, RunForKeyTransient,
-    ScheduleChangeDeploy, ScheduleChangeInvalid, ScheduleChangeTransient, ScheduleCommandDeploy,
-    ScheduleCommandInvalid, ScheduleCommandTransient, ScheduleCreateDeploy, ScheduleCreateInvalid,
+    ScheduleChangeDeploy, ScheduleChangeInvalid, ScheduleChangeTransient, SchedulePauseDeploy,
+    SchedulePauseInvalid, SchedulePauseTransient, ScheduleCreateDeploy, ScheduleCreateInvalid,
     ScheduleCreateTransient, ScheduleFireDeploy, ScheduleFireInvalid, ScheduleFireTransient, ScheduleFiresDeploy,
     ScheduleFiresInvalid, ScheduleFiresTransient, ScheduleReadDeploy, ScheduleReadInvalid, ScheduleReadTransient,
     BatchSendDeploy, BatchSendInvalid, KeyedBatchSendDeploy, KeyedBatchSendInvalid, KeyedBatchSendTransient,
@@ -1303,8 +1303,8 @@ type RequestEndOutcome = (
 type VersionMoveOutcome = (
     VersionMoveRecorded | NotApplied[CommandNotAllowedInState]
     | NotApplied[VersionMoveChangesRunLimit] | NotApplied[VersionMoveDropsBufferedSignal] | _CommandTarget
-    | NotApplied[InvalidCall[CommandMoveVersionInvalid]] | NotApplied[DeployError[CommandMoveVersionDeploy]]
-    | NotApplied[TransientError[CommandMoveVersionTransient]] | MaybeApplied
+    | NotApplied[InvalidCall[VersionMoveInvalid]] | NotApplied[DeployError[VersionMoveDeploy]]
+    | NotApplied[TransientError[VersionMoveTransient]] | MaybeApplied
 )
 # The no-wait app (attempt.app) adds CommandOnOwnRun and AttemptLostClaim.
 type NoWaitTaskCancelOutcome = TaskCancelOutcome | NotApplied[CommandOnOwnRun] | NotApplied[AttemptLostClaim]
@@ -1348,13 +1348,13 @@ type ScheduleChangeOutcome = (
 )
 type ScheduleRemoveOutcome = (
     Applied | AlreadyInTargetState | NotApplied[ScheduleOwnedByCode]
-    | NotApplied[ScheduleWasRemoved] | NotApplied[InvalidCall[ScheduleCommandInvalid]]
-    | NotApplied[DeployError[ScheduleCommandDeploy]] | NotApplied[TransientError[ScheduleCommandTransient]] | MaybeApplied
+    | NotApplied[ScheduleWasRemoved] | NotApplied[InvalidCall[SchedulePauseInvalid]]
+    | NotApplied[DeployError[SchedulePauseDeploy]] | NotApplied[TransientError[SchedulePauseTransient]] | MaybeApplied
 )
 type SchedulePauseOutcome = (
     Applied | AlreadyInTargetState | NotApplied[ScheduleWasRemoved]
-    | NotApplied[InvalidCall[ScheduleCommandInvalid]] | NotApplied[DeployError[ScheduleCommandDeploy]]
-    | NotApplied[TransientError[ScheduleCommandTransient]] | MaybeApplied
+    | NotApplied[InvalidCall[SchedulePauseInvalid]] | NotApplied[DeployError[SchedulePauseDeploy]]
+    | NotApplied[TransientError[SchedulePauseTransient]] | MaybeApplied
 )
 """`schedules.pause` and `schedules.resume`."""
 type ScheduleFireOutcome = (
@@ -1388,8 +1388,8 @@ type LimitReadOutcome = (
     | NotRead[TransientError[LimitReadTransient]]
 )
 type LimitRunsReadOutcome = (
-    Found[RunPage] | NotRead[InvalidCall[LimitListInvalid]] | NotRead[DeployError[LimitListDeploy]]
-    | NotRead[TransientError[LimitListTransient]]
+    Found[RunPage] | NotRead[InvalidCall[LimitRunsReadInvalid]] | NotRead[DeployError[LimitRunsReadDeploy]]
+    | NotRead[TransientError[LimitRunsReadTransient]]
 )
 type FeedRegisterOutcome = (
     ReaderRegistered | ReaderAlreadyRegistered | ReaderNotRegistered[InvalidCall[FeedRegisterInvalid]]

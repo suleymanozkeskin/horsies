@@ -3098,7 +3098,7 @@ export type VersionMoveReason =
   | CommandNotAllowedInState
   | VersionMoveChangesRunLimit
   | VersionMoveDropsBufferedSignal
-  | CommandMoveVersionFaults;
+  | VersionMoveFaults;
 /** The reasons of a command of the app (`"APP"`), of `attempt.app` (`"NO_WAIT"`: a run cannot command itself, and the
  * attempt must hold its claim), or of a durable body (`"RECORDED"`: a recorded call answers no passing fault). */
 type CommandCaller = "APP" | "NO_WAIT" | "RECORDED";
@@ -3136,8 +3136,8 @@ export type NotAppliedReason =
 
 export type ScheduleCreateReason = ScheduleCreateFaults;
 export type ScheduleChangeReason = ScheduleOwnedByCode | ScheduleWasRemoved | ScheduleChangeFaults;
-export type ScheduleRemoveReason = ScheduleOwnedByCode | ScheduleWasRemoved | ScheduleCommandFaults;
-export type SchedulePauseReason = ScheduleWasRemoved | ScheduleCommandFaults;
+export type ScheduleRemoveReason = ScheduleOwnedByCode | ScheduleWasRemoved | SchedulePauseFaults;
+export type SchedulePauseReason = ScheduleWasRemoved | SchedulePauseFaults;
 export type ScheduleFireReason =
   | FireTimeTakenByAnotherRun
   | IdRangeClosed
@@ -4178,7 +4178,7 @@ interface RunCommands<Self extends CommandCaller> {
       CommandReasonOf<
         Self,
         RunCommandTargetReason | CommandNotAllowedInState | VersionMoveChangesRunLimit | VersionMoveDropsBufferedSignal,
-        CommandMoveVersionFaults,
+        VersionMoveFaults,
         RecordedVersionMoveFaults
       >
     >
@@ -5637,7 +5637,7 @@ export interface Limits {
       readonly role?: "HOLDS_PLACE" | "WAITS_FOR_PLACE" | undefined;
       readonly key?: string | number | TaskRunId | WorkflowRunId | CreatedByNoRun | undefined;
     },
-  ): Promise<Found<RunPage> | NotRead<LimitListFaults>>;
+  ): Promise<Found<RunPage> | NotRead<LimitRunsReadFaults>>;
 }
 
 /** The event feed: every event in transaction order. A registered reader keeps its unread events for up to `maxLag`. */
@@ -6599,8 +6599,8 @@ export type CommandRequestEndFaults =
   | TransientError<CommandRequestEndTransient> | DeployError<CommandRequestEndDeploy>
   | InvalidCall<CommandRequestEndInvalid>;
 
-// profile command_move_version
-export type CommandMoveVersionTransient =
+// profile version_move
+export type VersionMoveTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -6611,7 +6611,7 @@ export type CommandMoveVersionTransient =
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
   | "ID_RANGE_NOT_OPEN";
-export type CommandMoveVersionDeploy =
+export type VersionMoveDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -6621,11 +6621,10 @@ export type CommandMoveVersionDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "CLIENT_CLOCK_SKEW_TOO_LARGE"
   | "WORKFLOW_VERSION_NOT_REGISTERED";
-export type CommandMoveVersionInvalid =
+export type VersionMoveInvalid =
   | "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "COUNT_OUT_OF_RANGE";
-export type CommandMoveVersionFaults =
-  | TransientError<CommandMoveVersionTransient> | DeployError<CommandMoveVersionDeploy>
-  | InvalidCall<CommandMoveVersionInvalid>;
+export type VersionMoveFaults =
+  | TransientError<VersionMoveTransient> | DeployError<VersionMoveDeploy> | InvalidCall<VersionMoveInvalid>;
 
 // profile recorded_command
 export type RecordedCommandInvalid = "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
@@ -7178,8 +7177,8 @@ export type ScheduleChangeInvalid =
 export type ScheduleChangeFaults =
   | TransientError<ScheduleChangeTransient> | DeployError<ScheduleChangeDeploy> | InvalidCall<ScheduleChangeInvalid>;
 
-// profile schedule_command
-export type ScheduleCommandTransient =
+// profile schedule_pause
+export type SchedulePauseTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -7189,7 +7188,7 @@ export type ScheduleCommandTransient =
   | "DATABASE_TRANSACTION_RESOLUTION_UNKNOWN" | "DATABASE_DEADLOCK_DETECTED"
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED";
-export type ScheduleCommandDeploy =
+export type SchedulePauseDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -7199,9 +7198,9 @@ export type ScheduleCommandDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "SCHEDULE_NOT_REGISTERED"
   | "SCHEDULE_TARGET_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE";
-export type ScheduleCommandInvalid = "NAME_INVALID" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
-export type ScheduleCommandFaults =
-  | TransientError<ScheduleCommandTransient> | DeployError<ScheduleCommandDeploy> | InvalidCall<ScheduleCommandInvalid>;
+export type SchedulePauseInvalid = "NAME_INVALID" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
+export type SchedulePauseFaults =
+  | TransientError<SchedulePauseTransient> | DeployError<SchedulePauseDeploy> | InvalidCall<SchedulePauseInvalid>;
 
 // profile schedule_fire
 export type ScheduleFireTransient =
@@ -7363,8 +7362,8 @@ export type LimitReadInvalid = "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL"
 export type LimitReadFaults =
   | TransientError<LimitReadTransient> | DeployError<LimitReadDeploy> | InvalidCall<LimitReadInvalid>;
 
-// profile limit_list
-export type LimitListTransient =
+// profile limit_runs_read
+export type LimitRunsReadTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -7375,7 +7374,7 @@ export type LimitListTransient =
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
   | "DATABASE_STATEMENT_COMPLETION_UNKNOWN";
-export type LimitListDeploy =
+export type LimitRunsReadDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -7384,12 +7383,12 @@ export type LimitListDeploy =
   | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "RUN_LIMIT_NOT_REGISTERED";
-export type LimitListInvalid =
+export type LimitRunsReadInvalid =
   | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "COUNT_OUT_OF_RANGE" | "CURSOR_OF_ANOTHER_LIST"
   | "TEXT_FORM_MALFORMED" | "TEXT_FROM_NEWER_FORMAT" | "RUN_LIMIT_HAS_NO_KEY_FIELD"
   | "RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN" | "TEXT_SIZE_OUT_OF_RANGE" | "INPUT_REFUSED";
-export type LimitListFaults =
-  | TransientError<LimitListTransient> | DeployError<LimitListDeploy> | InvalidCall<LimitListInvalid>;
+export type LimitRunsReadFaults =
+  | TransientError<LimitRunsReadTransient> | DeployError<LimitRunsReadDeploy> | InvalidCall<LimitRunsReadInvalid>;
 
 // profile limit_set_max_open
 export type LimitSetMaxOpenTransient =

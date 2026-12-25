@@ -1042,7 +1042,7 @@ from = "command"
 add_DeployError = ["d_store_value", "d_version"]
 add_InvalidCall = ["i_duration"]
 
-[profile.command_move_version]
+[profile.version_move]
 from = "command"
 add_DeployError = ["d_version"]
 add_InvalidCall = ["i_count"]
@@ -1217,7 +1217,7 @@ InvalidCall = ["i_name", "i_input", "i_time_zone", "i_count", "i_duration", "i_t
 from = "schedule_create"
 add_DeployError = ["d_schedule"]
 
-[profile.schedule_command]
+[profile.schedule_pause]
 TransientError = ["t_database"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_schedule", "d_clock"]
 InvalidCall = ["i_name", "i_text", "i_text_utf8", "i_text_nul"]
@@ -1251,7 +1251,7 @@ TransientError = ["t_database", "t_read_completion"]
 DeployError = ["d_database", "d_connect", "d_run_limit"]
 InvalidCall = ["i_name", "i_text_utf8", "i_text_nul"]
 
-[profile.limit_list]
+[profile.limit_runs_read]
 from = "limit_read"
 add_InvalidCall = ["i_count", "i_cursor", "i_limit_key", "i_text", "i_text_utf8", "i_limit_key_value", "i_text_nul"]
 
