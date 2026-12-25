@@ -198,7 +198,9 @@ def _capture_hold(
             return store_failure(error)
         case Ok(existing):
             if existing is not None:
-                return _capture_of(existing, hold)
+                if existing.psp_reference != hold.psp_reference:
+                    return Err(PaymentAlreadyCaptured(order_id=order_id))  # another settlement
+                return _mark_captured(existing, hold, replayed=True)
 
     simulate.perform(tuning.CAPTURE_PAYMENT_WORK, order_id, 'capture')
 
@@ -208,44 +210,34 @@ def _capture_hold(
         case Ok(payment):
             if payment is None:
                 return Err(PaymentAlreadyCaptured(order_id=order_id))
-            capture = payment
+            return _mark_captured(payment, hold, replayed=False)
 
-    match store.set_order_status(order_id, 'captured'):
+
+def _mark_captured(
+    capture: PaymentIntent,
+    hold: PaymentAuthorization,
+    *,
+    replayed: bool,
+) -> TaskResult[PaymentCapture, CaptureError]:
+    """Mark the order of a recorded capture as captured.
+
+    A replay marks it too: the run before it can have ended between the capture
+    and the mark. The unique constraint on (order_id, kind) stops a double
+    capture.
+    """
+    match store.set_order_status(capture.order_id, 'captured'):
         case Err(error):
             return store_failure(error)
         case Ok(_):
             return Ok(
                 PaymentCapture(
-                    order_id=order_id,
+                    order_id=capture.order_id,
                     capture_id=capture.payment_id,
                     authorization_id=hold.authorization_id,
                     amount_cents=capture.amount_cents,
-                    replayed=False,
+                    replayed=replayed,
                 ),
             )
-
-
-def _capture_of(
-    existing: PaymentIntent,
-    hold: PaymentAuthorization,
-) -> TaskResult[PaymentCapture, CaptureError]:
-    """A recorded capture as a replay, or a refusal of a different one.
-
-    The unique constraint on (order_id, kind) stops a double capture. This
-    decides whether the row that blocked the insert is an earlier run of this
-    task or another settlement.
-    """
-    if existing.psp_reference != hold.psp_reference:
-        return Err(PaymentAlreadyCaptured(order_id=existing.order_id))
-    return Ok(
-        PaymentCapture(
-            order_id=existing.order_id,
-            capture_id=existing.payment_id,
-            authorization_id=hold.authorization_id,
-            amount_cents=existing.amount_cents,
-            replayed=True,
-        ),
-    )
 
 
 @horsies.task(

@@ -178,6 +178,7 @@ check passed: 2 definitions, 0 builders
 [DEFAULT] retention (task explode): 7 days
 [DEFAULT] cancel_grace (task explode): 5 s
 [DEFAULT] output_limit (task explode): 1 GiB
+[WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
 charge 1: completed with 1
 charge 2: completed with 2
 explode: not completed (UNHANDLED_EXCEPTION)

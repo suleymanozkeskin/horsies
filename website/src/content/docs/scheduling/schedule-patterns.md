@@ -36,18 +36,18 @@ The five fields are minute, hour, day of month, month and weekday.
 Each field takes `*`, a number, a range (`9-17`), a list (`1,15`) and a step (`*/10`, `9-17/2`). A step counts from the first value of its range or of the field: `*/2` in the weekday field is Sunday, Tuesday, Thursday and Saturday.
 
 - When both the day of month and the weekday are restricted, a time fires when it matches either of them. This is the rule of classic cron. `0 0 13 * 5` fires on every 13th and on every Friday.
-- An expression that can never fire, such as `0 0 31 2 *`, is refused with `TEXT_FORM_MALFORMED`.
-- An expression with a wrong number of fields, an empty term, or a term that is not a number, a range or a step is refused with `CRON_EXPRESSION_MALFORMED` at `horsies check` and `AsyncHorsies.create`. A number outside its range is refused with `VALUE_OUT_OF_BOUND`.
+- An expression that can never fire, such as `0 0 31 2 *`, is refused: with `VALUE_OUT_OF_BOUND` at `horsies check` and `AsyncHorsies.create`, and with `TEXT_FORM_MALFORMED` by `schedules.create`, `schedules.change` and `fire_times`.
+- An expression with a wrong number of fields, an empty term, or a term that is not a number, a range or a step is refused with `CRON_EXPRESSION_MALFORMED` at `horsies check` and `AsyncHorsies.create`. A minute, an hour or a day of the month outside its range is refused with `VALUE_OUT_OF_BOUND`. A month or a weekday that is no value of its field is refused with `CRON_EXPRESSION_MALFORMED`.
 - A cron expression has a resolution of one minute.
 
 ## Time Zones
 
-A pattern fires at a local time of its time zone. The time zone is an IANA name (`ZoneInfo("Europe/Berlin")`). A name that is not an IANA time zone name in its exact form is refused with `TIME_ZONE_UNKNOWN`.
+A pattern fires at a local time of its time zone. The time zone is an IANA name (`ZoneInfo("Europe/Berlin")`). A name that is not an IANA time zone name in its exact form is refused with `TIME_ZONE_UNKNOWN` at `horsies check` and `AsyncHorsies.create`, and with `TIME_ZONE_MISSING` by `schedules.create`, `schedules.change` and `fire_times`.
 
 | Local time | Result |
 |------------|--------|
-| A time that does not exist (the hour that a change to summer time skips) | No fire time for that day. The fire does not move to the next hour. |
-| A time that exists twice (the hour that a change to winter time repeats) | One fire time, at the first occurrence. |
+| A time that does not exist (the hour that a change to summer time skips) | No fire time at that local time. The fire does not move to the next hour. A `daily` pattern has no fire on that day. |
+| A time that exists twice (the hour that a change to winter time repeats) | One fire time, at the first occurrence. An `hourly` or a `cron` pattern does not fire in the second pass of the hour. Use `interval` for a fixed distance. |
 
 A schedule that must fire every day takes a local time outside the hour of the change in its zone, or the pattern `interval`. The example below shows both rows for 02:30 in `Europe/Berlin`: there is no fire time on 2027-03-28, and one fire time on 2027-10-31.
 

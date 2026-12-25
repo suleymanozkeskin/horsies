@@ -147,6 +147,7 @@ check passed: 1 definitions, 0 builders
 [DEFAULT] retry (task echo_profile): none (at most one attempt)
 [DEFAULT] cancel_grace (task echo_profile): 5 s
 [DEFAULT] output_limit (task echo_profile): 1 GiB
+[WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
 round trip: ada 3 2026-12-18T10:30:00.123Z admin,beta
 nickname is absent: true
 visits 1.5: INVALID_CALL INPUT_REFUSED
@@ -173,7 +174,7 @@ joinedAt a text: INVALID_CALL INPUT_REFUSED
 | `h.bytes()` | `Uint8Array` | Bytes. They are stored as padded base64 text. |
 | `h.uuid()` | a hyphenated text | A uuid. It is stored in lower case. |
 | `h.decimal()` | `string` | The exact text of a finite decimal number (`1.10`, `1E+3`). The text is stored unchanged. |
-| `h.json()` | `JsonValue` | Any JSON value. A whole number above 2^53 is a `bigint`. |
+| `h.json()` | `JsonValue` | Any JSON value of at most 200 levels. A whole number above 2^53 is a `bigint`. No key starts with `__h_` or `__horsies_`: horsies owns these keys and refuses an input that has one (`INPUT_REFUSED`). |
 | `h.map(value)` | `ReadonlyMap<string, T>` | A map with text keys. The order of the entries is kept. |
 | `h.intEnumOf([...])` | a union of the listed numbers | One of a closed list of whole numbers. |
 | `h.none()` | `null` | No value. Use it for a task with no input or no output. |

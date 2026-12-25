@@ -245,7 +245,7 @@ def _declared_on_stop_request(
     return on_stop_request.value
 
 
-def _declared_output_limit(limit: OutputLimit | _NotSetType) -> dict[str, object] | None:
+def _declared_output_limit(limit: OutputLimit | _NotSetType) -> dict[str, str | int] | None:
     """The declared `output_limit` for the core check: `None` when omitted; the core applies the default."""
     from horsies._definitions import _NotSetType
 

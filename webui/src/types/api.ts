@@ -17,6 +17,7 @@ import type {
   FeedEventKind,
   GraphBuildStage,
   HookNotStartedCause,
+  ApiCode,
   LimitPlace,
   LoadWindow,
   PauseReason,
@@ -960,11 +961,18 @@ export interface WorkerConfiguration extends WorkerStart {
   queues: { queue: string; priority: number }[];
 }
 
-/** The body of every refusal of the web routes. */
-export interface ErrorBody {
-  code: string;
+/** A query parameter takes one value of a closed set, and the text is none of them. */
+export interface QueryValueRefusal {
+  code: 'QUERY_VALUE_NOT_ACCEPTED';
   detail: string;
+  parameter: string;
+  /** The refused text: of several values, the first refused one of the request. */
+  value: string;
+  accepted: string[];
 }
+
+/** The body of every refusal of the web routes. */
+export type ErrorBody = QueryValueRefusal | { code: Exclude<ApiCode, 'QUERY_VALUE_NOT_ACCEPTED'>; detail: string };
 
 /** The answer of an operator command. */
 export interface CommandAnswer {

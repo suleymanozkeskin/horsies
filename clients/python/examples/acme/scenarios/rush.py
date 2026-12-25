@@ -49,6 +49,7 @@ def run() -> int:
 
     heading(f'{tuning.RUSH_ORDER_COUNT} orders, one every {interval:.1f} s')
     placed = 0
+    incomplete = 0
     for _index in range(tuning.RUSH_ORDER_COUNT):
         match place_order(entries):
             case Err(error):
@@ -56,11 +57,16 @@ def run() -> int:
                 return 1
             case Ok(order):
                 placed += 1
-                start_fulfillment(order)
-                send_standalone(order)
+                started = start_fulfillment(order)
+                sent = send_standalone(order)
+                if not (started and sent):
+                    incomplete += 1
         time.sleep(interval)
 
     say()
     say(f'placed {placed} orders in about {tuning.RUSH_WINDOW_SECONDS} s')
     bullet('the waiting runs drain on their own')
+    if incomplete:
+        say(f'{incomplete} orders miss a run: the lines above say why')
+        return 1
     return 0
