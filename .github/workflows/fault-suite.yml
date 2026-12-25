@@ -242,7 +242,8 @@ jobs:
         env:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:5432/postgres
           HORSIES_TEST_DATABASE_PREFIX: horsies_fault_
-        # The walks of every order (races::explore) run in the job core-tests of tests.yml.
+        # The walks of every order (races::explore) run in the job core-tests of tests.yml: on PostgreSQL 16 in a
+        # landing run, and on 16, 17 and 18 in each run of the full suite.
         run: |
           .github/scripts/cargo-test.sh -p horsies-core --lib -- worker::wake_up_fault_tests:: sql_tests::v57::races:: --skip sql_tests::v57::races::explore:: --test-threads=2
 
