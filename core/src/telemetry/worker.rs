@@ -57,6 +57,7 @@ mod snapshot_points;
 mod tests;
 mod workflow_points;
 
+pub(crate) use end_points::release_reason_of;
 pub(crate) use feed_points::{FeedHeadRow, FeedHeaderCounts, PinnedReading};
 pub(crate) use points::QueueWaitFacts;
 pub(crate) use snapshot_points::SeatsInUse;

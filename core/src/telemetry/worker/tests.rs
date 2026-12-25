@@ -377,6 +377,7 @@ fn a_release_and_a_claim_pass_count_by_their_reason_and_result() {
     watched.telemetry.released(ClaimReleaseReason::QueueFull);
     watched.telemetry.released(ClaimReleaseReason::QueueFull);
     watched.telemetry.released(ClaimReleaseReason::PoolStopping);
+    WorkerTelemetry::Off.released(ClaimReleaseReason::NoBody);
     watched.telemetry.claim_pass(ClaimPassResult::Empty);
     WorkerTelemetry::Off.claim_pass(ClaimPassResult::Empty);
 

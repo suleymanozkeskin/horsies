@@ -146,6 +146,7 @@ async fn claim_pass_begins_hosted_tasks_and_releases_unhosted_bodies() {
 
     assert_eq!(out.claimed_count, 2);
     assert_eq!(out.missing_body_task_name_ids, vec![capped_task_name_id]);
+    assert_eq!(out.released, vec![ClaimReleaseReason::NoBody]);
     assert_eq!(out.ready_to_dispatch.len(), 1);
     assert_eq!(out.ready_to_dispatch[0].task_run_id, hosted_id);
     assert_eq!(
@@ -253,6 +254,10 @@ async fn claim_pass_handles_codec_refusal_unstarted_and_erased_input_after_begin
     .await
     .expect("codec refusal handled cleanly");
     assert_eq!(out_refused.codec_refused_task_run_ids, vec![t_refused]);
+    assert_eq!(
+        out_refused.released,
+        vec![ClaimReleaseReason::ValueCodecRefused]
+    );
     assert!(out_refused.ready_to_dispatch.is_empty());
     let state_after_refusal: i16 = client
         .query_one(
@@ -759,11 +764,11 @@ fn begun_again(out: &ClaimPassOutcome) -> Vec<Uuid> {
         .collect()
 }
 
-/// The runs whose claim `out` gives back, and when each is due again.
-fn given_back(out: &ClaimPassOutcome) -> Vec<(Uuid, ReleaseDue)> {
+/// The runs whose claim `out` gives back, when each is due again, and why.
+fn given_back(out: &ClaimPassOutcome) -> Vec<(Uuid, ReleaseDue, ClaimReleaseReason)> {
     out.unbegun
         .iter()
-        .map(|claim| (claim.claimed.task_run_id, claim.due))
+        .map(|claim| (claim.claimed.task_run_id, claim.due, claim.reason))
         .collect()
 }
 
@@ -791,8 +796,12 @@ fn an_attempt_whose_begin_got_no_reply_is_begun_again_unless_its_input_was_erase
     assert_eq!(
         given_back(&out),
         vec![
-            (erased, due_after_a_failure(Duration::ZERO)),
-            (not_due, ReleaseDue::AtOnce),
+            (
+                erased,
+                due_after_a_failure(Duration::ZERO),
+                ClaimReleaseReason::ClaimPassEndedEarly
+            ),
+            (not_due, ReleaseDue::AtOnce, ClaimReleaseReason::NotDue),
         ]
     );
 }
