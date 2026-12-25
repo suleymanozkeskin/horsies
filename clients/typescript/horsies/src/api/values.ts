@@ -279,6 +279,7 @@ export const defineGraph: T.defineGraphApi = engine_defineGraph;
 /** Gives a definition its body: `(attempt, input)` for a task, `(tx, input)` for a database step task, `(ctx, input)`
  * for a durable function, and `{ checkInputs, build(g, input) }` for a graph. */
 export const implement: T.implementApi = engine_implement;
+
 /** Sets the thresholds and the sink of the log records of this process. It starts no core and can run at any time; a
  * program calls it where it loads, so that its worker and its worker children take the same settings. With no call, a
  * worker and its children write INFO and above, and another process writes WARNING and above. */
