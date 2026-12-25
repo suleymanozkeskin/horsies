@@ -119,6 +119,10 @@ PROCESS_LOSS_CODES: Final[tuple[BuiltInCode, ...]]
 """Process-loss codes not caused by the attempt itself (the six `ATTEMPT_LOST_*` codes, `NEIGHBOUR_BLOCKED_LOOP`, and
 `NEIGHBOUR_STUCK`); pass with `on=(..., *PROCESS_LOSS_CODES)` in a retry policy."""
 
+TIMEOUT_CODES: Final[tuple[BuiltInCode, ...]]
+"""The codes of an attempt that ran longer than its `timeout`: `TASK_TIMEOUT`, or `TASK_STUCK` when its body did not stop.
+A retry policy that names only `TASK_TIMEOUT` does not retry a stuck attempt; pass `on=(..., *TIMEOUT_CODES)`."""
+
 # --- States
 
 class RunForm(Enum):
