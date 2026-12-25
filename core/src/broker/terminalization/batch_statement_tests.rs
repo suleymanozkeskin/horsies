@@ -1,6 +1,8 @@
 //! What the one statement of an end does beside the write: its locks, its
 //! round trips, a missing leaf, and the wait of a repeated end.
 
+use std::time::{Duration, Instant};
+
 use tokio_postgres::Client;
 use uuid::Uuid;
 
@@ -9,7 +11,7 @@ use super::tests::{
 };
 use super::{
     end_task_run_batch, end_task_run_batch_in_tx, end_task_run_batch_on, AttemptFence,
-    EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry,
+    EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry, HeldLocks,
 };
 use crate::broker::core_rows::{query_on, StatementLog};
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
@@ -21,6 +23,7 @@ use crate::core::history::enqueue::{
 };
 use crate::db::{CorePool, IsolationLevel, ParameterType, TypedStatement};
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use crate::worker::finalize_batch::statement::HELD_LOCK_WAIT;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
@@ -262,6 +265,125 @@ async fn the_end_of_a_step_takes_the_round_trips_of_a_plain_end() {
         END_BATCH_ONE_ITEM
     );
     h.teardown().await;
+}
+
+/// The options of the end batcher of a worker.
+fn of_a_worker(wait: Duration) -> EndBatchOptions {
+    EndBatchOptions {
+        held_locks: HeldLocks::AnswerAfter(wait),
+        ..EndBatchOptions::default()
+    }
+}
+
+/// With no held lock, a batch that answers held locks sends the statements of a batch that waits for
+/// them, and it holds the same lock.
+#[tokio::test]
+async fn a_batch_of_a_worker_with_no_held_lock_costs_what_a_waiting_batch_costs() {
+    let mut h = GraphTestHarness::default_harness().await;
+    let client = crate::test_support::connect(h.db.url()).await;
+    let options = of_a_worker(HELD_LOCK_WAIT);
+    let mut count = 0;
+    for (_run, item) in begun_steps(&mut h, 2).await {
+        let before = h.pool.statements_sent();
+        let ended = end_task_run_batch(&h.pool, LOG, None, &[item], options, None)
+            .await
+            .expect("the end");
+        // The first end prepares the statement.
+        count = h.pool.statements_sent() - before;
+        assert_eq!(ended.results.len(), 1);
+        assert_eq!(ended.held, Vec::<Uuid>::new());
+    }
+    assert_eq!(count, END_BATCH_ONE_ITEM);
+    assert_eq!(held_locks(&client).await, []);
+    drop(client);
+    h.teardown().await;
+}
+
+/// A session that holds `lock` until it is dropped or rolled back.
+async fn hold(url: &str, lock: &str, run: Uuid) -> Client {
+    let holder = crate::test_support::connect(url).await;
+    holder.batch_execute("BEGIN").await.expect("begin");
+    holder
+        .execute(lock, &[&run])
+        .await
+        .expect("the holder has the lock");
+    holder
+}
+
+const LOCK_OF_THE_RUN: &str = "SELECT pg_advisory_xact_lock( \
+     1213354823, horsies.horsies_workflow_run_lock_key($1))";
+
+/// Three of the four runs of a batch are held for the whole test. The free end is written, the
+/// others come back as held, and all three together cost the wait of the batch once. When the
+/// holders are gone, a second send writes them.
+#[tokio::test]
+async fn an_end_does_not_wait_for_the_held_runs_of_other_ends() {
+    let mut h = GraphTestHarness::default_harness().await;
+    let steps = begun_steps(&mut h, 4).await;
+    let mut holders = Vec::new();
+    for (run, _item) in &steps[..3] {
+        holders.push(hold(h.db.url(), LOCK_OF_THE_RUN, *run).await);
+    }
+    let batch: Vec<EndTaskRunItem> = steps.into_iter().map(|(_run, item)| item).collect();
+    let ids: Vec<Uuid> = batch.iter().map(|item| item.task_run_id).collect();
+    let wait = Duration::from_secs(2);
+
+    let started = Instant::now();
+    let ended = end_task_run_batch(&h.pool, LOG, None, &batch, of_a_worker(wait), None)
+        .await
+        .expect("the batch");
+    let took = started.elapsed();
+
+    assert_eq!(ended.held, ids[..3]);
+    assert_eq!(ended.results.len(), 1, "{ended:?}");
+    assert_eq!(ended.results[0].0, ids[3]);
+    assert!(matches!(
+        ended.results[0].1,
+        EndTaskRunItemOutcome::Applied { .. }
+    ));
+    assert!(took >= wait, "the batch waits for a short holder: {took:?}");
+    assert!(took < wait * 2, "one wait for all held runs: {took:?}");
+
+    drop(holders);
+    let options = EndBatchOptions::default();
+    let again = end_task_run_batch(&h.pool, LOG, None, &batch[..3], options, None)
+        .await
+        .expect("the second send");
+    assert!(
+        again
+            .results
+            .iter()
+            .all(|(_, outcome)| matches!(outcome, EndTaskRunItemOutcome::Applied { .. })),
+        "{again:?}"
+    );
+    h.teardown().await;
+}
+
+/// The same for a limit key that another transaction holds.
+#[tokio::test]
+async fn an_end_does_not_wait_for_the_held_limit_key_of_another_end() {
+    let fx = TaskSendFixture::new().await;
+    let class = fx.period_14d_class;
+    let limited = begun_with_a_limit(&fx).await;
+    let free = send_and_begin(&fx, "free", 1, None, None).await;
+    let lock = "SELECT pg_advisory_xact_lock( \
+         1213354828, horsies.horsies_run_limit_lock_key(run_limit_id, limit_key_digest)) \
+         FROM horsies.horsies_attempt_queue WHERE task_run_id = $1";
+    let holder = hold(fx.pool.url(), lock, limited.task_run_id).await;
+    let batch = [limited, free].map(|fence| EndTaskRunItem::worker_completed(fence, class, None));
+
+    let options = of_a_worker(Duration::from_millis(200));
+    let ended = end_task_run_batch(&fx.core, LOG, None, &batch, options, None)
+        .await
+        .expect("the batch");
+
+    assert_eq!(ended.held, [limited.task_run_id]);
+    assert_eq!(ended.results.len(), 1, "{ended:?}");
+    assert!(matches!(
+        ended.results[0].1,
+        EndTaskRunItemOutcome::Applied { .. }
+    ));
+    drop(holder);
 }
 
 /// The end row has its leaf here; only the row of the superseded attempt has none.

@@ -81,7 +81,7 @@ pub(super) async fn turn<F>(
     body: F,
 ) -> Result<DurableTurnOutcome, BrokerError>
 where
-    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a>,
+    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a> + Send,
 {
     let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
     turn_of(fx, &begun, options, body).await
@@ -95,7 +95,7 @@ pub(super) async fn turn_of<F>(
     body: F,
 ) -> Result<DurableTurnOutcome, BrokerError>
 where
-    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a>,
+    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a> + Send,
 {
     run_durable_wake_up(
         Arc::clone(&fx.pool),

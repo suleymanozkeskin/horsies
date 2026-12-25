@@ -53,6 +53,10 @@
 //!   `T_self` counts from the last batch of the worker that the database wrote or
 //!   held back ([`LastAnswer`]): while other ends get such answers, the end goes
 //!   to the queue again.
+//! - An end whose workflow run or limit key another transaction holds comes back
+//!   after a short wait ([`SubmitOutcome::LockHeld`]), and the other ends of its
+//!   batch are written. It is such an answer too, and it is sent again by the
+//!   waits above.
 //! - A batcher that closed (the worker stops) ends the sends
 //!   ([`HeldEndWrite::BatcherClosed`]); the row waits for recovery.
 //! - Once a send of the end may have committed, the state the sends left
@@ -205,6 +209,9 @@ enum SendAnswer {
 #[derive(Debug)]
 enum ResendCause {
     Failed(EndBatchWriteError),
+    /// The batch was written without the end: another transaction holds the
+    /// lock of its workflow run or of its limit key.
+    LockHeld,
     QueueFull,
 }
 
@@ -213,15 +220,17 @@ impl ResendCause {
     const fn label(&self) -> crate::telemetry::labels::ResendCause {
         match self {
             Self::Failed(_) => crate::telemetry::labels::ResendCause::SendFailed,
+            Self::LockHeld => crate::telemetry::labels::ResendCause::LockHeld,
             Self::QueueFull => crate::telemetry::labels::ResendCause::QueueFull,
         }
     }
 
-    /// Whether the last send waited in the database until it was cancelled. A
-    /// full queue sent nothing. Pure.
+    /// Whether the last send waited in the database until it was cancelled, or
+    /// for a lock that is still held. A full queue sent nothing. Pure.
     fn send_waited(&self) -> bool {
         match self {
             Self::Failed(error) => error.send_waited(),
+            Self::LockHeld => true,
             Self::QueueFull => false,
         }
     }
@@ -230,7 +239,7 @@ impl ResendCause {
     /// sent nothing. Pure.
     const fn sends_taken(&self) -> u32 {
         match self {
-            Self::Failed(_) => 1,
+            Self::Failed(_) | Self::LockHeld => 1,
             Self::QueueFull => 0,
         }
     }
@@ -240,6 +249,9 @@ impl std::fmt::Display for ResendCause {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Failed(error) => write!(formatter, "{error}"),
+            Self::LockHeld => {
+                formatter.write_str("another transaction holds its workflow run or its limit key")
+            }
             Self::QueueFull => formatter.write_str("the end batch queue is full"),
         }
     }
@@ -635,14 +647,15 @@ fn note_failed_send(held: &HeldEnd, may_clear: u32, sends: u32, cause: &dyn std:
         1 => tracing::warn!(
             subject = %subject,
             cause = %cause,
-            "the end write of {subject} failed ({cause}); the end is held and sent again until \
-             a send applies, or until the database gave no answer about it for self_stop_after",
+            "a send did not write the end of {subject} ({cause}); the end is held and sent again \
+             until a send applies, or until the database gave no answer about it for \
+             self_stop_after",
         ),
         _ => tracing::debug!(
             subject = %subject,
             sends,
             cause = %cause,
-            "the end write of {subject} failed again ({cause})",
+            "a send did not write the end of {subject} again ({cause})",
         ),
     }
 }
@@ -787,6 +800,12 @@ fn answer_of(submitted: SubmitOutcome, batching: RowBatching) -> SendAnswer {
                     (false, _) => SendAnswer::Refused(error),
                 }
             }
+        },
+        SubmitOutcome::LockHeld { item } => SendAnswer::MayClear {
+            item,
+            next_batching: RowBatching::AfterHeldLock,
+            this_send: SpanEndState::RowUnchanged,
+            cause: ResendCause::LockHeld,
         },
         SubmitOutcome::QueueFull { item } => SendAnswer::MayClear {
             item,

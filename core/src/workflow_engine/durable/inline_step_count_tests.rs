@@ -266,7 +266,7 @@ async fn counted_step(
 /// statement log on.
 async fn logged_turn<F>(fx: &DurableFixture, begun: &BegunWakeUp, body: F) -> DurableTurnOutcome
 where
-    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a>,
+    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a> + Send,
 {
     logged_turn_on(&fx.pool, fx, begun, body).await
 }
@@ -279,7 +279,7 @@ async fn logged_turn_on<F>(
     body: F,
 ) -> DurableTurnOutcome
 where
-    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a>,
+    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a> + Send,
 {
     run_durable_wake_up(
         Arc::clone(pool),

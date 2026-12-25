@@ -302,7 +302,7 @@ async fn hook_task_run(h: &GraphTestHarness, run: Uuid) -> String {
 /// `codec` seals.
 async fn turn_with_codec<F>(h: &GraphTestHarness, codec: &Arc<dyn ValueCodec>, body: F)
 where
-    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a>,
+    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a> + Send,
 {
     let begun = h.begin_next_wake_up_of("dur.claim").await;
     let options = DurableRunOptions {
