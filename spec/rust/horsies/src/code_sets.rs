@@ -9287,7 +9287,7 @@ pub enum TransactionKeyedBatchSendReason {
 
 reason_set!(TransactionKeyedBatchSendReason { BatchItemRefused, CallerTransactionFailed, InvalidCall, DeployError });
 
-/// The reasons of `calls_after_commit.start:NotStarted`.
+/// The reasons of `calls_now.start:NotStarted`.
 #[derive(Debug, Clone)]
 pub enum TransactionStartReason {
     CallerTransactionFailed(CallerTransactionFailed<TxStartCallerCause>),
@@ -9307,7 +9307,7 @@ pub enum TransactionKeyedStartReason {
 
 reason_set!(TransactionKeyedStartReason { CallerTransactionFailed, InvalidCall, DeployError });
 
-/// The reasons of `calls_after_commit.start_batch:NotStarted`, `calls_after_commit.start_batch_keyed:NotStarted`.
+/// The reasons of `calls_now.start_batch:NotStarted`, `calls_after_commit.start_batch_keyed:NotStarted`.
 #[derive(Debug, Clone)]
 pub enum TransactionBatchStartReason {
     BatchItemRefused(BatchItemRefused),

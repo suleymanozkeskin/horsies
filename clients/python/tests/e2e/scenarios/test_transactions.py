@@ -53,17 +53,19 @@ class Placed:
 async def place_order(
     app: horsies.AsyncHorsies, prog: intake.Program, url: str, order_id: str, *, commit: bool
 ) -> Placed:
-    """One application transaction: the order row, a send, a held start, a held signal to that start, a held start of
-    a graph, a keyed send; then the commit or the rollback of the application."""
+    """One application transaction: the order row, a send, a held keyed start, a held signal to that start, a start of a
+    graph that the transaction writes, a keyed send; then the commit or the rollback of the application."""
     async with await psycopg.AsyncConnection.connect(url) as connection:
         async with app.transaction(connection) as tx:
             await connection.execute('INSERT INTO e2e_orders (order_id) VALUES (%s)', (order_id,))
             ref = OrderRef(order_id=order_id)
             sent = await tx.now.send(prog.confirm_email, ref)
-            started = await tx.after_commit.start(prog.fulfil, ref)
+            started = await tx.after_commit.start_keyed(
+                prog.fulfil, ref, key=horsies.Once(f'fulfil-{order_id}', keep=timedelta(hours=1))
+            )
             assert isinstance(started, horsies.StartHeld), started
             signalled = await tx.after_commit.signal(started.run, Paid(amount_cents=1_000), match_key=order_id)
-            invoiced = await tx.after_commit.start(prog.invoice, ref)
+            invoiced = await tx.now.start(prog.invoice, ref)
             keyed = await tx.after_commit.send_keyed(
                 prog.send_receipt, ref, key=horsies.Once(f'receipt-{order_id}', keep=timedelta(hours=1))
             )
@@ -74,7 +76,7 @@ async def place_order(
     assert isinstance(sent, horsies.SentOnCommit), sent
     assert isinstance(started, horsies.StartHeld), started
     assert isinstance(signalled, horsies.SignalHeld), signalled
-    assert isinstance(invoiced, horsies.StartHeld), invoiced
+    assert isinstance(invoiced, horsies.StartedOnCommit), invoiced
     assert isinstance(keyed, horsies.SendHeld), keyed
     return Placed(order_id=order_id, sent=sent, started=started, signalled=signalled, invoiced=invoiced, keyed=keyed)
 
@@ -102,7 +104,7 @@ async def test_txn_01_order_intake_in_the_applications_own_transaction(scenario:
         setup.execute('CREATE TABLE e2e_orders (order_id text PRIMARY KEY)')
     async with open_app(prog.definitions, scenario.url) as app:
         await wait_for_workers(app, 1)
-        # An id range is open once a worker booted; a held start must not meet ID_RANGE_NOT_OPEN.
+        # An id range is open once a worker booted; a call in a transaction must not meet ID_RANGE_NOT_OPEN.
         probe = await when_range_open(lambda: app.start(prog.invoice, OrderRef(order_id='probe')))
         # guarantee: R07p
         assert isinstance(probe, horsies.Started), probe
@@ -110,7 +112,7 @@ async def test_txn_01_order_intake_in_the_applications_own_transaction(scenario:
         committed = await place_order(app, prog, url, 'o1', commit=True)
         rolled_back = await place_order(app, prog, url, 'o2', commit=False)
 
-        # The commit: the send is visible at commit; every held call is applied after it, in order.
+        # The commit: the send and the start with no key are visible at commit; every held call is applied after it, in order.
         # guarantee: O15p
         assert isinstance(committed.sent, horsies.SentOnCommit), committed.sent
         # guarantee: O16p
@@ -118,15 +120,14 @@ async def test_txn_01_order_intake_in_the_applications_own_transaction(scenario:
         # guarantee: O22p
         assert isinstance(committed.signalled, horsies.SignalHeld), committed.signalled
         # guarantee: P8-3
-        assert isinstance(committed.invoiced, horsies.StartHeld), committed.invoiced
+        assert isinstance(committed.invoiced, horsies.StartedOnCommit), committed.invoiced
         # guarantee: S21
         assert isinstance(committed.keyed, horsies.SendHeld), committed.keyed
         started = await answer_of(app, committed.started.call, wanted=horsies.Started, what='o1: the held start applied')
         assert started.run == committed.started.run and not started.already_started, started
         signalled = await answer_of(app, committed.signalled.call, wanted=horsies.Signaled, what='o1: the held signal applied')
         assert isinstance(signalled, horsies.Signaled), signalled
-        invoiced = await answer_of(app, committed.invoiced.call, wanted=horsies.Started, what='o1: the held graph start applied')
-        assert invoiced.run == committed.invoiced.run and not invoiced.already_started, invoiced
+        invoiced = committed.invoiced
         keyed = await answer_of(app, committed.keyed.call, wanted=horsies.Sent, what='o1: the keyed send applied')
         assert keyed.run == committed.keyed.run and not keyed.already_sent, keyed
 
@@ -176,9 +177,9 @@ async def test_txn_01_order_intake_in_the_applications_own_transaction(scenario:
         assert isinstance(rolled_back.sent, horsies.SentOnCommit), rolled_back.sent
         assert isinstance(rolled_back.started, horsies.StartHeld), rolled_back.started
         assert isinstance(rolled_back.signalled, horsies.SignalHeld), rolled_back.signalled
-        assert isinstance(rolled_back.invoiced, horsies.StartHeld), rolled_back.invoiced
+        assert isinstance(rolled_back.invoiced, horsies.StartedOnCommit), rolled_back.invoiced
         assert isinstance(rolled_back.keyed, horsies.SendHeld), rolled_back.keyed
-        for call in (rolled_back.started.call, rolled_back.signalled.call, rolled_back.invoiced.call, rolled_back.keyed.call):
+        for call in (rolled_back.started.call, rolled_back.signalled.call, rolled_back.keyed.call):
             answer = await app.call_answer(call)
             assert isinstance(answer, horsies.CallNotCommitted), f'o2: a held call of the rolled back transaction: {answer}'
         for run in (rolled_back.sent.run, rolled_back.started.run, rolled_back.invoiced.run, rolled_back.keyed.run):
@@ -206,12 +207,13 @@ async def _keep_the_transaction_open(connection: psycopg.AsyncConnection[TupleRo
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
-async def test_txn_01_a_sent_run_is_readable_at_the_commit_and_a_held_start_waits_while_no_worker_runs(
+async def test_txn_01_a_written_run_is_readable_at_the_commit_and_a_held_start_waits_while_no_worker_runs(
     scenario: Scenario,
 ) -> None:
     """No worker process exists when the application commits, so only the application's own transaction can have made
-    the sent run: it is readable right after the commit, while the held start of the same transaction is not applied.
-    Before the commit neither exists. The next worker applies the start and runs both."""
+    the sent run and the run of the start with no key: both are readable right after the commit, and nothing of the
+    workflow ran. The keyed start of the same transaction is held and not applied. Before the commit no run exists. The
+    next worker applies the held start and runs all three."""
     prog = intake.program()
     locator = 'tests.e2e.scenarios.programs.intake:app_shared_async'
     first = scenario.workers.start(locator, name='w1')
@@ -232,10 +234,14 @@ async def test_txn_01_a_sent_run_is_readable_at_the_commit_and_a_held_start_wait
             await _keep_the_transaction_open(connection)
             async with app.transaction(connection) as tx:
                 sent = await tx.now.send(prog.confirm_email, order)
-                held = await tx.after_commit.start(prog.invoice, order)
+                written = await tx.now.start(prog.invoice, order)
+                held = await tx.after_commit.start_keyed(
+                    prog.invoice, OrderRef(order_id='o2'), key=horsies.Once('invoice-o2', keep=timedelta(hours=1))
+                )
             assert isinstance(sent, horsies.SentOnCommit), sent
+            assert isinstance(written, horsies.StartedOnCommit), written
             assert isinstance(held, horsies.StartHeld), held
-            for run in (sent.run, held.run):
+            for run in (sent.run, written.run, held.run):
                 unseen = await app.state(run)
                 assert isinstance(unseen, horsies.NotRead), f'a run is readable before the commit: {unseen}'
                 assert isinstance(unseen.reason, horsies.RunNotFoundMayStillCommit), unseen
@@ -246,6 +252,9 @@ async def test_txn_01_a_sent_run_is_readable_at_the_commit_and_a_held_start_wait
         assert isinstance(visible, horsies.Found), f'the sent run is not readable at the commit: {visible}'
         assert visible.value.state == horsies.TaskRunOpen(code=horsies.TaskRunStateCode.WAITING), visible
         assert visible.value.origin == horsies.SentByCaller(), visible
+        written_state = await app.state(written.run)
+        assert isinstance(written_state, horsies.Found), f'the run of the start is not readable at the commit: {written_state}'
+        assert written_state.value.state == horsies.WorkflowRunOpen(code=horsies.WorkflowRunStateCode.ACTIVE), written_state
         # guarantee: O22p
         assert isinstance(pending, horsies.CallNotYetApplied), f'the held start before any worker ran: {pending}'
         not_started = await app.state(held.run)
@@ -253,16 +262,21 @@ async def test_txn_01_a_sent_run_is_readable_at_the_commit_and_a_held_start_wait
 
         second = scenario.workers.start(locator, name='w2')
         await live_worker_id(app, second.pid)
-        started = await answer_of(app, held.call, wanted=horsies.Started, what='o1: the held start applied')
+        started = await answer_of(app, held.call, wanted=horsies.Started, what='o2: the held start applied')
         assert started.run == held.run and not started.already_started, started
         sent_end = await app.wait(sent.run, max_wait=STEP_BOUND)
         assert sent_end == horsies.Completed(intake.Done(effect='confirm', order_id='o1')), sent_end
         start_end = await app.wait(started.run, max_wait=STEP_BOUND)
-        assert start_end == horsies.Completed(intake.Done(effect='invoice', order_id='o1')), start_end
-        await check_fresh_app_reads(prog.definitions, scenario.url, [(sent.run, sent_end), (started.run, start_end)])
-        inv.check_effects_once(scenario.url, {'confirm': {'o1'}, 'invoice': {'probe', 'o1'}})
+        assert start_end == horsies.Completed(intake.Done(effect='invoice', order_id='o2')), start_end
+        written_end = await app.wait(written.run, max_wait=STEP_BOUND)
+        assert written_end == horsies.Completed(intake.Done(effect='invoice', order_id='o1')), written_end
+        await check_fresh_app_reads(
+            prog.definitions, scenario.url, [(sent.run, sent_end), (written.run, written_end), (started.run, start_end)]
+        )
+        inv.check_effects_once(scenario.url, {'confirm': {'o1'}, 'invoice': {'probe', 'o1', 'o2'}})
         inv.check_body_starts(
-            scenario.url, {('confirm', 'o1'): 1, ('invoice', 'probe'): 1, ('invoice', 'o1'): 1}
+            scenario.url,
+            {('confirm', 'o1'): 1, ('invoice', 'probe'): 1, ('invoice', 'o1'): 1, ('invoice', 'o2'): 1},
         )
         await inv.check_no_stuck_run(app)
 
@@ -293,7 +307,7 @@ async def test_txn_01_an_open_application_transaction_stops_no_command_on_the_ru
     scenario: Scenario,
 ) -> None:
     """The application's transaction signals two waiting runs, sends under a key and starts a graph, and stays open.
-    The calls are held: the transaction has no lock that stops another writer, and a signal, a cancel and a send with
+    The transaction writes the send and the start, and holds the other calls: it has no lock that stops another writer, and a signal, a cancel and a send with
     the same key from another connection answer while it is open. After the commit each held call answers what the
     concurrent commands left."""
     prog = intake.program()
@@ -321,9 +335,9 @@ async def test_txn_01_an_open_application_transaction_stops_no_command_on_the_ru
                     assert isinstance(signal, horsies.SignalHeld), signal
                     signals[order_id] = signal.call
                 keyed = await tx.after_commit.send_keyed(prog.send_receipt, order, key=key)
-                graph = await tx.after_commit.start(prog.invoice, order)
+                graph = await tx.now.start(prog.invoice, order)
             assert isinstance(sent, horsies.SentOnCommit), sent
-            assert isinstance(keyed, horsies.SendHeld) and isinstance(graph, horsies.StartHeld), (keyed, graph)
+            assert isinstance(keyed, horsies.SendHeld) and isinstance(graph, horsies.StartedOnCommit), (keyed, graph)
 
             # The locks of the open transaction, read from another connection.
             assert connection.info.transaction_status is psycopg.pq.TransactionStatus.INTRANS
@@ -360,8 +374,7 @@ async def test_txn_01_an_open_application_transaction_stops_no_command_on_the_ru
             assert isinstance(refused.reason, horsies.RunAlreadyEnded), (order_id, refused)
         replayed = await answer_of(app, keyed.call, wanted=horsies.Sent, what='the held keyed send answered')
         assert replayed.already_sent and replayed.run.id == other.run.id, (replayed, other)
-        invoiced = await answer_of(app, graph.call, wanted=horsies.Started, what='the held graph start applied')
-        for run, effect in ((sent.run, 'confirm'), (other.run, 'receipt'), (invoiced.run, 'invoice')):
+        for run, effect in ((sent.run, 'confirm'), (other.run, 'receipt'), (graph.run, 'invoice')):
             end = await app.wait(run, max_wait=STEP_BOUND)
             assert end == horsies.Completed(intake.Done(effect=effect, order_id='o1')), (effect, end)
         inv.check_effects_once(
