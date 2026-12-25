@@ -24,12 +24,13 @@ use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::partition_maintenance::ensure_partition_coverage;
 use crate::broker::pools::core_pool_for_test_url;
 use crate::broker::registries::{
-    register_worker, ClusterSettingsDeclaration, ExecutionMode, HookTargetSpec, QueueDeclaration,
-    RegisteredIds, RegistrationError, RegistrationRequest, RetentionClassDeclaration,
-    RetentionFamily, RetentionKind, RunLimitBinding, RunLimitDeclaration, SignalDeclaration,
-    TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WaitTarget, WorkerIdentity,
-    WorkflowDeclaration, WorkflowForm, WorkflowVersionBody, WorkflowVersionDeclaration,
-    TEST_CLAIM_LEASE, TEST_DEATH_SPAN, TEST_DURABLE_SEGMENT_STEPS, TEST_SETTLE_SPAN,
+    register_retention_classes_alone, register_worker, ClusterSettingsDeclaration, ExecutionMode,
+    HookTargetSpec, QueueDeclaration, RegisteredIds, RegistrationError, RegistrationRequest,
+    RetentionClassDeclaration, RetentionFamily, RetentionKind, RunLimitBinding,
+    RunLimitDeclaration, SignalDeclaration, TaskDeclaration, TaskKind, TaskOptionsSpec,
+    TaskPlacement, WaitTarget, WorkerIdentity, WorkflowDeclaration, WorkflowForm,
+    WorkflowVersionBody, WorkflowVersionDeclaration, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
+    TEST_DURABLE_SEGMENT_STEPS, TEST_SETTLE_SPAN,
 };
 use crate::broker::terminalization::{
     end_task_run_batch, EndBatchOptions, EndTaskRunItem, EndTaskRunKind, EndTaskRunRetry,
@@ -52,7 +53,7 @@ use crate::core::value_codec::{
     CODEC_HEADER_PLAIN,
 };
 use crate::db::CorePool;
-use crate::test_support::TestDatabase;
+use crate::test_support::{PreparedDatabase, TestDatabase};
 use crate::workflow_engine::child_cascade::{
     deliver_child_cascades, ChildCascades, ChildCommand, ParentRun,
 };
@@ -536,6 +537,44 @@ fn registered_queues(capped_queues: Vec<(String, i32)>) -> Vec<QueueDeclaration>
     queues
 }
 
+/// The retention classes of the harness.
+const WORKFLOW_RETENTION: RetentionClassDeclaration = RetentionClassDeclaration {
+    family: RetentionFamily::Workflow,
+    kind: RetentionKind::Period { days: 14 },
+};
+const TASK_RETENTION: RetentionClassDeclaration = RetentionClassDeclaration {
+    family: RetentionFamily::Task,
+    kind: RetentionKind::Period { days: 14 },
+};
+
+/// A database with the two retention classes of the harness and their partitions, and
+/// with no worker and no definition: each test registers its own.
+static PREPARED_CLASSES_DATABASE: PreparedDatabase<()> = PreparedDatabase::new();
+
+async fn set_up_classes_database(url: String) {
+    let mut client = crate::test_support::connect(&url).await;
+    register_retention_classes_alone(&mut client, &[WORKFLOW_RETENTION, TASK_RETENTION])
+        .await
+        .expect("register the retention classes of the harness");
+    let pool = core_pool_for_test_url(&url);
+    ensure_partition_coverage(&pool, StatementLog::Off, &CoverageOptions::default())
+        .await
+        .expect("make the partitions of the retention classes");
+    pool.close();
+}
+
+/// The database of one harness. A configuration that registers classes before those
+/// of the harness starts from the template with no class: their ids are lower.
+async fn database_of(cfg: &HarnessConfig) -> TestDatabase {
+    if !cfg.workflow_classes_below.is_empty() {
+        return TestDatabase::create().await;
+    }
+    let (database, ()) = PREPARED_CLASSES_DATABASE
+        .copy(set_up_classes_database)
+        .await;
+    database
+}
+
 /// The registration request of a harness configuration, with its workflow
 /// and task retention classes.
 fn registration_request(
@@ -545,14 +584,7 @@ fn registration_request(
     RetentionClassDeclaration,
     RetentionClassDeclaration,
 ) {
-    let wf_rc = RetentionClassDeclaration {
-        family: RetentionFamily::Workflow,
-        kind: RetentionKind::Period { days: 14 },
-    };
-    let task_rc = RetentionClassDeclaration {
-        family: RetentionFamily::Task,
-        kind: RetentionKind::Period { days: 14 },
-    };
+    let (wf_rc, task_rc) = (WORKFLOW_RETENTION, TASK_RETENTION);
 
     let workflow_classes_below = cfg.workflow_classes_below.clone();
     let mut error_codes: Vec<String> = BuiltInCode::ALL
@@ -779,7 +811,7 @@ impl GraphTestHarness {
     }
 
     pub(crate) async fn new(cfg: HarnessConfig) -> Self {
-        let db = TestDatabase::create().await;
+        let db = database_of(&cfg).await;
         let mut reg_client = crate::test_support::connect(db.url()).await;
         let (req, wf_rc, task_rc) = registration_request(cfg);
         let ids = register_worker(&mut reg_client, &req)
@@ -795,6 +827,7 @@ impl GraphTestHarness {
             .expect("task retention class missing");
 
         let pool = Arc::new(core_pool_for_test_url(db.url()));
+        // It finds the partitions of the prepared database, and makes those that miss.
         ensure_partition_coverage(&pool, StatementLog::Off, &CoverageOptions::default())
             .await
             .expect("ensure_partition_coverage failed");

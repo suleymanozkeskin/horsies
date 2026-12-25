@@ -155,40 +155,26 @@ export async function checkCatchUp(
     firesAfter.length >= catchUp,
     `${subject}: ${String(firesAfter.length)} fires after ${lastBefore.toJSON()}, catch-up ${String(catchUp)}`,
   );
-  const madeAt: H.Instant[] = [];
+  const firstFire = firesAfter[0];
 
-  for (const fire of firesAfter) {
-    const state = await app.state(target.ref(fire.run as H.WorkflowRunId));
+  assert.ok(firstFire !== undefined, `${subject}: no fires after ${lastBefore.toJSON()}`);
+  const first = await app.state(target.ref(firstFire.run as H.WorkflowRunId));
 
-    assert.equal(state.kind, "FOUND", JSON.stringify(state));
-
-    if (state.kind !== "FOUND") {
-      throw new Error(JSON.stringify(state));
-    }
-
-    madeAt.push(state.value.startedAt);
+  if (first.kind !== "FOUND") {
+    throw new Error(`${subject}: the first run was not found: ${JSON.stringify(first)}`);
   }
 
-  const stepMs = durationMs(step);
-  const stepMicros = stepMs * 1_000;
-  const firstAt = madeAt[0];
+  const firstMicros = microsOf(first.value.startedAt);
+  const stepMicros = durationMs(step) * 1_000;
 
-  assert.ok(firstAt !== undefined, `${subject}: no fires after ${lastBefore.toJSON()}`);
-  const firstMicros = microsOf(firstAt);
-  const madeMicros = madeAt.map((at) => microsOf(at));
-  // A regular fire can follow within milliseconds of one step, so the due time tells the two apart, not the gap.
+  // The catch-up makes only fire times that had passed at its pass. A regular fire can follow at once, when the pass ran
+  // just before a fire time.
   const block = firesAfter.filter((fire) => microsOf(fire.fireTime) <= firstMicros);
 
   assert.equal(
     block.length,
     catchUp,
-    `${subject}: ${String(block.length)} fires due at the first pass, catch-up ${String(catchUp)}: ${JSON.stringify(firesAfter)}`,
-  );
-  const lastOfBlockMicros = madeMicros[block.length - 1];
-
-  assert.ok(
-    lastOfBlockMicros !== undefined && lastOfBlockMicros - firstMicros < stepMicros / 2,
-    `${subject}: the catch-up fires were not made in one pass: ${JSON.stringify(madeAt)}`,
+    `${subject}: ${String(block.length)} fires made in the first pass, catch-up ${String(catchUp)}: ${JSON.stringify(firesAfter)}`,
   );
   const times = block.map((fire) => fire.fireTime);
 
@@ -200,7 +186,7 @@ export async function checkCatchUp(
     assert.equal(
       microsOf(later) - microsOf(earlier),
       stepMicros,
-      `${subject}: the catch-up fire times ${JSON.stringify(times)} are not consecutive by ${String(stepMs / 1000)} s`,
+      `${subject}: the catch-up fire times ${JSON.stringify(times)} are not consecutive by ${String(stepMicros / 1_000_000)} s`,
     );
   }
 

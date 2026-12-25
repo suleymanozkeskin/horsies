@@ -56,6 +56,7 @@ A problem needs a decision before the deploy. A finding is advice. The details a
 | `TASK_RUNS_WITHOUT_LIVE_WORKER` | FINDING | `<k> task runs wait, and the worker that registered the task is dead`. |
 | `CHILD_PROCESS_EXIT_NOT_SEEN` | FINDING | A child process was killed and its exit was not seen. |
 | `SHARED_LOCK_TABLE_SMALL_FOR_BATCHES`, `SERVER_CONNECTION_LIMIT_UNREADABLE` | FINDING | The lock table of the server is small for the batches, or the connection limit could not be read. |
+| `SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED` | FINDING | A transaction that names no isolation level does not run at READ COMMITTED. See [Send in Your Transaction](/horsies/operations/send-in-your-transaction/#isolation-level). |
 | `SYNCHRONOUS_REPLICATION_OFF` | FINDING | A setting of the server. See [Remote PostgreSQL](/horsies/configuration/remote-postgres/). |
 | `IDLE_TRANSACTION_TIMEOUT_OFF`, `IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT` | PROBLEM | `idle_in_transaction_session_timeout` is 0, or not below the wake-up time limit. |
 

@@ -41,8 +41,9 @@ use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfi
 
 /// The live check codes that the settings of the test server decide, not
 /// the state of the test database.
-const SERVER_SETTING_CODES: [&str; 2] = [
+const SERVER_SETTING_CODES: [&str; 3] = [
     "SYNCHRONOUS_REPLICATION_OFF",
+    "SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED",
     "IDLE_TRANSACTION_TIMEOUT_OFF",
 ];
 
