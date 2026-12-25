@@ -139,13 +139,13 @@ def build_workflows(
     send_log: SendLog,
     start_log: StartLog,
     check_inputs: tuple[RunIn, *tuple[RunIn, ...]] = CHECK_INPUTS,
-    graph_waits_on_without: frozenset[str] = frozenset(),
+    graph_other_targets_without: frozenset[str] = frozenset(),
 ) -> WorkflowSet:
     """The durable and graph definitions, calling `tasks`. Each read of a body adds a record to `read_log`, each send that
     made or named a task run adds one to `send_log`, each start of a run adds one to `start_log`. `inline_allowed`: every
     task of the inline arms runs in the seat kind of the wake-up (the check refuses an inline step of any other kind); a
     plan that does not allow it has no inline arms. `check_inputs`: the inputs that `horsies check` builds the graph from.
-    `graph_waits_on_without`: palette task names that the graph does not list in `waits_on` (the invalid-program
+    `graph_other_targets_without`: palette task names that the graph does not list in `other_targets` (the invalid-program
     mutations use both; a valid palette uses the defaults)."""
 
     def hooks_of(work: Work) -> tuple[horsies.EndHook, ...]:
@@ -516,8 +516,8 @@ def build_workflows(
             outcomes=horsies.outcomes_of(outcome_nodes),
         )
 
-    # A task behind a lookup is a target that the scan of the builder cannot name, so only `waits_on` lists it.
-    graph_tasks = cast('TaskSet', TasksBehindALookup(tasks)) if graph_waits_on_without else tasks  # SAFETY: the lookup gives each attribute of `tasks`, and the builder reads only those
+    # A task behind a lookup is a target that the scan of the builder cannot name, so only `other_targets` lists it.
+    graph_tasks = cast('TaskSet', TasksBehindALookup(tasks)) if graph_other_targets_without else tasks  # SAFETY: the lookup gives each attribute of `tasks`, and the builder reads only those
 
     def add_task_node(g: horsies.GraphBuilder, node: TaskNode, nodes: dict[str, Any]) -> horsies.Node:  # SAFETY: `nodes` maps a node name to the node that the graph builder returned: task, child and signal nodes of different types
         step_in = task_node_input(node, nodes)
@@ -597,7 +597,7 @@ def build_workflows(
     @horsies.graph(
         'gen_graph', version=1, execution=graph.execution, deadline=None, signals=(GenNote, GenTight),
         check_inputs=check_inputs,
-        waits_on=(
+        other_targets=(
             *(
                 listed
                 for name, listed in (
@@ -609,7 +609,7 @@ def build_workflows(
                     ('gen_task_fanout', tasks.gen_task_fanout),
                     ('gen_hook_task', tasks.gen_hook_task),
                 )
-                if name not in graph_waits_on_without
+                if name not in graph_other_targets_without
             ),
             gen_durable_v1,
             gen_durable_v2,
@@ -625,7 +625,7 @@ def build_workflows(
         gen_durable_v1, gen_durable_v2, gen_graph,
     )
     # SAFETY: the generated test sets the wait targets of the generated durable functions; no public setter exists
-    gen_durable_v1._waits_on = targets
+    gen_durable_v1._other_targets = targets
     # SAFETY: the generated test sets the wait targets of the generated durable functions; no public setter exists
-    gen_durable_v2._waits_on = targets
+    gen_durable_v2._other_targets = targets
     return WorkflowSet(durable_v1=gen_durable_v1, durable_v2=gen_durable_v2, graph=gen_graph)

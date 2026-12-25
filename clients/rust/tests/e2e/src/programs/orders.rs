@@ -379,7 +379,7 @@ macro_rules! async_program {
                 fn spec() -> DurableFunctionSpec<Self> {
                     DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE)
                         .signal(PAYMENT_CONFIRMED)
-                        .waits_on(OpenStep::definition())
+                        .other_target(OpenStep::definition())
                 }
 
                 async fn run(

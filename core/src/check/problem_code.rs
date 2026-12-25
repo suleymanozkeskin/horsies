@@ -710,9 +710,9 @@ pub enum CheckProblemCode {
         remedy = "Give the schedule input the key field of the target's run limit, with a canonical key text."
     )]
     ScheduleLimitKeyInvalid,
-    /// A durable body or a graph builder has an unnameable step, child or node target, an unreadable body, or passes its context or its builder on, or a durable body observes another run, without declaring the possible targets in `waits_on`.
+    /// A durable body or a graph builder has an unnameable step, child or node target, an unreadable body, or passes its context or its builder on, or a durable body observes another run, without declaring the possible targets in `other_targets`.
     #[code_catalog(
-        remedy = "Name each step, child or node target directly at its call site, or list every possible target in `waits_on`. List there also the definition of every run that the body observes."
+        remedy = "Name each step, child or node target directly at its call site, or list every possible target in `other_targets`. List there also the definition of every run that the body observes."
     )]
     WaitTargetsNotDeclared,
     /// A name has a character, or a first character, that its form does not allow (a worker name, the name of an app database).
@@ -733,9 +733,9 @@ pub enum CheckProblemCode {
         remedy = "Wait for the node itself instead of its `ended()`, or use its `ended()` in `completes_when` too, with an output node that does not need it."
     )]
     EndedNodeRequiredByEndJoin,
-    /// A body or a graph builder declares `waits_on` and has a call whose step, child or node target the check cannot name: a finding that names the call, because a missing entry of `waits_on` quarantines the run.
+    /// A body or a graph builder declares `other_targets` and has a call whose step, child or node target the check cannot name: a finding that names the call, because a missing entry of `other_targets` quarantines the run.
     #[code_catalog(
-        remedy = "Name the target directly at its call, or make sure that `waits_on` lists every target that this call can have."
+        remedy = "Name the target directly at its call, or make sure that `other_targets` lists every target that this call can have."
     )]
     WaitTargetNotNamed,
     /// A task leaves a stop request to its body (`LEAVE_TO_BODY`), and the check finds no `stop_request` call in the body: a finding, because such a body runs to its end after a cancel.

@@ -317,9 +317,9 @@ macro_rules! fleet_program {
 
                 fn spec() -> DurableFunctionSpec<Self> {
                     DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE)
-                        .waits_on(Sweeper::definition())
-                        .waits_on(Listener::definition())
-                        .waits_on(Idler::definition())
+                        .other_target(Sweeper::definition())
+                        .other_target(Listener::definition())
+                        .other_target(Idler::definition())
                 }
 
                 async fn run(
