@@ -14,6 +14,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Final
 
+from faults.tier1.harness.http_error_body import read_error_body
+
 DEFAULT_METRICS_TIMEOUT_S: Final = 3.0
 FLEET_QUERY_NAMES: Final[tuple[str, ...]] = (
     'queue_tasks',
@@ -252,7 +254,7 @@ class WorkerMetricsClient:
                 body = resp.read().decode('utf-8', errors='replace')
                 return WorkerProbeResponse(status=int(resp.status), body=body)
         except urllib.error.HTTPError as exc:
-            body = exc.read().decode('utf-8', errors='replace')
+            body = read_error_body(exc, method='GET', url=url).decode('utf-8', errors='replace')
             return WorkerProbeResponse(status=int(exc.code), body=body)
 
     def get_livez(self) -> WorkerProbeResponse:
