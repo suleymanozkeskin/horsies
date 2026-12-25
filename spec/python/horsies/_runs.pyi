@@ -886,6 +886,15 @@ class ChildProcessFacts:
 
 @final
 @dataclass(frozen=True)
+class AppDatabaseWithoutListen:
+    """An app database whose relay should listen and has no LISTEN: the relay polls its outbox, and the worker tries the LISTEN again."""
+    name: str
+    """The name that the app declares for the database."""
+    since: datetime
+    """Since when: the start of the worker, or the time at which it lost the connection."""
+
+@final
+@dataclass(frozen=True)
 class WorkerFacts:
     """Typed worker snapshot (`tasks_without_body` and `child_processes` are each capped at 64 entries; `*_count` holds totals)."""
     id: WorkerId
@@ -916,8 +925,8 @@ class WorkerFacts:
     tasks_without_body_count: int
     child_processes: tuple[ChildProcessFacts, ...]
     child_process_count: int
-    app_databases_without_listen: tuple[str, ...]
-    """The app databases whose relay should listen and has no LISTEN now: the relay polls, and the worker tries the LISTEN again."""
+    app_databases_without_listen: tuple[AppDatabaseWithoutListen, ...]
+    """The app databases whose relay should listen and has no LISTEN at the time of the snapshot, in name order."""
 
 @final
 @dataclass(frozen=True)

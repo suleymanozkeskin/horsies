@@ -223,7 +223,7 @@ pub(super) async fn registration_findings(
 
 /// What the snapshots of the live workers show: one finding for each child
 /// process that a worker killed and whose exit it did not see, and one for each
-/// app database whose relay polls because its LISTEN is not set up.
+/// app database whose relay polls, because it has no LISTEN.
 pub(super) async fn snapshot_findings(
     pool: &CorePool,
     log: StatementLog,
@@ -251,7 +251,8 @@ pub(super) async fn snapshot_findings(
         findings.extend(without_listen.iter().map(|database| {
             LiveFinding::AppDatabaseRelayWithoutListen {
                 worker_id: worker.worker_id,
-                database: database.clone(),
+                database: database.name.clone(),
+                since: database.since,
             }
         }));
     }

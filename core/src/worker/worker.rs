@@ -35,6 +35,7 @@ use crate::core::value_codec::ValueCodec;
 use crate::db::{CorePool, WORST_END_AFTER_DEADLINE};
 use crate::events::SpanEndState;
 use crate::worker::cancel_router::LiveWakeUps;
+use crate::worker::children::SnapshotClock;
 use crate::worker::claim_pass::{
     begin_claimed_ahead, run_claim_and_begin_pass, run_wake_up_claim_and_begin_pass,
     AttemptConfirmation, BeginRoom, ClaimPassEnd, ClaimPassOutcome, ClaimPassScope,
@@ -72,7 +73,7 @@ use crate::worker::relay::{
 };
 use crate::worker::waiting_runs::{RoundEnd, WaitingRunPasses, WaitingRuns};
 use crate::worker::worker_state::{
-    write_worker_state_snapshot, WorkerStateError, WorkerStateSnapshot,
+    write_worker_state_snapshot, AppDatabaseWithoutListen, WorkerStateError, WorkerStateSnapshot,
 };
 use crate::workflow_engine::wake_up::{
     give_back_unbegun_wake_up, reconcile_worker_claimed_wake_ups, release_unreached_wake_up,
@@ -1539,8 +1540,16 @@ impl WorkerCoordinator {
 
     /// The app databases whose relay should listen and has no LISTEN now, in
     /// name order: such a relay polls.
-    pub(crate) fn app_databases_without_listen(&self) -> Vec<String> {
-        self.app_outboxes.without_listen()
+    pub(crate) fn app_databases_without_listen(&self) -> Vec<AppDatabaseWithoutListen> {
+        let clock = SnapshotClock::now();
+        self.app_outboxes
+            .without_listen()
+            .into_iter()
+            .map(|relay| AppDatabaseWithoutListen {
+                name: relay.database.as_str().to_owned(),
+                since: clock.wall_time_of(relay.since),
+            })
+            .collect()
     }
 
     /// The relays of the app's separate app databases, for the tests that

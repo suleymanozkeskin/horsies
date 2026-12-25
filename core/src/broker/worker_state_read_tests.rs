@@ -70,7 +70,8 @@ pub(crate) async fn insert_snapshot(
                  child_process_count, tasks_without_body_count, telemetry_state, handler_child_state, queue_ids, \
                  child_pids, child_modes, child_states, child_occupants, child_stuck, \
                  child_drain_started_at, child_drain_deadline, \
-                 tasks_without_body, hostname, profile_name, app_databases_without_listen \
+                 tasks_without_body, hostname, profile_name, app_databases_without_listen, \
+                 app_databases_without_listen_since \
              ) VALUES ( \
                  $1, horsies.horsies_now() - ($2::bigint * interval '1 second'), \
                  horsies.horsies_now(), 1000, 2000, \
@@ -81,7 +82,7 @@ pub(crate) async fn insert_snapshot(
                  ARRAY[2, 1]::smallint[], ARRAY[0, 1]::smallint[], \
                  $6, $7, \
                  ARRAY[(SELECT min(task_name_id) FROM horsies.horsies_task_names)]::integer[], \
-                 'snapshot-host', $5, '{}' \
+                 'snapshot-host', $5, '{}', '{}' \
              )",
             &[
                 &snapshot.worker_id,

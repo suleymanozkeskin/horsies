@@ -2925,6 +2925,8 @@ CREATE TABLE horsies_worker_states (
                                           -- and the start of the worker refuse one); NULL: none
     app_databases_without_listen text[] NOT NULL, -- the app databases whose relay should listen and has no LISTEN now:
                                                   -- it polls (at most MAX_APP_DATABASES)
+    app_databases_without_listen_since timestamptz[] NOT NULL, -- the same databases: since when the relay has no LISTEN
+                                                               -- (the start of the worker, or the lost connection)
     CONSTRAINT horsies_worker_states_counts CHECK (
         attempts_running >= 0 AND attempts_claimed >= 0 AND wake_ups_running >= 0
         AND seats_isolated >= 0 AND seats_shared_async >= 0 AND seats_shared_thread >= 0 AND seats_down >= 0
@@ -2955,6 +2957,10 @@ CREATE TABLE horsies_worker_states (
         array_ndims(app_databases_without_listen) IS NOT DISTINCT FROM
             (CASE WHEN cardinality(app_databases_without_listen) = 0 THEN NULL ELSE 1 END)
         AND cardinality(app_databases_without_listen) <= 64 AND array_position(app_databases_without_listen, NULL) IS NULL
+        AND array_ndims(app_databases_without_listen_since) IS NOT DISTINCT FROM
+            (CASE WHEN cardinality(app_databases_without_listen_since) = 0 THEN NULL ELSE 1 END)
+        AND cardinality(app_databases_without_listen_since) = cardinality(app_databases_without_listen)
+        AND array_position(app_databases_without_listen_since, NULL) IS NULL
     ),
     CONSTRAINT horsies_worker_states_child_list CHECK (
         array_ndims(child_pids) IS NOT DISTINCT FROM (CASE WHEN cardinality(child_pids) = 0 THEN NULL ELSE 1 END)

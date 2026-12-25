@@ -3387,12 +3387,13 @@ CREATE FUNCTION horsies_worker_states_row_rules(
     "tasks_without_body" integer[],
     "hostname" text,
     "profile_name" text,
-    "app_databases_without_listen" text[]
+    "app_databases_without_listen" text[],
+    "app_databases_without_listen_since" timestamptz[]
 ) RETURNS boolean
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
-    IF (array_ndims(app_databases_without_listen) IS NOT DISTINCT FROM (CASE WHEN cardinality(app_databases_without_listen) = 0 THEN NULL ELSE 1 END) AND cardinality(app_databases_without_listen) <= 64 AND array_position(app_databases_without_listen, NULL) IS NULL) IS NOT FALSE
+    IF (array_ndims(app_databases_without_listen) IS NOT DISTINCT FROM (CASE WHEN cardinality(app_databases_without_listen) = 0 THEN NULL ELSE 1 END) AND cardinality(app_databases_without_listen) <= 64 AND array_position(app_databases_without_listen, NULL) IS NULL AND array_ndims(app_databases_without_listen_since) IS NOT DISTINCT FROM (CASE WHEN cardinality(app_databases_without_listen_since) = 0 THEN NULL ELSE 1 END) AND cardinality(app_databases_without_listen_since) = cardinality(app_databases_without_listen) AND array_position(app_databases_without_listen_since, NULL) IS NULL) IS NOT FALSE
        AND (array_ndims(child_drain_started_at) IS NOT DISTINCT FROM (CASE WHEN cardinality(child_drain_started_at) = 0 THEN NULL ELSE 1 END) AND array_ndims(child_drain_deadline) IS NOT DISTINCT FROM (CASE WHEN cardinality(child_drain_deadline) = 0 THEN NULL ELSE 1 END) AND cardinality(child_drain_started_at) = cardinality(array_positions(child_states, 2::smallint)) AND cardinality(child_drain_deadline) = cardinality(child_drain_started_at) AND array_position(child_drain_started_at, NULL) IS NULL AND array_position(child_drain_deadline, NULL) IS NULL) IS NOT FALSE
        AND (array_ndims(child_pids) IS NOT DISTINCT FROM (CASE WHEN cardinality(child_pids) = 0 THEN NULL ELSE 1 END) AND cardinality(child_pids) <= 64 AND cardinality(child_pids) <= child_process_count AND cardinality(child_modes) = cardinality(child_pids) AND cardinality(child_states) = cardinality(child_pids) AND cardinality(child_occupants) = cardinality(child_pids) AND cardinality(child_stuck) = cardinality(child_pids) AND array_position(child_pids, NULL) IS NULL AND array_position(child_modes, NULL) IS NULL AND array_position(child_states, NULL) IS NULL AND array_position(child_occupants, NULL) IS NULL AND array_position(child_stuck, NULL) IS NULL AND child_modes <@ ARRAY[1, 2, 3]::smallint[] AND child_states <@ ARRAY[1, 2, 3, 4]::smallint[] AND 0 <= ALL (child_occupants) AND 1000 >= ALL (child_occupants) AND 0 <= ALL (child_stuck)) IS NOT FALSE
        AND (attempts_running >= 0 AND attempts_claimed >= 0 AND wake_ups_running >= 0 AND seats_isolated >= 0 AND seats_shared_async >= 0 AND seats_shared_thread >= 0 AND seats_down >= 0 AND child_process_count >= 0 AND tasks_without_body_count >= 0 AND (memory_bytes IS NULL OR memory_bytes >= 0) AND (children_memory_bytes IS NULL OR children_memory_bytes >= 0) AND (cpu_millicores IS NULL OR cpu_millicores >= 0) AND (children_cpu_millicores IS NULL OR children_cpu_millicores >= 0)) IS NOT FALSE
@@ -3404,7 +3405,7 @@ BEGIN
     THEN
         RETURN true;
     END IF;
-    IF NOT (array_ndims(app_databases_without_listen) IS NOT DISTINCT FROM (CASE WHEN cardinality(app_databases_without_listen) = 0 THEN NULL ELSE 1 END) AND cardinality(app_databases_without_listen) <= 64 AND array_position(app_databases_without_listen, NULL) IS NULL) THEN
+    IF NOT (array_ndims(app_databases_without_listen) IS NOT DISTINCT FROM (CASE WHEN cardinality(app_databases_without_listen) = 0 THEN NULL ELSE 1 END) AND cardinality(app_databases_without_listen) <= 64 AND array_position(app_databases_without_listen, NULL) IS NULL AND array_ndims(app_databases_without_listen_since) IS NOT DISTINCT FROM (CASE WHEN cardinality(app_databases_without_listen_since) = 0 THEN NULL ELSE 1 END) AND cardinality(app_databases_without_listen_since) = cardinality(app_databases_without_listen) AND array_position(app_databases_without_listen_since, NULL) IS NULL) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_worker_states',
             CONSTRAINT = 'horsies_worker_states_app_databases_list',
             MESSAGE = 'new row for relation "horsies_worker_states" violates check constraint "horsies_worker_states_app_databases_list"';
@@ -3463,7 +3464,7 @@ ALTER TABLE horsies_worker_states
     DROP CONSTRAINT horsies_worker_states_queues_list,
     DROP CONSTRAINT horsies_worker_states_tasks_without_body_list,
     DROP CONSTRAINT horsies_worker_states_telemetry_known,
-    ADD CONSTRAINT horsies_worker_states_row_rules CHECK (horsies_worker_states_row_rules(memory_bytes, children_memory_bytes, cpu_millicores, children_cpu_millicores, attempts_running, attempts_claimed, wake_ups_running, seats_isolated, seats_shared_async, seats_shared_thread, seats_down, child_process_count, tasks_without_body_count, telemetry_state, handler_child_state, queue_ids, child_pids, child_modes, child_states, child_occupants, child_stuck, child_drain_started_at, child_drain_deadline, tasks_without_body, hostname, profile_name, app_databases_without_listen));
+    ADD CONSTRAINT horsies_worker_states_row_rules CHECK (horsies_worker_states_row_rules(memory_bytes, children_memory_bytes, cpu_millicores, children_cpu_millicores, attempts_running, attempts_claimed, wake_ups_running, seats_isolated, seats_shared_async, seats_shared_thread, seats_down, child_process_count, tasks_without_body_count, telemetry_state, handler_child_state, queue_ids, child_pids, child_modes, child_states, child_occupants, child_stuck, child_drain_started_at, child_drain_deadline, tasks_without_body, hostname, profile_name, app_databases_without_listen, app_databases_without_listen_since));
 COMMENT ON CONSTRAINT horsies_worker_states_row_rules ON horsies_worker_states IS
     'the 9 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 

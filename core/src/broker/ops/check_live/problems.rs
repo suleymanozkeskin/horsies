@@ -17,6 +17,7 @@ use super::{
     LiveFinding, RegistryConflict, ScheduleSetDifferences, StoredValueReader,
     SynchronousReplicationGap, TaskReference,
 };
+use crate::broker::ops::health::whole_seconds;
 use crate::check::declared::{DeclaredCodeSchedules, DeclaredDefinitions, DeclaredNumber};
 use crate::check::{
     CheckProblem, CheckProblemCode, CheckSeverity, LiveCheckProblems, NoSourceCause, ProblemList,
@@ -535,12 +536,14 @@ pub fn live_problems_of(finding: &LiveFinding, sites: &LiveSites<'_>) -> CheckPr
         LiveFinding::AppDatabaseRelayWithoutListen {
             worker_id,
             database,
+            since,
         } => advice(
             CheckProblemCode::AppDatabaseRelayWithoutListen,
             database,
             &format!(
-                "the relay on worker {worker_id} polls, because its LISTEN is not set up; the \
-                 worker tries it again"
+                "the relay on worker {worker_id} polls and has no LISTEN since {}; the worker \
+                 tries it again",
+                whole_seconds(*since)
             ),
             runtime_state(),
         ),

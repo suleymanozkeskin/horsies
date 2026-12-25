@@ -1159,7 +1159,14 @@ fn worker_entry_of(entry: horsies_core::operations::ops::WorkerEntry) -> WorkerE
                     })
                     .collect(),
                 child_process_count: snap.child_process_count,
-                app_databases_without_listen: snap.app_databases_without_listen,
+                app_databases_without_listen: snap
+                    .app_databases_without_listen
+                    .into_iter()
+                    .map(|database| AppDatabaseWithoutListen {
+                        name: database.name,
+                        since: database.since,
+                    })
+                    .collect(),
             })
         }
     }

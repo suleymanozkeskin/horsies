@@ -8,12 +8,13 @@ import contextlib
 import time
 from collections.abc import AsyncGenerator, Callable
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Final, cast
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import psycopg
 import pytest
+from psycopg import sql
 from psycopg.rows import TupleRow
 
 import horsies
@@ -888,7 +889,7 @@ async def test_txn_02_a_worker_whose_app_database_does_not_answer_its_listen_ser
                 facts = [entry for entry in health.value.workers if entry.id == worker_id]
                 if not any(
                     isinstance(entry, horsies.WorkerFacts)
-                    and entry.app_databases_without_listen == (storefront.SALES_DATABASE,)
+                    and [database.name for database in entry.app_databases_without_listen] == [storefront.SALES_DATABASE]
                     for entry in facts
                 ):
                     return None
@@ -898,3 +899,71 @@ async def test_txn_02_a_worker_whose_app_database_does_not_answer_its_listen_ser
             # guarantee: O19p
             assert check.status is horsies.HealthCheckStatus.FAILING, check
             assert storefront.SALES_DATABASE in check.detail, check
+
+
+async def _relays_check(app: horsies.AsyncHorsies, status: horsies.HealthCheckStatus) -> horsies.HealthCheck:
+    """The check of the relays, once the health report gives it with `status`."""
+
+    async def read() -> horsies.HealthCheck | None:
+        health = await app.ops.health()
+        if not isinstance(health, horsies.Found):
+            return None
+        check = next(c for c in health.value.checks if c.name is horsies.HealthCheckName.APP_DATABASE_RELAYS)
+        return check if check.status is status else None
+
+    return await wait_until(read, bound=STEP_BOUND, what=f'the check of the relays is {status}')
+
+
+async def _live_codes(app: horsies.AsyncHorsies) -> set[horsies.CheckProblemCode]:
+    live = await app.ops.check_live()
+    match live:
+        case horsies.LiveCheckPassed():
+            return set()
+        case horsies.LiveCheckReport():
+            return {problem.code for problem in (*live.problems, *live.findings)}
+        case horsies.NotChecked():
+            raise AssertionError(f'the live check did not run: {live}')
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_txn_02_a_relay_that_loses_its_listen_is_in_the_health_report_and_the_live_check_until_it_listens_again(
+    scenario: Scenario,
+) -> None:
+    """The app database goes away while the worker runs: it ends every session and takes no new one. The worker serves on,
+    and the health report and the live check name the database. When it is back, the relay listens again."""
+    prog = storefront.program()
+    async with _app_database_with_outbox(scenario, prog) as app_db_url:
+        name = urlsplit(app_db_url).path.removeprefix('/')
+        server_url = urlunsplit(urlsplit(app_db_url)._replace(path='/postgres'))
+        worker = scenario.workers.start(
+            'tests.e2e.scenarios.programs.storefront:app_listen', name='loses_its_listen',
+            env={storefront.APP_DATABASE_URL_VARIABLE: app_db_url},
+        )
+        async with _producer_with_app_database(prog, scenario.url, app_db_url) as app:
+            worker_id = await live_worker_id(app, worker.pid)
+            _ = await _relays_check(app, horsies.HealthCheckStatus.PASSING)
+            # guarantee: O19p
+            assert horsies.CheckProblemCode.APP_DATABASE_RELAY_WITHOUT_LISTEN not in await _live_codes(app)
+            before_the_loss = datetime.now(timezone.utc)
+            with psycopg.connect(server_url, autocommit=True) as server:
+                server.execute(sql.SQL('ALTER DATABASE {} ALLOW_CONNECTIONS false').format(sql.Identifier(name)))
+                try:
+                    server.execute('SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = %s', (name,))
+                    lost = await _relays_check(app, horsies.HealthCheckStatus.FAILING)
+                    # guarantee: O19p
+                    assert storefront.SALES_DATABASE in lost.detail, lost
+                    assert horsies.CheckProblemCode.APP_DATABASE_RELAY_WITHOUT_LISTEN in await _live_codes(app)
+                    health = await app.ops.health()
+                    assert isinstance(health, horsies.Found), health
+                    facts = next(entry for entry in health.value.workers if entry.id == worker_id)
+                    assert isinstance(facts, horsies.WorkerFacts), facts
+                    (database,) = facts.app_databases_without_listen
+                    assert database.name == storefront.SALES_DATABASE and database.since >= before_the_loss, database
+                finally:
+                    server.execute(sql.SQL('ALTER DATABASE {} ALLOW_CONNECTIONS true').format(sql.Identifier(name)))
+            _ = await _relays_check(app, horsies.HealthCheckStatus.PASSING)
+            # guarantee: O19p
+            assert horsies.CheckProblemCode.APP_DATABASE_RELAY_WITHOUT_LISTEN not in await _live_codes(app)
+            _ = await _commit_cart(app, prog, app_db_url, 'c1')
+            await _check_carts_done(app, scenario.url, {'c1'})

@@ -154,6 +154,7 @@ from horsies._runs import (
     AttemptReleasedAtDrain,
     AttemptFailed,
     ChangeToken,
+    AppDatabaseWithoutListen,
     ChildProcessFacts,
     CreatedByNoRun,
     DrainClock,
@@ -1923,7 +1924,9 @@ def _worker_facts(w: wo.ReadHealthAnsWorkersWorkersItemReportedWorker) -> Worker
         tasks_without_body_count=s.tasks_without_body_count,
         child_processes=children,
         child_process_count=s.child_process_count,
-        app_databases_without_listen=s.app_databases_without_listen,
+        app_databases_without_listen=tuple(
+            AppDatabaseWithoutListen(name=database.name, since=database.since) for database in s.app_databases_without_listen
+        ),
     )
 
 

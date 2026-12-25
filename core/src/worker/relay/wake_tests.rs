@@ -339,7 +339,12 @@ async fn app_databases_that_never_answer_hold_the_start_for_one_bound_and_no_oth
         .await
         .expect("a silent app database stops no start");
     let waited = started.elapsed();
-    assert_eq!(relays.without_listen(), ["billing", "stock"]);
+    let names: Vec<String> = relays
+        .without_listen()
+        .into_iter()
+        .map(|relay| relay.database.as_str().to_owned())
+        .collect();
+    assert_eq!(names, ["billing", "stock"]);
     assert!(
         waited >= APP_DATABASE_START_WAIT && waited < APP_DATABASE_START_WAIT * 2,
         "the start waited {waited:?}; one bound is {APP_DATABASE_START_WAIT:?}"
@@ -360,12 +365,12 @@ async fn a_relay_without_its_listen_polls_and_listens_once_its_app_database_answ
         session_url: gate.url_for(app_db.url()),
     };
     let world = relay_world_on(app_db, wake, OutboxSchema::public()).await;
-    assert_eq!(world.worker.app_databases_without_listen(), ["orders"]);
+    assert_eq!(without_listen(&world), ["orders"]);
     assert!(gate.refused() >= 1, "the start tried the LISTEN");
     with_running_relays(&world, async {
         relay_one_send(&world).await;
         assert_eq!(
-            world.worker.app_databases_without_listen(),
+            without_listen(&world),
             ["orders"],
             "the call was applied with no LISTEN"
         );
@@ -375,10 +380,7 @@ async fn a_relay_without_its_listen_polls_and_listens_once_its_app_database_answ
         })
         .await;
         gate.open();
-        until("the relay listens", || {
-            world.worker.app_databases_without_listen().is_empty()
-        })
-        .await;
+        until("the relay listens", || without_listen(&world).is_empty()).await;
         // The switch wakes the relay for one pass; the send after it is the one
         // that only a notice applies in time.
         relay_one_send(&world).await;
@@ -393,6 +395,57 @@ async fn a_relay_without_its_listen_polls_and_listens_once_its_app_database_answ
     .await;
     assert!(outbox_ids(&world).await.is_empty());
     world.teardown().await;
+}
+
+/// The connection of the LISTEN ends while the relay runs, and the server takes
+/// no new one. The worker names the database and the time of the loss, and the
+/// relay applies a call by its safety pass. Once the server answers again, the
+/// listener connects by itself and the worker names nothing any more.
+#[tokio::test]
+async fn a_relay_that_loses_its_listen_is_named_until_it_listens_again() {
+    let app_db = TestDatabase::create_empty().await;
+    let gate = GatedServer::closed(app_db.url()).await;
+    gate.open();
+    let wake = RelayWake::ListenOnSessionUrl {
+        session_url: gate.url_for(app_db.url()),
+    };
+    let world = relay_world_on(app_db, wake, OutboxSchema::public()).await;
+    assert!(without_listen(&world).is_empty(), "the LISTEN was set up");
+    with_running_relays(&world, async {
+        let before_the_loss = chrono::Utc::now();
+        gate.close();
+        until("the relay has lost its LISTEN", || {
+            without_listen(&world) == ["orders"]
+        })
+        .await;
+        let lost = world.worker.app_databases_without_listen();
+        assert!(
+            lost[0].since >= before_the_loss && lost[0].since <= chrono::Utc::now(),
+            "{lost:?}, lost after {before_the_loss}"
+        );
+        relay_one_send(&world).await;
+        let later = world.worker.app_databases_without_listen();
+        assert_eq!(later.len(), 1, "the call was applied with no LISTEN");
+        let moved = (later[0].since - lost[0].since).num_milliseconds().abs();
+        assert!(moved < 100, "the time of the loss moved by {moved} ms");
+        gate.open();
+        until("the relay listens again", || {
+            without_listen(&world).is_empty()
+        })
+        .await;
+    })
+    .await;
+    assert!(outbox_ids(&world).await.is_empty());
+    world.teardown().await;
+}
+
+/// The names of the app databases without a LISTEN that the worker reports.
+fn without_listen(world: &RelayWorld) -> Vec<String> {
+    let databases = world.worker.app_databases_without_listen();
+    databases
+        .into_iter()
+        .map(|database| database.name)
+        .collect()
 }
 
 /// Waits until `holds`, at most [`LISTEN_AGAIN_BOUND`].

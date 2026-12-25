@@ -1047,7 +1047,8 @@ async fn insert_snapshot(
                  child_process_count, tasks_without_body_count, telemetry_state, handler_child_state, queue_ids, \
                  child_pids, child_modes, child_states, child_occupants, child_stuck, \
                  child_drain_started_at, child_drain_deadline, \
-                 tasks_without_body, hostname, profile_name, app_databases_without_listen \
+                 tasks_without_body, hostname, profile_name, app_databases_without_listen, \
+                 app_databases_without_listen_since \
              ) VALUES ( \
                  $1, horsies.horsies_now(), horsies.horsies_now(), NULL, NULL, \
                  9001, NULL, 0, 0, 0, \
@@ -1055,7 +1056,7 @@ async fn insert_snapshot(
                  0, 0, 1, 1, $2, \
                  $3, $4, $4, $4, $4, \
                  '{}', '{}', \
-                 $3, 'test-worker-host', NULL, '{}' \
+                 $3, 'test-worker-host', NULL, '{}', '{}' \
              )",
             &[
                 &worker_id,
@@ -1953,11 +1954,12 @@ async fn a_relay_without_its_listen_on_a_live_worker_is_app_database_relay_witho
                 let LiveFinding::AppDatabaseRelayWithoutListen {
                     worker_id,
                     database,
+                    since,
                 } = finding
                 else {
                     return None;
                 };
-                Some((*worker_id, database.clone()))
+                Some((*worker_id, format!("{database} {}", since.format("%H:%M"))))
             })
             .collect()
     };
@@ -1965,7 +1967,8 @@ async fn a_relay_without_its_listen_on_a_live_worker_is_app_database_relay_witho
     assert!(without_listen(&findings_of(&fx, &inputs).await).is_empty());
     client
         .execute(
-            "UPDATE horsies.horsies_worker_states SET app_databases_without_listen = '{billing,orders}'",
+            "UPDATE horsies.horsies_worker_states SET app_databases_without_listen = '{billing,orders}', \
+             app_databases_without_listen_since = '{2027-01-15 08:00:00+00,2027-01-15 08:01:00+00}'",
             &[],
         )
         .await
@@ -1974,8 +1977,8 @@ async fn a_relay_without_its_listen_on_a_live_worker_is_app_database_relay_witho
     assert_eq!(
         without_listen(&findings_of(&fx, &inputs).await),
         [
-            (worker, "billing".to_owned()),
-            (worker, "orders".to_owned())
+            (worker, "billing 08:00".to_owned()),
+            (worker, "orders 08:01".to_owned())
         ]
     );
     client

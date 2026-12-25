@@ -177,7 +177,7 @@ pub(super) async fn check_app_database_installations(
                     pool.close();
                     checked.unwrap_or_else(|_elapsed| AppDatabaseInstallationOutcome::Unreachable {
                         cause: format!(
-                            "no answer within {} ms",
+                            "the installation ids of the two databases were not read within {} ms",
                             APP_DATABASE_START_WAIT.as_millis()
                         ),
                     })

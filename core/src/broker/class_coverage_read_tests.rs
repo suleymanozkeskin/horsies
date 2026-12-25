@@ -37,7 +37,8 @@ async fn insert_worker_state(
                  child_process_count, tasks_without_body_count, telemetry_state, handler_child_state, queue_ids, \
                  child_pids, child_modes, child_states, child_occupants, child_stuck, \
                  child_drain_started_at, child_drain_deadline, \
-                 tasks_without_body, hostname, profile_name, app_databases_without_listen \
+                 tasks_without_body, hostname, profile_name, app_databases_without_listen, \
+                 app_databases_without_listen_since \
              ) VALUES ( \
                  $1, horsies.horsies_now(), horsies.horsies_now(), NULL, NULL, \
                  9001, NULL, 0, 0, 0, \
@@ -45,7 +46,7 @@ async fn insert_worker_state(
                  0, 0, 1, 1, $6, \
                  $7, $8, $8, $8, $8, \
                  '{}', '{}', \
-                 $7, 'test-worker-host', NULL, '{}' \
+                 $7, 'test-worker-host', NULL, '{}', '{}' \
              )",
             &[
                 &worker_id,
@@ -386,10 +387,11 @@ async fn insert_older_snapshots(client: &tokio_postgres::Client, worker_id: i32,
                  wake_ups_running, seats_isolated, seats_shared_async, seats_shared_thread, seats_down, \
                  child_process_count, tasks_without_body_count, telemetry_state, handler_child_state, \
                  queue_ids, child_pids, child_modes, child_states, child_occupants, child_stuck, \
-                 child_drain_started_at, child_drain_deadline, tasks_without_body, hostname, app_databases_without_listen \
+                 child_drain_started_at, child_drain_deadline, tasks_without_body, hostname, app_databases_without_listen, \
+                 app_databases_without_listen_since \
              ) SELECT $1, oldest.snapshot_at - g * interval '1 millisecond', horsies.horsies_now(), 9001, \
                  0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 1, '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}', \
-                 'h', '{}' \
+                 'h', '{}', '{}' \
                FROM (SELECT coalesce(min(s.snapshot_at), horsies.horsies_now()) AS snapshot_at \
                      FROM horsies.horsies_worker_states s WHERE s.worker_id = $1) AS oldest \
                CROSS JOIN generate_series(1, $2::bigint) AS g",

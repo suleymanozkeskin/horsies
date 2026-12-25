@@ -210,7 +210,7 @@ pub struct WorkerStateSnapshot {
     pub profile_name: Option<String>,
     /// The app databases whose relay should listen and has no LISTEN now (at most
     /// [`MAX_APP_DATABASES`], the bound of the declared set).
-    pub app_databases_without_listen: Vec<String>,
+    pub app_databases_without_listen: Vec<AppDatabaseWithoutListen>,
 }
 
 /// One decoded row returned from `horsies_worker_states`.
@@ -241,7 +241,7 @@ pub struct WorkerStateRow {
     pub tasks_without_body: Vec<i32>,
     pub hostname: String,
     pub profile_name: Option<String>,
-    pub app_databases_without_listen: Vec<String>,
+    pub app_databases_without_listen: Vec<AppDatabaseWithoutListen>,
 }
 
 /// Validation or database errors from worker state snapshot persistence/reads.
@@ -395,6 +395,48 @@ fn check_drain_clock(idx: usize, child: &ChildProcessFact) -> Result<(), WorkerS
     }
 }
 
+/// An app database whose relay should listen and has no LISTEN: the relay polls.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppDatabaseWithoutListen {
+    /// The name that the app declares for the database.
+    pub name: String,
+    /// Since when the relay has no LISTEN: the start of the worker, or the loss
+    /// of the connection.
+    pub since: DateTime<Utc>,
+}
+
+/// The two arrays of the app databases without a LISTEN differ in length. The
+/// schema check `horsies_worker_states_app_databases_list` refuses such a row.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{names} app databases without a LISTEN, and {times} times")]
+pub struct WithoutListenShape {
+    pub names: usize,
+    pub times: usize,
+}
+
+/// The app databases without a LISTEN from the two arrays of a snapshot row.
+/// Pure.
+///
+/// Errors: [`WithoutListenShape`] when the arrays differ in length.
+pub(crate) fn app_databases_without_listen_of(
+    names: Vec<String>,
+    since: &[DateTime<Utc>],
+) -> Result<Vec<AppDatabaseWithoutListen>, WithoutListenShape> {
+    if names.len() != since.len() {
+        return Err(WithoutListenShape {
+            names: names.len(),
+            times: since.len(),
+        });
+    }
+    let pairs = names.into_iter().zip(since);
+    Ok(pairs
+        .map(|(name, since)| AppDatabaseWithoutListen {
+            name,
+            since: *since,
+        })
+        .collect())
+}
+
 /// Why the drain clock arrays of a snapshot row do not pair with its
 /// draining children. The schema check `horsies_worker_states_child_drain_clocks`
 /// refuses each of these rows, so a reader that meets one reads a row that
@@ -470,7 +512,7 @@ static INSERT_WORKER_STATE_SNAPSHOT: TypedStatement = TypedStatement::new(
          child_pids, child_modes, child_states, child_occupants, child_stuck, \
          tasks_without_body, hostname, profile_name, handler_child_state, \
          child_drain_started_at, child_drain_deadline, children_cpu_millicores, \
-         app_databases_without_listen \
+         app_databases_without_listen, app_databases_without_listen_since \
      ) VALUES ( \
          $1, COALESCE($2, horsies.horsies_now()), $3, $4, $5, \
          $6, $7, $8, $9, $10, \
@@ -478,7 +520,7 @@ static INSERT_WORKER_STATE_SNAPSHOT: TypedStatement = TypedStatement::new(
          $15, $16, $17, $18, \
          $19, $20, $21, $22, $23, \
          $24, $25, $26, $27, \
-         $28, $29, $30, $31 \
+         $28, $29, $30, $31, $32 \
      ) \
      RETURNING snapshot_at",
     &[
@@ -513,6 +555,7 @@ static INSERT_WORKER_STATE_SNAPSHOT: TypedStatement = TypedStatement::new(
         ParameterType::TimestamptzArray, // $29 child_drain_deadline
         ParameterType::Int4,             // $30 children_cpu_millicores
         ParameterType::TextArray,        // $31 app_databases_without_listen
+        ParameterType::TimestamptzArray, // $32 app_databases_without_listen_since
     ],
 );
 
@@ -526,7 +569,7 @@ static READ_LATEST_WORKER_STATES: TypedStatement = TypedStatement::new(
          child_pids, child_modes, child_states, child_occupants, child_stuck, \
          tasks_without_body, hostname, profile_name, handler_child_state, \
          child_drain_started_at, child_drain_deadline, children_cpu_millicores, \
-         app_databases_without_listen \
+         app_databases_without_listen, app_databases_without_listen_since \
      FROM horsies.horsies_worker_states \
      ORDER BY worker_id, snapshot_at DESC",
     &[],
@@ -550,6 +593,16 @@ pub async fn write_worker_state_snapshot(
     let mut child_states = Vec::with_capacity(normalized.children.len());
     let mut child_occupants = Vec::with_capacity(normalized.children.len());
     let mut child_stuck = Vec::with_capacity(normalized.children.len());
+    let without_listen: Vec<String> = normalized
+        .app_databases_without_listen
+        .iter()
+        .map(|database| database.name.clone())
+        .collect();
+    let without_listen_since: Vec<DateTime<Utc>> = normalized
+        .app_databases_without_listen
+        .iter()
+        .map(|database| database.since)
+        .collect();
     let mut child_drain_started_at = Vec::new();
     let mut child_drain_deadline = Vec::new();
     for child in &normalized.children {
@@ -603,7 +656,8 @@ pub async fn write_worker_state_snapshot(
         .value(&child_drain_started_at)
         .value(&child_drain_deadline)
         .value(&normalized.children_cpu_millicores)
-        .value(&normalized.app_databases_without_listen)
+        .value(&without_listen)
+        .value(&without_listen_since)
         .finish();
     log.log(stmt);
     let rows = pool
@@ -679,6 +733,16 @@ pub async fn read_latest_worker_states(
                     reason: shape.to_string(),
                 })
             })?;
+        let app_databases_without_listen = app_databases_without_listen_of(
+            column(row, stmt, "app_databases_without_listen")?,
+            &column::<Vec<DateTime<Utc>>>(row, stmt, "app_databases_without_listen_since")?,
+        )
+        .map_err(|shape| {
+            WorkerStateError::RowDecode(RowDecodeError::Shape {
+                statement: stmt.name(),
+                reason: shape.to_string(),
+            })
+        })?;
         let mut children = Vec::with_capacity(count);
         for idx in 0..count {
             children.push(ChildProcessFact {
@@ -716,7 +780,7 @@ pub async fn read_latest_worker_states(
             tasks_without_body: column(row, stmt, "tasks_without_body")?,
             hostname: column(row, stmt, "hostname")?,
             profile_name: column(row, stmt, "profile_name")?,
-            app_databases_without_listen: column(row, stmt, "app_databases_without_listen")?,
+            app_databases_without_listen,
         });
     }
     Ok(out)

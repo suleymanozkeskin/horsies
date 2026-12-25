@@ -254,6 +254,18 @@ impl SubscribeError {
     }
 }
 
+/// Whether a listener has its connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListenerLink {
+    /// The connection works, and every subscribed channel is LISTENed. A
+    /// connection that broke with no word from the server counts as working
+    /// until the next probe finds it.
+    Connected,
+    /// No connection since `since`: the listener has not connected yet, or it
+    /// lost its connection and connects again.
+    NotConnected { since: Instant },
+}
+
 /// How [`Listener::close`] ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ListenerClose {
@@ -505,6 +517,7 @@ struct Shared {
     registry: Mutex<Registry>,
     task_wake: Notify,
     notifications: AtomicU64,
+    link: Mutex<ListenerLink>,
 }
 
 struct Snapshot {
@@ -543,6 +556,24 @@ impl Shared {
                 Sink::Wake { .. } => {}
                 Sink::Payloads(queue) => queue.push_payload(payload),
             }
+        }
+    }
+
+    fn note_connected(&self) {
+        *lock(&self.link) = ListenerLink::Connected;
+    }
+
+    /// Notes that there is no connection. The time of the first such note
+    /// after a connection stays.
+    fn note_not_connected(&self) {
+        let mut link = lock(&self.link);
+        match *link {
+            ListenerLink::Connected => {
+                *link = ListenerLink::NotConnected {
+                    since: Instant::now(),
+                };
+            }
+            ListenerLink::NotConnected { .. } => {}
         }
     }
 
@@ -675,6 +706,9 @@ impl Listener {
             }),
             task_wake: Notify::new(),
             notifications: AtomicU64::new(0),
+            link: Mutex::new(ListenerLink::NotConnected {
+                since: Instant::now(),
+            }),
         });
         let subscribe_bound = RECONNECT_BACKOFF_LIMIT
             .saturating_add(plan.attempt_bound())
@@ -737,6 +771,11 @@ impl Listener {
             _registration: registration,
             queue,
         })
+    }
+
+    /// Whether the listener has its connection now, or since when it has none.
+    pub fn link(&self) -> ListenerLink {
+        *lock(&self.owner.shared.link)
     }
 
     /// Whether the listener task still runs: it was not closed, and its
@@ -974,6 +1013,10 @@ async fn run_listener(shared: Arc<Shared>, plan: Arc<ConnectPlan>) {
             Link::Down(down) => step_down(&shared, &plan, down, &snapshot).await,
             Link::Up(up) => step_up(&shared, up, &snapshot, plan.purpose()).await,
         };
+        match &link {
+            Link::Up(_) => {}
+            Link::Down(_) => shared.note_not_connected(),
+        }
     }
 }
 
@@ -1006,6 +1049,8 @@ async fn step_down(
     };
     match started {
         Ok(up) => {
+            // Before the subscribers read that they are confirmed.
+            shared.note_connected();
             shared.confirm_listened(&up.listened);
             match down.history {
                 History::ConnectedBefore => {
@@ -1518,6 +1563,9 @@ mod tests {
             }),
             task_wake: Notify::new(),
             notifications: AtomicU64::new(0),
+            link: Mutex::new(ListenerLink::NotConnected {
+                since: Instant::now(),
+            }),
         };
         let any = Arc::new(WakeSlot::new());
         let filtered = Arc::new(WakeSlot::new());
@@ -1595,6 +1643,9 @@ mod tests {
             }),
             task_wake: Notify::new(),
             notifications: AtomicU64::new(0),
+            link: Mutex::new(ListenerLink::NotConnected {
+                since: Instant::now(),
+            }),
         };
         let any = Arc::new(WakeSlot::new());
         let filtered = Arc::new(WakeSlot::new());
@@ -1661,6 +1712,9 @@ mod tests {
             }),
             task_wake: Notify::new(),
             notifications: AtomicU64::new(0),
+            link: Mutex::new(ListenerLink::NotConnected {
+                since: Instant::now(),
+            }),
         };
         let listened_channel = ChannelName::parse("task_done").expect("valid name");
         let unlistened_channel = ChannelName::parse("horsies_run_done").expect("valid name");
