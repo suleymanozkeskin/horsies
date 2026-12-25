@@ -91,13 +91,21 @@ const LEAVES_IN_WORK_OF_ONE_CLASS: usize = 2;
 /// The retention classes whose statements a connection holds at one time:
 /// engine tuning.
 ///
-/// A larger value keeps more memory in the server process of each
-/// connection: a prepared statement stays there with its plan. A smaller
-/// value makes a connection that works for more classes prepare again at
-/// each turn: one more round trip and one more plan for a use, which is what
-/// the unnamed statement costs at every use. No answer depends on the value:
-/// a statement that is not held is prepared again.
-const CLASSES_HELD: usize = 16;
+/// The server keeps a prepared statement with its plan in the process of its
+/// connection. Measured with PostgreSQL 18.2 for one statement: a read by a
+/// whole key 20 kB, an update of the run row 38 kB, the linger read 173 kB.
+/// The [`TEXTS_OF_ONE_LEAF`] texts of one leaf are about 1 MB together. Every
+/// pooled connection of every process can reach the bound, so the value
+/// counts once for each connection of a deployment. With 4 classes the bound
+/// is about 8 MB for a connection, and a connection that works for two
+/// classes (about 4 MB) is below it.
+///
+/// A larger value lets the server keep more memory for each connection. A
+/// smaller value makes a connection that works for more classes at one time
+/// prepare again: one more round trip and one more plan for a use, which is
+/// what the unnamed statement costs at every use. No answer depends on the
+/// value: a statement that is not held is prepared again.
+const CLASSES_HELD: usize = 4;
 
 /// The bound of a pooled connection: the texts of the working set of
 /// [`CLASSES_HELD`] retention classes.
@@ -309,7 +317,7 @@ mod tests {
             LEAF_STATEMENTS_OF_A_CONNECTION.statements(),
             TEXTS_OF_ONE_LEAF * LEAVES_IN_WORK_OF_ONE_CLASS * CLASSES_HELD
         );
-        // 30 texts, 2 leaves of a class, 16 classes.
-        assert_eq!(LEAF_STATEMENTS_OF_A_CONNECTION.statements(), 960);
+        // 30 texts, 2 leaves of a class, 4 classes.
+        assert_eq!(LEAF_STATEMENTS_OF_A_CONNECTION.statements(), 240);
     }
 }
