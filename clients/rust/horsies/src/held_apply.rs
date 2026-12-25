@@ -356,7 +356,6 @@ impl<R: HeldRun> Decode<'_, R> {
             AppliedOrRefused::Applied(AppliedCommandOutcome::TaskSent { task_run_id }) => {
                 SendOutcome::Sent(Sent {
                     run: self.run(task_id(task_run_id)).await,
-                    already_sent: false,
                 })
             }
             AppliedOrRefused::Applied(other) => unexpected("held_answer", &other),
@@ -382,15 +381,13 @@ impl<R: HeldRun> Decode<'_, R> {
             AppliedOrRefused::Applied(AppliedCommandOutcome::TaskSent { task_run_id }) => {
                 KeyedSendOutcome::Sent(Sent {
                     run: self.run(task_id(task_run_id)).await,
-                    already_sent: false,
                 })
             }
             AppliedOrRefused::Applied(AppliedCommandOutcome::TaskKeyReplayed {
                 task_run_id,
                 ..
-            }) => KeyedSendOutcome::Sent(Sent {
+            }) => KeyedSendOutcome::AlreadySent(AlreadySent {
                 run: self.run(task_id(task_run_id)).await,
-                already_sent: true,
             }),
             AppliedOrRefused::Applied(other) => unexpected("held_answer", &other),
             AppliedOrRefused::Refused(refusal) => match failure_of::<HeldNewRunReason>(refusal) {
@@ -450,7 +447,6 @@ impl<R: HeldRun> Decode<'_, R> {
                 workflow_run_id,
             }) => StartOutcome::Started(Started {
                 run: self.run(workflow_id(workflow_run_id)).await,
-                already_started: false,
             }),
             AppliedOrRefused::Applied(other) => unexpected("held_answer", &other),
             AppliedOrRefused::Refused(refusal) => match failure_of::<HeldNewRunReason>(refusal) {
@@ -476,14 +472,12 @@ impl<R: HeldRun> Decode<'_, R> {
                 workflow_run_id,
             }) => KeyedStartOutcome::Started(Started {
                 run: self.run(workflow_id(workflow_run_id)).await,
-                already_started: false,
             }),
             AppliedOrRefused::Applied(AppliedCommandOutcome::WorkflowKeyReplayed {
                 workflow_run_id,
                 ..
-            }) => KeyedStartOutcome::Started(Started {
+            }) => KeyedStartOutcome::AlreadyStarted(AlreadyStarted {
                 run: self.run(workflow_id(workflow_run_id)).await,
-                already_started: true,
             }),
             AppliedOrRefused::Applied(other) => unexpected("held_answer", &other),
             AppliedOrRefused::Refused(refusal) => match failure_of::<HeldNewRunReason>(refusal) {
@@ -588,10 +582,9 @@ impl<R: HeldRun> Decode<'_, R> {
     ) -> RerunOutcome<R, HeldRerunReason, OutcomeUnknowable> {
         match applied {
             AppliedOrRefused::Applied(applied) => {
-                let (id, already_rerun, form) = Self::rerun_of(&applied, false);
+                let (id, _made_by_this_call, form) = Self::rerun_of(&applied, false);
                 RerunOutcome::Rerun(Rerun {
                     run: self.run_with_form(id, form).await,
-                    already_rerun,
                 })
             }
             AppliedOrRefused::Refused(refusal) => match failure_of::<HeldRerunReason>(refusal) {
@@ -615,10 +608,11 @@ impl<R: HeldRun> Decode<'_, R> {
         match applied {
             AppliedOrRefused::Applied(applied) => {
                 let (id, already_rerun, form) = Self::rerun_of(&applied, true);
-                KeyedRerunOutcome::Rerun(Rerun {
-                    run: self.run_with_form(id, form).await,
-                    already_rerun,
-                })
+                let run = self.run_with_form(id, form).await;
+                match already_rerun {
+                    false => KeyedRerunOutcome::Rerun(Rerun { run }),
+                    true => KeyedRerunOutcome::AlreadyRerun(AlreadyRerun { run }),
+                }
             }
             AppliedOrRefused::Refused(refusal) => match failure_of::<HeldKeyedRerunReason>(refusal)
             {

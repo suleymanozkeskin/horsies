@@ -288,12 +288,10 @@ pub(crate) async fn send<In: Value, T: Value, E: HorsiesError>(
     match send_answer(name, answer) {
         RecordedSend::Sent { task_run_id, .. } => Ok(Sent {
             run: crate::calls::task_ref_of_core(call.task_name(), task_run_id),
-            already_sent: false,
         }),
-        RecordedSend::KeyReplayed { task_run_id, .. } => Ok(Sent {
-            run: crate::calls::task_ref_of_core(call.task_name(), task_run_id),
-            already_sent: true,
-        }),
+        RecordedSend::KeyReplayed { task_run_id, .. } => {
+            crate::calls::replayed_without_a_key("send")
+        }
         RecordedSend::Refused(refusal) => Err(reason_of_refusal(
             name,
             NameKind::Task,
@@ -319,11 +317,9 @@ pub(crate) async fn send_keyed<In: Value, T: Value, E: HorsiesError>(
     match send_answer(name, answer) {
         RecordedSend::Sent { task_run_id, .. } => Ok(KeyedSent::Sent(Sent {
             run: crate::calls::task_ref_of_core(call.task_name(), task_run_id),
-            already_sent: false,
         })),
-        RecordedSend::KeyReplayed { task_run_id, .. } => Ok(KeyedSent::Sent(Sent {
+        RecordedSend::KeyReplayed { task_run_id, .. } => Ok(KeyedSent::AlreadySent(AlreadySent {
             run: crate::calls::task_ref_of_core(call.task_name(), task_run_id),
-            already_sent: true,
         })),
         RecordedSend::Refused(RecordedRunRefusal::KeyConflict {
             existing_run_id, ..
@@ -357,14 +353,10 @@ pub(crate) async fn start<S: StartCall>(
             workflow_run_id, ..
         } => Ok(Started {
             run: call.run_of(workflow_id_of_core(workflow_run_id)),
-            already_started: false,
         }),
         RecordedStart::KeyReplayed {
             workflow_run_id, ..
-        } => Ok(Started {
-            run: call.run_of(workflow_id_of_core(workflow_run_id)),
-            already_started: true,
-        }),
+        } => crate::calls::replayed_without_a_key("start"),
         RecordedStart::Refused(refusal) => Err(reason_of_refusal(
             name,
             NameKind::Workflow,
@@ -393,13 +385,11 @@ pub(crate) async fn start_keyed<S: StartCall>(
             workflow_run_id, ..
         } => Ok(KeyedStarted::Started(Started {
             run: call.run_of(workflow_id_of_core(workflow_run_id)),
-            already_started: false,
         })),
         RecordedStart::KeyReplayed {
             workflow_run_id, ..
-        } => Ok(KeyedStarted::Started(Started {
+        } => Ok(KeyedStarted::AlreadyStarted(AlreadyStarted {
             run: call.run_of(workflow_id_of_core(workflow_run_id)),
-            already_started: true,
         })),
         RecordedStart::Refused(RecordedRunRefusal::KeyConflict {
             existing_run_id, ..

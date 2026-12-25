@@ -15,7 +15,7 @@ use crate::definitions::{
     StartCall, TaskCall, Value,
 };
 use crate::outcomes::{
-    BatchSendOutcome, BatchSentOnCommit, BatchStartOutcome, HeldAnswer, CommandOutcome,
+    BatchSendOutcome, BatchSentOnCommit, BatchStartOutcome, KeyedBatchSendOutcome, KeyedBatchStartOutcome, HeldAnswer, CommandOutcome,
     HeldRerunKeyed, HeldSendBatchKeyed, HeldSendKeyed, HeldStartBatchKeyed,
     HeldStartKeyed, EncodedWorkflowRunRef, EndHooksReadAnswer, RequestEndOutcome, FeedReadOutcome,
     ScheduleFireOutcome, HeldCall, KeyedRerunOutcome, KeyedSendOutcome, KeyedStartOutcome, LiveCheckAnswer,
@@ -1741,7 +1741,7 @@ impl Client {
     pub async fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
         &self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
-    ) -> BatchSendOutcome<TaskRunRef<In, T, E>, KeyedBatchSendReason, LostReply<RepairBySameCall>>
+    ) -> KeyedBatchSendOutcome<TaskRunRef<In, T, E>>
     {
         unimplemented!("API design crate")
     }
@@ -1761,7 +1761,7 @@ impl Client {
     pub async fn start_batch_keyed<S: StartCall>(
         &self,
         items: Vec<(S, Once)>,
-    ) -> BatchStartOutcome<S::Run, KeyedBatchStartReason, LostReply<RepairBySameCall>> {
+    ) -> KeyedBatchStartOutcome<S::Run> {
         unimplemented!("API design crate")
     }
     /// Sends a signal to an open workflow run. A signal with a reply type goes to a durable-function run only.

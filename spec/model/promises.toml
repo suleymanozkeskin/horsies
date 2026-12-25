@@ -486,7 +486,7 @@ promise = "Child workflows with CANCEL or KEEP_RUNNING; a child run cancelled by
 id = "D19p"
 area = "Durable functions"
 status = "planned"
-promise = "A child id is minted by the engine; replay gives the same child; a repaired lost-reply start returns Started with already_started false."
+promise = "A child id is minted by the engine; replay gives the same child; a repaired lost-reply start returns Started, never AlreadyStarted."
 
 [[promises]]
 id = "D20p"
@@ -1965,7 +1965,7 @@ promise = "A retry keeps the route and the limit place."
 id = "R03p"
 area = "The shared run"
 status = "planned"
-promise = "Once keep and forever: replay, conflict, key moves after keep; a repaired lost-reply start returns Started with already_started false; a key that names a run answers before the run limit."
+promise = "Once keep and forever: replay, conflict, key moves after keep; a repaired lost-reply start returns Started, never AlreadyStarted; a key that names a run answers before the run limit."
 
 [[promises]]
 id = "R3"

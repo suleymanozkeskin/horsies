@@ -119,17 +119,39 @@ pub(crate) fn task_ref_of_core<In: Value, T: Value, E: HorsiesError>(
     )
 }
 
+/// A call with no key answered the run of an earlier call: the core does that only for a key.
+pub(crate) fn replayed_without_a_key(call: &str) -> ! {
+    crate::link::defect(
+        call.to_owned(),
+        "a call with no key answered the run of an earlier call".to_owned(),
+    )
+}
+
+/// The item of a keyed send: this call made its run, or an earlier, equal send did.
+fn keyed_sent_of<In: Value, T: Value, E: HorsiesError>(
+    name: &str,
+    outcome: &SendItemOutcome,
+) -> KeyedBatchItemSent<TaskRunRef<In, T, E>> {
+    match outcome {
+        SendItemOutcome::Sent { task_run_id, .. } => KeyedBatchItemSent::Sent(Sent {
+            run: task_ref_of_core(name, *task_run_id),
+        }),
+        SendItemOutcome::Replayed { task_run_id, .. } => {
+            KeyedBatchItemSent::AlreadySent(AlreadySent {
+                run: task_ref_of_core(name, *task_run_id),
+            })
+        }
+    }
+}
+
+/// The item of a send with no key. The core names an earlier run only for a key, so another answer is a defect.
 fn sent_of<In: Value, T: Value, E: HorsiesError>(
     name: &str,
     outcome: &SendItemOutcome,
 ) -> Sent<TaskRunRef<In, T, E>> {
-    let (id, already_sent) = match outcome {
-        SendItemOutcome::Sent { task_run_id, .. } => (*task_run_id, false),
-        SendItemOutcome::Replayed { task_run_id, .. } => (*task_run_id, true),
-    };
-    Sent {
-        run: task_ref_of_core(name, id),
-        already_sent,
+    match keyed_sent_of(name, outcome) {
+        KeyedBatchItemSent::Sent(sent) => sent,
+        KeyedBatchItemSent::AlreadySent(_) => replayed_without_a_key("send"),
     }
 }
 
@@ -593,24 +615,38 @@ async fn send_batch_of<In: Value, T: Value, E: HorsiesError, N: FromAnyRefusal>(
 // start, start_keyed, start_batch, start_batch_keyed
 // ---------------------------------------------------------------------------------------------------------------------
 
+/// The item of a keyed start: this call made its run, or an earlier, equal start did.
+fn keyed_started_of<S: StartCall>(
+    call: &S,
+    outcome: &horsies_core::operations::sends::workflow_start::StartWorkflowItemOutcome,
+) -> KeyedBatchItemStarted<S::Run> {
+    use horsies_core::operations::sends::workflow_start::StartWorkflowItemOutcome as Item;
+    match outcome {
+        Item::Started {
+            workflow_run_id, ..
+        } => KeyedBatchItemStarted::Started(Started {
+            run: call.run_of(WorkflowRunId::of_core(
+                horsies_core::refusal::WorkflowRunId::new(*workflow_run_id),
+            )),
+        }),
+        Item::Replayed {
+            workflow_run_id, ..
+        } => KeyedBatchItemStarted::AlreadyStarted(AlreadyStarted {
+            run: call.run_of(WorkflowRunId::of_core(
+                horsies_core::refusal::WorkflowRunId::new(*workflow_run_id),
+            )),
+        }),
+    }
+}
+
+/// The item of a start with no key. The core names an earlier run only for a key, so another answer is a defect.
 fn started_of<S: StartCall>(
     call: &S,
     outcome: &horsies_core::operations::sends::workflow_start::StartWorkflowItemOutcome,
 ) -> Started<S::Run> {
-    use horsies_core::operations::sends::workflow_start::StartWorkflowItemOutcome as Item;
-    let (id, already_started) = match outcome {
-        Item::Started {
-            workflow_run_id, ..
-        } => (*workflow_run_id, false),
-        Item::Replayed {
-            workflow_run_id, ..
-        } => (*workflow_run_id, true),
-    };
-    Started {
-        run: call.run_of(WorkflowRunId::of_core(
-            horsies_core::refusal::WorkflowRunId::new(id),
-        )),
-        already_started,
+    match keyed_started_of(call, outcome) {
+        KeyedBatchItemStarted::Started(started) => started,
+        KeyedBatchItemStarted::AlreadyStarted(_) => replayed_without_a_key("start"),
     }
 }
 
@@ -931,7 +967,10 @@ pub(crate) fn send_keyed_result<In: Value, T: Value, E: HorsiesError, N>(
     raw: Result<SendItemOutcome, Split<N>>,
 ) -> KeyedSendOutcome<TaskRunRef<In, T, E>, N> {
     match raw {
-        Ok(item) => KeyedSendOutcome::Sent(sent_of(name, &item)),
+        Ok(item) => match keyed_sent_of(name, &item) {
+            KeyedBatchItemSent::Sent(sent) => KeyedSendOutcome::Sent(sent),
+            KeyedBatchItemSent::AlreadySent(already) => KeyedSendOutcome::AlreadySent(already),
+        },
         Err(split) => match split {
             Split::Reason(reason) => KeyedSendOutcome::NotSent(reason),
             Split::KeyConflict(existing) => KeyedSendOutcome::KeyConflict(KeyConflict {
@@ -1016,7 +1055,12 @@ pub(crate) fn start_keyed_result<S: StartCall, N>(
     >,
 ) -> KeyedStartOutcome<S::Run, N> {
     match raw {
-        Ok(item) => KeyedStartOutcome::Started(started_of(call, &item)),
+        Ok(item) => match keyed_started_of(call, &item) {
+            KeyedBatchItemStarted::Started(started) => KeyedStartOutcome::Started(started),
+            KeyedBatchItemStarted::AlreadyStarted(already) => {
+                KeyedStartOutcome::AlreadyStarted(already)
+            }
+        },
         Err(split) => match split {
             Split::Reason(reason) => KeyedStartOutcome::NotStarted(reason),
             Split::KeyConflict(existing) => KeyedStartOutcome::KeyConflict(KeyConflict {
@@ -1440,6 +1484,14 @@ pub(crate) enum RerunFacts {
     Workflow(horsies_core::operations::sends::workflow_start::WorkflowRerunAnswer),
 }
 
+/// The run of a rerun with no key. The core names an earlier run only for a key, so another answer is a defect.
+fn unkeyed_rerun_of(facts: &RerunFacts) -> RunId {
+    match rerun_run_of(facts) {
+        (id, false) => id,
+        (_, true) => replayed_without_a_key("rerun"),
+    }
+}
+
 /// The run that a rerun made (or found by its key), and whether the key found a run.
 pub(crate) fn rerun_run_of(facts: &RerunFacts) -> (RunId, bool) {
     use horsies_core::operations::sends::task_send::TaskRerunAnswer as Task;
@@ -1530,10 +1582,9 @@ pub(crate) async fn rerun<R: RunRef, N: FromAnyRefusal>(
 ) -> RerunOutcome<R, N> {
     match run_rerun(client, source, None, reason).await {
         Ok(facts) => {
-            let (id, already_rerun) = rerun_run_of(&facts);
+            let id = unkeyed_rerun_of(&facts);
             RerunOutcome::Rerun(Rerun {
                 run: source.with_run(&id),
-                already_rerun,
             })
         }
         Err(Ok(invalid)) => RerunOutcome::NotRerun(reason_of_invalid(invalid)),
@@ -1559,13 +1610,14 @@ pub(crate) async fn rerun_keyed<R: RunRef, N: FromAnyRefusal>(
     reason: &str,
 ) -> KeyedRerunOutcome<R, N> {
     match run_rerun(client, source, Some(&key), reason).await {
-        Ok(facts) => {
-            let (id, already_rerun) = rerun_run_of(&facts);
-            KeyedRerunOutcome::Rerun(Rerun {
+        Ok(facts) => match rerun_run_of(&facts) {
+            (id, false) => KeyedRerunOutcome::Rerun(Rerun {
                 run: source.with_run(&id),
-                already_rerun,
-            })
-        }
+            }),
+            (id, true) => KeyedRerunOutcome::AlreadyRerun(AlreadyRerun {
+                run: source.with_run(&id),
+            }),
+        },
         Err(Ok(invalid)) => KeyedRerunOutcome::NotRerun(reason_of_invalid(invalid)),
         Err(Err(refusal)) => match split::<N>(refusal) {
             Split::Reason(reason) => KeyedRerunOutcome::NotRerun(reason),
@@ -1616,10 +1668,9 @@ pub(crate) async fn repeat_rerun<R: RunRef, N: FromAnyRefusal>(
                 | RepeatedAnswer::SetMaxOpen(_)
                 | RepeatedAnswer::DrainWorker(_)) => unexpected_repeat("repeat", &other),
             };
-            let (id, already_rerun) = rerun_run_of(&facts);
+            let id = unkeyed_rerun_of(&facts);
             RerunOutcome::Rerun(Rerun {
                 run: maybe.run.with_run(&id),
-                already_rerun,
             })
         }
         Err(refusal) => match repeat_refusal::<N>("repeat", refusal) {

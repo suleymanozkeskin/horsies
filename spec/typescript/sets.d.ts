@@ -56,6 +56,7 @@ export type OutboxKeyedBatchSendOutcome<R = AnyTaskRunRef> =
 export type HeldSendAnswer<R = AnyTaskRunRef> = Sent<R> | NotSent<HeldSendReason> | MaybeSent<R, OutcomeUnknowable, never>;
 export type HeldKeyedSendAnswer<R = AnyTaskRunRef> =
   | Sent<R>
+  | AlreadySent<R>
   | KeyConflict<R>
   | NotSent<HeldSendReason>
   | MaybeSent<R, OutcomeUnknowable, never>;
@@ -64,7 +65,7 @@ export type HeldBatchSendAnswer<R = AnyTaskRunRef> =
   | NotSent<HeldBatchSendReason>
   | MaybeBatchSent<R, OutcomeUnknowable, never>;
 export type HeldKeyedBatchSendAnswer<R = AnyTaskRunRef> =
-  | BatchSent<R>
+  | KeyedBatchSent<R>
   | NotSent<HeldKeyedBatchSendReason>
   | MaybeBatchSent<R, OutcomeUnknowable, never>;
 export type TxStartReason = TxStartTransactionFailure | TxStartFaults;
@@ -108,6 +109,7 @@ export type HeldStartAnswer<R = AnyWorkflowRunRef> =
   | MaybeStarted<R, OutcomeUnknowable, never>;
 export type HeldKeyedStartAnswer<R = AnyWorkflowRunRef> =
   | Started<R>
+  | AlreadyStarted<R>
   | KeyConflict<R>
   | NotStarted<HeldStartReason>
   | MaybeStarted<R, OutcomeUnknowable, never>;
@@ -116,7 +118,7 @@ export type HeldBatchStartAnswer<R = AnyWorkflowRunRef> =
   | NotStarted<HeldBatchStartReason>
   | MaybeBatchStarted<R, OutcomeUnknowable, never>;
 export type HeldKeyedBatchStartAnswer<R = AnyWorkflowRunRef> =
-  | BatchStarted<R>
+  | KeyedBatchStarted<R>
   | NotStarted<HeldKeyedBatchStartReason>
   | MaybeBatchStarted<R, OutcomeUnknowable, never>;
 export type TxSignalReason = TxSignalTransactionFailure | TxSignalFaults;
@@ -190,6 +192,7 @@ export type HeldRerunAnswer<R = AnyRunRef> =
   | MaybeRerun<R, OutcomeUnknowable, never>;
 export type HeldKeyedRerunAnswer<R = AnyRunRef> =
   | Rerun<R>
+  | AlreadyRerun<R>
   | KeyConflict<R>
   | NotRerun<HeldKeyedRerunReason>
   | MaybeRerun<R, OutcomeUnknowable, never>;
