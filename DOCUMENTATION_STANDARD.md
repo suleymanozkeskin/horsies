@@ -219,7 +219,7 @@ DOCUMENTATION_STANDARD.md   # This file, for contributors
 
 ## Python Code Blocks Are Type-Checked
 
-A checker type-checks every `python` block of the site pages (`website/src/content/docs`) and of the agent skill files (`clients/python/horsies/.agents/skills`).
+A checker type-checks every `python` block of the site pages (`website/src/content/docs`) and of the agent skill files (`clients/python/horsies/.agents/skills`) with pyright in strict mode.
 
 - The blocks of one page share names: a block can use the names that the blocks above it define.
 - A fence with `title="name.py"` appends the block to the file `name.py` of the page. Blocks with no title go to one file in page order.

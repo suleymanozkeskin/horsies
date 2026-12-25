@@ -147,6 +147,15 @@ class MarkerWithoutPythonFence:
 
 
 @dataclass(frozen=True, slots=True)
+class UnclosedFence:
+    page: Path
+    line: int
+
+    def message(self) -> str:
+        return f'{self.page}:{self.line}: the fence has no closing fence'
+
+
+@dataclass(frozen=True, slots=True)
 class UnparsableBlock:
     page: Path
     line: int
@@ -173,6 +182,7 @@ ExtractError = (
     | SkipWithoutKind
     | SkipWithoutReason
     | MarkerWithoutPythonFence
+    | UnclosedFence
     | UnparsableBlock
     | UnreadablePage
 )
@@ -185,6 +195,7 @@ def describe_error(error: ExtractError) -> str:
             | SkipWithoutKind()
             | SkipWithoutReason()
             | MarkerWithoutPythonFence()
+            | UnclosedFence()
             | UnparsableBlock()
             | UnreadablePage()
         ):
@@ -260,8 +271,8 @@ def read_blocks(page: Path, text: str) -> Ok[tuple[Block, ...]] | Err[tuple[Extr
     """Return the python blocks of one page, with their modes.
 
     Fails on an unknown marker, a skip without a kind or a reason, a marker that
-    is not directly above a python fence, or an unskipped block that does not
-    parse. A marker error stops the read at once. Unparsable blocks are all reported.
+    is not directly above a python fence, a fence that no closing fence ends, or an
+    unskipped block that does not parse. A marker or fence error stops the read at once. Unparsable blocks are all reported.
     """
     lines = text.split('\n')
     blocks: list[Block] = []
@@ -288,6 +299,8 @@ def read_blocks(page: Path, text: str) -> Ok[tuple[Block, ...]] | Err[tuple[Extr
         end = index + 1
         while end < len(lines) and not lines[end].strip().startswith('```'):
             end += 1
+        if end == len(lines):
+            return Err((UnclosedFence(page=page, line=index + 1),))
         if fence.group('lang') in ('python', 'py'):
             blocks.append(
                 Block(
