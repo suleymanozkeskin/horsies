@@ -47,8 +47,11 @@ use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSe
 use crate::core::task::AttemptLineage;
 use crate::core::value_codec::{CodecContext, CodecRoot, ValueCodec};
 use crate::db::{CheckoutClass, CorePool};
+use crate::telemetry::catalog::MetricId;
+use crate::telemetry::registry::SampleValue;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use crate::test_support::telemetry::WatchedTelemetry;
 use crate::worker::cancel_router::LiveWakeUps;
 use crate::worker::claim_pass::{
     begin_claimed_ahead, run_claim_and_begin_pass, AttemptConfirmation, BeginRoom, ClaimPassEnd,
@@ -56,7 +59,9 @@ use crate::worker::claim_pass::{
     RegisteredWorkflowVersions, UnbegunClaim,
 };
 use crate::worker::held_claims::HeldClaims;
-use crate::worker::held_ends::test_held_ends;
+use crate::worker::held_ends::{
+    test_held_ends, test_held_ends_watched, HeldEnds, HELD_ENDS_BYTE_BOUND,
+};
 use crate::worker::recovery::ReaperPassOptions;
 use crate::worker::relay::AppOutboxRelays;
 use crate::worker::task_path_fault_tests::{TaskFaultProxy, WireFaultRule};
@@ -95,14 +100,16 @@ fn default_route(fx: &TaskSendFixture) -> ClaimRouteInput {
 /// [`default_route`], whose main pool is `main_pool`, for an app with no value
 /// codec.
 fn coordinator_on(fx: &TaskSendFixture, main_pool: CorePool) -> WorkerCoordinator {
-    coordinator_of(fx, main_pool, None)
+    coordinator_of(fx, main_pool, None, test_held_ends())
 }
 
-/// [`coordinator_on`] for an app whose value codec is `codec`.
+/// [`coordinator_on`] for an app whose value codec is `codec`, with the held end store
+/// `held_ends`, which has the telemetry of the worker.
 fn coordinator_of(
     fx: &TaskSendFixture,
     main_pool: CorePool,
     codec: Option<Arc<dyn ValueCodec>>,
+    held_ends: HeldEnds,
 ) -> WorkerCoordinator {
     WorkerCoordinator::new(
         Arc::new(main_pool),
@@ -129,7 +136,7 @@ fn coordinator_of(
             end_batch_flushers: NonZeroUsize::MIN,
             end_batch_queue_capacity: 64,
             end_batch_options: EndBatchOptions::default(),
-            held_ends: test_held_ends(),
+            held_ends,
             owner_death_span: DEATH_SPAN,
             reaper_options: ReaperPassOptions::default(),
             live_wake_ups: LiveWakeUps::default(),
@@ -629,13 +636,24 @@ const FIRST_REFUSAL_BOUND: Duration = Duration::from_secs(20);
 /// The server refuses the begin of a fresh-process confirmation, for a cause that may
 /// clear or with a code that a value of the row gives. The begin is not sent again while
 /// its child waits, so a lock of one workflow run cannot bring the worker to its self-stop
-/// bound. The begin is alone, so nothing is counted for the run, which has one attempt.
+/// bound. The begin is alone, so nothing is counted for the run, which has one attempt: the
+/// metric shows the refusal, with its SQLSTATE.
 #[tokio::test]
 async fn a_confirmation_whose_begin_is_refused_is_not_sent_again_and_counts_nothing() {
     for sqlstate in ["55P03", "23514"] {
         let fx = TaskSendFixture::new().await;
         let client = crate::test_support::connect(fx.pool.url()).await;
-        let coordinator = direct_coordinator(&fx);
+        let watched = WatchedTelemetry::new();
+        let coordinator = coordinator_of(
+            &fx,
+            session_core_pool_for_test_url(fx.pool.url(), 2),
+            None,
+            test_held_ends_watched(
+                NonZeroUsize::MIN,
+                HELD_ENDS_BYTE_BOUND,
+                watched.telemetry.clone(),
+            ),
+        );
         let run = sent(&fx.core, "plain_task", fx.period_14d_class).await;
         let confirmation = claimed_confirmation(&coordinator, run).await;
         refuse_the_begin_of(&client, run, sqlstate).await;
@@ -661,6 +679,10 @@ async fn a_confirmation_whose_begin_is_refused_is_not_sent_again_and_counts_noth
             .expect("read the count")
             .get(0);
         assert_eq!(failed_begins, 0, "{sqlstate}");
+        assert_eq!(
+            watched.counted_series(MetricId::TaskBeginsRefused),
+            vec![(vec![sqlstate.to_owned()], SampleValue::Counter(1))]
+        );
     }
 }
 
@@ -765,6 +787,7 @@ async fn an_end_before_launch_that_waits_for_a_lock_holds_back_no_task_claimed_w
         &fx,
         session_core_pool_for_test_url(fx.pool.url(), 2),
         Some(Arc::new(ErasedKeyCodec)),
+        test_held_ends(),
     );
     let encoding = PrepareSendConfig::default().with_codec(&ErasedKeyCodec);
     let erased = sent_with(&fx.core, "plain_task", class, &encoding).await;
