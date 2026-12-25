@@ -142,6 +142,7 @@ async def drain_feed(app: AsyncHorsies, position: FeedPosition | None) -> FeedPo
 
 - `app.ops.health()` gives `Found(HealthReport)`: one entry per worker (`WorkerFacts` with its snapshot, or `WorkerWithoutSnapshot`) and a list of named checks
   (`SCHEMA`, `FUTURE_ID_RANGES`, `FEED_READER_LAG`, ...), each `PASSING` or not, with a detail.
+  `refused_held_calls` counts the held calls that were refused at their apply in the last 24 hours, by code. It is a fact, and no check fails for it. `check --live` lists the same counts as the finding `HELD_CALLS_REFUSED`.
 - Worker states: `LIVE`, `DRAIN_REQUESTED`, `STOPPED`, `DECLARED_DEAD`.
 - `app.ops.drain_worker(worker_id, reason=)` asks a worker to finish its running work and claim nothing new. A run that it claimed and did not begin goes back to the queue. An attempt is released with no failure and no retry only when its body returns the `WORKER_DRAINING` stop request.
 - `app.ops.check_live()` runs the live checks (see `configs.md`). `app.ops.registered_workflow(name)` lists the registered versions of a workflow.

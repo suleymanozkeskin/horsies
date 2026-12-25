@@ -431,6 +431,12 @@ async function cancelThenRerun(app: Horsies, run: RunRefOf<typeof chargeCard>): 
 `app.inTransaction(connection, body)` runs `body` in a transaction on a driver connection to the horsies database.
 horsies sends `BEGIN` and `COMMIT`. The object of a call says when the call takes effect:
 
+| Are your tables in the horsies database? | Which call do you make? | Use | What it guarantees |
+|------|------|------|------|
+| Yes | A plain `send`, `sendBatch` or `rerun` | `tx.now` | The run exists if and only if your transaction commits. |
+| Yes | A keyed call, a start or a signal | `tx.afterCommit` | horsies applies the call after your commit. The apply can refuse it: read its answer. |
+| No, in a separate app database | Any call | `tx.afterCommit`, through the outbox table of that database | The same as in the row above. |
+
 - `tx.now` writes the call in that transaction: `send`, `sendBatch`, `rerun`. The run exists if and only if the transaction commits.
 - `tx.afterCommit` holds the call: `sendKeyed`, `sendBatchKeyed`, `start`, `startKeyed`, `startBatch`, `startBatchKeyed`, `signal`, `signalOrStart`, `rerunKeyed`. horsies applies it after the commit, and the apply can refuse it.
 

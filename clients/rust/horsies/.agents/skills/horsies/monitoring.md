@@ -177,6 +177,7 @@ pub async fn drain_feed(app: &Client, after: Option<FeedPosition>) -> Result<Fee
 
 - `app.ops().health().await` gives `Ok(HealthReport)`: one entry per worker (`WorkerEntry::Reported(WorkerFacts)`, or `WorkerEntry::WithoutSnapshot`) and a list of named checks
   (`Schema`, `FutureIdRanges`, `FeedReaderLag`, `TaskBodyMissing`, ...), each `HealthCheckStatus::Passing` or `Failing`, with a detail.
+  `refused_held_calls` counts the held calls that were refused at their apply in the last 24 hours, by code. It is a fact, and no check fails for it. `check --live` lists the same counts as the finding `HELD_CALLS_REFUSED`.
 - Worker states: `WorkerStateCode::Live`, `DrainRequested`, `Stopped`, `DeclaredDead`.
 - `app.ops().drain_worker(&worker_id, reason)` asks a worker to finish its running work and claim nothing new. A run that it claimed and did not begin goes back to the queue. An attempt is released with no failure and no retry only when its body returns the `WorkerDraining` stop request.
 - `app.ops().check_live()` runs the live checks (see `configs.md`). `app.ops().registered_workflow(name, version)` lists the registered versions of a workflow.

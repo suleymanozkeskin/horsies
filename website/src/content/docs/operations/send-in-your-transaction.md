@@ -8,6 +8,14 @@ tags: [operations, caller transaction, outbox, app database, transaction, call_a
 
 # Send in Your Transaction
 
+Two questions choose the form:
+
+| Are your tables in the horsies database? | Which call do you make? | Use | What it guarantees |
+|------|------|------|------|
+| Yes | A plain `send`, `send_batch` or `rerun` | `tx.now` | The run exists if and only if your transaction commits. |
+| Yes | A keyed call, a start or a signal | `tx.after_commit` | horsies applies the call after your commit. The apply can refuse it: read the answer of the call. |
+| No, in a separate app database | Any call | `tx.after_commit`, through the outbox table of that database | The same as in the row above. |
+
 A caller transaction adds horsies calls to a database transaction that your code owns. The calls commit with your own writes, or they roll back with them. The object of the call says when the call takes effect:
 
 - `tx.now` **writes** the call: its run is made in your transaction. The run exists if and only if the transaction commits.

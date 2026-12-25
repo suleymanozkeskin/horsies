@@ -111,7 +111,7 @@ import { firstTextNotUtf8 } from "./text_utf8.ts";
 import { HorsiesDefect, isWireReason, makeInvalidCall, refusalFromWireMeta } from "./results.ts";
 import type { WireRefusal } from "./results.ts";
 import { encodeSchemaBytes } from "./schema.ts";
-import { DurationNotWholeMicroseconds, wholeMicrosOrRefusal } from "./units.ts";
+import { Duration, DurationNotWholeMicroseconds, wholeMicrosOrRefusal } from "./units.ts";
 import { convertDrainClock, convertFeedEventNotice, convertWorkflowRunNotice, microsToInstant, taskRunStatus, workflowRunStatus } from "./wire_convert.ts";
 import { brand } from "./types.ts";
 
@@ -135,6 +135,8 @@ import type {
   Fire,
   FireRefused,
   HealthCheck,
+  RefusedHeldCallCount,
+  RefusedHeldCalls,
   Limits,
   Ops,
   Page,

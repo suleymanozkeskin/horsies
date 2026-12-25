@@ -7,6 +7,14 @@ tags: [typescript, transaction, inTransaction, CallerTransaction, OutboxTransact
 
 # Send in Your Transaction
 
+Two questions choose the form:
+
+| Are your tables in the horsies database? | Which call do you make? | Use | What it guarantees |
+|------|------|------|------|
+| Yes | A plain `send`, `sendBatch` or `rerun` | `tx.now` | The run exists if and only if your transaction commits. |
+| Yes | A keyed call, a start or a signal | `tx.afterCommit` | horsies applies the call after your commit. The apply can refuse it: read the answer of the call. |
+| No, in a separate app database | Any call | `tx.afterCommit`, through the outbox table of that database | The same as in the row above. |
+
 `app.inTransaction(connection, body)` runs your application SQL and horsies calls in one PostgreSQL transaction. The object of the call says when the call takes effect. A call of `tx.now` is written: its runs exist if and only if the transaction commits. A call of `tx.afterCommit` is held: it commits one row. horsies applies it after the commit, and the apply can refuse it: `NOT_SENT` with `RUN_LIMIT_FULL`, `ID_RANGE_CLOSED` or `APPLY_REFUSED`, or `KEY_CONFLICT`. Read the result with `app.callAnswer`. horsies sends `BEGIN` and `COMMIT` for you.
 
 ## The Call
