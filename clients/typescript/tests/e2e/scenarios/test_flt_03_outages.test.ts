@@ -14,7 +14,7 @@ import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
 import * as mix from "./mix.ts";
-import { MODES } from "./programs/common.ts";
+import { BEAT_INTERVAL_SECONDS, MODES } from "./programs/common.ts";
 import {
   DURABLE_LEAF_KEY,
   FIRST_WAVE_KEYS,
@@ -33,11 +33,14 @@ import {
 import { WorkerOutage } from "./worker_outage.ts";
 
 const REGION = "region-1";
-const SHORT_OUTAGE_MS = 1500;
+const SHORT_OUTAGE_MS = BEAT_INTERVAL_SECONDS * 1_000;
+/** The short outage: one beat interval, so it always meets a beat, and the liveness of a worker survives it. */
+
 const OUTAGE_AFTER_BEAT_MS = 300;
-/** The short outage begins this long after the scenario saw a beat of W1, so between two beats. The next beat and its
- * retries after 250 ms and 750 ms (`BEAT_RETRY_FIRST_DELAY` of core/src/worker/runner_beats.rs, doubled each time) then
- * meet the outage, and the retry after 1.75 s lands: W1 is silent for 2.75 s in every run, below its self-stop (3 s). */
+/** The short outage begins this long after the scenario saw a beat of W1, so between two beats. The next beat, 1 s after that one,
+ * and its retry 250 ms later (`BEAT_RETRY_FIRST_DELAY` of core/src/worker/runner_beats.rs, doubled each time) meet the
+ * outage. The next retries come 1.75 s and 2.75 s after the beat, both before the self-stop (3 s): the first one lands
+ * with more than 1 s left, and on a slow machine the second one is still in time. */
 
 const LONG_OUTAGE_MS = 8000;
 const SELF_STOPPED_BY_LIVENESS_EXIT = 5;
