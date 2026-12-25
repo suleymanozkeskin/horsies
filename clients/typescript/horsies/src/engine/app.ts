@@ -770,7 +770,11 @@ export function check(definitions: Definitions): Ok<CheckPassed> | Err<InvalidCo
     return makeErr(invalidConfig(refused, "CHECK"), undefined, "check");
   }
 
-  const serialized = serializeDefinitions(definitions, { parseProgram: parseWithAcorn, readSource: readSourceFile });
+  const serialized = serializeDefinitions(definitions, {
+    bodies: "NOT_RUN_BY_THIS_PROCESS",
+    parseProgram: parseWithAcorn,
+    readSource: readSourceFile,
+  });
 
   const outcome = unwrapSync("checkDefinitionsStatic", () =>
     getAddon().checkDefinitionsStatic(
@@ -1150,6 +1154,18 @@ function loggedCodecCall(arg: NativeCodecArg, call: () => NativeCodecAnswer): Na
   }
 }
 
+/** The body of the task of `impl`. A process that runs bodies refused a definition with no body at its check, so an
+ * absent body here is a defect of horsies. */
+function bodyOfTask(impl: TaskImplementationInternal): NonNullable<TaskImplementationInternal["_body"]> {
+  const body = impl._body;
+
+  if (body === undefined) {
+    throw new HorsiesDefect("taskBody", `the task ${JSON.stringify(impl.name)} has no body in a process that runs it`);
+  }
+
+  return body;
+}
+
 /** The task implementations of `definitions`, by task name. */
 export function taskImplementationsOf(definitions: Definitions): Map<string, TaskImplementationInternal> {
   // SAFETY: runtime check and wire contract guarantee this narrowed type.
@@ -1196,7 +1212,7 @@ export async function runTaskBodyAttempt(options: {
       return storedInputUnreadableAnswer(decodedInput.error);
     }
 
-    const result = await whileRunning(taskRunId, () => callBody(() => impl._body(attempt, decodedInput.value)));
+    const result = await whileRunning(taskRunId, () => callBody(() => bodyOfTask(impl)(attempt, decodedInput.value)));
 
     if (!answersStopRequest(result)) {
       const first = await unwrapAsync("CoreAttempt.enterEndPath", () => nativeAttempt.enterEndPath());
@@ -1334,7 +1350,7 @@ export function createHostCallbacks(
 
             // The durable body of the wake-up ran before this step: it started the culprit method of a shared async child.
             const callBody = bodyCallerAt(inv.place, loopMarks, false);
-            const result = await inDatabaseStep(inv.tx, { valueCodec, ledger }, (tx) => callBody(() => impl._body(tx, decodedInput.value)));
+            const result = await inDatabaseStep(inv.tx, { valueCodec, ledger }, (tx) => callBody(() => bodyOfTask(impl)(tx, decodedInput.value)));
 
             return encodeTaskResultToNativeAnswer(
               result,
@@ -5093,6 +5109,8 @@ export function createHorsiesApp(
         applyLogFormat(options.logs ?? "TEXT");
 
         const addon = getAddon();
+        // The worker writes INFO, as its children do, unless the program set the thresholds (`configureLogging`).
+        unwrapSync("setDefaultLogLevel", () => addon.setDefaultLogLevel("INFO"));
         const stopSignal = new addon.CoreStopSignal();
 
         const onStop = (): void => {
@@ -5209,6 +5227,7 @@ export const Horsies: HorsiesApi = Object.freeze({
     }
 
     const serialized = serializeDefinitions(definitions, {
+      bodies: config.worker === undefined ? "NOT_RUN_BY_THIS_PROCESS" : "RUN_BY_THIS_PROCESS",
       valueCodec: config.valueCodec,
       parseProgram: parseWithAcorn,
       readSource: readSourceFile,
