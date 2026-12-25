@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Runs each native test file of tests/integration in a Bun process of its own, several at the same time.
+#   native_tests.sh [files at once, default 4]
+#
+# Each test makes databases of its own, so the files do not meet. The output of a file is printed in one piece when the
+# file ends. The exit code is 1 when a file failed, or when there is no file.
+set -uo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 2
+
+# The call that xargs makes for one file: `native_tests.sh --file <file> <folder of the outputs>`.
+if [ "${1:-}" = "--file" ]; then
+  file="$2"
+  output="$3/$(basename "$file")"
+  code=0
+  bun test --timeout 120000 "./$file" >"$output.log" 2>&1 || code=$?
+  [ "$code" -eq 0 ] || touch "$output.red"
+  printf '== %s: exit code %s\n%s\n' "$file" "$code" "$(cat "$output.log")"
+  exit 0
+fi
+
+at_once="${1:-4}"
+shopt -s nullglob
+files=(tests/integration/*.test.ts)
+[ "${#files[@]}" -gt 0 ] || { echo "no test file in tests/integration" >&2; exit 1; }
+outputs="$(mktemp -d)"
+
+printf '%s\n' "${files[@]}" | xargs -P "$at_once" -I '{}' ci/native_tests.sh --file '{}' "$outputs"
+
+ended=("$outputs"/*.log)
+red=("$outputs"/*.red)
+echo "${#files[@]} native test files, ${#ended[@]} ran, ${#red[@]} red"
+for file in "${red[@]+"${red[@]}"}"; do basename "$file" .red; done
+[ "${#red[@]}" -eq 0 ] && [ "${#ended[@]}" -eq "${#files[@]}" ]
