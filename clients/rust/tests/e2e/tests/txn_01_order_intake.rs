@@ -580,7 +580,7 @@ async fn txn_01_a_written_run_is_readable_at_the_commit_and_a_held_start_waits_w
         .await
         .expect("the run of the start is readable at the commit");
     assert!(
-        matches!(&written_state.state, WorkflowRunStatus::Open(open) if open.code == WorkflowRunOpenCode::Active),
+        matches!(&written_state.state, WorkflowRunState::Open(open) if open.code == WorkflowRunOpenCode::Active),
         "{written_state:?}"
     );
     // guarantee: O22p
