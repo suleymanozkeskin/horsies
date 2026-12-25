@@ -30,7 +30,7 @@ from horsies._outcomes import Err, Ok, StopRequested
 from horsies.core.caller_tx import AsyncStepConnection, StepConnection, StepWork
 from horsies.core.check_problem_codes import check_problem_code_of
 from horsies.core.client_checks import HOST_FINDING_CODES, ClientCheckFindings, HostProblem, HostSubject, run_client_checks
-from horsies.core.client_checks.bounds import config_bound_problems, definition_bounds
+from horsies.core.client_checks.bounds import MetricsEndpointWire, config_bound_problems, definition_bounds
 from horsies.core.client_checks.durable_scan import DurableBodyScan
 from horsies.core.client_checks.graph_check import first_misfit_of_a_node_input
 from horsies.core.codec_failures import DecodeFailure
@@ -1099,11 +1099,11 @@ def compile_client_config(
     sched_dict = None if scheduler is None else {'check_interval_us': td_us(scheduler._check_interval)}
     # SAFETY: `_logs` is typed `LogFormat`, but an untyped caller can pass any value; the bound check refuses a value outside the enum, so the config carries the value as it was given.
     logs = cast('object', telemetry._logs)
+    endpoint = telemetry._metrics
+    metrics: MetricsEndpointWire | None = None if endpoint is None else {'port': endpoint._port, 'host': endpoint._host}
     tel_dict: BridgeDict = {
         'logs': logs.value if isinstance(logs, LogFormat) else logs,
-        'metrics': None
-        if telemetry._metrics is None
-        else {'port': telemetry._metrics._port, 'host': telemetry._metrics._host},
+        'metrics': metrics,
         'otlp_trace': telemetry._otlp_trace_endpoint,
     }
     return {

@@ -42,6 +42,7 @@ from horsies import (
 )
 from horsies.core import compile as compile_mod
 from horsies.core.bridge_dict import BridgeDict
+from horsies.core.client_checks.bounds import MetricsEndpointWire
 
 _VALID_URL = 'postgresql://postgres:secret@127.0.0.1:55433/app_db'
 _SESSION_URL = 'postgresql://postgres:secret@127.0.0.1:55433/session_db'
@@ -291,7 +292,7 @@ def test_compile_cluster_settings_and_cap(cap: Cap, expected_cap: int | None) ->
 def test_compile_telemetry_scheduler_and_refuse_sends(
     logs: LogFormat,
     metrics: horsies.MetricsEndpoint | None,
-    compiled_metrics: dict[str, object] | None,
+    compiled_metrics: MetricsEndpointWire | None,
     otlp: str | None,
     refuse_sends: bool,
 ) -> None:
