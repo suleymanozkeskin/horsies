@@ -1,0 +1,286 @@
+//! A partition that something other than retention dropped, on PostgreSQL 18.2: the
+//! answer of a read before and after the partition pass made it again, the two answers
+//! inside a transaction with an older snapshot, and the repeat of a send.
+
+use tokio_postgres::Client;
+use uuid::Uuid;
+
+use super::*;
+use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode};
+use crate::broker::history_reads::{locate_task_run_in, read_task_run_detail, TaskLocateOutcome};
+use crate::broker::repeat::{repeat_task_send, RemovedRecord, RepeatOutcome};
+use crate::core::history::ddl::runtime_names::period_leaf_name;
+use crate::core::history::enqueue::{
+    prepare_task_send, PrepareSendConfig, PreparedTaskSend, TaskSendItem,
+};
+use crate::core::history::identity::uuid7::mint_task_id_at;
+use crate::core::history::periods::first_day_of_range;
+use crate::core::history::reads::TaskReadOutcome;
+use crate::db::{CheckoutClass, IsolationLevel};
+use crate::test_support::task_send_fixture::TaskSendFixture;
+use crate::test_support::{connect, test_deadline, LogCapture};
+
+static TAKE_A_SNAPSHOT: TypedStatement = TypedStatement::new(
+    "test_take_a_snapshot",
+    "SELECT count(*) AS classes FROM horsies.horsies_retention_classes",
+    &[],
+);
+
+/// The range and the leaf of the run rows that hold a run of the class of 14 days.
+struct RunLeaf {
+    range_id: i32,
+    name: String,
+}
+
+/// A send of the class of 14 days whose id was born `age_ms` before now.
+async fn prepared(fx: &TaskSendFixture, age_ms: i64) -> PreparedTaskSend {
+    let born = fx.db_now().await.timestamp_millis() - age_ms;
+    let mut item = TaskSendItem::new("plain_task", fx.period_14d_class, b"{}".to_vec());
+    item.task_run_id = Some(mint_task_id_at(born).expect("an id"));
+    prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare the send")
+}
+
+async fn leaf_of(fx: &TaskSendFixture, client: &Client, run_id: Uuid) -> RunLeaf {
+    let row = client
+        .query_one(
+            "SELECT range_id, lower_id FROM horsies.horsies_partition_ranges \
+             WHERE retention_class_id = $1 AND lower_id <= $2 AND upper_id > $2",
+            &[&fx.period_14d_class, &run_id],
+        )
+        .await
+        .expect("the range of the run");
+    let first_day = first_day_of_range("the range of the test", row.get("lower_id")).expect("day");
+    let name = period_leaf_name("horsies_task_runs", fx.period_14d_class, first_day).expect("name");
+    RunLeaf {
+        range_id: row.get("range_id"),
+        name: name.as_str().to_owned(),
+    }
+}
+
+async fn drop_by_hand(client: &Client, leaf: &RunLeaf) {
+    client
+        .batch_execute(&format!("DROP TABLE horsies.{}", leaf.name))
+        .await
+        .expect("drop the leaf");
+}
+
+async fn set_state(client: &Client, leaf: &RunLeaf, assignments: &str) {
+    let changed = client
+        .execute(
+            &format!(
+                "UPDATE horsies.horsies_partition_ranges SET {assignments} WHERE range_id = $1"
+            ),
+            &[&leaf.range_id],
+        )
+        .await
+        .expect("change the range");
+    assert_eq!(changed, 1);
+}
+
+async fn absence_on_the_pool(fx: &TaskSendFixture, run_id: Uuid) -> TaskAbsenceReason {
+    match read_task_run_detail(&fx.core, StatementLog::Off, run_id, None, None, None)
+        .await
+        .expect("read the run")
+    {
+        TaskReadOutcome::Absent { reason, .. } => reason,
+        TaskReadOutcome::Found(run) => panic!("the run is gone, not {run:?}"),
+    }
+}
+
+async fn repeat(fx: &TaskSendFixture, send: &PreparedTaskSend) -> &'static str {
+    let answer = repeat_task_send(
+        &fx.core,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        send,
+    )
+    .await
+    .expect("repeat the send");
+    match answer {
+        RepeatOutcome::Repaired {
+            first_call_committed: true,
+            ..
+        } => "committed before",
+        RepeatOutcome::Repaired {
+            first_call_committed: false,
+            ..
+        } => "committed now",
+        RepeatOutcome::RefusedFirstCallNotCommitted { .. } => "not committed",
+        RepeatOutcome::OutcomeUnknowable {
+            removed: RemovedRecord::IdRange { .. },
+        } => "unknown",
+        RepeatOutcome::OutcomeUnknowable {
+            removed: RemovedRecord::KeyOfItem { .. },
+        } => "unknown by its key",
+    }
+}
+
+/// The answer names the loss while the partition is missing, and it stays after the pass
+/// made an empty one. The pass writes one error line for the operator. A send of later has
+/// its row in the new partition.
+#[tokio::test]
+async fn a_partition_dropped_by_hand_has_its_own_answer_before_and_after_the_next_pass() {
+    let fx = TaskSendFixture::new().await;
+    let client = connect(fx.pool.url()).await;
+    // Older than the allowed clock difference, so the loss reaches this id for certain.
+    let send = prepared(&fx, 1_000).await;
+    let _sent = send_task(
+        &fx.core,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &send,
+        SendMode::Fresh,
+    )
+    .await
+    .expect("send the run");
+    let run_id = send.task_run_id;
+    let leaf = leaf_of(&fx, &client, run_id).await;
+    assert_eq!(repeat(&fx, &send).await, "committed before");
+
+    drop_by_hand(&client, &leaf).await;
+    let lost = TaskAbsenceReason::RunDroppedOutsideRetention;
+    assert_eq!(absence_on_the_pool(&fx, run_id).await, lost, "before");
+    assert_eq!(repeat(&fx, &send).await, "unknown", "before");
+
+    let logs = LogCapture::new();
+    let capture = logs.set_default();
+    fx.ensure_coverage_now().await;
+    drop(capture);
+    let line = format!(
+        "the partition {} of horsies_task_runs was missing",
+        leaf.name
+    );
+    let errors = logs.lines_starting(tracing::Level::ERROR, &line);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(absence_on_the_pool(&fx, run_id).await, lost, "after");
+    assert_eq!(repeat(&fx, &send).await, "unknown", "after");
+
+    // Retention reaches the range later: the answer stays.
+    set_state(
+        &client,
+        &leaf,
+        "state = 4, closed_at = now(), dropped_at = now()",
+    )
+    .await;
+    assert_eq!(absence_on_the_pool(&fx, run_id).await, lost, "at last");
+}
+
+/// The loss does not reach a send of the same window that is newer than it by more than
+/// the allowed clock difference: its repeat commits.
+#[tokio::test]
+async fn a_send_after_the_loss_repeats_as_before() {
+    let fx = TaskSendFixture::new().await;
+    let client = connect(fx.pool.url()).await;
+    let old = prepared(&fx, 1_000).await;
+    let leaf = leaf_of(&fx, &client, old.task_run_id).await;
+    drop_by_hand(&client, &leaf).await;
+    fx.ensure_coverage_now().await;
+    set_state(
+        &client,
+        &leaf,
+        "run_rows_lost_at = run_rows_lost_at - interval '10 minutes'",
+    )
+    .await;
+    let new = prepared(&fx, 0).await;
+    assert_eq!(repeat(&fx, &new).await, "committed now");
+    assert_eq!(repeat(&fx, &new).await, "committed before");
+}
+
+/// "Not committed" is right for a closed range with its rows, and false for a closed
+/// range whose partition is lost.
+#[tokio::test]
+async fn a_repeat_into_a_closed_range_knows_the_answer_only_with_its_partition() {
+    let fx = TaskSendFixture::new().await;
+    let client = connect(fx.pool.url()).await;
+    let send = prepared(&fx, 1_000).await;
+    let leaf = leaf_of(&fx, &client, send.task_run_id).await;
+    set_state(&client, &leaf, "state = 2, closed_at = now()").await;
+    assert_eq!(repeat(&fx, &send).await, "not committed");
+    drop_by_hand(&client, &leaf).await;
+    assert_eq!(repeat(&fx, &send).await, "unknown");
+}
+
+/// Looks for the run in a transaction whose snapshot is older than `change`, which another
+/// session makes.
+async fn locate_after<F: std::future::Future<Output = ()>>(
+    fx: &TaskSendFixture,
+    isolation: IsolationLevel,
+    run_id: Uuid,
+    change: F,
+) -> Result<TaskLocateOutcome, BrokerError> {
+    let deadline = test_deadline();
+    let mut connection = fx
+        .core
+        .checkout(CheckoutClass::Batch)
+        .await
+        .expect("a checkout");
+    let mut tx = connection.begin(isolation, deadline).await.expect("begin");
+    let _snapshot = tx
+        .query(&TAKE_A_SNAPSHOT.bind().finish(), deadline)
+        .await
+        .expect("take the snapshot");
+    change.await;
+    let found = locate_task_run_in(&mut tx, StatementLog::Off, run_id, deadline).await;
+    let _ended = tx.rollback(deadline).await;
+    found
+}
+
+/// The range did not change since the older snapshot, so the lock on it succeeds and the
+/// missing partition is a loss.
+#[tokio::test]
+async fn an_older_snapshot_names_a_loss_when_the_range_did_not_change() {
+    let fx = TaskSendFixture::new().await;
+    let client = connect(fx.pool.url()).await;
+    for isolation in [
+        IsolationLevel::ReadCommitted,
+        IsolationLevel::RepeatableRead,
+        IsolationLevel::Serializable,
+    ] {
+        let run_id = prepared(&fx, 1_000).await.task_run_id;
+        let leaf = leaf_of(&fx, &client, run_id).await;
+        let found = locate_after(&fx, isolation, run_id, drop_by_hand(&client, &leaf))
+            .await
+            .expect("locate the run");
+        assert_eq!(
+            found,
+            TaskLocateOutcome::Absent(TaskAbsenceReason::RunDroppedOutsideRetention),
+            "{isolation:?}"
+        );
+        fx.ensure_coverage_now().await;
+        set_state(&client, &leaf, "run_rows_lost_at = NULL").await;
+    }
+}
+
+/// Retention took the partition after the older snapshot: the transaction gets `40001`
+/// and never the claim of a loss. At `READ COMMITTED` the state shows.
+#[tokio::test]
+async fn an_older_snapshot_gets_a_serialization_failure_when_retention_took_the_partition() {
+    let fx = TaskSendFixture::new().await;
+    let client = connect(fx.pool.url()).await;
+    let run_id = prepared(&fx, 1_000).await.task_run_id;
+    let leaf = leaf_of(&fx, &client, run_id).await;
+    set_state(&client, &leaf, "state = 2, closed_at = now()").await;
+    let by_retention = async {
+        set_state(&client, &leaf, "state = 3").await;
+        drop_by_hand(&client, &leaf).await;
+    };
+    let refused = locate_after(&fx, IsolationLevel::RepeatableRead, run_id, by_retention)
+        .await
+        .expect_err("the snapshot is older than the state of retention");
+    assert!(format!("{refused:?}").contains("40001"), "{refused:?}");
+
+    let nothing = std::future::ready(());
+    for isolation in [
+        IsolationLevel::ReadCommitted,
+        IsolationLevel::RepeatableRead,
+    ] {
+        let found = locate_after(&fx, isolation, run_id, nothing.clone())
+            .await
+            .expect("a new transaction sees the state");
+        assert_eq!(
+            found,
+            TaskLocateOutcome::Absent(TaskAbsenceReason::RunDroppedByRetention),
+            "{isolation:?}"
+        );
+    }
+}

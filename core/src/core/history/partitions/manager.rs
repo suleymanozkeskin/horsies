@@ -75,7 +75,11 @@ static RECORD_LOST_LEAF: TypedStatement = TypedStatement::new(
                                  ELSE run_rows_lost_at END \
      WHERE retention_class_id = $1 AND lower_id = $2 AND state IN (1, 5) \
      RETURNING range_id",
-    &[ParameterType::Int2, ParameterType::Uuid, ParameterType::Bool],
+    &[
+        ParameterType::Int2,
+        ParameterType::Uuid,
+        ParameterType::Bool,
+    ],
 );
 
 /// How a coverage pass handles a partition DDL lock held by another worker.

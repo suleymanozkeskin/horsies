@@ -27,7 +27,7 @@ pub(crate) fn loss_reaches(run_id: Uuid, lost_at: Option<DateTime<Utc>>) -> bool
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::history::identity::mint_task_id_at;
+    use crate::core::history::identity::uuid7::mint_task_id_at;
 
     #[test]
     fn a_loss_reaches_the_ids_up_to_it_and_the_allowed_clock_difference() {

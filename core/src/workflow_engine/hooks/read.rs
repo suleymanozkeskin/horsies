@@ -99,9 +99,27 @@ pub async fn read_end_hooks(
         .begin(IsolationLevel::RepeatableRead, deadline)
         .await
         .map_err(BrokerError::from)?;
-    let answer = read_in(&mut tx, log, run, subject, deadline).await;
+    let look = read_in(&mut tx, log, run, subject, deadline).await;
     roll_back(tx, deadline).await?;
-    Ok(answer?)
+    let leaf = match look? {
+        HooksLook::Read(answer) => return Ok(answer),
+        HooksLook::NoRun(leaf) => leaf,
+    };
+    // The range is read after the look, in a newer snapshot: a drop by retention shows.
+    let mut tx = conn
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    let reason = classify_absent_run_in(&mut tx, log, absent(run), leaf, deadline).await;
+    roll_back(tx, deadline).await?;
+    Ok(EndHooksRead::Absent(reason?))
+}
+
+/// What the look at the rows of a run found.
+enum HooksLook {
+    Read(EndHooksRead),
+    /// The run has no row; its leaf is there or not.
+    NoRun(LeafPresence),
 }
 
 /// The run row facts that the read needs.
@@ -123,16 +141,12 @@ async fn read_in(
     run: WorkflowRunLocation,
     subject: &EndHooksSubject,
     deadline: WorkDeadline,
-) -> Result<EndHooksRead, BrokerError> {
+) -> Result<HooksLook, BrokerError> {
     let Some(leaves) = workflow_run_leaves_in(tx, log, run, deadline).await? else {
-        let reason =
-            classify_absent_run_in(tx, log, absent(run), LeafPresence::Missing, deadline).await?;
-        return Ok(EndHooksRead::Absent(reason));
+        return Ok(HooksLook::NoRun(LeafPresence::Missing));
     };
     let Some(row) = read_run_row_in(tx, log, &leaves, run, deadline).await? else {
-        let reason =
-            classify_absent_run_in(tx, log, absent(run), LeafPresence::Present, deadline).await?;
-        return Ok(EndHooksRead::Absent(reason));
+        return Ok(HooksLook::NoRun(LeafPresence::Present));
     };
     let version = version_row(
         query_in(
@@ -164,10 +178,10 @@ async fn read_in(
         }
     };
     match found {
-        SubjectHooks::Answer(answer) => Ok(answer),
+        SubjectHooks::Answer(answer) => Ok(HooksLook::Read(answer)),
         SubjectHooks::Ended(subject, hooks) => {
             let runs = started_runs_in(tx, log, &owner, subject, &hooks, deadline).await?;
-            Ok(EndHooksRead::Started(runs))
+            Ok(HooksLook::Read(EndHooksRead::Started(runs)))
         }
     }
 }

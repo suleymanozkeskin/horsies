@@ -36,6 +36,9 @@ use crate::broker::output_chunks::{
 use crate::broker::published_values::{
     read_published_value, PublishedValueError, ReadPublishedValueOutcome,
 };
+use crate::broker::range_absence::{
+    absence_after_the_look, absence_in, range_absence_columns, RangeSeen,
+};
 use crate::broker::registries::RetentionFamily;
 use crate::broker::schedules::ScheduleFiredBy;
 use crate::broker::value_tree_root::{
@@ -50,13 +53,12 @@ use crate::core::history::identity::keys::task_key_digest;
 use crate::core::history::identity::uuid7::{is_client_uuid7, is_engine_uuid8, uuid_time_birth_at};
 use crate::core::history::partitions::range_of_id::range_of_id;
 use crate::core::history::reads::detail::place_drain_releases;
-use crate::core::history::reads::detail::range_absence_columns;
 use crate::core::history::reads::{
-    classify_covering_ranges, DecodedValue, LiveAttemptFacts, PageRequestError,
-    RangeAbsenceObservation, RunKeyText, RunQueue, TaskAbsenceReason, TaskAttemptEntryStatus,
-    TaskAttemptsRead, TaskEndRead, TaskInputRead, TaskListCursor, TaskListEntry, TaskListPage,
-    TaskListPageRequest, TaskOutputRead, TaskPublishedValueRead, TaskReadOutcome,
-    TaskRunAttemptEntry, TaskRunDetail, TaskRunEndRecord, TaskRunLifecycleState, TaskRunRecord,
+    DecodedValue, LiveAttemptFacts, PageRequestError, RunKeyText, RunQueue, TaskAbsenceReason,
+    TaskAttemptEntryStatus, TaskAttemptsRead, TaskEndRead, TaskInputRead, TaskListCursor,
+    TaskListEntry, TaskListPage, TaskListPageRequest, TaskOutputRead, TaskPublishedValueRead,
+    TaskReadOutcome, TaskRunAttemptEntry, TaskRunDetail, TaskRunEndRecord, TaskRunLifecycleState,
+    TaskRunRecord,
 };
 use crate::core::lifecycle::AttemptQueueState;
 use crate::core::task::{AttemptStopCause, DeadlineScope, InvocationKind, TaskRunOrigin};
@@ -685,25 +687,24 @@ pub(crate) async fn classify_absent_task_run_on(
     )
     .await?;
 
-    absence_of_ranges(&rows, task_run_id, missing_leaf_classes)
+    let ranges = ranges_seen(&rows, task_run_id, missing_leaf_classes)?;
+    Ok(absence_after_the_look(&ranges))
 }
 
-/// Why a task run has no row, from the rows of [`PROBE_COVERING_RANGES`] and
-/// the classes whose leaf does not exist.
-fn absence_of_ranges(
+/// The ranges of the rows of [`PROBE_COVERING_RANGES`] for `task_run_id`, with the
+/// classes whose leaf does not exist.
+fn ranges_seen(
     rows: &[Row],
     task_run_id: Uuid,
     missing_leaf_classes: &HashSet<i16>,
-) -> Result<TaskAbsenceReason, BrokerError> {
-    let mut observations = Vec::with_capacity(rows.len());
-    for row in rows {
-observations.push(RangeAbsenceObservation::of_row(
-            row,
-            &PROBE_COVERING_RANGES,
-            task_run_id, |class_id| missing_leaf_classes.contains(&class_id),
-        )?);
-    }
-    Ok(classify_covering_ranges(&observations))
+) -> Result<Vec<RangeSeen>, BrokerError> {
+    rows.iter()
+        .map(|row| {
+            RangeSeen::of_row(row, &PROBE_COVERING_RANGES, task_run_id, |class_id| {
+                missing_leaf_classes.contains(&class_id)
+            })
+        })
+        .collect()
 }
 
 fn decode_col<'a, T: tokio_postgres::types::FromSql<'a>>(
@@ -1305,17 +1306,9 @@ pub(crate) async fn locate_task_run_in(
         deadline,
     )
     .await?;
-    let mut observations = Vec::with_capacity(rows.len());
-    for row in &rows {
-observations.push(RangeAbsenceObservation::of_row(
-            row,
-            &PROBE_COVERING_RANGES,
-            task_run_id, |class_id| missing_leaf_classes.contains(&class_id),
-        )?);
-    }
-    Ok(TaskLocateOutcome::Absent(classify_covering_ranges(
-        &observations,
-    )))
+    let ranges = ranges_seen(&rows, task_run_id, &missing_leaf_classes)?;
+    let reason = absence_in(tx, log, &ranges, deadline).await?;
+    Ok(TaskLocateOutcome::Absent(reason))
 }
 
 // ---------------------------------------------------------------------------

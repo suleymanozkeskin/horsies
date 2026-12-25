@@ -21,6 +21,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use uuid::Uuid;
 
+use crate::broker::range_absence::{absence_in, range_absence_columns, RangeSeen};
 use crate::broker::claims::load_retention_classes_in;
 use crate::broker::core_rows::{column, query_in, query_unnamed_in, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
@@ -28,9 +29,8 @@ use crate::broker::history_reads::{load_candidate_classes_in, retention_family_o
 use crate::broker::registries::{RetentionFamily, WorkflowForm};
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::core::history::partitions::range_of_id::range_of_id;
-use crate::core::history::reads::detail::range_absence_columns;
 use crate::core::history::reads::{
-    classify_covering_ranges, RangeAbsenceObservation, TaskAbsenceReason,
+      TaskAbsenceReason,
 };
 use crate::db::{ParameterType, Row, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::change_waiters::leaves::{groups_by_leaf, hold_leaves_in, LeafGroup};
@@ -511,7 +511,7 @@ async fn absence_reasons_in(
     deadline: WorkDeadline,
 ) -> Result<HashMap<Uuid, TaskAbsenceReason>, BrokerError> {
     let ids: Vec<Uuid> = looked_in.keys().copied().collect();
-    let mut ranges: HashMap<Uuid, Vec<RangeAbsenceObservation>> = HashMap::new();
+    let mut ranges: HashMap<Uuid, Vec<RangeSeen>> = HashMap::new();
     for family in FAMILIES {
         let of_family = ids_of_family(table, family, &ids);
         if of_family.is_empty() {
@@ -533,14 +533,14 @@ async fn absence_reasons_in(
             {
                 continue;
             }
-            ranges.entry(id).or_default().push(RangeAbsenceObservation::of_row(row, &COVERING_RANGES_OF_IDS, id, |class_id| { without_leaf.contains(&(id, class_id)) })?);
+            ranges.entry(id).or_default().push(RangeSeen::of_row(row, &COVERING_RANGES_OF_IDS, id, |class_id| { without_leaf.contains(&(id, class_id)) })?);
         }
     }
-    Ok(ids
-        .iter()
-        .map(|id| {
-            let observed = ranges.get(id).map(Vec::as_slice).unwrap_or_default();
-            (*id, classify_covering_ranges(observed))
-        })
-        .collect())
+    let mut reasons = HashMap::with_capacity(ids.len());
+    for id in ids {
+        let seen = ranges.get(&id).map(Vec::as_slice).unwrap_or_default();
+        let reason = absence_in(tx, log, seen, deadline).await?;
+        let _earlier: Option<TaskAbsenceReason> = reasons.insert(id, reason);
+    }
+    Ok(reasons)
 }

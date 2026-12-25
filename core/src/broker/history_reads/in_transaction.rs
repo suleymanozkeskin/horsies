@@ -34,10 +34,10 @@ use uuid::Uuid;
 
 use super::inline_attempt::InlineLook;
 use super::{
-    absence_of_ranges, build_task_run_by_id_sql, build_task_run_end_by_id_sql,
+    absence_in, build_task_run_by_id_sql, build_task_run_end_by_id_sql,
     build_task_run_input_by_id_sql, complete_step_end_in, decode_col, decode_live_attempt_row,
     decode_task_run_end_row, decode_task_run_row, decode_value_with_codec, hook_input_in,
-    inline_attempt, load_candidate_classes_in, probe_leaf_with_savepoint,
+    inline_attempt, load_candidate_classes_in, probe_leaf_with_savepoint, ranges_seen,
     retention_family_of_task_run_id, step_owner_of, tree_root_in, EndedRunInClass,
     LeafQueryOutcome, TaskReadError, PROBE_ATTEMPT_QUEUE_BY_ID, PROBE_COVERING_RANGES,
 };
@@ -163,7 +163,8 @@ async fn outcome_in<T>(
     let rows = query_in(tx, log, &bound, deadline)
         .await
         .map_err(BrokerError::from)?;
-    let reason = absence_of_ranges(&rows, read.task_run_id, &missing_leaf_classes)?;
+    let ranges = ranges_seen(&rows, read.task_run_id, &missing_leaf_classes)?;
+    let reason = absence_in(tx, log, &ranges, deadline).await?;
     Ok(read.absent(reason))
 }
 

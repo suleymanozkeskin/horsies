@@ -35,6 +35,7 @@ pub mod pools;
 pub mod process_listener;
 pub mod published_values;
 pub mod queue_pauses;
+pub(crate) mod range_absence;
 pub mod registries;
 pub mod repeat;
 pub mod repeat_signal;

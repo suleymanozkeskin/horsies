@@ -4,20 +4,15 @@
 use std::fmt;
 
 use chrono::{DateTime, Utc};
-use tokio_postgres::Row;
 use uuid::Uuid;
 
-use crate::broker::core_rows::column;
 use crate::broker::schedules::ScheduleFiredBy;
-use crate::broker::BrokerError;
 use crate::catalog::{
     AttemptEndedBy, ChildProcessExitKind, LimitPlace, RunEndKind, SeatEndCode, TaskRunStateCode,
 };
-use crate::core::history::partitions::lost_rows::loss_reaches;
 use crate::core::lifecycle::AttemptQueueState;
 use crate::core::task::{AttemptStopCause, DeadlineScope, InvocationKind, TaskRunOrigin};
 use crate::core::value_codec::ValueErased;
-use crate::db::TypedStatement;
 use crate::feed::event::TaskRunEndCause;
 
 /// Why a by-id read found neither a live queue entry nor a stored task run row.
@@ -70,33 +65,6 @@ impl fmt::Display for TaskAbsenceReason {
     }
 }
 
-/// The columns that [`RangeAbsenceObservation::of_row`] reads from the range `p`: the
-/// one list for each statement that asks why a run is absent.
-macro_rules! range_absence_columns {
-    () => {
-        concat!(
-            "p.retention_class_id, p.state, p.purged_at, p.run_rows_lost_at, ",
-            crate::db::runs_at_read_committed!(),
-            " AS sees_the_present"
-        )
-    };
-}
-
-pub(crate) use range_absence_columns;
-
-/// What a look at the leaf of the run rows of one range found.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RunLeafLook {
-    /// The leaf exists, and it has no row of the run.
-    Exists,
-    /// PostgreSQL answered `42P01` (`undefined_table`), and the range was read after
-    /// that in a newer snapshot: a drop by retention shows in its state.
-    Missing,
-    /// PostgreSQL answered `42P01`, and the range was read in the older snapshot of its
-    /// transaction: retention can have dropped the leaf since.
-    MissingInAnOlderSnapshot,
-}
-
 /// One covering row observed in `horsies_partition_ranges` during absence
 /// classification, together with the look at its leaf.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,74 +74,45 @@ pub struct RangeAbsenceObservation {
     pub purged_at: Option<DateTime<Utc>>,
     /// Whether a recorded loss outside retention can have taken the row of the run.
     pub loss_reaches_the_run: bool,
-    pub run_leaf: RunLeafLook,
+    /// Whether the look at the leaf got `42P01` (`undefined_table`).
+    pub leaf_missing_42p01: bool,
 }
 
 impl RangeAbsenceObservation {
-    /// Reads `row` of `statement`, which selects [`range_absence_columns`] for the
-    /// range of `run_id`.
-    /// `is_leaf_missing` says for a class whether the look at its leaf got `42P01`.
-    ///
-    /// Errors: a column does not decode.
-    pub(crate) fn of_row(
-        row: &Row,
-        statement: &TypedStatement,
-        run_id: Uuid,
-        is_leaf_missing: impl FnOnce(i16) -> bool,
-    ) -> Result<Self, BrokerError> {
-        let retention_class_id: i16 = column(row, statement, "retention_class_id")?;
-        let sees_the_present: bool = column(row, statement, "sees_the_present")?;
-        let run_leaf = match (is_leaf_missing(retention_class_id), sees_the_present) {
-            (false, _) => RunLeafLook::Exists,
-            (true, true) => RunLeafLook::Missing,
-            (true, false) => RunLeafLook::MissingInAnOlderSnapshot,
-        };
-        Ok(Self {
-            retention_class_id,
-            state: column(row, statement, "state")?,
-            purged_at: column(row, statement, "purged_at")?,
-            loss_reaches_the_run: loss_reaches(run_id, column(row, statement, "run_rows_lost_at")?),
-            run_leaf,
-        })
-    }
-
     /// Whether retention removes, or removed, rows of this range. Pure.
     fn is_reached_by_retention(&self) -> bool {
         matches!(self.state, 3..=5) || self.purged_at.is_some()
     }
 
-    /// Whether the leaf of the run rows was dropped, and not by retention. A drop by
-    /// retention sets the state before it touches the leaf. Pure.
+    /// Whether the leaf of the run rows was dropped, and not by retention. Pure.
     fn lost_its_run_rows(&self) -> bool {
-        self.loss_reaches_the_run
-            || (self.run_leaf == RunLeafLook::Missing && !self.is_reached_by_retention())
+        self.loss_reaches_the_run || self.only_its_leaf_shows_a_loss()
+    }
+
+    /// Whether the leaf is missing and nothing on the range says why: no state of
+    /// retention, and no recorded loss. Pure.
+    pub(crate) fn only_its_leaf_shows_a_loss(&self) -> bool {
+        self.leaf_missing_42p01 && !self.loss_reaches_the_run && !self.is_reached_by_retention()
     }
 }
 
-/// Classifies an absent run from the covering period partition ranges of its id
-/// (read strictly after or in the same snapshot as the leaf probe). The first that
-/// holds is the answer, and an answer never moves down this list later:
+/// Classifies an absent run from the covering period partition ranges of its id, each
+/// read after the look at its leaf in a newer snapshot
+/// ([`crate::broker::range_absence`]). The first that holds is the answer:
 ///
 /// 1. A range lost its run rows outside retention ->
 ///    [`TaskAbsenceReason::RunDroppedOutsideRetention`].
-/// 2. A range is reached by retention, or its leaf is missing in an older snapshot
-///    -> [`TaskAbsenceReason::RunDroppedByRetention`].
+/// 2. Retention removes, or removed, rows of a range ->
+///    [`TaskAbsenceReason::RunDroppedByRetention`].
 /// 3. A range is open (`state = 1`) -> [`TaskAbsenceReason::RunNotFoundMayStillCommit`].
 /// 4. Otherwise -> [`TaskAbsenceReason::RunNotFound`].
 pub fn classify_covering_ranges(ranges: &[RangeAbsenceObservation]) -> TaskAbsenceReason {
-    if ranges
-        .iter()
-        .any(RangeAbsenceObservation::lost_its_run_rows)
-    {
-        return TaskAbsenceReason::RunDroppedOutsideRetention;
-    }
-    let dropped_by_retention = ranges.iter().any(|range| {
-        range.is_reached_by_retention() || range.run_leaf == RunLeafLook::MissingInAnOlderSnapshot
-    });
-    if dropped_by_retention {
-        return TaskAbsenceReason::RunDroppedByRetention;
-    }
-    if ranges.iter().any(|range| range.state == 1) {
+    let any = |holds: fn(&RangeAbsenceObservation) -> bool| ranges.iter().any(holds);
+    if any(RangeAbsenceObservation::lost_its_run_rows) {
+        TaskAbsenceReason::RunDroppedOutsideRetention
+    } else if any(RangeAbsenceObservation::is_reached_by_retention) {
+        TaskAbsenceReason::RunDroppedByRetention
+    } else if any(|range| range.state == 1) {
         TaskAbsenceReason::RunNotFoundMayStillCommit
     } else {
         TaskAbsenceReason::RunNotFound

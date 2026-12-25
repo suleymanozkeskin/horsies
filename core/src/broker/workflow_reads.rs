@@ -31,6 +31,9 @@ use crate::broker::core_rows::{
     required_column, roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
+use crate::broker::range_absence::{
+    absence_after_the_look, absence_in, range_absence_columns, RangeSeen,
+};
 use crate::broker::registries::RetentionFamily;
 use crate::broker::registries::WorkflowForm;
 use crate::broker::repeat::{BinaryReader, PageCursorText, TextFormError, TextFormKind};
@@ -45,10 +48,8 @@ use crate::core::defaults::{DEFINITION_NAME_MAX_BYTES, KEY_TEXT_PLAIN_MAXIMUM, P
 use crate::core::history::identity::keys::workflow_key_digest;
 use crate::core::history::identity::uuid7::{is_client_uuid7, is_engine_uuid8, uuid_time_birth_at};
 use crate::core::history::partitions::range_of_id::range_of_id;
-use crate::core::history::reads::detail::range_absence_columns;
 use crate::core::history::reads::{
-    classify_covering_ranges, validate_page_size, DecodedValue, PageRequestError,
-    RangeAbsenceObservation, RunKeyText, TaskAbsenceReason,
+    validate_page_size, DecodedValue, PageRequestError, RunKeyText, TaskAbsenceReason,
 };
 use crate::core::task::error::ErrorCodeText;
 use crate::core::value_codec::{
@@ -3781,11 +3782,16 @@ pub(crate) async fn classify_absent_run_in(
         .value(&run_id)
         .finish();
     let rows = query_in(tx, log, &bound, deadline).await?;
-    let mut observations = Vec::with_capacity(rows.len());
+    let mut ranges = Vec::with_capacity(rows.len());
     for row in &rows {
-        observations.push(RangeAbsenceObservation::of_row(row, &PROBE_RANGES_OF_CLASS, run_id, |_class_id| { leaf == LeafPresence::Missing })?);
+        ranges.push(RangeSeen::of_row(
+            row,
+            &PROBE_RANGES_OF_CLASS,
+            run_id,
+            |_class_id| leaf == LeafPresence::Missing,
+        )?);
     }
-    Ok(classify_covering_ranges(&observations).into())
+    Ok(absence_in(tx, log, &ranges, deadline).await?.into())
 }
 
 async fn classify_workflow_absence(
@@ -3809,7 +3815,8 @@ async fn classify_workflow_absence(
     .await
     .map_err(BrokerError::from)?;
 
-    absence_of_workflow_ranges(&rows, workflow_run_id, missing_leaf_classes)
+    let ranges = workflow_ranges_seen(&rows, workflow_run_id, missing_leaf_classes)?;
+    Ok(absence_after_the_look(&ranges).into())
 }
 
 /// [`classify_workflow_absence`] in the open transaction `tx`, in a statement
@@ -3830,22 +3837,25 @@ async fn classify_workflow_absence_in(
     let rows = query_in(tx, log, &bound, deadline)
         .await
         .map_err(BrokerError::from)?;
-    absence_of_workflow_ranges(&rows, workflow_run_id, missing_leaf_classes)
+    let ranges = workflow_ranges_seen(&rows, workflow_run_id, missing_leaf_classes)?;
+    Ok(absence_in(tx, log, &ranges, deadline).await?.into())
 }
 
-/// Why a workflow run has no row, from the rows of
-/// [`PROBE_WORKFLOW_COVERING_RANGES`] and the classes whose leaf does not
-/// exist.
-fn absence_of_workflow_ranges(
+/// The ranges of the rows of [`PROBE_WORKFLOW_COVERING_RANGES`] for `workflow_run_id`,
+/// with the classes whose leaf does not exist.
+fn workflow_ranges_seen(
     rows: &[Row],
     workflow_run_id: Uuid,
     missing_leaf_classes: &HashSet<i16>,
-) -> Result<WorkflowAbsenceReason, WorkflowReadError> {
-    let mut observations = Vec::with_capacity(rows.len());
-    for row in rows {
-        observations.push(RangeAbsenceObservation::of_row(row, &PROBE_WORKFLOW_COVERING_RANGES, workflow_run_id, |class_id| { missing_leaf_classes.contains(&class_id) })?);
-    }
-    Ok(classify_covering_ranges(&observations).into())
+) -> Result<Vec<RangeSeen>, BrokerError> {
+    let statement = &PROBE_WORKFLOW_COVERING_RANGES;
+    rows.iter()
+        .map(|row| {
+            RangeSeen::of_row(row, statement, workflow_run_id, |class_id| {
+                missing_leaf_classes.contains(&class_id)
+            })
+        })
+        .collect()
 }
 
 fn decode_value_with_erasure(

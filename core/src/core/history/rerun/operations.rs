@@ -109,8 +109,9 @@ pub enum TaskRerunAnswer {
     Refused(TaskRerunRefusal),
 }
 
-/// Reads the source of a rerun on a connection of `pool`, in one snapshot: see
-/// [`read_rerun_source_in`].
+/// Reads the source of a rerun on a connection of `pool`, in a transaction at `READ
+/// COMMITTED`, so that an absent source is judged by the present state of its range:
+/// see [`read_rerun_source_in`], whose reads run at that level in a step too.
 pub(crate) async fn read_rerun_source_on_pool(
     pool: &CorePool,
     log: StatementLog,
@@ -120,7 +121,7 @@ pub(crate) async fn read_rerun_source_on_pool(
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &READ_RERUN_SOURCE_CHECKOUT, deadline).await?;
     let mut tx = conn
-        .begin(IsolationLevel::RepeatableRead, deadline)
+        .begin(IsolationLevel::ReadCommitted, deadline)
         .await
         .map_err(BrokerError::from)?;
     let source = read_rerun_source_in(&mut tx, log, request, config, deadline).await;
