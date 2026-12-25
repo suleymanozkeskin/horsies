@@ -12,7 +12,9 @@
 //! `DATABASE_URL` names the database. It has no default: an example without it
 //! stops at its start. Each example installs the schema at its first operation.
 
+use std::env::VarError;
 use std::error::Error;
+use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::process::ExitCode;
@@ -28,12 +30,38 @@ pub type DemoResult = Result<(), Box<dyn Error>>;
 /// The future of an example's demo.
 pub type DemoFuture<'a> = Pin<Box<dyn Future<Output = DemoResult> + 'a>>;
 
-/// `DATABASE_URL`. Errors: the variable is not set, or it is blank.
-pub fn database_url() -> Result<String, String> {
-    match std::env::var("DATABASE_URL") {
-        Ok(url) if !url.trim().is_empty() => Ok(url.trim().to_owned()),
-        Ok(_blank) => Err("DATABASE_URL is blank".to_owned()),
-        Err(cause) => Err(format!("DATABASE_URL: {cause}")),
+/// Why `DATABASE_URL` names no database.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DatabaseUrlError {
+    NotSet,
+    Blank,
+    NotUtf8,
+}
+
+impl fmt::Display for DatabaseUrlError {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str(match self {
+            Self::NotSet => "DATABASE_URL is not set: set it to the URL of the example database",
+            Self::Blank => "DATABASE_URL is blank",
+            Self::NotUtf8 => "DATABASE_URL is not valid UTF-8",
+        })
+    }
+}
+
+impl Error for DatabaseUrlError {}
+
+/// The database URL that `DATABASE_URL` gives in the environment.
+pub fn database_url() -> Result<String, DatabaseUrlError> {
+    database_url_of(std::env::var("DATABASE_URL"))
+}
+
+/// The database URL in the value `read` of the variable. Pure.
+fn database_url_of(read: Result<String, VarError>) -> Result<String, DatabaseUrlError> {
+    match read {
+        Ok(url) if url.trim().is_empty() => Err(DatabaseUrlError::Blank),
+        Ok(url) => Ok(url.trim().to_owned()),
+        Err(VarError::NotPresent) => Err(DatabaseUrlError::NotSet),
+        Err(VarError::NotUnicode(_)) => Err(DatabaseUrlError::NotUtf8),
     }
 }
 
@@ -46,7 +74,8 @@ pub fn isolated_worker() -> Worker {
 /// The config of an example with `worker` and the database URL. Errors: as
 /// [`database_url`].
 pub fn config_with(worker: Worker) -> Result<Config, String> {
-    Ok(Config::new(Database::new(database_url()?)).worker(worker))
+    let url = database_url().map_err(|error| error.to_string())?;
+    Ok(Config::new(Database::new(url)).worker(worker))
 }
 
 /// The `main` of an example: `<example> demo` runs `demo`; any other command
@@ -80,5 +109,36 @@ pub async fn main_of(
             eprintln!("worker not served: {reason:?}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_variable_that_is_not_set_is_refused_with_its_name() {
+        let refused = database_url_of(Err(VarError::NotPresent));
+        assert_eq!(refused, Err(DatabaseUrlError::NotSet));
+        assert!(DatabaseUrlError::NotSet
+            .to_string()
+            .contains("DATABASE_URL"));
+    }
+
+    #[test]
+    fn a_blank_variable_is_refused() {
+        assert_eq!(
+            database_url_of(Ok("  ".to_owned())),
+            Err(DatabaseUrlError::Blank)
+        );
+    }
+
+    #[test]
+    fn a_url_is_taken_without_the_spaces_around_it() {
+        let read = Ok(" postgresql://user@example:5432/shop ".to_owned());
+        assert_eq!(
+            database_url_of(read),
+            Ok("postgresql://user@example:5432/shop".to_owned())
+        );
     }
 }
