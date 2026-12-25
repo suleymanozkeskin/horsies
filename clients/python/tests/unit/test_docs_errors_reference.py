@@ -1,4 +1,5 @@
-"""The errors reference page of the website lists every code of the closed enums of the client."""
+"""The errors reference page of the website is the text that its program writes, and lists every code of the closed enums
+of the client."""
 
 from __future__ import annotations
 
@@ -22,6 +23,19 @@ def load_script() -> ModuleType:
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def test_the_page_is_the_text_that_its_program_writes() -> None:
+    """A change of the page by hand must also be in the program: the next write would delete it."""
+    module = load_script()
+    assert module.check_page(module.PAGE.read_text(), module.read_reasons(module.REASONS)) == []
+
+
+def test_a_change_of_the_page_by_hand_is_reported() -> None:
+    module = load_script()
+    page = module.PAGE.read_text().replace('Run the whole transaction again.', 'Run it again.', 1)
+    [problem] = module.check_page(page, module.read_reasons(module.REASONS))
+    assert problem.startswith('the page differs from the generated text')
 
 
 def test_the_page_lists_every_code_of_the_client_enums() -> None:
