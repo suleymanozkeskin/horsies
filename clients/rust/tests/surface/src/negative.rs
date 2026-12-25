@@ -86,8 +86,8 @@ pub mod t05 {
 pub mod t06 {
     use crate::fixtures::*;
     use horsies::{RunStop, Task, WorkflowContext};
-    /// `?` on a step whose task declares an error does not compile: `RunStop<E>` converts only from
-    /// `StepError<NoError>`, so a declared error that a task adds later fails the build on that line (E0277).
+    /// `?` on a step with a declared error compiles only in a body that declares the same error type: the author maps
+    /// another one, so a declared error that a task adds later fails the build on that line (E0277).
     pub async fn case(ctx: &WorkflowContext, order: Order) -> Result<Receipt, RunStop<OrderError>> {
         let receipt = ctx.run_step(Charge::call(order)).await?;
         Ok(receipt)

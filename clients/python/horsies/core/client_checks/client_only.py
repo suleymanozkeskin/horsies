@@ -14,6 +14,7 @@ import ast
 import dataclasses
 import inspect
 from collections.abc import Callable, Mapping
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, cast
 
 from horsies._catalog.catalog import CheckProblemCode
@@ -24,6 +25,19 @@ from horsies.core.client_checks.subject import HostProblem, HostSubject, host_pr
 
 if TYPE_CHECKING:
     from horsies._definitions import Definitions
+
+
+def _call_of_a_discard(value: ast.expr) -> ast.expr:
+    """The call that gave the discarded value: with no `await` and no `.passed_up()`, which gives the same outcome."""
+    match value:
+        case ast.Await(value=awaited):
+            return awaited
+        case ast.Call(func=ast.Attribute(value=ast.Await(value=awaited), attr='passed_up')):
+            return awaited
+        case ast.Call(func=ast.Attribute(value=ast.Call() as call, attr='passed_up')):
+            return call
+        case _:
+            return value
 
 
 def scan_discarded_outcomes(function: Callable[..., object], subject: HostSubject) -> list[HostProblem]:
@@ -53,7 +67,7 @@ def scan_discarded_outcomes(function: Callable[..., object], subject: HostSubjec
         target = node.targets[0]
         if not (isinstance(target, ast.Name) and target.id == '_'):
             continue
-        value = node.value.value if isinstance(node.value, ast.Await) else node.value
+        value = _call_of_a_discard(node.value)
         if not isinstance(value, ast.Call):
             continue
         path = dotted_name(value.func)
@@ -88,23 +102,31 @@ def scan_declared_errors_final(error_map: Mapping[str, type], subject: HostSubje
     ]
 
 
-def scan_error_fields_named_code(error_map: Mapping[str, type], subject: HostSubject) -> list[HostProblem]:
-    """`ERROR_DATA_MEMBER_RESERVED`: a declared error with a data field `code`, the name of the fact that tells its code."""
+_RESERVED_ERROR_MEMBERS: Mapping[str, str] = MappingProxyType(
+    {'code': 'which tells the code of the error', 'passed_up': 'the method that passes the error up to the run'}
+)
+"""The members that every declared error has, so no data field has their names."""
+
+
+def scan_reserved_error_fields(error_map: Mapping[str, type], subject: HostSubject) -> list[HostProblem]:
+    """`ERROR_DATA_MEMBER_RESERVED`: a declared error with a data field that has the name of a member of every error."""
     return [
         host_problem(
             CheckProblemCode.ERROR_DATA_MEMBER_RESERVED,
             subject,
-            f'declared error {error_class.__name__} (code {code}) has the data field `code`, which tells the code of the error',
+            f'declared error {error_class.__name__} (code {code}) has the data field `{field.name}`, {_RESERVED_ERROR_MEMBERS[field.name]}',
             class_site(error_class),
         )
         for code, error_class in sorted(error_map.items())
-        if dataclasses.is_dataclass(error_class) and any(field.name == 'code' for field in dataclasses.fields(error_class))
+        if dataclasses.is_dataclass(error_class)
+        for field in dataclasses.fields(error_class)
+        if field.name in _RESERVED_ERROR_MEMBERS
     ]
 
 
 def scan_declared_errors(error_map: Mapping[str, type], subject: HostSubject) -> list[HostProblem]:
     """The problems of the declared errors of one definition."""
-    return [*scan_declared_errors_final(error_map, subject), *scan_error_fields_named_code(error_map, subject)]
+    return [*scan_declared_errors_final(error_map, subject), *scan_reserved_error_fields(error_map, subject)]
 
 
 def python_language_problems(definitions: Definitions) -> list[HostProblem]:

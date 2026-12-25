@@ -4628,6 +4628,19 @@ export type StepOutcome<O, E> = Completed<O> | E | NotCompleted<StepEndReason>;
 export type DurableChildOutcome<O, E> = Completed<O> | E | NotCompleted<ChildEndReason>;
 /** `ctx.runChild` of a graph. */
 export type GraphChildOutcome<O> = Completed<O> | NotCompleted<ChildEndReason | EndJoinNotMet>;
+/** What `passedUp` gives for the outcome `S` of a step or a child: `COMPLETED` and `NOT_COMPLETED` as they are, and each
+ * declared error `E` as `Err<E>`. */
+export type PassedUp<S> = S extends Completed | NotCompleted ? S : Err<S>;
+/** `S`, when it is the outcome of a step or a child. `never` for an outcome with another kind of horsies (`NOT_SENT`,
+ * `STILL_OPEN`, ...), which is no declared error. */
+type StepOutcomeOnly<S extends { readonly kind: string }> =
+  [Extract<S["kind"], Exclude<OutcomeKind, "COMPLETED" | "NOT_COMPLETED">>] extends [never] ? S : never;
+/** The outcome of a step or a child, ready for a durable body to return its failure: `COMPLETED` and `NOT_COMPLETED` stay as
+ * they are, and a declared error becomes `err(error)`. So a body passes every failure up with one
+ * `if (outcome.kind !== "COMPLETED") return outcome;`. The compiler refuses the return when the errors of the body do not
+ * include a declared error of the step. The call is not a look at the outcome: a failure that the body does not return and
+ * never looks at ends the run with `UNHANDLED_FAILED_OUTCOME`. */
+export declare function passedUp<S extends { readonly kind: string }>(outcome: S & StepOutcomeOnly<S>): PassedUp<S>;
 
 /** The context of a durable body. Every call is recorded; a replay gives the recorded answer. A recorded call answers
  * no passing fault and no lost reply (a replay handles them), so it has no `MAYBE_…` outcome. The body must not read

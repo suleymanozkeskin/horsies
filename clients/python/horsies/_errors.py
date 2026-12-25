@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, fields
-from typing import Any, ClassVar, cast, dataclass_transform
+from typing import Any, ClassVar, Self, cast, dataclass_transform
 
 from horsies._class_markers import error_code_of, mark_error_code
 from horsies._outcome_support import HiddenSubclassKeywords, LookedAtKind
+from horsies._outcomes import Err
 from horsies._reasons import HorsiesDefect
 
 
@@ -30,7 +31,7 @@ class Error(metaclass=_DeclaredErrorKind):
     gives an instance of a prepared subclass, to see whether the code looked at it (`DECLARED_ERROR_IS_FINAL`).
 
     `code` tells the code of an error (`error.code`), so a program needs no match over its error classes to name it. No
-    field of the data has this name (`ERROR_DATA_MEMBER_RESERVED`)."""
+    field of the data has the name `code` or `passed_up` (`ERROR_DATA_MEMBER_RESERVED`)."""
 
     code: ClassVar[str]
 
@@ -43,3 +44,8 @@ class Error(metaclass=_DeclaredErrorKind):
         # SAFETY: the line above made `cls` a dataclass, which its type does not say.
         if all(field.name != 'code' for field in fields(cast('Any', cls))):
             cls.code = code
+
+    def passed_up(self) -> Err[Self]:
+        """`Err(self)`, for a durable body that ends its run with this declared error of a step or a child. A type checker
+        refuses the return when the errors of the body do not include this class. See `NotCompleted.passed_up`."""
+        return Err(self)

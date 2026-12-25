@@ -144,6 +144,24 @@ def test_check_refuses_a_declared_error_with_a_data_field_named_code() -> None:
     assert '_NumberedError (code COF_NUMBERED)' in problem.detail
 
 
+class _PassedUpError(horsies.Error, code='COF_PASSED_UP'):
+    passed_up: int  # type: ignore[assignment]  # SAFETY: the test declares the field that the check refuses
+
+
+@horsies.task('cof_passed_up_error_task', execution=horsies.Execution.SHARED, timeout=timedelta(seconds=10))
+async def _passed_up_error_task(attempt: horsies.AsyncAttempt, x: int) -> horsies.TaskResult[int, _PassedUpError]:
+    _ = attempt
+    return horsies.Ok(x)
+
+
+def test_check_refuses_a_declared_error_with_a_data_field_named_passed_up() -> None:
+    checked = horsies.check(horsies.Definitions(tasks=(_passed_up_error_task,)))
+    assert isinstance(checked, horsies.Err)
+    [problem] = checked.error.problems
+    assert problem.code == horsies.CheckProblemCode.ERROR_DATA_MEMBER_RESERVED
+    assert 'the data field `passed_up`' in problem.detail
+
+
 def test_cancel_grace_on_a_def_body_is_no_host_problem_the_core_reports_it() -> None:
     assert python_language_problems(horsies.Definitions(tasks=(_blocking_with_grace,))) == []
     assert python_language_problems(horsies.Definitions(tasks=(_blocking_plain,))) == []

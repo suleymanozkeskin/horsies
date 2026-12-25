@@ -218,6 +218,19 @@ impl HorsiesError for NoError {
     }
 }
 
+/// The declared error of a step or a child that `?` passes up as the error `E` of the run: each error type as itself
+/// (written by `#[derive(HorsiesError)]`), and [`NoError`], which has no value, as every error.
+#[doc(hidden)]
+pub trait ErrorOfRun<E> {
+    fn into_error_of_run(self) -> E;
+}
+
+impl<E> ErrorOfRun<E> for NoError {
+    fn into_error_of_run(self) -> E {
+        match self {}
+    }
+}
+
 impl serde::Serialize for NoError {
     fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
         match *self {}

@@ -218,8 +218,9 @@ Rules of a durable function:
   A segment holds at most `max_steps_per_segment` steps. A run past that limit is quarantined (`SEGMENT_FULL`). Read `ctx.segment_steps_left()`, and roll over with `ctx.new_segment` before the limit.
   A workflow with a `WhenFull::Wait` run limit takes a finite deadline (`LIMITED_WORKFLOW_WITHOUT_DEADLINE`).
 - A body returns `Result<T, RunStop<E>>`. `Ok(value)` completes the run. `Err(error.into())` ends it with a declared error.
-  `Err(failure.into())` ends it failed with a step or a child that did not complete as the cause. `?` does the same for a step with no declared error (`StepError<NoError>`).
-  `?` does not compile for a step with a declared error: say what that error means for the run. A task that adds a declared error later fails the build on that line.
+  `Err(failure.into())` ends it failed with a step or a child that did not complete as the cause.
+- `?` on the outcome of a step or a child passes its failure up: a declared error ends the run with that error, and a step that did not complete is the cause of the end.
+  It compiles when the step declares the error type of the run, or no error (`NoError`). For another error type, match `StepError::Failed(error)` and say what it means for the run.
 - The failed outcome of a `ctx` call (`Err(reason)` of `ctx.send`, `ctx.state`, ...) converts with `?` into `RunStop::CallFailed`. The run ends failed with `FailedOutcomeReturned`.
 - A body that does not look at an outcome does not compile (`#[must_use]`). `let _ = outcome;` is the one deliberate discard.
 - A durable function has no cancel grace. Cleanup time belongs on the tasks that do the work.

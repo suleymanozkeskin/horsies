@@ -8,7 +8,7 @@
 # - A call that can only work or fail gives `Ok(value)` or `Err(reason)`.
 
 from datetime import datetime
-from typing import Never, final
+from typing import Never, Self, final
 
 from ._app import ConfigProblem, ReplayQuarantineGroup, ReplayReport, ShortSample
 from ._codes import (
@@ -693,6 +693,8 @@ class Completed[T = object]:
     __match_args__ = ("value",)
     @property
     def value(self) -> T: ...
+    def passed_up(self) -> Self:
+        """This outcome itself. See `NotCompleted.passed_up`."""
 
 @final
 class NotCompleted[R: RunEndReason = RunEndReason]:
@@ -701,6 +703,11 @@ class NotCompleted[R: RunEndReason = RunEndReason]:
     __match_args__ = ("reason",)
     @property
     def reason(self) -> R: ...
+    def passed_up(self) -> Self:
+        """This outcome itself, for the body to return. Each member of the outcome of a step or a child has `passed_up`:
+        `Completed` and `NotCompleted` stay as they are, and a declared error `error` becomes `Err(error)`. So a durable
+        body passes every failure up with one `case failure: return failure`. The call is not a look at the outcome: a
+        failure that the body does not return and never looks at ends the run with `UNHANDLED_FAILED_OUTCOME`."""
 
 @final
 class NodeNotEnded:

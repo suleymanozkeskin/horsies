@@ -364,6 +364,24 @@ A step that ends with a declared error of its task comes back as that error. The
 
 A step that fails, is cancelled or misses its deadline comes back as `NOT_COMPLETED` with a `reason`. A body that returns that answer ends the run as failed, with the step as the cause (`FAILED_OUTCOME_RETURNED`). The example does this with `return priced;`. A body that never looks at a failed step ends the run with `UNHANDLED_FAILED_OUTCOME`. `ignore(outcome)` is the written discard.
 
+### Pass a Failure Up
+
+When a failure of a step or a child is also the failure of the run, return `passedUp(outcome)`:
+
+<!-- ts-check: skip partial -- the end of a durable body; the page shows no body around it -->
+```ts
+const reserved = passedUp(await ctx.runStep(reserveStock, order));
+if (reserved.kind !== "COMPLETED") return reserved;
+return ok(reserved.value);
+```
+
+- `COMPLETED` and `NOT_COMPLETED` stay as they are. The run then ends as in the paragraph above.
+- A declared error becomes `err(error)`: the run ends with that error.
+- The compiler refuses `return reserved` when the errors of the function do not include a declared error of the step. Add the error to the function, or say with a branch what it means for the run.
+- `passedUp` is not a look at the outcome. A failure that the body does not return and never looks at ends the run with `UNHANDLED_FAILED_OUTCOME`.
+
+It takes the outcome of `runStep`, `runInlineStep`, `runDatabaseStep` and `runChild`, and each outcome that `waitAll` gives for a `Pending`.
+
 ## Database Steps
 
 A database step writes your own tables and the record of the step in one transaction. Both commit, or neither does. Declare the task with `defineDatabaseStepTask`, list its body in `Definitions({ tasks: [...] })`, and call it with `ctx.runDatabaseStep(task, input)`:
