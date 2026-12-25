@@ -210,7 +210,7 @@ pub fn steady_policy() -> Retry<ChargeError> {
 }
 ```
 
-- `Retry::exponential(max_attempts, base, max_delay)` and `Retry::fixed(max_attempts, delay)`: `max_attempts` counts every attempt (2 to 32,767). The delay before attempt n is `min(base * 2^(n-2), max_delay)`, moved by up to `jitter_pct` percent (0 to 100). A delay and a max delay are at least 1 s.
+- `Retry::exponential(max_attempts, base, max_delay)` and `Retry::fixed(max_attempts, delay)`: `max_attempts` counts every attempt (2 to 32,767). The delay before attempt n is `min(base * 2^(n-2), max_delay)`, moved by up to `jitter_pct` percent (0 to 100). The delay never exceeds `max_delay`, with its jitter too. A delay and a max delay are at least 1 s.
 - `Retry::none()`: no retry. `.jitter_pct(pct)` adds symmetric jitter.
 - `.on(Error::CODE)` lists a declared error of this task. `.on_built_in(codes)` lists built-in codes. Each call adds to the list. `on` takes only a code of the task's own error type, so a foreign code does not compile. `PROCESS_LOSS_CODES` are the codes of a lost process that the attempt did not cause. `TIMEOUT_CODES` are the two codes of an attempt over its timeout, `TaskTimeout` and `TaskStuck`: a body that does not stop ends with the second one, so write `.on_built_in(TIMEOUT_CODES)` to retry after every timeout.
 - A policy that retries `AttemptCrashedItsChildProcess` must also name `PROCESS_LOSS_CODES` (`CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`).
