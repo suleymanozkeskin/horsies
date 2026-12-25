@@ -355,7 +355,7 @@ async def send_and_repair(app: AsyncHorsies, input: ChargeInput) -> str:
 ## Cancel, rerun, commands
 
 ```python
-from horsies import AnyTaskRunRef, CancelScope, Rerun
+from horsies import CancelScope, Rerun
 
 
 async def cancel_then_rerun(app: AsyncHorsies, run: TaskRunRef[ChargeInput, Receipt, CardDeclined]) -> None:
@@ -420,8 +420,6 @@ The full surface is in `configs.md`, `Test runtime`.
 
 <!-- check: run run_retry_example -->
 ```python
-import os
-
 from horsies import Completed, Definitions, StillOpen, TestRuntime
 
 

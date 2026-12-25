@@ -243,7 +243,9 @@ fn empty_host() -> AppCode {
 fn depends_on_the_server(finding: &LiveFinding) -> bool {
     matches!(
         finding,
-        LiveFinding::SynchronousReplicationOff { .. } | LiveFinding::IdleTransactionTimeoutOff
+        LiveFinding::SynchronousReplicationOff { .. }
+            | LiveFinding::ServerDefaultIsolationNotReadCommitted { .. }
+            | LiveFinding::IdleTransactionTimeoutOff
     )
 }
 
@@ -1207,7 +1209,9 @@ fn the_lock_entries_needed_follow_the_sizing_formula() {
 // ---------------------------------------------------------------------------
 
 use super::settings::{findings_of_settings, read_server_settings, ServerSettings};
-use super::{SynchronousCommit, SynchronousReplicationGap};
+use super::{
+    DefaultIsolation, IsolationNotReadCommitted, SynchronousCommit, SynchronousReplicationGap,
+};
 use crate::broker::registries::{RetentionClassDeclaration, RetentionFamily, RetentionKind};
 use crate::check::CheckText;
 use crate::host::{StoredValueOwner, StoredValueTypeCheck, TypeMismatch, WorkflowCodeKey};
@@ -1218,6 +1222,7 @@ fn standard_settings() -> ServerSettings {
     ServerSettings {
         standby_names: "standby".to_owned(),
         synchronous_commit: SynchronousCommit::On,
+        default_isolation: DefaultIsolation::ReadCommitted,
         idle_timeout: Duration::from_secs(10),
     }
 }
@@ -1235,6 +1240,81 @@ fn a_server_with_no_synchronous_standby_has_the_synchronous_replication_off_find
         }]
     ));
     assert!(findings_of_settings(&standard_settings(), WakeUpTimeLimit::NoWorker).is_empty());
+}
+
+#[test]
+fn each_default_isolation_that_is_not_read_committed_has_the_finding_with_its_level() {
+    for (level, text) in [
+        (
+            IsolationNotReadCommitted::ReadUncommitted,
+            "read uncommitted",
+        ),
+        (IsolationNotReadCommitted::RepeatableRead, "repeatable read"),
+        (IsolationNotReadCommitted::Serializable, "serializable"),
+    ] {
+        let settings = ServerSettings {
+            default_isolation: DefaultIsolation::Other(level),
+            ..standard_settings()
+        };
+        let found = findings_of_settings(&settings, WakeUpTimeLimit::NoWorker);
+        let [finding] = found.as_slice() else {
+            panic!("expected one finding, got {found:?}");
+        };
+        let shown = super::live_problems_of(finding, &super::LiveSites::empty());
+        assert_eq!(
+            shown.code,
+            crate::check::CheckProblemCode::ServerDefaultIsolationNotReadCommitted
+        );
+        assert_eq!(shown.severity, crate::check::CheckSeverity::Finding);
+        assert!(
+            shown
+                .detail
+                .as_str()
+                .starts_with(&format!("default_transaction_isolation is {text}: ")),
+            "{shown:?}"
+        );
+    }
+}
+
+/// The pool of the read sets READ COMMITTED on its own session, so the read must give the
+/// level of a new session, not the one of its own.
+#[tokio::test]
+async fn the_default_isolation_is_read_past_the_level_that_the_pool_sets_on_its_session() {
+    for (setting, expected) in [
+        ("read committed", DefaultIsolation::ReadCommitted),
+        (
+            "repeatable read",
+            DefaultIsolation::Other(IsolationNotReadCommitted::RepeatableRead),
+        ),
+        (
+            "serializable",
+            DefaultIsolation::Other(IsolationNotReadCommitted::Serializable),
+        ),
+    ] {
+        let harness = GraphTestHarness::default_harness().await;
+        let client = crate::test_support::connect(harness.db.url()).await;
+        let name: String = client
+            .query_one("SELECT current_database()", &[])
+            .await
+            .expect("the database name")
+            .get(0);
+        client
+            .execute(
+                &format!(
+                    "ALTER DATABASE \"{name}\" SET default_transaction_isolation = '{setting}'"
+                ),
+                &[],
+            )
+            .await
+            .expect("set the level of the scratch database");
+        let fresh = session_core_pool_for_test_url(harness.db.url(), 1);
+        let read = read_server_settings(&fresh, StatementLog::Off)
+            .await
+            .expect("the settings are read");
+        assert_eq!(read.default_isolation, expected, "{setting}");
+        fresh.close();
+        harness.teardown().await;
+    }
 }
 
 #[test]
