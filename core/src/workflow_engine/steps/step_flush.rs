@@ -40,8 +40,7 @@ use super::{
 };
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    execute_in, execute_leaf_in, execute_unnamed_in, first_row, query_leaf_in, RowDecodeError,
-    StatementLog,
+    execute_in, execute_unnamed_in, first_row, query_unnamed_in, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowStepState;
@@ -403,7 +402,7 @@ async fn update_changed_step_rows_in(
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
     let sql = changed_steps_update_sql(run.steps_leaf);
-    let rows = query_leaf_in(
+    let rows = query_unnamed_in(
         tx,
         log,
         CHANGED_STEPS_UPDATE,
@@ -627,9 +626,6 @@ async fn record_step_changes(
     .await
 }
 
-/// The update of the step counters of a built graph run.
-pub(super) const FLUSH_RUN_COUNTERS: &str = "graph_steps_flush_run_counters";
-
 /// Writes the step counters of `counters` to `run`'s row; the build's
 /// flush also freezes the build (`build_stage = 1` and its shape), so the
 /// build updates the run row once.
@@ -648,7 +644,7 @@ async fn update_run_counters_in(
             ", build_stage = 1::smallint, shape_id = $6",
             Some(shape_id),
         ),
-        StepRowsInLeaf::EveryStep => (FLUSH_RUN_COUNTERS, "", None),
+        StepRowsInLeaf::EveryStep => ("graph_steps_flush_run_counters", "", None),
     };
     let sql = format!(
         "UPDATE horsies.{} \
@@ -676,15 +672,7 @@ async fn update_run_counters_in(
         types.push(ParameterType::Int4);
         values.push(shape_id);
     }
-    match run.step_rows {
-        // The build runs once for a run: its statement is not held.
-        StepRowsInLeaf::NoneYet { .. } => {
-            execute_unnamed_in(tx, log, name, &sql, &types, &values, deadline).await?;
-        }
-        StepRowsInLeaf::EveryStep => {
-            execute_leaf_in(tx, log, name, &sql, &types, &values, deadline).await?;
-        }
-    }
+    execute_unnamed_in(tx, log, name, &sql, &types, &values, deadline).await?;
     Ok(())
 }
 

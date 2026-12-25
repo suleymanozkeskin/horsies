@@ -32,7 +32,7 @@ use super::run_steps::{CHILD_STEP, STEP_SUCCEEDED, TASK_STEP};
 use super::slice::{SliceContext, SliceState, RUN_ACTIVE};
 use super::{DispatchStepResult, StaticInput, StepRow};
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{query_leaf_in, RowDecodeError};
+use crate::broker::core_rows::{query_unnamed_in, RowDecodeError};
 use crate::broker::error::BrokerError;
 use crate::db::{ParameterType, Transaction, WorkDeadline};
 use crate::workflow_engine::graph_runtime::{DecodedGraphShape, GraphNodeKind};
@@ -234,7 +234,7 @@ async fn read_static_inputs_in(
         ParameterType::Int4Array,
     ];
     let run = ctx.run();
-    let rows = query_leaf_in(
+    let rows = query_unnamed_in(
         tx,
         ctx.start.log,
         READ_STATIC_INPUTS,

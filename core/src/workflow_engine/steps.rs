@@ -35,9 +35,8 @@ use uuid::Uuid;
 use crate::broker::claims::{is_undefined_table, load_retention_classes_on, retention_leaf_name};
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    checkout_batch, column, execute_in, execute_unnamed_in, first_row, one_row, query_in,
-    query_leaf_in, query_leaf_on, query_on, query_unnamed_in, roll_back, RowDecodeError,
-    StatementLog,
+    checkout_batch, column, execute_in, execute_unnamed_in, first_row, one_row, query_in, query_on,
+    query_unnamed_in, roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
@@ -2610,12 +2609,6 @@ fn build_run_select_sql(leaf: &str, for_update: bool) -> String {
     )
 }
 
-/// The statement that reads the row of a graph run on a connection, with no row lock.
-const LOAD_RUN_ROW_ON: &str = "graph_steps_load_run_leaf_on";
-
-/// The statement that reads the row of a graph run in a transaction.
-const LOAD_RUN_ROW_IN: &str = "graph_steps_load_run_leaf_in";
-
 async fn load_run_row_on(
     conn: &mut crate::db::PooledConnection,
     log: StatementLog,
@@ -2625,10 +2618,10 @@ async fn load_run_row_on(
     deadline: WorkDeadline,
 ) -> Result<RunRowProbe, BrokerError> {
     let sql = build_run_select_sql(leaf, false);
-    let rows = match query_leaf_on(
+    let rows = match crate::broker::core_rows::query_unnamed_on(
         conn,
         log,
-        LOAD_RUN_ROW_ON,
+        "graph_steps_load_run_leaf_on",
         &sql,
         &[ParameterType::Uuid, ParameterType::Int2],
         &[&workflow_run_id, &retention_class_id],
@@ -2656,10 +2649,10 @@ async fn load_run_row_in(
     deadline: WorkDeadline,
 ) -> Result<RunRowProbe, BrokerError> {
     let sql = build_run_select_sql(leaf, for_update);
-    let rows = match query_leaf_in(
+    let rows = match query_unnamed_in(
         tx,
         log,
-        LOAD_RUN_ROW_IN,
+        "graph_steps_load_run_leaf_in",
         &sql,
         &[ParameterType::Uuid, ParameterType::Int2],
         &[&workflow_run_id, &retention_class_id],
@@ -2996,7 +2989,7 @@ async fn load_all_steps_in(
          WHERE workflow_run_id = $1 AND retention_class_id = $2 \
          ORDER BY step_seq ASC"
     );
-    let rows = query_leaf_in(
+    let rows = query_unnamed_in(
         tx,
         log,
         LOAD_ALL_STEPS,
@@ -3105,7 +3098,7 @@ async fn load_outcomes_in(
          WHERE workflow_run_id = $1 AND retention_class_id = $2 \
            AND step_seq = ANY($3::int4[])"
     );
-    let rows = query_leaf_in(
+    let rows = query_unnamed_in(
         tx,
         log,
         LOAD_OUTCOMES,
