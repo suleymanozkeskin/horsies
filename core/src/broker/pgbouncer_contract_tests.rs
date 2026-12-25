@@ -29,7 +29,9 @@ use crate::broker::connect::{
     ProcessConnection,
 };
 use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
+use crate::broker::enqueue_task::{
+    send_task, NoticeDrain, SendItemOutcome, SendMode, SEND_DOORBELL_PAYLOAD,
+};
 use crate::broker::partition_maintenance::ensure_partition_coverage;
 use crate::broker::pools::{CoreHandle, PoolProfile};
 use crate::broker::process_listener::ProcessListener;
@@ -39,11 +41,18 @@ use crate::broker::registries::{
     TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WorkerIdentity, TEST_CLAIM_LEASE,
     TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
 };
+use crate::broker::send_in_one_statement::{
+    send_in_one_statement, OneStatementRequest, OneStatementSend, StatementForm,
+};
 use crate::core::config::PostgresConfig;
 use crate::core::history::commands::CoverageOptions;
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::core::history::enqueue::{
+    prepare_task_send, prepare_task_send_batch, PrepareSendConfig, TaskSendBatch, TaskSendItem,
+};
 use crate::db::{CheckoutClass, LoopWork, ParameterType, PooledConnection, TypedStatement};
 use crate::test_support::new_test_database_name;
+use crate::test_support::owed_notices::send_every_owed_notice;
+use crate::test_support::route_doorbells::RouteDoorbells;
 use crate::test_support::sql::{self, TestConnection, TestPool, TestPoolOptions};
 use crate::ClientFamily;
 
@@ -317,6 +326,40 @@ async fn send_probe(connection: &ProcessConnection, retention_class: i16) -> uui
     }
 }
 
+/// One send of [`PROBE_TASK`] with the statement for one item on the main pool of
+/// `connection`.
+async fn send_probe_with_one_statement(
+    connection: &ProcessConnection,
+    retention_class: i16,
+) -> uuid::Uuid {
+    let item = TaskSendItem::new(PROBE_TASK, retention_class, b"{}".to_vec());
+    let batch = prepare_task_send_batch(
+        &TaskSendBatch::new(vec![item]),
+        &PrepareSendConfig::default(),
+    )
+    .expect("prepare the send");
+    let request = OneStatementRequest {
+        items: &batch.items,
+        made_with: None,
+        lineage: None,
+        mode: SendMode::Fresh,
+        form: StatementForm::ByCount,
+    };
+    let open = connection.core().pools().expect("the connect's pools");
+    let drain = NoticeDrain::LeaveInOutbox;
+    let answer = send_in_one_statement(open.main(), StatementLog::Off, drain, request)
+        .await
+        .expect("the statement answers through the main pool");
+    let items = match answer {
+        OneStatementSend::Sent(answer) => answer.items,
+        OneStatementSend::NotWritten(why) => panic!("the statement writes a usual send: {why:?}"),
+    };
+    match items.as_slice() {
+        [SendItemOutcome::Sent { task_run_id, .. }] => *task_run_id,
+        other => panic!("one item is sent, got {other:?}"),
+    }
+}
+
 async fn direct_pool(url: &str) -> TestPool {
     TestPoolOptions::new()
         .max_connections(1)
@@ -387,6 +430,68 @@ async fn a_transaction_pool_with_a_direct_session_installs_checks_locks_and_send
     }
 
     let direct = direct_pool(&urls.direct).await;
+    let stored: i64 = sql::query_scalar(
+        "SELECT count(*) FROM horsies.horsies_task_runs WHERE id = ANY($1::uuid[])",
+    )
+    .bind(&task_run_ids)
+    .fetch_one(&direct)
+    .await
+    .expect("count the sent rows");
+    assert_eq!(stored, REPEATED_SENDS as i64);
+    direct.close().await;
+    let _closed = connection.close().await;
+    urls.drop().await;
+}
+
+/// A send of one item through the transaction pool is one statement, and no second
+/// statement goes to PgBouncer with it. Each of the sends is written and owes the notice
+/// of its route in the outbox; a listener on the direct URL hears no doorbell before a
+/// drain, and the doorbell of the route after it.
+#[tokio::test]
+#[cfg_attr(
+    not(feature = "pgbouncer-fixture-tests"),
+    ignore = "needs the PgBouncer fixture of clients/python/tests/fixtures/pgbouncer and the feature pgbouncer-fixture-tests"
+)]
+async fn a_send_of_one_item_through_the_transaction_pool_owes_its_notice() {
+    let urls = PgbouncerUrls::create().await;
+    let connection = connect_worker(&sized(PostgresConfig::from_pgbouncer_urls(
+        urls.transaction.clone(),
+        urls.direct.clone(),
+    )))
+    .await
+    .expect("the worker connects through the transaction pool");
+    let retention_class = register_and_cover(&urls.direct, &connection).await;
+    // A send by the transaction: the pool then knows the retention class of the probe.
+    let _knows_the_class = send_probe(&connection, retention_class).await;
+    let direct = direct_pool(&urls.direct).await;
+    let owed_doorbells = || async {
+        let owed: i64 = sql::query_scalar(
+            "SELECT count(*) FROM horsies.horsies_notice_outbox WHERE payload = $1",
+        )
+        .bind(SEND_DOORBELL_PAYLOAD)
+        .fetch_one(&direct)
+        .await
+        .expect("count the owed doorbells");
+        owed
+    };
+    let owed_before = owed_doorbells().await;
+    let mut doorbells = RouteDoorbells::listen(&urls.direct).await;
+
+    let mut task_run_ids = Vec::with_capacity(REPEATED_SENDS);
+    for _ in 0..REPEATED_SENDS {
+        task_run_ids.push(send_probe_with_one_statement(&connection, retention_class).await);
+    }
+
+    assert_eq!(doorbells.rung_with(SEND_DOORBELL_PAYLOAD).await, 0);
+    assert_eq!(
+        owed_doorbells().await - owed_before,
+        REPEATED_SENDS as i64,
+        "each send owes one row"
+    );
+    send_every_owed_notice(&direct).await;
+    // One drain takes every owed row. The rows of one route are equal notices, and the
+    // server gives one notice for the equal notices of one transaction.
+    assert_eq!(doorbells.rung_with(SEND_DOORBELL_PAYLOAD).await, 1);
     let stored: i64 = sql::query_scalar(
         "SELECT count(*) FROM horsies.horsies_task_runs WHERE id = ANY($1::uuid[])",
     )

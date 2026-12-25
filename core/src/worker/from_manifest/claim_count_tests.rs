@@ -27,14 +27,25 @@ use super::serve_tests::{
 };
 use super::test_child::{core_test_child_command, ECHO_TASK};
 use super::tests::{
-    definitions, ended_run, parsed, registered_class, send_when_open, worker_document_on,
+    definitions, ended_run, parsed, registered_class, send_when_open, worker_document_on, TASK_NAME,
 };
 use super::wake_up_seat_tests::{app_definitions, manifest_document_of, Children};
+use crate::broker::core_rows::StatementLog;
+use crate::broker::enqueue_task::{NoticeDrain, SendItemOutcome, SendMode, SEND_DOORBELL_PAYLOAD};
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::registries::{ExecutionMode, TaskPlacement};
+use crate::broker::send_in_one_statement::{
+    send_in_one_statement, OneStatementRequest, OneStatementSend, StatementForm,
+    RING_DOORBELL_STATEMENT,
+};
 use crate::catalog::RunEndKind;
+use crate::core::history::enqueue::{
+    prepare_task_send_batch, PrepareSendConfig, TaskSendBatch, TaskSendItem,
+};
+use crate::db::statement_sites::{SiteWatch, WatchWork};
 use crate::db::CorePool;
 use crate::test_support::own_process::OwnProcess;
+use crate::test_support::route_doorbells::RouteDoorbells;
 use crate::test_support::TestDatabase;
 use crate::worker::config::CLAIM_POLL_INTERVAL;
 use crate::worker::executor::slots::scripted::{
@@ -330,5 +341,88 @@ async fn a_task_whose_doorbell_is_lost_is_claimed_at_the_poll() {
     let delay = served.claim_delay(sent).await;
     assert!(lost > 0, "the notice was still owed");
     assert!(delay < 2 * CLAIM_POLL_INTERVAL, "claimed after {delay:?}");
+    served.stop().await;
+}
+
+impl OneSeat {
+    /// Sends one task with the statement for one item, as a client does for a usual send.
+    async fn send_with_the_statement_for_one_item(&self) -> Uuid {
+        let item = TaskSendItem::new(TASK_NAME, self.class, b"{}".to_vec());
+        let batch = prepare_task_send_batch(
+            &TaskSendBatch::new(vec![item]),
+            &PrepareSendConfig::default(),
+        )
+        .expect("prepare the send");
+        let request = OneStatementRequest {
+            items: &batch.items,
+            made_with: None,
+            lineage: None,
+            mode: SendMode::Fresh,
+            form: StatementForm::ByCount,
+        };
+        let drain = NoticeDrain::LeaveInOutbox;
+        let answer = send_in_one_statement(&self.pool, StatementLog::Off, drain, request)
+            .await
+            .expect("the statement answers");
+        let items = match answer {
+            OneStatementSend::Sent(answer) => answer.items,
+            OneStatementSend::NotWritten(why) => {
+                panic!("the statement writes a usual send: {why:?}")
+            }
+        };
+        match items.as_slice() {
+            [SendItemOutcome::Sent { task_run_id, .. }] => *task_run_id,
+            other => panic!("one item is sent, got {other:?}"),
+        }
+    }
+
+    /// The notices that the outbox holds for the doorbell of a send.
+    async fn owed_doorbells_of_sends(&self) -> i64 {
+        self.database
+            .client()
+            .query_one(
+                "SELECT count(*) FROM horsies.horsies_notice_outbox WHERE payload = $1",
+                &[&SEND_DOORBELL_PAYLOAD],
+            )
+            .await
+            .expect("count the owed doorbells")
+            .get(0)
+    }
+}
+
+/// A send of one item rings the doorbell of its route with its second statement, and owes
+/// nothing (`broker::send_equivalence_tests` holds that with no worker). Here the server
+/// refuses that statement beside a live worker: the send answers as before, no doorbell
+/// rings, nothing is owed that a drain could send, and the worker claims the task at its
+/// poll.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_of_one_item_whose_doorbell_is_not_rung_is_claimed_at_the_poll() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
+    let _alone = ONE_WORKER.lock().await;
+    let served = OneSeat::serve(BUFFER, 0).await;
+    let mut doorbells = RouteDoorbells::listen(served.database.url()).await;
+    let of_a_send = SEND_DOORBELL_PAYLOAD;
+
+    let watch = SiteWatch::install(
+        served.database.name(),
+        WatchWork::RefuseEach {
+            statement: RING_DOORBELL_STATEMENT.to_owned(),
+        },
+    );
+    watch.count_from_now();
+    let not_rung = served.send_with_the_statement_for_one_item().await;
+    watch.stop_counting();
+    assert!(watch.acted(), "the server refused the second statement");
+    drop(watch);
+    assert_eq!(served.owed_doorbells_of_sends().await, 0);
+    let record = ended_run(&served.pool, not_rung).await;
+    assert_eq!(record.outcome, RunEndKind::Completed);
+    assert_eq!(doorbells.rung_with(of_a_send).await, 0, "no doorbell rang");
+    let delay = served.claim_delay(not_rung).await;
+    assert!(delay < 2 * CLAIM_POLL_INTERVAL, "claimed after {delay:?}");
+    // The stop checks that no session is left on the database: the listener ends first.
+    drop(doorbells);
     served.stop().await;
 }

@@ -1084,3 +1084,250 @@ replace = "            v_direct_ended_at := v_now;"
 command = 'cargo test -p horsies-core --lib -- sql_tests::terminalization_functions::one_direct_item_ends_in_the_early_branch_as_in_a_batch --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "a-refused-repeat-asks-whether-the-first-copy-can-still-commit"
+file = "core/src/broker/repeat.rs"
+find = '''        FirstCopy::Unsettled(first) => Err(RepeatSendError::RefusedWhileFirstCanCommit {
+            refusal: ended,
+            first,
+        }),
+'''
+replace = '''        FirstCopy::Unsettled(_) => Err(ended.into()),
+'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::v57::races::late_sends'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-one-statement-of-a-send-holds-the-lock-of-its-call"
+file = "core/src/broker/send_in_one_statement/one_item.rs"
+find = "WHEN pg_try_advisory_xact_lock($27::integer, hashtext($1::uuid::text)) \\"
+replace = "WHEN $27::integer > 0 \\"
+command = 'cargo test -p horsies-core --lib -- sql_tests::v57::races::late_sends::a_repeat_that_is_refused_while_the_first_copy_runs_does_not_say_that_nothing_is_written --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-send-by-a-transaction-holds-the-lock-of-its-call"
+file = "core/src/broker/enqueue_task.rs"
+find = "CallLock::Asked(first.task_run_id)"
+replace = "{ let _id = first.task_run_id; CallLock::NotAsked }"
+command = 'cargo test -p horsies-core --lib -- sql_tests::v57::races::late_sends::a_send_by_a_transaction_holds_the_call_lock_until_it_ends --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-repeat-takes-the-lock-of-its-call-before-it-commits"
+file = "core/src/broker/enqueue_task.rs"
+find = "    if let CallLockState::HeldByAnotherCopy(first_id) = applied.call_lock {"
+replace = "    if let CallLockState::HeldByAnotherCopy(first_id) = CallLockState::NotAsked {"
+command = 'cargo test -p horsies-core --lib -- sql_tests::v57::races::late_sends::a_repeat_beside_another_copy_waits_for_the_call_lock_before_it_commits --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-statement-is-written-before-its-follower"
+file = "core/src/db/statement.rs"
+find = '''    let ((), followed) = tokio::join!(
+        biased;
+        answer_of_the_statement,
+        run_prepared(client, follower, prepared_follower, follower_sent, follower_read),
+    );
+'''
+replace = '''    let (followed, ()) = tokio::join!(
+        biased;
+        run_prepared(client, follower, prepared_follower, follower_sent, follower_read),
+        answer_of_the_statement,
+    );
+'''
+command = 'cargo test -p horsies-core --lib -- db::pool::follower_tests::the_first_pair_of_a_connection_runs_in_sequence_and_the_next_in_one_round_trip --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-follower-that-fails-leaves-the-answer-of-its-statement"
+file = "core/src/db/statement.rs"
+find = "        Err(failure) => FollowerAttempt::Failed(failure),"
+replace = "        Err(failure) => return Err(failure),"
+command = 'cargo test -p horsies-core --lib -- db::pool::follower_tests::a_follower_that_the_server_refuses_in_one_round_trip_leaves_the_answer --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-rows-of-a-statement-are-the-answer-when-its-follower-gives-none"
+file = "core/src/db/pool.rs"
+find = '''        (BoundedOutcome::Abandoned { bound, cancel }, Some(answer)) => (
+            BoundedOutcome::CompletedAfterCancel {
+                result: answer,
+                bound,
+            },
+            FollowerOutcome::NoReply { bound, cancel },
+        ),
+'''
+replace = '''        (BoundedOutcome::Abandoned { bound, cancel }, Some(_answer)) => (
+            BoundedOutcome::Abandoned { bound, cancel },
+            FollowerOutcome::NotTold,
+        ),
+'''
+command = 'cargo test -p horsies-core --lib -- db::pool::follower_tests::no_answer_of_the_follower_leaves_the_rows_of_its_statement --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-refused-statement-keeps-its-refusal-when-its-follower-gives-no-answer"
+file = "core/src/db/pool.rs"
+find = '''        (BoundedOutcome::Abandoned { bound, cancel }, Some(answer)) => (
+'''
+replace = '''        (BoundedOutcome::Abandoned { bound, cancel }, Some(Err(_refusal))) => (
+            BoundedOutcome::Abandoned { bound, cancel },
+            FollowerOutcome::NotTold,
+        ),
+        (BoundedOutcome::Abandoned { bound, cancel }, Some(answer)) => (
+'''
+command = 'cargo test -p horsies-core --lib -- db::pool::follower_tests::a_refused_statement_keeps_its_refusal_when_its_follower_gives_no_answer --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-end-of-a-follower-is-sorted-before-the-failure-of-its-statement-is-given"
+file = "core/src/db/pool.rs"
+find = '''        let settled = self.settle(name, of_statement);
+        // Before the failure of the statement is given: a follower whose end
+        // leaves the state of the connection unknown discards it.
+        let follower = self.follower_end(follower_name, of_follower);
+        let rows = settled?;
+'''
+replace = '''        let rows = self.settle(name, of_statement)?;
+        let follower = self.follower_end(follower_name, of_follower);
+'''
+command = 'cargo test -p horsies-core --lib -- db::pool::follower_tests::a_refused_statement_whose_follower_ends_the_session_discards_the_connection --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-connection-holds-the-prepared-form-of-a-follower-after-its-first-pair"
+file = "core/src/db/pool.rs"
+find = '''                self.hold_follower(follower, deadline).await;
+'''
+replace = ""
+command = 'cargo test -p horsies-core --lib -- db::pool::follower_tests::the_first_pair_of_a_connection_runs_in_sequence_and_the_next_in_one_round_trip --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-pool-for-a-transaction-pooler-holds-no-follower"
+file = "core/src/db/pool.rs"
+find = "            StatementProtocol::UnnamedOnly => return,"
+replace = "            StatementProtocol::UnnamedOnly => {}"
+command = 'cargo test -p horsies-core --lib -- db::pool::follower_tests::a_pool_for_a_transaction_pooler_runs_each_pair_in_two_round_trips --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-connection-that-its-follower-left-discarded-holds-no-follower"
+file = "core/src/db/pool.rs"
+find = "            Disposition::Discard => return,"
+replace = "            Disposition::Discard => {}"
+command = 'cargo test -p horsies-core --lib -- db::pool::follower_tests::a_connection_that_its_follower_left_discarded_holds_nothing_and_stays_discarded --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-watch-of-the-database-runs-a-statement-and-its-follower-apart"
+file = "core/src/db/pool.rs"
+find = "            || super::statement_sites::is_watched(self.connect.first_attempt().get_dbname())"
+replace = "            || self.connect.first_attempt().get_dbname().is_none()"
+command = 'cargo test -p horsies-core --lib -- db::pool::follower_tests::a_watch_runs_the_pair_at_two_sites_and_can_cut_the_follower --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-statement-that-rings-the-doorbell-commits-with-synchronous-commit-off"
+file = "core/src/broker/send_in_one_statement/one_item.rs"
+find = '''    "SELECT set_config('synchronous_commit', 'off', true), \'''
+replace = '''    "SELECT set_config('synchronous_commit', 'on', true), \'''
+command = 'cargo test -p horsies-core --lib -- broker::send_in_one_statement::one_item::tests::the_statement_that_rings_the_doorbell_commits_with_synchronous_commit_off --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-statement-that-rings-the-doorbell-has-the-value-off-in-its-own-transaction"
+file = "core/src/broker/send_in_one_statement/one_item.rs"
+find = '''    "SELECT set_config('synchronous_commit', 'off', true), \'''
+replace = '''    "SELECT set_config('synchronous_commit', 'on', true), \'''
+command = 'cargo test -p horsies-core --lib -- broker::send_in_one_statement::one_item::tests::the_statement_that_rings_the_doorbell_sets_the_value_for_its_transaction_only --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-send-of-one-item-rings-the-doorbell-of-its-waiting-entry"
+file = "core/src/broker/send_in_one_statement/one_item.rs"
+find = '''     WHERE q.task_run_id = $3::uuid AND q.state = 1",'''
+replace = '''     WHERE q.task_run_id = $3::uuid AND q.state = 0",'''
+command = 'cargo test -p horsies-core --lib -- broker::send_equivalence_tests::each_send_leaves_the_same_rows_on_each_way --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-send-of-one-item-rings-no-doorbell-of-another-run"
+file = "core/src/broker/send_in_one_statement/one_item.rs"
+find = '''     WHERE q.task_run_id = $3::uuid AND q.state = 1",'''
+replace = '''     WHERE (q.task_run_id = $3::uuid OR true) AND q.state = 1",'''
+command = 'cargo test -p horsies-core --lib -- broker::send_equivalence_tests::a_send_of_one_item_that_writes_nothing_rings_no_doorbell --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "no-drain-follows-a-send-of-one-item"
+file = "core/src/broker/send_in_one_statement.rs"
+find = "        Doorbells::RungWithTheSend => drain.told_by_the_write(),"
+replace = "        Doorbells::RungWithTheSend => drain.after_commit(),"
+command = 'cargo test -p horsies-core --lib -- broker::round_trip_ceilings::tests::a_warm_client_sends_with_one_round_trip_and_no_drain --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-send-of-one-item-through-a-transaction-pooler-is-one-statement"
+file = "core/src/broker/send_in_one_statement.rs"
+find = "            StatementProtocol::UnnamedOnly => Self::OwedInTheOutbox,"
+replace = "            StatementProtocol::UnnamedOnly => Self::RungWithTheSend,"
+command = 'cargo test -p horsies-core --lib -- broker::round_trip_ceilings::tests::a_send_of_one_item_for_a_transaction_pooler_is_one_statement_that_owes_its_notice --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-send-of-one-item-that-owes-its-notice-starts-a-drain"
+file = "core/src/broker/send_in_one_statement.rs"
+find = "        Doorbells::OwedInTheOutbox => drain.after_commit(),"
+replace = "        Doorbells::OwedInTheOutbox => drain.told_by_the_write(),"
+command = 'cargo test -p horsies-core --lib -- broker::round_trip_ceilings::tests::a_send_of_one_item_starts_a_drain_only_when_its_commit_owes --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-send-of-one-item-through-a-transaction-pooler-owes-its-notice"
+file = "core/src/broker/send_in_one_statement.rs"
+find = "            Self::OwedInTheOutbox => true,"
+replace = "            Self::OwedInTheOutbox => false,"
+command = 'cargo test -p horsies-core --lib -- broker::send_equivalence_tests::a_send_of_one_item_on_a_pool_for_a_transaction_pooler_owes_its_notice --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-follower-that-the-pool-cancels-at-its-bound-says-so"
+file = "core/src/db/pool.rs"
+find = "            FollowerOutcome::Ended(attempt, CancelContext::CancelledAfter(bound)),"
+replace = "            FollowerOutcome::Ended(attempt, CancelContext::NotCancelled),"
+command = 'cargo test -p horsies-core --lib -- db::pool::follower_tests::a_follower_that_hangs_is_cancelled_at_the_bound_and_leaves_the_answer --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-send-whose-second-statement-is-refused-is-claimed-at-the-poll"
+file = "core/src/db/pool.rs"
+find = "            || super::statement_sites::is_watched(self.connect.first_attempt().get_dbname())"
+replace = "            || self.connect.first_attempt().get_dbname().is_none()"
+command = 'cargo test -p horsies-core --lib -- worker::from_manifest::claim_count_tests::the_counts_run_in_a_process_of_their_own --exact'
+expect = "fail"
+timeout_minutes = 45
