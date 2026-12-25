@@ -14,7 +14,8 @@ their model `kind`):
 - `members`: `{<surface type>: [<every public member>]}`.
 - `catalogs`, `enums`: `{<name>: [<members>]}`. `reason_types`: `{<reason>: {"retry": <value or "BY_CALL">, "code":
   <code or null>}}`. `outcome_types`: `[<outcome>]`. `records`: `{<record>: [<fields>]}`. `unions`: `{<union>:
-  [<kinds>]}`. `held_answers`: `{<verb>: {"type": <deferred type>, "outcomes": <as a form's outcomes>}}`. `repeat`:
+  [<kinds>]}`. `held_answers`: `{<verb>: {"type": <deferred type>, "fields": [<fields>],
+  "outcomes": <as a form's outcomes>}}`. `repeat`:
   `[{"maybe": <Maybe outcome>, "retry": <LostReply retry>, "repeatable": <bool>}]`.
 - `found_values`: `{<model found_value key>: {<reason>: <code list for a coded reason, "untyped" when its type does not
   fix the codes, else null>}}`: the end reasons inside the Found value of `app.step`, per definition kind.
@@ -290,6 +291,8 @@ def check_members(model: model_module.Model, language: str, facts: dict[str, Any
     for entry in document.get("member", []):
         for owner in entry["owners"]:
             named.setdefault(owner, set()).update(entry["names"])
+    for union_name, union in model.unions.items():
+        named.setdefault(union_name, set()).update(member_name(language, name) for name in union.get("fields", []))
     for surface, parent in inherits.items():
         if parent is None:
             continue
@@ -420,6 +423,7 @@ def check_held(model: model_module.Model, facts: dict[str, Any], report: Reporte
             continue
         if have["type"] != model.deferred_calls[verb]:
             report.add("held answer", verb, f"type {have['type']}, model {model.deferred_calls[verb]}")
+        _compare_set(report, "held call", have["type"], model_module.shared_fields(model, "DeferredCall"), have["fields"])
         expected = {use.name: set(use.reasons) for use in uses}
         for name in sorted(set(expected) ^ set(have["outcomes"])):
             report.add("held answer", verb, f"outcome {name}: {'missing' if name in expected else 'extra'}")
