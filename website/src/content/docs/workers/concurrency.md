@@ -72,7 +72,7 @@ A `RunLimit` bounds the open runs that name it.
 |-----------|---------|
 | `name` | The name of the limit. |
 | `initial_max_open` | The seed of the live bound, 1 to 10,000. `app.limits.set_max_open` changes the live bound later. |
-| `when_full` | `WhenFull.WAIT`: a new run waits for a place, in arrival order, bounded by its deadline. `WhenFull.REFUSE`: the send gives `NotSent` with `RUN_LIMIT_FULL`, and nothing is written. A delayed or caller-transaction run that arrives at a full limit ends `Cancelled(REFUSED_BY_RUN_LIMIT)`. |
+| `when_full` | `WhenFull.WAIT`: a new run waits for a place, in arrival order, bounded by its start bound (a task run) or its deadline (a workflow run). `WhenFull.REFUSE`: the send gives `NotSent` with `RUN_LIMIT_FULL`, and nothing is written. A delayed or caller-transaction run that arrives at a full limit ends `Cancelled(REFUSED_BY_RUN_LIMIT)`. |
 | `place_reuse_delay` | The time for which a place stays closed: `PlaceReuseDelay.from_take(delay)` or `PlaceReuseDelay.from_end(delay)`. Without it, a place is free at the end of its run. |
 
 `PlaceReuseDelay.from_take(delay)` is a rate: the least time from the start of one run to the start of the next in the same place. For example, a run fetches a batch of variable length, and the delay is 10 s: after a batch of 4 s the next one starts 6 s later, and after a batch of 15 s the next one starts at once.

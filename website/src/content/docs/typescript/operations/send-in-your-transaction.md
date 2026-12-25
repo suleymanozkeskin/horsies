@@ -176,7 +176,7 @@ In a database step, `tx.connection.query(text, params)` answers `{ rows, rowCoun
 
 A held call waits in `CALL_NOT_YET_APPLIED` until a worker applies it. The wait can take days, for example when no worker runs, or when the value codec throws for a value of the call. A later apply still makes the run, with the id that the call gave you.
 
-A delay and a relative deadline of a held call count from the time of the call. A call whose delay passed while it waited is due at once. A call whose deadline passed while it waited is refused with `DeadlineNotAfterDueTime`, or its run ends by the deadline.
+A delay, a relative start bound and a relative deadline of a held call count from the time of the call. A call whose delay passed while it waited is due at once. A call whose start bound or deadline passed while it waited is refused with `DeadlineNotAfterDueTime`, or its run ends by the deadline.
 
 When the apply refuses a held call, horsies writes a `HELD_CALL_REFUSED_EVENT` in the transaction that writes the answer. The [feed](/horsies/typescript/monitoring/event-handlers/) holds it, and an `onNotice` handler of the worker that applied the call gets it. Use it to learn of a refusal when no code reads the answer.
 
@@ -284,7 +284,7 @@ receipt for o-9 to z@example.com
 
 `app.inTransaction(connection, { database: "orders" }, body)` gives the body an `OutboxTransaction`, which has no `tx.now`. A connection of another database than the named one is refused with `CALLER_CONNECTION_OTHER_DATABASE`. `horsies check --live` reports a missing outbox table as `APP_DATABASE_OUTBOX_MISSING`, an old one as `APP_DATABASE_OUTBOX_SCHEMA_OLD`, one of another horsies installation as `APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION`, an app database that is the horsies database as `APP_DATABASE_IS_HORSIES_DATABASE` and one that cannot be read as `APP_DATABASE_UNREADABLE`.
 
-A worker compares the installation id of each app database with the id of the horsies database at its start. The same id refuses the start with `APP_DATABASE_IS_HORSIES_DATABASE`, and `horsies worker` exits with the code 3. An app database that the worker cannot read does not stop the start: the worker writes one WARNING record with the outcome `APP_DATABASE_UNREACHABLE` on the logger `horsies.worker`.
+A worker compares the installation id of each app database with the id of the horsies database at its start. The same id refuses the start with `APP_DATABASE_IS_HORSIES_DATABASE`, and `horsies worker` exits with the code 3. An app database that the worker cannot read does not stop the start when its relay polls (`relayWake: { kind: "POLL", every }`): the worker writes one WARNING record with the outcome `APP_DATABASE_UNREACHABLE` on the logger `horsies.worker`. A relay that listens sets up its `LISTEN` before the worker serves, so the worker does not serve while that database does not answer.
 
 ## In a Durable Function
 
