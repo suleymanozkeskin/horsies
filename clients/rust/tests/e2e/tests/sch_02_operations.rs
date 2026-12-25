@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use chrono_tz::UTC;
 use horsies::{
-    AnyRunRef, CommandOutcome, FireOutcome, PageRequest, RunFilter, RunId, Schedule,
+    AnyRunRef, CommandOutcome, ScheduleFireOutcome, PageRequest, RunFilter, RunId, Schedule,
     ScheduleCreateOutcome, SchedulePattern, ScheduleReadReason, ScheduleStateCode, WaitAnswer,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
@@ -202,12 +202,12 @@ async fn sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedule_thr
     let by_hand = without_micros(last_before - chrono::Duration::hours(1));
     let fired = app.schedules().fire("tick", by_hand, "scenario").await;
     let (fired_time, fired_run) = match fired {
-        FireOutcome::Fired { fire_time, run, .. } => (fire_time, run),
+        ScheduleFireOutcome::Fired { fire_time, run, .. } => (fire_time, run),
         other => panic!("the manual fire: {other:?}"),
     };
     let again = app.schedules().fire("tick", by_hand, "scenario").await;
     match again {
-        FireOutcome::AlreadyFired { fire_time, run } => {
+        ScheduleFireOutcome::AlreadyFired { fire_time, run } => {
             assert_eq!(run, fired_run, "the second manual fire named another run");
             assert_eq!(
                 fire_time, fired_time,

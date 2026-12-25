@@ -10,7 +10,7 @@ use std::fmt::Debug;
 use horsies::HorsiesError;
 
 use horsies::{
-    BatchSendOutcome, BatchSent, BlockingTask, Client, CommandOutcome, EndJoinNotMet, FireOutcome,
+    BatchSendOutcome, BatchSent, BlockingTask, Client, CommandOutcome, EndJoinNotMet, ScheduleFireOutcome,
     GraphRunEndReason, KeyedSendOutcome, KeyedStartOutcome, NoError, NotCompleted, PageRequest,
     Rerun, RerunOutcome, RunRef, SendOutcome, Sent, SignalOutcome, Signaled, StartOutcome, Started,
     StepStateCode, Task, TaskCall, TaskRunEndCancel, TaskRunEndDeadline, TaskRunEndFailure,
@@ -388,11 +388,11 @@ pub fn declared<E: Debug, N: Debug>(error: WaitError<E, N>) -> E {
     }
 }
 
-impl Must for FireOutcome {
+impl Must for ScheduleFireOutcome {
     type Value = ();
     fn must(self, what: &str) {
         match self {
-            FireOutcome::Fired { .. } => {}
+            ScheduleFireOutcome::Fired { .. } => {}
             other => panic!("{what}: {other:?}"),
         }
     }

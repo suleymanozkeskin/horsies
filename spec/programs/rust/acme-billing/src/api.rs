@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use horsies::{
     Client, Deadline, DurableFunction, DurableRunRef, RequestEndOutcome, Graph, InvalidCall,
-    KeyedSendOutcome, Once, ParseInvalid, PublishedAnswer, Reason, ReasonCode, ReplyWaitAnswer,
+    KeyedSendOutcome, Once, ParseInvalid, PublishedReadAnswer, Reason, ReasonCode, ReplyWaitAnswer,
     RetryCondition, RunRef, ScheduleCreateOutcome, SendOutcome, SignalOutcome, Signaled, StartHeld,
     StartOutcome, StartReason, Task, TaskRunRef, WaitAnswer, WaitError, WorkflowRunId,
     WorkflowRunState,
@@ -313,17 +313,17 @@ pub async fn invoice_status(app: &Client, run_id: &str) -> Reply {
         Err(invalid) => return reply_for(&invalid),
     };
     // The state read gives Ok(state) or Err(reason). The published read gives
-    // Ok(PublishedAnswer::Published(v)), Ok(PublishedAnswer::NotPublishedYet) or Err(reason).
+    // Ok(PublishedReadAnswer::Published(v)), Ok(PublishedReadAnswer::NotPublishedYet) or Err(reason).
     let state = match app.state(&run).await {
         Ok(found) => run_state_text(&found.state),
         Err(reason) => return reply_for(&reason),
     };
     match app.published(&run, INVOICE_STAGE).await {
-        Ok(PublishedAnswer::Published(stage)) => Reply::new(
+        Ok(PublishedReadAnswer::Published(stage)) => Reply::new(
             200,
             [("state", state), ("stage", stage.as_text().to_string())],
         ),
-        Ok(PublishedAnswer::NotPublishedYet) => {
+        Ok(PublishedReadAnswer::NotPublishedYet) => {
             Reply::new(200, [("state", state), ("stage", "STARTING".to_string())])
         }
         Err(reason) => reply_for(&reason),

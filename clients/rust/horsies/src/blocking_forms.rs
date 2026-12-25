@@ -763,7 +763,7 @@ impl Schedules {
             .run("Schedules::resume", self.inner.resume(name, reason))
     }
     /// Fires one fire time by hand; the manual fire and the scheduled fire of that time are one run.
-    pub fn fire(&self, name: &str, fire_time: Timestamp, reason: &str) -> FireOutcome {
+    pub fn fire(&self, name: &str, fire_time: Timestamp, reason: &str) -> ScheduleFireOutcome {
         self.runtime
             .run("Schedules::fire", self.inner.fire(name, fire_time, reason))
     }
@@ -798,7 +798,7 @@ impl Queues {
 }
 
 impl Limits {
-    pub fn set_max_open(&self, name: &str, max_open: u32, reason: &str) -> SetMaxOpenOutcome {
+    pub fn set_max_open(&self, name: &str, max_open: u32, reason: &str) -> LimitSetMaxOpenOutcome {
         self.runtime.run(
             "Limits::set_max_open",
             self.inner.set_max_open(name, max_open, reason),
@@ -826,11 +826,11 @@ impl Limits {
 impl Feed {
     /// Registers a feed reader. A `FeedStart::After` position is exclusive. Retention keeps unread events up to
     /// `max_lag` (1 minute or more, no maximum); after that `read` can answer `FeedGap`.
-    pub fn register(&self, name: &str, start: FeedStart, max_lag: Duration) -> RegisterOutcome {
+    pub fn register(&self, name: &str, start: FeedStart, max_lag: Duration) -> FeedRegisterOutcome {
         self.runtime
             .run("Feed::register", self.inner.register(name, start, max_lag))
     }
-    pub fn unregister(&self, name: &str) -> UnregisterOutcome {
+    pub fn unregister(&self, name: &str) -> FeedUnregisterOutcome {
         self.runtime
             .run("Feed::unregister", self.inner.unregister(name))
     }
@@ -862,7 +862,11 @@ impl Ops {
         self.runtime.run("Ops::health", self.inner.health())
     }
     /// Asks a worker on any host to drain: it takes no new work and lets running work finish.
-    pub fn drain_worker(&self, worker: &WorkerId, reason: &str) -> CommandOutcome<DrainReason> {
+    pub fn drain_worker(
+        &self,
+        worker: &WorkerId,
+        reason: &str,
+    ) -> CommandOutcome<WorkerDrainReason> {
         self.runtime
             .run("Ops::drain_worker", self.inner.drain_worker(worker, reason))
     }
@@ -1121,7 +1125,7 @@ impl Client {
         &self,
         run: &W,
         max_wait: Duration,
-    ) -> Result<StateWaitAnswer<WorkflowRunFacts>, StateWaitReason> {
+    ) -> Result<ChangeWaitAnswer<WorkflowRunFacts>, ChangeWaitReason> {
         self.runtime
             .run("Client::wait_change", self.inner.wait_change(run, max_wait))
     }
@@ -1131,7 +1135,7 @@ impl Client {
         run: &W,
         after: &ChangeToken,
         max_wait: Duration,
-    ) -> Result<StateWaitAnswer<WorkflowRunFacts>, StateWaitAfterReason> {
+    ) -> Result<ChangeWaitAnswer<WorkflowRunFacts>, TokenChangeWaitReason> {
         self.runtime.run(
             "Client::wait_change_after",
             self.inner.wait_change_after(run, after, max_wait),
@@ -1156,7 +1160,7 @@ impl Client {
         value: PublishedValue<V>,
         after: &ChangeToken,
         max_wait: Duration,
-    ) -> Result<PublishedWaitAnswer<V, R::StateCode>, PublishedWaitAfterReason> {
+    ) -> Result<PublishedWaitAnswer<V, R::StateCode>, TokenPublishedWaitReason> {
         self.runtime.run(
             "Client::wait_published_after",
             self.inner.wait_published_after(run, value, after, max_wait),
@@ -1190,7 +1194,7 @@ impl Client {
     pub fn state<R: RunRef>(&self, run: &R) -> Result<R::Facts, ReadReason> {
         self.runtime.run("Client::state", self.inner.state(run))
     }
-    pub fn input<R: RunRef>(&self, run: &R) -> Result<R::Input, ValueReadReason> {
+    pub fn input<R: RunRef>(&self, run: &R) -> Result<R::Input, InputReadReason> {
         self.runtime.run("Client::input", self.inner.input(run))
     }
     /// Reads the latest value that the run published under this name.
@@ -1198,7 +1202,7 @@ impl Client {
         &self,
         run: &R,
         value: PublishedValue<V>,
-    ) -> Result<PublishedAnswer<V>, PublishedReadReason> {
+    ) -> Result<PublishedReadAnswer<V>, PublishedReadReason> {
         self.runtime
             .run("Client::published", self.inner.published(run, value))
     }
@@ -1230,7 +1234,7 @@ impl Client {
             .run("Client::step", self.inner.step(run, step, definition))
     }
     /// The runs that the run end hooks started.
-    pub fn end_hooks<W: WorkflowRef>(&self, run: &W) -> Result<EndHooksAnswer, ReadReason> {
+    pub fn end_hooks<W: WorkflowRef>(&self, run: &W) -> Result<EndHooksReadAnswer, ReadReason> {
         self.runtime
             .run("Client::end_hooks", self.inner.end_hooks(run))
     }
@@ -1239,7 +1243,7 @@ impl Client {
         &self,
         run: &W,
         step: impl Into<W::Step>,
-    ) -> Result<EndHooksAnswer, W::StepEndHooksReadReason> {
+    ) -> Result<EndHooksReadAnswer, W::StepEndHooksReadReason> {
         self.runtime.run(
             "Client::step_end_hooks",
             self.inner.step_end_hooks(run, step),
@@ -1450,7 +1454,7 @@ impl NoWaitApp {
         &self,
         run: &R,
         value: PublishedValue<V>,
-    ) -> Result<PublishedAnswer<V>, PublishedReadReason> {
+    ) -> Result<PublishedReadAnswer<V>, PublishedReadReason> {
         self.runtime
             .run("NoWaitApp::published", self.inner.published(run, value))
     }
@@ -1583,7 +1587,7 @@ impl Attempt {
     pub fn read_published<V: Value>(
         &self,
         value: PublishedValue<V>,
-    ) -> Result<PublishedAnswer<V>, AttemptReadReason> {
+    ) -> Result<PublishedReadAnswer<V>, AttemptReadReason> {
         self.runtime
             .run("Attempt::read_published", self.inner.read_published(value))
     }
@@ -1809,7 +1813,7 @@ impl WorkflowContext {
         &self,
         run: &R,
         value: PublishedValue<V>,
-    ) -> Result<PublishedAnswer<V>, RecordedValueReadReason> {
+    ) -> Result<PublishedReadAnswer<V>, RecordedPublishedReadReason> {
         self.runtime.run(
             "WorkflowContext::published",
             self.inner.published(run, value),

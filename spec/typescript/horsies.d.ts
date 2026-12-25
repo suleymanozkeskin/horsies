@@ -3024,36 +3024,36 @@ export type EncodedWorkflowRunRef =
 
 // ── reads and waits ──────────────────────────────────────────────────────────────────────────────────────────────────
 
-export type StateReason = TargetNotReadable | ReadStateFaults;
-export type InputReason = TargetNotReadable | ValueErased | ReadValueFaults;
-export type PublishedReason = TargetNotReadable | ValueErased | ReadPublishedFaults;
-export type AttemptsReason = TargetNotReadable | ReadStateFaults;
-export type DurableStepsReason = TargetNotReadable | ReadPagesFaults;
-export type GraphStepsReason = GraphNotBuiltYet | TargetNotReadable | ReadPagesFaults;
-export type DurableStepReason = StepNotRecordedYet | ValueErased | TargetNotReadable | ReadStepFaults;
-export type GraphStepReason = StepNotInGraph | GraphNotBuiltYet | ValueErased | TargetNotReadable | ReadStepFaults;
-export type EndHooksReason = TargetNotReadable | ReadStateFaults;
-export type DurableStepEndHooksReason = StepNotRecordedYet | TargetNotReadable | ReadEndHooksFaults;
-export type GraphStepEndHooksReason = StepNotInGraph | GraphNotBuiltYet | TargetNotReadable | ReadEndHooksFaults;
-export type HistoryReason = TargetNotReadable | ReadPagesFaults;
-export type WaitReason = TargetNotReadable | ValueErased | WaitRunFaults;
-export type WaitChangeReason = TargetNotReadable | WaitChangeFaults;
-export type WaitChangeAfterTokenReason = TokenOfAnotherRun | TargetNotReadable | WaitChangeAfterFaults;
+export type StateReadReason = TargetNotReadable | StateReadFaults;
+export type InputReadReason = TargetNotReadable | ValueErased | ReadValueFaults;
+export type PublishedReadReason = TargetNotReadable | ValueErased | PublishedReadFaults;
+export type AttemptsReadReason = TargetNotReadable | StateReadFaults;
+export type DurableStepsReadReason = TargetNotReadable | ReadPagesFaults;
+export type GraphStepsReadReason = GraphNotBuiltYet | TargetNotReadable | ReadPagesFaults;
+export type DurableStepReadReason = StepNotRecordedYet | ValueErased | TargetNotReadable | ReadStepFaults;
+export type GraphStepReadReason = StepNotInGraph | GraphNotBuiltYet | ValueErased | TargetNotReadable | ReadStepFaults;
+export type EndHooksReadReason = TargetNotReadable | StateReadFaults;
+export type DurableStepEndHooksReadReason = StepNotRecordedYet | TargetNotReadable | EndHooksReadFaults;
+export type GraphStepEndHooksReadReason = StepNotInGraph | GraphNotBuiltYet | TargetNotReadable | EndHooksReadFaults;
+export type HistoryReadReason = TargetNotReadable | ReadPagesFaults;
+export type WaitReason = TargetNotReadable | ValueErased | RunWaitFaults;
+export type ChangeWaitReason = TargetNotReadable | ChangeWaitFaults;
+export type TokenChangeWaitReason = TokenOfAnotherRun | TargetNotReadable | TokenChangeWaitFaults;
 export type PublishedWaitReason = TargetNotReadable | ValueErased | PublishedWaitFaults;
-export type WaitPublishedAfterTokenReason =
+export type TokenPublishedWaitReason =
   | TokenOfAnotherRun
   | TargetNotReadable
   | ValueErased
-  | WaitPublishedAfterFaults;
+  | TokenPublishedWaitFaults;
 export type OutputWaitReason = TargetNotReadable | ValueErased | OutputWaitFaults;
 export type ReplyWaitReason = RunDroppedByRetention | ValueErased | ReplyWaitFaults;
 export type RunForKeyReason = RunForKeyFaults;
 /** `app.workflowRun`: the run of the id is not readable, or the read failed. */
-export type WorkflowRunReason = RunNotFound | RunDroppedByRetention | RunNotFoundMayStillCommit | ReadByIdFaults;
+export type WorkflowRunReadReason = RunNotFound | RunDroppedByRetention | RunNotFoundMayStillCommit | ReadByIdFaults;
 export type ListRunsReason = ListRunsFaults;
 /** `ctx.state`: a recorded read answers no passing fault. */
-export type RecordedStateReason = TargetNotReadable | RecordedReadFaults;
-export type RecordedPublishedReason = TargetNotReadable | ValueErased | RecordedPublishedFaults;
+export type RecordedStateReadReason = TargetNotReadable | RecordedReadFaults;
+export type RecordedPublishedReadReason = TargetNotReadable | ValueErased | RecordedPublishedFaults;
 
 export type TaskWaitOutcome<O, E> =
   | Completed<O>
@@ -3073,14 +3073,14 @@ export type GraphWaitOutcome<O> =
   | StillOpen<WorkflowRunStateCode>
   | NotRead<WaitReason>;
 export type ReplyWaitOutcome<V> = Replied<V> | ReplyNotComing | StillOpen<WorkflowRunStateCode> | NotRead<ReplyWaitReason>;
-export type StateOutcome<S> = Found<S> | NotRead<StateReason>;
-export type PublishedOutcome<V> = Published<V> | NotPublishedYet | NotRead<PublishedReason>;
-export type RecordedPublishedOutcome<V> = Published<V> | NotPublishedYet | NotRead<RecordedPublishedReason>;
+export type StateReadOutcome<S> = Found<S> | NotRead<StateReadReason>;
+export type PublishedReadOutcome<V> = Published<V> | NotPublishedYet | NotRead<PublishedReadReason>;
+export type RecordedPublishedReadOutcome<V> = Published<V> | NotPublishedYet | NotRead<RecordedPublishedReadReason>;
 
 // ── commands ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 type RunCommandTargetReason = TargetNotReadable | RunAlreadyEnded;
-export type CancelTaskRunReason =
+export type TaskCancelReason =
   | RunCommandTargetReason
   | CancelRefusedTaskRunning
   | TaskRunIsStepOfWorkflowRun
@@ -3093,7 +3093,7 @@ export type UnblockReason =
   | QuarantineNotCurrent
   | CommandFaults;
 export type RequestEndReason = RunCommandTargetReason | CommandNotAllowedInState | CommandRequestEndFaults;
-export type MoveToVersionReason =
+export type VersionMoveReason =
   | RunCommandTargetReason
   | CommandNotAllowedInState
   | VersionMoveChangesRunLimit
@@ -3116,28 +3116,28 @@ type CommandOutcomeOf<Self extends CommandCaller, A, Why extends Reason> =
   | (Self extends "RECORDED" ? never : MaybeApplied);
 /** Every reason of `NOT_APPLIED`. */
 export type NotAppliedReason =
-  | CancelTaskRunReason
+  | TaskCancelReason
   | WorkflowCommandReason
   | UnblockReason
   | RequestEndReason
-  | MoveToVersionReason
+  | VersionMoveReason
   | CommandOnOwnRun
   | AttemptLostClaim
   | RecordedCommandFaults
   | RecordedRequestEndFaults
-  | RecordedMoveVersionFaults
+  | RecordedVersionMoveFaults
   | ScheduleChangeReason
-  | ScheduleCommandReason
+  | SchedulePauseReason
   | QueueCommandReason
-  | LimitCommandReason
-  | DrainWorkerReason;
+  | LimitSetMaxOpenReason
+  | WorkerDrainReason;
 
 // ── schedules, queues, limits, the feed, operations ──────────────────────────────────────────────────────────────────
 
 export type ScheduleCreateReason = ScheduleCreateFaults;
 export type ScheduleChangeReason = ScheduleOwnedByCode | ScheduleWasRemoved | ScheduleChangeFaults;
 export type ScheduleRemoveReason = ScheduleOwnedByCode | ScheduleWasRemoved | ScheduleCommandFaults;
-export type ScheduleCommandReason = ScheduleWasRemoved | ScheduleCommandFaults;
+export type SchedulePauseReason = ScheduleWasRemoved | ScheduleCommandFaults;
 export type ScheduleFireReason =
   | FireTimeTakenByAnotherRun
   | IdRangeClosed
@@ -3145,13 +3145,13 @@ export type ScheduleFireReason =
   | ScheduleWasRemoved
   | ScheduleFireFaults;
 export type ScheduleReadReason = ScheduleWasRemoved | ScheduleReadFaults;
-export type ScheduleFiresReason = ScheduleWasRemoved | ScheduleFiresFaults;
+export type ScheduleFiresReadReason = ScheduleWasRemoved | ScheduleFiresFaults;
 export type FeedRegisterReason = FeedRegisterFaults;
 export type FeedUnregisterReason = FeedUnregisterFaults;
 export type FeedReadReason = FeedGap | FeedReaderNotRegistered | FeedPositionAheadOfReader | FeedReadFaults;
-export type DrainWorkerReason = WorkerNotFound | WorkerAlreadyDeclaredDead | OpsDrainFaults;
+export type WorkerDrainReason = WorkerNotFound | WorkerAlreadyDeclaredDead | OpsDrainFaults;
 export type QueueCommandReason = QueueCommandFaults;
-export type LimitCommandReason = LimitCommandFaults;
+export type LimitSetMaxOpenReason = LimitCommandFaults;
 export type ReplayTestReason = ReplayTestFaults;
 export type LiveCheckReason = OpsReadFaults;
 export type OutboxInstallReason = OutboxInstallFaults;
@@ -4179,7 +4179,7 @@ interface RunCommands<Self extends CommandCaller> {
         Self,
         RunCommandTargetReason | CommandNotAllowedInState | VersionMoveChangesRunLimit | VersionMoveDropsBufferedSignal,
         CommandMoveVersionFaults,
-        RecordedMoveVersionFaults
+        RecordedVersionMoveFaults
       >
     >
   >;
@@ -4361,14 +4361,14 @@ interface WriteCalls<Self extends WriteCaller> {
     options: DedupedSignalOrStartOptions<M>,
   ): Promise<SignalOrStartOutcome<GraphRunRef<I, O>, SignalSent> | LostClaimOf<Self, NotSignaledOrStarted<AttemptLostClaim>>>;
   /** One read of the state of another run (not for polling loops in a task body). */
-  state(run: AnyTaskRunRef): Promise<StateOutcome<TaskRunFacts>>;
-  state(run: AnyWorkflowRunRef): Promise<StateOutcome<WorkflowRunFacts>>;
+  state(run: AnyTaskRunRef): Promise<StateReadOutcome<TaskRunFacts>>;
+  state(run: AnyWorkflowRunRef): Promise<StateReadOutcome<WorkflowRunFacts>>;
   /** The ref of a workflow run from its id alone, of the form that the run has (`form`: `"DURABLE_FUNCTION"` or
    * `"GRAPH"`), with its values left encoded. To make a ref of a form that the caller knows, use `DurableRunRef.ofId`
    * or `GraphRunRef.ofId`. */
-  workflowRun(id: WorkflowRunId): Promise<Found<EncodedWorkflowRunRef> | NotRead<WorkflowRunReason>>;
+  workflowRun(id: WorkflowRunId): Promise<Found<EncodedWorkflowRunRef> | NotRead<WorkflowRunReadReason>>;
   /** One read of the latest value that another run published under this name. */
-  published<V>(run: AnyRunRef, published: PublishedValue<V>): Promise<PublishedOutcome<V>>;
+  published<V>(run: AnyRunRef, published: PublishedValue<V>): Promise<PublishedReadOutcome<V>>;
   /** Repairs a lost send, start, signal or rerun that had no key (`LostReply<"ONLY_AS_REPEAT">`): it gives the first
    * call if it committed, else it applies the same request now, with the same run id. A lost write with a key is
    * repaired by the same call again, so the type refuses it here; so is the `MAYBE_…` of a command, a schedule create,
@@ -4407,7 +4407,7 @@ export interface Attempt {
   /** The latest value that this task run published under this name (an earlier attempt, or earlier in this one). */
   readPublished<V>(
     published: PublishedValue<V>,
-  ): Promise<Published<V> | NotPublishedYet | NotRead<ValueErased | ReadPublishedFaults>>;
+  ): Promise<Published<V> | NotPublishedYet | NotRead<ValueErased | PublishedReadFaults>>;
 }
 
 // =====================================================================================================================
@@ -4563,10 +4563,10 @@ export interface WorkflowContext extends RunCommands<"RECORDED"> {
     options: SignalOrStartOptions<M>,
   ): Promise<RecordedSignalOrStartOutcome<GraphRunRef<I, O>, SignalSent>>;
   /** A recorded read of the state of another run. */
-  state(run: AnyTaskRunRef): Promise<Found<TaskRunFacts> | NotRead<RecordedStateReason>>;
-  state(run: AnyWorkflowRunRef): Promise<Found<WorkflowRunFacts> | NotRead<RecordedStateReason>>;
+  state(run: AnyTaskRunRef): Promise<Found<TaskRunFacts> | NotRead<RecordedStateReadReason>>;
+  state(run: AnyWorkflowRunRef): Promise<Found<WorkflowRunFacts> | NotRead<RecordedStateReadReason>>;
   /** A recorded read of the latest value that another run published under this name. */
-  published<V>(run: AnyRunRef, published: PublishedValue<V>): Promise<RecordedPublishedOutcome<V>>;
+  published<V>(run: AnyRunRef, published: PublishedValue<V>): Promise<RecordedPublishedReadOutcome<V>>;
   /** Publishes the latest value of a declared name. No outcome. A value over the registered limit quarantines the run. */
   publish<V>(published: PublishedValue<V>, value: NoInfer<V>): Promise<void>;
   /** Replies to a signal that a wait took. A second reply to one signal is a defect (`HorsiesDefect`). */
@@ -5596,14 +5596,14 @@ export interface Schedules {
   pause(
     name: string,
     options: CommandOptions,
-  ): Promise<Applied | AlreadyInTargetState | NotApplied<ScheduleCommandReason> | MaybeApplied>;
+  ): Promise<Applied | AlreadyInTargetState | NotApplied<SchedulePauseReason> | MaybeApplied>;
   /** Fires the schedule again. The fire times that passed during the pause follow the `catchUp` of the schedule: at
    * the resume, the newest `catchUp` of them fire (once each, oldest first); the older ones are skipped and counted.
    * Later fire times follow the pattern. */
   resume(
     name: string,
     options: CommandOptions,
-  ): Promise<Applied | AlreadyInTargetState | NotApplied<ScheduleCommandReason> | MaybeApplied>;
+  ): Promise<Applied | AlreadyInTargetState | NotApplied<SchedulePauseReason> | MaybeApplied>;
   /** Fires one fire time by hand. The fire by hand and the scheduled fire of that time are one run. */
   fire(name: string, options: CommandOptions & { readonly fireTime: Date | Instant }): Promise<ScheduleFireOutcome>;
   state(name: string): Promise<Found<ScheduleState> | NotRead<ScheduleReadReason>>;
@@ -5611,7 +5611,7 @@ export interface Schedules {
   fires(
     name: string,
     options: PageOptions & { readonly from?: Date | Instant | undefined; readonly to?: Date | Instant | undefined },
-  ): Promise<Found<Page<Fire>> | NotRead<ScheduleFiresReason>>;
+  ): Promise<Found<Page<Fire>> | NotRead<ScheduleFiresReadReason>>;
 }
 
 export interface Queues {
@@ -5626,7 +5626,7 @@ export interface Limits {
   setMaxOpen(
     name: string,
     options: CommandOptions & { readonly maxOpen: number },
-  ): Promise<MaxOpenChanged | NotApplied<LimitCommandReason> | MaybeApplied>;
+  ): Promise<MaxOpenChanged | NotApplied<LimitSetMaxOpenReason> | MaybeApplied>;
   state(name: string): Promise<Found<RunLimitState> | NotRead<LimitReadFaults>>;
   /** The runs that hold or wait for a place under a run limit. `role` absent: both. `key`: a value of the key field of
    * the limit (`perKey`), or a creating run id or `{ kind: "CREATED_BY_NO_RUN" }` (`perCreatingRun`); absent: every
@@ -5678,7 +5678,7 @@ export interface Ops {
   drainWorker(
     worker: WorkerId,
     options: CommandOptions,
-  ): Promise<Applied | AlreadyInTargetState | NotApplied<DrainWorkerReason> | MaybeApplied>;
+  ): Promise<Applied | AlreadyInTargetState | NotApplied<WorkerDrainReason> | MaybeApplied>;
   /** The registered versions of a workflow (or one `version`). */
   registeredWorkflow(
     name: string,
@@ -5797,11 +5797,11 @@ export interface Horsies extends WriteCalls<"APP">, RunCommands<"APP"> {
   waitChange(
     run: AnyWorkflowRunRef,
     options: { readonly after?: undefined; readonly maxWait: Duration },
-  ): Promise<Seen<WorkflowRunFacts> | NoChangeYet | NotRead<WaitChangeReason>>;
+  ): Promise<Seen<WorkflowRunFacts> | NoChangeYet | NotRead<ChangeWaitReason>>;
   waitChange(
     run: AnyWorkflowRunRef,
     options: { readonly after: ChangeToken; readonly maxWait: Duration },
-  ): Promise<Seen<WorkflowRunFacts> | NoChangeYet | NotRead<WaitChangeAfterTokenReason>>;
+  ): Promise<Seen<WorkflowRunFacts> | NoChangeYet | NotRead<TokenChangeWaitReason>>;
   /** Waits for the next published value after `after` (absent: the latest one, or the first publish), up to `maxWait`
    * (>= 0; zero reads once). A run that ended with no newer value answers `NO_MORE_VALUES` at once. */
   waitPublished<V, Ref extends AnyRunRef>(
@@ -5813,7 +5813,7 @@ export interface Horsies extends WriteCalls<"APP">, RunCommands<"APP"> {
     run: Ref,
     published: PublishedValue<V>,
     options: { readonly after: ChangeToken; readonly maxWait: Duration },
-  ): Promise<Seen<V> | NoMoreValues | NoNewValueYet<StateCodeOf<Ref>> | NotRead<WaitPublishedAfterTokenReason>>;
+  ): Promise<Seen<V> | NoMoreValues | NoNewValueYet<StateCodeOf<Ref>> | NotRead<TokenPublishedWaitReason>>;
   /** Waits up to `maxWait` (>= 0; zero reads once and gives `STILL_OPEN` when no reply came yet) for the reply to a
    * signal sent with a reply type. */
   waitReply<R>(sent: SignalAwaitingReply<R>, options: { readonly maxWait: Duration }): Promise<ReplyWaitOutcome<R>>;
@@ -5826,68 +5826,68 @@ export interface Horsies extends WriteCalls<"APP">, RunCommands<"APP"> {
   ): Promise<OutputRead | OutputDone | NoOutputYet | NotRead<OutputWaitReason>>;
   input<I>(
     run: TaskRunRef<I, unknown, unknown> | DurableRunRef<I, unknown, unknown> | GraphRunRef<I, unknown>,
-  ): Promise<Found<I> | NotRead<InputReason>>;
+  ): Promise<Found<I> | NotRead<InputReadReason>>;
   /** Every recorded attempt of a task run (1 to 32,767), in order. */
-  attempts(run: AnyTaskRunRef): Promise<Found<readonly AttemptFacts[]> | NotRead<AttemptsReason>>;
-  steps(run: AnyDurableRunRef, options: PageOptions): Promise<Found<Page<StepFacts>> | NotRead<DurableStepsReason>>;
-  steps(run: AnyGraphRunRef, options: PageOptions): Promise<Found<Page<StepFacts>> | NotRead<GraphStepsReason>>;
+  attempts(run: AnyTaskRunRef): Promise<Found<readonly AttemptFacts[]> | NotRead<AttemptsReadReason>>;
+  steps(run: AnyDurableRunRef, options: PageOptions): Promise<Found<Page<StepFacts>> | NotRead<DurableStepsReadReason>>;
+  steps(run: AnyGraphRunRef, options: PageOptions): Promise<Found<Page<StepFacts>> | NotRead<GraphStepsReadReason>>;
   /** One step of a durable-function run by its 1-based number, typed by its definition. One overload set per form (a
    * number for a durable-function run, a node id for a graph run). */
   step<I, O, E>(
     run: AnyDurableRunRef,
     step: number,
     definition: TaskDefinition<I, O, E> | DatabaseStepTaskDefinition<I, O, E>,
-  ): Promise<Found<StepState<O, E>> | NotRead<DurableStepReason>>;
+  ): Promise<Found<StepState<O, E>> | NotRead<DurableStepReadReason>>;
   step<I, O, E>(
     run: AnyDurableRunRef,
     step: number,
     definition: DurableFunctionDefinition<I, O, E>,
-  ): Promise<Found<StepState<O, E, DurableFunctionStepReadEnd>> | NotRead<DurableStepReason>>;
+  ): Promise<Found<StepState<O, E, DurableFunctionStepReadEnd>> | NotRead<DurableStepReadReason>>;
   step<I, O>(
     run: AnyDurableRunRef,
     step: number,
     definition: GraphDefinition<I, O>,
-  ): Promise<Found<StepState<O, never, GraphStepReadEnd>> | NotRead<DurableStepReason>>;
+  ): Promise<Found<StepState<O, never, GraphStepReadEnd>> | NotRead<DurableStepReadReason>>;
   /** One node of a graph run by its node id, typed by its definition. */
   step<I, O, E>(
     run: AnyGraphRunRef,
     node: string,
     definition: TaskDefinition<I, O, E>,
-  ): Promise<Found<StepState<O, E>> | NotRead<GraphStepReason>>;
+  ): Promise<Found<StepState<O, E>> | NotRead<GraphStepReadReason>>;
   step<I, O, E>(
     run: AnyGraphRunRef,
     node: string,
     definition: DurableFunctionDefinition<I, O, E>,
-  ): Promise<Found<StepState<O, E, DurableFunctionStepReadEnd>> | NotRead<GraphStepReason>>;
+  ): Promise<Found<StepState<O, E, DurableFunctionStepReadEnd>> | NotRead<GraphStepReadReason>>;
   step<I, O>(
     run: AnyGraphRunRef,
     node: string,
     definition: GraphDefinition<I, O>,
-  ): Promise<Found<StepState<O, never, GraphStepReadEnd>> | NotRead<GraphStepReason>>;
+  ): Promise<Found<StepState<O, never, GraphStepReadEnd>> | NotRead<GraphStepReadReason>>;
   /** One signal wait node of a graph run, by the signal that it waits for: `COMPLETED` holds the payload. */
   step<N extends string, P>(
     run: AnyGraphRunRef,
     node: string,
     signal: SignalDefinition<N, P, never>,
-  ): Promise<Found<StepState<P, never, SignalWaitStepReadEnd>> | NotRead<GraphStepReason>>;
+  ): Promise<Found<StepState<P, never, SignalWaitStepReadEnd>> | NotRead<GraphStepReadReason>>;
   /** The runs that the end hooks of the run started. */
-  endHooks(run: AnyWorkflowRunRef): Promise<Found<EndHooksStarted> | SubjectNotEnded | NotRead<EndHooksReason>>;
+  endHooks(run: AnyWorkflowRunRef): Promise<Found<EndHooksStarted> | SubjectNotEnded | NotRead<EndHooksReadReason>>;
   /** The runs that the end hooks of one step (its 1-based number) or one node (its id) started. The option names the
    * form (`step` for a durable-function run, `node` for a graph run), so a node id on a durable-function run is a type
    * error. */
   endHooks(
     run: AnyDurableRunRef,
     options: { readonly step: number },
-  ): Promise<Found<EndHooksStarted> | SubjectNotEnded | NotRead<DurableStepEndHooksReason>>;
+  ): Promise<Found<EndHooksStarted> | SubjectNotEnded | NotRead<DurableStepEndHooksReadReason>>;
   endHooks(
     run: AnyGraphRunRef,
     options: { readonly node: string },
-  ): Promise<Found<EndHooksStarted> | SubjectNotEnded | NotRead<GraphStepEndHooksReason>>;
+  ): Promise<Found<EndHooksStarted> | SubjectNotEnded | NotRead<GraphStepEndHooksReadReason>>;
   /** The events of a workflow run with their times, in order. */
   history(
     run: AnyWorkflowRunRef,
     options: PageOptions,
-  ): Promise<Found<Page<{ readonly at: Instant; readonly event: WorkflowRunEvent }>> | NotRead<HistoryReason>>;
+  ): Promise<Found<Page<{ readonly at: Instant; readonly event: WorkflowRunEvent }>> | NotRead<HistoryReadReason>>;
   /** Registers the definitions and runs the worker (and the scheduler, when configured) until a stop signal or a drain
    * request. A process with no `worker` gives `WORKER_CONFIG_MISSING`. A worker that runs when a migration commits whose
    * oldest served schema version is above this build stops at once (`DATABASE_SCHEMA_NEWER_THAN_CLIENT`, with
@@ -6637,13 +6637,13 @@ export type RecordedRequestEndInvalid =
   | "DURATION_NOT_WHOLE_MICROSECONDS" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
 export type RecordedRequestEndFaults = InvalidCall<RecordedRequestEndInvalid>;
 
-// profile recorded_move_version
-export type RecordedMoveVersionInvalid =
+// profile recorded_version_move
+export type RecordedVersionMoveInvalid =
   | "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "COUNT_OUT_OF_RANGE" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
-export type RecordedMoveVersionFaults = InvalidCall<RecordedMoveVersionInvalid>;
+export type RecordedVersionMoveFaults = InvalidCall<RecordedVersionMoveInvalid>;
 
-// profile read_state
-export type ReadStateTransient =
+// profile state_read
+export type StateReadTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -6654,7 +6654,7 @@ export type ReadStateTransient =
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
   | "DATABASE_STATEMENT_COMPLETION_UNKNOWN";
-export type ReadStateDeploy =
+export type StateReadDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -6664,9 +6664,9 @@ export type ReadStateDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "RUN_VALUE_UNREADABLE"
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
-export type ReadStateInvalid = "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
-export type ReadStateFaults =
-  | TransientError<ReadStateTransient> | DeployError<ReadStateDeploy> | InvalidCall<ReadStateInvalid>;
+export type StateReadInvalid = "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
+export type StateReadFaults =
+  | TransientError<StateReadTransient> | DeployError<StateReadDeploy> | InvalidCall<StateReadInvalid>;
 
 // profile read_by_id
 export type ReadByIdTransient =
@@ -6717,8 +6717,8 @@ export type ReadValueInvalid = "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL"
 export type ReadValueFaults =
   | TransientError<ReadValueTransient> | DeployError<ReadValueDeploy> | InvalidCall<ReadValueInvalid>;
 
-// profile read_published
-export type ReadPublishedTransient =
+// profile published_read
+export type PublishedReadTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -6729,7 +6729,7 @@ export type ReadPublishedTransient =
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
   | "DATABASE_STATEMENT_COMPLETION_UNKNOWN";
-export type ReadPublishedDeploy =
+export type PublishedReadDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -6739,9 +6739,9 @@ export type ReadPublishedDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "RUN_VALUE_UNREADABLE"
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
-export type ReadPublishedInvalid = "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "PUBLISHED_VALUE_NOT_DECLARED";
-export type ReadPublishedFaults =
-  | TransientError<ReadPublishedTransient> | DeployError<ReadPublishedDeploy> | InvalidCall<ReadPublishedInvalid>;
+export type PublishedReadInvalid = "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "PUBLISHED_VALUE_NOT_DECLARED";
+export type PublishedReadFaults =
+  | TransientError<PublishedReadTransient> | DeployError<PublishedReadDeploy> | InvalidCall<PublishedReadInvalid>;
 
 // profile read_pages
 export type ReadPagesTransient =
@@ -6799,8 +6799,8 @@ export type ReadStepInvalid =
 export type ReadStepFaults =
   | TransientError<ReadStepTransient> | DeployError<ReadStepDeploy> | InvalidCall<ReadStepInvalid>;
 
-// profile read_end_hooks
-export type ReadEndHooksTransient =
+// profile end_hooks_read
+export type EndHooksReadTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -6811,7 +6811,7 @@ export type ReadEndHooksTransient =
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
   | "DATABASE_STATEMENT_COMPLETION_UNKNOWN";
-export type ReadEndHooksDeploy =
+export type EndHooksReadDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -6821,14 +6821,14 @@ export type ReadEndHooksDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "RUN_VALUE_UNREADABLE"
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
-export type ReadEndHooksInvalid =
+export type EndHooksReadInvalid =
   | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "STEP_OF_ANOTHER_DEFINITION" | "NODE_ID_ON_DURABLE_FUNCTION_RUN"
   | "COUNT_OUT_OF_RANGE" | "TEXT_SIZE_OUT_OF_RANGE";
-export type ReadEndHooksFaults =
-  | TransientError<ReadEndHooksTransient> | DeployError<ReadEndHooksDeploy> | InvalidCall<ReadEndHooksInvalid>;
+export type EndHooksReadFaults =
+  | TransientError<EndHooksReadTransient> | DeployError<EndHooksReadDeploy> | InvalidCall<EndHooksReadInvalid>;
 
-// profile wait_run
-export type WaitRunTransient =
+// profile run_wait
+export type RunWaitTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -6839,7 +6839,7 @@ export type WaitRunTransient =
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
   | "DATABASE_STATEMENT_COMPLETION_UNKNOWN";
-export type WaitRunDeploy =
+export type RunWaitDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -6849,13 +6849,13 @@ export type WaitRunDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "RUN_VALUE_UNREADABLE"
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
-export type WaitRunInvalid =
+export type RunWaitInvalid =
   | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
   | "DURATION_NOT_WHOLE_MICROSECONDS";
-export type WaitRunFaults = TransientError<WaitRunTransient> | DeployError<WaitRunDeploy> | InvalidCall<WaitRunInvalid>;
+export type RunWaitFaults = TransientError<RunWaitTransient> | DeployError<RunWaitDeploy> | InvalidCall<RunWaitInvalid>;
 
-// profile wait_change
-export type WaitChangeTransient =
+// profile change_wait
+export type ChangeWaitTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -6866,7 +6866,7 @@ export type WaitChangeTransient =
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
   | "DATABASE_STATEMENT_COMPLETION_UNKNOWN";
-export type WaitChangeDeploy =
+export type ChangeWaitDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -6876,11 +6876,11 @@ export type WaitChangeDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "RUN_VALUE_UNREADABLE"
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
-export type WaitChangeInvalid =
+export type ChangeWaitInvalid =
   | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
   | "DURATION_NOT_WHOLE_MICROSECONDS";
-export type WaitChangeFaults =
-  | TransientError<WaitChangeTransient> | DeployError<WaitChangeDeploy> | InvalidCall<WaitChangeInvalid>;
+export type ChangeWaitFaults =
+  | TransientError<ChangeWaitTransient> | DeployError<ChangeWaitDeploy> | InvalidCall<ChangeWaitInvalid>;
 
 // profile published_wait
 export type PublishedWaitTransient =
@@ -6910,8 +6910,8 @@ export type PublishedWaitInvalid =
 export type PublishedWaitFaults =
   | TransientError<PublishedWaitTransient> | DeployError<PublishedWaitDeploy> | InvalidCall<PublishedWaitInvalid>;
 
-// profile wait_change_after
-export type WaitChangeAfterTransient =
+// profile token_change_wait
+export type TokenChangeWaitTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -6922,7 +6922,7 @@ export type WaitChangeAfterTransient =
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
   | "DATABASE_STATEMENT_COMPLETION_UNKNOWN";
-export type WaitChangeAfterDeploy =
+export type TokenChangeWaitDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -6932,14 +6932,14 @@ export type WaitChangeAfterDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "RUN_VALUE_UNREADABLE"
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
-export type WaitChangeAfterInvalid =
+export type TokenChangeWaitInvalid =
   | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
   | "DURATION_NOT_WHOLE_MICROSECONDS" | "TEXT_OF_ANOTHER_KIND";
-export type WaitChangeAfterFaults =
-  | TransientError<WaitChangeAfterTransient> | DeployError<WaitChangeAfterDeploy> | InvalidCall<WaitChangeAfterInvalid>;
+export type TokenChangeWaitFaults =
+  | TransientError<TokenChangeWaitTransient> | DeployError<TokenChangeWaitDeploy> | InvalidCall<TokenChangeWaitInvalid>;
 
-// profile wait_published_after
-export type WaitPublishedAfterTransient =
+// profile token_published_wait
+export type TokenPublishedWaitTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -6950,7 +6950,7 @@ export type WaitPublishedAfterTransient =
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
   | "DATABASE_STATEMENT_COMPLETION_UNKNOWN";
-export type WaitPublishedAfterDeploy =
+export type TokenPublishedWaitDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -6960,12 +6960,12 @@ export type WaitPublishedAfterDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "RUN_VALUE_UNREADABLE"
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
-export type WaitPublishedAfterInvalid =
+export type TokenPublishedWaitInvalid =
   | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "PUBLISHED_VALUE_NOT_DECLARED" | "DURATION_OUT_OF_RANGE"
   | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS" | "TEXT_OF_ANOTHER_KIND" | "TEXT_OF_ANOTHER_DEFINITION";
-export type WaitPublishedAfterFaults =
-  | TransientError<WaitPublishedAfterTransient> | DeployError<WaitPublishedAfterDeploy>
-  | InvalidCall<WaitPublishedAfterInvalid>;
+export type TokenPublishedWaitFaults =
+  | TransientError<TokenPublishedWaitTransient> | DeployError<TokenPublishedWaitDeploy>
+  | InvalidCall<TokenPublishedWaitInvalid>;
 
 // profile output_wait
 export type OutputWaitTransient =

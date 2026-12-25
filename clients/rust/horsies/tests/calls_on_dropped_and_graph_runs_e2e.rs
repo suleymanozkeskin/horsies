@@ -9,15 +9,15 @@ use std::time::Duration;
 
 use horsies::sets::HeldSignalReason;
 use horsies::{
-    AllOf, AnyHeldCall, Attempt, AttemptStop, CallerTransaction, ChangeToken, Client,
-    CommandOutcome, DatabaseStepSpec, DatabaseStepStop, DatabaseStepTask, Definitions,
+    AllOf, AnyHeldCall, Attempt, AttemptStop, CallerTransaction, ChangeToken, ChangeWaitAnswer,
+    Client, CommandOutcome, DatabaseStepSpec, DatabaseStepStop, DatabaseStepTask, Definitions,
     DurableFunction, DurableFunctionSpec, DurableRunRef, EndRequestAnswer, Execution, FirstOf1,
     Graph, GraphBuilder, GraphEnd, GraphRunRef, GraphSpec, HeldAnswer, NameKind, NamedTarget,
     NoError, PageRequest, PublishedValue, RecordedRequestEndReason, RecordedVersionMoveReason,
     RequestEndOutcome, RequestEndReason, Retention, Retry, RunStop, RunningSteps, Signal,
-    SignalOutcome, StartOutcome, StateWaitAnswer, Task, TaskSpec, TestRuntime, TestRuntimeReason,
-    TestSettings, Value, VersionMoveOutcome, VersionMoveReason, VersionMoveRecorded, WaitAnswer,
-    WorkflowContext, WorkflowRunId,
+    SignalOutcome, StartOutcome, Task, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings,
+    Value, VersionMoveOutcome, VersionMoveReason, VersionMoveRecorded, WaitAnswer, WorkflowContext,
+    WorkflowRunId,
 };
 use horsies_test_support::database::TestDatabase;
 
@@ -431,7 +431,7 @@ const OTHER_DEFINITION: &str = "RunOfAnotherDefinition";
 /// The token of the state that the run `run` has now.
 async fn state_token(client: &Client, run: &impl horsies::WorkflowRef) -> ChangeToken {
     match client.wait_change(run, Duration::ZERO).await {
-        Ok(StateWaitAnswer::Seen(seen)) => seen.token,
+        Ok(ChangeWaitAnswer::Seen(seen)) => seen.token,
         other => panic!("the state of the run: {other:?}"),
     }
 }

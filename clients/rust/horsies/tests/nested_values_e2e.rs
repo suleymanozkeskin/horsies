@@ -8,11 +8,12 @@ use std::time::Duration;
 
 use horsies::{
     AllOf, AttemptStop, ChangeOf, Definitions, DurableFunction, DurableFunctionSpec, EndHook,
-    EndHooksAnswer, Execution, FirstOf1, Graph, GraphBuilder, GraphEnd, GraphSpec, HorsiesError,
-    NoError, NodeOutcome, NodeOutcomeValue, NodeValue, PublishedAnswer, PublishedValue,
-    PublishedWaitAnswer, ReplyAnswer, ReplyWaitAnswer, RunDeadline, RunEndAnswer, RunEndHookInput,
-    RunId, RunStop, SendOutcome, Signal, SignalOutcome, StartOutcome, StepError, Task, TaskSpec,
-    TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, WaitError, WorkflowContext,
+    EndHooksReadAnswer, Execution, FirstOf1, Graph, GraphBuilder, GraphEnd, GraphSpec,
+    HorsiesError, NoError, NodeOutcome, NodeOutcomeValue, NodeValue, PublishedReadAnswer,
+    PublishedValue, PublishedWaitAnswer, ReplyAnswer, ReplyWaitAnswer, RunDeadline, RunEndAnswer,
+    RunEndHookInput, RunId, RunStop, SendOutcome, Signal, SignalOutcome, StartOutcome, StepError,
+    Task, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, WaitError,
+    WorkflowContext,
 };
 use horsies_test_support::database::TestDatabase;
 use serde::{Deserialize, Serialize};
@@ -111,7 +112,7 @@ impl Task for Publishes {
     async fn run(attempt: horsies::Attempt, input: Nested) -> Result<usize, AttemptStop<NoError>> {
         attempt.publish(PAGE, input).await;
         match attempt.read_published(PAGE).await {
-            Ok(PublishedAnswer::Published(page)) => Ok(levels_of(&page)),
+            Ok(PublishedReadAnswer::Published(page)) => Ok(levels_of(&page)),
             other => panic!("the attempt reads its value: {other:?}"),
         }
     }
@@ -246,7 +247,7 @@ impl DurableFunction for PassesItOn {
             other => panic!("the run published: {other:?}"),
         }
         match ctx.published(&turning, PAGE).await {
-            Ok(PublishedAnswer::Published(page)) => note("a published value", &page),
+            Ok(PublishedReadAnswer::Published(page)) => note("a published value", &page),
             other => panic!("the run published: {other:?}"),
         }
         Ok(found)
@@ -423,7 +424,7 @@ async fn a_task_run_gives_back_its_input_output_error_and_published_value_of_the
                 other => panic!("the attempt read its value: {other:?}"),
             };
             let published = match app.published(&publishing, PAGE).await {
-                Ok(PublishedAnswer::Published(page)) => page,
+                Ok(PublishedReadAnswer::Published(page)) => page,
                 other => panic!("the published value reads: {other:?}"),
             };
             let seen = match app.wait_published(&publishing, PAGE, SECOND).await {
@@ -528,11 +529,11 @@ async fn a_graph_node_and_an_end_hook_read_values_of_the_most_levels() {
                 }
             };
             let hook = match app.end_hooks(&subject).await.expect("the hooks") {
-                EndHooksAnswer::Found(runs) => match runs.as_slice() {
+                EndHooksReadAnswer::Found(runs) => match runs.as_slice() {
                     [RunId::Task(id)] => SeesThePage::ref_of(id.clone()),
                     other => panic!("one hook run: {other:?}"),
                 },
-                EndHooksAnswer::SubjectNotEnded => panic!("the run has not ended"),
+                EndHooksReadAnswer::SubjectNotEnded => panic!("the run has not ended"),
             };
             match app.wait(&hook, SECOND).await {
                 Ok(WaitAnswer::Completed(levels)) => Ok((collected, levels)),

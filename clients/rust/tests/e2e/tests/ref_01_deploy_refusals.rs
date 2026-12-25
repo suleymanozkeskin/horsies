@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use chrono_tz::Tz;
 use horsies::{
     CommandOutcome, PageRequest, Reason, ReasonCode, Schedule, ScheduleCreateOutcome, SendOutcome,
-    SetMaxOpenOutcome, StartOutcome,
+    LimitSetMaxOpenOutcome, StartOutcome,
 };
 use horsies_e2e::harness::{
     Scenario, WORKER_BOOT_BOUND, WorkerExit, live_worker_id, producer, try_wait_until,
@@ -78,9 +78,9 @@ fn command_code<N: Reason>(outcome: &CommandOutcome<N>) -> Option<ReasonCode> {
     }
 }
 
-fn set_max_open_code(outcome: &SetMaxOpenOutcome) -> Option<ReasonCode> {
+fn set_max_open_code(outcome: &LimitSetMaxOpenOutcome) -> Option<ReasonCode> {
     match outcome {
-        SetMaxOpenOutcome::NotApplied(reason) => Some(reason.code()),
+        LimitSetMaxOpenOutcome::NotApplied(reason) => Some(reason.code()),
         other => {
             let _ = other;
             None

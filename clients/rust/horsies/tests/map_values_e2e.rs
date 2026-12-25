@@ -10,9 +10,9 @@ use std::time::Duration;
 
 use horsies::{
     AttemptStop, ChildAtParentEnd, Definitions, DurableFunction, DurableFunctionSpec, Execution,
-    FirstOf1, KeyedSendOutcome, NoError, Once, PublishedAnswer, PublishedValue, ReplyWaitAnswer,
-    RunDeadline, RunStop, SendOutcome, Signal, SignalOutcome, StartOutcome, Task, TaskSpec,
-    TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, WorkflowContext,
+    FirstOf1, KeyedSendOutcome, NoError, Once, PublishedReadAnswer, PublishedValue,
+    ReplyWaitAnswer, RunDeadline, RunStop, SendOutcome, Signal, SignalOutcome, StartOutcome, Task,
+    TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, WorkflowContext,
 };
 use horsies_test_support::database::TestDatabase;
 use serde::{Deserialize, Serialize};
@@ -377,7 +377,7 @@ async fn the_members_of_an_object_keep_the_order_of_the_value_on_each_path() {
                 other => panic!("the task run completes: {other:?}"),
             }
             match app.published(&board, RANKING).await {
-                Ok(PublishedAnswer::Published(value)) => {
+                Ok(PublishedReadAnswer::Published(value)) => {
                     read.push(("a published value".to_owned(), value));
                 }
                 other => panic!("the board publishes: {other:?}"),
@@ -412,7 +412,7 @@ async fn a_hash_map_reads_back_as_the_same_map_from_an_output_and_a_published_va
                 other => panic!("the task run completes: {other:?}"),
             }
             match app.published(&run, TALLY).await {
-                Ok(PublishedAnswer::Published(value)) => assert_eq!(value, tally()),
+                Ok(PublishedReadAnswer::Published(value)) => assert_eq!(value, tally()),
                 other => panic!("the attempt publishes: {other:?}"),
             }
             Ok(())

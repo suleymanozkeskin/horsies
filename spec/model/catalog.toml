@@ -1053,10 +1053,10 @@ InvalidCall = ["i_text", "i_name", "i_text_utf8", "i_text_nul"]
 [profile.recorded_request_end]
 InvalidCall = ["i_text", "i_name", "i_duration", "i_text_utf8", "i_text_nul"]
 
-[profile.recorded_move_version]
+[profile.recorded_version_move]
 InvalidCall = ["i_text", "i_name", "i_count", "i_text_utf8", "i_text_nul"]
 
-[profile.read_state]
+[profile.state_read]
 TransientError = ["t_database", "t_read_completion"]
 DeployError = ["d_database", "d_connect", "d_decode"]
 InvalidCall = ["i_name", "i_text_utf8", "i_text_nul"]
@@ -1070,39 +1070,39 @@ TransientError = ["t_database", "t_read_completion"]
 DeployError = ["d_database", "d_connect", "d_decode"]
 InvalidCall = ["i_name", "i_text_utf8", "i_text_nul"]
 
-[profile.read_published]
+[profile.published_read]
 from = "read_value"
 add_InvalidCall = ["i_published"]
 
 [profile.read_pages]
-from = "read_state"
+from = "state_read"
 add_InvalidCall = ["i_count", "i_cursor"]
 
 [profile.read_step]
 from = "read_value"
 add_InvalidCall = ["i_step", "i_count", "i_text", "i_text_nul"]
 
-[profile.read_end_hooks]
-from = "read_state"
+[profile.end_hooks_read]
+from = "state_read"
 add_InvalidCall = ["i_step", "i_count", "i_text", "i_text_nul"]
 
-[profile.wait_run]
+[profile.run_wait]
 from = "read_value"
 add_InvalidCall = ["i_duration"]
 
-[profile.wait_change]
-from = "read_state"
+[profile.change_wait]
+from = "state_read"
 add_InvalidCall = ["i_duration"]
 
 [profile.published_wait]
-from = "read_published"
+from = "published_read"
 add_InvalidCall = ["i_duration"]
 
-[profile.wait_change_after]
-from = "wait_change"
+[profile.token_change_wait]
+from = "change_wait"
 add_InvalidCall = ["i_state_token"]
 
-[profile.wait_published_after]
+[profile.token_published_wait]
 from = "published_wait"
 add_InvalidCall = ["i_value_token"]
 

@@ -39,7 +39,7 @@ import type {
   Published,
   PublishedValue,
   RanOnTestRuntime,
-  ReadPublishedFaults,
+  PublishedReadFaults,
   StopCause,
   StopRequested,
   TaskRunId,
@@ -281,7 +281,7 @@ class TaskAttemptRuntime implements Attempt {
 
   async readPublished<V>(
     published: PublishedValue<V>,
-  ): Promise<Published<V> | NotPublishedYet | NotRead<ValueErased | ReadPublishedFaults>> {
+  ): Promise<Published<V> | NotPublishedYet | NotRead<ValueErased | PublishedReadFaults>> {
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const pub = published as PublishedValueInternal<V>;
     const retentionClass = requireRetentionClass(this.#retentionClassId, "attempt.readPublished");
@@ -303,7 +303,7 @@ class TaskAttemptRuntime implements Attempt {
 
       // SAFETY: the profile `read_published` of the core catalog allows only these reasons for this call.
       return makeOutcome("NOT_READ", { reason: refusal }, this.#ledger, subject) as NotRead<
-        ValueErased | ReadPublishedFaults
+        ValueErased | PublishedReadFaults
       >;
     }
 

@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
 use horsies::{
-    Client, CommandApplied, CommandOutcome, Fire, FireOutcome, FireRefusalCode, PageRequest,
+    Client, CommandApplied, CommandOutcome, Fire, ScheduleFireOutcome, FireRefusalCode, PageRequest,
     Reason, ScheduleFireReason,
 };
 
@@ -118,7 +118,7 @@ async fn backfill_one_slot(
         .fire(WEEKLY_PAYOUT_SCHEDULE_NAME, slot, reason)
         .await;
     let outcome = match first {
-        FireOutcome::MaybeFired(_) => {
+        ScheduleFireOutcome::MaybeFired(_) => {
             app.schedules()
                 .fire(WEEKLY_PAYOUT_SCHEDULE_NAME, slot, reason)
                 .await
@@ -126,12 +126,12 @@ async fn backfill_one_slot(
         other => other,
     };
     match outcome {
-        FireOutcome::Fired { fire_time, .. } => Ok(BackfillSlot::Backfilled(fire_time)),
-        FireOutcome::AlreadyFired { fire_time, .. } => Ok(BackfillSlot::AlreadyTaken(fire_time)),
-        FireOutcome::NotFired(ScheduleFireReason::FireTimeTakenByAnotherRun(_)) => {
+        ScheduleFireOutcome::Fired { fire_time, .. } => Ok(BackfillSlot::Backfilled(fire_time)),
+        ScheduleFireOutcome::AlreadyFired { fire_time, .. } => Ok(BackfillSlot::AlreadyTaken(fire_time)),
+        ScheduleFireOutcome::NotFired(ScheduleFireReason::FireTimeTakenByAnotherRun(_)) => {
             Ok(BackfillSlot::AlreadyTaken(slot))
         }
-        FireOutcome::NotFired(ScheduleFireReason::RunLimitFull(full)) => {
+        ScheduleFireOutcome::NotFired(ScheduleFireReason::RunLimitFull(full)) => {
             Ok(BackfillSlot::Refused(RefusedBackfillSlot {
                 fire_time: slot,
                 week_id: iso_week_from_slot(slot, PAYOUT_TIMEZONE),
@@ -140,8 +140,8 @@ async fn backfill_one_slot(
                 detail: full.detail().unwrap_or_default().to_string(),
             }))
         }
-        FireOutcome::NotFired(other) => Err(to_ops_error(&other)),
-        FireOutcome::MaybeFired(maybe) => Err(to_ops_error(&maybe.reason)),
+        ScheduleFireOutcome::NotFired(other) => Err(to_ops_error(&other)),
+        ScheduleFireOutcome::MaybeFired(maybe) => Err(to_ops_error(&maybe.reason)),
     }
 }
 

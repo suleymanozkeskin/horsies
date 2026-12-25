@@ -12,7 +12,7 @@
 //!   `SendOutcome<R, HeldNewRunReason, OutcomeUnknowable>` for the apply of a held send).
 //! - No outcome enum is `#[non_exhaustive]`: a `_ =>` arm would join `NotSent` and `MaybeSent` again.
 //! - A call with a certain answer keeps `Result<Answer, Reason>`: reads, waits, caller transactions, durable steps,
-//!   `create`, `check`. An answer enum of such a call (`WaitAnswer`, `PublishedAnswer`, `ReplayAnswer`, ...) is
+//!   `create`, `check`. An answer enum of such a call (`WaitAnswer`, `PublishedReadAnswer`, `ReplayAnswer`, ...) is
 //!   `#[must_use]` and is on `Ok`. The recorded calls of a durable body are certain: they keep [`KeyedSent`],
 //!   [`SignaledOrStarted`], [`CommandApplied`], ... on `Ok`.
 //! - `std::error::Error` is only on types of a certain failure (a reason set, a reason, [`StepError`], [`WaitError`]).
@@ -802,9 +802,9 @@ pub enum VersionMoveOutcome<N> {
 /// The outcome of `limits().set_max_open`.
 #[derive(Debug, Clone)]
 #[must_use = "set_max_open answers MaxOpenChanged, NotApplied or MaybeApplied"]
-pub enum SetMaxOpenOutcome {
+pub enum LimitSetMaxOpenOutcome {
     MaxOpenChanged(MaxOpenChanged),
-    NotApplied(LimitCommandReason),
+    NotApplied(LimitSetMaxOpenReason),
     MaybeApplied(MaybeApplied),
 }
 
@@ -897,7 +897,7 @@ failure_display!(WaitError<E, N> where E: HorsiesError + fmt::Debug, N: Reason);
 /// `max_wait` (`state`: the run's state then).
 #[derive(Debug, Clone)]
 #[must_use = "a state wait answers Seen or NoChangeYet"]
-pub enum StateWaitAnswer<V> {
+pub enum ChangeWaitAnswer<V> {
     Seen(Seen<V>),
     NoChangeYet { state: WorkflowRunStateCode },
 }
@@ -974,7 +974,7 @@ pub enum ReplyWaitAnswer<R> {
 /// The answer of a published-value read: the latest value, or none yet. "Not published yet" is a fact, not a failure.
 #[derive(Debug, Clone)]
 #[must_use = "a published read answers Published or NotPublishedYet"]
-pub enum PublishedAnswer<V> {
+pub enum PublishedReadAnswer<V> {
     Published(V),
     NotPublishedYet,
 }
@@ -1031,7 +1031,7 @@ pub enum RunForKeyAnswer<R> {
 /// subject has not ended.
 #[derive(Debug, Clone)]
 #[must_use = "an end hooks read answers Found or SubjectNotEnded"]
-pub enum EndHooksAnswer {
+pub enum EndHooksReadAnswer {
     Found(Vec<RunId>),
     SubjectNotEnded,
 }
@@ -1078,7 +1078,7 @@ pub struct MaybeFired {
 /// fired, or the fire may have committed.
 #[derive(Debug, Clone)]
 #[must_use = "a fire answers Fired, AlreadyFired, NotFired or MaybeFired"]
-pub enum FireOutcome {
+pub enum ScheduleFireOutcome {
     Fired {
         fire_time: Timestamp,
         run: AnyRunRef,
@@ -1107,7 +1107,7 @@ pub struct MaybeReaderRegistered {
 /// position stays), nothing was registered, or the register may have committed.
 #[derive(Debug, Clone)]
 #[must_use = "a register answers ReaderRegistered, ReaderAlreadyRegistered, ReaderNotRegistered or MaybeReaderRegistered"]
-pub enum RegisterOutcome {
+pub enum FeedRegisterOutcome {
     ReaderRegistered { position: crate::runs::FeedPosition },
     ReaderAlreadyRegistered { position: crate::runs::FeedPosition },
     ReaderNotRegistered(FeedRegisterReason),
@@ -1125,7 +1125,7 @@ pub struct MaybeReaderRemoved {
 /// remove may have committed.
 #[derive(Debug, Clone)]
 #[must_use = "an unregister answers ReaderRemoved, ReaderAlreadyAbsent, ReaderNotRemoved or MaybeReaderRemoved"]
-pub enum UnregisterOutcome {
+pub enum FeedUnregisterOutcome {
     ReaderRemoved,
     ReaderAlreadyAbsent,
     ReaderNotRemoved(FeedUnregisterReason),

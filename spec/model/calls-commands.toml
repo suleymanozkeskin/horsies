@@ -437,4 +437,4 @@ outcomes = [
   "VersionMoveRecorded",
   { name = "NotApplied", reasons = ["CommandNotAllowedInState", "VersionMoveChangesRunLimit", "VersionMoveDropsBufferedSignal", "CommandOnOwnRun", "RunAlreadyEnded", "@READ", "InvalidCall"] },
 ]
-codes = ["recorded_move_version"]
+codes = ["recorded_version_move"]

@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use horsies::{
     AttemptStop, ChangeOf, Definitions, DurableFunction, DurableFunctionSpec, Execution, FirstOf1,
-    KeyedSendOutcome, KeyedSent, NoError, Once, PublishedAnswer, PublishedValue, Queue,
+    KeyedSendOutcome, KeyedSent, NoError, Once, PublishedReadAnswer, PublishedValue, Queue,
     ReplyAnswer, RunEndAnswer, RunStop, RunningSteps, Signal, SignaledOrStarted, Task, TaskSpec,
     TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, WorkflowContext, WorkflowRunId,
 };
@@ -137,8 +137,8 @@ impl DurableFunction for Reader {
             .await
             .expect("recorded published read")
         {
-            PublishedAnswer::Published(value) => format!("published:{value}"),
-            PublishedAnswer::NotPublishedYet => "not published".to_owned(),
+            PublishedReadAnswer::Published(value) => format!("published:{value}"),
+            PublishedReadAnswer::NotPublishedYet => "not published".to_owned(),
         };
         let end = ctx.wait_first((ChangeOf::end(&target),), DAY).await;
         let end = match end {

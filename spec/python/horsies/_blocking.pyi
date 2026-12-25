@@ -25,33 +25,33 @@ from ._definitions import (
 )
 from ._outcomes import (
     AttemptPublishedReadOutcome, AttemptsReadOutcome, BatchSendOutcome, BatchStartOutcome, ChangeWaitOutcome,
-    ChildOutcome, DatabaseTimeOutcome, DedupSignalOutcome, DrainWorkerOutcome, DurableWaitOutcome, Eighth,
-    EndHooksReadOutcome, Err, FeedPositionOutcome, FeedReadOutcome, FeedRegisterOutcome, FeedUnregisterOutcome,
-    Fifth, First, Fourth, GraphChildOutcome, GraphStepsReadOutcome, GraphWaitOutcome, HealthOutcome, HeldRerun,
-    HeldRerunKeyed, HeldSend, HeldSendBatch, HeldSendBatchKeyed, HeldSendKeyed, HeldSignal, HeldSignalOrStart,
-    HeldStart, HeldStartBatch, HeldStartBatchKeyed, HeldStartKeyed, HistoryReadOutcome, InputReadOutcome,
-    KeyedBatchSendOutcome, KeyedBatchStartOutcome, KeyedSendOutcome, KeyedStartOutcome, KeyedTaskRerunOutcome,
-    KeyedWorkflowRerunOutcome, LimitRunsOutcome, LimitStateOutcome, ListRunsOutcome, LiveCheckOutcome,
-    MaybeBatchSent, MaybeBatchStarted, MaybeRerun, MaybeSent, MaybeSignaled, MaybeStarted, MoveToVersionOutcome,
-    NoStopRequest, NoWaitBatchSendOutcome, NoWaitBatchStartOutcome, NoWaitDedupSignalOutcome,
-    NoWaitKeyedBatchSendOutcome, NoWaitKeyedBatchStartOutcome, NoWaitKeyedSendOutcome, NoWaitKeyedStartOutcome,
-    NoWaitMoveToVersionOutcome, NoWaitRepeatBatchSendOutcome, NoWaitRepeatBatchStartOutcome,
-    NoWaitRepeatSendOutcome, NoWaitRepeatSignalOutcome, NoWaitRepeatStartOutcome, NoWaitRequestEndOutcome,
-    NoWaitSendOutcome, NoWaitSignalOrStartOutcome, NoWaitSignalOutcome, NoWaitStartOutcome,
-    NoWaitTaskCancelOutcome, NoWaitUnblockOutcome, NoWaitWorkflowCommandOutcome, NodeEndHooksReadOutcome,
-    NodeReadOutcome, Ok, OutboxInstallOutcome, OutputWaitOutcome, PublishedReadOutcome, PublishedWaitOutcome,
-    QueueCommandOutcome, QueueStateOutcome, RecordedKeyedSendOutcome, RecordedKeyedStartOutcome,
-    RecordedMoveToVersionOutcome, RecordedPublishedOutcome, RecordedRequestEndOutcome, RecordedSendOutcome,
-    RecordedSignalOrStartOutcome, RecordedSignalOutcome, RecordedStartOutcome, RecordedStateOutcome,
-    RecordedTaskCancelOutcome, RecordedUnblockOutcome, RecordedWorkflowCommandOutcome, RegisteredWorkflowOutcome,
-    RepeatBatchSendOutcome, RepeatBatchStartOutcome, RepeatSendOutcome, RepeatSignalOutcome, RepeatStartOutcome,
-    RepeatTaskRerunOutcome, RepeatWorkflowRerunOutcome, ReplayTestOutcome, ReplyWaitOutcome, RequestEndOutcome,
-    RunForKeyOutcome, ScheduleChangeOutcome, ScheduleCreateOutcome, ScheduleFireOutcome, ScheduleFiresOutcome,
-    SchedulePauseOutcome, ScheduleRemoveOutcome, ScheduleStateOutcome, Second, SendOutcome, SetMaxOpenOutcome,
-    Seventh, SignalOrStartOutcome, SignalOutcome, Sixth, StartOutcome, StateReadOutcome, StepEndHooksReadOutcome,
-    StepOutcome, StepReadOutcome, StepsReadOutcome, StopRequested, TaskCancelOutcome, TaskRerunOutcome,
-    TaskWaitOutcome, Third, TokenChangeWaitOutcome, TokenPublishedWaitOutcome, UnblockOutcome,
-    WorkflowCommandOutcome, WorkflowRerunOutcome, WorkflowRunOfIdOutcome,
+    ChildOutcome, DatabaseTimeOutcome, DedupSignalOutcome, DurableStepEndHooksReadOutcome, DurableStepReadOutcome,
+    DurableStepsReadOutcome, DurableWaitOutcome, Eighth, EndHooksReadOutcome, Err, FeedPositionOutcome,
+    FeedReadOutcome, FeedRegisterOutcome, FeedUnregisterOutcome, Fifth, First, Fourth, GraphChildOutcome,
+    GraphStepEndHooksReadOutcome, GraphStepReadOutcome, GraphStepsReadOutcome, GraphWaitOutcome, HealthOutcome,
+    HeldRerun, HeldRerunKeyed, HeldSend, HeldSendBatch, HeldSendBatchKeyed, HeldSendKeyed, HeldSignal,
+    HeldSignalOrStart, HeldStart, HeldStartBatch, HeldStartBatchKeyed, HeldStartKeyed, HistoryReadOutcome,
+    InputReadOutcome, KeyedBatchSendOutcome, KeyedBatchStartOutcome, KeyedSendOutcome, KeyedStartOutcome,
+    KeyedTaskRerunOutcome, KeyedWorkflowRerunOutcome, LimitReadOutcome, LimitRunsReadOutcome,
+    LimitSetMaxOpenOutcome, ListRunsOutcome, LiveCheckOutcome, MaybeBatchSent, MaybeBatchStarted, MaybeRerun,
+    MaybeSent, MaybeSignaled, MaybeStarted, NoStopRequest, NoWaitBatchSendOutcome, NoWaitBatchStartOutcome,
+    NoWaitDedupSignalOutcome, NoWaitKeyedBatchSendOutcome, NoWaitKeyedBatchStartOutcome, NoWaitKeyedSendOutcome,
+    NoWaitKeyedStartOutcome, NoWaitRepeatBatchSendOutcome, NoWaitRepeatBatchStartOutcome, NoWaitRepeatSendOutcome,
+    NoWaitRepeatSignalOutcome, NoWaitRepeatStartOutcome, NoWaitRequestEndOutcome, NoWaitSendOutcome,
+    NoWaitSignalOrStartOutcome, NoWaitSignalOutcome, NoWaitStartOutcome, NoWaitTaskCancelOutcome,
+    NoWaitUnblockOutcome, NoWaitVersionMoveOutcome, NoWaitWorkflowCommandOutcome, Ok, OutboxInstallOutcome,
+    OutputWaitOutcome, PublishedReadOutcome, PublishedWaitOutcome, QueueCommandOutcome, QueueReadOutcome,
+    RecordedKeyedSendOutcome, RecordedKeyedStartOutcome, RecordedPublishedReadOutcome, RecordedRequestEndOutcome,
+    RecordedSendOutcome, RecordedSignalOrStartOutcome, RecordedSignalOutcome, RecordedStartOutcome,
+    RecordedStateReadOutcome, RecordedTaskCancelOutcome, RecordedUnblockOutcome, RecordedVersionMoveOutcome,
+    RecordedWorkflowCommandOutcome, RegisteredWorkflowOutcome, RepeatBatchSendOutcome, RepeatBatchStartOutcome,
+    RepeatSendOutcome, RepeatSignalOutcome, RepeatStartOutcome, RepeatTaskRerunOutcome, RepeatWorkflowRerunOutcome,
+    ReplayTestOutcome, ReplyWaitOutcome, RequestEndOutcome, RunForKeyOutcome, ScheduleChangeOutcome,
+    ScheduleCreateOutcome, ScheduleFireOutcome, ScheduleFiresReadOutcome, SchedulePauseOutcome,
+    ScheduleReadOutcome, ScheduleRemoveOutcome, Second, SendOutcome, Seventh, SignalOrStartOutcome, SignalOutcome,
+    Sixth, StartOutcome, StateReadOutcome, StepOutcome, StopRequested, TaskCancelOutcome, TaskRerunOutcome,
+    TaskWaitOutcome, Third, TokenChangeWaitOutcome, TokenPublishedWaitOutcome, UnblockOutcome, VersionMoveOutcome,
+    WorkerDrainOutcome, WorkflowCommandOutcome, WorkflowRerunOutcome, WorkflowRunReadOutcome,
 )
 from ._reasons import (
     DeployError, InvalidCall, LostReplyOnlyAsRepeat, NewSegmentWithOpenSteps, TransientError,
@@ -384,30 +384,30 @@ class Schedules:
         fire times follow the pattern."""
     def fire(self, name: str, *, fire_time: datetime, reason: str) -> ScheduleFireOutcome:
         """Fires one fire time by hand; a fire time that fired already gives `AlreadyFired`."""
-    def state(self, name: str) -> ScheduleStateOutcome: ...
+    def state(self, name: str) -> ScheduleReadOutcome: ...
     def fires(
         self, name: str, *, page_size: int, after: PageCursor | None = None, from_at: datetime | None = None,
         to_at: datetime | None = None,
-    ) -> ScheduleFiresOutcome:
+    ) -> ScheduleFiresReadOutcome:
         """The fire history (`page_size` 1 to 1,000; an optional UTC window `[from_at, to_at]`)."""
 
 @final
 class Queues:
-    def state(self, name: str) -> QueueStateOutcome: ...
+    def state(self, name: str) -> QueueReadOutcome: ...
     def pause(self, name: str, *, reason: str) -> QueueCommandOutcome:
         """Stops new claims from the queue; running attempts go on."""
     def resume(self, name: str, *, reason: str) -> QueueCommandOutcome: ...
 
 @final
 class Limits:
-    def set_max_open(self, name: str, *, max_open: int, reason: str) -> SetMaxOpenOutcome:
+    def set_max_open(self, name: str, *, max_open: int, reason: str) -> LimitSetMaxOpenOutcome:
         """Sets the live bound of a run limit (1 to 10,000; `initial_max_open` only seeds it)."""
-    def state(self, name: str) -> LimitStateOutcome: ...
+    def state(self, name: str) -> LimitReadOutcome: ...
     def list_runs(
         self, name: str, *, role: Literal[LimitPlace.HOLDS_PLACE, LimitPlace.WAITS_FOR_PLACE] | None = None,
         key: str | int | TaskRunId | WorkflowRunId | CreatedByNoRun | None = None, page_size: int,
         after: PageCursor | None = None,
-    ) -> LimitRunsOutcome:
+    ) -> LimitRunsReadOutcome:
         """The runs under a limit (`role` none: both). `key`: a text or an int is the value of the key field of a
         `per_key` limit; a creating run id or `CreatedByNoRun.NO_RUN` selects runs of a `per_creating_run` limit."""
 
@@ -430,7 +430,7 @@ class Ops:
     def list_runs(self, filter: RunFilter, *, page_size: int, after: PageCursor | None = None) -> ListRunsOutcome:
         """Runs that match `filter` (`page_size` 1 to 1,000)."""
     def health(self) -> HealthOutcome: ...
-    def drain_worker(self, worker: WorkerId, *, reason: str) -> DrainWorkerOutcome:
+    def drain_worker(self, worker: WorkerId, *, reason: str) -> WorkerDrainOutcome:
         """Asks `worker` to drain: no new claims, running work finishes."""
     def registered_workflow(self, name: str, *, version: int | None = None) -> RegisteredWorkflowOutcome: ...
     def database_time(self) -> DatabaseTimeOutcome: ...
@@ -576,7 +576,7 @@ class NoWaitApp:
     def state(self, run: AnyWorkflowRunRef) -> StateReadOutcome[WorkflowRunFacts]: ...
     def published[V](self, run: AnyRunRef, published: PublishedValue[V]) -> PublishedReadOutcome[V]:
         """The latest value published under this name."""
-    def workflow_run(self, id: WorkflowRunId) -> WorkflowRunOfIdOutcome:
+    def workflow_run(self, id: WorkflowRunId) -> WorkflowRunReadOutcome:
         """The ref of a workflow run from its id alone (a log line, an event), of the form that the run has: a
         `DurableRunRef` or a `GraphRunRef`, values left encoded. `match` it to make a call of one form."""
         # A workflow run has two ref types, one per form, so a read by id finds the form.
@@ -605,7 +605,7 @@ class NoWaitApp:
     ) -> NoWaitRequestEndOutcome: ...
     def move_to_version(
         self, run: AnyDurableRunRef, *, version: int, reason: str
-    ) -> NoWaitMoveToVersionOutcome: ...
+    ) -> NoWaitVersionMoveOutcome: ...
 
 @final
 class Horsies(NoWaitApp):
@@ -878,7 +878,7 @@ class Horsies(NoWaitApp):
     @overload
     def steps(
         self, run: AnyDurableRunRef, *, page_size: int, after: PageCursor | None = None
-    ) -> StepsReadOutcome: ...
+    ) -> DurableStepsReadOutcome: ...
     @overload
     def steps(
         self, run: GraphRunRef[object, object], *, page_size: int, after: PageCursor | None = None
@@ -886,42 +886,42 @@ class Horsies(NoWaitApp):
     @overload
     def step[In, T, E](
         self, run: AnyDurableRunRef, step: int, definition: Task[In, T, E] | DatabaseStepTask[In, T, E]
-    ) -> StepReadOutcome[StepState[T, E]]:
+    ) -> DurableStepReadOutcome[StepState[T, E]]:
         """One step of a durable-function run by its 1-based number (at most 2,147,483,647)."""
     @overload
     def step[In, T, E](
         self, run: AnyDurableRunRef, step: int, definition: DurableFunction[In, T, E]
-    ) -> StepReadOutcome[StepState[T, E, DurableFunctionStepReadEnd]]: ...
+    ) -> DurableStepReadOutcome[StepState[T, E, DurableFunctionStepReadEnd]]: ...
     @overload
     def step[In, T](
         self, run: AnyDurableRunRef, step: int, definition: Graph[In, T]
-    ) -> StepReadOutcome[StepState[T, Never, GraphStepReadEnd]]: ...
+    ) -> DurableStepReadOutcome[StepState[T, Never, GraphStepReadEnd]]: ...
     @overload
     def step[In, T, E](
         self, run: GraphRunRef[object, object], step: str, definition: Task[In, T, E]
-    ) -> NodeReadOutcome[StepState[T, E]]:
+    ) -> GraphStepReadOutcome[StepState[T, E]]:
         """One node of a graph run by its node id."""
     @overload
     def step[In, T, E](
         self, run: GraphRunRef[object, object], step: str, definition: DurableFunction[In, T, E]
-    ) -> NodeReadOutcome[StepState[T, E, DurableFunctionStepReadEnd]]: ...
+    ) -> GraphStepReadOutcome[StepState[T, E, DurableFunctionStepReadEnd]]: ...
     @overload
     def step[In, T](
         self, run: GraphRunRef[object, object], step: str, definition: Graph[In, T]
-    ) -> NodeReadOutcome[StepState[T, Never, GraphStepReadEnd]]: ...
+    ) -> GraphStepReadOutcome[StepState[T, Never, GraphStepReadEnd]]: ...
     @overload
     def step[S: Signal[Never]](
         self, run: GraphRunRef[object, object], step: str, definition: type[S]
-    ) -> NodeReadOutcome[StepState[S, Never, SignalWaitStepReadEnd]]:
+    ) -> GraphStepReadOutcome[StepState[S, Never, SignalWaitStepReadEnd]]:
         """One signal wait node of a graph run, by the signal that it waits for: `Completed` holds the payload."""
     @overload
     def end_hooks(self, run: AnyWorkflowRunRef, *, step: None = None) -> EndHooksReadOutcome:
         """The runs that the end hooks of `run` started."""
     @overload
-    def end_hooks(self, run: AnyDurableRunRef, *, step: int) -> StepEndHooksReadOutcome:
+    def end_hooks(self, run: AnyDurableRunRef, *, step: int) -> DurableStepEndHooksReadOutcome:
         """The runs that the end hooks of one step started."""
     @overload
-    def end_hooks(self, run: GraphRunRef[object, object], *, step: str) -> NodeEndHooksReadOutcome:
+    def end_hooks(self, run: GraphRunRef[object, object], *, step: str) -> GraphStepEndHooksReadOutcome:
         """The runs that the end hooks of one node started."""
     def history(
         self, run: AnyWorkflowRunRef, *, page_size: int, after: PageCursor | None = None
@@ -960,7 +960,7 @@ class Horsies(NoWaitApp):
         error: a graceful stop of a graph is `cancel(..., running_steps=LET_RUNNING_STEPS_FINISH)` with an end hook."""
     def move_to_version(
         self, run: AnyDurableRunRef, *, version: int, reason: str
-    ) -> MoveToVersionOutcome:
+    ) -> VersionMoveOutcome:
         """The next wake-up of the run replays on `version`. A graph run is a type error."""
     def serve(self) -> Ok[WorkerStopped] | Err[InvalidCall[ServeInvalid] | DeployError[ServeDeploy] | TransientError[ServeTransient]]:
         """Registers the definitions and runs the worker (and the scheduler) until a stop signal or a drain. With no
@@ -1143,10 +1143,10 @@ class WorkflowContext:
         match_key: str | None = None, dedup_key: str | None = None,
     ) -> RecordedSignalOrStartOutcome[DurableRunRef[In, T, E], SignalAwaitingReply[R]]: ...
     @overload
-    def state(self, run: AnyTaskRunRef) -> RecordedStateOutcome[TaskRunFacts]: ...
+    def state(self, run: AnyTaskRunRef) -> RecordedStateReadOutcome[TaskRunFacts]: ...
     @overload
-    def state(self, run: AnyWorkflowRunRef) -> RecordedStateOutcome[WorkflowRunFacts]: ...
-    def published[V](self, run: AnyRunRef, published: PublishedValue[V]) -> RecordedPublishedOutcome[V]: ...
+    def state(self, run: AnyWorkflowRunRef) -> RecordedStateReadOutcome[WorkflowRunFacts]: ...
+    def published[V](self, run: AnyRunRef, published: PublishedValue[V]) -> RecordedPublishedReadOutcome[V]: ...
     def publish[V](self, published: PublishedValue[V], value: V) -> None:
         """No outcome: horsies records a failure, and the run goes on. A value over the protocol maximum is a defect;
         over the registered limit it quarantines the run."""
@@ -1337,4 +1337,4 @@ class WorkflowContext:
     ) -> RecordedRequestEndOutcome: ...
     def move_to_version(
         self, run: AnyDurableRunRef, *, version: int, reason: str
-    ) -> RecordedMoveToVersionOutcome: ...
+    ) -> RecordedVersionMoveOutcome: ...

@@ -23,10 +23,10 @@ from ._codes import (
     OpsRegisteredWorkflowInvalid, OpsRegisteredWorkflowTransient, OutboxInstallDeploy, OutboxInstallInvalid,
     OutboxInstallTransient, ParseHeldCallInvalid, ParseInvalid, QueueCommandDeploy, QueueCommandInvalid,
     QueueCommandTransient, QueueReadDeploy, QueueReadInvalid, QueueReadTransient, ReadByIdDeploy,
-    ReadByIdTransient, ReadEndHooksDeploy, ReadEndHooksInvalid, ReadEndHooksTransient, ReadPagesDeploy,
-    ReadPagesInvalid, ReadPagesTransient, ReadPublishedDeploy, ReadPublishedInvalid, ReadPublishedTransient,
-    ReadStateDeploy, ReadStateInvalid, ReadStateTransient, ReadStepDeploy, ReadStepInvalid, ReadStepTransient,
-    ReadValueDeploy, ReadValueInvalid, ReadValueTransient, RecordedCommandInvalid, RecordedMoveVersionInvalid,
+    ReadByIdTransient, EndHooksReadDeploy, EndHooksReadInvalid, EndHooksReadTransient, ReadPagesDeploy,
+    ReadPagesInvalid, ReadPagesTransient, PublishedReadDeploy, PublishedReadInvalid, PublishedReadTransient,
+    StateReadDeploy, StateReadInvalid, StateReadTransient, ReadStepDeploy, ReadStepInvalid, ReadStepTransient,
+    ReadValueDeploy, ReadValueInvalid, ReadValueTransient, RecordedCommandInvalid, RecordedVersionMoveInvalid,
     RecordedPublishedInvalid, RecordedReadInvalid, RecordedRequestEndInvalid, RecordedSendInvalid,
     RecordedKeyedSendInvalid, RecordedSignalInvalid, RecordedSignalOrStartInvalid, RepeatTaskRerunDeploy,
     RepeatWorkflowRerunDeploy, RepeatBatchSendDeploy, RepeatBatchSendInvalid, RepeatSendDeploy, RepeatSendInvalid,
@@ -45,11 +45,11 @@ from ._codes import (
     SignalTransient, BatchStartDeploy, BatchStartInvalid, KeyedBatchStartDeploy, KeyedBatchStartInvalid,
     KeyedBatchStartTransient, BatchStartTransient, StartDeploy, StartInvalid, KeyedStartDeploy, KeyedStartInvalid,
     KeyedStartTransient, StartTransient, StepEndCancel, StepEndDeadline, StepEndFailure, TaskRunEndCancel,
-    TaskRunEndDeadline, TaskRunEndFailure, WaitChangeAfterDeploy, WaitChangeAfterInvalid, WaitChangeAfterTransient,
-    WaitChangeDeploy, WaitChangeInvalid, WaitChangeTransient, OutputWaitDeploy, OutputWaitInvalid,
-    OutputWaitTransient, WaitPublishedAfterDeploy, WaitPublishedAfterInvalid, WaitPublishedAfterTransient,
+    TaskRunEndDeadline, TaskRunEndFailure, TokenChangeWaitDeploy, TokenChangeWaitInvalid, TokenChangeWaitTransient,
+    ChangeWaitDeploy, ChangeWaitInvalid, ChangeWaitTransient, OutputWaitDeploy, OutputWaitInvalid,
+    OutputWaitTransient, TokenPublishedWaitDeploy, TokenPublishedWaitInvalid, TokenPublishedWaitTransient,
     PublishedWaitDeploy, PublishedWaitInvalid, PublishedWaitTransient, ReplyWaitDeploy, ReplyWaitInvalid,
-    ReplyWaitTransient, WaitRunDeploy, WaitRunInvalid, WaitRunTransient, WorkflowRunEndCancel,
+    ReplyWaitTransient, RunWaitDeploy, RunWaitInvalid, RunWaitTransient, WorkflowRunEndCancel,
     WorkflowRunEndDeadline, WorkflowRunEndFailure,
 )
 from ._context import EndRunCancelled, NewSegment
@@ -1173,10 +1173,10 @@ type RunForKeyOutcome[R] = (
 
 # Reads
 type StateReadOutcome[S] = (
-    Found[S] | _ReadTarget | NotRead[InvalidCall[ReadStateInvalid]] | NotRead[DeployError[ReadStateDeploy]]
-    | NotRead[TransientError[ReadStateTransient]]
+    Found[S] | _ReadTarget | NotRead[InvalidCall[StateReadInvalid]] | NotRead[DeployError[StateReadDeploy]]
+    | NotRead[TransientError[StateReadTransient]]
 )
-type WorkflowRunOfIdOutcome = (
+type WorkflowRunReadOutcome = (
     Found[EncodedWorkflowRunRef] | NotRead[RunNotFound] | NotRead[RunDroppedByRetention]
     | NotRead[RunNotFoundMayStillCommit] | NotRead[DeployError[ReadByIdDeploy]] | NotRead[TransientError[ReadByIdTransient]]
 )
@@ -1186,39 +1186,39 @@ type InputReadOutcome[V] = (
     | NotRead[DeployError[ReadValueDeploy]] | NotRead[TransientError[ReadValueTransient]]
 )
 type PublishedReadOutcome[V] = (
-    Published[V] | NotPublishedYet | _ReadTarget | NotRead[ValueErased] | NotRead[InvalidCall[ReadPublishedInvalid]]
-    | NotRead[DeployError[ReadPublishedDeploy]] | NotRead[TransientError[ReadPublishedTransient]]
+    Published[V] | NotPublishedYet | _ReadTarget | NotRead[ValueErased] | NotRead[InvalidCall[PublishedReadInvalid]]
+    | NotRead[DeployError[PublishedReadDeploy]] | NotRead[TransientError[PublishedReadTransient]]
 )
-type StepsReadOutcome = (
+type DurableStepsReadOutcome = (
     Found[Page[StepFacts]] | _ReadTarget | NotRead[InvalidCall[ReadPagesInvalid]] | NotRead[DeployError[ReadPagesDeploy]]
     | NotRead[TransientError[ReadPagesTransient]]
 )
-type GraphStepsReadOutcome = StepsReadOutcome | NotRead[GraphNotBuiltYet]
-type StepReadOutcome[S] = (
+type GraphStepsReadOutcome = DurableStepsReadOutcome | NotRead[GraphNotBuiltYet]
+type DurableStepReadOutcome[S] = (
     Found[S] | NotRead[StepNotRecordedYet] | _ReadTarget | NotRead[ValueErased] | NotRead[InvalidCall[ReadStepInvalid]]
     | NotRead[DeployError[ReadStepDeploy]] | NotRead[TransientError[ReadStepTransient]]
 )
-type NodeReadOutcome[S] = (
+type GraphStepReadOutcome[S] = (
     Found[S] | NotRead[StepNotInGraph] | NotRead[GraphNotBuiltYet] | _ReadTarget | NotRead[ValueErased]
     | NotRead[InvalidCall[ReadStepInvalid]] | NotRead[DeployError[ReadStepDeploy]] | NotRead[TransientError[ReadStepTransient]]
 )
 type AttemptsReadOutcome = (
-    Found[tuple[AttemptFacts, ...]] | _ReadTarget | NotRead[InvalidCall[ReadStateInvalid]]
-    | NotRead[DeployError[ReadStateDeploy]] | NotRead[TransientError[ReadStateTransient]]
+    Found[tuple[AttemptFacts, ...]] | _ReadTarget | NotRead[InvalidCall[StateReadInvalid]]
+    | NotRead[DeployError[StateReadDeploy]] | NotRead[TransientError[StateReadTransient]]
 )
 type EndHooksReadOutcome = (
-    Found[EndHooksStarted] | SubjectNotEnded | _ReadTarget | NotRead[InvalidCall[ReadStateInvalid]]
-    | NotRead[DeployError[ReadStateDeploy]] | NotRead[TransientError[ReadStateTransient]]
+    Found[EndHooksStarted] | SubjectNotEnded | _ReadTarget | NotRead[InvalidCall[StateReadInvalid]]
+    | NotRead[DeployError[StateReadDeploy]] | NotRead[TransientError[StateReadTransient]]
 )
-type StepEndHooksReadOutcome = (
+type DurableStepEndHooksReadOutcome = (
     Found[EndHooksStarted] | SubjectNotEnded | NotRead[StepNotRecordedYet] | _ReadTarget
-    | NotRead[InvalidCall[ReadEndHooksInvalid]] | NotRead[DeployError[ReadEndHooksDeploy]]
-    | NotRead[TransientError[ReadEndHooksTransient]]
+    | NotRead[InvalidCall[EndHooksReadInvalid]] | NotRead[DeployError[EndHooksReadDeploy]]
+    | NotRead[TransientError[EndHooksReadTransient]]
 )
-type NodeEndHooksReadOutcome = (
+type GraphStepEndHooksReadOutcome = (
     Found[EndHooksStarted] | SubjectNotEnded | NotRead[StepNotInGraph] | NotRead[GraphNotBuiltYet] | _ReadTarget
-    | NotRead[InvalidCall[ReadEndHooksInvalid]] | NotRead[DeployError[ReadEndHooksDeploy]]
-    | NotRead[TransientError[ReadEndHooksTransient]]
+    | NotRead[InvalidCall[EndHooksReadInvalid]] | NotRead[DeployError[EndHooksReadDeploy]]
+    | NotRead[TransientError[EndHooksReadTransient]]
 )
 type HistoryReadOutcome = (
     Found[Page[tuple[datetime, WorkflowRunEvent]]] | _ReadTarget | NotRead[InvalidCall[ReadPagesInvalid]]
@@ -1231,8 +1231,8 @@ type ListRunsOutcome = (
 
 # Waits
 type _WaitFailure = (
-    _ReadTarget | NotRead[ValueErased] | NotRead[InvalidCall[WaitRunInvalid]] | NotRead[DeployError[WaitRunDeploy]]
-    | NotRead[TransientError[WaitRunTransient]]
+    _ReadTarget | NotRead[ValueErased] | NotRead[InvalidCall[RunWaitInvalid]] | NotRead[DeployError[RunWaitDeploy]]
+    | NotRead[TransientError[RunWaitTransient]]
 )
 type TaskWaitOutcome[T, E] = (
     Completed[T] | E | NotCompleted[BuiltInFailure[TaskRunEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[TaskRunEndCancel]]
@@ -1249,13 +1249,13 @@ type GraphWaitOutcome[T] = (
     | StillOpen[WorkflowRunStateCode] | _WaitFailure
 )
 type ChangeWaitOutcome = (
-    Seen[WorkflowRunFacts] | NoChangeYet[WorkflowRunStateCode] | _ReadTarget | NotRead[InvalidCall[WaitChangeInvalid]]
-    | NotRead[DeployError[WaitChangeDeploy]] | NotRead[TransientError[WaitChangeTransient]]
+    Seen[WorkflowRunFacts] | NoChangeYet[WorkflowRunStateCode] | _ReadTarget | NotRead[InvalidCall[ChangeWaitInvalid]]
+    | NotRead[DeployError[ChangeWaitDeploy]] | NotRead[TransientError[ChangeWaitTransient]]
 )
 type TokenChangeWaitOutcome = (
     Seen[WorkflowRunFacts] | NoChangeYet[WorkflowRunStateCode] | _ReadTarget | NotRead[TokenOfAnotherRun]
-    | NotRead[InvalidCall[WaitChangeAfterInvalid]] | NotRead[DeployError[WaitChangeAfterDeploy]]
-    | NotRead[TransientError[WaitChangeAfterTransient]]
+    | NotRead[InvalidCall[TokenChangeWaitInvalid]] | NotRead[DeployError[TokenChangeWaitDeploy]]
+    | NotRead[TransientError[TokenChangeWaitTransient]]
 )
 type ReplyWaitOutcome[V] = (
     Replied[V] | ReplyNotComing | StillOpen[WorkflowRunStateCode] | NotRead[RunDroppedByRetention] | NotRead[ValueErased]
@@ -1268,8 +1268,8 @@ type PublishedWaitOutcome[V, S] = (
 )
 type TokenPublishedWaitOutcome[V, S] = (
     Seen[V] | NoMoreValues | NoNewValueYet[S] | _ReadTarget | NotRead[TokenOfAnotherRun] | NotRead[ValueErased]
-    | NotRead[InvalidCall[WaitPublishedAfterInvalid]] | NotRead[DeployError[WaitPublishedAfterDeploy]]
-    | NotRead[TransientError[WaitPublishedAfterTransient]]
+    | NotRead[InvalidCall[TokenPublishedWaitInvalid]] | NotRead[DeployError[TokenPublishedWaitDeploy]]
+    | NotRead[TransientError[TokenPublishedWaitTransient]]
 )
 type OutputWaitOutcome = (
     OutputRead | OutputDone | NoOutputYet | _ReadTarget | NotRead[ValueErased] | NotRead[InvalidCall[OutputWaitInvalid]]
@@ -1299,7 +1299,7 @@ type RequestEndOutcome = (
     | _CommandTarget | NotApplied[InvalidCall[CommandRequestEndInvalid]] | NotApplied[DeployError[CommandRequestEndDeploy]]
     | NotApplied[TransientError[CommandRequestEndTransient]] | MaybeApplied
 )
-type MoveToVersionOutcome = (
+type VersionMoveOutcome = (
     VersionMoveRecorded | NotApplied[CommandNotAllowedInState]
     | NotApplied[VersionMoveChangesRunLimit] | NotApplied[VersionMoveDropsBufferedSignal] | _CommandTarget
     | NotApplied[InvalidCall[CommandMoveVersionInvalid]] | NotApplied[DeployError[CommandMoveVersionDeploy]]
@@ -1310,7 +1310,7 @@ type NoWaitTaskCancelOutcome = TaskCancelOutcome | NotApplied[CommandOnOwnRun] |
 type NoWaitWorkflowCommandOutcome = WorkflowCommandOutcome | NotApplied[CommandOnOwnRun] | NotApplied[AttemptLostClaim]
 type NoWaitUnblockOutcome = UnblockOutcome | NotApplied[CommandOnOwnRun] | NotApplied[AttemptLostClaim]
 type NoWaitRequestEndOutcome = RequestEndOutcome | NotApplied[CommandOnOwnRun] | NotApplied[AttemptLostClaim]
-type NoWaitMoveToVersionOutcome = MoveToVersionOutcome | NotApplied[CommandOnOwnRun] | NotApplied[AttemptLostClaim]
+type NoWaitVersionMoveOutcome = VersionMoveOutcome | NotApplied[CommandOnOwnRun] | NotApplied[AttemptLostClaim]
 # A durable body's commands are recorded: no transient or deployment fault, no Maybe.
 type RecordedTaskCancelOutcome = (
     Applied | AlreadyInTargetState | NotApplied[CancelRefusedTaskRunning] | NotApplied[TaskRunIsStepOfWorkflowRun]
@@ -1329,10 +1329,10 @@ type RecordedRequestEndOutcome = (
     EndRequestRecorded | EarlierEndRequestKept | NotApplied[CommandNotAllowedInState] | NotApplied[CommandOnOwnRun]
     | _CommandTarget | NotApplied[InvalidCall[RecordedRequestEndInvalid]]
 )
-type RecordedMoveToVersionOutcome = (
+type RecordedVersionMoveOutcome = (
     VersionMoveRecorded | NotApplied[CommandNotAllowedInState] | NotApplied[VersionMoveChangesRunLimit]
     | NotApplied[VersionMoveDropsBufferedSignal] | NotApplied[CommandOnOwnRun] | _CommandTarget
-    | NotApplied[InvalidCall[RecordedMoveVersionInvalid]]
+    | NotApplied[InvalidCall[RecordedVersionMoveInvalid]]
 )
 
 # Schedules, queues, limits, the feed, operations
@@ -1361,15 +1361,15 @@ type ScheduleFireOutcome = (
     | NotFired[IdRangeClosed] | NotFired[ScheduleWasRemoved] | NotFired[InvalidCall[ScheduleFireInvalid]]
     | NotFired[DeployError[ScheduleFireDeploy]] | NotFired[TransientError[ScheduleFireTransient]] | MaybeFired
 )
-type ScheduleStateOutcome = (
+type ScheduleReadOutcome = (
     Found[ScheduleState] | NotRead[ScheduleWasRemoved] | NotRead[InvalidCall[ScheduleReadInvalid]]
     | NotRead[DeployError[ScheduleReadDeploy]] | NotRead[TransientError[ScheduleReadTransient]]
 )
-type ScheduleFiresOutcome = (
+type ScheduleFiresReadOutcome = (
     Found[Page[Fire]] | NotRead[ScheduleWasRemoved] | NotRead[InvalidCall[ScheduleFiresInvalid]]
     | NotRead[DeployError[ScheduleFiresDeploy]] | NotRead[TransientError[ScheduleFiresTransient]]
 )
-type QueueStateOutcome = (
+type QueueReadOutcome = (
     Found[QueueState] | NotRead[InvalidCall[QueueReadInvalid]] | NotRead[DeployError[QueueReadDeploy]]
     | NotRead[TransientError[QueueReadTransient]]
 )
@@ -1378,15 +1378,15 @@ type QueueCommandOutcome = (
     | NotApplied[DeployError[QueueCommandDeploy]] | NotApplied[TransientError[QueueCommandTransient]] | MaybeApplied
 )
 """`queues.pause` and `queues.resume`."""
-type SetMaxOpenOutcome = (
+type LimitSetMaxOpenOutcome = (
     MaxOpenChanged | NotApplied[InvalidCall[LimitCommandInvalid]]
     | NotApplied[DeployError[LimitCommandDeploy]] | NotApplied[TransientError[LimitCommandTransient]] | MaybeApplied
 )
-type LimitStateOutcome = (
+type LimitReadOutcome = (
     Found[RunLimitState] | NotRead[InvalidCall[LimitReadInvalid]] | NotRead[DeployError[LimitReadDeploy]]
     | NotRead[TransientError[LimitReadTransient]]
 )
-type LimitRunsOutcome = (
+type LimitRunsReadOutcome = (
     Found[RunPage] | NotRead[InvalidCall[LimitListInvalid]] | NotRead[DeployError[LimitListDeploy]]
     | NotRead[TransientError[LimitListTransient]]
 )
@@ -1407,7 +1407,7 @@ type _OpsReadFailure = NotRead[DeployError[OpsReadDeploy]] | NotRead[TransientEr
 type FeedPositionOutcome = Found[FeedPosition] | _OpsReadFailure
 type HealthOutcome = Found[HealthReport] | _OpsReadFailure
 type DatabaseTimeOutcome = Found[datetime] | _OpsReadFailure
-type DrainWorkerOutcome = (
+type WorkerDrainOutcome = (
     Applied | AlreadyInTargetState | NotApplied[WorkerNotFound]
     | NotApplied[WorkerAlreadyDeclaredDead] | NotApplied[InvalidCall[OpsDrainInvalid]]
     | NotApplied[DeployError[OpsDrainDeploy]] | NotApplied[TransientError[OpsDrainTransient]] | MaybeApplied
@@ -1431,8 +1431,8 @@ type OutboxInstallOutcome = (
 
 # Task attempts and durable bodies
 type AttemptPublishedReadOutcome[V] = (
-    Published[V] | NotPublishedYet | NotRead[ValueErased] | NotRead[InvalidCall[ReadPublishedInvalid]]
-    | NotRead[DeployError[ReadPublishedDeploy]] | NotRead[TransientError[ReadPublishedTransient]]
+    Published[V] | NotPublishedYet | NotRead[ValueErased] | NotRead[InvalidCall[PublishedReadInvalid]]
+    | NotRead[DeployError[PublishedReadDeploy]] | NotRead[TransientError[PublishedReadTransient]]
 )
 type StepOutcome[T, E] = (
     Completed[T] | E | NotCompleted[BuiltInFailure[StepEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[StepEndCancel]]
@@ -1469,8 +1469,8 @@ type RecordedSignalOrStartOutcome[R, S] = (
     | NotSignaledOrStarted[RunLimitFull] | NotSignaledOrStarted[SignalBufferFull]
     | NotSignaledOrStarted[SignalDedupKeyConflict] | NotSignaledOrStarted[InvalidCall[RecordedSignalOrStartInvalid]]
 )
-type RecordedStateOutcome[S] = Found[S] | _ReadTarget | NotRead[InvalidCall[RecordedReadInvalid]]
-type RecordedPublishedOutcome[V] = (
+type RecordedStateReadOutcome[S] = Found[S] | _ReadTarget | NotRead[InvalidCall[RecordedReadInvalid]]
+type RecordedPublishedReadOutcome[V] = (
     Published[V] | NotPublishedYet | _ReadTarget | NotRead[ValueErased] | NotRead[InvalidCall[RecordedPublishedInvalid]]
 )
 # The answers of ChangeOf members inside ctx.wait_first and ctx.wait_all

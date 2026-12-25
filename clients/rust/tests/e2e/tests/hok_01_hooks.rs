@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use horsies::{
-    BuiltInCode, Client, CommandOutcome, EndHookNotStartedCause, EndHooksAnswer, FeedEvent, Origin,
+    BuiltInCode, Client, CommandOutcome, EndHookNotStartedCause, EndHooksReadAnswer, FeedEvent, Origin,
     Reason, ReasonCode, RunDeadline, RunEndKind, RunId, RunningSteps, SignalOutcome, StepKind,
     TaskRunEndReason, WaitAnswer, WaitError, WorkflowRef, WorkflowRunEvent,
 };
@@ -35,8 +35,8 @@ async fn hook_runs<W: WorkflowRef>(
 ) -> Vec<RunId> {
     wait_until(
         async || match app.end_hooks(subject).await {
-            Ok(EndHooksAnswer::Found(runs)) if runs.len() == count => Some(runs),
-            Ok(EndHooksAnswer::SubjectNotEnded) | Ok(EndHooksAnswer::Found(_)) | Err(_) => None,
+            Ok(EndHooksReadAnswer::Found(runs)) if runs.len() == count => Some(runs),
+            Ok(EndHooksReadAnswer::SubjectNotEnded) | Ok(EndHooksReadAnswer::Found(_)) | Err(_) => None,
         },
         STEP_BOUND,
         what,
@@ -53,8 +53,8 @@ async fn step_hook_runs<W: WorkflowRef>(
 ) -> Vec<RunId> {
     wait_until(
         async || match app.step_end_hooks(subject, step.clone()).await {
-            Ok(EndHooksAnswer::Found(runs)) if runs.len() == count => Some(runs),
-            Ok(EndHooksAnswer::SubjectNotEnded) | Ok(EndHooksAnswer::Found(_)) | Err(_) => None,
+            Ok(EndHooksReadAnswer::Found(runs)) if runs.len() == count => Some(runs),
+            Ok(EndHooksReadAnswer::SubjectNotEnded) | Ok(EndHooksReadAnswer::Found(_)) | Err(_) => None,
         },
         STEP_BOUND,
         what,

@@ -47,7 +47,7 @@ family = "read"
 blocking = true
 inputs = [{ name = "published", type = "PublishedValue[V]" }]
 outcomes = ["Published", "NotPublishedYet", { name = "NotRead", reasons = ["ValueErased", "InvalidCall", "DeployError", "TransientError"] }]
-codes = ["read_published"]
+codes = ["published_read"]
 
 [[call]]
 id = "attempt.operation_key"

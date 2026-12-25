@@ -51,7 +51,7 @@ async def _cancel_quarantined(app: horsies.AsyncHorsies, run: horsies.AnyWorkflo
 
 
 def failed_with_no_definition(
-    read: horsies.StepReadOutcome[horsies.StepState[object, object]], code: horsies.BuiltInCode
+    read: horsies.DurableStepReadOutcome[horsies.StepState[object, object]], code: horsies.BuiltInCode
 ) -> bool:
     """Whether `app.step` refused the step because it runs no task and no workflow, and named `code` as its failure."""
     return (

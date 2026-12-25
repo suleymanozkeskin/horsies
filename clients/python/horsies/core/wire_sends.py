@@ -1674,7 +1674,7 @@ def decode_attempt_read_published_reply[V](
         case _:
             assert_never(ans)
     if isinstance(stored, Err):
-        # SAFETY: the stored-value failure is `RUN_VALUE_UNREADABLE`, a deploy code of `ReadPublishedDeploy`.
+        # SAFETY: the stored-value failure is `RUN_VALUE_UNREADABLE`, a deploy code of `PublishedReadDeploy`.
         return cast('AttemptPublishedReadOutcome[V]', value_unreadable(CallName.READ_PUBLISHED, stored.error))
     # SAFETY: the stored value decoded with the declared value type of `published`.
     return Published(cast('V', stored.value))

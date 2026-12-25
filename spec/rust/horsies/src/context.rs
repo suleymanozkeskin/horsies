@@ -15,7 +15,7 @@ use crate::outcomes::{
     BatchSendOutcome, BatchStartOutcome, CommandApplied, CommandOutcome, EndRequestAnswer,
     RequestEndOutcome, KeyedSendOutcome, KeyedSent, KeyedStartOutcome, KeyedStarted,
     MaybeBatchSent, MaybeBatchStarted, MaybeSent, MaybeSignaled, MaybeSignaledOrStarted,
-    MaybeStarted, NoWaitRepeatable, NotCompleted, OutcomeKind, PublishedAnswer, ReplyNotComing,
+    MaybeStarted, NoWaitRepeatable, NotCompleted, OutcomeKind, PublishedReadAnswer, ReplyNotComing,
     SendOutcome, Sent, SignalOrStartOutcome, SignalOutcome, Signaled, SignaledOrStarted,
     StartOutcome, Started, StepError, StepOutcome, VersionMoveOutcome, VersionMoveRecorded,
 };
@@ -148,7 +148,7 @@ impl NoWaitApp {
         &self,
         run: &R,
         value: PublishedValue<V>,
-    ) -> Result<PublishedAnswer<V>, PublishedReadReason> {
+    ) -> Result<PublishedReadAnswer<V>, PublishedReadReason> {
         unimplemented!("API design crate")
     }
     /// Repairs a lost reply: finds the first call, or makes the same request now with the same run id.
@@ -270,7 +270,7 @@ impl Attempt {
     pub async fn read_published<V: Value>(
         &self,
         value: PublishedValue<V>,
-    ) -> Result<PublishedAnswer<V>, AttemptReadReason> {
+    ) -> Result<PublishedReadAnswer<V>, AttemptReadReason> {
         unimplemented!("API design crate")
     }
 }
@@ -813,7 +813,7 @@ call_failure!(
     Signal(RecordedSignalReason),
     SignalOrStart(RecordedSignalOrStartReason),
     Read(RecordedReadReason),
-    ValueRead(RecordedValueReadReason),
+    ValueRead(RecordedPublishedReadReason),
     TaskCancel(RecordedTaskCancelReason),
     WorkflowCommand(RecordedWorkflowCommandReason),
     RequestEnd(RecordedRequestEndReason),
@@ -1260,7 +1260,7 @@ impl WorkflowContext {
         &self,
         run: &R,
         value: PublishedValue<V>,
-    ) -> Result<PublishedAnswer<V>, RecordedValueReadReason> {
+    ) -> Result<PublishedReadAnswer<V>, RecordedPublishedReadReason> {
         unimplemented!("API design crate")
     }
     /// Publishes the latest value of a declared name. No outcome. A value over the registered limit

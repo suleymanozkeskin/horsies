@@ -31,23 +31,23 @@ from horsies._outcomes import (
     ReplayTestOutcome,
     StateReadOutcome,
     AttemptsReadOutcome,
-    StepsReadOutcome,
-    StepReadOutcome,
+    DurableStepsReadOutcome,
+    DurableStepReadOutcome,
     EndHooksReadOutcome,
     HistoryReadOutcome,
     ChangeWaitOutcome,
     OutputWaitOutcome,
     ReplyWaitOutcome,
     RequestEndOutcome,
-    MoveToVersionOutcome,
+    VersionMoveOutcome,
     ScheduleCreateOutcome,
     ScheduleFireOutcome,
-    ScheduleStateOutcome,
-    ScheduleFiresOutcome,
-    QueueStateOutcome,
-    SetMaxOpenOutcome,
-    LimitStateOutcome,
-    LimitRunsOutcome,
+    ScheduleReadOutcome,
+    ScheduleFiresReadOutcome,
+    QueueReadOutcome,
+    LimitSetMaxOpenOutcome,
+    LimitReadOutcome,
+    LimitRunsReadOutcome,
     FeedRegisterOutcome,
     FeedUnregisterOutcome,
     FeedReadOutcome,
@@ -56,7 +56,7 @@ from horsies._outcomes import (
     HealthOutcome,
     RegisteredWorkflowOutcome,
     DatabaseTimeOutcome,
-    WorkflowRunOfIdOutcome,
+    WorkflowRunReadOutcome,
     Err,
     Ok,
     AlreadyFired,
@@ -575,7 +575,7 @@ def decode_published_reply[V](
         return NotPublishedYet()
     stored = _decoded_or_unreadable(decode_bytes(ans.value, published._value_type), CallName.PUBLISHED)
     if isinstance(stored, NotRead):
-        # SAFETY: the stored-value failure is `RUN_VALUE_UNREADABLE`, a deploy code of `ReadPublishedDeploy`.
+        # SAFETY: the stored-value failure is `RUN_VALUE_UNREADABLE`, a deploy code of `PublishedReadDeploy`.
         return cast('PublishedReadOutcome[V]', stored)
     # SAFETY: the stored value decoded with the declared value type of `published`.
     return Published(cast('V', stored.value))
@@ -629,7 +629,7 @@ def decode_attempts_reply(answered: bool, meta: bytes, values: bytes) -> Attempt
             case wo.ReadAttemptsAnsAttemptsItemStatusSuperseded() | wo.ReadAttemptsAnsAttemptsItemStatusFinal():
                 end_obj = _decode_attempt_end(item, _attempt_time(item.ended_at, 'end time'))
                 if isinstance(end_obj, NotRead):
-                    # SAFETY: the failure is `RUN_VALUE_UNREADABLE`, a deploy code of `ReadStateDeploy`.
+                    # SAFETY: the failure is `RUN_VALUE_UNREADABLE`, a deploy code of `StateReadDeploy`.
                     return cast('AttemptsReadOutcome', end_obj)
                 out.append(
                     AttemptEnded(
@@ -834,10 +834,10 @@ def _step_facts_from_wire(item: wo.ReadStepsAnsItemsItem | wo.ReadStepAns) -> St
             )
 
 
-def decode_steps_reply(answered: bool, meta: bytes, values: bytes) -> StepsReadOutcome:
+def decode_steps_reply(answered: bool, meta: bytes, values: bytes) -> DurableStepsReadOutcome:
     if not answered:
         # SAFETY: the call's own decoder gives the narrow reason union of this call.
-        return cast('StepsReadOutcome', not_read(decode_refusal(meta), CallName.STEPS, lambda r: r))
+        return cast('DurableStepsReadOutcome', not_read(decode_refusal(meta), CallName.STEPS, lambda r: r))
     ans = wo.decode_read_steps_answer(meta, values)
     items = tuple(_step_facts_from_wire(it) for it in ans.items)
     nxt = None if ans.next is None else PageCursor._from_raw(ans.next)
@@ -891,10 +891,10 @@ def decode_step_reply(
     meta: bytes,
     values: bytes,
     definition: StepReadDefinition,
-) -> StepReadOutcome[StepState[object, object]]:
+) -> DurableStepReadOutcome[StepState[object, object]]:
     if not answered:
         # SAFETY: the call's own decoder gives the narrow reason union of this call.
-        return cast('StepReadOutcome[StepState[object, object]]', not_read(decode_refusal(meta), CallName.STEP, lambda r: r))
+        return cast('DurableStepReadOutcome[StepState[object, object]]', not_read(decode_refusal(meta), CallName.STEP, lambda r: r))
     ans = wo.decode_read_step_answer(meta, values)
     facts = _step_facts_from_wire(ans)
     ok_type, error_map = _output_and_errors(definition)
@@ -1411,10 +1411,10 @@ def decode_request_end_reply(answered: bool, meta: bytes, values: bytes) -> Requ
     return EndRequestRecorded(window_ends_at=ans.window_ends_at)
 
 
-def decode_move_to_version_reply(answered: bool, meta: bytes, values: bytes) -> MoveToVersionOutcome:
+def decode_move_to_version_reply(answered: bool, meta: bytes, values: bytes) -> VersionMoveOutcome:
     if not answered:
         # SAFETY: the call's own decoder gives the narrow reason union of this call.
-        return cast('MoveToVersionOutcome', failed_write(decode_refusal(meta), WriteVerb.APPLY, decoder=lambda r: r))
+        return cast('VersionMoveOutcome', failed_write(decode_refusal(meta), WriteVerb.APPLY, decoder=lambda r: r))
     ans = wo.decode_move_workflow_to_version_answer(meta, values)
     return VersionMoveRecorded(version=ans.version)
 
@@ -1555,10 +1555,10 @@ def decode_fire_schedule_reply(answered: bool, meta: bytes, values: bytes) -> Sc
     return Fired(run=run, fire_time=ans.fire_time, skipped_before=ans.skipped_before)
 
 
-def decode_schedule_state_reply(answered: bool, meta: bytes, values: bytes) -> ScheduleStateOutcome:
+def decode_schedule_state_reply(answered: bool, meta: bytes, values: bytes) -> ScheduleReadOutcome:
     if not answered:
         # SAFETY: the call's own decoder gives the narrow reason union of this call.
-        return cast('ScheduleStateOutcome', not_read(decode_refusal(meta), CallName.SCHEDULE_STATE, lambda r: r))
+        return cast('ScheduleReadOutcome', not_read(decode_refusal(meta), CallName.SCHEDULE_STATE, lambda r: r))
     ans = wo.decode_read_schedule_state_answer(meta, values)
     return Found(
         ScheduleState(
@@ -1570,10 +1570,10 @@ def decode_schedule_state_reply(answered: bool, meta: bytes, values: bytes) -> S
     )
 
 
-def decode_schedule_fires_reply(answered: bool, meta: bytes, values: bytes) -> ScheduleFiresOutcome:
+def decode_schedule_fires_reply(answered: bool, meta: bytes, values: bytes) -> ScheduleFiresReadOutcome:
     if not answered:
         # SAFETY: the call's own decoder gives the narrow reason union of this call.
-        return cast('ScheduleFiresOutcome', not_read(decode_refusal(meta), CallName.SCHEDULE_FIRES, lambda r: r))
+        return cast('ScheduleFiresReadOutcome', not_read(decode_refusal(meta), CallName.SCHEDULE_FIRES, lambda r: r))
     ans = wo.decode_list_schedule_fires_answer(meta, values)
     out: list[Fire] = []
     for entry in ans.entries:
@@ -1591,10 +1591,10 @@ def decode_schedule_fires_reply(answered: bool, meta: bytes, values: bytes) -> S
     return Found(Page(tuple(out), nxt))
 
 
-def decode_queue_state_reply(answered: bool, meta: bytes, values: bytes) -> QueueStateOutcome:
+def decode_queue_state_reply(answered: bool, meta: bytes, values: bytes) -> QueueReadOutcome:
     if not answered:
         # SAFETY: the call's own decoder gives the narrow reason union of this call.
-        return cast('QueueStateOutcome', not_read(decode_refusal(meta), CallName.QUEUE_STATE, lambda r: r))
+        return cast('QueueReadOutcome', not_read(decode_refusal(meta), CallName.QUEUE_STATE, lambda r: r))
     ans = wo.decode_read_queue_state_answer(meta, values)
     match ans.state:
         case wo.ReadQueueStateAnsStateClaiming():
@@ -1606,18 +1606,18 @@ def decode_queue_state_reply(answered: bool, meta: bytes, values: bytes) -> Queu
     return Found(QueueState(state=state, waiting=ans.waiting, claimed=ans.claimed))
 
 
-def decode_set_max_open_reply(answered: bool, meta: bytes, values: bytes) -> SetMaxOpenOutcome:
+def decode_set_max_open_reply(answered: bool, meta: bytes, values: bytes) -> LimitSetMaxOpenOutcome:
     if not answered:
         # SAFETY: the call's own decoder gives the narrow reason union of this call.
-        return cast('SetMaxOpenOutcome', failed_write(decode_refusal(meta), WriteVerb.APPLY, decoder=lambda r: r))
+        return cast('LimitSetMaxOpenOutcome', failed_write(decode_refusal(meta), WriteVerb.APPLY, decoder=lambda r: r))
     ans = wo.decode_set_max_open_answer(meta, values)
     return MaxOpenChanged(max_open=ans.max_open, holders_above=ans.holders_above)
 
 
-def decode_limit_state_reply(answered: bool, meta: bytes, values: bytes) -> LimitStateOutcome:
+def decode_limit_state_reply(answered: bool, meta: bytes, values: bytes) -> LimitReadOutcome:
     if not answered:
         # SAFETY: the call's own decoder gives the narrow reason union of this call.
-        return cast('LimitStateOutcome', not_read(decode_refusal(meta), CallName.LIMIT_STATE, lambda r: r))
+        return cast('LimitReadOutcome', not_read(decode_refusal(meta), CallName.LIMIT_STATE, lambda r: r))
     ans = wo.decode_read_limit_state_answer(meta, values)
     return Found(RunLimitState(max_open=ans.max_open, initial_max_open=ans.initial_max_open, when_full=WhenFull(ans.when_full)))
 
@@ -1708,10 +1708,10 @@ def _parse_feed_pos_trusted(text: str) -> FeedPosition:
     raise HorsiesDefect('wire.feed_position', f'core returned unparseable feed position {text!r}')
 
 
-def decode_list_limit_runs_reply(answered: bool, meta: bytes, values: bytes) -> LimitRunsOutcome:
+def decode_list_limit_runs_reply(answered: bool, meta: bytes, values: bytes) -> LimitRunsReadOutcome:
     if not answered:
         # SAFETY: the call's own decoder gives the narrow reason union of this call.
-        return cast('LimitRunsOutcome', not_read(decode_refusal(meta), CallName.LIMIT_RUNS, lambda r: r))
+        return cast('LimitRunsReadOutcome', not_read(decode_refusal(meta), CallName.LIMIT_RUNS, lambda r: r))
     ans = wo.decode_list_limit_runs_answer(meta, values)
     items = tuple(_decode_run_summary(r.summary) for r in ans.runs)
     nxt = None if ans.next is None else PageCursor._from_raw(ans.next)
@@ -2108,11 +2108,11 @@ def build_workflow_run_of_id_call(run: WorkflowRunId) -> tuple[bytes, bytes]:
     return wo.encode_read_workflow_definition(wo.ReadWorkflowDefinitionReq(run=run._uuid))
 
 
-def decode_workflow_run_of_id_reply(answered: bool, meta: bytes, values: bytes, run: WorkflowRunId) -> WorkflowRunOfIdOutcome:
+def decode_workflow_run_of_id_reply(answered: bool, meta: bytes, values: bytes, run: WorkflowRunId) -> WorkflowRunReadOutcome:
     """The ref of the form that the run has: a durable-function run or a graph run, with its values left encoded."""
     if not answered:
         # SAFETY: the call's own decoder gives the narrow reason union of this call.
-        return cast('WorkflowRunOfIdOutcome', not_read(decode_refusal(meta), CallName.STATE, lambda r: r))
+        return cast('WorkflowRunReadOutcome', not_read(decode_refusal(meta), CallName.STATE, lambda r: r))
     found = wo.decode_read_workflow_definition_answer(meta, values)
     match found.form:
         case 'GRAPH':

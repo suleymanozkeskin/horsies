@@ -297,16 +297,16 @@ if TYPE_CHECKING:
         Ok,
         RecordedKeyedSendOutcome,
         RecordedKeyedStartOutcome,
-        RecordedMoveToVersionOutcome,
-        RecordedPublishedOutcome,
+        RecordedPublishedReadOutcome,
         RecordedRequestEndOutcome,
         RecordedSendOutcome,
         RecordedSignalOrStartOutcome,
         RecordedSignalOutcome,
         RecordedStartOutcome,
-        RecordedStateOutcome,
+        RecordedStateReadOutcome,
         RecordedTaskCancelOutcome,
         RecordedUnblockOutcome,
+        RecordedVersionMoveOutcome,
         RecordedWorkflowCommandOutcome,
         Second,
         Seventh,
@@ -847,10 +847,10 @@ class AsyncWorkflowContext:
         )
 
     @overload
-    async def state(self, run: AnyTaskRunRef) -> RecordedStateOutcome[TaskRunFacts]: ...
+    async def state(self, run: AnyTaskRunRef) -> RecordedStateReadOutcome[TaskRunFacts]: ...
 
     @overload
-    async def state(self, run: AnyWorkflowRunRef) -> RecordedStateOutcome[WorkflowRunFacts]: ...
+    async def state(self, run: AnyWorkflowRunRef) -> RecordedStateReadOutcome[WorkflowRunFacts]: ...
 
     async def state(self, run: AnyTaskRunRef | AnyWorkflowRunRef) -> Any:
         meta, values = _encode_read_other_target(run, wc.CtxReadOtherRunReqWhatState())
@@ -862,7 +862,7 @@ class AsyncWorkflowContext:
             invalid_as=NotRead,
         )
 
-    async def published[V](self, run: AnyRunRef, published: PublishedValue[V]) -> RecordedPublishedOutcome[V]:
+    async def published[V](self, run: AnyRunRef, published: PublishedValue[V]) -> RecordedPublishedReadOutcome[V]:
         meta, values = _encode_read_other_target(run, wc.CtxReadOtherRunReqWhatPublishedValue(value_name=published.name))
         return await self._eng._call_async(
             meta,
@@ -1304,7 +1304,7 @@ class AsyncWorkflowContext:
             invalid_as=NotApplied,
         )
 
-    async def move_to_version(self, run: AnyDurableRunRef, *, version: int, reason: str) -> RecordedMoveToVersionOutcome:
+    async def move_to_version(self, run: AnyDurableRunRef, *, version: int, reason: str) -> RecordedVersionMoveOutcome:
         refused = text_refusal(CallName.MOVE_WORKFLOW_TO_VERSION, 'reason', reason)
         if refused is not None:
             return track_if_failed(NotApplied(cast('Any', refused)), CallName.MOVE_WORKFLOW_TO_VERSION.value)
@@ -1824,10 +1824,10 @@ class WorkflowContext:
         )
 
     @overload
-    def state(self, run: AnyTaskRunRef) -> RecordedStateOutcome[TaskRunFacts]: ...
+    def state(self, run: AnyTaskRunRef) -> RecordedStateReadOutcome[TaskRunFacts]: ...
 
     @overload
-    def state(self, run: AnyWorkflowRunRef) -> RecordedStateOutcome[WorkflowRunFacts]: ...
+    def state(self, run: AnyWorkflowRunRef) -> RecordedStateReadOutcome[WorkflowRunFacts]: ...
 
     def state(self, run: AnyTaskRunRef | AnyWorkflowRunRef) -> Any:
         meta, values = _encode_read_other_target(run, wc.CtxReadOtherRunReqWhatState())
@@ -1839,7 +1839,7 @@ class WorkflowContext:
             invalid_as=NotRead,
         )
 
-    def published[V](self, run: AnyRunRef, published: PublishedValue[V]) -> RecordedPublishedOutcome[V]:
+    def published[V](self, run: AnyRunRef, published: PublishedValue[V]) -> RecordedPublishedReadOutcome[V]:
         meta, values = _encode_read_other_target(run, wc.CtxReadOtherRunReqWhatPublishedValue(value_name=published.name))
         return self._eng._call_blocking(
             meta,
@@ -2281,7 +2281,7 @@ class WorkflowContext:
             invalid_as=NotApplied,
         )
 
-    def move_to_version(self, run: AnyDurableRunRef, *, version: int, reason: str) -> RecordedMoveToVersionOutcome:
+    def move_to_version(self, run: AnyDurableRunRef, *, version: int, reason: str) -> RecordedVersionMoveOutcome:
         refused = text_refusal(CallName.MOVE_WORKFLOW_TO_VERSION, 'reason', reason)
         if refused is not None:
             return track_if_failed(NotApplied(cast('Any', refused)), CallName.MOVE_WORKFLOW_TO_VERSION.value)

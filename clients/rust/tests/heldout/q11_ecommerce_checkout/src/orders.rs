@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use horsies::{
     AnyHeldCall, CallerConnection, CallerStatementError, Client, DurableFunction, DurableRunRef,
-    EncodedWorkflowRunRef, HeldAnswer, HeldStartKeyed, KeyedStartOutcome, Once, PublishedAnswer,
+    EncodedWorkflowRunRef, HeldAnswer, HeldStartKeyed, KeyedStartOutcome, Once, PublishedReadAnswer,
     Reason, RetryCondition, StartHeld, WorkflowRunId,
 };
 
@@ -194,8 +194,8 @@ pub async fn read_shop_page_stage(
     let id: WorkflowRunId = run_id_text.parse().map_err(|err| to_ops_error(&err))?;
     let run_ref = CheckoutWorkflow::ref_of(id);
     match web_app.published(&run_ref, CHECKOUT_STAGE).await {
-        Ok(PublishedAnswer::Published(stage)) => Ok(Some(stage)),
-        Ok(PublishedAnswer::NotPublishedYet) => Ok(None),
+        Ok(PublishedReadAnswer::Published(stage)) => Ok(Some(stage)),
+        Ok(PublishedReadAnswer::NotPublishedYet) => Ok(None),
         Err(reason) => Err(to_ops_error(&reason)),
     }
 }

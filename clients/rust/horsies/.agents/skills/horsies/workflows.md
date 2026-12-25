@@ -364,7 +364,7 @@ impl DatabaseStepTask for CountSku {
 ### Published values
 
 `const STAGE: PublishedValue<String> = PublishedValue::new("stage")` declares a named value. A workflow lists it with `.publish(STAGE)` in its spec; the body calls `ctx.publish(STAGE, "packing".to_owned()).await`.
-A reader calls `app.published(&run, STAGE)` (latest value, `PublishedAnswer::Published(v)` or `NotPublishedYet`) or `app.wait_published(&run, STAGE, max_wait)`.
+A reader calls `app.published(&run, STAGE)` (latest value, `PublishedReadAnswer::Published(v)` or `NotPublishedYet`) or `app.wait_published(&run, STAGE, max_wait)`.
 A graph node can publish its output with `g.publish_as(&node, STAGE)`.
 
 ### Versions and patches
@@ -609,8 +609,8 @@ pub async fn run_workflow_example(database_url: &str) -> Result<(), Box<dyn std:
             return Err("the audited flow is still open".into());
         };
         match app.end_hooks(&audited_run).await? {
-            horsies::EndHooksAnswer::Found(hook_runs) => assert_eq!(hook_runs.len(), 1),
-            horsies::EndHooksAnswer::SubjectNotEnded => return Err("the audited flow has not ended".into()),
+            horsies::EndHooksReadAnswer::Found(hook_runs) => assert_eq!(hook_runs.len(), 1),
+            horsies::EndHooksReadAnswer::SubjectNotEnded => return Err("the audited flow has not ended".into()),
         }
         Ok(())
     })

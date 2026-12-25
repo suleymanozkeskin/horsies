@@ -23,7 +23,7 @@ use crate::outcomes::{
     BatchSendOutcome, BatchStartOutcome, CommandApplied, CommandOutcome, EndRequestAnswer,
     KeyedSendOutcome, KeyedSent, KeyedStartOutcome, KeyedStarted, MaybeBatchSent,
     MaybeBatchStarted, MaybeSent, MaybeSignaled, MaybeSignaledOrStarted, MaybeStarted,
-    NoWaitRepeatable, NotCompleted, OutcomeKind, PublishedAnswer, ReplyNotComing,
+    NoWaitRepeatable, NotCompleted, OutcomeKind, PublishedReadAnswer, ReplyNotComing,
     RequestEndOutcome, SendOutcome, Sent, SignalOrStartOutcome, SignalOutcome, Signaled,
     SignaledOrStarted, StartOutcome, Started, StepError, StepOutcome, VersionMoveOutcome,
     VersionMoveRecorded,
@@ -209,7 +209,7 @@ impl NoWaitApp {
         &self,
         run: &R,
         value: PublishedValue<V>,
-    ) -> Result<PublishedAnswer<V>, PublishedReadReason> {
+    ) -> Result<PublishedReadAnswer<V>, PublishedReadReason> {
         R::published(&self.runner, run, value).await
     }
     /// Repairs a lost reply: finds the first call, or makes the same request now with the same run id.
@@ -536,13 +536,13 @@ impl Attempt {
     pub async fn read_published<V: Value>(
         &self,
         value: PublishedValue<V>,
-    ) -> Result<PublishedAnswer<V>, AttemptReadReason> {
+    ) -> Result<PublishedReadAnswer<V>, AttemptReadReason> {
         use horsies_core::operations::attempts::{
             PublishedRead, PublishedValueName, ReadPublishedFromAttempt,
         };
         let run = match self.facts.progress_run {
             ProgressRun::Claimed(run) => run,
-            ProgressRun::InlineStep => return Ok(PublishedAnswer::NotPublishedYet),
+            ProgressRun::InlineStep => return Ok(PublishedReadAnswer::NotPublishedYet),
             ProgressRun::ClassNotGiven => retention_class_not_given("Attempt::read_published"),
         };
         let name = match PublishedValueName::new(value.name().to_owned()) {
@@ -557,13 +557,13 @@ impl Attempt {
             .run_own(ReadPublishedFromAttempt { run, name })
             .await
         {
-            Ok(PublishedRead::NotPublishedYet) => Ok(PublishedAnswer::NotPublishedYet),
+            Ok(PublishedRead::NotPublishedYet) => Ok(PublishedReadAnswer::NotPublishedYet),
             Ok(PublishedRead::Value(bytes)) => crate::reads::decoded(
                 CallName::ReadPublished,
                 RunId::Task(self.facts.run.clone()),
                 bytes.as_bytes(),
             )
-            .map(PublishedAnswer::Published),
+            .map(PublishedReadAnswer::Published),
             Err(refusal) => Err(crate::refusal_map::refusal_of(refusal)),
         }
     }
@@ -1965,7 +1965,7 @@ call_failure!(
     Signal(RecordedSignalReason),
     SignalOrStart(RecordedSignalOrStartReason),
     Read(RecordedReadReason),
-    ValueRead(RecordedValueReadReason),
+    ValueRead(RecordedPublishedReadReason),
     TaskCancel(RecordedTaskCancelReason),
     WorkflowCommand(RecordedWorkflowCommandReason),
     RequestEnd(RecordedRequestEndReason),
@@ -2443,7 +2443,7 @@ impl WorkflowContext {
         &self,
         run: &R,
         value: PublishedValue<V>,
-    ) -> Result<PublishedAnswer<V>, RecordedValueReadReason> {
+    ) -> Result<PublishedReadAnswer<V>, RecordedPublishedReadReason> {
         crate::recorded_calls::published(&self.inner, run, value).await
     }
     /// Publishes the latest value of a declared name. No outcome. A value over the registered limit

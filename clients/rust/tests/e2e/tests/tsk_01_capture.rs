@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use horsies::{
     AttemptEnd, AttemptFacts, Client, Deadline, Origin, OutputPosition, OutputWaitAnswer,
-    PublishedAnswer, Reason, ReasonCode, RunEndKind, SendOutcome, TaskRunState, WaitAnswer,
+    PublishedReadAnswer, Reason, ReasonCode, RunEndKind, SendOutcome, TaskRunState, WaitAnswer,
     WaitError,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
@@ -419,7 +419,7 @@ async fn scenario(mode: Mode) {
         let _previous = facts_by_case.insert(*case, facts);
         let published = app.published(run, PROGRESS).await;
         match published {
-            Ok(PublishedAnswer::Published(text)) => {
+            Ok(PublishedReadAnswer::Published(text)) => {
                 assert_eq!(text, published_text(case), "{case}")
             }
             other => panic!("{case}: published {other:?}"),

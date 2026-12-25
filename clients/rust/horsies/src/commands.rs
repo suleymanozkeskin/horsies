@@ -68,11 +68,11 @@ impl<N> From<CommandRefused<N>> for VersionMoveOutcome<N> {
     }
 }
 
-impl From<CommandRefused<LimitCommandReason>> for SetMaxOpenOutcome {
-    fn from(refused: CommandRefused<LimitCommandReason>) -> Self {
+impl From<CommandRefused<LimitSetMaxOpenReason>> for LimitSetMaxOpenOutcome {
+    fn from(refused: CommandRefused<LimitSetMaxOpenReason>) -> Self {
         match refused {
-            CommandRefused::NotApplied(reason) => SetMaxOpenOutcome::NotApplied(reason),
-            CommandRefused::MaybeApplied(maybe) => SetMaxOpenOutcome::MaybeApplied(maybe),
+            CommandRefused::NotApplied(reason) => LimitSetMaxOpenOutcome::NotApplied(reason),
+            CommandRefused::MaybeApplied(maybe) => LimitSetMaxOpenOutcome::MaybeApplied(maybe),
         }
     }
 }
@@ -204,19 +204,19 @@ pub(crate) async fn limit_set_max_open(
     name: &str,
     max_open: u32,
     reason: &str,
-) -> SetMaxOpenOutcome {
+) -> LimitSetMaxOpenOutcome {
     let call = CallName::SetMaxOpen;
     let read = Args::new()
         .plain("name", json!(name))
         .plain("max_open", json!(max_open))
         .plain("reason", json!(reason))
         .read::<SetMaxOpenArgs>(call);
-    let request = match request_of::<_, LimitCommandReason>(read) {
+    let request = match request_of::<_, LimitSetMaxOpenReason>(read) {
         Ok(request) => request,
         Err(refused) => return refused.into(),
     };
     match shared.link.run::<SetMaxOpen>(request).await {
-        Ok(changed) => SetMaxOpenOutcome::MaxOpenChanged(MaxOpenChanged {
+        Ok(changed) => LimitSetMaxOpenOutcome::MaxOpenChanged(MaxOpenChanged {
             max_open: changed.max_open.get(),
             holders_above: changed.holders_above,
         }),

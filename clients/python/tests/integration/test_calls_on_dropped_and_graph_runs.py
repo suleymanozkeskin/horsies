@@ -107,7 +107,7 @@ def _run_id(text: str) -> horsies.WorkflowRunId:
     return parsed.value
 
 
-def _found_by(outcome: horsies.RecordedRequestEndOutcome | horsies.RecordedMoveToVersionOutcome) -> str:
+def _found_by(outcome: horsies.RecordedRequestEndOutcome | horsies.RecordedVersionMoveOutcome) -> str:
     """The definition that a refused command found, or the whole outcome."""
     match outcome:
         case horsies.NotApplied(reason=horsies.RunOfAnotherDefinition(found=found)):

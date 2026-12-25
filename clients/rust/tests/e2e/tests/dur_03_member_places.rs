@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use horsies::{Client, RunEndKind, SetMaxOpenOutcome, WorkflowRef};
+use horsies::{Client, RunEndKind, LimitSetMaxOpenOutcome, WorkflowRef};
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
 use horsies_e2e::helpers::describe_run;
 use horsies_e2e::invariants::{self, BodyKey, body_key, completed_text, effect_set};
@@ -101,7 +101,7 @@ async fn dur_03_a_free_place_goes_to_the_longest_waiting_member_and_an_admission
         .set_max_open(LIMIT_NAME, MORE_PLACES, "scenario")
         .await;
     assert!(
-        matches!(raised, SetMaxOpenOutcome::MaxOpenChanged(_)),
+        matches!(raised, LimitSetMaxOpenOutcome::MaxOpenChanged(_)),
         "{raised:?}"
     );
     let admitted: BTreeSet<u32> = wait_begun(&url, MORE_PLACES)

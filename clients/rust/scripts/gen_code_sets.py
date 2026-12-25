@@ -7,7 +7,7 @@ Input: the model (tools/model.py reads model/*.toml), model/forms-rust.toml (the
 - `FailureCause` (BuiltInCode and WorkflowFailureCause) and `CallerStatementCause` (TransientCode and DeployCode):
   the flat catalogs of `BuiltInFailure.code` and `CallerTransactionFailed.cause`.
 - One code-set enum per code profile and coded reason class that a Rust call uses, named as the Python alias
-  (`SendTransient`, `ReadStateDeploy`, `TxSendCallerCause`, `StepEndFailure`): its variants are the exact codes.
+  (`SendTransient`, `StateReadDeploy`, `TxSendCallerCause`, `StepEndFailure`): its variants are the exact codes.
   Each converts into its catalog and into `ReasonCode` by `From`.
 - One reason-set enum per failure outcome with two or more reasons, one per distinct pair of reason set and code
   profiles (a coded reason carries its exact code type: `TransientError(TransientError<SendTransient>)`). The names
@@ -135,7 +135,7 @@ NAMES: dict[str, str] = {
     "app.held_answer:NotRead": "HeldAnswerReadReason",
     "app.state.task:NotRead": "ReadReason",
     "app.workflow_run:NotRead": "WorkflowRunReadReason",
-    "app.input:NotRead": "ValueReadReason",
+    "app.input:NotRead": "InputReadReason",
     "app.published:NotRead": "PublishedReadReason",
     "app.steps.durable:NotRead": "PageReadReason",
     "app.steps.graph:NotRead": "GraphStepsReadReason",
@@ -148,11 +148,11 @@ NAMES: dict[str, str] = {
     "app.wait.task:NotRead": "WaitReadReason",
     "app.wait.durable:NotCompleted": "DurableRunEndReason",
     "app.wait.graph:NotCompleted": "GraphRunEndReason",
-    "app.wait_change:NotRead": "StateWaitReason",
-    "app.wait_change.after_token:NotRead": "StateWaitAfterReason",
+    "app.wait_change:NotRead": "ChangeWaitReason",
+    "app.wait_change.after_token:NotRead": "TokenChangeWaitReason",
     "app.wait_reply:NotRead": "ReplyWaitReason",
     "app.wait_published:NotRead": "PublishedWaitReason",
-    "app.wait_published.after_token:NotRead": "PublishedWaitAfterReason",
+    "app.wait_published.after_token:NotRead": "TokenPublishedWaitReason",
     "app.wait_output:NotRead": "OutputWaitReason",
     "app.cancel.task:NotApplied": "TaskCancelReason",
     "no_wait_app.cancel.task:NotApplied": "NoWaitTaskCancelReason",
@@ -178,14 +178,14 @@ NAMES: dict[str, str] = {
     "schedules.fires:NotRead": "ScheduleFiresReadReason",
     "queues.state:NotRead": "QueueReadReason",
     "queues.pause:NotApplied": "QueueCommandReason",
-    "limits.set_max_open:NotApplied": "LimitCommandReason",
+    "limits.set_max_open:NotApplied": "LimitSetMaxOpenReason",
     "limits.state:NotRead": "LimitReadReason",
     "limits.list_runs:NotRead": "LimitRunsReadReason",
     "feed.register:ReaderNotRegistered": "FeedRegisterReason",
     "feed.unregister:ReaderNotRemoved": "FeedUnregisterReason",
     "feed.read:NotRead": "FeedReadReason",
     "feed.current_position:NotRead": "OpsReadReason",
-    "ops.drain_worker:NotApplied": "DrainReason",
+    "ops.drain_worker:NotApplied": "WorkerDrainReason",
     "ops.registered_workflow:NotRead": "RegisteredWorkflowReason",
     "ops.replay_test:NotTested": "ReplayTestReason",
     "ops.install_outbox:OutboxNotInstalled": "OutboxInstallReason",
@@ -198,7 +198,7 @@ NAMES: dict[str, str] = {
     "workflow_context.signal:NotSignaled": "RecordedSignalReason",
     "workflow_context.signal_or_start:NotSignaledOrStarted": "RecordedSignalOrStartReason",
     "workflow_context.state.task:NotRead": "RecordedReadReason",
-    "workflow_context.published:NotRead": "RecordedValueReadReason",
+    "workflow_context.published:NotRead": "RecordedPublishedReadReason",
     "change_of.end.task:NotRead": "ChangeOfTaskEndReason",
     "change_of.end.durable:NotRead": "ChangeOfWorkflowEndReason",
     "change_of.state:NotRead": "ChangeOfStateAfterReason",

@@ -100,7 +100,7 @@ async def node_step_number(
 ) -> int:
     # SAFETY: the definition is a task, durable function or graph; each overload of app.step returns the step state of that definition kind, and all step states carry facts
     read = cast(
-        'horsies.NodeReadOutcome[horsies.StepState[object, object, object]] | horsies.StepReadOutcome[horsies.StepState[object, object, object]]',
+        'horsies.GraphStepReadOutcome[horsies.StepState[object, object, object]] | horsies.DurableStepReadOutcome[horsies.StepState[object, object, object]]',
         await app.step(run, node, definition),  # pyright: ignore[reportCallIssue, reportArgumentType]  # SAFETY: the definition is a task, durable function or graph; each overload of app.step returns the step state of that definition kind, and all step states carry facts
     )
     assert isinstance(read, horsies.Found), read

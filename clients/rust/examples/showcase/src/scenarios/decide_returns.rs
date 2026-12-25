@@ -4,7 +4,7 @@
 use std::convert::Infallible;
 
 use horsies::{
-    Client, DurableFunction, PageRequest, PublishedAnswer, Reason, RunFilter, RunSummary, Signal,
+    Client, DurableFunction, PageRequest, PublishedReadAnswer, Reason, RunFilter, RunSummary, Signal,
     SignalOutcome, Value, WorkflowRunId,
 };
 
@@ -87,11 +87,11 @@ async fn decide_run<D: DurableFunction, P: Value + Copy>(
     let dedup_key = format!("decide:{id}");
     let run = D::ref_of(id);
     match app.published(&run, REVIEW_STAGE).await {
-        Ok(PublishedAnswer::Published(ReviewStage::WaitingForPerson)) => {}
-        Ok(PublishedAnswer::Published(ReviewStage::Decided)) => {
+        Ok(PublishedReadAnswer::Published(ReviewStage::WaitingForPerson)) => {}
+        Ok(PublishedReadAnswer::Published(ReviewStage::Decided)) => {
             return Ok("has its decision".to_owned())
         }
-        Ok(PublishedAnswer::NotPublishedYet) => return Ok("does not wait for a person".to_owned()),
+        Ok(PublishedReadAnswer::NotPublishedYet) => return Ok("does not wait for a person".to_owned()),
         Err(reason) => return Err(format!("the stage was not read: {}", reason.code())),
     }
     let call = signal.with(decision).dedup_key(&dedup_key);

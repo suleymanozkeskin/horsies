@@ -37,8 +37,8 @@ from horsies._outcomes import (
     Ok,
     Published,
     RecordedKeyedSendOutcome,
-    RecordedMoveToVersionOutcome,
-    RecordedPublishedOutcome,
+    RecordedVersionMoveOutcome,
+    RecordedPublishedReadOutcome,
     RecordedRequestEndOutcome,
     RecordedSendOutcome,
     RecordedUnblockOutcome,
@@ -2194,7 +2194,7 @@ class DurableContextEngine:
         ans: wc.CtxReadOtherRunAns,
         published: PublishedValue[V],
         run: TaskRunRef[object, object, object] | AnyWorkflowRunRef,
-    ) -> RecordedPublishedOutcome[V]:
+    ) -> RecordedPublishedReadOutcome[V]:
         from horsies._app import CodecRole
 
         match ans:
@@ -2209,7 +2209,7 @@ class DurableContextEngine:
             case wc.CtxReadOtherRunAnsRefused(refusal=r):
                 # SAFETY: a read of another run refused with one of the `_ReadTarget` reasons of the recorded published outcome.
                 return cast(
-                    'RecordedPublishedOutcome[V]',
+                    'RecordedPublishedReadOutcome[V]',
                     NotRead(_decode_read_refusal(r, _name_kind_of_run(run), CallName.PUBLISHED)),
                 )
             case wc.CtxReadOtherRunAnsWorkflowState() | wc.CtxReadOtherRunAnsTaskState():
@@ -2391,7 +2391,7 @@ class DurableContextEngine:
 
     def decode_move_to_version_answer(
         self, ans: wc.CtxCommandWorkflowRunAns, version: int
-    ) -> RecordedMoveToVersionOutcome:
+    ) -> RecordedVersionMoveOutcome:
         """`VersionMoveRecorded` or `NotApplied` of `ctx.move_to_version`. A move to the version that the run holds, or
         that an earlier move recorded, answers the version that the caller named, as the call of the app does."""
         match ans:
@@ -2410,7 +2410,7 @@ class DurableContextEngine:
             case wc.CtxCommandWorkflowRunAnsAbsent() | wc.CtxCommandWorkflowRunAnsRefused():
                 # SAFETY: the core refusal profile of a version move names only the reasons of its recorded outcome.
                 return cast(
-                    'RecordedMoveToVersionOutcome', _not_applied_command(ans, CallName.MOVE_WORKFLOW_TO_VERSION, None)
+                    'RecordedVersionMoveOutcome', _not_applied_command(ans, CallName.MOVE_WORKFLOW_TO_VERSION, None)
                 )
             case _:
                 assert_never(ans)

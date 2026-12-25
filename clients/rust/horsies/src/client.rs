@@ -19,17 +19,17 @@ use crate::definitions::{
     StartCall, TaskCall, Value,
 };
 use crate::outcomes::{
-    BatchSendOutcome, BatchSentOnCommit, BatchStartOutcome, CommandOutcome, EncodedWorkflowRunRef,
-    EndHooksAnswer, FeedReadOutcome, FireOutcome, HeldAnswer, HeldCall, HeldRerun, HeldRerunKeyed,
-    HeldSend, HeldSendBatch, HeldSendBatchKeyed, HeldSendKeyed, HeldSignal, HeldSignalOrStart,
-    HeldStart, HeldStartBatch, HeldStartBatchKeyed, HeldStartKeyed, KeyedRerunOutcome,
-    KeyedSendOutcome, KeyedStartOutcome, LiveCheckAnswer, OutboxInstallOutcome, OutputWaitAnswer,
-    PublishedAnswer, PublishedWaitAnswer, RegisterOutcome, Repeatable, ReplayAnswer,
+    BatchSendOutcome, BatchSentOnCommit, BatchStartOutcome, ChangeWaitAnswer, CommandOutcome,
+    EncodedWorkflowRunRef, EndHooksReadAnswer, FeedReadOutcome, FeedRegisterOutcome,
+    FeedUnregisterOutcome, HeldAnswer, HeldCall, HeldRerun, HeldRerunKeyed, HeldSend,
+    HeldSendBatch, HeldSendBatchKeyed, HeldSendKeyed, HeldSignal, HeldSignalOrStart, HeldStart,
+    HeldStartBatch, HeldStartBatchKeyed, HeldStartKeyed, KeyedRerunOutcome, KeyedSendOutcome,
+    KeyedStartOutcome, LimitSetMaxOpenOutcome, LiveCheckAnswer, OutboxInstallOutcome,
+    OutputWaitAnswer, PublishedReadAnswer, PublishedWaitAnswer, Repeatable, ReplayAnswer,
     ReplyWaitAnswer, RequestEndOutcome, RerunHeld, RerunOnCommit, RerunOutcome, RunForKeyAnswer,
-    ScheduleCreateOutcome, SendBatchHeld, SendHeld, SendOutcome, SentOnCommit, SetMaxOpenOutcome,
+    ScheduleCreateOutcome, ScheduleFireOutcome, SendBatchHeld, SendHeld, SendOutcome, SentOnCommit,
     SignalHeld, SignalOrStartHeld, SignalOrStartOutcome, SignalOutcome, Signaled, StartBatchHeld,
-    StartHeld, StartOutcome, StateWaitAnswer, UnregisterOutcome, VersionMoveOutcome, WaitAnswer,
-    WaitError, WorkerStopped,
+    StartHeld, StartOutcome, VersionMoveOutcome, WaitAnswer, WaitError, WorkerStopped,
 };
 use crate::reasons::*;
 use crate::run_filters::RunFilter;
@@ -1868,7 +1868,12 @@ impl Schedules {
         crate::surfaces::schedule_resume(&self.shared, name, reason).await
     }
     /// Fires one fire time by hand; the manual fire and the scheduled fire of that time are one run.
-    pub async fn fire(&self, name: &str, fire_time: Timestamp, reason: &str) -> FireOutcome {
+    pub async fn fire(
+        &self,
+        name: &str,
+        fire_time: Timestamp,
+        reason: &str,
+    ) -> ScheduleFireOutcome {
         crate::surfaces::schedule_fire(&self.shared, name, fire_time, reason).await
     }
     pub async fn state(&self, name: &str) -> Result<ScheduleState, ScheduleReadReason> {
@@ -1926,7 +1931,12 @@ pub struct Limits {
 }
 
 impl Limits {
-    pub async fn set_max_open(&self, name: &str, max_open: u32, reason: &str) -> SetMaxOpenOutcome {
+    pub async fn set_max_open(
+        &self,
+        name: &str,
+        max_open: u32,
+        reason: &str,
+    ) -> LimitSetMaxOpenOutcome {
         crate::commands::limit_set_max_open(&self.shared, name, max_open, reason).await
     }
     pub async fn state(&self, name: &str) -> Result<RunLimitState, LimitReadReason> {
@@ -1959,10 +1969,10 @@ impl Feed {
         name: &str,
         start: FeedStart,
         max_lag: Duration,
-    ) -> RegisterOutcome {
+    ) -> FeedRegisterOutcome {
         crate::surfaces::feed_register(&self.shared, name, start, max_lag).await
     }
-    pub async fn unregister(&self, name: &str) -> UnregisterOutcome {
+    pub async fn unregister(&self, name: &str) -> FeedUnregisterOutcome {
         crate::surfaces::feed_unregister(&self.shared, name).await
     }
     /// Reads at most 1,000 events after `after`, in feed order, and moves the reader's acknowledged position to
@@ -2096,7 +2106,7 @@ impl Ops {
         &self,
         worker: &WorkerId,
         reason: &str,
-    ) -> CommandOutcome<DrainReason> {
+    ) -> CommandOutcome<WorkerDrainReason> {
         crate::surfaces::drain_worker(&self.shared, worker, reason).await
     }
     /// The registered versions of workflow `name` (every version when `version` is `None`).
@@ -2435,7 +2445,7 @@ impl Client {
         &self,
         run: &W,
         max_wait: Duration,
-    ) -> Result<StateWaitAnswer<WorkflowRunFacts>, StateWaitReason> {
+    ) -> Result<ChangeWaitAnswer<WorkflowRunFacts>, ChangeWaitReason> {
         crate::reads::wait_change(&self.shared, run.id(), run.named_workflow(), max_wait).await
     }
     /// Waits up to `max_wait` for the next state change of a workflow run after `after`.
@@ -2444,7 +2454,7 @@ impl Client {
         run: &W,
         after: &ChangeToken,
         max_wait: Duration,
-    ) -> Result<StateWaitAnswer<WorkflowRunFacts>, StateWaitAfterReason> {
+    ) -> Result<ChangeWaitAnswer<WorkflowRunFacts>, TokenChangeWaitReason> {
         crate::reads::wait_change_after(
             &self.shared,
             run.id(),
@@ -2470,7 +2480,7 @@ impl Client {
         value: PublishedValue<V>,
         after: &ChangeToken,
         max_wait: Duration,
-    ) -> Result<PublishedWaitAnswer<V, R::StateCode>, PublishedWaitAfterReason> {
+    ) -> Result<PublishedWaitAnswer<V, R::StateCode>, TokenPublishedWaitReason> {
         R::wait_published_after(&self.shared, run, value, after, max_wait).await
     }
     /// Waits up to `max_wait` for the reply to a signal whose reply type crosses the wire.
@@ -2496,7 +2506,7 @@ impl Client {
     pub async fn state<R: RunRef>(&self, run: &R) -> Result<R::Facts, ReadReason> {
         R::state(&self.runner(), run).await
     }
-    pub async fn input<R: RunRef>(&self, run: &R) -> Result<R::Input, ValueReadReason> {
+    pub async fn input<R: RunRef>(&self, run: &R) -> Result<R::Input, InputReadReason> {
         R::input(&self.shared, run).await
     }
     /// Reads the latest value that the run published under this name.
@@ -2504,7 +2514,7 @@ impl Client {
         &self,
         run: &R,
         value: PublishedValue<V>,
-    ) -> Result<PublishedAnswer<V>, PublishedReadReason> {
+    ) -> Result<PublishedReadAnswer<V>, PublishedReadReason> {
         R::published(&self.runner(), run, value).await
     }
     /// The attempts of a task run, in attempt order.
@@ -2538,7 +2548,10 @@ impl Client {
         crate::reads::step(&self.shared, run, step.into().into_address(), definition).await
     }
     /// The runs that the run end hooks started.
-    pub async fn end_hooks<W: WorkflowRef>(&self, run: &W) -> Result<EndHooksAnswer, ReadReason> {
+    pub async fn end_hooks<W: WorkflowRef>(
+        &self,
+        run: &W,
+    ) -> Result<EndHooksReadAnswer, ReadReason> {
         crate::reads::end_hooks(&self.shared, run.id(), run.named_workflow()).await
     }
     /// The runs that the end hooks of one step started (`step`: a 1-based step number or a node id).
@@ -2546,7 +2559,7 @@ impl Client {
         &self,
         run: &W,
         step: impl Into<W::Step>,
-    ) -> Result<EndHooksAnswer, W::StepEndHooksReadReason> {
+    ) -> Result<EndHooksReadAnswer, W::StepEndHooksReadReason> {
         crate::reads::step_end_hooks::<W::StepEndHooksReadReason>(
             &self.shared,
             run.id(),

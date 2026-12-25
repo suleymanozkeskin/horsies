@@ -191,7 +191,7 @@ fn wait_error_of<E, N>(refusal: horsies_core::refusal::Refusal) -> WaitError<E, 
 fn unread_end<E, N>(
     call: CallName,
     run: RunId,
-    code: WaitRunDeploy,
+    code: RunWaitDeploy,
     detail: String,
 ) -> WaitError<E, N> {
     WaitError::NotRead(WaitReadReason::DeployError(DeployError {
@@ -230,13 +230,13 @@ where
         EndResult::Unreadable(detail) => Err(unread_end(
             call,
             run,
-            WaitRunDeploy::RunValueUnreadable,
+            RunWaitDeploy::RunValueUnreadable,
             detail,
         )),
         EndResult::UnknownErrorCode(code) => Err(unread_end(
             call,
             run,
-            WaitRunDeploy::RunErrorCodeUnknown,
+            RunWaitDeploy::RunErrorCodeUnknown,
             error_code_unknown(&code),
         )),
         EndResult::OutsideReasons(cause) => crate::link::defect("wait".to_owned(), cause),
@@ -366,8 +366,8 @@ pub(crate) async fn input_task<In: DeserializeOwned>(
     shared: &ClientShared,
     id: &TaskRunId,
     name: &str,
-) -> Result<In, ValueReadReason> {
-    let expected = checked!(expected_for(CallName::Input, name), ValueReadReason);
+) -> Result<In, InputReadReason> {
+    let expected = checked!(expected_for(CallName::Input, name), InputReadReason);
     match shared
         .link
         .run::<ReadTaskInput>(ReadTaskInput {
@@ -386,8 +386,8 @@ pub(crate) async fn input_workflow<In: DeserializeOwned>(
     shared: &ClientShared,
     id: &WorkflowRunId,
     named: NamedWorkflow<'_>,
-) -> Result<In, ValueReadReason> {
-    let expected = checked!(expected_for(CallName::Input, named.name), ValueReadReason);
+) -> Result<In, InputReadReason> {
+    let expected = checked!(expected_for(CallName::Input, named.name), InputReadReason);
     match shared
         .link
         .run::<ReadWorkflowInput>(ReadWorkflowInput {
@@ -413,12 +413,11 @@ pub(crate) async fn input_workflow<In: DeserializeOwned>(
 fn published_answer<V: Value>(
     run: RunId,
     read: PublishedRead,
-) -> Result<PublishedAnswer<V>, PublishedReadReason> {
+) -> Result<PublishedReadAnswer<V>, PublishedReadReason> {
     match read {
-        PublishedRead::Published(fact) => {
-            decoded(CallName::Published, run, fact.value.as_bytes()).map(PublishedAnswer::Published)
-        }
-        PublishedRead::NotPublishedYet => Ok(PublishedAnswer::NotPublishedYet),
+        PublishedRead::Published(fact) => decoded(CallName::Published, run, fact.value.as_bytes())
+            .map(PublishedReadAnswer::Published),
+        PublishedRead::NotPublishedYet => Ok(PublishedReadAnswer::NotPublishedYet),
     }
 }
 
@@ -428,7 +427,7 @@ pub(crate) async fn published_task<V: Value>(
     id: &TaskRunId,
     name: &str,
     value: PublishedValue<V>,
-) -> Result<PublishedAnswer<V>, PublishedReadReason> {
+) -> Result<PublishedReadAnswer<V>, PublishedReadReason> {
     let call = CallName::Published;
     let expected = checked!(expected_for(call, name), PublishedReadReason);
     let value_name = checked!(
@@ -454,7 +453,7 @@ pub(crate) async fn published_workflow<V: Value>(
     id: &WorkflowRunId,
     named: NamedWorkflow<'_>,
     value: PublishedValue<V>,
-) -> Result<PublishedAnswer<V>, PublishedReadReason> {
+) -> Result<PublishedReadAnswer<V>, PublishedReadReason> {
     let call = CallName::Published;
     let expected = checked!(expected_for(call, named.name), PublishedReadReason);
     let value_name = checked!(
@@ -535,15 +534,15 @@ pub(crate) async fn wait_published_task_after<V: Value>(
     value: PublishedValue<V>,
     after: &ChangeToken,
     max_wait: Duration,
-) -> Result<PublishedWaitAnswer<V, TaskRunStateCode>, PublishedWaitAfterReason> {
+) -> Result<PublishedWaitAnswer<V, TaskRunStateCode>, TokenPublishedWaitReason> {
     let call = CallName::WaitPublished;
-    let expected = checked!(expected_for(call, name), PublishedWaitAfterReason);
+    let expected = checked!(expected_for(call, name), TokenPublishedWaitReason);
     let value_name = checked!(
         wire::registered_name(call, "value", value.name()),
-        PublishedWaitAfterReason
+        TokenPublishedWaitReason
     );
-    let token = checked!(core_change_token(call, after), PublishedWaitAfterReason);
-    let max_wait = checked!(wire::max_wait(call, max_wait), PublishedWaitAfterReason);
+    let token = checked!(core_change_token(call, after), TokenPublishedWaitReason);
+    let max_wait = checked!(wire::max_wait(call, max_wait), TokenPublishedWaitReason);
     match shared
         .link
         .run::<WaitTaskPublishedAfter>(WaitTaskPublishedAfter {
@@ -621,15 +620,15 @@ pub(crate) async fn wait_published_workflow_after<V: Value>(
     value: PublishedValue<V>,
     after: &ChangeToken,
     max_wait: Duration,
-) -> Result<PublishedWaitAnswer<V, WorkflowRunStateCode>, PublishedWaitAfterReason> {
+) -> Result<PublishedWaitAnswer<V, WorkflowRunStateCode>, TokenPublishedWaitReason> {
     let call = CallName::WaitPublished;
-    let expected = checked!(expected_for(call, named.name), PublishedWaitAfterReason);
+    let expected = checked!(expected_for(call, named.name), TokenPublishedWaitReason);
     let value_name = checked!(
         wire::registered_name(call, "value", value.name()),
-        PublishedWaitAfterReason
+        TokenPublishedWaitReason
     );
-    let token = checked!(core_change_token(call, after), PublishedWaitAfterReason);
-    let max_wait = checked!(wire::max_wait(call, max_wait), PublishedWaitAfterReason);
+    let token = checked!(core_change_token(call, after), TokenPublishedWaitReason);
+    let max_wait = checked!(wire::max_wait(call, max_wait), TokenPublishedWaitReason);
     match shared
         .link
         .run::<WaitWorkflowPublishedAfter>(WaitWorkflowPublishedAfter {
@@ -681,10 +680,10 @@ pub(crate) async fn wait_change(
     id: &WorkflowRunId,
     named: NamedWorkflow<'_>,
     max_wait: Duration,
-) -> Result<StateWaitAnswer<WorkflowRunFacts>, StateWaitReason> {
+) -> Result<ChangeWaitAnswer<WorkflowRunFacts>, ChangeWaitReason> {
     let call = CallName::WaitChange;
-    let expected = checked!(expected_for(call, named.name), StateWaitReason);
-    let max_wait = checked!(wire::max_wait(call, max_wait), StateWaitReason);
+    let expected = checked!(expected_for(call, named.name), ChangeWaitReason);
+    let max_wait = checked!(wire::max_wait(call, max_wait), ChangeWaitReason);
     match shared
         .link
         .run::<WaitChange>(WaitChange {
@@ -695,8 +694,8 @@ pub(crate) async fn wait_change(
         })
         .await
     {
-        Ok(StateChangeAnswer::Changed(seen)) => Ok(StateWaitAnswer::Seen(state_seen(seen))),
-        Ok(StateChangeAnswer::TimedOut { state }) => Ok(StateWaitAnswer::NoChangeYet {
+        Ok(StateChangeAnswer::Changed(seen)) => Ok(ChangeWaitAnswer::Seen(state_seen(seen))),
+        Ok(StateChangeAnswer::TimedOut { state }) => Ok(ChangeWaitAnswer::NoChangeYet {
             state: crate::mirror::workflow_run_state_code_of_core(state),
         }),
         Err(refusal) => Err(refusal_of(refusal)),
@@ -710,11 +709,11 @@ pub(crate) async fn wait_change_after(
     named: NamedWorkflow<'_>,
     after: &ChangeToken,
     max_wait: Duration,
-) -> Result<StateWaitAnswer<WorkflowRunFacts>, StateWaitAfterReason> {
+) -> Result<ChangeWaitAnswer<WorkflowRunFacts>, TokenChangeWaitReason> {
     let call = CallName::WaitChange;
-    let expected = checked!(expected_for(call, named.name), StateWaitAfterReason);
-    let token = checked!(core_change_token(call, after), StateWaitAfterReason);
-    let max_wait = checked!(wire::max_wait(call, max_wait), StateWaitAfterReason);
+    let expected = checked!(expected_for(call, named.name), TokenChangeWaitReason);
+    let token = checked!(core_change_token(call, after), TokenChangeWaitReason);
+    let max_wait = checked!(wire::max_wait(call, max_wait), TokenChangeWaitReason);
     match shared
         .link
         .run::<WaitChangeAfter>(WaitChangeAfter {
@@ -726,8 +725,8 @@ pub(crate) async fn wait_change_after(
         })
         .await
     {
-        Ok(StateChangeAnswer::Changed(seen)) => Ok(StateWaitAnswer::Seen(state_seen(seen))),
-        Ok(StateChangeAnswer::TimedOut { state }) => Ok(StateWaitAnswer::NoChangeYet {
+        Ok(StateChangeAnswer::Changed(seen)) => Ok(ChangeWaitAnswer::Seen(state_seen(seen))),
+        Ok(StateChangeAnswer::TimedOut { state }) => Ok(ChangeWaitAnswer::NoChangeYet {
             state: crate::mirror::workflow_run_state_code_of_core(state),
         }),
         Err(refusal) => Err(refusal_of(refusal)),
@@ -1041,11 +1040,11 @@ pub(crate) async fn step<W: WorkflowRef, D: StepReadDefinition<W>>(
     }
 }
 
-fn end_hooks_of(answer: horsies_core::operations::reads::EndHooksAnswer) -> EndHooksAnswer {
+fn end_hooks_of(answer: horsies_core::operations::reads::EndHooksAnswer) -> EndHooksReadAnswer {
     use horsies_core::operations::reads::{EndHooksAnswer as Core, HookRun};
     match answer {
-        Core::SubjectNotEnded => EndHooksAnswer::SubjectNotEnded,
-        Core::Started(runs) => EndHooksAnswer::Found(
+        Core::SubjectNotEnded => EndHooksReadAnswer::SubjectNotEnded,
+        Core::Started(runs) => EndHooksReadAnswer::Found(
             runs.into_iter()
                 .map(|hook| match hook {
                     HookRun::Task(id) => RunId::Task(task_run_of(id)),
@@ -1061,7 +1060,7 @@ pub(crate) async fn end_hooks(
     shared: &ClientShared,
     id: &WorkflowRunId,
     named: NamedWorkflow<'_>,
-) -> Result<EndHooksAnswer, ReadReason> {
+) -> Result<EndHooksReadAnswer, ReadReason> {
     let expected = checked!(expected_for(CallName::EndHooks, named.name), ReadReason);
     match shared
         .link
@@ -1083,7 +1082,7 @@ pub(crate) async fn step_end_hooks<N: FromAnyRefusal>(
     id: &WorkflowRunId,
     named: NamedWorkflow<'_>,
     address: StepAddress,
-) -> Result<EndHooksAnswer, N> {
+) -> Result<EndHooksReadAnswer, N> {
     let call = CallName::EndHooks;
     let expected = checked!(expected_for(call, named.name), N);
     let step_address = checked!(step_address_of(call, address), N);

@@ -22,9 +22,9 @@ from ._outcomes import (
     Eighth, Fifth, First, Fourth, Second, Seventh, Sixth, Third,
     AttemptPublishedReadOutcome, ChildOutcome, DurableEndChange, Err, GraphChildNodeOutcome, GraphChildOutcome,
     GraphEndChange, NoStopRequest, NodeOutcome, NotCompleted, Ok, PublishedChange, RecordedKeyedSendOutcome,
-    RecordedKeyedStartOutcome, RecordedMoveToVersionOutcome, RecordedPublishedOutcome, RecordedRequestEndOutcome,
+    RecordedKeyedStartOutcome, RecordedVersionMoveOutcome, RecordedPublishedReadOutcome, RecordedRequestEndOutcome,
     RecordedSendOutcome, RecordedSignalOrStartOutcome, RecordedSignalOutcome, RecordedStartOutcome,
-    RecordedStateOutcome, RecordedTaskCancelOutcome, RecordedUnblockOutcome, RecordedWorkflowCommandOutcome,
+    RecordedStateReadOutcome, RecordedTaskCancelOutcome, RecordedUnblockOutcome, RecordedWorkflowCommandOutcome,
     ReplyChange, StateChange, StepOutcome, StopRequested, TaskEndChange,
 )
 from ._reasons import ChildStepReleased, EndJoinNotMet, InvalidCall, NewSegmentWithOpenSteps
@@ -317,10 +317,10 @@ class AsyncWorkflowContext:
         match_key: str | None = None, dedup_key: str | None = None,
     ) -> RecordedSignalOrStartOutcome[DurableRunRef[In, T, E], SignalAwaitingReply[R]]: ...
     @overload
-    async def state(self, run: AnyTaskRunRef) -> RecordedStateOutcome[TaskRunFacts]: ...
+    async def state(self, run: AnyTaskRunRef) -> RecordedStateReadOutcome[TaskRunFacts]: ...
     @overload
-    async def state(self, run: AnyWorkflowRunRef) -> RecordedStateOutcome[WorkflowRunFacts]: ...
-    async def published[V](self, run: AnyRunRef, published: PublishedValue[V]) -> RecordedPublishedOutcome[V]: ...
+    async def state(self, run: AnyWorkflowRunRef) -> RecordedStateReadOutcome[WorkflowRunFacts]: ...
+    async def published[V](self, run: AnyRunRef, published: PublishedValue[V]) -> RecordedPublishedReadOutcome[V]: ...
     async def publish[V](self, published: PublishedValue[V], value: V) -> None:
         """No outcome: horsies records a failure, and the run goes on. A value over the protocol maximum is a defect;
         over the registered limit it quarantines the run."""
@@ -511,7 +511,7 @@ class AsyncWorkflowContext:
     ) -> RecordedRequestEndOutcome: ...
     async def move_to_version(
         self, run: AnyDurableRunRef, *, version: int, reason: str
-    ) -> RecordedMoveToVersionOutcome: ...
+    ) -> RecordedVersionMoveOutcome: ...
 
 # --- Graphs
 

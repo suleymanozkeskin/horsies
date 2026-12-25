@@ -12,10 +12,18 @@
 # Where the call is made: in a caller transaction on the horsies database, in the transaction of an app database, the
 # answer of a held call, a client that does not wait, a recorded call of a durable function, the repeat of a lost call.
 place = ["Tx", "Outbox", "Held", "NoWait", "Recorded", "Repeat"]
-# Both can be present, in this order.
-qualifier = ["Keyed", "Batch"]
-target = ["Task", "Workflow", "Reply", "Published", "Output", "Live"]
-verb = ["SignalOrStart", "Send", "Start", "Signal", "Rerun", "Cancel", "Wait", "Check"]
+# `Token`: a wait that goes on after a change token. More than one can be present, in this order.
+qualifier = ["Token", "Keyed", "Batch"]
+# A set can have two targets, in this order: `DurableStepEndHooksReadOutcome`.
+target = [
+  "Task", "WorkflowRun", "Workflow", "Run", "Version", "Worker", "Reply", "Published", "Output", "Live", "Change", "State",
+  "Attempts", "History", "Input", "DurableSteps", "GraphSteps", "DurableStep", "GraphStep", "EndHooks", "ScheduleFires",
+  "Schedule", "Queue", "LimitRuns", "Limit", "Feed",
+]
+verb = [
+  "SignalOrStart", "Send", "Start", "Signal", "Rerun", "Cancel", "Wait", "Check", "Read", "Drain", "Move", "Fire", "Pause",
+  "SetMaxOpen", "Register", "Unregister",
+]
 # After the first line: the code sets of one reason class (`TxKeyedSendDeploy`) and their unions in TypeScript.
 kind = [
   "Outcome", "Reason", "Answer",

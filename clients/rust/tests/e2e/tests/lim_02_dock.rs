@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use horsies::{
     Client, CommandOutcome, Deadline, LimitKey, LimitPlace, LimitRole, PageRequest, Reason,
-    ReasonCode, RunDeadline, RunEndKind, RunSummary, RunningSteps, SetMaxOpenOutcome, WaitAnswer,
+    ReasonCode, RunDeadline, RunEndKind, RunSummary, RunningSteps, LimitSetMaxOpenOutcome, WaitAnswer,
     WaitError, WorkflowRunState,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
@@ -235,7 +235,7 @@ async fn scenario(mode: Mode) {
         .set_max_open(DOCK_NAME, DOCK_RAISED_MAX_OPEN, "scenario")
         .await;
     match raised {
-        SetMaxOpenOutcome::MaxOpenChanged(changed) => {
+        LimitSetMaxOpenOutcome::MaxOpenChanged(changed) => {
             // guarantee: C11
             assert_eq!(changed.max_open, DOCK_RAISED_MAX_OPEN);
             // guarantee: R33p

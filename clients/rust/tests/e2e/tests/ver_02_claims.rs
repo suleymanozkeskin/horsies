@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use horsies::{
     AttemptEnd, AttemptEndCode, AttemptFacts, BuiltInCode, CheckProblemCode, CheckSeverity,
-    CommandOutcome, DurableRunEndReason, EndHooksAnswer, LiveCheckAnswer, PauseReason, Quarantine,
+    CommandOutcome, DurableRunEndReason, EndHooksReadAnswer, LiveCheckAnswer, PauseReason, Quarantine,
     QuarantineReason, Reason, ReasonCode, ReplayAnswer, ReturnedOutcome, RunDeadline, RunEndKind,
     RunningSteps, SignalDelivery, SignalOutcome, StartOutcome, StateChangeCause, StepKind,
     UnblockReason, WaitAnswer, WaitError, WorkerId, WorkflowRunEvent, WorkflowRunOpenCode,
@@ -1307,7 +1307,7 @@ async fn ending_poison_flow(mode: Mode) {
         .collect();
     assert_eq!(ended_at.len(), 1, "{ended_at:?}");
     let hooks = match app.end_hooks(&run).await {
-        Ok(EndHooksAnswer::Found(hooks)) => hooks,
+        Ok(EndHooksReadAnswer::Found(hooks)) => hooks,
         other => panic!("the end hooks: {other:?}"),
     };
     assert_eq!(hooks.len(), 1, "{hooks:?}");

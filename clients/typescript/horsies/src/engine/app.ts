@@ -293,7 +293,7 @@ import type {
   AttemptEndedByHorsies,
   AttemptFacts,
   AttemptFailed,
-  AttemptsReason,
+  AttemptsReadReason,
   BuiltInCode,
   CallName,
   ChangeToken,
@@ -4731,7 +4731,7 @@ export function createHorsiesApp(
       return finish(decodeReadWorkflowPublishedAnswer(reply.meta, reply.values));
     },
 
-    async attempts(run: AnyTaskRunRef): Promise<Found<readonly AttemptFacts[]> | NotRead<AttemptsReason>> {
+    async attempts(run: AnyTaskRunRef): Promise<Found<readonly AttemptFacts[]> | NotRead<AttemptsReadReason>> {
       const meta = getTaskRefMeta(run);
 
       const call = encodeReadAttempts({

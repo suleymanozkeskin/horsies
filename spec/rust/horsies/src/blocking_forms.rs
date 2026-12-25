@@ -382,7 +382,7 @@ impl Schedules {
         unimplemented!("API design crate")
     }
     /// Fires one fire time by hand; the manual fire and the scheduled fire of that time are one run.
-    pub fn fire(&self, name: &str, fire_time: Timestamp, reason: &str) -> FireOutcome {
+    pub fn fire(&self, name: &str, fire_time: Timestamp, reason: &str) -> ScheduleFireOutcome {
         unimplemented!("API design crate")
     }
     pub fn state(&self, name: &str) -> Result<ScheduleState, ScheduleReadReason> {
@@ -413,7 +413,7 @@ impl Queues {
 }
 
 impl Limits {
-    pub fn set_max_open(&self, name: &str, max_open: u32, reason: &str) -> SetMaxOpenOutcome {
+    pub fn set_max_open(&self, name: &str, max_open: u32, reason: &str) -> LimitSetMaxOpenOutcome {
         unimplemented!("API design crate")
     }
     pub fn state(&self, name: &str) -> Result<RunLimitState, LimitReadReason> {
@@ -435,10 +435,10 @@ impl Limits {
 impl Feed {
     /// Registers a feed reader. A `FeedStart::After` position is exclusive. Retention keeps unread events up to
     /// `max_lag` (1 minute or more, no maximum); after that `read` can answer `FeedGap`.
-    pub fn register(&self, name: &str, start: FeedStart, max_lag: Duration) -> RegisterOutcome {
+    pub fn register(&self, name: &str, start: FeedStart, max_lag: Duration) -> FeedRegisterOutcome {
         unimplemented!("API design crate")
     }
-    pub fn unregister(&self, name: &str) -> UnregisterOutcome {
+    pub fn unregister(&self, name: &str) -> FeedUnregisterOutcome {
         unimplemented!("API design crate")
     }
     /// Reads at most 1,000 events after `after`, in feed order, and moves the reader's acknowledged position to
@@ -466,7 +466,7 @@ impl Ops {
         unimplemented!("API design crate")
     }
     /// Asks a worker on any host to drain: it takes no new work and lets running work finish.
-    pub fn drain_worker(&self, worker: &WorkerId, reason: &str) -> CommandOutcome<DrainReason> {
+    pub fn drain_worker(&self, worker: &WorkerId, reason: &str) -> CommandOutcome<WorkerDrainReason> {
         unimplemented!("API design crate")
     }
     /// The registered versions of workflow `name` (every version when `version` is `None`).
@@ -684,7 +684,7 @@ impl Client {
         &self,
         run: &W,
         max_wait: Duration,
-    ) -> Result<StateWaitAnswer<WorkflowRunFacts>, StateWaitReason> {
+    ) -> Result<ChangeWaitAnswer<WorkflowRunFacts>, ChangeWaitReason> {
         unimplemented!("API design crate")
     }
     /// Waits up to `max_wait` for the next state change of a workflow run after `after`.
@@ -693,7 +693,7 @@ impl Client {
         run: &W,
         after: &ChangeToken,
         max_wait: Duration,
-    ) -> Result<StateWaitAnswer<WorkflowRunFacts>, StateWaitAfterReason> {
+    ) -> Result<ChangeWaitAnswer<WorkflowRunFacts>, TokenChangeWaitReason> {
         unimplemented!("API design crate")
     }
     /// Answers the latest published value at once if one exists, else waits up to `max_wait` for the first one.
@@ -712,7 +712,7 @@ impl Client {
         value: PublishedValue<V>,
         after: &ChangeToken,
         max_wait: Duration,
-    ) -> Result<PublishedWaitAnswer<V, R::StateCode>, PublishedWaitAfterReason> {
+    ) -> Result<PublishedWaitAnswer<V, R::StateCode>, TokenPublishedWaitReason> {
         unimplemented!("API design crate")
     }
     /// Waits up to `max_wait` for the reply to a signal whose reply type crosses the wire.
@@ -737,7 +737,7 @@ impl Client {
     pub fn state<R: RunRef>(&self, run: &R) -> Result<R::Facts, ReadReason> {
         unimplemented!("API design crate")
     }
-    pub fn input<R: RunRef>(&self, run: &R) -> Result<R::Input, ValueReadReason> {
+    pub fn input<R: RunRef>(&self, run: &R) -> Result<R::Input, InputReadReason> {
         unimplemented!("API design crate")
     }
     /// Reads the latest value that the run published under this name.
@@ -745,7 +745,7 @@ impl Client {
         &self,
         run: &R,
         value: PublishedValue<V>,
-    ) -> Result<PublishedAnswer<V>, PublishedReadReason> {
+    ) -> Result<PublishedReadAnswer<V>, PublishedReadReason> {
         unimplemented!("API design crate")
     }
     /// The attempts of a task run, in attempt order.
@@ -773,7 +773,7 @@ impl Client {
         unimplemented!("API design crate")
     }
     /// The runs that the run end hooks started.
-    pub fn end_hooks<W: WorkflowRef>(&self, run: &W) -> Result<EndHooksAnswer, ReadReason> {
+    pub fn end_hooks<W: WorkflowRef>(&self, run: &W) -> Result<EndHooksReadAnswer, ReadReason> {
         unimplemented!("API design crate")
     }
     /// The runs that the end hooks of one step started (`step`: a 1-based step number or a node id).
@@ -781,7 +781,7 @@ impl Client {
         &self,
         run: &W,
         step: impl Into<W::Step>,
-    ) -> Result<EndHooksAnswer, W::StepEndHooksReadReason> {
+    ) -> Result<EndHooksReadAnswer, W::StepEndHooksReadReason> {
         unimplemented!("API design crate")
     }
     /// The run's events with their times, in order (the feed gives positions; a history row has none).
@@ -959,7 +959,7 @@ impl NoWaitApp {
         &self,
         run: &R,
         value: PublishedValue<V>,
-    ) -> Result<PublishedAnswer<V>, PublishedReadReason> {
+    ) -> Result<PublishedReadAnswer<V>, PublishedReadReason> {
         unimplemented!("API design crate")
     }
     /// Repairs a lost reply: finds the first call, or makes the same request now with the same run id.
@@ -1074,7 +1074,7 @@ impl Attempt {
     pub fn read_published<V: Value>(
         &self,
         value: PublishedValue<V>,
-    ) -> Result<PublishedAnswer<V>, AttemptReadReason> {
+    ) -> Result<PublishedReadAnswer<V>, AttemptReadReason> {
         unimplemented!("API design crate")
     }
 }
@@ -1237,7 +1237,7 @@ impl WorkflowContext {
         &self,
         run: &R,
         value: PublishedValue<V>,
-    ) -> Result<PublishedAnswer<V>, RecordedValueReadReason> {
+    ) -> Result<PublishedReadAnswer<V>, RecordedPublishedReadReason> {
         unimplemented!("API design crate")
     }
     /// Publishes the latest value of a declared name. No outcome. A value over the registered limit

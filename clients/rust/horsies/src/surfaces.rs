@@ -280,11 +280,11 @@ pub(crate) async fn schedule_fire(
     name: &str,
     fire_time: DateTime<Utc>,
     reason: &str,
-) -> FireOutcome {
+) -> ScheduleFireOutcome {
     let call = CallName::FireSchedule;
     let fire_time = match wire::wire_instant(call, "fire_time", fire_time) {
         Ok(fire_time) => fire_time,
-        Err(invalid) => return FireOutcome::NotFired(reason_of_invalid(invalid)),
+        Err(invalid) => return ScheduleFireOutcome::NotFired(reason_of_invalid(invalid)),
     };
     let request = match Args::new()
         .plain("name", json!(name))
@@ -293,17 +293,17 @@ pub(crate) async fn schedule_fire(
         .read::<FireArgs>(call)
     {
         Ok(request) => request,
-        Err(invalid) => return FireOutcome::NotFired(reason_of_invalid(invalid)),
+        Err(invalid) => return ScheduleFireOutcome::NotFired(reason_of_invalid(invalid)),
     };
     match shared.link.run::<FireSchedule>(request).await {
         Ok(fired) => {
             let run = fired_run_ref(&fired);
             match fired.already_fired {
-                true => FireOutcome::AlreadyFired {
+                true => ScheduleFireOutcome::AlreadyFired {
                     fire_time: fired.fire_time,
                     run,
                 },
-                false => FireOutcome::Fired {
+                false => ScheduleFireOutcome::Fired {
                     fire_time: fired.fire_time,
                     run,
                     skipped_before: fired.skipped_before,
@@ -367,15 +367,17 @@ fn workflow_version_of(version: i16) -> u16 {
 }
 
 /// THE PLACE of `MaybeFired`: the core refusal of a manual fire as the outcome of `fire`.
-fn fire_failure(refusal: horsies_core::refusal::Refusal) -> FireOutcome {
+fn fire_failure(refusal: horsies_core::refusal::Refusal) -> ScheduleFireOutcome {
     fire_failure_of(any_refusal(refusal))
 }
 
-fn fire_failure_of(any: AnyRefusal) -> FireOutcome {
+fn fire_failure_of(any: AnyRefusal) -> ScheduleFireOutcome {
     match any.form() {
-        RefusalForm::LostReplyRepeatable { reply, .. } => FireOutcome::MaybeFired(MaybeFired {
-            reason: reply.reading_the_state("schedules.fire"),
-        }),
+        RefusalForm::LostReplyRepeatable { reply, .. } => {
+            ScheduleFireOutcome::MaybeFired(MaybeFired {
+                reason: reply.reading_the_state("schedules.fire"),
+            })
+        }
         RefusalForm::LostReplySameCall(_) => crate::link::defect(
             "schedules.fire".to_owned(),
             "expected a lost reply with retry SAME_CALL_READS_THE_STATE, got SAME_CALL_AGAIN"
@@ -384,7 +386,7 @@ fn fire_failure_of(any: AnyRefusal) -> FireOutcome {
         other @ (RefusalForm::KeyConflict { .. }
         | RefusalForm::ScheduleNameTaken
         | RefusalForm::CoreOnly(_)
-        | RefusalForm::Reason(_)) => FireOutcome::NotFired(from_any(other.into())),
+        | RefusalForm::Reason(_)) => ScheduleFireOutcome::NotFired(from_any(other.into())),
     }
 }
 
@@ -709,11 +711,11 @@ pub(crate) async fn drain_worker(
     shared: &ClientShared,
     worker: &WorkerId,
     reason: &str,
-) -> CommandOutcome<DrainReason> {
+) -> CommandOutcome<WorkerDrainReason> {
     let reason = match wire::operator_reason(CallName::DrainWorker, reason) {
         Ok(reason) => reason,
         Err(refused) => {
-            return CommandOutcome::NotApplied(reason_of_invalid::<DrainReason>(refused));
+            return CommandOutcome::NotApplied(reason_of_invalid::<WorkerDrainReason>(refused));
         }
     };
     match shared
@@ -832,11 +834,11 @@ pub(crate) async fn feed_register(
     name: &str,
     start: FeedStart,
     max_lag: Duration,
-) -> RegisterOutcome {
+) -> FeedRegisterOutcome {
     use horsies_core::operations::feed::{FeedStartAt, RegisterFeedReader};
     let call = CallName::RegisterFeedReader;
     let not_registered =
-        |invalid: InvalidCall| RegisterOutcome::ReaderNotRegistered(reason_of_invalid(invalid));
+        |invalid: InvalidCall| FeedRegisterOutcome::ReaderNotRegistered(reason_of_invalid(invalid));
     let name = match feed_reader_name(call, name) {
         Ok(name) => name,
         Err(invalid) => return not_registered(invalid),
@@ -862,8 +864,8 @@ pub(crate) async fn feed_register(
         Ok(registered) => {
             let position = FeedPosition::of_core(registered.position);
             match registered.already_registered {
-                true => RegisterOutcome::ReaderAlreadyRegistered { position },
-                false => RegisterOutcome::ReaderRegistered { position },
+                true => FeedRegisterOutcome::ReaderAlreadyRegistered { position },
+                false => FeedRegisterOutcome::ReaderRegistered { position },
             }
         }
         Err(refusal) => register_failure(refusal),
@@ -871,14 +873,14 @@ pub(crate) async fn feed_register(
 }
 
 /// THE PLACE of `MaybeReaderRegistered`: the core refusal of a feed register as the outcome of `register`.
-fn register_failure(refusal: horsies_core::refusal::Refusal) -> RegisterOutcome {
+fn register_failure(refusal: horsies_core::refusal::Refusal) -> FeedRegisterOutcome {
     register_failure_of(any_refusal(refusal))
 }
 
-fn register_failure_of(any: AnyRefusal) -> RegisterOutcome {
+fn register_failure_of(any: AnyRefusal) -> FeedRegisterOutcome {
     match any.form() {
         RefusalForm::LostReplySameCall(reply) => {
-            RegisterOutcome::MaybeReaderRegistered(MaybeReaderRegistered { reason: reply })
+            FeedRegisterOutcome::MaybeReaderRegistered(MaybeReaderRegistered { reason: reply })
         }
         RefusalForm::LostReplyRepeatable { reply, .. } => crate::link::defect(
             "feed.register".to_owned(),
@@ -890,16 +892,18 @@ fn register_failure_of(any: AnyRefusal) -> RegisterOutcome {
         other @ (RefusalForm::KeyConflict { .. }
         | RefusalForm::ScheduleNameTaken
         | RefusalForm::CoreOnly(_)
-        | RefusalForm::Reason(_)) => RegisterOutcome::ReaderNotRegistered(from_any(other.into())),
+        | RefusalForm::Reason(_)) => {
+            FeedRegisterOutcome::ReaderNotRegistered(from_any(other.into()))
+        }
     }
 }
 
 /// `Feed::unregister`.
-pub(crate) async fn feed_unregister(shared: &ClientShared, name: &str) -> UnregisterOutcome {
+pub(crate) async fn feed_unregister(shared: &ClientShared, name: &str) -> FeedUnregisterOutcome {
     use horsies_core::operations::feed::UnregisterFeedReader;
     let name = match feed_reader_name(CallName::UnregisterFeedReader, name) {
         Ok(name) => name,
-        Err(invalid) => return UnregisterOutcome::ReaderNotRemoved(reason_of_invalid(invalid)),
+        Err(invalid) => return FeedUnregisterOutcome::ReaderNotRemoved(reason_of_invalid(invalid)),
     };
     match shared
         .link
@@ -907,22 +911,22 @@ pub(crate) async fn feed_unregister(shared: &ClientShared, name: &str) -> Unregi
         .await
     {
         Ok(removed) => match removed.already_absent {
-            true => UnregisterOutcome::ReaderAlreadyAbsent,
-            false => UnregisterOutcome::ReaderRemoved,
+            true => FeedUnregisterOutcome::ReaderAlreadyAbsent,
+            false => FeedUnregisterOutcome::ReaderRemoved,
         },
         Err(refusal) => unregister_failure(refusal),
     }
 }
 
 /// THE PLACE of `MaybeReaderRemoved`: the core refusal of a feed unregister as the outcome of `unregister`.
-fn unregister_failure(refusal: horsies_core::refusal::Refusal) -> UnregisterOutcome {
+fn unregister_failure(refusal: horsies_core::refusal::Refusal) -> FeedUnregisterOutcome {
     unregister_failure_of(any_refusal(refusal))
 }
 
-fn unregister_failure_of(any: AnyRefusal) -> UnregisterOutcome {
+fn unregister_failure_of(any: AnyRefusal) -> FeedUnregisterOutcome {
     match any.form() {
         RefusalForm::LostReplySameCall(reply) => {
-            UnregisterOutcome::MaybeReaderRemoved(MaybeReaderRemoved { reason: reply })
+            FeedUnregisterOutcome::MaybeReaderRemoved(MaybeReaderRemoved { reason: reply })
         }
         RefusalForm::LostReplyRepeatable { reply, .. } => crate::link::defect(
             "feed.unregister".to_owned(),
@@ -934,7 +938,9 @@ fn unregister_failure_of(any: AnyRefusal) -> UnregisterOutcome {
         other @ (RefusalForm::KeyConflict { .. }
         | RefusalForm::ScheduleNameTaken
         | RefusalForm::CoreOnly(_)
-        | RefusalForm::Reason(_)) => UnregisterOutcome::ReaderNotRemoved(from_any(other.into())),
+        | RefusalForm::Reason(_)) => {
+            FeedUnregisterOutcome::ReaderNotRemoved(from_any(other.into()))
+        }
     }
 }
 
@@ -1632,7 +1638,7 @@ mod lost_reply_reason_tests {
             CoreCallName::FireSchedule,
             LostCallKeying::ReadsTheState,
         )) {
-            FireOutcome::MaybeFired(maybe) => {
+            ScheduleFireOutcome::MaybeFired(maybe) => {
                 assert_eq!(maybe.reason.retry(), RetryCondition::SameCallReadsTheState);
             }
             other => panic!("unexpected fire outcome: {other:?}"),
@@ -1648,7 +1654,7 @@ mod lost_reply_reason_tests {
         });
 
         match register_failure_of(lost_call_again(CoreCallName::RegisterFeedReader)) {
-            RegisterOutcome::MaybeReaderRegistered(maybe) => {
+            FeedRegisterOutcome::MaybeReaderRegistered(maybe) => {
                 assert_eq!(maybe.reason.retry(), RetryCondition::SameCallAgain);
             }
             other => panic!("unexpected register outcome: {other:?}"),
@@ -1661,7 +1667,7 @@ mod lost_reply_reason_tests {
         });
 
         match unregister_failure_of(lost_call_again(CoreCallName::UnregisterFeedReader)) {
-            UnregisterOutcome::MaybeReaderRemoved(maybe) => {
+            FeedUnregisterOutcome::MaybeReaderRemoved(maybe) => {
                 assert_eq!(maybe.reason.retry(), RetryCondition::SameCallAgain);
             }
             other => panic!("unexpected unregister outcome: {other:?}"),

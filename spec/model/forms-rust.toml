@@ -533,7 +533,7 @@ calls = ["app.move_to_version", "no_wait_app.move_to_version"]
 source = "a write that can end in a Maybe gives one flat outcome enum"
 
 [[outcome_enum]]
-enum = "SetMaxOpenOutcome"
+enum = "LimitSetMaxOpenOutcome"
 calls = ["limits.set_max_open"]
 source = "a write that can end in a Maybe gives one flat outcome enum"
 
@@ -543,17 +543,17 @@ calls = ["schedules.create"]
 source = "a write that can end in a Maybe gives one flat outcome enum"
 
 [[outcome_enum]]
-enum = "FireOutcome"
+enum = "ScheduleFireOutcome"
 calls = ["schedules.fire"]
 source = "a write that can end in a Maybe gives one flat outcome enum"
 
 [[outcome_enum]]
-enum = "RegisterOutcome"
+enum = "FeedRegisterOutcome"
 calls = ["feed.register"]
 source = "a write that can end in a Maybe gives one flat outcome enum"
 
 [[outcome_enum]]
-enum = "UnregisterOutcome"
+enum = "FeedUnregisterOutcome"
 calls = ["feed.unregister"]
 source = "a write that can end in a Maybe gives one flat outcome enum"
 

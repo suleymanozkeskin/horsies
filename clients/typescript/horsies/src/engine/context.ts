@@ -189,12 +189,12 @@ import type {
   RecordedCommandFaults,
   RecordedKeyedSendOutcome,
   RecordedKeyedStartOutcome,
-  RecordedPublishedOutcome,
+  RecordedPublishedReadOutcome,
   RecordedSendOutcome,
   RecordedSignalOrStartOutcome,
   RecordedSignalOutcome,
   RecordedStartOutcome,
-  RecordedStateReason,
+  RecordedStateReadReason,
   RecordedValueInvalid,
   RunCommands,
   RunCommandTargetReason,
@@ -3086,8 +3086,8 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
 
   // ---- Recorded reads ----
 
-  state(run: AnyTaskRunRef): Promise<Found<TaskRunFacts> | NotRead<RecordedStateReason>>;
-  state(run: AnyWorkflowRunRef): Promise<Found<WorkflowRunFacts> | NotRead<RecordedStateReason>>;
+  state(run: AnyTaskRunRef): Promise<Found<TaskRunFacts> | NotRead<RecordedStateReadReason>>;
+  state(run: AnyWorkflowRunRef): Promise<Found<WorkflowRunFacts> | NotRead<RecordedStateReadReason>>;
   async state(run: AnyRunRef): Promise<unknown> {
     const isWf = isWorkflowRunRef(run);
 
@@ -3161,7 +3161,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     }
   }
 
-  async published<V>(run: AnyRunRef, published: PublishedValue<V>): Promise<RecordedPublishedOutcome<V>> {
+  async published<V>(run: AnyRunRef, published: PublishedValue<V>): Promise<RecordedPublishedReadOutcome<V>> {
     const isWf = isWorkflowRunRef(run);
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const pub = published as PublishedValueInternal<V>;

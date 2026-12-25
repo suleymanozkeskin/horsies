@@ -8,7 +8,7 @@ use horsies::{
     BatchSendOutcome, BatchStartOutcome, Client, CommandOutcome, DurableRunEndReason, FeedPosition,
     KeyedBatchSendReason, KeyedBatchStartReason, KeyedRerunOutcome, Once, Origin,
     PublishedWaitAnswer, RunEndKind, RunFilter, RunId, RunSummary, RunningSteps, SendOutcome,
-    StartOutcome, StateWaitAnswer, StepKind, TaskRunEndReason, Timestamp, WaitAnswer, WaitError,
+    StartOutcome, ChangeWaitAnswer, StepKind, TaskRunEndReason, Timestamp, WaitAnswer, WaitError,
     WorkflowRunId, WorkflowRunState,
 };
 use horsies_e2e::flt_helpers::start_run;
@@ -526,7 +526,7 @@ async fn adp_24_caller_change_and_published_waits() {
         };
     let watched = &publisher;
     let first = match app.wait_change(watched, BOUND).await {
-        Ok(StateWaitAnswer::Seen(seen)) => seen,
+        Ok(ChangeWaitAnswer::Seen(seen)) => seen,
         other => panic!("wait_change: {other:?}"),
     };
     assert!(
@@ -536,7 +536,7 @@ async fn adp_24_caller_change_and_published_waits() {
     );
     let mut token = first.token;
     match app.wait_change_after(watched, &token, APPEARS).await {
-        Ok(StateWaitAnswer::NoChangeYet { .. }) => {}
+        Ok(ChangeWaitAnswer::NoChangeYet { .. }) => {}
         other => panic!("wait_change_after quiet: {other:?}"),
     }
     match app.pause(watched, "surface: pause the watch").await {
@@ -544,7 +544,7 @@ async fn adp_24_caller_change_and_published_waits() {
         other => panic!("pause: {other:?}"),
     }
     let seen_paused = match app.wait_change_after(watched, &token, BOUND).await {
-        Ok(StateWaitAnswer::Seen(seen)) => seen,
+        Ok(ChangeWaitAnswer::Seen(seen)) => seen,
         other => panic!("wait_change_after paused: {other:?}"),
     };
     // guarantee: P8-5
@@ -559,7 +559,7 @@ async fn adp_24_caller_change_and_published_waits() {
         other => panic!("resume: {other:?}"),
     }
     let seen_open = match app.wait_change_after(watched, &token, BOUND).await {
-        Ok(StateWaitAnswer::Seen(seen)) => seen,
+        Ok(ChangeWaitAnswer::Seen(seen)) => seen,
         other => panic!("wait_change_after open: {other:?}"),
     };
     assert!(
@@ -575,7 +575,7 @@ async fn adp_24_caller_change_and_published_waits() {
         other => panic!("start quarantine: {other:?}"),
     };
     let (mut quarantined_state, mut change_token) = match app.wait_change(&bad, BOUND).await {
-        Ok(StateWaitAnswer::Seen(seen)) => (
+        Ok(ChangeWaitAnswer::Seen(seen)) => (
             matches!(seen.value.state, WorkflowRunState::Quarantined(_)),
             seen.token,
         ),
@@ -586,7 +586,7 @@ async fn adp_24_caller_change_and_published_waits() {
             break;
         }
         match app.wait_change_after(&bad, &change_token, BOUND).await {
-            Ok(StateWaitAnswer::Seen(seen)) => {
+            Ok(ChangeWaitAnswer::Seen(seen)) => {
                 quarantined_state = matches!(seen.value.state, WorkflowRunState::Quarantined(_));
                 change_token = seen.token;
             }
@@ -605,7 +605,7 @@ async fn adp_24_caller_change_and_published_waits() {
         "the bad run returned from wait while quarantined"
     );
     match app.wait_change_after(&bad, &watched_token, BOUND).await {
-        Err(horsies::StateWaitAfterReason::TokenOfAnotherRun(_)) => {}
+        Err(horsies::TokenChangeWaitReason::TokenOfAnotherRun(_)) => {}
         other => panic!("wait_change_after token of another run: {other:?}"),
     }
     let published_one = match app.wait_published(watched, PUB, BOUND).await {
@@ -697,7 +697,7 @@ async fn adp_24_caller_change_and_published_waits() {
         .wait_published_after(&task_run, PUB, &published_two.token, BOUND)
         .await
     {
-        Err(horsies::PublishedWaitAfterReason::TokenOfAnotherRun(_)) => {}
+        Err(horsies::TokenPublishedWaitReason::TokenOfAnotherRun(_)) => {}
         other => panic!("wait_published cross token: {other:?}"),
     }
     expect_done(&app, &task_run, "pub-task").await;
@@ -1099,7 +1099,7 @@ async fn quarantine_round(app: &Client, label: &str) -> QuarantineRound {
     let what = format!("{label} waits for its signal");
     wait_suspended_in(app, &run, StepKind::WaitForFirst, &what).await;
     let seen = match app.wait_change(&run, BOUND).await {
-        Ok(StateWaitAnswer::Seen(seen)) => seen,
+        Ok(ChangeWaitAnswer::Seen(seen)) => seen,
         other => panic!("{label}: {other:?}"),
     };
     assert!(
@@ -1134,7 +1134,7 @@ async fn quarantine_round(app: &Client, label: &str) -> QuarantineRound {
     assert!(
         matches!(
             &change,
-            Ok(StateWaitAnswer::Seen(seen))
+            Ok(ChangeWaitAnswer::Seen(seen))
                 if matches!(seen.value.state, WorkflowRunState::Quarantined(_))
         ),
         "{label}: {change:?}"

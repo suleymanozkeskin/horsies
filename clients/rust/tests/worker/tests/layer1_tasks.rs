@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use horsies::{
     AttemptEnd, AttemptEnded, AttemptFacts, BlockingTask, CancelScope, Deadline, KeyedSendOutcome,
-    Once, OutputWaitAnswer, PublishedAnswer, ReadReason, RunEndKind, SendInvalid, SendOutcome,
+    Once, OutputWaitAnswer, PublishedReadAnswer, ReadReason, RunEndKind, SendInvalid, SendOutcome,
     SendReason, Task, TaskRunEndCancel, TaskRunEndDeadline, TaskRunEndFailure, TaskRunQueue,
     TaskRunState, Timestamp, WaitAnswer, WaitError,
 };
@@ -53,7 +53,7 @@ async fn test_basic_execution_kwargs_complex_output_published_and_chunks() {
         .await
         .must("read published");
     assert!(
-        matches!(&published, PublishedAnswer::Published(text) if text == "x=21"),
+        matches!(&published, PublishedReadAnswer::Published(text) if text == "x=21"),
         "published value: {published:?}"
     );
     let output = suite

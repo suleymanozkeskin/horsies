@@ -664,7 +664,7 @@ class NoWaitApp:
             self._core, build_published_call(run, published), NotRead, _decoder(decode_published_reply, run, published)
         )
 
-    def workflow_run(self, id: WorkflowRunId) -> WorkflowRunOfIdOutcome:
+    def workflow_run(self, id: WorkflowRunId) -> WorkflowRunReadOutcome:
         """The ref of a workflow run from its id alone (a log line, an event), of the form that the run has: a
                 `DurableRunRef` or a `GraphRunRef`, values left encoded. `match` it to make a call of one form."""
         return _run_sync(
@@ -770,7 +770,7 @@ class NoWaitApp:
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
         return decode_request_end_reply(answered, ans_meta, ans_values)
 
-    def move_to_version(self, run: AnyDurableRunRef, *, version: int, reason: str) -> NoWaitMoveToVersionOutcome:
+    def move_to_version(self, run: AnyDurableRunRef, *, version: int, reason: str) -> NoWaitVersionMoveOutcome:
         refused_reason = text_refusal(CallName.MOVE_WORKFLOW_TO_VERSION, 'reason', reason)
         if refused_reason is not None:
             return NotApplied(cast('Any', refused_reason))
@@ -1345,7 +1345,7 @@ class Horsies(NoWaitApp):
         return decode_attempts_reply(answered, ans_meta, ans_values)
 
     @overload
-    def steps(self, run: AnyDurableRunRef, *, page_size: int, after: PageCursor | None=None) -> StepsReadOutcome: ...
+    def steps(self, run: AnyDurableRunRef, *, page_size: int, after: PageCursor | None=None) -> DurableStepsReadOutcome: ...
 
     @overload
     def steps(self, run: GraphRunRef[object, object], *, page_size: int, after: PageCursor | None=None) -> GraphStepsReadOutcome: ...
@@ -1363,27 +1363,27 @@ class Horsies(NoWaitApp):
         return decode_steps_reply(answered, ans_meta, ans_values)
 
     @overload
-    def step[In, T, E](self, run: AnyDurableRunRef, step: int, definition: Task[In, T, E] | DatabaseStepTask[In, T, E]) -> StepReadOutcome[StepState[T, E]]:
+    def step[In, T, E](self, run: AnyDurableRunRef, step: int, definition: Task[In, T, E] | DatabaseStepTask[In, T, E]) -> DurableStepReadOutcome[StepState[T, E]]:
         """One step of a durable-function run by its 1-based number (at most 2,147,483,647)."""
 
     @overload
-    def step[In, T, E](self, run: AnyDurableRunRef, step: int, definition: DurableFunction[In, T, E]) -> StepReadOutcome[StepState[T, E, DurableFunctionStepReadEnd]]: ...
+    def step[In, T, E](self, run: AnyDurableRunRef, step: int, definition: DurableFunction[In, T, E]) -> DurableStepReadOutcome[StepState[T, E, DurableFunctionStepReadEnd]]: ...
 
     @overload
-    def step[In, T](self, run: AnyDurableRunRef, step: int, definition: Graph[In, T]) -> StepReadOutcome[StepState[T, Never, GraphStepReadEnd]]: ...
+    def step[In, T](self, run: AnyDurableRunRef, step: int, definition: Graph[In, T]) -> DurableStepReadOutcome[StepState[T, Never, GraphStepReadEnd]]: ...
 
     @overload
-    def step[In, T, E](self, run: GraphRunRef[object, object], step: str, definition: Task[In, T, E]) -> NodeReadOutcome[StepState[T, E]]:
+    def step[In, T, E](self, run: GraphRunRef[object, object], step: str, definition: Task[In, T, E]) -> GraphStepReadOutcome[StepState[T, E]]:
         """One node of a graph run by its node id."""
 
     @overload
-    def step[In, T, E](self, run: GraphRunRef[object, object], step: str, definition: DurableFunction[In, T, E]) -> NodeReadOutcome[StepState[T, E, DurableFunctionStepReadEnd]]: ...
+    def step[In, T, E](self, run: GraphRunRef[object, object], step: str, definition: DurableFunction[In, T, E]) -> GraphStepReadOutcome[StepState[T, E, DurableFunctionStepReadEnd]]: ...
 
     @overload
-    def step[In, T](self, run: GraphRunRef[object, object], step: str, definition: Graph[In, T]) -> NodeReadOutcome[StepState[T, Never, GraphStepReadEnd]]: ...
+    def step[In, T](self, run: GraphRunRef[object, object], step: str, definition: Graph[In, T]) -> GraphStepReadOutcome[StepState[T, Never, GraphStepReadEnd]]: ...
 
     @overload
-    def step[S: Signal[Never]](self, run: GraphRunRef[object, object], step: str, definition: type[S]) -> NodeReadOutcome[StepState[S, Never, SignalWaitStepReadEnd]]:
+    def step[S: Signal[Never]](self, run: GraphRunRef[object, object], step: str, definition: type[S]) -> GraphStepReadOutcome[StepState[S, Never, SignalWaitStepReadEnd]]:
         """One signal wait node of a graph run, by the signal that it waits for: `Completed` holds the payload."""
 
     def step(self, run: AnyWorkflowRunRef, step: str | int, definition: Any) -> Any:
@@ -1402,11 +1402,11 @@ class Horsies(NoWaitApp):
         """The runs that the end hooks of `run` started."""
 
     @overload
-    def end_hooks(self, run: AnyDurableRunRef, *, step: int) -> StepEndHooksReadOutcome:
+    def end_hooks(self, run: AnyDurableRunRef, *, step: int) -> DurableStepEndHooksReadOutcome:
         """The runs that the end hooks of one step started."""
 
     @overload
-    def end_hooks(self, run: GraphRunRef[object, object], *, step: str) -> NodeEndHooksReadOutcome:
+    def end_hooks(self, run: GraphRunRef[object, object], *, step: str) -> GraphStepEndHooksReadOutcome:
         """The runs that the end hooks of one node started."""
 
     def end_hooks(self, run: AnyWorkflowRunRef, step: str | int | None = None) -> Any:
@@ -1536,7 +1536,7 @@ class Horsies(NoWaitApp):
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
         return decode_request_end_reply(answered, ans_meta, ans_values)
 
-    def move_to_version(self, run: AnyDurableRunRef, *, version: int, reason: str) -> MoveToVersionOutcome:
+    def move_to_version(self, run: AnyDurableRunRef, *, version: int, reason: str) -> VersionMoveOutcome:
         """The next wake-up of the run replays on `version`. A graph run is a type error."""
         refused_reason = text_refusal(CallName.MOVE_WORKFLOW_TO_VERSION, 'reason', reason)
         if refused_reason is not None:
@@ -2240,7 +2240,7 @@ class Schedules:
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
         return decode_fire_schedule_reply(answered, ans_meta, ans_values)
 
-    def state(self, name: str) -> ScheduleStateOutcome:
+    def state(self, name: str) -> ScheduleReadOutcome:
         refused_name = text_refusal(CallName.SCHEDULE_STATE, 'name', name)
         if refused_name is not None:
             return NotRead(cast('Any', refused_name))
@@ -2248,7 +2248,7 @@ class Schedules:
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
         return decode_schedule_state_reply(answered, ans_meta, ans_values)
 
-    def fires(self, name: str, *, page_size: int, after: PageCursor | None=None, from_at: datetime | None=None, to_at: datetime | None=None) -> ScheduleFiresOutcome:
+    def fires(self, name: str, *, page_size: int, after: PageCursor | None=None, from_at: datetime | None=None, to_at: datetime | None=None) -> ScheduleFiresReadOutcome:
         """The fire history (`page_size` 1 to 1,000; an optional UTC window `[from_at, to_at]`)."""
         refused_name = text_refusal(CallName.SCHEDULE_FIRES, 'name', name)
         if refused_name is not None:
@@ -2279,7 +2279,7 @@ class Queues:
     def __init__(self, core_client: _ClientWire) -> None:
         self._core = core_client
 
-    def state(self, name: str) -> QueueStateOutcome:
+    def state(self, name: str) -> QueueReadOutcome:
         refused_name = text_refusal(CallName.QUEUE_STATE, 'name', name)
         if refused_name is not None:
             return NotRead(cast('Any', refused_name))
@@ -2319,7 +2319,7 @@ class Limits:
     def __init__(self, core_client: _ClientWire) -> None:
         self._core = core_client
 
-    def set_max_open(self, name: str, *, max_open: int, reason: str) -> SetMaxOpenOutcome:
+    def set_max_open(self, name: str, *, max_open: int, reason: str) -> LimitSetMaxOpenOutcome:
         """Sets the live bound of a run limit (1 to 10,000; `initial_max_open` only seeds it)."""
         refused_name = text_refusal(CallName.SET_MAX_OPEN, 'name', name)
         if refused_name is not None:
@@ -2331,7 +2331,7 @@ class Limits:
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
         return decode_set_max_open_reply(answered, ans_meta, ans_values)
 
-    def state(self, name: str) -> LimitStateOutcome:
+    def state(self, name: str) -> LimitReadOutcome:
         refused_name = text_refusal(CallName.LIMIT_STATE, 'name', name)
         if refused_name is not None:
             return NotRead(cast('Any', refused_name))
@@ -2339,7 +2339,7 @@ class Limits:
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
         return decode_limit_state_reply(answered, ans_meta, ans_values)
 
-    def list_runs(self, name: str, *, role: Literal[LimitPlace.HOLDS_PLACE, LimitPlace.WAITS_FOR_PLACE] | None=None, key: str | int | TaskRunId | WorkflowRunId | CreatedByNoRun | None=None, page_size: int, after: PageCursor | None=None) -> LimitRunsOutcome:
+    def list_runs(self, name: str, *, role: Literal[LimitPlace.HOLDS_PLACE, LimitPlace.WAITS_FOR_PLACE] | None=None, key: str | int | TaskRunId | WorkflowRunId | CreatedByNoRun | None=None, page_size: int, after: PageCursor | None=None) -> LimitRunsReadOutcome:
         """The runs under a limit (`role` none: both). `key`: a text or an int is the value of the key field of a
                 `per_key` limit; a creating run id or `CreatedByNoRun.NO_RUN` selects runs of a `per_creating_run` limit."""
         refused_name = text_refusal(CallName.LIMIT_RUNS, 'name', name)
@@ -2428,7 +2428,7 @@ class Ops:
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
         return decode_health_reply(answered, ans_meta, ans_values)
 
-    def drain_worker(self, worker: WorkerId, *, reason: str) -> DrainWorkerOutcome:
+    def drain_worker(self, worker: WorkerId, *, reason: str) -> WorkerDrainOutcome:
         """Asks `worker` to drain: no new claims, running work finishes."""
         refused_reason = text_refusal(CallName.DRAIN_WORKER, 'reason', reason)
         if refused_reason is not None:

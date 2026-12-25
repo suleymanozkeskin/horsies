@@ -10,7 +10,7 @@ use horsies::sets::OutboxCallReason;
 use horsies::{
     AttemptEnd, AttemptEndCode, AttemptFacts, BuiltInCode, CheckProblemCode, Client, CodecContext,
     CommandOutcome, Config, Database, Decoded, DurableFunction, DurableFunctionCall,
-    DurableRunEndReason, DurableRunRef, EndHooksAnswer, FireOutcome, Graph, HeldAnswer, LimitPlace,
+    DurableRunEndReason, DurableRunRef, EndHooksReadAnswer, ScheduleFireOutcome, Graph, HeldAnswer, LimitPlace,
     LiveCheckAnswer, NoError, NodeEndReason, OutboxInstallOutcome, PublishedWaitAnswer,
     QuarantineReason, Reason, ReasonCode, RefFact, RequestEndOutcome, RunningSteps, Schedule,
     ScheduleCreateOutcome, ScheduleCreateReason, SchedulePattern, SendOutcome, SendReason,
@@ -516,7 +516,7 @@ async fn check_schedule_options(app: &Client, url: &str) {
     let next = state.next_fire_at.expect("the next fire time");
     let fired = app.schedules().fire(name, next, "test").await;
     let (fire_time, run) = match fired {
-        FireOutcome::Fired { fire_time, run, .. } => (fire_time, run),
+        ScheduleFireOutcome::Fired { fire_time, run, .. } => (fire_time, run),
         other => panic!("the fire made no run: {other:?}"),
     };
     let scheduled = match run {
@@ -572,7 +572,7 @@ async fn check_end_hook_deadline(app: &Client) {
     assert!(matches!(&end, Ok(done) if done.label == "hook"), "{end:?}");
     let found = app.end_hooks(&run).await.expect("the end hooks");
     let hook_id = match &found {
-        EndHooksAnswer::Found(runs) if runs.len() == 1 => runs[0].clone(),
+        EndHooksReadAnswer::Found(runs) if runs.len() == 1 => runs[0].clone(),
         other => panic!("not one end hook run: {other:?}"),
     };
     let hook = program::HookTask::ref_of(invariants::task_id(hook_id, "the end hook run"));

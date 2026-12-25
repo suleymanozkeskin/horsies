@@ -13,10 +13,10 @@ use std::time::Duration;
 #[cfg(any(feature = "tokio-postgres", feature = "sqlx"))]
 use horsies::Once;
 use horsies::{
-    Config, Database, Definitions, DurableFunction, DurableFunctionSpec, EndHooksAnswer, Execution,
-    FeedStart, HorsiesDefect, HorsiesError, NoError, OutputWaitAnswer, PageRequest,
-    PublishedAnswer, PublishedValue, Queue, Retention, Retry, RunStop, Task, TaskSpec, TestRuntime,
-    TestRuntimeReason, TestSettings, WaitAnswer, WaitError, WorkflowContext, blocking,
+    Config, Database, Definitions, DurableFunction, DurableFunctionSpec, EndHooksReadAnswer,
+    Execution, FeedStart, HorsiesDefect, HorsiesError, NoError, OutputWaitAnswer, PageRequest,
+    PublishedReadAnswer, PublishedValue, Queue, Retention, Retry, RunStop, Task, TaskSpec,
+    TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, WaitError, WorkflowContext, blocking,
 };
 use serde::{Deserialize, Serialize};
 
@@ -304,7 +304,7 @@ async fn reads_waits_reruns_feed_ops_and_web_ui_work_on_test_runtime() {
                 .register("e2e-reader", FeedStart::Now, Duration::from_secs(120))
                 .await;
             match reg {
-                horsies::RegisterOutcome::ReaderRegistered { position } => {
+                horsies::FeedRegisterOutcome::ReaderRegistered { position } => {
                     let _ = (pos0, position);
                 }
                 other => panic!("expected a new reader, got {other:?}"),
@@ -352,7 +352,7 @@ async fn reads_waits_reruns_feed_ops_and_web_ui_work_on_test_runtime() {
                 .await
                 .expect("published read should succeed")
             {
-                PublishedAnswer::Published(value) => assert_eq!(value, "running:hello"),
+                PublishedReadAnswer::Published(value) => assert_eq!(value, "running:hello"),
                 other => panic!("expected a published value, got {other:?}"),
             }
 
@@ -379,7 +379,7 @@ async fn reads_waits_reruns_feed_ops_and_web_ui_work_on_test_runtime() {
                 .await
                 .expect("end_hooks should succeed")
             {
-                EndHooksAnswer::Found(runs) => assert!(runs.is_empty()),
+                EndHooksReadAnswer::Found(runs) => assert!(runs.is_empty()),
                 other => panic!("expected the end hooks of an ended run, got {other:?}"),
             }
 
@@ -405,7 +405,7 @@ async fn reads_waits_reruns_feed_ops_and_web_ui_work_on_test_runtime() {
             // 5. Feed unregister.
             let removed = app.feed().unregister("e2e-reader").await;
             assert!(
-                matches!(removed, horsies::UnregisterOutcome::ReaderRemoved),
+                matches!(removed, horsies::FeedUnregisterOutcome::ReaderRemoved),
                 "{removed:?}"
             );
             Ok(())

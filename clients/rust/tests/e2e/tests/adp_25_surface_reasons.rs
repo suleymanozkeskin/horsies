@@ -15,17 +15,17 @@ use horsies::sets::HeldNewRunReason;
 use horsies::{
     AnyHeldCall, AnyRunRef, ApplyRefusedCause, AttemptEnd, AttemptFacts, BatchSendOutcome,
     BatchStartOutcome, BlockingTask, BuiltInCode, CallName, CancelScope, ChildProcessState, Client,
-    CommandOutcome, Config, Database, Deadline, Definitions, DrainClock, DrainReason,
+    CommandOutcome, Config, Database, Deadline, Definitions, DrainClock, WorkerDrainReason,
     DurableFunction, DurableRunRef, DurableStepReadReason, ExecutionKind, FeedPosition,
-    FeedReadOutcome, FeedReadReason, FeedStart, FireOutcome, Graph, GraphStepReadReason,
+    FeedReadOutcome, FeedReadReason, FeedStart, ScheduleFireOutcome, Graph, GraphStepReadReason,
     HeldAnswer, KeyedRun, KeyedSendOutcome, LimitKey, LimitPlace, LiveCheckAnswer, NameKind,
     NamedTarget, NotCompleted, Once, OpsReadReason, Origin, OutboxInstallOutcome, PageRequest,
-    PauseReason, PublishedValue, QuarantineReason, Reason, ReasonCode, RegisterOutcome,
+    PauseReason, PublishedValue, QuarantineReason, Reason, ReasonCode, FeedRegisterOutcome,
     ReplayAnswer, RequestEndOutcome, RerunOutcome, ReturnedOutcome, RunEndKind, RunFilter,
     RunForKeyAnswer, RunId, RunKey, RunRef, RunStateCode, RunSummary, RunningSteps, Schedule,
     ScheduleCreateOutcome, SchedulePattern, SendHeld, SendOutcome, SignalDelivery,
     SignalOrStartOutcome, SignalOrStartReason, SignalOutcome, SignalReason, StartOutcome, StepKind,
-    Task, TaskRunOpenCode, TaskRunQueue, TaskRunState, UnblockReason, UnregisterOutcome,
+    Task, TaskRunOpenCode, TaskRunQueue, TaskRunState, UnblockReason, FeedUnregisterOutcome,
     VersionMoveOutcome, VersionMoveReason, WaitError, WorkerEntry, WorkerFacts, WorkerId,
     WorkerStateCode, WorkflowCommand, WorkflowCommandReason, WorkflowForm, WorkflowRerunReason,
     WorkflowRunFacts, WorkflowRunOpenCode, WorkflowRunQuarantinedCode, WorkflowRunState,
@@ -608,7 +608,7 @@ async fn surface_02_feed_and_step_reason_refusals() {
         .register("ahead", FeedStart::Now, READER_LAG)
         .await;
     assert!(
-        matches!(registered, RegisterOutcome::ReaderRegistered { .. }),
+        matches!(registered, FeedRegisterOutcome::ReaderRegistered { .. }),
         "{registered:?}"
     );
     let ahead_position: FeedPosition = FeedPositionText::end_of_group(10_000_000)
@@ -639,7 +639,7 @@ async fn surface_02_feed_and_step_reason_refusals() {
     assert!(
         matches!(
             &not_found,
-            CommandOutcome::NotApplied(DrainReason::WorkerNotFound(reason))
+            CommandOutcome::NotApplied(WorkerDrainReason::WorkerNotFound(reason))
                 if reason.subject.call == CallName::DrainWorker
         ),
         "{not_found:?}"
@@ -790,7 +790,7 @@ async fn surface_02_a_drain_of_a_declared_dead_worker_is_refused() {
     assert!(
         matches!(
             &refused,
-            CommandOutcome::NotApplied(DrainReason::WorkerAlreadyDeclaredDead(reason))
+            CommandOutcome::NotApplied(WorkerDrainReason::WorkerAlreadyDeclaredDead(reason))
                 if reason.subject.call == CallName::DrainWorker
         ),
         "reason of the drain of a dead worker: {refused:?}"
@@ -894,7 +894,7 @@ async fn surface_02_schedule_ownership_and_fire_time_reasons() {
         .schedules()
         .fire("sr_data_sched", fire_at, "surface: fire the slot")
         .await;
-    let FireOutcome::Fired { fire_time, run, .. } = fired else {
+    let ScheduleFireOutcome::Fired { fire_time, run, .. } = fired else {
         panic!("the fire of the slot: {fired:?}");
     };
     assert_eq!(fire_time, fire_at);
@@ -919,7 +919,7 @@ async fn surface_02_schedule_ownership_and_fire_time_reasons() {
     assert!(
         matches!(
             &again,
-            FireOutcome::NotFired(horsies::ScheduleFireReason::FireTimeTakenByAnotherRun(reason))
+            ScheduleFireOutcome::NotFired(horsies::ScheduleFireReason::FireTimeTakenByAnotherRun(reason))
                 if reason.run == RunId::Task(fired_run.id().clone())
                     && reason.subject.call == CallName::FireSchedule
         ),
@@ -1576,7 +1576,7 @@ async fn surface_02_feed_outcomes_replay_test_and_live_check() {
         .feed()
         .register("feed-outcomes", FeedStart::Now, READER_LAG)
         .await;
-    let RegisterOutcome::ReaderRegistered { position: start } = registered else {
+    let FeedRegisterOutcome::ReaderRegistered { position: start } = registered else {
         panic!("the register of the reader: {registered:?}");
     };
     let again = app
@@ -1584,7 +1584,7 @@ async fn surface_02_feed_outcomes_replay_test_and_live_check() {
         .register("feed-outcomes", FeedStart::Oldest, READER_LAG)
         .await;
     assert!(
-        matches!(&again, RegisterOutcome::ReaderAlreadyRegistered { position } if *position == start),
+        matches!(&again, FeedRegisterOutcome::ReaderAlreadyRegistered { position } if *position == start),
         "{again:?}"
     );
     let empty = app.feed().read("feed-outcomes", &start, FEED_WAIT).await;
@@ -1638,12 +1638,12 @@ async fn surface_02_feed_outcomes_replay_test_and_live_check() {
     // The Python test also reads the feed with a name that is not UTF-8; a Rust `&str` is always UTF-8.
     let removed = app.feed().unregister("feed-outcomes").await;
     assert!(
-        matches!(removed, UnregisterOutcome::ReaderRemoved),
+        matches!(removed, FeedUnregisterOutcome::ReaderRemoved),
         "{removed:?}"
     );
     let absent = app.feed().unregister("feed-outcomes").await;
     assert!(
-        matches!(absent, UnregisterOutcome::ReaderAlreadyAbsent),
+        matches!(absent, FeedUnregisterOutcome::ReaderAlreadyAbsent),
         "{absent:?}"
     );
     let gone = app.feed().read("feed-outcomes", &start, FEED_WAIT).await;
@@ -2856,7 +2856,7 @@ async fn surface_02_call_name_enum_and_live_subject_calls() {
         CallName::ResumeSchedule,
     );
     let fired = app.schedules().fire(&bad_name, Utc::now(), "cn").await;
-    let FireOutcome::NotFired(reason) = fired else {
+    let ScheduleFireOutcome::NotFired(reason) = fired else {
         panic!("schedules.fire: {fired:?}");
     };
     named(&reason, CallName::FireSchedule);
@@ -2880,7 +2880,7 @@ async fn surface_02_call_name_enum_and_live_subject_calls() {
         CallName::ResumeQueue,
     );
     let set = app.limits().set_max_open(&bad_name, 1, "cn").await;
-    let horsies::SetMaxOpenOutcome::NotApplied(reason) = set else {
+    let horsies::LimitSetMaxOpenOutcome::NotApplied(reason) = set else {
         panic!("limits.set_max_open: {set:?}");
     };
     named(&reason, CallName::SetMaxOpen);
