@@ -208,6 +208,7 @@ pub fn schedule_definitions() -> Definitions {
   A data schedule whose target no worker registered gives a `DeployError` with `SCHEDULE_TARGET_NOT_REGISTERED`: start the worker first.
 - Give the config a `.scheduler(Scheduler::new())` (or `.check_interval(..)`, 1 to 60 s) to make its worker fire schedules: the ones of the code and the ones of the database. A worker without it fires none; the command `check` gives the finding `WORKER_HAS_NO_SCHEDULER` when its definitions list one. Every worker of a service must still list every schedule of its set, because its start deletes the others. Several schedulers never fire one slot twice.
 - The set name says which service owns the schedules. A worker that starts deletes only schedules of its own set. An empty set removes all of them, and definitions with no set delete nothing. A name of another set refuses the start (`SCHEDULE_NAME_OWNED_BY_OTHER_SET`).
+- The list of the worker of the set that started last counts while that worker lives. After its stop, a live worker of the set writes its own list again. `horsies check --live` reports a live worker with another list (`WORKERS_DISAGREE_ON_SCHEDULES`).
 - Code schedules come from `Definitions::schedules`. Data schedules come from `app.schedules().create(schedule, reason)`.
   `change(schedule, reason)` and `remove(name, reason)` work only on data schedules. `pause`, `resume`, `fire(name, fire_time, reason)`, `state(name)` and `fires(name, from, to, page)` work on both.
 - `SchedulePattern::fire_times(zone, start, end, limit)` lists the fire times in `[start, end)` with no database:
@@ -228,14 +229,15 @@ pub async fn enable_schedule(app: &Client, host: &str) -> Result<String, String>
     let schedule = Schedule::new(format!("ping_{host}"), call, SchedulePattern::interval(Duration::from_secs(300)), Tz::UTC, 1);
     match app.schedules().create(schedule, "enabled by an operator").await {
         horsies::ScheduleCreateOutcome::ScheduleCreated { name, .. } => Ok(name),
-        horsies::ScheduleCreateOutcome::ScheduleNameTaken => Err("a schedule of this name exists".to_owned()),
+        horsies::ScheduleCreateOutcome::ScheduleAlreadyCreated { name, .. } => Ok(name),
+        horsies::ScheduleCreateOutcome::ScheduleNameTaken => Err("another schedule has this name".to_owned()),
         horsies::ScheduleCreateOutcome::ScheduleNotCreated(reason) => Err(format!("not created: {reason}")),
         horsies::ScheduleCreateOutcome::MaybeScheduleCreated(maybe) => Err(format!("not confirmed, call create again: {}", maybe.reason)),
     }
 }
 ```
 
-A schedule call whose reply was lost gives a `Maybe...` outcome with `SameCallReadsTheState`: the same call again is safe, and its answer says which state it found. `app.repeat` does not take it. A second `create` answers `ScheduleNameTaken` (so does the `create` of another caller with the same name: read the schedule with `app.schedules().state(name)`). A second `fire` answers `AlreadyFired` with the run of the first fire.
+A schedule call whose reply was lost gives a `Maybe...` outcome with `SameCallReadsTheState`: the same call again is safe, and its answer says which state it found. `app.repeat` does not take it. The same `create` again answers `ScheduleAlreadyCreated` with the next fire time, and a name that has another definition answers `ScheduleNameTaken`. `next_fire_at` is `None` while the schedule is paused. A second `fire` answers `AlreadyFired` with the run of the first fire.
 
 ## Other `Config` settings
 

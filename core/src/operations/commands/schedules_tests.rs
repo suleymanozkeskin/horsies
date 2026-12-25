@@ -22,11 +22,13 @@ use super::test_kit::{
 };
 use super::types::{CommandEffect, CommandId, OperatorReason};
 use crate::broker::core_rows::StatementLog;
+use crate::broker::registries::code_schedules::declare_code_schedules;
+use crate::broker::registries::CodeScheduleDeclaration;
 use crate::broker::schedules::{
-    sync_code_schedules, CodeScheduleInput, FiredRun, ScheduleError, ScheduleFiresPageRequest,
-    ScheduleFiringState, ScheduleOwner, ScheduleTarget,
+    FiredRun, ScheduleError, ScheduleFiresPageRequest, ScheduleFiringState, ScheduleOwner,
+    ScheduleTarget,
 };
-use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
+use crate::catalog::{DeployCode, InvalidCallCode, RetryCondition, TransientCode};
 use crate::core::config::{IntervalSchedule, SchedulePattern};
 use crate::operations::{CallName, CallSite, CoreOperation, LostReplyRepair, StatementAccess};
 use crate::refusal::{
@@ -72,6 +74,14 @@ fn create(fx: &TaskSendFixture, schedule: &str) -> CreateSchedule {
     }
 }
 
+/// The schedule that a create made.
+fn made(answer: ScheduleCreateAnswer) -> ScheduleCreated {
+    let ScheduleCreateAnswer::Created(created) = answer else {
+        panic!("expected a schedule that this create made, met {answer:?}")
+    };
+    created
+}
+
 fn pause(schedule: &str) -> PauseSchedule {
     PauseSchedule {
         name: name(schedule),
@@ -113,11 +123,13 @@ async fn a_schedule_is_created_once_its_repeat_answers_and_its_name_is_taken_aft
     let first = run_first(&on, op.clone())
         .await
         .expect("the create applies");
-    assert_eq!(first.effect, CommandEffect::Applied);
-    let repeated = run_repeat(&on, op).await.expect("the repeat answers");
+    assert_eq!(made(first).effect, CommandEffect::Applied);
+    let repeated = made(run_repeat(&on, op).await.expect("the repeat answers"));
     assert_eq!(repeated.effect, CommandEffect::AlreadyApplied);
     assert!(repeated.first_fire_at > Utc::now() - chrono::Duration::days(1));
-    let taken = refusal_of(run_first(&on, create(&fx, "data.hourly")).await);
+    let mut other = create(&fx, "data.hourly");
+    other.definition = definition(&fx, 7_200);
+    let taken = refusal_of(run_first(&on, other).await);
     assert_eq!(taken.kind, RefusalKind::ScheduleNameTaken);
 }
 
@@ -154,7 +166,7 @@ async fn the_state_of_a_schedule_follows_its_pause_and_its_resume() {
     assert_eq!(state.firing, ScheduleFiringState::Firing);
     assert_eq!(state.owner, ScheduleOwner::Data);
     assert_eq!(state.target, "plain_task");
-    assert_eq!(state.next_fire_at, Some(first.first_fire_at));
+    assert_eq!(state.next_fire_at, Some(made(first).first_fire_at));
     let paused = run_first(&on, pause("data.state")).await.expect("paused");
     assert_eq!(paused.effect(), CommandEffect::Applied);
     let state = run_first(
@@ -267,22 +279,10 @@ async fn a_schedule_that_never_existed_is_refused_as_not_registered() {
 async fn a_schedule_of_the_code_refuses_a_change_and_a_remove_but_takes_a_pause() {
     let fx = TaskSendFixture::new().await;
     let on = app_on(fx.pool.url()).await;
-    let input = CodeScheduleInput {
-        name: "code.owned".to_owned(),
-        pattern: interval(3_600),
-        timezone: "UTC".to_owned(),
-        target: ScheduleTarget::Task {
-            task_name: "plain_task".to_owned(),
-            priority: None,
-            deadline_after: None,
-        },
-        plain_input: b"{}".to_vec(),
-        retention_class_id: fx.period_14d_class,
-        catch_up: 1,
-    };
-    sync_code_schedules(&fx.core, StatementLog::Off, "test-set", &[input], None)
+    let input = CodeScheduleDeclaration::test_of_task("code.owned", "plain_task", interval(3_600));
+    let _ids = declare_code_schedules(fx.pool.url(), fx.ids.worker_id, vec![input])
         .await
-        .expect("the code schedule syncs");
+        .expect("the code schedule registers");
     assert_eq!(
         refusal_of(run_first(&on, change(&fx, "code.owned")).await).kind,
         RefusalKind::ScheduleOwnedByCode
@@ -306,7 +306,7 @@ async fn a_fire_makes_a_run_once_its_repeat_answers_and_a_time_off_the_pattern_i
         .expect("created");
     let op = FireSchedule {
         name: name("data.fire"),
-        fire_time: crate::broker::schedules::ScheduleFireTime::new(created.first_fire_at)
+        fire_time: crate::broker::schedules::ScheduleFireTime::new(made(created).first_fire_at)
             .expect("a fire time in whole microseconds"),
         command_id: CommandId::mint().expect("an id"),
         reason: reason(),
@@ -337,7 +337,7 @@ async fn a_fire_makes_a_run_once_its_repeat_answers_and_a_time_off_the_pattern_i
     assert_eq!(matched.target, fired.target);
     let off = FireSchedule {
         fire_time: crate::broker::schedules::ScheduleFireTime::new(
-            created.first_fire_at + chrono::Duration::seconds(1),
+            made(created).first_fire_at + chrono::Duration::seconds(1),
         )
         .expect("a fire time in whole microseconds"),
         command_id: CommandId::mint().expect("an id"),
@@ -372,7 +372,7 @@ async fn the_fires_of_a_schedule_list_its_fired_run() {
         &on,
         FireSchedule {
             name: name("data.history"),
-            fire_time: crate::broker::schedules::ScheduleFireTime::new(created.first_fire_at)
+            fire_time: crate::broker::schedules::ScheduleFireTime::new(made(created).first_fire_at)
                 .expect("a fire time in whole microseconds"),
             command_id: CommandId::mint().expect("an id"),
             reason: reason(),
@@ -389,7 +389,7 @@ async fn the_fires_of_a_schedule_list_its_fired_run() {
     .await
     .expect("the list reads");
     assert_eq!(page.entries.len(), 1);
-    assert_eq!(page.entries[0].fire_time, created.first_fire_at);
+    assert_eq!(page.entries[0].fire_time, made(created).first_fire_at);
     let gone = refusal_of(
         run_first(
             &on,
@@ -406,16 +406,59 @@ async fn the_fires_of_a_schedule_list_its_fired_run() {
 }
 
 #[tokio::test]
-async fn a_lost_reply_of_a_create_answers_its_record_and_the_repeat_answers_the_stored_answer() {
+async fn a_lost_reply_of_a_create_names_the_same_call_and_the_same_command_answers_the_stored_answer(
+) {
     let fx = TaskSendFixture::new().await;
     let on = app_on(fx.pool.url()).await;
     let op = create(&fx, "data.lost");
     let hooks = Arc::new(LostReplyHooks::default());
     hooks.arm(CallName::CreateSchedule);
     let lost = refusal_of(run_under(&on, op.clone(), &seam_of(&hooks)).await);
-    assert!(matches!(lost.kind, RefusalKind::OutcomeUnknown { .. }));
+    assert_eq!(lost.kind, RefusalKind::OutcomeUnknownReadsTheState);
     let repaired = run_repeat(&on, op).await.expect("the repeat answers");
-    assert_eq!(repaired.effect, CommandEffect::AlreadyApplied);
+    assert_eq!(made(repaired).effect, CommandEffect::AlreadyApplied);
+}
+
+#[tokio::test]
+async fn the_same_create_after_a_lost_reply_finds_the_schedule_of_the_first() {
+    let fx = TaskSendFixture::new().await;
+    let on = app_on(fx.pool.url()).await;
+    let hooks = Arc::new(LostReplyHooks::default());
+    hooks.arm(CallName::CreateSchedule);
+    let lost = refusal_of(run_under(&on, create(&fx, "data.again"), &seam_of(&hooks)).await);
+    assert_eq!(lost.retry(), RetryCondition::SameCallReadsTheState);
+
+    let again = run_first(&on, create(&fx, "data.again"))
+        .await
+        .expect("the same create answers");
+
+    let state = run_first(
+        &on,
+        ReadScheduleState {
+            name: name("data.again"),
+        },
+    )
+    .await
+    .expect("the state reads");
+    assert!(state.next_fire_at.is_some(), "{state:?}");
+    assert_eq!(
+        again,
+        ScheduleCreateAnswer::AlreadyCreated {
+            next_fire_at: state.next_fire_at
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_create_with_the_name_of_a_code_schedule_is_refused_as_taken() {
+    let fx = TaskSendFixture::new().await;
+    let on = app_on(fx.pool.url()).await;
+    let input = CodeScheduleDeclaration::test_of_task("code.named", "plain_task", interval(3_600));
+    let _ids = declare_code_schedules(fx.pool.url(), fx.ids.worker_id, vec![input])
+        .await
+        .expect("the code schedule registers");
+    let taken = refusal_of(run_first(&on, create(&fx, "code.named")).await);
+    assert_eq!(taken.kind, RefusalKind::ScheduleNameTaken);
 }
 
 fn site() -> CallSite {
@@ -507,6 +550,6 @@ fn the_refusals_of_the_schedule_operations_are_the_expected_sets() {
     assert!(FireSchedule::REFUSALS.contains(&RefusalCode::RunLimitFull));
     assert!(FireSchedule::REFUSALS.contains(&RefusalCode::IdRangeClosed));
     assert!(FireSchedule::REFUSALS.contains(&RefusalCode::IdRangeNotOpen));
-    assert!(!ReadScheduleState::REFUSALS.contains(&RefusalCode::OutcomeUnknown));
+    assert!(!ReadScheduleState::REFUSALS.contains(&RefusalCode::OutcomeUnknownReadsTheState));
     assert!(ListScheduleFires::REFUSALS.contains(&RefusalCode::ScheduleWasRemoved));
 }

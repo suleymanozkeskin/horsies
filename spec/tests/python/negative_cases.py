@@ -684,8 +684,12 @@ def caller_transaction_has_no_verb(app: AsyncHorsies, conn: AsyncDbConnection) -
     return app.transaction(conn).send  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # NEG P60: `tx.now` writes a send, `tx.after_commit` holds a keyed send
 
 
-def start_is_never_written_now(app: AsyncHorsies, conn: AsyncDbConnection) -> object:
-    return app.transaction(conn).now.start  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # NEG P61: a start is held, so it is in `tx.after_commit` only
+def keyed_start_is_never_written_now(app: AsyncHorsies, conn: AsyncDbConnection) -> object:
+    return app.transaction(conn).now.start_keyed  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # NEG P61: a keyed start is held, so it is in `tx.after_commit`
+
+
+def unkeyed_start_is_not_held_on_the_horsies_database(app: AsyncHorsies, conn: AsyncDbConnection) -> object:
+    return app.transaction(conn).after_commit.start  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # NEG P64: an unkeyed start is written: `tx.now.start`
 
 
 def unkeyed_send_is_not_held_on_the_horsies_database(app: AsyncHorsies, conn: AsyncDbConnection) -> object:

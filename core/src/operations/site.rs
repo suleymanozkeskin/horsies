@@ -195,8 +195,8 @@ impl LostCallText {
     }
 }
 
-/// What makes a second try of a lost call safe: its key, the state that it
-/// acts on, or only a repeat with the ids of the first call.
+/// What makes a second try of a lost call safe: its key, or only a repeat with
+/// the ids of the first call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LostCallKeying {
     /// Every effect of the call is stopped by a key: the same call again
@@ -205,10 +205,6 @@ pub enum LostCallKeying {
     /// An effect of the call has no key: only a repeat with the ids of the
     /// first call is safe.
     Unkeyed,
-    /// The call acts on the state that it finds (a command, a schedule create, a
-    /// fire of one fire time): the same call again finds what the first copy
-    /// wrote, or writes it now.
-    ReadsTheState,
 }
 
 impl LostCallKeying {
@@ -218,7 +214,6 @@ impl LostCallKeying {
         match self {
             Self::Keyed => RetryCondition::SameCallAgain,
             Self::Unkeyed => RetryCondition::OnlyAsRepeat,
-            Self::ReadsTheState => RetryCondition::SameCallReadsTheState,
         }
     }
 
@@ -243,7 +238,6 @@ impl LostCallKeying {
         match self {
             Self::Keyed => "KEYED",
             Self::Unkeyed => "UNKEYED",
-            Self::ReadsTheState => "READS_THE_STATE",
         }
     }
 
@@ -252,7 +246,6 @@ impl LostCallKeying {
         match text {
             "KEYED" => Some(Self::Keyed),
             "UNKEYED" => Some(Self::Unkeyed),
-            "READS_THE_STATE" => Some(Self::ReadsTheState),
             _ => None,
         }
     }
@@ -314,8 +307,12 @@ pub enum LostReplyRepair {
     ReadOnly,
     /// The operation sets a value: the same call again repairs it.
     CallAgain,
-    /// The operation creates or commands: `app.repeat` repairs it with this
-    /// record.
+    /// The operation names its target and acts on the state that it finds (a
+    /// command, a schedule create, a fire of one fire time): the same call again
+    /// finds what the first one wrote, or writes it now. No record repeats it.
+    ReadsTheState,
+    /// The operation creates a run or sends a signal: `app.repeat` repairs it
+    /// with this record.
     Repeat(LostCallRecord),
 }
 

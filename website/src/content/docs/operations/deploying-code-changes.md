@@ -51,6 +51,7 @@ A problem needs a decision before the deploy. A finding is advice. The details a
 | `CONNECTIONS_ABOVE_SERVER_LIMIT` | PROBLEM | `needs <n> connections; the server allows <m>`, with the parts of the sum. The sum is for one worker of this build. |
 | `RUN_LIMIT_LIVE_MAX_OPEN_DIFFERS_FROM_INITIAL` | FINDING | `live max_open 2, seed of this build 1`. An operator changed the bound with `app.limits.set_max_open`. |
 | `WORKERS_DISAGREE_ON_TASK_MODE`, `WORKERS_DISAGREE_ON_TASK_QUEUE_OR_OPTIONS`, `WORKERS_DISAGREE_ON_CLUSTER_SETTINGS` | FINDING | A live worker registered another mode, another queue or options, or other cluster settings than this build declares. |
+| `WORKERS_DISAGREE_ON_SCHEDULES` | FINDING | A live worker registered other schedules of the schedule set than this build declares. The subject is the name of the set. The detail names the worker, the schedules that only that worker lists, the schedules that only this build lists, and the schedules that both list with another definition. |
 | `WAITING_WORK_ON_UNSERVED_ROUTE` | FINDING | Due work waits on a queue and an execution mode that no live worker can claim: no worker serves them, or every seat is down, or a drain was requested. A delayed send and a run that sleeps are due from their time on. |
 | `TASK_RUNS_WITHOUT_LIVE_WORKER` | FINDING | `<k> task runs wait, and the worker that registered the task is dead`. |
 | `CHILD_PROCESS_EXIT_NOT_SEEN` | FINDING | A child process was killed and its exit was not seen. |
@@ -143,7 +144,7 @@ Each worker writes its definitions to the database when it starts: the queue, th
 
 1. In CI: `horsies check app:app`.
 2. Before the deploy: `horsies check app:app --live` against the database. Fix each problem.
-3. Start the workers of the new build, from their own files. Both builds run at once for a while. Do not replace the files of a running worker: a child process that starts later loads the new ones (see [Worker Architecture](/horsies/workers/worker-architecture/#the-files-of-a-running-worker)). A worker of the old build that starts again deletes a code schedule of the same schedule set that only the new build lists: see [One Schedule Set for Each Service](/horsies/scheduling/scheduler-overview/#one-schedule-set-for-each-service).
+3. Start the workers of the new build, from their own files. Both builds run at once for a while. Do not replace the files of a running worker: a child process that starts later loads the new ones (see [Worker Architecture](/horsies/workers/worker-architecture/#the-files-of-a-running-worker)). A worker of the old build that starts again deletes a code schedule of the same schedule set that only the new build lists. A live worker of the new build writes it again when that worker stops: see [One Schedule Set for Each Service](/horsies/scheduling/scheduler-overview/#one-schedule-set-for-each-service).
 4. Drain each worker of the old build with `app.ops.drain_worker(worker_id, reason=)`. A drained worker stops claiming, finishes its running work and stops. See [Upgrading the Release Line](/horsies/operations/upgrading-the-release-line/).
 5. A producer that must make no run during the switch is built with `refuse_sends_and_starts=True`. Its sends and starts answer `SENDS_AND_STARTS_TURNED_OFF`. Reads, waits and operator calls work.
 

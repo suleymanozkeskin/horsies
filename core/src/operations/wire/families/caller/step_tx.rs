@@ -51,7 +51,8 @@ use crate::operations::caller::task_send::{
     SendTaskBatchInCaller, SendTaskInCaller,
 };
 use crate::operations::caller::workflow_start::{
-    HeldCallAnswer, RerunWorkflowRunInCaller, StartWorkflowBatchInCaller, StartWorkflowInCaller,
+    CallerStartAnswer, CallerStartBatchAnswer, HeldCallAnswer, RerunWorkflowRunInCaller,
+    StartWorkflowBatchInCaller, StartWorkflowInCaller,
 };
 use crate::operations::caller::CallerWorkflowRerunOutcome;
 use crate::operations::dispatch::refusal_of_failure;
@@ -598,7 +599,7 @@ pub(crate) async fn run_send_batch(
 pub(crate) async fn run_start(
     request: InCaller<StartWorkflowRequest>,
     step_tx: &mut DatabaseStepTx<'_, '_>,
-) -> Result<HeldCallAnswer, Refusal> {
+) -> Result<CallerStartAnswer, Refusal> {
     let record_name =
         require_horsies_database(&request.database).map_err(build_err::<StartWorkflowInCaller>)?;
     let ids = id_source_in(step_tx, StartWorkflowInCaller::CALL)
@@ -654,14 +655,13 @@ pub(crate) async fn run_start(
         .map_err(build_err::<StartWorkflowInCaller>)?;
     let op = StartWorkflowInCaller::new(prepared, definition, record_name).with_origin(origin);
     let target = op.target();
-    let mut own = OwnTransaction::new(tx, deadline);
-    settle_step::<StartWorkflowInCaller>(target, op.apply_on_caller(CallerRun::new(&mut own)).await)
+    settle_step::<StartWorkflowInCaller>(target, op.apply_in_tx(tx, log, deadline).await)
 }
 
 pub(crate) async fn run_start_batch(
     request: InCaller<StartWorkflowBatchRequest>,
     step_tx: &mut DatabaseStepTx<'_, '_>,
-) -> Result<HeldCallAnswer, Refusal> {
+) -> Result<CallerStartBatchAnswer, Refusal> {
     let record_name = require_horsies_database(&request.database)
         .map_err(build_err::<StartWorkflowBatchInCaller>)?;
     let ids = id_source_in(step_tx, StartWorkflowBatchInCaller::CALL)
@@ -713,11 +713,7 @@ pub(crate) async fn run_start_batch(
             .map_err(build_err::<StartWorkflowBatchInCaller>)?;
     let op = StartWorkflowBatchInCaller::new(prepared, definition, record_name).with_origin(origin);
     let target = op.target();
-    let mut own = OwnTransaction::new(tx, deadline);
-    settle_step::<StartWorkflowBatchInCaller>(
-        target,
-        op.apply_on_caller(CallerRun::new(&mut own)).await,
-    )
+    settle_step::<StartWorkflowBatchInCaller>(target, op.apply_in_tx(tx, log, deadline).await)
 }
 
 pub(crate) async fn run_signal(

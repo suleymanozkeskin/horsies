@@ -203,23 +203,24 @@ async fn a_queue_that_is_not_registered_is_refused_by_the_state_the_pause_and_th
 }
 
 #[tokio::test]
-async fn a_lost_reply_of_a_pause_answers_its_record_and_the_repeat_answers_the_stored_answer() {
+async fn a_lost_reply_of_a_pause_names_the_same_call_and_the_same_command_answers_the_stored_answer(
+) {
     let fx = TaskSendFixture::new().await;
     let on = app_on(fx.pool.url()).await;
     let op = pause("default");
     let hooks = Arc::new(LostReplyHooks::default());
     hooks.arm(CallName::PauseQueue);
     let lost = refusal_of(run_under(&on, op.clone(), &seam_of(&hooks)).await);
-    assert!(matches!(lost.kind, RefusalKind::OutcomeUnknown { .. }));
+    assert_eq!(lost.kind, RefusalKind::OutcomeUnknownReadsTheState);
     let repaired = run_repeat(&on, op).await.expect("the repeat answers");
     assert_eq!(repaired.effect(), CommandEffect::AlreadyApplied);
 }
 
 #[test]
 fn the_refusals_of_the_queue_operations_are_the_three_kinds_and_a_lost_reply_for_the_commands() {
-    assert!(!ReadQueueState::REFUSALS.contains(&RefusalCode::OutcomeUnknown));
-    assert!(PauseQueue::REFUSALS.contains(&RefusalCode::OutcomeUnknown));
-    assert!(ResumeQueue::REFUSALS.contains(&RefusalCode::OutcomeUnknown));
+    assert!(!ReadQueueState::REFUSALS.contains(&RefusalCode::OutcomeUnknownReadsTheState));
+    assert!(PauseQueue::REFUSALS.contains(&RefusalCode::OutcomeUnknownReadsTheState));
+    assert!(ResumeQueue::REFUSALS.contains(&RefusalCode::OutcomeUnknownReadsTheState));
     assert!(ReadQueueState::REFUSALS.contains(&RefusalCode::QueueNotRegistered));
 }
 

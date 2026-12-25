@@ -1076,7 +1076,7 @@ fn caller_start_request(
             workflow: WorkflowTarget {
                 name: RegisteredName::new(workflow_name.to_owned()).expect("valid workflow name"),
                 version: crate::operations::wire::scalars::Int::new(1).expect("valid version"),
-                form: crate::broker::registries::WorkflowForm::Graph,
+                form: crate::broker::registries::WorkflowForm::DurableFunction,
             },
             trace: None,
             item: WorkflowItem {
@@ -1209,7 +1209,7 @@ impl DatabaseStepBody for TypedCallerDbStep {
                 .expect("typed send inside database step succeeds");
             let _started = tx
                 .run_caller::<StartWorkflowInCaller>(caller_start_request(
-                    "wf.child",
+                    "dur.parent",
                     "{\"from\":\"db_step\"}",
                     14,
                 ))
@@ -1251,8 +1251,10 @@ async fn database_step_run_caller_commits_and_rolls_back_send_start_and_signal()
     let code = app_with(TaskRegistry::new(), steps);
     let task_sql = "SELECT count(*) FROM horsies.horsies_task_runs WHERE origin = 7";
     let cmd_sql = "SELECT count(*) FROM horsies.horsies_caller_commands";
+    let started_sql = "SELECT count(*) FROM horsies.horsies_workflow_runs WHERE origin = 5";
     let tasks_before = count_rows(&fx, task_sql).await;
     let cmds_before = count_rows(&fx, cmd_sql).await;
+    let started_before = count_rows(&fx, started_sql).await;
 
     let _rollback_run = fx.start_parent(b"{\"case\":\"rollback\"}").await;
     let report = run_with(
@@ -1265,6 +1267,7 @@ async fn database_step_run_caller_commits_and_rolls_back_send_start_and_signal()
     assert!(matches!(report.outcome, DurableTurnOutcome::Failed { .. }));
     assert_eq!(count_rows(&fx, task_sql).await, tasks_before);
     assert_eq!(count_rows(&fx, cmd_sql).await, cmds_before);
+    assert_eq!(count_rows(&fx, started_sql).await, started_before);
 
     let _commit_run = fx.start_parent(b"{\"case\":\"commit\"}").await;
     let report = run_with(
@@ -1279,7 +1282,16 @@ async fn database_step_run_caller_commits_and_rolls_back_send_start_and_signal()
         DurableTurnOutcome::Completed { .. }
     ));
     assert_eq!(count_rows(&fx, task_sql).await, tasks_before + 1);
-    assert_eq!(count_rows(&fx, cmd_sql).await, cmds_before + 2);
+    assert_eq!(
+        count_rows(&fx, started_sql).await,
+        started_before + 1,
+        "the start is written with the step"
+    );
+    assert_eq!(
+        count_rows(&fx, cmd_sql).await,
+        cmds_before + 1,
+        "the signal is held"
+    );
 }
 
 /// What makes the transaction of a database step able only to roll back
@@ -1648,7 +1660,7 @@ impl DatabaseStepBody for WireCallerDbStep {
                     panic!("send wire call must answer inside database step");
                 };
                 let start_call = caller_wire_call::<StartWorkflowInCaller>(&caller_start_request(
-                    "wf.child",
+                    "dur.parent",
                     "{\"wire\":true}",
                     14,
                 ));
@@ -1744,8 +1756,10 @@ async fn step_connection_and_context_handle_run_caller_wire_atomically() {
     let _run = fx.start_parent(b"{\"wire_step\":true}").await;
     let task_sql = "SELECT count(*) FROM horsies.horsies_task_runs WHERE origin = 7";
     let cmd_sql = "SELECT count(*) FROM horsies.horsies_caller_commands";
+    let started_sql = "SELECT count(*) FROM horsies.horsies_workflow_runs WHERE origin = 5";
     let tasks_before = count_rows(&fx, task_sql).await;
     let cmds_before = count_rows(&fx, cmd_sql).await;
+    let started_before = count_rows(&fx, started_sql).await;
     let durable = wire_caller_durable_body(Arc::clone(&stale_token));
     let report = run_with(
         &fx,
@@ -1759,5 +1773,14 @@ async fn step_connection_and_context_handle_run_caller_wire_atomically() {
         DurableTurnOutcome::Completed { .. }
     ));
     assert_eq!(count_rows(&fx, task_sql).await, tasks_before + 1);
-    assert_eq!(count_rows(&fx, cmd_sql).await, cmds_before + 2);
+    assert_eq!(
+        count_rows(&fx, started_sql).await,
+        started_before + 1,
+        "the start is written with the step"
+    );
+    assert_eq!(
+        count_rows(&fx, cmd_sql).await,
+        cmds_before + 1,
+        "the signal is held"
+    );
 }

@@ -394,7 +394,8 @@ async def test_schedule_writes_called_again_after_a_lost_reply_answer_the_name_t
     for lost in (lost_create, lost_change, lost_pause, lost_resume, lost_fire, lost_remove):
         _assert_same_call_reads_the_state(lost)
 
-    assert isinstance(create_again, horsies.ScheduleNameTaken), create_again
+    assert isinstance(create_again, horsies.ScheduleAlreadyCreated), create_again
+    assert create_again.name == 'sca_sched' and create_again.next_fire_at is not None, create_again
     assert isinstance(first_create, horsies.ScheduleCreated), first_create
     # A change writes its values again: the same change answers Applied whether or not the first one was applied.
     assert isinstance(change_again, horsies.Applied), change_again

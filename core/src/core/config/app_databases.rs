@@ -6,8 +6,9 @@
 //!   that holds its own outbox names its objects by the entry name.
 //! - An app declares at most [`MAX_APP_DATABASES`] entries.
 //! - [`AppDatabaseLocation::SameAsHorsiesDatabase`] means the caller's
-//!   transaction runs on the horsies database itself: unkeyed sends/batches run
-//!   inline and keyed sends/batches are held in `horsies_caller_commands`.
+//!   transaction runs on the horsies database itself: a new run
+//!   with no key (a send, a start, a batch of each, a rerun) is written inline,
+//!   and every other call is held in `horsies_caller_commands`.
 //! - [`AppDatabaseLocation::Separate`] means the caller's transaction runs on a
 //!   separate application PostgreSQL database holding its own
 //!   `horsies_app_outbox` table in its declared schema, drained by the worker

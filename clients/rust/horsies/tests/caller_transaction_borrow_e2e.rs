@@ -230,7 +230,7 @@ fn a_blocking_driver_is_free_after_the_last_call_of_its_caller_transactions() {
     };
     let mut caller = client.transaction(&mut transaction);
     let refused = caller
-        .after_commit()
+        .now()
         .start_batch(Vec::<DurableFunctionCall<String, String, NoError>>::new());
     assert!(refused.is_err(), "an empty batch is refused");
     drop(transaction);

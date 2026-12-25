@@ -20,25 +20,22 @@ use tokio_postgres::types::ToSql;
 use tokio_postgres::{Client, IsolationLevel, Transaction};
 use uuid::Uuid;
 
-use crate::broker::schedules::{prepare_schedule_definition, ScheduleDeadline, ScheduleTarget};
 use crate::check::CheckProblemCode;
 use crate::core::config::schedule::SchedulePattern;
 use crate::core::defaults::MAX_STEPS_PER_SEGMENT_MAXIMUM;
 use crate::core::value_codec::ValueCodec;
 use crate::db::{error_scope, ErrorScope, RefusalCause, StatementFailure, UnknownOutcomeCause};
-use crate::worker::scheduler::calculator::{
-    canonical_pattern_text, initial_next_fire_at, parse_timezone,
-};
+use crate::worker::scheduler::calculator::{canonical_pattern_text, parse_timezone};
 use crate::workflow_engine::hooks::target_ids::{
     HookTargetKey, COUNT_HOOK_TARGETS_SQL, HOOK_TARGET_ROWS_MAXIMUM, INSERT_HOOK_TARGET_SQL,
     READ_TASK_HOOK_TARGET_SQL, READ_WORKFLOW_HOOK_TARGET_SQL,
 };
+use code_schedules::{lock_code_schedules_in_tx, write_code_schedules_in_tx};
 use conflicts::{
     compare_run_limit_definition, compare_task_run_limit, compare_version_definition,
     compare_version_hooks, compare_version_wait_edges, compare_workflow_form,
-    refuse_hook_target_rows_above_maximum, refuse_schedule_name_of_another_owner, stored_wait_edge,
-    RunLimitDefinition, ScheduleOwner, TaskRunLimitBinding, VersionDefinition,
-    READ_VERSION_WAIT_EDGES_SQL,
+    refuse_hook_target_rows_above_maximum, stored_wait_edge, RunLimitDefinition,
+    TaskRunLimitBinding, VersionDefinition, READ_VERSION_WAIT_EDGES_SQL,
 };
 use permit_pools::{settle_permit_pools, DeclaredCap, PoolOwner};
 use worker_configuration::ConfigurationColumns;
@@ -47,6 +44,7 @@ pub use worker_configuration::{
     TurnsConfiguration, WorkerConfiguration,
 };
 
+pub(crate) mod code_schedules;
 pub(crate) mod conflicts;
 mod permit_pools;
 pub(crate) mod refresh;
@@ -1052,18 +1050,6 @@ pub enum ScheduleTargetSpec {
         version: i16,
         retention: RetentionKind,
     },
-}
-
-/// The columns of `horsies_schedule_definitions` that a schedule target
-/// writes: a task target sets the task, the priority and the deadline; a
-/// workflow target sets the workflow and its declared version.
-struct ScheduleTargetColumns {
-    target_kind: i16,
-    task_name_id: Option<i32>,
-    workflow_id: Option<i32>,
-    workflow_version: Option<i16>,
-    priority: Option<i16>,
-    deadline_after_us: Option<i64>,
 }
 
 /// Code-owned schedule declaration (`owner = 1`).
@@ -2796,6 +2782,17 @@ enum DeclarationWriter {
     LiveWorker,
 }
 
+/// What a write of a declaration does with its code schedules.
+#[derive(Clone, Copy)]
+enum SchedulesOfDeclaration<'a> {
+    /// A starting worker writes them with the rest: a refused schedule refuses
+    /// the start.
+    WithTheRest { codec: Option<&'a dyn ValueCodec> },
+    /// A refresh writes them in a transaction of their own: a refused schedule
+    /// stops nothing else.
+    LeftOut,
+}
+
 async fn register_worker_in_tx(
     tx: &Transaction<'_>,
     req: &RegistrationRequest,
@@ -2805,8 +2802,8 @@ async fn register_worker_in_tx(
     lock_code_schedules_in_tx(tx, &req.code_schedules).await?;
     seed_registry_singletons_in_tx(tx).await?;
     let worker_id = insert_worker_row_in_tx(tx, &req.worker).await?;
-    let writer = DeclarationWriter::StartingWorker;
-    let mut ids = write_declaration_in_tx(tx, req, worker_id, writer, codec).await?;
+    let schedules = SchedulesOfDeclaration::WithTheRest { codec };
+    let mut ids = write_declaration_in_tx(tx, req, worker_id, schedules).await?;
     read_attempt_routes_of_queues_in_tx(tx, &mut ids).await?;
     Ok(ids)
 }
@@ -2856,59 +2853,6 @@ async fn lock_registry_in_tx(tx: &Transaction<'_>) -> Result<(), RegistrationErr
 
     // 1. Acquire the exclusive registry order lock first and alone.
     acquire_registry_order_lock(tx).await
-}
-
-/// Locks the state rows of the code schedules whose definitions a declaration
-/// of `code_schedules` writes or deletes: the ones of its set and the ones that
-/// it names. Locks nothing without a set.
-///
-/// Errors: [`RegistrationError::ScheduleNameOwnedByData`] for a declared name
-/// that a data schedule has; [`RegistrationError::ScheduleNameOwnedByOtherSet`]
-/// for a declared name that a schedule of another set has;
-/// [`RegistrationError::Statement`].
-async fn lock_code_schedules_in_tx(
-    tx: &Transaction<'_>,
-    code_schedules: &CodeSchedules,
-) -> Result<(), RegistrationError> {
-    let CodeSchedules::Set(set) = code_schedules else {
-        return Ok(());
-    };
-    // 2. Lock the state rows of the schedules of the set and of any schedule named by this
-    //    registration in ascending name order before any write, honoring the transaction lock order.
-    let target_schedule_names: Vec<&str> = set.schedules.iter().map(|s| s.name.as_str()).collect();
-    let _locked_states = tx
-        .query(
-            "SELECT s.schedule_name_id, n.name \
-             FROM horsies.horsies_schedule_state AS s \
-             JOIN horsies.horsies_schedule_names AS n ON n.schedule_name_id = s.schedule_name_id \
-             LEFT JOIN horsies.horsies_schedule_definitions AS d ON d.schedule_name_id = s.schedule_name_id \
-             WHERE d.schedule_set = $2 OR n.name = ANY($1::text[]) \
-             ORDER BY n.name ASC \
-             FOR UPDATE OF s",
-            &[&target_schedule_names, &set.name],
-        )
-        .await?;
-
-    // Fail fast if data (owner = 2) or another set owns a declared name.
-    let conflict_row = tx
-        .query_opt(
-            "SELECT n.name, d.owner, d.schedule_set \
-             FROM horsies.horsies_schedule_definitions AS d \
-             JOIN horsies.horsies_schedule_names AS n ON n.schedule_name_id = d.schedule_name_id \
-             WHERE d.schedule_set IS DISTINCT FROM $2 AND n.name = ANY($1::text[]) \
-             ORDER BY n.name ASC \
-             LIMIT 1",
-            &[&target_schedule_names, &set.name],
-        )
-        .await?;
-    match conflict_row {
-        Some(row) => refuse_schedule_name_of_another_owner(
-            row.get(0),
-            &set.name,
-            &ScheduleOwner::of_stored(row.get(1), row.get(2))?,
-        ),
-        None => Ok(()),
-    }
 }
 
 /// Writes the bookkeeping rows of the database that the first registration
@@ -2990,24 +2934,24 @@ pub(crate) async fn insert_worker_row_in_tx(
 
 /// Writes the whole declaration of `req` as the worker `worker_id`, whose row
 /// exists: afterwards the registry holds the queues with their caps, the task
-/// names, the signal bounds, the code schedules and the cluster settings of
-/// `req`, and `horsies_cluster_settings.registered_by` names the worker. The
-/// definition of a code schedule that `req` does not list is deleted; its state
-/// row stays. Does not commit.
+/// names, the signal bounds and the cluster settings of `req`, and
+/// `horsies_cluster_settings.registered_by` names the worker. It holds the code
+/// schedules of `req` too, unless `schedules` leaves them out: the definition of
+/// a schedule of the set that `req` does not list is deleted; its state row
+/// stays. Does not commit.
 ///
 /// Errors: [`RegistrationError`]; the caller rolls back.
 async fn write_declaration_in_tx(
     tx: &Transaction<'_>,
     req: &RegistrationRequest,
     worker_id: i32,
-    writer: DeclarationWriter,
-    codec: Option<&dyn ValueCodec>,
+    schedules: SchedulesOfDeclaration<'_>,
 ) -> Result<RegisteredIds, RegistrationError> {
     let mut ids = RegisteredIds::of_worker(worker_id);
     write_queues_and_limits_in_tx(tx, req, &mut ids).await?;
     let tasks: Vec<&TaskDeclaration> = req.tasks.iter().collect();
     write_tasks_in_tx(tx, &tasks, &mut ids).await?;
-    write_workflows_and_schedules_in_tx(tx, req, writer, codec, &mut ids).await?;
+    write_workflows_and_schedules_in_tx(tx, req, schedules, &mut ids).await?;
     Ok(ids)
 }
 
@@ -3318,13 +3262,12 @@ async fn write_tasks_in_tx(
 }
 
 /// Steps 10 to 17 of a registration: the workflows with their signals and
-/// versions, the code schedules, the cluster settings and the permit pools of
-/// `req`. The rows of its tasks are written.
+/// versions, the code schedules unless `schedules` leaves them out, the cluster
+/// settings and the permit pools of `req`. The rows of its tasks are written.
 async fn write_workflows_and_schedules_in_tx(
     tx: &Transaction<'_>,
     req: &RegistrationRequest,
-    writer: DeclarationWriter,
-    codec: Option<&dyn ValueCodec>,
+    schedules: SchedulesOfDeclaration<'_>,
     ids: &mut RegisteredIds,
 ) -> Result<(), RegistrationError> {
     let worker_id = ids.worker_id;
@@ -3709,269 +3652,13 @@ async fn write_workflows_and_schedules_in_tx(
         return Err(RegistrationError::RunLimitWaitCycle { cycle });
     }
 
-    // 15. Code-owned schedules: upsert the declared set, delete the definitions of the schedules of
-    //     this set that it lists no more, while preserving their horsies_schedule_names and
-    //     horsies_schedule_state rows. The schedules of another set are never written.
-    let (set_name, listed_schedules) = match &req.code_schedules {
-        CodeSchedules::NoSet => (None, [].as_slice()),
-        CodeSchedules::Set(set) => (Some(set.name.as_str()), set.schedules.as_slice()),
-    };
-    let db_now: Option<DateTime<Utc>> = match listed_schedules.is_empty() {
-        true => None,
-        // The time of this read, after the lock waits of the transaction: no first fire time is
-        // from before their end.
-        false => Some(
-            tx.query_one("SELECT horsies.horsies_clock_timestamp()", &[])
-                .await?
-                .get(0),
-        ),
-    };
-    let mut listed_schedule_ids: Vec<i32> = Vec::with_capacity(listed_schedules.len());
-    for sched in listed_schedules {
-        let retention_class_id =
-            ensure_retention_class(tx, sched.retention_class(), &mut ids.retention_classes).await?;
-
-        let existing_name = tx
-            .query_opt(
-                "SELECT schedule_name_id FROM horsies.horsies_schedule_names WHERE name = $1",
-                &[&sched.name],
-            )
-            .await?;
-        let schedule_name_id = match existing_name {
-            Some(row) => row.get(0),
-            None => {
-                let new_id = next_int_id(tx, "horsies_schedule_names", "schedule_name_id").await?;
-                tx.execute(
-                    "INSERT INTO horsies.horsies_schedule_names (schedule_name_id, name) VALUES ($1, $2)",
-                    &[&new_id, &sched.name],
-                )
-                .await?;
-                new_id
-            }
-        };
-
-        let stored_definition = tx
-            .query_opt(
-                "SELECT owner, schedule_set FROM horsies.horsies_schedule_definitions \
-                 WHERE schedule_name_id = $1",
-                &[&schedule_name_id],
-            )
-            .await?;
-        if let (Some(owner_row), Some(set_name)) = (&stored_definition, set_name) {
-            let owner = ScheduleOwner::of_stored(owner_row.get(0), owner_row.get(1))?;
-            refuse_schedule_name_of_another_owner(&sched.name, set_name, &owner)?;
+    // 15. Code-owned schedules, after the rows of their targets.
+    match schedules {
+        SchedulesOfDeclaration::WithTheRest { codec } => {
+            let writer = DeclarationWriter::StartingWorker;
+            write_code_schedules_in_tx(tx, &req.code_schedules, writer, codec, ids).await?;
         }
-
-        let (
-            ScheduleTargetColumns {
-                target_kind,
-                task_name_id,
-                workflow_id,
-                workflow_version,
-                priority,
-                deadline_after_us,
-            },
-            schedule_target,
-        ) = match &sched.target {
-            ScheduleTargetSpec::Task {
-                task_name,
-                priority,
-                deadline_after,
-                ..
-            } => {
-                let (tid, tkind) = lookup_task_info(tx, task_name).await?;
-                if tkind != TaskKind::Queued {
-                    return Err(RegistrationError::RefusedByCheckRule {
-                        rule: CheckProblemCode::ScheduleTargetNotQueuedTask,
-                        detail: format!(
-                            "schedule `{}` task target `{task_name}` must be a queued task",
-                            sched.name
-                        ),
-                    });
-                }
-                let (deadline_us, deadline_spec) = match deadline_after {
-                    Some(d) => {
-                        let us = duration_to_micros("schedule deadline_after", *d)?;
-                        let spec = ScheduleDeadline::new(*d).map_err(|err| {
-                            RegistrationError::InvalidDeclaration(format!(
-                                "schedule `{}` invalid deadline_after: {err}",
-                                sched.name
-                            ))
-                        })?;
-                        (Some(us), Some(spec))
-                    }
-                    None => (None, None),
-                };
-                (
-                    ScheduleTargetColumns {
-                        target_kind: 1,
-                        task_name_id: Some(tid),
-                        workflow_id: None,
-                        workflow_version: None,
-                        priority: *priority,
-                        deadline_after_us: deadline_us,
-                    },
-                    ScheduleTarget::Task {
-                        task_name: task_name.clone(),
-                        priority: *priority,
-                        deadline_after: deadline_spec,
-                    },
-                )
-            }
-            ScheduleTargetSpec::Workflow {
-                workflow_name,
-                version,
-                ..
-            } => {
-                let (wid, _) = lookup_workflow_info(tx, workflow_name).await?;
-                (
-                    ScheduleTargetColumns {
-                        target_kind: 2,
-                        task_name_id: None,
-                        workflow_id: Some(wid),
-                        workflow_version: Some(*version),
-                        priority: None,
-                        deadline_after_us: None,
-                    },
-                    ScheduleTarget::Workflow {
-                        workflow_name: workflow_name.clone(),
-                        version: *version,
-                    },
-                )
-            }
-        };
-
-        let prepared = prepare_schedule_definition(
-            &sched.name,
-            &sched.pattern,
-            &sched.time_zone,
-            &schedule_target,
-            &sched.input,
-            retention_class_id,
-            sched.catch_up,
-            codec,
-        )
-        .map_err(|err| {
-            RegistrationError::InvalidDeclaration(format!("schedule `{}`: {err}", sched.name))
-        })?;
-
-        let now = db_now.expect("code_schedules is non-empty when db_now is read");
-        let next_fire_at = initial_next_fire_at(&prepared.pattern, now, &prepared.timezone)
-            .map_err(|err| {
-                RegistrationError::InvalidDeclaration(format!(
-                    "schedule `{}` invalid time_zone `{}`: {err}",
-                    sched.name, sched.time_zone
-                ))
-            })?
-            .ok_or_else(|| {
-                RegistrationError::InvalidDeclaration(format!(
-                    "schedule `{}` has no computable next fire time",
-                    sched.name
-                ))
-            })?;
-
-        tx.execute(
-            "INSERT INTO horsies.horsies_schedule_definitions ( \
-                 schedule_name_id, command_id, request_digest, created_at, deadline_after, \
-                 task_name_id, workflow_id, workflow_version, catch_up, priority, \
-                 retention_class_id, owner, target_kind, input, pattern, time_zone, schedule_set \
-             ) VALUES ( \
-                 $1, NULL, $2, horsies.horsies_now(), \
-                 CASE WHEN $3::bigint IS NULL THEN NULL \
-                      ELSE ($3::bigint || ' microseconds')::interval \
-                 END, \
-                 $4, $5, $6, $7, $8, $9, \
-                 1, $10, $11, $12, $13, $14 \
-             ) \
-             ON CONFLICT (schedule_name_id) DO UPDATE SET \
-                 request_digest = EXCLUDED.request_digest, \
-                 deadline_after = EXCLUDED.deadline_after, \
-                 task_name_id = EXCLUDED.task_name_id, \
-                 workflow_id = EXCLUDED.workflow_id, \
-                 workflow_version = EXCLUDED.workflow_version, \
-                 catch_up = EXCLUDED.catch_up, \
-                 priority = EXCLUDED.priority, \
-                 retention_class_id = EXCLUDED.retention_class_id, \
-                 target_kind = EXCLUDED.target_kind, \
-                 input = EXCLUDED.input, \
-                 pattern = EXCLUDED.pattern, \
-                 time_zone = EXCLUDED.time_zone \
-             WHERE horsies_schedule_definitions.schedule_set = EXCLUDED.schedule_set",
-            &[
-                &schedule_name_id,
-                &prepared.request_digest,
-                &deadline_after_us,
-                &task_name_id,
-                &workflow_id,
-                &workflow_version,
-                &sched.catch_up,
-                &priority,
-                &retention_class_id,
-                &target_kind,
-                &prepared.encoded_input,
-                &prepared.pattern_text,
-                &prepared.timezone,
-                &set_name,
-            ],
-        )
-        .await?;
-
-        let config_hash_slice: &[u8] = &prepared.config_hash;
-        let existing_state = tx
-            .query_opt(
-                "SELECT config_hash FROM horsies.horsies_schedule_state WHERE schedule_name_id = $1",
-                &[&schedule_name_id],
-            )
-            .await?;
-        match existing_state {
-            None => {
-                tx.execute(
-                    "INSERT INTO horsies.horsies_schedule_state ( \
-                         schedule_name_id, next_fire_at, last_fire_at, resumed_at, paused_at, \
-                         last_fire_subject_id, pause_command_id, fire_count, skipped_since_fire, \
-                         firing_state, config_hash, updated_at, fire_deferred \
-                     ) VALUES ( \
-                         $1, $2, NULL, NULL, NULL, \
-                         NULL, NULL, 0, 0, \
-                         1, $3, horsies.horsies_now(), false \
-                     )",
-                    &[&schedule_name_id, &next_fire_at, &config_hash_slice],
-                )
-                .await?;
-            }
-            Some(row) => {
-                let stored_hash: Vec<u8> = row.get(0);
-                let comes_back_at_a_start = match (writer, &stored_definition) {
-                    (DeclarationWriter::StartingWorker, None) => true,
-                    (DeclarationWriter::StartingWorker, Some(_))
-                    | (DeclarationWriter::LiveWorker, None | Some(_)) => false,
-                };
-                if comes_back_at_a_start || stored_hash.as_slice() != config_hash_slice {
-                    tx.execute(
-                        "UPDATE horsies.horsies_schedule_state \
-                         SET next_fire_at = $2, config_hash = $3, updated_at = horsies.horsies_now(), \
-                             fire_deferred = false \
-                         WHERE schedule_name_id = $1",
-                        &[&schedule_name_id, &next_fire_at, &config_hash_slice],
-                    )
-                    .await?;
-                }
-            }
-        }
-
-        ids.schedule_names
-            .insert(sched.name.clone(), schedule_name_id);
-        listed_schedule_ids.push(schedule_name_id);
-    }
-
-    if let Some(set_name) = set_name {
-        tx.execute(
-            "DELETE FROM horsies.horsies_schedule_definitions AS d \
-             WHERE d.schedule_set = $2 \
-               AND d.schedule_name_id <> ALL($1::int4[])",
-            &[&listed_schedule_ids, &set_name],
-        )
-        .await?;
+        SchedulesOfDeclaration::LeftOut => {}
     }
 
     // 16. Singleton cluster settings (newest registration wins).

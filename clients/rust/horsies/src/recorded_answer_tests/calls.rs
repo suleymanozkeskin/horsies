@@ -171,17 +171,12 @@ fn task_calls_in_a_transaction(calls: &mut Vec<Call>) {
 }
 
 fn starts_in_a_transaction(calls: &mut Vec<Call>) {
+    in_both_transactions!(calls, "start_workflow_in_caller", now, "start", |tx| tx
+        .start(SampleFlow::call(1)));
     in_both_transactions!(
         calls,
         "start_workflow_in_caller",
-        after_commit,
-        "start",
-        |tx| tx.start(SampleFlow::call(1))
-    );
-    in_both_transactions!(
-        calls,
-        "start_workflow_in_caller",
-        after_commit,
+        now,
         "start (graph)",
         |tx| tx.start(SampleGraph::call(1))
     );
@@ -202,14 +197,14 @@ fn starts_in_a_transaction(calls: &mut Vec<Call>) {
     in_both_transactions!(
         calls,
         "start_workflow_batch_in_caller",
-        after_commit,
+        now,
         "start_batch",
         |tx| tx.start_batch(vec![SampleFlow::call(1)])
     );
     in_both_transactions!(
         calls,
         "start_workflow_batch_in_caller",
-        after_commit,
+        now,
         "start_batch (graph)",
         |tx| tx.start_batch(vec![SampleGraph::call(1)])
     );

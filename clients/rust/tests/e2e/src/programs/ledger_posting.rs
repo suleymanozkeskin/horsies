@@ -667,7 +667,7 @@ macro_rules! async_program {
                         Err(reason) => panic!("post_entry send: {reason:?}"),
                     }
                     match tx
-                        .after_commit()
+                        .now()
                         .start(Reconcile::call(ReconcileIn {
                             entry_id: value.entry_id.clone(),
                         }))
@@ -1236,7 +1236,7 @@ pub mod shared_thread {
                 Ok(_) => {}
                 Err(reason) => panic!("post_entry send: {reason:?}"),
             }
-            match tx.after_commit().start(Reconcile::call(ReconcileIn {
+            match tx.now().start(Reconcile::call(ReconcileIn {
                 entry_id: value.entry_id.clone(),
             })) {
                 Ok(_) => {}

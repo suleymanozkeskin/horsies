@@ -306,6 +306,7 @@ members = [
   "APP_DATABASE_OUTBOX_SCHEMA_OLD", "APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION",
   "CONNECTIONS_ABOVE_SERVER_LIMIT", "WORKERS_DISAGREE_ON_TASK_MODE",
   "WORKERS_DISAGREE_ON_TASK_QUEUE_OR_OPTIONS", "WAITING_WORK_ON_UNSERVED_ROUTE", "WORKERS_DISAGREE_ON_CLUSTER_SETTINGS",
+  "WORKERS_DISAGREE_ON_SCHEDULES",
   "RUN_LIMIT_DEFINITION_CONFLICT", "RUN_LIMIT_LIVE_MAX_OPEN_DIFFERS_FROM_INITIAL", "TASK_RUN_LIMIT_CONFLICT",
   "SCHEDULE_NAME_OWNED_BY_DATA", "SCHEDULE_NAME_OWNED_BY_OTHER_SET", "CHILD_PROCESS_EXIT_NOT_SEEN", "SYNCHRONOUS_REPLICATION_OFF",
   "IDLE_TRANSACTION_TIMEOUT_OFF", "SHARED_LOCK_TABLE_SMALL_FOR_BATCHES", "VALUE_CODEC_CANNOT_DECODE",
@@ -1510,6 +1511,7 @@ WORKERS_DISAGREE_ON_TASK_MODE = "Deploy one execution mode for the task on every
 WORKERS_DISAGREE_ON_TASK_QUEUE_OR_OPTIONS = "Deploy the same queue and options for the task on every worker."
 WAITING_WORK_ON_UNSERVED_ROUTE = "Start a worker that serves this queue and mode, or move the work to a served queue."
 WORKERS_DISAGREE_ON_CLUSTER_SETTINGS = "Deploy the same cluster settings on every worker."
+WORKERS_DISAGREE_ON_SCHEDULES = "Deploy the same schedules in this schedule set on every worker: finish the rollout."
 RUN_LIMIT_DEFINITION_CONFLICT = "Give the changed run limit a new name, or declare the stored values again."
 RUN_LIMIT_LIVE_MAX_OPEN_DIFFERS_FROM_INITIAL = "An operator changed `max_open` at run time: set the definition to the live value, or set the live value back."
 TASK_RUN_LIMIT_CONFLICT = "Give the task the run limit that its stored definition names, or bind it to a new limit name."

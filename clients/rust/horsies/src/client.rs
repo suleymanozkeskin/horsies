@@ -19,17 +19,18 @@ use crate::definitions::{
     StartCall, TaskCall, Value,
 };
 use crate::outcomes::{
-    BatchSendOutcome, BatchSentOnCommit, BatchStartOutcome, CallAnswer, CommandOutcome,
-    DeferredRerun, DeferredRerunKeyed, DeferredSend, DeferredSendBatch, DeferredSendBatchKeyed,
-    DeferredSendKeyed, DeferredSignal, DeferredSignalOrStart, DeferredStart, DeferredStartBatch,
-    DeferredStartBatchKeyed, DeferredStartKeyed, EncodedWorkflowRunRef, EndHooksAnswer,
-    EndRequestOutcome, FeedReadOutcome, FireOutcome, HeldCall, KeyedRerunOutcome, KeyedSendOutcome,
-    KeyedStartOutcome, LiveCheckAnswer, OutboxInstallOutcome, OutputWaitAnswer, PublishedAnswer,
-    PublishedWaitAnswer, RegisterOutcome, Repeatable, ReplayAnswer, ReplyWaitAnswer, RerunHeld,
-    RerunOnCommit, RerunOutcome, RunForKeyAnswer, ScheduleCreateOutcome, SendBatchHeld, SendHeld,
-    SendOutcome, SentOnCommit, SetMaxOpenOutcome, SignalHeld, SignalOrStartHeld,
-    SignalOrStartOutcome, SignalOutcome, Signaled, StartBatchHeld, StartHeld, StartOutcome,
-    StateWaitAnswer, UnregisterOutcome, VersionMoveOutcome, WaitAnswer, WaitError, WorkerStopped,
+    BatchSendOutcome, BatchSentOnCommit, BatchStartOutcome, BatchStartedOnCommit, CallAnswer,
+    CommandOutcome, DeferredRerun, DeferredRerunKeyed, DeferredSend, DeferredSendBatch,
+    DeferredSendBatchKeyed, DeferredSendKeyed, DeferredSignal, DeferredSignalOrStart,
+    DeferredStart, DeferredStartBatch, DeferredStartBatchKeyed, DeferredStartKeyed,
+    EncodedWorkflowRunRef, EndHooksAnswer, EndRequestOutcome, FeedReadOutcome, FireOutcome,
+    HeldCall, KeyedRerunOutcome, KeyedSendOutcome, KeyedStartOutcome, LiveCheckAnswer,
+    OutboxInstallOutcome, OutputWaitAnswer, PublishedAnswer, PublishedWaitAnswer, RegisterOutcome,
+    Repeatable, ReplayAnswer, ReplyWaitAnswer, RerunHeld, RerunOnCommit, RerunOutcome,
+    RunForKeyAnswer, ScheduleCreateOutcome, SendBatchHeld, SendHeld, SendOutcome, SentOnCommit,
+    SetMaxOpenOutcome, SignalHeld, SignalOrStartHeld, SignalOrStartOutcome, SignalOutcome,
+    Signaled, StartBatchHeld, StartHeld, StartOutcome, StartedOnCommit, StateWaitAnswer,
+    UnregisterOutcome, VersionMoveOutcome, WaitAnswer, WaitError, WorkerStopped,
 };
 use crate::reasons::*;
 use crate::run_ops::{IntoStepAddress, WorkflowOps as _};
@@ -799,6 +800,7 @@ pub enum CheckProblemCode {
     WorkersDisagreeOnTaskQueueOrOptions,
     WaitingWorkOnUnservedRoute,
     WorkersDisagreeOnClusterSettings,
+    WorkersDisagreeOnSchedules,
     RunLimitDefinitionConflict,
     RunLimitLiveMaxOpenDiffersFromInitial,
     TaskRunLimitConflict,
@@ -1256,13 +1258,13 @@ impl<'c, C: TransactionConnection> CallerTransaction<'c, C> {
     pub fn connection(&mut self) -> &mut C {
         self.connection
     }
-    /// The calls that are written in this transaction: `send`, `send_batch` and `rerun`.
+    /// The calls that are written in this transaction: `send`, `start`, `send_batch`, `start_batch` and `rerun`.
     pub fn now(&mut self) -> CallsNow<'_, C> {
         CallsNow {
             route: self.route(),
         }
     }
-    /// The calls that horsies applies after this transaction commits: every keyed call, start and signal.
+    /// The calls that horsies applies after this transaction commits: every keyed call and every signal.
     pub fn after_commit(&mut self) -> CallsAfterCommit<'_, C> {
         CallsAfterCommit {
             route: self.route(),
@@ -1271,8 +1273,9 @@ impl<'c, C: TransactionConnection> CallerTransaction<'c, C> {
 }
 
 /// `tx.now()`: the calls that horsies writes in the caller's transaction (`…OnCommit`). The run exists if and only if the
-/// transaction commits. An unkeyed send, an unkeyed send batch and an unkeyed rerun are the only calls that horsies can
-/// write there; every other call is in `tx.after_commit()`.
+/// transaction commits, and a refusal comes before the commit. A new run with no key is written there: a send, a start, a
+/// batch of each, and a rerun. Every other call is in `tx.after_commit()`. Nothing of the run executes at the call: a
+/// worker takes it after the commit.
 pub struct CallsNow<'t, C: TransactionConnection = StepConnection> {
     route: crate::caller_calls::Route<'t, C::Driver>,
 }
@@ -1305,6 +1308,31 @@ impl<'t, C: TransactionConnection> CallsNow<'t, C> {
         >(&mut self.route, &items)
         .await?;
         Ok(BatchSentOnCommit { runs })
+    }
+    pub async fn start<S: StartCall>(
+        &mut self,
+        call: S,
+    ) -> Result<StartedOnCommit<S::Run>, TransactionStartReason> {
+        let run = crate::caller_calls::start_written::<C::Driver, S, TransactionStartReason>(
+            &mut self.route,
+            &call,
+        )
+        .await?;
+        Ok(StartedOnCommit { run })
+    }
+    /// 1 to 1,000 unkeyed starts.
+    pub async fn start_batch<S: StartCall>(
+        &mut self,
+        calls: Vec<S>,
+    ) -> Result<BatchStartedOnCommit<S::Run>, TransactionBatchStartReason> {
+        let items: Vec<(&S, Option<&Once>)> = calls.iter().map(|call| (call, None)).collect();
+        let runs = crate::caller_calls::start_batch_written::<
+            C::Driver,
+            S,
+            TransactionBatchStartReason,
+        >(&mut self.route, &items)
+        .await?;
+        Ok(BatchStartedOnCommit { runs })
     }
     pub async fn rerun<R: RunRef>(
         &mut self,
@@ -1382,22 +1410,6 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
             runs,
         })
     }
-    pub async fn start<S: StartCall>(
-        &mut self,
-        call: S,
-    ) -> Result<StartHeld<S::Run>, TransactionStartReason> {
-        let (run, text) = crate::caller_calls::start_held::<C::Driver, S, TransactionStartReason>(
-            &mut self.route,
-            horsies_core::operations::wire::families::caller::database::CallerDatabaseWire::Horsies,
-            &call,
-            None,
-        )
-        .await?;
-        Ok(StartHeld {
-            call: DeferredStart::of_text(text, Some(run.clone())),
-            run,
-        })
-    }
     pub async fn start_keyed<S: StartCall>(
         &mut self,
         call: S,
@@ -1417,26 +1429,6 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         Ok(StartHeld {
             call: DeferredStartKeyed::of_text(text, Some(run.clone())),
             run,
-        })
-    }
-    pub async fn start_batch<S: StartCall>(
-        &mut self,
-        calls: Vec<S>,
-    ) -> Result<StartBatchHeld<S::Run>, TransactionBatchStartReason> {
-        let items: Vec<(&S, Option<&Once>)> = calls.iter().map(|call| (call, None)).collect();
-        let (runs, text) = crate::caller_calls::start_batch_held::<
-            C::Driver,
-            S,
-            TransactionBatchStartReason,
-        >(
-            &mut self.route,
-            horsies_core::operations::wire::families::caller::database::CallerDatabaseWire::Horsies,
-            &items,
-        )
-        .await?;
-        Ok(StartBatchHeld {
-            call: DeferredStartBatch::of_text(text, runs.first().cloned()),
-            runs,
         })
     }
     pub async fn start_batch_keyed<S: StartCall>(

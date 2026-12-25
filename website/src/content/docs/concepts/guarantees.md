@@ -25,7 +25,7 @@ horsies has two forms of workflow on one engine: a graph, and a durable function
 | Task execution | A crash, a timeout, a cancel and a stop end an attempt in a stated way. A later attempt has a greater fencing token. Caps hold across workers |
 | Graphs | After a crash of the engine at a named point, a graph completes or fails with the stored result. A failure in a child graph fails every parent |
 | Durable functions | A replay gives the recorded answers. A signal has a buffer limit, a dedup key and one reply. Operator commands move a run |
-| Caller transaction | A rerun in your transaction commits or rolls back with your writes. A call after a failed statement writes nothing |
+| Caller transaction | A send, a start or a rerun with no key in your transaction commits or rolls back with your writes. A call after a failed statement writes nothing |
 | Keys | The same key with the same input gives the same run. The same key with another input is a conflict |
 
 ## How to Read the Tables
@@ -128,8 +128,8 @@ The tests create and drop databases with the prefix `HORSIES_TEST_DATABASE_PREFI
 | -- | -- | --------- | ------------ | ------------ | ---------------- |
 | `send-and-rerun-in-caller-transaction` | `R07p`, `O15p`, `O22p` | A committed rerun in a caller transaction is a new task that names its source, and it is not visible before the commit. A rolled back rerun writes nothing. A send or a rerun after a failed statement is refused as an aborted transaction (`TRANSACTION_ALREADY_ABORTED`) and writes nothing. A blocking `transaction(...)` commits a send with the caller SQL and rolls it back on abort. | The horsies tables are in the database of the transaction. The commit of the caller is not lost. | Partly proven. 3 tests, all passed ([index](#proof-send-and-rerun-in-caller-transaction)) | A connection lost before the commit, on a real database failure. |
 | `outbox-relay` | `O18p`, `O16p`, `O17p`, `O21p`, `O19p` | A call in a transaction on another database is written into `horsies_app_outbox` of that database, and a relay applies it after the commit. `call_answer` answers `CallNotCommittedYet`, `CallNotYetApplied`, `CallNotCommitted`, `OutcomeUnknowable`, or the answer of the verb of the call. | The app declares the separate database as an app database. | Proven by scenario. 4 tests ([index](#proof-outbox-relay)) | None |
-| `unkeyed-send-in-transaction` | `O22p` | On the horsies database, an unkeyed send runs inline in your transaction. | The horsies tables are in the database of the transaction. | Proven by scenario. 2 tests ([index](#proof-unkeyed-send-in-transaction)) | A connection lost before the commit on a real database failure. |
-| `keyed-send-start-signal-in-transaction` | `R07p`, `O15p`, `O16p` | A keyed send, a start and a signal in your transaction are held in `horsies_caller_commands`, and a relay of the worker applies them after your commit. | The horsies tables or a declared app database hold the call. | Proven by scenario. 4 tests ([index](#proof-keyed-send-start-signal-in-transaction)) | None |
+| `unkeyed-send-in-transaction` | `R07p`, `O22p` | On the horsies database, a send or a start with no key is written in your transaction. Its run is readable at the commit, and a rollback leaves no run. | The horsies tables are in the database of the transaction. | Proven by scenario. 3 tests ([index](#proof-unkeyed-send-in-transaction)) | A connection lost before the commit on a real database failure. |
+| `keyed-send-start-signal-in-transaction` | `R07p`, `O15p`, `O16p` | A keyed send, a keyed start and a signal in your transaction are held in `horsies_caller_commands`, and a relay of the worker applies them after your commit. | The horsies tables or a declared app database hold the call. | Proven by scenario. 4 tests ([index](#proof-keyed-send-start-signal-in-transaction)) | None |
 
 ## Schedules
 
@@ -380,6 +380,7 @@ Each entry lists the Python tests of one row with the result of the run that thi
 
 <a id="proof-unkeyed-send-in-transaction"></a>
 
+- `tests/e2e/test_caller_transactions_live.py::test_start_in_a_caller_transaction`: not rerun for this page
 - `tests/e2e/scenarios/test_transactions.py::test_txn_01_order_intake_in_the_applications_own_transaction`: not rerun for this page
 - `tests/e2e/scenarios/test_transactions.py::test_txn_02_storefront_on_its_own_database`: not rerun for this page
 
@@ -507,7 +508,7 @@ A verdict of a fault row is a proof only for the code that the row ran against. 
 - **A side effect outside a recorded call.** A durable function runs again from its first line on each turn. A helper that has a side effect and does not go through a recorded call repeats on each replay. Put the effect in a step. No test runs this case.
 - **A step that an outside system saw.** A step that loses its claim stops at its next recorded call. An effect between the last record and the stop can repeat once. The operation key of the step lets the outside system drop the repeat. No test runs this case.
 - **A send with an unknown outcome.** `MaybeSent` means that the send may have committed. A keyed send is repaired by the same call again. An unkeyed send is repaired by `app.repeat(maybe)`. See [Getting Started](/horsies/quick-start/getting-started/). No test of this page runs a lost reply.
-- **What joins your transaction.** A plain send commits alone. A send or a rerun in your transaction joins it when the horsies tables are in the database of that transaction, or when the app declares the database of the transaction as an app database: the call is then written into the outbox of that database. A keyed send, a start and a signal take effect after your commit, when the relay applied them. Proof of the first two cases: `send-and-rerun-in-caller-transaction`; the outbox, unkeyed and held cases are in `outbox-relay`, `unkeyed-send-in-transaction` and `keyed-send-start-signal-in-transaction`.
+- **What joins your transaction.** A plain send commits alone. A send, a start or a rerun with no key in your transaction joins it when the horsies tables are in the database of that transaction, or when the app declares the database of the transaction as an app database: the call is then written into the outbox of that database. A keyed call and a signal take effect after your commit, when the relay applied them. Proof of the first two cases: `send-and-rerun-in-caller-transaction`; the outbox, unkeyed and held cases are in `outbox-relay`, `unkeyed-send-in-transaction` and `keyed-send-start-signal-in-transaction`.
 - **A guarantee that reads a record.** It holds only while the record exists. A key replays only inside its keep window.
 
 ## Things to Avoid

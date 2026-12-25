@@ -2229,6 +2229,14 @@ export interface SentOnCommit<R = AnyTaskRunRef> extends Outcome<"SENT_ON_COMMIT
 export interface BatchSentOnCommit<R = AnyTaskRunRef> extends Outcome<"BATCH_SENT_ON_COMMIT"> {
   readonly runs: readonly R[];
 }
+/** (caller transaction) The start is written in the transaction; the run exists if and only if it commits. */
+export interface StartedOnCommit<R = AnyWorkflowRunRef> extends Outcome<"STARTED_ON_COMMIT"> {
+  readonly run: R;
+}
+/** (caller transaction) The batch is written in the transaction; the runs exist if and only if it commits. */
+export interface BatchStartedOnCommit<R = AnyWorkflowRunRef> extends Outcome<"BATCH_STARTED_ON_COMMIT"> {
+  readonly runs: readonly R[];
+}
 /** (caller transaction) The rerun is written in the transaction; the run exists if and only if it commits. */
 export interface RerunOnCommit<R = AnyRunRef> extends Outcome<"RERUN_ON_COMMIT"> {
   readonly run: R;
@@ -2240,6 +2248,8 @@ export interface RerunOnCommit<R = AnyRunRef> extends Outcome<"RERUN_ON_COMMIT">
  * `DeferredCall`, with its values left encoded. Only horsies makes one. */
 interface DeferredCallOf<K extends string, R> {
   readonly kind: K;
+  /** The id of the held call. A `HeldCallRefusedEvent` of the call has the same id. */
+  readonly id: string;
   toText(): string;
   readonly [phantom]?: (run: R) => R;
 }
@@ -2427,15 +2437,22 @@ export interface ScheduleCreated extends Outcome<"SCHEDULE_CREATED"> {
   readonly name: string;
   readonly firstFireAt: Date;
 }
-/** A schedule with this name exists (owned by code or by data); nothing was written. A name names one schedule. */
+/** A data schedule with this name and this definition exists; nothing was written. `nextFireAt` is its next fire time;
+ * absent while the schedule is paused. */
+export interface ScheduleAlreadyCreated extends Outcome<"SCHEDULE_ALREADY_CREATED"> {
+  readonly name: string;
+  readonly nextFireAt?: Date | undefined;
+}
+/** A schedule with this name exists and has another definition, or the code owns it; nothing was written. A name names
+ * one schedule. */
 export interface ScheduleNameTaken extends Outcome<"SCHEDULE_NAME_TAKEN"> {}
 /** No schedule was created. */
 export interface ScheduleNotCreated<Why extends Reason = ScheduleCreateReason> extends Outcome<"SCHEDULE_NOT_CREATED"> {
   readonly reason: Why;
 }
 /** The create may have committed (`retry` is `"SAME_CALL_READS_THE_STATE"`). `app.repeat` does not take it. The same call
- * again is safe: it answers `SCHEDULE_NAME_TAKEN` when the first create committed (another create of the name answers the
- * same), and `SCHEDULE_CREATED` when it did not. */
+ * again is safe: it answers `SCHEDULE_ALREADY_CREATED` when the first create committed, and `SCHEDULE_CREATED` when it did
+ * not. */
 export interface MaybeScheduleCreated extends Outcome<"MAYBE_SCHEDULE_CREATED"> {
   readonly reason: LostReplyReadsTheState;
 }
@@ -2946,13 +2963,13 @@ export type RecordedKeyedStartOutcome<R = AnyWorkflowRunRef> =
   | KeyConflict<R>
   | NotStarted<RecordedStartKeyedReason>;
 export type TransactionStartOutcome<R = AnyWorkflowRunRef> =
-  | StartHeld<R, DeferredStart<R>>
+  | StartedOnCommit<R>
   | NotStarted<TransactionStartReason>;
 export type TransactionKeyedStartOutcome<R = AnyWorkflowRunRef> =
   | StartHeld<R, DeferredStartKeyed<R>>
   | NotStarted<TransactionStartKeyedReason>;
 export type TransactionStartBatchOutcome<R = AnyWorkflowRunRef> =
-  | StartBatchHeld<R, DeferredStartBatch<R>>
+  | BatchStartedOnCommit<R>
   | NotStarted<TransactionStartBatchReason>;
 export type TransactionKeyedStartBatchOutcome<R = AnyWorkflowRunRef> =
   | StartBatchHeld<R, DeferredStartBatchKeyed<R>>
@@ -3330,7 +3347,7 @@ export type ReplayTestReason = ReplayTestFaults;
 export type CheckLiveReason = OpsReadFaults;
 export type OutboxInstallReason = OutboxInstallFaults;
 
-export type ScheduleCreateOutcome = ScheduleCreated | ScheduleNameTaken | ScheduleNotCreated<ScheduleCreateReason> | MaybeScheduleCreated;
+export type ScheduleCreateOutcome = ScheduleCreated | ScheduleAlreadyCreated | ScheduleNameTaken | ScheduleNotCreated<ScheduleCreateReason> | MaybeScheduleCreated;
 export type ScheduleFireOutcome = Fired | AlreadyFired | NotFired<ScheduleFireReason> | MaybeFired;
 export type FeedRegisterOutcome =
   | ReaderRegistered
@@ -5283,6 +5300,7 @@ export type CheckProblemCode =
   | "WORKERS_DISAGREE_ON_TASK_QUEUE_OR_OPTIONS"
   | "WAITING_WORK_ON_UNSERVED_ROUTE"
   | "WORKERS_DISAGREE_ON_CLUSTER_SETTINGS"
+  | "WORKERS_DISAGREE_ON_SCHEDULES"
   | "RUN_LIMIT_DEFINITION_CONFLICT"
   | "RUN_LIMIT_LIVE_MAX_OPEN_DIFFERS_FROM_INITIAL"
   | "TASK_RUN_LIMIT_CONFLICT"
@@ -5455,8 +5473,9 @@ export interface StepConnection {
 }
 
 /** `tx.now`: the calls that horsies writes in the caller transaction (`…_ON_COMMIT`). The run exists if and only if the
- * transaction commits. An unkeyed send, an unkeyed send batch and an unkeyed rerun are the only calls that horsies can
- * write there; every other call is in `tx.afterCommit`. */
+ * transaction commits, and a refusal comes before the commit. A new run with no key is written there: a send, a start, a
+ * batch of each, and a rerun. Every other call is in `tx.afterCommit`. Nothing of the run executes at the call: a worker
+ * takes it after the commit. */
 export interface CallsNow {
   send<I, O, E>(
     task: TaskDefinition<I, O, E>,
@@ -5468,6 +5487,25 @@ export interface CallsNow {
     task: TaskDefinition<I, O, E>,
     items: readonly SendItem<NoInfer<I>>[],
   ): Promise<TransactionSendBatchOutcome<TaskRunRef<I, O, E>>>;
+  start<I, O, E>(
+    workflow: DurableFunctionDefinition<I, O, E>,
+    input: NoInfer<I>,
+    options?: StartOptions,
+  ): Promise<TransactionStartOutcome<DurableRunRef<I, O, E>>>;
+  start<I, O>(
+    workflow: GraphDefinition<I, O>,
+    input: NoInfer<I>,
+    options?: StartOptions,
+  ): Promise<TransactionStartOutcome<GraphRunRef<I, O>>>;
+  /** 1 to 1,000 items. */
+  startBatch<I, O, E>(
+    workflow: DurableFunctionDefinition<I, O, E>,
+    items: readonly StartItem<NoInfer<I>>[],
+  ): Promise<TransactionStartBatchOutcome<DurableRunRef<I, O, E>>>;
+  startBatch<I, O>(
+    workflow: GraphDefinition<I, O>,
+    items: readonly StartItem<NoInfer<I>>[],
+  ): Promise<TransactionStartBatchOutcome<GraphRunRef<I, O>>>;
   rerun<I, O, E>(source: TaskRunRef<I, O, E>, options: CommandOptions): Promise<TransactionRerunTaskOutcome<TaskRunRef<I, O, E>>>;
   rerun<I, O, E>(
     source: DurableRunRef<I, O, E>,
@@ -5490,16 +5528,6 @@ export interface CallsAfterCommit {
     task: TaskDefinition<I, O, E>,
     items: readonly KeyedSendItem<NoInfer<I>>[],
   ): Promise<TransactionKeyedSendBatchOutcome<TaskRunRef<I, O, E>>>;
-  start<I, O, E>(
-    workflow: DurableFunctionDefinition<I, O, E>,
-    input: NoInfer<I>,
-    options?: StartOptions,
-  ): Promise<TransactionStartOutcome<DurableRunRef<I, O, E>>>;
-  start<I, O>(
-    workflow: GraphDefinition<I, O>,
-    input: NoInfer<I>,
-    options?: StartOptions,
-  ): Promise<TransactionStartOutcome<GraphRunRef<I, O>>>;
   startKeyed<I, O, E>(
     workflow: DurableFunctionDefinition<I, O, E>,
     input: NoInfer<I>,
@@ -5510,14 +5538,6 @@ export interface CallsAfterCommit {
     input: NoInfer<I>,
     options: KeyedStartOptions,
   ): Promise<TransactionKeyedStartOutcome<GraphRunRef<I, O>>>;
-  startBatch<I, O, E>(
-    workflow: DurableFunctionDefinition<I, O, E>,
-    items: readonly StartItem<NoInfer<I>>[],
-  ): Promise<TransactionStartBatchOutcome<DurableRunRef<I, O, E>>>;
-  startBatch<I, O>(
-    workflow: GraphDefinition<I, O>,
-    items: readonly StartItem<NoInfer<I>>[],
-  ): Promise<TransactionStartBatchOutcome<GraphRunRef<I, O>>>;
   startBatchKeyed<I, O, E>(
     workflow: DurableFunctionDefinition<I, O, E>,
     items: readonly KeyedStartItem<NoInfer<I>>[],
@@ -6163,6 +6183,7 @@ export declare const TestRuntime: {
 /** Every outcome kind of horsies. */
 export type OutcomeKind =
   | "ALREADY_FIRED" | "ALREADY_IN_TARGET_STATE" | "APPLIED" | "BATCH_SENT" | "BATCH_SENT_ON_COMMIT" | "BATCH_STARTED"
+  | "BATCH_STARTED_ON_COMMIT" | "STARTED_ON_COMMIT"
   | "CALL_NOT_COMMITTED" | "CALL_NOT_COMMITTED_YET" | "CALL_NOT_YET_APPLIED" | "COMMITTED" | "COMPLETED" | "SCHEDULE_CREATED"
   | "EARLIER_END_REQUEST_KEPT" | "EIGHTH" | "END_REQUESTED" | "END_REQUEST_RECORDED" | "ERR" | "FEED_EMPTY"
   | "FEED_WINDOW" | "FIFTH" | "FIRED" | "FIRST" | "FOUND" | "FOURTH" | "KEY_CONFLICT" | "LIVE_CHECK_REPORT"
@@ -6177,7 +6198,7 @@ export type OutcomeKind =
   | "OUTPUT_READ" | "PUBLISHED" | "READER_ALREADY_ABSENT"
   | "READER_ALREADY_REGISTERED" | "READER_REGISTERED" | "READER_REMOVED" | "REPLAY_CLEAN" | "REPLAY_FOUND_PROBLEMS"
   | "REPLAY_INCOMPLETE" | "REPLIED" | "REPLY_NOT_COMING" | "RERUN" | "RERUN_HELD" | "RERUN_ON_COMMIT" | "ROLLED_BACK"
-  | "RUN_ENDED_VALUE_TOO_LARGE" | "SCHEDULE_NAME_TAKEN" | "SECOND" | "SEEN" | "SEND_BATCH_HELD" | "SEND_HELD" | "SENT"
+  | "RUN_ENDED_VALUE_TOO_LARGE" | "SCHEDULE_ALREADY_CREATED" | "SCHEDULE_NAME_TAKEN" | "SECOND" | "SEEN" | "SEND_BATCH_HELD" | "SEND_HELD" | "SENT"
   | "SENT_ON_COMMIT" | "SEVENTH" | "SIGNALED" | "SIGNALED_OPEN_RUN" | "SIGNAL_HELD" | "SIGNAL_OR_START_HELD"
   | "SIGNAL_RECEIVED" | "SIXTH" | "STARTED" | "STARTED_WITH_SIGNAL" | "START_BATCH_HELD" | "START_HELD" | "STILL_OPEN"
   | "STOP_REQUESTED" | "SUBJECT_NOT_ENDED" | "THIRD" | "TIME_REACHED" | "VERSION_MOVE_RECORDED";

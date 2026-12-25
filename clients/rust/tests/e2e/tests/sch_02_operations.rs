@@ -249,9 +249,23 @@ async fn sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedule_thr
         ScheduleCreateOutcome::ScheduleCreated { name, .. } => assert_eq!(name, "audit"),
         other => panic!("the audit create: {other:?}"),
     }
-    let taken = app
+    let again = app
         .schedules()
         .create(audit_schedule(mode, "audit", AUDIT_FIRST_EVERY), "scenario")
+        .await;
+    match again {
+        ScheduleCreateOutcome::ScheduleAlreadyCreated { name, next_fire_at } => {
+            assert_eq!(name, "audit");
+            assert!(next_fire_at.is_some());
+        }
+        other => panic!("the same audit create again: {other:?}"),
+    }
+    let taken = app
+        .schedules()
+        .create(
+            audit_schedule(mode, "audit", AUDIT_FIRST_EVERY * 2),
+            "scenario",
+        )
         .await;
     assert!(
         matches!(taken, ScheduleCreateOutcome::ScheduleNameTaken),

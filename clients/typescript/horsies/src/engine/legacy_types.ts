@@ -238,7 +238,7 @@ export interface OutcomeUnknown<S, R> extends FlatRefusal<"OUTCOME_UNKNOWN", "ON
 }
 
 export interface OutcomeUnknownNamespace {
-  /** Reads any stored lost reply (a signal, a command); `task.parseLostSend` and `workflow.parseLostStart` read a send
+  /** Reads any stored lost reply (a signal); `task.parseLostSend` and `workflow.parseLostStart` read a send
    * or a start with its types. Repeating a generically parsed `OutcomeUnknown` returns `EncodedValue` on success. */
   parse(text: string): Ok<OutcomeUnknown<EncodedValue, Refusal>> | InvalidCall;
 }
@@ -246,6 +246,10 @@ export interface OutcomeUnknownNamespace {
 /** The reply was lost, and the call sets a value (a publish, a write of live output, a feed reader call): the same
  * call again repairs it. */
 export interface OutcomeUnknownCallAgain extends FlatRefusal<"OUTCOME_UNKNOWN_CALL_AGAIN", "SAME_CALL_AGAIN"> {}
+
+/** The reply of a command, a schedule create or a schedule fire was lost: the same call again acts on the state that it
+ * finds. `app.repeat` does not take it. */
+export interface OutcomeUnknownReadsTheState extends FlatRefusal<"OUTCOME_UNKNOWN_READS_THE_STATE", "SAME_CALL_READS_THE_STATE"> {}
 
 /** Every refusal. A `default:` branch of a result switch narrows to a part of it. */
 export type Refusal =
@@ -304,6 +308,7 @@ export type Refusal =
   | ApplyRefused
   | OutcomeUnknown<unknown, unknown>
   | OutcomeUnknownCallAgain
+  | OutcomeUnknownReadsTheState
   | OutcomeUnknowable
   | CallerTransactionFailed;
 

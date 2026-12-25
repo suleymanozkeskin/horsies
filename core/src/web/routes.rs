@@ -503,16 +503,13 @@ pub(crate) fn schedule_error(what: &str, error: &ScheduleError) -> ApiError {
         ScheduleError::OutcomeUnknown { .. } => ApiError::lost_reply(what),
         ScheduleError::Codec(_) => ApiError::stored_row(what, error),
         ScheduleError::Broker(broker) => ApiError::from_broker(what, broker),
-        ScheduleError::DuplicateScheduleName { .. }
-        | ScheduleError::InvalidPattern { .. }
+        ScheduleError::InvalidPattern { .. }
         | ScheduleError::InvalidTimezone { .. }
         | ScheduleError::InvalidCatchUp { .. }
         | ScheduleError::InvalidPriority { .. }
         | ScheduleError::InvalidRetentionClassId { .. }
         | ScheduleError::NoComputableNextFire { .. }
         | ScheduleError::ScheduleOwnedByCode { .. }
-        | ScheduleError::ScheduleNameOwnedByData { .. }
-        | ScheduleError::ScheduleNameOwnedByOtherSet { .. }
         | ScheduleError::ScheduleNameTaken { .. }
         | ScheduleError::ScheduleTargetNotRegistered { .. }
         | ScheduleError::ScheduleTargetNotQueued { .. }

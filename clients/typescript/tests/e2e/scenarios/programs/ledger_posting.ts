@@ -612,11 +612,11 @@ export function program(mode: Mode): Program {
       throw new Error(`post_entry: send gave ${JSON.stringify(sent)}`);
     }
 
-    const started = await tx.afterCommit.start(reconcile, { entryId: value.entryId });
+    const started = await tx.now.start(reconcile, { entryId: value.entryId });
 
-    assert.equal(started.kind, "START_HELD", JSON.stringify(started));
+    assert.equal(started.kind, "STARTED_ON_COMMIT", JSON.stringify(started));
 
-    if (started.kind !== "START_HELD") {
+    if (started.kind !== "STARTED_ON_COMMIT") {
       throw new Error(`post_entry: start gave ${JSON.stringify(started)}`);
     }
 

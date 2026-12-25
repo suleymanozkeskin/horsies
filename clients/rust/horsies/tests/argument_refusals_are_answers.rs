@@ -303,7 +303,7 @@ async fn an_empty_batch_of_starts_in_a_caller_transaction_is_refused_as_an_empty
         let mut connection = NoConnection;
         let mut transaction = starting.transaction(&mut connection);
         transaction
-            .after_commit()
+            .now()
             .start_batch(Vec::<horsies::DurableFunctionCall<String, String, NoError>>::new())
             .await
             .map(|_| ())

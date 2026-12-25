@@ -1,9 +1,11 @@
 # horsies API v10: caller transactions (capability rows CTX-*).
 # A failed call leaves the caller transaction able only to roll back, so a call here has no Maybe: the commit of the
 # caller decides. The transaction has no verb of its own. Its two objects say when a call takes effect:
-# - `now` (the horsies database only): an unkeyed send, an unkeyed send batch and an unkeyed rerun. The call is written
-#   in the caller transaction and gives ...OnCommit: the run exists if and only if the caller transaction commits.
-# - `after_commit`: every held call, and every call on an app database. The call gives ...Held: horsies applies it
+# - `now` (the horsies database only): a new run with no key: an unkeyed send, start, send batch, start batch and rerun.
+#   The call is written in the caller transaction and gives ...OnCommit: the run exists if and only if the caller
+#   transaction commits, and a refusal comes before the commit. Nothing of the run executes at the call: a worker takes
+#   it after the commit.
+# - `after_commit`: every other call, and every call on an app database. The call gives ...Held: horsies applies it
 #   after the commit, and app.call_answer(call) reads the answer of the apply ([[held_answer]] below). The apply can
 #   refuse the call.
 # A held call names the held fact per verb and carries the pre-assigned run, so a handler can answer with the run id
@@ -138,16 +140,15 @@ held_answer = "send_batch_keyed"
 codes = ["tx_send_batch_keyed"]
 
 [[call]]
-id = "calls_after_commit.start"
+id = "calls_now.start"
 capability = ["CTX-4"]
-surfaces = ["calls_after_commit"]
+surfaces = ["calls_now"]
 name = "start"
 family = "write"
 targets = ["durable", "graph"]
 blocking = true
 inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "input", type = "In" }, "@tx_options"]
-outcomes = ["StartHeld", { name = "NotStarted", reasons = ["CallerTransactionFailed", "InvalidCall", "DeployError"] }]
-held_answer = "start"
+outcomes = ["StartedOnCommit", { name = "NotStarted", reasons = ["CallerTransactionFailed", "InvalidCall", "DeployError"] }]
 codes = ["tx_start"]
 
 [[call]]
@@ -164,16 +165,15 @@ held_answer = "start_keyed"
 codes = ["tx_start_keyed"]
 
 [[call]]
-id = "calls_after_commit.start_batch"
+id = "calls_now.start_batch"
 capability = ["CTX-7"]
-surfaces = ["calls_after_commit"]
+surfaces = ["calls_now"]
 name = "start_batch"
 family = "write"
 targets = ["durable", "graph"]
 blocking = true
 inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "items", type = "list of StartItem[In]", bound = "1..1,000 items" }]
-outcomes = ["StartBatchHeld", { name = "NotStarted", reasons = ["BatchItemRefused", "CallerTransactionFailed", "InvalidCall", "DeployError"] }]
-held_answer = "start_batch"
+outcomes = ["BatchStartedOnCommit", { name = "NotStarted", reasons = ["BatchItemRefused", "CallerTransactionFailed", "InvalidCall", "DeployError"] }]
 codes = ["tx_start_batch"]
 
 [[call]]

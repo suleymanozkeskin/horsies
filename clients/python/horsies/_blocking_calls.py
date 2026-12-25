@@ -1590,8 +1590,9 @@ class Horsies(NoWaitApp):
 class CallsNow:
 
     """`tx.now`: the calls that horsies writes in the caller transaction (`...OnCommit`). The run exists if and only if
-    the transaction commits. An unkeyed send, an unkeyed send batch and an unkeyed rerun are the only calls that horsies
-    can write there; every other call is in `tx.after_commit`."""
+    the transaction commits, and a refusal comes before the commit. A new run with no key is written there: a send, a
+    start, a batch of each, and a rerun. Every other call is in `tx.after_commit`. Nothing of the run executes at the
+    call: a worker takes it after the commit."""
 
 
     __slots__ = ('_calls',)
@@ -1613,6 +1614,43 @@ class CallsNow:
             build_send_batch_in_caller_call(self._calls.database, task, items),
             NotSent,
             _decoder(decode_send_batch_in_caller_reply, task, keyed=False),
+        )
+
+    @overload
+    def start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> TxStartOutcome[DurableRunRef[In, T, E]]: ...
+
+    @overload
+    def start[In, T](self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> TxStartOutcome[GraphRunRef[In, T]]: ...
+
+    def start(
+        self,
+        workflow: WorkflowDefinition,
+        input: Any,
+        *,
+        deadline: timedelta | None = None,
+        delay: timedelta | datetime | None = None,
+        priority: int | None = None,
+        retention: Retention | None = None,
+    ) -> Any:
+        return self._calls.run(
+            CallName.START,
+            build_start_in_caller_call(self._calls.database, workflow, input, key=None, deadline=deadline, delay=delay, priority=priority, retention=retention),
+            NotStarted,
+            _decoder(decode_start_in_caller_reply, workflow, keyed=False),
+        )
+
+    @overload
+    def start_batch[In, T, E](self, workflow: DurableFunction[In, T, E], items: Sequence[StartItem[In]]) -> TxStartBatchOutcome[DurableRunRef[In, T, E]]: ...
+
+    @overload
+    def start_batch[In, T](self, workflow: Graph[In, T], items: Sequence[StartItem[In]]) -> TxStartBatchOutcome[GraphRunRef[In, T]]: ...
+
+    def start_batch(self, workflow: WorkflowDefinition, items: Sequence[StartItem[Any]]) -> Any:
+        return self._calls.run(
+            CallName.START_BATCH,
+            build_start_batch_in_caller_call(self._calls.database, workflow, items),
+            NotStarted,
+            _decoder(decode_start_batch_in_caller_reply, workflow, keyed=False),
         )
 
     @overload
@@ -1663,29 +1701,6 @@ class CallsAfterCommit:
         )
 
     @overload
-    def start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> TxStartOutcome[DurableRunRef[In, T, E]]: ...
-
-    @overload
-    def start[In, T](self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> TxStartOutcome[GraphRunRef[In, T]]: ...
-
-    def start(
-        self,
-        workflow: WorkflowDefinition,
-        input: Any,
-        *,
-        deadline: timedelta | None = None,
-        delay: timedelta | datetime | None = None,
-        priority: int | None = None,
-        retention: Retention | None = None,
-    ) -> Any:
-        return self._calls.run(
-            CallName.START,
-            build_start_in_caller_call(self._calls.database, workflow, input, key=None, deadline=deadline, delay=delay, priority=priority, retention=retention),
-            NotStarted,
-            _decoder(decode_start_in_caller_reply, workflow, keyed=False),
-        )
-
-    @overload
     def start_keyed[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> TxStartKeyedOutcome[DurableRunRef[In, T, E]]: ...
 
     @overload
@@ -1706,20 +1721,6 @@ class CallsAfterCommit:
             build_start_in_caller_call(self._calls.database, workflow, input, key=key, deadline=deadline, delay=delay, priority=priority, retention=retention),
             NotStarted,
             _decoder(decode_start_in_caller_reply, workflow, keyed=True),
-        )
-
-    @overload
-    def start_batch[In, T, E](self, workflow: DurableFunction[In, T, E], items: Sequence[StartItem[In]]) -> TxStartBatchOutcome[DurableRunRef[In, T, E]]: ...
-
-    @overload
-    def start_batch[In, T](self, workflow: Graph[In, T], items: Sequence[StartItem[In]]) -> TxStartBatchOutcome[GraphRunRef[In, T]]: ...
-
-    def start_batch(self, workflow: WorkflowDefinition, items: Sequence[StartItem[Any]]) -> Any:
-        return self._calls.run(
-            CallName.START_BATCH,
-            build_start_batch_in_caller_call(self._calls.database, workflow, items),
-            NotStarted,
-            _decoder(decode_start_batch_in_caller_reply, workflow, keyed=False),
         )
 
     @overload
@@ -1832,12 +1833,12 @@ class CallerTransaction[C: DbConnection = StepConnection]:
 
     @property
     def now(self) -> CallsNow:
-        """The calls that are written in this transaction: `send`, `send_batch` and `rerun`."""
+        """The calls that are written in this transaction: `send`, `start`, `send_batch`, `start_batch` and `rerun`."""
         return self._now
 
     @property
     def after_commit(self) -> CallsAfterCommit:
-        """The calls that horsies applies after this transaction commits: every keyed call, start and signal."""
+        """The calls that horsies applies after this transaction commits: every keyed call and every signal."""
         return self._after_commit
 
     def __enter__(self) -> Self:

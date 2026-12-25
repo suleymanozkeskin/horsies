@@ -302,7 +302,7 @@ fn unsure_forms() -> [RefusalKind; 7] {
         lost(LostCallKeying::Keyed, vec![workflow_run()]),
         lost(LostCallKeying::Unkeyed, vec![workflow_run()]),
         lost(LostCallKeying::Unkeyed, Vec::new()),
-        lost(LostCallKeying::ReadsTheState, Vec::new()),
+        RefusalKind::OutcomeUnknownReadsTheState,
         RefusalKind::OutcomeUnknowable {
             run_ids: RunsToReconcile::NoRunExists,
         },

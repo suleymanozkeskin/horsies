@@ -147,8 +147,8 @@ class DbStepIn:
 async def tx_db_step(tx: horsies.AsyncCallerTransaction, data: DbStepIn) -> horsies.DatabaseStepResult[str, TxFailure]:
     target = horsies.WorkflowRunId.parse(data.target)
     assert isinstance(target, horsies.Ok), target
-    started = await tx.after_commit.start(tx_flow, data.child)
-    assert isinstance(started, horsies.StartHeld), f'tx.after_commit.start in a database step: {started}'
+    started = await tx.now.start(tx_flow, data.child)
+    assert isinstance(started, horsies.StartedOnCommit), f'tx.now.start in a database step: {started}'
     signaled = await tx.after_commit.signal(tx_wait.ref(target.value), GoSignal(note=f'from-step-{data.signal_label}'), match_key=data.signal_label)
     assert isinstance(signaled, horsies.SignalHeld), f'tx.after_commit.signal in a database step: {signaled}'
     if not data.commit:
@@ -197,7 +197,7 @@ def app_databases_of_env() -> tuple[horsies.AppDatabase, ...]:
 
 def refused_call_line(event: horsies.HeldCallRefusedEvent) -> str:
     """The line that the notice handler writes for a refused held call."""
-    return f'{event.run!r} {event.verb.value} {event.definition!r} {event.item} {event.code}'
+    return f'{event.call_id} {event.run!r} {event.verb.value} {event.definition!r} {event.item} {event.code}'
 
 
 def _record_refused_call(event: horsies.FeedEvent) -> None:

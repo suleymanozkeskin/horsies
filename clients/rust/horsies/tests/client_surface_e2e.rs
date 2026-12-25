@@ -656,7 +656,7 @@ async fn caller_transaction_works_with_tokio_postgres_adapter() {
             });
 
             let mut pg_tx = pg_client.transaction().await.expect("begin tx");
-            let (inline_run, deferred_keyed, deferred_wf, batch_inline) = {
+            let (inline_run, deferred_keyed, inline_wf, wf_batch, batch_inline) = {
                 let mut htx = runtime.app().transaction(&mut pg_tx);
                 let inline = htx
                     .now()
@@ -672,10 +672,15 @@ async fn caller_transaction_works_with_tokio_postgres_adapter() {
                     .await
                     .expect("keyed send in tx");
                 let wf = htx
-                    .after_commit()
+                    .now()
                     .start(SimpleWf::call("tp-wf".to_owned()))
                     .await
                     .expect("start workflow in tx");
+                let wf_batch = htx
+                    .now()
+                    .start_batch(vec![SimpleWf::call("tp-wf-item".to_owned())])
+                    .await
+                    .expect("unkeyed start_batch in tx");
                 let batch = htx
                     .now()
                     .send_batch(vec![
@@ -684,7 +689,7 @@ async fn caller_transaction_works_with_tokio_postgres_adapter() {
                     ])
                     .await
                     .expect("unkeyed send_batch in tx");
-                (inline.run, keyed, wf, batch)
+                (inline.run, keyed, wf, wf_batch, batch)
             };
             pg_tx.commit().await.expect("commit tokio-postgres tx");
 
@@ -740,17 +745,6 @@ async fn caller_transaction_works_with_tokio_postgres_adapter() {
             }
             match runtime
                 .app()
-                .call_answer(&deferred_wf.call)
-                .await
-                .expect("call_answer of the held start")
-            {
-                horsies::CallAnswer::Resolved(horsies::StartOutcome::Started(started)) => {
-                    assert_eq!(started.run.id(), deferred_wf.run.id());
-                }
-                other => panic!("expected the applied start, got {other:?}"),
-            }
-            match runtime
-                .app()
                 .run_for_key(EchoTask::definition(), "tp-k1")
                 .await
                 .expect("run_for_key after the apply")
@@ -760,7 +754,12 @@ async fn caller_transaction_works_with_tokio_postgres_adapter() {
                 }
                 other => panic!("expected the ended run of the held keyed send, got {other:?}"),
             }
-            assert_eq!(completed(runtime, &deferred_wf.run).await, "echo:tp-wf");
+            assert_eq!(completed(runtime, &inline_wf.run).await, "echo:tp-wf");
+            assert_eq!(wf_batch.runs.len(), 1);
+            assert_eq!(
+                completed(runtime, &wf_batch.runs[0]).await,
+                "echo:tp-wf-item"
+            );
 
             drop(pg_client);
             let _ = conn_task.await;

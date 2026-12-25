@@ -626,6 +626,32 @@ ALTER TABLE horsies_schedule_definitions
 COMMENT ON CONSTRAINT horsies_schedule_definitions_row_rules ON horsies_schedule_definitions IS
     'the 1 rule of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
+-- horsies_schedule_sets: 1 rule
+CREATE FUNCTION horsies_schedule_sets_row_rules(
+    "name" text
+) RETURNS boolean
+    LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
+    AS $rules$
+BEGIN
+    IF (octet_length(name) BETWEEN 1 AND 255) IS NOT FALSE
+    THEN
+        RETURN true;
+    END IF;
+    IF NOT (octet_length(name) BETWEEN 1 AND 255) THEN
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_schedule_sets',
+            CONSTRAINT = 'horsies_schedule_sets_name_length',
+            MESSAGE = 'new row for relation "horsies_schedule_sets" violates check constraint "horsies_schedule_sets_name_length"';
+    END IF;
+    RAISE EXCEPTION USING ERRCODE = 'internal_error',
+        MESSAGE = 'horsies_schedule_sets_row_rules refused a row that breaks no rule of its list';
+END
+$rules$;
+ALTER TABLE horsies_schedule_sets
+    DROP CONSTRAINT horsies_schedule_sets_name_length,
+    ADD CONSTRAINT horsies_schedule_sets_row_rules CHECK (horsies_schedule_sets_row_rules(name));
+COMMENT ON CONSTRAINT horsies_schedule_sets_row_rules ON horsies_schedule_sets IS
+    'the 1 rule of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
+
 -- horsies_graph_shapes: 1 rule
 CREATE FUNCTION horsies_graph_shapes_row_rules(
     "node_count" smallint

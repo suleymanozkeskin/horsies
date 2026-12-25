@@ -541,7 +541,7 @@ core/src/db/feed_tap.rs	TAP_BYTES_MAXIMUM	usize	16 * 1024 * 1024	no
 core/src/db/feed_tap.rs	TAP_GROUPS_MAXIMUM	usize	1_024	no
 core/src/db/leaf_statements.rs	CLASSES_HELD	usize	4	no
 core/src/db/leaf_statements.rs	LEAVES_IN_WORK_OF_ONE_CLASS	usize	2	no
-core/src/db/leaf_statements.rs	TEXTS_OF_ONE_LEAF	usize	30	no
+core/src/db/leaf_statements.rs	TEXTS_OF_ONE_LEAF	usize	25	no
 core/src/db/listener.rs	DEFAULT_PAYLOAD_QUEUE_CAPACITY	usize	4096	no
 core/src/db/listener.rs	LISTENER_CLOSE_BOUND	Duration	Duration::from_secs(5)	no
 core/src/db/listener.rs	LISTENER_STATEMENT_BOUND	Duration	Duration::from_secs(5)	no
@@ -601,10 +601,6 @@ core/src/manifest.rs	PRODUCER_MANIFEST_VERSION	u32	1	no
 core/src/operations/caller/rollback_only.rs	DIVISION_BY_ZERO	&str	"22012"	no
 core/src/operations/caller/signals/held.rs	KIND_FOREVER	i16	2	no
 core/src/operations/caller/signals/held.rs	KIND_PERIOD	i16	1	no
-core/src/operations/commands/lost/read.rs	HEX_DIGIT_BITS	u32	4	no
-core/src/operations/commands/lost/read.rs	HEX_LETTER_BASE	u8	10	no
-core/src/operations/commands/lost/read.rs	MICROSECONDS_PER_SECOND	u128	1_000_000	no
-core/src/operations/commands/lost/read.rs	NANOSECONDS_PER_MICROSECOND	u32	1_000	no
 core/src/operations/commands/types.rs	MAXIMUM	u16	i16::MAX as u16	no
 core/src/operations/commands/types.rs	NANOSECONDS_PER_MICROSECOND	u32	1_000	no
 core/src/operations/ops/check_live.rs	LIVE_CHECK_BUILDERS_RUN	u32	0	no

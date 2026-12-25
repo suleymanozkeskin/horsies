@@ -60,6 +60,7 @@ pub fn class_name(kind: &RefusalKind) -> &'static str {
         RefusalKind::ApplyRefused { .. } => "ApplyRefused",
         RefusalKind::OutcomeUnknown { .. } => "OutcomeUnknown",
         RefusalKind::OutcomeUnknownCallAgain => "OutcomeUnknownCallAgain",
+        RefusalKind::OutcomeUnknownReadsTheState => "OutcomeUnknownReadsTheState",
         RefusalKind::OutcomeUnknowable { .. } => "OutcomeUnknowable",
         RefusalKind::CallerTransactionFailed { .. } => "CallerTransactionFailed",
         RefusalKind::RerunSourceIsChild { .. } => "RerunSourceIsChild",
@@ -190,6 +191,7 @@ fn payload(kind: &RefusalKind) -> Map<String, Value> {
         | RefusalKind::RunNotFoundMayStillCommit
         | RefusalKind::CancelRefusedTaskRunning
         | RefusalKind::OutcomeUnknownCallAgain
+        | RefusalKind::OutcomeUnknownReadsTheState
         | RefusalKind::TokenOfAnotherRun
         | RefusalKind::WaitTargetRunsInsideWakeUp
         | RefusalKind::CommandOnOwnRun

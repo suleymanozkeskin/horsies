@@ -41,8 +41,8 @@ from horsies.core.codec_failures import NoUnionBranch, TextNotUtf8
 from horsies.core.deadline_scope import deadline_first_attempt_only
 from horsies.core.events_conv import decode_origin_dict
 from horsies.core.graph import _encode_hooks
-from horsies.core.outcome_map import MaybeReaderRegistered, WriteVerb, failed_write
-from horsies.core.refusals import CallAgainWire, decode_refusal_from_record
+from horsies.core.outcome_map import MaybeApplied, MaybeReaderRegistered, WriteVerb, failed_write
+from horsies.core.refusals import CallAgainWire, ReadsTheStateWire, decode_refusal_from_record
 from horsies.core.wire_kinds import wire_run_form, wire_run_id
 from horsies.core.wire_reads import _attempt_ended_by, _decode_attempt_end, decode_command_applied_reply
 from horsies.core.worker import child_main
@@ -156,6 +156,24 @@ def test_an_outcome_unknown_call_again_is_its_own_wire_state_and_maybe_reason() 
     outcome = failed_write(refusal, WriteVerb.REGISTER_READER, decoder=lambda r: r)
     assert isinstance(outcome, MaybeReaderRegistered)
     assert outcome.reason.retry is RetryCondition.SAME_CALL_AGAIN
+
+
+def test_an_outcome_unknown_reads_the_state_is_the_maybe_of_a_command_with_no_text_for_a_repeat() -> None:
+    record = RefusalRecord(
+        refusal_class='OutcomeUnknownReadsTheState',
+        code='OUTCOME_UNKNOWN_READS_THE_STATE',
+        retry=RetryCondition.SAME_CALL_READS_THE_STATE.value,
+        call=CallName.PAUSE_QUEUE.value,
+        target=None,
+        detail='lost',
+        field=None,
+        payload={},
+    )
+    refusal = decode_refusal_from_record(record)
+    assert isinstance(refusal, ReadsTheStateWire)
+    outcome = failed_write(refusal, WriteVerb.APPLY, decoder=lambda r: r)
+    assert isinstance(outcome, MaybeApplied)
+    assert outcome.reason.retry is RetryCondition.SAME_CALL_READS_THE_STATE
 
 
 def test_a_maybe_outcome_without_the_core_text_refuses_to_text_instead_of_returning_empty() -> None:

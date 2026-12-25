@@ -11,7 +11,6 @@
 )]
 
 use chrono::{DateTime, Utc};
-use serde_json::json;
 
 use crate::broker::queue_pauses::{
     pause_queue, read_queue_entry_counts, read_queue_pause_state, resume_queue, QueuePauseError,
@@ -19,10 +18,9 @@ use crate::broker::queue_pauses::{
 };
 use crate::catalog::DeployCode;
 use crate::client::Connected;
-use crate::operations::commands::lost::{member, LostCommandName};
 use crate::operations::commands::refusal_sets::{refusal_set, INFRASTRUCTURE_CODES};
 use crate::operations::commands::support::{
-    command_record, command_site, no_op_time, open_pools, read_site, record_lost_to_retention,
+    command_site, no_op_time, open_pools, read_site, record_lost_to_retention,
 };
 use crate::operations::commands::types::{
     CommandApplied, CommandEffect, CommandId, OperatorReason,
@@ -138,18 +136,6 @@ impl CoreOperation for ReadQueueState {
     }
 }
 
-fn queue_command_fields(
-    queue: &RegisteredName,
-    command_id: CommandId,
-    reason: &OperatorReason,
-) -> serde_json::Value {
-    json!({
-        member::QUEUE: queue.as_str(),
-        member::COMMAND_ID: command_id.uuid(),
-        member::REASON: reason.as_str(),
-    })
-}
-
 fn applied(applied_at: DateTime<Utc>, effect: CommandEffect) -> CommandApplied {
     CommandApplied::of_effect(effect, applied_at)
 }
@@ -167,7 +153,7 @@ impl sealed::Sealed for PauseQueue {}
 impl CoreOperation for PauseQueue {
     const CALL: CallName = CallName::PauseQueue;
     const REFUSALS: &'static [RefusalCode] =
-        refusal_set!(INFRASTRUCTURE_CODES; OutcomeUnknown, CommandIdReused);
+        refusal_set!(INFRASTRUCTURE_CODES; OutcomeUnknownReadsTheState, CommandIdReused);
     type Answer = CommandApplied;
 
     fn target(&self) -> SubjectTarget {
@@ -175,16 +161,12 @@ impl CoreOperation for PauseQueue {
     }
 
     fn lost_reply(&self) -> LostReplyRepair {
-        LostReplyRepair::Repeat(command_record(
-            Self::CALL,
-            LostCommandName::PauseQueue.as_str(),
-            queue_command_fields(&self.queue, self.command_id, &self.reason),
-        ))
+        LostReplyRepair::ReadsTheState
     }
 
     fn apply<'a>(self, on: &'a Connected, _mode: CallMode) -> OperationFuture<'a, CommandApplied> {
         Box::pin(async move {
-            let site = command_site(Self::CALL, self.lost_reply());
+            let site = command_site(Self::CALL);
             let pools = open_pools(on, &site)?;
             let request = QueuePauseRequest {
                 queue_name: self.queue.as_str().to_owned(),
@@ -222,7 +204,7 @@ impl sealed::Sealed for ResumeQueue {}
 impl CoreOperation for ResumeQueue {
     const CALL: CallName = CallName::ResumeQueue;
     const REFUSALS: &'static [RefusalCode] =
-        refusal_set!(INFRASTRUCTURE_CODES; OutcomeUnknown, CommandIdReused);
+        refusal_set!(INFRASTRUCTURE_CODES; OutcomeUnknownReadsTheState, CommandIdReused);
     type Answer = CommandApplied;
 
     fn target(&self) -> SubjectTarget {
@@ -230,16 +212,12 @@ impl CoreOperation for ResumeQueue {
     }
 
     fn lost_reply(&self) -> LostReplyRepair {
-        LostReplyRepair::Repeat(command_record(
-            Self::CALL,
-            LostCommandName::ResumeQueue.as_str(),
-            queue_command_fields(&self.queue, self.command_id, &self.reason),
-        ))
+        LostReplyRepair::ReadsTheState
     }
 
     fn apply<'a>(self, on: &'a Connected, _mode: CallMode) -> OperationFuture<'a, CommandApplied> {
         Box::pin(async move {
-            let site = command_site(Self::CALL, self.lost_reply());
+            let site = command_site(Self::CALL);
             let pools = open_pools(on, &site)?;
             let request = QueueResumeRequest {
                 queue_name: self.queue.as_str().to_owned(),

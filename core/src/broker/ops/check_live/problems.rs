@@ -14,9 +14,10 @@
 )]
 
 use super::{
-    LiveFinding, RegistryConflict, StoredValueReader, SynchronousReplicationGap, TaskReference,
+    LiveFinding, RegistryConflict, ScheduleSetDifferences, StoredValueReader,
+    SynchronousReplicationGap, TaskReference,
 };
-use crate::check::declared::{DeclaredDefinitions, DeclaredNumber};
+use crate::check::declared::{DeclaredCodeSchedules, DeclaredDefinitions, DeclaredNumber};
 use crate::check::{
     CheckProblem, CheckProblemCode, CheckSeverity, LiveCheckProblems, NoSourceCause, ProblemList,
     ProblemLocation,
@@ -88,6 +89,13 @@ impl<'a> LiveSites<'a> {
         self.definitions
             .and_then(|defs| defs.code_schedule(name))
             .map_or_else(Self::not_captured, |schedule| schedule.site.location())
+    }
+
+    fn schedule_set(&self) -> ProblemLocation {
+        match self.definitions.map(|defs| &defs.code_schedules) {
+            Some(DeclaredCodeSchedules::Set(set)) => set.site.location(),
+            Some(DeclaredCodeSchedules::NoSet) | None => Self::not_captured(),
+        }
     }
 
     fn cluster_settings(&self) -> ProblemLocation {
@@ -184,6 +192,26 @@ fn owner_location(owner: &StoredValueOwner, sites: &LiveSites<'_>) -> ProblemLoc
             function, version, ..
         } => sites.version(function.as_str(), version.get()),
     }
+}
+
+/// The differences of a schedule set, one part for each list that has a name.
+/// Pure.
+fn schedule_differences_text(differences: &ScheduleSetDifferences) -> String {
+    let ScheduleSetDifferences {
+        only_registered,
+        only_declared,
+        other_definition,
+    } = differences;
+    [
+        ("only that worker lists", only_registered),
+        ("only this build lists", only_declared),
+        ("both list with another definition", other_definition),
+    ]
+    .into_iter()
+    .filter(|(_, names)| !names.is_empty())
+    .map(|(what, names)| format!("{what} {}", names.join(", ")))
+    .collect::<Vec<String>>()
+    .join("; ")
 }
 
 fn conflict_problem(conflict: &RegistryConflict, sites: &LiveSites<'_>) -> CheckProblem {
@@ -470,6 +498,19 @@ pub fn live_problems_of(finding: &LiveFinding, sites: &LiveSites<'_>) -> CheckPr
                 fields.join(", ")
             ),
             sites.cluster_settings(),
+        ),
+        LiveFinding::WorkersDisagreeOnSchedules {
+            schedule_set,
+            differences,
+            registered_by,
+        } => advice(
+            CheckProblemCode::WorkersDisagreeOnSchedules,
+            schedule_set,
+            &format!(
+                "live worker {registered_by} registered other schedules of the set: {}",
+                schedule_differences_text(differences)
+            ),
+            sites.schedule_set(),
         ),
         LiveFinding::ChildProcessExitNotSeen {
             worker_id,

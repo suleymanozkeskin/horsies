@@ -1017,18 +1017,18 @@ function domainRefusalOf(record: DomainRefusalRecord, subject: ReasonSubject): W
           return makeLostReply(subject, detail, { retry: "SAME_CALL_AGAIN", text, runs });
         case "UNKEYED":
           return makeLostReply(subject, detail, { retry: "ONLY_AS_REPEAT", text, runs });
-        case "READS_THE_STATE":
-          return makeLostReply(subject, detail, { retry: "SAME_CALL_READS_THE_STATE", text, runs });
         default:
           throw new HorsiesDefect(
             REFUSAL_SUBJECT,
-            `core fact unknown: the lost call keying ${rawKeying} is none of KEYED, UNKEYED and READS_THE_STATE`,
+            `core fact unknown: the lost call keying ${rawKeying} is neither KEYED nor UNKEYED`,
           );
       }
     }
 
     case "OUTCOME_UNKNOWN_CALL_AGAIN":
       return makeLostReply(subject, detail, { retry: "SAME_CALL_AGAIN" });
+    case "OUTCOME_UNKNOWN_READS_THE_STATE":
+      return makeLostReply(subject, detail, { retry: "SAME_CALL_READS_THE_STATE" });
     case "OUTCOME_UNKNOWABLE": {
       const rawRunIds = recordObject(p, "run_ids");
       const runIdsKind = recordText(rawRunIds, "kind");

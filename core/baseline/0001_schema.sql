@@ -644,6 +644,18 @@ CREATE TABLE horsies_schedule_definitions (
     )
 ) WITH (fillfactor = 100);
 
+-- one row for each schedule set that a worker registered, also for a set with no schedule. A registration of a worker
+-- with a set writes the row in the transaction that writes the schedules of the set. When the worker of registered_by
+-- is dead or stopped, or older than another live worker with the set, that live worker writes its schedules of the set
+-- again. horsies check --live compares the schedules of the set with those of its build when that worker is live.
+-- A row is kept, as a task name is: a set that no app declares any more keeps its row and its schedules.
+CREATE TABLE horsies_schedule_sets (
+    registered_by integer NOT NULL,       -- the worker that wrote the set last (horsies_workers.worker_id)
+    name text NOT NULL,
+    CONSTRAINT horsies_schedule_sets_pkey PRIMARY KEY (name),
+    CONSTRAINT horsies_schedule_sets_name_length CHECK (octet_length(name) BETWEEN 1 AND 255)
+);
+
 -- One built graph, shared by every graph workflow run with the same digest. Immutable. gives the encoding and the
 -- lock order of a start (find or insert by digest, then lock the id that was found).
 CREATE TABLE horsies_graph_shapes (
@@ -3102,6 +3114,8 @@ ALTER TABLE horsies_schedule_definitions
     ADD CONSTRAINT horsies_schedule_definitions_workflow_fkey FOREIGN KEY (workflow_id) REFERENCES horsies_workflows,
     ADD CONSTRAINT horsies_schedule_definitions_class_fkey FOREIGN KEY (retention_class_id)
         REFERENCES horsies_retention_classes;
+ALTER TABLE horsies_schedule_sets
+    ADD CONSTRAINT horsies_schedule_sets_registered_by_fkey FOREIGN KEY (registered_by) REFERENCES horsies_workers;
 ALTER TABLE horsies_schedule_state
     ADD CONSTRAINT horsies_schedule_state_name_fkey FOREIGN KEY (schedule_name_id) REFERENCES horsies_schedule_names;
 ALTER TABLE horsies_schedule_fire_refusals

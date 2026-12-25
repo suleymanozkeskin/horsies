@@ -212,10 +212,22 @@ describe("SCH-02 two schedulers pause resume fire by hand and a data schedule th
 
         assert.equal(created.kind, "SCHEDULE_CREATED", JSON.stringify(created));
 
-        const taken = await app.schedules.create({
+        const createdAgain = await app.schedules.create({
           name: "audit",
           target: prog.audit,
           input: { label: "audit" },
+          pattern: H.SchedulePattern.interval(AUDIT_FIRST_EVERY),
+          timezone: "UTC",
+          catchUp: 1,
+          reason: "scenario",
+        });
+
+        assert.equal(createdAgain.kind, "SCHEDULE_ALREADY_CREATED", JSON.stringify(createdAgain));
+
+        const taken = await app.schedules.create({
+          name: "audit",
+          target: prog.audit,
+          input: { label: "other" },
           pattern: H.SchedulePattern.interval(AUDIT_FIRST_EVERY),
           timezone: "UTC",
           catchUp: 1,

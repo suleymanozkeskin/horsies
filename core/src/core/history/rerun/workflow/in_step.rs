@@ -15,7 +15,7 @@
     clippy::unused_result_ok
 )]
 
-use super::caller::{ensure_route_priority_in, rerun_command};
+use super::caller::rerun_command;
 use super::{
     decode_source, eligible_source, look_for_source_in, plain_input_of_reference,
     plain_input_of_value, validate_rerun, RerunKey, RerunSource, SourceRead, SourceRow,
@@ -28,6 +28,7 @@ use crate::broker::workflow_reads::{classify_absent_run_in, WorkflowRunLocation}
 use crate::core::value_codec::ValueCodec;
 use crate::db::{SqlScript, Transaction, WorkDeadline};
 use crate::workflow_engine::hooks::resolve::resolve_end_hook_input_text_in;
+use crate::workflow_engine::start_statement::route_pairs::ensure_start_route_pairs_in;
 use crate::workflow_engine::stored_input::StoredInputForm;
 
 static SAVEPOINT_SOURCE_LOOK: SqlScript = SqlScript::new(
@@ -61,7 +62,10 @@ pub(crate) async fn prepare_workflow_rerun_in_tx(
     let plain_input = source_plain_input_in(tx, log, codec, &source, deadline).await?;
     let command = rerun_command(request, &source, &plain_input, codec)?;
     match &request.key {
-        RerunKey::Unkeyed => ensure_route_priority_in(tx, log, &command, deadline).await?,
+        RerunKey::Unkeyed => {
+            let start = std::slice::from_ref(&command.start);
+            ensure_start_route_pairs_in(tx, log, start, deadline).await?;
+        }
         // The relay writes the pair of a held call with its run.
         RerunKey::Keyed(_) => {}
     }

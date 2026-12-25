@@ -7,9 +7,9 @@ use std::time::Duration;
 use horsies::{
     Client, Deadline, DurableFunction, DurableRunRef, EndRequestOutcome, Graph, InvalidCall,
     KeyedSendOutcome, Once, ParseInvalid, PublishedAnswer, Reason, ReasonCode, ReplyWaitAnswer,
-    RetryCondition, RunRef, ScheduleCreateOutcome, SendOutcome, SignalOutcome, Signaled, StartHeld,
-    StartOutcome, StartReason, Task, TaskRunRef, WaitAnswer, WaitError, WorkflowRunId,
-    WorkflowRunStatus,
+    RetryCondition, RunRef, ScheduleCreateOutcome, SendOutcome, SignalOutcome, Signaled,
+    StartOutcome, StartReason, StartedOnCommit, Task, TaskRunRef, WaitAnswer, WaitError,
+    WorkflowRunId, WorkflowRunStatus,
 };
 use tokio_postgres::types::ToSql;
 
@@ -153,18 +153,14 @@ pub async fn create_invoice(
     // call, the transaction can only roll back.
     let mut tx = app.transaction(&mut db);
     // A call in a caller transaction has one failed fact (it was not written), so its Err is the
-    // reason itself. The send is written in the transaction (SentOnCommit); the start is held and
-    // horsies applies it after the commit (StartHeld, with its pre-assigned run).
+    // reason itself. The send and the start have no key, so both are written in the transaction
+    // (SentOnCommit, StartedOnCommit): each run exists if and only if the transaction commits.
     let email = SendInvoiceEmail::call(created_email(&invoice));
     if let Err(reason) = tx.now().send(email).await {
         return reply_for(&reason);
     }
-    let StartHeld { run, .. } = match tx
-        .after_commit()
-        .start(InvoiceLifecycle::call(invoice))
-        .await
-    {
-        Ok(held) => held,
+    let StartedOnCommit { run, .. } = match tx.now().start(InvoiceLifecycle::call(invoice)).await {
+        Ok(written) => written,
         Err(reason) => return reply_for(&reason),
     };
     match db.commit().await {
@@ -368,8 +364,11 @@ pub async fn enable_nightly_reconcile(
         ScheduleCreateOutcome::ScheduleCreated { name, .. } => {
             Reply::new(201, [("schedule", name)])
         }
+        ScheduleCreateOutcome::ScheduleAlreadyCreated { name, .. } => {
+            Reply::new(200, [("schedule", name)])
+        }
         ScheduleCreateOutcome::ScheduleNameTaken => {
-            let error = format!("tenant {tenant_id} has a nightly reconciliation");
+            let error = format!("tenant {tenant_id} has another nightly reconciliation");
             Reply::new(409, [("error", error)])
         }
         ScheduleCreateOutcome::ScheduleNotCreated(reason) => reply_for(&reason),

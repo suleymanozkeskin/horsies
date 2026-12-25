@@ -74,7 +74,7 @@ async function openRuntime(dbUrl: string): Promise<TestRuntime> {
 }
 
 describe("subsurfaces give v10 outcomes", () => {
-  test("schedules: SCHEDULE_CREATED, SCHEDULE_NAME_TAKEN, FOUND, APPLIED, ALREADY_IN_TARGET_STATE, NOT_READ, FIRED, ALREADY_FIRED", async () => {
+  test("schedules: SCHEDULE_CREATED, SCHEDULE_ALREADY_CREATED, SCHEDULE_NAME_TAKEN, FOUND, APPLIED, ALREADY_IN_TARGET_STATE, NOT_READ, FIRED, ALREADY_FIRED", async () => {
     await withTempDatabase("subs_sched", async (dbUrl) => {
       const rt = await openRuntime(dbUrl);
 
@@ -84,6 +84,11 @@ describe("subsurfaces give v10 outcomes", () => {
         assert.equal(created.kind, "SCHEDULE_CREATED");
         assert.ok(created.kind === "SCHEDULE_CREATED" && created.name === "s_one");
         assert.ok(created.kind === "SCHEDULE_CREATED" && created.firstFireAt instanceof Date);
+
+        const createdAgain = await rt.app.schedules.create(scheduleDeclaration("s_one", "a"));
+
+        assert.equal(createdAgain.kind, "SCHEDULE_ALREADY_CREATED");
+        assert.ok(createdAgain.kind === "SCHEDULE_ALREADY_CREATED" && createdAgain.name === "s_one" && createdAgain.nextFireAt instanceof Date);
 
         const taken = await rt.app.schedules.create(scheduleDeclaration("s_one", "b"));
 
@@ -151,7 +156,7 @@ describe("subsurfaces give v10 outcomes", () => {
 
         const created = await rt.app.schedules.create(scheduleDeclaration("s_lost", "a"));
 
-        assert.ok(created.kind === "SCHEDULE_CREATED" || created.kind === "SCHEDULE_NAME_TAKEN", created.kind);
+        assert.ok(created.kind === "SCHEDULE_CREATED", created.kind);
       } finally {
         await rt.close();
       }

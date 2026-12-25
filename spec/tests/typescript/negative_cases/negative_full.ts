@@ -268,8 +268,8 @@ export async function appCalls(app: Horsies, task: ChargeRef, workflow: OrderRef
   });
   void outbox;
   const unkeyed = await app.inTransaction(conn, async (tx) => {
-    const unkeyedTxStart = await tx.afterCommit.start(order, ORDER);
-    // @ts-expect-error NEG 96: even an unkeyed workflow start in a caller transaction is held, never `STARTED`.
+    const unkeyedTxStart = await tx.now.start(order, ORDER);
+    // @ts-expect-error NEG 96: a start in a caller transaction makes a run only if it commits: `STARTED_ON_COMMIT`, never `STARTED`.
     return unkeyedTxStart.kind === "STARTED";
   });
   void unkeyed;

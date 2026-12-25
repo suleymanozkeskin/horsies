@@ -11,7 +11,6 @@
 )]
 
 use chrono::{DateTime, Utc};
-use serde_json::{json, Value};
 
 use crate::broker::schedules::{
     create_data_schedule, fire_schedule_now_with_codec, get_schedule, list_fires, pause_schedule,
@@ -26,11 +25,9 @@ use crate::catalog::{DeployCode, InvalidCallCode};
 use crate::client::Connected;
 use crate::core::config::schedule::SchedulePattern;
 use crate::core::value_codec::{ValueCodecError, ValueCodecRefusalClass};
-use crate::operations::commands::lost::{member, LostCommandName};
 use crate::operations::commands::refusal_sets::{refusal_set, INFRASTRUCTURE_CODES};
 use crate::operations::commands::support::{
-    command_record, command_site, invalid_call, open_pools, page_field, read_site,
-    record_lost_to_retention,
+    command_site, invalid_call, open_pools, page_field, read_site, record_lost_to_retention,
 };
 use crate::operations::commands::types::{
     CommandApplied, CommandEffect, CommandId, OperatorReason,
@@ -95,7 +92,7 @@ fn codec_failure(error: &ValueCodecError) -> Failure {
 
 #[expect(
     clippy::too_many_lines,
-    reason = "one arm for each of the 32 variants of ScheduleError: a table"
+    reason = "one arm for each variant of ScheduleError: a table"
 )]
 impl RefusalOf for ScheduleError {
     fn failure(self, site: &CallSite) -> Failure {
@@ -104,14 +101,6 @@ impl RefusalOf for ScheduleError {
             ScheduleError::InvalidScheduleName { .. }
             | ScheduleError::InvalidOperatorReason { .. }
             | ScheduleError::InvalidCommandId { .. } => typed_value_refused(),
-            ScheduleError::DuplicateScheduleName { .. }
-            | ScheduleError::ScheduleNameOwnedByData { .. }
-            | ScheduleError::ScheduleNameOwnedByOtherSet { .. } => defect(
-                DefectCause::ContractBroken {
-                    what: ContractDefect::CodeScheduleSyncRefusalInScheduleCommand,
-                },
-                CoreComponent::Conversion,
-            ),
             ScheduleError::InvalidPattern { .. } => invalid_call(
                 InvalidCallCode::TextFormMalformed,
                 CallField::Pattern,
@@ -246,59 +235,18 @@ pub struct ScheduleDefinition {
     pub catch_up: i32,
 }
 
-impl ScheduleDefinition {
-    /// The definition as the text of a lost call holds it.
-    fn fields(
-        &self,
-        name: &RegisteredName,
-        command_id: CommandId,
-        reason: &OperatorReason,
-    ) -> Value {
-        let input: String = self
-            .plain_input
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
-        let target = match &self.target {
-            ScheduleTarget::Task {
-                task_name,
-                priority,
-                deadline_after,
-            } => json!({
-                member::TASK: task_name,
-                member::PRIORITY: priority,
-                member::DEADLINE_AFTER_MICROSECONDS: deadline_after.map(|after| after.micros().to_string()),
-            }),
-            ScheduleTarget::Workflow {
-                workflow_name,
-                version,
-            } => {
-                json!({ member::WORKFLOW: workflow_name, member::WORKFLOW_VERSION: version })
-            }
-        };
-        json!({
-            member::NAME: name.as_str(),
-            member::COMMAND_ID: command_id.uuid(),
-            member::REASON: reason.as_str(),
-            member::PATTERN: serde_json::to_value(&self.pattern).unwrap_or(Value::Null),
-            member::TIMEZONE: self.timezone,
-            member::TARGET: target,
-            member::INPUT_HEX: input,
-            member::RETENTION_CLASS_ID: self.retention_class_id,
-            member::CATCH_UP: self.catch_up,
-        })
-    }
+/// What `create` answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScheduleCreateAnswer {
+    /// This create made the schedule.
+    Created(ScheduleCreated),
+    /// A data schedule of this name has the same definition, so this create
+    /// wrote nothing. `next_fire_at` is its next fire time now; none while it
+    /// is paused.
+    AlreadyCreated { next_fire_at: Option<DateTime<Utc>> },
 }
 
-fn name_fields(name: &RegisteredName, command_id: CommandId, reason: &OperatorReason) -> Value {
-    json!({
-        member::NAME: name.as_str(),
-        member::COMMAND_ID: command_id.uuid(),
-        member::REASON: reason.as_str(),
-    })
-}
-
-/// What `create` answers: v9 `ScheduleCreated`.
+/// The schedule that a create made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScheduleCreated {
     pub first_fire_at: DateTime<Utc>,
@@ -318,31 +266,29 @@ impl sealed::Sealed for CreateSchedule {}
 
 impl CoreOperation for CreateSchedule {
     const CALL: CallName = CallName::CreateSchedule;
-    const REFUSALS: &'static [RefusalCode] =
-        refusal_set!(INFRASTRUCTURE_CODES; ScheduleNameTaken, OutcomeUnknown, CommandIdReused);
-    type Answer = ScheduleCreated;
+    const REFUSALS: &'static [RefusalCode] = refusal_set!(INFRASTRUCTURE_CODES; ScheduleNameTaken, OutcomeUnknownReadsTheState, CommandIdReused);
+    type Answer = ScheduleCreateAnswer;
 
     fn target(&self) -> SubjectTarget {
         schedule_target(&self.name)
     }
 
     fn lost_reply(&self) -> LostReplyRepair {
-        LostReplyRepair::Repeat(command_record(
-            Self::CALL,
-            LostCommandName::CreateSchedule.as_str(),
-            self.definition
-                .fields(&self.name, self.command_id, &self.reason),
-        ))
+        LostReplyRepair::ReadsTheState
     }
 
-    fn apply<'a>(self, on: &'a Connected, _mode: CallMode) -> OperationFuture<'a, ScheduleCreated> {
+    fn apply<'a>(
+        self,
+        on: &'a Connected,
+        _mode: CallMode,
+    ) -> OperationFuture<'a, ScheduleCreateAnswer> {
         Box::pin(self.create(on))
     }
 }
 
 impl CreateSchedule {
-    async fn create(self, on: &Connected) -> Result<ScheduleCreated, Failure> {
-        let site = command_site(Self::CALL, self.lost_reply());
+    async fn create(self, on: &Connected) -> Result<ScheduleCreateAnswer, Failure> {
+        let site = command_site(Self::CALL);
         let pools = open_pools(on, &site)?;
         let request = CreateDataScheduleRequest {
             name: self.name.as_str().to_owned(),
@@ -364,10 +310,15 @@ impl CreateSchedule {
         .await
         .map_err(|error| error.failure(&site))?;
         match outcome {
-            CreateDataScheduleOutcome::Applied { next_fire_at, .. } => Ok(ScheduleCreated {
-                first_fire_at: next_fire_at,
-                effect: CommandEffect::Applied,
-            }),
+            CreateDataScheduleOutcome::Applied { next_fire_at, .. } => {
+                Ok(ScheduleCreateAnswer::Created(ScheduleCreated {
+                    first_fire_at: next_fire_at,
+                    effect: CommandEffect::Applied,
+                }))
+            }
+            CreateDataScheduleOutcome::SameDefinitionExists { next_fire_at, .. } => {
+                Ok(ScheduleCreateAnswer::AlreadyCreated { next_fire_at })
+            }
             CreateDataScheduleOutcome::AlreadyApplied { applied_at, .. } => {
                 let first = initial_next_fire_at(
                     &self.definition.pattern,
@@ -375,10 +326,10 @@ impl CreateSchedule {
                     &self.definition.timezone,
                 );
                 match first {
-                    Ok(Some(first_fire_at)) => Ok(ScheduleCreated {
+                    Ok(Some(first_fire_at)) => Ok(ScheduleCreateAnswer::Created(ScheduleCreated {
                         first_fire_at,
                         effect: CommandEffect::AlreadyApplied,
-                    }),
+                    })),
                     Ok(None) | Err(_) => Err(row_shape_corrupt()),
                 }
             }
@@ -403,7 +354,7 @@ impl sealed::Sealed for ChangeSchedule {}
 
 impl CoreOperation for ChangeSchedule {
     const CALL: CallName = CallName::ChangeSchedule;
-    const REFUSALS: &'static [RefusalCode] = refusal_set!(INFRASTRUCTURE_CODES; ScheduleOwnedByCode, ScheduleWasRemoved, OutcomeUnknown, CommandIdReused);
+    const REFUSALS: &'static [RefusalCode] = refusal_set!(INFRASTRUCTURE_CODES; ScheduleOwnedByCode, ScheduleWasRemoved, OutcomeUnknownReadsTheState, CommandIdReused);
     type Answer = CommandApplied;
 
     fn target(&self) -> SubjectTarget {
@@ -411,17 +362,12 @@ impl CoreOperation for ChangeSchedule {
     }
 
     fn lost_reply(&self) -> LostReplyRepair {
-        LostReplyRepair::Repeat(command_record(
-            Self::CALL,
-            LostCommandName::ChangeSchedule.as_str(),
-            self.definition
-                .fields(&self.name, self.command_id, &self.reason),
-        ))
+        LostReplyRepair::ReadsTheState
     }
 
     fn apply<'a>(self, on: &'a Connected, _mode: CallMode) -> OperationFuture<'a, CommandApplied> {
         Box::pin(async move {
-            let site = command_site(Self::CALL, self.lost_reply());
+            let site = command_site(Self::CALL);
             let pools = open_pools(on, &site)?;
             let request = UpdateDataScheduleRequest {
                 name: self.name.as_str().to_owned(),
@@ -466,7 +412,7 @@ impl sealed::Sealed for RemoveSchedule {}
 
 impl CoreOperation for RemoveSchedule {
     const CALL: CallName = CallName::RemoveSchedule;
-    const REFUSALS: &'static [RefusalCode] = refusal_set!(INFRASTRUCTURE_CODES; ScheduleOwnedByCode, ScheduleWasRemoved, OutcomeUnknown, CommandIdReused);
+    const REFUSALS: &'static [RefusalCode] = refusal_set!(INFRASTRUCTURE_CODES; ScheduleOwnedByCode, ScheduleWasRemoved, OutcomeUnknownReadsTheState, CommandIdReused);
     type Answer = CommandApplied;
 
     fn target(&self) -> SubjectTarget {
@@ -474,16 +420,12 @@ impl CoreOperation for RemoveSchedule {
     }
 
     fn lost_reply(&self) -> LostReplyRepair {
-        LostReplyRepair::Repeat(command_record(
-            Self::CALL,
-            LostCommandName::RemoveSchedule.as_str(),
-            name_fields(&self.name, self.command_id, &self.reason),
-        ))
+        LostReplyRepair::ReadsTheState
     }
 
     fn apply<'a>(self, on: &'a Connected, _mode: CallMode) -> OperationFuture<'a, CommandApplied> {
         Box::pin(async move {
-            let site = command_site(Self::CALL, self.lost_reply());
+            let site = command_site(Self::CALL);
             let pools = open_pools(on, &site)?;
             let request = RemoveDataScheduleRequest {
                 name: self.name.as_str().to_owned(),
@@ -517,8 +459,7 @@ impl sealed::Sealed for PauseSchedule {}
 
 impl CoreOperation for PauseSchedule {
     const CALL: CallName = CallName::PauseSchedule;
-    const REFUSALS: &'static [RefusalCode] =
-        refusal_set!(INFRASTRUCTURE_CODES; ScheduleWasRemoved, OutcomeUnknown, CommandIdReused);
+    const REFUSALS: &'static [RefusalCode] = refusal_set!(INFRASTRUCTURE_CODES; ScheduleWasRemoved, OutcomeUnknownReadsTheState, CommandIdReused);
     type Answer = CommandApplied;
 
     fn target(&self) -> SubjectTarget {
@@ -526,16 +467,12 @@ impl CoreOperation for PauseSchedule {
     }
 
     fn lost_reply(&self) -> LostReplyRepair {
-        LostReplyRepair::Repeat(command_record(
-            Self::CALL,
-            LostCommandName::PauseSchedule.as_str(),
-            name_fields(&self.name, self.command_id, &self.reason),
-        ))
+        LostReplyRepair::ReadsTheState
     }
 
     fn apply<'a>(self, on: &'a Connected, _mode: CallMode) -> OperationFuture<'a, CommandApplied> {
         Box::pin(async move {
-            let site = command_site(Self::CALL, self.lost_reply());
+            let site = command_site(Self::CALL);
             let pools = open_pools(on, &site)?;
             let request = PauseScheduleRequest {
                 name: self.name.as_str().to_owned(),
@@ -572,8 +509,7 @@ impl sealed::Sealed for ResumeSchedule {}
 
 impl CoreOperation for ResumeSchedule {
     const CALL: CallName = CallName::ResumeSchedule;
-    const REFUSALS: &'static [RefusalCode] =
-        refusal_set!(INFRASTRUCTURE_CODES; ScheduleWasRemoved, OutcomeUnknown, CommandIdReused);
+    const REFUSALS: &'static [RefusalCode] = refusal_set!(INFRASTRUCTURE_CODES; ScheduleWasRemoved, OutcomeUnknownReadsTheState, CommandIdReused);
     type Answer = CommandApplied;
 
     fn target(&self) -> SubjectTarget {
@@ -581,16 +517,12 @@ impl CoreOperation for ResumeSchedule {
     }
 
     fn lost_reply(&self) -> LostReplyRepair {
-        LostReplyRepair::Repeat(command_record(
-            Self::CALL,
-            LostCommandName::ResumeSchedule.as_str(),
-            name_fields(&self.name, self.command_id, &self.reason),
-        ))
+        LostReplyRepair::ReadsTheState
     }
 
     fn apply<'a>(self, on: &'a Connected, _mode: CallMode) -> OperationFuture<'a, CommandApplied> {
         Box::pin(async move {
-            let site = command_site(Self::CALL, self.lost_reply());
+            let site = command_site(Self::CALL);
             let pools = open_pools(on, &site)?;
             let request = ResumeScheduleRequest {
                 name: self.name.as_str().to_owned(),
@@ -646,8 +578,7 @@ impl CoreOperation for FireSchedule {
     const CALL: CallName = CallName::FireSchedule;
     const REFUSALS: &'static [RefusalCode] = refusal_set!(
         INFRASTRUCTURE_CODES;
-        FireTimeTakenByAnotherRun, RunLimitFull, IdRangeClosed, IdRangeNotOpen, ScheduleWasRemoved, OutcomeUnknown,
-        CommandIdReused
+        FireTimeTakenByAnotherRun, RunLimitFull, IdRangeClosed, IdRangeNotOpen, ScheduleWasRemoved, OutcomeUnknownReadsTheState, CommandIdReused
     );
     type Answer = ScheduleFired;
 
@@ -656,19 +587,12 @@ impl CoreOperation for FireSchedule {
     }
 
     fn lost_reply(&self) -> LostReplyRepair {
-        let mut fields = name_fields(&self.name, self.command_id, &self.reason);
-        fields[member::FIRE_TIME_MICROSECONDS] =
-            json!(self.fire_time.get().timestamp_micros().to_string());
-        LostReplyRepair::Repeat(command_record(
-            Self::CALL,
-            LostCommandName::FireSchedule.as_str(),
-            fields,
-        ))
+        LostReplyRepair::ReadsTheState
     }
 
     fn apply<'a>(self, on: &'a Connected, _mode: CallMode) -> OperationFuture<'a, ScheduleFired> {
         Box::pin(async move {
-            let site = command_site(Self::CALL, self.lost_reply());
+            let site = command_site(Self::CALL);
             let pools = open_pools(on, &site)?;
             let request = FireScheduleNowRequest {
                 name: self.name.as_str().to_owned(),

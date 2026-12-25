@@ -29,7 +29,7 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::{
     session_core_pool_for_test_url, transaction_mode_core_pool_for_test_url,
 };
-use crate::broker::registries::refresh::RegistryDuty;
+use crate::broker::registries::refresh::{RefreshDone, ScheduleSetWrite, WrittenRows};
 use crate::broker::registries::{
     register_worker, ExecutionMode, QueueDeclaration, RegistrationRequest, TaskOptionsSpec,
     WorkerIdentity, REGISTRY_ORDER_LOCK_KEY1, REGISTRY_ORDER_LOCK_KEY2, REGISTRY_REFRESH_INTERVAL,
@@ -226,11 +226,20 @@ async fn a_refresh_pass_with_nothing_to_write_is_one_statement_beside_a_held_reg
 
     for pass in ["the first pass", "a later pass"] {
         let before = refresh.main.statements_sent();
-        let duty = tokio::time::timeout(NO_WAIT_LIMIT, refresh_registrations(&refresh))
+        let done = tokio::time::timeout(NO_WAIT_LIMIT, refresh_registrations(&refresh))
             .await
             .unwrap_or_else(|_elapsed| panic!("{pass} waited for the registry lock"))
             .unwrap_or_else(|failed| panic!("{pass}: {failed}"));
-        assert_eq!(duty, RegistryDuty::Nothing, "{pass}");
+        assert!(
+            matches!(
+                done,
+                RefreshDone::Done {
+                    rows: WrittenRows::NoRow,
+                    schedule_set: ScheduleSetWrite::NotOwed,
+                }
+            ),
+            "{pass}: {done:?}"
+        );
         assert_eq!(refresh.main.statements_sent() - before, 1, "{pass}");
     }
     refresh.main.close();
@@ -266,9 +275,18 @@ async fn a_refresh_that_writes_takes_the_session_pool() {
         codec: None,
     };
 
-    let duty = refresh_registrations(&refresh).await.expect("the refresh");
+    let done = refresh_registrations(&refresh).await.expect("the refresh");
 
-    assert_eq!(duty, RegistryDuty::WholeDeclaration);
+    assert!(
+        matches!(
+            done,
+            RefreshDone::Done {
+                rows: WrittenRows::WholeDeclaration,
+                schedule_set: ScheduleSetWrite::NotOwed,
+            }
+        ),
+        "{done:?}"
+    );
     assert_eq!(registrants(&database).await, (ids.worker_id, ids.worker_id));
     refresh.main.close();
     refresh.session_work.close();

@@ -777,12 +777,52 @@ async def test_caller_transaction_send_start_and_rerun(db_url: str) -> None:
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_start_in_a_caller_transaction_is_held_then_applied_after_commit_and_never_after_rollback(db_url: str) -> None:
-    """A start in a caller transaction is `StartHeld`; `call_answer` reads `Started` after a commit and `CallNotCommitted` after a rollback."""
+async def test_an_unkeyed_start_in_a_caller_transaction_exists_at_the_commit_and_never_after_a_rollback(db_url: str) -> None:
+    """`tx.now.start` and `tx.now.start_batch` give the runs of the transaction. The runs are readable at the commit,
+    before any worker acts, and they complete. After a rollback no run exists."""
     async with await _open_rt(db_url) as rt:
         async with await psycopg.AsyncConnection.connect(db_url) as conn:
             async with conn.transaction():
-                held = await rt.app.transaction(conn).after_commit.start(_child_flow, 6)
+                tx = rt.app.transaction(conn)
+                started = await tx.now.start(_child_flow, 6)
+                batch = await tx.now.start_batch(_child_flow, [horsies.StartItem(7), horsies.StartItem(8)])
+                assert isinstance(started, horsies.StartedOnCommit), started
+                assert isinstance(batch, horsies.BatchStartedOnCommit), batch
+                before = await rt.app.state(started.run)
+                assert isinstance(before, horsies.NotRead), before
+                assert isinstance(before.reason, horsies.RunNotFoundMayStillCommit), before
+        runs = (started.run, *batch.runs)
+        for run in runs:
+            assert isinstance(await rt.app.state(run), horsies.Found), run
+        await _idle(rt)
+        ends = [await rt.app.wait(run, max_wait=timedelta(seconds=5)) for run in runs]
+        assert ends == [horsies.Completed(13), horsies.Completed(15), horsies.Completed(17)], ends
+
+        rolled_back: list[horsies.DurableRunRef[int, int, Any]] = []
+        async with await psycopg.AsyncConnection.connect(db_url) as conn:
+            with pytest.raises(RuntimeError, match='force rollback'):
+                async with conn.transaction():
+                    tx = rt.app.transaction(conn)
+                    alone = await tx.now.start(_child_flow, 9)
+                    together = await tx.now.start_batch(_child_flow, [horsies.StartItem(10)])
+                    assert isinstance(alone, horsies.StartedOnCommit), alone
+                    assert isinstance(together, horsies.BatchStartedOnCommit), together
+                    rolled_back = [alone.run, *together.runs]
+                    raise RuntimeError('force rollback')
+        await _idle(rt)
+        assert len(rolled_back) == 2
+        for run in rolled_back:
+            assert isinstance(await rt.app.state(run), horsies.NotRead), run
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_keyed_start_in_a_caller_transaction_is_held_then_applied_after_commit_and_never_after_rollback(db_url: str) -> None:
+    """A keyed start in a caller transaction is `StartHeld`; `call_answer` reads `Started` after a commit and `CallNotCommitted` after a rollback."""
+    async with await _open_rt(db_url) as rt:
+        async with await psycopg.AsyncConnection.connect(db_url) as conn:
+            async with conn.transaction():
+                held = await rt.app.transaction(conn).after_commit.start_keyed(_child_flow, 6, key=horsies.Once.forever('held-start-6'))
                 assert isinstance(held, horsies.StartHeld)
                 committed = held
         await _idle(rt)
@@ -795,7 +835,7 @@ async def test_start_in_a_caller_transaction_is_held_then_applied_after_commit_a
         async with await psycopg.AsyncConnection.connect(db_url) as conn:
             with pytest.raises(RuntimeError, match='force rollback'):
                 async with conn.transaction():
-                    held2 = await rt.app.transaction(conn).after_commit.start(_child_flow, 7)
+                    held2 = await rt.app.transaction(conn).after_commit.start_keyed(_child_flow, 7, key=horsies.Once.forever('held-start-7'))
                     assert isinstance(held2, horsies.StartHeld)
                     rolled_back = held2
                     raise RuntimeError('force rollback')
@@ -960,19 +1000,19 @@ async def test_database_step_tx_signal_is_delivered_after_the_commit_and_never_a
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_a_stored_held_call_text_parses_back_to_the_call_of_its_verb_and_gives_the_same_answer(db_url: str) -> None:
-    """`DeferredCall.parse(call.to_text())` of a held start and a held keyed send gives the deferred call of the same verb;
+    """`DeferredCall.parse(call.to_text())` of a held keyed start and a held keyed send gives the deferred call of the same verb;
     `call_answer` of the parsed call reads the same answer, with refs that carry the recorded definition."""
     async with await _open_rt(db_url) as rt:
         async with await psycopg.AsyncConnection.connect(db_url) as conn:
             async with conn.transaction():
                 tx = rt.app.transaction(conn)
-                started = await tx.after_commit.start(_child_flow, 4)
+                started = await tx.after_commit.start_keyed(_child_flow, 4, key=horsies.Once('parse-start', keep=timedelta(days=1)))
                 sent = await tx.after_commit.send_keyed(_double_task, 5, key=horsies.Once('parse-key', keep=timedelta(days=1)))
                 assert isinstance(started, horsies.StartHeld) and isinstance(sent, horsies.SendHeld)
         parsed_start = horsies.DeferredCall.parse(started.call.to_text())
         parsed_send = horsies.DeferredCall.parse(sent.call.to_text())
         assert isinstance(parsed_start, horsies.Ok) and isinstance(parsed_send, horsies.Ok)
-        assert isinstance(parsed_start.value, horsies.DeferredStart)
+        assert isinstance(parsed_start.value, horsies.DeferredStartKeyed)
         assert isinstance(parsed_send.value, horsies.DeferredSendKeyed)
         assert parsed_start.value == started.call and parsed_send.value == sent.call
         await _idle(rt)

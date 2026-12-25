@@ -6,7 +6,7 @@ related: [performance, operational-indexes, serialization, ../concepts/architect
 tags: [internals, database, schema, PostgreSQL, partitions, retention]
 ---
 
-The 0.9.0 schema is one baseline. It has no migration history before it. All objects live in the PostgreSQL schema `horsies`. The baseline installs 69 tables and 125 functions.
+The 0.9.0 schema is one baseline. It has no migration history before it. All objects live in the PostgreSQL schema `horsies`. The baseline installs 70 tables and 126 functions.
 
 The columns, types and indexes in the [table reference](#table-groups) are read from the baseline SQL files (`core/baseline/`). The text in the Meaning column is the comment of the baseline SQL.
 
@@ -552,6 +552,19 @@ Fillfactor: 100. CHECK constraints: 1.
 | `schedule_set` | `text` | yes | owner 1: the name of the schedule set that owns the row |
 
 Foreign keys: `FOREIGN KEY (retention_class_id) REFERENCES horsies.horsies_retention_classes(retention_class_id)`; `FOREIGN KEY (schedule_name_id) REFERENCES horsies.horsies_schedule_names(schedule_name_id)`; `FOREIGN KEY (task_name_id) REFERENCES horsies.horsies_task_names(task_name_id)`; `FOREIGN KEY (workflow_id) REFERENCES horsies.horsies_workflows(workflow_id)`.
+
+#### `horsies_schedule_sets`
+
+One schedule set that a worker registered, also a set with no schedule. A registration writes the row and the schedules of the set in one transaction. When the worker of `registered_by` is not live, a live worker with the set writes its schedules again. No path deletes a row.
+
+CHECK constraints: 1.
+
+| Column | Type | Null | Meaning |
+|---|---|---|---|
+| `registered_by` | `integer` | no | the worker that wrote the set last |
+| `name` | `text` | no | the name of the set (1 to 255 bytes) |
+
+Foreign keys: `FOREIGN KEY (registered_by) REFERENCES horsies.horsies_workers(worker_id)`.
 
 #### `horsies_graph_shapes`
 

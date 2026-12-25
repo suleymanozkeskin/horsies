@@ -884,6 +884,9 @@ class RefusalCode(Enum):
     OUTCOME_UNKNOWN_CALL_AGAIN = 'OUTCOME_UNKNOWN_CALL_AGAIN'
     """The code of a domain or recovery class of refusal."""
 
+    OUTCOME_UNKNOWN_READS_THE_STATE = 'OUTCOME_UNKNOWN_READS_THE_STATE'
+    """The code of a domain or recovery class of refusal."""
+
     OUTCOME_UNKNOWABLE = 'OUTCOME_UNKNOWABLE'
     """The code of a domain or recovery class of refusal."""
 
@@ -1363,6 +1366,9 @@ class CheckProblemCode(Enum):
 
     WORKERS_DISAGREE_ON_CLUSTER_SETTINGS = 'WORKERS_DISAGREE_ON_CLUSTER_SETTINGS'
     """The check problem `WORKERS_DISAGREE_ON_CLUSTER_SETTINGS`."""
+
+    WORKERS_DISAGREE_ON_SCHEDULES = 'WORKERS_DISAGREE_ON_SCHEDULES'
+    """The check problem `WORKERS_DISAGREE_ON_SCHEDULES`."""
 
     RUN_LIMIT_DEFINITION_CONFLICT = 'RUN_LIMIT_DEFINITION_CONFLICT'
     """The check problem `RUN_LIMIT_DEFINITION_CONFLICT`."""
