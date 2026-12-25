@@ -225,7 +225,7 @@ async fn sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_with_catc
         )
         .await
         .expect("limits().list_runs");
-    let place_runs: Vec<RunId> = places.items.iter().map(RunSummary::run).collect();
+    let place_runs: Vec<RunId> = places.items.iter().map(RunSummary::run_id).collect();
     // guarantee: T07p
     assert_eq!(
         place_runs,
@@ -465,7 +465,7 @@ async fn sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_with_catc
     );
     let mut origins: BTreeSet<String> = BTreeSet::new();
     for item in &hooks {
-        let run_id = match RunSummary::run(item) {
+        let run_id = match RunSummary::run_id(item) {
             RunId::Workflow(id) => id,
             RunId::Task(id) => panic!("a hook run of a task: {id}"),
         };

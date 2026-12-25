@@ -476,7 +476,7 @@ async fn line_of_turns(app: &Client) -> Vec<RunId> {
             .list_runs(siblings::TURNS_LIMIT_NAME, LimitKey::All, Some(role), page)
             .await
             .unwrap_or_else(|reason| panic!("the {role:?} runs of the limit: {reason}"));
-        line.extend(found.items.iter().map(horsies::RunSummary::run));
+        line.extend(found.items.iter().map(horsies::RunSummary::run_id));
     }
     line
 }

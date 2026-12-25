@@ -45,7 +45,7 @@ async fn runs_at(app: &Client, role: LimitRole, key: &str) -> Vec<String> {
         .unwrap_or_else(|reason| panic!("list the runs of the key {key}: {reason}"));
     page.items
         .iter()
-        .map(|item| RunSummary::run(item).to_string())
+        .map(|item| RunSummary::run_id(item).to_string())
         .collect()
 }
 

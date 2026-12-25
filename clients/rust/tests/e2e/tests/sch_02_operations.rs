@@ -237,7 +237,7 @@ async fn sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedule_thr
         .filter(|fire| fire.fire_time == fired_time)
         .collect();
     assert_eq!(listed.len(), 1, "{listed:?}");
-    assert_eq!(listed[0].run, fired_run_id, "{listed:?}");
+    assert_eq!(listed[0].run_id, fired_run_id, "{listed:?}");
 
     // A data schedule: made, changed (its next fire is recomputed) and removed (no more fires).
     let created = app

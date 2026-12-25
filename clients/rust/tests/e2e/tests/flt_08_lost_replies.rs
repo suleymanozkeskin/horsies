@@ -291,7 +291,7 @@ async fn flt_08_a_reply_lost_once_is_repaired_in_the_call_and_each_call_makes_on
                 other => panic!("first signal: {other:?}"),
             };
             // guarantee: P8-8
-            assert_eq!(&first_signal.run, collector.id());
+            assert_eq!(&first_signal.run_id, collector.id());
             rt.lose_next_reply(CallName::Signal);
             let second_signal = match app
                 .signal(
@@ -307,7 +307,7 @@ async fn flt_08_a_reply_lost_once_is_repaired_in_the_call_and_each_call_makes_on
                 SignalOutcome::Signaled(signaled) => signaled,
                 other => panic!("second signal: {other:?}"),
             };
-            assert_eq!(&second_signal.run, collector.id());
+            assert_eq!(&second_signal.run_id, collector.id());
             let repeated = match app
                 .signal(
                     &collector,

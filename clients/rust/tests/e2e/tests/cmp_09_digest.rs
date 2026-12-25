@@ -163,7 +163,7 @@ async fn scenario_detail(mode: Mode) -> String {
         "the steps of the digest"
     );
     let rollups = invariants::every_workflow_run(&app, program::rollup_definition()).await;
-    let rollup_runs: Vec<RunId> = rollups.iter().map(RunSummary::run).collect();
+    let rollup_runs: Vec<RunId> = rollups.iter().map(RunSummary::run_id).collect();
     // guarantee: C18
     assert_eq!(
         rollup_runs,

@@ -221,7 +221,7 @@ async fn scenario(mode: Mode) {
         .await;
     match second {
         SignalOrStartOutcome::SignaledOpenRun(signaled) => {
-            assert_eq!(signaled.run_id.id(), c1.id(), "second c1 signal")
+            assert_eq!(signaled.run.id(), c1.id(), "second c1 signal")
         }
         other => panic!("second c1 signal: {other:?}"),
     }
@@ -267,7 +267,7 @@ async fn scenario(mode: Mode) {
             }
             SignalOrStartOutcome::SignaledOpenRun(signaled) => {
                 signaled_count += 1;
-                let _inserted = c2_ids.insert(signaled.run_id.id().to_string());
+                let _inserted = c2_ids.insert(signaled.run.id().to_string());
             }
             other => panic!("concurrent c2 caller: {other:?}"),
         }
@@ -310,7 +310,7 @@ async fn scenario(mode: Mode) {
         .await;
     match g_second {
         SignalOrStartOutcome::SignaledOpenRun(signaled) => {
-            assert_eq!(signaled.run_id.id(), g1.id(), "second g1 signal")
+            assert_eq!(signaled.run.id(), g1.id(), "second g1 signal")
         }
         other => panic!("second g1 signal: {other:?}"),
     }

@@ -335,7 +335,7 @@ async fn surface_02_ending_run_refuses_signal_fail_and_keyed_calls() {
         matches!(
             &late_keyed,
             SignalOrStartOutcome::NotSignaledOrStarted(SignalOrStartReason::KeyRunEnding(reason))
-                if reason.run == *run.id()
+                if reason.run_id == *run.id()
         ),
         "{late_keyed:?}"
     );
@@ -919,7 +919,7 @@ async fn surface_02_schedule_ownership_and_fire_time_reasons() {
         matches!(
             &again,
             FireOutcome::NotFired(horsies::ScheduleFireReason::FireTimeTakenByAnotherRun(reason))
-                if reason.run == RunId::Task(fired_run.id().clone())
+                if reason.run_id == RunId::Task(fired_run.id().clone())
                     && reason.subject.call == CallName::FireSchedule
         ),
         "{again:?}"
