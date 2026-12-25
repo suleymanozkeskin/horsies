@@ -28,7 +28,7 @@ _TEXTS: Final = STORED_VALUE_MAXIMUM // _ONE_MIB
         pytest.param(frozenset({(_TEXT,) * _TEXTS}), id='item-of-a-set'),
     ],
 )
-def test_the_encoder_names_the_bound(value: object) -> None:
+def test_the_encoder_names_the_bound(value: list[str] | dict[str, str] | frozenset[tuple[str, ...]]) -> None:
     assert encode_value(value) == horsies.Err(AboveStoredMaximum(STORED_VALUE_MAXIMUM))
 
 
