@@ -598,6 +598,8 @@ export function serializeDefinitions(
   definitions: Definitions,
   options?: {
     readonly valueCodec?: ValueCodec | undefined;
+    /** Whether this process runs bodies; absent: it does. */
+    readonly bodies?: "RUN_BY_THIS_PROCESS" | "NOT_RUN_BY_THIS_PROCESS" | undefined;
     /** Parses body source for the scan of durable bodies, graph builders and the task bodies that a stop request is left to;
      * absent: no body is scanned. */
     readonly parseProgram?: ParseProgram | undefined;
@@ -774,6 +776,13 @@ export function serializeDefinitions(
     processSchedule(sched);
   }
 
+  /** Whether the code manifest names the definition of `body`. A process that runs no body names each definition, so the
+   * check asks for no body; a process that runs bodies names only those that have one, and the check refuses the others
+   * (`IMPLEMENTATION_NOT_LISTED`). */
+  function listedAsCode(body: object | undefined): boolean {
+    return body !== undefined || options?.bodies === "NOT_RUN_BY_THIS_PROCESS";
+  }
+
   function processTaskImpl(impl: TaskImplementationInternal): void {
     if (impl._kind === "TASK") {
       // SAFETY: public branded handle was constructed by this package with its internal metadata.
@@ -781,9 +790,11 @@ export function serializeDefinitions(
 
       collectDeclaredRecordUnions(`task ${def.name}`, definitionTypes(def._signature, def._published), recordUnionsDto);
 
-      registeredTaskNames.push(def.name);
+      if (listedAsCode(impl._body)) {
+        registeredTaskNames.push(def.name);
+      }
 
-      if (def._execution._mode === "SHARED_THREAD") {
+      if (def._execution._mode === "SHARED_THREAD" && listedAsCode(impl._body)) {
         registeredBlockingTaskNames.push(def.name);
       }
 
@@ -825,7 +836,10 @@ export function serializeDefinitions(
         site: siteDto(def._site),
       });
 
-      if (options?.parseProgram !== undefined && def._execution._mode === "ISOLATED" && onStopRequest === "LEAVE_TO_BODY") {
+      if (
+        options?.parseProgram !== undefined && impl._body !== undefined &&
+        def._execution._mode === "ISOLATED" && onStopRequest === "LEAVE_TO_BODY"
+      ) {
         const scan = scanBody({ source: impl._body.toString(), bodyKind: "TASK_BODY" }, options.parseProgram);
 
         hostProblemsDto.push(...toHostProblemDtos(unreadStopRequestProblems(scan, { kind: "TASK", name: def.name }, def._site)));
@@ -844,7 +858,9 @@ export function serializeDefinitions(
 
     collectDeclaredRecordUnions(`task ${def.name}`, definitionTypes(def._signature, []), recordUnionsDto);
 
-    registeredDbStepNames.push(def.name);
+    if (listedAsCode(impl._body)) {
+      registeredDbStepNames.push(def.name);
+    }
 
     const errorDefs = def._signature.errors ?? [];
     const declaredErrors = errorDefs.map((e) => e.code);
@@ -878,6 +894,17 @@ export function serializeDefinitions(
     }
 
     return out;
+  }
+
+  /** The count of check inputs of a graph version. The core bounds it (1 to 100) because `check` runs the builder once
+   * for each input, and nothing else reads it. A process that runs no body can list a graph definition with no builder:
+   * no builder runs there, so the count is the smallest that the rule takes. */
+  function checkInputCountOf(impl: WorkflowImplementationInternal): number {
+    if (impl._graphBody !== undefined) {
+      return impl._graphBody.checkInputs.length;
+    }
+
+    return options?.bodies === "NOT_RUN_BY_THIS_PROCESS" ? 1 : 0;
   }
 
   function processWorkflowImpl(impl: WorkflowImplementationInternal): void {
@@ -936,11 +963,13 @@ export function serializeDefinitions(
 
       addErrorCodes({ kind: "WORKFLOW_VERSION", name: durDef.name, version: durDef.version }, durDef._signature.errors ?? []);
 
-      registeredDurableKeys.push(`${durDef.name}@${durDef.version}`);
-      durableManifestEntries.push({
-        name: durDef.name,
-        version: durDef.version,
-      });
+      if (listedAsCode(impl._durableBody)) {
+        registeredDurableKeys.push(`${durDef.name}@${durDef.version}`);
+        durableManifestEntries.push({
+          name: durDef.name,
+          version: durDef.version,
+        });
+      }
 
       const bodySource = impl._durableBody !== undefined ? impl._durableBody.toString() : "";
 
@@ -1125,11 +1154,13 @@ export function serializeDefinitions(
         recordUnionsDto,
       );
 
-      registeredGraphKeys.push(`${graphDef.name}@${graphDef.version}`);
-      graphManifestEntries.push({
-        name: graphDef.name,
-        version: graphDef.version,
-      });
+      if (listedAsCode(impl._graphBody)) {
+        registeredGraphKeys.push(`${graphDef.name}@${graphDef.version}`);
+        graphManifestEntries.push({
+          name: graphDef.name,
+          version: graphDef.version,
+        });
+      }
 
       const graphStepTargets = graphDef._otherTargets.map((target) => serializeWaitTarget(target));
       let hasUnlistedNode = false;
@@ -1265,7 +1296,7 @@ export function serializeDefinitions(
         run_limit: serializeRunLimitBinding(graphDef._runLimit),
         retention: graphDef._retention !== undefined ? serializeRetention(graphDef._retention) : null,
         run_deadline_us: graphDef._deadline !== null ? declaredMicros(graphDef._deadline, "deadline") : null,
-        body: { kind: "GRAPH", check_input_count: impl._graphBody?.checkInputs.length ?? 0 },
+        body: { kind: "GRAPH", check_input_count: checkInputCountOf(impl) },
         run_hooks: graphDef._endHooks.map(serializeHookTarget),
         step_definitions: dedupeTargets(graphStepTargets),
         signals: graphDef._signals.map((s) => s.name),

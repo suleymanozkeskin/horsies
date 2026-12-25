@@ -243,7 +243,8 @@ class AsyncWorkflowContext:
     @overload
     async def run_child[In, T, E](
         self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None = None,
-        end_hooks: Sequence[EndHook] = (), among: Sequence[DurableFunction[In, T, E]] | None = None,
+        priority: int | None = None, end_hooks: Sequence[EndHook] = (),
+        among: Sequence[DurableFunction[In, T, E]] | None = None,
     ) -> ChildOutcome[T, E]:
         """Starts a child run and waits for its end (nesting depth at most 32).
 
@@ -251,19 +252,19 @@ class AsyncWorkflowContext:
         the list quarantines the run with `STEP_NOT_IN_DEFINITIONS`."""
     @overload
     async def run_child[In, T](
-        self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None = None, end_hooks: Sequence[EndHook] = (),
-        among: Sequence[Graph[In, T]] | None = None,
+        self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None = None, priority: int | None = None,
+        end_hooks: Sequence[EndHook] = (), among: Sequence[Graph[In, T]] | None = None,
     ) -> GraphChildOutcome[T]: ...
     @overload
     async def start_child[In, T, E](
         self, workflow: DurableFunction[In, T, E], input: In, *, when_parent_ends: ChildAtParentEnd,
-        deadline: timedelta | None = None, end_hooks: Sequence[EndHook] = (),
+        deadline: timedelta | None = None, priority: int | None = None, end_hooks: Sequence[EndHook] = (),
         among: Sequence[DurableFunction[In, T, E]] | None = None,
     ) -> ChildPending[ChildOutcome[T, E], DurableRunRef[In, T, E]]: ...
     @overload
     async def start_child[In, T](
         self, workflow: Graph[In, T], input: In, *, when_parent_ends: ChildAtParentEnd,
-        deadline: timedelta | None = None, end_hooks: Sequence[EndHook] = (),
+        deadline: timedelta | None = None, priority: int | None = None, end_hooks: Sequence[EndHook] = (),
         among: Sequence[Graph[In, T]] | None = None,
     ) -> ChildPending[GraphChildOutcome[T], GraphRunRef[In, T]]: ...
     async def send[In, T, E](

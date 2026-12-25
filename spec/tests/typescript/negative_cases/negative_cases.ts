@@ -152,9 +152,6 @@ export const neg31 = defineGraph({
   deadline: null,
 });
 
-// @ts-expect-error NEG 33: the registry takes definitions with their bodies.
-export const neg33 = Definitions({ tasks: [charge] });
-
 export const neg36 = Schedule({
   name: "neg36",
   target: batch,
