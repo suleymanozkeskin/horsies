@@ -185,7 +185,8 @@ async fn scenario() {
         "{p_workers:?}"
     );
 
-    // move: recorded now; the version of the run changes when the next wake-up replays on version 2.
+    // move: recorded now, and it wakes the run: the version changes when that wake-up replays on version 2, which can be
+    // before the next read.
     match app.move_to_version(&p_run, 2, "P moves to version 2").await {
         VersionMoveOutcome::VersionMoveRecorded(recorded) => {
             // guarantee: E08p
@@ -194,9 +195,11 @@ async fn scenario() {
         other => panic!("move P: {other:?}"),
     }
     let p_state = app.state(&p_run).await.expect("state of P");
-    assert_eq!(
-        (p_state.workflow_version, p_state.pending_version_move),
-        (1, Some(2)),
+    assert!(
+        matches!(
+            (p_state.workflow_version, p_state.pending_version_move),
+            (1, Some(2)) | (2, None)
+        ),
         "{p_state:?}"
     );
     let q_call = pricing::price_run_call(

@@ -19,7 +19,8 @@ use horsies_e2e::mod_helpers::ended_attempt;
 use horsies_e2e::programs::capture::{
     self as program, CAPPED_ATTEMPTS, CAPPED_JITTER_ATTEMPTS, CAPPED_MAX_DELAY, CaptureError,
     CaptureIn, Captured, EVERY_ATTEMPT_START_BY, FIRST_ATTEMPT_START_BY, HOLD_GATE, Held, HoldIn,
-    JITTER_PERCENT, JITTER_RETRY_BASE, PROGRESS, RETRY_ATTEMPTS, RETRY_BASE, STREAM_GATE,
+    JITTER_PERCENT, JITTER_RETRY_BASE, OUTLIVES_START_BY, PROGRESS, RETRY_ATTEMPTS, RETRY_BASE,
+    STREAM_GATE,
 };
 use horsies_e2e::scenario_per_mode;
 use horsies_e2e::selection::{Mode, Program, Selection};
@@ -254,7 +255,7 @@ async fn scenario(mode: Mode) {
         "outlives",
         send_capture(
             "outlives",
-            Some(Deadline::first_attempt_start_by(FIRST_ATTEMPT_START_BY)),
+            Some(Deadline::first_attempt_start_by(OUTLIVES_START_BY)),
         )
         .await,
     );

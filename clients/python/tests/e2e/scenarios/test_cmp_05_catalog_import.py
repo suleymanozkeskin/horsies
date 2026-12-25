@@ -154,6 +154,11 @@ async def test_cmp_05_children_quarantined_by_a_deploy_bug_hold_their_parents_un
             assert state.value.state.code is horsies.WorkflowRunStateCode.ACTIVE, state
             # guarantee: G11p
             assert isinstance(await app.wait(parent, max_wait=timedelta(0)), horsies.StillOpen)
+
+        async def an_effect_is_applied() -> bool | None:
+            return True if ledger.effects(scenario.url) else None
+
+        await wait_until(an_effect_is_applied, bound=STEP_BOUND, what='the effect of A1, the child that build 1 serves')
         inv.check_effects_once(scenario.url, {'normalize': {'A1'}})
         # guarantee: G09p
         assert {s.key for s in ledger.body_starts(scenario.url)} == {'A1'}, ledger.body_starts(scenario.url)

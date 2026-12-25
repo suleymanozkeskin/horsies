@@ -9,7 +9,7 @@
 // - `not_listed`: the declared error `CardDeclined`, which the retry policy does not list;
 // - `blocked`: the task `capture_wide` (base delay 4 s): `GatewayBusy` on every attempt, sent with
 //   `Deadline.everyAttempt(3 s)`: its first retry would be scheduled after the deadline, so it is refused;
-// - `outlives`: sleeps `OUTLIVES_FOR`, sent with `Deadline.firstAttempt(1 s)`: the deadline limits the start only.
+// - `outlives`: sleeps `OUTLIVES_FOR`, sent with `Deadline.firstAttempt(5 s)`: the deadline limits the start only.
 // Task `hold` waits at the gate `tsk01_hold` (a run that stays open). Task `slow_hold` and task `late_capture` share the
 // queue `tsk01_capped` (`Cap.atMost(1)`): `slow_hold` takes the only place for `SLOW_FOR`, so `late_capture`, sent with
 // `Deadline.firstAttempt(1 s)`, cannot begin in time.
@@ -58,7 +58,10 @@ export const EVERY_ATTEMPT_START_BY = Duration.seconds(3);
  * claimed at the next claim poll, up to `CLAIM_POLL_INTERVAL` of 5 s later, so a deadline that blocks a later attempt of
  * `capture` would depend on that poll.) */
 export const FIRST_ATTEMPT_START_BY = Duration.seconds(1);
-export const OUTLIVES_FOR = Duration.seconds(3);
+/** `outlives`: its attempt has time to begin while the child processes of the workers still start, and its body lasts longer
+ * than this deadline. */
+export const OUTLIVES_START_BY = Duration.seconds(5);
+export const OUTLIVES_FOR = Duration.seconds(6);
 export const SLOW_FOR = Duration.seconds(3);
 export const BODY_TIMEOUT_LONG = Duration.seconds(30);
 export const JITTER_RETRY_BASE = Duration.seconds(2);

@@ -9,7 +9,7 @@ that an earlier attempt published, publishes `PROGRESS` as `<n><<value read, or 
 - `not_listed`: the declared error `CardDeclined`, which the retry policy does not list;
 - `blocked`: the task `capture_wide` (base delay 4 s): `GatewayBusy` on every attempt, sent with
   `Deadline.every_attempt(3 s)`: its first retry would be scheduled after the deadline, so it is refused;
-- `outlives`: sleeps `OUTLIVES_FOR`, sent with `Deadline.first_attempt(1 s)`: the deadline limits the start only.
+- `outlives`: sleeps `OUTLIVES_FOR`, sent with `Deadline.first_attempt(5 s)`: the deadline limits the start only.
 Tasks `capture_jitter` (base 2 s, 50 % jitter), `capture_capped` (base 1 s, maximum delay 2 s, 5 attempts) and
 `capture_capped_jitter` (the same maximum with 50 % jitter, 6 attempts) run the same body with their own retry policy. Task `stream` writes output chunk 1, waits at the gate `tsk01_stream`, writes
 chunk 2 and completes.
@@ -45,7 +45,10 @@ later, which is after this deadline, so the retry is refused. (A retry of `captu
 claimed at the next claim poll, up to `CLAIM_POLL_INTERVAL` of 5 s later, so a deadline that blocks a later attempt of
 `capture` would depend on that poll.)"""
 FIRST_ATTEMPT_START_BY: Final = timedelta(seconds=1)
-OUTLIVES_FOR: Final = timedelta(seconds=3)
+OUTLIVES_START_BY: Final = timedelta(seconds=5)
+"""`outlives`: its attempt has time to begin while the child processes of the workers still start, and its body lasts longer
+than this deadline."""
+OUTLIVES_FOR: Final = timedelta(seconds=6)
 SLOW_FOR: Final = timedelta(seconds=3)
 BODY_TIMEOUT_LONG: Final = timedelta(seconds=30)
 JITTER_RETRY_BASE: Final = timedelta(seconds=2)
