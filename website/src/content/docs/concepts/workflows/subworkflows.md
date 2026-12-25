@@ -347,6 +347,7 @@ check passed: 8 definitions, 2 builders
 [DEFAULT] retention (workflow onboard version 1): 7 days
 [DEFAULT] queue (workflow pipeline version 1): default (priority 50)
 [DEFAULT] retention (workflow pipeline version 1): 7 days
+[WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
 onboard: OnboardReport(approved=2, rejected=1, squares_total=14)
 pipeline ok: ok audited, squares 14; squares 14
 pipeline bad-x: rejected bad-x; squares 14

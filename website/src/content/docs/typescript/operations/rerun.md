@@ -151,7 +151,7 @@ rerun in a transaction: COMMITTED RERUN_ON_COMMIT
 | `RERUN_REFUSED_SOURCE_COMPLETED` | The source completed. Only a failed, cancelled or deadline-passed run can be rerun. |
 | `RERUN_REFUSED_SOURCE_NOT_ENDED` | The source has not ended. Retry after it ends (`AFTER_TARGET_STATE_CHANGE`). |
 | `RERUN_SOURCE_IS_CHILD` | The source is a child workflow run. Rerun its root: `reason.root`. |
-| `RUN_LIMIT_FULL` | The run limit of the source has no free place. |
+| `RUN_LIMIT_FULL` | The run limit has no free place: the limit that the task has now, or the limit of the source workflow run. |
 
 `app.rerunKeyed(source, { reason, key })` takes a key made with `Once(text, { keep })`. The same key and the same source give the same run again.
 

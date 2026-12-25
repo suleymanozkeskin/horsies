@@ -59,19 +59,61 @@ class ClaimFailedView:
 
 
 @dataclass(frozen=True)
+class ClaimNotQuarantined:
+    """The state of the run was read, and the run is not quarantined."""
+
+
+@dataclass(frozen=True)
+class ClaimQuarantined:
+    reason: str
+
+
+@dataclass(frozen=True)
+class ClaimQuarantineNotRead:
+    """The state of the run was not read, so nobody knows here whether the run is quarantined."""
+
+    code: str
+
+
+type ClaimQuarantineView = ClaimNotQuarantined | ClaimQuarantined | ClaimQuarantineNotRead
+
+
+@dataclass(frozen=True)
 class ClaimPendingView:
     run_id: str
     state: str
-    quarantine_reason: str | None
+    quarantine: ClaimQuarantineView
 
 
 type ClaimOutcomeView = ClaimApprovedView | ClaimFailedView | ClaimPendingView
 
 
 @dataclass(frozen=True)
+class RerunSourceRecorded:
+    """The new run records this run as its source."""
+
+    run_id: str
+
+
+@dataclass(frozen=True)
+class RerunSourceNotRecorded:
+    """The new run was read, and its origin names no source."""
+
+
+@dataclass(frozen=True)
+class RerunSourceNotRead:
+    """The new run was not read, so its recorded source is not known here."""
+
+    code: str
+
+
+type RerunSourceView = RerunSourceRecorded | RerunSourceNotRecorded | RerunSourceNotRead
+
+
+@dataclass(frozen=True)
 class RerunStartedView:
     new_run_id: str
-    source_run_id: str
+    source: RerunSourceView
     replayed: bool
 
 
