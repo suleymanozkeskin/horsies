@@ -44,8 +44,8 @@ use crate::core::value_codec::{
     ValueCodecError, ValueErased,
 };
 use crate::db::{
-    CorePool, IsolationLevel, ParameterType, PooledConnection, Row, Transaction, TypedStatement,
-    WorkDeadline,
+    CorePool, IsolationLevel, ParameterType, PooledConnection, RefusalCause, Row, StatementFailure,
+    Transaction, TypedStatement, WorkDeadline,
 };
 
 static OUTPUT_CHECKOUT_TAG: TypedStatement =
@@ -110,6 +110,9 @@ pub enum AppendOutputOutcome {
     OutputEnded,
     /// Target `horsies_task_run_output` leaf table does not exist (`42P01`).
     MissingLeaf { leaf_name: String },
+    /// The leaf table holds as many blocks as PostgreSQL allows (`54000`), so nothing was written,
+    /// also no end marker.
+    TableFull { leaf_name: String },
 }
 
 /// Request to read ordered output chunks from a task run attempt leaf.
@@ -414,6 +417,10 @@ async fn append_output_row(
                 let _ = tx.rollback(deadline).await;
                 return Ok(AppendOutputOutcome::MissingLeaf { leaf_name });
             }
+            Err(BrokerError::Statement(failure)) if is_table_full(&failure) => {
+                let _ = tx.rollback(deadline).await;
+                return Ok(AppendOutputOutcome::TableFull { leaf_name });
+            }
             Err(error) => return Err(error.into()),
         }
     };
@@ -423,9 +430,22 @@ async fn append_output_row(
         }
         AppendOutputOutcome::AttemptNotRunning
         | AppendOutputOutcome::OutputEnded
-        | AppendOutputOutcome::MissingLeaf { .. } => roll_back(tx, deadline).await?,
+        | AppendOutputOutcome::MissingLeaf { .. }
+        | AppendOutputOutcome::TableFull { .. } => roll_back(tx, deadline).await?,
     }
     Ok(outcome)
+}
+
+/// Whether a table cannot take one block more: SQLSTATE `54000`, `program_limit_exceeded`. Of the
+/// limits with this code, an append of one bounded chunk can only meet this one. Pure.
+fn is_table_full(failure: &StatementFailure) -> bool {
+    matches!(
+        failure,
+        StatementFailure::StatementRefused {
+            cause: RefusalCause::Server(server),
+            ..
+        } if server.code().code() == "54000"
+    )
 }
 
 /// One try of the append in the transaction `tx`.

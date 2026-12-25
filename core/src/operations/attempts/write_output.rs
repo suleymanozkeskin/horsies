@@ -115,6 +115,17 @@ async fn write_chunk(
         AppendOutputOutcome::CutHere { .. } | AppendOutputOutcome::OutputEnded => {
             on.cut_outputs().remember(attempt.fence);
         }
+        AppendOutputOutcome::TableFull { leaf_name } => {
+            on.cut_outputs().remember(attempt.fence);
+            tracing::error!(
+                task_run_id = %attempt.fence.task_run_id,
+                attempt = attempt.fence.attempt,
+                table = leaf_name.as_str(),
+                cause = "54000",
+                "the table {leaf_name} of the live output is full: PostgreSQL adds no block to it. \
+                 The output of this attempt ends here with no end marker, and the body goes on",
+            );
+        }
         AppendOutputOutcome::Appended { .. }
         | AppendOutputOutcome::AttemptNotRunning
         | AppendOutputOutcome::MissingLeaf { .. } => {}

@@ -155,10 +155,11 @@ impl RefusalOf for PublishedValueError {
     }
 }
 
-/// The answer of a chunk append: the chunk is kept, or the refusal why not.
+/// The answer of a chunk append: the chunk is kept, or the refusal why not. A full table answers
+/// success: the write logged it as an error of the database, and the body goes on.
 pub(super) fn output_answer(outcome: AppendOutputOutcome) -> Result<(), Failure> {
     match outcome {
-        AppendOutputOutcome::Appended { .. } => Ok(()),
+        AppendOutputOutcome::Appended { .. } | AppendOutputOutcome::TableFull { .. } => Ok(()),
         AppendOutputOutcome::CutHere { .. } | AppendOutputOutcome::OutputEnded => Err(refused(
             RefusalKind::OutputAfterLimit,
             "the output of the attempt reached the output limit of its task; the chunk is not kept",
