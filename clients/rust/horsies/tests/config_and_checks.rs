@@ -540,6 +540,43 @@ impl Graph for LimitedGraphOk {
     }
 }
 
+/// A graph whose node names the queue that the graph itself names.
+struct NodeOnTheQueueOfTheGraph;
+impl Graph for NodeOnTheQueueOfTheGraph {
+    const NAME: &'static str = "node_on_the_queue_of_the_graph";
+    const VERSION: u16 = 1;
+    const BODY_FACTS: BodyFacts = BodyFacts::written_by_workflow_attribute();
+    type Input = ();
+    type Output = ();
+    fn spec() -> GraphSpec<Self> {
+        GraphSpec::new(Execution::Shared, RunDeadline::NoDeadline, ()).queue(Q_DEFAULT)
+    }
+    fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<()> {
+        let work = g.task("work", HighQueueTask::node_call(()).queue(Q_DEFAULT));
+        g.end(&work, AllOf::new().completed(&work))
+    }
+}
+
+/// A graph whose node names a queue that no definition names.
+struct NodeOnAnUnnamedQueue;
+impl Graph for NodeOnAnUnnamedQueue {
+    const NAME: &'static str = "node_on_an_unnamed_queue";
+    const VERSION: u16 = 1;
+    const BODY_FACTS: BodyFacts = BodyFacts::written_by_workflow_attribute();
+    type Input = ();
+    type Output = ();
+    fn spec() -> GraphSpec<Self> {
+        GraphSpec::new(Execution::Shared, RunDeadline::NoDeadline, ()).queue(Q_DEFAULT)
+    }
+    fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<()> {
+        let work = g.task(
+            "work",
+            HighQueueTask::node_call(()).queue(Queue::new("bulk", 10)),
+        );
+        g.end(&work, AllOf::new().completed(&work))
+    }
+}
+
 /// A graph with one check input more than the 100 that a check runs.
 struct ManyCheckInputsGraph;
 impl Graph for ManyCheckInputsGraph {
@@ -3024,6 +3061,27 @@ fn a_send_and_a_start_of_an_unlisted_definition_are_refused_and_of_a_listed_one_
             .durable_function::<SendsHighQueueTask>(),
     )
     .expect("each target is listed");
+}
+
+#[test]
+fn a_node_queue_that_no_definition_names_is_refused_and_a_named_one_is_not() {
+    let err = horsies::check(
+        &Definitions::new()
+            .task::<HighQueueTask>()
+            .graph::<NodeOnAnUnnamedQueue>(),
+    )
+    .expect_err("no definition names the queue of the node");
+    assert_eq!(
+        codes_that_name(&err, "`bulk`"),
+        vec![CheckProblemCode::NodeQueueNotInDefinitions],
+        "{err:?}"
+    );
+    let _passed = horsies::check(
+        &Definitions::new()
+            .task::<HighQueueTask>()
+            .graph::<NodeOnTheQueueOfTheGraph>(),
+    )
+    .expect("the graph names the queue of its node");
 }
 
 /// The codes of the problems that name `text` in their detail.
