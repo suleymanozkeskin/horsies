@@ -28,8 +28,9 @@
 //!    the run, the claim and the state of the run, the attempt number and the
 //!    due time of a retried step from its superseded attempt rows, the hooks; a
 //!    retry that is not due yet ends the attempt unbegun.
-//! 3. **Body**: `SET LOCAL statement_timeout` and `lock_timeout` to the
-//!    budget, the planner settings of the server in place of those of the core,
+//! 3. **Body**: `statement_timeout` and `lock_timeout` to the budget and
+//!    `idle_in_transaction_session_timeout` above it, up to the end of the
+//!    transaction, the planner settings of the server in place of those of the core,
 //!    `SAVEPOINT horsies_db_step_body`, and a watchdog that fires at
 //!    the budget, at the wake-up's cancel or at the stop of the run. After that fire no statement of
 //!    the body's own SQL starts, and the watchdog sends a cancel request for
@@ -124,13 +125,13 @@ use crate::core::task::error::{ErrorCodeText, ErrorCodeTextRefusal};
 use crate::core::value_codec::{
     encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
 };
-use crate::db::{classify_transient_or_deploy, SqlStateClassification};
+use crate::db::{body_limits_sql, classify_transient_or_deploy, SqlStateClassification};
 use crate::db::{core_statement_settings, server_statement_settings};
 use crate::db::{
     AbortedBy, CancelRequestOutcome, CancelTarget, CheckoutFailure, CorePool, CountedFirstRows,
     CountedRows, DiscardReason, IsolationLevel, LateCancel, NotSentCause, ParameterType, PoolRole,
     PooledConnection, RollbackOutcome, SqlScript, StatementFailure, Transaction, TypedStatement,
-    WorkDeadline,
+    WorkDeadline, WORST_END_AFTER_DEADLINE,
 };
 use crate::operations::caller::call_error::CallerCallError;
 use crate::operations::caller::failure::lift_refusal;
@@ -1399,7 +1400,7 @@ fn budget_within(step_timeout: Option<Duration>, wake_up_left: Duration) -> Opti
 /// (an `integer` of milliseconds).
 const STATEMENT_TIMEOUT_MAXIMUM_MS: u64 = i32::MAX as u64;
 
-/// Opens the scope of the body: the budget as `SET LOCAL` timeouts, then the
+/// Opens the scope of the body: its limits ([`apply_body_limits`]), then the
 /// planner settings of the server and the savepoint that a failed body rolls
 /// back to ([`OPEN_BODY_SCOPE_SCRIPT`]).
 async fn enter_body_scope_in(
@@ -1408,7 +1409,7 @@ async fn enter_body_scope_in(
     budget: StepBudget,
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
-    apply_local_timeouts(tx, log, budget.millis, deadline).await?;
+    apply_body_limits(tx, log, budget.millis, deadline).await?;
     log.log_script(&OPEN_BODY_SCOPE_SCRIPT);
     tx.run_script(&OPEN_BODY_SCOPE_SCRIPT, deadline)
         .await
@@ -2735,30 +2736,28 @@ async fn step_hooks_in(
     }
 }
 
-async fn apply_local_timeouts(
+/// Sets the limits of the body for the rest of the transaction, in one statement:
+/// `remaining_ms` for each statement and for each wait for a lock, and that time
+/// and [`WORST_END_AFTER_DEADLINE`] for the code of the user between two
+/// statements, or the shorter value of the server ([`body_limits_sql`]). The
+/// watchdog of the body ends a body that runs past its budget, so this bound ends
+/// only the transaction of a process that stands still.
+async fn apply_body_limits(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     remaining_ms: u64,
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
-    let clamped = remaining_ms.clamp(1, i32::MAX as u64);
-    let stmt_sql = format!("SET LOCAL statement_timeout = '{clamped}ms'");
+    let clamped = remaining_ms.clamp(1, STATEMENT_TIMEOUT_MAXIMUM_MS);
+    let idle = Duration::from_millis(remaining_ms)
+        .saturating_add(WORST_END_AFTER_DEADLINE)
+        .min(Duration::from_millis(STATEMENT_TIMEOUT_MAXIMUM_MS));
+    let sql = body_limits_sql(clamped, idle);
     execute_unnamed_in(
         tx,
         log,
-        "durable_db_step_set_stmt_timeout",
-        &stmt_sql,
-        &[],
-        &[],
-        deadline,
-    )
-    .await?;
-    let lock_sql = format!("SET LOCAL lock_timeout = '{clamped}ms'");
-    execute_unnamed_in(
-        tx,
-        log,
-        "durable_db_step_set_lock_timeout",
-        &lock_sql,
+        "durable_db_step_set_body_limits",
+        &sql,
         &[],
         &[],
         deadline,

@@ -1716,14 +1716,10 @@ fn decode_durable_returned(kind: &str, d: &Bound<'_, PyDict>) -> HostBodyEnd {
         "OUTPUT_ABOVE_STORED_MAXIMUM" => {
             HostBodyEnd::Returned(EndAboveStoredMaximum::Output.into_body_result())
         }
-        "ERROR_DATA_ABOVE_STORED_MAXIMUM" => {
-            let end = EndAboveStoredMaximum::ErrorData {
-                error_code: required_text(
-                    d,
-                    "error_code",
-                    "durable body result ERROR_DATA_ABOVE_STORED_MAXIMUM",
-                ),
-            };
+        kind @ "ERROR_DATA_ABOVE_STORED_MAXIMUM" => {
+            let subject = format!("durable body result {kind}");
+            let error_code = required_text(d, "error_code", &subject);
+            let end = EndAboveStoredMaximum::ErrorData { error_code };
             HostBodyEnd::Returned(end.into_body_result())
         }
         "NEW_SEGMENT" => {
