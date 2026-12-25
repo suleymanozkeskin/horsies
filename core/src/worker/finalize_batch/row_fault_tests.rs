@@ -545,6 +545,7 @@ async fn a_value_that_the_codec_refuses_leaves_the_other_ends_of_its_batch() {
         } => assert_eq!(item, item_of(refused, b"13")),
         other @ (SubmitOutcome::Failed { .. }
         | SubmitOutcome::Written(_)
+        | SubmitOutcome::LockHeld { .. }
         | SubmitOutcome::QueueFull { .. }
         | SubmitOutcome::SpanEndedInQueue { .. }
         | SubmitOutcome::Closed) => panic!("expected the refused value, got {other:?}"),

@@ -500,9 +500,10 @@ impl LabelValue for TaskAttemptOutcome {
 closed_label! {
     /// Why a held end was sent again (the `cause` label of
     /// `horsies.finalize.retries`).
-    ResendCause, 2 {
+    ResendCause, 3 {
         SendFailed => "send_failed",
         QueueFull => "queue_full",
+        LockHeld => "lock_held",
     }
 }
 

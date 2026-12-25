@@ -1218,3 +1218,30 @@ replace = '''    OwnProcess::of_module("workflow_engine::durable::inline_step_co
 command = 'cargo test -p horsies-core --lib -- test_support::own_process::tests::each_module_with_a_process_of_its_own_has_a_database_tag_of_its_own --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "an-end-does-not-wait-for-the-held-run-of-another-end"
+file = "core/src/broker/terminalization.rs"
+find = "            Self::AnswerAfter(wait) => Some(i32::try_from(wait.as_millis()).unwrap_or(i32::MAX)),"
+replace = "            Self::AnswerAfter(wait) => i32::try_from(wait.as_millis()).ok().filter(|_| false),"
+command = 'cargo test -p horsies-core --lib -- broker::terminalization::batch_statement_tests::an_end_does_not_wait_for_the_held_runs_of_other_ends --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "an-end-of-a-held-run-waits-for-the-lock-with-its-first-send"
+file = "core/src/worker/finalize_batch.rs"
+find = "            RowBatching::AfterHeldLock => Self::OnlyTry,"
+replace = "            RowBatching::AfterHeldLock => Self::WaitShortly,"
+command = 'cargo test -p horsies-core --lib -- worker::end_write_span::tests::many_ends_of_a_held_run_hold_up_no_end_of_another_run --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "an-end-does-not-wait-for-the-held-limit-key-of-another-end"
+file = "core/baseline/0004_task_functions.sql"
+find = "              AND NOT horsies_wait_for_held_lock(1213354828, v_lock_key, false, v_lock_wait_ends) THEN"
+replace = "              AND pg_advisory_xact_lock(1213354828, v_lock_key) IS NULL THEN"
+command = 'cargo test -p horsies-core --lib -- broker::terminalization::batch_statement_tests::an_end_does_not_wait_for_the_held_limit_key_of_another_end --exact'
+expect = "fail"
+timeout_minutes = 45
