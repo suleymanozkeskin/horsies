@@ -533,7 +533,6 @@ async fn relay_next_held_command(
     };
     let command_id = command.cursor.last_read.command_id;
     let to_apply = CommandToApply {
-        pool,
         log: inputs.log,
         codec: inputs.codec,
         start_queues: StartQueues::HeldCommands,
@@ -1320,7 +1319,6 @@ async fn try_outbox_row(
         return Ok(OutboxRowTry::Ended(outcome));
     }
     let to_apply = CommandToApply {
-        pool: horsies_pool,
         log,
         codec: inputs.codec,
         start_queues: StartQueues::HeldCommandsAndOutbox { app_pool, outbox },

@@ -12,7 +12,7 @@ use crate::broker::outbox::{
     call_answer_outbox, ensure_app_outbox_schema, AppOutbox, AppliedCommandOutcome,
     CallAnswerOutcome, CallRefusedAtApply, DeferredCallRecord,
 };
-use crate::broker::pools::session_core_pool_for_test_url;
+use crate::broker::pools::{core_pool_of_one_for_test_url, session_core_pool_for_test_url};
 use crate::broker::registries::{test_durable_body, WorkflowForm, WorkflowVersionBody};
 use crate::catalog::DeployCode;
 use crate::client::ClientCore;
@@ -841,7 +841,7 @@ async fn an_outbox_signal_or_start_whose_key_names_a_lost_run_stays_queued_and_t
 }
 
 #[tokio::test]
-async fn a_names_form_outbox_workflow_rerun_resolves_its_source_and_applies() {
+async fn a_names_form_outbox_workflow_rerun_applies_with_the_one_connection_of_its_relay() {
     if !in_own_process() {
         return;
     }
@@ -865,8 +865,10 @@ async fn a_names_form_outbox_workflow_rerun_resolves_its_source_and_applies() {
         .call_wire(&client, "rerun_workflow_run_in_caller", rerun, &[])
         .await;
     assert_eq!(answer["kind"], "deferred", "{answer}");
+    // A checkout of the pool of one waits 2 s at most.
+    let one = core_pool_of_one_for_test_url(h.db.url(), 2);
     let report = relay_app_outbox(
-        &h.pool,
+        &one,
         &app.pool,
         &app.outbox,
         StatementLog::Off,
@@ -877,6 +879,7 @@ async fn a_names_form_outbox_workflow_rerun_resolves_its_source_and_applies() {
     .await
     .expect("the relay applies the workflow rerun");
     assert_eq!((report.applied, report.refused), (1, 0));
+    one.close();
     assert_eq!(
         call_answer_outbox(&h.pool, &app.pool, StatementLog::Off, &app.outbox, &record)
             .await

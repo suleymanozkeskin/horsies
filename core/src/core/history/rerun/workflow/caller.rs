@@ -33,8 +33,7 @@ use uuid::Uuid;
 
 use super::{
     eligible_source, prepare_rerun_start, read_rerun_source, rerun_root_of, source_plain_input,
-    validate_rerun, RerunKey, RerunSource, WorkflowRerunError, WorkflowRerunRefusal,
-    WorkflowRerunRequest,
+    validate_rerun, RerunKey, RerunSource, WorkflowRerunError, WorkflowRerunRequest,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::outbox::{
@@ -42,7 +41,6 @@ use crate::broker::outbox::{
     CallerCommandKind, DeferredCallRecord, DeferredCallStorage, DeferredVerb, HeldCallOrigin,
     HeldWrite, HeldWriteError, Keying, RunDefinition, WorkflowRerunCommand,
 };
-use crate::broker::registries::WorkflowForm;
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::history::rerun::caller::OwedAtCommit;
 use crate::core::history::rerun::{CallerCommit, CallerTransaction};
@@ -137,46 +135,6 @@ pub(super) fn rerun_command(
         rerun_root_workflow_run_id: rerun_root_of(source),
         start: prepare_rerun_start(request, source, plain_input, codec)?,
     })
-}
-
-/// Reads the source and prepares the rerun command of a workflow rerun from
-/// the outbox at the relay: the source run is read on the horsies database
-/// when the relay applies the row. Reads only; writes nothing.
-pub(crate) async fn prepare_workflow_rerun_for_relay(
-    horsies_pool: &CorePool,
-    log: StatementLog,
-    codec: Option<&dyn ValueCodec>,
-    close_id: Uuid,
-    source_run_id: Uuid,
-    operator_reason: &str,
-    key: RerunKey,
-    trace: Option<crate::workflow_engine::start::WorkflowStartTrace>,
-) -> Result<(WorkflowRerunCommand, WorkflowForm), WorkflowRerunError> {
-    use crate::broker::workflow_reads::{locate_workflow_run, WorkflowReadOutcome};
-    let located = locate_workflow_run(horsies_pool, log, source_run_id)
-        .await
-        .map_err(|error| WorkflowRerunError::Broker(error.into_broker()))?;
-    let location = match located {
-        WorkflowReadOutcome::Found(location) => location,
-        WorkflowReadOutcome::Absent(reason) => {
-            return Err(WorkflowRerunError::Refused(
-                WorkflowRerunRefusal::SourceAbsent(reason),
-            ))
-        }
-    };
-    let request = WorkflowRerunRequest {
-        command_id: close_id,
-        source: location,
-        operator_reason: operator_reason.to_owned(),
-        key,
-        trace,
-    };
-    validate_rerun(&request)?;
-    let source = read_rerun_source(horsies_pool, log, request.source).await?;
-    let source = eligible_source(source).map_err(WorkflowRerunError::Refused)?;
-    let plain_input = source_plain_input(horsies_pool, log, codec, &source).await?;
-    let command = rerun_command(&request, &source, &plain_input, codec)?;
-    Ok((command, source.form()))
 }
 
 /// Writes the rerun `command` in the caller's open transaction `run`: inline
