@@ -1370,6 +1370,7 @@ function fieldOfFireTimesCode(
     case "TEXT_FROM_NEWER_FORMAT":
     case "DURATION_OVER_MAXIMUM":
     case "DURATION_NOT_WHOLE_MICROSECONDS":
+    case "OPTION_KEY_UNKNOWN":
     default:
       throw new HorsiesDefect("SchedulePattern.fireTimes", `the core refused the arguments with ${code}, a code that none of its checks gives`);
   }

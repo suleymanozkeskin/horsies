@@ -5,7 +5,7 @@ import { test } from "node:test";
 
 import { Client } from "pg";
 
-import { Definitions, defineDurableFunction, defineTask, Duration, h, implement, ok, TestRuntime } from "../../horsies/src/index.ts";
+import { Definitions, defineDurableFunction, defineTask, Duration, h, ignore, implement, ok, TestRuntime } from "../../horsies/src/index.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const work = defineTask({ name: "keys_work", input: h.int(), output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(10) });
@@ -49,7 +49,7 @@ const DEFINITIONS = Definitions({
   workflows: [
     implement(sender, async (ctx, n) => ok(refusalOf(await ctx.send(work, n, untyped({ prio: 1 }))))),
     implement(stepper, async (ctx, n) => {
-      await ctx.runStep(work, n, untyped({ prio: 1 }));
+      ignore(await ctx.runStep(work, n, untyped({ prio: 1 })));
 
       return ok(n);
     }),
@@ -91,7 +91,7 @@ test("a caller transaction, a body and the ops calls refuse an unknown key", asy
       const stepped = await runtime.app.start(stepper, 1);
 
       assert.ok(sent.kind === "STARTED" && stepped.kind === "STARTED");
-      await runtime.runUntilIdle({ maxItems: 200 });
+      ignore(await runtime.runUntilIdle({ maxItems: 200 }));
 
       const answer = await runtime.app.wait(sent.run, { maxWait: Duration.seconds(5) });
       const state = await runtime.app.state(stepped.run);
