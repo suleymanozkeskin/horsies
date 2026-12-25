@@ -33,13 +33,14 @@ use horsies_core::host::{
     AppCodeParts, AppCodec, AsyncTaskFn, BlockingTaskFn, ChildHookFailure, ChildStartFacts,
     ChildStartFuture, ChildStartHook, CustomCode, DatabaseStepBody, DatabaseStepBodyError,
     DatabaseStepFuture, DatabaseStepTx, DurableBody, DurableBodyFuture, DurableBodyResult,
-    DurableContextHandle, EndRunCancelled, EventHandlerRefused, EventHandlerSet, GraphBuildContext,
-    GraphBuildUserError, GraphInputUnreadable, GraphTextBuilder, GraphTextFailure, GraphTextFuture,
-    HandlerError, HostBodyEnd, HostWork, HostWorkRefused, NamedChildStartHook, OperationalCode,
-    RawTaskResult, RegisteredTask, ResultBlocks, ReturnedFailedOutcome, RunHandleRefused,
-    StoredValueOwner, StoredValueTypeCheck, TaskError, TaskErrorCode, TaskErrorKind, TaskMetadata,
-    TaskRegistrationRefused, TaskRegistry, TextGraphBuilder, TypeMismatch, UnhandledFailedOutcome,
-    UnhandledMaybeOutcome, UnreadableRecord, WorkflowCode, WorkflowCodeKey, WorkflowVersionNumber,
+    DurableContextHandle, EndAboveStoredMaximum, EndRunCancelled, EventHandlerRefused,
+    EventHandlerSet, GraphBuildContext, GraphBuildUserError, GraphInputUnreadable,
+    GraphTextBuilder, GraphTextFailure, GraphTextFuture, HandlerError, HostBodyEnd, HostWork,
+    HostWorkRefused, NamedChildStartHook, OperationalCode, RawTaskResult, RegisteredTask,
+    ResultBlocks, ReturnedFailedOutcome, RunHandleRefused, StoredValueOwner, StoredValueTypeCheck,
+    TaskError, TaskErrorCode, TaskErrorKind, TaskMetadata, TaskRegistrationRefused, TaskRegistry,
+    TextGraphBuilder, TypeMismatch, UnhandledFailedOutcome, UnhandledMaybeOutcome,
+    UnreadableRecord, WorkflowCode, WorkflowCodeKey, WorkflowVersionNumber,
 };
 use horsies_core::operations::CallOrigin;
 use horsies_core::refusal::{BoundedText, RegisteredName, RegisteredNameRefused};
@@ -1697,6 +1698,19 @@ fn decode_durable_returned(kind: &str, d: &Bound<'_, PyDict>) -> HostBodyEnd {
                 error_message,
                 error_data: optional_bytes(d, "error_data", subject),
             })
+        }
+        "OUTPUT_ABOVE_STORED_MAXIMUM" => {
+            HostBodyEnd::Returned(EndAboveStoredMaximum::Output.into_body_result())
+        }
+        "ERROR_DATA_ABOVE_STORED_MAXIMUM" => {
+            let end = EndAboveStoredMaximum::ErrorData {
+                error_code: required_text(
+                    d,
+                    "error_code",
+                    "durable body result ERROR_DATA_ABOVE_STORED_MAXIMUM",
+                ),
+            };
+            HostBodyEnd::Returned(end.into_body_result())
         }
         "NEW_SEGMENT" => {
             let carry_bytes = required_bytes(d, "carry", "durable body result NEW_SEGMENT");

@@ -17,13 +17,13 @@ use horsies_core::host::{
     AsyncTaskFn, BlockingTaskFn, BuiltInTaskCode, ChildHookFailure, ChildStartFacts,
     ChildStartFuture, ChildStartHook, CodeRegistrationRefused, CustomCode, DatabaseStepBody,
     DatabaseStepBodyError, DatabaseStepFuture, DatabaseStepTx, DurableBody, DurableBodyFuture,
-    DurableBodyResult, DurableContextHandle, EndRunCancelled, EventHandlerRefused, EventHandlerSet,
-    GraphBuildContext, GraphBuildUserError, GraphInputUnreadable, GraphTextBuilder,
-    GraphTextFailure, GraphTextFuture, HandlerError, HostBodyEnd, NamedChildStartHook,
-    OperationalCode, RawTaskResult, RegisteredTask, ResultBlocks, ReturnedFailedOutcome,
-    StoredValueOwner, StoredValueTypeCheck, TaskError, TaskErrorCode, TaskErrorKind, TaskMetadata,
-    TaskRegistrationRefused, TaskRegistry, TextGraphBuilder, UnhandledFailedOutcome,
-    UnhandledMaybeOutcome, UnreadableRecord, WorkflowCode, WorkflowCodeKey,
+    DurableBodyResult, DurableContextHandle, EndAboveStoredMaximum, EndRunCancelled,
+    EventHandlerRefused, EventHandlerSet, GraphBuildContext, GraphBuildUserError,
+    GraphInputUnreadable, GraphTextBuilder, GraphTextFailure, GraphTextFuture, HandlerError,
+    HostBodyEnd, NamedChildStartHook, OperationalCode, RawTaskResult, RegisteredTask, ResultBlocks,
+    ReturnedFailedOutcome, StoredValueOwner, StoredValueTypeCheck, TaskError, TaskErrorCode,
+    TaskErrorKind, TaskMetadata, TaskRegistrationRefused, TaskRegistry, TextGraphBuilder,
+    UnhandledFailedOutcome, UnhandledMaybeOutcome, UnreadableRecord, WorkflowCode, WorkflowCodeKey,
 };
 use horsies_core::refusal::{BoundedText, RegisteredName};
 use horsies_core::testing::{
@@ -1331,6 +1331,19 @@ fn decode_durable_answer(ans: NativeDurableAnswer) -> HostBodyEnd {
             error_message: ans.error_message,
             error_data: ans.error_data.map(|b| b.to_vec()),
         }),
+        "OUTPUT_ABOVE_STORED_MAXIMUM" => {
+            HostBodyEnd::Returned(EndAboveStoredMaximum::Output.into_body_result())
+        }
+        "ERROR_DATA_ABOVE_STORED_MAXIMUM" => {
+            let end = EndAboveStoredMaximum::ErrorData {
+                error_code: answer_text(
+                    ans.error_code,
+                    "durable answer ERROR_DATA_ABOVE_STORED_MAXIMUM",
+                    "error_code",
+                ),
+            };
+            HostBodyEnd::Returned(end.into_body_result())
+        }
         "NEW_SEGMENT" => {
             let target_version = match ans.target_version {
                 Some(version) => match i16::try_from(version) {
