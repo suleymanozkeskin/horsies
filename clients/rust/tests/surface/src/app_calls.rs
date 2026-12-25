@@ -11,7 +11,7 @@ use horsies::*;
 use crate::blocking_calls::Reconcile;
 use crate::definition_calls::registry;
 use crate::fixtures::*;
-use crate::read;
+use crate::{read, read_reason};
 
 /// A value codec that keeps the bytes as they are.
 pub struct PlainCodec;
@@ -144,9 +144,13 @@ pub async fn sends(app: &Client, order: Order) {
         BatchSendOutcome::NotSent(reason) => {
             reasons!(reason, BatchSendReason::{BatchItemRefused, BatchItemRunLimitFull, InvalidCall, DeployError, TransientError})
         }
-        BatchSendOutcome::MaybeBatchSent(maybe) => {
-            let _repaired = app.repeat(maybe).await;
-        }
+        BatchSendOutcome::MaybeBatchSent(maybe) => match app.repeat(maybe).await {
+            BatchSendOutcome::BatchSent(sent) => read(sent.answers),
+            BatchSendOutcome::NotSent(reason) => {
+                reasons!(reason, RepeatBatchSendReason::{RepeatRefusedFirstCallNotCommitted, BatchItemRefused, BatchItemRunLimitFull, InvalidCall, DeployError})
+            }
+            BatchSendOutcome::MaybeBatchSent(maybe) => maybe_reason(maybe.reason),
+        },
     }
     let items = vec![(Charge::call(order), once("i"))];
     match app.send_batch_keyed(items).await {
@@ -165,10 +169,15 @@ async fn repair_send(app: &Client, maybe: MaybeSent<TaskRunRef<Order, Receipt, C
         SendOutcome::NotSent(reason) => {
             reasons!(reason, RepeatSendReason::{RepeatRefusedFirstCallNotCommitted, RunLimitFull, InvalidCall, DeployError})
         }
-        SendOutcome::MaybeSent(maybe) => match maybe.reason {
-            MaybeReason::LostReply(lost) => read(lost.detail),
-            MaybeReason::OutcomeUnknowable(unknowable) => read(unknowable.run_ids),
-        },
+        SendOutcome::MaybeSent(maybe) => maybe_reason(maybe.reason),
+    }
+}
+
+/// Why a repair has no certain answer either.
+fn maybe_reason(reason: MaybeReason) {
+    match reason {
+        MaybeReason::LostReply(lost) => read(lost.detail),
+        MaybeReason::OutcomeUnknowable(unknowable) => read(unknowable.run_ids),
     }
 }
 
@@ -182,9 +191,13 @@ pub async fn starts(app: &Client, order: Order) {
         StartOutcome::NotStarted(reason) => {
             reasons!(reason, StartReason::{InvalidCall, RunLimitFull, DeployError, TransientError})
         }
-        StartOutcome::MaybeStarted(maybe) => {
-            let _repaired = app.repeat(maybe).await;
-        }
+        StartOutcome::MaybeStarted(maybe) => match app.repeat(maybe).await {
+            StartOutcome::Started(started) => read(started.run),
+            StartOutcome::NotStarted(reason) => {
+                reasons!(reason, RepeatStartReason::{RepeatRefusedFirstCallNotCommitted, RunLimitFull, InvalidCall, DeployError})
+            }
+            StartOutcome::MaybeStarted(maybe) => maybe_reason(maybe.reason),
+        },
     }
     match app
         .start_keyed(Batch::call(vec![order.clone()]), once("b"))
@@ -204,9 +217,13 @@ pub async fn starts(app: &Client, order: Order) {
         BatchStartOutcome::NotStarted(reason) => {
             reasons!(reason, BatchStartReason::{BatchItemRefused, BatchItemRunLimitFull, InvalidCall, DeployError, TransientError})
         }
-        BatchStartOutcome::MaybeBatchStarted(maybe) => {
-            let _repaired = app.repeat(maybe).await;
-        }
+        BatchStartOutcome::MaybeBatchStarted(maybe) => match app.repeat(maybe).await {
+            BatchStartOutcome::BatchStarted(started) => read(started.answers),
+            BatchStartOutcome::NotStarted(reason) => {
+                reasons!(reason, RepeatBatchStartReason::{RepeatRefusedFirstCallNotCommitted, BatchItemRefused, BatchItemRunLimitFull, InvalidCall, DeployError})
+            }
+            BatchStartOutcome::MaybeBatchStarted(maybe) => maybe_reason(maybe.reason),
+        },
     }
     let items = vec![(Reconcile::call(order), once("i"))];
     match app.start_batch_keyed(items).await {
@@ -226,9 +243,13 @@ pub async fn signals(app: &Client, order: Order, run: DurableRunRef<Order, Recei
         SignalOutcome::NotSignaled(reason) => {
             reasons!(reason, SignalReason::{RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, RunAlreadyEnded, SignalRefusedWorkflowRunEnding, SignalBufferFull, SignalDedupKeyConflict, InvalidCall, DeployError, TransientError})
         }
-        SignalOutcome::MaybeSignaled(maybe) => {
-            let _repaired = app.repeat(maybe).await;
-        }
+        SignalOutcome::MaybeSignaled(maybe) => match app.repeat(maybe).await {
+            SignalOutcome::Signaled(signaled) => read(signaled.run),
+            SignalOutcome::NotSignaled(reason) => {
+                reasons!(reason, RepeatSignalReason::{RepeatRefusedFirstCallNotCommitted, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, RunAlreadyEnded, SignalRefusedWorkflowRunEnding, SignalBufferFull, SignalDedupKeyConflict, InvalidCall, DeployError})
+            }
+            SignalOutcome::MaybeSignaled(maybe) => maybe_reason(maybe.reason),
+        },
     }
     let nudge = NUDGE
         .with(Nudge {
@@ -280,9 +301,13 @@ pub async fn reruns(
         RerunOutcome::NotRerun(reason) => {
             reasons!(reason, TaskRerunReason::{RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RunLimitFull, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError})
         }
-        RerunOutcome::MaybeRerun(maybe) => {
-            let _repaired = app.repeat(maybe).await;
-        }
+        RerunOutcome::MaybeRerun(maybe) => match app.repeat(maybe).await {
+            RerunOutcome::Rerun(rerun) => read(rerun.run),
+            RerunOutcome::NotRerun(reason) => {
+                reasons!(reason, RepeatTaskRerunReason::{RepeatRefusedFirstCallNotCommitted, RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RunLimitFull, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, DeployError})
+            }
+            RerunOutcome::MaybeRerun(maybe) => maybe_reason(maybe.reason),
+        },
     }
     match app.rerun_keyed(&task_run, once("rt"), "retry").await {
         KeyedRerunOutcome::Rerun(rerun) => read(rerun.run),
@@ -297,7 +322,13 @@ pub async fn reruns(
         RerunOutcome::NotRerun(reason) => {
             reasons!(reason, WorkflowRerunReason::{RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunLimitFull, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError})
         }
-        RerunOutcome::MaybeRerun(maybe) => read(maybe.to_text()),
+        RerunOutcome::MaybeRerun(maybe) => match app.repeat(maybe).await {
+            RerunOutcome::Rerun(rerun) => read(rerun.run),
+            RerunOutcome::NotRerun(reason) => {
+                reasons!(reason, RepeatWorkflowRerunReason::{RepeatRefusedFirstCallNotCommitted, RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunLimitFull, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, DeployError})
+            }
+            RerunOutcome::MaybeRerun(maybe) => maybe_reason(maybe.reason),
+        },
     }
     match app.rerun_keyed(&workflow_run, once("rw"), "retry").await {
         KeyedRerunOutcome::Rerun(rerun) => read(rerun.run),
@@ -437,7 +468,9 @@ pub async fn transaction_after_commit(
 async fn held_start(app: &Client, call: &HeldStart<DurableRunRef<Order, Receipt, OrderError>>) {
     match app.held_answer(call).await {
         Ok(HeldAnswer::Resolved(StartOutcome::Started(started))) => read(started.run),
-        Ok(HeldAnswer::Resolved(StartOutcome::NotStarted(reason))) => read(reason.to_string()),
+        Ok(HeldAnswer::Resolved(StartOutcome::NotStarted(reason))) => {
+            reasons!(reason, HeldNewRunReason::{RunLimitFull, IdRangeClosed, ValueErased, ApplyRefused})
+        }
         Ok(HeldAnswer::Resolved(StartOutcome::MaybeStarted(maybe))) => read(maybe.reason.run_ids),
         Ok(HeldAnswer::CallNotCommittedYet) => {}
         Ok(HeldAnswer::CallNotYetApplied) => {}
@@ -445,6 +478,102 @@ async fn held_start(app: &Client, call: &HeldStart<DurableRunRef<Order, Receipt,
         Err(reason) => {
             reasons!(reason, HeldAnswerReadReason::{InvalidCall, DeployError, TransientError})
         }
+    }
+}
+
+/// The outcome of the apply of a held call, when horsies applied it.
+async fn resolved<D: HeldCall>(app: &Client, call: &D) -> Option<D::ApplyOutcome> {
+    match app.held_answer(call).await {
+        Ok(HeldAnswer::Resolved(outcome)) => Some(outcome),
+        Ok(
+            HeldAnswer::CallNotCommittedYet
+            | HeldAnswer::CallNotYetApplied
+            | HeldAnswer::CallNotCommitted,
+        ) => None,
+        Err(reason) => {
+            read(reason.to_string());
+            None
+        }
+    }
+}
+
+/// The outcome of each kind of held call, read back from its stored text.
+pub async fn stored_held_answers(app: &Client, held: &AnyHeldCall) {
+    match held {
+        AnyHeldCall::Send(call) => match resolved(app, call).await {
+            None => {}
+            Some(SendOutcome::Sent(sent)) => read(sent.run),
+            Some(SendOutcome::NotSent(reason)) => {
+                reasons!(reason, HeldNewRunReason::{RunLimitFull, IdRangeClosed, ValueErased, ApplyRefused})
+            }
+            Some(SendOutcome::MaybeSent(maybe)) => read(maybe.reason.run_ids),
+        },
+        AnyHeldCall::SendKeyed(call) => match resolved(app, call).await {
+            None => {}
+            Some(KeyedSendOutcome::Sent(sent)) => read(sent.run),
+            Some(KeyedSendOutcome::KeyConflict(conflict)) => read(conflict.run),
+            Some(KeyedSendOutcome::NotSent(reason)) => read_reason(&reason),
+            Some(KeyedSendOutcome::MaybeSent(maybe)) => read(maybe.reason.run_ids),
+        },
+        AnyHeldCall::SendBatch(call) => match resolved(app, call).await {
+            None => {}
+            Some(BatchSendOutcome::BatchSent(sent)) => read(sent.answers),
+            Some(BatchSendOutcome::NotSent(reason)) => {
+                reasons!(reason, HeldBatchReason::{BatchItemRunLimitFull, IdRangeClosed, ValueErased, ApplyRefused})
+            }
+            Some(BatchSendOutcome::MaybeBatchSent(maybe)) => read(maybe.reason.run_ids),
+        },
+        AnyHeldCall::SendBatchKeyed(call) => match resolved(app, call).await {
+            None => {}
+            Some(BatchSendOutcome::BatchSent(sent)) => read(sent.answers),
+            Some(BatchSendOutcome::NotSent(reason)) => {
+                reasons!(reason, HeldKeyedBatchReason::{BatchItemKeyConflict, BatchItemRunLimitFull, IdRangeClosed, ValueErased, ApplyRefused})
+            }
+            Some(BatchSendOutcome::MaybeBatchSent(maybe)) => read(maybe.reason.run_ids),
+        },
+        AnyHeldCall::Start(call) => read(resolved(app, call).await),
+        AnyHeldCall::StartKeyed(call) => read(resolved(app, call).await),
+        AnyHeldCall::StartBatch(call) => read(resolved(app, call).await),
+        AnyHeldCall::StartBatchKeyed(call) => read(resolved(app, call).await),
+        AnyHeldCall::Signal(call) => match resolved(app, call).await {
+            None => {}
+            Some(SignalOutcome::Signaled(signaled)) => read(signaled.run),
+            Some(SignalOutcome::NotSignaled(reason)) => {
+                reasons!(reason, HeldSignalReason::{RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, RunAlreadyEnded, SignalRefusedWorkflowRunEnding, SignalBufferFull, SignalDedupKeyConflict, ValueErased, ApplyRefused})
+            }
+            Some(SignalOutcome::MaybeSignaled(maybe)) => read(maybe.reason.run_ids),
+        },
+        AnyHeldCall::SignalOrStart(call) => match resolved(app, call).await {
+            None => {}
+            Some(SignalOrStartOutcome::SignaledOpenRun(signaled)) => read(signaled.run),
+            Some(SignalOrStartOutcome::StartedWithSignal(started)) => read(started.run),
+            Some(SignalOrStartOutcome::KeyConflict(conflict)) => read(conflict.run),
+            Some(SignalOrStartOutcome::NotSignaledOrStarted(reason)) => {
+                reasons!(reason, HeldSignalOrStartReason::{KeyRunEnding, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, RunLimitFull, SignalBufferFull, SignalDedupKeyConflict, IdRangeClosed, ValueErased, ApplyRefused});
+            }
+            Some(SignalOrStartOutcome::MaybeSignaledOrStarted(maybe)) => {
+                read(maybe.reason.run_ids);
+            }
+        },
+        AnyHeldCall::RerunTask(call) => match resolved(app, call).await {
+            None => {}
+            Some(RerunOutcome::Rerun(rerun)) => read(rerun.run),
+            Some(RerunOutcome::NotRerun(reason)) => {
+                reasons!(reason, HeldRerunReason::{RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunLimitFull, RunNotFound, RunDroppedByRetention, RunOfAnotherDefinition, IdRangeClosed, ApplyRefused})
+            }
+            Some(RerunOutcome::MaybeRerun(maybe)) => read(maybe.reason.run_ids),
+        },
+        AnyHeldCall::RerunWorkflow(call) => read(resolved(app, call).await),
+        AnyHeldCall::RerunKeyedTask(call) => match resolved(app, call).await {
+            None => {}
+            Some(KeyedRerunOutcome::Rerun(rerun)) => read(rerun.run),
+            Some(KeyedRerunOutcome::KeyConflict(conflict)) => read(conflict.run),
+            Some(KeyedRerunOutcome::NotRerun(reason)) => {
+                reasons!(reason, HeldKeyedRerunReason::{RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunLimitFull, RunNotFound, RunDroppedByRetention, RunOfAnotherDefinition, IdRangeClosed, ValueErased, ApplyRefused})
+            }
+            Some(KeyedRerunOutcome::MaybeRerun(maybe)) => read(maybe.reason.run_ids),
+        },
+        AnyHeldCall::RerunKeyedWorkflow(call) => read(resolved(app, call).await),
     }
 }
 
@@ -812,7 +941,21 @@ pub async fn step_reads(
             reasons!(reason, GraphStepReadReason::{StepNotInGraph, GraphNotBuiltYet, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall, DeployError, TransientError})
         }
     }
-    let _signal_wait = app.step(&graph, "nudge", NUDGE).await;
+    if let Ok(step) = app.step(&graph, "nudge", NUDGE).await
+        && let Some(Err(StepError::NotCompleted(end))) = step.outcome
+    {
+        reasons!(end.reason, SignalWaitEndReason::{BuiltInFailure, Cancelled, NodeSkipped});
+    }
+    if let Ok(step) = app.step(&durable, 2_u32, Fulfill::definition()).await
+        && let Some(Err(StepError::NotCompleted(end))) = step.outcome
+    {
+        reasons!(end.reason, ChildStepEndReason::{BuiltInFailure, FailedOutcomeReturned, Cancelled, DeadlinePassed, NodeSkipped, ChildStepReleased});
+    }
+    if let Ok(step) = app.step(&durable, 3_u32, Batch::definition()).await
+        && let Some(Err(StepError::NotCompleted(end))) = step.outcome
+    {
+        reasons!(end.reason, GraphChildStepEndReason::{BuiltInFailure, FailedOutcomeReturned, Cancelled, DeadlinePassed, EndJoinNotMet, NodeSkipped, ChildStepReleased});
+    }
     match app.end_hooks(&durable).await {
         Ok(EndHooksReadAnswer::Found(runs)) => read(runs),
         Ok(EndHooksReadAnswer::SubjectNotEnded) => {}

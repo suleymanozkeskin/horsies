@@ -132,8 +132,24 @@ pub fn transactions(
     let mut outbox = app.transaction_in(connection, "orders");
     read(blocking::CallerConnection::query(outbox.connection(), "SELECT 1", &[]).is_ok());
     let _sent = outbox.after_commit().send(call());
+    let _keyed = outbox.after_commit().send_keyed(call(), once("1"));
+    let _batch = outbox.after_commit().send_batch(vec![call()]);
+    let _keyed_batch = outbox
+        .after_commit()
+        .send_batch_keyed(vec![(call(), once("2"))]);
     let _started = outbox.after_commit().start(start());
+    let _keyed_start = outbox.after_commit().start_keyed(start(), once("3"));
+    let _starts = outbox.after_commit().start_batch(vec![start()]);
+    let _keyed_starts = outbox
+        .after_commit()
+        .start_batch_keyed(vec![(start(), once("4"))]);
+    let _signal = outbox.after_commit().signal(&run, NUDGE.with(nudge()));
+    let signal = NUDGE.with(nudge());
+    let _signal_or_start = outbox
+        .after_commit()
+        .signal_or_start(start(), once("5"), signal);
     let _rerun = outbox.after_commit().rerun(&run, "again");
+    let _keyed_rerun = outbox.after_commit().rerun_keyed(&run, once("6"), "again");
 }
 
 /// The waits, the reads and the commands of a blocking client.
@@ -250,6 +266,42 @@ pub fn attempt_calls(
     Ok(attempt.fencing_token())
 }
 
+/// Every other call of the no-wait app of a blocking attempt.
+pub fn no_wait_calls(
+    attempt: &blocking::Attempt,
+    order: Order,
+    task_run: TaskRunRef<Order, Receipt, ChargeError>,
+    run: DurableRunRef<Order, Receipt, OrderError>,
+    quarantine: QuarantineId,
+) {
+    let app = attempt.app();
+    let call = || Charge::call(order.clone());
+    let start = || Fulfill::call(order.clone());
+    if let SendOutcome::MaybeSent(maybe) = app.send(call()) {
+        let _repaired = app.repeat(maybe);
+    }
+    let _batch = app.send_batch(vec![call()]);
+    let _keyed_batch = app.send_batch_keyed(vec![(call(), once("1"))]);
+    let _start = app.start(start());
+    let _keyed_start = app.start_keyed(start(), once("2"));
+    let _starts = app.start_batch(vec![start()]);
+    let _keyed_starts = app.start_batch_keyed(vec![(start(), once("3"))]);
+    let _signal = app.signal(&run, NUDGE.with(nudge()));
+    let signal = NUDGE.with(nudge()).dedup_key("n-1");
+    let _signal_or_start = app.signal_or_start(start(), once("4"), signal);
+    let _facts = app.state(&run);
+    let _found = app.workflow_run(run.id());
+    let _percent = app.published(&task_run, PROGRESS);
+    let _cancelled = app.cancel(&task_run, CancelScope::StopIfRunning, "stop");
+    let _workflow_cancelled = app.cancel(&run, RunningSteps::LetRunningStepsFinish, "stop");
+    let _paused = app.pause(&run, "pause");
+    let _resumed = app.resume(&run, "resume");
+    let _unblocked = app.unblock(&run, &quarantine, "fixed");
+    let _failed = app.fail(&run, RunningSteps::StopRunningSteps, "fail");
+    let _end = app.request_end(&run, Duration::from_secs(60), "end");
+    let _moved = app.move_to_version(&run, 2, "move");
+}
+
 /// The steps, the children and the waits of a blocking durable body.
 pub fn workflow_calls(
     ctx: &blocking::WorkflowContext,
@@ -281,6 +333,61 @@ pub fn workflow_calls(
         return Err(end.end_run_cancelled());
     }
     Ok(completed)
+}
+
+/// The calls of a blocking durable body that take end hooks.
+pub fn end_hook_calls(ctx: &blocking::WorkflowContext, order: Order) {
+    let call = || Charge::call(order.clone());
+    let child = || Fulfill::call(order.clone());
+    let hook = || EndHook::task(ChargeStepEnded::definition(), None);
+    let no_hooks: Vec<EndHook<StepEndHookInput<Order, u64, NoError>>> = Vec::new();
+    let one = ctx.start_step_with_end_hooks(call(), [hook()]);
+    let many = ctx.start_steps_with_end_hooks(vec![(call(), vec![hook()])]);
+    let inline = Charge::inline_call(order.clone());
+    let _inline = ctx.run_inline_step_with_end_hooks(inline, [hook()]);
+    let _rows = ctx.run_database_step_with_end_hooks(Ledger::call(order.clone()), no_hooks);
+    let _child = ctx.run_child_with_end_hooks(child(), []);
+    let kept = ChildAtParentEnd::KeepRunning;
+    let started = ctx.start_child_with_end_hooks(child(), kept, []);
+    ctx.stop_steps((one, started));
+    ctx.stop_steps_list(many);
+}
+
+/// The waits of a blocking durable body with a time bound, an early signal or a stop of the other members.
+pub fn bounded_waits(ctx: &blocking::WorkflowContext, order: Order) {
+    let until = Duration::from_secs(60);
+    let step = || ctx.start_step(Charge::call(order.clone()));
+    let steps = || ctx.start_steps(vec![Charge::call(order.clone())]);
+    let _all = ctx.wait_all_until((step(), step()), until);
+    let _all_or_signal = ctx.wait_all_or_signal((step(),), NUDGE.arrival(), until);
+    let _list = ctx.wait_all_list_until(steps(), until);
+    let _list_or_signal = ctx.wait_all_list_or_signal(steps(), NUDGE.arrival(), until);
+    let _first_of_list = ctx.wait_first_list(steps(), until);
+    let _first_and_stop = ctx.wait_first_and_stop_others((step(), NUDGE.arrival()), until);
+    let _first_of_list_and_stop = ctx.wait_first_list_and_stop_others(steps(), until);
+}
+
+/// The recorded commands and the keyed writes of a blocking durable body.
+pub fn recorded_commands(
+    ctx: &blocking::WorkflowContext,
+    order: Order,
+    task_run: TaskRunRef<Order, Receipt, ChargeError>,
+    run: DurableRunRef<Order, Receipt, OrderError>,
+    quarantine: QuarantineId,
+) -> Result<(), RunStop<OrderError>> {
+    let start = || Fulfill::call(order.clone());
+    let _sent = ctx.send_keyed(Charge::call(order.clone()), once("1"))?;
+    let _started = ctx.start_keyed(start(), once("2"))?;
+    let _signaled = ctx.signal_or_start(start(), once("3"), NUDGE.with(nudge()))?;
+    let _cancelled = ctx.cancel(&task_run, CancelScope::StopIfRunning, "stop")?;
+    let _workflow_cancelled = ctx.cancel(&run, RunningSteps::LetRunningStepsFinish, "stop")?;
+    let _resumed = ctx.resume(&run, "resume")?;
+    let _unblocked = ctx.unblock(&run, &quarantine, "fixed")?;
+    let _failed = ctx.fail(&run, RunningSteps::StopRunningSteps, "fail")?;
+    let _end = ctx.request_end(&run, Duration::from_secs(60), "end")?;
+    let _moved = ctx.move_to_version(&run, 2, "move")?;
+    read((ctx.origin(), ctx.root_origin()));
+    Ok(())
 }
 
 /// The recorded calls and values of a blocking durable body.

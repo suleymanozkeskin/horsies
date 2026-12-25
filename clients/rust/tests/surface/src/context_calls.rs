@@ -7,7 +7,7 @@ use horsies::*;
 
 use crate::app_calls::origin_text;
 use crate::fixtures::*;
-use crate::read;
+use crate::{read, read_reason};
 
 fn once(key: &str) -> Once {
     Once::keep(key, Duration::from_secs(60))
@@ -62,14 +62,20 @@ pub async fn no_wait_new_runs(attempt: &Attempt, order: Order) -> Result<(), Att
         SendOutcome::NotSent(reason) => {
             reasons!(reason, NoWaitSendReason::{InvalidCall, RunLimitFull, AttemptLostClaim, DeployError, TransientError})
         }
-        SendOutcome::MaybeSent(maybe) => {
-            let _repaired = app.repeat(maybe).await;
-        }
+        SendOutcome::MaybeSent(maybe) => match app.repeat(maybe).await {
+            SendOutcome::Sent(sent) => read(sent.run),
+            SendOutcome::NotSent(reason) => {
+                reasons!(reason, NoWaitRepeatSendReason::{RepeatRefusedFirstCallNotCommitted, RunLimitFull, AttemptLostClaim, InvalidCall, DeployError})
+            }
+            SendOutcome::MaybeSent(maybe) => read_reason(&maybe.reason),
+        },
     }
     match app.send_keyed(Charge::call(order.clone()), once("k")).await {
         KeyedSendOutcome::Sent(sent) => read(sent.run),
         KeyedSendOutcome::KeyConflict(conflict) => read(conflict.run),
-        KeyedSendOutcome::NotSent(reason) => return Err(reason.into()),
+        KeyedSendOutcome::NotSent(reason) => {
+            reasons!(reason, NoWaitKeyedSendReason::{InvalidCall, RunLimitFull, AttemptLostClaim, DeployError, TransientError})
+        }
         KeyedSendOutcome::MaybeSent(maybe) => return Err(maybe.into()),
     }
     match app.send_batch(vec![Charge::call(order.clone())]).await {
@@ -77,14 +83,26 @@ pub async fn no_wait_new_runs(attempt: &Attempt, order: Order) -> Result<(), Att
         BatchSendOutcome::NotSent(reason) => {
             reasons!(reason, NoWaitBatchSendReason::{BatchItemRefused, BatchItemRunLimitFull, AttemptLostClaim, InvalidCall, DeployError, TransientError})
         }
-        BatchSendOutcome::MaybeBatchSent(maybe) => read(maybe.runs),
+        BatchSendOutcome::MaybeBatchSent(maybe) => {
+            if let BatchSendOutcome::NotSent(reason) = app.repeat(maybe).await {
+                reasons!(reason, NoWaitRepeatBatchSendReason::{RepeatRefusedFirstCallNotCommitted, BatchItemRefused, BatchItemRunLimitFull, AttemptLostClaim, InvalidCall, DeployError});
+            }
+        }
     }
     let items = vec![(Charge::call(order.clone()), once("i"))];
     if let BatchSendOutcome::NotSent(reason) = app.send_batch_keyed(items).await {
         reasons!(reason, NoWaitKeyedBatchSendReason::{BatchItemRefused, BatchItemKeyConflict, BatchItemRunLimitFull, AttemptLostClaim, InvalidCall, DeployError, TransientError});
     }
-    if let StartOutcome::NotStarted(reason) = app.start(Fulfill::call(order.clone())).await {
-        reasons!(reason, NoWaitStartReason::{InvalidCall, RunLimitFull, AttemptLostClaim, DeployError, TransientError});
+    match app.start(Fulfill::call(order.clone())).await {
+        StartOutcome::Started(started) => read(started.run),
+        StartOutcome::NotStarted(reason) => {
+            reasons!(reason, NoWaitStartReason::{InvalidCall, RunLimitFull, AttemptLostClaim, DeployError, TransientError})
+        }
+        StartOutcome::MaybeStarted(maybe) => {
+            if let StartOutcome::NotStarted(reason) = app.repeat(maybe).await {
+                reasons!(reason, NoWaitRepeatStartReason::{RepeatRefusedFirstCallNotCommitted, RunLimitFull, AttemptLostClaim, InvalidCall, DeployError});
+            }
+        }
     }
     let keyed = app
         .start_keyed(Fulfill::call(order.clone()), once("s"))
@@ -92,9 +110,16 @@ pub async fn no_wait_new_runs(attempt: &Attempt, order: Order) -> Result<(), Att
     if let KeyedStartOutcome::NotStarted(reason) = keyed {
         reasons!(reason, NoWaitKeyedStartReason::{InvalidCall, RunLimitFull, AttemptLostClaim, DeployError, TransientError});
     }
-    let batch = app.start_batch(vec![Fulfill::call(order.clone())]).await;
-    if let BatchStartOutcome::NotStarted(reason) = batch {
-        reasons!(reason, NoWaitBatchStartReason::{BatchItemRefused, BatchItemRunLimitFull, AttemptLostClaim, InvalidCall, DeployError, TransientError});
+    match app.start_batch(vec![Fulfill::call(order.clone())]).await {
+        BatchStartOutcome::BatchStarted(started) => read(started.answers),
+        BatchStartOutcome::NotStarted(reason) => {
+            reasons!(reason, NoWaitBatchStartReason::{BatchItemRefused, BatchItemRunLimitFull, AttemptLostClaim, InvalidCall, DeployError, TransientError})
+        }
+        BatchStartOutcome::MaybeBatchStarted(maybe) => {
+            if let BatchStartOutcome::NotStarted(reason) = app.repeat(maybe).await {
+                reasons!(reason, NoWaitRepeatBatchStartReason::{RepeatRefusedFirstCallNotCommitted, BatchItemRefused, BatchItemRunLimitFull, AttemptLostClaim, InvalidCall, DeployError});
+            }
+        }
     }
     let items = vec![(Fulfill::call(order), once("b"))];
     if let BatchStartOutcome::NotStarted(reason) = app.start_batch_keyed(items).await {
@@ -112,8 +137,16 @@ pub async fn no_wait_other_calls(
     quarantine: QuarantineId,
 ) {
     let app = attempt.app();
-    if let SignalOutcome::NotSignaled(reason) = app.signal(&run, NUDGE.with(nudge())).await {
-        reasons!(reason, NoWaitSignalReason::{RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, RunAlreadyEnded, SignalRefusedWorkflowRunEnding, SignalBufferFull, SignalDedupKeyConflict, AttemptLostClaim, InvalidCall, DeployError, TransientError});
+    match app.signal(&run, NUDGE.with(nudge())).await {
+        SignalOutcome::Signaled(signaled) => read(signaled.run),
+        SignalOutcome::NotSignaled(reason) => {
+            reasons!(reason, NoWaitSignalReason::{RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, RunAlreadyEnded, SignalRefusedWorkflowRunEnding, SignalBufferFull, SignalDedupKeyConflict, AttemptLostClaim, InvalidCall, DeployError, TransientError})
+        }
+        SignalOutcome::MaybeSignaled(maybe) => {
+            if let SignalOutcome::NotSignaled(reason) = app.repeat(maybe).await {
+                reasons!(reason, NoWaitRepeatSignalReason::{RepeatRefusedFirstCallNotCommitted, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, RunAlreadyEnded, SignalRefusedWorkflowRunEnding, SignalBufferFull, SignalDedupKeyConflict, AttemptLostClaim, InvalidCall, DeployError});
+            }
+        }
     }
     let signal = NUDGE.with(nudge()).dedup_key("n-1");
     let answer = app
@@ -128,6 +161,9 @@ pub async fn no_wait_other_calls(
     if let CommandOutcome::NotApplied(reason) = cancel {
         reasons!(reason, NoWaitTaskCancelReason::{CancelRefusedTaskRunning, TaskRunIsStepOfWorkflowRun, CommandOnOwnRun, AttemptLostClaim, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError});
     }
+    let _cancelled = app
+        .cancel(&run, RunningSteps::LetRunningStepsFinish, "stop")
+        .await;
     if let CommandOutcome::NotApplied(reason) = app.pause(&run, "pause").await {
         reasons!(reason, NoWaitWorkflowCommandReason::{CommandNotAllowedInState, CommandOnOwnRun, AttemptLostClaim, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError});
     }
@@ -280,6 +316,9 @@ pub async fn recorded_writes(
             reasons!(reason, RecordedTaskCancelReason::{CancelRefusedTaskRunning, TaskRunIsStepOfWorkflowRun, CommandOnOwnRun, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall})
         }
     }
+    let _cancelled = ctx
+        .cancel(&run, RunningSteps::LetRunningStepsFinish, "stop")
+        .await?;
     if let Err(reason) = ctx.pause(&run, "pause").await {
         reasons!(reason, RecordedWorkflowCommandReason::{CommandNotAllowedInState, CommandOnOwnRun, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall});
     }
@@ -539,6 +578,18 @@ pub fn node_inputs(value: NodeValue<Receipt>, outcome: NodeOutcomeValue<Receipt,
         NodeOutcome::Failed(error) => read(error.code()),
         NodeOutcome::NotCompleted(end) => {
             reasons!(end.reason, NodeEndReason::{BuiltInFailure, FailedOutcomeReturned, Cancelled, DeadlinePassed, NodeSkipped})
+        }
+        NodeOutcome::NodeNotEnded(open) => read(open.node),
+    }
+}
+
+/// The outcome of a node that ran a child graph.
+pub fn graph_node_input(outcome: NodeOutcomeValue<Receipt, NoError, GraphNodeEndReason>) {
+    match outcome.into_inner() {
+        NodeOutcome::Completed(receipt) => read(receipt.id),
+        NodeOutcome::Failed(never) => match never {},
+        NodeOutcome::NotCompleted(end) => {
+            reasons!(end.reason, GraphNodeEndReason::{BuiltInFailure, FailedOutcomeReturned, Cancelled, DeadlinePassed, NodeSkipped, EndJoinNotMet})
         }
         NodeOutcome::NodeNotEnded(open) => read(open.node),
     }
