@@ -10,8 +10,10 @@
 //!    bytes to `bytes_through` (`bigint`, `i64`). The database gives the number,
 //!    so a write that failed leaves no gap, and the writes of a later claim of
 //!    the attempt follow the ones of the claim before it.
-//! 3. Enforces only the 64 KiB (`OUTPUT_CHUNK_BYTES_MAXIMUM = 65,536`) per-chunk
-//!    stored byte ceiling with no per-attempt chunk count or total byte cap.
+//! 3. Holds the 64 KiB (`OUTPUT_CHUNK_BYTES_MAXIMUM = 65,536`) ceiling of a chunk and
+//!    the output limit of the task ([`OutputLimit`]). The chunk that would pass the limit,
+//!    or take the last chunk number, is not stored: the same statement writes the end
+//!    marker (kind 2) in its place, and nothing follows it.
 //!
 //! Readers query the exact partition leaf (`horsies_task_run_output_c<class>_<YYYYMMDD>`)
 //! naming both primary-key columns `(task_run_id, retention_class_id)` inside a
@@ -36,6 +38,7 @@ use crate::core::defaults::{
     OUTPUT_CHUNK_BYTES_MAXIMUM, OUTPUT_READ_BYTES_MAXIMUM, OUTPUT_READ_CHUNKS_MAXIMUM,
 };
 use crate::core::lifecycle::{AttemptFence, MAX_TASK_ATTEMPTS};
+use crate::core::task::{OutputLimit, OUTPUT_CHUNK_ROW_BYTES};
 use crate::core::value_codec::{
     decode_stored_bytes, encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
     ValueCodecError, ValueErased,
@@ -53,7 +56,7 @@ static OUTPUT_CHECKOUT_TAG: TypedStatement =
 pub enum OutputChunkKind {
     /// Kind 1: a data chunk carrying 1..=65,537 stored bytes (65,536 chunk bytes and the codec header).
     Chunk,
-    /// Kind 2: an explicit end-of-output marker (`data IS NULL`).
+    /// Kind 2: the end marker (`data IS NULL`): the output of the attempt was cut here.
     EndMarker,
 }
 
@@ -85,28 +88,25 @@ pub struct AppendOutputChunkRequest {
     /// tree ([`crate::core::value_codec::value_tree_root`]). The attempt
     /// carries it, so the append reads no statement for it.
     pub codec_root: CodecRoot,
+    /// The output limit of the task of the attempt.
+    pub limit: OutputLimit,
 }
 
-/// Request to append an explicit end-of-output marker (`kind = 2`) for a running attempt.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AppendOutputEndRequest {
-    pub fence: AttemptFence,
-    pub retention_class_id: i16,
-}
-
-/// Outcome of appending an output chunk or end marker.
+/// Outcome of appending an output chunk.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppendOutputOutcome {
-    /// New chunk or end marker committed synchronously.
+    /// The chunk is stored and committed.
     Appended {
         seq: i32,
         written_at: DateTime<Utc>,
         bytes_through: i64,
-        kind: OutputChunkKind,
     },
+    /// The chunk would pass the output limit of the task, or take the last chunk number. It is not
+    /// stored; the end marker is, with the number `seq`, and it is committed.
+    CutHere { seq: i32 },
     /// Attempt fence did not match an active (`state IN (3, 5)`) queue entry.
     AttemptNotRunning,
-    /// The last row of the attempt is the end marker: the output of the attempt ended, and nothing more is kept.
+    /// The output of the attempt was cut before: its last row is the end marker. Nothing was written.
     OutputEnded,
     /// Target `horsies_task_run_output` leaf table does not exist (`42P01`).
     MissingLeaf { leaf_name: String },
@@ -215,8 +215,7 @@ impl From<ContractBreach> for OutputChunkError {
 /// Appends one live output chunk synchronously under the running attempt's fence.
 ///
 /// Enforces the per-chunk stored byte cap (`OUTPUT_CHUNK_BYTES_MAXIMUM` chunk bytes and the codec header)
-/// with no per-attempt chunk count or total byte ceiling (`bytes_through` is
-/// stored as `bigint` / `i64`).
+/// and the output limit of the request. The append writes the chunk or the end marker, never both.
 pub async fn append_output_chunk(
     pool: &CorePool,
     log: StatementLog,
@@ -255,35 +254,18 @@ pub async fn append_output_chunk(
     let row = NewOutputRow {
         fence: request.fence,
         retention_class_id: request.retention_class_id,
-        kind: OutputChunkKind::Chunk,
-        stored_data: Some(stored.as_slice()),
+        stored_data: stored.as_slice(),
+        limit: request.limit,
     };
     append_output_row(pool, log, &row).await
 }
 
-/// Appends an explicit end-of-output marker (`kind = 2`) synchronously under the
-/// running attempt's fence.
-pub async fn append_output_end_marker(
-    pool: &CorePool,
-    log: StatementLog,
-    request: &AppendOutputEndRequest,
-) -> Result<AppendOutputOutcome, OutputChunkError> {
-    let row = NewOutputRow {
-        fence: request.fence,
-        retention_class_id: request.retention_class_id,
-        kind: OutputChunkKind::EndMarker,
-        stored_data: None,
-    };
-    append_output_row(pool, log, &row).await
-}
-
-/// One row to append to the output of a running attempt.
+/// One chunk to append to the output of a running attempt.
 struct NewOutputRow<'a> {
     fence: AttemptFence,
     retention_class_id: i16,
-    kind: OutputChunkKind,
-    /// The stored bytes of a chunk; the end marker has none.
-    stored_data: Option<&'a [u8]>,
+    stored_data: &'a [u8],
+    limit: OutputLimit,
 }
 
 /// What one try of an append found.
@@ -297,8 +279,13 @@ enum AppendTry {
 
 const APPEND_STATEMENT: &str = "output_chunks_append_leaf";
 
+/// The greatest number of a chunk. The end marker takes the number after the last chunk, so it
+/// always has one in the `integer` column.
+const LAST_CHUNK_NUMBER: i32 = i32::MAX - 1;
+
 /// The append to the leaf `leaf_name`: locks the entry of the attempt and
-/// inserts the row with the number after the last row.
+/// inserts the row with the number after the last row. The row is the chunk when it stays within
+/// the limit `$7`, else the end marker.
 fn append_sql(leaf_name: &str) -> String {
     format!(
         "WITH fence AS ( \
@@ -321,6 +308,15 @@ fn append_sql(leaf_name: &str) -> String {
              ORDER BY seq DESC \
              LIMIT 1 \
          ), \
+         place AS ( \
+             SELECT before.seq + 1 AS seq, before.bytes_through, \
+                 before.seq < {LAST_CHUNK_NUMBER} \
+                     AND before.bytes_through + octet_length($6) \
+                         + (before.seq + 1) * {OUTPUT_CHUNK_ROW_BYTES} <= $7 AS fits \
+             FROM (SELECT coalesce((SELECT seq FROM last), 0)::bigint AS seq, \
+                          coalesce((SELECT bytes_through FROM last), 0::bigint) AS bytes_through \
+                  ) AS before \
+         ), \
          ins AS ( \
              INSERT INTO horsies.{leaf_name} ( \
                  task_run_id, written_at, bytes_through, seq, attempt, \
@@ -329,29 +325,29 @@ fn append_sql(leaf_name: &str) -> String {
              SELECT \
                  $1, \
                  horsies.horsies_now(), \
-                 coalesce((SELECT bytes_through FROM last), 0::bigint) \
-                     + coalesce(octet_length($6)::bigint, 0::bigint), \
-                 coalesce((SELECT seq FROM last), 0) + 1, \
+                 place.bytes_through + CASE WHEN place.fits THEN octet_length($6) ELSE 0 END, \
+                 place.seq::integer, \
                  $4, \
                  $5, \
-                 $7, \
-                 $6 \
-             FROM fence \
+                 CASE WHEN place.fits THEN 1::smallint ELSE 2::smallint END, \
+                 CASE WHEN place.fits THEN $6 END \
+             FROM fence CROSS JOIN place \
              WHERE NOT EXISTS (SELECT 1 FROM last WHERE kind = 2) \
              ON CONFLICT (task_run_id, attempt, seq, retention_class_id) DO NOTHING \
-             RETURNING seq, written_at, bytes_through \
+             RETURNING seq, written_at, bytes_through, kind \
          ) \
          SELECT \
              EXISTS (SELECT 1 FROM fence) AS fence_held, \
              EXISTS (SELECT 1 FROM last WHERE kind = 2) AS output_ended, \
              (SELECT seq FROM ins) AS seq, \
              (SELECT written_at FROM ins) AS written_at, \
-             (SELECT bytes_through FROM ins) AS bytes_through"
+             (SELECT bytes_through FROM ins) AS bytes_through, \
+             (SELECT kind FROM ins) AS kind"
     )
 }
 
-/// What the row of [`append_sql`] says of an append of `kind`. Pure.
-fn append_try_of(row: &Row, kind: OutputChunkKind) -> Result<AppendTry, BrokerError> {
+/// What the row of [`append_sql`] says of an append. Pure.
+fn append_try_of(row: &Row) -> Result<AppendTry, BrokerError> {
     let fence_held: bool = decode_col(row, APPEND_STATEMENT, "fence_held")?;
     if !fence_held {
         return Ok(AppendTry::Decided(AppendOutputOutcome::AttemptNotRunning));
@@ -363,17 +359,22 @@ fn append_try_of(row: &Row, kind: OutputChunkKind) -> Result<AppendTry, BrokerEr
     let seq: Option<i32> = decode_col(row, APPEND_STATEMENT, "seq")?;
     let written_at: Option<DateTime<Utc>> = decode_col(row, APPEND_STATEMENT, "written_at")?;
     let bytes_through: Option<i64> = decode_col(row, APPEND_STATEMENT, "bytes_through")?;
-    match (seq, written_at, bytes_through) {
-        (Some(seq), Some(written_at), Some(bytes_through)) => {
-            Ok(AppendTry::Decided(AppendOutputOutcome::Appended {
+    let kind: Option<i16> = decode_col(row, APPEND_STATEMENT, "kind")?;
+    let (Some(seq), Some(written_at), Some(bytes_through), Some(kind)) =
+        (seq, written_at, bytes_through, kind)
+    else {
+        return Ok(AppendTry::NumberTaken);
+    };
+    Ok(AppendTry::Decided(
+        match kind == OutputChunkKind::EndMarker.to_db_code() {
+            true => AppendOutputOutcome::CutHere { seq },
+            false => AppendOutputOutcome::Appended {
                 seq,
                 written_at,
                 bytes_through,
-                kind,
-            }))
-        }
-        _ => Ok(AppendTry::NumberTaken),
-    }
+            },
+        },
+    ))
 }
 
 /// Appends `row` after the last row of its attempt and commits it. A failure
@@ -417,7 +418,7 @@ async fn append_output_row(
         }
     };
     match &outcome {
-        AppendOutputOutcome::Appended { .. } => {
+        AppendOutputOutcome::Appended { .. } | AppendOutputOutcome::CutHere { .. } => {
             tx.commit(deadline).await.map_err(BrokerError::from)?;
         }
         AppendOutputOutcome::AttemptNotRunning
@@ -447,7 +448,7 @@ async fn append_once_in(
             ParameterType::Int2,
             ParameterType::Int2,
             ParameterType::Bytea,
-            ParameterType::Int2,
+            ParameterType::Int8,
         ],
         &[
             &row.fence.task_run_id,
@@ -456,7 +457,7 @@ async fn append_once_in(
             &row.fence.attempt,
             &row.retention_class_id,
             &row.stored_data,
-            &row.kind.to_db_code(),
+            &row.limit.stored_bytes(),
         ],
         deadline,
     )
@@ -466,7 +467,7 @@ async fn append_once_in(
         .ok_or(BrokerError::RowDecode(RowDecodeError::NoRow {
             statement: APPEND_STATEMENT,
         }))?;
-    append_try_of(answer, row.kind)
+    append_try_of(answer)
 }
 
 /// Reads ordered live output chunks for `(task_run_id, retention_class_id, attempt)`

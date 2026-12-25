@@ -8,6 +8,7 @@ pub mod fn_trait;
 pub mod info;
 pub mod lineage;
 pub mod options;
+pub mod output_limit;
 pub mod result;
 pub(crate) mod result_blocks;
 pub mod seat_relay;
@@ -41,6 +42,10 @@ pub use options::{
     RetryPolicyError, TaskOptions, DEFAULT_CANCEL_GRACE_MICROS, DEFAULT_FIXED_JITTER_PERCENT,
     MAX_JITTER_PERCENT, MAX_MAX_ATTEMPTS, MAX_RETRY_DURATION_MICROS, MIN_MAX_ATTEMPTS,
     MIN_RETRY_INTERVAL_MICROS,
+};
+pub(crate) use output_limit::NO_OUTPUT_LIMIT_TEXT;
+pub use output_limit::{
+    OutputLimit, DEFAULT_OUTPUT_LIMIT_BYTES, OUTPUT_CHUNK_ROW_BYTES, OUTPUT_LIMIT_MAXIMUM_BYTES,
 };
 pub use result::TaskResult;
 pub use result_blocks::{

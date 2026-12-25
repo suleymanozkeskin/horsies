@@ -19,6 +19,7 @@
 //!
 //! Does no I/O and logs nothing.
 
+use std::num::NonZeroU64;
 use std::time::Duration;
 
 use rand::RngExt;
@@ -27,6 +28,7 @@ mod stored_policy;
 
 use crate::core::codec::python_loads::{check_python_loads, PythonType};
 use crate::core::task::execution::MILLISECOND_OPTION_KEYS;
+use crate::core::task::{OutputLimit, NO_OUTPUT_LIMIT_TEXT, OUTPUT_LIMIT_MAXIMUM_BYTES};
 use stored_policy::{python_value, JsonInt, PolicyRead, PythonValue, RawMembers};
 
 /// The smallest stored `timeout_micros`: one second.
@@ -71,8 +73,10 @@ pub enum StoredOptions {
         timeout: StoredTimeout,
         cancel_grace: StoredCancelGrace,
         retry: StoredRetry,
+        output_limit: OutputLimit,
     },
-    /// The text does not parse, or is not a JSON object. The retry policy is
+    /// The text does not parse, is not a JSON object, or holds an output limit that no
+    /// declaration can have. The retry policy is
     /// in the options, so such a task cannot retry.
     Unreadable { reason: String },
 }
@@ -227,15 +231,21 @@ pub fn read_stored_options(task_options: Option<&str>) -> StoredOptions {
             timeout: StoredTimeout::NoTimeout,
             cancel_grace: StoredCancelGrace::NotStored,
             retry: StoredRetry::NoPolicy,
+            output_limit: OutputLimit::OF_NO_DECLARATION,
         };
     };
-    match options_members(text) {
+    let options = match options_members(text) {
+        Err(reason) => return StoredOptions::Unreadable { reason },
+        Ok(options) => options,
+    };
+    match read_output_limit(options.get("output_limit")) {
         Err(reason) => StoredOptions::Unreadable { reason },
-        Ok(options) => StoredOptions::Readable {
+        Ok(output_limit) => StoredOptions::Readable {
             timeout: read_timeout(options.get("timeout_micros")),
             cancel_grace: read_cancel_grace(options.get("cancel_grace_micros")),
             // The text reads as a JSON object: the precondition of the read.
             retry: stored_retry(stored_policy::read_retry_policy(text)),
+            output_limit,
         },
     }
 }
@@ -353,6 +363,35 @@ fn read_cancel_grace(raw: Option<&str>) -> StoredCancelGrace {
         }
         StoredInt::Int(JsonInt::AboveU64) => StoredCancelGrace::Invalid(GraceRefusal::AboveMaximum),
     }
+}
+
+/// The stored `output_limit`: none is the limit of a task that declares none, a number is a limit
+/// in bytes, and [`NO_OUTPUT_LIMIT_TEXT`] is a declared "no limit". Pure.
+///
+/// Errors: the reason, for a value that no declaration stores.
+fn read_output_limit(raw: Option<&str>) -> Result<OutputLimit, String> {
+    let Some(raw) = raw else {
+        return Ok(OutputLimit::OF_NO_DECLARATION);
+    };
+    let bytes = match python_value(raw) {
+        PythonValue::None => return Ok(OutputLimit::OF_NO_DECLARATION),
+        PythonValue::Str(text) if text == NO_OUTPUT_LIMIT_TEXT => return Ok(OutputLimit::NoLimit),
+        PythonValue::Int(JsonInt::Natural(bytes)) if bytes <= OUTPUT_LIMIT_MAXIMUM_BYTES => {
+            NonZeroU64::new(bytes)
+        }
+        PythonValue::Str(_)
+        | PythonValue::Int(_)
+        | PythonValue::Bool(_)
+        | PythonValue::Float
+        | PythonValue::List(_)
+        | PythonValue::Dict => None,
+    };
+    bytes.map(OutputLimit::Bytes).ok_or_else(|| {
+        format!(
+            "stored output_limit is neither {NO_OUTPUT_LIMIT_TEXT} nor a number of bytes from 1 to \
+             {OUTPUT_LIMIT_MAXIMUM_BYTES}"
+        )
+    })
 }
 
 /// The text of a cancel grace refusal, as Python words it.
@@ -490,6 +529,15 @@ impl StoredOptions {
         match self {
             Self::Readable { cancel_grace, .. } => *cancel_grace,
             Self::Unreadable { .. } => StoredCancelGrace::NotStored,
+        }
+    }
+
+    /// The output limit the options hold. The route refuses unreadable options, so their run
+    /// writes no output.
+    pub fn output_limit(&self) -> OutputLimit {
+        match self {
+            Self::Readable { output_limit, .. } => *output_limit,
+            Self::Unreadable { .. } => OutputLimit::OF_NO_DECLARATION,
         }
     }
 

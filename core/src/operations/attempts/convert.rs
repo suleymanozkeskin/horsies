@@ -14,7 +14,7 @@
     clippy::unused_result_ok
 )]
 
-use crate::broker::output_chunks::{AppendOutputOutcome, OutputChunkError, OutputChunkKind};
+use crate::broker::output_chunks::{AppendOutputOutcome, OutputChunkError};
 use crate::broker::published_values::{PublishTaskValueOutcome, PublishedValueError};
 use crate::catalog::{DeployCode, InvalidCallCode};
 use crate::core::value_codec::{ValueCodecError, STORED_VALUE_MAXIMUM};
@@ -158,18 +158,11 @@ impl RefusalOf for PublishedValueError {
 /// The answer of a chunk append: the chunk is kept, or the refusal why not.
 pub(super) fn output_answer(outcome: AppendOutputOutcome, call: CallName) -> Result<(), Failure> {
     match outcome {
-        AppendOutputOutcome::Appended {
-            kind: OutputChunkKind::Chunk,
-            ..
-        } => Ok(()),
-        AppendOutputOutcome::OutputEnded => Err(refused(
+        AppendOutputOutcome::Appended { .. } => Ok(()),
+        AppendOutputOutcome::CutHere { .. } | AppendOutputOutcome::OutputEnded => Err(refused(
             RefusalKind::OutputAfterLimit,
-            "the output of the attempt ended; nothing more is kept",
+            "the output of the attempt reached the output limit of its task; the chunk is not kept",
         )),
-        AppendOutputOutcome::Appended {
-            kind: OutputChunkKind::EndMarker,
-            ..
-        } => Err(contract_defect(call, ContractDefect::OutputAppendContract)),
         AppendOutputOutcome::AttemptNotRunning => Err(lost_claim(
             "no attempt of this claim runs: a newer attempt holds the task run, or it ended",
         )),

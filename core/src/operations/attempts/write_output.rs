@@ -76,8 +76,8 @@ impl AttemptOwnOperation for WriteOutput {
 
 /// Appends the chunk under the fence of the attempt of `mode`.
 ///
-/// Writes one row to the output table of the run and commits it. It never
-/// writes the end marker. A failure before the commit leaves no row; a lost
+/// Writes one row to the output table of the run and commits it: the chunk, or the
+/// end marker when the chunk would pass the output limit of the task. A failure before the commit leaves no row; a lost
 /// reply may hide a committed row.
 async fn write_chunk(
     operation: WriteOutput,
@@ -96,6 +96,7 @@ async fn write_chunk(
         retention_class_id: operation.run.retention_class.get(),
         data: operation.chunk.into_bytes(),
         codec_root: attempt.tree_root,
+        limit: attempt.output_limit,
     };
     let outcome = write_attempt_output_chunk(
         pools.main(),

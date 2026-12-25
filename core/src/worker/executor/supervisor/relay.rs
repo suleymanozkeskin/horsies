@@ -193,7 +193,7 @@ impl Drop for Admission {
     }
 }
 
-/// The fence and the tree root of the attempt of a run frame. Pure.
+/// The attempt of a run frame, with the output limit of its task. Pure.
 ///
 /// Errors: [`AttemptFenceError`] when the claim generation, the worker id or
 /// the attempt number is outside the fence's range: the frame is built from a
@@ -204,12 +204,17 @@ pub fn attempt_of_frame(
     worker_id: i32,
     attempt: AttemptNumber,
     tree_root: crate::core::value_codec::CodecRoot,
+    output_limit: crate::core::task::OutputLimit,
 ) -> Result<QueuedAttempt, AttemptFenceError> {
     let number = i16::try_from(attempt.get()).map_err(|_over| {
         AttemptFenceError::AttemptOutOfRange(i16::try_from(attempt.get()).unwrap_or(i16::MAX))
     })?;
     let fence = AttemptFence::new(task_id, claim_generation, worker_id, number)?;
-    Ok(QueuedAttempt { fence, tree_root })
+    Ok(QueuedAttempt {
+        fence,
+        tree_root,
+        output_limit,
+    })
 }
 
 /// The facts of a run frame that fence its calls, and the step that the log
@@ -221,6 +226,7 @@ pub struct RunFenceFacts {
     pub worker_id: i32,
     pub attempt: AttemptNumber,
     pub tree_root: crate::core::value_codec::CodecRoot,
+    pub output_limit: crate::core::task::OutputLimit,
     pub step: LoggedStep,
 }
 
@@ -240,6 +246,7 @@ pub fn admit_run(
         facts.worker_id,
         facts.attempt,
         facts.tree_root,
+        facts.output_limit,
     );
     match attempt {
         Ok(attempt) => {
