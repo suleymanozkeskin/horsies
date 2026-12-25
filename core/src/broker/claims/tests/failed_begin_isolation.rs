@@ -28,12 +28,13 @@ async fn a_run_that_begins_to_wait_during_the_end_gets_its_notice_at_every_level
         begin_to_wait(&waiter, &entry_lock, task, 1, 1).await;
         let pool = pool_at_server_level(&client, fx.pool.url(), level).await;
 
+        let cause = FailedBeginCause::RecordUnreadable("the record does not read".to_owned());
         let count = count_failed_begin(
             &pool,
             StatementLog::Off,
             &claimed[0],
             fx.ids.worker_id,
-            &FailedBeginCause::RecordUnreadable("the record does not read".to_owned()),
+            &cause,
             Duration::from_secs(1),
             NoticeDrain::LeaveInOutbox,
         );
