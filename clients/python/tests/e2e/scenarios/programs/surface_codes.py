@@ -513,10 +513,10 @@ def program() -> Program:
             case horsies.NotSent() as refused:
                 raise AssertionError(f'cancel_task_by_run {value.label}: send refused: {refused}')
             case horsies.Sent(run=target):
-                match await ctx.wait_first(Go.arrival(match_key=value.label), until=timedelta(seconds=30)):
+                match await ctx.wait(Go.arrival(match_key=value.label), until=timedelta(seconds=30)):
                     case horsies.TimeReached():
                         raise AssertionError(f'cancel_task_by_run {value.label}: signal did not arrive')
-                    case horsies.First():
+                    case horsies.SignalReceived():
                         pass
                 cancelled = await ctx.cancel(
                     target, scope=horsies.CancelScope.STOP_IF_RUNNING, reason='stop by run'

@@ -468,12 +468,10 @@ macro_rules! async_program {
                                 describe(&ctx.run_step(ReturnsRefusal::step_call(input)).await)
                             }
                             "exhausts" => describe(&ctx.run_step(Exhausts::step_call(input)).await),
-                            "blocked_by_deadline" => {
-                                describe(
-                                    &ctx.run_step(Blocked::step_call(input).start_by(
-                                        StartBy::EveryAttempt(BLOCKED_DEADLINE),
-                                    ))
-                                    .await,
+                            "blocked_by_deadline" => describe(
+                                &ctx.run_step(
+                                    Blocked::step_call(input)
+                                        .start_by(StartBy::EveryAttempt(BLOCKED_DEADLINE)),
                                 )
                                 .await,
                             ),
@@ -822,12 +820,9 @@ pub mod shared_thread {
                     "drops_refusal" => describe(&ctx.run_step(DropsRefusal::step_call(input))),
                     "returns_refusal" => describe(&ctx.run_step(ReturnsRefusal::step_call(input))),
                     "exhausts" => describe(&ctx.run_step(Exhausts::step_call(input))),
-                    "blocked_by_deadline" => describe(
-                        &ctx.run_step(
-                            Blocked::step_call(input)
-                                .start_by(StartBy::EveryAttempt(BLOCKED_DEADLINE)),
-                        ),
-                    ),
+                    "blocked_by_deadline" => describe(&ctx.run_step(
+                        Blocked::step_call(input).start_by(StartBy::EveryAttempt(BLOCKED_DEADLINE)),
+                    )),
                     unknown => panic!("no such step {unknown}"),
                 };
                 ends.push(text);

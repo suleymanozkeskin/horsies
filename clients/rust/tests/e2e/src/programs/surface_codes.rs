@@ -17,12 +17,11 @@ use horsies::{
     AllOf, AppDatabase, Attempt, AttemptStop, BoundedWaitAnswer, BuiltInCode, CancelScope,
     ChangeOf, Client, Cluster, CommandApplied, Config, Database, DatabaseStepSpec,
     DatabaseStepStop, DatabaseStepTask, Definitions, DurableFunction, DurableFunctionSpec, EndHook,
-    Execution, FirstOf1, Graph, GraphBuilder, GraphEnd, GraphSpec, InvalidConfig, MatchKeyRequired,
-    NoError, PublishedValue, Queue, Reason, RelayWake, Retention, Retry, RunEndAnswer,
-    RunEndHookInput, RunLimit, RunStop, SharedAsyncProcesses, SharedProcessSpec,
-    SharedThreadProcesses, Signal, StartBy, StepEndHookInput, StepEndReason, StepError, StopCause,
-    StopRequestAnswer, Task, TaskRunEndReason, TaskSpec, WhenFull, Worker, WorkflowContext,
-    WorkflowPolicy,
+    Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, InvalidConfig, MatchKeyRequired, NoError,
+    PublishedValue, Queue, Reason, RelayWake, Retention, Retry, RunEndAnswer, RunEndHookInput,
+    RunLimit, RunStop, SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses, Signal,
+    StartBy, StepEndHookInput, StepEndReason, StepError, StopCause, StopRequestAnswer, Task,
+    TaskRunEndReason, TaskSpec, WhenFull, Worker, WorkflowContext, WorkflowPolicy,
 };
 use serde::{Deserialize, Serialize};
 
@@ -844,14 +843,11 @@ impl DurableFunction for CancelTaskByRunFlow {
             ),
         };
         match ctx
-            .wait_first(
-                (GO.arrival_matching(&value.label),),
-                Duration::from_secs(30),
-            )
+            .wait(GO.arrival_matching(&value.label), Duration::from_secs(30))
             .await
         {
-            FirstOf1::First(_signal) => {}
-            FirstOf1::TimeReached(_) => {
+            BoundedWaitAnswer::Member(_signal) => {}
+            BoundedWaitAnswer::TimeReached(_) => {
                 panic!("cancel_task_by_run {}: signal did not arrive", value.label)
             }
         }

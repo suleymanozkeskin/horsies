@@ -787,7 +787,7 @@ test("surface_02_durable_wait_and_returned_outcomes", async () => {
     await harness.openApp(prog.definitions, url, async (app) => {
       await harness.liveWorkerId(app, worker.pid);
 
-      // First to Eighth: each member of an eight-member waitFirst comes first once.
+      // Each member of an eight-member waitFirst comes first once.
       for (const [index, name] of POSITION_NAMES.entries()) {
         const position = index + 1;
         const label = `rank-${String(position)}`;

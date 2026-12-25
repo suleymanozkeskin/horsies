@@ -101,8 +101,8 @@ def program() -> Program:
         signals=(GoSignal,),
     )
     async def cart_session(ctx: horsies.AsyncWorkflowContext, value: CartRef) -> horsies.WorkflowResult[str, Any]:
-        match await ctx.wait_first(GoSignal.arrival(match_key=value.cart_id), until=SESSION_WINDOW):
-            case horsies.First(horsies.SignalReceived(payload=GoSignal(note=note))):
+        match await ctx.wait(GoSignal.arrival(match_key=value.cart_id), until=SESSION_WINDOW):
+            case horsies.SignalReceived(payload=GoSignal(note=note)):
                 return horsies.Ok(note)
             case horsies.TimeReached():
                 raise RuntimeError(f'{value.cart_id}: no GoSignal within the bound')

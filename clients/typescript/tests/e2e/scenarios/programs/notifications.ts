@@ -561,7 +561,7 @@ export function program(mode: Mode): Program {
 
     await ctx.startStep(packTask, value, { endHooks: [EndHook.task(notifyPack)] });
 
-    const released = await ctx.waitFirst([Release.arrival({ matchKey: value.orderId })], {
+    const released = await ctx.wait(Release.arrival({ matchKey: value.orderId }), {
       until: RELEASE_WINDOW,
     });
 
@@ -569,7 +569,7 @@ export function program(mode: Mode): Program {
       throw new Error(`${value.orderId}: no Release within the bound`);
     }
 
-    if (released.kind !== "FIRST") {
+    if (released.kind !== "SIGNAL_RECEIVED") {
       throw new Error(`${value.orderId}: unexpected Release wait ${JSON.stringify(released)}`);
     }
 

@@ -30,6 +30,7 @@ use std::sync::LazyLock;
 
 use crate::broker::outbox::DeferredVerb;
 use crate::catalog::{CodeEnum, DeployCode, InvalidCallCode, TransientCode};
+use crate::feed::refusal_codes::{DEPLOY_CODES, INVALID_CALL_CODES};
 use crate::operations::list::OPERATION_SCHEMAS;
 use crate::operations::sends::keyed::call_answer::held_refusals;
 use crate::operations::wire::schema::WireEntry;
@@ -613,6 +614,27 @@ fn every_code_of_the_model_is_in_the_catalog_of_its_class_and_every_member_has_a
             "the members of {class:?} that no call lists"
         );
     }
+}
+
+/// The closed list of the refusals of an apply holds the codes that the model
+/// gives to `ApplyRefused`. `TEXT_NOT_UTF8` is none of the core: a client gives
+/// it before it sends the call.
+#[test]
+fn the_list_of_the_apply_refusals_is_the_one_of_the_model() {
+    let of_model = |key: &str| -> BTreeSet<&str> {
+        let listed = texts(&MODEL.apply_refused, key);
+        listed
+            .into_iter()
+            .filter(|code| *code != "TEXT_NOT_UTF8")
+            .collect()
+    };
+    let deploys: BTreeSet<&str> = DEPLOY_CODES.iter().map(|code| code.as_str()).collect();
+    let invalid: BTreeSet<&str> = INVALID_CALL_CODES
+        .iter()
+        .map(|code| code.as_str())
+        .collect();
+    assert_eq!(deploys, of_model(CodeClass::Deploy.model_key()));
+    assert_eq!(invalid, of_model(CodeClass::InvalidCall.model_key()));
 }
 
 #[test]

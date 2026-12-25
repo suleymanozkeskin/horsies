@@ -25,6 +25,7 @@ use super::health::{
     ENDING_RUN_DRAIN_LIMIT, END_WINDOW_OVERDUE_GRACE,
 };
 use super::health_facts::{feed_facts, FeedSequencerWatch};
+use super::refused_calls::{RefusedHeldCalls, REFUSED_CALLS_WINDOW};
 use super::worker_facts::WorkerFactsRead;
 use crate::broker::class_coverage::{StreamCoverage, StreamCoverageState};
 use crate::broker::core_rows::StatementLog;
@@ -324,6 +325,10 @@ fn the_report_holds_every_check_once_in_the_order_of_the_names() {
             workers: Vec::new(),
         },
         child_exits: Vec::new(),
+        refused_held_calls: RefusedHeldCalls {
+            window: REFUSED_CALLS_WINDOW,
+            by_code: Vec::new(),
+        },
         ending: ending(None, 0, EndingScan::Complete),
         routes: Vec::new(),
         inputs: passing_inputs(),

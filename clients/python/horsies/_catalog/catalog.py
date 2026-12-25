@@ -1515,6 +1515,27 @@ class CheckProblemCode(Enum):
     STOP_REQUEST_NOT_READ = 'STOP_REQUEST_NOT_READ'
     """A task leaves a stop request to its body (`LEAVE_TO_BODY`), and the check finds no `stop_request` call in the body: a finding, because such a body runs to its end after a cancel."""
 
+    WAIT_MEMBER_NAME_REPEATED = 'WAIT_MEMBER_NAME_REPEATED'
+    """The check problem `WAIT_MEMBER_NAME_REPEATED`."""
+
+    WAIT_MEMBER_NAME_NOT_LITERAL = 'WAIT_MEMBER_NAME_NOT_LITERAL'
+    """The check problem `WAIT_MEMBER_NAME_NOT_LITERAL`."""
+
+    WAIT_MEMBER_NAME_EMPTY = 'WAIT_MEMBER_NAME_EMPTY'
+    """The check problem `WAIT_MEMBER_NAME_EMPTY`."""
+
+    WAIT_MEMBER_NAME_NOT_IDENTIFIER = 'WAIT_MEMBER_NAME_NOT_IDENTIFIER'
+    """The check problem `WAIT_MEMBER_NAME_NOT_IDENTIFIER`."""
+
+    WAIT_MEMBER_COUNT_ABOVE_MAXIMUM = 'WAIT_MEMBER_COUNT_ABOVE_MAXIMUM'
+    """The check problem `WAIT_MEMBER_COUNT_ABOVE_MAXIMUM`."""
+
+    WAIT_MEMBER_LIST_NOT_LITERAL = 'WAIT_MEMBER_LIST_NOT_LITERAL'
+    """The check problem `WAIT_MEMBER_LIST_NOT_LITERAL`."""
+
+    HELD_CALLS_REFUSED = 'HELD_CALLS_REFUSED'
+    """The check problem `HELD_CALLS_REFUSED`."""
+
 
 class ClientFamily(Enum):
     """The client library that installed a database."""

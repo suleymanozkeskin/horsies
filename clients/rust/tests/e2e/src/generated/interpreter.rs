@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use horsies::blocking;
 use horsies::{
-    AllOf, AnyOf, ChildPending, EndHook, FirstOf1, FirstOf2, FirstOf3, FirstOf4, GraphBuilder,
-    Join, JoinNode, Pending, QuorumOf, RunStop, SignalReceived, SleepNode, StepEndHookInput,
-    StepError, StepNotCompleted, WorkflowContext,
+    AllOf, AnyOf, BoundedWaitAnswer, ChildPending, EndHook, GraphBuilder, Join, JoinNode, Pending,
+    QuorumOf, RunStop, SignalReceived, SleepNode, StepEndHookInput, StepError, StepNotCompleted,
+    WorkflowContext,
 };
 use serde_json::{Value, json};
 
@@ -103,85 +103,26 @@ pub struct WaitResult {
     pub answer: Option<MemberAnswer>,
 }
 
-fn time_reached() -> WaitResult {
+pub fn time_reached() -> WaitResult {
     WaitResult {
         winner: None,
         answer: None,
     }
 }
 
-pub fn first_of_1<A: Into<MemberAnswer>>(answer: FirstOf1<A>) -> WaitResult {
-    match answer {
-        FirstOf1::First(a) => WaitResult {
-            winner: Some(0),
-            answer: Some(a.into()),
-        },
-        FirstOf1::TimeReached(_) => time_reached(),
+/// The answer of the member at `position`.
+pub fn came(position: usize, answer: impl Into<MemberAnswer>) -> WaitResult {
+    WaitResult {
+        winner: Some(position),
+        answer: Some(answer.into()),
     }
 }
 
-pub fn first_of_2<A: Into<MemberAnswer>, B: Into<MemberAnswer>>(
-    answer: FirstOf2<A, B>,
-) -> WaitResult {
+/// The answer of a wait for one member.
+pub fn only_member<A: Into<MemberAnswer>>(answer: BoundedWaitAnswer<A>) -> WaitResult {
     match answer {
-        FirstOf2::First(a) => WaitResult {
-            winner: Some(0),
-            answer: Some(a.into()),
-        },
-        FirstOf2::Second(b) => WaitResult {
-            winner: Some(1),
-            answer: Some(b.into()),
-        },
-        FirstOf2::TimeReached(_) => time_reached(),
-    }
-}
-
-pub fn first_of_3<A: Into<MemberAnswer>, B: Into<MemberAnswer>, C: Into<MemberAnswer>>(
-    answer: FirstOf3<A, B, C>,
-) -> WaitResult {
-    match answer {
-        FirstOf3::First(a) => WaitResult {
-            winner: Some(0),
-            answer: Some(a.into()),
-        },
-        FirstOf3::Second(b) => WaitResult {
-            winner: Some(1),
-            answer: Some(b.into()),
-        },
-        FirstOf3::Third(c) => WaitResult {
-            winner: Some(2),
-            answer: Some(c.into()),
-        },
-        FirstOf3::TimeReached(_) => time_reached(),
-    }
-}
-
-pub fn first_of_4<
-    A: Into<MemberAnswer>,
-    B: Into<MemberAnswer>,
-    C: Into<MemberAnswer>,
-    D: Into<MemberAnswer>,
->(
-    answer: FirstOf4<A, B, C, D>,
-) -> WaitResult {
-    match answer {
-        FirstOf4::First(a) => WaitResult {
-            winner: Some(0),
-            answer: Some(a.into()),
-        },
-        FirstOf4::Second(b) => WaitResult {
-            winner: Some(1),
-            answer: Some(b.into()),
-        },
-        FirstOf4::Third(c) => WaitResult {
-            winner: Some(2),
-            answer: Some(c.into()),
-        },
-        FirstOf4::Fourth(d) => WaitResult {
-            winner: Some(3),
-            answer: Some(d.into()),
-        },
-        FirstOf4::TimeReached(_) => time_reached(),
+        BoundedWaitAnswer::Member(answer) => came(0, answer),
+        BoundedWaitAnswer::TimeReached(_) => time_reached(),
     }
 }
 

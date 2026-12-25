@@ -232,7 +232,7 @@ pub(crate) const EXPECTED_REFUSAL_CODES: [&str; 216] = [
 ];
 
 /// The members of the v9 `CheckProblemCode`, in the order of the stub.
-pub(crate) const EXPECTED_CHECK_PROBLEM_CODES: [&str; 169] = [
+pub(crate) const EXPECTED_CHECK_PROBLEM_CODES: [&str; 177] = [
     "NODE_ID_REPEATED",
     "NODE_ID_INVALID",
     "NODE_INPUT_TYPE_MISMATCH",
@@ -403,6 +403,13 @@ pub(crate) const EXPECTED_CHECK_PROBLEM_CODES: [&str; 169] = [
     "ENDED_NODE_REQUIRED_BY_END_JOIN",
     "WAIT_TARGET_NOT_NAMED",
     "STOP_REQUEST_NOT_READ",
+    "WAIT_MEMBER_NAME_REPEATED",
+    "WAIT_MEMBER_NAME_NOT_LITERAL",
+    "WAIT_MEMBER_NAME_EMPTY",
+    "WAIT_MEMBER_NAME_NOT_IDENTIFIER",
+    "WAIT_MEMBER_COUNT_ABOVE_MAXIMUM",
+    "WAIT_MEMBER_LIST_NOT_LITERAL",
+    "HELD_CALLS_REFUSED",
 ];
 
 /// The members of the v9 `CallName`, in the order of the stub.

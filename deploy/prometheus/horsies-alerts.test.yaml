@@ -394,6 +394,30 @@ tests:
               summary: "The scheduler refused a fire time of schedule nightly (cause RUN_LIMIT_FULL)."
               description: "The schedule moves on and never fires the refused slot again. The cause tells what to fix."
 
+  - name: HorsiesHeldCallRefused fires at the first refusal of an unexpected code and stays quiet for a normal race
+    interval: 1m
+    input_series:
+      - series: 'horsies_held_calls_refused_total{job="horsies-worker", instance="worker-1:9464", call="SEND", code="TASK_NOT_REGISTERED"}'
+        values: '0 0 1 1 1 1'
+      - series: 'horsies_held_calls_refused_total{job="horsies-worker", instance="worker-1:9464", call="SEND", code="RUN_LIMIT_FULL"}'
+        values: '0 5 9 12 15 20'
+      - series: 'horsies_held_calls_refused_total{job="horsies-worker", instance="worker-1:9464", call="START", code="TASK_NOT_REGISTERED"}'
+        values: '0x5'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: HorsiesHeldCallRefused
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: HorsiesHeldCallRefused
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              call: SEND
+              code: TASK_NOT_REGISTERED
+            exp_annotations:
+              summary: "A held SEND was refused at its apply (code TASK_NOT_REGISTERED)."
+              description: "The caller transaction committed, and this call never applies: its run is not made. The code tells what to fix, for example a definition that no worker has registered. HeldCallRefusedEvent of the feed names the call. A code of a normal race (a key conflict, a full run limit, a run that ended) gives no alert."
+
   - name: HorsiesReaperPassFailing fires for the step that failed and stays quiet for a step that did not
     interval: 1m
     input_series:

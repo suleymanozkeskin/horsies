@@ -138,6 +138,14 @@ pub struct WorkflowContext {
     run: u32,
 }
 
+/// The wait of a blocking durable body with the option [`Unfinished`](crate::Unfinished):
+/// `ctx.unfinished(Unfinished::Stop).wait(member, until)`.
+#[derive(Debug)]
+#[must_use = "the option belongs to the wait that comes after it"]
+pub struct UnfinishedWait<'c> {
+    _context: std::marker::PhantomData<&'c WorkflowContext>,
+}
+
 impl<'c, C: TransactionConnection> CallerTransaction<'c, C> {
     /// The driver connection of this open transaction.
     pub fn connection(&mut self) -> &mut C {
@@ -1282,7 +1290,8 @@ impl WorkflowContext {
     pub fn reply<P, R: Value>(&self, received: &SignalReceived<P, R>, value: R) {
         unimplemented!("API design crate")
     }
-    /// Waits for one member, or for `until` (a `Duration` from now, or an instant). It stops no work.
+    /// Waits for one member, or for `until` (a `Duration` from now, or an instant). A member that has not finished goes on:
+    /// `ctx.unfinished(Unfinished::Stop).wait(member, until)` stops it.
     pub fn wait<M: AnyWaitMember>(
         &self,
         member: M,
@@ -1290,22 +1299,17 @@ impl WorkflowContext {
     ) -> BoundedWaitAnswer<M::Answer> {
         unimplemented!("API design crate")
     }
-    /// Waits for the first member that comes, or for `until` (a `Duration` from now, or an instant). The other members go
-    /// on: `wait_first_and_stop_others` stops them.
-    pub fn wait_first<M: WaitFirstMembers>(
-        &self,
-        members: M,
-        until: impl TimeBound,
-    ) -> M::Answer {
+    /// The wait for one member with a choice of what happens to a member that has not finished.
+    pub fn unfinished(&self, unfinished: Unfinished) -> UnfinishedWait<'_> {
         unimplemented!("API design crate")
     }
-    /// As `wait_first`, and stops the open steps and child runs among the members that did not come first (every one
-    /// when `until` passed), as `stop_steps` does. The answer comes when they have ended, so the body never goes on
-    /// beside one.
-    pub fn wait_first_and_stop_others<M: WaitFirstMembers>(
+    /// The wait that `wait_first!` writes: `Answer` is `FirstOf2` to `FirstOf8`, by the position of the member.
+    #[doc(hidden)]
+    pub fn first_of_named_members<M: WaitFirstMembers>(
         &self,
         members: M,
         until: impl TimeBound,
+        unfinished: Unfinished,
     ) -> M::Answer {
         unimplemented!("API design crate")
     }
@@ -1319,7 +1323,7 @@ impl WorkflowContext {
         unimplemented!("API design crate")
     }
     /// As `wait_first_list`, and stops the open steps and child runs among the members that did not come first, as
-    /// `wait_first_and_stop_others` does. At most 1,000 members are steps or child runs.
+    /// `Unfinished::Stop` does. At most 1,000 members are steps or child runs.
     pub fn wait_first_list_and_stop_others<M: AnyWaitMember>(
         &self,
         members: Vec<M>,
@@ -1483,6 +1487,17 @@ impl WorkflowContext {
         version: u16,
         reason: &str,
     ) -> Result<VersionMoveRecorded, RecordedVersionMoveReason> {
+        unimplemented!("API design crate")
+    }
+}
+
+impl UnfinishedWait<'_> {
+    /// Waits for one member, or for `until` (a `Duration` from now, or an instant).
+    pub fn wait<M: AnyWaitMember>(
+        &self,
+        member: M,
+        until: impl TimeBound,
+    ) -> BoundedWaitAnswer<M::Answer> {
         unimplemented!("API design crate")
     }
 }

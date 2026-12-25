@@ -76,7 +76,7 @@ async def _stages(ctx: horsies.AsyncWorkflowContext, value: str) -> horsies.Work
     """Publishes two values and waits for a signal that no test sends."""
     await ctx.publish(FIRST, value)
     await ctx.publish(SECOND, value)
-    _taken = await ctx.wait_first(_Go.arrival(), until=timedelta(hours=12))
+    _taken = await ctx.wait(_Go.arrival(), until=timedelta(hours=12))
     return horsies.Ok(value)
 
 

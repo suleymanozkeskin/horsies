@@ -93,7 +93,7 @@ def _open_returns() -> int:
 def run() -> int:
     """Create the failures. Returns a process exit code."""
     heading('Acme Clothing: problem child')
-    say(f'database: {DATABASE.database_name}  (resolved from {DATABASE.source})')
+    say(f'database: {DATABASE.database_name}')
 
     match load_catalog_or_explain():
         case Err(_):

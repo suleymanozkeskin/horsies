@@ -760,4 +760,33 @@ pub enum CheckProblemCode {
         remedy = "Call `stop_request` of the attempt in the loop of the body and end when it gives a request, or use `KILL_AFTER_GRACE`."
     )]
     StopRequestNotRead,
+    /// The check problem `WAIT_MEMBER_NAME_REPEATED`.
+    #[code_catalog(remedy = "Give each member of the wait a name of its own.")]
+    WaitMemberNameRepeated,
+    /// The check problem `WAIT_MEMBER_NAME_NOT_LITERAL`.
+    #[code_catalog(remedy = "Write the name of the member as a text in the call.")]
+    WaitMemberNameNotLiteral,
+    /// The check problem `WAIT_MEMBER_NAME_EMPTY`.
+    #[code_catalog(remedy = "Write a text that says which member this is.")]
+    WaitMemberNameEmpty,
+    /// The check problem `WAIT_MEMBER_NAME_NOT_IDENTIFIER`.
+    #[code_catalog(
+        remedy = "Write a name of ASCII letters, digits and `_` that does not start with a digit and is not `_` alone."
+    )]
+    WaitMemberNameNotIdentifier,
+    /// The check problem `WAIT_MEMBER_COUNT_ABOVE_MAXIMUM`.
+    #[code_catalog(
+        remedy = "Wait for at most 8 named members, or pass a list to `wait_first_list`."
+    )]
+    WaitMemberCountAboveMaximum,
+    /// The check problem `WAIT_MEMBER_LIST_NOT_LITERAL`.
+    #[code_catalog(
+        remedy = "Write each member in the call, or pass the list to `wait_first_list`."
+    )]
+    WaitMemberListNotLiteral,
+    /// The check problem `HELD_CALLS_REFUSED`.
+    #[code_catalog(
+        remedy = "Read the code of each refusal in the feed (`HeldCallRefusedEvent`) or with the answer of the call; a deploy or invalid call code needs a repair of the deployment or of the call."
+    )]
+    HeldCallsRefused,
 }

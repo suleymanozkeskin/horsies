@@ -11,8 +11,8 @@ use std::time::Duration;
 use horsies::blocking;
 use horsies::{
     AllOf, Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec,
-    BlockingTask, BlockingTaskSpec, DefinitionRef, Definitions, DurableFunction,
-    DurableFunctionSpec, DurableRunRef, Execution, FirstOf1, Graph, GraphBuilder, GraphCall,
+    BlockingTask, BlockingTaskSpec, BoundedWaitAnswer, DefinitionRef, Definitions, DurableFunction,
+    DurableFunctionSpec, DurableRunRef, Execution, Graph, GraphBuilder, GraphCall,
     GraphChildEndReason, GraphEnd, GraphRunRef, GraphSpec, HorsiesError, MatchKeyRequired, NoError,
     NodeEndReason, NodeOutcome, NodeOutcomeValue, NodeValue, Reason, Retry, RunStop, Signal,
     StepError, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext, outcomes_of, values_of,
@@ -485,11 +485,11 @@ macro_rules! async_program {
                         }
                     }
                     let approver = match ctx
-                        .wait_first((APPROVED.arrival_matching(&order_id),), APPROVAL_WINDOW)
+                        .wait(APPROVED.arrival_matching(&order_id), APPROVAL_WINDOW)
                         .await
                     {
-                        FirstOf1::First(received) => received.payload.approver,
-                        FirstOf1::TimeReached(_reached) => {
+                        BoundedWaitAnswer::Member(received) => received.payload.approver,
+                        BoundedWaitAnswer::TimeReached(_reached) => {
                             return Err(OrderError::ApprovalExpired { order_id }.into());
                         }
                     };
@@ -856,13 +856,12 @@ pub mod shared_thread {
                     return Err(not_completed.into());
                 }
             }
-            let approver =
-                match ctx.wait_first((APPROVED.arrival_matching(&order_id),), APPROVAL_WINDOW) {
-                    FirstOf1::First(received) => received.payload.approver,
-                    FirstOf1::TimeReached(_reached) => {
-                        return Err(OrderError::ApprovalExpired { order_id }.into());
-                    }
-                };
+            let approver = match ctx.wait(APPROVED.arrival_matching(&order_id), APPROVAL_WINDOW) {
+                BoundedWaitAnswer::Member(received) => received.payload.approver,
+                BoundedWaitAnswer::TimeReached(_reached) => {
+                    return Err(OrderError::ApprovalExpired { order_id }.into());
+                }
+            };
             match ctx.run_step(ShipOrder::step_call(ShipIn { order_id, approver })) {
                 Ok(shipment) => Ok(shipment),
                 Err(StepError::Failed(never)) => match never {},

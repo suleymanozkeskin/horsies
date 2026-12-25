@@ -16,8 +16,8 @@ from ._codes import (
     RecordedValueInvalid, ServeDeploy, ServeInvalid, ServeTransient,
 )
 from ._context import (
-    ChildAtParentEnd, ChildPending, NewSegment, OtherMembers, Pending, SignalArrival, SignalReceived, StepItem,
-    TimeReached, WaitAllMember, WaitMember,
+    ChildAtParentEnd, ChildPending, Named, NewSegment, Pending, SignalArrival, SignalReceived, StepItem,
+    TimeReached, Unfinished, WaitAllMember, WaitMember,
 )
 from ._definitions import (
     DatabaseStepTask, Definitions, DurableFunction, EndHook, Graph, Once, Patch, PublishedValue, Queue, Retention,
@@ -26,8 +26,8 @@ from ._definitions import (
 from ._outcomes import (
     AttemptPublishedReadOutcome, AttemptsReadOutcome, BatchSendOutcome, BatchStartOutcome, ChangeWaitOutcome,
     ChildOutcome, DatabaseTimeOutcome, DedupSignalOutcome, DurableStepEndHooksReadOutcome, DurableStepReadOutcome,
-    DurableStepsReadOutcome, DurableWaitOutcome, Eighth, EndHooksReadOutcome, Err, FeedPositionOutcome,
-    FeedReadOutcome, FeedRegisterOutcome, FeedUnregisterOutcome, Fifth, First, Fourth, GraphChildOutcome,
+    DurableStepsReadOutcome, DurableWaitOutcome, EndHooksReadOutcome, Err, FeedPositionOutcome, FeedReadOutcome,
+    FeedRegisterOutcome, FeedUnregisterOutcome, First, FirstOfList, GraphChildOutcome,
     GraphStepEndHooksReadOutcome, GraphStepReadOutcome, GraphStepsReadOutcome, GraphWaitOutcome, HealthOutcome,
     HeldBatchSend, HeldBatchStart, HeldKeyedBatchSend, HeldKeyedBatchStart, HeldKeyedRerun, HeldKeyedSend,
     HeldKeyedStart, HeldRerun, HeldSend, HeldSignal, HeldSignalOrStart, HeldStart, HistoryReadOutcome,
@@ -48,10 +48,10 @@ from ._outcomes import (
     RepeatSendOutcome, RepeatSignalOutcome, RepeatStartOutcome, RepeatTaskRerunOutcome, RepeatWorkflowRerunOutcome,
     ReplayTestOutcome, ReplyWaitOutcome, RequestEndOutcome, RunForKeyOutcome, ScheduleChangeOutcome,
     ScheduleCreateOutcome, ScheduleFireOutcome, ScheduleFiresReadOutcome, SchedulePauseOutcome,
-    ScheduleReadOutcome, ScheduleRemoveOutcome, Second, SendOutcome, Seventh, SignalOrStartOutcome, SignalOutcome,
-    Sixth, StartOutcome, StateReadOutcome, StepOutcome, StopRequested, TaskCancelOutcome, TaskRerunOutcome,
-    TaskWaitOutcome, Third, TokenChangeWaitOutcome, TokenPublishedWaitOutcome, UnblockOutcome, VersionMoveOutcome,
-    WorkerDrainOutcome, WorkflowCommandOutcome, WorkflowRerunOutcome, WorkflowRunReadOutcome,
+    ScheduleReadOutcome, ScheduleRemoveOutcome, SendOutcome, SignalOrStartOutcome, SignalOutcome, StartOutcome,
+    StateReadOutcome, StepOutcome, StopRequested, TaskCancelOutcome, TaskRerunOutcome, TaskWaitOutcome,
+    TokenChangeWaitOutcome, TokenPublishedWaitOutcome, UnblockOutcome, VersionMoveOutcome, WorkerDrainOutcome,
+    WorkflowCommandOutcome, WorkflowRerunOutcome, WorkflowRunReadOutcome,
 )
 from ._reasons import (
     DeployError, InvalidCall, LostReplyOnlyAsRepeat, NewSegmentWithOpenSteps, TransientError,
@@ -1153,57 +1153,80 @@ class WorkflowContext:
         over the registered limit it quarantines the run."""
     def reply[R](self, received: SignalReceived[Signal[R]], value: R) -> None:
         """Replies to a received signal. A second reply to one signal is a defect (`HorsiesDefect`)."""
-    def wait[A](self, member: WaitMember[A], /, *, until: timedelta | datetime) -> A | TimeReached:
-        """Waits for one member, or `until` (> 0, no maximum), and gives the answer of the member itself. It stops no
-        work. For more than one member: `wait_first` or `wait_all`."""
-    # Variadic waits take 1 to 8 members (one overload per arity). A wait_first answer names its member by position.
+    def wait[A](
+        self, member: WaitMember[A], /, *, until: timedelta | datetime, unfinished: Unfinished = Unfinished.LET_RUN,
+    ) -> A | TimeReached:
+        """Waits for one member, or `until` (> 0, no maximum), and gives the answer of the member itself. `unfinished` says
+        what happens to a step or a child that has not ended at `until`. For more than one member: `wait_first` or
+        `wait_all`."""
+    # `wait_first` takes 2 to 8 members (one overload for each count).
     @overload
-    def wait_first[A](
-        self, a: WaitMember[A], /, *, until: timedelta | datetime,
-        others: OtherMembers = OtherMembers.LET_RUN,
-    ) -> First[A] | TimeReached:
-        """Waits for the first of 1 to 8 members, or `until` (> 0, no maximum). The answer names the member that came
-        first (`First(value)`, `Second(value)`, ...). `others` says what happens to the other members: they go on, or
-        they are stopped before the answer."""
+    def wait_first[KA: LiteralString, A, KB: LiteralString, B](
+        self, a: Named[KA, A], b: Named[KB, B], /, *, until: timedelta | datetime,
+        unfinished: Unfinished = Unfinished.LET_RUN,
+    ) -> First[KA, A] | First[KB, B] | TimeReached:
+        """Waits for the first of 2 to 8 members, or `until` (> 0, no maximum). Each member has a name, a fixed text that no
+        other member of the call has. The answer is `First(member, answer)` with the name of the member that came first.
+        `unfinished` says what happens to the members that have not finished: they go on, or they are stopped before the
+        answer."""
     @overload
-    def wait_first[A, B](
-        self, a: WaitMember[A], b: WaitMember[B], /, *, until: timedelta | datetime,
-        others: OtherMembers = OtherMembers.LET_RUN,
-    ) -> First[A] | Second[B] | TimeReached: ...
+    def wait_first[KA: LiteralString, A, KB: LiteralString, B, KC: LiteralString, C](
+        self, a: Named[KA, A], b: Named[KB, B], c: Named[KC, C], /, *, until: timedelta | datetime,
+        unfinished: Unfinished = Unfinished.LET_RUN,
+    ) -> First[KA, A] | First[KB, B] | First[KC, C] | TimeReached: ...
     @overload
-    def wait_first[A, B, C](
-        self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], /, *, until: timedelta | datetime,
-        others: OtherMembers = OtherMembers.LET_RUN,
-    ) -> First[A] | Second[B] | Third[C] | TimeReached: ...
+    def wait_first[KA: LiteralString, A, KB: LiteralString, B, KC: LiteralString, C, KD: LiteralString, D](
+        self, a: Named[KA, A], b: Named[KB, B], c: Named[KC, C], d: Named[KD, D], /, *, until: timedelta | datetime,
+        unfinished: Unfinished = Unfinished.LET_RUN,
+    ) -> First[KA, A] | First[KB, B] | First[KC, C] | First[KD, D] | TimeReached: ...
     @overload
-    def wait_first[A, B, C, D](
-        self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], /, *, until: timedelta | datetime,
-        others: OtherMembers = OtherMembers.LET_RUN,
-    ) -> First[A] | Second[B] | Third[C] | Fourth[D] | TimeReached: ...
+    def wait_first[
+        KA: LiteralString, A, KB: LiteralString, B, KC: LiteralString, C, KD: LiteralString, D, KE: LiteralString, E
+    ](
+        self, a: Named[KA, A], b: Named[KB, B], c: Named[KC, C], d: Named[KD, D], e: Named[KE, E], /, *,
+        until: timedelta | datetime,
+        unfinished: Unfinished = Unfinished.LET_RUN,
+    ) -> First[KA, A] | First[KB, B] | First[KC, C] | First[KD, D] | First[KE, E] | TimeReached: ...
     @overload
-    def wait_first[A, B, C, D, E](
-        self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C],
-        d: WaitMember[D], e: WaitMember[E], /, *, until: timedelta | datetime,
-        others: OtherMembers = OtherMembers.LET_RUN,
-    ) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | TimeReached: ...
+    def wait_first[
+        KA: LiteralString, A, KB: LiteralString, B, KC: LiteralString, C, KD: LiteralString, D, KE: LiteralString, E,
+        KF: LiteralString, F
+    ](
+        self, a: Named[KA, A], b: Named[KB, B], c: Named[KC, C], d: Named[KD, D], e: Named[KE, E], f: Named[KF, F],
+        /, *, until: timedelta | datetime,
+        unfinished: Unfinished = Unfinished.LET_RUN,
+    ) -> First[KA, A] | First[KB, B] | First[KC, C] | First[KD, D] | First[KE, E] | First[KF, F] | TimeReached: ...
     @overload
-    def wait_first[A, B, C, D, E, F](
-        self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C],
-        d: WaitMember[D], e: WaitMember[E], f: WaitMember[F], /, *, until: timedelta | datetime,
-        others: OtherMembers = OtherMembers.LET_RUN,
-    ) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | TimeReached: ...
+    def wait_first[
+        KA: LiteralString, A, KB: LiteralString, B, KC: LiteralString, C, KD: LiteralString, D, KE: LiteralString, E,
+        KF: LiteralString, F, KG: LiteralString, G
+    ](
+        self, a: Named[KA, A], b: Named[KB, B], c: Named[KC, C], d: Named[KD, D], e: Named[KE, E], f: Named[KF, F],
+        g: Named[KG, G], /, *, until: timedelta | datetime,
+        unfinished: Unfinished = Unfinished.LET_RUN,
+    ) -> (
+        First[KA, A] | First[KB, B] | First[KC, C] | First[KD, D] | First[KE, E] | First[KF, F] | First[KG, G] |
+        TimeReached
+    ): ...
     @overload
-    def wait_first[A, B, C, D, E, F, G](
-        self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D],
-        e: WaitMember[E], f: WaitMember[F], g: WaitMember[G], /, *, until: timedelta | datetime,
-        others: OtherMembers = OtherMembers.LET_RUN,
-    ) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | Seventh[G] | TimeReached: ...
-    @overload
-    def wait_first[A, B, C, D, E, F, G, H](
-        self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D],
-        e: WaitMember[E], f: WaitMember[F], g: WaitMember[G], h: WaitMember[H], /, *, until: timedelta | datetime,
-        others: OtherMembers = OtherMembers.LET_RUN,
-    ) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | Seventh[G] | Eighth[H] | TimeReached: ...
+    def wait_first[
+        KA: LiteralString, A, KB: LiteralString, B, KC: LiteralString, C, KD: LiteralString, D, KE: LiteralString, E,
+        KF: LiteralString, F, KG: LiteralString, G, KH: LiteralString, H
+    ](
+        self, a: Named[KA, A], b: Named[KB, B], c: Named[KC, C], d: Named[KD, D], e: Named[KE, E], f: Named[KF, F],
+        g: Named[KG, G], h: Named[KH, H], /, *, until: timedelta | datetime,
+        unfinished: Unfinished = Unfinished.LET_RUN,
+    ) -> (
+        First[KA, A] | First[KB, B] | First[KC, C] | First[KD, D] | First[KE, E] | First[KF, F] | First[KG, G] |
+        First[KH, H] | TimeReached
+    ): ...
+    def wait_first_list[A](
+        self, members: Sequence[WaitMember[A]], *, until: timedelta | datetime,
+        unfinished: Unfinished = Unfinished.LET_RUN,
+    ) -> FirstOfList[A] | TimeReached:
+        """Waits for the first member of one list (1 to 10,000), or `until` (> 0, no maximum): the list form of
+        `wait_first`, for members that the run makes. The answer is `FirstOfList(index, answer)` with the index in
+        `members`. `unfinished`: as in `wait_first`."""
     @overload
     def wait_all[A](
         self, a: Pending[A], /,

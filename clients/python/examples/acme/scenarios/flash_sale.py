@@ -52,7 +52,7 @@ def _start_sale(campaign_id: str, sku: str, label: str) -> None:
 def run() -> int:
     """Run both sales and the price burst. Returns a process exit code."""
     heading('Acme Clothing: flash sale')
-    say(f'database: {DATABASE.database_name}  (resolved from {DATABASE.source})')
+    say(f'database: {DATABASE.database_name}')
 
     match store.list_catalog():
         case Err(error):

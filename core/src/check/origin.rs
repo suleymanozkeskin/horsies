@@ -114,7 +114,13 @@ impl CheckProblemCode {
             | C::OutcomeDiscardedWithoutIgnore
             | C::WaitTargetsNotDeclared
             | C::WaitTargetNotNamed
-            | C::StopRequestNotRead => K::Body,
+            | C::StopRequestNotRead
+            | C::WaitMemberNameRepeated
+            | C::WaitMemberNameNotLiteral
+            | C::WaitMemberNameEmpty
+            | C::WaitMemberNameNotIdentifier
+            | C::WaitMemberCountAboveMaximum
+            | C::WaitMemberListNotLiteral => K::Body,
             C::GraphTooManyNodes
             | C::GraphTooLarge
             | C::RunLimitKeyOfAnotherInput
@@ -226,7 +232,8 @@ impl CheckProblemCode {
             | C::ServerConnectionLimitUnreadable => K::ServerSetting,
             C::WaitingWorkOnUnservedRoute
             | C::ChildProcessExitNotSeen
-            | C::TaskRunsWithoutLiveWorker => K::RuntimeState,
+            | C::TaskRunsWithoutLiveWorker
+            | C::HeldCallsRefused => K::RuntimeState,
             C::VersionWithOpenRunsRemoved
             | C::AwaitedSignalRemoved
             | C::ReferencedTaskRemoved
@@ -370,6 +377,7 @@ impl CheckProblemCode {
             CheckProblemCode::SharedLockTableSmallForBatches => CheckOrigin::Live,
             CheckProblemCode::ValueCodecCannotDecode => CheckOrigin::Live,
             CheckProblemCode::TaskRunsWithoutLiveWorker => CheckOrigin::Live,
+            CheckProblemCode::HeldCallsRefused => CheckOrigin::Live,
             CheckProblemCode::ScheduleStoredInputDoesNotFit => CheckOrigin::Live,
             CheckProblemCode::GraphBuilderRemovedWithUnbuiltRuns => CheckOrigin::Live,
             CheckProblemCode::AppDatabaseIsHorsiesDatabase => CheckOrigin::Live,
@@ -412,6 +420,12 @@ impl CheckProblemCode {
             CheckProblemCode::EndedNodeRequiredByEndJoin => CheckOrigin::CoreStatic,
             CheckProblemCode::WaitTargetNotNamed => CheckOrigin::Client,
             CheckProblemCode::StopRequestNotRead => CheckOrigin::Client,
+            CheckProblemCode::WaitMemberNameRepeated => CheckOrigin::Client,
+            CheckProblemCode::WaitMemberNameNotLiteral => CheckOrigin::Client,
+            CheckProblemCode::WaitMemberNameEmpty => CheckOrigin::Client,
+            CheckProblemCode::WaitMemberNameNotIdentifier => CheckOrigin::Client,
+            CheckProblemCode::WaitMemberCountAboveMaximum => CheckOrigin::Client,
+            CheckProblemCode::WaitMemberListNotLiteral => CheckOrigin::Client,
         }
     }
 }

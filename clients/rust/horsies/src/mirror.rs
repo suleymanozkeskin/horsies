@@ -2104,6 +2104,9 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::StopRequestNotRead => {
             horsies_core::check::CheckProblemCode::StopRequestNotRead
         }
+        CheckProblemCode::HeldCallsRefused => {
+            horsies_core::check::CheckProblemCode::HeldCallsRefused
+        }
     }
 }
 
@@ -2543,6 +2546,15 @@ pub(crate) fn check_problem_code_of_core(
         }
         horsies_core::check::CheckProblemCode::StopRequestNotRead => {
             Some(CheckProblemCode::StopRequestNotRead)
+        }
+        horsies_core::check::CheckProblemCode::WaitMemberNameRepeated => None,
+        horsies_core::check::CheckProblemCode::WaitMemberNameNotLiteral => None,
+        horsies_core::check::CheckProblemCode::WaitMemberNameEmpty => None,
+        horsies_core::check::CheckProblemCode::WaitMemberNameNotIdentifier => None,
+        horsies_core::check::CheckProblemCode::WaitMemberCountAboveMaximum => None,
+        horsies_core::check::CheckProblemCode::WaitMemberListNotLiteral => None,
+        horsies_core::check::CheckProblemCode::HeldCallsRefused => {
+            Some(CheckProblemCode::HeldCallsRefused)
         }
     }
 }

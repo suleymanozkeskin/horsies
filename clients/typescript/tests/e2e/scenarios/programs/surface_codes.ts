@@ -605,9 +605,9 @@ export function program(): Program {
       throw new Error(`cancel_task_by_run ${value.label}: send refused: ${JSON.stringify(sent)}`);
     }
 
-    const arrived = await ctx.waitFirst([Go.arrival({ matchKey: value.label })], { until: Duration.seconds(30) });
+    const arrived = await ctx.wait(Go.arrival({ matchKey: value.label }), { until: Duration.seconds(30) });
 
-    if (arrived.kind !== "FIRST") {
+    if (arrived.kind !== "SIGNAL_RECEIVED") {
       throw new Error(`cancel_task_by_run ${value.label}: signal did not arrive`);
     }
 

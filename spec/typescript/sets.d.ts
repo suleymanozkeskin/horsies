@@ -14,10 +14,10 @@ import type {
   RunNotFound, RunOfAnotherDefinition, SendBatchHeld, SendHeld, Sent, SentOnCommit, SignalHeld, SignalOrStartHeld,
   SignalSent, Signaled, SignaledOpenRun, StartBatchHeld, StartHeld, Started, StartedOnCommit, StartedWithSignal, TargetNotReadable,
   TransientError, ValueErased,
-} from "./horsies";
+} from "./horsies.js";
 import type {
   AnyRunRef, AnyTaskRunRef, AnyWorkflowRunRef, SignalOrStartTargetReason, SignalTargetReason,
-} from "./shared";
+} from "./shared.js";
 
 export type TxSendReason = TxSendTransactionFailure | TxSendFaults;
 export type TxKeyedSendReason = TxKeyedSendTransactionFailure | TxKeyedSendFaults;

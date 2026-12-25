@@ -63,8 +63,8 @@ STAGE = horsies.PublishedValue('stage', int)
 )
 async def target(ctx: horsies.AsyncWorkflowContext, value: int) -> horsies.WorkflowResult[int]:
     """Waits for a signal that no test sends, so it stays open for the commands."""
-    match await ctx.wait_first(Go.arrival(), until=timedelta(minutes=30)):
-        case horsies.First() | horsies.TimeReached():
+    match await ctx.wait(Go.arrival(), until=timedelta(minutes=30)):
+        case horsies.SignalReceived() | horsies.TimeReached():
             return horsies.Ok(value)
 
 
@@ -307,8 +307,8 @@ async def wrong_values(ctx: horsies.AsyncWorkflowContext, call: str) -> horsies.
         case 'publish':
             await ctx.publish(STAGE, wrong_int)
         case 'reply':
-            match await ctx.wait_first(Question.arrival(), until=MINUTE):
-                case horsies.First(received):
+            match await ctx.wait(Question.arrival(), until=MINUTE):
+                case horsies.SignalReceived() as received:
                     await ctx.reply(received, wrong_int)
                 case horsies.TimeReached():
                     pass

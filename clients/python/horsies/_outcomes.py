@@ -12,7 +12,7 @@ from horsies._reasons import HorsiesDefect
 
 if TYPE_CHECKING:
     from datetime import datetime
-    from typing import Never, Self, final
+    from typing import LiteralString, Never, Self, final
     from uuid import UUID
     from ._app import ConfigProblem, ReplayQuarantineGroup, ReplayReport, ShortSample
     from ._codes import ChildEndCancel, ChildEndDeadline, ChildEndFailure, CommandDeploy, CommandInvalid, VersionMoveDeploy, VersionMoveInvalid, VersionMoveTransient, CommandRequestEndDeploy, CommandRequestEndInvalid, CommandRequestEndTransient, CommandTransient, FeedReadDeploy, FeedReadInvalid, FeedReadTransient, FeedRegisterDeploy, FeedRegisterInvalid, FeedRegisterTransient, FeedUnregisterDeploy, FeedUnregisterInvalid, FeedUnregisterTransient, LimitSetMaxOpenDeploy, LimitSetMaxOpenInvalid, LimitSetMaxOpenTransient, LimitRunsReadDeploy, LimitRunsReadInvalid, LimitRunsReadTransient, LimitReadDeploy, LimitReadInvalid, LimitReadTransient, ListRunsDeploy, ListRunsInvalid, ListRunsTransient, NodeEndCancel, NodeEndDeadline, NodeEndFailure, WorkerDrainDeploy, WorkerDrainInvalid, WorkerDrainTransient, OpsReadDeploy, OpsReadTransient, OpsRegisteredWorkflowDeploy, OpsRegisteredWorkflowInvalid, OpsRegisteredWorkflowTransient, OutboxInstallDeploy, OutboxInstallInvalid, OutboxInstallTransient, ParseHeldCallInvalid, ParseInvalid, QueueCommandDeploy, QueueCommandInvalid, QueueCommandTransient, QueueReadDeploy, QueueReadInvalid, QueueReadTransient, ReadByIdDeploy, ReadByIdTransient, EndHooksReadDeploy, EndHooksReadInvalid, EndHooksReadTransient, ReadPagesDeploy, ReadPagesInvalid, ReadPagesTransient, PublishedReadDeploy, PublishedReadInvalid, PublishedReadTransient, StateReadDeploy, StateReadInvalid, StateReadTransient, DurableStepReadDeploy, GraphStepReadDeploy, DurableStepReadInvalid, GraphStepReadInvalid, DurableStepReadTransient, GraphStepReadTransient, InputReadDeploy, InputReadInvalid, InputReadTransient, RecordedCommandInvalid, RecordedVersionMoveInvalid, RecordedPublishedReadInvalid, RecordedReadInvalid, RecordedRequestEndInvalid, RecordedSendInvalid, RecordedKeyedSendInvalid, RecordedSignalInvalid, RecordedSignalOrStartInvalid, RepeatTaskRerunDeploy, RepeatWorkflowRerunDeploy, RepeatBatchSendDeploy, RepeatBatchSendInvalid, RepeatSendDeploy, RepeatSendInvalid, RepeatSignalDeploy, RepeatSignalInvalid, RepeatBatchStartDeploy, RepeatBatchStartInvalid, RepeatStartDeploy, RepeatStartInvalid, ReplayTestDeploy, ReplayTestInvalid, ReplayTestTransient, TaskRerunDeploy, TaskRerunInvalid, KeyedTaskRerunDeploy, KeyedTaskRerunInvalid, KeyedTaskRerunTransient, TaskRerunTransient, WorkflowRerunDeploy, WorkflowRerunInvalid, KeyedWorkflowRerunDeploy, KeyedWorkflowRerunInvalid, KeyedWorkflowRerunTransient, WorkflowRerunTransient, RunForKeyDeploy, RunForKeyInvalid, RunForKeyTransient, ScheduleChangeDeploy, ScheduleChangeInvalid, ScheduleChangeTransient, SchedulePauseDeploy, SchedulePauseInvalid, SchedulePauseTransient, ScheduleCreateDeploy, ScheduleCreateInvalid, ScheduleCreateTransient, ScheduleFireDeploy, ScheduleFireInvalid, ScheduleFireTransient, ScheduleFiresDeploy, ScheduleFiresInvalid, ScheduleFiresTransient, ScheduleReadDeploy, ScheduleReadInvalid, ScheduleReadTransient, BatchSendDeploy, BatchSendInvalid, KeyedBatchSendDeploy, KeyedBatchSendInvalid, KeyedBatchSendTransient, BatchSendTransient, SendDeploy, SendInvalid, KeyedSendDeploy, KeyedSendInvalid, KeyedSendTransient, SendTransient, SignalDeploy, SignalInvalid, SignalOrStartDeploy, SignalOrStartInvalid, SignalOrStartTransient, SignalTransient, BatchStartDeploy, BatchStartInvalid, KeyedBatchStartDeploy, KeyedBatchStartInvalid, KeyedBatchStartTransient, BatchStartTransient, StartDeploy, StartInvalid, KeyedStartDeploy, KeyedStartInvalid, KeyedStartTransient, StartTransient, StepEndCancel, StepEndDeadline, StepEndFailure, TaskRunEndCancel, TaskRunEndDeadline, TaskRunEndFailure, TokenChangeWaitDeploy, TokenChangeWaitInvalid, TokenChangeWaitTransient, ChangeWaitDeploy, ChangeWaitInvalid, ChangeWaitTransient, OutputWaitDeploy, OutputWaitInvalid, OutputWaitTransient, TokenPublishedWaitDeploy, TokenPublishedWaitInvalid, TokenPublishedWaitTransient, PublishedWaitDeploy, PublishedWaitInvalid, PublishedWaitTransient, ReplyWaitDeploy, ReplyWaitInvalid, ReplyWaitTransient, RunWaitDeploy, RunWaitInvalid, RunWaitTransient, WorkflowRunEndCancel, WorkflowRunEndDeadline, WorkflowRunEndFailure
@@ -1101,75 +1101,26 @@ class OutboxNotInstalled[R: Reason = Reason]:
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
-class First[A]:
-    """Member 1 of the wait came first; `value` is its answer."""
-    __match_args__ = ('value',)
-    value: A
-    def __init__(self, value: A) -> None:
-        object.__setattr__(self, 'value', value)
+class First[K: LiteralString, A]:
+    """The member `member` of the wait came first; `answer` is its answer. Match the member first, and then its answer: a
+    type checker does not see a pattern of the answer inside the pattern of the member as complete."""
+    __match_args__ = ('member', 'answer')
+    member: K
+    answer: A
+    def __init__(self, member: K, answer: A) -> None:
+        object.__setattr__(self, 'member', member)
+        object.__setattr__(self, 'answer', answer)
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
-class Second[A]:
-    """Member 2 of the wait came first; `value` is its answer."""
-    __match_args__ = ('value',)
-    value: A
-    def __init__(self, value: A) -> None:
-        object.__setattr__(self, 'value', value)
-
-@final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
-class Third[A]:
-    """Member 3 of the wait came first; `value` is its answer."""
-    __match_args__ = ('value',)
-    value: A
-    def __init__(self, value: A) -> None:
-        object.__setattr__(self, 'value', value)
-
-@final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
-class Fourth[A]:
-    """Member 4 of the wait came first; `value` is its answer."""
-    __match_args__ = ('value',)
-    value: A
-    def __init__(self, value: A) -> None:
-        object.__setattr__(self, 'value', value)
-
-@final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
-class Fifth[A]:
-    """Member 5 of the wait came first; `value` is its answer."""
-    __match_args__ = ('value',)
-    value: A
-    def __init__(self, value: A) -> None:
-        object.__setattr__(self, 'value', value)
-
-@final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
-class Sixth[A]:
-    """Member 6 of the wait came first; `value` is its answer."""
-    __match_args__ = ('value',)
-    value: A
-    def __init__(self, value: A) -> None:
-        object.__setattr__(self, 'value', value)
-
-@final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
-class Seventh[A]:
-    """Member 7 of the wait came first; `value` is its answer."""
-    __match_args__ = ('value',)
-    value: A
-    def __init__(self, value: A) -> None:
-        object.__setattr__(self, 'value', value)
-
-@final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
-class Eighth[A]:
-    """Member 8 of the wait came first; `value` is its answer."""
-    __match_args__ = ('value',)
-    value: A
-    def __init__(self, value: A) -> None:
-        object.__setattr__(self, 'value', value)
+class FirstOfList[A]:
+    """The member at `index` of the list of `wait_first_list` came first (0 is the first member); `answer` is its answer."""
+    __match_args__ = ('index', 'answer')
+    index: int
+    answer: A
+    def __init__(self, index: int, answer: A) -> None:
+        object.__setattr__(self, 'index', index)
+        object.__setattr__(self, 'answer', answer)
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True)
@@ -1490,7 +1441,7 @@ type WorkflowResult[T, E: Error = Never] = Ok[T] | Err[E] | WorkflowCallFailure 
 
 'What a durable body returns. A declared error of a step is not here: the author says what it means for the run.'
 
-type AnyOutcome = Ok[object] | Err[object] | Sent | NotSent | MaybeSent | KeyConflict | BatchSent | MaybeBatchSent | Started | NotStarted | MaybeStarted | BatchStarted | MaybeBatchStarted | Signaled | NotSignaled | MaybeSignaled | SignaledOpenRun | StartedWithSignal | NotSignaledOrStarted | MaybeSignaledOrStarted | Rerun | NotRerun | MaybeRerun | SentOnCommit | BatchSentOnCommit | StartedOnCommit | BatchStartedOnCommit | RerunOnCommit | SendHeld | SendBatchHeld | StartHeld | StartBatchHeld | SignalHeld | SignalOrStartHeld | RerunHeld | CallNotCommittedYet | CallNotYetApplied | CallNotCommitted | Applied | AlreadyInTargetState | NotApplied | MaybeApplied | EndRequestRecorded | EarlierEndRequestKept | VersionMoveRecorded | MaxOpenChanged | ScheduleCreated | ScheduleAlreadyCreated | ScheduleNameTaken | ScheduleNotCreated | MaybeScheduleCreated | Fired | AlreadyFired | NotFired | MaybeFired | ReaderRegistered | ReaderAlreadyRegistered | ReaderNotRegistered | MaybeReaderRegistered | ReaderRemoved | ReaderAlreadyAbsent | ReaderNotRemoved | MaybeReaderRemoved | FeedWindow | FeedEmpty | MaybeAcknowledged | Completed | NotCompleted | StillOpen | NotRead | Replied | ReplyNotComing | Found | Published | NotPublishedYet | NoRunForKey | SubjectNotEnded | Seen | NoChangeYet | NoMoreValues | NoNewValueYet | OutputRead | OutputDone | NoOutputYet | RunEndedValueTooLarge | ReplayClean | ReplayFoundProblems | ReplayIncomplete | NotTested | LiveCheckPassed | LiveCheckReport | NotChecked | OutboxInstalled | OutboxAlreadyCurrent | OutboxNotInstalled | First[object] | Second[object] | Third[object] | Fourth[object] | Fifth[object] | Sixth[object] | Seventh[object] | Eighth[object]
+type AnyOutcome = Ok[object] | Err[object] | Sent | NotSent | MaybeSent | KeyConflict | BatchSent | MaybeBatchSent | Started | NotStarted | MaybeStarted | BatchStarted | MaybeBatchStarted | Signaled | NotSignaled | MaybeSignaled | SignaledOpenRun | StartedWithSignal | NotSignaledOrStarted | MaybeSignaledOrStarted | Rerun | NotRerun | MaybeRerun | SentOnCommit | BatchSentOnCommit | StartedOnCommit | BatchStartedOnCommit | RerunOnCommit | SendHeld | SendBatchHeld | StartHeld | StartBatchHeld | SignalHeld | SignalOrStartHeld | RerunHeld | CallNotCommittedYet | CallNotYetApplied | CallNotCommitted | Applied | AlreadyInTargetState | NotApplied | MaybeApplied | EndRequestRecorded | EarlierEndRequestKept | VersionMoveRecorded | MaxOpenChanged | ScheduleCreated | ScheduleAlreadyCreated | ScheduleNameTaken | ScheduleNotCreated | MaybeScheduleCreated | Fired | AlreadyFired | NotFired | MaybeFired | ReaderRegistered | ReaderAlreadyRegistered | ReaderNotRegistered | MaybeReaderRegistered | ReaderRemoved | ReaderAlreadyAbsent | ReaderNotRemoved | MaybeReaderRemoved | FeedWindow | FeedEmpty | MaybeAcknowledged | Completed | NotCompleted | StillOpen | NotRead | Replied | ReplyNotComing | Found | Published | NotPublishedYet | NoRunForKey | SubjectNotEnded | Seen | NoChangeYet | NoMoreValues | NoNewValueYet | OutputRead | OutputDone | NoOutputYet | RunEndedValueTooLarge | ReplayClean | ReplayFoundProblems | ReplayIncomplete | NotTested | LiveCheckPassed | LiveCheckReport | NotChecked | OutboxInstalled | OutboxAlreadyCurrent | OutboxNotInstalled | First[LiteralString, object] | FirstOfList[object]
 
 'Every outcome of a call (no base class joins them).'
 

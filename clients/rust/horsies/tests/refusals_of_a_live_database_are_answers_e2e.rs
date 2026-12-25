@@ -8,14 +8,14 @@ use std::time::Duration;
 
 use chrono_tz::Tz;
 use horsies::{
-    AllOf, AppDatabase, Attempt, AttemptStop, BatchSendOutcome, CallName, CancelScope, Client,
-    CodecContext, CodecFailure, Config, Database, Decoded, Definitions, DurableFunction,
-    DurableFunctionSpec, DurableRunRef, EncodedWorkflowRunRef, Execution, FeedPosition, FeedStart,
-    FirstOf1, Graph, GraphBuilder, GraphEnd, GraphSpec, HorsiesDefect, NoError, Once, PageCursor,
-    PageRequest, PublishedValue, PublishedWaitAnswer, Queue, RefFact, RelayWake, RerunOutcome,
-    Retention, Retry, RunFilter, RunForKeyAnswer, RunLimit, RunStop, RunningSteps, Schedule,
-    SchedulePattern, SendOutcome, Signal, StartBy, StartOutcome, Task, TaskRunRef, TaskSpec,
-    TestRuntime, TestRuntimeReason, TestSettings, ValueCodec, WhenFull, WorkflowContext,
+    AllOf, AppDatabase, Attempt, AttemptStop, BatchSendOutcome, BoundedWaitAnswer, CallName,
+    CancelScope, Client, CodecContext, CodecFailure, Config, Database, Decoded, Definitions,
+    DurableFunction, DurableFunctionSpec, DurableRunRef, EncodedWorkflowRunRef, Execution,
+    FeedPosition, FeedStart, Graph, GraphBuilder, GraphEnd, GraphSpec, HorsiesDefect, NoError,
+    Once, PageCursor, PageRequest, PublishedValue, PublishedWaitAnswer, Queue, RefFact, RelayWake,
+    RerunOutcome, Retention, Retry, RunFilter, RunForKeyAnswer, RunLimit, RunStop, RunningSteps,
+    Schedule, SchedulePattern, SendOutcome, Signal, StartBy, StartOutcome, Task, TaskRunRef,
+    TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, ValueCodec, WhenFull, WorkflowContext,
 };
 use horsies_test_support::database::TestDatabase;
 use serde::{Deserialize, Serialize};
@@ -101,9 +101,9 @@ impl DurableFunction for Stages {
     async fn run(ctx: WorkflowContext, input: String) -> Result<String, RunStop<NoError>> {
         ctx.publish(FIRST, format!("first:{input}")).await;
         ctx.publish(SECOND, format!("second:{input}")).await;
-        match ctx.wait_first((GO.arrival(),), DAY).await {
-            FirstOf1::First(received) => Ok(received.payload),
-            FirstOf1::TimeReached(_) => Ok("no signal".to_owned()),
+        match ctx.wait(GO.arrival(), DAY).await {
+            BoundedWaitAnswer::Member(received) => Ok(received.payload),
+            BoundedWaitAnswer::TimeReached(_) => Ok("no signal".to_owned()),
         }
     }
 }

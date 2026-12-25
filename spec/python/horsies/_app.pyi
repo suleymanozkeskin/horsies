@@ -434,6 +434,21 @@ class CheckProblemCode(StrEnum):
     STOP_REQUEST_NOT_READ = "STOP_REQUEST_NOT_READ"
     """A task leaves a stop request to its body (`LEAVE_TO_BODY`), and the check finds no `stop_request` call in the
     body: a finding, because such a body runs to its end after a cancel."""
+    WAIT_MEMBER_NAME_REPEATED = "WAIT_MEMBER_NAME_REPEATED"
+    """Two members of one `wait_first` have the same name, so the answer cannot say which of them came first."""
+    WAIT_MEMBER_NAME_NOT_LITERAL = "WAIT_MEMBER_NAME_NOT_LITERAL"
+    """The name of a member of a `wait_first` is a computed value; write it as a text in the call."""
+    WAIT_MEMBER_NAME_EMPTY = "WAIT_MEMBER_NAME_EMPTY"
+    """The name of a member of a `wait_first` is an empty text."""
+    WAIT_MEMBER_NAME_NOT_IDENTIFIER = "WAIT_MEMBER_NAME_NOT_IDENTIFIER"
+    """The name of a member of a `wait_first` is no identifier: an ASCII letter or `_` first, then ASCII letters, digits
+    or `_`, and not `_` alone."""
+    WAIT_MEMBER_COUNT_ABOVE_MAXIMUM = "WAIT_MEMBER_COUNT_ABOVE_MAXIMUM"
+    """A `wait_first` has more than 8 members in the call. `wait_first_list` takes a list of up to 10,000."""
+    WAIT_MEMBER_LIST_NOT_LITERAL = "WAIT_MEMBER_LIST_NOT_LITERAL"
+    """A `wait_first` takes its members from a list (`*members`). `wait_first_list` waits for a list."""
+    HELD_CALLS_REFUSED = "HELD_CALLS_REFUSED"
+    """Held calls were refused at their apply in the last 24 hours: a finding of `check --live` with the count of each code."""
 
 @final
 @dataclass(frozen=True)

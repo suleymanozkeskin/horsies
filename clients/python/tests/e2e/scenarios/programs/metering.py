@@ -107,10 +107,12 @@ def program(mode: Mode) -> Program:
     ) -> horsies.WorkflowResult[Metered, SessionAbandoned]:
         total = 0
         for _ in range(EVENTS_PER_SESSION):
-            match await ctx.wait_first(Usage.arrival(), Close.arrival(), until=SIGNAL_WINDOW):
-                case horsies.First(horsies.SignalReceived(payload=Usage(units=units))):
-                    total += units
-                case horsies.Second(horsies.SignalReceived()):
+            match await ctx.wait_first(
+                horsies.Named('usage', Usage.arrival()), horsies.Named('close', Close.arrival()), until=SIGNAL_WINDOW
+            ):
+                case horsies.First('usage', used):
+                    total += used.payload.units
+                case horsies.First('close', _):
                     match await ctx.run_step(bill, BillIn(customer=value.customer, total=total)):
                         case horsies.Completed():
                             return horsies.Ok(Metered(customer=value.customer, total=total))

@@ -959,10 +959,28 @@ class HealthCheck:
 
 @final
 @dataclass(frozen=True)
+class RefusedHeldCallCount:
+    """The refused held calls of one refusal code, as `HeldCallRefusedEvent.code` names it."""
+    code: HeldCallRefusalCode | DeployCode | InvalidCallCode
+    calls: int
+
+@final
+@dataclass(frozen=True)
+class RefusedHeldCalls:
+    """Held calls that were refused at their apply: the transaction of the caller committed, and the run was not made.
+    `window` is how far back the counts go: 24 hours, or less when that time has more than 10,000 refusals. `by_code`
+    has each code that refused a call, the most frequent first."""
+    window: timedelta
+    by_code: tuple[RefusedHeldCallCount, ...]
+
+@final
+@dataclass(frozen=True)
 class HealthReport:
-    """Cluster health snapshot (bounded worker list and built-in checks). A worker with no snapshot yet is a `WorkerWithoutSnapshot`."""
+    """Cluster health snapshot (bounded worker list and built-in checks). A worker with no snapshot yet is a `WorkerWithoutSnapshot`.
+    `refused_held_calls` is a fact for an operator, and no check fails for it."""
     workers: tuple[WorkerFacts | WorkerWithoutSnapshot, ...]
     checks: tuple[HealthCheck, ...]
+    refused_held_calls: RefusedHeldCalls
 
 @final
 @dataclass(frozen=True)

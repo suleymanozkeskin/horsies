@@ -289,7 +289,7 @@ pub mod t21 {
 #[cfg(feature = "t22_held_answer_of_another_verb")]
 pub mod t22 {
     use crate::fixtures::*;
-    use horsies::{HeldAnswer, Client, HeldSend, KeyedSendOutcome, TaskRunRef};
+    use horsies::{Client, HeldAnswer, HeldSend, KeyedSendOutcome, TaskRunRef};
     /// `held_answer` gives the outcome of its own verb: an unkeyed held send never answers `KeyConflict` (E0308).
     pub async fn case(app: &Client, call: HeldSend<TaskRunRef<Order, Receipt, ChargeError>>) {
         if let Ok(HeldAnswer::Resolved(KeyedSendOutcome::KeyConflict(_))) =
@@ -300,7 +300,7 @@ pub mod t22 {
 
 #[cfg(feature = "t23_parsed_held_call_without_its_verb")]
 pub mod t23 {
-    use horsies::{Client, AnyHeldCall};
+    use horsies::{AnyHeldCall, Client};
     /// A parsed held call is the closed union of the held verbs: `held_answer` takes the verb's own type, never
     /// the union (E0277).
     pub async fn case(app: &Client, text: &str) {
@@ -387,8 +387,8 @@ pub mod t28 {
 #[cfg(feature = "t29_transient_error_in_a_caller_transaction")]
 pub mod t29 {
     use crate::fixtures::*;
-    use horsies::{CallerTransaction, Task};
     use horsies::sets::TxSendReason;
+    use horsies::{CallerTransaction, Task};
     /// A fault of a statement on the caller connection aborts the caller's transaction: a call there answers
     /// `CallerTransactionFailed` with that code as its cause, never `TransientError` (E0599).
     pub async fn case(tx: &mut CallerTransaction<'_, TestConnection>, order: Order) -> bool {
@@ -682,17 +682,101 @@ pub mod sealed_id {
 #[cfg(feature = "wait_first_of_nine_members")]
 pub mod wait_first_of_nine_members {
     use crate::fixtures::*;
-    use horsies::WorkflowContext;
+    use horsies::{WorkflowContext, wait_first};
     use std::time::Duration;
-    /// `wait_first` takes at most 8 members (E0277).
+    fn read<T>(_answer: T) {}
+    /// `wait_first!` takes at most 8 members: the message says "this one has 9".
     pub async fn case(ctx: WorkflowContext) {
-        let a = || NUDGE.arrival();
-        let _ = ctx
-            .wait_first(
-                (a(), a(), a(), a(), a(), a(), a(), a(), a()),
-                Duration::from_secs(1),
-            )
-            .await;
+        wait_first!(ctx, until = Duration::from_secs(1), {
+            m0 = NUDGE.arrival() => read(m0),
+            m1 = NUDGE.arrival() => read(m1),
+            m2 = NUDGE.arrival() => read(m2),
+            m3 = NUDGE.arrival() => read(m3),
+            m4 = NUDGE.arrival() => read(m4),
+            m5 = NUDGE.arrival() => read(m5),
+            m6 = NUDGE.arrival() => read(m6),
+            m7 = NUDGE.arrival() => read(m7),
+            m8 = NUDGE.arrival() => read(m8),
+            timeout => {},
+        });
+    }
+}
+
+#[cfg(feature = "wait_first_of_one_member")]
+pub mod wait_first_of_one_member {
+    use crate::fixtures::*;
+    use horsies::{WorkflowContext, wait_first};
+    use std::time::Duration;
+    fn read<T>(_answer: T) {}
+    /// `wait_first!` takes 2 members or more: the message says "this one has 1".
+    pub async fn case(ctx: WorkflowContext) {
+        wait_first!(ctx, until = Duration::from_secs(1), {
+            m0 = NUDGE.arrival() => read(m0),
+            timeout => {},
+        });
+    }
+}
+
+#[cfg(feature = "wait_first_with_a_repeated_name")]
+pub mod wait_first_with_a_repeated_name {
+    use crate::fixtures::*;
+    use horsies::{WorkflowContext, wait_first};
+    use std::time::Duration;
+    fn read<T>(_answer: T) {}
+    /// Each member of a `wait_first!` has its own name: the message says "two members have the name `nudge`".
+    pub async fn case(ctx: WorkflowContext) {
+        wait_first!(ctx, until = Duration::from_secs(1), {
+            nudge = NUDGE.arrival() => read(nudge),
+            nudge = NUDGE.arrival() => read(nudge),
+            timeout => {},
+        });
+    }
+}
+
+#[cfg(feature = "wait_first_with_the_name_underscore")]
+pub mod wait_first_with_the_name_underscore {
+    use crate::fixtures::*;
+    use horsies::{WorkflowContext, wait_first};
+    use std::time::Duration;
+    fn read<T>(_answer: T) {}
+    /// `_` is no name of a member of `wait_first!`: the message says "`_` names no member".
+    pub async fn case(ctx: WorkflowContext) {
+        wait_first!(ctx, until = Duration::from_secs(1), {
+            _ = NUDGE.arrival() => {},
+            nudge = NUDGE.arrival() => read(nudge),
+            timeout => {},
+        });
+    }
+}
+
+#[cfg(feature = "wait_first_with_a_name_outside_ascii")]
+pub mod wait_first_with_a_name_outside_ascii {
+    use crate::fixtures::*;
+    use horsies::{WorkflowContext, wait_first};
+    use std::time::Duration;
+    fn read<T>(_answer: T) {}
+    /// A name of a member of `wait_first!` is an ASCII identifier: the message says "has a character outside".
+    pub async fn case(ctx: WorkflowContext) {
+        wait_first!(ctx, until = Duration::from_secs(1), {
+            größe = NUDGE.arrival() => read(größe),
+            nudge = NUDGE.arrival() => read(nudge),
+            timeout => {},
+        });
+    }
+}
+
+#[cfg(feature = "wait_first_without_a_timeout_arm")]
+pub mod wait_first_without_a_timeout_arm {
+    use crate::fixtures::*;
+    use horsies::{WorkflowContext, wait_first};
+    use std::time::Duration;
+    fn read<T>(_answer: T) {}
+    /// A `wait_first!` says what happens when its time bound passes: the message says "the last arm is missing".
+    pub async fn case(ctx: WorkflowContext) {
+        wait_first!(ctx, until = Duration::from_secs(1), {
+            nudge = NUDGE.arrival() => read(nudge),
+            other = NUDGE.arrival() => read(other),
+        });
     }
 }
 
@@ -703,9 +787,7 @@ pub mod task_call_as_wait_member {
     use std::time::Duration;
     /// A wait member is an arrival, a `ChangeOf` or a pending step, not a call (E0277).
     pub async fn case(ctx: WorkflowContext, order: Order) {
-        let _ = ctx
-            .wait_first((Charge::call(order),), Duration::from_secs(1))
-            .await;
+        let _ = ctx.wait(Charge::call(order), Duration::from_secs(1)).await;
     }
 }
 
@@ -1818,8 +1900,7 @@ pub mod inline_step_call_has_no_start_by {
     use std::time::Duration;
     /// An inline step call has no `start_by` method (E0599).
     pub fn case(order: Order) {
-        let _ = Charge::inline_call(order)
-            .start_by(StartBy::FirstAttempt(Duration::from_secs(60)));
+        let _ = Charge::inline_call(order).start_by(StartBy::FirstAttempt(Duration::from_secs(60)));
     }
 }
 

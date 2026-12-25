@@ -665,58 +665,16 @@ meaning = "No stop request reached this attempt. No stop request is a named fact
 [outcome.First]
 verb = "ctx.wait_first"
 fact = "answer"
-params = ["A"]
-fields = { value = "A (the answer of member 1)" }
-meaning = "Member 1 of the wait came first; `value` is its answer. A wait_first answer names its member (Rust FirstOfN::First; Python and TypeScript a typed answer per member position)."
+params = ["K", "A"]
+fields = { member = "K (the name of the member)", answer = "A (the answer of that member)" }
+meaning = "The member `member` of the wait came first; `answer` is its answer. The caller gives the names in the call."
 
-[outcome.Second]
-verb = "ctx.wait_first"
+[outcome.FirstOfList]
+verb = "ctx.wait_first_list"
 fact = "answer"
 params = ["A"]
-fields = { value = "A (the answer of member 2)" }
-meaning = "Member 2 of the wait came first; `value` is its answer. A wait_first answer names its member (Rust FirstOfN::Second; Python and TypeScript a typed answer per member position)."
-
-[outcome.Third]
-verb = "ctx.wait_first"
-fact = "answer"
-params = ["A"]
-fields = { value = "A (the answer of member 3)" }
-meaning = "Member 3 of the wait came first; `value` is its answer. A wait_first answer names its member (Rust FirstOfN::Third; Python and TypeScript a typed answer per member position)."
-
-[outcome.Fourth]
-verb = "ctx.wait_first"
-fact = "answer"
-params = ["A"]
-fields = { value = "A (the answer of member 4)" }
-meaning = "Member 4 of the wait came first; `value` is its answer. A wait_first answer names its member (Rust FirstOfN::Fourth; Python and TypeScript a typed answer per member position)."
-
-[outcome.Fifth]
-verb = "ctx.wait_first"
-fact = "answer"
-params = ["A"]
-fields = { value = "A (the answer of member 5)" }
-meaning = "Member 5 of the wait came first; `value` is its answer. A wait_first answer names its member (Rust FirstOfN::Fifth; Python and TypeScript a typed answer per member position)."
-
-[outcome.Sixth]
-verb = "ctx.wait_first"
-fact = "answer"
-params = ["A"]
-fields = { value = "A (the answer of member 6)" }
-meaning = "Member 6 of the wait came first; `value` is its answer. A wait_first answer names its member (Rust FirstOfN::Sixth; Python and TypeScript a typed answer per member position)."
-
-[outcome.Seventh]
-verb = "ctx.wait_first"
-fact = "answer"
-params = ["A"]
-fields = { value = "A (the answer of member 7)" }
-meaning = "Member 7 of the wait came first; `value` is its answer. A wait_first answer names its member (Rust FirstOfN::Seventh; Python and TypeScript a typed answer per member position)."
-
-[outcome.Eighth]
-verb = "ctx.wait_first"
-fact = "answer"
-params = ["A"]
-fields = { value = "A (the answer of member 8)" }
-meaning = "Member 8 of the wait came first; `value` is its answer. A wait_first answer names its member (Rust FirstOfN::Eighth; Python and TypeScript a typed answer per member position)."
+fields = { index = "count", answer = "A (the answer of that member)" }
+meaning = "The member at `index` of the list of the caller came first (0 is the first member); `answer` is its answer."
 
 [outcome.Committed]
 verb = "in_transaction (TypeScript)"

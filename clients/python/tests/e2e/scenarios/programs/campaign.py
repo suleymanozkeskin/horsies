@@ -153,7 +153,7 @@ def program(mode: Mode) -> Program:
     async def race_return(ctx: horsies.AsyncWorkflowContext, value: Campaign) -> horsies.WorkflowResult[Launched]:
         first = await ctx.start_step(race_a, Label(label=value.campaign_id))
         second = await ctx.start_step(race_b, Label(label=value.campaign_id))
-        await ctx.wait_first(first, second, until=WORKFLOW_DEADLINE)
+        await ctx.wait_first(horsies.Named('a', first), horsies.Named('b', second), until=WORKFLOW_DEADLINE)
         return horsies.Ok(Launched(campaign_id=value.campaign_id))
 
     definitions = horsies.Definitions(

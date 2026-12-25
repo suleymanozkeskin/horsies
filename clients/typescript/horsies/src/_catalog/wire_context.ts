@@ -892,6 +892,10 @@ export interface CtxRecordFinishReqComputedValue {
   readonly value: Uint8Array;
 }
 
+export interface CtxRecordFinishReqComputedAboveStoredMaximum {
+  readonly kind: "above_stored_maximum";
+}
+
 export interface CtxRecordFinishReqComputedRaised {
   readonly kind: "raised";
   readonly errorType: string;
@@ -900,6 +904,7 @@ export interface CtxRecordFinishReqComputedRaised {
 
 export type CtxRecordFinishReqComputed =
   | CtxRecordFinishReqComputedValue
+  | CtxRecordFinishReqComputedAboveStoredMaximum
   | CtxRecordFinishReqComputedRaised;
 
 export interface CtxRecordFinishReq {
@@ -7467,6 +7472,10 @@ function encCtxRecordFinishReqComputedValue(val: CtxRecordFinishReqComputedValue
   return obj;
 }
 
+function encCtxRecordFinishReqComputedAboveStoredMaximum(_val: CtxRecordFinishReqComputedAboveStoredMaximum, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
+}
+
 function encCtxRecordFinishReqComputedRaised(val: CtxRecordFinishReqComputedRaised, _enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
   obj["error_type"] = val.errorType;
@@ -7479,6 +7488,8 @@ function encCtxRecordFinishReqComputed(val: CtxRecordFinishReqComputed, enc: Wir
   switch (val.kind) {
     case "value":
       return { kind: "value", ...encCtxRecordFinishReqComputedValue(val, enc) };
+    case "above_stored_maximum":
+      return { kind: "above_stored_maximum", ...encCtxRecordFinishReqComputedAboveStoredMaximum(val, enc) };
     case "raised":
       return { kind: "raised", ...encCtxRecordFinishReqComputedRaised(val, enc) };
   }

@@ -1189,6 +1189,18 @@ pub(crate) async fn health(shared: &ClientShared) -> Result<HealthReport, OpsRea
                     detail: check.detail,
                 })
                 .collect(),
+            refused_held_calls: RefusedHeldCalls {
+                window: report.refused_held_calls.window,
+                by_code: report
+                    .refused_held_calls
+                    .by_code
+                    .into_iter()
+                    .map(|count| RefusedHeldCallCount {
+                        code: crate::events_map::held_call_code_of(count.refusal),
+                        calls: count.calls,
+                    })
+                    .collect(),
+            },
         }),
         Err(refusal) => Err(refusal_of(refusal)),
     }

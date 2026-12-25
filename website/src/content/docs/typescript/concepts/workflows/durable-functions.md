@@ -333,8 +333,9 @@ The body scan reads only direct calls in the body source. It cannot see a call t
 | `ctx.state(run)`, `ctx.published(run, value)` | Reads, recorded. List the definition of the other run in `otherTargets`. |
 | `ctx.publish(value, v)` | Writes a published value of this run. No outcome. A value over the registered limit quarantines the run. No step records it: after a deploy that raises the limit, an unblock publishes the value. |
 | `ctx.reply(received, value)` | Answers a received signal that has a reply type. A second reply to one signal is a defect (`HorsiesDefect`): it writes nothing and quarantines the run. |
-| `ctx.wait(member, { until })` | Waits for one member (a signal arrival, the end request, a `Pending`, a `ChangeOf` member), or for `until`. The answer is the answer of the member itself, or `TIME_REACHED`. |
-| `ctx.waitFirst(members, { until, others })` | Waits for the first of 1 to 8 members (a signal arrival, a `Pending`, a `ChangeOf` member), or for `until`. `others` says what happens to the members that did not come first: see [Members That Did Not Come First](#members-that-did-not-come-first). List the definition of the run of a `ChangeOf` member in `otherTargets`. The answer names the member by its position: `FIRST`, `SECOND`, and so on, with the answer in `value`. The other answer is `TIME_REACHED`. |
+| `ctx.wait(member, { until, unfinished })` | Waits for one member (a signal arrival, the end request, a `Pending`, a `ChangeOf` member), or for `until`. The answer is the answer of the member itself, or `TIME_REACHED`. See [Members That Have Not Finished](#members-that-have-not-finished). |
+| `ctx.waitFirst(members, { until, unfinished })` | Waits for the first of 2 to 8 named members, or for `until`. The answer is `FIRST` with `member` and `answer`, or `TIME_REACHED`. See [Waits for the First Member](#waits-for-the-first-member). |
+| `ctx.waitFirstList(members, { until, unfinished })` | Waits for the first of a list of 1 to 10,000 members that the program builds at run time, or for `until`. The answer is `FIRST_OF_LIST` with `index` and `answer`, or `TIME_REACHED`. |
 | `ctx.waitAll(members, { until, onSignal })` | Waits for 1 to 8 members. With no options it answers a tuple in the order of the members. With `until`, the answer can be `TIME_REACHED`. A signal in `onSignal` ends the wait early. `ctx.waitAllList(list)` takes 1 to 10,000 members. |
 | `ctx.stopSteps(pending)` | Asks 1 to 1,000 open steps or children to stop. A step that ended keeps its outcome. |
 | `ctx.sleep(until)` | Suspends for a `Duration` (more than 0) or until a time (a `Date` or an `Instant`, such as one from `ctx.now()`). A sleep past the deadline of the run is not refused: the run ends `DEADLINE_PASSED`. |
@@ -487,20 +488,51 @@ The `cause` of `DatabaseStatementFailed` has one of three kinds:
 | `CONNECTION_LOST` | The connection was lost, or the statement was not sent. Nothing of the step commits, whatever the body does next. The next wake-up runs the body again, and this uses no attempt of the policy. |
 | `REFUSED_BY_HORSIES` | horsies refused the statement or its answer. `cause.code` is `TRANSACTION_CONTROL`, `TRANSACTION_ABORTED` (an earlier statement or call failed), `ANSWER_TOO_LARGE`, `COLUMN_TYPE_NOT_SUPPORTED`, `PARAMETER_REFUSED` or `NO_OPEN_STEP` (the body has ended). |
 
-## Members That Did Not Come First
+## Waits for the First Member
 
-`others` of `ctx.waitFirst` says what happens to the members that did not come first. When `until` passed, that is each member.
+Use `ctx.waitFirst` when the code names each member. Use `ctx.waitFirstList` when the program builds the list at run time and each member has the same answer type. Use `ctx.wait` for one member.
 
-| `others` | Meaning |
-|----------|---------|
-| `"LET_RUN"` (the default) | A step or a child goes on while the body runs. Wait for it later, or stop it with `ctx.stopSteps([pending])`. |
-| `"STOP"` | The open steps and children among them are stopped, as `ctx.stopSteps` does. |
+`ctx.waitFirst` takes 2 to 8 members, each under its name in one object literal. Do not use a name that reads as an integer. `horsies check` gives `WAIT_MEMBER_NAME_NOT_LITERAL` when the members are a variable, hold a spread or have a computed key. Match the member name first, then the answer:
 
 <!-- ts-check: skip partial -- one wait of a durable body; the page shows no body around it -->
 ```ts
 const charge = await ctx.startStep(chargeCard, order);
-const first = await ctx.waitFirst([charge], { until: Duration.minutes(2), others: "STOP" });
-// `first.kind` is "TIME_REACHED": `chargeCard` does not run any more.
+const first = await ctx.waitFirst(
+  { charge, endRequest: EndRequest.arrival() },
+  { until: Duration.minutes(2) },
+);
+if (first.kind === "TIME_REACHED") {
+  // No member came.
+} else {
+  switch (first.member) {
+    case "charge":
+      // `first.answer` is the outcome of `chargeCard`.
+      break;
+    case "endRequest":
+      // `first.answer` is the end request.
+      break;
+  }
+}
+```
+
+`ctx.waitFirstList` gives the position of the member in the list as `index`, and its answer as `answer`.
+
+The engine records members by position, so reordering the members of a wait that is still open, across a deploy, is a change that the version rule must handle.
+
+## Members That Have Not Finished
+
+`unfinished` of `ctx.wait`, `ctx.waitFirst` and `ctx.waitFirstList` says what happens to a member that has not finished when the answer comes. When `until` passed, that is each member.
+
+| `unfinished` | Meaning |
+|----------|---------|
+| `"LET_RUN"` (the default) | A step or a child goes on while the body runs. Wait for it later, or stop it with `ctx.stopSteps([pending])`. |
+| `"STOP"` | The open steps and children among them are stopped, as `ctx.stopSteps` does. One wait stops at most 1,000 open steps. |
+
+<!-- ts-check: skip partial -- one wait of a durable body; the page shows no body around it -->
+```ts
+const charge = await ctx.startStep(chargeCard, order);
+const answer = await ctx.wait(charge, { until: Duration.minutes(2), unfinished: "STOP" });
+// When `answer.kind` is "TIME_REACHED", `chargeCard` does not run any more.
 ```
 
 With `"STOP"`, the answer comes when the stopped steps have ended. A step that waits is cancelled at once. An attempt that runs gets a stop request (`STOPPED_BY_WORKFLOW_CODE`) and ends inside its cancel grace, so a wait whose `until` passed can answer that much later. The effect of an attempt before its stop is not undone. A signal arrival and a `ChangeOf` member have nothing to stop.
@@ -667,7 +699,9 @@ After a move, make the typed ref from the definition of the target version: `che
 | Limit | Value |
 |-------|-------|
 | Nesting depth of child runs | 32 (`CHILD_DEPTH_LIMIT_REACHED`) |
-| Members of one `waitFirst` or `waitAll` | 1 to 8 |
+| Members of one `waitFirst` | 2 to 8 |
+| Members of one `waitAll` | 1 to 8 |
+| Members of `waitFirstList` | 1 to 10,000 |
 | Members of `waitAllList` | 1 to 10,000 |
 | Items of `startSteps` | 1 to 10,000 |
 | Calls in one segment | `maxStepsPerSegment`, 1 to 10,000, default 1,000 |

@@ -345,6 +345,7 @@ pub(crate) mod sealed {
 /// The blocking forms: the blocking client, its caller transactions and the contexts of blocking bodies.
 pub mod blocking {
     pub use crate::blocking_forms::*;
+    pub use horsies_derive::blocking_wait_first as wait_first;
 }
 
 pub mod cli;
@@ -362,7 +363,7 @@ pub use code_sets::in_root::*;
 pub use context::*;
 pub use definitions::*;
 pub use graph::*;
-pub use horsies_derive::{HorsiesError, task, workflow};
+pub use horsies_derive::{HorsiesError, task, wait_first, workflow};
 pub use outcomes::*;
 pub use reasons::*;
 pub use run_filters::*;

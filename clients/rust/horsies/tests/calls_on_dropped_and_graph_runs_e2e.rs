@@ -9,9 +9,9 @@ use std::time::Duration;
 
 use horsies::sets::HeldSignalReason;
 use horsies::{
-    AllOf, AnyHeldCall, Attempt, AttemptStop, CallerTransaction, ChangeToken, ChangeWaitAnswer,
-    Client, CommandOutcome, DatabaseStepSpec, DatabaseStepStop, DatabaseStepTask, Definitions,
-    DurableFunction, DurableFunctionSpec, DurableRunRef, EndRequestAnswer, Execution, FirstOf1,
+    AllOf, AnyHeldCall, Attempt, AttemptStop, BoundedWaitAnswer, CallerTransaction, ChangeToken,
+    ChangeWaitAnswer, Client, CommandOutcome, DatabaseStepSpec, DatabaseStepStop, DatabaseStepTask,
+    Definitions, DurableFunction, DurableFunctionSpec, DurableRunRef, EndRequestAnswer, Execution,
     Graph, GraphBuilder, GraphEnd, GraphRunRef, GraphSpec, HeldAnswer, NameKind, NamedTarget,
     NoError, PageRequest, PublishedValue, RecordedRequestEndReason, RecordedVersionMoveReason,
     RequestEndOutcome, RequestEndReason, Retention, Retry, RunStop, RunningSteps, Signal,
@@ -70,9 +70,9 @@ impl DurableFunction for Receiver {
             .signal(GO)
     }
     async fn run(ctx: WorkflowContext, _input: String) -> Result<String, RunStop<NoError>> {
-        match ctx.wait_first((GO.arrival(),), DAY).await {
-            FirstOf1::First(received) => Ok(received.payload),
-            FirstOf1::TimeReached(_) => Ok("no signal".to_owned()),
+        match ctx.wait(GO.arrival(), DAY).await {
+            BoundedWaitAnswer::Member(received) => Ok(received.payload),
+            BoundedWaitAnswer::TimeReached(_) => Ok("no signal".to_owned()),
         }
     }
 }

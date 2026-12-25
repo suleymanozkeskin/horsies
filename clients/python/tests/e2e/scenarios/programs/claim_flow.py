@@ -210,8 +210,8 @@ def program(mode: Mode, build: int) -> Program:
         for step in (first, second, third):
             if isinstance(step, horsies.NotCompleted):
                 return step
-        match await ctx.wait_first(Decision.arrival(match_key=value.claim_id), until=DECISION_WINDOW):
-            case horsies.First(horsies.SignalReceived(payload=Decision(adjuster=adjuster))):
+        match await ctx.wait(Decision.arrival(match_key=value.claim_id), until=DECISION_WINDOW):
+            case horsies.SignalReceived(payload=Decision(adjuster=adjuster)):
                 pass
             case horsies.TimeReached():
                 raise RuntimeError(f'claim {value.claim_id}: no decision within the window')

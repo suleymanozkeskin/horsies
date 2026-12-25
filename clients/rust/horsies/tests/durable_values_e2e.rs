@@ -13,8 +13,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use horsies::{
-    AllOf, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, ChangeOf,
-    Definitions, DurableFunction, DurableFunctionSpec, EndHook, Execution, FirstOf1, Graph,
+    AllOf, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, BoundedWaitAnswer,
+    ChangeOf, Definitions, DurableFunction, DurableFunctionSpec, EndHook, Execution, Graph,
     GraphBuilder, GraphEnd, GraphSpec, HorsiesError, NoError, NodeOutcome, NodeOutcomeValue,
     PublishedValue, RunDeadline, RunEndHookInput, RunStop, Signal, StartOutcome, StepError, Task,
     TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, WorkflowContext,
@@ -313,18 +313,17 @@ impl DurableFunction for Reads {
             }
             Reading::WaitForPublished(id) => {
                 let run = Publisher::ref_of(id.parse().expect("a workflow run id"));
-                match ctx
-                    .wait_first((ChangeOf::published(&run, DRIFTING),), HOUR)
-                    .await
-                {
-                    FirstOf1::First(seen) => seen?.value.0,
-                    FirstOf1::TimeReached(_) => -1,
+                match ctx.wait(ChangeOf::published(&run, DRIFTING), HOUR).await {
+                    BoundedWaitAnswer::Member(seen) => seen?.value.0,
+                    BoundedWaitAnswer::TimeReached(_) => -1,
                 }
             }
             Reading::WaitForEnd(id) => {
                 let run = Publisher::ref_of(id.parse().expect("a workflow run id"));
-                match ctx.wait_first((ChangeOf::end(&run),), HOUR).await {
-                    FirstOf1::First(Ok(horsies::RunEndAnswer::Ended(Ok(value)))) => value.0,
+                match ctx.wait(ChangeOf::end(&run), HOUR).await {
+                    BoundedWaitAnswer::Member(Ok(horsies::RunEndAnswer::Ended(Ok(value)))) => {
+                        value.0
+                    }
                     _ => -1,
                 }
             }

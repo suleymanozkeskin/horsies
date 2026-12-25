@@ -38,6 +38,7 @@ SURFACES = [
     ("context.rs", "impl NoWaitApp {"),
     ("context.rs", "impl Attempt {"),
     ("context.rs", "impl WorkflowContext {"),
+    ("context.rs", "impl UnfinishedWait<'_> {"),
 ]
 
 HEADER = '''//! The blocking forms: the blocking client and its sub-surfaces, the blocking caller transactions, and the contexts
@@ -420,6 +421,15 @@ impl WorkflowContext {
         self.inner.end_run_cancelled_slot()
     }
 }
+
+/// The wait of a blocking durable body with the option [`Unfinished`](crate::Unfinished):
+/// `ctx.unfinished(Unfinished::Stop).wait(member, until)`.
+#[derive(Debug)]
+#[must_use = "the option belongs to the wait that comes after it"]
+pub struct UnfinishedWait<'c> {
+    inner: crate::UnfinishedWait<'c>,
+    runtime: BlockingRuntime,
+}
 '''
 
 # The body of a synchronous method that builds or lends a blocking type: (type, method) -> body.
@@ -455,6 +465,9 @@ TEMPLATES = {
     ("Client", "feed"): "&self.feed",
     ("Client", "ops"): "&self.ops",
     ("WorkflowContext", "new_segment"): "crate::durable_calls::new_segment(&self.inner.inner, D::NAME, D::VERSION, &input)",
+    ("WorkflowContext", "unfinished"): (
+        "UnfinishedWait { inner: self.inner.unfinished(unfinished), runtime: self.runtime.clone() }"
+    ),
     ("Attempt", "output"): "&self.output",
     ("Attempt", "app"): "&self.app",
 }
@@ -561,7 +574,7 @@ def body_of(owner: str, name: str, is_async: bool, params: str, returns: str, un
         return f'self.runtime.run("{owner}::{name}", self.inner.{name}({arguments}))'
     # A synchronous method delegates when it answers a plain value. A return type that names a blocking type has to
     # have a template, so the generator names it as not written.
-    blocking_words = ("Client", "Transaction", "CallsNow", "CallsAfterCommit", "Schedules", "Queues", "Limits", "Feed", "Ops", "Self", "OutputWriter", "NoWaitApp")
+    blocking_words = ("Client", "Transaction", "CallsNow", "CallsAfterCommit", "Schedules", "Queues", "Limits", "Feed", "Ops", "Self", "OutputWriter", "NoWaitApp", "UnfinishedWait")
     if any(word in returns for word in blocking_words):
         unwritten.append(f"{owner}::{name}")
         return NO_TEMPLATE
