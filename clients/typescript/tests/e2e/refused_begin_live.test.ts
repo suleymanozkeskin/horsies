@@ -17,6 +17,7 @@ const POLL_MS = 100;
 const MAX_WAIT = Duration.seconds(30);
 
 const OPTIONS = { input: h.int(), output: h.int(), timeout: Duration.seconds(20), retention: Retention.days(1) } as const;
+
 const TASKS = {
   ISOLATED: defineTask({ name: "refused_begin_isolated", execution: "ISOLATED", ...OPTIONS }),
   SHARED_ASYNC: defineTask({ name: "refused_begin_shared_async", execution: "SHARED_ASYNC", ...OPTIONS }),
@@ -64,6 +65,7 @@ async function queuedAttempt(connection: Client, taskName: string): Promise<Queu
       "FROM horsies.horsies_attempt_queue q JOIN horsies.horsies_task_names n ON n.task_name_id = q.task_name_id WHERE n.name = $1",
     [taskName],
   );
+
   const [row, ...more] = read.rows;
 
   // guarantee: X1
@@ -119,6 +121,7 @@ async function withWorker(label: string, body: (app: Horsies, connection: Client
         worker.child.kill("SIGKILL");
         await endedWithin(worker.ended, 10_000, "the kill of the worker");
         await connection.end();
+
         if (created.kind === "OK") await created.value.close();
       }
     });
