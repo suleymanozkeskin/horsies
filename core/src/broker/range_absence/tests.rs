@@ -6,7 +6,7 @@ use tokio_postgres::Client;
 use uuid::Uuid;
 
 use super::*;
-use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode};
+use crate::broker::enqueue_task::{send_task, send_task_batch, NoticeDrain, SendMode};
 use crate::broker::history_reads::{
     locate_task_run_in, read_task_run_detail, TaskLocateOutcome, PROBE_ATTEMPT_QUEUE_BY_ID,
 };
@@ -14,11 +14,14 @@ use crate::broker::outbox::{
     call_answer_horsies, send_in_caller_tx, CallAnswerOutcome, CallerSendOutcome,
     OutcomeUnknowableReason,
 };
-use crate::broker::repeat::{repeat_task_send, RemovedRecord, RepeatOutcome};
+use crate::broker::repeat::{
+    repeat_task_send, repeat_task_send_batch, RemovedRecord, RepeatOutcome,
+};
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::history::ddl::runtime_names::period_leaf_name;
 use crate::core::history::enqueue::{
-    prepare_task_send, PrepareSendConfig, PreparedTaskSend, TaskSendItem,
+    prepare_task_send, prepare_task_send_batch, PrepareSendConfig, PreparedTaskSend,
+    PreparedTaskSendBatch, TaskSendBatch, TaskSendItem,
 };
 use crate::core::history::identity::uuid7::mint_task_id_at;
 use crate::core::history::periods::first_day_of_range;
@@ -384,4 +387,62 @@ async fn a_rerun_source_that_ends_between_two_reads_shows_its_end() {
         matches!(source, RerunSourceSnapshot::Completed { source_task_run_id } if source_task_run_id == run_id),
         "{source:?}"
     );
+}
+
+/// A batch of two sends, one in the class of 14 days and one in the class of 30 days.
+async fn batch_over_two_classes(fx: &TaskSendFixture) -> PreparedTaskSendBatch {
+    let born = fx.db_now().await.timestamp_millis() - 1_000;
+    let items = [fx.period_14d_class, fx.period_30d_class]
+        .map(|class| {
+            let mut item = TaskSendItem::new("plain_task", class, b"{}".to_vec());
+            item.task_run_id = Some(mint_task_id_at(born).expect("an id"));
+            item
+        })
+        .to_vec();
+    prepare_task_send_batch(&TaskSendBatch::new(items), &PrepareSendConfig::default())
+        .expect("prepare the batch")
+}
+
+/// A committed batch has its runs in two partitions, and one of them is lost, in an open
+/// and in a closed range. Its repeat cannot give the first answer, and says so before the
+/// next pass too.
+#[tokio::test]
+async fn a_repeat_of_a_batch_that_lost_one_of_its_partitions_has_no_answer() {
+    for range_is_closed in [false, true] {
+        let fx = TaskSendFixture::new().await;
+        let client = connect(fx.pool.url()).await;
+        let batch = batch_over_two_classes(&fx).await;
+        let _sent = send_task_batch(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &batch,
+            SendMode::Fresh,
+        )
+        .await
+        .expect("send the batch");
+        let leaf = leaf_of(&fx, &client, batch.items[0].task_run_id).await;
+        if range_is_closed {
+            set_state(&client, &leaf, "state = 2, closed_at = now()").await;
+        }
+        drop_by_hand(&client, &leaf).await;
+
+        let repeated = repeat_task_send_batch(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &batch,
+        )
+        .await
+        .expect("the repeat has an answer");
+        assert!(
+            matches!(
+                repeated,
+                RepeatOutcome::OutcomeUnknowable {
+                    removed: RemovedRecord::IdRange { range_id, .. }
+                } if range_id == leaf.range_id
+            ),
+            "closed: {range_is_closed}: {repeated:?}"
+        );
+    }
 }

@@ -2104,7 +2104,8 @@ async fn first_copy_of_sends(
     if found.len() < items.len() {
         found = probe_task_runs_by_leaf(conn, log, items, class_meta, deadline).await?;
     }
-    let outcome = reconstruct_committed_batch(conn, log, items, &found, deadline).await?;
+    let outcome =
+        reconstruct_committed_batch(conn, log, items, &found, class_meta, deadline).await?;
     confirm_replication(conn, log, deadline).await?;
     Ok(Some(outcome))
 }
@@ -2468,6 +2469,7 @@ async fn reconstruct_committed_batch(
     log: StatementLog,
     items: &[PreparedTaskSend],
     found: &HashMap<Uuid, ProbedTaskRun>,
+    class_meta: &HashMap<i16, ClassMeta>,
     deadline: WorkDeadline,
 ) -> Result<RepeatOutcome<SendTaskBatchAnswer>, SendTaskError> {
     let mut without_run: Vec<ItemWithoutRun<'_>> = Vec::new();
@@ -2484,6 +2486,13 @@ async fn reconstruct_committed_batch(
                 retention_class_id: item.retention_class_id,
                 request_digest: item.request_digest,
                 once: item.once.as_ref(),
+                run_leaf: period_run_leaf(
+                    "horsies_task_runs",
+                    item.retention_class_id,
+                    item.task_run_id,
+                    class_meta.get(&item.retention_class_id),
+                )
+                .map_err(BrokerError::from)?,
             }),
         }
     }
@@ -2523,6 +2532,8 @@ struct ItemWithoutRun<'a> {
     request_digest: Uuid,
     /// `None` for an item with no key.
     once: Option<&'a PreparedOnceKey>,
+    /// The leaf that must hold the run; `None` in a class with no period.
+    run_leaf: Option<String>,
 }
 
 /// What the first call answered for the items whose run no leaf holds.
@@ -2627,7 +2638,8 @@ async fn replayed_key_rows(
 }
 
 /// The id range that explains why a run of a committed batch is missing: the
-/// range is detaching, dropped, pinned or purged. `None` for no items.
+/// range is detaching, dropped, pinned or purged, or its partition was dropped outside
+/// retention. `None` for no items.
 ///
 /// Errors: [`BrokerError::ReadContract`] when no range explains a
 /// missing run, and failed statements.
@@ -2643,7 +2655,7 @@ async fn removed_range_of(
     let indexes: Vec<i32> = (0..items.len()).map(item_index_i32).collect();
     let classes: Vec<i16> = items.iter().map(|item| item.retention_class_id).collect();
     let run_ids: Vec<Uuid> = items.iter().map(|item| item.run_id).collect();
-    let run_leaves: Vec<Option<String>> = vec![None; items.len()];
+    let run_leaves: Vec<Option<String>> = items.iter().map(|item| item.run_leaf.clone()).collect();
     let statement = &PROBE_PARTITION_RANGES_FOR_REPEAT;
     let bound = statement
         .bind()
@@ -3001,7 +3013,9 @@ async fn first_copy_of_starts(
     if found.len() < items.len() {
         found = probe_workflow_runs_by_leaf(conn, log, items, class_meta, deadline).await?;
     }
-    let outcome = reconstruct_committed_workflow_batch(conn, log, items, &found, deadline).await?;
+    let outcome =
+        reconstruct_committed_workflow_batch(conn, log, items, &found, class_meta, deadline)
+            .await?;
     confirm_replication(conn, log, deadline).await?;
     Ok(Some(outcome))
 }
@@ -3296,6 +3310,7 @@ async fn reconstruct_committed_workflow_batch(
     log: StatementLog,
     items: &[PreparedWorkflowStart],
     found: &HashMap<Uuid, ProbedWorkflowRun>,
+    class_meta: &HashMap<i16, ClassMeta>,
     deadline: WorkDeadline,
 ) -> Result<RepeatOutcome<StartWorkflowBatchAnswer>, StartWorkflowError> {
     let mut without_run: Vec<ItemWithoutRun<'_>> = Vec::new();
@@ -3312,6 +3327,13 @@ async fn reconstruct_committed_workflow_batch(
                 retention_class_id: item.retention_class_id,
                 request_digest: item.request_digest,
                 once: item.once.as_ref(),
+                run_leaf: period_run_leaf(
+                    "horsies_workflow_runs",
+                    item.retention_class_id,
+                    item.workflow_run_id,
+                    class_meta.get(&item.retention_class_id),
+                )
+                .map_err(BrokerError::from)?,
             }),
         }
     }

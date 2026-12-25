@@ -41,7 +41,7 @@
 //!         [`CallAnswerOutcome::OutcomeUnknowable`], or
 //!         [`CallAnswerOutcome::NotCommitted`].
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
 use tokio_postgres::error::SqlState;
@@ -3595,29 +3595,22 @@ async fn caller_transaction_status(
     }
 }
 
-static RUN_LEAF_IS_MISSING: TypedStatement = TypedStatement::new(
-    "outbox_run_leaf_is_missing",
-    "SELECT to_regclass('horsies.' || $1::text) IS NULL AS missing",
-    &[ParameterType::Text],
+static FIRST_MISSING_RUN_LEAF: TypedStatement = TypedStatement::new(
+    "outbox_first_missing_run_leaf",
+    "SELECT u.leaf FROM unnest($1::text[]) AS u(leaf) \
+     WHERE to_regclass('horsies.' || u.leaf) IS NULL \
+     ORDER BY u.leaf LIMIT 1",
+    &[ParameterType::TextArray],
 );
 
-/// Whether the rows of the range of `row` are gone by a drop outside retention: a
-/// recorded loss reaches the run of the item, or the leaf of its run rows is missing.
-/// `row` has a recorded range that retention did not reach. One round trip when no loss
-/// is recorded.
+/// The leaf of the run rows of the id range of `row`, a row of `stmt` with a recorded
+/// range.
 ///
-/// Errors: a failed statement, or a column that breaks its contract.
-async fn is_lost_outside_retention(
-    conn: &mut PooledConnection,
-    log: StatementLog,
+/// Errors: a column that breaks its contract.
+fn run_leaf_of_range(
     row: &tokio_postgres::Row,
     stmt: &'static TypedStatement,
-    deadline: WorkDeadline,
-) -> Result<bool, BrokerError> {
-    let run_id: Uuid = column(row, stmt, "item_run_id")?;
-    if loss_reaches(run_id, column(row, stmt, "run_rows_lost_at")?) {
-        return Ok(true);
-    }
+) -> Result<String, BrokerError> {
     let class_id: i16 = column(row, stmt, "retention_class_id")?;
     let family_code: i16 = column(row, stmt, "class_family")?;
     let family = RetentionFamily::from_i16(family_code).map_err(|_unknown| {
@@ -3630,11 +3623,30 @@ async fn is_lost_outside_retention(
     let lower_id: Uuid = column(row, stmt, "range_lower_id")?;
     let first_day = first_day_of_range("the id range of a call", lower_id)?;
     let leaf = period_leaf_name(run_rows_table(family), class_id, first_day)?;
-    let leaf = leaf.as_str().to_owned();
-    let bound = RUN_LEAF_IS_MISSING.bind().value(&leaf).finish();
+    Ok(leaf.as_str().to_owned())
+}
+
+/// The first of the ranges `kept`, by the name of their run leaf, whose leaf something
+/// other than retention dropped. One round trip for all of them, and none for no range.
+///
+/// Errors: a failed statement, or a column that does not decode.
+async fn first_range_with_no_leaf(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    kept: &BTreeMap<String, OutcomeUnknowableReason>,
+    deadline: WorkDeadline,
+) -> Result<Option<OutcomeUnknowableReason>, BrokerError> {
+    if kept.is_empty() {
+        return Ok(None);
+    }
+    let leaves: Vec<String> = kept.keys().cloned().collect();
+    let bound = FIRST_MISSING_RUN_LEAF.bind().value(&leaves).finish();
     let rows = query_on(conn, log, &bound, deadline).await?;
-    let answer = one_row(rows, &RUN_LEAF_IS_MISSING)?;
-    Ok(column(&answer, &RUN_LEAF_IS_MISSING, "missing")?)
+    let Some(row) = rows.first() else {
+        return Ok(None);
+    };
+    let missing: String = column(row, &FIRST_MISSING_RUN_LEAF, "leaf")?;
+    Ok(kept.get(&missing).cloned())
 }
 
 /// Where a call has its record.
@@ -3650,7 +3662,7 @@ enum RecordOfCall {
 /// What the id ranges of the items of a call say when the call has no `record`. A
 /// partition that was dropped outside retention explains it for a run row only.
 ///
-/// Errors: as [`is_lost_outside_retention`].
+/// Errors: as [`run_leaf_of_range`] and [`first_range_with_no_leaf`].
 #[allow(
     clippy::too_many_arguments,
     reason = "the rows of a probe with its statement, and what the caller knows of the call"
@@ -3665,6 +3677,7 @@ async fn classify_absent_partition_ranges(
     deadline: WorkDeadline,
 ) -> Result<CallAnswerOutcome, OutboxError> {
     let mut closed_unpurged = false;
+    let mut kept: BTreeMap<String, OutcomeUnknowableReason> = BTreeMap::new();
     for row in rows {
         let retention_class_id: i16 =
             column(row, stmt, "retention_class_id").map_err(BrokerError::from)?;
@@ -3699,21 +3712,27 @@ async fn classify_absent_partition_ranges(
                 ));
             }
             // Before "not committed": a lost partition can have held the run.
-            if record == RecordOfCall::RunRow
-                && is_lost_outside_retention(conn, log, row, stmt, deadline).await?
-            {
-                return Ok(CallAnswerOutcome::OutcomeUnknowable(
-                    OutcomeUnknowableReason::PartitionRangeLost {
-                        retention_class_id,
-                        range_id: rid,
-                        state,
-                    },
-                ));
+            if record == RecordOfCall::RunRow {
+                let lost = OutcomeUnknowableReason::PartitionRangeLost {
+                    retention_class_id,
+                    range_id: rid,
+                    state,
+                };
+                let run_id: Uuid = column(row, stmt, "item_run_id").map_err(BrokerError::from)?;
+                let lost_at = column(row, stmt, "run_rows_lost_at").map_err(BrokerError::from)?;
+                if loss_reaches(run_id, lost_at) {
+                    return Ok(CallAnswerOutcome::OutcomeUnknowable(lost));
+                }
+                let _same_range = kept.insert(run_leaf_of_range(row, stmt)?, lost);
             }
             if state == 2 {
                 closed_unpurged = true;
             }
         }
+    }
+
+    if let Some(lost) = first_range_with_no_leaf(conn, log, &kept, deadline).await? {
+        return Ok(CallAnswerOutcome::OutcomeUnknowable(lost));
     }
 
     if let Some(deleted_below) = swept_deleted_below {
