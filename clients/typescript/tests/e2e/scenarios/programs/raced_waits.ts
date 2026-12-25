@@ -158,7 +158,7 @@ export function program(mode: PortedMode): Program {
     deadline: WORKFLOW_DEADLINE,
     retention: RETENTION,
     signals: [Decided],
-    waitsOn: [follow.definition],
+    otherTargets: [follow.definition],
   });
 
   const slowBody = implement(slow, async (attempt: Attempt, value) => {

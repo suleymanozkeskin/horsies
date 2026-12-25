@@ -58,7 +58,7 @@ export const invoiceLifecycle = defineDurableFunction({
   signals: [FinanceApproval],
   published: [INVOICE_STAGE],
   endHooks: [ON_INVOICE_END],
-  waitsOn: [sendInvoiceEmail, chargeCard, postPayment, refundCharge],
+  otherTargets: [sendInvoiceEmail, chargeCard, postPayment, refundCharge],
 });
 
 /** What the body returns: the receipt, an invoice error, or the failure of a step. */

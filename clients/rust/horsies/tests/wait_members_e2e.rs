@@ -59,7 +59,7 @@ impl DurableFunction for OneOfEach {
     fn spec() -> DurableFunctionSpec<Self> {
         DurableFunctionSpec::new(Execution::Shared, RunDeadline::NoDeadline)
             .signal(GO)
-            .waits_on(Same::definition())
+            .other_target(Same::definition())
     }
 
     async fn run(ctx: WorkflowContext, number: i64) -> Result<Vec<String>, RunStop<NoError>> {
@@ -99,8 +99,8 @@ impl DurableFunction for ManyChanges {
     fn spec() -> DurableFunctionSpec<Self> {
         DurableFunctionSpec::new(Execution::Shared, RunDeadline::NoDeadline)
             .signal(GO)
-            .waits_on(Same::definition())
-            .waits_on(Sleeps::definition())
+            .other_target(Same::definition())
+            .other_target(Sleeps::definition())
     }
 
     async fn run(ctx: WorkflowContext, number: i64) -> Result<Vec<String>, RunStop<NoError>> {

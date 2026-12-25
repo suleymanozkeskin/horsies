@@ -1,8 +1,8 @@
 """The problems of a body or a graph builder that has calls whose targets the scan cannot name.
 
-A run may wait only for the definitions that its version lists: the targets that the scan names, and `waits_on`. A run that
+A run may wait only for the definitions that its version lists: the targets that the scan names, and `other_targets`. A run that
 reaches another definition is quarantined. So a call whose target the scan cannot name lists its candidates in `among`, and
-a function that gives its context or its builder to code that the scan cannot follow declares `waits_on`.
+a function that gives its context or its builder to code that the scan cannot follow declares `other_targets`.
 """
 
 from __future__ import annotations
@@ -75,7 +75,7 @@ type FunctionWord = Literal['body', 'builder']
 
 
 def _unnamed_problem(subject: HostSubject, call: UnnamedTarget, function_word: FunctionWord, site: SourceSite | None) -> HostProblem:
-    """A call that the scan sees and whose target it cannot name. `waits_on` does not replace the list of the call."""
+    """A call that the scan sees and whose target it cannot name. `other_targets` does not replace the list of the call."""
     word = 'task' if call.kind == 'TASK' else 'workflow'
     detail = (
         f'the {function_word} calls {call.written}, and the check cannot name the {word}; '
@@ -88,21 +88,21 @@ def wait_target_problems(
     subject: HostSubject,
     unresolved: Sequence[UnresolvedTargets],
     *,
-    declares_waits_on: bool,
+    declares_other_targets: bool,
     function_word: FunctionWord,
     site: SourceSite | None,
 ) -> list[HostProblem]:
-    """`WAIT_TARGETS_NOT_DECLARED` for each call whose target the scan cannot name, also beside a `waits_on`. For code that
-    the scan cannot follow: the same code, one time, when `waits_on` is empty, and else the finding `WAIT_TARGET_NOT_NAMED`
+    """`WAIT_TARGETS_NOT_DECLARED` for each call whose target the scan cannot name, also beside an `other_targets`. For code that
+    the scan cannot follow: the same code, one time, when `other_targets` is empty, and else the finding `WAIT_TARGET_NOT_NAMED`
     for each place. `site`: the definition."""
     problems = [
         _unnamed_problem(subject, entry, function_word, site) for entry in unresolved if isinstance(entry, UnnamedTarget)
     ]
     hidden = [entry for entry in unresolved if not isinstance(entry, UnnamedTarget)]
-    if hidden and not declares_waits_on:
+    if hidden and not declares_other_targets:
         detail = (
-            f'the check cannot read each call of the {function_word}, and it declares no waits_on; '
-            'list the possible targets in waits_on'
+            f'the check cannot read each call of the {function_word}, and it declares no other_targets; '
+            'list the possible targets in other_targets'
         )
         problems.append(host_problem(CheckProblemCode.WAIT_TARGETS_NOT_DECLARED, subject, detail, hidden[0].site or site))
         return problems
@@ -110,7 +110,7 @@ def wait_target_problems(
         host_problem(
             CheckProblemCode.WAIT_TARGET_NOT_NAMED,
             subject,
-            f'the {function_word} gives `{entry.handle}` to code that the check does not read; waits_on must list each task '
+            f'the {function_word} gives `{entry.handle}` to code that the check does not read; other_targets must list each task '
             'and workflow that this code can call, or the run is quarantined',
             entry.site or site,
         )

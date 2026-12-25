@@ -889,7 +889,7 @@ pub enum CheckProblemCode {
     ScheduleLimitKeyInvalid,
     /// A durable body or a graph builder has an unnameable step, child or node target, an unreadable body, or passes its
     /// context or its builder on, or a durable body observes another run, without declaring the possible targets in
-    /// `waits_on`.
+    /// `.other_target`.
     WaitTargetsNotDeclared,
     /// A name has a character, or a first character, that its form does not allow (a worker name, the name of an app database).
     NameTextInvalid,
@@ -898,8 +898,8 @@ pub enum CheckProblemCode {
     /// A node of a graph waits for the end of another node (`ended`), and the end join needs that other node to
     /// complete: when it does not complete, the run ends and the waiting node never runs.
     EndedNodeRequiredByEndJoin,
-    /// A body or a graph builder declares `waits_on` and has a call whose step, child or node target the check cannot
-    /// name: a finding that names the call, because a missing entry of `waits_on` quarantines the run.
+    /// A body or a graph builder declares `.other_target` and has a call whose step, child or node target the check cannot
+    /// name: a finding that names the call, because a missing entry of `.other_target` quarantines the run.
     WaitTargetNotNamed,
     /// A task leaves a stop request to its body (`OnStopRequest::LeaveToBody`), and the check finds no `stop_request`
     /// call in the body: a finding, because such a body runs to its end after a cancel.
@@ -1047,7 +1047,7 @@ impl DefinitionDefaults {
 
 /// `check` passed: the definitions checked and the graph builders run on their check inputs. `findings` lists what does
 /// not block (each with `CheckSeverity::Finding`): a body that the check could not read to its end, a target that the
-/// check cannot name beside a `.waits_on`, and a stop request that a body does not ask for. `defaults` lists the
+/// check cannot name beside an `.other_target`, and a stop request that a body does not ask for. `defaults` lists the
 /// defaults that each definition uses (queue, retry, retention, cancel grace), in the order of the definitions;
 /// `Display` prints them, one line each: `[DEFAULT] queue (task charge): default (priority 50)`.
 #[derive(Debug, Clone, PartialEq)]

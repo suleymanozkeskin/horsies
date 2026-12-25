@@ -202,7 +202,7 @@ def _workflow_texts(workflow: WorkflowDefinition) -> list[HandedText]:
     texts.extend(_name(_declared_signal(s, 'check.signal').name, owner, 'signal name') for s in workflow._signals)
     texts.extend(_name(value.name, owner, 'published value name') for value in workflow._published)
     texts.extend(_run_limit_texts(workflow._run_limit))
-    texts.extend(_name(target.name, version, 'wait target name') for target in workflow._waits_on)
+    texts.extend(_name(target.name, version, 'wait target name') for target in workflow._other_targets)
     texts.extend(_name(hook._target.name, version, 'end hook target name') for hook in workflow._end_hooks)
     return texts
 
