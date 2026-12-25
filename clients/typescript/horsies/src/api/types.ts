@@ -3817,7 +3817,7 @@ export interface EndHook<H> {
 }
 export type EndHookApi = {
   /** Starts a task run when the subject ends. `startWithin`: a length above 0 from that end in which
-   * the first attempt begins, or absent for no bound. */
+   * every attempt, retries too, must begin, or absent for no bound. */
   task<H>(task: TaskDefinition<H, unknown, unknown>, options?: { readonly startWithin?: Duration | undefined }): EndHook<H>;
   /** Starts a run of the workflow version that `workflow` names. Its own deadline bounds it. */
   workflow<H>(workflow: DurableFunctionDefinition<H, unknown, unknown> | GraphDefinition<H, unknown>): EndHook<H>;

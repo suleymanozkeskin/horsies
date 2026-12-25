@@ -146,7 +146,7 @@ The worker installs the schedules in the database. Then it fires `digest_every_2
 | `catchUp` | The number of the newest missed fire times that fire after downtime or a pause. At least 1, at most 2,147,483,647. See [After Downtime](/horsies/scheduling/scheduler-overview/#after-downtime-catch_up). |
 | `retention` | The retention of the runs. The default is the retention of the target. |
 | `priority` | The priority of the task run, 1 to 100. A task target only. |
-| `startWithin` | The length after the fire time in which the first attempt of the run begins. A task target only. |
+| `startWithin` | The length after the fire time in which every attempt, retries too, must begin. A task target only. |
 
 A workflow target takes neither `priority` nor `startWithin`. The type checker refuses them.
 

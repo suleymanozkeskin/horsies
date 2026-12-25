@@ -16,7 +16,7 @@ use horsies::{
     AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, Definitions,
     DurableFunction, DurableFunctionSpec, Execution, HorsiesDefect, HorsiesError, RunDeadline,
     RunStop, StartBy, StartOutcome, StepError, Task, TaskSpec, TestRuntime, TestRuntimeReason,
-    TestSettings, WorkflowContext, WorkflowRunState, blocking,
+    TestSettings, Timestamp, WorkflowContext, WorkflowRunState, blocking,
 };
 use horsies_test_support::database::TestDatabase;
 use serde::{Deserialize, Serialize};
@@ -128,7 +128,7 @@ impl DurableFunction for Ends {
             }
         }
         if input == End::StepAfterItsDeadline {
-            match ctx.run_step(Breaks::call(1).deadline(long_ago())).await {
+            match ctx.run_step(Breaks::call(1).start_by(long_ago())).await {
                 Err(StepError::NotCompleted(failure)) => {
                     let code = horsies::Reason::code(&failure.reason);
                     assert_eq!(code.text(), "DEADLINE_PASSED_BEFORE_ATTEMPT");
@@ -163,7 +163,7 @@ impl BlockingDurableFunction for BlockingEnds {
             }
         }
         if input == End::StepAfterItsDeadline {
-            match ctx.run_step(Breaks::call(1).deadline(long_ago())) {
+            match ctx.run_step(Breaks::call(1).start_by(long_ago())) {
                 Err(StepError::NotCompleted(failure)) => {
                     let code = horsies::Reason::code(&failure.reason);
                     assert_eq!(code.text(), "DEADLINE_PASSED_BEFORE_ATTEMPT");

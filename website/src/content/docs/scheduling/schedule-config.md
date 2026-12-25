@@ -176,7 +176,7 @@ Schedule(name, target, input, *, pattern, timezone, catch_up, retention=None, pr
 | `catch_up` | The number of the newest missed fire times that fire after downtime or a pause. At least 1. See [`catch_up`](/horsies/scheduling/scheduler-overview/#after-downtime-catch_up). |
 | `retention` | The retention of the runs. The default is the retention of the target. |
 | `priority` | The priority of the task run. A task target only. The default is the priority of the queue. |
-| `start_within` | The length after the fire time in which the first attempt of the run begins. A task target only. The default is no bound. |
+| `start_within` | The length after the fire time in which every attempt, retries too, must begin. A task target only. The default is no bound. |
 
 A schedule has no timeout, retry or execution of its own. The run takes them from its target. A schedule of a workflow starts the version of the target that it names.
 

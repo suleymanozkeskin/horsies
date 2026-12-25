@@ -89,7 +89,7 @@ context_record! {
         /// an input field, as a send carries it; `null` for another limit.
         limit_key: Option<KeyTextWire> => Input,
         end_hooks: EndHooks => EndHooks,
-        deadline: Option<TaskDeadlineWire> => Deadline,
+        deadline: Option<TaskDeadlineWire> => StartBy,
         /// The names of the definitions that the call can start, as it declares
         /// them; `null` for a call that declares none.
         among: Option<Candidates>,
@@ -119,7 +119,7 @@ context_record! {
         priority_override: Option<StepPriority> => Priority,
         limit_key: Option<KeyTextWire> => Input,
         end_hooks: EndHooks => EndHooks,
-        deadline: Option<TaskDeadlineWire> => Deadline,
+        deadline: Option<TaskDeadlineWire> => StartBy,
     }
 }
 
@@ -380,7 +380,7 @@ context_record! {
         retention: Option<RetentionWire> => Retention,
         plain_input: UserJson => Input,
         due: DueWire => Delay,
-        deadline: Option<TaskDeadlineWire> => Deadline,
+        deadline: Option<TaskDeadlineWire> => StartBy,
         once: Option<OnceWire> => Key,
         /// The run limit that the definition of the target declares, in the
         /// form of a send: the core makes its key, with the recording run as

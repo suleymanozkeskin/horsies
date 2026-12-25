@@ -1901,7 +1901,7 @@ pub struct EndHook<I> {
 
 impl<I> EndHook<I> {
     /// A task end hook. `start_within`: `Some(d)`, a length above 0 (no maximum) from the end of the run or the
-    /// step in which the first attempt begins, or `None` (no bound).
+    /// step in which every attempt, retries too, must begin, or `None` (no bound).
     pub fn task<T, E>(
         target: DefinitionRef<TaskRunRef<I, T, E>>,
         start_within: Option<Duration>,
@@ -2265,7 +2265,8 @@ impl Schedule {
         self.entry.retention = Some(retention);
         self
     }
-    /// Task targets only: the length after each fire in which the first attempt of the run begins (above 0, no maximum).
+    /// Task targets only: the length after each fire in which every attempt, retries too, must begin (above 0, no
+    /// maximum).
     pub fn start_within(mut self, start_within: Duration) -> Schedule {
         self.entry.start_within = Some(start_within);
         self

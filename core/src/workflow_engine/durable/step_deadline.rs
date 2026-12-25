@@ -1,6 +1,6 @@
-//! The deadline of a queued task step (`ctx.run_step(..., deadline=)`): the
+//! The deadline of a queued task step (`ctx.run_step(..., start_by=)`): the
 //! latest time at which an attempt of the step's task run may begin, as the
-//! send of a task takes it (`Deadline.first_attempt` / `every_attempt`, a
+//! send of a task takes it (`FirstAttempt` / `EveryAttempt`, a
 //! duration after the due time or an instant). The frontier resolves it at
 //! the step's due time and writes it on the task run and its entry; the
 //! deadline is a call option, not part of the call's identity, so a replay

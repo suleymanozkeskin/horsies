@@ -556,7 +556,8 @@ type AnyTaskDefinition = TaskDefinition<unknown, unknown, unknown>;
 type AnyWorkflowDefinition = WorkflowDefinition<unknown, unknown, unknown>;
 
 export interface EndHookNamespace {
-  /** Starts a task run when the subject ends. `startWithin`: a length above 0 (no maximum) from that end in which the first attempt begins, or
+  /** Starts a task run when the subject ends. `startWithin`: a length above 0 (no maximum) from that end in which every
+   * attempt, retries too, must begin, or
    * `null` / absent for no bound. */
   task<H>(task: TaskDefinition<H, unknown, unknown>, options?: { readonly startWithin?: Duration | null | undefined }): EndHook<H>;
   /** Starts a workflow run of the version that `workflow` names. Bounded by the workflow's own deadline (takes no hook

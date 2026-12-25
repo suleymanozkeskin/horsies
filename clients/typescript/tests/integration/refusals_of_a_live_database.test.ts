@@ -36,7 +36,7 @@ import {
   implement,
   ok,
 } from "horsies";
-import type { AppDatabase, KeyedRunLimit, ValueCodec } from "horsies";
+import type { AppDatabase, KeyedRunLimit, StartBy, ValueCodec } from "horsies";
 
 import { LOST_REPLY_GIVE_UP } from "../support/give_up_bounds.ts";
 import { assertDone, assertKind, assertOk } from "../support/outcomes.ts";
@@ -189,7 +189,7 @@ async function idle(rt: TestRuntime): Promise<void> {
   assertDone(await rt.runUntilIdle({ maxItems: 500 }));
 }
 
-/** A deadline one minute after now: it passes when the clock moves by `TWO_MINUTES`. */
+/** A start bound one minute after now: it passes when the clock moves by `TWO_MINUTES`. */
 async function inOneMinute(rt: TestRuntime): Promise<StartBy> {
   const now = assertOk(await rt.clock.now());
 
@@ -230,7 +230,7 @@ function asANewerHorsiesWritesIt(cursor: PageCursor): PageCursor {
 describe("a deadline that passes before the call is applied", () => {
   test("a held send that is applied after its deadline is not sent", { timeout: TEST_TIMEOUT_MS }, async () => {
     await withRuntime("late_apply", async (rt, databaseUrl) => {
-      const options = { key: Once("late", { keep: Duration.days(1) }), deadline: await inOneMinute(rt) };
+      const options = { key: Once("late", { keep: Duration.days(1) }), startBy: await inOneMinute(rt) };
 
       const committed = await withConnection(databaseUrl, async (connection) =>
         rt.app.inTransaction(connection, async (tx) => tx.afterCommit.sendKeyed(ECHO, { label: "late" }, options)),
@@ -252,7 +252,7 @@ describe("a deadline that passes before the call is applied", () => {
     await withRuntime("late_repeat", async (rt) => {
       rt.loseReplyUntilGiveUp("SEND");
 
-      const lost = assertKind(await rt.app.send(ECHO, { label: "late" }, { deadline: await inOneMinute(rt) }), "MAYBE_SENT");
+      const lost = assertKind(await rt.app.send(ECHO, { label: "late" }, { startBy: await inOneMinute(rt) }), "MAYBE_SENT");
 
       // The other database never saw a commit of the first call.
       await withRuntime("late_repeat_other", async (other) => {
@@ -268,7 +268,7 @@ describe("a deadline that passes before the call is applied", () => {
 
   test("a repeat of a batch that did not commit names the item whose deadline passed", { timeout: TEST_TIMEOUT_MS }, async () => {
     await withRuntime("late_batch", async (rt) => {
-      const items = [{ input: { label: "no deadline" } }, { input: { label: "late" }, deadline: await inOneMinute(rt) }];
+      const items = [{ input: { label: "no bound" } }, { input: { label: "late" }, startBy: await inOneMinute(rt) }];
 
       rt.loseReplyUntilGiveUp("SEND_BATCH");
 

@@ -285,7 +285,8 @@ class EndHook:
     `StepEndHookInput` (`horsies check`: `END_HOOK_INPUT_TYPE_MISMATCH`)."""
     @staticmethod
     def task[In, T, E](target: Task[In, T, E], *, start_within: timedelta | None = None) -> EndHook:
-        """`start_within`: none, or a length above 0 from the end of the run or the step; the first attempt begins in it."""
+        """`start_within`: none, or a length above 0 from the end of the run or the step, in which every
+        attempt, retries too, must begin."""
     @overload
     @staticmethod
     def workflow[In, T, E](target: DurableFunction[In, T, E]) -> EndHook: ...

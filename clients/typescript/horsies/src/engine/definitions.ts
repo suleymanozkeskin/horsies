@@ -610,7 +610,8 @@ function optionObject(value: unknown, owner: string, builder: string): Record<st
 /** The facts of a start bound built by `FirstAttempt` or `EveryAttempt`. */
 export function startByFact(startBy: unknown): StartByFact {
   const bound = optionObject(startBy, "StartBy", START_BY_BUILDERS);
-  const scope = startByScope(bound[brand]);
+  // SAFETY: the brand is an own member of a value of the builders; `startByScope` refuses any other value of it.
+  const scope = startByScope((bound as { readonly [brand]?: unknown })[brand]);
   const kind = bound["_kind"];
 
   if (kind === "AT") {

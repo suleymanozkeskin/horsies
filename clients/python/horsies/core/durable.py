@@ -478,7 +478,7 @@ def _handle_unanswered(
             assert_never(unans)
 
 
-def encode_step_deadline(start_by: StartBy | None, subject: str = 'ctx.run_step') -> wc.CtxRunStepReqDeadline | None:
+def encode_step_deadline(start_by: StartBy | None) -> wc.CtxRunStepReqDeadline | None:
     if start_by is None:
         return None
     scope: Literal['BEFORE_FIRST_ATTEMPT', 'BEFORE_EVERY_ATTEMPT'] = (
@@ -1618,7 +1618,7 @@ class DurableContextEngine:
                     wc.CtxRunStepReqEndHooksItemTaskDeadlineAfterEnd,
                     wc.CtxRunStepReqEndHooksItemTaskDeadlineNoDeadline,
                 ),
-                deadline=encode_step_deadline(item._start_by, f'ctx.start_steps, item {index}'),
+                deadline=encode_step_deadline(item._start_by),
             )
             for index, item in enumerate(items)
         ]
