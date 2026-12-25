@@ -224,6 +224,7 @@ check passed: 5 definitions, 0 builders
 [DEFAULT] retry (task explode): none (at most one attempt)
 [DEFAULT] retention (task explode): 7 days
 [DEFAULT] cancel_grace (task explode): 5 s
+[WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
 add: Completed(value=5)
 slugify: Completed(value='hello-world')
 render_report: Completed(value='report:q4:attempt-1')
@@ -288,10 +289,10 @@ The attempt gives the facts of this try:
 | Property | Meaning |
 |----------|---------|
 | `attempt.number` | The 1-based attempt number. |
-| `attempt.operation_key` | The same text in every attempt of the run. Pass it to an outside system as its equality key. |
+| `attempt.operation_key` | The same text in every attempt of the run and in every rerun of it. Pass it to an outside system as its equality key. |
 | `attempt.fencing_token` | Grows with every attempt. Pass it to a store that refuses a write with a lower token. See [Fencing Token](/horsies/concepts/fencing-token/). |
 | `attempt.run` | The id of the task run. |
-| `attempt.app` | The calls that a body may make without waiting: `send`, `start`, `signal`, reads. A call that writes commits only while the attempt holds its claim: after that it gives `AttemptLostClaim`, and nothing was written. |
+| `attempt.app` | The calls that a body may make without waiting: sends, starts, signals, `repeat`, the commands on a run, and the reads `state`, `published` and `workflow_run`. A call that writes commits only while the attempt holds its claim: after that it gives `AttemptLostClaim`, and nothing was written. |
 | `attempt.origin` | What made this run, as an `Origin` value: `SentByCaller`, `ScheduledFire`, `SentByRun`, `RerunOf` or `EndHookOf`. |
 | `attempt.root_origin` | The origin of the root run of the run tree of this attempt. A rerun starts a new tree, so every attempt in that tree reads `RerunOf` with the direct source of the rerun. |
 | `attempt.worker` | The id of the worker, or `RanOnTestRuntime` on the test runtime. |

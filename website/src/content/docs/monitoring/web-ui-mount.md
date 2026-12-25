@@ -147,7 +147,7 @@ Run it with the worker of Health Reads running and with `DATABASE_URL` and `OPS_
 
 ## Paths
 
-The UI app reads the mount path from the `root_path` of the ASGI scope. A site that mounts it at `/ops` serves the page at `/ops/`, the API at `/ops/api/...` and the fleet metrics at `/ops/metrics`.
+The UI app reads the mount path from the `root_path` of the ASGI scope. A site that mounts it at `/ops` serves the page at `/ops/`, the API at `/ops/api/...` and the fleet metrics at `/ops/metrics`. The table lists the main paths. Each other GET path under `/api/` is a read too, so a proxy that filters by path allows every GET path under `/api/`.
 
 | Path | Method | Access |
 |------|--------|--------|

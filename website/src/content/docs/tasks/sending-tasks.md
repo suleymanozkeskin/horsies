@@ -202,6 +202,7 @@ check passed: 2 definitions, 0 builders
 [DEFAULT] retry (task single_flight): none (at most one attempt)
 [DEFAULT] retention (task single_flight): 7 days
 [DEFAULT] cancel_grace (task single_flight): 5 s
+[WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
 sent echo
 delayed run completed: later
 keyed: first send
@@ -221,14 +222,14 @@ limit: second run refused by one_at_a_time, max_open 1
 | `app.send_batch(task, items)` | 1 to 1,000 runs in one transaction | Items are `SendItem`. No key. |
 | `app.send_batch_keyed(task, items)` | 1 to 1,000 runs in one transaction | Items are `KeyedSendItem`. |
 
-Each call takes these arguments, and each item of a batch takes them too:
+`send` and `send_keyed` take these arguments. In a batch, each item takes them:
 
 | Argument | Meaning |
 |----------|---------|
 | `delay` | A `timedelta` from now, or a `datetime`. The run is not claimable before then. |
 | `deadline` | `Deadline.first_attempt(start_by)`: only the first attempt must begin by then. `Deadline.every_attempt(start_by)`: every attempt, retries included, must begin by then. `start_by` is a `timedelta` from the due time or a `datetime`. A run that cannot begin in time ends with a `DEADLINE_PASSED_*` code. |
 | `priority` | 1 to 100. 1 is the highest. The default is the priority of the queue. |
-| `retention` | A `Retention` for this run. With no `retention`, the call carries none and the core uses the retention class of the registered task definition (`RETENTION_CLASS_NOT_REGISTERED` if the class is not registered). |
+| `retention` | A `Retention` for this run. It must be a retention that a worker registered: another one is refused with `RETENTION_CLASS_NOT_REGISTERED`. With no `retention`, the run has the retention of the registered task. |
 | `queue` | A `Queue` that replaces the queue of the task for this run. The queue must be registered by a definition. |
 
 The input must fit the declared input type of the task. A value that does not fit gives `NotSent(InvalidCall)` with the code `INPUT_REFUSED`, before any write. The input of a start follows the same rule. The payload of a signal that does not fit gives `PAYLOAD_REFUSED`. The calls of a caller transaction refuse the same values.

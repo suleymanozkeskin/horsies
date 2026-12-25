@@ -107,6 +107,7 @@ from horsies import (
     RetryCondition,
     Sent,
     TaskRunId,
+    TaskRunRef,
 )
 
 from tasks import DEFINITIONS, ChargeInput, WelcomeInput, charge, send_welcome
@@ -180,7 +181,7 @@ async def read_run(run_id: str) -> dict[str, str]:
     app: AsyncHorsies = api.state.horsies
     match TaskRunId.parse(run_id):
         case Ok(parsed):
-            run = charge.ref(parsed)
+            run = TaskRunRef.of_id(parsed)
         case Err(error):
             raise HTTPException(status_code=400, detail=error.detail)
     match await app.state(run):
@@ -212,7 +213,7 @@ async def read_run(run_id: str) -> dict[str, str]:
 
 ## The Idempotency Key
 
-`app.send_keyed(task, input, key=Once(key_text, keep=timedelta(days=1)))` makes one run for one key. The key is 1 to 255 bytes and has no NUL character (`TEXT_HAS_NUL`). While the run is open, and for `keep` after its end, the same key and the same input give the existing run (`Sent` with `already_sent` true). The same key with another input gives `KeyConflict(run)`.
+`app.send_keyed(task, input, key=Once(key_text, keep=timedelta(days=1)))` makes one run for one key. The key is 1 to 255 bytes and has no NUL character (`TEXT_HAS_NUL`). While the run is open, and for `keep` after its end, the same key, the same input and the same options (`queue`, `priority`, `delay`, `deadline`, `retention`) give the existing run (`Sent` with `already_sent` true). Another input or another option gives `KeyConflict(run)`. Give `delay` and `deadline` as a `timedelta`: a `datetime` from the clock differs in each call.
 
 The route answers 202 for a new run, 200 for a repeated request and 409 for a key that names another input.
 

@@ -133,7 +133,7 @@ export const app = created.value;
 |---------|---------|
 | `COMMITTED` | The transaction committed. `value` is what the body returned. Every `SENT_ON_COMMIT` and `..._HELD` outcome of the body now holds. |
 | `ROLLED_BACK` | A horsies call or a SQL statement of the body failed, so PostgreSQL turned the `COMMIT` into a rollback. Nothing is stored. `value` is what the body returned. |
-| `NOT_COMMITTED` | The `BEGIN` or the `COMMIT` failed. Nothing is stored. The same transaction later can work. |
+| `NOT_COMMITTED` | The `BEGIN` or the `COMMIT` failed for a passing cause of the database. Nothing is stored. The same transaction later can work. Another failure, such as a deferred constraint that the `COMMIT` checks, stores nothing and is thrown as the error of the driver. |
 | `MAYBE_COMMITTED` | The reply of the `COMMIT` was lost, or the server ended the session at the `COMMIT`. The transaction may have committed. Read `reason.runIds`, the runs that the transaction wrote or held, and reconcile. |
 
 An exception that the body throws rolls the transaction back and is thrown again. It is not a horsies failure.
@@ -172,7 +172,8 @@ In a database step, `tx.connection.query(text, params)` answers `{ rows, rowCoun
 | `CALL_NOT_COMMITTED_YET` | No record yet. Your transaction may still be open. Read again later. |
 | `CALL_NOT_YET_APPLIED` | The transaction committed. horsies has not applied the call yet. |
 | `CALL_NOT_COMMITTED` | The transaction rolled back, or a failover lost it before it reached the new primary. The call never applies. |
-| The answer of the verb | For example `SENT` for a keyed send. The apply can refuse the call: `NOT_SENT` with `RUN_LIMIT_FULL`, `ID_RANGE_CLOSED` or `APPLY_REFUSED`, or `KEY_CONFLICT` for a keyed call. |
+| The answer of the verb | For example `SENT` for a keyed send. The apply can refuse the call: `NOT_SENT` with `RUN_LIMIT_FULL`, `ID_RANGE_CLOSED` or `APPLY_REFUSED`, or `KEY_CONFLICT` for a keyed call. `MAYBE_SENT` with `OUTCOME_UNKNOWABLE`: retention removed the record of the call, so reconcile by the run ids. |
+| `NOT_READ` | The read failed. `reason` says why. |
 
 A held call waits in `CALL_NOT_YET_APPLIED` until a worker applies it. The wait can take days, for example when no worker runs, or when the value codec throws for a value of the call. A later apply still makes the run, with the id that the call gave you.
 

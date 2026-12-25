@@ -224,6 +224,7 @@ check passed: 4 definitions, 0 builders
 [DEFAULT] queue (task no_retry): default (priority 50)
 [DEFAULT] retry (task no_retry): none (at most one attempt)
 [DEFAULT] cancel_grace (task no_retry): 5 s
+[WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
 flaky: job on attempt 3 | attempts: 3
 hopeless: UNAVAILABLE from attempt 3 | attempts: 3
 crashy: job on attempt 2 | attempts: 2
@@ -239,7 +240,7 @@ no_retry: ended on the first error | attempts: 1
 | `Retry.exponential({ maxAttempts, base, maxDelay, jitterPct, on })` | `min(base * 2^(n-2), maxDelay)`. |
 
 - `maxAttempts` counts every attempt, the first one too. It is from 2 to 32,767.
-- `jitterPct` (0 to 100) moves each delay by up to that percentage in both directions.
+- `jitterPct` (0 to 100) moves each delay by up to that percentage in both directions, after `maxDelay`. `delay` and `base` are at least 1 second, and no delay is below 1 second.
 - `on` is the closed list of failures that start a new attempt. A failure that is not in the list ends the run. `on` has no default: a policy always says what it retries.
 - A declared error in `on` must be in the `errors` list of the same task. The type checker refuses another error. `Horsies.create` and `horsies check` also refuse it.
 - `Retry.none()` has no `on`.
@@ -266,7 +267,7 @@ A body on a shared seat that does not stop after its timeout ends with `TASK_STU
 
 A retry runs the body again, after a failure that may have happened in the middle of a side effect. Two facts make the repeat safe:
 
-- `attempt.operationKey` is the same in every attempt of the run. Pass it to an outside system as its equality key, so that the system does one effect per run.
+- `attempt.operationKey` is the same in every attempt of the run and in every rerun of it. Pass it to an outside system as its equality key: the system then does one effect for the run and all its reruns.
 - `attempt.fencingToken` grows with every attempt. A store that refuses a write with a lower token stops an old attempt from overwriting the work of a newer one. See [Fencing Token](/horsies/concepts/fencing-token/).
 
 A task with process-loss codes in `on` is only correct when its outside effects use these two facts.

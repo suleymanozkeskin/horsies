@@ -213,7 +213,7 @@ failing checks: 0
 feed events: TaskRunEndedEvent, TaskRunSentEvent
 ```
 
-The order of the checks is not fixed.
+The report holds each check once. Read a check by its `name`.
 
 ## `app.ops.list_runs`
 
@@ -286,7 +286,7 @@ The report has `workers` and `checks`. See [Worker & Database Health](/horsies/m
 
 | Check | Fails when |
 |-------|------------|
-| `SCHEMA` | The schema of the database is not the schema of this build. |
+| `SCHEMA` | The schema of the database does not admit this build. A newer schema that still admits it passes. |
 | `FUTURE_ID_RANGES` | A retention class has fewer id ranges ahead than it needs, or the partitions of a class that is kept forever do not exist yet. A send whose range is not open yet is refused with the transient code `ID_RANGE_NOT_OPEN`. This is the readiness check for sends. |
 | `FEED_READER_LAG` | A registered feed reader is behind and its saved position is at least 80 percent of its `max_lag` old. At the end of `max_lag` its read answers `FeedGap`. |
 | `FEED_SEQUENCER_LAG` | The sequencer of the event feed has stopped: this process has seen the same oldest pending event group for 10 seconds. The first health read of a process passes, because it sees each group for the first time. A sequencer that is slow but works passes too. |
