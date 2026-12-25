@@ -94,6 +94,10 @@ pub(crate) const CLAIM_ONE_CAPPED_POOL: RoundTrips = 5;
 /// looks for due entries without a lock, and it finds none.
 pub(crate) const CLAIM_CAPPED_NOTHING_DUE: RoundTrips = 1;
 
+/// A claim while every permit of its queues, or of the cluster, is taken: the same statement
+/// reads the free permits first, and no entry of a queue.
+pub(crate) const CLAIM_WITHOUT_A_PERMIT: RoundTrips = 1;
+
 /// The input read before the begin of a plain attempt: one statement of the
 /// leaf of its retention class and period. The class is cached.
 pub(crate) const INPUT_READ_PLAIN: RoundTrips = 1;

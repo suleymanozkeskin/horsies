@@ -70,15 +70,15 @@ pub(super) static LOCK_LIVE_WORKER_FOR_SHARE: TypedStatement = TypedStatement::n
 
 /// The permit pools of the cluster and of the served queues, in ascending
 /// pool order, each with its first stripe that has a free permit (locked,
-/// `SKIP LOCKED`), and whether any stripe has one, locked or not.
+/// `SKIP LOCKED`), and how many are free in the pool, in locked stripes too.
 static LOCK_PERMIT_POOLS_WITH_FIRST_STRIPE: TypedStatement = TypedStatement::new(
     "claims_lock_permit_pools_first_stripes",
     "SELECT p.pool_id, p.kind, p.queue_id, s.stripe, s.free, \
-            EXISTS ( \
-                SELECT 1 \
-                FROM horsies.horsies_queue_permit_stripes any_free \
-                WHERE any_free.pool_id = p.pool_id AND any_free.free > 0 \
-            ) AS has_free \
+            ( \
+                SELECT coalesce(sum(every.free), 0) \
+                FROM horsies.horsies_queue_permit_stripes every \
+                WHERE every.pool_id = p.pool_id AND every.free > 0 \
+            )::int8 AS free_in_pool \
      FROM ( \
          SELECT pool_id, kind, queue_id \
          FROM horsies.horsies_queue_permit_pools \
@@ -121,8 +121,8 @@ static LOCK_MORE_FREE_STRIPES: TypedStatement = TypedStatement::new(
 struct LockedPoolStripes {
     stripes: Vec<(i16, i32)>,
     total_free: usize,
-    /// The pool has a free permit, but in no stripe that this pass could lock.
-    free_elsewhere: bool,
+    /// The free permits of the pool, also those in stripes that this pass could not lock.
+    free_in_pool: usize,
 }
 
 impl LockedPoolStripes {
@@ -652,19 +652,27 @@ pub(super) async fn run_claim_pass<K: ClaimKind>(
             let due = look.due_routes(&routes);
             if due.is_empty() {
                 return Ok(PassParts {
-                    left: LeftInRoutes::NoneDue(look.next_due),
+                    left: look.left_with_nothing_to_claim(),
+                    cluster_permits_exhausted: look.cluster_is_full,
+                    exhausted_queue_ids: look.full_queue_ids,
                     ..PassParts::idle(true)
                 });
             }
-            claim_under_permits(&mut conn, log, kind, &due, look.next_due, deadline).await
+            claim_under_permits(&mut conn, log, kind, &due, &look, deadline).await
         }
     }
 }
 
 /// What the first statement of a pass read, without a lock, when a permit pool exists.
 struct Look {
+    /// The queues with a free permit, or with no cap, that have a due entry.
     due_queue_ids: Vec<i16>,
-    /// The first later due time in every served queue.
+    /// The cluster has no free permit: no queue was read.
+    cluster_is_full: bool,
+    /// The queues with no free permit: they were not read. A permit that comes back after the
+    /// snapshot of the statement owes a notice, which commits with it.
+    full_queue_ids: Vec<i16>,
+    /// The first later due time in every queue that was read.
     next_due: NextDue,
 }
 
@@ -681,8 +689,38 @@ impl Look {
         })?;
         Ok(Self {
             due_queue_ids: column(first, statement, "due_queue_ids")?,
+            cluster_is_full: column(first, statement, "cluster_is_full")?,
+            full_queue_ids: column(first, statement, "full_queue_ids")?,
             next_due: NextDue::from_seconds_away(flags.next_due_seconds, answered_at),
         })
+    }
+
+    /// `exhausted`, found under the locks, with the queues that were full before. Pure.
+    fn with_full_queues(&self, exhausted: Vec<i16>) -> Vec<i16> {
+        self.full_queue_ids
+            .iter()
+            .copied()
+            .chain(exhausted)
+            .collect()
+    }
+
+    /// What kept the served queues that were not read. Pure.
+    fn refusal(&self) -> PermitRefusal {
+        match self.cluster_is_full || !self.full_queue_ids.is_empty() {
+            true => PermitRefusal::NoneFree,
+            false => PermitRefusal::NoQueue,
+        }
+    }
+
+    /// What a pass left that found no due entry in the queues that it read. A queue without a
+    /// free permit can have one. Pure.
+    fn left_with_nothing_to_claim(&self) -> LeftInRoutes {
+        match self.refusal() {
+            PermitRefusal::NoQueue => LeftInRoutes::NoneDue(self.next_due),
+            kept @ (PermitRefusal::NoneFree | PermitRefusal::FreeButHeld) => {
+                kept.left(self.next_due)
+            }
+        }
     }
 
     /// The routes of the queues that have a due entry. Pure.
@@ -697,18 +735,18 @@ impl Look {
 
 /// The pass of a cluster or a served queue with a permit pool: one
 /// transaction that locks the stripes, takes and commits. `routes` are those of the queues
-/// with a due entry. `next_due` is the first later due time of every served queue.
+/// with a due entry, as `look` found them.
 async fn claim_under_permits<K: ClaimKind>(
     conn: &mut PooledConnection,
     log: StatementLog,
     kind: &K,
     routes: &[PassRoute],
-    next_due: NextDue,
+    look: &Look,
     deadline: WorkDeadline,
 ) -> Result<PassParts<K::Claimed>, BrokerError> {
     let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
     let plan = plan_permits(&mut tx, log, routes, kind.limit(), deadline).await?;
-    let (bindings, refusal) = match plan {
+    let (bindings, refusal, free) = match plan {
         PermitPlan::NothingToClaim {
             cluster_permits_exhausted,
             exhausted_queue_ids,
@@ -720,13 +758,13 @@ async fn claim_under_permits<K: ClaimKind>(
                 false => PassParts::worker_gone(),
                 true => PassParts {
                     cluster_permits_exhausted,
-                    exhausted_queue_ids,
-                    left: refusal.left(next_due),
+                    exhausted_queue_ids: look.with_full_queues(exhausted_queue_ids),
+                    left: refusal.and(look.refusal()).left(look.next_due),
                     ..PassParts::idle(true)
                 },
             });
         }
-        PermitPlan::Claim(bindings, refusal) => (bindings, refusal),
+        PermitPlan::Claim(bindings, refusal, free) => (bindings, refusal, free),
     };
     let (statement, bound) = kind.bound(&bindings);
     let rows = query_in(&mut tx, log, &bound, deadline).await?;
@@ -738,11 +776,17 @@ async fn claim_under_permits<K: ClaimKind>(
     }
     commit_or_error(tx, deadline).await?;
     Ok(PassParts {
-        left: left_under_permits(&taken, refusal, next_due, answered_at),
+        left: left_under_permits(
+            &taken,
+            free,
+            refusal.and(look.refusal()),
+            look.next_due,
+            answered_at,
+        ),
         claimed: taken.claimed,
         worker_live: true,
         cluster_permits_exhausted: false,
-        exhausted_queue_ids: bindings.exhausted_queue_ids,
+        exhausted_queue_ids: look.with_full_queues(bindings.exhausted_queue_ids),
     })
 }
 
@@ -765,20 +809,24 @@ fn left_without_permits<C>(
 
 /// What a take under permits, answered at `answered_at`, left in its routes. A
 /// take that claimed an entry can have left a due one: the pass claims only
-/// under the stripes that no other session had locked. `refusal` is what kept the due
+/// under the stripes that no other session had locked. When it used every free permit, no claim
+/// can follow before one comes back, and its return is told. `refusal` is what kept the due
 /// queues that it did not read; `look` is the first later due time of every served queue,
 /// also of those that the take did not read. Pure.
 fn left_under_permits<C>(
     taken: &TakeRows<C>,
+    free: FreeInPools,
     refusal: PermitRefusal,
     look: NextDue,
     answered_at: Instant,
 ) -> LeftInRoutes {
-    if !taken.claimed.is_empty() {
-        return LeftInRoutes::MoreCanBeDue;
-    }
     let next_due =
         NextDue::from_seconds_away(taken.flags.next_due_seconds, answered_at).earlier(look);
+    match (taken.claimed.len(), free.all_used_by(taken.claimed.len())) {
+        (0, _) => {}
+        (1.., true) => return LeftInRoutes::QueueWithoutPermit(next_due),
+        (1.., false) => return LeftInRoutes::MoreCanBeDue,
+    }
     match (refusal, taken.flags.saw_due) {
         (PermitRefusal::NoQueue, false) => LeftInRoutes::NoneDue(next_due),
         (PermitRefusal::NoQueue, true) => LeftInRoutes::QueueWithoutPermit(next_due),
@@ -800,9 +848,9 @@ enum PermitRefusal {
 impl PermitRefusal {
     /// The refusal by a pool of which the pass holds no permit. Pure.
     const fn by(stripes: &LockedPoolStripes) -> Self {
-        match stripes.free_elsewhere {
-            true => Self::FreeButHeld,
-            false => Self::NoneFree,
+        match stripes.free_in_pool {
+            1.. => Self::FreeButHeld,
+            0 => Self::NoneFree,
         }
     }
 
@@ -850,7 +898,38 @@ enum PermitPlan {
         refusal: PermitRefusal,
     },
     /// The bindings of the take, and what kept the queues that it does not read.
-    Claim(Box<TakeBindings>, PermitRefusal),
+    Claim(Box<TakeBindings>, PermitRefusal, FreeInPools),
+}
+
+/// The permits that were free when the pass planned its take, in locked stripes too. `None`:
+/// no cap bounds the claim there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FreeInPools {
+    cluster: Option<usize>,
+    /// Over the pools of the queues of the take; `None` when one of these queues has no cap.
+    queues: Option<usize>,
+}
+
+impl FreeInPools {
+    fn of(locked: &LockedPermits, routes: &[(PassRoute, usize)]) -> Self {
+        let queue_ids: BTreeSet<i16> = routes.iter().map(|(route, _)| route.queue_id).collect();
+        Self {
+            cluster: locked.cluster.as_ref().map(|pool| pool.free_in_pool),
+            queues: queue_ids
+                .iter()
+                .map(|queue_id| locked.queues.get(queue_id).map(|pool| pool.free_in_pool))
+                .sum(),
+        }
+    }
+
+    /// Whether a take of `claimed` entries left no permit for one more. No queue gives more
+    /// entries than it has free permits, so the sum over the queues is enough. Pure.
+    fn all_used_by(self, claimed: usize) -> bool {
+        [self.cluster, self.queues]
+            .into_iter()
+            .flatten()
+            .any(|free| free <= claimed)
+    }
 }
 
 /// What the pools of a pass locked.
@@ -893,8 +972,9 @@ async fn plan_permits(
             refusal,
         });
     }
+    let free = FreeInPools::of(&locked, &eligible);
     let bindings = bindings_of(&eligible, &locked, effective_limit, exhausted_queue_ids);
-    Ok(PermitPlan::Claim(Box::new(bindings), refusal))
+    Ok(PermitPlan::Claim(Box::new(bindings), refusal, free))
 }
 
 /// The pools of `routes` and their locked stripes: the first stripe of each
@@ -926,7 +1006,7 @@ async fn lock_permits(
     for row in &rows {
         let pool_id: i16 = column(row, statement, "pool_id")?;
         let kind = pool_kind_of(statement, row)?;
-        let has_free: bool = column(row, statement, "has_free")?;
+        let free_in_pool: i64 = column(row, statement, "free_in_pool")?;
         let mut stripes = LockedPoolStripes::default();
         let first_stripe: Option<i16> = column(row, statement, "stripe")?;
         let first_free: Option<i32> = column(row, statement, "free")?;
@@ -934,7 +1014,8 @@ async fn lock_permits(
             stripes.add(stripe, free);
             last_stripes.push((kind, pool_id, stripe));
         }
-        stripes.free_elsewhere = has_free && stripes.total_free == 0;
+        // The CHECK of the stripes keeps `free` at zero or above.
+        stripes.free_in_pool = usize::try_from(free_in_pool).unwrap_or(0);
         record_pool(&mut locked, kind, pool_id, stripes);
     }
     for (kind, pool_id, first_stripe) in last_stripes {
