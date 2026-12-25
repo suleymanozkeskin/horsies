@@ -1297,7 +1297,7 @@ fn every_read_into_value_of_active_core_modules_is_listed() {
 
 #[test]
 fn each_listed_site_has_a_reason_and_a_file_of_a_scanned_crate() {
-    assert_eq!(KNOWN_SITES.len(), 26);
+    assert_eq!(KNOWN_SITES.len(), 25);
     for site in KNOWN_SITES {
         assert!(!site.allowed.reason().is_empty(), "{}", site.file);
         assert!(site.count > 0, "{}", site.file);
