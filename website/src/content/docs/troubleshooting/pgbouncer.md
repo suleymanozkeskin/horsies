@@ -50,7 +50,7 @@ The connections to `pooler_session_url` reach the server directly. Count them in
 | Code | Cause | Fix |
 |------|-------|-----|
 | `POOLER_SESSION_URL_EQUALS_DATABASE_URL` | `pooler_session_url` is the same as `url`. `AsyncHorsies.create` refuses it: the detail says that `LISTEN` and the maintenance of partitions need session affinity. | Give a direct or session-mode URL. |
-| `SESSION_URL_KEEPS_NO_SESSION_STATE` | The worker found that `pooler_session_url` does not keep session state. The worker refuses to start. | Point the URL at the database or at a pooler in session mode. |
+| `SESSION_URL_KEEPS_NO_SESSION_STATE` | The worker found that `pooler_session_url` does not keep session state. The worker refuses to start, and it has written nothing. | Point the URL at the database or at a pooler in session mode. |
 | `APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED` | The relay of an app database could not receive `NOTIFY` through its URL. | Use `RelayWake.listen_on_session_url(url)` or `RelayWake.poll(every)`. |
 | `LISTENER_SUBSCRIPTION_LIMIT_REACHED` | The listener connection of the worker reached its limit of subscriptions. | The detail of the refusal names the limit. |
 
