@@ -159,7 +159,7 @@ macro_rules! async_program {
                         .map(|number| {
                             g.task_after(
                                 format!("section_{number}"),
-                                Section::call(SectionIn {
+                                Section::node_call(SectionIn {
                                     month: value.month.clone(),
                                     number,
                                 }),
@@ -169,7 +169,7 @@ macro_rules! async_program {
                         .collect();
                     let done = g.task_after(
                         "assemble",
-                        Assemble::call(AssembleIn {
+                        Assemble::node_call(AssembleIn {
                             month: value.month.clone(),
                             sections: values_of(&parts),
                         }),
@@ -209,7 +209,7 @@ macro_rules! async_program {
                         .map(|number| {
                             g.task_after(
                                 format!("section_{number}"),
-                                Section::call(SectionIn {
+                                Section::node_call(SectionIn {
                                     month: value.month.clone(),
                                     number,
                                 }),
@@ -219,7 +219,7 @@ macro_rules! async_program {
                         .collect();
                     let done = g.task_after(
                         "assemble",
-                        Assemble::call(AssembleIn {
+                        Assemble::node_call(AssembleIn {
                             month: value.month.clone(),
                             sections: values_of(&parts),
                         }),
@@ -252,7 +252,7 @@ macro_rules! async_program {
                     );
                     let parts = vec![g.task_after(
                         "section_1",
-                        Section::call(SectionIn {
+                        Section::node_call(SectionIn {
                             month: month.clone(),
                             number: 1,
                         }),
@@ -260,7 +260,7 @@ macro_rules! async_program {
                     )];
                     let done = g.task_after(
                         "assemble",
-                        Assemble::call(AssembleIn {
+                        Assemble::node_call(AssembleIn {
                             month,
                             sections: values_of(&parts),
                         }),

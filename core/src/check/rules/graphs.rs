@@ -352,6 +352,7 @@ fn node_problem(
     let node_owner = format!("{owner} node {}", node.node_id);
     let location = node_location(built, node.step_seq);
     kind_name_problems(found, &node_owner, node, facts, &location);
+    queue_problem(found, &node_owner, node, facts, &location);
     published_value_problem(found, &node_owner, node, facts.workflow, &location);
     input_size_problem(found, &node_owner, node, facts, location.clone());
     for hook in node.kind.end_hooks() {
@@ -535,6 +536,38 @@ fn step_listed(
             location,
         );
     }
+}
+
+/// `NODE_QUEUE_NOT_IN_DEFINITIONS`: a task node names a queue that no task and
+/// no workflow of the definitions names, so no worker registers the queue.
+fn queue_problem(
+    found: &mut Found,
+    owner: &str,
+    node: &GraphNodeSpec,
+    facts: &NodeFacts<'_>,
+    location: &ProblemLocation,
+) {
+    let queue = match &node.kind {
+        GraphNodeKind::Task(spec) => match &spec.queue_override {
+            Some(queue) => queue,
+            None => return,
+        },
+        GraphNodeKind::ChildWorkflow(_)
+        | GraphNodeKind::Sleep(_)
+        | GraphNodeKind::SignalWait(_)
+        | GraphNodeKind::Join => return,
+    };
+    if facts.defs.queues.iter().any(|named| named.name == *queue) {
+        return;
+    }
+    found.add(
+        CheckProblemCode::NodeQueueNotInDefinitions,
+        owner,
+        &format!(
+            "the node names the queue `{queue}`, and no task and no workflow of the definitions names it"
+        ),
+        location.clone(),
+    );
 }
 
 /// `SLEEP_LONGER_THAN_DEADLINE`: a sleep of a fixed length that is longer than

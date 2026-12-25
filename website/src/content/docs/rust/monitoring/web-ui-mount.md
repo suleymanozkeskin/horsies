@@ -22,7 +22,7 @@ pub async fn read_web_meta(web: &WebUi) -> WebUiResponse {
 - Make one `WebUi` at the start of the process and keep it. It keeps its last readings of the cluster and the counts of the Workers page: a new `WebUi` for each request starts with none.
 - `WebUiRequest` has the public fields `method`, `path` (with its query), `headers`, `body` and `base_path`. `WebUiRequest::get(path)` fills them for a `GET` at the root.
 - `WebUiResponse` has `status`, `headers` and `body`. The body is bytes: send it as it is.
-- Reads are under `/api` (`/api/meta`, `/api/tasks`, `/api/workflows`, `/api/queues`, `/api/schedules`, `/api/quarantines`, ...). Pages and lists take `size=` and `after=`.
+- Reads are under `/api` (`/api/meta`, `/api/tasks`, `/api/workflows`, `/api/queues`, `/api/schedules`, `/api/quarantines`, ...). Pages and lists take `size=` and `after=`. A query value outside its closed set, such as `owner=LOST`, is refused with status 400 and the code `QUERY_VALUE_NOT_ACCEPTED`; the body has the fields `parameter`, `value` and `accepted` beside `code` and `detail`.
 - With `web_ui(false)` a command route answers 403 `NOT_AUTHORIZED`. With `web_ui(true)` it runs for every request that has the header `X-Horsies-Intent: action`: give the headers and the body of the request to `handle`.
 - The handler has no authentication. Every request that reaches it may read.
 - `handle` runs no schema step. A process that only monitors builds a normal `Client`; it installs nothing and reads a schema that a worker installed. On a database with no schema its reads give `DeployError` `DATABASE_SCHEMA_OBJECT_MISSING`. See [App Config](/horsies/rust/configuration/app-config/#install-at-startup).

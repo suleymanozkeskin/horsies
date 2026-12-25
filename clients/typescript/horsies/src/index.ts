@@ -59,6 +59,7 @@ export {
   implement,
   ok,
   outcomesOf,
+  passedUp,
   parseLostCall,
   valuesOf,
 } from "./api/values.ts";
@@ -424,6 +425,7 @@ export type {
   NotCompleted,
   OpenTaskRunState,
   OpenWorkflowRunState,
+  PassedUp,
   ScheduleNotCreated,
   NotFired,
   NotPublishedYet,

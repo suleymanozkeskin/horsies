@@ -66,7 +66,7 @@ impl Graph for LeafChildGraph {
         .retention(Retention::days(7))
     }
     fn build(g: &mut GraphBuilder, input: MaybeFailInput) -> GraphEnd<i64> {
-        let p = g.task("produce", ProduceIntTask::call(input));
+        let p = g.task("produce", ProduceIntTask::node_call(input));
         g.end(&p, AllOf::new().completed(&p))
     }
 }
@@ -92,10 +92,10 @@ impl Graph for ParentGraph {
         .retention(Retention::days(7))
     }
     fn build(g: &mut GraphBuilder, input: MaybeFailInput) -> GraphEnd<i64> {
-        let child = g.child("child", LeafChildGraph::call(input));
+        let child = g.child("child", LeafChildGraph::child_call(input));
         let doubled = g.task_after(
             "double",
-            ChildDoubleTask::call(ChildDoubleInput {
+            ChildDoubleTask::node_call(ChildDoubleInput {
                 upstream: child.outcome(),
             }),
             AllOf::new().completed(&child),
@@ -125,10 +125,10 @@ impl Graph for GrandparentGraph {
         .retention(Retention::days(7))
     }
     fn build(g: &mut GraphBuilder, input: MaybeFailInput) -> GraphEnd<i64> {
-        let parent = g.child("parent", ParentGraph::call(input));
+        let parent = g.child("parent", ParentGraph::child_call(input));
         let doubled = g.task_after(
             "grand_double",
-            ChildDoubleTask::call(ChildDoubleInput {
+            ChildDoubleTask::node_call(ChildDoubleInput {
                 upstream: parent.outcome(),
             }),
             AllOf::new().completed(&parent),
@@ -152,7 +152,7 @@ impl DurableFunction for DurableParentWf {
             .retention(Retention::days(7))
     }
     async fn run(ctx: WorkflowContext, input: MaybeFailInput) -> Result<i64, RunStop<WfCode>> {
-        match ctx.run_child(LeafChildGraph::call(input)).await {
+        match ctx.run_child(LeafChildGraph::child_call(input)).await {
             Ok(v) => Ok(v + 100),
             Err(other) => Err(WfCode::UpstreamNotOk {
                 detail: format!("{other:?}"),
