@@ -12,8 +12,8 @@
 )]
 
 pub use crate::core::codec::{
-    JsonConstant, JsonText, JsonTextRefused, StrictJsonError, SyntaxReason, UserValueRefused,
-    MAX_JSON_DEPTH, MAX_VALUE_JSON_DEPTH,
+    to_json_writer_strict, JsonConstant, JsonText, JsonTextRefused, StrictJsonError, SyntaxReason,
+    UserValueRefused, MAX_JSON_DEPTH, MAX_VALUE_JSON_DEPTH,
 };
 pub use crate::core::history::identity::keys::{
     creating_run_limit_key_digest, input_field_limit_key_digest, no_creating_run_limit_key_digest,
@@ -25,4 +25,5 @@ pub use crate::core::value_codec::{
     ValueErased, KEY_TEXT_PLAIN_MAXIMUM, KEY_TEXT_STORED_MAXIMUM, MATCH_KEY_PLAIN_MAXIMUM,
     MATCH_KEY_STORED_MAXIMUM, OUTPUT_CHUNK_BYTES_MAXIMUM, RECORDED_VALUE_MAXIMUM,
     STORED_VALUE_MAXIMUM, STORED_VALUE_WRAPPER_MARGIN, STORED_WRAPPER_MAXIMUM,
+    VALUE_CODEC_HEADER_LENGTH,
 };

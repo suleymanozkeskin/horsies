@@ -374,6 +374,7 @@ export type {
   MaybeSignaled,
   MaybeSignaledOrStarted,
   MaybeStarted,
+  MetricsEndpoint,
   MoveToVersionReason,
   NameKind,
   NamedTarget,

@@ -7,7 +7,9 @@ import { describe, it } from "node:test";
 import { STORED_VALUE_MAXIMUM } from "../../horsies/src/_catalog/defaults.ts";
 import { OutcomeLedger } from "../../horsies/src/api/outcomes.ts";
 import { encodeDurableResultToNativeAnswer, encodeTaskResultToNativeAnswer } from "../../horsies/src/engine/app.ts";
-import { writeJsonTextWithin } from "../../horsies/src/engine/json_text.ts";
+import { writeJsonTextInPieces } from "../../horsies/src/engine/json_text.ts";
+import type { WireValue } from "../../horsies/src/engine/json_text.ts";
+import { WalkWork, atOnce } from "../../horsies/src/engine/pieces.ts";
 import { defineError } from "../../horsies/src/index.ts";
 import { err, ok } from "../../horsies/src/engine/results.ts";
 import { encodeSchemaBytes, h } from "../../horsies/src/engine/schema.ts";
@@ -19,20 +21,25 @@ function repeated(text: string, count: number): string[] {
 
 const MEBIBYTE_TEXT = "x".repeat(1024 * 1024);
 
-describe("writeJsonTextWithin", () => {
+/** The text of `value` when it has at most `maximum` UTF-8 bytes. */
+function textWithin(value: WireValue, maximum: number): string | undefined {
+  return atOnce(writeJsonTextInPieces(value, maximum, new WalkWork(undefined)));
+}
+
+describe("the text of a value within a bound", () => {
   it("gives the text up to the maximum, and nothing past it", () => {
-    assert.equal(writeJsonTextWithin(["ab"], 6), '["ab"]');
-    assert.equal(writeJsonTextWithin(["ab"], 5), undefined);
-    assert.equal(writeJsonTextWithin({ a: 1 }, 7), '{"a":1}');
-    assert.equal(writeJsonTextWithin({ a: 1 }, 6), undefined);
-    assert.equal(writeJsonTextWithin("ab", 4), '"ab"');
-    assert.equal(writeJsonTextWithin("ab", 3), undefined);
+    assert.equal(textWithin(["ab"], 6), '["ab"]');
+    assert.equal(textWithin(["ab"], 5), undefined);
+    assert.equal(textWithin({ a: 1 }, 7), '{"a":1}');
+    assert.equal(textWithin({ a: 1 }, 6), undefined);
+    assert.equal(textWithin("ab", 4), '"ab"');
+    assert.equal(textWithin("ab", 3), undefined);
   });
 
   it("counts UTF-8 bytes, not UTF-16 units", () => {
     for (const [text, bytes] of [["é", 4], ["€", 5], ["𝄞", 6]] as const) {
-      assert.notEqual(writeJsonTextWithin(text, bytes), undefined);
-      assert.equal(writeJsonTextWithin(text, bytes - 1), undefined);
+      assert.notEqual(textWithin(text, bytes), undefined);
+      assert.equal(textWithin(text, bytes - 1), undefined);
     }
   });
 });

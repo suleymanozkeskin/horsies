@@ -31,20 +31,25 @@ from horsies._outcomes import Err, Ok, StopRequested
 from horsies.core.caller_tx import AsyncStepConnection, StepConnection, StepWork
 from horsies.core.check_problem_codes import check_problem_code_of
 from horsies.core.client_checks import HOST_FINDING_CODES, ClientCheckFindings, HostProblem, HostSubject, run_client_checks
-from horsies.core.client_checks.bounds import config_bound_problems, definition_bounds
+from horsies.core.client_checks.bounds import MetricsEndpointWire, config_bound_problems, definition_bounds
 from horsies.core.client_checks.durable_scan import DurableBodyScan
 from horsies.core.client_checks.graph_check import first_misfit_of_a_node_input
-from horsies.core.codec_failures import DecodeFailure
+from horsies.core.codec_failures import DecodeFailure, TextAboveLimit
 from horsies.core.events_conv import decode_origin_dict
 from horsies.core.body_log import AppCode, log_raised, task_body
 from horsies.core.exception_text import exception_end_text
 from horsies.core.codec import (
     ValueCodecBridgeAdapter,
     declared_error_classes,
+    WalkWork,
     decode_bytes,
+    decode_in_pieces,
+    encode_in_pieces,
     encode_value,
-    extract_declared_error_payload,
+    declared_error_payload_in_pieces,
+    text_limit_of,
 )
+from horsies.core.pieces import Pieces, at_once, in_turns
 from horsies.core.retry_wire import retry_declaration, td_us
 from horsies.core.worker.child_entry import (
     LOCATOR_KIND,
@@ -566,8 +571,10 @@ def _compile_code_schedule(
 
 
 # SAFETY: a task body has the signature `(Attempt, In) -> Result | Awaitable[Result]` and `In` and the result differ per task, so no `Callable` form names them; `inspect.iscoroutinefunction` and `decode_bytes` then tell the call apart.
-def wrap_task_body(task: Task[Any, Any, Any], *, stand_in: Callable[..., Any] | None = None) -> tuple[Callable[..., Any], bool]:
-    """Wrap a Python task body (or TestRuntime stand-in) for `bridge/src/app_code.rs`."""
+def wrap_task_body(
+    task: Task[Any, Any, Any], *, stand_in: Callable[..., Any] | None = None, text_limit: int | None = None
+) -> tuple[Callable[..., Any], bool]:
+    """Wrap a Python task body (or TestRuntime stand-in) for `bridge/src/app_code.rs`. `text_limit`: see `text_limit_of`."""
     from horsies._blocking import Attempt
     from horsies._context import AsyncAttempt
 
@@ -581,11 +588,17 @@ def wrap_task_body(task: Task[Any, Any, Any], *, stand_in: Callable[..., Any] | 
         async def _async_runner(core_attempt: _core.CoreAttempt, raw_input: bytes) -> BridgeDict:
             ledger, token = begin_ledger()
             try:
-                decoded_in = decode_bytes(raw_input, in_tp)
+                decoded_in = await in_turns(decode_in_pieces(raw_input, in_tp, WalkWork(limit=None)), None)
                 if isinstance(decoded_in, Err):
                     return _stored_input_unreadable_end(decoded_in.error)
-                res = await fn(AsyncAttempt(core_attempt), decoded_in.value)
-                return _end_of_returned_body(core_attempt, res, ledger, ok_tp)
+                try:
+                    res = await fn(AsyncAttempt(core_attempt), decoded_in.value)
+                finally:
+                    # Before the coroutine ends: a wait that the body left open is then no work that the attempt waits for.
+                    core_attempt.end_stop_waits()
+                if _was_stopped_first(core_attempt, res):
+                    return {'kind': 'STOP_REQUESTED'}
+                return await in_turns(_task_end_in_pieces(res, ledger, ok_tp, WalkWork(limit=text_limit)), core_attempt)
             except (Exception, KeyboardInterrupt, SystemExit) as exc:
                 log_raised(task_body(core_attempt), exc)
                 return {'kind': 'UNHANDLED', 'message': exception_end_text(exc)}
@@ -601,7 +614,9 @@ def wrap_task_body(task: Task[Any, Any, Any], *, stand_in: Callable[..., Any] | 
             if isinstance(decoded_in, Err):
                 return _stored_input_unreadable_end(decoded_in.error)
             res = fn(Attempt(core_attempt), decoded_in.value)
-            return _end_of_returned_body(core_attempt, res, ledger, ok_tp)
+            if _was_stopped_first(core_attempt, res):
+                return {'kind': 'STOP_REQUESTED'}
+            return at_once(_task_end_in_pieces(res, ledger, ok_tp, WalkWork(limit=text_limit)), core_attempt)
         except (Exception, KeyboardInterrupt, SystemExit) as exc:
             log_raised(task_body(core_attempt), exc)
             return {'kind': 'UNHANDLED', 'message': exception_end_text(exc)}
@@ -613,9 +628,10 @@ def wrap_task_body(task: Task[Any, Any, Any], *, stand_in: Callable[..., Any] | 
 
 # SAFETY: a database step body has the signature `(CallerTransaction, In) -> Result | Awaitable[Result]` and `In` and the result differ per task, so no `Callable` form names them.
 def wrap_database_step_body(
-    task: DatabaseStepTask[Any, Any, Any], *, stand_in: Callable[..., Any] | None = None
+    task: DatabaseStepTask[Any, Any, Any], *, stand_in: Callable[..., Any] | None = None, text_limit: int | None = None
 ) -> tuple[Callable[..., Any], bool]:
-    """Wrap a Python `DatabaseStepTask` body (or TestRuntime stand-in) for `bridge/src/app_code.rs`."""
+    """Wrap a Python `DatabaseStepTask` body (or TestRuntime stand-in) for `bridge/src/app_code.rs`. `text_limit`: see
+    `text_limit_of`."""
     from horsies._app import AsyncCallerTransaction
     from horsies._blocking import CallerTransaction
 
@@ -629,7 +645,7 @@ def wrap_database_step_body(
         async def _async_runner(core_tx: _core.CoreStepTx, raw_input: bytes) -> BridgeDict:
             ledger, token = begin_ledger()
             try:
-                decoded_in = decode_bytes(raw_input, in_tp)
+                decoded_in = await in_turns(decode_in_pieces(raw_input, in_tp, WalkWork(limit=None)), None)
                 if isinstance(decoded_in, Err):
                     return _stored_input_unreadable_end(decoded_in.error)
                 work = StepWork(core_tx)
@@ -638,7 +654,7 @@ def wrap_database_step_body(
                     res = await fn(tx, decoded_in.value)
                 finally:
                     await work.end()
-                return _encode_task_end(res, ledger, ok_tp)
+                return await in_turns(_task_end_in_pieces(res, ledger, ok_tp, WalkWork(limit=text_limit)), None)
             except (Exception, KeyboardInterrupt, SystemExit) as exc:
                 log_raised(AppCode(f'the body of the database step task {task.name!r}'), exc)
                 return {'kind': 'UNHANDLED', 'message': exception_end_text(exc)}
@@ -655,7 +671,7 @@ def wrap_database_step_body(
                 return _stored_input_unreadable_end(decoded_in.error)
             tx = CallerTransaction._for_database_step(StepConnection(core_tx), core_tx)
             res = fn(tx, decoded_in.value)
-            return _encode_task_end(res, ledger, ok_tp)
+            return at_once(_task_end_in_pieces(res, ledger, ok_tp, WalkWork(limit=text_limit)), None)
         except (Exception, KeyboardInterrupt, SystemExit) as exc:
             log_raised(AppCode(f'the body of the database step task {task.name!r}'), exc)
             return {'kind': 'UNHANDLED', 'message': exception_end_text(exc)}
@@ -677,22 +693,20 @@ def _stored_input_unreadable_end(failure: DecodeFailure) -> BridgeDict:
     )
 
 
-# SAFETY: `res` is what a user body returned, of any type; the isinstance check below and `_encode_task_end` test it before use, and `ok_tp` is a type form that only `decode_bytes` reads.
-def _end_of_returned_body(core_attempt: _core.CoreAttempt, res: object, ledger: LookedAtLedger, ok_tp: object) -> BridgeDict:
-    """The end of the attempt whose body returned `res`.
+# SAFETY: `res` is what a user body returned, of any type: the function reads only its class.
+def _was_stopped_first(core_attempt: _core.CoreAttempt, res: object) -> bool:
+    """Tells the core that the body returned `res`, and answers whether the deadline or a stop came before the return: then the
+    core drops what the body returned, and nothing is encoded.
 
-    The return fixes the end, so the core learns of it before the encode: a deadline that passes while the value is
-    encoded does not end the attempt. When the deadline or a stop came before the return, the core drops what the body
-    returned, and nothing is encoded. `StopRequested` answers a stop request that the run holds; to announce it as a
-    return would close that request.
+    The return fixes the end, so the core learns of it before the encode: a deadline that passes while the value is encoded does
+    not end the attempt. `StopRequested` answers a stop request that the run holds; to announce it as a return would close that
+    request.
     """
-    if not isinstance(res, StopRequested) and core_attempt.enter_end_path() == 'ALREADY_STOPPED':
-        return {'kind': 'STOP_REQUESTED'}
-    return _encode_task_end(res, ledger, ok_tp)
+    return not isinstance(res, StopRequested) and core_attempt.enter_end_path() == 'ALREADY_STOPPED'
 
 
-# SAFETY: `res` is what a user body returned, of any type; `judge_body_end` and the isinstance checks of `_encode_task_result` test it before use, and `ok_tp` is a type form that only `decode_bytes` reads.
-def _encode_task_end(res: object, ledger: LookedAtLedger, ok_tp: object) -> BridgeDict:
+# SAFETY: `res` is what a user body returned, of any type; `judge_body_end` and the isinstance checks of `_task_result_in_pieces` test it before use, and `ok_tp` is a type form that only `decode_bytes` reads.
+def _task_end_in_pieces(res: object, ledger: LookedAtLedger, ok_tp: object, work: WalkWork) -> Pieces[BridgeDict]:
     """The end of a task body: the result, or the end that the core builds for a failed outcome that the body left
     unlooked at (`UNHANDLED_FAILED_OUTCOME`, `UNHANDLED_MAYBE_OUTCOME` for a Maybe) or returned
     (`FAILED_OUTCOME_RETURNED`). The client names the call and the outcome. The core builds the code and the message.
@@ -705,27 +719,30 @@ def _encode_task_end(res: object, ledger: LookedAtLedger, ok_tp: object) -> Brid
         case FailedOutcomeReturned() as returned:
             return returned_outcome_end(res, returned)
         case BodyEndClean():
-            return _encode_task_result(res, ok_tp)
+            return (yield from _task_result_in_pieces(res, ok_tp, work))
 
 
 # SAFETY: `res` is what a user body returned, of any type; the isinstance checks below test it before use, and `ok_tp` is a type form that only `decode_bytes` reads.
-def _encode_task_result(res: object, ok_tp: object) -> BridgeDict:
+def _task_result_in_pieces(res: object, ok_tp: object, work: WalkWork) -> Pieces[BridgeDict]:
     """The end of a body that returned `res`.
 
     `Ok(value)`: the value must encode and must read back as the declared type, or the end is
-    `RETURN_TYPE_MISMATCH` and nothing is stored. `Err(error)`: a declared error whose data must encode. Anything
+    `RETURN_TYPE_MISMATCH` and nothing is stored. A value whose text passes the limit of `work` is not encoded to its end: the
+    end is `RESULT_TOO_LARGE`. `Err(error)`: a declared error whose data must encode. Anything
     else is `RETURN_NOT_A_TASK_RESULT`.
     """
     if isinstance(res, Ok):
-        # SAFETY: the isinstance above makes `res` an `Ok` with unknown type argument; `encode_value` takes any value, so `object` is the type read.
-        encoded = encode_value(cast('Ok[object]', res).value)
+        # SAFETY: the isinstance above makes `res` an `Ok` with unknown type argument; `encode_in_pieces` takes any value, so `object` is the type read.
+        encoded = yield from encode_in_pieces(cast('Ok[object]', res).value, work)
+        if isinstance(encoded, Err) and isinstance(encoded.error, TextAboveLimit):
+            return _built_in_failure_end(BuiltInCode.RESULT_TOO_LARGE, encoded.error.message)
         if isinstance(encoded, Err):
             if isinstance(encoded.error, AboveStoredMaximum):
                 return _result_too_large('the return value', encoded.error)
             return _built_in_failure_end(
                 BuiltInCode.RETURN_TYPE_MISMATCH, f'the return value cannot be encoded: {encoded.error.message}'
             )
-        read_back = decode_bytes(encoded.value, ok_tp)
+        read_back = yield from decode_in_pieces(encoded.value, ok_tp, work)
         if isinstance(read_back, Err):
             return _built_in_failure_end(
                 BuiltInCode.RETURN_TYPE_MISMATCH,
@@ -733,10 +750,10 @@ def _encode_task_result(res: object, ok_tp: object) -> BridgeDict:
             )
         return {'kind': 'OK', 'output': encoded.value}
     if isinstance(res, Err):
-        # SAFETY: the isinstance above makes `res` an `Err` with unknown type argument; `extract_declared_error_payload` takes the error as `object`.
-        payload = extract_declared_error_payload(cast('Err[object]', res).error)
+        # SAFETY: the isinstance above makes `res` an `Err` with unknown type argument; `declared_error_payload_in_pieces` takes the error as `object`.
+        payload = yield from declared_error_payload_in_pieces(cast('Err[object]', res).error, work)
         if isinstance(payload, Err):
-            if isinstance(payload.error, AboveStoredMaximum):
+            if isinstance(payload.error, (AboveStoredMaximum, TextAboveLimit)):
                 return _result_too_large('the data of the declared error', payload.error)
             return _built_in_failure_end(
                 BuiltInCode.RETURN_TYPE_MISMATCH,
@@ -751,7 +768,7 @@ def _encode_task_result(res: object, ok_tp: object) -> BridgeDict:
     )
 
 
-def _result_too_large(what: str, failure: AboveStoredMaximum) -> BridgeDict:
+def _result_too_large(what: str, failure: AboveStoredMaximum | TextAboveLimit) -> BridgeDict:
     """The end of a body whose value is over the stored value bound: nothing of it is sent."""
     return _built_in_failure_end(BuiltInCode.RESULT_TOO_LARGE, f'{what}: {failure.message}')
 
@@ -837,6 +854,7 @@ def compile_app_code(
     # SAFETY: a value is the declared output type of a task (any typing form); it goes unchanged to `_make_value_checker`, which builds the decoder of that type.
     task_outcome_types: dict[str, object] = {}
     stored_value_limit = definitions._cluster._stored_value_limit_bytes
+    text_limit = text_limit_of(stored_value_limit, value_codec)
 
     for t in definitions._tasks:
         if isinstance(t, Task):
@@ -845,7 +863,7 @@ def compile_app_code(
             task_outcome_types.setdefault(t_impl.name, t_impl._ok_type)
             if t_impl.name in tasks_map:
                 continue
-            runner, is_blocking = wrap_task_body(t_impl)
+            runner, is_blocking = wrap_task_body(t_impl, text_limit=text_limit)
             tasks_map[t_impl.name] = {'is_blocking': is_blocking, 'body': runner}
             value_types.append({'kind': 'TASK_INPUT', 'name': t_impl.name, 'check': _make_value_checker(t_impl._input_type)})
             value_types.append({'kind': 'TASK_OUTCOME', 'name': t_impl.name, 'check': _make_value_checker(t_impl._ok_type)})
@@ -855,7 +873,7 @@ def compile_app_code(
             task_outcome_types.setdefault(db_impl.name, db_impl._ok_type)
             if db_impl.name in db_steps_map:
                 continue
-            runner, is_blocking = wrap_database_step_body(db_impl)
+            runner, is_blocking = wrap_database_step_body(db_impl, text_limit=text_limit)
             db_steps_map[db_impl.name] = {'is_blocking': is_blocking, 'body': runner}
             value_types.append({'kind': 'TASK_INPUT', 'name': db_impl.name, 'check': _make_value_checker(db_impl._input_type)})
             value_types.append({'kind': 'TASK_OUTCOME', 'name': db_impl.name, 'check': _make_value_checker(db_impl._ok_type)})
@@ -1096,9 +1114,11 @@ def compile_client_config(
     sched_dict = None if scheduler is None else {'check_interval_us': td_us(scheduler._check_interval)}
     # SAFETY: `_logs` is typed `LogFormat`, but an untyped caller can pass any value; the bound check refuses a value outside the enum, so the config carries the value as it was given.
     logs = cast('object', telemetry._logs)
+    endpoint = telemetry._metrics
+    metrics: MetricsEndpointWire | None = None if endpoint is None else {'port': endpoint._port, 'host': endpoint._host}
     tel_dict: BridgeDict = {
         'logs': logs.value if isinstance(logs, LogFormat) else logs,
-        'metrics_port': telemetry._metrics_port,
+        'metrics': metrics,
         'otlp_trace': telemetry._otlp_trace_endpoint,
     }
     return {

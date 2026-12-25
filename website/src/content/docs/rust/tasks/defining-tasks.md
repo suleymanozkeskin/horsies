@@ -101,9 +101,25 @@ A body reads a stop request with `attempt.stop_request()`. `TaskSpec::cancel_gra
 |---|---|---|---|
 | Shared async | The child drops the future when the grace passes. | As after a cancel. | The worker waits for the body, up to `shutdown_wait_limit`. |
 | Shared thread | The body runs on. A thread cannot be cancelled. | The body runs on. The child process takes no new run. The worker kills it when only stuck runs remain in it, or `max_drain_time` later at the latest. | The worker waits for the body, up to `shutdown_wait_limit`. |
-| Isolated | The child process is killed when the grace passes (`OnStopRequest::KillAfterGrace`, the default). With `OnStopRequest::LeaveToBody` the body stops itself: it must call `attempt.stop_request()`, and `horsies::check` lists a body that never calls it with the finding `STOP_REQUEST_NOT_READ`. | As after a cancel. With `OnStopRequest::LeaveToBody` the child process is killed 5 s after the timeout. The attempt ends with `TASK_TIMEOUT`. | The worker waits for the body, up to `shutdown_wait_limit`. |
+| Isolated | The child process is killed when the grace passes (`OnStopRequest::KillAfterGrace`, the default). With `OnStopRequest::LeaveToBody` the body stops itself: it must call `attempt.stop_request()` or `attempt.wait_stop_request()`, and `horsies::check` lists a body that calls neither with the finding `STOP_REQUEST_NOT_READ`. | As after a cancel. With `OnStopRequest::LeaveToBody` the child process is killed 5 s after the timeout. The attempt ends with `TASK_TIMEOUT`. | The worker waits for the body, up to `shutdown_wait_limit`. |
 
-No call waits for a stop request, and a request does not interrupt an `.await`. A body that sleeps, for example for the time of a `Retry-After` header, sleeps in short parts and reads the request between them.
+A request does not interrupt an `.await`. An `async fn` body waits for a request with `attempt.wait_stop_request().await`, which gives the `StopRequested`, and at once when a request came before. With no stop request the future does not end, so wait beside the work with `tokio::select!`:
+
+```rust
+use std::time::Duration;
+
+use horsies::{Attempt, AttemptStop, NoError};
+
+/// Sleeps for `length`, for example the time of a `Retry-After` header, and ends early at a stop request.
+async fn sleep_or_stop(attempt: &Attempt, length: Duration) -> Result<(), AttemptStop<NoError>> {
+    tokio::select! {
+        requested = attempt.wait_stop_request() => Err(requested.into()),
+        () = tokio::time::sleep(length) => Ok(()),
+    }
+}
+```
+
+A blocking body has no such wait. It sleeps in short parts and calls `attempt.stop_request()` between them.
 
 A `BlockingTaskSpec` with `Execution::Shared` takes no `cancel_grace`: `check` refuses it (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`). A task with `Execution::Shared` takes no `on_stop_request` (`ON_STOP_REQUEST_ON_SHARED_TASK`).
 
@@ -260,6 +276,7 @@ The first argument of a body is the attempt: `horsies::Attempt` for `async fn`, 
 | `attempt.publish(VALUE, value).await` | Publish a named value that readers see. It gives no outcome. |
 | `attempt.read_published(VALUE).await` | Read the latest value that this run published. |
 | `attempt.stop_request()` | `StopRequestAnswer::StopRequested(requested)` or `StopRequestAnswer::NoStopRequest`. |
+| `attempt.wait_stop_request().await` | Wait until a stop request reaches the attempt, and get its `StopRequested` (`async fn` only). |
 | `attempt.spawn(name, future)` | Start a future as work of the attempt (`async fn` only). Gives a `tokio::task::JoinHandle`, or `Err(SpawnRefused)`. |
 
 A body that sees a stop request returns the `StopRequested` that it got: `Err(requested.into())`. A cancel ends the run `Cancelled`. A drain releases the attempt with no failure and no retry.
@@ -299,6 +316,10 @@ impl Task for ImportRows {
     }
 }
 ```
+
+### The returned value
+
+A value that a body returned belongs to horsies until the end of the run is stored. Other code must not change it. Rust moves the value out of the body, so this matters only for a value that shares its content, such as an `Arc<Mutex<T>>`: return a copy of the content when other code can still write to it.
 
 ### Work that a body starts
 

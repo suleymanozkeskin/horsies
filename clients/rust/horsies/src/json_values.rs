@@ -6,7 +6,8 @@
 //! `null`, and a value that was written reads back. An object keeps its members in the order in which the value gives
 //! them, so two `HashMap`s with the same entries can have two texts.
 
-use horsies_core::values::JsonText;
+use horsies_core::host::end_path_step;
+use horsies_core::values::{JsonText, to_json_writer_strict};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -22,6 +23,79 @@ pub(crate) fn json_text_of<V: Serialize + ?Sized>(value: &V) -> Result<JsonText,
 /// The bytes of [`json_text_of`]. Pure.
 pub(crate) fn json_bytes_of<V: Serialize + ?Sized>(value: &V) -> Result<Vec<u8>, String> {
     json_text_of(value).map(|text| text.get().as_bytes().to_vec())
+}
+
+/// Why the output of a body gives no bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum OutputRefused {
+    /// Its JSON text is above the limit of `limit` bytes. The write stopped there: the rest of the value was not read.
+    AboveLimit { limit: usize },
+    /// It does not write as JSON, for this cause.
+    NotJson(String),
+}
+
+/// The bytes of a JSON text between two counts of its progress. Engine tuning: a smaller value counts more often, and
+/// the text is the same.
+const COUNTED_BYTES: usize = 64 * 1024;
+
+/// Takes the bytes of a JSON text up to a limit, and refuses the first write that passes it. After each
+/// `COUNTED_BYTES` it counts the work for the core: a run whose body returned must show progress until its end is
+/// written.
+struct BytesUpTo {
+    bytes: Vec<u8>,
+    limit: Option<usize>,
+    is_above: bool,
+    not_counted: usize,
+}
+
+impl std::io::Write for BytesUpTo {
+    fn write(&mut self, part: &[u8]) -> std::io::Result<usize> {
+        let length = self.bytes.len().saturating_add(part.len());
+        if self.limit.is_some_and(|limit| length > limit) {
+            self.is_above = true;
+            return Err(std::io::Error::other("the text is above its limit"));
+        }
+        self.bytes.extend_from_slice(part);
+        self.not_counted = self.not_counted.saturating_add(part.len());
+        if self.not_counted >= COUNTED_BYTES {
+            // A stop changes nothing here: the core drops what the encode gives. A body that a test calls outside a
+            // run has no count.
+            let _stop_or_no_run = end_path_step(self.not_counted as u64);
+            self.not_counted = 0;
+        }
+        Ok(part.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The bytes of the JSON text of the output `value` of a body, at most `limit` of them (`None`: no limit).
+///
+/// Errors: [`OutputRefused`]. Pure.
+pub(crate) fn output_bytes_up_to<V: Serialize + ?Sized>(
+    value: &V,
+    limit: Option<usize>,
+) -> Result<Vec<u8>, OutputRefused> {
+    let mut taken = BytesUpTo {
+        bytes: Vec::new(),
+        limit,
+        is_above: false,
+        not_counted: 0,
+    };
+    let written = to_json_writer_strict(value, &mut taken);
+    match (written, limit) {
+        (Err(_stopped), Some(limit)) if taken.is_above => {
+            return Err(OutputRefused::AboveLimit { limit });
+        }
+        (Err(cause), _) => return Err(OutputRefused::NotJson(cause.to_string())),
+        (Ok(()), _) => {}
+    }
+    let not_json = |cause: String| OutputRefused::NotJson(cause);
+    let text = std::str::from_utf8(&taken.bytes).map_err(|cause| not_json(cause.to_string()))?;
+    let _checked = JsonText::parse(text).map_err(|cause| not_json(cause.to_string()))?;
+    Ok(taken.bytes)
 }
 
 /// The value of the stored JSON text `bytes`.
@@ -138,6 +212,48 @@ mod tests {
     use std::collections::{BTreeMap, HashMap};
 
     use super::*;
+
+    /// A row that counts how often it was written.
+    struct CountedRow<'a>(&'a std::cell::Cell<usize>);
+
+    impl Serialize for CountedRow<'_> {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            self.0.set(self.0.get() + 1);
+            serializer.serialize_str(&"x".repeat(98))
+        }
+    }
+
+    #[test]
+    fn an_output_above_its_limit_stops_the_write_and_no_later_row_is_read() {
+        let written = std::cell::Cell::new(0);
+        let rows: Vec<CountedRow<'_>> = (0..1_000).map(|_| CountedRow(&written)).collect();
+        assert_eq!(
+            output_bytes_up_to(&rows, Some(1_000)),
+            Err(OutputRefused::AboveLimit { limit: 1_000 })
+        );
+        assert_eq!(written.get(), 10);
+    }
+
+    #[test]
+    fn an_output_of_the_limit_has_the_bytes_of_the_strict_text() {
+        let value = vec!["a", "b"];
+        let text = json_bytes_of(&value).expect("the text");
+        assert_eq!(
+            output_bytes_up_to(&value, Some(text.len())),
+            Ok(text.clone())
+        );
+        assert_eq!(output_bytes_up_to(&value, None), Ok(text.clone()));
+        assert_eq!(
+            output_bytes_up_to(&value, Some(text.len() - 1)),
+            Err(OutputRefused::AboveLimit {
+                limit: text.len() - 1
+            })
+        );
+        assert!(matches!(
+            output_bytes_up_to(&f64::NAN, Some(1_000)),
+            Err(OutputRefused::NotJson(_))
+        ));
+    }
 
     /// A value of the levels that its number of nested lists gives.
     fn nested(levels: usize) -> serde_json::Value {

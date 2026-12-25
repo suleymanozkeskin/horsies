@@ -108,14 +108,14 @@ pub use crate::worker::executor::child_host::{
     ChildStartHook, EndedAttempt, EndedSpanMaker, EndedSpanScope, EventHandlerRefused,
     EventHandlerSet, EventLoopWatch, HandlerChildApp, HandlerError, HandlerSpanSource,
     HostCoreRead, HostCoreState, HostCoreStop, HostCoreWatch, HostLoop, HostLoopProgram,
-    HostStopState, HostWork, HostWorkRefused, NamedChildStartHook, RunCancelSignal, RunCancelState,
-    RunHandle, RunHandleRefused, RunSignalRefused, RunSpawnRefused, RunStopRequest, RunWorkflow,
-    WorkStopCause, CHILD_MODE_ARGUMENT, CHILD_START_HOOK_BOUND, MAX_RUN_WORK,
+    HostStopState, HostWork, HostWorkRefused, NamedChildStartHook, RequestedStop, RunCancelSignal,
+    RunCancelState, RunHandle, RunHandleRefused, RunSignalRefused, RunSpawnRefused, RunStopRequest,
+    RunWorkflow, WorkStopCause, CHILD_MODE_ARGUMENT, CHILD_START_HOOK_BOUND, MAX_RUN_WORK,
 };
 // The end path of a body that returned: the client asks the latch before it
 // encodes what the body returned.
 pub use crate::worker::executor::child_host::{
-    end_path_latch, enter_end_path, in_end_path, EndPathEntry, EndPathLatch, EndPathRefused,
+    end_path_latch, end_path_step, enter_end_path, in_end_path, EndPathEntry, EndPathLatch, EndPathRefused,
     EndPathStep, LoopSpanDefect,
 };
 pub use crate::worker::executor::supervisor::ChildCommand;

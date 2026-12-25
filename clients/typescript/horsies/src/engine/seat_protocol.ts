@@ -6,7 +6,8 @@
 // what the core saw first: the return or a stop. A core call of the body that needs the attempt's wire (sends, starts and
 // the other app calls of `attempt.app`) goes to the main thread as a request and waits for its reply. The stop request of
 // the attempt is read without a message: the main thread writes each change into the shared stop cell of the worker, and
-// the seat reads that cell synchronously, also while its body blocks its thread.
+// the seat reads that cell synchronously, also while its body blocks its thread. The first stop of a run is a message too:
+// it aborts the stop signal of the attempt when the body gives its thread back to the event loop.
 
 import type { NativeEnvelope } from "../native/call/envelope.ts";
 import type { NativeAttemptMeta, NativeEndPathAnswer, NativeTaskAnswer, NativeWireReply } from "./bridge.ts";
@@ -31,6 +32,12 @@ export type MainToSeat =
       readonly envelope: NativeEnvelope<NativeEndPathAnswer>;
     }
   | {
+      /** The first stop request of the run is in the stop cell. */
+      readonly kind: "stopRequested";
+      readonly protocol: typeof SEAT_PROTOCOL_VERSION;
+      readonly jobId: number;
+    }
+  | {
       readonly kind: "wireReply";
       readonly protocol: typeof SEAT_PROTOCOL_VERSION;
       readonly jobId: number;
@@ -49,6 +56,8 @@ export type MainToSeat =
 export type SeatToMain =
   | { readonly kind: "ready"; readonly protocol: typeof SEAT_PROTOCOL_VERSION; readonly seatIndex: number }
   | { readonly kind: "bodyReturned"; readonly protocol: typeof SEAT_PROTOCOL_VERSION; readonly jobId: number }
+  /** One piece of the encode of the result is done: the main thread counts it for the core. No answer. */
+  | { readonly kind: "endPathStep"; readonly protocol: typeof SEAT_PROTOCOL_VERSION; readonly jobId: number }
   | {
       readonly kind: "result";
       readonly protocol: typeof SEAT_PROTOCOL_VERSION;
@@ -142,6 +151,7 @@ export function parseSeatToMain(raw: unknown): SeatToMain {
     case "ready":
       return { kind, protocol: SEAT_PROTOCOL_VERSION, seatIndex: numberField(record, "seatIndex", subject) };
     case "bodyReturned":
+    case "endPathStep":
       return { kind, protocol: SEAT_PROTOCOL_VERSION, jobId: numberField(record, "jobId", subject) };
     case "result": {
       const answer = recordOf(record, "answer", subject);
@@ -205,6 +215,8 @@ export function parseMainToSeat(raw: unknown): MainToSeat {
       };
     }
 
+    case "stopRequested":
+      return { kind, protocol: SEAT_PROTOCOL_VERSION, jobId: numberField(record, "jobId", subject) };
     case "wireReply": {
       const envelope = recordOf(record, "envelope", subject);
 

@@ -5,7 +5,8 @@ from __future__ import annotations
 
 import horsies
 from horsies._outcome_support import FailedOutcomeReturned
-from horsies.core.durable import encode_durable_return_dict
+from horsies.core.durable import durable_return_in_pieces
+from horsies.core.pieces import at_once
 from horsies.core.returned_outcome import returned_outcome_end
 
 _ABOVE_THE_MAXIMUM = ['x' * (1024 * 1024)] * 257
@@ -20,17 +21,17 @@ class _TooMuch(horsies.Error, code='BODY_END_TOO_MUCH'):
 
 
 def test_an_output_of_a_durable_body_above_the_maximum_is_not_sent() -> None:
-    end = encode_durable_return_dict(horsies.Ok(_ABOVE_THE_MAXIMUM), list[str])
+    end = at_once(durable_return_in_pieces(horsies.Ok(_ABOVE_THE_MAXIMUM), list[str]), None)
     assert end == {'kind': 'OUTPUT_ABOVE_STORED_MAXIMUM'}
 
 
 def test_error_data_of_a_durable_body_above_the_maximum_is_not_sent_and_the_end_names_the_error() -> None:
-    end = encode_durable_return_dict(horsies.Err(_TooMuch(rows=_ABOVE_THE_MAXIMUM)), str)
+    end = at_once(durable_return_in_pieces(horsies.Err(_TooMuch(rows=_ABOVE_THE_MAXIMUM)), str), None)
     assert end == {'kind': 'ERROR_DATA_ABOVE_STORED_MAXIMUM', 'error_code': 'BODY_END_TOO_MUCH'}
 
 
 def test_an_output_of_a_durable_body_below_the_maximum_is_sent() -> None:
-    assert encode_durable_return_dict(horsies.Ok(['a']), list[str]) == {'kind': 'COMPLETED', 'output': b'["a"]'}
+    assert at_once(durable_return_in_pieces(horsies.Ok(['a']), list[str]), None) == {'kind': 'COMPLETED', 'output': b'["a"]'}
 
 
 def test_a_returned_outcome_whose_data_is_above_the_maximum_is_named_and_its_data_is_not_sent() -> None:

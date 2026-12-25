@@ -1,7 +1,6 @@
 // Horsies application runtime: static `check`, native host callbacks,
 // `createHorsiesApp`, and `Horsies.create`.
 
-import { STORED_VALUE_MAXIMUM } from "../_catalog/defaults.ts";
 import { withChildStartHook } from "./child_start_hook.ts";
 import { applyLogFormat } from "./log_format.ts";
 import { readSeatMarker } from "./seat_marker.ts";
@@ -141,6 +140,8 @@ import type {
 } from "../_catalog/wire_ops.ts";
 import { bodyOutcomeEndAnswer, judgeBodyEnd, returnedOutcomeAnswer, thrownEndText } from "./body_end.ts";
 import { LOOP_MARKS_OFF } from "./loop_marks.ts";
+import { WalkWork, atOnce, inTurns } from "./pieces.ts";
+import type { Pieces } from "./pieces.ts";
 import type { LoopMarks } from "./loop_marks.ts";
 import { createAttempt, registerNoWaitAppFactory } from "./attempt.ts";
 import { getAddon, LARGEST_BRIDGE_COUNT, unwrapAsync, unwrapSync, wrapNativeCallback } from "./bridge.ts";
@@ -234,7 +235,9 @@ import {
   completed,
   decodeEncodedError,
   decodeEncodedValue,
+  decodeInPieces,
   decodeSchemaBytes,
+  encodeInPieces,
   encodeSchemaBytes,
   endReason,
   notCompleted,
@@ -319,6 +322,7 @@ import type {
   InvalidConfig,
   KeyedRun,
   LogFormat,
+  MetricsEndpoint,
   Ok,
   Once,
   Origin,
@@ -478,11 +482,11 @@ const CONFIG_COUNTS: ReadonlySet<string> = new Set([
 
 /** The problem of the number `value` at `path` of the configuration, or `undefined`. Every number there is a whole count
  * or a size from 0 on. JSON writes `null` for `NaN` and for an infinite number, and the bridge reads `null` as "not
- * set", so such a value must not reach it. `metricsPortProblems` judges the metrics port. Pure. */
+ * set", so such a value must not reach it. `metricsEndpointProblems` judges the metrics port. Pure. */
 function configNumberProblem(path: string, value: number): ConfigProblem | undefined {
   const field = path.slice(path.lastIndexOf(".") + 1);
   const largest = CONFIG_COUNTS.has(field) ? LARGEST_BRIDGE_COUNT : Number.MAX_SAFE_INTEGER;
-  const isJudgedElsewhere = field === "metricsPort";
+  const isJudgedElsewhere = path === "telemetry.metrics.port";
 
   if (isJudgedElsewhere || (Number.isInteger(value) && value >= 0 && value <= largest)) {
     return undefined;
@@ -659,9 +663,13 @@ function configProblemsBeforeCore(config: object): readonly ConfigProblem[] {
   return found;
 }
 
-/** The bound of `telemetry.metricsPort`: the TCP ports. */
+/** The bounds of `telemetry.metrics`: the TCP ports, and the longest DNS name (RFC 1035) as the core bounds the host. */
 const METRICS_PORT_MINIMUM = 1;
 const METRICS_PORT_MAXIMUM = 65_535;
+const METRICS_HOST_MAXIMUM_BYTES = 253;
+
+/** The host of a metrics endpoint that names none: only the same machine or container reaches it. */
+const DEFAULT_METRICS_HOST = "localhost";
 
 /** The bounds of an OTLP trace endpoint, an app database outbox schema and a relay poll interval that the client
  * checks before it hands the value to the native bridge. */
@@ -669,25 +677,46 @@ const OTLP_ENDPOINT_MAXIMUM_BYTES = 2_048;
 const OUTBOX_SCHEMA_MAXIMUM_BYTES = 63;
 const RELAY_POLL_EVERY_MINIMUM_MICROS = 100_000;
 
-/** The problem of a `telemetry.metricsPort` outside the TCP ports, as a list, or `undefined`. Pure. */
-function metricsPortProblems(metricsPort: number | undefined): readonly [ConfigProblem, ...ConfigProblem[]] | undefined {
-  if (metricsPort === undefined) {
-    return undefined;
+/** The problems of a metrics endpoint: a port outside the TCP ports, and a host that is empty or too long. Empty when it
+ * has none. Pure. */
+function metricsEndpointProblems(metrics: MetricsEndpoint | undefined): readonly ConfigProblem[] {
+  if (metrics === undefined) {
+    return [];
   }
 
-  if (Number.isInteger(metricsPort) && metricsPort >= METRICS_PORT_MINIMUM && metricsPort <= METRICS_PORT_MAXIMUM) {
-    return undefined;
-  }
+  const found: ConfigProblem[] = [];
+  const { port, host } = metrics;
 
-  return [
-    {
+  if (!Number.isInteger(port) || port < METRICS_PORT_MINIMUM || port > METRICS_PORT_MAXIMUM) {
+    found.push({
       severity: "PROBLEM",
       location: { cause: "NOT_CAPTURED" },
       code: "VALUE_OUT_OF_BOUND",
-      subject: checkSubject("telemetry.metricsPort"),
-      detail: `telemetry.metricsPort ${String(metricsPort)} is not a TCP port from ${String(METRICS_PORT_MINIMUM)} to ${String(METRICS_PORT_MAXIMUM)}`,
-    },
-  ];
+      subject: checkSubject("telemetry.metrics.port"),
+      detail: `telemetry.metrics.port ${String(port)} is not a TCP port from ${String(METRICS_PORT_MINIMUM)} to ${String(METRICS_PORT_MAXIMUM)}`,
+    });
+  }
+
+  if (typeof host === "string") {
+    const bytes = Buffer.byteLength(host, "utf8");
+
+    if (bytes === 0 || bytes > METRICS_HOST_MAXIMUM_BYTES) {
+      found.push({
+        severity: "PROBLEM",
+        location: { cause: "NOT_CAPTURED" },
+        code: "VALUE_OUT_OF_BOUND",
+        subject: checkSubject("telemetry.metrics.host"),
+        detail: `telemetry.metrics.host is ${String(bytes)} bytes; it is 1 to ${String(METRICS_HOST_MAXIMUM_BYTES)} bytes`,
+      });
+    }
+  }
+
+  return found;
+}
+
+/** The metrics endpoint as the bridge reads it, or `null` when the worker serves none. Pure. */
+function metricsDtoOf(metrics: MetricsEndpoint | undefined): { readonly port: number; readonly host: string } | null {
+  return metrics === undefined ? null : { port: metrics.port, host: metrics.host ?? DEFAULT_METRICS_HOST };
 }
 
 /** The bound problems of configuration values that the bridge would refuse before the core check: an OTLP trace
@@ -844,6 +873,21 @@ export function storedInputUnreadableAnswer(failure: SchemaFailure): NativeTaskA
   };
 }
 
+/** The core puts one byte before the text of a stored value, and the limit counts it. */
+const STORED_HEADER_BYTES = 1;
+
+/** The most bytes of the JSON text of a result, so that this client can stop its encode early. `undefined`: it cannot, because
+ * the limit counts the bytes that the value codec of the app gives, and a codec can make a text shorter. The core checks the
+ * size of every value in each case. */
+export function textLimitOf(definitions: Definitions, valueCodec: ValueCodec | undefined): number | undefined {
+  // SAFETY: `Definitions` is the public handle of the internal record that this package made.
+  const { _cluster: cluster } = definitions as unknown as DefinitionsInternal;
+
+  return valueCodec === undefined
+    ? (cluster?.storedValueLimitBytes ?? CLIENT_DEFAULTS.cluster.storedValueLimitBytes) - STORED_HEADER_BYTES
+    : undefined;
+}
+
 /** The end of a body whose return value does not fit its declared type or cannot be encoded. Nothing is stored. */
 function returnTypeMismatchAnswer(message: string): NativeTaskAnswer {
   return { kind: "DECLARED_ERROR", errorCode: "RETURN_TYPE_MISMATCH", errorMessage: message };
@@ -877,10 +921,11 @@ function returnValueKind(value: unknown): string {
   return Array.isArray(value) ? "array" : typeof value;
 }
 
-function extractDeclaredErrorForWire(
+function* declaredErrorInPieces(
   errorValue: unknown,
   declaredErrors: readonly AnyErrorDefinition[],
-):
+  textLimitBytes: number | undefined,
+): Pieces<
   | {
       readonly ok: true;
       readonly errorCode: string;
@@ -888,7 +933,8 @@ function extractDeclaredErrorForWire(
       readonly errorData: Uint8Array | null;
     }
   | WireFailure
-  | ErrorDataTooLarge {
+  | ErrorDataTooLarge
+> {
   if (errorValue === null || typeof errorValue !== "object") {
     return wireFailure("declared error value must be an object with a string `kind`");
   }
@@ -919,10 +965,10 @@ function extractDeclaredErrorForWire(
   let errorData: Uint8Array | null = null;
 
   if (matched?._dataSchema !== undefined) {
-    const encoded = encodeSchemaBytes(matched._dataSchema, payloadFields);
+    const encoded = yield* encodeInPieces(matched._dataSchema, payloadFields, new WalkWork(textLimitBytes));
 
     if (!encoded.ok) {
-      return encoded.error.kind === "VALUE_TOO_LARGE"
+      return encoded.error.kind === "VALUE_TOO_LARGE" || encoded.error.kind === "TEXT_ABOVE_LIMIT"
         ? errorDataTooLarge(code)
         : wireFailure(`the data of the declared error ${code} does not fit its schema: ${encoded.error.message}`);
     }
@@ -943,13 +989,26 @@ function extractDeclaredErrorForWire(
   return { ok: true, errorCode: code, errorMessage: msg, errorData };
 }
 
-/** Encode a `TaskResult` returned by a task body, DB step body, or test stand-in into `NativeTaskAnswer`. */
+/** Encode a `TaskResult` returned by a task body, DB step body, or test stand-in into `NativeTaskAnswer`. `textLimitBytes`:
+ * see `textLimitOf`. */
 export function encodeTaskResultToNativeAnswer(
   result: unknown,
   outputSchema: Schema<unknown>,
   declaredErrors: readonly AnyErrorDefinition[],
   ledger: OutcomeLedger,
+  textLimitBytes?: number,
 ): NativeTaskAnswer {
+  return atOnce(taskResultInPieces(result, outputSchema, declaredErrors, ledger, textLimitBytes));
+}
+
+/** `encodeTaskResultToNativeAnswer` in pieces. */
+export function* taskResultInPieces(
+  result: unknown,
+  outputSchema: Schema<unknown>,
+  declaredErrors: readonly AnyErrorDefinition[],
+  ledger: OutcomeLedger,
+  textLimitBytes: number | undefined,
+): Pieces<NativeTaskAnswer> {
   const verdict = judgeBodyEnd(result, ledger);
 
   if (verdict.kind === "RETURNED_FAILED_OUTCOME") {
@@ -968,7 +1027,11 @@ export function encodeTaskResultToNativeAnswer(
   const rec = result as Record<string, unknown>;
 
   if (rec["kind"] === "OK") {
-    const outBytes = encodeSchemaBytes(outputSchema, rec["value"]);
+    const outBytes = yield* encodeInPieces(outputSchema, rec["value"], new WalkWork(textLimitBytes));
+
+    if (!outBytes.ok && outBytes.error.kind === "TEXT_ABOVE_LIMIT") {
+      return { kind: "DECLARED_ERROR", errorCode: "RESULT_TOO_LARGE", errorMessage: outBytes.error.message };
+    }
 
     if (!outBytes.ok) {
       return outBytes.error.kind === "VALUE_TOO_LARGE"
@@ -980,11 +1043,11 @@ export function encodeTaskResultToNativeAnswer(
   }
 
   if (rec["kind"] === "ERR" && "error" in rec) {
-    const declared = extractDeclaredErrorForWire(rec["error"], declaredErrors);
+    const declared = yield* declaredErrorInPieces(rec["error"], declaredErrors, textLimitBytes);
 
     if (!declared.ok) {
       return declared.kind === "DATA_TOO_LARGE"
-        ? resultTooLargeAnswer(`the data of the declared error ${declared.code} is over ${STORED_VALUE_MAXIMUM} bytes`)
+        ? resultTooLargeAnswer(`the data of the declared error ${declared.code} is above the stored value limit`)
         : returnTypeMismatchAnswer(declared.message);
     }
 
@@ -1026,7 +1089,19 @@ export function encodeDurableResultToNativeAnswer(
   outputSchema: Schema<unknown>,
   declaredErrors: readonly AnyErrorDefinition[],
   ledger: OutcomeLedger,
+  textLimitBytes?: number,
 ): NativeDurableAnswer {
+  return atOnce(durableResultInPieces(result, outputSchema, declaredErrors, ledger, textLimitBytes));
+}
+
+/** `encodeDurableResultToNativeAnswer` in pieces. `textLimitBytes`: see `textLimitOf`. */
+export function* durableResultInPieces(
+  result: unknown,
+  outputSchema: Schema<unknown>,
+  declaredErrors: readonly AnyErrorDefinition[],
+  ledger: OutcomeLedger,
+  textLimitBytes: number | undefined,
+): Pieces<NativeDurableAnswer> {
   const verdict = judgeBodyEnd(result, ledger);
 
   if (verdict.kind === "RETURNED_FAILED_OUTCOME") {
@@ -1082,9 +1157,9 @@ export function encodeDurableResultToNativeAnswer(
   }
 
   if (rec["kind"] === "OK") {
-    const output = encodeSchemaBytes(outputSchema, rec["value"]);
+    const output = yield* encodeInPieces(outputSchema, rec["value"], new WalkWork(textLimitBytes));
 
-    if (!output.ok && output.error.kind === "VALUE_TOO_LARGE") {
+    if (!output.ok && (output.error.kind === "VALUE_TOO_LARGE" || output.error.kind === "TEXT_ABOVE_LIMIT")) {
       return { kind: "OUTPUT_ABOVE_STORED_MAXIMUM" };
     }
 
@@ -1096,7 +1171,7 @@ export function encodeDurableResultToNativeAnswer(
   }
 
   if (rec["kind"] === "ERR" && "error" in rec) {
-    const declared = extractDeclaredErrorForWire(rec["error"], declaredErrors);
+    const declared = yield* declaredErrorInPieces(rec["error"], declaredErrors, textLimitBytes);
 
     if (!declared.ok && declared.kind === "DATA_TOO_LARGE") {
       return { kind: "ERROR_DATA_ABOVE_STORED_MAXIMUM", errorCode: declared.code };
@@ -1234,17 +1309,17 @@ export async function runTaskBodyAttempt(options: {
   // SAFETY: public branded handle was constructed by this package with its internal metadata.
   const def = impl._definition as TaskDefinitionInternal<unknown, unknown, unknown>;
   const ledger = new OutcomeLedger();
-  const attempt = createAttempt(nativeAttempt, { valueCodec, ledger, definitions });
+  const { attempt, bodyEnded } = createAttempt(nativeAttempt, { valueCodec, ledger, definitions });
   const taskRunId = unwrapSync("attemptMetadata", () => nativeAttempt.metadata()).taskRunId;
 
   try {
-    const decodedInput = decodeSchemaBytes(def._signature.input, input);
+    const decodedInput = await inTurns(decodeInPieces(def._signature.input, input));
 
     if (!decodedInput.ok) {
       return storedInputUnreadableAnswer(decodedInput.error);
     }
 
-    const result = await whileRunning(taskRunId, () => callBody(() => impl._body(attempt, decodedInput.value)));
+    const result = await whileRunning(taskRunId, () => callBody(() => impl._body(attempt, decodedInput.value))).finally(bodyEnded);
 
     if (!answersStopRequest(result)) {
       const first = await unwrapAsync("CoreAttempt.enterEndPath", () => nativeAttempt.enterEndPath());
@@ -1254,12 +1329,12 @@ export async function runTaskBodyAttempt(options: {
       }
     }
 
-    return encodeTaskResultToNativeAnswer(
-      result,
-      def._signature.output,
-      def._signature.errors ?? [],
-      ledger,
-    );
+    const pieces = taskResultInPieces(result, def._signature.output, def._signature.errors ?? [], ledger, textLimitOf(definitions, valueCodec));
+
+    // The core counts each piece: a run whose body returned must show progress until its end is written.
+    return await inTurns(pieces, () => {
+      unwrapSync("CoreAttempt.endPathStep", () => nativeAttempt.endPathStep());
+    });
   } catch (err) {
     logThrown(`the body of the task ${JSON.stringify(def.name)} (task run ${attempt.run.toText()}, attempt ${attempt.number})`, err);
 
@@ -1374,7 +1449,7 @@ export function createHostCallbacks(
           const ledger = new OutcomeLedger();
 
           try {
-            const decodedInput = decodeSchemaBytes(def._signature.input, inv.input);
+            const decodedInput = await inTurns(decodeInPieces(def._signature.input, inv.input));
 
             if (!decodedInput.ok) {
               return storedInputUnreadableAnswer(decodedInput.error);
@@ -1384,11 +1459,8 @@ export function createHostCallbacks(
             const callBody = bodyCallerAt(inv.place, loopMarks, false);
             const result = await inDatabaseStep(inv.tx, { valueCodec, ledger }, (tx) => callBody(() => impl._body(tx, decodedInput.value)));
 
-            return encodeTaskResultToNativeAnswer(
-              result,
-              def._signature.output,
-              def._signature.errors ?? [],
-              ledger,
+            return await inTurns(
+              taskResultInPieces(result, def._signature.output, def._signature.errors ?? [], ledger, textLimitOf(definitions, valueCodec)),
             );
           } catch (err) {
             logThrown(`the body of the database step ${JSON.stringify(def.name)} (${runOfOccupant(inv.place.occupant)})`, err);
@@ -1427,7 +1499,7 @@ export function createHostCallbacks(
 
           return durableBodyAnswer(ledger, code, async () => {
             const meta = unwrapSync("CoreDurableContext.metadata", () => inv.context.metadata());
-            const decodedInput = decodeSchemaBytes(def._signature.input, meta.input);
+            const decodedInput = await inTurns(decodeInPieces(def._signature.input, meta.input));
 
             if (!decodedInput.ok) {
               return unreadableRecordAnswer(new UnreadableRecordSignal("RUN_INPUT", schemaTypeText(def._signature.input), decodedInput.error.message));
@@ -1435,12 +1507,7 @@ export function createHostCallbacks(
 
             const result = await callBody(() => body(ctx, decodedInput.value));
 
-            return encodeDurableResultToNativeAnswer(
-              result,
-              def._signature.output,
-              def._signature.errors ?? [],
-              ledger,
-            );
+            return await inTurns(durableResultInPieces(result, def._signature.output, def._signature.errors ?? [], ledger, textLimitOf(definitions, valueCodec)));
           });
         })
       : null;
@@ -1460,7 +1527,7 @@ export function createHostCallbacks(
           const def = impl._definition as GraphDefinitionInternal<unknown, unknown>;
 
           try {
-            const decodedInput = decodeSchemaBytes(def._signature.input, inv.input);
+            const decodedInput = await inTurns(decodeInPieces(def._signature.input, inv.input));
 
             if (!decodedInput.ok) {
               return {
@@ -3033,7 +3100,7 @@ export function serializeAppConfigForBridge(
 
   const telemetryDto = {
     logs: config.telemetry?.logs ?? "TEXT",
-    metrics_port: config.telemetry?.metricsPort ?? null,
+    metrics: metricsDtoOf(config.telemetry?.metrics),
     otlp_trace: config.telemetry?.otlpTraceEndpoint ?? null,
   };
 
@@ -5253,7 +5320,7 @@ function problemsBeforeCreate(
   const unreadableDefinitions = problemsBeforeCore(definitions);
 
   const ofConfig = [
-    ...(metricsPortProblems(config.telemetry?.metricsPort) ?? []),
+    ...metricsEndpointProblems(config.telemetry?.metrics),
     // The value codec is an object of the program and stays in this process: only the rest goes to the bridge.
     ...configProblemsBeforeCore({ ...config, valueCodec: undefined }),
     ...(bridgeConfigProblems(config) ?? []),

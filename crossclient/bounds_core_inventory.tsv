@@ -1,4 +1,5 @@
 file	name	type	initializer	registered
+clients/python/bridge/src/attempt.rs	ONE_PIECE	u64	1	no
 clients/python/bridge/src/bridge/blocking.rs	BLOCKING_CALL_BOUND	Duration	Duration::from_secs(30 * 60)	no
 clients/python/bridge/src/bridge/blocking.rs	SIGNAL_CHECK_SLICE	Duration	Duration::from_millis(100)	no
 clients/python/bridge/src/bridge/completion_queue.rs	MAX_CALLS_IN_FLIGHT_PER_LOOP	usize	65_536	no
@@ -45,9 +46,11 @@ clients/rust/horsies/src/error_codec.rs	END_HOOK_INPUT_VERSION	u8	2	no
 clients/rust/horsies/src/generated_defaults.rs	DEFAULT_RETENTION_DAYS	u32	7	yes
 clients/rust/horsies/src/graph_build.rs	NEXT_BUILDER_ID	AtomicU64	AtomicU64::new(1)	no
 clients/rust/horsies/src/input_shape.rs	WRAPPER_LAYERS_MAXIMUM	u8	100	yes
+clients/rust/horsies/src/json_values.rs	COUNTED_BYTES	usize	64 * 1024	yes
 clients/rust/horsies/src/testing.rs	DEFAULT_GIVE_UP_AFTER	Duration	Duration::from_secs(5)	no
 clients/rust/macros/src/lib.rs	CODE_BYTES_MAXIMUM	usize	64	no
 clients/rust/macros/src/workflow.rs	NESTING_BOUND	usize	128	yes
+clients/typescript/bridge/src/attempt.rs	ONE_PIECE	u64	1	no
 clients/typescript/bridge/src/call/callback.rs	ABANDONED_CALLBACKS	AtomicU64	AtomicU64::new(0)	no
 clients/typescript/bridge/src/call/callback.rs	MAX_PENDING_CALLBACKS	usize	65_536	no
 clients/typescript/bridge/src/call/callback.rs	NEXT_CALL_ID	AtomicU64	AtomicU64::new(1)	no
@@ -672,7 +675,7 @@ core/src/telemetry/fleet.rs	FLEET_COUNT_LIMIT	i64	100_000	no
 core/src/telemetry/fleet.rs	FLEET_READ_INTERVAL	Duration	Duration::from_secs(15)	no
 core/src/telemetry/hierarchy.rs	SPAN_EVENT_MAXIMUM	usize	128	no
 core/src/telemetry/hierarchy.rs	SPAN_QUEUE_CAPACITY	usize	1_024	no
-core/src/telemetry/listen.rs	MAX_LISTEN_HOST_BYTES	usize	253	no
+core/src/telemetry/listen.rs	MAX_LISTEN_HOST_BYTES	usize	253	yes
 core/src/telemetry/otlp.rs	STOP_FLUSH_BOUND	Duration	Duration::from_secs(2)	no
 core/src/telemetry/registry.rs	MAX_LABELS_PER_METRIC	usize	5	no
 core/src/telemetry/registry.rs	MAX_SERIES_PER_METRIC	usize	10_000	no

@@ -43,9 +43,9 @@ use crate::graph_build::{BuildStopped, BuiltGraph};
 use crate::input_shape::InputShape;
 use crate::registry::{
     CallSpecs, CodeScheduleEntry, DatabaseStepEntry, DurableFunctionSpecData, EndHookTargetData,
-    ExecutionData, PatternData, Registry, RetryData, RetryPolicy, RunLimitData, ScheduleSetEntry,
-    ScheduleTargetKind, ScopeData, StoredValueLimit, TaskEntry, WaitTargetData, WorkflowEntry,
-    WorkflowKindEntry,
+    ExecutionData, OutputTextLimit, PatternData, Registry, RetryData, RetryPolicy, RunLimitData,
+    ScheduleSetEntry, ScheduleTargetKind, ScopeData, StoredValueLimit, TaskEntry, WaitTargetData,
+    WorkflowEntry, WorkflowKindEntry,
 };
 
 /// Unit factor: the nanoseconds of one day (86,400 seconds of 10^9 nanoseconds).
@@ -779,13 +779,13 @@ fn unread_stop_request_problems(registry: &Registry) -> Vec<ClientCheckProblem> 
             let detail = match entry.stop_request {
                 StopRequestUse::Read => return None,
                 StopRequestUse::AttemptPassedOn => {
-                    "the task leaves a stop request to its body, and the check finds no call of `stop_request`; the body \
-                     gives its attempt to code that the check does not read, so make sure that this code asks for the \
-                     stop request"
+                    "the task leaves a stop request to its body, and the check finds no call of `stop_request` or \
+                     `wait_stop_request`; the body gives its attempt to code that the check does not read, so make \
+                     sure that this code asks for the stop request"
                 }
                 StopRequestUse::NotRead => {
-                    "the task leaves a stop request to its body, and the body never calls `stop_request` of its \
-                     attempt: after a cancel the body runs to its end"
+                    "the task leaves a stop request to its body, and the body never calls `stop_request` or \
+                     `wait_stop_request` of its attempt: after a cancel the body runs to its end"
                 }
             };
             let subject = CheckSubject::Task {
@@ -1877,13 +1877,25 @@ pub(crate) fn stored_value_limit_of(cluster: &Cluster) -> StoredValueLimit {
 }
 
 /// The call specs that the bodies of the app read: the stored options texts of the steps and the stored value limit of
-/// the cluster (`stored_value_limit_of`).
-fn call_specs_of(registry: &Registry, declared: &DeclaredTasks) -> Arc<CallSpecs> {
-    Arc::new(registry.call_specs_with(
+/// the cluster (`stored_value_limit_of`), and whether a body can stop the encode of its output at that limit: not beside
+/// the value codec `codec`.
+fn call_specs_of(
+    registry: &Registry,
+    declared: &DeclaredTasks,
+    codec: Option<&Arc<dyn ValueCodec>>,
+) -> Arc<CallSpecs> {
+    let specs = registry.call_specs_with(
         &declared.task_option_texts,
         &declared.db_step_option_texts,
         stored_value_limit_of(&registry.cluster),
-    ))
+    );
+    Arc::new(CallSpecs {
+        output_text_limit: match codec {
+            None => OutputTextLimit::OfTheStoredValue,
+            Some(_codec) => OutputTextLimit::NoneBesideAValueCodec,
+        },
+        ..specs
+    })
 }
 
 /// Makes the declared definitions and the code parts of `registry`, under its cluster settings, the optional
@@ -1903,7 +1915,7 @@ pub(crate) fn compile(
     let mut value_types: ValueTypes = BTreeMap::new();
 
     let mut declared = declared_tasks(registry, &mut run_limits);
-    let specs = call_specs_of(registry, &declared);
+    let specs = call_specs_of(registry, &declared, codec);
     let core_codec = crate::bodies::core_codec_of(codec);
     let (tasks, database_steps) = task_bodies(registry, &specs, &mut value_types);
 

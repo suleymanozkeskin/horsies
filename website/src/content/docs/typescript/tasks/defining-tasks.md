@@ -203,7 +203,7 @@ operation key is text: true | fencing token is a number: true
 | `retry` | no | `Retry.none()` | Which failures start a new attempt. See [Retry Policy](/horsies/typescript/tasks/retry-policy/). |
 | `retention` | no | `defaultRetention` of `Definitions`, 7 days | How long the record of an ended run is kept: `Retention.days(n)` (1 to 18,250) or `Retention.forever()`. |
 | `cancelGrace` | no | 5 seconds | `SHARED_ASYNC` and `ISOLATED` tasks only: a `SHARED_THREAD` task takes none. The time that the body has after a stop request, before horsies ends the attempt. A grace on an isolated task with `onStopRequest: "LEAVE_TO_BODY"` is not stored. See [Cancellation](/horsies/typescript/tasks/cancellation/). |
-| `onStopRequest` | no | `"KILL_AFTER_GRACE"` | Isolated tasks only: what happens after `cancelGrace`. `"LEAVE_TO_BODY"` leaves the stop to the body: the body must call `attempt.stopRequest()`. `horsies check` lists a body that never calls it with the finding `STOP_REQUEST_NOT_READ`. |
+| `onStopRequest` | no | `"KILL_AFTER_GRACE"` | Isolated tasks only: what happens after `cancelGrace`. `"LEAVE_TO_BODY"` leaves the stop to the body: the body must call `attempt.stopRequest()` or use `attempt.stopSignal`. `horsies check` lists a body that does neither with the finding `STOP_REQUEST_NOT_READ`. |
 | `published` | no | none | The published values that the task writes. See [Retrieving Results](/horsies/typescript/tasks/retrieving-results/). |
 | `runLimit` | no | none | A `RunLimit` that bounds the open runs of this kind. See [Sending Tasks](/horsies/typescript/tasks/sending-tasks/). |
 
@@ -238,6 +238,7 @@ See [Cancellation](/horsies/typescript/tasks/cancellation/#how-a-running-body-st
 `implement(task, async (attempt, input) => ...)` gives the body. It returns a `TaskResult`. Write the return type of the body, `Promise<TaskResult<O, E>>`: the type checker then refuses a declared error that the task does not list, on the line that returns it.
 
 - `ok(value)` ends the run as completed with the value.
+- A value that a body returned belongs to horsies until the end of the run is stored. Other code must not change it: no timer, promise or shared cache may write to an array, map or object that the body returned. A large value is encoded in pieces, and other code of the process runs between them, so a change can be stored in part. When other code keeps the object, return a copy.
 - `err(error)` ends the run with a declared error. The error value comes from the error definition that the task lists in `errors`, such as `err(DivisionByZero({ numerator: 7 }))`.
 - A body that throws ends the attempt with the code `UNHANDLED_EXCEPTION`. A returned value that does not fit the output schema ends it with `RETURN_TYPE_MISMATCH`. Neither is a declared error.
 - A body can return the failed outcome of a call that it made with `attempt.app`. The attempt then ends with `FAILED_OUTCOME_RETURNED`.
@@ -258,6 +259,7 @@ The attempt gives the facts of this try:
 | `attempt.publish(declaration, value)`, `attempt.readPublished(declaration)` | Write a published value, and read the latest one that this run wrote. |
 | `attempt.output` | The writer of the live output. |
 | `attempt.stopRequest()` | The stop request that reached the attempt, or none. |
+| `attempt.stopSignal` | An `AbortSignal` that aborts at the first stop request. See [How a Running Body Stops](/horsies/typescript/tasks/cancellation/#how-a-running-body-stops). |
 
 ## Definitions
 
