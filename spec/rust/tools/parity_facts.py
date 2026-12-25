@@ -541,7 +541,10 @@ class Extractor:
                 reasons = dict(entry.get("reasons", {}))
                 reasons.pop("@lost_retry", None)
                 table.setdefault(entry["name"], {"reasons": {}})["reasons"].update(reasons)
-            result[verb] = {"type": deferred.head, "outcomes": table}
+            fields = {name for impl in self.crate.impls if not impl.trait and impl.self_ty.head == deferred.head
+                      for name, method in impl.methods.items()
+                      if method.public and method.params.replace(" ", "") == "&self"}
+            result[verb] = {"type": deferred.head, "fields": sorted(fields), "outcomes": table}
         return result
 
     # --- types
@@ -640,13 +643,14 @@ class Extractor:
     def accessors(self) -> dict[str, list[str]]:
         """The public inherent methods of each union enum that take only `&self`: the accessors of its shared fields."""
         result: dict[str, list[str]] = {}
-        for name in self.model.unions:
-            item = self.crate.type(name)
+        for name, union in self.model.unions.items():
+            type_name = union.get("rust", name)
+            item = self.crate.type(type_name)
             if item is None or item.kind != "enum":
                 continue
             names: set[str] = set()
             for impl in self.crate.impls:
-                if impl.trait or impl.self_ty.head != name:
+                if impl.trait or impl.self_ty.head != type_name:
                     continue
                 names.update(n for n, f in impl.methods.items() if f.public and f.params.replace(" ", "") == "&self")
             result[name] = sorted(names)

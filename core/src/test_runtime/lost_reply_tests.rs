@@ -5,8 +5,10 @@
 //!
 //! - A read answers `TransientError(DATABASE_CONNECTION_LOST)`.
 //! - A value-setting call and a feed call answers `OutcomeUnknownCallAgain`.
-//! - A creating call and a command answers `OutcomeUnknown`; `app.repeat`
-//!   with its lost call text answers the first copy.
+//! - A creating call answers `OutcomeUnknown`; `app.repeat` with its lost call
+//!   text answers the first copy.
+//! - A command, a schedule create and a schedule fire answers
+//!   `OutcomeUnknownReadsTheState`, with no text for a repeat.
 //! - A call in the caller's transaction answers `CallerTransactionFailed`
 //!   with a lost connection.
 //!
@@ -122,8 +124,8 @@ enum Lost {
     CallAgain,
     /// `OutcomeUnknown` of a send, a start, a signal or a rerun.
     Repeat,
-    /// `OutcomeUnknown` of a command, a schedule create or a schedule fire: the
-    /// client gives the same call again as its repair.
+    /// `OutcomeUnknownReadsTheState` of a command, a schedule create or a
+    /// schedule fire: the same call again is its repair.
     ReadsTheState,
 }
 
@@ -685,17 +687,17 @@ fn assert_lost_form(record: &Value, form: Lost, op: &str) {
         }
         Lost::Repeat => {
             assert_eq!(record["class"], "OutcomeUnknown", "{op}: {record}");
-            assert_ne!(
-                record["retry"], "SAME_CALL_READS_THE_STATE",
-                "{op}: {record}"
-            );
         }
         Lost::ReadsTheState => {
-            assert_eq!(record["class"], "OutcomeUnknown", "{op}: {record}");
+            assert_eq!(
+                record["class"], "OutcomeUnknownReadsTheState",
+                "{op}: {record}"
+            );
             assert_eq!(
                 record["retry"], "SAME_CALL_READS_THE_STATE",
                 "{op}: {record}"
             );
+            assert!(record.get("lost_call").is_none(), "{op}: {record}");
         }
     }
 }
@@ -718,7 +720,7 @@ async fn lose_and_check(fx: &Fx, op: &str, call: CallName, args: Value, values: 
         call.wire_value(),
         "{op}: {record}"
     );
-    if matches!(form, Lost::Repeat | Lost::ReadsTheState) {
+    if form == Lost::Repeat {
         let text = record["lost_call"]["text"]
             .as_str()
             .expect("the lost call text");

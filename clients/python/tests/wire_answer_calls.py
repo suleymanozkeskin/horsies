@@ -358,19 +358,21 @@ CALLS: Final[dict[str, dict[str, Call]]] = {
         },
     ),
     'start_workflow_in_caller': _in_transaction(
-        now={},
-        after_commit={
+        now={
             'start': lambda calls: calls.start(sample_flow, 1),
             'start (graph)': lambda calls: calls.start(sample_graph, 1),
+        },
+        after_commit={
             'start_keyed': lambda calls: calls.start_keyed(sample_flow, 1, key=_KEY),
             'start_keyed (graph)': lambda calls: calls.start_keyed(sample_graph, 1, key=_KEY),
         },
     ),
     'start_workflow_batch_in_caller': _in_transaction(
-        now={},
-        after_commit={
+        now={
             'start_batch': lambda calls: calls.start_batch(sample_flow, (horsies.StartItem(1),)),
             'start_batch (graph)': lambda calls: calls.start_batch(sample_graph, (horsies.StartItem(1),)),
+        },
+        after_commit={
             'start_batch_keyed': lambda calls: calls.start_batch_keyed(
                 sample_flow, (horsies.KeyedStartItem(1, key=_KEY),)
             ),
