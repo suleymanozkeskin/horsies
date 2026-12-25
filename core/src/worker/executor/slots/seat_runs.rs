@@ -1228,6 +1228,17 @@ impl Backstop {
         }
     }
 
+    /// Whether this backstop came due and waits for the frames of the child. Pure.
+    pub fn is_held(self) -> bool {
+        match self {
+            Self::First { hold, .. } | Self::Stuck { hold, .. } => match hold {
+                ReceptionHold::NotHeld => false,
+                ReceptionHold::HeldForFrame { .. } | ReceptionHold::HeldForGap { .. } => true,
+            },
+            Self::Done => false,
+        }
+    }
+
     /// The first backstop moved by `rearm` at `now` (T1, T2, T6, T8): due no
     /// earlier than the new time, and with no hold. A backstop that is not
     /// the first one stays.

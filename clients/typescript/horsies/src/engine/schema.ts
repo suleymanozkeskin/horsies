@@ -21,7 +21,7 @@ import {
   UTF8_ENCODER,
   workflowRunIdToUuid,
 } from "./ids.ts";
-import { IntegralFloat, MAX_STORED_JSON_DEPTH, defineKeyOrder, defineMember, keysInTextOrder, parseJsonText, writeJsonText } from "./json_text.ts";
+import { IntegralFloat, MAX_STORED_JSON_DEPTH, defineKeyOrder, defineMember, keysInTextOrder, parseJsonText, parseJsonTextInPieces, writeJsonTextInPieces } from "./json_text.ts";
 import type { JsonParse, WireValue } from "./json_text.ts";
 import { WalkWork, atOnce } from "./pieces.ts";
 import type { Pieces } from "./pieces.ts";
@@ -1064,9 +1064,9 @@ export function encodeSchemaBytes<T>(schema: Schema<T>, value: T): SchemaResult<
   return atOnce(encodeInPieces(schema, value, new WalkWork(undefined)));
 }
 
-/** `encodeSchemaBytes` in pieces. A value whose text is above the limit of `work` gives `TEXT_ABOVE_LIMIT` as soon as the walk
+/** `encodeSchemaBytes` in pieces: the walk over the value, then the write of its text. A value whose text is above the limit of `work` gives `TEXT_ABOVE_LIMIT` as soon as the walk
  * knows it. The walk counts a lower bound: a text that is only a little longer is encoded, and the core refuses it by its real
- * size. The write of the JSON text of the whole value is one piece. */
+ * size. */
 export function* encodeInPieces<T>(schema: Schema<T>, value: T, work: WalkWork): Pieces<SchemaResult<Uint8Array>> {
   const normalized = yield* wireInPieces(schema, value, work);
 
@@ -1074,13 +1074,18 @@ export function* encodeInPieces<T>(schema: Schema<T>, value: T, work: WalkWork):
     return normalized;
   }
 
-  // SAFETY: `wireInPieces` gives a value that `writeJsonText` takes: scalars, arrays and objects of them.
-  return schemaOk(UTF8_ENCODER.encode(writeJsonText(normalized.value as WireValue)));
+  // SAFETY: `wireInPieces` gives a value that `writeJsonTextInPieces` takes: scalars, arrays and objects of them.
+  return schemaOk(UTF8_ENCODER.encode(yield* writeJsonTextInPieces(normalized.value as WireValue, work)));
 }
 
 /** Reads the bytes of a stored JSON document. A value codec of the app gives the bytes of an encoded value, so they can
  * be anything: bytes that are no UTF-8 text are no JSON document. Pure. */
 export function parseStoredJson(bytes: Uint8Array): JsonParse {
+  return atOnce(parseStoredJsonInPieces(bytes, new WalkWork(undefined)));
+}
+
+/** `parseStoredJson` in pieces. The decode of the UTF-8 text is one piece. */
+function* parseStoredJsonInPieces(bytes: Uint8Array, work: WalkWork): Pieces<JsonParse> {
   let text: string;
 
   try {
@@ -1095,7 +1100,7 @@ export function parseStoredJson(bytes: Uint8Array): JsonParse {
     return { ok: false, message: defect.cause };
   }
 
-  return parseJsonText(text);
+  return yield* parseJsonTextInPieces(text, work);
 }
 
 /** The bytes that each input of an end hook was read from. horsies writes that form itself, and a new segment of a run
@@ -1131,15 +1136,16 @@ export function decodeSchemaBytes<T>(schema: Schema<T>, bytes: Uint8Array): Sche
   return atOnce(decodeInPieces(schema, bytes));
 }
 
-/** `decodeSchemaBytes` in pieces. The parse of the JSON text is one piece. */
+/** `decodeSchemaBytes` in pieces: the parse of the text, then the read of the values. */
 export function* decodeInPieces<T>(schema: Schema<T>, bytes: Uint8Array): Pieces<SchemaResult<T>> {
-  const parsed = parseStoredJson(bytes);
+  const work = new WalkWork(undefined);
+  const parsed = yield* parseStoredJsonInPieces(bytes, work);
 
   if (!parsed.ok) {
     return schemaFailed({ kind: "BYTES_NOT_JSON", message: parsed.message });
   }
 
-  const decoded = yield* readInPieces(schema, parsed.value, new WalkWork(undefined));
+  const decoded = yield* readInPieces(schema, parsed.value, work);
 
   if (decoded.ok && isHookInputSchema(schema) && typeof decoded.value === "object" && decoded.value !== null) {
     bytesOfHookInputs.set(decoded.value, bytes.slice());

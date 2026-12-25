@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
 import { inTurns, WalkWork } from "../../horsies/src/engine/pieces.ts";
+import { parseJsonTextInPieces, writeJsonTextInPieces } from "../../horsies/src/engine/json_text.ts";
 import { decodeInPieces, encodeInPieces } from "../../horsies/src/engine/schema.ts";
 import { h } from "../../horsies/src/index.ts";
 
@@ -91,5 +92,26 @@ describe("a long walk over a value", () => {
     assert.ok(value.ok);
     assert.equal(value.value.length, rows.length);
     assert.ok(pieces >= 3, `${String(pieces)} pieces`);
+  });
+
+  test("the write and the parse of the text pause too, and give the value back", async () => {
+    // Some 100 ms of work each: neither runs code of the program that a test could make slow.
+    const rows = Array.from({ length: 60_000 }, (_, index) => ({ label: String(index), parts: [index, null, true] }));
+    let written = 0;
+    let read = 0;
+
+    const text = await inTurns(writeJsonTextInPieces(rows, new WalkWork(undefined)), () => {
+      written += 1;
+    });
+
+    const parsed = await inTurns(parseJsonTextInPieces(text, new WalkWork(undefined)), () => {
+      read += 1;
+    });
+
+    assert.equal(text, JSON.stringify(rows));
+    assert.ok(parsed.ok);
+    assert.equal(JSON.stringify(parsed.value), text);
+    assert.ok(written >= 3, `${String(written)} pieces of the write`);
+    assert.ok(read >= 3, `${String(read)} pieces of the parse`);
   });
 });

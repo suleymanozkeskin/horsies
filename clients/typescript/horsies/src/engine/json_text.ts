@@ -12,6 +12,8 @@
 // use no recursion, so a deep text cannot overflow the stack.
 
 import { HorsiesDefect } from "../defect.ts";
+import { WalkWork, atOnce } from "./pieces.ts";
+import type { Pieces } from "./pieces.ts";
 
 /** The most levels of a stored JSON text: `STORED_JSON_NESTING_MAXIMUM`, the core `MAX_JSON_DEPTH`
  * (core/src/core/codec/strict_read.rs). */
@@ -381,7 +383,7 @@ function closesAtOnce(reader: Reader, frame: ReadFrame): boolean {
   return false;
 }
 
-function readDocument(text: string): unknown {
+function* readDocument(text: string, work: WalkWork): Pieces<unknown> {
   if (text.length === 0) {
     throw new JsonRefused("the text is empty");
   }
@@ -391,6 +393,11 @@ function readDocument(text: string): unknown {
   let value: unknown;
 
   for (;;) {
+    if (work.pausesAfterPart()) {
+      yield;
+      work.goesOn();
+    }
+
     const top = stack.at(-1);
 
     if (top?.kind === "OBJECT") {
@@ -437,8 +444,13 @@ function readDocument(text: string): unknown {
 
 /** Reads JSON text with the strict rule of the core. Pure. */
 export function parseJsonText(text: string): JsonParse {
+  return atOnce(parseJsonTextInPieces(text, new WalkWork(undefined)));
+}
+
+/** `parseJsonText` in pieces. */
+export function* parseJsonTextInPieces(text: string, work: WalkWork): Pieces<JsonParse> {
   try {
-    return { ok: true, value: readDocument(text) };
+    return { ok: true, value: yield* readDocument(text, work) };
   } catch (error) {
     if (error instanceof JsonRefused) {
       return { ok: false, message: error.message };
@@ -475,6 +487,11 @@ function frameOf(value: readonly WireValue[] | { readonly [key: string]: WireVal
 /** Writes a JSON value as compact text. A `bigint` is written with its digits; an object is written in the order of
  * `keysInTextOrder`. The value must be acyclic. Pure. */
 export function writeJsonText(value: WireValue): string {
+  return atOnce(writeJsonTextInPieces(value, new WalkWork(undefined)));
+}
+
+/** `writeJsonText` in pieces. The join of the parts is one piece. */
+export function* writeJsonTextInPieces(value: WireValue, work: WalkWork): Pieces<string> {
   if (value === null || typeof value !== "object") {
     return scalarText(value);
   }
@@ -485,6 +502,11 @@ export function writeJsonText(value: WireValue): string {
   parts.push(Array.isArray(value) ? "[" : "{");
 
   while (stack.length > 0) {
+    if (work.pausesAfterPart()) {
+      yield;
+      work.goesOn();
+    }
+
     const frame = stack[stack.length - 1];
 
     if (frame === undefined) {
