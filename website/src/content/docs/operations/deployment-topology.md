@@ -46,6 +46,8 @@ With no caller transaction, the send comes after the commit. If the process dies
 
 The core of horsies opens the connections of a process. The settings are on [Database Config](/horsies/configuration/broker-config/). For a transaction pooler, `Database(pooler_session_url=...)` names the direct URL for the work that needs a session. See [PgBouncer](/horsies/troubleshooting/pgbouncer/). For the rights that the role of a worker needs, see [Rights of the Database Role](/horsies/configuration/broker-config/#rights-of-the-database-role).
 
+Each connection that keeps its session holds prepared statements in its server process: up to 8 MB for one connection. Count this memory for each connection of each pool when you size the server. See [Prepared Statements of a Connection](/horsies/internals/performance/#prepared-statements-of-a-connection).
+
 ## Dedicated Instance and Durability
 
 - Run the horsies database on an instance of its own when the application load can compete with it for connections, CPU or vacuum. The queue tables churn (see [Autovacuum Tuning](/horsies/operations/autovacuum-tuning/)).
