@@ -34,7 +34,7 @@ use super::deadline::{WorkDeadline, WORST_END_AFTER_DEADLINE};
 use super::failure::{AbortedBy, NotSentCause, StatementFailure};
 use super::feed_tap::{FeedTap, TappedGroup, READ_OWN_GROUPS};
 use super::idle_transaction::IdleBoundAtBegin;
-use super::pool::{CancelTarget, LateCancel, PooledConnection};
+use super::pool::{CancelTarget, LateCancel, PooledConnection, SessionSetup};
 use super::statement::{BoundStatement, CountedFirstRows, CountedRows, ParameterType, SqlScript};
 use crate::broker::migrations::proof::{InstallLockHeld, SchemaChange};
 use crate::broker::retention_class_cache::RetentionClassCache;
@@ -398,11 +398,27 @@ impl Transaction<'_> {
         script: &SqlScript,
         deadline: WorkDeadline,
     ) -> Result<(), StatementFailure> {
-        let name = script.name();
+        self.run_script_text(script.name(), script.sql(), deadline)
+            .await
+    }
+
+    /// [`Self::run_script`] of a text that is known only at run time. `name` names it in
+    /// errors and logs. The text holds no transaction control, as a [`SqlScript`].
+    pub(crate) async fn run_script_text(
+        &mut self,
+        name: &'static str,
+        sql: &str,
+        deadline: WorkDeadline,
+    ) -> Result<(), StatementFailure> {
         self.ensure_open(name)?;
-        let result = self.connection.run_script(script, deadline).await;
+        let result = self.connection.run_script_text(name, sql, deadline).await;
         self.observe(name, &result);
         result
+    }
+
+    /// What the connection of the transaction set for its session when it opened.
+    pub(crate) fn session_setup(&self) -> &SessionSetup {
+        self.connection.session_setup()
     }
 
     /// Makes the transaction able only to roll back, because a call of

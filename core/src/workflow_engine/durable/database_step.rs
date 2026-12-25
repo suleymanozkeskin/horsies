@@ -41,8 +41,9 @@
 //!    checks the deferred constraints of a body that returned, so a constraint
 //!    that the body broke is a failure of the body, not of the commit.
 //! 4. **End** (by how the body ended), a unit of database work with its own
-//!    deadline, as the open, in the role and with the bounds of the engine
-//!    (a `SET LOCAL ROLE` of the body holds for its own statements only). It
+//!    deadline, as the open, in the role and with the bounds and the session settings of
+//!    the engine: what the body set, for its transaction or for the session, holds for its
+//!    own statements only. It
 //!    first locks the run row and takes the run lock and the limit keys of the
 //!    hook targets, and checks the claim. Another worker that took the run
 //!    meanwhile has another claim: nothing commits. Then:
@@ -126,7 +127,7 @@ use crate::core::value_codec::{
     encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
 };
 use crate::db::{body_limits_sql, classify_transient_or_deploy, SqlStateClassification};
-use crate::db::{core_statement_settings, server_statement_settings};
+use crate::db::{core_statement_settings, server_statement_settings, SessionSetup};
 use crate::db::{
     AbortedBy, CancelRequestOutcome, CancelTarget, CheckoutFailure, CorePool, CountedFirstRows,
     CountedRows, DiscardReason, IsolationLevel, LateCancel, NotSentCause, ParameterType, PoolRole,
@@ -255,15 +256,35 @@ static CHECK_DEFERRED_CONSTRAINTS_SCRIPT: SqlScript = SqlScript::new(
     "SET CONSTRAINTS ALL IMMEDIATE",
 );
 
-/// The role, the bounds and the planner settings of the engine's own statements,
-/// after the body: a `SET LOCAL` of the body would hold until the commit.
-static RESTORE_ENGINE_SESSION_SCRIPT: SqlScript = SqlScript::new(
-    "durable_db_step_restore_engine_session",
-    concat!(
-        "RESET ROLE; SET LOCAL statement_timeout = '30000ms'; SET LOCAL lock_timeout = '10000ms'; ",
-        core_statement_settings!("SET LOCAL")
-    ),
-);
+/// The name of [`engine_session_sql`].
+const RESTORE_ENGINE_SESSION: &str = "durable_db_step_restore_engine_session";
+
+/// The script after the body: the role, the bounds and the planner settings of the
+/// engine's own statements. A `SET LOCAL` of the body would hold until the commit, and a
+/// `SET`, a `RESET ALL` or a `set_config` of the body would hold for each later unit of
+/// work on the connection.
+///
+/// A connection that keeps its session gets the script again that it ran when it opened.
+/// These are settings of the session, set in the transaction of the step: its commit keeps
+/// them in place of those of the body, and a rollback takes back both. So the settings of
+/// the body end with the step, and the step sends no message more for it.
+///
+/// Behind PgBouncer in transaction mode the server session is shared. There the settings
+/// hold for the transaction only, and a session setting of the body stays on the server
+/// session, as for every client of such a pooler. Pure.
+pub(super) fn engine_session_sql(setup: &SessionSetup) -> String {
+    let settings = match setup {
+        SessionSetup::Ran(script) => {
+            format!("RESET SESSION AUTHORIZATION; RESET ROLE; RESET ALL; {script}")
+        }
+        SessionSetup::SharedSession => {
+            format!("RESET ROLE; {}", core_statement_settings!("SET LOCAL"))
+        }
+    };
+    format!(
+        "{settings}; SET LOCAL statement_timeout = '30000ms'; SET LOCAL lock_timeout = '10000ms'"
+    )
+}
 
 // ---------------------------------------------------------------------------
 // Public configuration, target, handle, and outcome types
@@ -2767,14 +2788,15 @@ async fn apply_body_limits(
 }
 
 /// Puts the role, the bounds and the planner settings of the engine's own
-/// statements back.
+/// statements back ([`engine_session_sql`]).
 async fn restore_engine_session(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
-    log.log_script(&RESTORE_ENGINE_SESSION_SCRIPT);
-    tx.run_script(&RESTORE_ENGINE_SESSION_SCRIPT, deadline)
+    let sql = engine_session_sql(tx.session_setup());
+    log.log_text(RESTORE_ENGINE_SESSION, &sql);
+    tx.run_script_text(RESTORE_ENGINE_SESSION, &sql, deadline)
         .await
         .map_err(BrokerError::from)
 }
