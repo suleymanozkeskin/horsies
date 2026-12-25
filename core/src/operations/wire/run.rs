@@ -808,13 +808,30 @@ impl ClientCore {
     /// Runs one call of the app that the core has read. The reply and the
     /// defects are the ones of [`Self::run_wire`].
     pub async fn run_app_call(&self, call: AppCall, form: CallForm) -> WireReply {
+        self.run_app_call_of(call, form, CallGiveUp::AppDefault)
+            .await
+    }
+
+    /// [`Self::run_app_call`] for a client that has a bound of its own
+    /// (`with_give_up_after`): `of_the_client` is the bound of a call whose
+    /// metadata names none.
+    pub async fn run_app_call_of(
+        &self,
+        call: AppCall,
+        form: CallForm,
+        of_the_client: CallGiveUp,
+    ) -> WireReply {
         let AppCall {
             meta,
             operation,
             kind: _,
             values,
         } = call;
-        let (_, args, give_up) = meta.op_args_and_give_up();
+        let (_, args, of_the_call) = meta.op_args_and_give_up();
+        let give_up = match of_the_call {
+            CallGiveUp::AppDefault => of_the_client,
+            CallGiveUp::Own(_) => of_the_call,
+        };
         let request = WireRequest {
             host: WireHost::App(self),
             args,
