@@ -118,7 +118,7 @@ const DEFINITIONS = Definitions({
     implement(STAGES, async (ctx, input) => {
       await ctx.publish(FIRST, input.label);
       await ctx.publish(SECOND, input.label);
-      ignore(await ctx.waitFirst([GO.arrival()], { until: Duration.hours(12) }));
+      ignore(await ctx.wait(GO.arrival(),{ until: Duration.hours(12) }));
 
       return ok(input);
     }),

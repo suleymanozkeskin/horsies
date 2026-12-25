@@ -112,15 +112,15 @@ async function handledSecondCall(ctx: WorkflowContext): Promise<string> {
 
 /** Replies twice to one signal and handles the refusal of the second reply. */
 async function handledSecondReply(ctx: WorkflowContext): Promise<string> {
-  const asked = await ctx.waitFirst([ASK.arrival()], { until: Duration.days(1) });
+  const asked = await ctx.wait(ASK.arrival(), { until: Duration.days(1) });
 
   if (asked.kind === "TIME_REACHED") {
     return asked.kind;
   }
 
-  await ctx.reply(asked.value, "first");
+  await ctx.reply(asked, "first");
 
-  return ctx.reply(asked.value, "second").then(
+  return ctx.reply(asked, "second").then(
     () => "ANSWERED",
     () => "REFUSED",
   );

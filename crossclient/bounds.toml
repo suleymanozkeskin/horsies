@@ -1097,6 +1097,7 @@ reason_source = "clients/python/horsies/core/wait_member_names.py (the comment o
 uses = [
   { language = "python", file = "clients/python/horsies/core/wait_member_names.py", name = "WAIT_MEMBERS_MINIMUM", expr = "2" },
   { language = "rust", file = "clients/rust/macros/src/wait_first.rs", name = "MEMBERS_MINIMUM", expr = "2" },
+  { language = "typescript", file = "clients/typescript/horsies/src/check/member_names.ts", name = "NAMED_MEMBER_MINIMUM", expr = "2" },
 ]
 
 [[bound]]
@@ -1109,6 +1110,7 @@ reason = "The named members that one call of `ctx.wait_first` takes: the public 
 reason_source = "clients/python/horsies/core/wait_member_names.py (the comment of the constants)"
 uses = [
   { language = "python", file = "clients/python/horsies/core/wait_member_names.py", name = "WAIT_MEMBERS_MAXIMUM", expr = "8" },
+  { language = "typescript", file = "clients/typescript/horsies/src/check/member_names.ts", name = "NAMED_MEMBER_MAXIMUM", expr = "8" },
   { language = "rust", file = "clients/rust/macros/src/wait_first.rs", name = "MEMBERS_MAXIMUM", expr = "8" },
 ]
 

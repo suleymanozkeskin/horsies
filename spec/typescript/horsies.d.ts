@@ -3994,42 +3994,44 @@ export interface EndRequested extends Outcome<"END_REQUESTED"> {
 export interface TimeReached extends Outcome<"TIME_REACHED"> {
   readonly reachedAt: Instant;
 }
-/** The answers of `ctx.waitFirst`: each names the member that came first by its position, and `value` is the answer
- * of that member. */
-export interface First<A> extends Outcome<"FIRST"> {
-  readonly value: A;
+/** The answer of `ctx.waitFirst` for the member that came first: `member` is its name in the object of the call, and
+ * `answer` is the answer of that member. */
+export interface First<K extends string, A> extends Outcome<"FIRST"> {
+  readonly member: K;
+  readonly answer: A;
 }
-export interface Second<A> extends Outcome<"SECOND"> {
-  readonly value: A;
+/** The answer of `ctx.waitFirstList`: `index` is the position in the list of the member that came first, and `answer` is
+ * its answer. */
+export interface FirstOfList<A> extends Outcome<"FIRST_OF_LIST"> {
+  readonly index: number;
+  readonly answer: A;
 }
-export interface Third<A> extends Outcome<"THIRD"> {
-  readonly value: A;
-}
-export interface Fourth<A> extends Outcome<"FOURTH"> {
-  readonly value: A;
-}
-export interface Fifth<A> extends Outcome<"FIFTH"> {
-  readonly value: A;
-}
-export interface Sixth<A> extends Outcome<"SIXTH"> {
-  readonly value: A;
-}
-export interface Seventh<A> extends Outcome<"SEVENTH"> {
-  readonly value: A;
-}
-export interface Eighth<A> extends Outcome<"EIGHTH"> {
-  readonly value: A;
-}
+/** The members of `ctx.waitFirst`, each under its name. */
+export type NamedWaitMembers = Readonly<Record<string, WaitMember<unknown>>>;
+/** The answer for each member name of `M`: a `switch` over `member` types `answer`. */
+export type FirstOf<M extends NamedWaitMembers> = {
+  [K in keyof M & string]: First<K, AnswerOf<M[K]>>;
+}[keyof M & string];
+/** `M` when it names two members or more, with no numeric name, no `_` and no `__proto__`. A `waitFirst` of one member is
+ * `wait`. The maximum of 8 is checked at run time. */
+export type TwoOrMoreMembers<M> = [keyof M] extends [never]
+  ? never
+  : IsUnion<keyof M> extends true
+    ? Extract<keyof M, number | `${number}` | "_" | "__proto__"> extends never
+      ? M
+      : never
+    : never;
+type IsUnion<T, All = T> = T extends unknown ? ([All] extends [T] ? false : true) : never;
 /** The return value that goes on with the run in a fresh segment with the same run id. Only `ctx.newSegment` makes
  * it. */
 export interface NewSegment {
   readonly kind: "NEW_SEGMENT";
   readonly [brand]: "NewSegment";
 }
-/** What `ctx.waitFirst` does with the members that did not come first (each member, when `until` passed). `LET_RUN`: they
- * go on; a step or a child that the body does not stop runs to its end. `STOP`: the open steps and children among them
- * are stopped, as `ctx.stopSteps` does. The answer comes when they have ended, so the body never goes on beside one. */
-export type OtherMembers = "LET_RUN" | "STOP";
+/** What `ctx.wait` and `ctx.waitFirst` do with a member that has not finished when the answer comes. `LET_RUN`: it goes
+ * on; a step or a child that the body does not stop runs to its end. `STOP`: an open step or child is stopped, as
+ * `ctx.stopSteps` does. The answer comes when it has ended, so the body never goes on beside one. */
+export type Unfinished = "LET_RUN" | "STOP";
 /** A started step that the code has not waited for: a member of `waitFirst`, `waitAll`, `stopSteps`. */
 export interface Pending<A> extends WaitMember<A, "Pending"> {
   readonly [brand]: "Pending";
@@ -4612,51 +4614,29 @@ export interface WorkflowContext extends RunCommands<"RECORDED"> {
   publish<V>(published: PublishedValue<V>, value: NoInfer<V>): Promise<void>;
   /** Replies to a signal that a wait took. A second reply to one signal is a defect (`HorsiesDefect`). */
   reply<R>(received: SignalReceived<string, unknown, R> & TakesReply<R>, value: NoInfer<R>): Promise<void>;
-  /** Waits for one member, or for `until` (> 0 or a future time), and gives the answer of the member itself. It stops
-   * no work. For more than one member: `waitFirst` or `waitAll`. */
-  wait<A>(member: WaitMember<A>, options: { readonly until: Duration | Date | Instant }): Promise<A | TimeReached>;
-  /** Waits for the first member, or for `until` (> 0 or a future time). 1 to 8 members, one form per count. The answer
-   * names the member that came first by its position (`FIRST`, `SECOND`, ...; `value` is its answer), so two members
-   * with the same answer type stay apart. `others` (absent: `"LET_RUN"`): what happens to the members that did not come
-   * first. */
-  waitFirst<A>(
-    members: readonly [WaitMember<A>],
-    options: { readonly until: Duration | Date | Instant; readonly others?: OtherMembers | undefined },
-  ): Promise<First<A> | TimeReached>;
-  waitFirst<A, B>(
-    members: readonly [WaitMember<A>, WaitMember<B>],
-    options: { readonly until: Duration | Date | Instant; readonly others?: OtherMembers | undefined },
-  ): Promise<First<A> | Second<B> | TimeReached>;
-  waitFirst<A, B, C>(
-    members: readonly [WaitMember<A>, WaitMember<B>, WaitMember<C>],
-    options: { readonly until: Duration | Date | Instant; readonly others?: OtherMembers | undefined },
-  ): Promise<First<A> | Second<B> | Third<C> | TimeReached>;
-  waitFirst<A, B, C, D>(
-    members: readonly [WaitMember<A>, WaitMember<B>, WaitMember<C>, WaitMember<D>],
-    options: { readonly until: Duration | Date | Instant; readonly others?: OtherMembers | undefined },
-  ): Promise<First<A> | Second<B> | Third<C> | Fourth<D> | TimeReached>;
-  waitFirst<A, B, C, D, E>(
-    members: readonly [WaitMember<A>, WaitMember<B>, WaitMember<C>, WaitMember<D>, WaitMember<E>],
-    options: { readonly until: Duration | Date | Instant; readonly others?: OtherMembers | undefined },
-  ): Promise<First<A> | Second<B> | Third<C> | Fourth<D> | Fifth<E> | TimeReached>;
-  waitFirst<A, B, C, D, E, F>(
-    members: readonly [WaitMember<A>, WaitMember<B>, WaitMember<C>, WaitMember<D>, WaitMember<E>, WaitMember<F>],
-    options: { readonly until: Duration | Date | Instant; readonly others?: OtherMembers | undefined },
-  ): Promise<First<A> | Second<B> | Third<C> | Fourth<D> | Fifth<E> | Sixth<F> | TimeReached>;
-  waitFirst<A, B, C, D, E, F, G>(
-    members: readonly [
-      WaitMember<A>, WaitMember<B>, WaitMember<C>, WaitMember<D>,
-      WaitMember<E>, WaitMember<F>, WaitMember<G>,
-    ],
-    options: { readonly until: Duration | Date | Instant; readonly others?: OtherMembers | undefined },
-  ): Promise<First<A> | Second<B> | Third<C> | Fourth<D> | Fifth<E> | Sixth<F> | Seventh<G> | TimeReached>;
-  waitFirst<A, B, C, D, E, F, G, H>(
-    members: readonly [
-      WaitMember<A>, WaitMember<B>, WaitMember<C>, WaitMember<D>,
-      WaitMember<E>, WaitMember<F>, WaitMember<G>, WaitMember<H>,
-    ],
-    options: { readonly until: Duration | Date | Instant; readonly others?: OtherMembers | undefined },
-  ): Promise<First<A> | Second<B> | Third<C> | Fourth<D> | Fifth<E> | Sixth<F> | Seventh<G> | Eighth<H> | TimeReached>;
+  /** Waits for one member, or for `until` (> 0 or a future time), and gives the answer of the member itself.
+   * `unfinished` (absent: `"LET_RUN"`): what happens to the member when `until` passed; `"STOP"` stops an open step or
+   * child. For more than one member: `waitFirst` or `waitAll`. */
+  wait<A>(
+    member: WaitMember<A>,
+    options: { readonly until: Duration | Date | Instant; readonly unfinished?: Unfinished | undefined },
+  ): Promise<A | TimeReached>;
+  /** Waits for the first member, or for `until` (> 0 or a future time). 2 to 8 members, each under its name in one
+   * object; the answer carries the name (`member`) and the answer of that member (`answer`), so two members with the
+   * same answer type stay apart. Give each name as a key of an object literal. `unfinished` (absent: `"LET_RUN"`): what
+   * happens to the members that have not finished when the answer comes. The engine records the members by position:
+   * a new order of the members of a wait that is still open, across a deploy, is a change that the version rule handles. */
+  waitFirst<const M extends NamedWaitMembers>(
+    members: M & TwoOrMoreMembers<M>,
+    options: { readonly until: Duration | Date | Instant; readonly unfinished?: Unfinished | undefined },
+  ): Promise<FirstOf<M> | TimeReached>;
+  /** Waits for the first member of a list that the program builds at run time (1 to 10,000 members of one answer type),
+   * or for `until` (> 0 or a future time). `unfinished` as in `waitFirst`; `"STOP"` stops at most 1,000 open steps. For
+   * members that the code names, `waitFirst`. */
+  waitFirstList<A>(
+    members: readonly WaitMember<A>[],
+    options: { readonly until: Duration | Date | Instant; readonly unfinished?: Unfinished | undefined },
+  ): Promise<FirstOfList<A> | TimeReached>;
   /** Waits for every pending step and child (1 to 8 members); the answers keep their order. */
   waitAll<const M extends readonly Pending<unknown>[]>(
     members: M & { readonly length: WaitMemberCount },
@@ -5209,7 +5189,7 @@ export type CheckProblemCode =
   | "NAME_TEXT_INVALID"
   | "ERROR_DATA_MEMBER_RESERVED"
   | "ENDED_NODE_REQUIRED_BY_END_JOIN"
-  | "WAIT_TARGET_NOT_NAMED"
+  | "WAIT_TARGET_NOT_NAMED" | "WAIT_MEMBER_NAME_NOT_LITERAL" | "WAIT_MEMBER_NAME_EMPTY" | "WAIT_MEMBER_NAME_NOT_IDENTIFIER" | "WAIT_MEMBER_COUNT_ABOVE_MAXIMUM" | "WAIT_MEMBER_LIST_NOT_LITERAL"
   | "STOP_REQUEST_NOT_READ"
   | "HELD_CALLS_REFUSED";
 
@@ -6067,8 +6047,8 @@ export type OutcomeKind =
   | "ALREADY_FIRED" | "ALREADY_IN_TARGET_STATE" | "APPLIED" | "BATCH_SENT" | "BATCH_SENT_ON_COMMIT" | "BATCH_STARTED"
   | "BATCH_STARTED_ON_COMMIT" | "STARTED_ON_COMMIT"
   | "CALL_NOT_COMMITTED" | "CALL_NOT_COMMITTED_YET" | "CALL_NOT_YET_APPLIED" | "COMMITTED" | "COMPLETED" | "SCHEDULE_CREATED"
-  | "EARLIER_END_REQUEST_KEPT" | "EIGHTH" | "END_REQUESTED" | "END_REQUEST_RECORDED" | "ERR" | "FEED_EMPTY"
-  | "FEED_WINDOW" | "FIFTH" | "FIRED" | "FIRST" | "FOUND" | "FOURTH" | "KEY_CONFLICT" | "LIVE_CHECK_REPORT"
+  | "EARLIER_END_REQUEST_KEPT" | "END_REQUESTED" | "END_REQUEST_RECORDED" | "ERR" | "FEED_EMPTY"
+  | "FEED_WINDOW" | "FIRED" | "FIRST" | "FIRST_OF_LIST" | "FOUND" | "KEY_CONFLICT" | "LIVE_CHECK_REPORT"
   | "LIVE_CHECK_PASSED" | "MAX_OPEN_CHANGED" | "MAYBE_APPLIED" | "MAYBE_BATCH_SENT" | "MAYBE_BATCH_STARTED"
   | "MAYBE_COMMITTED" | "MAYBE_SCHEDULE_CREATED" | "MAYBE_FIRED" | "MAYBE_ACKNOWLEDGED" | "MAYBE_READER_REGISTERED" | "MAYBE_READER_REMOVED"
   | "MAYBE_RERUN" | "MAYBE_SENT" | "MAYBE_SIGNALED" | "MAYBE_SIGNALED_OR_STARTED" | "MAYBE_STARTED" | "NODE_NOT_ENDED" | "NOT_APPLIED"
@@ -6080,10 +6060,10 @@ export type OutcomeKind =
   | "OUTPUT_READ" | "PUBLISHED" | "READER_ALREADY_ABSENT"
   | "READER_ALREADY_REGISTERED" | "READER_REGISTERED" | "READER_REMOVED" | "REPLAY_CLEAN" | "REPLAY_FOUND_PROBLEMS"
   | "REPLAY_INCOMPLETE" | "REPLIED" | "REPLY_NOT_COMING" | "RERUN" | "RERUN_HELD" | "RERUN_ON_COMMIT" | "ROLLED_BACK"
-  | "RUN_ENDED_VALUE_TOO_LARGE" | "SCHEDULE_ALREADY_CREATED" | "SCHEDULE_NAME_TAKEN" | "SECOND" | "SEEN" | "SEND_BATCH_HELD" | "SEND_HELD" | "SENT"
-  | "SENT_ON_COMMIT" | "SEVENTH" | "SIGNALED" | "SIGNALED_OPEN_RUN" | "SIGNAL_HELD" | "SIGNAL_OR_START_HELD"
-  | "SIGNAL_RECEIVED" | "SIXTH" | "STARTED" | "STARTED_WITH_SIGNAL" | "START_BATCH_HELD" | "START_HELD" | "STILL_OPEN"
-  | "STOP_REQUESTED" | "SUBJECT_NOT_ENDED" | "THIRD" | "TIME_REACHED" | "VERSION_MOVE_RECORDED";
+  | "RUN_ENDED_VALUE_TOO_LARGE" | "SCHEDULE_ALREADY_CREATED" | "SCHEDULE_NAME_TAKEN" | "SEEN" | "SEND_BATCH_HELD" | "SEND_HELD" | "SENT"
+  | "SENT_ON_COMMIT" | "SIGNALED" | "SIGNALED_OPEN_RUN" | "SIGNAL_HELD" | "SIGNAL_OR_START_HELD"
+  | "SIGNAL_RECEIVED" | "STARTED" | "STARTED_WITH_SIGNAL" | "START_BATCH_HELD" | "START_HELD" | "STILL_OPEN"
+  | "STOP_REQUESTED" | "SUBJECT_NOT_ENDED" | "TIME_REACHED" | "VERSION_MOVE_RECORDED";
 
 // =====================================================================================================================
 // The exact code sets of each call (`gen_code_sets.py` writes them from the profiles of `model/catalog.toml`).

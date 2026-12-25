@@ -141,10 +141,10 @@ export const DEFINITIONS = Definitions({
     implement(TX_WAIT, async (ctx, input) => {
       leaveMarker(input);
 
-      const answer = await ctx.waitFirst([GO.arrival({ matchKey: input.label })], { until: Duration.minutes(5) });
+      const answer = await ctx.wait(GO.arrival({ matchKey: input.label }), { until: Duration.minutes(5) });
 
-      if (answer.kind === "FIRST") {
-        return ok({ out: answer.value.payload.note });
+      if (answer.kind === "SIGNAL_RECEIVED") {
+        return ok({ out: answer.payload.note });
       }
 
       return ok({ out: "timed-out" });

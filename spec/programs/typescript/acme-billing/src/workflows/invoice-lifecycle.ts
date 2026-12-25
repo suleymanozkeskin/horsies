@@ -68,12 +68,16 @@ export const invoiceLifecycleBody = implement(invoiceLifecycle, async (ctx, inpu
   if (input.amountCents >= APPROVAL_THRESHOLD_CENTS) {
     await ctx.publish(INVOICE_STAGE, "AWAITING_FINANCE_APPROVAL");
     const decision = await ctx.waitFirst(
-      [FinanceApproval.arrival({ matchKey: input.invoiceId }), EndRequest.arrival()],
+      { financeApproval: FinanceApproval.arrival({ matchKey: input.invoiceId }), endRequest: EndRequest.arrival() },
       { until: APPROVAL_WINDOW },
     );
-    switch (decision.kind) {
-      case "FIRST": {
-        const approval = decision.value;
+    if (decision.kind === "TIME_REACHED") {
+      await ctx.publish(INVOICE_STAGE, "APPROVAL_EXPIRED");
+      return err(ApprovalExpired());
+    }
+    switch (decision.member) {
+      case "financeApproval": {
+        const approval = decision.answer;
         await ctx.reply(approval, { accepted: true, recordedBy: "invoice_lifecycle" });
         if (!approval.payload.approved) {
           await ctx.publish(INVOICE_STAGE, "DENIED");
@@ -81,12 +85,9 @@ export const invoiceLifecycleBody = implement(invoiceLifecycle, async (ctx, inpu
         }
         break;
       }
-      case "SECOND":
+      case "endRequest":
         await ctx.publish(INVOICE_STAGE, "CANCELLED");
-        return decision.value.endRunCancelled();
-      case "TIME_REACHED":
-        await ctx.publish(INVOICE_STAGE, "APPROVAL_EXPIRED");
-        return err(ApprovalExpired());
+        return decision.answer.endRunCancelled();
       default:
         // language rule: TypeScript checks a switch for every case only through a never check: this line fails
         // the type check when a case is missing.

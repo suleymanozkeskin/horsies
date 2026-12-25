@@ -55,7 +55,6 @@ macOS on x86_64 has no platform package.
 | `@opentelemetry/api` | the spans and the producer metrics of an app that turns on OpenTelemetry tracing |
 | `pg` | a caller transaction (`app.inTransaction`) with a node-postgres client; any client with `query(text, params)` works |
 | `postgres` | a caller transaction with a postgres.js client; any client with `query(text, params)` works |
-| `zod` | an optional peer that the package declares; no import of this release uses it |
 
 A caller transaction takes any driver client that has `query(text, params)`. The package needs no driver of its own.
 
