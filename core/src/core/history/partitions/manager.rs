@@ -53,6 +53,7 @@ use crate::core::history::partitions::ddl_lock::{
     try_ddl_lock_in, wait_ddl_lock_in, DdlLockAnswer, DdlLockWaitAnswer,
 };
 use crate::core::history::partitions::reopen::{reopen_range_before_its_end, RangeReopening};
+use crate::core::history::partitions::standing::{ClassWindowStart, StandingPartitions};
 #[cfg(test)]
 use crate::core::history::periods::aligned_range_for_date;
 use crate::core::history::periods::{
@@ -176,8 +177,8 @@ pub struct CoveredRangeInfo {
 /// recorded in [`CoveragePassReport::failures`], and the pass goes on with
 /// the other units.
 ///
-/// Errors: [`HistoryError`] when the date or the class list cannot be read,
-/// or when the pool is closed.
+/// Errors: [`HistoryError`] when the date, the class list or the standing
+/// partitions cannot be read, or when the pool is closed.
 pub async fn ensure_partition_coverage(
     pool: &CorePool,
     log: StatementLog,
@@ -199,8 +200,8 @@ pub async fn ensure_partition_coverage(
 /// [`CoveragePassReport::units_wait_timed_out`]; nothing is written for that
 /// unit, and the next coverage pass tries it again.
 ///
-/// Errors: [`HistoryError`] when the date or the class list cannot be read,
-/// or when the pool is closed.
+/// Errors: [`HistoryError`] when the date, the class list or the standing
+/// partitions cannot be read, or when the pool is closed.
 pub async fn ensure_partition_coverage_at_boot(
     pool: &CorePool,
     log: StatementLog,
@@ -231,8 +232,30 @@ async fn ensure_coverage_with_mode(
         ..CoveragePassReport::default()
     };
 
+    let windows: Vec<ClassWindowStart> = classes
+        .iter()
+        .flat_map(|class| {
+            windows_of_class(class, today, options)
+                .into_iter()
+                .map(|(lower_date, _)| ClassWindowStart {
+                    class: *class,
+                    lower_date,
+                })
+        })
+        .collect();
+    let standing = StandingPartitions::read(pool, log, &classes, &windows, deadline).await?;
     for class in classes {
-        cover_class(pool, log, class, today, options, lock_mode, &mut report).await?;
+        cover_class(
+            pool,
+            log,
+            class,
+            today,
+            options,
+            &standing,
+            lock_mode,
+            &mut report,
+        )
+        .await?;
     }
 
     cover_feed(pool, log, options, lock_mode, &mut report).await?;
@@ -297,14 +320,37 @@ async fn cover_feed(
     Ok(())
 }
 
+/// The windows `[lower, upper)` that a pass covers for `class`; a forever class has none. Pure.
+fn windows_of_class(
+    class: &RetentionClassRow,
+    today: NaiveDate,
+    options: &CoverageOptions,
+) -> Vec<(NaiveDate, NaiveDate)> {
+    match (class.kind, options.explicit_dates) {
+        (RetentionClassKind::Forever, _) => Vec::new(),
+        (RetentionClassKind::Period { leaf_days, .. }, Some((from_date, to_date))) => {
+            aligned_ranges_spanning(from_date, to_date, leaf_days)
+        }
+        (RetentionClassKind::Period { leaf_days, .. }, None) => {
+            aligned_ranges_ahead(today, leaf_days, options.lead_leaves)
+        }
+    }
+}
+
 /// Covers one class. A class partition that fails is recorded, and a period
-/// class whose parent failed is left to the next pass.
+/// class whose parent failed is left to the next pass. A part that `standing`
+/// holds is counted and takes no statement.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the pass state of cover_window, for all windows of one class"
+)]
 pub(super) async fn cover_class(
     pool: &CorePool,
     log: StatementLog,
     class: RetentionClassRow,
     today: NaiveDate,
     options: &CoverageOptions,
+    standing: &StandingPartitions,
     lock_mode: CoverageLockMode,
     report: &mut CoveragePassReport,
 ) -> Result<(), HistoryError> {
@@ -317,9 +363,15 @@ pub(super) async fn cover_class(
                     retention_class_id: class.retention_class_id,
                     table_name: spec.table_name,
                 };
-                let creation =
-                    ensure_forever_class_leaf(pool, log, spec, class.retention_class_id, lock_mode)
-                        .await;
+                let creation = ensure_forever_class_leaf(
+                    pool,
+                    log,
+                    spec,
+                    class.retention_class_id,
+                    standing,
+                    lock_mode,
+                )
+                .await;
                 match contain_unit(&mut report.failures, unit, creation)? {
                     Some(LeafCreation::Created) => report.class_partitions_created += 1,
                     Some(LeafCreation::AlreadyAttached) => report.leaves_already_attached += 1,
@@ -332,7 +384,7 @@ pub(super) async fn cover_class(
             }
             Ok(())
         }
-        RetentionClassKind::Period { leaf_days, .. } => {
+        RetentionClassKind::Period { .. } => {
             let mut every_parent_ready = true;
             for &spec in tables {
                 let unit = PartitionUnit::ClassPartition {
@@ -344,6 +396,7 @@ pub(super) async fn cover_class(
                     log,
                     spec,
                     class.retention_class_id,
+                    standing,
                     lock_mode,
                 )
                 .await;
@@ -356,14 +409,11 @@ pub(super) async fn cover_class(
                 return Ok(());
             }
 
-            let windows = match options.explicit_dates {
-                Some((from_date, to_date)) => {
-                    aligned_ranges_spanning(from_date, to_date, leaf_days)
+            for (lower_date, upper_date) in windows_of_class(&class, today, options) {
+                if standing.has_window(ClassWindowStart { class, lower_date }, tables) {
+                    report.leaves_already_attached += tables.len();
+                    continue;
                 }
-                None => aligned_ranges_ahead(today, leaf_days, options.lead_leaves),
-            };
-
-            for (lower_date, upper_date) in windows {
                 cover_window(
                     pool, log, &class, tables, lower_date, upper_date, lock_mode, report,
                 )
@@ -540,6 +590,7 @@ pub async fn ensure_range_covered(
                 log,
                 spec,
                 retention_class_id,
+                &StandingPartitions::unknown(),
                 CoverageLockMode::TrySkip,
             )
             .await?;
@@ -587,9 +638,13 @@ async fn ensure_forever_class_leaf(
     log: StatementLog,
     spec: FactTableSpec,
     class_id: i16,
+    standing: &StandingPartitions,
     lock_mode: CoverageLockMode,
 ) -> Result<LeafCreation, HistoryError> {
     let plan = forever_class_partition_plan(spec, class_id)?;
+    if standing.has_class_partition(&plan) {
+        return Ok(LeafCreation::AlreadyAttached);
+    }
     ensure_class_partition(pool, log, &plan, lock_mode).await
 }
 
@@ -598,9 +653,13 @@ async fn ensure_period_class_parent(
     log: StatementLog,
     spec: FactTableSpec,
     class_id: i16,
+    standing: &StandingPartitions,
     lock_mode: CoverageLockMode,
 ) -> Result<LeafCreation, HistoryError> {
     let plan = period_class_partition_plan(spec, class_id)?;
+    if standing.has_class_partition(&plan) {
+        return Ok(LeafCreation::AlreadyAttached);
+    }
     ensure_class_partition(pool, log, &plan, lock_mode).await
 }
 
