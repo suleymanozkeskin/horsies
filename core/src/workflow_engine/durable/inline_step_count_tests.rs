@@ -101,7 +101,12 @@ const END_OF_A_FAILURE: [&str; 2] = ["durable_lookup_error_code_id", "durable_in
 
 /// The statements of a first attempt that succeeds that name a leaf of the run: a
 /// connection holds each of them prepared.
-const HELD_OF_A_SUCCESS: [&str; 3] = [LOCK_OF_THE_RUN, BEGIN_OF_A_NEW_STEP, END_OF_A_SUCCESS];
+const HELD_OF_A_SUCCESS: [&str; 4] = [
+    STOP_LOOK,
+    LOCK_OF_THE_RUN,
+    BEGIN_OF_A_NEW_STEP,
+    END_OF_A_SUCCESS,
+];
 
 /// The held statements of the failures of an attempt and of the next attempt of an
 /// open step, beside [`HELD_OF_A_SUCCESS`].
