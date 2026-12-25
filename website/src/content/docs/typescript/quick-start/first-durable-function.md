@@ -155,6 +155,7 @@ check passed: 3 definitions, 0 builders
 [DEFAULT] cancel_grace (task send_welcome): 5 s
 [DEFAULT] queue (workflow signup version 1): default (priority 50)
 [DEFAULT] retention (workflow signup version 1): 7 days
+[WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
 ```
 
 ## 3. Start the Run and Send the Signal

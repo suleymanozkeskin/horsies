@@ -20,7 +20,7 @@ A task declares where it runs with `execution=` and the kind of its body.
 | `Execution.SHARED`, `def` body | a thread seat in a shared child process | `shared_thread=SharedThreadProcesses(...)` |
 | `Execution.ISOLATED`, `async def` or `def` body | a child process that serves one run at a time | `isolated=IsolatedProcesses(...)` |
 
-A worker has one or more of the three groups. A worker with no group is refused with `WORKER_HAS_NO_CHILD_PROCESSES`. A worker with no group for the mode of a task is refused with `WORKER_HAS_NO_SEAT_FOR_TASK_MODE`, unless the worker has an isolated group. An isolated child serves a task of any mode. Give at least one worker an isolated group: after a crash of a shared child process, the next attempt of a run [waits for one](/horsies/workers/execution-modes/#where-the-next-attempt-runs).
+A worker has one or more of the three groups. A worker with no group is refused with `WORKER_HAS_NO_CHILD_PROCESSES`. A worker with no group for the mode of a task is refused with `WORKER_HAS_NO_SEAT_FOR_TASK_MODE`, unless the worker has an isolated group. An isolated child serves a task of any mode. After a crash of a shared child process, the next attempt of a run needs [an isolated child process](/horsies/workers/execution-modes/#where-the-next-attempt-runs). A worker with no isolated group starts one for it, in the place of one shared seat.
 
 A worker that serves a workflow sets `workflows=WorkflowPolicy(wake_up_crash_limit=...)`. A definition set with workflows and a worker without the policy is refused with `WORKFLOW_POLICY_MISSING`.
 

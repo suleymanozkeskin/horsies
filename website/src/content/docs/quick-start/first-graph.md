@@ -146,6 +146,7 @@ check passed: 3 definitions, 1 builders
 [DEFAULT] cancel_grace (task add): 5 s
 [DEFAULT] queue (workflow sum_of_doubles version 1): default (priority 50)
 [DEFAULT] retention (workflow sum_of_doubles version 1): 7 days
+[WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
 ```
 
 ## 3. Start the Graph
@@ -220,7 +221,7 @@ A failed or skipped dependency skips the nodes that wait for it. Only a node tha
 
 The other nodes run while `completes_when` can still hold. When a failure makes it impossible, horsies skips the nodes that did not start, and the run ends when its running attempts finish. In this example every node must complete, so one failed node ends the run. See [The End of the Run](/horsies/concepts/workflows/graphs/#the-end-of-the-run).
 
-`node.outcome()` gives a later node the outcome of a node: `Completed(value)`, a declared error, a system failure, a returned failed outcome (`NotCompleted(FailedOutcomeReturned)`), a cancel, a deadline, `NodeSkipped`, or `NodeNotEnded` when the node has not ended. `outcomes_of(nodes)` gives the outcomes of a list of nodes in order. See [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/).
+`node.outcome()` gives a later node the outcome of a node: `Completed(value)`, a declared error, a failure with a code of horsies (`BuiltInFailure`), a returned failed outcome (`NotCompleted(FailedOutcomeReturned)`), a cancel, a deadline, `NodeSkipped`, or `NodeNotEnded` when the node has not ended. `outcomes_of(nodes)` gives the outcomes of a list of nodes in order. See [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/).
 
 ## Next Steps
 
