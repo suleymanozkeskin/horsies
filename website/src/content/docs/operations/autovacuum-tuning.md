@@ -1,7 +1,7 @@
 ---
 title: Autovacuum Tuning
 section: shared
-summary: The per-table autovacuum settings that the horsies schema applies to its high-churn tables, the one server setting that horsies check --live reads (autovacuum_naptime), and the queries that verify that vacuum keeps up.
+summary: The per-table autovacuum settings that the horsies schema applies to its high-churn tables, why the default autovacuum_naptime is enough, how an old transaction makes claims slower, and the queries that verify that vacuum keeps up.
 related: [../configuration/remote-postgres, ../internals/database-schema, deployment-topology]
 tags: [operations, autovacuum, postgres, maintenance]
 ---
@@ -40,15 +40,27 @@ The fact tables (task runs, workflow runs, steps) are partitioned by retention c
 
 ## What You Set
 
-One setting of the server matters for the queue tables: `autovacuum_naptime`. It is the time between two vacuum passes of a database. `horsies check app:app --live` reports a value above 1 s:
+The PostgreSQL default of `autovacuum_naptime`, 1 min, is enough for the loads in the two tables. It is the time between two vacuum passes of a database. A shorter time removes ended rows earlier. A claim does not get cheaper with it, because a claim skips the index entries of ended tasks. Each automatic `ANALYZE` makes the sessions plan their statements again, so a short time costs planning.
 
-```text
-[FINDING] AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND (server): autovacuum_naptime is 60s; the limit is 1 s
-  --> no source: a setting of the database server
-  = fix: Set `autovacuum_naptime` of the server to 1 s.
-```
+The table compares 1 s with 1 min: PostgreSQL 18, one worker, tasks only, 10 minutes for each load, no old open transaction on the server.
 
-Set it in `postgresql.conf` (or in the parameter group of a managed service) to `1s`. A managed service may restrict the range of the setting. The finding does not stop a worker.
+| Measurement | 1 s | 1 min |
+|-------------|-----|-------|
+| Pages of one claim at 250 tasks/s | 25 | 25 |
+| Pages of one claim at 30 tasks/s | 18 | 19 |
+| Most dead rows in `horsies_attempt_queue` at 250 tasks/s | 2,533 | 38,608 |
+| Most dead rows in `horsies_attempt_queue` at 30 tasks/s | 1,039 | 5,379 |
+| Largest size of `horsies_attempt_queue` at 250 tasks/s | 0.4 MiB | 5.3 MiB |
+| Pages of one scan of `horsies_feed_pending` at 250 tasks/s | 14 | 181 |
+| Planning time for each task, one task at a time, one every 30 ms | 0.388 ms | 0.052 ms |
+
+The same comparison for durable functions: one worker with 8 shared async children, 96 open runs with 10 queued steps each, 5 minutes for each setting, about 107,000 steps.
+
+| Measurement | 1 s | 1 min |
+|-------------|-----|-------|
+| Pages of one claim of wake-ups (about 3 wake-ups) | 86 | 80 |
+| Pages of one claim of tasks (about 17 tasks) | 406 | 361 |
+| Plans that the server makes for each queued step | 9.3 | 7.7 |
 
 ## Verify That Vacuum Keeps Up
 
@@ -66,7 +78,31 @@ WHERE schemaname = 'horsies' AND relname LIKE 'horsies_%'
 ORDER BY n_dead_tup DESC;
 ```
 
-A table whose `dead_ratio` stays above its trigger with an old `last_autovacuum` has a starved autovacuum (cost limits, too few workers), or a long transaction pins the oldest visible row. Look for old `xact_start` values in `pg_stat_activity`. `horsies check --live` reports a server with no idle-in-transaction limit as `IDLE_TRANSACTION_TIMEOUT_OFF`.
+A table whose `dead_ratio` stays above its trigger with an old `last_autovacuum` has a starved autovacuum (cost limits, too few workers), or a long transaction pins the oldest visible row. `horsies check --live` reports a server with no idle-in-transaction limit as `IDLE_TRANSACTION_TIMEOUT_OFF`.
+
+## Old Transactions on the Same Server
+
+An open transaction that has written something makes the claims slower until it ends, also when it is in **another** database of the same PostgreSQL server. PostgreSQL marks the index entry of an ended task as dead only when no such transaction is older than the end of the task. Until then each claim reads the entries of the ended tasks again.
+
+The read that finds 10 waiting tasks beside 15,000 ended ones touches 467 pages, and 13,207 pages while such a transaction is open (PostgreSQL 18.7, no vacuum in between). After the transaction ends, the next claim marks the entries. No action is needed on the tables.
+
+Find the oldest open transactions of the whole server:
+
+```sql
+SELECT datname, pid, usename, state,
+       now() - xact_start AS open_for,
+       backend_xid IS NOT NULL AS has_written
+FROM pg_stat_activity
+WHERE backend_type = 'client backend'
+  AND xact_start IS NOT NULL
+  AND pid <> pg_backend_pid()
+ORDER BY xact_start
+LIMIT 5;
+```
+
+A role without `pg_read_all_stats` sees no times for the sessions of other roles. `idle_in_transaction_session_timeout` ends a transaction that waits for its client. It does not end a statement that still runs; `statement_timeout` of the role that sends it does.
+
+## Storage Parameters of a Table
 
 The storage parameters of a table, as the server holds them:
 
