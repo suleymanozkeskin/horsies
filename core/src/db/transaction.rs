@@ -134,7 +134,10 @@ impl TransactionCommand {
     /// `deadline`. Where `idle` says so, a `BEGIN` also sets the bound of the idle
     /// transaction, in the same message: the time left of the unit, and the longest
     /// end of a statement after its deadline
-    /// ([`IdleBoundAtBegin::statement_after_begin`]). Reads the monotonic clock.
+    /// ([`IdleBoundAtBegin::statement_after_begin`]). The two statements are one
+    /// `Query` message of the simple query protocol, which the server answers with one
+    /// `ReadyForQuery`: no pipeline, which a transaction pooler may not keep on one
+    /// server session. Reads the monotonic clock.
     pub(crate) fn text(self, idle: IdleBoundAtBegin, deadline: WorkDeadline) -> Cow<'static, str> {
         let sql = self.sql();
         let set_bound = match self {
