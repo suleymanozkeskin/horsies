@@ -51,6 +51,7 @@ The command exits with 8 when it prints a problem, with 7 when it prints finding
 | `IDLE_TRANSACTION_TIMEOUT_OFF` | `idle_in_transaction_session_timeout`: 0 means a frozen client holds its locks. |
 | `IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT` | `idle_in_transaction_session_timeout` against the `wake_up_time_limit` of the workers. |
 | `SYNCHRONOUS_REPLICATION_OFF` | `synchronous_standby_names` and `synchronous_commit`: no standby is named, or a commit does not wait for it. |
+| `SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED` | `default_transaction_isolation` of a new session: it is not `read committed`. It is the level of your transaction when it names none, and the calls of `tx.now` and `tx.after_commit` take it. See [Send in Your Transaction](/horsies/operations/send-in-your-transaction/#isolation-level). |
 | `CONNECTIONS_ABOVE_SERVER_LIMIT` | `max_connections`, less the reserved slots, against the connections of one worker of this build. The other workers are not added: see [Connections of a Worker](/horsies/workers/worker-architecture/#connections-of-a-worker). |
 | `SERVER_CONNECTION_LIMIT_UNREADABLE` | The connection limit of the server could not be read. |
 | `SHARED_LOCK_TABLE_SMALL_FOR_BATCHES` | The size of the shared lock table (`max_locks_per_transaction`, `max_connections`, `max_prepared_transactions`) against the locks of the live workers, of the batches that `Cluster.batches_at_once` allows and of the other applications (`Cluster.lock_entries_for_other_apps`). |
