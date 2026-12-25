@@ -59,6 +59,7 @@ export const settleOrder = defineDurableFunction({
   version: 1,
   input: h.object({ orderId: h.string(), cents: h.int() }),
   output: h.object({ receipt: h.string(), settledAfterHours: h.int() }),
+  errors: [GatewayDown],
   execution: "SHARED_ASYNC",
   deadline: Duration.days(2),
   retention: Retention.days(1),
@@ -69,10 +70,13 @@ export const chargeCardBody = implement(chargeCard, async (): Promise<TaskResult
   return err(GatewayDown());
 });
 
-export const settleOrderBody = implement(settleOrder, async (ctx, input): Promise<WorkflowResult<{ receipt: string; settledAfterHours: number }, never>> => {
+export const settleOrderBody = implement(settleOrder, async (ctx, input): Promise<WorkflowResult<{ receipt: string; settledAfterHours: number }, ReturnType<typeof GatewayDown>>> => {
   const charged = await ctx.runStep(chargeCard, { orderId: input.orderId, cents: input.cents });
+  if (charged.kind === "GATEWAY_DOWN") {
+    return err(charged);
+  }
   if (charged.kind !== "COMPLETED") {
-    return ok({ receipt: `charge ended: ${charged.kind}`, settledAfterHours: -1 });
+    return charged;
   }
   // A durable timer. The test moves the clock past it.
   await ctx.sleep(Duration.hours(1));

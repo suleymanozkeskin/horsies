@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use horsies::{
     AllOf, AnyOf, Attempt, AttemptStop, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec,
-    NodeOutcome, NodeOutcomeValue, NoError, StepError, Task, TaskSpec, outcomes_of,
+    HorsiesError, NodeOutcome, NodeOutcomeValue, NoError, StepError, Task, TaskSpec, outcomes_of,
 };
 use serde::{Deserialize, Serialize};
 
@@ -50,6 +50,12 @@ impl Task for CheckStock {
     }
 }
 
+#[derive(Debug, Clone, HorsiesError, Serialize, Deserialize)]
+pub enum SumError {
+    #[horsies(code = "SIZE_NOT_KNOWN")]
+    SizeNotKnown,
+}
+
 pub struct SumSizes;
 
 #[horsies::task]
@@ -57,18 +63,21 @@ impl Task for SumSizes {
     const NAME: &'static str = "sum_sizes";
     type Input = SizesInput;
     type Output = i64;
-    type Error = NoError;
+    type Error = SumError;
 
     fn spec() -> TaskSpec<Self> {
         TaskSpec::new(Execution::Shared, Duration::from_secs(30))
     }
 
-    async fn run(_attempt: Attempt, input: SizesInput) -> Result<i64, AttemptStop<NoError>> {
+    async fn run(_attempt: Attempt, input: SizesInput) -> Result<i64, AttemptStop<SumError>> {
         let mut total = 0;
         for outcome in input.sizes {
             match outcome.into_inner() {
                 NodeOutcome::Completed(size) => total += size,
-                NodeOutcome::Failed(_) | NodeOutcome::NotCompleted(_) | NodeOutcome::NodeNotEnded(_) => {}
+                // a total without this size would look complete
+                NodeOutcome::Failed(_) | NodeOutcome::NotCompleted(_) | NodeOutcome::NodeNotEnded(_) => {
+                    return Err(SumError::SizeNotKnown.into());
+                }
             }
         }
         Ok(total)
