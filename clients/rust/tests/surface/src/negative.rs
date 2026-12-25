@@ -903,17 +903,101 @@ pub mod sealed_id {
 #[cfg(feature = "wait_first_of_nine_members")]
 pub mod wait_first_of_nine_members {
     use crate::fixtures::*;
-    use horsies::WorkflowContext;
+    use horsies::{WorkflowContext, wait_first};
     use std::time::Duration;
-    /// `wait_first` takes at most 8 members (E0277).
+    fn read<T>(_answer: T) {}
+    /// `wait_first!` takes at most 8 members: the message says "this one has 9".
     pub async fn case(ctx: WorkflowContext) {
-        let a = || NUDGE.arrival();
-        let _ = ctx
-            .wait_first(
-                (a(), a(), a(), a(), a(), a(), a(), a(), a()),
-                Duration::from_secs(1),
-            )
-            .await;
+        wait_first!(ctx, until = Duration::from_secs(1), {
+            m0 = NUDGE.arrival() => read(m0),
+            m1 = NUDGE.arrival() => read(m1),
+            m2 = NUDGE.arrival() => read(m2),
+            m3 = NUDGE.arrival() => read(m3),
+            m4 = NUDGE.arrival() => read(m4),
+            m5 = NUDGE.arrival() => read(m5),
+            m6 = NUDGE.arrival() => read(m6),
+            m7 = NUDGE.arrival() => read(m7),
+            m8 = NUDGE.arrival() => read(m8),
+            timeout => {},
+        });
+    }
+}
+
+#[cfg(feature = "wait_first_of_one_member")]
+pub mod wait_first_of_one_member {
+    use crate::fixtures::*;
+    use horsies::{WorkflowContext, wait_first};
+    use std::time::Duration;
+    fn read<T>(_answer: T) {}
+    /// `wait_first!` takes 2 members or more: the message says "this one has 1".
+    pub async fn case(ctx: WorkflowContext) {
+        wait_first!(ctx, until = Duration::from_secs(1), {
+            m0 = NUDGE.arrival() => read(m0),
+            timeout => {},
+        });
+    }
+}
+
+#[cfg(feature = "wait_first_with_a_repeated_name")]
+pub mod wait_first_with_a_repeated_name {
+    use crate::fixtures::*;
+    use horsies::{WorkflowContext, wait_first};
+    use std::time::Duration;
+    fn read<T>(_answer: T) {}
+    /// Each member of a `wait_first!` has its own name: the message says "two members have the name `nudge`".
+    pub async fn case(ctx: WorkflowContext) {
+        wait_first!(ctx, until = Duration::from_secs(1), {
+            nudge = NUDGE.arrival() => read(nudge),
+            nudge = NUDGE.arrival() => read(nudge),
+            timeout => {},
+        });
+    }
+}
+
+#[cfg(feature = "wait_first_with_the_name_underscore")]
+pub mod wait_first_with_the_name_underscore {
+    use crate::fixtures::*;
+    use horsies::{WorkflowContext, wait_first};
+    use std::time::Duration;
+    fn read<T>(_answer: T) {}
+    /// `_` is no name of a member of `wait_first!`: the message says "`_` names no member".
+    pub async fn case(ctx: WorkflowContext) {
+        wait_first!(ctx, until = Duration::from_secs(1), {
+            _ = NUDGE.arrival() => {},
+            nudge = NUDGE.arrival() => read(nudge),
+            timeout => {},
+        });
+    }
+}
+
+#[cfg(feature = "wait_first_with_a_name_outside_ascii")]
+pub mod wait_first_with_a_name_outside_ascii {
+    use crate::fixtures::*;
+    use horsies::{WorkflowContext, wait_first};
+    use std::time::Duration;
+    fn read<T>(_answer: T) {}
+    /// A name of a member of `wait_first!` is an ASCII identifier: the message says "has a character outside".
+    pub async fn case(ctx: WorkflowContext) {
+        wait_first!(ctx, until = Duration::from_secs(1), {
+            größe = NUDGE.arrival() => read(größe),
+            nudge = NUDGE.arrival() => read(nudge),
+            timeout => {},
+        });
+    }
+}
+
+#[cfg(feature = "wait_first_without_a_timeout_arm")]
+pub mod wait_first_without_a_timeout_arm {
+    use crate::fixtures::*;
+    use horsies::{WorkflowContext, wait_first};
+    use std::time::Duration;
+    fn read<T>(_answer: T) {}
+    /// A `wait_first!` says what happens when its time bound passes: the message says "the last arm is missing".
+    pub async fn case(ctx: WorkflowContext) {
+        wait_first!(ctx, until = Duration::from_secs(1), {
+            nudge = NUDGE.arrival() => read(nudge),
+            other = NUDGE.arrival() => read(other),
+        });
     }
 }
 
@@ -924,9 +1008,7 @@ pub mod task_call_as_wait_member {
     use std::time::Duration;
     /// A wait member is an arrival, a `ChangeOf` or a pending step, not a call (E0277).
     pub async fn case(ctx: WorkflowContext, order: Order) {
-        let _ = ctx
-            .wait_first((Charge::call(order),), Duration::from_secs(1))
-            .await;
+        let _ = ctx.wait(Charge::call(order), Duration::from_secs(1)).await;
     }
 }
 

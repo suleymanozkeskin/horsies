@@ -47,6 +47,8 @@ clients/rust/horsies/src/graph_build.rs	NEXT_BUILDER_ID	AtomicU64	AtomicU64::new
 clients/rust/horsies/src/input_shape.rs	WRAPPER_LAYERS_MAXIMUM	u8	100	yes
 clients/rust/horsies/src/testing.rs	DEFAULT_GIVE_UP_AFTER	Duration	Duration::from_secs(5)	no
 clients/rust/macros/src/lib.rs	CODE_BYTES_MAXIMUM	usize	64	no
+clients/rust/macros/src/wait_first.rs	MEMBERS_MAXIMUM	usize	8	yes
+clients/rust/macros/src/wait_first.rs	MEMBERS_MINIMUM	usize	2	yes
 clients/rust/macros/src/workflow.rs	NESTING_BOUND	usize	128	yes
 clients/typescript/bridge/src/call/callback.rs	ABANDONED_CALLBACKS	AtomicU64	AtomicU64::new(0)	no
 clients/typescript/bridge/src/call/callback.rs	MAX_PENDING_CALLBACKS	usize	65_536	no

@@ -4,10 +4,10 @@
 use std::time::Duration;
 
 use horsies::{
-    AllOf, Attempt, AttemptStop, ChildAtParentEnd, Definitions, DurableFunction,
-    DurableFunctionCall, DurableFunctionSpec, DurableRunRef, EndRequest, Execution, FirstOf1,
-    FirstOf2, Graph, GraphBuilder, GraphCall, GraphEnd, GraphRunRef, GraphSpec, NoError, RunStop,
-    Signal, StopRequestAnswer, Task, TaskSpec, Worker, WorkflowContext, WorkflowPolicy,
+    AllOf, Attempt, AttemptStop, BoundedWaitAnswer, ChildAtParentEnd, Definitions, DurableFunction,
+    DurableFunctionCall, DurableFunctionSpec, DurableRunRef, EndRequest, Execution, Graph,
+    GraphBuilder, GraphCall, GraphEnd, GraphRunRef, GraphSpec, NoError, RunStop, Signal,
+    StopRequestAnswer, Task, TaskSpec, Worker, WorkflowContext, WorkflowPolicy, wait_first,
 };
 use serde::{Deserialize, Serialize};
 
@@ -207,11 +207,11 @@ macro_rules! async_program {
                     ctx: WorkflowContext,
                     value: Label,
                 ) -> Result<ChildSignalOut, RunStop<NoError>> {
-                    match ctx.wait_first((NUDGE.arrival(),), ACCEPT_WINDOW).await {
-                        FirstOf1::First(received) => Ok(ChildSignalOut {
+                    match ctx.wait(NUDGE.arrival(), ACCEPT_WINDOW).await {
+                        BoundedWaitAnswer::Member(received) => Ok(ChildSignalOut {
                             note: received.payload.note,
                         }),
-                        FirstOf1::TimeReached(_) => {
+                        BoundedWaitAnswer::TimeReached(_) => {
                             panic!("{}: no signal came to the child", value.label)
                         }
                     }
@@ -239,9 +239,9 @@ macro_rules! async_program {
                     let pending = ctx
                         .start_child(SignalChild::call(value.clone()), ChildAtParentEnd::Cancel)
                         .await;
-                    let note = match ctx.wait_first((NUDGE.arrival(),), ACCEPT_WINDOW).await {
-                        FirstOf1::First(received) => received.payload.note,
-                        FirstOf1::TimeReached(_) => {
+                    let note = match ctx.wait(NUDGE.arrival(), ACCEPT_WINDOW).await {
+                        BoundedWaitAnswer::Member(received) => received.payload.note,
+                        BoundedWaitAnswer::TimeReached(_) => {
                             panic!("{}: no signal came to the parent", value.label)
                         }
                     };
@@ -313,11 +313,8 @@ macro_rules! async_program {
                                         ChildAtParentEnd::Cancel,
                                     )
                                     .await;
-                                match ctx
-                                    .wait_first((EndRequest::arrival(), waited), ACCEPT_WINDOW)
-                                    .await
-                                {
-                                    FirstOf2::First(requested) => {
+                                wait_first!(ctx, until = ACCEPT_WINDOW, {
+                                    requested = EndRequest::arrival() => {
                                         match ctx
                                             .run_step(Flush::call(Label {
                                                 label: value.label.clone(),
@@ -328,15 +325,15 @@ macro_rules! async_program {
                                             Err(failure) => return Err(failure.into()),
                                         }
                                     }
-                                    FirstOf2::Second(Ok(_)) => {
-                                        return Ok(Imported { label: value.label });
-                                    }
-                                    FirstOf2::Second(Err(failure)) => return Err(failure.into()),
-                                    FirstOf2::TimeReached(_) => panic!(
+                                    child = waited => match child {
+                                        Ok(_) => return Ok(Imported { label: value.label }),
+                                        Err(failure) => return Err(failure.into()),
+                                    },
+                                    timeout => panic!(
                                         "{}: neither an end request nor the child came",
                                         value.label
                                     ),
-                                }
+                                })
                             }
                             match ctx.run_child(ChildDurable::call(waited_input)).await {
                                 Ok(_) => Ok(Imported { label: value.label }),

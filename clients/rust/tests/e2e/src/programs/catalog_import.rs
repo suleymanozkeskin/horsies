@@ -15,8 +15,8 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use horsies::{
-    AllOf, Attempt, AttemptStop, ChildAtParentEnd, DefinitionRef, Definitions, DurableFunction,
-    DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, FirstOf1, Graph,
+    AllOf, Attempt, AttemptStop, BoundedWaitAnswer, ChildAtParentEnd, DefinitionRef, Definitions,
+    DurableFunction, DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, Graph,
     GraphBuilder, GraphCall, GraphEnd, GraphRunRef, GraphSpec, MatchKeyRequired, NoError,
     NodeValue, RunStop, Signal, StopRequestAnswer, Task, TaskRunRef, TaskSpec, Worker,
     WorkflowContext, values_of,
@@ -396,14 +396,16 @@ macro_rules! async_program {
                 ) -> Result<Normalized, RunStop<NoError>> {
                     let key = format!("kid:{}", value.sku);
                     match ctx
-                        .wait_first((FRONTIER.arrival_matching(&key),), FRONTIER_WINDOW)
+                        .wait(FRONTIER.arrival_matching(&key), FRONTIER_WINDOW)
                         .await
                     {
-                        FirstOf1::First(_) => Ok(Normalized {
+                        BoundedWaitAnswer::Member(_) => Ok(Normalized {
                             sku: value.sku,
                             text: "kid-done".to_owned(),
                         }),
-                        FirstOf1::TimeReached(_) => panic!("frontier_kid {key}: no signal"),
+                        BoundedWaitAnswer::TimeReached(_) => {
+                            panic!("frontier_kid {key}: no signal")
+                        }
                     }
                 }
             }
@@ -431,7 +433,7 @@ macro_rules! async_program {
                         .start_child(FrontierKid::call(value.clone()), ChildAtParentEnd::Cancel)
                         .await;
                     let _go = ctx
-                        .wait_first((FRONTIER.arrival_matching(&value.sku),), FRONTIER_WINDOW)
+                        .wait(FRONTIER.arrival_matching(&value.sku), FRONTIER_WINDOW)
                         .await;
                     panic!("frontier {}: escaping panic", value.sku)
                 }

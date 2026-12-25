@@ -183,14 +183,15 @@ class Resolver:
             return self.answers(ty.args[0], {}, depth + 1)
         if ty == UNIT:
             return []
-        if ty.head in self.outcome_names:
-            return [{"side": "answer", "name": ty.head}]
         item = self.item(ty)
         if item is not None and item.kind == "enum":
             if not item.variants:
                 return []
+            # An enum of outcomes can have the name of one of them (`FirstOfList`): its variants say what it answers.
             if any(v.name in self.outcome_names for v in item.variants):
                 return self.enum_outcomes(item, ty, "answer", depth)
+        if ty.head in self.outcome_names:
+            return [{"side": "answer", "name": ty.head}]
         if self.declared(ty):
             return [{"side": "answer", "name": PLAIN}]
         return [{"side": "answer", "name": PLAIN}]

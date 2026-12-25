@@ -8,9 +8,9 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::{
-    Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
-    Execution, FirstOf1, NoError, Queue, RunStop, Signal, Task, TaskRunId, TaskRunRef, TaskSpec,
-    Worker, WorkflowContext,
+    Attempt, AttemptStop, BoundedWaitAnswer, Definitions, DurableFunction, DurableFunctionCall,
+    DurableFunctionSpec, Execution, NoError, Queue, RunStop, Signal, Task, TaskRunId, TaskRunRef,
+    TaskSpec, Worker, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -93,9 +93,9 @@ impl DurableFunction for FanOut {
         for number in 1..=value.steps {
             steps.push(ctx.start_step(HeldStep::call(StepIn { number })).await);
         }
-        match ctx.wait_first((STOP_THEM.arrival(),), WAIT_WINDOW).await {
-            FirstOf1::First(_) => {}
-            FirstOf1::TimeReached(_) => panic!("no stop came within {WAIT_WINDOW:?}"),
+        match ctx.wait(STOP_THEM.arrival(), WAIT_WINDOW).await {
+            BoundedWaitAnswer::Member(_) => {}
+            BoundedWaitAnswer::TimeReached(_) => panic!("no stop came within {WAIT_WINDOW:?}"),
         }
         ctx.stop_steps_list(steps).await;
         Ok(Stopped { steps: value.steps })

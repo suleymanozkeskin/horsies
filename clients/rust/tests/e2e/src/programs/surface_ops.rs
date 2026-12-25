@@ -22,9 +22,9 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::{
-    AllOf, Attempt, AttemptStop, CancelScope, ChangeOf, CommandApplied, CommandOutcome,
-    Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec, DurableRunRef,
-    Execution, FirstOf1, Graph, GraphBuilder, GraphCall, GraphEnd, GraphRunRef, GraphSpec,
+    AllOf, Attempt, AttemptStop, BoundedWaitAnswer, CancelScope, ChangeOf, CommandApplied,
+    CommandOutcome, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
+    DurableRunRef, Execution, Graph, GraphBuilder, GraphCall, GraphEnd, GraphRunRef, GraphSpec,
     HorsiesError, KeyedSent, MatchKeyRequired, NoError, Once, Origin, PublishedValue, QuarantineId,
     RequestEndOutcome, RunStop, RunningSteps, Signal, StartOutcome, StepError, Task, TaskCall,
     TaskRunEndReason, TaskRunRef, TaskSpec, VersionMoveOutcome, Worker, WorkflowContext,
@@ -341,14 +341,14 @@ impl DurableFunction for SurfaceVersioned1 {
 
     async fn run(ctx: WorkflowContext, value: Label) -> Result<Versioned, RunStop<NoError>> {
         match ctx
-            .wait_first((GO.arrival_matching(&value.label),), SIGNAL_WINDOW)
+            .wait(GO.arrival_matching(&value.label), SIGNAL_WINDOW)
             .await
         {
-            FirstOf1::First(_) => Ok(Versioned {
+            BoundedWaitAnswer::Member(_) => Ok(Versioned {
                 label: value.label,
                 version: 1,
             }),
-            FirstOf1::TimeReached(_) => panic!("{}: no Go within the window", value.label),
+            BoundedWaitAnswer::TimeReached(_) => panic!("{}: no Go within the window", value.label),
         }
     }
 }
@@ -369,14 +369,14 @@ impl DurableFunction for SurfaceVersioned2 {
 
     async fn run(ctx: WorkflowContext, value: Label) -> Result<Versioned, RunStop<NoError>> {
         match ctx
-            .wait_first((GO.arrival_matching(&value.label),), SIGNAL_WINDOW)
+            .wait(GO.arrival_matching(&value.label), SIGNAL_WINDOW)
             .await
         {
-            FirstOf1::First(_) => Ok(Versioned {
+            BoundedWaitAnswer::Member(_) => Ok(Versioned {
                 label: value.label,
                 version: 2,
             }),
-            FirstOf1::TimeReached(_) => panic!("{}: no Go within the window", value.label),
+            BoundedWaitAnswer::TimeReached(_) => panic!("{}: no Go within the window", value.label),
         }
     }
 }
@@ -419,11 +419,11 @@ impl DurableFunction for SurfacePublisher {
     async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
         ctx.publish(PUB, "one".to_owned()).await;
         match ctx
-            .wait_first((GO.arrival_matching(&value.label),), SIGNAL_WINDOW)
+            .wait(GO.arrival_matching(&value.label), SIGNAL_WINDOW)
             .await
         {
-            FirstOf1::First(_) => {}
-            FirstOf1::TimeReached(_) => panic!("{}: no Go within the window", value.label),
+            BoundedWaitAnswer::Member(_) => {}
+            BoundedWaitAnswer::TimeReached(_) => panic!("{}: no Go within the window", value.label),
         }
         ctx.publish(PUB, "two".to_owned()).await;
         Ok(Done { label: value.label })
@@ -492,11 +492,8 @@ impl DurableFunction for SurfaceFlow {
             Ok(state) => format!("{}:{}", state.task_name, state.state),
             Err(reason) => panic!("ctx.state of a task run answered {reason:?}"),
         };
-        let task_end = match ctx
-            .wait_first((ChangeOf::end(&first),), SIGNAL_WINDOW)
-            .await
-        {
-            FirstOf1::First(Ok(horsies::RunEndAnswer::Ended(Ok(Done { label })))) => {
+        let task_end = match ctx.wait(ChangeOf::end(&first), SIGNAL_WINDOW).await {
+            BoundedWaitAnswer::Member(Ok(horsies::RunEndAnswer::Ended(Ok(Done { label })))) => {
                 format!("Completed:{label}")
             }
             other => panic!("ChangeOf.end of a task run answered {other:?}"),
@@ -506,11 +503,11 @@ impl DurableFunction for SurfaceFlow {
             .parse()
             .unwrap_or_else(|error| panic!("the graph target id did not parse: {error:?}"));
         let graph_run = SurfaceGraph::ref_of(parsed_graph);
-        let graph_end = match ctx
-            .wait_first((ChangeOf::end(&graph_run),), SIGNAL_WINDOW)
-            .await
-        {
-            FirstOf1::First(Ok(horsies::RunEndAnswer::Ended(Ok(OriginOut { label, .. })))) => {
+        let graph_end = match ctx.wait(ChangeOf::end(&graph_run), SIGNAL_WINDOW).await {
+            BoundedWaitAnswer::Member(Ok(horsies::RunEndAnswer::Ended(Ok(OriginOut {
+                label,
+                ..
+            })))) => {
                 format!("Completed:{label}")
             }
             other => panic!("ChangeOf.end of a graph run answered {other:?}"),
@@ -534,10 +531,10 @@ impl DurableFunction for SurfaceFlow {
             Ok(CommandApplied::Applied { .. }) => "Applied".to_owned(),
             other => panic!("ctx.cancel of a task answered {other:?}"),
         };
-        let cancelled_end = match ctx.wait_first((ChangeOf::end(&slow),), SIGNAL_WINDOW).await {
-            FirstOf1::First(Ok(horsies::RunEndAnswer::Ended(Err(StepError::NotCompleted(
-                not_completed,
-            ))))) => match not_completed.reason {
+        let cancelled_end = match ctx.wait(ChangeOf::end(&slow), SIGNAL_WINDOW).await {
+            BoundedWaitAnswer::Member(Ok(horsies::RunEndAnswer::Ended(Err(
+                StepError::NotCompleted(not_completed),
+            )))) => match not_completed.reason {
                 TaskRunEndReason::Cancelled(reason) => format!("Cancelled:{}", reason.code),
                 other => panic!("end of the cancelled task answered {other:?}"),
             },

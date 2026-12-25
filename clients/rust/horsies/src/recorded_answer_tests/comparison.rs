@@ -70,8 +70,8 @@ const HOLDERS_OF_A_REASON: [&str; 5] = [
     "NOT_STARTED",
 ];
 
-/// The places of a wait member, with their variants.
-const PLACES: [(&str, &str); 3] = [("FIRST", "First"), ("SECOND", "Second"), ("THIRD", "Third")];
+/// The names of the two members of each recorded wait for the first, with the variant of their position.
+const PLACE_OF_MEMBER: [(&str, &str); 2] = [("signal", "First"), ("waited", "Second")];
 
 /// Members that only name the variant of the object in Python. Here the variant itself says it.
 const MEMBERS_OF_THE_VARIANT: [(&str, &str, &str); 3] = [
@@ -296,10 +296,15 @@ fn in_another_form(
             None => vec![format!("{at}: the {kind} is {found:?}")],
         })
     };
-    if let Some((_, place)) = PLACES.iter().find(|(of, _)| *of == kind) {
-        return member("value", inside(found, &[*place]));
-    }
     match kind {
+        "FIRST" => {
+            let came = recorded.get("member").and_then(Value::as_str);
+            let place = PLACE_OF_MEMBER.iter().find(|(name, _)| came == Some(*name));
+            member(
+                "answer",
+                place.and_then(|(_, place)| inside(found, &[*place])),
+            )
+        }
         _ if HOLDERS_OF_A_REASON.contains(&kind) && !part_of_kind(kind, found).1 => {
             member("reason", inside(found, &["Err"]))
         }
@@ -491,7 +496,7 @@ mod tests {
                 r#"Err(RunLimitFull(RunLimitFull { limit: "x" }))"#,
             ),
             (
-                json!({"kind": "SECOND", "value": {"kind": "COMPLETED", "value": 1}}),
+                json!({"kind": "FIRST", "member": "waited", "answer": {"kind": "COMPLETED", "value": 1}}),
                 "Second(Ok(Ended(Ok(1))))",
             ),
             (
@@ -519,8 +524,11 @@ mod tests {
             [r#"outcome.kind: "WORKFLOW" is Token("Task")"#]
         );
         assert_eq!(
-            differences(&json!({"kind": "FIRST", "value": 1}), "Second(1)"),
-            [r#"outcome.value: the FIRST is Tuple("Second", [Token("1")])"#]
+            differences(
+                &json!({"kind": "FIRST", "member": "signal", "answer": 1}),
+                "Second(1)"
+            ),
+            [r#"outcome.answer: the FIRST is Tuple("Second", [Token("1")])"#]
         );
     }
 

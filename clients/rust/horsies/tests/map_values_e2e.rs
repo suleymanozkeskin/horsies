@@ -9,10 +9,11 @@ use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
 use horsies::{
-    AttemptStop, ChildAtParentEnd, Definitions, DurableFunction, DurableFunctionSpec, Execution,
-    FirstOf1, KeyedSendOutcome, NoError, Once, PublishedReadAnswer, PublishedValue,
-    ReplyWaitAnswer, RunDeadline, RunStop, SendOutcome, Signal, SignalOutcome, StartOutcome, Task,
-    TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, WorkflowContext,
+    AttemptStop, BoundedWaitAnswer, ChildAtParentEnd, Definitions, DurableFunction,
+    DurableFunctionSpec, Execution, KeyedSendOutcome, NoError, Once, PublishedReadAnswer,
+    PublishedValue, ReplyWaitAnswer, RunDeadline, RunStop, SendOutcome, Signal, SignalOutcome,
+    StartOutcome, Task, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer,
+    WorkflowContext,
 };
 use horsies_test_support::database::TestDatabase;
 use serde::{Deserialize, Serialize};
@@ -119,12 +120,12 @@ impl DurableFunction for Board {
             ("the output of a step".to_owned(), of_step),
             ("a recorded value".to_owned(), recorded),
         ];
-        match ctx.wait_first((CORRECTION.arrival(),), DAY).await {
-            FirstOf1::First(received) => {
+        match ctx.wait(CORRECTION.arrival(), DAY).await {
+            BoundedWaitAnswer::Member(received) => {
                 ctx.reply(&received, input.clone()).await;
                 read.push(("a signal".to_owned(), received.payload));
             }
-            FirstOf1::TimeReached(_) => {}
+            BoundedWaitAnswer::TimeReached(_) => {}
         }
         read.push(("the input of a run".to_owned(), input));
         Ok(read)
@@ -235,13 +236,13 @@ impl DurableFunction for Shelf {
     }
 
     async fn run(ctx: WorkflowContext, _input: i64) -> Result<i64, RunStop<NoError>> {
-        match ctx.wait_first((RESTOCK.arrival(),), DAY).await {
-            FirstOf1::First(received) => {
+        match ctx.wait(RESTOCK.arrival(), DAY).await {
+            BoundedWaitAnswer::Member(received) => {
                 ctx.reply(&received, stock()).await;
                 ctx.sleep(HOUR).await;
                 Ok(received.payload.items.values().sum())
             }
-            FirstOf1::TimeReached(_) => Ok(0),
+            BoundedWaitAnswer::TimeReached(_) => Ok(0),
         }
     }
 }

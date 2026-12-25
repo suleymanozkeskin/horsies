@@ -6,7 +6,7 @@ Horsies has two forms of workflow. Both run on one engine, share one run model, 
 |---|---|---|
 | You write | A builder that makes nodes from the input. | A body that calls steps, waits and sleeps in code. |
 | Shape | A DAG known when the run starts. | Any control flow. A replay rebuilds the state from recorded steps. |
-| Joins and branches | `AllOf`, `AnyOf`, `QuorumOf` on nodes. | `if`, `match`, loops, `wait_first`, `wait_all`. |
+| Joins and branches | `AllOf`, `AnyOf`, `QuorumOf` on nodes. | `if`, `match`, loops, `wait_first!`, `wait_all`. |
 | Definition | `impl Graph for X`, with `#[horsies::workflow]` | `impl DurableFunction for X`, with `#[horsies::workflow]` |
 | Ref type | `GraphRunRef` | `DurableRunRef` |
 
@@ -223,7 +223,7 @@ Rules of a durable function:
 - The failed outcome of a `ctx` call (`Err(reason)` of `ctx.send`, `ctx.state`, ...) converts with `?` into `RunStop::CallFailed`. The run ends failed with `FailedOutcomeReturned`.
 - A body that does not look at an outcome does not compile (`#[must_use]`). `let _ = outcome;` is the one deliberate discard.
 - A durable function has no cancel grace. Cleanup time belongs on the tasks that do the work.
-- When the body returns, horsies stops every step that is still open (a member that lost a `wait_first` too): waiting steps are cancelled, running steps get a stop request, and a child follows its `ChildAtParentEnd`. For work that goes on after the run, use `ctx.send` or `ctx.start`.
+- When the body returns, horsies stops every step that is still open (a member that lost a `wait_first!` too): waiting steps are cancelled, running steps get a stop request, and a child follows its `ChildAtParentEnd`. For work that goes on after the run, use `ctx.send` or `ctx.start`.
 - Use ordered collections (`Vec`, `BTreeMap`, `BTreeSet`) in the input of a call on `ctx`. A `HashMap` or a `HashSet` has another order in each process: the replay sees another input, and the run is quarantined (`STEP_INPUT_CHANGED` for a step).
 - `BlockingDurableFunction` is the blocking twin: an `fn run(ctx: blocking::WorkflowContext, ..)` body. It suspends by unwinding, so a destructor (`Drop`) in the body does not call `ctx`. `Client::create` and the `check` command refuse a build with `panic = "abort"` (`PANIC_STRATEGY_IS_ABORT`), and each blocking durable function under it (`BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND`): a panic of a body would end the process.
 
@@ -239,9 +239,9 @@ Rules of a durable function:
 | `ctx.run_child(call).await` | Start a child workflow (graph or durable) and wait. Nesting depth is at most 32. |
 | `ctx.start_child(call, ChildAtParentEnd::Cancel).await` | Start a child with no wait. Gives a `ChildPending` with `run` as the child's typed run ref. `ChildAtParentEnd::KeepRunning` lets it outlive the parent. A signal to the parent is never routed to the child; forward with `ctx.signal(&pending.run, SIGNAL.with(payload)).await`. |
 | `ctx.wait(member, until).await` | One member: a signal, the end request, a pending step or child, or a `ChangeOf`. The answer is `BoundedWaitAnswer::Member(x)` or `TimeReached`. |
-| `ctx.wait_first((m1, m2, ...), until).await` | The first of 1 to 8 members, or `until`. The answer is `FirstOfN::First(x)`, `Second(x)`, ..., or `TimeReached`. |
-| `ctx.wait_first_and_stop_others((m1, ..), until).await`, `wait_first_list_and_stop_others(vec, until)` | As `wait_first`, and the open steps and children that did not come first are stopped. The answer comes when they have ended. |
-| `ctx.wait_first_list(vec, until).await` | The first of a vector of members of one type, or `until`. The answer is `FirstOfList`. |
+| `wait_first!(ctx, until = bound, { name = member => .., timeout => .. })` | The first of 2 to 8 named members, or `until`. The rules stand below the table. |
+| `ctx.unfinished(Unfinished::Stop).wait(member, until).await`, `ctx.wait_first_list_and_stop_others(vec, until).await` | As `wait` and `wait_first_list`, and the open steps and children that have not finished are stopped. The answer comes when they have ended. |
+| `ctx.wait_first_list(vec, until).await` | The first of a vector of members of one type, or `until`. The answer is `FirstOfList::First { index, answer }` or `TimeReached`. |
 | `ctx.wait_all((p1, p2, ...)).await` | Every pending member (1 to 8). Gives a tuple of their outcomes. |
 | `ctx.wait_all_until((p1, p2), until).await`, `wait_all_or_signal` | The same with a time bound, or with an early member (`EndRequest::arrival()`). |
 | `ctx.wait_all_list(vec).await` | A vector of 1 to 10,000 pending steps or children of one type. `_until` and `_or_signal` forms exist. |
@@ -250,6 +250,25 @@ Rules of a durable function:
 | `ctx.now().await`, `ctx.new_id().await`, `ctx.record(closure).await` | Recorded time, UUID and value. The closure does no I/O and calls no horsies. |
 | `ctx.patch_applies(PATCH).await` | True in a run that first asks for the patch on a build that has it. False in a run whose record already goes past that first call. Each later call gives the same answer, until a new segment. |
 | `ctx.new_segment::<D>(input)` | Continue in a fresh record with the same run id (long-lived loops). It gives `Result<NewSegment, NewSegmentWithOpenSteps>`: on `Ok(segment)` return `Err(segment.into())`. With open steps it gives `Err(NewSegmentWithOpenSteps)`: wait for or stop them first. `ctx.segment_steps_left()` gives the steps left in the segment. |
+
+Rules of `wait_first!`:
+
+<!-- rust-check: skip partial -- the end of a durable body; the page shows no body around it -->
+```rust
+wait_first!(ctx, until = Duration::from_secs(600), unfinished = Unfinished::Stop, {
+    paid = PAID.arrival() => Ok(paid.payload),
+    stop = EndRequest::arrival() => Err(stop.end_run_cancelled()),
+    timeout(reached) => Err(late(reached.reached_at)),
+})
+```
+
+- Each arm is `name = member => code`. The name is the answer of the member in its arm. The code is a part of the body: `return`, `?` and `.await` work in it.
+- The last arm is `timeout => code`, or `timeout(name) => code` when the code reads the bound that passed.
+- A call has 2 to 8 members, and each has its own name of ASCII letters, digits and `_`; the macro refuses another call at compile time. A name that starts with `_` says that the code does not read the answer.
+- `unfinished` says what happens to the members that have not finished when the answer comes. `Unfinished::LetRun` is the value when you leave it out. `Unfinished::Stop` stops the open steps and children, also when `until` passes, and the answer comes when they have ended.
+- For one member, write `ctx.unfinished(Unfinished::Stop).wait(member, until)`.
+- A blocking body uses `blocking::wait_first!`, with the same arms.
+- The run records the members by their position. A deploy that changes the order of the members of an open wait is a change of the body: give the durable function a new version.
 
 Wait members: `Signal::arrival()`, `Signal::arrival_matching(key)`, `EndRequest::arrival()`, `ChangeOf::end(&run)`, `ChangeOf::state(&run)`,
 `ChangeOf::published(&run, VALUE)`, `ChangeOf::reply(&signaled)`, and a `Pending` of a started step or a `ChildPending` of a child.

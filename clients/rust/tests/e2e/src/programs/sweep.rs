@@ -4,12 +4,12 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::{
-    AllOf, Attempt, AttemptStop, CallerTransaction, DatabaseStepSpec, DatabaseStepStop,
-    DatabaseStepTask, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
-    DurableRunRef, Execution, FirstOf1, Graph, GraphBuilder, GraphCall, GraphChildEndReason,
-    GraphEnd, GraphRunRef, GraphSpec, HorsiesError, MatchKeyRequired, NoError, NodeEndReason,
-    NodeOutcome, NodeOutcomeValue, NodeValue, Reason, Retry, RunStop, Signal, StepError, Task,
-    TaskRunRef, TaskSpec, Worker, WorkflowContext, outcomes_of, values_of,
+    AllOf, Attempt, AttemptStop, BoundedWaitAnswer, CallerTransaction, DatabaseStepSpec,
+    DatabaseStepStop, DatabaseStepTask, Definitions, DurableFunction, DurableFunctionCall,
+    DurableFunctionSpec, DurableRunRef, Execution, Graph, GraphBuilder, GraphCall,
+    GraphChildEndReason, GraphEnd, GraphRunRef, GraphSpec, HorsiesError, MatchKeyRequired, NoError,
+    NodeEndReason, NodeOutcome, NodeOutcomeValue, NodeValue, Reason, Retry, RunStop, Signal,
+    StepError, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext, outcomes_of, values_of,
 };
 use serde::{Deserialize, Serialize};
 
@@ -488,11 +488,11 @@ impl DurableFunction for FulfilOrder {
             Err(failure) => return Err(failure.into()),
         }
         let approver = match ctx
-            .wait_first((APPROVED.arrival_matching(&order_id),), APPROVAL_WINDOW)
+            .wait(APPROVED.arrival_matching(&order_id), APPROVAL_WINDOW)
             .await
         {
-            FirstOf1::First(received) => received.payload.approver,
-            FirstOf1::TimeReached(_) => {
+            BoundedWaitAnswer::Member(received) => received.payload.approver,
+            BoundedWaitAnswer::TimeReached(_) => {
                 return Err(OrderError::ApprovalExpired { order_id }.into());
             }
         };

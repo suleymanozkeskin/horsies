@@ -29,6 +29,7 @@ SURFACES = [
     ("context.rs", "impl NoWaitApp {"),
     ("context.rs", "impl Attempt {"),
     ("context.rs", "impl WorkflowContext {"),
+    ("context.rs", "impl UnfinishedWait<'_> {"),
 ]
 
 HEADER = '''//! The blocking forms: the blocking client and its sub-surfaces, the blocking caller transactions, and the contexts
@@ -169,6 +170,14 @@ pub struct Attempt {
 #[derive(Debug)]
 pub struct WorkflowContext {
     run: u32,
+}
+
+/// The wait of a blocking durable body with the option [`Unfinished`](crate::Unfinished):
+/// `ctx.unfinished(Unfinished::Stop).wait(member, until)`.
+#[derive(Debug)]
+#[must_use = "the option belongs to the wait that comes after it"]
+pub struct UnfinishedWait<'c> {
+    _context: std::marker::PhantomData<&'c WorkflowContext>,
 }
 '''
 

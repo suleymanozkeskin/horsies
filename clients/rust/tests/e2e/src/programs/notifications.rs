@@ -15,9 +15,9 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::{
-    AllOf, Attempt, AttemptStop, BuiltInCode, Definitions, DurableFunction, DurableFunctionCall,
-    DurableFunctionSpec, DurableRunRef, EndHook, Execution, FirstOf1, Graph, GraphBuilder,
-    GraphCall, GraphEnd, GraphRunEndHookInput, GraphRunRef, GraphSpec, HorsiesError,
+    AllOf, Attempt, AttemptStop, BoundedWaitAnswer, BuiltInCode, Definitions, DurableFunction,
+    DurableFunctionCall, DurableFunctionSpec, DurableRunRef, EndHook, Execution, Graph,
+    GraphBuilder, GraphCall, GraphEnd, GraphRunEndHookInput, GraphRunRef, GraphSpec, HorsiesError,
     MatchKeyRequired, NoError, Queue, Reason, Retry, RunEndHookInput, RunLimit, RunStop, Signal,
     StartBy, StepEnd, StepEndHookInput, StepError, StopRequestAnswer, Task, TaskRunRef, TaskSpec,
     WhenFull, Worker, WorkflowContext,
@@ -685,11 +685,11 @@ macro_rules! async_program {
                         )
                         .await;
                     match ctx
-                        .wait_first((RELEASE.arrival_matching(&order_id),), RELEASE_WINDOW)
+                        .wait(RELEASE.arrival_matching(&order_id), RELEASE_WINDOW)
                         .await
                     {
-                        FirstOf1::First(_received) => Ok(Receipt { order_id }),
-                        FirstOf1::TimeReached(_) => {
+                        BoundedWaitAnswer::Member(_received) => Ok(Receipt { order_id }),
+                        BoundedWaitAnswer::TimeReached(_) => {
                             panic!("{order_id}: no Release within the bound")
                         }
                     }
