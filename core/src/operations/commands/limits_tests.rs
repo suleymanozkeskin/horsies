@@ -171,14 +171,15 @@ async fn the_runs_under_a_limit_with_no_run_are_an_empty_page() {
 }
 
 #[tokio::test]
-async fn a_lost_reply_of_a_set_answers_its_record_and_the_repeat_answers_the_stored_answer() {
+async fn a_lost_reply_of_a_set_names_the_same_call_and_the_same_command_answers_the_stored_answer()
+{
     let fx = TaskSendFixture::new().await;
     let on = app_on(fx.pool.url()).await;
     let op = set("wait_whole", 7);
     let hooks = Arc::new(LostReplyHooks::default());
     hooks.arm(CallName::SetMaxOpen);
     let lost = refusal_of(run_under(&on, op.clone(), &seam_of(&hooks)).await);
-    assert!(matches!(lost.kind, RefusalKind::OutcomeUnknown { .. }));
+    assert_eq!(lost.kind, RefusalKind::OutcomeUnknownReadsTheState);
     let repaired = run_repeat(&on, op).await.expect("the repeat answers");
     assert_eq!(repaired.effect, CommandEffect::AlreadyApplied);
     assert_eq!(repaired.max_open.get(), 7);
@@ -186,9 +187,9 @@ async fn a_lost_reply_of_a_set_answers_its_record_and_the_repeat_answers_the_sto
 
 #[test]
 fn the_refusals_of_the_limit_operations_hold_a_lost_reply_for_the_set_only() {
-    assert!(SetMaxOpen::REFUSALS.contains(&RefusalCode::OutcomeUnknown));
-    assert!(!ReadLimitState::REFUSALS.contains(&RefusalCode::OutcomeUnknown));
-    assert!(!ListLimitRuns::REFUSALS.contains(&RefusalCode::OutcomeUnknown));
+    assert!(SetMaxOpen::REFUSALS.contains(&RefusalCode::OutcomeUnknownReadsTheState));
+    assert!(!ReadLimitState::REFUSALS.contains(&RefusalCode::OutcomeUnknownReadsTheState));
+    assert!(!ListLimitRuns::REFUSALS.contains(&RefusalCode::OutcomeUnknownReadsTheState));
     assert!(ListLimitRuns::REFUSALS.contains(&RefusalCode::RunLimitHasNoKeyField));
 }
 
