@@ -86,7 +86,7 @@ const flow = defineDurableFunction({
   execution: "SHARED_ASYNC",
   deadline: Duration.minutes(5),
   queue: QUEUE,
-  waitsOn: [byRoad, bySea, byAir, bookRoad, bookSea, bookAir, roadFlow, seaFlow, airFlow],
+  otherTargets: [byRoad, bySea, byAir, bookRoad, bookSea, bookAir, roadFlow, seaFlow, airFlow],
 });
 
 const graph = defineGraph({
@@ -97,7 +97,7 @@ const graph = defineGraph({
   execution: "SHARED_ASYNC",
   deadline: Duration.minutes(5),
   queue: QUEUE,
-  waitsOn: [byAir, airFlow],
+  otherTargets: [byAir, airFlow],
 });
 
 const DEFINITIONS = Definitions({

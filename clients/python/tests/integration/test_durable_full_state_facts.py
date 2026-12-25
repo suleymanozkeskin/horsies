@@ -68,7 +68,7 @@ async def _fs_child(ctx: horsies.AsyncWorkflowContext, x: int) -> horsies.Workfl
     queue=_Q_WF,
     deadline=timedelta(hours=1),
     retention=horsies.Retention.days(7),
-    waits_on=(_fs_task, _fs_child),
+    other_targets=(_fs_task, _fs_child),
 )
 async def _fs_reader(ctx: horsies.AsyncWorkflowContext, x: int) -> horsies.WorkflowResult[int]:
     sent = await ctx.send(_fs_task, x, delay=timedelta(hours=2))
