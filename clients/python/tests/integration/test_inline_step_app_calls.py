@@ -49,7 +49,7 @@ async def _send_and_read(attempt: horsies.AsyncAttempt, value: str) -> horsies.T
     execution=horsies.Execution.SHARED,
     deadline=timedelta(minutes=5),
     retention=WEEK,
-    waits_on=(_send_and_read,),
+    other_targets=(_send_and_read,),
 )
 async def _flow(ctx: horsies.AsyncWorkflowContext, value: str) -> horsies.WorkflowResult[SentByStep]:
     outcome = await ctx.run_inline_step(_send_and_read, value)

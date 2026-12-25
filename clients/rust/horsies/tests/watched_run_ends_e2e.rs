@@ -178,9 +178,9 @@ impl DurableFunction for Watcher {
 
     fn spec() -> DurableFunctionSpec<Self> {
         DurableFunctionSpec::new(Execution::Shared, RunDeadline::NoDeadline)
-            .waits_on(Charge::definition())
-            .waits_on(Settle::definition())
-            .waits_on(Checkout::definition())
+            .other_target(Charge::definition())
+            .other_target(Settle::definition())
+            .other_target(Checkout::definition())
     }
 
     async fn run(ctx: WorkflowContext, input: Watched) -> Result<String, RunStop<NoError>> {

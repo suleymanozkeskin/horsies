@@ -294,7 +294,7 @@ def program() -> Program:
         return horsies.Ok(Done(label=value.label))
 
     @horsies.durable_function(
-        'sr_send_missing', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, waits_on=(sr_echo,)
+        'sr_send_missing', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, other_targets=(sr_echo,)
     )
     async def sr_send_missing(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
         ctx_alias = ctx
@@ -312,7 +312,7 @@ def program() -> Program:
         version=1,
         execution=execution,
         deadline=WORKFLOW_DEADLINE,
-        waits_on=(sr_echo,),
+        other_targets=(sr_echo,),
     )
     async def sr_end_hook_missing(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
         ctx_alias = ctx
@@ -330,7 +330,7 @@ def program() -> Program:
         version=1,
         execution=execution,
         deadline=WORKFLOW_DEADLINE,
-        waits_on=(sr_echo,),
+        other_targets=(sr_echo,),
     )
     async def sr_step_deploy(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
         outcome = await ctx.send(sr_echo, Label(label=f'{value.label}:deploy'), retention=horsies.Retention.days(9))
@@ -346,7 +346,7 @@ def program() -> Program:
         return horsies.Ok(Done(label=value.label))
 
     @horsies.durable_function(
-        'sr_segmenter', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, waits_on=(sr_echo,)
+        'sr_segmenter', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, other_targets=(sr_echo,)
     )
     async def sr_segmenter_1(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
         ctx_alias = ctx
@@ -524,7 +524,7 @@ def program() -> Program:
         execution=execution,
         deadline=WORKFLOW_DEADLINE,
         signals=(Go,),
-        waits_on=(sr_gated,),
+        other_targets=(sr_gated,),
     )
     async def sr_keyed(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
         match await ctx.run_step(sr_gated, Label(label=f'{value.label}:step')):
@@ -539,7 +539,7 @@ def program() -> Program:
         return horsies.Ok(Done(label=value.label))
 
     @horsies.durable_function(
-        'sr_parent', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, waits_on=(sr_child,)
+        'sr_parent', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, other_targets=(sr_child,)
     )
     async def sr_parent(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
         match await ctx.run_child(sr_child, Label(label=f'{value.label}:child')):
@@ -559,7 +559,7 @@ def program() -> Program:
         version=1,
         execution=execution,
         deadline=WORKFLOW_DEADLINE,
-        waits_on=(sr_raise_task,),
+        other_targets=(sr_raise_task,),
     )
     async def sr_return_failed(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
         match await ctx.run_step(sr_raise_task, value):
@@ -573,7 +573,7 @@ def program() -> Program:
         version=1,
         execution=execution,
         deadline=WORKFLOW_DEADLINE,
-        waits_on=(sr_return_failed,),
+        other_targets=(sr_return_failed,),
     )
     async def sr_return_nested(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
         match await ctx.run_child(sr_return_failed, Label(label=f'{value.label}:inner')):
@@ -599,7 +599,7 @@ def program() -> Program:
         raise RuntimeError(f'sr_always_raise {value.label}: deliberate fault')
 
     @horsies.durable_function(
-        'sr_pause_poison', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, waits_on=(sr_pause_kill,)
+        'sr_pause_poison', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, other_targets=(sr_pause_kill,)
     )
     async def sr_pause_poison(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
         match await ctx.run_inline_step(sr_pause_kill, value):

@@ -53,7 +53,7 @@ const Flow = defineDurableFunction({
   execution: "SHARED_ASYNC",
   deadline: Duration.minutes(5),
   retention: Retention.days(1),
-  waitsOn: [SendAndRead],
+  otherTargets: [SendAndRead],
 });
 
 describe("the calls of an inline step on its app", () => {

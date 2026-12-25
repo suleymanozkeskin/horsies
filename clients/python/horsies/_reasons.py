@@ -1768,6 +1768,6 @@ class CheckProblemCode(StrEnum):
     ENDED_NODE_REQUIRED_BY_END_JOIN = 'ENDED_NODE_REQUIRED_BY_END_JOIN'
     'A node of a graph waits for the end of another node (`ended()`), and `completes_when` needs that other node to\n    complete: when it does not complete, the run ends and the waiting node never runs.'
     WAIT_TARGET_NOT_NAMED = 'WAIT_TARGET_NOT_NAMED'
-    'A body or a graph builder declares `waits_on` and has a call whose step, child or node target the check cannot\n    name: a finding that names the call, because a missing entry of `waits_on` quarantines the run.'
+    'A body or a graph builder declares `other_targets` and has a call whose step, child or node target the check cannot\n    name: a finding that names the call, because a missing entry of `other_targets` quarantines the run.'
     STOP_REQUEST_NOT_READ = 'STOP_REQUEST_NOT_READ'
     'A task leaves a stop request to its body (`LEAVE_TO_BODY`), and the check finds no `stop_request` call in the\n    body: a finding, because such a body runs to its end after a cancel.'

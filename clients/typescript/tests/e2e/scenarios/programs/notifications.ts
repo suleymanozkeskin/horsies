@@ -541,7 +541,7 @@ export function program(mode: Mode): Program {
     retention: RETENTION,
     signals: [Release],
     endHooks: [EndHook.workflow(auditTrail), EndHook.task(slowHook)],
-    waitsOn: [chargeTask, packTask],
+    otherTargets: [chargeTask, packTask],
   });
 
   const orderFlowBody = implement(orderFlow, async (ctx, value) => {

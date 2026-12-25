@@ -289,7 +289,7 @@ impl DurableFunction for Reads {
 
     fn spec() -> DurableFunctionSpec<Self> {
         DurableFunctionSpec::new(Execution::Shared, RunDeadline::NoDeadline)
-            .waits_on(Publisher::definition())
+            .other_target(Publisher::definition())
     }
 
     async fn run(ctx: WorkflowContext, input: Reading) -> Result<i64, RunStop<NoError>> {

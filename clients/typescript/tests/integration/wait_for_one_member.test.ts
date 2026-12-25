@@ -43,7 +43,7 @@ const oneOfEach = defineDurableFunction({
   input: h.int(),
   output: h.array(h.string()),
   signals: [GO],
-  waitsOn: [same],
+  otherTargets: [same],
 });
 
 /** The kind of an answer, with its value when it has one. */

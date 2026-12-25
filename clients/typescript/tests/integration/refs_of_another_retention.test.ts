@@ -42,10 +42,10 @@ const echoKept = defineTask({ ...TASK, name: "retention_echo_kept", retention: A
 /** Waits for the signal, replies, and completes with the payload. */
 const target = defineDurableFunction({ ...FLOW, name: "retention_target", retention: OF_THE_DEFINITION, signals: [GO] });
 
-const starts = defineDurableFunction({ ...FLOW, name: "retention_starts", waitsOn: [target] });
-const sends = defineDurableFunction({ ...FLOW, name: "retention_sends", waitsOn: [echo] });
-const forwards = defineDurableFunction({ ...FLOW, name: "retention_parent", waitsOn: [target] });
-const readsById = defineDurableFunction({ ...FLOW, name: "retention_reads_by_id", input: h.string(), waitsOn: [target] });
+const starts = defineDurableFunction({ ...FLOW, name: "retention_starts", otherTargets: [target] });
+const sends = defineDurableFunction({ ...FLOW, name: "retention_sends", otherTargets: [echo] });
+const forwards = defineDurableFunction({ ...FLOW, name: "retention_parent", otherTargets: [target] });
+const readsById = defineDurableFunction({ ...FLOW, name: "retention_reads_by_id", input: h.string(), otherTargets: [target] });
 
 /** The kind of an outcome, and the code of its reason when it has one. */
 function answerText(outcome: { readonly kind: string; readonly reason?: { readonly code: string } }): string {

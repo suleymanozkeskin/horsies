@@ -67,7 +67,7 @@ def origin_graph(g: horsies.GraphBuilder, order: Order) -> horsies.GraphEnd[Orig
     execution=horsies.Execution.SHARED,
     deadline=HOUR,
     retention=WEEK,
-    waits_on=(origin_graph,),
+    other_targets=(origin_graph,),
 )
 async def parent(ctx: horsies.AsyncWorkflowContext, order: Order) -> horsies.WorkflowResult[Origins]:
     match await ctx.run_child(origin_graph, order):
