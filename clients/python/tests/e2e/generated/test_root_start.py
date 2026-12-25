@@ -1,10 +1,10 @@
 # pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
 """The keyed start of the root, a lost reply of that start, and a repeat of it (package 8d).
 
-Promises (`_outcomes.py`): `Started.already_started` is true when the key named a run of an earlier, equal start;
+Promises (`_outcomes.py`): `AlreadyStarted` says that the key named a run of an earlier, equal start;
 `KeyConflict` is the answer when the key names a run made from another request. `TestRuntime.lose_next_reply` commits the next
 call and loses its reply once; the library repeats the call inside the call, so the caller sees the committed answer. No promise
-says whether `already_started` is then true: the model takes the engine's word as a pick (`Q-LOST-START-REPLY-ANSWER`).
+says whether the answer is then `AlreadyStarted`: the model takes the engine's word as a pick (`Q-LOST-START-REPLY-ANSWER`).
 """
 
 from __future__ import annotations
@@ -72,7 +72,7 @@ def test_a_repeat_after_the_run_ended_is_still_answered_by_the_key() -> None:
 
 
 def test_a_lost_reply_answers_started_with_already_started_false() -> None:
-    """A repaired lost-reply start returns Started with already_started false; the engine
+    """A repaired lost-reply start returns Started; the engine
     answers true today (core item 62). The model has no pick here."""
     case = keyed(KeyedStart(True))
     found = result(case, Choices(picks={'start_answer:r': 'replayed'}))

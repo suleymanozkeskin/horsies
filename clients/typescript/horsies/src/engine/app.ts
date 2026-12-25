@@ -3445,7 +3445,7 @@ export function createHorsiesApp(
     return record(
       sendAnswer(
         refs.task(makeTaskRunIdFromUuid(ans.item.run)),
-        { replayed: ans.item.kind === "replayed", keyed },
+        { replayed: ans.item.kind === "replayed", keyed: key !== undefined },
         subject,
       ),
     );
@@ -3549,7 +3549,7 @@ export function createHorsiesApp(
     return record(
       startAnswer(
         refs.workflow(makeWorkflowRunIdFromUuid(item.run)),
-        { replayed: item.kind === "replayed", keyed },
+        { replayed: item.kind === "replayed", keyed: key !== undefined },
         subject,
       ),
     );

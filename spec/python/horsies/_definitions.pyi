@@ -114,7 +114,7 @@ class Deadline:
 class Once:
     """The key of one keyed call (1 to 255 bytes). A key belongs to one definition name: the same text on two tasks or
     workflows is two keys. While the run is open and for `keep` after its end (`keep` >= 0;
-    0 frees the key at the end), the same request gives the existing run (`already_sent`, `already_started`) and
+    0 frees the key at the end), the same request gives the existing run (`AlreadySent`, `AlreadyStarted`) and
     another request gives `KeyConflict`."""
     def __init__(self, key: str, *, keep: timedelta) -> None: ...
     @staticmethod

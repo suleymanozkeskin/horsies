@@ -395,12 +395,12 @@ async def test_task_send_wait_state_and_once(db_url: str) -> None:
     async with await _open_rt(db_url) as rt:
         key = horsies.Once('echo-key-1', keep=timedelta(minutes=5))
         s1 = await rt.app.send_keyed(_echo_task, 'hello', key=key)
-        assert isinstance(s1, horsies.Sent) and not s1.already_sent
+        assert isinstance(s1, horsies.Sent)
         run_ref = s1.run
 
-        # Same key + same input -> the same run, `already_sent`.
+        # Same key + same input -> the same run, `AlreadySent`.
         s2 = await rt.app.send_keyed(_echo_task, 'hello', key=key)
-        assert isinstance(s2, horsies.Sent) and s2.already_sent
+        assert isinstance(s2, horsies.AlreadySent)
         assert s2.run.id == run_ref.id
 
         # Same key + different input -> KeyConflict.

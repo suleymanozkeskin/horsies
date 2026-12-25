@@ -104,50 +104,52 @@ def test_a_verb_of_the_core_that_the_client_does_not_know_is_a_defect_that_names
 
 def test_an_applied_send_gives_sent_of_the_run_with_the_definition_of_the_call() -> None:
     answer = _apply(HeldVerb.TASK_SEND).applied(wo.CallAnswerAnsAppliedOutcomeTaskSent(run=_RUN_A))
-    assert isinstance(answer, horsies.Sent) and not answer.already_sent
+    assert isinstance(answer, horsies.Sent)
     assert isinstance(answer.run, horsies.TaskRunRef)
     assert answer.run.id == TaskRunId(_RUN_A) and answer.run.task_name == 'pay'
 
 
-def test_a_key_replay_is_a_sent_of_a_keyed_send_and_a_defect_of_an_unkeyed_one() -> None:
+def test_a_key_replay_is_an_already_sent_of_a_keyed_send_and_a_defect_of_an_unkeyed_one() -> None:
     replay = wo.CallAnswerAnsAppliedOutcomeTaskKeyReplayed(run=_RUN_A, end=None, kept_until=None)
     answer = _apply(HeldVerb.TASK_SEND_KEYED).applied(replay)
-    assert isinstance(answer, horsies.Sent) and answer.already_sent
+    assert isinstance(answer, horsies.AlreadySent)
     with pytest.raises(horsies.HorsiesDefect, match='no apply of TASK_SEND makes'):
         _apply(HeldVerb.TASK_SEND).applied(replay)
 
 
-def test_an_applied_send_batch_gives_the_runs_in_call_order_with_their_replay_flags() -> None:
+def test_an_applied_send_batch_says_of_each_run_whether_this_call_or_an_earlier_one_made_it() -> None:
     items = (
         wo.CallAnswerAnsAppliedOutcomeTaskBatchAppliedItemsItem(run=_RUN_A, replayed=False),
         wo.CallAnswerAnsAppliedOutcomeTaskBatchAppliedItemsItem(run=_RUN_B, replayed=True),
     )
     applied = wo.CallAnswerAnsAppliedOutcomeTaskBatchApplied(item_count=2, sent_count=1, replayed_count=1, items=items)
     answer = _apply(HeldVerb.TASK_SEND_BATCH_KEYED, (_RUN_A, _RUN_B)).applied(applied)
-    assert isinstance(answer, horsies.BatchSent)
-    assert [(sent.run.id, sent.already_sent) for sent in answer.answers] == [
-        (TaskRunId(_RUN_A), False),
-        (TaskRunId(_RUN_B), True),
+    assert isinstance(answer, horsies.KeyedBatchSent)
+    assert [(type(sent), sent.run.id) for sent in answer.answers] == [
+        (horsies.Sent, TaskRunId(_RUN_A)),
+        (horsies.AlreadySent, TaskRunId(_RUN_B)),
     ]
+    with pytest.raises(horsies.HorsiesDefect, match='a call with no key answered the run of an earlier call'):
+        _apply(HeldVerb.TASK_SEND_BATCH, (_RUN_A, _RUN_B)).applied(applied)
 
 
 def test_an_applied_task_rerun_gives_rerun_and_a_keyed_replay_gives_an_already_rerun() -> None:
     applied = wo.CallAnswerAnsAppliedOutcomeTaskRerunApplied(run=_RUN_A, source=_RUN_B, rerun_root=_RUN_B)
     answer = _apply(HeldVerb.TASK_RERUN).applied(applied)
-    assert isinstance(answer, horsies.Rerun) and not answer.already_rerun
+    assert isinstance(answer, horsies.Rerun)
     replay = wo.CallAnswerAnsAppliedOutcomeTaskKeyReplayed(run=_RUN_A, end=None, kept_until=None)
     keyed = _apply(HeldVerb.TASK_RERUN_KEYED).applied(replay)
-    assert isinstance(keyed, horsies.Rerun) and keyed.already_rerun
+    assert isinstance(keyed, horsies.AlreadyRerun)
     with pytest.raises(horsies.HorsiesDefect):
         _apply(HeldVerb.TASK_RERUN).applied(replay)
 
 
 def test_an_applied_start_gives_started_and_a_keyed_replay_gives_an_already_started() -> None:
     started = _apply(HeldVerb.WORKFLOW_START).applied(wo.CallAnswerAnsAppliedOutcomeWorkflowStarted(run=_RUN_A))
-    assert isinstance(started, horsies.Started) and not started.already_started
+    assert isinstance(started, horsies.Started)
     replay = wo.CallAnswerAnsAppliedOutcomeWorkflowKeyReplayed(run=_RUN_A, end=None, kept_until=None)
     keyed = _apply(HeldVerb.WORKFLOW_START_KEYED).applied(replay)
-    assert isinstance(keyed, horsies.Started) and keyed.already_started
+    assert isinstance(keyed, horsies.AlreadyStarted)
     with pytest.raises(horsies.HorsiesDefect):
         _apply(HeldVerb.WORKFLOW_START).applied(replay)
 
@@ -169,7 +171,7 @@ def test_an_applied_workflow_rerun_gives_rerun() -> None:
         form=wo.CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormDurableFunction(),
     )
     answer = _apply(HeldVerb.WORKFLOW_RERUN).applied(applied)
-    assert isinstance(answer, horsies.Rerun) and not answer.already_rerun
+    assert isinstance(answer, horsies.Rerun)
 
     replay = wo.CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed(
         run=_RUN_A,
@@ -178,7 +180,7 @@ def test_an_applied_workflow_rerun_gives_rerun() -> None:
         form=wo.CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedFormGraph(),
     )
     keyed = _apply(HeldVerb.WORKFLOW_RERUN_KEYED).applied(replay)
-    assert isinstance(keyed, horsies.Rerun) and keyed.already_rerun
+    assert isinstance(keyed, horsies.AlreadyRerun)
     with pytest.raises(horsies.HorsiesDefect):
         _apply(HeldVerb.WORKFLOW_RERUN).applied(replay)
 
@@ -201,7 +203,7 @@ def test_an_applied_workflow_rerun_reads_the_located_form_of_the_answer() -> Non
         form=wo.CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormGraph(),
     )
     answer = apply.applied(applied)
-    assert isinstance(answer, horsies.Rerun) and not answer.already_rerun
+    assert isinstance(answer, horsies.Rerun)
     assert forms == ['GRAPH']
 
 

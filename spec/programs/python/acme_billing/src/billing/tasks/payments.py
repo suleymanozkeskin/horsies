@@ -4,7 +4,7 @@ from datetime import timedelta
 
 import horsies
 from horsies import (
-    PROCESS_LOSS_CODES,
+    AlreadySent,
     AsyncAttempt,
     Err,
     Execution,
@@ -13,6 +13,7 @@ from horsies import (
     NotSent,
     Ok,
     Once,
+    PROCESS_LOSS_CODES,
     Retention,
     Retry,
     RunEndHookInput,
@@ -170,9 +171,9 @@ async def sweep_overdue_invoices(attempt: AsyncAttempt, input: DunningSweepInput
         # task as failed with the built-in code UNHANDLED_FAILED_OUTCOME, which no retry takes unless Retry.on
         # lists it.
         match await attempt.app.send_keyed(send_invoice_email, reminder, key=key):
-            case Sent(already_sent=False):
+            case Sent():
                 sent += 1
-            case Sent() | KeyConflict():
+            case AlreadySent() | KeyConflict():
                 pass  # an earlier sweep sent today's reminder
             case NotSent() | MaybeSent():
                 pass  # the next hourly sweep tries again with the same key

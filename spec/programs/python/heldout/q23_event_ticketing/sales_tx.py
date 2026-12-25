@@ -1,17 +1,18 @@
 from datetime import timedelta
 
 from horsies import (
+    AlreadySent,
     AppDatabase,
     AsyncHorsies,
-    CallerTransactionFailed,
     CallNotCommitted,
     CallNotCommittedYet,
     CallNotYetApplied,
+    CallerTransactionFailed,
     Database,
-    HeldCall,
-    HeldSendKeyed,
     Err,
     Found,
+    HeldCall,
+    HeldSendKeyed,
     InvalidConfig,
     IsolatedProcesses,
     KeyConflict,
@@ -24,8 +25,8 @@ from horsies import (
     OutcomeUnknowable,
     RelayWake,
     RepeatRefusedFirstCallNotCommitted,
-    Sent,
     SendHeld,
+    Sent,
     SharedAsyncProcesses,
     TransientError,
     Worker,
@@ -154,8 +155,10 @@ async def reconcile_sale_after_failover(
 
     for _ in range(READ_TRIES):
         match await app.held_answer(deferred):
-            case Sent(run=run, already_sent=already_sent):
-                return SaleFound(sale_id=sale_id, run_id=run.id.to_text(), replayed=already_sent)
+            case Sent(run=run):
+                return SaleFound(sale_id=sale_id, run_id=run.id.to_text(), replayed=False)
+            case AlreadySent(run=run):
+                return SaleFound(sale_id=sale_id, run_id=run.id.to_text(), replayed=True)
             case KeyConflict(run=existing):
                 return SaleFound(sale_id=sale_id, run_id=existing.id.to_text(), replayed=True)
             case MaybeSent():
@@ -190,8 +193,8 @@ async def repair_lost_direct_sale(
             return SaleCheckFailed(sale_id=sale_id, code=invalid.code, detail=invalid.detail)
 
     match await app.repeat(lost):
-        case Sent(run=run, already_sent=already_sent):
-            return SaleFound(sale_id=sale_id, run_id=run.id.to_text(), replayed=already_sent)
+        case Sent(run=run):
+            return SaleFound(sale_id=sale_id, run_id=run.id.to_text(), replayed=False)
         case NotSent(RepeatRefusedFirstCallNotCommitted()):
             # The first call never committed, which is the fact SaleRolledBack names.
             return SaleRolledBack(sale_id=sale_id)

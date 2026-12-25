@@ -100,7 +100,7 @@ async def test_ctl_07_reruns_of_a_failed_graph_and_a_cancelled_durable_run(scena
         # and the rerun of that rerun completes. The flow's rerun completes.
         graph_rerun1 = await workflow_rerun_ok(await app.rerun_keyed(graph_source, reason='refund the batch', key=KEY))
         again = await app.rerun_keyed(graph_source, reason='refund the batch', key=KEY)
-        assert isinstance(again, horsies.Rerun) and again.already_rerun and again.run.id == graph_rerun1.id, again
+        assert isinstance(again, horsies.AlreadyRerun) and again.run.id == graph_rerun1.id, again
         graph_end1 = await wait_end(app, graph_rerun1)
         assert isinstance(graph_end1, horsies.NotCompleted) and isinstance(graph_end1.reason, horsies.EndJoinNotMet), graph_end1
         graph_rerun2 = await workflow_rerun_ok(await app.rerun(graph_rerun1, reason='refund once more'))

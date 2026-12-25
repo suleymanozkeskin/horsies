@@ -59,13 +59,15 @@ from sqlalchemy.pool import NullPool
 
 import horsies
 from horsies import (
+    AlreadyRerun,
+    AlreadySent,
     AsyncHorsies,
     CallNotCommitted,
     CallNotCommittedYet,
     CallNotYetApplied,
     Completed,
-    HeldCall,
     Err,
+    HeldCall,
     KeyConflict,
     NotRerun,
     NotSent,
@@ -1467,16 +1469,15 @@ def _python_answer_read(kind: CallerTaskKind, answer: object) -> CommandRead:
             return ReadNotRecorded()
         case CallNotYetApplied():
             return ReadPending()
-        case Sent(run=run, already_sent=already):
+        case Sent(run=run) | AlreadySent(run=run):
             task_id = db_uuid_of(run)
             if kind is CallerTaskKind.L48_RERUN:
                 return ReadRefused(detail=f'unexpected Sent for a rerun: {answer!r}')
-            return ReadTaskKeyReplayed(task_id=task_id) if already else ReadTaskEnqueued(task_id=task_id)
-        case Rerun(run=run, already_rerun=already):
-            task_id = db_uuid_of(run)
-            if already:
-                return ReadRerunKeyReplayed(task_id=task_id)
-            return ReadRerunEnqueued(task_id=task_id, source_task_id='', rerun_root_task_id='')
+            return ReadTaskKeyReplayed(task_id=task_id) if isinstance(answer, AlreadySent) else ReadTaskEnqueued(task_id=task_id)
+        case AlreadyRerun(run=run):
+            return ReadRerunKeyReplayed(task_id=db_uuid_of(run))
+        case Rerun(run=run):
+            return ReadRerunEnqueued(task_id=db_uuid_of(run), source_task_id='', rerun_root_task_id='')
         case KeyConflict():
             return ReadRefused(detail=repr(answer))
         case NotSent() | NotRerun() | horsies.NotRead():
@@ -1615,7 +1616,7 @@ class PythonPort:
             {'label': label},
             key=Once(idem_key, keep=timedelta(days=RERUN_RETENTION_DAYS)),
         ):
-            case Sent(run=run):
+            case Sent(run=run) | AlreadySent(run=run):
                 return db_uuid_of(run)
             case KeyConflict(run=run):
                 return db_uuid_of(run)

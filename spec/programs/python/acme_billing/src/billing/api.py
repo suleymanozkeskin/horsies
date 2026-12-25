@@ -7,6 +7,7 @@ from datetime import timedelta
 from psycopg import AsyncConnection
 
 from horsies import (
+    AlreadySent,
     Completed,
     Deadline,
     DurableRunRef,
@@ -24,7 +25,6 @@ from horsies import (
     MaybeStarted,
     NotApplied,
     NotCompleted,
-    ScheduleNotCreated,
     NotPublishedYet,
     NotRead,
     NotSent,
@@ -42,6 +42,7 @@ from horsies import (
     RunNotFound,
     ScheduleCreated,
     ScheduleNameTaken,
+    ScheduleNotCreated,
     Sent,
     SentOnCommit,
     SignalAwaitingReply,
@@ -193,7 +194,7 @@ async def charge_one_off(charge: ChargeInput) -> Reply:
     key = Once(f"charge-{charge.invoice_id}", keep=timedelta(days=1))
     deadline = Deadline.every_attempt(start_by=timedelta(hours=1))
     match await app.send_keyed(charge_card, charge, key=key, deadline=deadline):
-        case Sent(run):
+        case Sent(run) | AlreadySent(run):
             return await charge_result(run)
         case KeyConflict(other):
             return Reply(409, {"error": "this invoice has a charge with another input", "run_id": other.id.to_text()})

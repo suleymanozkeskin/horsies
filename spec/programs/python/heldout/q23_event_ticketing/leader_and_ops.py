@@ -2,6 +2,7 @@ from datetime import timedelta
 
 from horsies import (
     AlreadyInTargetState,
+    AlreadySent,
     Applied,
     AsyncAttempt,
     AsyncHorsies,
@@ -20,13 +21,12 @@ from horsies import (
     MaybeBatchSent,
     MaybeBatchStarted,
     MaybeRerun,
-    Rerun,
-    NotRerun,
     MaybeSent,
     MaybeSignaled,
     MaybeStarted,
     NotApplied,
     NotRead,
+    NotRerun,
     NotSent,
     NotSignaled,
     NotStarted,
@@ -34,6 +34,7 @@ from horsies import (
     Once,
     OutcomeUnknowable,
     RepeatRefusedFirstCallNotCommitted,
+    Rerun,
     Sent,
     Signaled,
     Started,
@@ -83,7 +84,7 @@ async def start_release_leader(
     key = Once(f"release:{batch.event_id}:{batch.release_wave_id}", keep=LEADER_KEY_KEEP)
     for _ in range(SAME_CALL_TRIES):
         match await app.send_keyed(seat_and_release_leader, batch, key=key):
-            case Sent(run=ref):
+            case Sent(run=ref) | AlreadySent(run=ref):
                 return ref.id.to_text()
             case KeyConflict() | NotSent():
                 return None  # a full run limit (one leader runs now) is a NotSent
@@ -242,8 +243,7 @@ async def test_lost_reply_and_leader_fencing_recovery(test_db_url: str) -> None:
             case other:
                 raise AssertionError(f"expected the repaired send, got {other}")
         match await rt.app.send_keyed(fulfill_ticket_sale, sale, key=sale_key):
-            case Sent(run=second_run, already_sent=already_sent):
-                assert already_sent
+            case AlreadySent(run=second_run):
                 assert second_run.id.to_text() == first_run.id.to_text()
             case other:
                 raise AssertionError(f"expected the same run for the same key, got {other}")
