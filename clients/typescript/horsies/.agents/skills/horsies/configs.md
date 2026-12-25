@@ -137,6 +137,7 @@ const WITH_SCHEDULE = Definitions({ tasks: [pingBody], schedules: [NIGHTLY_PING]
   A refused pattern or input gives one of `TEXT_FORM_MALFORMED`, `TIME_ZONE_UNKNOWN`, `CRON_EXPRESSION_MALFORMED`, `DURATION_NOT_WHOLE_SECONDS`, `SCHEDULE_INPUT_DOES_NOT_FIT`, `SCHEDULE_LIMIT_KEY_INVALID`.
   A target that no worker registered gives a `DEPLOY_ERROR` with `SCHEDULE_TARGET_NOT_REGISTERED`: start the worker first.
   `change` and `remove` work only on data schedules. `pause`, `resume`, `fire(name, { fireTime, reason })`, `state(name)` and `fires(name, { pageSize })` work on both.
+  A fire that made no run is a `FIRE_REFUSED` with a `code` of the closed type `FireRefusalCode`.
 - `pattern.fireTimes({ timezone, start, end, limit })` gives the fire times in `[start, end)`, at most `limit` (1 to 10,000), with no database. It is a method of a pattern value:
 
 <!-- check: run runFireTimesExample -->

@@ -4,7 +4,7 @@
 
 from dataclasses import dataclass
 from datetime import datetime
-from enum import Enum
+from enum import Enum, StrEnum
 from typing import Final, Literal, final
 
 from ._codes import (
@@ -14,8 +14,8 @@ from ._codes import (
 from ._definitions import ExecutionKind, WhenFull
 from ._outcomes import Completed, Err, NotCompleted, Ok, SubjectNotEnded
 from ._reasons import (
-    BuiltInCode, CancelCause, Cancelled, ChildStepReleased, DeadlineCause, DeadlinePassed, DeployCode, EndJoinNotMet,
-    FailedOutcomeReturned, InvalidCall, NodeSkipped, QuarantineReason, ReasonCode, BuiltInFailure, ValueErased,
+    BuiltInCode, CancelCause, Cancelled, ChildStepReleased, DeadlineCause, DeadlinePassed, EndJoinNotMet,
+    FailedOutcomeReturned, InvalidCall, NodeSkipped, QuarantineReason, BuiltInFailure, ValueErased,
     WorkflowFailureCause,
 )
 @final
@@ -802,16 +802,23 @@ class FiredRun:
     run: TaskRunId | WorkflowRunId
     skipped_before: int
 
+class FireRefusalCode(StrEnum):
+    """Why a fire time made no run: one of eight causes."""
+    ID_RANGE_CLOSED = "ID_RANGE_CLOSED"
+    RUN_LIMIT_FULL = "RUN_LIMIT_FULL"
+    QUEUE_NOT_SERVED_FOR_TASK_MODE = "QUEUE_NOT_SERVED_FOR_TASK_MODE"
+    VALUE_OVER_REGISTERED_LIMIT = "VALUE_OVER_REGISTERED_LIMIT"
+    FIRE_TIME_TAKEN_BY_ANOTHER_RUN = "FIRE_TIME_TAKEN_BY_ANOTHER_RUN"
+    LIMIT_KEY_INVALID = "LIMIT_KEY_INVALID"
+    STORED_INPUT_UNREADABLE = "STORED_INPUT_UNREADABLE"
+    TARGET_IS_NOT_A_QUEUED_TASK = "TARGET_IS_NOT_A_QUEUED_TASK"
+
 @final
 @dataclass(frozen=True)
 class FireRefused:
     """A scheduled fire time produced no run, with its refusal `code`. The same type is the feed event payload and the schedule fire history entry."""
     fire_time: datetime
-    code: Literal[
-        ReasonCode.ID_RANGE_CLOSED, ReasonCode.RUN_LIMIT_FULL, DeployCode.QUEUE_NOT_SERVED_FOR_TASK_MODE,
-        DeployCode.VALUE_OVER_REGISTERED_LIMIT, ReasonCode.FIRE_TIME_TAKEN_BY_ANOTHER_RUN,
-        BuiltInCode.STORED_INPUT_UNREADABLE, "LIMIT_KEY_INVALID", "TARGET_IS_NOT_A_QUEUED_TASK",
-    ]
+    code: FireRefusalCode
     skipped_before: int
 
 type Fire = FiredRun | FireRefused

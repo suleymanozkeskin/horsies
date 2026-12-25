@@ -44,8 +44,8 @@ DOWNTIME: Final = 4 * EVERY + timedelta(seconds=1)
 """The scheduler is down for more than `SYNC_CATCH_UP` fire times, so some are skipped."""
 SCHEDULES: Final = ('rollup', 'sync', 'quota')
 ALLOWED_REFUSALS: Final = {
-    'rollup': frozenset({horsies.ReasonCode.ID_RANGE_CLOSED}), 'sync': frozenset({horsies.ReasonCode.ID_RANGE_CLOSED}),
-    'quota': frozenset({horsies.ReasonCode.ID_RANGE_CLOSED, horsies.ReasonCode.RUN_LIMIT_FULL}),
+    'rollup': frozenset({horsies.FireRefusalCode.ID_RANGE_CLOSED}), 'sync': frozenset({horsies.FireRefusalCode.ID_RANGE_CLOSED}),
+    'quota': frozenset({horsies.FireRefusalCode.ID_RANGE_CLOSED, horsies.FireRefusalCode.RUN_LIMIT_FULL}),
 }
 """The refusals that a schedule may have: the fire times met before the worker opened the id range of the new database, and
 for the limited `quota` the fire times that met the one open run (the first run needs a booting seat, the holder holds)."""
@@ -104,7 +104,7 @@ async def test_sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_wit
         async def refused() -> horsies.FireRefused | None:
             for entry in await history_of(app, 'quota'):
                 if (
-                    isinstance(entry, horsies.FireRefused) and entry.code is horsies.ReasonCode.RUN_LIMIT_FULL
+                    isinstance(entry, horsies.FireRefused) and entry.code is horsies.FireRefusalCode.RUN_LIMIT_FULL
                     and entry.fire_time > holder_start
                 ):
                     return entry

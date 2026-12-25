@@ -7,7 +7,7 @@ import inspect
 import json
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Final, Literal, assert_never
+from typing import Final, assert_never
 
 from horsies._catalog import events as ev
 from horsies.core.bridge_dict import BridgeDict
@@ -17,10 +17,8 @@ from horsies._reasons import (
     BuiltInCode,
     CancelCause,
     DeadlineCause,
-    DeployCode,
     HorsiesDefect,
     QuarantineReason,
-    ReasonCode,
     WorkflowFailureCause,
 )
 from horsies._runs import (
@@ -36,6 +34,7 @@ from horsies._runs import (
     EndRequestedEvent,
     EndRequestReasonErased,
     FeedEvent,
+    FireRefusalCode,
     FireRefused,
     Origin,
     QuarantineId,
@@ -213,12 +212,11 @@ def _convert_feed_event(notice: ev.FeedEventNotice) -> FeedEvent:
                 suspects=suspects,
             )
         case ev.FeedEventNoticeScheduleFireRefused():
-            fire_code = _fire_refusal_code(notice.code)
             return ScheduleFireRefusedEvent(
                 schedule=notice.schedule,
                 fire=FireRefused(
                     fire_time=notice.fire_time,
-                    code=fire_code,
+                    code=FireRefusalCode(notice.code),
                     skipped_before=notice.skipped_before,
                 ),
             )
@@ -442,39 +440,6 @@ def _convert_origin_notice(origin: ev.OriginNotice, *, is_task: bool) -> Origin:
             return EndHookOf(run=WorkflowRunId._from_uuid(origin.run), step=_unwrap_opt_step(origin.step))
         case _:
             assert_never(origin)
-
-
-def _fire_refusal_code(
-    text: str,
-) -> Literal[
-    ReasonCode.ID_RANGE_CLOSED,
-    ReasonCode.RUN_LIMIT_FULL,
-    DeployCode.QUEUE_NOT_SERVED_FOR_TASK_MODE,
-    DeployCode.VALUE_OVER_REGISTERED_LIMIT,
-    ReasonCode.FIRE_TIME_TAKEN_BY_ANOTHER_RUN,
-    BuiltInCode.STORED_INPUT_UNREADABLE,
-    'LIMIT_KEY_INVALID',
-    'TARGET_IS_NOT_A_QUEUED_TASK',
-]:
-    match text:
-        case 'ID_RANGE_CLOSED':
-            return ReasonCode.ID_RANGE_CLOSED
-        case 'RUN_LIMIT_FULL':
-            return ReasonCode.RUN_LIMIT_FULL
-        case 'QUEUE_NOT_SERVED_FOR_TASK_MODE':
-            return DeployCode.QUEUE_NOT_SERVED_FOR_TASK_MODE
-        case 'VALUE_OVER_REGISTERED_LIMIT':
-            return DeployCode.VALUE_OVER_REGISTERED_LIMIT
-        case 'FIRE_TIME_TAKEN_BY_ANOTHER_RUN':
-            return ReasonCode.FIRE_TIME_TAKEN_BY_ANOTHER_RUN
-        case 'LIMIT_KEY_INVALID':
-            return 'LIMIT_KEY_INVALID'
-        case 'STORED_INPUT_UNREADABLE':
-            return BuiltInCode.STORED_INPUT_UNREADABLE
-        case 'TARGET_IS_NOT_A_QUEUED_TASK':
-            return 'TARGET_IS_NOT_A_QUEUED_TASK'
-        case _:
-            raise HorsiesDefect('wire.feed_event', f'core gave the unknown fire refusal {text!r}')
 
 
 def _convert_task_end_cause(

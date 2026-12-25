@@ -143,6 +143,7 @@ WITH_SCHEDULE = Definitions(tasks=(ping,), schedules=(NIGHTLY_PING,))
 - Give every worker of one database the same code schedules. A worker that starts deletes each code schedule that its own `Definitions` does not list. The pause of a deleted schedule stays stored under its name, and a later deploy that lists the schedule again gets it back.
 - Code schedules come from `Definitions.schedules`. Data schedules come from `app.schedules.create(name, target, input, pattern=, timezone=, catch_up=, reason=)`.
   `change` and `remove` work only on data schedules. `pause`, `resume`, `fire(name, fire_time=, reason=)`, `state(name)` and `fires(name, page_size=)` work on both.
+  A fire that made no run is a `FireRefused` with a `code` of the closed type `FireRefusalCode`.
 - `SchedulePattern.fire_times(zone, start, end, limit)` lists fire times with no database:
 
 <!-- check: run run_fire_times_example -->

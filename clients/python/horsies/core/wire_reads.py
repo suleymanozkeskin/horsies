@@ -117,7 +117,6 @@ from horsies._reasons import (
     InvalidCallCode,
     NodeSkipped,
     QuarantineReason,
-    ReasonCode,
     ReasonSubject,
     TransientError,
     ValueErased,
@@ -170,6 +169,7 @@ from horsies._runs import (
     FeedStart,
     Fire,
     FiredRun,
+    FireRefusalCode,
     FireRefused,
     HealthCheck,
     HealthCheckName,
@@ -1579,7 +1579,7 @@ def decode_schedule_fires_reply(answered: bool, meta: bytes, values: bytes) -> S
             case wo.ListScheduleFiresAnsEntriesItemKindFiredWorkflowRun(workflow_run_id=run, skipped_before=skipped):
                 out.append(FiredRun(fire_time=at, run=WorkflowRunId._from_uuid(run), skipped_before=skipped))
             case wo.ListScheduleFiresAnsEntriesItemKindRefused(cause=cause, skipped_before=skipped):
-                out.append(FireRefused(fire_time=at, code=_fire_refusal_code(cause), skipped_before=skipped))
+                out.append(FireRefused(fire_time=at, code=FireRefusalCode(cause), skipped_before=skipped))
             case _:
                 assert_never(entry.kind)
     nxt = None if ans.next_cursor is None else PageCursor._from_raw(ans.next_cursor)
@@ -1694,39 +1694,6 @@ def _decode_run_summary(item: Any) -> RunSummary:
             )
         case other:
             raise HorsiesDefect('wire.run_summary', f'core fact broken: the run kind {other!r} is neither task nor workflow')
-
-
-def _fire_refusal_code(
-    text: str,
-) -> Literal[
-    ReasonCode.ID_RANGE_CLOSED,
-    ReasonCode.RUN_LIMIT_FULL,
-    DeployCode.QUEUE_NOT_SERVED_FOR_TASK_MODE,
-    DeployCode.VALUE_OVER_REGISTERED_LIMIT,
-    ReasonCode.FIRE_TIME_TAKEN_BY_ANOTHER_RUN,
-    BuiltInCode.STORED_INPUT_UNREADABLE,
-    'LIMIT_KEY_INVALID',
-    'TARGET_IS_NOT_A_QUEUED_TASK',
-]:
-    match text:
-        case 'ID_RANGE_CLOSED':
-            return ReasonCode.ID_RANGE_CLOSED
-        case 'RUN_LIMIT_FULL':
-            return ReasonCode.RUN_LIMIT_FULL
-        case 'QUEUE_NOT_SERVED_FOR_TASK_MODE':
-            return DeployCode.QUEUE_NOT_SERVED_FOR_TASK_MODE
-        case 'VALUE_OVER_REGISTERED_LIMIT':
-            return DeployCode.VALUE_OVER_REGISTERED_LIMIT
-        case 'FIRE_TIME_TAKEN_BY_ANOTHER_RUN':
-            return ReasonCode.FIRE_TIME_TAKEN_BY_ANOTHER_RUN
-        case 'LIMIT_KEY_INVALID':
-            return 'LIMIT_KEY_INVALID'
-        case 'STORED_INPUT_UNREADABLE':
-            return BuiltInCode.STORED_INPUT_UNREADABLE
-        case 'TARGET_IS_NOT_A_QUEUED_TASK':
-            return 'TARGET_IS_NOT_A_QUEUED_TASK'
-        case _:
-            raise HorsiesDefect('wire.schedule_fires', f'core gave the unknown fire refusal {text!r}')
 
 
 def _parse_feed_pos_trusted(text: str) -> FeedPosition:

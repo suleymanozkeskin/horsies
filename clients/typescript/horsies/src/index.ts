@@ -242,6 +242,7 @@ export type {
   FeedWindow,
   Fifth,
   Fire,
+  FireRefusalCode,
   FireRefused,
   FireTimeTakenByAnotherRun,
   FireTimesFaults,

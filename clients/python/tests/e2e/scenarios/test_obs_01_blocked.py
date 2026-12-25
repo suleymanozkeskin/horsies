@@ -47,7 +47,7 @@ async def test_obs_01_a_quarantine_and_a_refused_fire_are_counted_with_their_rea
         assert isinstance(paused, horsies.Applied), paused
         ledger.open_gate(url, observed_blocked.HELD_GATE)
         refused = sum(
-            isinstance(entry, horsies.FireRefused) and entry.code is horsies.ReasonCode.RUN_LIMIT_FULL
+            isinstance(entry, horsies.FireRefused) and entry.code is horsies.FireRefusalCode.RUN_LIMIT_FULL
             for entry in await history_of(app, observed_blocked.SCHEDULE)
         )
 
@@ -70,7 +70,7 @@ async def test_obs_01_a_quarantine_and_a_refused_fire_are_counted_with_their_rea
         fed = await feed_since(app, 'obs01blocked', feed_start)
         refusals = [e for e in fed if isinstance(e, horsies.ScheduleFireRefusedEvent)]
         # guarantee: E11p
-        assert [e.schedule for e in refusals if e.fire.code is horsies.ReasonCode.RUN_LIMIT_FULL] == [observed_blocked.SCHEDULE] * refused, (refused, refusals)
+        assert [e.schedule for e in refusals if e.fire.code is horsies.FireRefusalCode.RUN_LIMIT_FULL] == [observed_blocked.SCHEDULE] * refused, (refused, refusals)
         held_back = [(e.run, e.reason) for e in fed if isinstance(e, horsies.WorkflowRunQuarantinedEvent)]
         # guarantee: E11p
         assert held_back == [(started.run.id, horsies.QuarantineReason.WORKFLOW_CODE_RAISED)], held_back

@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
-from enum import Enum
+from enum import Enum, StrEnum
 from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, Self, final
 
 import horsies._core as _core
@@ -35,8 +35,6 @@ from horsies._reasons import (
     NodeSkipped,
     BuiltInFailure,
     QuarantineReason as QuarantineReason,
-    ReasonCode,
-    DeployCode,
     WorkflowFailureCause as WorkflowFailureCause,
 )
 from horsies.core.text_refusal import stored_text_refusal
@@ -1469,6 +1467,18 @@ class FiredRun:
     skipped_before: int
 
 
+class FireRefusalCode(StrEnum):
+    """Why a fire time made no run: one of eight causes."""
+    ID_RANGE_CLOSED = 'ID_RANGE_CLOSED'
+    RUN_LIMIT_FULL = 'RUN_LIMIT_FULL'
+    QUEUE_NOT_SERVED_FOR_TASK_MODE = 'QUEUE_NOT_SERVED_FOR_TASK_MODE'
+    VALUE_OVER_REGISTERED_LIMIT = 'VALUE_OVER_REGISTERED_LIMIT'
+    FIRE_TIME_TAKEN_BY_ANOTHER_RUN = 'FIRE_TIME_TAKEN_BY_ANOTHER_RUN'
+    LIMIT_KEY_INVALID = 'LIMIT_KEY_INVALID'
+    STORED_INPUT_UNREADABLE = 'STORED_INPUT_UNREADABLE'
+    TARGET_IS_NOT_A_QUEUED_TASK = 'TARGET_IS_NOT_A_QUEUED_TASK'
+
+
 @final
 @dataclass(frozen=True)
 class FireRefused:
@@ -1476,16 +1486,7 @@ class FireRefused:
     """
 
     fire_time: datetime
-    code: Literal[
-        ReasonCode.ID_RANGE_CLOSED,
-        ReasonCode.RUN_LIMIT_FULL,
-        DeployCode.QUEUE_NOT_SERVED_FOR_TASK_MODE,
-        DeployCode.VALUE_OVER_REGISTERED_LIMIT,
-        ReasonCode.FIRE_TIME_TAKEN_BY_ANOTHER_RUN,
-        BuiltInCode.STORED_INPUT_UNREADABLE,
-        'LIMIT_KEY_INVALID',
-        'TARGET_IS_NOT_A_QUEUED_TASK',
-    ]
+    code: FireRefusalCode
     skipped_before: int
 
 

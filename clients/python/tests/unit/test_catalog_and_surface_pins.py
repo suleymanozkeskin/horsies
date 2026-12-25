@@ -10,7 +10,7 @@ import sys
 import tomllib
 from collections.abc import Callable
 from datetime import timedelta
-from typing import cast
+from typing import cast, get_args, get_type_hints
 
 import pytest
 
@@ -278,6 +278,12 @@ def test_core_public_constants_and_process_loss_codes() -> None:
     retry = horsies.Retry.fixed(max_attempts=3, delay=timedelta(seconds=2), on=horsies.PROCESS_LOSS_CODES)
     # SAFETY: `_max_attempts` is the stored form of the `max_attempts` argument; no public reader exists
     assert retry._max_attempts == 3  # pyright: ignore[reportPrivateUsage]
+
+
+def test_fire_refusal_code_has_the_codes_of_the_list_of_the_fires_and_of_the_feed() -> None:
+    codes = {code.value for code in horsies.FireRefusalCode}
+    assert codes == set(get_args(get_type_hints(wo.ListScheduleFiresAnsEntriesItemKindRefused)['cause']))
+    assert codes == set(get_args(cat_events.FireRefusalNotice.__value__))
 
 
 def test_producer_metrics_and_protocol_catalog_pins() -> None:
