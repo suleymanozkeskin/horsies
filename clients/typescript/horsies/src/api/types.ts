@@ -3615,8 +3615,8 @@ export interface Retry<X extends AnyErrorDefinition> {
   readonly [brand]: "Retry";
   readonly [phantom]?: X;
 }
-/** `maxAttempts` (2 to 32,767) counts every attempt; the delay before attempt `n` is `base * 2^(n - 2)`, at most
- * `maxDelay`, jittered by ±`jitterPct`% (0 to 100). */
+/** `maxAttempts` (2 to 32,767) counts every attempt; the delay before attempt `n` is `base * 2^(n - 2)`,
+ * jittered by ±`jitterPct`% (0 to 100) and never above `maxDelay`. */
 export interface ExponentialRetry<On> {
   readonly maxAttempts: number;
   readonly base: Duration;
