@@ -21,7 +21,8 @@ import {
   UTF8_ENCODER,
   workflowRunIdToUuid,
 } from "./ids.ts";
-import { IntegralFloat, MAX_STORED_JSON_DEPTH, defineKeyOrder, defineMember, keysInTextOrder, parseJsonText, writeJsonText } from "./json_text.ts";
+import { IntegralFloat, MAX_STORED_JSON_DEPTH, defineKeyOrder, defineMember, keysInTextOrder, parseJsonText, writeJsonText, writeJsonTextWithin } from "./json_text.ts";
+import { STORED_VALUE_MAXIMUM } from "../_catalog/defaults.ts";
 import type { JsonParse, WireValue } from "./json_text.ts";
 import { isAnyReasonCode } from "./reason_codes.ts";
 import { HorsiesDefect } from "./results.ts";
@@ -220,6 +221,8 @@ export function asSchemaInternal<T>(schema: Schema<T>): SchemaInternal<T> {
 
 /** A value or a stored text that does not fit a schema. One variant per state; `message` is the text for a refusal. */
 export type SchemaFailure =
+  /** The text of the value is longer than a stored value can be (`STORED_VALUE_MAXIMUM` bytes): `VALUE_TOO_LARGE`. */
+  | { readonly kind: "VALUE_TOO_LARGE"; readonly message: string }
   | { readonly kind: "VALUE_DOES_NOT_FIT"; readonly path: string; readonly expected: string; readonly message: string }
   | { readonly kind: "MEMBER_MISSING"; readonly path: string; readonly member: string; readonly message: string }
   | { readonly kind: "BYTES_NOT_JSON"; readonly message: string }
@@ -936,7 +939,17 @@ export function encodeSchemaBytes<T>(schema: Schema<T>, value: T): SchemaResult<
   }
 
   // SAFETY: `toWireJsonValue` gives a value that `writeJsonText` takes: scalars, arrays and objects of them.
-  return schemaOk(UTF8_ENCODER.encode(writeJsonText(normalized.value as WireValue)));
+  const text = writeJsonTextWithin(normalized.value as WireValue, STORED_VALUE_MAXIMUM);
+
+  return text === undefined
+    ? schemaFailed({ kind: "VALUE_TOO_LARGE", message: `the encoded value is over  bytes, the largest stored value` })
+    : schemaOk(UTF8_ENCODER.encode(text));
+}
+
+/** The code of the refusal of a value that did not encode: `VALUE_TOO_LARGE` for one over the stored value bound, else
+ * `otherwise`. Pure. */
+export function encodeRefusalCode<C extends string>(failure: SchemaFailure, otherwise: C): C | "VALUE_TOO_LARGE" {
+  return failure.kind === "VALUE_TOO_LARGE" ? "VALUE_TOO_LARGE" : otherwise;
 }
 
 /** Reads the bytes of a stored JSON document. A value codec of the app gives the bytes of an encoded value, so they can

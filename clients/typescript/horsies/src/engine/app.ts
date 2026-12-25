@@ -241,7 +241,7 @@ import {
   reviveDeclaredOrSystemError,
   schemaTypeText,
 } from "./schema.ts";
-import { schemaFailed, schemaOk } from "./schema.ts";
+import { encodeRefusalCode, schemaFailed, schemaOk } from "./schema.ts";
 import type { SchemaFailure, SchemaResult } from "./schema.ts";
 import { serializeDatabaseConfig, serializeDefinitions } from "./serialize.ts";
 import { readSourceFile } from "./source_text.ts";
@@ -836,6 +836,20 @@ function returnNotATaskResultAnswer(message: string): NativeTaskAnswer {
   return { kind: "DECLARED_ERROR", errorCode: "RETURN_NOT_A_TASK_RESULT", errorMessage: message };
 }
 
+/** The bytes of error data that has no schema, or `null` when its text is past the longest string of the runtime: that
+ * is over the stored value bound, and the core keeps no such error data. */
+function undeclaredErrorData(fields: Record<string, unknown>): Uint8Array | null {
+  try {
+    return UTF8_ENCODER.encode(JSON.stringify(fields));
+  } catch (error) {
+    if (error instanceof RangeError) {
+      return null;
+    }
+
+    throw error;
+  }
+}
+
 /** The JSON kind of a return value, for a failed declared-type check. */
 function returnValueKind(value: unknown): string {
   if (value === null) {
@@ -888,13 +902,14 @@ function extractDeclaredErrorForWire(
   if (matched?._dataSchema !== undefined) {
     const encoded = encodeSchemaBytes(matched._dataSchema, payloadFields);
 
-    if (!encoded.ok) {
+    // The core keeps no error data over the stored value bound, and keeps the declared code.
+    if (!encoded.ok && encoded.error.kind !== "VALUE_TOO_LARGE") {
       return wireFailure(`the data of the declared error ${code} does not fit its schema: ${encoded.error.message}`);
     }
 
-    errorData = encoded.value;
+    errorData = encoded.ok ? encoded.value : null;
   } else if (hasExtraFields) {
-    errorData = UTF8_ENCODER.encode(JSON.stringify(payloadFields));
+    errorData = undeclaredErrorData(payloadFields);
   }
 
   const msg = typeof record["message"] === "string" ? record["message"] : null;
@@ -932,7 +947,11 @@ export function encodeTaskResultToNativeAnswer(
     const outBytes = encodeSchemaBytes(outputSchema, rec["value"]);
 
     if (!outBytes.ok) {
-      return returnTypeMismatchAnswer(`the return value does not fit the declared type: ${outBytes.error.message}, got ${returnValueKind(rec["value"])}`);
+      return returnTypeMismatchAnswer(
+        outBytes.error.kind === "VALUE_TOO_LARGE"
+          ? `the return value is not stored: ${outBytes.error.message}`
+          : `the return value does not fit the declared type: ${outBytes.error.message}, got ${returnValueKind(rec["value"])}`,
+      );
     }
 
     return { kind: "OK", output: outBytes.value };
@@ -3352,7 +3371,7 @@ export function createHorsiesApp(
       const encodedInputBytes = encodeSchemaBytes(def._signature.input, input);
 
       if (!encodedInputBytes.ok) {
-        return record(notWritten(spec, "INPUT_REFUSED", "SEND", encodedInputBytes.error.message, "input"));
+        return record(notWritten(spec, encodeRefusalCode(encodedInputBytes.error, "INPUT_REFUSED"), "SEND", encodedInputBytes.error.message, "input"));
       }
 
       inputBytes = encodedInputBytes.value;
@@ -3450,7 +3469,7 @@ export function createHorsiesApp(
       const encodedInputBytes = encodeSchemaBytes(def._signature.input, input);
 
       if (!encodedInputBytes.ok) {
-        return record(notWritten(spec, "INPUT_REFUSED", "START", encodedInputBytes.error.message, "input"));
+        return record(notWritten(spec, encodeRefusalCode(encodedInputBytes.error, "INPUT_REFUSED"), "START", encodedInputBytes.error.message, "input"));
       }
 
       inputBytes = encodedInputBytes.value;
@@ -3556,7 +3575,7 @@ export function createHorsiesApp(
         const encodedInputBytes = encodeSchemaBytes(def._signature.input, item.input);
 
         if (!encodedInputBytes.ok) {
-          return record(itemNotWritten(spec, index, makeInvalidCall("INPUT_REFUSED", "SEND_BATCH", encodedInputBytes.error.message, "input")));
+          return record(itemNotWritten(spec, index, makeInvalidCall(encodeRefusalCode(encodedInputBytes.error, "INPUT_REFUSED"), "SEND_BATCH", encodedInputBytes.error.message, "input")));
         }
 
         const inputBytes = encodedInputBytes.value;
@@ -3640,7 +3659,7 @@ export function createHorsiesApp(
         const encodedInputBytes = encodeSchemaBytes(def._signature.input, item.input);
 
         if (!encodedInputBytes.ok) {
-          return record(itemNotWritten(spec, index, makeInvalidCall("INPUT_REFUSED", "START_BATCH", encodedInputBytes.error.message, "input")));
+          return record(itemNotWritten(spec, index, makeInvalidCall(encodeRefusalCode(encodedInputBytes.error, "INPUT_REFUSED"), "START_BATCH", encodedInputBytes.error.message, "input")));
         }
 
         const inputBytes = encodedInputBytes.value;
@@ -3733,7 +3752,7 @@ export function createHorsiesApp(
       const encodedPayloadBytes = encodeSchemaBytes(sigInternal._payloadSchema, payload);
 
       if (!encodedPayloadBytes.ok) {
-        return notWritten(spec, "PAYLOAD_REFUSED", "SIGNAL", encodedPayloadBytes.error.message, "payload");
+        return notWritten(spec, encodeRefusalCode(encodedPayloadBytes.error, "PAYLOAD_REFUSED"), "SIGNAL", encodedPayloadBytes.error.message, "payload");
       }
 
       payloadBytes = encodedPayloadBytes.value;
@@ -3817,7 +3836,7 @@ export function createHorsiesApp(
       const encodedInputBytes = encodeSchemaBytes(wfDef._signature.input, input);
 
       if (!encodedInputBytes.ok) {
-        return notWritten(spec, "INPUT_REFUSED", "SIGNAL_OR_START", encodedInputBytes.error.message, "input");
+        return notWritten(spec, encodeRefusalCode(encodedInputBytes.error, "INPUT_REFUSED"), "SIGNAL_OR_START", encodedInputBytes.error.message, "input");
       }
 
       inputBytes = encodedInputBytes.value;
@@ -3830,7 +3849,7 @@ export function createHorsiesApp(
       const encodedPayloadBytes = encodeSchemaBytes(sigInternal._payloadSchema, payload);
 
       if (!encodedPayloadBytes.ok) {
-        return notWritten(spec, "PAYLOAD_REFUSED", "SIGNAL_OR_START", encodedPayloadBytes.error.message, "payload");
+        return notWritten(spec, encodeRefusalCode(encodedPayloadBytes.error, "PAYLOAD_REFUSED"), "SIGNAL_OR_START", encodedPayloadBytes.error.message, "payload");
       }
 
       payloadBytes = encodedPayloadBytes.value;
