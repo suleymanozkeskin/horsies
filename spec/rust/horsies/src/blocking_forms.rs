@@ -1091,7 +1091,7 @@ impl Attempt {
 }
 
 impl WorkflowContext {
-    /// Runs a task as a queued step (its call carries the deadline and the priority) and waits for its end.
+    /// Runs a task as a queued step (its call carries the start bound and the priority) and waits for its end.
     pub fn run_step<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: StepCall<In, T, E>,
