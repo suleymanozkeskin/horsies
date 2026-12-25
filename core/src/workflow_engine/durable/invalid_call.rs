@@ -105,6 +105,12 @@ pub enum InvalidDurableCall {
     /// A wait with no member or more than its maximum.
     #[error("a wait takes 1..={WAIT_MEMBER_MAXIMUM} members, got {given}")]
     WaitMemberCountOutOfRange { given: usize },
+    /// A wait that stops its other members, with more steps than one
+    /// `stop_steps` call takes.
+    #[error(
+        "a wait that stops its other members takes at most {STOP_STEPS_MAXIMUM} steps, got {given}"
+    )]
+    WaitStopsTooManySteps { given: usize },
     /// A wait for all with no step or other-run member.
     #[error("a wait for all needs at least one step or other-run member")]
     WaitAllWithoutMainMember,
@@ -169,7 +175,9 @@ impl InvalidDurableCall {
     pub fn coded_argument(&self) -> CodedArgument {
         let coded = |code, field| CodedArgument { code, field };
         match self {
-            Self::SleepNotAboveZero => coded(InvalidCallCode::DurationOutOfRange, CallField::Until),
+            Self::SleepNotAboveZero | Self::WaitUntilNotAboveZero => {
+                coded(InvalidCallCode::DurationOutOfRange, CallField::Until)
+            }
             Self::StopStepsCountOutOfRange { .. } => {
                 coded(InvalidCallCode::CountOutOfRange, CallField::Pending)
             }
@@ -190,21 +198,17 @@ impl InvalidDurableCall {
                 InvalidCallCode::PublishedValueNotDeclared,
                 CallField::Published,
             ),
-            Self::SignalRefused(refusal) => {
-                let (code, field) = refusal.invalid_call();
-                coded(code, field)
-            }
+            Self::SignalRefused(refusal) => signal_code(refusal),
             Self::SignalMemberNotDeclared { .. } => {
                 coded(InvalidCallCode::SignalNotDeclared, CallField::Name)
             }
             Self::EndRequestRefused(refusal) => end_request_code(refusal),
             Self::CommandRefused(refusal) => command_code(refusal),
             Self::CancelRefused(refusal) => cancel_code(refusal),
-            Self::WaitMemberCountOutOfRange { .. } | Self::WaitAllWithoutMainMember => {
+            Self::WaitMemberCountOutOfRange { .. }
+            | Self::WaitStopsTooManySteps { .. }
+            | Self::WaitAllWithoutMainMember => {
                 coded(InvalidCallCode::CountOutOfRange, CallField::Members)
-            }
-            Self::WaitUntilNotAboveZero => {
-                coded(InvalidCallCode::DurationOutOfRange, CallField::Until)
             }
             Self::EndHooksAboveMaximum { .. } => {
                 coded(InvalidCallCode::CountOutOfRange, CallField::EndHooks)
@@ -286,6 +290,12 @@ fn end_of_value_not_encoded(
             panic!("step {step_seq}: the encode of its value gave a cause of another operation: {error}")
         }
     }
+}
+
+/// The code of a recorded signal that the rules refuse. Pure.
+fn signal_code(refusal: &SignalValidationError) -> CodedArgument {
+    let (code, field) = refusal.invalid_call();
+    CodedArgument { code, field }
 }
 
 /// The code of a recorded end request that the rules refuse. A command id
@@ -430,6 +440,10 @@ mod tests {
             ),
             (
                 InvalidDurableCall::WaitMemberCountOutOfRange { given: 0 },
+                coded(InvalidCallCode::CountOutOfRange, CallField::Members),
+            ),
+            (
+                InvalidDurableCall::WaitStopsTooManySteps { given: 1_001 },
                 coded(InvalidCallCode::CountOutOfRange, CallField::Members),
             ),
             (

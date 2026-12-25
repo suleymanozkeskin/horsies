@@ -1,11 +1,14 @@
-"""What a test reads from a caller connection after a call failed on it."""
+"""What the tests of the caller transactions share: the state of a connection, and the unkeyed calls of both databases."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 import psycopg
 from psycopg.rows import TupleRow
+
+import horsies
 
 
 @dataclass(frozen=True)
@@ -30,3 +33,16 @@ async def connection_state(connection: psycopg.AsyncConnection[TupleRow]) -> Con
     except psycopg.errors.InFailedSqlTransaction as refused:
         return ConnectionCanOnlyRollBack(server_message=str(refused))
     return ConnectionStillUsable()
+
+
+type AnyCallerTransaction = horsies.AsyncCallerTransaction[Any] | horsies.AsyncOutboxTransaction[Any]
+
+
+def unkeyed_calls(tx: AnyCallerTransaction) -> horsies.AsyncCallsNow | horsies.AsyncOutboxCallsAfterCommit:
+    """The object that has the unkeyed `send`, `send_batch` and `rerun`: `tx.now` on the horsies database, which writes
+    them, and `tx.after_commit` on an app database, which holds them."""
+    match tx:
+        case horsies.AsyncCallerTransaction():
+            return tx.now
+        case horsies.AsyncOutboxTransaction():
+            return tx.after_commit

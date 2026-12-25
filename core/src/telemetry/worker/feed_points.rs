@@ -191,7 +191,8 @@ fn head_fact_of(row: &FeedHeadRow) -> HeadFact {
         | FeedEventKind::SignalReceived
         | FeedEventKind::WakeUpEnded
         | FeedEventKind::ChildProcessIncident
-        | FeedEventKind::ScheduleFireRefused => HeadFact::NoTypedCount,
+        | FeedEventKind::ScheduleFireRefused
+        | FeedEventKind::HeldCallRefused => HeadFact::NoTypedCount,
     }
 }
 

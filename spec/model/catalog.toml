@@ -17,7 +17,7 @@
 [retry]
 members = [
   "AFTER_CALL_CHANGE", "NEVER", "AFTER_DEPLOYMENT_CHANGE", "LATER", "AFTER_TARGET_STATE_CHANGE", "ONLY_AS_REPEAT",
-  "SAME_CALL_AGAIN", "RECONCILE_BY_IDS", "AFTER_CALLER_TRANSACTION_RESTART",
+  "SAME_CALL_AGAIN", "SAME_CALL_READS_THE_STATE", "RECONCILE_BY_IDS", "AFTER_CALLER_TRANSACTION_RESTART",
 ]
 
 [retry.meaning]
@@ -26,8 +26,9 @@ NEVER = "The target is gone for good, or the run ended. A second try never helps
 AFTER_DEPLOYMENT_CHANGE = "The same call can work after a deployment change (registration, grant, schema, setting, build)."
 LATER = "Nothing was written. The same call later can work with no other change."
 AFTER_TARGET_STATE_CHANGE = "Nothing was written. The state of the target refuses the call now."
-ONLY_AS_REPEAT = "The write may have happened and the call had no key. For a send, a batch send, a start, a batch start, a signal and a rerun, only app.repeat(maybe) is safe: it keeps the run id. app.repeat takes no other Maybe. A command, a schedule create and a schedule fire set a state, so the same call again is safe, and its answer shows whether the first call was applied (the call row states it in `called_again`). A signal_or_start with no dedup key cannot be repaired: the same call again can deliver the signal twice."
+ONLY_AS_REPEAT = "The write may have happened and the call had no key. Only app.repeat(maybe) is safe: it keeps the ids of the first call."
 SAME_CALL_AGAIN = "The write may have happened and the call had a key (a key, a dedup key, a feed reader name). The same call again is safe."
+SAME_CALL_READS_THE_STATE = "The write may have happened (a command, a schedule create, a schedule fire). The same call again is safe: it finds the state that the first call set, or sets it now, and its answer says which state it found. app.repeat does not take it. The call row states the answers in `called_again`."
 RECONCILE_BY_IDS = "No call can tell whether the first call committed. Reconcile by the run ids."
 AFTER_CALLER_TRANSACTION_RESTART = "The caller transaction can only roll back. Run the whole transaction again."
 
@@ -57,6 +58,7 @@ CheckProblemCode = [
   { add = "CANCEL_GRACE_ON_BLOCKING_SHARED_TASK", source = "a thread seat cannot be cancelled, so a cancel grace on a blocking shared task is a mistake; the core rule owns it, as the core reads the execution mode and the grace of each task; every client gives it (in TypeScript the type of a SHARED_THREAD task refuses a cancel grace first; an untyped definition reaches the rule)" },
   { add = "WORKER_HAS_NO_SEAT_FOR_TASK_MODE", source = "the worker config has no seat for the execution mode of a task of the definitions, and no isolated seat that serves it; reachable from `create` in every client" },
   { add = "WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS", source = "the worker config sets database_step_connections to 0 for a shared group, and a workflow version of the mode of the group lists a database step task; reachable from `create` in every client" },
+  { add = "WORKER_HAS_NO_SCHEDULER", source = "a finding, never a problem: the definitions list a schedule, and the app has a worker and no scheduler; a worker lists every schedule of its set, because its start deletes the ones that it does not list, so another worker can be the one that fires them; `horsies check` lists it in every client" },
   { add = "TIME_ZONE_UNKNOWN", source = "the time zone of a schedule is not an IANA time zone name in its exact form; a new cause has its own code, apart from VALUE_OUT_OF_BOUND" },
   { add = "CRON_EXPRESSION_MALFORMED", source = "a cron expression with a wrong number of fields, an empty term, or a term that is no number, range or step; a number outside its range stays VALUE_OUT_OF_BOUND" },
   { add = "DURATION_NOT_WHOLE_SECONDS", source = "the interval of a schedule is a whole number of seconds (the sibling of DURATION_NOT_WHOLE_MICROSECONDS)" },
@@ -72,10 +74,15 @@ CheckProblemCode = [
   { add = "RECORD_UNION_MEMBERS_OVERLAP", source = "a union of records has two members a decoder cannot tell apart (one input fits both and the decoder takes the first member); check refuses the union" },
   { add = "UNION_MEMBERS_SHARE_JSON_FORM", source = "a union has two members with one JSON form (a timedelta beside an int, bytes beside a text), so a value of one member reads back as another value; the sibling of RECORD_UNION_MEMBERS_OVERLAP for members that are no records; clients = python" },
   { add = "SCHEDULE_LIMIT_KEY_INVALID", source = "a code schedule whose input lacks the target's InputField run limit key field, or holds a value that is not a canonical key text (or is not a strict JSON object); the subject names the schedule and the key field" },
-  { add = "WAIT_TARGETS_NOT_DECLARED", source = "a durable body with an unnameable step or child call, an unreadable body, or a context passed on must declare its possible targets in waits_on; check refuses it otherwise; the version's wait edges are named sites plus waits_on" },
+  { add = "WAIT_TARGETS_NOT_DECLARED", source = "a durable body or a graph builder with an unnameable step, child or node target, an unreadable body, or a context or a builder passed on, or a durable body that observes another run, must declare the possible targets in waits_on; check refuses it otherwise; the version's wait edges are named sites plus waits_on" },
   { add = "ERROR_DATA_MEMBER_RESERVED", source = "the data of a declared error has a member with the name of the fact that holds its code: kind in TypeScript (the error is one flat object, so the member replaces the code and the reader sees another error), code in Python; clients = python, typescript" },
+  { add = "ENDED_NODE_REQUIRED_BY_END_JOIN", source = "a node waits for the end of another node that completes_when needs to complete, so the node never runs after a failure; the sibling of OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN; found on the graphs of the check inputs; all clients" },
+  { add = "WAIT_TARGET_NOT_NAMED", source = "a finding of horsies check, never a refusal at create: a body or a graph builder that declares waits_on has a call whose target the scan cannot name; WAIT_TARGETS_NOT_DECLARED is the refusal with no waits_on" },
+  { add = "STOP_REQUEST_NOT_READ", source = "a finding of horsies check, never a refusal at create: a task with LEAVE_TO_BODY whose body has no call of stop_request; a body can give its attempt to code that the scan does not read, so it is not proven wrong" },
   { remove = "COMMAND_NOT_UTF8", source = "withdrawn before release; TEXT_NOT_UTF8 owns the cause" },
   { add = "ON_STOP_REQUEST_ON_SHARED_TASK", source = "a shared task that names on_stop_request got no effect and no word; the choice is between a killed child process and a child process that is left to the body, so only an isolated task has it" },
+  { add = "SIGNAL_MATCH_KEY_MISSING", source = "a signal wait of a graph gives no match key, and the declaration of its signal requires one; the InvalidCall code of the same cause has the same name" },
+  { add = "SIGNAL_MATCH_KEY_NOT_TAKEN", source = "a signal wait of a graph gives a match key, and the declaration of its signal takes none; the InvalidCall code of the same cause has the same name" },
   { add = "NAME_TEXT_INVALID", source = "the name of a worker or of an app database has a character that its form does not allow; an empty name and a name above its bound stay NAME_INVALID, whose remedy is a length" },
 ]
 TransientCode = [
@@ -105,6 +112,8 @@ InvalidCallCode = [
   { add = "INPUT_NOT_JSON", source = "an input text that is not strict JSON; a JSON text that is no user value (a reserved key, a depth above the bound) stays INPUT_REFUSED" },
   { add = "ID_GENERATION_FAILED", source = "the clock or the entropy source of the client cannot mint a run id; it was refused with COUNT_OUT_OF_RANGE" },
   { add = "TEXT_HAS_NUL", source = "a key, a name, a reason or a queue name with a NUL character (U+0000): PostgreSQL stores no such text (SQLSTATE 22021); the call panicked or raised a defect before" },
+  { add = "SIGNAL_MATCH_KEY_MISSING", source = "the declaration of the signal requires a match key, and the send or the wait gives none; the signal went to the buffer and no wait took it" },
+  { add = "SIGNAL_MATCH_KEY_NOT_TAKEN", source = "the declaration of the signal takes no match key, and the send or the wait gives one; the sibling of SIGNAL_MATCH_KEY_MISSING" },
 ]
 
 [catalog.TransientCode]
@@ -145,7 +154,7 @@ members = [
   "RUN_VALUE_UNREADABLE", "RUN_ERROR_CODE_UNKNOWN", "VALUE_CODEC_REFUSED",
   "END_HOOK_TARGET_MAXIMUM_REACHED", "DATABASE_CONNECTION_SETTINGS_UNREADABLE", "RUN_LIMIT_DEFINITION_CONFLICT",
   "TASK_RUN_LIMIT_CONFLICT", "RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD", "WORKFLOW_FORM_CONFLICT", "VERSION_DEFINITION_CONFLICT",
-  "SCHEDULE_NAME_OWNED_BY_DATA", "WORKER_HOST_NAME_INVALID", "REGISTRY_ID_RANGE_EXHAUSTED",
+  "SCHEDULE_NAME_OWNED_BY_DATA", "SCHEDULE_NAME_OWNED_BY_OTHER_SET", "WORKER_HOST_NAME_INVALID", "REGISTRY_ID_RANGE_EXHAUSTED",
   "WORKER_PLACEMENT_NOT_ON_LINUX", "WORKER_ALLOWED_CPUS_UNREADABLE", "WORKER_TOO_FEW_CORES_FOR_OWN_CORE",
   "WORKER_CPU_TOPOLOGY_UNREADABLE", "WORKER_THREADS_UNLISTED", "WORKER_THREADS_ABOVE_MAXIMUM",
   "WORKER_THREAD_CPUS_REFUSED", "CHILD_START_HOOK_FAILED", "CHILD_BOOT_ATTEMPTS_EXHAUSTED",
@@ -187,7 +196,7 @@ members = [
   "TIME_BEFORE_MINIMUM", "TIME_NOT_WHOLE_MICROSECONDS", "DURATION_NOT_WHOLE_MICROSECONDS",
   "SIGNAL_NAME_RESERVED", "WINDOW_ENDS_BEFORE_START", "BATCH_EMPTY", "QUEUE_NAME_INVALID", "CALL_STORAGE_MISMATCH",
   "INPUT_NOT_JSON", "ID_GENERATION_FAILED",
-  "TEXT_HAS_NUL",
+  "TEXT_HAS_NUL", "SIGNAL_MATCH_KEY_MISSING", "SIGNAL_MATCH_KEY_NOT_TAKEN",
 ]
 
 [catalog.BuiltInCode]
@@ -265,6 +274,7 @@ members = [
   "GRAPH_BUILDER_READS_CLOCK", "GRAPH_BUILDER_RAISED_ON_CHECK_INPUT", "SINK_NODE_NOT_IN_END_JOIN",
   "OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN", "RUN_LIMIT_KEY_OF_ANOTHER_INPUT", "RUN_LIMIT_WAIT_CYCLE",
   "LIMITED_WORKFLOW_WITHOUT_DEADLINE", "SIGNAL_NAME_RESERVED", "GRAPH_SIGNAL_WAIT_OF_END_REQUEST",
+  "SIGNAL_MATCH_KEY_MISSING", "SIGNAL_MATCH_KEY_NOT_TAKEN",
   "ERROR_CODE_TEXT_INVALID", "ERROR_CODE_REPEATED", "ERROR_CODE_RESERVED",
   "TYPE_CANNOT_CROSS_WIRE", "RETRY_CODE_NOT_DECLARED_BY_TASK", "RETRY_CODE_NAMED_TWICE", "RETRY_ON_UNHANDLED_MAYBE_OUTCOME",
   "VALUE_OUT_OF_BOUND", "DURATION_NOT_WHOLE_MICROSECONDS", "NAME_INVALID",
@@ -297,20 +307,21 @@ members = [
   "CONNECTIONS_ABOVE_SERVER_LIMIT", "WORKERS_DISAGREE_ON_TASK_MODE",
   "WORKERS_DISAGREE_ON_TASK_QUEUE_OR_OPTIONS", "WAITING_WORK_ON_UNSERVED_ROUTE", "WORKERS_DISAGREE_ON_CLUSTER_SETTINGS",
   "RUN_LIMIT_DEFINITION_CONFLICT", "RUN_LIMIT_LIVE_MAX_OPEN_DIFFERS_FROM_INITIAL", "TASK_RUN_LIMIT_CONFLICT",
-  "SCHEDULE_NAME_OWNED_BY_DATA", "CHILD_PROCESS_EXIT_NOT_SEEN", "SYNCHRONOUS_REPLICATION_OFF",
+  "SCHEDULE_NAME_OWNED_BY_DATA", "SCHEDULE_NAME_OWNED_BY_OTHER_SET", "CHILD_PROCESS_EXIT_NOT_SEEN", "SYNCHRONOUS_REPLICATION_OFF",
   "IDLE_TRANSACTION_TIMEOUT_OFF", "SHARED_LOCK_TABLE_SMALL_FOR_BATCHES", "VALUE_CODEC_CANNOT_DECODE",
-  "TASK_RUNS_WITHOUT_LIVE_WORKER", "AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND", "SCHEDULE_STORED_INPUT_DOES_NOT_FIT",
+  "TASK_RUNS_WITHOUT_LIVE_WORKER", "SCHEDULE_STORED_INPUT_DOES_NOT_FIT",
   "GRAPH_BUILDER_REMOVED_WITH_UNBUILT_RUNS", "APP_DATABASE_IS_HORSIES_DATABASE", "APP_DATABASE_UNREADABLE",
   "SERVER_CONNECTION_LIMIT_UNREADABLE", "BODY_SOURCE_NOT_AVAILABLE", "BODY_SCAN_BOUND_REACHED",
   "GRAPH_CHECK_INPUT_DOES_NOT_ENCODE", "OUTCOME_DISCARDED_WITHOUT_IGNORE", "DECLARED_ERROR_IS_FINAL",
   "CANCEL_GRACE_ON_BLOCKING_SHARED_TASK", "WORKER_HAS_NO_SEAT_FOR_TASK_MODE",
-  "WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS", "TIME_ZONE_UNKNOWN",
+  "WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS", "WORKER_HAS_NO_SCHEDULER", "TIME_ZONE_UNKNOWN",
   "CRON_EXPRESSION_MALFORMED", "DURATION_NOT_WHOLE_SECONDS", "GRAPH_JOIN_WITHOUT_MEMBERS",
   "GRAPH_JOIN_MEMBER_REPEATED", "OUTPUT_NODE_HAS_NO_VALUE", "NODE_VALUE_OF_NODE_WITHOUT_VALUE",
   "RETRY_WAIT_COUNT_MISMATCH", "DURATION_NOT_WHOLE_DAYS", "SCHEDULE_OPTION_NOT_FOR_TARGET", "TEXT_NOT_UTF8", "APP_DATABASE_NAME_REPEATED", "RECORD_UNION_MEMBERS_OVERLAP", "UNION_MEMBERS_SHARE_JSON_FORM", "SCHEDULE_LIMIT_KEY_INVALID", "WAIT_TARGETS_NOT_DECLARED",
   "NAME_TEXT_INVALID",
   "ON_STOP_REQUEST_ON_SHARED_TASK",
   "ERROR_DATA_MEMBER_RESERVED",
+  "ENDED_NODE_REQUIRED_BY_END_JOIN", "WAIT_TARGET_NOT_NAMED", "STOP_REQUEST_NOT_READ",
 ]
 
 [catalog.ReasonCode]
@@ -375,6 +386,8 @@ DURABLE_BODY_CONCURRENCY_PRIMITIVE = ["python", "typescript"]  # a Rust body, bu
 RECORD_FUNCTION_CALLS_HORSIES = ["python", "typescript"]  # a Rust body, builder or record function with this mistake does not compile
 RECORD_FUNCTION_DOES_IO = ["python", "typescript"]  # a Rust body, builder or record function with this mistake does not compile
 ON_STOP_REQUEST_ON_SHARED_TASK = ["python", "rust"]  # the TypeScript client keeps the option of an isolated task only, and its types refuse it on another task
+SIGNAL_MATCH_KEY_MISSING = ["python", "typescript"]  # the type of a Rust signal refuses the wait
+SIGNAL_MATCH_KEY_NOT_TAKEN = ["python", "typescript"]  # the type of a Rust signal refuses the wait
 ERROR_CODE_REPEATED = ["python", "typescript"]  # a Rust error enum with one code on two variants does not compile
 # The guards of the core: the declarations of the three clients cannot make the problem, so no client lists the code.
 WORKFLOW_NAME_REPEATED = []
@@ -583,7 +596,7 @@ catalog = "DeployCode"
 source = "core/src/refusal/convert/worker_start.rs: the registration of the definitions"
 codes = [
   "RUN_LIMIT_DEFINITION_CONFLICT", "TASK_RUN_LIMIT_CONFLICT", "RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD", "WORKFLOW_FORM_CONFLICT", "VERSION_DEFINITION_CONFLICT",
-  "SCHEDULE_NAME_OWNED_BY_DATA", "REGISTRY_ID_RANGE_EXHAUSTED", "END_HOOK_TARGET_MAXIMUM_REACHED",
+  "SCHEDULE_NAME_OWNED_BY_DATA", "SCHEDULE_NAME_OWNED_BY_OTHER_SET", "REGISTRY_ID_RANGE_EXHAUSTED", "END_HOOK_TARGET_MAXIMUM_REACHED",
 ]
 
 [family.d_worker_start]
@@ -607,6 +620,11 @@ codes = ["INPUT_REFUSED", "INPUT_NOT_JSON", "VALUE_TOO_LARGE"]
 catalog = "InvalidCallCode"
 source = "core/src/operations/sends/signals/convert.rs, core/src/workflow_engine/signals.rs, core/src/operations/wire/families/sends/values.rs: a signal payload and a signal name"
 codes = ["PAYLOAD_REFUSED", "VALUE_TOO_LARGE", "SIGNAL_NOT_DECLARED", "SIGNAL_NAME_RESERVED"]
+
+[family.i_match_key]
+catalog = "InvalidCallCode"
+source = "core/src/workflow_engine/signals.rs (MatchKeyRule::take): a match key against the declaration of its signal"
+codes = ["SIGNAL_MATCH_KEY_MISSING", "SIGNAL_MATCH_KEY_NOT_TAKEN"]
 
 [family.i_value]
 catalog = "InvalidCallCode"
@@ -940,12 +958,12 @@ add_InvalidCall = ["i_batch"]
 [profile.signal]
 TransientError = ["t_database", "t_id_range"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_store_value", "d_key_compare"]
-InvalidCall = ["i_payload", "i_text", "i_name", "i_text_utf8", "i_text_nul"]
+InvalidCall = ["i_payload", "i_match_key", "i_text", "i_name", "i_text_utf8", "i_text_nul"]
 
 [profile.signal_or_start]
 TransientError = ["t_database", "t_id_range", "t_key_moved"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_workflow_target", "d_store_value", "d_new_runs", "d_key_compare"]
-InvalidCall = ["i_input", "i_payload", "i_text", "i_duration", "i_count", "i_due", "i_text_utf8", "i_id_generation", "i_time", "i_text_nul"]
+InvalidCall = ["i_input", "i_payload", "i_match_key", "i_text", "i_duration", "i_count", "i_due", "i_text_utf8", "i_id_generation", "i_time", "i_text_nul"]
 
 [profile.rerun_task]
 TransientError = ["t_database", "t_id_range"]
@@ -1156,12 +1174,12 @@ add_InvalidCall = ["i_batch", "i_text", "i_text_utf8", "i_text_nul"]
 
 [profile.tx_signal]
 DeployError = ["d_store_value", "d_caller_connection", "d_holding_class"]
-InvalidCall = ["i_payload", "i_text", "i_name", "i_caller_transaction", "i_text_utf8", "i_text_nul"]
+InvalidCall = ["i_payload", "i_match_key", "i_text", "i_name", "i_caller_transaction", "i_text_utf8", "i_text_nul"]
 CallerTransactionFailed = ["t_database", "d_database", "d_database_write", "x_already_aborted", "d_connect", "t_id_range"]
 
 [profile.tx_signal_or_start]
 DeployError = ["d_workflow_target", "d_store_value", "d_new_runs", "d_caller_connection"]
-InvalidCall = ["i_input", "i_payload", "i_text", "i_duration", "i_count", "i_due", "i_caller_transaction", "i_text_utf8", "i_id_generation", "i_time", "i_text_nul"]
+InvalidCall = ["i_input", "i_payload", "i_match_key", "i_text", "i_duration", "i_count", "i_due", "i_caller_transaction", "i_text_utf8", "i_id_generation", "i_time", "i_text_nul"]
 CallerTransactionFailed = ["t_database", "d_database", "d_database_write", "x_already_aborted", "d_connect", "t_id_range"]
 
 [profile.tx_rerun]
@@ -1177,7 +1195,7 @@ add_InvalidCall = ["i_duration"]
 # A call on a separate app database writes one outbox row with the caller connection; horsies applies it later.
 [profile.outbox_call]
 DeployError = ["d_store_value_for_outbox", "d_new_runs", "d_batch"]
-InvalidCall = ["i_input", "i_payload", "i_time", "i_duration", "i_count", "i_due", "i_text", "i_name", "i_batch", "i_app_database", "i_caller_transaction", "i_text_utf8", "i_id_generation", "i_queue_name", "i_text_nul"]
+InvalidCall = ["i_input", "i_payload", "i_match_key", "i_time", "i_duration", "i_count", "i_due", "i_text", "i_name", "i_batch", "i_app_database", "i_caller_transaction", "i_text_utf8", "i_id_generation", "i_queue_name", "i_text_nul"]
 CallerTransactionFailed = ["t_database", "t_app_database", "d_database", "d_database_write", "d_app_database", "x_already_aborted"]
 
 [profile.apply_refused]
@@ -1322,10 +1340,10 @@ InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_text_nu
 InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_text", "i_text_utf8", "i_text_nul"]
 
 [profile.recorded_signal]
-InvalidCall = ["i_payload", "i_text", "i_name", "i_text_utf8", "i_text_nul"]
+InvalidCall = ["i_payload", "i_match_key", "i_text", "i_name", "i_text_utf8", "i_text_nul"]
 
 [profile.recorded_signal_or_start]
-InvalidCall = ["i_input", "i_payload", "i_text", "i_duration", "i_count", "i_due", "i_text_utf8", "i_time", "i_text_nul"]
+InvalidCall = ["i_input", "i_payload", "i_match_key", "i_text", "i_duration", "i_count", "i_due", "i_text_utf8", "i_time", "i_text_nul"]
 
 [profile.recorded_read]
 InvalidCall = ["i_name", "i_text_utf8", "i_text_nul"]
@@ -1394,6 +1412,8 @@ RUN_LIMIT_WAIT_CYCLE = "Break the cycle: a run that holds a place of one limit m
 LIMITED_WORKFLOW_WITHOUT_DEADLINE = "Give the workflow a run deadline, so that a run that holds a place cannot hold it for ever."
 SIGNAL_NAME_RESERVED = "Rename the signal: the name is reserved for the built-in end request."
 GRAPH_SIGNAL_WAIT_OF_END_REQUEST = "Wait for a declared signal in the graph; accept end requests in a durable function instead."
+SIGNAL_MATCH_KEY_MISSING = "Give the signal wait a match key: the declaration of the signal requires one."
+SIGNAL_MATCH_KEY_NOT_TAKEN = "Remove the match key of the signal wait, or declare that the signal requires a match key."
 ERROR_CODE_TEXT_INVALID = "Change the error code to the allowed form; the detail states the rule it breaks."
 ERROR_CODE_REPEATED = "Give each declared error of one definition its own code."
 ERROR_CODE_RESERVED = "Rename the error code: the name is a built-in or reserved code."
@@ -1494,13 +1514,13 @@ RUN_LIMIT_DEFINITION_CONFLICT = "Give the changed run limit a new name, or decla
 RUN_LIMIT_LIVE_MAX_OPEN_DIFFERS_FROM_INITIAL = "An operator changed `max_open` at run time: set the definition to the live value, or set the live value back."
 TASK_RUN_LIMIT_CONFLICT = "Give the task the run limit that its stored definition names, or bind it to a new limit name."
 SCHEDULE_NAME_OWNED_BY_DATA = "Rename the code schedule: an operator made a data schedule with this name."
+SCHEDULE_NAME_OWNED_BY_OTHER_SET = "Rename the schedule, or deploy its old schedule set without it first: another schedule set owns this name."
 CHILD_PROCESS_EXIT_NOT_SEEN = "Check the worker host: a child process was killed and its exit was not seen; restart the worker when it repeats."
 SYNCHRONOUS_REPLICATION_OFF = "Set `synchronous_standby_names` and `synchronous_commit` on the server when commits must survive a failover."
 IDLE_TRANSACTION_TIMEOUT_OFF = "Set `idle_in_transaction_session_timeout` on the server, below the wake-up time limit."
 SHARED_LOCK_TABLE_SMALL_FOR_BATCHES = "Raise `max_locks_per_transaction` of the server, or lower `batches_at_once` of the cluster settings."
 VALUE_CODEC_CANNOT_DECODE = "Make the value codec of this build read the stored values: keep the old format readable."
 TASK_RUNS_WITHOUT_LIVE_WORKER = "Start a worker that registers the task."
-AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND = "Set `autovacuum_naptime` of the server to 1 s."
 SCHEDULE_STORED_INPUT_DOES_NOT_FIT = "Change the stored input of the schedule (`schedules.change`) to the target's input type, or keep the old input type."
 GRAPH_BUILDER_REMOVED_WITH_UNBUILT_RUNS = "Keep the graph builder in this build until its unbuilt runs are built, or cancel those runs."
 APP_DATABASE_IS_HORSIES_DATABASE = "Point the app database at another database than the horsies database, or remove it from the configuration."
@@ -1511,6 +1531,7 @@ DECLARED_ERROR_IS_FINAL = "Remove `@final` from the declared error class."
 CANCEL_GRACE_ON_BLOCKING_SHARED_TASK = "Remove the cancel grace: a thread seat cannot be cancelled."
 WORKER_HAS_NO_SEAT_FOR_TASK_MODE = "Add a child process group of the task's mode, or an isolated group, to the worker profile."
 WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS = "Remove `database_step_connections=0` from the group, or give the group 1 connection or more."
+WORKER_HAS_NO_SCHEDULER = "Pass `scheduler=Scheduler()` to the app if this worker must fire these schedules. If another worker fires them, nothing is wrong."
 TIME_ZONE_UNKNOWN = "Use an IANA time zone name in its exact form, such as `Europe/Istanbul`."
 CRON_EXPRESSION_MALFORMED = "Correct the cron expression; the detail names the term that is wrong."
 DURATION_NOT_WHOLE_SECONDS = "Give the duration as a whole number of seconds."
@@ -1526,7 +1547,10 @@ APP_DATABASE_NAME_REPEATED = "List each app database name once."
 RECORD_UNION_MEMBERS_OVERLAP = "Give the members of the union a required literal field with a different value in each member, or make their required fields differ."
 UNION_MEMBERS_SHARE_JSON_FORM = "Keep one of the two members, or wrap each member in a record of its own with a required literal field."
 SCHEDULE_LIMIT_KEY_INVALID = "Give the schedule input the key field of the target's run limit, with a canonical key text."
-WAIT_TARGETS_NOT_DECLARED = "Name each step or child target directly at its call site, or list every possible target in `waits_on`."
+WAIT_TARGETS_NOT_DECLARED = "Name each step, child or node target directly at its call site, or list every possible target in `waits_on`. List there also the definition of every run that the body observes."
 NAME_TEXT_INVALID = "Change the name to the allowed form; the detail states the rule that it breaks."
 ON_STOP_REQUEST_ON_SHARED_TASK = "Remove `on_stop_request`, or run the task isolated."
 ERROR_DATA_MEMBER_RESERVED = "Rename the member that the detail names: its name belongs to the code of the error."
+ENDED_NODE_REQUIRED_BY_END_JOIN = "Wait for the node itself instead of its `ended()`, or use its `ended()` in `completes_when` too, with an output node that does not need it."
+WAIT_TARGET_NOT_NAMED = "Name the target directly at its call, or make sure that `waits_on` lists every target that this call can have."
+STOP_REQUEST_NOT_READ = "Call `stop_request` of the attempt in the loop of the body and end when it gives a request, or use `KILL_AFTER_GRACE`."

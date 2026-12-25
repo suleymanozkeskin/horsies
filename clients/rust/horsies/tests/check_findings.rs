@@ -52,7 +52,8 @@ impl Task for WorkTask {
     }
 }
 
-/// A graph whose builder facts say that the scan stopped at its depth bound.
+/// A graph whose builder facts say that the scan stopped at its depth bound. It declares its possible target in
+/// `waits_on`, as a builder that the check cannot read must.
 struct CutShortGraph;
 impl Graph for CutShortGraph {
     const NAME: &'static str = "cut_short_graph";
@@ -65,6 +66,7 @@ impl Graph for CutShortGraph {
         GraphSpec::new(Execution::Shared, RunDeadline::NoDeadline, ())
             .queue(Q_DEFAULT)
             .retention(Retention::days(7))
+            .waits_on(WorkTask::definition())
     }
     fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<()> {
         let n = g.task("work", WorkTask::call(()));
@@ -137,7 +139,7 @@ fn a_refusal_lists_the_findings_beside_its_problems() {
         &Definitions::new()
             .task::<WorkTask>()
             .durable_function::<CutShortDurable>()
-            .schedule(refused_schedule),
+            .schedules(ScheduleSet::new("test").schedule(refused_schedule)),
     )
     .expect_err("a schedule that makes no pattern is refused");
     let listed: Vec<(CheckProblemCode, CheckSeverity)> = invalid
@@ -165,4 +167,253 @@ fn a_body_that_the_scan_could_not_read_to_its_end_does_not_stop_create() {
         .durable_function::<CutShortDurable>();
     let created = Client::create(definitions, Config::new(Database::new(UNUSED_DB)));
     assert!(created.is_ok(), "{:?}", created.err());
+}
+
+/// An isolated task whose body is `$body` with the attempt `$attempt`. `$body` is a `tt`: the attribute reads its tokens.
+macro_rules! isolated_task {
+    ($struct:ident, $name:literal, $on_stop_request:expr, |$attempt:ident| $body:tt) => {
+        struct $struct;
+        #[horsies::task]
+        impl Task for $struct {
+            const NAME: &'static str = $name;
+            type Input = ();
+            type Output = ();
+            type Error = NoError;
+            fn spec() -> TaskSpec<Self> {
+                TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+                    .on_stop_request($on_stop_request)
+            }
+            async fn run($attempt: Attempt, _input: ()) -> Result<(), AttemptStop<NoError>> {
+                $body
+                Ok(())
+            }
+        }
+    };
+}
+
+fn number_of(attempt: &Attempt) -> u32 {
+    u32::from(attempt.number() > 1)
+}
+
+isolated_task!(
+    NeverAsks,
+    "never_asks",
+    OnStopRequest::LeaveToBody,
+    |attempt| {
+        let _number = attempt.number();
+    }
+);
+isolated_task!(
+    GivesItAway,
+    "gives_it_away",
+    OnStopRequest::LeaveToBody,
+    |attempt| {
+        let _number = number_of(&attempt);
+    }
+);
+isolated_task!(Asks, "asks", OnStopRequest::LeaveToBody, |attempt| {
+    let _is_asked = matches!(attempt.stop_request(), StopRequestAnswer::StopRequested(_));
+});
+isolated_task!(
+    IsKilled,
+    "is_killed",
+    OnStopRequest::KillAfterGrace,
+    |attempt| {
+        let _number = attempt.number();
+    }
+);
+
+#[test]
+fn a_body_that_never_asks_for_a_stop_request_that_is_left_to_it_is_a_finding() {
+    let passed = horsies::check(
+        &Definitions::new()
+            .task::<NeverAsks>()
+            .task::<GivesItAway>()
+            .task::<Asks>()
+            .task::<IsKilled>(),
+    )
+    .expect("a finding does not fail the check");
+    let finding = (CheckProblemCode::StopRequestNotRead, CheckSeverity::Finding);
+    assert_eq!(
+        finding_of(&passed),
+        ["task gives_it_away", "task never_asks"].map(|task| (finding.0, finding.1, task))
+    );
+    assert!(
+        passed.findings[0]
+            .detail
+            .contains("gives its attempt to code that the check does not read"),
+        "{:?}",
+        passed.findings[0]
+    );
+    assert!(
+        passed.findings[1].detail.contains("never calls"),
+        "{:?}",
+        passed.findings[1]
+    );
+}
+
+struct OtherTask;
+#[horsies::task]
+impl Task for OtherTask {
+    const NAME: &'static str = "other_task";
+    type Input = ();
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30)).queue(Q_DEFAULT)
+    }
+    async fn run(_attempt: Attempt, _input: ()) -> Result<(), AttemptStop<NoError>> {
+        Ok(())
+    }
+}
+
+fn picked() -> TaskCall<(), (), NoError> {
+    WorkTask::call(())
+}
+
+/// A graph with the check input `1` and the builder `$build`. `$build` is a `tt`: the attribute reads its tokens.
+macro_rules! graph_of {
+    ($struct:ident, $name:literal, |$g:ident, $input:ident| $build:tt) => {
+        struct $struct;
+        #[horsies::workflow]
+        impl Graph for $struct {
+            const NAME: &'static str = $name;
+            const VERSION: u16 = 1;
+            type Input = i64;
+            type Output = ();
+            fn spec() -> GraphSpec<Self> {
+                GraphSpec::new(Execution::Shared, RunDeadline::NoDeadline, 1).queue(Q_DEFAULT)
+            }
+            fn build($g: &mut GraphBuilder, $input: i64) -> GraphEnd<()> $build
+        }
+    };
+}
+
+graph_of!(TwoBranches, "two_branches", |g, input| {
+    if input > 100 {
+        let other = g.task("other", OtherTask::call(()));
+        return g.end(&other, AllOf::new().completed(&other));
+    }
+    let work = g.task("work", WorkTask::call(()));
+    g.end(&work, AllOf::new().completed(&work))
+});
+graph_of!(PicksItsTask, "picks_its_task", |g, _input| {
+    let work = g.task("work", picked());
+    g.end(&work, AllOf::new().completed(&work))
+});
+
+struct PicksADeclaredTask;
+#[horsies::workflow]
+impl Graph for PicksADeclaredTask {
+    const NAME: &'static str = "picks_a_declared_task";
+    const VERSION: u16 = 1;
+    type Input = i64;
+    type Output = ();
+    fn spec() -> GraphSpec<Self> {
+        GraphSpec::new(Execution::Shared, RunDeadline::NoDeadline, 1)
+            .queue(Q_DEFAULT)
+            .waits_on(WorkTask::definition())
+    }
+    fn build(g: &mut GraphBuilder, _input: i64) -> GraphEnd<()> {
+        let before = g.task("before", WorkTask::call(()));
+        let work = g.task_after("work", picked(), AllOf::new().completed(&before));
+        let after = g.task_after("after", picked(), AllOf::new().completed(&work));
+        g.end(&after, AllOf::new().completed(&after))
+    }
+}
+
+graph_of!(NeverCleansUp, "never_cleans_up", |g, _input| {
+    let work = g.task("work", WorkTask::call(()));
+    let report = g.task_after("report", WorkTask::call(()), AllOf::new().completed(&work));
+    let cleanup = g.task_after("cleanup", WorkTask::call(()), AllOf::new().ended(&work));
+    g.end(&report, AllOf::new().completed(&report).completed(&cleanup))
+});
+graph_of!(CleansUp, "cleans_up", |g, _input| {
+    let work = g.task("work", WorkTask::call(()));
+    let report = g.task_after("report", WorkTask::call(()), AllOf::new().completed(&work));
+    let cleanup = g.task_after("cleanup", WorkTask::call(()), AllOf::new().ended(&work));
+    g.end(&cleanup, AllOf::new().completed(&cleanup).ended(&report))
+});
+
+/// The codes of the problems of a refused check; none when the check passes.
+fn refused_with(definitions: &Definitions) -> Vec<CheckProblemCode> {
+    match horsies::check(definitions) {
+        Ok(_passed) => Vec::new(),
+        Err(invalid) => invalid
+            .problems
+            .iter()
+            .map(|problem| problem.code)
+            .collect(),
+    }
+}
+
+#[test]
+fn a_target_on_a_branch_that_no_check_input_takes_is_a_target_of_the_graph() {
+    let listed = Definitions::new()
+        .task::<WorkTask>()
+        .task::<OtherTask>()
+        .graph::<TwoBranches>();
+    let passed = horsies::check(&listed).expect("each target is listed");
+    assert!(passed.findings.is_empty(), "{:?}", passed.findings);
+    // The branch is in no checked graph, so only the scan of the builder can know that its task is not listed.
+    let without_the_other_task = Definitions::new().task::<WorkTask>().graph::<TwoBranches>();
+    assert_eq!(
+        refused_with(&without_the_other_task),
+        [CheckProblemCode::DefinitionReferencedNotListed]
+    );
+}
+
+#[test]
+fn a_node_whose_target_the_scan_cannot_name_is_refused_with_no_waits_on() {
+    let definitions = Definitions::new()
+        .task::<WorkTask>()
+        .graph::<PicksItsTask>();
+    assert_eq!(
+        refused_with(&definitions),
+        [CheckProblemCode::WaitTargetsNotDeclared]
+    );
+}
+
+#[test]
+fn each_node_whose_target_the_scan_cannot_name_is_a_finding_beside_a_waits_on() {
+    let passed = horsies::check(
+        &Definitions::new()
+            .task::<WorkTask>()
+            .graph::<PicksADeclaredTask>(),
+    )
+    .expect("a finding does not fail the check");
+    let finding = (
+        CheckProblemCode::WaitTargetNotNamed,
+        CheckSeverity::Finding,
+        "workflow picks_a_declared_task version 1",
+    );
+    assert_eq!(finding_of(&passed), [finding, finding]);
+    let lines: Vec<u32> = passed
+        .findings
+        .iter()
+        .map(|finding| match &finding.location {
+            ProblemLocation::AtSource(source) => source.line,
+            ProblemLocation::NoSource(cause) => panic!("the call has a place: {cause:?}"),
+        })
+        .collect();
+    assert_eq!(lines[1], lines[0] + 1, "{lines:?}");
+    assert!(
+        passed.findings[0].detail.contains("calls `task_after`"),
+        "{:?}",
+        passed.findings[0]
+    );
+}
+
+#[test]
+fn a_cleanup_node_behind_a_node_that_the_end_needs_is_refused_and_one_behind_a_node_that_may_fail_is_not()
+ {
+    let never = Definitions::new()
+        .task::<WorkTask>()
+        .graph::<NeverCleansUp>();
+    assert_eq!(
+        refused_with(&never),
+        [CheckProblemCode::EndedNodeRequiredByEndJoin]
+    );
+    let cleans_up = Definitions::new().task::<WorkTask>().graph::<CleansUp>();
+    assert_eq!(refused_with(&cleans_up), []);
 }

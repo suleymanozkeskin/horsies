@@ -248,7 +248,7 @@ def _check_schedule_host(sched: Schedule, problems: list[HostProblem]) -> None:
 def read_definition_problems(definitions: Definitions) -> list[HostProblem]:
     """The host problems that a read of the definitions finds (wire types, run limit keys, end hook inputs, schedule
     inputs). Does not run a builder and does not scan a body."""
-    from horsies._definitions import DatabaseStepTask, DurableFunction, Graph, Task
+    from horsies._definitions import DatabaseStepTask, DurableFunction, Graph, Task, code_schedules_of
 
     problems: list[HostProblem] = []
     for task in definitions._tasks:
@@ -265,6 +265,6 @@ def read_definition_problems(definitions: Definitions) -> list[HostProblem]:
         elif isinstance(workflow, Graph):
             # SAFETY: the isinstance above narrows to `Graph` with unknown type arguments; `Any` names them, and this code reads no type argument.
             _check_graph_host_types(cast('Graph[Any, Any]', workflow), problems)
-    for schedule in definitions._schedules:
+    for schedule in code_schedules_of(definitions):
         _check_schedule_host(schedule, problems)
     return problems

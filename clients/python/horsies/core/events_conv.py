@@ -15,10 +15,12 @@ from horsies.core.wire_fields import required_field
 from horsies._catalog.catalog import WorkflowStateChangeCause
 from horsies._reasons import (
     BuiltInCode,
+    CallName,
     CancelCause,
     DeadlineCause,
     DeployCode,
     HorsiesDefect,
+    InvalidCallCode,
     QuarantineReason,
     ReasonCode,
     WorkflowFailureCause,
@@ -37,6 +39,17 @@ from horsies._runs import (
     EndRequestReasonErased,
     FeedEvent,
     FireRefused,
+    HeldCallDefinition,
+    HeldCallDefinitionNotNamed,
+    HeldCallDefinitionNotRegistered,
+    HeldCallNotReadable,
+    HeldCallRefusalCode,
+    HeldCallRefusedEvent,
+    HeldCallRun,
+    HeldCallRunsOfBatch,
+    HeldCallTask,
+    HeldCallWorkflow,
+    HeldCallWorkflowOfAnyVersion,
     Origin,
     QuarantineId,
     RerunOf,
@@ -222,8 +235,62 @@ def _convert_feed_event(notice: ev.FeedEventNotice) -> FeedEvent:
                     skipped_before=notice.skipped_before,
                 ),
             )
+        case ev.FeedEventNoticeHeldCallRefused():
+            return HeldCallRefusedEvent(
+                call_id=notice.call,
+                verb=CallName(notice.verb),
+                run=_held_call_run(notice.run),
+                definition=_held_call_definition(notice.definition),
+                item=notice.item.value if isinstance(notice.item, ev.OptionalItemPresent) else None,
+                code=_held_call_refusal_code(notice.refusal),
+                refused_at=notice.refused_at,
+            )
         case _:
             assert_never(notice)
+
+
+def _held_call_run(run: ev.HeldCallRunNotice) -> HeldCallRun:
+    match run:
+        case ev.HeldCallRunNoticeRun(run=ref):
+            return _convert_run_ref_notice(ref)
+        case ev.HeldCallRunNoticeRunsOfBatch():
+            return HeldCallRunsOfBatch()
+        case ev.HeldCallRunNoticeNotReadable():
+            return HeldCallNotReadable()
+        case _:
+            assert_never(run)
+
+
+def _held_call_definition(definition: ev.HeldCallDefinitionNotice) -> HeldCallDefinition:
+    match definition:
+        case ev.HeldCallDefinitionNoticeTask(name=name):
+            return HeldCallTask(name=name)
+        case ev.HeldCallDefinitionNoticeWorkflow(name=name, version=version):
+            return HeldCallWorkflow(name=name, version=version)
+        case ev.HeldCallDefinitionNoticeWorkflowOfAnyVersion(name=name):
+            return HeldCallWorkflowOfAnyVersion(name=name)
+        case ev.HeldCallDefinitionNoticeNotRegistered(name=name):
+            return HeldCallDefinitionNotRegistered(name=name)
+        case ev.HeldCallDefinitionNoticeNotNamed():
+            return HeldCallDefinitionNotNamed()
+        case ev.HeldCallDefinitionNoticeNotReadable():
+            return HeldCallNotReadable()
+        case _:
+            assert_never(definition)
+
+
+def _held_call_refusal_code(
+    refusal: ev.HeldCallRefusalNotice,
+) -> HeldCallRefusalCode | DeployCode | InvalidCallCode:
+    match refusal:
+        case ev.HeldCallRefusalNoticeReason(code=reason):
+            return reason
+        case ev.HeldCallRefusalNoticeDeploy(code=deploy):
+            return DeployCode(deploy.value)
+        case ev.HeldCallRefusalNoticeInvalidCall(code=invalid):
+            return InvalidCallCode(invalid.value)
+        case _:
+            assert_never(refusal)
 
 
 def _convert_suspect_group(group: ev.SuspectGroupNotice) -> SuspectGroup:

@@ -1453,18 +1453,10 @@ export interface CtxSignalReqTarget {
   readonly retention: CtxSignalReqTargetRetention;
 }
 
-export interface CtxSignalReqMatchKeyNoKey {
-  readonly kind: "no_key";
+export interface CtxSignalReqMatchKey {
+  readonly declared: "NOT_TAKEN" | "REQUIRED";
+  readonly key?: string | null | undefined;
 }
-
-export interface CtxSignalReqMatchKeyKey {
-  readonly kind: "key";
-  readonly key: string;
-}
-
-export type CtxSignalReqMatchKey =
-  | CtxSignalReqMatchKeyNoKey
-  | CtxSignalReqMatchKeyKey;
 
 export interface CtxSignalReqDedupByRequestId {
   readonly kind: "by_request_id";
@@ -1725,18 +1717,10 @@ export interface CtxSignalOrStartReqStart {
   readonly startedAt?: number | null | undefined;
 }
 
-export interface CtxSignalOrStartReqMatchKeyNoKey {
-  readonly kind: "no_key";
+export interface CtxSignalOrStartReqMatchKey {
+  readonly declared: "NOT_TAKEN" | "REQUIRED";
+  readonly key?: string | null | undefined;
 }
-
-export interface CtxSignalOrStartReqMatchKeyKey {
-  readonly kind: "key";
-  readonly key: string;
-}
-
-export type CtxSignalOrStartReqMatchKey =
-  | CtxSignalOrStartReqMatchKeyNoKey
-  | CtxSignalOrStartReqMatchKeyKey;
 
 export interface CtxSignalOrStartReqDedupByRequestId {
   readonly kind: "by_request_id";
@@ -3292,18 +3276,10 @@ export interface CtxWaitFirstReqMembersItemStep {
   readonly handle: CtxWaitFirstReqMembersItemStepHandle;
 }
 
-export interface CtxWaitFirstReqMembersItemSignalArrivalDeclaredMatchKeyNoKey {
-  readonly kind: "no_key";
+export interface CtxWaitFirstReqMembersItemSignalArrivalDeclaredMatchKey {
+  readonly declared: "NOT_TAKEN" | "REQUIRED";
+  readonly key?: string | null | undefined;
 }
-
-export interface CtxWaitFirstReqMembersItemSignalArrivalDeclaredMatchKeyKey {
-  readonly kind: "key";
-  readonly key: string;
-}
-
-export type CtxWaitFirstReqMembersItemSignalArrivalDeclaredMatchKey =
-  | CtxWaitFirstReqMembersItemSignalArrivalDeclaredMatchKeyNoKey
-  | CtxWaitFirstReqMembersItemSignalArrivalDeclaredMatchKeyKey;
 
 export interface CtxWaitFirstReqMembersItemSignalArrivalDeclared {
   readonly kind: "declared";
@@ -3551,6 +3527,7 @@ export type CtxWaitFirstReqUntil =
 export interface CtxWaitFirstReq {
   readonly members: ReadonlyArray<CtxWaitFirstReqMembersItem>;
   readonly until: CtxWaitFirstReqUntil;
+  readonly others: "LET_RUN" | "STOP";
 }
 
 export interface CtxWaitFirstAnsStepEndedOutcomeSucceeded {
@@ -4213,18 +4190,10 @@ export interface CtxWaitAllReqMembersItemStep {
   readonly handle: CtxWaitAllReqMembersItemStepHandle;
 }
 
-export interface CtxWaitAllReqMembersItemSignalArrivalDeclaredMatchKeyNoKey {
-  readonly kind: "no_key";
+export interface CtxWaitAllReqMembersItemSignalArrivalDeclaredMatchKey {
+  readonly declared: "NOT_TAKEN" | "REQUIRED";
+  readonly key?: string | null | undefined;
 }
-
-export interface CtxWaitAllReqMembersItemSignalArrivalDeclaredMatchKeyKey {
-  readonly kind: "key";
-  readonly key: string;
-}
-
-export type CtxWaitAllReqMembersItemSignalArrivalDeclaredMatchKey =
-  | CtxWaitAllReqMembersItemSignalArrivalDeclaredMatchKeyNoKey
-  | CtxWaitAllReqMembersItemSignalArrivalDeclaredMatchKeyKey;
 
 export interface CtxWaitAllReqMembersItemSignalArrivalDeclared {
   readonly kind: "declared";
@@ -4442,18 +4411,10 @@ export type CtxWaitAllReqMembersItem =
   | CtxWaitAllReqMembersItemSignal
   | CtxWaitAllReqMembersItemChange;
 
-export interface CtxWaitAllReqEarlyItemDeclaredMatchKeyNoKey {
-  readonly kind: "no_key";
+export interface CtxWaitAllReqEarlyItemDeclaredMatchKey {
+  readonly declared: "NOT_TAKEN" | "REQUIRED";
+  readonly key?: string | null | undefined;
 }
-
-export interface CtxWaitAllReqEarlyItemDeclaredMatchKeyKey {
-  readonly kind: "key";
-  readonly key: string;
-}
-
-export type CtxWaitAllReqEarlyItemDeclaredMatchKey =
-  | CtxWaitAllReqEarlyItemDeclaredMatchKeyNoKey
-  | CtxWaitAllReqEarlyItemDeclaredMatchKeyKey;
 
 export interface CtxWaitAllReqEarlyItemDeclared {
   readonly kind: "declared";
@@ -5264,7 +5225,7 @@ export interface CtxUnansweredReplyFailedErrorWorkflowFailed {
 export interface CtxUnansweredReplyFailedErrorInvalidCall {
   readonly class: "invalid_call";
   readonly detail: string;
-  readonly code: "INPUT_REFUSED" | "PAYLOAD_REFUSED" | "VALUE_TOO_LARGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM" | "COUNT_OUT_OF_RANGE" | "TEXT_SIZE_OUT_OF_RANGE" | "DURATION_OUT_OF_RANGE" | "BYTE_SIZE_OUT_OF_RANGE" | "TIME_ZONE_MISSING" | "NAME_INVALID" | "TEXT_FORM_MALFORMED" | "TEXT_OF_ANOTHER_KIND" | "TEXT_FROM_NEWER_FORMAT" | "TEXT_OF_ANOTHER_DEFINITION" | "SIGNAL_NOT_DECLARED" | "PUBLISHED_VALUE_NOT_DECLARED" | "NOT_A_FIRE_TIME_OF_PATTERN" | "WORKER_CONFIG_MISSING" | "TEST_DATABASE_IS_PRODUCTION" | "TEST_DATABASE_IN_USE" | "DURATION_OVER_MAXIMUM" | "STEP_OF_ANOTHER_DEFINITION" | "NODE_ID_ON_DURABLE_FUNCTION_RUN" | "APP_DATABASE_NOT_IN_CONFIG" | "CURSOR_OF_ANOTHER_LIST" | "KEY_REPEATED_IN_BATCH" | "BATCH_ITEM_OF_ANOTHER_DEFINITION" | "CALL_OF_ANOTHER_DATABASE" | "FEED_START_POSITION_OUT_OF_RANGE" | "RUN_LIMIT_HAS_NO_KEY_FIELD" | "RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN" | "STEP_NOT_IN_SEGMENT" | "RUN_LIMIT_KEY_MISSING" | "ERROR_CODE_TEXT_INVALID" | "END_HOOK_TARGET_NOT_QUEUED_TASK" | "RUN_LIMIT_KEY_ON_END_HOOK_TARGET" | "WAIT_NEEDS_UNTIL" | "WAIT_ALL_SIGNAL_NOT_EARLY" | "TIME_BEFORE_MINIMUM" | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_NOT_WHOLE_MICROSECONDS" | "SIGNAL_NAME_RESERVED" | "WINDOW_ENDS_BEFORE_START" | "BATCH_EMPTY" | "QUEUE_NAME_INVALID" | "CALL_STORAGE_MISMATCH" | "INPUT_NOT_JSON" | "ID_GENERATION_FAILED" | "TEXT_HAS_NUL";
+  readonly code: "INPUT_REFUSED" | "PAYLOAD_REFUSED" | "VALUE_TOO_LARGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM" | "COUNT_OUT_OF_RANGE" | "TEXT_SIZE_OUT_OF_RANGE" | "DURATION_OUT_OF_RANGE" | "BYTE_SIZE_OUT_OF_RANGE" | "TIME_ZONE_MISSING" | "NAME_INVALID" | "TEXT_FORM_MALFORMED" | "TEXT_OF_ANOTHER_KIND" | "TEXT_FROM_NEWER_FORMAT" | "TEXT_OF_ANOTHER_DEFINITION" | "SIGNAL_NOT_DECLARED" | "PUBLISHED_VALUE_NOT_DECLARED" | "NOT_A_FIRE_TIME_OF_PATTERN" | "WORKER_CONFIG_MISSING" | "TEST_DATABASE_IS_PRODUCTION" | "TEST_DATABASE_IN_USE" | "DURATION_OVER_MAXIMUM" | "STEP_OF_ANOTHER_DEFINITION" | "NODE_ID_ON_DURABLE_FUNCTION_RUN" | "APP_DATABASE_NOT_IN_CONFIG" | "CURSOR_OF_ANOTHER_LIST" | "KEY_REPEATED_IN_BATCH" | "BATCH_ITEM_OF_ANOTHER_DEFINITION" | "CALL_OF_ANOTHER_DATABASE" | "FEED_START_POSITION_OUT_OF_RANGE" | "RUN_LIMIT_HAS_NO_KEY_FIELD" | "RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN" | "STEP_NOT_IN_SEGMENT" | "RUN_LIMIT_KEY_MISSING" | "ERROR_CODE_TEXT_INVALID" | "END_HOOK_TARGET_NOT_QUEUED_TASK" | "RUN_LIMIT_KEY_ON_END_HOOK_TARGET" | "WAIT_NEEDS_UNTIL" | "WAIT_ALL_SIGNAL_NOT_EARLY" | "TIME_BEFORE_MINIMUM" | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_NOT_WHOLE_MICROSECONDS" | "SIGNAL_NAME_RESERVED" | "WINDOW_ENDS_BEFORE_START" | "BATCH_EMPTY" | "QUEUE_NAME_INVALID" | "CALL_STORAGE_MISMATCH" | "INPUT_NOT_JSON" | "ID_GENERATION_FAILED" | "TEXT_HAS_NUL" | "SIGNAL_MATCH_KEY_MISSING" | "SIGNAL_MATCH_KEY_NOT_TAKEN";
   readonly field: "key" | "key.keep" | "task" | "queue" | "workflow" | "input" | "delay" | "deadline" | "priority" | "retention" | "payload" | "match_key" | "dedup_key" | "run" | "source" | "reason" | "items" | "name" | "target" | "pattern" | "timezone" | "catch_up" | "deadline_after" | "fire_time" | "page_size" | "after" | "from_at" | "to_at" | "max_open" | "role" | "start" | "max_lag" | "max_wait" | "filter" | "worker" | "version" | "max_runs" | "handler" | "allow_commands" | "definitions" | "database" | "connection" | "lost" | "call" | "published" | "sent" | "step" | "scope" | "running_steps" | "quarantine" | "window" | "chunk" | "value" | "until" | "end_hooks" | "when_parent_ends" | "received" | "pending" | "on_signal" | "patch" | "compute" | "members" | "state" | "before" | "end" | "reasons" | "id" | "text" | "url" | "point" | "by" | "stand_in" | "max_items" | "wake_up_crash_limit" | "error_code";
 }
 
@@ -8928,24 +8889,16 @@ function encCtxSignalReqTarget(val: CtxSignalReqTarget, enc: WireEncoder): Recor
   return obj;
 }
 
-function encCtxSignalReqMatchKeyNoKey(_val: CtxSignalReqMatchKeyNoKey, _enc: WireEncoder): Record<string, WireJson> {
-  return {};
-}
-
-function encCtxSignalReqMatchKeyKey(val: CtxSignalReqMatchKeyKey, _enc: WireEncoder): Record<string, WireJson> {
+function encCtxSignalReqMatchKey(val: CtxSignalReqMatchKey, _enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
-  obj["key"] = val.key;
+  obj["declared"] = val.declared;
+
+  if (val.key !== undefined && val.key !== null) {
+    const vKey = val.key;
+    obj["key"] = vKey;
+  }
 
   return obj;
-}
-
-function encCtxSignalReqMatchKey(val: CtxSignalReqMatchKey, enc: WireEncoder): Record<string, WireJson> {
-  switch (val.kind) {
-    case "no_key":
-      return { kind: "no_key", ...encCtxSignalReqMatchKeyNoKey(val, enc) };
-    case "key":
-      return { kind: "key", ...encCtxSignalReqMatchKeyKey(val, enc) };
-  }
 }
 
 function encCtxSignalReqDedupByRequestId(_val: CtxSignalReqDedupByRequestId, _enc: WireEncoder): Record<string, WireJson> {
@@ -9597,24 +9550,16 @@ function encCtxSignalOrStartReqStart(val: CtxSignalOrStartReqStart, enc: WireEnc
   return obj;
 }
 
-function encCtxSignalOrStartReqMatchKeyNoKey(_val: CtxSignalOrStartReqMatchKeyNoKey, _enc: WireEncoder): Record<string, WireJson> {
-  return {};
-}
-
-function encCtxSignalOrStartReqMatchKeyKey(val: CtxSignalOrStartReqMatchKeyKey, _enc: WireEncoder): Record<string, WireJson> {
+function encCtxSignalOrStartReqMatchKey(val: CtxSignalOrStartReqMatchKey, _enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
-  obj["key"] = val.key;
+  obj["declared"] = val.declared;
+
+  if (val.key !== undefined && val.key !== null) {
+    const vKey = val.key;
+    obj["key"] = vKey;
+  }
 
   return obj;
-}
-
-function encCtxSignalOrStartReqMatchKey(val: CtxSignalOrStartReqMatchKey, enc: WireEncoder): Record<string, WireJson> {
-  switch (val.kind) {
-    case "no_key":
-      return { kind: "no_key", ...encCtxSignalOrStartReqMatchKeyNoKey(val, enc) };
-    case "key":
-      return { kind: "key", ...encCtxSignalOrStartReqMatchKeyKey(val, enc) };
-  }
 }
 
 function encCtxSignalOrStartReqDedupByRequestId(_val: CtxSignalOrStartReqDedupByRequestId, _enc: WireEncoder): Record<string, WireJson> {
@@ -14365,24 +14310,16 @@ function encCtxWaitFirstReqMembersItemStep(val: CtxWaitFirstReqMembersItemStep, 
   return obj;
 }
 
-function encCtxWaitFirstReqMembersItemSignalArrivalDeclaredMatchKeyNoKey(_val: CtxWaitFirstReqMembersItemSignalArrivalDeclaredMatchKeyNoKey, _enc: WireEncoder): Record<string, WireJson> {
-  return {};
-}
-
-function encCtxWaitFirstReqMembersItemSignalArrivalDeclaredMatchKeyKey(val: CtxWaitFirstReqMembersItemSignalArrivalDeclaredMatchKeyKey, _enc: WireEncoder): Record<string, WireJson> {
+function encCtxWaitFirstReqMembersItemSignalArrivalDeclaredMatchKey(val: CtxWaitFirstReqMembersItemSignalArrivalDeclaredMatchKey, _enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
-  obj["key"] = val.key;
+  obj["declared"] = val.declared;
+
+  if (val.key !== undefined && val.key !== null) {
+    const vKey = val.key;
+    obj["key"] = vKey;
+  }
 
   return obj;
-}
-
-function encCtxWaitFirstReqMembersItemSignalArrivalDeclaredMatchKey(val: CtxWaitFirstReqMembersItemSignalArrivalDeclaredMatchKey, enc: WireEncoder): Record<string, WireJson> {
-  switch (val.kind) {
-    case "no_key":
-      return { kind: "no_key", ...encCtxWaitFirstReqMembersItemSignalArrivalDeclaredMatchKeyNoKey(val, enc) };
-    case "key":
-      return { kind: "key", ...encCtxWaitFirstReqMembersItemSignalArrivalDeclaredMatchKeyKey(val, enc) };
-  }
 }
 
 function encCtxWaitFirstReqMembersItemSignalArrivalDeclared(val: CtxWaitFirstReqMembersItemSignalArrivalDeclared, enc: WireEncoder): Record<string, WireJson> {
@@ -14759,6 +14696,7 @@ function encCtxWaitFirstReq(val: CtxWaitFirstReq, enc: WireEncoder): Record<stri
   const obj: Record<string, WireJson> = {};
   obj["members"] = val.members.map((item0) => encCtxWaitFirstReqMembersItem(item0, enc));
   obj["until"] = encCtxWaitFirstReqUntil(val.until, enc);
+  obj["others"] = val.others;
 
   return obj;
 }
@@ -17109,24 +17047,16 @@ function encCtxWaitAllReqMembersItemStep(val: CtxWaitAllReqMembersItemStep, enc:
   return obj;
 }
 
-function encCtxWaitAllReqMembersItemSignalArrivalDeclaredMatchKeyNoKey(_val: CtxWaitAllReqMembersItemSignalArrivalDeclaredMatchKeyNoKey, _enc: WireEncoder): Record<string, WireJson> {
-  return {};
-}
-
-function encCtxWaitAllReqMembersItemSignalArrivalDeclaredMatchKeyKey(val: CtxWaitAllReqMembersItemSignalArrivalDeclaredMatchKeyKey, _enc: WireEncoder): Record<string, WireJson> {
+function encCtxWaitAllReqMembersItemSignalArrivalDeclaredMatchKey(val: CtxWaitAllReqMembersItemSignalArrivalDeclaredMatchKey, _enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
-  obj["key"] = val.key;
+  obj["declared"] = val.declared;
+
+  if (val.key !== undefined && val.key !== null) {
+    const vKey = val.key;
+    obj["key"] = vKey;
+  }
 
   return obj;
-}
-
-function encCtxWaitAllReqMembersItemSignalArrivalDeclaredMatchKey(val: CtxWaitAllReqMembersItemSignalArrivalDeclaredMatchKey, enc: WireEncoder): Record<string, WireJson> {
-  switch (val.kind) {
-    case "no_key":
-      return { kind: "no_key", ...encCtxWaitAllReqMembersItemSignalArrivalDeclaredMatchKeyNoKey(val, enc) };
-    case "key":
-      return { kind: "key", ...encCtxWaitAllReqMembersItemSignalArrivalDeclaredMatchKeyKey(val, enc) };
-  }
 }
 
 function encCtxWaitAllReqMembersItemSignalArrivalDeclared(val: CtxWaitAllReqMembersItemSignalArrivalDeclared, enc: WireEncoder): Record<string, WireJson> {
@@ -17456,24 +17386,16 @@ function encCtxWaitAllReqMembersItem(val: CtxWaitAllReqMembersItem, enc: WireEnc
   }
 }
 
-function encCtxWaitAllReqEarlyItemDeclaredMatchKeyNoKey(_val: CtxWaitAllReqEarlyItemDeclaredMatchKeyNoKey, _enc: WireEncoder): Record<string, WireJson> {
-  return {};
-}
-
-function encCtxWaitAllReqEarlyItemDeclaredMatchKeyKey(val: CtxWaitAllReqEarlyItemDeclaredMatchKeyKey, _enc: WireEncoder): Record<string, WireJson> {
+function encCtxWaitAllReqEarlyItemDeclaredMatchKey(val: CtxWaitAllReqEarlyItemDeclaredMatchKey, _enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
-  obj["key"] = val.key;
+  obj["declared"] = val.declared;
+
+  if (val.key !== undefined && val.key !== null) {
+    const vKey = val.key;
+    obj["key"] = vKey;
+  }
 
   return obj;
-}
-
-function encCtxWaitAllReqEarlyItemDeclaredMatchKey(val: CtxWaitAllReqEarlyItemDeclaredMatchKey, enc: WireEncoder): Record<string, WireJson> {
-  switch (val.kind) {
-    case "no_key":
-      return { kind: "no_key", ...encCtxWaitAllReqEarlyItemDeclaredMatchKeyNoKey(val, enc) };
-    case "key":
-      return { kind: "key", ...encCtxWaitAllReqEarlyItemDeclaredMatchKeyKey(val, enc) };
-  }
 }
 
 function encCtxWaitAllReqEarlyItemDeclared(val: CtxWaitAllReqEarlyItemDeclared, enc: WireEncoder): Record<string, WireJson> {
@@ -20233,7 +20155,7 @@ function decCtxUnansweredReplyFailedErrorInvalidCall(raw: WireJson | undefined, 
   }
 
   const rawCode = obj["code"];
-  const fCode = dec.expectChoice(rawCode, ["INPUT_REFUSED", "PAYLOAD_REFUSED", "VALUE_TOO_LARGE", "DEADLINE_NOT_AFTER_DUE_TIME", "DUE_TIME_OVER_MAXIMUM", "COUNT_OUT_OF_RANGE", "TEXT_SIZE_OUT_OF_RANGE", "DURATION_OUT_OF_RANGE", "BYTE_SIZE_OUT_OF_RANGE", "TIME_ZONE_MISSING", "NAME_INVALID", "TEXT_FORM_MALFORMED", "TEXT_OF_ANOTHER_KIND", "TEXT_FROM_NEWER_FORMAT", "TEXT_OF_ANOTHER_DEFINITION", "SIGNAL_NOT_DECLARED", "PUBLISHED_VALUE_NOT_DECLARED", "NOT_A_FIRE_TIME_OF_PATTERN", "WORKER_CONFIG_MISSING", "TEST_DATABASE_IS_PRODUCTION", "TEST_DATABASE_IN_USE", "DURATION_OVER_MAXIMUM", "STEP_OF_ANOTHER_DEFINITION", "NODE_ID_ON_DURABLE_FUNCTION_RUN", "APP_DATABASE_NOT_IN_CONFIG", "CURSOR_OF_ANOTHER_LIST", "KEY_REPEATED_IN_BATCH", "BATCH_ITEM_OF_ANOTHER_DEFINITION", "CALL_OF_ANOTHER_DATABASE", "FEED_START_POSITION_OUT_OF_RANGE", "RUN_LIMIT_HAS_NO_KEY_FIELD", "RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN", "STEP_NOT_IN_SEGMENT", "RUN_LIMIT_KEY_MISSING", "ERROR_CODE_TEXT_INVALID", "END_HOOK_TARGET_NOT_QUEUED_TASK", "RUN_LIMIT_KEY_ON_END_HOOK_TARGET", "WAIT_NEEDS_UNTIL", "WAIT_ALL_SIGNAL_NOT_EARLY", "TIME_BEFORE_MINIMUM", "TIME_NOT_WHOLE_MICROSECONDS", "DURATION_NOT_WHOLE_MICROSECONDS", "SIGNAL_NAME_RESERVED", "WINDOW_ENDS_BEFORE_START", "BATCH_EMPTY", "QUEUE_NAME_INVALID", "CALL_STORAGE_MISMATCH", "INPUT_NOT_JSON", "ID_GENERATION_FAILED", "TEXT_HAS_NUL"] as const, "CtxUnansweredReplyFailedErrorInvalidCall.code");
+  const fCode = dec.expectChoice(rawCode, ["INPUT_REFUSED", "PAYLOAD_REFUSED", "VALUE_TOO_LARGE", "DEADLINE_NOT_AFTER_DUE_TIME", "DUE_TIME_OVER_MAXIMUM", "COUNT_OUT_OF_RANGE", "TEXT_SIZE_OUT_OF_RANGE", "DURATION_OUT_OF_RANGE", "BYTE_SIZE_OUT_OF_RANGE", "TIME_ZONE_MISSING", "NAME_INVALID", "TEXT_FORM_MALFORMED", "TEXT_OF_ANOTHER_KIND", "TEXT_FROM_NEWER_FORMAT", "TEXT_OF_ANOTHER_DEFINITION", "SIGNAL_NOT_DECLARED", "PUBLISHED_VALUE_NOT_DECLARED", "NOT_A_FIRE_TIME_OF_PATTERN", "WORKER_CONFIG_MISSING", "TEST_DATABASE_IS_PRODUCTION", "TEST_DATABASE_IN_USE", "DURATION_OVER_MAXIMUM", "STEP_OF_ANOTHER_DEFINITION", "NODE_ID_ON_DURABLE_FUNCTION_RUN", "APP_DATABASE_NOT_IN_CONFIG", "CURSOR_OF_ANOTHER_LIST", "KEY_REPEATED_IN_BATCH", "BATCH_ITEM_OF_ANOTHER_DEFINITION", "CALL_OF_ANOTHER_DATABASE", "FEED_START_POSITION_OUT_OF_RANGE", "RUN_LIMIT_HAS_NO_KEY_FIELD", "RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN", "STEP_NOT_IN_SEGMENT", "RUN_LIMIT_KEY_MISSING", "ERROR_CODE_TEXT_INVALID", "END_HOOK_TARGET_NOT_QUEUED_TASK", "RUN_LIMIT_KEY_ON_END_HOOK_TARGET", "WAIT_NEEDS_UNTIL", "WAIT_ALL_SIGNAL_NOT_EARLY", "TIME_BEFORE_MINIMUM", "TIME_NOT_WHOLE_MICROSECONDS", "DURATION_NOT_WHOLE_MICROSECONDS", "SIGNAL_NAME_RESERVED", "WINDOW_ENDS_BEFORE_START", "BATCH_EMPTY", "QUEUE_NAME_INVALID", "CALL_STORAGE_MISMATCH", "INPUT_NOT_JSON", "ID_GENERATION_FAILED", "TEXT_HAS_NUL", "SIGNAL_MATCH_KEY_MISSING", "SIGNAL_MATCH_KEY_NOT_TAKEN"] as const, "CtxUnansweredReplyFailedErrorInvalidCall.code");
 
   if (!Object.hasOwn(obj, "field")) {
     throw new WireDecodeError("missing member CtxUnansweredReplyFailedErrorInvalidCall.field");

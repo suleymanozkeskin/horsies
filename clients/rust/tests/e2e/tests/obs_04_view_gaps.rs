@@ -209,11 +209,12 @@ async fn obs_04_workflow_detail_shows_the_run_key() {
     let sent = app
         .signal(
             &graph,
-            web_ui::GO
-                .with(Go {
+            web_ui::GO.with_match_key(
+                Go {
                     label: "keyed-graph".to_owned(),
-                })
-                .match_key("keyed-graph"),
+                },
+                "keyed-graph",
+            ),
         )
         .await;
     assert!(
@@ -312,11 +313,12 @@ async fn obs_04_durable_detail_shows_recorded_steps_wake_up_turns_and_mismatch_d
     let sent = app
         .signal(
             &run,
-            DECISION
-                .with(Decision {
+            DECISION.with_match_key(
+                Decision {
                     adjuster: "e04p".to_owned(),
-                })
-                .match_key("R7"),
+                },
+                "R7",
+            ),
         )
         .await;
     assert!(

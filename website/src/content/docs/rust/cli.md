@@ -34,7 +34,7 @@ exit code, also for `check`.
 | Command | Does |
 |---|---|
 | `worker` | Serves the worker until a stop signal or a drain request. The config must have a `Worker`. |
-| `check` | Checks the definitions with no database. Prints `check passed: <definitions> definitions, <builders> builders` and the used defaults on standard output, then, for a config with a `Worker`, the time after which a lost worker is declared dead and the longest time until its running work is recovered (`[WORKER]`), and three lines for each problem and finding on standard error. |
+| `check` | Checks the definitions with no database, and gives the finding `WORKER_HAS_NO_SCHEDULER` when they list a schedule and the config has a worker and no scheduler. Prints `check passed: <definitions> definitions, <builders> builders` and the used defaults on standard output, then, for a config with a `Worker`, the time after which a lost worker is declared dead and the longest time until its running work is recovered (`[WORKER]`), and three lines for each problem and finding on standard error. |
 | `check --live` | Runs the static check; when it passes, runs the live check against the database. Warnings of the core go to standard error in the log format of `Telemetry`, unless the process has a global `tracing` subscriber of its own. |
 | `--help`, `-h` | Prints the usage and exits 0. |
 | `--version` | Prints the version and exits 0. |
@@ -58,24 +58,25 @@ standard error: `transient error (<CODE>): <detail>` or `deploy error (<CODE>): 
 
 ## Exit Codes
 
-| Situation | Exit |
-|---|---:|
-| `worker`: the worker stopped | 0 |
-| `worker`: refused config | 1 |
-| `worker`: the worker config is missing | 2 |
-| `worker`: a deployment problem, or a stored schema that serves only newer builds (at start, or while the worker runs) | 3 |
-| `worker`: the database is unreachable | 4 |
-| `worker`: self-stopped by liveness | 5 |
-| `check`: no problem and no finding | 0 |
-| `check`: findings only | 1 |
-| `check`: at least one problem | 2 |
-| `check --live`: transient fault stopped the live check | 3 |
-| `check --live`: deployment refused the live check | 2 |
-| Wrong command line | 64 |
-| `check`: a panic stopped the check (`CHECK_CRASHED: <cause>` on stderr) | 70 |
+A number has one meaning, whichever command gives it. A supervisor or a CI job can read the number alone.
+
+| Exit | Meaning | Commands |
+|---:|---|---|
+| 0 | The worker stopped, or the check found nothing. | `worker`, `check` |
+| 1 | The config was refused (`ConfigInvalid`). | `worker` |
+| 2 | The config has no `Worker` (`WorkerConfigMissing`). | `worker` |
+| 3 | The deployment refused the command (`DeploymentProblem`): for example a database with no schema, or a stored schema that serves only newer builds, at start or while the worker runs. | `worker`, `check --live` |
+| 4 | A transient fault stopped the command, for example an unreachable database (`DatabaseUnreachable`). | `worker`, `check --live` |
+| 5 | The worker stopped itself by its liveness watchdog. | `worker` |
+| 7 | The check listed findings only. | `check` |
+| 8 | The check listed at least one problem. | `check` |
+| 64 | The command line is wrong. | all |
+| 70 | A panic stopped the check (`CHECK_CRASHED: <cause>` on stderr). | `check` |
+
+A Rust program has no module to import, so it never gives 6, the number of the other clients for a failed import.
 
 When `Client::create` refuses the definitions or the config, `create_and_run` prints each problem on standard error:
-`check` exits 2, and `worker` exits 1 (`WorkerExitCode::ConfigInvalid`). `WorkerExitCode::number()` gives the number of each code, and `WorkerExitCode::of_serve_reason` maps a
+`check` exits 8, and `worker` exits 1 (`WorkerExitCode::ConfigInvalid`). `WorkerExitCode::number()` gives the number of each code, and `WorkerExitCode::of_serve_reason` maps a
 `ServeReason` to its code.
 
 A `worker` exits when it receives a stop signal or a drain request from `app.ops().drain_worker(..)`. Its result is the

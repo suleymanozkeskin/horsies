@@ -13,7 +13,9 @@ use horsies_core::operations::wire::families::reads::StepDefinition;
 use crate::calls::BoxedCall;
 use crate::client::ClientShared;
 use crate::code_sets::*;
-use crate::definitions::{DefinitionRef, HorsiesError, NoError, PublishedValue, Signal, Value};
+use crate::definitions::{
+    DefinitionRef, HorsiesError, MatchKey, NoError, PublishedValue, Signal, Value,
+};
 use crate::json_values::value_of_json;
 use crate::link::CallRunner;
 use crate::outcomes::{
@@ -248,8 +250,8 @@ impl<R: RunRef> StepReadOps<R::StepOutcome> for DefinitionRef<R> {
     }
 }
 
-impl<P: Value> StepReadOps<Result<P, StepError<NoError, SignalWaitEndReason>>>
-    for Signal<P, Infallible>
+impl<P: Value, M: MatchKey> StepReadOps<Result<P, StepError<NoError, SignalWaitEndReason>>>
+    for Signal<P, Infallible, M>
 {
     fn named_definition(&self) -> Result<StepDefinition, InvalidCall> {
         wire::registered_name(CallName::Step, "definition", self.name()).map(StepDefinition::Signal)

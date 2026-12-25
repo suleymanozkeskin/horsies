@@ -9,6 +9,7 @@ from horsies._class_markers import (
     mark_error_code,
     mark_signal,
     signal_buffer_limit_of,
+    signal_match_key_rule_of,
     signal_name_of,
 )
 # SAFETY: the test pins the behaviour of the private unwrap helper of the caller transaction; no public name exposes it
@@ -45,11 +46,12 @@ def test_unmarked_class_has_no_marks() -> None:
 def test_marks_are_read_back_and_a_subclass_reads_the_mark_of_its_base() -> None:
     """The mark is a class attribute: the marked class and its subclass both read it."""
     mark_error_code(_Marked, 'SOME_CODE')
-    mark_signal(_Marked, 'some_signal', 7)
+    mark_signal(_Marked, 'some_signal', 7, 'REQUIRED')
     for cls in (_Marked, _MarkedChild):
         assert error_code_of(cls) == 'SOME_CODE'
         assert signal_name_of(cls) == 'some_signal'
         assert signal_buffer_limit_of(cls) == 7
+        assert signal_match_key_rule_of(cls) == 'REQUIRED'
 
 
 @pytest.mark.parametrize(

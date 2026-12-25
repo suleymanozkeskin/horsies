@@ -4889,7 +4889,6 @@ export type CheckProblemCode =
   | "SHARED_LOCK_TABLE_SMALL_FOR_BATCHES"
   | "VALUE_CODEC_CANNOT_DECODE"
   | "TASK_RUNS_WITHOUT_LIVE_WORKER"
-  | "AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND"
   | "SCHEDULE_STORED_INPUT_DOES_NOT_FIT"
   | "GRAPH_BUILDER_REMOVED_WITH_UNBUILT_RUNS"
   | "APP_DATABASE_IS_HORSIES_DATABASE"
@@ -4947,36 +4946,42 @@ export interface CallerConnection {
   query(text: string, params?: readonly unknown[]): Promise<unknown>;
 }
 
-/** The open transaction of the caller on the horsies database (or the step transaction of a database step task).
- * - A failed call leaves the transaction able only to roll back: PostgreSQL turns its `COMMIT` into a rollback. So a
- *   call here has no `MAYBE_…`: the commit decides.
- * - An unkeyed send, an unkeyed send batch and an unkeyed rerun are written with the transaction (`…_ON_COMMIT`).
- * - Every other call is held (`…_HELD`): one row, applied after the commit, so no horsies writer waits for the
- *   transaction of the caller. `app.callAnswer(held.call)` reads the answer of the apply.
- * - `connection` runs application SQL in the same transaction. */
-export interface CallerTransaction<Conn extends CallerConnection = CallerConnection> {
-  readonly connection: Conn;
+/** `tx.now`: the calls that horsies writes in the caller transaction (`…_ON_COMMIT`). The run exists if and only if the
+ * transaction commits. An unkeyed send, an unkeyed send batch and an unkeyed rerun are the only calls that horsies can
+ * write there; every other call is in `tx.afterCommit`. */
+export interface CallsNow {
   send<I, O, E>(
     task: TaskDefinition<I, O, E>,
     input: NoInfer<I>,
     options?: SendOptions,
   ): Promise<TransactionSendOutcome<TaskRunRef<I, O, E>>>;
+  /** 1 to 1,000 items. */
+  sendBatch<I, O, E>(
+    task: TaskDefinition<I, O, E>,
+    items: readonly SendItem<NoInfer<I>>[],
+  ): Promise<TransactionSendBatchOutcome<TaskRunRef<I, O, E>>>;
+  rerun<I, O, E>(source: TaskRunRef<I, O, E>, options: CommandOptions): Promise<TransactionRerunTaskOutcome<TaskRunRef<I, O, E>>>;
+  rerun<I, O, E>(
+    source: DurableRunRef<I, O, E>,
+    options: CommandOptions,
+  ): Promise<TransactionRerunWorkflowOutcome<DurableRunRef<I, O, E>>>;
+  rerun<I, O>(source: GraphRunRef<I, O>, options: CommandOptions): Promise<TransactionRerunWorkflowOutcome<GraphRunRef<I, O>>>;
+}
+
+/** `tx.afterCommit`: the held calls (`…_HELD`). The transaction stores the call in one row, and horsies applies it after
+ * the commit, so no horsies writer waits for the transaction of the caller. The apply can refuse the call when the
+ * transaction has already committed: `app.callAnswer(held.call)` reads its answer. A rollback leaves no call. */
+export interface CallsAfterCommit {
   sendKeyed<I, O, E>(
     task: TaskDefinition<I, O, E>,
     input: NoInfer<I>,
     options: KeyedSendOptions,
   ): Promise<TransactionKeyedSendOutcome<TaskRunRef<I, O, E>>>;
-  /** 1 to 1,000 items, written with the transaction. */
-  sendBatch<I, O, E>(
-    task: TaskDefinition<I, O, E>,
-    items: readonly SendItem<NoInfer<I>>[],
-  ): Promise<TransactionSendBatchOutcome<TaskRunRef<I, O, E>>>;
-  /** 1 to 1,000 keyed items, held. */
+  /** 1 to 1,000 keyed items. */
   sendBatchKeyed<I, O, E>(
     task: TaskDefinition<I, O, E>,
     items: readonly KeyedSendItem<NoInfer<I>>[],
   ): Promise<TransactionKeyedSendBatchOutcome<TaskRunRef<I, O, E>>>;
-  /** Every start is held and applied after the commit. */
   start<I, O, E>(
     workflow: DurableFunctionDefinition<I, O, E>,
     input: NoInfer<I>,
@@ -5013,7 +5018,7 @@ export interface CallerTransaction<Conn extends CallerConnection = CallerConnect
     workflow: GraphDefinition<I, O>,
     items: readonly KeyedStartItem<NoInfer<I>>[],
   ): Promise<TransactionKeyedStartBatchOutcome<GraphRunRef<I, O>>>;
-  /** Held: the apply finds its run after the commit, so a signal to a run that the same transaction starts arrives. */
+  /** The apply finds its run after the commit, so a signal to a run that the same transaction starts arrives. */
   signal<N extends string, P>(
     run: AnyWorkflowRunRef,
     signal: SignalDefinition<N, P, never>,
@@ -5040,24 +5045,28 @@ export interface CallerTransaction<Conn extends CallerConnection = CallerConnect
     payload: NoInfer<P>,
     options: SignalOrStartOptions,
   ): Promise<TransactionSignalOrStartOutcome<GraphRunRef<I, O>, SignalSent>>;
-  /** An unkeyed rerun, written with the transaction. */
-  rerun<I, O, E>(source: TaskRunRef<I, O, E>, options: CommandOptions): Promise<TransactionRerunTaskOutcome<TaskRunRef<I, O, E>>>;
-  rerun<I, O, E>(
-    source: DurableRunRef<I, O, E>,
-    options: CommandOptions,
-  ): Promise<TransactionRerunWorkflowOutcome<DurableRunRef<I, O, E>>>;
-  rerun<I, O>(source: GraphRunRef<I, O>, options: CommandOptions): Promise<TransactionRerunWorkflowOutcome<GraphRunRef<I, O>>>;
-  /** A keyed rerun, held. */
   rerunKeyed<R extends AnyRunRef>(
     source: R,
     options: CommandOptions & { readonly key: Once },
   ): Promise<TransactionRerunKeyedOutcome<R>>;
 }
 
-/** The open transaction of the caller on a separate `AppDatabase`. Every call writes one outbox row in the app
- * database and is held; horsies relays and applies it after the commit. A rollback writes nothing. */
-export interface OutboxTransaction<Conn extends CallerConnection = CallerConnection> {
+/** The open transaction of the caller on the horsies database (or the step transaction of a database step task). Its two
+ * objects say when a call takes effect.
+ * - `now` writes the call in the transaction.
+ * - `afterCommit` holds the call, which horsies applies after the commit.
+ * - A failed call leaves the transaction able only to roll back: PostgreSQL turns its `COMMIT` into a rollback. So a
+ *   call here has no `MAYBE_…`: the commit decides.
+ * - `connection` runs application SQL in the same transaction. */
+export interface CallerTransaction<Conn extends CallerConnection = CallerConnection> {
   readonly connection: Conn;
+  readonly now: CallsNow;
+  readonly afterCommit: CallsAfterCommit;
+}
+
+/** `tx.afterCommit` of a transaction on an app database. Every call writes one outbox row and is held (`…_HELD`); horsies
+ * relays and applies it after the commit. The apply can refuse the call: `app.callAnswer(held.call)` reads its answer. */
+export interface OutboxCallsAfterCommit {
   send<I, O, E>(
     task: TaskDefinition<I, O, E>,
     input: NoInfer<I>,
@@ -5143,6 +5152,13 @@ export interface OutboxTransaction<Conn extends CallerConnection = CallerConnect
     source: R,
     options: CommandOptions & { readonly key: Once },
   ): Promise<OutboxRerunKeyedOutcome<R>>;
+}
+
+/** The open transaction of the caller on a separate `AppDatabase`. It has only `afterCommit`: no call can be a part of the
+ * commit of another database. A rollback writes nothing. */
+export interface OutboxTransaction<Conn extends CallerConnection = CallerConnection> {
+  readonly connection: Conn;
+  readonly afterCommit: OutboxCallsAfterCommit;
 }
 
 // =====================================================================================================================

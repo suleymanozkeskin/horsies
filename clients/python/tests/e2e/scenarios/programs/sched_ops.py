@@ -110,7 +110,7 @@ def program(mode: Mode) -> Program:
         ),
     )
     definitions = horsies.Definitions(
-        tasks=(tick, roll_node, audit_step), workflows=(nightly_graph, audit), schedules=schedules
+        tasks=(tick, roll_node, audit_step), workflows=(nightly_graph, audit), schedules=horsies.ScheduleSet('test', schedules)
     )
     return Program(
         mode=mode, definitions=definitions, tick=tick, roll_node=roll_node, audit_step=audit_step,

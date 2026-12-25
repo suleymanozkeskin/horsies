@@ -145,11 +145,12 @@ async fn send_evidence(app: &Client, run: &ClaimRef, label: &str, match_key: &st
     let sent = app
         .signal(
             run,
-            program::EVIDENCE
-                .with(Evidence {
+            program::EVIDENCE.with_match_key(
+                Evidence {
                     note: note.to_owned(),
-                })
-                .match_key(match_key),
+                },
+                match_key,
+            ),
         )
         .await;
     match sent {
@@ -665,11 +666,12 @@ async fn ctl_05_bodies_that_ignore_their_stop_request_on_shared_async() {
 }
 
 fn evidence(label: &str) -> horsies::SignalCall<Evidence, std::convert::Infallible> {
-    program::EVIDENCE
-        .with(Evidence {
+    program::EVIDENCE.with_match_key(
+        Evidence {
             note: label.to_owned(),
-        })
-        .match_key(label)
+        },
+        label,
+    )
 }
 
 /// A claim that waits for its Evidence: no transaction of it needs the lock.

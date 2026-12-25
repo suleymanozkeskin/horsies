@@ -28,8 +28,8 @@ The text and the code of this page name the Python forms.
 
 | Topology | Application write plus a send |
 |----------|-------------------------------|
-| The horsies schema in the application database | One transaction: `app.transaction(conn)`. An unkeyed send, an unkeyed send batch and an unkeyed rerun are written in your transaction. Every other call is held in the same database and applied after your commit. |
-| A separate horsies database, and an application database with an outbox | One transaction on the application database: `app.transaction(conn, database="name")`. Every call is held in the outbox and relayed by a worker after your commit. |
+| The horsies schema in the application database | One transaction: `app.transaction(conn)`. `tx.now` writes an unkeyed send, send batch or rerun in your transaction. `tx.after_commit` holds every other call in the same database, and horsies applies it after your commit. |
+| A separate horsies database, and an application database with an outbox | One transaction on the application database: `app.transaction(conn, database="name")`. It has only `tx.after_commit`: every call is held in the outbox and relayed by a worker after your commit. |
 | A separate horsies database, and no caller transaction | Two transactions on two databases. The application commits, and then the code sends. |
 
 See [Send in Your Transaction](/horsies/operations/send-in-your-transaction/) for the first two.
@@ -45,6 +45,8 @@ With no caller transaction, the send comes after the commit. If the process dies
 ## Connections
 
 The core of horsies opens the connections of a process. The settings are on [Database Config](/horsies/configuration/broker-config/). For a transaction pooler, `Database(pooler_session_url=...)` names the direct URL for the work that needs a session. See [PgBouncer](/horsies/troubleshooting/pgbouncer/). For the rights that the role of a worker needs, see [Rights of the Database Role](/horsies/configuration/broker-config/#rights-of-the-database-role).
+
+Each connection that keeps its session holds prepared statements in its server process: up to 8 MB for one connection. Count this memory for each connection of each pool when you size the server. See [Prepared Statements of a Connection](/horsies/internals/performance/#prepared-statements-of-a-connection).
 
 ## Dedicated Instance and Durability
 

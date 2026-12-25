@@ -822,4 +822,8 @@ fn an_outcome_unknown_retries_by_the_keying_of_its_lost_call() {
         kind(LostCallKeying::Unkeyed).retry(),
         RetryCondition::OnlyAsRepeat
     );
+    assert_eq!(
+        kind(LostCallKeying::ReadsTheState).retry(),
+        RetryCondition::SameCallReadsTheState
+    );
 }

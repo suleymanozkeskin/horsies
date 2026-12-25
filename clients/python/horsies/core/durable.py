@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, Never, Protocol, assert_n
 
 import horsies._core as _core
 from horsies.core.bridge_dict import BridgeDict
-from horsies._class_markers import signal_name_of
+from horsies._class_markers import MatchKeyRule, signal_match_key_rule_of, signal_name_of
 from horsies._catalog import wire_context as wc
 from horsies._catalog.defaults import BATCH_ITEM_MAXIMUM, CLUSTER_STORED_VALUE_LIMIT_BYTES
 from horsies._outcomes import (
@@ -314,15 +314,23 @@ def _decoded_or_unreadable(
     return decoded.value
 
 
-def _declared_signal_name(signal_cls: type[object] | None, subject: str) -> str:
-    """The name that `@horsies.signal` set on `signal_cls`. A class without it is a defect of the program: the call
-    cannot name the signal. Effects: none."""
+@dataclass(frozen=True, slots=True)
+class _DeclaredSignal:
+    """What `@horsies.signal` set on a signal class, as a wait names the signal."""
+
+    name: str
+    match_key: MatchKeyRule
+
+
+def _declared_signal(signal_cls: type[object] | None, subject: str) -> _DeclaredSignal:
+    """The declaration of `signal_cls`. A class without it is a defect of the program: the call cannot name the signal.
+    Effects: none."""
     if signal_cls is None:
         raise HorsiesDefect(subject, 'a signal wait member names no signal class')
     name = signal_name_of(signal_cls)
     if name is None:
         raise HorsiesDefect(subject, f'signal class {signal_cls.__name__} is not decorated with @horsies.signal')
-    return name
+    return _DeclaredSignal(name=name, match_key=signal_match_key_rule_of(signal_cls))
 
 
 @dataclass(frozen=True, slots=True)
@@ -1122,14 +1130,14 @@ def encode_wait_first_member(member: WaitMember[Any]) -> wc.CtxWaitFirstReqMembe
     if isinstance(member, SignalArrival):
         if member._is_end_request:
             return wc.CtxWaitFirstReqMembersItemSignal(arrival=wc.CtxWaitFirstReqMembersItemSignalArrivalEndRequest())
-        sig_name = _declared_signal_name(member._signal_cls, 'ctx.wait_first')
-        mk: wc.CtxWaitFirstReqMembersItemSignalArrivalDeclaredMatchKey = (
-            wc.CtxWaitFirstReqMembersItemSignalArrivalDeclaredMatchKeyNoKey()
-            if member._match_key is None
-            else wc.CtxWaitFirstReqMembersItemSignalArrivalDeclaredMatchKeyKey(key=member._match_key)
-        )
+        sig = _declared_signal(member._signal_cls, 'ctx.wait_first')
         return wc.CtxWaitFirstReqMembersItemSignal(
-            arrival=wc.CtxWaitFirstReqMembersItemSignalArrivalDeclared(name=str(sig_name), match_key=mk)
+            arrival=wc.CtxWaitFirstReqMembersItemSignalArrivalDeclared(
+                name=sig.name,
+                match_key=wc.CtxWaitFirstReqMembersItemSignalArrivalDeclaredMatchKey(
+                    declared=sig.match_key, key=member._match_key
+                ),
+            )
         )
     if isinstance(member, _ChangeMember):
         return wc.CtxWaitFirstReqMembersItemChange(member=_encode_change_member_first(member))
@@ -1169,6 +1177,16 @@ def forget_refused_start(pending: Pending[Any]) -> None:
     it stops the child."""
     if pending._refused_start is not None:
         record_looked_at(pending._refused_start)
+
+
+def forget_refused_starts(members: Sequence[WaitMember[Any]]) -> None:
+    """As `forget_refused_start`, for each step handle among the members of a wait that stopped the ones that did not come
+    first."""
+    from horsies._context import Pending
+
+    for member in members:
+        if isinstance(member, Pending):
+            forget_refused_start(member)
 
 
 def _pending_member(member: WaitMember[Any]) -> Pending[Any]:
@@ -1376,13 +1394,11 @@ def _encode_change_member_all(cm: _ChangeMember[Any]) -> wc.CtxWaitAllReqMembers
 def encode_wait_all_early(arr: SignalArrival[Any]) -> wc.CtxWaitAllReqEarlyItem:
     if arr._is_end_request:
         return wc.CtxWaitAllReqEarlyItemEndRequest()
-    sig_name = _declared_signal_name(arr._signal_cls, 'ctx.wait_all')
-    mk: wc.CtxWaitAllReqEarlyItemDeclaredMatchKey = (
-        wc.CtxWaitAllReqEarlyItemDeclaredMatchKeyNoKey()
-        if arr._match_key is None
-        else wc.CtxWaitAllReqEarlyItemDeclaredMatchKeyKey(key=arr._match_key)
+    sig = _declared_signal(arr._signal_cls, 'ctx.wait_all')
+    return wc.CtxWaitAllReqEarlyItemDeclared(
+        name=sig.name,
+        match_key=wc.CtxWaitAllReqEarlyItemDeclaredMatchKey(declared=sig.match_key, key=arr._match_key),
     )
-    return wc.CtxWaitAllReqEarlyItemDeclared(name=str(sig_name), match_key=mk)
 
 
 def _inline_step_retry(task: Task[Any, Any, Any]) -> wc.CtxRunInlineStepReqConfigRetry:
@@ -1967,9 +1983,6 @@ class DurableContextEngine:
         )
         if isinstance(raw_payload, InvalidCall):
             return raw_payload
-        mk: wc.CtxSignalReqMatchKey = (
-            wc.CtxSignalReqMatchKeyNoKey() if match_key is None else wc.CtxSignalReqMatchKeyKey(key=match_key)
-        )
         dk: wc.CtxSignalReqDedup = (
             wc.CtxSignalReqDedupByRequestId() if dedup_key is None else wc.CtxSignalReqDedupByKey(key=dedup_key)
         )
@@ -1981,7 +1994,7 @@ class DurableContextEngine:
             expected_workflow_name=run._workflow_name or None,
             signal_name=sig_name,
             payload=raw_payload,
-            match_key=mk,
+            match_key=wc.CtxSignalReqMatchKey(declared=signal_match_key_rule_of(type(payload)), key=match_key),
             dedup=dk,
         )
 
@@ -2074,11 +2087,6 @@ class DurableContextEngine:
         )
         if isinstance(run_limit, InvalidCall):
             return run_limit
-        mk: wc.CtxSignalOrStartReqMatchKey = (
-            wc.CtxSignalOrStartReqMatchKeyNoKey()
-            if match_key is None
-            else wc.CtxSignalOrStartReqMatchKeyKey(key=match_key)
-        )
         dk: wc.CtxSignalOrStartReqDedup = (
             wc.CtxSignalOrStartReqDedupByRequestId()
             if dedup_key is None
@@ -2101,7 +2109,7 @@ class DurableContextEngine:
             ),
             signal_name=sig_name,
             payload=raw_payload,
-            match_key=mk,
+            match_key=wc.CtxSignalOrStartReqMatchKey(declared=signal_match_key_rule_of(type(payload)), key=match_key),
             dedup=dk,
         )
         return wc.encode_ctx_signal_or_start(req)

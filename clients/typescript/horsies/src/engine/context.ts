@@ -3,6 +3,7 @@
 
 import { BuiltInCode } from "../_catalog/catalog.ts";
 import { BATCH_ITEM_MAXIMUM, STORED_VALUE_MAXIMUM } from "../_catalog/defaults.ts";
+import { callFieldOfWire } from "./call_field.ts";
 import { contextTrace } from "./trace_context.ts";
 import { runLimitOrRefusal, stepLimitKey } from "./run_limit_key.ts";
 import {
@@ -130,7 +131,7 @@ import {
   UTF8_ENCODER,
   workflowRunIdToUuid,
 } from "./ids.ts";
-import { deadlineFact, onceFact, retentionFact } from "./definitions.ts";
+import { deadlineFact, matchKeyOnWire, onceFact, retentionFact } from "./definitions.ts";
 import { HorsiesDefect, makeInvalidCall, makeRunAlreadyEnded } from "./results.ts";
 import {
   decodeEncodedError,
@@ -201,6 +202,9 @@ import type {
   SendOptions,
   SentAnswer,
   Seventh,
+  MatchKey,
+  OtherMembers,
+  SignalArguments,
   SignalOptions,
   SignalOrStartOptions,
   Sixth,
@@ -908,9 +912,9 @@ function judgeFailedCall(
       return allowInvalidCall
         ? {
             kind: "REFUSED",
-            refusal: makeInvalidCall(/* SAFETY: core refusal envelope narrows to the declared refusal union for this operation. */ err.code as InvalidCallCode, call, err.detail, err.field),
+            refusal: makeInvalidCall(/* SAFETY: core refusal envelope narrows to the declared refusal union for this operation. */ err.code as InvalidCallCode, call, err.detail, callFieldOfWire(err.field)),
           }
-        : { kind: "DEFECT", cause: `${err.code} (${err.field}): ${err.detail}` };
+        : { kind: "DEFECT", cause: `${err.code} (${callFieldOfWire(err.field)}): ${err.detail}` };
     case "new_segment":
       return allowNewSegmentRefusal && err.refusal.kind === "new_segment_with_open_steps"
         ? {
@@ -1639,8 +1643,7 @@ function encodeWaitFirstMember(member: WaitMember<unknown>): CtxWaitFirstReqMemb
       arrival: {
         kind: "declared",
         name: sig.name,
-        matchKey:
-          raw._matchKey !== undefined ? { kind: "key", key: raw._matchKey } : { kind: "no_key" },
+        matchKey: matchKeyOnWire(sig, raw._matchKey),
       },
     };
   }
@@ -1687,8 +1690,7 @@ function encodeWaitAllEarly(member: WaitMember<unknown, "SignalArrival">): CtxWa
     return {
       kind: "declared",
       name: raw._signal.name,
-      matchKey:
-        raw._matchKey !== undefined ? { kind: "key", key: raw._matchKey } : { kind: "no_key" },
+      matchKey: matchKeyOnWire(raw._signal, raw._matchKey),
     };
   }
 
@@ -2142,6 +2144,9 @@ type Dispatched<T> = { readonly answered: true; readonly answer: T } | { readonl
  * The core takes the smaller of it and the limit that the cluster registered (`cluster.storedValueLimitBytes`), so the
  * registered limit holds, as for a queued step. A smaller number here would be a second limit that no app declared. */
 const STEP_VALUE_LIMIT = STORED_VALUE_MAXIMUM;
+
+/** What `waitFirst` does with its other members when the call names nothing: they go on. */
+const DEFAULT_OTHER_MEMBERS: OtherMembers = "LET_RUN";
 
 /**
  * A `WorkflowContext` with the ledger of its body. Every failed outcome that a call of this context makes is
@@ -2809,17 +2814,17 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     return this.#outcome("NOT_STARTED", { reason: reason as Why }, "ctx.start");
   }
 
-  signal<N extends string, P>(
+  signal<N extends string, P, M extends MatchKey>(
     run: AnyWorkflowRunRef,
-    signal: SignalDefinition<N, P, never>,
+    signal: SignalDefinition<N, P, never, M>,
     payload: NoInfer<P>,
-    options?: SignalOptions,
+    ...options: SignalArguments<M>
   ): Promise<RecordedSignalOutcome<SignalSent>>;
-  signal<N extends string, P, R>(
+  signal<N extends string, P, R, M extends MatchKey>(
     run: AnyDurableRunRef,
-    signal: SignalDefinition<N, P, R>,
+    signal: SignalDefinition<N, P, R, M>,
     payload: NoInfer<P>,
-    options?: SignalOptions,
+    ...options: SignalArguments<M>
   ): Promise<RecordedSignalOutcome<SentAnswer<R>>>;
   async signal(
     run: AnyWorkflowRunRef,
@@ -2852,8 +2857,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       expectedWorkflowName: knownWorkflowName(run) ?? null,
       signalName: sigDef.name,
       payload: payloadBytes,
-      matchKey:
-        options?.matchKey !== undefined ? { kind: "key", key: options.matchKey } : { kind: "no_key" },
+      matchKey: matchKeyOnWire(sigDef, options?.matchKey),
       dedup:
         options?.dedupKey !== undefined ? { kind: "by_key", key: options.dedupKey } : { kind: "by_request_id" },
       requestId,
@@ -2904,19 +2908,19 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     return this.#outcome("NOT_SIGNALED", { reason: reason as Why }, "ctx.signal");
   }
 
-  signalOrStart<I, O, E, N extends string, P, R>(
+  signalOrStart<I, O, E, N extends string, P, R, M extends MatchKey>(
     workflow: DurableFunctionDefinition<I, O, E>,
     input: NoInfer<I>,
-    signal: SignalDefinition<N, P, R>,
+    signal: SignalDefinition<N, P, R, M>,
     payload: NoInfer<P>,
-    options: SignalOrStartOptions,
+    options: SignalOrStartOptions<M>,
   ): Promise<RecordedSignalOrStartOutcome<DurableRunRef<I, O, E>, SentAnswer<R>>>;
-  signalOrStart<I, O, N extends string, P>(
+  signalOrStart<I, O, N extends string, P, M extends MatchKey>(
     workflow: GraphDefinition<I, O>,
     input: NoInfer<I>,
-    signal: SignalDefinition<N, P, never>,
+    signal: SignalDefinition<N, P, never, M>,
     payload: NoInfer<P>,
-    options: SignalOrStartOptions,
+    options: SignalOrStartOptions<M>,
   ): Promise<RecordedSignalOrStartOutcome<GraphRunRef<I, O>, SignalSent>>;
   async signalOrStart(
     workflow: AnyWorkflowDefinition,
@@ -2989,8 +2993,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
         },
         signalName: sigDef.name,
         payload: payloadBytes,
-        matchKey:
-          options.matchKey !== undefined ? { kind: "key", key: options.matchKey } : { kind: "no_key" },
+        matchKey: matchKeyOnWire(sigDef, options.matchKey),
         dedup:
           options.dedupKey !== undefined ? { kind: "by_key", key: options.dedupKey } : { kind: "by_request_id" },
       }),
@@ -3253,9 +3256,9 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
 
   // ---- Waits ----
 
-  async wait<A>(member: WaitMember<A>, options: WaitFirstOptions): Promise<A | TimeReached> {
+  async wait<A>(member: WaitMember<A>, options: { readonly until: Duration | Date }): Promise<A | TimeReached> {
     const members = [member];
-    const ans = await this.#waitFirst(members, options);
+    const ans = await this.#waitFirst(members, { until: options.until });
 
     if (ans.kind === "time_reached") {
       return makeOutcome("TIME_REACHED", { reachedAt: microsToDate(ans.reachedAt) }, undefined, "ctx.wait");
@@ -3270,6 +3273,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     const call = encodeCtxWaitFirst({
       members: members.map(encodeWaitFirstMember),
       until: { kind: "bound", target: encodeWaitUntil(options.until) },
+      others: options.others ?? DEFAULT_OTHER_MEMBERS,
     });
 
     return this.#dispatch(call, decodeCtxWaitFirstAnswer, "WAIT");
@@ -3325,6 +3329,17 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
   >;
   async waitFirst(members: readonly WaitMember<unknown>[], options: WaitFirstOptions): Promise<unknown> {
     const ans = await this.#waitFirst(members, options);
+
+    if (options.others === "STOP") {
+      for (const member of members) {
+        // SAFETY: a wait member is one of the internal members of this package, told apart by `_waitKind`.
+        const raw = member as unknown as PendingInternal<unknown> | SignalArrivalInternal | ChangeMemberInternal<unknown>;
+
+        if (raw._waitKind === "PENDING") {
+          this.#forgetRefusedStart(raw);
+        }
+      }
+    }
 
     if (ans.kind === "time_reached") {
       return makeOutcome("TIME_REACHED", { reachedAt: microsToDate(ans.reachedAt) }, undefined, "ctx.waitFirst");
@@ -4095,9 +4110,11 @@ function runLimitFull(call: CallName, runLimit: RunLimitInternal | undefined, ma
   };
 }
 
-/** The options of `waitFirst`: the bound of the wait (a length of time > 0, or a time). */
+/** The options of `waitFirst`: the bound of the wait (a length of time > 0, or a time), and what happens to the members
+ * that did not come first. */
 interface WaitFirstOptions {
   readonly until: Duration | Date;
+  readonly others?: OtherMembers | undefined;
 }
 
 /** Build a `WorkflowContext` backed by a native `CoreDurableContext`. It carries the ledger of its body. */

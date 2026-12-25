@@ -14,8 +14,8 @@ use std::time::Duration;
 
 use horsies::{
     Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
-    DurableRunRef, Execution, FirstOf1, NoError, RunStop, Signal, Task, TaskCall, TaskRunRef,
-    TaskSpec, Worker, WorkflowContext,
+    DurableRunRef, Execution, FirstOf1, MatchKeyRequired, NoError, RunStop, Signal, Task, TaskCall,
+    TaskRunRef, TaskSpec, Worker, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -37,8 +37,10 @@ pub const TASK_NAMES: [&str; 4] = [
     "ver03_screen",
 ];
 
-pub const GO: Signal<Go, Infallible> = Signal::new("ver03_go", 2);
-pub const BEGIN: Signal<Begin, Infallible> = Signal::new("ver03_begin", 2);
+pub const GO: Signal<Go, Infallible, MatchKeyRequired> =
+    Signal::new("ver03_go", 2).match_key_required();
+pub const BEGIN: Signal<Begin, Infallible, MatchKeyRequired> =
+    Signal::new("ver03_begin", 2).match_key_required();
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Go {

@@ -71,7 +71,7 @@ async def test_a_send_on_a_psycopg_connection_in_autocommit_with_no_transaction_
 ) -> None:
     async with await _open(db_url) as rt:
         async with await psycopg.AsyncConnection.connect(db_url, autocommit=True) as conn:
-            _refused(await rt.app.transaction(conn).send(_task, 1))
+            _refused(await rt.app.transaction(conn).now.send(_task, 1))
         assert await _task_run_count(db_url) == 0
 
 
@@ -83,7 +83,7 @@ async def test_a_send_on_a_psycopg_connection_in_autocommit_inside_a_transaction
     async with await _open(db_url) as rt:
         async with await psycopg.AsyncConnection.connect(db_url, autocommit=True) as conn:
             async with conn.transaction():
-                sent = await rt.app.transaction(conn).send(_task, 1)
+                sent = await rt.app.transaction(conn).now.send(_task, 1)
         assert isinstance(sent, horsies.SentOnCommit), sent
         assert await _task_run_count(db_url) == 1
 
@@ -95,7 +95,7 @@ async def test_a_send_on_a_psycopg_connection_without_autocommit_is_sent_on_comm
 ) -> None:
     async with await _open(db_url) as rt:
         async with await psycopg.AsyncConnection.connect(db_url) as conn:
-            sent = await rt.app.transaction(conn).send(_task, 1)
+            sent = await rt.app.transaction(conn).now.send(_task, 1)
             assert isinstance(sent, horsies.SentOnCommit), sent
             await conn.rollback()
         assert await _task_run_count(db_url) == 0
@@ -110,10 +110,10 @@ async def test_a_send_on_an_asyncpg_connection_outside_a_transaction_block_is_re
         # SAFETY: the asyncpg package has no type stubs; the real connection is passed to the adapter
         conn: Any = await cast('Any', asyncpg).connect(db_url)
         try:
-            _refused(await rt.app.transaction(conn).send(_task, 1))  # pyright: ignore[reportArgumentType]  # SAFETY: the test passes a bare asyncpg connection on purpose; the send refuses it at run time
+            _refused(await rt.app.transaction(conn).now.send(_task, 1))  # pyright: ignore[reportArgumentType]  # SAFETY: the test passes a bare asyncpg connection on purpose; the send refuses it at run time
             assert await _task_run_count(db_url) == 0
             async with conn.transaction():
-                sent = await rt.app.transaction(conn).send(_task, 1)  # pyright: ignore[reportArgumentType]  # SAFETY: the test passes a bare asyncpg connection on purpose; the send refuses it at run time
+                sent = await rt.app.transaction(conn).now.send(_task, 1)  # pyright: ignore[reportArgumentType]  # SAFETY: the test passes a bare asyncpg connection on purpose; the send refuses it at run time
             assert isinstance(sent, horsies.SentOnCommit), sent
         finally:
             await conn.close()

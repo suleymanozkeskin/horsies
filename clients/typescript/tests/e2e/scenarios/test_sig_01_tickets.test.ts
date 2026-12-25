@@ -15,6 +15,7 @@ import * as ledger from "./ledger.ts";
 import { MODES } from "./programs/common.ts";
 import {
   CustomerNote,
+  KeyedCustomerNote,
   CustomerReply,
   REPLIES_PER_TICKET,
   lastGate,
@@ -109,7 +110,7 @@ async function sendReply(
 
 /** Send a note, a signal that no wait of a ticket asks for, with the match key of T1: it waits in the buffer. */
 async function sendNote(app: H.Horsies, run: invariants.AnyWorkflowRunRef, text: string): Promise<void> {
-  const sent = await app.signal(run, CustomerNote, { text }, { matchKey: T1 });
+  const sent = await app.signal(run, KeyedCustomerNote, { text }, { matchKey: T1 });
 
   assert.equal(helpers.signalAnswer(sent), "BUFFERED", `${text}: ${JSON.stringify(sent)}`);
 }
@@ -377,9 +378,9 @@ describe("SIG-01 tickets take buffered, matched, deduplicated and offline replie
 const KEY = "k";
 
 /** What is sent while the ticket opens, in order, and what each wait then takes: the oldest note of its own match key.
- * A reply that carries the key of the first wait is older than every note; no wait asks for a reply. */
+ * A reply is older than every note, also with the key of a wait; no wait asks for a reply. */
 interface NoteCase {
-  readonly reply: NoteWait;
+  readonly replyKey: string;
   readonly notes: readonly (NoteWait & { readonly text: string })[];
   readonly waits: readonly NoteWait[];
   readonly taken: readonly string[];
@@ -387,21 +388,23 @@ interface NoteCase {
 
 const NOTE_CASES: Readonly<Record<string, NoteCase>> = {
   "no-key-wait-first": {
-    reply: {},
+    replyKey: "other",
     notes: [{ text: "keyed-1", matchKey: KEY }, { text: "plain-1" }, { text: "keyed-2", matchKey: KEY }, { text: "plain-2" }],
     waits: [{}, { matchKey: KEY }, { matchKey: KEY }, {}],
     taken: ["plain-1", "keyed-1", "keyed-2", "plain-2"],
   },
   "keyed-wait-first": {
-    reply: { matchKey: KEY },
+    replyKey: KEY,
     notes: [{ text: "plain-1" }, { text: "keyed-1", matchKey: KEY }, { text: "plain-2" }, { text: "keyed-2", matchKey: KEY }],
     waits: [{ matchKey: KEY }, {}, {}, { matchKey: KEY }],
     taken: ["keyed-1", "plain-1", "plain-2", "keyed-2"],
   },
 };
 
-function keyOptions(wait: NoteWait): { readonly matchKey?: string } {
-  return wait.matchKey === undefined ? {} : { matchKey: wait.matchKey };
+async function sendNoteOf(app: H.Horsies, run: invariants.AnyWorkflowRunRef, note: NoteWait & { readonly text: string }) {
+  return note.matchKey === undefined
+    ? await app.signal(run, CustomerNote, { text: note.text })
+    : await app.signal(run, KeyedCustomerNote, { text: note.text }, { matchKey: note.matchKey });
 }
 
 describe("SIG-01 a wait takes the oldest signal of its own name and match key", () => {
@@ -417,12 +420,12 @@ describe("SIG-01 a wait takes the oldest signal of its own name and match key", 
           const run = await helpersH.startWorkflow(app, prog.takeNotes, { ticketId: label, waits: noteCase.waits });
 
           await waitForBody(url, "open", label, { what: `${label}: the ticket standing at its open gate` });
-          const reply = await app.signal(run, CustomerReply, { text: "reply" }, keyOptions(noteCase.reply));
+          const reply = await app.signal(run, CustomerReply, { text: "reply" }, { matchKey: noteCase.replyKey });
 
           assert.equal(helpers.signalAnswer(reply), "BUFFERED", JSON.stringify(reply));
 
           for (const note of noteCase.notes) {
-            const sent = await app.signal(run, CustomerNote, { text: note.text }, keyOptions(note));
+            const sent = await sendNoteOf(app, run, note);
 
             assert.equal(helpers.signalAnswer(sent), "BUFFERED", `${note.text}: ${JSON.stringify(sent)}`);
           }

@@ -23,26 +23,24 @@ use crate::catalog::{
     CancelCause, DeadlineCause, EndingTaskPolicy, RunEndKind, TaskRunStateCode, WorkflowRunState,
 };
 use crate::core::defaults::{
-    DECLARED_ERROR_CODE_MAX_BYTES, DEFINITION_NAME_MAX_BYTES, MATCH_KEY_PLAIN_MAXIMUM,
-    OPERATOR_REASON_MAXIMUM,
+    DECLARED_ERROR_CODE_MAX_BYTES, DEFINITION_NAME_MAX_BYTES, OPERATOR_REASON_MAXIMUM,
 };
 use crate::core::value_codec::STORED_WRAPPER_MAXIMUM;
 use crate::operations::wire::context::scalars::{Int32, MessageText, SignedMicros};
 use crate::operations::wire::families::reads::codes::Code;
 use crate::operations::wire::families::sends::values::{LocationRetentionWire, RetentionWire};
+pub use crate::operations::wire::match_key::{MatchKeyText, MatchKeyWire};
 use crate::operations::wire::scalars::{Decimal, RawBytes, Text, UserJson};
 use crate::workflow_engine::change_waiters::{ChangeMemberRefusal, TaskEndOutcome, TokenMismatch};
 use crate::workflow_engine::durable::recorded_calls::RecordedReadRefusal;
-use crate::workflow_engine::durable::waits::ReceivedSignal;
+use crate::workflow_engine::durable::waits::{OtherMembers, ReceivedSignal};
 use crate::workflow_engine::durable::{
     ChildStart, DurableHandle, DurableStepKind, DurableStepOutcome, DurableSuspendReason,
     HeldRunNotActive, StartedChild,
 };
 use crate::workflow_engine::graph_runtime::{ChildAtParentEnd, GraphTimerTarget};
 use crate::workflow_engine::lifecycle::StoredAnswer;
-use crate::workflow_engine::signals::{
-    EndRequested, ReplyNotComingCause, SignalDelivery, SignalMatchKey,
-};
+use crate::workflow_engine::signals::{EndRequested, ReplyNotComingCause, SignalDelivery};
 
 /// A registered name (a task, a workflow, a signal, a published value).
 pub type NameText = Text<DEFINITION_NAME_MAX_BYTES>;
@@ -52,8 +50,6 @@ pub fn name_text_of(name: &crate::refusal::RegisteredName) -> NameText {
 }
 /// An error code of a step or a body.
 pub type ErrorCodeText = Text<DECLARED_ERROR_CODE_MAX_BYTES>;
-/// The match key of a signal.
-pub type MatchKeyText = Text<MATCH_KEY_PLAIN_MAXIMUM>;
 /// The reason of an end request that a run took: the call that sent it checked it.
 pub type TakenReasonText = Text<OPERATOR_REASON_MAXIMUM>;
 /// An `i64` of the core that can pass `2^53 - 1`: decimal text.
@@ -154,6 +150,14 @@ context_choice! {
     pub enum ChildAtParentEndWire mirrors ChildAtParentEnd {
         Cancel = "CANCEL",
         KeepRunning = "KEEP_RUNNING",
+    }
+}
+
+context_choice! {
+    /// What the end of a wait for first does with its other members.
+    pub enum OtherMembersWire mirrors OtherMembers {
+        LetRun = "LET_RUN",
+        Stop = "STOP",
     }
 }
 
@@ -495,23 +499,6 @@ context_record! {
     pub struct KnownSentSignalWire {
         receiver: KnownRunLocationWire,
         dedup_digest: Uuid,
-    }
-}
-
-context_union! {
-    /// The match key of a signal or of a signal member.
-    pub enum MatchKeyWire, tag "kind" {
-        NoKey = "no_key" {},
-        Key = "key" { key: MatchKeyText },
-    }
-}
-
-impl From<MatchKeyWire> for SignalMatchKey {
-    fn from(wire: MatchKeyWire) -> Self {
-        match wire {
-            MatchKeyWire::NoKey {} => Self::NoKey,
-            MatchKeyWire::Key { key } => Self::Key(key.0),
-        }
     }
 }
 

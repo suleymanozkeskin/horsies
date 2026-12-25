@@ -418,6 +418,7 @@ pub struct CheckedClient {
     code: Arc<AppCode>,
     declared: Arc<DeclaredDefinitions>,
     config_sites: ConfigSites,
+    config_findings: Vec<CheckProblem>,
 }
 
 impl CheckedClient {
@@ -429,6 +430,7 @@ impl CheckedClient {
         code: AppCode,
         declared: DeclaredDefinitions,
         config_sites: ConfigSites,
+        config_findings: Vec<CheckProblem>,
     ) -> CheckedClient {
         CheckedClient {
             family,
@@ -437,6 +439,7 @@ impl CheckedClient {
             code: Arc::new(code),
             declared: Arc::new(declared),
             config_sites,
+            config_findings,
         }
     }
 
@@ -457,7 +460,15 @@ impl CheckedClient {
             code,
             declared,
             ConfigSites::not_captured(),
+            Vec::new(),
         )
+    }
+
+    /// The findings of the check of the config: each has the severity
+    /// [`CheckSeverity::Finding`]. The answer of `create` does not hold them;
+    /// the command `check` lists them, and the start of a worker logs them.
+    pub fn config_findings(&self) -> &[CheckProblem] {
+        &self.config_findings
     }
 
     /// The declared definitions of the build, with their sites. Visible to the

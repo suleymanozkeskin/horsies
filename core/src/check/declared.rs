@@ -21,9 +21,9 @@ use std::fmt;
 use std::time::Duration;
 
 use crate::broker::registries::{
-    wait_edges_of, EndHookDeadline, ExecutionMode, HookTargetSpec, RetentionFamily,
-    RunLimitBinding, RunLimitScope, RunLimitWhenFull, TaskKind, WaitEdgeSpec, WaitTarget,
-    WorkflowForm,
+    wait_edges_of, EndHookDeadline, ExecutionMode, HookTargetSpec, PlaceReuseStart,
+    RetentionFamily, RunLimitBinding, RunLimitScope, RunLimitWhenFull, TaskKind, WaitEdgeSpec,
+    WaitTarget, WorkflowForm,
 };
 use crate::check::{DefinitionSite, RetryCodeDeclaration};
 use crate::core::config::schedule::SchedulePattern;
@@ -204,15 +204,22 @@ pub struct DeclaredRetentionClass {
     pub site: DefinitionSite,
 }
 
+/// The reuse delay of a run limit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeclaredPlaceReuse {
+    /// Above 0, at most `DEADLINE_LENGTH_MAXIMUM`.
+    pub delay_micros: DeclaredNumber,
+    pub counts_from: PlaceReuseStart,
+}
+
 /// A run limit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeclaredRunLimit {
     pub name: String,
     /// The open places of a new limit: 1 to `RUN_LIMIT_MAXIMUM`.
     pub initial_max_open: DeclaredNumber,
-    /// How long a freed place waits before a run takes it, in microseconds:
-    /// above 0, at most `DEADLINE_LENGTH_MAXIMUM`; none: at once.
-    pub place_reuse_after_micros: Option<DeclaredNumber>,
+    /// The delay before a place is taken again; none: at once after its holder's end.
+    pub place_reuse: Option<DeclaredPlaceReuse>,
     pub when_full: RunLimitWhenFull,
     /// The top-level input field that keys the limit; `Some` exactly when
     /// `scope` is [`RunLimitScope::InputField`].
@@ -736,6 +743,56 @@ pub struct DeclaredCodeSchedule {
     pub site: DefinitionSite,
 }
 
+/// The code schedules that the app owns, under the name of their set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeclaredScheduleSet {
+    pub name: String,
+    pub schedules: Vec<DeclaredCodeSchedule>,
+    /// The site of the set declaration.
+    pub site: DefinitionSite,
+}
+
+/// The code schedules of an app, as its client declares them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeclaredCodeSchedules {
+    /// The app declares no schedule set.
+    NoSet,
+    Set(DeclaredScheduleSet),
+}
+
+impl DeclaredCodeSchedules {
+    /// The schedules of the set; none without a set. Pure.
+    pub fn listed(&self) -> &[DeclaredCodeSchedule] {
+        match self {
+            Self::NoSet => &[],
+            Self::Set(set) => &set.schedules,
+        }
+    }
+
+    /// The schedules of the set `test-set`.
+    #[cfg(test)]
+    pub(crate) fn test_set(schedules: Vec<DeclaredCodeSchedule>) -> Self {
+        Self::Set(DeclaredScheduleSet {
+            name: "test-set".to_owned(),
+            schedules,
+            site: DefinitionSite::NotCaptured,
+        })
+    }
+
+    /// The schedules of the set, to change them; it makes the empty set
+    /// `test-set` when there is no set.
+    #[cfg(test)]
+    pub(crate) fn listed_mut(&mut self) -> &mut Vec<DeclaredCodeSchedule> {
+        if *self == Self::NoSet {
+            *self = Self::test_set(Vec::new());
+        }
+        match self {
+            Self::Set(set) => &mut set.schedules,
+            Self::NoSet => panic!("the set is made above"),
+        }
+    }
+}
+
 /// The cap of the running tasks of the whole cluster.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeclaredClusterCap {
@@ -785,7 +842,7 @@ pub struct DeclaredDefinitions {
     pub tasks: Vec<DeclaredTask>,
     pub workflows: Vec<DeclaredWorkflow>,
     pub workflow_versions: Vec<DeclaredWorkflowVersion>,
-    pub code_schedules: Vec<DeclaredCodeSchedule>,
+    pub code_schedules: DeclaredCodeSchedules,
     pub cluster_settings: DeclaredClusterSettings,
     /// The site of the call that builds the definitions list.
     pub site: DefinitionSite,
@@ -822,6 +879,7 @@ impl DeclaredDefinitions {
     /// The code schedule named `name`, when the definitions list it. Pure.
     pub fn code_schedule(&self, name: &str) -> Option<&DeclaredCodeSchedule> {
         self.code_schedules
+            .listed()
             .iter()
             .find(|schedule| schedule.name == name)
     }
@@ -1070,7 +1128,16 @@ mod widened_for_tests {
                     .iter()
                     .map(|version| version_of(&workflow_retention, version))
                     .collect(),
-                code_schedules: defs.code_schedules.iter().map(schedule_of).collect(),
+                code_schedules: match &defs.code_schedules {
+                    crate::broker::registries::CodeSchedules::NoSet => DeclaredCodeSchedules::NoSet,
+                    crate::broker::registries::CodeSchedules::Set(set) => {
+                        DeclaredCodeSchedules::Set(DeclaredScheduleSet {
+                            name: set.name.clone(),
+                            schedules: set.schedules.iter().map(schedule_of).collect(),
+                            site: DefinitionSite::NotCaptured,
+                        })
+                    }
+                },
                 cluster_settings: widened_cluster_settings(&defs.cluster_settings),
                 site: DefinitionSite::NotCaptured,
             }
@@ -1109,7 +1176,10 @@ mod widened_for_tests {
         DeclaredRunLimit {
             name: limit.name.clone(),
             initial_max_open: limit.initial_max_open.into(),
-            place_reuse_after_micros: limit.place_reuse_after.map(DeclaredNumber::microseconds_of),
+            place_reuse: limit.place_reuse.map(|reuse| DeclaredPlaceReuse {
+                delay_micros: DeclaredNumber::microseconds_of(reuse.delay),
+                counts_from: reuse.counts_from,
+            }),
             when_full: limit.when_full,
             key_field: limit.key_field.clone(),
             scope: limit.scope,

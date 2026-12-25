@@ -134,6 +134,7 @@ def reply_for(reason: Reason) -> Reply:
         case (
             RetryCondition.LATER
             | RetryCondition.SAME_CALL_AGAIN
+            | RetryCondition.SAME_CALL_READS_THE_STATE
             | RetryCondition.AFTER_DEPLOYMENT_CHANGE
             | RetryCondition.AFTER_CALLER_TRANSACTION_RESTART
         ):  # the same call later can work
@@ -171,12 +172,12 @@ async def create_invoice(conn: AsyncConnection, invoice: InvoiceInput) -> Reply:
         if inserted.rowcount == 0:
             return Reply(409, {"error": f"invoice {invoice.invoice_id} exists"})
         tx = app.transaction(conn)
-        email = await tx.send(send_invoice_email, created_email(invoice))
+        email = await tx.now.send(send_invoice_email, created_email(invoice))
         if not isinstance(email, SentOnCommit):
             return reply_for(email.reason)  # this transaction can only roll back now
         # A start in a caller transaction is held: horsies applies it after the commit. `run` is the run it makes;
         # `app.call_answer(started.call)` reads the answer of the apply.
-        started = await tx.start(invoice_lifecycle, invoice)
+        started = await tx.after_commit.start(invoice_lifecycle, invoice)
         if not isinstance(started, StartHeld):
             return reply_for(started.reason)  # this transaction can only roll back now
     return Reply(201, {"run_id": started.run.id.to_text()})

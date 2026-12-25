@@ -135,7 +135,7 @@ const renderReportBody = implement(renderReport, async (_attempt, input): Promis
 - Shared thread: the body runs on a worker thread of a shared child process. A body that blocks its thread holds only its seat. A thread cannot be cancelled and it takes no `cancelGrace` or `onStopRequest`.
   A body past its `timeout` ends `TASK_TIMEOUT` when it returns, or `TASK_STUCK` when its child process is killed.
 - Isolated: the process is the boundary. `cancelGrace` after a cancel it is killed (`"KILL_AFTER_GRACE"`, the default),
-  or it is left to the body (`"LEAVE_TO_BODY"`): the body checks `attempt.stopRequest()`. Only an isolated task names `onStopRequest`. Its timeout is a stop request too: a body that goes on is killed after `cancelGrace` (5 s with `"LEAVE_TO_BODY"`).
+  or it is left to the body (`"LEAVE_TO_BODY"`): the body checks `attempt.stopRequest()` in its loop. `check` lists a body that never does (`STOP_REQUEST_NOT_READ`, a finding). Only an isolated task names `onStopRequest`. Its timeout is a stop request too: a body that goes on is killed after `cancelGrace` (5 s with `"LEAVE_TO_BODY"`).
 - A shared child that dies with two or more runs in it and no known culprit ends each attempt in it with `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` (a member of `PROCESS_LOSS_CODES`).
   A run whose retry policy lists that code runs again alone in an isolated child, to find the culprit. After a crash, a retry and the next wake-up of a workflow wait until a worker has an `isolated` group. Give at least one worker `isolated: { count: 1 }`.
   With the default `Retry.none()` the run ends failed.
@@ -190,7 +190,7 @@ const syncAccount = defineTask({
 - A `RunLimit` bounds the open runs under one name. `whenFull: "WAIT"` queues the run in arrival order (bounded by its deadline).
   A workflow with a `WAIT` run limit takes a finite deadline (`LIMITED_WORKFLOW_WITHOUT_DEADLINE`).
   `"REFUSE"` gives `NOT_SENT` with `RUN_LIMIT_FULL` and writes nothing. `perKey(key, { field })` limits per key of the input. `perCreatingRun()` limits per creating run (the run whose body makes the call). Runs that no run makes (a call of the app, a fire of a schedule, a rerun) count together, as one creating run.
-  `placeReuseDelay` is the least time from the start of one run to the start of the next in the same place. It counts from the take of the place, so it is no pause after the end: a run that takes longer than the delay (a batch of variable length) is followed at once. For a gap from end to start, the body sleeps at its end.
+  `placeReuseDelay` keeps a place closed for a time. `PlaceReuseDelay.fromTake(d)` is a rate, from the start of one run to the start of the next: a run longer than the delay is followed at once. `PlaceReuseDelay.fromEnd(d)` is a gap, from the end of one run to the start of the next, also after a crash or a timeout. Do not sleep in the body for a gap.
 - Change the live bound with `app.limits.setMaxOpen(...)`. See `monitoring.md`.
 
 ## The attempt
@@ -244,7 +244,7 @@ const importRowsBody = implement(importRows, async (attempt, input): Promise<Tas
 ```
 
 A task that uses a published value lists it in `published: [...]`.
-Read the latest value with `app.published(run, PROGRESS)` or wait for a newer one with `app.waitPublished(...)`.
+Read the latest value with `app.published(run, PROGRESS)` or wait for a newer one with `app.waitPublished(...)`: `SEEN` (`value`, `token`), `NO_NEW_VALUE_YET` (the run is open: wait again) or `NO_MORE_VALUES` (`end`; the run ended: stop).
 
 ## Send a task
 
@@ -362,12 +362,13 @@ async function waitForCharge(app: Horsies, run: RunRefOf<typeof chargeCard>): Pr
 
 ## Lost replies
 
-A reply can be lost after the commit. The outcome is then `MAYBE_SENT`, `MAYBE_STARTED`, `MAYBE_SIGNALED` or `MAYBE_RERUN`. `reason.retry` says the repair. A command, a schedule write and a schedule fire have no key. Their `Maybe` has `ONLY_AS_REPEAT`, and `app.repeat` does not take it. They set a state, so make the same call again: its answer shows whether the first call was applied (for example, a second `pause` answers `ALREADY_IN_TARGET_STATE`). A `signalOrStart` with no dedup key cannot be repaired; give a dedup key.
+A reply can be lost after the commit. The outcome is then `MAYBE_SENT`, `MAYBE_STARTED`, `MAYBE_SIGNALED` or `MAYBE_RERUN`. `reason.retry` says the repair. A command, a schedule write and a schedule fire give `MAYBE_APPLIED`, `MAYBE_SCHEDULE_CREATED` or `MAYBE_FIRED`.
 
 | `reason.retry` | Repair |
 |---|---|
 | `"SAME_CALL_AGAIN"` | The call had a key (or a signal dedup key). Call it again. |
-| `"ONLY_AS_REPEAT"` | The call had no key. After a send, a batch send, a start, a signal or a rerun, call `app.repeat(maybe)`. Never call `send` again: it writes a second run. |
+| `"ONLY_AS_REPEAT"` | The call had no key. Call `app.repeat(maybe)`. Never call `send` again: it writes a second run. |
+| `"SAME_CALL_READS_THE_STATE"` | A command, a schedule write or a schedule fire. Make the same call again: its answer says which state it found (a second `pause` answers `ALREADY_IN_TARGET_STATE`). `app.repeat` does not take it. |
 
 ```ts
 async function sendAndRepair(app: Horsies, input: ChargeInput): Promise<string> {
@@ -427,7 +428,12 @@ async function cancelThenRerun(app: Horsies, run: RunRefOf<typeof chargeCard>): 
 ## Caller transactions
 
 `app.inTransaction(connection, body)` runs `body` in a transaction on a driver connection to the horsies database.
-horsies sends `BEGIN` and `COMMIT`. An unkeyed send is written in that transaction. The run exists if and only if the transaction commits.
+horsies sends `BEGIN` and `COMMIT`. The object of a call says when the call takes effect:
+
+- `tx.now` writes the call in that transaction: `send`, `sendBatch`, `rerun`. The run exists if and only if the transaction commits.
+- `tx.afterCommit` holds the call: `sendKeyed`, `sendBatchKeyed`, `start`, `startKeyed`, `startBatch`, `startBatchKeyed`, `signal`, `signalOrStart`, `rerunKeyed`. horsies applies it after the commit, and the apply can refuse it.
+
+`tx` has no call of its own.
 `tx.connection` runs your own SQL in the same transaction.
 
 <!-- check: run runCallerTransactionExample -->
@@ -441,7 +447,7 @@ async function sendWithTheOrder(app: Horsies, connection: Client, orderId: strin
   const done = await app.inTransaction(connection, async (tx) => {
     await tx.connection.query("INSERT INTO orders (id) VALUES ($1)", [orderId]);
 
-    return await tx.send(chargeCard, { account: orderId, cents: 500 });
+    return await tx.now.send(chargeCard, { account: orderId, cents: 500 });
   });
 
   switch (done.kind) {
@@ -483,10 +489,10 @@ export async function runCallerTransactionExample(url: string): Promise<void> {
 
 - A call in a caller transaction has no `MAYBE_...`: a failed call leaves the transaction able only to roll back, and the commit decides.
   The outcome of the whole block is `COMMITTED`, `ROLLED_BACK`, `NOT_COMMITTED` or `MAYBE_COMMITTED` (reconcile by `reason.runIds`).
-- An unkeyed send, send batch and rerun are written with the transaction (`SENT_ON_COMMIT`, `BATCH_SENT_ON_COMMIT`, `RERUN_ON_COMMIT`).
-  Every other call is held (`SEND_HELD`, `START_HELD`, `SIGNAL_HELD`, ...) and applied after the commit. Read its answer with `app.callAnswer(held.call)`.
+- A call of `tx.now` gives `SENT_ON_COMMIT`, `BATCH_SENT_ON_COMMIT` or `RERUN_ON_COMMIT`.
+  A call of `tx.afterCommit` gives a held outcome (`SEND_HELD`, `START_HELD`, `SIGNAL_HELD`, ...). Read its answer with `app.callAnswer(held.call)`. A refusal at the apply also writes a `HELD_CALL_REFUSED_EVENT` to the feed and to `app.ops.onNotice`.
 - `app.inTransaction(connection, { database: "name" }, body)` wraps a connection to a separate app database declared in `appDatabases`.
-  Install the outbox once with `app.ops.installOutbox("billing")` (idempotent). Each call then writes one outbox row, and a worker relays it. See `configs.md`.
+  Install the outbox once with `app.ops.installOutbox("billing")` (idempotent). It has only `tx.afterCommit`, with every call. Each call writes one outbox row, and a worker relays it. See `configs.md`.
 - An exception that the body throws rolls the transaction back and is thrown again. It is not a horsies failure.
 
 ## The client has one app type

@@ -141,7 +141,7 @@ def test_cli_argument_parsing_exit_codes(argv: list[str], expected_code: int) ->
 
 
 def test_cli_check_definitions_valid_invalid_and_live_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
-    """`horsies check` returns EXIT_OK on valid `Definitions`, EXIT_REFUSED on invalid, EXIT_USAGE_INVALID for `--live`."""
+    """`horsies check` returns EXIT_OK on valid `Definitions`, EXIT_PROBLEMS on invalid, EXIT_USAGE_INVALID for `--live`."""
     _install_fake_mod(
         monkeypatch,
         '_horsies_cli_defs_mod',
@@ -150,7 +150,7 @@ def test_cli_check_definitions_valid_invalid_and_live_rejected(monkeypatch: pyte
         WRONG=123,
     )
     assert cli_mod.main(['check', '_horsies_cli_defs_mod:VALID']) == cli_mod.EXIT_OK
-    assert cli_mod.main(['check', '_horsies_cli_defs_mod:INVALID']) == cli_mod.EXIT_REFUSED
+    assert cli_mod.main(['check', '_horsies_cli_defs_mod:INVALID']) == cli_mod.EXIT_PROBLEMS
     assert cli_mod.main(['check', '--live', '_horsies_cli_defs_mod:VALID']) == cli_mod.EXIT_USAGE_INVALID
     assert cli_mod.main(['check', '_horsies_cli_defs_mod:WRONG']) == cli_mod.EXIT_USAGE_INVALID
     assert cli_mod.main(['check', '_no_such_module_xyz:APP']) == cli_mod.EXIT_IMPORT_ERROR
@@ -161,14 +161,14 @@ def test_cli_check_definitions_valid_invalid_and_live_rejected(monkeypatch: pyte
     [
         pytest.param(LiveCheckPassed(installation='id', short_samples=()), cli_mod.EXIT_OK, id='live_ok'),
         pytest.param(
-            LiveCheckReport(problems=(), findings=(ConfigProblem(code=CheckProblemCode.AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND, severity='FINDING', subject=CheckSubject(text='db'), detail='warn', location=NoSourceLocation(cause=NoSourceCause.NOT_CAPTURED)),), installation='id', short_samples=()),
+            LiveCheckReport(problems=(), findings=(ConfigProblem(code=CheckProblemCode.SYNCHRONOUS_REPLICATION_OFF, severity='FINDING', subject=CheckSubject(text='db'), detail='warn', location=NoSourceLocation(cause=NoSourceCause.NOT_CAPTURED)),), installation='id', short_samples=()),
             cli_mod.EXIT_FINDINGS,
             id='live_warning_only_findings',
         ),
         pytest.param(
             LiveCheckReport(problems=(ConfigProblem(code=CheckProblemCode.APP_DATABASE_OUTBOX_MISSING, severity='PROBLEM', subject=CheckSubject(text='db'), detail='missing', location=NoSourceLocation(cause=NoSourceCause.NOT_CAPTURED)),), findings=(), installation='id', short_samples=()),
-            cli_mod.EXIT_REFUSED,
-            id='live_problem_refused',
+            cli_mod.EXIT_PROBLEMS,
+            id='live_problem',
         ),
         pytest.param(
             NotChecked(TransientError(code=TransientCode.DATABASE_UNREACHABLE, subject=ReasonSubject(call=CallName.CHECK_LIVE, target=None), detail='down')),
@@ -177,7 +177,7 @@ def test_cli_check_definitions_valid_invalid_and_live_rejected(monkeypatch: pyte
         ),
         pytest.param(
             NotChecked(DeployError(code=DeployCode.DATABASE_SCHEMA_OBJECT_MISSING, subject=ReasonSubject(call=CallName.CHECK_LIVE, target=None), detail='missing')),
-            cli_mod.EXIT_REFUSED,
+            cli_mod.EXIT_DEPLOYMENT_PROBLEM,
             id='live_deploy_error',
         ),
     ],
@@ -247,14 +247,14 @@ def test_cli_worker_exit_codes(
     ('core_reply', 'expected_rc'),
     [
         pytest.param({'kind': 'RESET', 'previous': 'old', 'current': 'new'}, cli_mod.EXIT_OK, id='reset_ok'),
-        pytest.param({'kind': 'CURRENT_DIFFERS', 'stored': 'other'}, cli_mod.EXIT_REFUSED, id='reset_current_differs'),
-        pytest.param({'kind': 'NOT_RECORDED'}, cli_mod.EXIT_REFUSED, id='reset_not_recorded'),
-        pytest.param({'kind': 'NO_INSTALLATION_TABLE'}, cli_mod.EXIT_REFUSED, id='reset_no_table'),
+        pytest.param({'kind': 'CURRENT_DIFFERS', 'stored': 'other'}, cli_mod.EXIT_DEPLOYMENT_PROBLEM, id='reset_current_differs'),
+        pytest.param({'kind': 'NOT_RECORDED'}, cli_mod.EXIT_DEPLOYMENT_PROBLEM, id='reset_not_recorded'),
+        pytest.param({'kind': 'NO_INSTALLATION_TABLE'}, cli_mod.EXIT_DEPLOYMENT_PROBLEM, id='reset_no_table'),
         pytest.param({'kind': 'OUTCOME_UNKNOWN', 'message': 'lost'}, cli_mod.EXIT_TRANSIENT, id='reset_outcome_unknown'),
         pytest.param({'kind': 'FAILED', 'message': 'db err'}, cli_mod.EXIT_TRANSIENT, id='reset_failed'),
         pytest.param(
             {'kind': 'FAILED', 'message': 'another family', 'code': 'DATABASE_OF_OTHER_CLIENT_FAMILY'},
-            cli_mod.EXIT_REFUSED,
+            cli_mod.EXIT_DEPLOYMENT_PROBLEM,
             id='reset_other_family',
         ),
     ],

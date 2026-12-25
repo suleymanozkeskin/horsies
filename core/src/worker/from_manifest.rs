@@ -100,6 +100,8 @@ mod fresh_child_tests;
 #[cfg(test)]
 mod host_tests;
 #[cfg(test)]
+mod idle_count_tests;
+#[cfg(test)]
 mod isolated_timeout_tests;
 #[cfg(test)]
 mod killed_span_tests;
@@ -205,7 +207,7 @@ use crate::broker::outbox::AppDatabaseInstallationCheck;
 use crate::broker::pools::{CloseOutcome, PoolSettingsError};
 use crate::broker::process_listener::ChannelSubscriptionRefused;
 use crate::broker::registries::{
-    ClusterSettingsDeclaration, CodeScheduleDeclaration, QueueDeclaration, RegistrationError,
+    ClusterSettingsDeclaration, CodeSchedules, QueueDeclaration, RegistrationError,
     RetentionClassDeclaration, RunLimitDeclaration, SegmentStepLimit, TaskDeclaration,
     WorkflowDeclaration, WorkflowVersionBody, WorkflowVersionDeclaration,
 };
@@ -251,7 +253,7 @@ pub struct AppDefinitions {
     pub tasks: Vec<TaskDeclaration>,
     pub workflows: Vec<WorkflowDeclaration>,
     pub workflow_versions: Vec<WorkflowVersionDeclaration>,
-    pub code_schedules: Vec<CodeScheduleDeclaration>,
+    pub code_schedules: CodeSchedules,
     pub cluster_settings: ClusterSettingsDeclaration,
 }
 

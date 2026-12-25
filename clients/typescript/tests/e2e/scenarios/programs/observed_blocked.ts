@@ -8,6 +8,7 @@ import {
   Duration,
   RunLimit,
   Schedule,
+  ScheduleSet,
   SchedulePattern,
   defineDurableFunction,
   defineTask,
@@ -87,7 +88,7 @@ export function program(): Program {
   });
 
   cached = {
-    definitions: scenarioDefinitions({ tasks: [heldBody], workflows: [brokenBody], schedules: [schedule] }),
+    definitions: scenarioDefinitions({ tasks: [heldBody], workflows: [brokenBody], schedules: ScheduleSet({ name: "test", schedules: [schedule] }) }),
     broken,
   };
 

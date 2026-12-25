@@ -269,14 +269,16 @@ describe("a live worker ends and refuses as the spec says", () => {
           let txEntries: ReadonlyArray<readonly [string, string, Refused]> = [];
 
           ignore(await client.inTransaction(pg, async (tx) => {
-            const inTx = tx as unknown as Record<string, (...args: unknown[]) => Promise<Refused>>;
+            // SAFETY: the options break the types on purpose; the client refuses each of them at run time.
+            const written = tx.now as unknown as Record<string, (...args: unknown[]) => Promise<Refused>>;
+            const held = tx.afterCommit as unknown as Record<string, (...args: unknown[]) => Promise<Refused>>;
 
             txEntries = [
-              ["tx.send", "NOT_SENT", await inTx["send"]!(ECHO, 1, options)],
-              ["tx.sendKeyed", "NOT_SENT", await inTx["sendKeyed"]!(ECHO, 1, { ...options, key: keyOf(label) })],
-              ["tx.sendBatch", "NOT_SENT", await inTx["sendBatch"]!(ECHO, [{ input: 1, ...options }])],
-              ["tx.start", "NOT_STARTED", await inTx["start"]!(OPTION_WORKFLOW, 1, options)],
-              ["tx.startBatch", "NOT_STARTED", await inTx["startBatch"]!(OPTION_WORKFLOW, [{ input: 1, ...options }])],
+              ["tx.now.send", "NOT_SENT", await written["send"]!(ECHO, 1, options)],
+              ["tx.afterCommit.sendKeyed", "NOT_SENT", await held["sendKeyed"]!(ECHO, 1, { ...options, key: keyOf(label) })],
+              ["tx.now.sendBatch", "NOT_SENT", await written["sendBatch"]!(ECHO, [{ input: 1, ...options }])],
+              ["tx.afterCommit.start", "NOT_STARTED", await held["start"]!(OPTION_WORKFLOW, 1, options)],
+              ["tx.afterCommit.startBatch", "NOT_STARTED", await held["startBatch"]!(OPTION_WORKFLOW, [{ input: 1, ...options }])],
             ];
 
           }));
@@ -388,9 +390,9 @@ describe("a worker with a bad schedule", () => {
           const scriptPath = path.join(directory, "worker_script.ts");
 
           const source = [
-            `import { Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention, Schedule, SchedulePattern } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
+            `import { Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention, Schedule, ScheduleSet, SchedulePattern } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
             `const task = defineTask({ name: "sched_task", input: h.int(), output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(10), retention: Retention.days(1) });`,
-            `const definitions = Definitions({ tasks: [implement(task, async () => ok(1))], schedules: [Schedule({ name: "bad", target: task, input: 1, pattern: ${pattern}, timezone: ${timezone}, catchUp: 1 })] });`,
+            `const definitions = Definitions({ tasks: [implement(task, async () => ok(1))], schedules: ScheduleSet({ name: "test", schedules: [Schedule({ name: "bad", target: task, input: 1, pattern: ${pattern}, timezone: ${timezone}, catchUp: 1 })] }) });`,
             `const created = Horsies.create(definitions, { database: { url: process.env.HORSIES_CLI_DB_URL ?? "" }, worker: { name: "sched-worker", sharedAsync: { count: 1, seatsPerProcess: 1, maxDrainTime: Duration.seconds(5) } } });`,
             `if (created.kind === "ERR") { process.stderr.write("REFUSED " + created.error.code + " " + created.error.problems.map((p) => p.code).join(",") + "\\n"); process.exit(4); }`,
             `await created.value.serve();`,

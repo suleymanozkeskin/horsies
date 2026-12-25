@@ -211,6 +211,19 @@ fn conflict_problem(conflict: &RegistryConflict, sites: &LiveSites<'_>) -> Check
             "the name belongs to a schedule that an operator made",
             sites.schedule(schedule),
         ),
+        RegistryConflict::ScheduleNameOwnedByOtherSet {
+            schedule,
+            declared_set,
+            owner_set,
+        } => problem(
+            CheckProblemCode::ScheduleNameOwnedByOtherSet,
+            schedule,
+            &format!(
+                "this build lists it in the schedule set `{declared_set}`; it belongs to the \
+                 schedule set `{owner_set}`"
+            ),
+            sites.schedule(schedule),
+        ),
         RegistryConflict::WorkflowForm {
             workflow,
             stored,
@@ -416,12 +429,6 @@ pub fn live_problems_of(finding: &LiveFinding, sites: &LiveSites<'_>) -> CheckPr
                 "idle_in_transaction_session_timeout is {idle_timeout:?}; the wake-up time \
                  limit is {wake_up_time_limit:?}"
             ),
-            server_setting(),
-        ),
-        LiveFinding::AutovacuumNaptimeAboveOneSecond { naptime } => advice(
-            CheckProblemCode::AutovacuumNaptimeAboveOneSecond,
-            "server",
-            &format!("autovacuum_naptime is {naptime:?}; the limit is 1 s"),
             server_setting(),
         ),
         LiveFinding::WorkersDisagreeOnTaskMode {

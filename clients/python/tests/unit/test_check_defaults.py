@@ -9,7 +9,9 @@ from __future__ import annotations
 import sys
 import types
 from datetime import timedelta
+from pathlib import Path
 from typing import Final, cast
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -184,7 +186,7 @@ def test_live_check_carries_static_findings_into_output_and_exit_code(
         monkeypatch.setattr(cli_mod, 'load_app_object', fake_load)
         return cli_mod.main(['check', '--live', 'unused:APP'])
 
-    assert run_live_check(horsies.LiveCheckPassed(installation='inst-1', short_samples=())) == 1
+    assert run_live_check(horsies.LiveCheckPassed(installation='inst-1', short_samples=())) == 7
     out = capsys.readouterr()
     assert out.out == 'installation id: inst-1\nlive check passed\n'
     assert out.err == (
@@ -197,7 +199,7 @@ def test_live_check_carries_static_findings_into_output_and_exit_code(
         run_live_check(
             horsies.LiveCheckReport(problems=(), findings=(live_finding,), installation='inst-1', short_samples=())
         )
-        == 1
+        == 7
     )
     out = capsys.readouterr()
     assert out.out == 'installation id: inst-1\n'
@@ -214,7 +216,7 @@ def test_live_check_carries_static_findings_into_output_and_exit_code(
         run_live_check(
             horsies.LiveCheckReport(problems=(live_problem,), findings=(), installation='inst-1', short_samples=())
         )
-        == 2
+        == 8
     )
     out = capsys.readouterr()
     assert out.out == 'installation id: inst-1\n'
@@ -240,7 +242,7 @@ def test_live_check_carries_static_findings_into_output_and_exit_code(
                 ),
             )
         )
-        == 3
+        == 4
     )
     out = capsys.readouterr()
     assert out.err == (
@@ -262,7 +264,7 @@ def test_live_check_carries_static_findings_into_output_and_exit_code(
                 ),
             )
         )
-        == 2
+        == 3
     )
     out = capsys.readouterr()
     assert out.err == (
@@ -359,29 +361,82 @@ def test_the_check_of_an_app_says_when_a_lost_worker_is_dead_and_its_work_recove
     assert out.out.splitlines()[-1:] == (lines or ['[DEFAULT] retention (workflow plain_flow version 1): 7 days'])
 
 
+def _with_a_schedule() -> Definitions:
+    @horsies.task('ticked', execution=Execution.SHARED, timeout=10 * SECOND)
+    async def ticked(attempt: AsyncAttempt, value: int) -> TaskResult[int]:
+        _ = attempt
+        return Ok(value)
+
+    every_second = horsies.Schedule(
+        'each_second', ticked, 1, pattern=horsies.SchedulePattern.interval(SECOND), timezone=ZoneInfo('UTC'), catch_up=1
+    )
+    return Definitions(tasks=(ticked,), schedules=horsies.ScheduleSet('billing', (every_second,)))
+
+
+@pytest.mark.parametrize('app_class', [horsies.AsyncHorsies, horsies.Horsies])
+@pytest.mark.parametrize('scheduler', [None, horsies.Scheduler()])
+def test_the_check_of_an_app_names_a_worker_that_lists_schedules_and_has_no_scheduler_and_create_takes_it(
+    app_class: type[horsies.AsyncHorsies] | type[horsies.Horsies],
+    scheduler: horsies.Scheduler | None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    database = horsies.Database(url='postgresql://postgres@127.0.0.1:1/unused')
+    created = app_class.create(_with_a_schedule(), database=database, worker=_worker(short=False), scheduler=scheduler)
+    assert isinstance(created, Ok), created
+    module = types.ModuleType('_horsies_check_scheduler_mod')
+    vars(module).update(APP=created.value)
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    status = cli_mod.main(['check', f'{module.__name__}:APP'])
+    listed = capsys.readouterr().err.splitlines()
+    if scheduler is not None:
+        assert (status, listed) == (cli_mod.EXIT_OK, [])
+        return
+    assert status == cli_mod.EXIT_FINDINGS
+    finding, place, fix = listed
+    assert finding == (
+        '[FINDING] WORKER_HAS_NO_SCHEDULER (worker profile lost_worker_line): the schedule set billing lists 1 '
+        'schedule(s), and the app has no scheduler: they do not fire on this worker'
+    )
+    # The command names a file below its working folder by the short path.
+    file, _line, _column = place.removeprefix('  --> ').rsplit(':', 2)
+    assert Path(file).resolve() == Path(__file__).resolve(), place
+    assert fix == (
+        '  = fix: Pass `scheduler=Scheduler()` to the app if this worker must fire these schedules. '
+        'If another worker fires them, nothing is wrong.'
+    )
+
+
 def test_the_exit_statuses_of_the_check_command_are_the_closed_set_of_the_core() -> None:
     assert [
         cli_mod.EXIT_OK,
-        cli_mod.EXIT_FINDINGS,
-        cli_mod.EXIT_REFUSED,
+        cli_mod.EXIT_DEPLOYMENT_PROBLEM,
         cli_mod.EXIT_TRANSIENT,
         cli_mod.EXIT_IMPORT_ERROR,
+        cli_mod.EXIT_FINDINGS,
+        cli_mod.EXIT_PROBLEMS,
         cli_mod.EXIT_USAGE_INVALID,
         cli_mod.EXIT_CHECK_CRASHED,
-    ] == [0, 1, 2, 3, 5, 64, 70]
+    ] == [0, 3, 4, 6, 7, 8, 64, 70]
+    worker_numbers = {number: code for code, number in WORKER_EXIT_CODE_NUMBERS.items()}
+    # A number that both commands give means the same; findings and problems have numbers that no worker gives.
+    assert worker_numbers[cli_mod.EXIT_DEPLOYMENT_PROBLEM] is WorkerExitCode.DEPLOYMENT_PROBLEM
+    assert worker_numbers[cli_mod.EXIT_TRANSIENT] is WorkerExitCode.DATABASE_UNREACHABLE
+    assert worker_numbers[cli_mod.EXIT_IMPORT_ERROR] is WorkerExitCode.MODULE_IMPORT_FAILED
+    assert not {cli_mod.EXIT_FINDINGS, cli_mod.EXIT_PROBLEMS} & worker_numbers.keys()
     assert cli_mod.EXIT_CHECK_CRASHED == WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.WORKER_DEFECT]
     assert cli_mod.EXIT_USAGE_INVALID == WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.USAGE_INVALID]
-    assert [_core.check_exit_code_named(name) for name in ('PASSED', 'FINDINGS', 'PROBLEMS', 'TRANSIENT')] == [0, 1, 2, 3]
+    assert [_core.check_exit_code_named(name) for name in ('PASSED', 'FINDINGS', 'PROBLEMS', 'TRANSIENT')] == [0, 7, 8, 4]
     with pytest.raises(ValueError, match='unknown check exit code'):
         _core.check_exit_code_named('passed')
 
 
 def test_a_list_of_problems_and_findings_ends_by_its_worst_entry() -> None:
     assert _core.check_exit_code_of_listed(0, 0) == 0
-    assert _core.check_exit_code_of_listed(0, 3) == 1
-    assert _core.check_exit_code_of_listed(1, 0) == 2
-    assert _core.check_exit_code_of_listed(2, 5) == 2
-    assert _core.check_exit_code_of_not_run('TRANSIENT_FAULT') == 3
-    assert _core.check_exit_code_of_not_run('DEPLOY_REFUSAL') == 2
+    assert _core.check_exit_code_of_listed(0, 3) == 7
+    assert _core.check_exit_code_of_listed(1, 0) == 8
+    assert _core.check_exit_code_of_listed(2, 5) == 8
+    assert _core.check_exit_code_of_not_run('TRANSIENT_FAULT') == 4
+    assert _core.check_exit_code_of_not_run('DEPLOY_REFUSAL') == 3
     with pytest.raises(ValueError, match='unknown cause'):
         _core.check_exit_code_of_not_run('OTHER')

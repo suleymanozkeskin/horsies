@@ -402,7 +402,7 @@ fn registration(pid: i32) -> RegistrationRequest {
         tasks: vec![task(PLAIN_TASK, None), task(LIMITED_TASK, Some(one_place))],
         workflows: Vec::new(),
         workflow_versions: Vec::new(),
-        code_schedules: Vec::new(),
+        code_schedules: crate::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
             cluster_cap: None,
@@ -421,7 +421,7 @@ pub(super) fn one_place_limit(name: &str) -> RunLimitDeclaration {
     RunLimitDeclaration {
         name: name.to_owned(),
         initial_max_open: 1,
-        place_reuse_after: None,
+        place_reuse: None,
         when_full: RunLimitWhenFull::Wait,
         key_field: None,
         scope: RunLimitScope::WholeLimit,

@@ -834,6 +834,7 @@ pub fn definitions(mode: Mode) -> Definitions {
             .durable_function::<RejectFlow>()
             .durable_function::<BlobSession>()
             .graph::<CustomerImport>()
+            .cluster(Cluster::new().stored_value_limit_bytes(STORED_VALUE_LIMIT_BYTES))
             .graph::<BlobRelay>(),
         Mode::Isolated | Mode::SharedThread => panic!("DAT-01 runs on shared_async"),
     }
@@ -848,7 +849,6 @@ pub fn worker(mode: Mode) -> Worker {
                 max_drain_time: MAX_DRAIN_TIME,
             }))
             .workflows(WorkflowPolicy::new(WAKE_UP_CRASH_LIMIT))
-            .cluster(Cluster::new().stored_value_limit_bytes(STORED_VALUE_LIMIT_BYTES))
             .claim_lease(CLAIM_LEASE)
             .beat_interval(BEAT_INTERVAL)
             .self_stop_after(SELF_STOP_AFTER)

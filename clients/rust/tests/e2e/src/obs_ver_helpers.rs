@@ -536,7 +536,8 @@ pub fn check_one_start_and_one_end_per_run(
             FeedEvent::TaskRun(TaskRunEvent::AttemptSuperseded { .. })
             | FeedEvent::WorkflowRun(_)
             | FeedEvent::ChildProcessIncident { .. }
-            | FeedEvent::ScheduleFireRefused { .. } => {}
+            | FeedEvent::ScheduleFireRefused { .. }
+            | FeedEvent::HeldCallRefused { .. } => {}
         }
     }
     let started: HashSet<RunId> = start_list.iter().map(|(key, _)| key.clone()).collect();
@@ -581,6 +582,7 @@ pub fn feed_event_type_name(event: &FeedEvent) -> &'static str {
         },
         FeedEvent::ChildProcessIncident { .. } => "ChildProcessIncidentEvent",
         FeedEvent::ScheduleFireRefused { .. } => "ScheduleFireRefusedEvent",
+        FeedEvent::HeldCallRefused { .. } => "HeldCallRefusedEvent",
     }
 }
 
@@ -610,7 +612,9 @@ pub fn feed_event_run_text(event: &FeedEvent) -> Option<String> {
             | WorkflowRunEvent::VersionMoved { run, .. }
             | WorkflowRunEvent::VersionMoveRefused { run, .. } => run.to_string(),
         }),
-        FeedEvent::ChildProcessIncident { .. } | FeedEvent::ScheduleFireRefused { .. } => None,
+        FeedEvent::ChildProcessIncident { .. }
+        | FeedEvent::ScheduleFireRefused { .. }
+        | FeedEvent::HeldCallRefused { .. } => None,
     }
 }
 

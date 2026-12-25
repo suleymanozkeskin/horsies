@@ -44,6 +44,7 @@ A problem needs a decision before the deploy. A finding is advice. The details a
 | `RUN_LIMIT_DEFINITION_CONFLICT`, `TASK_RUN_LIMIT_CONFLICT` | PROBLEM | A run limit or the limit of a task differs from the stored one. |
 | `END_HOOK_TARGET_MAXIMUM_REACHED` | PROBLEM | The run hooks of this build make more end hook target rows than the maximum. |
 | `SCHEDULE_NAME_OWNED_BY_DATA` | PROBLEM | The name belongs to a schedule that an operator made. |
+| `SCHEDULE_NAME_OWNED_BY_OTHER_SET` | PROBLEM | The name belongs to another schedule set. No worker of this build can start. |
 | `SCHEDULE_STORED_INPUT_DOES_NOT_FIT` | PROBLEM | The stored input of a schedule does not fit the input type of its target. |
 | `VALUE_CODEC_CANNOT_DECODE` | PROBLEM | The codec of this build cannot decode a stored task result (a bounded sample). |
 | `APP_DATABASE_OUTBOX_MISSING`, `APP_DATABASE_OUTBOX_SCHEMA_OLD`, `APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION`, `APP_DATABASE_IS_HORSIES_DATABASE`, `APP_DATABASE_UNREADABLE` | PROBLEM | An app database has no outbox table, an old one, or the one of another horsies installation, is the horsies database, or cannot be read. |
@@ -54,14 +55,14 @@ A problem needs a decision before the deploy. A finding is advice. The details a
 | `TASK_RUNS_WITHOUT_LIVE_WORKER` | FINDING | `<k> task runs wait, and the worker that registered the task is dead`. |
 | `CHILD_PROCESS_EXIT_NOT_SEEN` | FINDING | A child process was killed and its exit was not seen. |
 | `SHARED_LOCK_TABLE_SMALL_FOR_BATCHES`, `SERVER_CONNECTION_LIMIT_UNREADABLE` | FINDING | The lock table of the server is small for the batches, or the connection limit could not be read. |
-| `SYNCHRONOUS_REPLICATION_OFF`, `AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND` | FINDING | Settings of the server. See [Remote PostgreSQL](/horsies/configuration/remote-postgres/). |
+| `SYNCHRONOUS_REPLICATION_OFF` | FINDING | A setting of the server. See [Remote PostgreSQL](/horsies/configuration/remote-postgres/). |
 | `IDLE_TRANSACTION_TIMEOUT_OFF`, `IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT` | PROBLEM | `idle_in_transaction_session_timeout` is 0, or not below the wake-up time limit. |
 
 The live check cannot see one conflict, because it depends on the workers that serve at the time of the start. A worker start is refused with `RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD` when the runs of a run limit would wait for each other, through the workflow versions of this build and the ones that another live worker serves. The detail names the cycle. Stop the workers of the other build first, or drop one limit or one wait.
 
 The command prints three lines for each problem and finding: the code with its subject and detail, the place to change (`-->`) and the suggested fix (`= fix:`). The place is the definition in the code of this build. A setting of the server, a fact of the live workers or runs, and a definition that this build no longer declares have no place in the code, and the line names that cause.
 
-The command exits with 2 when it prints a problem and with 1 when it prints findings only:
+The command exits with 8 when it prints a problem and with 7 when it prints findings only:
 
 ```text
 [FINDING] RUN_LIMIT_LIVE_MAX_OPEN_DIFFERS_FROM_INITIAL (per_customer): live max_open 2, seed of this build 1
@@ -73,9 +74,6 @@ The command exits with 2 when it prints a problem and with 1 when it prints find
 [PROBLEM] IDLE_TRANSACTION_TIMEOUT_OFF (server): idle_in_transaction_session_timeout is 0: a frozen client holds its locks
   --> no source: a setting of the database server
   = fix: Set `idle_in_transaction_session_timeout` on the server, below the wake-up time limit.
-[FINDING] AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND (server): autovacuum_naptime is 60s; the limit is 1 s
-  --> no source: a setting of the database server
-  = fix: Set `autovacuum_naptime` of the server to 1 s.
 ```
 
 ### The Samples of Stored Values
@@ -122,7 +120,7 @@ A run holds the name of its task. A worker that does not know the name gives the
 
 1. Deploy workers whose `Definitions` list the old and the new task.
 2. Deploy the producers that send the new task, and change the schedules.
-3. Remove the old task when no open run has it. `app.ops.list_runs(RunFilter.open_task_runs(task="old_name"), page_size=50)` lists the open runs of a name first, and then the runs that ended not completed.
+3. Remove the old task when no open run has it. `app.ops.list_runs(RunFilter.open_task_runs(task="old_name"), page_size=50)` lists the open runs of a name; an empty page means that none is open.
 
 A task that a workflow version with open runs uses must stay too: `horsies check --live` reports `REFERENCED_TASK_REMOVED`.
 
@@ -136,16 +134,16 @@ A durable function or a graph names its `version` (1 to 32,767). A start runs th
 
 1. Add the new code as a new version, and keep the old version declared in `Definitions` until its open runs end. `horsies check --live` reports `VERSION_WITH_OPEN_RUNS_REMOVED` when an open run's version is missing.
 2. Start new runs on the new version.
-3. For a change that is safe inside one version, declare a `Patch("name")` and branch on `ctx.patch_applies(patch)`: it is true in a run that reaches the call for the first time on the new build, and false in a run whose record already goes past it. Call it at one place and keep the answer in a variable.
+3. For a change that is safe inside one version, declare a `Patch("name")` and branch on `ctx.patch_applies(patch)`: it is true in a run that first asks for the patch on the new build, and false in a run whose record already goes past that first call. The first call decides the answer for the run, until a new segment: each later call gives the same answer and records nothing. For a second change, declare a second patch.
 4. `await app.move_to_version(run, version=, reason=)` moves an open durable-function run to another registered version. The next wake-up of the run replays on that version. A quarantined run has no wake-up until you unblock it: move it first, then call `app.unblock(run, quarantine=, reason=)`. `await app.ops.replay_test(max_runs=)` replays the open runs on this build, with no side effects, and reports the runs that this build cannot replay. It runs no step. It also reports a run whose next inline or database step has no body in this build.
 
 ## A Rolling Deploy
 
-Each worker writes its definitions to the database when it starts: the queue, the time limit, the retry policy and the retention of each task, its code schedules and its `Cluster` settings. The newest start wins for the whole database, and the next send uses its values.
+Each worker writes its definitions to the database when it starts: the queue, the time limit, the retry policy and the retention of each task, the code schedules of its schedule set and the `Cluster` settings. The newest start wins, and the next send uses its values.
 
 1. In CI: `horsies check app:app`.
 2. Before the deploy: `horsies check app:app --live` against the database. Fix each problem.
-3. Start the workers of the new build, from their own files. Both builds run at once for a while. Do not replace the files of a running worker: a child process that starts later loads the new ones (see [Worker Architecture](/horsies/workers/worker-architecture/#the-files-of-a-running-worker)). A worker of the old build that starts again deletes a code schedule that only the new build lists: see [List the Same Code Schedules in Every Worker](/horsies/scheduling/scheduler-overview/#list-the-same-code-schedules-in-every-worker).
+3. Start the workers of the new build, from their own files. Both builds run at once for a while. Do not replace the files of a running worker: a child process that starts later loads the new ones (see [Worker Architecture](/horsies/workers/worker-architecture/#the-files-of-a-running-worker)). A worker of the old build that starts again deletes a code schedule of the same schedule set that only the new build lists: see [One Schedule Set for Each Service](/horsies/scheduling/scheduler-overview/#one-schedule-set-for-each-service).
 4. Drain each worker of the old build with `app.ops.drain_worker(worker_id, reason=)`. A drained worker stops claiming, finishes its running work and stops. See [Upgrading the Release Line](/horsies/operations/upgrading-the-release-line/).
 5. A producer that must make no run during the switch is built with `refuse_sends_and_starts=True`. Its sends and starts answer `SENDS_AND_STARTS_TURNED_OFF`. Reads, waits and operator calls work.
 

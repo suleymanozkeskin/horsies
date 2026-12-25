@@ -60,6 +60,12 @@ import { program as dockProgram, workerName as dockWorkerName, workerProfile as 
 import { program as meterProgram, RAISED_GREEDY_SEGMENT_STEPS, workerName as meterWorkerName, workerProfile as meterWorkerProfile } from "./programs/meter.ts";
 import { program as bodyGuardsProgram, workerName as bodyGuardsWorkerName, workerProfile as bodyGuardsWorkerProfile } from "./programs/body_guards.ts";
 import { program as endingPoisonProgram, worker as endingPoisonWorker } from "./programs/ending_poison.ts";
+import {
+  BUILDS as SCHEDULE_SET_BUILDS,
+  definitionsOf as scheduleSetDefinitions,
+  schedulerOf as scheduleSetScheduler,
+  worker as scheduleSetWorker,
+} from "./programs/schedule_sets.ts";
 import { program as deployRefusalsProgram, worker as deployRefusalsWorker } from "./programs/deploy_refusals.ts";
 import { program as retentionProgram, worker as retentionWorker } from "./programs/retention.ts";
 import { program as retentionPeriodsProgram, worker as retentionPeriodsWorker } from "./programs/retention_periods.ts";
@@ -74,7 +80,7 @@ import {
   program as surfaceReasonsProgram,
   worker as surfaceReasonsWorker,
 } from "./programs/surface_reasons.ts";
-import { clusterWorker as surfaceCodesClusterWorker, environmentAppDatabase as surfaceCodesAppDatabase, inlineWorker as surfaceCodesInlineWorker, isolatedOneWorker as surfaceCodesIsolatedOneWorker, outboxWorker as surfaceCodesOutboxWorker, program as surfaceCodesProgram, worker as surfaceCodesWorker } from "./programs/surface_codes.ts";
+import { environmentAppDatabase as surfaceCodesAppDatabase, inlineWorker as surfaceCodesInlineWorker, isolatedOneWorker as surfaceCodesIsolatedOneWorker, outboxWorker as surfaceCodesOutboxWorker, program as surfaceCodesProgram, worker as surfaceCodesWorker } from "./programs/surface_codes.ts";
 import {
   METRICS_PORT_VARIABLE,
   profile as observedMetricsProfile,
@@ -108,6 +114,7 @@ import { program as quotesProgram, workerName as quotesWorkerName, workerProfile
 import { program as recordsProgram, workerName as recordsWorkerName, workerProfile as recordsWorkerProfile } from "./programs/records.ts";
 import { program as releaseTrainProgram, workerName as releaseTrainWorkerName, workerProfile as releaseTrainWorkerProfile } from "./programs/release_train.ts";
 import { program as loadPointProgram, workerName as loadPointWorkerName, workerProfile as loadPointWorkerProfile } from "./programs/load_point.ts";
+import { program as racedWaitsProgram, workerName as racedWaitsWorkerName, workerProfile as racedWaitsWorkerProfile } from "./programs/raced_waits.ts";
 import { program as repricingProgram, workerName as repricingWorkerName, workerProfile as repricingWorkerProfile } from "./programs/repricing.ts";
 import { program as fireAtomicityProgram, workerName as fireAtomicityWorkerName, workerProfile as fireAtomicityWorkerProfile } from "./programs/sch_fire_atomicity.ts";
 import { program as schedOpsProgram, workerName as schedOpsWorkerName, workerProfile as schedOpsWorkerProfile } from "./programs/sched_ops.ts";
@@ -220,6 +227,19 @@ function build(locator: string): Built {
 
   if (factsCase !== undefined) {
     return { definitions: workerFactsDefinitions(factsCase), worker: workerFactsWorker(factsCase) };
+  }
+
+  // The builds of the schedule set scenario differ in their schedule set and in the scheduler option.
+  const scheduleSetBuild = SCHEDULE_SET_BUILDS.find((known) => name === `schedule_sets_${known}`);
+
+  if (scheduleSetBuild !== undefined) {
+    const setScheduler = scheduleSetScheduler(scheduleSetBuild);
+
+    return {
+      definitions: scheduleSetDefinitions(scheduleSetBuild),
+      worker: scheduleSetWorker(),
+      ...(setScheduler === undefined ? {} : { scheduler: setScheduler }),
+    };
   }
 
   switch (name) {
@@ -604,7 +624,7 @@ function build(locator: string): Built {
       return { definitions: surfaceCodesProgram().definitions, worker: surfaceCodesInlineWorker() };
 
     case "surface_codes_cluster":
-      return { definitions: surfaceCodesProgram().definitions, worker: surfaceCodesClusterWorker() };
+      return { definitions: surfaceCodesProgram().definitionsWithOtherClusterSettings, worker: surfaceCodesWorker("surface-codes-cluster") };
 
     case "surface_codes_iso_one":
       return { definitions: surfaceCodesProgram().definitions, worker: surfaceCodesIsolatedOneWorker() };
@@ -781,6 +801,15 @@ function build(locator: string): Built {
       definitions = prog.definitions;
       profile = priceWatchWorkerProfile(mode);
       workerName = priceWatchWorkerName(mode);
+      break;
+    }
+
+    case "raced_waits": {
+      const wakeUpMode = portedMode(mode);
+
+      definitions = racedWaitsProgram(wakeUpMode).definitions;
+      profile = racedWaitsWorkerProfile();
+      workerName = racedWaitsWorkerName(wakeUpMode);
       break;
     }
 

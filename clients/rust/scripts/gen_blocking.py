@@ -23,7 +23,10 @@ CHECK = "--check" in sys.argv
 # (source file, impl header as written in the source) of the surfaces that have a blocking twin.
 SURFACES = [
     ("client.rs", "impl<'c, C: TransactionConnection> CallerTransaction<'c, C> {"),
+    ("client.rs", "impl<'t, C: TransactionConnection> CallsNow<'t, C> {"),
+    ("client.rs", "impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {"),
     ("client.rs", "impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {"),
+    ("client.rs", "impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {"),
     ("client.rs", "impl Schedules {"),
     ("client.rs", "impl Queues {"),
     ("client.rs", "impl Limits {"),
@@ -189,17 +192,39 @@ impl StepConnection {
     }
 }
 
-/// The caller's own transaction on the horsies database (blocking). The same inline and held rules as
-/// [`crate::CallerTransaction`]; no `Drop`.
+/// The caller's own transaction on the horsies database (blocking), as [`crate::CallerTransaction`]: `now()` writes a call
+/// in the transaction, `after_commit()` holds it. No `Drop`.
 pub struct CallerTransaction<'c, C: TransactionConnection = StepConnection> {
     connection: ConnectionAdapter<'c, C>,
     route: crate::client::TransactionRoute,
     runtime: BlockingRuntime,
 }
 
-impl<'c, C: TransactionConnection> CallerTransaction<'c, C> {
+/// `tx.now()` (blocking): the calls that are written in the transaction, as [`crate::CallsNow`].
+pub struct CallsNow<'t, C: TransactionConnection = StepConnection> {
+    connection: ConnectionAdapter<'t, C>,
+    route: crate::client::TransactionRoute,
+    runtime: BlockingRuntime,
+}
+
+impl<'t, C: TransactionConnection> CallsNow<'t, C> {
     /// The runtime and the async transaction of the next call.
-    fn next_call(&mut self) -> (&BlockingRuntime, crate::CallerTransaction<'_, ConnectionAdapter<'c, C>>) {
+    fn next_call(&mut self) -> (&BlockingRuntime, crate::CallerTransaction<'_, ConnectionAdapter<'t, C>>) {
+        let inner = crate::CallerTransaction::over(&mut self.connection, self.route.clone());
+        (&self.runtime, inner)
+    }
+}
+
+/// `tx.after_commit()` (blocking): the held calls, as [`crate::CallsAfterCommit`].
+pub struct CallsAfterCommit<'t, C: TransactionConnection = StepConnection> {
+    connection: ConnectionAdapter<'t, C>,
+    route: crate::client::TransactionRoute,
+    runtime: BlockingRuntime,
+}
+
+impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
+    /// The runtime and the async transaction of the next call.
+    fn next_call(&mut self) -> (&BlockingRuntime, crate::CallerTransaction<'_, ConnectionAdapter<'t, C>>) {
         let inner = crate::CallerTransaction::over(&mut self.connection, self.route.clone());
         (&self.runtime, inner)
     }
@@ -228,7 +253,8 @@ impl<'c> CallerTransaction<'c, StepConnection> {
     }
 }
 
-/// The caller's own transaction on a separate app database (blocking). Every call is held.
+/// The caller's own transaction on a separate app database (blocking), as [`crate::OutboxTransaction`]: it has only
+/// `after_commit()`.
 pub struct OutboxTransaction<'c, C: CallerConnection> {
     connection: ConnectionAdapter<'c, C>,
     shared: Arc<crate::client::ClientShared>,
@@ -236,9 +262,17 @@ pub struct OutboxTransaction<'c, C: CallerConnection> {
     runtime: BlockingRuntime,
 }
 
-impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
+/// `tx.after_commit()` of a transaction on an app database (blocking), as [`crate::OutboxCallsAfterCommit`].
+pub struct OutboxCallsAfterCommit<'t, C: CallerConnection> {
+    connection: ConnectionAdapter<'t, C>,
+    shared: Arc<crate::client::ClientShared>,
+    app_database: String,
+    runtime: BlockingRuntime,
+}
+
+impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
     /// The runtime and the async transaction of the next call.
-    fn next_call(&mut self) -> (&BlockingRuntime, crate::OutboxTransaction<'_, ConnectionAdapter<'c, C>>) {
+    fn next_call(&mut self) -> (&BlockingRuntime, crate::OutboxTransaction<'_, ConnectionAdapter<'t, C>>) {
         let inner = crate::OutboxTransaction::over(
             &mut self.connection,
             Arc::clone(&self.shared),
@@ -373,7 +407,19 @@ impl WorkflowContext {
 # The body of a synchronous method that builds or lends a blocking type: (type, method) -> body.
 TEMPLATES = {
     ("CallerTransaction", "connection"): "self.connection.connection",
+    ("CallerTransaction", "now"): (
+        "CallsNow { connection: ConnectionAdapter { connection: &mut *self.connection.connection }, "
+        "route: self.route.clone(), runtime: self.runtime.clone() }"
+    ),
+    ("CallerTransaction", "after_commit"): (
+        "CallsAfterCommit { connection: ConnectionAdapter { connection: &mut *self.connection.connection }, "
+        "route: self.route.clone(), runtime: self.runtime.clone() }"
+    ),
     ("OutboxTransaction", "connection"): "self.connection.connection",
+    ("OutboxTransaction", "after_commit"): (
+        "OutboxCallsAfterCommit { connection: ConnectionAdapter { connection: &mut *self.connection.connection }, "
+        "shared: Arc::clone(&self.shared), app_database: self.app_database.clone(), runtime: self.runtime.clone() }"
+    ),
     ("Client", "create"): "crate::Client::create(definitions, config).map(Client::of)",
     ("Client", "with_give_up_after"): "Client::of(self.inner.with_give_up_after(bound))",
     ("Client", "transaction"): (
@@ -470,8 +516,13 @@ def argument_names(params: str) -> list[str]:
     return names
 
 
-# The surfaces whose async twin borrows the connection of the caller. The blocking type makes the twin for each call.
-TWIN_OF_ONE_CALL = ("CallerTransaction", "OutboxTransaction")
+# The surfaces whose async twin borrows the connection of the caller, and the method of the async transaction that gives
+# the twin. The blocking type makes the twin for each call.
+TWIN_OF_ONE_CALL = {
+    "CallsNow": "now",
+    "CallsAfterCommit": "after_commit",
+    "OutboxCallsAfterCommit": "after_commit",
+}
 
 # Stands for the body of a method that has no template. `main` refuses to write or accept a text that holds it.
 NO_TEMPLATE = "<no template>"
@@ -484,14 +535,15 @@ def body_of(owner: str, name: str, is_async: bool, params: str, returns: str, un
         return template
     if is_async and owner in TWIN_OF_ONE_CALL:
         return (
-            "let (runtime, mut inner) = self.next_call();\n        "
-            f'runtime.run("{owner}::{name}", inner.{name}({arguments}))'
+            "let (runtime, mut transaction) = self.next_call();\n        "
+            f"let mut twin = transaction.{TWIN_OF_ONE_CALL[owner]}();\n        "
+            f'runtime.run("{owner}::{name}", twin.{name}({arguments}))'
         )
     if is_async:
         return f'self.runtime.run("{owner}::{name}", self.inner.{name}({arguments}))'
     # A synchronous method delegates when it answers a plain value. A return type that names a blocking type has to
     # have a template, so the generator names it as not written.
-    blocking_words = ("Client", "Transaction", "Schedules", "Queues", "Limits", "Feed", "Ops", "Self", "OutputWriter", "NoWaitApp")
+    blocking_words = ("Client", "Transaction", "CallsNow", "CallsAfterCommit", "Schedules", "Queues", "Limits", "Feed", "Ops", "Self", "OutputWriter", "NoWaitApp")
     if any(word in returns for word in blocking_words):
         unwritten.append(f"{owner}::{name}")
         return NO_TEMPLATE

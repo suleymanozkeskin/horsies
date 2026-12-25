@@ -20,7 +20,7 @@ import { LIVE_LIST_REFRESH_MS, whileLive } from '@/lib/refresh-timers';
 import { instantMs } from '@/lib/time-text';
 import { cn } from '@/lib/utils';
 import { getBusiestKeys, getLimitLoad, listRunLimits } from '@/services/api';
-import type { BusyKey, BusiestKeys, LimitLoad, LimitLoadAnswer, RunLimit } from '@/types/api';
+import type { BusyKey, BusiestKeys, LimitLoad, LimitLoadAnswer, PlaceReuse, RunLimit } from '@/types/api';
 
 const WHEN_FULL_HINT: Record<RunLimit['when_full'], string> = {
   WAIT: 'A run that finds every place held waits in line for a place.',
@@ -73,14 +73,20 @@ export function oldestWaitMs(answer: BusiestKeys | undefined): number | null {
   return since.length === 0 ? null : Math.max(instantMs(answer.as_of) - Math.min(...since), 0);
 }
 
+/** What the cool-down of a limit counts. */
+const COOL_DOWN_HINT: Record<PlaceReuse['counts_from'], string> = {
+  TAKE: 'The time from the take of a place to its next take, also when its run ends before.',
+  HOLDER_END: 'The time from the end of a run to the next take of its place.',
+};
+
 function Numbers({ limit, keys, load }: { limit: RunLimit; keys: BusiestKeys | undefined; load: LimitLoad | undefined }): ReactNode {
   const oldest = oldestWaitMs(keys);
   const wait = load?.wait.kind === 'MEASURED' ? load.wait : null;
   return (
     <div className="flex flex-wrap justify-between gap-x-6 gap-y-3 border-y border-hairline py-3" role="group" aria-label="Numbers of the limit">
       <Number value={limit.max_open.toLocaleString('en-US')} label={limit.key_field === null ? 'open at once' : `open per ${limit.key_field}`} hint="The places of each key." />
-      {limit.place_reuse_after_seconds !== null && (
-        <Number value={formatDuration(limit.place_reuse_after_seconds)} label="cool-down" hint="The time from the take of a place to its next take, also when its run ends before." />
+      {limit.place_reuse !== null && (
+        <Number value={formatDuration(limit.place_reuse.seconds)} label="cool-down" hint={COOL_DOWN_HINT[limit.place_reuse.counts_from]} />
       )}
       <Number value={countWords(limit.keys_in_use, limit)} label="keys in use" hint="The keys that hold, cool down or wait." />
       <Number value={countWords(limit.full_keys, limit)} label="keys full" hint="The keys whose places are all held or cooling down." />

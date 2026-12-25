@@ -663,12 +663,14 @@ async fn schedules_give_the_age_of_each_last_run_and_group_data_schedules() {
         sql::query(
             "INSERT INTO horsies.horsies_schedule_definitions ( \
                  schedule_name_id, command_id, request_digest, created_at, task_name_id, \
-                 catch_up, retention_class_id, owner, target_kind, input, pattern, time_zone \
+                 catch_up, retention_class_id, owner, target_kind, input, pattern, time_zone, \
+                 schedule_set \
              ) VALUES ( \
                  $1, \
                  CASE WHEN $2::smallint = 2 THEN gen_random_uuid() ELSE NULL END, \
                  gen_random_uuid(), horsies.horsies_now(), $3, 1, $4, $2, 1, \
-                 '\\x007b7d'::bytea, '*/5 * * * *', 'UTC' \
+                 '\\x007b7d'::bytea, '*/5 * * * *', 'UTC', \
+                 CASE WHEN $2::smallint = 1 THEN 'test-set' ELSE NULL END \
              )",
         )
         .bind(id)

@@ -251,6 +251,7 @@ async fn publishing_graph() -> GraphTestHarness {
     h.register_builder(GRAPH_PUBLISHER, 1, |_| {
         let wait = GraphSignalWaitNodeSpec {
             signal_name: APPROVAL.to_owned(),
+            match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
             match_key_digest: None,
             until: GraphTimerTarget::after_duration(Duration::from_secs(3_600)),
             publish_as: Some(DECISION.to_owned()),

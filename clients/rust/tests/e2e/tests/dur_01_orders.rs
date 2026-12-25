@@ -110,11 +110,12 @@ async fn signal_payment(
         &format!("order {order_id} waiting for its payment"),
     )
     .await;
-    let call = PAYMENT_CONFIRMED
-        .with(PaymentConfirmed {
+    let call = PAYMENT_CONFIRMED.with_match_key(
+        PaymentConfirmed {
             payment_id: format!("pay-{order_id}"),
-        })
-        .match_key(order_id);
+        },
+        order_id,
+    );
     match app.signal(run, call).await {
         SignalOutcome::Signaled(signaled) => signaled,
         other => panic!("signal to {order_id}: {other:?}"),
@@ -967,11 +968,12 @@ async fn dur_01_an_err_return_stops_the_open_steps_before_the_run_fails() {
     match app
         .signal(
             &run,
-            PAYMENT_CONFIRMED
-                .with(PaymentConfirmed {
+            PAYMENT_CONFIRMED.with_match_key(
+                PaymentConfirmed {
                     payment_id: "pay-E1".to_owned(),
-                })
-                .match_key("E1"),
+                },
+                "E1",
+            ),
         )
         .await
     {

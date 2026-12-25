@@ -19,7 +19,7 @@ The package installs one command, `horsies`. It has five commands and the flag `
 | `horsies get-docs [--output DIR] [--ref main]` | Fetches the docs of the installed version. The default output is `.horsies-docs`. `--ref main` takes the docs of the `main` branch. It writes into a new or empty folder, or replaces a copy that it made before. It refuses each other folder and changes nothing there. |
 | `horsies --version` | Prints the version. |
 
-`skills install` and `get-docs` exit with 0 on success and 1 on any failure.
+The exit codes of all commands are in [one table](#exit-codes).
 
 The commands of 0.8 `scheduler`, `web`, `metrics` and `upgrade`, and the flags `--profile` and `--log-level`, do not exist. A scheduler runs inside the worker. The web UI is an ASGI app that you mount (see [Web UI Mount](/horsies/monitoring/web-ui-mount/)). Metrics come from `Telemetry(metrics_port=...)`.
 
@@ -29,7 +29,28 @@ Each command takes the locator of an app: `module:attribute`. The attribute is a
 
 - The current directory is put first in the import path.
 - The variable is an `AsyncHorsies` or a `Horsies`. `check` also takes a `Definitions`, with no database check.
-- A module that raises on import, or a missing module or variable, gives the line `APP_IMPORT_RAISED: <cause>` on stderr. When the module raises, its traceback stands before that line. The exit code is 5 for `check` and `installation reset`, and 6 for `worker`.
+- A module that raises on import, or a missing module or variable, gives the line `APP_IMPORT_RAISED: <cause>` on stderr. When the module raises, its traceback stands before that line. The exit code is 6.
+
+## Exit Codes
+
+A number has one meaning, whichever command gives it. A supervisor or a CI job can read the number alone.
+
+| Exit code | Meaning | Commands |
+|-----------|---------|----------|
+| 0 | The command did its work: the worker stopped by a stop signal or a drain request, the check found nothing, the reset or the copy is done. | all |
+| 1 | `worker`: the configuration is not valid, or the object of the locator is not an app. `skills install` and `get-docs`: the command failed. | `worker`, `skills install`, `get-docs` |
+| 2 | The app has no worker configuration. | `worker` |
+| 3 | The deployment refused the command: the schema, a registration, a setting of the database, or child processes that cannot start. A database with no schema gives `DATABASE_SCHEMA_OBJECT_MISSING` until a worker has installed the schema. | `worker`, `check --live`, `installation reset` |
+| 4 | A transient cause stopped the command, for example an unreachable database, or the answer of the reset is lost. The same command again can succeed. | `worker`, `check --live`, `installation reset` |
+| 5 | The liveness watchdog stopped the worker. | `worker` |
+| 6 | The import of the app failed. | `worker`, `check`, `installation reset` |
+| 7 | The check listed findings only. | `check` |
+| 8 | The check listed at least one problem. | `check` |
+| 64 | The arguments are wrong, or the command does not take the object of the locator. | all |
+| 70 | A defect ended the command. The traceback is on stderr. | `worker`, `check` |
+
+- `check` never exits with 1. Python itself exits with 1 after an error that nobody caught, so a CI job that accepts findings (7) does not accept such a crash.
+- Run `horsies worker` under a supervisor that starts it again after 4, 5 and 70. See [Run the Worker under a Supervisor](/horsies/workers/worker-architecture/#run-the-worker-under-a-supervisor).
 
 ## `horsies worker`
 
@@ -51,19 +72,19 @@ worker stopped (STOP_SIGNAL) at 2026-12-18T13:27:15.785842+00:00
 
 The cause is `STOP_SIGNAL` or `DRAIN_REQUEST`.
 
-The worker exit status comes from `WorkerExitCode` (`WORKER_EXIT_CODE_NUMBERS`):
+The [exit code](#exit-codes) comes from `WorkerExitCode` (`WORKER_EXIT_CODE_NUMBERS`). What the worker prints for each one:
 
-| Exit code | `WorkerExitCode` | Meaning | Output |
-|-----------|------------------|---------|--------|
-| 0 | `STOPPED` | The worker stopped by a stop signal or a drain request. | The line above on stdout. |
-| 1 | `CONFIG_INVALID` | Invalid configuration (or an invalid call other than `WORKER_CONFIG_MISSING`), or the object of the locator is not an app. | `worker refused (<CODE>): <detail>` on stderr, or `worker requires AsyncHorsies or Horsies app, got <type>`. |
-| 2 | `WORKER_CONFIG_MISSING` | The app has no worker configuration. | `worker refused (<CODE>): <detail>` on stderr. |
-| 3 | `DEPLOYMENT_PROBLEM` | Non-retryable deployment, schema, registration, or child-pool problem. This includes a stored schema that serves only newer builds, and child processes that cannot start, at start or while the worker runs. | `worker refused (<CODE>): <detail>` on stderr. |
-| 4 | `DATABASE_UNREACHABLE` | A transient cause stopped the start or the serve, for example an unreachable database. The same command again can succeed. | `worker transient error (<CODE>): <detail>` on stderr. |
-| 5 | `SELF_STOPPED_BY_LIVENESS` | Self-stop triggered by the worker liveness watchdog. | Error line on stderr. |
-| 6 | `MODULE_IMPORT_FAILED` | The import of the app failed. | `APP_IMPORT_RAISED: <cause>` on stderr. |
-| 64 | `USAGE_INVALID` | The arguments are wrong. | The reason on stderr. |
-| 70 | `WORKER_DEFECT` | A defect ended the worker, for example a service loop that stopped. The same command again can succeed. | The traceback, then `WORKER_DEFECT: <type>: <text>` on stderr. |
+| `WorkerExitCode` | Exit code | Output |
+|------------------|-----------|--------|
+| `STOPPED` | 0 | The line above on stdout. |
+| `CONFIG_INVALID` | 1 | `worker refused (<CODE>): <detail>` on stderr, or `worker requires AsyncHorsies or Horsies app, got <type>`. |
+| `WORKER_CONFIG_MISSING` | 2 | `worker refused (<CODE>): <detail>` on stderr. |
+| `DEPLOYMENT_PROBLEM` | 3 | `worker refused (<CODE>): <detail>` on stderr. A stored schema that serves only newer builds, and child processes that cannot start, give it at start or while the worker runs. |
+| `DATABASE_UNREACHABLE` | 4 | `worker transient error (<CODE>): <detail>` on stderr. |
+| `SELF_STOPPED_BY_LIVENESS` | 5 | Error line on stderr. |
+| `MODULE_IMPORT_FAILED` | 6 | `APP_IMPORT_RAISED: <cause>` on stderr. |
+| `USAGE_INVALID` | 64 | The reason on stderr. |
+| `WORKER_DEFECT` | 70 | The traceback, then `WORKER_DEFECT: <type>: <text>` on stderr. |
 
 A panic in a background thread of the core is a defect of horsies. The process then writes one line on stderr and ends with the signal `SIGABRT`, not with a code of this table.
 
@@ -74,8 +95,6 @@ worker refused (SCHEDULE_NAME_OWNED_BY_DATA): code schedule `digest_every_2s` co
 ```
 
 After the exit code 3, look at the code in the output. A schema, a registration or a setting needs a change of the deployment, and a restart alone ends in the same way. Child processes that cannot start any more (`CHILD_START_HOOK_FAILED` and the other child process causes) can have a cause that passes, such as a short outage of the service that a start hook calls: a restart then helps.
-
-Run `horsies worker` under a supervisor that starts it again after the exit codes 4, 5 and 70. See [Run the Worker under a Supervisor](/horsies/workers/worker-architecture/#run-the-worker-under-a-supervisor).
 
 ### Exit Codes of a Child Process
 
@@ -104,7 +123,7 @@ horsies check app:app
 horsies check app:app --live
 ```
 
-The static check validates the definitions with no database connection. It runs each graph builder on its `check_inputs`. It reports problems and findings.
+The static check validates the definitions with no database connection. It runs each graph builder on its `check_inputs`. It reports problems and findings. For an app it also reports the finding of the configuration, `WORKER_HAS_NO_SCHEDULER`: the definitions list a schedule, and the worker has no scheduler. The check of a `Definitions` value reads no configuration.
 
 | Output | Stream |
 |--------|--------|
@@ -149,7 +168,7 @@ check passed: 2 definitions, 0 builders
 
 The `[WORKER]` line gives the [death span](/horsies/workers/heartbeats-recovery/#the-reaper) of the worker, and the longest time until its running work is recovered: an attempt ends `ATTEMPT_LOST_WITH_WORKER`, and its retry policy decides whether a new attempt follows. Both count from the last beat of the worker. A check of a `Definitions` value, and of an app with no `Worker`, has no such line.
 
-`--live` runs the static check first. If it finds a problem, the command stops with the exit code 2 and reads nothing from the database. Otherwise it prints **no** static `check passed:`, `[DEFAULT]` or `[WORKER]` lines; it prints any static `[FINDING]` lines to stderr, then `installation id: <id>` to stdout, followed by either `live check passed` on stdout or the problems and findings of the database on stderr. A problem needs a change before you deploy. A finding is advice.
+`--live` runs the static check first. If it finds a problem, the command stops with the exit code 8 and reads nothing from the database. Otherwise it prints **no** static `check passed:`, `[DEFAULT]` or `[WORKER]` lines; it prints any static `[FINDING]` lines to stderr, then `installation id: <id>` to stdout, followed by either `live check passed` on stdout or the problems and findings of the database on stderr. A problem needs a change before you deploy. A finding is advice.
 
 ```text
 installation id: 0193c3f2-7a3b-4c1d-8e9f-0a1b2c3d4e5f
@@ -159,24 +178,11 @@ installation id: 0193c3f2-7a3b-4c1d-8e9f-0a1b2c3d4e5f
 [PROBLEM] IDLE_TRANSACTION_TIMEOUT_OFF (server): idle_in_transaction_session_timeout is 0: a frozen client holds its locks
   --> no source: a setting of the database server
   = fix: Set `idle_in_transaction_session_timeout` on the server, below the wake-up time limit.
-[FINDING] AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND (server): autovacuum_naptime is 60s; the limit is 1 s
-  --> no source: a setting of the database server
-  = fix: Set `autovacuum_naptime` of the server to 1 s.
 ```
 
-A live check that cannot read the database prints one line on stderr and no `installation id:` line: `transient error (<CODE>): <detail>` with the exit code 3, or `deploy error (<CODE>): <detail>` with the exit code 2.
+A live check that cannot read the database prints one line on stderr and no `installation id:` line: `transient error (<CODE>): <detail>` with the exit code 4, or `deploy error (<CODE>): <detail>` with the exit code 3.
 
-The exit status comes from the closed `CheckExitCode` set of the core:
-
-| Exit code | Meaning |
-|-----------|---------|
-| 0 | No problem and no finding. |
-| 1 | Findings only. |
-| 2 | At least one problem, or the database refused the check. A database with no schema gives `DATABASE_SCHEMA_OBJECT_MISSING` until a worker has installed the schema. |
-| 3 | A transient cause stopped the live check. |
-| 5 | The import of the app failed. |
-| 64 | The arguments are wrong, the object of the locator is not an app or a `Definitions`, or `--live` was given for a `Definitions` object. |
-| 70 | The check did not come to its end: an exception stopped it. The traceback and `CHECK_CRASHED: <type>: <text>` are on stderr. A CI job that accepts findings (1) does not accept this code. |
+The [exit code](#exit-codes) says the worst entry: 0 for none, 7 for findings only, 8 for at least one problem. A `Definitions` object with `--live` gives 64. An exception that stops the check gives 70, with the traceback and `CHECK_CRASHED: <type>: <text>` on stderr.
 
 Problems and findings share one closed set of codes, `CheckProblemCode`. Examples: `DEFINITION_REFERENCED_NOT_LISTED`, `SCHEDULE_NAME_REPEATED`, `WORKER_HAS_NO_CHILD_PROCESSES`, `DURABLE_BODY_READS_CLOCK`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`, `SYNCHRONOUS_REPLICATION_OFF`. [Errors Reference](/horsies/tasks/errors/) lists them.
 
@@ -199,14 +205,14 @@ SELECT installation_id FROM horsies.horsies_installation;
 | Result | Output | Exit code |
 |--------|--------|-----------|
 | The database stores `--current` | `installation reset: <previous> -> <new>` on stdout | 0 |
-| The database stores another id | `installation id differs: stored <id>` on stderr | 2 |
-| No installation row, or no installation table | `installation reset refused: <NOT_RECORDED or NO_INSTALLATION_TABLE>` on stderr | 2 |
-| The database refused the reset with a code | `installation reset refused (<code>): <message>` on stderr | 2 |
-| The statement was sent and the answer is lost | `installation reset outcome unknown: <cause>` on stderr | 3 |
-| Any other failure | `installation reset failed: <cause>` on stderr | 3 |
+| The database stores another id | `installation id differs: stored <id>` on stderr | 3 |
+| No installation row, or no installation table | `installation reset refused: <NOT_RECORDED or NO_INSTALLATION_TABLE>` on stderr | 3 |
+| The database refused the reset with a code | `installation reset refused (<code>): <message>` on stderr | 3 |
+| The statement was sent and the answer is lost | `installation reset outcome unknown: <cause>` on stderr | 4 |
+| Any other failure | `installation reset failed: <cause>` on stderr | 4 |
 | `--current` is not a UUID | `invalid installation UUID: <text>` on stderr | 64 |
 
-After an unknown outcome, read the stored id. An id other than `--current` means the reset happened. A repeat of a reset that happened gives the exit code 2, because the stored id is then not `--current`.
+After an unknown outcome, read the stored id. An id other than `--current` means the reset happened. A repeat of a reset that happened gives the exit code 3, because the stored id is then not `--current`.
 
 ## Signals
 

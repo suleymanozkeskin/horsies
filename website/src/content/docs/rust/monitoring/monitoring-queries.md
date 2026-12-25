@@ -140,7 +140,7 @@ pub async fn drain_feed(app: &Client, after: Option<FeedPosition>) -> Result<Fee
 
 ## Commands, Cancel and Rerun
 
-A command whose reply was lost gives `MaybeApplied` with `OnlyAsRepeat`, and `app.repeat` does not take it. A command sets a state, so the same command again is safe, and its answer shows whether the first call was applied. A second `pause` answers `AlreadyInTargetState`. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again).
+A command whose reply was lost gives `MaybeApplied` with `SameCallReadsTheState`: the same command again is safe, and its answer says which state it found. `app.repeat` does not take it. A second `pause` answers `AlreadyInTargetState`. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again).
 
 ```rust
 use horsies::Reason;

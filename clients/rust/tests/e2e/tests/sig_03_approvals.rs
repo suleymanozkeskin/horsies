@@ -76,8 +76,7 @@ async fn scenario(mode: Mode) {
         .signal(
             &run,
             MANAGER_APPROVAL
-                .with(approval.clone())
-                .match_key(FIRST_EXPENSE)
+                .with_match_key(approval.clone(), FIRST_EXPENSE)
                 .dedup_key("m1"),
         )
         .await;
@@ -92,8 +91,7 @@ async fn scenario(mode: Mode) {
         .signal(
             &run,
             MANAGER_APPROVAL
-                .with(approval)
-                .match_key(FIRST_EXPENSE)
+                .with_match_key(approval, FIRST_EXPENSE)
                 .dedup_key("m1"),
         )
         .await;
@@ -107,11 +105,12 @@ async fn scenario(mode: Mode) {
     let other = app
         .signal(
             &run,
-            MANAGER_APPROVAL
-                .with(ManagerApproval {
+            MANAGER_APPROVAL.with_match_key(
+                ManagerApproval {
                     approver: "manager-b".to_owned(),
-                })
-                .match_key(SECOND_EXPENSE),
+                },
+                SECOND_EXPENSE,
+            ),
         )
         .await;
     match other {
@@ -465,11 +464,12 @@ async fn race_scenario(mode: Mode) {
             app_clone
                 .signal(
                     &run,
-                    RACE_SIGNAL
-                        .with(RaceSignal {
+                    RACE_SIGNAL.with_match_key(
+                        RaceSignal {
                             label: label.clone(),
-                        })
-                        .match_key(label.as_str()),
+                        },
+                        label.as_str(),
+                    ),
                 )
                 .await
         }));
@@ -622,11 +622,12 @@ async fn race_scenario(mode: Mode) {
     let first = app
         .signal(
             &equal,
-            RACE_SIGNAL
-                .with(RaceSignal {
+            RACE_SIGNAL.with_match_key(
+                RaceSignal {
                     label: EQUAL_LABEL.to_owned(),
-                })
-                .match_key(EQUAL_LABEL),
+                },
+                EQUAL_LABEL,
+            ),
         )
         .await;
     let first = match first {
@@ -637,11 +638,12 @@ async fn race_scenario(mode: Mode) {
     let second = app
         .signal(
             &equal,
-            RACE_SIGNAL
-                .with(RaceSignal {
+            RACE_SIGNAL.with_match_key(
+                RaceSignal {
                     label: EQUAL_LABEL.to_owned(),
-                })
-                .match_key(EQUAL_LABEL),
+                },
+                EQUAL_LABEL,
+            ),
         )
         .await;
     assert!(

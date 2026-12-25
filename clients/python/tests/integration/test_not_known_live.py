@@ -129,12 +129,12 @@ async def test_rerun_of_id_only_ref_outside_and_inside_caller_transaction(db_url
         async with await psycopg.AsyncConnection.connect(db_url) as conn:
             async with conn.transaction():
                 tx = runtime.app.transaction(conn)
-                tx_wf = await tx.rerun(wf_by_id, reason='tx-wf')
-                tx_task = await tx.rerun(task_by_id, reason='tx-task')
-                tx_wf_keyed = await tx.rerun_keyed(
+                tx_wf = await tx.now.rerun(wf_by_id, reason='tx-wf')
+                tx_task = await tx.now.rerun(task_by_id, reason='tx-task')
+                tx_wf_keyed = await tx.after_commit.rerun_keyed(
                     wf_by_id, key=horsies.Once.forever('nk-py-wf-rerun'), reason='tx-wf-keyed'
                 )
-                tx_task_keyed = await tx.rerun_keyed(
+                tx_task_keyed = await tx.after_commit.rerun_keyed(
                     task_by_id, key=horsies.Once.forever('nk-py-task-rerun'), reason='tx-task-keyed'
                 )
         assert isinstance(tx_wf, horsies.RerunOnCommit), tx_wf

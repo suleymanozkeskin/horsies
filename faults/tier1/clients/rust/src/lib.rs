@@ -1985,6 +1985,7 @@ async fn run_tx_action<C: horsies::CallerConnection>(
             let key = Once::keep(idempotency_key.clone(), Duration::from_secs(RERUN_KEEP_S));
             match kind {
                 SendInKind::L47 => caller
+                    .after_commit()
                     .send_keyed(
                         FaultL47SendInEcho::call(LabelInput {
                             label: label.clone(),
@@ -1995,6 +1996,7 @@ async fn run_tx_action<C: horsies::CallerConnection>(
                     .map(|held| held.call.to_string())
                     .map_err(|reason| reason_phase_error(&reason)),
                 SendInKind::L48SendIn => caller
+                    .after_commit()
                     .send_keyed(
                         FaultL48SendInEcho::call(LabelInput {
                             label: label.clone(),
@@ -2020,6 +2022,7 @@ async fn run_tx_action<C: horsies::CallerConnection>(
             let source_ref = FaultL48RerunSource::ref_of(source_id);
             let _ = client;
             caller
+                .after_commit()
                 .rerun_keyed(
                     &source_ref,
                     Once::keep(idempotency_key.clone(), Duration::from_secs(RERUN_KEEP_S)),

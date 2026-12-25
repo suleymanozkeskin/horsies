@@ -66,14 +66,11 @@ const TASK_FACTS: [&str; 2] = ["durable_step_task", "durable_step_definition_lis
 /// of the end.
 const LOCK_OF_THE_RUN: &str = "durable_inline_lock_run";
 
-/// The begin of the first attempt of a new step, after the lock of the run. The
-/// wake-up read no row of the step, so the begin reads no attempt before this one and
-/// no step row.
-const WRITES_OF_A_NEW_STEP: [&str; 3] = [
-    "durable_inline_insert_task_run_with_feed",
-    "durable_inline_insert_step",
-    "durable_inline_bump_open_steps",
-];
+/// The begin of the first attempt of a new step, after the lock of the run: one
+/// statement writes the task run with its feed event, the step row and the count of the
+/// open steps. The wake-up read no row of the step, so the begin reads no attempt before
+/// this one and no step row.
+const BEGIN_OF_A_NEW_STEP: &str = "durable_inline_begin_new_step";
 
 /// The begin of an attempt of a step that an earlier wake-up left open, after the lock
 /// of the run: it reads the attempts before this one, and sets the live facts on the
@@ -93,49 +90,23 @@ const HOOK_READS_OF_AN_OPEN_STEP: [&str; 4] = [
     "durable_read_step_hook_lists",
 ];
 
-/// The writes of the end of an attempt that succeeds.
-const WRITES_OF_A_SUCCESS: [&str; 4] = [
-    "terminalization_call_end_direct_step_task_batch",
-    "durable_inline_insert_success_outcome",
-    "durable_inline_mark_step_succeeded",
-    "durable_inline_dec_open_steps",
-];
+/// The end of an attempt that succeeds, after its locks: one statement ends the task run
+/// and writes the outcome, the step row and the counters of the run.
+const END_OF_A_SUCCESS: &str = "durable_inline_end_success";
 
-/// The end of an attempt that fails and ends its step, after its locks: one look-up
-/// of the error code, then the writes.
-const WRITES_OF_A_FINAL_FAILURE: [&str; 5] = [
-    "durable_lookup_error_code_id",
-    "terminalization_call_end_direct_step_task_batch",
-    "durable_inline_insert_failed_outcome",
-    "durable_inline_mark_step_failed",
-    "durable_inline_fail_update_run",
-];
-
-/// The end of an attempt that fails and leaves a retry, after its locks.
-const WRITES_OF_A_FAILURE_WITH_A_RETRY: [&str; 3] = [
-    "durable_lookup_error_code_id",
-    "terminalization_call_end_direct_step_task_batch",
-    "durable_inline_clear_live_after_retry",
-];
+/// The end of an attempt that fails, after its locks: one look-up of the error code,
+/// then one statement for all writes. It is the same for a failure that ends the step
+/// and for a failure with a retry: the database decides between them.
+const END_OF_A_FAILURE: [&str; 2] = ["durable_lookup_error_code_id", "durable_inline_end_failure"];
 
 /// The statements of a first attempt that succeeds that name a leaf of the run: a
 /// connection holds each of them prepared.
-const HELD_OF_A_SUCCESS: [&str; 6] = [
-    LOCK_OF_THE_RUN,
-    "durable_inline_insert_step",
-    "durable_inline_bump_open_steps",
-    "durable_inline_insert_success_outcome",
-    "durable_inline_mark_step_succeeded",
-    "durable_inline_dec_open_steps",
-];
+const HELD_OF_A_SUCCESS: [&str; 3] = [LOCK_OF_THE_RUN, BEGIN_OF_A_NEW_STEP, END_OF_A_SUCCESS];
 
 /// The held statements of the failures of an attempt and of the next attempt of an
 /// open step, beside [`HELD_OF_A_SUCCESS`].
-const HELD_OF_FAILURES_AND_RETRIES: [&str; 8] = [
-    "durable_inline_insert_failed_outcome",
-    "durable_inline_mark_step_failed",
-    "durable_inline_fail_update_run",
-    "durable_inline_clear_live_after_retry",
+const HELD_OF_FAILURES_AND_RETRIES: [&str; 5] = [
+    "durable_inline_end_failure",
     "durable_inline_attempts_before",
     "durable_inline_set_retry_live_facts",
     "end_hooks_read_run_facts",
@@ -378,20 +349,17 @@ async fn a_first_attempt_that_succeeds_sends_its_exact_statements() {
         &names_of(&[
             &[STOP_LOOK],
             &TASK_FACTS,
-            &[LOCK_OF_THE_RUN],
-            &WRITES_OF_A_NEW_STEP,
-            &[LOCK_OF_THE_RUN],
-            &WRITES_OF_A_SUCCESS,
+            &[LOCK_OF_THE_RUN, BEGIN_OF_A_NEW_STEP],
+            &[LOCK_OF_THE_RUN, END_OF_A_SUCCESS],
         ]),
     );
     assert_call(
         "a first attempt that succeeds",
         &calls[1],
         &names_of(&[
-            &[STOP_LOOK, LOCK_OF_THE_RUN],
-            &WRITES_OF_A_NEW_STEP,
-            &[LOCK_OF_THE_RUN],
-            &WRITES_OF_A_SUCCESS,
+            &[STOP_LOOK],
+            &[LOCK_OF_THE_RUN, BEGIN_OF_A_NEW_STEP],
+            &[LOCK_OF_THE_RUN, END_OF_A_SUCCESS],
         ]),
     );
 }
@@ -435,10 +403,10 @@ async fn a_first_attempt_that_fails_for_good_sends_its_exact_statements() {
         "a first attempt that fails for good",
         &calls[1],
         &names_of(&[
-            &[STOP_LOOK, LOCK_OF_THE_RUN],
-            &WRITES_OF_A_NEW_STEP,
+            &[STOP_LOOK],
+            &[LOCK_OF_THE_RUN, BEGIN_OF_A_NEW_STEP],
             &[LOCK_OF_THE_RUN],
-            &WRITES_OF_A_FINAL_FAILURE,
+            &END_OF_A_FAILURE,
         ]),
     );
 }
@@ -507,10 +475,10 @@ async fn a_failure_with_a_retry_and_the_next_attempt_send_their_exact_statements
         "a first attempt that fails with a retry",
         &calls[1],
         &names_of(&[
-            &[STOP_LOOK, LOCK_OF_THE_RUN],
-            &WRITES_OF_A_NEW_STEP,
+            &[STOP_LOOK],
+            &[LOCK_OF_THE_RUN, BEGIN_OF_A_NEW_STEP],
             &[LOCK_OF_THE_RUN],
-            &WRITES_OF_A_FAILURE_WITH_A_RETRY,
+            &END_OF_A_FAILURE,
         ]),
     );
     assert_eq!(
@@ -528,7 +496,7 @@ async fn a_failure_with_a_retry_and_the_next_attempt_send_their_exact_statements
             &BEGIN_OF_AN_OPEN_STEP,
             &[LOCK_OF_THE_RUN],
             &HOOK_READS_OF_AN_OPEN_STEP,
-            &WRITES_OF_A_SUCCESS,
+            &[END_OF_A_SUCCESS],
         ]),
     );
 }

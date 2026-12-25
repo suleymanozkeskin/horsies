@@ -61,6 +61,8 @@ pub enum ClientCheckCode {
     UnionMembersShareJsonForm,
     WaitTargetsNotDeclared,
     ErrorDataMemberReserved,
+    WaitTargetNotNamed,
+    StopRequestNotRead,
 }
 
 /// Why a code is not a client check code.
@@ -76,7 +78,7 @@ pub enum ClientCheckCodeRefused {
 
 impl ClientCheckCode {
     /// Every client check code, in the order of the catalog.
-    pub const ALL: [ClientCheckCode; 37] = [
+    pub const ALL: [ClientCheckCode; 39] = [
         ClientCheckCode::NodeValueUsedOutsideInput,
         ClientCheckCode::NodeOfAnotherBuilder,
         ClientCheckCode::GraphBuilderReadsClock,
@@ -114,6 +116,8 @@ impl ClientCheckCode {
         ClientCheckCode::UnionMembersShareJsonForm,
         ClientCheckCode::WaitTargetsNotDeclared,
         ClientCheckCode::ErrorDataMemberReserved,
+        ClientCheckCode::WaitTargetNotNamed,
+        ClientCheckCode::StopRequestNotRead,
     ];
 
     /// The member of the closed catalog of check problem codes. Pure.
@@ -162,18 +166,25 @@ impl ClientCheckCode {
             Self::UnionMembersShareJsonForm => CheckProblemCode::UnionMembersShareJsonForm,
             Self::WaitTargetsNotDeclared => CheckProblemCode::WaitTargetsNotDeclared,
             Self::ErrorDataMemberReserved => CheckProblemCode::ErrorDataMemberReserved,
+            Self::WaitTargetNotNamed => CheckProblemCode::WaitTargetNotNamed,
+            Self::StopRequestNotRead => CheckProblemCode::StopRequestNotRead,
         }
     }
 
     /// Whether a problem of this code blocks `create`. A body that the scan
     /// could not read is a finding of `check`: an app that ships without its
     /// sources still starts. A discarded outcome is a finding too: `check`
-    /// names the line, and `create` does not refuse the app. Pure.
+    /// names the line, and `create` does not refuse the app. A call whose
+    /// target the scan cannot name beside a `waits_on`, and a body that leaves
+    /// a stop request unread, are findings: the check does not prove a
+    /// mistake. Pure.
     pub const fn severity(self) -> CheckSeverity {
         match self {
             ClientCheckCode::BodySourceNotAvailable
             | ClientCheckCode::BodyScanBoundReached
-            | ClientCheckCode::OutcomeDiscardedWithoutIgnore => CheckSeverity::Finding,
+            | ClientCheckCode::OutcomeDiscardedWithoutIgnore
+            | ClientCheckCode::WaitTargetNotNamed
+            | ClientCheckCode::StopRequestNotRead => CheckSeverity::Finding,
             ClientCheckCode::NodeValueUsedOutsideInput
             | ClientCheckCode::NodeOfAnotherBuilder
             | ClientCheckCode::GraphBuilderReadsClock

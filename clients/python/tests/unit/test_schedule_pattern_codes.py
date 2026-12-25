@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 import horsies
-from horsies import CheckProblemCode, Definitions, Err, Execution, Ok, Retention, Schedule, SchedulePattern
+from horsies import CheckProblemCode, Definitions, Err, Execution, Ok, Retention, Schedule, SchedulePattern, ScheduleSet
 
 
 @horsies.task(
@@ -25,7 +25,7 @@ async def _task(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult
 
 def _codes_of(pattern: SchedulePattern) -> set[CheckProblemCode]:
     schedule = Schedule('s', target=_task, input=1, pattern=pattern, timezone=ZoneInfo('UTC'), catch_up=1)
-    checked = horsies.check(Definitions(tasks=(_task,), schedules=(schedule,)))
+    checked = horsies.check(Definitions(tasks=(_task,), schedules=ScheduleSet('test', (schedule,))))
     assert isinstance(checked, Err), checked
     return {problem.code for problem in checked.error.problems}
 
@@ -56,7 +56,7 @@ def test_the_text_of_a_refused_interval_names_the_length_that_the_schedule_gives
     schedule = Schedule(
         's', target=_task, input=1, pattern=SchedulePattern.interval(every), timezone=ZoneInfo('UTC'), catch_up=1
     )
-    checked = horsies.check(Definitions(tasks=(_task,), schedules=(schedule,)))
+    checked = horsies.check(Definitions(tasks=(_task,), schedules=ScheduleSet('test', (schedule,))))
     assert isinstance(checked, Err), checked
     assert words in checked.error.problems[0].detail
 
@@ -65,4 +65,4 @@ def test_a_valid_pattern_passes() -> None:
     schedule = Schedule(
         's', target=_task, input=1, pattern=SchedulePattern.cron('0 9 * * 1-5'), timezone=ZoneInfo('UTC'), catch_up=1
     )
-    assert isinstance(horsies.check(Definitions(tasks=(_task,), schedules=(schedule,))), Ok)
+    assert isinstance(horsies.check(Definitions(tasks=(_task,), schedules=ScheduleSet('test', (schedule,)))), Ok)

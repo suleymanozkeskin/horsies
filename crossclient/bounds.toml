@@ -139,6 +139,18 @@ uses = [
 ]
 
 [[bound]]
+name = "WRITTEN_ARGUMENT_MAXIMUM"
+value = 80
+unit = "count"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "The characters of an argument that the detail of a check problem shows. A larger number makes the line of the report longer; the place of the problem names the call in any case."
+reason_source = "clients/python/horsies/core/client_checks/written_calls.py (the comment of the constant)"
+uses = [
+  { language = "python", file = "clients/python/horsies/core/client_checks/written_calls.py", name = "_WRITTEN_ARGUMENT_MAXIMUM", expr = "80" },
+]
+
+[[bound]]
 name = "TYPE_ALIAS_LAYERS_MAXIMUM"
 value = 100
 unit = "count"
@@ -1430,15 +1442,15 @@ reason = "The part below one microsecond that a floating-point product may carry
 language = "typescript"
 file = "clients/typescript/horsies/src/tools/command-line.ts"
 scopes = ["TOOL_USAGE"]
-values = [2]
-reason = "The exit code 2 of the command line: usage."
+values = [64]
+reason = "The process exit code of a tool command that was called wrong (`EX_USAGE` of sysexits.h), as of every other command."
 
 [[structural]]
 language = "typescript"
 file = "clients/typescript/horsies/src/tools/result.ts"
 scopes = ["<module>"]
-values = [2]
-reason = "The member 2 of the closed exit-code type `CommandExitCode` (0 passed, 1 failed, 2 usage)."
+values = [64]
+reason = "The member 64 of the closed exit-code type `CommandExitCode` (0 passed, 1 failed, 64 the arguments are wrong)."
 
 [[structural]]
 language = "typescript"

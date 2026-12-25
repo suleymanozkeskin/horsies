@@ -138,7 +138,7 @@ describe("SIG-02 signal_or_start keeps one run per customer on both forms", () =
 
           // 1. A customer: the first signal starts the run, the second signals it.
           const first = await harness.whenRangeOpen(() =>
-            app.signalOrStart(prog.meterSession, { customer: "c1" }, Usage, { units: 5 }, { key: keyOf("c1") })
+            app.signalOrStart(prog.meterSession, { customer: "c1" }, Usage, { units: 5 }, { key: keyOf("c1"), dedupKey: "c1-usage-1" })
           );
 
           assert.equal(first.kind, "STARTED_WITH_SIGNAL", JSON.stringify(first));
@@ -154,7 +154,7 @@ describe("SIG-02 signal_or_start keeps one run per customer on both forms", () =
             { customer: "c1" },
             Usage,
             { units: 7 },
-            { key: keyOf("c1") },
+            { key: keyOf("c1"), dedupKey: "c1-usage-2" },
           );
 
           assert.equal(second.kind, "SIGNALED_OPEN_RUN", JSON.stringify(second));
@@ -195,7 +195,7 @@ describe("SIG-02 signal_or_start keeps one run per customer on both forms", () =
             { customer: "g1" },
             Usage,
             { units: 3 },
-            { key: keyOf("g1") },
+            { key: keyOf("g1"), dedupKey: "g1-usage-1" },
           );
 
           assert.equal(gFirst.kind, "STARTED_WITH_SIGNAL", JSON.stringify(gFirst));
@@ -211,7 +211,7 @@ describe("SIG-02 signal_or_start keeps one run per customer on both forms", () =
             { customer: "g1" },
             Usage,
             { units: 4 },
-            { key: keyOf("g1") },
+            { key: keyOf("g1"), dedupKey: "g1-usage-2" },
           );
 
           assert.equal(gSecond.kind, "SIGNALED_OPEN_RUN", JSON.stringify(gSecond));
@@ -244,7 +244,7 @@ describe("SIG-02 signal_or_start keeps one run per customer on both forms", () =
             { customer: "c1" },
             Usage,
             { units: 1 },
-            { key: keyOf("c1") },
+            { key: keyOf("c1"), dedupKey: "c1-usage-3" },
           );
 
           assert.equal(refused.kind, "NOT_SIGNALED_OR_STARTED", JSON.stringify(refused));

@@ -7,6 +7,7 @@ import {
   ChangeOf,
   defineDatabaseStepTask,
   defineGraph,
+  Definitions,
   Duration,
   EndHook,
   EndRequest,
@@ -31,6 +32,7 @@ import {
   type StateChangeCause,
   type Telemetry,
   type TaskRunEndedEvent,
+  type Worker,
   type WorkflowContext,
   type WorkflowRunEndedEvent,
   type WorkflowRunQuarantinedEvent,
@@ -229,10 +231,12 @@ export async function appCalls(app: Horsies, task: ChargeRef, workflow: OrderRef
   // @ts-expect-error NEG 85: history belongs to a workflow run.
   void (await app.history(task, { pageSize: 10 }));
   // @ts-expect-error NEG 86: a signal-or-start needs a key.
-  void (await app.signalOrStart(order, ORDER, Ping, { at: 1 }, {}));
+  void (await app.signalOrStart(order, ORDER, Ping, { at: 1 }, { dedupKey: "d" }));
+  // @ts-expect-error NEG 119: a signal-or-start whose reply can be lost needs a dedup key.
+  void (await app.signalOrStart(order, ORDER, Ping, { at: 1 }, { key: Once("k", { keep: Duration.days(1) }) }));
   void (await app.inTransaction(conn, async (tx) => {
     // @ts-expect-error NEG 87: a caller transaction signal has the signal's payload type.
-    await tx.signal(workflow, Approval, { approved: "yes" });
+    await tx.afterCommit.signal(workflow, Approval, { approved: "yes" });
   }));
   const ended = await app.wait(TaskRunRef.ofId(task.id), { maxWait: Duration.seconds(1) });
   switch (ended.kind) {
@@ -253,7 +257,7 @@ export async function appCalls(app: Horsies, task: ChargeRef, workflow: OrderRef
     }
   }
   const outbox = await app.inTransaction(conn, { database: "billing" }, async (tx) => {
-    const outboxSend = await tx.send(notify, ORDER);
+    const outboxSend = await tx.afterCommit.send(notify, ORDER);
     switch (outboxSend.kind) {
       // @ts-expect-error NEG 95: every call on a separate `AppDatabase` outbox transaction is held, never written on commit.
       case "SENT_ON_COMMIT":
@@ -264,7 +268,7 @@ export async function appCalls(app: Horsies, task: ChargeRef, workflow: OrderRef
   });
   void outbox;
   const unkeyed = await app.inTransaction(conn, async (tx) => {
-    const unkeyedTxStart = await tx.start(order, ORDER);
+    const unkeyedTxStart = await tx.afterCommit.start(order, ORDER);
     // @ts-expect-error NEG 96: even an unkeyed workflow start in a caller transaction is held, never `STARTED`.
     return unkeyedTxStart.kind === "STARTED";
   });
@@ -284,8 +288,8 @@ export async function appCalls(app: Horsies, task: ChargeRef, workflow: OrderRef
     // @ts-expect-error NEG 100: a task wait that is still open carries TaskRunStateCode, never QUARANTINED.
     if (taskWait.state === "QUARANTINED") void taskWait;
   }
-  // @ts-expect-error NEG 101: unkeyed `tx.sendBatch` rejects keyed items (use `tx.sendBatchKeyed`).
-  void (await app.inTransaction(conn, (tx) => tx.sendBatch(notify, [{ input: ORDER, key: Once("k", { keep: Duration.days(1) }) }])));
+  // @ts-expect-error NEG 101: unkeyed `tx.now.sendBatch` rejects keyed items (use `tx.afterCommit.sendBatchKeyed`).
+  void (await app.inTransaction(conn, (tx) => tx.now.sendBatch(notify, [{ input: ORDER, key: Once("k", { keep: Duration.days(1) }) }])));
   // @ts-expect-error NEG 102: a task run has no state wait; `ChangeOf.state` takes a workflow run.
   void ChangeOf.state(task);
   // @ts-expect-error NEG 103: a task run has no state wait; `app.waitChange` takes a workflow run.
@@ -329,7 +333,7 @@ export function neg109(): StateChangeCause {
 
 export async function neg110(app: Horsies, connection: CallerConnection): Promise<string> {
   const outcome = await app.inTransaction(connection, async (tx): Promise<string> => {
-    const result = await tx.send(notify, ORDER);
+    const result = await tx.now.send(notify, ORDER);
     if (result.kind === "SENT_ON_COMMIT") return "";
     switch (result.reason.kind) {
       case "CALLER_TRANSACTION_FAILED":
@@ -355,7 +359,7 @@ export function neg112(): CheckProblemCode {
 }
 
 export async function neg113(app: Horsies): Promise<string> {
-  const result = await app.signalOrStart(order, ORDER, Ping, { at: 1 }, { key: Once("k", { keep: Duration.days(1) }) });
+  const result = await app.signalOrStart(order, ORDER, Ping, { at: 1 }, { key: Once("k", { keep: Duration.days(1) }), dedupKey: "d" });
   if (result.kind !== "NOT_SIGNALED_OR_STARTED") return result.kind;
   switch (result.reason.kind) {
     case "KEY_RUN_ENDING":
@@ -375,7 +379,7 @@ export async function neg113(app: Horsies): Promise<string> {
 }
 
 export async function neg114(app: Horsies): Promise<Date | undefined> {
-  const result = await app.signalOrStart(order, ORDER, Ping, { at: 1 }, { key: Once("k", { keep: Duration.days(1) }) });
+  const result = await app.signalOrStart(order, ORDER, Ping, { at: 1 }, { key: Once("k", { keep: Duration.days(1) }), dedupKey: "d" });
   if (result.kind === "NOT_SIGNALED_OR_STARTED" && result.reason.kind === "KEY_RUN_ENDED_KEY_KEPT_FOREVER") {
     // @ts-expect-error NEG 114: a key kept forever has no window end.
     return result.reason.windowEndsAt;
@@ -444,3 +448,11 @@ export async function neg118(app: Horsies, workflow: OrderRef): Promise<string> 
       return "";
   }
 }
+
+export function neg119(schedule: Schedule): Definitions {
+  // @ts-expect-error NEG 119: a list of schedules has no owner; a `ScheduleSet` names one.
+  return Definitions({ schedules: [schedule] });
+}
+
+// @ts-expect-error NEG 120: the settings of the database are not an option of one worker.
+export const neg120: Worker = { name: "neg120", cluster: {} };

@@ -724,10 +724,12 @@ async fn ret_01_short_classes_drop_keyed_replay_pinned_projects_and_a_forever_cl
             let sent_go = app
                 .signal(
                     &child_run,
-                    GO.with(Go {
-                        label: "family".to_owned(),
-                    })
-                    .match_key("family"),
+                    GO.with_match_key(
+                        Go {
+                            label: "family".to_owned(),
+                        },
+                        "family",
+                    ),
                 )
                 .await;
             assert!(

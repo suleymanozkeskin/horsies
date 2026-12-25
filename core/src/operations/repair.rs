@@ -127,7 +127,10 @@ fn class_of(failure: &Failure) -> FailureClass {
 fn class_of_kind(kind: &RefusalKind) -> FailureClass {
     match kind.retry() {
         RetryCondition::Later => FailureClass::Transient,
-        RetryCondition::OnlyAsRepeat => FailureClass::LostReply,
+        // A command, a schedule create and a schedule fire repeat inside the call by their command id.
+        RetryCondition::OnlyAsRepeat | RetryCondition::SameCallReadsTheState => {
+            FailureClass::LostReply
+        }
         RetryCondition::SameCallAgain => FailureClass::LostReplyCallAgain,
         RetryCondition::Never => {
             match kind.code() == RefusalCode::RepeatRefusedFirstCallNotCommitted {

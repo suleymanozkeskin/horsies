@@ -24,9 +24,9 @@ export interface CheckExits {
   readonly appImportRaised: number;
   /** The command line was called wrong. */
   readonly usageInvalid: number;
-  /** The status of a check that listed `listed`: a problem 2, findings only 1, nothing 0. */
+  /** The status of a check that listed `listed`: a problem 8, findings only 7, nothing 0. */
   ofListed(listed: readonly Listed[]): number;
-  /** The status of a live check that could not run: transient 3, refused by the deployment 2. */
+  /** The status of a live check that could not run: transient 4, refused by the deployment 3. */
   ofNotRun(cause: NotRunCause): number;
 }
 
@@ -50,6 +50,11 @@ export interface RenderedCheckReport {
 /** The line of the core about a lost worker of the app of `client`; `null` for an app with no worker. */
 export function lostWorkerLineOf(client: NativeCoreClient): string | null {
   return unwrapSync("CoreClient.lostWorkerLine", () => client.lostWorkerLine());
+}
+
+/** The findings of the check of the config of the app of `client`. */
+export function configFindingsOf(client: NativeCoreClient): readonly NativeCheckProblem[] {
+  return unwrapSync("CoreClient.configFindings", () => client.configFindings());
 }
 
 /** Renders a static check report through the core. `lostWorkerLine`: the line of the core about a lost worker, `null` when

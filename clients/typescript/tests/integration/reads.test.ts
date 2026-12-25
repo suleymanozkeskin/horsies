@@ -271,16 +271,25 @@ describe("reads and waits of the app (v10 outcomes)", () => {
     });
   });
 
-  test("waitPublished: SEEN of a value, NO_NEW_VALUE_YET after it", async () => {
+  test("waitPublished: SEEN of a value also after the end of the run, then NO_MORE_VALUES at once", async () => {
     await withRuntime("rd_pub", async (rt) => {
       const run = runOf(await rt.app.send(worker, { mode: "OK", n: 9 }));
       await idle(rt);
       const seen = await rt.app.waitPublished(run, Progress, { maxWait: Duration.seconds(1) });
       assert.equal(seen.kind, "SEEN");
       assert.equal(seen.value, 9);
-      const none = await rt.app.waitPublished(run, Progress, { after: seen.token, maxWait: Duration.milliseconds(300) });
+      const none = await rt.app.waitPublished(run, Progress, { after: seen.token, maxWait: Duration.minutes(10) });
+      assert.equal(none.kind, "NO_MORE_VALUES");
+      assert.equal(none.end, "COMPLETED");
+    });
+  });
+
+  test("waitPublished: NO_NEW_VALUE_YET with the state of an open run", async () => {
+    await withRuntime("rd_pub_open", async (rt) => {
+      const run = runOf(await rt.app.send(worker, { mode: "OK", n: 9 }));
+      const none = await rt.app.waitPublished(run, Progress, { maxWait: Duration.milliseconds(300) });
       assert.equal(none.kind, "NO_NEW_VALUE_YET");
-      assert.equal(none.state, "ENDED");
+      assert.equal(none.state, "WAITING");
     });
   });
 

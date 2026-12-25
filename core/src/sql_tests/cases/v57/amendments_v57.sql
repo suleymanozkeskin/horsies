@@ -381,8 +381,8 @@ DELETE FROM horsies_queue_pauses WHERE queue_id = 2;
 -- S: a removed data schedule keeps its name row; H: the hook target version
 ------------------------------------------------------------------------------------------------------------------------
 INSERT INTO horsies_schedule_definitions (schedule_name_id, command_id, request_digest, created_at, deadline_after,
-    task_name_id, workflow_id, catch_up, priority, retention_class_id, owner, target_kind, input, pattern, time_zone)
-VALUES (1, NULL, md5('nightly')::uuid, horsies_now(), NULL, 1, NULL, 1, 50, 1, 1, 1, '\x00', '0 2 * * *', 'UTC');
+    task_name_id, workflow_id, catch_up, priority, retention_class_id, owner, target_kind, input, pattern, time_zone, schedule_set)
+VALUES (1, NULL, md5('nightly')::uuid, horsies_now(), NULL, 1, NULL, 1, 50, 1, 1, 1, '\x00', '0 2 * * *', 'UTC', 'set');
 SELECT z57_check('S1 a name with a definition is found; a name row with no definition refuses SCHEDULE_WAS_REMOVED'
                  || 'an unknown name refuses SCHEDULE_NOT_REGISTERED',
     z57_schedule_lookup('nightly') = 'found (owner 1)'

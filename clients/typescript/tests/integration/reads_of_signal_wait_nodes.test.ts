@@ -109,7 +109,7 @@ const DEFINITIONS = Definitions({
           "read",
           ReadGates,
           { payment: payment.outcome(), refund: refund.outcome(), pause: pause.outcome(), gate: gate.outcome() },
-          { waitsFor: AllOf([payment.ended(), refund.ended(), pause.ended(), gate.ended()]) },
+          { waitsFor: AllOf([payment, refund.ended(), pause.ended(), gate.ended()]) },
         );
 
         return g.end({ output: payment, completesWhen: AllOf([payment, read]) });

@@ -1,4 +1,4 @@
-// Smallest reproduction of the finding that DUR-02 (the database-steps test) hit: a workflow run that tx.start starts
+// Smallest reproduction of the finding that DUR-02 (the database-steps test) hit: a workflow run that tx.afterCommit.start starts
 // inside a database step has origin SENT_BY_RUN of the parent workflow run and the database step (the held start of the
 // step transaction once carried no step lineage, so the origin read SENT_BY_CALLER).
 
@@ -51,7 +51,7 @@ const PARENT = defineDurableFunction({
 const DEFINITIONS = Definitions({
   tasks: [
     implement(START_CHILD, async (tx) => {
-      const started = await tx.start(CHILD, null);
+      const started = await tx.afterCommit.start(CHILD, null);
 
       assert.equal(started.kind, "START_HELD", JSON.stringify(started));
 
@@ -76,7 +76,7 @@ const DEFINITIONS = Definitions({
   ],
 });
 
-describe("TypeScript finding: tx.start inside a database step", () => {
+describe("TypeScript finding: tx.afterCommit.start inside a database step", () => {
   test("smallest reproduction: the started run has origin SENT_BY_RUN of the parent run and step", async () => {
     await withTempDatabase("ts_bug_tx_start_origin", async (url) => {
       const created = await TestRuntime.create(DEFINITIONS, { url });

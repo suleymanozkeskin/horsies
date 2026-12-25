@@ -275,11 +275,12 @@ async fn run_scenario() {
         let sent = app
             .signal(
                 run,
-                deploy_check::VERDICT
-                    .with(Verdict {
+                deploy_check::VERDICT.with_match_key(
+                    Verdict {
                         officer: format!("officer-{label}"),
-                    })
-                    .match_key(label),
+                    },
+                    label,
+                ),
             )
             .await;
         match sent {

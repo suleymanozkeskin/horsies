@@ -81,7 +81,7 @@ decision = "A Python declared error is a subclass of horsies.Error (replacing @h
 [definition.signal]
 capability = ["DEF-23", "DEF-24"]
 required = ["name", "buffer_limit"]
-inputs = [{ name = "name", type = "text" }, { name = "buffer_limit", type = "count", bound = "1..10,000; one limit per workflow and signal name" }]
+inputs = [{ name = "name", type = "text" }, { name = "buffer_limit", type = "count", bound = "1..10,000; one limit per workflow and signal name" }, { name = "match_key", type = "MatchKey", default = "MatchKey.NOT_TAKEN", bound = "NOT_TAKEN or REQUIRED: each send and each wait of the signal gives no match key, or gives one" }]
 form = "a payload class with a reply type R (Signal[R]); no reply: Signal[Never]"
 
 [definition.end_request]
@@ -97,7 +97,7 @@ capability = ["DEF-13", "DEF-14", "DEF-15", "CTX-12"]
 inputs = [
   { name = "name", type = "text" }, { name = "initial_max_open", type = "count", bound = "1..10,000" },
   { name = "when_full", type = "WhenFull", bound = "WAIT or REFUSE" },
-  { name = "place_reuse_delay", type = "duration", default = "none", bound = "> 0" },
+  { name = "place_reuse_delay", type = "PlaceReuseDelay", default = "none", bound = "from_take(duration > 0): the least time from one take of a place to the next; from_end(duration > 0): the least time from the end of a holder to the next take" },
 ]
 scopes = ["whole limit", "per_key(function, field)", "per_creating_run()"]
 
@@ -150,15 +150,23 @@ inputs = [
 ]
 patterns = ["interval(every >= 1 s)", "hourly(minute, second)", "daily(hour, minute)", "weekly(days, hour, minute)", "monthly(day, hour, minute)", "cron(text <= 255 bytes)"]
 
+[definition.schedule_set]
+capability = ["DEF-33", "DEF-36"]
+inputs = [
+  { name = "name", type = "text", bound = "1..255 bytes" }, { name = "schedules", type = "list of Schedule", bound = "0..10,000" },
+]
+rule = "each code schedule belongs to one named set; a registration deletes only the schedules of its own set that the set lists no more, an empty set removes every schedule of the set, and definitions with no set delete nothing; a schedule name that another set owns refuses the registration (SCHEDULE_NAME_OWNED_BY_OTHER_SET)"
+
 [definition.definitions]
 capability = ["DEF-36", "DEF-37"]
 inputs = [
   { name = "tasks", type = "list of tasks", bound = "0..10,000" },
   { name = "workflows", type = "list of workflows", bound = "0..10,000" },
-  { name = "schedules", type = "list of Schedule", bound = "0..10,000" },
+  { name = "schedules", type = "ScheduleSet", default = "none: this app owns no code schedule" },
   { name = "default_retention", type = "Retention", default = "Retention.days(7)" },
+  { name = "cluster", type = "Cluster", default = "Cluster()" },
 ]
-rule = "queues, run limits, signals and published values come from the definitions that name them"
+rule = "the workers of one database share one registry, and the newest registration wins; queues, run limits, signals and published values come from the definitions that name them"
 
 [definition.execution]
 capability = ["DEF-3", "DEF-4", "DEF-5", "DEF-6", "DEF-41"]
@@ -203,7 +211,7 @@ inputs = [
   { name = "name", type = "text" }, { name = "shared_async", type = "SharedAsyncProcesses", default = "none" },
   { name = "shared_thread", type = "SharedThreadProcesses", default = "none" }, { name = "isolated", type = "IsolatedProcesses", default = "none" },
   { name = "workflows", type = "WorkflowPolicy", default = "none" }, { name = "prefetch_buffer", type = "count", default = "none" },
-  { name = "child_process_start", type = "ChildProcessStart", default = "none" }, { name = "cluster", type = "Cluster", default = "Cluster()" },
+  { name = "child_process_start", type = "ChildProcessStart", default = "none" },
   { name = "claim_lease", type = "duration", default = "60 s" }, { name = "beat_interval", type = "duration", default = "30 s" },
   { name = "self_stop_after", type = "duration", default = "120 s" }, { name = "liveness_margin", type = "duration", default = "30 s" },
   { name = "shutdown_wait_limit", type = "duration", default = "300 s" }, { name = "parent_cpu", type = "ParentCpu", default = "SHARED" },
@@ -215,6 +223,7 @@ inputs = [
 [config.scheduler]
 capability = ["CFG-13", "SCH-10"]
 inputs = [{ name = "check_interval", type = "duration", default = "1 s", bound = "whole seconds 1..60" }]
+rule = "the option is the only switch that makes a worker fire schedules, the ones of the code and the ones of the database; a worker that lists schedules and has no scheduler is a valid set-up, because its start deletes the schedules of its set that it does not list; the check gives the finding WORKER_HAS_NO_SCHEDULER for it, which never refuses create"
 
 [config.telemetry]
 capability = ["CFG-15", "CFG-16"]

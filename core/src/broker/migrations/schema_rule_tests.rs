@@ -372,7 +372,7 @@ fn minimal_worker_registration_request() -> crate::broker::registries::Registrat
         tasks: Vec::new(),
         workflows: Vec::new(),
         workflow_versions: Vec::new(),
-        code_schedules: Vec::new(),
+        code_schedules: crate::CodeSchedules::NoSet,
     }
 }
 

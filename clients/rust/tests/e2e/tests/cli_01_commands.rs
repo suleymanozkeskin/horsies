@@ -4,9 +4,9 @@
 //! it as a process and reads its exit status, its standard output and its standard error:
 //!
 //! - `check`: exit 0, the counts and every default that the task uses.
-//! - `check --live`: a database with no schema is refused (exit 2); a database that a worker installed is checked (the
-//!   exit is 0 for no line, 1 for findings only, 2 for a problem, as the lines on standard error say); a port with no
-//!   server is transient (exit 3).
+//! - `check --live`: a database with no schema is refused (exit 3); a database that a worker installed is checked (the
+//!   exit is 0 for no line, 7 for findings only, 8 for a problem, as the lines on standard error say); a port with no
+//!   server is transient (exit 4).
 //! - `worker`: a SIGTERM stops it with exit 0 and the stop line; a client with no worker is refused (exit 2).
 //! - `worker` runs tasks: its child processes start the same binary, `cli::run` serves them, and a shared task and an
 //!   isolated task each end completed.
@@ -24,6 +24,7 @@ use horsies_e2e::harness::{live_worker_id, producer, when_range_open};
 use horsies_e2e::programs::command_line::{
     self, IsolatedPing, Ping, REPEATED_TASK_NAME, SHARED_AND_ISOLATED, WorkerChoice,
 };
+use horsies_e2e::programs::schedule_sets::SetBuild;
 use horsies_program_test_support::database::ScratchDatabase;
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_e2e-cli");
@@ -143,6 +144,24 @@ fn check_of_a_client_with_no_worker_prints_no_line_of_a_worker() {
     assert!(!ran.stdout.contains("[WORKER]"), "{}", ran.stdout);
 }
 
+/// The command creates the client first, so a check that comes to its end proves that `create` took the config.
+#[test]
+fn check_names_a_worker_that_lists_schedules_and_has_no_scheduler_and_exits_7() {
+    let without = SetBuild::BillingNoScheduler.program_name();
+    let ran = run("check-no-scheduler", UNREACHABLE_URL, without, &["check"]);
+    assert_eq!(ran.status, 7, "{}", ran.stderr);
+    let lines: Vec<&str> = ran.stderr.lines().collect();
+    assert_eq!(lines.len(), 3, "{}", ran.stderr);
+    assert_eq!(
+        lines[0],
+        "[FINDING] WORKER_HAS_NO_SCHEDULER (worker profile sch03-worker): the schedule set billing lists 1 \
+         schedule(s), and the app has no scheduler: they do not fire on this worker"
+    );
+    let with = SetBuild::Billing.program_name();
+    let ran = run("check-scheduler", UNREACHABLE_URL, with, &["check"]);
+    assert_eq!((ran.status, ran.stderr.as_str()), (0, ""));
+}
+
 #[test]
 fn a_command_line_with_no_command_or_a_wrong_one_prints_the_usage_and_exits_64() {
     for arguments in [&[][..], &["serve"][..], &["check", "--lve"][..]] {
@@ -174,7 +193,7 @@ fn an_argument_that_is_not_utf_8_prints_the_usage_and_exits_64() {
 /// The program gives its definitions to `horsies::cli::create_and_run`, so a refused `Client::create` is an answer of
 /// the command.
 #[test]
-fn a_check_of_definitions_with_a_problem_exits_2() {
+fn a_check_of_definitions_with_a_problem_exits_8() {
     let ran = run(
         "check-problem",
         UNREACHABLE_URL,
@@ -182,7 +201,7 @@ fn a_check_of_definitions_with_a_problem_exits_2() {
         &["check"],
     );
     assert_eq!(
-        ran.status, 2,
+        ran.status, 8,
         "the exit of a check that found a problem: {}",
         ran.stderr
     );
@@ -206,9 +225,9 @@ fn a_worker_of_definitions_with_a_problem_prints_it_and_exits_1() {
 }
 
 #[tokio::test]
-async fn a_live_check_of_a_port_with_no_server_is_transient_and_exits_3() {
+async fn a_live_check_of_a_port_with_no_server_is_transient_and_exits_4() {
     let ran = run("unreach", UNREACHABLE_URL, "shared", &["check", "--live"]);
-    assert_eq!(ran.status, 3, "{}", ran.stderr);
+    assert_eq!(ran.status, 4, "{}", ran.stderr);
     assert_eq!(ran.stdout, "");
     assert!(
         ran.stderr
@@ -219,12 +238,12 @@ async fn a_live_check_of_a_port_with_no_server_is_transient_and_exits_3() {
 }
 
 #[tokio::test]
-async fn a_live_check_of_a_database_with_no_schema_is_refused_and_exits_2() {
+async fn a_live_check_of_a_database_with_no_schema_is_refused_and_exits_3() {
     let database = ScratchDatabase::create("cli_noschema")
         .await
         .expect("the scratch database");
     let ran = run("noschema", database.url(), "shared", &["check", "--live"]);
-    assert_eq!(ran.status, 2, "{}", ran.stderr);
+    assert_eq!(ran.status, 3, "{}", ran.stderr);
     assert_eq!(ran.stdout, "");
     assert!(
         ran.stderr
@@ -302,7 +321,7 @@ fn reported_problems_and_findings(stderr: &str) -> (usize, usize) {
     (problems, findings)
 }
 
-/// The exit status of a live check that read the database follows its output: 2 when it names a problem, 1 when it names
+/// The exit status of a live check that read the database follows its output: 8 when it names a problem, 7 when it names
 /// findings only, 0 when it names neither (and then the passed line is on standard output).
 fn check_live_output_matches_its_status(ran: &Ran) {
     assert!(
@@ -313,8 +332,8 @@ fn check_live_output_matches_its_status(ran: &Ran) {
     let (problems, findings) = reported_problems_and_findings(&ran.stderr);
     let expected = match (problems, findings) {
         (0, 0) => 0,
-        (0, _) => 1,
-        (_, _) => 2,
+        (0, _) => 7,
+        (_, _) => 8,
     };
     assert_eq!(ran.status, expected, "{} {}", ran.stdout, ran.stderr);
     assert_eq!(

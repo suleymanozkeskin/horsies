@@ -203,7 +203,7 @@ def _schedule_catch_up(number: int) -> Refusal:
         catch_up=number,
     )
     detail = _detail('catch_up', number, CATCH_UP_BOUND)
-    return Refusal(horsies.Definitions(tasks=(ok_task,), schedules=(schedule,)), 'schedule decl_schedule', detail)
+    return Refusal(horsies.Definitions(tasks=(ok_task,), schedules=horsies.ScheduleSet('test', (schedule,))), 'schedule decl_schedule', detail)
 
 
 def _retention_days(number: int) -> Refusal:
@@ -379,12 +379,12 @@ def test_a_retry_option_outside_its_bound_is_one_problem_of_the_task_with_the_co
     _refused_once_at_check_and_create(Refusal(horsies.Definitions(tasks=(task,)), 'task decl_retry_option', detail, code))
 
 
-# --- the cluster settings: part of the definitions, given on the worker ----------------------------------------------
+# --- the cluster settings: part of the definitions ------------------------------------------------------------------
 
 
-def _worker(cluster: horsies.Cluster) -> horsies.Worker:
+def _worker() -> horsies.Worker:
     processes = horsies.SharedAsyncProcesses(count=1, seats_per_process=1, max_drain_time=5 * SECOND)
-    return horsies.Worker('w', shared_async=processes, cluster=cluster)
+    return horsies.Worker('w', shared_async=processes)
 
 
 CLUSTER_SETTINGS: Final[list[Any]] = [
@@ -403,6 +403,6 @@ def test_a_cluster_setting_outside_64_bits_is_one_value_out_of_bound_of_the_clus
     cluster: Callable[[int], horsies.Cluster], field: str, bound: str, number: int
 ) -> None:
     created = horsies.AsyncHorsies.create(
-        horsies.Definitions(tasks=(ok_task,)), database=horsies.Database(url=URL), worker=_worker(cluster(number))
+        horsies.Definitions(tasks=(ok_task,), cluster=cluster(number)), database=horsies.Database(url=URL), worker=_worker()
     )
     assert _only_problem(created) == (OUT_OF_BOUND, 'cluster settings', _detail(field, number, bound))

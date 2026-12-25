@@ -319,7 +319,7 @@ async fn harness() -> GraphTestHarness {
         .with_run_limit(RunLimitDeclaration {
             name: ONE_PLACE.to_owned(),
             initial_max_open: 1,
-            place_reuse_after: None,
+            place_reuse: None,
             when_full: RunLimitWhenFull::Wait,
             key_field: None,
             scope: RunLimitScope::WholeLimit,

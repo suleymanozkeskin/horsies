@@ -88,6 +88,7 @@ fn reply_for(reason: &impl Reason) -> Reply {
         // The same call later can work.
         RetryCondition::Later
         | RetryCondition::SameCallAgain
+        | RetryCondition::SameCallReadsTheState
         | RetryCondition::AfterDeploymentChange
         | RetryCondition::AfterCallerTransactionRestart => {
             Reply::new(503, [("error", code.to_string())])
@@ -152,10 +153,14 @@ pub async fn create_invoice(
     // reason itself. The send is written in the transaction (SentOnCommit); the start is held and
     // horsies applies it after the commit (StartHeld, with its pre-assigned run).
     let email = SendInvoiceEmail::call(created_email(&invoice));
-    if let Err(reason) = tx.send(email).await {
+    if let Err(reason) = tx.now().send(email).await {
         return reply_for(&reason);
     }
-    let StartHeld { run, .. } = match tx.start(InvoiceLifecycle::call(invoice)).await {
+    let StartHeld { run, .. } = match tx
+        .after_commit()
+        .start(InvoiceLifecycle::call(invoice))
+        .await
+    {
         Ok(held) => held,
         Err(reason) => return reply_for(&reason),
     };
@@ -237,8 +242,7 @@ pub async fn approve_invoice(
     };
     let dedup_key = format!("approval-{invoice_id}-{}", approval.reviewer);
     let signal = FINANCE_APPROVAL
-        .with(approval)
-        .match_key(invoice_id)
+        .with_match_key(approval, invoice_id)
         .dedup_key(dedup_key);
     // language rule: the names in one Rust or-pattern bind one type, so NotSignaled(reason) and
     // MaybeSignaled(maybe) take two arms.

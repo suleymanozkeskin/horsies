@@ -513,6 +513,11 @@ pub(crate) async fn wait_published_task<V: Value>(
         .await
     {
         Ok(TaskPublishedWaitAnswer::Published(seen)) => seen_value(RunId::Task(id.clone()), seen),
+        Ok(TaskPublishedWaitAnswer::NoMoreValues { end }) => {
+            Ok(PublishedWaitAnswer::NoMoreValues {
+                end: crate::mirror::run_end_kind_of_core(end),
+            })
+        }
         Ok(TaskPublishedWaitAnswer::TimedOut { last_state }) => {
             Ok(PublishedWaitAnswer::NoNewValueYet {
                 state: crate::mirror::task_run_state_code_of_core(last_state),
@@ -551,6 +556,11 @@ pub(crate) async fn wait_published_task_after<V: Value>(
         .await
     {
         Ok(TaskPublishedWaitAnswer::Published(seen)) => seen_value(RunId::Task(id.clone()), seen),
+        Ok(TaskPublishedWaitAnswer::NoMoreValues { end }) => {
+            Ok(PublishedWaitAnswer::NoMoreValues {
+                end: crate::mirror::run_end_kind_of_core(end),
+            })
+        }
         Ok(TaskPublishedWaitAnswer::TimedOut { last_state }) => {
             Ok(PublishedWaitAnswer::NoNewValueYet {
                 state: crate::mirror::task_run_state_code_of_core(last_state),
@@ -588,6 +598,11 @@ pub(crate) async fn wait_published_workflow<V: Value>(
     {
         Ok(WorkflowPublishedWaitAnswer::Published(seen)) => {
             seen_value(RunId::Workflow(id.clone()), seen)
+        }
+        Ok(WorkflowPublishedWaitAnswer::NoMoreValues { end }) => {
+            Ok(PublishedWaitAnswer::NoMoreValues {
+                end: crate::mirror::run_end_kind_of_core(end),
+            })
         }
         Ok(WorkflowPublishedWaitAnswer::TimedOut { state }) => {
             Ok(PublishedWaitAnswer::NoNewValueYet {
@@ -629,6 +644,11 @@ pub(crate) async fn wait_published_workflow_after<V: Value>(
     {
         Ok(WorkflowPublishedWaitAnswer::Published(seen)) => {
             seen_value(RunId::Workflow(id.clone()), seen)
+        }
+        Ok(WorkflowPublishedWaitAnswer::NoMoreValues { end }) => {
+            Ok(PublishedWaitAnswer::NoMoreValues {
+                end: crate::mirror::run_end_kind_of_core(end),
+            })
         }
         Ok(WorkflowPublishedWaitAnswer::TimedOut { state }) => {
             Ok(PublishedWaitAnswer::NoNewValueYet {

@@ -34,7 +34,7 @@ KEY_KEEP = timedelta(days=20)
 SIGNAL_NAME: Final = 'ret01_go'
 
 
-@horsies.signal(SIGNAL_NAME, buffer_limit=4)
+@horsies.signal(SIGNAL_NAME, buffer_limit=4, match_key=horsies.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class Go(horsies.Signal):
     label: str

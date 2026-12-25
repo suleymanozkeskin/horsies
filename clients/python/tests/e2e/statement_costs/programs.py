@@ -256,12 +256,12 @@ DEFINITIONS: Final = horsies.Definitions(tasks=TASKS, workflows=WORKFLOWS)
 FIRE_EVERY: Final = timedelta(seconds=2)
 SCHEDULED_DEFINITIONS: Final = horsies.Definitions(
     tasks=TASKS, workflows=WORKFLOWS,
-    schedules=(
+    schedules=horsies.ScheduleSet('test', (
         horsies.Schedule(
             'cost_fire', nothing, Units(count=0), pattern=horsies.SchedulePattern.interval(FIRE_EVERY),
             timezone=ZoneInfo('UTC'), catch_up=1,
         ),
-    ),
+    )),
 )
 OUTBOX_DATABASE: Final = 'cost_app'
 OUTBOX_URL_VARIABLE: Final = 'COST_APP_DATABASE_URL'

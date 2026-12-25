@@ -36,7 +36,6 @@ const APPEARS = H.Duration.milliseconds(250);
 /** The short maxWait of a wait that must answer that no change came yet. */
 const LOCATOR = "surface_ops:shared_async";
 
-
 interface ReasonRead {
   readonly kind: string;
   readonly code?: string;
@@ -107,7 +106,6 @@ describe("ADP-24 the feature surface", () => {
           ];
 
           const batch = await harness.whenRangeOpen(() => app.sendBatchKeyed(prog.surfaceEcho, keyedItems));
-
 
           // guarantee: S1
           assert.equal(batch.kind, "BATCH_SENT", JSON.stringify(batch));
@@ -209,7 +207,6 @@ describe("ADP-24 the feature surface", () => {
           ];
 
           const startKeyed = await harness.whenRangeOpen(() => app.startBatchKeyed(prog.surfaceQuick, keyedStarts));
-
 
           assert.equal(startKeyed.kind, "BATCH_STARTED", JSON.stringify(startKeyed));
 
@@ -610,6 +607,16 @@ describe("ADP-24 the feature surface", () => {
           );
           assert.deepEqual(await waitDone(app, watched), { kind: "COMPLETED", value: { label: "watch" } });
 
+          const watchedEnded = await app.waitPublished(watched, PUB, {
+            after: publishedTwo.kind === "SEEN" ? publishedTwo.token : tokenPub,
+            maxWait: BOUND,
+          });
+
+          assert.ok(
+            watchedEnded.kind === "NO_MORE_VALUES" && watchedEnded.end === "COMPLETED",
+            JSON.stringify(watchedEnded),
+          );
+
           const sent = await harness.whenRangeOpen(() => app.send(prog.surfacePubTask, { label: "pub-task" }));
 
           assert.equal(sent.kind, "SENT", JSON.stringify(sent));
@@ -634,10 +641,11 @@ describe("ADP-24 the feature surface", () => {
           const taskAfter = await app.waitPublished(taskRun, PUB, {
 
             after: taskSeen.kind === "SEEN" ? taskSeen.token : token,
-            maxWait: APPEARS,
+            maxWait: BOUND,
           });
 
-          assert.equal(taskAfter.kind, "NO_NEW_VALUE_YET", JSON.stringify(taskAfter));
+          // The body ends after its publish, and the end answers the wait.
+          assert.ok(taskAfter.kind === "NO_MORE_VALUES" && taskAfter.end === "COMPLETED", JSON.stringify(taskAfter));
 
           const crossPublished = await app.waitPublished(taskRun, PUB, {
 
@@ -731,7 +739,6 @@ describe("ADP-24 the feature surface", () => {
           };
 
           const flowStart = await harness.whenRangeOpen(() => app.start(prog.surfaceFlow, flowInput));
-
 
           assert.equal(flowStart.kind, "STARTED", JSON.stringify(flowStart));
 
@@ -828,7 +835,6 @@ describe("ADP-24 the feature surface", () => {
 
           const adminStart = await harness.whenRangeOpen(() => app.start(prog.surfaceAdminFlow, adminInput));
 
-
           assert.equal(adminStart.kind, "STARTED", JSON.stringify(adminStart));
 
           if (adminStart.kind !== "STARTED") {
@@ -892,7 +898,6 @@ describe("ADP-24 the feature surface", () => {
           };
 
           const commandSent = await harness.whenRangeOpen(() => app.send(prog.surfaceCommands, commandIn));
-
 
           assert.equal(commandSent.kind, "SENT", JSON.stringify(commandSent));
 

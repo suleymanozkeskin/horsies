@@ -102,9 +102,9 @@ use crate::workflow_engine::durable::replay::{
     compute_durable_input_digest, compute_sleep_input_digest, decode_recorded_id,
     decode_recorded_now, decode_segment_refusal, encode_recorded_id, encode_recorded_now,
     encode_segment_refusal, is_patch_marker_payload, DurableReplayOp, OutcomeNotDecoded,
-    OutcomeSignal, PatchAtCursor, RecordedStepOutcomeRow, RecordedStepRow, ReplayCursor,
-    ReplayDecision, ReplayMismatch, StoredSignal, NEW_ID_NAME, NOW_NAME, PATCH_MARKER_PAYLOAD,
-    SEGMENT_REFUSAL_NAME, USER_RECORD_NAME,
+    OutcomeSignal, PatchAnswer, PatchAtCursor, RecordedStepOutcomeRow, RecordedStepRow,
+    ReplayCursor, ReplayDecision, ReplayMismatch, StoredSignal, NEW_ID_NAME, NOW_NAME,
+    PATCH_MARKER_PAYLOAD, SEGMENT_REFUSAL_NAME, USER_RECORD_NAME,
 };
 use crate::workflow_engine::durable::run_stop_watch::RunStopWatch;
 use crate::workflow_engine::durable::segments::{
@@ -3607,6 +3607,10 @@ impl DurableContext {
 
     /// Whether the patch `patch_id` applies to this run (`patch_applies`).
     ///
+    /// The first call for a patch decides its answer for the whole segment.
+    /// A later call gives the same answer, consumes no step and writes
+    /// nothing. The first call answers:
+    ///
     /// - At the end of the recorded history (a new execution): records the
     ///   patch marker and answers `true`.
     /// - On replay, with the marker of this patch at the cursor: replays it
@@ -3625,30 +3629,44 @@ impl DurableContext {
         self.cursor
             .guard_not_suspended()
             .map_err(|mismatch| self.replay_mismatch_error(mismatch))?;
+        match self.cursor.patch_answer(patch_id) {
+            Some(PatchAnswer::Applies) => return Ok(true),
+            Some(PatchAnswer::DoesNotApply) => return Ok(false),
+            None => {}
+        }
         if self.cursor.patch_at_cursor(patch_id) == PatchAtCursor::OtherRecord {
+            self.cursor
+                .keep_patch_answer(patch_id, PatchAnswer::DoesNotApply);
             return Ok(false);
         }
-        let step_seq = match self.advance_cursor(&op).await? {
-            ReplayDecision::Replayed(row) => return self.replayed_patch_marker(patch_id, &row),
-            ReplayDecision::NewStep { step_seq } => step_seq,
-        };
-        let meta = DurableStepMetadata::for_record(patch_id, DurableRecordSubtype::Patch);
-        let _ = self
-            .persist_recorded_value(step_seq, meta, PATCH_MARKER_PAYLOAD, RECORDED_VALUE_MAXIMUM)
-            .await?;
+        match self.advance_cursor(&op).await? {
+            ReplayDecision::Replayed(row) => self.check_patch_marker(patch_id, &row)?,
+            ReplayDecision::NewStep { step_seq } => {
+                let meta = DurableStepMetadata::for_record(patch_id, DurableRecordSubtype::Patch);
+                let _ = self
+                    .persist_recorded_value(
+                        step_seq,
+                        meta,
+                        PATCH_MARKER_PAYLOAD,
+                        RECORDED_VALUE_MAXIMUM,
+                    )
+                    .await?;
+            }
+        }
+        self.cursor
+            .keep_patch_answer(patch_id, PatchAnswer::Applies);
         Ok(true)
     }
 
-    /// The answer of a replayed patch marker: `true`, when its stored payload
-    /// is the marker.
+    /// Checks that the stored payload of a replayed patch marker is the marker.
     ///
     /// Errors: [`DurableBodyError::Quarantine`] when the payload cannot be
     /// read or is not the marker.
-    fn replayed_patch_marker(
+    fn check_patch_marker(
         &self,
         patch_id: &str,
         row: &RecordedStepRow,
-    ) -> Result<bool, DurableBodyError> {
+    ) -> Result<(), DurableBodyError> {
         let decoded = self
             .cursor
             .decode_outcome(
@@ -3659,7 +3677,7 @@ impl DurableContext {
             )
             .map_err(OutcomeNotDecoded::into_body_error)?;
         match decoded {
-            DurableStepOutcome::Succeeded(bytes) if is_patch_marker_payload(&bytes) => Ok(true),
+            DurableStepOutcome::Succeeded(bytes) if is_patch_marker_payload(&bytes) => Ok(()),
             DurableStepOutcome::Succeeded(_)
             | DurableStepOutcome::Failed { .. }
             | DurableStepOutcome::Cancelled { .. }

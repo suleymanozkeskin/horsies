@@ -259,6 +259,7 @@ fn order_graph() -> GraphBlueprint {
                 "approval",
                 GraphSignalWaitNodeSpec {
                     signal_name: "approval".to_owned(),
+                    match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
                     match_key_digest: None,
                     until: GraphTimerTarget::after_duration(HOUR),
                     publish_as: Some("decision".to_owned()),
