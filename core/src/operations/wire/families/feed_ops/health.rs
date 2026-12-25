@@ -18,8 +18,8 @@ use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 
 use super::kit::{
-    bounded_text, catalog_choice, choice_text_count, closed_choice, count, cut_text,
-    raise_unwritable, SignedNumber, UnsignedCount,
+    bounded_text, catalog_choice, closed_choice, count, cut_text, raise_unwritable, SignedNumber,
+    UnsignedCount,
 };
 use crate::broker::installation::InstallationId;
 use crate::broker::ops::child_exits::{WorkerChildExits, CHILD_EXIT_GROUPS_MAXIMUM};
@@ -57,9 +57,8 @@ use crate::worker::worker_state::{
 };
 use crate::{wire_answer_rw, wire_union_rw};
 
-/// The checks of a health report: one of each [`HealthCheckName`]. The write of
-/// [`CheckNameWire`] matches every name, so its texts are one for each of them.
-const HEALTH_CHECKS_MAXIMUM: usize = choice_text_count(&CheckNameWire::SHAPE);
+/// The checks of a health report: one of each [`HealthCheckName`].
+const HEALTH_CHECKS_MAXIMUM: usize = HealthCheckName::ALL.len();
 
 /// The codes of the refused held calls: each code that an apply can store.
 const REFUSAL_CODES_MAXIMUM: usize =

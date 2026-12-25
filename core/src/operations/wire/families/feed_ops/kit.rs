@@ -59,16 +59,6 @@ macro_rules! closed_choice {
 }
 pub(crate) use closed_choice;
 
-/// The number of texts of a choice, from its shape. Pure.
-///
-/// Panics for a shape that is no choice: in a constant, that is a compile error.
-pub(crate) const fn choice_text_count(shape: &WireType) -> usize {
-    let WireType::Choice(texts) = shape else {
-        panic!("only a choice has a count of texts")
-    };
-    texts.len()
-}
-
 /// A wire choice over a code of the catalog: its texts are the catalog's own
 /// (`as_str`, `from_str_code`, `ALL`).
 macro_rules! catalog_choice {
