@@ -661,7 +661,7 @@ export function buildApp(
     },
     ...(worker !== undefined ? { worker } : {}),
     ...(metricsPort !== undefined && Number.isInteger(metricsPort)
-      ? { telemetry: { metricsPort } }
+      ? { telemetry: { metrics: { port: metricsPort } } }
       : {}),
   });
 

@@ -9,10 +9,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use horsies::blocking::Attempt as BlockingAttempt;
 use horsies::{
-    Attempt, AttemptEnd, AttemptFacts, AttemptStop, BlockingTask, BuiltInCode, HeldAnswer, Client,
-    CommandOutcome, Config, Database, AnyHeldCall, Definitions, EndedBy, Execution, HorsiesError,
-    InvalidConfig, IsolatedProcesses, KeyedSendOutcome, KeyedSent, NoError, Once, Origin,
-    OutboxTransaction, Reason, ReasonCode, Retry, RunEndKind, RunId, SendHeld, SendOutcome,
+    AnyHeldCall, Attempt, AttemptEnd, AttemptFacts, AttemptStop, BlockingTask, BuiltInCode, Client,
+    CommandOutcome, Config, Database, Definitions, EndedBy, Execution, HeldAnswer, HorsiesError,
+    InvalidConfig, IsolatedProcesses, KeyedSendOutcome, KeyedSent, MetricsEndpoint, NoError, Once,
+    Origin, OutboxTransaction, Reason, ReasonCode, Retry, RunEndKind, RunId, SendHeld, SendOutcome,
     SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses, Task, TaskRunFacts, TaskRunId,
     TaskRunRef, TaskRunState, TaskRunStateCode, TaskSpec, Telemetry, WaitAnswer, WaitError, Worker,
 };
@@ -1007,7 +1007,7 @@ fn build_config(
     let mut config = Config::new(database);
     if let Ok(raw_metrics) = std::env::var("FAULT_METRICS_PORT") {
         if let Ok(port) = raw_metrics.trim().parse::<u16>() {
-            config = config.telemetry(Telemetry::new().metrics_port(port));
+            config = config.telemetry(Telemetry::new().metrics(MetricsEndpoint::new(port)));
         }
     }
 

@@ -76,10 +76,10 @@ class HttpNotReached:
     cause: str
 
 
-def http_get(port: int, path: str) -> HttpAnswered | HttpNotReached:
-    """One GET of `http://localhost:<port><path>` with a timeout of 5 s. It does not raise for a failed connection."""
+def http_get(port: int, path: str, host: str = 'localhost') -> HttpAnswered | HttpNotReached:
+    """One GET of `http://<host>:<port><path>` with a timeout of 5 s. It does not raise for a failed connection."""
     try:
-        with urllib.request.urlopen(f'http://localhost:{port}{path}', timeout=5) as answer:
+        with urllib.request.urlopen(f'http://{host}:{port}{path}', timeout=5) as answer:
             return HttpAnswered(status=answer.status, body=answer.read())
     except (urllib.error.URLError, OSError) as error:
         return HttpNotReached(cause=str(error))
@@ -385,6 +385,34 @@ async def test_a_busy_metrics_port_leaves_the_worker_running_tasks_and_the_endpo
     assert (first, second) == (horsies.Completed(2), horsies.Completed(3))
     assert down.telemetry_state == 'DOWN' and serving.telemetry_state == 'SERVING'
     assert isinstance(answer, HttpAnswered) and answer.status == 200 and b'horsies_' in answer.body, answer
+
+
+def _address_of_this_machine() -> str:
+    """An IPv4 address of this machine that is not a loopback address: the one that a packet to another host leaves from.
+    No packet is sent."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        probe.connect(('192.0.2.1', 9))
+        return str(probe.getsockname()[0])
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('host', 'is_reached_from_outside'), [('0.0.0.0', True), ('localhost', False)], ids=['every_address', 'localhost']
+)
+async def test_the_probes_of_a_worker_answer_on_the_host_of_its_metrics_endpoint(
+    db_url: str, host: str, is_reached_from_outside: bool
+) -> None:
+    port, outside = free_port(), _address_of_this_machine()
+    settings = {'HORSIES_METRICS_PORT': str(port), 'HORSIES_METRICS_HOST': host}
+    async with _running_worker(_locator('ig_metrics_app'), db_url, extra_env=settings):
+        async with _producer(apps.IG_DEFS, db_url) as app:
+            await _wait_for_workers(app, 1)
+            await _facts_until(app, lambda f: f.telemetry_state == 'SERVING', seconds=60)
+            from_inside = await asyncio.to_thread(http_get, port, '/livez')
+            from_outside = await asyncio.to_thread(http_get, port, '/livez', outside)
+    assert isinstance(from_inside, HttpAnswered) and from_inside.status == 200, from_inside
+    assert isinstance(from_outside, HttpAnswered) is is_reached_from_outside, from_outside
 
 
 @pytest.mark.e2e

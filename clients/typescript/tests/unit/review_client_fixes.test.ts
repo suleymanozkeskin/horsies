@@ -365,7 +365,7 @@ describe("the attempt metadata and stop request of an absent fact", () => {
       runWire: () => Promise.reject(new Error("the wire is not reached")),
     } as unknown as NativeCoreAttempt;
 
-    const attempt = createAttempt(native, {
+    const { attempt } = createAttempt(native, {
       ledger: new OutcomeLedger(),
       definitions: Definitions({}),
     });
@@ -392,7 +392,7 @@ describe("the attempt metadata and stop request of an absent fact", () => {
       stopRequest: () => ({ kind: "value", value: { requestedAtUs: 123n } }),
     } as unknown as NativeCoreAttempt;
 
-    const attempt = createAttempt(native, {
+    const { attempt } = createAttempt(native, {
       ledger: new OutcomeLedger(),
       definitions: Definitions({}),
     });

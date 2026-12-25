@@ -85,7 +85,7 @@ def _app() -> horsies.AsyncHorsies:
         database=horsies.Database(url=environment.required_variable(ledger.DATABASE_URL_VARIABLE)),
         worker=mixed_worker('obs01-blocked', isolated=1, shared_seats=4),
         scheduler=horsies.Scheduler(check_interval=timedelta(seconds=1)),
-        telemetry=horsies.Telemetry(metrics_port=None if port_text is None else int(port_text)),
+        telemetry=horsies.Telemetry(metrics=None if port_text is None else horsies.MetricsEndpoint(port=int(port_text))),
     )
     assert isinstance(created, horsies.Ok), created
     return created.value

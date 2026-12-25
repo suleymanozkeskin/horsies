@@ -169,6 +169,69 @@ function mapStopCause(raw: string): StopCause {
 /** The worker of an attempt that the test runtime ran: no worker process claimed it. */
 const RAN_ON_TEST_RUNTIME: RanOnTestRuntime = Object.freeze({ kind: "RAN_ON_TEST_RUNTIME" });
 
+/** The stop signal of one attempt. The core is asked for the stop only when the body first reads the signal: most bodies
+ * never do. */
+class StopSignalOfAttempt {
+  readonly #native: NativeCoreAttempt;
+  #controller: AbortController | undefined;
+  /** `NOT_ASKED`: the body did not read the signal. `WAITS`: the core waits for a stop. `OVER`: a stop came, or the body
+   * ended. */
+  #wait: "NOT_ASKED" | "WAITS" | "OVER" = "NOT_ASKED";
+
+  constructor(nativeAttempt: NativeCoreAttempt) {
+    this.#native = nativeAttempt;
+  }
+
+  /** The signal, the same one at each read. The first read starts the wait for the stop request. */
+  signal(): AbortSignal {
+    if (this.#controller !== undefined) {
+      return this.#controller.signal;
+    }
+
+    const controller = new AbortController();
+
+    this.#controller = controller;
+
+    if (isStopRequested(this.#native)) {
+      this.#wait = "OVER";
+      controller.abort();
+    } else if (this.#wait === "NOT_ASKED") {
+      this.#wait = "WAITS";
+      // A failure of the wait is a defect of the bridge, and it surfaces as an unhandled rejection.
+      void this.#abortAtStop(controller);
+    }
+
+    return controller.signal;
+  }
+
+  /** The body ended: the signal aborts no more, and the wait of the core ends. */
+  bodyEnded(): void {
+    const wasWaiting = this.#wait === "WAITS";
+
+    this.#wait = "OVER";
+
+    if (wasWaiting) {
+      unwrapSync("CoreAttempt.endStopWait", () => this.#native.endStopWait());
+    }
+  }
+
+  async #abortAtStop(controller: AbortController): Promise<void> {
+    const end = await unwrapAsync("CoreAttempt.waitStopRequest", () => this.#native.waitStopRequest());
+
+    if (this.#wait === "WAITS" && end === "STOP_REQUESTED") {
+      this.#wait = "OVER";
+      controller.abort();
+    }
+  }
+}
+
+/** Whether a stop request reached the attempt of `nativeAttempt`. */
+function isStopRequested(nativeAttempt: NativeCoreAttempt): boolean {
+  const request = unwrapSync("CoreAttempt.stopRequest", () => nativeAttempt.stopRequest());
+
+  return request !== null && request !== undefined;
+}
+
 class TaskAttemptRuntime implements Attempt {
   readonly output: OutputWriter;
   readonly operationKey: string;
@@ -185,12 +248,14 @@ class TaskAttemptRuntime implements Attempt {
   readonly #retentionClassId: number | null;
   readonly #origin: Origin | null;
   readonly #rootOrigin: Origin | null;
+  readonly #stop: StopSignalOfAttempt;
 
   constructor(
     nativeAttempt: NativeCoreAttempt,
     valueCodec: ValueCodec | undefined,
     ledger: OutcomeLedger,
     definitions: Definitions,
+    stop: StopSignalOfAttempt,
   ) {
     if (noWaitAppFactory === undefined) {
       throw new HorsiesDefect("attempt.app", "no factory of the attempt app is registered");
@@ -199,6 +264,7 @@ class TaskAttemptRuntime implements Attempt {
     this.#native = nativeAttempt;
     this.#valueCodec = valueCodec;
     this.#ledger = ledger;
+    this.#stop = stop;
     const meta = unwrapSync("CoreAttempt.metadata", () => nativeAttempt.metadata());
     this.runId = makeTaskRunIdFromWire(meta.taskRunId);
     this.#taskRunUuid = taskRunIdToUuid(this.runId);
@@ -248,6 +314,10 @@ class TaskAttemptRuntime implements Attempt {
       this.#ledger,
       "attempt.stopRequest",
     );
+  }
+
+  get stopSignal(): AbortSignal {
+    return this.#stop.signal();
   }
 
   async publish<V>(published: PublishedValue<V>, value: NoInfer<V>): Promise<void> {
@@ -337,6 +407,13 @@ class TaskAttemptRuntime implements Attempt {
   }
 }
 
+/** An attempt for its body, and what its runner calls when that body ended. */
+export interface AttemptOfBody {
+  readonly attempt: Attempt;
+  /** Ends the stop signal of the attempt. The runner calls it when the body ended, whatever way it ended. */
+  readonly bodyEnded: () => void;
+}
+
 /** Build a v10 `Attempt` backed by a native `CoreAttempt`. `ledger` registers the failed outcomes of the body. */
 export function createAttempt(
   nativeAttempt: NativeCoreAttempt,
@@ -345,6 +422,14 @@ export function createAttempt(
     readonly ledger: OutcomeLedger;
     readonly definitions: Definitions;
   },
-): Attempt {
-  return new TaskAttemptRuntime(nativeAttempt, options.valueCodec, options.ledger, options.definitions);
+): AttemptOfBody {
+  const stop = new StopSignalOfAttempt(nativeAttempt);
+  const attempt = new TaskAttemptRuntime(nativeAttempt, options.valueCodec, options.ledger, options.definitions, stop);
+
+  return {
+    attempt,
+    bodyEnded: (): void => {
+      stop.bodyEnded();
+    },
+  };
 }

@@ -101,7 +101,7 @@ pub fn config(url: &str) -> Config {
         .log_statements(true);
     let telemetry = Telemetry::new()
         .logs(LogFormat::Json)
-        .metrics_port(9_100)
+        .metrics(MetricsEndpoint::new(9_100).host("0.0.0.0"))
         .otlp_trace_endpoint("http://otel:4317");
     let orders = AppDatabase::new("orders", url, RelayWake::ListenOnDatabaseUrl).schema("horsies");
     let billing = AppDatabase::new("billing", url, RelayWake::Poll(Duration::from_secs(1)));
