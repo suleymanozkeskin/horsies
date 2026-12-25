@@ -13,9 +13,9 @@ import pytest
 
 import horsies
 from horsies import Err, Ok
-from horsies.core.codec import WalkWork, encode_value_up_to, native_in_pieces, to_json_native
+from horsies.core.codec import WalkWork, encode_value, encode_value_up_to, native_in_pieces, to_json_native
 from horsies.core.codec_failures import TextAboveLimit
-from horsies.core.compile import text_limit_of, wrap_task_body
+from horsies.core.compile import wrap_task_body
 from horsies.core.durable import durable_return_in_pieces
 from horsies.core.pieces import at_once
 
@@ -75,13 +75,18 @@ def test_a_long_text_alone_is_above_the_limit() -> None:
     assert encode_value_up_to(1_000, 'x' * 2_000) == Err(TextAboveLimit(1_000))
 
 
-def test_the_limit_counts_one_byte_of_the_core_and_does_not_hold_with_a_value_codec() -> None:
-    codec = cast('Any', SimpleNamespace())  # SAFETY: the function only asks whether the app has a codec
-    assert text_limit_of(1_024, None) == 1_023
-    assert text_limit_of(1_024, codec) is None
+@pytest.mark.parametrize('value', [*VALUES, 'plain text'], ids=repr)
+def test_a_value_whose_text_is_as_long_as_the_limit_is_encoded(value: object) -> None:  # SAFETY: a value of any type that the walk takes
+    text = encode_value(value)
+    assert isinstance(text, Ok)
+    assert encode_value_up_to(len(text.value), value) == text
 
 
-def _end_of(body: Callable[..., object], text_limit: int | None) -> dict[str, Any]:  # SAFETY: the answer of a body for the bridge, a mapping with values of several types
+def test_a_plain_text_that_is_one_byte_longer_than_the_limit_is_refused() -> None:
+    assert encode_value_up_to(11, 'plain text') == Err(TextAboveLimit(11))
+
+
+def _end_of(body: Callable[..., object], text_limit: int) -> dict[str, Any]:  # SAFETY: the answer of a body for the bridge, a mapping with values of several types
     task = SimpleNamespace(_body=body, _input_type=type(None), _ok_type=list[str], name='limited')
     runner, _ = wrap_task_body(cast('Any', task), text_limit=text_limit)  # SAFETY: a `SimpleNamespace` with the members that `wrap_task_body` reads
     attempt = SimpleNamespace(

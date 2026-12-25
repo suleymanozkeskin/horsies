@@ -271,8 +271,10 @@ The cluster setting `stored_value_limit_bytes` can lower these bounds. Its defau
 
 A task that returns a value above the limit ends with `RESULT_TOO_LARGE`:
 
-- With no value codec, the encode stops when the text is above the limit, and the rest of the value is not read.
-- With a value codec, the limit applies to the bytes that the codec gives. So the whole value is encoded first, and then the size is checked.
+- The limit is the one that the last worker start registered in the database. A worker that still runs with a lower limit in its definitions does not refuse a value that the registered limit takes.
+- A worker that still runs with a higher limit in its definitions takes a task result up to that limit until it stops.
+- With a value codec, the limit applies to the bytes that the codec gives.
+- The encode itself stops when the JSON text is above 268,435,456 bytes, and the rest of the value is not read.
 - The Python and TypeScript clients encode a large value in pieces, and they decode a large input before the body in pieces too. The event loop turns between two pieces, so the other runs of the process go on. In Python the write and the parse of the JSON text are one piece each.
 
 An encode above the bound is refused before the write. See [Database Schema](/horsies/internals/database-schema/#stored-values).

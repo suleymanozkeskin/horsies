@@ -4081,7 +4081,8 @@ impl DurableContext {
         F: FnMut(InlineAttemptFacts, Vec<u8>) -> Fut,
         Fut: Future<Output = Result<Vec<u8>, InlineStepBodyError>> + Send,
     {
-        config.stored_value_limit = config.stored_value_limit.min(self.stored_value_limit);
+        // The limit that the cluster registered judges the output, not the one that the client declares.
+        config.stored_value_limit = self.stored_value_limit;
         let input_digest =
             compute_durable_input_digest(DurableStepKind::InlineTask, task_name, &plain_input);
         let op = DurableReplayOp::InlineStep {
@@ -4366,7 +4367,8 @@ impl DurableContext {
             Box<dyn Future<Output = Result<Vec<u8>, DatabaseStepBodyError>> + Send + 'a>,
         >,
     {
-        config.stored_value_limit = config.stored_value_limit.min(self.stored_value_limit);
+        // The limit that the cluster registered judges the output, not the one that the client declares.
+        config.stored_value_limit = self.stored_value_limit;
         let input_digest =
             compute_durable_input_digest(DurableStepKind::DatabaseTask, task_name, &plain_input);
         let op = DurableReplayOp::DatabaseStep {

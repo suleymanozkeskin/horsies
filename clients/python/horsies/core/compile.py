@@ -33,6 +33,7 @@ from horsies.core.check_problem_codes import check_problem_code_of
 from horsies.core.client_checks import HOST_FINDING_CODES, ClientCheckFindings, HostProblem, HostSubject, run_client_checks
 from horsies.core.client_checks.bounds import MetricsEndpointWire, config_bound_problems, definition_bounds
 from horsies.core.client_checks.durable_scan import DurableBodyScan
+from horsies._catalog.defaults import STORED_VALUE_MAXIMUM
 from horsies.core.client_checks.graph_check import first_misfit_of_a_node_input
 from horsies.core.codec_failures import DecodeFailure, TextAboveLimit
 from horsies.core.events_conv import decode_origin_dict
@@ -47,7 +48,6 @@ from horsies.core.codec import (
     encode_in_pieces,
     encode_value,
     declared_error_payload_in_pieces,
-    text_limit_of,
 )
 from horsies.core.pieces import Pieces, at_once, in_turns
 from horsies.core.retry_wire import retry_declaration, td_us
@@ -572,9 +572,11 @@ def _compile_code_schedule(
 
 # SAFETY: a task body has the signature `(Attempt, In) -> Result | Awaitable[Result]` and `In` and the result differ per task, so no `Callable` form names them; `inspect.iscoroutinefunction` and `decode_bytes` then tell the call apart.
 def wrap_task_body(
-    task: Task[Any, Any, Any], *, stand_in: Callable[..., Any] | None = None, text_limit: int | None = None
+    task: Task[Any, Any, Any], *, stand_in: Callable[..., Any] | None = None, text_limit: int = STORED_VALUE_MAXIMUM
 ) -> tuple[Callable[..., Any], bool]:
-    """Wrap a Python task body (or TestRuntime stand-in) for `bridge/src/app_code.rs`. `text_limit`: see `text_limit_of`."""
+    """Wrap a Python task body (or TestRuntime stand-in) for `bridge/src/app_code.rs`. `text_limit`: the most bytes of the
+    JSON text of its result. It is not the limit that the app declares: the limit that the cluster registered judges the
+    value, and only the core knows it."""
     from horsies._blocking import Attempt
     from horsies._context import AsyncAttempt
 
@@ -628,10 +630,10 @@ def wrap_task_body(
 
 # SAFETY: a database step body has the signature `(CallerTransaction, In) -> Result | Awaitable[Result]` and `In` and the result differ per task, so no `Callable` form names them.
 def wrap_database_step_body(
-    task: DatabaseStepTask[Any, Any, Any], *, stand_in: Callable[..., Any] | None = None, text_limit: int | None = None
+    task: DatabaseStepTask[Any, Any, Any], *, stand_in: Callable[..., Any] | None = None, text_limit: int = STORED_VALUE_MAXIMUM
 ) -> tuple[Callable[..., Any], bool]:
-    """Wrap a Python `DatabaseStepTask` body (or TestRuntime stand-in) for `bridge/src/app_code.rs`. `text_limit`: see
-    `text_limit_of`."""
+    """Wrap a Python `DatabaseStepTask` body (or TestRuntime stand-in) for `bridge/src/app_code.rs`. `text_limit`: as in
+    `wrap_task_body`."""
     from horsies._app import AsyncCallerTransaction
     from horsies._blocking import CallerTransaction
 
@@ -854,7 +856,6 @@ def compile_app_code(
     # SAFETY: a value is the declared output type of a task (any typing form); it goes unchanged to `_make_value_checker`, which builds the decoder of that type.
     task_outcome_types: dict[str, object] = {}
     stored_value_limit = definitions._cluster._stored_value_limit_bytes
-    text_limit = text_limit_of(stored_value_limit, value_codec)
 
     for t in definitions._tasks:
         if isinstance(t, Task):
@@ -863,7 +864,7 @@ def compile_app_code(
             task_outcome_types.setdefault(t_impl.name, t_impl._ok_type)
             if t_impl.name in tasks_map:
                 continue
-            runner, is_blocking = wrap_task_body(t_impl, text_limit=text_limit)
+            runner, is_blocking = wrap_task_body(t_impl)
             tasks_map[t_impl.name] = {'is_blocking': is_blocking, 'body': runner}
             value_types.append({'kind': 'TASK_INPUT', 'name': t_impl.name, 'check': _make_value_checker(t_impl._input_type)})
             value_types.append({'kind': 'TASK_OUTCOME', 'name': t_impl.name, 'check': _make_value_checker(t_impl._ok_type)})
@@ -873,7 +874,7 @@ def compile_app_code(
             task_outcome_types.setdefault(db_impl.name, db_impl._ok_type)
             if db_impl.name in db_steps_map:
                 continue
-            runner, is_blocking = wrap_database_step_body(db_impl, text_limit=text_limit)
+            runner, is_blocking = wrap_database_step_body(db_impl)
             db_steps_map[db_impl.name] = {'is_blocking': is_blocking, 'body': runner}
             value_types.append({'kind': 'TASK_INPUT', 'name': db_impl.name, 'check': _make_value_checker(db_impl._input_type)})
             value_types.append({'kind': 'TASK_OUTCOME', 'name': db_impl.name, 'check': _make_value_checker(db_impl._ok_type)})

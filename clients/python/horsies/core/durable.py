@@ -13,7 +13,7 @@ import horsies._core as _core
 from horsies.core.bridge_dict import BridgeDict
 from horsies._class_markers import MatchKeyRule, error_code_of, signal_match_key_rule_of, signal_name_of
 from horsies._catalog import wire_context as wc
-from horsies._catalog.defaults import BATCH_ITEM_MAXIMUM, CLUSTER_STORED_VALUE_LIMIT_BYTES
+from horsies._catalog.defaults import BATCH_ITEM_MAXIMUM, CLUSTER_STORED_VALUE_LIMIT_BYTES, STORED_VALUE_MAXIMUM
 from horsies._outcomes import (
     AnyOutcome,
     Applied,
@@ -135,7 +135,6 @@ from horsies.core.codec import (
     decode_error_outcome,
     deadline_passed_end,
     declared_error_payload_in_pieces,
-    text_limit_of,
     extract_signal_reply_type,
     is_never_type,
     log_codec_failure,
@@ -1699,6 +1698,7 @@ class DurableContextEngine:
         workflow: WorkflowDefinition,
         input_val: object,
         deadline: timedelta | None,
+        priority: int | None,
         end_hooks: Sequence[EndHook],
         among: Sequence[WorkflowDefinition] | None,
     ) -> tuple[bytes, bytes]:
@@ -1711,7 +1711,7 @@ class DurableContextEngine:
             workflow_name=workflow.name,
             version=workflow.version,
             plain_input=encoded_or_defect(input_val, 'ctx.run_child', 'the step input', declared=workflow._input_type),
-            priority_override=None,
+            priority_override=priority,
             when_parent_ends='CANCEL',
             limit_key=_step_limit_key(workflow._run_limit, input_val, 'ctx.run_child'),
             end_hooks=_encode_hooks_for(
@@ -1733,6 +1733,7 @@ class DurableContextEngine:
         input_val: object,
         when_parent_ends: ChildAtParentEnd,
         deadline: timedelta | None,
+        priority: int | None,
         end_hooks: Sequence[EndHook],
         among: Sequence[WorkflowDefinition] | None,
     ) -> tuple[bytes, bytes]:
@@ -1745,7 +1746,7 @@ class DurableContextEngine:
             workflow_name=workflow.name,
             version=workflow.version,
             plain_input=encoded_or_defect(input_val, 'ctx.start_child', 'the step input', declared=workflow._input_type),
-            priority_override=None,
+            priority_override=priority,
             when_parent_ends=when_parent_ends.value,
             limit_key=_step_limit_key(workflow._run_limit, input_val, 'ctx.start_child'),
             end_hooks=_encode_hooks_for(
@@ -2826,12 +2827,12 @@ def decode_reply_answer(meta: bytes, values: bytes) -> None:
 
 # SAFETY: `result` is the return value of a user durable body (any type); `judge_body_end` and `durable_return_in_pieces` accept `Ok`, `Err`, `EndRunCancelled`, `NewSegment` or a failed outcome, and raise a defect for every other value. `ok_type` is the declared output type of the function (any typing form), which only `encode_as_declared` reads.
 def durable_end_in_pieces(
-    result: object, ledger: LookedAtLedger, ok_type: object, *, text_limit: int | None = None
+    result: object, ledger: LookedAtLedger, ok_type: object, *, text_limit: int = STORED_VALUE_MAXIMUM
 ) -> Pieces[BridgeDict]:
     """The end of a durable body: its return value, or the end that the core builds for a failed outcome that the body
     left unlooked at (`UNHANDLED_FAILED_OUTCOME`, `UNHANDLED_MAYBE_OUTCOME` for a Maybe) or returned
     (`FAILED_OUTCOME_RETURNED`). The client names the call and the outcome. The core builds the code and the message.
-    `text_limit`: see `text_limit_of`.
+    `text_limit`: as in `wrap_task_body`.
     """
     match judge_body_end(result, ledger):
         case UnhandledMaybeOutcome(call=call, outcome_type=outcome_type):
@@ -2845,10 +2846,10 @@ def durable_end_in_pieces(
 
 
 # SAFETY: `result` is the return value of a user durable body (any type); the `isinstance` checks below accept `Ok`, `Err`, `NewSegment` or `EndRunCancelled`, and the function raises a defect for every other value. `ok_type` is the declared output type of the function (any typing form), which only `encode_as_declared` reads.
-def durable_return_in_pieces(result: object, ok_type: object, *, text_limit: int | None = None) -> Pieces[BridgeDict]:
+def durable_return_in_pieces(result: object, ok_type: object, *, text_limit: int = STORED_VALUE_MAXIMUM) -> Pieces[BridgeDict]:
     """Convert the return value of a durable body (`Ok`, `Err`, `EndRunCancelled`, `NewSegment`) to the bridge dict. The
     value of an `Ok` must fit the declared output type: a reader of the run could not read it otherwise. A value or error
-    data above the stored maximum, or above `text_limit`, is not sent: the core ends the run `RESULT_TOO_LARGE`."""
+    data above `text_limit` is not sent: the core ends the run `RESULT_TOO_LARGE`."""
     from horsies._context import EndRunCancelled, NewSegment
 
     if isinstance(result, Ok):
@@ -2902,8 +2903,6 @@ def wrap_async_durable_body(
     """Wrap an `async def` durable function body for `bridge/src/app_code.rs`."""
     from horsies._context import AsyncWorkflowContext
 
-    text_limit = text_limit_of(stored_value_limit, value_codec)
-
     async def _runner(core_ctx: _core.CoreDurableContext) -> BridgeDict:
         engine = DurableContextEngine(core_ctx, wf.name, value_codec=value_codec, stored_value_limit=stored_value_limit)
         ctx = AsyncWorkflowContext(engine)
@@ -2913,7 +2912,7 @@ def wrap_async_durable_body(
                 await in_turns(decode_in_pieces(core_ctx.input_bytes, wf._input_type, WalkWork(limit=None)), None), 'RUN_INPUT', wf._input_type, 'the stored input'
             )
             res = await wf._body(ctx, decoded_in)
-            end: BridgeDict = await in_turns(durable_end_in_pieces(res, ledger, wf._ok_type, text_limit=text_limit), None)
+            end: BridgeDict = await in_turns(durable_end_in_pieces(res, ledger, wf._ok_type), None)
         except _UnreadableRecord as exc:
             end = _unreadable_record_end(exc)
         except _HorsiesSuspend:
@@ -2934,8 +2933,6 @@ def wrap_blocking_durable_body(
     """Wrap a blocking `def` durable function body for `bridge/src/app_code.rs`."""
     from horsies._blocking import WorkflowContext
 
-    text_limit = text_limit_of(stored_value_limit, value_codec)
-
     def _runner(core_ctx: _core.CoreDurableContext) -> BridgeDict:
         engine = DurableContextEngine(core_ctx, wf.name, value_codec=value_codec, stored_value_limit=stored_value_limit)
         ctx = WorkflowContext(engine)
@@ -2945,7 +2942,7 @@ def wrap_blocking_durable_body(
                 decode_bytes(core_ctx.input_bytes, wf._input_type), 'RUN_INPUT', wf._input_type, 'the stored input'
             )
             res = wf._body(ctx, decoded_in)
-            end: BridgeDict = at_once(durable_end_in_pieces(res, ledger, wf._ok_type, text_limit=text_limit), None)
+            end: BridgeDict = at_once(durable_end_in_pieces(res, ledger, wf._ok_type), None)
         except _UnreadableRecord as exc:
             end = _unreadable_record_end(exc)
         except _HorsiesSuspend:

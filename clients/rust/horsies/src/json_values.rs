@@ -43,7 +43,7 @@ const COUNTED_BYTES: usize = 64 * 1024;
 /// written.
 struct BytesUpTo {
     bytes: Vec<u8>,
-    limit: Option<usize>,
+    limit: usize,
     is_above: bool,
     not_counted: usize,
 }
@@ -51,7 +51,7 @@ struct BytesUpTo {
 impl std::io::Write for BytesUpTo {
     fn write(&mut self, part: &[u8]) -> std::io::Result<usize> {
         let length = self.bytes.len().saturating_add(part.len());
-        if self.limit.is_some_and(|limit| length > limit) {
+        if length > self.limit {
             self.is_above = true;
             return Err(std::io::Error::other("the text is above its limit"));
         }
@@ -71,12 +71,12 @@ impl std::io::Write for BytesUpTo {
     }
 }
 
-/// The bytes of the JSON text of the output `value` of a body, at most `limit` of them (`None`: no limit).
+/// The bytes of the JSON text of the output `value` of a body, at most `limit` of them.
 ///
 /// Errors: [`OutputRefused`]. Pure.
 pub(crate) fn output_bytes_up_to<V: Serialize + ?Sized>(
     value: &V,
-    limit: Option<usize>,
+    limit: usize,
 ) -> Result<Vec<u8>, OutputRefused> {
     let mut taken = BytesUpTo {
         bytes: Vec::new(),
@@ -85,12 +85,10 @@ pub(crate) fn output_bytes_up_to<V: Serialize + ?Sized>(
         not_counted: 0,
     };
     let written = to_json_writer_strict(value, &mut taken);
-    match (written, limit) {
-        (Err(_stopped), Some(limit)) if taken.is_above => {
-            return Err(OutputRefused::AboveLimit { limit });
-        }
-        (Err(cause), _) => return Err(OutputRefused::NotJson(cause.to_string())),
-        (Ok(()), _) => {}
+    match written {
+        Err(_stopped) if taken.is_above => return Err(OutputRefused::AboveLimit { limit }),
+        Err(cause) => return Err(OutputRefused::NotJson(cause.to_string())),
+        Ok(()) => {}
     }
     let not_json = |cause: String| OutputRefused::NotJson(cause);
     let text = std::str::from_utf8(&taken.bytes).map_err(|cause| not_json(cause.to_string()))?;
@@ -228,7 +226,7 @@ mod tests {
         let written = std::cell::Cell::new(0);
         let rows: Vec<CountedRow<'_>> = (0..1_000).map(|_| CountedRow(&written)).collect();
         assert_eq!(
-            output_bytes_up_to(&rows, Some(1_000)),
+            output_bytes_up_to(&rows, 1_000),
             Err(OutputRefused::AboveLimit { limit: 1_000 })
         );
         assert_eq!(written.get(), 10);
@@ -238,19 +236,15 @@ mod tests {
     fn an_output_of_the_limit_has_the_bytes_of_the_strict_text() {
         let value = vec!["a", "b"];
         let text = json_bytes_of(&value).expect("the text");
+        assert_eq!(output_bytes_up_to(&value, text.len()), Ok(text.clone()));
         assert_eq!(
-            output_bytes_up_to(&value, Some(text.len())),
-            Ok(text.clone())
-        );
-        assert_eq!(output_bytes_up_to(&value, None), Ok(text.clone()));
-        assert_eq!(
-            output_bytes_up_to(&value, Some(text.len() - 1)),
+            output_bytes_up_to(&value, text.len() - 1),
             Err(OutputRefused::AboveLimit {
                 limit: text.len() - 1
             })
         );
         assert!(matches!(
-            output_bytes_up_to(&f64::NAN, Some(1_000)),
+            output_bytes_up_to(&f64::NAN, 1_000),
             Err(OutputRefused::NotJson(_))
         ));
     }

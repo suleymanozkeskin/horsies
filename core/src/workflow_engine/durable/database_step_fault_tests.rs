@@ -532,6 +532,46 @@ async fn a_statement_timeout_inside_the_body_rolls_back_the_business_write_and_r
     .await;
 }
 
+/// Sets the stored value limit that the cluster registered to 1 KiB.
+async fn register_a_limit_of_one_kibibyte(fx: &DurableFixture) {
+    fx.db
+        .client()
+        .batch_execute("UPDATE horsies.horsies_cluster_settings SET stored_value_limit = 1024")
+        .await
+        .expect("the settings row is written");
+}
+
+/// The limit that the cluster registered judges the output of a step. A client
+/// whose definitions declare a lower one refuses nothing that it takes.
+#[tokio::test]
+async fn an_output_above_the_declared_limit_and_below_the_registered_one_completes() {
+    let fx = DurableFixture::new().await;
+    create_ledger(&fx).await;
+    register_a_limit_of_one_kibibyte(&fx).await;
+    let run = fx.start_parent(b"{}").await;
+    let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let config = DatabaseStepConfig {
+        stored_value_limit: 4,
+        ..DatabaseStepConfig::default()
+    };
+    let report = step_turn(
+        Arc::clone(&fx.pool),
+        &begun,
+        &DurableRunOptions::for_test_url(fx.db.url()),
+        database_target(&fx),
+        config,
+        inserting_body(Arc::new(AtomicUsize::new(0))),
+    )
+    .await
+    .expect("the turn runs");
+    assert!(
+        matches!(report.outcome, DurableTurnOutcome::Completed { .. }),
+        "{:?}",
+        report.outcome
+    );
+    assert_recovered_success(&fx, run).await;
+}
+
 /// A returned value above the stored value limit is refused after the body's
 /// business write: the write rolls back and the failed step outcome is
 /// `RESULT_TOO_LARGE`. No policy retries it, also not one that names the code.
@@ -540,6 +580,7 @@ async fn a_return_value_refused_after_business_writes_rolls_the_writes_back_and_
 ) {
     let fx = DurableFixture::new().await;
     create_ledger(&fx).await;
+    register_a_limit_of_one_kibibyte(&fx).await;
     let run = fx.start_parent(b"{}").await;
     let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
     let runs = Arc::new(AtomicUsize::new(0));
@@ -548,7 +589,6 @@ async fn a_return_value_refused_after_business_writes_rolls_the_writes_back_and_
         .expect("the options are text")
         .replace("FLAKY", BuiltInCode::ResultTooLarge.as_str());
     let config = DatabaseStepConfig {
-        stored_value_limit: 8,
         retry: StepRetry::from_stored_options(names_the_code.as_bytes()),
         ..DatabaseStepConfig::default()
     };
@@ -563,7 +603,7 @@ async fn a_return_value_refused_after_business_writes_rolls_the_writes_back_and_
             Box::pin(async move {
                 counted.fetch_add(1, Ordering::SeqCst);
                 insert_ledger_row(&mut db_tx).await?;
-                Ok(vec![b'x'; 64])
+                Ok(vec![b'x'; 1_024])
             })
         },
     )
