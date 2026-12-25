@@ -20,7 +20,9 @@ use crate::broker::schedules::ScheduleRefusalCause;
 use crate::catalog::{
     BuiltInCode, CodeCatalog, CodeEnum, QuarantineReason, RunEndKind, SeatEndCode,
 };
+use crate::events::{HeldCallRefusalNotice, HeldCallVerbNotice};
 use crate::feed::packed::FeedEventKind;
+use crate::feed::refusal_codes;
 use crate::telemetry::catalog::MetricId;
 use crate::workflow_engine::hooks::model::HookNotStartedCause;
 use crate::{ExecutionMode, TaskAttemptOutcome, UNDECLARED_LABEL};
@@ -60,6 +62,8 @@ pub enum LabelName {
     Event,
     SignalOutcome,
     WaitKind,
+    HeldCall,
+    RefusalCode,
 }
 
 impl LabelName {
@@ -98,6 +102,8 @@ impl LabelName {
             Self::Event => "event",
             Self::SignalOutcome => "outcome",
             Self::WaitKind => "kind",
+            Self::HeldCall => "call",
+            Self::RefusalCode => "code",
         }
     }
 
@@ -138,6 +144,8 @@ impl LabelName {
             Self::Event => "horsies.listener.event",
             Self::SignalOutcome => "horsies.workflow.signal.outcome",
             Self::WaitKind => "horsies.workflow.wait.kind",
+            Self::HeldCall => "horsies.held_call",
+            Self::RefusalCode => "horsies.held_call.refusal.code",
         }
     }
 }
@@ -169,6 +177,10 @@ pub enum ValueGroup {
     /// The wire text of each cause that starts no end hook
     /// ([`HookNotStartedCause`]), in code order.
     HookNotStartedCauses,
+    /// The public text of each code with which the apply of a held call can
+    /// refuse it, in the order of
+    /// [`refusal_codes`](crate::feed::refusal_codes).
+    HeldCallRefusals,
 }
 
 impl ValueGroup {
@@ -193,6 +205,7 @@ impl ValueGroup {
                 .iter()
                 .map(|cause| cause.as_str())
                 .collect(),
+            Self::HeldCallRefusals => refusal_codes::all_texts(),
         }
     }
 }
@@ -849,14 +862,61 @@ closed_label! {
 
 closed_label! {
     /// What a relay pass did with a command (the `result` label of
-    /// `horsies.relay.commands`).
-    RelayResult, 6 {
+    /// `horsies.relay.commands`). A refused command counts in
+    /// `horsies.held_calls.refused` alone.
+    RelayResult, 5 {
         Applied => "applied",
         Replayed => "replayed",
-        Refused => "refused",
         AlreadyAppliedCleaned => "already_applied_cleaned",
         Deferred => "deferred",
         Failed => "failed",
+    }
+}
+
+/// The `call` label of `horsies.held_calls.refused`: the verb of the held call.
+impl LabelValue for HeldCallVerbNotice {
+    const VALUES: LabelValues = LabelValues::Fixed(&[ValueGroup::Listed(&[
+        "SEND",
+        "SEND_BATCH",
+        "START",
+        "START_BATCH",
+        "SIGNAL",
+        "SIGNAL_OR_START",
+        "RERUN",
+    ])]);
+
+    fn position(self) -> u32 {
+        match self {
+            Self::Send => 0,
+            Self::SendBatch => 1,
+            Self::Start => 2,
+            Self::StartBatch => 3,
+            Self::Signal => 4,
+            Self::SignalOrStart => 5,
+            Self::Rerun => 6,
+        }
+    }
+}
+
+/// The value of the `code` label for a deploy or invalid call code outside the
+/// list of the codes that an apply can store.
+pub const UNLISTED_REFUSAL_CODE: &str = "(unlisted)";
+
+/// The `code` label of `horsies.held_calls.refused`: why the apply refused the
+/// held call.
+impl LabelValue for HeldCallRefusalNotice {
+    const VALUES: LabelValues = LabelValues::Fixed(&[
+        ValueGroup::HeldCallRefusals,
+        ValueGroup::Listed(&[UNLISTED_REFUSAL_CODE]),
+    ]);
+
+    fn position(self) -> u32 {
+        let text = refusal_codes::code_text(self);
+        let texts = refusal_codes::all_texts();
+        let index = texts.iter().position(|listed| *listed == text);
+        let position = index.unwrap_or(texts.len());
+        u32::try_from(position)
+            .unwrap_or_else(|_| panic!("the position {position} of a refusal code is not a u32"))
     }
 }
 

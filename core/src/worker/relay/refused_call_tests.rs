@@ -128,7 +128,7 @@ async fn a_refused_held_send_writes_its_answer_and_one_event_in_one_transaction(
     let fx = feed_fixture().await;
     let call = hold_a_conflicting_send(&fx).await;
     let report = relay(&fx).await;
-    assert_eq!((report.applied, report.refused), (0, 1), "{report:?}");
+    assert_eq!((report.applied, report.refused.len()), (0, 1), "{report:?}");
     let events = refused_events(&fx).await;
     let [event] = events.as_slice() else {
         panic!("one event for one refused call: {events:?}");
@@ -176,7 +176,7 @@ async fn a_refused_held_send_writes_its_answer_and_one_event_in_one_transaction(
 async fn a_second_relay_pass_writes_no_second_event() {
     let fx = feed_fixture().await;
     let _call = hold_a_conflicting_send(&fx).await;
-    assert_eq!(relay(&fx).await.refused, 1);
+    assert_eq!(relay(&fx).await.refused.len(), 1);
     let second = relay(&fx).await;
     assert_eq!((second.applied, second.refused), (0, 0), "{second:?}");
     assert_eq!(refused_events(&fx).await.len(), 1);
@@ -207,7 +207,7 @@ async fn a_try_that_rolls_back_writes_no_answer_and_no_event() {
         .expect("take the refusal back");
     assert!(!is_answered(&client, call).await, "the call stays queued");
     assert_eq!(refused_events(&fx).await, Vec::new());
-    assert_eq!(relay(&fx).await.refused, 1);
+    assert_eq!(relay(&fx).await.refused.len(), 1);
     assert!(is_answered(&client, call).await);
     assert_eq!(refused_events(&fx).await.len(), 1);
 }
@@ -235,7 +235,7 @@ async fn a_held_call_whose_payload_does_not_read_is_named_not_readable() {
     let send = queue_unreadable(&client, &fx, 3).await;
     let signal = queue_unreadable(&client, &fx, 2).await;
     let batch = queue_unreadable(&client, &fx, 6).await;
-    assert_eq!(relay(&fx).await.refused, 3);
+    assert_eq!(relay(&fx).await.refused.len(), 3);
     let events = refused_events(&fx).await;
     let of_call = |call: Uuid| {
         events

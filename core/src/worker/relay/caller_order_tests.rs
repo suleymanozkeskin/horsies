@@ -535,7 +535,11 @@ async fn a_signal_whose_transaction_began_before_the_transaction_of_its_start_ar
 
     let first = relay_pass(&world, Queue::HorsiesDatabase).await;
     assert_eq!(
-        (first.applied, first.refused, first.waiting_for_start.len()),
+        (
+            first.applied,
+            first.refused.len(),
+            first.waiting_for_start.len()
+        ),
         (1, 0, 1),
         "the pass meets the signal before the start: {first:?}"
     );

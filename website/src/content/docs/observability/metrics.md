@@ -116,7 +116,7 @@ The [Metric Reference](/horsies/observability/metric-reference/) lists every met
 | End path | `horsies.end_path.retries`, `horsies.end_path.held_bytes`, `horsies.end_path.held_ends`, `horsies.end_path.held_ends.refused`, `horsies.end_path.span_ended` |
 | Recovery | `horsies.recovery.rows`, `horsies.recovery.pass.failures` |
 | Workflows | `horsies.workflow.wake_ups`, `horsies.workflow.wake_ups.unwritten`, `horsies.workflow.wake_up.duration`, `horsies.workflow.steps.recorded`, `horsies.workflow.quarantines`, `horsies.workflow.hooks.started`, `horsies.workflow.hooks.not_started`, `horsies.workflow.signals` |
-| Schedules and relay | `horsies.schedule.fires.refused`, `horsies.relay.commands` |
+| Schedules and relay | `horsies.schedule.fires.refused`, `horsies.relay.commands`, `horsies.held_calls.refused` |
 | Children and seats | `horsies.worker.children.started`, `horsies.worker.children.replaced`, `horsies.worker.child.boot.duration`, `horsies.worker.seats`, `horsies.worker.seats.in_use`, `horsies.worker.slots.down` |
 | Claim loop and database | `horsies.worker.claim.passes`, `horsies.worker.beats.failed`, `horsies.worker.listener.events`, `horsies.db.pool.oversized_evictions` |
 | Memory | `horsies.worker.memory.rss` with the label `process`: `parent`, `children`, `handler_child` |

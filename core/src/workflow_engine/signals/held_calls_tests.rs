@@ -263,7 +263,7 @@ async fn a_held_signal_writes_one_queued_command_and_the_relay_delivers_it_after
         "SELECT count(*) FROM horsies.horsies_workflow_run_signals WHERE workflow_run_id = $1";
     assert_eq!(count(&h, signals, run).await, 0, "the signal is held");
     let report = relay(&h, None).await;
-    assert_eq!((report.applied, report.refused), (1, 0));
+    assert_eq!((report.applied, report.refused.len()), (1, 0));
     assert_eq!(count(&h, signals, run).await, 1);
     let answer = answer_of(&h, &call).await;
     assert!(
@@ -311,7 +311,7 @@ async fn a_held_signal_answers_the_first_answer_of_its_own_request_and_duplicate
     };
     let duplicate = hold_signal(&h, None, &prepared(keyed(b"2"))).await;
     let report = relay(&h, None).await;
-    assert_eq!((report.applied, report.refused), (2, 0));
+    assert_eq!((report.applied, report.refused.len()), (2, 0));
     let sent = |answer| {
         CallAnswerOutcome::Applied(AppliedCommandOutcome::SignalSent {
             receiver: at(&h, run),
@@ -416,7 +416,7 @@ async fn a_held_signal_stores_the_refusal_of_its_receiving_run_for_each_cause() 
         .await
         .expect("lower the registered limit");
     let report = relay(&h, None).await;
-    assert_eq!((report.applied, report.refused), (0, 7));
+    assert_eq!((report.applied, report.refused.len()), (0, 7));
     for (call, expected) in held {
         assert_eq!(answer_of(&h, &call).await, refused(expected));
     }
@@ -457,7 +457,7 @@ async fn a_held_signal_to_an_ending_run_and_to_an_ended_run_is_refused_by_the_ru
         &prepared(request(&h, run, "dur.peer", "ask", b"3")),
     )
     .await;
-    assert_eq!(relay(&h, None).await.refused, 1);
+    assert_eq!(relay(&h, None).await.refused.len(), 1);
     assert_eq!(
         answer_of(&h, &ending).await,
         refused(CallRefusedAtApply::Signal(
@@ -477,7 +477,7 @@ async fn a_held_signal_to_an_ending_run_and_to_an_ended_run_is_refused_by_the_ru
         &prepared(request(&h, run, "dur.peer", "ask", b"4")),
     )
     .await;
-    assert_eq!(relay(&h, None).await.refused, 1);
+    assert_eq!(relay(&h, None).await.refused.len(), 1);
     assert_eq!(
         answer_of(&h, &ended).await,
         refused(CallRefusedAtApply::Signal(SignalRefusedAtApply::RunEnded {
@@ -595,7 +595,7 @@ async fn a_destroyed_codec_key_answers_value_erased_and_a_relay_without_the_code
     let erased_start = hold_signal_or_start(&h, with(&codec), &start_call).await;
     codec.erase(CodecRoot::HeldCall(erased.command_id));
     codec.erase(CodecRoot::HeldCall(erased_start.command_id));
-    assert_eq!(relay(&h, with(&codec)).await.refused, 2);
+    assert_eq!(relay(&h, with(&codec)).await.refused.len(), 2);
     for call in [&erased, &erased_start] {
         assert_eq!(
             answer_of(&h, call).await,
@@ -647,7 +647,7 @@ async fn a_held_signal_or_start_starts_one_run_then_signals_the_open_run_and_a_d
     let second = hold_signal_or_start(&h, None, &signal_or_start_call(&item, b"2", by_key())).await;
     let third = hold_signal_or_start(&h, None, &signal_or_start_call(&item, b"2", by_key())).await;
     let report = relay(&h, None).await;
-    assert_eq!((report.applied, report.refused), (3, 0));
+    assert_eq!((report.applied, report.refused.len()), (3, 0));
     let run = at(&h, first.command_id);
     let started = answer_of(&h, &first).await;
     assert!(
@@ -722,7 +722,7 @@ async fn a_held_signal_or_start_stores_key_run_ending_and_key_run_ended_inside_i
     let run = started.command_id;
     let running = drive_into_ending(&h, run, "dur.peer").await;
     let ending = hold_signal_or_start(&h, None, &call()).await;
-    assert_eq!(relay(&h, None).await.refused, 1);
+    assert_eq!(relay(&h, None).await.refused.len(), 1);
     assert_eq!(
         answer_of(&h, &ending).await,
         refused(CallRefusedAtApply::Signal(
@@ -737,7 +737,7 @@ async fn a_held_signal_or_start_stores_key_run_ending_and_key_run_ended_inside_i
     let _ended = turn(&h, |ctx| Box::pin(asks_then_ends_with_an_open_step(ctx))).await;
     assert_eq!(state_of(&h, run).await, WorkflowRunState::Completed);
     let ended = hold_signal_or_start(&h, None, &call()).await;
-    assert_eq!(relay(&h, None).await.refused, 1);
+    assert_eq!(relay(&h, None).await.refused.len(), 1);
     let answer = answer_of(&h, &ended).await;
     assert!(
         matches!(
@@ -795,7 +795,7 @@ async fn a_held_signal_or_start_stores_the_refusals_of_the_open_runs_signal_and_
     let conflicting = hold_signal_or_start(&h, None, &conflicting).await;
     let limited = signal_or_start_call(&limited, b"1", SignalDedup::ByRequestId);
     let limited = hold_signal_or_start(&h, None, &limited).await;
-    assert_eq!(relay(&h, None).await.refused, 3);
+    assert_eq!(relay(&h, None).await.refused.len(), 3);
     assert_eq!(
         answer_of(&h, &full_again).await,
         refused(CallRefusedAtApply::Signal(
@@ -835,7 +835,7 @@ async fn id_range_purged_before_the_apply_is_stored(h: &GraphTestHarness) {
         .await
         .expect("close and purge the range");
     assert_eq!(closed, 1);
-    assert_eq!(relay(h, None).await.refused, 1);
+    assert_eq!(relay(h, None).await.refused.len(), 1);
     assert!(matches!(
         answer_of(h, &held).await,
         CallAnswerOutcome::RefusedAtApply(CallRefusedAtApply::IdRangeClosed { .. })
@@ -998,7 +998,7 @@ async fn held_starts_signals_and_signal_or_start_calls_from_a_separate_app_datab
     )
     .await
     .expect("relay");
-    assert_eq!((report.applied, report.refused), (4, 0));
+    assert_eq!((report.applied, report.refused.len()), (4, 0));
     let mut answers = Vec::new();
     for call in &calls {
         let answer = call_answer_outbox(&h.pool, &app_pool, StatementLog::Off, &outbox, call)
@@ -1167,7 +1167,7 @@ async fn a_held_signal_to_a_run_of_a_class_that_is_not_the_lowest_applies() {
     let call = hold_signal(&h, None, &signal_not_yet_located(&h, run, lowest)).await;
     assert_eq!(answer_of(&h, &call).await, CallAnswerOutcome::NotYetApplied);
     let report = relay(&h, None).await;
-    assert_eq!((report.applied, report.refused), (1, 0));
+    assert_eq!((report.applied, report.refused.len()), (1, 0));
     let signals =
         "SELECT count(*) FROM horsies.horsies_workflow_run_signals WHERE workflow_run_id = $1";
     assert_eq!(

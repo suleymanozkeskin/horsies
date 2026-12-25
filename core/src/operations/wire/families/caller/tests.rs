@@ -509,7 +509,7 @@ async fn a_wire_signal_to_a_run_that_retention_dropped_is_held_and_its_answer_na
     let report = relay_same_db_commands(&h.pool, StatementLog::Off, None, None, RELAY_BATCH)
         .await
         .expect("a relay pass");
-    assert_eq!((report.applied, report.refused), (0, 1));
+    assert_eq!((report.applied, report.refused.len()), (0, 1));
     let record = refused(call(&client, "call_answer", json!({ "call": text }), &[]).await);
     assert_eq!(record["class"], "RunDroppedByRetention", "{record}");
 }

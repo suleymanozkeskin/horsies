@@ -611,7 +611,7 @@ async fn a_destroyed_key_is_the_final_answer_of_an_outbox_call_of_each_kind() {
     codec.switch(CodecState::KeysDestroyed);
     let pass = world.outbox_pass(Some(&codec)).await;
 
-    assert_eq!((pass.applied, pass.refused), (0, 4), "{pass:?}");
+    assert_eq!((pass.applied, pass.refused.len()), (0, 4), "{pass:?}");
     for call in &calls {
         let answer = world.answer(call).await;
         assert!(
@@ -943,7 +943,7 @@ async fn an_outbox_rerun_of_a_run_with_a_run_limit_is_applied_under_the_limit_of
     let pass = world.outbox_pass(Some(&codec)).await;
 
     let answer = world.answer(&call).await;
-    assert_eq!((pass.applied, pass.refused), (1, 0), "{answer:?}");
+    assert_eq!((pass.applied, pass.refused.len()), (1, 0), "{answer:?}");
     let limit = limit_of(h, new_run).await;
     assert!(limit.0.is_some(), "the rerun holds a run limit");
     assert_eq!(limit, limit_of(h, source).await);
