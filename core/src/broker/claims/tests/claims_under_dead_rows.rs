@@ -231,3 +231,162 @@ async fn a_claim_at_a_full_cluster_limit_reads_no_queue() {
     assert_eq!(scans[0], 0.0, "a full limit reads no queue: {:#}", plans[0]);
     assert!(scans[1] > 0.0, "the control looks for due entries");
 }
+
+/// One waiting entry on each route, due after the 500 that a claim before it took.
+const ONE_NEWER_ON_EACH_ROUTE: &str = "SET session_replication_role = replica; \
+     INSERT INTO horsies.horsies_attempt_queue \
+         (task_run_id, due_at, route_id, task_name_id, priority, state, attempt, claims, \
+          origin, suspect_count, retention_class_id) \
+     SELECT gen_random_uuid(), now() - interval '1 second', 9000 + g, 3, 50, 1, 1, 0, 1, 0, 1 \
+     FROM generate_series(1, 10) g; \
+     RESET session_replication_role";
+
+/// Delayed entries: 500 on each route, due in one hour.
+const LATER_ON_EACH_ROUTE: &str = "SET session_replication_role = replica; \
+     INSERT INTO horsies.horsies_attempt_queue \
+         (task_run_id, due_at, route_id, task_name_id, priority, state, attempt, claims, \
+          origin, suspect_count, retention_class_id) \
+     SELECT gen_random_uuid(), now() + interval '1 hour', 9001 + g % 10, 4, 50, 1, 1, 0, 1, 0, 1 \
+     FROM generate_series(1, 5000) g; \
+     RESET session_replication_role";
+
+/// The most pages that the look reads for one route: the levels of the index down to one leaf
+/// page, one more leaf page where the range of the route ends, and the page of the entry.
+const PAGES_OF_ONE_ROUTE: f64 = 4.0;
+
+/// The nodes at `node` and below it that read the attempt queue from the newest entry back.
+fn look_scans<'plan>(node: &'plan Value, found: &mut Vec<&'plan Value>) {
+    let text = |name: &str| node.get(name).and_then(Value::as_str);
+    if text("Relation Name") == Some("horsies_attempt_queue")
+        && text("Scan Direction") == Some("Backward")
+    {
+        found.push(node);
+    }
+    let children = node.get("Plans").and_then(Value::as_array);
+    for child in children.into_iter().flatten() {
+        look_scans(child, found);
+    }
+}
+
+/// The pages that the scan `node` read for each of its loops.
+fn pages_of_each_loop(node: &Value) -> f64 {
+    let number = |name: &str| node.get(name).and_then(Value::as_f64).unwrap_or(0.0);
+    (number("Shared Hit Blocks") + number("Shared Read Blocks")) / number("Actual Loops").max(1.0)
+}
+
+/// Runs `statement` and returns its plan with the pages of each node.
+async fn measured_plan(client: &tokio_postgres::Client, statement: &str) -> Value {
+    let explained: Value = client
+        .query_one(
+            &format!("EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) {statement}"),
+            &[],
+        )
+        .await
+        .expect("run the statement")
+        .get(0);
+    explained[0]["Plan"].clone()
+}
+
+/// A session with the prepared claim, on a queue where each of ten routes has 500 dead entries
+/// one newer waiting one and 500 delayed ones, under a cluster limit with a free permit. The second session holds
+/// the snapshot that keeps the dead entries.
+async fn a_queue_with_dead_entries(url: &str) -> (tokio_postgres::Client, tokio_postgres::Client) {
+    let client = crate::test_support::connect(url).await;
+    fill_attempt_queue(&client).await;
+    client
+        .batch_execute(NO_AUTOVACUUM)
+        .await
+        .expect("no vacuum of the queue");
+    let old_snapshot = crate::test_support::connect(url).await;
+    old_snapshot
+        .batch_execute(
+            "BEGIN ISOLATION LEVEL REPEATABLE READ; \
+             SELECT count(*) FROM horsies.horsies_attempt_queue",
+        )
+        .await
+        .expect("hold an old snapshot");
+    client
+        .batch_execute("DELETE FROM horsies.horsies_attempt_queue")
+        .await
+        .expect("the claims before took every entry");
+    client
+        .batch_execute(ONE_NEWER_ON_EACH_ROUTE)
+        .await
+        .expect("one newer entry on each route");
+    client
+        .batch_execute(LATER_ON_EACH_ROUTE)
+        .await
+        .expect("the delayed entries of each route");
+    client
+        .batch_execute(&format!(
+            "{KEPT_SESSION_SETUP_SQL}; \
+             INSERT INTO horsies.horsies_queue_permit_pools \
+                 (pool_id, permit_limit, queue_id, kind, stripe_count) VALUES (900, 1, NULL, 2, 1); \
+             INSERT INTO horsies.horsies_queue_permit_stripes \
+                 (pool_id, stripe, capacity, free) VALUES (900, 0, 1, 1); \
+             PREPARE claim (int4[], int2[], int2[], int4[], int4, int4, int8, int2[], int4[], \
+                            int2[], int4[], int2[], int2[], int2[], int2, bool, uuid[]) AS {}",
+            CLAIM_ATTEMPTS_SIMPLE.sql()
+        ))
+        .await
+        .expect("a cluster limit with a free permit and the claim");
+    (client, old_snapshot)
+}
+
+/// The look of a claim under a limit reads each route for itself and walks over no entry that
+/// a claim took before, and over no delayed one: it begins at the present time and not at the
+/// newest entry of the route. An old snapshot keeps the 500 dead entries of each route in the index;
+/// the control reads one route from its oldest entry, so the test shows that they are there.
+#[tokio::test]
+async fn the_look_of_a_claim_reads_few_pages_of_each_route_beside_dead_entries() {
+    let fx = TaskSendFixture::new().await;
+    let (client, old_snapshot) = a_queue_with_dead_entries(fx.pool.url()).await;
+    let values = claim_values(fx.ids.worker_id).replace(", NULL, false,", ", NULL, true,");
+
+    let plan = measured_plan(&client, &format!("EXECUTE claim ({values})")).await;
+    let mut looks = Vec::new();
+    look_scans(&plan, &mut looks);
+    let [look] = looks.as_slice() else {
+        panic!("one scan looks for due entries: {plan:#}");
+    };
+    let condition = look.get("Index Cond").and_then(Value::as_str).unwrap_or("");
+    assert!(
+        condition.contains("route_id =") && condition.contains("priority ="),
+        "{condition}"
+    );
+    let number = |name: &str| look.get(name).and_then(Value::as_f64).unwrap_or(0.0);
+    assert_eq!(number("Actual Loops"), 10.0, "one read for each route");
+    assert_eq!(number("Actual Rows"), 1.0, "each route has a due entry");
+    assert_eq!(number("Rows Removed by Filter"), 0.0, "{look:#}");
+    let pages = pages_of_each_loop(look);
+    assert!(pages <= PAGES_OF_ONE_ROUTE, "{pages} pages: {look:#}");
+
+    let from_the_oldest = measured_plan(
+        &client,
+        "SELECT due_at FROM horsies.horsies_attempt_queue \
+         WHERE route_id = 9001 AND priority = 50 AND claimed_at IS NULL AND parked_at IS NULL \
+           AND due_at <= now() ORDER BY due_at LIMIT 1",
+    )
+    .await;
+    let pages = pages_of_each_loop(&from_the_oldest);
+    assert!(
+        pages > 5.0 * PAGES_OF_ONE_ROUTE,
+        "the dead entries are not in the way: {pages} pages: {from_the_oldest:#}"
+    );
+    client
+        .batch_execute("DELETE FROM horsies.horsies_attempt_queue WHERE task_name_id = 3")
+        .await
+        .expect("the due entries go, the delayed ones stay");
+    let plan = measured_plan(&client, &format!("EXECUTE claim ({values})")).await;
+    let mut looks = Vec::new();
+    look_scans(&plan, &mut looks);
+    let found = looks
+        .first()
+        .and_then(|look| look.get("Actual Rows"))
+        .and_then(Value::as_f64);
+    assert_eq!(found, Some(0.0), "a delayed entry is not due: {plan:#}");
+    old_snapshot
+        .batch_execute("ROLLBACK")
+        .await
+        .expect("let the old snapshot go");
+}
