@@ -172,8 +172,9 @@ app = build_app()
 import asyncio
 import os
 from datetime import timedelta
+from typing import Never
 
-from horsies import AsyncHorsies, Completed, Database, Err, NotSent, Ok, Sent
+from horsies import AsyncHorsies, Completed, Database, Err, NotSent, Ok, Sent, TaskRunRef
 
 from tasks import DEFINITIONS, Export, Import, export_report, import_rows
 
@@ -186,7 +187,7 @@ async def main() -> None:
             raise SystemExit(f"invalid horsies config: {error.problems}")
 
     async with app:
-        sent = []
+        sent: list[tuple[str, TaskRunRef[Import, float, Never]]] = []
         for customer in ("a", "a", "a", "b"):
             match await app.send(import_rows, Import(customer, 1.0)):
                 case Sent(run):
