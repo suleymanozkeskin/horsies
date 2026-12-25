@@ -273,6 +273,7 @@ describe("failedOutcome", () => {
       kind: "LOST_REPLY",
       code: "LOST_REPLY",
       retry: "SAME_CALL_READS_THE_STATE",
+      why: { kind: "REPLY_LOST" },
       subject,
       detail: "lost",
     };
@@ -289,7 +290,7 @@ describe("failedOutcome", () => {
   });
 
   test("a lost reply of a call that writes nothing is a defect", () => {
-    const lost: WireRefusal = { kind: "LOST_REPLY", code: "LOST_REPLY", retry: "ONLY_AS_REPEAT", subject, detail: "x" };
+    const lost: WireRefusal = { kind: "LOST_REPLY", code: "LOST_REPLY", retry: "ONLY_AS_REPEAT", why: { kind: "REPLY_LOST" }, subject, detail: "x" };
 
     assert.throws(() => failedOutcome(lost, "NOT_READ", undefined, undefined, "queues.state"), /writes nothing/);
   });
