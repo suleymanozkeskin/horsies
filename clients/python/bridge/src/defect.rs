@@ -25,6 +25,8 @@ use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyTypeError};
 use pyo3::prelude::*;
 
+use crate::shared_object::replace_shared;
+
 create_exception!(
     horsies._core,
     CoreDefect,
@@ -50,8 +52,7 @@ pub fn set_defect_class(py: Python<'_>, cls: &Bound<'_, PyAny>) -> PyResult<()> 
             "defect class must be a subclass of BaseException",
         ));
     }
-    let mut slot = DEFECT_CLASS.lock().unwrap_or_else(PoisonError::into_inner);
-    *slot = Some(cls.clone().unbind());
+    replace_shared(&DEFECT_CLASS, cls);
     Ok(())
 }
 
