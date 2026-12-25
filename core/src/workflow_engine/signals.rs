@@ -177,6 +177,35 @@ impl MatchKeyRefused {
 }
 
 impl MatchKeyRule {
+    /// The code of `horsies_signal_names.match_key_rule`. Pure.
+    pub(crate) const fn stored_code(self) -> i16 {
+        match self {
+            Self::NotTaken => 1,
+            Self::Required => 2,
+        }
+    }
+
+    /// The rule of a stored code. Pure.
+    ///
+    /// Errors: the text of the shape error for a code that is no rule.
+    pub(crate) fn of_stored_code(code: i16) -> Result<Self, String> {
+        match code {
+            1 => Ok(Self::NotTaken),
+            2 => Ok(Self::Required),
+            other => Err(format!(
+                "a signal name has the match key rule {other}, which is not 1 (not taken) or 2 (required)"
+            )),
+        }
+    }
+
+    /// The word of the rule, as the declarations of the clients write it. Pure.
+    pub(crate) const fn word(self) -> &'static str {
+        match self {
+            Self::NotTaken => "NOT_TAKEN",
+            Self::Required => "REQUIRED",
+        }
+    }
+
     /// The match key `given` by one send or one wait of the signal, when it has
     /// the form of the declaration. Pure.
     ///

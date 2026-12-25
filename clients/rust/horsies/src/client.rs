@@ -793,6 +793,7 @@ pub enum CheckProblemCode {
     IdleTransactionTimeoutNotBelowWakeUpTimeLimit,
     StoredOutcomeTypeChanged,
     AwaitedSignalRemoved,
+    SignalMatchKeyRuleChanged,
     ReferencedTaskRemoved,
     BuilderWithPendingChildChanged,
     AppDatabaseOutboxMissing,

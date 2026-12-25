@@ -26,7 +26,6 @@ use crate::check::{
 };
 use crate::core::task::error::{CustomCode, CustomCodeRefused};
 use crate::refusal::TextHasNul;
-use crate::workflow_engine::signals::MatchKeyRule;
 
 /// `true` when `name` is 1 to `maximum` bytes. Pure.
 pub(super) const fn name_is_in_bounds(name: &str, maximum: usize) -> bool {
@@ -520,7 +519,7 @@ fn signal_repeat_problem(found: &mut Found, owner: &str, workflow: &DeclaredWork
         .collect();
     let rules: Vec<&str> = declared
         .iter()
-        .map(|signal| match_key_rule_word(signal.match_key_rule))
+        .map(|signal| signal.match_key_rule.word())
         .collect();
     let limits_differ = limits.windows(2).any(|pair| pair[0] != pair[1]);
     let rules_differ = rules.windows(2).any(|pair| pair[0] != pair[1]);
@@ -554,14 +553,6 @@ fn signal_repeat_problem(found: &mut Found, owner: &str, workflow: &DeclaredWork
             name,
             site,
         );
-    }
-}
-
-/// The word of a match key rule, as the declarations of the clients write it. Pure.
-const fn match_key_rule_word(rule: MatchKeyRule) -> &'static str {
-    match rule {
-        MatchKeyRule::NotTaken => "NOT_TAKEN",
-        MatchKeyRule::Required => "REQUIRED",
     }
 }
 

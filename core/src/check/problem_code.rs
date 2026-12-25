@@ -514,6 +514,11 @@ pub enum CheckProblemCode {
     /// The check problem `AWAITED_SIGNAL_REMOVED`.
     #[code_catalog(remedy = "Keep the signal declared until no run awaits it.")]
     AwaitedSignalRemoved,
+    /// The check problem `SIGNAL_MATCH_KEY_RULE_CHANGED`.
+    #[code_catalog(
+        remedy = "Deploy one match key rule of the signal in every service: a signal that is sent under one rule does not reach a wait of the other."
+    )]
+    SignalMatchKeyRuleChanged,
     /// The check problem `REFERENCED_TASK_REMOVED`.
     #[code_catalog(remedy = "Keep the task in this build until no open run references it.")]
     ReferencedTaskRemoved,

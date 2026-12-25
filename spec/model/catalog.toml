@@ -85,6 +85,7 @@ CheckProblemCode = [
   { add = "SIGNAL_MATCH_KEY_NOT_TAKEN", source = "a signal wait of a graph gives a match key, and the declaration of its signal takes none; the InvalidCall code of the same cause has the same name" },
   { add = "SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE", source = "a signal wait of a graph gives a match key of 0 bytes or of more than 255; no send can have such a key, so the wait never ends before its bound; a send and a wait of a durable function give TEXT_SIZE_OUT_OF_RANGE for the same key; all clients" },
   { add = "SIGNAL_MATCH_KEY_RULE_CONFLICT", source = "two declarations of one signal name of a workflow differ in the match key rule, so a send of one form never reaches the wait of the other; the sibling of SIGNAL_BUFFER_LIMIT_CONFLICT; all clients" },
+  { add = "SIGNAL_MATCH_KEY_RULE_CHANGED", source = "a finding of the live check: the registry holds another match key rule of a signal than this build declares, so another service registered it; a change of the rule is a legal deployment, so it is no refusal; all clients" },
   { add = "NAME_TEXT_INVALID", source = "the name of a worker or of an app database has a character that its form does not allow; an empty name and a name above its bound stay NAME_INVALID, whose remedy is a length" },
 ]
 TransientCode = [
@@ -304,7 +305,7 @@ members = [
   "RECORD_FUNCTION_CALLS_HORSIES", "RECORD_FUNCTION_DOES_IO", "PATCH_NOT_DECLARED",
   "NEW_SEGMENT_OF_ANOTHER_WORKFLOW", "INLINE_STEP_TASK_PUBLISHES_VALUE", "APP_IMPORT_RAISED",
   "SCHEDULE_INPUT_TOO_LARGE", "VERSION_DEFINITION_CONFLICT", "WORKFLOW_FORM_CONFLICT", "VERSION_WITH_OPEN_RUNS_REMOVED",
-  "IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT", "STORED_OUTCOME_TYPE_CHANGED", "AWAITED_SIGNAL_REMOVED",
+  "IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT", "STORED_OUTCOME_TYPE_CHANGED", "AWAITED_SIGNAL_REMOVED", "SIGNAL_MATCH_KEY_RULE_CHANGED",
   "REFERENCED_TASK_REMOVED", "BUILDER_WITH_PENDING_CHILD_CHANGED", "APP_DATABASE_OUTBOX_MISSING",
   "APP_DATABASE_OUTBOX_SCHEMA_OLD", "APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION",
   "CONNECTIONS_ABOVE_SERVER_LIMIT", "WORKERS_DISAGREE_ON_TASK_MODE",
@@ -1507,6 +1508,7 @@ VERSION_WITH_OPEN_RUNS_REMOVED = "Keep the version in this build until its open 
 IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT = "Set `idle_in_transaction_session_timeout` of the server below the wake-up time limit."
 STORED_OUTCOME_TYPE_CHANGED = "Keep the stored output type readable (add new fields with defaults), or let the runs end on the old build first."
 AWAITED_SIGNAL_REMOVED = "Keep the signal declared until no run awaits it."
+SIGNAL_MATCH_KEY_RULE_CHANGED = "Deploy one match key rule of the signal in every service: a signal that is sent under one rule does not reach a wait of the other."
 REFERENCED_TASK_REMOVED = "Keep the task in this build until no open run references it."
 BUILDER_WITH_PENDING_CHILD_CHANGED = "Keep the graph shape until the runs with pending children end, or make the change a new version."
 APP_DATABASE_OUTBOX_MISSING = "Install the outbox table: call `ops.install_outbox` with the name of this app database."

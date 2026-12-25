@@ -1953,6 +1953,9 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::AwaitedSignalRemoved => {
             horsies_core::check::CheckProblemCode::AwaitedSignalRemoved
         }
+        CheckProblemCode::SignalMatchKeyRuleChanged => {
+            horsies_core::check::CheckProblemCode::SignalMatchKeyRuleChanged
+        }
         CheckProblemCode::ReferencedTaskRemoved => {
             horsies_core::check::CheckProblemCode::ReferencedTaskRemoved
         }
@@ -2386,6 +2389,9 @@ pub(crate) fn check_problem_code_of_core(
         }
         horsies_core::check::CheckProblemCode::AwaitedSignalRemoved => {
             Some(CheckProblemCode::AwaitedSignalRemoved)
+        }
+        horsies_core::check::CheckProblemCode::SignalMatchKeyRuleChanged => {
+            Some(CheckProblemCode::SignalMatchKeyRuleChanged)
         }
         horsies_core::check::CheckProblemCode::ReferencedTaskRemoved => {
             Some(CheckProblemCode::ReferencedTaskRemoved)

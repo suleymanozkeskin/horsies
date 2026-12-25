@@ -172,6 +172,7 @@ impl CheckProblemCode {
             | C::WorkersDisagreeOnSchedules
             | C::RunLimitDefinitionConflict
             | C::RunLimitLiveMaxOpenDiffersFromInitial
+            | C::SignalMatchKeyRuleChanged
             | C::TaskRunLimitConflict
             | C::ScheduleNameOwnedByData
             | C::ScheduleNameOwnedByOtherSet
@@ -341,6 +342,7 @@ impl CheckProblemCode {
             CheckProblemCode::AppImportRaised => CheckOrigin::Client,
             CheckProblemCode::VersionWithOpenRunsRemoved => CheckOrigin::Live,
             CheckProblemCode::AwaitedSignalRemoved => CheckOrigin::Live,
+            CheckProblemCode::SignalMatchKeyRuleChanged => CheckOrigin::Live,
             CheckProblemCode::ReferencedTaskRemoved => CheckOrigin::Live,
             CheckProblemCode::BuilderWithPendingChildChanged => CheckOrigin::Live,
             CheckProblemCode::StoredOutcomeTypeChanged => CheckOrigin::Live,

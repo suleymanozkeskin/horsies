@@ -460,6 +460,60 @@ async fn check_live_removed_awaited_signal() {
     harness.teardown().await;
 }
 
+/// Another build registered the signal with a match key. The check of this
+/// build says so as a finding, and an equal rule is no finding.
+#[tokio::test]
+async fn check_live_names_a_signal_that_the_registry_holds_with_another_match_key_rule() {
+    use crate::workflow_engine::signals::MatchKeyRule;
+
+    let cfg = HarnessConfig::default()
+        .with_workflow(WorkflowSpecConfig::graph("wf.sig").with_signal("approval", 2));
+    let harness = GraphTestHarness::new(cfg).await;
+    let config = config_of(harness.db.url());
+    let workflows = [
+        ("wf.main", &[][..]),
+        ("wf.child", &[][..]),
+        ("wf.grandchild", &[][..]),
+        ("wf.sig", &["approval"][..]),
+    ];
+    let request = declared(&ALL_TASKS, &workflows);
+    let equal = run(&harness, &request, &config, None, &[]).await;
+    assert!(equal.is_empty(), "{equal:?}");
+    harness
+        .db
+        .client()
+        .execute(
+            "UPDATE horsies.horsies_signal_names SET match_key_rule = 2 WHERE name = 'approval'",
+            &[],
+        )
+        .await
+        .expect("the registration of another build");
+    let findings = run(&harness, &request, &config, None, &[]).await;
+    let [LiveFinding::SignalMatchKeyRuleDiffers {
+        workflow,
+        signal,
+        stored: MatchKeyRule::Required,
+        declared: MatchKeyRule::NotTaken,
+    }] = findings.as_slice()
+    else {
+        panic!("one finding about the rule: {findings:?}");
+    };
+    assert_eq!((workflow.as_str(), signal.as_str()), ("wf.sig", "approval"));
+    let problem = super::live_problems_of(&findings[0], &super::LiveSites::empty());
+    assert_eq!(
+        (problem.code, problem.severity),
+        (
+            crate::check::CheckProblemCode::SignalMatchKeyRuleChanged,
+            crate::check::CheckSeverity::Finding
+        )
+    );
+    assert_eq!(
+        problem.detail,
+        "the registry holds the match key rule REQUIRED, this build declares NOT_TAKEN"
+    );
+    harness.teardown().await;
+}
+
 #[tokio::test]
 async fn check_live_run_limit_seed_differs_from_the_live_max_open() {
     let harness = GraphTestHarness::default_harness().await;

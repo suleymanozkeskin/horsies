@@ -12,8 +12,8 @@
 -- Registries of the demonstrations: the reserved end request name of both workflows, a user signal, a
 -- published value name, a second version of the durable workflow on its own route, and a limited task.
 CREATE FUNCTION y56_registry() RETURNS void LANGUAGE sql AS $$
-INSERT INTO horsies_signal_names (signal_name_id, workflow_id, buffer_limit, name) VALUES
-    (1, 2, 1, 'horsies.end_request'), (2, 1, 1, 'horsies.end_request'), (3, 2, 10, 'go')
+INSERT INTO horsies_signal_names (signal_name_id, workflow_id, buffer_limit, match_key_rule, name) VALUES
+    (1, 2, 1, 1, 'horsies.end_request'), (2, 1, 1, 1, 'horsies.end_request'), (3, 2, 10, 1, 'go')
 ON CONFLICT DO NOTHING;
 INSERT INTO horsies_value_names (value_name_id, workflow_id, name, owner_kind) VALUES (1, 2, 'progress', 2) ON CONFLICT DO NOTHING;
 INSERT INTO horsies_workflow_versions (workflow_version_id, workflow_id, run_limit_id, wake_up_queue_id,
