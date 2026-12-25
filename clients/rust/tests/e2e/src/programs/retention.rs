@@ -220,7 +220,7 @@ impl DurableFunction for Parent {
     fn spec() -> DurableFunctionSpec<Self> {
         DurableFunctionSpec::new(Execution::Shared, WORKFLOW_DEADLINE)
             .retention(SHORT)
-            .waits_on(Hold::definition())
+            .other_target(Hold::definition())
     }
 
     async fn run(ctx: WorkflowContext, value: RetIn) -> Result<RetOut, RunStop<NoError>> {

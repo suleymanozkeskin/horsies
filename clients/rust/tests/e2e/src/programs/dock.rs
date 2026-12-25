@@ -266,7 +266,7 @@ macro_rules! async_program {
 
                 fn spec() -> DurableFunctionSpec<Self> {
                     DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE)
-                        .waits_on(DockSession::definition())
+                        .other_target(DockSession::definition())
                 }
 
                 async fn run(
@@ -302,7 +302,7 @@ macro_rules! async_program {
                             r#ref: "check".to_owned(),
                         },
                     )
-                    .waits_on(DockSession::definition())
+                    .other_target(DockSession::definition())
                 }
 
                 fn build(g: &mut GraphBuilder, value: ParentIn) -> GraphEnd<SessionOut> {

@@ -5241,7 +5241,7 @@ export interface DefinitionDefaults {
   readonly used: readonly [UsedDefault, ...UsedDefault[]];
 }
 /** `check` found no problem that blocks a start. `findings` lists what does not block: a body that the check could
- * not read (for example a body with no source), a target that the check cannot name beside a `waitsOn`, and a stop
+ * not read (for example a body with no source), a target that the check cannot name beside an `otherTargets`, and a stop
  * request that a body does not ask for.
  * `defaults` lists the defaults that each definition uses (queue, retry, retention, cancel grace), in the order of
  * the definitions; `horsies check` prints one line for each: `[DEFAULT] queue (task charge): default (priority 50)`. */
@@ -8418,8 +8418,11 @@ export type defineDatabaseStepTaskApi = {
 export type defineDurableFunctionApi = {
   /** Declares a durable function. Required: `name`, `version` (1 to 32,767), `input`, `output`, `execution`, `deadline`
  * (`null`: none, a written choice; a `WAIT` run limit needs a finite one). A workflow has no cancel grace: the cleanup
- * time belongs on the tasks that do the work. `maxStepsPerSegment`: 1 to 10,000 (default 1,000). `waitsOn`: the wait
- * targets that the scan of the body cannot see (for the run-limit cycle check). */
+ * time belongs on the tasks that do the work. `maxStepsPerSegment`: 1 to 10,000 (default 1,000). `otherTargets`: the
+ * definitions that the check cannot see at a call. They are the definition of each run that the body reads (`ctx.state`,
+ * `ctx.published`) or waits on (`ChangeOf`), and each task or workflow that the body calls through a helper or by a
+ * name that the check does not follow (`import { sendEmail as mail }`). A call that picks its target at run time does
+ * not belong here: it names its candidates in `among`. */
   <I, O, X extends AnyErrorDefinition = never>(declaration: {
   readonly name: string;
   readonly version: number;
@@ -8437,13 +8440,15 @@ export type defineDurableFunctionApi = {
   readonly runLimit?: RunLimit | KeyedRunLimit<NoInfer<I>> | undefined;
   readonly patches?: readonly Patch[] | undefined;
   readonly maxStepsPerSegment?: number | undefined;
-  readonly waitsOn?: readonly (AnyTaskDefinition | DatabaseStepTaskDefinition<unknown, unknown, unknown> | AnyWorkflowDefinition)[] | undefined;
+  readonly otherTargets?: readonly (AnyTaskDefinition | DatabaseStepTaskDefinition<unknown, unknown, unknown> | AnyWorkflowDefinition)[] | undefined;
 }): DurableFunctionDefinition<I, O, ErrorOf<X>>;
 };
 export type defineGraphApi = {
   /** Declares a graph. Required: `name`, `version`, `input`, `output`, `execution`, `deadline`. A graph takes no end
  * request and no signal with a reply; a graceful stop is `cancel` with `"LET_RUNNING_STEPS_FINISH"`. Give its check
- * inputs and its builder with `implement`. */
+ * inputs and its builder with `implement`. `otherTargets`: each task or workflow of a node that the builder adds
+ * through a helper or by a name that the check does not follow. A node that picks its target at run time names its
+ * candidates in `among`. */
   <I, O>(declaration: {
   readonly name: string;
   readonly version: number;
@@ -8457,7 +8462,7 @@ export type defineGraphApi = {
   readonly published?: readonly AnyPublishedValue[] | undefined;
   readonly endHooks?: readonly EndHook<RunEndHookInput<NoInfer<I>, NoInfer<O>, never>>[] | undefined;
   readonly runLimit?: RunLimit | KeyedRunLimit<NoInfer<I>> | undefined;
-  readonly waitsOn?: readonly (AnyTaskDefinition | AnyWorkflowDefinition)[] | undefined;
+  readonly otherTargets?: readonly (AnyTaskDefinition | AnyWorkflowDefinition)[] | undefined;
 }): GraphDefinition<I, O>;
 };
 export type implementApi = {

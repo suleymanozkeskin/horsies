@@ -245,7 +245,7 @@ macro_rules! async_program {
 
                 fn spec() -> BlockingDurableFunctionSpec<Self> {
                     BlockingDurableFunctionSpec::new(Execution::Shared, WORKFLOW_DEADLINE)
-                        .waits_on(ReportGraph::definition())
+                        .other_target(ReportGraph::definition())
                 }
 
                 fn run(

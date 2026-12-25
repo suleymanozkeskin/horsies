@@ -160,7 +160,7 @@ def program(mode: Mode, *, supervisor_signals: bool, inline_checkpoint: bool) ->
 
         @horsies.durable_function(
             'ctl06_supervisor', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
-            waits_on=(sweeper, listener, idler),
+            other_targets=(sweeper, listener, idler),
         )
         async def supervisor(
             ctx: horsies.AsyncWorkflowContext, value: Label
@@ -252,7 +252,7 @@ def program(mode: Mode, *, supervisor_signals: bool, inline_checkpoint: bool) ->
 
         @horsies.durable_function(
             'ctl06_supervisor', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
-            waits_on=(sweeper, listener, idler),
+            other_targets=(sweeper, listener, idler),
         )
         async def supervisor(
             ctx: horsies.AsyncWorkflowContext, value: Label

@@ -93,7 +93,7 @@ const flow = defineDurableFunction({
   execution: "SHARED_ASYNC",
   deadline: Duration.minutes(5),
   queue: QUEUE,
-  waitsOn: [record],
+  otherTargets: [record],
 });
 
 const hurriedFlow = defineDurableFunction({
@@ -104,7 +104,7 @@ const hurriedFlow = defineDurableFunction({
   execution: "SHARED_ASYNC",
   deadline: Duration.minutes(5),
   queue: QUEUE,
-  waitsOn: [hurried],
+  otherTargets: [hurried],
 });
 
 /** The end of the statement that the body of `hurried` starts after it returned. */

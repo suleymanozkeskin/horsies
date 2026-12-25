@@ -196,7 +196,7 @@ def program(mode: Mode) -> Program:
                 return failed
 
     @horsies.durable_function(
-        'lim02_dock_parent', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, waits_on=(dock_session,)
+        'lim02_dock_parent', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, other_targets=(dock_session,)
     )
     async def dock_parent(ctx: horsies.AsyncWorkflowContext, value: ParentIn) -> horsies.WorkflowResult[SessionOut]:
         match await ctx.run_child(dock_session, SessionIn(ref=value.ref, raises=False)):
@@ -206,7 +206,7 @@ def program(mode: Mode) -> Program:
                 return failed
 
     @horsies.graph(
-        'lim02_dock_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, waits_on=(dock_session,),
+        'lim02_dock_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, other_targets=(dock_session,),
         check_inputs=(ParentIn(ref='check'),),
     )
     def dock_graph(g: horsies.GraphBuilder, value: ParentIn) -> horsies.GraphEnd[SessionOut]:

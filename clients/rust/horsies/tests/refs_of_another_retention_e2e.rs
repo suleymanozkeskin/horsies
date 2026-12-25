@@ -97,7 +97,7 @@ impl DurableFunction for StartsWithAnotherRetention {
     fn spec() -> DurableFunctionSpec<Self> {
         DurableFunctionSpec::new(Execution::Shared, RunDeadline::NoDeadline)
             .retention(Retention::days(30))
-            .waits_on(Target::definition())
+            .other_target(Target::definition())
     }
 
     async fn run(ctx: WorkflowContext, input: i64) -> Result<String, RunStop<NoError>> {
@@ -135,7 +135,7 @@ impl DurableFunction for SendsWithAnotherRetention {
     fn spec() -> DurableFunctionSpec<Self> {
         DurableFunctionSpec::new(Execution::Shared, RunDeadline::NoDeadline)
             .retention(Retention::days(30))
-            .waits_on(Echo::definition())
+            .other_target(Echo::definition())
     }
 
     async fn run(ctx: WorkflowContext, input: i64) -> Result<String, RunStop<NoError>> {
@@ -204,7 +204,7 @@ impl DurableFunction for ReadsById {
     fn spec() -> DurableFunctionSpec<Self> {
         DurableFunctionSpec::new(Execution::Shared, RunDeadline::NoDeadline)
             .retention(Retention::days(30))
-            .waits_on(Target::definition())
+            .other_target(Target::definition())
     }
 
     async fn run(ctx: WorkflowContext, input: String) -> Result<String, RunStop<NoError>> {
