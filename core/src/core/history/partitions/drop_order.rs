@@ -21,8 +21,14 @@
 
 use crate::core::history::names::ALL_FACT_TABLES;
 
+/// The start of a text of [`leaves_in_drop_order`].
+pub(crate) const LEAVES_IN_DROP_ORDER: &str = "WITH leaves_in_drop_order AS (";
+
 /// The `WITH` part that names `leaves`, each with its fact table, in the order of the drop.
-/// It stands at the start of a statement that has no `WITH` part of its own. Pure.
+/// It stands at the start of a statement that has no `WITH` part of its own, and that runs
+/// unnamed ([`crate::db::PooledConnection::query_unnamed`]): PostgreSQL reads the text of a
+/// prepared statement once, and each later run takes the locks of the main part first.
+/// [`crate::db::PooledConnection::query_leaf`] refuses such a text. Pure.
 ///
 /// Panics (a defect of the caller): a table that is no fact table.
 pub(crate) fn leaves_in_drop_order(leaves: &[(&'static str, &str)]) -> String {
@@ -43,10 +49,7 @@ pub(crate) fn leaves_in_drop_order(leaves: &[(&'static str, &str)]) -> String {
         .iter()
         .map(|(_place, leaf)| format!("horsies.{leaf}"))
         .collect();
-    format!(
-        "WITH leaves_in_drop_order AS (SELECT FROM {}) ",
-        named.join(", ")
-    )
+    format!("{LEAVES_IN_DROP_ORDER}SELECT FROM {}) ", named.join(", "))
 }
 
 #[cfg(test)]
@@ -77,8 +80,8 @@ mod tests {
             .await
             .expect("the drop holds the first leaf");
         let seven = 7_i32;
-        let parameters: [&(dyn tokio_postgres::types::ToSql + Sync); 1] = [&seven];
-        let read = reader.query_one(sql, &parameters);
+        // As `query_unnamed` sends it: the text goes with each run.
+        let read = reader.query_typed(sql, &[(&seven, tokio_postgres::types::Type::INT4)]);
         let goes_on = async {
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
             dropper
@@ -87,7 +90,7 @@ mod tests {
         };
         let (read, went_on) = tokio::join!(read, goes_on);
         went_on.map_err(|error| format!("the drop: {error:?}"))?;
-        read.map(|row| row.get(0))
+        read.map(|rows| rows[0].get(0))
             .map_err(|error| match error.code() {
                 Some(code) => code.code().to_owned(),
                 None => error.to_string(),

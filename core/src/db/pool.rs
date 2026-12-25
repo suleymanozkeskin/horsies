@@ -90,6 +90,7 @@ use super::transaction::{BEGIN_STATEMENT_NAME, COMMIT_STATEMENT_NAME, ROLLBACK_S
 use crate::broker::migrations::proof::{InstallLockHeld, SchemaChange};
 use crate::broker::retention_class_cache::RetentionClassCache;
 use crate::broker::send_defaults_cache::SendDefaultsCache;
+use crate::core::history::partitions::drop_order::LEAVES_IN_DROP_ORDER;
 use crate::core::width::usize_of_u32;
 use crate::process_runtime::spawn_on_process_runtime;
 
@@ -2010,6 +2011,12 @@ impl PooledConnection {
     ///
     /// Use [`PooledConnection::query_unnamed`] for a statement that runs
     /// once for a leaf: there a prepare is one round trip with no later gain.
+    ///
+    /// Panics (a defect of the caller): a text that sets the order of its locks with
+    /// [`leaves_in_drop_order`]. That order holds only while the server reads the text, and a
+    /// prepared statement is read once.
+    ///
+    /// [`leaves_in_drop_order`]: crate::core::history::partitions::drop_order::leaves_in_drop_order
     pub(crate) async fn query_leaf(
         &mut self,
         name: &'static str,
@@ -2018,6 +2025,10 @@ impl PooledConnection {
         values: &[&(dyn tokio_postgres::types::ToSql + Sync)],
         deadline: WorkDeadline,
     ) -> Result<CountedRows, StatementFailure> {
+        assert!(
+            !sql.starts_with(LEAVES_IN_DROP_ORDER),
+            "the statement {name} sets the order of its locks in its text, so it runs unnamed"
+        );
         match self.protocol {
             StatementProtocol::UnnamedOnly => {
                 return self
