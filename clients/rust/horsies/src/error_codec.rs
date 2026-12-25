@@ -1088,7 +1088,7 @@ fn hook_fields_of_end(
             Err(format!("a skipped node (`{node}`) has no end hook input"))
         }
         EndWire::ChildStepKeptRunning { .. } => {
-            Err("a released child step is written as KEPT_RUNNING, not as a failure".to_owned())
+            Err("a kept child step is written as KEPT_RUNNING, not as a failure".to_owned())
         }
     }
 }
@@ -1522,7 +1522,7 @@ where
     let end = if header.step_state == "KEPT_RUNNING" {
         let StepWorkWire::Child { id } = &header.work else {
             return Err(de::Error::custom(format!(
-                "a released step has the work {:?}, which is no child run",
+                "a kept step has the work {:?}, which is no child run",
                 header.work
             )));
         };

@@ -185,7 +185,7 @@ describe("the outcome of a step", () => {
     assert.equal(reasonOf(decode(late, []))["kind"], "DEADLINE_PASSED");
   });
 
-  it("a released child step is NOT_COMPLETED with CHILD_STEP_KEPT_RUNNING, its child run and its release time", () => {
+  it("a kept child step is NOT_COMPLETED with CHILD_STEP_KEPT_RUNNING, its child run and its release time", () => {
     const released = wire({ kind: "kept_running", childRun: RUN_UUID, parentEndedAt: ENDED_AT_MICROS });
     const outcome = decode(released, []);
     const reason = reasonOf(outcome);

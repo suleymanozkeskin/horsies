@@ -339,7 +339,7 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
 
     assert.equal(released.kind, "NOT_COMPLETED");
 
-    // SAFETY: the node outcome type of a plain node omits the reason of a released child step; the wire gives it.
+    // SAFETY: the node outcome type of a plain node omits the reason of a kept child step; the wire gives it.
     const releasedReason = (released as unknown as { reason: { kind: string; parentEndedAt: Instant } }).reason;
 
     assert.equal(releasedReason.kind, "CHILD_STEP_KEPT_RUNNING");
@@ -560,7 +560,7 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
       assert.ok(releasedStepHook.end.reason.child.toText().startsWith("wr_"));
       assert.equal(releasedStepHook.end.reason.parentEndedAt.toDate().toISOString(), "2026-06-15T11:00:00.000Z");
     } else {
-      assert.fail("a released step gives NOT_COMPLETED with a CHILD_STEP_KEPT_RUNNING reason");
+      assert.fail("a kept step gives NOT_COMPLETED with a CHILD_STEP_KEPT_RUNNING reason");
     }
   });
 

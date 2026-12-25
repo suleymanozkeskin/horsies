@@ -827,7 +827,7 @@ def _step_facts_from_wire(item: wo.ReadStepsAnsItemsItem | wo.ReadStepAns) -> St
         case StepStateCode.KEPT_RUNNING:
             released = item.outcome
             if not isinstance(released, (wo.ReadStepsAnsItemsItemOutcomeChildStepKeptRunning, wo.ReadStepAnsOutcomeChildStepKeptRunning)):
-                raise HorsiesDefect('wire.step', 'core fact missing: a released step carries no child run and release time')
+                raise HorsiesDefect('wire.step', 'core fact missing: a kept step carries no child run and release time')
             return StepKeptRunning(
                 number=number, node=node, kind=kind, state=state, child=WorkflowRunId._from_uuid(released.child),
                 recorded_at=recorded_at, parent_ended_at=released.parent_ended_at,
@@ -968,7 +968,7 @@ def _decode_step_outcome_wire(
                     child=WorkflowRunId._from_uuid(cid),
                     parent_ended_at=at,
                     subject=_STEP_SUBJECT,
-                    detail='the parent run ended and left the child run of this step',
+                    detail='the parent run ended and the child run of this step kept running',
                 )
             )
         case _:

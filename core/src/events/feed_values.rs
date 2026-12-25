@@ -701,7 +701,7 @@ pub enum WorkflowRunNotice {
         /// The state that the step has after the change.
         state: StepStateNotice,
     },
-    /// A child step was released.
+    /// The parent run ended and the child step kept running.
     ChildStepKeptRunning {
         run: Uuid,
         event_seq: i64,

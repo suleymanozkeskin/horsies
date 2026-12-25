@@ -36,7 +36,7 @@ const CASES: [WorkflowRunNotice, string, string, string][] = [
   [{ type: 'DuplicateInboxItemDropped', run, item_kind: 'SIGNAL_ARRIVED' }, 'signals', 'other', 'second copy dropped: signal arrived'],
   [{ type: 'StepRecorded', run, event_seq: 1, step: 8, kind: 'QUEUED_TASK', state: 'FAILED' }, 'steps', 'failed', 'step 8 decide, queued task: failed'],
   [{ type: 'StepRecorded', run, event_seq: 1, step: 9, kind: 'SLEEP', state: 'STARTED' }, 'steps', 'started', 'step 9, sleep: started'],
-  [{ type: 'ChildStepKeptRunning', run, event_seq: 1, step: 8, child: 'c' }, 'steps', 'other', 'step 8 decide: child run released'],
+  [{ type: 'ChildStepKeptRunning', run, event_seq: 1, step: 8, child: 'c' }, 'steps', 'other', 'step 8 decide: child run kept running'],
   [{ ...TURN, ended_how: 'SUSPENDED' }, 'turns', 'turn', 'turn on worker 3, 1 step: suspended'],
   [{ ...TURN, steps_recorded: 2, ended_how: 'WORKER_LOST' }, 'turns', 'failed', 'turn on worker 3, 2 steps: worker lost'],
 ];

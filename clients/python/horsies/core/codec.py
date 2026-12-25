@@ -1291,7 +1291,7 @@ def _decode_released_node_outcome(d: dict[str, object]) -> NotCompleted[ChildSte
             child=WorkflowRunId._from_uuid(uuid.UUID(child_text)),
             parent_ended_at=parent_ended_at,
             subject=_END_SUBJECT,
-            detail='the parent run ended and left the child run of this step',
+            detail='the parent run ended and the child run of this step kept running',
         )
     )
 
@@ -2402,7 +2402,7 @@ def _decode_step_end_hook_input(
                 child=child_id,
                 parent_ended_at=ended_at,
                 subject=_END_SUBJECT,
-                detail='the parent run ended and left the child run of this step',
+                detail='the parent run ended and the child run of this step kept running',
             )
         )
     else:

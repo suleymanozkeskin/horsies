@@ -275,7 +275,7 @@ describe("CMP-06 a returning parent cancels its cancel children and releases its
           assert.deepEqual(
             released.map((event) => `${String(event.step)} ${event.child.toText()}`).sort(),
             KEPT.map((label) => `${String(STEP_OF[label])} ${childOf(children, label).id.toText()}`).sort(),
-            `feed released child steps: ${JSON.stringify(released)}`,
+            `feed kept child steps: ${JSON.stringify(released)}`,
           );
           assert.deepEqual(new Set(released.map((event) => event.run.toText())), new Set([root.id.toText()]), JSON.stringify(released));
           const releaseEvents = invariants.eventsOf(await invariants.history(app, root), "CHILD_STEP_KEPT_RUNNING_EVENT");
@@ -292,7 +292,7 @@ describe("CMP-06 a returning parent cancels its cancel children and releases its
             assert.ok(event !== undefined && invariants.isSameId(event.child, child.id), JSON.stringify(releaseEvents));
           });
 
-          // Released children finish when their gate opens; the step end hooks of the two released steps ran once each,
+          // Kept children finish when their gate opens; the step end hooks of the two kept steps ran once each,
           // with the release as their input.
           const hookKeys = new Set(
             KEPT.map((label) => hookKey(STEP_OF[label] ?? 0, childOf(children, label).id.toText())),
@@ -411,7 +411,7 @@ describe("CMP-06 a returning parent cancels its cancel children and releases its
             step: announceStepInfo.number,
           });
 
-          // The released steps of the parent stay KEPT_RUNNING after their children complete.
+          // The kept steps of the parent stay KEPT_RUNNING after their children complete.
           for (const label of KEPT) {
             const child = childOf(children, label);
             const definition = label === "send" ? prog.sendWave : prog.waveReport;
@@ -450,7 +450,7 @@ describe("CMP-06 a returning parent cancels its cancel children and releases its
             );
           }
 
-          // effects_once and bodies_bounded: announce once, the two kept waves, one hook record per released step; the
+          // effects_once and bodies_bounded: announce once, the two kept waves, one hook record per kept step; the
           // cancelled children applied nothing past their gate.
           await invariants.checkEffectsOnce(url, {
             announce: new Set([CAMPAIGN_ID]),

@@ -1656,12 +1656,12 @@ function reviveNodeOutcome(
       code: "CHILD_STEP_KEPT_RUNNING",
       retry: "NEVER",
       subject: endReasonSubject("WAIT"),
-      detail: "the parent run ended and left the child run of the step",
+      detail: "the parent run ended and the child run of this step kept running",
       child: makeWorkflowRunIdFromWire(childText),
       parentEndedAt: requireInstant(parentEndedAt, "h.nodeOutcome", "parent_ended_at"),
     };
 
-    // SAFETY: a released child step is a reason of the outcome of a child workflow node.
+    // SAFETY: a kept child step is a reason of the outcome of a child workflow node.
     return schemaOk(notCompleted(released));
   }
 
@@ -1703,7 +1703,7 @@ interface RevivedOutcome {
 }
 
 /** The end kind of a step, from its outcome: the input of a step end hook holds no end kind. Defect: a reason that no
- * step with this input has. A skipped node calls no hook, and a released child step has an input of its own. Pure. */
+ * step with this input has. A skipped node calls no hook, and a kept child step has an input of its own. Pure. */
 function endKindOfStep(end: RevivedOutcome): RunEndKind {
   if (end.kind === "COMPLETED") {
     return "COMPLETED";
@@ -1960,7 +1960,7 @@ function reviveStepEndHookInput(
         code: "CHILD_STEP_KEPT_RUNNING",
         retry: "NEVER",
         subject: endReasonSubject("STEP"),
-        detail: "the parent run ended and left the child run of the step",
+        detail: "the parent run ended and the child run of this step kept running",
         child: makeWorkflowRunIdFromWire(childId),
         parentEndedAt: requireInstant(obj["ended_at"], "h.stepEndHookInput", "ended_at"),
       }),

@@ -3406,7 +3406,7 @@ struct StepEndInputs<'a> {
 /// - A succeeded step keeps its value; a failed step is classified by the
 ///   code of its stored error: a code that horsies wrote, a cancel or
 ///   deadline cause of its work, an unmet end join, or a declared error.
-/// - A skipped step is a skipped node; a released step is a released child.
+/// - A skipped step is a skipped node; a kept step is a kept child.
 /// - A cancelled step takes the cause of its work's end; a step with no
 ///   resolvable work (a wait that the run's ending cancelled) was cancelled
 ///   by the run's ending.
@@ -3460,7 +3460,7 @@ fn typed_step_outcome(
         (WorkflowStepState::Cancelled, _) => Ok(Some(cancelled_outcome(ended.work_end, &shape)?)),
         (WorkflowStepState::KeptRunning, _) => {
             let (Some(child), Some(parent_ended_at)) = (ended.child, ended.ended_at) else {
-                return Err(shape("a released step names no child or no end".to_owned()));
+                return Err(shape("a kept step names no child or no end".to_owned()));
             };
             Ok(Some(WorkflowStepOutcomeRead::ChildStepKeptRunning {
                 child,

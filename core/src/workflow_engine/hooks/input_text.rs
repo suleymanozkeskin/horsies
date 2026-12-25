@@ -261,7 +261,7 @@ fn step_end_text(end: &ResolvedStepEnd, codec: Option<&dyn ValueCodec>) -> Resul
         ResolvedStepState::Succeeded => "SUCCEEDED",
         ResolvedStepState::Failed => "FAILED",
         ResolvedStepState::Cancelled => "CANCELLED",
-        ResolvedStepState::Released => "KEPT_RUNNING",
+        ResolvedStepState::KeptRunning => "KEPT_RUNNING",
     };
     text.text_member("step_state", state);
     let cause = match &end.end_cause {

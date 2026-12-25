@@ -47,7 +47,7 @@ pub const NODE_SKIPPED_CODE: &str = "NODE_SKIPPED";
 /// Outcome sentinel code for a cancelled upstream graph step.
 pub const STEP_CANCELLED_CODE: &str = "STEP_CANCELLED";
 
-/// Outcome sentinel code for a released child workflow step (`ChildStepKeptRunning`).
+/// Outcome sentinel code for a kept child workflow step (`ChildStepKeptRunning`).
 pub const CHILD_STEP_KEPT_RUNNING_CODE: &str = "CHILD_STEP_KEPT_RUNNING";
 
 /// JSON whitespace bytes per RFC 8259.
@@ -448,7 +448,7 @@ pub enum UpstreamStepOutcome {
     },
     /// Upstream child workflow step was released (`ChildStepKeptRunning`): the
     /// parent ended and the child run keeps running.
-    Released {
+    KeptRunning {
         node_id: String,
         step_seq: i32,
         child_run: Uuid,
@@ -759,7 +759,7 @@ fn succeeded_source<'outcomes>(
         UpstreamStepOutcome::Failed { .. }
         | UpstreamStepOutcome::Skipped { .. }
         | UpstreamStepOutcome::Cancelled { .. }
-        | UpstreamStepOutcome::Released { .. }
+        | UpstreamStepOutcome::KeptRunning { .. }
         | UpstreamStepOutcome::NotEnded { .. } => Err(ArgsMergeError::ValueBindingNotSucceeded {
             field: field.to_owned(),
             source_step_seq,
@@ -964,7 +964,7 @@ fn write_plain_outcome_json(
             write_ended_facts_json(out, *ended_at, *cancel_cause, *deadline_cause);
             out.push(b'}');
         }
-        UpstreamStepOutcome::Released {
+        UpstreamStepOutcome::KeptRunning {
             node_id,
             step_seq,
             child_run,
@@ -1525,7 +1525,7 @@ mod tests {
         let child_run = Uuid::from_u128(0x5eed);
         let outcomes = HashMap::from([(
             1,
-            UpstreamStepOutcome::Released {
+            UpstreamStepOutcome::KeptRunning {
                 node_id: "child".to_owned(),
                 step_seq: 1,
                 child_run,

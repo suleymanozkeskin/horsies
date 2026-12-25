@@ -442,7 +442,7 @@ pub enum DurableStepState {
     Failed = 5,
     Skipped = 6,
     Cancelled = 7,
-    Released = 8,
+    KeptRunning = 8,
 }
 
 impl DurableStepState {
@@ -459,7 +459,7 @@ impl DurableStepState {
             5 => Some(Self::Failed),
             6 => Some(Self::Skipped),
             7 => Some(Self::Cancelled),
-            8 => Some(Self::Released),
+            8 => Some(Self::KeptRunning),
             _ => None,
         }
     }

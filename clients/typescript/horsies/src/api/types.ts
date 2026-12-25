@@ -927,7 +927,7 @@ export type ReasonCode =
 /** How a run ended. */
 export type RunEndKind = "COMPLETED" | "FAILED" | "CANCELLED" | "DEADLINE_PASSED";
 /** How a step ended, as its step end hook sees it: the run end kinds, or `CHILD_KEPT_RUNNING` (the parent run ended and
- * released the child run of the step, which keeps running). */
+ * the child run of the step kept running). */
 export type StepEndKind = RunEndKind | "CHILD_KEPT_RUNNING";
 
 /** The code of any reason. Each reason narrows it to its own closed list. */

@@ -1026,12 +1026,12 @@ export function decodeStepOutcome<O, E>(
         code: "CHILD_STEP_KEPT_RUNNING",
         retry: "NEVER",
         subject: makeSubject("STEP"),
-        detail: "the parent run ended and left the child run of the step",
+        detail: "the parent run ended and the child run of this step kept running",
         child: makeWorkflowRunIdFromUuid(ans.childRun),
         parentEndedAt: microsToInstant(ans.parentEndedAt),
       };
 
-      // SAFETY: a released child step belongs to the step outcome union of a child workflow step.
+      // SAFETY: a kept child step belongs to the step outcome union of a child workflow step.
       return notCompleted(released, ledger) as unknown as StepOutcome<O, E>;
     }
   }

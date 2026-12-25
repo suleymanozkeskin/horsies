@@ -1028,7 +1028,7 @@ async fn an_ending_graph_records_the_child_that_it_leaves_running() {
         .read_events(parent)
         .await
         .into_iter()
-        .filter(|event| event.kind == WorkflowEventKind::ReleasedChildStep)
+        .filter(|event| event.kind == WorkflowEventKind::ChildStepKeptRunning)
         .map(|event| (event.step_seq, event.data))
         .collect();
     assert_eq!(

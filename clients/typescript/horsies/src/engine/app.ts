@@ -2414,7 +2414,7 @@ function decodeStepOutcome(
             code: "CHILD_STEP_KEPT_RUNNING" as const,
             retry: "NEVER" as const,
             subject: { call },
-            detail: "the parent run ended and left the child run",
+            detail: "the parent run ended and the child run of this step kept running",
             child: makeWorkflowRunIdFromUuid(out.child),
             parentEndedAt: microsToInstant(out.parentEndedAt),
           },

@@ -400,7 +400,7 @@ async fn release_children_in(
     for (step_seq, _child) in released {
         state
             .steps
-            .end_unpropagated(*step_seq, StepEnd::Released, db_now);
+            .end_unpropagated(*step_seq, StepEnd::KeptRunning, db_now);
     }
     let events_leaf = events_leaf_of(ctx.leaves.runs);
     let scope = StepEventScope {

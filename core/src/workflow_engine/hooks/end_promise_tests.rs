@@ -136,7 +136,7 @@ async fn a_durable_child_step_kept_running_at_the_parent_end_starts_its_step_hoo
     .await;
     assert_eq!(
         step_hook_end_state(&h, run).await,
-        ResolvedStepState::Released
+        ResolvedStepState::KeptRunning
     );
     h.teardown().await;
 }

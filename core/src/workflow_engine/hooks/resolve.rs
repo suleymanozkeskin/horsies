@@ -200,7 +200,7 @@ pub enum ResolvedStepState {
     Failed,
     Cancelled,
     /// A child step whose child run was left running at the parent's end.
-    Released,
+    KeptRunning,
 }
 
 /// The end of a step, as a step hook receives it.
@@ -851,7 +851,7 @@ async fn step_end_cause_in(
     deadline: WorkDeadline,
 ) -> Result<Result<ResolvedStepEndCause, &'static str>, BrokerError> {
     let released = match step_state {
-        ResolvedStepState::Released => true,
+        ResolvedStepState::KeptRunning => true,
         ResolvedStepState::Succeeded | ResolvedStepState::Failed | ResolvedStepState::Cancelled => {
             false
         }
@@ -895,7 +895,7 @@ fn decode_step_state(step: String, stored: i16) -> Result<ResolvedStepState, Con
         4 => Ok(ResolvedStepState::Succeeded),
         5 => Ok(ResolvedStepState::Failed),
         7 => Ok(ResolvedStepState::Cancelled),
-        8 => Ok(ResolvedStepState::Released),
+        8 => Ok(ResolvedStepState::KeptRunning),
         other => Err(ContractBreach::outside_its_set(step, "ended state", other)),
     }
 }
