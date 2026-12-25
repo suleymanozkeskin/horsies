@@ -2343,3 +2343,84 @@ async fn an_isolated_child_ends_after_its_left_work_when_its_host_core_stopped()
     }
     assert_eq!(log.starts(), 1);
 }
+
+/// A blocking body that reads no cancel state and returns only when the test
+/// lets it.
+struct HangsUntilReleased {
+    log: BodyLog,
+    released: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl BlockingTaskFn for HangsUntilReleased {
+    fn execute(&self, _args: &[u8]) -> RawTaskResult {
+        self.log.note_start();
+        while !self.released.load(Ordering::Acquire) {
+            std::thread::sleep(STATE_POLL_INTERVAL);
+        }
+        returns_one()
+    }
+}
+
+/// A shared thread body gets the operator cancel and does not return. Then its
+/// deadline passes. The child reports the deadline after `cancel_fired`, as
+/// the stop report rules of the parent expect of a thread run (`CancelReported`
+/// and `deadline_fired` give `CancelDeadlineReported`): only that report tells
+/// the parent that the run has no time left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shared_thread_body_that_does_not_return_after_a_cancel_reports_its_deadline() {
+    let (task_id, begun_at) = begun_attempt();
+    let log = BodyLog::default();
+    let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let body = HangsUntilReleased {
+        log: log.clone(),
+        released: Arc::clone(&released),
+    };
+    let (context, mut child) = context_with(blocking_task(body));
+    let run = RunRef {
+        dispatch: dispatch(6),
+        task_id,
+    };
+    let (parent, mut frames) = mpsc::channel(16);
+    let serve = serve_shared_thread(context, &mut frames, 2, seat_threads_for_test(2));
+    let script = async {
+        let work = thread_work(SHORT_TIMEOUT_MICROS);
+        parent
+            .send(ParentFrame::SharedRun {
+                run: shared_run_frame(run, begun_at, work),
+                run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
+            })
+            .await
+            .expect("the serve loop reads");
+        log.until_started().await;
+        parent
+            .send(ParentFrame::CancelRun {
+                target: CancelTarget::Shared(run),
+                cause: CancelRunCause::Operator,
+            })
+            .await
+            .expect("the serve loop reads");
+        let fired = child.next().await;
+        // Five times the timeout of the run: its deadline is long past.
+        let past_the_deadline = Duration::from_micros(SHORT_TIMEOUT_MICROS * 5);
+        let after_the_deadline = tokio::time::timeout(past_the_deadline, child.frames.recv()).await;
+        released.store(true, Ordering::Release);
+        let _the_end_of_the_run = child.next().await;
+        parent
+            .send(ParentFrame::Stop)
+            .await
+            .expect("the serve loop reads");
+        (fired, after_the_deadline)
+    };
+    let (end, (fired, after_the_deadline)) = tokio::join!(serve, script);
+
+    assert_eq!(end, TaskServeEnd::Stopped);
+    assert_eq!(fired, ChildFrame::CancelFired(run));
+    match after_the_deadline {
+        Ok(Some(frame)) => assert_eq!(frame, ChildFrame::DeadlineFired(run)),
+        Ok(None) => panic!("the frame reader ended"),
+        Err(_elapsed) => panic!(
+            "the body hung for five times its timeout after cancel_fired, and the child sent \
+             no frame: the parent learns of no deadline"
+        ),
+    }
+}

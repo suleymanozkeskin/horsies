@@ -1026,3 +1026,62 @@ fn an_end_that_cannot_be_stored_comes_back_with_its_fault() {
         "{answer:?}"
     );
 }
+
+/// A batch write that waits for a lock until `lock_is_gone`, with the part of
+/// `T_self` that one send of a worker has by default: one quarter (a beat
+/// interval of 30 s in a `T_self` of 120 s).
+struct WriteBehindALockForAQuarter {
+    lock_is_gone: Instant,
+}
+
+impl EndBatchWriter for WriteBehindALockForAQuarter {
+    fn end_write_deadline(&self, span_left: Duration) -> WorkDeadline {
+        WorkDeadline::end_write(SELF_STOP_AFTER / 4, span_left)
+    }
+
+    async fn write_batch(
+        &self,
+        batch: &EndBatch,
+        deadline: WorkDeadline,
+    ) -> Result<EndTaskRunBatchOutcome, EndBatchWriteError> {
+        let cancelled_at = Instant::now() + deadline.bound();
+        if self.lock_is_gone > cancelled_at {
+            tokio::time::sleep_until(cancelled_at).await;
+            return Err(EndBatchWriteError::CancelledAtDeadline);
+        }
+        tokio::time::sleep_until(self.lock_is_gone).await;
+        Ok(answered(batch, &applied()))
+    }
+}
+
+/// Twelve ends wait for one lock for five times `T_self`: the ends of the
+/// steps of one workflow run that another transaction holds. The worker has
+/// its two flushers. The database works, and it answers each send at its
+/// deadline. So the worker is not asked to stop, and each end is written once
+/// the lock is gone.
+#[tokio::test(start_paused = true)]
+async fn the_ends_of_one_locked_run_are_all_written_once_the_lock_is_gone() {
+    use crate::core::config::child_sizing::FINALIZE_BATCH_FLUSHERS;
+
+    let lock_is_gone = Instant::now() + SELF_STOP_AFTER * 5;
+    let write = WriteBehindALockForAQuarter { lock_is_gone };
+    let flushers = NonZeroUsize::new(FINALIZE_BATCH_FLUSHERS as usize).expect("flushers");
+    let batcher = FinalizeBatcher::new(write, flushers, 64, LockRegains::new());
+    let state = liveness();
+    let ends = test_held_ends_on(state.gate(), batcher.regains().clone(), SELF_STOP_AFTER);
+
+    let writes = (0..12).map(|_| write_held_end(&batcher, &ends, item()));
+    let written = futures::future::join_all(writes).await;
+
+    let not_written: Vec<&HeldEndWrite> = written
+        .iter()
+        .filter(|write| **write != HeldEndWrite::Written(applied()))
+        .collect();
+    assert!(
+        not_written.is_empty(),
+        "{} of 12 ends were not written; worker stop: {:?}; the ends: {not_written:?}",
+        not_written.len(),
+        state.end_path_stop(),
+    );
+    assert_eq!(state.end_path_stop(), EndPathStopSeen::NotRequested);
+}
