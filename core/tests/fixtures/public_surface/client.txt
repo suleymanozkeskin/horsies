@@ -65,7 +65,7 @@ use IdClock
 use IsolatedProcessesSettings
 use LogFormat
 use LostReplyArm
-use MetricsPort
+use MetricsEndpoint
 use NamedSite
 use OTLP_ENDPOINT_MAXIMUM_BYTES
 use OtlpEndpoint
