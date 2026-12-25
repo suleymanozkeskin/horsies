@@ -1,7 +1,8 @@
 //! Test support of the library's tests: the test databases
 //! ([`database`]), the statements of the tests ([`sql`]), the stored rows that
 //! break their contract ([`broken_rows`]), the rules of a table where the
-//! schema keeps them ([`schema_rules`]), the core handle on
+//! schema keeps them ([`schema_rules`]), the prepared database with its
+//! partitions ([`classes_database`]), the core handle on
 //! one of them, the terminal writes of seeds ([`terminal_writes`]), the
 //! drains of the owed notices ([`owed_notices`]), the
 //! capture of the `tracing` events of a test ([`log_capture`]), and the
@@ -11,6 +12,7 @@
 
 pub(crate) mod allocator;
 pub(crate) mod broken_rows;
+pub(crate) mod classes_database;
 pub(crate) mod commit_waits;
 mod database;
 pub(crate) mod isolation;

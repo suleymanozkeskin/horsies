@@ -191,7 +191,7 @@ where
 }
 
 /// The id of the registered task retention class, once the worker
-/// registered it.
+/// registered its definitions: a prepared database has the class before.
 pub(super) async fn registered_class(database: &TestDatabase) -> i16 {
     tokio::time::timeout(BOOT_WAIT, async {
         loop {
@@ -199,7 +199,8 @@ pub(super) async fn registered_class(database: &TestDatabase) -> i16 {
                 .client()
                 .query_opt(
                     "SELECT retention_class_id FROM horsies.horsies_retention_classes \
-                     WHERE family = 1 AND kind = 1 AND period_days = 14",
+                     WHERE family = 1 AND kind = 1 AND period_days = 14 \
+                       AND EXISTS (SELECT 1 FROM horsies.horsies_workers)",
                     &[],
                 )
                 .await;

@@ -112,7 +112,8 @@ pub(super) async fn workflow_class(database: &TestDatabase) -> i16 {
             let row = database
                 .client()
                 .query_opt(
-                    "SELECT retention_class_id FROM horsies.horsies_retention_classes WHERE family = $1",
+                    "SELECT retention_class_id FROM horsies.horsies_retention_classes \
+                     WHERE family = $1 AND EXISTS (SELECT 1 FROM horsies.horsies_workers)",
                     &[&RetentionFamily::Workflow.as_i16()],
                 )
                 .await;

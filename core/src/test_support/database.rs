@@ -64,12 +64,19 @@ const TEMPLATE_KIND: &str = "rstpl_";
 /// The database the admin connections use.
 const ADMIN_DATABASE: &str = "postgres";
 
-/// One creation or sweep at a time on the server, for every core test
-/// process.
+/// A sweep is alone on the server among the core test processes. Copies hold the
+/// lock together ([`COPY_LOCK_SQL`]): PostgreSQL copies one template several times
+/// at once.
 const SETUP_LOCK_SQL: &str =
     "SELECT pg_advisory_lock(hashtextextended('horsies_core_test_database_setup', 0))";
 const SETUP_UNLOCK_SQL: &str =
     "SELECT pg_advisory_unlock(hashtextextended('horsies_core_test_database_setup', 0))";
+
+/// The shared form of the setup lock, held while a database is created.
+const COPY_LOCK_SQL: &str =
+    "SELECT pg_advisory_lock_shared(hashtextextended('horsies_core_test_database_setup', 0))";
+const COPY_UNLOCK_SQL: &str =
+    "SELECT pg_advisory_unlock_shared(hashtextextended('horsies_core_test_database_setup', 0))";
 
 /// Whether the default collation of the connected database ignores
 /// punctuation at the first level: `_b` sorts as `b`, between `a` and `ok`.
@@ -301,9 +308,9 @@ async fn build_template() -> String {
         Uuid::new_v4().simple()
     );
     let admin = admin_connection().await;
-    run(&admin, SETUP_LOCK_SQL).await;
+    run(&admin, COPY_LOCK_SQL).await;
     run(&admin, &format!("CREATE DATABASE \"{name}\"")).await;
-    run(&admin, SETUP_UNLOCK_SQL).await;
+    run(&admin, COPY_UNLOCK_SQL).await;
     super::install_template(&with_database(&server_url(), &name)).await;
     name
 }
@@ -360,13 +367,13 @@ pub(crate) async fn copy_database(template: &str) -> String {
     sweep_once().await;
     let name = new_test_database_name();
     let admin = admin_connection().await;
-    run(&admin, SETUP_LOCK_SQL).await;
+    run(&admin, COPY_LOCK_SQL).await;
     run(
         &admin,
         &format!("CREATE DATABASE \"{name}\" TEMPLATE \"{template}\""),
     )
     .await;
-    run(&admin, SETUP_UNLOCK_SQL).await;
+    run(&admin, COPY_UNLOCK_SQL).await;
     name
 }
 
@@ -533,9 +540,9 @@ async fn create_database(source: Source, entry: RuntimeEntry) -> String {
     };
     let name = new_test_database_name();
     let admin = admin_connection().await;
-    run(&admin, SETUP_LOCK_SQL).await;
+    run(&admin, COPY_LOCK_SQL).await;
     run(&admin, &format!("CREATE DATABASE \"{name}\" {create}")).await;
-    run(&admin, SETUP_UNLOCK_SQL).await;
+    run(&admin, COPY_UNLOCK_SQL).await;
     let guard = DropAtShutdown {
         name: name.clone(),
         entry,
