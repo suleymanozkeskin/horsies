@@ -357,6 +357,7 @@ class GraphBuildState:
         deadline: Deadline | None = None,
         publish_as: AnyPublishedValue | None,
         end_hooks: Sequence[EndHook],
+        among: Sequence[Task[Any, Any, Any]] | None,
     ) -> int:
         join_tree = self._compile_waits_for(waits_for)
         static_json, bindings, key_field, key_json = self._compile_input_and_bindings(
@@ -383,6 +384,7 @@ class GraphBuildState:
                         'run_limit_key_field': key_field,
                         'limit_key_json': key_json,
                         'deadline': _encode_task_deadline(deadline),
+                        'among': None if among is None else [definition.name for definition in among],
                     }
                 },
             }
@@ -414,6 +416,7 @@ class GraphBuildState:
         waits_for: Join | None,
         deadline: timedelta | None = None,
         end_hooks: Sequence[EndHook],
+        among: Sequence[WorkflowDefinition] | None,
     ) -> int:
         join_tree = self._compile_waits_for(waits_for)
         static_json, bindings, key_field, key_json = self._compile_input_and_bindings(
@@ -441,6 +444,7 @@ class GraphBuildState:
                         'run_limit_key_field': key_field,
                         'limit_key_json': key_json,
                         'deadline': _encode_child_deadline(deadline),
+                        'among': None if among is None else [definition.name for definition in among],
                     }
                 },
             }

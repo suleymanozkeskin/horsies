@@ -406,21 +406,21 @@ return await self._eng._call_async(
 
 
 BODIES[(_CTX, 'run_step')] = _step(
-    'encode_run_step', 'decode_ctx_run_step_answer', 'task, input, deadline, priority, end_hooks',
+    'encode_run_step', 'decode_ctx_run_step_answer', 'task, input, deadline, priority, end_hooks, among',
     named_as='ctx.run_step',
 )
 BODIES[(_CTX, 'run_inline_step')] = _step(
-    'encode_run_inline_step', 'decode_ctx_run_inline_step_answer', 'task, input, end_hooks',
+    'encode_run_inline_step', 'decode_ctx_run_inline_step_answer', 'task, input, end_hooks, among',
     named_as='ctx.run_inline_step',
 )
 BODIES[(_CTX, 'run_database_step')] = _step(
-    'encode_run_database_step', 'decode_ctx_run_database_step_answer', 'task, input, end_hooks',
+    'encode_run_database_step', 'decode_ctx_run_database_step_answer', 'task, input, end_hooks, among',
     named_as='ctx.run_database_step',
 )
 BODIES[(_CTX, 'start_step')] = '''\
 from horsies._context import Pending
 
-meta, values = self._eng.encode_start_step(task, input, deadline, priority, end_hooks)
+meta, values = self._eng.encode_start_step(task, input, deadline, priority, end_hooks, among)
 
 def decode(m: bytes, v: bytes) -> Pending[StepOutcome[In, T]]:
     ans = wc.decode_ctx_start_step_answer(m, v)
@@ -452,7 +452,7 @@ def decode(m: bytes, v: bytes) -> tuple[Pending[StepOutcome[T, E]], ...]:
     )
 
 pending: list[Pending[StepOutcome[T, E]]] = []
-for meta, values in self._eng.encode_start_steps(task, items):
+for meta, values in self._eng.encode_start_steps(task, items, among):
     pending.extend(await self._eng._call_async(meta, values, decode, call=CallName.SEND))
 return tuple(pending)
 '''
@@ -464,8 +464,9 @@ async def run_child(
     *,
     deadline: timedelta | None = None,
     end_hooks: Sequence[EndHook] = (),
+    among: Sequence[DurableFunction[Any, Any, Any] | Graph[Any, Any]] | None = None,
 ) -> Any:
-    meta, values = self._eng.encode_run_child(workflow, input, deadline, end_hooks)
+    meta, values = self._eng.encode_run_child(workflow, input, deadline, end_hooks, among)
     return await self._eng._call_async(
         meta,
         values,
@@ -485,10 +486,11 @@ async def start_child(
     when_parent_ends: ChildAtParentEnd,
     deadline: timedelta | None = None,
     end_hooks: Sequence[EndHook] = (),
+    among: Sequence[DurableFunction[Any, Any, Any] | Graph[Any, Any]] | None = None,
 ) -> Any:
     from horsies._context import ChildPending
 
-    meta, values = self._eng.encode_start_child(workflow, input, when_parent_ends, deadline, end_hooks)
+    meta, values = self._eng.encode_start_child(workflow, input, when_parent_ends, deadline, end_hooks, among)
 
     def decode(m: bytes, v: bytes) -> ChildPending[Any, Any]:
         ans = wc.decode_ctx_start_child_answer(m, v)

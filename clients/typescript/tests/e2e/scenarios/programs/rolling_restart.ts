@@ -144,7 +144,7 @@ export function program(mode: Mode): Program {
     const done: string[] = [];
 
     for (const key of STEP_ORDER) {
-      const outcome = await ctx.runStep(isHeldKey(key) ? held : quick, { batchId: value.batchId, key });
+      const outcome = await ctx.runStep(isHeldKey(key) ? held : quick, { batchId: value.batchId, key }, { among: [held, quick] });
 
       if (outcome.kind === "COMPLETED") {
         done.push(outcome.value.key);

@@ -48,6 +48,7 @@ fn task_body() -> Value {
         "run_limit_key_field": "tenant",
         "limit_key_json": "\"acme\"",
         "deadline": {"AFTER_DUE": {"micros": 12000000, "scope": "BEFORE_EVERY_ATTEMPT"}},
+        "among": ["fetch", "fetch_all"],
     }})
 }
 
@@ -67,6 +68,7 @@ fn child_body() -> Value {
         "run_limit_key_field": null,
         "limit_key_json": null,
         "deadline": {"AFTER_DUE": {"micros": 60000000}},
+        "among": null,
     }})
 }
 
