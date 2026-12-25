@@ -25,6 +25,7 @@ export async function oneArmForConflictAndFailure(order: Order): Promise<Reply> 
   const sent = await app.sendKeyed(reserveStock, order, { key });
   switch (sent.kind) {
     case "SENT":
+    case "ALREADY_SENT":
       return { status: 202, body: { run_id: sent.run.id.toText() } };
     case "KEY_CONFLICT":
     case "NOT_SENT":
@@ -48,7 +49,7 @@ export async function conflictAsReason(order: Order): Promise<Reply> {
 export async function conflictAsFailure(order: Order): Promise<Reply> {
   const key = Once(`reserve-${order.orderId}`, { keep: Duration.days(1) });
   const sent = await app.sendKeyed(reserveStock, order, { key });
-  if (sent.kind === "SENT") {
+  if (sent.kind === "SENT" || sent.kind === "ALREADY_SENT") {
     return { status: 202, body: { run_id: sent.run.id.toText() } };
   }
   return replyForFailure(sent); // expect: TS2379
