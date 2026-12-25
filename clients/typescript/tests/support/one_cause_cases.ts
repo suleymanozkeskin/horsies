@@ -14,6 +14,7 @@ import {
   Queue,
   Retention,
   Schedule,
+  ScheduleSet,
   SchedulePattern,
 } from "../../horsies/src/index.ts";
 import type { Cluster, ConfigProblem } from "../../horsies/src/index.ts";
@@ -22,8 +23,6 @@ import type { Cluster, ConfigProblem } from "../../horsies/src/index.ts";
 export interface OneCauseCase {
   readonly label: string;
   readonly definitions: ReturnType<typeof Definitions>;
-  /** The cluster settings of the worker of `create`: `check` and `TestRuntime.create` take none. */
-  readonly cluster?: Cluster | undefined;
   readonly code: ConfigProblem["code"];
   readonly subject: string;
 }
@@ -61,11 +60,13 @@ function program(
   tasks: readonly ReturnType<typeof defineTask>[],
   workflows: readonly ReturnType<typeof defineDurableFunction>[] = [],
   schedules: readonly ReturnType<typeof Schedule>[] = [],
+  cluster: Cluster = {},
 ): ReturnType<typeof Definitions> {
   return Definitions({
     tasks: tasks.map((def) => implement(def, async (_attempt, input) => ok(input))),
     workflows: workflows.map((def) => implement(def, async (_ctx, input) => ok(input))),
-    schedules,
+    schedules: ScheduleSet({ name: "test", schedules }),
+    cluster,
   });
 }
 
@@ -91,8 +92,7 @@ export function oneCauseCases(): readonly OneCauseCase[] {
     },
     {
       label: "a cluster window of 36 hours",
-      definitions: program([taskNamed("occ_live_window")]),
-      cluster: { workerSnapshots: Duration.hours(36) },
+      definitions: program([taskNamed("occ_live_window")], [], [], { workerSnapshots: Duration.hours(36) }),
       code: "DURATION_NOT_WHOLE_DAYS",
       subject: "cluster settings",
     },

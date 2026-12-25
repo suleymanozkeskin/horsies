@@ -134,7 +134,13 @@ def body_unreadable_problems(function: Callable[..., object], subject: HostSubje
 
 
 HOST_FINDING_CODES: Final[frozenset[str]] = frozenset(
-    {CheckProblemCode.BODY_SOURCE_NOT_AVAILABLE.value, CheckProblemCode.BODY_SCAN_BOUND_REACHED.value}
+    code.value
+    for code in (
+        CheckProblemCode.BODY_SOURCE_NOT_AVAILABLE,
+        CheckProblemCode.BODY_SCAN_BOUND_REACHED,
+        CheckProblemCode.WAIT_TARGET_NOT_NAMED,
+        CheckProblemCode.STOP_REQUEST_NOT_READ,
+    )
 )
 """The host codes that the core gives the severity `FINDING` (`ClientCheckCode::severity`). The core answer of a
 passed `check` does not list findings, so `check` picks them from the host problems by this set."""

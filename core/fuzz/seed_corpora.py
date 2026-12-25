@@ -342,7 +342,7 @@ def seed_value_codec() -> None:
 
 def seed_graph_blueprint() -> None:
     blueprint = {
-        "data_version": 4,
+        "data_version": 5,
         "nodes": [
             {
                 "step_seq": 1,
@@ -380,7 +380,7 @@ def seed_graph_blueprint() -> None:
                 "body": {
                     "SIGNAL_WAIT": {
                         "signal_name": "approved",
-                        "match_key": "order-7",
+                        "match_key": {"declared": "REQUIRED", "key": "order-7"},
                         "until": {"UNTIL": {"instant": "2030-01-02T03:04:05Z"}},
                         "publish_as": "approval",
                     }

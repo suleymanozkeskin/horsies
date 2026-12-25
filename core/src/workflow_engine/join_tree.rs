@@ -482,43 +482,75 @@ enum RequiredNodes {
     Nodes(NodeSet),
 }
 
-/// One visit of the walk over the `Join` nodes below a tree.
-enum JoinNodeVisit {
-    /// The first visit: the `Join` nodes below the node come first.
+/// One visit of the walk over the followed nodes below a tree.
+enum FollowedNodeVisit {
+    /// The first visit: the followed nodes below the node come first.
     Enter(i32),
-    /// The `Join` nodes below the node are settled: its facts are made.
+    /// The followed nodes below the node are settled: its facts are made.
     Settle(i32),
+}
+
+/// The nodes whose own join tree counts for a tree that names them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FollowedNodes {
+    /// No node: a tree says only what its own leaves say.
+    None,
+    /// A `Join` node: it holds nothing but its tree.
+    Joins,
+    /// Every node: a node that succeeded had a tree that held.
+    Every,
 }
 
 /// Answers, for the join trees of one acyclic graph, which steps have
 /// `Succeeded` whenever a tree holds, and which steps a tree reaches through
-/// `Join` nodes.
+/// the nodes that it follows ([`FollowedNodes`]; [`Self::new`] follows the
+/// `Join` nodes).
 ///
 /// The guarantee follows the pigeonhole rule: for `n` members of which
 /// `needed` must hold, a step is guaranteed iff at least `n - needed + 1`
 /// members require it (union for `AllOf`, intersection for `AnyOf`, exact
 /// threshold for `QuorumOf`). A leaf member requires its own step. A leaf
-/// member that names a `Join` node also requires what the tree of that node
+/// member that names a followed node also requires what the tree of that node
 /// guarantees.
 ///
 /// One walk of a tree gives the answer for every step ([`TreeFacts`]), and the
-/// facts of each `Join` node are made once. So a graph costs the number of its
-/// edges, with one operation on a [`NodeSet`] for each edge from a `Join` node.
-/// The walk over Join nodes keeps its own stack on the heap, so a chain of
-/// Join nodes as long as the graph needs no call depth. The only recursion
+/// facts of each followed node are made once. So a graph costs the number of
+/// its edges, with one operation on a [`NodeSet`] for each edge from a followed
+/// node. The walk over the followed nodes keeps its own stack on the heap, so a
+/// chain of nodes as long as the graph needs no call depth. The only recursion
 /// is inside one tree, and it stops at [`GRAPH_JOIN_TREE_MAX_DEPTH`].
 pub(crate) struct StepGuarantees<'a, 'node> {
     node_by_seq: &'a HashMap<i32, &'node GraphNodeSpec>,
     /// The place of each step in a [`NodeSet`] of the graph.
     place_of: HashMap<i32, usize>,
-    /// The facts of the tree of each `Join` node that an answer needed.
+    follows: FollowedNodes,
+    /// The facts of the tree of each followed node that an answer needed.
     joined: HashMap<i32, TreeFacts>,
 }
 
 impl<'a, 'node> StepGuarantees<'a, 'node> {
-    /// The answers for a graph whose nodes are `node_by_seq`. The graph must
-    /// have no cycle; the cycle check of the validation runs first. Pure.
+    /// The answers for a graph whose nodes are `node_by_seq`: a tree also says
+    /// what the trees of its `Join` nodes say. The graph must have no cycle; the
+    /// cycle check of the validation runs first. Pure.
     pub(crate) fn new(node_by_seq: &'a HashMap<i32, &'node GraphNodeSpec>) -> Self {
+        Self::following(node_by_seq, FollowedNodes::Joins)
+    }
+
+    /// As [`Self::new`], and a tree also says what the tree of every node says
+    /// that it needs to succeed: `b` after `a` needs `a`. Pure.
+    pub(crate) fn through_every_node(node_by_seq: &'a HashMap<i32, &'node GraphNodeSpec>) -> Self {
+        Self::following(node_by_seq, FollowedNodes::Every)
+    }
+
+    /// As [`Self::new`], and a tree says only what its own leaves say. Pure.
+    pub(crate) fn of_leaves(node_by_seq: &'a HashMap<i32, &'node GraphNodeSpec>) -> Self {
+        Self::following(node_by_seq, FollowedNodes::None)
+    }
+
+    fn following(
+        node_by_seq: &'a HashMap<i32, &'node GraphNodeSpec>,
+        follows: FollowedNodes,
+    ) -> Self {
         let place_of = node_by_seq
             .keys()
             .enumerate()
@@ -527,13 +559,14 @@ impl<'a, 'node> StepGuarantees<'a, 'node> {
         Self {
             node_by_seq,
             place_of,
+            follows,
             joined: HashMap::new(),
         }
     }
 
     /// The facts of `tree`, a join tree of the graph. Pure.
     pub(crate) fn facts_of(&mut self, tree: &GraphJoinTree) -> TreeFacts {
-        self.settle_join_nodes_below(tree);
+        self.settle_followed_nodes_below(tree);
         self.facts_of_settled(tree)
     }
 
@@ -562,24 +595,24 @@ impl<'a, 'node> StepGuarantees<'a, 'node> {
         }
     }
 
-    /// Makes the facts of every `Join` node that `tree` reaches, the deepest
+    /// Makes the facts of every followed node that `tree` reaches, the deepest
     /// first. Each node is entered once, so the loop ends within twice the
-    /// number of `Join` nodes and the edges between them.
-    fn settle_join_nodes_below(&mut self, tree: &GraphJoinTree) {
+    /// number of followed nodes and the edges between them.
+    fn settle_followed_nodes_below(&mut self, tree: &GraphJoinTree) {
         let mut entered: HashSet<i32> = HashSet::new();
-        let mut visits = self.visits_of_join_nodes(tree, &entered);
+        let mut visits = self.visits_of_followed_nodes(tree, &entered);
         while let Some(visit) = visits.pop() {
             match visit {
-                JoinNodeVisit::Enter(node) => {
+                FollowedNodeVisit::Enter(node) => {
                     if !entered.insert(node) {
                         continue;
                     }
-                    visits.push(JoinNodeVisit::Settle(node));
+                    visits.push(FollowedNodeVisit::Settle(node));
                     if let Some(below) = self.tree_of(node) {
-                        visits.extend(self.visits_of_join_nodes(below, &entered));
+                        visits.extend(self.visits_of_followed_nodes(below, &entered));
                     }
                 }
-                JoinNodeVisit::Settle(node) => {
+                FollowedNodeVisit::Settle(node) => {
                     let facts = match self.tree_of(node) {
                         Some(below) => self.facts_of_settled(below),
                         None => TreeFacts {
@@ -593,28 +626,37 @@ impl<'a, 'node> StepGuarantees<'a, 'node> {
         }
     }
 
-    /// A first visit for each `Join` node that a leaf of `tree` names and that
+    /// A first visit for each followed node that a leaf of `tree` names and that
     /// is not settled and not in `entered`. Pure.
-    fn visits_of_join_nodes(
+    fn visits_of_followed_nodes(
         &self,
         tree: &GraphJoinTree,
         entered: &HashSet<i32>,
-    ) -> Vec<JoinNodeVisit> {
+    ) -> Vec<FollowedNodeVisit> {
         tree.leaf_edges()
             .into_iter()
             .map(|edge| edge.from_step_seq)
             .filter(|step_seq| {
                 self.node_by_seq
                     .get(step_seq)
-                    .is_some_and(|node| matches!(node.kind, GraphNodeKind::Join))
+                    .is_some_and(|node| self.follows_node(node))
             })
             .filter(|step_seq| !entered.contains(step_seq) && !self.joined.contains_key(step_seq))
-            .map(JoinNodeVisit::Enter)
+            .map(FollowedNodeVisit::Enter)
             .collect()
     }
 
-    /// The facts of `tree` from the facts of the `Join` nodes that it names. A
-    /// `Join` node with no facts yet (a cycle, which the validation reports on
+    /// Whether the tree of `node` counts for a tree that names it. Pure.
+    fn follows_node(&self, node: &GraphNodeSpec) -> bool {
+        match self.follows {
+            FollowedNodes::None => false,
+            FollowedNodes::Joins => matches!(node.kind, GraphNodeKind::Join),
+            FollowedNodes::Every => true,
+        }
+    }
+
+    /// The facts of `tree` from the facts of the followed nodes that it names. A
+    /// followed node with no facts yet (a cycle, which the validation reports on
     /// its own) counts for itself alone. Pure.
     fn facts_of_settled(&self, tree: &GraphJoinTree) -> TreeFacts {
         let mut reached = self.no_nodes();

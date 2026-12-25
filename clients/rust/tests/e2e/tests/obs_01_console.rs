@@ -169,11 +169,12 @@ async fn signal_order(app: &Client, run: &FulfilOrderRef, order_id: &str) {
     let outcome = app
         .signal(
             run,
-            fulfilment::APPROVED
-                .with(Approved {
+            fulfilment::APPROVED.with_match_key(
+                Approved {
                     approver: "ops:approver".to_owned(),
-                })
-                .match_key(order_id),
+                },
+                order_id,
+            ),
         )
         .await;
     match outcome {
@@ -1268,6 +1269,7 @@ async fn obs_01_a_reader_never_skips_an_event_that_commits_after_a_later_one() {
     // The first send writes its feed row in this transaction, which stays open.
     let first = app
         .transaction(&mut pg_tx)
+        .now()
         .send(pack("f1", "a"))
         .await
         .expect("the send in the open transaction");
@@ -1438,11 +1440,12 @@ async fn obs_01_the_feed_holds_a_refused_version_move() {
     match app
         .signal(
             &run,
-            MOVE_GO
-                .with(MoveGo {
+            MOVE_GO.with_match_key(
+                MoveGo {
                     label: "m1".to_owned(),
-                })
-                .match_key("m1"),
+                },
+                "m1",
+            ),
         )
         .await
     {

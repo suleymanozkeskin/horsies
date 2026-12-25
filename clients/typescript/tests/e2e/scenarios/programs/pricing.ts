@@ -43,12 +43,14 @@ export const Go = defineSignal({
   name: "ver03_go",
   payload: h.object({ by: h.string() }),
   bufferLimit: 2,
+  matchKey: "REQUIRED",
 });
 
 export const Begin = defineSignal({
   name: "ver03_begin",
   payload: h.object({ by: h.string() }),
   bufferLimit: 2,
+  matchKey: "REQUIRED",
 });
 
 export interface Label {

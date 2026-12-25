@@ -24,6 +24,7 @@ use horsies_e2e::harness::{live_worker_id, producer, when_range_open};
 use horsies_e2e::programs::command_line::{
     self, IsolatedPing, Ping, REPEATED_TASK_NAME, SHARED_AND_ISOLATED, WorkerChoice,
 };
+use horsies_e2e::programs::schedule_sets::SetBuild;
 use horsies_program_test_support::database::ScratchDatabase;
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_e2e-cli");
@@ -141,6 +142,24 @@ fn check_of_a_client_with_no_worker_prints_no_line_of_a_worker() {
     let ran = run("check-none", UNREACHABLE_URL, "none", &["check"]);
     assert_eq!(ran.status, 0, "{}", ran.stderr);
     assert!(!ran.stdout.contains("[WORKER]"), "{}", ran.stdout);
+}
+
+/// The command creates the client first, so a check that comes to its end proves that `create` took the config.
+#[test]
+fn check_names_a_worker_that_lists_schedules_and_has_no_scheduler_and_exits_7() {
+    let without = SetBuild::BillingNoScheduler.program_name();
+    let ran = run("check-no-scheduler", UNREACHABLE_URL, without, &["check"]);
+    assert_eq!(ran.status, 7, "{}", ran.stderr);
+    let lines: Vec<&str> = ran.stderr.lines().collect();
+    assert_eq!(lines.len(), 3, "{}", ran.stderr);
+    assert_eq!(
+        lines[0],
+        "[FINDING] WORKER_HAS_NO_SCHEDULER (worker profile sch03-worker): the schedule set billing lists 1 \
+         schedule(s), and the app has no scheduler: they do not fire on this worker"
+    );
+    let with = SetBuild::Billing.program_name();
+    let ran = run("check-scheduler", UNREACHABLE_URL, with, &["check"]);
+    assert_eq!((ran.status, ran.stderr.as_str()), (0, ""));
 }
 
 #[test]

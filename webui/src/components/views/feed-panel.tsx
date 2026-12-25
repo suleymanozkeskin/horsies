@@ -28,6 +28,7 @@ const KIND_WORDS: Record<FeedEventKind, string> = {
   WORKFLOW_RUN_EVENT: 'workflow changed',
   CHILD_PROCESS_INCIDENT: 'child process died',
   SCHEDULE_FIRE_REFUSED: 'fire refused',
+  HELD_CALL_REFUSED: 'held call refused',
 };
 
 const COLUMNS = 'grid grid-cols-[9rem_minmax(0,1fr)_4rem] items-end gap-x-4';

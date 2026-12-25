@@ -343,8 +343,8 @@ CREATE TABLE horsies_workflow_versions (
 -- registration that finds a live value other than its seed reports the finding
 -- RUN_LIMIT_LIVE_MAX_OPEN_DIFFERS_FROM_SEED (a worker notice and a check_live finding) and refuses nothing. An
 -- arrival takes a place only when its key's wait line is empty, so no value of max_open lets an arrival pass a
--- waiter. place_reuse_after stays part of the limit's definition: a registration that finds the limit with another
--- value is refused (RUN_LIMIT_DEFINITION_CONFLICT); a change is a new limit name. when_full is the declared choice of
+-- waiter. place_reuse_after and place_reuse_from stay part of the limit's definition: a registration that finds the
+-- limit with another value is refused (RUN_LIMIT_DEFINITION_CONFLICT); a change is a new limit name. when_full is the declared choice of
 -- the limit at a full key: 1 WAIT (the run waits in arrival order, as ), 2 REFUSE (the path that would make the run
 -- refuses it with RUN_LIMIT_FULL and writes nothing for it: a send, a start, a rerun, a held call at its apply, a
 -- fire (refused-fire cause 2), a step or a child start (a recorded refusal on the step), a recorded send or start; a
@@ -357,9 +357,10 @@ CREATE TABLE horsies_workflow_versions (
 CREATE TABLE horsies_run_limits (
     run_limit_id integer NOT NULL,
     max_open integer NOT NULL,            -- the most limited runs of one key that hold a place at once
-    place_reuse_after interval NULL,      -- NULL: a place is free again at its holder's end; else at the later of its
-                                          -- holder's end and its take plus this length (a rate); a holder that ends
-                                          -- before it may use its place leaves the place free from that same time
+    place_reuse_after interval NULL,      -- NULL: a place is free again at its holder's end; else this length after
+                                          -- the point that place_reuse_from names, and not before its holder's end; a
+                                          -- holder that ends before it may use its place leaves the place free from
+                                          -- that same time
     when_full smallint NOT NULL,          -- 1 WAIT, 2 REFUSE
     name text NOT NULL,
     key_field text NULL,                  -- the top-level input field that keys the limit (a binding of scope 2 reads its
@@ -376,6 +377,9 @@ CREATE TABLE horsies_run_limits (
                                           -- the limit. Written once and never changed (set_max_open changes max_open
                                           -- only), so every reader of the limit sees the one seed. It has no default:
                                           -- every writer of a row names the seed
+    place_reuse_from smallint NULL,       -- the point from which place_reuse_after counts: 1 the take of the place (a
+                                          -- rate), 2 the end of its holder (a gap); NULL exactly when
+                                          -- place_reuse_after is
     CONSTRAINT horsies_run_limits_pkey PRIMARY KEY (run_limit_id),
     -- the target of the composite keys of the bindings: a binding stores a copy of its limit's scope, and the key
     -- makes a copy that differs from the limit's scope unrepresentable
@@ -389,6 +393,10 @@ CREATE TABLE horsies_run_limits (
     CONSTRAINT horsies_run_limits_initial_max_open_range CHECK (initial_max_open BETWEEN 1 AND 10000),
     CONSTRAINT horsies_run_limits_reuse_range CHECK (
         place_reuse_after IS NULL OR place_reuse_after > interval '0'
+    ),
+    CONSTRAINT horsies_run_limits_reuse_from_matches_reuse CHECK (
+        (place_reuse_after IS NULL) = (place_reuse_from IS NULL)
+        AND (place_reuse_from IS NULL OR place_reuse_from IN (1, 2))
     )
 );
 
@@ -592,7 +600,9 @@ CREATE TABLE horsies_schedule_names (
 CREATE UNIQUE INDEX horsies_schedule_names_name ON horsies_schedule_names (name);
 
 -- one stored schedule definition, with one owner: the code or data (owner 2: create writes it; only change and remove
--- change it; a registration that lists a name that data holds is refused, SCHEDULE_NAME_OWNED_BY_DATA). One scheduler
+-- change it; a registration that lists a name that data holds is refused, SCHEDULE_NAME_OWNED_BY_DATA). A row of the
+-- code belongs to one named schedule set: a registration deletes only rows of its own set, and a registration that lists
+-- a name of another set is refused, SCHEDULE_NAME_OWNED_BY_OTHER_SET. One scheduler
 -- fires every row and runs no user code: the target's input is stored, encoded at the registration or at the create.
 -- Every create, change and remove takes the schedule's state row first, as a fire does. A remove deletes the row; the
 -- schedule name row, the runs and the refused-fire events stay. The fire options are the options of a send: a task
@@ -617,10 +627,13 @@ CREATE TABLE horsies_schedule_definitions (
     input bytea NOT NULL,                 -- the encoded input of the target (the constant input)
     pattern text NOT NULL,                -- the pattern, canonical JSON text; each cron expression of 255 bytes fits
     time_zone text NOT NULL,              -- an IANA zone name
+    schedule_set text NULL,               -- owner 1: the name of the schedule set that owns the row
     CONSTRAINT horsies_schedule_definitions_pkey PRIMARY KEY (schedule_name_id),
     CONSTRAINT horsies_schedule_definitions_shape CHECK (
         owner IN (1, 2) AND target_kind IN (1, 2)
         AND (owner = 2) = (command_id IS NOT NULL)
+        AND (owner = 1) = (schedule_set IS NOT NULL)
+        AND (schedule_set IS NULL OR octet_length(schedule_set) BETWEEN 1 AND 255)
         AND (target_kind = 1) = (task_name_id IS NOT NULL) AND (target_kind = 2) = (workflow_id IS NOT NULL)
         AND (target_kind = 2) = (workflow_version IS NOT NULL) AND (workflow_version IS NULL OR workflow_version >= 1)
         AND (priority IS NULL OR (target_kind = 1 AND priority BETWEEN 1 AND 100))
@@ -2644,7 +2657,10 @@ CREATE FUNCTION horsies_feed_workflow_event_data(p_data bytea, p_step_seq intege
 --     number the event seq; data the event data; reason the operator reason of a command event);
 --     9 child process incident (no subject; code the execution mode; detail exit_kind; number the
 --     incident id); 10 schedule fire refused (no subject; code the refusal cause; number the schedule name id; at the
---     fire time).
+--     fire time); 11 held call refused (subject the call, the command_id; other the run that the call would have made or
+--     the receiving run of a signal, none for a batch; code the kind of the caller command; detail the refusal tag of its
+--     answer; number the refused item of a batch, -1 for the whole call; data the definition of the call, then the text
+--     of its code; at applied_at).
 CREATE TABLE horsies_feed_pending (
     xact_id bigint NOT NULL,              -- pg_current_xact_id of the writing transaction
     seq bigint NOT NULL,                  -- from horsies_feed_pending_seq: the place of the row in its transaction

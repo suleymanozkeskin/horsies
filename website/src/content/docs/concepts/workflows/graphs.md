@@ -152,7 +152,7 @@ class CheckFailed(horsies.Error, code="CHECK_FAILED"):
     name: str
 
 
-@horsies.signal("go", buffer_limit=2)
+@horsies.signal("go", buffer_limit=2, match_key=horsies.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class Go(Signal):
     by: str
@@ -395,9 +395,21 @@ failing ('unit', 'lint'): END_JOIN_NOT_MET
 | `deadline` | A `timedelta`, or `None` as a written choice for no deadline. A run that is open at its deadline ends `DeadlinePassed`. |
 | `check_inputs` | 1 to 100 example inputs. `horsies check` runs the builder on each one and validates the graph that it makes. Include the edge cases: an empty list, one item, the failing item. |
 | `signals` | The signals that the graph receives. A graph takes only signals with no reply. |
-| `queue`, `retention`, `published`, `end_hooks`, `run_limit`, `waits_on` | As for a durable function. For a graph, list in `waits_on` each task or workflow that a node can run for an input that no check input builds. A run whose builder makes a node outside the check-input targets and `waits_on` is quarantined (`GRAPH_BUILD_REFUSED`). `horsies check` cannot see it. |
+| `queue`, `retention`, `published`, `end_hooks`, `run_limit`, `waits_on` | As for a durable function. For a graph, list in `waits_on` each task or workflow that `horsies check` cannot name at a `g.task` or `g.child` call: see [Node Targets](#node-targets). |
 
-The builder takes a `GraphBuilder` and the input and returns `GraphEnd[T]`: `T` is the output type of the run. A durable function whose scan cannot name a step or child target must declare its possible targets in `waits_on`, or `check` refuses it with `WAIT_TARGETS_NOT_DECLARED`; see [Durable Functions](/horsies/concepts/workflows/durable-functions/#declare-wait-targets).
+The builder takes a `GraphBuilder` and the input and returns `GraphEnd[T]`: `T` is the output type of the run.
+
+### Node Targets
+
+A run of a graph starts only the tasks and workflows that its version lists. The list holds:
+
+- the target of each `g.task` and `g.child` call of the builder, on each branch, and in each plain function that gets the builder object;
+- the targets of the nodes that the check inputs build;
+- the definitions in `waits_on`.
+
+`horsies check` reads the source of the builder for this list. It cannot name a target that a variable, an expression or another function gives, for example `g.task("work", TASKS[kind], input)`. A builder with such a call and no `waits_on` is refused with `WAIT_TARGETS_NOT_DECLARED`. Name the target at the call, or list every possible target in `waits_on`. With a `waits_on`, `horsies check` lists each such call with the finding `WAIT_TARGET_NOT_NAMED`.
+
+A run whose builder makes a node outside the list is quarantined with `GRAPH_BUILD_REFUSED`. The rule is the rule of a durable function: see [Durable Functions](/horsies/concepts/workflows/durable-functions/#declare-wait-targets).
 
 ## Nodes
 
@@ -451,7 +463,24 @@ A graph has no declared errors: its wait outcome is `Completed(value)`, or a `No
 
 ## What a Failing Node Does
 
-A node that ends with a declared error, a failure, a cancel or a deadline does not end the run by itself. It ends. The nodes that wait for it through a join that needs it to complete are skipped. A node that waits for `node.ended()` runs only while `completes_when` can still hold. The end rule decides the result of the run.
+A node that ends with a declared error, a failure, a cancel or a deadline does not end the run by itself. It ends. The nodes that wait for it through a join that needs it to complete are skipped. A node that waits for `node.ended()` runs only while `completes_when` can still hold.
+
+So a node that must run after a failure of `x` needs a `completes_when` that holds without `x`. `horsies check` refuses a node that waits for `x.ended()` when `completes_when` needs `x` to complete, directly or through the nodes after `x`: `ENDED_NODE_REQUIRED_BY_END_JOIN`. After a failure of `x` that node never runs. Wait for `x` itself, or use an output and a `completes_when` that do not need `x`:
+
+<!-- check: skip elided -- two ends of one graph -->
+```python
+work = g.task("work", do_work, input)
+report = g.task("report", write_report, input, waits_for=AllOf(work))
+cleanup = g.task("cleanup", clean_up, input, waits_for=AllOf(work.ended()))
+
+# Refused: `report` needs `work`, so a failure of `work` ends the run before `cleanup`.
+return g.end(output=report, completes_when=AllOf(report, cleanup))
+
+# `cleanup` runs after each end of `work`.
+return g.end(output=cleanup, completes_when=AllOf(cleanup, report.ended()))
+```
+
+The end rule decides the result of the run.
 
 ## Reading a Run
 

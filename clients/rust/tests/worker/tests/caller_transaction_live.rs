@@ -43,6 +43,7 @@ async fn a_held_signal_or_start_is_applied_at_the_relay_notice_that_its_commit_s
         let held = suite
             .app
             .transaction(&mut transaction)
+            .after_commit()
             .signal_or_start(
                 DurableApprovalWf::call(DurableApprovalInput {
                     token: token.clone(),

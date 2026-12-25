@@ -114,6 +114,7 @@ type TextKind = Literal[
     'key field',
     'wait target name',
     'end hook target name',
+    'schedule set name',
     'schedule name',
     'schedule target name',
     'pattern text',
@@ -190,13 +191,13 @@ def _task_texts(task: Task[object, object, object] | DatabaseStepTask[object, ob
 
 
 def _workflow_texts(workflow: WorkflowDefinition) -> list[HandedText]:
-    from horsies.core.durable import _declared_signal_name
+    from horsies.core.durable import _declared_signal
 
     owner = f'workflow {workflow.name}'
     version = f'{owner} version {workflow.version}'
     texts = [_name(workflow.name, owner, 'workflow name')]
     texts.extend(_code_text(owner, code) for code in workflow._error_map)
-    texts.extend(_name(_declared_signal_name(s, 'check.signal'), owner, 'signal name') for s in workflow._signals)
+    texts.extend(_name(_declared_signal(s, 'check.signal').name, owner, 'signal name') for s in workflow._signals)
     texts.extend(_name(value.name, owner, 'published value name') for value in workflow._published)
     texts.extend(_run_limit_texts(workflow._run_limit))
     texts.extend(_name(target.name, version, 'wait target name') for target in workflow._waits_on)
@@ -209,7 +210,7 @@ def definition_texts(definitions: Definitions) -> list[HandedText]:
     codes, retry codes, published value names, run limit), the workflows (name, error codes, signal names, published
     value names, run limit, wait and end hook targets), the schedules (name and target name), then each distinct queue
     name. Pure."""
-    from horsies._definitions import DatabaseStepTask, DurableFunction, Graph, Task
+    from horsies._definitions import DatabaseStepTask, DurableFunction, Graph, Task, code_schedules_of
 
     texts: list[HandedText] = []
     queue_names: list[str] = []
@@ -228,7 +229,10 @@ def definition_texts(definitions: Definitions) -> list[HandedText]:
             typed_workflow = cast('WorkflowDefinition', workflow)
             texts.extend(_workflow_texts(typed_workflow))
             queue_names.append(typed_workflow._execution._queue._name)
-    for schedule in definitions._schedules:
+    if definitions._schedules is not None:
+        set_name = definitions._schedules._name
+        texts.append(_name(set_name, f'schedule set {set_name}', 'schedule set name'))
+    for schedule in code_schedules_of(definitions):
         owner = f'schedule {schedule._name}'
         texts.append(_name(schedule._name, owner, 'schedule name'))
         texts.append(_name(schedule._target.name, owner, 'schedule target name'))

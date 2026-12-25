@@ -65,6 +65,7 @@ use tokio_postgres::Row;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use super::refused_call::{refused_call_event, REFUSE_CALLER_COMMAND};
 use super::run_ranges::{apply_in_open_ranges, CommandToApply, RunsWithoutRange};
 use super::start_of_run::StartQueues;
 use super::walk::{PassCursor, PassPosition, QueueKey, RelayWalk, TriedCommand, WalkPassEnd};
@@ -80,8 +81,8 @@ use crate::broker::core_rows::{
 use crate::broker::error::BrokerError;
 use crate::broker::installation::InstallationId;
 use crate::broker::outbox::{
-    encode_refused_answer, take_outbox, AppOutbox, CallerCommandAnswerCode, OutboxError,
-    OutboxOwner,
+    encode_refused_answer, take_outbox, AppOutbox, CallRefusedAtApply, CallerCommandAnswerCode,
+    CallerCommandKind, OutboxError, OutboxOwner,
 };
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
@@ -542,7 +543,7 @@ async fn relay_next_held_command(
         deadline,
     };
     let applied = Box::pin(apply_in_open_ranges(&mut tx, &to_apply)).await;
-    let finished = finish_command(tx, inputs, command_id, applied, deadline).await;
+    let finished = finish_command(tx, inputs, &to_apply, applied).await;
     Ok(Some(HeldCommandRead {
         cursor: command.cursor,
         end: held_command_end(command_id, finished),
@@ -639,7 +640,8 @@ enum Finish {
 }
 
 /// Commits the answer of the apply with the command row in state 2, or ends
-/// the transaction without a commit. Pokes the notice pump after a commit
+/// the transaction without a commit. A refusal commits with its feed event.
+/// Pokes the notice pump after a commit
 /// that owes route notices.
 ///
 /// Errors: the apply's failure, or a failure of the row update or the
@@ -648,15 +650,14 @@ enum Finish {
 async fn finish_command(
     tx: Transaction<'_>,
     inputs: RelayInputs<'_>,
-    command_id: Uuid,
+    command: &CommandToApply<'_>,
     applied: Result<InnerTxApplyResult, RelayError>,
-    deadline: WorkDeadline,
 ) -> Result<Finish, RelayError> {
     let answer = AnsweredCommand {
-        command_id,
+        command,
         log: inputs.log,
-        deadline,
     };
+    let deadline = command.deadline;
     match applied {
         Ok(InnerTxApplyResult::Applied {
             answer_code,
@@ -670,25 +671,14 @@ async fn finish_command(
             }
             Ok(Finish::Answered(answer_code))
         }
-        Ok(InnerTxApplyResult::Refused {
-            answer_code,
-            answer_detail,
-        }) => {
-            answer.commit(tx, answer_code, &answer_detail).await?;
-            Ok(Finish::Answered(answer_code))
-        }
-        // The range did not open again: its refusal is the answer.
-        Ok(InnerTxApplyResult::RangeClosed { runs: _, refusal }) => {
-            let (answer_code, answer_detail) = match encode_refused_answer(&refusal) {
-                Ok(encoded) => encoded,
-                Err(error) => {
-                    end_without_commit(tx, deadline).await;
-                    return Err(error.into());
-                }
-            };
-            answer.commit(tx, answer_code, &answer_detail).await?;
-            Ok(Finish::Answered(answer_code))
-        }
+        // A range that did not open again: its refusal is the answer.
+        Ok(
+            InnerTxApplyResult::Refused(refusal)
+            | InnerTxApplyResult::RangeClosed { runs: _, refusal },
+        ) => answer
+            .commit_refused(tx, &refusal)
+            .await
+            .map(Finish::Answered),
         Ok(InnerTxApplyResult::NoRange(missing)) => {
             end_without_commit(tx, deadline).await;
             Ok(Finish::NoRange(missing))
@@ -713,13 +703,12 @@ async fn finish_command(
 }
 
 /// The command row of an answered command and the unit it commits in.
-struct AnsweredCommand {
-    command_id: Uuid,
+struct AnsweredCommand<'a> {
+    command: &'a CommandToApply<'a>,
     log: StatementLog,
-    deadline: WorkDeadline,
 }
 
-impl AnsweredCommand {
+impl AnsweredCommand<'_> {
     /// Moves the command row to state 2 with its answer and commits.
     ///
     /// Errors: the update or the commit failed; see [`finish_command`].
@@ -735,18 +724,80 @@ impl AnsweredCommand {
             self.log,
             &COMPLETE_CALLER_COMMAND
                 .bind()
-                .value(&self.command_id)
+                .value(&self.command.command_id)
                 .value(&code)
                 .value(&answer_detail)
                 .finish(),
-            self.deadline,
+            self.command.deadline,
         )
         .await;
-        if let Err(failure) = completed {
-            end_without_commit(tx, self.deadline).await;
+        self.commit_after(tx, completed).await
+    }
+
+    /// Moves the command row to state 2 with `refusal`, writes the feed event of
+    /// the refused call in the same statement, and commits.
+    ///
+    /// Errors: as [`AnsweredCommand::commit`], or a refusal or a command kind
+    /// that has no stored form. Nothing committed then.
+    async fn commit_refused(
+        &self,
+        mut tx: Transaction<'_>,
+        refusal: &CallRefusedAtApply,
+    ) -> Result<CallerCommandAnswerCode, RelayError> {
+        let encoded = encode_refused_answer(refusal).and_then(|encoded| {
+            CallerCommandKind::from_db_code(self.command.kind)
+                .map(|kind| (kind, encoded))
+                .ok_or_else(|| OutboxError::CorruptCommandRecord {
+                    reason: format!("unknown caller command kind {}", self.command.kind),
+                })
+        });
+        let (kind, (answer_code, answer_detail)) = match encoded {
+            Ok(encoded) => encoded,
+            Err(error) => {
+                end_without_commit(tx, self.command.deadline).await;
+                return Err(error.into());
+            }
+        };
+        let command_id = self.command.command_id;
+        let event = refused_call_event(command_id, kind, self.command.payload, refusal);
+        let code = answer_code.to_db_code();
+        let refused = execute_in(
+            &mut tx,
+            self.log,
+            &REFUSE_CALLER_COMMAND
+                .bind()
+                .value(&command_id)
+                .value(&code)
+                .value(&answer_detail)
+                .value(&event.run)
+                .value(&event.refusal_tag)
+                .value(&event.item)
+                .value(&event.task_name)
+                .value(&event.workflow_name)
+                .value(&event.workflow_version)
+                .value(&event.definition_without_row)
+                .value(&event.code_text)
+                .finish(),
+            self.command.deadline,
+        )
+        .await;
+        self.commit_after(tx, refused).await?;
+        Ok(answer_code)
+    }
+
+    /// Commits `tx` after its last statement, whose end is `written`.
+    async fn commit_after(
+        &self,
+        tx: Transaction<'_>,
+        written: Result<u64, StatementFailure>,
+    ) -> Result<(), RelayError> {
+        if let Err(failure) = written {
+            end_without_commit(tx, self.command.deadline).await;
             return Err(BrokerError::from(failure).into());
         }
-        tx.commit(self.deadline).await.map_err(BrokerError::from)?;
+        tx.commit(self.command.deadline)
+            .await
+            .map_err(BrokerError::from)?;
         Ok(())
     }
 }
@@ -1279,7 +1330,7 @@ async fn try_outbox_row(
         deadline,
     };
     let applied = Box::pin(apply_in_open_ranges(&mut tx, &to_apply)).await;
-    let finished = finish_command(tx, inputs, row.command_id, applied, deadline).await?;
+    let finished = finish_command(tx, inputs, &to_apply, applied).await?;
     Ok(outbox_row_try(finished))
 }
 

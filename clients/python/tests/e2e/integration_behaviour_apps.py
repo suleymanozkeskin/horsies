@@ -294,9 +294,10 @@ def _build(
         else None,
         isolated=horsies.IsolatedProcesses(count=isolated) if isolated else None,
         shutdown_wait_limit=timedelta(seconds=10),
-        **({'cluster': cluster} if cluster is not None else {}),
         **worker_kwargs,
     )
+    if cluster is not None:
+        definitions = horsies.Definitions(tasks=definitions._tasks, workflows=definitions._workflows, cluster=cluster)
     created = horsies.AsyncHorsies.create(
         definitions,
         database=horsies.Database(url=environment.required_variable('DATABASE_URL')),

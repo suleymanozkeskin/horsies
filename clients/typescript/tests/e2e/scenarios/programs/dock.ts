@@ -13,6 +13,7 @@
 import {
   AllOf,
   Duration,
+  PlaceReuseDelay,
   RunLimit,
   defineDurableFunction,
   defineGraph,
@@ -62,7 +63,7 @@ export const DOOR = RunLimit(DOOR_NAME, { initialMaxOpen: 1, whenFull: "WAIT" })
 export const COOL = RunLimit(COOL_NAME, {
   initialMaxOpen: 1,
   whenFull: "WAIT",
-  placeReuseDelay: COOL_REUSE_DELAY,
+  placeReuseDelay: PlaceReuseDelay.fromTake(COOL_REUSE_DELAY),
 });
 
 /** The gate that the unload `ref` waits at: one gate per unload, so the harness frees one place at a time. */

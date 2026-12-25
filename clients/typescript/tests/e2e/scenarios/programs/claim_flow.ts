@@ -73,6 +73,7 @@ export const Decision = defineSignal({
   name: "ver02_decision",
   payload: h.object({ adjuster: h.string() }),
   bufferLimit: 2,
+  matchKey: "REQUIRED",
 });
 
 export interface Claim {

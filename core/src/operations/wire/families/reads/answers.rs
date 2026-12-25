@@ -119,6 +119,9 @@ wire_union_rw!(TaskPublishedWaitAnswer, "kind", {
         token: ChangeTokenWire = ChangeTokenWire(seen.token),
         skipped: UnsignedCount = unsigned(seen.skipped),
     } => TaskPublishedWaitAnswer::Published(Seen { value, token: token.0, skipped: count_of(skipped) }),
+    TaskPublishedWaitAnswer::NoMoreValues { end } => "no_more_values" {
+        end: Code<RunEndKind> = Code(*end),
+    } => TaskPublishedWaitAnswer::NoMoreValues { end: end.0 },
     TaskPublishedWaitAnswer::TimedOut { last_state } => "timed_out" {
         last_state: Code<TaskRunStateCode> = Code(*last_state),
     } => TaskPublishedWaitAnswer::TimedOut { last_state: last_state.0 },
@@ -130,6 +133,9 @@ wire_union_rw!(WorkflowPublishedWaitAnswer, "kind", {
         token: ChangeTokenWire = ChangeTokenWire(seen.token),
         skipped: UnsignedCount = unsigned(seen.skipped),
     } => WorkflowPublishedWaitAnswer::Published(Seen { value, token: token.0, skipped: count_of(skipped) }),
+    WorkflowPublishedWaitAnswer::NoMoreValues { end } => "no_more_values" {
+        end: Code<RunEndKind> = Code(*end),
+    } => WorkflowPublishedWaitAnswer::NoMoreValues { end: end.0 },
     WorkflowPublishedWaitAnswer::TimedOut { state } => "timed_out" {
         state: Code<WorkflowRunStateCode> = Code(*state),
     } => WorkflowPublishedWaitAnswer::TimedOut { state: state.0 },

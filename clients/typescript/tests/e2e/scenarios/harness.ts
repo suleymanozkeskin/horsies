@@ -86,7 +86,8 @@ export const LOG_TAIL_BYTES = 16_384;
 const PS_OUTPUT_BYTES = 64 * 1024 * 1024;
 /** The most output of `ps` with the environment of every process. A larger output fails the read. */
 
-const SERVE_ENTRY = path.resolve(import.meta.dirname, "serve_entry.ts");
+/** The module of the scenario apps: the locator of `HORSIES_SCENARIO_APP` names the app. */
+export const SERVE_ENTRY = path.resolve(import.meta.dirname, "serve_entry.ts");
 const SCENARIO_SERVE = path.resolve(import.meta.dirname, "scenario_serve.ts");
 
 /** How a worker starts (catalog dimension `entry`). The TypeScript client is async-only: it has the command entry and

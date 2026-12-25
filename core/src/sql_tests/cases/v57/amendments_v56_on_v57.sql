@@ -310,9 +310,9 @@ SELECT y56_check('a deadline with no scope is refused by the CHECK deadline_scop
 \echo '== S: a registration removes the code schedules that it does not list'
 INSERT INTO horsies_schedule_names (schedule_name_id, name) VALUES (8, 'code-a'), (9, 'code-b');
 INSERT INTO horsies_schedule_definitions (schedule_name_id, command_id, request_digest, created_at, deadline_after,
-    task_name_id, workflow_id, catch_up, priority, retention_class_id, owner, target_kind, input, pattern, time_zone)
-VALUES (8, NULL, md5('a')::uuid, horsies_now(), NULL, 1, NULL, 1, NULL, 1, 1, 1, '\x00', '* * * * *', 'UTC'),
-       (9, NULL, md5('b')::uuid, horsies_now(), NULL, 1, NULL, 1, NULL, 1, 1, 1, '\x00', '* * * * *', 'UTC');
+    task_name_id, workflow_id, catch_up, priority, retention_class_id, owner, target_kind, input, pattern, time_zone, schedule_set)
+VALUES (8, NULL, md5('a')::uuid, horsies_now(), NULL, 1, NULL, 1, NULL, 1, 1, 1, '\x00', '* * * * *', 'UTC', 'set'),
+       (9, NULL, md5('b')::uuid, horsies_now(), NULL, 1, NULL, 1, NULL, 1, 1, 1, '\x00', '* * * * *', 'UTC', 'set');
 INSERT INTO horsies_schedule_state (schedule_name_id, next_fire_at, last_fire_at, resumed_at, last_fire_subject_id, fire_count, skipped_since_fire, config_hash, updated_at, firing_state, paused_at, pause_command_id, fire_deferred) VALUES ((SELECT n.schedule_name_id FROM horsies_schedule_names n WHERE n.name = 'code-a'), horsies_now(), NULL, NULL, NULL, 0, 0, sha256('a'), horsies_now(), 1, NULL, NULL, false), ((SELECT n.schedule_name_id FROM horsies_schedule_names n WHERE n.name = 'code-b'), horsies_now(), NULL, NULL, NULL, 0, 0, sha256('b'), horsies_now(), 1, NULL, NULL, false);
 -- the pause of code-b is the firing state of its state row; the delete of the row removes it
 UPDATE horsies_schedule_state SET firing_state = 2, paused_at = horsies_now(), pause_command_id = uuidv7()

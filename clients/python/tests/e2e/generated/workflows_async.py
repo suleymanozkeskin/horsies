@@ -75,6 +75,9 @@ from tests.e2e.generated.palette_types import (
     GenNote,
     GenPublished,
     GenTight,
+    KeyedGenAsk,
+    KeyedGenNote,
+    KeyedGenTight,
     NodeValue,
     RunIn,
     RunSummary,
@@ -96,6 +99,7 @@ from tests.e2e.generated.interpreter_support import (
     BodyRaised,
     ReadRecord,
     RunState,
+    TasksBehindALookup,
     SendLog,
     SendRecord,
     StartLog,
@@ -312,18 +316,20 @@ def build_workflows(
 
     async def run_child_call(ctx: horsies.AsyncWorkflowContext, child: Durable | Graph) -> ChildResult:
         match child:
-            case Durable(version=version):
-                return await ctx.run_child(gen_durable_v1 if version == 1 else gen_durable_v2, run_input(child))
+            case Durable(version=1):
+                return await ctx.run_child(gen_durable_v1, run_input(child))
+            case Durable():
+                return await ctx.run_child(gen_durable_v2, run_input(child))
             case Graph():
                 return await ctx.run_child(gen_graph, run_input(child))
 
     async def start_child_call(ctx: horsies.AsyncWorkflowContext, child: Durable | Graph, keep_running: bool) -> PendingChild:
         at_parent_end = horsies.ChildAtParentEnd.KEEP_RUNNING if keep_running else horsies.ChildAtParentEnd.CANCEL
         match child:
-            case Durable(version=version):
-                return await ctx.start_child(
-                    gen_durable_v1 if version == 1 else gen_durable_v2, run_input(child), when_parent_ends=at_parent_end
-                )
+            case Durable(version=1):
+                return await ctx.start_child(gen_durable_v1, run_input(child), when_parent_ends=at_parent_end)
+            case Durable():
+                return await ctx.start_child(gen_durable_v2, run_input(child), when_parent_ends=at_parent_end)
             case Graph():
                 return await ctx.start_child(gen_graph, run_input(child), when_parent_ends=at_parent_end)
 
@@ -346,11 +352,11 @@ def build_workflows(
             case ArrivalMember(signal=signal, match_key=match_key):
                 match signal:
                     case 'GenNote':
-                        return GenNote.arrival(match_key=match_key)
+                        return GenNote.arrival() if match_key is None else KeyedGenNote.arrival(match_key=match_key)
                     case 'GenTight':
-                        return GenTight.arrival(match_key=match_key)
+                        return GenTight.arrival() if match_key is None else KeyedGenTight.arrival(match_key=match_key)
                     case 'GenAsk':
-                        return GenAsk.arrival(match_key=match_key)
+                        return GenAsk.arrival() if match_key is None else KeyedGenAsk.arrival(match_key=match_key)
         raise AssertionError(f'unknown wait member {member!r}')
 
     async def wait_first_entry(ctx: horsies.AsyncWorkflowContext, state: RunState, stmt: WaitFirst, entry: JsonEntry) -> None:
@@ -510,30 +516,35 @@ def build_workflows(
             outcomes=horsies.outcomes_of(outcome_nodes),
         )
 
+    # A task behind a lookup is a target that the scan of the builder cannot name, so only `waits_on` lists it.
+    graph_tasks = cast('TaskSet', TasksBehindALookup(tasks)) if graph_waits_on_without else tasks  # SAFETY: the lookup gives each attribute of `tasks`, and the builder reads only those
+
     def add_task_node(g: horsies.GraphBuilder, node: TaskNode, nodes: dict[str, Any]) -> horsies.Node:  # SAFETY: `nodes` maps a node name to the node that the graph builder returned: task, child and signal nodes of different types
         step_in = task_node_input(node, nodes)
         waits_for = waits_for_of(node.waits_for, nodes)
         match node.work.palette_task:
             case 'gen_task_none':
-                return g.task(node.id, tasks.gen_task_none, step_in, waits_for=waits_for, end_hooks=hooks_of(node.work))
+                return g.task(node.id, graph_tasks.gen_task_none, step_in, waits_for=waits_for, end_hooks=hooks_of(node.work))
             case 'gen_task_declared':
-                return g.task(node.id, tasks.gen_task_declared, step_in, waits_for=waits_for, end_hooks=hooks_of(node.work))
+                return g.task(node.id, graph_tasks.gen_task_declared, step_in, waits_for=waits_for, end_hooks=hooks_of(node.work))
             case 'gen_task_loss':
-                return g.task(node.id, tasks.gen_task_loss, step_in, waits_for=waits_for, end_hooks=hooks_of(node.work))
+                return g.task(node.id, graph_tasks.gen_task_loss, step_in, waits_for=waits_for, end_hooks=hooks_of(node.work))
             case 'gen_task_exponential':
-                return g.task(node.id, tasks.gen_task_exponential, step_in, waits_for=waits_for, end_hooks=hooks_of(node.work))
+                return g.task(node.id, graph_tasks.gen_task_exponential, step_in, waits_for=waits_for, end_hooks=hooks_of(node.work))
             case 'gen_task_slow':
-                return g.task(node.id, tasks.gen_task_slow, step_in, waits_for=waits_for, end_hooks=hooks_of(node.work))
+                return g.task(node.id, graph_tasks.gen_task_slow, step_in, waits_for=waits_for, end_hooks=hooks_of(node.work))
             case 'gen_task_fanout':
-                return g.task(node.id, tasks.gen_task_fanout, step_in, waits_for=waits_for, end_hooks=hooks_of(node.work))
+                return g.task(node.id, graph_tasks.gen_task_fanout, step_in, waits_for=waits_for, end_hooks=hooks_of(node.work))
             case _:
                 raise AssertionError(f'{node.id}: {node.work.palette_task} is no queued task')
 
     def add_child_node(g: horsies.GraphBuilder, node: ChildNode, nodes: dict[str, Any]) -> horsies.Node:  # SAFETY: `nodes` maps a node name to the node that the graph builder returned: task, child and signal nodes of different types
         waits_for = waits_for_of(node.waits_for, nodes)
         match node.child:
-            case Durable(version=version):
-                return g.child(node.id, gen_durable_v1 if version == 1 else gen_durable_v2, run_input(node.child), waits_for=waits_for)
+            case Durable(version=1):
+                return g.child(node.id, gen_durable_v1, run_input(node.child), waits_for=waits_for)
+            case Durable():
+                return g.child(node.id, gen_durable_v2, run_input(node.child), waits_for=waits_for)
             case Graph():
                 return g.child(node.id, gen_graph, run_input(node.child), waits_for=waits_for)
 
@@ -541,9 +552,9 @@ def build_workflows(
         waits_for = waits_for_of(node.waits_for, nodes)
         match node.signal:
             case 'GenNote':
-                return g.signal_wait(node.id, GenNote, until=units(node.until), match_key=node.match_key, waits_for=waits_for)
+                return g.signal_wait(node.id, GenNote if node.match_key is None else KeyedGenNote, until=units(node.until), match_key=node.match_key, waits_for=waits_for)
             case 'GenTight':
-                return g.signal_wait(node.id, GenTight, until=units(node.until), match_key=node.match_key, waits_for=waits_for)
+                return g.signal_wait(node.id, GenTight if node.match_key is None else KeyedGenTight, until=units(node.until), match_key=node.match_key, waits_for=waits_for)
             case _:
                 raise AssertionError(f'{node.id}: a graph takes no {node.signal} signal')
 

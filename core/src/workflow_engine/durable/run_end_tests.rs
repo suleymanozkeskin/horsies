@@ -24,8 +24,8 @@ use super::{
 };
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::registries::{
-    EndHookDeadline, HookTargetSpec, RunLimitBinding, RunLimitDeclaration, RunLimitScope,
-    RunLimitWhenFull, WaitTarget,
+    EndHookDeadline, HookTargetSpec, PlaceReuse, RunLimitBinding, RunLimitDeclaration,
+    RunLimitScope, RunLimitWhenFull, WaitTarget,
 };
 use crate::broker::run_limits::run_workflow_arrival_pass;
 use crate::broker::workflow_start::{
@@ -83,7 +83,7 @@ fn limit(
     RunLimitDeclaration {
         name: name.to_owned(),
         initial_max_open: places,
-        place_reuse_after: reuse,
+        place_reuse: reuse.map(PlaceReuse::from_take),
         when_full,
         key_field: None,
         scope: RunLimitScope::WholeLimit,

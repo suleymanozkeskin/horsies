@@ -32,12 +32,19 @@ source = pathlib.Path(sys.argv[1])
 catalog = pathlib.Path(sys.argv[2])
 target = pathlib.Path(sys.argv[3])
 catalogs = tomllib.loads(catalog.read_text(encoding="utf-8"))
-client_only = {
-    code
-    for entries in catalogs.get("catalog_client_only", {}).values()
-    for code, clients in entries.items()
-    if "rust" not in clients
+CATALOG_OF_KEY = {
+    "TransientError": "TransientCode",
+    "DeployError": "DeployCode",
+    "InvalidCall": "InvalidCallCode",
 }
+"""The catalog whose codes a key of the file lists. One text can be a code of two catalogs, and only one of them can be
+client-only."""
+
+
+def client_only_of(key: str) -> set[str]:
+    """The codes of the catalog of `key` that the Rust client, and so the core, cannot give."""
+    entries = catalogs.get("catalog_client_only", {}).get(CATALOG_OF_KEY.get(key, key), {})
+    return {code for code, clients in entries.items() if "rust" not in clients}
 
 
 def filter_line(line: str) -> str:
@@ -46,6 +53,7 @@ def filter_line(line: str) -> str:
         return line
     key, values = match.groups()
     codes = tomllib.loads("codes = " + values)["codes"]
+    client_only = client_only_of(key)
     kept = [code for code in codes if code not in client_only]
     return key + " = [" + ", ".join('"' + code + '"' for code in kept) + "]"
 

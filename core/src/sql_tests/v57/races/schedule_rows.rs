@@ -78,7 +78,7 @@ async fn register(
         .iter()
         .map(|name| code_schedule(fx, name, EVERY))
         .collect();
-    sync_code_schedules(&fx.core, StatementLog::Off, &listed, None).await
+    sync_code_schedules(&fx.core, StatementLog::Off, "test-set", &listed, None).await
 }
 
 /// The schedule id of `name` in a registration's answer.
@@ -355,7 +355,7 @@ async fn a_registration_that_changes_a_pattern_waits_for_a_held_fire_which_fires
         &fx,
         &observer,
         schedule,
-        sync_code_schedules(&fx.core, StatementLog::Off, &changed, None),
+        sync_code_schedules(&fx.core, StatementLog::Off, "test-set", &changed, None),
     )
     .await;
     let (fire_time, next) = match &fired {

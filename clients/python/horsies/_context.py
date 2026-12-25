@@ -44,6 +44,7 @@ from horsies._outcomes import (
     TaskEndChange,
 )
 from horsies._reasons import ChildStepReleased, EndJoinNotMet, HorsiesDefect
+from horsies._other_members import OtherMembers as OtherMembers
 from horsies._runs import (
     AnyRunRef,
     AnyWorkflowRunRef,

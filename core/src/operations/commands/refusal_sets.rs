@@ -54,7 +54,7 @@ const TRANSIENT_CODES: [RefusalCode; 30] = [
 
 /// The codes of a `DeployError`: the call is valid and the deployment is not
 /// ready.
-const DEPLOY_CODES: [RefusalCode; 74] = [
+const DEPLOY_CODES: [RefusalCode; 75] = [
     RefusalCode::DatabaseServerDiskFull,
     RefusalCode::DatabaseAuthenticationRefused,
     RefusalCode::DatabasePermissionDenied,
@@ -96,6 +96,7 @@ const DEPLOY_CODES: [RefusalCode; 74] = [
     RefusalCode::WorkflowFormConflict,
     RefusalCode::VersionDefinitionConflict,
     RefusalCode::ScheduleNameOwnedByData,
+    RefusalCode::ScheduleNameOwnedByOtherSet,
     RefusalCode::WorkerHostNameInvalid,
     RefusalCode::RegistryIdRangeExhausted,
     RefusalCode::WorkerPlacementNotOnLinux,
@@ -132,7 +133,7 @@ const DEPLOY_CODES: [RefusalCode; 74] = [
 ];
 
 /// The codes of an `InvalidCall`: an argument failed its boundary check.
-const INVALID_CALL_CODES: [RefusalCode; 50] = [
+const INVALID_CALL_CODES: [RefusalCode; 52] = [
     RefusalCode::InputRefused,
     RefusalCode::PayloadRefused,
     RefusalCode::ValueTooLarge,
@@ -183,6 +184,8 @@ const INVALID_CALL_CODES: [RefusalCode; 50] = [
     RefusalCode::InputNotJson,
     RefusalCode::IdGenerationFailed,
     RefusalCode::TextHasNul,
+    RefusalCode::SignalMatchKeyMissing,
+    RefusalCode::SignalMatchKeyNotTaken,
 ];
 
 /// Joins two code lists into one array of length `N`. Evaluated at compile

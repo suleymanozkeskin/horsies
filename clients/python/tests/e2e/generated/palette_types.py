@@ -52,6 +52,29 @@ class GenAsk(horsies.Signal[str]):
     question: str
 
 
+# The signals of the palette, as another program declares them: with a match key. A generated case sends and waits with a
+# key and with none, and the engine keeps the two forms of one name apart.
+
+
+@horsies.signal('gen_note', buffer_limit=SIGNAL_BUFFER_LIMITS['GenNote'], match_key=horsies.MatchKey.REQUIRED)
+@dataclass(frozen=True)
+class KeyedGenNote(GenNote):
+    """`GenNote` with a match key."""
+
+
+@horsies.signal('gen_tight', buffer_limit=SIGNAL_BUFFER_LIMITS['GenTight'], match_key=horsies.MatchKey.REQUIRED)
+@dataclass(frozen=True)
+class KeyedGenTight(GenTight):
+    """`GenTight` with a match key."""
+
+
+@horsies.signal('gen_ask', buffer_limit=SIGNAL_BUFFER_LIMITS['GenAsk'], match_key=horsies.MatchKey.REQUIRED)
+@dataclass(frozen=True)
+class KeyedGenAsk(GenAsk):
+    """`GenAsk` with a match key."""
+
+
+
 @dataclass(frozen=True)
 class ScriptStep:
     """One entry of a work script. `error_code` is set only for `declared`."""

@@ -139,6 +139,18 @@ uses = [
 ]
 
 [[bound]]
+name = "WRITTEN_ARGUMENT_MAXIMUM"
+value = 80
+unit = "count"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "The characters of an argument that the detail of a check problem shows. A larger number makes the line of the report longer; the place of the problem names the call in any case."
+reason_source = "clients/python/horsies/core/client_checks/written_calls.py (the comment of the constant)"
+uses = [
+  { language = "python", file = "clients/python/horsies/core/client_checks/written_calls.py", name = "_WRITTEN_ARGUMENT_MAXIMUM", expr = "80" },
+]
+
+[[bound]]
 name = "TYPE_ALIAS_LAYERS_MAXIMUM"
 value = 100
 unit = "count"

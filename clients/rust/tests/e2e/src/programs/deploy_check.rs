@@ -13,8 +13,9 @@ use std::time::Duration;
 
 use horsies::{
     Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
-    DurableRunRef, Execution, FirstOf1, HorsiesError, NoError, RunStop, SharedAsyncProcesses,
-    SharedProcessSpec, Signal, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext, WorkflowPolicy,
+    DurableRunRef, Execution, FirstOf1, HorsiesError, MatchKeyRequired, NoError, RunStop,
+    SharedAsyncProcesses, SharedProcessSpec, Signal, Task, TaskRunRef, TaskSpec, Worker,
+    WorkflowContext, WorkflowPolicy,
 };
 use serde::{Deserialize, Serialize};
 
@@ -36,7 +37,8 @@ pub const WORKFLOW_DEADLINE: Duration = Duration::from_secs(15 * 60);
 pub const VERDICT_WINDOW: Duration = Duration::from_secs(10 * 60);
 pub const SHARED_SEATS: u32 = 6;
 
-pub const VERDICT: Signal<Verdict, Infallible> = Signal::new(VERDICT_SIGNAL, 2);
+pub const VERDICT: Signal<Verdict, Infallible, MatchKeyRequired> =
+    Signal::new(VERDICT_SIGNAL, 2).match_key_required();
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Verdict {

@@ -33,6 +33,7 @@ import horsies._core as _core
 from horsies._catalog import wire_context as wc
 from horsies._outcome_support import track_if_failed
 from horsies._outcomes import Err, NotApplied, NotRead, NotSent, NotSignaled, NotSignaledOrStarted, NotStarted, Ok
+from horsies._other_members import OtherMembers
 from horsies._reasons import CallName, HorsiesDefect, InvalidCall
 from horsies._outcomes import NoStopRequest, StopRequested
 from horsies._runs import CancelScope, RunningSteps, StopCause, TaskRunId, TaskRunRef, WorkerId, RanOnTestRuntime, WorkflowRunId, workflow_form_of
@@ -50,6 +51,7 @@ from horsies.core.durable import (
     encode_wait_first_member,
     encoded_or_defect,
     forget_refused_start,
+    forget_refused_starts,
     list_refused_start,
 )
 from horsies.core.events_conv import decode_origin_dict
@@ -135,6 +137,16 @@ def _encode_until_first(until: timedelta | datetime) -> wc.CtxWaitFirstReqUntil:
             target=wc.CtxWaitFirstReqUntilBoundTargetAfterDuration(duration_micros=_td_us_ctx(until))
         )
     return wc.CtxWaitFirstReqUntilBound(target=wc.CtxWaitFirstReqUntilBoundTargetUntil(instant=_instant_ctx(until)))
+
+
+def _encode_others(others: OtherMembers) -> Literal['LET_RUN', 'STOP']:
+    match others:
+        case OtherMembers.LET_RUN:
+            return 'LET_RUN'
+        case OtherMembers.STOP:
+            return 'STOP'
+        case _:
+            assert_never(others)
 
 
 def _encode_until_all(until: timedelta | datetime | None) -> wc.CtxWaitAllReqUntil:
@@ -258,7 +270,7 @@ def _dedup_digest_of_received(received: SignalReceived[Any]) -> uuid.UUID:
     return digest'''
 
 RUNTIME_NAMES: frozenset[str] = frozenset(
-    {'NoStopRequest', 'StopRequested', 'CancelScope', 'RunningSteps', 'StopCause', 'TaskRunId', 'TaskRunRef', 'WorkerId', 'RanOnTestRuntime'}
+    {'NoStopRequest', 'StopRequested', 'CancelScope', 'RunningSteps', 'StopCause', 'TaskRunId', 'TaskRunRef', 'WorkerId', 'RanOnTestRuntime', 'OtherMembers'}
 )
 """The names of the stubs that the prelude imports at run time."""
 
@@ -643,7 +655,11 @@ await self._eng._call_async(meta, values, decode_reply_answer, call=CallName.REP
 
 BODIES[(_CTX, 'wait')] = '''\
 meta, values = wc.encode_ctx_wait_first(
-    wc.CtxWaitFirstReq(members=[encode_wait_first_member(member)], until=_encode_until_first(until))
+    wc.CtxWaitFirstReq(
+        members=[encode_wait_first_member(member)],
+        until=_encode_until_first(until),
+        others=_encode_others(OtherMembers.LET_RUN),
+    )
 )
 # SAFETY: the answer decoded with the types of `member`.
 return cast(
@@ -660,15 +676,25 @@ return cast(
 
 def _wait_first_overload_impl() -> str:
     return '''\
-async def wait_first(self, *members: WaitMember[Any], until: timedelta | datetime) -> Any:
+async def wait_first(
+    self,
+    *members: WaitMember[Any],
+    until: timedelta | datetime,
+    others: OtherMembers = OtherMembers.LET_RUN,
+) -> Any:
     wire_members = [encode_wait_first_member(m) for m in members]
-    meta, values = wc.encode_ctx_wait_first(wc.CtxWaitFirstReq(members=wire_members, until=_encode_until_first(until)))
-    return await self._eng._call_async(
+    meta, values = wc.encode_ctx_wait_first(
+        wc.CtxWaitFirstReq(members=wire_members, until=_encode_until_first(until), others=_encode_others(others))
+    )
+    answer = await self._eng._call_async(
         meta,
         values,
         lambda m, v: self._eng.decode_wait_first_answer(wc.decode_ctx_wait_first_answer(m, v), members),
         call=CallName.WAIT,
     )
+    if others is OtherMembers.STOP:
+        forget_refused_starts(members)
+    return answer
 '''
 
 

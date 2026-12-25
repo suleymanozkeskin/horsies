@@ -215,7 +215,7 @@ ALTER TABLE horsies_workflow_versions
 COMMENT ON CONSTRAINT horsies_workflow_versions_row_rules ON horsies_workflow_versions IS
     'the 7 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_run_limits: 7 rules
+-- horsies_run_limits: 8 rules
 CREATE FUNCTION horsies_run_limits_row_rules(
     "max_open" integer,
     "place_reuse_after" interval,
@@ -223,7 +223,8 @@ CREATE FUNCTION horsies_run_limits_row_rules(
     "name" text,
     "key_field" text,
     "scope" smallint,
-    "initial_max_open" integer
+    "initial_max_open" integer,
+    "place_reuse_from" smallint
 ) RETURNS boolean
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
@@ -232,6 +233,7 @@ BEGIN
        AND (key_field IS NULL OR octet_length(key_field) BETWEEN 1 AND 255) IS NOT FALSE
        AND (max_open BETWEEN 1 AND 10000) IS NOT FALSE
        AND (octet_length(name) BETWEEN 1 AND 255) IS NOT FALSE
+       AND ((place_reuse_after IS NULL) = (place_reuse_from IS NULL) AND (place_reuse_from IS NULL OR place_reuse_from IN (1, 2))) IS NOT FALSE
        AND (place_reuse_after IS NULL OR place_reuse_after > interval '0') IS NOT FALSE
        AND (scope IN (1, 2, 3) AND ((scope = 2) = (key_field IS NOT NULL))) IS NOT FALSE
        AND (when_full IN (1, 2)) IS NOT FALSE
@@ -258,6 +260,11 @@ BEGIN
             CONSTRAINT = 'horsies_run_limits_name_length',
             MESSAGE = 'new row for relation "horsies_run_limits" violates check constraint "horsies_run_limits_name_length"';
     END IF;
+    IF NOT ((place_reuse_after IS NULL) = (place_reuse_from IS NULL) AND (place_reuse_from IS NULL OR place_reuse_from IN (1, 2))) THEN
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_run_limits',
+            CONSTRAINT = 'horsies_run_limits_reuse_from_matches_reuse',
+            MESSAGE = 'new row for relation "horsies_run_limits" violates check constraint "horsies_run_limits_reuse_from_matches_reuse"';
+    END IF;
     IF NOT (place_reuse_after IS NULL OR place_reuse_after > interval '0') THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_run_limits',
             CONSTRAINT = 'horsies_run_limits_reuse_range',
@@ -282,12 +289,13 @@ ALTER TABLE horsies_run_limits
     DROP CONSTRAINT horsies_run_limits_key_field_length,
     DROP CONSTRAINT horsies_run_limits_max_open_range,
     DROP CONSTRAINT horsies_run_limits_name_length,
+    DROP CONSTRAINT horsies_run_limits_reuse_from_matches_reuse,
     DROP CONSTRAINT horsies_run_limits_reuse_range,
     DROP CONSTRAINT horsies_run_limits_scope_matches_key_field,
     DROP CONSTRAINT horsies_run_limits_when_full_known,
-    ADD CONSTRAINT horsies_run_limits_row_rules CHECK (horsies_run_limits_row_rules(max_open, place_reuse_after, when_full, name, key_field, scope, initial_max_open));
+    ADD CONSTRAINT horsies_run_limits_row_rules CHECK (horsies_run_limits_row_rules(max_open, place_reuse_after, when_full, name, key_field, scope, initial_max_open, place_reuse_from));
 COMMENT ON CONSTRAINT horsies_run_limits_row_rules ON horsies_run_limits IS
-    'the 7 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
+    'the 8 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
 -- horsies_hook_targets: 1 rule
 CREATE FUNCTION horsies_hook_targets_row_rules(
@@ -593,16 +601,17 @@ CREATE FUNCTION horsies_schedule_definitions_row_rules(
     "target_kind" smallint,
     "input" bytea,
     "pattern" text,
-    "time_zone" text
+    "time_zone" text,
+    "schedule_set" text
 ) RETURNS boolean
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
-    IF (owner IN (1, 2) AND target_kind IN (1, 2) AND (owner = 2) = (command_id IS NOT NULL) AND (target_kind = 1) = (task_name_id IS NOT NULL) AND (target_kind = 2) = (workflow_id IS NOT NULL) AND (target_kind = 2) = (workflow_version IS NOT NULL) AND (workflow_version IS NULL OR workflow_version >= 1) AND (priority IS NULL OR (target_kind = 1 AND priority BETWEEN 1 AND 100)) AND (deadline_after IS NULL OR (target_kind = 1 AND deadline_after > interval '0')) AND catch_up >= 1 AND octet_length(pattern) BETWEEN 1 AND 8192 AND octet_length(time_zone) BETWEEN 1 AND 64 AND octet_length(input) <= 268435456) IS NOT FALSE
+    IF (owner IN (1, 2) AND target_kind IN (1, 2) AND (owner = 2) = (command_id IS NOT NULL) AND (owner = 1) = (schedule_set IS NOT NULL) AND (schedule_set IS NULL OR octet_length(schedule_set) BETWEEN 1 AND 255) AND (target_kind = 1) = (task_name_id IS NOT NULL) AND (target_kind = 2) = (workflow_id IS NOT NULL) AND (target_kind = 2) = (workflow_version IS NOT NULL) AND (workflow_version IS NULL OR workflow_version >= 1) AND (priority IS NULL OR (target_kind = 1 AND priority BETWEEN 1 AND 100)) AND (deadline_after IS NULL OR (target_kind = 1 AND deadline_after > interval '0')) AND catch_up >= 1 AND octet_length(pattern) BETWEEN 1 AND 8192 AND octet_length(time_zone) BETWEEN 1 AND 64 AND octet_length(input) <= 268435456) IS NOT FALSE
     THEN
         RETURN true;
     END IF;
-    IF NOT (owner IN (1, 2) AND target_kind IN (1, 2) AND (owner = 2) = (command_id IS NOT NULL) AND (target_kind = 1) = (task_name_id IS NOT NULL) AND (target_kind = 2) = (workflow_id IS NOT NULL) AND (target_kind = 2) = (workflow_version IS NOT NULL) AND (workflow_version IS NULL OR workflow_version >= 1) AND (priority IS NULL OR (target_kind = 1 AND priority BETWEEN 1 AND 100)) AND (deadline_after IS NULL OR (target_kind = 1 AND deadline_after > interval '0')) AND catch_up >= 1 AND octet_length(pattern) BETWEEN 1 AND 8192 AND octet_length(time_zone) BETWEEN 1 AND 64 AND octet_length(input) <= 268435456) THEN
+    IF NOT (owner IN (1, 2) AND target_kind IN (1, 2) AND (owner = 2) = (command_id IS NOT NULL) AND (owner = 1) = (schedule_set IS NOT NULL) AND (schedule_set IS NULL OR octet_length(schedule_set) BETWEEN 1 AND 255) AND (target_kind = 1) = (task_name_id IS NOT NULL) AND (target_kind = 2) = (workflow_id IS NOT NULL) AND (target_kind = 2) = (workflow_version IS NOT NULL) AND (workflow_version IS NULL OR workflow_version >= 1) AND (priority IS NULL OR (target_kind = 1 AND priority BETWEEN 1 AND 100)) AND (deadline_after IS NULL OR (target_kind = 1 AND deadline_after > interval '0')) AND catch_up >= 1 AND octet_length(pattern) BETWEEN 1 AND 8192 AND octet_length(time_zone) BETWEEN 1 AND 64 AND octet_length(input) <= 268435456) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_schedule_definitions',
             CONSTRAINT = 'horsies_schedule_definitions_shape',
             MESSAGE = 'new row for relation "horsies_schedule_definitions" violates check constraint "horsies_schedule_definitions_shape"';
@@ -613,7 +622,7 @@ END
 $rules$;
 ALTER TABLE horsies_schedule_definitions
     DROP CONSTRAINT horsies_schedule_definitions_shape,
-    ADD CONSTRAINT horsies_schedule_definitions_row_rules CHECK (horsies_schedule_definitions_row_rules(command_id, deadline_after, task_name_id, workflow_id, workflow_version, catch_up, priority, owner, target_kind, input, pattern, time_zone));
+    ADD CONSTRAINT horsies_schedule_definitions_row_rules CHECK (horsies_schedule_definitions_row_rules(command_id, deadline_after, task_name_id, workflow_id, workflow_version, catch_up, priority, owner, target_kind, input, pattern, time_zone, schedule_set));
 COMMENT ON CONSTRAINT horsies_schedule_definitions_row_rules ON horsies_schedule_definitions IS
     'the 1 rule of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 

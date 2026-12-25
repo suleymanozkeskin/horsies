@@ -177,15 +177,15 @@ describe("a run ref made from an id alone carries no made-up name or version", (
         // Inside caller transaction on horsies db (unkeyed inline + keyed held).
         await pg.query("BEGIN");
 
-        const txWf = await rt.app.inTransaction(pg, (tx) => tx.rerun(wfById, { reason: "tx-wf" }));
-        const txTask = await rt.app.inTransaction(pg, (tx) => tx.rerun(taskById, { reason: "tx-task" }));
+        const txWf = await rt.app.inTransaction(pg, (tx) => tx.now.rerun(wfById, { reason: "tx-wf" }));
+        const txTask = await rt.app.inTransaction(pg, (tx) => tx.now.rerun(taskById, { reason: "tx-task" }));
 
         const txWfKeyed = await rt.app.inTransaction(pg, (tx) =>
-          tx.rerunKeyed(wfById, { key: Once.forever("nk-wf-rerun-key"), reason: "tx-wf-keyed" }),
+          tx.afterCommit.rerunKeyed(wfById, { key: Once.forever("nk-wf-rerun-key"), reason: "tx-wf-keyed" }),
         );
 
         const txTaskKeyed = await rt.app.inTransaction(pg, (tx) =>
-          tx.rerunKeyed(taskById, { key: Once.forever("nk-task-rerun-key"), reason: "tx-task-keyed" }),
+          tx.afterCommit.rerunKeyed(taskById, { key: Once.forever("nk-task-rerun-key"), reason: "tx-task-keyed" }),
         );
 
         await pg.query("COMMIT");

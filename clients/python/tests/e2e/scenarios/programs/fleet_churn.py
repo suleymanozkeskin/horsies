@@ -48,7 +48,7 @@ STEP_LIMIT: Final = horsies.RunLimit(
 STEP_QUEUE: Final = horsies.Queue('flt10_churn_steps', priority=5, cap=horsies.Cap.at_most(STEP_QUEUE_CAP))
 
 
-@horsies.signal('flt10_churn_signal', buffer_limit=4)
+@horsies.signal('flt10_churn_signal', buffer_limit=4, match_key=horsies.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class FleetSignal(horsies.Signal):
     amount: int

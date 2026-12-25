@@ -12,7 +12,7 @@
 )]
 
 /// The members of the v9 `RefusalCode`, in the order of the stub.
-pub(crate) const EXPECTED_REFUSAL_CODES: [&str; 212] = [
+pub(crate) const EXPECTED_REFUSAL_CODES: [&str; 215] = [
     "DATABASE_UNREACHABLE",
     "DATABASE_CONNECTION_LOST",
     "DATABASE_POOL_WAIT_TIMED_OUT",
@@ -84,6 +84,7 @@ pub(crate) const EXPECTED_REFUSAL_CODES: [&str; 212] = [
     "WORKFLOW_FORM_CONFLICT",
     "VERSION_DEFINITION_CONFLICT",
     "SCHEDULE_NAME_OWNED_BY_DATA",
+    "SCHEDULE_NAME_OWNED_BY_OTHER_SET",
     "WORKER_HOST_NAME_INVALID",
     "REGISTRY_ID_RANGE_EXHAUSTED",
     "WORKER_PLACEMENT_NOT_ON_LINUX",
@@ -167,6 +168,8 @@ pub(crate) const EXPECTED_REFUSAL_CODES: [&str; 212] = [
     "INPUT_NOT_JSON",
     "ID_GENERATION_FAILED",
     "TEXT_HAS_NUL",
+    "SIGNAL_MATCH_KEY_MISSING",
+    "SIGNAL_MATCH_KEY_NOT_TAKEN",
     "KEY_CONFLICT",
     "RUN_LIMIT_FULL",
     "RUN_OF_ANOTHER_DEFINITION",
@@ -228,7 +231,7 @@ pub(crate) const EXPECTED_REFUSAL_CODES: [&str; 212] = [
 ];
 
 /// The members of the v9 `CheckProblemCode`, in the order of the stub.
-pub(crate) const EXPECTED_CHECK_PROBLEM_CODES: [&str; 158] = [
+pub(crate) const EXPECTED_CHECK_PROBLEM_CODES: [&str; 165] = [
     "NODE_ID_REPEATED",
     "NODE_ID_INVALID",
     "NODE_INPUT_TYPE_MISMATCH",
@@ -252,6 +255,8 @@ pub(crate) const EXPECTED_CHECK_PROBLEM_CODES: [&str; 158] = [
     "LIMITED_WORKFLOW_WITHOUT_DEADLINE",
     "SIGNAL_NAME_RESERVED",
     "GRAPH_SIGNAL_WAIT_OF_END_REQUEST",
+    "SIGNAL_MATCH_KEY_MISSING",
+    "SIGNAL_MATCH_KEY_NOT_TAKEN",
     "ERROR_CODE_TEXT_INVALID",
     "ERROR_CODE_REPEATED",
     "ERROR_CODE_RESERVED",
@@ -352,6 +357,7 @@ pub(crate) const EXPECTED_CHECK_PROBLEM_CODES: [&str; 158] = [
     "RUN_LIMIT_LIVE_MAX_OPEN_DIFFERS_FROM_INITIAL",
     "TASK_RUN_LIMIT_CONFLICT",
     "SCHEDULE_NAME_OWNED_BY_DATA",
+    "SCHEDULE_NAME_OWNED_BY_OTHER_SET",
     "CHILD_PROCESS_EXIT_NOT_SEEN",
     "SYNCHRONOUS_REPLICATION_OFF",
     "IDLE_TRANSACTION_TIMEOUT_OFF",
@@ -368,6 +374,7 @@ pub(crate) const EXPECTED_CHECK_PROBLEM_CODES: [&str; 158] = [
     "CANCEL_GRACE_ON_BLOCKING_SHARED_TASK",
     "WORKER_HAS_NO_SEAT_FOR_TASK_MODE",
     "WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS",
+    "WORKER_HAS_NO_SCHEDULER",
     "TIME_ZONE_UNKNOWN",
     "CRON_EXPRESSION_MALFORMED",
     "DURATION_NOT_WHOLE_SECONDS",
@@ -387,6 +394,9 @@ pub(crate) const EXPECTED_CHECK_PROBLEM_CODES: [&str; 158] = [
     "NAME_TEXT_INVALID",
     "ON_STOP_REQUEST_ON_SHARED_TASK",
     "ERROR_DATA_MEMBER_RESERVED",
+    "ENDED_NODE_REQUIRED_BY_END_JOIN",
+    "WAIT_TARGET_NOT_NAMED",
+    "STOP_REQUEST_NOT_READ",
 ];
 
 /// The members of the v9 `CallName`, in the order of the stub.
@@ -457,7 +467,7 @@ pub(crate) const EXPECTED_CALL_NAMES: [&str; 63] = [
 ];
 
 /// The members of the v9 `RetryCondition`, in the order of the stub.
-pub(crate) const EXPECTED_RETRY_CONDITIONS: [&str; 9] = [
+pub(crate) const EXPECTED_RETRY_CONDITIONS: [&str; 10] = [
     "AFTER_CALL_CHANGE",
     "NEVER",
     "AFTER_DEPLOYMENT_CHANGE",
@@ -465,6 +475,7 @@ pub(crate) const EXPECTED_RETRY_CONDITIONS: [&str; 9] = [
     "AFTER_TARGET_STATE_CHANGE",
     "ONLY_AS_REPEAT",
     "SAME_CALL_AGAIN",
+    "SAME_CALL_READS_THE_STATE",
     "RECONCILE_BY_IDS",
     "AFTER_CALLER_TRANSACTION_RESTART",
 ];
@@ -574,7 +585,7 @@ pub(crate) const EXPECTED_TRANSIENT_CODES: [&str; 30] = [
 ];
 
 /// The `DeployError` codes of the v9 `RefusalCode`.
-pub(crate) const EXPECTED_DEPLOY_CODES: [&str; 74] = [
+pub(crate) const EXPECTED_DEPLOY_CODES: [&str; 75] = [
     "DATABASE_SERVER_DISK_FULL",
     "DATABASE_AUTHENTICATION_REFUSED",
     "DATABASE_PERMISSION_DENIED",
@@ -616,6 +627,7 @@ pub(crate) const EXPECTED_DEPLOY_CODES: [&str; 74] = [
     "WORKFLOW_FORM_CONFLICT",
     "VERSION_DEFINITION_CONFLICT",
     "SCHEDULE_NAME_OWNED_BY_DATA",
+    "SCHEDULE_NAME_OWNED_BY_OTHER_SET",
     "WORKER_HOST_NAME_INVALID",
     "REGISTRY_ID_RANGE_EXHAUSTED",
     "WORKER_PLACEMENT_NOT_ON_LINUX",
@@ -652,7 +664,7 @@ pub(crate) const EXPECTED_DEPLOY_CODES: [&str; 74] = [
 ];
 
 /// The `InvalidCall` codes of the v9 `RefusalCode`.
-pub(crate) const EXPECTED_INVALID_CALL_CODES: [&str; 50] = [
+pub(crate) const EXPECTED_INVALID_CALL_CODES: [&str; 52] = [
     "INPUT_REFUSED",
     "PAYLOAD_REFUSED",
     "VALUE_TOO_LARGE",
@@ -703,4 +715,6 @@ pub(crate) const EXPECTED_INVALID_CALL_CODES: [&str; 50] = [
     "INPUT_NOT_JSON",
     "ID_GENERATION_FAILED",
     "TEXT_HAS_NUL",
+    "SIGNAL_MATCH_KEY_MISSING",
+    "SIGNAL_MATCH_KEY_NOT_TAKEN",
 ];

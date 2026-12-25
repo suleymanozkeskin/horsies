@@ -905,14 +905,14 @@ async function runCallerTx(app: HorsiesApp, request: TxRequest): Promise<Record<
       }
       let queued;
       if (request.action.kind === "send_in") {
-        queued = await tx.sendKeyed(
+        queued = await tx.afterCommit.sendKeyed(
           request.action.contract,
           { label: request.action.label },
           { key: Once(request.action.idemKey, { keep: RERUN_KEEP }) },
         );
       } else {
         const source = taskIdFromRaw(request.action.sourceTaskId);
-        queued = await tx.rerunKeyed(faultL48RerunSource.ref(source), {
+        queued = await tx.afterCommit.rerunKeyed(faultL48RerunSource.ref(source), {
           reason: "l48 fault rerun",
           key: Once(request.action.idemKey, { keep: RERUN_KEEP }),
         });

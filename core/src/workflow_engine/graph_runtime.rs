@@ -54,6 +54,7 @@ use crate::workflow_engine::join_tree::{
 };
 pub use crate::workflow_engine::join_tree::{GraphJoinMember, GraphJoinTree};
 use crate::workflow_engine::quarantine::{QuarantineDetail, UnreadableRecord};
+use crate::workflow_engine::signals::{MatchKeyRefused, MatchKeyRule};
 use crate::workflow_engine::start::ChildRunDeadline;
 use crate::workflow_engine::value_refusal::ValueRefusal;
 
@@ -421,6 +422,8 @@ pub struct GraphSleepNodeSpec {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GraphSignalWaitNodeSpec {
     pub signal_name: String,
+    /// What the declaration of the signal says of a match key.
+    pub match_key_rule: MatchKeyRule,
     pub match_key_digest: Option<Uuid>,
     pub until: GraphTimerTarget,
     pub publish_as: Option<String>,
@@ -968,6 +971,11 @@ pub enum GraphValidationProblem {
     SignalWaitEndRequestForbidden { step_seq: i32 },
     /// Signal wait has empty signal name.
     SignalWaitNameEmpty { step_seq: i32 },
+    /// Signal wait does not have the match key form that the declaration of its signal says.
+    SignalWaitMatchKeyRefused {
+        step_seq: i32,
+        refused: MatchKeyRefused,
+    },
     /// Run-limit key field names a field bound from another node.
     RunLimitFieldIsNodeReference { step_seq: i32, field: String },
     /// `g.end(output=...)` names a step number that is no node of this
@@ -1044,6 +1052,7 @@ impl GraphValidationProblem {
             Self::InvalidDeadline { .. } => "GRAPH_INVALID_DEADLINE",
             Self::SignalWaitEndRequestForbidden { .. } => "GRAPH_SIGNAL_WAIT_END_REQUEST_FORBIDDEN",
             Self::SignalWaitNameEmpty { .. } => "GRAPH_SIGNAL_WAIT_NAME_EMPTY",
+            Self::SignalWaitMatchKeyRefused { refused, .. } => refused.invalid_call().as_str(),
             Self::RunLimitFieldIsNodeReference { .. } => "RUN_LIMIT_FIELD_IS_NODE_REFERENCE",
             Self::OutputNodeNotFound { .. } => "GRAPH_OUTPUT_NODE_NOT_FOUND",
             Self::OutputNodeHasNoValue { .. } => "GRAPH_OUTPUT_NODE_HAS_NO_VALUE",
@@ -1185,6 +1194,12 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
                 } else if spec.signal_name == RESERVED_END_REQUEST_SIGNAL {
                     problems.push(GraphValidationProblem::SignalWaitEndRequestForbidden {
                         step_seq: node.step_seq,
+                    });
+                }
+                if let Err(refused) = spec.match_key_rule.take(spec.match_key_digest) {
+                    problems.push(GraphValidationProblem::SignalWaitMatchKeyRefused {
+                        step_seq: node.step_seq,
+                        refused,
                     });
                 }
                 if let GraphTimerTarget::AfterDuration { duration_micros } = spec.until {
@@ -2128,6 +2143,7 @@ mod tests {
                 "bad_sig",
                 GraphSignalWaitNodeSpec {
                     signal_name: RESERVED_END_REQUEST_SIGNAL.to_owned(),
+                    match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
                     match_key_digest: None,
                     until: GraphTimerTarget::after_duration(Duration::from_secs(10)),
                     publish_as: None,

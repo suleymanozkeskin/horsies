@@ -56,7 +56,7 @@ impl CheckProblemCode {
     /// The kind of place that a problem of this code points to. Pure.
     #[expect(
         clippy::too_many_lines,
-        reason = "one arm for each of the 159 codes of the closed catalog"
+        reason = "one arm for each code of the closed catalog"
     )]
     pub const fn location_kind(self) -> LocationKind {
         use CheckProblemCode as C;
@@ -73,7 +73,10 @@ impl CheckProblemCode {
             | C::GraphJoinTreeTooLarge
             | C::SinkNodeNotInEndJoin
             | C::OutputNodeNotRequiredByEndJoin
+            | C::EndedNodeRequiredByEndJoin
             | C::GraphSignalWaitOfEndRequest
+            | C::SignalMatchKeyMissing
+            | C::SignalMatchKeyNotTaken
             | C::SleepLongerThanDeadline
             | C::NodeDefinitionNotInDefinitions
             | C::GraphNestsItselfWithoutWaitsFor
@@ -107,7 +110,9 @@ impl CheckProblemCode {
             | C::NewSegmentOfAnotherWorkflow
             | C::InlineStepTaskPublishesValue
             | C::OutcomeDiscardedWithoutIgnore
-            | C::WaitTargetsNotDeclared => K::Body,
+            | C::WaitTargetsNotDeclared
+            | C::WaitTargetNotNamed
+            | C::StopRequestNotRead => K::Body,
             C::GraphTooManyNodes
             | C::GraphTooLarge
             | C::RunLimitKeyOfAnotherInput
@@ -165,6 +170,7 @@ impl CheckProblemCode {
             | C::RunLimitLiveMaxOpenDiffersFromInitial
             | C::TaskRunLimitConflict
             | C::ScheduleNameOwnedByData
+            | C::ScheduleNameOwnedByOtherSet
             | C::ScheduleStoredInputDoesNotFit
             | C::BodySourceNotAvailable
             | C::BodyScanBoundReached
@@ -200,6 +206,7 @@ impl CheckProblemCode {
             | C::AppDatabaseUnreadable
             | C::WorkerHasNoSeatForTaskMode
             | C::WorkerHasNoDatabaseStepConnections
+            | C::WorkerHasNoScheduler
             | C::AppDatabaseNameRepeated
             | C::NameTextInvalid
             | C::DurationNotWholeDays => K::Configuration,
@@ -226,7 +233,7 @@ impl CheckProblemCode {
     /// The origin of this code. Pure.
     #[expect(
         clippy::too_many_lines,
-        reason = "one arm for each of the 159 codes of the closed catalog"
+        reason = "one arm for each code of the closed catalog"
     )]
     pub const fn origin(self) -> CheckOrigin {
         match self {
@@ -244,6 +251,8 @@ impl CheckProblemCode {
             CheckProblemCode::LimitedWorkflowWithoutDeadline => CheckOrigin::CoreStatic,
             CheckProblemCode::SignalNameReserved => CheckOrigin::CoreStatic,
             CheckProblemCode::GraphSignalWaitOfEndRequest => CheckOrigin::CoreStatic,
+            CheckProblemCode::SignalMatchKeyMissing => CheckOrigin::CoreStatic,
+            CheckProblemCode::SignalMatchKeyNotTaken => CheckOrigin::CoreStatic,
             CheckProblemCode::ErrorCodeTextInvalid => CheckOrigin::CoreStatic,
             CheckProblemCode::ErrorCodeRepeated => CheckOrigin::CoreStatic,
             CheckProblemCode::ErrorCodeReserved => CheckOrigin::CoreStatic,
@@ -340,6 +349,7 @@ impl CheckProblemCode {
             CheckProblemCode::RunLimitLiveMaxOpenDiffersFromInitial => CheckOrigin::Live,
             CheckProblemCode::TaskRunLimitConflict => CheckOrigin::Live,
             CheckProblemCode::ScheduleNameOwnedByData => CheckOrigin::Live,
+            CheckProblemCode::ScheduleNameOwnedByOtherSet => CheckOrigin::Live,
             CheckProblemCode::VersionDefinitionConflict => CheckOrigin::Live,
             CheckProblemCode::WorkflowFormConflict => CheckOrigin::Live,
             CheckProblemCode::EndHookTargetMaximumReached => CheckOrigin::Live,
@@ -365,6 +375,7 @@ impl CheckProblemCode {
             CheckProblemCode::AppDatabaseNameRepeated => CheckOrigin::CoreStatic,
             CheckProblemCode::WorkerHasNoSeatForTaskMode => CheckOrigin::CoreStatic,
             CheckProblemCode::WorkerHasNoDatabaseStepConnections => CheckOrigin::CoreStatic,
+            CheckProblemCode::WorkerHasNoScheduler => CheckOrigin::CoreStatic,
             CheckProblemCode::TimeZoneUnknown => CheckOrigin::CoreStatic,
             CheckProblemCode::CronExpressionMalformed => CheckOrigin::CoreStatic,
             CheckProblemCode::DurationNotWholeSeconds => CheckOrigin::CoreStatic,
@@ -388,6 +399,9 @@ impl CheckProblemCode {
             CheckProblemCode::OnStopRequestOnSharedTask => CheckOrigin::CoreStatic,
             CheckProblemCode::NameTextInvalid => CheckOrigin::CoreStatic,
             CheckProblemCode::ErrorDataMemberReserved => CheckOrigin::Client,
+            CheckProblemCode::EndedNodeRequiredByEndJoin => CheckOrigin::CoreStatic,
+            CheckProblemCode::WaitTargetNotNamed => CheckOrigin::Client,
+            CheckProblemCode::StopRequestNotRead => CheckOrigin::Client,
         }
     }
 }

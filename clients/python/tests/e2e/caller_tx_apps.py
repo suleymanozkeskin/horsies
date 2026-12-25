@@ -32,7 +32,7 @@ class Effect:
     marker_dir: str
 
 
-@horsies.signal('tx.go', buffer_limit=4)
+@horsies.signal('tx.go', buffer_limit=4, match_key=horsies.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class GoSignal(horsies.Signal[None]):
     note: str
@@ -147,10 +147,10 @@ class DbStepIn:
 async def tx_db_step(tx: horsies.AsyncCallerTransaction, data: DbStepIn) -> horsies.DatabaseStepResult[str, TxFailure]:
     target = horsies.WorkflowRunId.parse(data.target)
     assert isinstance(target, horsies.Ok), target
-    started = await tx.start(tx_flow, data.child)
-    assert isinstance(started, horsies.StartHeld), f'tx.start in a database step: {started}'
-    signaled = await tx.signal(tx_wait.ref(target.value), GoSignal(note=f'from-step-{data.signal_label}'), match_key=data.signal_label)
-    assert isinstance(signaled, horsies.SignalHeld), f'tx.signal in a database step: {signaled}'
+    started = await tx.after_commit.start(tx_flow, data.child)
+    assert isinstance(started, horsies.StartHeld), f'tx.after_commit.start in a database step: {started}'
+    signaled = await tx.after_commit.signal(tx_wait.ref(target.value), GoSignal(note=f'from-step-{data.signal_label}'), match_key=data.signal_label)
+    assert isinstance(signaled, horsies.SignalHeld), f'tx.after_commit.signal in a database step: {signaled}'
     if not data.commit:
         return horsies.Err(TxFailure(reason='rolled back'))
     return horsies.Ok(started.run.id.to_text())
@@ -195,6 +195,18 @@ def app_databases_of_env() -> tuple[horsies.AppDatabase, ...]:
     )
 
 
+def refused_call_line(event: horsies.HeldCallRefusedEvent) -> str:
+    """The line that the notice handler writes for a refused held call."""
+    return f'{event.run!r} {event.verb.value} {event.definition!r} {event.item} {event.code}'
+
+
+def _record_refused_call(event: horsies.FeedEvent) -> None:
+    path = environment.optional_variable('HORSIES_REFUSED_CALLS_FILE')
+    if path and isinstance(event, horsies.HeldCallRefusedEvent):
+        with pathlib.Path(path).open('a', encoding='utf-8') as file:
+            file.write(f'{refused_call_line(event)}\n')
+
+
 def _build_worker_app() -> horsies.AsyncHorsies:
     worker = horsies.Worker(
         'e2e-caller-tx',
@@ -209,6 +221,7 @@ def _build_worker_app() -> horsies.AsyncHorsies:
         app_databases=app_databases_of_env(),
     )
     assert isinstance(created, horsies.Ok), f'AsyncHorsies.create failed: {created}'
+    created.value.ops.on_notice(_record_refused_call)
     return created.value
 
 

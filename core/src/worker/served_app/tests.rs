@@ -28,7 +28,7 @@ fn definitions() -> AppDefinitions {
         }],
         workflows: Vec::new(),
         workflow_versions: Vec::new(),
-        code_schedules: Vec::new(),
+        code_schedules: crate::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
             cluster_cap: None,
@@ -174,7 +174,7 @@ fn a_refusal_names_the_definition_and_the_field_that_differ() {
             "the workflow \"order\" differs in its signals",
         ),
         (
-            |app| app.code_schedules[0] = schedule("nightly", "app.tasks.other", b"1"),
+            |app| app.code_schedules.listed_mut()[0] = schedule("nightly", "app.tasks.other", b"1"),
             "the schedule \"nightly\" differs in its target",
         ),
     ];
@@ -182,6 +182,7 @@ fn a_refusal_names_the_definition_and_the_field_that_differ() {
         let mut app = app_of(&["a"], &["paid"]);
         app.tasks[0].options = stored(5, "");
         app.code_schedules
+            .listed_mut()
             .push(schedule("nightly", "app.tasks.echo", b"1"));
         app
     };
@@ -266,10 +267,12 @@ fn no_member_of_the_stored_options_is_unknown_to_the_comparison() {
 fn the_settings_of_the_app_and_the_input_of_a_schedule_do_not_count() {
     let mut app = definitions();
     app.code_schedules
+        .listed_mut()
         .push(schedule("nightly", "app.tasks.echo", b"1"));
     let mut other = definitions();
     other
         .code_schedules
+        .listed_mut()
         .push(schedule("nightly", "app.tasks.echo", b"2"));
     other.retention_classes.clear();
     other.error_codes.push("OWN_CODE".to_owned());

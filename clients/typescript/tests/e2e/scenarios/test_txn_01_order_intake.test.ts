@@ -80,12 +80,12 @@ async function txCalls<Conn extends H.CallerConnection>(
   orderId: string,
 ): Promise<RawPlaced> {
   const ref: OrderRef = { orderId };
-  const sent = await tx.send(prog.confirmEmail, ref);
-  const started = requireKind(await tx.start(prog.fulfil, ref), "START_HELD", `${orderId} started`);
-  const signalled = await tx.signal(started.run, Paid, { amountCents: 1_000 }, { matchKey: orderId });
-  const invoiced = await tx.start(prog.invoice, ref);
+  const sent = await tx.now.send(prog.confirmEmail, ref);
+  const started = requireKind(await tx.afterCommit.start(prog.fulfil, ref), "START_HELD", `${orderId} started`);
+  const signalled = await tx.afterCommit.signal(started.run, Paid, { amountCents: 1_000 }, { matchKey: orderId });
+  const invoiced = await tx.afterCommit.start(prog.invoice, ref);
 
-  const keyed = await tx.sendKeyed(prog.sendReceipt, ref, {
+  const keyed = await tx.afterCommit.sendKeyed(prog.sendReceipt, ref, {
     key: H.Once(`receipt-${orderId}`, { keep: H.Duration.hours(1) }),
   });
 
@@ -478,8 +478,8 @@ describe("TXN-01 the application's transaction beside no worker and beside other
 
         const { sent, held } = await committed(app, url, async (tx) => {
           const calls = {
-            sent: ofKind(await tx.send(prog.confirmEmail, order), "SENT_ON_COMMIT", "o1 sent"),
-            held: ofKind(await tx.start(prog.invoice, order), "START_HELD", "o1 started"),
+            sent: ofKind(await tx.now.send(prog.confirmEmail, order), "SENT_ON_COMMIT", "o1 sent"),
+            held: ofKind(await tx.afterCommit.start(prog.invoice, order), "START_HELD", "o1 started"),
           };
 
           for (const unseen of [await app.state(calls.sent.run), await app.state(calls.held.run)]) {
@@ -553,15 +553,15 @@ describe("TXN-01 the application's transaction beside no worker and beside other
 
         const { calls, other } = await committed(app, url, async (tx) => {
           const held = {
-            sent: ofKind(await tx.send(prog.confirmEmail, order), "SENT_ON_COMMIT", "o1 sent"),
+            sent: ofKind(await tx.now.send(prog.confirmEmail, order), "SENT_ON_COMMIT", "o1 sent"),
             signalled: ofKind(
-              await tx.signal(toSignal, Paid, { amountCents: 1 }, { matchKey: "to-signal" }), "SIGNAL_HELD", "to-signal",
+              await tx.afterCommit.signal(toSignal, Paid, { amountCents: 1 }, { matchKey: "to-signal" }), "SIGNAL_HELD", "to-signal",
             ),
             cancelled: ofKind(
-              await tx.signal(toCancel, Paid, { amountCents: 1 }, { matchKey: "to-cancel" }), "SIGNAL_HELD", "to-cancel",
+              await tx.afterCommit.signal(toCancel, Paid, { amountCents: 1 }, { matchKey: "to-cancel" }), "SIGNAL_HELD", "to-cancel",
             ),
-            keyed: ofKind(await tx.sendKeyed(prog.sendReceipt, order, { key }), "SEND_HELD", "o1 keyed"),
-            graph: ofKind(await tx.start(prog.invoice, order), "START_HELD", "o1 started"),
+            keyed: ofKind(await tx.afterCommit.sendKeyed(prog.sendReceipt, order, { key }), "SEND_HELD", "o1 keyed"),
+            graph: ofKind(await tx.afterCommit.start(prog.invoice, order), "START_HELD", "o1 started"),
           };
 
           // The locks of the open transaction, read from another connection.

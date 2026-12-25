@@ -2313,6 +2313,7 @@ def _l36_diamond_nodes(
     execution=horsies.Execution.SHARED,
     deadline=timedelta(minutes=15),
     check_inputs=(_L36_CHECK_INPUT,),
+    waits_on=(fault_l36_wf_step_shared_async, fault_l36_wf_step_isolated),
 )
 def fault_l36_diamond_promote_async(g: horsies.GraphBuilder, value: L36DiamondInput) -> horsies.GraphEnd[str]:
     return _l36_diamond_nodes(g, value, fault_l36_wf_step_shared_async, fault_l36_wf_step_isolated)
@@ -2324,6 +2325,7 @@ def fault_l36_diamond_promote_async(g: horsies.GraphBuilder, value: L36DiamondIn
     execution=horsies.Execution.SHARED,
     deadline=timedelta(minutes=15),
     check_inputs=(_L36_CHECK_INPUT,),
+    waits_on=(fault_l36_wf_step_shared_thread, fault_l36_wf_step_isolated),
 )
 def fault_l36_diamond_promote_thread(g: horsies.GraphBuilder, value: L36DiamondInput) -> horsies.GraphEnd[str]:
     return _l36_diamond_nodes(g, value, fault_l36_wf_step_shared_thread, fault_l36_wf_step_isolated)
@@ -2337,6 +2339,7 @@ def fault_l36_diamond_promote_thread(g: horsies.GraphBuilder, value: L36DiamondI
     check_inputs=(
         L36DiamondInput(run_id='check', wf_label='check', step_a_gate='', step_b_gate='b_go', step_c_gate='c_go'),
     ),
+    waits_on=(fault_l36_wf_step_shared_async,),
 )
 def fault_l36_diamond_isolated_step(g: horsies.GraphBuilder, value: L36DiamondInput) -> horsies.GraphEnd[str]:
     return _l36_diamond_nodes(g, value, fault_l36_wf_step_shared_async, fault_l36_wf_step_shared_async)

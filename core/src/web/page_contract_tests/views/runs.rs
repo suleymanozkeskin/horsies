@@ -23,7 +23,8 @@ use crate::web::started_by::StartedByView;
 use crate::web::time_text::{task_run_text, workflow_run_text, RunIdView};
 use crate::web::view::{
     AttemptStatusView, AttemptView, EndedRunView, LifecycleView, LiveAttemptView, PageView,
-    RunLimitView, ScheduleView, TaskDetailView, TaskEntryView, TaskRunView, ValueView,
+    PlaceReuseView, RunLimitView, ScheduleView, TaskDetailView, TaskEntryView, TaskRunView,
+    ValueView,
 };
 
 fn page<T>(entries: Vec<T>) -> PageView<T> {
@@ -336,7 +337,7 @@ fn run_limits() -> PageView<RunLimitView> {
             name: "per_customer".to_owned(),
             max_open: 4,
             when_full: "WAIT",
-            place_reuse_after_seconds: None,
+            place_reuse: None,
             key_field: Some("customer".to_owned()),
             keys_in_use: 12,
             full_keys: 1,
@@ -349,7 +350,10 @@ fn run_limits() -> PageView<RunLimitView> {
             name: "burst".to_owned(),
             max_open: 10,
             when_full: "REFUSE",
-            place_reuse_after_seconds: Some(60.0),
+            place_reuse: Some(PlaceReuseView {
+                seconds: 60.0,
+                counts_from: "TAKE",
+            }),
             key_field: None,
             keys_in_use: 1,
             full_keys: 0,

@@ -81,7 +81,8 @@ async fn commit_send(
         )
         .await
         .expect("insert the payout row");
-        tx.send_keyed(program::pay_out_call(payout()), send_key())
+        tx.after_commit()
+            .send_keyed(program::pay_out_call(payout()), send_key())
             .await
             .expect("the held keyed send")
     };
@@ -109,7 +110,8 @@ async fn commit_rerun(
         .expect("begin the rerun transaction");
     let held = {
         let mut tx = app.transaction_in(&mut pg_tx, program::PAYOUTS_DATABASE);
-        tx.rerun_keyed(source, rerun_key(), "the payout was refused")
+        tx.after_commit()
+            .rerun_keyed(source, rerun_key(), "the payout was refused")
             .await
             .expect("the held keyed rerun")
     };

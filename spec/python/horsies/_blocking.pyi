@@ -16,8 +16,8 @@ from ._codes import (
     RecordedValueInvalid, ServeDeploy, ServeInvalid, ServeTransient,
 )
 from ._context import (
-    ChildAtParentEnd, ChildPending, NewSegment, Pending, SignalArrival, SignalReceived, StepItem, TimeReached,
-    WaitAllMember, WaitMember,
+    ChildAtParentEnd, ChildPending, NewSegment, OtherMembers, Pending, SignalArrival, SignalReceived, StepItem,
+    TimeReached, WaitAllMember, WaitMember,
 )
 from ._definitions import (
     DatabaseStepTask, Deadline, Definitions, DurableFunction, EndHook, Graph, Once, Patch, PublishedValue, Queue,
@@ -25,17 +25,16 @@ from ._definitions import (
 )
 from ._outcomes import (
     AttemptPublishedReadOutcome, AttemptsReadOutcome, BatchSendOutcome, BatchStartOutcome, CallAnswerOutcome,
-    ChangeWaitOutcome, ChildOutcome, DatabaseTimeOutcome, DedupSignalOrStartOutcome, DedupSignalOutcome,
-    DeferredRerun, DeferredRerunKeyed, DeferredSend, DeferredSendBatch, DeferredSendBatchKeyed, DeferredSendKeyed,
-    DeferredSignal, DeferredSignalOrStart, DeferredStart, DeferredStartBatch, DeferredStartBatchKeyed,
-    DeferredStartKeyed, DrainWorkerOutcome, DurableWaitOutcome, Eighth, EndHooksReadOutcome, Err,
-    FeedPositionOutcome, FeedReadOutcome, FeedRegisterOutcome, FeedUnregisterOutcome, Fifth, First, Fourth,
-    GraphChildOutcome, GraphStepsReadOutcome, GraphWaitOutcome, HealthOutcome, HistoryReadOutcome,
-    InputReadOutcome, KeyedBatchSendOutcome, KeyedBatchStartOutcome, KeyedSendOutcome, KeyedStartOutcome,
-    KeyedTaskRerunOutcome, KeyedWorkflowRerunOutcome, LimitRunsOutcome, LimitStateOutcome, ListRunsOutcome,
-    LiveCheckOutcome, MaybeBatchSent, MaybeBatchStarted, MaybeRerun, MaybeSent, MaybeSignaled, MaybeStarted,
-    MoveToVersionOutcome, NoStopRequest, NoWaitBatchSendOutcome, NoWaitBatchStartOutcome,
-    NoWaitDedupSignalOrStartOutcome, NoWaitDedupSignalOutcome, NoWaitKeyedBatchSendOutcome,
+    ChangeWaitOutcome, ChildOutcome, DatabaseTimeOutcome, DedupSignalOutcome, DeferredRerun, DeferredRerunKeyed,
+    DeferredSend, DeferredSendBatch, DeferredSendBatchKeyed, DeferredSendKeyed, DeferredSignal,
+    DeferredSignalOrStart, DeferredStart, DeferredStartBatch, DeferredStartBatchKeyed, DeferredStartKeyed,
+    DrainWorkerOutcome, DurableWaitOutcome, Eighth, EndHooksReadOutcome, Err, FeedPositionOutcome, FeedReadOutcome,
+    FeedRegisterOutcome, FeedUnregisterOutcome, Fifth, First, Fourth, GraphChildOutcome, GraphStepsReadOutcome,
+    GraphWaitOutcome, HealthOutcome, HistoryReadOutcome, InputReadOutcome, KeyedBatchSendOutcome,
+    KeyedBatchStartOutcome, KeyedSendOutcome, KeyedStartOutcome, KeyedTaskRerunOutcome, KeyedWorkflowRerunOutcome,
+    LimitRunsOutcome, LimitStateOutcome, ListRunsOutcome, LiveCheckOutcome, MaybeBatchSent, MaybeBatchStarted,
+    MaybeRerun, MaybeSent, MaybeSignaled, MaybeStarted, MoveToVersionOutcome, NoStopRequest,
+    NoWaitBatchSendOutcome, NoWaitBatchStartOutcome, NoWaitDedupSignalOutcome, NoWaitKeyedBatchSendOutcome,
     NoWaitKeyedBatchStartOutcome, NoWaitKeyedSendOutcome, NoWaitKeyedStartOutcome, NoWaitMoveToVersionOutcome,
     NoWaitRepeatBatchSendOutcome, NoWaitRepeatBatchStartOutcome, NoWaitRepeatSendOutcome,
     NoWaitRepeatSignalOutcome, NoWaitRepeatStartOutcome, NoWaitRequestEndOutcome, NoWaitSendOutcome,
@@ -86,31 +85,41 @@ class StepConnection:
 
 
 @final
-class CallerTransaction[C: DbConnection = StepConnection]:
-    """Calls written in an open caller transaction on the horsies database. A failed call leaves the transaction able
-    only to roll back; the commit of the caller decides, so there is no `Maybe...`. An unkeyed send, an unkeyed send
-    batch and an unkeyed rerun are written in the transaction (`...OnCommit`); every other call is held and horsies
-    applies it after the commit (`...Held`). Usable as a context manager; it never commits or rolls back."""
-    @property
-    def connection(self) -> C:
-        """The driver connection, for the SQL of the application in this transaction."""
-    def __enter__(self) -> Self: ...
-    def __exit__(
-        self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None
-    ) -> None: ...
+class CallsNow:
+    """`tx.now`: the calls that horsies writes in the caller transaction (`...OnCommit`). The run exists if and only if
+    the transaction commits. An unkeyed send, an unkeyed send batch and an unkeyed rerun are the only calls that horsies
+    can write there; every other call is in `tx.after_commit`."""
     def send[In, T, E](
         self, task: Task[In, T, E], input: In, *, deadline: Deadline | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
         queue: Queue | None = None,
     ) -> TxSendOutcome[TaskRunRef[In, T, E]]: ...
+    def send_batch[In, T, E](
+        self, task: Task[In, T, E], items: Sequence[SendItem[In]]
+    ) -> TxSendBatchOutcome[TaskRunRef[In, T, E]]: ...
+    @overload
+    def rerun[In, T, E](
+        self, source: TaskRunRef[In, T, E], *, reason: str
+    ) -> TxTaskRerunOutcome[TaskRunRef[In, T, E]]: ...
+    @overload
+    def rerun[In, T, E](
+        self, source: DurableRunRef[In, T, E], *, reason: str
+    ) -> TxWorkflowRerunOutcome[DurableRunRef[In, T, E]]: ...
+    @overload
+    def rerun[In, T](
+        self, source: GraphRunRef[In, T], *, reason: str
+    ) -> TxWorkflowRerunOutcome[GraphRunRef[In, T]]: ...
+
+@final
+class CallsAfterCommit:
+    """`tx.after_commit`: the held calls (`...Held`). The transaction stores the call, and horsies applies it after the
+    commit. The apply can refuse the call when the transaction has already committed: `app.call_answer(held.call)` reads
+    its answer. A rollback leaves no call."""
     def send_keyed[In, T, E](
         self, task: Task[In, T, E], input: In, *, key: Once, deadline: Deadline | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
         queue: Queue | None = None,
     ) -> TxSendKeyedOutcome[TaskRunRef[In, T, E]]: ...
-    def send_batch[In, T, E](
-        self, task: Task[In, T, E], items: Sequence[SendItem[In]]
-    ) -> TxSendBatchOutcome[TaskRunRef[In, T, E]]: ...
     def send_batch_keyed[In, T, E](
         self, task: Task[In, T, E], items: Sequence[KeyedSendItem[In]]
     ) -> TxSendBatchKeyedOutcome[TaskRunRef[In, T, E]]: ...
@@ -163,7 +172,9 @@ class CallerTransaction[C: DbConnection = StepConnection]:
     def signal_or_start[In, T, E](  # pyright: ignore[reportOverlappingOverload]  # SAFETY: a `Signal[Never]` fits the overload of `Signal[R]` too, with `R = Never`; the first overload wins.
         self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once,
         match_key: str | None = None, dedup_key: str | None = None,
-    ) -> TxSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]: ...
+    ) -> TxSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:
+        """Held: signals the open run of `key`, or starts a new run with `key` and the signal, after the commit.
+        `dedup_key` is optional here: the commit decides whether the call exists, and `app.call_answer` reads it."""
     @overload
     def signal_or_start[In, T](
         self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None = None,
@@ -174,18 +185,6 @@ class CallerTransaction[C: DbConnection = StepConnection]:
         self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[R], *, key: Once,
         match_key: str | None = None, dedup_key: str | None = None,
     ) -> TxSignalOrStartOutcome[DurableRunRef[In, T, E], SignalAwaitingReply[R]]: ...
-    @overload
-    def rerun[In, T, E](
-        self, source: TaskRunRef[In, T, E], *, reason: str
-    ) -> TxTaskRerunOutcome[TaskRunRef[In, T, E]]: ...
-    @overload
-    def rerun[In, T, E](
-        self, source: DurableRunRef[In, T, E], *, reason: str
-    ) -> TxWorkflowRerunOutcome[DurableRunRef[In, T, E]]: ...
-    @overload
-    def rerun[In, T](
-        self, source: GraphRunRef[In, T], *, reason: str
-    ) -> TxWorkflowRerunOutcome[GraphRunRef[In, T]]: ...
     @overload
     def rerun_keyed[In, T, E](
         self, source: TaskRunRef[In, T, E], *, reason: str, key: Once
@@ -200,15 +199,30 @@ class CallerTransaction[C: DbConnection = StepConnection]:
     ) -> TxRerunKeyedOutcome[GraphRunRef[In, T]]: ...
 
 @final
-class OutboxTransaction[C: DbConnection = DbConnection]:
-    """Calls written in an open caller transaction on a separate app database. Every call writes one outbox row and is
-    held (`...Held`); horsies applies it on the horsies database after the commit."""
+class CallerTransaction[C: DbConnection = StepConnection]:
+    """An open caller transaction on the horsies database. Its two objects say when a call takes effect: `now` writes the
+    call in the transaction, and `after_commit` holds the call, which horsies applies after the commit. A failed call
+    leaves the transaction able only to roll back; the commit of the caller decides, so there is no `Maybe...`. Usable as
+    a context manager; it never commits or rolls back."""
     @property
-    def connection(self) -> C: ...
+    def connection(self) -> C:
+        """The driver connection, for the SQL of the application in this transaction."""
+    @property
+    def now(self) -> CallsNow:
+        """The calls that are written in this transaction: `send`, `send_batch` and `rerun`."""
+    @property
+    def after_commit(self) -> CallsAfterCommit:
+        """The calls that horsies applies after this transaction commits: every keyed call, start and signal."""
     def __enter__(self) -> Self: ...
     def __exit__(
         self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None
     ) -> None: ...
+
+@final
+class OutboxCallsAfterCommit:
+    """`tx.after_commit` of a transaction on an app database: every call writes one outbox row and is held (`...Held`).
+    horsies applies it on the horsies database after the commit. The apply can refuse the call:
+    `app.call_answer(held.call)` reads its answer."""
     def send[In, T, E](
         self, task: Task[In, T, E], input: In, *, deadline: Deadline | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
@@ -274,7 +288,9 @@ class OutboxTransaction[C: DbConnection = DbConnection]:
     def signal_or_start[In, T, E](  # pyright: ignore[reportOverlappingOverload]  # SAFETY: a `Signal[Never]` fits the overload of `Signal[R]` too, with `R = Never`; the first overload wins.
         self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once,
         match_key: str | None = None, dedup_key: str | None = None,
-    ) -> OutboxSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]: ...
+    ) -> OutboxSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:
+        """Held: signals the open run of `key`, or starts a new run with `key` and the signal, after the commit.
+        `dedup_key` is optional here: the commit decides whether the call exists, and `app.call_answer` reads it."""
     @overload
     def signal_or_start[In, T](
         self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None = None,
@@ -305,6 +321,20 @@ class OutboxTransaction[C: DbConnection = DbConnection]:
     def rerun_keyed[In, T](
         self, source: GraphRunRef[In, T], *, reason: str, key: Once
     ) -> OutboxRerunKeyedOutcome[GraphRunRef[In, T]]: ...
+
+@final
+class OutboxTransaction[C: DbConnection = DbConnection]:
+    """An open caller transaction on a separate app database. It has only `after_commit`: no call can be a part of the
+    commit of another database. Usable as a context manager; it never commits or rolls back."""
+    @property
+    def connection(self) -> C: ...
+    @property
+    def after_commit(self) -> OutboxCallsAfterCommit:
+        """The calls that horsies applies after this transaction commits."""
+    def __enter__(self) -> Self: ...
+    def __exit__(
+        self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None
+    ) -> None: ...
 
 @final
 class Schedules:
@@ -502,34 +532,20 @@ class NoWaitApp:
     @overload
     def signal_or_start[In, T, E](  # pyright: ignore[reportOverlappingOverload]  # SAFETY: a `Signal[Never]` fits the overload of `Signal[R]` too, with `R = Never`; the first overload wins.
         self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once,
-        match_key: str | None = None, dedup_key: None = None,
-    ) -> NoWaitSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:
-        """Signals the open run of `key`, or starts a new run with `key` and the signal, in one step."""
-    @overload
-    def signal_or_start[In, T](
-        self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None = None,
-        dedup_key: None = None,
-    ) -> NoWaitSignalOrStartOutcome[GraphRunRef[In, T], SignalSent]: ...
-    @overload
-    def signal_or_start[In, T, E, R](
-        self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[R], *, key: Once,
-        match_key: str | None = None, dedup_key: None = None,
-    ) -> NoWaitSignalOrStartOutcome[DurableRunRef[In, T, E], SignalAwaitingReply[R]]: ...
-    @overload
-    def signal_or_start[In, T, E](  # pyright: ignore[reportOverlappingOverload]  # SAFETY: a `Signal[Never]` fits the overload of `Signal[R]` too, with `R = Never`; the first overload wins.
-        self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once,
         match_key: str | None = None, dedup_key: str,
-    ) -> NoWaitDedupSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]: ...
+    ) -> NoWaitSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:
+        """Signals the open run of `key`, or starts a new run with `key` and the signal, in one step. `dedup_key` makes the
+        same call again safe after a lost reply: the signal is delivered once."""
     @overload
     def signal_or_start[In, T](
         self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None = None,
         dedup_key: str,
-    ) -> NoWaitDedupSignalOrStartOutcome[GraphRunRef[In, T], SignalSent]: ...
+    ) -> NoWaitSignalOrStartOutcome[GraphRunRef[In, T], SignalSent]: ...
     @overload
     def signal_or_start[In, T, E, R](
         self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[R], *, key: Once,
         match_key: str | None = None, dedup_key: str,
-    ) -> NoWaitDedupSignalOrStartOutcome[DurableRunRef[In, T, E], SignalAwaitingReply[R]]: ...
+    ) -> NoWaitSignalOrStartOutcome[DurableRunRef[In, T, E], SignalAwaitingReply[R]]: ...
     @overload
     def repeat[R](
         self, maybe: MaybeSent[R, LostReplyOnlyAsRepeat]
@@ -693,33 +709,20 @@ class Horsies(NoWaitApp):
     @overload
     def signal_or_start[In, T, E](  # pyright: ignore[reportOverlappingOverload]  # SAFETY: a `Signal[Never]` fits the overload of `Signal[R]` too, with `R = Never`; the first overload wins.
         self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once,
-        match_key: str | None = None, dedup_key: None = None,
-    ) -> SignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]: ...
-    @overload
-    def signal_or_start[In, T](
-        self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None = None,
-        dedup_key: None = None,
-    ) -> SignalOrStartOutcome[GraphRunRef[In, T], SignalSent]: ...
-    @overload
-    def signal_or_start[In, T, E, R](
-        self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[R], *, key: Once,
-        match_key: str | None = None, dedup_key: None = None,
-    ) -> SignalOrStartOutcome[DurableRunRef[In, T, E], SignalAwaitingReply[R]]: ...
-    @overload
-    def signal_or_start[In, T, E](  # pyright: ignore[reportOverlappingOverload]  # SAFETY: a `Signal[Never]` fits the overload of `Signal[R]` too, with `R = Never`; the first overload wins.
-        self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once,
         match_key: str | None = None, dedup_key: str,
-    ) -> DedupSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]: ...
+    ) -> SignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:
+        """Signals the open run of `key`, or starts a new run with `key` and the signal, in one step. `dedup_key` makes the
+        same call again safe after a lost reply: the signal is delivered once."""
     @overload
     def signal_or_start[In, T](
         self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None = None,
         dedup_key: str,
-    ) -> DedupSignalOrStartOutcome[GraphRunRef[In, T], SignalSent]: ...
+    ) -> SignalOrStartOutcome[GraphRunRef[In, T], SignalSent]: ...
     @overload
     def signal_or_start[In, T, E, R](
         self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[R], *, key: Once,
         match_key: str | None = None, dedup_key: str,
-    ) -> DedupSignalOrStartOutcome[DurableRunRef[In, T, E], SignalAwaitingReply[R]]: ...
+    ) -> SignalOrStartOutcome[DurableRunRef[In, T, E], SignalAwaitingReply[R]]: ...
     @overload
     def rerun[In, T, E](
         self, source: TaskRunRef[In, T, E], *, reason: str
@@ -1099,7 +1102,9 @@ class WorkflowContext:
     def signal_or_start[In, T, E](  # pyright: ignore[reportOverlappingOverload]  # SAFETY: a `Signal[Never]` fits the overload of `Signal[R]` too, with `R = Never`; the first overload wins.
         self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once,
         match_key: str | None = None, dedup_key: str | None = None,
-    ) -> RecordedSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]: ...
+    ) -> RecordedSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:
+        """Signals the open run of `key`, or starts a new run with `key` and the signal, in one step. Recorded.
+        `dedup_key` is optional here: the record of this run holds the call, so a replay sends no second signal."""
     @overload
     def signal_or_start[In, T](
         self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None = None,
@@ -1126,41 +1131,50 @@ class WorkflowContext:
     # Variadic waits take 1 to 8 members (one overload per arity). A wait_first answer names its member by position.
     @overload
     def wait_first[A](
-        self, a: WaitMember[A], /, *, until: timedelta | datetime
+        self, a: WaitMember[A], /, *, until: timedelta | datetime,
+        others: OtherMembers = OtherMembers.LET_RUN,
     ) -> First[A] | TimeReached:
         """Waits for the first of 1 to 8 members, or `until` (> 0, no maximum). The answer names the member that came
-        first (`First(value)`, `Second(value)`, ...); it stops no other member."""
+        first (`First(value)`, `Second(value)`, ...). `others` says what happens to the other members: they go on, or
+        they are stopped before the answer."""
     @overload
     def wait_first[A, B](
-        self, a: WaitMember[A], b: WaitMember[B], /, *, until: timedelta | datetime
+        self, a: WaitMember[A], b: WaitMember[B], /, *, until: timedelta | datetime,
+        others: OtherMembers = OtherMembers.LET_RUN,
     ) -> First[A] | Second[B] | TimeReached: ...
     @overload
     def wait_first[A, B, C](
-        self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], /, *, until: timedelta | datetime
+        self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], /, *, until: timedelta | datetime,
+        others: OtherMembers = OtherMembers.LET_RUN,
     ) -> First[A] | Second[B] | Third[C] | TimeReached: ...
     @overload
     def wait_first[A, B, C, D](
-        self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], /, *, until: timedelta | datetime
+        self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], /, *, until: timedelta | datetime,
+        others: OtherMembers = OtherMembers.LET_RUN,
     ) -> First[A] | Second[B] | Third[C] | Fourth[D] | TimeReached: ...
     @overload
     def wait_first[A, B, C, D, E](
         self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C],
         d: WaitMember[D], e: WaitMember[E], /, *, until: timedelta | datetime,
+        others: OtherMembers = OtherMembers.LET_RUN,
     ) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | TimeReached: ...
     @overload
     def wait_first[A, B, C, D, E, F](
         self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C],
         d: WaitMember[D], e: WaitMember[E], f: WaitMember[F], /, *, until: timedelta | datetime,
+        others: OtherMembers = OtherMembers.LET_RUN,
     ) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | TimeReached: ...
     @overload
     def wait_first[A, B, C, D, E, F, G](
         self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D],
         e: WaitMember[E], f: WaitMember[F], g: WaitMember[G], /, *, until: timedelta | datetime,
+        others: OtherMembers = OtherMembers.LET_RUN,
     ) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | Seventh[G] | TimeReached: ...
     @overload
     def wait_first[A, B, C, D, E, F, G, H](
         self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D],
         e: WaitMember[E], f: WaitMember[F], g: WaitMember[G], h: WaitMember[H], /, *, until: timedelta | datetime,
+        others: OtherMembers = OtherMembers.LET_RUN,
     ) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | Seventh[G] | Eighth[H] | TimeReached: ...
     @overload
     def wait_all[A](
@@ -1263,8 +1277,8 @@ class WorkflowContext:
     def new_id(self) -> UUID:
         """A recorded UUID."""
     def patch_applies(self, patch: Patch) -> bool:
-        """Recorded: true in a run that reaches this call after the deploy that adds `patch`, false in a run that passed
-        this point before it. A replay gives the recorded answer."""
+        """Recorded: true in a run that first asks for `patch` after the deploy that adds it, false in a run that passed that
+        first call before the deploy. The first call decides: each later call gives the same answer, until a new segment."""
     def segment_steps_left(self) -> int:
         """The steps left in this segment before `SEGMENT_FULL`."""
     def new_segment[In](

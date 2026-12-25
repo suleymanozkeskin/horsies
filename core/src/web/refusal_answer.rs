@@ -259,6 +259,7 @@ macro_rules! deploy_answer_arms {
             | DeployCode::WorkflowFormConflict
             | DeployCode::VersionDefinitionConflict
             | DeployCode::ScheduleNameOwnedByData
+            | DeployCode::ScheduleNameOwnedByOtherSet
             | DeployCode::WorkerHostNameInvalid
             | DeployCode::RegistryIdRangeExhausted
             | DeployCode::WorkerPlacementNotOnLinux

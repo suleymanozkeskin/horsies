@@ -602,8 +602,8 @@ BEGIN
     IF FOUND AND v_owner = 2 THEN
         RAISE EXCEPTION 'SCHEDULE_NAME_OWNED_BY_DATA' USING ERRCODE = 'P0001';
     END IF;
-    INSERT INTO horsies_schedule_definitions (schedule_name_id, command_id, request_digest, created_at, deadline_after, task_name_id, workflow_id, catch_up, priority, retention_class_id, owner, target_kind, input, pattern, time_zone)
-    VALUES (p_name_id, NULL, md5('\x00')::uuid, horsies_now(), NULL, 1, NULL, 1, NULL, 1, 1, 1, '\x00', p_pattern, 'UTC')
+    INSERT INTO horsies_schedule_definitions (schedule_name_id, command_id, request_digest, created_at, deadline_after, task_name_id, workflow_id, catch_up, priority, retention_class_id, owner, target_kind, input, pattern, time_zone, schedule_set)
+    VALUES (p_name_id, NULL, md5('\x00')::uuid, horsies_now(), NULL, 1, NULL, 1, NULL, 1, 1, 1, '\x00', p_pattern, 'UTC', 'set')
     ON CONFLICT (schedule_name_id) DO UPDATE SET pattern = excluded.pattern;
     RETURN 'registered';
 END $f$;

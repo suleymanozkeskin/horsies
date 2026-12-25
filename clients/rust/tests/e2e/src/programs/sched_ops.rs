@@ -12,7 +12,8 @@ use horsies::{
     AllOf, Attempt, AttemptStop, Client, Config, Database, Definitions, DurableFunction,
     DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, Graph, GraphBuilder,
     GraphCall, GraphEnd, GraphRunRef, GraphSpec, InvalidConfig, NoError, Origin, RunStop, Schedule,
-    SchedulePattern, Scheduler, Task, TaskCall, TaskRunRef, TaskSpec, Worker, WorkflowContext,
+    SchedulePattern, ScheduleSet, Scheduler, Task, TaskCall, TaskRunRef, TaskSpec, Worker,
+    WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -132,24 +133,27 @@ pub fn definitions(mode: Mode) -> Definitions {
             .task::<AuditStep>()
             .graph::<NightlyGraph>()
             .durable_function::<Audit>()
-            .schedule(Schedule::new(
-                "tick",
-                Tick::call(Label {
-                    label: "tick".to_owned(),
-                }),
-                SchedulePattern::interval(TICK_EVERY),
-                UTC,
-                TICK_CATCH_UP,
-            ))
-            .schedule(Schedule::new(
-                "nightly",
-                NightlyGraph::call(Label {
-                    label: "nightly".to_owned(),
-                }),
-                SchedulePattern::interval(NIGHTLY_EVERY),
-                UTC,
-                NIGHTLY_CATCH_UP,
-            )),
+            .schedules(
+                ScheduleSet::new("test")
+                    .schedule(Schedule::new(
+                        "tick",
+                        Tick::call(Label {
+                            label: "tick".to_owned(),
+                        }),
+                        SchedulePattern::interval(TICK_EVERY),
+                        UTC,
+                        TICK_CATCH_UP,
+                    ))
+                    .schedule(Schedule::new(
+                        "nightly",
+                        NightlyGraph::call(Label {
+                            label: "nightly".to_owned(),
+                        }),
+                        SchedulePattern::interval(NIGHTLY_EVERY),
+                        UTC,
+                        NIGHTLY_CATCH_UP,
+                    )),
+            ),
         Mode::Isolated | Mode::SharedThread => panic!("SCH-02 runs on shared_async"),
     }
 }

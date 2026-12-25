@@ -72,7 +72,7 @@ def program() -> Program:
         catch_up=1,
     )
     return Program(
-        definitions=horsies.Definitions(tasks=(held,), workflows=(broken,), schedules=(schedule,)),
+        definitions=horsies.Definitions(tasks=(held,), workflows=(broken,), schedules=horsies.ScheduleSet('test', (schedule,))),
         broken=broken,
         held=held,
     )

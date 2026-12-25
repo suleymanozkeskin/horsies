@@ -1,6 +1,6 @@
 // The registry, the worker, and the two app builders: a sender-only app for the HTTP server, and a worker app.
 
-import { Definitions, Duration, Horsies, Retention, type Err, type InvalidConfig, type Ok, type Worker } from "horsies";
+import { Definitions, Duration, Horsies, Retention, ScheduleSet, type Err, type InvalidConfig, type Ok, type Worker } from "horsies";
 
 import { DAILY_RECONCILE, HOURLY_DUNNING_SWEEP } from "./schedules";
 import {
@@ -30,7 +30,8 @@ export const DEFINITIONS = Definitions({
     finalizeReconciliationBody,
   ],
   workflows: [invoiceLifecycleBody, nightlyReconcileBody],
-  schedules: [DAILY_RECONCILE, HOURLY_DUNNING_SWEEP],
+  // the schedules have a name of their own, so another service on this database keeps its schedules.
+  schedules: ScheduleSet({ name: "billing", schedules: [DAILY_RECONCILE, HOURLY_DUNNING_SWEEP] }),
   // the retention default of the app lives with the definitions, so `horsies check` prints it.
   defaultRetention: Retention.days(14),
 });
@@ -61,7 +62,7 @@ export function createApiApp(databaseUrl: string): Ok<Horsies> | Err<InvalidConf
   });
 }
 
-/** The worker and scheduler app of the background process. */
+/** The worker app of the background process. Its scheduler fires the schedules of the definitions. */
 export function createWorkerApp(databaseUrl: string): Ok<Horsies> | Err<InvalidConfig> {
   return Horsies.create(DEFINITIONS, {
     database: { url: databaseUrl },

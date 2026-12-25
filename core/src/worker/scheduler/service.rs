@@ -504,13 +504,14 @@ impl SchedulerService {
         self.stop.clone()
     }
 
-    /// Synchronize code-owned schedules prior to entering the tick loop.
+    /// Synchronize the code-owned schedules of the set `schedule_set` prior to entering the tick loop.
     pub async fn sync_code_schedules(
         &self,
+        schedule_set: &str,
         schedules: &[CodeScheduleInput],
         codec: Option<&dyn ValueCodec>,
     ) -> Result<SyncCodeSchedulesOutcome, ScheduleError> {
-        sync_code_schedules(&self.pool, self.log, schedules, codec).await
+        sync_code_schedules(&self.pool, self.log, schedule_set, schedules, codec).await
     }
 
     /// Run one bounded scheduler tick: the start of a pass of its own.

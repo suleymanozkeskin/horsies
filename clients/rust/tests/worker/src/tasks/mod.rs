@@ -3,11 +3,11 @@
 use std::time::Duration;
 
 use chrono_tz::Tz;
-use horsies::{Definitions, Schedule, SchedulePattern, Task};
+use horsies::{Cap, Cluster, Definitions, Schedule, SchedulePattern, ScheduleSet, Task};
 
 use crate::instance::{
-    Instance, SCHEDULE_CATCH_UP, SCHEDULE_CRON_EVERY_MINUTE, SCHEDULE_INTERVAL_SECONDS,
-    SCHEDULE_SIMPLE_INTERVAL, SCHEDULE_WITH_ARGS, SCHEDULED_VALUE,
+    CLUSTER_WIDE_CAP, Instance, SCHEDULE_CATCH_UP, SCHEDULE_CRON_EVERY_MINUTE,
+    SCHEDULE_INTERVAL_SECONDS, SCHEDULE_SIMPLE_INTERVAL, SCHEDULE_WITH_ARGS, SCHEDULED_VALUE,
 };
 
 pub mod basic;
@@ -33,11 +33,12 @@ pub fn definitions(instance: Instance) -> Definitions {
         Instance::Scheduler => add_scheduler_definitions(default_definitions()),
         Instance::QueuePriorityOutOfBound => Definitions::new().task::<custom::PriorityZeroTask>(),
         Instance::DefinitionProblems => problems::definitions(),
-        Instance::Default
-        | Instance::ClusterCap
-        | Instance::Recovery
-        | Instance::SoftCap
-        | Instance::Handlers => default_definitions(),
+        Instance::ClusterCap => {
+            default_definitions().cluster(Cluster::new().cluster_cap(Cap::AtMost(CLUSTER_WIDE_CAP)))
+        }
+        Instance::Default | Instance::Recovery | Instance::SoftCap | Instance::Handlers => {
+            default_definitions()
+        }
     }
 }
 
@@ -164,34 +165,37 @@ fn add_scheduler_definitions(defs: Definitions) -> Definitions {
         .task::<scheduled::ScheduledWithArgs>()
         .task::<scheduled::CatchUpTask>()
         .task::<scheduled::CronTask>()
-        .schedule(Schedule::new(
-            SCHEDULE_SIMPLE_INTERVAL,
-            scheduled::ScheduledSimple::call(()),
-            SchedulePattern::interval(Duration::from_secs(SCHEDULE_INTERVAL_SECONDS)),
-            Tz::UTC,
-            1,
-        ))
-        .schedule(Schedule::new(
-            SCHEDULE_WITH_ARGS,
-            scheduled::ScheduledWithArgs::call(scheduled::ScheduledArgsInput {
-                value: SCHEDULED_VALUE,
-            }),
-            SchedulePattern::interval(Duration::from_secs(SCHEDULE_INTERVAL_SECONDS)),
-            Tz::UTC,
-            1,
-        ))
-        .schedule(Schedule::new(
-            SCHEDULE_CATCH_UP,
-            scheduled::CatchUpTask::call(()),
-            SchedulePattern::interval(Duration::from_secs(1)),
-            Tz::UTC,
-            5,
-        ))
-        .schedule(Schedule::new(
-            SCHEDULE_CRON_EVERY_MINUTE,
-            scheduled::CronTask::call(()),
-            SchedulePattern::cron("* * * * *"),
-            Tz::UTC,
-            1,
-        ))
+        .schedules(
+            ScheduleSet::new("test")
+                .schedule(Schedule::new(
+                    SCHEDULE_SIMPLE_INTERVAL,
+                    scheduled::ScheduledSimple::call(()),
+                    SchedulePattern::interval(Duration::from_secs(SCHEDULE_INTERVAL_SECONDS)),
+                    Tz::UTC,
+                    1,
+                ))
+                .schedule(Schedule::new(
+                    SCHEDULE_WITH_ARGS,
+                    scheduled::ScheduledWithArgs::call(scheduled::ScheduledArgsInput {
+                        value: SCHEDULED_VALUE,
+                    }),
+                    SchedulePattern::interval(Duration::from_secs(SCHEDULE_INTERVAL_SECONDS)),
+                    Tz::UTC,
+                    1,
+                ))
+                .schedule(Schedule::new(
+                    SCHEDULE_CATCH_UP,
+                    scheduled::CatchUpTask::call(()),
+                    SchedulePattern::interval(Duration::from_secs(1)),
+                    Tz::UTC,
+                    5,
+                ))
+                .schedule(Schedule::new(
+                    SCHEDULE_CRON_EVERY_MINUTE,
+                    scheduled::CronTask::call(()),
+                    SchedulePattern::cron("* * * * *"),
+                    Tz::UTC,
+                    1,
+                )),
+        )
 }

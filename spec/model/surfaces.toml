@@ -12,12 +12,24 @@ meaning = "The calls that do not wait for another run: attempt.app in a task bod
 python = { async = "AsyncNoWaitApp", blocking = "NoWaitApp" }
 
 [surface.caller_transaction]
-meaning = "Calls written in an open caller transaction on the horsies database."
+meaning = "An open caller transaction on the horsies database: its connection and its two objects of calls. It has no verb of its own."
 python = { async = "AsyncCallerTransaction", blocking = "CallerTransaction" }
 
+[surface.calls_now]
+meaning = "The calls that are written in the caller transaction: the run exists if and only if the transaction commits."
+python = { async = "AsyncCallsNow", blocking = "CallsNow" }
+
+[surface.calls_after_commit]
+meaning = "The held calls of a caller transaction on the horsies database: horsies applies each one after the commit."
+python = { async = "AsyncCallsAfterCommit", blocking = "CallsAfterCommit" }
+
 [surface.outbox_transaction]
-meaning = "Calls written in an open caller transaction on a separate app database (every call is held)."
+meaning = "An open caller transaction on a separate app database: its connection and its object of held calls."
 python = { async = "AsyncOutboxTransaction", blocking = "OutboxTransaction" }
+
+[surface.outbox_calls_after_commit]
+meaning = "The calls of a caller transaction on a separate app database: each one is held in the outbox, and horsies applies it after the commit."
+python = { async = "AsyncOutboxCallsAfterCommit", blocking = "OutboxCallsAfterCommit" }
 
 [surface.schedules]
 python = { async = "AsyncSchedules", blocking = "Schedules" }

@@ -240,7 +240,7 @@ pub(crate) fn live_check_of(
 fn definition_count(definitions: &AppDefinitions) -> u32 {
     let count = definitions.tasks.len()
         + definitions.workflow_versions.len()
-        + definitions.code_schedules.len();
+        + definitions.code_schedules.listed().len();
     u32::try_from(count).unwrap_or(u32::MAX)
 }
 
@@ -486,7 +486,7 @@ mod tests {
             tasks: Vec::new(),
             workflows: Vec::new(),
             workflow_versions: Vec::new(),
-            code_schedules: Vec::new(),
+            code_schedules: crate::CodeSchedules::NoSet,
             cluster_settings: crate::broker::registries::ClusterSettingsDeclaration {
                 stored_value_limit: 8_388_608,
                 cluster_cap: None,

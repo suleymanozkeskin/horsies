@@ -793,6 +793,7 @@ dependencies = [
  "horsies-program-test-support",
  "libc",
  "opentelemetry",
+ "opentelemetry_sdk",
  "serde",
  "serde_json",
  "sysinfo",

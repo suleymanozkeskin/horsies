@@ -109,7 +109,11 @@ pub enum StateChangeAnswer {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TaskPublishedWaitAnswer {
     Published(Seen<PlainValue>),
-    /// The bound passed, or the run ended with no value newer than the token.
+    /// The run ended with no value newer than the token: no value can come.
+    NoMoreValues {
+        end: RunEndKind,
+    },
+    /// The bound passed while the run was open, in this state.
     TimedOut {
         last_state: TaskRunStateCode,
     },
@@ -119,7 +123,11 @@ pub enum TaskPublishedWaitAnswer {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkflowPublishedWaitAnswer {
     Published(Seen<PlainValue>),
-    /// The bound passed, or the run ended with no value newer than the token.
+    /// The run ended with no value newer than the token: no value can come.
+    NoMoreValues {
+        end: RunEndKind,
+    },
+    /// The bound passed while the run was open, in this state.
     TimedOut {
         state: WorkflowRunStateCode,
     },

@@ -32,9 +32,12 @@ const IDENTIFIER = "[$_\\p{ID_Start}][$\\p{ID_Continue}]*";
  * the function. A runtime gives the position of that name, or of the parenthesis after it. */
 const CALLEE_TO_POSITION = `\\s*(?:/\\*(?:[^*]|\\*(?!/))*\\*/\\s*)*(?:${IDENTIFIER}\\s*\\.\\s*)*(?:${IDENTIFIER}\\s*)?$`;
 
+/** The name before the `=` stands after a `:`, so it ends a type (`left: Single =`) and names no variable. */
+const NOT_IN_A_TYPE = "(?<!:\\s*[^=;{}(),\\n]*)";
+
 /** The forms of a declaration, each with its name in a group. */
 const DECLARATION_FORMS: readonly RegExp[] = [
-  new RegExp(`(?:^|[^$\\p{ID_Continue}])(${IDENTIFIER})\\s*=${CALLEE_TO_POSITION}`, "u"),
+  new RegExp(`(?:^|[^$\\p{ID_Continue}])${NOT_IN_A_TYPE}(${IDENTIFIER})\\s*=${CALLEE_TO_POSITION}`, "u"),
   new RegExp(
     `\\b(?:const|let|var|static|readonly)\\s+(${IDENTIFIER})\\s*:(?:(?!\\b(?:const|let|var|static)\\b)[^=]|=>)*=${CALLEE_TO_POSITION}`,
     "u",

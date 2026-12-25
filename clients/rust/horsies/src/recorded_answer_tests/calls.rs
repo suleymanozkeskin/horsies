@@ -50,16 +50,18 @@ where
     }
 }
 
-/// The same call in a caller transaction on the horsies database and in one on an app database. The record has one rerun
-/// for each kind of run in the first one, and one for both kinds in the second one.
+/// The same call in a caller transaction on the horsies database, by `$part` of it (`now` or `after_commit`), and in one
+/// on an app database, which has only calls after the commit. The record has one rerun for each kind of run in the first
+/// one, and one for both kinds in the second one.
 macro_rules! in_both_transactions {
-    ($calls:ident, $operation:literal, $name:literal, |$tx:ident| $body:expr) => {
+    ($calls:ident, $operation:literal, $part:ident, $name:literal, |$tx:ident| $body:expr) => {
         $calls.push(call(
             $operation,
-            concat!("caller_transaction.", $name),
+            concat!("calls_", stringify!($part), ".", $name),
             |app| async move {
                 let mut connection = EmptyConnection;
-                let mut $tx = app.transaction(&mut connection);
+                let mut transaction = app.transaction(&mut connection);
+                let mut $tx = transaction.$part();
                 $body.await
             },
         ));
@@ -68,10 +70,11 @@ macro_rules! in_both_transactions {
             .replace("rerun.workflow", "rerun");
         $calls.push(call(
             $operation,
-            &format!("outbox_transaction.{outbox_name}"),
+            &format!("outbox_calls_after_commit.{outbox_name}"),
             |app| async move {
                 let mut connection = EmptyConnection;
-                let mut $tx = app.transaction_in(&mut connection, "orders");
+                let mut transaction = app.transaction_in(&mut connection, "orders");
+                let mut $tx = transaction.after_commit();
                 $body.await
             },
         ));
@@ -109,83 +112,118 @@ fn creating_calls(calls: &mut Vec<Call>) {
         "rerun_workflow_run": "app.rerun_keyed.workflow" => |app| app.rerun_keyed(&graph_run(), key(), "r"),
         "signal_workflow": "app.signal" => |app| app.signal(&flow_run(), QUESTION.with(numbered())),
         "signal_or_start_workflow": "app.signal_or_start" =>
-            |app| app.signal_or_start(SampleFlow::call(1), key(), QUESTION.with(numbered())),
+            |app| app.signal_or_start(SampleFlow::call(1), key(), QUESTION.with(numbered()).dedup_key("sample dedup")),
     }
 }
 
 fn task_calls_in_a_transaction(calls: &mut Vec<Call>) {
-    in_both_transactions!(calls, "send_task_in_caller", "send", |tx| tx
+    in_both_transactions!(calls, "send_task_in_caller", now, "send", |tx| tx
         .send(SampleTask::call(1)));
-    in_both_transactions!(calls, "send_task_in_caller", "send_keyed", |tx| tx
-        .send_keyed(SampleTask::call(1), key()));
-    in_both_transactions!(calls, "send_task_batch_in_caller", "send_batch", |tx| tx
-        .send_batch(vec![SampleTask::call(1)]));
+    in_both_transactions!(
+        calls,
+        "send_task_in_caller",
+        after_commit,
+        "send_keyed",
+        |tx| tx.send_keyed(SampleTask::call(1), key())
+    );
     in_both_transactions!(
         calls,
         "send_task_batch_in_caller",
+        now,
+        "send_batch",
+        |tx| tx.send_batch(vec![SampleTask::call(1)])
+    );
+    in_both_transactions!(
+        calls,
+        "send_task_batch_in_caller",
+        after_commit,
         "send_batch_keyed",
         |tx| tx.send_batch_keyed(vec![(SampleTask::call(1), key())])
     );
     in_both_transactions!(
         calls,
         "rerun_task_run_in_caller",
+        now,
         "rerun.task (task)",
         |tx| tx.rerun(&task_run(), "r")
     );
     in_both_transactions!(
         calls,
         "rerun_task_run_in_caller",
+        now,
         "rerun.task (task by id)",
         |tx| tx.rerun(&TaskRunRef::of_id(task_id()), "r")
     );
     in_both_transactions!(
         calls,
         "rerun_task_run_in_caller",
+        after_commit,
         "rerun_keyed (task)",
         |tx| tx.rerun_keyed(&task_run(), key(), "r")
     );
     in_both_transactions!(
         calls,
         "rerun_task_run_in_caller",
+        after_commit,
         "rerun_keyed (task by id)",
         |tx| tx.rerun_keyed(&TaskRunRef::of_id(task_id()), key(), "r")
     );
 }
 
 fn starts_in_a_transaction(calls: &mut Vec<Call>) {
-    in_both_transactions!(calls, "start_workflow_in_caller", "start", |tx| tx
-        .start(SampleFlow::call(1)));
-    in_both_transactions!(calls, "start_workflow_in_caller", "start (graph)", |tx| tx
-        .start(SampleGraph::call(1)));
-    in_both_transactions!(calls, "start_workflow_in_caller", "start_keyed", |tx| tx
-        .start_keyed(SampleFlow::call(1), key()));
     in_both_transactions!(
         calls,
         "start_workflow_in_caller",
+        after_commit,
+        "start",
+        |tx| tx.start(SampleFlow::call(1))
+    );
+    in_both_transactions!(
+        calls,
+        "start_workflow_in_caller",
+        after_commit,
+        "start (graph)",
+        |tx| tx.start(SampleGraph::call(1))
+    );
+    in_both_transactions!(
+        calls,
+        "start_workflow_in_caller",
+        after_commit,
+        "start_keyed",
+        |tx| tx.start_keyed(SampleFlow::call(1), key())
+    );
+    in_both_transactions!(
+        calls,
+        "start_workflow_in_caller",
+        after_commit,
         "start_keyed (graph)",
         |tx| tx.start_keyed(SampleGraph::call(1), key())
     );
     in_both_transactions!(
         calls,
         "start_workflow_batch_in_caller",
+        after_commit,
         "start_batch",
         |tx| tx.start_batch(vec![SampleFlow::call(1)])
     );
     in_both_transactions!(
         calls,
         "start_workflow_batch_in_caller",
+        after_commit,
         "start_batch (graph)",
         |tx| tx.start_batch(vec![SampleGraph::call(1)])
     );
     in_both_transactions!(
         calls,
         "start_workflow_batch_in_caller",
+        after_commit,
         "start_batch_keyed",
         |tx| tx.start_batch_keyed(vec![(SampleFlow::call(1), key())])
     );
     in_both_transactions!(
         calls,
         "start_workflow_batch_in_caller",
+        after_commit,
         "start_batch_keyed (graph)",
         |tx| tx.start_batch_keyed(vec![(SampleGraph::call(1), key())])
     );
@@ -195,62 +233,77 @@ fn workflow_calls_in_a_transaction(calls: &mut Vec<Call>) {
     in_both_transactions!(
         calls,
         "rerun_workflow_run_in_caller",
+        now,
         "rerun.workflow (durable)",
         |tx| tx.rerun(&flow_run(), "r")
     );
     in_both_transactions!(
         calls,
         "rerun_workflow_run_in_caller",
+        after_commit,
         "rerun_keyed (durable)",
         |tx| tx.rerun_keyed(&flow_run(), key(), "r")
     );
     in_both_transactions!(
         calls,
         "rerun_workflow_run_in_caller",
+        now,
         "rerun.workflow (graph)",
         |tx| tx.rerun(&graph_run(), "r")
     );
     in_both_transactions!(
         calls,
         "rerun_workflow_run_in_caller",
+        after_commit,
         "rerun_keyed (graph)",
         |tx| tx.rerun_keyed(&graph_run(), key(), "r")
     );
     in_both_transactions!(
         calls,
         "rerun_workflow_run_in_caller",
+        now,
         "rerun.workflow (durable by id)",
         |tx| tx.rerun(&DurableRunRef::of_id(workflow_id()), "r")
     );
     in_both_transactions!(
         calls,
         "rerun_workflow_run_in_caller",
+        after_commit,
         "rerun_keyed (durable by id)",
         |tx| tx.rerun_keyed(&DurableRunRef::of_id(workflow_id()), key(), "r")
     );
     in_both_transactions!(
         calls,
         "rerun_workflow_run_in_caller",
+        now,
         "rerun.workflow (graph by id)",
         |tx| tx.rerun(&GraphRunRef::of_id(workflow_id()), "r")
     );
     in_both_transactions!(
         calls,
         "rerun_workflow_run_in_caller",
+        after_commit,
         "rerun_keyed (graph by id)",
         |tx| tx.rerun_keyed(&GraphRunRef::of_id(workflow_id()), key(), "r")
     );
-    in_both_transactions!(calls, "signal_workflow_in_caller", "signal", |tx| tx
-        .signal(&flow_run(), QUESTION.with(numbered())));
+    in_both_transactions!(
+        calls,
+        "signal_workflow_in_caller",
+        after_commit,
+        "signal",
+        |tx| tx.signal(&flow_run(), QUESTION.with(numbered()))
+    );
     in_both_transactions!(
         calls,
         "signal_or_start_workflow_in_caller",
+        after_commit,
         "signal_or_start",
         |tx| tx.signal_or_start(SampleFlow::call(1), key(), QUESTION.with(numbered()))
     );
     in_both_transactions!(
         calls,
         "signal_or_start_workflow_in_caller",
+        after_commit,
         "signal_or_start (graph)",
         |tx| tx.signal_or_start(SampleGraph::call(1), key(), SIGNAL.with(numbered()))
     );
