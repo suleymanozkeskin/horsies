@@ -84,9 +84,8 @@ before the first outbox transaction on it. The live check reports an outbox tabl
 
 A worker compares the installation id of each app database with the id of the horsies database at its start. The same
 id refuses the start with `APP_DATABASE_IS_HORSIES_DATABASE`. An app database that the worker cannot read does not stop
-the start when its relay polls (`RelayWake::Poll`): the worker writes one WARNING record with the outcome
-`APP_DATABASE_UNREACHABLE` on the logger `horsies.worker`. A relay that listens sets up its `LISTEN` before the worker
-serves, so the worker does not serve while that database does not answer.
+the start: the worker writes one WARNING record with the outcome `APP_DATABASE_UNREACHABLE` on the logger
+`horsies.worker`.
 
 A durable function writes your rows in a
 [database step](/horsies/rust/concepts/workflows/workflow-api/#database-steps). The body of the step gets a caller

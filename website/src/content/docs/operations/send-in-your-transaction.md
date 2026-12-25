@@ -293,8 +293,7 @@ match await tx.after_commit.send_keyed(fulfill_sale, sale, key=Once(f"sale:{sale
 A worker reads each app database at its start and compares its installation id with the id of the horsies database:
 
 - The same id means that the two are one database. The worker refuses to start with `APP_DATABASE_IS_HORSIES_DATABASE`, and `horsies worker` exits with the code 3.
-- An app database that the worker cannot read does not stop the start when its `relay_wake` is `RelayWake.poll(every)`. The worker writes one WARNING record on the logger `horsies.worker`, with the name of the app database, the outcome `APP_DATABASE_UNREACHABLE` and the cause.
-- With `RelayWake.listen_on_database_url()` or `RelayWake.listen_on_session_url(url)`, the worker sets up the `LISTEN` before it serves. So it does not serve while that database does not answer.
+- An app database that the worker cannot read does not stop the start. The worker writes one WARNING record on the logger `horsies.worker`, with the name of the app database, the outcome `APP_DATABASE_UNREACHABLE` and the cause.
 
 ## Next Steps
 
