@@ -440,11 +440,11 @@ impl RunLimit {
     /// refuses a field that the input does not have (`RUN_LIMIT_KEY_OF_ANOTHER_INPUT`), an optional field, and a field of another
     /// type (`RUN_LIMIT_KEY_FIELD_NOT_TEXT_OR_INTEGER`).
     pub const fn per_key(self, field: &'static str) -> KeyedRunLimit {
-        unimplemented!("API design crate")
+        panic!("API design crate")
     }
     /// The limit applies per creating run (top-level, scheduled and rerun runs share `LimitKey::CreatedByNoRun`).
     pub const fn per_creating_run(self) -> KeyedRunLimit {
-        unimplemented!("API design crate")
+        panic!("API design crate")
     }
 }
 
