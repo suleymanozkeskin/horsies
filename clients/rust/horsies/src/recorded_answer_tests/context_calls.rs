@@ -285,16 +285,13 @@ fn waits(calls: &mut Vec<ContextCall>, before: &Before) {
             ctx.wait(EndRequest::arrival(), WAIT).await
         },
         "wait_first": "ctx.wait_first (signal)", NOTHING => |ctx| {
-            let members = (SIGNAL.arrival(), QUESTION.arrival());
-            ctx.first_of_named_members(members, WAIT, Unfinished::LetRun).await
+            ctx.wait(SIGNAL.arrival(), WAIT).await
         },
         "wait_first": "ctx.wait_first (question)", NOTHING => |ctx| {
-            let members = (QUESTION.arrival(), SIGNAL.arrival());
-            ctx.first_of_named_members(members, WAIT, Unfinished::LetRun).await
+            ctx.wait(QUESTION.arrival(), WAIT).await
         },
         "wait_first": "ctx.wait_first (end request)", NOTHING => |ctx| {
-            let members = (EndRequest::arrival(), SIGNAL.arrival());
-            ctx.first_of_named_members(members, WAIT, Unfinished::LetRun).await
+            ctx.wait(EndRequest::arrival(), WAIT).await
         },
         "wait_all": "ctx.wait_all_list (task step)", before.task_step => |ctx| {
             let started = ctx.start_step(SampleTask::call(1)).await;

@@ -1416,6 +1416,7 @@ pub enum OutcomeKind {
     StopRequested,
     NoStopRequest,
     First,
+    FirstOfList,
     Committed,
     RolledBack,
     NotCommitted,

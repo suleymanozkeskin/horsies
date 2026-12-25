@@ -740,9 +740,7 @@ pub mod task_call_as_wait_member {
     use std::time::Duration;
     /// A wait member is an arrival, a `ChangeOf` or a pending step, not a call (E0277).
     pub async fn case(ctx: WorkflowContext, order: Order) {
-        let _ = ctx
-            .wait_first((Charge::call(order),), Duration::from_secs(1))
-            .await;
+        let _ = ctx.wait(Charge::call(order), Duration::from_secs(1)).await;
     }
 }
 
