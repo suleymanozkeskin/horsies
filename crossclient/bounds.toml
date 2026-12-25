@@ -1643,3 +1643,10 @@ file = "clients/python/horsies/_sites.py"
 scopes = ["source_site_of"]
 values = [3]
 reason = "The arity of a `SourceSite` tuple: file path, line number and column number."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/horsies/src/engine/json_text.ts"
+scopes = ["utf8Length"]
+values = [2, 127, 2047, 55296, 57343]
+reason = "UTF-8 (RFC 3629 section 3): a code point up to U+007F has 1 byte, up to U+07FF 2 bytes, and up to U+FFFF 3 bytes, so 2 more than its one UTF-16 unit; U+D800 to U+DFFF are the surrogates, and a pair has 4 bytes."
