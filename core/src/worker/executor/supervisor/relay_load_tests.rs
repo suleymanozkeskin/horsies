@@ -500,7 +500,7 @@ async fn until_replies(line: &CountingLine, count: usize) {
 
 /// A run can end while its call waits for a place: its deadline killed its
 /// child, or an operator cancelled it. The call never runs, so it writes
-/// nothing after the end of its run.
+/// nothing after the end of its run, and it gets a parent defect as its reply.
 ///
 /// The one place goes to the calls in their order: the read of seat 1 holds it
 /// and waits for a lock, the write of seat 2 waits next, and the read of seat 3
@@ -543,18 +543,23 @@ async fn a_call_whose_run_ended_while_it_waited_for_its_place_never_runs() {
 
     drop(held.remove(1));
     locker.batch_execute("COMMIT").await.expect("unlock");
-    until_replies(&line, 2).await;
+    until_replies(&line, 3).await;
     assert_eq!(
         output_chunks(&load).await,
         0,
         "the call of the run that ended did not run"
+    );
+    assert_eq!(
+        replies_that_are_not_answers(&line),
+        vec![AttemptReply::ParentDefect],
+        "the call of the run that ended has its reply, and the two reads have answers"
     );
 
     assert_eq!(
         relay.accept(output_frame(&load, seat(4))),
         Accepted::Started
     );
-    until_replies(&line, 3).await;
+    until_replies(&line, 4).await;
     assert_eq!(
         output_chunks(&load).await,
         1,
