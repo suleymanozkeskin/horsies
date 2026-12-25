@@ -240,6 +240,7 @@ The model changes above apply to TypeScript too. The names of the TypeScript cli
 | `retainRerunInput`, `RerunInputChoice` | No 0.9.0 form. The record of a run keeps its input until retention removes the record. |
 | `createMonitoringHandler(app, { authorizationPolicy, basePath })` | `app.ops.webUi({ allowCommands })` and `webUi.handle({ method, path, headers, body, basePath })` behind your own authentication. The trace link and the custom style sheet are the options `traceLink` and `styleSheetUrl` of `webUi`. |
 | `app.monitoring.*`, `app.pingDatabase()`, `app.pingWorkers()` | `app.ops.health()`, `app.ops.listRuns(...)`, `app.state(run)` |
+| `app.monitoring.taskStatusCounts`, `taskFacets`, `taskBreakdown`, `listWorkflowNames` | No 0.9.0 call. The metrics `horsies_queue_tasks` and `horsies_workflows` count the open runs by state, and `horsies_runs_ended_total` counts the ends. See [Metric Reference](/horsies/observability/metric-reference/). |
 | `app.onEvent("AttemptEnded", ...)` | `app.ops.onNotice(handler)`, and `app.feed` |
 | `tracing: { kind: "otelTracing" }`, `logFormat: { kind: "jsonLogs" }` | `telemetry: { otlpTraceEndpoint, logs: "JSON" }` |
 | `configureLogging({ levels, sink })`, `--log-level` | No 0.9.0 form. The levels that a process writes are on [Logs](/horsies/observability/logs/#the-lines-of-the-worker). |
@@ -273,6 +274,7 @@ The model changes above apply to Rust too. The names of the Rust client:
 | `app.on_event::<AttemptEnded>(name, handler)`, `app.on_child_start(hook)` | `app.ops().on_notice(handler)`, `app.feed()`, `Worker::child_process_start(..)` |
 | Cargo features `cli` (default), `web`, `otel` | Gone. The features are `tokio-postgres` and `sqlx`, and none is on by default. |
 | `TestRun` | `TestRuntime::run` |
+| `task_status_counts`, `task_facets`, `task_breakdown`, `list_workflow_names` of `horsies::monitoring` | No 0.9.0 call. The metrics `horsies_queue_tasks` and `horsies_workflows` count the open runs by state, and `horsies_runs_ended_total` counts the ends. See [Metric Reference](/horsies/observability/metric-reference/). |
 
 Every outcome is `#[must_use]`. Write a deliberate discard as `let _ = ...`. `#[horsies::task]` and `#[horsies::workflow]` are required, and they refuse a body that drops an outcome.
 
