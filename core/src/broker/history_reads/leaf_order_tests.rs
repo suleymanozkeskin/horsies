@@ -13,6 +13,7 @@
 
 use std::time::{Duration, Instant};
 
+use serde_json::json;
 use tokio_postgres::Client;
 use uuid::Uuid;
 
@@ -21,7 +22,7 @@ use crate::broker::core_rows::StatementLog;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
-use crate::workflow_engine::port_tests::support::GraphTestHarness;
+use crate::workflow_engine::port_tests::support::{GraphTestHarness, TaskHandlerOutcome};
 
 /// The bound of the wait of the test for the lock wait of the read.
 const SEEN_WITHIN: Duration = Duration::from_secs(10);
@@ -95,6 +96,10 @@ async fn the_end_read_takes_the_leaves_of_a_run_in_the_order_of_the_drop_of_thei
     let _run = h.start_graph("wf.main", 1, b"{}").await;
     let _built = h.pump_one_wake_up(None).await.expect("the build wake-up");
     let step = h.claim_and_begin_one_task().await.expect("the step");
+    // The read of a live run answers from its queue entry. Only a run with no
+    // entry is read from its leaves, so the step ends first.
+    let done = TaskHandlerOutcome::ok_json(&json!({}));
+    h.finish_running_attempt(&step, done, None).await;
     let (task_run, class) = (step.claimed.task_run_id, step.claimed.retention_class_id);
     let watcher = h.db.connect().await;
     let runs_leaf = leaf_of(&watcher, "horsies_task_runs", class, task_run).await;
