@@ -174,15 +174,7 @@ pub(crate) async fn assert_no_whole_read_of_a_leaf_of_the_run(
     run: Uuid,
     texts: &[(String, String)],
 ) {
-    let run_leaf: String = client
-        .query_one(
-            "SELECT c.relname::text FROM horsies.horsies_workflow_runs r \
-             JOIN pg_class c ON c.oid = r.tableoid WHERE r.id = $1",
-            &[&run],
-        )
-        .await
-        .expect("the leaf of the run")
-        .get(0);
+    let run_leaf = leaf_of_the_run(client, run).await;
     // The leaves of one run differ only in the name of their table: each
     // name ends with the class and the period of the run.
     let of_the_run = run_leaf
@@ -201,6 +193,102 @@ pub(crate) async fn assert_no_whole_read_of_a_leaf_of_the_run(
             );
         }
         analyze_the_leaves_that_end_with(client, of_the_run).await;
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The leaf of `horsies_workflow_runs` that holds the row of `run`.
+async fn leaf_of_the_run(client: &Client, run: Uuid) -> String {
+    client
+        .query_one(
+            "SELECT c.relname::text FROM horsies.horsies_workflow_runs r \
+             JOIN pg_class c ON c.oid = r.tableoid WHERE r.id = $1",
+            &[&run],
+        )
+        .await
+        .expect("the leaf of the run")
+        .get(0)
+}
+
+/// The nodes of a plan that name a relation after ` on `. A `Bitmap Index Scan` is none
+/// of them: it names an index there.
+const NODES_ON_A_RELATION: [&str; 11] = [
+    "Seq Scan",
+    "Parallel Seq Scan",
+    "Index Scan",
+    "Parallel Index Scan",
+    "Index Only Scan",
+    "Parallel Index Only Scan",
+    "Bitmap Heap Scan",
+    "Tid Scan",
+    "Insert",
+    "Update",
+    "Delete",
+];
+
+/// The relations that the nodes of `plan` (text form, as [`plan_in_a_core_session`]
+/// gives it) read or write, in the order of the plan. A relation of two nodes is there
+/// twice. Pure.
+pub(crate) fn relations_of(plan: &[String]) -> Vec<&str> {
+    plan.iter()
+        .filter_map(|line| {
+            let node = line.trim_start().trim_start_matches("->").trim_start();
+            let on_a_relation = NODES_ON_A_RELATION
+                .iter()
+                .any(|name| node.starts_with(&format!("{name} ")));
+            if !on_a_relation {
+                return None;
+            }
+            let (_node, relation) = node.split_once(" on ")?;
+            relation.split_whitespace().next()
+        })
+        .collect()
+}
+
+/// Asserts that the plan for any values of each of `texts` (the name and the SQL of a
+/// statement) names the leaf of the workflow run `run` and no other leaf of
+/// `horsies_workflow_runs`. A statement that reads the parent table has each of its
+/// leaves in that plan, and it locks each of them at each run.
+///
+/// All failures come in one message, with `case`.
+///
+/// # Panics
+///
+/// When the parent table has one leaf only: the plans of both forms are then the same.
+pub(crate) async fn assert_no_other_leaf_of_the_runs(
+    client: &Client,
+    run: Uuid,
+    case: &str,
+    texts: &[(String, String)],
+) {
+    let run_leaf = leaf_of_the_run(client, run).await;
+    let leaves: Vec<String> = client
+        .query(
+            "SELECT c.relname::text \
+             FROM pg_partition_tree('horsies.horsies_workflow_runs') t \
+             JOIN pg_class c ON c.oid = t.relid WHERE t.isleaf",
+            &[],
+        )
+        .await
+        .expect("the leaves of the workflow runs")
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert!(leaves.len() > 1, "{case}: one leaf only: {leaves:?}");
+    let mut failures = Vec::new();
+    for (name, sql) in texts {
+        let plan = plan_in_a_core_session(client, sql).await;
+        let relations = relations_of(&plan);
+        if !relations.contains(&run_leaf.as_str()) {
+            failures.push(format!("{case}: {name} reads no {run_leaf}: {plan:#?}"));
+        }
+        let others: Vec<&str> = relations
+            .into_iter()
+            .filter(|relation| *relation != run_leaf && leaves.iter().any(|leaf| leaf == relation))
+            .collect();
+        if !others.is_empty() {
+            failures.push(format!("{case}: {name} names other leaves: {others:?}"));
+        }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
@@ -344,6 +432,41 @@ fn member_scanned_in(node: &Value, members: &[&str]) -> Option<String> {
         .into_iter()
         .flatten()
         .find_map(|child| member_scanned_in(child, members))
+}
+
+/// The relations of a plan are those that its nodes read or write: no index, no common
+/// table expression, no function and no word of a condition.
+#[test]
+fn the_relations_of_a_plan_are_those_of_its_scans_and_its_writes() {
+    let plan: Vec<String> = [
+        "Insert on horsies_feed_pending",
+        "  CTE ins",
+        "    ->  Insert on horsies_task_runs",
+        "          Conflict Arbiter Indexes: horsies_task_runs_pkey",
+        "          InitPlan 1",
+        "            ->  Append",
+        "                  ->  Index Scan using runs_a_pkey on runs_a r_1",
+        "                        Index Cond: ((id = $2) AND (retention_class_id = $13))",
+        "                  ->  Seq Scan on runs_b r_2",
+        "                        Filter: (name = 'Seq Scan on runs_c'::text)",
+        "          ->  Bitmap Heap Scan on runs_d",
+        "                ->  Bitmap Index Scan on runs_d_pkey",
+        "          ->  Function Scan on unnest u",
+        "  ->  CTE Scan on ins",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    assert_eq!(
+        relations_of(&plan),
+        [
+            "horsies_feed_pending",
+            "horsies_task_runs",
+            "runs_a",
+            "runs_b",
+            "runs_d",
+        ]
+    );
 }
 
 /// The rule sees a loop over the batch, and accepts a loop that looks each member up
