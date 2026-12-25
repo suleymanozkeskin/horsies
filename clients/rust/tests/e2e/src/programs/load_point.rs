@@ -42,6 +42,8 @@ pub const SEGMENT_STEPS: u32 = 2_000;
 pub const SEATS: u32 = MEMBER_COUNT;
 /// Seats of the one shared async process: one per member, so every member runs at once.
 pub const DB_SLOTS_COUNT: usize = 16;
+/// How long a wake-up of the run keeps its claim after the last member end while members are in flight (the default).
+pub const WAKE_UP_LINGER: Duration = Duration::from_secs(2);
 /// Bodies of one worker process that may hold a ledger connection at once. Named after the measured peak connections
 /// of the scenario (see the report); it keeps the load point below the server maximum of 300 connections.
 pub const MEMBER_ATTEMPTS: u32 = 3;
@@ -222,7 +224,7 @@ pub fn worker(_mode: Mode) -> Worker {
             seats_per_process: SEATS,
             max_drain_time: MAX_DRAIN_TIME,
         }))
-        .workflows(WorkflowPolicy::new(WAKE_UP_CRASH_LIMIT))
+        .workflows(WorkflowPolicy::new(WAKE_UP_CRASH_LIMIT).linger(WAKE_UP_LINGER))
         .claim_lease(CLAIM_LEASE)
         .beat_interval(BEAT_INTERVAL)
         .self_stop_after(SELF_STOP_AFTER)

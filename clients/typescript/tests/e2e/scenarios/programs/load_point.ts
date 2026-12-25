@@ -30,6 +30,8 @@ import {
   type WorkflowContext,
 } from "../../../../horsies/src/index.ts";
 
+import { WORKFLOW_POLICY_LINGER_SECONDS } from "../../../../horsies/src/_catalog/defaults.ts";
+
 import * as ledger from "../ledger.ts";
 import {
   GATED_BODY_TIMEOUT,
@@ -45,6 +47,10 @@ import {
 
 export const MEMBER_COUNT = 1_000;
 /** The member count that the wait_all wake promise names. */
+
+export const WAKE_UP_LINGER_MS = WORKFLOW_POLICY_LINGER_SECONDS * 1_000;
+/** How long a wake-up of the run keeps its claim after the last member end while members are in flight: the default,
+ * which the worker of this program uses. */
 
 export const HOLD_GATE = "load_point_hold";
 /** The gate that every member stands at once the run started all of them. */
