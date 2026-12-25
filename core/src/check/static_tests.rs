@@ -36,7 +36,7 @@ use crate::client::{
     TelemetrySettings, WorkerChoice, WorkerSettings, WorkflowPolicySettings,
 };
 use crate::client::{
-    ClientConfigData, LogFormat, MetricsPort, OtlpEndpoint, OtlpEndpointText, SendsAndStarts,
+    ClientConfigData, LogFormat, MetricsEndpoint, OtlpEndpoint, OtlpEndpointText, SendsAndStarts,
 };
 use crate::core::config::app_databases::{AppDatabaseManifest, OutboxSchema, RelayWakeManifest};
 use crate::core::defaults::GRAPH_NODE_COUNT_MAXIMUM;
@@ -393,7 +393,7 @@ impl Fixture {
             scheduler: self.scheduler,
             telemetry: TelemetrySettings {
                 logs: LogFormat::Text,
-                metrics: MetricsPort::Off,
+                metrics: MetricsEndpoint::NoMetricsEndpoint,
                 otlp_trace: self.otlp_trace,
             },
             codec: AppCodec::PlainValues,
