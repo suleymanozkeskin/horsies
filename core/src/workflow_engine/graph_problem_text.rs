@@ -317,7 +317,7 @@ impl GraphValidationProblem {
                 format!("{} waits for a signal: {refused}", node(step_seq))
             }
             Self::SignalWaitMatchKeySizeOutOfRange { step_seq, bytes } => format!(
-                "{} waits for a signal with a match key of {bytes} bytes; a match key has 1 to \
+                "{} waits for a signal with a match key of {bytes} bytes, and a match key has 1 to \
                  {MATCH_KEY_PLAIN_MAXIMUM} bytes",
                 node(step_seq)
             ),

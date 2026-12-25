@@ -945,10 +945,13 @@ fn a_graph_wait_with_a_match_key_outside_1_to_255_bytes_is_refused_with_its_code
             codes_and_subjects(&err),
             [(
                 CheckProblemCode::SignalMatchKeySizeOutOfRange,
-                "workflow waits_with_key_of version 1 node wait".to_owned()
+                "workflow waits_with_key_of version 1".to_owned()
             )],
             "{bytes} bytes"
         );
+        let detail = &err.problems[0].detail;
+        assert!(detail.contains("the node `wait`"), "{detail}");
+        assert!(detail.contains(&format!("{bytes} bytes")), "{detail}");
     }
     check_of(Definitions::new().graph::<WaitsWithKeyOf<255>>()).expect("255 bytes are allowed");
 }

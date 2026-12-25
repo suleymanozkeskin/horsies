@@ -200,7 +200,7 @@ fn problems_of_the_settings_of_a_node(name: &str) -> Vec<(P, &'static str)> {
                 step_seq: 2,
                 bytes: 300,
             },
-            "the node `b` waits for a signal with a match key of 300 bytes; a match key has 1 to 255 \
+            "the node `b` waits for a signal with a match key of 300 bytes, and a match key has 1 to 255 \
              bytes",
         ),
         (
