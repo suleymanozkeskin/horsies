@@ -1,4 +1,4 @@
 // Written by scripts/gen_build_text.py. Do not edit.
 
 /** The build that the native addon must come from. */
-export const BUILD_TEXT = "0.9.0 5df3d0072b7200be";
+export const BUILD_TEXT = "0.9.0 ccc0d08b1c65729a";
