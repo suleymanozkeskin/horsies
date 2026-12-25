@@ -197,7 +197,10 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
     > {
         unimplemented!("API design crate")
     }
-    pub fn start<S: StartCall>(&mut self, call: S) -> Result<StartHeld<S::Run>, TxStartReason> {
+    pub fn start<S: StartCall>(
+        &mut self,
+        call: S,
+    ) -> Result<StartHeld<S::Run>, TxStartReason> {
         unimplemented!("API design crate")
     }
     pub fn start_keyed<S: StartCall>(
@@ -376,7 +379,12 @@ impl Schedules {
         unimplemented!("API design crate")
     }
     /// Fires one fire time by hand; the manual fire and the scheduled fire of that time are one run.
-    pub fn fire(&self, name: &str, fire_time: Timestamp, reason: &str) -> ScheduleFireOutcome {
+    pub fn fire(
+        &self,
+        name: &str,
+        fire_time: Timestamp,
+        reason: &str,
+    ) -> ScheduleFireOutcome {
         unimplemented!("API design crate")
     }
     pub fn state(&self, name: &str) -> Result<ScheduleState, ScheduleReadReason> {
@@ -407,7 +415,12 @@ impl Queues {
 }
 
 impl Limits {
-    pub fn set_max_open(&self, name: &str, max_open: u32, reason: &str) -> LimitSetMaxOpenOutcome {
+    pub fn set_max_open(
+        &self,
+        name: &str,
+        max_open: u32,
+        reason: &str,
+    ) -> LimitSetMaxOpenOutcome {
         unimplemented!("API design crate")
     }
     pub fn state(&self, name: &str) -> Result<RunLimitState, LimitReadReason> {
@@ -785,7 +798,10 @@ impl Client {
         unimplemented!("API design crate")
     }
     /// The runs that the run end hooks started.
-    pub fn end_hooks<W: WorkflowRef>(&self, run: &W) -> Result<EndHooksReadAnswer, ReadReason> {
+    pub fn end_hooks<W: WorkflowRef>(
+        &self,
+        run: &W,
+    ) -> Result<EndHooksReadAnswer, ReadReason> {
         unimplemented!("API design crate")
     }
     /// The runs that the end hooks of one step started (`step`: a 1-based step number or a node id).
