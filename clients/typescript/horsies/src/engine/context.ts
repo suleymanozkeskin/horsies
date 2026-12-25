@@ -280,7 +280,7 @@ import type {
   TaskRunId,
   TaskRunIsStepOfWorkflowRun,
   TaskRunRef,
-  TaskRunState,
+  TaskRunFacts,
   TimeReached,
   TokenOfAnotherRun,
   ValueCodec,
@@ -293,7 +293,7 @@ import type {
   WorkflowDefinition,
   WorkflowRunId,
   WorkflowRunRef,
-  WorkflowRunState,
+  WorkflowRunFacts,
   WorkflowRunStateCode,
 } from "./types.ts";
 import { makeErr, makeOk, makeOutcome, NUMBERED_ANSWER_KINDS, OutcomeLedger } from "../api/outcomes.ts";
@@ -305,8 +305,8 @@ import { DurationNotWholeMicroseconds, durationToMicros, encodingDurations, whol
 import { Instant, isTime, timeToMicros } from "./value_kinds.ts";
 import type { Instant as InstantType } from "./value_kinds.ts";
 import {
-  decodeTaskRunState,
-  decodeWorkflowRunState,
+  decodeTaskRunFacts,
+  decodeWorkflowRunFacts,
   microsToInstant,
   parseOriginJson,
 } from "./wire_convert.ts";
@@ -1333,7 +1333,7 @@ function decodeObservedFact(
   switch (fact.kind) {
     case "workflow_state":
       return seenOf(
-        decodeWorkflowRunState(fact.state, WAIT_OF_CHANGE.STATE),
+        decodeWorkflowRunFacts(fact.state, WAIT_OF_CHANGE.STATE),
         makeStateChangeToken(cm._runUuid, fact.stateChangeSeq),
         skippedAfter(after, fact.stateChangeSeq),
       );
@@ -3066,8 +3066,8 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
 
   // ---- Recorded reads ----
 
-  state(run: AnyTaskRunRef): Promise<Found<TaskRunState> | NotRead<RecordedStateReason>>;
-  state(run: AnyWorkflowRunRef): Promise<Found<WorkflowRunState> | NotRead<RecordedStateReason>>;
+  state(run: AnyTaskRunRef): Promise<Found<TaskRunFacts> | NotRead<RecordedStateReason>>;
+  state(run: AnyWorkflowRunRef): Promise<Found<WorkflowRunFacts> | NotRead<RecordedStateReason>>;
   async state(run: AnyRunRef): Promise<unknown> {
     const isWf = isWorkflowRunRef(run);
 
@@ -3088,9 +3088,9 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       case "refused":
         return this.#notRead(this.#readRefusal(typedAns.refusal, "STATE", isWf), "ctx.state");
       case "workflow_state":
-        return this.#outcome("FOUND", { value: decodeWorkflowRunState(typedAns.state, "STATE") }, "ctx.state");
+        return this.#outcome("FOUND", { value: decodeWorkflowRunFacts(typedAns.state, "STATE") }, "ctx.state");
       case "task_state":
-        return this.#outcome("FOUND", { value: decodeTaskRunState(typedAns.state) }, "ctx.state");
+        return this.#outcome("FOUND", { value: decodeTaskRunFacts(typedAns.state) }, "ctx.state");
       case "not_published":
       case "task_published":
       case "workflow_published":

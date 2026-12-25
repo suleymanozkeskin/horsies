@@ -12,8 +12,8 @@ import type {
   AttemptFacts,
   CallerConnection,
   Horsies as HorsiesApp,
+  TaskRunFacts,
   TaskRunState,
-  TaskRunStatus,
 } from "../../../../clients/typescript/horsies/src/index.ts";
 import { makeTaskRunIdFromUuid, taskRunIdToUuid } from "../../../../clients/typescript/horsies/src/engine/ids.ts";
 import { requireDevAddon } from "../../../../clients/typescript/horsies/src/native/dev-addon.ts";
@@ -82,7 +82,7 @@ function utcText(time: Instant | undefined): string | null {
   return time === undefined ? null : time.toJSON();
 }
 
-function taskStatusText(status: TaskRunStatus): string {
+function taskStatusText(status: TaskRunState): string {
   if (status.kind === "OPEN") {
     switch (status.code) {
       case "WAITING":
@@ -172,7 +172,7 @@ function normalizeAttempt(fact: AttemptFacts): Record<string, unknown> {
 
 function normalizeDetail(
   rawId: string,
-  state: TaskRunState,
+  state: TaskRunFacts,
   attempts: readonly AttemptFacts[],
 ): Record<string, unknown> {
   const status = taskStatusText(state.state);

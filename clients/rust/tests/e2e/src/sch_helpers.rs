@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use chrono::{DateTime, Timelike, Utc};
 use horsies::{
-    Client, Fire, FireRefusalCode, PageRequest, Timestamp, WorkflowRef, WorkflowRunId,
-    WorkflowRunState,
+    Client, Fire, FireRefusalCode, PageRequest, Timestamp, WorkflowRef, WorkflowRunFacts,
+    WorkflowRunId,
 };
 
 use crate::harness::wait_until;
@@ -144,7 +144,7 @@ pub async fn check_catch_up<W>(
     catch_up: usize,
     subject: &str,
 ) where
-    W: WorkflowRef<State = WorkflowRunState>,
+    W: WorkflowRef<Facts = WorkflowRunFacts>,
 {
     assert!(
         fires_after.len() >= catch_up,

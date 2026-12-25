@@ -27,7 +27,7 @@ from horsies import (
     WorkflowRunPaused,
     WorkflowRunQuarantined,
     WorkflowRunQuarantinedWhilePaused,
-    WorkflowRunStatus,
+    WorkflowRunState,
 )
 
 from .claim_graph import process_insurance_claim
@@ -41,7 +41,7 @@ from .domain import (
 )
 
 
-def workflow_state_label(status: WorkflowRunStatus) -> str:
+def workflow_state_label(status: WorkflowRunState) -> str:
     """The state of a workflow run as text, for a reply or a log line."""
     match status:
         case WorkflowRunOpen(code=code) | WorkflowRunQuarantined(code=code):
@@ -54,7 +54,7 @@ def workflow_state_label(status: WorkflowRunStatus) -> str:
             return f"ENDED ({end.value})"
 
 
-def current_quarantine(status: WorkflowRunStatus) -> Quarantine | None:
+def current_quarantine(status: WorkflowRunState) -> Quarantine | None:
     """The quarantine of a workflow run in a quarantined state; None when the run is not quarantined."""
     match status:
         case WorkflowRunQuarantined(quarantine=quarantine) | WorkflowRunQuarantinedWhilePaused(quarantine=quarantine):

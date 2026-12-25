@@ -166,7 +166,7 @@ impl Child {
         }
     }
 
-    async fn state_end(&self, app: &Client) -> horsies::WorkflowRunStatus {
+    async fn state_end(&self, app: &Client) -> horsies::WorkflowRunState {
         let state = match self {
             Child::Graph(run) => app.state(run).await,
             Child::Durable(run) => app.state(run).await,
@@ -331,7 +331,7 @@ async fn check_task_run_e5<W: horsies::WorkflowRef>(
         .await
         .unwrap_or_else(|reason| panic!("{name}: state: {reason}"));
     match state.state {
-        horsies::TaskRunStatus::Ended(ended) => {
+        horsies::TaskRunState::Ended(ended) => {
             // guarantee: E5
             assert_eq!(ended.end, expected_end, "{name}: state end");
         }
@@ -457,7 +457,7 @@ async fn scenario(mode: Mode) {
             spec.name
         );
         match run.state_end(&app).await {
-            horsies::WorkflowRunStatus::Ended(ended) => {
+            horsies::WorkflowRunState::Ended(ended) => {
                 // guarantee: G07p
                 assert_eq!(ended.end, spec.end, "{}: state end", spec.name)
             }
