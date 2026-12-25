@@ -626,13 +626,16 @@ async fn counters_after_the_step(fx: &DurableFixture, run: Uuid) -> (i32, i32, i
     (row.get(0), row.get(1), row.get(2), row.get(3))
 }
 
-/// Runs a wake-up whose inline body arms `fault`, which the write of its own
-/// end meets first, and then ends by `body`.
+/// Runs a wake-up whose inline step has `config` and the end hooks `hooks`.
+/// Its body arms `fault`, which the write of its own end meets first, and then
+/// ends by `body`.
 async fn turn_with_a_fault_at_the_end_write(
     fx: &DurableFixture,
     proxy: &Arc<TaskFaultProxy>,
     fault: WireFaultRule,
     body: InlineBodyEnd,
+    config: InlineStepConfig,
+    hooks: Vec<HookTargetSpec>,
 ) -> Result<DurableTurnOutcome, BrokerError> {
     let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
     let pool = warm_plaintext_proxy_pool(proxy, fx.db.url()).await;
@@ -645,21 +648,14 @@ async fn turn_with_a_fault_at_the_end_write(
         move |ctx| {
             Box::pin(async move {
                 let input = b"{}".to_vec();
-                let config = InlineStepConfig::default();
                 let _step = ctx
-                    .inline_step(
-                        "work.inline",
-                        input,
-                        config,
-                        &step_end_hook("work.echo"),
-                        move |_input| {
-                            let proxy = Arc::clone(&proxy);
-                            async move {
-                                proxy.arm(fault);
-                                body.result()
-                            }
-                        },
-                    )
+                    .inline_step("work.inline", input, config, &hooks, move |_input| {
+                        let proxy = Arc::clone(&proxy);
+                        async move {
+                            proxy.arm(fault);
+                            body.result()
+                        }
+                    })
                     .await?;
                 Ok(DurableBodyResult::Completed(b"\"ok\"".to_vec()))
             })
@@ -684,7 +680,10 @@ async fn an_inline_end_that_lost_its_connection_is_written_again_and_recorded_on
             let run = fx.start_parent(b"{}").await;
             let proxy = Arc::new(TaskFaultProxy::start_for_url(fx.db.url()).await);
 
-            let outcome = turn_with_a_fault_at_the_end_write(&fx, &proxy, fault, body).await;
+            let config = InlineStepConfig::default();
+            let hooks = Vec::from(step_end_hook("work.echo"));
+            let outcome =
+                turn_with_a_fault_at_the_end_write(&fx, &proxy, fault, body, config, hooks).await;
 
             assert!(
                 matches!(outcome, Ok(DurableTurnOutcome::Completed { .. })),
@@ -715,6 +714,104 @@ async fn an_inline_end_that_lost_its_connection_is_written_again_and_recorded_on
                 "{fault:?} {body:?}: open steps, failed steps, ranks, hook runs"
             );
         }
+    }
+}
+
+/// What the record holds of a run whose one step waits for its next attempt.
+#[derive(Debug, PartialEq, Eq)]
+struct RunThatWaitsForARetry {
+    step_state: i16,
+    /// The live facts of an attempt that the step row holds, of its three.
+    live_facts: i32,
+    superseded_attempts: i64,
+    open_steps: i32,
+    failed_steps: i32,
+    next_ended_rank: i32,
+    step_outcomes: i64,
+}
+
+/// Reads `run`, which has one step.
+async fn run_that_waits_for_a_retry(fx: &DurableFixture, run: Uuid) -> RunThatWaitsForARetry {
+    let row = fx
+        .db
+        .client()
+        .query_one(
+            "SELECT s.state, \
+                 num_nonnulls(s.inline_attempt_claimed_at, s.inline_attempt_began_at, \
+                     s.inline_attempt_claim_generation), \
+                 (SELECT count(*) FROM horsies.horsies_task_runs t \
+                  JOIN horsies.horsies_task_run_superseded_attempts a \
+                    ON a.task_run_id = t.id AND a.retention_class_id = t.retention_class_id \
+                  WHERE t.workflow_run_id = r.id), \
+                 r.open_steps, r.failed_steps, r.next_ended_rank, \
+                 (SELECT count(*) FROM horsies.horsies_workflow_run_step_outcomes o \
+                  WHERE o.workflow_run_id = r.id) \
+             FROM horsies.horsies_workflow_runs r \
+             JOIN horsies.horsies_workflow_run_steps s ON s.workflow_run_id = r.id \
+             WHERE r.id = $1",
+            &[&run],
+        )
+        .await
+        .expect("read the run that waits for a retry");
+    RunThatWaitsForARetry {
+        step_state: row.get(0),
+        live_facts: row.get(1),
+        superseded_attempts: row.get(2),
+        open_steps: row.get(3),
+        failed_steps: row.get(4),
+        next_ended_rank: row.get(5),
+        step_outcomes: row.get(6),
+    }
+}
+
+/// The first write of the end of an inline attempt that leaves a retry loses
+/// its connection, before the server committed it or after (its reply is lost):
+/// the wake-up writes the end again and waits for the next attempt, and the
+/// record holds one superseded attempt and a step that is still open.
+#[tokio::test]
+async fn an_inline_end_with_a_retry_that_lost_its_connection_is_written_again_and_leaves_one_retry()
+{
+    for fault in [
+        WireFaultRule::ResetBeforeNextCommitSend,
+        WireFaultRule::ResetOnNextCommitReply,
+    ] {
+        let fx = DurableFixture::new().await;
+        let run = fx.start_parent(b"{}").await;
+        let proxy = Arc::new(TaskFaultProxy::start_for_url(fx.db.url()).await);
+        let config = InlineStepConfig {
+            retry: retry_in_a_minute(),
+            ..InlineStepConfig::default()
+        };
+        let fails = InlineBodyEnd::Fails;
+
+        let outcome =
+            turn_with_a_fault_at_the_end_write(&fx, &proxy, fault, fails, config, Vec::new()).await;
+
+        assert!(
+            matches!(
+                outcome,
+                Ok(DurableTurnOutcome::Suspend {
+                    next_due_at: Some(_),
+                    ..
+                })
+            ),
+            "{fault:?}: the function waits for the next attempt: {outcome:?}"
+        );
+        let (lost_replies, lost_commits, _silenced) = proxy.fired();
+        assert_eq!(lost_replies + lost_commits, 1, "{fault:?}");
+        assert_eq!(
+            run_that_waits_for_a_retry(&fx, run).await,
+            RunThatWaitsForARetry {
+                step_state: DurableStepState::Started.to_db_code(),
+                live_facts: 0,
+                superseded_attempts: 1,
+                open_steps: 1,
+                failed_steps: 0,
+                next_ended_rank: 1,
+                step_outcomes: 0,
+            },
+            "{fault:?}"
+        );
     }
 }
 
