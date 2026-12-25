@@ -597,6 +597,17 @@ pub fn parse_deferred_call(text: String) -> Envelope<NativeDeferredCallOutcome> 
     })
 }
 
+/// The id of the held call that `text` holds, as a UUID text.
+#[napi(ts_return_type = "NativeEnvelope<NativeTextOutcome>")]
+pub fn deferred_call_id(text: String) -> Envelope<NativeTextOutcome> {
+    sync_call("deferred_call_id", || {
+        match DeferredCallRecord::parse(&text) {
+            Ok(record) => text_ok(record.command_id.to_string()),
+            Err(err) => text_err(err.invalid_call_code().as_str(), err.to_string()),
+        }
+    })
+}
+
 #[napi(ts_return_type = "NativeEnvelope<NativeTextOutcome>")]
 pub fn lost_call_subtag(text: String) -> Envelope<NativeTextOutcome> {
     sync_call("lost_call_subtag", || match subtag_of_text(&text) {

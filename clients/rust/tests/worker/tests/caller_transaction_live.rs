@@ -1,13 +1,18 @@
 //! A held call of a caller's transaction on a live v0.9 worker: the commit of the transaction sends the relay notice
-//! of the held `signal_or_start`, and the worker applies it at that notice, round after round.
+//! of the held `signal_or_start`, and the worker applies it at that notice, round after round. A start and a start batch
+//! with no key are written in the transaction: their runs execute after a commit, and a rollback leaves no run.
 
 use std::time::{Duration, Instant};
 
-use horsies::{CallAnswer, DurableFunction, Once, SignalOrStartOutcome, WaitAnswer};
+use horsies::{
+    CallAnswer, DurableFunction, Graph, Once, Reason, ReasonCode, RunRef, SignalOrStartOutcome,
+    WaitAnswer,
+};
 use horsies_test_worker::harness::Suite;
 use horsies_test_worker::instance::{Instance, Profile};
 use horsies_test_worker::tasks::workflow::{
-    ApprovalMsg, DurableApprovalInput, DurableApprovalWf, WF_APPROVAL,
+    ApprovalMsg, DiamondGraph, DurableApprovalInput, DurableApprovalWf, MaybeFailInput,
+    WF_APPROVAL, WfCode,
 };
 use serial_test::serial;
 use uuid::Uuid;
@@ -105,6 +110,130 @@ async fn a_held_signal_or_start_is_applied_at_the_relay_notice_that_its_commit_s
             }
         }
     }
+}
+
+/// The runs that one transaction of [`starts_in_a_transaction`] wrote.
+struct WrittenRuns {
+    approval: horsies::DurableRunRef<DurableApprovalInput, String, WfCode>,
+    graphs: Vec<horsies::GraphRunRef<MaybeFailInput, i64>>,
+}
+
+/// One transaction with a start, a held signal to its run and a batch of two starts, on the connection `caller`. It
+/// commits, or it rolls back.
+async fn starts_in_a_transaction(
+    suite: &Suite,
+    caller: &mut horsies_test_support::tokio_postgres::Client,
+    commit: bool,
+) -> WrittenRuns {
+    let mut transaction = caller
+        .transaction()
+        .await
+        .expect("begin the caller's transaction");
+    let runs = {
+        let mut tx = suite.app.transaction(&mut transaction);
+        let approval = tx
+            .now()
+            .start(DurableApprovalWf::call(DurableApprovalInput {
+                token: Uuid::new_v4().simple().to_string(),
+                value: 7,
+            }))
+            .await
+            .expect("the start")
+            .run;
+        let graph = |value| {
+            DiamondGraph::call(MaybeFailInput {
+                value,
+                should_fail: false,
+            })
+        };
+        let graphs = tx
+            .now()
+            .start_batch(vec![graph(5), graph(5)])
+            .await
+            .expect("the start batch")
+            .runs;
+        let _held = tx
+            .after_commit()
+            .signal(
+                &approval,
+                WF_APPROVAL.with(ApprovalMsg {
+                    approved: true,
+                    note: "in one transaction".to_owned(),
+                }),
+            )
+            .await
+            .expect("the held signal");
+        WrittenRuns { approval, graphs }
+    };
+    let ended = if commit {
+        transaction.commit().await
+    } else {
+        transaction.rollback().await
+    };
+    ended.expect("end the caller's transaction");
+    runs
+}
+
+/// The run `run` does not exist after a rollback.
+async fn assert_no_run<R: RunRef>(suite: &Suite, run: &R) {
+    match suite.app.state(run).await {
+        Ok(_) => panic!("a run exists after the rollback"),
+        Err(reason) => assert!(
+            matches!(
+                reason.code(),
+                ReasonCode::RunNotFound | ReasonCode::RunNotFoundMayStillCommit
+            ),
+            "{reason}"
+        ),
+    }
+}
+
+#[tokio::test]
+#[serial]
+async fn a_start_and_a_start_batch_in_a_transaction_run_after_its_commit_and_never_after_a_rollback()
+ {
+    let suite = Suite::start(BIN, Instance::Default).await;
+    let _worker = suite.worker(Profile::Isolated2).await;
+    let mut caller = suite.client().await;
+
+    let committed = starts_in_a_transaction(&suite, &mut caller, true).await;
+    let rolled_back = starts_in_a_transaction(&suite, &mut caller, false).await;
+
+    // The commit alone makes the runs: no relay applies a start with no key.
+    let _state = suite
+        .app
+        .state(&committed.approval)
+        .await
+        .expect("the run of the start is readable at the commit");
+    assert_eq!(committed.graphs.len(), 2);
+    match suite
+        .app
+        .wait(&committed.approval, RESULT_WAIT)
+        .await
+        .expect("the durable function ends")
+    {
+        WaitAnswer::Completed(out) => assert_eq!(out, "approved:7:in one transaction"),
+        still @ WaitAnswer::StillOpen(_) => panic!("the run is still open: {still:?}"),
+    }
+    for run in &committed.graphs {
+        let ended = suite
+            .app
+            .wait(run, RESULT_WAIT)
+            .await
+            .expect("the graph ends");
+        assert!(matches!(ended, WaitAnswer::Completed(_)), "{ended:?}");
+    }
+
+    assert_no_run(&suite, &rolled_back.approval).await;
+    for run in &rolled_back.graphs {
+        assert_no_run(&suite, run).await;
+    }
+    let runs: i64 = caller
+        .query_one("SELECT count(*) FROM horsies.horsies_workflow_runs", &[])
+        .await
+        .expect("count the workflow runs")
+        .get(0);
+    assert_eq!(runs, 3, "the start and the two items of the batch");
 }
 
 #[tokio::test]

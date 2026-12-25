@@ -4,6 +4,7 @@
 use horsies::{
     CallName, Client, FeedEvent, HeldCallDefinition, HeldCallRefusalCode, HeldCallRun, TaskRunEvent,
 };
+use uuid::Uuid;
 
 use crate::instance::Instance;
 use crate::markers;
@@ -24,13 +25,14 @@ pub fn task_ended_line(task_id: &str) -> String {
 
 /// The marker line for a refused held call.
 pub fn call_refused_line(
+    call_id: Uuid,
     verb: CallName,
     run: &HeldCallRun,
     definition: &HeldCallDefinition,
     item: Option<u32>,
     code: HeldCallRefusalCode,
 ) -> String {
-    format!("refused {run:?} {verb:?} {definition:?} {item:?} {code:?}")
+    format!("refused {call_id} {run:?} {verb:?} {definition:?} {item:?} {code:?}")
 }
 
 /// Register notice handlers for `instance` on `client`.
@@ -50,6 +52,7 @@ pub fn register(client: &Client, instance: Instance) {
             });
             client.ops().on_notice(|event| {
                 if let FeedEvent::HeldCallRefused {
+                    call_id,
                     verb,
                     run,
                     definition,
@@ -58,7 +61,7 @@ pub fn register(client: &Client, instance: Instance) {
                     ..
                 } = event
                 {
-                    let line = call_refused_line(*verb, run, definition, *item, *code);
+                    let line = call_refused_line(*call_id, *verb, run, definition, *item, *code);
                     let _ = markers::append_line(CALL_REFUSED_MARKER, &line);
                 }
             });

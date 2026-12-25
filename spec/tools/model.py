@@ -418,6 +418,8 @@ def _check_shapes(model: Model) -> None:
             problems.append(f"union {name}: some variants have a text and some have none")
         if any(texts) and "text_form" not in union:
             problems.append(f"union {name}: a text form needs a text_form example")
+        if "fields" in union and any(variant["name"] in model.records for variant in union["variants"]):
+            problems.append(f"union {name}: `fields` is for a union whose variants are no records")
         for variant in union["variants"]:
             if variant["name"] not in model.records and not variant["name"].startswith("Deferred"):
                 problems.append(f"union {name}: variant {variant['name']} is not a record")
@@ -484,7 +486,10 @@ def _outcome_enum_problems(model: Model, language: str, document: dict[str, Any]
 
 
 def shared_fields(model: Model, union_name: str) -> set[str]:
-    """The fields that every variant record of a union has."""
+    """The fields that every variant of a union has: the `fields` of a union whose variants are no records, else the
+    fields that every variant record has."""
+    if "fields" in model.unions[union_name]:
+        return set(model.unions[union_name]["fields"])
     sets: list[set[str]] = [set(model.records[variant["name"]]["fields"]) for variant in model.unions[union_name]["variants"]
             if variant["name"] in model.records]
     return set(sets[0]).intersection(*sets[1:]) if sets else set()
@@ -515,8 +520,9 @@ def _accessor_problems(model: Model, language: str, document: dict[str, Any]) ->
                             f"fields {sorted(want)}")
     if entries:
         for union in model.unions:
-            if union not in named and model.records.keys() >= {v["name"] for v in model.unions[union]["variants"]} \
-                    and shared_fields(model, union):
+            has_facts = "fields" in model.unions[union] \
+                or model.records.keys() >= {v["name"] for v in model.unions[union]["variants"]}
+            if union not in named and has_facts and shared_fields(model, union):
                 problems.append(f"forms-{language}: union {union} has shared fields and no [[accessor]] entry")
     return problems
 
