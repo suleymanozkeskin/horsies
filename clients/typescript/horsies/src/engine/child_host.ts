@@ -182,7 +182,7 @@ export async function serveChildProcess(options: {
     loopMarks,
     options.valueCodec,
     options.childProcessStart,
-    seats.run,
+    seats,
   );
 
   const noticeHandlerNames: string[] =

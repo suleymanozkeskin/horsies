@@ -108,7 +108,8 @@ pub use crate::worker::executor::child_host::{
     HostCoreRead, HostCoreState, HostCoreStop, HostCoreWatch, HostLoop, HostLoopProgram,
     HostStopState, HostWork, HostWorkRefused, NamedChildStartHook, RunCancelSignal, RunCancelState,
     RunHandle, RunHandleRefused, RunSignalRefused, RunSpawnRefused, RunStopRequest, RunWorkflow,
-    WorkStopCause, CHILD_MODE_ARGUMENT, CHILD_START_HOOK_BOUND, MAX_RUN_WORK,
+    SeatPreparation, SeatPreparationFuture, WorkStopCause, CHILD_MODE_ARGUMENT,
+    CHILD_START_HOOK_BOUND, MAX_RUN_WORK,
 };
 // The end path of a body that returned: the client asks the latch before it
 // encodes what the body returned.

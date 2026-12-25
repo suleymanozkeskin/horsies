@@ -365,6 +365,11 @@ export interface NativeChildHookAnswer {
   readonly cause?: string | null;
 }
 
+/** The thread seats that a child makes before it reports ready. */
+export interface NativeSeatPreparation {
+  readonly seats: number;
+}
+
 export interface NativeCodecArg {
   readonly op: string;
   readonly data: Uint8Array;
@@ -403,6 +408,8 @@ export interface NativeHostCallbacks {
   readonly durableBody?: (callId: bigint, arg: NativeDurableInvocation) => void;
   readonly graphBuilder?: (callId: bigint, arg: NativeGraphInvocation) => void;
   readonly childStartHook?: (callId: bigint, arg: NativeChildHookInvocation) => void;
+  /** Settles with `true` when each seat is ready or lost. */
+  readonly prepareSeats?: (callId: bigint, arg: NativeSeatPreparation) => void;
   readonly valueCodec?: (callId: bigint, arg: NativeCodecArg) => void;
   readonly typeCheck?: (callId: bigint, arg: NativeTypeCheckArg) => void;
 }
