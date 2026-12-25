@@ -1,0 +1,19 @@
+{
+  // The TypeScript programs of the repository that stand outside this workspace. Each one is a user of the package: it
+  // imports `horsies` and its driver by name, and has no folder of packages here, so `paths` names their sources.
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "moduleDetection": "force",
+    // The programs have no package.json with the module type.
+    "verbatimModuleSyntax": false,
+    "paths": {
+      "horsies": ["../../horsies/src/index.ts"],
+      "pg": ["../node_modules/@types/pg/index.d.ts"],
+      "postgres": ["../node_modules/postgres/types/index.d.ts"]
+    }
+  },
+  "include": ["../../../../crossclient/cross_language/*.ts", "../../../../faults/tier1/clients/typescript/*.ts"],
+  "exclude": []
+}

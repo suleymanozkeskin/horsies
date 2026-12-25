@@ -389,7 +389,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       # The TypeScript client loads an addon that is built from the core. This
-      # file holds the TypeScript jobs and their runtime versions.
+      # file holds the TypeScript jobs and their runtime versions. Their type
+      # check covers two programs outside the client's folder
+      # (clients/typescript/tests/outside-programs).
       - name: Decide the TypeScript jobs
         id: decide_typescript
         env:
@@ -401,7 +403,7 @@ jobs:
             exit 0
           fi
           base="$(git merge-base "$BASE_SHA" HEAD)"
-          if git diff --quiet "$base" HEAD -- clients/typescript/ core/ core/derive/ website/src/content/docs/typescript/ Cargo.toml Cargo.lock rust-toolchain.toml .github/workflows/tests.yml; then
+          if git diff --quiet "$base" HEAD -- clients/typescript/ crossclient/cross_language/ faults/tier1/clients/typescript/ core/ core/derive/ website/src/content/docs/typescript/ Cargo.toml Cargo.lock rust-toolchain.toml .github/workflows/tests.yml; then
             echo 'run_typescript=false' >> "$GITHUB_OUTPUT"
           else
             echo 'run_typescript=true' >> "$GITHUB_OUTPUT"
@@ -690,6 +692,40 @@ jobs:
           P2_CARGO: ${{ github.workspace }}/.github/scripts/surface-cargo.sh
           P2_TARGET_DIR: ${{ runner.temp }}/surface-target
         run: cargo test --locked --manifest-path clients/rust/tests/surface/Cargo.toml -- --test-threads 1
+
+  # The Rust crates that are a workspace of their own: the examples, the test
+  # crates of the client, the worker of the fault suite and the programs of the
+  # specification. A change of the API that breaks one of them turns this job
+  # red. The script takes the list of crates from the repository.
+  outside-crates:
+    needs: scope
+    if: needs.scope.outputs.run_rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      # One build folder, so a crate reuses what the one before it built.
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target/outside-crates
+      # `cargo check` needs no debug information.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - name: Cache Cargo builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-directories: target/outside-crates
+
+      - name: Check every crate outside the root workspace
+        run: .github/scripts/check-outside-crates.sh
 
   # The unit tests of the core, in parts that run at the same time: one runner
   # needs more than an hour for all of them. A part skips what the parts above
