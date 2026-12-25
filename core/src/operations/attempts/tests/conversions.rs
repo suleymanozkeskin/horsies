@@ -62,7 +62,7 @@ fn an_appended_chunk_is_success() {
         written_at: Utc::now(),
         bytes_through: 1,
     };
-    assert!(output_answer(appended, CallName::WriteOutput).is_ok());
+    assert!(output_answer(appended).is_ok());
 }
 
 /// The chunk that would pass the limit, and each chunk after the end marker.
@@ -72,18 +72,15 @@ fn a_chunk_that_the_output_limit_does_not_take_is_output_after_limit() {
         AppendOutputOutcome::CutHere { seq: 2 },
         AppendOutputOutcome::OutputEnded,
     ] {
-        let failure = output_answer(outcome, CallName::WriteOutput).expect_err("the output is cut");
+        let failure = output_answer(outcome).expect_err("the output is cut");
         assert_eq!(refused_kind(failure), RefusalKind::OutputAfterLimit);
     }
 }
 
 #[test]
 fn a_fence_that_holds_no_attempt_is_a_lost_claim() {
-    let failure = output_answer(
-        AppendOutputOutcome::AttemptNotRunning,
-        CallName::WriteOutput,
-    )
-    .expect_err("no attempt runs");
+    let failure =
+        output_answer(AppendOutputOutcome::AttemptNotRunning).expect_err("no attempt runs");
     assert_eq!(refused_kind(failure), RefusalKind::AttemptLostClaim);
     let failure =
         publish_answer(PublishTaskValueOutcome::AttemptNotRunning).expect_err("no attempt runs");
@@ -94,11 +91,8 @@ fn a_fence_that_holds_no_attempt_is_a_lost_claim() {
 fn a_missing_leaf_table_is_a_deploy_refusal_for_a_chunk_and_for_a_value() {
     let leaf = || "horsies_task_run_output_c3_20200101".to_owned();
     let expected = RefusalKind::Deploy(DeployCode::DatabaseSchemaObjectMissing);
-    let failure = output_answer(
-        AppendOutputOutcome::MissingLeaf { leaf_name: leaf() },
-        CallName::WriteOutput,
-    )
-    .expect_err("no leaf");
+    let failure =
+        output_answer(AppendOutputOutcome::MissingLeaf { leaf_name: leaf() }).expect_err("no leaf");
     assert_eq!(refused_kind(failure), expected);
     let failure = publish_answer(PublishTaskValueOutcome::MissingLeaf { leaf_name: leaf() })
         .expect_err("no leaf");

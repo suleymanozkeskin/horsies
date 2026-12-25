@@ -156,7 +156,7 @@ impl RefusalOf for PublishedValueError {
 }
 
 /// The answer of a chunk append: the chunk is kept, or the refusal why not.
-pub(super) fn output_answer(outcome: AppendOutputOutcome, call: CallName) -> Result<(), Failure> {
+pub(super) fn output_answer(outcome: AppendOutputOutcome) -> Result<(), Failure> {
     match outcome {
         AppendOutputOutcome::Appended { .. } => Ok(()),
         AppendOutputOutcome::CutHere { .. } | AppendOutputOutcome::OutputEnded => Err(refused(
