@@ -188,9 +188,9 @@ async def test_dur_04_recorded_time_ids_values_and_change_waits_survive_a_crash_
         feed_attempts = await inv.attempts(app, feed)
         assert len(feed_attempts) == 1 and isinstance(feed_attempts[0], horsies.AttemptEnded), feed_attempts
         assert isinstance(feed_attempts[0].end, horsies.AttemptCompleted), feed_attempts[0]
-        peers = await app.ops.list_runs(horsies.RunFilter.workflow_runs(workflow=prog.peer), page_size=inv.PAGE_SIZE)
-        assert isinstance(peers, horsies.Found) and len(peers.value.items) == 1, peers
-        peer_run = peers.value.items[0].run
+        peers = await inv.every_workflow_run(app, prog.peer)
+        assert len(peers) == 1, peers
+        peer_run = peers[0].run
         assert isinstance(peer_run, horsies.WorkflowRunId), peers
         peer = prog.peer.ref(peer_run)
         peer_end = await app.wait(peer, max_wait=timedelta(0))

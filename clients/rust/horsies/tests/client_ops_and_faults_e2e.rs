@@ -313,7 +313,8 @@ async fn queues_limits_schedules_batches_and_list_runs_work_e2e() {
             let wf_page = app
                 .ops()
                 .list_runs(
-                    RunFilter::workflow_runs().definition(SimpleWf::definition()),
+                    RunFilter::ended_workflow_runs(horsies::ChildRuns::Included)
+                        .definition(SimpleWf::definition()),
                     PageRequest::first(10),
                 )
                 .await

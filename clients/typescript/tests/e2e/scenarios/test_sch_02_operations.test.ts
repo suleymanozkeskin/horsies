@@ -309,19 +309,19 @@ describe("SCH-02 two schedulers pause resume fire by hand and a data schedule th
         await helpers_g.passDatabaseTime(app, SETTLE, "the schedules stopped");
         await harness.waitUntil(
           async () => {
-            const live = await app.ops.listRuns(H.RunFilter.liveTaskRuns(), { pageSize: invariants.PAGE_SIZE });
+            const live = await app.ops.listRuns(H.RunFilter.openTaskRuns({ states: ["CLAIMED", "RUNNING", "CANCELLING"] }), { pageSize: invariants.PAGE_SIZE });
 
             assert.equal(live.kind, "FOUND", JSON.stringify(live));
 
             const openWorkflows = await app.ops.listRuns(
-              H.RunFilter.workflowRuns({ state: "ACTIVE" }),
+              H.RunFilter.openWorkflowRuns({ states: ["ACTIVE"] }),
               { pageSize: invariants.PAGE_SIZE },
             );
 
             assert.equal(openWorkflows.kind, "FOUND", JSON.stringify(openWorkflows));
 
             const waiting = await app.ops.listRuns(
-              H.RunFilter.taskRuns({ state: "WAITING" }),
+              H.RunFilter.openTaskRuns({ states: ["WAITING"] }),
               { pageSize: invariants.PAGE_SIZE },
             );
 

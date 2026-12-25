@@ -145,7 +145,11 @@ impl RunHandle {
     }
 }
 
-async fn list_pages(app: &Client, filter: RunFilter) -> Result<Vec<RunSummary>, ObserveFailure> {
+async fn list_pages(
+    app: &Client,
+    filter: impl Into<RunFilter>,
+) -> Result<Vec<RunSummary>, ObserveFailure> {
+    let filter = filter.into();
     let mut items = Vec::new();
     let mut page = PageRequest::first(PAGE_SIZE);
     for _ in 0..PAGE_BOUND {
@@ -233,14 +237,22 @@ async fn index_pass(
     ),
 ) -> PassResult {
     let (_, sends, starts, hooks) = snapshots;
-    let listed = match list_pages(app, RunFilter::workflow_runs()).await {
-        Ok(items) => items,
-        Err(failure) => return PassResult::Failure(failure),
-    };
+    // The ended runs are read last: a run that ends between the lists is in two of them, and its ended row counts.
+    let mut listed: BTreeMap<String, RunSummary> = BTreeMap::new();
+    for filter in [
+        RunFilter::from(RunFilter::open_workflow_runs()),
+        RunFilter::quarantined_workflow_runs().into(),
+        RunFilter::ended_workflow_runs(horsies::ChildRuns::Included).into(),
+    ] {
+        match list_pages(app, filter).await {
+            Ok(items) => listed.extend(items.into_iter().map(|row| (row.run().to_string(), row))),
+            Err(failure) => return PassResult::Failure(failure),
+        }
+    }
     let mut found: BTreeMap<String, RunHandle> = BTreeMap::new();
     let mut makers: Vec<(String, PaletteRef)> = Vec::new();
     let mut path_of_run: BTreeMap<String, String> = BTreeMap::new();
-    for summary in listed {
+    for summary in listed.into_values() {
         let RunSummary::Workflow(row) = summary else {
             continue;
         };
@@ -487,25 +499,24 @@ pub async fn index_runs(
 
 pub async fn open_run_count(app: &Client) -> Result<usize, ObserveFailure> {
     let mut count = 0usize;
-    for code in [
-        horsies::WorkflowRunStateCode::Active,
-        horsies::WorkflowRunStateCode::Ending,
-        horsies::WorkflowRunStateCode::Paused,
-        horsies::WorkflowRunStateCode::Quarantined,
+    for filter in [
+        RunFilter::from(RunFilter::open_workflow_runs()),
+        RunFilter::quarantined_workflow_runs().into(),
     ] {
         let found = app
             .ops()
-            .list_runs(
-                RunFilter::workflow_runs().workflow_state(code),
-                PageRequest::first(PAGE_SIZE),
-            )
+            .list_runs(filter, PageRequest::first(PAGE_SIZE))
             .await
             .map_err(|reason| ObserveFailure::new("ops.list_runs", format!("{reason:?}")))?;
         count += found.items.len();
     }
     for filter in [
-        RunFilter::live_task_runs(),
-        RunFilter::task_runs().task_state(TaskRunStateCode::Waiting),
+        RunFilter::open_task_runs().states(&[
+            horsies::TaskRunOpenCode::Claimed,
+            horsies::TaskRunOpenCode::Running,
+            horsies::TaskRunOpenCode::Cancelling,
+        ]),
+        RunFilter::open_task_runs().states(&[horsies::TaskRunOpenCode::Waiting]),
     ] {
         let found = app
             .ops()

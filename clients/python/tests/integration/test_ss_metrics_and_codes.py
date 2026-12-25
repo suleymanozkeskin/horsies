@@ -167,7 +167,7 @@ async def test_every_read_of_the_operator_surface_through_an_app_whose_database_
     async with created.value as app:
         answers = {
             'health': await app.ops.health(),
-            'list_runs': await app.ops.list_runs(horsies.RunFilter.task_runs(), page_size=5),
+            'list_runs': await app.ops.list_runs(horsies.RunFilter.open_task_runs(), page_size=5),
             'database_time': await app.ops.database_time(),
             'check_live': await app.ops.check_live(),
             'queue_state': await app.queues.state('default'),

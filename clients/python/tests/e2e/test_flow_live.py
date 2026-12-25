@@ -120,10 +120,11 @@ async def test_a_schedule_whose_next_fire_is_ahead_makes_no_run_while_another_sc
             await _wait_for_live_worker(app)
             await _until_fired(app, 'live_args', 1, seconds=30)
             slow_fires = await _fires_of(app, 'live_slow')
-            listed = await app.ops.list_runs(horsies.RunFilter.task_runs(task=apps.slow_target), page_size=10)
+            listed = await app.ops.list_runs(horsies.RunFilter.open_task_runs(task=apps.slow_target), page_size=10)
+            ended = await app.ops.list_runs(horsies.RunFilter.ended_task_runs(task=apps.slow_target), page_size=10)
     assert slow_fires == ()
-    assert isinstance(listed, horsies.Found), listed
-    assert listed.value.items == ()
+    assert isinstance(listed, horsies.Found) and listed.value.items == (), listed
+    assert isinstance(ended, horsies.Found) and ended.value.items == (), ended
 
 
 @pytest.mark.e2e

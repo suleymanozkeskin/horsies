@@ -156,8 +156,10 @@ async def test_a_send_with_an_argument_that_the_wire_cannot_hold_writes_nothing_
                 assert refused.reason.code is code, refused.reason
             keyed = await app.send_keyed(apps.echo, apps.Echo(text='x'), key=horsies.Once('\ud800', keep=timedelta(days=1)))
             assert isinstance(keyed, horsies.NotSent) and isinstance(keyed.reason, horsies.InvalidCall), keyed
-            listed = await app.ops.list_runs(horsies.RunFilter.task_runs(), page_size=10)
+            listed = await app.ops.list_runs(horsies.RunFilter.open_task_runs(), page_size=10)
+            ended_before = await app.ops.list_runs(horsies.RunFilter.ended_task_runs(), page_size=10)
             assert isinstance(listed, horsies.Found) and listed.value.items == (), listed
+            assert isinstance(ended_before, horsies.Found) and ended_before.value.items == (), ended_before
             sent = await _send_ready(app, apps.echo, apps.Echo(text='after'))
             assert isinstance(sent, horsies.Sent), sent
             ended = await app.wait(sent.run, max_wait=WAIT)
@@ -308,7 +310,8 @@ async def test_a_send_of_a_typed_dict_with_a_key_its_type_does_not_name_is_refus
         async with _producer(apps.DEFINITIONS, db_url) as app:
             await _wait_for_live_worker(app)
             refused = await app.send(task, extra)
-            listed = await app.ops.list_runs(horsies.RunFilter.task_runs(), page_size=10)
+            listed = await app.ops.list_runs(horsies.RunFilter.open_task_runs(), page_size=10)
+            ended_before = await app.ops.list_runs(horsies.RunFilter.ended_task_runs(), page_size=10)
             sent = await _send_ready(app, task, apps.ticket_of(4))
             assert isinstance(sent, horsies.Sent), sent
             ended = await app.wait(sent.run, max_wait=WAIT)
@@ -319,6 +322,7 @@ async def test_a_send_of_a_typed_dict_with_a_key_its_type_does_not_name_is_refus
     assert '[entry 1]: the member is not named by its type' in refused.reason.detail, refused.reason.detail
     assert 'note' not in refused.reason.detail, refused.reason.detail
     assert isinstance(listed, horsies.Found) and listed.value.items == (), listed
+    assert isinstance(ended_before, horsies.Found) and ended_before.value.items == (), ended_before
     assert ended == horsies.Completed('seat:4'), ended
 
 
@@ -334,7 +338,8 @@ async def test_a_send_of_a_record_with_a_member_its_type_does_not_name_is_refuse
         async with _producer(apps.DEFINITIONS, db_url) as app:
             await _wait_for_live_worker(app)
             refused = await app.send(task, order)
-            listed = await app.ops.list_runs(horsies.RunFilter.task_runs(), page_size=10)
+            listed = await app.ops.list_runs(horsies.RunFilter.open_task_runs(), page_size=10)
+            ended_before = await app.ops.list_runs(horsies.RunFilter.ended_task_runs(), page_size=10)
             sent = await _send_ready(app, task, apps.order_of(4))
             assert isinstance(sent, horsies.Sent), sent
             ended = await app.wait(sent.run, max_wait=WAIT)
@@ -344,6 +349,7 @@ async def test_a_send_of_a_record_with_a_member_its_type_does_not_name_is_refuse
     assert 'line[entry 1]: the member is not named by its type' in refused.reason.detail, refused.reason.detail
     assert 'note' not in refused.reason.detail, refused.reason.detail
     assert isinstance(listed, horsies.Found) and listed.value.items == (), listed
+    assert isinstance(ended_before, horsies.Found) and ended_before.value.items == (), ended_before
     assert isinstance(ended, horsies.Completed), ended
 
 
