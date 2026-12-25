@@ -61,6 +61,7 @@ def _definitions(default_retention: Retention = Retention.days(7)) -> Definition
         retry=Retry.fixed(max_attempts=2, delay=2 * SECOND, on=(horsies.BuiltInCode.TASK_TIMEOUT,)),
         retention=Retention.days(30),
         cancel_grace=2 * SECOND,
+        output_limit=horsies.OutputLimit.at_most(1_000_000),
     )
     async def named_task(attempt: AsyncAttempt, value: int) -> TaskResult[int]:
         _ = attempt
@@ -83,7 +84,7 @@ def _passed(definitions: Definitions) -> horsies.CheckPassed:
 
 
 def test_check_lists_the_defaults_that_each_definition_uses() -> None:
-    """A definition that names only the required parts uses all four defaults; a definition that names each option
+    """A definition that names only the required parts uses all five defaults; a definition that names each option
     uses none; a workflow version has the queue and the retention."""
     assert _passed(_definitions()).defaults == (
         DefinitionDefaults(subject=horsies.CheckSubject(text='task plain_task'), used=ALL_DEFAULTS),
