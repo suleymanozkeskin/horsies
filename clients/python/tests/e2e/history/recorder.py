@@ -82,8 +82,7 @@ def _run_id_of(value: RawValue, depth: int = 0) -> str | None:
         return str(identifier.to_text())
     if isinstance(value, (horsies.TaskRunRef, horsies.DurableRunRef, horsies.GraphRunRef)):
         return str(value.id.to_text())
-    for field in ('run', 'run_id'):
-        inner = getattr(value, field, None)
+    for inner in (getattr(value, 'run', None), getattr(value, 'run_id', None)):
         if inner is not None and inner is not value:
             found = _run_id_of(inner, depth + 1)
             if found is not None:
