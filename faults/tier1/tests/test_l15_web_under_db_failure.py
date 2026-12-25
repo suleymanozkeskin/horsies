@@ -644,26 +644,19 @@ async def _fire_web_fault_burst(
     *,
     seed_task_id: str,
     http_timeout_s: float,
-    include_action_route: bool = True,
 ) -> tuple[tuple[L15HttpRequestObservation, ...], _HttpRawResponse]:
-    """Fire concurrent read + action + meta requests against the mounted web UI.
-
-    The Rust rows drive the read routes; the TypeScript and Python rows drive the action route too.
-    """
+    """Fire concurrent read, action and meta requests against the mounted web UI."""
     targets: list[tuple[str, str, dict[str, str] | None, bytes | None]] = [
         ('GET', f'{MOUNT_PATH}/api/tasks', None, None),
         ('GET', f'{MOUNT_PATH}/api/tasks/{seed_task_id}', None, None),
         ('GET', f'{MOUNT_PATH}/api/workers', None, None),
+        (
+            'POST',
+            f'{MOUNT_PATH}/api/tasks/{seed_task_id}/cancel',
+            {INTENT_HEADER: INTENT_VALUE, 'Content-Type': 'application/json'},
+            b'{"reason":"l15 fault probe","scope":"STOP_IF_RUNNING"}',
+        ),
     ]
-    if include_action_route:
-        targets.append(
-            (
-                'POST',
-                f'{MOUNT_PATH}/api/tasks/{seed_task_id}/cancel',
-                {INTENT_HEADER: INTENT_VALUE, 'Content-Type': 'application/json'},
-                b'{"reason":"l15 fault probe","scope":"STOP_IF_RUNNING"}',
-            ),
-        )
     coros = [
         _http_request(
             f'{web_base_url}{route}',
@@ -1111,7 +1104,6 @@ async def _run_l15_warm_row(
                     spec.web_base_url,
                     seed_task_id=seed_task_id,
                     http_timeout_s=req_upper_bound + HTTP_CLIENT_OVERHEAD_S,
-                    include_action_route=spec.client_key != 'rust',
                 )
                 meta_json = _parse_json_object(meta_raw.body)
 
