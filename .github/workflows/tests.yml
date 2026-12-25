@@ -119,7 +119,7 @@ jobs:
           uvx ruff@0.17.8 check --no-cache --select B006,RUF012,E722,S110,E721,F632,E711,SIM115,B909,ANN001,ANN201,ANN202,PGH003,FIX001,FIX002,FIX004,ASYNC210,ASYNC220,ASYNC221,ASYNC222,ASYNC230,ASYNC251 horsies tests
 
       # Type-check the python blocks of the docs and the skill files with
-      # pyright in standard mode. A block that is not meant to check carries a
+      # pyright in strict mode. A block that is not meant to check carries a
       # marker with its reason. See clients/python/tests/docs_examples/extract.py.
       - name: Typecheck doc examples
         working-directory: clients/python
