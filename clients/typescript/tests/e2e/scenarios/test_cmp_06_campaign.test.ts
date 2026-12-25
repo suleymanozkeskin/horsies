@@ -173,7 +173,7 @@ describe("CMP-06 a returning parent cancels its cancel children and releases its
           await invariants.checkWorkflowEnd(app, root, "COMPLETED", end);
 
           // The cancel children end CANCELLED_BY_PARENT; the keep children are open, and the parent's steps read
-          // RELEASED with the child id; the parent's history records the release twice.
+          // KEPT_RUNNING with the child id; the parent's history records the release twice.
           const cancelledOutcomes = new Map<string, unknown>();
 
           for (const label of CANCELLED) {
@@ -247,7 +247,7 @@ describe("CMP-06 a returning parent cancels its cancel children and releases its
               continue;
             }
 
-            assert.equal(released.value.facts.state, "RELEASED", `${label}: ${JSON.stringify(released.value.facts)}`);
+            assert.equal(released.value.facts.state, "KEPT_RUNNING", `${label}: ${JSON.stringify(released.value.facts)}`);
             assert.ok(invariants.isSameId(released.value.facts.child, child.id), `${label}: child id`);
 
             const outcome = released.value.outcome;
@@ -257,8 +257,8 @@ describe("CMP-06 a returning parent cancels its cancel children and releases its
             if (outcome?.kind === "NOT_COMPLETED") {
               const reason = outcome.reason as { readonly kind: string; readonly child?: { toText(): string } };
 
-              assert.equal(reason.kind, "CHILD_STEP_RELEASED", `${label}: ${JSON.stringify(outcome)}`);
-              assert.notEqual(reason.child, undefined, `${label}: CHILD_STEP_RELEASED has no child id: ${JSON.stringify(outcome)}`);
+              assert.equal(reason.kind, "CHILD_STEP_KEPT_RUNNING", `${label}: ${JSON.stringify(outcome)}`);
+              assert.notEqual(reason.child, undefined, `${label}: CHILD_STEP_KEPT_RUNNING has no child id: ${JSON.stringify(outcome)}`);
               assert.ok(
                 reason.child !== undefined && invariants.isSameId(reason.child, child.id),
                 `${label}: release child id`,
@@ -267,7 +267,7 @@ describe("CMP-06 a returning parent cancels its cancel children and releases its
           }
 
           const released = (await feedSince(app, "cmp06", feedStart)).flatMap((event) =>
-            event.kind === "CHILD_STEP_RELEASED_EVENT" ? [event] : []
+            event.kind === "CHILD_STEP_KEPT_RUNNING_EVENT" ? [event] : []
           );
 
           // The parent released its two keep children, and no other run released a step.
@@ -278,7 +278,7 @@ describe("CMP-06 a returning parent cancels its cancel children and releases its
             `feed released child steps: ${JSON.stringify(released)}`,
           );
           assert.deepEqual(new Set(released.map((event) => event.run.toText())), new Set([root.id.toText()]), JSON.stringify(released));
-          const releaseEvents = invariants.eventsOf(await invariants.history(app, root), "CHILD_STEP_RELEASED_EVENT");
+          const releaseEvents = invariants.eventsOf(await invariants.history(app, root), "CHILD_STEP_KEPT_RUNNING_EVENT");
 
           const orderedReleases = [...releaseEvents].sort((left, right) => left.step - right.step);
           const orderedKept = [...KEPT].sort((left, right) => (STEP_OF[left] ?? 0) - (STEP_OF[right] ?? 0));
@@ -411,7 +411,7 @@ describe("CMP-06 a returning parent cancels its cancel children and releases its
             step: announceStepInfo.number,
           });
 
-          // The released steps of the parent stay RELEASED after their children complete.
+          // The released steps of the parent stay KEPT_RUNNING after their children complete.
           for (const label of KEPT) {
             const child = childOf(children, label);
             const definition = label === "send" ? prog.sendWave : prog.waveReport;
@@ -429,9 +429,9 @@ describe("CMP-06 a returning parent cancels its cancel children and releases its
 
             const facts = releasedAfter.value.facts;
 
-            assert.equal(facts.state, "RELEASED", `${label}: ${JSON.stringify(facts)}`);
+            assert.equal(facts.state, "KEPT_RUNNING", `${label}: ${JSON.stringify(facts)}`);
 
-            if (facts.state !== "RELEASED") {
+            if (facts.state !== "KEPT_RUNNING") {
               throw new Error(`${label}: ${JSON.stringify(facts)}`);
             }
 
@@ -443,7 +443,7 @@ describe("CMP-06 a returning parent cancels its cancel children and releases its
             } | undefined;
 
             assert.equal(outcome?.kind, "NOT_COMPLETED", `${label}: ${JSON.stringify(outcome)}`);
-            assert.equal(outcome?.reason?.kind, "CHILD_STEP_RELEASED", `${label}: ${JSON.stringify(outcome)}`);
+            assert.equal(outcome?.reason?.kind, "CHILD_STEP_KEPT_RUNNING", `${label}: ${JSON.stringify(outcome)}`);
             assert.ok(
               outcome?.reason?.child !== undefined && invariants.isSameId(outcome.reason.child, child.id),
               `${label}: release outcome child id`,

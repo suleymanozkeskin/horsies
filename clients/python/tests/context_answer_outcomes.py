@@ -183,7 +183,7 @@ def _settle_step_outcome(outcome: JsonObject, values: bytes) -> bool:
         case 'cancelled':
             causes = [outcome.get('cancel_cause'), outcome.get('deadline_cause')]
             return outcome.get('ended_at') is not None and causes.count(None) == 1
-        case 'released':
+        case 'kept_running':
             return False
         case 'succeeded':
             return True

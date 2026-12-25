@@ -1145,7 +1145,7 @@ promise = "publish_as writes the published value with the node completion."
 id = "G13"
 area = "Graph workflows"
 status = "released"
-promise = "A FAILED workflow stores no output. `result_for()` is non-blocking and returns `RESULT_NOT_READY`, `NODE_NOT_FOUND` or `WORKFLOW_NOT_FOUND`."
+promise = "A FAILED workflow stores no output. `app.step(run, node_id, definition)` is non-blocking and answers `StepOpen` for a node that has not ended, `StepNotInGraph` or `RunNotFound`."
 
 [[promises]]
 id = "G13p"
@@ -1403,7 +1403,7 @@ promise = "A wrong value at workflow start is refused at its path."
 id = "K7"
 area = "Contracts and check"
 status = "released"
-promise = "`horsies check` imports tasks, runs `@app.check_workflow_builder` builders and validates every graph, queue and retry policy. It needs no worker and no database."
+promise = "`horsies check` imports tasks, runs the `@horsies.graph` builders on their `check_inputs` and validates every graph, queue and retry policy. It needs no worker and no database."
 
 [[promises]]
 id = "K8"
@@ -1692,7 +1692,7 @@ promise = "A connection error in a database step commits nothing; the next wake-
 id = "O12"
 area = "Observability"
 status = "released"
-promise = "A web cancel of a task in a terminal state returns 409 `TASK_NOT_CANCELLABLE` with the current status."
+promise = "A web cancel of a task in a terminal state returns 409 `RUN_ALREADY_ENDED` with the end of the run."
 
 [[promises]]
 id = "O12p"
@@ -2460,7 +2460,7 @@ promise = "send_batch and start_batch are all-or-none; a REFUSE limit writes not
 id = "S2"
 area = "Send and keys"
 status = "released"
-promise = "A send with a wrong, missing, unknown or not-readable-back argument is refused and stores nothing (`TaskSendValidationFailed`)."
+promise = "A send with a wrong, missing, unknown or not-readable-back argument is refused and stores nothing (`INPUT_REFUSED`)."
 
 [[promises]]
 id = "S3"
@@ -2539,7 +2539,7 @@ promise = "`delay_seconds` is a whole number >= 0. Other values are refused befo
 id = "S15"
 area = "Send and keys"
 status = "released"
-promise = "A naive `good_until` is refused (`VALIDATION_FAILED`)."
+promise = "A `deadline` with no time zone is refused (`TIME_ZONE_MISSING`)."
 
 [[promises]]
 id = "S16"

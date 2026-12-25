@@ -899,7 +899,7 @@ impl ReplayCursor {
                     )
                     .into());
                 };
-                return Ok(DurableStepOutcome::Released { child, released_at });
+                return Ok(DurableStepOutcome::KeptRunning { child, released_at });
             }
             DurableStepState::Succeeded | DurableStepState::Failed => {}
         }
@@ -1167,7 +1167,7 @@ mod released_step_tests {
         let at = DateTime::<Utc>::from_timestamp_micros(1_700_000_000_000_001).expect("a time");
         assert_eq!(
             decode(released_step(Some(child), Some(at))).expect("decodes"),
-            DurableStepOutcome::Released {
+            DurableStepOutcome::KeptRunning {
                 child,
                 released_at: at
             }

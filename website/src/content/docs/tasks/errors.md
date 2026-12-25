@@ -14,7 +14,7 @@ A declared error of the author is a third kind: a class that extends `horsies.Er
 
 ## Run End Codes
 
-A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLINE_PASSED`. The four that carry no value are `BuiltInFailure(code=...)`, `FailedOutcomeReturned(cause=...)`, `Cancelled(code=...)` and `DeadlinePassed(code=...)`. `NotCompleted(reason)` holds one of them. A graph adds `EndJoinNotMet` and `NodeSkipped`. A child workflow step adds `ChildStepReleased`.
+A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLINE_PASSED`. The four that carry no value are `BuiltInFailure(code=...)`, `FailedOutcomeReturned(cause=...)`, `Cancelled(code=...)` and `DeadlinePassed(code=...)`. `NotCompleted(reason)` holds one of them. A graph adds `EndJoinNotMet` and `NodeSkipped`. A child workflow step adds `ChildStepKeptRunning`.
 
 ### Failure Codes (`BuiltInCode`)
 
@@ -183,7 +183,7 @@ Every `Not...` and `NotRead` outcome carries a reason with the facts `code`, `re
 | `DeadlinePassed` | a `DeadlineCause` | `NEVER` | The deadline of the run passed before it ended. |
 | `EndJoinNotMet` | `END_JOIN_NOT_MET` | `NEVER` | Graph run: every node ended and completes_when did not hold. |
 | `NodeSkipped` | `NODE_SKIPPED` | `NEVER` | Graph node: the node never ran because its waits_for join could no longer hold. |
-| `ChildStepReleased` | `CHILD_STEP_RELEASED` | `NEVER` | Child workflow step: the parent run ended and released the child run (ChildAtParentEnd.KEEP_RUNNING), which keeps running. |
+| `ChildStepKeptRunning` | `CHILD_STEP_KEPT_RUNNING` | `NEVER` | Child workflow step: the parent run ended and released the child run (ChildAtParentEnd.KEEP_RUNNING), which keeps running. |
 
 ### The Retry Conditions
 

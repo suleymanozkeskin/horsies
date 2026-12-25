@@ -311,7 +311,7 @@ async fn step_ends<W: WorkflowRef>(
                     let _ = other_steps.insert(step.number());
                 }
             },
-            StepFacts::Ended(_) | StepFacts::Skipped(_) | StepFacts::Released(_) => {
+            StepFacts::Ended(_) | StepFacts::Skipped(_) | StepFacts::KeptRunning(_) => {
                 let _ = other_steps.insert(step.number());
             }
         }

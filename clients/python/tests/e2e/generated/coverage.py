@@ -438,7 +438,7 @@ def _released_open(parent: Mapping[str, Any], child: Mapping[str, Any], link: Li
         case 'start_cancel':
             return child['end'] == {'end': 'CANCELLED', 'cause': 'parent_ended'}
         case 'start_keep':
-            return any(e['event'] == 'ChildStepReleased' for e in parent['history'] or [])
+            return any(e['event'] == 'ChildStepKeptRunning' for e in parent['history'] or [])
         case 'root' | 'node' | 'waited':
             return False
 

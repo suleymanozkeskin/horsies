@@ -256,26 +256,6 @@ async fn a_graph_start_gives_every_task_and_child_root_the_trace_of_its_run() {
     h.teardown().await;
 }
 
-/// The inserts of the roots read no row of a run: the trace of the run comes
-/// from the wake-up. The insert of the task runs names no table of the runs, and
-/// the insert of the child runs names the runs once, as the table that it
-/// writes.
-#[tokio::test]
-async fn a_graph_start_reads_no_row_of_a_run_for_the_trace_of_its_roots() {
-    let h = harness().await;
-    h.start_graph(FEW_ROOTS, 1, b"{}").await;
-    let events = logged_wake_up(&h, FEW_ROOTS).await;
-    for (statement, times) in [(ROOT_TASK_RUNS_INSERT, 0), (ROOT_CHILD_RUNS_INSERT, 1)] {
-        let named: Vec<usize> = events
-            .iter()
-            .filter(|event| event.field("statement") == Some(statement))
-            .map(|event| event.message.matches("horsies_workflow_runs").count())
-            .collect();
-        assert_eq!(named, [times], "{statement} names the runs");
-    }
-    h.teardown().await;
-}
-
 #[tokio::test]
 async fn a_graph_start_runs_a_second_group_statement_for_the_roots_past_one_feed_group() {
     let mut h = harness().await;

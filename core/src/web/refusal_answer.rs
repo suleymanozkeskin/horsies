@@ -140,7 +140,7 @@ fn status_and_code(kind: &RefusalKind) -> (StatusCode, ApiCode) {
         | Kind::StepNotRecordedYet
         | Kind::GraphNotBuiltYet
         | Kind::FeedReaderNotRegistered
-        | Kind::ChildStepReleased { .. } => (SERVER_ERROR, ApiCode::UnexpectedRefusal),
+        | Kind::ChildStepKeptRunning { .. } => (SERVER_ERROR, ApiCode::UnexpectedRefusal),
     }
 }
 

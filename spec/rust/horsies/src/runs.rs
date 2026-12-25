@@ -455,7 +455,7 @@ pub enum RunEndKind {
 impl serde::Serialize for RunEndKind {}
 impl<'de> serde::Deserialize<'de> for RunEndKind {}
 
-/// How a workflow step ended, as its step end hook sees it: the run end kinds, or `ChildReleased` (the parent run
+/// How a workflow step ended, as its step end hook sees it: the run end kinds, or `ChildKeptRunning` (the parent run
 /// ended and released the step's child run, which keeps running).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StepEndKind {
@@ -463,7 +463,7 @@ pub enum StepEndKind {
     Failed,
     Cancelled,
     DeadlinePassed,
-    ChildReleased,
+    ChildKeptRunning,
 }
 
 /// Why a workflow run failed when its code returned no declared error, as a run end event names it.
@@ -997,7 +997,7 @@ pub enum StepStateCode {
     Failed,
     Skipped,
     Cancelled,
-    Released,
+    KeptRunning,
 }
 
 /// What a step of a workflow run is.
@@ -1031,11 +1031,11 @@ pub enum StepFacts {
     Open(StepOpen),
     Ended(StepEnded),
     Skipped(StepSkipped),
-    Released(StepReleased),
+    KeptRunning(StepKeptRunning),
 }
 
 impl fmt::Display for StepFacts {
-    /// The text form: `OPEN <state>`, `ENDED <state word of the end> <end>`, `SKIPPED` or `RELEASED` (`OPEN STARTED`,
+    /// The text form: `OPEN <state>`, `ENDED <state word of the end> <end>`, `SKIPPED` or `KEPT_RUNNING` (`OPEN STARTED`,
     /// `ENDED SUCCEEDED COMPLETED`).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         unimplemented!("API design crate")
@@ -1049,7 +1049,7 @@ impl StepFacts {
             Self::Open(step) => step.number,
             Self::Ended(step) => step.number,
             Self::Skipped(step) => step.number,
-            Self::Released(step) => step.number,
+            Self::KeptRunning(step) => step.number,
         }
     }
 
@@ -1059,7 +1059,7 @@ impl StepFacts {
             Self::Open(step) => step.node.as_deref(),
             Self::Ended(step) => step.node.as_deref(),
             Self::Skipped(step) => step.node.as_deref(),
-            Self::Released(step) => step.node.as_deref(),
+            Self::KeptRunning(step) => step.node.as_deref(),
         }
     }
 
@@ -1069,7 +1069,7 @@ impl StepFacts {
             Self::Open(step) => step.kind,
             Self::Ended(step) => step.kind,
             Self::Skipped(step) => step.kind,
-            Self::Released(step) => step.kind,
+            Self::KeptRunning(step) => step.kind,
         }
     }
 
@@ -1085,7 +1085,7 @@ impl StepFacts {
                 RunEndKind::Failed | RunEndKind::DeadlinePassed => StepStateCode::Failed,
             },
             Self::Skipped(_) => StepStateCode::Skipped,
-            Self::Released(_) => StepStateCode::Released,
+            Self::KeptRunning(_) => StepStateCode::KeptRunning,
         }
     }
 
@@ -1095,7 +1095,7 @@ impl StepFacts {
             Self::Open(step) => step.recorded_at,
             Self::Ended(step) => step.recorded_at,
             Self::Skipped(step) => step.recorded_at,
-            Self::Released(step) => step.recorded_at,
+            Self::KeptRunning(step) => step.recorded_at,
         }
     }
 
@@ -1103,7 +1103,7 @@ impl StepFacts {
     pub fn ended_at(&self) -> Option<Timestamp> {
         match self {
             Self::Ended(step) => Some(step.ended_at),
-            Self::Open(_) | Self::Skipped(_) | Self::Released(_) => None,
+            Self::Open(_) | Self::Skipped(_) | Self::KeptRunning(_) => None,
         }
     }
 }
@@ -1183,11 +1183,11 @@ pub struct StepSkipped {
 }
 
 /// A child workflow step that the parent run released when it ended: `child` keeps running, so the step has no end.
-/// `released_at`: when the parent released it. Its state is `StepStateCode::Released` (the variant
-/// `StepFacts::Released` is that state).
+/// `released_at`: when the parent released it. Its state is `StepStateCode::KeptRunning` (the variant
+/// `StepFacts::KeptRunning` is that state).
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-pub struct StepReleased {
+pub struct StepKeptRunning {
     pub number: u32,
     pub node: Option<String>,
     pub kind: StepKind,
@@ -1887,7 +1887,7 @@ pub enum WorkflowRunEvent {
         code: EndHookNotStartedCause,
     },
     /// A parent workflow ended and released a child started with `ChildAtParentEnd::KeepRunning`.
-    ChildStepReleased {
+    ChildStepKeptRunning {
         run: WorkflowRunId,
         step: u32,
         child: WorkflowRunId,

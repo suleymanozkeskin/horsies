@@ -97,8 +97,8 @@ function pythonTypeName(what: unknown): string {
         return "StillOpen";
       case "DEADLINE_PASSED":
         return "DeadlinePassed";
-      case "CHILD_STEP_RELEASED":
-        return "ChildStepReleased";
+      case "CHILD_STEP_KEPT_RUNNING":
+        return "ChildStepKeptRunning";
       case "MAYBE_STARTED":
         return "MaybeStarted";
       case "NOT_STARTED":

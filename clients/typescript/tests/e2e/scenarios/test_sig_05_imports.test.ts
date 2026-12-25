@@ -350,7 +350,7 @@ describe("SIG-05 end requests reach durable parents with every kind of open chil
             assert.equal(step.kind, "FOUND", JSON.stringify(step));
 
             if (step.kind === "FOUND") {
-              assert.equal(step.value.facts.state, "RELEASED", JSON.stringify(step.value.facts));
+              assert.equal(step.value.facts.state, "KEPT_RUNNING", JSON.stringify(step.value.facts));
               assert.ok(invariants.isSameId(step.value.facts.child, keep.id), `${job}: released ${JSON.stringify(step.value.facts.child)}`);
             }
 

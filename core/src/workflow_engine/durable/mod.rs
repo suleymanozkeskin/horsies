@@ -137,8 +137,6 @@ pub use step_retry::StepRetryPolicy;
 pub mod version_move;
 pub mod waits;
 #[cfg(test)]
-mod wake_up_span_tests;
-#[cfg(test)]
 mod wake_up_work_tests;
 
 #[cfg(test)]
@@ -710,7 +708,7 @@ pub enum DurableStepOutcome {
         deadline_cause: Option<crate::catalog::DeadlineCause>,
     },
     /// The parent run ended and left the child run running.
-    Released {
+    KeptRunning {
         child: Uuid,
         released_at: DateTime<Utc>,
     },
@@ -1091,9 +1089,6 @@ pub(crate) struct DurablePublishWrite<'a> {
     pub events_leaf: &'a str,
     /// The claim generation of the wake-up that writes the step.
     pub wake_up_generation: i64,
-    /// The span of the wake-up that writes the step, which the row of the
-    /// step stores.
-    pub wake_up_span_id: i64,
     pub now: DateTime<Utc>,
     pub codec: &'a dyn ValueCodec,
 }
@@ -1164,7 +1159,7 @@ pub(crate) async fn persist_durable_publish_in_tx(
                  ) VALUES ( \
                      $1, $2, $3, \
                      horsies.horsies_step_span_id($1, $2), 8::smallint, 4::smallint, $4, $5, \
-                     $6, $6, $6, $7, $8, $9 \
+                     $6, $6, $6, $7, $8, horsies.horsies_active_wake_up_span_id($1, $3) \
                  )",
                 write.steps_leaf
             );
@@ -1182,7 +1177,6 @@ pub(crate) async fn persist_durable_publish_in_tx(
                     ParameterType::Timestamptz,
                     ParameterType::Int4,
                     ParameterType::Bytea,
-                    ParameterType::Int8,
                 ],
                 &[
                     &write.workflow_run_id,
@@ -1193,7 +1187,6 @@ pub(crate) async fn persist_durable_publish_in_tx(
                     &write.now,
                     &write.ended_rank,
                     &meta_bytes,
-                    &write.wake_up_span_id,
                 ],
                 deadline,
             )

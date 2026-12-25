@@ -51,7 +51,7 @@ import type {
   CodecRoot,
   DatabaseStepTaskDefinition,
   DeadlineCause,
-  ChildStepReleased,
+  ChildStepKeptRunning,
   DeadlinePassed,
   EndJoinNotMet,
   EncodedError,
@@ -715,9 +715,9 @@ function endReasonToWire(reason: Readonly<Record<string, unknown>> | undefined, 
       return schemaOk({ kind: "cancelled", ended_at: endedAt, cancel_cause: code });
     case "DEADLINE_PASSED":
       return schemaOk({ kind: "cancelled", ended_at: endedAt, deadline_cause: code });
-    case "CHILD_STEP_RELEASED":
+    case "CHILD_STEP_KEPT_RUNNING":
       return isWorkflowRunId(reason["child"])
-        ? schemaOk({ kind: "released", code, child_run: workflowRunIdToUuid(reason["child"]), released_at: endedAt })
+        ? schemaOk({ kind: "kept_running", code, child_run: workflowRunIdToUuid(reason["child"]), released_at: endedAt })
         : doesNotFit(`${path}.child`, "a workflow run id");
     case "BUILT_IN_FAILURE":
       return schemaOk({ kind: "err", code, message, data: null, ended_at: endedAt });
@@ -1640,20 +1640,20 @@ function reviveNodeOutcome(
     return schemaOk(notCompleted(joinNotMet));
   }
 
-  if (kind === "RELEASED") {
+  if (kind === "KEPT_RUNNING") {
     const childText = obj["child_run"];
     const releasedAt = obj["released_at"];
 
     if (typeof childText !== "string" || typeof releasedAt !== "string") {
       throw new HorsiesDefect(
         "h.nodeOutcome",
-        "core NodeOutcome JSON omits child_run / released_at on RELEASED",
+        "core NodeOutcome JSON omits child_run / released_at on KEPT_RUNNING",
       );
     }
 
-    const released: ChildStepReleased = {
-      kind: "CHILD_STEP_RELEASED",
-      code: "CHILD_STEP_RELEASED",
+    const released: ChildStepKeptRunning = {
+      kind: "CHILD_STEP_KEPT_RUNNING",
+      code: "CHILD_STEP_KEPT_RUNNING",
       retry: "NEVER",
       subject: endReasonSubject("WAIT"),
       detail: "the parent run ended and released the child run of the step",
@@ -1726,7 +1726,7 @@ function endKindOfStep(end: RevivedOutcome): RunEndKind {
     case "END_JOIN_NOT_MET":
       return "FAILED";
     case "NODE_SKIPPED":
-    case "CHILD_STEP_RELEASED":
+    case "CHILD_STEP_KEPT_RUNNING":
     case undefined:
       throw new HorsiesDefect("StepEndHookInput", `the core gave the end hook of a step the reason ${String(reason)}, which no ended step has`);
   }
@@ -1943,7 +1943,7 @@ function reviveStepEndHookInput(
     return input;
   }
 
-  if (obj["step_state"] === "RELEASED") {
+  if (obj["step_state"] === "KEPT_RUNNING") {
     const work = obj["work"];
 
     const childId =
@@ -1956,15 +1956,15 @@ function reviveStepEndHookInput(
       step,
       input: input.value,
       end: notCompleted({
-        kind: "CHILD_STEP_RELEASED",
-        code: "CHILD_STEP_RELEASED",
+        kind: "CHILD_STEP_KEPT_RUNNING",
+        code: "CHILD_STEP_KEPT_RUNNING",
         retry: "NEVER",
         subject: endReasonSubject("STEP"),
         detail: "the parent run ended and released the child run of the step",
         child: makeWorkflowRunIdFromWire(childId),
         releasedAt: requireInstant(obj["ended_at"], "h.stepEndHookInput", "ended_at"),
       }),
-      endKind: "CHILD_RELEASED",
+      endKind: "CHILD_KEPT_RUNNING",
     });
   }
 

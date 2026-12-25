@@ -870,7 +870,7 @@ async fn step_end_cause_in(
             let cause = task_run_end_cause(*id, facts.outcome, facts.ended_by, error_code)?;
             Ok(Ok(ResolvedStepEndCause::WorkEnded(cause)))
         }
-        StepWorkRow::ChildRun { .. } if released => Ok(Ok(ResolvedStepEndCause::ChildReleased)),
+        StepWorkRow::ChildRun { .. } if released => Ok(Ok(ResolvedStepEndCause::ChildKeptRunning)),
         StepWorkRow::ChildRun { end: None, .. } => {
             Ok(Err("the child run of an ended child step has not ended"))
         }

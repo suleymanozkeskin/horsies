@@ -283,10 +283,10 @@ wire_union_rw!(PublicStepOutcome, "kind", {
     PublicStepOutcome::NodeSkipped { node } => "node_skipped" {
         node: NodeIdText = text(node),
     } => PublicStepOutcome::NodeSkipped { node: node.0 },
-    PublicStepOutcome::ChildStepReleased { child, released_at } => "child_step_released" {
+    PublicStepOutcome::ChildStepKeptRunning { child, released_at } => "child_step_kept_running" {
         child: Uuid = *child,
         released_at: DateTime<Utc> = *released_at,
-    } => PublicStepOutcome::ChildStepReleased { child, released_at },
+    } => PublicStepOutcome::ChildStepKeptRunning { child, released_at },
 });
 
 wire_answer_rw!(PublicWorkflowStep {

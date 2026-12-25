@@ -113,8 +113,6 @@ struct RunRow {
     build_stage: Option<i16>,
     shape_id: Option<i32>,
     ended: bool,
-    run_trace_id: Uuid,
-    run_span_id: i64,
 }
 
 async fn read_in(
@@ -149,8 +147,6 @@ async fn read_in(
         root_workflow_run_id: row.root,
         depth: row.depth,
         wake_up_priority: column(&version, &READ_VERSION_FACTS, "wake_up_priority")?,
-        run_trace_id: row.run_trace_id,
-        run_span_id: row.run_span_id,
     };
     let found = match subject {
         EndHooksSubject::Run => {
@@ -231,7 +227,7 @@ async fn read_run_row_in(
 ) -> Result<Option<RunRow>, BrokerError> {
     let sql = format!(
         "SELECT root_workflow_run_id, depth, workflow_version_id, form, build_stage, shape_id, \
-                (ended_at IS NOT NULL) AS ended, run_trace_id, run_span_id \
+                (ended_at IS NOT NULL) AS ended \
          FROM horsies.{} WHERE id = $1 AND retention_class_id = $2",
         leaves.run
     );
@@ -256,8 +252,6 @@ async fn read_run_row_in(
         build_stage: named_column(&row, RUN_ROW_STATEMENT, "build_stage")?,
         shape_id: named_column(&row, RUN_ROW_STATEMENT, "shape_id")?,
         ended: named_column(&row, RUN_ROW_STATEMENT, "ended")?,
-        run_trace_id: named_column(&row, RUN_ROW_STATEMENT, "run_trace_id")?,
-        run_span_id: named_column(&row, RUN_ROW_STATEMENT, "run_span_id")?,
     }))
 }
 

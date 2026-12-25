@@ -233,7 +233,7 @@ async fn one_inline_step(ctx: &mut DurableContext) -> Result<DurableBodyResult, 
         DurableStepOutcome::Succeeded(output) => Ok(DurableBodyResult::Completed(output)),
         other @ (DurableStepOutcome::Failed { .. }
         | DurableStepOutcome::Cancelled { .. }
-        | DurableStepOutcome::Released { .. }) => panic!("the inline step ended {other:?}"),
+        | DurableStepOutcome::KeptRunning { .. }) => panic!("the inline step ended {other:?}"),
     }
 }
 
@@ -1068,7 +1068,7 @@ enum StepInWakeUp {
 }
 
 /// The policy of the steps below: `FLAKY` is retried once, 60 s later.
-pub(super) fn retry_in_a_minute() -> StepRetry {
+fn retry_in_a_minute() -> StepRetry {
     retries_in_a_minute(1)
 }
 
@@ -1104,9 +1104,7 @@ struct Deploy {
     attempt: AttemptGives,
 }
 
-/// The declared error `FLAKY` of an inline body, which a retry policy can
-/// retry.
-pub(super) fn flaky_inline_failure() -> InlineStepBodyError {
+fn flaky_inline_failure() -> InlineStepBodyError {
     InlineStepBodyError::Declared {
         error_code: "FLAKY".to_owned(),
         error_message: None,
@@ -1428,7 +1426,7 @@ async fn an_ending_that_recovers_a_lost_inline_attempt_ends_the_run() {
 
 /// Moves the clock of the database past the retry delay of
 /// [`retry_in_a_minute`].
-pub(super) async fn pass_a_minute(fx: &DurableFixture) {
+async fn pass_a_minute(fx: &DurableFixture) {
     let _now = fx
         .db
         .client()

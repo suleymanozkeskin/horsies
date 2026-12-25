@@ -412,7 +412,7 @@ pub enum WorkflowStepState {
     Failed = 5,
     Skipped = 6,
     Cancelled = 7,
-    Released = 8,
+    KeptRunning = 8,
 }
 
 impl WorkflowStepState {
@@ -425,16 +425,18 @@ impl WorkflowStepState {
             5 => Some(Self::Failed),
             6 => Some(Self::Skipped),
             7 => Some(Self::Cancelled),
-            8 => Some(Self::Released),
+            8 => Some(Self::KeptRunning),
             _ => None,
         }
     }
 
     pub const fn is_terminal(self) -> bool {
         match self {
-            Self::Succeeded | Self::Failed | Self::Skipped | Self::Cancelled | Self::Released => {
-                true
-            }
+            Self::Succeeded
+            | Self::Failed
+            | Self::Skipped
+            | Self::Cancelled
+            | Self::KeptRunning => true,
             Self::Pending | Self::Ready | Self::Started => false,
         }
     }
@@ -571,7 +573,7 @@ pub enum WorkflowStepOutcomeRead {
     /// A graph node that never ran: its `waits_for` join can no longer hold.
     NodeSkipped { node: String },
     /// The parent run ended and left this child step's run running.
-    ChildStepReleased {
+    ChildStepKeptRunning {
         child: Uuid,
         released_at: DateTime<Utc>,
     },
@@ -3456,11 +3458,11 @@ fn typed_step_outcome(
             })
             .ok_or_else(|| shape("a skipped step has no node id".to_owned())),
         (WorkflowStepState::Cancelled, _) => Ok(Some(cancelled_outcome(ended.work_end, &shape)?)),
-        (WorkflowStepState::Released, _) => {
+        (WorkflowStepState::KeptRunning, _) => {
             let (Some(child), Some(released_at)) = (ended.child, ended.ended_at) else {
                 return Err(shape("a released step names no child or no end".to_owned()));
             };
-            Ok(Some(WorkflowStepOutcomeRead::ChildStepReleased {
+            Ok(Some(WorkflowStepOutcomeRead::ChildStepKeptRunning {
                 child,
                 released_at,
             }))
@@ -3580,7 +3582,7 @@ fn step_end_kind(
             | WorkflowStepState::Ready
             | WorkflowStepState::Started
             | WorkflowStepState::Skipped
-            | WorkflowStepState::Released,
+            | WorkflowStepState::KeptRunning,
             _,
         ) => None,
     }

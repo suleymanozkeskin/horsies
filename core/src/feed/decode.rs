@@ -1164,7 +1164,7 @@ fn decode_workflow_event(
             run,
             item_kind: inbox_item_kind(event)?,
         },
-        WorkflowEventKind::ReleasedChildStep => WorkflowRunEvent::ChildStepReleased {
+        WorkflowEventKind::ReleasedChildStep => WorkflowRunEvent::ChildStepKeptRunning {
             run,
             event_seq: seq,
             step: require_trailer_step(event, step)?,

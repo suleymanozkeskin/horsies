@@ -242,8 +242,8 @@ def _event_raw(event: RawValue) -> RawRecord:
             return {'event': 'EndHookNotStartedEvent', 'run': _to_text(run), 'step': step, 'hook': hook, 'code': code}
         case horsies.StepRecordedEvent(run=run, step=step, kind=kind, state=state):
             return {'event': 'StepRecordedEvent', 'run': _to_text(run), 'step': step, 'kind': kind.value, 'state': state.value}
-        case horsies.ChildStepReleasedEvent(run=run, step=step, child=child):
-            return {'event': 'ChildStepReleasedEvent', 'run': _to_text(run), 'step': step, 'child': _to_text(child)}
+        case horsies.ChildStepKeptRunningEvent(run=run, step=step, child=child):
+            return {'event': 'ChildStepKeptRunningEvent', 'run': _to_text(run), 'step': step, 'child': _to_text(child)}
         case horsies.DuplicateInboxItemDroppedEvent(run=run, item_kind=item_kind):
             return {'event': 'DuplicateInboxItemDroppedEvent', 'run': _to_text(run), 'item_kind': item_kind}
         case horsies.VersionMovedEvent(run=run, version=version):

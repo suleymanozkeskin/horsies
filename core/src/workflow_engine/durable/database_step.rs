@@ -342,9 +342,6 @@ pub struct DatabaseStepRequest {
     pub worker_id: i32,
     pub claim_generation: i64,
     pub wake_up_claimed_at: DateTime<Utc>,
-    /// The span of the wake-up, which the row of the step stores. The row of
-    /// the run holds the same value while the wake-up holds its claim.
-    pub wake_up_span_id: i64,
     pub segment: i32,
     pub step_seq: i32,
     pub task_name: String,
@@ -2502,14 +2499,14 @@ async fn insert_started_step_in(
     let sql = format!(
         "WITH step AS ( \
              INSERT INTO horsies.{steps} ({STEP_ROW_COLUMNS}, state) \
-             VALUES ($1, $2, $3, $4, $10, $5, $6, horsies.horsies_step_span_id($1, $5), 3::smallint, $7, $8, $9, $11, 3::smallint)) \
+             VALUES ($1, $2, $3, $4, $10, $5, $6, horsies.horsies_step_span_id($1, $5), 3::smallint, $7, $8, $9, horsies.horsies_active_wake_up_span_id($1, $7), 3::smallint)) \
          UPDATE horsies.{runs} SET open_steps = open_steps + 1 \
          WHERE id = $1 AND retention_class_id = $7",
         steps = step.steps_leaf,
         runs = step.run_leaf,
     );
     let mut types = STEP_ROW_TYPES.to_vec();
-    types.extend([ParameterType::Timestamptz, ParameterType::Int8]);
+    types.push(ParameterType::Timestamptz);
     execute_unnamed_in(
         tx,
         call.log,
@@ -2527,7 +2524,6 @@ async fn insert_started_step_in(
             &meta_bytes,
             &req.end_hooks.stored_ids(),
             &recorded_at,
-            &req.wake_up_span_id,
         ],
         deadline,
     )
@@ -2563,7 +2559,7 @@ async fn insert_ended_step_in(
     let meta_bytes = DurableStepMetadata::for_target(&req.task_name).encode();
     let sql = format!(
         "INSERT INTO horsies.{} ({STEP_ROW_COLUMNS}, state, ended_at, ended_rank) \
-         VALUES ($1, $2, $3, $4, $11, $5, $6, horsies.horsies_step_span_id($1, $5), 3::smallint, $7, $8, $9, $13, $10, $11, $12)",
+         VALUES ($1, $2, $3, $4, $11, $5, $6, horsies.horsies_step_span_id($1, $5), 3::smallint, $7, $8, $9, horsies.horsies_active_wake_up_span_id($1, $7), $10, $11, $12)",
         step.steps_leaf
     );
     let mut types = STEP_ROW_TYPES.to_vec();
@@ -2571,7 +2567,6 @@ async fn insert_ended_step_in(
         ParameterType::Int2,
         ParameterType::Timestamptz,
         ParameterType::Int4,
-        ParameterType::Int8,
     ]);
     execute_unnamed_in(
         tx,
@@ -2592,7 +2587,6 @@ async fn insert_ended_step_in(
             &end.state.to_db_code(),
             &end.ended_at,
             &end.ended_rank,
-            &req.wake_up_span_id,
         ],
         deadline,
     )

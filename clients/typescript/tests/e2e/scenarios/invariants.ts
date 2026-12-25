@@ -784,7 +784,7 @@ export async function checkSignalsOnce(
         break;
       }
 
-      case "CHILD_STEP_RELEASED_EVENT":
+      case "CHILD_STEP_KEPT_RUNNING_EVENT":
       case "COMMAND_APPLIED_EVENT":
       case "DUPLICATE_INBOX_ITEM_DROPPED_EVENT":
       case "END_HOOK_NOT_STARTED_EVENT":
@@ -938,7 +938,7 @@ export const GRAPH_STEP_END_STATES: ReadonlySet<H.StepStateCode> = new Set([
   "FAILED",
   "SKIPPED",
   "CANCELLED",
-  "RELEASED",
+  "KEPT_RUNNING",
 ]);
 /** StepRecorded states that end a graph node step. */
 
@@ -983,7 +983,7 @@ export async function checkGraphEndOrder(app: H.Horsies, run: AnyGraphRunRef): P
       );
     }
 
-    if (step.state === "RELEASED") {
+    if (step.state === "KEPT_RUNNING") {
       const releasedAt = microsOf(step.releasedAt);
 
       assert.ok(
@@ -1540,7 +1540,7 @@ export function stepHasRun(facts: H.StepFacts): H.StepHasRun {
       assert.fail(`step ${JSON.stringify(facts)} made no run`);
       break;
     case "SKIPPED":
-    case "RELEASED":
+    case "KEPT_RUNNING":
       assert.fail(`step ${JSON.stringify(facts)} has no run`);
   }
 }

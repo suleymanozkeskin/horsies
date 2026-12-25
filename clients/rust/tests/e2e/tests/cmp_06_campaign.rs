@@ -285,7 +285,7 @@ async fn scenario(mode: Mode) {
         .await
         .expect("the side gate opens");
 
-    // The cancel children end CANCELLED_BY_PARENT; the keep children are open, and the parent's steps read RELEASED
+    // The cancel children end CANCELLED_BY_PARENT; the keep children are open, and the parent's steps read KEPT_RUNNING
     // with the child id; the parent's history records the release twice.
     for label in CANCELLED {
         let child = &children[label];
@@ -396,7 +396,7 @@ async fn scenario(mode: Mode) {
     let mut released: Vec<(u32, String)> = Vec::new();
     let mut releasing: BTreeSet<String> = BTreeSet::new();
     for event in feed_since(&app, "cmp06", &feed_start).await {
-        if let FeedEvent::WorkflowRun(WorkflowRunEvent::ChildStepReleased { run, step, child }) =
+        if let FeedEvent::WorkflowRun(WorkflowRunEvent::ChildStepKeptRunning { run, step, child }) =
             event
         {
             released.push((step, child.to_string()));
@@ -438,20 +438,20 @@ async fn scenario(mode: Mode) {
                     Err(reason) => panic!("{label}: released step read: {reason}"),
                 };
                 match &state.facts {
-                    StepFacts::Released(released) => {
+                    StepFacts::KeptRunning(released) => {
                         assert_eq!(&released.child, run.id(), "{label}: released facts")
                     }
-                    other => panic!("{label}: step facts {other:?}, expected Released"),
+                    other => panic!("{label}: step facts {other:?}, expected KeptRunning"),
                 }
                 assert_eq!(
                     state.facts.state(),
-                    StepStateCode::Released,
+                    StepStateCode::KeptRunning,
                     "{label}: step state"
                 );
                 match state.outcome {
                     Some(Err(StepError::NotCompleted(not_completed))) => {
                         match not_completed.reason {
-                            ChildStepEndReason::ChildStepReleased(released) => {
+                            ChildStepEndReason::ChildStepKeptRunning(released) => {
                                 assert_eq!(&released.child, run.id(), "{label}: released outcome")
                             }
                             other => panic!("{label}: outcome reason {other:?}"),
@@ -469,20 +469,20 @@ async fn scenario(mode: Mode) {
                     Err(reason) => panic!("{label}: released step read: {reason}"),
                 };
                 match &state.facts {
-                    StepFacts::Released(released) => {
+                    StepFacts::KeptRunning(released) => {
                         assert_eq!(&released.child, run.id(), "{label}: released facts")
                     }
-                    other => panic!("{label}: step facts {other:?}, expected Released"),
+                    other => panic!("{label}: step facts {other:?}, expected KeptRunning"),
                 }
                 assert_eq!(
                     state.facts.state(),
-                    StepStateCode::Released,
+                    StepStateCode::KeptRunning,
                     "{label}: step state"
                 );
                 match state.outcome {
                     Some(Err(StepError::NotCompleted(not_completed))) => {
                         match not_completed.reason {
-                            GraphChildStepEndReason::ChildStepReleased(released) => {
+                            GraphChildStepEndReason::ChildStepKeptRunning(released) => {
                                 assert_eq!(&released.child, run.id(), "{label}: released outcome")
                             }
                             other => panic!("{label}: outcome reason {other:?}"),
@@ -497,7 +497,7 @@ async fn scenario(mode: Mode) {
         .await
         .into_iter()
         .filter_map(|row| match row.event {
-            WorkflowRunEvent::ChildStepReleased { step, child, .. } => Some((step, child)),
+            WorkflowRunEvent::ChildStepKeptRunning { step, child, .. } => Some((step, child)),
             _ => None,
         })
         .collect();

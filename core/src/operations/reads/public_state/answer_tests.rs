@@ -166,7 +166,7 @@ fn a_step_reads_back_as_written_for_each_outcome() {
         Some(PublicStepOutcome::NodeSkipped {
             node: "after".to_owned(),
         }),
-        Some(PublicStepOutcome::ChildStepReleased {
+        Some(PublicStepOutcome::ChildStepKeptRunning {
             child: id(9),
             released_at: at(7),
         }),

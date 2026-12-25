@@ -185,13 +185,13 @@ describe("the outcome of a step", () => {
     assert.equal(reasonOf(decode(late, []))["kind"], "DEADLINE_PASSED");
   });
 
-  it("a released child step is NOT_COMPLETED with CHILD_STEP_RELEASED, its child run and its release time", () => {
-    const released = wire({ kind: "released", childRun: RUN_UUID, releasedAt: ENDED_AT_MICROS });
+  it("a released child step is NOT_COMPLETED with CHILD_STEP_KEPT_RUNNING, its child run and its release time", () => {
+    const released = wire({ kind: "kept_running", childRun: RUN_UUID, releasedAt: ENDED_AT_MICROS });
     const outcome = decode(released, []);
     const reason = reasonOf(outcome);
 
     assert.equal(outcome.kind, "NOT_COMPLETED");
-    assert.equal(reason["kind"], "CHILD_STEP_RELEASED");
+    assert.equal(reason["kind"], "CHILD_STEP_KEPT_RUNNING");
     assert.deepEqual(reason["releasedAt"], Instant.fromEpochMicroseconds(BigInt(ENDED_AT_MICROS)));
   });
 });

@@ -876,7 +876,7 @@ class RefusalCode(Enum):
     FEED_READER_NOT_REGISTERED = 'FEED_READER_NOT_REGISTERED'
     """The code of a domain or recovery class of refusal."""
 
-    CHILD_STEP_RELEASED = 'CHILD_STEP_RELEASED'
+    CHILD_STEP_KEPT_RUNNING = 'CHILD_STEP_KEPT_RUNNING'
     """The code of a domain or recovery class of refusal."""
 
     OUTCOME_UNKNOWN = 'OUTCOME_UNKNOWN'

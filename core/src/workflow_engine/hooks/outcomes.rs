@@ -152,7 +152,6 @@ async fn declared_hooks_in(
 ) -> Result<Option<DeclaredRunHooks>, BrokerError> {
     let sql = format!(
         "SELECT r.root_workflow_run_id, r.depth, r.ended_at IS NOT NULL AS ended, \
-                r.run_trace_id, r.run_span_id, \
                 v.wake_up_priority, declared.place::int2 AS hook_index, \
                 tn.name AS task_name, wf.name AS workflow_name, wv.version AS workflow_version \
          FROM horsies.{} r \
@@ -186,8 +185,6 @@ async fn declared_hooks_in(
         root_workflow_run_id: value(first, DECLARED_HOOKS, "root_workflow_run_id")?,
         depth: value(first, DECLARED_HOOKS, "depth")?,
         wake_up_priority: value(first, DECLARED_HOOKS, "wake_up_priority")?,
-        run_trace_id: value(first, DECLARED_HOOKS, "run_trace_id")?,
-        run_span_id: value(first, DECLARED_HOOKS, "run_span_id")?,
     };
     let ended = value(first, DECLARED_HOOKS, "ended")?;
     let hooks = rows

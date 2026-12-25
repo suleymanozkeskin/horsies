@@ -558,8 +558,8 @@ pub(crate) fn decode_step_end<T: Value, E: HorsiesError, N: EndReasonWire>(
                 reason: end_reason_of::<N>(SUBJECT, wire),
             }))
         }
-        DurableStepOutcome::Released { child, released_at } => {
-            let wire = EndWire::ChildStepReleased {
+        DurableStepOutcome::KeptRunning { child, released_at } => {
+            let wire = EndWire::ChildStepKeptRunning {
                 child: crate::runs::WorkflowRunId::of_core(
                     horsies_core::refusal::WorkflowRunId::new(child),
                 ),
@@ -1108,7 +1108,7 @@ pub(crate) async fn record<V: Value>(
         }),
         other @ (DurableStepOutcome::Failed { .. }
         | DurableStepOutcome::Cancelled { .. }
-        | DurableStepOutcome::Released { .. }) => crate::link::defect(
+        | DurableStepOutcome::KeptRunning { .. }) => crate::link::defect(
             "record".to_owned(),
             format!("the core gave the recorded value the outcome {other:?}"),
         ),

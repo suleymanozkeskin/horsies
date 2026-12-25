@@ -67,7 +67,7 @@ const STEP_TONES = {
   FAILED: 'failed',
   SKIPPED: 'stopped',
   CANCELLED: 'stopped',
-  RELEASED: 'other',
+  KEPT_RUNNING: 'other',
 } as const;
 
 const STATE_TONES = {
@@ -111,7 +111,7 @@ export function eventWords(event: WorkflowRunNotice, names: StepNames): EventWor
       return { lane: 'signals', tone: 'other', text: `second copy dropped: ${statusLabel(event.item_kind)}` };
     case 'StepRecorded':
       return { lane: 'steps', tone: STEP_TONES[event.state], text: `${stepText(event.step, names)}, ${statusLabel(event.kind)}: ${statusLabel(event.state)}` };
-    case 'ChildStepReleased':
+    case 'ChildStepKeptRunning':
       return { lane: 'steps', tone: 'other', text: `${stepText(event.step, names)}: child run released` };
     case 'EndHookNotStarted':
       return { lane: 'run', tone: 'failed', text: `end hook ${event.hook} not started: ${statusLabel(event.cause)}` };

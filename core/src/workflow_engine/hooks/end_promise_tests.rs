@@ -120,8 +120,8 @@ async fn a_durable_step_cancelled_by_the_ending_drain_starts_its_step_hooks_with
 }
 
 #[tokio::test]
-async fn a_durable_child_step_released_at_the_parent_end_starts_its_step_hooks_with_a_released_end()
-{
+async fn a_durable_child_step_kept_running_at_the_parent_end_starts_its_step_hooks_with_a_released_end(
+) {
     let h = harness().await;
     let run = h.start_graph("dur.main", 1, b"{}").await;
     durable_turn(&h, |ctx: &mut DurableContext| -> BodyFuture<'_> {

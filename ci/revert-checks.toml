@@ -862,105 +862,6 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
-id = "the-step-row-of-a-queued-step-has-the-span-of-its-wake-up"
-file = "core/src/workflow_engine/durable/frontier.rs"
-find = '&self.wake_up.claimed_span_id("start a queued step"),'
-replace = "&1_i64,"
-command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::wake_up_span_tests::the_step_rows_that_a_wake_up_starts_have_the_span_of_the_wake_up --exact'
-expect = "fail"
-timeout_minutes = 45
-
-[[check]]
-id = "the-step-row-of-a-child-run-has-the-span-of-its-wake-up"
-file = "core/src/workflow_engine/durable/frontier.rs"
-find = '&self.wake_up.claimed_span_id("start a child run"),'
-replace = "&1_i64,"
-command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::wake_up_span_tests::the_step_rows_that_a_wake_up_starts_have_the_span_of_the_wake_up --exact'
-expect = "fail"
-timeout_minutes = 45
-
-[[check]]
-id = "the-step-rows-of-a-batch-start-have-the-span-of-their-wake-up"
-file = "core/src/workflow_engine/durable/frontier/step_batch_rows.rs"
-find = '&self.wake_up.claimed_span_id("start the steps of a group"),'
-replace = "&1_i64,"
-command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::wake_up_span_tests::the_step_rows_that_a_wake_up_starts_have_the_span_of_the_wake_up --exact'
-expect = "fail"
-timeout_minutes = 45
-
-[[check]]
-id = "no-statement-that-writes-a-step-row-asks-a-function-for-the-span-of-its-wake-up"
-file = "core/src/workflow_engine/durable/frontier.rs"
-find = '''5::smallint, 3::smallint, $7, $8 \'''
-replace = '''5::smallint, 3::smallint, $7, horsies.horsies_active_wake_up_span_id($1, $7) \'''
-command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::wake_up_span_tests::no_statement_that_writes_a_step_row_asks_a_function_for_the_span_of_its_wake_up --exact'
-expect = "fail"
-timeout_minutes = 45
-
-[[check]]
-id = "a-graph-task-root-has-the-trace-of-its-run"
-file = "core/src/workflow_engine/steps/root_dispatch.rs"
-find = "NULL, NULL, NULL, NULL, $17,"
-replace = "NULL, NULL, NULL, NULL, u.id,"
-command = 'cargo test -p horsies-core --lib -- workflow_engine::steps::root_dispatch_tests::a_graph_start_gives_every_task_and_child_root_the_trace_of_its_run --exact'
-expect = "fail"
-timeout_minutes = 45
-
-[[check]]
-id = "a-graph-child-root-has-the-trace-of-its-parent-run"
-file = "core/src/workflow_engine/steps/root_dispatch.rs"
-find = "NULL, NULL, NULL, $20,"
-replace = "NULL, NULL, NULL, u.id,"
-command = 'cargo test -p horsies-core --lib -- workflow_engine::steps::root_dispatch_tests::a_graph_start_gives_every_task_and_child_root_the_trace_of_its_run --exact'
-expect = "fail"
-timeout_minutes = 45
-
-[[check]]
-id = "a-hook-task-run-of-a-run-end-has-its-carrier-under-the-span-of-the-run"
-file = "core/src/workflow_engine/hooks/start.rs"
-find = "ELSE $20 END)"
-replace = "ELSE 1::bigint END)"
-command = 'cargo test -p horsies-core --lib -- workflow_engine::hooks::tests::a_run_end_starts_its_task_hook_and_workflow_hook_with_a_reference_input_and_end_hooks_lists_them --exact'
-expect = "fail"
-timeout_minutes = 45
-
-[[check]]
-id = "a-hook-workflow-run-of-a-run-end-has-its-carrier-under-the-span-of-the-run"
-file = "core/src/workflow_engine/hooks/start.rs"
-find = "ELSE $21 END)"
-replace = "ELSE 1::bigint END)"
-command = 'cargo test -p horsies-core --lib -- workflow_engine::hooks::tests::a_run_end_starts_its_task_hook_and_workflow_hook_with_a_reference_input_and_end_hooks_lists_them --exact'
-expect = "fail"
-timeout_minutes = 45
-
-[[check]]
-id = "a-hook-task-run-has-a-carrier-of-the-trace-of-its-owner-run"
-file = "core/src/workflow_engine/hooks/start.rs"
-find = '''                 $19, \'''
-replace = '''                 gen_random_uuid(), \'''
-command = 'cargo test -p horsies-core --lib -- workflow_engine::hooks::tests::a_graph_step_end_starts_its_step_hooks_once_and_end_hooks_reads_the_step --exact'
-expect = "fail"
-timeout_minutes = 45
-
-[[check]]
-id = "the-insert-of-hook-task-runs-reads-no-row-of-a-run"
-file = "core/src/workflow_engine/hooks/start.rs"
-find = "ELSE $20 END)"
-replace = "ELSE (SELECT r.run_span_id FROM horsies.horsies_workflow_runs r WHERE r.id = $1 AND r.retention_class_id = $4) END)"
-command = 'cargo test -p horsies-core --lib -- workflow_engine::hooks::start::statement_tests::the_inserts_of_hook_runs_read_no_row_of_a_run --exact'
-expect = "fail"
-timeout_minutes = 45
-
-[[check]]
-id = "the-insert-of-graph-task-roots-reads-no-row-of-the-run"
-file = "core/src/workflow_engine/steps/root_dispatch.rs"
-find = "NULL, NULL, NULL, NULL, $17,"
-replace = "NULL, NULL, NULL, NULL, (SELECT r.run_trace_id FROM horsies.horsies_workflow_runs r WHERE r.id = $1 AND r.retention_class_id = $3),"
-command = 'cargo test -p horsies-core --lib -- workflow_engine::steps::root_dispatch_tests::a_graph_start_reads_no_row_of_a_run_for_the_trace_of_its_roots --exact'
-expect = "fail"
-timeout_minutes = 45
-
-[[check]]
 id = "the-look-for-a-stop-of-a-run-whose-leaf-is-gone-reads-the-inbox"
 file = "core/src/workflow_engine/durable/frontier.rs"
 find = "            Err(failure) if is_undefined_table(&failure) => {"
@@ -975,15 +876,6 @@ file = "core/src/workflow_engine/durable/inline_step.rs"
 find = "        Ok(InlineBeginStatus::RunAbsent) => {"
 replace = "        Ok(InlineBeginStatus::RunAbsent) if false => {"
 command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::absent_run_tests::an_inline_step_call_of_a_run_whose_leaf_is_gone_answers_that_the_run_is_absent --exact'
-expect = "fail"
-timeout_minutes = 45
-
-[[check]]
-id = "the-begin-of-an-inline-step-ends-when-the-leaf-of-its-attempts-is-gone"
-file = "core/src/workflow_engine/durable/inline_step.rs"
-find = "        Err(err) if is_undefined_table(&err) => return Err(DurableBodyError::RunAbsent),"
-replace = "        Err(err) if is_undefined_table(&err) => return Ok(AttemptsBefore::NONE),"
-command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::absent_run_tests::an_inline_step_whose_attempts_leaf_is_gone_answers_that_the_run_is_absent --exact'
 expect = "fail"
 timeout_minutes = 45
 

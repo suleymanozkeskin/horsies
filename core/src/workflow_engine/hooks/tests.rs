@@ -237,44 +237,6 @@ pub(super) async fn hook_workflow_runs(
         .collect()
 }
 
-/// The hook task runs and the hook workflow runs of `owner`, each as a pair:
-/// all of them, and those with the trace of the owner run and a carrier of that
-/// trace under the span of their step, or under the span of the run for a hook
-/// of the run end.
-pub(super) async fn hook_runs_with_the_trace_of_their_owner(
-    h: &GraphTestHarness,
-    owner: Uuid,
-) -> ((i64, i64), (i64, i64)) {
-    let client = crate::test_support::connect(h.db.url()).await;
-    let row = client
-        .query_one(
-            "SELECT \
-                 (SELECT count(*) FROM horsies.horsies_task_runs t \
-                  WHERE t.workflow_run_id = r.id AND t.origin IN (5, 6)), \
-                 (SELECT count(*) FROM horsies.horsies_task_runs t \
-                  WHERE t.workflow_run_id = r.id AND t.origin IN (5, 6) \
-                    AND t.trace_id = r.run_trace_id \
-                    AND t.trace_carrier = horsies.horsies_span_carrier(r.run_trace_id, \
-                        CASE WHEN t.step_seq IS NOT NULL \
-                             THEN horsies.horsies_step_span_id(r.id, t.step_seq) \
-                             ELSE r.run_span_id END)), \
-                 (SELECT count(*) FROM horsies.horsies_workflow_runs c \
-                  WHERE c.hook_of_workflow_run_id = r.id AND c.origin = 6), \
-                 (SELECT count(*) FROM horsies.horsies_workflow_runs c \
-                  WHERE c.hook_of_workflow_run_id = r.id AND c.origin = 6 \
-                    AND c.trace_id = r.run_trace_id AND c.run_trace_id = r.run_trace_id \
-                    AND c.trace_carrier = horsies.horsies_span_carrier(r.run_trace_id, \
-                        CASE WHEN c.hook_of_step_seq IS NOT NULL \
-                             THEN horsies.horsies_step_span_id(r.id, c.hook_of_step_seq) \
-                             ELSE r.run_span_id END)) \
-             FROM horsies.horsies_workflow_runs r WHERE r.id = $1",
-            &[&owner],
-        )
-        .await
-        .expect("the traces of the hook runs");
-    ((row.get(0), row.get(1)), (row.get(2), row.get(3)))
-}
-
 /// The 'end hook not started' events of `owner`: (step, code, hook index).
 pub(super) async fn not_started_events(
     h: &GraphTestHarness,
@@ -329,11 +291,6 @@ async fn a_run_end_starts_its_task_hook_and_workflow_hook_with_a_reference_input
 
     let workflows = hook_workflow_runs(&h, run).await;
     assert_eq!(workflows, vec![(1, run, None, 2)]);
-    assert_eq!(
-        hook_runs_with_the_trace_of_their_owner(&h, run).await,
-        ((1, 1), (1, 1)),
-        "the hook runs of the run end, and those with the trace of the run under its span"
-    );
 
     let EndHooksRead::Started(runs) = read(&h, run, EndHooksSubject::Run).await else {
         panic!("the run ended");
@@ -421,12 +378,6 @@ async fn a_graph_step_end_starts_its_step_hooks_once_and_end_hooks_reads_the_ste
     assert_eq!(
         hook_workflow_runs(&h, run).await,
         vec![(1, run, Some(1), 2)]
-    );
-    assert_eq!(
-        hook_runs_with_the_trace_of_their_owner(&h, run).await,
-        ((1, 1), (1, 1)),
-        "the hook runs of the step end, and those with the trace of the run under the span \
-         of the step"
     );
     let EndHooksRead::Started(runs) = read(&h, run, step).await else {
         panic!("the step ended");
@@ -600,16 +551,12 @@ pub(super) async fn try_start_once(
     }
 }
 
-/// The owner facts of `run` for a test that starts hooks by hand. The trace and
-/// the span are stand-ins: the tests that take this owner do not read them.
 pub(super) fn owner_of(h: &GraphTestHarness, run: Uuid, depth: i16) -> HookOwnerRun {
     HookOwnerRun {
         run: at(h, run),
         root_workflow_run_id: run,
         depth,
         wake_up_priority: 50,
-        run_trace_id: run,
-        run_span_id: 1,
     }
 }
 

@@ -15,7 +15,7 @@ An expected failure is a value: a declared error or a reason code. A defect of t
 
 ## Run End Codes
 
-A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLINE_PASSED`. The four that carry no value are `BUILT_IN_FAILURE`, `FAILED_OUTCOME_RETURNED`, `CANCELLED` and `DEADLINE_PASSED`: each is a reason with `kind` and `code`. `NOT_COMPLETED` holds one of them in `reason`. `FAILED_OUTCOME_RETURNED` also has a typed `cause`: the outcome that the body returned. A graph adds `END_JOIN_NOT_MET` and `NODE_SKIPPED`. A child workflow step adds `CHILD_STEP_RELEASED`.
+A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLINE_PASSED`. The four that carry no value are `BUILT_IN_FAILURE`, `FAILED_OUTCOME_RETURNED`, `CANCELLED` and `DEADLINE_PASSED`: each is a reason with `kind` and `code`. `NOT_COMPLETED` holds one of them in `reason`. `FAILED_OUTCOME_RETURNED` also has a typed `cause`: the outcome that the body returned. A graph adds `END_JOIN_NOT_MET` and `NODE_SKIPPED`. A child workflow step adds `CHILD_STEP_KEPT_RUNNING`.
 
 ### Failure Codes (`BuiltInCode`)
 
@@ -183,7 +183,7 @@ Every `NOT_...` outcome and `NOT_READ` carries a reason with the facts `code`, `
 | `DeadlinePassed` | from a call catalog | `NEVER` | The deadline of the run passed before it ended. |
 | `EndJoinNotMet` | `END_JOIN_NOT_MET` | `NEVER` | Graph run: every node ended and completesWhen did not hold. |
 | `NodeSkipped` | `NODE_SKIPPED` | `NEVER` | Graph node: the node never ran because its waits_for join could no longer hold. |
-| `ChildStepReleased` | `CHILD_STEP_RELEASED` | `NEVER` | Child workflow step: the parent run ended and released the child run (`"KEEP_RUNNING"`), which keeps running. |
+| `ChildStepKeptRunning` | `CHILD_STEP_KEPT_RUNNING` | `NEVER` | Child workflow step: the parent run ended and released the child run (`"KEEP_RUNNING"`), which keeps running. |
 
 ### Reading a Reason
 

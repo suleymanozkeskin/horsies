@@ -85,7 +85,7 @@ def step_has_run(facts: horsies.StepFacts) -> horsies.StepHasRun:
         case horsies.StepOpen(run=run) | horsies.StepEnded(run=run):
             assert isinstance(run, horsies.StepHasRun), f'step {facts} made no run'
             return run
-        case horsies.StepSkipped() | horsies.StepReleased():
+        case horsies.StepSkipped() | horsies.StepKeptRunning():
             raise AssertionError(f'step {facts} has no run')
 
 
@@ -163,7 +163,7 @@ async def step_run_id(
     match read.value.facts:
         case horsies.StepOpen(run=run_facts) | horsies.StepEnded(run=run_facts):
             return run_facts.run if isinstance(run_facts, horsies.StepHasRun) else None
-        case horsies.StepSkipped() | horsies.StepReleased():
+        case horsies.StepSkipped() | horsies.StepKeptRunning():
             return None
         case _:
             raise AssertionError(f'step read for {run.id} step {step} gave unexpected facts {read.value.facts!r}')
@@ -570,7 +570,7 @@ GRAPH_STEP_END_STATES: Final = frozenset({
     horsies.StepStateCode.FAILED,
     horsies.StepStateCode.SKIPPED,
     horsies.StepStateCode.CANCELLED,
-    horsies.StepStateCode.RELEASED,
+    horsies.StepStateCode.KEPT_RUNNING,
 })
 """StepRecorded states that end a graph node step."""
 
@@ -602,7 +602,7 @@ async def check_graph_end_order(app: horsies.AsyncHorsies, run: horsies.AnyWorkf
                 f'{subject} step ended at {max(terminal_times)}, after the run end at {end_at}'
             )
         match step:
-            case horsies.StepReleased():
+            case horsies.StepKeptRunning():
                 assert step.released_at <= end_at, (
                     f'{subject} released at {step.released_at}, after the run end at {end_at}'
                 )

@@ -498,8 +498,8 @@ pub(crate) fn step_end_read(
         PublicStepOutcome::NodeSkipped { node } => {
             EndRead::Other(EndWire::NodeSkipped { node: node.clone() })
         }
-        PublicStepOutcome::ChildStepReleased { child, released_at } => {
-            EndRead::Other(EndWire::ChildStepReleased {
+        PublicStepOutcome::ChildStepKeptRunning { child, released_at } => {
+            EndRead::Other(EndWire::ChildStepKeptRunning {
                 child: workflow_run_of(*child),
                 released_at: *released_at,
             })
@@ -854,9 +854,9 @@ pub(crate) fn step_facts_of(step: &PublicWorkflowStep) -> StepFacts {
             kind,
             recorded_at,
         }),
-        WorkflowStepState::Released => match &step.outcome {
-            Some(PublicStepOutcome::ChildStepReleased { child, released_at }) => {
-                StepFacts::Released(StepReleased {
+        WorkflowStepState::KeptRunning => match &step.outcome {
+            Some(PublicStepOutcome::ChildStepKeptRunning { child, released_at }) => {
+                StepFacts::KeptRunning(StepKeptRunning {
                     number,
                     node,
                     kind,
@@ -929,7 +929,7 @@ mod attempt_tests {
                 assert_eq!(released.began_at, at(2));
                 assert_eq!(released.released_at, at(3));
             }
-            other => panic!("expected ReleasedAtDrain, got {other:?}"),
+            other => panic!("expected KeptRunningAtDrain, got {other:?}"),
         }
         assert_eq!(facts.began_at(), Some(at(2)));
         assert_eq!(facts.to_string(), "RELEASED_AT_DRAIN");

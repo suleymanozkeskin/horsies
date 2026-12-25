@@ -76,7 +76,7 @@ async def test_cmp_06_a_returning_parent_cancels_its_cancel_children_and_release
         assert end == horsies.Completed(Launched(campaign_id=CAMPAIGN_ID)), end
         await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, end)
 
-        # The cancel children end CANCELLED_BY_PARENT; the keep children are open, and the parent's steps read RELEASED
+        # The cancel children end CANCELLED_BY_PARENT; the keep children are open, and the parent's steps read KEPT_RUNNING
         # with the child id; the parent's history records the release twice.
         all_outcomes: list[tuple[Any, object]] = [(root, end)]
         cancelled_outcomes: dict[str, object] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
@@ -107,18 +107,18 @@ async def test_cmp_06_a_returning_parent_cancels_its_cancel_children_and_release
             assert isinstance(await app.wait(children[label], max_wait=timedelta(0)), horsies.StillOpen)
             released = await app.step(root, STEP_OF[label], definition_of(prog, label))  # pyright: ignore[reportCallIssue, reportArgumentType]  # SAFETY: the definition is a task, durable function or graph; each overload of app.step returns the step state of that definition kind, and all step states carry facts and an outcome
             assert isinstance(released, horsies.Found), released
-            assert isinstance(released.value.facts, horsies.StepReleased), released.value.facts
+            assert isinstance(released.value.facts, horsies.StepKeptRunning), released.value.facts
             assert released.value.facts.child == children[label].id
-            assert released.value.facts.state is horsies.StepStateCode.RELEASED
+            assert released.value.facts.state is horsies.StepStateCode.KEPT_RUNNING
             outcome = released.value.outcome
-            assert isinstance(outcome, horsies.NotCompleted) and isinstance(outcome.reason, horsies.ChildStepReleased), outcome
+            assert isinstance(outcome, horsies.NotCompleted) and isinstance(outcome.reason, horsies.ChildStepKeptRunning), outcome
             assert outcome.reason.child == children[label].id
-        released = [e for e in await feed_since(app, 'cmp06', feed_start) if isinstance(e, horsies.ChildStepReleasedEvent)]
+        released = [e for e in await feed_since(app, 'cmp06', feed_start) if isinstance(e, horsies.ChildStepKeptRunningEvent)]
         # The parent released its two keep children, and no other run released a step.
         # guarantee: E11p
         assert sorted((e.step, e.child.to_text()) for e in released) == sorted((STEP_OF[label], children[label].id.to_text()) for label in KEPT), released
         assert {e.run for e in released} == {root.id}, released
-        release_events = inv.events_of(await inv.history(app, root), horsies.ChildStepReleasedEvent)
+        release_events = inv.events_of(await inv.history(app, root), horsies.ChildStepKeptRunningEvent)
         assert sorted((e.step, e.child) for e in release_events) == sorted(
             (STEP_OF[label], children[label].id) for label in KEPT
         ), release_events
@@ -177,15 +177,15 @@ async def test_cmp_06_a_returning_parent_cancels_its_cancel_children_and_release
         announce_attempts = await inv.attempts(app, announce_ref)
         assert len(announce_attempts) == 1 and isinstance(announce_attempts[0].end, horsies.AttemptCompleted), announce_attempts
         await inv.check_origin(app, announce_ref, horsies.SentByRun(run=root.id, step=6))
-        # The released steps of the parent stay RELEASED after their children complete.
+        # The released steps of the parent stay KEPT_RUNNING after their children complete.
         for label in KEPT:
             released_after = await app.step(root, STEP_OF[label], definition_of(prog, label))  # pyright: ignore[reportCallIssue, reportArgumentType]  # SAFETY: the definition is a task, durable function or graph; each overload of app.step returns the step state of that definition kind, and all step states carry facts and outcomes
             assert isinstance(released_after, horsies.Found), released_after
-            assert isinstance(released_after.value.facts, horsies.StepReleased), released_after.value.facts
+            assert isinstance(released_after.value.facts, horsies.StepKeptRunning), released_after.value.facts
             assert released_after.value.facts.child == children[label].id
-            assert released_after.value.facts.state is horsies.StepStateCode.RELEASED
+            assert released_after.value.facts.state is horsies.StepStateCode.KEPT_RUNNING
             outcome = released_after.value.outcome
-            assert isinstance(outcome, horsies.NotCompleted) and isinstance(outcome.reason, horsies.ChildStepReleased), outcome
+            assert isinstance(outcome, horsies.NotCompleted) and isinstance(outcome.reason, horsies.ChildStepKeptRunning), outcome
             assert outcome.reason.child == children[label].id
 
         # effects_once and bodies_bounded: announce once, the two kept waves, one hook record per released step; the

@@ -80,7 +80,7 @@ const CHANGED_STEPS_UPDATE_TYPES: [ParameterType; 14] = [
 /// The parameter types of the insert of every step row of a build: those of
 /// the update, then one array per column of [`StepDefinitionColumns`], then the
 /// record time.
-const BUILT_STEPS_INSERT_TYPES: [ParameterType; 21] = [
+const BUILT_STEPS_INSERT_TYPES: [ParameterType; 20] = [
     ParameterType::Uuid,
     ParameterType::Int2,
     ParameterType::Int4Array,
@@ -101,7 +101,6 @@ const BUILT_STEPS_INSERT_TYPES: [ParameterType; 21] = [
     ParameterType::UuidArray,
     ParameterType::UuidArray,
     ParameterType::Timestamptz,
-    ParameterType::Int8,
 ];
 
 /// The run's step rows in its steps leaf when the flush runs.
@@ -129,9 +128,6 @@ pub(super) struct FlushedRun<'a> {
     /// The generation of the wake-up that flushes: the data of the events of
     /// the step changes.
     pub(super) wake_up_generation: i64,
-    /// The span of the wake-up that flushes, which each step row that it
-    /// inserts stores.
-    pub(super) wake_up_span_id: i64,
     /// The time that the wake-up read under the run lock: the time of every
     /// step change that it writes.
     pub(super) changed_at: DateTime<Utc>,
@@ -154,7 +150,6 @@ impl<'a> FlushedRun<'a> {
             retention_class_id: begun.retention_class_id,
             step_rows,
             wake_up_generation: begun.claim_generation,
-            wake_up_span_id: begun.wake_up_span_id,
             changed_at,
         }
     }
@@ -258,8 +253,7 @@ impl<'s> StepDefinitionColumns<'s> {
 
 /// The insert of the rows of every step of one run into `steps_leaf`: one
 /// row per element of the arrays `$3` to `$19`, in step order, recorded at
-/// `$20`, with the span `$21` of the wake-up that writes them. A graph step
-/// has no durable column: those are NULL.
+/// `$20`. A graph step has no durable column: those are NULL.
 fn built_steps_insert_sql(steps_leaf: &str) -> String {
     format!(
         "INSERT INTO horsies.{steps_leaf} ( \
@@ -276,7 +270,7 @@ fn built_steps_insert_sql(steps_leaf: &str) -> String {
              $1, u.task_run_id, u.child_workflow_run_id, NULL, \
              NULL, u.limit_key_digest, u.due_at, u.started_at, u.ended_at, $20, \
              NULL, NULL, NULL, \
-             u.step_seq, horsies.horsies_step_span_id($1, u.step_seq), $21, u.ended_rank, u.input_rank_bound, NULL, NULL, \
+             u.step_seq, horsies.horsies_step_span_id($1, u.step_seq), horsies.horsies_active_wake_up_span_id($1, $2), u.ended_rank, u.input_rank_bound, NULL, NULL, \
              u.remaining_dependencies, u.succeeded_dependencies, u.failed_dependencies, \
              u.kind, u.state, $2, u.static_input, \
              CASE WHEN u.signal_name_id IS NULL THEN NULL ELSE ARRAY[u.signal_name_id] END, \
@@ -336,7 +330,6 @@ async fn insert_every_step_row_in(
             &definition.match_key_digests,
             &definition.limit_key_digests,
             &run.changed_at,
-            &run.wake_up_span_id,
         ],
         deadline,
     )

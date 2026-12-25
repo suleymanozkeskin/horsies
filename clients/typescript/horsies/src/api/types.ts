@@ -920,15 +920,15 @@ export type ReasonCode =
   | "ITEM_LIMIT_REACHED"
   | "END_JOIN_NOT_MET"
   | "NODE_SKIPPED"
-  | "CHILD_STEP_RELEASED";
+  | "CHILD_STEP_KEPT_RUNNING";
 
 // ── run ends: how a run, a step or a node ended with no output and no declared error (the reasons of NOT_COMPLETED) ─
 
 /** How a run ended. */
 export type RunEndKind = "COMPLETED" | "FAILED" | "CANCELLED" | "DEADLINE_PASSED";
-/** How a step ended, as its step end hook sees it: the run end kinds, or `CHILD_RELEASED` (the parent run ended and
+/** How a step ended, as its step end hook sees it: the run end kinds, or `CHILD_KEPT_RUNNING` (the parent run ended and
  * released the child run of the step, which keeps running). */
-export type StepEndKind = RunEndKind | "CHILD_RELEASED";
+export type StepEndKind = RunEndKind | "CHILD_KEPT_RUNNING";
 
 /** The code of any reason. Each reason narrows it to its own closed list. */
 export type AnyReasonCode =
@@ -1005,7 +1005,7 @@ export interface NodeSkipped extends FlatReason<"NODE_SKIPPED", "NEVER"> {
 }
 /** (child step) The parent run ended and released the child run of the step (`whenParentEnds: "KEEP_RUNNING"`),
  * which keeps running. */
-export interface ChildStepReleased extends FlatReason<"CHILD_STEP_RELEASED", "NEVER"> {
+export interface ChildStepKeptRunning extends FlatReason<"CHILD_STEP_KEPT_RUNNING", "NEVER"> {
   readonly child: WorkflowRunId;
   readonly releasedAt: Instant;
 }
@@ -1017,7 +1017,7 @@ export type RunEndReason =
   | DeadlinePassed
   | EndJoinNotMet
   | NodeSkipped
-  | ChildStepReleased;
+  | ChildStepKeptRunning;
 
 // =====================================================================================================================
 // States, facts and events
@@ -1339,7 +1339,7 @@ export interface AttemptEnded {
 export type AttemptFacts = AttemptOpen | AttemptReleasedAtDrain | AttemptEnded;
 
 /** Closed lifecycle state of one workflow step (durable function step or graph node). */
-export type StepStateCode = "PENDING" | "READY" | "STARTED" | "SUCCEEDED" | "FAILED" | "SKIPPED" | "CANCELLED" | "RELEASED";
+export type StepStateCode = "PENDING" | "READY" | "STARTED" | "SUCCEEDED" | "FAILED" | "SKIPPED" | "CANCELLED" | "KEPT_RUNNING";
 
 export type StepKind =
   | "TASK"
@@ -1420,23 +1420,23 @@ export interface StepSkipped {
 }
 /** A child workflow step that the parent run released when it ended: `child` keeps running, so the step has no end.
  * `releasedAt`: when the parent released it. */
-export interface StepReleased {
+export interface StepKeptRunning {
   readonly number: number;
   readonly node?: string | undefined;
   readonly kind: StepKind;
-  readonly state: "RELEASED";
+  readonly state: "KEPT_RUNNING";
   readonly child: WorkflowRunId;
   readonly recordedAt: Instant;
   readonly releasedAt: Instant;
-  /** The text form: `RELEASED`. */
+  /** The text form: `KEPT_RUNNING`. */
   readonly text: string;
 }
 /** One step of a workflow run: open, ended, skipped or released. */
-export type StepFacts = StepOpen | StepEnded | StepSkipped | StepReleased;
+export type StepFacts = StepOpen | StepEnded | StepSkipped | StepKeptRunning;
 /** The ends of a task step or a graph node of a task that `app.step` reads (the codes of the profile `node_end`). */
 export type TaskStepReadEnd = NodeEndReason | NodeSkipped;
 /** The ends of a durable-function child that `app.step` reads (the codes of the profile `child_end`). */
-export type DurableFunctionStepReadEnd = ChildEndReason | NodeSkipped | ChildStepReleased;
+export type DurableFunctionStepReadEnd = ChildEndReason | NodeSkipped | ChildStepKeptRunning;
 /** The ends of a child graph that `app.step` reads (the codes of the profile `child_end`). */
 export type GraphStepReadEnd = DurableFunctionStepReadEnd | EndJoinNotMet;
 /** The ends of a signal wait node that `app.step` reads (the codes of the profile `signal_wait_end`). */
@@ -1893,8 +1893,8 @@ export interface StepRecordedEvent {
   readonly state: StepStateCode;
 }
 /** A parent workflow run ended and released a child step configured with `whenParentEnds: "KEEP_RUNNING"`. */
-export interface ChildStepReleasedEvent {
-  readonly kind: "CHILD_STEP_RELEASED_EVENT";
+export interface ChildStepKeptRunningEvent {
+  readonly kind: "CHILD_STEP_KEPT_RUNNING_EVENT";
   readonly run: WorkflowRunId;
   readonly step: number;
   readonly child: WorkflowRunId;
@@ -2014,7 +2014,7 @@ export type WorkflowRunEvent =
   | EndRequestedEvent
   | EndHookNotStartedEvent
   | StepRecordedEvent
-  | ChildStepReleasedEvent
+  | ChildStepKeptRunningEvent
   | DuplicateInboxItemDroppedEvent
   | VersionMovedEvent
   | VersionMoveRefusedEvent;
@@ -4470,7 +4470,7 @@ export interface ChildOptions<I, O, E, N extends RunEndReason> {
   readonly endHooks?: readonly EndHook<StepEndHookInput<NoInfer<I>, NoInfer<O>, NoInfer<E>, N>>[] | undefined;
 }
 /** What a child step ends with: its run end, or the release of the child at the end of the parent. */
-export type ChildStepEndReason = ChildEndReason | ChildStepReleased;
+export type ChildStepEndReason = ChildEndReason | ChildStepKeptRunning;
 /** What a child of the parent `ChildAtParentEnd` does when its parent ends first. */
 export type ChildAtParentEnd = "CANCEL" | "KEEP_RUNNING";
 
@@ -4834,7 +4834,7 @@ export interface RunEndHookInput<I, O, E> {
   readonly endKind: RunEndKind;
 }
 /** The input of a step end hook: the workflow run, the 1-based step number, the input of the step, and how it ended.
- * `N`: the run-end reasons of the step (a child step adds `ChildStepReleased`: the parent ended and released it). */
+ * `N`: the run-end reasons of the step (a child step adds `ChildStepKeptRunning`: the parent ended and released it). */
 export interface StepEndHookInput<I, O, E, N extends RunEndReason = StepEndReason> {
   readonly run: WorkflowRunId;
   readonly step: number;

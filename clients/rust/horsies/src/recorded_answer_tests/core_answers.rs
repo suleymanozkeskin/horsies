@@ -98,10 +98,10 @@ impl CoreForm for StepOutcomeWire {
                 cancel_cause: cancel_cause.map(|code| code.0),
                 deadline_cause: deadline_cause.map(|code| code.0),
             },
-            Self::Released {
+            Self::KeptRunning {
                 child_run,
                 released_at,
-            } => DurableStepOutcome::Released {
+            } => DurableStepOutcome::KeptRunning {
                 child: child_run,
                 released_at,
             },

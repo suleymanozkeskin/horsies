@@ -410,7 +410,7 @@ context_union! {
             cancel_cause: Option<Code<CancelCause>>,
             deadline_cause: Option<Code<DeadlineCause>>,
         },
-        Released = "released" { child_run: Uuid, released_at: DateTime<Utc> },
+        KeptRunning = "kept_running" { child_run: Uuid, released_at: DateTime<Utc> },
     }
 }
 
@@ -442,7 +442,7 @@ impl From<DurableStepOutcome> for StepOutcomeWire {
                 cancel_cause: cancel_cause.map(Code),
                 deadline_cause: deadline_cause.map(Code),
             },
-            DurableStepOutcome::Released { child, released_at } => Self::Released {
+            DurableStepOutcome::KeptRunning { child, released_at } => Self::KeptRunning {
                 child_run: child,
                 released_at,
             },

@@ -2903,7 +2903,7 @@ pub enum StepEnd<T, E, N> {
     /// The step's task run or child run ended.
     Ended(Result<T, StepError<E, N>>),
     /// The parent run ended and released the step's child run, which keeps running.
-    ChildReleased {
+    ChildKeptRunning {
         child: WorkflowRunId,
         released_at: Timestamp,
     },
@@ -3005,7 +3005,7 @@ impl<In, T, E, N: crate::error_codec::EndReasonWire> StepEndHookInput<In, T, E, 
     pub fn end_kind(&self) -> StepEndKind {
         use crate::error_codec::EndWire;
         match &self.end {
-            StepEnd::ChildReleased { .. } => StepEndKind::ChildReleased,
+            StepEnd::ChildKeptRunning { .. } => StepEndKind::ChildKeptRunning,
             StepEnd::Ended(Ok(_)) => StepEndKind::Completed,
             StepEnd::Ended(Err(StepError::Failed(_))) => StepEndKind::Failed,
             StepEnd::Ended(Err(StepError::NotCompleted(not_completed))) => {
@@ -3015,7 +3015,7 @@ impl<In, T, E, N: crate::error_codec::EndReasonWire> StepEndHookInput<In, T, E, 
                     | EndWire::EndJoinNotMet { .. } => StepEndKind::Failed,
                     EndWire::Cancelled { .. } => StepEndKind::Cancelled,
                     EndWire::DeadlinePassed { .. } => StepEndKind::DeadlinePassed,
-                    EndWire::ChildStepReleased { .. } => StepEndKind::ChildReleased,
+                    EndWire::ChildStepKeptRunning { .. } => StepEndKind::ChildKeptRunning,
                     EndWire::NodeSkipped { node } => crate::link::defect(
                         "StepEndHookInput::end_kind".to_owned(),
                         format!(
@@ -3230,11 +3230,11 @@ mod end_kind_tests {
             })))),
             StepEndKind::Cancelled
         );
-        let released = StepEnd::ChildReleased {
+        let released = StepEnd::ChildKeptRunning {
             child: run_id(),
             released_at: at(),
         };
-        assert_eq!(step_end(released), StepEndKind::ChildReleased);
+        assert_eq!(step_end(released), StepEndKind::ChildKeptRunning);
     }
 
     #[test]

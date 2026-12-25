@@ -101,7 +101,7 @@ export function edgeState(from: Step | null, allowFailure: boolean): EdgeState {
     case 'PENDING':
     case 'READY':
     case 'STARTED':
-    case 'RELEASED':
+    case 'KEPT_RUNNING':
       return 'open';
     case 'SUCCEEDED':
       return 'met';

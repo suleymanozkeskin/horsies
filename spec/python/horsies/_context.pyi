@@ -27,7 +27,7 @@ from ._outcomes import (
     RecordedStateOutcome, RecordedTaskCancelOutcome, RecordedUnblockOutcome, RecordedWorkflowCommandOutcome,
     ReplyChange, StateChange, StepOutcome, StopRequested, TaskEndChange,
 )
-from ._reasons import ChildStepReleased, EndJoinNotMet, InvalidCall, NewSegmentWithOpenSteps
+from ._reasons import ChildStepKeptRunning, EndJoinNotMet, InvalidCall, NewSegmentWithOpenSteps
 from ._runs import (
     AnyDurableRunRef, AnyRunRef, AnyTaskRunRef, AnyWorkflowRunRef, CancelScope, ChangeToken, DurableRunRef,
     GraphRunRef, Origin, QuarantineId, RunEndKind, RunningSteps, SignalAwaitingReply, SignalSent, StepEndKind,
@@ -666,10 +666,10 @@ class RunEndHookInput[In, T, E]:
 @final
 class StepEndHookInput[In, T, E]:
     """The input of a step end hook: the workflow run, the 1-based `step`, its input, and how it ended
-    (`NotCompleted(ChildStepReleased)` when the parent ended and released the child run of the step)."""
+    (`NotCompleted(ChildStepKeptRunning)` when the parent ended and released the child run of the step)."""
     @classmethod
     def for_check(
-        cls, *, input: In, end: StepOutcome[T, E] | NotCompleted[EndJoinNotMet] | NotCompleted[ChildStepReleased]
+        cls, *, input: In, end: StepOutcome[T, E] | NotCompleted[EndJoinNotMet] | NotCompleted[ChildStepKeptRunning]
     ) -> StepEndHookInput[In, T, E]:
         """A sample for the `check_inputs` of a graph that a step end hook starts, for example
         `StepEndHookInput[Order, int, Never].for_check(input=order, end=Completed(2))`: step 1 of a run with an id of zeros.
@@ -681,6 +681,6 @@ class StepEndHookInput[In, T, E]:
     @property
     def input(self) -> In: ...
     @property
-    def end(self) -> StepOutcome[T, E] | NotCompleted[EndJoinNotMet] | NotCompleted[ChildStepReleased]: ...
+    def end(self) -> StepOutcome[T, E] | NotCompleted[EndJoinNotMet] | NotCompleted[ChildStepKeptRunning]: ...
     @property
     def end_kind(self) -> StepEndKind: ...
