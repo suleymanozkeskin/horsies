@@ -59,10 +59,11 @@ use crate::worker::worker::{
 
 /// The task of these tests. The build of the fixture declares it `SHARED_ASYNC`
 /// on the `default` queue; the later build declares it `SHARED_THREAD` there.
+const TASK: &str = "shared_task";
+
 /// The store of the ends that a worker holds: no test here holds an end.
 const HELD_SEATS: NonZeroUsize = NonZeroUsize::MIN;
 const HELD_BYTES: ByteSize = ByteSize::from_bytes(4_096);
-const TASK: &str = "shared_task";
 
 /// The priority of the sent runs: no other run has it, so a claim of another
 /// route finds such a run only when the move wrote the priority of the route.
