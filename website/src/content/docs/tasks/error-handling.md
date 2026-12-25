@@ -241,6 +241,7 @@ check passed: 6 definitions, 0 builders
 [DEFAULT] retention (task until_stopped): 7 days
 [DEFAULT] cancel_grace (task until_stopped): 5 s
 [DEFAULT] output_limit (task until_stopped): 1 GiB
+[WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
 careless: failed with UNHANDLED_FAILED_OUTCOME
 forwarding: failed with FAILED_OUTCOME_RETURNED
 deliberate: completed 'completed'
