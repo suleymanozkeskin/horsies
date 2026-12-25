@@ -17,7 +17,7 @@ A task run ends in one of six ways. Each way has its own type, so a `match` over
 | Failed | `NotCompleted(BuiltInFailure(code=...))` | horsies: an unhandled exception, a timeout, a lost process, an unlooked-at failed outcome. |
 | Failed outcome returned | `NotCompleted(FailedOutcomeReturned(cause=...))` | The body returned a failed outcome of one of its calls. |
 | Cancelled | `NotCompleted(Cancelled(code=...))` | An operator, another run, or the workflow run that owns the step. A delayed run that arrives at a full run limit also ends cancelled. |
-| Deadline passed | `NotCompleted(DeadlinePassed(code=...))` | The deadline passed before an attempt could begin. |
+| Deadline passed | `NotCompleted(DeadlinePassed(code=...))` | The start bound (`start_by`) passed before an attempt could begin. |
 
 The traceback of an unhandled exception is in the log of the worker. See [A Body That Raises](/horsies/observability/logs/#a-body-that-raises).
 
@@ -266,7 +266,12 @@ A failed run carries `BuiltInFailure(code=...)`, or `FailedOutcomeReturned(cause
 | `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT` | An inline step was stopped because its wake-up passed the wake-up time limit. |
 | `ATTEMPT_LOST_*`, `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, `NEIGHBOUR_BLOCKED_LOOP`, `NEIGHBOUR_STUCK`, `TASK_BLOCKED_EVENT_LOOP`, `TASK_STUCK` | The child process or the worker was lost, or a body blocked its neighbours. `PROCESS_LOSS_CODES` lists the codes that the attempt did not cause. |
 | `UNHANDLED_FAILED_OUTCOME`, `UNHANDLED_MAYBE_OUTCOME` | The body ignored the failed outcome of one of its own calls. See below. |
-| `RUN_LIMIT_FULL` | A step of a workflow run met a full run limit with `WhenFull.REFUSE`. |
+| `VALUE_TOO_LARGE_TO_RECORD` | The value of a durable step is over the size limit of a stored value. |
+| `WORKER_RESOLUTION_ERROR`, `WORKER_SERIALIZATION_ERROR` | The child process has no body for the task, the stored input is not valid JSON, or the result could not be sent to the worker. |
+| `INLINE_STEP_STOPPED_BY_DATABASE_FAILURE` | The end of an inline step was not written, because a database call of its wake-up failed. |
+| `STEP_TRANSACTION_ABORTED` | The body of a database step went on after a refused call or a failed statement of its transaction. |
+
+A step of a workflow run can also end with no task run: `RUN_LIMIT_FULL` for a full run limit with `WhenFull.REFUSE`, and `STEP_INPUT_REFUSED` for an input that cannot be stored.
 
 [Errors Reference](/horsies/tasks/errors/) lists every code and its meaning.
 

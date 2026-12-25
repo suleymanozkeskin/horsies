@@ -238,6 +238,7 @@ no_retry: ended on the first error | attempts: 1
 - `max_attempts` counts every attempt, the first one too. It is from 2 to 32,767.
 - A delay is at least 1 second. `jitter_pct` (0 to 100) moves each delay by up to that percentage in both directions.
 - `on` is the closed list of failures that start a new attempt. A failure that is not in the list ends the run. `on` has no default: a policy always says what it retries.
+- A start bound for every attempt (`start_by=EveryAttempt(...)`) bounds the retries too. When the delay would end at or after the bound, no new attempt follows: the run ends with the failure of its last attempt.
 - A declared error in `on` must be declared by the task in its result type. Otherwise `AsyncHorsies.create` and `horsies check` refuse the definitions with `RETRY_CODE_NOT_DECLARED_BY_TASK`.
 
 ## What `on` Can Name
@@ -251,7 +252,7 @@ no_retry: ended on the first error | attempts: 1
 
 A body that does not stop after its timeout ends with `TASK_STUCK`, not with `TASK_TIMEOUT`. So a policy with `on=(BuiltInCode.TASK_TIMEOUT,)` alone does not retry it. Write `on=(*TIMEOUT_CODES,)` to retry after every timeout.
 
-A retry after a code of a dead or stuck child process runs in an isolated child process: `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`, `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED`, `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, `TASK_BLOCKED_EVENT_LOOP` and `TASK_STUCK`. A worker with an `isolated=` group must serve the queue of the task, or the retry waits. See [Where the Next Attempt Runs](/horsies/workers/execution-modes/#where-the-next-attempt-runs).
+A retry after a code of a dead or stuck child process runs in an isolated child process: `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`, `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED`, `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, `TASK_BLOCKED_EVENT_LOOP` and `TASK_STUCK`. A worker with shared groups only starts one isolated child process for such a retry, in the place of one shared seat. See [Where the Next Attempt Runs](/horsies/workers/execution-modes/#where-the-next-attempt-runs).
 
 `UNHANDLED_FAILED_OUTCOME` and `FAILED_OUTCOME_RETURNED` retry only when listed. `UNHANDLED_MAYBE_OUTCOME` never retries: a body that left a `Maybe...` outcome unlooked-at may have written, and a retry could write twice. A policy that lists it is refused with `RETRY_ON_UNHANDLED_MAYBE_OUTCOME`.
 
