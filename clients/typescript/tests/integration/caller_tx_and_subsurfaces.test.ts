@@ -35,6 +35,7 @@ import type { DeferredStart, SentOnCommit, TaskRunRef } from "horsies";
 
 import { assertKind, assertOk, quarantineOf, assertDone, stateCodeText } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
+import { isInstant } from "../../horsies/src/engine/value_kinds.ts";
 
 const WORK_QUEUE = Queue("sub_work", { priority: 50 });
 const PAUSABLE_QUEUE = Queue("sub_pausable", { priority: 40 });
@@ -630,7 +631,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
           "SCHEDULE_CREATED",
         );
 
-        assert.ok(created.firstFireAt instanceof Date);
+        assert.ok(isInstant(created.firstFireAt));
 
         const st1 = assertOk(await rt.app.schedules.state("dyn_hourly"));
         assert.equal(st1.state, "FIRING");
@@ -1107,7 +1108,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
 
         // --- 4. Ops: databaseTime, listRuns (all RunFilters), health, registeredWorkflow, checkLive, replayTest ---
         const dbNow = assertOk(await rt.app.ops.databaseTime());
-        assert.ok(dbNow instanceof Date);
+        assert.ok(isInstant(dbNow));
 
         const fTaskRuns = assertOk(
           await rt.app.ops.listRuns(RunFilter.endedTaskRuns({ task: streamingTask }), { pageSize: 20 }),
@@ -1337,7 +1338,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
 
           const dbNow = assertOk(await roClient.ops.databaseTime());
 
-          assert.ok(dbNow instanceof Date);
+          assert.ok(isInstant(dbNow));
         } finally {
           await roClient.close();
         }

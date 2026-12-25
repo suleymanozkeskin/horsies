@@ -68,7 +68,7 @@ async function waitDrainRead(app: H.Horsies, pid: number): Promise<void> {
 
       for (const facts of harness.liveWorkerFacts(health.value)) {
         if (facts.pid === pid) {
-          beats.add(facts.lastBeatAt.getTime());
+          beats.add(facts.lastBeatAt.toDate().getTime());
         }
       }
 
@@ -270,7 +270,7 @@ describe("FLT-05 rolling restart", () => {
           const retryBegan = helpersI.attemptInterval(secondLong)[0];
 
           assert.ok(
-            retryBegan.getTime() >= firstLong.end.endedAt.getTime(),
+            retryBegan.toDate().getTime() >= firstLong.end.endedAt.toDate().getTime(),
             "the retry began before the shutdown loss ended",
           );
 
@@ -312,8 +312,8 @@ describe("FLT-05 rolling restart", () => {
 
           assert.ok(onA.length > 0, "no wake-up ran on A");
           assert.ok(
-            onA.every((event) => event.beganAt.getTime() <= drained.appliedAt.getTime()),
-            `A began a wake-up after its drain request at ${drained.appliedAt.toISOString()}: ${JSON.stringify(onA)}`,
+            onA.every((event) => event.beganAt.toDate().getTime() <= drained.appliedAt.toDate().getTime()),
+            `A began a wake-up after its drain request at ${drained.appliedAt.toDate().toISOString()}: ${JSON.stringify(onA)}`,
           );
 
           const lastOnA = helpersH.must(onA[onA.length - 1], "missing last wake-up on A");
@@ -347,7 +347,7 @@ describe("FLT-05 rolling restart", () => {
  * A worker learns of a remote drain from its next beat; `ops.health` shows DRAIN_REQUESTED before that. A beat after the
  * request carries it, and the beat after that one shows that the worker ran with it.
  */
-async function waitUntilWorkerReadDrain(app: H.Horsies, worker: H.WorkerId, requestedAt: Date): Promise<void> {
+async function waitUntilWorkerReadDrain(app: H.Horsies, worker: H.WorkerId, requestedAt: H.Instant): Promise<void> {
   let seen = requestedAt;
 
   for (let beatNumber = 0; beatNumber < 2; beatNumber += 1) {
@@ -357,9 +357,9 @@ async function waitUntilWorkerReadDrain(app: H.Horsies, worker: H.WorkerId, requ
       async () => {
         const beat = (await helpersI.workerFacts(app, worker)).lastBeatAt;
 
-        return beat.getTime() > after.getTime() ? beat : undefined;
+        return beat.toDate().getTime() > after.toDate().getTime() ? beat : undefined;
       },
-      { bound: harness.STEP_BOUND, what: `a beat of the worker after ${after.toISOString()}` },
+      { bound: harness.STEP_BOUND, what: `a beat of the worker after ${after.toDate().toISOString()}` },
     );
   }
 }
@@ -383,7 +383,7 @@ for (const stop of ["sigterm", "remote_drain"] as const) {
 
         // The gate stays closed: only the limit ends the body.
         await mix.waitBodyStarts(url, "held", "stop-held", 1);
-        let stoppedAt: Date;
+        let stoppedAt: H.Instant;
 
         switch (stop) {
           case "sigterm":
@@ -446,7 +446,7 @@ for (const stop of ["sigterm", "remote_drain"] as const) {
         }
 
         assert.ok(first.end.kind === "ATTEMPT_ENDED_BY_HORSIES", JSON.stringify(first));
-        const drainTook = first.end.endedAt.getTime() - stoppedAt.getTime();
+        const drainTook = first.end.endedAt.toDate().getTime() - stoppedAt.toDate().getTime();
         const limit = harness.durationMs(SHUTDOWN_WAIT_LIMIT);
 
         // The killed child may take CHILD_KILL_WAIT to exit, and the end is written within one beat.

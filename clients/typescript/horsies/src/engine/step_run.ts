@@ -2,7 +2,7 @@ import type { ReadStepAns, ReadStepsAnsItemsItem } from "../_catalog/wire_ops.ts
 import type { OpenStepRun, RunEndKind, StepFacts, StepKind, StepRun, TaskRunId, WorkflowRunId } from "../api/types.ts";
 import { makeTaskRunIdFromUuid, makeWorkflowRunIdFromUuid } from "./ids.ts";
 import { HorsiesDefect } from "./results.ts";
-import { microsToDate } from "./wire_convert.ts";
+import { microsToInstant } from "./wire_convert.ts";
 
 /** What the run of a step of one kind is. The core's step writers decide it (`stepRunRuleOf`). */
 export type StepRunRule = "MAY_MAKE_A_RUN" | "NEVER_MAKES_A_RUN";
@@ -112,7 +112,7 @@ export function decodeStepFacts(item: ReadStepsAnsItemsItem | ReadStepAns): Step
     number: item.stepSeq,
     ...(item.nodeId !== null ? { node: item.nodeId } : {}),
     kind: item.kind,
-    recordedAt: microsToDate(item.recordedAt),
+    recordedAt: microsToInstant(item.recordedAt),
   };
 
   switch (item.state) {
@@ -135,7 +135,7 @@ export function decodeStepFacts(item: ReadStepsAnsItemsItem | ReadStepAns): Step
         ...common,
         state: "ENDED",
         run: endedStepRun(item),
-        endedAt: microsToDate(item.endedAt),
+        endedAt: microsToInstant(item.endedAt),
         end: item.end,
         text: `ENDED ${stateWordOfEnd(item.end)} ${item.end}`,
       };
@@ -150,7 +150,7 @@ export function decodeStepFacts(item: ReadStepsAnsItemsItem | ReadStepAns): Step
         ...common,
         state: item.state,
         child: makeWorkflowRunIdFromUuid(item.childWorkflowRunId),
-        releasedAt: microsToDate(item.endedAt),
+        releasedAt: microsToInstant(item.endedAt),
         text: "RELEASED",
       };
   }

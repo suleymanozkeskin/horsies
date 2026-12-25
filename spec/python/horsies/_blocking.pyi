@@ -69,8 +69,8 @@ from ._runs import (
     AnyDurableRunRef, AnyRunRef, AnyTaskRunRef, AnyWorkflowRunRef, CancelScope, ChangeToken, CreatedByNoRun,
     DurableFunctionStepReadEnd, DurableRunRef, FeedEvent, FeedPosition, FeedStart, GraphRunRef, GraphStepReadEnd,
     LimitPlace, Origin, OutputPosition, PageCursor, QuarantineId, RanOnTestRuntime, RunningSteps,
-    SignalAwaitingReply, SignalSent, SignalWaitStepReadEnd, StepState, TaskRunId, TaskRunRef, TaskRunFacts,
-    TaskRunStateCode, TraceLink, WorkerId, WorkflowRunId, WorkflowRunFacts, WorkflowRunStateCode,
+    SignalAwaitingReply, SignalSent, SignalWaitStepReadEnd, StepState, TaskRunFacts, TaskRunId, TaskRunRef,
+    TaskRunStateCode, TraceLink, WorkerId, WorkflowRunFacts, WorkflowRunId, WorkflowRunStateCode,
 )
 
 class DbConnection(Protocol):

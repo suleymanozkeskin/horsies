@@ -72,7 +72,7 @@ export type Retention = T.Retention;
 export type Retry<X extends T.AnyErrorDefinition> = T.Retry<X>;
 
 /** The latest time at which an attempt of a task run may begin. A `Duration` counts from the due time of the run; a
- * `Date` is that time. */
+ * `Date` or an `Instant` is that time. */
 export type Deadline = T.Deadline;
 
 /** The key of a keyed call. A key belongs to one definition name: the same text on two tasks or workflows is two keys.

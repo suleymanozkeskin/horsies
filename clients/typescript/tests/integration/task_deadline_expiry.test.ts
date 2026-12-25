@@ -49,7 +49,7 @@ describe("task deadline expiry", () => {
 
       try {
         const now = assertOk(await rt.clock.now());
-        const past = new Date(now.getTime() - 5 * 60_000);
+        const past = new Date(now.toDate().getTime() - 5 * 60_000);
 
         const sent = await rt.app.send(ECHO_TASK, "late", {
           deadline: Deadline.firstAttempt({ startBy: past }),
