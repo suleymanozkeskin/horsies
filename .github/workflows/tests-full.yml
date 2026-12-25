@@ -19,8 +19,11 @@ jobs:
   tests:
     permissions:
       contents: read
+      # tests.yml asks for it. With report_every_job no job uses it.
+      actions: write
     uses: ./.github/workflows/tests.yml
     with:
+      report_every_job: true
       postgres_majors: '["16", "17", "18"]'
 
   # One wheel of horsies in the release profile, for the integration and the
