@@ -29,7 +29,7 @@ fn all_nine_opaque_text_forms_round_trip_and_reject_wrong_kind_tamper_and_oversi
         (TextFormKind::FeedPosition, "fp_"),
         (TextFormKind::ChangeToken, "ct_"),
         (TextFormKind::PageCursor, "pc_"),
-        (TextFormKind::DeferredCall, "dc_"),
+        (TextFormKind::HeldCall, "dc_"),
         (TextFormKind::OutcomeUnknown, "ou_"),
     ];
 
