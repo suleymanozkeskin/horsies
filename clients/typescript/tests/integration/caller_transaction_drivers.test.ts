@@ -64,9 +64,9 @@ const DEFINITIONS = Definitions({
         return ok({ note: "none" });
       }
 
-      const first = await ctx.waitFirst([nudge.arrival()], { until: Duration.minutes(5) });
+      const first = await ctx.wait(nudge.arrival(), { until: Duration.minutes(5) });
 
-      return ok({ note: first.kind === "FIRST" ? first.value.payload.note : "no signal" });
+      return ok({ note: first.kind === "SIGNAL_RECEIVED" ? first.payload.note : "no signal" });
     }),
   ],
 });

@@ -160,7 +160,7 @@ describe("body scan: the calls that observe another run", () => {
 
   it("are the reads of the context and the members of ChangeOf", () => {
     assert.deepEqual(
-      observingCallsOf("async (ctx, run) => { await ctx.state(run); await ctx.waitFirst([ChangeOf.end(run)], { until }); }"),
+      observingCallsOf("async (ctx, run) => { await ctx.state(run); await ctx.wait(ChangeOf.end(run), { until }); }"),
       ["ctx.state", "ChangeOf.end"],
     );
     assert.deepEqual(observingCallsOf("async (ctx, run) => { await ctx.waitAll([horsies.ChangeOf.published(run, P)]); }"), [
@@ -187,6 +187,26 @@ describe("body scan: the calls that observe another run", () => {
 
   it("are no other calls", () => {
     assert.deepEqual(observingCallsOf("async (ctx, x) => { await ctx.publish(P, x); store.state(x); }"), []);
+  });
+});
+
+describe("body scan: the names of a ctx.waitFirst", () => {
+  function unnamedWaitsOf(members: string): number {
+    const outcome = durable(`async (ctx, x) => { await ctx.waitFirst(${members}, { until }); }`);
+
+    assert.equal(outcome.kind, "SCANNED", members);
+
+    return outcome.kind === "SCANNED" ? outcome.facts.unnamedWaits.length : 0;
+  }
+
+  it("lists a call whose members are a variable, hold a spread or have a computed key", () => {
+    for (const members of ["x.members", "{ ...x.members, b }", "{ [x.name]: a, b }"]) {
+      assert.equal(unnamedWaitsOf(members), 1, members);
+    }
+  });
+
+  it("lists no call whose members are an object literal with fixed names", () => {
+    assert.equal(unnamedWaitsOf("{ paid: a, cancelled: b }"), 0);
   });
 });
 

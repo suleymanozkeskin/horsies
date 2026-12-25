@@ -120,7 +120,7 @@ const DEFINITIONS = Definitions({
   tasks: [implement(work, async () => ok(null)), implement(metered, async () => ok(null))],
   workflows: [
     implement(flow, async (ctx) => {
-      ignore(await ctx.waitFirst([nudge.arrival()], { until: Duration.days(1) }));
+      ignore(await ctx.wait(nudge.arrival(),{ until: Duration.days(1) }));
 
       return ok(null);
     }),

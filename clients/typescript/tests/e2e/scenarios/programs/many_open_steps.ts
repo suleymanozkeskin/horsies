@@ -106,7 +106,7 @@ export function program(): Program {
       steps.push(await ctx.startStep(heldStep, { number }));
     }
 
-    const ended = await ctx.waitFirst([StopThem.arrival()], { until: WAIT_WINDOW });
+    const ended = await ctx.wait(StopThem.arrival(),{ until: WAIT_WINDOW });
 
     if (ended.kind === "TIME_REACHED") {
       throw new Error("no stop came within the window of the wait");

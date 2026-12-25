@@ -144,29 +144,29 @@ export function program(mode: Mode): Program {
       return ok({ item: value.item });
     }
 
-    const first = await ctx.waitFirst([Quote.arrival()], { until: QUOTE_WINDOW });
+    const first = await ctx.wait(Quote.arrival(), { until: QUOTE_WINDOW });
 
     if (first.kind === "TIME_REACHED") {
       return ok({ item: value.item });
     }
 
-    if (first.kind !== "FIRST") {
+    if (first.kind !== "SIGNAL_RECEIVED") {
       throw new Error(`first quote wait ended ${JSON.stringify(first)}`);
     }
 
     const priced = await ctx.runStep(price.definition, item);
 
     if (priced.kind === "COMPLETED") {
-      await ctx.reply(first.value, offerFor(value.item));
+      await ctx.reply(first, offerFor(value.item));
     } else if (priced.kind === "NOT_COMPLETED") {
       return priced;
     } else {
       throw new Error(`price ended ${JSON.stringify(priced)}`);
     }
 
-    const second = await ctx.waitFirst([Quote.arrival()], { until: QUOTE_WINDOW });
+    const second = await ctx.wait(Quote.arrival(), { until: QUOTE_WINDOW });
 
-    if (second.kind === "FIRST" || second.kind === "TIME_REACHED") {
+    if (second.kind === "SIGNAL_RECEIVED" || second.kind === "TIME_REACHED") {
       return ok({ item: value.item });
     }
 
@@ -186,10 +186,10 @@ export function program(mode: Mode): Program {
       return sent;
     }
 
-    const reply = await ctx.waitFirst([ChangeOf.reply(sent.sent)], { until: QUOTE_WINDOW });
+    const reply = await ctx.wait(ChangeOf.reply(sent.sent), { until: QUOTE_WINDOW });
 
-    if (reply.kind === "FIRST" && reply.value.kind === "REPLIED") {
-      return ok(reply.value.value as Offer);
+    if (reply.kind === "REPLIED") {
+      return ok(reply.value as Offer);
     }
 
     return err(NoOffer({ item: value.label }));
@@ -208,10 +208,10 @@ export function program(mode: Mode): Program {
       return err(NoOffer({ item: value.label }));
     }
 
-    const reply = await ctx.waitFirst([ChangeOf.reply(started.sent)], { until: QUOTE_WINDOW });
+    const reply = await ctx.wait(ChangeOf.reply(started.sent), { until: QUOTE_WINDOW });
 
-    if (reply.kind === "FIRST" && reply.value.kind === "REPLIED") {
-      return ok(reply.value.value as Offer);
+    if (reply.kind === "REPLIED") {
+      return ok(reply.value as Offer);
     }
 
     return err(NoOffer({ item: value.label }));

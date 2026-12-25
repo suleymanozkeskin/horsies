@@ -1,7 +1,7 @@
 // Scenario DUR-03, the other members of a first wait: they are stopped, or they go on.
 //
 // Durable `race(RaceIn)` starts the step `slow`, then waits with `waitFirst` for `slow` or the signal `Decided`, with the
-// `others` of its input. After the wait it runs the step `follow`, and returns the answer of the wait as text.
+// `unfinished` of its input. After the wait it runs the step `follow`, and returns the answer of the wait as text.
 //
 // - `slow` stands at the gate `slow:<label>` and then applies its effect. When it is asked to stop at the gate, it applies
 //   the effect `saw_stop` with the key `<label>:<cause>`, stands at the gate `wind_down:<label>`, and ends without its own
@@ -21,8 +21,8 @@ import {
   type Attempt,
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
-  type OtherMembers,
   type TaskDefinition,
+  type Unfinished,
 } from "../../../../horsies/src/index.ts";
 
 import * as ledger from "../ledger.ts";
@@ -80,7 +80,7 @@ function windowOf(endsBy: EndsBy): Duration {
 export interface RaceIn {
   readonly label: string;
   readonly endsBy: EndsBy;
-  readonly others: OtherMembers;
+  readonly unfinished: Unfinished;
 }
 
 export interface Raced {
@@ -152,7 +152,7 @@ export function program(mode: PortedMode): Program {
   const race = defineDurableFunction({
     name: "dur03_race",
     version: 1,
-    input: h.object({ label: h.string(), endsBy: h.enumOf(ENDS_BY), others: h.enumOf(["LET_RUN", "STOP"]) }),
+    input: h.object({ label: h.string(), endsBy: h.enumOf(ENDS_BY), unfinished: h.enumOf(["LET_RUN", "STOP"]) }),
     output: h.object({ answer: h.string() }),
     execution: executionOf(mode),
     deadline: WORKFLOW_DEADLINE,
@@ -182,9 +182,9 @@ export function program(mode: PortedMode): Program {
   const raceBody = implement(race, async (ctx, value) => {
     const step = await ctx.startStep(slow, { label: value.label });
 
-    const first = await ctx.waitFirst([step, Decided.arrival()], {
+    const first = await ctx.waitFirst({ slow: step, decided: Decided.arrival() }, {
       until: windowOf(value.endsBy),
-      others: value.others,
+      unfinished: value.unfinished,
     });
 
     const followed = await ctx.runStep(follow.definition, { label: value.label });
@@ -193,15 +193,16 @@ export function program(mode: PortedMode): Program {
       return followed;
     }
 
-    switch (first.kind) {
-      case "FIRST":
-        return ok({ answer: `SLOW ${first.value.kind}` });
+    if (first.kind === "TIME_REACHED") {
+      return ok({ answer: "TIME" });
+    }
 
-      case "SECOND":
-        return ok({ answer: `SIGNAL ${first.value.payload.choice}` });
+    switch (first.member) {
+      case "slow":
+        return ok({ answer: `SLOW ${first.answer.kind}` });
 
-      case "TIME_REACHED":
-        return ok({ answer: "TIME" });
+      case "decided":
+        return ok({ answer: `SIGNAL ${first.answer.payload.choice}` });
     }
   });
 

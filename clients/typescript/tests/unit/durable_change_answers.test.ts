@@ -90,19 +90,21 @@ function workflowFailed(code: string, data: WireJson | undefined): ScriptedAnswe
   }));
 }
 
-type Member = Parameters<ReturnType<typeof scriptedContext>["ctx"]["waitFirst"]>[0][number];
+type Member = Parameters<ReturnType<typeof scriptedContext>["ctx"]["wait"]>[0];
 
-/** The answer of the member that came first, as plain fields. */
-function answerFields(first: { readonly kind: string; readonly value?: unknown }): WireFields {
-  assert.equal(first.kind, "FIRST");
-
+/** The answer of the member of a wait, as plain fields. `TIME_REACHED` fails the test. */
+function answerFields(answer: unknown): WireFields {
   // SAFETY: an answer is an object of named fields; a test reads them one by one.
-  return first.value as WireFields;
+  const fields = answer as WireFields;
+
+  assert.notEqual(fields["kind"], "TIME_REACHED", "the wait got no answer of its member");
+
+  return fields;
 }
 
-/** The answer of the one member of a `waitFirst` whose core gives `answer`, as plain fields. */
+/** The answer of the member of a `wait` whose core gives `answer`, as plain fields. */
 async function answerOf(member: Member, answer: ScriptedAnswer): Promise<WireFields> {
-  return answerFields(await scriptedContext("watcher", answer).ctx.waitFirst([member], BOUND));
+  return answerFields(await scriptedContext("watcher", answer).ctx.wait(member, BOUND));
 }
 
 function reasonOf(answer: WireFields): WireFields {
@@ -200,7 +202,7 @@ describe("the token of a published value that a wait of a durable function saw",
       }
 
       const next = scriptedContext("watcher", publishedFact(kind, 6));
-      const again = answerFields(await next.ctx.waitFirst([ChangeOf.published(ref, STAGE, parsed.value)], BOUND));
+      const again = answerFields(await next.ctx.wait(ChangeOf.published(ref, STAGE, parsed.value), BOUND));
 
       assert.deepEqual(afterOnWire(next.calls), { kind: "token", token: text });
       assert.equal(again["skipped"], 2);
@@ -213,7 +215,7 @@ describe("the token of a published value that a wait of a durable function saw",
     const token = seen["token"] as ChangeToken;
     const refused: ScriptedAnswer = () => ({ kind: "changed", member: 0, answer: { kind: "refused", refusal: { kind: "token_of_another_run", cause: "ANOTHER_RUN" } } });
     const crossed = scriptedContext("watcher", refused);
-    const answer = answerFields(await crossed.ctx.waitFirst([ChangeOf.published(flowRun, STAGE, token)], BOUND));
+    const answer = answerFields(await crossed.ctx.wait(ChangeOf.published(flowRun, STAGE, token), BOUND));
 
     assert.deepEqual(afterOnWire(crossed.calls), { kind: "token", token: token.toText() });
     assert.equal(answer["kind"], "NOT_READ", JSON.stringify(answer));

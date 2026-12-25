@@ -101,12 +101,12 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         ],
         workflows: [
           implement(waitSigFlow, async (ctx, input) => {
-            const arrived = await ctx.waitFirst([ResumeSig.arrival()], {
+            const arrived = await ctx.wait(ResumeSig.arrival(), {
               until: Duration.minutes(5),
             });
 
-            if (arrived.kind === "FIRST") {
-              return ok({ name: input.name, note: arrived.value.payload.note });
+            if (arrived.kind === "SIGNAL_RECEIVED") {
+              return ok({ name: input.name, note: arrived.payload.note });
             }
 
             return ok({ name: input.name, note: "timed_out" });
@@ -900,22 +900,22 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
           implement(parentWf, async (ctx, input) => {
             const s = await ctx.runStep(childSpawnedTask, { from: input.label });
             const c = await ctx.runChild(childWf, { x: 10 });
-            const sig = await ctx.waitFirst([ResumeSig.arrival()], { until: Duration.minutes(5) });
-            const note = sig.kind === "FIRST" ? sig.value.payload.note : "none";
+            const sig = await ctx.wait(ResumeSig.arrival(), { until: Duration.minutes(5) });
+            const note = sig.kind === "SIGNAL_RECEIVED" ? sig.payload.note : "none";
 
             return ok({
               done: `${s.kind === "COMPLETED" ? s.value.ack : s.kind}|${c.kind === "COMPLETED" ? c.value.y : c.kind}|${note}`,
             });
           }),
           implement(versionedWfV1, async (ctx, _input) => {
-            const sig = await ctx.waitFirst([ResumeSig.arrival()], { until: Duration.minutes(5) });
+            const sig = await ctx.wait(ResumeSig.arrival(), { until: Duration.minutes(5) });
 
-            return ok({ ver: 1, note: sig.kind === "FIRST" ? sig.value.payload.note : "none" });
+            return ok({ ver: 1, note: sig.kind === "SIGNAL_RECEIVED" ? sig.payload.note : "none" });
           }),
           implement(versionedWfV2, async (ctx, _input) => {
-            const sig = await ctx.waitFirst([ResumeSig.arrival()], { until: Duration.minutes(5) });
+            const sig = await ctx.wait(ResumeSig.arrival(), { until: Duration.minutes(5) });
 
-            return ok({ ver: 2, note: sig.kind === "FIRST" ? sig.value.payload.note : "none" });
+            return ok({ ver: 2, note: sig.kind === "SIGNAL_RECEIVED" ? sig.payload.note : "none" });
           }),
           implement(quarantineWf, async (_ctx, _input) => {
             if (quarantineShouldThrow) {

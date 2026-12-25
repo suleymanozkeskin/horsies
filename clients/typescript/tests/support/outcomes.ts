@@ -66,6 +66,16 @@ export function assertOk<O extends { readonly kind: string }>(outcome: O): Unwra
   return (VALUE_KINDS.has(outcome.kind) ? (outcome as unknown as { value: unknown }).value : outcome) as Unwrapped<O>;
 }
 
+/** Asserts that a wait got an answer of its member, not `TIME_REACHED`, and narrows the type to that answer. */
+export function assertCame<O extends object>(answer: O): Exclude<O, { readonly kind: "TIME_REACHED" }> {
+  if ("kind" in answer && answer.kind === "TIME_REACHED") {
+    assert.fail(`the wait reached its time: ${JSON.stringify(answer)}`);
+  }
+
+  // SAFETY: the assertion above refused `TIME_REACHED`.
+  return answer as Exclude<O, { readonly kind: "TIME_REACHED" }>;
+}
+
 /** Asserts the kind of `outcome` and narrows it to that kind. */
 export function assertKind<O extends { readonly kind: string }, K extends O["kind"]>(
   outcome: O,
