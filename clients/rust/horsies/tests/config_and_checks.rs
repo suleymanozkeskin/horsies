@@ -804,7 +804,7 @@ impl<const KEY_BYTES: usize> Graph for WaitsWithKeyOf<KEY_BYTES> {
     }
     fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<()> {
         let work = g.task("work", HighQueueTask::call(()));
-        let arrival = SIG_KEYED.arrival_matching("k".repeat(KEY_BYTES));
+        let arrival = SIG_KEYED.arrival_matching(&"k".repeat(KEY_BYTES));
         let wait = g.signal_wait("wait", arrival, Duration::from_secs(60));
         g.end(&work, AllOf::new().completed(&work).completed(&wait))
     }

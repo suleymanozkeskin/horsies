@@ -510,7 +510,7 @@ async fn check_live_names_a_signal_that_the_registry_holds_with_another_match_ke
         )
     );
     assert_eq!(
-        problem.detail.text,
+        problem.detail.as_str(),
         "the registry holds the match key rule REQUIRED, this build declares NOT_TAKEN"
     );
     harness.teardown().await;
