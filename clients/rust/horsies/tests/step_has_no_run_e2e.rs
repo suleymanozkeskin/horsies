@@ -57,7 +57,7 @@ impl DurableFunction for TaskStepWorkflow {
     }
 
     async fn run(ctx: WorkflowContext, input: i64) -> Result<i64, RunStop<NoError>> {
-        match ctx.run_step(Limited::call(input)).await {
+        match ctx.run_step(Limited::step_call(input)).await {
             Ok(value) => Ok(value),
             Err(_refused) => Ok(-1),
         }
@@ -103,7 +103,7 @@ impl DurableFunction for ChildStepWorkflow {
     }
 
     async fn run(ctx: WorkflowContext, input: i64) -> Result<i64, RunStop<NoError>> {
-        match ctx.run_child(LimitedChild::call(input)).await {
+        match ctx.run_child(LimitedChild::child_call(input)).await {
             Ok(value) => Ok(value),
             Err(_refused) => Ok(-1),
         }

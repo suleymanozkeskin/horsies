@@ -173,7 +173,7 @@ impl DurableFunction for ForwardsToItsChild {
 
     async fn run(ctx: WorkflowContext, input: i64) -> Result<String, RunStop<NoError>> {
         let child = ctx
-            .start_child(Target::call(input), ChildAtParentEnd::Cancel)
+            .start_child(Target::child_call(input), ChildAtParentEnd::Cancel)
             .await;
         let signaled = match ctx
             .signal(&child.run, GO.with("to the child".to_owned()))

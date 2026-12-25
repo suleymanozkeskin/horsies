@@ -296,7 +296,7 @@ impl Graph for SurfaceGraph {
     fn build(g: &mut GraphBuilder, value: Label) -> GraphEnd<OriginOut> {
         let node = g.task(
             "origin",
-            SurfaceOriginTask::call(OriginIn {
+            SurfaceOriginTask::node_call(OriginIn {
                 label: value.label,
                 origin: origin_text(g.origin()),
                 root_origin: origin_text(g.root_origin()),

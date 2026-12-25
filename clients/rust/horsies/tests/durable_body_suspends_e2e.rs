@@ -73,7 +73,7 @@ async fn step_in_another_task(ctx: Arc<WorkflowContext>, input: i64) -> i64 {
     let task = OpenTask::begin();
     let running = tokio::task::spawn(async move {
         let _open = task;
-        ctx.run_step(Echo::call(input)).await
+        ctx.run_step(Echo::step_call(input)).await
     });
     running
         .await

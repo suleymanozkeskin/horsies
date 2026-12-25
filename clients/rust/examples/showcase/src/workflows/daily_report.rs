@@ -37,20 +37,20 @@ impl Graph for DailyReport {
     fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<AbandonedCartSweep> {
         let rollup = g.task(
             "sales_rollup",
-            SalesRollupTask::call(SalesRollupInput {
+            SalesRollupTask::node_call(SalesRollupInput {
                 window: WINDOW.to_owned(),
             }),
         );
         let sweep = g.task_after(
             "abandoned_cart_sweep",
-            AbandonedCartSweepTask::call(AbandonedCartSweepInput {
+            AbandonedCartSweepTask::node_call(AbandonedCartSweepInput {
                 older_than_minutes: tuning::ABANDONED_CART_AGE_MINUTES,
             }),
             AllOf::new().completed(&rollup),
         );
         let blast = g.task_after(
             "winback_blast",
-            WinbackBlast::call(WinbackBlastInput {
+            WinbackBlast::node_call(WinbackBlastInput {
                 segment: format!("winback-{WINDOW}"),
                 sweep: sweep.outcome(),
             }),
