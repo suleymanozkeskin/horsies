@@ -63,15 +63,15 @@ async def test_a_send_that_meets_a_serialization_failure_is_refused_with_the_res
         try:
             await winner.execute('SELECT count(*) FROM horsies.horsies_task_runs')
             await loser.execute('SELECT count(*) FROM horsies.horsies_task_runs')
-            sent_winner = await rt.app.transaction(winner).send(_double, 1)
+            sent_winner = await rt.app.transaction(winner).now.send(_double, 1)
             await winner.commit()
-            sent_loser = await rt.app.transaction(loser).send(_double, 2)
+            sent_loser = await rt.app.transaction(loser).now.send(_double, 2)
             loser_state = await connection_state(loser)
             await loser.rollback()
             runs_after_conflict = await _run_count(db_url)
             retry = await _serializable(db_url)
             await retry.execute('SELECT count(*) FROM horsies.horsies_task_runs')
-            sent_retry = await rt.app.transaction(retry).send(_double, 2)
+            sent_retry = await rt.app.transaction(retry).now.send(_double, 2)
             await retry.commit()
         finally:
             for connection in (winner, loser, retry):

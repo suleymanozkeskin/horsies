@@ -29,8 +29,8 @@ use crate::host::hosted_steps::{DatabaseStepCall, InlineStepCall, StepTxToken};
 use crate::host::step_statements::StepStatement;
 use crate::operations::commands::OperatorReason;
 use crate::operations::wire::context::members::{
-    CancelScopeWire, ChildAtParentEndWire, HandleWire, MatchKeyWire, NameText, ReceivedSignalWire,
-    RunLocationWire, TaskLocationWire, TimerWire,
+    CancelScopeWire, ChildAtParentEndWire, HandleWire, MatchKeyWire, NameText, OtherMembersWire,
+    ReceivedSignalWire, RunLocationWire, TaskLocationWire, TimerWire,
 };
 use crate::operations::wire::context::request_members::{
     CallerTrace, ChildDeadlineWire, CommandActionWire, ComputedWire, DedupWire, DueWire,
@@ -569,6 +569,7 @@ context_record! {
     pub struct WaitFirstCall {
         members: WaitMembers => Members,
         until: WaitUntilWire => Until,
+        others: OtherMembersWire,
     }
 }
 

@@ -123,7 +123,7 @@ horsies check app:app
 horsies check app:app --live
 ```
 
-The static check validates the definitions with no database connection. It runs each graph builder on its `check_inputs`. It reports problems and findings.
+The static check validates the definitions with no database connection. It runs each graph builder on its `check_inputs`. It reports problems and findings. For an app it also reports the finding of the configuration, `WORKER_HAS_NO_SCHEDULER`: the definitions list a schedule, and the worker has no scheduler. The check of a `Definitions` value reads no configuration.
 
 | Output | Stream |
 |--------|--------|

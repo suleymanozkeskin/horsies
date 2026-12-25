@@ -1,13 +1,16 @@
 //! The attribute `#[horsies::task]`: the required attribute of `impl Task` and `impl BlockingTask`.
 //!
-//! The attribute writes the hidden trait item `TASK_ATTRIBUTE`, so an impl without the attribute does not compile. It
-//! puts `#[deny(unused_must_use)]` on the body function `run`, so a task body that drops an outcome does not compile,
+//! The attribute writes the hidden trait item `TASK_ATTRIBUTE`, so an impl without the attribute does not compile. The
+//! item says whether the body asks for the stop request: `check` names a task that leaves a stop request to a body that
+//! never asks for it. The attribute puts `#[deny(unused_must_use)]` on the body function `run`, so a task body that drops an outcome does not compile,
 //! whatever lints the crate sets. The Rust client has no run-time check of dropped outcomes; this attribute is the
 //! check.
 
 use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
 
-use crate::workflow::{compile_error, ident_text, items_with_denied_must_use};
+use crate::workflow::{
+    compile_error, ident_text, is_punct, items_with_denied_must_use, read_body_function,
+};
 
 /// The body function of a task impl.
 const BODY_FUNCTION: &str = "run";
@@ -32,6 +35,41 @@ fn names_task_trait(head: &[TokenTree]) -> bool {
     matches!(trait_name.as_deref(), Some("Task") | Some("BlockingTask"))
 }
 
+/// What the body does with the stop request, as the variant of `horsies::StopRequestUse`. The scan reads the tokens of the
+/// body and follows no call into a function: a body that uses its attempt other than as `attempt.method(..)`, or clones it,
+/// gives it to code that the scan does not read.
+fn stop_request_use(items: &[TokenTree]) -> &'static str {
+    let Some((attempt, body)) = read_body_function(items, BODY_FUNCTION) else {
+        return "NotRead";
+    };
+    let mut is_passed_on = false;
+    let mut pending = vec![body.stream()];
+    while let Some(stream) = pending.pop() {
+        let tokens: Vec<TokenTree> = stream.into_iter().collect();
+        for (at, token) in tokens.iter().enumerate() {
+            if let TokenTree::Group(group) = token {
+                pending.push(group.stream());
+            }
+            let Some(name) = ident_text(Some(token)) else {
+                continue;
+            };
+            let is_member = is_punct(at.checked_sub(1).and_then(|before| tokens.get(before)), '.');
+            if is_member && name == "stop_request" {
+                return "Read";
+            }
+            if !is_member && attempt.as_ref() == Some(&name) {
+                let is_cloned =
+                    ident_text(tokens.get(at + 2)).is_some_and(|method| method == "clone");
+                is_passed_on |= !is_punct(tokens.get(at + 1), '.') || is_cloned;
+            }
+        }
+    }
+    match is_passed_on {
+        true => "AttemptPassedOn",
+        false => "NotRead",
+    }
+}
+
 /// The expansion of `#[horsies::task]`: the impl with `#[deny(unused_must_use)]` on `run` and the hidden trait item
 /// `TASK_ATTRIBUTE`.
 pub(crate) fn expand(arguments: &TokenStream, item: TokenStream) -> TokenStream {
@@ -53,6 +91,7 @@ pub(crate) fn expand(arguments: &TokenStream, item: TokenStream) -> TokenStream 
     }
     let items: Vec<TokenTree> = body.stream().into_iter().collect();
     let item_span = head.first().map_or(Span::call_site(), |token| token.span());
+    let stop_request = proc_macro2::Ident::new(stop_request_use(&items), Span::call_site());
     let mut inner = items_with_denied_must_use(&items, BODY_FUNCTION);
     inner.extend(quote::quote_spanned!(item_span=>
         #[doc(hidden)]
@@ -62,7 +101,8 @@ pub(crate) fn expand(arguments: &TokenStream, item: TokenStream) -> TokenStream 
         #[doc(hidden)]
         const SITE_COLUMN: u32 = ::core::column!();
         #[doc(hidden)]
-        const TASK_ATTRIBUTE: () = ();
+        const TASK_ATTRIBUTE: ::horsies::TaskBodyFacts =
+            ::horsies::TaskBodyFacts::written_by_task_attribute(::horsies::StopRequestUse::#stop_request);
     ));
     let mut output: TokenStream = head.iter().cloned().collect();
     output.extend([TokenTree::Group(proc_macro2::Group::new(
@@ -112,9 +152,36 @@ mod tests {
             "impl Task for Pay { const NAME: &'static str = \"pay\"; async fn run(attempt: Attempt, value: In) -> Out { } }",
         );
         assert!(
-            text.contains("# [doc (hidden)] const TASK_ATTRIBUTE : () = () ; }"),
+            text.contains("# [doc (hidden)] const TASK_ATTRIBUTE : :: horsies :: TaskBodyFacts = "),
             "{text}"
         );
+    }
+
+    #[test]
+    fn the_hidden_item_says_what_the_body_does_with_the_stop_request() {
+        let used = |body: &str| -> &'static str {
+            let source = format!(
+                "fn spec() -> S {{ S::new() }} async fn run(attempt: Attempt, value: In) -> Out {{ {body} }}"
+            );
+            let tokens = TokenStream::from_str(&source).expect("the items parse");
+            let items: Vec<TokenTree> = tokens.into_iter().collect();
+            stop_request_use(&items)
+        };
+        for body in [
+            "loop { if let StopRequestAnswer::StopRequested(stop) = attempt.stop_request() { return stop; } }",
+            "let current = attempt.clone(); spawn(move || matches!(current.stop_request(), Asked(_)))",
+        ] {
+            assert_eq!(used(body), "Read", "{body}");
+        }
+        for body in [
+            "work(&attempt, value).await",
+            "let held = attempt.clone(); held.id()",
+        ] {
+            assert_eq!(used(body), "AttemptPassedOn", "{body}");
+        }
+        for body in ["Ok(value)", "Ok(attempt.number())", "Ok(value.attempt)"] {
+            assert_eq!(used(body), "NotRead", "{body}");
+        }
     }
 
     #[test]

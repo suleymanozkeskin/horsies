@@ -129,6 +129,13 @@ const SHORT_KINDS: ReadonlyMap<string, string> = new Map([
   ["ATTEMPT_OPEN", "OPEN"],
   ["ATTEMPT_RELEASED_AT_DRAIN", "RELEASED_AT_DRAIN"],
   ["DRAIN_CLOCK_RUNNING", "RUNNING"],
+  ["HELD_CALL_DEFINITION_NOT_NAMED", "NOT_NAMED"],
+  ["HELD_CALL_DEFINITION_NOT_REGISTERED", "NOT_REGISTERED"],
+  ["HELD_CALL_NOT_READABLE", "CALL_NOT_READABLE"],
+  ["HELD_CALL_RUNS_OF_BATCH", "RUNS_OF_BATCH"],
+  ["HELD_CALL_TASK", "TASK"],
+  ["HELD_CALL_WORKFLOW", "WORKFLOW"],
+  ["HELD_CALL_WORKFLOW_OF_ANY_VERSION", "WORKFLOW_OF_ANY_VERSION"],
   ["KEYED_RUN_ENDED", "ENDED"],
   ["KEYED_RUN_OPEN", "OPEN"],
   ["RUN_ENDED", "ENDED"],
@@ -149,6 +156,24 @@ const STEP_FACTS: ReadonlySet<string> = new Set(["STEP_ENDED", "STEP_OPEN", "STE
 
 /** The end of a run in its event: the members `end` and `cause` stand together in `ended`. */
 const RUN_ENDED_EVENTS: ReadonlySet<string> = new Set(["TASK_RUN_ENDED_EVENT", "WORKFLOW_RUN_ENDED_EVENT"]);
+
+/** The start of the text of a run id, by the kind that the run of a refused held call has beside its id. Python has a class
+ * for each id, so its record holds the id only. */
+const ID_START_OF_RUN_KIND: ReadonlyMap<string, string> = new Map([
+  ["TASK_RUN", "tr_"],
+  ["WORKFLOW_RUN", "wr_"],
+]);
+
+/** The run of a refused held call as the record holds it. A kind that is not the one of its id stays, so it differs. */
+function heldCallRunInRecordedForm(run: Json): Json {
+  if (!isObject(run) || typeof run["id"] !== "string") {
+    return run;
+  }
+
+  const start = ID_START_OF_RUN_KIND.get(String(run["kind"]));
+
+  return start !== undefined && run["id"].startsWith(start) ? run["id"] : run;
+}
 
 /** Reasons whose `detail` is a sentence of the client, not a text of the core. */
 const OWN_DETAILS: ReadonlySet<string> = new Set([
@@ -178,6 +203,10 @@ function inRecordedForm(kind: string, found: JsonObject): JsonObject {
     const { ended, ...members } = found;
 
     return { ...members, ...(ended as JsonObject) };
+  }
+
+  if (kind === "HELD_CALL_REFUSED_EVENT") {
+    return { ...found, run: heldCallRunInRecordedForm(found["run"] ?? null) };
   }
 
   if (kind === "INVALID_CALL" && typeof found["field"] === "string") {

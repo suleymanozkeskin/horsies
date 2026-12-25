@@ -54,7 +54,7 @@ ASSESSMENT_RULES: Final = 'rules-1'
 CHANGED_ASSESSMENT_RULES: Final = 'rules-2'
 
 
-@horsies.signal('ver02_decision', buffer_limit=2)
+@horsies.signal('ver02_decision', buffer_limit=2, match_key=horsies.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class Decision(horsies.Signal):
     adjuster: str

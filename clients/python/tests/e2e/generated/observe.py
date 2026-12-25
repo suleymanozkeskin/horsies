@@ -154,6 +154,13 @@ def _event_fields(event: object) -> _EventFields:  # SAFETY: the value is an out
             )
         case horsies.ScheduleFireRefusedEvent(schedule=schedule, fire=fire):
             return (('schedule', schedule), ('fire', fire))
+        case horsies.HeldCallRefusedEvent(
+            call_id=call_id, verb=verb, run=run, definition=definition, item=item, code=code, refused_at=refused_at,
+        ):
+            return (
+                ('call_id', str(call_id)), ('verb', verb), ('run', run), ('definition', definition), ('item', item),
+                ('code', code), ('refused_at', refused_at),
+            )
         case horsies.VersionMovedEvent(run=run, version=version):
             return (('run', run), ('version', version))
         case horsies.VersionMoveRefusedEvent(run=run, version=version, detail=detail):

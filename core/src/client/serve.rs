@@ -17,6 +17,7 @@ use chrono::{DateTime, Utc};
 use tokio_util::sync::CancellationToken;
 
 use crate::catalog::InvalidCallCode;
+use crate::check::{format_warning_line, CheckProblem};
 use crate::client::client_core::raise_defect;
 use crate::client::config::CheckedWorker;
 use crate::client::guards::{check_call_guards, GuardFacts};
@@ -66,6 +67,17 @@ const SERVE_SITE: CallSite = CallSite {
     access: StatementAccess::ReadOnly,
     lost_reply: LostReplyRepair::ReadOnly,
 };
+
+/// Logs a warning for each finding of the check of the config: the line of the
+/// finding and its remedy. The answer of `create` holds no finding, and a
+/// process has no log output of its worker before `serve`. A child process and a
+/// process that only sends never come here, so a worker logs each one time.
+fn warn_of_findings(findings: &[CheckProblem]) {
+    for finding in findings {
+        let text = format_warning_line(finding);
+        tracing::warn!("{text}");
+    }
+}
 
 /// The stop cause of a worker that ended with `stop` in its state: the
 /// caller's token wins when both stopped it. Pure.
@@ -179,6 +191,7 @@ impl ClientCore {
             EventHandlers::NoHandlers => {}
             handlers @ EventHandlers::Handlers { .. } => manifest.handlers = handlers,
         }
+        warn_of_findings(self.config_findings());
         let config = self.checked().config();
         let start = WorkerStart {
             manifest,

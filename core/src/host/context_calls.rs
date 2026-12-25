@@ -45,8 +45,8 @@ use crate::workflow_engine::durable::recorded_calls::{
     SignalTargetRequest, TaskRunOfRef, TaskRunTarget, WorkflowRunOfRef,
 };
 use crate::workflow_engine::durable::waits::{
-    ReceivedSignal, SignalArrival, WaitAllAnswer, WaitFirstAnswer, WaitMember, WaitMemberRequest,
-    WaitUntil,
+    OtherMembers, ReceivedSignal, SignalArrival, WaitAllAnswer, WaitFirstAnswer, WaitMember,
+    WaitMemberRequest, WaitUntil,
 };
 use crate::workflow_engine::durable::{
     DurableBodyError, DurableChildRequest, DurableContext, DurableHandle, DurableSleepRequest,
@@ -122,6 +122,7 @@ pub enum ContextCall {
     WaitFirst {
         members: Vec<WaitMemberRequest>,
         until: WaitUntil,
+        others: OtherMembers,
     },
     WaitAll {
         members: Vec<WaitMemberRequest>,
@@ -312,8 +313,12 @@ pub(crate) fn execute(
                 .read_other_run_at_target(target, what)
                 .await
                 .map(ContextAnswer::Read),
-            ContextCall::WaitFirst { members, until } => context
-                .wait_first_at_target(&members, until)
+            ContextCall::WaitFirst {
+                members,
+                until,
+                others,
+            } => context
+                .wait_first_at_target(&members, until, others)
                 .await
                 .map(ContextAnswer::WaitFirst),
             ContextCall::WaitAll {
@@ -731,14 +736,34 @@ impl DurableContextHandle {
         )
     }
 
-    /// Waits for the first of up to 8 members.
+    /// Waits for the first of the members. It stops nothing.
     pub async fn wait_first(
         &self,
         members: Vec<WaitMember>,
         until: WaitUntil,
     ) -> Result<WaitFirstAnswer, DurableBodyError> {
+        self.wait_first_with_others(members, until, OtherMembers::LetRun)
+            .await
+    }
+
+    /// Waits for the first of the members, and does `others` with the members
+    /// that did not come first.
+    pub async fn wait_first_with_others(
+        &self,
+        members: Vec<WaitMember>,
+        until: WaitUntil,
+        others: OtherMembers,
+    ) -> Result<WaitFirstAnswer, DurableBodyError> {
         let members: Vec<WaitMemberRequest> = members.into_iter().map(Into::into).collect();
-        typed_call!(self, ContextCall::WaitFirst { members, until }, WaitFirst)
+        typed_call!(
+            self,
+            ContextCall::WaitFirst {
+                members,
+                until,
+                others
+            },
+            WaitFirst
+        )
     }
 
     /// Waits for all members.

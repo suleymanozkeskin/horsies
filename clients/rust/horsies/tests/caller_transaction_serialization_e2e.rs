@@ -97,6 +97,7 @@ async fn check_through_sqlx(url: &str) {
             {
                 let mut transaction = runtime.app().transaction(&mut winner);
                 transaction
+                    .now()
                     .send(DoubleTask::call(1))
                     .await
                     .expect("the winner send");
@@ -105,7 +106,7 @@ async fn check_through_sqlx(url: &str) {
 
             let refused = {
                 let mut transaction = runtime.app().transaction(&mut loser);
-                transaction.send(DoubleTask::call(2)).await
+                transaction.now().send(DoubleTask::call(2)).await
             };
             assert_serialization_refusal(refused);
 
@@ -142,6 +143,7 @@ async fn check_through_sqlx(url: &str) {
             {
                 let mut transaction = runtime.app().transaction(&mut retry);
                 transaction
+                    .now()
                     .send(DoubleTask::call(2))
                     .await
                     .expect("the retry send");
@@ -211,6 +213,7 @@ async fn check_through_tokio_postgres(url: &str) {
             {
                 let mut transaction = runtime.app().transaction(&mut winner);
                 transaction
+                    .now()
                     .send(DoubleTask::call(1))
                     .await
                     .expect("the winner send");
@@ -219,7 +222,7 @@ async fn check_through_tokio_postgres(url: &str) {
 
             let refused = {
                 let mut transaction = runtime.app().transaction(&mut loser);
-                transaction.send(DoubleTask::call(2)).await
+                transaction.now().send(DoubleTask::call(2)).await
             };
             assert_serialization_refusal(refused);
 
@@ -255,6 +258,7 @@ async fn check_through_tokio_postgres(url: &str) {
             {
                 let mut transaction = runtime.app().transaction(&mut retry);
                 transaction
+                    .now()
                     .send(DoubleTask::call(2))
                     .await
                     .expect("the retry send");

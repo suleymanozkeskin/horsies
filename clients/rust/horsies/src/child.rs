@@ -37,14 +37,12 @@ pub(crate) fn detect_child_mode(registry: &Registry, config: &Config) -> Option<
         ChildMode::Worker => None,
         ChildMode::Child(args) => {
             crate::child_boot::watch(args);
-            let cluster = config.cluster();
             let child_start = config
                 .worker
                 .as_ref()
                 .and_then(|worker| worker.child_process_start.as_ref());
             let compiled = compile(
                 registry,
-                &cluster,
                 config.value_codec.as_ref(),
                 child_start,
                 PanicStrategy::of_this_build(),

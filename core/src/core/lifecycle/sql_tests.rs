@@ -55,10 +55,10 @@ async fn seed_task_fixtures(database: &TestDatabase) -> CoveredTaskRange {
             INSERT INTO horsies.horsies_task_options (options_id, options_digest, options)
             VALUES (1, '00000000-0000-0000-0000-000000000001', '\\x00');
 
-            INSERT INTO horsies.horsies_run_limits (run_limit_id, max_open, place_reuse_after, when_full, name, initial_max_open)
-            VALUES (1, 1, NULL, 1, 'wait-one', 1),
-                   (2, 1, NULL, 2, 'refuse-one', 1),
-                   (3, 1, interval '5 seconds', 1, 'wait-reuse', 1);
+            INSERT INTO horsies.horsies_run_limits (run_limit_id, max_open, place_reuse_after, place_reuse_from, when_full, name, initial_max_open)
+            VALUES (1, 1, NULL, NULL, 1, 'wait-one', 1),
+                   (2, 1, NULL, NULL, 2, 'refuse-one', 1),
+                   (3, 1, interval '5 seconds', 1, 1, 'wait-reuse', 1);
 
             INSERT INTO horsies.horsies_task_names (
                 task_name_id, options_id, registered_by, run_limit_id, queue_id,
@@ -596,8 +596,9 @@ async fn a_limit_place_that_was_never_used_is_free_from_its_old_time() {
     client
         .batch_execute(
             "INSERT INTO horsies.horsies_run_limits \
-                 (run_limit_id, max_open, place_reuse_after, when_full, name, initial_max_open) \
-             VALUES (4, 1, interval '1 hour', 1, 'lim.rate', 1)",
+                 (run_limit_id, max_open, place_reuse_after, place_reuse_from, when_full, name, \
+                  initial_max_open) \
+             VALUES (4, 1, interval '1 hour', 1, 1, 'lim.rate', 1)",
         )
         .await
         .expect("a limit with a reuse delay");

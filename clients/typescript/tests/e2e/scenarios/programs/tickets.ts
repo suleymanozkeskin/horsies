@@ -64,12 +64,21 @@ export const CustomerReply = defineSignal({
   name: "sig01_customer_reply",
   payload: h.object({ text: h.string() }),
   bufferLimit: 8,
+  matchKey: "REQUIRED",
 });
 
 export const CustomerNote = defineSignal({
   name: "sig01_customer_note",
   payload: h.object({ text: h.string() }),
   bufferLimit: 4,
+});
+
+/** The same signal, as another program declares it: with a match key. The engine keeps the two forms apart. */
+export const KeyedCustomerNote = defineSignal({
+  name: CustomerNote.name,
+  payload: h.object({ text: h.string() }),
+  bufferLimit: 4,
+  matchKey: "REQUIRED",
 });
 
 export interface TicketIn {
@@ -238,7 +247,7 @@ export function program(mode: Mode): Program {
     const texts: string[] = [];
 
     for (const { matchKey } of value.waits) {
-      const arrival = matchKey === undefined ? CustomerNote.arrival() : CustomerNote.arrival({ matchKey });
+      const arrival = matchKey === undefined ? CustomerNote.arrival() : KeyedCustomerNote.arrival({ matchKey });
       const first = await ctx.waitFirst([arrival], { until: BUFFERED_NOTE_WINDOW });
 
       if (first.kind !== "FIRST") {

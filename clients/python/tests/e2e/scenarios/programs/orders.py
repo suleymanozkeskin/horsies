@@ -124,7 +124,7 @@ class ShippingFailed(horsies.Error, code=SHIPPING_FAILED):
 type OrderError = PaymentExpired | ShippingFailed
 
 
-@horsies.signal('dur01_payment_confirmed', buffer_limit=4)
+@horsies.signal('dur01_payment_confirmed', buffer_limit=4, match_key=horsies.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class PaymentConfirmed(horsies.Signal[PaymentAck]):
     payment_id: str

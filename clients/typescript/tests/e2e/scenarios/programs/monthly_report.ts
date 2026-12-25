@@ -53,6 +53,7 @@ export const Approve = defineSignal({
   name: "ver04_approve",
   payload: h.object({ by: h.string() }),
   bufferLimit: 2,
+  matchKey: "REQUIRED",
 });
 
 export interface Month {

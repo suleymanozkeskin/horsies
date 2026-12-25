@@ -510,6 +510,7 @@ _EVENT_CLASS_OF_TAG: Final[dict[tuple[str, str], str]] = {
 _EVENT_CLASS_OF_FEED_TAG: Final[dict[str, str]] = {
     'ChildProcessIncident': 'ChildProcessIncidentEvent',
     'ScheduleFireRefused': 'ScheduleFireRefusedEvent',
+    'HeldCallRefused': 'HeldCallRefusedEvent',
 }
 
 

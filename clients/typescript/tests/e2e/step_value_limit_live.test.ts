@@ -70,13 +70,13 @@ const definitions = Definitions({
       return ok(ends.map(endText));
     }),
   ],
+  cluster: { storedValueLimitBytes: ${String(declaredLimitBytes)} },
 });
 
 const created = Horsies.create(definitions, {
   database: { url: process.env.HORSIES_CLI_DB_URL ?? "" },
   worker: {
     name: "step-limit-worker",
-    cluster: { storedValueLimitBytes: ${String(declaredLimitBytes)} },
     sharedAsync: { count: 1, seatsPerProcess: 4, maxDrainTime: Duration.seconds(5) },
     workflows: { wakeUpCrashLimit: 3 },
     beatInterval: Duration.seconds(1),

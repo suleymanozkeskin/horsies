@@ -14,11 +14,21 @@ import type { ChildStarts, NestedGraphRun } from "../check/child_nesting.ts";
 import { buildGraphBlueprintJson, buildGraphForCheck, GraphBuildMistake } from "./graph.ts";
 import { scanBody } from "../check/body_scan.ts";
 import type { AskedPatch, ParseProgram } from "../check/body_scan.ts";
+import { unreadStopRequestProblems } from "../check/stop_request.ts";
 import { problemsOfScan, toHostProblemDtos } from "../check/host_problems.ts";
 import type { ReadSource } from "../check/declared_names.ts";
-import { dedupe, durableStepTargets, inlineStepTasks, namedStepTargets, targetCandidates, undeclaredObservedRuns, unresolvedTargets } from "./wait_targets.ts";
+import {
+  dedupe,
+  durableStepTargets,
+  inlineStepTasks,
+  namedStepTargets,
+  targetCandidates,
+  undeclaredObservedRuns,
+  unnamedTargetFindings,
+  unresolvedTargets,
+} from "./wait_targets.ts";
 import { definitionsInFile, provenUnlistedSends } from "../check/unlisted_sends.ts";
-import type { SeenCallSites, WaitTargetDto } from "./wait_targets.ts";
+import type { SeenCallSites, TargetCandidates, WaitTargetDto } from "./wait_targets.ts";
 import { wrongKeyFieldDetail } from "../check/run_limit_key.ts";
 import { codeMemberDetail, declaresCodeMember, errorDataSchemaOf } from "../check/error_data.ts";
 import { collectRecordUnions } from "../check/record_unions.ts";
@@ -53,6 +63,7 @@ import type {
   TaskImplementationInternal,
   WorkflowImplementationInternal,
 } from "./definitions.ts";
+import { codeSchedulesOf } from "./definitions.ts";
 import type {
   AnyErrorDefinition,
   AnyPublishedValue,
@@ -517,16 +528,43 @@ function undeclaredPatches(asked: readonly AskedPatch[], declared: readonly stri
   });
 }
 
+/**
+ * The problems of the node targets that the scan of a graph builder cannot name: `WAIT_TARGETS_NOT_DECLARED`, one time, with
+ * no `waitsOn`, and `WAIT_TARGET_NOT_NAMED` for each call beside one. `hasUnlistedNode`: a node of a checked graph has a target
+ * that the definitions do not list. The core refuses that node at its place (`NODE_DEFINITION_NOT_IN_DEFINITIONS`), and the
+ * scan cannot tell which call made it, so a call that writes a name of no listed definition is no second problem. Pure.
+ */
+function builderTargetProblems(input: {
+  readonly sites: SeenCallSites;
+  readonly candidates: TargetCandidates;
+  readonly declaresWaitsOn: boolean;
+  readonly hasUnlistedNode: boolean;
+  readonly subject: CheckSubject;
+  readonly site: SourceSite | undefined;
+}): readonly BodyCheckProblem[] {
+  const { sites, candidates, subject, site } = input;
+
+  if (input.declaresWaitsOn) {
+    return unnamedTargetFindings(sites, candidates, "builder").map((detail) => ({ code: "WAIT_TARGET_NOT_NAMED", subject, detail, site }));
+  }
+
+  const unresolved = unresolvedTargets(sites, candidates, "builder").find(
+    (entry) => entry.kind === "NOT_NAMED" || !input.hasUnlistedNode,
+  );
+
+  return unresolved === undefined ? [] : [{ code: "WAIT_TARGETS_NOT_DECLARED", subject, detail: unresolved.reason, site }];
+}
+
 /** Serialize a `Definitions` bundle into `DefinitionsBundleDto` + `CodeManifestDto`. */
 export function serializeDefinitions(
   definitions: Definitions,
   options?: {
-    readonly cluster?: Cluster | undefined;
     readonly valueCodec?: ValueCodec | undefined;
-    /** Parses body source for the scan of durable bodies and graph builders; absent: no body is scanned. */
+    /** Parses body source for the scan of durable bodies, graph builders and the task bodies that a stop request is left to;
+     * absent: no body is scanned. */
     readonly parseProgram?: ParseProgram | undefined;
-    /** Reads the source files that declare the definitions, for the names that a scanned durable body writes at its step
-     * and child calls; absent: the scan compares the names of the definitions. */
+    /** Reads the source files that declare the definitions, for the names that a scanned body or builder writes at its step,
+     * child and node calls; absent: the scan compares the names of the definitions. */
     readonly readSource?: ReadSource | undefined;
   },
 ): SerializedDefinitions {
@@ -598,8 +636,13 @@ export function serializeDefinitions(
     const base = {
       name: limit.name,
       initial_max_open: limit._initialMaxOpen,
-      place_reuse_after_us:
-        limit._placeReuseAfter !== undefined ? declaredMicros(limit._placeReuseAfter, "runLimit.placeReuseAfter") : null,
+      place_reuse:
+        limit._placeReuseDelay !== undefined
+          ? {
+              delay_us: declaredMicros(limit._placeReuseDelay._delay, "runLimit.placeReuseDelay"),
+              counts_from: limit._placeReuseDelay._countsFrom,
+            }
+          : null,
       when_full: limit._whenFull,
       key_field: limit._keyField ?? null,
       scope: limit._scope,
@@ -672,11 +715,11 @@ export function serializeDefinitions(
     }
   };
 
-  const scansBodies = options?.parseProgram !== undefined && defs._workflows.some((w) => w._kind === "DURABLE_FUNCTION");
+  const scansWorkflows = options?.parseProgram !== undefined && defs._workflows.length > 0;
 
   const candidates = targetCandidates(
     { tasks: defs._tasks.map((t) => t._definition), workflows: defs._workflows.map((w) => w._definition) },
-    scansBodies ? options?.readSource : undefined,
+    scansWorkflows ? options?.readSource : undefined,
   );
 
   for (const impl of defs._tasks) {
@@ -689,7 +732,7 @@ export function serializeDefinitions(
 
   hostProblemsDto.push(...toHostProblemDtos(childNestingProblems(defs._workflows)));
 
-  for (const sched of defs._schedules) {
+  for (const sched of codeSchedulesOf(defs)) {
     processSchedule(sched);
   }
 
@@ -743,6 +786,12 @@ export function serializeDefinitions(
         published_value_sites: def._published.map((p) => siteOfObject(p)),
         site: siteDto(def._site),
       });
+
+      if (options?.parseProgram !== undefined && def._execution._mode === "ISOLATED" && onStopRequest === "LEAVE_TO_BODY") {
+        const scan = scanBody({ source: impl._body.toString(), bodyKind: "TASK_BODY" }, options.parseProgram);
+
+        hostProblemsDto.push(...toHostProblemDtos(unreadStopRequestProblems(scan, { kind: "TASK", name: def.name }, def._site)));
+      }
 
       valueTypeOwners.push(
         { kind: "TASK_OUTCOME", owner_key: `task_outcome:${def.name}`, name: def.name },
@@ -922,6 +971,21 @@ export function serializeDefinitions(
         );
       }
 
+      if (explicitWaits.length > 0) {
+        const subject = { kind: "WORKFLOW_VERSION", name: durDef.name, version: durDef.version } as const;
+
+        hostProblemsDto.push(
+          ...toHostProblemDtos(
+            unnamedTargetFindings(sites, candidates, "body").map((detail) => ({
+              code: "WAIT_TARGET_NOT_NAMED",
+              subject,
+              detail,
+              site: impl._site,
+            })),
+          ),
+        );
+      }
+
       const bodySourceFile = impl._site === undefined ? undefined : options?.readSource?.(impl._site.file);
 
       if (bodyScan?.kind === "SCANNED") {
@@ -1021,18 +1085,7 @@ export function serializeDefinitions(
       });
 
       const graphStepTargets = graphDef._waitsOn.map((target) => serializeWaitTarget(target));
-
-      if (options?.parseProgram !== undefined && impl._graphBody !== undefined) {
-        hostProblemsDto.push(
-          ...toHostProblemDtos(
-            problemsOfScan(
-              scanBody({ source: impl._graphBody.build.toString(), bodyKind: "GRAPH_BUILDER" }, options.parseProgram),
-              { kind: "WORKFLOW_VERSION", name: graphDef.name, version: graphDef.version },
-              impl._site,
-            ),
-          ),
-        );
-      }
+      let hasUnlistedNode = false;
 
       if (impl._graphBody !== undefined) {
         for (const [checkInputIndex, checkInput] of impl._graphBody.checkInputs.entries()) {
@@ -1078,14 +1131,22 @@ export function serializeDefinitions(
                 // (`NODE_DEFINITION_NOT_IN_DEFINITIONS`).
                 const taskName = node.body?.TASK?.task_name;
 
-                if (taskName !== undefined && candidates.tasks.some((listed) => listed.name === taskName)) {
-                  graphStepTargets.push({ kind: "TASK", name: taskName });
+                if (taskName !== undefined) {
+                  if (candidates.tasks.some((listed) => listed.name === taskName)) {
+                    graphStepTargets.push({ kind: "TASK", name: taskName });
+                  } else {
+                    hasUnlistedNode = true;
+                  }
                 }
 
                 const workflowName = node.body?.CHILD_WORKFLOW?.workflow_name;
 
-                if (workflowName !== undefined && candidates.workflows.some((listed) => listed.name === workflowName)) {
-                  graphStepTargets.push({ kind: "WORKFLOW", name: workflowName });
+                if (workflowName !== undefined) {
+                  if (candidates.workflows.some((listed) => listed.name === workflowName)) {
+                    graphStepTargets.push({ kind: "WORKFLOW", name: workflowName });
+                  } else {
+                    hasUnlistedNode = true;
+                  }
                 }
               }
             } catch {
@@ -1121,6 +1182,31 @@ export function serializeDefinitions(
             );
           }
         }
+      }
+
+      if (options?.parseProgram !== undefined && impl._graphBody !== undefined) {
+        const scan = scanBody({ source: impl._graphBody.build.toString(), bodyKind: "GRAPH_BUILDER" }, options.parseProgram);
+        const subject = { kind: "WORKFLOW_VERSION", name: graphDef.name, version: graphDef.version } as const;
+
+        const sites: SeenCallSites =
+          scan.kind === "SCANNED"
+            ? { kind: "SCANNED", calls: scan.facts.nodeCalls, contextUse: scan.facts.contextUse }
+            : { kind: "NOT_SCANNED" };
+
+        graphStepTargets.push(...namedStepTargets(sites, candidates));
+        hostProblemsDto.push(
+          ...toHostProblemDtos([
+            ...problemsOfScan(scan, subject, impl._site),
+            ...builderTargetProblems({
+              sites,
+              candidates,
+              declaresWaitsOn: graphDef._waitsOn.length > 0,
+              hasUnlistedNode,
+              subject,
+              site: impl._site,
+            }),
+          ]),
+        );
       }
 
       workflowVersionsDto.push({
@@ -1238,8 +1324,11 @@ export function serializeDefinitions(
       workflow_signal_sites: workflowSignalSites,
       workflow_published_value_sites: workflowPublishedSites,
       workflow_versions: workflowVersionsDto,
-      code_schedules: codeSchedulesDto,
-      cluster_settings: serializeClusterSettings(options?.cluster),
+      schedule_set:
+        defs._scheduleSet === undefined
+          ? null
+          : { name: defs._scheduleSet.name, schedules: codeSchedulesDto, site: siteDto(defs._scheduleSet._site) },
+      cluster_settings: serializeClusterSettings(defs._cluster),
       site: siteDto(defs._site),
     },
     body_scans: bodyScansDto,

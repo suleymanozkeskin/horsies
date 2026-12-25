@@ -107,7 +107,7 @@ def _paid(g: horsies.GraphBuilder, value: Num) -> horsies.GraphEnd[Payment]:
         'read',
         _read_gates,
         Gates(payment.outcome(), refund.outcome(), pause.outcome(), gate.outcome()),
-        waits_for=horsies.AllOf(payment.ended(), refund.ended(), pause.ended(), gate.ended()),
+        waits_for=horsies.AllOf(payment, refund.ended(), pause.ended(), gate.ended()),
     )
     return g.end(output=payment, completes_when=horsies.AllOf(payment, read))
 

@@ -9,7 +9,7 @@ pub const TARGET: Target = Target {
     name: "graph_blueprint",
     check,
     tokens: &[
-        b"{\"data_version\":4,\"nodes\":[],\"end\":",
+        b"{\"data_version\":5,\"nodes\":[],\"end\":",
         b"\"step_seq\"",
         b"\"node_id\"",
         b"\"waits_for\"",

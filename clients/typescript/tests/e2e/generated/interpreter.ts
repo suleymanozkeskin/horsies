@@ -25,7 +25,18 @@ import {
   inlineAllowed,
 } from "./tasks.ts";
 import type { ModePlan, PaletteTaskName } from "./tasks.ts";
-import { GEN_PATCH, GEN_PUBLISHED, GenAsk, GenNote, GenTight, RunInSchema, RunSummarySchema } from "./signals.ts";
+import {
+  GEN_PATCH,
+  GEN_PUBLISHED,
+  GenAsk,
+  GenNote,
+  GenTight,
+  KeyedGenAsk,
+  KeyedGenNote,
+  KeyedGenTight,
+  RunInSchema,
+  RunSummarySchema,
+} from "./signals.ts";
 import {
   BodyRaised,
   ReadLog,
@@ -102,11 +113,11 @@ function onFailResult(onFail: OnFail, outcome: unknown, path: string, state: Run
 function signalArrival(signal: "GenNote" | "GenTight" | "GenAsk", matchKey: string | null): unknown {
   switch (signal) {
     case "GenNote":
-      return GenNote.arrival({ matchKey: matchKey ?? undefined });
+      return matchKey === null ? GenNote.arrival() : KeyedGenNote.arrival({ matchKey });
     case "GenTight":
-      return GenTight.arrival({ matchKey: matchKey ?? undefined });
+      return matchKey === null ? GenTight.arrival() : KeyedGenTight.arrival({ matchKey });
     case "GenAsk":
-      return GenAsk.arrival({ matchKey: matchKey ?? undefined });
+      return matchKey === null ? GenAsk.arrival() : KeyedGenAsk.arrival({ matchKey });
   }
 }
 
@@ -865,11 +876,11 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
     };
 
     if (node.signal === "GenNote") {
-      return (g.signalWait as (id: string, s: unknown, o: unknown) => unknown)(node.id, GenNote, options);
+      return (g.signalWait as (id: string, s: unknown, o: unknown) => unknown)(node.id, node.match_key === null ? GenNote : KeyedGenNote, options);
     }
 
     if (node.signal === "GenTight") {
-      return (g.signalWait as (id: string, s: unknown, o: unknown) => unknown)(node.id, GenTight, options);
+      return (g.signalWait as (id: string, s: unknown, o: unknown) => unknown)(node.id, node.match_key === null ? GenTight : KeyedGenTight, options);
     }
 
     throw new Error(`${node.id}: a graph takes no ${node.signal} signal`);
@@ -1034,7 +1045,7 @@ function checkInputs(): RunInput[] {
     path: "check2",
     nodes: [
       { t: "TaskNode", id: "n0", work: checkWork("check2.n0"), waits_for: null, bind: [] },
-      { t: "SleepNode", id: "n1", units: 1, waits_for: { t: "AllOf", refs: [{ t: "Ref", node: "n0", ended: true }] } },
+      { t: "SleepNode", id: "n1", units: 1, waits_for: { t: "AllOf", refs: [{ t: "Ref", node: "n0", ended: false }] } },
       { t: "JoinNode", id: "n2", join: { t: "AnyOf", refs: [{ t: "Ref", node: "n0", ended: false }, { t: "Ref", node: "n1", ended: false }] } },
       {
         t: "TaskNode",

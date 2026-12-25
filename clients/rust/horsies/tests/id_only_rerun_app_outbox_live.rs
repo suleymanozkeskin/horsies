@@ -174,6 +174,7 @@ async fn run_test() {
             let held = {
                 let mut caller = client.transaction_in(&mut pg_tx, "orders");
                 caller
+                    .after_commit()
                     .rerun(&by_id, "id-only-outbox")
                     .await
                     .expect("held id-only rerun in app outbox")

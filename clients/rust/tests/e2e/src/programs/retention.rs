@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use horsies::{
     Attempt, AttemptStop, ChildAtParentEnd, Definitions, DurableFunction, DurableFunctionCall,
-    DurableFunctionSpec, DurableRunRef, Execution, FirstOf1, NoError, Retention, RunStop, Signal,
-    Task, TaskCall, TaskSpec, Worker, WorkflowContext, WorkflowRunId,
+    DurableFunctionSpec, DurableRunRef, Execution, FirstOf1, MatchKeyRequired, NoError, Retention,
+    RunStop, Signal, Task, TaskCall, TaskSpec, Worker, WorkflowContext, WorkflowRunId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -28,7 +28,8 @@ pub const KEY_KEEP: Duration = Duration::from_secs(20 * 24 * 60 * 60);
 pub const SIGNAL_NAME: &str = "ret01_go";
 pub const PROBE_GATE: &str = "ret01_probe";
 
-pub const GO: Signal<Go, Infallible> = Signal::new(SIGNAL_NAME, 4);
+pub const GO: Signal<Go, Infallible, MatchKeyRequired> =
+    Signal::new(SIGNAL_NAME, 4).match_key_required();
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Go {

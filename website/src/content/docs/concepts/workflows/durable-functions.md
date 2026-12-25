@@ -72,7 +72,7 @@ type CheckoutError = OutOfStock | NotApproved | PricingTimedOut
 STAGE = PublishedValue("stage", str)
 
 
-@horsies.signal("approved", buffer_limit=5)
+@horsies.signal("approved", buffer_limit=5, match_key=horsies.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class Approved(Signal):
     by: str
@@ -173,6 +173,7 @@ from horsies import (
     Completed,
     Database,
     Err,
+    NoMoreValues,
     NoNewValueYet,
     NotCompleted,
     NotRead,
@@ -208,7 +209,7 @@ async def main() -> None:
                     break
                 case Seen(_, new_token):
                     token = new_token
-                case NoNewValueYet() | NotRead():
+                case NoMoreValues() | NoNewValueYet() | NotRead():
                     raise SystemExit("the run did not reach the approval")
 
         match await app.signal(run, Approved(by="ada"), match_key="o-1"):
@@ -306,7 +307,7 @@ The wait edges of a durable function version are the tasks and child workflows t
 
 `horsies check` and `AsyncHorsies.create` refuse a durable body with an unnameable step or child call, an unreadable body, or a context passed on, when it declares no `waits_on`, with the problem `WAIT_TARGETS_NOT_DECLARED`. Name every possible target in `waits_on`, or name each target directly at its call site. The wait edges stay the same when the build adds an unrelated task or workflow, so the next deploy does not refuse the version with `VERSION_DEFINITION_CONFLICT`.
 
-`horsies check` does not compare `waits_on` with the calls of the body. A step to a target outside the list quarantines the run with `STEP_NOT_IN_DEFINITIONS`. A non-empty `waits_on` also turns off the `WAIT_TARGETS_NOT_DECLARED` refusal for every call that the scan cannot name.
+`horsies check` does not compare `waits_on` with the calls of the body. A step to a target outside the list quarantines the run with `STEP_NOT_IN_DEFINITIONS`. For a body with a `waits_on`, `horsies check` lists each call that the scan cannot name with the finding `WAIT_TARGET_NOT_NAMED`: make sure that the list holds every target of that call. A finding does not refuse the app, and `horsies check` ends with the exit code 1.
 
 A body that reads another run (`ctx.state`, `ctx.published`) or waits on it (`ChangeOf.end`, `ChangeOf.state`, `ChangeOf.published`, `ChangeOf.reply`) lists the definition of that run in `waits_on`. A child of the run is another run too. `horsies check` refuses such a body with `WAIT_TARGETS_NOT_DECLARED` when `waits_on` is empty, and when the call writes a definition that `waits_on` does not list (`ChangeOf.end(charge_card.ref(run_id))`). A ref whose definition the call does not write is checked at run time: a read or a wait of a run whose definition is not listed quarantines the run with `OBSERVED_RUN_NOT_IN_DEFINITIONS`. A read of a published value, or a wait on one, whose name the definition of the run does not register answers `NotRead(InvalidCall)` with the code `PUBLISHED_VALUE_NOT_DECLARED`, and the run goes on. The record keeps that answer, also after a deploy that registers the name. A token of another run, of another value or of the other kind of wait answers `TokenOfAnotherRun` at once.
 
@@ -344,12 +345,12 @@ async def settle_order(ctx: AsyncWorkflowContext, order: Order) -> WorkflowResul
 | `publish(value, v)` | Writes a published value of this run. A failed write gives no outcome: horsies records it and the run goes on. A value over the registered limit quarantines the run. No step records it: after a deploy that raises the limit, an unblock publishes the value. |
 | `reply(received, value)` | Answers a received signal that has a reply type. A second reply to one signal is a defect: it writes nothing and quarantines the run. |
 | `wait(member, until=)` | Waits for one member (a signal, the end request, a `Pending`, a `ChangeOf` member), or for `until`. The answer is the answer of the member itself, or `TimeReached`. |
-| `wait_first(m1, ..., until=)` | Waits for the first of 1 to 8 members (a signal, a `Pending`, a `ChangeOf` member), or for `until`. The answer names the member: `First(x)`, `Second(x)`, ..., or `TimeReached`. List the definition of the run of a `ChangeOf` member in `waits_on`. |
+| `wait_first(m1, ..., until=, others=)` | Waits for the first of 1 to 8 members (a signal, a `Pending`, a `ChangeOf` member), or for `until`. `others` says what happens to the members that did not come first: see [Members That Did Not Come First](#members-that-did-not-come-first). The answer names the member: `First(x)`, `Second(x)`, ..., or `TimeReached`. List the definition of the run of a `ChangeOf` member in `waits_on`. |
 | `wait_all(m1, ..., until=, on_signal=)` | Waits for 1 to 8 members. `wait_all_list(list)` takes 1 to 10,000. A signal in `on_signal` ends the wait early. `until` is needed with `on_signal` and with a `ChangeOf` member. Without `until` every member is a `Pending`, and the answer is the tuple of their ends: no `TimeReached` can come. |
 | `stop_steps(*pending)` | Asks 1 to 1,000 open steps or children to stop. A step that ended keeps its outcome. |
 | `sleep(until)` | Suspends for a `timedelta` or until a `datetime`. A sleep longer than the deadline of the run is refused with `SLEEP_LONGER_THAN_DEADLINE`. |
 | `now()`, `new_id()`, `record(f)` | Recorded values. |
-| `patch_applies(patch)` | Recorded: true in a run that reaches this call for the first time on a build with the patch. False in a run whose record already goes past it. |
+| `patch_applies(patch)` | Recorded: true in a run that first asks for the patch on a build that has it. False in a run whose record already goes past that first call. Each later call gives the same answer, until a new segment. |
 | `new_segment(workflow, input)` | Goes on in a fresh record with the same run id. See below. |
 | `cancel`, `pause`, `resume`, `unblock`, `fail`, `request_end`, `move_to_version` | The commands of an app, recorded. A body cannot command its own run (`CommandOnOwnRun`). |
 | `segment_steps_left()` | The calls left in the segment. |
@@ -416,7 +417,7 @@ async def record_payment(tx: AsyncCallerTransaction, input: Payment) -> Database
         "UPDATE orders SET paid_cents = paid_cents + $1 WHERE order_id = $2",
         (input.cents, input.order_id),
     )
-    match await tx.send(send_receipt, input):
+    match await tx.now.send(send_receipt, input):
         case SentOnCommit() as sent:
             return Ok(sent.run.id.to_text())
         case NotSent() as refused:
@@ -439,7 +440,7 @@ async def take_payment(ctx: AsyncWorkflowContext, input: Payment) -> WorkflowRes
 
 The tables of a database step are in the horsies database, and the database role of the worker has the rights to write them. For another database, use a task whose write is safe to repeat.
 
-`tx` is a [caller transaction](/horsies/operations/send-in-your-transaction/). An unkeyed `tx.send` is written with the step. A keyed send, a `tx.start` and a `tx.signal` are held: horsies applies them after the commit.
+`tx` is a [caller transaction](/horsies/operations/send-in-your-transaction/). A call of `tx.now` (an unkeyed send, send batch or rerun) is written with the step. A call of `tx.after_commit` (a keyed send, a start, a signal) is held: horsies applies it after the commit.
 
 ### How a Database Step Ends
 
@@ -480,9 +481,30 @@ The `cause` of `DatabaseStatementFailed` is one of three:
 | `StatementConnectionLost()` | The connection was lost, or the statement was not sent. Nothing of the step commits, whatever the body does next. The next wake-up runs the body again, and this uses no attempt of the policy. |
 | `StatementRefusedByHorsies(code)` | horsies refused the statement or its answer: `TRANSACTION_CONTROL`, `TRANSACTION_ABORTED` (an earlier statement or call failed), `ANSWER_TOO_LARGE`, `COLUMN_TYPE_NOT_SUPPORTED`, `PARAMETER_REFUSED`, `TIME_ZONE_MISSING` or `NO_OPEN_STEP` (the body has ended). |
 
-## Open Steps When the Body Returns
+## Members That Did Not Come First
 
-A member that loses a `wait_first` goes on while the body runs. Wait for it later, or stop it with `ctx.stop_steps(pending)`.
+`others` of `ctx.wait_first` says what happens to the members that did not come first. When `until` passed, that is each member.
+
+| `others` | Meaning |
+|----------|---------|
+| `OtherMembers.LET_RUN` (the default) | A step or a child goes on while the body runs. Wait for it later, or stop it with `ctx.stop_steps(pending)`. |
+| `OtherMembers.STOP` | The open steps and children among them are stopped, as `ctx.stop_steps` does. |
+
+<!-- check: skip partial -- one wait of a durable body; the page shows no body around it -->
+```python
+charge = await ctx.start_step(charge_card, order)
+match await ctx.wait_first(charge, until=timedelta(minutes=2), others=horsies.OtherMembers.STOP):
+    case horsies.First(outcome):
+        ...
+    case horsies.TimeReached():
+        ...  # `charge_card` does not run any more
+```
+
+With `STOP`, the answer comes when the stopped steps have ended. A step that waits is cancelled at once. An attempt that runs gets a stop request (`STOPPED_BY_WORKFLOW_CODE`) and ends inside its cancel grace, so a wait whose `until` passed can answer that much later. The effect of an attempt before its stop is not undone. A signal and a `ChangeOf` member have nothing to stop.
+
+The history of the run shows the stop as a step of its own after the wait. The option is a part of the call: a body that changes it for an open run differs from the record of the run.
+
+## Open Steps When the Body Returns
 
 When the body returns, horsies stops every step that is still open. A waiting step is cancelled, and a running step gets a stop request (`WORKFLOW_RUN_ENDING`). A child of `start_child` follows its `when_parent_ends`. The run ends with the result of the body after the last open step ended.
 
@@ -498,7 +520,7 @@ A durable function has a `version` from 1 to 32,767. Several versions of one nam
 
 A wake-up decodes the input of the run and each recorded value (a step outcome, a child outcome, a signal payload, a reply) with the type that the build declares. A value that does not decode quarantines the run with `RECORD_UNREADABLE` at its first wake-up on that build. Deploy a build that reads the value, then unblock the run. `horsies check --live` reads the newest stored outcomes of each step before the deploy and reports `STORED_OUTCOME_TYPE_CHANGED`. The subject names the function, the version and the step.
 
-A **patch** is a named change inside a version. `await ctx.patch_applies(PATCH)` is true in a run that reaches the call for the first time on a build with the patch, and false in a run whose record already goes past it. So one body serves both. An open run that has not reached the call takes the new branch. Call it at one place and keep the answer in a variable: each call answers for its own place in the record, so one run can get false at the first place and true at a later place. `app.move_to_version(run, version=2, reason=...)` makes the next wake-up of an open run replay on another version.
+A **patch** is a named change inside a version. `await ctx.patch_applies(PATCH)` is true in a run that first asks for the patch on a build that has it, and false in a run whose record already goes past that first call. So one body serves both. An open run that has not reached the call takes the new branch. The first call decides the answer for the run, until a new segment: each later call gives the same answer and records nothing. For a second change, declare a second patch. `app.move_to_version(run, version=2, reason=...)` makes the next wake-up of an open run replay on another version.
 
 `workflow_v2.py` declares a second version with a patch. It is checked with the type checker:
 

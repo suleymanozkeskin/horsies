@@ -14,6 +14,7 @@ import {
   Retention,
   Retry,
   Schedule,
+  ScheduleSet,
   SchedulePattern,
   TaskRunId,
   defineDurableFunction,
@@ -62,7 +63,7 @@ const xlangSchedule = Schedule({
 const definitions = Definitions({
   tasks: [implement(xlangTask, async (_attempt, input) => ok(input))],
   workflows: [implement(xlangWorkflow, async (_ctx, input) => ok(input))],
-  schedules: [xlangSchedule],
+  schedules: ScheduleSet({ name: "test", schedules: [xlangSchedule] }),
 });
 
 function databaseUrl(): string {

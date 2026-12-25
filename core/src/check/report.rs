@@ -101,6 +101,16 @@ pub fn format_problem_line(problem: &CheckProblem) -> String {
     )
 }
 
+/// The text of one log line about a problem or finding: the line of the problem
+/// and its remedy. Pure.
+pub(crate) fn format_warning_line(problem: &CheckProblem) -> String {
+    format!(
+        "{}. Fix: {}",
+        format_problem_line(problem),
+        problem.remedy()
+    )
+}
+
 /// The text of the source-location line of a problem:
 /// `  --> file:line:column` or `  --> no source: <cause>`. Pure.
 pub fn format_problem_location_line(problem: &CheckProblem) -> String {
@@ -416,8 +426,9 @@ mod tests {
                 ),
                 CheckReportLine::stderr("  --> app/flows.py:42:9".to_owned()),
                 CheckReportLine::stderr(
-                    "  = fix: Name each step or child target directly at its call site, or list \
-                     every possible target in `waits_on`."
+                    "  = fix: Name each step, child or node target directly at its call site, or \
+                     list every possible target in `waits_on`. List there also the definition of \
+                     every run that the body observes."
                         .to_owned()
                 ),
             ]

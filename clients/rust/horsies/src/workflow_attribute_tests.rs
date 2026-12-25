@@ -72,7 +72,7 @@ fn the_attribute_writes_the_patches_and_the_step_targets_of_the_body() {
     let patches: Vec<&str> = facts.patches().iter().map(Patch::name).collect();
     assert_eq!(patches, ["new-flow", "inline"]);
     assert_eq!(
-        facts.step_targets(),
+        facts.scanned_targets().named,
         [
             crate::registry::WaitTargetData::Task("charge"),
             crate::registry::WaitTargetData::Task("quote"),
@@ -123,15 +123,16 @@ fn a_body_nested_deeper_than_the_scan_walks_is_written_as_cut_short_and_can_call
 {
     let facts: BodyFacts = DeepBody::BODY_FACTS;
     assert_eq!(facts.read(), BodyRead::CutShort { depth_limit: 128 });
-    assert_eq!(facts.unnamed_tasks(), UnnamedTargets::Some);
-    assert_eq!(facts.unnamed_children(), UnnamedTargets::Some);
+    let targets = facts.scanned_targets();
+    assert_eq!(targets.unnamed_tasks, UnnamedTargets::Some);
+    assert_eq!(targets.unnamed_children, UnnamedTargets::Some);
 }
 
 #[test]
 fn a_body_that_the_scan_read_to_its_end_names_the_targets_it_reads() {
     let facts: BodyFacts = Billing::BODY_FACTS;
     assert_eq!(facts.read(), BodyRead::Finished);
-    assert_eq!(facts.unnamed_tasks(), UnnamedTargets::None);
+    assert_eq!(facts.scanned_targets().unnamed_tasks, UnnamedTargets::None);
 }
 
 /// Reads a run of each task, one by its definition, and waits on a run that its input names.

@@ -9,15 +9,15 @@ use horsies::{
     BlockingTaskSpec, CallerConnection, CallerStatementError, CallerTransaction, Cap,
     DatabaseStepSpec, DatabaseStepStop, DatabaseStepTask, DurableFunction, DurableFunctionSpec,
     EndHook, Execution, Graph, GraphBuilder, GraphEnd, GraphRunEndHookInput, GraphSpec,
-    HorsiesError, NoError, OnStopRequest, PROCESS_LOSS_CODES, Patch, PublishedValue, Queue,
-    Retention, Retry, RunEndHookInput, RunLimit, RunStop, SendOutcome, Signal, StepEndHookInput,
-    Task, TaskSpec, WhenFull, WorkflowContext, blocking,
+    HorsiesError, NoError, OnStopRequest, PROCESS_LOSS_CODES, Patch, PlaceReuseDelay,
+    PublishedValue, Queue, Retention, Retry, RunEndHookInput, RunLimit, RunStop, SendOutcome,
+    Signal, StepEndHookInput, Task, TaskSpec, WhenFull, WorkflowContext, blocking,
 };
 use serde::{Deserialize, Serialize};
 
 pub const QUEUE: Queue = Queue::new("work", 1).cap(Cap::AtMost(100));
-pub const LIMIT: RunLimit =
-    RunLimit::new("per_account", 2, WhenFull::Refuse).place_reuse_delay(Duration::from_secs(1));
+pub const LIMIT: RunLimit = RunLimit::new("per_account", 2, WhenFull::Refuse)
+    .place_reuse_delay(PlaceReuseDelay::FromTake(Duration::from_secs(1)));
 pub const PROGRESS: PublishedValue<u8> = PublishedValue::new("progress");
 pub const STAGE: PublishedValue<String> = PublishedValue::new("stage");
 pub const NEW_PRICING: Patch = Patch::new("new_pricing");
@@ -52,6 +52,12 @@ pub struct Nudge {
 pub const APPROVAL: Signal<Approval, Ack> = Signal::new("approval", 10);
 /// A signal with no reply.
 pub const NUDGE: Signal<Nudge, Infallible> = Signal::new("nudge", 10);
+/// A signal with a reply whose sends and waits each give a match key.
+pub const APPROVAL_OF_ORDER: Signal<Approval, Ack, horsies::MatchKeyRequired> =
+    Signal::new("approval_of_order", 10).match_key_required();
+/// A signal with no reply whose sends and waits each give a match key.
+pub const NUDGE_OF_BATCH: Signal<Nudge, Infallible, horsies::MatchKeyRequired> =
+    Signal::new("nudge_of_batch", 10).match_key_required();
 
 #[derive(Debug, Clone, HorsiesError, Serialize, Deserialize)]
 pub enum ChargeError {
@@ -283,6 +289,7 @@ impl DurableFunction for Fulfill {
             .queue(QUEUE)
             .retention(Retention::days(30))
             .signal(APPROVAL)
+            .signal(APPROVAL_OF_ORDER)
             .signal(NUDGE)
             .publish(STAGE)
             .end_hook(EndHook::task(
@@ -324,6 +331,7 @@ impl Graph for Batch {
         }];
         GraphSpec::new(Execution::Shared, horsies::RunDeadline::NoDeadline, check)
             .signal(NUDGE)
+            .signal(NUDGE_OF_BATCH)
             .publish(STAGE)
             .end_hook(EndHook::task(
                 BatchEnded::definition(),

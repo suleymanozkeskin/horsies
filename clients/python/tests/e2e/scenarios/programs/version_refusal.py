@@ -19,7 +19,7 @@ SIGNAL_WINDOW: Final = timedelta(minutes=10)
 """Far above the scenario: only a missing signal reaches it."""
 
 
-@horsies.signal('obs01_move_go', buffer_limit=2)
+@horsies.signal('obs01_move_go', buffer_limit=2, match_key=horsies.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class MoveGo(horsies.Signal):
     label: str

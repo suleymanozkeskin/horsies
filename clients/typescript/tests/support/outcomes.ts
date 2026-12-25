@@ -14,6 +14,7 @@ type NotSuccessKind =
   | "STILL_OPEN"
   | "KEY_CONFLICT"
   | "NO_CHANGE_YET"
+  | "NO_MORE_VALUES"
   | "NO_NEW_VALUE_YET"
   | "NO_OUTPUT_YET"
   | "REPLY_NOT_COMING"
@@ -30,6 +31,7 @@ const NOT_SUCCESS_KINDS: ReadonlySet<string> = new Set([
   "STILL_OPEN",
   "KEY_CONFLICT",
   "NO_CHANGE_YET",
+  "NO_MORE_VALUES",
   "NO_NEW_VALUE_YET",
   "NO_OUTPUT_YET",
   "REPLY_NOT_COMING",

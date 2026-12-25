@@ -155,6 +155,7 @@ export const FinanceApproval = defineSignal({
   payload: FinanceApprovalPayload,
   reply: ApprovalAck,
   bufferLimit: 10,
+  matchKey: "REQUIRED",
 });
 
 // Declared errors: a code and its data are one fact. `horsies check` refuses a code that is the name of a built-in

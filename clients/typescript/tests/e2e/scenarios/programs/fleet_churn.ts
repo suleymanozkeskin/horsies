@@ -57,6 +57,7 @@ export const FleetSignal = defineSignal({
   name: "flt10_churn_signal",
   payload: h.object({ amount: h.int() }),
   bufferLimit: 4,
+  matchKey: "REQUIRED",
 });
 
 export interface ChurnIn {

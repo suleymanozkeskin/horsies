@@ -23,6 +23,7 @@ use crate::check::declared::{
 use crate::check::{
     BuilderAnswer, BuiltBlueprint, CheckProblemCode, DefinitionSite, ProblemLocation,
 };
+use crate::workflow_engine::ended_members::ended_members_without_effect;
 use crate::workflow_engine::graph_blueprint_data::GraphBlueprintDataRefused;
 use crate::workflow_engine::graph_problem_text::NodeNames;
 use crate::workflow_engine::graph_runtime::{
@@ -30,6 +31,7 @@ use crate::workflow_engine::graph_runtime::{
     GraphValidationProblem, JoinPlace,
 };
 use crate::workflow_engine::hooks::target_ids::EndHookDeclarationRefusal;
+use crate::workflow_engine::signals::MatchKeyRefused;
 
 /// What a structural problem of a blueprint means to the check.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,6 +83,10 @@ pub(crate) fn route_of(problem: &GraphValidationProblem) -> BlueprintProblemRout
         P::JoinTreeTooLarge { .. } => Code(C::GraphJoinTreeTooLarge),
         P::TimerDurationNotPositive { .. } => Code(C::DurationNotAboveZero),
         P::SignalWaitEndRequestForbidden { .. } => Code(C::GraphSignalWaitOfEndRequest),
+        P::SignalWaitMatchKeyRefused { refused, .. } => Code(match refused {
+            MatchKeyRefused::Missing => C::SignalMatchKeyMissing,
+            MatchKeyRefused::NotTaken => C::SignalMatchKeyNotTaken,
+        }),
         P::RunLimitFieldIsNodeReference { .. } => Code(C::RunLimitKeyIsNodeReference),
         P::OutputNodeNotRequiredByEndJoin { .. } => Code(C::OutputNodeNotRequiredByEndJoin),
         P::SinkNodeNotInEndJoin { .. } => Code(C::SinkNodeNotInEndJoin),
@@ -165,8 +171,9 @@ fn structure_problems(
     owner: &str,
     found: &mut Found,
 ) {
-    let Err(problems) = validate_graph_blueprint(graph) else {
-        return;
+    let problems = match validate_graph_blueprint(graph) {
+        Ok(()) => return ended_member_problems(built, graph, owner, found),
+        Err(problems) => problems,
     };
     for problem in &problems {
         let sentence = problem.sentence(NodeNames::Ids(graph));
@@ -183,6 +190,32 @@ fn structure_problems(
                 problem.code()
             ),
         }
+    }
+}
+
+/// `ENDED_NODE_REQUIRED_BY_END_JOIN` for each member `ended()` of `graph` that
+/// tolerates no failure. It is a rule of the check and not of the validation: a
+/// graph with such a member runs, and a build in production is not refused for
+/// it. `graph` is a graph that the validation accepted.
+fn ended_member_problems(
+    built: &BuiltBlueprint,
+    graph: &GraphBlueprint,
+    owner: &str,
+    found: &mut Found,
+) {
+    for member in ended_members_without_effect(graph) {
+        let needed = NodeNames::Ids(graph).of(member.needed_step_seq);
+        found.add(
+            CheckProblemCode::EndedNodeRequiredByEndJoin,
+            owner,
+            &format!(
+                "{waiting} waits for the end of {needed}, and the join that completes the graph \
+                 needs {needed} to complete: when it does not complete, the run ends, and \
+                 {waiting} never runs",
+                waiting = NodeNames::Ids(graph).of(member.waiting_step_seq),
+            ),
+            node_location(built, member.waiting_step_seq),
+        );
     }
 }
 
@@ -251,6 +284,7 @@ fn blueprint_problem_location(
         | P::InvalidDeadline { step_seq, .. }
         | P::SignalWaitEndRequestForbidden { step_seq }
         | P::SignalWaitNameEmpty { step_seq }
+        | P::SignalWaitMatchKeyRefused { step_seq, .. }
         | P::RunLimitFieldIsNodeReference { step_seq, .. }
         | P::NodeDefinitionNotInDefinitions { step_seq, .. }
         | P::DuplicateInputField { step_seq, .. }

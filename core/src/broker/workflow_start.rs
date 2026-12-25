@@ -119,7 +119,7 @@ mod tests {
                 RunLimitDeclaration {
                     name: "wf.wait_limit".to_owned(),
                     initial_max_open: 2,
-                    place_reuse_after: None,
+                    place_reuse: None,
                     when_full: RunLimitWhenFull::Wait,
                     key_field: None,
                     scope: RunLimitScope::WholeLimit,
@@ -127,7 +127,7 @@ mod tests {
                 RunLimitDeclaration {
                     name: "wf.refuse_limit".to_owned(),
                     initial_max_open: 1,
-                    place_reuse_after: None,
+                    place_reuse: None,
                     when_full: RunLimitWhenFull::Refuse,
                     key_field: None,
                     scope: RunLimitScope::WholeLimit,
@@ -253,7 +253,7 @@ mod tests {
                     retention: Some(RetentionKind::Period { days: 30 }),
                 },
             ],
-            code_schedules: vec![],
+            code_schedules: crate::CodeSchedules::NoSet,
             cluster_settings: ClusterSettingsDeclaration {
                 stored_value_limit: 8_388_608,
                 cluster_cap: None,
@@ -1696,7 +1696,7 @@ mod tests {
                 RunLimitDeclaration {
                     name: "lim.tree".to_owned(),
                     initial_max_open: 4,
-                    place_reuse_after: None,
+                    place_reuse: None,
                     when_full: RunLimitWhenFull::Wait,
                     key_field: None,
                     scope: RunLimitScope::CreatingRun,
@@ -1704,7 +1704,7 @@ mod tests {
                 RunLimitDeclaration {
                     name: "lim.cycle".to_owned(),
                     initial_max_open: 4,
-                    place_reuse_after: None,
+                    place_reuse: None,
                     when_full: RunLimitWhenFull::Wait,
                     key_field: None,
                     scope: RunLimitScope::WholeLimit,
@@ -1713,7 +1713,7 @@ mod tests {
             tasks: vec![],
             workflows: vec![tree_decl.to_workflow_declaration().unwrap()],
             workflow_versions: vec![tree_decl.to_workflow_version_declaration().unwrap()],
-            code_schedules: vec![],
+            code_schedules: crate::CodeSchedules::NoSet,
             cluster_settings: ClusterSettingsDeclaration {
                 stored_value_limit: 8_388_608,
                 cluster_cap: None,

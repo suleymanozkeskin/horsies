@@ -311,6 +311,25 @@ impl CoreClient {
         })
     }
 
+    /// The findings of the check of the config of the app: `horsies check` lists them.
+    #[napi(ts_return_type = "NativeEnvelope<ReadonlyArray<NativeCheckProblem>>")]
+    pub fn config_findings(&self) -> Envelope<Vec<NativeCheckProblem>> {
+        sync_call("CoreClient.config_findings", || {
+            Envelope::Value(match &self.target {
+                ClientTarget::Standalone(client) => native_check_problems(client.config_findings()),
+                ClientTarget::TestRuntime(slot) => {
+                    let guard_rt = slot
+                        .try_read()
+                        .unwrap_or_else(|_| test_runtime_closed_defect());
+                    let Some(rt) = guard_rt.as_ref() else {
+                        test_runtime_closed_defect()
+                    };
+                    native_check_problems(rt.app().config_findings())
+                }
+            })
+        })
+    }
+
     #[napi(ts_return_type = "NativeEnvelope<undefined>")]
     pub fn register_notice_handler(
         &self,

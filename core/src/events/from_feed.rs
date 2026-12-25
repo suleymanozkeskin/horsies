@@ -25,12 +25,12 @@ use uuid::Uuid;
 
 use super::feed_values::{
     CommandIssuerNotice, CommandNotice, DeclaredCodeText, EndRequestReasonNotice, FailureNotice,
-    FeedEventNotice, FireRefusalNotice, HookNotStartedNotice, HookNumber, InboxItemNotice,
-    IncidentModeNotice, IncidentSuspectsNotice, NoticeName, OptionalCount, OptionalExitKind,
-    OptionalReason, OptionalStep, OriginNotice, ReasonText, RunRefNotice, SignalDeliveryNotice,
-    SmallNumber, StepKindNotice, StepNumber, StepStateNotice, SuspectGroupList, SuspectGroupNotice,
-    SuspectRunIds, TaskEndCauseNotice, TaskRunNotice, WorkflowEndCauseNotice, WorkflowRunNotice,
-    MAX_EVENT_HOOK,
+    FeedEventNotice, FireRefusalNotice, HeldCallDefinitionNotice, HookNotStartedNotice, HookNumber,
+    InboxItemNotice, IncidentModeNotice, IncidentSuspectsNotice, NoticeName, OptionalCount,
+    OptionalExitKind, OptionalItem, OptionalReason, OptionalStep, OriginNotice, ReasonText,
+    RunRefNotice, SignalDeliveryNotice, SmallNumber, StepKindNotice, StepNumber, StepStateNotice,
+    SuspectGroupList, SuspectGroupNotice, SuspectRunIds, TaskEndCauseNotice, TaskRunNotice,
+    WorkflowEndCauseNotice, WorkflowRunNotice, MAX_EVENT_HOOK,
 };
 use super::records::FeedNotice;
 use super::schema::ListRefusal;
@@ -39,9 +39,10 @@ use crate::core::config::bounded::BoundedU32;
 use crate::core::task::error::ErrorCodeText;
 use crate::feed::event::{
     AttemptFailureCode, ChildProcessIncident, CommandFacts, CommandIssuerFacts, EndRequestReason,
-    FeedEvent, FireRefusalCode, InboxItemKind, IncidentExecutionMode, IncidentSuspects, RunOrigin,
-    ScheduleFireRefused, SignalDelivery, SuspectGroup, TaskRunEndCause, TaskRunEvent,
-    WakeUpEndFacts, WorkflowRunEndCause, WorkflowRunEvent,
+    FeedEvent, FireRefusalCode, HeldCallDefinition, HeldCallRefused, InboxItemKind,
+    IncidentExecutionMode, IncidentSuspects, RunOrigin, ScheduleFireRefused, SignalDelivery,
+    SuspectGroup, TaskRunEndCause, TaskRunEvent, WakeUpEndFacts, WorkflowRunEndCause,
+    WorkflowRunEvent,
 };
 use crate::worker::executor::protocol::BoundedText;
 use crate::workflow_engine::hooks::model::HookNotStartedCause;
@@ -81,6 +82,7 @@ pub(crate) fn notice_of(event: &FeedEvent) -> Result<FeedNotice, NoticeRefusal> 
         },
         FeedEvent::ChildProcessIncident(incident) => incident_notice(incident)?,
         FeedEvent::ScheduleFireRefused(refused) => fire_refused(refused)?,
+        FeedEvent::HeldCallRefused(refused) => held_call_refused(refused)?,
     };
     Ok(FeedNotice { event: notice })
 }
@@ -651,5 +653,52 @@ fn fire_refused(source: &ScheduleFireRefused) -> Result<FeedEventNotice, NoticeR
         },
         refused_at: source.refused_at,
         skipped_before: number("skipped_before", source.skipped_before)?,
+    })
+}
+
+fn held_call_definition(
+    definition: &HeldCallDefinition,
+) -> Result<HeldCallDefinitionNotice, NoticeRefusal> {
+    let field = "definition.name";
+    Ok(match definition {
+        HeldCallDefinition::Task { name: task } => HeldCallDefinitionNotice::Task {
+            name: name(field, task)?,
+        },
+        HeldCallDefinition::Workflow {
+            name: workflow,
+            version,
+        } => HeldCallDefinitionNotice::Workflow {
+            name: name(field, workflow)?,
+            version: small("definition.version", u32::from(*version))?,
+        },
+        HeldCallDefinition::WorkflowOfAnyVersion { name: workflow } => {
+            HeldCallDefinitionNotice::WorkflowOfAnyVersion {
+                name: name(field, workflow)?,
+            }
+        }
+        HeldCallDefinition::NotRegistered { name: absent } => {
+            HeldCallDefinitionNotice::NotRegistered {
+                name: name(field, absent)?,
+            }
+        }
+        HeldCallDefinition::NotNamed => HeldCallDefinitionNotice::NotNamed,
+        HeldCallDefinition::NotReadable => HeldCallDefinitionNotice::NotReadable,
+    })
+}
+
+fn held_call_refused(source: &HeldCallRefused) -> Result<FeedEventNotice, NoticeRefusal> {
+    Ok(FeedEventNotice::HeldCallRefused {
+        call: source.call,
+        verb: source.verb,
+        run: source.run,
+        definition: held_call_definition(&source.definition)?,
+        item: match source.item {
+            None => OptionalItem::Absent,
+            Some(item) => OptionalItem::Present {
+                value: number("item", item)?,
+            },
+        },
+        refusal: source.refusal,
+        refused_at: source.refused_at,
     })
 }

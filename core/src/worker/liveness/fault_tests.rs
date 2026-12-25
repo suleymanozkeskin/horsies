@@ -333,7 +333,7 @@ fn minimal_worker_request(name: &str) -> RegistrationRequest {
         tasks: vec![],
         workflows: vec![],
         workflow_versions: vec![],
-        code_schedules: vec![],
+        code_schedules: crate::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
             cluster_cap: None,
@@ -422,7 +422,7 @@ fn reapable_worker_request(name: &str) -> RegistrationRequest {
             signals: vec![],
             retention: Some(RetentionKind::Period { days: 14 }),
         }],
-        code_schedules: vec![],
+        code_schedules: crate::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
             cluster_cap: Some(crate::broker::registries::ClusterCapDeclaration {
@@ -1536,9 +1536,10 @@ async fn fault_a_beat_that_commits_after_a_failed_one_notes_a_regain() {
     let upstream = resolve_pg_addr(db.url()).await;
     let proxy = TcpFaultProxy::start(upstream).await;
     let beat_pool = Arc::new(test_beat_pool(&proxy.proxy_url_for(db.url())));
+    // This test waits for no self-stop, so the machine may stand still for long.
     let timing = WorkerLivenessTiming::new(
         Duration::from_millis(120),
-        SELF_STOP_AFTER,
+        Duration::from_secs(60),
         Duration::from_millis(300),
         Duration::from_millis(150),
     )

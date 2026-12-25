@@ -57,9 +57,9 @@ rs = "RunLimit::new(name, n, WhenFull::Wait)"
 ts = "RunLimit({ name, initialMaxOpen, whenFull: \"WAIT\" | \"REFUSE\" })"
 
 [row.DEF-14]
-py = "place_reuse_delay=timedelta | None"
-rs = ".place_reuse_delay(d)"
-ts = "placeReuseDelay?"
+py = "place_reuse_delay=PlaceReuseDelay.from_take(d) | PlaceReuseDelay.from_end(d) | None"
+rs = ".place_reuse_delay(PlaceReuseDelay::FromTake(d) | PlaceReuseDelay::FromEnd(d))"
+ts = "placeReuseDelay?: PlaceReuseDelay.fromTake(d) | PlaceReuseDelay.fromEnd(d)"
 
 [row.DEF-15]
 py = "run_limit=LIMIT | LIMIT.per_key(fn, field=) | LIMIT.per_creating_run()"
@@ -88,9 +88,9 @@ rs = ".max_steps_per_segment(n)"
 ts = "maxStepsPerSegment?"
 
 [row.DEF-23]
-py = "@horsies.signal(name, buffer_limit=) on a frozen dataclass of Signal[R] (Signal: no reply)"
-rs = "const S: Signal<P, R> = Signal::new(name, buffer_limit)"
-ts = "defineSignal({ name, payload, reply?, bufferLimit })"
+py = "@horsies.signal(name, buffer_limit=, match_key=MatchKey.NOT_TAKEN or MatchKey.REQUIRED) on a frozen dataclass of Signal[R] (Signal: no reply)"
+rs = "const S: Signal<P, R> = Signal::new(name, buffer_limit); with a match key: const S: Signal<P, R, MatchKeyRequired> = Signal::new(name, buffer_limit).match_key_required()"
+ts = "defineSignal({ name, payload, reply?, bufferLimit, matchKey? })"
 
 [row.DEF-25]
 py = "EndRequest.arrival() (not a Signal)"
@@ -121,9 +121,9 @@ rs = "Schedule::new(name, target, pattern, tz, catch_up).retention(r)"
 ts = "Schedule({ name, target, input, pattern, timezone, catchUp, retention? })"
 
 [row.DEF-36]
-py = "Definitions(tasks=(), workflows=(), schedules=(), default_retention=Retention.days(7))"
-rs = "Definitions::new().task::<T>()...default_retention(r)"
-ts = "Definitions({ tasks, workflows, schedules, defaultRetention? })"
+py = "Definitions(tasks=(), workflows=(), schedules=ScheduleSet(name, (...)), default_retention=Retention.days(7), cluster=Cluster())"
+rs = "Definitions::new().task::<T>()...schedules(ScheduleSet::new(name).schedule(s)).default_retention(r).cluster(c)"
+ts = "Definitions({ tasks, workflows, schedules: ScheduleSet({ name, schedules }), defaultRetention?, cluster? })"
 
 [row.DEF-39]
 py = "plain int, str, timedelta; the call checks the bound (InvalidCall) or horsies check does (a static value)"
