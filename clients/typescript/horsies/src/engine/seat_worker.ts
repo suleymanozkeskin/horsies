@@ -67,11 +67,12 @@ function endSeatWorkerOnDefect(subject: string, cause: unknown): never {
 }
 
 /** The attempt proxy of one seat run: metadata from the run message, the stop request from the shared cell, and the
- * return of the body and the wire calls through the parent. */
+ * return of the body, the pieces of its encode and the wire calls through the parent. */
 function attemptProxy(
   job: WorkerJob,
   stopCell: SeatStopCell,
   sayBodyReturned: (job: WorkerJob) => Promise<NativeEnvelope<NativeEndPathAnswer>>,
+  sayEndPathStep: (job: WorkerJob) => void,
   requestWire: (job: WorkerJob, meta: Uint8Array, values: Uint8Array) => Promise<NativeEnvelope<NativeWireReply>>,
 ): NativeCoreAttempt {
   return {
@@ -107,6 +108,11 @@ function attemptProxy(
     },
     enterEndPath(): Promise<NativeEnvelope<NativeEndPathAnswer>> {
       return sayBodyReturned(job);
+    },
+    endPathStep(): NativeEnvelope<undefined> {
+      sayEndPathStep(job);
+
+      return { kind: "value", value: undefined };
     },
     runWire(meta: Uint8Array, values: Uint8Array): Promise<NativeEnvelope<NativeWireReply>> {
       return requestWire(job, meta, values);
@@ -149,6 +155,10 @@ export function serveSeatWorker(options: SeatWorkerOptions): Promise<never> {
       send({ kind: "bodyReturned", protocol: SEAT_PROTOCOL_VERSION, jobId: job.id });
     });
 
+  const sayEndPathStep = (job: WorkerJob): void => {
+    send({ kind: "endPathStep", protocol: SEAT_PROTOCOL_VERSION, jobId: job.id });
+  };
+
   const requestWire = (
     job: WorkerJob,
     meta: Uint8Array,
@@ -181,7 +191,7 @@ export function serveSeatWorker(options: SeatWorkerOptions): Promise<never> {
           impl,
           definitions: options.definitions,
           valueCodec: options.valueCodec,
-          nativeAttempt: attemptProxy(job, stopCell, sayBodyReturned, requestWire),
+          nativeAttempt: attemptProxy(job, stopCell, sayBodyReturned, sayEndPathStep, requestWire),
           input,
           // The core knows no work of a body on a thread seat but the body itself, and it watches no loop there.
           callBody: (body) => body(),

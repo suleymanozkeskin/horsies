@@ -5,8 +5,8 @@ import { describe, test } from "node:test";
 
 import { OutcomeLedger } from "../../horsies/src/api/outcomes.ts";
 import { encodeTaskResultToNativeAnswer } from "../../horsies/src/engine/app.ts";
-import { encodeSchemaBytes, toWireJsonValue } from "../../horsies/src/engine/schema.ts";
-import type { TextSize } from "../../horsies/src/engine/schema.ts";
+import { WalkWork, atOnce } from "../../horsies/src/engine/pieces.ts";
+import { encodeInPieces, encodeSchemaBytes, wireInPieces } from "../../horsies/src/engine/schema.ts";
 import { h, ok } from "../../horsies/src/index.ts";
 
 const row = h.object({ label: h.string(), parts: h.array(h.int()) });
@@ -22,13 +22,14 @@ describe("the encode of a value with a limit", () => {
 
   for (const [index, [schema, value]] of values.entries()) {
     test(`never counts more than the text has (${String(index)})`, () => {
-      const size: TextSize = { atLeast: 0, limitBytes: 1_000_000 };
+      const work = new WalkWork(1_000_000);
       const encoded = encodeSchemaBytes(schema as never, value as never);
 
-      assert.ok(toWireJsonValue(schema as never, value, "$", size).ok);
+      assert.ok(atOnce(wireInPieces(schema as never, value, work)).ok);
       assert.ok(encoded.ok);
-      assert.ok(size.atLeast <= encoded.value.byteLength, `${String(size.atLeast)} of ${String(encoded.value.byteLength)}`);
-      assert.deepEqual(encodeSchemaBytes(schema as never, value as never, encoded.value.byteLength), encoded);
+      // Each part is counted with its separator, and the outermost value has none.
+      assert.ok(work.textAtLeast - 1 <= encoded.value.byteLength, `${String(work.textAtLeast - 1)} of ${String(encoded.value.byteLength)}`);
+      assert.deepEqual(atOnce(encodeInPieces(schema as never, value as never, new WalkWork(encoded.value.byteLength))), encoded);
     });
   }
 
@@ -44,7 +45,7 @@ describe("the encode of a value with a limit", () => {
       parts: [],
     };
 
-    const stopped = encodeSchemaBytes(h.array(row), Array.from({ length: 1_000 }, () => counted), 1_000);
+    const stopped = atOnce(encodeInPieces(h.array(row), Array.from({ length: 1_000 }, () => counted), new WalkWork(1_000)));
 
     assert.equal(stopped.ok ? "OK" : stopped.error.kind, "TEXT_ABOVE_LIMIT");
     assert.ok(reads < 30, `the label was read ${String(reads)} times`);

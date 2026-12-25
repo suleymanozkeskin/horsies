@@ -140,6 +140,8 @@ import type {
 } from "../_catalog/wire_ops.ts";
 import { bodyOutcomeEndAnswer, encodeReturnedFailedOutcomeCause, judgeBodyEnd, thrownEndText } from "./body_end.ts";
 import { LOOP_MARKS_OFF } from "./loop_marks.ts";
+import { WalkWork, atOnce, inTurns } from "./pieces.ts";
+import type { Pieces } from "./pieces.ts";
 import type { LoopMarks } from "./loop_marks.ts";
 import { createAttempt, registerNoWaitAppFactory } from "./attempt.ts";
 import { getAddon, LARGEST_BRIDGE_COUNT, unwrapAsync, unwrapSync, wrapNativeCallback } from "./bridge.ts";
@@ -233,7 +235,9 @@ import {
   completed,
   decodeEncodedError,
   decodeEncodedValue,
+  decodeInPieces,
   decodeSchemaBytes,
+  encodeInPieces,
   encodeSchemaBytes,
   endReason,
   notCompleted,
@@ -926,6 +930,17 @@ export function encodeTaskResultToNativeAnswer(
   ledger: OutcomeLedger,
   textLimitBytes?: number,
 ): NativeTaskAnswer {
+  return atOnce(taskResultInPieces(result, outputSchema, declaredErrors, ledger, textLimitBytes));
+}
+
+/** `encodeTaskResultToNativeAnswer` in pieces. */
+export function* taskResultInPieces(
+  result: unknown,
+  outputSchema: Schema<unknown>,
+  declaredErrors: readonly AnyErrorDefinition[],
+  ledger: OutcomeLedger,
+  textLimitBytes: number | undefined,
+): Pieces<NativeTaskAnswer> {
   const verdict = judgeBodyEnd(result, ledger);
 
   if (verdict.kind === "RETURNED_FAILED_OUTCOME") {
@@ -946,7 +961,7 @@ export function encodeTaskResultToNativeAnswer(
   const rec = result as Record<string, unknown>;
 
   if (rec["kind"] === "OK") {
-    const outBytes = encodeSchemaBytes(outputSchema, rec["value"], textLimitBytes);
+    const outBytes = yield* encodeInPieces(outputSchema, rec["value"], new WalkWork(textLimitBytes));
 
     if (!outBytes.ok && outBytes.error.kind === "TEXT_ABOVE_LIMIT") {
       return { kind: "DECLARED_ERROR", errorCode: "RESULT_TOO_LARGE", errorMessage: outBytes.error.message };
@@ -1005,6 +1020,16 @@ export function encodeDurableResultToNativeAnswer(
   declaredErrors: readonly AnyErrorDefinition[],
   ledger: OutcomeLedger,
 ): NativeDurableAnswer {
+  return atOnce(durableResultInPieces(result, outputSchema, declaredErrors, ledger));
+}
+
+/** `encodeDurableResultToNativeAnswer` in pieces. */
+export function* durableResultInPieces(
+  result: unknown,
+  outputSchema: Schema<unknown>,
+  declaredErrors: readonly AnyErrorDefinition[],
+  ledger: OutcomeLedger,
+): Pieces<NativeDurableAnswer> {
   const verdict = judgeBodyEnd(result, ledger);
 
   if (verdict.kind === "RETURNED_FAILED_OUTCOME") {
@@ -1062,7 +1087,7 @@ export function encodeDurableResultToNativeAnswer(
   }
 
   if (rec["kind"] === "OK") {
-    const output = encodeSchemaBytes(outputSchema, rec["value"]);
+    const output = yield* encodeInPieces(outputSchema, rec["value"], new WalkWork(undefined));
 
     if (!output.ok) {
       throw new HorsiesDefect("durable body", `the return value does not fit the declared type: ${output.error.message}, got ${returnValueKind(rec["value"])}`);
@@ -1210,7 +1235,7 @@ export async function runTaskBodyAttempt(options: {
   const taskRunId = unwrapSync("attemptMetadata", () => nativeAttempt.metadata()).taskRunId;
 
   try {
-    const decodedInput = decodeSchemaBytes(def._signature.input, input);
+    const decodedInput = await inTurns(decodeInPieces(def._signature.input, input));
 
     if (!decodedInput.ok) {
       return storedInputUnreadableAnswer(decodedInput.error);
@@ -1226,13 +1251,12 @@ export async function runTaskBodyAttempt(options: {
       }
     }
 
-    return encodeTaskResultToNativeAnswer(
-      result,
-      def._signature.output,
-      def._signature.errors ?? [],
-      ledger,
-      textLimitOf(definitions, valueCodec),
-    );
+    const pieces = taskResultInPieces(result, def._signature.output, def._signature.errors ?? [], ledger, textLimitOf(definitions, valueCodec));
+
+    // The core counts each piece: a run whose body returned must show progress until its end is written.
+    return await inTurns(pieces, () => {
+      unwrapSync("CoreAttempt.endPathStep", () => nativeAttempt.endPathStep());
+    });
   } catch (err) {
     logThrown(`the body of the task ${JSON.stringify(def.name)} (task run ${attempt.run.toText()}, attempt ${attempt.number})`, err);
 
@@ -1347,7 +1371,7 @@ export function createHostCallbacks(
           const ledger = new OutcomeLedger();
 
           try {
-            const decodedInput = decodeSchemaBytes(def._signature.input, inv.input);
+            const decodedInput = await inTurns(decodeInPieces(def._signature.input, inv.input));
 
             if (!decodedInput.ok) {
               return storedInputUnreadableAnswer(decodedInput.error);
@@ -1357,12 +1381,8 @@ export function createHostCallbacks(
             const callBody = bodyCallerAt(inv.place, loopMarks, false);
             const result = await inDatabaseStep(inv.tx, { valueCodec, ledger }, (tx) => callBody(() => impl._body(tx, decodedInput.value)));
 
-            return encodeTaskResultToNativeAnswer(
-              result,
-              def._signature.output,
-              def._signature.errors ?? [],
-              ledger,
-              textLimitOf(definitions, valueCodec),
+            return await inTurns(
+              taskResultInPieces(result, def._signature.output, def._signature.errors ?? [], ledger, textLimitOf(definitions, valueCodec)),
             );
           } catch (err) {
             logThrown(`the body of the database step ${JSON.stringify(def.name)} (${runOfOccupant(inv.place.occupant)})`, err);
@@ -1401,7 +1421,7 @@ export function createHostCallbacks(
 
           return durableBodyAnswer(ledger, code, async () => {
             const meta = unwrapSync("CoreDurableContext.metadata", () => inv.context.metadata());
-            const decodedInput = decodeSchemaBytes(def._signature.input, meta.input);
+            const decodedInput = await inTurns(decodeInPieces(def._signature.input, meta.input));
 
             if (!decodedInput.ok) {
               return unreadableRecordAnswer(new UnreadableRecordSignal("RUN_INPUT", schemaTypeText(def._signature.input), decodedInput.error.message));
@@ -1409,12 +1429,7 @@ export function createHostCallbacks(
 
             const result = await callBody(() => body(ctx, decodedInput.value));
 
-            return encodeDurableResultToNativeAnswer(
-              result,
-              def._signature.output,
-              def._signature.errors ?? [],
-              ledger,
-            );
+            return await inTurns(durableResultInPieces(result, def._signature.output, def._signature.errors ?? [], ledger));
           });
         })
       : null;
@@ -1434,7 +1449,7 @@ export function createHostCallbacks(
           const def = impl._definition as GraphDefinitionInternal<unknown, unknown>;
 
           try {
-            const decodedInput = decodeSchemaBytes(def._signature.input, inv.input);
+            const decodedInput = await inTurns(decodeInPieces(def._signature.input, inv.input));
 
             if (!decodedInput.ok) {
               return {

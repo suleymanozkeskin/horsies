@@ -42,6 +42,11 @@ async function played(
 
       return first();
     },
+    endPathStep: () => {
+      events.push("counted a piece");
+
+      return { kind: "value", value: undefined };
+    },
     runWire: () => Promise.reject(new Error("a body of this test makes no call to the core")),
   };
 

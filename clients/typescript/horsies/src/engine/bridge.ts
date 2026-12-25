@@ -416,6 +416,9 @@ export interface NativeCoreAttempt {
   stopRequest(): NativeEnvelope<NativeStopRequested | null>;
   /** The body returned a value or an error. The answer comes later in a seat worker, which asks its main thread. */
   enterEndPath(): NativeEnvelope<NativeEndPathAnswer> | Promise<NativeEnvelope<NativeEndPathAnswer>>;
+  /** One piece of the encode of the result is done, after `enterEndPath` answered `ENTERED`. A run that shows no progress
+   * after its return is ended. */
+  endPathStep(): NativeEnvelope<undefined>;
   runWire(meta: Uint8Array, values: Uint8Array): Promise<NativeEnvelope<NativeWireReply>>;
 }
 

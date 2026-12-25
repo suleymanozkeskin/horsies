@@ -288,6 +288,20 @@ impl CoreAttempt {
         })
     }
 
+    /// Count one piece of the end path, the encode of the result, which
+    /// `enter_end_path` let run. The parent sees the count grow, so a run
+    /// whose encode takes long keeps its seat. A stop of the run changes
+    /// nothing here: the core drops what the encode gives. A stand-in of a
+    /// queued task has no run, and nothing is counted.
+    #[napi(ts_return_type = "NativeEnvelope<undefined>")]
+    pub fn end_path_step(&self) -> Envelope<()> {
+        const ONE_PIECE: u64 = 1;
+        sync_call("CoreAttempt.end_path_step", || {
+            let _stop_or_no_run = self.end_path.as_ref().map(|latch| latch.step(ONE_PIECE));
+            Envelope::Value(())
+        })
+    }
+
     #[napi(ts_return_type = "Promise<NativeEnvelope<NativeWireReply>>")]
     pub fn run_wire<'env>(
         &self,

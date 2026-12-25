@@ -426,6 +426,17 @@ class SeatPool {
         return;
       }
 
+      case "endPathStep": {
+        const job = slot.current;
+
+        if (job !== undefined && job.id === message.jobId) {
+          // A count that fails changes no result: the run only shows less progress. So its answer is not used.
+          void job.inv.attempt.endPathStep();
+        }
+
+        return;
+      }
+
       case "result": {
         const job = slot.current;
 
