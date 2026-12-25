@@ -138,6 +138,12 @@ async def _pass_two_minutes(rt: horsies.TestRuntime) -> None:
     assert isinstance(advanced, horsies.Ok), advanced
 
 
+async def _pass_four_more_minutes(rt: horsies.TestRuntime) -> None:
+    """With the two minutes before it, more than the five minutes in which a send can still arrive."""
+    advanced = await rt.clock.advance(4 * MINUTE)
+    assert isinstance(advanced, horsies.Ok), advanced
+
+
 async def _waiting_stages(rt: horsies.TestRuntime) -> horsies.DurableRunRef[str, str, Never]:
     """A run of `_stages` that published its two values and waits."""
     started = await rt.app.start(_stages, 'x')
@@ -183,7 +189,7 @@ async def test_a_held_send_that_is_applied_after_its_deadline_is_not_sent(db_url
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_a_repeat_of_a_send_that_did_not_commit_is_refused_for_its_passed_deadline(
+async def test_a_refused_repeat_of_a_send_is_final_once_the_first_call_can_no_longer_arrive(
     db_url: str, other_db_url: str
 ) -> None:
     async with await _open(db_url) as rt:
@@ -193,7 +199,18 @@ async def test_a_repeat_of_a_send_that_did_not_commit_is_refused_for_its_passed_
     # The other database never saw a commit of the first call.
     async with await _open(other_db_url) as rt:
         await _pass_two_minutes(rt)
+        early = await rt.app.repeat(lost)
+        await _pass_four_more_minutes(rt)
         repeated = await rt.app.repeat(lost)
+    match early:
+        case horsies.MaybeSent(
+            reason=horsies.LostReply(
+                why=horsies.RepeatRefusedFirstMayArrive(refusal=horsies.InvalidCallCode.DEADLINE_NOT_AFTER_DUE_TIME)
+            )
+        ):
+            pass
+        case _:
+            pytest.fail(repr(early))
     match repeated:
         case horsies.NotSent(
             reason=horsies.InvalidCall(code=horsies.InvalidCallCode.DEADLINE_NOT_AFTER_DUE_TIME)
@@ -205,7 +222,7 @@ async def test_a_repeat_of_a_send_that_did_not_commit_is_refused_for_its_passed_
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_a_repeat_of_a_batch_that_did_not_commit_names_the_item_whose_deadline_passed(
+async def test_a_refused_repeat_of_a_batch_names_the_item_and_is_final_once_the_first_call_can_no_longer_arrive(
     db_url: str, other_db_url: str
 ) -> None:
     async with await _open(db_url) as rt:
@@ -217,7 +234,18 @@ async def test_a_repeat_of_a_batch_that_did_not_commit_names_the_item_whose_dead
     assert isinstance(lost, horsies.MaybeBatchSent), lost
     async with await _open(other_db_url) as rt:
         await _pass_two_minutes(rt)
+        early = await rt.app.repeat(lost)
+        await _pass_four_more_minutes(rt)
         repeated = await rt.app.repeat(lost)
+    match early:
+        case horsies.MaybeBatchSent(
+            reason=horsies.LostReply(
+                why=horsies.RepeatRefusedFirstMayArrive(refusal=horsies.ReasonCode.BATCH_ITEM_REFUSED)
+            )
+        ):
+            pass
+        case _:
+            pytest.fail(repr(early))
     match repeated:
         case horsies.NotSent(reason=horsies.BatchItemRefused(item=item, cause=cause)):
             assert item == 1, repeated
