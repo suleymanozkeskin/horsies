@@ -149,11 +149,11 @@ impl Task for RenderReport {
 - Shared async: do not block the runtime thread. A body that blocks it ends with `TASK_BLOCKED_EVENT_LOOP`, and its neighbours may be lost (`NEIGHBOUR_BLOCKED_LOOP`).
   Put blocking work in a `BlockingTask`.
   A cancel, the timeout and a drain first give a stop request (`attempt.stop_request()`), and the body runs on. When it has not ended `cancel_grace` after a cancel or the timeout, the child process drops its future.
-  No call waits for a stop request. A body that sleeps (a `Retry-After`) sleeps in short parts and reads `attempt.stop_request()` between them. At a drain no grace runs: the worker waits for the body up to `shutdown_wait_limit`.
+  An `async fn` body waits for a stop request with `attempt.wait_stop_request().await`, which gives its `StopRequested`. With no stop it does not end: put it in a `tokio::select!` beside the work or the sleep (a `Retry-After`). A blocking body sleeps in short parts and reads `attempt.stop_request()` between them. At a drain no grace runs: the worker waits for the body up to `shutdown_wait_limit`.
 - Shared thread: a blocking body cannot be cancelled in place. A `BlockingTaskSpec` with `Execution::Shared` takes no `cancel_grace` (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`).
 - An attempt over its timeout ends with `TASK_TIMEOUT`, or with `TASK_STUCK` when the body does not stop and horsies kills its child process.
 - Isolated: the process is the boundary. `cancel_grace` after a cancel it is killed (`OnStopRequest::KillAfterGrace`, the default),
-  or it is left to the body (`OnStopRequest::LeaveToBody`): the body checks `attempt.stop_request()` in its loop. `check` lists a body that never does (`STOP_REQUEST_NOT_READ`, a finding). Its timeout is a stop request too: a body that goes on is killed after `cancel_grace` (5 s with `LeaveToBody`). A shared task takes no `on_stop_request` (`ON_STOP_REQUEST_ON_SHARED_TASK`).
+  or it is left to the body (`OnStopRequest::LeaveToBody`): the body checks `attempt.stop_request()` in its loop, or waits with `attempt.wait_stop_request()`. `check` lists a body that never does (`STOP_REQUEST_NOT_READ`, a finding). Its timeout is a stop request too: a body that goes on is killed after `cancel_grace` (5 s with `LeaveToBody`). A shared task takes no `on_stop_request` (`ON_STOP_REQUEST_ON_SHARED_TASK`).
 - A shared child that dies with two or more runs in it and no known culprit ends each attempt in it with `AttemptLostWithSharedChildProcess` (a member of `PROCESS_LOSS_CODES`).
   A run whose retry policy lists that code runs again alone in an isolated child, to find the culprit. After a crash, a retry and the next wake-up of a workflow wait until a worker has an `IsolatedProcesses` group. Give at least one worker such a group.
   With the default `Retry::none()` the run ends failed.
@@ -269,6 +269,7 @@ The first argument of a body is the attempt: `horsies::Attempt` for `async fn`, 
 | `attempt.publish(VALUE, value).await` | Publish a named value that readers see (see below). It gives no outcome. |
 | `attempt.read_published(VALUE).await` | Read the latest value that this run published. |
 | `attempt.stop_request()` | `StopRequestAnswer::StopRequested(requested)` or `StopRequestAnswer::NoStopRequest`. |
+| `attempt.wait_stop_request().await` | Waits for a stop request and gives its `StopRequested` (`async fn` only). |
 | `attempt.spawn(name, future)` | Start a future as work of the attempt (`async fn` only): the attempt ends after it, and a cancel stops it. Do not use `tokio::spawn` for work that must not outlive the attempt. |
 
 A body that sees a stop request returns the `StopRequested` that it got: `Err(requested.into())`. A cancel ends the run `Cancelled`.
