@@ -4677,7 +4677,7 @@ class ReadStepsAnsItemsItemOutcomeNodeSkipped(WireRecord):
 
 class ReadStepsAnsItemsItemOutcomeChildStepKeptRunning(WireRecord):
     child: uuid.UUID
-    released_at: datetime
+    parent_ended_at: datetime
 
 
 type ReadStepsAnsItemsItemOutcome = ReadStepsAnsItemsItemOutcomeSucceeded | ReadStepsAnsItemsItemOutcomeFailed | ReadStepsAnsItemsItemOutcomeSignalConsumed | ReadStepsAnsItemsItemOutcomeSystemFailure | ReadStepsAnsItemsItemOutcomeCancelled | ReadStepsAnsItemsItemOutcomeDeadlinePassed | ReadStepsAnsItemsItemOutcomeEndJoinNotMet | ReadStepsAnsItemsItemOutcomeEndJoinNotMetErased | ReadStepsAnsItemsItemOutcomeNodeSkipped | ReadStepsAnsItemsItemOutcomeChildStepKeptRunning
@@ -12036,13 +12036,13 @@ def _dec_ReadStepsAnsItemsItemOutcomeChildStepKeptRunning(raw: object, dec: Wire
         raise WireDecodeError(dec.in_answer('missing member ReadStepsAnsItemsItemOutcomeChildStepKeptRunning.child'))
     raw_v = obj['child']
     f_child = dec.expect_uuid(raw_v, 'ReadStepsAnsItemsItemOutcomeChildStepKeptRunning.child')
-    if 'released_at' not in obj:
-        raise WireDecodeError(dec.in_answer('missing member ReadStepsAnsItemsItemOutcomeChildStepKeptRunning.released_at'))
-    raw_v = obj['released_at']
-    f_released_at = dec.expect_epoch_micros(raw_v, 'ReadStepsAnsItemsItemOutcomeChildStepKeptRunning.released_at')
+    if 'parent_ended_at' not in obj:
+        raise WireDecodeError(dec.in_answer('missing member ReadStepsAnsItemsItemOutcomeChildStepKeptRunning.parent_ended_at'))
+    raw_v = obj['parent_ended_at']
+    f_parent_ended_at = dec.expect_epoch_micros(raw_v, 'ReadStepsAnsItemsItemOutcomeChildStepKeptRunning.parent_ended_at')
     return ReadStepsAnsItemsItemOutcomeChildStepKeptRunning(
         child=f_child,
-        released_at=f_released_at,
+        parent_ended_at=f_parent_ended_at,
     )
 
 

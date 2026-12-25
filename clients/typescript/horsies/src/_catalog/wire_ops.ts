@@ -8283,7 +8283,7 @@ export interface ReadStepsAnsItemsItemOutcomeNodeSkipped {
 export interface ReadStepsAnsItemsItemOutcomeChildStepKeptRunning {
   readonly kind: "child_step_kept_running";
   readonly child: string;
-  readonly releasedAt: number;
+  readonly parentEndedAt: number;
 }
 
 export type ReadStepsAnsItemsItemOutcome =
@@ -8584,7 +8584,7 @@ export interface ReadStepAnsOutcomeNodeSkipped {
 export interface ReadStepAnsOutcomeChildStepKeptRunning {
   readonly kind: "child_step_kept_running";
   readonly child: string;
-  readonly releasedAt: number;
+  readonly parentEndedAt: number;
 }
 
 export type ReadStepAnsOutcome =
@@ -33256,17 +33256,17 @@ function decReadStepsAnsItemsItemOutcomeChildStepKeptRunning(raw: WireJson | und
   const rawChild = obj["child"];
   const fChild = dec.expectUuid(rawChild, "ReadStepsAnsItemsItemOutcomeChildStepKeptRunning.child");
 
-  if (!Object.hasOwn(obj, "released_at")) {
-    throw new WireDecodeError("missing member ReadStepsAnsItemsItemOutcomeChildStepKeptRunning.released_at");
+  if (!Object.hasOwn(obj, "parent_ended_at")) {
+    throw new WireDecodeError("missing member ReadStepsAnsItemsItemOutcomeChildStepKeptRunning.parent_ended_at");
   }
 
-  const rawReleasedAt = obj["released_at"];
-  const fReleasedAt = dec.expectEpochMicros(rawReleasedAt, "ReadStepsAnsItemsItemOutcomeChildStepKeptRunning.released_at");
+  const rawParentEndedAt = obj["parent_ended_at"];
+  const fParentEndedAt = dec.expectEpochMicros(rawParentEndedAt, "ReadStepsAnsItemsItemOutcomeChildStepKeptRunning.parent_ended_at");
 
   return {
     kind: "child_step_kept_running",
     child: fChild,
-    releasedAt: fReleasedAt,
+    parentEndedAt: fParentEndedAt,
   };
 }
 
@@ -34229,17 +34229,17 @@ function decReadStepAnsOutcomeChildStepKeptRunning(raw: WireJson | undefined, de
   const rawChild = obj["child"];
   const fChild = dec.expectUuid(rawChild, "ReadStepAnsOutcomeChildStepKeptRunning.child");
 
-  if (!Object.hasOwn(obj, "released_at")) {
-    throw new WireDecodeError("missing member ReadStepAnsOutcomeChildStepKeptRunning.released_at");
+  if (!Object.hasOwn(obj, "parent_ended_at")) {
+    throw new WireDecodeError("missing member ReadStepAnsOutcomeChildStepKeptRunning.parent_ended_at");
   }
 
-  const rawReleasedAt = obj["released_at"];
-  const fReleasedAt = dec.expectEpochMicros(rawReleasedAt, "ReadStepAnsOutcomeChildStepKeptRunning.released_at");
+  const rawParentEndedAt = obj["parent_ended_at"];
+  const fParentEndedAt = dec.expectEpochMicros(rawParentEndedAt, "ReadStepAnsOutcomeChildStepKeptRunning.parent_ended_at");
 
   return {
     kind: "child_step_kept_running",
     child: fChild,
-    releasedAt: fReleasedAt,
+    parentEndedAt: fParentEndedAt,
   };
 }
 

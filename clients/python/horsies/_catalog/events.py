@@ -693,7 +693,7 @@ class WorkflowRunNoticeStepRecorded:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class WorkflowRunNoticeChildStepKeptRunning:
-    """A child step was released."""
+    """The parent run ended and the child step kept running."""
 
     run: uuid.UUID
 

@@ -1131,7 +1131,7 @@ class CtxRunStepAnsCancelled(WireRecord):
 
 class CtxRunStepAnsKeptRunning(WireRecord):
     child_run: uuid.UUID
-    released_at: datetime
+    parent_ended_at: datetime
 
 
 type CtxRunStepAns = CtxRunStepAnsSucceeded | CtxRunStepAnsFailed | CtxRunStepAnsCancelled | CtxRunStepAnsKeptRunning
@@ -1454,7 +1454,7 @@ class CtxRecordBeginAnsRecordedOutcomeCancelled(WireRecord):
 
 class CtxRecordBeginAnsRecordedOutcomeKeptRunning(WireRecord):
     child_run: uuid.UUID
-    released_at: datetime
+    parent_ended_at: datetime
 
 
 type CtxRecordBeginAnsRecordedOutcome = CtxRecordBeginAnsRecordedOutcomeSucceeded | CtxRecordBeginAnsRecordedOutcomeFailed | CtxRecordBeginAnsRecordedOutcomeCancelled | CtxRecordBeginAnsRecordedOutcomeKeptRunning
@@ -3786,13 +3786,13 @@ def _dec_CtxRunStepAnsKeptRunning(raw: object, dec: WireDecoder) -> CtxRunStepAn
         raise WireDecodeError(dec.in_answer('missing member CtxRunStepAnsKeptRunning.child_run'))
     raw_v = obj['child_run']
     f_child_run = dec.expect_uuid(raw_v, 'CtxRunStepAnsKeptRunning.child_run')
-    if 'released_at' not in obj:
-        raise WireDecodeError(dec.in_answer('missing member CtxRunStepAnsKeptRunning.released_at'))
-    raw_v = obj['released_at']
-    f_released_at = dec.expect_epoch_micros(raw_v, 'CtxRunStepAnsKeptRunning.released_at')
+    if 'parent_ended_at' not in obj:
+        raise WireDecodeError(dec.in_answer('missing member CtxRunStepAnsKeptRunning.parent_ended_at'))
+    raw_v = obj['parent_ended_at']
+    f_parent_ended_at = dec.expect_epoch_micros(raw_v, 'CtxRunStepAnsKeptRunning.parent_ended_at')
     return CtxRunStepAnsKeptRunning(
         child_run=f_child_run,
-        released_at=f_released_at,
+        parent_ended_at=f_parent_ended_at,
     )
 
 
@@ -4559,13 +4559,13 @@ def _dec_CtxRecordBeginAnsRecordedOutcomeKeptRunning(raw: object, dec: WireDecod
         raise WireDecodeError(dec.in_answer('missing member CtxRecordBeginAnsRecordedOutcomeKeptRunning.child_run'))
     raw_v = obj['child_run']
     f_child_run = dec.expect_uuid(raw_v, 'CtxRecordBeginAnsRecordedOutcomeKeptRunning.child_run')
-    if 'released_at' not in obj:
-        raise WireDecodeError(dec.in_answer('missing member CtxRecordBeginAnsRecordedOutcomeKeptRunning.released_at'))
-    raw_v = obj['released_at']
-    f_released_at = dec.expect_epoch_micros(raw_v, 'CtxRecordBeginAnsRecordedOutcomeKeptRunning.released_at')
+    if 'parent_ended_at' not in obj:
+        raise WireDecodeError(dec.in_answer('missing member CtxRecordBeginAnsRecordedOutcomeKeptRunning.parent_ended_at'))
+    raw_v = obj['parent_ended_at']
+    f_parent_ended_at = dec.expect_epoch_micros(raw_v, 'CtxRecordBeginAnsRecordedOutcomeKeptRunning.parent_ended_at')
     return CtxRecordBeginAnsRecordedOutcomeKeptRunning(
         child_run=f_child_run,
-        released_at=f_released_at,
+        parent_ended_at=f_parent_ended_at,
     )
 
 

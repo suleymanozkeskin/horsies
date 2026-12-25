@@ -83,7 +83,7 @@ export interface CtxRunStepAnsCancelled {
 export interface CtxRunStepAnsKeptRunning {
   readonly kind: "kept_running";
   readonly childRun: string;
-  readonly releasedAt: number;
+  readonly parentEndedAt: number;
 }
 
 export type CtxRunStepAns =
@@ -257,7 +257,7 @@ export interface CtxAwaitStepAnsCancelled {
 export interface CtxAwaitStepAnsKeptRunning {
   readonly kind: "kept_running";
   readonly childRun: string;
-  readonly releasedAt: number;
+  readonly parentEndedAt: number;
 }
 
 export type CtxAwaitStepAns =
@@ -346,7 +346,7 @@ export interface CtxRunInlineStepAnsCancelled {
 export interface CtxRunInlineStepAnsKeptRunning {
   readonly kind: "kept_running";
   readonly childRun: string;
-  readonly releasedAt: number;
+  readonly parentEndedAt: number;
 }
 
 export type CtxRunInlineStepAns =
@@ -435,7 +435,7 @@ export interface CtxRunDatabaseStepAnsCancelled {
 export interface CtxRunDatabaseStepAnsKeptRunning {
   readonly kind: "kept_running";
   readonly childRun: string;
-  readonly releasedAt: number;
+  readonly parentEndedAt: number;
 }
 
 export type CtxRunDatabaseStepAns =
@@ -723,7 +723,7 @@ export interface CtxRunChildAnsCancelled {
 export interface CtxRunChildAnsKeptRunning {
   readonly kind: "kept_running";
   readonly childRun: string;
-  readonly releasedAt: number;
+  readonly parentEndedAt: number;
 }
 
 export type CtxRunChildAns =
@@ -864,7 +864,7 @@ export interface CtxRecordBeginAnsRecordedOutcomeCancelled {
 export interface CtxRecordBeginAnsRecordedOutcomeKeptRunning {
   readonly kind: "kept_running";
   readonly childRun: string;
-  readonly releasedAt: number;
+  readonly parentEndedAt: number;
 }
 
 export type CtxRecordBeginAnsRecordedOutcome =
@@ -931,7 +931,7 @@ export interface CtxRecordFinishAnsCancelled {
 export interface CtxRecordFinishAnsKeptRunning {
   readonly kind: "kept_running";
   readonly childRun: string;
-  readonly releasedAt: number;
+  readonly parentEndedAt: number;
 }
 
 export type CtxRecordFinishAns =
@@ -3561,7 +3561,7 @@ export interface CtxWaitFirstAnsStepEndedOutcomeCancelled {
 export interface CtxWaitFirstAnsStepEndedOutcomeKeptRunning {
   readonly kind: "kept_running";
   readonly childRun: string;
-  readonly releasedAt: number;
+  readonly parentEndedAt: number;
 }
 
 export type CtxWaitFirstAnsStepEndedOutcome =
@@ -4494,7 +4494,7 @@ export interface CtxWaitAllAnsAllEndedMembersItemStepOutcomeCancelled {
 export interface CtxWaitAllAnsAllEndedMembersItemStepOutcomeKeptRunning {
   readonly kind: "kept_running";
   readonly childRun: string;
-  readonly releasedAt: number;
+  readonly parentEndedAt: number;
 }
 
 export type CtxWaitAllAnsAllEndedMembersItemStepOutcome =
@@ -5541,17 +5541,17 @@ function decCtxRunStepAnsKeptRunning(raw: WireJson | undefined, dec: WireDecoder
   const rawChildRun = obj["child_run"];
   const fChildRun = dec.expectUuid(rawChildRun, "CtxRunStepAnsKeptRunning.child_run");
 
-  if (!Object.hasOwn(obj, "released_at")) {
-    throw new WireDecodeError("missing member CtxRunStepAnsKeptRunning.released_at");
+  if (!Object.hasOwn(obj, "parent_ended_at")) {
+    throw new WireDecodeError("missing member CtxRunStepAnsKeptRunning.parent_ended_at");
   }
 
-  const rawReleasedAt = obj["released_at"];
-  const fReleasedAt = dec.expectEpochMicros(rawReleasedAt, "CtxRunStepAnsKeptRunning.released_at");
+  const rawParentEndedAt = obj["parent_ended_at"];
+  const fParentEndedAt = dec.expectEpochMicros(rawParentEndedAt, "CtxRunStepAnsKeptRunning.parent_ended_at");
 
   return {
     kind: "kept_running",
     childRun: fChildRun,
-    releasedAt: fReleasedAt,
+    parentEndedAt: fParentEndedAt,
   };
 }
 
@@ -5940,17 +5940,17 @@ function decCtxAwaitStepAnsKeptRunning(raw: WireJson | undefined, dec: WireDecod
   const rawChildRun = obj["child_run"];
   const fChildRun = dec.expectUuid(rawChildRun, "CtxAwaitStepAnsKeptRunning.child_run");
 
-  if (!Object.hasOwn(obj, "released_at")) {
-    throw new WireDecodeError("missing member CtxAwaitStepAnsKeptRunning.released_at");
+  if (!Object.hasOwn(obj, "parent_ended_at")) {
+    throw new WireDecodeError("missing member CtxAwaitStepAnsKeptRunning.parent_ended_at");
   }
 
-  const rawReleasedAt = obj["released_at"];
-  const fReleasedAt = dec.expectEpochMicros(rawReleasedAt, "CtxAwaitStepAnsKeptRunning.released_at");
+  const rawParentEndedAt = obj["parent_ended_at"];
+  const fParentEndedAt = dec.expectEpochMicros(rawParentEndedAt, "CtxAwaitStepAnsKeptRunning.parent_ended_at");
 
   return {
     kind: "kept_running",
     childRun: fChildRun,
-    releasedAt: fReleasedAt,
+    parentEndedAt: fParentEndedAt,
   };
 }
 
@@ -6137,17 +6137,17 @@ function decCtxRunInlineStepAnsKeptRunning(raw: WireJson | undefined, dec: WireD
   const rawChildRun = obj["child_run"];
   const fChildRun = dec.expectUuid(rawChildRun, "CtxRunInlineStepAnsKeptRunning.child_run");
 
-  if (!Object.hasOwn(obj, "released_at")) {
-    throw new WireDecodeError("missing member CtxRunInlineStepAnsKeptRunning.released_at");
+  if (!Object.hasOwn(obj, "parent_ended_at")) {
+    throw new WireDecodeError("missing member CtxRunInlineStepAnsKeptRunning.parent_ended_at");
   }
 
-  const rawReleasedAt = obj["released_at"];
-  const fReleasedAt = dec.expectEpochMicros(rawReleasedAt, "CtxRunInlineStepAnsKeptRunning.released_at");
+  const rawParentEndedAt = obj["parent_ended_at"];
+  const fParentEndedAt = dec.expectEpochMicros(rawParentEndedAt, "CtxRunInlineStepAnsKeptRunning.parent_ended_at");
 
   return {
     kind: "kept_running",
     childRun: fChildRun,
-    releasedAt: fReleasedAt,
+    parentEndedAt: fParentEndedAt,
   };
 }
 
@@ -6334,17 +6334,17 @@ function decCtxRunDatabaseStepAnsKeptRunning(raw: WireJson | undefined, dec: Wir
   const rawChildRun = obj["child_run"];
   const fChildRun = dec.expectUuid(rawChildRun, "CtxRunDatabaseStepAnsKeptRunning.child_run");
 
-  if (!Object.hasOwn(obj, "released_at")) {
-    throw new WireDecodeError("missing member CtxRunDatabaseStepAnsKeptRunning.released_at");
+  if (!Object.hasOwn(obj, "parent_ended_at")) {
+    throw new WireDecodeError("missing member CtxRunDatabaseStepAnsKeptRunning.parent_ended_at");
   }
 
-  const rawReleasedAt = obj["released_at"];
-  const fReleasedAt = dec.expectEpochMicros(rawReleasedAt, "CtxRunDatabaseStepAnsKeptRunning.released_at");
+  const rawParentEndedAt = obj["parent_ended_at"];
+  const fParentEndedAt = dec.expectEpochMicros(rawParentEndedAt, "CtxRunDatabaseStepAnsKeptRunning.parent_ended_at");
 
   return {
     kind: "kept_running",
     childRun: fChildRun,
-    releasedAt: fReleasedAt,
+    parentEndedAt: fParentEndedAt,
   };
 }
 
@@ -7046,17 +7046,17 @@ function decCtxRunChildAnsKeptRunning(raw: WireJson | undefined, dec: WireDecode
   const rawChildRun = obj["child_run"];
   const fChildRun = dec.expectUuid(rawChildRun, "CtxRunChildAnsKeptRunning.child_run");
 
-  if (!Object.hasOwn(obj, "released_at")) {
-    throw new WireDecodeError("missing member CtxRunChildAnsKeptRunning.released_at");
+  if (!Object.hasOwn(obj, "parent_ended_at")) {
+    throw new WireDecodeError("missing member CtxRunChildAnsKeptRunning.parent_ended_at");
   }
 
-  const rawReleasedAt = obj["released_at"];
-  const fReleasedAt = dec.expectEpochMicros(rawReleasedAt, "CtxRunChildAnsKeptRunning.released_at");
+  const rawParentEndedAt = obj["parent_ended_at"];
+  const fParentEndedAt = dec.expectEpochMicros(rawParentEndedAt, "CtxRunChildAnsKeptRunning.parent_ended_at");
 
   return {
     kind: "kept_running",
     childRun: fChildRun,
-    releasedAt: fReleasedAt,
+    parentEndedAt: fParentEndedAt,
   };
 }
 
@@ -7382,17 +7382,17 @@ function decCtxRecordBeginAnsRecordedOutcomeKeptRunning(raw: WireJson | undefine
   const rawChildRun = obj["child_run"];
   const fChildRun = dec.expectUuid(rawChildRun, "CtxRecordBeginAnsRecordedOutcomeKeptRunning.child_run");
 
-  if (!Object.hasOwn(obj, "released_at")) {
-    throw new WireDecodeError("missing member CtxRecordBeginAnsRecordedOutcomeKeptRunning.released_at");
+  if (!Object.hasOwn(obj, "parent_ended_at")) {
+    throw new WireDecodeError("missing member CtxRecordBeginAnsRecordedOutcomeKeptRunning.parent_ended_at");
   }
 
-  const rawReleasedAt = obj["released_at"];
-  const fReleasedAt = dec.expectEpochMicros(rawReleasedAt, "CtxRecordBeginAnsRecordedOutcomeKeptRunning.released_at");
+  const rawParentEndedAt = obj["parent_ended_at"];
+  const fParentEndedAt = dec.expectEpochMicros(rawParentEndedAt, "CtxRecordBeginAnsRecordedOutcomeKeptRunning.parent_ended_at");
 
   return {
     kind: "kept_running",
     childRun: fChildRun,
-    releasedAt: fReleasedAt,
+    parentEndedAt: fParentEndedAt,
   };
 }
 
@@ -7563,17 +7563,17 @@ function decCtxRecordFinishAnsKeptRunning(raw: WireJson | undefined, dec: WireDe
   const rawChildRun = obj["child_run"];
   const fChildRun = dec.expectUuid(rawChildRun, "CtxRecordFinishAnsKeptRunning.child_run");
 
-  if (!Object.hasOwn(obj, "released_at")) {
-    throw new WireDecodeError("missing member CtxRecordFinishAnsKeptRunning.released_at");
+  if (!Object.hasOwn(obj, "parent_ended_at")) {
+    throw new WireDecodeError("missing member CtxRecordFinishAnsKeptRunning.parent_ended_at");
   }
 
-  const rawReleasedAt = obj["released_at"];
-  const fReleasedAt = dec.expectEpochMicros(rawReleasedAt, "CtxRecordFinishAnsKeptRunning.released_at");
+  const rawParentEndedAt = obj["parent_ended_at"];
+  const fParentEndedAt = dec.expectEpochMicros(rawParentEndedAt, "CtxRecordFinishAnsKeptRunning.parent_ended_at");
 
   return {
     kind: "kept_running",
     childRun: fChildRun,
-    releasedAt: fReleasedAt,
+    parentEndedAt: fParentEndedAt,
   };
 }
 
@@ -14814,17 +14814,17 @@ function decCtxWaitFirstAnsStepEndedOutcomeKeptRunning(raw: WireJson | undefined
   const rawChildRun = obj["child_run"];
   const fChildRun = dec.expectUuid(rawChildRun, "CtxWaitFirstAnsStepEndedOutcomeKeptRunning.child_run");
 
-  if (!Object.hasOwn(obj, "released_at")) {
-    throw new WireDecodeError("missing member CtxWaitFirstAnsStepEndedOutcomeKeptRunning.released_at");
+  if (!Object.hasOwn(obj, "parent_ended_at")) {
+    throw new WireDecodeError("missing member CtxWaitFirstAnsStepEndedOutcomeKeptRunning.parent_ended_at");
   }
 
-  const rawReleasedAt = obj["released_at"];
-  const fReleasedAt = dec.expectEpochMicros(rawReleasedAt, "CtxWaitFirstAnsStepEndedOutcomeKeptRunning.released_at");
+  const rawParentEndedAt = obj["parent_ended_at"];
+  const fParentEndedAt = dec.expectEpochMicros(rawParentEndedAt, "CtxWaitFirstAnsStepEndedOutcomeKeptRunning.parent_ended_at");
 
   return {
     kind: "kept_running",
     childRun: fChildRun,
-    releasedAt: fReleasedAt,
+    parentEndedAt: fParentEndedAt,
   };
 }
 
@@ -17584,17 +17584,17 @@ function decCtxWaitAllAnsAllEndedMembersItemStepOutcomeKeptRunning(raw: WireJson
   const rawChildRun = obj["child_run"];
   const fChildRun = dec.expectUuid(rawChildRun, "CtxWaitAllAnsAllEndedMembersItemStepOutcomeKeptRunning.child_run");
 
-  if (!Object.hasOwn(obj, "released_at")) {
-    throw new WireDecodeError("missing member CtxWaitAllAnsAllEndedMembersItemStepOutcomeKeptRunning.released_at");
+  if (!Object.hasOwn(obj, "parent_ended_at")) {
+    throw new WireDecodeError("missing member CtxWaitAllAnsAllEndedMembersItemStepOutcomeKeptRunning.parent_ended_at");
   }
 
-  const rawReleasedAt = obj["released_at"];
-  const fReleasedAt = dec.expectEpochMicros(rawReleasedAt, "CtxWaitAllAnsAllEndedMembersItemStepOutcomeKeptRunning.released_at");
+  const rawParentEndedAt = obj["parent_ended_at"];
+  const fParentEndedAt = dec.expectEpochMicros(rawParentEndedAt, "CtxWaitAllAnsAllEndedMembersItemStepOutcomeKeptRunning.parent_ended_at");
 
   return {
     kind: "kept_running",
     childRun: fChildRun,
-    releasedAt: fReleasedAt,
+    parentEndedAt: fParentEndedAt,
   };
 }
 
