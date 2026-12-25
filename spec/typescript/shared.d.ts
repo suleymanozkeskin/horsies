@@ -4,7 +4,7 @@ import type {
   DurableRunRef, GraphRunRef, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, KeyRunEnding, RunAlreadyEnded,
   RunLimitFull, SignalBufferFull, SignalDedupKeyConflict, SignalRefusedWorkflowRunEnding, TargetNotReadable,
   TaskRunRef,
-} from "./horsies";
+} from "./horsies.js";
 
 export type AnyDurableRunRef = DurableRunRef<unknown, unknown, unknown>;
 export type AnyGraphRunRef = GraphRunRef<unknown, unknown>;
