@@ -132,12 +132,11 @@ def program(mode: Mode) -> Program:
             version=1,
             execution=execution,
             deadline=WORKFLOW_DEADLINE,
-            waits_on=(quick, held),
         )
         def onboarding_batch(ctx: horsies.WorkflowContext, value: BatchIn) -> horsies.WorkflowResult[BatchDone]:
             done: list[str] = []
             for key in STEP_ORDER:
-                match ctx.run_step(task_of[key], StepIn(batch_id=value.batch_id, key=key)):
+                match ctx.run_step(task_of[key], StepIn(batch_id=value.batch_id, key=key), among=(quick, held)):
                     case horsies.Completed(step):
                         done.append(step.key)
                     case horsies.NotCompleted() as failure:
@@ -151,14 +150,13 @@ def program(mode: Mode) -> Program:
             version=1,
             execution=execution,
             deadline=WORKFLOW_DEADLINE,
-            waits_on=(quick, held),
         )
         async def onboarding_batch(
             ctx: horsies.AsyncWorkflowContext, value: BatchIn
         ) -> horsies.WorkflowResult[BatchDone]:
             done: list[str] = []
             for key in STEP_ORDER:
-                match await ctx.run_step(task_of[key], StepIn(batch_id=value.batch_id, key=key)):
+                match await ctx.run_step(task_of[key], StepIn(batch_id=value.batch_id, key=key), among=(quick, held)):
                     case horsies.Completed(step):
                         done.append(step.key)
                     case horsies.NotCompleted() as failure:

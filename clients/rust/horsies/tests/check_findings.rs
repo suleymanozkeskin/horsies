@@ -375,32 +375,34 @@ fn a_node_whose_target_the_scan_cannot_name_is_refused_with_no_waits_on() {
 }
 
 #[test]
-fn each_node_whose_target_the_scan_cannot_name_is_a_finding_beside_a_waits_on() {
-    let passed = horsies::check(
+fn each_node_whose_target_the_scan_cannot_name_is_a_problem_also_beside_a_waits_on() {
+    let refused = horsies::check(
         &Definitions::new()
             .task::<WorkTask>()
             .graph::<PicksADeclaredTask>(),
     )
-    .expect("a finding does not fail the check");
-    let finding = (
-        CheckProblemCode::WaitTargetNotNamed,
-        CheckSeverity::Finding,
-        "workflow picks_a_declared_task version 1",
-    );
-    assert_eq!(finding_of(&passed), [finding, finding]);
-    let lines: Vec<u32> = passed
-        .findings
+    .expect_err("a waits_on does not replace the list of a call");
+    let places: Vec<(CheckProblemCode, u32)> = refused
+        .problems
         .iter()
-        .map(|finding| match &finding.location {
-            ProblemLocation::AtSource(source) => source.line,
+        .map(|problem| match &problem.location {
+            ProblemLocation::AtSource(source) => (problem.code, source.line),
             ProblemLocation::NoSource(cause) => panic!("the call has a place: {cause:?}"),
         })
         .collect();
-    assert_eq!(lines[1], lines[0] + 1, "{lines:?}");
+    let first_line = places[0].1;
+    assert_eq!(
+        places,
+        [
+            (CheckProblemCode::WaitTargetsNotDeclared, first_line),
+            (CheckProblemCode::WaitTargetsNotDeclared, first_line + 1),
+        ]
+    );
     assert!(
-        passed.findings[0].detail.contains("calls `task_after`"),
+        refused.problems[0].detail.contains("calls `task_after`")
+            && refused.problems[0].detail.contains("`.among([..])`"),
         "{:?}",
-        passed.findings[0]
+        refused.problems[0]
     );
 }
 
