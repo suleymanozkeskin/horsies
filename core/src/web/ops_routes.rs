@@ -106,7 +106,7 @@ impl From<&HealthCheck> for CheckView {
     }
 }
 
-/// The eight checks, in the order of the report.
+/// The checks, in the order of the report.
 #[derive(Debug, Serialize)]
 pub(crate) struct HealthView {
     pub(super) checks: Vec<CheckView>,
