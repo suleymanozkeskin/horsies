@@ -123,7 +123,7 @@ async fn the_health_report_holds_its_eight_checks() {
     )
     .await
     .expect("the report reads");
-    assert_eq!(report.checks.len(), 8);
+    assert_eq!(report.checks.len(), 9);
 }
 
 #[tokio::test]

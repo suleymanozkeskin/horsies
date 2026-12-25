@@ -231,7 +231,7 @@ pub(crate) const EXPECTED_REFUSAL_CODES: [&str; 215] = [
 ];
 
 /// The members of the v9 `CheckProblemCode`, in the order of the stub.
-pub(crate) const EXPECTED_CHECK_PROBLEM_CODES: [&str; 167] = [
+pub(crate) const EXPECTED_CHECK_PROBLEM_CODES: [&str; 168] = [
     "NODE_ID_REPEATED",
     "NODE_ID_INVALID",
     "NODE_INPUT_TYPE_MISMATCH",
