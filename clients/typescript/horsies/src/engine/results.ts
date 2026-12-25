@@ -1,8 +1,8 @@
-// Results (`ok`, `err`), `HorsiesDefect`, `PROCESS_LOSS_CODES`, `OutcomeUnknown`,
+// Results (`ok`, `err`), `HorsiesDefect`, `PROCESS_LOSS_CODES`, `TIMEOUT_CODES`, `OutcomeUnknown`,
 // and wire refusal-record decoding into the closed 60-member v9 `Refusal` union.
 
 import { HorsiesDefect } from "../defect.ts";
-import { BuiltInCode, PROCESS_LOSS_CODES as CORE_PROCESS_LOSS_CODES } from "../_catalog/catalog.ts";
+import { BuiltInCode, PROCESS_LOSS_CODES as CORE_PROCESS_LOSS_CODES, TIMEOUT_CODES as CORE_TIMEOUT_CODES } from "../_catalog/catalog.ts";
 import { decodeRefusalRecord } from "../_catalog/wire_common.ts";
 import type { DomainRefusalRecord, RefusalRecord, WireJson, WireJsonObject } from "../_catalog/wire_common.ts";
 import { makeErr, makeOk } from "../api/outcomes.ts";
@@ -131,12 +131,16 @@ export function err<E>(error: E): Err<E> {
   return makeErr(error, undefined, "err");
 }
 
-/** The process-loss codes of the core catalog. No retry takes `UNHANDLED_MAYBE_OUTCOME`, so it is never in this list. */
-export const PROCESS_LOSS_CODES: readonly RetryableBuiltInCode[] = Object.freeze(
-  CORE_PROCESS_LOSS_CODES.filter(
-    (code): code is RetryableBuiltInCode => code !== BuiltInCode.UNHANDLED_MAYBE_OUTCOME,
-  ),
-);
+/** The codes of `set` that a retry policy can name. No retry takes `UNHANDLED_MAYBE_OUTCOME`. */
+function retryableCodes(set: readonly BuiltInCode[]): readonly RetryableBuiltInCode[] {
+  return Object.freeze(set.filter((code): code is RetryableBuiltInCode => code !== BuiltInCode.UNHANDLED_MAYBE_OUTCOME));
+}
+
+/** The process-loss codes of the core catalog. */
+export const PROCESS_LOSS_CODES: readonly RetryableBuiltInCode[] = retryableCodes(CORE_PROCESS_LOSS_CODES);
+
+/** The timeout codes of the core catalog. */
+export const TIMEOUT_CODES: readonly RetryableBuiltInCode[] = retryableCodes(CORE_TIMEOUT_CODES);
 
 /** Factory for building an `InvalidCall` reason directly from TypeScript pure checks. */
 export function makeInvalidCall(

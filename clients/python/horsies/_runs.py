@@ -8,6 +8,7 @@ from datetime import datetime
 from enum import Enum, StrEnum
 from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, Self, final
 
+import horsies._catalog.catalog as _catalog
 import horsies._core as _core
 from horsies._catalog.catalog import (
     ChildProcessExitKind as ChildProcessExitKind,
@@ -58,18 +59,14 @@ if TYPE_CHECKING:
     from horsies._reasons import ValueErased
 
 
-PROCESS_LOSS_CODES: Final[tuple[BuiltInCode, ...]] = (
-    BuiltInCode.ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS,
-    BuiltInCode.ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED,
-    BuiltInCode.ATTEMPT_LOST_WITH_WORKER,
-    BuiltInCode.ATTEMPT_LOST_AT_WORKER_SHUTDOWN,
-    BuiltInCode.ATTEMPT_LOST_SEAT_LEASE_EXPIRED,
-    BuiltInCode.ATTEMPT_LOST_SEAT_DEFECT,
-    BuiltInCode.NEIGHBOUR_BLOCKED_LOOP,
-    BuiltInCode.NEIGHBOUR_STUCK,
-)
+PROCESS_LOSS_CODES: Final[tuple[BuiltInCode, ...]] = tuple(BuiltInCode(code.value) for code in _catalog.PROCESS_LOSS_CODES)
 """Process-loss codes not caused by the attempt itself (the six `ATTEMPT_LOST_*` codes, `NEIGHBOUR_BLOCKED_LOOP`, and
 `NEIGHBOUR_STUCK`); pass with `on=(..., *PROCESS_LOSS_CODES)` in a retry policy.
+"""
+
+TIMEOUT_CODES: Final[tuple[BuiltInCode, ...]] = tuple(BuiltInCode(code.value) for code in _catalog.TIMEOUT_CODES)
+"""The codes of an attempt that ran longer than its `timeout`: `TASK_TIMEOUT`, or `TASK_STUCK` when its body did not stop.
+A retry policy that names only `TASK_TIMEOUT` does not retry a stuck attempt; pass `on=(..., *TIMEOUT_CODES)`.
 """
 
 

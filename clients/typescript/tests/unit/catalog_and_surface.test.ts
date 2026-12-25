@@ -186,7 +186,7 @@ describe("v10 public surface parity with frozen horsies.d.ts", () => {
     const expected = parseFrozenRuntimeExports(frozenDts);
     const actual = Object.keys(horsies).sort();
 
-    assert.equal(expected.length, 58);
+    assert.equal(expected.length, 59);
     assert.deepEqual(
       expected.filter((name) => !actual.includes(name)),
       [],
@@ -277,6 +277,15 @@ describe("generated catalog, defaults, and package metadata", () => {
     for (const code of catalog.PROCESS_LOSS_CODES) {
       assert.ok(builtInValues.has(code), `${code} must belong to BuiltInCode`);
     }
+  });
+
+  it("exports TIMEOUT_CODES as the two ends of an attempt over its timeout, and a retry policy takes them", () => {
+    assert.ok(Object.isFrozen(horsies.TIMEOUT_CODES));
+    assert.deepEqual(horsies.TIMEOUT_CODES, ["TASK_TIMEOUT", "TASK_STUCK"]);
+    assert.deepEqual(horsies.TIMEOUT_CODES, catalog.TIMEOUT_CODES);
+    assert.doesNotThrow(() =>
+      horsies.Retry.fixed({ maxAttempts: 2, delay: horsies.Duration.seconds(1), on: [...horsies.TIMEOUT_CODES] }),
+    );
   });
 
   it("exports SUPPORTED_EXECUTION_KINDS as frozen ['ISOLATED', 'SHARED_ASYNC', 'SHARED_THREAD']", () => {

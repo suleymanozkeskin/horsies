@@ -288,6 +288,22 @@ def test_fire_refusal_code_has_the_codes_of_the_list_of_the_fires_and_of_the_fee
     assert codes == set(get_args(cat_events.FireRefusalNotice.__value__))
 
 
+def test_the_timeout_codes_are_the_two_ends_of_an_attempt_over_its_timeout() -> None:
+    """`TIMEOUT_CODES` holds exactly the two codes, and a retry policy takes them."""
+    assert horsies.TIMEOUT_CODES == (horsies.BuiltInCode.TASK_TIMEOUT, horsies.BuiltInCode.TASK_STUCK)
+    assert not set(horsies.TIMEOUT_CODES) & set(horsies.PROCESS_LOSS_CODES)
+
+    @horsies.task(
+        'retried_after_every_timeout', execution=horsies.Execution.SHARED, timeout=timedelta(seconds=1),
+        retry=horsies.Retry.fixed(max_attempts=2, delay=timedelta(seconds=1), on=(*horsies.TIMEOUT_CODES,)),
+    )
+    async def retried_after_every_timeout(attempt: horsies.AsyncAttempt, input: str) -> horsies.TaskResult[str]:
+        return horsies.Ok(input)
+
+    checked = horsies.check(horsies.Definitions(tasks=(retried_after_every_timeout,)))
+    assert isinstance(checked, horsies.Ok), checked
+
+
 def test_producer_metrics_and_protocol_catalog_pins() -> None:
     """Generated producer metrics, event schemas, protocol numbers, and baseline SQL files are populated."""
     assert cat_pm.TASK_SENT_NAME

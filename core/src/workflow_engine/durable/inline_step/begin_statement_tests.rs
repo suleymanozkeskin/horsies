@@ -3,6 +3,9 @@
 //! task run row leaves the other writes as they are. Each test runs the
 //! production path (`run_durable_wake_up`), and its function writes the row
 //! after the wake-up read the record and before it makes the call.
+//!
+//! And the wake-up span of the step row: it is the span of the wake-up that
+//! the run is in, and the statement takes it as a parameter.
 
 #![deny(
     clippy::too_many_lines,
@@ -18,7 +21,7 @@ use std::sync::{Arc, Mutex};
 use tokio_postgres::Client;
 use uuid::Uuid;
 
-use super::{InlineStepConfig, BEGIN_NEW_STEP_STATEMENT};
+use super::{begin_new_step_sql, InlineStepConfig, BEGIN_NEW_STEP_STATEMENT};
 use crate::broker::error::BrokerError;
 use crate::core::history::identity::uuid7::uuid_time_birth_at;
 use crate::db::{RefusalCause, StatementFailure};
@@ -191,5 +194,76 @@ async fn a_begin_of_a_step_whose_task_run_is_there_writes_the_step_and_its_count
         record_of(fx.db.client(), step.run).await,
         (1, 1, 1, 0),
         "after the end: one step, one task run, one outcome, no open step"
+    );
+}
+
+/// The wake-up span of the row of the first step of `run`, and the span of the
+/// wake-up that the run is in (none outside a wake-up).
+async fn spans_of(client: &Client, run: Uuid) -> (i64, Option<i64>) {
+    let row = client
+        .query_one(
+            "SELECT s.wake_up_span_id, r.wake_up_span_id \
+             FROM horsies.horsies_workflow_run_steps s \
+             JOIN horsies.horsies_workflow_runs r ON r.id = s.workflow_run_id \
+             WHERE s.workflow_run_id = $1 AND s.step_seq = 1",
+            &[&run],
+        )
+        .await
+        .expect("read the spans of the step and of its run");
+    (row.get(0), row.get(1))
+}
+
+/// The row of a new step names the wake-up that opened it: while the body of
+/// the step runs, its wake-up span is the span of the wake-up that the run is
+/// in.
+#[tokio::test]
+async fn the_row_of_a_new_step_has_the_span_of_its_wake_up() {
+    let fx = DurableFixture::new().await;
+    let step = first_step(&fx).await;
+    let reader = Arc::new(fx.db.connect().await);
+    let seen_by_the_body = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&seen_by_the_body);
+
+    let outcome = turn(&fx, &long_wake_up(&fx), move |ctx| {
+        Box::pin(async move {
+            let config = InlineStepConfig::default();
+            let _ended = ctx
+                .inline_step("work.inline", b"1".to_vec(), config, &[], |input| {
+                    let (reader, seen) = (Arc::clone(&reader), Arc::clone(&seen));
+                    async move {
+                        let spans = spans_of(&reader, step.run).await;
+                        seen.lock().expect("the spans").push(spans);
+                        Ok(input)
+                    }
+                })
+                .await?;
+            Ok(DurableBodyResult::Completed(b"\"ok\"".to_vec()))
+        })
+    })
+    .await;
+
+    assert!(
+        matches!(outcome, Ok(DurableTurnOutcome::Completed { .. })),
+        "{outcome:?}"
+    );
+    let seen = seen_by_the_body.lock().expect("the spans").clone();
+    match seen.as_slice() {
+        [(of_the_step, Some(of_the_wake_up))] => assert_eq!(
+            of_the_step, of_the_wake_up,
+            "the step row has the span of the wake-up that the run is in"
+        ),
+        other => panic!("the body runs once, inside a wake-up: {other:?}"),
+    }
+}
+
+/// The begin statement of a new step takes the wake-up span as a parameter.
+/// It calls no function for it: the function that reads the span of a run
+/// sends a statement of its own at each call.
+#[test]
+fn the_begin_statement_asks_no_function_for_the_wake_up_span() {
+    let sql = begin_new_step_sql("steps_leaf", "run_leaf");
+    assert!(
+        !sql.contains("horsies_active_wake_up_span_id"),
+        "the begin statement: {sql}"
     );
 }
