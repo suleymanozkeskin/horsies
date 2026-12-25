@@ -13,6 +13,8 @@ import urllib.error
 import urllib.request
 from typing import Any, Literal
 
+from faults.tier1.harness.http_error_body import read_error_body
+
 StreamDirection = Literal['upstream', 'downstream']
 
 
@@ -41,7 +43,7 @@ class ToxiproxyClient:
                 raw = resp.read()
         except urllib.error.HTTPError as exc:
             status = exc.code
-            raw = exc.read()
+            raw = read_error_body(exc, method=method, url=url)
         if status not in allowed_statuses:
             detail = raw.decode('utf-8', errors='replace')
             raise RuntimeError(
