@@ -17,6 +17,8 @@ use serde::{Deserialize, Serialize};
 /// primary key. By the page layout of PostgreSQL a chunk of one byte takes 76 bytes in the table
 /// (4 line pointer, 24 header, 42 columns, 1 length, 1 byte, rounded up to 8) and 36 in the index
 /// (4 line pointer, 8 header, 24 key). So many small chunks reach the limit as few large ones do.
+/// PostgreSQL stores a large chunk in pieces of about 2 KB, each a row of its own; that is about 3
+/// percent more for a full chunk, and it is not counted.
 pub const OUTPUT_CHUNK_ROW_BYTES: u64 = 112;
 
 /// The limit of a task that declares none. PostgreSQL stores at most 1 GB in one field, so an
@@ -37,7 +39,8 @@ pub enum OutputLimit {
     /// From 1 to [`OUTPUT_LIMIT_MAXIMUM_BYTES`].
     AtMost(NonZeroU64),
     /// The task declares that its output has no limit. The end marker then comes only before the
-    /// chunk number runs out.
+    /// chunk number runs out. All runs of one retention class and one id range share a table, and
+    /// PostgreSQL stores at most 32 TB in one, so that table can be full before.
     Unlimited,
 }
 

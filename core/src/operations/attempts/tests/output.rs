@@ -373,9 +373,10 @@ async fn a_write_on_an_unreachable_database_is_recorded_and_the_next_write_is_st
     );
 }
 
-/// The first write after the cut reads the end marker; the writes after it send no statement.
+/// The first write after the cut reads the end marker and is recorded; the writes after it send no
+/// statement and record nothing.
 #[tokio::test]
-async fn a_write_after_a_known_cut_asks_no_database() {
+async fn a_write_after_a_known_cut_asks_no_database_and_records_nothing() {
     let attempt = started_attempt("out-known-cut", plain_codec()).await;
     let _cut = cut_output_for_test(
         &attempt.fixture.core,
@@ -393,6 +394,8 @@ async fn a_write_after_a_known_cut_asks_no_database() {
         answer.expect("a refused progress write answers success");
     };
 
+    let capture = crate::test_support::LogCapture::new();
+    let _capturing = capture.set_default();
     let before = sent();
     write_again().await;
     let after_the_first = sent();
@@ -400,5 +403,10 @@ async fn a_write_after_a_known_cut_asks_no_database() {
     write_again().await;
     write_again().await;
     assert_eq!(sent(), after_the_first);
+    let events = capture.events();
+    let recorded = events
+        .iter()
+        .filter(|event| event.target == "horsies_core::operations::dispatch");
+    assert_eq!(recorded.count(), 1, "one record for the cut");
     assert_eq!(stored_chunks(&attempt).await.len(), 1, "the marker alone");
 }

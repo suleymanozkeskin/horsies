@@ -78,7 +78,7 @@ impl AttemptOwnOperation for WriteOutput {
 ///
 /// Writes one row to the output table of the run and commits it: the chunk, or the
 /// end marker when the chunk would pass the output limit of the task. After that a write
-/// of the attempt is refused with no statement. A failure before the commit leaves no row; a lost
+/// of the attempt does nothing: no statement, and no record of its own. A failure before the commit leaves no row; a lost
 /// reply may hide a committed row.
 async fn write_chunk(
     operation: WriteOutput,
@@ -92,7 +92,8 @@ async fn write_chunk(
         operation.run.run,
     )?;
     if on.cut_outputs().holds(&attempt.fence) {
-        return output_answer(AppendOutputOutcome::OutputEnded);
+        // The write that met the cut was recorded; a body that goes on writing records no more.
+        return Ok(());
     }
     let pools = on.open_pools().map_err(|error| error.failure(&SITE))?;
     let request = AppendOutputChunkRequest {
