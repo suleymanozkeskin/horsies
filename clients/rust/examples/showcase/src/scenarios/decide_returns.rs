@@ -4,8 +4,8 @@
 use std::convert::Infallible;
 
 use horsies::{
-    Client, DurableFunction, PageRequest, PublishedReadAnswer, Reason, RunFilter, RunSummary, Signal,
-    SignalOutcome, Value, WorkflowRunId,
+    Client, DurableFunction, PageRequest, PublishedReadAnswer, Reason, RunFilter, RunSummary,
+    Signal, SignalOutcome, Value, WorkflowRunId,
 };
 
 use crate::settings::resolve_database_settings;
@@ -91,7 +91,9 @@ async fn decide_run<D: DurableFunction, P: Value + Copy>(
         Ok(PublishedReadAnswer::Published(ReviewStage::Decided)) => {
             return Ok("has its decision".to_owned())
         }
-        Ok(PublishedReadAnswer::NotPublishedYet) => return Ok("does not wait for a person".to_owned()),
+        Ok(PublishedReadAnswer::NotPublishedYet) => {
+            return Ok("does not wait for a person".to_owned())
+        }
         Err(reason) => return Err(format!("the stage was not read: {}", reason.code())),
     }
     let call = signal.with(decision).dedup_key(&dedup_key);

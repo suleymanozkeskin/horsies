@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use horsies::{
-    Client, Deadline, DurableFunction, DurableRunRef, RequestEndOutcome, Graph, InvalidCall,
-    KeyedSendOutcome, Once, ParseInvalid, PublishedReadAnswer, Reason, ReasonCode, ReplyWaitAnswer,
+    Client, Deadline, DurableFunction, DurableRunRef, Graph, InvalidCall, KeyedSendOutcome, Once,
+    ParseInvalid, PublishedReadAnswer, Reason, ReasonCode, ReplyWaitAnswer, RequestEndOutcome,
     RetryCondition, RunRef, ScheduleCreateOutcome, SendOutcome, SignalOutcome, Signaled, StartHeld,
     StartOutcome, StartReason, Task, TaskRunRef, WaitAnswer, WaitError, WorkflowRunId,
     WorkflowRunState,

@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use chrono_tz::UTC;
 use horsies::{
-    AnyRunRef, CommandOutcome, ScheduleFireOutcome, PageRequest, RunFilter, RunId, Schedule,
-    ScheduleCreateOutcome, SchedulePattern, ScheduleReadReason, ScheduleStateCode, WaitAnswer,
+    AnyRunRef, CommandOutcome, PageRequest, RunFilter, RunId, Schedule, ScheduleCreateOutcome,
+    ScheduleFireOutcome, SchedulePattern, ScheduleReadReason, ScheduleStateCode, WaitAnswer,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
 use horsies_e2e::invariants;

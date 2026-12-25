@@ -1961,7 +1961,7 @@ call_failure!(
     Signal(RecordedSignalReason),
     SignalOrStart(RecordedSignalOrStartReason),
     Read(RecordedReadReason),
-    ValueRead(RecordedPublishedReadReason),
+    PublishedRead(RecordedPublishedReadReason),
     TaskCancel(RecordedTaskCancelReason),
     WorkflowCommand(RecordedWorkflowCommandReason),
     RequestEnd(RecordedRequestEndReason),

@@ -41,6 +41,7 @@ HEADER = '''//! The blocking forms: the blocking client and its sub-surfaces, th
 
 use std::time::Duration;
 
+use crate::sets::*;
 use crate::*;
 
 /// The caller's own blocking driver connection, in an open transaction. Parameters use PostgreSQL `$1, $2, ...`.

@@ -5,9 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use horsies::{
-    BuiltInCode, Client, CommandOutcome, EndHookNotStartedCause, EndHooksReadAnswer, FeedEvent, Origin,
-    Reason, ReasonCode, RunDeadline, RunEndKind, RunId, RunningSteps, SignalOutcome, StepKind,
-    TaskRunEndReason, WaitAnswer, WaitError, WorkflowRef, WorkflowRunEvent,
+    BuiltInCode, Client, CommandOutcome, EndHookNotStartedCause, EndHooksReadAnswer, FeedEvent,
+    Origin, Reason, ReasonCode, RunDeadline, RunEndKind, RunId, RunningSteps, SignalOutcome,
+    StepKind, TaskRunEndReason, WaitAnswer, WaitError, WorkflowRef, WorkflowRunEvent,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::invariants::{self, BodyKey, StepAddress, body_key, completed_text, effect_set};
@@ -36,7 +36,9 @@ async fn hook_runs<W: WorkflowRef>(
     wait_until(
         async || match app.end_hooks(subject).await {
             Ok(EndHooksReadAnswer::Found(runs)) if runs.len() == count => Some(runs),
-            Ok(EndHooksReadAnswer::SubjectNotEnded) | Ok(EndHooksReadAnswer::Found(_)) | Err(_) => None,
+            Ok(EndHooksReadAnswer::SubjectNotEnded) | Ok(EndHooksReadAnswer::Found(_)) | Err(_) => {
+                None
+            }
         },
         STEP_BOUND,
         what,
@@ -54,7 +56,9 @@ async fn step_hook_runs<W: WorkflowRef>(
     wait_until(
         async || match app.step_end_hooks(subject, step.clone()).await {
             Ok(EndHooksReadAnswer::Found(runs)) if runs.len() == count => Some(runs),
-            Ok(EndHooksReadAnswer::SubjectNotEnded) | Ok(EndHooksReadAnswer::Found(_)) | Err(_) => None,
+            Ok(EndHooksReadAnswer::SubjectNotEnded) | Ok(EndHooksReadAnswer::Found(_)) | Err(_) => {
+                None
+            }
         },
         STEP_BOUND,
         what,
