@@ -114,21 +114,10 @@ jobs:
         with:
           bun-version: ${{ env.TYPESCRIPT_BUN_VERSION }}
 
-      - name: Raise max_connections of the test server to 300
+      - name: Set the test server up
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
-        run: |
-          docker exec "$POSTGRES_CONTAINER" psql -U postgres -c "ALTER SYSTEM SET max_connections = 300"
-          docker restart "$POSTGRES_CONTAINER"
-          for _ in $(seq 1 30); do
-            if docker exec "$POSTGRES_CONTAINER" pg_isready -U postgres -q; then
-              docker exec "$POSTGRES_CONTAINER" psql -U postgres -Atc "SHOW max_connections"
-              exit 0
-            fi
-            sleep 1
-          done
-          echo "the test server accepts no connection 30 s after its restart" >&2
-          exit 1
+        run: .github/scripts/prepare-test-server.sh "$POSTGRES_CONTAINER"
 
       - name: Run the revert check
         env:
