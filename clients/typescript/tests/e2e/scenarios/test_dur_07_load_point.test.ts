@@ -1,8 +1,8 @@
 // Scenario DUR-07 (durable): the wait_all load point.
 //
 // One durable run starts 1,000 queued step members and waits on all of them with waitAll. The members stand at a gate
-// until every member started; the test opens the gate and every member ends. The scenario asserts that the wait wakes
-// the run once, that the answer carries exactly 1,000 outcomes in order, that every member ended once, that no wake-up
+// until every member started; the test opens the gate and every member ends. The scenario asserts that no wake-up
+// suspends early beside running members, that the wait is answered once, that the answer carries exactly 1,000 outcomes in order, that every member ended once, that no wake-up
 // is left open, and that the history checks hold. A second variant starts two workers, has every member start at the
 // gate, lets one member end, kills one worker while the other members wait, and opens the second gate: the run still
 // wakes once and no member ends twice or applies its effect twice.
@@ -20,6 +20,7 @@ import {
   FINISH_GATE,
   HOLD_GATE,
   MEMBER_COUNT,
+  WAKE_UP_LINGER_MS,
   program,
   type LoadDone,
 } from "./programs/load_point.ts";
@@ -108,12 +109,18 @@ async function checkLoadEnd(
   assert.equal(new Set(generations).size, wakeUps.length, `wake-ups repeat a generation: ${JSON.stringify(generations)}`);
 
   if (endsTogether) {
-    // guarantee: D15p
-    assert.deepEqual(
-      wakeUps.map((event) => event.endedHow),
-      ["SUSPENDED", "WORKFLOW_RUN_ENDED"],
-      JSON.stringify(wakeUps),
-    );
+    assert.ok(wakeUps.length >= 2, `one wake-up opens the wait, a later one ends the run: ${JSON.stringify(wakeUps)}`);
+
+    // The member ends arm the run: a wake-up folds them and keeps its claim while members are in flight. It suspends
+    // with the wait still open only when its time slice (10 s) is over, or when no end came for the linger time. So a
+    // machine that needs longer for the 1,000 ends gives more wake-ups, and none of them is shorter than the linger
+    // time. A wake-up for each end, or one that suspends beside running members, is shorter.
+    for (const event of wakeUps.slice(1, -1)) {
+      const lastedMs = event.endedAt.toDate().getTime() - event.beganAt.toDate().getTime();
+
+      // guarantee: D15p
+      assert.ok(lastedMs >= WAKE_UP_LINGER_MS, `a wake-up suspended after ${String(lastedMs)} ms: ${JSON.stringify(wakeUps)}`);
+    }
   }
 
   // guarantee: D15p

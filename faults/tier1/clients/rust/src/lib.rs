@@ -1512,7 +1512,7 @@ async fn read_command(
     if !matches!(cmd_kind, "l47" | "l48_send_in" | "l48_rerun") {
         return Err(format!("unknown cmd_kind {cmd_kind:?}"));
     }
-    let parsed = match DeferredCall::parse(cmd_text) {
+    let parsed = match cmd_text.parse::<DeferredCall>() {
         Ok(parsed) => parsed,
         Err(_) => return Ok(command_json("not_parsed", None, None, None, None)),
     };

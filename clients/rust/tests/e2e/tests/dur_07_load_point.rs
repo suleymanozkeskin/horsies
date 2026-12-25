@@ -1,8 +1,8 @@
 //! Scenario DUR-07 (durable): the wait_all load point.
 //!
 //! One durable run starts 1,000 queued step members and waits on all of them with wait_all. The members stand at a gate
-//! until every member started; the test opens the gate and every member ends. The scenario asserts that the wait wakes
-//! the run once, that the answer carries exactly 1,000 outcomes in order, that every member ended once, that no wake-up
+//! until every member started; the test opens the gate and every member ends. The scenario asserts that no wake-up
+//! suspends early beside running members, that the wait is answered once, that the answer carries exactly 1,000 outcomes in order, that every member ended once, that no wake-up
 //! is left open, and that the history checks hold. A second variant starts two workers, has every member start at the
 //! gate, lets one member end, kills one worker while the other members wait, and opens the second gate: the run still
 //! wakes once and no member ends twice or applies its effect twice.
@@ -23,7 +23,7 @@ use horsies_e2e::ledger;
 use horsies_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
 use horsies_e2e::programs::load_point::{
     self as program, END_BOUND, FINISH_GATE, HOLD_GATE, LoadDone, LoadIn, LoadRef, MEMBER_COUNT,
-    MemberRef, START_BOUND,
+    MemberRef, START_BOUND, WAKE_UP_LINGER,
 };
 use horsies_e2e::scenario_per_mode;
 use horsies_e2e::selection::{Mode, Program, Selection};
@@ -84,6 +84,38 @@ async fn open_wake_up_count(app: &Client) -> u32 {
         .sum()
 }
 
+/// One ended wake-up of the run, as its history shows it.
+#[derive(Debug)]
+struct WakeUpRead {
+    began_at: horsies::Timestamp,
+    ended_at: horsies::Timestamp,
+    generation: u64,
+    ended_how: WakeUpEndCode,
+}
+
+/// Between the wake-up that opened the wait and the one that ended the run, no wake-up is shorter than the linger time.
+///
+/// The member ends arm the run: a wake-up folds them and keeps its claim while members are in flight. It suspends
+/// with the wait still open only when its time slice (10 s) is over, or when no end came for the linger time. So a
+/// machine that needs longer for the 1,000 ends gives more wake-ups, and none of them is shorter than the linger
+/// time. A wake-up for each end, or one that suspends beside running members, is shorter.
+fn check_no_short_suspend(wake_ups: &[WakeUpRead]) {
+    assert!(
+        wake_ups.len() >= 2,
+        "one wake-up opens the wait, a later one ends the run: {wake_ups:?}"
+    );
+    for wake_up in &wake_ups[1..wake_ups.len() - 1] {
+        let lasted = (wake_up.ended_at - wake_up.began_at)
+            .to_std()
+            .expect("a wake-up ends after it began");
+        // guarantee: D15p
+        assert!(
+            lasted >= WAKE_UP_LINGER,
+            "a wake-up suspended after {lasted:?} beside running members: {wake_ups:?}"
+        );
+    }
+}
+
 async fn check_load_end(
     app: &Client,
     url: &str,
@@ -103,7 +135,7 @@ async fn check_load_end(
     invariants::check_workflow_end(app, run, RunEndKind::Completed, &end_text).await;
 
     let history = invariants::history(app, run).await;
-    let mut wake_ups: Vec<(horsies::Timestamp, u64, WakeUpEndCode)> = history
+    let mut wake_ups: Vec<WakeUpRead> = history
         .iter()
         .filter_map(|row| match &row.event {
             WorkflowRunEvent::WakeUpEnded {
@@ -117,20 +149,20 @@ async fn check_load_end(
                     began_at <= ended_at,
                     "wake-up ended before it began: {row:?}"
                 );
-                Some((*began_at, *generation, *ended_how))
+                Some(WakeUpRead {
+                    began_at: *began_at,
+                    ended_at: *ended_at,
+                    generation: *generation,
+                    ended_how: *ended_how,
+                })
             }
             _ => None,
         })
         .collect();
-    wake_ups.sort_by_key(|(began_at, _, _)| *began_at);
-    let ended_how: Vec<WakeUpEndCode> = wake_ups.iter().map(|(_, _, how)| *how).collect();
+    wake_ups.sort_by_key(|wake_up| wake_up.began_at);
+    let ended_how: Vec<WakeUpEndCode> = wake_ups.iter().map(|wake_up| wake_up.ended_how).collect();
     if ends_together {
-        // guarantee: D15p
-        assert_eq!(
-            ended_how,
-            vec![WakeUpEndCode::Suspended, WakeUpEndCode::WorkflowRunEnded],
-            "{wake_ups:?}"
-        );
+        check_no_short_suspend(&wake_ups);
     }
     // guarantee: D15p
     assert!(
@@ -149,15 +181,15 @@ async fn check_load_end(
     assert_eq!(
         wake_ups
             .iter()
-            .filter(|(_, _, how)| *how == WakeUpEndCode::WorkflowRunEnded)
+            .filter(|wake_up| wake_up.ended_how == WakeUpEndCode::WorkflowRunEnded)
             .count(),
         1,
         "{wake_ups:?}"
     );
     let mut generations = BTreeSet::new();
-    for (_, generation, _) in &wake_ups {
+    for wake_up in &wake_ups {
         assert!(
-            generations.insert(*generation),
+            generations.insert(wake_up.generation),
             "wake-ups repeat a generation: {generations:?}"
         );
     }

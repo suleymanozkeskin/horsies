@@ -39,27 +39,27 @@ impl Graph for FlashSale {
     fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<CacheWarm> {
         let cdn = g.task(
             "publish_cdn",
-            PublishCdn::call(PublishCdnInput {
+            PublishCdn::node_call(PublishCdnInput {
                 campaign_id: CAMPAIGN_ID.to_owned(),
                 sku: SKU.to_owned(),
             }),
         );
         let origin = g.task(
             "publish_origin",
-            PublishOrigin::call(PublishOriginInput {
+            PublishOrigin::node_call(PublishOriginInput {
                 campaign_id: CAMPAIGN_ID.to_owned(),
                 sku: SKU.to_owned(),
             }),
         );
         let search = g.task(
             "prewarm_search",
-            PrewarmSearch::call(PrewarmSearchInput {
+            PrewarmSearch::node_call(PrewarmSearchInput {
                 campaign_id: CAMPAIGN_ID.to_owned(),
             }),
         );
         let warm = g.task_after(
             "warm_cache_edge",
-            WarmCacheEdge::call(WarmCacheEdgeInput {
+            WarmCacheEdge::node_call(WarmCacheEdgeInput {
                 campaign_id: CAMPAIGN_ID.to_owned(),
             }),
             AnyOf::new().completed(&cdn).completed(&origin),

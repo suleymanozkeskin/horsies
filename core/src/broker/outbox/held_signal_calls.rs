@@ -281,6 +281,7 @@ fn payload_refusal(cause: ValueCodecError, bound: PayloadBound) -> HeldSignalCal
             cause @ (ValueCodecError::KeyTextTooLong { .. }
             | ValueCodecError::RecordedValueTooLarge { .. }
             | ValueCodecError::CodecPanicked { .. }
+            | ValueCodecError::CodecReturnedFailure { .. }
             | ValueCodecError::CodecMissingForEncodedValue { .. }
             | ValueCodecError::MalformedHeader { .. }
             | ValueCodecError::Erased(_)),

@@ -94,7 +94,7 @@ macro_rules! async_program {
                     let mut pending = Vec::new();
                     for item in &input.items {
                         pending.push(
-                            ctx.start_step(ImportItem::call(ImportIn {
+                            ctx.start_step(ImportItem::step_call(ImportIn {
                                 key: format!("{}:{item}", input.batch_id),
                             }))
                             .await,

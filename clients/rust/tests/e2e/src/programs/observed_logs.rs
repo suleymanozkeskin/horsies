@@ -85,7 +85,7 @@ impl DurableFunction for Duty {
     }
 
     async fn run(ctx: WorkflowContext, value: LogIn) -> Result<LogOut, RunStop<NoError>> {
-        match ctx.run_step(Slow::call(value.clone())).await {
+        match ctx.run_step(Slow::step_call(value.clone())).await {
             Ok(done) => Ok(done),
             Err(StepError::Failed(never)) => match never {},
             Err(StepError::NotCompleted(_)) => Ok(LogOut {

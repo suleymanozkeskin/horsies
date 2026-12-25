@@ -40,7 +40,7 @@ impl Graph for CatalogImport {
         for chunk_index in 0..chunks {
             nodes.push(g.task(
                 format!("chunk_{chunk_index:02}"),
-                CatalogImportChunk::call(CatalogImportChunkInput {
+                CatalogImportChunk::node_call(CatalogImportChunkInput {
                     import_id: IMPORT_ID.to_owned(),
                     chunk_index,
                 }),

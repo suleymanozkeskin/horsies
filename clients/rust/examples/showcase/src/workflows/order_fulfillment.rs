@@ -44,7 +44,7 @@ impl Graph for OrderFulfillment {
         let order_id = order.order_id.clone();
         let validate = g.task(
             "validate_order",
-            ValidateOrder::call(ValidateOrderInput {
+            ValidateOrder::node_call(ValidateOrderInput {
                 order_id: order_id.clone(),
             }),
         );
@@ -52,7 +52,7 @@ impl Graph for OrderFulfillment {
         for line in &order.lines {
             reservations.push(g.task_after(
                 format!("reserve_stock_{}", line.line_no),
-                ReserveStock::call(ReserveStockInput {
+                ReserveStock::node_call(ReserveStockInput {
                     order_id: order_id.clone(),
                     line_no: line.line_no,
                     sku: line.sku.clone(),
@@ -67,7 +67,7 @@ impl Graph for OrderFulfillment {
         };
         let authorize = g.task_after(
             "authorize_payment",
-            AuthorizePayment::call(AuthorizePaymentInput {
+            AuthorizePayment::node_call(AuthorizePaymentInput {
                 order_id: order_id.clone(),
                 amount_cents: order.total_cents,
             }),
@@ -75,21 +75,21 @@ impl Graph for OrderFulfillment {
         );
         let pick = g.task_after(
             "pick_pack",
-            PickPackTask::call(PickPackInput {
+            PickPackTask::node_call(PickPackInput {
                 order_id: order_id.clone(),
             }),
             AllOf::new().completed(&authorize),
         );
         let invoice = g.task_after(
             "generate_invoice",
-            GenerateInvoice::call(GenerateInvoiceInput {
+            GenerateInvoice::node_call(GenerateInvoiceInput {
                 order_id: order_id.clone(),
             }),
             AllOf::new().completed(&authorize),
         );
         let shipment = g.child_after(
             "shipping",
-            Shipping::call(ShippingParams {
+            Shipping::child_call(ShippingParams {
                 order_id: order_id.clone(),
                 courier: simulate::choice(tuning::COURIERS, &[&order_id, "courier"]).to_owned(),
                 express: simulate::draw(tuning::EXPRESS_RATE, &[&order_id, "express"]),
@@ -98,7 +98,7 @@ impl Graph for OrderFulfillment {
         );
         let capture = g.task_after(
             "capture_payment",
-            CapturePayment::call(CapturePaymentInput {
+            CapturePayment::node_call(CapturePaymentInput {
                 order_id: order_id.clone(),
                 authorization: authorize.outcome(),
             }),
@@ -106,7 +106,7 @@ impl Graph for OrderFulfillment {
         );
         let email = g.task_after(
             "send_order_email",
-            SendOrderEmail::call(SendOrderEmailInput {
+            SendOrderEmail::node_call(SendOrderEmailInput {
                 order_id,
                 capture: capture.outcome(),
             }),
