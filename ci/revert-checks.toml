@@ -1180,3 +1180,12 @@ replace = """                     nothing ran, and the child got a parent defect
 command = 'cargo test -p horsies-core --lib -- worker::executor::supervisor::relay_tests::a_call_whose_run_ended_while_it_waited_for_its_place_gets_a_reply --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "each-module-in-a-process-of-its-own-has-its-own-database-tag"
+file = "core/src/workflow_engine/durable/inline_step_count_tests.rs"
+find = '''    OwnProcess::of_module("workflow_engine::durable::inline_step_count_tests", "is_");'''
+replace = '''    OwnProcess::of_module("workflow_engine::durable::inline_step_count_tests", "ic_");'''
+command = 'cargo test -p horsies-core --lib -- test_support::own_process::tests::each_module_with_a_process_of_its_own_has_a_database_tag_of_its_own --exact'
+expect = "fail"
+timeout_minutes = 45
