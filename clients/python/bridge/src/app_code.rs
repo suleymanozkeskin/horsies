@@ -60,6 +60,7 @@ use crate::loop_occupant::{mark_context, LoopHolder, LoopOccupant, LoopWatch};
 use crate::parse_config::{req_bool, req_dict, req_item, req_list, req_str};
 use crate::parse_definitions::req_number;
 use crate::run_tasks::{cancel_on_loop, Piece, RunTasks};
+use crate::shared_object::replace_shared;
 use crate::value_codec::PyValueCodec;
 
 /// Shared slot holding the active `asyncio` event loop of the host thread.
@@ -90,10 +91,9 @@ impl EventLoopSlot {
         self.watch.clone()
     }
 
-    pub fn set(&self, py: Python<'_>, event_loop: &Bound<'_, PyAny>) {
-        let mut guard = self.loop_obj.lock().unwrap_or_else(PoisonError::into_inner);
-        *guard = Some(event_loop.clone().unbind());
-        let _ = py;
+    /// Keep `event_loop` in place of the loop of an earlier call.
+    pub fn set(&self, _py: Python<'_>, event_loop: &Bound<'_, PyAny>) {
+        replace_shared(&self.loop_obj, event_loop);
     }
 
     pub fn capture_running(&self, py: Python<'_>) {
