@@ -16,9 +16,10 @@ A read returns an outcome. It does not throw for an expected failure. A read wri
 | `app.ops.health()` | The workers and the eight health checks of the cluster. |
 | `app.ops.databaseTime()` | The clock of the database. |
 | `app.ops.checkLive()` | The live checks of this build against the database and its server settings. |
-| `app.ops.replayTest({ maxRuns })` | Replays the open runs of each durable function on this build, with no side effect. `maxRuns` is 1 to 1,000,000. |
-| `app.ops.drainWorker(worker, { reason })` | Asks a worker on any host to drain: it takes no new work and lets running work finish. |
+| `app.ops.replayTest({ maxRuns })` | Replays the active and paused runs of each durable function on this build, with no side effect. `maxRuns` is 1 to 1,000,000. |
 | `app.queues.state(name)` | The state of one queue. |
+
+`app.ops.drainWorker(worker, { reason })` is a command, not a read. It asks a worker on any host to drain: the worker takes no new work and lets running work finish.
 
 The reads of runs, queues, limits and the feed are on [Monitoring Queries](/horsies/typescript/monitoring/monitoring-queries/). The reads of schedules are on [Schedule Config](/horsies/typescript/scheduling/schedule-config/).
 
@@ -198,8 +199,8 @@ check PINNED_RANGES: PASSING
 check ENDING_RUNS: PASSING
 check UNSERVED_ROUTES: PASSING
 database clock within 5 s of this host: true
-live check FINDING SYNCHRONOUS_REPLICATION_OFF
 live check PROBLEM IDLE_TRANSACTION_TIMEOUT_OFF
+live check FINDING SYNCHRONOUS_REPLICATION_OFF
 first run: COMPLETED
 ```
 
@@ -207,7 +208,7 @@ first run: COMPLETED
 - The queue `reports` has a cap of 2, so 2 attempts are claimed and 2 wait.
 - The list shows the order of the page, not the order of the sends.
 - A worker writes a snapshot every 30 seconds, so `seats` can lag behind the runs.
-- The live check of the test database found three items. A `PROBLEM` needs a decision before a deploy. A `FINDING` is advice. The codes are in the `CheckProblemCode` type.
+- The live check of the test database found two items. A `PROBLEM` needs a decision before a deploy. A `FINDING` is advice. The codes are in the `CheckProblemCode` type.
 
 ## `app.ops.listRuns`
 
@@ -275,24 +276,24 @@ A check has a `name`, a `status` (`PASSING` or `FAILING`) and a `detail`. The or
 
 | Check | Fails when |
 |-------|------------|
-| `SCHEMA` | The schema of the database is not the schema of this build. |
+| `SCHEMA` | The schema of the database does not admit this build. A newer schema that still admits it passes. |
 | `FUTURE_ID_RANGES` | A retention class has fewer id ranges ahead than it needs, or the partitions of a class that is kept forever do not exist yet. This is the readiness check for sends. |
 | `FEED_READER_LAG` | A registered feed reader is close to the end of its `maxLag`. |
 | `FEED_SEQUENCER_LAG` | The sequencer of the event feed has stopped: this process has seen the same oldest pending event group for 10 seconds. The first health read of a process passes, because it sees each group for the first time. A sequencer that is slow but works passes too. |
 | `PINNED_RANGES` | Many id ranges are pinned by old open runs. |
 | `TASK_BODY_MISSING` | A live worker released tasks because it holds no body for them. |
-| `ENDING_RUNS` | A workflow run has been ending for too long. |
+| `ENDING_RUNS` | A workflow run has been ending for 10 minutes, or the window of an end request passed 1 minute ago and the run is not ending yet. |
 | `UNSERVED_ROUTES` | Due work waits on a queue and an execution mode that no live worker serves, or whose live workers have no seat in service. |
 
 `FUTURE_ID_RANGES` is the readiness check for sends. A send, a start or a fire by hand during a worker's first boot is refused with `ID_RANGE_NOT_OPEN` (a `TransientError` with retry `LATER`). The refusal clears when the worker's coverage pass ends; repeat the call after the check passes. Before any worker has registered its definitions, `FUTURE_ID_RANGES` passes with `0 classes have their ranges ahead`, a send is refused with `TASK_NOT_REGISTERED`, and a start with `WORKFLOW_VERSION_NOT_REGISTERED`. So a program that waits for its first worker waits for both: the entry of the worker is of kind `WORKER_FACTS`, and the check passes.
 
 ## `app.ops.replayTest({ maxRuns })`
 
-The call replays the open runs of each durable function on this build. The replay has no side effect and runs no step. A run whose next inline or database step has no body in this build is a problem. The call answers:
+The call replays the active and paused runs of each durable function on this build. A run that is ending or quarantined is not tested and is in no count. The replay has no side effect and runs no step. A run whose next inline or database step has no body in this build is a problem. The call answers:
 
 | Outcome | Meaning |
 |---------|---------|
-| `REPLAY_CLEAN` | Every open run replays with no problem. `report` has `tested`, `notTested` and `couldNotTest`. |
+| `REPLAY_CLEAN` | Every tested run replays with no problem. `report` has `tested`, `notTested` and `couldNotTest`. |
 | `REPLAY_FOUND_PROBLEMS` | This build would quarantine open runs. `groups` lists them by version, step and reason. This outcome wins over `REPLAY_INCOMPLETE`. |
 | `REPLAY_INCOMPLETE` | No problem found, but some runs could not be tested, or were above `maxRuns`. |
 | `NOT_TESTED` | The test did not run. `reason` says why. |
@@ -303,7 +304,7 @@ The call asks the worker to drain. `reason` is a text of 1 to 1,024 UTF-8 bytes.
 
 ## `app.ops.checkLive()`
 
-`checkLive` checks this build against the database: the schema, the server settings and the registered definitions. It returns `LIVE_CHECK_PASSED`, `LIVE_CHECK_REPORT` with a list of `problems`, or `NOT_CHECKED` with a `reason`. The command `horsies check app.ts --live` runs it. See [CLI Reference](/horsies/typescript/cli/).
+`checkLive` checks this build against the database: the schema, the server settings and the registered definitions. It returns `LIVE_CHECK_PASSED`, `LIVE_CHECK_REPORT` with the lists `problems` and `findings`, or `NOT_CHECKED` with a `reason`. The command `horsies check app.ts --live` runs it. See [CLI Reference](/horsies/typescript/cli/).
 
 ## A Read That Did Not Read
 

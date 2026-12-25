@@ -25,8 +25,8 @@ use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::app::WebState;
+use super::closed_values::value_by_name;
 use super::common::{ApiError, QueryValues};
-use super::routes::parse_enum;
 use super::time_text::utc;
 use super::view::TaskEntryView;
 use crate::broker::core_rows::StatementLog;
@@ -488,7 +488,7 @@ fn filter_of(query: &QueryValues) -> Result<RecentFilter, ApiError> {
         error_code: text("error_code"),
         status: query
             .last("status")
-            .map(|status| parse_enum("status", status))
+            .map(|status| value_by_name("status", status))
             .transpose()?,
         retried_only: query.flag("retried")?,
     })
@@ -498,11 +498,11 @@ fn rows_of(query: &QueryValues) -> Result<RowsAsked, ApiError> {
     Ok(RowsAsked {
         sort: match query.last("sort") {
             None => SortKey::SentAt,
-            Some(sort) => parse_enum("sort", sort)?,
+            Some(sort) => value_by_name("sort", sort)?,
         },
         direction: match query.last("dir") {
             None => SortDirection::Desc,
-            Some(direction) => parse_enum("dir", direction)?,
+            Some(direction) => value_by_name("dir", direction)?,
         },
         size: query.page_size()?,
         offset: whole_number(query, "offset")?.unwrap_or(0),

@@ -23,19 +23,39 @@ class QuarantineTicketOpened(Signal):
     detail: str
 
 
+@dataclass(frozen=True)
+class EscalationTold:
+    """The escalation case has the signal."""
+
+
+@dataclass(frozen=True)
+class EscalationNotTold:
+    """The signal was refused: the escalation case does not have it."""
+
+    code: str
+
+
+@dataclass(frozen=True)
+class EscalationMaybeTold:
+    """The reply was lost on every try: the escalation case may have the signal."""
+
+
+type EscalationNotice = EscalationTold | EscalationNotTold | EscalationMaybeTold
+
+
 async def notify_escalation_case(
     app: AsyncHorsies,
     escalation_ref: AnyWorkflowRunRef,
     payload: QuarantineTicketOpened,
     *,
     dedup_key: str,
-) -> bool:
+) -> EscalationNotice:
     for _ in range(SAME_CALL_TRIES):
         match await app.signal(escalation_ref, payload, dedup_key=dedup_key):
             case Signaled():
-                return True  # delivered, buffered or a duplicate of an earlier send: the case has the signal
-            case NotSignaled():
-                return False
+                return EscalationTold()  # delivered, buffered or a duplicate of an earlier send: the case has the signal
+            case NotSignaled(refused):
+                return EscalationNotTold(code=refused.code.value)
             case MaybeSignaled():
                 continue  # the dedup key makes the same call again safe
-    return False
+    return EscalationMaybeTold()

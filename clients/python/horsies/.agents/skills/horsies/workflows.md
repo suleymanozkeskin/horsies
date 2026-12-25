@@ -24,7 +24,8 @@ from datetime import timedelta
 
 import horsies
 from horsies import (
-    AllOf, AsyncAttempt, Completed, Err, Execution, GraphBuilder, GraphEnd, NodeOutcome, Ok, TaskResult, outcomes_of,
+    AllOf, AsyncAttempt, Completed, Err, Execution, GraphBuilder, GraphEnd, NodeNotEnded, NodeOutcome, NotCompleted, Ok,
+    TaskResult, outcomes_of,
 )
 
 
@@ -42,6 +43,10 @@ class OutOfStock(horsies.Error, code='OUT_OF_STOCK'):
     sku: str
 
 
+class SizeNotKnown(horsies.Error, code='SIZE_NOT_KNOWN'):
+    pass
+
+
 @dataclass(frozen=True)
 class SizesInput:
     sizes: tuple[NodeOutcome[int, OutOfStock], ...]
@@ -55,14 +60,16 @@ async def check_stock(attempt: AsyncAttempt, input: Item) -> TaskResult[int, Out
 
 
 @horsies.task('sum_sizes', execution=Execution.SHARED, timeout=timedelta(seconds=30))
-async def sum_sizes(attempt: AsyncAttempt, input: SizesInput) -> TaskResult[int]:
+async def sum_sizes(attempt: AsyncAttempt, input: SizesInput) -> TaskResult[int, SizeNotKnown]:
     total = 0
     for outcome in input.sizes:
         match outcome:
             case Completed(size):
                 total += size
-            case _:
-                pass  # an out-of-stock item, a skipped node or a failed node adds nothing
+            case OutOfStock():
+                pass  # an out-of-stock item adds nothing
+            case NotCompleted() | NodeNotEnded():
+                return Err(SizeNotKnown())  # a total without this size would look complete
     return Ok(total)
 
 
@@ -283,15 +290,17 @@ A step, child or node call that picks its target at run time lists the candidate
 from horsies import AsyncHorsies, Started, Signaled
 
 
-async def start_and_approve(app: AsyncHorsies) -> int | None:
+async def start_and_approve(app: AsyncHorsies) -> int:
     started = await app.start(order_flow, Basket(('aa', 'b')))
     if not isinstance(started, Started):
-        return None
+        raise RuntimeError(f'start did not commit: {started}')
     signaled = await app.signal(started.run, Approval(by='ann'))
     if not isinstance(signaled, Signaled):
-        return None
+        raise RuntimeError(f'signal did not commit: {signaled}')
     done = await app.wait(started.run, max_wait=timedelta(seconds=30))
-    return done.value if isinstance(done, Completed) else None
+    if not isinstance(done, Completed):
+        raise RuntimeError(f'no total: {done}')
+    return done.value
 ```
 
 - `app.start(workflow, input, deadline=, delay=, priority=, retention=)`, `start_keyed`, `start_batch`, `start_batch_keyed`: the same outcomes as `send` (`Started`, `NotStarted`, `MaybeStarted`, `KeyConflict`).
