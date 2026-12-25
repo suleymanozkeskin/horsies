@@ -257,7 +257,7 @@ impl<'c> CallerTransaction<'c, StepConnection> {
 /// `after_commit()`.
 pub struct OutboxTransaction<'c, C: CallerConnection> {
     connection: ConnectionAdapter<'c, C>,
-    shared: Arc<crate::client::ClientShared>,
+    shared: Arc<crate::client_shared::ClientShared>,
     app_database: String,
     runtime: BlockingRuntime,
 }
@@ -265,7 +265,7 @@ pub struct OutboxTransaction<'c, C: CallerConnection> {
 /// `tx.after_commit()` of a transaction on an app database (blocking), as [`crate::OutboxCallsAfterCommit`].
 pub struct OutboxCallsAfterCommit<'t, C: CallerConnection> {
     connection: ConnectionAdapter<'t, C>,
-    shared: Arc<crate::client::ClientShared>,
+    shared: Arc<crate::client_shared::ClientShared>,
     app_database: String,
     runtime: BlockingRuntime,
 }

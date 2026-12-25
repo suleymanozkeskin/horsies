@@ -228,6 +228,7 @@ mod child;
 mod child_boot;
 mod child_nesting;
 mod client;
+mod client_shared;
 mod code_sets;
 mod commands;
 mod compile;
