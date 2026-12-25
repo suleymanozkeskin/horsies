@@ -148,6 +148,8 @@ trait CliApp {
     fn lost_worker_line(&self) -> LostWorkerLine;
     /// The live check against the database.
     fn check_live(&self) -> Result<LiveCheckAnswer, OpsReadReason>;
+    /// What `check --live` prints about the oldest open transaction of the server.
+    fn oldest_transaction_line(&self) -> String;
     /// Runs the worker until a stop.
     fn serve(&self) -> Result<WorkerStopped, ServeReason>;
 }
@@ -172,6 +174,15 @@ impl CliApp for Client {
     fn check_live(&self) -> Result<LiveCheckAnswer, OpsReadReason> {
         let _installed = crate::calls::install_check_logs(&self.inner);
         self.ops().check_live()
+    }
+
+    fn oldest_transaction_line(&self) -> String {
+        let _installed = crate::calls::install_check_logs(&self.inner);
+        let link = &self.inner.shared.link;
+        crate::blocking_forms::BlockingRuntime::shared().run(
+            "check --live",
+            link.core().oldest_transaction_line(link.form()),
+        )
     }
 
     fn serve(&self) -> Result<WorkerStopped, ServeReason> {
@@ -255,12 +266,13 @@ fn report_static(
 fn report_live(
     static_findings: &[ConfigProblem],
     answer: &Result<LiveCheckAnswer, OpsReadReason>,
+    oldest_transaction_line: impl FnOnce() -> String,
     streams: &mut Streams<'_>,
 ) -> CheckExitCode {
     let static_core = core_problems_of(static_findings);
     let report = match answer {
         Ok(LiveCheckAnswer::LiveCheckPassed { installation, .. }) => {
-            render_live_check_passed(installation, &static_core)
+            render_live_check_passed(installation, &oldest_transaction_line(), &static_core)
         }
         Ok(LiveCheckAnswer::LiveCheckReport {
             problems,
@@ -270,7 +282,12 @@ fn report_live(
         }) => {
             let mut found = core_problems_of(problems);
             found.extend(core_problems_of(findings));
-            render_live_check_found_problems(installation, &static_core, &found)
+            render_live_check_found_problems(
+                installation,
+                &oldest_transaction_line(),
+                &static_core,
+                &found,
+            )
         }
         Err(OpsReadReason::TransientError(reason)) => render_live_check_not_run(
             &static_core,
@@ -363,9 +380,12 @@ fn check_to_its_end(
         (CheckScope::Definitions, _) | (CheckScope::DefinitionsAndDatabase, Err(_)) => {
             report_static(&static_answer, app.lost_worker_line(), streams)
         }
-        (CheckScope::DefinitionsAndDatabase, Ok(passed)) => {
-            report_live(&passed.findings, &app.check_live(), streams)
-        }
+        (CheckScope::DefinitionsAndDatabase, Ok(passed)) => report_live(
+            &passed.findings,
+            &app.check_live(),
+            || app.oldest_transaction_line(),
+            streams,
+        ),
     }
 }
 
@@ -568,6 +588,9 @@ mod tests {
         fn check_live(&self) -> Result<LiveCheckAnswer, OpsReadReason> {
             self.calls.borrow_mut().push("check_live");
             self.live.clone()
+        }
+        fn oldest_transaction_line(&self) -> String {
+            "[TRANSACTION] the line of the core".to_owned()
         }
         fn serve(&self) -> Result<WorkerStopped, ServeReason> {
             self.calls.borrow_mut().push("serve");
@@ -794,7 +817,10 @@ mod tests {
         let app = app(Ok(passed(Vec::new())));
         let (status, stdout, stderr) = ran(&app, "check --live");
         assert_eq!(status, 0);
-        assert_eq!(stdout, "installation id: inst-1\nlive check passed\n");
+        assert_eq!(
+            stdout,
+            "installation id: inst-1\n[TRANSACTION] the line of the core\nlive check passed\n"
+        );
         assert_eq!(stderr, "");
         assert_eq!(*app.calls.borrow(), vec!["check_definitions", "check_live"]);
     }
@@ -866,7 +892,10 @@ mod tests {
         );
         let (status, stdout, stderr) = ran(&found(vec![finding.clone()]), "check --live");
         assert_eq!(status, 7);
-        assert_eq!(stdout, "installation id: inst-1\n");
+        assert_eq!(
+            stdout,
+            "installation id: inst-1\n[TRANSACTION] the line of the core\n"
+        );
         assert_eq!(
             stderr,
             "[FINDING] SYNCHRONOUS_REPLICATION_OFF (task charge): the detail\n\
@@ -1033,6 +1062,9 @@ mod tests {
         fn check_live(&self) -> Result<LiveCheckAnswer, OpsReadReason> {
             panic!("the live check broke")
         }
+        fn oldest_transaction_line(&self) -> String {
+            panic!("the live check broke")
+        }
         fn serve(&self) -> Result<WorkerStopped, ServeReason> {
             stopped()
         }
@@ -1074,7 +1106,10 @@ mod tests {
         let passed_app = app(Ok(passed(vec![static_finding.clone()])));
         let (status, stdout, stderr) = ran(&passed_app, "check --live");
         assert_eq!(status, 7);
-        assert_eq!(stdout, "installation id: inst-1\nlive check passed\n");
+        assert_eq!(
+            stdout,
+            "installation id: inst-1\n[TRANSACTION] the line of the core\nlive check passed\n"
+        );
         assert_eq!(
             stderr,
             "[FINDING] BODY_SCAN_BOUND_REACHED (task charge): the detail\n\
@@ -1091,7 +1126,10 @@ mod tests {
         });
         let (status, stdout, stderr) = ran(&live_findings_app, "check --live");
         assert_eq!(status, 7);
-        assert_eq!(stdout, "installation id: inst-1\n");
+        assert_eq!(
+            stdout,
+            "installation id: inst-1\n[TRANSACTION] the line of the core\n"
+        );
         assert_eq!(
             stderr,
             "[FINDING] BODY_SCAN_BOUND_REACHED (task charge): the detail\n\
@@ -1111,7 +1149,10 @@ mod tests {
         });
         let (status, stdout, stderr) = ran(&live_problem_app, "check --live");
         assert_eq!(status, 8);
-        assert_eq!(stdout, "installation id: inst-1\n");
+        assert_eq!(
+            stdout,
+            "installation id: inst-1\n[TRANSACTION] the line of the core\n"
+        );
         assert_eq!(
             stderr,
             "[FINDING] BODY_SCAN_BOUND_REACHED (task charge): the detail\n\

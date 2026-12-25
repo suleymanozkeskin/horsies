@@ -953,6 +953,7 @@ pub fn render_static_check_report(
 pub fn render_live_check_report(
     kind: String,
     installation: Option<String>,
+    oldest_transaction_line: Option<String>,
     static_findings: Vec<NativeCheckProblem>,
     live_problems: Vec<NativeCheckProblem>,
     error_code: Option<String>,
@@ -969,9 +970,18 @@ pub fn render_live_check_report(
             }
         };
         let report = match kind.as_str() {
-            "PASSED" => {
-                render_live_check_passed(installation.as_deref().unwrap_or(""), &static_core)
+            "PASSED" | "FOUND_PROBLEMS" if oldest_transaction_line.is_none() => {
+                return Envelope::Thrown(crate::call::thrown::NativeThrown::ClientDefect {
+                    subject: "render_live_check_report".to_owned(),
+                    rule: "a live check that ran has the line of the oldest open transaction"
+                        .to_owned(),
+                });
             }
+            "PASSED" => render_live_check_passed(
+                installation.as_deref().unwrap_or(""),
+                oldest_transaction_line.as_deref().unwrap_or(""),
+                &static_core,
+            ),
             "FOUND_PROBLEMS" => {
                 let live_core = match parse_native_problems(live_problems) {
                     Ok(p) => p,
@@ -984,6 +994,7 @@ pub fn render_live_check_report(
                 };
                 render_live_check_found_problems(
                     installation.as_deref().unwrap_or(""),
+                    oldest_transaction_line.as_deref().unwrap_or(""),
                     &static_core,
                     &live_core,
                 )

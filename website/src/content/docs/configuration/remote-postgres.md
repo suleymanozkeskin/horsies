@@ -35,6 +35,7 @@ horsies check app:app --live
 
 ```text
 installation id: <id>
+[TRANSACTION] no other transaction is open on the server
 [FINDING] SYNCHRONOUS_REPLICATION_OFF (server): synchronous_standby_names names no standby: no commit waits for one
   --> no source: a setting of the database server
   = fix: Set `synchronous_standby_names` and `synchronous_commit` on the server when commits must survive a failover.
