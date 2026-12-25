@@ -588,6 +588,37 @@ export function checkAttemptStarts(
   }
 }
 
+/** What a read of one or more run lists gives. */
+export type ListedRuns =
+  | { readonly kind: "FOUND"; readonly value: { readonly items: readonly H.RunSummary[] } }
+  | H.NotRead<H.ListRunsReason>;
+
+/** Every run of `workflow`, each run once. The ended runs are read last: a run that ends between the lists is in two of
+ * them, and its ended row counts. */
+export async function everyWorkflowRun(app: H.Horsies, workflow: AnyWorkflowDefinition | string): Promise<ListedRuns> {
+  const rows = new Map<string, H.RunSummary>();
+
+  for (const filter of [
+    H.RunFilter.openWorkflowRuns({ workflow }),
+    H.RunFilter.quarantinedWorkflowRuns({ workflow }),
+    H.RunFilter.endedWorkflowRuns({ children: "INCLUDED", workflow }),
+  ]) {
+    const found = await app.ops.listRuns(filter, { pageSize: PAGE_SIZE });
+
+    if (found.kind !== "FOUND") {
+      return found;
+    }
+
+    assert.equal(found.value.nextPage, undefined, "the runs of one workflow fit one page");
+
+    for (const row of found.value.items) {
+      rows.set(row.run.toText(), row);
+    }
+  }
+
+  return { kind: "FOUND", value: { items: [...rows.values()] } };
+}
+
 async function everyRunPage(app: H.Horsies, filter: H.RunFilter, subject: string): Promise<readonly H.RunSummary[]> {
   const items: H.RunSummary[] = [];
   let after: H.PageCursor | undefined;
@@ -632,25 +663,21 @@ export async function openWakeUpCount(app: H.Horsies): Promise<number> {
 }
 
 export async function checkNoStuckRun(app: H.Horsies): Promise<void> {
-  const live = await everyRunPage(app, H.RunFilter.liveTaskRuns(), "live task runs");
+  const live = await everyRunPage(app, H.RunFilter.openTaskRuns({ states: ["CLAIMED", "RUNNING", "CANCELLING"] }), "live task runs");
 
   assert.equal(live.length, 0, `task runs still claimed or running: ${JSON.stringify(live)}`);
 
-  for (const code of [
-    "ACTIVE",
-    "ENDING",
-    "PAUSED",
-    "QUARANTINED",
-    "QUARANTINED_WHILE_PAUSED",
-    "QUARANTINED_WHILE_ENDING",
+  for (const [kind, filter] of [
+    ["open", H.RunFilter.openWorkflowRuns()],
+    ["quarantined", H.RunFilter.quarantinedWorkflowRuns()],
   ] as const) {
-    const found = await everyRunPage(app, H.RunFilter.workflowRuns({ state: code }), `workflow runs in ${code}`);
+    const found = await everyRunPage(app, filter, `${kind} workflow runs`);
 
-    assert.equal(found.length, 0, `workflow runs still ${code}: ${JSON.stringify(found)}`);
+    assert.equal(found.length, 0, `workflow runs still ${kind}: ${JSON.stringify(found)}`);
   }
 
   for (const taskCode of ["WAITING", "WAITS_FOR_WORKFLOW_RUN"] as const) {
-    const waiting = await everyRunPage(app, H.RunFilter.taskRuns({ state: taskCode }), `task runs in ${taskCode}`);
+    const waiting = await everyRunPage(app, H.RunFilter.openTaskRuns({ states: [taskCode] }), `task runs in ${taskCode}`);
 
     assert.equal(waiting.length, 0, `task runs still ${taskCode}: ${JSON.stringify(waiting)}`);
   }

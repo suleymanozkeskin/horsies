@@ -365,6 +365,20 @@ async def _list_runs_every_page(app: horsies.AsyncHorsies, run_filter: horsies.R
     raise AssertionError(f'{subject}: more than {PAGE_BOUND} pages')
 
 
+async def every_workflow_run(app: horsies.AsyncHorsies, workflow: horsies.AnyWorkflow | str) -> list[horsies.RunSummary]:
+    """Every run of `workflow`, each run once. The ended runs are read last: a run that ends between the lists is in two of
+    them, and its ended row counts."""
+    rows: dict[object, horsies.RunSummary] = {}
+    for run_filter in (
+        horsies.RunFilter.open_workflow_runs(workflow=workflow),
+        horsies.RunFilter.quarantined_workflow_runs(workflow=workflow),
+        horsies.RunFilter.ended_workflow_runs(children=horsies.ChildRuns.INCLUDED, workflow=workflow),
+    ):
+        for row in await _list_runs_every_page(app, run_filter, subject='the runs of one workflow'):
+            rows[row.run] = row
+    return list(rows.values())
+
+
 async def open_wake_up_count(app: horsies.AsyncHorsies) -> int:
     """The number of wake-ups that live workers report as running now."""
     health = await app.ops.health()
@@ -379,20 +393,16 @@ async def open_wake_up_count(app: horsies.AsyncHorsies) -> int:
 async def check_no_stuck_run(app: horsies.AsyncHorsies) -> None:
     """no_stuck_run: no task run is claimed or running, no task run waits for a workflow run, no workflow run is open
     (in any open or quarantine state), and no wake-up is open on a live worker."""
-    live = await _list_runs_every_page(app, horsies.RunFilter.live_task_runs(), subject='live task runs')
+    live = await _list_runs_every_page(app, horsies.RunFilter.open_task_runs(states=frozenset({horsies.TaskRunStateCode.CLAIMED, horsies.TaskRunStateCode.RUNNING, horsies.TaskRunStateCode.CANCELLING})), subject='live task runs')
     assert live == [], f'task runs still claimed or running: {live}'
-    for code in (
-        horsies.WorkflowRunStateCode.ACTIVE, horsies.WorkflowRunStateCode.ENDING, horsies.WorkflowRunStateCode.PAUSED,
-        horsies.WorkflowRunStateCode.QUARANTINED, horsies.WorkflowRunStateCode.QUARANTINED_WHILE_PAUSED,
-        horsies.WorkflowRunStateCode.QUARANTINED_WHILE_ENDING,
+    for kind, run_filter in (
+        ('open', horsies.RunFilter.open_workflow_runs()), ('quarantined', horsies.RunFilter.quarantined_workflow_runs()),
     ):
-        found = await _list_runs_every_page(
-            app, horsies.RunFilter.workflow_runs(state=code), subject=f'workflow runs in {code.value}'
-        )
-        assert found == [], f'workflow runs still {code.value}: {found}'
+        found = await _list_runs_every_page(app, run_filter, subject=f'{kind} workflow runs')
+        assert found == [], f'workflow runs still {kind}: {found}'
     for task_code in (horsies.TaskRunStateCode.WAITING, horsies.TaskRunStateCode.WAITS_FOR_WORKFLOW_RUN):
         waiting = await _list_runs_every_page(
-            app, horsies.RunFilter.task_runs(state=task_code), subject=f'task runs in {task_code.value}'
+            app, horsies.RunFilter.open_task_runs(states=frozenset({task_code})), subject=f'task runs in {task_code.value}'
         )
         assert waiting == [], f'task runs still {task_code.value}: {waiting}'
     deadline = time.monotonic() + FEED_END_BOUND.total_seconds()

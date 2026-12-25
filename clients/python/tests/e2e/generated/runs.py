@@ -19,13 +19,11 @@ from tests.e2e.generated.palette_types import RunIn
 from tests.e2e.generated.program_text import parse_run
 from tests.e2e.scenarios.invariants import PAGE_BOUND, PAGE_SIZE
 
-OPEN_WORKFLOW_STATES: Final = (
-    horsies.WorkflowRunStateCode.ACTIVE,
-    horsies.WorkflowRunStateCode.ENDING,
-    horsies.WorkflowRunStateCode.PAUSED,
-    horsies.WorkflowRunStateCode.QUARANTINED,
+NOT_ENDED_WORKFLOW_RUNS: Final = (
+    horsies.RunFilter.open_workflow_runs(),
+    horsies.RunFilter.quarantined_workflow_runs(),
 )
-"""The states of a workflow run that has not ended (the states that `check_no_stuck_run` of the scenarios lists)."""
+"""The lists of the workflow runs that have not ended (the lists that `check_no_stuck_run` of the scenarios reads)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,14 +131,18 @@ async def index_runs(app: horsies.AsyncHorsies, pal: Palette) -> dict[str, RunHa
 
 
 async def _index_pass(app: horsies.AsyncHorsies, pal: Palette) -> dict[str, RunHandle] | EngineFailure | _RunMadeDuringIndexing:
-    listed = await _pages(app, horsies.RunFilter.workflow_runs())
-    if isinstance(listed, EngineFailure):
-        return listed
+    listed: dict[object, horsies.WorkflowRunSummary] = {}
+    for run_filter in (*NOT_ENDED_WORKFLOW_RUNS, horsies.RunFilter.ended_workflow_runs(children=horsies.ChildRuns.INCLUDED)):
+        rows = await _pages(app, run_filter)
+        if isinstance(rows, EngineFailure):
+            return rows
+        for row in rows:
+            assert isinstance(row, horsies.WorkflowRunSummary), row
+            listed[row.run] = row
     found: dict[str, RunHandle] = {}
     makers: list[tuple[str, horsies.DurableRunRef[object, object, object] | horsies.GraphRunRef[object, object]]] = []
     path_of_run: dict[object, str] = {}
-    for summary in listed:
-        assert isinstance(summary, horsies.WorkflowRunSummary), summary
+    for summary in listed.values():
         ref = _workflow_ref(pal, summary)
         path = await _path_of_workflow(app, ref)
         if isinstance(path, EngineFailure):
@@ -339,16 +341,16 @@ async def _add_tasks(
 async def open_run_count(app: horsies.AsyncHorsies) -> int | EngineFailure:
     """The runs that have not ended: workflow runs in an open state, claimed or running task runs, waiting task runs."""
     count = 0
-    for code in OPEN_WORKFLOW_STATES:
-        found = await app.ops.list_runs(horsies.RunFilter.workflow_runs(state=code), page_size=PAGE_SIZE)
+    for run_filter in NOT_ENDED_WORKFLOW_RUNS:
+        found = await app.ops.list_runs(run_filter, page_size=PAGE_SIZE)
         if not isinstance(found, horsies.Found):
             return EngineFailure('ops.list_runs', repr(found))
         count += len(found.value.items)
-    live = await app.ops.list_runs(horsies.RunFilter.live_task_runs(), page_size=PAGE_SIZE)
+    live = await app.ops.list_runs(horsies.RunFilter.open_task_runs(states=frozenset({horsies.TaskRunStateCode.CLAIMED, horsies.TaskRunStateCode.RUNNING, horsies.TaskRunStateCode.CANCELLING})), page_size=PAGE_SIZE)
     if not isinstance(live, horsies.Found):
         return EngineFailure('ops.list_runs', repr(live))
     waiting = await app.ops.list_runs(
-        horsies.RunFilter.task_runs(state=horsies.TaskRunStateCode.WAITING), page_size=PAGE_SIZE
+        horsies.RunFilter.open_task_runs(states=frozenset({horsies.TaskRunStateCode.WAITING})), page_size=PAGE_SIZE
     )
     if not isinstance(waiting, horsies.Found):
         return EngineFailure('ops.list_runs', repr(waiting))

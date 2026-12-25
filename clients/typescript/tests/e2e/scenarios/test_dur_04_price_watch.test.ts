@@ -336,9 +336,7 @@ describe("DUR-04 recorded time ids values and change waits survive a crash and a
             assert.equal(feedAttempt.end.kind, "ATTEMPT_COMPLETED", JSON.stringify(feedAttempt));
           }
 
-          const peers = await app.ops.listRuns(H.RunFilter.workflowRuns({ workflow: prog.peer }), {
-            pageSize: invariants.PAGE_SIZE,
-          });
+          const peers = await invariants.everyWorkflowRun(app, prog.peer);
 
           assert.equal(peers.kind, "FOUND", JSON.stringify(peers));
           assert.equal(peers.kind === "FOUND" ? peers.value.items.length : -1, 1, JSON.stringify(peers));

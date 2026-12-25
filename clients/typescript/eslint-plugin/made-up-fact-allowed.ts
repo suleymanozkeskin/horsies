@@ -28,8 +28,6 @@ export const MADE_UP_FACT_ALLOWED: Readonly<Record<string, readonly AllowedMadeU
   "engine/results.ts": [
     { text: "options.runs ?? []", reason: API_DEFAULT },
   ],
-  "engine/subsurfaces.ts": [
-    { text: "options?.reasons !== undefined ? [...options.reasons] : []", reason: API_DEFAULT },
-  ],
+  "engine/subsurfaces.ts": [],
   "engine/wire_convert.ts": [],
 };

@@ -13,10 +13,9 @@ use horsies::{
     AttemptEnd, AttemptFacts as AttemptRead, BuiltInCode, Client, EndedBy, EventAtPosition,
     FeedEvent, FeedPosition, FeedReadOutcome, FeedStart, HistoryRow, HorsiesError, Origin,
     PageRequest, Reason, ReasonCode, RegisterOutcome, RunEndKind, RunFilter, RunId, RunRef,
-    SignalDelivery, StepFacts, StepKind, StepRun, StepStateCode, TaskRunRef, TaskRunStateCode,
-    UnregisterOutcome, WaitAnswer, WaitError, WakeUpEndCode, WorkerEntry, WorkerId,
-    WorkerStateCode, WorkflowForm, WorkflowRef, WorkflowRunEndCause, WorkflowRunEvent,
-    WorkflowRunStateCode, WorkflowRunStatus,
+    SignalDelivery, StepFacts, StepKind, StepRun, StepStateCode, TaskRunRef, UnregisterOutcome,
+    WaitAnswer, WaitError, WakeUpEndCode, WorkerEntry, WorkerId, WorkerStateCode, WorkflowForm,
+    WorkflowRef, WorkflowRunEndCause, WorkflowRunEvent, WorkflowRunStatus,
 };
 use serde::Serialize;
 
@@ -646,12 +645,50 @@ async fn open_wake_up_count(app: &Client) -> u32 {
         .sum()
 }
 
+/// Every run of the workflow `definition`, each run once. The ended runs are read last: a run that ends between the lists is
+/// in two of them, and its ended row counts.
+pub async fn every_workflow_run<W: WorkflowRef>(
+    app: &Client,
+    definition: horsies::DefinitionRef<W>,
+) -> Vec<horsies::RunSummary> {
+    let mut rows = std::collections::BTreeMap::new();
+    for filter in [
+        RunFilter::from(RunFilter::open_workflow_runs().definition(definition)),
+        RunFilter::quarantined_workflow_runs()
+            .definition(definition)
+            .into(),
+        RunFilter::ended_workflow_runs(horsies::ChildRuns::Included)
+            .definition(definition)
+            .into(),
+    ] {
+        let page = match app
+            .ops()
+            .list_runs(filter, PageRequest::first(PAGE_SIZE))
+            .await
+        {
+            Ok(page) => page,
+            Err(reason) => panic!("list the runs of one workflow: {reason}"),
+        };
+        assert!(
+            page.next_page.is_none(),
+            "the runs of one workflow fit one page"
+        );
+        rows.extend(
+            page.items
+                .into_iter()
+                .map(|row| (row.run().to_string(), row)),
+        );
+    }
+    rows.into_values().collect()
+}
+
 pub async fn check_no_stuck_run(app: &Client) {
     async fn every_page(
         app: &Client,
-        filter: RunFilter,
+        filter: impl Into<RunFilter>,
         subject: &str,
     ) -> Vec<horsies::RunSummary> {
+        let filter = filter.into();
         let mut items = Vec::new();
         let mut page = PageRequest::first(PAGE_SIZE);
         for _ in 0..PAGE_BOUND {
@@ -667,34 +704,34 @@ pub async fn check_no_stuck_run(app: &Client) {
         }
         panic!("list {subject}: more than {PAGE_BOUND} pages")
     }
-    let live = every_page(app, RunFilter::live_task_runs(), "the live task runs").await;
+    let live = every_page(
+        app,
+        RunFilter::open_task_runs().states(&[
+            horsies::TaskRunOpenCode::Claimed,
+            horsies::TaskRunOpenCode::Running,
+            horsies::TaskRunOpenCode::Cancelling,
+        ]),
+        "the live task runs",
+    )
+    .await;
     assert!(
         live.is_empty(),
         "task runs still claimed or running: {live:?}"
     );
-    for code in [
-        WorkflowRunStateCode::Active,
-        WorkflowRunStateCode::Ending,
-        WorkflowRunStateCode::Paused,
-        WorkflowRunStateCode::Quarantined,
-        WorkflowRunStateCode::QuarantinedWhilePaused,
-        WorkflowRunStateCode::QuarantinedWhileEnding,
+    for (kind, filter) in [
+        ("open", RunFilter::from(RunFilter::open_workflow_runs())),
+        ("quarantined", RunFilter::quarantined_workflow_runs().into()),
     ] {
-        let found = every_page(
-            app,
-            RunFilter::workflow_runs().workflow_state(code),
-            &format!("the workflow runs in state {code:?}"),
-        )
-        .await;
-        assert!(found.is_empty(), "workflow runs still {code:?}: {found:?}");
+        let found = every_page(app, filter, &format!("the {kind} workflow runs")).await;
+        assert!(found.is_empty(), "workflow runs still {kind}: {found:?}");
     }
     for task_code in [
-        TaskRunStateCode::Waiting,
-        TaskRunStateCode::WaitsForWorkflowRun,
+        horsies::TaskRunOpenCode::Waiting,
+        horsies::TaskRunOpenCode::WaitsForWorkflowRun,
     ] {
         let waiting = every_page(
             app,
-            RunFilter::task_runs().task_state(task_code),
+            RunFilter::open_task_runs().states(&[task_code]),
             &format!("the task runs in state {task_code:?}"),
         )
         .await;
