@@ -7,7 +7,8 @@
 //!   identifier ([`OutboxSchema::quoted`]), so any name of the rule is safe.
 //! - [`RelayWake`]: LISTEN on the database URL, LISTEN on a session URL of
 //!   the same database, or a poll every [`RelayPollEvery`] (at least
-//!   [`RELAY_POLL_EVERY_MIN`]). There is no fallback from one to another.
+//!   [`RELAY_POLL_EVERY_MIN`]). A relay that listens polls until its LISTEN
+//!   works, when the database does not answer.
 //!
 //! The manifest parser builds these types; later code trusts them.
 
@@ -167,7 +168,8 @@ impl RelayPollEvery {
 }
 
 /// How a worker learns that the outbox of a separate app database has new
-/// rows. Required; there is no fallback from one variant to another.
+/// rows. Required. A relay that listens polls until its LISTEN works, when the
+/// database does not answer.
 ///
 /// `Debug` masks the session URL.
 #[derive(Clone, PartialEq, Eq, Hash)]

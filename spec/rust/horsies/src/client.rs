@@ -99,7 +99,8 @@ impl AppDatabase {
     }
 }
 
-/// How a worker learns that an app database's outbox has new rows. Required; there is no fallback.
+/// How a worker learns that an app database's outbox has new rows. Required.
+/// A relay that listens polls until its LISTEN works, when the database does not answer.
 #[derive(Debug, Clone)]
 pub enum RelayWake {
     /// LISTEN through the app database URL; a worker refuses to start when that URL goes through a transaction pooler.

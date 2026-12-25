@@ -4875,7 +4875,7 @@ export interface Database {
 export interface AppDatabase {
   readonly name: string;
   readonly url: string;
-  /** Required; there is no fallback. */
+  /** Required. A relay that listens polls until its LISTEN works, when the database does not answer. */
   readonly relayWake: RelayWake;
   /** The schema of the app database that holds the outbox table (1 to 63 bytes, the PostgreSQL name limit; default
    * `"public"`). */
