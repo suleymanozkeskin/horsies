@@ -37,7 +37,9 @@ use crate::core::history::commands::{CloseOptions, DropOptions};
 use crate::core::history::ddl::classes::{built_identifier, class_partition_name};
 use crate::core::history::ddl::runtime_names::{feed_leaf_name, period_leaf_name};
 use crate::core::history::errors::HistoryError;
-use crate::core::history::names::{fact_tables_for_family, FEED_EVENTS, WORKFLOW_RUNS_TABLE};
+use crate::core::history::names::{
+    fact_tables_for_family, run_rows_table, FEED_EVENTS, WORKFLOW_RUNS_TABLE,
+};
 use crate::core::history::outcomes::{
     contain_unit, ClosePassReport, DropPassReport, FeedLeafDropOutcome, FeedLeavesDropped,
     PartitionUnit, RangeCloseOutcome, RangeDropOutcome,

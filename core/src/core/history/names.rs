@@ -20,9 +20,20 @@ pub struct FactTableSpec {
     pub storage: LeafStorageProfile,
 }
 
-/// The fact table of each family that holds the run rows themselves: the task family,
-/// then the workflow family.
-pub(crate) const RUN_ROWS_TABLES: [&str; 2] = ["horsies_task_runs", "horsies_workflow_runs"];
+/// The fact table of `family` that holds the run rows themselves. Pure.
+pub(crate) const fn run_rows_table(family: RetentionFamily) -> &'static str {
+    match family {
+        RetentionFamily::Task => "horsies_task_runs",
+        RetentionFamily::Workflow => "horsies_workflow_runs",
+    }
+}
+
+/// Whether `table` holds the run rows of its family. Pure.
+pub(crate) fn holds_run_rows(table: &str) -> bool {
+    [RetentionFamily::Task, RetentionFamily::Workflow]
+        .into_iter()
+        .any(|family| run_rows_table(family) == table)
+}
 
 /// The 6 task fact tables partitioned by `LIST (retention_class_id)` then
 /// `RANGE (<id_column>)`.

@@ -39,7 +39,7 @@ use crate::core::history::ddl::runtime_names::{build_leaf_attach_plan, period_le
 use crate::core::history::errors::HistoryError;
 use crate::core::history::maintenance::coverage::{LEAF_CREATE_LOCK_STEPS, LEAF_CREATE_LOCK_WAIT};
 use crate::core::history::names::{
-    fact_tables_for_family, FactTableSpec, FEED_EVENTS, RUN_ROWS_TABLES,
+    fact_tables_for_family, holds_run_rows, FactTableSpec, FEED_EVENTS,
 };
 use crate::core::history::outcomes::{
     contain_unit, AnalyzePassReport, CoveragePassReport, FeedLeavesEnsured, LeafCreation,
@@ -704,12 +704,12 @@ async fn record_a_lost_leaf_in(
     deadline: WorkDeadline,
 ) -> Result<LeafInItsPlace, HistoryError> {
     let lower_id = boundary_uuid(lower_date);
-    let holds_run_rows = RUN_ROWS_TABLES.contains(&spec.table_name);
+    let is_run_leaf = holds_run_rows(spec.table_name);
     let bound = RECORD_LOST_LEAF
         .bind()
         .value(&class_id)
         .value(&lower_id)
-        .value(&holds_run_rows)
+        .value(&is_run_leaf)
         .finish();
     let rows = query_in(tx, log, &bound, deadline).await?;
     Ok(match rows.first() {
