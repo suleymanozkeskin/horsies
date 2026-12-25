@@ -313,7 +313,36 @@ ended run, cancel: NOT_APPLIED RUN_ALREADY_ENDED
 
 `attempt.stopRequest()` returns `NO_STOP_REQUEST`, or `STOP_REQUESTED` with a `cause` and `requestedAt`. The causes are `TASK_RUN_CANCEL`, `TASK_RUN_CANCEL_BY_RUN`, `WORKFLOW_RUN_ENDING`, `STOPPED_BY_WORKFLOW_CODE`, `TIMEOUT_PASSED`, `WAKE_UP_TIME_LIMIT`, `WORKER_DRAINING` and `CLAIM_LOST`. A cancel or a timeout that comes after `WORKER_DRAINING` replaces it: the next call gives the new cause.
 
-`stopRequest()` is a read: it does not interrupt a call that the body awaits, and horsies gives the body no `AbortSignal`. Give each call of a client its own limit below the `timeout` of the task, for example `fetch(url, { signal: AbortSignal.timeout(5_000) })`, and read `stopRequest()` between the calls. A body that sleeps, for example for the time of a `Retry-After` header, sleeps in short parts and reads the request between them.
+`stopRequest()` is a read: it does not interrupt a call that the body awaits. `attempt.stopSignal` is an `AbortSignal` that aborts when the first stop request reaches the attempt. Give it to each call that takes a signal, such as `fetch(url, { signal: attempt.stopSignal })`. The call then rejects with an `AbortError` at the stop request. Catch the error, and return the request:
+
+```ts
+import { setTimeout as sleep } from "node:timers/promises";
+
+import { type Attempt, ok, type TaskResult } from "horsies";
+
+/** Sleeps, for example for the time of a `Retry-After` header, and ends early at a stop request. */
+export async function sleepOrStop(attempt: Attempt, milliseconds: number): Promise<TaskResult<null>> {
+  try {
+    await sleep(milliseconds, undefined, { signal: attempt.stopSignal });
+  } catch (error) {
+    const stop = attempt.stopRequest();
+
+    if (stop.kind === "STOP_REQUESTED") {
+      return stop;
+    }
+
+    throw error;
+  }
+
+  return ok(null);
+}
+```
+
+- The signal is aborted already when a stop request came before the first read.
+- It does not abort after the body returned.
+- A cancel that replaces `WORKER_DRAINING` does not abort it again. `stopRequest()` gives the new cause.
+- To add a limit for one call, combine two signals: `AbortSignal.any([attempt.stopSignal, AbortSignal.timeout(5_000)])`.
+- A body that blocks its thread gets no abort event. It reads `stopRequest()` between its steps.
 
 A body that sees `STOP_REQUESTED` cleans up and returns that value as its result. The end follows the cause. The four cancel causes end the run cancelled. `WORKER_DRAINING` releases the attempt: the run waits for the next claim, with no failure and no retry. `TIMEOUT_PASSED`, `WAKE_UP_TIME_LIMIT` and `CLAIM_LOST` keep the end that horsies writes for them.
 
@@ -322,7 +351,7 @@ A body that sees `STOP_REQUESTED` cleans up and returns that value as its result
 | `"SHARED_ASYNC"` | The body has `cancelGrace` (default 5 seconds) to stop. After that its child process takes no new work, and a new child process replaces it. See [A Shared Async Body That Does Not Stop](#a-shared-async-body-that-does-not-stop). |
 | `"SHARED_THREAD"` | The body can read the request. It runs on until it returns, also after its `timeout`: a thread cannot be cancelled. After the `timeout` the child process takes no new run. |
 | `"ISOLATED"` with `onStopRequest: "KILL_AFTER_GRACE"` (default) | The body has `cancelGrace` to stop. After that its child process is killed. |
-| `"ISOLATED"` with `onStopRequest: "LEAVE_TO_BODY"` | The body reads `attempt.stopRequest()` and decides. A cancel never kills the child process. horsies kills it for the `timeout` of the task, when the attempt lost its claim, and at the end of `shutdownWaitLimit` when the worker stops. `horsies check` lists a body that never reads it with the finding `STOP_REQUEST_NOT_READ`. |
+| `"ISOLATED"` with `onStopRequest: "LEAVE_TO_BODY"` | The body reads `attempt.stopRequest()` or uses `attempt.stopSignal`, and decides. A cancel never kills the child process. horsies kills it for the `timeout` of the task, when the attempt lost its claim, and at the end of `shutdownWaitLimit` when the worker stops. `horsies check` lists a body that uses neither with the finding `STOP_REQUEST_NOT_READ`. |
 
 `cancelGrace` is a `Duration` above zero. The `timeout` of the task (`TIMEOUT_PASSED`) and a worker drain (`WORKER_DRAINING`) also send a stop request. The `timeout` bounds an isolated task with both settings of `onStopRequest`: a body that goes on is killed `cancelGrace` after its `timeout`, and with `"LEAVE_TO_BODY"` 5 seconds after it. The attempt then ends with `TASK_TIMEOUT`. After the stop request of a drain, the body has the `shutdownWaitLimit` of the worker in place of `cancelGrace`: the worker waits for the body.
 
@@ -339,7 +368,7 @@ The end of the run depends on the stop. What the body returns is dropped in both
 
 A task that must run again after its timeout names both codes in its [Retry Policy](/horsies/typescript/tasks/retry-policy/): `on: [...TIMEOUT_CODES]`. The retry of a stuck attempt runs in an isolated child process. A worker with no `isolated` group starts one for it, in the place of one shared seat.
 
-A body that calls `attempt.stopRequest()` between its steps stops in time. It costs no child process, and its neighbours go on.
+A body that calls `attempt.stopRequest()` between its steps, or gives `attempt.stopSignal` to its calls, stops in time. It costs no child process, and its neighbours go on.
 
 ## Work Left by an Async Body
 
