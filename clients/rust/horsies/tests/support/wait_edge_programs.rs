@@ -6,7 +6,7 @@
 //! - `limit_cycle`: durable function A (limit A) runs B (limit B), and B runs A.
 //! - `limit_cycle_through_unlimited`: durable function A (limit A) runs U (no limit), and U runs A.
 //!
-//! - `dynamic_parent`: a durable parent whose body runs a child through a function without `waits_on`.
+//! - `dynamic_parent`: a durable parent whose body runs a child through a function without `.other_target`.
 //! - `dynamic_parent_with_among`: the same body, whose call lists `LimitedChild` in `among`.
 //! - `dynamic_task_parent`: a durable parent whose body runs a task through a function, and lists `WeTask` in `among`.
 //!

@@ -191,7 +191,7 @@ class _SrIn:
     queue=_Q_WF,
     deadline=timedelta(hours=1),
     retention=horsies.Retention.days(7),
-    waits_on=(_sr_double, _sr_child),
+    other_targets=(_sr_double, _sr_child),
 )
 async def _sr_parent(ctx: horsies.AsyncWorkflowContext, data: _SrIn) -> horsies.WorkflowResult[int]:
     if data.mode == 'SLEEP_THEN_TASK':
@@ -264,7 +264,7 @@ async def _sr_limited_child(ctx: horsies.AsyncWorkflowContext, x: int) -> horsie
     queue=_Q_WF,
     deadline=timedelta(hours=1),
     retention=horsies.Retention.days(7),
-    waits_on=(_sr_limited, _sr_limited_child),
+    other_targets=(_sr_limited, _sr_limited_child),
 )
 async def _sr_refused_parent(ctx: horsies.AsyncWorkflowContext, data: _SrIn) -> horsies.WorkflowResult[int]:
     if data.mode == 'TASK':

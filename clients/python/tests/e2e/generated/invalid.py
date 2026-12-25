@@ -106,14 +106,14 @@ StartExpectation = StartQuarantined | StartNotStarted
 
 @dataclass(frozen=True, slots=True)
 class GraphMutation:
-    """One defect applied to a valid graph. `waits_on_without`: palette tasks that the graph version does not list in
-    `waits_on` (both places use the same palette)."""
+    """One defect applied to a valid graph. `other_targets_without`: palette tasks that the graph version does not list in
+    `other_targets` (both places use the same palette)."""
 
     name: str
     apply: Callable[[Graph], Graph]
     check: CheckExpectation
     start: StartExpectation
-    waits_on_without: frozenset[str]
+    other_targets_without: frozenset[str]
 
 
 # --- Building blocks ---------------------------------------------------------------------------------------------------
@@ -304,9 +304,9 @@ def mutation(
     apply: Callable[[Graph], Graph],
     check: CheckExpectation,
     start: StartExpectation,
-    waits_on_without: frozenset[str] = NONE_OMITTED,
+    other_targets_without: frozenset[str] = NONE_OMITTED,
 ) -> GraphMutation:
-    return GraphMutation(name, apply, check, start, waits_on_without)
+    return GraphMutation(name, apply, check, start, other_targets_without)
 
 
 def _structure_mutations() -> tuple[GraphMutation, ...]:
@@ -507,14 +507,14 @@ MODE: Final = 'isolated'
 """The case mode of the palettes here: the defects do not depend on the seat kind (the check test runs all four modes)."""
 
 
-def palette_checking(graph: Graph, waits_on_without: frozenset[str]) -> Palette:
+def palette_checking(graph: Graph, other_targets_without: frozenset[str]) -> Palette:
     """The palette whose graph builds `graph` in `horsies check`."""
-    return palette_with(MODE, (run_input(graph),), waits_on_without)
+    return palette_with(MODE, (run_input(graph),), other_targets_without)
 
 
-def palette_starting(waits_on_without: frozenset[str]) -> Palette:
+def palette_starting(other_targets_without: frozenset[str]) -> Palette:
     """The palette with the valid check inputs, for the start of a run of a mutated graph."""
-    return palette_with(MODE, CHECK_INPUTS, waits_on_without)
+    return palette_with(MODE, CHECK_INPUTS, other_targets_without)
 
 
 @dataclass(frozen=True, slots=True)
@@ -590,10 +590,10 @@ class StartedNotQuarantined:
 StartObserved = StartedQuarantined | StartRefused | StartedNotQuarantined
 
 
-async def observe_start(graph: Graph, waits_on_without: frozenset[str], url: str) -> StartObserved:
+async def observe_start(graph: Graph, other_targets_without: frozenset[str], url: str) -> StartObserved:
     """Starts a run of `graph` on the valid palette in the database at `url` and steps the engine until it has no more work.
     A start that is neither `Started` nor `NotStarted`, and a state that cannot be read, are defects of the test and rise."""
-    pal = palette_starting(waits_on_without)
+    pal = palette_starting(other_targets_without)
     os.environ[ledger.DATABASE_URL_VARIABLE] = url
     created = await horsies.TestRuntime.create(pal.definitions, url=url)
     assert isinstance(created, horsies.Ok), f'the valid palette was refused: {created!r}'

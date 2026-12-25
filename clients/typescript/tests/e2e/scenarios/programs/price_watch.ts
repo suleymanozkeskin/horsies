@@ -207,7 +207,7 @@ export function program(mode: Mode): Program {
     deadline: WORKFLOW_DEADLINE,
     retention: RETENTION,
     published: [WATCH, BULK],
-    waitsOn: [quoteFeed, peer],
+    otherTargets: [quoteFeed, peer],
   });
 
   const quoteFeedBody = implement(quoteFeed, async (attempt: Attempt, value) => {

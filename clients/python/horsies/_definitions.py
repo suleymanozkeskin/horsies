@@ -945,7 +945,7 @@ class _WorkflowBase(AnyWorkflow):
         '_published',
         '_end_hooks',
         '_run_limit',
-        '_waits_on',
+        '_other_targets',
         '_input_type',
         '_ok_type',
         '_err_type',
@@ -959,7 +959,7 @@ class _WorkflowBase(AnyWorkflow):
     _published: tuple[AnyPublishedValue, ...]
     _end_hooks: tuple[EndHook, ...]
     _run_limit: RunLimit | KeyedRunLimit | None
-    _waits_on: tuple[AnyTask | AnyWorkflow, ...]
+    _other_targets: tuple[AnyTask | AnyWorkflow, ...]
     _input_type: object
     _ok_type: object
     _err_type: object
@@ -978,7 +978,7 @@ class _WorkflowBase(AnyWorkflow):
         published: tuple[AnyPublishedValue, ...],
         end_hooks: tuple[EndHook, ...],
         run_limit: RunLimit | KeyedRunLimit | None,
-        waits_on: tuple[AnyTask | AnyWorkflow, ...],
+        other_targets: tuple[AnyTask | AnyWorkflow, ...],
         # SAFETY: a type expression of the author (class, generic alias, union); the registration reads it as a decode target.
         input_type: object,
         # SAFETY: a type expression of the author (class, generic alias, union); the registration reads it as a decode target.
@@ -994,7 +994,7 @@ class _WorkflowBase(AnyWorkflow):
         self._published = tuple(published)
         self._end_hooks = tuple(end_hooks)
         self._run_limit = run_limit
-        self._waits_on = tuple(waits_on)
+        self._other_targets = tuple(other_targets)
         self._input_type = input_type
         self._ok_type = ok_type
         self._err_type = err_type
@@ -1027,7 +1027,7 @@ class DurableFunction[In, T, E](_WorkflowBase):
         run_limit: RunLimit | KeyedRunLimit | None,
         patches: tuple[Patch, ...],
         max_steps_per_segment: int,
-        waits_on: tuple[AnyTask | AnyWorkflow, ...],
+        other_targets: tuple[AnyTask | AnyWorkflow, ...],
     ) -> None:
         in_tp, ok_tp, err_tp, is_async = extract_callable_types(body)
         super().__init__(
@@ -1040,7 +1040,7 @@ class DurableFunction[In, T, E](_WorkflowBase):
             published=published,
             end_hooks=end_hooks,
             run_limit=run_limit,
-            waits_on=waits_on,
+            other_targets=other_targets,
             input_type=in_tp,
             ok_type=ok_tp,
             err_type=err_tp,
@@ -1090,7 +1090,7 @@ class Graph[In, T](_WorkflowBase):
         published: tuple[AnyPublishedValue, ...],
         end_hooks: tuple[EndHook, ...],
         run_limit: RunLimit | KeyedRunLimit | None,
-        waits_on: tuple[AnyTask | AnyWorkflow, ...],
+        other_targets: tuple[AnyTask | AnyWorkflow, ...],
     ) -> None:
         in_tp, ok_tp, _, _ = extract_callable_types(builder)
         super().__init__(
@@ -1103,7 +1103,7 @@ class Graph[In, T](_WorkflowBase):
             published=published,
             end_hooks=end_hooks,
             run_limit=run_limit,
-            waits_on=waits_on,
+            other_targets=other_targets,
             input_type=in_tp,
             ok_type=ok_tp,
             err_type=Never,
@@ -1369,7 +1369,7 @@ class DurableFunctionDecorator:
         '_run_limit',
         '_patches',
         '_max_steps_per_segment',
-        '_waits_on',
+        '_other_targets',
     )
     _name: str
     _version: int
@@ -1384,7 +1384,7 @@ class DurableFunctionDecorator:
     _run_limit: RunLimit | KeyedRunLimit | None
     _patches: tuple[Patch, ...]
     _max_steps_per_segment: int
-    _waits_on: tuple[AnyTask | AnyWorkflow, ...]
+    _other_targets: tuple[AnyTask | AnyWorkflow, ...]
 
     def __init__(
         self,
@@ -1402,7 +1402,7 @@ class DurableFunctionDecorator:
         run_limit: RunLimit | KeyedRunLimit | None,
         patches: tuple[Patch, ...],
         max_steps_per_segment: int,
-        waits_on: tuple[AnyTask | AnyWorkflow, ...],
+        other_targets: tuple[AnyTask | AnyWorkflow, ...],
     ) -> None:
         self._name = name
         self._version = version
@@ -1417,7 +1417,7 @@ class DurableFunctionDecorator:
         self._run_limit = run_limit
         self._patches = patches
         self._max_steps_per_segment = max_steps_per_segment
-        self._waits_on = waits_on
+        self._other_targets = other_targets
 
     @overload
     def __call__[In, T, E: Error](
@@ -1444,7 +1444,7 @@ class DurableFunctionDecorator:
             run_limit=self._run_limit,
             patches=self._patches,
             max_steps_per_segment=self._max_steps_per_segment,
-            waits_on=self._waits_on,
+            other_targets=self._other_targets,
         )
 
 
@@ -1565,11 +1565,17 @@ def durable_function[B](
     run_limit: RunLimit | KeyedRunLimit | None = None,
     patches: tuple[Patch, ...] = (),
     max_steps_per_segment: int = WORKFLOW_MAX_STEPS_PER_SEGMENT,
-    waits_on: tuple[AnyTask | AnyWorkflow, ...] = (),
+    other_targets: tuple[AnyTask | AnyWorkflow, ...] = (),
 ) -> DurableFunctionDecorator:
     """Declares a durable function (4 required arguments; `version` 1 to 32,767; `deadline=None` is a written choice;
     a `WhenFull.WAIT` run limit needs a finite deadline, `LIMITED_WORKFLOW_WITHOUT_DEADLINE`). It has no cancel grace:
-    cleanup time belongs on the tasks that do the work. `end_hooks` 0 to 8; `max_steps_per_segment` 1 to 10,000."""
+    cleanup time belongs on the tasks that do the work. `end_hooks` 0 to 8; `max_steps_per_segment` 1 to 10,000.
+
+    `other_targets` lists the definitions that the check cannot see at a call:
+    - the definition of each run that the body reads (`ctx.state`, `ctx.published`) or waits on (`ChangeOf`);
+    - each task or workflow that the body calls through code that the check cannot follow, or in a body whose source it
+      cannot read.
+    A call that picks its target at run time does not belong here: it names its candidates in `among`."""
     queue_is_set = queue is not _NOT_SET
     return DurableFunctionDecorator(
         name,
@@ -1585,7 +1591,7 @@ def durable_function[B](
         run_limit=run_limit,
         patches=patches,
         max_steps_per_segment=max_steps_per_segment,
-        waits_on=waits_on,
+        other_targets=other_targets,
     )
 
 
@@ -1605,7 +1611,7 @@ class GraphDecorator[In]:
         '_published',
         '_end_hooks',
         '_run_limit',
-        '_waits_on',
+        '_other_targets',
     )
     _name: str
     _version: int
@@ -1619,7 +1625,7 @@ class GraphDecorator[In]:
     _published: tuple[AnyPublishedValue, ...]
     _end_hooks: tuple[EndHook, ...]
     _run_limit: RunLimit | KeyedRunLimit | None
-    _waits_on: tuple[AnyTask | AnyWorkflow, ...]
+    _other_targets: tuple[AnyTask | AnyWorkflow, ...]
 
     def __init__(
         self,
@@ -1636,7 +1642,7 @@ class GraphDecorator[In]:
         published: tuple[AnyPublishedValue, ...],
         end_hooks: tuple[EndHook, ...],
         run_limit: RunLimit | KeyedRunLimit | None,
-        waits_on: tuple[AnyTask | AnyWorkflow, ...],
+        other_targets: tuple[AnyTask | AnyWorkflow, ...],
     ) -> None:
         self._name = name
         self._version = version
@@ -1650,7 +1656,7 @@ class GraphDecorator[In]:
         self._published = published
         self._end_hooks = end_hooks
         self._run_limit = run_limit
-        self._waits_on = waits_on
+        self._other_targets = other_targets
 
     def __call__[T](self, builder: Callable[[GraphBuilder, In], GraphEnd[T]]) -> Graph[In, T]:
         return Graph(
@@ -1665,7 +1671,7 @@ class GraphDecorator[In]:
             published=self._published,
             end_hooks=self._end_hooks,
             run_limit=self._run_limit,
-            waits_on=self._waits_on,
+            other_targets=self._other_targets,
         )
 
 
@@ -1682,10 +1688,14 @@ def graph[In](
     published: tuple[AnyPublishedValue, ...] = (),
     end_hooks: tuple[EndHook, ...] = (),
     run_limit: RunLimit | KeyedRunLimit | None = None,
-    waits_on: tuple[AnyTask | AnyWorkflow, ...] = (),
+    other_targets: tuple[AnyTask | AnyWorkflow, ...] = (),
 ) -> GraphDecorator[In]:
     """Declares a graph (5 required arguments). `horsies check` validates the graphs of the `check_inputs` (1 to 100).
-    Graph signals take no reply."""
+    Graph signals take no reply.
+
+    `other_targets` lists each task or workflow of a node that the check cannot see: the builder adds the node through
+    code that the check cannot follow, or its source cannot be read. A node that picks its target at run time names its
+    candidates in `among`."""
     queue_is_set = queue is not _NOT_SET
     return GraphDecorator(
         name,
@@ -1700,7 +1710,7 @@ def graph[In](
         published=published,
         end_hooks=end_hooks,
         run_limit=run_limit,
-        waits_on=waits_on,
+        other_targets=other_targets,
     )
 
 
