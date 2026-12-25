@@ -1759,6 +1759,8 @@ pub async fn read_task_run_input(
 mod end_read;
 mod in_transaction;
 mod inline_attempt;
+#[cfg(test)]
+mod leaf_order_tests;
 mod step_values;
 
 #[cfg(test)]
