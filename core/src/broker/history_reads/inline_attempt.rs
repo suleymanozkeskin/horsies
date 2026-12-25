@@ -30,6 +30,7 @@ use crate::broker::claims::{retention_leaf_name, RetentionClassMeta};
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
+use crate::core::history::partitions::drop_order::leaves_in_drop_order;
 use crate::core::history::reads::{LiveAttemptFacts, TaskRunAttemptEntry};
 use crate::core::lifecycle::AttemptQueueState;
 use crate::db::{ParameterType, Row, Transaction, WorkDeadline};
@@ -173,7 +174,8 @@ struct InlineAttemptLeaves {
 /// run ended, and whether the step is open (state 3, started).
 fn inline_attempt_sql(leaves: &InlineAttemptLeaves) -> String {
     format!(
-        "SELECT s.inline_attempt_claimed_at, s.inline_attempt_began_at, \
+        "{in_drop_order}\
+         SELECT s.inline_attempt_claimed_at, s.inline_attempt_began_at, \
                 s.inline_attempt_claim_generation, \
                 a.attempt AS last_superseded_attempt, a.retry_due_at, \
                 w.worker_id AS wake_up_worker_id, \
@@ -192,6 +194,11 @@ fn inline_attempt_sql(leaves: &InlineAttemptLeaves) -> String {
            ON w.workflow_run_id = s.workflow_run_id \
           AND w.claim_generation = s.inline_attempt_claim_generation \
          WHERE s.workflow_run_id = $1 AND s.step_seq = $2 AND s.retention_class_id = $3",
+        in_drop_order = leaves_in_drop_order(&[
+            ("horsies_task_run_ends", &leaves.ends),
+            ("horsies_task_run_superseded_attempts", &leaves.superseded),
+            ("horsies_workflow_run_steps", &leaves.steps),
+        ]),
         steps = leaves.steps,
         superseded = leaves.superseded,
         ends = leaves.ends,
