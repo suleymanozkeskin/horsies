@@ -275,7 +275,7 @@ macro_rules! async_program {
                         }
                     }
                     let priced = ctx
-                        .run_child(PriceRun1::call(Label {
+                        .run_child(PriceRun1::child_call(Label {
                             label: format!("{}-child", value.label),
                         }))
                         .await?;
@@ -311,7 +311,7 @@ macro_rules! async_program {
                         }
                     }
                     let priced = ctx
-                        .run_child(PriceRun2::call(Label {
+                        .run_child(PriceRun2::child_call(Label {
                             label: format!("{}-child", value.label),
                         }))
                         .await?;
@@ -347,7 +347,7 @@ macro_rules! async_program {
                         }
                     }
                     let priced = ctx
-                        .run_child(PriceRun3::call(Label {
+                        .run_child(PriceRun3::child_call(Label {
                             label: format!("{}-child", value.label),
                         }))
                         .await?;

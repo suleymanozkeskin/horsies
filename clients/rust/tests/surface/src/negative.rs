@@ -581,7 +581,7 @@ pub mod t42 {
                 account: input.len().to_string(),
                 cents: 0,
             };
-            let node = g.task("charge", Charge::call(first));
+            let node = g.task("charge", Charge::node_call(first));
             g.end(&node, horsies::AllOf::new().completed(&node))
         }
     }
@@ -1367,7 +1367,7 @@ pub mod graph_child_node_reasons {
     /// A graph child node can end `EndJoinNotMet`: its node reasons are `GraphNodeEndReason`, not the default
     /// `NodeEndReason` (E0308).
     pub fn case(g: &mut GraphBuilder, orders: Vec<Order>) -> WorkNode<Receipt, NoError> {
-        g.child("child", Batch::call(orders))
+        g.child("child", Batch::child_call(orders))
     }
 }
 
@@ -1386,7 +1386,7 @@ pub mod publish_as_of_another_type {
     use horsies::{GraphBuilder, Task};
     /// A node publishes its value under a published value of its value type (E0308).
     pub fn case(g: &mut GraphBuilder, order: Order) {
-        let node = g.task("charge", Charge::call(order));
+        let node = g.task("charge", Charge::node_call(order));
         g.publish_as(&node, PROGRESS);
     }
 }
@@ -1939,6 +1939,121 @@ pub mod blocking_connection_adapter_is_not_public {
     /// The adapter of a blocking connection is private to the client (E0603).
     pub fn case() {
         use horsies::blocking::ConnectionAdapter as _;
+    }
+}
+
+#[cfg(feature = "node_call_has_no_delay")]
+pub mod node_call_has_no_delay {
+    use crate::fixtures::*;
+    use horsies::Task;
+    use std::time::Duration;
+    /// A node call has no `delay` method (E0599).
+    pub fn case(order: Order) {
+        let _ = Charge::node_call(order).delay(Duration::from_secs(60));
+    }
+}
+
+#[cfg(feature = "child_call_has_no_delay")]
+pub mod child_call_has_no_delay {
+    use crate::fixtures::*;
+    use horsies::DurableFunction;
+    use std::time::Duration;
+    /// A child call has no `delay` method (E0599).
+    pub fn case(input: Order) {
+        let _ = Fulfill::child_call(input).delay(Duration::from_secs(60));
+    }
+}
+
+#[cfg(feature = "node_call_has_no_retention")]
+pub mod node_call_has_no_retention {
+    use crate::fixtures::*;
+    use horsies::Retention;
+    use horsies::Task;
+    /// A node call has no `retention` method (E0599).
+    pub fn case(order: Order) {
+        let _ = Charge::node_call(order).retention(Retention::days(1));
+    }
+}
+
+#[cfg(feature = "child_call_has_no_retention")]
+pub mod child_call_has_no_retention {
+    use crate::fixtures::*;
+    use horsies::DurableFunction;
+    use horsies::Retention;
+    /// A child call has no `retention` method (E0599).
+    pub fn case(input: Order) {
+        let _ = Fulfill::child_call(input).retention(Retention::days(1));
+    }
+}
+
+#[cfg(feature = "task_call_as_node")]
+pub mod task_call_as_node {
+    use crate::fixtures::*;
+    use horsies::{GraphBuilder, Task};
+    /// A node takes a node call, not the call of a send (E0308).
+    pub fn case(g: &mut GraphBuilder, order: Order) {
+        let _ = g.task("charge", Charge::call(order));
+    }
+}
+
+#[cfg(feature = "start_call_as_child")]
+pub mod start_call_as_child {
+    use crate::fixtures::*;
+    use horsies::{DurableFunction, WorkflowContext};
+    /// A child takes a child call, not the call of a start (E0277).
+    pub async fn case(ctx: WorkflowContext, input: Order) {
+        let _ = ctx.run_child(Fulfill::call(input)).await;
+    }
+}
+
+#[cfg(feature = "task_call_has_no_among")]
+pub mod task_call_has_no_among {
+    use crate::fixtures::*;
+    use horsies::Task;
+    /// The call of a send names one definition, so it has no `among` method (E0599).
+    pub fn case(order: Order) {
+        let _ = Charge::call(order).among([Charge::definition()]);
+    }
+}
+
+#[cfg(feature = "start_call_has_no_among")]
+pub mod start_call_has_no_among {
+    use crate::fixtures::*;
+    use horsies::DurableFunction;
+    /// The call of a start names one definition, so it has no `among` method (E0599).
+    pub fn case(input: Order) {
+        let _ = Fulfill::call(input).among([Fulfill::definition()]);
+    }
+}
+
+#[cfg(feature = "graph_child_call_has_no_delay")]
+pub mod graph_child_call_has_no_delay {
+    use crate::fixtures::*;
+    use horsies::Graph;
+    use std::time::Duration;
+    /// A graph child call has no `delay` method (E0599).
+    pub fn case(orders: Vec<Order>) {
+        let _ = Batch::child_call(orders).delay(Duration::from_secs(60));
+    }
+}
+
+#[cfg(feature = "graph_child_call_has_no_retention")]
+pub mod graph_child_call_has_no_retention {
+    use crate::fixtures::*;
+    use horsies::{Graph, Retention};
+    /// A graph child call has no `retention` method (E0599).
+    pub fn case(orders: Vec<Order>) {
+        let _ = Batch::child_call(orders).retention(Retention::days(1));
+    }
+}
+
+#[cfg(feature = "graph_start_call_has_no_among")]
+pub mod graph_start_call_has_no_among {
+    use crate::fixtures::*;
+    use horsies::Graph;
+    /// The call of a graph start names one definition, so it has no `among` method (E0599).
+    pub fn case(orders: Vec<Order>) {
+        let _ = Batch::call(orders).among([Batch::definition()]);
     }
 }
 

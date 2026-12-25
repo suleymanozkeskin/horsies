@@ -167,7 +167,7 @@ macro_rules! async_program {
                 }
 
                 fn build(g: &mut GraphBuilder, value: Job) -> GraphEnd<Done> {
-                    let node = g.task("only", TopTask::call(value));
+                    let node = g.task("only", TopTask::node_call(value));
                     g.end(&node, AllOf::new().completed(&node))
                 }
             }
@@ -263,7 +263,7 @@ pub mod shared_thread {
         }
 
         fn build(g: &mut GraphBuilder, value: Job) -> GraphEnd<Done> {
-            let node = g.task("only", TopTask::call(value));
+            let node = g.task("only", TopTask::node_call(value));
             g.end(&node, AllOf::new().completed(&node))
         }
     }

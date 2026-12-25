@@ -345,7 +345,7 @@ impl Graph for Batch {
             account: input.len().to_string(),
             cents: 0,
         };
-        let node = g.task("charge", Charge::call(first));
+        let node = g.task("charge", Charge::node_call(first));
         g.end(&node, horsies::AllOf::new().completed(&node))
     }
 }

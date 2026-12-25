@@ -135,7 +135,7 @@ impl Graph for Fulfil {
     }
 
     fn build(g: &mut GraphBuilder, value: OrderIn) -> GraphEnd<Charged> {
-        let pay = g.task("pay", FulfilNode::call(value));
+        let pay = g.task("pay", FulfilNode::node_call(value));
         g.end(&pay, AllOf::new().completed(&pay))
     }
 }

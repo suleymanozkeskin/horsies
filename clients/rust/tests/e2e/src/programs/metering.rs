@@ -213,7 +213,7 @@ macro_rules! async_program {
                     let take = g.signal_wait("take", USAGE.arrival(), SIGNAL_WINDOW);
                     let recorded = g.task_after(
                         "record",
-                        Record::call(RecordIn {
+                        Record::node_call(RecordIn {
                             usage: take.value(),
                         }),
                         AllOf::new().completed(&take),

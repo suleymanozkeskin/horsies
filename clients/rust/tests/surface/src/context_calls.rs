@@ -302,9 +302,12 @@ pub async fn workflow_calls(
         Err(StepError::Failed(never)) => match never {},
         Err(other) => {}
     }
-    child_ended(ctx.run_child(Fulfill::call(order.clone())).await);
+    child_ended(ctx.run_child(Fulfill::child_call(order.clone())).await);
     let child = ctx
-        .start_child(Fulfill::call(order.clone()), ChildAtParentEnd::KeepRunning)
+        .start_child(
+            Fulfill::child_call(order.clone()),
+            ChildAtParentEnd::KeepRunning,
+        )
         .await;
     let (step, end) = ctx.wait_all((first.clone(), child.clone())).await;
     step_ended(step);
@@ -540,21 +543,21 @@ pub fn build_batch(g: &mut GraphBuilder, input: Vec<Order>) -> GraphEnd<Receipt>
     let charges: Vec<_> = input
         .iter()
         .enumerate()
-        .map(|(i, order)| g.task(format!("charge_{i}"), Charge::call(order.clone())))
+        .map(|(i, order)| g.task(format!("charge_{i}"), Charge::node_call(order.clone())))
         .collect();
     let quorum = g.join("quorum", QuorumOf::new(1).all_completed(&charges));
     let outcomes: Vec<NodeOutcome<Receipt, ChargeError>> = outcomes_of(&charges);
     let values: Vec<Receipt> = values_of(&charges);
     let child = g.child(
         "child",
-        Fulfill::call(Order {
+        Fulfill::child_call(Order {
             account: "c".to_string(),
             cents: 1,
         }),
     );
     let late_child = g.child_after(
         "late_child",
-        Fulfill::call(Order {
+        Fulfill::child_call(Order {
             account: "d".to_string(),
             cents: 1,
         }),
@@ -588,10 +591,10 @@ pub fn build_batch(g: &mut GraphBuilder, input: Vec<Order>) -> GraphEnd<Receipt>
         .all_ended(&charges)
         .join(AnyOf::new().all_completed(&charges))
         .into();
-    let notify = g.task_after("notify", Notify::call(Nudge { text: first.id }), join);
+    let notify = g.task_after("notify", Notify::node_call(Nudge { text: first.id }), join);
     let last = g.task_after(
         "last",
-        Charge::call(Order {
+        Charge::node_call(Order {
             account: "a".to_string(),
             cents: 1,
         }),

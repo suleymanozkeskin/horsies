@@ -162,7 +162,7 @@ macro_rules! async_program {
                 }
 
                 fn build(g: &mut GraphBuilder, value: Label) -> GraphEnd<Done> {
-                    let step = g.task("child", ChildStep::call(value));
+                    let step = g.task("child", ChildStep::node_call(value));
                     g.end(&step, AllOf::new().completed(&step))
                 }
             }
@@ -237,7 +237,10 @@ macro_rules! async_program {
                     value: Label,
                 ) -> Result<ChildSignalOut, RunStop<NoError>> {
                     let pending = ctx
-                        .start_child(SignalChild::call(value.clone()), ChildAtParentEnd::Cancel)
+                        .start_child(
+                            SignalChild::child_call(value.clone()),
+                            ChildAtParentEnd::Cancel,
+                        )
                         .await;
                     let note = match ctx.wait_first((NUDGE.arrival(),), ACCEPT_WINDOW).await {
                         FirstOf1::First(received) => received.payload.note,
@@ -296,20 +299,20 @@ macro_rules! async_program {
                         ChildForm::Durable => {
                             let _cancel = ctx
                                 .start_child(
-                                    ChildDurable::call(cancel_input),
+                                    ChildDurable::child_call(cancel_input),
                                     ChildAtParentEnd::Cancel,
                                 )
                                 .await;
                             let _keep = ctx
                                 .start_child(
-                                    ChildDurable::call(keep_input),
+                                    ChildDurable::child_call(keep_input),
                                     ChildAtParentEnd::KeepRunning,
                                 )
                                 .await;
                             if value.accepting {
                                 let waited = ctx
                                     .start_child(
-                                        ChildDurable::call(waited_input),
+                                        ChildDurable::child_call(waited_input),
                                         ChildAtParentEnd::Cancel,
                                     )
                                     .await;
@@ -338,7 +341,7 @@ macro_rules! async_program {
                                     ),
                                 }
                             }
-                            match ctx.run_child(ChildDurable::call(waited_input)).await {
+                            match ctx.run_child(ChildDurable::child_call(waited_input)).await {
                                 Ok(_) => Ok(Imported { label: value.label }),
                                 Err(failure) => Err(failure.into()),
                             }
@@ -346,17 +349,17 @@ macro_rules! async_program {
                         ChildForm::Graph => {
                             let _cancel = ctx
                                 .start_child(
-                                    ChildGraph::call(cancel_input),
+                                    ChildGraph::child_call(cancel_input),
                                     ChildAtParentEnd::Cancel,
                                 )
                                 .await;
                             let _keep = ctx
                                 .start_child(
-                                    ChildGraph::call(keep_input),
+                                    ChildGraph::child_call(keep_input),
                                     ChildAtParentEnd::KeepRunning,
                                 )
                                 .await;
-                            match ctx.run_child(ChildGraph::call(waited_input)).await {
+                            match ctx.run_child(ChildGraph::child_call(waited_input)).await {
                                 Ok(_) => Ok(Imported { label: value.label }),
                                 Err(failure) => Err(failure.into()),
                             }

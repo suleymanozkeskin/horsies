@@ -125,9 +125,9 @@ impl Graph for BasketTotals {
             .skus
             .into_iter()
             .enumerate()
-            .map(|(index, sku)| g.task(format!("stock_{index}"), CheckStock::call(Item { sku })))
+            .map(|(index, sku)| g.task(format!("stock_{index}"), CheckStock::node_call(Item { sku })))
             .collect();
-        let total_call = SumSizes::call(SizesInput { sizes: outcomes_of(&stock_nodes) });
+        let total_call = SumSizes::node_call(SizesInput { sizes: outcomes_of(&stock_nodes) });
         let total = if stock_nodes.is_empty() {
             g.task("total", total_call)
         } else {
@@ -146,7 +146,7 @@ Rules of a graph:
 - A node id is unique in the graph (1 to 255 bytes). A graph has at most 10,000 nodes.
 - Nodes: `g.task(id, call)`, `g.task_after(id, call, join)`, `g.child(id, call)`, `g.child_after(id, call, join)`,
   `g.signal_wait(id, SIGNAL.arrival(), until)`, `g.sleep(id, until)`, `g.join(id, join)`, `g.publish_as(&node, VALUE)`.
-  A `_after` form has a `waits_for` join. A `_with_end_hooks` form takes end hooks. A node deadline is the deadline of its call (`TaskCall::deadline`).
+  A `_after` form has a `waits_for` join. A `_with_end_hooks` form takes end hooks. A node deadline is the deadline of its call (`NodeCall::deadline`). A `NodeCall` (`Task::node_call(input)`) also takes `.priority(..)`, `.queue(..)` and `.among(..)`. A child node takes a child call (`Flow::child_call(input)`) with `.deadline(..)`, `.priority(..)` and `.among(..)`. Neither has `delay` or `retention`: use `g.sleep`, and a node keeps the retention of its run.
 - A node with no `waits_for` runs at once. A node whose join can never hold is skipped.
 - Data flows through inputs: `node.value()` stands for the output of a node that completes (`NodeValue<T>`); `node.outcome()` stands for its outcome (`NodeOutcomeValue<T, E>`).
   `values_of(&nodes)` and `outcomes_of(&nodes)` stand for a vector in order. Use them only as a field of the input of a later node.
@@ -207,7 +207,7 @@ impl DurableFunction for OrderFlow {
     }
 
     async fn run(ctx: WorkflowContext, input: Basket) -> Result<i64, RunStop<Rejected>> {
-        let total = ctx.run_child(BasketTotals::call(input)).await?;
+        let total = ctx.run_child(BasketTotals::child_call(input)).await?;
         match ctx.wait(APPROVAL.arrival(), Duration::from_secs(4 * 3_600)).await {
             BoundedWaitAnswer::Member(received) => {
                 ctx.reply(&received, format!("approved by {}", received.payload.by)).await;
@@ -461,8 +461,8 @@ impl DurableFunction for AuditedFlow {
 
 ## Compose graphs and durable functions
 
-A durable function can run a graph as a child (`ctx.run_child(Graph::call(input))`), as `OrderFlow` does above.
-A graph can run a durable function as a node (`g.child(id, DurableFunction::call(input))`). Nesting goes both ways, to depth 32.
+A durable function can run a graph as a child (`ctx.run_child(Graph::child_call(input))`), as `OrderFlow` does above.
+A graph can run a durable function as a node (`g.child(id, DurableFunction::child_call(input))`). Nesting goes both ways, to depth 32.
 
 ```rust
 pub struct WrappedOrder;
@@ -479,7 +479,7 @@ impl Graph for WrappedOrder {
     }
 
     fn build(g: &mut GraphBuilder, input: Basket) -> GraphEnd<i64> {
-        let order = g.child("order", OrderFlow::call(input));
+        let order = g.child("order", OrderFlow::child_call(input));
         g.end(&order, AllOf::new().completed(&order))
     }
 }

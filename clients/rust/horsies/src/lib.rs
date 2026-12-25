@@ -298,7 +298,7 @@ pub(crate) mod sealed {
         fn node_ref(&self) -> (u64, i32);
     }
 
-    /// What a start call (a durable function call or a graph call) holds, for a child node of a graph.
+    /// What a start call (a durable function call or a graph call) holds.
     pub struct StartParts<'a> {
         pub name: &'static str,
         pub version: u16,
@@ -314,6 +314,27 @@ pub(crate) mod sealed {
         /// The ref type of the run that the call starts.
         type RunOf: crate::RunRef;
         fn start_parts(&self) -> StartParts<'_>;
+        /// The ref of the run `id` of this call, with the readers of its types.
+        fn run_of(&self, id: crate::WorkflowRunId) -> Self::RunOf;
+    }
+
+    /// What a child call (of a durable function or of a graph) holds.
+    pub struct ChildParts<'a> {
+        pub name: &'static str,
+        pub version: u16,
+        pub encoded_input: &'a Result<Vec<u8>, String>,
+        pub deadline: Option<crate::RunDeadline>,
+        pub priority: Option<u8>,
+        /// The names that `among` gave.
+        pub candidates: Option<&'a [&'static str]>,
+        pub input: &'a dyn std::any::Any,
+    }
+
+    /// The parts of a child call. The trait is unnameable outside the crate.
+    pub trait ChildCallData {
+        /// The ref type of the run that the call makes.
+        type RunOf: crate::RunRef;
+        fn child_parts(&self) -> ChildParts<'_>;
         /// The ref of the run `id` of this call, with the readers of its types.
         fn run_of(&self, id: crate::WorkflowRunId) -> Self::RunOf;
     }

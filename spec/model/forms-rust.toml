@@ -386,13 +386,25 @@ source = "the Rust projection form of this call, as its kind and names state"
 [[member]]
 owners = ["Task", "BlockingTask", "DurableFunction", "BlockingDurableFunction", "Graph"]
 names = ["call"]
-text = "Definition::call(input): the call value of a definition and its input, which every write, start and step takes; its optional inputs are builder methods"
+text = "Definition::call(input): the call value of a definition and its input, which every send, start and schedule takes; its optional inputs are builder methods"
 source = "a Rust language member, not a model call (Python and TypeScript pass the definition and the input as two arguments)"
 
 [[member]]
 owners = ["Task", "BlockingTask"]
 names = ["step_call"]
 text = "Task::step_call(input): the call value of a queued step (ctx.run_step, ctx.start_step, ctx.start_steps), which takes no delay, queue or retention"
+source = "a Rust language member, not a model call"
+
+[[member]]
+owners = ["Task", "BlockingTask"]
+names = ["node_call"]
+text = "Task::node_call(input): the call value of a graph node (g.task), which takes no delay or retention"
+source = "a Rust language member, not a model call"
+
+[[member]]
+owners = ["DurableFunction", "BlockingDurableFunction", "Graph"]
+names = ["child_call"]
+text = "Definition::child_call(input): the call value of a child (ctx.run_child, ctx.start_child, g.child), which takes no delay or retention"
 source = "a Rust language member, not a model call"
 
 [[member]]

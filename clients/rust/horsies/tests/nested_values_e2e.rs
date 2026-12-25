@@ -225,7 +225,7 @@ impl DurableFunction for PassesItOn {
         }
         let recorded = ctx.record(|| nested(MOST)).await?;
         note("a recorded value", &recorded);
-        let child = ctx.run_child(GivesAPage::call(input)).await?;
+        let child = ctx.run_child(GivesAPage::child_call(input)).await?;
         note("a child", &child);
 
         let turning = ctx.start(Turns::call(input)).await?.run;
@@ -308,11 +308,11 @@ impl Graph for CollectsPages {
     }
 
     fn build(g: &mut GraphBuilder, _input: i64) -> GraphEnd<Vec<usize>> {
-        let echoed = g.task("echoed", Echoes::call(nested(MOST)));
-        let rejected = g.task("rejected", Rejects::call(nested(MOST_IN_AN_ERROR)));
+        let echoed = g.task("echoed", Echoes::node_call(nested(MOST)));
+        let rejected = g.task("rejected", Rejects::node_call(nested(MOST_IN_AN_ERROR)));
         let measured = g.task_after(
             "measured",
-            Measures::call(Collected {
+            Measures::node_call(Collected {
                 page: echoed.value(),
                 outcome: echoed.outcome(),
                 rejected: rejected.outcome(),
@@ -357,7 +357,7 @@ impl Graph for EchoesItsInput {
     }
 
     fn build(g: &mut GraphBuilder, input: Nested) -> GraphEnd<Nested> {
-        let echoed = g.task("echoed", Echoes::call(input));
+        let echoed = g.task("echoed", Echoes::node_call(input));
         g.end(&echoed, AllOf::new().completed(&echoed))
     }
 }

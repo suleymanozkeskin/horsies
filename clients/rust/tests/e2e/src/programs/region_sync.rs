@@ -123,7 +123,7 @@ macro_rules! async_program {
                 }
 
                 fn build(g: &mut GraphBuilder, input: SyncIn) -> GraphEnd<Synced> {
-                    let node = g.task("sync", Sync::call(input));
+                    let node = g.task("sync", Sync::node_call(input));
                     g.end(&node, AllOf::new().completed(&node))
                 }
             }
@@ -176,7 +176,7 @@ macro_rules! async_program {
                         .await;
                     let durable_child = ctx
                         .start_child(
-                            LeafDurable::call(SyncIn {
+                            LeafDurable::child_call(SyncIn {
                                 key: DURABLE_LEAF_KEY.to_owned(),
                             }),
                             ChildAtParentEnd::Cancel,
@@ -184,7 +184,7 @@ macro_rules! async_program {
                         .await;
                     let graph_child = ctx
                         .start_child(
-                            LeafGraph::call(SyncIn {
+                            LeafGraph::child_call(SyncIn {
                                 key: GRAPH_IN_DURABLE_KEY.to_owned(),
                             }),
                             ChildAtParentEnd::Cancel,
@@ -233,17 +233,17 @@ macro_rules! async_program {
                 fn build(g: &mut GraphBuilder, input: RegionIn) -> GraphEnd<RegionDone> {
                     let root = g.task(
                         "root_sync",
-                        Sync::call(SyncIn {
+                        Sync::node_call(SyncIn {
                             key: ROOT_KEY.to_owned(),
                         }),
                     );
                     let graph_child = g.child(
                         "g_child",
-                        LeafGraph::call(SyncIn {
+                        LeafGraph::child_call(SyncIn {
                             key: GRAPH_LEAF_KEY.to_owned(),
                         }),
                     );
-                    let durable_child = g.child("d_child", RegionDurable::call(input));
+                    let durable_child = g.child("d_child", RegionDurable::child_call(input));
                     g.end(
                         &durable_child,
                         AllOf::new()

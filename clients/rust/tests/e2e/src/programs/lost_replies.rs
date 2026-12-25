@@ -115,7 +115,7 @@ impl Graph for OneNode {
     }
 
     fn build(g: &mut GraphBuilder, value: Label) -> GraphEnd<Done> {
-        let node = g.task("echo", Echo::call(value));
+        let node = g.task("echo", Echo::node_call(value));
         g.end(&node, AllOf::new().completed(&node))
     }
 }

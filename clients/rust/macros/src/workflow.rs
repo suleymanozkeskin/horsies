@@ -338,14 +338,20 @@ fn let_value_at(tokens: &[TokenTree], after_name: usize) -> Option<usize> {
     None
 }
 
-/// The type path `X` of `X::call(..)`, `X::step_call(..)` or `X::inline_call(..)` at the start of `tokens`. Options of
-/// the call can follow (`X::step_call(..).deadline(..)`): the call keeps its definition.
+/// The type path `X` of a call of `X` at the start of `tokens`: `X::call(..)`, `X::step_call(..)`, `X::inline_call(..)`,
+/// `X::node_call(..)` or `X::child_call(..)`. Options of the call can follow (`X::step_call(..).deadline(..)`): the call keeps its definition.
 fn call_type_path(tokens: &[TokenTree]) -> Option<TokenStream> {
     type_path_of(tokens, &CALL_FUNCTIONS)
 }
 
 /// The functions of a definition that make a call of it.
-const CALL_FUNCTIONS: [&str; 3] = ["call", "step_call", "inline_call"];
+const CALL_FUNCTIONS: [&str; 5] = [
+    "call",
+    "step_call",
+    "inline_call",
+    "node_call",
+    "child_call",
+];
 
 /// What a call writes as `among`, the definitions that it can start.
 enum Among {
@@ -498,7 +504,7 @@ pub(crate) struct SegmentTarget {
 }
 
 /// A step, child or node call whose argument names no target: it is no call of a definition `X` (`X::step_call(..)`,
-/// `X::call(..)`) and no name bound to one.
+/// `X::node_call(..)`) and no name bound to one.
 #[derive(Debug, Clone)]
 pub(crate) struct UnnamedCall {
     pub(crate) method: String,
@@ -524,11 +530,11 @@ pub(crate) struct BodyScan {
     /// Each patch that `patch_applies` names as a constant path or `Patch::new("..")`.
     pub(crate) patches: Vec<TokenStream>,
     /// The type path of each task or database step that a step method or a node method names as `X::step_call(..)`,
-    /// `X::inline_call(..)` or `X::call(..)`.
+    /// `X::inline_call(..)` or `X::node_call(..)`.
     pub(crate) task_targets: Vec<TokenStream>,
     /// The type paths of `task_targets` that the body runs as inline steps.
     pub(crate) inline_targets: Vec<TokenStream>,
-    /// The type path of each child workflow that `run_child`, `start_child` or a node method names as `X::call(..)`.
+    /// The type path of each child workflow that `run_child`, `start_child` or a node method names as `X::child_call(..)`.
     pub(crate) child_targets: Vec<TokenStream>,
     /// The type path of each task that a send method of the context names as `X::call(..)`. Another argument gives no
     /// fact: a send makes no wait edge, so the check asks for no declaration of it.
@@ -1158,7 +1164,8 @@ impl Scanner<'_> {
         self.scan.task_targets.extend(paths);
     }
 
-    /// The type path of the call that a value is: `X::call(..)`, or a name that holds one.
+    /// The type path of the call that a value is: a call of `X` by one of `CALL_FUNCTIONS` (`X::node_call(..)`,
+    /// `X::child_call(..)`), or a name that holds one.
     fn call_type_path_of(&self, value: &[TokenTree]) -> Option<TokenStream> {
         call_type_path(value).or_else(|| {
             let name = name_of_value(value)?;
@@ -1168,7 +1175,7 @@ impl Scanner<'_> {
     }
 
     /// The argument of a step method or a node method that names its target: `X::step_call(..)`, `X::inline_call(..)`,
-    /// `X::call(..)` or a name that holds one, and each `X::definition()` of its `.among([..])`, gives a fact `X`: a task target for a step and for a task node (an inline step also gives an inline
+    /// `X::node_call(..)`, `X::child_call(..)` or a name that holds one, and each `X::definition()` of its `.among([..])`, gives a fact `X`: a task target for a step and for a task node (an inline step also gives an inline
     /// target), and a child target for a child call and for a child node (with or without end hooks). Any other argument
     /// is an unnamed call of `method` at `span`.
     fn read_step_target(
@@ -1725,7 +1732,7 @@ mod tests {
     fn a_step_target_is_a_fact_only_as_the_call_of_a_step_method() {
         let found = scan(
             ImplKind::DurableFunction,
-            "{ ctx.run_step(Charge::step_call(i)).await; ctx.start_child(Settle::call(i)).await; other.run(Charge::call(i)); let x = Foo::call(1); ctx.run_step(helper::step_call(i)); }",
+            "{ ctx.run_step(Charge::step_call(i)).await; ctx.start_child(Settle::child_call(i)).await; other.run(Charge::call(i)); let x = Foo::call(1); ctx.run_step(helper::step_call(i)); }",
         );
         let tasks: Vec<String> = found.task_targets.iter().map(ToString::to_string).collect();
         let children: Vec<String> = found
@@ -1775,7 +1782,7 @@ mod tests {
     fn a_name_bound_to_a_call_names_its_target_and_another_argument_is_an_unresolved_site() {
         let found = scan(
             ImplKind::DurableFunction,
-            "{ let first = Charge::step_call(i); let mut second = Settle::call(i); ctx.run_step(first).await; ctx.run_child(second).await; ctx.run_step(make()).await; ctx.start_child(pick(i)).await; }",
+            "{ let first = Charge::step_call(i); let mut second = Settle::child_call(i); ctx.run_step(first).await; ctx.run_child(second).await; ctx.run_step(make()).await; ctx.start_child(pick(i)).await; }",
         );
         let tasks: Vec<String> = found.task_targets.iter().map(ToString::to_string).collect();
         let children: Vec<String> = found
@@ -1793,7 +1800,7 @@ mod tests {
     fn a_name_bound_to_a_call_names_its_target_beside_end_hooks_too() {
         let found = scan(
             ImplKind::DurableFunction,
-            "{ let first = Charge::step_call(i); let second = Settle::call(i); ctx.run_step_with_end_hooks(first, [hook]).await; ctx.start_child_with_end_hooks(second, hooks).await; ctx.run_step_with_end_hooks(pick.call, hooks).await; }",
+            "{ let first = Charge::step_call(i); let second = Settle::child_call(i); ctx.run_step_with_end_hooks(first, [hook]).await; ctx.start_child_with_end_hooks(second, hooks).await; ctx.run_step_with_end_hooks(pick.call, hooks).await; }",
         );
         let tasks: Vec<String> = found.task_targets.iter().map(ToString::to_string).collect();
         let children: Vec<String> = found
@@ -1978,7 +1985,7 @@ mod tests {
     #[test]
     fn the_options_of_a_call_keep_its_target() {
         let (tasks, children, unresolved) = targets(
-            "{ let call = Charge::step_call(i).priority(3); let call = call.deadline(d); ctx.run_step(call).await; let mut child = Settle::call(i); if b { child = child.deadline(d); } ctx.run_child(child.retention(r)).await; let other = child; }",
+            "{ let call = Charge::step_call(i).priority(3); let call = call.deadline(d); ctx.run_step(call).await; let mut child = Settle::child_call(i); if b { child = child.deadline(d); } ctx.run_child(child.priority(3)).await; let other = child; }",
         );
         assert_eq!(tasks, ["Charge"]);
         assert_eq!(children, ["Settle"]);
@@ -2033,7 +2040,7 @@ mod tests {
     fn a_node_target_is_the_call_in_the_second_argument_of_a_builder_method() {
         let found = scan(
             ImplKind::Graph,
-            "{ let a = ctx.task(\"a\", Fetch::call(i)); let sum = Total::call(i); let b = if x { ctx.task(format!(\"b{}\", 1), sum) } else { ctx.task_after(\"b\", sum, AllOf::new()) }; ctx.child_after_with_end_hooks(\"c\", Settle::call(i).retention(r), join, hooks); ctx.sleep(\"d\", pick(i)); other.task(\"e\", pick(i)); }",
+            "{ let a = ctx.task(\"a\", Fetch::node_call(i)); let sum = Total::node_call(i); let b = if x { ctx.task(format!(\"b{}\", 1), sum) } else { ctx.task_after(\"b\", sum, AllOf::new()) }; ctx.child_after_with_end_hooks(\"c\", Settle::child_call(i).priority(3), join, hooks); ctx.sleep(\"d\", pick(i)); other.task(\"e\", pick(i)); }",
         );
         let text = |targets: &[TokenStream]| -> Vec<String> {
             targets.iter().map(ToString::to_string).collect()

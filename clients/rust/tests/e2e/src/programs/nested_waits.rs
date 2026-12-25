@@ -134,8 +134,11 @@ impl DurableFunction for GatherCrews {
         let mut children = Vec::new();
         for name in input.names {
             children.push(
-                ctx.start_child(GatherCrew::call(Crew { name }), ChildAtParentEnd::Cancel)
-                    .await,
+                ctx.start_child(
+                    GatherCrew::child_call(Crew { name }),
+                    ChildAtParentEnd::Cancel,
+                )
+                .await,
             );
         }
         let mut crews = Vec::new();

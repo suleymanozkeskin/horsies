@@ -178,7 +178,7 @@ impl Graph for DailyRollup {
 
     fn build(g: &mut GraphBuilder, value: Label) -> GraphEnd<Done> {
         record_rollup_build(&value.label);
-        let roll = g.task("roll", RollupNode::call(Label { label: value.label }));
+        let roll = g.task("roll", RollupNode::node_call(Label { label: value.label }));
         g.end(&roll, AllOf::new().completed(&roll))
     }
 }

@@ -159,9 +159,12 @@ macro_rules! async_program {
                 }
 
                 fn build(g: &mut GraphBuilder, value: Label) -> GraphEnd<Done> {
-                    let paid = g.task("payout", Payout::call(value.clone()));
-                    let closed =
-                        g.task_after("close", Close::call(value), AllOf::new().completed(&paid));
+                    let paid = g.task("payout", Payout::node_call(value.clone()));
+                    let closed = g.task_after(
+                        "close",
+                        Close::node_call(value),
+                        AllOf::new().completed(&paid),
+                    );
                     g.end(&closed, AllOf::new().completed(&closed))
                 }
             }
@@ -223,17 +226,17 @@ macro_rules! async_program {
                         ChildForm::Durable => {
                             let started_cancel = ctx
                                 .start_child(
-                                    ChildDurable::call(cancel_input),
+                                    ChildDurable::child_call(cancel_input),
                                     ChildAtParentEnd::Cancel,
                                 )
                                 .await;
                             let started_keep = ctx
                                 .start_child(
-                                    ChildDurable::call(keep_input),
+                                    ChildDurable::child_call(keep_input),
                                     ChildAtParentEnd::KeepRunning,
                                 )
                                 .await;
-                            match ctx.run_child(ChildDurable::call(waited_input)).await {
+                            match ctx.run_child(ChildDurable::child_call(waited_input)).await {
                                 Ok(_) => {}
                                 Err(failure) => return Err(failure.into()),
                             }
@@ -249,17 +252,17 @@ macro_rules! async_program {
                         ChildForm::Graph => {
                             let started_cancel = ctx
                                 .start_child(
-                                    ChildGraph::call(cancel_input),
+                                    ChildGraph::child_call(cancel_input),
                                     ChildAtParentEnd::Cancel,
                                 )
                                 .await;
                             let started_keep = ctx
                                 .start_child(
-                                    ChildGraph::call(keep_input),
+                                    ChildGraph::child_call(keep_input),
                                     ChildAtParentEnd::KeepRunning,
                                 )
                                 .await;
-                            match ctx.run_child(ChildGraph::call(waited_input)).await {
+                            match ctx.run_child(ChildGraph::child_call(waited_input)).await {
                                 Ok(_) => {}
                                 Err(failure) => return Err(failure.into()),
                             }
@@ -374,8 +377,12 @@ pub mod shared_thread {
         }
 
         fn build(g: &mut GraphBuilder, value: Label) -> GraphEnd<Done> {
-            let paid = g.task("payout", Payout::call(value.clone()));
-            let closed = g.task_after("close", Close::call(value), AllOf::new().completed(&paid));
+            let paid = g.task("payout", Payout::node_call(value.clone()));
+            let closed = g.task_after(
+                "close",
+                Close::node_call(value),
+                AllOf::new().completed(&paid),
+            );
             g.end(&closed, AllOf::new().completed(&closed))
         }
     }
@@ -432,13 +439,15 @@ pub mod shared_thread {
             };
             match value.child_form {
                 ChildForm::Durable => {
-                    let started_cancel =
-                        ctx.start_child(ChildDurable::call(cancel_input), ChildAtParentEnd::Cancel);
+                    let started_cancel = ctx.start_child(
+                        ChildDurable::child_call(cancel_input),
+                        ChildAtParentEnd::Cancel,
+                    );
                     let started_keep = ctx.start_child(
-                        ChildDurable::call(keep_input),
+                        ChildDurable::child_call(keep_input),
                         ChildAtParentEnd::KeepRunning,
                     );
-                    match ctx.run_child(ChildDurable::call(waited_input)) {
+                    match ctx.run_child(ChildDurable::child_call(waited_input)) {
                         Ok(_) => {}
                         Err(failure) => return Err(failure.into()),
                     }
@@ -451,11 +460,15 @@ pub mod shared_thread {
                     }
                 }
                 ChildForm::Graph => {
-                    let started_cancel =
-                        ctx.start_child(ChildGraph::call(cancel_input), ChildAtParentEnd::Cancel);
-                    let started_keep = ctx
-                        .start_child(ChildGraph::call(keep_input), ChildAtParentEnd::KeepRunning);
-                    match ctx.run_child(ChildGraph::call(waited_input)) {
+                    let started_cancel = ctx.start_child(
+                        ChildGraph::child_call(cancel_input),
+                        ChildAtParentEnd::Cancel,
+                    );
+                    let started_keep = ctx.start_child(
+                        ChildGraph::child_call(keep_input),
+                        ChildAtParentEnd::KeepRunning,
+                    );
+                    match ctx.run_child(ChildGraph::child_call(waited_input)) {
                         Ok(_) => {}
                         Err(failure) => return Err(failure.into()),
                     }

@@ -274,7 +274,7 @@ macro_rules! async_program {
                     input: ParentIn,
                 ) -> Result<SessionOut, RunStop<NoError>> {
                     match ctx
-                        .run_child(DockSession::call(SessionIn {
+                        .run_child(DockSession::child_call(SessionIn {
                             r#ref: input.r#ref,
                             raises: false,
                         }))
@@ -308,7 +308,7 @@ macro_rules! async_program {
                 fn build(g: &mut GraphBuilder, value: ParentIn) -> GraphEnd<SessionOut> {
                     let session = g.child(
                         "session",
-                        DockSession::call(SessionIn {
+                        DockSession::child_call(SessionIn {
                             r#ref: value.r#ref,
                             raises: false,
                         }),

@@ -291,11 +291,11 @@ impl DurableFunction for CallsWithAMap {
                 let _count = ctx.run_inline_step(Count::inline_call(stock())).await?;
             }
             MapCall::RunChild => {
-                let _count = ctx.run_child(CountInAChild::call(stock())).await?;
+                let _count = ctx.run_child(CountInAChild::child_call(stock())).await?;
             }
             MapCall::StartChild => {
                 let count = ctx
-                    .start_child(CountInAChild::call(stock()), ChildAtParentEnd::Cancel)
+                    .start_child(CountInAChild::child_call(stock()), ChildAtParentEnd::Cancel)
                     .await;
                 let (_count,) = ctx.wait_all((count,)).await;
             }

@@ -226,10 +226,10 @@ macro_rules! async_program {
                 }
 
                 fn build(g: &mut GraphBuilder, input: ChainIn) -> GraphEnd<Finished> {
-                    let a = g.task("A", First::call(input.clone()));
+                    let a = g.task("A", First::node_call(input.clone()));
                     let b = g.task_after(
                         "B",
-                        Second::call(StepIn {
+                        Second::node_call(StepIn {
                             chain_id: input.chain_id.clone(),
                             after: a.value(),
                         }),
@@ -237,21 +237,21 @@ macro_rules! async_program {
                     );
                     let c = g.task_after(
                         "C",
-                        Slow::call(Label {
+                        Slow::node_call(Label {
                             label: "C".to_owned(),
                         }),
                         AllOf::new().completed(&b),
                     );
                     let d = g.task_after(
                         "D",
-                        Slow::call(Label {
+                        Slow::node_call(Label {
                             label: "D".to_owned(),
                         }),
                         AllOf::new().completed(&b),
                     );
                     let e = g.task_after(
                         "E",
-                        AfterTask::call(AfterIn {
+                        AfterTask::node_call(AfterIn {
                             chain_id: input.chain_id.clone(),
                             c: c.outcome(),
                             d: d.outcome(),
@@ -260,7 +260,7 @@ macro_rules! async_program {
                     );
                     let f = g.task_after(
                         "F",
-                        Finish::call(FinalIn {
+                        Finish::node_call(FinalIn {
                             chain_id: input.chain_id.clone(),
                             after: e.value(),
                         }),

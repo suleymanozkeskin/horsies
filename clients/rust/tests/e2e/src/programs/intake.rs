@@ -177,7 +177,7 @@ impl Graph for Invoice {
     }
 
     fn build(g: &mut GraphBuilder, input: OrderRef) -> GraphEnd<Done> {
-        let line = g.task("invoice_line", InvoiceLine::call(input));
+        let line = g.task("invoice_line", InvoiceLine::node_call(input));
         g.end(&line, AllOf::new().completed(&line))
     }
 }

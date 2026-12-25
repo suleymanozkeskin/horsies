@@ -68,7 +68,7 @@ impl Graph for FulfilOrder {
     }
 
     fn build(g: &mut GraphBuilder, input: OrderInput) -> GraphEnd<Receipt> {
-        let stock = g.task("reserve", ReserveStock::call(input));
+        let stock = g.task("reserve", ReserveStock::node_call(input));
         g.end(&stock, AllOf::new().completed(&stock))
     }
 }

@@ -267,14 +267,14 @@ impl Graph for ObsGraph {
         let nap = g.sleep_after("nap", NAP, AllOf::new().completed(&approval));
         let child = g.child_after(
             "child",
-            ObsChild::call(WorkIn {
+            ObsChild::child_call(WorkIn {
                 label: value.label.clone(),
             }),
             AllOf::new().completed(&nap),
         );
         let finish = g.task_after(
             "finish",
-            ObsStep::call(WorkIn { label: value.label }),
+            ObsStep::node_call(WorkIn { label: value.label }),
             AllOf::new().completed(&child),
         );
         g.end(&finish, AllOf::new().completed(&finish))
@@ -303,13 +303,13 @@ impl Graph for ObsWaitBad {
     fn build(g: &mut GraphBuilder, value: WorkIn) -> GraphEnd<WorkOut> {
         let bad = g.child(
             "bad",
-            ObsBad::call(WorkIn {
+            ObsBad::child_call(WorkIn {
                 label: value.label.clone(),
             }),
         );
         let finish = g.task_after(
             "finish",
-            ObsStep::call(WorkIn { label: value.label }),
+            ObsStep::node_call(WorkIn { label: value.label }),
             AllOf::new().completed(&bad),
         );
         g.end(&finish, AllOf::new().completed(&finish))

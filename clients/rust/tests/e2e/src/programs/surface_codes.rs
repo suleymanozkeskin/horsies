@@ -615,7 +615,7 @@ impl Graph for LimitedGraph {
     }
 
     fn build(g: &mut GraphBuilder, value: Label) -> GraphEnd<Done> {
-        let node = g.task("gate", GateTask::call(value));
+        let node = g.task("gate", GateTask::node_call(value));
         g.end(&node, AllOf::new().completed(&node))
     }
 }
@@ -634,7 +634,7 @@ impl Graph for PublishedGraph {
     }
 
     fn build(g: &mut GraphBuilder, value: Label) -> GraphEnd<String> {
-        let node = g.task("pub", GraphText::call(value));
+        let node = g.task("pub", GraphText::node_call(value));
         g.publish_as(&node, BULK);
         g.end(&node, AllOf::new().completed(&node))
     }

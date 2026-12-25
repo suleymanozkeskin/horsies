@@ -255,7 +255,7 @@ macro_rules! async_program {
                         .map(|node| {
                             g.task(
                                 format!("node_{node}"),
-                                RenderNode::call(NodeIn {
+                                RenderNode::node_call(NodeIn {
                                     job: value.job.clone(),
                                     node,
                                 }),
@@ -415,7 +415,7 @@ pub mod shared_thread {
                 .map(|node| {
                     g.task(
                         format!("node_{node}"),
-                        RenderNode::call(NodeIn {
+                        RenderNode::node_call(NodeIn {
                             job: value.job.clone(),
                             node,
                         }),
