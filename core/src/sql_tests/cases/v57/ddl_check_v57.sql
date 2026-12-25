@@ -3471,12 +3471,16 @@ SELECT ddl_case('L', 'L13 task run end: ended_by 8 with a final attempt (a run r
     $q$INSERT INTO horsies_task_run_ends VALUES (uuidv7(), 1, now(), now(), now(), 7, 1, 34, NULL, 1, 1, 1, 19, NULL, 3, 8, 1, 1, NULL, NULL, NULL)$q$);
 SELECT ddl_case('L', 'task run end: ended_by 9, its stored record could not be read (failed, no attempt)', 'ACCEPT',
     $q$INSERT INTO horsies_task_run_ends VALUES (uuidv7(), 1, now(), NULL, NULL, NULL, NULL, 34, NULL, 1, NULL, NULL, NULL, NULL, 2, 9, 1, 1, NULL, NULL, NULL)$q$);
-SELECT ddl_case('L', 'task run end: ended_by 9 that is cancelled (a run with an unreadable record ends failed)', 'REFUSE horsies_task_run_ends_unreadable_never_began',
+SELECT ddl_case('L', 'task run end: ended_by 9 that is cancelled (a run with an unreadable record ends failed)', 'REFUSE horsies_task_run_ends_unbegun_never_began',
     $q$INSERT INTO horsies_task_run_ends VALUES (uuidv7(), 1, now(), NULL, NULL, NULL, NULL, 34, NULL, 1, NULL, NULL, NULL, NULL, 3, 9, 1, 1, NULL, NULL, NULL)$q$);
-SELECT ddl_case('L', 'task run end: ended_by 9 with a final attempt (its last claim never began)', 'REFUSE horsies_task_run_ends_unreadable_never_began',
+SELECT ddl_case('L', 'task run end: ended_by 9 with a final attempt (its last claim never began)', 'REFUSE horsies_task_run_ends_unbegun_never_began',
     $q$INSERT INTO horsies_task_run_ends VALUES (uuidv7(), 1, now(), now(), now(), 7, 1, 34, NULL, 1, 1, 1, 19, NULL, 2, 9, 1, 1, NULL, NULL, NULL)$q$);
-SELECT ddl_case('L', 'L13 task run end: ended_by 10 (no such code)', 'REFUSE horsies_task_run_ends_ended_by_known',
+SELECT ddl_case('L', 'task run end: ended_by 10, the database refused each begin (failed, no attempt)', 'ACCEPT',
+    $q$INSERT INTO horsies_task_run_ends VALUES (uuidv7(), 1, now(), NULL, NULL, NULL, NULL, 34, NULL, 1, NULL, NULL, NULL, NULL, 2, 10, 1, 1, NULL, NULL, NULL)$q$);
+SELECT ddl_case('L', 'task run end: ended_by 10 that is cancelled (a run with a refused begin ends failed)', 'REFUSE horsies_task_run_ends_unbegun_never_began',
     $q$INSERT INTO horsies_task_run_ends VALUES (uuidv7(), 1, now(), NULL, NULL, NULL, NULL, 34, NULL, 1, NULL, NULL, NULL, NULL, 3, 10, 1, 1, NULL, NULL, NULL)$q$);
+SELECT ddl_case('L', 'L13 task run end: ended_by 11 (no such code)', 'REFUSE horsies_task_run_ends_ended_by_known',
+    $q$INSERT INTO horsies_task_run_ends VALUES (uuidv7(), 1, now(), NULL, NULL, NULL, NULL, 34, NULL, 1, NULL, NULL, NULL, NULL, 3, 11, 1, 1, NULL, NULL, NULL)$q$);
 SELECT ddl_case('L', 'L13 wake-up record: seat end 23 (an attempt code)', 'REFUSE horsies_workflow_run_wake_ups_how_known',
     $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 23, NULL, 3, horsies_mint_span_id())$q$);
 SELECT ddl_case('L', 'L13 refused fire: cause 2, RUN_LIMIT_FULL', 'ACCEPT',

@@ -3490,7 +3490,7 @@ mod tests {
 
     #[test]
     fn exact_variant_counts_and_string_round_trips() {
-        assert_eq!(BuiltInCode::ALL.len(), 33);
+        assert_eq!(BuiltInCode::ALL.len(), 34);
         assert_eq!(PROCESS_LOSS_CODES.len(), 8);
         assert_eq!(WorkflowFailureCause::ALL.len(), 3);
         assert_eq!(CancelCause::ALL.len(), 11);
@@ -3708,13 +3708,13 @@ mod tests {
         assert_eq!(RunEndKind::from_db_code(0), None);
         assert_eq!(RunEndKind::from_db_code(5), None);
 
-        // AttemptEndedBy: 1..=9
-        for code in 1..=9_i16 {
-            let ended_by = AttemptEndedBy::from_db_code(code).expect("valid 1..=9");
+        // AttemptEndedBy: 1..=10
+        for code in 1..=10_i16 {
+            let ended_by = AttemptEndedBy::from_db_code(code).expect("valid 1..=10");
             assert_eq!(ended_by.to_db_code(), code);
         }
         assert_eq!(AttemptEndedBy::from_db_code(0), None);
-        assert_eq!(AttemptEndedBy::from_db_code(10), None);
+        assert_eq!(AttemptEndedBy::from_db_code(11), None);
 
         // SeatEndCode: 1..=27
         let mut attempt_codes = Vec::new();

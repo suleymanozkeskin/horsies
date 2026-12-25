@@ -27,12 +27,14 @@ use crate::test_support::LogCapture;
 
 const THE_REFUSAL: &str = "the row of the run is refused";
 
-/// Refuses each begin of the runs of `task` with `sqlstate`, until [`allow_the_begins`].
+/// Refuses each begin of the runs of `task` with `sqlstate`, until [`allow_the_begins`] or
+/// the next call: the fixtures of one test share a database.
 async fn refuse_the_begins_of(fx: &TaskSendFixture, client: &Client, task: &str, sqlstate: &str) {
     let task_name_id = fx.ids.task_names[task];
     client
         .batch_execute(&format!(
-            "CREATE OR REPLACE FUNCTION public.refuse_the_begin() RETURNS trigger \
+            "DROP FUNCTION IF EXISTS public.refuse_the_begin CASCADE; \
+             CREATE FUNCTION public.refuse_the_begin() RETURNS trigger \
              LANGUAGE plpgsql AS $$ BEGIN \
              RAISE EXCEPTION '{THE_REFUSAL}' USING ERRCODE = '{sqlstate}'; END $$; \
              CREATE TRIGGER refuse_the_begins BEFORE UPDATE ON horsies.horsies_attempt_queue \

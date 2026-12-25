@@ -317,7 +317,8 @@ async fn a_run_whose_row_cannot_be_read_does_not_hold_back_the_tasks_claimed_wit
 async fn refuse_the_begin_of(client: &tokio_postgres::Client, run: Uuid, sqlstate: &str) {
     client
         .batch_execute(&format!(
-            "CREATE FUNCTION public.refuse_the_begin() RETURNS trigger LANGUAGE plpgsql AS \
+            "DROP FUNCTION IF EXISTS public.refuse_the_begin CASCADE; \
+             CREATE FUNCTION public.refuse_the_begin() RETURNS trigger LANGUAGE plpgsql AS \
              $$ BEGIN RAISE EXCEPTION 'the begin is refused' USING ERRCODE = '{sqlstate}'; END $$; \
              CREATE TRIGGER refuse_one_begin BEFORE UPDATE ON horsies.horsies_attempt_queue \
              FOR EACH ROW WHEN (NEW.state = {BEGUN} AND NEW.task_run_id = '{run}') \
