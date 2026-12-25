@@ -44,7 +44,7 @@ async fn run_customs(
     ctx: &WorkflowContext,
     input: &ShipmentRouteInput,
 ) -> Result<CustomsClearance, RunStop<RouteShipmentError>> {
-    let call = ClearCustoms::call(CustomsClearanceInput {
+    let call = ClearCustoms::step_call(CustomsClearanceInput {
         shipment_id: input.shipment_id.clone(),
         origin_country: input.origin_country.clone(),
         destination_country: input.destination_country.clone(),
@@ -61,7 +61,7 @@ async fn run_carrier(
     input: &ShipmentRouteInput,
     customs_declaration_id: Option<String>,
 ) -> Result<CarrierBooking, RunStop<RouteShipmentError>> {
-    let call = BookCarrier::call(CarrierBookingInput {
+    let call = BookCarrier::step_call(CarrierBookingInput {
         shipment_id: input.shipment_id.clone(),
         destination_country: input.destination_country.clone(),
         weight_grams: input.weight_grams,
@@ -80,7 +80,7 @@ async fn run_hub_dispatch(
     booking_id: &str,
     declaration_id: &str,
 ) -> Result<HubDispatchReceipt, RunStop<RouteShipmentError>> {
-    let call = DispatchToHub::call(HubDispatchInput {
+    let call = DispatchToHub::step_call(HubDispatchInput {
         shipment_id: shipment_id.to_string(),
         booking_id: booking_id.to_string(),
         declaration_id: declaration_id.to_string(),

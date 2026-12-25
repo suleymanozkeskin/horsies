@@ -690,6 +690,7 @@ fn plain_input_of_value(
             | ValueCodecError::StoredSizeExceeded { .. }
             | ValueCodecError::RecordedValueTooLarge { .. }
             | ValueCodecError::CodecPanicked { .. }
+            | ValueCodecError::CodecReturnedFailure { .. }
             | ValueCodecError::CodecMissingForEncodedValue { .. }
             | ValueCodecError::MalformedHeader { .. }),
         ) => Err(source.input_not_decoded(other.to_string())),

@@ -413,6 +413,7 @@ impl Values<'_> {
                 | ValueCodecError::KeyTextTooLong { .. }
                 | ValueCodecError::RecordedValueTooLarge { .. }
                 | ValueCodecError::CodecPanicked { .. }
+                | ValueCodecError::CodecReturnedFailure { .. }
                 | ValueCodecError::CodecMissingForEncodedValue { .. }
                 | ValueCodecError::MalformedHeader { .. }),
             ) => Err(EndHookInputTextError::ValueNotDecoded { value, cause }),

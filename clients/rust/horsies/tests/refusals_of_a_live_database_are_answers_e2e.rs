@@ -9,7 +9,7 @@ use std::time::Duration;
 use chrono_tz::Tz;
 use horsies::{
     AllOf, AppDatabase, Attempt, AttemptStop, BatchSendOutcome, CallName, CancelScope, Client,
-    CodecContext, Config, Database, Deadline, Decoded, Definitions, DurableFunction,
+    CodecContext, CodecFailure, Config, Database, Deadline, Decoded, Definitions, DurableFunction,
     DurableFunctionSpec, DurableRunRef, EncodedWorkflowRunRef, Execution, FeedPosition, FeedStart,
     FirstOf1, Graph, GraphBuilder, GraphEnd, GraphSpec, HorsiesDefect, NoError, Once, PageCursor,
     PageRequest, PublishedValue, PublishedWaitAnswer, Queue, RefFact, RelayWake, RerunOutcome,
@@ -142,7 +142,7 @@ impl Graph for OneNode {
         GraphSpec::new(Execution::Shared, DAY, "check".to_owned()).retention(Retention::days(1))
     }
     fn build(g: &mut GraphBuilder, input: String) -> GraphEnd<String> {
-        let node = g.task("node", Echo::call(input));
+        let node = g.task("node", Echo::node_call(input));
         g.end(&node, AllOf::new().completed(&node))
     }
 }
@@ -180,7 +180,7 @@ impl Graph for NodeFails {
         GraphSpec::new(Execution::Shared, DAY, "check".to_owned()).retention(Retention::days(1))
     }
     fn build(g: &mut GraphBuilder, input: String) -> GraphEnd<String> {
-        let node = g.task("node", Panics::call(input));
+        let node = g.task("node", Panics::node_call(input));
         g.end(&node, AllOf::new().completed(&node))
     }
 }
@@ -836,14 +836,14 @@ struct KeyedCodec {
 }
 
 impl ValueCodec for KeyedCodec {
-    fn encode(&self, data: &[u8], _context: &CodecContext) -> Vec<u8> {
-        data.iter().map(|byte| byte ^ 0x5a).collect()
+    fn encode(&self, data: &[u8], _context: &CodecContext) -> Result<Vec<u8>, CodecFailure> {
+        Ok(data.iter().map(|byte| byte ^ 0x5a).collect())
     }
-    fn decode(&self, data: &[u8], _context: &CodecContext) -> Decoded {
-        match self.key_destroyed {
+    fn decode(&self, data: &[u8], _context: &CodecContext) -> Result<Decoded, CodecFailure> {
+        Ok(match self.key_destroyed {
             true => Decoded::KeyDestroyed,
             false => Decoded::Bytes(data.iter().map(|byte| byte ^ 0x5a).collect()),
-        }
+        })
     }
 }
 
@@ -1030,7 +1030,7 @@ async fn the_text_of_a_lost_rerun_through_an_id_only_ref_reads_back() {
                 RerunOutcome::MaybeRerun(lost) => lost,
                 other => panic!("a lost rerun: {other:?}"),
             };
-            let read = horsies::parse_lost_call(&lost.to_text());
+            let read = lost.to_text().parse::<horsies::LostCall>();
             assert!(read.is_ok(), "{read:?}");
         },
     )

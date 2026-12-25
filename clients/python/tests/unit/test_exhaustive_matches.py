@@ -18,6 +18,10 @@ from source_scan_support import library_source_files, relative_name
 type Key = tuple[str, str, str]
 
 ALLOWED: dict[Key, str] = {
+    ('core/client_checks/client_only.py', 'value', 'return value'): (
+        'The subject is an expression of the Python `ast`: the set of nodes is the language grammar. The arm gives every '
+        'expression that is no awaited call and no `.passed_up()` back as it is, and the scan reads it.'
+    ),
     ('core/client_checks/durable_scan.py', 'node', 'pass'): (
         'The subject is a node of the Python `ast`: the set of nodes is the language grammar, and the arm skips the nodes '
         'that the scan does not read.'
