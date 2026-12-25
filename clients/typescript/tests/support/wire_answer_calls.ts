@@ -356,6 +356,11 @@ export const CALLS: Readonly<Record<string, Readonly<Record<string, Call>>>> = {
     "app.repeat.start": repeatOf((app) => app.start(SampleFlow, 1), "START", "workflow"),
     "app.repeat.start_batch": repeatOf((app) => app.startBatch(SampleFlow, [{ input: 1 }]), "START_BATCH", "workflow"),
     "app.repeat.signal": repeatOf((app) => app.signal(FLOW_RUN, SampleQuestion, { n: 1 }), "SIGNAL", "workflow"),
+    "app.repeat.signal_or_start": repeatOf(
+      (app) => app.signalOrStart(SampleFlow, 1, SampleQuestion, { n: 1 }, { key: KEY }),
+      "SIGNAL_OR_START",
+      "workflow",
+    ),
     "app.repeat.rerun_task": repeatOf((app) => app.rerun(TASK_RUN, REASON), "RERUN", "task"),
     "app.repeat.rerun_workflow": repeatOf((app) => app.rerun(FLOW_RUN, REASON), "RERUN", "workflow"),
   },

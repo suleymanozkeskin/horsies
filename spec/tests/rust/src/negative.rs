@@ -1595,17 +1595,21 @@ pub mod signal_or_start_reason_misses_key_kept_forever {
     }
 }
 
-#[cfg(feature = "signal_or_start_with_no_dedup_key")]
-pub mod signal_or_start_with_no_dedup_key {
+#[cfg(feature = "repeat_of_a_dedup_keyed_signal_or_start")]
+pub mod repeat_of_a_dedup_keyed_signal_or_start {
     use crate::fixtures::*;
-    use horsies::{Client, DurableFunction, Once};
+    use horsies::{Client, DurableFunction, Once, SignalOrStartOutcome};
     use std::time::Duration;
-    /// The lost reply of `signal_or_start` is repaired by the same call again, so its signal needs a dedup key (E0308).
+    /// With a dedup key the same call again repairs a lost `signal_or_start`: `repeat` does not take it (E0277).
     pub async fn case(app: &Client, order: Order, approval: Approval) {
         let key = Once::keep("approve", Duration::from_secs(60));
-        let _ = app
-            .signal_or_start(Fulfill::call(order), key, APPROVAL.with(approval))
-            .await;
+        let signal = APPROVAL.with(approval).dedup_key("approve-1");
+        if let SignalOrStartOutcome::MaybeSignaledOrStarted(maybe) = app
+            .signal_or_start(Fulfill::call(order), key, signal)
+            .await
+        {
+            let _ = app.repeat(maybe).await;
+        }
     }
 }
 

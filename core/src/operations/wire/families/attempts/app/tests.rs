@@ -317,13 +317,6 @@ fn repeated_run_answers() -> Vec<RepeatedAnswer> {
             buffered: 2,
             sent: sent_signal(),
         }),
-        RepeatedAnswer::SignalOrStart(SignalOrStartAnswer::StartedByEarlierCopy {
-            workflow_run_id: Uuid::from_u128(31),
-            signal_seq: 7,
-            delivery: SignalDelivery::Buffered,
-            buffered: Some(1),
-            sent: sent_signal(),
-        }),
         RepeatedAnswer::SignalOrStart(SignalOrStartAnswer::SignaledOpenRun {
             workflow_run_id: Uuid::from_u128(30),
             retention_class_id: 2,

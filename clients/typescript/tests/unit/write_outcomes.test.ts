@@ -70,7 +70,7 @@ describe("failed writes", () => {
     assert.equal(sent.toText(), TEXT_OF_A_SEND());
     assert.equal(TEXT_OF_A_HELD_SEND, undefined);
     assert.equal(typeof anyMaybe, "function");
-    assert.equal("toText" in failedWrite(lost, signalOrStart), false);
+    assert.equal((failedWrite(lost, signalOrStart) as { readonly toText: () => string }).toText(), TEXT_OF_A_SEND());
     assert.equal("toText" in failedWrite(unknowable, specOf(undefined, false)), false);
   });
 

@@ -168,13 +168,6 @@ _FLOW_RUN: Final[dict[str, str | int]] = {
 }
 
 
-def test_the_text_of_a_lost_signal_or_start_is_no_text_of_a_call_that_a_repeat_takes(monkeypatch: pytest.MonkeyPatch) -> None:
-    _core_reads(monkeypatch, 'SIGNAL_OR_START', _FLOW_RUN)
-    refused = _refused(horsies.parse_lost_call('ou_text'))
-    assert refused.code is InvalidCallCode.TEXT_OF_ANOTHER_KIND
-    assert 'SIGNAL_OR_START' in refused.detail
-
-
 @pytest.mark.parametrize(
     ('call', 'runs', 'outcome'),
     [
@@ -185,6 +178,7 @@ def test_the_text_of_a_lost_signal_or_start_is_no_text_of_a_call_that_a_repeat_t
         ('WORKFLOW_START_BATCH', _FLOW_RUN, horsies.MaybeBatchStarted),
         ('WORKFLOW_RERUN', _FLOW_RUN, horsies.MaybeRerun),
         ('SIGNAL', {'kind': 'SIGNAL_TARGET'}, horsies.MaybeSignaled),
+        ('SIGNAL_OR_START', _FLOW_RUN, horsies.MaybeSignaledOrStarted),
     ],
 )
 def test_the_text_of_each_lost_call_that_a_repeat_takes_reads_back_as_its_outcome(
@@ -255,7 +249,7 @@ _DECODERS: Final[tuple[tuple[str, Callable[[object], object], set[type]], ...]] 
     ('start', lambda raw: decode_repeat_workflow_start(raw, _flow), {wo.RepeatAnsRepairedStartWorkflow}),
     ('start_batch', lambda raw: decode_repeat_wf_batch(raw, _flow), {wo.RepeatAnsRepairedStartWorkflowBatch}),
     ('signal', lambda raw: decode_repeat_signal(raw, _FLOW_REF.id, str), {wo.RepeatAnsRepairedSignalWorkflow}),
-    ('signal_or_start', lambda raw: decode_repeat_sos(raw, _flow, str), {wo.RepeatAnsRepairedSignalOrStartWorkflow}),
+    ('signal_or_start', lambda raw: decode_repeat_sos(raw, _flow.ref, str), {wo.RepeatAnsRepairedSignalOrStartWorkflow}),
     ('rerun of a task run', lambda raw: decode_repeat_task_rerun(raw, _ECHO_REF), {wo.RepeatAnsRepairedRerunTaskRun}),
     ('rerun of a workflow run', lambda raw: decode_repeat_wf_rerun(raw, _FLOW_REF), {wo.RepeatAnsRepairedRerunWorkflowRun}),
     (

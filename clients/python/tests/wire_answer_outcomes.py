@@ -104,6 +104,7 @@ _OPTIONS: Final[Mapping[str, Mapping[str, tuple[str, ...]]]] = {
             'start_workflow',
             'start_workflow_batch',
             'signal_workflow',
+            'signal_or_start_workflow',
             'rerun_task_run',
             'rerun_workflow_run',
         )
