@@ -1,5 +1,6 @@
 //! The checks of the live check that read the settings of the server of the
-//! horsies database: synchronous replication and the idle transaction timeout.
+//! horsies database: synchronous replication, the default isolation level and
+//! the idle transaction timeout.
 
 #![deny(
     clippy::too_many_lines,
@@ -13,8 +14,8 @@
 use std::time::Duration;
 
 use super::{
-    live_problems_of, LiveFinding, LiveSites, SynchronousCommit, SynchronousReplicationGap,
-    WakeUpTimeLimit,
+    live_problems_of, DefaultIsolation, IsolationNotReadCommitted, LiveFinding, LiveSites,
+    SynchronousCommit, SynchronousReplicationGap, WakeUpTimeLimit,
 };
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{checkout_batch, column, one_row, query_on, StatementLog};
@@ -22,6 +23,8 @@ use crate::broker::error::BrokerError;
 use crate::check::CheckProblem;
 use crate::db::{CorePool, TypedStatement};
 
+/// The isolation level is `reset_val`, the value of a new session: the pool sets another
+/// current value on the sessions that it keeps.
 static SERVER_SETTINGS: TypedStatement = TypedStatement::new(
     "check_live_server_settings",
     "SELECT (SELECT setting FROM pg_settings WHERE name = 'synchronous_standby_names') \
@@ -29,7 +32,9 @@ static SERVER_SETTINGS: TypedStatement = TypedStatement::new(
             (SELECT setting::bigint FROM pg_settings \
               WHERE name = 'idle_in_transaction_session_timeout') AS idle_timeout_ms, \
             (SELECT setting FROM pg_settings WHERE name = 'synchronous_commit') \
-                AS synchronous_commit",
+                AS synchronous_commit, \
+            (SELECT reset_val FROM pg_settings WHERE name = 'default_transaction_isolation') \
+                AS default_isolation",
     &[],
 );
 
@@ -41,6 +46,8 @@ pub(super) struct ServerSettings {
     pub standby_names: String,
     /// `synchronous_commit`.
     pub synchronous_commit: SynchronousCommit,
+    /// `default_transaction_isolation` of a new session.
+    pub default_isolation: DefaultIsolation,
     /// `idle_in_transaction_session_timeout`; zero: off.
     pub idle_timeout: Duration,
 }
@@ -80,6 +87,38 @@ fn parse_synchronous_commit(text: &str) -> Result<SynchronousCommit, ContractBre
     }
 }
 
+/// The level of the text that the server reports for `default_transaction_isolation`.
+///
+/// Errors: the text is no value of the setting.
+fn parse_default_isolation(text: &str) -> Result<DefaultIsolation, ContractBreach> {
+    match text {
+        "read committed" => Ok(DefaultIsolation::ReadCommitted),
+        "read uncommitted" => Ok(DefaultIsolation::Other(
+            IsolationNotReadCommitted::ReadUncommitted,
+        )),
+        "repeatable read" => Ok(DefaultIsolation::Other(
+            IsolationNotReadCommitted::RepeatableRead,
+        )),
+        "serializable" => Ok(DefaultIsolation::Other(
+            IsolationNotReadCommitted::Serializable,
+        )),
+        other => Err(ContractBreach::does_not_decode(
+            "the server setting default_transaction_isolation",
+            format!("{other:?} is no value of it"),
+        )),
+    }
+}
+
+/// The finding of a default isolation level that is not READ COMMITTED. Pure.
+fn isolation_finding(default_isolation: DefaultIsolation) -> Option<LiveFinding> {
+    match default_isolation {
+        DefaultIsolation::ReadCommitted => None,
+        DefaultIsolation::Other(level) => {
+            Some(LiveFinding::ServerDefaultIsolationNotReadCommitted { level })
+        }
+    }
+}
+
 /// The finding of an `idle_in_transaction_session_timeout` that is off (zero)
 /// or not below the wake-up time limit; none for a value that a worker can run
 /// with. Pure.
@@ -116,7 +155,7 @@ pub(crate) async fn idle_timeout_problem(
 }
 
 /// The findings that `settings` give, in the order: synchronous replication,
-/// idle timeout off, idle timeout not below the wake-up time limit. Pure.
+/// default isolation level, idle timeout off, idle timeout not below the wake-up time limit. Pure.
 pub(super) fn findings_of_settings(
     settings: &ServerSettings,
     wake_up_time_limit: WakeUpTimeLimit,
@@ -125,6 +164,7 @@ pub(super) fn findings_of_settings(
     findings.extend(
         replication_gap(settings).map(|cause| LiveFinding::SynchronousReplicationOff { cause }),
     );
+    findings.extend(isolation_finding(settings.default_isolation));
     findings.extend(idle_timeout_finding(
         settings.idle_timeout,
         wake_up_time_limit,
@@ -150,6 +190,11 @@ pub(super) async fn read_server_settings(
             &row,
             &SERVER_SETTINGS,
             "synchronous_commit",
+        )?)?,
+        default_isolation: parse_default_isolation(&column::<String>(
+            &row,
+            &SERVER_SETTINGS,
+            "default_isolation",
         )?)?,
         idle_timeout: Duration::from_millis(idle_ms.unsigned_abs()),
     })
