@@ -16,6 +16,7 @@ import type { EngineFailure, RunHandle } from "./runs.ts";
 import { GEN_PUBLISHED } from "./signals.ts";
 import { unmodelled, valueJson, viewOfOutcome } from "./views.ts";
 import { isInstant } from "../../../horsies/src/engine/value_kinds.ts";
+import type { Instant } from "../../../horsies/src/engine/value_kinds.ts";
 
 export const SCHEMA_VERSION = 1;
 const NO_WAIT = H.Duration.microseconds(0);
@@ -636,10 +637,9 @@ async function observeTask(
   };
 }
 
-/// Limit: the TypeScript client gives an attempt's `beganAt` as a `Date` (milliseconds). Task runs that begin in one
-/// millisecond tie; the Python client keeps microseconds. The observation can only rank the milliseconds that it has.
-export function beginRanksOf(firstBegins: Map<string, Date>): JsonObject {
-  const instants = [...new Set([...firstBegins.values()].map((date) => date.getTime()))].sort((a, b) => a - b);
+/// The rank of each run by the microsecond at which its first attempt began. Runs that begin in one microsecond tie.
+export function beginRanksOf(firstBegins: Map<string, Instant>): JsonObject {
+  const instants = [...new Set([...firstBegins.values()].map((began) => Number(began.epochMicroseconds)))].sort((a, b) => a - b);
   const position = new Map<number, number>();
 
   instants.forEach((instant, index) => position.set(instant, index));
@@ -648,10 +648,10 @@ export function beginRanksOf(firstBegins: Map<string, Date>): JsonObject {
   const found: JsonObject = {};
 
   for (const path of paths) {
-    const date = firstBegins.get(path);
+    const began = firstBegins.get(path);
 
-    if (date !== undefined) {
-      found[path] = position.get(date.getTime()) ?? 0;
+    if (began !== undefined) {
+      found[path] = position.get(Number(began.epochMicroseconds)) ?? 0;
     }
   }
 

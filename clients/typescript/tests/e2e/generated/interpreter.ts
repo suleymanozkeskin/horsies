@@ -64,6 +64,7 @@ import type {
 import { canonicalJson } from "./json.ts";
 import type { JsonObject } from "./json.ts";
 import { payloadText, viewOfOutcome } from "./views.ts";
+import { isInstant } from "../../../horsies/src/engine/value_kinds.ts";
 
 interface WorkflowLogs {
   readonly readLog: ReadLog;
@@ -477,8 +478,8 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
         return rec.toText();
       }
 
-      if (value instanceof Date) {
-        return value.toISOString();
+      if (isInstant(value)) {
+        return value.toJSON();
       }
 
       if (Array.isArray(value)) {

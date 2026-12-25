@@ -71,9 +71,9 @@ interface StateRead {
   readonly value?: {
     readonly state: { readonly kind: string; readonly end?: H.RunEndKind | undefined };
     /** A task run state. */
-    readonly sentAt?: Date;
+    readonly sentAt?: H.Instant;
     /** A workflow run state. */
-    readonly startedAt?: Date;
+    readonly startedAt?: H.Instant;
   };
 }
 
@@ -349,7 +349,7 @@ async function exercise(
   const createdAt = secondState.value?.sentAt ?? secondState.value?.startedAt;
 
   // guarantee: P8-9
-  assert.ok(createdAt !== undefined && createdAt.getTime() >= end.getTime(), JSON.stringify({ createdAt, end }));
+  assert.ok(createdAt !== undefined && createdAt.toDate().getTime() >= end.getTime(), JSON.stringify({ createdAt, end }));
   runs.push(["main", second.run]);
   const newest = await runForKey(app, form.definition, `${name}-main`);
 

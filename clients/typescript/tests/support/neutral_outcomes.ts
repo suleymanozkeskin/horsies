@@ -7,6 +7,7 @@
 // - A duration becomes whole microseconds. A time becomes whole milliseconds since the epoch. Bytes become base64 text.
 
 import type { DeferredCall } from "../../horsies/src/index.ts";
+import { isInstant } from "../../horsies/src/engine/value_kinds.ts";
 
 export type Json = null | boolean | number | string | readonly Json[] | { readonly [member: string]: Json };
 
@@ -60,8 +61,8 @@ export function neutral(value: unknown): Json {
     return Number(value);
   }
 
-  if (value instanceof Date) {
-    return value.getTime();
+  if (isInstant(value)) {
+    return value.toDate().getTime();
   }
 
   if (value instanceof Uint8Array) {

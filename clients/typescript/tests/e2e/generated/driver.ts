@@ -18,6 +18,7 @@ import type { Palette } from "./palette.ts";
 import { KEY_KEEP_LONG_UNITS } from "./tasks.ts";
 import { indexRuns, openRunCount } from "./runs.ts";
 import type { EngineFailure, RunHandle } from "./runs.ts";
+import type { Instant } from "../../../horsies/src/engine/value_kinds.ts";
 
 export interface FaultReport {
   readonly step_index: number;
@@ -625,7 +626,7 @@ async function jumpTo(runtime: any, targetMs: number, window: number): Promise<D
     return engineFailure("clock.now", JSON.stringify(asRecord(now).error));
   }
 
-  const ahead = targetMs - (asRecord(now).value as Date).getTime();
+  const ahead = targetMs - (asRecord(now).value as Instant).toDate().getTime();
 
   if (ahead <= 0) {
     return {
@@ -727,7 +728,7 @@ export async function drive(case_: Case, pal: Palette, runtime: any): Promise<Dr
     pal,
     runtime,
     counter,
-    (asRecord(base).value as Date).getTime(),
+    (asRecord(base).value as Instant).toDate().getTime(),
     startedRec.run,
     startedHow,
     sendStarted,
