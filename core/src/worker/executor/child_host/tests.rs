@@ -434,7 +434,7 @@ fn an_operator_cancel_while_the_thread_body_runs_wins_over_the_deadline() {
         GateCancel::BodyRunning
     );
     assert_eq!(gate.cancel(CancelRunCause::Operator), GateCancel::RunEnded);
-    assert_eq!(gate.fire_deadline(), DeadlineFire::Lost);
+    assert_eq!(gate.fire_deadline(), DeadlineFire::AfterStop);
     assert_eq!(
         gate.finish(),
         GateEnd::CancelFired {
@@ -455,13 +455,44 @@ fn a_lost_claim_while_the_thread_body_runs_is_read_with_its_cause() {
         GateCancel::BodyRunning
     );
     assert_eq!(gate.cancel(CancelRunCause::Operator), GateCancel::RunEnded);
-    assert_eq!(gate.fire_deadline(), DeadlineFire::Lost);
+    assert_eq!(gate.fire_deadline(), DeadlineFire::AfterStop);
     assert_eq!(
         gate.finish(),
         GateEnd::CancelFired {
             cause: CancelRunCause::ClaimLost
         }
     );
+}
+
+/// Each stop of the parent while the body runs leaves the time limit of the
+/// body in place. A stop in the end path does not bring it back: the body
+/// returned.
+#[test]
+fn a_stop_does_not_remove_the_deadline_of_a_running_thread_body() {
+    for cause in [
+        CancelRunCause::Operator,
+        CancelRunCause::ClaimLost,
+        CancelRunCause::WakeUpTimeLimit,
+        CancelRunCause::WorkflowEnding,
+        CancelRunCause::WorkflowStopSteps,
+        CancelRunCause::RunCancel,
+    ] {
+        let running = RunGate::new();
+        assert_eq!(running.begin_body(), BodyStart::Start);
+        assert_eq!(running.cancel(cause), GateCancel::BodyRunning, "{cause:?}");
+        assert_eq!(
+            running.fire_deadline(),
+            DeadlineFire::AfterStop,
+            "{cause:?}"
+        );
+        assert_eq!(running.finish(), GateEnd::CancelFired { cause });
+
+        let returned = RunGate::new();
+        assert_eq!(returned.begin_body(), BodyStart::Start);
+        let _latched = returned.enter_end_path();
+        assert_eq!(returned.cancel(cause), GateCancel::EndPath, "{cause:?}");
+        assert_eq!(returned.fire_deadline(), DeadlineFire::Lost, "{cause:?}");
+    }
 }
 
 /// An operator cancel before the body starts keeps the body from starting,
