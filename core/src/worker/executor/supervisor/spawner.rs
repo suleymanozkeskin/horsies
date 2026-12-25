@@ -1010,7 +1010,7 @@ fn set_parent_death_signal(_parent_pid: libc::pid_t) -> io::Result<()> {
 /// nothing is read or logged.
 #[cfg(not(target_os = "linux"))]
 #[derive(Debug, Default)]
-struct OomScoreRaises;
+struct OomScoreRaises {}
 
 #[cfg(not(target_os = "linux"))]
 impl OomScoreRaises {
