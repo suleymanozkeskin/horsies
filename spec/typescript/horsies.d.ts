@@ -6991,7 +6991,7 @@ export type ReadPagesDeploy =
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
 export type ReadPagesInvalid =
   | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "COUNT_OUT_OF_RANGE" | "CURSOR_OF_ANOTHER_LIST"
-  | "TEXT_FORM_MALFORMED" | "TEXT_FROM_NEWER_FORMAT";
+  | "TEXT_FORM_MALFORMED" | "TEXT_FROM_NEWER_FORMAT" | "OPTION_KEY_UNKNOWN";
 export type ReadPagesFaults =
   | TransientError<ReadPagesTransient> | DeployError<ReadPagesDeploy> | InvalidCall<ReadPagesInvalid>;
 
@@ -7047,7 +7047,7 @@ export type ReadEndHooksDeploy =
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
 export type ReadEndHooksInvalid =
   | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "STEP_OF_ANOTHER_DEFINITION" | "NODE_ID_ON_DURABLE_FUNCTION_RUN"
-  | "COUNT_OUT_OF_RANGE" | "TEXT_SIZE_OUT_OF_RANGE";
+  | "COUNT_OUT_OF_RANGE" | "TEXT_SIZE_OUT_OF_RANGE" | "OPTION_KEY_UNKNOWN";
 export type ReadEndHooksFaults =
   | TransientError<ReadEndHooksTransient> | DeployError<ReadEndHooksDeploy> | InvalidCall<ReadEndHooksInvalid>;
 
@@ -7102,7 +7102,7 @@ export type WaitChangeDeploy =
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
 export type WaitChangeInvalid =
   | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
-  | "DURATION_NOT_WHOLE_MICROSECONDS";
+  | "DURATION_NOT_WHOLE_MICROSECONDS" | "OPTION_KEY_UNKNOWN";
 export type WaitChangeFaults =
   | TransientError<WaitChangeTransient> | DeployError<WaitChangeDeploy> | InvalidCall<WaitChangeInvalid>;
 
@@ -7158,7 +7158,7 @@ export type WaitChangeAfterDeploy =
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
 export type WaitChangeAfterInvalid =
   | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
-  | "DURATION_NOT_WHOLE_MICROSECONDS" | "TEXT_OF_ANOTHER_KIND";
+  | "DURATION_NOT_WHOLE_MICROSECONDS" | "OPTION_KEY_UNKNOWN" | "TEXT_OF_ANOTHER_KIND";
 export type WaitChangeAfterFaults =
   | TransientError<WaitChangeAfterTransient> | DeployError<WaitChangeAfterDeploy> | InvalidCall<WaitChangeAfterInvalid>;
 
