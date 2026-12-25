@@ -8,11 +8,12 @@ from typing import Final
 
 import psycopg
 import pytest
+from psycopg import sql
 
 import horsies
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
-from tests.e2e.scenarios.harness import WORKER_STOP_BOUND, open_app, wait_until, when_range_open
+from tests.e2e.scenarios.harness import open_app, wait_until, when_range_open
 from tests.e2e.scenarios.helpers_a import STEP_BOUND, live_worker_id, wait_for_end
 from tests.e2e.scenarios.helpers_g import database_time
 from tests.e2e.scenarios.mix import wait_body_starts
@@ -70,7 +71,7 @@ async def test_que_01_a_send_and_a_freed_place_wake_the_worker_before_the_claim_
         channel = route_channel(url)
         reader = await psycopg.AsyncConnection.connect(url, autocommit=True)
         try:
-            await reader.execute(f'LISTEN {channel}')
+            await reader.execute(sql.SQL('LISTEN {}').format(sql.Identifier(channel)))
             before = await database_time(app)
             sent = await app.send(prog.quick, queue_wakes.WakeIn(key='sent'))
             # guarantee: O8

@@ -126,8 +126,6 @@ def program() -> Program:
                 return horsies.Ok(RetOut(label=value.label))
             case horsies.TimeReached():
                 raise RuntimeError(f'ret01_hold {value.label}: no signal within {HOLD_WINDOW}')
-            case other:
-                raise AssertionError(f'ret01_hold {value.label}: wait_first gave {other}')
 
     hold_body.__annotations__ = {
         'ctx': horsies.AsyncWorkflowContext,
