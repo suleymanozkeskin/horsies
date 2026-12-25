@@ -225,7 +225,7 @@ import type {
   ChangeToken,
   ChildAtParentEnd,
   ChildPending,
-  ChildStepReleased,
+  ChildStepKeptRunning,
   CodecRole,
   CommandNotAllowedInState,
   CommandOnOwnRun,
@@ -1016,9 +1016,9 @@ export function decodeStepOutcome<O, E>(
       return reviveCancelledStep("ctx.step", endedFactsOf(ans), ledger) as StepOutcome<O, E>;
 
     case "released": {
-      const released: ChildStepReleased = {
-        kind: "CHILD_STEP_RELEASED",
-        code: "CHILD_STEP_RELEASED",
+      const released: ChildStepKeptRunning = {
+        kind: "CHILD_STEP_KEPT_RUNNING",
+        code: "CHILD_STEP_KEPT_RUNNING",
         retry: "NEVER",
         subject: makeSubject("STEP"),
         detail: "the parent run ended and released the child run of the step",

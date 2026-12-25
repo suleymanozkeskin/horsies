@@ -185,7 +185,7 @@ def _settle_step(step: JsonObject) -> bool:
         case 'node_skipped':
             step.update(state='SKIPPED', end=None, node_id=outcome['node'])
         case 'child_step_released':
-            step.update(state='RELEASED', end=None, kind='CHILD', child_workflow_run_id=outcome['child'])
+            step.update(state='KEPT_RUNNING', end=None, kind='CHILD', child_workflow_run_id=outcome['child'])
             step['ended_at'] = outcome['released_at']
         case kind:
             end = _END_BY_OUTCOME[kind]

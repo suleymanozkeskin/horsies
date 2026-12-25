@@ -588,7 +588,7 @@ def _node_status_of(step: object) -> str:
             return 'EXPIRED' if end is horsies.RunEndKind.DEADLINE_PASSED else end.value
         case horsies.StepSkipped():
             return 'SKIPPED'
-        case horsies.StepReleased():
+        case horsies.StepKeptRunning():
             return 'RELEASED'
     raise HorsiesReadDefect(f'unknown step fact {step!r}')
 

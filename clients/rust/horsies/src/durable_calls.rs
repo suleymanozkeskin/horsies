@@ -558,7 +558,7 @@ pub(crate) fn decode_step_end<T: Value, E: HorsiesError, N: EndReasonWire>(
             }))
         }
         DurableStepOutcome::Released { child, released_at } => {
-            let wire = EndWire::ChildStepReleased {
+            let wire = EndWire::ChildStepKeptRunning {
                 child: crate::runs::WorkflowRunId::of_core(
                     horsies_core::refusal::WorkflowRunId::new(child),
                 ),

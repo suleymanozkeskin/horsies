@@ -37,7 +37,7 @@
 //!   `{"kind":"WORKFLOW_FAILURE","code":"FAILED_BY_OPERATOR"|"FAILED_BY_RUN",
 //!   "reason":..}` (a fail command and its reason), `{"kind":"CANCEL","code":..}`
 //!   (a `CancelCause`), `{"kind":"DEADLINE","code":..}` (a `DeadlineCause`),
-//!   or, for a step end only, `{"kind":"CHILD_RELEASED"}` (the run ended and
+//!   or, for a step end only, `{"kind":"CHILD_KEPT_RUNNING"}` (the run ended and
 //!   left the child run running). A child step names its child run's cause.
 //! - `outcome`: `{"kind":"VALUE","value":..}` (a stored value: a run's or a
 //!   step's result), `{"kind":"ERROR","code":..,"message":..,"data":..}` (a
@@ -266,7 +266,7 @@ fn step_end_text(end: &ResolvedStepEnd, codec: Option<&dyn ValueCodec>) -> Resul
     text.text_member("step_state", state);
     let cause = match &end.end_cause {
         ResolvedStepEndCause::WorkEnded(cause) => end_cause_json(cause),
-        ResolvedStepEndCause::ChildReleased => r#"{"kind":"CHILD_RELEASED"}"#.to_owned(),
+        ResolvedStepEndCause::ChildKeptRunning => r#"{"kind":"CHILD_KEPT_RUNNING"}"#.to_owned(),
     };
     text.raw_member("end_cause", cause.as_bytes());
     let work = match end.work {

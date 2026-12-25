@@ -543,7 +543,7 @@ fn workflow_vectors() -> Vec<(&'static str, AnyEvent)> {
         ),
         (
             "workflow_child_step_released",
-            workflow_notice(WorkflowRunNotice::ChildStepReleased {
+            workflow_notice(WorkflowRunNotice::ChildStepKeptRunning {
                 run: vector_run(),
                 event_seq: 14,
                 step: number(2),

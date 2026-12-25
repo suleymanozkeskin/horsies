@@ -403,9 +403,9 @@ text = "the variant StepFacts::Skipped is the state SKIPPED (a field with one va
 source = "StepFacts splits by state"
 
 [[field]]
-record = "StepReleased"
+record = "StepKeptRunning"
 field = "state"
-text = "the variant StepFacts::Released is the state RELEASED (a field with one value is not written); StepFacts::state() gives it"
+text = "the variant StepFacts::KeptRunning is the state KEPT_RUNNING (a field with one value is not written); StepFacts::state() gives it"
 source = "StepFacts splits by state"
 
 # [[accessor]]: a closed union of Rust is an enum, and a field that every variant carries is read through a plain

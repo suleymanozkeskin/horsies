@@ -71,7 +71,7 @@ from horsies._reasons import (
     BuiltInCode,
     CallName,
     CancelRefusedTaskRunning,
-    ChildStepReleased,
+    ChildStepKeptRunning,
     CommandNotAllowedInState,
     CommandOnOwnRun,
     HorsiesDefect,
@@ -573,9 +573,9 @@ def _completed_step(output: bytes, ok_type: object, error_map: Mapping[str, type
     )
 
 
-def _child_step_released(child: WorkflowRunId, released_at: datetime) -> NotCompleted[ChildStepReleased]:
+def _child_step_released(child: WorkflowRunId, released_at: datetime) -> NotCompleted[ChildStepKeptRunning]:
     return NotCompleted(
-        ChildStepReleased(
+        ChildStepKeptRunning(
             child=child,
             released_at=released_at,
             subject=_subject(CallName.STEP),

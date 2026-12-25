@@ -43,7 +43,7 @@ from horsies._reasons import (
     ReturnedOutcome,
     TransientCode,
     WorkflowFailureCause,
-    ChildStepReleased,
+    ChildStepKeptRunning,
     DeadlinePassed,
     EndJoinNotMet,
     HorsiesDefect,
@@ -646,7 +646,7 @@ _RUN_END_REASON_TYPES: Final = (
     NodeSkipped,
     Cancelled,
     DeadlinePassed,
-    ChildStepReleased,
+    ChildStepKeptRunning,
     BuiltInFailure,
     EndJoinNotMet,
     FailedOutcomeReturned,
@@ -691,14 +691,14 @@ def _known_not_completed_to_json(reason: RunEndReason, *, depth: int) -> Ok[obje
                 'deadline_cause': reason.code.value,
             }
         )
-    if isinstance(reason, ChildStepReleased):
+    if isinstance(reason, ChildStepKeptRunning):
         released_at = to_json_native(reason.released_at, depth=depth)
         if isinstance(released_at, Err):
             return released_at
         return Ok(
             {
                 'kind': 'released',
-                'code': 'CHILD_STEP_RELEASED',
+                'code': 'CHILD_STEP_KEPT_RUNNING',
                 'child_run': str(reason.child._uuid),
                 'released_at': released_at.value,
             }
@@ -1265,7 +1265,7 @@ def _try_decode_graph_outcome_union(
             return result
         case 'released':
             decoded = _decode_released_node_outcome(d)
-            if not _has_not_completed_member(members, ChildStepReleased):
+            if not _has_not_completed_member(members, ChildStepKeptRunning):
                 return _NOT_HANDLED
             return Ok(decoded)
         case _:
@@ -1273,7 +1273,7 @@ def _try_decode_graph_outcome_union(
 
 
 # SAFETY: `d` is a JSON object from the core with fixed keys: each key is read with `.get` and checked with `isinstance` before use.
-def _decode_released_node_outcome(d: dict[str, object]) -> NotCompleted[ChildStepReleased]:
+def _decode_released_node_outcome(d: dict[str, object]) -> NotCompleted[ChildStepKeptRunning]:
     child_text = d.get('child_run')
     if not isinstance(child_text, str):
         raise HorsiesDefect(
@@ -1287,7 +1287,7 @@ def _decode_released_node_outcome(d: dict[str, object]) -> NotCompleted[ChildSte
             "core fact missing: the 'released' graph node outcome carries no released_at instant",
         )
     return NotCompleted(
-        ChildStepReleased(
+        ChildStepKeptRunning(
             child=WorkflowRunId._from_uuid(uuid.UUID(child_text)),
             released_at=released_at,
             subject=_END_SUBJECT,
@@ -2383,22 +2383,22 @@ def _decode_step_end_hook_input(
     end_cause = d.get('end_cause')
     end_kind = _step_end_kind_from_hook(step_state, end_cause)
     ended_at = _required_hook_instant(d, 'StepEndHookInput')
-    if step_state == 'RELEASED':
+    if step_state == 'KEPT_RUNNING':
         work = d.get('work')
         if not isinstance(work, dict):
             raise HorsiesDefect(
-                'StepEndHookInput', "core fact missing: the hook input of a RELEASED step carries no 'work' member"
+                'StepEndHookInput', "core fact missing: the hook input of a KEPT_RUNNING step carries no 'work' member"
             )
         # SAFETY: `isinstance(work, dict)` above; the key read next is checked with `isinstance`.
         child_id_str = cast('dict[str, object]', work).get('id')
         if not isinstance(child_id_str, str):
             raise HorsiesDefect(
                 'StepEndHookInput',
-                "core fact missing: the hook input of a RELEASED step carries no child run id in its 'work' member",
+                "core fact missing: the hook input of a KEPT_RUNNING step carries no child run id in its 'work' member",
             )
         child_id = WorkflowRunId._from_uuid(uuid.UUID(child_id_str))
         end_val: object = NotCompleted(
-            ChildStepReleased(
+            ChildStepKeptRunning(
                 child=child_id,
                 released_at=ended_at,
                 subject=_END_SUBJECT,
@@ -2435,8 +2435,8 @@ def _step_end_kind_from_hook(step_state: str, end_cause: object) -> StepEndKind:
     match (step_state, cause):
         case ('SUCCEEDED', _):
             return StepEndKind.COMPLETED
-        case ('RELEASED', _):
-            return StepEndKind.CHILD_RELEASED
+        case ('KEPT_RUNNING', _):
+            return StepEndKind.CHILD_KEPT_RUNNING
         case ('FAILED' | 'CANCELLED', 'DEADLINE'):
             return StepEndKind.DEADLINE_PASSED
         case ('CANCELLED', _) | ('FAILED', 'CANCEL'):
@@ -2677,7 +2677,7 @@ def _reason_extra_data_text(reason: object) -> str | None:
         )
     if isinstance(reason, NodeSkipped):
         return json.dumps({'node': reason.node}, separators=(',', ':'), sort_keys=True)
-    if isinstance(reason, ChildStepReleased):
+    if isinstance(reason, ChildStepKeptRunning):
         return json.dumps(
             {'child': str(reason.child), 'released_at_micros': _epoch_micros(reason.released_at)},
             separators=(',', ':'),
@@ -3151,7 +3151,7 @@ _SCALAR_WIRE_TYPES: Final[tuple[object, ...]] = (
     EndJoinNotMet,
     NodeSkipped,
     NodeNotEnded,
-    ChildStepReleased,
+    ChildStepKeptRunning,
 )
 """The declared types that the codec writes and reads as one value: `wire_type_parts` looks at none of their fields."""
 

@@ -481,12 +481,12 @@ fn workflow_run(source: &WorkflowRunEvent) -> Result<WorkflowRunNotice, NoticeRe
             kind: step_kind_notice(*kind),
             state: step_state_notice(*state),
         }),
-        WorkflowRunEvent::ChildStepReleased {
+        WorkflowRunEvent::ChildStepKeptRunning {
             run,
             event_seq,
             step: released_step,
             child,
-        } => Ok(WorkflowRunNotice::ChildStepReleased {
+        } => Ok(WorkflowRunNotice::ChildStepKeptRunning {
             run: *run,
             event_seq: *event_seq,
             step: step("step", *released_step)?,

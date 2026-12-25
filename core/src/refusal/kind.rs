@@ -233,7 +233,7 @@ pub enum RefusalKind {
     FeedReaderNotRegistered,
     /// The parent run ended and released the run `child` of a child workflow
     /// step at `released_at`; the child keeps running.
-    ChildStepReleased {
+    ChildStepKeptRunning {
         child: WorkflowRunId,
         released_at: DateTime<Utc>,
     },
@@ -307,7 +307,7 @@ impl RefusalKind {
             Self::StepNotRecordedYet => RefusalCode::StepNotRecordedYet,
             Self::GraphNotBuiltYet => RefusalCode::GraphNotBuiltYet,
             Self::FeedReaderNotRegistered => RefusalCode::FeedReaderNotRegistered,
-            Self::ChildStepReleased { .. } => RefusalCode::ChildStepReleased,
+            Self::ChildStepKeptRunning { .. } => RefusalCode::ChildStepKeptRunning,
             Self::CommandIdReused => RefusalCode::CommandIdReused,
         }
     }
@@ -356,7 +356,7 @@ impl RefusalKind {
             | Self::IdRangeClosed
             | Self::WorkerNotFound
             | Self::WorkerAlreadyDeclaredDead { .. }
-            | Self::ChildStepReleased { .. }
+            | Self::ChildStepKeptRunning { .. }
             | Self::ValueErased => RetryCondition::Never,
             Self::RunLimitFull { .. }
             | Self::RunNotFoundMayStillCommit

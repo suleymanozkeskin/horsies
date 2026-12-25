@@ -1127,7 +1127,7 @@ fn a_workflow_run_event_trailer_gives_the_step_and_the_state_after_and_data_shor
     released.data = [run(8).as_bytes().to_vec(), vec![1, 0, 0, 0, 3, 0]].concat();
     assert!(matches!(
         decoded(&released),
-        FeedEvent::WorkflowRun(WorkflowRunEvent::ChildStepReleased {
+        FeedEvent::WorkflowRun(WorkflowRunEvent::ChildStepKeptRunning {
             step: 3,
             child: _,
             ..

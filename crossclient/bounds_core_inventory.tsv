@@ -1050,7 +1050,7 @@ core/src/workflow_engine/steps/run_steps.rs	SIGNAL_WAIT_STEP	i16	WorkflowStepKin
 core/src/workflow_engine/steps/run_steps.rs	SLEEP_STEP	i16	WorkflowStepKind::Sleep as i16	no
 core/src/workflow_engine/steps/run_steps.rs	STEP_PENDING	i16	WorkflowStepState::Pending as i16	no
 core/src/workflow_engine/steps/run_steps.rs	STEP_READY	i16	WorkflowStepState::Ready as i16	no
-core/src/workflow_engine/steps/run_steps.rs	STEP_RELEASED	i16	WorkflowStepState::Released as i16	no
+core/src/workflow_engine/steps/run_steps.rs	STEP_KEPT_RUNNING	i16	WorkflowStepState::Released as i16	no
 core/src/workflow_engine/steps/run_steps.rs	STEP_STARTED	i16	WorkflowStepState::Started as i16	no
 core/src/workflow_engine/steps/run_steps.rs	STEP_SUCCEEDED	i16	WorkflowStepState::Succeeded as i16	no
 core/src/workflow_engine/steps/run_steps.rs	TASK_STEP	i16	WorkflowStepKind::QueuedTask as i16	no

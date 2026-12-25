@@ -109,7 +109,7 @@ WAKE_UP_FACTOR: Final[int] = 2
 """Design 4 `wake_ups_bounded`: wake-ups of a run are at most twice the model's wake causes."""
 
 AFTER_END_EVENTS: Final[frozenset[str]] = frozenset(
-    {'WakeUpEnded', 'ChildStepReleased', 'SignalNotConsumedAtEnd', 'DuplicateInboxItemDropped'}
+    {'WakeUpEnded', 'ChildStepKeptRunning', 'SignalNotConsumedAtEnd', 'DuplicateInboxItemDropped'}
 )
 """The history events that may follow the end event of a run (design 4 `history_consistent`: only end-of-run events)."""
 

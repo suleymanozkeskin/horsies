@@ -330,7 +330,7 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
 
     const released = fromWireJsonValue(outcomeSchema, {
       kind: "released",
-      code: "CHILD_STEP_RELEASED",
+      code: "CHILD_STEP_KEPT_RUNNING",
       node_id: "child_step",
       step_seq: 2,
       child_run: "01a280de-3852-7000-9c5d-fc8707f5100c",
@@ -342,7 +342,7 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
     // SAFETY: the node outcome type of a plain node omits the reason of a released child step; the wire gives it.
     const releasedReason = (released as unknown as { reason: { kind: string; releasedAt: Date } }).reason;
 
-    assert.equal(releasedReason.kind, "CHILD_STEP_RELEASED");
+    assert.equal(releasedReason.kind, "CHILD_STEP_KEPT_RUNNING");
     assert.equal(releasedReason.releasedAt.toISOString(), "2026-06-15T10:06:00.000Z");
 
     const cancelled = fromWireJsonValue(outcomeSchema, {
@@ -544,8 +544,8 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
       subject: "STEP_END",
       run_id: SAMPLE_WF_UUID,
       step_seq: 4,
-      step_state: "RELEASED",
-      end_cause: { kind: "CHILD_RELEASED" },
+      step_state: "KEPT_RUNNING",
+      end_cause: { kind: "CHILD_KEPT_RUNNING" },
       work: { kind: "CHILD_RUN", id: SAMPLE_CHILD_UUID },
       input: { orderId: "ord-100" },
       outcome: { kind: "NONE" },
@@ -553,14 +553,14 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
     });
 
     assert.equal(releasedStepHook.step, 4);
-    assert.equal(releasedStepHook.endKind, "CHILD_RELEASED");
+    assert.equal(releasedStepHook.endKind, "CHILD_KEPT_RUNNING");
     assert.equal(releasedStepHook.end.kind, "NOT_COMPLETED");
 
-    if (releasedStepHook.end.kind === "NOT_COMPLETED" && releasedStepHook.end.reason.kind === "CHILD_STEP_RELEASED") {
+    if (releasedStepHook.end.kind === "NOT_COMPLETED" && releasedStepHook.end.reason.kind === "CHILD_STEP_KEPT_RUNNING") {
       assert.ok(releasedStepHook.end.reason.child.toText().startsWith("wr_"));
       assert.equal(releasedStepHook.end.reason.releasedAt.toISOString(), "2026-06-15T11:00:00.000Z");
     } else {
-      assert.fail("a released step gives NOT_COMPLETED with a CHILD_STEP_RELEASED reason");
+      assert.fail("a released step gives NOT_COMPLETED with a CHILD_STEP_KEPT_RUNNING reason");
     }
   });
 

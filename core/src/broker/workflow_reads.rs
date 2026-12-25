@@ -571,7 +571,7 @@ pub enum WorkflowStepOutcomeRead {
     /// A graph node that never ran: its `waits_for` join can no longer hold.
     NodeSkipped { node: String },
     /// The parent run ended and left this child step's run running.
-    ChildStepReleased {
+    ChildStepKeptRunning {
         child: Uuid,
         released_at: DateTime<Utc>,
     },
@@ -3460,7 +3460,7 @@ fn typed_step_outcome(
             let (Some(child), Some(released_at)) = (ended.child, ended.ended_at) else {
                 return Err(shape("a released step names no child or no end".to_owned()));
             };
-            Ok(Some(WorkflowStepOutcomeRead::ChildStepReleased {
+            Ok(Some(WorkflowStepOutcomeRead::ChildStepKeptRunning {
                 child,
                 released_at,
             }))

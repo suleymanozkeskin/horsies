@@ -69,7 +69,7 @@ export const STEP_MARKS: Record<StepState, KeyItem> = {
     hint: 'The step never runs: its join rule cannot be met any more.',
   },
   CANCELLED: { label: 'cancelled', color: 'var(--cancelled)', hint: 'The step was stopped.' },
-  RELEASED: {
+  KEPT_RUNNING: {
     label: 'released',
     color: 'var(--warning)',
     hint: 'A child run that this run no longer waits for: the child goes on.',

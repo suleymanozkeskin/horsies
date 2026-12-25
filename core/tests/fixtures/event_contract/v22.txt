@@ -141,7 +141,7 @@ variants WorkflowRunNotice
   CommandApplied(run: Uuid, event_seq: WholeNumber(-9223372036854775808..=9223372036854775807), command: CommandNotice, reason: OptionalReason)
   EndHookNotStarted(run: Uuid, step: OptionalStepField, hook: SmallNumberField, cause: HookNotStartedNotice)
   StepRecorded(run: Uuid, event_seq: WholeNumber(-9223372036854775808..=9223372036854775807), step: StepField, kind: StepKindField)
-  ChildStepReleased(run: Uuid, event_seq: WholeNumber(-9223372036854775808..=9223372036854775807), step: StepField, child: RunField)
+  ChildStepKeptRunning(run: Uuid, event_seq: WholeNumber(-9223372036854775808..=9223372036854775807), step: StepField, child: RunField)
   SignalNotConsumedAtEnd(run: Uuid, event_seq: WholeNumber(-9223372036854775808..=9223372036854775807), signal: NameField)
   DuplicateInboxItemDropped(run: Uuid, item_kind: InboxItemNotice)
   VersionMoved(run: Uuid, event_seq: WholeNumber(-9223372036854775808..=9223372036854775807), version: SmallNumberField)

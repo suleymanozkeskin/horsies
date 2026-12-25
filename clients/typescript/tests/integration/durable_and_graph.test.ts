@@ -345,8 +345,8 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
 
         const keepSteps = assertOk(await rt.app.steps(pKeep.run, { pageSize: 20 }));
         const releasedStep = keepSteps.items.find((s) => s.kind === "CHILD" && s.number === 2);
-        assert.ok(releasedStep !== undefined && releasedStep.state === "RELEASED");
-        assert.equal(releasedStep.text, "RELEASED");
+        assert.ok(releasedStep !== undefined && releasedStep.state === "KEPT_RUNNING");
+        assert.equal(releasedStep.text, "KEPT_RUNNING");
         assert.equal(releasedStep.child.kind, "WORKFLOW_RUN_ID");
         const releasedChildRef = slowChild.ref(releasedStep.child);
 

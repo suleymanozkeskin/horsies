@@ -656,7 +656,7 @@
         [
           "WorkflowRun",
           [
-            "ChildStepReleased",
+            "ChildStepKeptRunning",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
             14,
             2,

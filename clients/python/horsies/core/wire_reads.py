@@ -109,7 +109,7 @@ from horsies._reasons import (
     BuiltInCode,
     CallName,
     CancelCause,
-    ChildStepReleased,
+    ChildStepKeptRunning,
     DeployCode,
     DeployError,
     DeadlineCause,
@@ -206,7 +206,7 @@ from horsies._runs import (
     StepHasNoRun,
     StepHasRun,
     StepOpen,
-    StepReleased,
+    StepKeptRunning,
     StepRun,
     StepRunNotMadeYet,
     StepSkipped,
@@ -786,7 +786,7 @@ def _step_deadline_cause_from_wire(
             | wo.ReadStepAnsOutcomeEndJoinNotMet()
             | wo.ReadStepAnsOutcomeEndJoinNotMetErased()
             | wo.ReadStepAnsOutcomeNodeSkipped()
-            | wo.ReadStepAnsOutcomeChildStepReleased()
+            | wo.ReadStepAnsOutcomeChildStepKeptRunning()
             | None
         ):
             return None
@@ -824,11 +824,11 @@ def _step_facts_from_wire(item: wo.ReadStepsAnsItemsItem | wo.ReadStepAns) -> St
             )
         case StepStateCode.SKIPPED:
             return StepSkipped(number=number, node=node, kind=kind, state=state, recorded_at=recorded_at)
-        case StepStateCode.RELEASED:
+        case StepStateCode.KEPT_RUNNING:
             released = item.outcome
-            if not isinstance(released, (wo.ReadStepsAnsItemsItemOutcomeChildStepReleased, wo.ReadStepAnsOutcomeChildStepReleased)):
+            if not isinstance(released, (wo.ReadStepsAnsItemsItemOutcomeChildStepKeptRunning, wo.ReadStepAnsOutcomeChildStepKeptRunning)):
                 raise HorsiesDefect('wire.step', 'core fact missing: a released step carries no child run and release time')
-            return StepReleased(
+            return StepKeptRunning(
                 number=number, node=node, kind=kind, state=state, child=WorkflowRunId._from_uuid(released.child),
                 recorded_at=recorded_at, released_at=released.released_at,
             )
@@ -962,9 +962,9 @@ def _decode_step_outcome_wire(
             return NotCompleted(
                 NodeSkipped(node=n, subject=_STEP_SUBJECT, detail='the node was skipped')
             )
-        case wo.ReadStepAnsOutcomeChildStepReleased(child=cid, released_at=at):
+        case wo.ReadStepAnsOutcomeChildStepKeptRunning(child=cid, released_at=at):
             return NotCompleted(
-                ChildStepReleased(
+                ChildStepKeptRunning(
                     child=WorkflowRunId._from_uuid(cid),
                     released_at=at,
                     subject=_STEP_SUBJECT,

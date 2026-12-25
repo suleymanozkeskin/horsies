@@ -141,9 +141,9 @@ export function decodeStepFacts(item: ReadStepsAnsItemsItem | ReadStepAns): Step
       };
     case "SKIPPED":
       return { ...common, state: item.state, text: "SKIPPED" };
-    case "RELEASED":
+    case "KEPT_RUNNING":
       if (item.childWorkflowRunId === null || item.endedAt === null) {
-        throw new HorsiesDefect("app.steps", `the core read the step ${item.stepSeq} in RELEASED and named no child run or release time`);
+        throw new HorsiesDefect("app.steps", `the core read the step ${item.stepSeq} in KEPT_RUNNING and named no child run or release time`);
       }
 
       return {
@@ -151,7 +151,7 @@ export function decodeStepFacts(item: ReadStepsAnsItemsItem | ReadStepAns): Step
         state: item.state,
         child: makeWorkflowRunIdFromUuid(item.childWorkflowRunId),
         releasedAt: microsToDate(item.endedAt),
-        text: "RELEASED",
+        text: "KEPT_RUNNING",
       };
   }
 }

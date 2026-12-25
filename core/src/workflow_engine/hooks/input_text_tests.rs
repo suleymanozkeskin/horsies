@@ -126,7 +126,7 @@ fn step_end(state: ResolvedStepState, outcome: ResolvedStepOutcome) -> ResolvedE
         ResolvedStepState::Cancelled => ended(ResolvedEndCause::Cancel(
             CancelCause::CancelledByWorkflowEnding,
         )),
-        ResolvedStepState::Released => ResolvedStepEndCause::ChildReleased,
+        ResolvedStepState::Released => ResolvedStepEndCause::ChildKeptRunning,
     };
     step_end_with(state, cause, outcome)
 }
@@ -425,14 +425,14 @@ fn each_end_cause_is_written_in_the_text_of_a_run_end_and_of_a_step_end() {
     }
     let released = step_end_with(
         ResolvedStepState::Released,
-        ResolvedStepEndCause::ChildReleased,
+        ResolvedStepEndCause::ChildKeptRunning,
         ResolvedStepOutcome::NoOutcomeRow,
     );
     let parsed: serde_json::Value =
         serde_json::from_str(&text(&released, None)).expect("JSON text");
     assert_eq!(
         parsed["end_cause"],
-        serde_json::json!({"kind": "CHILD_RELEASED"})
+        serde_json::json!({"kind": "CHILD_KEPT_RUNNING"})
     );
 }
 

@@ -102,7 +102,7 @@ def _event_fields(event: object) -> _EventFields:  # SAFETY: the value is an out
             return (('number', number), ('node', node), ('kind', kind), ('run', run), ('recorded_at', recorded_at), ('ended_at', ended_at), ('end', end))
         case horsies.StepSkipped(number=number, node=node, kind=kind, state=state, recorded_at=recorded_at):
             return (('number', number), ('node', node), ('kind', kind), ('state', state), ('recorded_at', recorded_at))
-        case horsies.StepReleased(number=number, node=node, kind=kind, state=state, child=child, recorded_at=recorded_at, released_at=released_at):
+        case horsies.StepKeptRunning(number=number, node=node, kind=kind, state=state, child=child, recorded_at=recorded_at, released_at=released_at):
             return (('number', number), ('node', node), ('kind', kind), ('state', state), ('child', child), ('recorded_at', recorded_at), ('released_at', released_at))
         case horsies.TaskRunSentEvent(run=run, task_name=task_name, origin=origin):
             return (('run', run), ('task_name', task_name), ('origin', origin))
@@ -140,7 +140,7 @@ def _event_fields(event: object) -> _EventFields:  # SAFETY: the value is an out
             return (('run', run), ('step', step), ('hook', hook), ('code', code))
         case horsies.StepRecordedEvent(run=run, step=step, kind=kind, state=state):
             return (('run', run), ('step', step), ('kind', kind), ('state', state))
-        case horsies.ChildStepReleasedEvent(run=run, step=step, child=child):
+        case horsies.ChildStepKeptRunningEvent(run=run, step=step, child=child):
             return (('run', run), ('step', step), ('child', child))
         case horsies.DuplicateInboxItemDroppedEvent(run=run, item_kind=item_kind):
             return (('run', run), ('item_kind', item_kind))

@@ -2409,8 +2409,8 @@ function decodeStepOutcome(
         unreadable: false,
         outcome: notCompleted(
           {
-            kind: "CHILD_STEP_RELEASED" as const,
-            code: "CHILD_STEP_RELEASED" as const,
+            kind: "CHILD_STEP_KEPT_RUNNING" as const,
+            code: "CHILD_STEP_KEPT_RUNNING" as const,
             retry: "NEVER" as const,
             subject: { call },
             detail: "the parent run ended and released the child run",

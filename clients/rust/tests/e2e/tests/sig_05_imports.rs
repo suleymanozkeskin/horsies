@@ -348,7 +348,7 @@ async fn scenario(mode: Mode) {
             }
         };
         match definition {
-            StepFacts::Released(released) => {
+            StepFacts::KeptRunning(released) => {
                 // guarantee: D16p
                 assert_eq!(&released.child, keep.id(), "{job}: released child")
             }

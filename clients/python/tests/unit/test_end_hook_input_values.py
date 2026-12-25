@@ -27,7 +27,7 @@ _LATE = horsies.NotCompleted(
 )
 _JOIN = horsies.NotCompleted(horsies.EndJoinNotMet(not_completed=('a',), total=1, ended_at=_AT, subject=_SUBJECT, detail='x'))
 _RELEASED = horsies.NotCompleted(
-    horsies.ChildStepReleased(child=horsies.WorkflowRunId(uuid.UUID(int=1)), released_at=_AT, subject=_SUBJECT, detail='x')
+    horsies.ChildStepKeptRunning(child=horsies.WorkflowRunId(uuid.UUID(int=1)), released_at=_AT, subject=_SUBJECT, detail='x')
 )
 
 
@@ -69,7 +69,7 @@ def test_a_sample_of_a_step_end_has_the_end_kind_of_its_end(end: _StepEnd, kind:
 
 def test_only_a_step_can_end_with_a_released_child() -> None:
     sample = horsies.StepEndHookInput[_Order, int, Never].for_check(input=_Order('o1'), end=_RELEASED)
-    assert sample.end_kind is horsies.StepEndKind.CHILD_RELEASED
+    assert sample.end_kind is horsies.StepEndKind.CHILD_KEPT_RUNNING
 
 
 # The text that the core writes for a hook, with a number that Python writes in another way.

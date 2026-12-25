@@ -16,7 +16,7 @@ from tests.e2e.history.form import (
     Attempt,
     AttemptFact,
     BodyStart,
-    ChildStepReleased,
+    ChildStepKeptRunning,
     CommandApplied,
     Effect,
     EffectApplied,
@@ -53,7 +53,7 @@ WAKE_UP_FACTOR: Final = 2
 
 AFTER_END_EVENTS: Final[frozenset[str]] = frozenset({
     'WakeUpEnd',
-    'ChildStepReleased',
+    'ChildStepKeptRunning',
     'SignalNotConsumedAtEnd',
     'DuplicateDropped',
 })
@@ -93,7 +93,7 @@ TERMINAL_STEP_STATES: Final[frozenset[str]] = frozenset({
     'FAILED',
     'SKIPPED',
     'CANCELLED',
-    'RELEASED',
+    'KEPT_RUNNING',
 })
 
 
@@ -155,7 +155,7 @@ def _history_run_id(record: Record) -> str | None:
         case RunStarted(run_id=run_id) | StepRecorded(run_id=run_id) | SignalAccepted(run_id=run_id) \
                 | SignalConsumed(run_id=run_id) | CommandApplied(run_id=run_id) \
                 | SignalNotConsumedAtEnd(run_id=run_id) | WakeUpEnd(run_id=run_id) \
-                | StateChanged(run_id=run_id) | HistoryRunEnd(run_id=run_id) | ChildStepReleased(run_id=run_id):
+                | StateChanged(run_id=run_id) | HistoryRunEnd(run_id=run_id) | ChildStepKeptRunning(run_id=run_id):
             return run_id
         case _:
             return None
@@ -752,7 +752,7 @@ def _check_bounded_wake_ups_scenario(scenario: str, items: list[Record]) -> list
             detail = record.detail
             if isinstance(detail, SignalAccepted) and detail.delivery != 'DUPLICATE':
                 causes += 1
-            elif isinstance(detail, (CommandApplied, StepRecorded, ChildStepReleased, StateChanged)):
+            elif isinstance(detail, (CommandApplied, StepRecorded, ChildStepKeptRunning, StateChanged)):
                 causes += 1
             elif isinstance(detail, WakeUpEnd) and detail.steps_recorded > 0:
                 causes += 1

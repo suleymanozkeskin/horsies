@@ -702,7 +702,7 @@ pub enum WorkflowRunNotice {
         state: StepStateNotice,
     },
     /// A child step was released.
-    ChildStepReleased {
+    ChildStepKeptRunning {
         run: Uuid,
         event_seq: i64,
         step: StepNumber,

@@ -235,7 +235,7 @@ function stepView(step: H.StepFacts): unknown {
     return base;
   }
 
-  if (step.state === "RELEASED") {
+  if (step.state === "KEPT_RUNNING") {
     return { ...base, child: step.child.toText(), releasedAt: step.releasedAt.toISOString() };
   }
 

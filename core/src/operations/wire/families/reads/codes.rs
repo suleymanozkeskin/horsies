@@ -308,7 +308,7 @@ pub const fn step_state_text(state: WorkflowStepState) -> &'static str {
         WorkflowStepState::Failed => "FAILED",
         WorkflowStepState::Skipped => "SKIPPED",
         WorkflowStepState::Cancelled => "CANCELLED",
-        WorkflowStepState::Released => "RELEASED",
+        WorkflowStepState::Released => "KEPT_RUNNING",
     }
 }
 

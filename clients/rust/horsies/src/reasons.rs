@@ -1453,7 +1453,7 @@ end_reasons! {
     NodeSkipped { node: String } => Never;
     /// (child workflow step) The parent run ended and released the child run (`ChildAtParentEnd::KeepRunning`), which
     /// keeps running.
-    ChildStepReleased { child: WorkflowRunId, released_at: Timestamp } => Never;
+    ChildStepKeptRunning { child: WorkflowRunId, released_at: Timestamp } => Never;
 }
 
 /// The outcome that a body returned in a `FAILED_OUTCOME_RETURNED` end.
