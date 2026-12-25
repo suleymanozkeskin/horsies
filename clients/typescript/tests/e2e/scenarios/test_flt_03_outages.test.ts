@@ -346,7 +346,7 @@ describe("FLT-03 outages", () => {
               const retryBegan = helpersI.attemptInterval(retryAttempt)[0];
 
               assert.ok(
-                retryBegan.getTime() >= firstEnd.getTime(),
+                retryBegan.toDate().getTime() >= firstEnd.toDate().getTime(),
                 `${key}: the retry began before the loss ended: ${JSON.stringify(facts)}`,
               );
             }

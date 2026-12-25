@@ -5,7 +5,8 @@ import { firstRefusedArgument } from "./call_arguments.ts";
 import type { RetentionInternal } from "./definitions.ts";
 import type { Deadline, Duration, Once, Retention } from "./types.ts";
 import { firstTextNotUtf8, onceKeyText } from "./text_utf8.ts";
-import { dateToMicros } from "./wire_convert.ts";
+import { isTime, timeToMicros } from "./value_kinds.ts";
+import type { Instant } from "./value_kinds.ts";
 
 export interface SendOptionRefusal {
   readonly code: "COUNT_OUT_OF_RANGE" | "DUE_TIME_OVER_MAXIMUM";
@@ -17,8 +18,8 @@ export interface SendOptionRefusal {
 interface CheckedOptions {
   readonly priority?: number | undefined;
   readonly retention?: Retention | undefined;
-  readonly delay?: Duration | Date | undefined;
-  readonly deadline?: Deadline | Duration | Date | undefined;
+  readonly delay?: Duration | Date | Instant | undefined;
+  readonly deadline?: Deadline | Duration | Date | Instant | undefined;
 }
 
 /** The first option that the wire cannot carry, or `undefined`. Pure. */
@@ -48,18 +49,18 @@ export function firstItemRefusal(
 }
 
 /** The time that a deadline names, or `undefined` for a deadline that is a length, or for none. */
-function timeOfDeadline(deadline: Deadline | Duration | Date | undefined): Date | undefined {
-  if (deadline === undefined || deadline instanceof Date) {
+function timeOfDeadline(deadline: Deadline | Duration | Date | Instant | undefined): Date | Instant | undefined {
+  if (deadline === undefined || isTime(deadline)) {
     return deadline;
   }
 
   // `Deadline` keeps the time that it names in `_instant`. A deadline that is a length, and a `Duration`, name none.
-  return "_instant" in deadline && deadline._instant instanceof Date ? deadline._instant : undefined;
+  return "_instant" in deadline && isTime(deadline._instant) ? deadline._instant : undefined;
 }
 
 /** The refusal of a time that is no valid `Date`, or whose microseconds are past the safe range. */
-function timeRefusal(field: string, time: Duration | Date | undefined): SendOptionRefusal | undefined {
-  return time instanceof Date && !Number.isSafeInteger(dateToMicros(time))
+function timeRefusal(field: string, time: Duration | Date | Instant | undefined): SendOptionRefusal | undefined {
+  return isTime(time) && !Number.isSafeInteger(timeToMicros(time))
     ? { code: "DUE_TIME_OVER_MAXIMUM", field, message: `the ${field} names a time that is not a safe number of microseconds` }
     : undefined;
 }
