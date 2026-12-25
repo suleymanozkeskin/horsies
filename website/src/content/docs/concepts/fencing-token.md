@@ -216,7 +216,7 @@ from horsies import (
 )
 
 from fence import take_fence
-from tasks import DEFINITIONS, charge
+from tasks import DEFINITIONS, ChargeAgain, charge
 
 
 async def main() -> None:
@@ -239,6 +239,8 @@ async def main() -> None:
         match await app.wait(run, max_wait=timedelta(seconds=30)):
             case Completed(receipt):
                 print(receipt)
+            case ChargeAgain(attempt_number=number):
+                raise SystemExit(f"attempt {number} did not hold the fence")
             case NotCompleted(reason):
                 raise SystemExit(f"charge did not complete ({reason.code}): {reason.detail}")
             case StillOpen(state):

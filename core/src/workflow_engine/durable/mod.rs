@@ -116,6 +116,8 @@ pub(crate) mod step_hooks;
 mod step_pool_tests;
 mod step_retry;
 #[cfg(test)]
+mod step_round_trip_tests;
+#[cfg(test)]
 mod step_run_lock_tests;
 #[cfg(test)]
 mod step_run_read_tests;
