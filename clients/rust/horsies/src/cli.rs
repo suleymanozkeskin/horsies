@@ -1009,7 +1009,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unreadable_body_without_waits_on_lists_its_finding_and_is_refused() {
+    fn an_unreadable_body_without_other_targets_lists_its_finding_and_is_refused() {
         let definitions = crate::Definitions::new()
             .durable_function::<crate::workflow_attribute_tests::DeepBody>();
         let (status, _, stderr) = ran(&app(crate::check(&definitions)), "check");

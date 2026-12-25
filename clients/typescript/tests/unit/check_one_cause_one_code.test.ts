@@ -380,7 +380,7 @@ describe("a text with a lone surrogate is one TEXT_NOT_UTF8 whose subject names 
     assertBoth(durables(durableNamed("occ_lone_signal", { signals: [defineSignal({ name: lone, payload: h.int(), bufferLimit: 1 })] })), [
       ["TEXT_NOT_UTF8", "workflow occ_lone_signal signal name"],
     ]);
-    assertBoth(durables(durableNamed("occ_lone_wait", { waitsOn: [unlisted] })), [["TEXT_NOT_UTF8", "workflow occ_lone_wait version 1 wait target name"]]);
+    assertBoth(durables(durableNamed("occ_lone_wait", { otherTargets: [unlisted] })), [["TEXT_NOT_UTF8", "workflow occ_lone_wait version 1 wait target name"]]);
     assertBoth(durables(durableNamed("occ_lone_hook", { endHooks: [EndHook.task(unlisted)] })), [
       ["TEXT_NOT_UTF8", "workflow occ_lone_hook version 1 end hook target name"],
     ]);

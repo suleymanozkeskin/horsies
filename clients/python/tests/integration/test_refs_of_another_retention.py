@@ -66,7 +66,7 @@ async def target(ctx: horsies.AsyncWorkflowContext, value: int) -> horsies.Workf
     execution=horsies.Execution.SHARED,
     deadline=None,
     retention=MONTH_KEPT,
-    waits_on=(target,),
+    other_targets=(target,),
 )
 async def starts_with_another_retention(ctx: horsies.AsyncWorkflowContext, value: int) -> horsies.WorkflowResult[str]:
     """Reads, signals and awaits the run that it started."""
@@ -101,7 +101,7 @@ async def _read_signal_and_wait(
     execution=horsies.Execution.SHARED,
     deadline=None,
     retention=MONTH_KEPT,
-    waits_on=(target,),
+    other_targets=(target,),
 )
 async def reads_by_definition(
     ctx: horsies.AsyncWorkflowContext, run: horsies.WorkflowRunId
@@ -116,7 +116,7 @@ async def reads_by_definition(
     execution=horsies.Execution.SHARED,
     deadline=None,
     retention=MONTH_KEPT,
-    waits_on=(echo,),
+    other_targets=(echo,),
 )
 async def sends_with_another_retention(ctx: horsies.AsyncWorkflowContext, how: str) -> horsies.WorkflowResult[str]:
     """Reads and awaits the task run that it sent, or the run that its key already names."""

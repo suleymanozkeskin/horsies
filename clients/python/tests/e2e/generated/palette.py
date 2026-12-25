@@ -46,9 +46,9 @@ def palette(mode: Mode) -> Palette:
     return palette_with(mode, CHECK_INPUTS, frozenset())
 
 
-def palette_with(mode: Mode, check_inputs: tuple[RunIn, *tuple[RunIn, ...]], graph_waits_on_without: frozenset[str]) -> Palette:
+def palette_with(mode: Mode, check_inputs: tuple[RunIn, *tuple[RunIn, ...]], graph_other_targets_without: frozenset[str]) -> Palette:
     """A new palette whose graph builds from `check_inputs` in `horsies check`, and lists no task of
-    `graph_waits_on_without` in its `waits_on`. `palette(mode)` is this with the valid defaults; the invalid programs
+    `graph_other_targets_without` in its `other_targets`. `palette(mode)` is this with the valid defaults; the invalid programs
     (`invalid.py`) call it with a mutated graph."""
     plan = plan_of(mode)
     read_log = ReadLog()
@@ -58,7 +58,7 @@ def palette_with(mode: Mode, check_inputs: tuple[RunIn, *tuple[RunIn, ...]], gra
     tasks = build_tasks(plan, hook_log)
     build = workflows_blocking.build_workflows if plan.durable.blocking else workflows_async.build_workflows
     workflows = build(
-        tasks, plan.durable, plan.graph, inline_allowed(plan), read_log, send_log, start_log, check_inputs, graph_waits_on_without
+        tasks, plan.durable, plan.graph, inline_allowed(plan), read_log, send_log, start_log, check_inputs, graph_other_targets_without
     )
     definitions = horsies.Definitions(
         tasks=(

@@ -637,12 +637,12 @@
 "RECORD_UNION_MEMBERS_OVERLAP":"Give the members of the union a required literal field with a different value in each member, or make their required fields differ.",
 "UNION_MEMBERS_SHARE_JSON_FORM":"Keep one of the two members, or wrap each member in a record of its own with a required literal field.",
 "SCHEDULE_LIMIT_KEY_INVALID":"Give the schedule input the key field of the target's run limit, with a canonical key text.",
-"WAIT_TARGETS_NOT_DECLARED":"Name each step, child or node target directly at its call site, or list every possible target in `waits_on`. List there also the definition of every run that the body observes.",
+"WAIT_TARGETS_NOT_DECLARED":"Name each step, child or node target directly at its call site, or list every possible target in `other_targets`. List there also the definition of every run that the body observes.",
 "NAME_TEXT_INVALID":"Change the name to the allowed form; the detail states the rule that it breaks.",
 "ON_STOP_REQUEST_ON_SHARED_TASK":"Remove `on_stop_request`, or run the task isolated.",
 "ERROR_DATA_MEMBER_RESERVED":"Rename the member that the detail names: its name belongs to the code of the error.",
 "ENDED_NODE_REQUIRED_BY_END_JOIN":"Wait for the node itself instead of its `ended()`, or use its `ended()` in `completes_when` too, with an output node that does not need it.",
-"WAIT_TARGET_NOT_NAMED":"Name the target directly at its call, or make sure that `waits_on` lists every target that this call can have.",
+"WAIT_TARGET_NOT_NAMED":"Name the target directly at its call, or make sure that `other_targets` lists every target that this call can have.",
 "STOP_REQUEST_NOT_READ":"Call `stop_request` of the attempt in the loop of the body and end when it gives a request, or use `KILL_AFTER_GRACE`."
 },
 "lost_calls":{
