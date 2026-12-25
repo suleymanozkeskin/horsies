@@ -2540,6 +2540,73 @@ async fn a_coverage_pass_records_the_failing_class_and_covers_the_classes_after_
     core.close();
 }
 
+/// A pass that finds everything in place reads the date, the classes, the attached partitions,
+/// the ranges and the state of the feed, one statement each. Then one transaction asks for a
+/// feed leaf: `BEGIN`, the lock, the question, `COMMIT`. More classes add no statement.
+#[tokio::test]
+async fn a_coverage_pass_with_nothing_to_make_takes_nine_statements_for_any_number_of_classes() {
+    let pool = crate::test_support::migrated_pool().await;
+    let core = session_core_pool_for_test_url(pool.url(), 4);
+    let cover = || async {
+        ensure_partition_coverage(&core, StatementLog::Off, &CoverageOptions::default())
+            .await
+            .expect("a coverage pass")
+    };
+    register_period_class(&pool, 1, 1, 7, 1).await;
+    for classes_more in [0, 1, 2] {
+        match classes_more {
+            0 => {}
+            1 => register_period_class(&pool, 2, 2, 7, 1).await,
+            _ => register_forever_class(&pool, 3, 1).await,
+        }
+        let made = cover().await;
+        assert!(made.class_partitions_created > 0, "{made:?}");
+        let before = core.statements_sent();
+        let idle = cover().await;
+        assert_eq!(core.statements_sent() - before, 9, "{idle:?}");
+        assert_eq!(
+            (idle.class_partitions_created, idle.leaves_attached),
+            (0, 0)
+        );
+        assert!(idle.leaves_already_attached > 0 && idle.failures.is_empty());
+    }
+    core.close();
+}
+
+/// The one read of a pass hides no missing part: a leaf that went away is made again, and so
+/// is the range row of a window whose leaves all stand.
+#[tokio::test]
+async fn a_coverage_pass_makes_the_one_leaf_and_the_one_range_row_that_are_missing() {
+    let pool = crate::test_support::migrated_pool().await;
+    let core = session_core_pool_for_test_url(pool.url(), 4);
+    register_period_class(&pool, 1, 1, 7, 1).await;
+    let cover = || async {
+        ensure_partition_coverage(&core, StatementLog::Off, &CoverageOptions::default())
+            .await
+            .expect("a coverage pass")
+    };
+    let first = cover().await;
+    assert!(first.ranges_recorded > 1, "{first:?}");
+    let today = db_today_utc(&pool).await;
+    let leaf = period_leaf_name(TASK_FACT_TABLES[0].table_name, 1, today).unwrap();
+    sql::query(&format!("DROP TABLE horsies.{leaf}"))
+        .execute(&pool)
+        .await
+        .expect("drop one leaf");
+    let again = cover().await;
+    assert_eq!((again.leaves_attached, again.ranges_recorded), (1, 0));
+    assert!(relation_exists(&pool, leaf.as_str()).await);
+
+    sql::query("DELETE FROM horsies.horsies_partition_ranges WHERE lower_id = $1")
+        .bind(boundary_uuid(today))
+        .execute(&pool)
+        .await
+        .expect("remove one range row");
+    let again = cover().await;
+    assert_eq!((again.leaves_attached, again.ranges_recorded), (0, 1));
+    core.close();
+}
+
 /// A sub-step that fails as a whole (the drop refuses its options) is
 /// recorded, and the sub-steps before and after it run: each keeps its own
 /// report.
