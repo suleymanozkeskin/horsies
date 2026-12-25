@@ -443,6 +443,7 @@ async fn write_and_read_latest_worker_states_round_trips_all_27_columns_and_caps
         tasks_without_body: vec![],
         hostname: "worker-node-02".to_owned(),
         profile_name: None,
+        app_databases_without_listen: vec![],
     };
     let w2_ts = write_worker_state_snapshot(&pool, StatementLog::Off, &w2_snap)
         .await
