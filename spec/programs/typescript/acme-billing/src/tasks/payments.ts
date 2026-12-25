@@ -193,6 +193,7 @@ export const sweepOverdueInvoicesBody = implement(
   async (attempt, input): Promise<TaskResult<DunningSummary>> => {
     const overdue = await stripeClient.listOverdue({ lookbackHours: input.lookbackHours });
     let sent = 0;
+    let notConfirmed = 0;
     for (const invoice of overdue) {
       const reminder: InvoiceEmailInput = {
         invoiceId: invoice.id,
@@ -215,14 +216,15 @@ export const sweepOverdueInvoicesBody = implement(
           break; // an earlier sweep sent today's reminder
         case "NOT_SENT":
         case "MAYBE_SENT":
-          break; // the next hourly sweep tries again with the same key
+          notConfirmed += 1; // the next hourly sweep tries again with the same key
+          break;
         default:
           // language rule: TypeScript checks a switch for every case only through a never check: this line fails
           // the type check when a case is missing.
           return reminderSent satisfies never;
       }
     }
-    return ok({ remindersSent: sent });
+    return ok({ remindersSent: sent, remindersNotConfirmed: notConfirmed });
   },
 );
 
