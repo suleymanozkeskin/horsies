@@ -416,12 +416,6 @@ before you upgrade a 0.8 deployment.
 - **Run refs from an id.** `TaskRunRef.of_id`, `DurableRunRef.of_id` and
   `GraphRunRef.of_id` make a ref from an id alone. Its name and version read
   `NOT_KNOWN`. Every call that takes a run ref accepts it.
-- **`run` is a ref, `run_id` is an id.** A field `run` never holds a raw run
-  id. The raw id has the name `run_id` (TypeScript `runId`) on the attempt, a
-  row of a run list, `StepHasRun`, `SentByRun`, `EndHookOf`,
-  `StepEndHookInput`, a fired schedule entry, a sent signal, `KeyRunEnding`,
-  `FireTimeTakenByAnotherRun` and every run event. In Rust the attempt and
-  `RunSummary` have the method `run_id()`.
 - **Schedules as data.** `app.schedules.create`, `change` and `remove` own
   schedules in the database; `pause`, `resume`, `fire`, `state` and `fires`
   work on every schedule. A fire that the database refuses is recorded once

@@ -1119,7 +1119,7 @@ pub async fn ops(app: Client, worker: WorkerId, at: DateTime<Utc>) {
                 (page.position, page.next_page);
             for run in page.items {
                 let _ = (
-                    run.run,
+                    run.run_id(),
                     run.name,
                     run.workflow_version,
                     run.state,
