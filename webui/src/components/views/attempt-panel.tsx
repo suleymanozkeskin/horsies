@@ -4,7 +4,7 @@
 
 import type { ReactNode } from 'react';
 
-import { Ban, CircleCheck, CircleDot, CircleX, Scissors, TimerOff, Undo2 } from 'lucide-react';
+import { Ban, CircleCheck, CircleDot, CircleX, CircleOff, Scissors, TimerOff, Undo2 } from 'lucide-react';
 
 import { Hint } from '@/components/ui/hint';
 import { LogAxis } from '@/components/views/log-axis';
@@ -18,7 +18,7 @@ import { exitText } from '@/lib/exit-text';
 import { formatMilliseconds } from '@/lib/format-duration';
 import { statusLabel } from '@/lib/status-utils';
 import { instantMs } from '@/lib/time-text';
-import type { Attempt } from '@/types/api';
+import type { Attempt, CutOutput, TaskOutput } from '@/types/api';
 
 /** The clock of an attempt that goes on, for its times so far. */
 const LIVE_TICK_MS = 1_000;
@@ -157,7 +157,7 @@ export function outputCutWords(lastChunk: number): { words: string; hint: string
   const stored = lastChunk === 0 ? 'No chunk is stored.' : `The chunks up to ${chunk} are stored, later ones are not.`;
   return {
     words: lastChunk === 0 ? 'output cut before the first chunk' : `output cut after chunk ${chunk}`,
-    hint: `The live output of this attempt reached the limit of its task. ${stored} The body went on.`,
+    hint: `The live output of this attempt reached its limit. ${stored} The cut does not stop the body.`,
   };
 }
 
@@ -171,11 +171,26 @@ function OutputCutMark({ lastChunk }: { lastChunk: number }): ReactNode {
   );
 }
 
-function AttemptRows({ attempts, phases, domain, baseMs }: { attempts: Attempt[]; phases: Phase[]; domain: LogDomain; baseMs: number }): ReactNode {
+/** What an operator sees when the partition of the output does not exist. */
+export const outputGoneHint = (partition: string): string =>
+  `The database does not hold the partition ${partition} any more, so the live output of this run cannot be read, and nothing says whether it was cut.`;
+
+/** The one line for a run whose stored output is gone. */
+function OutputGone({ partition }: { partition: string }): ReactNode {
+  return (
+    <Hint text={outputGoneHint(partition)} className="inline-flex items-center gap-1 self-start text-xs">
+      <CircleOff className="size-3 shrink-0" style={{ color: 'var(--warning)' }} aria-hidden />
+      the live output of this run is gone
+    </Hint>
+  );
+}
+
+function AttemptRows({ attempts, cuts, phases, domain, baseMs }: { attempts: Attempt[]; cuts: CutOutput[]; phases: Phase[]; domain: LogDomain; baseMs: number }): ReactNode {
   return (
     <ol className="flex flex-col gap-1.5 text-xs" aria-label="Attempts">
       {attempts.map((attempt, entry) => {
         const own = phases.filter(phase => phase.entry === entry);
+        const cut = isLastEntryOf(attempts, entry) ? cuts.find(output => output.attempt === attempt.attempt) : undefined;
         const mark = (
           <>
             {attempt.attempt}
@@ -188,7 +203,7 @@ function AttemptRows({ attempts, phases, domain, baseMs }: { attempts: Attempt[]
             {own.map((phase, place) => (
               <PhaseRow key={phase.kind} phase={phase} attempt={attempt} domain={domain} baseMs={baseMs} lead={place === 0 && mark} />
             ))}
-            {attempt.output_cut_after !== null && isLastEntryOf(attempts, entry) && <OutputCutMark lastChunk={attempt.output_cut_after} />}
+            {cut !== undefined && <OutputCutMark lastChunk={cut.last_chunk} />}
           </li>
         );
       })}
@@ -225,7 +240,7 @@ function Errors({ errors }: { errors: AttemptError[] }): ReactNode {
 // ---- the panel ----
 
 /** The attempts of a run whose first attempt is due at `dueAt`. */
-export function AttemptPanel({ attempts, dueAt }: { attempts: Attempt[]; dueAt: string }): ReactNode {
+export function AttemptPanel({ attempts, output, dueAt }: { attempts: Attempt[]; output: TaskOutput; dueAt: string }): ReactNode {
   const isLive = attempts.some(attempt => attempt.status.kind === 'live');
   const nowMs = useNow(isLive ? LIVE_TICK_MS : undefined);
   const baseMs = instantMs(dueAt);
@@ -253,7 +268,8 @@ export function AttemptPanel({ attempts, dueAt }: { attempts: Attempt[]; dueAt: 
           </div>
         </>
       )}
-      <AttemptRows attempts={attempts} phases={phases} domain={domain} baseMs={baseMs} />
+      <AttemptRows attempts={attempts} cuts={output.kind === 'stored' ? output.cuts : []} phases={phases} domain={domain} baseMs={baseMs} />
+      {output.kind === 'gone' && <OutputGone partition={output.partition} />}
     </div>
   );
 }

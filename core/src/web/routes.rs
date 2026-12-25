@@ -25,7 +25,7 @@ use crate::broker::history_reads::{
 };
 use crate::broker::ops::limit_list::list_limits;
 use crate::broker::ops::workflow_view::{read_workflow_view, StepFacts, WorkflowViewBounds};
-use crate::broker::output_chunks::cut_outputs::{list_cut_outputs, CutOutputList};
+use crate::broker::output_chunks::cut_outputs::list_cut_outputs;
 use crate::broker::published_values::{list_task_published_values, TaskPublishedValueList};
 use crate::broker::queue_pauses::{list_paused_queues, PausedQueueInfo, QueuePauseError};
 use crate::broker::registries::WorkflowForm;
@@ -58,7 +58,7 @@ use super::schedule_fires::next_fires_asked;
 use super::view::{
     graph_nodes, quarantine_page, quarantined_child_wait, segment_fill_warning, step_views,
     task_page, workflow_page, AttemptView, PageView, QuarantineEntryView, RunLimitView,
-    ScheduleView, TaskDetailView, TaskRunView, WorkflowDetailView, WorkflowRunView,
+    ScheduleView, TaskDetailView, TaskOutputView, TaskRunView, WorkflowDetailView, WorkflowRunView,
     NEWEST_ROWS_MAXIMUM,
 };
 
@@ -217,23 +217,14 @@ async fn list_tasks(
     Ok(Json(task_page(&page, cursor)))
 }
 
-/// The answer for a run whose output partition does not exist, while the reads before found the run.
-/// The text names no cause: retention can have dropped the partition, or somebody did it by hand.
-fn output_partition_gone(task_run_id: Uuid, leaf_name: &str) -> ApiError {
-    ApiError::not_found(
-        ApiCode::RunDroppedByRetention,
-        format!("the partition {leaf_name} of task run {task_run_id} is gone"),
-    )
-}
-
-/// The attempts of the task run `task_run_id`, each with its output when that was cut.
-async fn attempt_views(
+/// The attempts of the task run `task_run_id`, and what the database holds of its live output.
+async fn attempts_and_output(
     pool: &crate::db::CorePool,
     task_run_id: Uuid,
     class: i16,
     codec: &RunDetailCodec,
-) -> Result<Vec<AttemptView>, ApiError> {
-    let entries =
+) -> Result<(Vec<AttemptView>, TaskOutputView), ApiError> {
+    let attempts =
         match read_task_run_attempts(pool, LOG, task_run_id, Some(class), Some(codec), None)
             .await
             .map_err(|error| task_read_error(&error))?
@@ -243,19 +234,15 @@ async fn attempt_views(
                 return Err(task_absence(task_run_id, reason))
             }
         };
-    let last_attempt = entries.iter().map(|entry| entry.attempt).max().unwrap_or(0);
-    let cut = list_cut_outputs(pool, LOG, task_run_id, class, last_attempt)
+    let last_attempt = attempts
+        .iter()
+        .map(|entry| entry.attempt)
+        .max()
+        .unwrap_or(0);
+    let output = list_cut_outputs(pool, LOG, task_run_id, class, last_attempt)
         .await
         .map_err(|error| ApiError::from_broker("cut outputs", &error))?;
-    match cut {
-        CutOutputList::Listed(cut) => Ok(entries
-            .iter()
-            .map(|entry| AttemptView::of(entry, &cut))
-            .collect()),
-        CutOutputList::MissingLeaf { leaf_name } => {
-            Err(output_partition_gone(task_run_id, &leaf_name))
-        }
-    }
+    Ok((attempts.iter().map(Into::into).collect(), output.into()))
 }
 
 async fn task_detail(
@@ -275,7 +262,7 @@ async fn task_detail(
         TaskReadOutcome::Absent { reason, .. } => return Err(task_absence(task_run_id, reason)),
     };
     let class = detail.run.retention_class_id;
-    let attempts = attempt_views(pool, task_run_id, class, &codec).await?;
+    let (attempts, output) = attempts_and_output(pool, task_run_id, class, &codec).await?;
     let published =
         list_task_published_values(pool, LOG, task_run_id, class, SHOWN_VALUE_STORED_BYTES)
             .await
@@ -295,6 +282,7 @@ async fn task_detail(
     Ok(Json(TaskDetailView {
         run: TaskRunView::of(&detail)?,
         attempts,
+        output,
         published_values,
     }))
 }

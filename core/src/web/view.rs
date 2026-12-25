@@ -20,7 +20,7 @@ use uuid::Uuid;
 
 use crate::broker::ops::limit_list::ListedLimit;
 use crate::broker::ops::workflow_view::StepFacts;
-use crate::broker::output_chunks::cut_outputs::CutOutput;
+use crate::broker::output_chunks::cut_outputs::CutOutputList;
 use crate::broker::registries::{PlaceReuse, PlaceReuseStart, RunLimitWhenFull, WorkflowForm};
 use crate::broker::schedules::{
     ScheduleFiringState, ScheduleOwner, ScheduleRecord, ScheduleTarget,
@@ -385,14 +385,10 @@ pub(crate) struct AttemptView {
     pub exit_value: Option<i32>,
     pub error_code: Option<String>,
     pub error_message: Option<String>,
-    /// The number of the last stored chunk of its live output, when the output was cut at its limit.
-    /// 0: no chunk was stored. Null: the output was not cut.
-    pub output_cut_after: Option<i32>,
 }
 
-impl AttemptView {
-    /// The view of `entry`, with its output in `cut` when it was cut there.
-    pub(crate) fn of(entry: &TaskRunAttemptEntry, cut: &[CutOutput]) -> Self {
+impl From<&TaskRunAttemptEntry> for AttemptView {
+    fn from(entry: &TaskRunAttemptEntry) -> Self {
         let status = match entry.status {
             TaskAttemptEntryStatus::Live(state) => AttemptStatusView::Live {
                 state: state.as_str(),
@@ -415,19 +411,55 @@ impl AttemptView {
             exit_value: entry.exit_value,
             error_code: entry.error_code.clone(),
             error_message: entry.error_message.clone(),
-            output_cut_after: cut
-                .iter()
-                .find(|output| output.attempt == entry.attempt)
-                .map(|output| output.last_chunk),
         }
     }
 }
 
-/// The detail of a task run: the run, its attempts and its published values.
+/// The live output of one attempt that was cut.
+#[derive(Debug, Serialize)]
+pub(crate) struct CutOutputView {
+    pub attempt: i16,
+    /// The number of the last stored chunk; 0 when no chunk was stored.
+    pub last_chunk: i32,
+}
+
+/// What the database holds of the live output of a task run.
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum TaskOutputView {
+    /// The partition of the output exists. `cuts` has the attempts whose output was cut, in their
+    /// order.
+    Stored { cuts: Vec<CutOutputView> },
+    /// The partition of the output does not exist. The view names no cause: retention can have
+    /// dropped it, or somebody did it by hand.
+    Gone { partition: String },
+}
+
+impl From<CutOutputList> for TaskOutputView {
+    fn from(found: CutOutputList) -> Self {
+        match found {
+            CutOutputList::Listed(cuts) => Self::Stored {
+                cuts: cuts
+                    .iter()
+                    .map(|cut| CutOutputView {
+                        attempt: cut.attempt,
+                        last_chunk: cut.last_chunk,
+                    })
+                    .collect(),
+            },
+            CutOutputList::MissingLeaf { leaf_name } => Self::Gone {
+                partition: leaf_name,
+            },
+        }
+    }
+}
+
+/// The detail of a task run: the run, its attempts, its live output and its published values.
 #[derive(Debug, Serialize)]
 pub(crate) struct TaskDetailView {
     pub run: TaskRunView,
     pub attempts: Vec<AttemptView>,
+    pub output: TaskOutputView,
     pub published_values: Vec<PublishedValueView>,
 }
 

@@ -860,10 +860,10 @@ fn the_routes_of_phase_two_need_the_verdicts_that_the_guards_read() {
     );
 }
 
-/// The output partition of a run is gone and the run is still there. The answer names the
-/// partition, and it does not say that retention dropped it: here a statement by hand did.
+/// The output partition of a run is gone and the run is still there: the detail answers the run and
+/// its attempt, and only its output says that the partition is gone, with no cause.
 #[tokio::test]
-async fn the_detail_of_a_run_names_its_output_partition_that_is_gone_and_no_cause() {
+async fn the_detail_of_a_run_answers_it_when_its_output_partition_is_gone() {
     let fx = TaskSendFixture::new().await;
     let (run, fence) = send_and_begin(&fx, "web-no-leaf").await;
     let _ = cut_output_for_test(&fx.core, fence, fx.period_14d_class)
@@ -884,8 +884,10 @@ async fn the_detail_of_a_run_names_its_output_partition_that_is_gone_and_no_caus
 
     let (status, body) = get(&handler_on(fx.pool.url()), &format!("/api/tasks/{run}")).await;
 
-    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(status, StatusCode::OK, "{body}");
     let partition = leaf.trim_start_matches("horsies.");
-    let expected = format!("the partition {partition} of task run {run} is gone");
-    assert_eq!(body["detail"], expected, "{body}");
+    let gone = serde_json::json!({"kind": "gone", "partition": partition});
+    assert_eq!(body["output"], gone, "{body}");
+    assert_eq!(body["attempts"][0]["attempt"], 1, "{body}");
+    assert_eq!(body["attempts"][0]["status"]["kind"], "live", "{body}");
 }

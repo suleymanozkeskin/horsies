@@ -22,9 +22,9 @@ use crate::web::schedule_fires::{FiredByView, FiredRunView, ScheduleFireView};
 use crate::web::started_by::StartedByView;
 use crate::web::time_text::{task_run_text, workflow_run_text, RunIdView};
 use crate::web::view::{
-    AttemptStatusView, AttemptView, EndedRunView, LifecycleView, LiveAttemptView, PageView,
-    PlaceReuseView, RunLimitView, ScheduleView, TaskDetailView, TaskEntryView, TaskRunView,
-    ValueView,
+    AttemptStatusView, AttemptView, CutOutputView, EndedRunView, LifecycleView, LiveAttemptView,
+    PageView, PlaceReuseView, RunLimitView, ScheduleView, TaskDetailView, TaskEntryView,
+    TaskOutputView, TaskRunView, ValueView,
 };
 
 fn page<T>(entries: Vec<T>) -> PageView<T> {
@@ -95,14 +95,12 @@ fn ended_attempt(attempt: i16, status: AttemptStatusView) -> AttemptView {
         exit_value: None,
         error_code: None,
         error_message: None,
-        output_cut_after: None,
     }
 }
 
 fn retried_attempt() -> AttemptView {
     AttemptView {
         retry_due_at: Some(at_second(20)),
-        output_cut_after: Some(8_412),
         error_code: Some("TASK_TIMEOUT".to_owned()),
         error_message: Some("the attempt passed its timeout of 30 s".to_owned()),
         ..ended_attempt(1, AttemptStatusView::Superseded)
@@ -247,10 +245,15 @@ fn plain_task_run(lifecycle: LifecycleView) -> TaskRunView {
 }
 
 /// A run whose second attempt was released at a drain and runs again.
+fn stored_output(cuts: Vec<CutOutputView>) -> TaskOutputView {
+    TaskOutputView::Stored { cuts }
+}
+
 fn running_task() -> TaskDetailView {
     TaskDetailView {
         run: step_task_run(running_lifecycle()),
         attempts: vec![retried_attempt(), released_attempt(), live_attempt()],
+        output: stored_output(Vec::new()),
         published_values: Vec::new(),
     }
 }
@@ -259,6 +262,10 @@ fn failed_task() -> TaskDetailView {
     TaskDetailView {
         run: plain_task_run(failed_lifecycle()),
         attempts: vec![retried_attempt(), crashed_attempt()],
+        output: stored_output(vec![CutOutputView {
+            attempt: 1,
+            last_chunk: 8_412,
+        }]),
         published_values: Vec::new(),
     }
 }
@@ -272,6 +279,9 @@ fn completed_task() -> TaskDetailView {
                 outcome: RunEndKind::Completed,
             },
         )],
+        output: TaskOutputView::Gone {
+            partition: "horsies_task_run_output_c1_20261223".to_owned(),
+        },
         published_values: published_values(),
     }
 }

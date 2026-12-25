@@ -164,11 +164,16 @@ async fn the_detail_of_a_task_run_costs_the_same_with_a_cut_output() {
 
     assert_eq!((uncut, cut), (22, 22));
     assert_eq!(
-        open["attempts"][0]["output_cut_after"],
-        Value::Null,
+        open["output"],
+        json!({"kind": "stored", "cuts": []}),
         "{open}"
     );
-    assert_eq!(ended["attempts"][0]["output_cut_after"], 0, "{ended}");
+    let cuts = json!([{"attempt": 1, "last_chunk": 0}]);
+    assert_eq!(
+        ended["output"],
+        json!({"kind": "stored", "cuts": cuts}),
+        "{ended}"
+    );
 }
 
 /// The list of task runs: one statement, with the attempt facts of each run.

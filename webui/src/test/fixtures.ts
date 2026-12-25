@@ -67,7 +67,6 @@ const retried: Attempt = {
   exit_value: null,
   error_code: 'TIMEOUT',
   error_message: 'the call timed out',
-  output_cut_after: null,
 };
 
 const completed: Attempt = {
@@ -115,6 +114,7 @@ export const taskDetail: TaskDetail = {
     },
   },
   attempts: [retried, completed],
+  output: { kind: 'stored', cuts: [] },
   published_values: [
     { name: 'progress', publish_count: 2, published_at: NOW, value: { kind: 'shown', json: '{"pct":80}' } },
   ],

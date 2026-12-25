@@ -333,7 +333,7 @@ async def test_obs_04_the_task_route_names_the_last_stored_chunk_of_a_cut_output
     async with open_app(prog.definitions, scenario.url) as app:
         await live_worker_id(app, worker.pid)
         web = app.ops.web_ui(allow_commands=False)
-        cut_after: JsonObject = {}
+        outputs: JsonObject = {}
         for task in (prog.step, prog.cut_output):
             sent = await when_range_open(lambda: app.send(task, obs.WorkIn(label='obs04-cut')))
             assert isinstance(sent, horsies.Sent), sent
@@ -341,7 +341,9 @@ async def test_obs_04_the_task_route_names_the_last_stored_chunk_of_a_cut_output
             end = await wait_for_end(app, sent.run, bound=STEP_BOUND)
             assert end == horsies.Completed(obs.WorkOut(label='obs04-cut')), end
             detail = await get_json(web, f'/api/tasks/{uuid_of(sent.run)}')
-            [attempt] = [json_object(item) for item in json_list(detail['attempts'])]
-            cut_after[str(json_object(detail['run'])['task_name'])] = attempt['output_cut_after']
+            outputs[str(json_object(detail['run'])['task_name'])] = detail['output']
         # guarantee: O17
-        assert cut_after == {'obs04_step': None, 'obs04_cut_output': obs.CUT_CHUNKS_STORED}, cut_after
+        assert outputs == {
+            'obs04_step': {'kind': 'stored', 'cuts': []},
+            'obs04_cut_output': {'kind': 'stored', 'cuts': [{'attempt': 1, 'last_chunk': obs.CUT_CHUNKS_STORED}]},
+        }, outputs
