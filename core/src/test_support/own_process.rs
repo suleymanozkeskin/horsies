@@ -93,10 +93,46 @@ impl OwnProcess {
             run.status,
             String::from_utf8_lossy(&run.stderr)
         );
+        // The spawner test itself is one of them: it returns at once there.
         assert!(
-            report.contains("test result: ok.") && report.contains(" passed; 0 failed"),
-            "the tests of {} did not run: {report}",
+            passed_tests(&report).is_some_and(|passed| passed > 1),
+            "no test of {} ran beside its spawner: {report}",
             self.module
         );
+    }
+}
+
+/// The count of the passed tests in the `report` of a test program whose tests all
+/// passed; `None` for any other text. Pure.
+fn passed_tests(report: &str) -> Option<u32> {
+    let (_, counts) = report.split_once("test result: ok. ")?;
+    let (passed, _) = counts.split_once(" passed; 0 failed")?;
+    passed.parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::passed_tests;
+
+    #[test]
+    fn the_count_of_a_report_is_read_only_when_all_tests_passed() {
+        let ended = "ignored; 0 measured; 9 filtered out; finished in 0.10s";
+        for (report, passed) in [
+            (
+                format!("test result: ok. 5 passed; 0 failed; 0 {ended}"),
+                Some(5),
+            ),
+            (
+                format!("test result: ok. 0 passed; 0 failed; 0 {ended}"),
+                Some(0),
+            ),
+            (
+                format!("test result: FAILED. 4 passed; 1 failed; 0 {ended}"),
+                None,
+            ),
+            ("the program ended early".to_owned(), None),
+        ] {
+            assert_eq!(passed_tests(&report), passed, "{report}");
+        }
     }
 }
