@@ -23,9 +23,9 @@ use uuid::Uuid;
 use super::registered_names::{SendNames, StartNames};
 use super::value_failure::{value_failure, ValueFailure};
 use super::RelayError;
-use crate::broker::core_rows::{checkout_batch, column, first_row, query_on, StatementLog};
+use crate::broker::core_rows::{column, first_row, query_in, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::broker::history_reads::{read_task_run_definition, TaskReadError};
+use crate::broker::history_reads::{read_task_run_definition_in, TaskReadError};
 use crate::broker::outbox::call_names::{
     decode_outbox_signal_or_start, decode_outbox_start, decode_outbox_start_batch,
     decode_outbox_task_rerun, decode_outbox_task_send, decode_outbox_task_send_batch,
@@ -37,7 +37,7 @@ use crate::broker::outbox::{
     HeldSignalCommand, HeldSignalValues, TaskRerunCommandPayload, WorkflowRerunCommand,
 };
 use crate::broker::registries::WorkflowForm;
-use crate::broker::workflow_reads::{read_workflow_run_definition, WorkflowReadOutcome};
+use crate::broker::workflow_reads::{read_workflow_run_definition_in, WorkflowReadOutcome};
 use crate::catalog::DeployCode;
 use crate::core::history::enqueue::{
     encode_send_options_fingerprint, OptionSource, PrepareSendConfig, PreparedOnceKey,
@@ -46,16 +46,17 @@ use crate::core::history::enqueue::{
 use crate::core::history::identity::fingerprint::task_request_digest;
 use crate::core::history::reads::{TaskAbsenceReason, TaskReadOutcome};
 use crate::core::history::rerun::{
-    prepare_task_rerun_from_source, prepare_workflow_rerun_for_relay, retention_class_of_rerun,
-    to_rerun_command_payload, PrepareTaskRerunOutcome, RerunSourceSnapshot, TaskRerunError,
-    TaskRerunRefusal, TaskRerunRequest, WorkflowRerunError, WorkflowRerunRefusal,
+    prepare_task_rerun_from_source, prepare_workflow_rerun_for_relay, read_rerun_source_in,
+    retention_class_of_rerun_in, to_rerun_command_payload, PrepareTaskRerunOutcome,
+    RelayedWorkflowRerun, RerunKey, RerunSourceSnapshot, TaskRerunError, TaskRerunRefusal,
+    TaskRerunRequest, WorkflowRerunError, WorkflowRerunRefusal,
 };
 use crate::core::task::SendOnce;
 use crate::core::value_codec::{
     decode_stored_bytes, value_tree_root, CodecContext, CodecRole, CodecRoot, ValueCodec,
     STORED_VALUE_MAXIMUM,
 };
-use crate::db::{CorePool, Transaction, TypedStatement, WorkDeadline};
+use crate::db::{Transaction, TypedStatement, WorkDeadline};
 use crate::refusal::convert::stored_code::{stored_refusal_code_of, StoredRefusalCode};
 use crate::refusal::convert::RefusalOf;
 use crate::workflow_engine::start::{
@@ -345,10 +346,12 @@ async fn resolve_start_batch(
     })
 }
 
-async fn stored_limit(pool: &CorePool, log: StatementLog) -> Result<usize, ResolveError> {
-    let deadline = pool.caller_work_deadline();
-    let mut conn = checkout_batch(pool, &READ_STORED_LIMIT, deadline).await?;
-    let rows = query_on(&mut conn, log, &READ_STORED_LIMIT.bind().finish(), deadline)
+async fn stored_limit(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    deadline: WorkDeadline,
+) -> Result<usize, ResolveError> {
+    let rows = query_in(tx, log, &READ_STORED_LIMIT.bind().finish(), deadline)
         .await
         .map_err(BrokerError::from)?;
     let Some(row) = first_row(rows) else {
@@ -458,15 +461,16 @@ fn map_task_rerun_refusal(refusal: &TaskRerunRefusal, source_id: Uuid) -> CallRe
 /// the ref of the call named (`None`: a ref made from an id names no task). An
 /// absent source is no refusal here: the read of the source gives the reason.
 async fn check_rerun_task(
-    pool: &CorePool,
+    tx: &mut Transaction<'_>,
     log: StatementLog,
     command: &OutboxTaskRerun,
+    deadline: WorkDeadline,
 ) -> Result<(), ResolveError> {
     let Some(named) = &command.source_task_name else {
         return Ok(());
     };
     let source = command.source_task_run_id;
-    let read = read_task_run_definition(pool, log, source)
+    let read = read_task_run_definition_in(tx, log, source, deadline)
         .await
         .map_err(|error| map_task_rerun_error(TaskRerunError::Read(error)))?;
     match read {
@@ -483,12 +487,13 @@ async fn check_rerun_task(
 /// for its form, which each ref names. The version is not compared: a run
 /// keeps its workflow when it moves to another version.
 async fn check_rerun_workflow(
-    pool: &CorePool,
+    tx: &mut Transaction<'_>,
     log: StatementLog,
     command: &OutboxWorkflowRerun,
+    deadline: WorkDeadline,
 ) -> Result<(), ResolveError> {
     let source = command.source_workflow_run_id;
-    let read = read_workflow_run_definition(pool, log, source, None)
+    let read = read_workflow_run_definition_in(tx, log, source, None, deadline)
         .await
         .map_err(|error| ResolveError::Database(error.into_broker()))?;
     let WorkflowReadOutcome::Found(found) = read else {
@@ -507,12 +512,13 @@ async fn check_rerun_workflow(
 }
 
 async fn resolve_task_rerun(
-    pool: &CorePool,
+    tx: &mut Transaction<'_>,
     log: StatementLog,
     codec: Option<&dyn ValueCodec>,
     command: &OutboxTaskRerun,
+    deadline: WorkDeadline,
 ) -> Result<TaskRerunCommandPayload, ResolveError> {
-    check_rerun_task(pool, log, command).await?;
+    check_rerun_task(tx, log, command, deadline).await?;
     let once = match &command.key {
         None => None,
         Some(once) => {
@@ -520,7 +526,7 @@ async fn resolve_task_rerun(
             Some(once_from_plain(plain, once.keep_micros)?)
         }
     };
-    let limit = stored_limit(pool, log).await?;
+    let limit = stored_limit(tx, log, deadline).await?;
     let config = PrepareSendConfig {
         codec,
         stored_value_limit: limit,
@@ -535,14 +541,13 @@ async fn resolve_task_rerun(
     request.new_task_run_id = Some(command.new_task_run_id);
     request.once = once;
     request.trace = command.trace.clone();
-    let snapshot =
-        crate::core::history::rerun::read_rerun_source_on_pool(pool, log, &request, &config)
-            .await
-            .map_err(map_task_rerun_error)?;
+    let snapshot = read_rerun_source_in(tx, log, &request, &config, deadline)
+        .await
+        .map_err(map_task_rerun_error)?;
     if let RerunSourceSnapshot::Ended { run, end, .. } = &snapshot {
-        request.retention_class_id = retention_class_of_rerun(pool, log, run, Some(end.outcome))
-            .await
-            .map_err(map_task_rerun_error)?;
+        let outcome = Some(end.outcome);
+        let class = retention_class_of_rerun_in(tx, log, run, outcome, deadline).await;
+        request.retention_class_id = class.map_err(map_task_rerun_error)?;
     }
     let outcome = prepare_task_rerun_from_source(&request, snapshot, &config)
         .map_err(map_task_rerun_error)?;
@@ -556,32 +561,30 @@ async fn resolve_task_rerun(
 }
 
 async fn resolve_workflow_rerun(
-    pool: &CorePool,
+    tx: &mut Transaction<'_>,
     log: StatementLog,
     codec: Option<&dyn ValueCodec>,
     command: &OutboxWorkflowRerun,
+    deadline: WorkDeadline,
 ) -> Result<(WorkflowRerunCommand, WorkflowForm), ResolveError> {
-    check_rerun_workflow(pool, log, command).await?;
+    check_rerun_workflow(tx, log, command, deadline).await?;
     let key = match &command.key {
-        None => crate::core::history::rerun::RerunKey::Unkeyed,
+        None => RerunKey::Unkeyed,
         Some(once) => {
             let plain = decode_key(codec, command.new_workflow_run_id, once)?;
-            crate::core::history::rerun::RerunKey::Keyed(once_from_plain(plain, once.keep_micros)?)
+            RerunKey::Keyed(once_from_plain(plain, once.keep_micros)?)
         }
     };
-    let (rerun, form) = prepare_workflow_rerun_for_relay(
-        pool,
-        log,
-        codec,
-        command.new_workflow_run_id,
-        command.source_workflow_run_id,
-        &command.operator_reason,
+    let rerun = RelayedWorkflowRerun {
+        new_run_id: command.new_workflow_run_id,
+        source_run_id: command.source_workflow_run_id,
+        operator_reason: command.operator_reason.clone(),
         key,
-        command.trace.clone(),
-    )
-    .await
-    .map_err(|error| map_workflow_rerun_error(error, command.source_workflow_run_id))?;
-    Ok((rerun, form))
+        trace: command.trace.clone(),
+    };
+    prepare_workflow_rerun_for_relay(tx, log, codec, rerun, deadline)
+        .await
+        .map_err(|error| map_workflow_rerun_error(error, command.source_workflow_run_id))
 }
 
 /// What `error` does to the rerun of the workflow run `source_id` of a row.
@@ -654,16 +657,17 @@ fn map_workflow_rerun_refusal(
     }
 }
 
-/// Resolves a version 4 outbox payload of `kind` into its prepared call.
+/// Resolves a version 4 outbox payload of `kind` into its prepared call. Every
+/// read runs on `tx`, the transaction that applies the row: a relay pass holds
+/// one connection of its pool, and a second checkout could wait for relays that
+/// wait too.
 ///
 /// Errors: [`ResolveError`]: the answer of the call, or a failure that leaves
 /// it queued.
 pub(super) async fn resolve_outbox_call(
     tx: &mut Transaction<'_>,
-    pool: &CorePool,
     log: StatementLog,
     codec: Option<&dyn ValueCodec>,
-    _command_id: Uuid,
     kind: CallerCommandKind,
     payload: &[u8],
     deadline: WorkDeadline,
@@ -683,7 +687,7 @@ pub(super) async fn resolve_outbox_call(
         }
         CallerCommandKind::TaskRerun => {
             let command = decode_outbox_task_rerun(payload).map_err(|_| malformed())?;
-            let resolved = resolve_task_rerun(pool, log, codec, &command).await?;
+            let resolved = resolve_task_rerun(tx, log, codec, &command, deadline).await?;
             Ok(ResolvedOutbox::TaskRerun(resolved))
         }
         CallerCommandKind::WorkflowStart => {
@@ -700,7 +704,7 @@ pub(super) async fn resolve_outbox_call(
         }
         CallerCommandKind::WorkflowRerun => {
             let command = decode_outbox_workflow_rerun(payload).map_err(|_| malformed())?;
-            let resolved = resolve_workflow_rerun(pool, log, codec, &command).await?;
+            let resolved = resolve_workflow_rerun(tx, log, codec, &command, deadline).await?;
             Ok(ResolvedOutbox::WorkflowRerun(resolved.0, resolved.1))
         }
         CallerCommandKind::Signal => {

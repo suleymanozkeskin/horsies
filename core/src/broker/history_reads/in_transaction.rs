@@ -4,7 +4,9 @@
 //! A database step of a durable function holds a connection of its pool, and
 //! in an isolated child process it is the only one. So a call of the step
 //! reads a task run on the transaction of the step:
-//! [`read_task_run_detail_in`] and [`read_task_run_input_in`].
+//! [`read_task_run_detail_in`], [`read_task_run_input_in`] and
+//! [`read_task_run_definition_in`]. The relay of an app database reads the
+//! source of a rerun in the same way, in the transaction that applies the call.
 //!
 //! That transaction is at `READ COMMITTED`: each statement has its own
 //! snapshot. The detail read has the order that is right there: the run row,
@@ -34,10 +36,10 @@ use uuid::Uuid;
 
 use super::inline_attempt::InlineLook;
 use super::{
-    absence_of_ranges, build_task_run_by_id_sql, build_task_run_end_by_id_sql,
-    build_task_run_input_by_id_sql, complete_step_end_in, decode_col, decode_live_attempt_row,
-    decode_task_run_end_row, decode_task_run_row, decode_value_with_codec, hook_input_in,
-    inline_attempt, load_candidate_classes_in, probe_leaf_with_savepoint,
+    absence_of_ranges, build_task_run_by_id_sql, build_task_run_definition_by_id_sql,
+    build_task_run_end_by_id_sql, build_task_run_input_by_id_sql, complete_step_end_in, decode_col,
+    decode_live_attempt_row, decode_task_run_end_row, decode_task_run_row, decode_value_with_codec,
+    hook_input_in, inline_attempt, load_candidate_classes_in, probe_leaf_with_savepoint,
     retention_family_of_task_run_id, step_owner_of, tree_root_in, EndedRunInClass,
     LeafQueryOutcome, TaskReadError, PROBE_ATTEMPT_QUEUE_BY_ID, PROBE_COVERING_RANGES,
 };
@@ -60,6 +62,9 @@ use crate::workflow_engine::stored_input::{StoredInputForm, StoredTaskInputOwner
 
 /// The statement label of the read of a stored input.
 const INPUT_READ: &str = "history_reads_task_run_input_by_id";
+
+/// The statement label of the read of the name of the task of a run.
+const DEFINITION_READ: &str = "history_reads_task_run_definition";
 
 /// The statement label of the look for the end of a run.
 pub(crate) const END_READ: &str = "history_reads_task_run_end_by_id";
@@ -135,6 +140,62 @@ pub(crate) async fn read_task_run_input_in(
     };
     let found = look_for_input_in(tx, log, family, read, deadline).await?;
     outcome_in(tx, log, family, read, found, deadline).await
+}
+
+/// Reads the name of the task of a task run in the open transaction `tx`, as
+/// [`read_task_run_definition`](super::read_task_run_definition) does on a
+/// pool. Reads only, and does not end `tx`.
+///
+/// Errors: a failed statement; `tx` is then aborted.
+pub(crate) async fn read_task_run_definition_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    task_run_id: Uuid,
+    deadline: WorkDeadline,
+) -> Result<TaskReadOutcome<String>, TaskReadError> {
+    let read = TaskRunRead {
+        task_run_id,
+        known_retention_class_id: None,
+        codec: None,
+        codec_root_override: None,
+    };
+    let Some(family) = retention_family_of_task_run_id(task_run_id) else {
+        return Ok(read.absent(TaskAbsenceReason::RunNotFound));
+    };
+    let found = look_for_definition_in(tx, log, family, task_run_id, deadline).await?;
+    outcome_in(tx, log, family, read, found, deadline).await
+}
+
+/// Looks for the name of the task of a run in each class of `family`.
+pub(super) async fn look_for_definition_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    family: RetentionFamily,
+    task_run_id: Uuid,
+    deadline: WorkDeadline,
+) -> Result<RunLook<String>, TaskReadError> {
+    let mut missing_leaf_classes = HashSet::new();
+    let candidates = load_candidate_classes_in(tx, log, family, None, deadline).await?;
+    for (class_id, meta) in candidates {
+        let leaf = retention_leaf_name("horsies_task_runs", task_run_id, class_id, meta)?;
+        let sql = build_task_run_definition_by_id_sql(&leaf);
+        let statement = DEFINITION_READ;
+        match probe_leaf_with_savepoint(tx, log, statement, &sql, task_run_id, class_id, deadline)
+            .await?
+        {
+            LeafQueryOutcome::MissingLeaf => {
+                missing_leaf_classes.insert(class_id);
+            }
+            LeafQueryOutcome::Rows(rows) => {
+                if let Some(row) = rows.first() {
+                    return Ok(RunLook::Found(decode_col(row, statement, "task_name")?));
+                }
+            }
+        }
+    }
+    Ok(RunLook::NotFound {
+        missing_leaf_classes,
+    })
 }
 
 /// The outcome of the look `found` in `tx`. An absent run is classified by the

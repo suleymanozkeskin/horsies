@@ -1,8 +1,9 @@
-//! The preparation of a workflow rerun that a database step makes.
+//! The preparation of a workflow rerun in an open transaction: of a database
+//! step that makes one, and of the relay that applies one from an outbox.
 //!
-//! The step holds a connection of its pool, and in an isolated child process
-//! it is the only one. So every read of the source and the write of the route
-//! priority pair run on the open transaction of the step. That transaction is
+//! Both hold a connection of their pool, and it can be the only one that they
+//! get. So every read of the source, and for a step the write of the route
+//! priority pair, run on the open transaction. That transaction is
 //! at `READ COMMITTED`; an ended run never changes, so its reads need no common
 //! snapshot.
 
@@ -15,19 +16,25 @@
     clippy::unused_result_ok
 )]
 
+use uuid::Uuid;
+
 use super::caller::rerun_command;
 use super::{
     decode_source, eligible_source, look_for_source_in, plain_input_of_reference,
     plain_input_of_value, validate_rerun, RerunKey, RerunSource, SourceRead, SourceRow,
-    WorkflowRerunError, WorkflowRerunRequest,
+    WorkflowRerunError, WorkflowRerunRefusal, WorkflowRerunRequest,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::broker::outbox::{RunDefinition, WorkflowRerunCommand};
-use crate::broker::workflow_reads::{classify_absent_run_in, WorkflowRunLocation};
+use crate::broker::registries::WorkflowForm;
+use crate::broker::workflow_reads::{
+    classify_absent_run_in, locate_workflow_run_in, WorkflowReadOutcome, WorkflowRunLocation,
+};
 use crate::core::value_codec::ValueCodec;
 use crate::db::{SqlScript, Transaction, WorkDeadline};
 use crate::workflow_engine::hooks::resolve::resolve_end_hook_input_text_in;
+use crate::workflow_engine::start::WorkflowStartTrace;
 use crate::workflow_engine::start_statement::route_pairs::ensure_start_route_pairs_in;
 use crate::workflow_engine::stored_input::StoredInputForm;
 
@@ -70,6 +77,55 @@ pub(crate) async fn prepare_workflow_rerun_in_tx(
         RerunKey::Keyed(_) => {}
     }
     Ok((command, source.definition()))
+}
+
+/// Reads the source and prepares the rerun command of a workflow rerun from
+/// the outbox, in the open transaction `tx` in which the relay applies the row.
+/// The relay writes the route priority pair with the run. Reads only, and does
+/// not end `tx`.
+///
+/// Errors: [`WorkflowRerunError`]. After a failed statement `tx` is aborted.
+pub(crate) async fn prepare_workflow_rerun_for_relay(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    codec: Option<&dyn ValueCodec>,
+    rerun: RelayedWorkflowRerun,
+    deadline: WorkDeadline,
+) -> Result<(WorkflowRerunCommand, WorkflowForm), WorkflowRerunError> {
+    let located = locate_workflow_run_in(tx, log, rerun.source_run_id, deadline)
+        .await
+        .map_err(|error| WorkflowRerunError::Broker(error.into_broker()))?;
+    let location = match located {
+        WorkflowReadOutcome::Found(location) => location,
+        WorkflowReadOutcome::Absent(reason) => {
+            return Err(WorkflowRerunError::Refused(
+                WorkflowRerunRefusal::SourceAbsent(reason),
+            ))
+        }
+    };
+    let request = WorkflowRerunRequest {
+        command_id: rerun.new_run_id,
+        source: location,
+        operator_reason: rerun.operator_reason,
+        key: rerun.key,
+        trace: rerun.trace,
+    };
+    validate_rerun(&request)?;
+    let source = read_rerun_source_in(tx, log, request.source, deadline).await?;
+    let source = eligible_source(source).map_err(WorkflowRerunError::Refused)?;
+    let plain_input = source_plain_input_in(tx, log, codec, &source, deadline).await?;
+    let command = rerun_command(&request, &source, &plain_input, codec)?;
+    Ok((command, source.form()))
+}
+
+/// A workflow rerun of an outbox row, before its source is read.
+pub(crate) struct RelayedWorkflowRerun {
+    /// The id of the new run, which is also the id of the command.
+    pub(crate) new_run_id: Uuid,
+    pub(crate) source_run_id: Uuid,
+    pub(crate) operator_reason: String,
+    pub(crate) key: RerunKey,
+    pub(crate) trace: Option<WorkflowStartTrace>,
 }
 
 /// Reads the source run, its version, its workflow and its run limit in `tx`,

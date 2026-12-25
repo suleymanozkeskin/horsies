@@ -77,12 +77,11 @@ use crate::workflow_engine::stored_input::{StoredInputForm, StoredInputOwner};
 mod caller;
 mod in_step;
 
-pub(crate) use caller::{
-    prepare_workflow_rerun_for_relay, prepare_workflow_rerun_in_caller,
-    write_workflow_rerun_in_caller,
-};
+pub(crate) use caller::{prepare_workflow_rerun_in_caller, write_workflow_rerun_in_caller};
 pub use caller::{CallerRerunWriteError, CallerWorkflowRerunOutcome};
-pub(crate) use in_step::prepare_workflow_rerun_in_tx;
+pub(crate) use in_step::{
+    prepare_workflow_rerun_for_relay, prepare_workflow_rerun_in_tx, RelayedWorkflowRerun,
+};
 
 /// `horsies_operator_commands.kind` of a workflow run rerun.
 pub const OPERATOR_COMMAND_WORKFLOW_RERUN: i16 = 12;

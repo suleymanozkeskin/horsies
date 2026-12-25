@@ -17,7 +17,9 @@ pub use caller::{
 };
 pub use codes::RerunErrorCode;
 pub use definition::RerunDefinition;
-pub(crate) use operations::{read_rerun_source_on_pool, rerun_task, retention_class_of_rerun};
+pub(crate) use operations::{
+    read_rerun_source_in, rerun_task, retention_class_of_rerun, retention_class_of_rerun_in,
+};
 pub use operations::{TaskRerunAnswer, OPERATOR_ANSWER_RUN_CREATED, OPERATOR_COMMAND_TASK_RERUN};
 pub use provenance::{
     disposition_of, RerunFieldDisposition, RerunFieldProvenance, RERUN_FIELD_PROVENANCE,
@@ -35,7 +37,7 @@ pub use steps::{
 };
 pub(crate) use workflow::{
     prepare_workflow_rerun_for_relay, prepare_workflow_rerun_in_caller,
-    write_workflow_rerun_in_caller,
+    write_workflow_rerun_in_caller, RelayedWorkflowRerun,
 };
 pub use workflow::{
     rerun_workflow_run, validate_rerun, CallerRerunWriteError, CallerWorkflowRerunOutcome,
