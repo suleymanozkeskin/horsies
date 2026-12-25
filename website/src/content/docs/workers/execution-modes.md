@@ -241,7 +241,7 @@ After a crash, the next attempt of a shared task leaves the shared seats, so tha
 
 The wake-ups of a workflow run follow the same rule. They need no retry policy: the engine starts the next wake-up itself.
 
-**Give at least one worker an isolated group** that serves the queues of your shared tasks and workflows, for example `isolated=IsolatedProcesses(count=1)`. With no such worker, the next attempt or wake-up waits. `horsies check --live` reports waiting work that no worker serves as `WAITING_WORK_ON_UNSERVED_ROUTE`.
+A worker with shared groups only starts one isolated child process for this work, in the place of one shared seat. The child ends when no such work waits. An isolated group of your own, for example `isolated=IsolatedProcesses(count=1)`, keeps every shared seat for the other runs. The next attempt or wake-up waits only when no worker serves its queue. `horsies check --live` reports waiting work that no worker serves as `WAITING_WORK_ON_UNSERVED_ROUTE`.
 
 ## When a Seat Is Free Again
 

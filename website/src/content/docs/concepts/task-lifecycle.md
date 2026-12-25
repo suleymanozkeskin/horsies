@@ -50,7 +50,7 @@ A worker reads the stored record of a claimed run before its attempt begins: the
 | Call | Gives |
 |------|-------|
 | `app.state(run)` | `Found(TaskRunFacts)`: the state, the end kind of an ended run, the queue, the origin, `sent_at`, `due_at`, the start bound `start_by`, the keys, the priority and the place under a run limit. |
-| `app.wait(run, max_wait=...)` | `Completed(value)`, the declared error itself, `NotCompleted(reason)` for a system failure, a returned failed outcome (`FailedOutcomeReturned`), a cancel or a passed deadline, or `StillOpen(state)`. |
+| `app.wait(run, max_wait=...)` | `Completed(value)`, the declared error itself, `NotCompleted(reason)` for a failure with a code of horsies (`BuiltInFailure`), a returned failed outcome (`FailedOutcomeReturned`), a cancel or a passed deadline, or `StillOpen(state)`. |
 
 ## Attempts
 
@@ -215,8 +215,8 @@ state: ENDED FAILED
 
 ## Time Limits and Deadlines
 
-- `timeout` is the time limit of one attempt, from 1 second to 49.7 days. An attempt that runs longer ends as `FAILED` with `TASK_TIMEOUT`.
-- A start bound (`start_by`) is the latest time at which an attempt may begin. A run that has not begun by then ends as `DEADLINE_PASSED`, with `DEADLINE_PASSED_BEFORE_ATTEMPT`, `DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE` or `DEADLINE_PASSED_WHILE_QUEUE_PAUSED` as its cause.
+- `timeout` is the time limit of one attempt, from 1 second to 49.7 days. An attempt that runs longer ends as `FAILED` with `TASK_TIMEOUT`, or with `TASK_STUCK` when its body did not stop on a shared seat and its child process was killed.
+- A start bound (`start_by`) is the latest time at which an attempt may begin. A run that has not begun by then ends as `DEADLINE_PASSED`, with `DEADLINE_PASSED_BEFORE_ATTEMPT`, `DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE` or `DEADLINE_PASSED_WHILE_QUEUE_PAUSED` as its cause. A bound for every attempt also stops a retry whose delay would end at or after it: the run then ends as `FAILED`, with the failure of its last attempt.
 - `cancel_grace` is the time that a body has to stop after a cancel, and on an isolated and a shared async seat after the timeout too. The default is 5 seconds. The body reads the request with `attempt.stop_request()` (TypeScript `attempt.stopRequest()`). After the grace, the seat decides:
   - An isolated child is killed. With `on_stop_request=OnStopRequest.LEAVE_TO_BODY` it is not killed after a cancel, and it is killed 5 seconds after its `timeout`. Only an isolated task takes `on_stop_request` (`ON_STOP_REQUEST_ON_SHARED_TASK`).
   - On a shared async seat, Python raises `asyncio.CancelledError` at the current `await`, and Rust drops the future. TypeScript abandons the body, because JavaScript cannot stop a running function: the body runs on, and horsies refuses its later writes.
