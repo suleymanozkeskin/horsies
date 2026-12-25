@@ -1,6 +1,6 @@
 //! Live PostgreSQL tests of the first fire time of a schedule whose
 //! transaction waited for a lock. A create waits behind a registration or
-//! another create. A change and the sync of the declared schedules wait behind
+//! another create. A change and a registration of declared schedules wait behind
 //! a fire, which holds the row of its schedule. A schedule has no fire time
 //! from before the end of that wait.
 
@@ -17,6 +17,8 @@ use std::future::Future;
 use std::time::{Duration, Instant};
 
 use super::*;
+use crate::broker::registries::code_schedules::declare_code_schedules;
+use crate::broker::registries::CodeScheduleDeclaration;
 use crate::core::config::IntervalSchedule;
 use crate::core::history::identity::uuid7::mint_workflow_id;
 use crate::workflow_engine::port_tests::support::GraphTestHarness;
@@ -140,7 +142,8 @@ async fn create(h: &GraphTestHarness, name: &str) -> DateTime<Utc> {
         .expect("create the schedule")
     {
         CreateDataScheduleOutcome::Applied { next_fire_at, .. } => next_fire_at,
-        other @ CreateDataScheduleOutcome::AlreadyApplied { .. } => {
+        other @ (CreateDataScheduleOutcome::AlreadyApplied { .. }
+        | CreateDataScheduleOutcome::SameDefinitionExists { .. }) => {
             panic!("a new schedule, not {other:?}")
         }
     }
@@ -178,21 +181,16 @@ async fn change(h: &GraphTestHarness, name: &str) -> DateTime<Utc> {
     }
 }
 
-/// Declares the schedule `name`, which fires each second, in the code of the
+/// Declares the schedules `names`, which fire each second, in the code of the
 /// app.
-async fn declare(h: &GraphTestHarness, name: &str) {
-    let declared = CodeScheduleInput {
-        name: name.to_owned(),
-        pattern: every(1),
-        timezone: "UTC".to_owned(),
-        target: target(),
-        plain_input: b"{}".to_vec(),
-        retention_class_id: h.task_class_id,
-        catch_up: 1,
-    };
-    let _synced = sync_code_schedules(&h.pool, StatementLog::Off, "test-set", &[declared], None)
+async fn declare(h: &GraphTestHarness, names: &[&str]) {
+    let declared = names
+        .iter()
+        .map(|name| CodeScheduleDeclaration::test_of_task(name, TASK, every(1)))
+        .collect();
+    let _ids = declare_code_schedules(h.db.url(), h.ids.worker_id, declared)
         .await
-        .expect("sync the declared schedules");
+        .expect("declare the schedules");
 }
 
 async fn next_fire_of(h: &GraphTestHarness, name: &str) -> DateTime<Utc> {
@@ -239,10 +237,10 @@ async fn a_changed_schedule_has_no_fire_time_from_before_the_end_of_its_lock_wai
 #[tokio::test]
 async fn a_declared_schedule_has_no_fire_time_from_before_the_end_of_its_lock_wait() {
     let h = GraphTestHarness::default_harness().await;
-    let _first_fire = create(&h, "that_fires_now").await;
+    declare(&h, &["that_fires_now"]).await;
 
-    let ((), waited_until) =
-        after_a_long_wait(&h, Held::ScheduleRows, declare(&h, "declared")).await;
+    let both = declare(&h, &["that_fires_now", "declared"]);
+    let ((), waited_until) = after_a_long_wait(&h, Held::ScheduleRows, both).await;
 
     let first_fire = next_fire_of(&h, "declared").await;
     assert!(
