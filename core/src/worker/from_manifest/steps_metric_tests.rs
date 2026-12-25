@@ -234,7 +234,9 @@ async fn the_metric_has_the_steps_of_a_wake_up_that_ended_at_a_database_failure(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lost_read_of_a_record_costs_the_metric_its_steps_and_nothing_else() {
     let worker = worker_of_the_inline_abort().await;
-    // The name of the column of that read, which no other statement has.
+    // The name of the column of that read, which no other statement has. The dead child
+    // gives the first read of this worker, and the first use of a statement on a
+    // connection always sends the names.
     worker.proxy.arm(WireFaultRule::ResetOnNextReplyContaining(
         b"steps_of_record",
     ));
