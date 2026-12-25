@@ -579,13 +579,13 @@ macro_rules! define_durable {
                     .signal(GEN_ASK)
                     .publish(GEN_PUBLISHED)
                     .patch(GEN_PATCH)
-                    $( .waits_on(<$task>::definition()) )+
-                    .waits_on(<$db>::definition())
-                    .waits_on(<$dbr>::definition())
-                    .waits_on(<$hook>::definition())
-                    .waits_on(<$v1>::definition())
-                    .waits_on(<$v2>::definition())
-                    .waits_on(<$graph>::definition())
+                    $( .other_target(<$task>::definition()) )+
+                    .other_target(<$db>::definition())
+                    .other_target(<$dbr>::definition())
+                    .other_target(<$hook>::definition())
+                    .other_target(<$v1>::definition())
+                    .other_target(<$v2>::definition())
+                    .other_target(<$graph>::definition())
             }
 
             async fn run(ctx: WorkflowContext, input: RunIn) -> Result<PaletteNodeValue, RunStop<GenError>> {
@@ -609,13 +609,13 @@ macro_rules! define_durable {
                     .signal(GEN_ASK)
                     .publish(GEN_PUBLISHED)
                     .patch(GEN_PATCH)
-                    $( .waits_on(<$task>::definition()) )+
-                    .waits_on(<$db>::definition())
-                    .waits_on(<$dbr>::definition())
-                    .waits_on(<$hook>::definition())
-                    .waits_on(<$v1>::definition())
-                    .waits_on(<$v2>::definition())
-                    .waits_on(<$graph>::definition())
+                    $( .other_target(<$task>::definition()) )+
+                    .other_target(<$db>::definition())
+                    .other_target(<$dbr>::definition())
+                    .other_target(<$hook>::definition())
+                    .other_target(<$v1>::definition())
+                    .other_target(<$v2>::definition())
+                    .other_target(<$graph>::definition())
             }
 
             fn run(
@@ -735,13 +735,13 @@ macro_rules! define_mode {
                     GraphSpec::new($graph_exec, RunDeadline::NoDeadline, check_graph_input())
                         .signal(GEN_NOTE)
                         .signal(GEN_TIGHT)
-                        $( .waits_on(<$task_ty>::definition()) )+
-                        .waits_on(<$db_step>::definition())
-                        .waits_on(<$db_retry>::definition())
-                        .waits_on(<$hook_ty>::definition())
-                        .waits_on(DurableV1::definition())
-                        .waits_on(DurableV2::definition())
-                        .waits_on(GenGraph::definition())
+                        $( .other_target(<$task_ty>::definition()) )+
+                        .other_target(<$db_step>::definition())
+                        .other_target(<$db_retry>::definition())
+                        .other_target(<$hook_ty>::definition())
+                        .other_target(DurableV1::definition())
+                        .other_target(DurableV2::definition())
+                        .other_target(GenGraph::definition())
                 }
 
                 fn build(g: &mut GraphBuilder, input: RunIn) -> GraphEnd<PaletteNodeValue> {

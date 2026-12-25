@@ -223,8 +223,8 @@ macro_rules! async_program {
                     DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE)
                         .publish(WATCH)
                         .publish(BULK)
-                        .waits_on(QuoteFeed::definition())
-                        .waits_on(Peer::definition())
+                        .other_target(QuoteFeed::definition())
+                        .other_target(Peer::definition())
                 }
 
                 async fn run(

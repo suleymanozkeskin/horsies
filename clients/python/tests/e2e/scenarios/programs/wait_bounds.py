@@ -160,7 +160,7 @@ def program(mode: Mode) -> Program:
 
         @horsies.durable_function(
             'dur01_desk', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE, signals=(Call,),
-            waits_on=(courier,),
+            other_targets=(courier,),
         )
         def desk(ctx: horsies.WorkflowContext, value: DeskIn) -> horsies.WorkflowResult[DeskOut]:
             match value.awaited:
@@ -185,7 +185,7 @@ def program(mode: Mode) -> Program:
 
         @horsies.durable_function(
             'dur01_desk', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE, signals=(Call,),
-            waits_on=(courier,),
+            other_targets=(courier,),
         )
         async def desk(ctx: horsies.AsyncWorkflowContext, value: DeskIn) -> horsies.WorkflowResult[DeskOut]:
             match value.awaited:

@@ -66,7 +66,7 @@ function refTexts(value: unknown): readonly string[] {
 function checkText(outcome: unknown, name: string): string | undefined {
   const text = JSON.stringify(outcome);
 
-  assert.doesNotMatch(text ?? "", /"_(?:definition|targetDef|signalDef|signature|waitsOn)"/u, name);
+  assert.doesNotMatch(text ?? "", /"_(?:definition|targetDef|signalDef|signature|otherTargets)"/u, name);
 
   const refs = refTexts(outcome);
 
@@ -83,7 +83,7 @@ describe("JSON.stringify of an answer that holds a run ref", () => {
     // The definitions name themselves, so a text that walks into one of them throws.
     for (const definition of [SampleFlow, SampleGraph]) {
       // SAFETY: a workflow definition holds the list of its wait targets.
-      (definition as unknown as { readonly _waitsOn: unknown[] })._waitsOn.push(definition);
+      (definition as unknown as { readonly _otherTargets: unknown[] })._otherTargets.push(definition);
     }
 
     assert.throws(() => JSON.stringify(SampleFlow), TypeError);

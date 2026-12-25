@@ -158,7 +158,7 @@ def test_full_valid_definitions_pass_static_check() -> None:
         deadline=timedelta(minutes=10),
         retention=Retention.forever(),
         signals=(_Approved,),
-        waits_on=(compute, record_row),
+        other_targets=(compute, record_row),
         published=(progress,),
         patches=(patch,),
     )

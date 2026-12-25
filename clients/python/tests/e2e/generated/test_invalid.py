@@ -120,7 +120,7 @@ def test_the_valid_palette_gives_no_problem_and_the_check_inputs_are_the_ones_of
 @pytest.mark.parametrize('seed_and_graph', GRAPHS, ids=[f'seed_{seed}' for seed, _ in GRAPHS])
 def test_a_mutated_graph_gives_exactly_its_check_refusal(mutation: GraphMutation, seed_and_graph: tuple[int, Graph]) -> None:
     _, graph = seed_and_graph
-    observed = observe_check(palette_checking(mutation.apply(graph), mutation.waits_on_without).definitions)
+    observed = observe_check(palette_checking(mutation.apply(graph), mutation.other_targets_without).definitions)
     _assert_check(observed, mutation.check)
 
 
@@ -129,7 +129,7 @@ def test_a_mutated_graph_gives_exactly_its_check_refusal(mutation: GraphMutation
 async def test_create_gives_the_refusal_of_check_for_a_mutated_graph(mutation: GraphMutation, database_url: str) -> None:
     """`TestRuntime.create` runs the same check: the same codes, or the same open defect, or a runtime."""
     _, graph = GRAPHS[0]
-    definitions = palette_checking(mutation.apply(graph), mutation.waits_on_without).definitions
+    definitions = palette_checking(mutation.apply(graph), mutation.other_targets_without).definitions
     await _assert_create(definitions, mutation.check, database_url)
 
 
@@ -158,7 +158,7 @@ async def _assert_create(definitions: horsies.Definitions, expected: Refuses | P
 @pytest.mark.asyncio
 async def test_a_run_of_a_mutated_graph_gives_exactly_its_start_refusal(mutation: GraphMutation, database_url: str) -> None:
     for _, graph in GRAPHS[:START_GRAPHS]:
-        observed = await observe_start(mutation.apply(graph), mutation.waits_on_without, database_url)
+        observed = await observe_start(mutation.apply(graph), mutation.other_targets_without, database_url)
         mismatch = start_mismatch(observed, mutation.start)
         assert mismatch is None, mismatch
 
@@ -238,7 +238,7 @@ async def test_create_answers_for_a_workflow_name_listed_under_two_forms(databas
 def test_a_changed_code_fails_the_comparison_of_a_graph_mutation() -> None:
     _, graph = GRAPHS[0]
     mutation = next(m for m in GRAPH_MUTATIONS if m.name == 'quorum_of_zero')
-    observed = observe_check(palette_checking(mutation.apply(graph), mutation.waits_on_without).definitions)
+    observed = observe_check(palette_checking(mutation.apply(graph), mutation.other_targets_without).definitions)
     assert check_mismatch(observed, mutation.check) is None
     assert isinstance(mutation.check, Refuses)
     wrong = dataclasses.replace(mutation.check, codes=frozenset({'QUORUM_ABOVE_DEPENDENCY_COUNT'}))

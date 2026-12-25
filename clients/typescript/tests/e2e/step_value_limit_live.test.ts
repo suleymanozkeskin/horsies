@@ -53,7 +53,7 @@ const repeated = (input) => ok(input.repeat(${String(times)}));
 const queued = defineTask({ ...text, name: "step_limit_queued", execution: "SHARED_ASYNC", retention: Retention.days(1) });
 const inline = defineTask({ ...text, name: "step_limit_inline", execution: "SHARED_ASYNC", retention: Retention.days(1) });
 const database = defineDatabaseStepTask({ ...text, name: "step_limit_database" });
-const flow = defineDurableFunction({ name: "step_limit_flow", version: 1, input: h.none(), output: h.array(h.string()), execution: "SHARED_ASYNC", deadline: Duration.minutes(5), retention: Retention.days(1), waitsOn: [queued, inline, database] });
+const flow = defineDurableFunction({ name: "step_limit_flow", version: 1, input: h.none(), output: h.array(h.string()), execution: "SHARED_ASYNC", deadline: Duration.minutes(5), retention: Retention.days(1), otherTargets: [queued, inline, database] });
 
 const endText = (end) => (end.kind === "COMPLETED" ? "COMPLETED " + String(end.value.length) : end.kind + " " + String(end.reason?.code));
 

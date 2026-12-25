@@ -237,7 +237,7 @@ def workflow_listed_under_two_forms() -> Extra:
     task = make_task('inv_task', Retry.none())
 
     @horsies.graph(
-        'inv_flow', version=2, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, check_inputs=(1,), waits_on=(task,)
+        'inv_flow', version=2, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, check_inputs=(1,), other_targets=(task,)
     )
     def as_graph(g: GraphBuilder, value: int) -> GraphEnd[int]:
         node = g.task('n', task, value)
@@ -645,7 +645,7 @@ def graph_sleeps_longer_than_its_deadline() -> Extra:
     task = make_task('inv_task', Retry.none())
 
     @horsies.graph(
-        'inv_graph', version=1, execution=Execution.SHARED, deadline=timedelta(minutes=1), check_inputs=(1,), waits_on=(task,)
+        'inv_graph', version=1, execution=Execution.SHARED, deadline=timedelta(minutes=1), check_inputs=(1,), other_targets=(task,)
     )
     def graph(g: GraphBuilder, value: int) -> GraphEnd[int]:
         nap = g.sleep('s', timedelta(minutes=2))
@@ -777,7 +777,7 @@ def graph_check_input_that_does_not_encode() -> Extra:
     task = make_task('inv_task', Retry.none())
 
     @horsies.graph(  # pyright: ignore[reportArgumentType]  # SAFETY: the definition is invalid on purpose: the test gives it to the check, which must refuse it
-        'inv_graph', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, check_inputs=(1, NotJson()), waits_on=(task,)
+        'inv_graph', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, check_inputs=(1, NotJson()), other_targets=(task,)
     )
     def graph(g: GraphBuilder, value: int) -> GraphEnd[int]:  # pyright: ignore[reportArgumentType]  # SAFETY: the definition is invalid on purpose: the test gives it to the check, which must refuse it
         node = g.task('n', task, value)
@@ -796,7 +796,7 @@ def body_discards_an_outcome() -> Extra:
     return Extra((task,), (make_workflow('inv_flow', body),))
 
 
-def body_picks_a_task_beside_its_waits_on() -> Extra:
+def body_picks_a_task_beside_its_other_targets() -> Extra:
     task = make_task('inv_task', Retry.none())
 
     async def body(ctx: AsyncWorkflowContext, value: int) -> WorkflowResult[int]:
@@ -805,7 +805,7 @@ def body_picks_a_task_beside_its_waits_on() -> Extra:
         return Ok(value)
 
     flow = horsies.durable_function(
-        'inv_flow', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, waits_on=(task,)
+        'inv_flow', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, other_targets=(task,)
     )(body)
     return Extra((task,), (flow,))
 
@@ -978,8 +978,8 @@ def _schedule_and_finding_mutations() -> tuple[DefinitionMutation, ...]:
         ),
         _m('body_discards_an_outcome', body_discards_an_outcome, Passes(frozenset({'OUTCOME_DISCARDED_WITHOUT_IGNORE'}))),
         _m(
-            'body_picks_a_task_beside_its_waits_on',
-            body_picks_a_task_beside_its_waits_on,
+            'body_picks_a_task_beside_its_other_targets',
+            body_picks_a_task_beside_its_other_targets,
             check_refuses('WAIT_TARGETS_NOT_DECLARED'),
         ),
         _m('body_leaves_a_stop_request_unread', body_leaves_a_stop_request_unread, Passes(frozenset({'STOP_REQUEST_NOT_READ'}))),
