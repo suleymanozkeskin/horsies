@@ -78,6 +78,12 @@ before you upgrade a 0.8 deployment.
   said another thing. Migration: let the 0.8 runs end or cancel them, stop the
   0.8 processes, then start the 0.9.0 workers before the producers. Use a new
   database when you want to drop the old tables at once.
+- **The search path of horsies connections.** A connection that horsies keeps
+  open has the `search_path` `horsies, pg_temp`, so PostgreSQL keeps the plans
+  of the horsies functions. The body of a database step runs with the search
+  path of your server: a table name without a schema is your table there. Your
+  own connections in caller transactions, and connections through PgBouncer in
+  transaction mode, keep their search path.
 - **`HORSIES_SUPPRESS_SENDS` is removed.** The environment variable has no
   effect: a process that relied on it now sends. `TaskSendSuppressed` and
   `suppress_sends` are gone. Migration: build the app of such a process with
@@ -225,8 +231,8 @@ before you upgrade a 0.8 deployment.
   `recycle_above_memory_bytes` on the group of a task that leaks memory.
 - **Worker liveness.** A beat, a watchdog and a reaper replace the heartbeat
   thresholds and the liveness lock. With the defaults, a lost worker is
-  declared dead after 185 s, and its running work is recovered within 310 s.
-  Set
+  declared dead 185 s after its last beat, and its running work is recovered
+  within 310 s of that beat. Set
   `idle_in_transaction_session_timeout` on the server above 0 and below the
   wake-up time limit (60 s by default): a frozen worker holds its locks until
   the server ends its session. `horsies check --live` reports
@@ -249,6 +255,11 @@ before you upgrade a 0.8 deployment.
   `h.plainDateTime()` hold plain objects, in place of `Temporal` values. New
   kinds: `h.bytes()` and `h.intEnumOf([...])`. Migration: rewrite each
   schema; convert a `Date` with `Instant.fromDate` and `toDate()`.
+- **TypeScript: each time that a call gives is an `Instant`.** It has
+  microseconds; 0.8.2 gave a `Date`. A time argument takes both. Migration:
+  use `toDate()` for a `Date`, and `epochMicroseconds` for a difference. The
+  compiler reports `getTime()` on such a time. It does not report
+  `instanceof Date`, which is false now.
 - **Python: a stored value with an undeclared field is refused.** The read
   refuses a stored value that has a field its type does not have; 0.8.2
   ignored the field. The TypeScript client refused it before too. Migration:
@@ -354,8 +365,12 @@ before you upgrade a 0.8 deployment.
   its memory in bytes (`memory_bytes`, `children_memory_bytes`) and its CPU
   use in thousandths of a core (`cpu_millicores`). The CPU use of its child
   processes is new (`children_cpu_millicores`), and `memory_percent` is gone.
-  In 0.8.2 the units were megabytes and percent. Migration: use the new
-  reads; SQL on the 0.8 tables has no 0.9.0 form.
+  In 0.8.2 the units were megabytes and percent. `app.ops.list_runs` takes
+  one filter for each question: `open_task_runs`, `ended_task_runs`,
+  `open_workflow_runs`, `ended_workflow_runs`, `quarantined_workflow_runs`,
+  `children_of`, `steps_of` and `reruns_of`. A list of ended runs starts with
+  the run that ended last. Migration: use the new reads; SQL on the 0.8
+  tables has no 0.9.0 form.
 - **Logs.** `Telemetry(logs=LogFormat.JSON)` replaces `log_format` and
   `logFormat`. The three clients write the same keys. `task_run_id`,
   `workflow_run_id` and `worker_id` hold the text form of the ids (`tr_...`,
@@ -399,24 +414,27 @@ before you upgrade a 0.8 deployment.
   Python, as in TypeScript and Rust.
 - **Durable functions.** Steps, parallel steps, inline steps, database steps
   whose writes commit once with the record of the step, child workflows,
-  sleep with no worker seat, recorded times, ids and values, segments for
-  long loops, and `waits_on` for a body whose step or child calls cannot be
-  named (`WAIT_TARGETS_NOT_DECLARED`). `check` scans each durable body for
-  calls that a replay cannot repeat.
+  sleep with no worker seat, recorded times, ids and values, and segments for
+  long loops. `check` scans each durable body for calls that a replay cannot
+  repeat. A call that picks its target at run time lists its candidates in
+  `among`. `other_targets` lists the definitions that the check cannot see at
+  a call, for example of a run that the body reads or waits on. `check`
+  reports a target that is not listed (`WAIT_TARGETS_NOT_DECLARED`).
 - **Signals.** `app.signal` sends a typed payload to an open workflow run,
   with a buffer, a dedup key and an optional reply. A signal declares whether
   its sends and waits give a match key (`MatchKey.REQUIRED`).
   `app.signal_or_start` signals the open run of a key or starts it, and needs
-  a dedup key. A signal
-  to an ended run is refused with `RUN_ALREADY_ENDED`.
+  a dedup key. A signal to an ended run is refused with `RUN_ALREADY_ENDED`.
 - **Published values and live output.** A body publishes named values and
   writes output chunks of 1 to 65,536 bytes while it runs. `app.published`,
   `app.wait_published` and `app.wait_output` read them. These writes give no
   outcome: a refused write is recorded, and the body goes on.
 - **Versions, patches and moves.** Two versions of a workflow run side by
   side, and a run keeps its version. `ctx.patch_applies(patch)` branches
-  inside one version. `app.move_to_version` moves an open durable function.
-  `app.ops.replay_test` finds the open runs that a new build cannot replay.
+  inside one version; its first answer holds for every later call of the run
+  for that patch, until a new segment. `app.move_to_version` moves an open
+  durable function. `app.ops.replay_test` finds the open runs that a new build
+  cannot replay.
 - **Quarantine.** A workflow run whose replay differs from its record, whose
   body raised, or whose recorded value does not decode is quarantined, not
   failed. An operator reads the reason, fixes the cause and calls
@@ -432,8 +450,10 @@ before you upgrade a 0.8 deployment.
   100. It orders the runs of one queue.
 - **Run limits.** `RunLimit(name, initial_max_open=, when_full=WAIT|REFUSE,
   place_reuse_delay=)` bounds the open runs of a name, of a key of the input
-  (`per_key`) or of the creating run. `app.limits.set_max_open` changes the
-  live bound. A schedule whose input has no valid key for the limit of its
+  (`per_key`) or of the creating run. `place_reuse_delay` keeps a place
+  closed for a time, from the start of its run (`PlaceReuseDelay.from_take(d)`)
+  or from its end (`from_end(d)`). `app.limits.set_max_open` changes the live
+  bound. A schedule whose input has no valid key for the limit of its
   target is refused at `check` and `create` (`SCHEDULE_LIMIT_KEY_INVALID`).
 - **Caller transactions.** `app.transaction(connection)` (TypeScript
   `app.inTransaction(connection, body)`) joins calls to a transaction of

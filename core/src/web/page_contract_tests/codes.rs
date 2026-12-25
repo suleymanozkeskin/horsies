@@ -13,7 +13,9 @@ use crate::core::lifecycle::attempt::AttemptQueueState;
 use crate::core::task::{ExecutionMode, TaskRunOrigin};
 use crate::feed::packed::FeedEventKind;
 use crate::web::app::ActionsDisabledReason;
+use crate::web::closed_values::names_of;
 use crate::web::commands::RunningSteps;
+use crate::web::common::ApiCode;
 use crate::web::feed_stream::kind_text;
 use crate::web::run_parts::delivery_text;
 use crate::web::schema::SchemaState;
@@ -278,6 +280,11 @@ fn worker_and_page_lists() -> Vec<CodeList> {
             "FEED_EVENT_KINDS",
             "FeedEventKind",
             FeedEventKind::ALL.map(|kind| kind_text(kind).to_owned()),
+        ),
+        CodeList::texts(
+            "API_CODES",
+            "ApiCode",
+            names_of::<ApiCode>().iter().map(|&name| name.to_owned()),
         ),
     ]
 }

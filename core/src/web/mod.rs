@@ -6,6 +6,7 @@
 mod app;
 mod auth;
 mod child_exits;
+mod closed_values;
 mod codec;
 mod commands;
 mod common;
@@ -60,6 +61,9 @@ mod tests;
 
 #[cfg(test)]
 mod action_tests;
+
+#[cfg(test)]
+mod closed_values_tests;
 
 #[cfg(test)]
 mod db_tests;

@@ -129,9 +129,10 @@ refuses each refund that waits. A second call writes nothing.
 cargo test --manifest-path clients/rust/examples/showcase/Cargo.toml --all-targets
 ```
 
-The database tests run only when `ACME_DATABASE_URL` is set. Use a database that
-you can drop. A test that needs a worker starts `acme worker` as a process of its
-own.
+The database tests are in `tests/`. They fail without `ACME_DATABASE_URL`: a test
+that skips its database proves nothing. Use a database that you can drop.
+`cargo test --lib` runs the tests that need no database. A test that needs a
+worker starts `acme worker` as a process of its own.
 
 ## Deployment
 
