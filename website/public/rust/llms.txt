@@ -52,7 +52,7 @@ There is no install command. The folder is `clients/rust/horsies/.agents/skills/
 - Deployment Topology -- Where to run the horsies database relative to the application database, what each topology gives for an application write plus a send, and the server settings that matter for durability. -> /horsies/operations/deployment-topology/
 - Upgrading the Release Line -- How a new build of horsies reaches the database - the schema install at the start of the first worker, the refusals of a schema that does not fit the build, and the drain of the workers of the old build. -> /horsies/operations/upgrading-the-release-line/
 - Deploying Code Changes -- What horsies check --live compares between the code of a build and the database before a deploy - versions with open runs, signals, tasks, builders, run limits, outcome types, workers. What a change of a stored type does, how to rename a task, and the order of a safe rolling deploy with a drain. -> /horsies/operations/deploying-code-changes/
-- Autovacuum Tuning -- The per-table autovacuum settings that the horsies schema applies to its high-churn tables, the one server setting that horsies check --live reads (autovacuum_naptime), and the queries that verify that vacuum keeps up. -> /horsies/operations/autovacuum-tuning/
+- Autovacuum Tuning -- The per-table autovacuum settings that the horsies schema applies to its high-churn tables, why the default autovacuum_naptime is enough, how an old transaction makes claims slower, and the queries that verify that vacuum keeps up. -> /horsies/operations/autovacuum-tuning/
 - App Outbox SQL -- The exact DDL of the horsies_app_outbox table, its queue index and its owner table in a separate app database, generated from the install statements of the core. -> /horsies/operations/app-outbox-ddl/
 - PgBouncer Troubleshooting -- Run horsies behind PgBouncer in transaction mode with a second, session-capable URL, and read the refusals that a wrong setup gives. -> /horsies/troubleshooting/pgbouncer/
 ### Internals
@@ -92,7 +92,7 @@ There is no install command. The folder is `clients/rust/horsies/.agents/skills/
 ### Monitoring
 - Health Reads -- Read the health report, database time and registered workflows, drain a worker, run the live check and replay open durable runs with the Rust client. -> /horsies/rust/monitoring/health-reads/
 - Monitoring Queries -- Read and list runs, drain the event feed, control queues and run limits, cancel, rerun, pause, resume, unblock and change workflows and quarantine runs. -> /horsies/rust/monitoring/monitoring-queries/
-- Web UI Mount -- Serve the read-only web UI from a Rust process - get a WebUi with ops().web_ui(false), answer a method and a path with ui.handle, and put the routing, the content types and the authentication in your own HTTP server. -> /horsies/rust/monitoring/web-ui-mount/
+- Web UI Mount -- Serve the monitoring web UI from a Rust process - make one WebUi with ops().web_ui, give each HTTP request to handle as a WebUiRequest, send its WebUiResponse, and put the authentication in your own server. -> /horsies/rust/monitoring/web-ui-mount/
 - Event Handlers -- Register local best-effort notice handlers before serve with ops().on_notice, and use the durable event feed for events that must not be missed. -> /horsies/rust/monitoring/event-handlers/
 ### Observability
 - Tracing Setup -- Configure logs, the Prometheus metrics port and OTLP traces with Telemetry on Config, and run the worker from your binary with serve. -> /horsies/rust/observability/tracing-setup/

@@ -431,12 +431,6 @@ pub fn live_problems_of(finding: &LiveFinding, sites: &LiveSites<'_>) -> CheckPr
             ),
             server_setting(),
         ),
-        LiveFinding::AutovacuumNaptimeAboveOneSecond { naptime } => advice(
-            CheckProblemCode::AutovacuumNaptimeAboveOneSecond,
-            "server",
-            &format!("autovacuum_naptime is {naptime:?}; the limit is 1 s"),
-            server_setting(),
-        ),
         LiveFinding::WorkersDisagreeOnTaskMode {
             task,
             registered_mode_code,
