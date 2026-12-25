@@ -248,6 +248,7 @@ export type {
   FeedWindow,
   Fifth,
   Fire,
+  FireRefusalCode,
   FireRefused,
   HeldCallDefinition,
   HeldCallRefusalCode,
