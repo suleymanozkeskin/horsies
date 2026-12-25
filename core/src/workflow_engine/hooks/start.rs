@@ -149,15 +149,12 @@ static INSERT_HOOK_TASK_RUNS: TypedStatement = TypedStatement::new(
              u.id, $1, u.limit_key_digest, $2, u.due_at, u.deadline, u.task_name_id, \
              u.route_id, u.options_id, u.step_seq, u.run_limit_id, $3, u.max_attempts, \
              $4, u.origin, u.hook_index, u.deadline_scope, 1::smallint, u.input, \
-             (SELECT r.run_trace_id FROM horsies.horsies_workflow_runs r \
-              WHERE r.id = $1 AND r.retention_class_id = $4), \
+             $19, \
              horsies.horsies_span_carrier( \
-                 (SELECT r.run_trace_id FROM horsies.horsies_workflow_runs r \
-                  WHERE r.id = $1 AND r.retention_class_id = $4), \
+                 $19, \
                  CASE WHEN u.step_seq IS NOT NULL \
                       THEN horsies.horsies_step_span_id($1, u.step_seq) \
-                      ELSE (SELECT r.run_span_id FROM horsies.horsies_workflow_runs r \
-                            WHERE r.id = $1 AND r.retention_class_id = $4) END) \
+                      ELSE $20 END) \
          FROM unnest( \
              $5::uuid[], $6::uuid[], $7::timestamptz[], $8::timestamptz[], $9::int4[], \
              $10::int4[], $11::int4[], $12::int4[], $13::int4[], $14::int2[], $15::int2[], \
@@ -205,6 +202,8 @@ static INSERT_HOOK_TASK_RUNS: TypedStatement = TypedStatement::new(
         ParameterType::Int2Array,        // $16 hook_indexes
         ParameterType::Int2Array,        // $17 deadline_scopes
         ParameterType::ByteaArray,       // $18 inputs (the references)
+        ParameterType::Uuid,             // $19 the trace of the owner run
+        ParameterType::Int8,             // $20 the span of the owner run
     ],
 );
 
@@ -265,18 +264,14 @@ static INSERT_HOOK_WORKFLOW_RUNS: TypedStatement = TypedStatement::new(
              1::smallint, 0::smallint, 0::smallint, 1::smallint, \
              u.build_stage, 6::smallint, u.hook_index, $5, u.input, u.deadline, \
              1, \
-             (SELECT r.run_trace_id FROM horsies.horsies_workflow_runs r \
-              WHERE r.id = $2 AND r.retention_class_id = $5), \
-             (SELECT r.run_trace_id FROM horsies.horsies_workflow_runs r \
-              WHERE r.id = $2 AND r.retention_class_id = $5), \
+             $20, \
+             $20, \
              horsies.horsies_mint_span_id(), \
              horsies.horsies_span_carrier( \
-                 (SELECT r.run_trace_id FROM horsies.horsies_workflow_runs r \
-                  WHERE r.id = $2 AND r.retention_class_id = $5), \
+                 $20, \
                  CASE WHEN u.hook_of_step_seq IS NOT NULL \
                       THEN horsies.horsies_step_span_id($2, u.hook_of_step_seq) \
-                      ELSE (SELECT r.run_span_id FROM horsies.horsies_workflow_runs r \
-                            WHERE r.id = $2 AND r.retention_class_id = $5) END) \
+                      ELSE $21 END) \
          FROM unnest( \
              $6::uuid[], $7::uuid[], $8::uuid[], $9::timestamptz[], $10::int4[], \
              $11::int4[], $12::int4[], $13::int4[], $14::int4[], $15::int2[], $16::int2[], \
@@ -324,6 +319,8 @@ static INSERT_HOOK_WORKFLOW_RUNS: TypedStatement = TypedStatement::new(
         ParameterType::Int2Array,        // $17 hook_indexes
         ParameterType::ByteaArray,       // $18 inputs (the references)
         ParameterType::TimestamptzArray, // $19 deadlines (the run deadline of each version)
+        ParameterType::Uuid,             // $20 the trace of the owner run
+        ParameterType::Int8,             // $21 the span of the owner run
     ],
 );
 
@@ -1083,6 +1080,8 @@ async fn insert_task_runs_in(
         .value(&indexes)
         .value(&scopes)
         .value(&inputs)
+        .value(&owner.run_trace_id)
+        .value(&owner.run_span_id)
         .finish();
     let rows = query_in(tx, log, &bound, deadline).await?;
     expect_every_run_inserted(rows, &INSERT_HOOK_TASK_RUNS, owner, hooks.len())
@@ -1221,6 +1220,8 @@ async fn insert_workflow_runs_in(
         .value(&indexes)
         .value(&inputs)
         .value(&run_deadlines)
+        .value(&owner.run_trace_id)
+        .value(&owner.run_span_id)
         .finish();
     let rows = query_in(tx, log, &bound, deadline).await?;
     expect_every_run_inserted(rows, &INSERT_HOOK_WORKFLOW_RUNS, owner, hooks.len())
@@ -1287,4 +1288,22 @@ async fn insert_wake_up_entries_in(
         .finish();
     let _inserted: u64 = execute_in(tx, log, &bound, deadline).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod statement_tests {
+    use super::{INSERT_HOOK_TASK_RUNS, INSERT_HOOK_WORKFLOW_RUNS};
+
+    /// The parent table of the runs. The name of each leaf begins with it.
+    const RUNS: &str = "horsies_workflow_runs";
+
+    /// The inserts of the hook runs read no row of a run: the trace and the
+    /// span of the owner run are parameters. The insert of the task runs names
+    /// no table of the runs, and the insert of the workflow runs names the runs
+    /// once, as the table that it writes.
+    #[test]
+    fn the_inserts_of_hook_runs_read_no_row_of_a_run() {
+        assert_eq!(INSERT_HOOK_TASK_RUNS.sql().matches(RUNS).count(), 0);
+        assert_eq!(INSERT_HOOK_WORKFLOW_RUNS.sql().matches(RUNS).count(), 1);
+    }
 }
