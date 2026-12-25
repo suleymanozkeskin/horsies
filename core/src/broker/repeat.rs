@@ -27,6 +27,7 @@ use crate::broker::enqueue_task::{
 };
 use crate::broker::error::BrokerError;
 use crate::broker::registries::{RunLimitScope, WorkflowForm};
+use crate::broker::repeat::first_copy::{first_copy_of_call, FirstCopy};
 use crate::broker::run_limits::RunLimitError;
 use crate::broker::workflow_start::{
     PreparedWorkflowStart, PreparedWorkflowStartBatch, StartMode, StartWorkflowAnswer,
@@ -1800,7 +1801,7 @@ pub async fn repeat_task_send(
     log: StatementLog,
     drain: NoticeDrain<'_>,
     item: &PreparedTaskSend,
-) -> Result<RepeatOutcome<SendTaskAnswer>, SendTaskError> {
+) -> Result<RepeatOutcome<SendTaskAnswer>, RepeatSendError> {
     repeat_task_send_with_lineage(pool, log, drain, item, None).await
 }
 
@@ -1812,7 +1813,7 @@ pub async fn repeat_task_send_with_lineage(
     drain: NoticeDrain<'_>,
     item: &PreparedTaskSend,
     lineage: Option<SendTaskLineage>,
-) -> Result<RepeatOutcome<SendTaskAnswer>, SendTaskError> {
+) -> Result<RepeatOutcome<SendTaskAnswer>, RepeatSendError> {
     let batch = PreparedTaskSendBatch {
         total_stored_bytes: item.stored_bytes(),
         items: vec![item.clone()],
@@ -1875,7 +1876,7 @@ pub async fn repeat_task_send_batch(
     log: StatementLog,
     drain: NoticeDrain<'_>,
     batch: &PreparedTaskSendBatch,
-) -> Result<RepeatOutcome<SendTaskBatchAnswer>, SendTaskError> {
+) -> Result<RepeatOutcome<SendTaskBatchAnswer>, RepeatSendError> {
     repeat_task_send_batch_with_lineage(pool, log, drain, batch, None).await
 }
 
@@ -1887,16 +1888,16 @@ pub async fn repeat_task_send_batch_with_lineage(
     drain: NoticeDrain<'_>,
     batch: &PreparedTaskSendBatch,
     lineage: Option<SendTaskLineage>,
-) -> Result<RepeatOutcome<SendTaskBatchAnswer>, SendTaskError> {
+) -> Result<RepeatOutcome<SendTaskBatchAnswer>, RepeatSendError> {
     if batch.items.is_empty() {
-        return Err(SendValidationError::BatchEmpty.into());
+        return Err(SendTaskError::from(SendValidationError::BatchEmpty).into());
     }
     if batch.items.len() > BATCH_ITEM_MAXIMUM {
-        return Err(SendValidationError::BatchOverMaximum {
+        let over = SendValidationError::BatchOverMaximum {
             count: batch.items.len(),
             maximum: BATCH_ITEM_MAXIMUM,
-        }
-        .into());
+        };
+        return Err(SendTaskError::from(over).into());
     }
 
     let deadline = pool.caller_work_deadline();
@@ -1923,6 +1924,27 @@ pub async fn repeat_task_send_batch_with_lineage(
             answer,
         }),
         Err(ended) => after_ended_sends(pool, log, &batch.items, &class_meta, ended).await,
+    }
+}
+
+/// Why a repeat of a send gave no answer of the send.
+#[derive(Debug, thiserror::Error)]
+pub enum RepeatSendError {
+    /// The send of the repeat was refused, and no first copy can commit any more; or the
+    /// repeat itself failed, which says nothing about the first copy.
+    #[error(transparent)]
+    Send(#[from] SendTaskError),
+    /// The send of the repeat was refused and wrote nothing. The first copy can still commit.
+    #[error("the repeat was refused, and the first copy can still commit: {refusal}")]
+    RefusedWhileFirstCanCommit {
+        refusal: SendTaskError,
+        first: UnsettledFirstCopy,
+    },
+}
+
+impl From<BrokerError> for RepeatSendError {
+    fn from(error: BrokerError) -> Self {
+        Self::Send(error.into())
     }
 }
 
@@ -1988,30 +2010,41 @@ fn is_claim_lost(error: &BrokerError) -> bool {
 /// The answer of a repeat whose own send ended with `ended`: a refusal looks
 /// for the runs of the first copy once more, and they answer the call.
 ///
-/// Errors: `ended`, when no leaf holds a run of the call and each id range is
-/// open; the failure of the second look.
+/// Errors: `ended`, when no leaf holds a run of the call, each id range is open and no
+/// first copy can commit any more; [`RepeatSendError::RefusedWhileFirstCanCommit`] when one
+/// can; the failure of the second look.
 async fn after_ended_sends(
     pool: &CorePool,
     log: StatementLog,
     items: &[PreparedTaskSend],
     class_meta: &HashMap<i16, ClassMeta>,
     ended: SendTaskError,
-) -> Result<RepeatOutcome<SendTaskBatchAnswer>, SendTaskError> {
+) -> Result<RepeatOutcome<SendTaskBatchAnswer>, RepeatSendError> {
     let end = end_of_send(&ended);
     if end == EndOfRepeat::SaysNothing {
-        return Err(ended);
+        return Err(ended.into());
     }
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &LOAD_REPEAT_RETENTION_CLASSES, deadline).await?;
+    let ids: Vec<Uuid> = items.iter().map(|item| item.task_run_id).collect();
+    // The lock before the look: a copy that ended before it has committed its runs by then.
+    let first = first_copy_of_call(&mut conn, log, &ids, deadline).await?;
     let found = first_copy_of_sends(&mut conn, log, items, class_meta, deadline).await?;
-    match (found, end) {
-        (Some(outcome), _) => Ok(outcome),
-        (None, EndOfRepeat::RangeNotOpen) => {
-            classify_absent_batch_ranges(&mut conn, log, items, class_meta, deadline)
-                .await?
-                .ok_or(ended)
+    if let Some(outcome) = found {
+        return Ok(outcome);
+    }
+    if end == EndOfRepeat::RangeNotOpen {
+        let absent = classify_absent_batch_ranges(&mut conn, log, items, class_meta, deadline);
+        if let Some(outcome) = absent.await? {
+            return Ok(outcome);
         }
-        (None, EndOfRepeat::Refused | EndOfRepeat::SaysNothing) => Err(ended),
+    }
+    match first {
+        FirstCopy::CannotCommit => Err(ended.into()),
+        FirstCopy::Unsettled(first) => Err(RepeatSendError::RefusedWhileFirstCanCommit {
+            refusal: ended,
+            first,
+        }),
     }
 }
 
@@ -3416,6 +3449,10 @@ async fn classify_absent_workflow_batch_ranges(
 
     Ok(None)
 }
+
+pub use first_copy::UnsettledFirstCopy;
+
+mod first_copy;
 
 #[cfg(test)]
 mod batch_record_tests;
