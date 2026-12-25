@@ -129,6 +129,7 @@ pub struct DatabaseManifest {
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum SessionDatabase {
     /// The session pool uses `database_url`.
+    #[serde(deserialize_with = "no_member_after_the_tag")]
     SameAsDatabaseUrl,
     /// The session pool uses its own URL.
     Separate { url: DatabaseUrl },
