@@ -165,6 +165,33 @@ pub enum SynchronousCommit {
     RemoteApply,
 }
 
+/// The isolation level of a new transaction that names none:
+/// `default_transaction_isolation` for a new session of this role in this database.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DefaultIsolation {
+    ReadCommitted,
+    Other(IsolationNotReadCommitted),
+}
+
+/// An isolation level that is not READ COMMITTED.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IsolationNotReadCommitted {
+    ReadUncommitted,
+    RepeatableRead,
+    Serializable,
+}
+
+impl IsolationNotReadCommitted {
+    /// The level in the words of the server setting.
+    pub const fn setting_text(self) -> &'static str {
+        match self {
+            IsolationNotReadCommitted::ReadUncommitted => "read uncommitted",
+            IsolationNotReadCommitted::RepeatableRead => "repeatable read",
+            IsolationNotReadCommitted::Serializable => "serializable",
+        }
+    }
+}
+
 /// Why a commit does not wait for a synchronous standby.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SynchronousReplicationGap {
@@ -270,6 +297,8 @@ pub enum LiveFinding {
     /// A commit does not wait for a synchronous standby: it is not replicated
     /// before it is acknowledged.
     SynchronousReplicationOff { cause: SynchronousReplicationGap },
+    /// A transaction that names no level does not run at READ COMMITTED.
+    ServerDefaultIsolationNotReadCommitted { level: IsolationNotReadCommitted },
     /// The server does not end idle transactions.
     IdleTransactionTimeoutOff,
     /// The server ends idle transactions only after the wake-up time limit or

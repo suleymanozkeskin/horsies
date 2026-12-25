@@ -103,7 +103,7 @@ fn every_problem_code_has_one_location_kind_and_the_kinds_split_the_catalog() {
     assert_eq!(count(K::DefinitionsList), 4);
     assert_eq!(count(K::Import), 1);
     assert_eq!(count(K::RemovedFromThisBuild), 4);
-    assert_eq!(count(K::ServerSetting), 4);
+    assert_eq!(count(K::ServerSetting), 5);
     assert_eq!(count(K::RuntimeState), 3);
     assert_eq!(count(K::BuildSetting), 1);
     let total = all.len();
@@ -212,7 +212,7 @@ fn every_code_has_exactly_one_origin_and_the_origins_split_the_catalog() {
     let count = |origin: CheckOrigin| all.iter().filter(|code| code.origin() == origin).count();
     assert_eq!(count(CheckOrigin::CoreStatic), 96);
     assert_eq!(count(CheckOrigin::Client), 39);
-    assert_eq!(count(CheckOrigin::Live), 35);
+    assert_eq!(count(CheckOrigin::Live), 36);
     assert_eq!(
         count(CheckOrigin::CoreStatic) + count(CheckOrigin::Client) + count(CheckOrigin::Live),
         all.len()

@@ -2170,6 +2170,22 @@ async fn ensure_retention_classes_in_tx(
     Ok(())
 }
 
+/// Registers `classes` alone, with no worker and no definition, in the order given:
+/// a later registration finds them with these ids.
+#[cfg(test)]
+pub(crate) async fn register_retention_classes_alone(
+    client: &mut Client,
+    classes: &[RetentionClassDeclaration],
+) -> Result<(), RegistrationError> {
+    let tx = client.transaction().await?;
+    let mut ids = HashMap::new();
+    for &class in classes {
+        let _id = ensure_retention_class(&tx, class, &mut ids).await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
 async fn ensure_task_options(
     tx: &Transaction<'_>,
     spec: &TaskOptionsSpec,
