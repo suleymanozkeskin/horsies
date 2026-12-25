@@ -81,6 +81,7 @@ Rules of a definition:
 - Wire types: the input, output, payload and reply types need `Serialize + DeserializeOwned + Send + Sync + 'static` (the `Value` bound).
   Values are stored as JSON. A type that does not meet the bound does not compile.
   A value that serde cannot encode is refused at the call with `InvalidCall` and the code `INPUT_REFUSED`.
+- `Serialize` and `Deserialize` of a type must be inverse: a value that is written and read gives an equal value. `#[serde(skip)]`, `#[serde(from = "..")]` or an own `Deserialize` can break this. A reader then gets another value, with no error. horsies cannot see it from the type and does not compare the values.
 - Change a stored type with care. Add a field with `#[serde(default)]`: a stored value that lacks a field with no default is refused, and the run ends `STORED_INPUT_UNREADABLE`.
   serde ignores a stored field that the type does not have, so a renamed field with a default loses the old value with no error. To rename or retype a field, declare a new task name or a new workflow version, and keep the old one until its runs have ended.
 - Rust does not send record unions to the check. A `#[serde(untagged)]` enum of structs must keep the required fields of its variants disjoint, or add a required literal tag field with a different value for each variant. The core check refuses a union whose members a decoder cannot tell apart (`RECORD_UNION_MEMBERS_OVERLAP`), but only for the clients that send their unions.
