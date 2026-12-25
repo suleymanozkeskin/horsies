@@ -32,14 +32,14 @@ use crate::outcomes::{
     StateWaitAnswer, UnregisterOutcome, VersionMoveOutcome, WaitAnswer, WaitError, WorkerStopped,
 };
 use crate::reasons::*;
+use crate::run_filters::RunFilter;
 use crate::run_ops::{IntoStepAddress, WorkflowOps as _};
 use crate::runs::{
     AttemptFacts, ChangeToken, DurableRunRef, FeedEvent, FeedPosition, FeedStart, Fire,
     HealthReport, HistoryRow, LimitRole, OutputPosition, Page, PageCursor, QuarantineId,
-    QuarantineReason, QueueState, RegisteredWorkflow, RunEndKind, RunLimitState, RunPage, RunRef,
-    RunningSteps, ScheduleState, StepFacts, StepReadDefinition, StepState, TaskRunId, TaskRunRef,
-    TaskRunStateCode, Timestamp, TraceLink, WorkerId, WorkflowRef, WorkflowRunId, WorkflowRunState,
-    WorkflowRunStateCode,
+    QueueState, RegisteredWorkflow, RunLimitState, RunPage, RunRef, RunningSteps, ScheduleState,
+    StepFacts, StepReadDefinition, StepState, TaskRunId, TaskRunRef, Timestamp, TraceLink,
+    WorkerId, WorkflowRef, WorkflowRunId, WorkflowRunState,
 };
 use crate::sql_values::{DatabaseStatementFailed, SqlValue, StatementAnswer};
 
@@ -1851,116 +1851,6 @@ impl PageRequest {
     }
 }
 
-/// A filter of `ops().list_runs`: one named list, narrowed by its builders.
-#[derive(Debug, Clone)]
-#[must_use]
-pub struct RunFilter {
-    pub(crate) list: crate::registry::ListKind,
-    pub(crate) name: Option<String>,
-    pub(crate) definition: Option<(&'static str, Option<u16>)>,
-    pub(crate) task_state: Option<TaskRunStateCode>,
-    pub(crate) workflow_state: Option<WorkflowRunStateCode>,
-    pub(crate) end: Option<RunEndKind>,
-    pub(crate) reasons: Vec<QuarantineReason>,
-    pub(crate) before: Option<Timestamp>,
-}
-
-impl RunFilter {
-    fn of(list: crate::registry::ListKind) -> RunFilter {
-        RunFilter {
-            list,
-            name: None,
-            definition: None,
-            task_state: None,
-            workflow_state: None,
-            end: None,
-            reasons: Vec::new(),
-            before: None,
-        }
-    }
-    /// Open and non-completed task runs. Takes `definition`, `name`, `task_state` (open states), `end` and `before`.
-    pub fn task_runs() -> RunFilter {
-        RunFilter::of(crate::registry::ListKind::TaskRuns)
-    }
-    /// Workflow runs. Takes `definition`, `name`, `workflow_state`, `end` and `before`.
-    pub fn workflow_runs() -> RunFilter {
-        RunFilter::of(crate::registry::ListKind::WorkflowRuns)
-    }
-    /// Quarantined workflow runs of every version. Takes `definition`, `name`, `reasons` and `before`.
-    pub fn quarantined() -> RunFilter {
-        RunFilter::of(crate::registry::ListKind::Quarantined)
-    }
-    /// Non-completed task runs that are not steps.
-    pub fn not_completed_task_runs() -> RunFilter {
-        RunFilter::of(crate::registry::ListKind::NotCompletedTaskRuns)
-    }
-    /// Non-completed workflow runs.
-    pub fn not_completed_workflow_runs() -> RunFilter {
-        RunFilter::of(crate::registry::ListKind::NotCompletedWorkflowRuns)
-    }
-    /// `CLAIMED`, `RUNNING` and `CANCELLING` task runs (a bounded scan of at most 10,000 open entries per page: see
-    /// `RunPage::scan_limit_reached`).
-    pub fn live_task_runs() -> RunFilter {
-        RunFilter::of(crate::registry::ListKind::LiveTaskRuns)
-    }
-    pub fn children_of<W: WorkflowRef>(run: &W) -> RunFilter {
-        RunFilter::of(crate::registry::ListKind::ChildrenOf(run.id().clone()))
-    }
-    pub fn steps_of<W: WorkflowRef>(run: &W) -> RunFilter {
-        RunFilter::of(crate::registry::ListKind::StepsOf(run.id().clone()))
-    }
-    pub fn reruns_of<R: RunRef>(run: &R) -> RunFilter {
-        RunFilter::of(crate::registry::ListKind::RerunsOf(run.to_run_id()))
-    }
-    /// Only runs of this definition (a workflow: this version only).
-    pub fn definition<R>(self, definition: DefinitionRef<R>) -> RunFilter {
-        RunFilter {
-            definition: Some((definition.name(), definition.version())),
-            ..self
-        }
-    }
-    /// Only runs of this registered task or workflow name (every version of a workflow).
-    pub fn name(self, name: &str) -> RunFilter {
-        RunFilter {
-            name: Some(name.to_owned()),
-            ..self
-        }
-    }
-    pub fn task_state(self, state: TaskRunStateCode) -> RunFilter {
-        RunFilter {
-            task_state: Some(state),
-            ..self
-        }
-    }
-    pub fn workflow_state(self, state: WorkflowRunStateCode) -> RunFilter {
-        RunFilter {
-            workflow_state: Some(state),
-            ..self
-        }
-    }
-    pub fn end(self, end: RunEndKind) -> RunFilter {
-        RunFilter {
-            end: Some(end),
-            ..self
-        }
-    }
-    pub fn reasons(self, reasons: &[QuarantineReason]) -> RunFilter {
-        RunFilter {
-            reasons: reasons.to_vec(),
-            ..self
-        }
-    }
-    /// Only runs whose ordered time is before `at` (a stable cutoff for a page loop). The ordered time of a list: the
-    /// id time of the run (task runs, workflow runs, live task runs, reruns), the end time (the not-completed lists),
-    /// or the time the quarantine began (quarantined runs).
-    pub fn before(self, at: Timestamp) -> RunFilter {
-        RunFilter {
-            before: Some(at),
-            ..self
-        }
-    }
-}
-
 /// Schedules at run time. A schedule is declared in code (`Definitions::schedules`) or made at run time with
 /// `schedules().create` (owned by data). `reason`: 1 to 1,024 bytes, kept with the command.
 #[derive(Debug, Clone)]
@@ -2210,10 +2100,10 @@ pub struct Ops {
 impl Ops {
     pub async fn list_runs(
         &self,
-        filter: RunFilter,
+        filter: impl Into<RunFilter>,
         page: PageRequest,
     ) -> Result<RunPage, ListRunsReason> {
-        crate::surfaces::list_runs(&self.shared, filter, page).await
+        crate::surfaces::list_runs(&self.shared, filter.into(), page).await
     }
     /// The health checks of the cluster and the live worker snapshots.
     pub async fn health(&self) -> Result<HealthReport, OpsReadReason> {

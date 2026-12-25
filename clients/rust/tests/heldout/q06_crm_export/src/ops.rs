@@ -1,7 +1,7 @@
 use horsies::{
     CancelScope, Client, CommandApplied, CommandOutcome, PageRequest, Reason, RunEndKind,
     RunFilter, RunSummary, Task, TaskCancelReason, TaskRunId, TaskRunOpenCode, TaskRunQueue,
-    TaskRunStateCode, TaskRunStatus,
+    TaskRunStatus,
 };
 
 use super::domain::{
@@ -82,12 +82,14 @@ async fn collect_filtered_exports(
 /// Lists the running exports and the exports whose stop was asked for and has not completed yet.
 pub async fn list_active_exports(app: &Client) -> Result<Vec<ActiveExportItem>, ExportOpsError> {
     let mut items = Vec::new();
-    let live = RunFilter::live_task_runs().definition(ExportCrmData::definition());
-    collect_filtered_exports(app, live, &mut items).await?;
-    let cancelling = RunFilter::task_runs()
+    let held = RunFilter::open_task_runs()
         .definition(ExportCrmData::definition())
-        .task_state(TaskRunStateCode::Cancelling);
-    collect_filtered_exports(app, cancelling, &mut items).await?;
+        .states(&[
+            TaskRunOpenCode::Claimed,
+            TaskRunOpenCode::Running,
+            TaskRunOpenCode::Cancelling,
+        ]);
+    collect_filtered_exports(app, held.into(), &mut items).await?;
     Ok(items)
 }
 

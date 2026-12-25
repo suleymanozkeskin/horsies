@@ -7,7 +7,7 @@ from collections.abc import Awaitable, Callable, MutableMapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Final, Literal, LiteralString, Protocol, cast, final, overload
+from typing import TYPE_CHECKING, Any, Final, Literal, LiteralString, Protocol, cast, final
 from uuid import UUID
 
 import horsies._core as _core
@@ -879,44 +879,70 @@ class KeyedStartItem[In]:
 # --- Lists, sub-surfaces, and operations
 
 
-_EMPTY_QUARANTINE_REASONS: Final[frozenset[QuarantineReason]] = frozenset()
+type OpenTaskRunState = Literal[
+    TaskRunStateCode.WAITING,
+    TaskRunStateCode.WAITS_FOR_WORKFLOW_RUN,
+    TaskRunStateCode.CLAIMED,
+    TaskRunStateCode.RUNNING,
+    TaskRunStateCode.CANCELLING,
+]
+type OpenWorkflowRunState = Literal[
+    WorkflowRunStateCode.ACTIVE,
+    WorkflowRunStateCode.PAUSED,
+    WorkflowRunStateCode.ENDING,
+]
+
+NOT_COMPLETED_ENDS: Final[frozenset[RunEndKind]] = frozenset(
+    {RunEndKind.FAILED, RunEndKind.CANCELLED, RunEndKind.DEADLINE_PASSED}
+)
+"""The ends of a run that did not complete: `FAILED`, `CANCELLED` and `DEADLINE_PASSED`."""
 
 
-def _task_target(task: AnyTask | str | None) -> wo.ListRunsReqFilterTaskRunsTarget:
+class ChildRuns(Enum):
+    """Whether a list of ended workflow runs holds the child runs too."""
+
+    INCLUDED = 'INCLUDED'
+    LEFT_OUT = 'LEFT_OUT'
+
+
+_EVERY_OPEN_TASK_STATE: Final[frozenset[OpenTaskRunState]] = frozenset(
+    (
+        TaskRunStateCode.WAITING,
+        TaskRunStateCode.WAITS_FOR_WORKFLOW_RUN,
+        TaskRunStateCode.CLAIMED,
+        TaskRunStateCode.RUNNING,
+        TaskRunStateCode.CANCELLING,
+    )
+)
+_EVERY_OPEN_WORKFLOW_STATE: Final[frozenset[OpenWorkflowRunState]] = frozenset(
+    (WorkflowRunStateCode.ACTIVE, WorkflowRunStateCode.PAUSED, WorkflowRunStateCode.ENDING)
+)
+_EVERY_END: Final[frozenset[RunEndKind]] = frozenset(RunEndKind)
+_EVERY_QUARANTINE_REASON: Final[frozenset[QuarantineReason]] = frozenset(QuarantineReason)
+
+
+def _task_target(task: AnyTask | str | None) -> wo.ListRunsReqFilterOpenTaskRunsTarget:
     if task is None:
-        return wo.ListRunsReqFilterTaskRunsTargetEveryTask()
+        return wo.ListRunsReqFilterOpenTaskRunsTargetEveryTask()
     name = task if isinstance(task, str) else task.name
-    return wo.ListRunsReqFilterTaskRunsTargetTask(name=name)
+    return wo.ListRunsReqFilterOpenTaskRunsTargetTask(name=name)
 
 
-def _wf_target(workflow: AnyWorkflow | str | None) -> wo.ListRunsReqFilterWorkflowRunsTarget:
+def _wf_target(workflow: AnyWorkflow | str | None) -> wo.ListRunsReqFilterEndedWorkflowRunsTarget:
     if workflow is None:
-        return wo.ListRunsReqFilterWorkflowRunsTargetEveryWorkflow()
+        return wo.ListRunsReqFilterEndedWorkflowRunsTargetEveryWorkflow()
     if isinstance(workflow, str):
-        return wo.ListRunsReqFilterWorkflowRunsTargetAllVersions(name=workflow)
-    return wo.ListRunsReqFilterWorkflowRunsTargetOneVersion(name=workflow.name, version=workflow.version)
-
-
-def _quar_target(workflow: AnyWorkflow | str | None) -> wo.ListRunsReqFilterQuarantinedTarget:
-    if workflow is None:
-        return wo.ListRunsReqFilterQuarantinedTargetEveryWorkflow()
-    if isinstance(workflow, str):
-        return wo.ListRunsReqFilterQuarantinedTargetAllVersions(name=workflow)
-    return wo.ListRunsReqFilterQuarantinedTargetOneVersion(name=workflow.name, version=workflow.version)
-
-
-def _nc_wf_target(workflow: AnyWorkflow | str | None) -> wo.ListRunsReqFilterNotCompletedWorkflowRunsTarget:
-    if workflow is None:
-        return wo.ListRunsReqFilterNotCompletedWorkflowRunsTargetEveryWorkflow()
-    if isinstance(workflow, str):
-        return wo.ListRunsReqFilterNotCompletedWorkflowRunsTargetAllVersions(name=workflow)
-    return wo.ListRunsReqFilterNotCompletedWorkflowRunsTargetOneVersion(name=workflow.name, version=workflow.version)
+        return wo.ListRunsReqFilterEndedWorkflowRunsTargetAllVersions(name=workflow)
+    return wo.ListRunsReqFilterEndedWorkflowRunsTargetOneVersion(name=workflow.name, version=workflow.version)
 
 
 @final
 class RunFilter:
-    """Filter for `ops.list_runs`. Filters accepting `before` return only runs recorded before that UTC timestamp.
-    Passing a plain `str` name matches all registered versions of that definition (`InvalidCall(NAME_INVALID)` if bad).
+    """The filter of `ops.list_runs`: one list for each question. A `task` or a `workflow` is a definition or a
+    registered name. A workflow definition names one version, and a name names every version (`InvalidCall(NAME_INVALID)` for a wrong
+    name). A set of states, ends or reasons that is left out is every one; an empty set is an `InvalidCall`. `before`
+    holds only runs whose time is before that UTC time: the time of the id of an open run, the end of an ended run, and
+    the start of the quarantine of a quarantined run.
     """
 
     __slots__ = ('_wire_filter',)
@@ -926,135 +952,91 @@ class RunFilter:
         self._wire_filter = wire_filter
 
     @staticmethod
-    def task_runs(
+    def open_task_runs(
         *,
         task: AnyTask | str | None = None,
-        state: _OpenTaskState | None = None,
+        states: frozenset[OpenTaskRunState] = _EVERY_OPEN_TASK_STATE,
         before: datetime | None = None,
     ) -> RunFilter:
-        """With no `state`: the open task runs, then the ended task runs that did not complete (failed, cancelled, deadline
-        passed). With `state`: the open task runs in that state. Completed task runs are read from the feed.
-        """
-        scope: wo.ListRunsReqFilterTaskRunsScope = (
-            wo.ListRunsReqFilterTaskRunsScopeOpenAndNotCompleted()
-            if state is None
-            # SAFETY: the value of an open state is the text of the wire literal of the same name.
-            else wo.ListRunsReqFilterTaskRunsScopeOpenInState(state=cast('Any', state.value))
-        )
-        return RunFilter(wo.ListRunsReqFilterTaskRuns(target=_task_target(task), scope=scope, before=before))
-
-    @overload
-    @staticmethod
-    def workflow_runs(
-        *,
-        workflow: AnyWorkflow | str | None = None,
-        state: WorkflowRunStateCode | None = None,
-        before: datetime | None = None,
-    ) -> RunFilter:
-        """The workflow runs in `state`, or every one. A run is in a state or it ended: `state` and `end` exclude each other.
-        """
-    @overload
-    @staticmethod
-    def workflow_runs(
-        *,
-        workflow: AnyWorkflow | str | None = None,
-        end: RunEndKind | None = None,
-        before: datetime | None = None,
-    ) -> RunFilter:
-        """The workflow runs that ended with `end`, or every one."""
-    @staticmethod
-    def workflow_runs(
-        *,
-        workflow: AnyWorkflow | str | None = None,
-        state: WorkflowRunStateCode | None = None,
-        end: RunEndKind | None = None,
-        before: datetime | None = None,
-    ) -> RunFilter:
-        """The workflow runs in `state`, or every one. A run is in a state or it ended: `state` and `end` exclude each other.
-
-        The workflow runs that ended with `end`, or every one.
-        """
-        if state is not None and end is not None:
-            raise HorsiesDefect('RunFilter.workflow_runs', 'the arguments state and end exclude each other: give one of the two')
-        scope: wo.ListRunsReqFilterWorkflowRunsScope
-        if end is not None:
-            # SAFETY: the value of a `RunEndKind` is the text of the wire literal of the same name.
-            scope = wo.ListRunsReqFilterWorkflowRunsScopeEndedAs(end=cast('Any', end.value))
-        elif state is not None:
-            # SAFETY: the value of a `WorkflowRunStateCode` is the text of the wire literal of the same name.
-            scope = wo.ListRunsReqFilterWorkflowRunsScopeInState(state=cast('Any', state.value))
-        else:
-            scope = wo.ListRunsReqFilterWorkflowRunsScopeEveryRun()
-        return RunFilter(wo.ListRunsReqFilterWorkflowRuns(target=_wf_target(workflow), scope=scope, before=before))
-
-    @staticmethod
-    def quarantined(
-        *,
-        workflow: AnyWorkflow | str | None = None,
-        reasons: frozenset[QuarantineReason] = _EMPTY_QUARANTINE_REASONS,
-        before: datetime | None = None,
-    ) -> RunFilter:
-        # SAFETY: the value of a `QuarantineReason` is the text of the wire literal of the same name.
-        reason_vals = [cast('Any', r.value) for r in reasons]
+        """The task runs that did not end, the newest first, the runs of steps included."""
         return RunFilter(
-            wo.ListRunsReqFilterQuarantined(target=_quar_target(workflow), reasons=reason_vals, before=before)
+            wo.ListRunsReqFilterOpenTaskRuns(target=_task_target(task), states=sorted(state.value for state in states), before=before)
         )
 
     @staticmethod
-    def not_completed_task_runs(
-        *, task: AnyTask | str | None = None, before: datetime | None = None
+    def ended_task_runs(
+        *,
+        task: AnyTask | str | None = None,
+        ends: frozenset[RunEndKind] = _EVERY_END,
+        before: datetime | None = None,
     ) -> RunFilter:
+        """The task runs that ended, the last end first. The runs of steps are left out: `steps_of` lists them.
+        `ends=NOT_COMPLETED_ENDS`: the runs that did not complete."""
         return RunFilter(
-            wo.ListRunsReqFilterTaskRuns(
-                target=_task_target(task),
-                scope=wo.ListRunsReqFilterTaskRunsScopeNotCompleted(end=None),
-                before=before,
+            wo.ListRunsReqFilterEndedTaskRuns(target=_task_target(task), ends=sorted(end.value for end in ends), before=before)
+        )
+
+    @staticmethod
+    def open_workflow_runs(
+        *,
+        workflow: AnyWorkflow | str | None = None,
+        states: frozenset[OpenWorkflowRunState] = _EVERY_OPEN_WORKFLOW_STATE,
+        before: datetime | None = None,
+    ) -> RunFilter:
+        """The workflow runs that did not end and are not quarantined, the newest first, child runs included."""
+        return RunFilter(
+            wo.ListRunsReqFilterOpenWorkflowRuns(target=_wf_target(workflow), states=sorted(state.value for state in states), before=before)
+        )
+
+    @staticmethod
+    def ended_workflow_runs(
+        *,
+        children: ChildRuns,
+        workflow: AnyWorkflow | str | None = None,
+        ends: frozenset[RunEndKind] = _EVERY_END,
+        before: datetime | None = None,
+    ) -> RunFilter:
+        """The workflow runs that ended, the last end first. `ends=NOT_COMPLETED_ENDS`: the runs that did not
+        complete."""
+        return RunFilter(
+            wo.ListRunsReqFilterEndedWorkflowRuns(
+                target=_wf_target(workflow), ends=sorted(end.value for end in ends), children=children.value, before=before
             )
         )
 
     @staticmethod
-    def not_completed_workflow_runs(
-        *, workflow: AnyWorkflow | str | None = None, before: datetime | None = None
+    def quarantined_workflow_runs(
+        *,
+        workflow: AnyWorkflow | str | None = None,
+        reasons: frozenset[QuarantineReason] = _EVERY_QUARANTINE_REASON,
+        before: datetime | None = None,
     ) -> RunFilter:
+        """The quarantined workflow runs, also the ones that were paused or ending, child runs included."""
         return RunFilter(
-            wo.ListRunsReqFilterNotCompletedWorkflowRuns(target=_nc_wf_target(workflow), end=None, before=before)
+            wo.ListRunsReqFilterQuarantinedWorkflowRuns(
+                target=_wf_target(workflow), reasons=sorted(reason.value for reason in reasons), before=before
+            )
         )
-
-    @staticmethod
-    def live_task_runs(*, task: AnyTask | str | None = None) -> RunFilter:
-        """`CLAIMED`, `RUNNING` and `CANCELLING` task runs (bounded scan of up to 10,000 open entries per page; check `page.next_page` even if `page.items` is empty).
-        """
-        target: wo.ListRunsReqFilterLiveTaskRunsTarget = (
-            wo.ListRunsReqFilterLiveTaskRunsTargetEveryTask()
-            if task is None
-            else wo.ListRunsReqFilterLiveTaskRunsTargetTask(name=task if isinstance(task, str) else task.name)
-        )
-        return RunFilter(wo.ListRunsReqFilterLiveTaskRuns(target=target, before=None))
 
     @staticmethod
     def children_of(run: AnyWorkflowRunRef) -> RunFilter:
+        """The child runs of a workflow run, in step order."""
         return RunFilter(wo.ListRunsReqFilterChildrenOf(parent=run.id._uuid))
 
     @staticmethod
     def steps_of(run: AnyWorkflowRunRef) -> RunFilter:
+        """The task runs of the steps of a workflow run, in step order."""
         return RunFilter(wo.ListRunsReqFilterStepsOf(run=run.id._uuid))
 
     @staticmethod
     def reruns_of(run: TaskRunRef[object, object, object] | AnyWorkflowRunRef) -> RunFilter:
+        """The reruns of a run, the newest first."""
         kind: Literal['task', 'workflow'] = 'task' if isinstance(run, TaskRunRef) else 'workflow'
         return RunFilter(
             wo.ListRunsReqFilterRerunsOf(source=wo.ListRunsReqFilterRerunsOfSource(kind=kind, id=run.id._uuid))
         )
 
 
-
-type _OpenTaskState = Literal[
-    TaskRunStateCode.WAITING,
-    TaskRunStateCode.WAITS_FOR_WORKFLOW_RUN,
-    TaskRunStateCode.CLAIMED,
-    TaskRunStateCode.RUNNING,
-    TaskRunStateCode.CANCELLING,
-]
 
 # SAFETY: an ASGI message is the `MutableMapping[str, Any]` of the ASGI spec, the type that FastAPI and Starlette give a
 # mounted app (a narrower type does not mount, see tests/typing/test_driver_connections.py); each read narrows the value.

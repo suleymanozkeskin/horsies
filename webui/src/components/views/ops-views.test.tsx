@@ -16,7 +16,6 @@ const page = <T,>(entries: T[]) => ({
   next_cursor: null,
   has_more: false,
   position: 'fp_x',
-  scan_limit_reached: false,
 });
 
 afterEach(() => {

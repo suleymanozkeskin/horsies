@@ -169,14 +169,14 @@ async def test_sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedu
         await pass_database_time(app, SETTLE, 'the schedules stopped')
 
         async def runs_ended() -> bool | None:
-            live = await app.ops.list_runs(horsies.RunFilter.live_task_runs(), page_size=inv.PAGE_SIZE)
+            live = await app.ops.list_runs(horsies.RunFilter.open_task_runs(states=frozenset({horsies.TaskRunStateCode.CLAIMED, horsies.TaskRunStateCode.RUNNING, horsies.TaskRunStateCode.CANCELLING})), page_size=inv.PAGE_SIZE)
             assert isinstance(live, horsies.Found), live
             open_workflows = await app.ops.list_runs(
-                horsies.RunFilter.workflow_runs(state=horsies.WorkflowRunStateCode.ACTIVE), page_size=inv.PAGE_SIZE
+                horsies.RunFilter.open_workflow_runs(states=frozenset({horsies.WorkflowRunStateCode.ACTIVE})), page_size=inv.PAGE_SIZE
             )
             assert isinstance(open_workflows, horsies.Found), open_workflows
             waiting = await app.ops.list_runs(
-                horsies.RunFilter.task_runs(state=horsies.TaskRunStateCode.WAITING), page_size=inv.PAGE_SIZE
+                horsies.RunFilter.open_task_runs(states=frozenset({horsies.TaskRunStateCode.WAITING})), page_size=inv.PAGE_SIZE
             )
             assert isinstance(waiting, horsies.Found), waiting
             return True if not (live.value.items or open_workflows.value.items or waiting.value.items) else None
