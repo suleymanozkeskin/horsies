@@ -450,7 +450,8 @@ async fn seed_workers_and_feed(fixture: &TaskSendFixture) {
     client
         .batch_execute(
             "UPDATE horsies.horsies_feed_readers SET moved_at = moved_at - interval '5 minutes'; \
-             UPDATE horsies.horsies_worker_states SET app_databases_without_listen = '{orders}'",
+             UPDATE horsies.horsies_worker_states SET app_databases_without_listen = '{orders}', \
+                 app_databases_without_listen_since = '{2027-01-15 08:00:00+00}'",
         )
         .await
         .expect("age the reader, and take the LISTEN of a relay away");

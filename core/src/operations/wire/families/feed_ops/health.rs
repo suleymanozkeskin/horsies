@@ -46,8 +46,8 @@ use crate::operations::wire::shape::{WireShape, WireType};
 use crate::operations::wire::shared::count_of_text;
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::worker::worker_state::{
-    ChildDrainClock, ChildState, HandlerChildSnapshotState, TelemetryState, MAX_CHILD_OCCUPANTS,
-    MAX_HOSTNAME_BYTES,
+    AppDatabaseWithoutListen, ChildDrainClock, ChildState, HandlerChildSnapshotState,
+    TelemetryState, MAX_CHILD_OCCUPANTS, MAX_HOSTNAME_BYTES,
 };
 use crate::{wire_answer_rw, wire_union_rw};
 
@@ -196,6 +196,11 @@ wire_answer_rw!(SeatFacts {
 /// A memory reading in bytes: decimal text, since it can pass `2^53 - 1`.
 type MemoryBytes = Decimal<0, MEMORY_BYTES_MAXIMUM>;
 
+wire_answer_rw!(AppDatabaseWithoutListen {
+    name: Text<APP_DATABASE_NAME_MAX_BYTES> = |database| bounded_text(&database.name),
+    since: DateTime<Utc> = |database| database.since,
+} reads AppDatabaseWithoutListen { name: name.0, since });
+
 wire_answer_rw!(SnapshotFacts {
     snapshot_at: DateTime<Utc> = |snapshot| snapshot.snapshot_at,
     hostname: Text<MAX_HOSTNAME_BYTES> = |snapshot| bounded_text(&snapshot.hostname),
@@ -233,14 +238,8 @@ wire_answer_rw!(SnapshotFacts {
         Items(snapshot.child_processes.clone())
     },
     child_process_count: UnsignedCount = |snapshot| count(snapshot.child_process_count),
-    app_databases_without_listen: Items<Text<APP_DATABASE_NAME_MAX_BYTES>, MAX_APP_DATABASES> = |snapshot| {
-        Items(
-            snapshot
-                .app_databases_without_listen
-                .iter()
-                .map(|database| bounded_text(database))
-                .collect(),
-        )
+    app_databases_without_listen: Items<AppDatabaseWithoutListen, MAX_APP_DATABASES> = |snapshot| {
+        Items(snapshot.app_databases_without_listen.clone())
     },
 } reads {
     let _sum_of_the_running_counts = seats_busy;
@@ -264,11 +263,7 @@ wire_answer_rw!(SnapshotFacts {
         tasks_without_body_count: u32_of(tasks_without_body_count),
         child_processes: child_processes.0,
         child_process_count: u32_of(child_process_count),
-        app_databases_without_listen: app_databases_without_listen
-            .0
-            .into_iter()
-            .map(|database| database.0)
-            .collect(),
+        app_databases_without_listen: app_databases_without_listen.0,
     }
 });
 

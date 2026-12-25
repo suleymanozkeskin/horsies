@@ -44,6 +44,8 @@
     clippy::unused_result_ok
 )]
 
+use chrono::{DateTime, Utc};
+
 mod host_values;
 pub(crate) mod oldest_transaction;
 mod problems;
@@ -331,7 +333,12 @@ pub enum LiveFinding {
     ChildProcessExitNotSeen { worker_id: i32, child_pid: i32 },
     /// The relay of an app database on a live worker should listen and has no
     /// LISTEN now: it polls.
-    AppDatabaseRelayWithoutListen { worker_id: i32, database: String },
+    AppDatabaseRelayWithoutListen {
+        worker_id: i32,
+        database: String,
+        /// Since when: the start of the worker, or the lost connection.
+        since: DateTime<Utc>,
+    },
     /// Task runs wait for a task whose registering worker is dead.
     TaskRunsWithoutLiveWorker { task: String, task_runs: u64 },
     /// A registration of this build would meet a conflict with the registry.

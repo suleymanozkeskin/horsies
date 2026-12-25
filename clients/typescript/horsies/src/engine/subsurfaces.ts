@@ -1959,7 +1959,10 @@ export function createOps(
             tasksWithoutBodyCount: s.tasksWithoutBodyCount,
             childProcesses,
             childProcessCount: s.childProcessCount,
-            appDatabasesWithoutListen: s.appDatabasesWithoutListen,
+            appDatabasesWithoutListen: s.appDatabasesWithoutListen.map((database) => ({
+              name: database.name,
+              since: microsToInstant(database.since),
+            })),
           };
 
           return facts;

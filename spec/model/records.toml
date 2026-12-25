@@ -320,6 +320,10 @@ meaning = "The child process has no drain clock: it serves, it closes while its 
 fields = ["started_at", "deadline"]
 meaning = "The drain clock of a draining child process: it runs since `started_at`, when an occupant of the child process was first stuck; the worker kills the child process at `deadline` at the latest."
 
+[record.AppDatabaseWithoutListen]
+fields = ["name", "since"]
+meaning = "An app database whose relay should listen and has no LISTEN: the relay polls. `since` is the start of the worker, or the time at which it lost the connection (`WorkerFacts.app_databases_without_listen`)."
+
 [record.ChildProcessFacts]
 fields = ["pid", "mode", "state", "occupants", "stuck", "drain"]
 types = { drain = "DrainClock" }

@@ -757,6 +757,7 @@ CHECK constraints: 8.
 | `hostname` | `text` | no |  |
 | `profile_name` | `text` | yes | the name of the worker, a free text with no control character; NULL: none |
 | `app_databases_without_listen` | `text[]` | no | the app databases whose relay should listen and has no LISTEN now: it polls (at most MAX_APP_DATABASES) |
+| `app_databases_without_listen_since` | `timestamp with time zone[]` | no | the same databases: since when the relay has no LISTEN (the start of the worker, or the lost connection) |
 
 Indexes:
 

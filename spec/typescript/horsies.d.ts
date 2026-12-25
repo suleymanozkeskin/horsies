@@ -1657,6 +1657,13 @@ export interface ChildProcessFacts {
   readonly stuck: number;
   readonly drain: DrainClock;
 }
+/** An app database whose relay should listen and has no LISTEN: the relay polls its outbox, and the worker tries the LISTEN again. */
+export interface AppDatabaseWithoutListen {
+  /** The name that the app declares for the database. */
+  readonly name: string;
+  /** Since when: the start of the worker, or the time at which it lost the connection. */
+  readonly since: Instant;
+}
 /** Latest typed worker snapshot. `tasksWithoutBody` and `childProcesses` hold up to 64 items each alongside their full
  * counts (`tasksWithoutBodyCount`, `childProcessCount`). */
 export interface WorkerFacts {
@@ -1690,8 +1697,8 @@ export interface WorkerFacts {
   readonly tasksWithoutBodyCount: number;
   readonly childProcesses: readonly ChildProcessFacts[];
   readonly childProcessCount: number;
-  /** The app databases whose relay should listen and has no LISTEN now: the relay polls, and the worker tries the LISTEN again. */
-  readonly appDatabasesWithoutListen: readonly string[];
+  /** The app databases whose relay should listen and has no LISTEN at the time of the snapshot, in name order. */
+  readonly appDatabasesWithoutListen: readonly AppDatabaseWithoutListen[];
 }
 /** A worker that has registered but has not written a snapshot yet (it holds no snapshot fields). */
 export interface WorkerWithoutSnapshot {
@@ -1719,7 +1726,7 @@ export type HealthCheckName =
   | "ENDING_RUNS"
   /** Reports due work on a queue and execution mode that no live worker serves. */
   | "UNSERVED_ROUTES"
-  /** Reports a relay of an app database that should listen and polls, because its LISTEN is not set up. */
+  /** Reports a relay of an app database that should listen and polls, because it has no LISTEN. */
   | "APP_DATABASE_RELAYS";
 export type HealthCheckStatus = "PASSING" | "FAILING";
 export interface HealthCheck {

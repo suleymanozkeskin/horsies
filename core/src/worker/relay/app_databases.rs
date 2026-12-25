@@ -38,7 +38,8 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use super::wake::{
-    AppOutboxRelayRefusal, FirstListen, RelayWakeSource, WaitEnd, APP_DATABASE_START_WAIT,
+    AppOutboxRelayRefusal, FirstListen, ListenNow, RelayWakeSource, WaitEnd,
+    APP_DATABASE_START_WAIT,
 };
 use super::{
     relay_outbox, CallOfNewerVersion, CallWithoutRange, PassLimits, RelayError, RelayFailure,
@@ -65,6 +66,13 @@ use crate::worker::connection_fit::{
 pub struct AppOutboxRelays {
     relays: Vec<Arc<AppOutboxRelay>>,
     servers: Vec<RelayServer>,
+}
+
+/// A relay that should listen and has no LISTEN since `since`: it polls.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RelayWithoutListen {
+    pub(crate) database: AppDatabaseName,
+    pub(crate) since: tokio::time::Instant,
 }
 
 /// One server that relays connect to: the connections of one worker to it, and
@@ -226,13 +234,18 @@ impl AppOutboxRelays {
         Ok(())
     }
 
-    /// The names of the databases whose relay should listen and has no LISTEN
-    /// now, in name order: such a relay polls.
-    pub(crate) fn without_listen(&self) -> Vec<String> {
+    /// The databases whose relay should listen and has no LISTEN now, in name
+    /// order: such a relay polls.
+    pub(crate) fn without_listen(&self) -> Vec<RelayWithoutListen> {
         self.relays
             .iter()
-            .filter(|relay| relay.wake.lacks_its_listen())
-            .map(|relay| relay.outbox.database().as_str().to_owned())
+            .filter_map(|relay| match relay.wake.listen_now() {
+                ListenNow::NotDeclared | ListenNow::Listens => None,
+                ListenNow::Lacks { since } => Some(RelayWithoutListen {
+                    database: relay.outbox.database().clone(),
+                    since,
+                }),
+            })
             .collect()
     }
 

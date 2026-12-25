@@ -41,6 +41,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use tokio::sync::Notify;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::broker::error::is_retryable_statement_failure;
@@ -52,8 +53,8 @@ use crate::broker::process_listener::{
 };
 use crate::core::config::app_databases::{AppDatabaseName, RelayWake, SeparateAppDatabase};
 use crate::db::{
-    ConnectPurpose, CorePool, MaskedUrl, PayloadFilter, SocketSettings, StatementFailure,
-    WakeEvent, WakeSubscription,
+    ConnectPurpose, CorePool, ListenerLink, MaskedUrl, PayloadFilter, SocketSettings,
+    StatementFailure, WakeEvent, WakeSubscription,
 };
 use crate::worker::backoff::{doubled_wait, jittered_wait, StartRetrySchedule};
 use crate::worker::config::CLAIM_POLL_INTERVAL;
@@ -177,18 +178,35 @@ pub(super) struct ListenWake {
     database: AppDatabaseName,
     listen_url: String,
     socket: SocketSettings,
-    /// Set once, by the attempt that worked.
+    /// When the worker built the wake: a relay whose LISTEN was never set up
+    /// polls since then.
+    built_at: Instant,
+    /// Set once, by the attempt that worked. The listener in it connects again
+    /// by itself after a lost connection.
     notices: OnceLock<NoticeWake>,
     /// Wakes the relay when a later attempt set the LISTEN up: a row that
     /// committed before it sent its notice to nobody.
     set_up_later: Notify,
 }
 
+/// Whether a relay hears its notices at one moment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ListenNow {
+    /// The app declares a poll for this database.
+    NotDeclared,
+    Listens,
+    /// The relay should listen and has no LISTEN since `since`: it was never
+    /// set up, or its connection was lost. The relay polls.
+    Lacks {
+        since: Instant,
+    },
+}
+
 /// The LISTEN of one app database's relay.
 struct NoticeWake {
     /// Keeps the process listener of the subscription open while the relay
-    /// runs.
-    _listener: ProcessListener,
+    /// runs, and knows whether it has its connection now.
+    listener: ProcessListener,
     /// The URL of the listener, with the password masked.
     listen_url: MaskedUrl,
     subscription: WakeSubscription,
@@ -210,7 +228,7 @@ pub(super) enum WaitEnd {
 
 impl RelayWakeSource {
     /// The wake that `declared` asks for the relay of `database`, with `socket`
-    /// for its listener. Connects to nothing. Pure.
+    /// for its listener. Connects to nothing.
     pub(super) fn of_declaration(
         database: AppDatabaseName,
         declared: &SeparateAppDatabase,
@@ -225,16 +243,29 @@ impl RelayWakeSource {
             database,
             listen_url: listen_url.to_owned(),
             socket,
+            built_at: Instant::now(),
             notices: OnceLock::new(),
             set_up_later: Notify::new(),
         }))
     }
 
-    /// Whether the relay should listen and has no LISTEN now. Pure.
-    pub(super) fn lacks_its_listen(&self) -> bool {
-        match self {
-            Self::Listen(listen) => listen.notices.get().is_none(),
-            Self::Poll { .. } => false,
+    /// Whether the relay hears its notices now.
+    pub(super) fn listen_now(&self) -> ListenNow {
+        let Self::Listen(listen) = self else {
+            return ListenNow::NotDeclared;
+        };
+        let Some(notices) = listen.notices.get() else {
+            return ListenNow::Lacks {
+                since: listen.built_at,
+            };
+        };
+        let link = notices
+            .listener
+            .link()
+            .expect("the listener of a LISTEN that was set up is started");
+        match link {
+            ListenerLink::Connected => ListenNow::Listens,
+            ListenerLink::NotConnected { since } => ListenNow::Lacks { since },
         }
     }
 
@@ -371,7 +402,7 @@ impl ListenWake {
             .await
             .map_err(AppOutboxRelayRefusal::ListenNotSetUp)?;
         let set = self.notices.set(NoticeWake {
-            _listener: listener,
+            listener,
             listen_url,
             subscription,
         });

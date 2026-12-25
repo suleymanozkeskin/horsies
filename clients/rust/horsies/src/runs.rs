@@ -2194,6 +2194,17 @@ pub struct ChildProcessFacts {
     pub drain: DrainClock,
 }
 
+/// An app database whose relay should listen and has no LISTEN: the relay polls its outbox, and the worker tries the
+/// LISTEN again.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct AppDatabaseWithoutListen {
+    /// The name that the app declares for the database.
+    pub name: String,
+    /// Since when: the start of the worker, or the time at which it lost the connection.
+    pub since: Timestamp,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct WorkerFacts {
@@ -2225,9 +2236,8 @@ pub struct WorkerFacts {
     pub tasks_without_body_count: u32,
     pub child_processes: Vec<ChildProcessFacts>,
     pub child_process_count: u32,
-    /// The app databases whose relay should listen and has no LISTEN now: the relay polls, and the worker tries the
-    /// LISTEN again.
-    pub app_databases_without_listen: Vec<String>,
+    /// The app databases whose relay should listen and has no LISTEN at the time of the snapshot, in name order.
+    pub app_databases_without_listen: Vec<AppDatabaseWithoutListen>,
 }
 
 /// One worker of a health report: one that wrote a snapshot, or one that registered and wrote none yet.

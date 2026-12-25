@@ -99,7 +99,12 @@ fn base_snapshot(worker_id: i32) -> WorkerStateSnapshot {
         tasks_without_body: vec![],
         hostname: "worker-node-01.internal".to_owned(),
         profile_name: Some("web-prod_1.0".to_owned()),
-        app_databases_without_listen: vec!["billing".to_owned(), "orders".to_owned()],
+        app_databases_without_listen: ["billing", "orders"]
+            .map(|name| AppDatabaseWithoutListen {
+                name: name.to_owned(),
+                since: chrono::DateTime::from_timestamp(1_800_000_000, 0).expect("a time"),
+            })
+            .to_vec(),
     }
 }
 
@@ -574,5 +579,22 @@ fn a_cpu_percentage_becomes_millicores() {
     assert_eq!(
         [f64::NAN, f64::INFINITY, -1.0].map(millicores_of),
         [None; 3]
+    );
+}
+
+/// The names and the times of the app databases without a LISTEN go together by
+/// their position, and arrays of two lengths are refused.
+#[test]
+fn the_app_databases_without_a_listen_pair_their_names_and_times() {
+    let since = chrono::DateTime::from_timestamp(1_800_000_000, 0).expect("a time");
+    let paired = app_databases_without_listen_of(vec!["orders".to_owned()], &[since]);
+    let orders = AppDatabaseWithoutListen {
+        name: "orders".to_owned(),
+        since,
+    };
+    assert_eq!(paired, Ok(vec![orders]));
+    assert_eq!(
+        app_databases_without_listen_of(vec!["orders".to_owned()], &[]),
+        Err(WithoutListenShape { names: 1, times: 0 })
     );
 }
