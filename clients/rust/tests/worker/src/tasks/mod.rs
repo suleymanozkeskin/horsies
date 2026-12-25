@@ -94,6 +94,8 @@ fn default_definitions() -> Definitions {
         .task::<cancel::CancelIsolatedAsync>()
         .blocking_task::<cancel::CancelIsolatedBlocking>()
         .task::<cancel::CancelSharedAsync>()
+        .task::<cancel::CancelWaitedShared>()
+        .task::<cancel::CancelWaitedIsolated>()
         .blocking_task::<cancel::CancelSharedThread>()
         .blocking_task::<cancel::CancelIgnoredWithGrace>()
         .blocking_task::<cancel::CancelIgnoredLeaveToBody>()

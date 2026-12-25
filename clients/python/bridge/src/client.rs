@@ -22,8 +22,9 @@ use horsies_core::check::{
     DefinitionInputs, LostWorkerLine, NotRunCause,
 };
 use horsies_core::client::{
-    check_call_guards, CallForm, CancellationToken, ClientCore, ClientFamily, CloseOutcome,
-    GuardFacts, HostLoopOnThread, LogFormat, ServeStopped, WorkerStopCause,
+    check_call_guards, CallForm, CallGiveUp, CancellationToken, ClientCore, ClientFamily,
+    CloseOutcome, GiveUpAfter, GuardFacts, HostLoopOnThread, LogFormat, ServeStopped,
+    WorkerStopCause,
 };
 use horsies_core::host::AppCode;
 use horsies_core::operations::wire::refusal_record::refusal_record;
@@ -87,12 +88,18 @@ pub struct CoreClient {
     /// ends the calls in flight and refuses every later one.
     client: Arc<ClientCore>,
     loop_slot: EventLoopSlot,
+    /// The bound of the calls of this handle (`with_give_up_after`).
+    give_up: CallGiveUp,
 }
 
 impl CoreClient {
     /// The handle of `client`, whose loop is the one that `loop_slot` holds.
     pub fn new(client: Arc<ClientCore>, loop_slot: EventLoopSlot) -> Self {
-        Self { client, loop_slot }
+        Self {
+            client,
+            loop_slot,
+            give_up: CallGiveUp::AppDefault,
+        }
     }
 
     /// The client of the app, for an operation that needs the client itself
@@ -211,6 +218,16 @@ impl CoreClient {
         })
     }
 
+    /// The same client with `micros` as the `give_up_after` of its app calls.
+    /// It shares the connections, the loop and the close.
+    fn with_give_up_after(&self, micros: u64) -> CoreClient {
+        CoreClient {
+            client: Arc::clone(&self.client),
+            loop_slot: self.loop_slot.clone(),
+            give_up: CallGiveUp::Own(GiveUpAfter::from_micros(micros)),
+        }
+    }
+
     fn run_wire_async<'py>(
         &self,
         py: Python<'py>,
@@ -220,13 +237,14 @@ impl CoreClient {
         self.loop_slot.capture_running(py);
         let core = core_for_call(py).map_err(refusal_error)?;
         let client = self.client();
+        let give_up = self.give_up;
         let call = WireCall {
             meta: meta.to_vec(),
             values: values.to_vec(),
         };
         let (call, kind) = read_app_call(py, CoreComponent::ClientHandle, call)?;
         call_async(py, core, "CoreClient.run_wire_async", kind, async move {
-            PyWireReply(Box::pin(client.run_app_call(call, CallForm::Async)).await)
+            PyWireReply(Box::pin(client.run_app_call_of(call, CallForm::Async, give_up)).await)
         })
     }
 
@@ -243,6 +261,7 @@ impl CoreClient {
         })?;
         let core = core_for_call(py).map_err(refusal_error)?;
         let client = self.client();
+        let give_up = self.give_up;
         let call = WireCall {
             meta: meta.to_vec(),
             values: values.to_vec(),
@@ -256,7 +275,8 @@ impl CoreClient {
             BlockingBound::UntilTheOperationEnds,
             async move {
                 PyWireReply(
-                    Box::pin(client.run_app_call(call, CallForm::BlockingOnOwnRuntime)).await,
+                    Box::pin(client.run_app_call_of(call, CallForm::BlockingOnOwnRuntime, give_up))
+                        .await,
                 )
             },
         )

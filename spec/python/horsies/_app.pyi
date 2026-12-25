@@ -210,10 +210,21 @@ class LogFormat(Enum):
     JSON = "JSON"
 
 @final
+class MetricsEndpoint:
+    """Where a worker serves its Prometheus metrics and its health probes (`/metrics`, `/livez`, `/readyz`).
+
+    - `port`: a TCP port, 1 to 65,535.
+    - `host`: the host name or IP address that it listens on, 1 to 253 bytes; an IPv6 address without brackets. With
+      `localhost` (the default) only the same machine or container reaches it. `0.0.0.0` listens on every IPv4 address,
+      for a Prometheus or a Kubernetes probe that comes from outside. The endpoint has no authentication.
+    """
+    def __init__(self, *, port: int, host: str = "localhost") -> None: ...
+
+@final
 class Telemetry:
-    """Logging, Prometheus metrics port (bound on localhost when set), and OTLP trace export. Defaults: text logs, off."""
+    """Logging, the metrics endpoint of the worker, and OTLP trace export. Defaults: text logs, no endpoint, no export."""
     def __init__(
-        self, *, logs: LogFormat = ..., metrics_port: int | None = None, otlp_trace_endpoint: str | None = None
+        self, *, logs: LogFormat = ..., metrics: MetricsEndpoint | None = None, otlp_trace_endpoint: str | None = None
     ) -> None: ...
 
 class CodecRole(Enum):
@@ -1336,6 +1347,14 @@ class AsyncHorsies(AsyncNoWaitApp):
     async def __aexit__(
         self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None
     ) -> None: ...
+    def with_give_up_after(self, give_up_after: timedelta) -> AsyncHorsies:
+        """The same app with `give_up_after` as the bound of its calls (zero is one try), in place of the bound of the app.
+        It shares the connections: `close()` on either closes both. A call in a caller's transaction is not repeated, so the
+        bound does not change it.
+
+        Two bounds are defects (`HorsiesDefect`), as the call has no refusal for them: a negative bound, and a bound above
+        18446744073709551615 microseconds. A `timedelta` holds no part below a microsecond."""
+        ...
     async def close(self) -> None:
         """Closes the connections of the app. A call made after it is a defect. A worker of the app that still drains has
         connections of its own: the calls of its running attempts go on."""

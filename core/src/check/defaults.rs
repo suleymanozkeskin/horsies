@@ -13,11 +13,12 @@
 //!   ([`effective_default_retention`]: `DeclaredDefinitions::default_retention`,
 //!   or [`DEFAULT_DEFINITION_RETENTION_DAYS`] when not set);
 //! - cancel grace: [`DEFAULT_CANCEL_GRACE_MICROS`] for `SHARED_ASYNC` and for
-//!   `ISOLATED` unless `on_stop_request` is `LeaveToBody`.
+//!   `ISOLATED` unless `on_stop_request` is `LeaveToBody`;
+//! - output limit: [`DEFAULT_OUTPUT_LIMIT_BYTES`] for each attempt.
 //!
 //! Each option applies where its definition has it: a queued task has the
-//! queue, the retry, the retention and (when its mode and stop policy take a
-//! grace) the cancel grace; a database step task has the retry; a workflow
+//! queue, the retry, the retention, the output limit and (when its mode and
+//! stop policy take a grace) the cancel grace; a database step task has the retry; a workflow
 //! version has the queue of its wake-ups and the retention.
 
 #![deny(
@@ -528,7 +529,16 @@ mod tests {
             assert_eq!(used.value_text(), text);
         }
         let texts: Vec<&str> = DefaultedOption::ALL.map(DefaultedOption::as_text).to_vec();
-        assert_eq!(texts, ["QUEUE", "RETRY", "RETENTION", "CANCEL_GRACE"]);
+        assert_eq!(
+            texts,
+            [
+                "QUEUE",
+                "RETRY",
+                "RETENTION",
+                "CANCEL_GRACE",
+                "OUTPUT_LIMIT"
+            ]
+        );
     }
 
     #[test]

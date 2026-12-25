@@ -12,7 +12,6 @@ REPORT_EXCLUDES=(
   --exclude-from-report horsies-examples
   --exclude-from-report horsies-test-support
   --exclude-from-report horsies-test-worker
-  --exclude-from-report horsies-queue-mismatch-tests
 )
 
 CORE_TEST_ARGS=(
@@ -74,7 +73,6 @@ The report always excludes non-library workspace crates from reported coverage:
   - horsies-examples
   - horsies-test-support
   - horsies-test-worker
-  - horsies-queue-mismatch-tests
 
 The default "core" suite also skips `horsies-test-worker` test execution so you can
 get a stable local baseline without a fully provisioned e2e worker environment.

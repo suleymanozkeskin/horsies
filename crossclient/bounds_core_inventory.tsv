@@ -345,6 +345,7 @@ core/src/core/defaults.rs	FEED_SEQUENCE_BATCH	usize	1_000	no
 core/src/core/defaults.rs	FEED_SEQUENCE_INTERVAL_MS	u64	100	no
 core/src/core/defaults.rs	FIRE_TIMES_READ_MAXIMUM	usize	10_000	no
 core/src/core/defaults.rs	FRONTIER_TARGETS_MAXIMUM	usize	64	no
+core/src/core/defaults.rs	GIVE_UP_AFTER_MAXIMUM_MICROSECONDS	u64	u64::MAX	yes
 core/src/core/defaults.rs	GRAPH_JOIN_TREE_MAX_DEPTH	usize	16	no
 core/src/core/defaults.rs	GRAPH_JOIN_TREE_MAX_NODES	usize	16_384	no
 core/src/core/defaults.rs	GRAPH_NODE_COUNT_MAXIMUM	usize	10_000	no
@@ -678,7 +679,7 @@ core/src/telemetry/fleet.rs	FLEET_COUNT_LIMIT	i64	100_000	no
 core/src/telemetry/fleet.rs	FLEET_READ_INTERVAL	Duration	Duration::from_secs(15)	no
 core/src/telemetry/hierarchy.rs	SPAN_EVENT_MAXIMUM	usize	128	no
 core/src/telemetry/hierarchy.rs	SPAN_QUEUE_CAPACITY	usize	1_024	no
-core/src/telemetry/listen.rs	MAX_LISTEN_HOST_BYTES	usize	253	no
+core/src/telemetry/listen.rs	MAX_LISTEN_HOST_BYTES	usize	253	yes
 core/src/telemetry/otlp.rs	STOP_FLUSH_BOUND	Duration	Duration::from_secs(2)	no
 core/src/telemetry/registry.rs	MAX_LABELS_PER_METRIC	usize	5	no
 core/src/telemetry/registry.rs	MAX_SERIES_PER_METRIC	usize	10_000	no

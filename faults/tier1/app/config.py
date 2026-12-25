@@ -755,7 +755,7 @@ def build_app_config(
     metrics = _metrics_port()
     telemetry = horsies.Telemetry(
         logs=horsies.LogFormat.TEXT,
-        metrics_port=metrics,
+        metrics=None if metrics is None else horsies.MetricsEndpoint(port=metrics),
     )
     return Tier1AppConfig(
         timing=timing,

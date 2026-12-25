@@ -1043,7 +1043,7 @@ fn full_worker_config() -> Config {
     .telemetry(
         Telemetry::new()
             .logs(LogFormat::Json)
-            .metrics_port(9100)
+            .metrics(MetricsEndpoint::new(9100))
             .otlp_trace_endpoint("http://127.0.0.1:4318/v1/traces"),
     )
 }
@@ -3260,6 +3260,16 @@ fn isolated_takes_default_cancel_grace_only_when_not_leave_to_body() {
         !used_of(&passed, "task isolated_leave_to_body_task")
             .iter()
             .any(|(option, _)| *option == DefaultedOption::CancelGrace)
+    );
+}
+
+#[test]
+fn a_worker_of_definitions_with_no_queue_is_refused_at_create() {
+    let err = Client::create(Definitions::new(), full_worker_config())
+        .expect_err("a worker that serves no queue is refused");
+    assert!(
+        has_code(&err, CheckProblemCode::WorkerServesNoQueue),
+        "{err:?}"
     );
 }
 

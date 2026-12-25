@@ -46,14 +46,17 @@ before you upgrade a 0.8 deployment.
 - **Outcomes are facts.** A write gives one of three facts: it happened
   (`Sent`, `Started`, `Signaled`, `Rerun`), it did not happen and nothing
   will be written (`NotSent`), or it may have happened because the reply was
-  lost (`MaybeSent`). A `Maybe...` outcome is repaired, never repeated
-  blind. A reason has a closed code and a `retry` value that says what must
+  lost (`MaybeSent`). In 0.8.2 both were `ENQUEUE_FAILED`. A `Maybe...`
+  outcome is repaired, never repeated blind. A reason has a closed code and a `retry` value that says what must
   change before a second try can work. A keyed call that lost its reply is
   safe to make again (`SAME_CALL_AGAIN`). An unkeyed send, start, signal or
   rerun is repaired only by `app.repeat(maybe)`, which keeps the run id
   (`ONLY_AS_REPEAT`). A command, a schedule write and a schedule fire set a
   state: the same call again is safe, and its answer shows whether the first
-  call was applied (`SAME_CALL_READS_THE_STATE`).
+  call was applied (`SAME_CALL_READS_THE_STATE`). `why` of a `LostReply`
+  names the case: the reply was lost, or a repeat was refused while the first
+  call can still arrive (`final_from` is the time from which a repeat gives
+  the final answer) or still runs.
 - **Declared errors.** A task declares its expected failures as error types
   with a code (Python `horsies.Error` with `code=`, TypeScript
   `defineError`, Rust `#[derive(HorsiesError)]`). A task body returns
@@ -193,6 +196,19 @@ before you upgrade a 0.8 deployment.
   grace has no upper bound; 0.8.2 took 100 to 10,000 ms.
   Migration: to keep the cooperative cancel of an `ISOLATED` task, set
   `on_stop_request` to `LEAVE_TO_BODY` and read the stop request in the body.
+- **A body can wait for its stop request.** Python
+  `await attempt.wait_stop_request()` and Rust
+  `attempt.wait_stop_request().await` give the `StopRequested` when it comes.
+  TypeScript `attempt.stopSignal` is an `AbortSignal`: give it to `fetch` and
+  to each other call that takes a signal. They take the place of
+  `rt.cancelled()` (Rust) and `runtime.signal` (TypeScript). A blocking body
+  reads `stop_request()`.
+- **The TypeScript type of a retry policy refuses each code that `check`
+  refuses.** `RetryableBuiltInCode` leaves out `STORED_INPUT_UNREADABLE`,
+  `TASK_RUN_RECORD_UNREADABLE`, `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`,
+  `CHILD_DEPTH_LIMIT_REACHED` and `SIGNAL_WAIT_TIMED_OUT`, beside
+  `UNHANDLED_MAYBE_OUTCOME`. Python and Rust refuse them in `check` and
+  `create`.
 - **Python: an `ISOLATED` `async def` task waits for its calls in a thread.**
   An attempt ends when its body, its asyncio tasks and its calls in the
   default executor (`asyncio.to_thread`) have ended. They have `cancel_grace`
@@ -226,10 +242,12 @@ before you upgrade a 0.8 deployment.
 - **Worker liveness.** A beat, a watchdog and a reaper replace the heartbeat
   thresholds and the liveness lock. With the defaults, a lost worker is
   declared dead 185 s after its last beat, and its running work is recovered
-  within 310 s of that beat. Set
-  `idle_in_transaction_session_timeout` on the server above 0 and below the
-  wake-up time limit (60 s by default): a frozen worker holds its locks until
-  the server ends its session. `horsies check --live` reports
+  within 310 s of that beat. A worker that freezes inside a transaction holds
+  its locks for 40 s at most with the defaults: horsies gives each of its
+  transactions that bound, and a shorter `idle_in_transaction_session_timeout`
+  of the server holds in its place. Your own connections have only the setting
+  of the server, so set it above 0 and below the wake-up time limit (60 s by
+  default). `horsies check --live` reports
   `IDLE_TRANSACTION_TIMEOUT_OFF` and
   `IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`. Migration: replace
   `RecoveryConfig` with the settings of `Worker`.
@@ -285,14 +303,16 @@ before you upgrade a 0.8 deployment.
   `horsies worker ./app.ts` in place of `cli.run(app)`. The Rust crate has no
   binary `horsies`; `horsies::cli::run(client)` has the commands `worker` and
   `check [--live]`. Migration: run the scheduler in the worker, mount the web
-  UI in your app, and set `metrics_port` in `Telemetry`. The web UI serves the
+  UI in your app, and set the metrics endpoint in `Telemetry`. The web UI serves the
   fleet metrics of `horsies metrics` at `GET /metrics` of its mount.
-- **The metrics endpoint of a worker binds `localhost` only.** In 0.8.2,
-  `--metrics-listen` took an address. A Prometheus on another host and a
-  Kubernetes `httpGet` probe do not reach the endpoint of 0.9.0. Migration:
-  run the scraper beside the worker, and replace each `httpGet` probe of the
-  worker with a command that runs in the container, such as
-  `curl --fail http://localhost:9464/livez`.
+- **The metrics endpoint of a worker is one value in `Telemetry`.** It takes
+  the place of `--metrics-listen HOST:PORT`: Python
+  `Telemetry(metrics=MetricsEndpoint(port=9464, host="0.0.0.0"))`, TypeScript
+  `telemetry: { metrics: { port: 9464, host: "0.0.0.0" } }`, Rust
+  `Telemetry::new().metrics(MetricsEndpoint::new(9464).host("0.0.0.0"))`. The
+  host is `localhost` when none is given: a Prometheus on another host and a
+  Kubernetes `httpGet` probe then do not reach the endpoint. Migration: give
+  the host that `--metrics-listen` had.
 - **Exit codes of `horsies worker`.** The exit code names the cause, from the
   closed list `WorkerExitCode`: 0 stopped after a signal or a drain request,
   1 configuration or definition check failed, 2 the app has no worker

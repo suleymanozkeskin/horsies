@@ -264,13 +264,13 @@ fields = ["values_of", "judged", "wanted", "rows_read"]
 meaning = "A sample of stored values that the live check could not fill: it stopped the read of the table at its time bound, before the oldest row. It judged the newest values only. `values_of` names a task, a workflow version, a step, or the value codec; `judged` of `wanted` values were judged, after `rows_read` rows of the table."
 
 [enum.DefaultedOption]
-members = ["QUEUE", "RETRY", "RETENTION", "CANCEL_GRACE"]
-meaning = "An option of a definition that has a default. `check` lists a definition as using the default of an option when the value of the option is the default value: the default queue (name `default`, priority 50, no cap), no retry (at most one attempt), the default retention of the definitions, and the default cancel grace (5 s). A task has all four (a database step task only the retry, a blocking shared task or an isolated task that leaves the stop to its body no cancel grace); a workflow version has the queue of its wake-ups and the retention."
+members = ["QUEUE", "RETRY", "RETENTION", "CANCEL_GRACE", "OUTPUT_LIMIT"]
+meaning = "An option of a definition that has a default. `check` lists a definition as using the default of an option when the value of the option is the default value: the default queue (name `default`, priority 50, no cap), no retry (at most one attempt), the default retention of the definitions, the default cancel grace (5 s), and the default output limit (1 GiB for each attempt). A task has all five (a database step task only the retry, a blocking shared task or an isolated task that leaves the stop to its body no cancel grace); a workflow version has the queue of its wake-ups and the retention."
 
 [record.UsedDefault]
 fields = ["option", "value"]
 types = { option = "DefaultedOption" }
-meaning = "A default that a definition uses: the option, and its value as `check` prints it: `default (priority 50)`, `none (at most one attempt)`, `7 days`, `1 day`, `forever`, `5 s`. The core writes the value; no client rewrites it."
+meaning = "A default that a definition uses: the option, and its value as `check` prints it: `default (priority 50)`, `none (at most one attempt)`, `7 days`, `1 day`, `forever`, `5 s`, `1 GiB`. The core writes the value; no client rewrites it."
 
 [record.DefinitionDefaults]
 fields = ["subject", "used"]
