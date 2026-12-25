@@ -193,6 +193,14 @@ import type { HeldKeyedSendAnswer, TxKeyedSendOutcome, TxKeyedSendReason } from 
 
 Each name has the same order of words: `Tx` or `Outbox` or `Held`, then `Keyed`, then `Batch`, then the call, then `Outcome`, `Reason` or `Answer`. The codes of a reason have the name of the call and the kind of the reason, for example `TxSendDeploy`.
 
+## Isolation Level
+
+The calls run in your transaction, so they take its isolation level. Begin it at READ COMMITTED, the default of PostgreSQL. horsies sets the level of its own transactions itself.
+
+At REPEATABLE READ or SERIALIZABLE, PostgreSQL can refuse a call with the SQLSTATE `40001`, when another transaction changed a row that the call needs. The call then answers that your transaction failed. Roll back and run the whole transaction again.
+
+`horsies check --live` gives the finding `SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED` when a transaction that names no level gets another one.
+
 ## A Separate Application Database
 
 An application database that is not the horsies database holds its own outbox table. Declare it in `Horsies.create`:
