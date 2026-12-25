@@ -6,10 +6,10 @@
 use std::time::Duration;
 
 use horsies::{
-    BlockingDurableFunction, BlockingDurableFunctionSpec, Definitions, Execution, FirstOf1,
-    NoError, PublishedValue, QuarantineReason, RunDeadline, RunStop, Signal, SignalOutcome,
-    SignalReceived, StartOutcome, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer,
-    WorkflowRunState, blocking,
+    BlockingDurableFunction, BlockingDurableFunctionSpec, BoundedWaitAnswer, Definitions,
+    Execution, NoError, PublishedValue, QuarantineReason, RunDeadline, RunStop, Signal,
+    SignalOutcome, SignalReceived, StartOutcome, TestRuntime, TestRuntimeReason, TestSettings,
+    WaitAnswer, WorkflowRunState, blocking,
 };
 use horsies_test_support::database::TestDatabase;
 use serde::{Deserialize, Serialize};
@@ -122,8 +122,8 @@ impl BlockingDurableFunction for FailsWithARefusedCall {
     }
 
     fn run(ctx: blocking::WorkflowContext, input: RefusedCall) -> Result<i64, RunStop<NoError>> {
-        match ctx.wait_first((QUESTION.arrival(),), HOUR) {
-            FirstOf1::First(received) => {
+        match ctx.wait(QUESTION.arrival(), HOUR) {
+            BoundedWaitAnswer::Member(received) => {
                 ctx.reply(&received, "yes".to_owned());
                 let _calls_at_the_end = CallsAtTheEnd {
                     ctx: &ctx,
@@ -132,7 +132,7 @@ impl BlockingDurableFunction for FailsWithARefusedCall {
                 };
                 panic!("the body fails after its reply");
             }
-            FirstOf1::TimeReached(_) => Ok(0),
+            BoundedWaitAnswer::TimeReached(_) => Ok(0),
         }
     }
 }

@@ -12,9 +12,9 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::{
-    Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
-    DurableRunRef, Execution, FirstOf1, HorsiesError, MatchKeyRequired, NoError, Patch, RunStop,
-    Signal, StepError, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext,
+    Attempt, AttemptStop, BoundedWaitAnswer, Definitions, DurableFunction, DurableFunctionCall,
+    DurableFunctionSpec, DurableRunRef, Execution, HorsiesError, MatchKeyRequired, NoError, Patch,
+    RunStop, Signal, StepError, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -133,11 +133,11 @@ macro_rules! async_program {
                     }))
                     .await?;
                     let approver = match ctx
-                        .wait_first((APPROVAL.arrival_matching(&loan_id),), APPROVAL_WINDOW)
+                        .wait(APPROVAL.arrival_matching(&loan_id), APPROVAL_WINDOW)
                         .await
                     {
-                        FirstOf1::First(received) => received.payload.approver,
-                        FirstOf1::TimeReached(_) => {
+                        BoundedWaitAnswer::Member(received) => received.payload.approver,
+                        BoundedWaitAnswer::TimeReached(_) => {
                             panic!("loan {loan_id}: no approval within the window")
                         }
                     };
@@ -183,11 +183,11 @@ macro_rules! async_program {
                         .await?;
                     }
                     let approver = match ctx
-                        .wait_first((APPROVAL.arrival_matching(&loan_id),), APPROVAL_WINDOW)
+                        .wait(APPROVAL.arrival_matching(&loan_id), APPROVAL_WINDOW)
                         .await
                     {
-                        FirstOf1::First(received) => received.payload.approver,
-                        FirstOf1::TimeReached(_) => {
+                        BoundedWaitAnswer::Member(received) => received.payload.approver,
+                        BoundedWaitAnswer::TimeReached(_) => {
                             panic!("loan {loan_id}: no approval within the window")
                         }
                     };

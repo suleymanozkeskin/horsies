@@ -6,8 +6,8 @@
 use std::time::Duration;
 
 use horsies::{
-    DurableFunction, DurableFunctionSpec, Execution, FirstOf1, Retention, RunStop, StepError, Task,
-    WorkflowContext,
+    BoundedWaitAnswer, DurableFunction, DurableFunctionSpec, Execution, Retention, RunStop,
+    StepError, Task, WorkflowContext,
 };
 
 use crate::durable_order::domain::{
@@ -56,10 +56,10 @@ impl DurableFunction for ProcessOrder {
 
         // Step 2: wait for the payment confirmation, at most 3 days.
         let payment_id = match ctx
-            .wait_first((PAYMENT_CONFIRMED.arrival(),), Duration::from_secs(3 * DAY))
+            .wait(PAYMENT_CONFIRMED.arrival(), Duration::from_secs(3 * DAY))
             .await
         {
-            FirstOf1::First(received) => {
+            BoundedWaitAnswer::Member(received) => {
                 let recorded_at = ctx.now().await;
                 ctx.reply(
                     &received,
@@ -71,7 +71,7 @@ impl DurableFunction for ProcessOrder {
                 .await;
                 received.payload.payment_id
             }
-            FirstOf1::TimeReached(_) => {
+            BoundedWaitAnswer::TimeReached(_) => {
                 let release_call = ReleaseStock::call(ReleaseStockInput {
                     reservation_id: reservation.reservation_id,
                     reason: "payment expired".to_string(),

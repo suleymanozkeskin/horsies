@@ -7,13 +7,13 @@
 use std::time::Duration;
 
 use horsies::{
-    AllOf, AttemptStop, ChangeOf, Definitions, DurableFunction, DurableFunctionSpec, EndHook,
-    EndHooksReadAnswer, Execution, FirstOf1, Graph, GraphBuilder, GraphEnd, GraphSpec,
-    HorsiesError, NoError, NodeOutcome, NodeOutcomeValue, NodeValue, PublishedReadAnswer,
-    PublishedValue, PublishedWaitAnswer, ReplyAnswer, ReplyWaitAnswer, RunDeadline, RunEndAnswer,
-    RunEndHookInput, RunId, RunStop, SendOutcome, Signal, SignalOutcome, StartOutcome, StepError,
-    Task, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, WaitError,
-    WorkflowContext,
+    AllOf, AttemptStop, BoundedWaitAnswer, ChangeOf, Definitions, DurableFunction,
+    DurableFunctionSpec, EndHook, EndHooksReadAnswer, Execution, Graph, GraphBuilder, GraphEnd,
+    GraphSpec, HorsiesError, NoError, NodeOutcome, NodeOutcomeValue, NodeValue,
+    PublishedReadAnswer, PublishedValue, PublishedWaitAnswer, ReplyAnswer, ReplyWaitAnswer,
+    RunDeadline, RunEndAnswer, RunEndHookInput, RunId, RunStop, SendOutcome, Signal, SignalOutcome,
+    StartOutcome, StepError, Task, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings,
+    WaitAnswer, WaitError, WorkflowContext,
 };
 use horsies_test_support::database::TestDatabase;
 use serde::{Deserialize, Serialize};
@@ -181,13 +181,13 @@ impl DurableFunction for Turns {
     }
 
     async fn run(ctx: WorkflowContext, _input: i64) -> Result<Nested, RunStop<NoError>> {
-        match ctx.wait_first((TURN.arrival(),), DAY).await {
-            FirstOf1::First(received) => {
+        match ctx.wait(TURN.arrival(), DAY).await {
+            BoundedWaitAnswer::Member(received) => {
                 ctx.reply(&received, received.payload.clone()).await;
                 ctx.publish(PAGE, received.payload.clone()).await;
                 Ok(received.payload)
             }
-            FirstOf1::TimeReached(_) => panic!("no page came"),
+            BoundedWaitAnswer::TimeReached(_) => panic!("no page came"),
         }
     }
 }
@@ -231,19 +231,18 @@ impl DurableFunction for PassesItOn {
             .signal(&turning, TURN.with(nested(MOST)))
             .await
             .expect("the signal is sent");
-        match ctx.wait_first((ChangeOf::reply(&signaled),), DAY).await {
-            FirstOf1::First(Ok(ReplyAnswer::Replied(page))) => note("a reply", &page),
+        match ctx.wait(ChangeOf::reply(&signaled), DAY).await {
+            BoundedWaitAnswer::Member(Ok(ReplyAnswer::Replied(page))) => note("a reply", &page),
             other => panic!("the run replies: {other:?}"),
         }
-        match ctx.wait_first((ChangeOf::end(&turning),), DAY).await {
-            FirstOf1::First(Ok(RunEndAnswer::Ended(Ok(page)))) => note("a watched end", &page),
+        match ctx.wait(ChangeOf::end(&turning), DAY).await {
+            BoundedWaitAnswer::Member(Ok(RunEndAnswer::Ended(Ok(page)))) => {
+                note("a watched end", &page)
+            }
             other => panic!("the run completes: {other:?}"),
         }
-        match ctx
-            .wait_first((ChangeOf::published(&turning, PAGE),), DAY)
-            .await
-        {
-            FirstOf1::First(Ok(seen)) => note("a watched published value", &seen.value),
+        match ctx.wait(ChangeOf::published(&turning, PAGE), DAY).await {
+            BoundedWaitAnswer::Member(Ok(seen)) => note("a watched published value", &seen.value),
             other => panic!("the run published: {other:?}"),
         }
         match ctx.published(&turning, PAGE).await {

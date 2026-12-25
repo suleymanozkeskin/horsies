@@ -954,7 +954,7 @@ fn decode_wait_first_list<M: AnyWaitMember>(
     answer: WaitFirstAnswer,
     codec: &dyn CoreValueCodec,
 ) -> FirstOfList<M::Answer> {
-    let member = match &answer {
+    let index = match &answer {
         WaitFirstAnswer::StepEnded { member, .. }
         | WaitFirstAnswer::SignalReceived { member, .. }
         | WaitFirstAnswer::EndRequested { member, .. }
@@ -965,14 +965,14 @@ fn decode_wait_first_list<M: AnyWaitMember>(
             });
         }
     };
-    let chosen = members.get(member).unwrap_or_else(|| {
+    let chosen = members.get(index).unwrap_or_else(|| {
         crate::link::defect(
             "wait_first_list".to_owned(),
-            format!("the member {member} that came first is outside the members of the wait"),
+            format!("the member {index} that came first is outside the members of the wait"),
         )
     });
     FirstOfList::First {
-        member,
+        index,
         answer: chosen.decode_first(answer, codec),
     }
 }
@@ -1654,12 +1654,12 @@ pub enum FirstOf8<A, B, C, D, E, F, G, H> {
     TimeReached(TimeReached),
 }
 
-/// The answer of a `wait_first_list` over a runtime-length list: the member at `member` (0-based) came first with its
+/// The answer of a `wait_first_list` over a runtime-length list: the member at `index` (0-based) of the list came first with its
 /// `answer`, or the `until` bound.
 #[derive(Debug, PartialEq)]
 #[must_use = "a wait answer says which member came first"]
 pub enum FirstOfList<A> {
-    First { member: usize, answer: A },
+    First { index: usize, answer: A },
     TimeReached(TimeReached),
 }
 
@@ -3384,8 +3384,8 @@ mod first_of_tests {
             },
             crate::bodies::core_codec_of(None).as_ref(),
         ) {
-            FirstOfList::First { member, answer } => {
-                assert_eq!(member, 1);
+            FirstOfList::First { index, answer } => {
+                assert_eq!(index, 1);
                 assert_eq!(answer.payload, 9);
             }
             other => panic!("another answer: {other:?}"),

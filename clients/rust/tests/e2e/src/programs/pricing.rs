@@ -13,9 +13,9 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::{
-    Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
-    DurableRunRef, Execution, FirstOf1, MatchKeyRequired, NoError, RunStop, Signal, Task, TaskCall,
-    TaskRunRef, TaskSpec, Worker, WorkflowContext,
+    Attempt, AttemptStop, BoundedWaitAnswer, Definitions, DurableFunction, DurableFunctionCall,
+    DurableFunctionSpec, DurableRunRef, Execution, MatchKeyRequired, NoError, RunStop, Signal,
+    Task, TaskCall, TaskRunRef, TaskSpec, Worker, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -154,12 +154,9 @@ macro_rules! async_program {
                 ) -> Result<Priced, RunStop<NoError>> {
                     let label = value.label.clone();
                     ctx.run_step(Quote::call(value.clone())).await?;
-                    match ctx
-                        .wait_first((GO.arrival_matching(&label),), GO_WINDOW)
-                        .await
-                    {
-                        FirstOf1::First(_) => {}
-                        FirstOf1::TimeReached(_) => {
+                    match ctx.wait(GO.arrival_matching(&label), GO_WINDOW).await {
+                        BoundedWaitAnswer::Member(_) => {}
+                        BoundedWaitAnswer::TimeReached(_) => {
                             panic!("{label}: no Go within the window")
                         }
                     }
@@ -191,12 +188,9 @@ macro_rules! async_program {
                 ) -> Result<Priced, RunStop<NoError>> {
                     let label = value.label.clone();
                     ctx.run_step(Quote::call(value.clone())).await?;
-                    match ctx
-                        .wait_first((GO.arrival_matching(&label),), GO_WINDOW)
-                        .await
-                    {
-                        FirstOf1::First(_) => {}
-                        FirstOf1::TimeReached(_) => {
+                    match ctx.wait(GO.arrival_matching(&label), GO_WINDOW).await {
+                        BoundedWaitAnswer::Member(_) => {}
+                        BoundedWaitAnswer::TimeReached(_) => {
                             panic!("{label}: no Go within the window")
                         }
                     }
@@ -230,12 +224,9 @@ macro_rules! async_program {
                     let label = value.label.clone();
                     ctx.run_step(Screen::call(value.clone())).await?;
                     ctx.run_step(Quote::call(value.clone())).await?;
-                    match ctx
-                        .wait_first((GO.arrival_matching(&label),), GO_WINDOW)
-                        .await
-                    {
-                        FirstOf1::First(_) => {}
-                        FirstOf1::TimeReached(_) => {
+                    match ctx.wait(GO.arrival_matching(&label), GO_WINDOW).await {
+                        BoundedWaitAnswer::Member(_) => {}
+                        BoundedWaitAnswer::TimeReached(_) => {
                             panic!("{label}: no Go within the window")
                         }
                     }
@@ -266,11 +257,11 @@ macro_rules! async_program {
                     value: Label,
                 ) -> Result<Priced, RunStop<NoError>> {
                     match ctx
-                        .wait_first((BEGIN.arrival_matching(&value.label),), GO_WINDOW)
+                        .wait(BEGIN.arrival_matching(&value.label), GO_WINDOW)
                         .await
                     {
-                        FirstOf1::First(_) => {}
-                        FirstOf1::TimeReached(_) => {
+                        BoundedWaitAnswer::Member(_) => {}
+                        BoundedWaitAnswer::TimeReached(_) => {
                             panic!("{}: no Begin within the window", value.label)
                         }
                     }
@@ -302,11 +293,11 @@ macro_rules! async_program {
                     value: Label,
                 ) -> Result<Priced, RunStop<NoError>> {
                     match ctx
-                        .wait_first((BEGIN.arrival_matching(&value.label),), GO_WINDOW)
+                        .wait(BEGIN.arrival_matching(&value.label), GO_WINDOW)
                         .await
                     {
-                        FirstOf1::First(_) => {}
-                        FirstOf1::TimeReached(_) => {
+                        BoundedWaitAnswer::Member(_) => {}
+                        BoundedWaitAnswer::TimeReached(_) => {
                             panic!("{}: no Begin within the window", value.label)
                         }
                     }
@@ -338,11 +329,11 @@ macro_rules! async_program {
                     value: Label,
                 ) -> Result<Priced, RunStop<NoError>> {
                     match ctx
-                        .wait_first((BEGIN.arrival_matching(&value.label),), GO_WINDOW)
+                        .wait(BEGIN.arrival_matching(&value.label), GO_WINDOW)
                         .await
                     {
-                        FirstOf1::First(_) => {}
-                        FirstOf1::TimeReached(_) => {
+                        BoundedWaitAnswer::Member(_) => {}
+                        BoundedWaitAnswer::TimeReached(_) => {
                             panic!("{}: no Begin within the window", value.label)
                         }
                     }

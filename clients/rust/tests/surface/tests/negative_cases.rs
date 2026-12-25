@@ -4,7 +4,8 @@
 //! A case passes when `check` of the crate with that one feature fails, and one error with the expected code points
 //! into the lines of that case. An error with the same code at another place does not pass the case. A case whose doc
 //! line names a lint (`unused_must_use`) expects the code of that lint. A case whose doc line names no code (a derive
-//! error) expects an error in its lines whose text holds `HorsiesError` or `error code`. The control (no feature) must
+//! error) expects an error in its lines whose text holds `HorsiesError` or `error code`. A case whose doc line names
+//! `wait_first!` and no code expects the message of that macro. The control (no feature) must
 //! compile with no warning.
 //!
 //! Every check runs through a program wrapper that calls cargo with the target dir `P2_TARGET_DIR`; this test passes
@@ -32,6 +33,8 @@ enum Expected {
     Lint(String),
     /// A derive refusal: an error whose text holds `HorsiesError` or `error code`.
     DeriveMessage,
+    /// A refusal of `wait_first!`: an error whose text holds the prefix of its messages.
+    WaitFirstMessage,
 }
 
 struct Case {
@@ -51,6 +54,7 @@ fn expected_of(doc_line: &str) -> Expected {
         None if doc_line.contains("unused_variables") => {
             Expected::Lint("unused_variables".to_owned())
         }
+        None if doc_line.contains("wait_first!") => Expected::WaitFirstMessage,
         None => Expected::DeriveMessage,
     }
 }
@@ -223,6 +227,7 @@ fn is_expected(diagnostic: &Value, expected: &Expected) -> bool {
             let text = text_of(diagnostic);
             text.contains("HorsiesError") || text.contains("error code")
         }
+        Expected::WaitFirstMessage => text_of(diagnostic).contains("wait_first!: "),
     }
 }
 
@@ -349,6 +354,14 @@ mod parser {
         assert_eq!(
             expected_of("The derive refuses a repeated code."),
             Expected::DeriveMessage
+        );
+    }
+
+    #[test]
+    fn doc_line_that_names_the_wait_macro_expects_its_message() {
+        assert_eq!(
+            expected_of("Each member of a `wait_first!` has its own name."),
+            Expected::WaitFirstMessage
         );
     }
 

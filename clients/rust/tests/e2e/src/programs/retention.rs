@@ -9,9 +9,9 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::{
-    Attempt, AttemptStop, ChildAtParentEnd, Definitions, DurableFunction, DurableFunctionCall,
-    DurableFunctionSpec, DurableRunRef, Execution, FirstOf1, MatchKeyRequired, NoError, Retention,
-    RunStop, Signal, Task, TaskCall, TaskSpec, Worker, WorkflowContext, WorkflowRunId,
+    Attempt, AttemptStop, BoundedWaitAnswer, ChildAtParentEnd, Definitions, DurableFunction,
+    DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, MatchKeyRequired, NoError,
+    Retention, RunStop, Signal, Task, TaskCall, TaskSpec, Worker, WorkflowContext, WorkflowRunId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -196,11 +196,11 @@ impl DurableFunction for Hold {
 
     async fn run(ctx: WorkflowContext, value: RetIn) -> Result<RetOut, RunStop<NoError>> {
         match ctx
-            .wait_first((GO.arrival_matching(&value.label),), HOLD_WINDOW)
+            .wait(GO.arrival_matching(&value.label), HOLD_WINDOW)
             .await
         {
-            FirstOf1::First(_) => Ok(RetOut { label: value.label }),
-            FirstOf1::TimeReached(_) => {
+            BoundedWaitAnswer::Member(_) => Ok(RetOut { label: value.label }),
+            BoundedWaitAnswer::TimeReached(_) => {
                 panic!("ret01_hold {}: no signal within the window", value.label)
             }
         }

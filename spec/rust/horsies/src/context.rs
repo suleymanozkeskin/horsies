@@ -663,12 +663,12 @@ pub enum FirstOf8<A, B, C, D, E, F, G, H> {
     TimeReached(TimeReached),
 }
 
-/// The answer of a `wait_first_list` over a runtime-length list: the member at `member` (0-based) came first with its
+/// The answer of a `wait_first_list` over a runtime-length list: the member at `index` (0-based) of the list came first with its
 /// `answer`, or the `until` bound.
 #[derive(Debug)]
 #[must_use = "a wait answer says which member came first"]
 pub enum FirstOfList<A> {
-    First { member: usize, answer: A },
+    First { index: usize, answer: A },
     TimeReached(TimeReached),
 }
 
