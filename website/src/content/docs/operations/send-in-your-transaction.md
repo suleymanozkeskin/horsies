@@ -247,7 +247,7 @@ Each name has the same order of words: `Tx` or `Outbox` or `Held`, then `Keyed`,
 
 A held call waits in `CallNotYetApplied` until a worker applies it. The wait can take days, for example when no worker runs, or when the value codec raises for a value of the call. A later apply still makes the run, with the id that the call gave you.
 
-A delay and a relative deadline of a held call count from the time of the call. A call whose delay passed while it waited is due at once. A call whose deadline passed while it waited is refused with `DeadlineNotAfterDueTime`, or its run ends by the deadline.
+A delay, a relative start bound and a relative deadline of a held call count from the time of the call. A call whose delay passed while it waited is due at once. A call whose start bound or deadline passed while it waited is refused with the code `DEADLINE_NOT_AFTER_DUE_TIME`, or its run ends by the deadline.
 
 When the apply refuses a held call, horsies writes a `HeldCallRefusedEvent` in the transaction that writes the answer. The [feed](/horsies/observability/events/) holds it, and an `on_notice` handler of the worker that applied the call gets it. Use it to learn of a refusal when no code reads the answer.
 
