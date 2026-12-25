@@ -28,7 +28,7 @@ from tests.e2e.scenarios.programs.claim_flow import (
     program as claim_program,
 )
 from tests.e2e.scenarios.programs.common import Mode
-from tests.integration.test_pt_web_shell import _asgi_get
+from tests.integration.test_pt_web_shell import asgi_get
 from tests.json_support import JsonObject, json_int, json_list, json_object
 from tests.ss_support import uuid_of
 
@@ -37,7 +37,7 @@ CLAIM_LOCATOR: Final = 'tests.e2e.scenarios.programs.claim_flow:app_shared_async
 
 
 async def get_json(asgi: horsies.AsgiApp, path: str, *, query: bytes = b'') -> JsonObject:
-    status, headers, body = await _asgi_get(asgi, path, query=query)
+    status, headers, body = await asgi_get(asgi, path, query=query)
     assert status == 200, (path, status, body[:500])
     assert headers['content-type'].startswith('application/json'), (path, headers)
     return json_object(json.loads(body))

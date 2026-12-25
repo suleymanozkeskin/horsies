@@ -24,7 +24,7 @@ from tests.e2e import integration_behaviour_apps as apps
 from tests.e2e.test_cluster_live import _locator, _sent, _wait_for_workers
 from tests.e2e.test_six_programs_live_worker import _producer, _running_worker
 from tests.e2e.test_task_processes_live import _end, _until
-from tests.integration.test_pt_web_shell import _asgi_get
+from tests.integration.test_pt_web_shell import asgi_get
 
 ENDPOINT_MAX_CONNECTIONS = 16
 """The number of connections that the metrics endpoint serves at once (`core/src/telemetry/endpoint.rs`)."""
@@ -174,7 +174,7 @@ async def test_the_snapshot_of_a_worker_with_isolated_and_shared_children_counts
             _ = await _sent(app, apps.shared_sleep, 55.0)
             # The worker writes its snapshot about every 30 s, so the running task shows up in a later snapshot.
             facts = await _facts_until(app, lambda f: f.attempts_running == 1 and f.seats_busy == 1, seconds=75)
-            fleet_status, _, fleet_body = await _asgi_get(app.ops.web_ui(allow_commands=False), '/metrics')
+            fleet_status, _, fleet_body = await asgi_get(app.ops.web_ui(allow_commands=False), '/metrics')
     assert (facts.seats_isolated, facts.seats_shared_async, facts.seats_shared_thread) == (1, 8, 0), facts
     assert facts.seats_total == 9 and facts.seats_down == 0, facts
     # Each child process by its mode: the running task is on one of the two shared children, and no run is stuck.

@@ -162,8 +162,9 @@ def _step(raw: RawRecord) -> RawRecord:
     state = _text(raw.get('state'), 'step.state')
     run = raw.get('run')
     linked_run: str | None = None
-    if isinstance(run, dict) and run.get('kind') == 'RUN' and isinstance(run.get('run'), str):
-        linked_run = run['run']
+    if is_raw_record(run) and run.get('kind') == 'RUN':
+        named = run.get('run')
+        linked_run = named if isinstance(named, str) else None
     match state:
         case 'ENDED':
             return {

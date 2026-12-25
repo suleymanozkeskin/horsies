@@ -626,7 +626,7 @@ def build_workflows(
         gen_durable_v1, gen_durable_v2, gen_graph,
     )
     # SAFETY: the generated test sets the wait targets of the generated durable functions; no public setter exists
-    gen_durable_v1._other_targets = targets
+    gen_durable_v1._other_targets = targets  # pyright: ignore[reportPrivateUsage]
     # SAFETY: the generated test sets the wait targets of the generated durable functions; no public setter exists
-    gen_durable_v2._other_targets = targets
+    gen_durable_v2._other_targets = targets  # pyright: ignore[reportPrivateUsage]
     return WorkflowSet(durable_v1=gen_durable_v1, durable_v2=gen_durable_v2, graph=gen_graph)
