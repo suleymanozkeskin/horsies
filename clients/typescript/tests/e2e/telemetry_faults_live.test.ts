@@ -57,7 +57,7 @@ function workerSource(): string {
     `const definitions = Definitions({ tasks: [implement(quick, async (_attempt, input) => ok(input + 1))] });`,
     `const telemetry = {};`,
     `const metricsPort = process.env.HORSIES_E2E_METRICS_PORT;`,
-    `if (metricsPort !== undefined && metricsPort !== "") { telemetry.metricsPort = Number(metricsPort); }`,
+    `if (metricsPort !== undefined && metricsPort !== "") { telemetry.metrics = { port: Number(metricsPort) }; }`,
     `const otlpEndpoint = process.env.HORSIES_E2E_OTLP_ENDPOINT;`,
     `if (otlpEndpoint !== undefined && otlpEndpoint !== "") { telemetry.otlpTraceEndpoint = otlpEndpoint; }`,
     `const created = Horsies.create(definitions, {`,
