@@ -54,6 +54,7 @@ function valueUnreadableCodeOf(failure: SchemaFailure): ValueUnreadableCode {
     case "BYTES_NOT_JSON":
     case "HOOK_INPUT_MALFORMED":
     case "ERROR_DATA_NOT_STORED":
+    case "VALUE_TOO_LARGE":
       return "RUN_VALUE_UNREADABLE";
   }
 }
