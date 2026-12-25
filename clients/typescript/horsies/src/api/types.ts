@@ -4581,7 +4581,7 @@ export interface WorkflowContext extends RunCommands<"RECORDED"> {
     options?: StepOptions<I, O, E> & CandidateOptions<TaskDefinition<I, O, E>>,
   ): Promise<Pending<StepOutcome<O, E>>>;
   /** Starts one queued step of `task` for each item (1 to 10,000) with no wait, and gives their `Pending` in item order:
-   * pass them to `waitAllList`. An item that a full run limit or a passed deadline refuses is a step that failed; the
+   * pass them to `waitAllList`. An item that a full run limit or a passed start bound refuses is a step that failed; the
    * other items start. */
   startSteps<I, O, E>(
     task: TaskDefinition<I, O, E>,

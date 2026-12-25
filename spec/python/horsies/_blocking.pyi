@@ -1039,7 +1039,7 @@ class WorkflowContext:
         self, task: Task[In, T, E], items: Sequence[StepItem[In]], *, among: Sequence[Task[In, T, E]] | None = None
     ) -> tuple[Pending[StepOutcome[T, E]], ...]:
         """Starts one queued step of `task` for each item (1 to 10,000) with no wait, and gives their `Pending` in item
-        order: pass them to `wait_all_list`. An item that a full run limit or a passed deadline refuses is a step that
+        order: pass them to `wait_all_list`. An item that a full run limit or a passed start bound refuses is a step that
         failed; the other items start.
 
         `among`: the tasks that this call can start, for a `task` that the code picks at run time. A pick outside
