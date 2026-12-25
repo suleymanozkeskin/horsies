@@ -8,7 +8,7 @@ use std::convert::Infallible;
 use std::time::{Duration, Instant};
 
 use horsies::{
-    HeldAnswer, Client, DurableRunRef, NoError, Once, OutboxInstallOutcome, PageRequest, Reason,
+    Client, DurableRunRef, HeldAnswer, NoError, Once, OutboxInstallOutcome, PageRequest, Reason,
     ReasonCode, RelayWake, RunEndKind, RunFilter, SendHeld, SendOutcome, SignalOrStartHeld,
     SignalOrStartOutcome, StartHeld, StartOutcome, TaskRunRef,
 };

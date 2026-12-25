@@ -19,17 +19,17 @@ use crate::definitions::{
     StartCall, TaskCall, Value,
 };
 use crate::outcomes::{
-    BatchSendOutcome, BatchSentOnCommit, BatchStartOutcome, HeldAnswer, CommandOutcome,
-    HeldRerun, HeldRerunKeyed, HeldSend, HeldSendBatch, HeldSendBatchKeyed,
-    HeldSendKeyed, HeldSignal, HeldSignalOrStart, HeldStart, HeldStartBatch,
-    HeldStartBatchKeyed, HeldStartKeyed, EncodedWorkflowRunRef, EndHooksAnswer,
-    EndRequestOutcome, FeedReadOutcome, FireOutcome, HeldCall, KeyedRerunOutcome, KeyedSendOutcome,
-    KeyedStartOutcome, LiveCheckAnswer, OutboxInstallOutcome, OutputWaitAnswer, PublishedAnswer,
-    PublishedWaitAnswer, RegisterOutcome, Repeatable, ReplayAnswer, ReplyWaitAnswer, RerunHeld,
-    RerunOnCommit, RerunOutcome, RunForKeyAnswer, ScheduleCreateOutcome, SendBatchHeld, SendHeld,
-    SendOutcome, SentOnCommit, SetMaxOpenOutcome, SignalHeld, SignalOrStartHeld,
-    SignalOrStartOutcome, SignalOutcome, Signaled, StartBatchHeld, StartHeld, StartOutcome,
-    StateWaitAnswer, UnregisterOutcome, VersionMoveOutcome, WaitAnswer, WaitError, WorkerStopped,
+    BatchSendOutcome, BatchSentOnCommit, BatchStartOutcome, CommandOutcome, EncodedWorkflowRunRef,
+    EndHooksAnswer, EndRequestOutcome, FeedReadOutcome, FireOutcome, HeldAnswer, HeldCall,
+    HeldRerun, HeldRerunKeyed, HeldSend, HeldSendBatch, HeldSendBatchKeyed, HeldSendKeyed,
+    HeldSignal, HeldSignalOrStart, HeldStart, HeldStartBatch, HeldStartBatchKeyed, HeldStartKeyed,
+    KeyedRerunOutcome, KeyedSendOutcome, KeyedStartOutcome, LiveCheckAnswer, OutboxInstallOutcome,
+    OutputWaitAnswer, PublishedAnswer, PublishedWaitAnswer, RegisterOutcome, Repeatable,
+    ReplayAnswer, ReplyWaitAnswer, RerunHeld, RerunOnCommit, RerunOutcome, RunForKeyAnswer,
+    ScheduleCreateOutcome, SendBatchHeld, SendHeld, SendOutcome, SentOnCommit, SetMaxOpenOutcome,
+    SignalHeld, SignalOrStartHeld, SignalOrStartOutcome, SignalOutcome, Signaled, StartBatchHeld,
+    StartHeld, StartOutcome, StateWaitAnswer, UnregisterOutcome, VersionMoveOutcome, WaitAnswer,
+    WaitError, WorkerStopped,
 };
 use crate::reasons::*;
 use crate::run_filters::RunFilter;
@@ -1614,10 +1614,8 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         &mut self,
         call: TaskCall<In, T, E>,
         key: Once,
-    ) -> Result<
-        SendHeld<TaskRunRef<In, T, E>, HeldSendKeyed<TaskRunRef<In, T, E>>>,
-        OutboxCallReason,
-    > {
+    ) -> Result<SendHeld<TaskRunRef<In, T, E>, HeldSendKeyed<TaskRunRef<In, T, E>>>, OutboxCallReason>
+    {
         let database = app_database_wire(self.app_database);
         let (run, text) = crate::caller_calls::send_held::<C, In, T, E, OutboxCallReason>(
             &mut self.route,

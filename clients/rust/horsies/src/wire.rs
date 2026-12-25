@@ -6,7 +6,6 @@
 //! nothing else. Every value is checked by the core in `ClientCore::run_request`, which reads the request back: a value
 //! outside its bound is an `InvalidCall`, never a panic.
 
-
 use horsies_core::operations::wire::context::request_members::ChildRunDeadline;
 use horsies_core::operations::wire::families::reads::MaxWait;
 use horsies_core::operations::wire::families::sends::requests::{
@@ -525,7 +524,11 @@ pub(crate) fn run_limit_wire_of(
         ScopeData::InputField { field } => RunLimitWire::InputField {
             limit: name,
             field: text(call, "input", field)?,
-            value: key_text_wire(call, "input", limit_key_text_of(call, field, input)?.as_bytes())?,
+            value: key_text_wire(
+                call,
+                "input",
+                limit_key_text_of(call, field, input)?.as_bytes(),
+            )?,
         },
     }))
 }
@@ -553,14 +556,9 @@ pub(crate) fn limit_key_text_of(
 
 /// The JSON bytes of the encoded input of a call, or why it does not encode.
 fn input_bytes(call: CallName, encoded: &Result<Vec<u8>, String>) -> Result<&[u8], InvalidCall> {
-    encoded.as_deref().map_err(|cause| {
-        invalid_call(
-            call,
-            InvalidCallCode::InputRefused,
-            "input",
-            cause.clone(),
-        )
-    })
+    encoded
+        .as_deref()
+        .map_err(|cause| invalid_call(call, InvalidCallCode::InputRefused, "input", cause.clone()))
 }
 
 /// The queue that a send names. A name with a NUL character is refused here; the core answers every other name that is not
@@ -594,12 +592,9 @@ pub(crate) fn task_target_and_item<In, T, E>(
     let input_json = input_bytes(name_of_call, call.encoded_input())?;
     let input = user_json(name_of_call, "input", input_json.to_vec())?;
     let run_limit = match entry {
-        Some(entry) => run_limit_wire_of(
-            name_of_call,
-            "task",
-            entry.run_limit.as_ref(),
-            input_json,
-        )?,
+        Some(entry) => {
+            run_limit_wire_of(name_of_call, "task", entry.run_limit.as_ref(), input_json)?
+        }
         None => None,
     };
     let priority: Option<TaskPriority> = options
@@ -1473,7 +1468,11 @@ mod tests {
                 continue;
             }
             let expected = vector["key_text"].as_str().expect("a key text");
-            assert_eq!(answer.expect(name).as_bytes(), expected.as_bytes(), "{name}");
+            assert_eq!(
+                answer.expect(name).as_bytes(),
+                expected.as_bytes(),
+                "{name}"
+            );
             accepted += 1;
         }
         assert_eq!(accepted, 6, "the fixture lists six accepted key vectors");

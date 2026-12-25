@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use horsies::{
-    HeldAnswer, CallName, HeldCallDefinition, HeldCallReason, HeldCallRefusalCode, HeldCallRun,
+    CallName, HeldAnswer, HeldCallDefinition, HeldCallReason, HeldCallRefusalCode, HeldCallRun,
     KeyedSendOutcome, Once, Task,
 };
 use horsies_test_support::poll;

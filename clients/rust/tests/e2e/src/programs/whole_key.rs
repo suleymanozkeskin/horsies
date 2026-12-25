@@ -96,10 +96,7 @@ impl Task for Work {
     type Error = NoError;
 
     fn spec() -> TaskSpec<Self> {
-        TaskSpec::new(Execution::Shared, GATED_BODY_TIMEOUT).run_limit(
-            TENANT
-                .per_key("tenant"),
-        )
+        TaskSpec::new(Execution::Shared, GATED_BODY_TIMEOUT).run_limit(TENANT.per_key("tenant"))
     }
 
     async fn run(

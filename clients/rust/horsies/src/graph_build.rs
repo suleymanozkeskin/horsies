@@ -502,7 +502,8 @@ impl GraphBuilderInner {
         {
             return (Some(field_name), None);
         }
-        match crate::wire::limit_key_text_of(CallName::Check, field, static_input.unwrap_or(b"{}")) {
+        match crate::wire::limit_key_text_of(CallName::Check, field, static_input.unwrap_or(b"{}"))
+        {
             Ok(key) => (Some(field_name), Some(key.into_bytes())),
             Err(refused) => {
                 self.record_error(format!(
@@ -530,11 +531,8 @@ impl GraphBuilderInner {
 
         let task_spec = self.specs.task(call.task_name());
         let run_limit = task_spec.and_then(|spec| spec.run_limit.clone());
-        let (run_limit_key_field, limit_key_json) = self.limit_fields_of(
-            run_limit.as_ref(),
-            static_input.as_deref(),
-            &input_bindings,
-        );
+        let (run_limit_key_field, limit_key_json) =
+            self.limit_fields_of(run_limit.as_ref(), static_input.as_deref(), &input_bindings);
 
         let opts = call.options();
         if opts.delay.is_some() {
@@ -606,11 +604,8 @@ impl GraphBuilderInner {
         };
         let wf_spec = self.specs.workflow(parts.name, parts.version);
         let run_limit = wf_spec.and_then(|spec| spec.run_limit.clone());
-        let (run_limit_key_field, limit_key_json) = self.limit_fields_of(
-            run_limit.as_ref(),
-            static_input.as_deref(),
-            &input_bindings,
-        );
+        let (run_limit_key_field, limit_key_json) =
+            self.limit_fields_of(run_limit.as_ref(), static_input.as_deref(), &input_bindings);
 
         let opts = parts.options;
         if opts.delay.is_some() {

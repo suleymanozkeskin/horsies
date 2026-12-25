@@ -1993,8 +1993,7 @@ macro_rules! durable_function_spec {
                 self
             }
             pub fn run_limit(mut self, limit: impl RunLimitScope) -> $spec<D> {
-                self.draft.shared.run_limit =
-                    Some(crate::sealed::LimitSource::to_data(&limit));
+                self.draft.shared.run_limit = Some(crate::sealed::LimitSource::to_data(&limit));
                 self
             }
             pub fn patch(mut self, patch: Patch) -> $spec<D> {

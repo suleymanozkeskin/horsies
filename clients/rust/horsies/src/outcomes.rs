@@ -806,12 +806,8 @@ impl AnyHeldCall {
         let held = text.to_owned();
         Ok(match crate::held_apply::held_record_of(&record).verb {
             HeldVerb::TaskSend => AnyHeldCall::Send(HeldSend::of_text(held, None)),
-            HeldVerb::TaskSendKeyed => {
-                AnyHeldCall::SendKeyed(HeldSendKeyed::of_text(held, None))
-            }
-            HeldVerb::TaskSendBatch => {
-                AnyHeldCall::SendBatch(HeldSendBatch::of_text(held, None))
-            }
+            HeldVerb::TaskSendKeyed => AnyHeldCall::SendKeyed(HeldSendKeyed::of_text(held, None)),
+            HeldVerb::TaskSendBatch => AnyHeldCall::SendBatch(HeldSendBatch::of_text(held, None)),
             HeldVerb::TaskSendBatchKeyed => {
                 AnyHeldCall::SendBatchKeyed(HeldSendBatchKeyed::of_text(held, None))
             }
@@ -829,9 +825,7 @@ impl AnyHeldCall {
             HeldVerb::WorkflowStartBatchKeyed => {
                 AnyHeldCall::StartBatchKeyed(HeldStartBatchKeyed::of_text(held, None))
             }
-            HeldVerb::WorkflowRerun => {
-                AnyHeldCall::RerunWorkflow(HeldRerun::of_text(held, None))
-            }
+            HeldVerb::WorkflowRerun => AnyHeldCall::RerunWorkflow(HeldRerun::of_text(held, None)),
             HeldVerb::WorkflowRerunKeyed => {
                 AnyHeldCall::RerunKeyedWorkflow(HeldRerunKeyed::of_text(held, None))
             }

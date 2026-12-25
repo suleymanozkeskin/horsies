@@ -1678,9 +1678,7 @@ pub enum OutboxError {
         expected: AppDatabaseName,
         actual: AppDatabaseName,
     },
-    #[error(
-        "held call storage {actual:?} does not match expected held_answer path {expected:?}"
-    )]
+    #[error("held call storage {actual:?} does not match expected held_answer path {expected:?}")]
     CallStorageMismatch {
         expected: DeferredCallStorage,
         actual: DeferredCallStorage,

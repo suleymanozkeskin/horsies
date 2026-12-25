@@ -288,7 +288,7 @@ pub mod t21 {
 #[cfg(feature = "t22_held_answer_of_another_verb")]
 pub mod t22 {
     use crate::fixtures::*;
-    use horsies::{HeldAnswer, Client, HeldSend, KeyedSendOutcome, TaskRunRef};
+    use horsies::{Client, HeldAnswer, HeldSend, KeyedSendOutcome, TaskRunRef};
     /// `held_answer` gives the outcome of its own verb: an unkeyed held send never answers `KeyConflict` (E0308).
     pub async fn case(app: &Client, call: HeldSend<TaskRunRef<Order, Receipt, ChargeError>>) {
         if let Ok(HeldAnswer::Resolved(KeyedSendOutcome::KeyConflict(_))) =
@@ -299,7 +299,7 @@ pub mod t22 {
 
 #[cfg(feature = "t23_parsed_held_call_without_its_verb")]
 pub mod t23 {
-    use horsies::{Client, AnyHeldCall};
+    use horsies::{AnyHeldCall, Client};
     /// A parsed held call is the closed union of the held verbs: `held_answer` takes the verb's own type, never
     /// the union (E0277).
     pub async fn case(app: &Client, text: &str) {

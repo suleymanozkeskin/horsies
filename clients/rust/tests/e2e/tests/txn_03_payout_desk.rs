@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use horsies::{
-    HeldAnswer, Client, KeyedRerunOutcome, KeyedSendOutcome, Once, Origin, OutboxInstallOutcome,
+    Client, HeldAnswer, KeyedRerunOutcome, KeyedSendOutcome, Once, Origin, OutboxInstallOutcome,
     PageRequest, RerunHeld, RunFilter, RunId, RunSummary, SendHeld, WaitError,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, wait_until};

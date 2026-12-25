@@ -9,8 +9,8 @@
 use std::time::Duration;
 
 use horsies::{
-    Attempt, AttemptStop, HeldAnswer, CallerStatementError, Config, Database, Definitions,
-    Execution, KeyedSendOutcome, NoError, Once, Retry, SendHeld, SentOnCommit, Task, TaskRunRef,
+    Attempt, AttemptStop, CallerStatementError, Config, Database, Definitions, Execution,
+    HeldAnswer, KeyedSendOutcome, NoError, Once, Retry, SendHeld, SentOnCommit, Task, TaskRunRef,
     TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, blocking,
 };
 use horsies_test_support::database::TestDatabase;

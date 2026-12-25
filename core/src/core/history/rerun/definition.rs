@@ -210,7 +210,9 @@ pub(super) fn rerun_run_limit(
                 })
             })?;
             Ok(Some(DeclaredRunLimitBinding::input_field(
-                name, key_field, key_value.as_bytes(),
+                name,
+                key_field,
+                key_value.as_bytes(),
             )))
         }
     }

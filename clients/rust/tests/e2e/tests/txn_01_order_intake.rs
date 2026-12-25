@@ -5,7 +5,7 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::{
-    HeldAnswer, Client, CommandOutcome, HeldSendKeyed, DurableRunRef, GraphRunRef,
+    Client, CommandOutcome, DurableRunRef, GraphRunRef, HeldAnswer, HeldSendKeyed,
     KeyedSendOutcome, NoError, Once, Origin, Reason, ReasonCode, RunEndKind, RunEnded, RunRef,
     RunningSteps, SendHeld, SentOnCommit, SignalDelivery, SignalHeld, SignalOutcome, StartHeld,
     StartOutcome, StepKind, TaskRunOpenCode, TaskRunRef, TaskRunState, WaitError, WorkflowRunEvent,

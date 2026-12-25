@@ -33,7 +33,9 @@ pub enum Bound {
 pub(crate) enum ScopeData {
     WholeLimit,
     /// The runs of one value of this top-level field of the input.
-    InputField { field: &'static str },
+    InputField {
+        field: &'static str,
+    },
     CreatingRun,
 }
 

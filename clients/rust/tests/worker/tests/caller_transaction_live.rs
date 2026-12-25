@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use horsies::{HeldAnswer, DurableFunction, Once, SignalOrStartOutcome, WaitAnswer};
+use horsies::{DurableFunction, HeldAnswer, Once, SignalOrStartOutcome, WaitAnswer};
 use horsies_test_worker::harness::Suite;
 use horsies_test_worker::instance::{Instance, Profile};
 use horsies_test_worker::tasks::workflow::{

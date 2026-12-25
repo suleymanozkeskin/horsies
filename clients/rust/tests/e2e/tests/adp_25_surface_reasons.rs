@@ -12,13 +12,13 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use chrono_tz::UTC;
 use horsies::{
-    AnyRunRef, ApplyRefusedCause, AttemptEnd, AttemptFacts, BatchSendOutcome, BatchStartOutcome,
-    BlockingTask, BuiltInCode, HeldAnswer, CallName, CancelScope, ChildProcessState, Client,
-    CommandOutcome, Config, Database, Deadline, AnyHeldCall, Definitions, DrainClock, DrainReason,
+    AnyHeldCall, AnyRunRef, ApplyRefusedCause, AttemptEnd, AttemptFacts, BatchSendOutcome,
+    BatchStartOutcome, BlockingTask, BuiltInCode, CallName, CancelScope, ChildProcessState, Client,
+    CommandOutcome, Config, Database, Deadline, Definitions, DrainClock, DrainReason,
     DurableFunction, DurableRunRef, DurableStepReadReason, EndRequestOutcome, ExecutionKind,
     FeedPosition, FeedReadOutcome, FeedReadReason, FeedStart, FireOutcome, Graph,
-    GraphStepReadReason, HeldNewRunReason, KeyedRun, KeyedSendOutcome, LimitKey, LimitPlace,
-    LiveCheckAnswer, NameKind, NamedTarget, NotCompleted, Once, OpsReadReason, Origin,
+    GraphStepReadReason, HeldAnswer, HeldNewRunReason, KeyedRun, KeyedSendOutcome, LimitKey,
+    LimitPlace, LiveCheckAnswer, NameKind, NamedTarget, NotCompleted, Once, OpsReadReason, Origin,
     OutboxInstallOutcome, PageRequest, PauseReason, PublishedValue, QuarantineReason, Reason,
     ReasonCode, RegisterOutcome, ReplayAnswer, RerunOutcome, ReturnedOutcome, RunEndKind,
     RunFilter, RunForKeyAnswer, RunId, RunKey, RunRef, RunStateCode, RunSummary, RunningSteps,
@@ -1356,9 +1356,7 @@ async fn committed_keyed_send(
     key: &str,
 ) -> SendHeld<
     horsies::TaskRunRef<program::Label, program::Done, horsies::NoError>,
-    horsies::HeldSendKeyed<
-        horsies::TaskRunRef<program::Label, program::Done, horsies::NoError>,
-    >,
+    horsies::HeldSendKeyed<horsies::TaskRunRef<program::Label, program::Done, horsies::NoError>>,
 > {
     let (mut pg_client, driver) = application_connection(url).await;
     let mut pg_tx = pg_client.transaction().await.expect("begin");
