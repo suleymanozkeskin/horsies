@@ -19,9 +19,7 @@
 use crate::workflow_engine::durable::context_database::{
     ContextDatabase, LeafRead, PoolUse, RunWrite,
 };
-use crate::workflow_engine::durable::invalid_call::{
-    step_input_not_encoded, InvalidDurableCall, StepHandleArgument,
-};
+use crate::workflow_engine::durable::invalid_call::{InvalidDurableCall, StepHandleArgument};
 pub(super) use pending_end::PendingStepEnd;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
@@ -197,6 +195,7 @@ mod pending_end_call_tests;
 #[cfg(test)]
 mod pending_end_tests;
 mod phase1;
+mod refused_input;
 #[cfg(test)]
 mod work_after_stop_tests;
 use after_phase1::{end_after_phase1, TurnAfterPhase1};
@@ -212,6 +211,8 @@ pub(super) mod step_batch;
 mod step_batch_rows;
 mod step_task;
 mod task_stops;
+
+use refused_input::RefusedInput;
 use task_stops::{BegunAttempts, StartedTaskStep, StopBound, TaskStop, TaskStopper};
 
 // ---------------------------------------------------------------------------
@@ -1192,12 +1193,14 @@ impl LeafNames {
 // DurableContext passed into durable function bodies
 // ---------------------------------------------------------------------------
 
-/// The end of a task step that failed at its start, so it has no task run.
-struct TaskStepEndedAtStart<'a> {
+/// The end of a step that failed at its start, so it has no task run and no
+/// child run.
+struct StepEndedAtStart<'a> {
     step_seq: i32,
+    kind: DurableStepKind,
     input_digest: Uuid,
-    /// The input of the step in its stored form, for its end hooks.
-    stored_input: &'a [u8],
+    /// The input of the step, for its end hooks.
+    input: RefusedStepInput<&'a [u8]>,
     /// The database time of the start, which is the end too.
     ended_at: DateTime<Utc>,
     ended_rank: i32,
@@ -1588,9 +1591,22 @@ impl DurableContext {
         let encoded_input = match encoded {
             Ok(encoded) => encoded,
             Err(err) => {
-                let refused = step_input_not_encoded(step_seq, &err);
-                let refused = self.refusal_on_an_active_run(refused, stop).await;
-                return Err(self.with_its_suspend_armed(refused));
+                let refused = RefusedInput {
+                    step_seq,
+                    kind: DurableStepKind::QueuedTask,
+                    call: StepCallKind::RunStep,
+                    input_digest,
+                    metadata: DurableStepMetadata::for_target(&req.task_name),
+                    end_hooks: &req.end_hooks,
+                };
+                // Boxed: the future of each start does not grow by a rare end.
+                Box::pin(self.end_step_without_stored_input(refused, &err, stop)).await?;
+                return Ok(DurableHandle {
+                    step_seq,
+                    kind: DurableStepKind::QueuedTask,
+                    task_run_id: None,
+                    child_workflow_run_id: None,
+                });
             }
         };
 
@@ -1651,10 +1667,11 @@ impl DurableContext {
             let deadline_at_start = match resolve_step_deadline(req.deadline, db_now) {
                 Ok(resolved) => resolved,
                 Err(NoTimeToBegin::DeadlinePassed { deadline: passed }) => {
-                    let ended = TaskStepEndedAtStart {
+                    let ended = StepEndedAtStart {
                         step_seq,
+                        kind: DurableStepKind::QueuedTask,
                         input_digest,
-                        stored_input: &encoded_input,
+                        input: RefusedStepInput::Stored(&encoded_input),
                         ended_at: db_now,
                         ended_rank: run.next_ended_rank,
                         code: DeadlineCause::DeadlinePassedBeforeAttempt.as_str(),
@@ -1664,7 +1681,7 @@ impl DurableContext {
                         ),
                     };
                     let recorded =
-                        self.fail_task_step_at_start_in(&mut tx, ended, meta, &end_hooks, deadline);
+                        self.fail_step_at_start_in(&mut tx, ended, meta, &end_hooks, deadline);
                     // Boxed: the future of each task step does not grow by a rare end.
                     let (step_row, outcome_row) = Box::pin(recorded).await?;
                     return Ok((step_row, Some(outcome_row), starts_hooks));
@@ -2184,9 +2201,26 @@ impl DurableContext {
         let encoded_input = match encoded {
             Ok(encoded) => encoded,
             Err(err) => {
-                let refused = step_input_not_encoded(step_seq, &err);
-                let refused = self.refusal_on_an_active_run(refused, stop).await;
-                return Err(self.with_its_suspend_armed(refused));
+                let refused = RefusedInput {
+                    step_seq,
+                    kind: DurableStepKind::ChildWorkflow,
+                    call: StepCallKind::RunChild,
+                    input_digest,
+                    metadata: DurableStepMetadata::for_child(
+                        &req.workflow_name,
+                        req.version,
+                        req.when_parent_ends,
+                    ),
+                    end_hooks: &req.end_hooks,
+                };
+                // Boxed: the future of each start does not grow by a rare end.
+                Box::pin(self.end_step_without_stored_input(refused, &err, stop)).await?;
+                return Ok(DurableHandle {
+                    step_seq,
+                    kind: DurableStepKind::ChildWorkflow,
+                    task_run_id: None,
+                    child_workflow_run_id: None,
+                });
             }
         };
 
@@ -4093,9 +4127,24 @@ impl DurableContext {
                     .await);
             }
         }
-        let (task, encoded_input) = self
-            .prepared_step_in_wake_up(step_seq, task_name, &plain_input, config.stored_value_limit)
-            .await?;
+        let at_call = open_before_this_call;
+        let encoded_input = match self.stored_step_input(&plain_input, at_call, &config) {
+            Ok(encoded) => encoded,
+            Err(err) => {
+                let refused = RefusedInput {
+                    step_seq,
+                    kind: DurableStepKind::InlineTask,
+                    call: StepCallKind::RunInlineStep,
+                    input_digest,
+                    metadata: DurableStepMetadata::for_target(task_name),
+                    end_hooks,
+                };
+                Box::pin(self.end_wake_up_step_without_stored_input(refused, &err, at_call))
+                    .await?;
+                return self.recorded_step_outcome(step_seq);
+            }
+        };
+        let task = self.listed_step_task(step_seq, task_name).await?;
 
         let end_hooks = self
             .step_end_hooks(step_seq, StepCallKind::RunInlineStep, end_hooks)
@@ -4377,9 +4426,24 @@ impl DurableContext {
                     .await);
             }
         }
-        let (task, encoded_input) = self
-            .prepared_step_in_wake_up(step_seq, task_name, &plain_input, config.stored_value_limit)
-            .await?;
+        let at_call = open_before_this_call;
+        let encoded_input = match self.stored_step_input(&plain_input, at_call, &config) {
+            Ok(encoded) => encoded,
+            Err(err) => {
+                let refused = RefusedInput {
+                    step_seq,
+                    kind: DurableStepKind::DatabaseTask,
+                    call: StepCallKind::RunDatabaseStep,
+                    input_digest,
+                    metadata: DurableStepMetadata::for_target(task_name),
+                    end_hooks,
+                };
+                Box::pin(self.end_wake_up_step_without_stored_input(refused, &err, at_call))
+                    .await?;
+                return self.recorded_step_outcome(step_seq);
+            }
+        };
+        let task = self.listed_step_task(step_seq, task_name).await?;
 
         let end_hooks = self
             .step_end_hooks(step_seq, StepCallKind::RunDatabaseStep, end_hooks)
@@ -4902,41 +4966,19 @@ impl DurableContext {
         refused
     }
 
-    /// What an inline or a database step needs before its transaction: the
-    /// registry facts of its task, and its input in the stored form. It writes
-    /// nothing. A run that is not active gives its own refusal, also when the
-    /// task is not listed or the input is refused.
-    async fn prepared_step_in_wake_up(
+    /// The registry facts of the task of an inline or a database step. It
+    /// writes nothing. A run that is not active gives its own refusal, also
+    /// when the task is not listed.
+    async fn listed_step_task(
         &mut self,
         step_seq: i32,
         task_name: &str,
-        plain_input: &[u8],
-        stored_value_limit: usize,
-    ) -> Result<(ListedTask, Vec<u8>), DurableBodyError> {
-        let encoded = encode_stored_bytes(
-            Some(self.codec.as_ref()),
-            plain_input,
-            &CodecContext {
-                root: CodecRoot::workflow_run(self.root_workflow_run_id),
-                role: CodecRole::Input,
-            },
-            Some(stored_value_limit),
-        );
-        let encoded_input = match encoded {
-            Ok(encoded) => encoded,
-            Err(err) => {
-                let refused = step_input_not_encoded(step_seq, &err);
-                return Err(self
-                    .refusal_on_an_active_run(refused, StopCheck::BeforeTheCall)
-                    .await);
-            }
-        };
+    ) -> Result<ListedTask, DurableBodyError> {
         match self.listed_task(step_seq, task_name).await {
-            Ok(task) => Ok((task, encoded_input)),
             Err(refused @ DurableBodyError::Quarantine(_)) => Err(self
                 .refusal_on_an_active_run(refused, StopCheck::BeforeTheCall)
                 .await),
-            Err(failed) => Err(failed),
+            listed => listed,
         }
     }
 
@@ -5292,12 +5334,12 @@ impl DurableContext {
         Ok(())
     }
 
-    /// Records the task step of `ended` as failed at its start, in `tx`: it
-    /// has no task run. Gives its rows, as a replay loads them.
-    async fn fail_task_step_at_start_in(
+    /// Records the step of `ended` as failed at its start, in `tx`, and starts
+    /// its end hooks. Gives its rows, as a replay loads them.
+    async fn fail_step_at_start_in(
         &self,
         tx: &mut Transaction<'_>,
-        ended: TaskStepEndedAtStart<'_>,
+        ended: StepEndedAtStart<'_>,
         metadata: DurableStepMetadata,
         hooks: &DeclaredEndHooks,
         deadline: WorkDeadline,
@@ -5311,7 +5353,7 @@ impl DurableContext {
         self.insert_failed_step_in_tx(
             tx,
             ended.step_seq,
-            DurableStepKind::QueuedTask,
+            ended.kind,
             None,
             None,
             Some(ended.input_digest),
@@ -5325,7 +5367,7 @@ impl DurableContext {
         )
         .await?;
         let refusal = RefusedStart {
-            input: RefusedStepInput::Stored(ended.stored_input),
+            input: ended.input,
             error: &envelope,
         };
         let step = (ended.step_seq, refusal);
@@ -5333,7 +5375,7 @@ impl DurableContext {
             .await?;
         let step = RecordedStepRow {
             step_seq: ended.step_seq,
-            kind: DurableStepKind::QueuedTask,
+            kind: ended.kind,
             state: DurableStepState::Failed,
             segment: self.cursor.segment(),
             task_run_id: None,

@@ -36,6 +36,8 @@ use crate::workflow_engine::port_tests::support::DurableBodyFuture;
 use crate::workflow_engine::wake_up::BegunWakeUp;
 
 const TASK: &str = "work.echo";
+/// One byte above the stored value limit of the fixture.
+const ABOVE_THE_STORED_LIMIT: usize = 8_388_609;
 /// A segment with room for every step of a counted run.
 pub(super) const WIDE_SEGMENT: i32 = 3_000;
 
@@ -142,8 +144,8 @@ async fn starts_and_waits(
     .await
 }
 
-/// Items that differ in each member that an item can have; the last one has a deadline
-/// that passed.
+/// Items that differ in each member that an item can have. One has a deadline that
+/// passed, and the last one an input above the stored value limit.
 fn items_with_every_member() -> Vec<DurableTaskBatchItem> {
     let hook = HookTargetSpec::Task {
         task_name: "work.retry".to_owned(),
@@ -171,8 +173,12 @@ fn items_with_every_member() -> Vec<DurableTaskBatchItem> {
                 instant: Utc::now() - TimeDelta::hours(1),
                 scope: DeadlineScope::BeforeFirstAttempt,
             }),
-            end_hooks: vec![hook],
+            end_hooks: vec![hook.clone()],
             ..item(b"5")
+        },
+        DurableTaskBatchItem {
+            end_hooks: vec![hook],
+            ..item(&vec![b'6'; ABOVE_THE_STORED_LIMIT])
         },
     ]
 }
@@ -263,7 +269,10 @@ async fn a_batch_writes_the_rows_of_a_loop_of_single_starts() {
     }
     assert_eq!(rows[0], rows[1], "the rows of the loop and of the batch");
     assert_eq!(written[0], written[1], "the feed events and the hook runs");
-    assert_eq!(written[0].1, 1, "the passed deadline started its hook");
+    assert_eq!(
+        written[0].1, 2,
+        "the passed deadline and the refused input each started their hook"
+    );
 }
 
 #[tokio::test]
