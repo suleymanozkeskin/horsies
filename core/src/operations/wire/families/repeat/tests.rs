@@ -300,14 +300,14 @@ async fn a_lost_signal_is_repaired_and_the_signal_is_in_the_buffer_once() {
 }
 
 #[tokio::test]
-async fn a_lost_signal_or_start_is_repaired_and_the_first_call_made_one_run() {
+async fn a_lost_signal_or_start_with_no_dedup_key_is_repaired_and_the_first_call_made_one_run() {
     let h = harness().await;
     let hooks = hooks();
     let client = client_under(h.db.url(), seam_of(&hooks));
     let values = b"{}\"go\"";
     let mut item = workflow_item(slot(0, 2));
     item["key"] = key("order-77");
-    let signal = json!({ "name": "approval", "payload": slot(2, 4), "match_key": { "declared": "NOT_TAKEN", "key": null }, "dedup_key": "go-1" });
+    let signal = json!({ "name": "approval", "payload": slot(2, 4), "match_key": { "declared": "NOT_TAKEN", "key": null } });
     let args = json!({ "workflow": workflow(DURABLE), "item": item, "signal": signal });
     let text = lose_reply(
         &client,

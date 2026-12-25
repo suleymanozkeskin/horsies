@@ -389,33 +389,25 @@ async fn a_wire_signal_or_start_with_no_run_of_its_key_starts_a_run_with_the_sig
     assert_eq!(again["signal"]["kind"], "duplicate", "{again}");
 }
 
-/// The reply of a `signal_or_start` of the app can be lost, and only its dedup key makes the same call again safe: a
-/// request with none has the wrong shape, and nothing is written.
+/// The dedup key is optional: `repeat` repairs a lost call with none.
 #[tokio::test]
-async fn a_wire_signal_or_start_with_no_dedup_key_is_a_defect_and_writes_nothing() {
+async fn a_wire_signal_or_start_with_no_dedup_key_starts_a_run_and_a_second_call_signals_it() {
     let h = harness().await;
     let mut item = workflow_item(slot(0, 2));
     item["key"] = key("order-78");
-    let absent = signal(slot(2, 4));
-    let mut null = absent.clone();
-    null["dedup_key"] = Value::Null;
-    for signal in [absent, null] {
-        let case = signal.to_string();
-        let args = json!({ "workflow": workflow(DURABLE), "item": item, "signal": signal });
-        let client = client_on(h.db.url());
-        let refused = tokio::spawn(async move {
-            call(&client, "signal_or_start_workflow", args, b"{}\"go\"").await
-        })
-        .await;
-        assert!(refused.is_err_and(|error| error.is_panic()), "{case}");
-    }
-    let runs: i64 = crate::test_support::connect(h.db.url())
-        .await
-        .query_one("SELECT count(*) FROM horsies.horsies_workflow_runs", &[])
-        .await
-        .expect("count the runs")
-        .get(0);
-    assert_eq!(runs, 0);
+    let args = json!({ "workflow": workflow(DURABLE), "item": item, "signal": signal(slot(2, 4)) });
+    let client = client_on(h.db.url());
+    let values = b"{}\"go\"";
+    let (first, _) =
+        answered(call(&client, "signal_or_start_workflow", args.clone(), values).await);
+    assert_eq!(first["kind"], "started_with_signal", "{first}");
+    let (second, _) = answered(call(&client, "signal_or_start_workflow", args, values).await);
+    assert_eq!(second["kind"], "signaled_open_run", "{second}");
+    assert_eq!(second["run"], first["run"]);
+    assert_ne!(
+        second["signal"]["kind"], "duplicate",
+        "a second call with no dedup key is a second signal: {second}"
+    );
 }
 
 #[tokio::test]

@@ -11,10 +11,10 @@ use std::any::Any;
 use horsies_core::operations::wire::context::request_members::ChildRunDeadline;
 use horsies_core::operations::wire::families::reads::MaxWait;
 use horsies_core::operations::wire::families::sends::requests::{
-    DedupedSignalOrStartRequest, DedupedSignalWire, QueueOption, RerunTaskRunRequest,
-    RerunWorkflowRunRequest, SendTaskBatchRequest, SendTaskRequest, SignalOrStartWorkflowRequest,
-    SignalWire, SignalWorkflowRequest, StartWorkflowBatchRequest, StartWorkflowRequest, TaskItem,
-    TaskPriority, TaskTarget, WakeUpPriority, WorkflowItem, WorkflowTarget, WorkflowVersion,
+    QueueOption, RerunTaskRunRequest, RerunWorkflowRunRequest, SendTaskBatchRequest,
+    SendTaskRequest, SignalOrStartWorkflowRequest, SignalWire, SignalWorkflowRequest,
+    StartWorkflowBatchRequest, StartWorkflowRequest, TaskItem, TaskPriority, TaskTarget,
+    WakeUpPriority, WorkflowItem, WorkflowTarget, WorkflowVersion,
 };
 use horsies_core::operations::wire::families::sends::values::{
     DeadlineScope, DueWire, OnceWire, PayloadWire, RetentionDays, RetentionWire, RunLimitWire,
@@ -915,33 +915,6 @@ pub(crate) fn signal_or_start_request<S: StartCall, P: Value, R, K>(
         trace: crate::trace_context::send_trace(),
         item,
         signal,
-    })
-}
-
-/// The request of the core for `signal_or_start` of an app: its signal has a dedup key by its type.
-pub(crate) fn deduped_signal_or_start_request<S: StartCall, P: Value, R>(
-    specs: &CallSpecs,
-    call: &S,
-    key: &Once,
-    signal: SignalCall<P, R, RepairBySameCall>,
-) -> Result<DedupedSignalOrStartRequest, InvalidCall> {
-    let request = signal_or_start_request(specs, call, key, signal)?;
-    let Some(dedup_key) = request.signal.dedup_key else {
-        crate::link::defect(
-            "signal_or_start".to_owned(),
-            "the signal has the type of a signal with a dedup key, and holds none".to_owned(),
-        );
-    };
-    Ok(DedupedSignalOrStartRequest {
-        workflow: request.workflow,
-        trace: request.trace,
-        item: request.item,
-        signal: DedupedSignalWire {
-            name: request.signal.name,
-            payload: request.signal.payload,
-            match_key: request.signal.match_key,
-            dedup_key,
-        },
     })
 }
 
