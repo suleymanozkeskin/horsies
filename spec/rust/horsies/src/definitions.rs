@@ -131,6 +131,15 @@ pub const SUPPORTED_EXECUTION_KINDS: &[ExecutionKind] = &[
     ExecutionKind::SharedThread,
 ];
 
+/// How much live output one attempt of a task stores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OutputLimit {
+    /// This many stored bytes, from 1: the bytes of each chunk and 112 bytes for its row and index entry.
+    Bytes(u64),
+    /// No limit. The output of an attempt then ends only before chunk number 2,147,483,647.
+    NoLimit,
+}
+
 /// What an isolated task body does at a stop request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OnStopRequest {
@@ -842,6 +851,11 @@ impl<D: Task> TaskSpec<D> {
     pub fn cancel_grace(self, grace: Duration) -> TaskSpec<D> {
         unimplemented!("API design crate")
     }
+    /// How much live output one attempt stores. No call: 1 GiB. The chunk that would pass the limit is not stored, the
+    /// output is cut there, and the body goes on.
+    pub fn output_limit(self, limit: OutputLimit) -> TaskSpec<D> {
+        unimplemented!("API design crate")
+    }
     /// What an isolated body does at a stop request. No call: `OnStopRequest::KillAfterGrace`. Isolated execution only:
     /// `check` refuses it on a shared task (`OnStopRequestOnSharedTask`).
     pub fn on_stop_request(self, on_stop_request: OnStopRequest) -> TaskSpec<D> {
@@ -879,6 +893,11 @@ impl<D: BlockingTask> BlockingTaskSpec<D> {
     }
     /// Isolated execution only (a thread seat cannot be cancelled). No call: 5 seconds.
     pub fn cancel_grace(self, grace: Duration) -> BlockingTaskSpec<D> {
+        unimplemented!("API design crate")
+    }
+    /// How much live output one attempt stores. No call: 1 GiB. The chunk that would pass the limit is not stored, the
+    /// output is cut there, and the body goes on.
+    pub fn output_limit(self, limit: OutputLimit) -> BlockingTaskSpec<D> {
         unimplemented!("API design crate")
     }
     /// Isolated execution only: `check` refuses it on a shared task (`OnStopRequestOnSharedTask`).

@@ -11,6 +11,8 @@
 
 use std::num::NonZeroU64;
 
+use serde::{Deserialize, Serialize};
+
 /// What each stored chunk counts besides its bytes: the row without its data and its entry in the
 /// primary key. By the page layout of PostgreSQL a chunk of one byte takes 76 bytes in the table
 /// (4 line pointer, 24 header, 42 columns, 1 length, 1 byte, rounded up to 8) and 36 in the index
@@ -30,7 +32,7 @@ pub(crate) const NO_OUTPUT_LIMIT_TEXT: &str = "NO_LIMIT";
 
 /// The most live output that one attempt stores: its chunks, each with [`OUTPUT_CHUNK_ROW_BYTES`].
 /// The chunk that would pass the limit is not stored; the end marker takes its place.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OutputLimit {
     /// From 1 to [`OUTPUT_LIMIT_MAXIMUM_BYTES`].
     Bytes(NonZeroU64),
@@ -51,4 +53,35 @@ impl OutputLimit {
             Self::NoLimit => i64::MAX,
         }
     }
+}
+
+/// The output limit in the options of a task.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TaskOutputLimit {
+    /// The task declares none: [`OutputLimit::OF_NO_DECLARATION`] holds for its attempts.
+    #[default]
+    NotDeclared,
+    Declared(OutputLimit),
+}
+
+impl TaskOutputLimit {
+    /// The member `output_limit` of the stored options, which `read_stored_options` reads: a number
+    /// of bytes, [`NO_OUTPUT_LIMIT_TEXT`], or no member for a task that declares none. Pure.
+    pub(crate) fn stored(self) -> Option<StoredOutputLimit> {
+        match self {
+            Self::NotDeclared => None,
+            Self::Declared(OutputLimit::Bytes(bytes)) => Some(StoredOutputLimit::Bytes(bytes)),
+            Self::Declared(OutputLimit::NoLimit) => {
+                Some(StoredOutputLimit::NoLimit(NO_OUTPUT_LIMIT_TEXT))
+            }
+        }
+    }
+}
+
+/// A declared output limit as the stored options hold it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub(crate) enum StoredOutputLimit {
+    Bytes(NonZeroU64),
+    NoLimit(&'static str),
 }

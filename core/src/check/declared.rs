@@ -31,6 +31,7 @@ use crate::core::task::declared_options::{
     check_declared_options, DeclaredMaxDelay, DeclaredMicroseconds, DeclaredRetry,
     DeclaredTaskOptions, RetryCodeScope,
 };
+use crate::core::task::TaskOutputLimit;
 
 /// A whole number as a client declares it, before the check reads it against
 /// the bound of its field. Each client reads its own number into one of the
@@ -251,6 +252,7 @@ pub enum DeclaredTaskPlacement {
         cancel_grace: DeclaredCancelGrace,
         /// Stop policy for isolated tasks; `NotSet` means the core default.
         on_stop_request: DeclaredOnStopRequest,
+        output_limit: DeclaredOutputLimit,
         /// None when the user named no retention: the core uses `default_retention`.
         retention: Option<DeclaredRetention>,
     },
@@ -265,6 +267,15 @@ pub enum DeclaredCancelGrace {
     NotSet,
     /// This many microseconds.
     Microseconds(DeclaredNumber),
+}
+
+/// How much live output one attempt of a queued task may store, as the task declares it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeclaredOutputLimit {
+    /// The task names none: the core uses `DEFAULT_OUTPUT_LIMIT_BYTES`.
+    NotSet,
+    Bytes(DeclaredNumber),
+    NoLimit,
 }
 
 /// The waits of a retry policy.
@@ -376,6 +387,7 @@ pub fn stored_step_options_text(
         execution: crate::broker::registries::ExecutionMode::Isolated,
         timeout_micros: timeout,
         cancel_grace_micros: DeclaredMicroseconds::NotSet,
+        output_limit: TaskOutputLimit::NotDeclared,
         retry: declared_retry,
         retry_codes: RetryCodeScope::AnyCustomCode,
     })
@@ -955,6 +967,7 @@ mod widened_for_tests {
                 run_limit: run_limit.clone(),
                 cancel_grace: DeclaredCancelGrace::NotSet,
                 on_stop_request: DeclaredOnStopRequest::NotSet,
+                output_limit: DeclaredOutputLimit::NotSet,
                 retention: Some(
                     (*retention)
                         .map(retention_of)

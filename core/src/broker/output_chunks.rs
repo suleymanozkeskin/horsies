@@ -761,6 +761,27 @@ where
     })
 }
 
+/// Cuts the output of the attempt of `fence` with a chunk that a limit of one byte does not take,
+/// so the append itself writes the end marker.
+#[cfg(test)]
+pub(crate) async fn cut_output_for_test(
+    pool: &CorePool,
+    fence: AttemptFence,
+    retention_class_id: i16,
+) -> Result<AppendOutputOutcome, OutputChunkError> {
+    let request = AppendOutputChunkRequest {
+        fence,
+        retention_class_id,
+        data: b"over the limit".to_vec(),
+        codec_root: CodecRoot::task_run(fence.task_run_id),
+        limit: OutputLimit::Bytes(std::num::NonZeroU64::MIN),
+    };
+    append_output_chunk(pool, StatementLog::Off, &request, None).await
+}
+
+#[cfg(test)]
+mod limit_tests;
+
 #[cfg(test)]
 mod tests {
     use chrono::Duration as ChronoDuration;
@@ -790,7 +811,7 @@ mod tests {
         }
     }
 
-    async fn send_and_begin(fx: &TaskSendFixture, tag: &str) -> (Uuid, AttemptFence) {
+    pub(super) async fn send_and_begin(fx: &TaskSendFixture, tag: &str) -> (Uuid, AttemptFence) {
         let cfg = PrepareSendConfig::default();
         let item = TaskSendItem::new("plain_task", fx.period_14d_class, tag.as_bytes().to_vec());
         let ans = send_task(
@@ -849,6 +870,7 @@ mod tests {
                     retention_class_id: fx.period_14d_class,
                     data: Vec::new(),
                     codec_root: CodecRoot::task_run(fence.task_run_id),
+                    limit: OutputLimit::NoLimit,
                 },
                 Some(&codec),
             )
@@ -865,6 +887,7 @@ mod tests {
                 retention_class_id: fx.period_14d_class,
                 data: b"hello ".to_vec(),
                 codec_root: CodecRoot::task_run(fence.task_run_id),
+                limit: OutputLimit::NoLimit,
             },
             Some(&codec),
         )
@@ -872,14 +895,10 @@ mod tests {
         .unwrap();
         match r1 {
             AppendOutputOutcome::Appended {
-                seq,
-                bytes_through,
-                kind,
-                ..
+                seq, bytes_through, ..
             } => {
                 assert_eq!(seq, 1);
                 assert_eq!(bytes_through, 7); // 1 header + 6 bytes
-                assert_eq!(kind, OutputChunkKind::Chunk);
             }
             other => panic!("expected Appended, got {other:?}"),
         }
@@ -893,6 +912,7 @@ mod tests {
                 retention_class_id: fx.period_14d_class,
                 data: b"world!".to_vec(),
                 codec_root: CodecRoot::task_run(fence.task_run_id),
+                limit: OutputLimit::NoLimit,
             },
             Some(&codec),
         )
@@ -903,7 +923,6 @@ mod tests {
             AppendOutputOutcome::Appended {
                 seq: 2,
                 bytes_through: 14,
-                kind: OutputChunkKind::Chunk,
                 ..
             }
         ));
@@ -980,6 +999,7 @@ mod tests {
                 retention_class_id: fx.period_14d_class,
                 data: b"stale".to_vec(),
                 codec_root: CodecRoot::task_run(wrong_gen.task_run_id),
+                limit: OutputLimit::NoLimit,
             },
             None,
         )
@@ -1006,6 +1026,7 @@ mod tests {
                 retention_class_id: fx.period_14d_class,
                 data: b"final-flush".to_vec(),
                 codec_root: CodecRoot::task_run(fence.task_run_id),
+                limit: OutputLimit::NoLimit,
             },
             None,
         )
@@ -1047,6 +1068,7 @@ mod tests {
                 retention_class_id: fx.period_14d_class,
                 data: b"too-late".to_vec(),
                 codec_root: CodecRoot::task_run(fence.task_run_id),
+                limit: OutputLimit::NoLimit,
             },
             None,
         )
@@ -1096,6 +1118,7 @@ mod tests {
                 retention_class_id: fx.period_14d_class,
                 data: vec![b'z'; max_plain_len + 1],
                 codec_root: CodecRoot::task_run(fence.task_run_id),
+                limit: OutputLimit::NoLimit,
             },
             None,
         )
@@ -1123,6 +1146,7 @@ mod tests {
                     retention_class_id: fx.period_14d_class,
                     data: full_chunk.clone(),
                     codec_root: CodecRoot::task_run(fence.task_run_id),
+                    limit: OutputLimit::NoLimit,
                 },
                 None,
             )
@@ -1132,11 +1156,9 @@ mod tests {
                 AppendOutputOutcome::Appended {
                     seq: got_seq,
                     bytes_through,
-                    kind,
                     ..
                 } => {
                     assert_eq!(got_seq, seq);
-                    assert_eq!(kind, OutputChunkKind::Chunk);
                     assert_eq!(bytes_through, i64::from(seq) * STORED_FULL_CHUNK);
                     last_bytes_through = bytes_through;
                 }
@@ -1175,42 +1197,6 @@ mod tests {
             }
             other => panic!("expected Chunks, got {other:?}"),
         }
-
-        // Also test explicit end marker + post-end refusal.
-        let end_res = append_output_end_marker(
-            &fx.core,
-            StatementLog::Off,
-            &AppendOutputEndRequest {
-                fence,
-                retention_class_id: fx.period_14d_class,
-            },
-        )
-        .await
-        .unwrap();
-        assert!(matches!(
-            end_res,
-            AppendOutputOutcome::Appended {
-                seq: 261,
-                bytes_through: 17_039_620,
-                kind: OutputChunkKind::EndMarker,
-                ..
-            }
-        ));
-
-        let after_marker = append_output_chunk(
-            &fx.core,
-            StatementLog::Off,
-            &AppendOutputChunkRequest {
-                fence,
-                retention_class_id: fx.period_14d_class,
-                data: b"after-end".to_vec(),
-                codec_root: CodecRoot::task_run(fence.task_run_id),
-            },
-            None,
-        )
-        .await
-        .unwrap();
-        assert_eq!(after_marker, AppendOutputOutcome::OutputEnded);
     }
 
     #[tokio::test]
@@ -1228,6 +1214,7 @@ mod tests {
                 retention_class_id: fx.period_14d_class,
                 data: b"ghost".to_vec(),
                 codec_root: CodecRoot::task_run(fence.task_run_id),
+                limit: OutputLimit::NoLimit,
             },
             None,
         )

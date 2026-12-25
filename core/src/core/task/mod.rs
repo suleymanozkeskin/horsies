@@ -43,10 +43,11 @@ pub use options::{
     MAX_JITTER_PERCENT, MAX_MAX_ATTEMPTS, MAX_RETRY_DURATION_MICROS, MIN_MAX_ATTEMPTS,
     MIN_RETRY_INTERVAL_MICROS,
 };
-pub(crate) use output_limit::NO_OUTPUT_LIMIT_TEXT;
 pub use output_limit::{
-    OutputLimit, DEFAULT_OUTPUT_LIMIT_BYTES, OUTPUT_CHUNK_ROW_BYTES, OUTPUT_LIMIT_MAXIMUM_BYTES,
+    OutputLimit, TaskOutputLimit, DEFAULT_OUTPUT_LIMIT_BYTES, OUTPUT_CHUNK_ROW_BYTES,
+    OUTPUT_LIMIT_MAXIMUM_BYTES,
 };
+pub(crate) use output_limit::{StoredOutputLimit, NO_OUTPUT_LIMIT_TEXT};
 pub use result::TaskResult;
 pub use result_blocks::{
     result_over_bound_envelope_text, result_over_bound_message, RefusedOutcome, ResultBlocks,

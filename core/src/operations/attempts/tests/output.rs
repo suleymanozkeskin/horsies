@@ -16,11 +16,11 @@ use super::support::{
     plain_codec, raised_defect, started_attempt, DoublingCodec, LostReplies, StartedAttempt,
     XorCodec,
 };
-use crate::broker::attempt_writes::write_attempt_output_end;
 use crate::broker::core_rows::StatementLog;
+use crate::broker::output_chunks::cut_output_for_test;
 use crate::broker::output_chunks::{
-    read_output_chunks, AppendOutputEndRequest, OutputChunkData, OutputChunkKind,
-    ReadOutputChunksRequest, ReadOutputOutcome,
+    read_output_chunks, OutputChunkData, OutputChunkKind, ReadOutputChunksRequest,
+    ReadOutputOutcome,
 };
 use crate::broker::pools::open_pools_for_test_url;
 use crate::catalog::{InvalidCallCode, TransientCode};
@@ -262,13 +262,10 @@ async fn a_write_after_the_end_marker_is_recorded_and_answers_success_and_stores
         .run(write(&attempt, b"last"))
         .await
         .expect("the chunk");
-    write_attempt_output_end(
+    cut_output_for_test(
         &attempt.fixture.core,
-        StatementLog::Off,
-        &AppendOutputEndRequest {
-            fence: attempt.fence,
-            retention_class_id: attempt.run.retention_class.get(),
-        },
+        attempt.fence,
+        attempt.run.retention_class.get(),
     )
     .await
     .expect("the end marker");
