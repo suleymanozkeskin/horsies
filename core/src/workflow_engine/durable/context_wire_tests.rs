@@ -293,6 +293,7 @@ fn wait_for_call(handle: &Value) -> WireCall {
             "kind": "bound",
             "target": {"kind": "after_duration", "duration_micros": WAIT_UNTIL_MICROS},
         },
+        "others": "LET_RUN",
     }))
 }
 
@@ -717,7 +718,7 @@ async fn a_refused_wire_value_of_a_signal_is_an_answer_and_the_run_completes() {
         "expected_workflow_name": "dur.parent",
         "signal_name": "s".repeat(256),
         "payload": payload,
-        "match_key": {"kind": "no_key"},
+        "match_key": {"declared": "NOT_TAKEN", "key": null},
         "dedup": {"kind": "by_request_id"},
         "request_id": crate::core::history::identity::uuid7::mint_task_id()
             .expect("mint request id"),
@@ -1511,7 +1512,7 @@ async fn wire_signal_uses_named_retention_in_request_and_sent_answer() {
                     "expected_workflow_name": "dur.parent",
                     "signal_name": "approval",
                     "payload": payload,
-                    "match_key": {"kind": "no_key"},
+                    "match_key": {"declared": "NOT_TAKEN", "key": null},
                     "dedup": {"kind": "by_request_id"},
                     "request_id": crate::core::history::identity::uuid7::mint_task_id()
                         .expect("mint request id"),

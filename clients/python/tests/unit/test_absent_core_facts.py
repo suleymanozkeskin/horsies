@@ -55,7 +55,7 @@ from horsies.core.caller_tx import (
 )
 from horsies.core.compile import _compile_code_schedule  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
 from horsies.core.durable import (
-    _declared_signal_name,  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
+    _declared_signal,  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
     _published_value_name,  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
     workflow_hook_version,
 )
@@ -75,7 +75,7 @@ class _UndecoratedSignal:
 
 def test_a_signal_class_without_a_declared_name_is_a_defect_with_the_subject() -> None:
     with pytest.raises(HorsiesDefect) as raised:
-        _declared_signal_name(_UndecoratedSignal, 'ctx.wait_first')
+        _declared_signal(_UndecoratedSignal, 'ctx.wait_first')
     assert raised.value.subject == 'ctx.wait_first'
     assert '_UndecoratedSignal' in raised.value.cause
 

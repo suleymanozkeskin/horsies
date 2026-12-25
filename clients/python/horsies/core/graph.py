@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, Protocol, TypeI
 
 from horsies.core.bridge_dict import BridgeDict
 from horsies._catalog.defaults import GRAPH_BLUEPRINT_DATA_VERSION
-from horsies._class_markers import signal_name_of
+from horsies._class_markers import signal_match_key_rule_of, signal_name_of
 from horsies._sites import SourceSite, caller_site
 from horsies.core.deadline_scope import deadline_first_attempt_only
 from horsies.core.run_limit_key import limit_key_field, limit_key_json
@@ -487,7 +487,7 @@ class GraphBuildState:
                 'body': {
                     'SIGNAL_WAIT': {
                         'signal_name': sig_name,
-                        'match_key': match_key,
+                        'match_key': {'declared': signal_match_key_rule_of(signal_cls), 'key': match_key},
                         'until': _encode_timer(until),
                         'publish_as': None,
                     }

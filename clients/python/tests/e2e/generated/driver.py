@@ -48,7 +48,18 @@ from tests.e2e.generated.case import (
 from tests.e2e.generated.model import DeliveryOutcome
 from tests.e2e.generated.interpreter_support import SendRecord
 from tests.e2e.generated.palette import Palette
-from tests.e2e.generated.palette_types import GenAsk, GenError, GenNote, GenTight, NodeValue, RunIn, RunSummary
+from tests.e2e.generated.palette_types import (
+    GenAsk,
+    GenError,
+    GenNote,
+    GenTight,
+    KeyedGenAsk,
+    KeyedGenNote,
+    KeyedGenTight,
+    NodeValue,
+    RunIn,
+    RunSummary,
+)
 from tests.e2e.generated.program_text import run_input, work_input
 from tests.e2e.generated.runs import EngineFailure, RunHandle, index_runs, open_run_count
 
@@ -166,13 +177,14 @@ async def live_worker_ids(app: horsies.AsyncHorsies) -> frozenset[object] | Engi
 
 
 def _signal_payload(kind: SendSignal) -> GenNote | GenTight | GenAsk:
+    keyed = kind.match_key is not None
     match kind.signal:
         case 'GenNote':
-            return GenNote(text=kind.payload)
+            return KeyedGenNote(text=kind.payload) if keyed else GenNote(text=kind.payload)
         case 'GenTight':
-            return GenTight(word=kind.payload)
+            return KeyedGenTight(word=kind.payload) if keyed else GenTight(word=kind.payload)
         case 'GenAsk':
-            return GenAsk(question=kind.payload)
+            return KeyedGenAsk(question=kind.payload) if keyed else GenAsk(question=kind.payload)
 
 
 async def _signal(app: horsies.AsyncHorsies, ref: horsies.AnyWorkflowRunRef, kind: SendSignal) -> object:

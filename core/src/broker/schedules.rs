@@ -1006,6 +1006,9 @@ pub enum ScheduleError {
     #[error("schedule {name:?} is already owned by data and cannot be claimed by code sync")]
     ScheduleNameOwnedByData { name: String },
 
+    #[error("schedule {name:?} belongs to the schedule set {owner_set:?}")]
+    ScheduleNameOwnedByOtherSet { name: String, owner_set: String },
+
     #[error("schedule name {name:?} is already taken (owner: {existing_owner:?})")]
     ScheduleNameTaken {
         name: String,
@@ -1205,7 +1208,7 @@ static INSERT_SCHEDULE_NAME: TypedStatement = TypedStatement::new(
 
 static LOOKUP_SCHEDULE_OWNER: TypedStatement = TypedStatement::new(
     "schedules_lookup_owner",
-    "SELECT owner FROM horsies.horsies_schedule_definitions WHERE schedule_name_id = $1",
+    "SELECT owner, schedule_set FROM horsies.horsies_schedule_definitions WHERE schedule_name_id = $1",
     &[ParameterType::Int4],
 );
 
@@ -1234,14 +1237,14 @@ static UPSERT_CODE_SCHEDULE_DEFINITION: TypedStatement = TypedStatement::new(
     "INSERT INTO horsies.horsies_schedule_definitions ( \
          schedule_name_id, command_id, request_digest, created_at, deadline_after, \
          task_name_id, workflow_id, workflow_version, catch_up, priority, retention_class_id, \
-         owner, target_kind, input, pattern, time_zone \
+         owner, target_kind, input, pattern, time_zone, schedule_set \
      ) VALUES ( \
          $1, NULL, $2, $3, \
          CASE WHEN $4::bigint IS NULL THEN NULL \
               ELSE ($4::bigint * interval '1 microsecond') \
          END, \
          $5, $6, $7, $8, $9, $10, \
-         1::smallint, $11, $12, $13, $14 \
+         1::smallint, $11, $12, $13, $14, $15 \
      ) \
      ON CONFLICT (schedule_name_id) DO UPDATE SET \
          request_digest = EXCLUDED.request_digest, \
@@ -1256,7 +1259,7 @@ static UPSERT_CODE_SCHEDULE_DEFINITION: TypedStatement = TypedStatement::new(
          input = EXCLUDED.input, \
          pattern = EXCLUDED.pattern, \
          time_zone = EXCLUDED.time_zone \
-     WHERE horsies_schedule_definitions.owner = 1",
+     WHERE horsies_schedule_definitions.schedule_set = EXCLUDED.schedule_set",
     &[
         ParameterType::Int4,
         ParameterType::Uuid,
@@ -1270,6 +1273,7 @@ static UPSERT_CODE_SCHEDULE_DEFINITION: TypedStatement = TypedStatement::new(
         ParameterType::Int2,
         ParameterType::Int2,
         ParameterType::Bytea,
+        ParameterType::Text,
         ParameterType::Text,
         ParameterType::Text,
     ],
@@ -1387,10 +1391,10 @@ static LIST_UNLISTED_CODE_SCHEDULES: TypedStatement = TypedStatement::new(
     "SELECT d.schedule_name_id, n.name \
      FROM horsies.horsies_schedule_definitions d \
      JOIN horsies.horsies_schedule_names n ON n.schedule_name_id = d.schedule_name_id \
-     WHERE d.owner = 1 \
+     WHERE d.schedule_set = $2 \
        AND d.schedule_name_id <> ALL($1::int4[]) \
      ORDER BY d.schedule_name_id ASC",
-    &[ParameterType::Int4Array],
+    &[ParameterType::Int4Array, ParameterType::Text],
 );
 
 static DELETE_UNLISTED_CODE_DEFINITIONS: TypedStatement = TypedStatement::new(
@@ -2499,24 +2503,27 @@ fn decode_schedule_record(
 // 1. Code-owned schedule synchronization
 // ---------------------------------------------------------------------------
 
-/// Synchronize the full declared set of code-owned schedules (`owner = 1`).
+/// Synchronize the code-owned schedules (`owner = 1`) of the schedule set `schedule_set`.
 ///
 /// Runs in one synchronous `READ COMMITTED` transaction:
 /// 1. Acquires `pg_advisory_xact_lock(LOCK_NS_REGISTRY_ORDER, 0)` first.
 /// 2. Locks existing `horsies_schedule_state` rows in ascending `schedule_name_id` order.
 /// 3. Upserts every listed schedule (`owner = 1`), refusing with
-///    [`ScheduleError::ScheduleNameOwnedByData`] if any listed name is owned by data.
+///    [`ScheduleError::ScheduleNameOwnedByData`] if any listed name is owned by data, and with
+///    [`ScheduleError::ScheduleNameOwnedByOtherSet`] if another schedule set owns it.
 /// 4. Recalculates `next_fire_at` ONLY when `config_hash` changed or the
 ///    schedule had no definition (preserving `firing_state`, pause facts, and
 ///    `fire_count`).
-/// 5. Deletes unlisted code-owned definitions while keeping
+/// 5. Deletes the definitions of the set that the list does not name, while keeping
 ///    `horsies_schedule_names` and `horsies_schedule_state` intact.
 pub(crate) async fn sync_code_schedules(
     pool: &CorePool,
     log: StatementLog,
+    schedule_set: &str,
     schedules: &[CodeScheduleInput],
     codec: Option<&dyn ValueCodec>,
 ) -> Result<SyncCodeSchedulesOutcome, ScheduleError> {
+    validate_schedule_name(schedule_set)?;
     let mut seen_names: BTreeSet<&str> = BTreeSet::new();
     let mut prepared: BTreeMap<String, PreparedScheduleDef> = BTreeMap::new();
     for item in schedules {
@@ -2546,7 +2553,7 @@ pub(crate) async fn sync_code_schedules(
         .await
         .map_err(BrokerError::from)?;
 
-    let res = sync_code_schedules_in_tx(&mut tx, log, &prepared, deadline).await;
+    let res = sync_code_schedules_in_tx(&mut tx, log, schedule_set, &prepared, deadline).await;
     match res {
         Ok(outcome) => {
             commit_or_outcome_unknown(tx, deadline).await?;
@@ -2562,6 +2569,7 @@ pub(crate) async fn sync_code_schedules(
 async fn sync_code_schedules_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
+    schedule_set: &str,
     prepared: &BTreeMap<String, PreparedScheduleDef>,
     deadline: WorkDeadline,
 ) -> Result<SyncCodeSchedulesOutcome, ScheduleError> {
@@ -2668,6 +2676,15 @@ async fn sync_code_schedules_in_tx(
                     name: def.name.clone(),
                 });
             }
+            let owner_set: Option<String> =
+                column(owner_row, &LOOKUP_SCHEDULE_OWNER, "schedule_set")
+                    .map_err(BrokerError::from)?;
+            if let Some(owner_set) = owner_set.filter(|set| set != schedule_set) {
+                return Err(ScheduleError::ScheduleNameOwnedByOtherSet {
+                    name: def.name.clone(),
+                    owner_set,
+                });
+            }
         }
 
         let _ = execute_in(
@@ -2689,6 +2706,7 @@ async fn sync_code_schedules_in_tx(
                 .value(&def.encoded_input)
                 .value(&def.pattern_text)
                 .value(&def.timezone)
+                .value(&schedule_set)
                 .finish(),
             deadline,
         )
@@ -2761,7 +2779,7 @@ async fn sync_code_schedules_in_tx(
         listed_ids.push(schedule_name_id);
     }
 
-    // Remove the definitions of unlisted code-owned schedules (keeping their
+    // Remove the definitions of the set that the list does not name (keeping their
     // horsies_schedule_names and horsies_schedule_state rows).
     let unlisted_rows = query_in(
         tx,
@@ -2769,6 +2787,7 @@ async fn sync_code_schedules_in_tx(
         &LIST_UNLISTED_CODE_SCHEDULES
             .bind()
             .value(&listed_ids)
+            .value(&schedule_set)
             .finish(),
         deadline,
     )

@@ -243,7 +243,7 @@ def test_a_schedule_name_with_a_lone_surrogate_is_a_check_problem_and_not_a_rais
         timezone=ZoneInfo('UTC'),
         catch_up=1,
     )
-    result = horsies.check(horsies.Definitions(tasks=(_wire_task,), schedules=(schedule,)))
+    result = horsies.check(horsies.Definitions(tasks=(_wire_task,), schedules=horsies.ScheduleSet('test', (schedule,))))
     assert isinstance(result, horsies.Err), result
     assert isinstance(result.error, horsies.InvalidConfig), result
     problems = [(p.code, p.subject.text) for p in result.error.problems]

@@ -112,7 +112,7 @@ async def render_report(attempt: AsyncAttempt, input: ChargeInput) -> TaskResult
 - Shared thread: a `def` body cannot be cancelled in place. It takes no `cancel_grace` (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`).
 - An attempt over its `timeout` ends with `TASK_TIMEOUT`, or with `TASK_STUCK` when the body does not stop and horsies kills its child process.
 - Isolated: the process is the boundary. `cancel_grace` after a cancel it is killed (`KILL_AFTER_GRACE`, the default),
-  or it is left to the body (`LEAVE_TO_BODY`): the body checks `attempt.stop_request()`. Its timeout is a stop request too: a body that goes on is killed after `cancel_grace` (5 s with `LEAVE_TO_BODY`).
+  or it is left to the body (`LEAVE_TO_BODY`): the body checks `attempt.stop_request()` in its loop. `check` lists a body that never does (`STOP_REQUEST_NOT_READ`, a finding). Its timeout is a stop request too: a body that goes on is killed after `cancel_grace` (5 s with `LEAVE_TO_BODY`).
 - Every `async def` body awaits the asyncio tasks and the `asyncio.to_thread` calls that it starts. The attempt ends only after they have ended.
   An isolated run that leaves such work costs its child process.
 - A shared child that dies without a known culprit: each attempt that ran in it ends with `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`.
@@ -173,7 +173,7 @@ async def sync_account(attempt: AsyncAttempt, input: ChargeInput) -> TaskResult[
 - `Retention.days(n)` (1 to 18,250) or `Retention.forever()` sets how long an ended run is kept. `Definitions(default_retention=...)` sets the default.
 - A `RunLimit` bounds the open runs under one name. `when_full=WhenFull.WAIT` queues the run in arrival order (bounded by its deadline).
   `WhenFull.REFUSE` gives `NotSent(RunLimitFull)` and writes nothing. `per_key` limits per key of the input. `per_creating_run` limits per creating run (the run whose body makes the call). Runs that no run makes (a call of the app, a fire of a schedule, a rerun) count together, as one creating run.
-  `place_reuse_delay=` is the least time from the start of one run to the start of the next in the same place. It counts from the take of the place, so it is no pause after the end: a run that takes longer than the delay (a batch of variable length) is followed at once. For a gap from end to start, the body sleeps at its end.
+  `place_reuse_delay=` keeps a place closed for a time. `PlaceReuseDelay.from_take(d)` is a rate, from the start of one run to the start of the next: a run longer than the delay is followed at once. `PlaceReuseDelay.from_end(d)` is a gap, from the end of one run to the start of the next, also after a crash or a timeout. Do not sleep in the body for a gap.
 - Change the live bound with `app.limits.set_max_open(...)`. See `monitoring.md`.
 
 ## The attempt
@@ -221,7 +221,7 @@ async def import_rows(attempt: AsyncAttempt, input: ChargeInput) -> TaskResult[i
 ```
 
 A task that uses a published value lists it in `published=(...)`.
-Read the latest value with `app.published(run, PROGRESS)` or wait for a newer one with `app.wait_published(...)`.
+Read the latest value with `app.published(run, PROGRESS)` or wait for a newer one with `app.wait_published(...)`: `Seen(value, token)`, `NoNewValueYet(state)` (the run is open: wait again) or `NoMoreValues(end)` (the run ended: stop).
 
 ## Send a task
 
@@ -317,12 +317,13 @@ async def wait_for_charge(app: AsyncHorsies, run: TaskRunRef[ChargeInput, Receip
 
 ## Lost replies
 
-A reply can be lost after the commit. The outcome is then `MaybeSent`, `MaybeStarted`, `MaybeSignaled` or `MaybeRerun`. `reason.retry` says the repair. A command, a schedule write and a schedule fire have no key. Their `Maybe` has `ONLY_AS_REPEAT`, and `app.repeat` does not take it. They set a state, so make the same call again: its answer shows whether the first call was applied (for example, a second `pause` answers `AlreadyInTargetState`). A `signal_or_start` with no dedup key cannot be repaired; give a dedup key.
+A reply can be lost after the commit. The outcome is then `MaybeSent`, `MaybeStarted`, `MaybeSignaled` or `MaybeRerun`. `reason.retry` says the repair. A command, a schedule write and a schedule fire give `MaybeApplied`, `MaybeScheduleCreated` or `MaybeFired`.
 
 | `reason.retry` | Repair |
 |---|---|
 | `SAME_CALL_AGAIN` | The call had a key (or a signal dedup key). Call it again. |
-| `ONLY_AS_REPEAT` | The call had no key. After a send, a batch send, a start, a signal or a rerun, call `app.repeat(maybe)`. Never call `send` again: it writes a second run. |
+| `ONLY_AS_REPEAT` | The call had no key. Call `app.repeat(maybe)`. Never call `send` again: it writes a second run. |
+| `SAME_CALL_READS_THE_STATE` | A command, a schedule write or a schedule fire. Make the same call again: its answer says which state it found (a second `pause` answers `AlreadyInTargetState`). `app.repeat` does not take it. |
 | `RECONCILE_BY_IDS` | `app.repeat` answered `MaybeSent`: no call can tell whether the first call committed. Read the runs that `maybe.reason.run_ids` names. |
 
 ```python
@@ -374,7 +375,12 @@ async def cancel_then_rerun(app: AsyncHorsies, run: TaskRunRef[ChargeInput, Rece
 ## Caller transactions
 
 `app.transaction(connection)` wraps a driver connection that holds an open transaction on the horsies database.
-An unkeyed send is written in that transaction. The run exists if and only if the caller commits.
+The object of a call says when the call takes effect:
+
+- `tx.now` writes the call in that transaction: `send`, `send_batch`, `rerun`. The run exists if and only if the caller commits.
+- `tx.after_commit` holds the call: `send_keyed`, `send_batch_keyed`, `start`, `start_keyed`, `start_batch`, `start_batch_keyed`, `signal`, `signal_or_start`, `rerun_keyed`. horsies applies it after the commit, and the apply can refuse it.
+
+The transaction has no call of its own.
 Horsies never commits or rolls back for the caller.
 
 <!-- check: skip partial -- the block needs a psycopg connection to a live database -->
@@ -389,17 +395,17 @@ async def send_with_the_order(app: AsyncHorsies, order_id: str) -> None:
     async with await psycopg.AsyncConnection.connect(os.environ['DATABASE_URL']) as connection:
         async with connection.transaction():
             tx = app.transaction(connection)
-            match await tx.send(charge_card, ChargeInput(account=order_id, cents=500)):
+            match await tx.now.send(charge_card, ChargeInput(account=order_id, cents=500)):
                 case SentOnCommit(run):
                     print(f'will exist after the commit: {run.id.to_text()}')
                 case NotSent(reason):
                     raise RuntimeError(f'send refused: {reason.code}')
 ```
 
-- `AsyncCallerTransaction` and `CallerTransaction` (blocking) give `SentOnCommit`, `NotSent(CallerTransactionFailed)`, `NotSent(InvalidCall)` or `NotSent(DeployError)`. They give no `Maybe...`.
-- Every call except an unkeyed send, send batch and rerun is held and applied after the commit. Read its answer with `app.call_answer(call)`.
+- `tx.now.send` gives `SentOnCommit`, `NotSent(CallerTransactionFailed)`, `NotSent(InvalidCall)` or `NotSent(DeployError)`. A call in a caller transaction gives no `Maybe...`. The types are `AsyncCallerTransaction` and `CallerTransaction` (blocking).
+- A call of `tx.after_commit` gives a held outcome (`SendHeld`, `StartHeld`, `SignalHeld`, ...). Read its answer with `app.call_answer(call)`. A refusal at the apply also writes a `HeldCallRefusedEvent` to the feed and to `app.ops.on_notice`.
 - `app.transaction(connection, database='name')` wraps a connection to a separate app database declared in `AppDatabase`.
-  Each call then writes one outbox row, and a worker relays it. Install the outbox table once with `await app.ops.install_outbox('name')`. See `configs.md`.
+  It has only `tx.after_commit`, with every call. Each call writes one outbox row, and a worker relays it. Install the outbox table once with `await app.ops.install_outbox('name')`. See `configs.md`.
 
 ## The blocking client
 

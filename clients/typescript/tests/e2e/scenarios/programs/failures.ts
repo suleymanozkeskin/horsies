@@ -477,6 +477,7 @@ export function program(mode: Mode): Program {
       blockedBody,
     ],
     workflows: [catalogueBody],
+    cluster: { storedValueLimitBytes: STORED_VALUE_LIMIT_BYTES },
   });
 
   const tasks: Record<string, TaskDefinition<any, any, any>> = {
@@ -509,7 +510,6 @@ export function workerProfile(_mode: Mode): WorkerProfileOptions {
   return {
     isolated: ISOLATED_PROCESSES,
     sharedSeats: SEATS_PER_SHARED_PROCESS,
-    storedValueLimitBytes: STORED_VALUE_LIMIT_BYTES,
   };
 }
 

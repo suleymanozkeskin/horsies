@@ -208,7 +208,7 @@ async fn outbox_send_start_and_signal_or_start_with_no_retention_store_not_set()
     let call = json!({
         "workflow": workflow_target(),
         "item": item,
-        "signal": { "name": "go", "payload": slot(2, 5) },
+        "signal": { "name": "go", "payload": slot(2, 5), "match_key": { "declared": "NOT_TAKEN", "key": null } },
     });
     let payload = f
         .payload_of("signal_or_start_workflow_in_caller", call, values)
@@ -325,7 +325,7 @@ async fn outbox_signal_writes_a_names_row_with_the_horsies_pool_unreachable() {
     let call = json!({
         "run": run.to_string(),
         "workflow": WORKFLOW,
-        "signal": { "name": "go", "payload": whole(payload) },
+        "signal": { "name": "go", "payload": whole(payload), "match_key": { "declared": "NOT_TAKEN", "key": null } },
     });
     f.call_and_check("signal_workflow_in_caller", call, payload, 2, "outboxed")
         .await;
@@ -340,7 +340,7 @@ async fn outbox_signal_or_start_writes_a_names_row_with_the_horsies_pool_unreach
     let call = json!({
         "workflow": workflow_target(),
         "item": item,
-        "signal": { "name": "go", "payload": slot(2, 5) },
+        "signal": { "name": "go", "payload": slot(2, 5), "match_key": { "declared": "NOT_TAKEN", "key": null } },
     });
     f.call_and_check(
         "signal_or_start_workflow_in_caller",
@@ -420,7 +420,7 @@ async fn outbox_calls_check_the_app_definitions_before_they_write_a_row() {
     let undeclared_signal = json!({
         "run": run.to_string(),
         "workflow": WORKFLOW,
-        "signal": { "name": "ghost_signal", "payload": whole(input) },
+        "signal": { "name": "ghost_signal", "payload": whole(input), "match_key": { "declared": "NOT_TAKEN", "key": null } },
     });
     let record = f
         .refusal("signal_workflow_in_caller", undeclared_signal, input)

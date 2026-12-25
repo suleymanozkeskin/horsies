@@ -218,11 +218,12 @@ async fn scenario(mode: Mode) {
     let released = app
         .signal(
             &o1,
-            RELEASE
-                .with(Release {
+            RELEASE.with_match_key(
+                Release {
                     reason: "paid".to_owned(),
-                })
-                .match_key("o1"),
+                },
+                "o1",
+            ),
         )
         .await;
     match released {

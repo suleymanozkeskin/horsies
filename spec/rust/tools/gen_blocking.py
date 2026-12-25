@@ -15,7 +15,10 @@ SOURCE = pathlib.Path(__file__).resolve().parent.parent / "horsies" / "src"
 # (source file, impl header as written in the source) of the surfaces that have a blocking twin.
 SURFACES = [
     ("client.rs", "impl<'c, C: TransactionConnection> CallerTransaction<'c, C> {"),
+    ("client.rs", "impl<'t, C: TransactionConnection> CallsNow<'t, C> {"),
+    ("client.rs", "impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {"),
     ("client.rs", "impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {"),
+    ("client.rs", "impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {"),
     ("client.rs", "impl Schedules {"),
     ("client.rs", "impl Queues {"),
     ("client.rs", "impl Limits {"),
@@ -75,15 +78,31 @@ impl StepConnection {
     }
 }
 
-/// The caller's own transaction on the horsies database (blocking). The same inline and held rules as
-/// [`crate::CallerTransaction`]; no `Drop`.
+/// The caller's own transaction on the horsies database (blocking), as [`crate::CallerTransaction`]: `now()` writes a call
+/// in the transaction, `after_commit()` holds it. No `Drop`.
 pub struct CallerTransaction<'c, C: TransactionConnection = StepConnection> {
     connection: &'c mut C,
 }
 
-/// The caller's own transaction on a separate app database (blocking). Every call is held.
+/// The caller's own transaction on a separate app database (blocking), as [`crate::OutboxTransaction`]: it has only
+/// `after_commit()`.
 pub struct OutboxTransaction<'c, C: CallerConnection> {
     connection: &'c mut C,
+}
+
+/// `tx.now()` (blocking): the calls that are written in the transaction, as [`crate::CallsNow`].
+pub struct CallsNow<'t, C: TransactionConnection = StepConnection> {
+    connection: &'t mut C,
+}
+
+/// `tx.after_commit()` (blocking): the held calls, as [`crate::CallsAfterCommit`].
+pub struct CallsAfterCommit<'t, C: TransactionConnection = StepConnection> {
+    connection: &'t mut C,
+}
+
+/// `tx.after_commit()` of a transaction on an app database (blocking), as [`crate::OutboxCallsAfterCommit`].
+pub struct OutboxCallsAfterCommit<'t, C: CallerConnection> {
+    connection: &'t mut C,
 }
 
 /// Schedules at run time (blocking).

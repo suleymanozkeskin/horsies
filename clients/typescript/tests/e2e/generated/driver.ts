@@ -177,16 +177,18 @@ function signalPayload(kind: SendSignal): unknown {
   }
 }
 
-function signalDefinition(pal: Palette, name: string): unknown {
-  switch (name) {
+function signalDefinition(pal: Palette, kind: SendSignal): unknown {
+  const signals = kind.match_key === null ? pal.signals : pal.keyedSignals;
+
+  switch (kind.signal) {
     case "GenNote":
-      return (pal as any).signals.GenNote;
+      return signals.GenNote;
     case "GenTight":
-      return (pal as any).signals.GenTight;
+      return signals.GenTight;
     case "GenAsk":
-      return (pal as any).signals.GenAsk;
+      return signals.GenAsk;
     default:
-      throw new Error(`unknown signal ${name}`);
+      throw new Error(`unknown signal ${String(kind.signal)}`);
   }
 }
 
@@ -297,7 +299,7 @@ export async function sendEvent(app: any, pal: Palette, index: number, event: Ev
 
   switch (kind.t) {
     case "SendSignal": {
-      const signalDef = signalDefinition(pal, kind.signal);
+      const signalDef = signalDefinition(pal, kind);
       const options: any = {};
 
       if (kind.match_key !== null) {

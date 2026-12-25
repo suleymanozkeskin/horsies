@@ -600,7 +600,9 @@ BEGIN
     -- A holder that ends before it may use its place used none of the rate: the place is free from that same time.
     v_next := CASE
         WHEN v_taken > v_now THEN v_taken
-        ELSE greatest(v_now, v_taken + coalesce(v_limit.place_reuse_after, interval '0'))
+        WHEN v_limit.place_reuse_from = 1 THEN greatest(v_now, v_taken + v_limit.place_reuse_after)
+        WHEN v_limit.place_reuse_from = 2 THEN v_now + v_limit.place_reuse_after
+        ELSE v_now
     END;
 
     IF v_key.places > v_limit.max_open THEN

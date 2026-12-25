@@ -1989,7 +1989,7 @@ mod tests {
             run_limits: vec![RunLimitDeclaration {
                 name: "wu.wait_one".to_owned(),
                 initial_max_open: 1,
-                place_reuse_after: None,
+                place_reuse: None,
                 when_full: RunLimitWhenFull::Wait,
                 key_field: None,
                 scope: RunLimitScope::WholeLimit,
@@ -2094,7 +2094,7 @@ mod tests {
                     retention: Some(RetentionKind::Period { days: 30 }),
                 },
             ],
-            code_schedules: vec![],
+            code_schedules: crate::CodeSchedules::NoSet,
             cluster_settings: ClusterSettingsDeclaration {
                 stored_value_limit: 8_388_608,
                 cluster_cap: None,

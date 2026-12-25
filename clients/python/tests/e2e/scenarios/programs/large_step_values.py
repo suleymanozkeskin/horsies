@@ -67,7 +67,11 @@ def program() -> Program:
             case horsies.NotCompleted() as failure:
                 return failure
 
-    definitions = horsies.Definitions(tasks=(echo, echo_in_transaction), workflows=(large_steps,))
+    definitions = horsies.Definitions(
+        tasks=(echo, echo_in_transaction),
+        workflows=(large_steps,),
+        cluster=horsies.Cluster(stored_value_limit_bytes=DECLARED_LIMIT_BYTES),
+    )
     return Program(definitions=definitions, large_steps=large_steps)
 
 
@@ -78,7 +82,6 @@ def _worker() -> horsies.Worker:
         shared_async=horsies.SharedAsyncProcesses(count=1, seats_per_process=4, max_drain_time=MAX_DRAIN_TIME),
         shared_thread=horsies.SharedThreadProcesses(count=1, seats_per_process=4, max_drain_time=MAX_DRAIN_TIME),
         workflows=horsies.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT),
-        cluster=horsies.Cluster(stored_value_limit_bytes=DECLARED_LIMIT_BYTES),
         claim_lease=CLAIM_LEASE,
         beat_interval=BEAT_INTERVAL,
         self_stop_after=SELF_STOP_AFTER,

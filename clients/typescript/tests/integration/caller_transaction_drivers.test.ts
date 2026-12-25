@@ -118,23 +118,23 @@ describe("every call of a caller transaction", () => {
           assertOk(await rt.runUntilIdle({ maxItems: 200 }));
 
           const ended = await rt.app.inTransaction(driver.connection, async (tx) => ({
-            sent: await tx.send(work, input("sent"), { deadline: Deadline.firstAttempt({ startBy: Duration.minutes(10) }) }),
-            delayed: await tx.send(work, input("delayed"), { delay: Duration.seconds(1) }),
-            sentKeyed: await tx.sendKeyed(work, input("keyed"), { key: Once.forever("send") }),
-            batch: await tx.sendBatch(work, [{ input: input("b1") }, { input: input("b2") }]),
-            batchKeyed: await tx.sendBatchKeyed(work, [{ input: input("kb"), key: Once.forever("batch") }]),
-            started: await tx.start(flow, { tag: "ends at once" }),
-            startedKeyed: await tx.startKeyed(flow, { tag: "ends at once" }, { key: Once.forever("start") }),
-            startBatch: await tx.startBatch(flow, [{ input: { tag: "ends at once" } }]),
-            startBatchKeyed: await tx.startBatchKeyed(flow, [
+            sent: await tx.now.send(work, input("sent"), { deadline: Deadline.firstAttempt({ startBy: Duration.minutes(10) }) }),
+            delayed: await tx.now.send(work, input("delayed"), { delay: Duration.seconds(1) }),
+            sentKeyed: await tx.afterCommit.sendKeyed(work, input("keyed"), { key: Once.forever("send") }),
+            batch: await tx.now.sendBatch(work, [{ input: input("b1") }, { input: input("b2") }]),
+            batchKeyed: await tx.afterCommit.sendBatchKeyed(work, [{ input: input("kb"), key: Once.forever("batch") }]),
+            started: await tx.afterCommit.start(flow, { tag: "ends at once" }),
+            startedKeyed: await tx.afterCommit.startKeyed(flow, { tag: "ends at once" }, { key: Once.forever("start") }),
+            startBatch: await tx.afterCommit.startBatch(flow, [{ input: { tag: "ends at once" } }]),
+            startBatchKeyed: await tx.afterCommit.startBatchKeyed(flow, [
               { input: { tag: "ends at once" }, key: Once.forever("start batch") },
             ]),
-            signaled: await tx.signal(waiting, nudge, { note: "from the transaction" }),
-            signaledOrStarted: await tx.signalOrStart(flow, { tag: "waits" }, nudge, { note: "with the start" }, {
+            signaled: await tx.afterCommit.signal(waiting, nudge, { note: "from the transaction" }),
+            signaledOrStarted: await tx.afterCommit.signalOrStart(flow, { tag: "waits" }, nudge, { note: "with the start" }, {
               key: Once.forever("signal or start"),
             }),
-            rerun: await tx.rerun(failed, { reason: "again" }),
-            rerunKeyed: await tx.rerunKeyed(failed, { reason: "again", key: Once.forever("rerun") }),
+            rerun: await tx.now.rerun(failed, { reason: "again" }),
+            rerunKeyed: await tx.afterCommit.rerunKeyed(failed, { reason: "again", key: Once.forever("rerun") }),
           }));
 
           assert.equal(ended.kind, "COMMITTED", JSON.stringify(ended));

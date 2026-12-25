@@ -1070,7 +1070,7 @@ function parseLostCallText(
 
   return ok({
     subtag: res.value,
-    reason: makeLostReply({ call: "PARSE" }, "parsed lost call", { keyed: false, text }),
+    reason: makeLostReply({ call: "PARSE" }, "parsed lost call", { retry: "ONLY_AS_REPEAT", text }),
     named: named.value,
   });
 }

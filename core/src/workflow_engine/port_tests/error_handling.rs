@@ -250,7 +250,7 @@ async fn refuse_and_wait_task_run_limits_handle_full_slots_cleanly() {
         .with_run_limit(RunLimitDeclaration {
             name: "lim.refuse".to_owned(),
             initial_max_open: 1,
-            place_reuse_after: None,
+            place_reuse: None,
             when_full: RunLimitWhenFull::Refuse,
             key_field: None,
             scope: RunLimitScope::WholeLimit,
@@ -258,7 +258,7 @@ async fn refuse_and_wait_task_run_limits_handle_full_slots_cleanly() {
         .with_run_limit(RunLimitDeclaration {
             name: "lim.wait".to_owned(),
             initial_max_open: 1,
-            place_reuse_after: None,
+            place_reuse: None,
             when_full: RunLimitWhenFull::Wait,
             key_field: None,
             scope: RunLimitScope::WholeLimit,

@@ -16,7 +16,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::blocking_forms;
-use crate::client::CallerTransaction;
+use crate::client::{CallerTransaction, Cluster};
 use crate::code_sets::*;
 use crate::context::{
     Attempt, AttemptStop, DatabaseStepStop, EndRequested, GraphRunEndHookInput, RunEndHookInput,
@@ -402,16 +402,25 @@ pub enum WhenFull {
     Refuse,
 }
 
+/// When a place of a run limit may be taken again, beyond the end of its holder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlaceReuseDelay {
+    /// The least time from one take of the place to the next, a rate. A run longer than the delay is followed at once.
+    FromTake(Duration),
+    /// The least time from the end of a run to the next take, a gap, also after a crash or a timeout.
+    FromEnd(Duration),
+}
+
 /// A bound on the open runs that name this limit. `initial_max_open` (1 to 10,000) is the first value only; the
-/// live value is in the database. A place taken at time t is free again at the run's end, and not before
-/// t + `place_reuse_delay` when set. A workflow with a `WhenFull::Wait` limit declares a finite deadline
+/// live value is in the database. A place is free again at the run's end, and not before its
+/// `place_reuse_delay` passed when set. A workflow with a `WhenFull::Wait` limit declares a finite deadline
 /// (`LimitedWorkflowWithoutDeadline`).
 #[derive(Debug, Clone, Copy)]
 pub struct RunLimit {
     name: &'static str,
     initial_max_open: u32,
     when_full: WhenFull,
-    place_reuse_delay: Option<Duration>,
+    place_reuse_delay: Option<PlaceReuseDelay>,
 }
 
 impl RunLimit {
@@ -423,8 +432,8 @@ impl RunLimit {
             place_reuse_delay: None,
         }
     }
-    /// A place is free again no earlier than this length after it was taken (above 0, whole microseconds).
-    pub const fn place_reuse_delay(self, delay: Duration) -> RunLimit {
+    /// A place is free again no earlier than this delay (above 0, whole microseconds).
+    pub const fn place_reuse_delay(self, delay: PlaceReuseDelay) -> RunLimit {
         RunLimit {
             place_reuse_delay: Some(delay),
             ..self
@@ -475,14 +484,33 @@ impl<In> RunLimitScope<In> for KeyedRunLimit<In> {}
 // Signals, the end request, patches, definition values
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// A signal: its name, its payload type `P`, its reply type `R` (`Infallible`: no reply) and how many signals of it
-/// may wait in one run's buffer (1 to 10,000). `reply` and `wait_reply` take only a reply type that crosses the wire,
-/// so neither compiles for a signal with no reply.
+/// Whether the sends and the waits of a signal give a match key: [`MatchKeyNotTaken`] or [`MatchKeyRequired`]. A send
+/// or a wait of the other form does not compile, so a forgotten key does not leave the signal in the buffer for a wait
+/// that has another key. Sealed.
+pub trait MatchKey: Sealed {}
+
+/// No send and no wait of the signal gives a match key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatchKeyNotTaken {}
+
+/// Each send and each wait of the signal gives a match key; a wait takes only the signals of its key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatchKeyRequired {}
+
+impl Sealed for MatchKeyNotTaken {}
+impl MatchKey for MatchKeyNotTaken {}
+impl Sealed for MatchKeyRequired {}
+impl MatchKey for MatchKeyRequired {}
+
+/// A signal: its name, its payload type `P`, its reply type `R` (`Infallible`: no reply), how many signals of it
+/// may wait in one run's buffer (1 to 10,000), and whether each send and each wait of it gives a match key (`M`, a
+/// [`MatchKey`]). `reply` and `wait_reply` take only a reply type that crosses the wire, so neither compiles for a
+/// signal with no reply.
 #[derive(Debug)]
-pub struct Signal<P, R> {
+pub struct Signal<P, R, M = MatchKeyNotTaken> {
     name: &'static str,
     buffer_limit: u32,
-    types: PhantomData<fn(P, R) -> (P, R)>,
+    types: PhantomData<fn(P, R, M) -> (P, R)>,
 }
 
 impl<P, R> Signal<P, R> {
@@ -493,15 +521,33 @@ impl<P, R> Signal<P, R> {
             types: PhantomData,
         }
     }
-    pub fn name(&self) -> &'static str {
-        self.name
+    /// The signal whose sends and waits each give a match key.
+    pub const fn match_key_required(self) -> Signal<P, R, MatchKeyRequired> {
+        Signal {
+            name: self.name,
+            buffer_limit: self.buffer_limit,
+            types: PhantomData,
+        }
     }
     /// A send of this signal with `payload`.
     pub fn with(&self, payload: P) -> SignalCall<P, R> {
         unimplemented!("API design crate")
     }
-    /// A wait member: the next signal of this name sent without a `match_key`.
+    /// A wait member: the next signal of this name.
     pub fn arrival(&self) -> SignalArrival<SignalReceived<P, R>> {
+        unimplemented!("API design crate")
+    }
+}
+
+impl<P, R, M> Signal<P, R, M> {
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+}
+
+impl<P, R> Signal<P, R, MatchKeyRequired> {
+    /// A send of this signal with `payload` and its match key (1 to 255 bytes): only a wait with this key takes it.
+    pub fn with_match_key(&self, payload: P, match_key: impl Into<String>) -> SignalCall<P, R> {
         unimplemented!("API design crate")
     }
     /// A wait member: the next signal of this name with this match key.
@@ -510,15 +556,15 @@ impl<P, R> Signal<P, R> {
     }
 }
 
-impl<P, R> Clone for Signal<P, R> {
+impl<P, R, M> Clone for Signal<P, R, M> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<P, R> Copy for Signal<P, R> {}
+impl<P, R, M> Copy for Signal<P, R, M> {}
 
-/// One signal to send. `match_key`: only a wait with this key takes it. `dedup_key`: a second signal with this key
+/// One signal to send ([`Signal::with`], or [`Signal::with_match_key`]). `dedup_key`: a second signal with this key
 /// and payload is `SignalDelivery::Duplicate`, so the same call again is safe (no call: no dedup). `K` says how a
 /// lost reply of the signal is repaired: [`RepairByRepeat`] with no dedup key (`app.repeat`), [`RepairBySameCall`]
 /// after `dedup_key` (the same call again; its `MaybeSignaled` is not `Repeatable`).
@@ -538,12 +584,6 @@ where
     P: Clone,
 {
     fn clone(&self) -> SignalCall<P, R, K> {
-        unimplemented!("API design crate")
-    }
-}
-
-impl<P, R, K: LostReplyRepair> SignalCall<P, R, K> {
-    pub fn match_key(self, key: impl Into<String>) -> SignalCall<P, R, K> {
         unimplemented!("API design crate")
     }
 }
@@ -1114,7 +1154,10 @@ macro_rules! durable_function_spec {
             pub fn retention(self, retention: Retention) -> $spec<D> {
                 unimplemented!("API design crate")
             }
-            pub fn signal<P: Value, R: Send + 'static>(self, signal: Signal<P, R>) -> $spec<D> {
+            pub fn signal<P: Value, R: Send + 'static, M: MatchKey>(
+                self,
+                signal: Signal<P, R, M>,
+            ) -> $spec<D> {
                 unimplemented!("API design crate")
             }
             pub fn publish<V: Value>(self, value: PublishedValue<V>) -> $spec<D> {
@@ -1211,7 +1254,10 @@ impl<D: Graph> GraphSpec<D> {
         unimplemented!("API design crate")
     }
     /// A graph signal takes no reply (`Infallible`).
-    pub fn signal<P: Value>(self, signal: Signal<P, std::convert::Infallible>) -> GraphSpec<D> {
+    pub fn signal<P: Value, M: MatchKey>(
+        self,
+        signal: Signal<P, std::convert::Infallible, M>,
+    ) -> GraphSpec<D> {
         unimplemented!("API design crate")
     }
     pub fn publish<V: Value>(self, value: PublishedValue<V>) -> GraphSpec<D> {
@@ -1300,7 +1346,7 @@ impl<In, T, E> ScheduleTarget for TaskCall<In, T, E> {}
 impl<In, T, E> ScheduleTarget for DurableFunctionCall<In, T, E> {}
 impl<In, T> ScheduleTarget for GraphCall<In, T> {}
 
-/// A schedule: the same value for a code schedule (`Definitions::schedule`) and a data schedule
+/// A schedule: the same value for a code schedule (in a [`ScheduleSet`]) and a data schedule
 /// (`app.schedules().create`). `catch_up`: after downtime, how many of the newest missed fire times fire (1 to
 /// 2,147,483,647).
 #[derive(Debug)]
@@ -1335,8 +1381,33 @@ impl Schedule {
     }
 }
 
-/// The registry of an app: every task, workflow and code schedule, and the retention default of the app (bounded
-/// list sizes: `DefinitionListAboveMaximum`).
+/// The code schedules that one service owns, under a name of its own (`name`: 1 to 255 bytes; at most 10,000
+/// schedules). A worker that starts writes the schedules of its set, and deletes the schedules of the same set that the
+/// set lists no more. It never touches a schedule of another set. A set with no schedule removes every schedule of the
+/// set. A schedule name belongs to one set: a worker whose set lists a name of another set does not start
+/// (`ScheduleNameOwnedByOtherSet`).
+#[derive(Debug)]
+pub struct ScheduleSet {
+    name: String,
+}
+
+impl ScheduleSet {
+    /// The set `name` with no schedule.
+    pub fn new(name: impl Into<String>) -> ScheduleSet {
+        unimplemented!("API design crate")
+    }
+    /// Adds a schedule to the set.
+    pub fn schedule(self, schedule: Schedule) -> ScheduleSet {
+        unimplemented!("API design crate")
+    }
+}
+
+/// The registry of an app: every task, workflow and code schedule, the retention default of the app, and the settings
+/// of the whole database (bounded list sizes: `DefinitionListAboveMaximum`).
+///
+/// The workers of one database share one registry in the database. Each worker writes its definitions there at its
+/// start, and the newest registration wins: the queue, the options and the retention of a task, and the cluster
+/// settings, are those of the newest worker.
 #[derive(Debug)]
 pub struct Definitions {
     names: Vec<&'static str>,
@@ -1367,7 +1438,12 @@ impl Definitions {
     pub fn graph<D: Graph>(self) -> Definitions {
         unimplemented!("API design crate")
     }
-    pub fn schedule(self, schedule: Schedule) -> Definitions {
+    /// The code schedules of this app. No call: it owns none, and a worker deletes none. A second call replaces the set.
+    pub fn schedules(self, set: ScheduleSet) -> Definitions {
+        unimplemented!("API design crate")
+    }
+    /// The settings of the whole database. No call: `Cluster::new()`.
+    pub fn cluster(self, cluster: Cluster) -> Definitions {
         unimplemented!("API design crate")
     }
     /// The retention of a definition that names none. No call: `Retention::days(7)`. `horsies::check` prints it.

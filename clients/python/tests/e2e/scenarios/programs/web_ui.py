@@ -30,7 +30,7 @@ LIMIT_NAME: Final = 'obs04_limit'
 BAD_LIMIT: Final = horsies.RunLimit(LIMIT_NAME, initial_max_open=1, when_full=horsies.WhenFull.WAIT)
 
 
-@horsies.signal(SIGNAL_NAME, buffer_limit=4)
+@horsies.signal(SIGNAL_NAME, buffer_limit=4, match_key=horsies.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class Go(horsies.Signal):
     label: str

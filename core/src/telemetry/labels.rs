@@ -884,6 +884,7 @@ impl LabelValue for FeedEventKind {
         "WORKFLOW_RUN_EVENT",
         "CHILD_PROCESS_INCIDENT",
         "SCHEDULE_FIRE_REFUSED",
+        "HELD_CALL_REFUSED",
     ])]);
 
     fn position(self) -> u32 {

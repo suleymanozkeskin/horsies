@@ -264,7 +264,7 @@ def test_create_does_not_refuse_a_discarded_outcome() -> None:
     assert isinstance(created, horsies.Ok)
 
 
-def _graph_with_a_builder_that_has_no_source() -> horsies.Graph[_In, int]:
+def _graph_with_a_builder_that_has_no_source(waits_on: tuple[horsies.AnyTask, ...]) -> horsies.Graph[_In, int]:
     # SAFETY: the globals mapping of `exec` holds names of any type; Python types it as a mapping from str to any value
     namespace: dict[str, Any] = {'task': _open_error_task, 'AllOf': horsies.AllOf}
     exec(  # noqa: S102
@@ -281,17 +281,24 @@ def _graph_with_a_builder_that_has_no_source() -> horsies.Graph[_In, int]:
         deadline=timedelta(hours=1),
         retention=horsies.Retention.days(1),
         check_inputs=(_In(value=1),),
+        waits_on=waits_on,
     )(made)
 
 
 def test_a_graph_builder_with_no_source_is_a_finding_that_check_lists_and_create_does_not_refuse() -> None:
-    definitions = horsies.Definitions(tasks=(_open_error_task,), workflows=(_graph_with_a_builder_that_has_no_source(),))
+    definitions = horsies.Definitions(tasks=(_open_error_task,), workflows=(_graph_with_a_builder_that_has_no_source((_open_error_task,)),))
     checked = horsies.check(definitions)
     assert isinstance(checked, horsies.Ok), checked
     assert [(f.code, f.severity, f.subject.text) for f in checked.value.findings] == [
         (horsies.CheckProblemCode.BODY_SOURCE_NOT_AVAILABLE, 'FINDING', 'workflow cof_no_source_graph version 1')
     ]
     assert isinstance(horsies.AsyncHorsies.create(definitions, database=_DATABASE), horsies.Ok)
+
+
+def test_a_graph_builder_with_no_source_and_no_waits_on_is_refused() -> None:
+    checked = horsies.check(horsies.Definitions(tasks=(_open_error_task,), workflows=(_graph_with_a_builder_that_has_no_source(()),)))
+    assert isinstance(checked, horsies.Err), checked
+    assert [p.code for p in checked.error.problems if p.severity == 'PROBLEM'] == [horsies.CheckProblemCode.WAIT_TARGETS_NOT_DECLARED]
 
 
 def test_check_refuses_cancel_grace_on_a_def_body() -> None:
@@ -307,7 +314,7 @@ def test_check_refuses_cancel_grace_on_a_def_body() -> None:
 def test_horsies_check_prints_the_findings_of_a_passed_check(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    definitions = horsies.Definitions(tasks=(_open_error_task,), workflows=(_graph_with_a_builder_that_has_no_source(),))
+    definitions = horsies.Definitions(tasks=(_open_error_task,), workflows=(_graph_with_a_builder_that_has_no_source((_open_error_task,)),))
     module = types.ModuleType('_horsies_findings_print')
     # kein-slop: ignore[no-literal-getattr] -- a `types.ModuleType` does not declare `APP`; `setattr` is how the test gives the fake module its attribute
     setattr(module, 'APP', definitions)

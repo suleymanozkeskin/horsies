@@ -259,7 +259,7 @@ describe("a batch with an item that fails a check", () => {
         // A refused call ends its transaction, so each batch gets a transaction of its own.
         for (const name of Object.keys(refusedBatches(app))) {
           const ended = await app.inTransaction(pg, async (tx) => {
-            const batch = refusedBatches(tx)[name];
+            const batch = refusedBatches({ ...tx.now, ...tx.afterCommit })[name];
 
             assert.ok(batch !== undefined, name);
             await assertItemRefused({ [name]: batch });

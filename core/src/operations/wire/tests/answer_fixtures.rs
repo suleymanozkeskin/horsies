@@ -9,7 +9,12 @@
 //! - `refusals.json`: one refusal record of each class with each form of its payload, the refusal codes of each
 //!   operation, and the refusal codes that a held call of each verb stores. The field of an invalid call is an object
 //!   with the text of each client family; everything else in a record is the same for every client.
-//! - `outcomes.jsonl`: written by the Python client (`tests/write_wire_answer_outcomes.py`), not by the core.
+//! - `outcomes.jsonl`, `context_outcomes.jsonl` and `refusal_outcomes.json`: written by the Python client from the two
+//!   files above (`python -m tests.wire_answer_outcomes` in `clients/python`), not by the core. Write them again after
+//!   each change of the two files.
+//!
+//! `shapes.json` names its types by their index, so a text merge of two versions gives wrong indexes with no conflict:
+//! write it again after each merge that changes it.
 
 #![deny(
     clippy::too_many_lines,
@@ -290,6 +295,25 @@ fn coded_classes() -> Vec<RefusalKind> {
     transient.chain(deploy).chain(invalid).collect()
 }
 
+/// A lost reply of each keying, and an unknowable outcome with and with no run.
+fn unsure_forms() -> [RefusalKind; 7] {
+    [
+        lost(LostCallKeying::Keyed, vec![task_run()]),
+        lost(LostCallKeying::Keyed, vec![workflow_run()]),
+        lost(LostCallKeying::Unkeyed, vec![workflow_run()]),
+        lost(LostCallKeying::Unkeyed, Vec::new()),
+        lost(LostCallKeying::ReadsTheState, Vec::new()),
+        RefusalKind::OutcomeUnknowable {
+            run_ids: RunsToReconcile::NoRunExists,
+        },
+        RefusalKind::OutcomeUnknowable {
+            run_ids: RunsToReconcile::Runs(
+                NonEmptyRunIds::new(vec![workflow_run()]).expect("one id"),
+            ),
+        },
+    ]
+}
+
 /// The forms of a payload that `one_of_each_domain_class` does not give: the other run kind, each state, each end, each
 /// kind of name and each cause.
 fn other_payload_forms() -> Vec<RefusalKind> {
@@ -323,18 +347,6 @@ fn other_payload_forms() -> Vec<RefusalKind> {
                 field: CallField::DedupKey,
             },
         },
-        lost(LostCallKeying::Keyed, vec![task_run()]),
-        lost(LostCallKeying::Keyed, vec![workflow_run()]),
-        lost(LostCallKeying::Unkeyed, vec![workflow_run()]),
-        lost(LostCallKeying::Unkeyed, Vec::new()),
-        RefusalKind::OutcomeUnknowable {
-            run_ids: RunsToReconcile::NoRunExists,
-        },
-        RefusalKind::OutcomeUnknowable {
-            run_ids: RunsToReconcile::Runs(
-                NonEmptyRunIds::new(vec![workflow_run()]).expect("one id"),
-            ),
-        },
         RefusalKind::CallerTransactionFailed {
             cause: CallerStatementCause::Deploy(DeployCode::DatabasePermissionDenied),
         },
@@ -342,6 +354,7 @@ fn other_payload_forms() -> Vec<RefusalKind> {
             cause: CallerStatementCause::TransactionAlreadyAborted,
         },
     ];
+    kinds.extend(unsure_forms());
     kinds.extend(RunEndKind::ALL.map(|end| RefusalKind::RunAlreadyEnded {
         end,
         ended_at: at(),

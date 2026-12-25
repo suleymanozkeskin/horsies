@@ -220,6 +220,7 @@ export function program(mode: Mode): Program {
   const definitions = scenarioDefinitions({
     tasks: [price.body, hold.body],
     workflows: [sellerBody, buyerBody, buyerOrStartBody],
+    cluster: { storedValueLimitBytes: STORED_VALUE_LIMIT_BYTES },
   });
 
   const result: Program = {
@@ -238,7 +239,7 @@ export function program(mode: Mode): Program {
 }
 
 export function workerProfile(_mode: Mode): WorkerProfileOptions {
-  return { isolated: 6, sharedSeats: 8, storedValueLimitBytes: STORED_VALUE_LIMIT_BYTES };
+  return { isolated: 6, sharedSeats: 8 };
 }
 
 export function workerName(mode: Mode): string {

@@ -34,6 +34,7 @@ export const addItem = defineSignal({
   payload: h.object({ item: h.string() }),
   reply: h.object({ position: h.int() }),
   bufferLimit: 3,
+  matchKey: "REQUIRED",
 });
 
 export const basket = defineDurableFunction({
@@ -176,12 +177,13 @@ second basket: CANCELLED END_REQUEST_ACCEPTED_BY_CODE
 
 ## Declaring a Signal
 
-`defineSignal({ name, payload, reply?, bufferLimit })` makes a signal definition.
+`defineSignal({ name, payload, reply?, bufferLimit, matchKey? })` makes a signal definition.
 
 - `name` is the stored name of the signal.
 - `payload` is the schema of the payload.
 - `reply` is the schema of the reply. A signal with no `reply` takes no reply. The type refuses `ctx.reply` for it.
 - `bufferLimit` is the number of signals of this name that the buffer of one run holds before it refuses new ones (1 to 10,000). One definition set holds one limit per signal name.
+- `matchKey` says whether each send and each wait of the signal gives a match key: `"NOT_TAKEN"` (the default) or `"REQUIRED"`. See [Match Keys](#match-keys).
 - A definition lists the signals that it receives: `signals: [addItem]`. A signal that the version of the run does not declare is refused with `SIGNAL_NOT_DECLARED`, also when another version of the workflow declares it. While a move to another version waits, a signal of either version is accepted.
 
 A graph takes only signals with no reply.
@@ -200,7 +202,18 @@ A signal with a reply type goes only to a durable function. `SIGNALED` then carr
 
 ## Match Keys
 
-`matchKey` selects the wait that takes a signal. A wait `addItem.arrival({ matchKey: "b1" })` takes only a signal that was sent with `matchKey: "b1"`. A wait with no key takes only a signal that was sent with no key. One run can wait on many keys at once, so one run can serve many conversations.
+`matchKey` selects the wait that takes a signal. A wait `addItem.arrival({ matchKey: "b1" })` takes only a signal that was sent with `matchKey: "b1"`. One run can wait on many keys at once, so one run can serve many conversations.
+
+The declaration of the signal says whether it takes a match key:
+
+| `matchKey` of `defineSignal` | Send and wait |
+|------------------------------|---------------|
+| `"NOT_TAKEN"` (the default) | They give no match key. |
+| `"REQUIRED"` | Each of them gives one. |
+
+The type refuses a call of the other form. In plain JavaScript, a send gives `NOT_SIGNALED` with `INVALID_CALL`, and nothing is written: `SIGNAL_MATCH_KEY_MISSING` for a forgotten key, `SIGNAL_MATCH_KEY_NOT_TAKEN` for a key that the signal does not take. A wait of a durable function with the wrong form quarantines the run, and `horsies check` reports the same two codes for a graph.
+
+A key with a wrong text is not refused: the signal stays in the buffer. When the run ends, the event `SIGNAL_NOT_CONSUMED_AT_END_EVENT` names the signal.
 
 ## Dedup Keys
 
@@ -223,7 +236,7 @@ A durable body can wait for the reply of a signal that it sent with `ChangeOf.re
 
 ## Start or Signal
 
-`app.signalOrStart(workflow, input, signal, payload, { key, matchKey, dedupKey })` signals the open run that holds the key, or starts a new run with the key and the signal in one step.
+`app.signalOrStart(workflow, input, signal, payload, { key, matchKey, dedupKey })` signals the open run that holds the key, or starts a new run with the key and the signal in one step. `dedupKey` is required: the reply of the call can be lost, and the dedup key makes the same call again safe. In a caller transaction and in a durable body `dedupKey` is optional: there the commit, or the record of the run, decides whether the call exists.
 
 | Outcome `kind` | Meaning |
 |----------------|---------|
@@ -231,7 +244,7 @@ A durable body can wait for the reply of a signal that it sent with `ChangeOf.re
 | `SIGNALED_OPEN_RUN` | The key named an open run. The signal went to it. |
 | `KEY_CONFLICT` | The key names a run that was made from another request. |
 | `NOT_SIGNALED_OR_STARTED` | The key run is ending (`KEY_RUN_ENDING`), the run ended inside the keep window (`KEY_RUN_ENDED_INSIDE_WINDOW`), the key is kept for ever (`KEY_RUN_ENDED_KEY_KEPT_FOREVER`), the limit of the run is full (`RUN_LIMIT_FULL`), the signal buffer is full (`SIGNAL_BUFFER_FULL`), the dedup key names a different payload (`SIGNAL_DEDUP_KEY_CONFLICT`), or a reason of every call. |
-| `MAYBE_SIGNALED_OR_STARTED` | The reply was lost. The outcome has no `toText()`: no call reads such a text. `reason.retry` follows `dedupKey`: `SAME_CALL_AGAIN` with a `dedupKey`, `ONLY_AS_REPEAT` without one. `app.repeat` does not take this outcome. The same call again can deliver the signal twice. Give a `dedupKey`: the same call again then answers `SIGNALED_OPEN_RUN` with delivery `DUPLICATE`. This holds while the key refuses a new start: also when the run ends, and after its end inside the window of the key. After the window, the same call starts a new run, as a keyed start does. |
+| `MAYBE_SIGNALED_OR_STARTED` | The reply was lost, and `reason.retry` is `SAME_CALL_AGAIN`. Make the same call again with the same `dedupKey`: after an applied first call it answers `SIGNALED_OPEN_RUN` with delivery `DUPLICATE`. This holds while the key refuses a new start: also when the run ends, and after its end inside the window of the key. After the window, the same call starts a new run, as a keyed start does. The outcome has no `toText()`: no call reads such a text. |
 
 ## The End Request
 

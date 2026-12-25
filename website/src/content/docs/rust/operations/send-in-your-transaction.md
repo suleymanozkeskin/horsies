@@ -8,8 +8,9 @@ tags: [rust, caller transaction, CallerConnection, CallerTransaction, SendHeld, 
 # Send in Your Transaction
 
 `Client::transaction(&mut connection)` wraps a driver connection that holds an open transaction on the horsies
-database. An unkeyed task send is written in that transaction: the run exists if and only if the caller commits.
-Horsies never commits or rolls back for the caller. On a connection of another horsies database a call is refused with
+database. `tx.now()` writes an unkeyed send, send batch or rerun in that transaction: the run exists if and only if the
+caller commits. `tx.after_commit()` holds every other call: horsies applies it after the commit, and the apply can refuse
+it. The transaction has no call of its own. Horsies never commits or rolls back for the caller. On a connection of another horsies database a call is refused with
 `CALLER_CONNECTION_OTHER_DATABASE`, and it writes nothing there.
 
 The driver adapters are Cargo features: `tokio-postgres` for a `tokio_postgres::Transaction` and `sqlx` for a
@@ -34,7 +35,7 @@ pub async fn send_with_the_order(
     let sent = {
         let mut tx = app.transaction(&mut pg_tx);
         let call = ChargeCard::call(ChargeInput { account: order_id.to_owned(), cents: 500 });
-        tx.send(call).await
+        tx.now().send(call).await
     };
     let answer: Result<String, Box<dyn std::error::Error>> = match sent {
         Ok(on_commit) => {
@@ -52,9 +53,10 @@ pub async fn send_with_the_order(
 ```
 
 - A caller-transaction call gives `Result<..., reason>`. It gives no `Maybe`: the caller's commit decides.
-- An unkeyed task send gives `Ok(SentOnCommit { run })`, or `Err(TransactionSendReason)`: `CallerTransactionFailed(..)`, `InvalidCall(..)` or `DeployError(..)`.
-- An unkeyed send batch and an unkeyed rerun are also written in the caller's transaction.
-- Every other call in a caller transaction is held and applied after the commit. It gives `Ok(SendHeld { run, call })` or the held answer of its verb. Read the answer after the commit with `app.call_answer(&held.call)`. `held.call.to_string()` is the text to store, and `DeferredCall::parse(text)` reads it back.
+- `tx.now().send` gives `Ok(SentOnCommit { run })`, or `Err(TransactionSendReason)`: `CallerTransactionFailed(..)`, `InvalidCall(..)` or `DeployError(..)`.
+- `tx.now()` also has `send_batch` and `rerun`, with no key.
+- `tx.after_commit()` has every keyed call, every start and every signal. Each one is held and applied after the commit. It gives `Ok(SendHeld { run, call })` or the held answer of its verb. Read the answer after the commit with `app.call_answer(&held.call)`. `held.call.to_string()` is the text to store, and `DeferredCall::parse(text)` reads it back.
+- When the apply refuses a held call, horsies writes a `FeedEvent::HeldCallRefused` in the transaction that writes the answer. The [feed](/horsies/rust/monitoring/event-handlers/) holds it, and an `on_notice` handler of the worker that applied the call gets it.
 - A held call waits until a worker applies it, also for days (no worker runs, or the value codec fails for a value of the call). Keep the wait shorter than the retention of the run: after that time retention can have removed the day of the call, and the apply refuses the call with `IdRangeClosed`.
 - A failed call leaves the caller transaction able only to roll back. Run the whole transaction again (`AFTER_CALLER_TRANSACTION_RESTART`). A failed statement on the caller connection gives `CallerTransactionFailed` with its cause.
 - The rule is the same for `tx` in a database step. After a failed call, a later statement or call of the body fails too, and the writes of the attempt do not commit.
@@ -62,8 +64,8 @@ pub async fn send_with_the_order(
 ## Separate App Database and Outbox
 
 `Config::app_database(AppDatabase::new("billing", url, RelayWake::ListenOnDatabaseUrl))` declares a second database.
-A caller transaction on it (`app.transaction_in(&mut connection, "billing")`) wraps an `OutboxTransaction`. Each call
-then writes one outbox row in that transaction; a worker relays the row to the horsies database after the commit.
+A caller transaction on it (`app.transaction_in(&mut connection, "billing")`) wraps an `OutboxTransaction`. It has only
+`tx.after_commit()`, with every call. Each call then writes one outbox row in that transaction; a worker relays the row to the horsies database after the commit.
 
 - `RelayWake` is required: `RelayWake::ListenOnDatabaseUrl`, `RelayWake::ListenOnSessionUrl(url)` or `RelayWake::Poll(every)` (at least 100 ms).
 - `AppDatabase::schema(name)` names the schema that holds the outbox table; the default is `public`.

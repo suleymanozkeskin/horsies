@@ -68,6 +68,7 @@ pub(super) async fn signals_fixture() -> GraphTestHarness {
                 "wait_approval",
                 GraphSignalWaitNodeSpec {
                     signal_name: APPROVAL.to_owned(),
+                    match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
                     match_key_digest: None,
                     until: GraphTimerTarget::after_duration(Duration::from_secs(3_600)),
                     publish_as: None,

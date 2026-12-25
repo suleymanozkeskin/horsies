@@ -98,7 +98,7 @@ There is no install command. The folder is `clients/rust/horsies/.agents/skills/
 - Tracing Setup -- Configure logs, the Prometheus metrics port and OTLP traces with Telemetry on Config, and run the worker from your binary with serve. -> /horsies/rust/observability/tracing-setup/
 ### Operations
 - Send in Your Transaction -- Send a task in the caller's database transaction with Client::transaction, start and command calls held in the transaction, and send through an outbox in a separate app database. -> /horsies/rust/operations/send-in-your-transaction/
-- Rerun in Your Transaction -- Rerun a failed, cancelled or deadline-passed run inside the caller's database transaction with CallerTransaction::rerun and rerun_keyed, and read the answer after the commit. -> /horsies/rust/operations/rerun-in-your-transaction/
+- Rerun in Your Transaction -- Rerun a failed, cancelled or deadline-passed run inside the caller's database transaction with tx.now().rerun and tx.after_commit().rerun_keyed, and read the answer after the commit. -> /horsies/rust/operations/rerun-in-your-transaction/
 - Async Frameworks -- Use the async Client from an axum or tokio service, share one client across handlers, match SendOutcome, and keep blocking calls off runtime threads. -> /horsies/rust/guides/async-frameworks/
 - Send from an HTTP Route -- Send a task once per request key from an axum route, match KeyedSendOutcome, and return the right HTTP status for a conflict, a refusal and a lost reply. -> /horsies/rust/guides/send-from-http-route/
 - Testing -- Run tasks, workflows and schedules in the test process with TestRuntime, move its clock, inject crashes and lost replies, and check the definitions without a database. -> /horsies/rust/operations/testing/

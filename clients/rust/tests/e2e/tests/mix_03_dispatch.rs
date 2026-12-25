@@ -103,11 +103,12 @@ async fn approve(app: &Client, order: &FulfilRef, dispatch_id: &str) {
     let sent = app
         .signal(
             order,
-            APPROVED
-                .with(Approved {
+            APPROVED.with_match_key(
+                Approved {
                     approver: APPROVER.to_owned(),
-                })
-                .match_key(dispatch_id),
+                },
+                dispatch_id,
+            ),
         )
         .await;
     match sent {

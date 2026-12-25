@@ -191,7 +191,7 @@ pub(super) async fn apply_in_open_ranges(
     let runs = match command.apply(tx).await? {
         InnerTxApplyResult::RangeClosed { runs, refusal: _ } => runs,
         ended @ (InnerTxApplyResult::Applied { .. }
-        | InnerTxApplyResult::Refused { .. }
+        | InnerTxApplyResult::Refused(_)
         | InnerTxApplyResult::Transient
         | InnerTxApplyResult::WaitsForStart { .. }
         | InnerTxApplyResult::OfNewerVersion { .. }
@@ -209,7 +209,7 @@ pub(super) async fn apply_in_open_ranges(
                 .await?;
             log_opened_ranges(command.command_id, &opened);
         }
-        InnerTxApplyResult::Refused { .. } | InnerTxApplyResult::RangeClosed { .. } => {
+        InnerTxApplyResult::Refused(_) | InnerTxApplyResult::RangeClosed { .. } => {
             command.close_ranges_again(tx).await?;
         }
         InnerTxApplyResult::Transient

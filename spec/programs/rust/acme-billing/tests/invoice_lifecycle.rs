@@ -161,7 +161,7 @@ async fn high_value_invoice_approved_and_charged() -> TestResult {
             reviewer: "alice".to_string(),
             note: String::new(),
         };
-        let signal = FINANCE_APPROVAL.with(approval).match_key("inv-200");
+        let signal = FINANCE_APPROVAL.with_match_key(approval, "inv-200");
         let signaled = match rt.app().signal(&run, signal).await {
             SignalOutcome::Signaled(signaled) => signaled,
             SignalOutcome::NotSignaled(reason) => return Err(reason.into()),

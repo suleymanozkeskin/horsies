@@ -34,8 +34,10 @@ from horsies import (
     Retention,
     Retry,
     RunEndHookInput,
+    PlaceReuseDelay,
     RunLimit,
     Schedule,
+    ScheduleSet,
     SchedulePattern,
     Signal,
     TaskResult,
@@ -51,7 +53,7 @@ QUEUE = Queue("main", priority=1)
 CAPPED = Queue("capped", priority=2, cap=Cap.at_most(10))
 DAYS_7 = Retention.days(7)
 LIMIT_WAIT = RunLimit("per_customer", initial_max_open=2, when_full=WhenFull.WAIT)
-LIMIT_REFUSE = RunLimit("global", initial_max_open=5, when_full=WhenFull.REFUSE, place_reuse_delay=timedelta(seconds=1))
+LIMIT_REFUSE = RunLimit("global", initial_max_open=5, when_full=WhenFull.REFUSE, place_reuse_delay=PlaceReuseDelay.from_take(timedelta(seconds=1)))
 PROGRESS = PublishedValue("progress", int)
 PATCH = Patch("use_new_rounding")
 KEY = Once("charge-1", keep=timedelta(days=1))
@@ -164,7 +166,7 @@ async def on_order_end(attempt: AsyncAttempt, hook: RunEndHookInput[In, Out, Pay
 
 @horsies.database_step_task("record_payment", timeout=timedelta(seconds=5))
 async def record_payment(tx: AsyncCallerTransaction, input: In) -> DatabaseStepResult[Out]:
-    ignore(await tx.send(notify, input.customer))
+    ignore(await tx.now.send(notify, input.customer))
     return Ok(Out(id=input.customer))
 
 
@@ -225,6 +227,6 @@ TASK_SCHEDULE = Schedule(
 DEFINITIONS = Definitions(
     tasks=(pay, report, convert, notify, notify_with_error, on_order_end, record_payment),
     workflows=(order, order_sync, batch),
-    schedules=(SCHEDULE, TASK_SCHEDULE),
+    schedules=ScheduleSet("fixtures", (SCHEDULE, TASK_SCHEDULE)),
     default_retention=Retention.days(14),
 )

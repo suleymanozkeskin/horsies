@@ -152,7 +152,7 @@ describe("TXN-03 the payout desk", () => {
           const heldSend = await inAppTransaction(app, appUrl, async (tx) => {
             await tx.connection.query("INSERT INTO e2e_payouts (ref) VALUES ($1)", [REF]);
 
-            return (await tx.sendKeyed(prog.payOut, { ref: REF }, { key: SEND_KEY })) as unknown as Held;
+            return (await tx.afterCommit.sendKeyed(prog.payOut, { ref: REF }, { key: SEND_KEY })) as unknown as Held;
           });
 
           assert.equal(heldSend.kind, "SEND_HELD", JSON.stringify(heldSend));
@@ -168,7 +168,7 @@ describe("TXN-03 the payout desk", () => {
 
           // The held keyed rerun: the relay resolves the source task and the key, and makes one new run.
           const rerunCall = (tx: H.OutboxTransaction<Client>): Promise<Held> =>
-            tx.rerunKeyed(source, { reason: "the payout was refused", key: RERUN_KEY }) as unknown as Promise<Held>;
+            tx.afterCommit.rerunKeyed(source, { reason: "the payout was refused", key: RERUN_KEY }) as unknown as Promise<Held>;
 
           const heldRerun = await inAppTransaction(app, appUrl, rerunCall);
 

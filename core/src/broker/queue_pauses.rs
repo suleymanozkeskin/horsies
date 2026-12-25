@@ -918,7 +918,7 @@ mod tests {
                 }],
                 workflows: Vec::new(),
                 workflow_versions: Vec::new(),
-                code_schedules: Vec::new(),
+                code_schedules: crate::CodeSchedules::NoSet,
                 cluster_settings: ClusterSettingsDeclaration {
                     stored_value_limit: 8 * 1024 * 1024,
                     cluster_cap: None,

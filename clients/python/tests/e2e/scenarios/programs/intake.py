@@ -40,7 +40,7 @@ class Done:
     order_id: str
 
 
-@horsies.signal('paid', buffer_limit=2)
+@horsies.signal('paid', buffer_limit=2, match_key=horsies.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class Paid(horsies.Signal):
     amount_cents: int

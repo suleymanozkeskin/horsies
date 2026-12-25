@@ -346,6 +346,7 @@ macro_rules! async_program {
                     .task::<PersistTask>()
                     .durable_function::<PriceWatch>()
                     .durable_function::<Peer>()
+                    .cluster(Cluster::new().stored_value_limit_bytes(STORED_VALUE_LIMIT_BYTES))
             }
 
             pub fn price_watch_call(
@@ -370,7 +371,6 @@ pub fn definitions(mode: Mode) -> Definitions {
 
 pub fn worker(mode: Mode) -> Worker {
     mixed_worker(&format!("dur04-{}", mode.name()), ISOLATED_PROCESSES)
-        .cluster(Cluster::new().stored_value_limit_bytes(STORED_VALUE_LIMIT_BYTES))
 }
 
 pub fn price_watch_call(

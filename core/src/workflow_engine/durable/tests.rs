@@ -170,7 +170,7 @@ fn durable_registration() -> RegistrationRequest {
         run_limits: vec![RunLimitDeclaration {
             name: "refuse_one".to_owned(),
             initial_max_open: 1,
-            place_reuse_after: None,
+            place_reuse: None,
             when_full: RunLimitWhenFull::Refuse,
             key_field: None,
             scope: RunLimitScope::WholeLimit,
@@ -322,7 +322,7 @@ fn durable_registration() -> RegistrationRequest {
                 retention: Some(RetentionKind::Period { days: 14 }),
             },
         ],
-        code_schedules: vec![],
+        code_schedules: crate::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 8_388_608,
             cluster_cap: None,

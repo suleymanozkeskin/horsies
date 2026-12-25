@@ -198,24 +198,24 @@ const ANSWER_TAG_TASK_KEY_REPLAYED: u8 = 3;
 const ANSWER_TAG_REFUSED: u8 = 4;
 const ANSWER_TAG_TASK_RERUN_APPLIED: u8 = 5;
 
-const REFUSAL_TAG_KEY_CONFLICT: u8 = 1;
-const REFUSAL_TAG_RUN_LIMIT_FULL: u8 = 2;
-const REFUSAL_TAG_ID_RANGE_CLOSED: u8 = 3;
-const REFUSAL_TAG_TASK_RUN_ID_CONFLICT: u8 = 4;
-const REFUSAL_TAG_DEPLOY: u8 = 5;
-const REFUSAL_TAG_INVALID_CALL: u8 = 6;
-const REFUSAL_TAG_PAYLOAD_MALFORMED: u8 = 7;
-const REFUSAL_TAG_RERUN_SOURCE_COMPLETED: u8 = 8;
-const REFUSAL_TAG_RERUN_SOURCE_NOT_ENDED: u8 = 9;
-const REFUSAL_TAG_RUN_NOT_FOUND: u8 = 10;
-const REFUSAL_TAG_RUN_DROPPED_BY_RETENTION: u8 = 11;
-const REFUSAL_TAG_VALUE_ERASED: u8 = 12;
-const REFUSAL_TAG_WORKFLOW_KEY_CONFLICT: u8 = 13;
-const REFUSAL_TAG_WORKFLOW_RUN_ID_CONFLICT: u8 = 14;
-const REFUSAL_TAG_RUN_NOT_FOUND_MAY_STILL_COMMIT: u8 = 15;
-const REFUSAL_TAG_RUN_OF_ANOTHER_DEFINITION: u8 = 16;
-const REFUSAL_TAG_SIGNAL: u8 = 17;
-const REFUSAL_TAG_RERUN_SOURCE_IS_CHILD: u8 = 18;
+pub(crate) const REFUSAL_TAG_KEY_CONFLICT: u8 = 1;
+pub(crate) const REFUSAL_TAG_RUN_LIMIT_FULL: u8 = 2;
+pub(crate) const REFUSAL_TAG_ID_RANGE_CLOSED: u8 = 3;
+pub(crate) const REFUSAL_TAG_TASK_RUN_ID_CONFLICT: u8 = 4;
+pub(crate) const REFUSAL_TAG_DEPLOY: u8 = 5;
+pub(crate) const REFUSAL_TAG_INVALID_CALL: u8 = 6;
+pub(crate) const REFUSAL_TAG_PAYLOAD_MALFORMED: u8 = 7;
+pub(crate) const REFUSAL_TAG_RERUN_SOURCE_COMPLETED: u8 = 8;
+pub(crate) const REFUSAL_TAG_RERUN_SOURCE_NOT_ENDED: u8 = 9;
+pub(crate) const REFUSAL_TAG_RUN_NOT_FOUND: u8 = 10;
+pub(crate) const REFUSAL_TAG_RUN_DROPPED_BY_RETENTION: u8 = 11;
+pub(crate) const REFUSAL_TAG_VALUE_ERASED: u8 = 12;
+pub(crate) const REFUSAL_TAG_WORKFLOW_KEY_CONFLICT: u8 = 13;
+pub(crate) const REFUSAL_TAG_WORKFLOW_RUN_ID_CONFLICT: u8 = 14;
+pub(crate) const REFUSAL_TAG_RUN_NOT_FOUND_MAY_STILL_COMMIT: u8 = 15;
+pub(crate) const REFUSAL_TAG_RUN_OF_ANOTHER_DEFINITION: u8 = 16;
+pub(crate) const REFUSAL_TAG_SIGNAL: u8 = 17;
+pub(crate) const REFUSAL_TAG_RERUN_SOURCE_IS_CHILD: u8 = 18;
 
 /// Maximum per-item outcome entries of a batch `answer_detail`: the largest
 /// batch. A batch answer of `BATCH_ITEM_MAXIMUM` items is
@@ -895,6 +895,57 @@ pub enum CallRefusedAtApply {
     WorkflowRunIdConflict {
         workflow_run_id: Uuid,
     },
+}
+
+impl CallRefusedAtApply {
+    /// The tag of the refusal in a stored answer and in a feed event. Pure.
+    pub(crate) const fn stored_tag(&self) -> u8 {
+        match self {
+            Self::KeyConflict { .. } => REFUSAL_TAG_KEY_CONFLICT,
+            Self::RunLimitFull { .. } => REFUSAL_TAG_RUN_LIMIT_FULL,
+            Self::IdRangeClosed { .. } => REFUSAL_TAG_ID_RANGE_CLOSED,
+            Self::TaskRunIdConflict { .. } => REFUSAL_TAG_TASK_RUN_ID_CONFLICT,
+            Self::DeployRefused { .. } => REFUSAL_TAG_DEPLOY,
+            Self::InvalidCallRefused { .. } => REFUSAL_TAG_INVALID_CALL,
+            Self::PayloadMalformed => REFUSAL_TAG_PAYLOAD_MALFORMED,
+            Self::RerunSourceCompleted { .. } => REFUSAL_TAG_RERUN_SOURCE_COMPLETED,
+            Self::RerunSourceNotEnded { .. } => REFUSAL_TAG_RERUN_SOURCE_NOT_ENDED,
+            Self::RunNotFound { .. } => REFUSAL_TAG_RUN_NOT_FOUND,
+            Self::RunDroppedByRetention { .. } => REFUSAL_TAG_RUN_DROPPED_BY_RETENTION,
+            Self::RunNotFoundMayStillCommit { .. } => REFUSAL_TAG_RUN_NOT_FOUND_MAY_STILL_COMMIT,
+            Self::RunOfAnotherDefinition { .. } => REFUSAL_TAG_RUN_OF_ANOTHER_DEFINITION,
+            Self::ValueErased { .. } => REFUSAL_TAG_VALUE_ERASED,
+            Self::Signal(_) => REFUSAL_TAG_SIGNAL,
+            Self::RerunSourceIsChild { .. } => REFUSAL_TAG_RERUN_SOURCE_IS_CHILD,
+            Self::WorkflowKeyConflict { .. } => REFUSAL_TAG_WORKFLOW_KEY_CONFLICT,
+            Self::WorkflowRunIdConflict { .. } => REFUSAL_TAG_WORKFLOW_RUN_ID_CONFLICT,
+        }
+    }
+
+    /// The item of the call that the refusal names, from 0. `None`: the refusal
+    /// is of the whole call. Pure.
+    pub(crate) const fn item_index(&self) -> Option<u32> {
+        match self {
+            Self::KeyConflict { item_index, .. }
+            | Self::RunLimitFull { item_index, .. }
+            | Self::IdRangeClosed { item_index, .. }
+            | Self::DeployRefused { item_index, .. }
+            | Self::InvalidCallRefused { item_index, .. }
+            | Self::WorkflowKeyConflict { item_index, .. } => Some(*item_index),
+            Self::TaskRunIdConflict { .. }
+            | Self::PayloadMalformed
+            | Self::RerunSourceCompleted { .. }
+            | Self::RerunSourceNotEnded { .. }
+            | Self::RerunSourceIsChild { .. }
+            | Self::RunNotFound { .. }
+            | Self::RunDroppedByRetention { .. }
+            | Self::RunNotFoundMayStillCommit { .. }
+            | Self::RunOfAnotherDefinition { .. }
+            | Self::ValueErased { .. }
+            | Self::Signal(_)
+            | Self::WorkflowRunIdConflict { .. } => None,
+        }
+    }
 }
 
 /// Why `call_answer` could no longer prove whether a call committed.
@@ -2385,6 +2436,7 @@ pub(crate) fn encode_refused_answer(
     let mut buf = Vec::with_capacity(64);
     buf.push(ANSWER_DETAIL_VERSION);
     buf.push(ANSWER_TAG_REFUSED);
+    buf.push(refusal.stored_tag());
 
     match refusal {
         CallRefusedAtApply::KeyConflict {
@@ -2394,7 +2446,6 @@ pub(crate) fn encode_refused_answer(
             existing_end_kind,
             kept_until,
         } => {
-            buf.push(REFUSAL_TAG_KEY_CONFLICT);
             buf.extend_from_slice(&item_index.to_be_bytes());
             buf.extend_from_slice(key_digest.as_bytes());
             buf.extend_from_slice(existing_task_run_id.as_bytes());
@@ -2406,7 +2457,6 @@ pub(crate) fn encode_refused_answer(
             run_limit_id,
             limit_key_digest,
         } => {
-            buf.push(REFUSAL_TAG_RUN_LIMIT_FULL);
             buf.extend_from_slice(&item_index.to_be_bytes());
             buf.extend_from_slice(&run_limit_id.to_be_bytes());
             buf.extend_from_slice(limit_key_digest.as_bytes());
@@ -2416,54 +2466,41 @@ pub(crate) fn encode_refused_answer(
             retention_class_id,
             range_id,
         } => {
-            buf.push(REFUSAL_TAG_ID_RANGE_CLOSED);
             buf.extend_from_slice(&item_index.to_be_bytes());
             buf.extend_from_slice(&retention_class_id.to_be_bytes());
             buf.extend_from_slice(&range_id.to_be_bytes());
         }
         CallRefusedAtApply::TaskRunIdConflict { task_run_id } => {
-            buf.push(REFUSAL_TAG_TASK_RUN_ID_CONFLICT);
             buf.extend_from_slice(task_run_id.as_bytes());
         }
         CallRefusedAtApply::DeployRefused { item_index, code } => {
-            buf.push(REFUSAL_TAG_DEPLOY);
             buf.extend_from_slice(&item_index.to_be_bytes());
             write_short_ascii(&mut buf, code.as_str());
         }
         CallRefusedAtApply::InvalidCallRefused { item_index, code } => {
-            buf.push(REFUSAL_TAG_INVALID_CALL);
             buf.extend_from_slice(&item_index.to_be_bytes());
             write_short_ascii(&mut buf, code.as_str());
         }
-        CallRefusedAtApply::PayloadMalformed => {
-            buf.push(REFUSAL_TAG_PAYLOAD_MALFORMED);
-        }
+        CallRefusedAtApply::PayloadMalformed => {}
         CallRefusedAtApply::RerunSourceCompleted { source_task_run_id } => {
-            buf.push(REFUSAL_TAG_RERUN_SOURCE_COMPLETED);
             buf.extend_from_slice(source_task_run_id.as_bytes());
         }
         CallRefusedAtApply::RerunSourceNotEnded { source_task_run_id } => {
-            buf.push(REFUSAL_TAG_RERUN_SOURCE_NOT_ENDED);
             buf.extend_from_slice(source_task_run_id.as_bytes());
         }
         CallRefusedAtApply::RunNotFound { target_id } => {
-            buf.push(REFUSAL_TAG_RUN_NOT_FOUND);
             buf.extend_from_slice(target_id.as_bytes());
         }
         CallRefusedAtApply::RunDroppedByRetention { target_id } => {
-            buf.push(REFUSAL_TAG_RUN_DROPPED_BY_RETENTION);
             buf.extend_from_slice(target_id.as_bytes());
         }
         CallRefusedAtApply::RunNotFoundMayStillCommit { target_id } => {
-            buf.push(REFUSAL_TAG_RUN_NOT_FOUND_MAY_STILL_COMMIT);
             buf.extend_from_slice(target_id.as_bytes());
         }
         CallRefusedAtApply::RunOfAnotherDefinition { target_id } => {
-            buf.push(REFUSAL_TAG_RUN_OF_ANOTHER_DEFINITION);
             buf.extend_from_slice(target_id.as_bytes());
         }
         CallRefusedAtApply::ValueErased { root } => {
-            buf.push(REFUSAL_TAG_VALUE_ERASED);
             let kind: u8 = match root {
                 crate::core::value_codec::CodecRoot::TaskRun(_) => 1,
                 crate::core::value_codec::CodecRoot::WorkflowRun(_) => 2,
@@ -2474,13 +2511,11 @@ pub(crate) fn encode_refused_answer(
             buf.extend_from_slice(root.uuid().as_bytes());
         }
         CallRefusedAtApply::Signal(refusal) => {
-            buf.push(REFUSAL_TAG_SIGNAL);
             held_signal_answers::write_signal_refusal(&mut buf, refusal);
         }
         CallRefusedAtApply::RerunSourceIsChild {
             root_workflow_run_id,
         } => {
-            buf.push(REFUSAL_TAG_RERUN_SOURCE_IS_CHILD);
             buf.extend_from_slice(root_workflow_run_id.as_bytes());
         }
         CallRefusedAtApply::WorkflowKeyConflict {
@@ -2490,7 +2525,6 @@ pub(crate) fn encode_refused_answer(
             existing_end_kind,
             kept_until,
         } => {
-            buf.push(REFUSAL_TAG_WORKFLOW_KEY_CONFLICT);
             buf.extend_from_slice(&item_index.to_be_bytes());
             buf.extend_from_slice(key_digest.as_bytes());
             buf.extend_from_slice(existing_workflow_run_id.as_bytes());
@@ -2498,7 +2532,6 @@ pub(crate) fn encode_refused_answer(
             write_opt_timestamp(&mut buf, *kept_until);
         }
         CallRefusedAtApply::WorkflowRunIdConflict { workflow_run_id } => {
-            buf.push(REFUSAL_TAG_WORKFLOW_RUN_ID_CONFLICT);
             buf.extend_from_slice(workflow_run_id.as_bytes());
         }
     }

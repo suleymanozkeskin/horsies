@@ -30,15 +30,16 @@ pub enum RetryCondition {
     Later,
     /// Nothing was written. The state of the target refuses the call now; the same call can work after it changes.
     AfterTargetStateChange,
-    /// The write may have happened and the call had no key. For a send, a batch send, a start, a batch start, a signal
-    /// and a rerun, only `app.repeat(maybe)` is safe: it keeps the run id. `app.repeat` takes no other maybe. A
-    /// command, a schedule create and a schedule fire set a state, so the same call again is safe, and its answer shows
-    /// whether the first call was applied. A `signal_or_start` with no dedup key cannot be repaired: the same call again
-    /// can deliver the signal twice.
+    /// The write may have happened and the call had no key. Only `app.repeat(maybe)` is safe: it keeps the ids of the
+    /// first call.
     OnlyAsRepeat,
     /// The write may have happened and the call had a key (a key, a dedup key, a feed reader name). The same call
     /// again is safe.
     SameCallAgain,
+    /// The write may have happened (a command, a schedule create, a schedule fire). The same call again is safe: it
+    /// finds the state that the first call set, or sets it now, and its answer says which state it found. `app.repeat`
+    /// does not take it.
+    SameCallReadsTheState,
     /// No call can tell whether the first call committed. Reconcile by the run ids that the reason holds.
     ReconcileByIds,
     /// The caller transaction can only roll back. Run the whole transaction again.
@@ -159,6 +160,7 @@ pub enum DeployCode {
     VersionDefinitionConflict,
     /// A code schedule has the name of a schedule that data owns. Code does not take the name over.
     ScheduleNameOwnedByData,
+    ScheduleNameOwnedByOtherSet,
     /// The host name of the worker process is empty or longer than the registry stores.
     WorkerHostNameInvalid,
     /// A registry table of the database has no free id left. `detail` names the table.
@@ -280,6 +282,12 @@ pub enum InvalidCallCode {
     IdGenerationFailed,
     /// A key, a name or a reason has a NUL character (U+0000), which PostgreSQL stores in no text.
     TextHasNul,
+    /// The declaration of the signal requires a match key, and the send or the wait gives none. The type of a Rust
+    /// signal refuses such a call at compile time.
+    SignalMatchKeyMissing,
+    /// The declaration of the signal takes no match key, and the send or the wait gives one. The type of a Rust
+    /// signal refuses such a call at compile time.
+    SignalMatchKeyNotTaken,
 }
 
 code_text!(
@@ -735,11 +743,12 @@ impl<C: CodeSet> fmt::Display for CallerTransactionFailed<C> {
 impl<C: CodeSet> std::error::Error for CallerTransactionFailed<C> {}
 
 /// The reply of a write was lost after the commit may have happened, and `give_up_after` ran out. Its `retry()`
-/// follows the key: `SameCallAgain` when the call had a key (a key, a dedup key, a feed reader name), `OnlyAsRepeat`
-/// when it had none. A command, a schedule create and a schedule fire have no key.
+/// says the repair: `SameCallAgain` for a call with a key (a key, a dedup key, a feed reader name), `OnlyAsRepeat` for a
+/// send, a start, a signal or a rerun without one, `SameCallReadsTheState` for a command, a schedule create and a
+/// schedule fire.
 ///
-/// `K` marks the retry value by type: [`RepairByRepeat`] (`OnlyAsRepeat`: a write with no key), [`RepairByCallingAgain`]
-/// (`OnlyAsRepeat`: a command, a schedule create, a schedule fire; the same call again) or [`RepairBySameCall`]
+/// `K` marks the retry value by type: [`RepairByRepeat`] (`OnlyAsRepeat`: a write with no key),
+/// [`RepairByReadingTheState`] (`SameCallReadsTheState`: a command, a schedule create, a schedule fire) or [`RepairBySameCall`]
 /// (`SameCallAgain`: a keyed write, a signal with a dedup key, a feed write). Only a maybe with
 /// `LostReply<RepairByRepeat>` can be [`Repeatable`](crate::Repeatable); each maybe type states its repair.
 // The marker `K` types repeat per maybe kind; a keyed maybe has no repeat.
@@ -752,30 +761,34 @@ pub struct LostReply<K = RepairByRepeat> {
     repair: std::marker::PhantomData<fn() -> K>,
 }
 
-/// The marker of a lost write with no key (`OnlyAsRepeat`). `app.repeat(maybe)` repairs the maybe of a send, a batch
-/// send, a start, a batch start, a signal and a rerun, with the same run id. A `signal_or_start` with no dedup key
-/// carries it and cannot be repaired.
+/// The marker of a lost send, batch send, start, batch start, signal or rerun with no key (`OnlyAsRepeat`). Only
+/// `app.repeat(maybe)` repairs it, with the ids of the first call.
 #[derive(Debug, Clone, Copy)]
 pub struct RepairByRepeat;
 
-/// The marker of a lost command, schedule create or schedule fire (`OnlyAsRepeat`): the same call again is safe, as
-/// each sets a state. `app.repeat` does not take their maybe.
+/// The marker of a lost command, schedule create or schedule fire (`SameCallReadsTheState`): the same call again is
+/// safe, and its answer says which state it found. `app.repeat` does not take their maybe.
 #[derive(Debug, Clone, Copy)]
-pub struct RepairByCallingAgain;
+pub struct RepairByReadingTheState;
 
 /// The repair of a lost keyed write (a signal or a `signal_or_start` with a dedup key too) or feed write: the same
 /// call again.
 #[derive(Debug, Clone, Copy)]
 pub struct RepairBySameCall;
 
-/// The three repairs of a lost write: [`RepairByRepeat`], [`RepairByCallingAgain`] and [`RepairBySameCall`]. Sealed.
+/// The three repairs of a lost write: [`RepairByRepeat`], [`RepairByReadingTheState`] and [`RepairBySameCall`]. Sealed.
 pub trait LostReplyRepair: fmt::Debug + crate::sealed::Sealed {}
 impl crate::sealed::Sealed for RepairByRepeat {}
-impl crate::sealed::Sealed for RepairByCallingAgain {}
+impl crate::sealed::Sealed for RepairByReadingTheState {}
 impl crate::sealed::Sealed for RepairBySameCall {}
 impl LostReplyRepair for RepairByRepeat {}
-impl LostReplyRepair for RepairByCallingAgain {}
+impl LostReplyRepair for RepairByReadingTheState {}
 impl LostReplyRepair for RepairBySameCall {}
+
+/// The two repairs of a lost signal: [`RepairByRepeat`] with no dedup key, [`RepairBySameCall`] with one. Sealed.
+pub trait SignalRepair: LostReplyRepair {}
+impl SignalRepair for RepairByRepeat {}
+impl SignalRepair for RepairBySameCall {}
 
 impl<K: fmt::Debug> Reason for LostReply<K> {
     fn code(&self) -> ReasonCode {

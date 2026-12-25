@@ -234,7 +234,7 @@ describe("a deadline that passes before the call is applied", () => {
       const options = { key: Once("late", { keep: Duration.days(1) }), deadline: await inOneMinute(rt) };
 
       const committed = await withConnection(databaseUrl, async (connection) =>
-        rt.app.inTransaction(connection, async (tx) => tx.sendKeyed(ECHO, { label: "late" }, options)),
+        rt.app.inTransaction(connection, async (tx) => tx.afterCommit.sendKeyed(ECHO, { label: "late" }, options)),
       );
 
       const held = assertKind(assertKind(committed, "COMMITTED").value, "SEND_HELD");
@@ -301,7 +301,7 @@ describe("a database that is not ready for the call", () => {
 
       try {
         const ended = await withConnection(databaseUrl, async (connection) =>
-          app.inTransaction(connection, async (tx) => tx.send(ECHO, { label: "x" })),
+          app.inTransaction(connection, async (tx) => tx.now.send(ECHO, { label: "x" })),
         );
 
         const { reason } = assertKind(assertKind(ended, "ROLLED_BACK").value, "NOT_SENT");
@@ -363,7 +363,7 @@ describe("a database that is not ready for the call", () => {
       await withTempDatabase("no_class", async (databaseUrl) =>
         withRuntimeOn(databaseUrl, ONLY_A_TASK, async (rt) => {
           const ended = await withConnection(databaseUrl, async (connection) =>
-            rt.app.inTransaction(connection, async (tx) => tx.signal(DurableRunRef.ofId(id), GO, { tag: "x" })),
+            rt.app.inTransaction(connection, async (tx) => tx.afterCommit.signal(DurableRunRef.ofId(id), GO, { tag: "x" })),
           );
 
           const { reason } = assertKind(assertKind(ended, "ROLLED_BACK").value, "NOT_SIGNALED");
@@ -385,7 +385,7 @@ describe("a database that is not ready for the call", () => {
           ignore(assertKind(await app.ops.installOutbox("orders"), "OUTBOX_INSTALLED"));
 
           const committed = await withConnection(ordersUrl, async (connection) =>
-            app.inTransaction(connection, { database: "orders" }, async (tx) => tx.send(ECHO, { label: "x" })),
+            app.inTransaction(connection, { database: "orders" }, async (tx) => tx.afterCommit.send(ECHO, { label: "x" })),
           );
 
           const held = assertKind(assertKind(committed, "COMMITTED").value, "SEND_HELD");

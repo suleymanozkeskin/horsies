@@ -5,7 +5,7 @@
 //
 // - `worker`: cluster stored value limit 64 KiB and the default workflow policy.
 // - `inlineWorker`: wake-up time limit 3 s, slice 1 s and linger 1 s for the inline step limit probe.
-// - `clusterWorker`: cluster `batchesAtOnce` 7 and `lockEntriesForOtherApps` 1,000,000.
+// - `definitionsWithOtherClusterSettings`: cluster `batchesAtOnce` 7 and `lockEntriesForOtherApps` 1,000,000.
 // - `isolatedOneWorker`: one isolated child process, so that a second isolated task runs on a reused child.
 // - `outboxWorker`: the worker of the app with a separate app database, whose URL and schema come from the environment.
 
@@ -31,6 +31,7 @@ import {
   ok,
   type AppDatabase,
   type Attempt,
+  type Cluster,
   type DatabaseStepTaskDefinition,
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
@@ -93,6 +94,7 @@ export const Go = defineSignal({
   name: "surface_codes_go",
   payload: h.object({ note: h.string() }),
   bufferLimit: 4,
+  matchKey: "REQUIRED",
 });
 
 export interface Label {
@@ -105,6 +107,8 @@ export interface Done {
 
 export interface Program {
   readonly definitions: DefinitionsType;
+  /** The same tasks and workflows with other cluster settings. */
+  readonly definitionsWithOtherClusterSettings: DefinitionsType;
   readonly echo: TaskDefinition<Label, Done, never>;
   readonly serialize: TaskDefinition<Label, Done, never>;
   readonly sharedTask: TaskDefinition<Label, Done, never>;
@@ -180,6 +184,12 @@ function newUnlistedSegment(
 function sleepMs(ms: number): Promise<void> {
   return new Promise<void>((resolve) => setTimeout(resolve, ms));
 }
+
+const OTHER_CLUSTER_SETTINGS: Cluster = {
+  storedValueLimitBytes: STORED_VALUE_LIMIT_BYTES,
+  batchesAtOnce: 7,
+  lockEntriesForOtherApps: 1_000_000,
+};
 
 let cached: Program | undefined;
 
@@ -622,7 +632,7 @@ export function program(): Program {
     return ok({ label: end.reason.code });
   });
 
-  const definitions = scenarioDefinitions({
+  const listed = {
     tasks: [
       echoBody,
       serializeBody,
@@ -659,10 +669,14 @@ export function program(): Program {
       missingSegmentFlowBody,
       cancelTaskByRunFlowBody,
     ],
-  });
+  };
+
+  const definitions = scenarioDefinitions({ ...listed, cluster: { storedValueLimitBytes: STORED_VALUE_LIMIT_BYTES } });
+  const definitionsWithOtherClusterSettings = scenarioDefinitions({ ...listed, cluster: OTHER_CLUSTER_SETTINGS });
 
   cached = {
     definitions,
+    definitionsWithOtherClusterSettings,
     echo,
     serialize,
     sharedTask,
@@ -731,6 +745,7 @@ export function alternateProgram(): AlternateProgram {
     definitions: scenarioDefinitions({
       tasks: [limitedTaskBody, databaseStepAsTaskBody],
       workflows: [limitedFlowBody],
+      cluster: { storedValueLimitBytes: STORED_VALUE_LIMIT_BYTES },
     }),
     limitedTask,
     limitedFlow,
@@ -740,13 +755,12 @@ export function alternateProgram(): AlternateProgram {
   return cachedAlternate;
 }
 
-/** The base profile: two isolated processes, six async and six thread seats, and the stored value limit. */
+/** The base profile: two isolated processes, six async and six thread seats. */
 export function worker(name = "surface-codes", isolated = 2): Worker {
   return mixedWorker(name, {
     isolated,
     sharedSeats: 6,
     sharedThread: 6,
-    storedValueLimitBytes: STORED_VALUE_LIMIT_BYTES,
   });
 }
 
@@ -758,17 +772,6 @@ export function inlineWorker(): Worker {
       wakeUpTimeLimit: INLINE_WAKE_UP_LIMIT,
       wakeUpTimeSlice: INLINE_WAKE_UP_SLICE,
       linger: INLINE_WAKE_UP_LINGER,
-    },
-  };
-}
-
-export function clusterWorker(name = "surface-codes-cluster"): Worker {
-  return {
-    ...worker(name),
-    cluster: {
-      storedValueLimitBytes: STORED_VALUE_LIMIT_BYTES,
-      batchesAtOnce: 7,
-      lockEntriesForOtherApps: 1_000_000,
     },
   };
 }

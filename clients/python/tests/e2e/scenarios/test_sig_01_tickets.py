@@ -26,6 +26,7 @@ from tests.e2e.scenarios.programs.tickets import (
     REPLIES_PER_TICKET,
     CustomerNote,
     CustomerReply,
+    KeyedCustomerNote,
     Notes,
     NotesIn,
     TicketIn,
@@ -124,7 +125,7 @@ async def test_sig_01_tickets_take_buffered_matched_deduplicated_and_offline_rep
         # signal name (no wait asks for a note), and one reply that carries the match key of T2 (it stays in the buffer
         # of T1: no wait of T1 asks for that key).
         for note, reply in zip(('note-1', 'note-2'), TEXTS[T1][:2], strict=True):
-            sent = await app.signal(runs[T1], CustomerNote(text=note), match_key=T1)
+            sent = await app.signal(runs[T1], KeyedCustomerNote(text=note), match_key=T1)
             assert isinstance(sent, horsies.Signaled) and sent.sent.delivery is buffered, sent
             await send_reply(app, runs[T1], reply, match_key=T1, delivery=buffered)
         await send_reply(app, runs[T1], 'for-t2', match_key=T2, delivery=buffered)
@@ -280,17 +281,17 @@ class NoteCase:
 NOTE_CASES: Final = {
     'no-key-wait-first': NoteCase(
         sends=(
-            CustomerReply('reply'), CustomerNote('keyed-1'), CustomerNote('plain-1'), CustomerNote('keyed-2'),
+            CustomerReply('reply'), KeyedCustomerNote('keyed-1'), CustomerNote('plain-1'), KeyedCustomerNote('keyed-2'),
             CustomerNote('plain-2'),
         ),
-        match_keys_of_sends=(None, KEY, None, KEY, None),
+        match_keys_of_sends=('other', KEY, None, KEY, None),
         waits=(None, KEY, KEY, None),
         taken=('plain-1', 'keyed-1', 'keyed-2', 'plain-2'),
     ),
     'keyed-wait-first': NoteCase(
         sends=(
-            CustomerReply('reply'), CustomerNote('plain-1'), CustomerNote('keyed-1'), CustomerNote('plain-2'),
-            CustomerNote('keyed-2'),
+            CustomerReply('reply'), CustomerNote('plain-1'), KeyedCustomerNote('keyed-1'), CustomerNote('plain-2'),
+            KeyedCustomerNote('keyed-2'),
         ),
         match_keys_of_sends=(KEY, None, KEY, None, KEY),
         waits=(KEY, None, None, KEY),

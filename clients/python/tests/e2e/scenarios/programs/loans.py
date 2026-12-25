@@ -39,7 +39,7 @@ CREDIT: Final = 'credit'
 FRAUD: Final = 'fraud'
 
 
-@horsies.signal('ver01_approval', buffer_limit=2)
+@horsies.signal('ver01_approval', buffer_limit=2, match_key=horsies.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class Approval(horsies.Signal):
     approver: str

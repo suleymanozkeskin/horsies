@@ -50,6 +50,7 @@ const approvalSignal = defineSignal({
   name: "approved",
   payload: h.object({ by: h.string() }),
   bufferLimit: 4,
+  matchKey: "REQUIRED",
 });
 
 const tenantLimit = RunLimit("tenant_limit", { initialMaxOpen: 5, whenFull: "WAIT" });
@@ -462,7 +463,7 @@ describe("buildGraphBlueprintJson v2 blueprint encoding", () => {
     assert.deepEqual(bp.nodes[2]!.body, {
       SIGNAL_WAIT: {
         signal_name: "approved",
-        match_key: "k-1",
+        match_key: { declared: "REQUIRED", key: "k-1" },
         until: { UNTIL: { instant: fixedInstant.toISOString() } },
         publish_as: null,
       },

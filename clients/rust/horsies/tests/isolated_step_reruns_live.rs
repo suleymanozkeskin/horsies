@@ -89,10 +89,12 @@ impl DatabaseStepTask for RerunBoth {
         let task = FailingTask::ref_of(sources.task);
         let workflow = FailingFlow::ref_of(sources.workflow);
         let task = tx
+            .now()
             .rerun(&task, "again")
             .await
             .expect("the rerun of the task run");
         let workflow = tx
+            .now()
             .rerun(&workflow, "again")
             .await
             .expect("the rerun of the workflow run");

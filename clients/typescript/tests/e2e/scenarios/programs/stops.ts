@@ -68,6 +68,7 @@ export const Approved = defineSignal({
   name: "mix03_approved",
   payload: h.object({ approver: h.string() }),
   bufferLimit: 4,
+  matchKey: "REQUIRED",
 });
 
 export interface Dispatch {

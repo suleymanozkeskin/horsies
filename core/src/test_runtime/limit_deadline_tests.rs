@@ -21,9 +21,13 @@ use super::tests::{
     app_call, definitions, idle, runtime_with, start_args, workflow_state, TASK_FLOW,
 };
 use super::*;
-use crate::broker::registries::{RunLimitBinding, RunLimitScope, RunLimitWhenFull};
+use crate::broker::registries::{
+    PlaceReuseStart, RunLimitBinding, RunLimitScope, RunLimitWhenFull,
+};
 use crate::catalog::WorkflowRunState;
-use crate::check::{DeclaredNumber, DeclaredRunDeadline, DeclaredRunLimit, DefinitionSite};
+use crate::check::{
+    DeclaredNumber, DeclaredPlaceReuse, DeclaredRunDeadline, DeclaredRunLimit, DefinitionSite,
+};
 use crate::operations::wire::families::sends::test_support::run_of;
 use crate::operations::wire::test_support::answered;
 use crate::test_support::TestDatabase;
@@ -43,7 +47,10 @@ fn hourly_limited_flow() -> TestRuntimeInputs {
     inputs.definitions.run_limits.push(DeclaredRunLimit {
         name: HOURLY_LIMIT.to_owned(),
         initial_max_open: 1.into(),
-        place_reuse_after_micros: Some(DeclaredNumber::microseconds_of(REUSE_DELAY)),
+        place_reuse: Some(DeclaredPlaceReuse {
+            delay_micros: DeclaredNumber::microseconds_of(REUSE_DELAY),
+            counts_from: PlaceReuseStart::Take,
+        }),
         when_full: RunLimitWhenFull::Wait,
         key_field: None,
         scope: RunLimitScope::WholeLimit,

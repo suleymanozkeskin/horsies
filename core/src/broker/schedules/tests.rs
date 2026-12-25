@@ -180,9 +180,15 @@ async fn code_owned_sync_digest_update_ownership_rules_and_pause_resume() {
         catch_up: 1,
     };
 
-    let sync1 = sync_code_schedules(&fx.core, StatementLog::Off, &[s1.clone(), s2.clone()], None)
-        .await
-        .expect("initial code sync succeeds");
+    let sync1 = sync_code_schedules(
+        &fx.core,
+        StatementLog::Off,
+        "test-set",
+        &[s1.clone(), s2.clone()],
+        None,
+    )
+    .await
+    .expect("initial code sync succeeds");
     assert_eq!(sync1.upserted.len(), 2);
     assert!(sync1.removed.is_empty());
 
@@ -303,9 +309,15 @@ async fn code_owned_sync_digest_update_ownership_rules_and_pause_resume() {
 
     // 4. Advance clock 30s and re-sync with UNCHANGED pattern/tz: next_fire_at and pause state preserved.
     fx.advance_clock(Duration::from_secs(30)).await;
-    let sync2 = sync_code_schedules(&fx.core, StatementLog::Off, &[s1.clone(), s2.clone()], None)
-        .await
-        .expect("re-sync unchanged");
+    let sync2 = sync_code_schedules(
+        &fx.core,
+        StatementLog::Off,
+        "test-set",
+        &[s1.clone(), s2.clone()],
+        None,
+    )
+    .await
+    .expect("re-sync unchanged");
     assert!(sync2.removed.is_empty());
     let rec_a2 = get_schedule(&fx.core, StatementLog::Off, "code.alpha")
         .await
@@ -318,7 +330,7 @@ async fn code_owned_sync_digest_update_ownership_rules_and_pause_resume() {
     //    - code.beta is removed, keeping horsies_schedule_names so get_schedule returns ScheduleWasRemoved
     let mut s1_changed = s1.clone();
     s1_changed.pattern = interval_pattern(120);
-    let sync3 = sync_code_schedules(&fx.core, StatementLog::Off, &[s1_changed], None)
+    let sync3 = sync_code_schedules(&fx.core, StatementLog::Off, "test-set", &[s1_changed], None)
         .await
         .expect("re-sync changed + omit beta");
     assert_eq!(sync3.removed, vec!["code.beta".to_owned()]);
@@ -374,6 +386,7 @@ async fn code_owned_sync_digest_update_ownership_rules_and_pause_resume() {
     let clash = sync_code_schedules(
         &fx.core,
         StatementLog::Off,
+        "test-set",
         &[CodeScheduleInput {
             name: "data.owned".to_owned(),
             pattern: interval_pattern(60),

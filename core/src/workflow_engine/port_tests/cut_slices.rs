@@ -61,6 +61,7 @@ async fn harness_of(
 fn wait_for_go(step_seq: i32, after: Vec<GraphEdge>) -> GraphNodeSpec {
     let spec = GraphSignalWaitNodeSpec {
         signal_name: GO.to_owned(),
+        match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
         match_key_digest: None,
         until: GraphTimerTarget::after_duration(Duration::from_secs(WAIT_SECONDS)),
         publish_as: None,

@@ -201,7 +201,7 @@ fn run_limit(scope: RunLimitScope, when_full: RunLimitWhenFull) -> RunLimitDecla
     RunLimitDeclaration {
         name: "l".to_owned(),
         initial_max_open: 5,
-        place_reuse_after: None,
+        place_reuse: None,
         when_full,
         key_field: None,
         scope,

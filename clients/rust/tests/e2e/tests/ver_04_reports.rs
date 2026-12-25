@@ -144,11 +144,12 @@ async fn scenario(mode: Mode) {
         let sent = app
             .signal(
                 run,
-                APPROVE
-                    .with(Approve {
+                APPROVE.with_match_key(
+                    Approve {
                         by: "controller".to_owned(),
-                    })
-                    .match_key(month),
+                    },
+                    month,
+                ),
             )
             .await;
         match sent {
@@ -296,11 +297,12 @@ async fn scenario(mode: Mode) {
     let sent = app
         .signal(
             &m2,
-            APPROVE
-                .with(Approve {
+            APPROVE.with_match_key(
+                Approve {
                     by: "controller".to_owned(),
-                })
-                .match_key(M2),
+                },
+                M2,
+            ),
         )
         .await;
     assert!(matches!(&sent, SignalOutcome::Signaled(_)), "{sent:?}");

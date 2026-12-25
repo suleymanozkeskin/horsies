@@ -187,7 +187,7 @@ impl Graph for Paid {
                 gate: gate.outcome(),
             }),
             AllOf::new()
-                .ended(&payment)
+                .completed(&payment)
                 .ended(&refund)
                 .ended(&pause)
                 .ended(&gate),
