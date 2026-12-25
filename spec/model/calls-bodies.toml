@@ -252,7 +252,7 @@ family = "write"
 blocking = true
 inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, { name = "key", type = "Once" }, { name = "deadline", type = "Deadline", default = "none" }, { name = "delay", type = "duration or time", default = "none" }, { name = "priority", type = "count", default = "the queue's" }, { name = "retention", type = "Retention", default = "the task's" }, { name = "queue", type = "Queue", default = "the task's" }]
 outcomes = ["Sent", "KeyConflict", { name = "NotSent", reasons = ["InvalidCall", "RunLimitFull"] }]
-codes = ["recorded_send_keyed"]
+codes = ["recorded_keyed_send"]
 
 [[call]]
 id = "workflow_context.start"
@@ -276,7 +276,7 @@ targets = ["durable", "graph"]
 blocking = true
 inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "input", type = "In" }, { name = "key", type = "Once" }, { name = "deadline", type = "duration", default = "the version's" }, { name = "delay", type = "duration or time", default = "none" }, { name = "priority", type = "count", default = "the queue's" }, { name = "retention", type = "Retention", default = "the version's" }]
 outcomes = ["Started", "KeyConflict", { name = "NotStarted", reasons = ["InvalidCall", "RunLimitFull"] }]
-codes = ["recorded_send_keyed"]
+codes = ["recorded_keyed_send"]
 
 [[call]]
 id = "workflow_context.signal"

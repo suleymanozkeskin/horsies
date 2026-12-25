@@ -28,28 +28,28 @@ from ._codes import (
     ReadStateDeploy, ReadStateInvalid, ReadStateTransient, ReadStepDeploy, ReadStepInvalid, ReadStepTransient,
     ReadValueDeploy, ReadValueInvalid, ReadValueTransient, RecordedCommandInvalid, RecordedMoveVersionInvalid,
     RecordedPublishedInvalid, RecordedReadInvalid, RecordedRequestEndInvalid, RecordedSendInvalid,
-    RecordedSendKeyedInvalid, RecordedSignalInvalid, RecordedSignalOrStartInvalid, RepeatRerunTaskDeploy,
-    RepeatRerunWorkflowDeploy, RepeatSendBatchDeploy, RepeatSendBatchInvalid, RepeatSendDeploy, RepeatSendInvalid,
-    RepeatSignalDeploy, RepeatSignalInvalid, RepeatStartBatchDeploy, RepeatStartBatchInvalid, RepeatStartDeploy,
-    RepeatStartInvalid, ReplayTestDeploy, ReplayTestInvalid, ReplayTestTransient, RerunTaskDeploy,
-    RerunTaskInvalid, RerunTaskKeyedDeploy, RerunTaskKeyedInvalid, RerunTaskKeyedTransient, RerunTaskTransient,
-    RerunWorkflowDeploy, RerunWorkflowInvalid, RerunWorkflowKeyedDeploy, RerunWorkflowKeyedInvalid,
-    RerunWorkflowKeyedTransient, RerunWorkflowTransient, RunForKeyDeploy, RunForKeyInvalid, RunForKeyTransient,
+    RecordedKeyedSendInvalid, RecordedSignalInvalid, RecordedSignalOrStartInvalid, RepeatTaskRerunDeploy,
+    RepeatWorkflowRerunDeploy, RepeatBatchSendDeploy, RepeatBatchSendInvalid, RepeatSendDeploy, RepeatSendInvalid,
+    RepeatSignalDeploy, RepeatSignalInvalid, RepeatBatchStartDeploy, RepeatBatchStartInvalid, RepeatStartDeploy,
+    RepeatStartInvalid, ReplayTestDeploy, ReplayTestInvalid, ReplayTestTransient, TaskRerunDeploy,
+    TaskRerunInvalid, KeyedTaskRerunDeploy, KeyedTaskRerunInvalid, KeyedTaskRerunTransient, TaskRerunTransient,
+    WorkflowRerunDeploy, WorkflowRerunInvalid, KeyedWorkflowRerunDeploy, KeyedWorkflowRerunInvalid,
+    KeyedWorkflowRerunTransient, WorkflowRerunTransient, RunForKeyDeploy, RunForKeyInvalid, RunForKeyTransient,
     ScheduleChangeDeploy, ScheduleChangeInvalid, ScheduleChangeTransient, ScheduleCommandDeploy,
     ScheduleCommandInvalid, ScheduleCommandTransient, ScheduleCreateDeploy, ScheduleCreateInvalid,
     ScheduleCreateTransient, ScheduleFireDeploy, ScheduleFireInvalid, ScheduleFireTransient, ScheduleFiresDeploy,
     ScheduleFiresInvalid, ScheduleFiresTransient, ScheduleReadDeploy, ScheduleReadInvalid, ScheduleReadTransient,
-    SendBatchDeploy, SendBatchInvalid, SendBatchKeyedDeploy, SendBatchKeyedInvalid, SendBatchKeyedTransient,
-    SendBatchTransient, SendDeploy, SendInvalid, SendKeyedDeploy, SendKeyedInvalid, SendKeyedTransient,
+    BatchSendDeploy, BatchSendInvalid, KeyedBatchSendDeploy, KeyedBatchSendInvalid, KeyedBatchSendTransient,
+    BatchSendTransient, SendDeploy, SendInvalid, KeyedSendDeploy, KeyedSendInvalid, KeyedSendTransient,
     SendTransient, SignalDeploy, SignalInvalid, SignalOrStartDeploy, SignalOrStartInvalid, SignalOrStartTransient,
-    SignalTransient, StartBatchDeploy, StartBatchInvalid, StartBatchKeyedDeploy, StartBatchKeyedInvalid,
-    StartBatchKeyedTransient, StartBatchTransient, StartDeploy, StartInvalid, StartKeyedDeploy, StartKeyedInvalid,
-    StartKeyedTransient, StartTransient, StepEndCancel, StepEndDeadline, StepEndFailure, TaskRunEndCancel,
+    SignalTransient, BatchStartDeploy, BatchStartInvalid, KeyedBatchStartDeploy, KeyedBatchStartInvalid,
+    KeyedBatchStartTransient, BatchStartTransient, StartDeploy, StartInvalid, KeyedStartDeploy, KeyedStartInvalid,
+    KeyedStartTransient, StartTransient, StepEndCancel, StepEndDeadline, StepEndFailure, TaskRunEndCancel,
     TaskRunEndDeadline, TaskRunEndFailure, WaitChangeAfterDeploy, WaitChangeAfterInvalid, WaitChangeAfterTransient,
-    WaitChangeDeploy, WaitChangeInvalid, WaitChangeTransient, WaitOutputDeploy, WaitOutputInvalid,
-    WaitOutputTransient, WaitPublishedAfterDeploy, WaitPublishedAfterInvalid, WaitPublishedAfterTransient,
-    WaitPublishedDeploy, WaitPublishedInvalid, WaitPublishedTransient, WaitReplyDeploy, WaitReplyInvalid,
-    WaitReplyTransient, WaitRunDeploy, WaitRunInvalid, WaitRunTransient, WorkflowRunEndCancel,
+    WaitChangeDeploy, WaitChangeInvalid, WaitChangeTransient, OutputWaitDeploy, OutputWaitInvalid,
+    OutputWaitTransient, WaitPublishedAfterDeploy, WaitPublishedAfterInvalid, WaitPublishedAfterTransient,
+    PublishedWaitDeploy, PublishedWaitInvalid, PublishedWaitTransient, ReplyWaitDeploy, ReplyWaitInvalid,
+    ReplyWaitTransient, WaitRunDeploy, WaitRunInvalid, WaitRunTransient, WorkflowRunEndCancel,
     WorkflowRunEndDeadline, WorkflowRunEndFailure,
 )
 from ._context import EndRunCancelled, NewSegment
@@ -1011,20 +1011,20 @@ type SendOutcome[R] = (
     | NotSent[TransientError[SendTransient]] | MaybeSent[R, LostReplyOnlyAsRepeat]
 )
 type KeyedSendOutcome[R] = (
-    Sent[R] | KeyConflict[R] | NotSent[InvalidCall[SendKeyedInvalid]] | NotSent[RunLimitFull]
-    | NotSent[DeployError[SendKeyedDeploy]] | NotSent[TransientError[SendKeyedTransient]]
+    Sent[R] | KeyConflict[R] | NotSent[InvalidCall[KeyedSendInvalid]] | NotSent[RunLimitFull]
+    | NotSent[DeployError[KeyedSendDeploy]] | NotSent[TransientError[KeyedSendTransient]]
     | MaybeSent[R, LostReplyCallAgain]
 )
 type BatchSendOutcome[R] = (
-    BatchSent[R] | NotSent[BatchItemRefused] | NotSent[BatchItemRunLimitFull] | NotSent[InvalidCall[SendBatchInvalid]]
-    | NotSent[DeployError[SendBatchDeploy]] | NotSent[TransientError[SendBatchTransient]]
+    BatchSent[R] | NotSent[BatchItemRefused] | NotSent[BatchItemRunLimitFull] | NotSent[InvalidCall[BatchSendInvalid]]
+    | NotSent[DeployError[BatchSendDeploy]] | NotSent[TransientError[BatchSendTransient]]
     | MaybeBatchSent[R, LostReplyOnlyAsRepeat]
 )
 type KeyedBatchSendOutcome[R] = (
     BatchSent[R] | NotSent[BatchItemRefused] | NotSent[BatchItemKeyConflict] | NotSent[BatchItemRunLimitFull]
-    | NotSent[InvalidCall[SendBatchKeyedInvalid]]
-    | NotSent[DeployError[SendBatchKeyedDeploy]]
-    | NotSent[TransientError[SendBatchKeyedTransient]] | MaybeBatchSent[R, LostReplyCallAgain]
+    | NotSent[InvalidCall[KeyedBatchSendInvalid]]
+    | NotSent[DeployError[KeyedBatchSendDeploy]]
+    | NotSent[TransientError[KeyedBatchSendTransient]] | MaybeBatchSent[R, LostReplyCallAgain]
 )
 
 # start, start_keyed, start_batch, start_batch_keyed
@@ -1034,22 +1034,22 @@ type StartOutcome[R] = (
     | NotStarted[TransientError[StartTransient]] | MaybeStarted[R, LostReplyOnlyAsRepeat]
 )
 type KeyedStartOutcome[R] = (
-    Started[R] | KeyConflict[R] | NotStarted[InvalidCall[StartKeyedInvalid]] | NotStarted[RunLimitFull]
-    | NotStarted[DeployError[StartKeyedDeploy]]
-    | NotStarted[TransientError[StartKeyedTransient]]
+    Started[R] | KeyConflict[R] | NotStarted[InvalidCall[KeyedStartInvalid]] | NotStarted[RunLimitFull]
+    | NotStarted[DeployError[KeyedStartDeploy]]
+    | NotStarted[TransientError[KeyedStartTransient]]
     | MaybeStarted[R, LostReplyCallAgain]
 )
 type BatchStartOutcome[R] = (
     BatchStarted[R] | NotStarted[BatchItemRefused] | NotStarted[BatchItemRunLimitFull]
-    | NotStarted[InvalidCall[StartBatchInvalid]]
-    | NotStarted[DeployError[StartBatchDeploy]]
-    | NotStarted[TransientError[StartBatchTransient]] | MaybeBatchStarted[R, LostReplyOnlyAsRepeat]
+    | NotStarted[InvalidCall[BatchStartInvalid]]
+    | NotStarted[DeployError[BatchStartDeploy]]
+    | NotStarted[TransientError[BatchStartTransient]] | MaybeBatchStarted[R, LostReplyOnlyAsRepeat]
 )
 type KeyedBatchStartOutcome[R] = (
     BatchStarted[R] | NotStarted[BatchItemRefused] | NotStarted[BatchItemKeyConflict] | NotStarted[BatchItemRunLimitFull]
-    | NotStarted[InvalidCall[StartBatchKeyedInvalid]]
-    | NotStarted[DeployError[StartBatchKeyedDeploy]]
-    | NotStarted[TransientError[StartBatchKeyedTransient]] | MaybeBatchStarted[R, LostReplyCallAgain]
+    | NotStarted[InvalidCall[KeyedBatchStartInvalid]]
+    | NotStarted[DeployError[KeyedBatchStartDeploy]]
+    | NotStarted[TransientError[KeyedBatchStartTransient]] | MaybeBatchStarted[R, LostReplyCallAgain]
 )
 
 # signal (the lost reply follows the dedup key), signal_or_start (always keyed)
@@ -1093,24 +1093,24 @@ type NoWaitRepeatSignalOutcome[S] = RepeatSignalOutcome[S] | NotSignaled[Attempt
 
 # rerun, rerun_keyed
 type TaskRerunOutcome[R] = (
-    Rerun[R] | _RerunSource | NotRerun[RunLimitFull] | NotRerun[InvalidCall[RerunTaskInvalid]]
-    | NotRerun[DeployError[RerunTaskDeploy]] | NotRerun[TransientError[RerunTaskTransient]]
+    Rerun[R] | _RerunSource | NotRerun[RunLimitFull] | NotRerun[InvalidCall[TaskRerunInvalid]]
+    | NotRerun[DeployError[TaskRerunDeploy]] | NotRerun[TransientError[TaskRerunTransient]]
     | MaybeRerun[R, LostReplyOnlyAsRepeat]
 )
 type WorkflowRerunOutcome[R] = (
     Rerun[R] | _RerunSource | NotRerun[RerunSourceIsChild] | NotRerun[RunLimitFull]
-    | NotRerun[InvalidCall[RerunWorkflowInvalid]] | NotRerun[DeployError[RerunWorkflowDeploy]]
-    | NotRerun[TransientError[RerunWorkflowTransient]] | MaybeRerun[R, LostReplyOnlyAsRepeat]
+    | NotRerun[InvalidCall[WorkflowRerunInvalid]] | NotRerun[DeployError[WorkflowRerunDeploy]]
+    | NotRerun[TransientError[WorkflowRerunTransient]] | MaybeRerun[R, LostReplyOnlyAsRepeat]
 )
 type KeyedTaskRerunOutcome[R] = (
-    Rerun[R] | KeyConflict[R] | _RerunSource | NotRerun[RunLimitFull] | NotRerun[InvalidCall[RerunTaskKeyedInvalid]]
-    | NotRerun[DeployError[RerunTaskKeyedDeploy]] | NotRerun[TransientError[RerunTaskKeyedTransient]]
+    Rerun[R] | KeyConflict[R] | _RerunSource | NotRerun[RunLimitFull] | NotRerun[InvalidCall[KeyedTaskRerunInvalid]]
+    | NotRerun[DeployError[KeyedTaskRerunDeploy]] | NotRerun[TransientError[KeyedTaskRerunTransient]]
     | MaybeRerun[R, LostReplyCallAgain]
 )
 type KeyedWorkflowRerunOutcome[R] = (
     Rerun[R] | KeyConflict[R] | _RerunSource | NotRerun[RerunSourceIsChild] | NotRerun[RunLimitFull]
-    | NotRerun[InvalidCall[RerunWorkflowKeyedInvalid]] | NotRerun[DeployError[RerunWorkflowKeyedDeploy]]
-    | NotRerun[TransientError[RerunWorkflowKeyedTransient]] | MaybeRerun[R, LostReplyCallAgain]
+    | NotRerun[InvalidCall[KeyedWorkflowRerunInvalid]] | NotRerun[DeployError[KeyedWorkflowRerunDeploy]]
+    | NotRerun[TransientError[KeyedWorkflowRerunTransient]] | MaybeRerun[R, LostReplyCallAgain]
 )
 
 # app.repeat: the answer of the first call if it committed, else the same request applied now
@@ -1122,7 +1122,7 @@ type RepeatSendOutcome[R] = (
 type RepeatBatchSendOutcome[R] = (
     BatchSent[R] | NotSent[RepeatRefusedFirstCallNotCommitted] | NotSent[BatchItemRefused]
     | NotSent[BatchItemRunLimitFull]
-    | NotSent[InvalidCall[RepeatSendBatchInvalid]] | NotSent[DeployError[RepeatSendBatchDeploy]]
+    | NotSent[InvalidCall[RepeatBatchSendInvalid]] | NotSent[DeployError[RepeatBatchSendDeploy]]
     | MaybeBatchSent[R, LostReplyOnlyAsRepeat] | MaybeBatchSent[R, OutcomeUnknowable]
 )
 type RepeatStartOutcome[R] = (
@@ -1133,7 +1133,7 @@ type RepeatStartOutcome[R] = (
 type RepeatBatchStartOutcome[R] = (
     BatchStarted[R] | NotStarted[RepeatRefusedFirstCallNotCommitted] | NotStarted[BatchItemRefused]
     | NotStarted[BatchItemRunLimitFull]
-    | NotStarted[InvalidCall[RepeatStartBatchInvalid]] | NotStarted[DeployError[RepeatStartBatchDeploy]]
+    | NotStarted[InvalidCall[RepeatBatchStartInvalid]] | NotStarted[DeployError[RepeatBatchStartDeploy]]
     | MaybeBatchStarted[R, LostReplyOnlyAsRepeat] | MaybeBatchStarted[R, OutcomeUnknowable]
 )
 type RepeatSignalOutcome[S] = (
@@ -1143,12 +1143,12 @@ type RepeatSignalOutcome[S] = (
 )
 type RepeatTaskRerunOutcome[R] = (
     Rerun[R] | NotRerun[RepeatRefusedFirstCallNotCommitted] | _RerunSource | NotRerun[RunLimitFull]
-    | NotRerun[DeployError[RepeatRerunTaskDeploy]]
+    | NotRerun[DeployError[RepeatTaskRerunDeploy]]
     | MaybeRerun[R, LostReplyOnlyAsRepeat] | MaybeRerun[R, OutcomeUnknowable]
 )
 type RepeatWorkflowRerunOutcome[R] = (
     Rerun[R] | NotRerun[RepeatRefusedFirstCallNotCommitted] | _RerunSource | NotRerun[RerunSourceIsChild]
-    | NotRerun[RunLimitFull] | NotRerun[DeployError[RepeatRerunWorkflowDeploy]]
+    | NotRerun[RunLimitFull] | NotRerun[DeployError[RepeatWorkflowRerunDeploy]]
     | MaybeRerun[R, LostReplyOnlyAsRepeat] | MaybeRerun[R, OutcomeUnknowable]
 )
 type LostCall = (
@@ -1259,12 +1259,12 @@ type TokenChangeWaitOutcome = (
 )
 type ReplyWaitOutcome[V] = (
     Replied[V] | ReplyNotComing | StillOpen[WorkflowRunStateCode] | NotRead[RunDroppedByRetention] | NotRead[ValueErased]
-    | NotRead[InvalidCall[WaitReplyInvalid]] | NotRead[DeployError[WaitReplyDeploy]]
-    | NotRead[TransientError[WaitReplyTransient]]
+    | NotRead[InvalidCall[ReplyWaitInvalid]] | NotRead[DeployError[ReplyWaitDeploy]]
+    | NotRead[TransientError[ReplyWaitTransient]]
 )
 type PublishedWaitOutcome[V, S] = (
     Seen[V] | NoMoreValues | NoNewValueYet[S] | _ReadTarget | NotRead[ValueErased]
-    | NotRead[InvalidCall[WaitPublishedInvalid]] | NotRead[DeployError[WaitPublishedDeploy]] | NotRead[TransientError[WaitPublishedTransient]]
+    | NotRead[InvalidCall[PublishedWaitInvalid]] | NotRead[DeployError[PublishedWaitDeploy]] | NotRead[TransientError[PublishedWaitTransient]]
 )
 type TokenPublishedWaitOutcome[V, S] = (
     Seen[V] | NoMoreValues | NoNewValueYet[S] | _ReadTarget | NotRead[TokenOfAnotherRun] | NotRead[ValueErased]
@@ -1272,8 +1272,8 @@ type TokenPublishedWaitOutcome[V, S] = (
     | NotRead[TransientError[WaitPublishedAfterTransient]]
 )
 type OutputWaitOutcome = (
-    OutputRead | OutputDone | NoOutputYet | _ReadTarget | NotRead[ValueErased] | NotRead[InvalidCall[WaitOutputInvalid]]
-    | NotRead[DeployError[WaitOutputDeploy]] | NotRead[TransientError[WaitOutputTransient]]
+    OutputRead | OutputDone | NoOutputYet | _ReadTarget | NotRead[ValueErased] | NotRead[InvalidCall[OutputWaitInvalid]]
+    | NotRead[DeployError[OutputWaitDeploy]] | NotRead[TransientError[OutputWaitTransient]]
 )
 
 # Commands
@@ -1456,11 +1456,11 @@ type GraphChildNodeOutcome[T] = NodeOutcome[T, Never] | NotCompleted[EndJoinNotM
 type RecordedSendOutcome[R] = Sent[R] | NotSent[InvalidCall[RecordedSendInvalid]] | NotSent[RunLimitFull]
 """`ctx.send` in a durable body: the replay handles the rest."""
 type RecordedKeyedSendOutcome[R] = (
-    Sent[R] | KeyConflict[R] | NotSent[InvalidCall[RecordedSendKeyedInvalid]] | NotSent[RunLimitFull]
+    Sent[R] | KeyConflict[R] | NotSent[InvalidCall[RecordedKeyedSendInvalid]] | NotSent[RunLimitFull]
 )
 type RecordedStartOutcome[R] = Started[R] | NotStarted[InvalidCall[RecordedSendInvalid]] | NotStarted[RunLimitFull]
 type RecordedKeyedStartOutcome[R] = (
-    Started[R] | KeyConflict[R] | NotStarted[InvalidCall[RecordedSendKeyedInvalid]] | NotStarted[RunLimitFull]
+    Started[R] | KeyConflict[R] | NotStarted[InvalidCall[RecordedKeyedSendInvalid]] | NotStarted[RunLimitFull]
 )
 type RecordedSignalOutcome[S] = Signaled[S] | _SignalTarget | NotSignaled[InvalidCall[RecordedSignalInvalid]]
 type RecordedSignalOrStartOutcome[R, S] = (

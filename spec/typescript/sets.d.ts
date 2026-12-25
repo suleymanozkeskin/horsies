@@ -20,9 +20,9 @@ import type {
 } from "./shared";
 
 export type TxSendReason = TxSendTransactionFailure | TxSendFaults;
-export type TxKeyedSendReason = TxSendKeyedTransactionFailure | TxSendKeyedFaults;
-export type TxBatchSendReason = BatchItemRefused | TxSendBatchTransactionFailure | TxSendBatchFaults;
-export type TxKeyedBatchSendReason = BatchItemRefused | TxSendBatchKeyedTransactionFailure | TxSendBatchKeyedFaults;
+export type TxKeyedSendReason = TxKeyedSendTransactionFailure | TxKeyedSendFaults;
+export type TxBatchSendReason = BatchItemRefused | TxBatchSendTransactionFailure | TxBatchSendFaults;
+export type TxKeyedBatchSendReason = BatchItemRefused | TxKeyedBatchSendTransactionFailure | TxKeyedBatchSendFaults;
 export type OutboxSendReason = OutboxCallTransactionFailure | OutboxCallFaults;
 export type OutboxBatchSendReason = BatchItemRefused | OutboxCallTransactionFailure | OutboxCallFaults;
 /** The reasons of a held call that horsies applied after the commit. */
@@ -68,8 +68,8 @@ export type HeldKeyedBatchSendAnswer<R = AnyTaskRunRef> =
   | NotSent<HeldKeyedBatchSendReason>
   | MaybeBatchSent<R, OutcomeUnknowable, never>;
 export type TxStartReason = TxStartTransactionFailure | TxStartFaults;
-export type TxKeyedStartReason = TxStartKeyedTransactionFailure | TxStartKeyedFaults;
-export type TxBatchStartReason = BatchItemRefused | TxStartBatchTransactionFailure | TxStartBatchFaults;
+export type TxKeyedStartReason = TxKeyedStartTransactionFailure | TxKeyedStartFaults;
+export type TxBatchStartReason = BatchItemRefused | TxBatchStartTransactionFailure | TxBatchStartFaults;
 export type OutboxStartReason = OutboxCallTransactionFailure | OutboxCallFaults;
 export type OutboxBatchStartReason = BatchItemRefused | OutboxCallTransactionFailure | OutboxCallFaults;
 export type HeldStartReason = RunLimitFull | IdRangeClosed | ValueErased | ApplyRefused<ApplyRefusedFaults>;
@@ -161,8 +161,8 @@ export type TxKeyedRerunReason =
   | RerunRefusedSourceNotEnded
   | RerunSourceIsChild
   | TargetNotReadable
-  | TxRerunKeyedTransactionFailure
-  | TxRerunKeyedFaults;
+  | TxKeyedRerunTransactionFailure
+  | TxKeyedRerunFaults;
 export type OutboxRerunReason = OutboxCallTransactionFailure | OutboxCallFaults;
 export type HeldRerunReason =
   | RerunRefusedSourceCompleted
@@ -274,18 +274,18 @@ export type TxBeginCommitTransient =
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED";
 export type TxBeginCommitFaults = TransientError<TxBeginCommitTransient>;
 
-// profile tx_send_keyed
-export type TxSendKeyedDeploy =
+// profile tx_keyed_send
+export type TxKeyedSendDeploy =
   | "TASK_NOT_REGISTERED" | "TASK_NOT_QUEUED" | "QUEUE_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE"
   | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS"
   | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
   | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "CALLER_CONNECTION_OTHER_DATABASE" | "RUN_VALUE_UNREADABLE";
-export type TxSendKeyedInvalid =
+export type TxKeyedSendInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
   | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
   | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM"
   | "CALLER_TRANSACTION_NOT_OPEN" | "ID_GENERATION_FAILED" | "TEXT_HAS_NUL" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8";
-export type TxSendKeyedCallerCause =
+export type TxKeyedSendCallerCause =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -303,22 +303,22 @@ export type TxSendKeyedCallerCause =
   | "DATABASE_CONNECTION_VARIABLE_REFUSED" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT"
   | "DATABASE_SCHEMA_NOT_OWN_CHAIN" | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "ID_RANGE_NOT_OPEN";
-export type TxSendKeyedFaults = DeployError<TxSendKeyedDeploy> | InvalidCall<TxSendKeyedInvalid>;
-export type TxSendKeyedTransactionFailure = CallerTransactionFailed<TxSendKeyedCallerCause>;
+export type TxKeyedSendFaults = DeployError<TxKeyedSendDeploy> | InvalidCall<TxKeyedSendInvalid>;
+export type TxKeyedSendTransactionFailure = CallerTransactionFailed<TxKeyedSendCallerCause>;
 
-// profile tx_send_batch
-export type TxSendBatchDeploy =
+// profile tx_batch_send
+export type TxBatchSendDeploy =
   | "TASK_NOT_REGISTERED" | "TASK_NOT_QUEUED" | "QUEUE_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE"
   | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS"
   | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
   | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "CALLER_CONNECTION_OTHER_DATABASE" | "BATCH_TOO_LARGE";
-export type TxSendBatchInvalid =
+export type TxBatchSendInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
   | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
   | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM"
   | "CALLER_TRANSACTION_NOT_OPEN" | "ID_GENERATION_FAILED" | "TEXT_HAS_NUL" | "KEY_REPEATED_IN_BATCH"
   | "BATCH_ITEM_OF_ANOTHER_DEFINITION" | "BATCH_EMPTY";
-export type TxSendBatchCallerCause =
+export type TxBatchSendCallerCause =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -336,23 +336,23 @@ export type TxSendBatchCallerCause =
   | "DATABASE_CONNECTION_VARIABLE_REFUSED" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT"
   | "DATABASE_SCHEMA_NOT_OWN_CHAIN" | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "ID_RANGE_NOT_OPEN";
-export type TxSendBatchFaults = DeployError<TxSendBatchDeploy> | InvalidCall<TxSendBatchInvalid>;
-export type TxSendBatchTransactionFailure = CallerTransactionFailed<TxSendBatchCallerCause>;
+export type TxBatchSendFaults = DeployError<TxBatchSendDeploy> | InvalidCall<TxBatchSendInvalid>;
+export type TxBatchSendTransactionFailure = CallerTransactionFailed<TxBatchSendCallerCause>;
 
-// profile tx_send_batch_keyed
-export type TxSendBatchKeyedDeploy =
+// profile tx_keyed_batch_send
+export type TxKeyedBatchSendDeploy =
   | "TASK_NOT_REGISTERED" | "TASK_NOT_QUEUED" | "QUEUE_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE"
   | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS"
   | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
   | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "CALLER_CONNECTION_OTHER_DATABASE" | "RUN_VALUE_UNREADABLE"
   | "BATCH_TOO_LARGE";
-export type TxSendBatchKeyedInvalid =
+export type TxKeyedBatchSendInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
   | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
   | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM"
   | "CALLER_TRANSACTION_NOT_OPEN" | "ID_GENERATION_FAILED" | "TEXT_HAS_NUL" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8"
   | "KEY_REPEATED_IN_BATCH" | "BATCH_ITEM_OF_ANOTHER_DEFINITION" | "BATCH_EMPTY";
-export type TxSendBatchKeyedCallerCause =
+export type TxKeyedBatchSendCallerCause =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -370,8 +370,8 @@ export type TxSendBatchKeyedCallerCause =
   | "DATABASE_CONNECTION_VARIABLE_REFUSED" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT"
   | "DATABASE_SCHEMA_NOT_OWN_CHAIN" | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "ID_RANGE_NOT_OPEN";
-export type TxSendBatchKeyedFaults = DeployError<TxSendBatchKeyedDeploy> | InvalidCall<TxSendBatchKeyedInvalid>;
-export type TxSendBatchKeyedTransactionFailure = CallerTransactionFailed<TxSendBatchKeyedCallerCause>;
+export type TxKeyedBatchSendFaults = DeployError<TxKeyedBatchSendDeploy> | InvalidCall<TxKeyedBatchSendInvalid>;
+export type TxKeyedBatchSendTransactionFailure = CallerTransactionFailed<TxKeyedBatchSendCallerCause>;
 
 // profile tx_start
 export type TxStartDeploy =
@@ -405,18 +405,18 @@ export type TxStartCallerCause =
 export type TxStartFaults = DeployError<TxStartDeploy> | InvalidCall<TxStartInvalid>;
 export type TxStartTransactionFailure = CallerTransactionFailed<TxStartCallerCause>;
 
-// profile tx_start_keyed
-export type TxStartKeyedDeploy =
+// profile tx_keyed_start
+export type TxKeyedStartDeploy =
   | "WORKFLOW_VERSION_NOT_REGISTERED" | "WAKE_UP_ROUTE_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED"
   | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED"
   | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
   | "SENDS_AND_STARTS_TURNED_OFF" | "CALLER_CONNECTION_OTHER_DATABASE" | "RUN_VALUE_UNREADABLE";
-export type TxStartKeyedInvalid =
+export type TxKeyedStartInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
   | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
   | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM"
   | "CALLER_TRANSACTION_NOT_OPEN" | "ID_GENERATION_FAILED" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
-export type TxStartKeyedCallerCause =
+export type TxKeyedStartCallerCause =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -434,22 +434,22 @@ export type TxStartKeyedCallerCause =
   | "DATABASE_CONNECTION_VARIABLE_REFUSED" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT"
   | "DATABASE_SCHEMA_NOT_OWN_CHAIN" | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "ID_RANGE_NOT_OPEN";
-export type TxStartKeyedFaults = DeployError<TxStartKeyedDeploy> | InvalidCall<TxStartKeyedInvalid>;
-export type TxStartKeyedTransactionFailure = CallerTransactionFailed<TxStartKeyedCallerCause>;
+export type TxKeyedStartFaults = DeployError<TxKeyedStartDeploy> | InvalidCall<TxKeyedStartInvalid>;
+export type TxKeyedStartTransactionFailure = CallerTransactionFailed<TxKeyedStartCallerCause>;
 
-// profile tx_start_batch
-export type TxStartBatchDeploy =
+// profile tx_batch_start
+export type TxBatchStartDeploy =
   | "WORKFLOW_VERSION_NOT_REGISTERED" | "WAKE_UP_ROUTE_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED"
   | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED"
   | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
   | "SENDS_AND_STARTS_TURNED_OFF" | "CALLER_CONNECTION_OTHER_DATABASE" | "BATCH_TOO_LARGE";
-export type TxStartBatchInvalid =
+export type TxBatchStartInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
   | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
   | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM"
   | "CALLER_TRANSACTION_NOT_OPEN" | "ID_GENERATION_FAILED" | "KEY_REPEATED_IN_BATCH"
   | "BATCH_ITEM_OF_ANOTHER_DEFINITION" | "BATCH_EMPTY" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
-export type TxStartBatchCallerCause =
+export type TxBatchStartCallerCause =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -467,8 +467,8 @@ export type TxStartBatchCallerCause =
   | "DATABASE_CONNECTION_VARIABLE_REFUSED" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT"
   | "DATABASE_SCHEMA_NOT_OWN_CHAIN" | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "ID_RANGE_NOT_OPEN";
-export type TxStartBatchFaults = DeployError<TxStartBatchDeploy> | InvalidCall<TxStartBatchInvalid>;
-export type TxStartBatchTransactionFailure = CallerTransactionFailed<TxStartBatchCallerCause>;
+export type TxBatchStartFaults = DeployError<TxBatchStartDeploy> | InvalidCall<TxBatchStartInvalid>;
+export type TxBatchStartTransactionFailure = CallerTransactionFailed<TxBatchStartCallerCause>;
 
 // profile tx_signal
 export type TxSignalDeploy =
@@ -561,14 +561,14 @@ export type TxRerunCallerCause =
 export type TxRerunFaults = DeployError<TxRerunDeploy> | InvalidCall<TxRerunInvalid>;
 export type TxRerunTransactionFailure = CallerTransactionFailed<TxRerunCallerCause>;
 
-// profile tx_rerun_keyed
-export type TxRerunKeyedDeploy =
+// profile tx_keyed_rerun
+export type TxKeyedRerunDeploy =
   | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
   | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "CALLER_CONNECTION_OTHER_DATABASE" | "RUN_VALUE_UNREADABLE";
-export type TxRerunKeyedInvalid =
+export type TxKeyedRerunInvalid =
   | "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "CALLER_TRANSACTION_NOT_OPEN" | "TEXT_NOT_UTF8" | "QUEUE_NAME_INVALID"
   | "TEXT_HAS_NUL" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS";
-export type TxRerunKeyedCallerCause =
+export type TxKeyedRerunCallerCause =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -586,8 +586,8 @@ export type TxRerunKeyedCallerCause =
   | "DATABASE_CONNECTION_VARIABLE_REFUSED" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT"
   | "DATABASE_SCHEMA_NOT_OWN_CHAIN" | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "ID_RANGE_NOT_OPEN";
-export type TxRerunKeyedFaults = DeployError<TxRerunKeyedDeploy> | InvalidCall<TxRerunKeyedInvalid>;
-export type TxRerunKeyedTransactionFailure = CallerTransactionFailed<TxRerunKeyedCallerCause>;
+export type TxKeyedRerunFaults = DeployError<TxKeyedRerunDeploy> | InvalidCall<TxKeyedRerunInvalid>;
+export type TxKeyedRerunTransactionFailure = CallerTransactionFailed<TxKeyedRerunCallerCause>;
 
 // profile outbox_call
 export type OutboxCallDeploy =

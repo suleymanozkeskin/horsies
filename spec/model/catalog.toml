@@ -921,18 +921,18 @@ TransientError = ["t_database", "t_id_range"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_task_target", "d_store_value", "d_new_runs"]
 InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_id_generation", "i_text_nul"]
 
-[profile.send_keyed]
+[profile.keyed_send]
 from = "send"
 add_DeployError = ["d_key_compare"]
 add_InvalidCall = ["i_text", "i_text_utf8", "i_text_nul"]
 
-[profile.send_batch]
+[profile.batch_send]
 from = "send"
 add_DeployError = ["d_batch"]
 add_InvalidCall = ["i_batch"]
 
-[profile.send_batch_keyed]
-from = "send_keyed"
+[profile.keyed_batch_send]
+from = "keyed_send"
 add_DeployError = ["d_batch"]
 add_InvalidCall = ["i_batch"]
 
@@ -941,18 +941,18 @@ TransientError = ["t_database", "t_id_range"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_workflow_target", "d_store_value", "d_new_runs"]
 InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_id_generation"]
 
-[profile.start_keyed]
+[profile.keyed_start]
 from = "start"
 add_DeployError = ["d_key_compare"]
 add_InvalidCall = ["i_text", "i_text_utf8", "i_text_nul"]
 
-[profile.start_batch]
+[profile.batch_start]
 from = "start"
 add_DeployError = ["d_batch"]
 add_InvalidCall = ["i_batch"]
 
-[profile.start_batch_keyed]
-from = "start_keyed"
+[profile.keyed_batch_start]
+from = "keyed_start"
 add_DeployError = ["d_batch"]
 add_InvalidCall = ["i_batch"]
 
@@ -966,23 +966,23 @@ TransientError = ["t_database", "t_id_range", "t_key_moved"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_workflow_target", "d_store_value", "d_new_runs", "d_key_compare"]
 InvalidCall = ["i_input", "i_payload", "i_match_key", "i_text", "i_duration", "i_count", "i_due", "i_text_utf8", "i_id_generation", "i_time", "i_text_nul"]
 
-[profile.rerun_task]
+[profile.task_rerun]
 TransientError = ["t_database", "t_id_range"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_task_target", "d_store_value", "d_new_runs", "d_key_compare"]
 InvalidCall = ["i_text", "i_name", "i_text_utf8", "i_queue_name", "i_text_nul"]
 
-[profile.rerun_task_keyed]
-from = "rerun_task"
+[profile.keyed_task_rerun]
+from = "task_rerun"
 add_DeployError = ["d_key_compare"]
 add_InvalidCall = ["i_duration"]
 
-[profile.rerun_workflow]
+[profile.workflow_rerun]
 TransientError = ["t_database", "t_id_range"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_workflow_target", "d_store_value", "d_new_runs", "d_key_compare"]
 InvalidCall = ["i_text", "i_name", "i_text_utf8", "i_text_nul"]
 
-[profile.rerun_workflow_keyed]
-from = "rerun_workflow"
+[profile.keyed_workflow_rerun]
+from = "workflow_rerun"
 add_DeployError = ["d_key_compare"]
 add_InvalidCall = ["i_duration"]
 
@@ -998,8 +998,8 @@ drop = ["InvalidCall", "TransientError"]
 DeployError = ["d_task_target", "d_store_value", "d_new_runs"]
 InvalidCall = ["i_due"]
 
-[profile.repeat_send_batch]
-from = "send_batch"
+[profile.repeat_batch_send]
+from = "batch_send"
 drop = ["InvalidCall", "TransientError"]
 DeployError = ["d_task_target", "d_store_value", "d_new_runs", "d_batch"]
 InvalidCall = ["i_due"]
@@ -1010,8 +1010,8 @@ drop = ["InvalidCall", "TransientError"]
 DeployError = ["d_workflow_target", "d_store_value", "d_new_runs"]
 InvalidCall = ["i_due"]
 
-[profile.repeat_start_batch]
-from = "start_batch"
+[profile.repeat_batch_start]
+from = "batch_start"
 drop = ["InvalidCall", "TransientError"]
 DeployError = ["d_workflow_target", "d_store_value", "d_new_runs", "d_batch"]
 InvalidCall = ["i_due"]
@@ -1022,13 +1022,13 @@ drop = ["InvalidCall", "TransientError"]
 DeployError = ["d_store_value", "d_key_compare"]
 InvalidCall = ["i_signal_name"]
 
-[profile.repeat_rerun_task]
-from = "rerun_task"
+[profile.repeat_task_rerun]
+from = "task_rerun"
 drop = ["InvalidCall", "TransientError"]
 DeployError = ["d_task_target", "d_store_value", "d_new_runs"]
 
-[profile.repeat_rerun_workflow]
-from = "rerun_workflow"
+[profile.repeat_workflow_rerun]
+from = "workflow_rerun"
 drop = ["InvalidCall", "TransientError"]
 DeployError = ["d_workflow_target", "d_store_value", "d_new_runs"]
 
@@ -1094,7 +1094,7 @@ add_InvalidCall = ["i_duration"]
 from = "read_state"
 add_InvalidCall = ["i_duration"]
 
-[profile.wait_published]
+[profile.published_wait]
 from = "read_published"
 add_InvalidCall = ["i_duration"]
 
@@ -1103,14 +1103,14 @@ from = "wait_change"
 add_InvalidCall = ["i_state_token"]
 
 [profile.wait_published_after]
-from = "wait_published"
+from = "published_wait"
 add_InvalidCall = ["i_value_token"]
 
-[profile.wait_output]
+[profile.output_wait]
 from = "read_value"
 add_InvalidCall = ["i_duration", "i_count"]
 
-[profile.wait_reply]
+[profile.reply_wait]
 TransientError = ["t_database", "t_read_completion"]
 DeployError = ["d_database", "d_connect", "d_decode"]
 InvalidCall = ["i_duration"]
@@ -1143,18 +1143,18 @@ CallerTransactionFailed = ["t_database", "d_database", "d_database_write", "x_al
 [profile.tx_begin_commit]
 TransientError = ["t_database"]
 
-[profile.tx_send_keyed]
+[profile.tx_keyed_send]
 from = "tx_send"
 add_DeployError = ["d_key_compare"]
 add_InvalidCall = ["i_text", "i_text_utf8", "i_text_nul"]
 
-[profile.tx_send_batch]
+[profile.tx_batch_send]
 from = "tx_send"
 add_DeployError = ["d_batch"]
 add_InvalidCall = ["i_batch"]
 
-[profile.tx_send_batch_keyed]
-from = "tx_send_keyed"
+[profile.tx_keyed_batch_send]
+from = "tx_keyed_send"
 add_DeployError = ["d_batch"]
 add_InvalidCall = ["i_batch"]
 
@@ -1163,12 +1163,12 @@ DeployError = ["d_workflow_target", "d_store_value", "d_new_runs", "d_caller_con
 InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_caller_transaction", "i_id_generation"]
 CallerTransactionFailed = ["t_database", "d_database", "d_database_write", "x_already_aborted", "d_connect", "t_id_range"]
 
-[profile.tx_start_keyed]
+[profile.tx_keyed_start]
 from = "tx_start"
 add_DeployError = ["d_key_compare"]
 add_InvalidCall = ["i_text", "i_text_utf8", "i_text_nul"]
 
-[profile.tx_start_batch]
+[profile.tx_batch_start]
 from = "tx_start"
 add_DeployError = ["d_batch"]
 add_InvalidCall = ["i_batch", "i_text", "i_text_utf8", "i_text_nul"]
@@ -1188,7 +1188,7 @@ DeployError = ["d_store_value", "d_new_runs", "d_caller_connection", "d_key_comp
 InvalidCall = ["i_text", "i_name", "i_caller_transaction", "i_text_utf8", "i_queue_name", "i_text_nul"]
 CallerTransactionFailed = ["t_database", "d_database", "d_database_write", "x_already_aborted", "d_connect", "t_id_range"]
 
-[profile.tx_rerun_keyed]
+[profile.tx_keyed_rerun]
 from = "tx_rerun"
 add_DeployError = ["d_key_compare"]
 add_InvalidCall = ["i_duration"]
@@ -1337,7 +1337,7 @@ InvalidCall = ["i_time", "i_count", "i_parse", "i_window", "i_duration"]
 [profile.recorded_send]
 InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_text_nul"]
 
-[profile.recorded_send_keyed]
+[profile.recorded_keyed_send]
 InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_text", "i_text_utf8", "i_text_nul"]
 
 [profile.recorded_signal]

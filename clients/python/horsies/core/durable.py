@@ -147,7 +147,7 @@ from horsies.core.wire_sends import _encoded, _times_refused, buffered_count_of,
 
 if TYPE_CHECKING:
     from horsies._app import CodecRole, CodecRoot, ValueCodec
-    from horsies._codes import RecordedSendInvalid, RecordedSendKeyedInvalid
+    from horsies._codes import RecordedSendInvalid, RecordedKeyedSendInvalid
     from horsies._context import (
         ChildAtParentEnd,
         NewSegment,
@@ -1877,8 +1877,8 @@ class DurableContextEngine:
                     case wc.CtxSendAnsRefusedRefusalInputRefused(cause=c):
                         invalid = _make_invalid(CallName.SEND, InvalidCallCode.INPUT_REFUSED.value, 'input', c)
                         if keyed:
-                            # SAFETY: the core's input-refused answer of a keyed send carries a code of `RecordedSendKeyedInvalid`.
-                            return NotSent(cast('InvalidCall[RecordedSendKeyedInvalid]', invalid))
+                            # SAFETY: the core's input-refused answer of a keyed send carries a code of `RecordedKeyedSendInvalid`.
+                            return NotSent(cast('InvalidCall[RecordedKeyedSendInvalid]', invalid))
                         # SAFETY: the core's input-refused answer of an unkeyed send carries a code of `RecordedSendInvalid`.
                         return NotSent(cast('InvalidCall[RecordedSendInvalid]', invalid))
                     case _:

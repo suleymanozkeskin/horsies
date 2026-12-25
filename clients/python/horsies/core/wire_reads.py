@@ -1274,7 +1274,7 @@ def decode_wait_published_reply[V](
             return NoNewValueYet(state=TaskRunStateCode(t_ans.last_state))
         stored = _decoded_or_unreadable(decode_bytes(t_ans.value, published._value_type), CallName.WAIT_PUBLISHED)
         if isinstance(stored, NotRead):
-            # SAFETY: the stored-value failure is `RUN_VALUE_UNREADABLE`, a deploy code of `WaitPublishedDeploy`.
+            # SAFETY: the stored-value failure is `RUN_VALUE_UNREADABLE`, a deploy code of `PublishedWaitDeploy`.
             return cast('PublishedWaitOutcome[V, TaskRunStateCode]', stored)
         # SAFETY: the stored value decoded with the declared value type of `published`.
         return Seen(cast('V', stored.value), ChangeToken._from_raw(t_ans.token), t_ans.skipped)
@@ -1289,7 +1289,7 @@ def decode_wait_published_reply[V](
         return NoNewValueYet(state=WorkflowRunStateCode(w_ans.state))
     stored_w = _decoded_or_unreadable(decode_bytes(w_ans.value, published._value_type), CallName.WAIT_PUBLISHED)
     if isinstance(stored_w, NotRead):
-        # SAFETY: the stored-value failure is `RUN_VALUE_UNREADABLE`, a deploy code of `WaitPublishedDeploy`.
+        # SAFETY: the stored-value failure is `RUN_VALUE_UNREADABLE`, a deploy code of `PublishedWaitDeploy`.
         return cast('PublishedWaitOutcome[V, WorkflowRunStateCode]', stored_w)
     # SAFETY: the stored value decoded with the declared value type of `published`.
     return Seen(cast('V', stored_w.value), ChangeToken._from_raw(w_ans.token), w_ans.skipped)
@@ -1328,7 +1328,7 @@ def decode_wait_signal_reply[R](answered: bool, meta: bytes, values: bytes, sent
         case wo.WaitReplyAnsReplied(value=value):
             reply = _decoded_or_unreadable(decode_bytes(value, sent._reply_type_hint), CallName.WAIT_REPLY)
             if isinstance(reply, NotRead):
-                # SAFETY: the stored-value failure is `RUN_VALUE_UNREADABLE`, a deploy code of `WaitReplyDeploy`.
+                # SAFETY: the stored-value failure is `RUN_VALUE_UNREADABLE`, a deploy code of `ReplyWaitDeploy`.
                 return cast('ReplyWaitOutcome[R]', reply)
             # SAFETY: the reply decoded with the declared reply type of `sent`.
             return Replied(cast('R', reply.value))

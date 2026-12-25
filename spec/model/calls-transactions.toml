@@ -112,7 +112,7 @@ blocking = true
 inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, { name = "key", type = "Once" }, "@tx_options", { name = "queue", type = "Queue", default = "the task's" }]
 outcomes = ["SendHeld", { name = "NotSent", reasons = ["CallerTransactionFailed", "InvalidCall", "DeployError"] }]
 held_answer = "send_keyed"
-codes = ["tx_send_keyed"]
+codes = ["tx_keyed_send"]
 
 [[call]]
 id = "calls_now.send_batch"
@@ -123,7 +123,7 @@ family = "write"
 blocking = true
 inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "items", type = "list of SendItem[In]", bound = "1..1,000 items" }]
 outcomes = ["BatchSentOnCommit", { name = "NotSent", reasons = ["BatchItemRefused", "CallerTransactionFailed", "InvalidCall", "DeployError"] }]
-codes = ["tx_send_batch"]
+codes = ["tx_batch_send"]
 
 [[call]]
 id = "calls_after_commit.send_batch_keyed"
@@ -135,7 +135,7 @@ blocking = true
 inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "items", type = "list of KeyedSendItem[In]", bound = "1..1,000 items" }]
 outcomes = ["SendBatchHeld", { name = "NotSent", reasons = ["BatchItemRefused", "CallerTransactionFailed", "InvalidCall", "DeployError"] }]
 held_answer = "send_batch_keyed"
-codes = ["tx_send_batch_keyed"]
+codes = ["tx_keyed_batch_send"]
 
 [[call]]
 id = "calls_after_commit.start"
@@ -161,7 +161,7 @@ blocking = true
 inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "input", type = "In" }, { name = "key", type = "Once" }, "@tx_options"]
 outcomes = ["StartHeld", { name = "NotStarted", reasons = ["CallerTransactionFailed", "InvalidCall", "DeployError"] }]
 held_answer = "start_keyed"
-codes = ["tx_start_keyed"]
+codes = ["tx_keyed_start"]
 
 [[call]]
 id = "calls_after_commit.start_batch"
@@ -174,7 +174,7 @@ blocking = true
 inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "items", type = "list of StartItem[In]", bound = "1..1,000 items" }]
 outcomes = ["StartBatchHeld", { name = "NotStarted", reasons = ["BatchItemRefused", "CallerTransactionFailed", "InvalidCall", "DeployError"] }]
 held_answer = "start_batch"
-codes = ["tx_start_batch"]
+codes = ["tx_batch_start"]
 
 [[call]]
 id = "calls_after_commit.start_batch_keyed"
@@ -187,7 +187,7 @@ blocking = true
 inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "items", type = "list of KeyedStartItem[In]", bound = "1..1,000 items" }]
 outcomes = ["StartBatchHeld", { name = "NotStarted", reasons = ["BatchItemRefused", "CallerTransactionFailed", "InvalidCall", "DeployError"] }]
 held_answer = "start_batch_keyed"
-codes = ["tx_start_batch"]
+codes = ["tx_batch_start"]
 
 [[call]]
 id = "calls_after_commit.signal"
@@ -251,7 +251,7 @@ blocking = true
 inputs = [{ name = "source", type = "a run ref" }, { name = "reason", type = "text" }, { name = "key", type = "Once" }]
 outcomes = ["RerunHeld", { name = "NotRerun", reasons = ["RerunRefusedSourceCompleted", "RerunRefusedSourceNotEnded", "RerunSourceIsChild", "RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "CallerTransactionFailed", "InvalidCall", "DeployError"] }]
 held_answer = "rerun_keyed"
-codes = ["tx_rerun_keyed"]
+codes = ["tx_keyed_rerun"]
 
 # On a separate app database every call is held: it writes one outbox row in the caller transaction.
 

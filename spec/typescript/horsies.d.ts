@@ -2749,18 +2749,18 @@ export type TargetNotReadable = RunNotFound | RunDroppedByRetention | RunNotFoun
 // ── send ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 export type SendReason = RunLimitFull | SendFaults;
-export type KeyedSendReason = RunLimitFull | SendKeyedFaults;
-export type BatchSendReason = BatchItemRefused | BatchItemRunLimitFull | SendBatchFaults;
-export type KeyedBatchSendReason = BatchItemRefused | BatchItemKeyConflict | BatchItemRunLimitFull | SendBatchKeyedFaults;
+export type KeyedSendReason = RunLimitFull | KeyedSendFaults;
+export type BatchSendReason = BatchItemRefused | BatchItemRunLimitFull | BatchSendFaults;
+export type KeyedBatchSendReason = BatchItemRefused | BatchItemKeyConflict | BatchItemRunLimitFull | KeyedBatchSendFaults;
 export type RepeatSendReason = RepeatRefusedFirstCallNotCommitted | RunLimitFull | RepeatSendFaults;
 export type RepeatBatchSendReason =
   | RepeatRefusedFirstCallNotCommitted
   | BatchItemRefused
   | BatchItemRunLimitFull
-  | RepeatSendBatchFaults;
+  | RepeatBatchSendFaults;
 /** `ctx.send` of a durable body: a recorded call answers no passing fault and no lost reply. */
 export type RecordedSendReason = RunLimitFull | RecordedSendFaults;
-export type RecordedKeyedSendReason = RunLimitFull | RecordedSendKeyedFaults;
+export type RecordedKeyedSendReason = RunLimitFull | RecordedKeyedSendFaults;
 /** Every reason of `NOT_SENT`. */
 export type NotSentReason =
   | AttemptLostClaim
@@ -2824,18 +2824,18 @@ export type RecordedKeyedSendOutcome<R = AnyTaskRunRef> = Sent<R> | KeyConflict<
 // ── start ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 export type StartReason = RunLimitFull | StartFaults;
-export type KeyedStartReason = RunLimitFull | StartKeyedFaults;
-export type BatchStartReason = BatchItemRefused | BatchItemRunLimitFull | StartBatchFaults;
-export type KeyedBatchStartReason = BatchItemRefused | BatchItemKeyConflict | BatchItemRunLimitFull | StartBatchKeyedFaults;
+export type KeyedStartReason = RunLimitFull | KeyedStartFaults;
+export type BatchStartReason = BatchItemRefused | BatchItemRunLimitFull | BatchStartFaults;
+export type KeyedBatchStartReason = BatchItemRefused | BatchItemKeyConflict | BatchItemRunLimitFull | KeyedBatchStartFaults;
 export type RepeatStartReason = RepeatRefusedFirstCallNotCommitted | RunLimitFull | RepeatStartFaults;
 export type RepeatBatchStartReason =
   | RepeatRefusedFirstCallNotCommitted
   | BatchItemRefused
   | BatchItemRunLimitFull
-  | RepeatStartBatchFaults;
+  | RepeatBatchStartFaults;
 /** `ctx.start` takes the codes of a recorded send: a start has the same checks as a send. */
 export type RecordedStartReason = RunLimitFull | RecordedSendFaults;
-export type RecordedKeyedStartReason = RunLimitFull | RecordedSendKeyedFaults;
+export type RecordedKeyedStartReason = RunLimitFull | RecordedKeyedSendFaults;
 /** Every reason of `NOT_STARTED`. */
 export type NotStartedReason =
   | AttemptLostClaim
@@ -2958,15 +2958,15 @@ export type RecordedSignalOrStartOutcome<R = AnyWorkflowRunRef, S = SignalSent> 
 
 type RerunTaskTargetReason = RerunRefusedSourceCompleted | RerunRefusedSourceNotEnded | RunLimitFull | TargetNotReadable;
 type RerunWorkflowTargetReason = RerunTaskTargetReason | RerunSourceIsChild;
-export type TaskRerunReason = RerunTaskTargetReason | RerunTaskFaults;
-export type KeyedTaskRerunReason = RerunTaskTargetReason | RerunTaskKeyedFaults;
-export type WorkflowRerunReason = RerunWorkflowTargetReason | RerunWorkflowFaults;
-export type KeyedWorkflowRerunReason = RerunWorkflowTargetReason | RerunWorkflowKeyedFaults;
-export type RepeatTaskRerunReason = RepeatRefusedFirstCallNotCommitted | RerunTaskTargetReason | RepeatRerunTaskFaults;
+export type TaskRerunReason = RerunTaskTargetReason | TaskRerunFaults;
+export type KeyedTaskRerunReason = RerunTaskTargetReason | KeyedTaskRerunFaults;
+export type WorkflowRerunReason = RerunWorkflowTargetReason | WorkflowRerunFaults;
+export type KeyedWorkflowRerunReason = RerunWorkflowTargetReason | KeyedWorkflowRerunFaults;
+export type RepeatTaskRerunReason = RepeatRefusedFirstCallNotCommitted | RerunTaskTargetReason | RepeatTaskRerunFaults;
 export type RepeatWorkflowRerunReason =
   | RepeatRefusedFirstCallNotCommitted
   | RerunWorkflowTargetReason
-  | RepeatRerunWorkflowFaults;
+  | RepeatWorkflowRerunFaults;
 /** Every reason of `NOT_RERUN`. */
 export type NotRerunReason =
   | TaskRerunReason
@@ -3039,14 +3039,14 @@ export type HistoryReason = TargetNotReadable | ReadPagesFaults;
 export type WaitReason = TargetNotReadable | ValueErased | WaitRunFaults;
 export type WaitChangeReason = TargetNotReadable | WaitChangeFaults;
 export type WaitChangeAfterTokenReason = TokenOfAnotherRun | TargetNotReadable | WaitChangeAfterFaults;
-export type PublishedWaitReason = TargetNotReadable | ValueErased | WaitPublishedFaults;
+export type PublishedWaitReason = TargetNotReadable | ValueErased | PublishedWaitFaults;
 export type WaitPublishedAfterTokenReason =
   | TokenOfAnotherRun
   | TargetNotReadable
   | ValueErased
   | WaitPublishedAfterFaults;
-export type OutputWaitReason = TargetNotReadable | ValueErased | WaitOutputFaults;
-export type ReplyWaitReason = RunDroppedByRetention | ValueErased | WaitReplyFaults;
+export type OutputWaitReason = TargetNotReadable | ValueErased | OutputWaitFaults;
+export type ReplyWaitReason = RunDroppedByRetention | ValueErased | ReplyWaitFaults;
 export type RunForKeyReason = RunForKeyFaults;
 /** `app.workflowRun`: the run of the id is not readable, or the read failed. */
 export type WorkflowRunReason = RunNotFound | RunDroppedByRetention | RunNotFoundMayStillCommit | ReadByIdFaults;
@@ -6076,8 +6076,8 @@ export type SendInvalid =
   | "ID_GENERATION_FAILED" | "TEXT_HAS_NUL";
 export type SendFaults = TransientError<SendTransient> | DeployError<SendDeploy> | InvalidCall<SendInvalid>;
 
-// profile send_keyed
-export type SendKeyedTransient =
+// profile keyed_send
+export type KeyedSendTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -6088,7 +6088,7 @@ export type SendKeyedTransient =
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
   | "ID_RANGE_NOT_OPEN";
-export type SendKeyedDeploy =
+export type KeyedSendDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -6101,16 +6101,16 @@ export type SendKeyedDeploy =
   | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED"
   | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
   | "SENDS_AND_STARTS_TURNED_OFF" | "RUN_VALUE_UNREADABLE";
-export type SendKeyedInvalid =
+export type KeyedSendInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
   | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
   | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM"
   | "ID_GENERATION_FAILED" | "TEXT_HAS_NUL" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8";
-export type SendKeyedFaults =
-  | TransientError<SendKeyedTransient> | DeployError<SendKeyedDeploy> | InvalidCall<SendKeyedInvalid>;
+export type KeyedSendFaults =
+  | TransientError<KeyedSendTransient> | DeployError<KeyedSendDeploy> | InvalidCall<KeyedSendInvalid>;
 
-// profile send_batch
-export type SendBatchTransient =
+// profile batch_send
+export type BatchSendTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -6121,7 +6121,7 @@ export type SendBatchTransient =
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
   | "ID_RANGE_NOT_OPEN";
-export type SendBatchDeploy =
+export type BatchSendDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -6134,17 +6134,17 @@ export type SendBatchDeploy =
   | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED"
   | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
   | "SENDS_AND_STARTS_TURNED_OFF" | "BATCH_TOO_LARGE";
-export type SendBatchInvalid =
+export type BatchSendInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
   | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
   | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM"
   | "ID_GENERATION_FAILED" | "TEXT_HAS_NUL" | "KEY_REPEATED_IN_BATCH" | "BATCH_ITEM_OF_ANOTHER_DEFINITION"
   | "BATCH_EMPTY";
-export type SendBatchFaults =
-  | TransientError<SendBatchTransient> | DeployError<SendBatchDeploy> | InvalidCall<SendBatchInvalid>;
+export type BatchSendFaults =
+  | TransientError<BatchSendTransient> | DeployError<BatchSendDeploy> | InvalidCall<BatchSendInvalid>;
 
-// profile send_batch_keyed
-export type SendBatchKeyedTransient =
+// profile keyed_batch_send
+export type KeyedBatchSendTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -6155,7 +6155,7 @@ export type SendBatchKeyedTransient =
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
   | "ID_RANGE_NOT_OPEN";
-export type SendBatchKeyedDeploy =
+export type KeyedBatchSendDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -6168,14 +6168,14 @@ export type SendBatchKeyedDeploy =
   | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED"
   | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
   | "SENDS_AND_STARTS_TURNED_OFF" | "RUN_VALUE_UNREADABLE" | "BATCH_TOO_LARGE";
-export type SendBatchKeyedInvalid =
+export type KeyedBatchSendInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
   | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
   | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM"
   | "ID_GENERATION_FAILED" | "TEXT_HAS_NUL" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8" | "KEY_REPEATED_IN_BATCH"
   | "BATCH_ITEM_OF_ANOTHER_DEFINITION" | "BATCH_EMPTY";
-export type SendBatchKeyedFaults =
-  | TransientError<SendBatchKeyedTransient> | DeployError<SendBatchKeyedDeploy> | InvalidCall<SendBatchKeyedInvalid>;
+export type KeyedBatchSendFaults =
+  | TransientError<KeyedBatchSendTransient> | DeployError<KeyedBatchSendDeploy> | InvalidCall<KeyedBatchSendInvalid>;
 
 // profile start
 export type StartTransient =
@@ -6208,8 +6208,8 @@ export type StartInvalid =
   | "ID_GENERATION_FAILED";
 export type StartFaults = TransientError<StartTransient> | DeployError<StartDeploy> | InvalidCall<StartInvalid>;
 
-// profile start_keyed
-export type StartKeyedTransient =
+// profile keyed_start
+export type KeyedStartTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -6220,7 +6220,7 @@ export type StartKeyedTransient =
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
   | "ID_RANGE_NOT_OPEN";
-export type StartKeyedDeploy =
+export type KeyedStartDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -6232,16 +6232,16 @@ export type StartKeyedDeploy =
   | "WAKE_UP_ROUTE_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED"
   | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE"
   | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "RUN_VALUE_UNREADABLE";
-export type StartKeyedInvalid =
+export type KeyedStartInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
   | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
   | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM"
   | "ID_GENERATION_FAILED" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
-export type StartKeyedFaults =
-  | TransientError<StartKeyedTransient> | DeployError<StartKeyedDeploy> | InvalidCall<StartKeyedInvalid>;
+export type KeyedStartFaults =
+  | TransientError<KeyedStartTransient> | DeployError<KeyedStartDeploy> | InvalidCall<KeyedStartInvalid>;
 
-// profile start_batch
-export type StartBatchTransient =
+// profile batch_start
+export type BatchStartTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -6252,7 +6252,7 @@ export type StartBatchTransient =
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
   | "ID_RANGE_NOT_OPEN";
-export type StartBatchDeploy =
+export type BatchStartDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -6264,16 +6264,16 @@ export type StartBatchDeploy =
   | "WAKE_UP_ROUTE_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED"
   | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE"
   | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "BATCH_TOO_LARGE";
-export type StartBatchInvalid =
+export type BatchStartInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
   | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
   | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM"
   | "ID_GENERATION_FAILED" | "KEY_REPEATED_IN_BATCH" | "BATCH_ITEM_OF_ANOTHER_DEFINITION" | "BATCH_EMPTY";
-export type StartBatchFaults =
-  | TransientError<StartBatchTransient> | DeployError<StartBatchDeploy> | InvalidCall<StartBatchInvalid>;
+export type BatchStartFaults =
+  | TransientError<BatchStartTransient> | DeployError<BatchStartDeploy> | InvalidCall<BatchStartInvalid>;
 
-// profile start_batch_keyed
-export type StartBatchKeyedTransient =
+// profile keyed_batch_start
+export type KeyedBatchStartTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -6284,7 +6284,7 @@ export type StartBatchKeyedTransient =
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
   | "ID_RANGE_NOT_OPEN";
-export type StartBatchKeyedDeploy =
+export type KeyedBatchStartDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -6297,14 +6297,14 @@ export type StartBatchKeyedDeploy =
   | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE"
   | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "RUN_VALUE_UNREADABLE"
   | "BATCH_TOO_LARGE";
-export type StartBatchKeyedInvalid =
+export type KeyedBatchStartInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
   | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
   | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM"
   | "ID_GENERATION_FAILED" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "KEY_REPEATED_IN_BATCH"
   | "BATCH_ITEM_OF_ANOTHER_DEFINITION" | "BATCH_EMPTY";
-export type StartBatchKeyedFaults =
-  | TransientError<StartBatchKeyedTransient> | DeployError<StartBatchKeyedDeploy> | InvalidCall<StartBatchKeyedInvalid>;
+export type KeyedBatchStartFaults =
+  | TransientError<KeyedBatchStartTransient> | DeployError<KeyedBatchStartDeploy> | InvalidCall<KeyedBatchStartInvalid>;
 
 // profile signal
 export type SignalTransient =
@@ -6366,8 +6366,8 @@ export type SignalOrStartInvalid =
 export type SignalOrStartFaults =
   | TransientError<SignalOrStartTransient> | DeployError<SignalOrStartDeploy> | InvalidCall<SignalOrStartInvalid>;
 
-// profile rerun_task
-export type RerunTaskTransient =
+// profile task_rerun
+export type TaskRerunTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -6378,7 +6378,7 @@ export type RerunTaskTransient =
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
   | "ID_RANGE_NOT_OPEN";
-export type RerunTaskDeploy =
+export type TaskRerunDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -6391,13 +6391,13 @@ export type RerunTaskDeploy =
   | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED"
   | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
   | "SENDS_AND_STARTS_TURNED_OFF" | "RUN_VALUE_UNREADABLE";
-export type RerunTaskInvalid =
+export type TaskRerunInvalid =
   | "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "TEXT_NOT_UTF8" | "QUEUE_NAME_INVALID" | "TEXT_HAS_NUL";
-export type RerunTaskFaults =
-  | TransientError<RerunTaskTransient> | DeployError<RerunTaskDeploy> | InvalidCall<RerunTaskInvalid>;
+export type TaskRerunFaults =
+  | TransientError<TaskRerunTransient> | DeployError<TaskRerunDeploy> | InvalidCall<TaskRerunInvalid>;
 
-// profile rerun_task_keyed
-export type RerunTaskKeyedTransient =
+// profile keyed_task_rerun
+export type KeyedTaskRerunTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -6408,7 +6408,7 @@ export type RerunTaskKeyedTransient =
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
   | "ID_RANGE_NOT_OPEN";
-export type RerunTaskKeyedDeploy =
+export type KeyedTaskRerunDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -6421,14 +6421,14 @@ export type RerunTaskKeyedDeploy =
   | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED"
   | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
   | "SENDS_AND_STARTS_TURNED_OFF" | "RUN_VALUE_UNREADABLE";
-export type RerunTaskKeyedInvalid =
+export type KeyedTaskRerunInvalid =
   | "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "TEXT_NOT_UTF8" | "QUEUE_NAME_INVALID" | "TEXT_HAS_NUL"
   | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS";
-export type RerunTaskKeyedFaults =
-  | TransientError<RerunTaskKeyedTransient> | DeployError<RerunTaskKeyedDeploy> | InvalidCall<RerunTaskKeyedInvalid>;
+export type KeyedTaskRerunFaults =
+  | TransientError<KeyedTaskRerunTransient> | DeployError<KeyedTaskRerunDeploy> | InvalidCall<KeyedTaskRerunInvalid>;
 
-// profile rerun_workflow
-export type RerunWorkflowTransient =
+// profile workflow_rerun
+export type WorkflowRerunTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -6439,7 +6439,7 @@ export type RerunWorkflowTransient =
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
   | "ID_RANGE_NOT_OPEN";
-export type RerunWorkflowDeploy =
+export type WorkflowRerunDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -6451,12 +6451,12 @@ export type RerunWorkflowDeploy =
   | "WAKE_UP_ROUTE_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED"
   | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE"
   | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "RUN_VALUE_UNREADABLE";
-export type RerunWorkflowInvalid = "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
-export type RerunWorkflowFaults =
-  | TransientError<RerunWorkflowTransient> | DeployError<RerunWorkflowDeploy> | InvalidCall<RerunWorkflowInvalid>;
+export type WorkflowRerunInvalid = "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
+export type WorkflowRerunFaults =
+  | TransientError<WorkflowRerunTransient> | DeployError<WorkflowRerunDeploy> | InvalidCall<WorkflowRerunInvalid>;
 
-// profile rerun_workflow_keyed
-export type RerunWorkflowKeyedTransient =
+// profile keyed_workflow_rerun
+export type KeyedWorkflowRerunTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -6467,7 +6467,7 @@ export type RerunWorkflowKeyedTransient =
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
   | "ID_RANGE_NOT_OPEN";
-export type RerunWorkflowKeyedDeploy =
+export type KeyedWorkflowRerunDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -6479,12 +6479,12 @@ export type RerunWorkflowKeyedDeploy =
   | "WAKE_UP_ROUTE_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED"
   | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE"
   | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "RUN_VALUE_UNREADABLE";
-export type RerunWorkflowKeyedInvalid =
+export type KeyedWorkflowRerunInvalid =
   | "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "DURATION_OUT_OF_RANGE"
   | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS";
-export type RerunWorkflowKeyedFaults =
-  | TransientError<RerunWorkflowKeyedTransient> | DeployError<RerunWorkflowKeyedDeploy>
-  | InvalidCall<RerunWorkflowKeyedInvalid>;
+export type KeyedWorkflowRerunFaults =
+  | TransientError<KeyedWorkflowRerunTransient> | DeployError<KeyedWorkflowRerunDeploy>
+  | InvalidCall<KeyedWorkflowRerunInvalid>;
 
 // profile repeat_send
 export type RepeatSendDeploy =
@@ -6495,14 +6495,14 @@ export type RepeatSendDeploy =
 export type RepeatSendInvalid = "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM";
 export type RepeatSendFaults = DeployError<RepeatSendDeploy> | InvalidCall<RepeatSendInvalid>;
 
-// profile repeat_send_batch
-export type RepeatSendBatchDeploy =
+// profile repeat_batch_send
+export type RepeatBatchSendDeploy =
   | "TASK_NOT_REGISTERED" | "TASK_NOT_QUEUED" | "QUEUE_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE"
   | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS"
   | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
   | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "BATCH_TOO_LARGE";
-export type RepeatSendBatchInvalid = "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM";
-export type RepeatSendBatchFaults = DeployError<RepeatSendBatchDeploy> | InvalidCall<RepeatSendBatchInvalid>;
+export type RepeatBatchSendInvalid = "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM";
+export type RepeatBatchSendFaults = DeployError<RepeatBatchSendDeploy> | InvalidCall<RepeatBatchSendInvalid>;
 
 // profile repeat_start
 export type RepeatStartDeploy =
@@ -6513,14 +6513,14 @@ export type RepeatStartDeploy =
 export type RepeatStartInvalid = "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM";
 export type RepeatStartFaults = DeployError<RepeatStartDeploy> | InvalidCall<RepeatStartInvalid>;
 
-// profile repeat_start_batch
-export type RepeatStartBatchDeploy =
+// profile repeat_batch_start
+export type RepeatBatchStartDeploy =
   | "WORKFLOW_VERSION_NOT_REGISTERED" | "WAKE_UP_ROUTE_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED"
   | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED"
   | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
   | "SENDS_AND_STARTS_TURNED_OFF" | "BATCH_TOO_LARGE";
-export type RepeatStartBatchInvalid = "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM";
-export type RepeatStartBatchFaults = DeployError<RepeatStartBatchDeploy> | InvalidCall<RepeatStartBatchInvalid>;
+export type RepeatBatchStartInvalid = "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM";
+export type RepeatBatchStartFaults = DeployError<RepeatBatchStartDeploy> | InvalidCall<RepeatBatchStartInvalid>;
 
 // profile repeat_signal
 export type RepeatSignalDeploy =
@@ -6529,21 +6529,21 @@ export type RepeatSignalDeploy =
 export type RepeatSignalInvalid = "SIGNAL_NOT_DECLARED";
 export type RepeatSignalFaults = DeployError<RepeatSignalDeploy> | InvalidCall<RepeatSignalInvalid>;
 
-// profile repeat_rerun_task
-export type RepeatRerunTaskDeploy =
+// profile repeat_task_rerun
+export type RepeatTaskRerunDeploy =
   | "TASK_NOT_REGISTERED" | "TASK_NOT_QUEUED" | "QUEUE_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE"
   | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS"
   | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
   | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF";
-export type RepeatRerunTaskFaults = DeployError<RepeatRerunTaskDeploy>;
+export type RepeatTaskRerunFaults = DeployError<RepeatTaskRerunDeploy>;
 
-// profile repeat_rerun_workflow
-export type RepeatRerunWorkflowDeploy =
+// profile repeat_workflow_rerun
+export type RepeatWorkflowRerunDeploy =
   | "WORKFLOW_VERSION_NOT_REGISTERED" | "WAKE_UP_ROUTE_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED"
   | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED"
   | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
   | "SENDS_AND_STARTS_TURNED_OFF";
-export type RepeatRerunWorkflowFaults = DeployError<RepeatRerunWorkflowDeploy>;
+export type RepeatWorkflowRerunFaults = DeployError<RepeatWorkflowRerunDeploy>;
 
 // profile command
 export type CommandTransient =
@@ -6882,8 +6882,8 @@ export type WaitChangeInvalid =
 export type WaitChangeFaults =
   | TransientError<WaitChangeTransient> | DeployError<WaitChangeDeploy> | InvalidCall<WaitChangeInvalid>;
 
-// profile wait_published
-export type WaitPublishedTransient =
+// profile published_wait
+export type PublishedWaitTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -6894,7 +6894,7 @@ export type WaitPublishedTransient =
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
   | "DATABASE_STATEMENT_COMPLETION_UNKNOWN";
-export type WaitPublishedDeploy =
+export type PublishedWaitDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -6904,11 +6904,11 @@ export type WaitPublishedDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "RUN_VALUE_UNREADABLE"
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
-export type WaitPublishedInvalid =
+export type PublishedWaitInvalid =
   | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "PUBLISHED_VALUE_NOT_DECLARED" | "DURATION_OUT_OF_RANGE"
   | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS";
-export type WaitPublishedFaults =
-  | TransientError<WaitPublishedTransient> | DeployError<WaitPublishedDeploy> | InvalidCall<WaitPublishedInvalid>;
+export type PublishedWaitFaults =
+  | TransientError<PublishedWaitTransient> | DeployError<PublishedWaitDeploy> | InvalidCall<PublishedWaitInvalid>;
 
 // profile wait_change_after
 export type WaitChangeAfterTransient =
@@ -6967,8 +6967,8 @@ export type WaitPublishedAfterFaults =
   | TransientError<WaitPublishedAfterTransient> | DeployError<WaitPublishedAfterDeploy>
   | InvalidCall<WaitPublishedAfterInvalid>;
 
-// profile wait_output
-export type WaitOutputTransient =
+// profile output_wait
+export type OutputWaitTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -6979,7 +6979,7 @@ export type WaitOutputTransient =
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
   | "DATABASE_STATEMENT_COMPLETION_UNKNOWN";
-export type WaitOutputDeploy =
+export type OutputWaitDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -6989,14 +6989,14 @@ export type WaitOutputDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "RUN_VALUE_UNREADABLE"
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
-export type WaitOutputInvalid =
+export type OutputWaitInvalid =
   | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
   | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE";
-export type WaitOutputFaults =
-  | TransientError<WaitOutputTransient> | DeployError<WaitOutputDeploy> | InvalidCall<WaitOutputInvalid>;
+export type OutputWaitFaults =
+  | TransientError<OutputWaitTransient> | DeployError<OutputWaitDeploy> | InvalidCall<OutputWaitInvalid>;
 
-// profile wait_reply
-export type WaitReplyTransient =
+// profile reply_wait
+export type ReplyWaitTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -7007,7 +7007,7 @@ export type WaitReplyTransient =
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
   | "DATABASE_STATEMENT_COMPLETION_UNKNOWN";
-export type WaitReplyDeploy =
+export type ReplyWaitDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -7017,9 +7017,9 @@ export type WaitReplyDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "RUN_VALUE_UNREADABLE"
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
-export type WaitReplyInvalid = "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS";
-export type WaitReplyFaults =
-  | TransientError<WaitReplyTransient> | DeployError<WaitReplyDeploy> | InvalidCall<WaitReplyInvalid>;
+export type ReplyWaitInvalid = "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS";
+export type ReplyWaitFaults =
+  | TransientError<ReplyWaitTransient> | DeployError<ReplyWaitDeploy> | InvalidCall<ReplyWaitInvalid>;
 
 // profile run_for_key
 export type RunForKeyTransient =
@@ -7782,13 +7782,13 @@ export type RecordedSendInvalid =
   | "TEXT_HAS_NUL";
 export type RecordedSendFaults = InvalidCall<RecordedSendInvalid>;
 
-// profile recorded_send_keyed
-export type RecordedSendKeyedInvalid =
+// profile recorded_keyed_send
+export type RecordedKeyedSendInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
   | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
   | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM"
   | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
-export type RecordedSendKeyedFaults = InvalidCall<RecordedSendKeyedInvalid>;
+export type RecordedKeyedSendFaults = InvalidCall<RecordedKeyedSendInvalid>;
 
 // profile recorded_signal
 export type RecordedSignalInvalid =

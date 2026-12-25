@@ -16,7 +16,12 @@ place = ["Tx", "Outbox", "Held", "NoWait", "Recorded", "Repeat"]
 qualifier = ["Keyed", "Batch"]
 target = ["Task", "Workflow", "Reply", "Published", "Output", "Live"]
 verb = ["SignalOrStart", "Send", "Start", "Signal", "Rerun", "Cancel", "Wait", "Check"]
-kind = ["Outcome", "Reason", "Answer"]
+# After the first line: the code sets of one reason class (`TxKeyedSendDeploy`) and their unions in TypeScript.
+kind = [
+  "Outcome", "Reason", "Answer",
+  "Transient", "Deploy", "Invalid", "CallerCause",
+  "Faults", "TransactionFailure",
+]
 
 [refused_word]
 # Another word for a place, with the word of this table.
@@ -29,8 +34,8 @@ Repeated = "Repeat"
 # that the caller transactions name by other words.
 place = ["Tx", "Outbox", "Held"]
 profile = [
-  "held_answer", "tx_send", "tx_begin_commit", "tx_send_keyed", "tx_send_batch", "tx_send_batch_keyed", "tx_start",
-  "tx_start_keyed", "tx_start_batch", "tx_signal", "tx_signal_or_start", "tx_rerun", "tx_rerun_keyed", "outbox_call",
+  "held_answer", "tx_send", "tx_begin_commit", "tx_keyed_send", "tx_batch_send", "tx_keyed_batch_send", "tx_start",
+  "tx_keyed_start", "tx_batch_start", "tx_signal", "tx_signal_or_start", "tx_rerun", "tx_keyed_rerun", "outbox_call",
 ]
 also = [
   "HeldAnswerOutcome", "HeldAnswerPending", "HeldAnswerReadReason", "HeldNewRunReason", "HeldBatchReason",

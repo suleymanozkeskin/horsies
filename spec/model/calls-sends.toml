@@ -76,7 +76,7 @@ outcomes = [
   { name = "MaybeSent", reasons = ["LostReply"] },
 ]
 lost_reply = "SAME_CALL_AGAIN"
-codes = ["send_keyed"]
+codes = ["keyed_send"]
 
 [[call]]
 id = "no_wait_app.send_keyed"
@@ -95,7 +95,7 @@ outcomes = [
   { name = "MaybeSent", reasons = ["LostReply"] },
 ]
 lost_reply = "SAME_CALL_AGAIN"
-codes = ["send_keyed"]
+codes = ["keyed_send"]
 
 [[call]]
 id = "app.send_batch"
@@ -114,7 +114,7 @@ outcomes = [
   { name = "MaybeBatchSent", reasons = ["LostReply"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"
-codes = ["send_batch"]
+codes = ["batch_send"]
 
 [[call]]
 id = "no_wait_app.send_batch"
@@ -133,7 +133,7 @@ outcomes = [
   { name = "MaybeBatchSent", reasons = ["LostReply"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"
-codes = ["send_batch"]
+codes = ["batch_send"]
 
 [[call]]
 id = "app.send_batch_keyed"
@@ -152,7 +152,7 @@ outcomes = [
   { name = "MaybeBatchSent", reasons = ["LostReply"] },
 ]
 lost_reply = "SAME_CALL_AGAIN"
-codes = ["send_batch_keyed"]
+codes = ["keyed_batch_send"]
 
 [[call]]
 id = "no_wait_app.send_batch_keyed"
@@ -171,7 +171,7 @@ outcomes = [
   { name = "MaybeBatchSent", reasons = ["LostReply"] },
 ]
 lost_reply = "SAME_CALL_AGAIN"
-codes = ["send_batch_keyed"]
+codes = ["keyed_batch_send"]
 
 [[call]]
 id = "app.start"
@@ -225,7 +225,7 @@ outcomes = [
   { name = "MaybeStarted", reasons = ["LostReply"] },
 ]
 lost_reply = "SAME_CALL_AGAIN"
-codes = ["start_keyed"]
+codes = ["keyed_start"]
 
 [[call]]
 id = "no_wait_app.start_keyed"
@@ -245,7 +245,7 @@ outcomes = [
   { name = "MaybeStarted", reasons = ["LostReply"] },
 ]
 lost_reply = "SAME_CALL_AGAIN"
-codes = ["start_keyed"]
+codes = ["keyed_start"]
 
 [[call]]
 id = "app.start_batch"
@@ -265,7 +265,7 @@ outcomes = [
   { name = "MaybeBatchStarted", reasons = ["LostReply"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"
-codes = ["start_batch"]
+codes = ["batch_start"]
 
 [[call]]
 id = "no_wait_app.start_batch"
@@ -285,7 +285,7 @@ outcomes = [
   { name = "MaybeBatchStarted", reasons = ["LostReply"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"
-codes = ["start_batch"]
+codes = ["batch_start"]
 
 [[call]]
 id = "app.start_batch_keyed"
@@ -305,7 +305,7 @@ outcomes = [
   { name = "MaybeBatchStarted", reasons = ["LostReply"] },
 ]
 lost_reply = "SAME_CALL_AGAIN"
-codes = ["start_batch_keyed"]
+codes = ["keyed_batch_start"]
 
 [[call]]
 id = "no_wait_app.start_batch_keyed"
@@ -325,7 +325,7 @@ outcomes = [
   { name = "MaybeBatchStarted", reasons = ["LostReply"] },
 ]
 lost_reply = "SAME_CALL_AGAIN"
-codes = ["start_batch_keyed"]
+codes = ["keyed_batch_start"]
 
 [[call]]
 id = "app.signal"
@@ -432,7 +432,7 @@ outcomes = [
   { name = "MaybeRerun", reasons = ["LostReply"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"
-codes = ["rerun_task"]
+codes = ["task_rerun"]
 
 [[call]]
 id = "app.rerun.workflow"
@@ -449,7 +449,7 @@ outcomes = [
   { name = "MaybeRerun", reasons = ["LostReply"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"
-codes = ["rerun_workflow"]
+codes = ["workflow_rerun"]
 
 [[call]]
 id = "app.rerun_keyed.task"
@@ -466,7 +466,7 @@ outcomes = [
   { name = "MaybeRerun", reasons = ["LostReply"] },
 ]
 lost_reply = "SAME_CALL_AGAIN"
-codes = ["rerun_task_keyed"]
+codes = ["keyed_task_rerun"]
 
 [[call]]
 id = "app.rerun_keyed.workflow"
@@ -483,7 +483,7 @@ outcomes = [
   { name = "MaybeRerun", reasons = ["LostReply"] },
 ]
 lost_reply = "SAME_CALL_AGAIN"
-codes = ["rerun_workflow_keyed"]
+codes = ["keyed_workflow_rerun"]
 
 # app.repeat repairs a lost write that had no key, with the same run id: it answers the first call if it committed,
 # else it applies the same request now. A lost write with a key (retry SAME_CALL_AGAIN) is repaired by
@@ -541,7 +541,7 @@ outcomes = [
   { name = "MaybeBatchSent", reasons = ["LostReply", "OutcomeUnknowable"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"
-codes = ["repeat_send_batch"]
+codes = ["repeat_batch_send"]
 
 [[call]]
 id = "no_wait_app.repeat.send_batch"
@@ -558,7 +558,7 @@ outcomes = [
   { name = "MaybeBatchSent", reasons = ["LostReply", "OutcomeUnknowable"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"
-codes = ["repeat_send_batch"]
+codes = ["repeat_batch_send"]
 
 [[call]]
 id = "app.repeat.start"
@@ -609,7 +609,7 @@ outcomes = [
   { name = "MaybeBatchStarted", reasons = ["LostReply", "OutcomeUnknowable"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"
-codes = ["repeat_start_batch"]
+codes = ["repeat_batch_start"]
 
 [[call]]
 id = "no_wait_app.repeat.start_batch"
@@ -626,7 +626,7 @@ outcomes = [
   { name = "MaybeBatchStarted", reasons = ["LostReply", "OutcomeUnknowable"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"
-codes = ["repeat_start_batch"]
+codes = ["repeat_batch_start"]
 
 [[call]]
 id = "app.repeat.signal"
@@ -678,7 +678,7 @@ outcomes = [
   { name = "MaybeRerun", reasons = ["LostReply", "OutcomeUnknowable"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"
-codes = ["repeat_rerun_task"]
+codes = ["repeat_task_rerun"]
 
 [[call]]
 id = "app.repeat.rerun_workflow"
@@ -696,7 +696,7 @@ outcomes = [
   { name = "MaybeRerun", reasons = ["LostReply", "OutcomeUnknowable"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"
-codes = ["repeat_rerun_workflow"]
+codes = ["repeat_workflow_rerun"]
 
 [[call]]
 id = "task.parse_lost_send"

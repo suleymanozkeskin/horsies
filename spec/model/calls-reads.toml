@@ -308,7 +308,7 @@ family = "wait"
 blocking = true
 inputs = [{ name = "sent", type = "SignalAwaitingReply[R]" }, { name = "max_wait", type = "duration", bound = ">= 0, no maximum; 0 reads the current answer once (zero is a length, not a sentinel)" }]
 outcomes = ["Replied", "ReplyNotComing", "StillOpen", { name = "NotRead", reasons = ["RunDroppedByRetention", "ValueErased", "InvalidCall", "DeployError", "TransientError"] }]
-codes = ["wait_reply"]
+codes = ["reply_wait"]
 
 [[call]]
 id = "app.wait_published"
@@ -320,7 +320,7 @@ targets = ["task", "durable", "graph"]
 blocking = true
 inputs = [{ name = "run", type = "a run ref" }, { name = "published", type = "PublishedValue[V]" }, { name = "after", type = "none", default = "none" }, { name = "max_wait", type = "duration", bound = ">= 0, no maximum; 0 reads the current answer once (zero is a length, not a sentinel)" }]
 outcomes = ["Seen", "NoMoreValues", "NoNewValueYet", { name = "NotRead", reasons = ["@READ", "ValueErased", "InvalidCall", "DeployError", "TransientError"] }]
-codes = ["wait_published"]
+codes = ["published_wait"]
 
 [[call]]
 id = "app.wait_published.after_token"
@@ -344,7 +344,7 @@ targets = ["task"]
 blocking = true
 inputs = [{ name = "run", type = "TaskRunRef" }, { name = "after", type = "OutputPosition", default = "none (chunk 1 of the newest attempt)" }, { name = "max_wait", type = "duration", bound = ">= 0, no maximum; 0 reads the current answer once (zero is a length, not a sentinel)" }]
 outcomes = ["OutputRead", "OutputDone", "NoOutputYet", { name = "NotRead", reasons = ["@READ", "ValueErased", "InvalidCall", "DeployError", "TransientError"] }]
-codes = ["wait_output"]
+codes = ["output_wait"]
 
 [[call]]
 id = "run_ref.id"

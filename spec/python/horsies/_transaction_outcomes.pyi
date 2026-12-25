@@ -21,13 +21,13 @@ from ._reasons import (
 )
 from ._transaction_codes import (
     HeldAnswerDeploy, HeldAnswerInvalid, HeldAnswerTransient, OutboxCallCallerCause, OutboxCallDeploy,
-    OutboxCallInvalid, TxRerunCallerCause, TxRerunDeploy, TxRerunInvalid, TxRerunKeyedCallerCause,
-    TxRerunKeyedDeploy, TxRerunKeyedInvalid, TxSendBatchCallerCause, TxSendBatchDeploy, TxSendBatchInvalid,
-    TxSendBatchKeyedCallerCause, TxSendBatchKeyedDeploy, TxSendBatchKeyedInvalid, TxSendCallerCause, TxSendDeploy,
-    TxSendInvalid, TxSendKeyedCallerCause, TxSendKeyedDeploy, TxSendKeyedInvalid, TxSignalCallerCause,
+    OutboxCallInvalid, TxRerunCallerCause, TxRerunDeploy, TxRerunInvalid, TxKeyedRerunCallerCause,
+    TxKeyedRerunDeploy, TxKeyedRerunInvalid, TxBatchSendCallerCause, TxBatchSendDeploy, TxBatchSendInvalid,
+    TxKeyedBatchSendCallerCause, TxKeyedBatchSendDeploy, TxKeyedBatchSendInvalid, TxSendCallerCause, TxSendDeploy,
+    TxSendInvalid, TxKeyedSendCallerCause, TxKeyedSendDeploy, TxKeyedSendInvalid, TxSignalCallerCause,
     TxSignalDeploy, TxSignalInvalid, TxSignalOrStartCallerCause, TxSignalOrStartDeploy, TxSignalOrStartInvalid,
-    TxStartBatchCallerCause, TxStartBatchDeploy, TxStartBatchInvalid, TxStartCallerCause, TxStartDeploy,
-    TxStartInvalid, TxStartKeyedCallerCause, TxStartKeyedDeploy, TxStartKeyedInvalid,
+    TxBatchStartCallerCause, TxBatchStartDeploy, TxBatchStartInvalid, TxStartCallerCause, TxStartDeploy,
+    TxStartInvalid, TxKeyedStartCallerCause, TxKeyedStartDeploy, TxKeyedStartInvalid,
 )
 
 # The answer of the apply of each held call (app.held_answer), beyond the pending answers.
@@ -96,35 +96,35 @@ type TxSendOutcome[R] = (
     | NotSent[DeployError[TxSendDeploy]]
 )
 type TxKeyedSendOutcome[R] = (
-    SendHeld[R, HeldSendKeyed[R]] | NotSent[CallerTransactionFailed[TxSendKeyedCallerCause]]
-    | NotSent[InvalidCall[TxSendKeyedInvalid]] | NotSent[DeployError[TxSendKeyedDeploy]]
+    SendHeld[R, HeldSendKeyed[R]] | NotSent[CallerTransactionFailed[TxKeyedSendCallerCause]]
+    | NotSent[InvalidCall[TxKeyedSendInvalid]] | NotSent[DeployError[TxKeyedSendDeploy]]
 )
 type TxBatchSendOutcome[R] = (
-    BatchSentOnCommit[R] | NotSent[BatchItemRefused] | NotSent[CallerTransactionFailed[TxSendBatchCallerCause]]
-    | NotSent[InvalidCall[TxSendBatchInvalid]] | NotSent[DeployError[TxSendBatchDeploy]]
+    BatchSentOnCommit[R] | NotSent[BatchItemRefused] | NotSent[CallerTransactionFailed[TxBatchSendCallerCause]]
+    | NotSent[InvalidCall[TxBatchSendInvalid]] | NotSent[DeployError[TxBatchSendDeploy]]
 )
 type TxKeyedBatchSendOutcome[R] = (
     SendBatchHeld[R, HeldSendBatchKeyed[R]] | NotSent[BatchItemRefused]
-    | NotSent[CallerTransactionFailed[TxSendBatchKeyedCallerCause]] | NotSent[InvalidCall[TxSendBatchKeyedInvalid]]
-    | NotSent[DeployError[TxSendBatchKeyedDeploy]]
+    | NotSent[CallerTransactionFailed[TxKeyedBatchSendCallerCause]] | NotSent[InvalidCall[TxKeyedBatchSendInvalid]]
+    | NotSent[DeployError[TxKeyedBatchSendDeploy]]
 )
 type TxStartOutcome[R] = (
     StartHeld[R, HeldStart[R]] | NotStarted[CallerTransactionFailed[TxStartCallerCause]]
     | NotStarted[InvalidCall[TxStartInvalid]] | NotStarted[DeployError[TxStartDeploy]]
 )
 type TxKeyedStartOutcome[R] = (
-    StartHeld[R, HeldStartKeyed[R]] | NotStarted[CallerTransactionFailed[TxStartKeyedCallerCause]]
-    | NotStarted[InvalidCall[TxStartKeyedInvalid]] | NotStarted[DeployError[TxStartKeyedDeploy]]
+    StartHeld[R, HeldStartKeyed[R]] | NotStarted[CallerTransactionFailed[TxKeyedStartCallerCause]]
+    | NotStarted[InvalidCall[TxKeyedStartInvalid]] | NotStarted[DeployError[TxKeyedStartDeploy]]
 )
 type TxBatchStartOutcome[R] = (
     StartBatchHeld[R, HeldStartBatch[R]] | NotStarted[BatchItemRefused]
-    | NotStarted[CallerTransactionFailed[TxStartBatchCallerCause]] | NotStarted[InvalidCall[TxStartBatchInvalid]]
-    | NotStarted[DeployError[TxStartBatchDeploy]]
+    | NotStarted[CallerTransactionFailed[TxBatchStartCallerCause]] | NotStarted[InvalidCall[TxBatchStartInvalid]]
+    | NotStarted[DeployError[TxBatchStartDeploy]]
 )
 type TxKeyedBatchStartOutcome[R] = (
     StartBatchHeld[R, HeldStartBatchKeyed[R]] | NotStarted[BatchItemRefused]
-    | NotStarted[CallerTransactionFailed[TxStartBatchCallerCause]] | NotStarted[InvalidCall[TxStartBatchInvalid]]
-    | NotStarted[DeployError[TxStartBatchDeploy]]
+    | NotStarted[CallerTransactionFailed[TxBatchStartCallerCause]] | NotStarted[InvalidCall[TxBatchStartInvalid]]
+    | NotStarted[DeployError[TxBatchStartDeploy]]
 )
 type TxSignalOutcome[S] = (
     SignalHeld[S] | NotSignaled[CallerTransactionFailed[TxSignalCallerCause]]
@@ -145,8 +145,8 @@ type TxWorkflowRerunOutcome[R] = (
 )
 type TxKeyedRerunOutcome[R] = (
     RerunHeld[R, HeldRerunKeyed[R]] | _RerunSource | NotRerun[RerunSourceIsChild]
-    | NotRerun[CallerTransactionFailed[TxRerunKeyedCallerCause]] | NotRerun[InvalidCall[TxRerunKeyedInvalid]]
-    | NotRerun[DeployError[TxRerunKeyedDeploy]]
+    | NotRerun[CallerTransactionFailed[TxKeyedRerunCallerCause]] | NotRerun[InvalidCall[TxKeyedRerunInvalid]]
+    | NotRerun[DeployError[TxKeyedRerunDeploy]]
 )
 
 # The caller transaction on a separate app database: every call is held

@@ -3,7 +3,7 @@
 
 use horsies::{
     AttemptEnd, AttemptFacts, BatchSendOutcome, BatchSendReason, CancelScope, Client,
-    CommandOutcome, RunEndKind, SendBatchTransient, SignalOutcome, TaskRunOpenCode, TaskRunState,
+    CommandOutcome, RunEndKind, BatchSendTransient, SignalOutcome, TaskRunOpenCode, TaskRunState,
     WakeUpEndCode,
 };
 use horsies_e2e::harness::{Scenario, WorkerRef, live_worker_id, producer, wait_until};
@@ -104,7 +104,7 @@ async fn send_holds(app: &Client, keys: &[&str]) -> Vec<PlaceTaskRef> {
                 Some(runs)
             }
             BatchSendOutcome::NotSent(BatchSendReason::TransientError(reason))
-                if reason.code == SendBatchTransient::IdRangeNotOpen =>
+                if reason.code == BatchSendTransient::IdRangeNotOpen =>
             {
                 None
             }

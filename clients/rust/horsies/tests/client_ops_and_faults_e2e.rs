@@ -676,7 +676,7 @@ async fn refuse_sends_and_starts_and_use_after_close_guards_work() {
             ));
             assert!(matches!(
                 refused_client.send_keyed(DoubleTask::call(1), Once::keep("k1", Duration::from_secs(60))).await,
-                horsies::KeyedSendOutcome::NotSent(horsies::KeyedSendReason::DeployError(ref d)) if matches!(d.code, horsies::SendKeyedDeploy::SendsAndStartsTurnedOff)
+                horsies::KeyedSendOutcome::NotSent(horsies::KeyedSendReason::DeployError(ref d)) if matches!(d.code, horsies::KeyedSendDeploy::SendsAndStartsTurnedOff)
             ));
             assert!(matches!(
                 refused_client.start(SimpleWf::call(1)).await,
