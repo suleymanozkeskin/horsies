@@ -136,6 +136,11 @@ pub enum CheckProblemCode {
         remedy = "Remove the match key of the signal wait, or declare that the signal requires a match key."
     )]
     SignalMatchKeyNotTaken,
+    /// The check problem `SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE`.
+    #[code_catalog(
+        remedy = "Shorten the match key of the signal wait, or give one that is not empty: a match key has 1 to 255 bytes."
+    )]
+    SignalMatchKeySizeOutOfRange,
     /// The check problem `ERROR_CODE_TEXT_INVALID`.
     #[code_catalog(
         remedy = "Change the error code to the allowed form; the detail states the rule it breaks."

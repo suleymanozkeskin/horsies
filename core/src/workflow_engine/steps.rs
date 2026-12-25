@@ -99,7 +99,7 @@ use crate::workflow_engine::quarantine::{
 use crate::workflow_engine::run_ending::{
     ending_command_policy, lock_run_state_in, EndingFacts, LockedRunState,
 };
-use crate::workflow_engine::signals::workflow_run_leaves_in;
+use crate::workflow_engine::signals::{workflow_run_leaves_in, WaitMatchKey};
 use crate::workflow_engine::start_statement::broken_run_deadline;
 use crate::workflow_engine::stored_input::{StoredInputForm, StoredInputOwner};
 use crate::workflow_engine::value_refusal::ValueRefusal;
@@ -3189,6 +3189,27 @@ fn dependency_count_i16(step_seq: i32, dep_count: usize) -> Result<i16, Contract
     })
 }
 
+/// The digest of the match key of the signal wait `step_seq`, or `None` for a
+/// wait that gives no key. Pure.
+///
+/// Errors: a key whose size no send can have (the validation of the graph
+/// refuses it first).
+fn waited_key_digest(
+    step_seq: i32,
+    match_key: WaitMatchKey,
+) -> Result<Option<Uuid>, ContractBreach> {
+    match match_key {
+        WaitMatchKey::NotGiven => Ok(None),
+        WaitMatchKey::Given { digest } => Ok(Some(digest)),
+        WaitMatchKey::SizeOutOfRange { bytes } => Err(ContractBreach::does_not_encode(
+            format!("the match key of graph node {step_seq}"),
+            format!(
+                "{bytes} bytes are no size of a match key, and the graph passed its validation"
+            ),
+        )),
+    }
+}
+
 /// The steps of every node of `shape` as the build begins them, in memory:
 /// pending, with the node's kind, its dependency count, its static input, its
 /// run limit key from `input_field_keys` and the signal it waits for. The
@@ -3216,7 +3237,7 @@ fn initial_steps(
                             )
                         },
                     )?,
-                    match_key_digest: spec.match_key_digest,
+                    match_key_digest: waited_key_digest(node.step_seq, spec.match_key)?,
                 }),
                 GraphNodeKind::Task(_)
                 | GraphNodeKind::ChildWorkflow(_)

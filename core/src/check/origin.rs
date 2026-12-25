@@ -77,6 +77,7 @@ impl CheckProblemCode {
             | C::GraphSignalWaitOfEndRequest
             | C::SignalMatchKeyMissing
             | C::SignalMatchKeyNotTaken
+            | C::SignalMatchKeySizeOutOfRange
             | C::SleepLongerThanDeadline
             | C::NodeDefinitionNotInDefinitions
             | C::NodeDefinitionNotInCandidates
@@ -255,6 +256,7 @@ impl CheckProblemCode {
             CheckProblemCode::GraphSignalWaitOfEndRequest => CheckOrigin::CoreStatic,
             CheckProblemCode::SignalMatchKeyMissing => CheckOrigin::CoreStatic,
             CheckProblemCode::SignalMatchKeyNotTaken => CheckOrigin::CoreStatic,
+            CheckProblemCode::SignalMatchKeySizeOutOfRange => CheckOrigin::CoreStatic,
             CheckProblemCode::ErrorCodeTextInvalid => CheckOrigin::CoreStatic,
             CheckProblemCode::ErrorCodeRepeated => CheckOrigin::CoreStatic,
             CheckProblemCode::ErrorCodeReserved => CheckOrigin::CoreStatic,

@@ -183,7 +183,7 @@ impl Step {
                 let spec = GraphSignalWaitNodeSpec {
                     signal_name: GO.to_owned(),
                     match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
-                    match_key_digest: None,
+                    match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
                     until: GraphTimerTarget::after_duration(A_MINUTE),
                     publish_as: None,
                 };

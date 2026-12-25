@@ -192,6 +192,30 @@ impl MatchKeyRule {
     }
 }
 
+/// The match key that a signal wait of a graph gives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WaitMatchKey {
+    /// The wait gives no match key.
+    NotGiven,
+    /// The wait gives a key, and takes the signals with the digest of its text.
+    Given { digest: Uuid },
+    /// The wait gives a key whose text no send can have: it is empty, or it is
+    /// above [`MATCH_KEY_PLAIN_MAXIMUM`]. The validation of the graph refuses it.
+    SizeOutOfRange { bytes: usize },
+}
+
+impl WaitMatchKey {
+    /// The match key of a wait that gives `text`. Pure.
+    pub fn of_text(text: &str) -> Self {
+        match validate_text_bound(text.len(), MATCH_KEY_PLAIN_MAXIMUM) {
+            Ok(()) => Self::Given {
+                digest: signal_match_key_digest(text),
+            },
+            Err(bytes) => Self::SizeOutOfRange { bytes },
+        }
+    }
+}
+
 /// What makes a signal's dedup digest: the caller's dedup key, or the request id.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SignalDedup {

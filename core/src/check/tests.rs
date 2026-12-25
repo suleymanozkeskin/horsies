@@ -98,7 +98,7 @@ fn every_problem_code_has_one_location_kind_and_the_kinds_split_the_catalog() {
     };
     assert_eq!(count(K::Definition), 75);
     assert_eq!(count(K::Body), 27);
-    assert_eq!(count(K::Node), 25);
+    assert_eq!(count(K::Node), 26);
     assert_eq!(count(K::Configuration), 23);
     assert_eq!(count(K::DefinitionsList), 4);
     assert_eq!(count(K::Import), 1);

@@ -87,6 +87,7 @@ pub(crate) fn route_of(problem: &GraphValidationProblem) -> BlueprintProblemRout
             MatchKeyRefused::Missing => C::SignalMatchKeyMissing,
             MatchKeyRefused::NotTaken => C::SignalMatchKeyNotTaken,
         }),
+        P::SignalWaitMatchKeySizeOutOfRange { .. } => Code(C::SignalMatchKeySizeOutOfRange),
         P::RunLimitFieldIsNodeReference { .. } => Code(C::RunLimitKeyIsNodeReference),
         P::OutputNodeNotRequiredByEndJoin { .. } => Code(C::OutputNodeNotRequiredByEndJoin),
         P::SinkNodeNotInEndJoin { .. } => Code(C::SinkNodeNotInEndJoin),
@@ -286,6 +287,7 @@ fn blueprint_problem_location(
         | P::SignalWaitEndRequestForbidden { step_seq }
         | P::SignalWaitNameEmpty { step_seq }
         | P::SignalWaitMatchKeyRefused { step_seq, .. }
+        | P::SignalWaitMatchKeySizeOutOfRange { step_seq, .. }
         | P::RunLimitFieldIsNodeReference { step_seq, .. }
         | P::NodeDefinitionNotInDefinitions { step_seq, .. }
         | P::NodeDefinitionNotInCandidates { step_seq, .. }

@@ -605,7 +605,7 @@ rule_case!(
             GraphSignalWaitNodeSpec {
                 signal_name: RESERVED_END_REQUEST_SIGNAL.to_owned(),
                 match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
-                match_key_digest: None,
+                match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
                 until: GraphTimerTarget::after_duration(Duration::from_secs(5)),
                 publish_as: None,
             },
@@ -631,7 +631,7 @@ rule_case!(
             GraphSignalWaitNodeSpec {
                 signal_name: "go".to_owned(),
                 match_key_rule: crate::workflow_engine::signals::MatchKeyRule::Required,
-                match_key_digest: None,
+                match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
                 until: GraphTimerTarget::after_duration(Duration::from_secs(5)),
                 publish_as: None,
             },
@@ -657,7 +657,35 @@ rule_case!(
             GraphSignalWaitNodeSpec {
                 signal_name: "go".to_owned(),
                 match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
-                match_key_digest: Some(uuid::Uuid::from_u128(7)),
+                match_key: crate::workflow_engine::signals::WaitMatchKey::Given {
+                    digest: uuid::Uuid::from_u128(7),
+                },
+                until: GraphTimerTarget::after_duration(Duration::from_secs(5)),
+                publish_as: None,
+            },
+            vec![],
+        );
+        set_blueprint(
+            &mut f,
+            bp(
+                vec![wait],
+                GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1)]),
+            ),
+        );
+    }
+);
+
+rule_case!(
+    a_signal_wait_with_a_match_key_above_255_bytes_is_signal_match_key_size_out_of_range,
+    SignalMatchKeySizeOutOfRange,
+    |f| {
+        let wait = GraphNodeSpec::signal_wait(
+            1,
+            "w",
+            GraphSignalWaitNodeSpec {
+                signal_name: "go".to_owned(),
+                match_key_rule: crate::workflow_engine::signals::MatchKeyRule::Required,
+                match_key: crate::workflow_engine::signals::WaitMatchKey::of_text(&"k".repeat(256)),
                 until: GraphTimerTarget::after_duration(Duration::from_secs(5)),
                 publish_as: None,
             },
@@ -800,7 +828,7 @@ rule_case!(
             GraphSignalWaitNodeSpec {
                 signal_name: "nope".to_owned(),
                 match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
-                match_key_digest: None,
+                match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
                 until: GraphTimerTarget::after_duration(Duration::from_secs(5)),
                 publish_as: None,
             },
