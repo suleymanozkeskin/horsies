@@ -116,7 +116,10 @@ async fn a_sequencer_that_finds_the_lock_held_writes_nothing_and_the_next_one_mo
     let moved = sequence_once(&fx.core, StatementLog::Off, SequenceBatch::DESIGN, None)
         .await
         .expect("the sequencer");
-    assert!(matches!(moved, SequencerOutcome::Moved { groups: 3, .. }));
+    assert!(
+        matches!(moved, SequencerOutcome::Moved { groups: 3, .. }),
+        "{moved:?}"
+    );
 }
 
 #[tokio::test]
@@ -143,7 +146,10 @@ async fn with_no_counter_row_every_pending_group_stays_pending_and_the_row_makes
     let moved = sequence_once(&fx.core, StatementLog::Off, SequenceBatch::DESIGN, None)
         .await
         .expect("the sequencer");
-    assert!(matches!(moved, SequencerOutcome::Moved { groups: 4, .. }));
+    assert!(
+        matches!(moved, SequencerOutcome::Moved { groups: 4, .. }),
+        "{moved:?}"
+    );
     assert_eq!(sequenced_groups(&observer).await.len(), 4);
 }
 
@@ -180,7 +186,10 @@ async fn a_failed_sequencer_transaction_leaves_every_group_pending_and_the_count
     let moved = sequence_once(&fx.core, StatementLog::Off, SequenceBatch::DESIGN, None)
         .await
         .expect("the sequencer");
-    assert!(matches!(moved, SequencerOutcome::Moved { groups: 3, .. }));
+    assert!(
+        matches!(moved, SequencerOutcome::Moved { groups: 3, .. }),
+        "{moved:?}"
+    );
 }
 
 #[tokio::test]
@@ -200,7 +209,10 @@ async fn a_sequencer_that_moves_groups_owes_one_doorbell_notice_and_one_that_mov
     let moved = sequence_once(&fx.core, StatementLog::Off, SequenceBatch::DESIGN, None)
         .await
         .expect("the sequencer");
-    assert!(matches!(moved, SequencerOutcome::Moved { groups: 6, .. }));
+    assert!(
+        matches!(moved, SequencerOutcome::Moved { groups: 6, .. }),
+        "{moved:?}"
+    );
     let payloads: Vec<String> = observer
         .query(
             "SELECT payload FROM horsies.horsies_notice_outbox WHERE channel = $1",

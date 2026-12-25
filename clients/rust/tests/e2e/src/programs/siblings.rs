@@ -149,7 +149,7 @@ impl DurableFunction for TurnFlow {
     }
 
     async fn run(ctx: WorkflowContext, input: Turn) -> Result<Turn, RunStop<NoError>> {
-        let done = ctx.run_step(HoldTurn::call(input)).await?;
+        let done = ctx.run_step(HoldTurn::step_call(input)).await?;
         Ok(done)
     }
 }
@@ -167,7 +167,7 @@ impl Graph for TurnGraph {
     }
 
     fn build(g: &mut GraphBuilder, input: Turn) -> GraphEnd<Turn> {
-        let held = g.task("held", HoldTurn::call(input));
+        let held = g.task("held", HoldTurn::node_call(input));
         g.end(&held, AllOf::new().completed(&held))
     }
 }
@@ -192,20 +192,32 @@ impl Graph for Siblings {
     }
 
     fn build(g: &mut GraphBuilder, input: SiblingsIn) -> GraphEnd<Turn> {
-        let gate = g.task("gate", OpenGate::call(input));
+        let gate = g.task("gate", OpenGate::node_call(input));
         let ready = || AllOf::new().completed(&gate);
-        let flow_first = g.child_after("flow_first", TurnFlow::call(turn("flow_first")), ready());
-        let task_first = g.task_after("task_first", TakeTurn::call(turn("task_first")), ready());
+        let flow_first = g.child_after(
+            "flow_first",
+            TurnFlow::child_call(turn("flow_first")),
+            ready(),
+        );
+        let task_first = g.task_after(
+            "task_first",
+            TakeTurn::node_call(turn("task_first")),
+            ready(),
+        );
         let joined = g.join("joined", ready());
         let timer = g.sleep_after("timer", TIMER, ready());
         let graph_middle = g.child_after(
             "graph_middle",
-            TurnGraph::call(turn("graph_middle")),
+            TurnGraph::child_call(turn("graph_middle")),
             ready(),
         );
         let signal = g.signal_wait_after("signal", GO.arrival(), SIGNAL_WINDOW, ready());
-        let task_last = g.task_after("task_last", TakeTurn::call(turn("task_last")), ready());
-        let flow_last = g.child_after("flow_last", TurnFlow::call(turn("flow_last")), ready());
+        let task_last = g.task_after("task_last", TakeTurn::node_call(turn("task_last")), ready());
+        let flow_last = g.child_after(
+            "flow_last",
+            TurnFlow::child_call(turn("flow_last")),
+            ready(),
+        );
         g.end(
             &flow_last,
             AllOf::new()

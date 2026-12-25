@@ -148,7 +148,7 @@ macro_rules! async_program {
                         }
                     }
                     match held.expect("the neighbour loop ran at least once") {
-                        Ok(_) => match ctx.run_step(Finish::call(value)).await {
+                        Ok(_) => match ctx.run_step(Finish::step_call(value)).await {
                             Ok(done) => Ok(done),
                             Err(failure) => Err(failure.into()),
                         },
@@ -285,7 +285,7 @@ pub mod shared_thread {
                 }
             }
             match held.expect("the neighbour loop ran at least once") {
-                Ok(_) => match ctx.run_step(Finish::call(value)) {
+                Ok(_) => match ctx.run_step(Finish::step_call(value)) {
                     Ok(done) => Ok(done),
                     Err(failure) => Err(failure.into()),
                 },

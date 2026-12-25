@@ -838,12 +838,18 @@ impl Drop for KillOnDrop {
                 // The answer is not awaited: the spawner kills the session
                 // of the child, reaped or not, and the reader ends at the
                 // EOF that follows.
-                if let Err(refused) = self.spawner.request_kill(self.child) {
-                    tracing::error!(
+                match self.spawner.request_kill(self.child) {
+                    Ok(_answer) => {}
+                    // The spawner ends after it reaped its children.
+                    Err(KillOutcome::SpawnerStopped) => tracing::debug!(
+                        pid = self.pid.get(),
+                        "a dropped child channel asked for no kill: the spawner stopped",
+                    ),
+                    Err(refused) => tracing::error!(
                         pid = self.pid.get(),
                         refused = ?refused,
                         "a dropped child channel could not ask for the kill of its child",
-                    );
+                    ),
                 }
             }
         }

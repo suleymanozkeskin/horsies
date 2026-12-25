@@ -1143,6 +1143,15 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
+id = "a-stopped-thread-body-reports-its-deadline"
+file = "core/src/worker/executor/child_host/seats.rs"
+find = ") => DeadlineFire::AfterStop,"
+replace = ") => DeadlineFire::Lost,"
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::cancel_tests::a_shared_thread_body_that_does_not_return_after_a_cancel_reports_its_deadline --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
 id = "no-code-of-a-future-runs-under-the-lock-of-the-stop-waits"
 file = "clients/python/bridge/src/stop_waits.rs"
 find = '''        let ended: Vec<&Py<PyAny>> = known.iter().filter(|one| is_done(one.bind(py))).collect();
@@ -1152,6 +1161,15 @@ replace = '''        let held = self.lock();
         drop(held);
 '''
 command = 'cargo test -p horsies-python --lib -- stop_waits::tests::no_code_of_a_future_runs_while_the_list_is_locked --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-stopped-thread-run-with-no-deadline-report-kills-its-child"
+file = "core/src/worker/executor/slots/seat_runs.rs"
+find = "        (RunWork::ThreadTask { .. }, report) => report.deadline_reported(),"
+replace = "        (RunWork::ThreadTask { .. }, report) => report.deadline_reported() || matches!(report, RunStopReport::CancelReported { .. }),"
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::shared_rules_tests::a_backstop_kills_only_a_child_that_did_not_report_the_due_step --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -1167,5 +1185,27 @@ replace = '''        let mut locked = self.code.lock().unwrap_or_else(PoisonErro
         let earlier = std::mem::replace(&mut *locked, code);
 '''
 command = 'cargo test -p horsies-core --lib -- test_runtime::replay_tests::a_deploy_drops_the_earlier_bodies_after_its_lock --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-kill-request-to-an-ended-spawner-is-refused"
+file = "core/src/worker/executor/supervisor/spawner.rs"
+find = "            queue.intake = Intake::Ended;\n            std::mem::take(&mut queue.requests)"
+replace = "            let _kept = &mut queue;\n            VecDeque::<Request>::new()"
+command = 'cargo test -p horsies-core --lib -- worker::executor::supervisor::child_io_tests::a_kill_request_to_a_spawner_whose_thread_ended_is_answered --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-call-whose-run-ended-first-gets-a-reply"
+file = "core/src/worker/executor/supervisor/relay.rs"
+find = """                     nothing ran, and the child got a parent defect",
+                );
+                AttemptReply::ParentDefect"""
+replace = """                     nothing ran, and the child got a parent defect",
+                );
+                return;"""
+command = 'cargo test -p horsies-core --lib -- worker::executor::supervisor::relay_tests::a_call_whose_run_ended_while_it_waited_for_its_place_gets_a_reply --exact'
 expect = "fail"
 timeout_minutes = 45

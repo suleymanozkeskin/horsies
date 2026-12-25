@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use horsies::Task;
 use horsies::{
-    outcomes_of, AllOf, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, QuorumOf, RunDeadline,
+    AllOf, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, QuorumOf, RunDeadline, outcomes_of,
 };
 
 use crate::domain::StockUpdate;
@@ -46,7 +46,7 @@ impl Graph for Restock {
             let node_id = feed_node_id(supplier);
             feeds.push(g.task(
                 node_id.clone(),
-                SyncSupplierFeed::call(SyncSupplierFeedInput {
+                SyncSupplierFeed::node_call(SyncSupplierFeedInput {
                     supplier: (*supplier).to_owned(),
                 }),
             ));
@@ -55,7 +55,7 @@ impl Graph for Restock {
         let quorum = tuning::RESTOCK_MIN_SUCCESSFUL_FEEDS.min(feeds.len()).max(1);
         let update = g.task_after(
             "update_stock_levels",
-            UpdateStockLevels::call(UpdateStockLevelsInput {
+            UpdateStockLevels::node_call(UpdateStockLevelsInput {
                 feed_node_ids: feed_ids,
                 feeds: outcomes_of(&feeds),
             }),

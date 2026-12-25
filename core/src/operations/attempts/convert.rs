@@ -80,6 +80,7 @@ fn output_codec_failure(error: &ValueCodecError, call: CallName) -> Failure {
             &detail,
         ),
         ValueCodecError::CodecPanicked { .. }
+        | ValueCodecError::CodecReturnedFailure { .. }
         | ValueCodecError::CodecMissingForEncodedValue { .. }
         | ValueCodecError::MalformedHeader { .. } => {
             refused(RefusalKind::Deploy(DeployCode::ValueCodecRefused), &detail)
@@ -131,6 +132,7 @@ fn published_codec_failure(error: &ValueCodecError, call: CallName) -> Failure {
             &detail,
         ),
         ValueCodecError::CodecPanicked { .. }
+        | ValueCodecError::CodecReturnedFailure { .. }
         | ValueCodecError::CodecMissingForEncodedValue { .. }
         | ValueCodecError::MalformedHeader { .. } => {
             refused(RefusalKind::Deploy(DeployCode::ValueCodecRefused), &detail)
