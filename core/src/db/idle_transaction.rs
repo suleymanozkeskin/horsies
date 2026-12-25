@@ -21,25 +21,68 @@ use std::time::Duration;
 
 use crate::core::length::postgres_millis_setting;
 
-/// How long a set bound holds.
+/// The bound of an idle transaction that the server, the database, the role or the
+/// URL gives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum IdleBoundScope {
-    /// Up to the end of the session.
-    Session,
-    /// Up to the end of the open transaction.
-    Transaction,
+pub(crate) enum ServerIdleLimit {
+    /// `0`: the server ends no idle transaction.
+    NoLimit,
+    After(Duration),
 }
 
-/// The statement that sets the bound to `bound` for `scope` when the present value
-/// is no limit or a longer one. Pure.
-pub(crate) fn idle_bound_sql(bound: Duration, scope: IdleBoundScope) -> String {
+impl ServerIdleLimit {
+    /// The limit of a setting of `millis` milliseconds. Pure.
+    pub(crate) fn of_millis(millis: i64) -> Self {
+        match u64::try_from(millis) {
+            Ok(0) | Err(_) => Self::NoLimit,
+            Ok(millis) => Self::After(Duration::from_millis(millis)),
+        }
+    }
+}
+
+/// What the `BEGIN` of a connection does for the bound of its transaction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum IdleBoundAtBegin {
+    /// Nothing: the session has the bound from its setup.
+    HeldBySession,
+    /// The connection goes through PgBouncer in transaction mode, so it has no
+    /// session of its own and each `BEGIN` sets the bound. The value of the server is
+    /// read once, when the connection opens: it is a setting of the server, the
+    /// database or the role, so each server session of the pooler has it. A value that
+    /// an operator changes later holds from the next connection on.
+    SetForEachTransaction(ServerIdleLimit),
+}
+
+impl IdleBoundAtBegin {
+    /// The statement that follows `BEGIN` in the same message, to set the bound to
+    /// `bound` up to the end of the transaction. `None`: the session has it, or the
+    /// shorter value of the server holds. `SET LOCAL` takes no snapshot, so the first
+    /// statement of a transaction at `REPEATABLE READ` still does. Pure.
+    pub(crate) fn statement_after_begin(self, bound: Duration) -> Option<String> {
+        match self {
+            Self::HeldBySession => None,
+            Self::SetForEachTransaction(ServerIdleLimit::After(limit)) if limit <= bound => None,
+            Self::SetForEachTransaction(ServerIdleLimit::After(_) | ServerIdleLimit::NoLimit) => {
+                Some(format!(
+                    "SET LOCAL idle_in_transaction_session_timeout = '{}'",
+                    postgres_millis_setting(bound)
+                ))
+            }
+        }
+    }
+}
+
+/// The read of [`ServerIdleLimit`] in milliseconds, for a connection that keeps no
+/// session.
+pub(crate) const READ_SERVER_IDLE_LIMIT_SQL: &str = "SELECT (extract(epoch FROM \
+     current_setting('idle_in_transaction_session_timeout')::interval) * 1000)::bigint AS millis";
+
+/// The statement that sets the bound of a session to `bound` when its present value is
+/// no limit or a longer one. Pure.
+pub(crate) fn session_idle_bound_sql(bound: Duration) -> String {
     let bound = postgres_millis_setting(bound);
-    let is_local = match scope {
-        IdleBoundScope::Session => "false",
-        IdleBoundScope::Transaction => "true",
-    };
     format!(
-        "SELECT set_config('idle_in_transaction_session_timeout', '{bound}', {is_local}) \
+        "SELECT set_config('idle_in_transaction_session_timeout', '{bound}', false) \
          WHERE current_setting('idle_in_transaction_session_timeout')::interval \
                NOT BETWEEN interval '1 ms' AND interval '{bound}'"
     )

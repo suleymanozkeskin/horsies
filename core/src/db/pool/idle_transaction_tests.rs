@@ -30,6 +30,9 @@ static READ_BOUND: TypedStatement = TypedStatement::new(
 static READ_SERVER_PROCESS: TypedStatement =
     TypedStatement::new("test_server_process", "SELECT pg_backend_pid() AS pid", &[]);
 
+static COUNT_SEEN: TypedStatement =
+    TypedStatement::new("test_count_seen", "SELECT count(*) AS seen FROM seen", &[]);
+
 static TAKE_THE_LOCK: TypedStatement = TypedStatement::new(
     "test_take_the_lock",
     "SELECT pg_advisory_xact_lock(2915)::text AS taken",
@@ -209,28 +212,66 @@ async fn a_begin_in_transaction_mode_sets_the_bound_for_its_transaction_only() {
     database.drop().await;
 }
 
-/// `BEGIN` is one message in both modes, and only a pooled one carries the bound.
+/// `BEGIN` is one message in both modes. It carries one statement more only where the
+/// session is not kept and the value of the server is no limit or a longer one.
 #[tokio::test(start_paused = true)]
-async fn only_a_begin_in_transaction_mode_carries_the_bound() {
+async fn only_a_begin_that_must_set_the_bound_carries_it() {
     let deadline = WorkDeadline::caller_work(Duration::from_secs(30));
     let begin = TransactionCommand::Begin(IsolationLevel::ReadCommitted);
-    assert_eq!(
-        begin.text(StatementProtocol::PreparedPerConnection, deadline),
-        "BEGIN ISOLATION LEVEL READ COMMITTED"
-    );
-    assert_eq!(
-        begin.text(StatementProtocol::UnnamedOnly, deadline),
-        format!(
-            "BEGIN ISOLATION LEVEL READ COMMITTED; {}",
-            idle_bound_sql(Duration::from_secs(40), IdleBoundScope::Transaction)
-        )
-    );
-    for command in [TransactionCommand::Commit, TransactionCommand::Rollback] {
-        assert_eq!(
-            command.text(StatementProtocol::UnnamedOnly, deadline),
-            command.sql()
-        );
+    let alone = "BEGIN ISOLATION LEVEL READ COMMITTED";
+    let with_the_bound = "BEGIN ISOLATION LEVEL READ COMMITTED; \
+                          SET LOCAL idle_in_transaction_session_timeout = '40000ms'";
+    let server =
+        |millis: i64| IdleBoundAtBegin::SetForEachTransaction(ServerIdleLimit::of_millis(millis));
+    for (idle, text) in [
+        (IdleBoundAtBegin::HeldBySession, alone),
+        (server(2_000), alone),
+        (server(40_000), alone),
+        (server(40_001), with_the_bound),
+        (server(0), with_the_bound),
+    ] {
+        assert_eq!(begin.text(idle, deadline), text, "{idle:?}");
     }
+    for command in [TransactionCommand::Commit, TransactionCommand::Rollback] {
+        assert_eq!(command.text(server(0), deadline), command.sql());
+    }
+}
+
+/// On a pool for a transaction pooler, the `SET LOCAL` of the `BEGIN` takes no snapshot:
+/// a transaction at `REPEATABLE READ` sees what another client commits between its
+/// `BEGIN` and its first statement.
+#[tokio::test]
+async fn the_bound_of_a_pooled_transaction_takes_no_snapshot() {
+    let database = TestDatabase::create_empty().await;
+    let other = crate::test_support::connect(database.url()).await;
+    other
+        .batch_execute("CREATE TABLE seen (id int)")
+        .await
+        .expect("a table");
+    let pool = pool_on(&database, StatementProtocol::UnnamedOnly);
+    let mut connection = checkout(&pool).await;
+    let deadline = test_deadline();
+    let mut transaction = connection
+        .begin(IsolationLevel::RepeatableRead, deadline)
+        .await
+        .expect("begin");
+    other
+        .batch_execute("INSERT INTO seen VALUES (1)")
+        .await
+        .expect("a row after the begin");
+    let rows = transaction
+        .query(&COUNT_SEEN.bind().finish(), deadline)
+        .await
+        .expect("the first statement");
+    let seen: i64 = rows
+        .first()
+        .expect("one row")
+        .try_get("seen")
+        .expect("the count");
+    assert_eq!(seen, 1);
+    transaction.commit(deadline).await.expect("commit");
+    drop(connection);
+    database.drop().await;
 }
 
 /// A client takes a lock in a transaction on a pool of `protocol` and then stands

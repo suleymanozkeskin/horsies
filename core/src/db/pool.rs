@@ -74,7 +74,9 @@ use super::failure::{
     SqlStateSubject, StatementFailure, UnknownOutcomeCause,
 };
 use super::feed_tap::FeedTap;
-use super::idle_transaction::{idle_bound_sql, IdleBoundScope};
+use super::idle_transaction::{
+    session_idle_bound_sql, IdleBoundAtBegin, ServerIdleLimit, READ_SERVER_IDLE_LIMIT_SQL,
+};
 use super::leaf_statements::{Kept, LeafStatements, LEAF_STATEMENTS_OF_A_CONNECTION};
 use super::notice::{ConnectionNotices, NoticeSlot};
 use super::payload::{OversizedEvictions, OversizedPayload, Payload, PayloadFit, PAYLOAD_LIMIT};
@@ -571,6 +573,7 @@ pub(crate) struct CoreConnection {
     /// prepared ([`PooledConnection::query_leaf`]). They end with the
     /// connection.
     leaf_statements: LeafStatements<tokio_postgres::Statement>,
+    idle_bound_at_begin: IdleBoundAtBegin,
 }
 
 /// What a checkout does with a pooled connection before it hands it out.
@@ -645,7 +648,7 @@ impl Manager for CoreManager {
         let abort = driver.abort_handle();
         // Dropping the wrapper on a failed setup aborts the driver task.
         let client = ClientWrapper::new(client, driver);
-        set_up_session(
+        let idle_bound_at_begin = set_up_session(
             &client,
             self.protocol,
             &self.plan,
@@ -658,6 +661,7 @@ impl Manager for CoreManager {
             notices,
             state: ConnectionState::New,
             leaf_statements: LeafStatements::new(LEAF_STATEMENTS_OF_A_CONNECTION),
+            idle_bound_at_begin,
         })
     }
 
@@ -695,11 +699,13 @@ impl Manager for CoreManager {
     }
 }
 
-/// Runs [`KEPT_SESSION_SETUP_SQL`] and sets the bound of an idle transaction
-/// ([`idle_bound_sql`]) on a new connection of a pool that keeps
-/// its session, in one script, within the plan's connection attempt bound. A
-/// pool in PgBouncer transaction mode runs nothing: there each `BEGIN` sets the
-/// bound ([`TransactionCommand::text`]).
+/// Sets up a new connection of a pool, within the plan's connection attempt bound, and
+/// gives what each `BEGIN` on it does for the bound of an idle transaction.
+///
+/// A pool that keeps its session runs [`KEPT_SESSION_SETUP_SQL`] and sets the bound
+/// `idle_transaction_bound` ([`session_idle_bound_sql`]) in one script. A pool in
+/// PgBouncer transaction mode sets nothing, because the server session is not its own:
+/// it reads the value of the server.
 ///
 /// Errors: [`ConnectFailure::SessionSetupFailed`] when the statement fails,
 /// [`ConnectFailure::TimedOut`] when it does not end within the bound. The
@@ -709,29 +715,45 @@ async fn set_up_session(
     protocol: StatementProtocol,
     plan: &ConnectPlan,
     idle_transaction_bound: Duration,
-) -> Result<(), ConnectError> {
-    match protocol {
-        StatementProtocol::UnnamedOnly => Ok(()),
-        StatementProtocol::PreparedPerConnection => {
-            let bound = plan.attempt_bound();
-            let script = format!(
-                "{KEPT_SESSION_SETUP_SQL}; {}",
-                idle_bound_sql(idle_transaction_bound, IdleBoundScope::Session)
-            );
-            let cause = match tokio::time::timeout(bound, client.batch_execute(&script)).await {
-                Ok(Ok(())) => return Ok(()),
-                Ok(Err(error)) => ConnectFailure::SessionSetupFailed {
-                    statement: KEPT_SESSION_SETUP_SQL,
-                    error,
-                },
-                Err(_elapsed) => ConnectFailure::TimedOut { bound },
-            };
-            Err(ConnectError {
-                masked_url: plan.masked_url().clone(),
-                cause,
-            })
+) -> Result<IdleBoundAtBegin, ConnectError> {
+    let bound = plan.attempt_bound();
+    let setup = async {
+        match protocol {
+            StatementProtocol::PreparedPerConnection => {
+                let script = format!(
+                    "{KEPT_SESSION_SETUP_SQL}; {}",
+                    session_idle_bound_sql(idle_transaction_bound)
+                );
+                client
+                    .batch_execute(&script)
+                    .await
+                    .map(|()| IdleBoundAtBegin::HeldBySession)
+                    .map_err(|error| (KEPT_SESSION_SETUP_SQL, error))
+            }
+            StatementProtocol::UnnamedOnly => read_server_idle_limit(client)
+                .await
+                .map(IdleBoundAtBegin::SetForEachTransaction)
+                .map_err(|error| (READ_SERVER_IDLE_LIMIT_SQL, error)),
         }
-    }
+    };
+    let cause = match tokio::time::timeout(bound, setup).await {
+        Ok(Ok(idle_bound_at_begin)) => return Ok(idle_bound_at_begin),
+        Ok(Err((statement, error))) => ConnectFailure::SessionSetupFailed { statement, error },
+        Err(_elapsed) => ConnectFailure::TimedOut { bound },
+    };
+    Err(ConnectError {
+        masked_url: plan.masked_url().clone(),
+        cause,
+    })
+}
+
+/// The bound of an idle transaction that the server gives, in one unnamed statement.
+async fn read_server_idle_limit(
+    client: &ClientWrapper,
+) -> Result<ServerIdleLimit, tokio_postgres::Error> {
+    let rows = client.query_typed(READ_SERVER_IDLE_LIMIT_SQL, &[]).await?;
+    let row = rows.first().expect("a SELECT with no FROM gives one row");
+    Ok(ServerIdleLimit::of_millis(row.try_get("millis")?))
 }
 
 /// Keeps `kept` connections open in `pool` (psycopg's pool maintenance of
@@ -1900,7 +1922,7 @@ impl PooledConnection {
         self.before_statement(name).await?;
         let bounding = self.bounding(name, deadline)?;
         self.start_run();
-        let text = command.text(self.protocol, deadline);
+        let text = command.text(self.pooled().idle_bound_at_begin, deadline);
         let outcome = run_bounded(run_command(&self.pooled().client, &text), bounding).await;
         #[cfg(not(test))]
         let answer = self.settle(name, outcome);
