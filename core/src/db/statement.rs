@@ -267,6 +267,12 @@ impl<'a> BoundStatement<'a> {
         self.statement
     }
 
+    /// The values, one for each declared parameter, in order: for a longer
+    /// statement whose first part is the text of this one.
+    pub(crate) fn values(&self) -> &[&'a (dyn ToSql + Sync)] {
+        &self.values
+    }
+
     /// The values, in order, each adding the bytes of its encoding to
     /// `meter` when the driver encodes it.
     fn metered_values<'m>(&'m self, meter: &'m ParameterBytes) -> Vec<MeteredValue<'m>> {
