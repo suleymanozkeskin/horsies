@@ -15,6 +15,9 @@ pub const STORED_VALUE_MIN_BYTES: u64 =
 /// Maximum encoded size of a single stored user value (256 MiB).
 pub const STORED_VALUE_MAXIMUM: usize = 268_435_456;
 
+/// The longest `give_up_after`, in whole microseconds: the core counts it in 64 bits.
+pub const GIVE_UP_AFTER_MAXIMUM_MICROSECONDS: u64 = u64::MAX;
+
 /// Extra byte margin reserved for engine wrapper envelopes around stored values (1 MiB).
 pub const STORED_VALUE_WRAPPER_MARGIN: u64 = 1_048_576;
 

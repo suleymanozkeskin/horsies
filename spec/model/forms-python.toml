@@ -14,3 +14,12 @@ kind = "scope"
 names = ["close", "__aenter__", "__aexit__"]
 text = "close() and `async with runtime:`"
 source = "close() and `async with runtime:` are the Python scope form"
+
+[[form]]
+call = "app.send"
+kind = "input_method"
+input = "give_up_after"
+owners = ["AsyncHorsies", "Horsies"]
+names = ["with_give_up_after"]
+text = "app.with_give_up_after(d): the same app with another bound (the client setting form of give_up_after)"
+source = "the Python projection form of this call, as its kind and names state"
