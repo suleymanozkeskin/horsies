@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, Never, Protocol, assert_n
 
 import horsies._core as _core
 from horsies.core.bridge_dict import BridgeDict
+from horsies.core.wait_member_names import is_wait_member_identifier
 from horsies._class_markers import MatchKeyRule, signal_match_key_rule_of, signal_name_of
 from horsies._catalog import wire_context as wc
 from horsies._catalog.defaults import BATCH_ITEM_MAXIMUM, CLUSTER_STORED_VALUE_LIMIT_BYTES
@@ -1131,6 +1132,8 @@ def checked_named_members(members: Sequence[Named[Any, Any]]) -> Sequence[Named[
     for named in members:
         if named._name == '':
             raise HorsiesDefect('ctx.wait_first', 'the name of a member is empty')
+        if not is_wait_member_identifier(named._name):
+            raise HorsiesDefect('ctx.wait_first', f'the name {named._name!r} of a member is no identifier')
         if named._name in names:
             raise HorsiesDefect('ctx.wait_first', f'two members have the name {named._name!r}')
         names.add(named._name)

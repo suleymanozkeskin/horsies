@@ -31,6 +31,7 @@ from horsies.core.client_checks.wait_targets import (
     wait_target_problems,
 )
 from horsies.core.client_checks.written_calls import argument_of, written_call
+from horsies.core.wait_member_names import is_wait_member_identifier
 
 if TYPE_CHECKING:
     from horsies._definitions import AnyTask, AnyWorkflow, DurableFunction
@@ -300,12 +301,15 @@ class _DurableBodyScanner(HandleScanner):
         return isinstance(node, ast.Call) and self._object_named(dotted_name(node.func)) is Named
 
     def _check_member_name(self, node: ast.Call) -> None:
-        """The name of a wait member is a text in the call, and it is not empty."""
+        """The name of a wait member is a text in the call that is an identifier."""
         name = argument_of(node, 0, 'name')
         match name:
             case ast.Constant(value=str() as text):
                 if text == '':
                     self._add(CheckProblemCode.WAIT_MEMBER_NAME_EMPTY, 'the name of a wait member is an empty text', node)
+                elif not is_wait_member_identifier(text):
+                    detail = f'the name {text!r} of a wait member is no identifier'
+                    self._add(CheckProblemCode.WAIT_MEMBER_NAME_NOT_IDENTIFIER, detail, node)
             case _:
                 detail = f'the name of a wait member is no written text: {written_call(node, name)}'
                 self._add(CheckProblemCode.WAIT_MEMBER_NAME_NOT_LITERAL, detail, node)

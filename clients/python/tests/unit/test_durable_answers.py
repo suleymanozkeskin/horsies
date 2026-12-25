@@ -371,9 +371,10 @@ def _named(*names: str) -> list[horsies.Named[Any, Any]]:
         (('a',), 'the call has 1 members, and it takes 2 to 8'),
         (tuple('abcdefghi'), 'the call has 9 members, and it takes 2 to 8'),
         (('a', ''), 'the name of a member is empty'),
+        (('a', 'b c'), "the name 'b c' of a member is no identifier"),
         (('a', 'b', 'a'), "two members have the name 'a'"),
     ],
-    ids=['one_member', 'nine_members', 'an_empty_name', 'a_repeated_name'],
+    ids=['one_member', 'nine_members', 'an_empty_name', 'no_identifier', 'a_repeated_name'],
 )
 def test_wait_first_refuses_members_that_an_answer_cannot_name(names: tuple[str, ...], cause: str) -> None:
     with pytest.raises(horsies.HorsiesDefect, match=cause):

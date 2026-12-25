@@ -30,7 +30,7 @@ const fn rule(
 }
 
 /// The rules, grouped by kind of mistake.
-pub const RULES: [Rule; 43] = [
+pub const RULES: [Rule; 44] = [
     rule(
         "NODE_VALUE_USED_OUTSIDE_INPUT",
         "The builder of a graph uses the value of a node as a plain value instead of placing it in the input of a node.",
@@ -182,6 +182,13 @@ pub const RULES: [Rule; 43] = [
         "WAIT_MEMBER_NAME_EMPTY",
         "The name of a member of a wait_first is an empty text.",
         Replace("write a text that says which member this is"),
+        NoFloorList,
+        Clients::Only(&[Language::Python, Language::TypeScript]),
+    ),
+    rule(
+        "WAIT_MEMBER_NAME_NOT_IDENTIFIER",
+        "The name of a member of a wait_first is no identifier: an ASCII letter or _ first, then ASCII letters, digits or _.",
+        Replace("write a name of ASCII letters, digits and _ that does not start with a digit"),
         NoFloorList,
         Clients::Only(&[Language::Python, Language::TypeScript]),
     ),

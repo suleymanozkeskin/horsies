@@ -67,6 +67,7 @@ pub enum ClientCheckCode {
     WaitMemberNameRepeated,
     WaitMemberNameNotLiteral,
     WaitMemberNameEmpty,
+    WaitMemberNameNotIdentifier,
 }
 
 /// Why a code is not a client check code.
@@ -126,6 +127,7 @@ impl ClientCheckCode {
         ClientCheckCode::WaitMemberNameRepeated,
         ClientCheckCode::WaitMemberNameNotLiteral,
         ClientCheckCode::WaitMemberNameEmpty,
+        ClientCheckCode::WaitMemberNameNotIdentifier,
     ];
 
     /// The member of the closed catalog of check problem codes. Pure.
@@ -182,6 +184,7 @@ impl ClientCheckCode {
             Self::WaitMemberNameRepeated => CheckProblemCode::WaitMemberNameRepeated,
             Self::WaitMemberNameNotLiteral => CheckProblemCode::WaitMemberNameNotLiteral,
             Self::WaitMemberNameEmpty => CheckProblemCode::WaitMemberNameEmpty,
+            Self::WaitMemberNameNotIdentifier => CheckProblemCode::WaitMemberNameNotIdentifier,
         }
     }
 
@@ -221,6 +224,7 @@ impl ClientCheckCode {
             | ClientCheckCode::WaitMemberNameRepeated
             | ClientCheckCode::WaitMemberNameNotLiteral
             | ClientCheckCode::WaitMemberNameEmpty
+            | ClientCheckCode::WaitMemberNameNotIdentifier
             | ClientCheckCode::DurableBodyConcurrencyPrimitive
             | ClientCheckCode::DurableBodySwallowsSuspend
             | ClientCheckCode::RecordFunctionCallsHorsies

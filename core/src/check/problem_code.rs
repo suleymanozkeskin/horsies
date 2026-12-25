@@ -759,4 +759,9 @@ pub enum CheckProblemCode {
     /// The check problem `WAIT_MEMBER_NAME_EMPTY`.
     #[code_catalog(remedy = "Write a text that says which member this is.")]
     WaitMemberNameEmpty,
+    /// The check problem `WAIT_MEMBER_NAME_NOT_IDENTIFIER`.
+    #[code_catalog(
+        remedy = "Write a name of ASCII letters, digits and `_` that does not start with a digit."
+    )]
+    WaitMemberNameNotIdentifier,
 }

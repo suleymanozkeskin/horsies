@@ -1779,3 +1779,5 @@ class CheckProblemCode(StrEnum):
     'The name of a member of a `wait_first` is a computed value; write it as a text in the call.'
     WAIT_MEMBER_NAME_EMPTY = 'WAIT_MEMBER_NAME_EMPTY'
     'The name of a member of a `wait_first` is an empty text.'
+    WAIT_MEMBER_NAME_NOT_IDENTIFIER = 'WAIT_MEMBER_NAME_NOT_IDENTIFIER'
+    'The name of a member of a `wait_first` is no identifier: an ASCII letter or `_` first, then ASCII letters, digits\n    or `_`.'

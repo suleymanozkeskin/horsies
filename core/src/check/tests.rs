@@ -208,10 +208,10 @@ fn the_codes_with_a_host_language_fact_are_client_rules() {
 fn every_code_has_exactly_one_origin_and_the_origins_split_the_catalog() {
     use crate::catalog::CodeEnum;
     let all = CheckProblemCode::VARIANTS;
-    assert_eq!(all.len(), 171);
+    assert_eq!(all.len(), 172);
     let count = |origin: CheckOrigin| all.iter().filter(|code| code.origin() == origin).count();
     assert_eq!(count(CheckOrigin::CoreStatic), 94);
-    assert_eq!(count(CheckOrigin::Client), 43);
+    assert_eq!(count(CheckOrigin::Client), 44);
     assert_eq!(count(CheckOrigin::Live), 34);
     assert_eq!(
         count(CheckOrigin::CoreStatic) + count(CheckOrigin::Client) + count(CheckOrigin::Live),

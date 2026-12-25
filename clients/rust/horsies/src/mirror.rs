@@ -2535,6 +2535,7 @@ pub(crate) fn check_problem_code_of_core(
         horsies_core::check::CheckProblemCode::WaitMemberNameRepeated => None,
         horsies_core::check::CheckProblemCode::WaitMemberNameNotLiteral => None,
         horsies_core::check::CheckProblemCode::WaitMemberNameEmpty => None,
+        horsies_core::check::CheckProblemCode::WaitMemberNameNotIdentifier => None,
     }
 }
 

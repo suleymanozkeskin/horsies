@@ -516,6 +516,9 @@ def test_comprehensions_and_tuple_except_clauses_are_visited(tmp_path: Path, sta
         pytest.param("horsies.Named('a', Go.arrival()), horsies.Named('a', horsies.EndRequest.arrival())", 'WAIT_MEMBER_NAME_REPEATED', id='repeated'),
         pytest.param("horsies.Named(f'a{x}', Go.arrival()), horsies.Named('b', horsies.EndRequest.arrival())", 'WAIT_MEMBER_NAME_NOT_LITERAL', id='computed'),
         pytest.param("horsies.Named('', Go.arrival()), horsies.Named('b', horsies.EndRequest.arrival())", 'WAIT_MEMBER_NAME_EMPTY', id='empty'),
+        pytest.param("horsies.Named('2nd', Go.arrival()), horsies.Named('b', horsies.EndRequest.arrival())", 'WAIT_MEMBER_NAME_NOT_IDENTIFIER', id='a_digit_first'),
+        pytest.param("horsies.Named('end-request', Go.arrival()), horsies.Named('b', horsies.EndRequest.arrival())", 'WAIT_MEMBER_NAME_NOT_IDENTIFIER', id='a_hyphen'),
+        pytest.param("horsies.Named('prüfung', Go.arrival()), horsies.Named('b', horsies.EndRequest.arrival())", 'WAIT_MEMBER_NAME_NOT_IDENTIFIER', id='a_letter_outside_ascii'),
     ],
 )
 def test_the_name_of_a_wait_member_is_a_text_of_its_own_in_the_call(tmp_path: Path, members: str, code: str) -> None:
@@ -529,7 +532,7 @@ def test_a_computed_name_of_a_member_that_a_variable_holds_is_found(tmp_path: Pa
 
 
 def test_one_name_in_two_waits_is_no_problem(tmp_path: Path) -> None:
-    wait = "_ = await ctx.wait_first(horsies.Named('a', Go.arrival()), horsies.Named('b', Go.arrival()), until=x)\n"
+    wait = "_ = await ctx.wait_first(horsies.Named('a', Go.arrival()), horsies.Named('_b2', Go.arrival()), until=x)\n"
     assert _codes(tmp_path, 'd2_two_waits', wait * 2, _GO_SIGNAL) == []
 
 
