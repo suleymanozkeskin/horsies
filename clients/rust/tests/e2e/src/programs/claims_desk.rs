@@ -170,7 +170,7 @@ macro_rules! async_program {
                     };
                     let assessing = ctx.start_step(Assess::step_call(label.clone())).await;
                     let verifying = ctx
-                        .start_child(Verify::call(label.clone()), ChildAtParentEnd::Cancel)
+                        .start_child(Verify::child_call(label.clone()), ChildAtParentEnd::Cancel)
                         .await;
                     ctx.sleep(Duration::from_secs(value.sleep_seconds)).await;
                     let note = match ctx
@@ -481,7 +481,8 @@ pub mod shared_thread {
                 label: value.label.clone(),
             };
             let assessing = ctx.start_step(Assess::step_call(label.clone()));
-            let verifying = ctx.start_child(Verify::call(label.clone()), ChildAtParentEnd::Cancel);
+            let verifying =
+                ctx.start_child(Verify::child_call(label.clone()), ChildAtParentEnd::Cancel);
             ctx.sleep(Duration::from_secs(value.sleep_seconds));
             let note =
                 match ctx.wait_first((EVIDENCE.arrival_matching(&value.label),), EVIDENCE_WINDOW) {

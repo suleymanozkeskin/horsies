@@ -397,6 +397,18 @@ source = "a Rust language member, not a model call"
 
 [[member]]
 owners = ["Task", "BlockingTask"]
+names = ["node_call"]
+text = "Task::node_call(input): the call value of a graph node (g.task), which takes no delay or retention"
+source = "a Rust language member, not a model call"
+
+[[member]]
+owners = ["DurableFunction", "BlockingDurableFunction", "Graph"]
+names = ["child_call"]
+text = "Definition::child_call(input): the call value of a child (ctx.run_child, ctx.start_child, g.child), which takes no delay or retention"
+source = "a Rust language member, not a model call"
+
+[[member]]
+owners = ["Task", "BlockingTask"]
 names = ["inline_call"]
 text = "Task::inline_call(input): the call value of an inline step (ctx.run_inline_step), which takes no queue, deadline or priority"
 source = "a Rust language member, not a model call"

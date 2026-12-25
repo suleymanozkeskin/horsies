@@ -87,7 +87,7 @@ impl DurableFunction for Race {
 
     async fn run(ctx: WorkflowContext, input: String) -> Result<String, RunStop<NoError>> {
         let child = ctx
-            .start_child(Sleeper::call(1), ChildAtParentEnd::Cancel)
+            .start_child(Sleeper::child_call(1), ChildAtParentEnd::Cancel)
             .await;
         let answer = match input.as_str() {
             STEP_AND_STOP => {
@@ -146,7 +146,7 @@ impl BlockingDurableFunction for BlockingRace {
     }
 
     fn run(ctx: blocking::WorkflowContext, _input: String) -> Result<String, RunStop<NoError>> {
-        let child = ctx.start_child(Sleeper::call(1), ChildAtParentEnd::Cancel);
+        let child = ctx.start_child(Sleeper::child_call(1), ChildAtParentEnd::Cancel);
         let step = ctx.start_step(Quick::step_call(7));
         let answer = match ctx.wait_first_and_stop_others((child.clone(), step), BOUND) {
             FirstOf2::First(_) => "child",

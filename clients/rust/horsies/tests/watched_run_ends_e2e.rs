@@ -124,8 +124,8 @@ impl Graph for Checkout {
     }
 
     fn build(g: &mut GraphBuilder, input: Ending) -> GraphEnd<i64> {
-        let first = g.task("first", Charge::call(input));
-        let second = g.task("second", Charge::call(Ending::Completes));
+        let first = g.task("first", Charge::node_call(input));
+        let second = g.task("second", Charge::node_call(Ending::Completes));
         g.end(&second, AllOf::new().completed(&first).completed(&second))
     }
 }
@@ -219,11 +219,11 @@ impl DurableFunction for Parent {
     }
 
     async fn run(ctx: WorkflowContext, input: Ending) -> Result<String, RunStop<NoError>> {
-        let settled = match ctx.run_child(Settle::call(input)).await {
+        let settled = match ctx.run_child(Settle::child_call(input)).await {
             Ok(value) => format!("completed {value}"),
             Err(failure) => serde_json::to_string(&failure).expect("a step error writes"),
         };
-        let checked_out = match ctx.run_child(Checkout::call(input)).await {
+        let checked_out = match ctx.run_child(Checkout::child_call(input)).await {
             Ok(value) => format!("completed {value}"),
             Err(failure) => serde_json::to_string(&failure).expect("a step error writes"),
         };

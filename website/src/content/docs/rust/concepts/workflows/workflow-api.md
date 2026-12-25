@@ -79,7 +79,7 @@ impl Graph for FulfilOrder {
     }
 
     fn build(g: &mut GraphBuilder, input: OrderInput) -> GraphEnd<Receipt> {
-        let stock = g.task("reserve", ReserveStock::call(input));
+        let stock = g.task("reserve", ReserveStock::node_call(input));
         g.end(&stock, AllOf::new().completed(&stock))
     }
 }
@@ -87,7 +87,7 @@ impl Graph for FulfilOrder {
 
 - Required on a graph: `NAME`, `VERSION` (1 to 32,767), the execution word, the deadline (`RunDeadline::After(..)` or `RunDeadline::NoDeadline`) and one check input in `GraphSpec::new(execution, deadline, check_input)`. `.check_input(input)` adds more check inputs, up to 100 in all.
 - A graph builder is pure. `#[horsies::workflow]` scans the `build` body at compile time and refuses a clock read (`GRAPH_BUILDER_READS_CLOCK`). It returns `g.end(..)`.
-- A node id is unique in the graph (1 to 255 bytes). A graph has at most 10,000 nodes. Nodes are `g.task(id, call)`, `g.task_after(id, call, join)`, `g.child(id, call)`, `g.child_after(id, call, join)`, `g.signal_wait(id, signal.arrival(), until)`, `g.sleep(id, until)`, `g.join(id, join)` and `g.publish_as(&node, VALUE)`. A node deadline is the deadline of its call (`TaskCall::deadline`).
+- A node id is unique in the graph (1 to 255 bytes). A graph has at most 10,000 nodes. Nodes are `g.task(id, call)`, `g.task_after(id, call, join)`, `g.child(id, call)`, `g.child_after(id, call, join)`, `g.signal_wait(id, signal.arrival(), until)`, `g.sleep(id, until)`, `g.join(id, join)` and `g.publish_as(&node, VALUE)`. A task node takes `Task::node_call(input)` and a child node `Flow::child_call(input)`. A node deadline is the deadline of its call (`NodeCall::deadline`).
 - A graph declares no error: its wait has `NoError`. A graph signal takes no reply (`Signal<P, Infallible>`). A graph cannot wait for the end request.
 
 A durable function is a type with an `async fn run(ctx: WorkflowContext, input) -> Result<Output, RunStop<Error>>`

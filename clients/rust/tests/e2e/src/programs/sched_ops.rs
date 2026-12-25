@@ -96,7 +96,7 @@ impl Graph for NightlyGraph {
     }
 
     fn build(g: &mut GraphBuilder, value: Label) -> GraphEnd<Done> {
-        let roll = g.task("roll", RollNode::call(Label { label: value.label }));
+        let roll = g.task("roll", RollNode::node_call(Label { label: value.label }));
         g.end(&roll, AllOf::new().completed(&roll))
     }
 }

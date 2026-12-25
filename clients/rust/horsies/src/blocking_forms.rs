@@ -1701,7 +1701,7 @@ impl WorkflowContext {
     }
     /// Runs a child workflow (cancelled if this run ends) and waits for its end. A graph child can end
     /// `EndJoinNotMet`.
-    pub fn run_child<S: StartCall>(&self, call: S) -> ChildOutcome<S::Run>
+    pub fn run_child<S: ChildCall>(&self, call: S) -> ChildOutcome<S::Run>
     where
         S::Run: StartCallRunTypes,
     {
@@ -1709,7 +1709,7 @@ impl WorkflowContext {
             .run("WorkflowContext::run_child", self.inner.run_child(call))
     }
     /// As `run_child`, with 1 to 8 end hooks.
-    pub fn run_child_with_end_hooks<S: StartCall>(
+    pub fn run_child_with_end_hooks<S: ChildCall>(
         &self,
         call: S,
         hooks: impl IntoIterator<Item = EndHook<ChildStepEndHookInput<S>>>,
@@ -1724,7 +1724,7 @@ impl WorkflowContext {
     }
     /// Starts a child workflow and does not wait; `when_parent_ends` says whether it is cancelled or keeps running
     /// when this run ends.
-    pub fn start_child<S: StartCall>(
+    pub fn start_child<S: ChildCall>(
         &self,
         call: S,
         when_parent_ends: ChildAtParentEnd,
@@ -1738,7 +1738,7 @@ impl WorkflowContext {
         )
     }
     /// As `start_child`, with 1 to 8 end hooks.
-    pub fn start_child_with_end_hooks<S: StartCall>(
+    pub fn start_child_with_end_hooks<S: ChildCall>(
         &self,
         call: S,
         when_parent_ends: ChildAtParentEnd,

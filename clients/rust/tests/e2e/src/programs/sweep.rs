@@ -393,7 +393,7 @@ impl Graph for PackOrder {
             if value.damaged_item.as_deref() != Some(item.as_str()) {
                 sound.push(g.task(
                     format!("pack_{item}"),
-                    PackItem::call(PackItemIn {
+                    PackItem::node_call(PackItemIn {
                         order_id: value.order_id.clone(),
                         item: item.clone(),
                         damaged: false,
@@ -404,7 +404,7 @@ impl Graph for PackOrder {
         let mut damaged = Vec::new();
         for item in &value.items {
             if value.damaged_item.as_deref() == Some(item.as_str()) {
-                let call = PackItem::call(PackItemIn {
+                let call = PackItem::node_call(PackItemIn {
                     order_id: value.order_id.clone(),
                     item: item.clone(),
                     damaged: true,
@@ -430,9 +430,9 @@ impl Graph for PackOrder {
             .iter()
             .fold(AllOf::new(), |join, node| join.completed(node));
         let seal = if packs.is_empty() {
-            g.task("seal", SealBox::call(seal_input))
+            g.task("seal", SealBox::node_call(seal_input))
         } else {
-            g.task_after("seal", SealBox::call(seal_input), seal_join)
+            g.task_after("seal", SealBox::node_call(seal_input), seal_join)
         };
         g.end(&seal, AllOf::new().completed(&seal))
     }
@@ -472,7 +472,7 @@ impl DurableFunction for FulfilOrder {
             Err(failure) => return Err(failure.into()),
         }
         match ctx
-            .run_child(PackOrder::call(PackIn {
+            .run_child(PackOrder::child_call(PackIn {
                 order_id: order_id.clone(),
                 items: value.order.items.clone(),
                 damaged_item: value.order.damaged_item.clone(),
@@ -532,7 +532,7 @@ impl Graph for FulfilBatch {
     fn build(g: &mut GraphBuilder, batch: Batch) -> GraphEnd<BatchReport> {
         let price = g.task(
             "price",
-            PriceBatch::call(PriceIn {
+            PriceBatch::node_call(PriceIn {
                 batch_id: batch.batch_id.clone(),
             }),
         );
@@ -544,7 +544,7 @@ impl Graph for FulfilBatch {
             };
             orders.push(g.child_after(
                 format!("order_{}", order.order_id),
-                FulfilOrder::call(input),
+                FulfilOrder::child_call(input),
                 AllOf::new().completed(&price),
             ));
         }
@@ -562,9 +562,9 @@ impl Graph for FulfilBatch {
             .iter()
             .fold(AllOf::new(), |join, node| join.ended(node));
         let report = if orders.is_empty() {
-            g.task("report", Summarize::call(summary))
+            g.task("report", Summarize::node_call(summary))
         } else {
-            g.task_after("report", Summarize::call(summary), ended_join)
+            g.task_after("report", Summarize::node_call(summary), ended_join)
         };
         g.end(&report, AllOf::new().completed(&report))
     }

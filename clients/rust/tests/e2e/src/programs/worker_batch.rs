@@ -404,7 +404,7 @@ macro_rules! async_program {
                         if input.damaged_item.as_deref() != Some(item.as_str()) {
                             packs.push(g.task(
                                 format!("pack_{item}"),
-                                PackItem::call(PackItemIn {
+                                PackItem::node_call(PackItemIn {
                                     order_id: input.order_id.clone(),
                                     item: item.clone(),
                                     damaged: false,
@@ -417,7 +417,7 @@ macro_rules! async_program {
                             let waits_for = AllOf::new().all_completed(&packs);
                             packs.push(g.task_after(
                                 format!("pack_{item}"),
-                                PackItem::call(PackItemIn {
+                                PackItem::node_call(PackItemIn {
                                     order_id: input.order_id.clone(),
                                     item: item.clone(),
                                     damaged: true,
@@ -428,7 +428,7 @@ macro_rules! async_program {
                     }
                     let seal = g.task_after(
                         "seal",
-                        SealBox::call(SealIn {
+                        SealBox::node_call(SealIn {
                             order_id: input.order_id.clone(),
                             packed: values_of(&packs),
                         }),
@@ -471,7 +471,7 @@ macro_rules! async_program {
                         items: input.order.items.clone(),
                         damaged_item: input.order.damaged_item.clone(),
                     };
-                    match ctx.run_child(PackOrder::call(pack_in)).await {
+                    match ctx.run_child(PackOrder::child_call(pack_in)).await {
                         Ok(_packed) => {}
                         Err(StepError::Failed(never)) => match never {},
                         Err(StepError::NotCompleted(not_completed)) => {
@@ -530,7 +530,7 @@ macro_rules! async_program {
                 fn build(g: &mut GraphBuilder, input: Batch) -> GraphEnd<BatchReport> {
                     let price = g.task(
                         "price",
-                        PriceBatch::call(PriceIn {
+                        PriceBatch::node_call(PriceIn {
                             batch_id: input.batch_id.clone(),
                         }),
                     );
@@ -539,7 +539,7 @@ macro_rules! async_program {
                         let waits_for = AllOf::new().completed(&price);
                         orders.push(g.child_after(
                             format!("order_{}", order.order_id),
-                            FulfilOrder::call(OrderIn {
+                            FulfilOrder::child_call(OrderIn {
                                 order: order.clone(),
                                 prices: price.value(),
                             }),
@@ -555,7 +555,7 @@ macro_rules! async_program {
                     let waits_for = AllOf::new().all_ended(&orders);
                     let report = g.task_after(
                         "report",
-                        Summarize::call(SummaryIn {
+                        Summarize::node_call(SummaryIn {
                             batch_id: input.batch_id.clone(),
                             order_ids,
                             outcomes,
@@ -782,7 +782,7 @@ pub mod shared_thread {
                 if input.damaged_item.as_deref() != Some(item.as_str()) {
                     packs.push(g.task(
                         format!("pack_{item}"),
-                        PackItem::call(PackItemIn {
+                        PackItem::node_call(PackItemIn {
                             order_id: input.order_id.clone(),
                             item: item.clone(),
                             damaged: false,
@@ -795,7 +795,7 @@ pub mod shared_thread {
                     let waits_for = AllOf::new().all_completed(&packs);
                     packs.push(g.task_after(
                         format!("pack_{item}"),
-                        PackItem::call(PackItemIn {
+                        PackItem::node_call(PackItemIn {
                             order_id: input.order_id.clone(),
                             item: item.clone(),
                             damaged: true,
@@ -806,7 +806,7 @@ pub mod shared_thread {
             }
             let seal = g.task_after(
                 "seal",
-                SealBox::call(SealIn {
+                SealBox::node_call(SealIn {
                     order_id: input.order_id.clone(),
                     packed: values_of(&packs),
                 }),
@@ -846,7 +846,7 @@ pub mod shared_thread {
                 items: input.order.items.clone(),
                 damaged_item: input.order.damaged_item.clone(),
             };
-            match ctx.run_child(PackOrder::call(pack_in)) {
+            match ctx.run_child(PackOrder::child_call(pack_in)) {
                 Ok(_packed) => {}
                 Err(StepError::Failed(never)) => match never {},
                 Err(StepError::NotCompleted(not_completed)) => {
@@ -897,7 +897,7 @@ pub mod shared_thread {
         fn build(g: &mut GraphBuilder, input: Batch) -> GraphEnd<BatchReport> {
             let price = g.task(
                 "price",
-                PriceBatch::call(PriceIn {
+                PriceBatch::node_call(PriceIn {
                     batch_id: input.batch_id.clone(),
                 }),
             );
@@ -906,7 +906,7 @@ pub mod shared_thread {
                 let waits_for = AllOf::new().completed(&price);
                 orders.push(g.child_after(
                     format!("order_{}", order.order_id),
-                    FulfilOrder::call(OrderIn {
+                    FulfilOrder::child_call(OrderIn {
                         order: order.clone(),
                         prices: price.value(),
                     }),
@@ -922,7 +922,7 @@ pub mod shared_thread {
             let waits_for = AllOf::new().all_ended(&orders);
             let report = g.task_after(
                 "report",
-                Summarize::call(SummaryIn {
+                Summarize::node_call(SummaryIn {
                     batch_id: input.batch_id.clone(),
                     order_ids,
                     outcomes,

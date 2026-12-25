@@ -183,7 +183,7 @@ impl DurableFunction for ChildVsSignal {
 
     async fn run(ctx: WorkflowContext, value: Label) -> Result<WindowOut, RunStop<NoError>> {
         let pending = ctx
-            .start_child(Child::call(value), ChildAtParentEnd::Cancel)
+            .start_child(Child::child_call(value), ChildAtParentEnd::Cancel)
             .await;
         match ctx
             .wait_first((pending, NUDGE.arrival()), WAIT_WINDOW)

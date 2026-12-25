@@ -293,7 +293,7 @@ macro_rules! async_program {
                 }
 
                 fn build(g: &mut GraphBuilder, value: DayRef) -> GraphEnd<RolledUp> {
-                    let aggregate = g.task("aggregate", AggregateTask::call(value));
+                    let aggregate = g.task("aggregate", AggregateTask::node_call(value));
                     g.end(&aggregate, AllOf::new().completed(&aggregate))
                 }
             }
@@ -570,7 +570,7 @@ pub mod shared_thread {
         }
 
         fn build(g: &mut GraphBuilder, value: DayRef) -> GraphEnd<RolledUp> {
-            let aggregate = g.task("aggregate", AggregateTask::call(value));
+            let aggregate = g.task("aggregate", AggregateTask::node_call(value));
             g.end(&aggregate, AllOf::new().completed(&aggregate))
         }
     }

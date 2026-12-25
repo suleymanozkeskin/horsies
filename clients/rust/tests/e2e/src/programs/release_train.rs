@@ -490,7 +490,7 @@ macro_rules! async_program {
                 }
 
                 fn build(g: &mut GraphBuilder, value: BuildIn) -> GraphEnd<Built> {
-                    let work = g.task("work", BuildTask::call(value));
+                    let work = g.task("work", BuildTask::node_call(value));
                     g.end(&work, AllOf::new().completed(&work))
                 }
             }
@@ -512,7 +512,7 @@ macro_rules! async_program {
                     let hold = g.signal_wait("hold", GO.arrival(), HOLD_WINDOW);
                     let work = g.task_after(
                         "work",
-                        BuildTask::call(value),
+                        BuildTask::node_call(value),
                         AllOf::new().completed(&hold),
                     );
                     g.end(&work, AllOf::new().completed(&work))
@@ -533,10 +533,10 @@ macro_rules! async_program {
                 }
 
                 fn build(g: &mut GraphBuilder, value: BuildIn) -> GraphEnd<Built> {
-                    let broken = g.task("broken", BreakTask::call(value.clone()));
+                    let broken = g.task("broken", BreakTask::node_call(value.clone()));
                     let seal = g.task_after(
                         "seal",
-                        BuildTask::call(value),
+                        BuildTask::node_call(value),
                         AllOf::new().completed(&broken),
                     );
                     g.end(&seal, AllOf::new().completed(&seal))
@@ -557,10 +557,10 @@ macro_rules! async_program {
                 }
 
                 fn build(g: &mut GraphBuilder, value: BuildIn) -> GraphEnd<Built> {
-                    let broken = g.task("broken", InnerBreakTask::call(value.clone()));
+                    let broken = g.task("broken", InnerBreakTask::node_call(value.clone()));
                     let seal = g.task_after(
                         "seal",
-                        BuildTask::call(value),
+                        BuildTask::node_call(value),
                         AllOf::new().completed(&broken),
                     );
                     g.end(&seal, AllOf::new().completed(&seal))
@@ -583,7 +583,7 @@ macro_rules! async_program {
                 fn build(g: &mut GraphBuilder, value: BuildIn) -> GraphEnd<Built> {
                     let inner = g.child(
                         "inner",
-                        InnerGraph::call(BuildIn {
+                        InnerGraph::child_call(BuildIn {
                             name: format!("{}-inner", value.name),
                         }),
                     );
@@ -611,7 +611,7 @@ macro_rules! async_program {
                 }
 
                 fn build(g: &mut GraphBuilder, value: DocsIn) -> GraphEnd<Built> {
-                    let work = g.task("work", DocsTask::call(value));
+                    let work = g.task("work", DocsTask::node_call(value));
                     g.end(&work, AllOf::new().completed(&work))
                 }
             }
@@ -686,13 +686,13 @@ macro_rules! async_program {
                 fn build(g: &mut GraphBuilder, value: Train) -> GraphEnd<Note> {
                     let fast = g.child(
                         "fast",
-                        BuildOk::call(BuildIn {
+                        BuildOk::child_call(BuildIn {
                             name: "fast".to_owned(),
                         }),
                     );
                     let held = g.child(
                         "held",
-                        BuildHold::call(BuildIn {
+                        BuildHold::child_call(BuildIn {
                             name: "held".to_owned(),
                         }),
                     );
@@ -703,7 +703,7 @@ macro_rules! async_program {
                     };
                     let first = g.task_after(
                         "first",
-                        ProbeNoteTask::call(first_input),
+                        ProbeNoteTask::node_call(first_input),
                         AnyOf::new().completed(&nodes[0]).completed(&nodes[1]),
                     );
                     g.end(&first, AllOf::new().completed(&first).ended(&nodes[1]))
@@ -732,19 +732,19 @@ macro_rules! async_program {
                 fn build(g: &mut GraphBuilder, value: Train) -> GraphEnd<QuorumValue> {
                     let build_a = g.child(
                         "build_a",
-                        BuildOk::call(BuildIn {
+                        BuildOk::child_call(BuildIn {
                             name: "a".to_owned(),
                         }),
                     );
                     let build_b = g.child(
                         "build_b",
-                        BuildHold::call(BuildIn {
+                        BuildHold::child_call(BuildIn {
                             name: "b".to_owned(),
                         }),
                     );
                     let build_c = g.child_after(
                         "build_c",
-                        BuildFail::call(BuildIn {
+                        BuildFail::child_call(BuildIn {
                             name: "c".to_owned(),
                         }),
                         AllOf::new().completed(&build_a),
@@ -752,7 +752,7 @@ macro_rules! async_program {
                     let notes = [build_a, build_b, build_c];
                     let first_build = g.task_after(
                         "first_build",
-                        NoteTask::call(NoteIn {
+                        NoteTask::node_call(NoteIn {
                             train_id: value.train_id.clone(),
                             outcomes: outcomes_of(&notes[..1]),
                         }),
@@ -763,26 +763,26 @@ macro_rules! async_program {
                     );
                     let test_x = g.child(
                         "test_x",
-                        RunTest::call(TestIn {
+                        RunTest::child_call(TestIn {
                             name: "x".to_owned(),
                         }),
                     );
                     let test_y = g.child(
                         "test_y",
-                        RunTest::call(TestIn {
+                        RunTest::child_call(TestIn {
                             name: "y".to_owned(),
                         }),
                     );
                     let test_z = g.child(
                         "test_z",
-                        RunTest::call(TestIn {
+                        RunTest::child_call(TestIn {
                             name: "z".to_owned(),
                         }),
                     );
                     let tests = [test_x, test_y, test_z];
                     let quorum = g.task_after(
                         "quorum",
-                        QuorumTask::call(QuorumIn {
+                        QuorumTask::node_call(QuorumIn {
                             train_id: value.train_id.clone(),
                             outcomes: outcomes_of(&tests),
                         }),
@@ -790,34 +790,34 @@ macro_rules! async_program {
                     );
                     let lint = g.task(
                         "lint",
-                        LintTask::call(LintIn {
+                        LintTask::node_call(LintIn {
                             train_id: value.train_id.clone(),
                         }),
                     );
                     let docs = g.child_after(
                         "docs",
-                        DocsGraph::call(DocsIn {
+                        DocsGraph::child_call(DocsIn {
                             train_id: value.train_id.clone(),
                         }),
                         AllOf::new().completed(&lint),
                     );
                     let publish_docs = g.task_after(
                         "publish_docs",
-                        PublishTask::call(DocsIn {
+                        PublishTask::node_call(DocsIn {
                             train_id: value.train_id.clone(),
                         }),
                         AllOf::new().completed(&docs),
                     );
                     let announce_docs = g.child_after(
                         "announce_docs",
-                        AnnounceDocs::call(DocsIn {
+                        AnnounceDocs::child_call(DocsIn {
                             train_id: value.train_id.clone(),
                         }),
                         AllOf::new().completed(&publish_docs),
                     );
                     let audit = g.task_after(
                         "audit",
-                        AuditTask::call(AuditIn {
+                        AuditTask::node_call(AuditIn {
                             train_id: value.train_id.clone(),
                             lint: lint.outcome(),
                             docs: docs.outcome(),
@@ -826,7 +826,7 @@ macro_rules! async_program {
                     );
                     let deep = g.child(
                         "deep",
-                        DeepGraph::call(BuildIn {
+                        DeepGraph::child_call(BuildIn {
                             name: "deep".to_owned(),
                         }),
                     );

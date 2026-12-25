@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use crate::code_sets::*;
 use crate::definitions::{
-    DatabaseStepCall, DurableFunction, EndHook, HorsiesError, InlineStepCall, NoError, Once, Patch,
-    PublishedValue, SignalCall, StartCall, StepCall, TaskCall, TimeBound, Value,
+    ChildCall, DatabaseStepCall, DurableFunction, EndHook, HorsiesError, InlineStepCall, NoError,
+    Once, Patch, PublishedValue, SignalCall, StartCall, StepCall, TaskCall, TimeBound, Value,
 };
 use crate::outcomes::{
     BatchSendOutcome, BatchStartOutcome, CommandApplied, CommandOutcome, EndRequestAnswer,
@@ -1086,10 +1086,10 @@ pub type CallWithEndHooks<In, T, E> =
 
 /// The input of a step end hook of a child step of `S`.
 pub type ChildStepEndHookInput<S> = StepEndHookInput<
-    <<S as StartCall>::Run as RunRef>::Input,
-    <<S as StartCall>::Run as RunRef>::Output,
-    <<S as StartCall>::Run as RunRef>::Error,
-    <<S as StartCall>::Run as RunRef>::ChildEndReason,
+    <<S as ChildCall>::Run as RunRef>::Input,
+    <<S as ChildCall>::Run as RunRef>::Output,
+    <<S as ChildCall>::Run as RunRef>::Error,
+    <<S as ChildCall>::Run as RunRef>::ChildEndReason,
 >;
 
 /// The context of an `async fn` durable body. Every call is recorded; a replay gives the recorded answer. The body
@@ -1179,11 +1179,11 @@ impl WorkflowContext {
     }
     /// Runs a child workflow (cancelled if this run ends) and waits for its end. A graph child can end
     /// `EndJoinNotMet`.
-    pub async fn run_child<S: StartCall>(&self, call: S) -> ChildOutcome<S::Run> {
+    pub async fn run_child<S: ChildCall>(&self, call: S) -> ChildOutcome<S::Run> {
         unimplemented!("API design crate")
     }
     /// As `run_child`, with 1 to 8 end hooks.
-    pub async fn run_child_with_end_hooks<S: StartCall>(
+    pub async fn run_child_with_end_hooks<S: ChildCall>(
         &self,
         call: S,
         hooks: impl IntoIterator<Item = EndHook<ChildStepEndHookInput<S>>>,
@@ -1192,7 +1192,7 @@ impl WorkflowContext {
     }
     /// Starts a child workflow and does not wait; `when_parent_ends` says whether it is cancelled or keeps running
     /// when this run ends.
-    pub async fn start_child<S: StartCall>(
+    pub async fn start_child<S: ChildCall>(
         &self,
         call: S,
         when_parent_ends: ChildAtParentEnd,
@@ -1200,7 +1200,7 @@ impl WorkflowContext {
         unimplemented!("API design crate")
     }
     /// As `start_child`, with 1 to 8 end hooks.
-    pub async fn start_child_with_end_hooks<S: StartCall>(
+    pub async fn start_child_with_end_hooks<S: ChildCall>(
         &self,
         call: S,
         when_parent_ends: ChildAtParentEnd,

@@ -69,7 +69,7 @@ impl Graph for CutShortGraph {
             .waits_on(WorkTask::definition())
     }
     fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<()> {
-        let n = g.task("work", WorkTask::call(()));
+        let n = g.task("work", WorkTask::node_call(()));
         g.end(&n, AllOf::new().completed(&n))
     }
 }
@@ -267,8 +267,8 @@ impl Task for OtherTask {
     }
 }
 
-fn picked() -> TaskCall<(), (), NoError> {
-    WorkTask::call(())
+fn picked() -> NodeCall<(), (), NoError> {
+    WorkTask::node_call(())
 }
 
 /// A graph with the check input `1` and the builder `$build`. `$build` is a `tt`: the attribute reads its tokens.
@@ -291,10 +291,10 @@ macro_rules! graph_of {
 
 graph_of!(TwoBranches, "two_branches", |g, input| {
     if input > 100 {
-        let other = g.task("other", OtherTask::call(()));
+        let other = g.task("other", OtherTask::node_call(()));
         return g.end(&other, AllOf::new().completed(&other));
     }
-    let work = g.task("work", WorkTask::call(()));
+    let work = g.task("work", WorkTask::node_call(()));
     g.end(&work, AllOf::new().completed(&work))
 });
 graph_of!(PicksItsTask, "picks_its_task", |g, _input| {
@@ -315,7 +315,7 @@ impl Graph for PicksADeclaredTask {
             .waits_on(WorkTask::definition())
     }
     fn build(g: &mut GraphBuilder, _input: i64) -> GraphEnd<()> {
-        let before = g.task("before", WorkTask::call(()));
+        let before = g.task("before", WorkTask::node_call(()));
         let work = g.task_after("work", picked(), AllOf::new().completed(&before));
         let after = g.task_after("after", picked(), AllOf::new().completed(&work));
         g.end(&after, AllOf::new().completed(&after))
@@ -323,15 +323,31 @@ impl Graph for PicksADeclaredTask {
 }
 
 graph_of!(NeverCleansUp, "never_cleans_up", |g, _input| {
-    let work = g.task("work", WorkTask::call(()));
-    let report = g.task_after("report", WorkTask::call(()), AllOf::new().completed(&work));
-    let cleanup = g.task_after("cleanup", WorkTask::call(()), AllOf::new().ended(&work));
+    let work = g.task("work", WorkTask::node_call(()));
+    let report = g.task_after(
+        "report",
+        WorkTask::node_call(()),
+        AllOf::new().completed(&work),
+    );
+    let cleanup = g.task_after(
+        "cleanup",
+        WorkTask::node_call(()),
+        AllOf::new().ended(&work),
+    );
     g.end(&report, AllOf::new().completed(&report).completed(&cleanup))
 });
 graph_of!(CleansUp, "cleans_up", |g, _input| {
-    let work = g.task("work", WorkTask::call(()));
-    let report = g.task_after("report", WorkTask::call(()), AllOf::new().completed(&work));
-    let cleanup = g.task_after("cleanup", WorkTask::call(()), AllOf::new().ended(&work));
+    let work = g.task("work", WorkTask::node_call(()));
+    let report = g.task_after(
+        "report",
+        WorkTask::node_call(()),
+        AllOf::new().completed(&work),
+    );
+    let cleanup = g.task_after(
+        "cleanup",
+        WorkTask::node_call(()),
+        AllOf::new().ended(&work),
+    );
     g.end(&cleanup, AllOf::new().completed(&cleanup).ended(&report))
 });
 

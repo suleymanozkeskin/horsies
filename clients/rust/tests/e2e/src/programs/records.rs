@@ -783,11 +783,11 @@ impl Graph for CustomerImport {
     }
 
     fn build(g: &mut GraphBuilder, value: ImportIn) -> GraphEnd<ReportOut> {
-        let echo = g.child("echo", EchoAll::call(value.echo));
-        let reject = g.child("reject", RejectFlow::call(value.reject));
+        let echo = g.child("echo", EchoAll::child_call(value.echo));
+        let reject = g.child("reject", RejectFlow::child_call(value.reject));
         let report = g.task_after(
             "report",
-            Report::call(ReportIn {
+            Report::node_call(ReportIn {
                 echoed: echo.value(),
                 rejection: reject.outcome(),
             }),
@@ -816,7 +816,7 @@ impl Graph for BlobRelay {
     }
 
     fn build(g: &mut GraphBuilder, value: BlobIn) -> GraphEnd<BlobOut> {
-        let relay = g.child("relay", BlobSession::call(value));
+        let relay = g.child("relay", BlobSession::child_call(value));
         g.end(&relay, AllOf::new().completed(&relay))
     }
 }

@@ -121,7 +121,7 @@ pub mod shared_async {
                 });
             }
             match ctx
-                .run_child(WalkDefinition::call(Walk {
+                .run_child(WalkDefinition::child_call(Walk {
                     label: value.label,
                     level: value.level + 1,
                 }))

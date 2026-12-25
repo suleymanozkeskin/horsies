@@ -195,7 +195,7 @@ pub mod shared_async {
         }
 
         fn build(g: &mut GraphBuilder, value: Label) -> GraphEnd<Refunded> {
-            let pay = g.task("pay", RefundNode::call(value));
+            let pay = g.task("pay", RefundNode::node_call(value));
             g.end(&pay, AllOf::new().completed(&pay))
         }
     }

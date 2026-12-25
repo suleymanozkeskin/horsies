@@ -360,7 +360,7 @@ macro_rules! async_program {
                 }
 
                 fn build(g: &mut GraphBuilder, value: Label) -> GraphEnd<Done> {
-                    let wave = g.task("wave", WaveNode::call(value));
+                    let wave = g.task("wave", WaveNode::node_call(value));
                     g.end(&wave, AllOf::new().completed(&wave))
                 }
             }
@@ -385,7 +385,7 @@ macro_rules! async_program {
                 }
 
                 fn build(g: &mut GraphBuilder, value: Label) -> GraphEnd<Done> {
-                    let wave = g.task("wave", WaveNode::call(value));
+                    let wave = g.task("wave", WaveNode::node_call(value));
                     g.end(&wave, AllOf::new().completed(&wave))
                 }
             }
@@ -412,7 +412,7 @@ macro_rules! async_program {
                         EndHook::task::<HookDone, NoError>(RecordChildEnd::definition(), None);
                     let _send = ctx
                         .start_child_with_end_hooks(
-                            SendWave::call(Label {
+                            SendWave::child_call(Label {
                                 label: "send".to_owned(),
                             }),
                             ChildAtParentEnd::KeepRunning,
@@ -423,7 +423,7 @@ macro_rules! async_program {
                         EndHook::task::<HookDone, NoError>(RecordChildEndGraph::definition(), None);
                     let _report = ctx
                         .start_child_with_end_hooks(
-                            WaveReport::call(Label {
+                            WaveReport::child_call(Label {
                                 label: "report".to_owned(),
                             }),
                             ChildAtParentEnd::KeepRunning,
@@ -432,7 +432,7 @@ macro_rules! async_program {
                         .await;
                     let _audit = ctx
                         .start_child(
-                            AuditWave::call(Label {
+                            AuditWave::child_call(Label {
                                 label: "audit".to_owned(),
                             }),
                             ChildAtParentEnd::Cancel,
@@ -440,7 +440,7 @@ macro_rules! async_program {
                         .await;
                     let _audit_report = ctx
                         .start_child(
-                            AuditReport::call(Label {
+                            AuditReport::child_call(Label {
                                 label: "audit_report".to_owned(),
                             }),
                             ChildAtParentEnd::Cancel,

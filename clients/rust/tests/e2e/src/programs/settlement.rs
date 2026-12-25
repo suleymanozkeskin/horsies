@@ -294,7 +294,7 @@ macro_rules! async_program {
                 }
 
                 fn build(g: &mut GraphBuilder, value: Label) -> GraphEnd<Done> {
-                    let check = g.task("check", LedgerStep::call(value));
+                    let check = g.task("check", LedgerStep::node_call(value));
                     g.end(&check, AllOf::new().completed(&check))
                 }
             }
@@ -368,38 +368,38 @@ macro_rules! async_program {
                     };
                     let a1 = ctx
                         .start_child(
-                            SettleAccount::call(account("a1", "complete")),
+                            SettleAccount::child_call(account("a1", "complete")),
                             ChildAtParentEnd::Cancel,
                         )
                         .await;
                     let a2 = ctx
                         .start_child(
-                            SettleAccount::call(account("a2", "frozen")),
+                            SettleAccount::child_call(account("a2", "frozen")),
                             ChildAtParentEnd::Cancel,
                         )
                         .await;
                     let a3 = ctx
                         .start_child(
-                            SettleAccount::call(account("a3", "exhaust")),
+                            SettleAccount::child_call(account("a3", "exhaust")),
                             ChildAtParentEnd::Cancel,
                         )
                         .await;
                     let a4 = ctx
                         .start_child(
-                            SettleAccount::call(account("a4", "hold")),
+                            SettleAccount::child_call(account("a4", "hold")),
                             ChildAtParentEnd::Cancel,
                         )
                         .await;
                     let a5 = ctx
                         .start_child(
-                            SettleAccount::call(account("a5", "hold"))
+                            SettleAccount::child_call(account("a5", "hold"))
                                 .deadline(RunDeadline::After(CHILD_DEADLINE)),
                             ChildAtParentEnd::Cancel,
                         )
                         .await;
                     let l1 = ctx
                         .start_child(
-                            LedgerCheck::call(Label {
+                            LedgerCheck::child_call(Label {
                                 label: "l1".to_owned(),
                             }),
                             ChildAtParentEnd::Cancel,
@@ -407,7 +407,7 @@ macro_rules! async_program {
                         .await;
                     let l2 = ctx
                         .start_child(
-                            LedgerCheck::call(Label {
+                            LedgerCheck::child_call(Label {
                                 label: "l2".to_owned(),
                             }),
                             ChildAtParentEnd::Cancel,
@@ -415,7 +415,7 @@ macro_rules! async_program {
                         .await;
                     let l3 = ctx
                         .start_child(
-                            LedgerCheck::call(Label {
+                            LedgerCheck::child_call(Label {
                                 label: "l3".to_owned(),
                             })
                             .deadline(RunDeadline::After(CHILD_DEADLINE)),
@@ -603,7 +603,7 @@ pub mod shared_thread {
         }
 
         fn build(g: &mut GraphBuilder, value: Label) -> GraphEnd<Done> {
-            let check = g.task("check", LedgerStep::call(value));
+            let check = g.task("check", LedgerStep::node_call(value));
             g.end(&check, AllOf::new().completed(&check))
         }
     }
@@ -676,40 +676,40 @@ pub mod shared_thread {
                 kind: kind.to_owned(),
             };
             let a1 = ctx.start_child(
-                SettleAccount::call(account("a1", "complete")),
+                SettleAccount::child_call(account("a1", "complete")),
                 ChildAtParentEnd::Cancel,
             );
             let a2 = ctx.start_child(
-                SettleAccount::call(account("a2", "frozen")),
+                SettleAccount::child_call(account("a2", "frozen")),
                 ChildAtParentEnd::Cancel,
             );
             let a3 = ctx.start_child(
-                SettleAccount::call(account("a3", "exhaust")),
+                SettleAccount::child_call(account("a3", "exhaust")),
                 ChildAtParentEnd::Cancel,
             );
             let a4 = ctx.start_child(
-                SettleAccount::call(account("a4", "hold")),
+                SettleAccount::child_call(account("a4", "hold")),
                 ChildAtParentEnd::Cancel,
             );
             let a5 = ctx.start_child(
-                SettleAccount::call(account("a5", "hold"))
+                SettleAccount::child_call(account("a5", "hold"))
                     .deadline(RunDeadline::After(CHILD_DEADLINE)),
                 ChildAtParentEnd::Cancel,
             );
             let l1 = ctx.start_child(
-                LedgerCheck::call(Label {
+                LedgerCheck::child_call(Label {
                     label: "l1".to_owned(),
                 }),
                 ChildAtParentEnd::Cancel,
             );
             let l2 = ctx.start_child(
-                LedgerCheck::call(Label {
+                LedgerCheck::child_call(Label {
                     label: "l2".to_owned(),
                 }),
                 ChildAtParentEnd::Cancel,
             );
             let l3 = ctx.start_child(
-                LedgerCheck::call(Label {
+                LedgerCheck::child_call(Label {
                     label: "l3".to_owned(),
                 })
                 .deadline(RunDeadline::After(CHILD_DEADLINE)),

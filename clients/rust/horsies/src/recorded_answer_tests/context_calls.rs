@@ -160,13 +160,13 @@ fn steps(calls: &mut Vec<ContextCall>, before: &Before) {
         "run_database_step": "ctx.run_database_step", NOTHING => |ctx| {
             ctx.run_database_step(SampleDatabaseStep::call(1)).await
         },
-        "run_child": "ctx.run_child (durable)", NOTHING => |ctx| ctx.run_child(SampleFlow::call(1)).await,
-        "run_child": "ctx.run_child (graph)", NOTHING => |ctx| ctx.run_child(SampleGraph::call(1)).await,
+        "run_child": "ctx.run_child (durable)", NOTHING => |ctx| ctx.run_child(SampleFlow::child_call(1)).await,
+        "run_child": "ctx.run_child (graph)", NOTHING => |ctx| ctx.run_child(SampleGraph::child_call(1)).await,
         "start_child": "ctx.start_child (durable)", NOTHING => |ctx| {
-            ctx.start_child(SampleFlow::call(1), ChildAtParentEnd::Cancel).await.run
+            ctx.start_child(SampleFlow::child_call(1), ChildAtParentEnd::Cancel).await.run
         },
         "start_child": "ctx.start_child (graph)", NOTHING => |ctx| {
-            ctx.start_child(SampleGraph::call(1), ChildAtParentEnd::Cancel).await.run
+            ctx.start_child(SampleGraph::child_call(1), ChildAtParentEnd::Cancel).await.run
         },
         "stop_steps": "ctx.stop_steps", before.task_step => |ctx| {
             let started = ctx.start_step(SampleTask::step_call(1)).await;
@@ -301,10 +301,10 @@ fn waits(calls: &mut Vec<ContextCall>, before: &Before) {
     waits_for! { calls;
         "task step", before.task_step => |ctx| ctx.start_step(SampleTask::step_call(1)).await,
         "durable child", before.child_step => |ctx| {
-            ctx.start_child(SampleFlow::call(1), ChildAtParentEnd::Cancel).await
+            ctx.start_child(SampleFlow::child_call(1), ChildAtParentEnd::Cancel).await
         },
         "graph child", before.child_step => |ctx| {
-            ctx.start_child(SampleGraph::call(1), ChildAtParentEnd::Cancel).await
+            ctx.start_child(SampleGraph::child_call(1), ChildAtParentEnd::Cancel).await
         },
         "end of a task run", NOTHING => |ctx| ChangeOf::end(&task_run()),
         "end of a durable run", NOTHING => |ctx| ChangeOf::end(&flow_run()),

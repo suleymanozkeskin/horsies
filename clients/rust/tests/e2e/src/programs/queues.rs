@@ -176,14 +176,14 @@ macro_rules! async_program {
                 fn build(g: &mut GraphBuilder, value: RunIn) -> GraphEnd<Stepped> {
                     let first = g.task(
                         "first",
-                        ReportTask::call(StepIn {
+                        ReportTask::node_call(StepIn {
                             key: format!("{}-1", value.label),
                             gate: String::new(),
                         }),
                     );
                     let second = g.task(
                         "second",
-                        ReportTask::call(StepIn {
+                        ReportTask::node_call(StepIn {
                             key: format!("{}-2", value.label),
                             gate: String::new(),
                         }),
@@ -260,7 +260,7 @@ macro_rules! async_program {
                         })));
                     }
                     let child = ctx.start_child(
-                        ReportGraph::call(RunIn {
+                        ReportGraph::child_call(RunIn {
                             label: value.label.clone(),
                         }),
                         ChildAtParentEnd::Cancel,

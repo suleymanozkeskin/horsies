@@ -427,7 +427,7 @@ macro_rules! async_program {
                 fn build(g: &mut GraphBuilder, value: ShipIn) -> GraphEnd<Labelled> {
                     let late = g.task_with_end_hooks(
                         "late_label",
-                        LateLabelTask::call(value)
+                        LateLabelTask::node_call(value)
                             .deadline(Deadline::first_attempt_start_by(LATE_START_BY)),
                         [EndHook::task(NotifyLate::definition(), None)],
                     );
@@ -457,7 +457,7 @@ macro_rules! async_program {
                 fn build(g: &mut GraphBuilder, value: ShipIn) -> GraphEnd<Labelled> {
                     let boom = g.task_with_end_hooks(
                         "boom_label",
-                        BoomLabelTask::call(value),
+                        BoomLabelTask::node_call(value),
                         [EndHook::task(NotifyBoom::definition(), None)],
                     );
                     g.end(&boom, AllOf::new().completed(&boom))
@@ -724,12 +724,12 @@ macro_rules! async_program {
                 fn build(g: &mut GraphBuilder, value: ShipIn) -> GraphEnd<Dispatched> {
                     let label = g.task_with_end_hooks(
                         "label",
-                        LabelTask::call(value.clone()),
+                        LabelTask::node_call(value.clone()),
                         [EndHook::task(NotifyLabel::definition(), None)],
                     );
                     let dispatch = g.task_after(
                         "dispatch",
-                        DispatchTask::call(value),
+                        DispatchTask::node_call(value),
                         AllOf::new().completed(&label),
                     );
                     g.end(&dispatch, AllOf::new().completed(&dispatch))

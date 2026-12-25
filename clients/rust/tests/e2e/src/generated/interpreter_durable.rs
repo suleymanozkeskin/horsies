@@ -240,7 +240,7 @@ async fn execute_async(
         }
         Stmt::RunChild { child, on_fail } => match child.as_ref() {
             Run::Durable { version, .. } => {
-                let call = (ops.durable_call)(
+                let call = (ops.durable_child_call)(
                     *version,
                     RunIn {
                         text: canonical_run(child),
@@ -255,7 +255,7 @@ async fn execute_async(
                 after_failure_durable(on_fail, &outcome, path, &state.entries)
             }
             Run::Graph { .. } => {
-                let call = (ops.graph_call)(RunIn {
+                let call = (ops.graph_child_call)(RunIn {
                     text: canonical_run(child),
                 });
                 let outcome = ctx.run_child(call).await;
@@ -279,7 +279,7 @@ async fn execute_async(
             };
             match child.as_ref() {
                 Run::Durable { version, .. } => {
-                    let call = (ops.durable_call)(
+                    let call = (ops.durable_child_call)(
                         *version,
                         RunIn {
                             text: canonical_run(child),
@@ -291,7 +291,7 @@ async fn execute_async(
                         .insert(label.clone(), Handle::Durable(pending));
                 }
                 Run::Graph { .. } => {
-                    let call = (ops.graph_call)(RunIn {
+                    let call = (ops.graph_child_call)(RunIn {
                         text: canonical_run(child),
                     });
                     let pending = ctx.start_child(call, when).await;

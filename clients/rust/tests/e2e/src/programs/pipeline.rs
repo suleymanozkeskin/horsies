@@ -135,7 +135,7 @@ macro_rules! async_program {
                 }
 
                 fn build(g: &mut GraphBuilder, value: Label) -> GraphEnd<Done> {
-                    let node = g.task("normalize_task", NormalizeTask::call(value));
+                    let node = g.task("normalize_task", NormalizeTask::node_call(value));
                     g.end(&node, AllOf::new().completed(&node))
                 }
             }
@@ -160,8 +160,8 @@ macro_rules! async_program {
                 }
 
                 fn build(g: &mut GraphBuilder, value: Label) -> GraphEnd<Done> {
-                    let cleaned = g.task("clean", Clean::call(value.clone()));
-                    let grandchild = g.child("normalize", NormalizeGraph::call(value));
+                    let cleaned = g.task("clean", Clean::node_call(value.clone()));
+                    let grandchild = g.child("normalize", NormalizeGraph::child_call(value));
                     g.end(
                         &cleaned,
                         AllOf::new().completed(&cleaned).completed(&grandchild),
@@ -211,12 +211,13 @@ macro_rules! async_program {
                 }
 
                 fn build(g: &mut GraphBuilder, value: Label) -> GraphEnd<Published> {
-                    let extracted = g.task("extract", Extract::call(value.clone()));
-                    let transformed = g.child("transform", TransformGraph::call(value.clone()));
-                    let loaded = g.child("load", LoadDurable::call(value.clone()));
+                    let extracted = g.task("extract", Extract::node_call(value.clone()));
+                    let transformed =
+                        g.child("transform", TransformGraph::child_call(value.clone()));
+                    let loaded = g.child("load", LoadDurable::child_call(value.clone()));
                     let published = g.task_after(
                         "publish",
-                        Publish::call(value),
+                        Publish::node_call(value),
                         AllOf::new().completed(&transformed).completed(&loaded),
                     );
                     g.end(

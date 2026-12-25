@@ -315,11 +315,11 @@ macro_rules! async_program {
                     let inv = value.invoice_id.as_str();
                     let fetch = g.task(
                         "fetch",
-                        ChainStep::call(scalar(&value, "fetch", 1, None, 0, true)),
+                        ChainStep::node_call(scalar(&value, "fetch", 1, None, 0, true)),
                     );
                     let validate = g.task_after(
                         "validate",
-                        ChainStep::call(scalar(
+                        ChainStep::node_call(scalar(
                             &value,
                             "validate",
                             10,
@@ -331,7 +331,7 @@ macro_rules! async_program {
                     );
                     let enrich = g.task_after(
                         "enrich",
-                        ChainStep::call(scalar(
+                        ChainStep::node_call(scalar(
                             &value,
                             "enrich",
                             100,
@@ -344,7 +344,7 @@ macro_rules! async_program {
                     let line = |g: &mut GraphBuilder, name: &str, base: i64| {
                         g.task_after(
                             format!("line_{name}"),
-                            ChainStep::call(scalar(
+                            ChainStep::node_call(scalar(
                                 &value,
                                 &format!("line_{name}"),
                                 base,
@@ -361,17 +361,31 @@ macro_rules! async_program {
                     let line_d = line(g, "d", 4000);
                     let left = g.task_after(
                         "left",
-                        ChainStep::call(scalar(&value, "left", 5, Some(line_a.value()), 0, false)),
+                        ChainStep::node_call(scalar(
+                            &value,
+                            "left",
+                            5,
+                            Some(line_a.value()),
+                            0,
+                            false,
+                        )),
                         AllOf::new().completed(&line_a),
                     );
                     let right = g.task_after(
                         "right",
-                        ChainStep::call(scalar(&value, "right", 6, Some(line_a.value()), 0, false)),
+                        ChainStep::node_call(scalar(
+                            &value,
+                            "right",
+                            6,
+                            Some(line_a.value()),
+                            0,
+                            false,
+                        )),
                         AllOf::new().completed(&line_a),
                     );
                     let merge = g.task_after(
                         "merge",
-                        PairStep::call(PairIn {
+                        PairStep::node_call(PairIn {
                             invoice_id: inv.to_owned(),
                             label: "merge".to_owned(),
                             base: 7,
@@ -382,18 +396,32 @@ macro_rules! async_program {
                     );
                     let l1_x = g.task_after(
                         "l1_x",
-                        ChainStep::call(scalar(&value, "l1_x", 20, Some(line_b.value()), 0, false)),
+                        ChainStep::node_call(scalar(
+                            &value,
+                            "l1_x",
+                            20,
+                            Some(line_b.value()),
+                            0,
+                            false,
+                        )),
                         AllOf::new().completed(&line_b),
                     );
                     let l1_y = g.task_after(
                         "l1_y",
-                        ChainStep::call(scalar(&value, "l1_y", 30, Some(line_c.value()), 0, false)),
+                        ChainStep::node_call(scalar(
+                            &value,
+                            "l1_y",
+                            30,
+                            Some(line_c.value()),
+                            0,
+                            false,
+                        )),
                         AllOf::new().completed(&line_c),
                     );
                     let upstream_nodes = vec![l1_x, l1_y];
                     let l2 = g.task_after(
                         "l2",
-                        ManyStep::call(ManyIn {
+                        ManyStep::node_call(ManyIn {
                             invoice_id: inv.to_owned(),
                             label: "l2".to_owned(),
                             base: 40,
@@ -403,7 +431,7 @@ macro_rules! async_program {
                     );
                     let l3 = g.task_after(
                         "l3",
-                        PairStep::call(PairIn {
+                        PairStep::node_call(PairIn {
                             invoice_id: inv.to_owned(),
                             label: "l3".to_owned(),
                             base: 50,
@@ -414,7 +442,7 @@ macro_rules! async_program {
                     );
                     let bad_tax = g.task_after(
                         "bad_tax",
-                        TaxRaiser::call(scalar(
+                        TaxRaiser::node_call(scalar(
                             &value,
                             "bad_tax",
                             0,
@@ -426,7 +454,7 @@ macro_rules! async_program {
                     );
                     let post_tax = g.task_after(
                         "post_tax",
-                        ChainStep::call(scalar(
+                        ChainStep::node_call(scalar(
                             &value,
                             "post_tax",
                             0,
@@ -438,7 +466,7 @@ macro_rules! async_program {
                     );
                     let ledger_tax = g.task_after(
                         "ledger_tax",
-                        ChainStep::call(scalar(
+                        ChainStep::node_call(scalar(
                             &value,
                             "ledger_tax",
                             0,
@@ -450,7 +478,7 @@ macro_rules! async_program {
                     );
                     let rate = g.task_after(
                         "rate_lookup",
-                        RateLookup::call(scalar(
+                        RateLookup::node_call(scalar(
                             &value,
                             "rate_lookup",
                             0,
@@ -463,7 +491,7 @@ macro_rules! async_program {
                     let failed_nodes = vec![bad_tax, rate];
                     let review = g.task_after(
                         "review",
-                        ReviewTask::call(ReviewIn {
+                        ReviewTask::node_call(ReviewIn {
                             invoice_id: inv.to_owned(),
                             merge_value: merge.value(),
                             merge_outcome: merge.outcome(),
@@ -501,7 +529,7 @@ macro_rules! async_program {
                 fn build(g: &mut GraphBuilder, value: InvoiceIn) -> GraphEnd<i64> {
                     let solo = g.task(
                         "solo",
-                        ChainStep::call(scalar(&value, "solo", 7, None, 35, false)),
+                        ChainStep::node_call(scalar(&value, "solo", 7, None, 35, false)),
                     );
                     g.end(&solo, AllOf::new().completed(&solo))
                 }
@@ -529,21 +557,21 @@ macro_rules! async_program {
                 fn build(g: &mut GraphBuilder, value: InvoiceIn) -> GraphEnd<i64> {
                     let c1 = g.task(
                         "c1",
-                        ChainStep::call(scalar(&value, "c1", 1, None, 0, false)),
+                        ChainStep::node_call(scalar(&value, "c1", 1, None, 0, false)),
                     );
                     let c2 = g.task_after(
                         "c2",
-                        TaxRaiser::call(scalar(&value, "c2", 0, Some(c1.value()), 0, false)),
+                        TaxRaiser::node_call(scalar(&value, "c2", 0, Some(c1.value()), 0, false)),
                         AllOf::new().completed(&c1),
                     );
                     let c3 = g.task_after(
                         "c3",
-                        ChainStep::call(scalar(&value, "c3", 0, Some(c2.value()), 0, false)),
+                        ChainStep::node_call(scalar(&value, "c3", 0, Some(c2.value()), 0, false)),
                         AllOf::new().completed(&c2),
                     );
                     let c4 = g.task_after(
                         "c4",
-                        ChainStep::call(scalar(&value, "c4", 0, Some(c3.value()), 0, false)),
+                        ChainStep::node_call(scalar(&value, "c4", 0, Some(c3.value()), 0, false)),
                         AllOf::new().completed(&c3),
                     );
                     g.end(&c4, AllOf::new().completed(&c4))

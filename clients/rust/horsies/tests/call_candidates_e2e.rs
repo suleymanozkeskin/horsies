@@ -189,12 +189,14 @@ async fn make_the_call(ctx: &WorkflowContext, case: Case) {
                 .await;
         }
         Form::RunChild => {
-            let _ended = ctx.run_child(RoadFlow::call(1).among(pick.flows())).await;
+            let _ended = ctx
+                .run_child(RoadFlow::child_call(1).among(pick.flows()))
+                .await;
         }
         Form::StartChild => {
             let _pending = ctx
                 .start_child(
-                    RoadFlow::call(1).among(pick.flows()),
+                    RoadFlow::child_call(1).among(pick.flows()),
                     ChildAtParentEnd::Cancel,
                 )
                 .await;
@@ -251,8 +253,8 @@ impl Graph for PicksOfAGraph {
 
     fn build(g: &mut GraphBuilder, pick: Pick) -> GraphEnd<i64> {
         let (carrier, flow) = match pick {
-            Pick::FromTheList => (ByRoad::call(1), RoadFlow::call(1)),
-            Pick::OutsideTheList => (ByAir::call(1), AirFlow::call(1)),
+            Pick::FromTheList => (ByRoad::node_call(1), RoadFlow::child_call(1)),
+            Pick::OutsideTheList => (ByAir::node_call(1), AirFlow::child_call(1)),
         };
         let task = g.task(
             "task",
@@ -325,39 +327,6 @@ async fn a_pick_outside_the_list_of_its_call_quarantines_the_run_with_its_reason
 async fn a_pick_from_the_list_of_its_call_runs() {
     let expected = FORMS.map(|form| (form, "ended".to_owned()));
     assert_eq!(ends_of(Pick::FromTheList).await, expected);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_send_and_a_start_outside_a_durable_function_refuse_the_list() {
-    let database = TestDatabase::create().await;
-    let answer: Result<(), TestRuntimeReason> = TestRuntime::run(
-        definitions(),
-        TestSettings::new(database.url().to_owned()),
-        async |runtime| {
-            let app = runtime.app();
-            match app
-                .send(ByRoad::call(1).among([ByRoad::definition()]))
-                .await
-            {
-                SendOutcome::NotSent(SendReason::InvalidCall(refused)) => {
-                    assert!(refused.detail.contains("`among`"), "{refused:?}");
-                }
-                other => panic!("the send is refused: {other:?}"),
-            }
-            match app
-                .start(RoadFlow::call(1).among([RoadFlow::definition()]))
-                .await
-            {
-                StartOutcome::NotStarted(StartReason::InvalidCall(refused)) => {
-                    assert!(refused.detail.contains("`among`"), "{refused:?}");
-                }
-                other => panic!("the start is refused: {other:?}"),
-            }
-            Ok(())
-        },
-    )
-    .await;
-    answer.expect("the test runtime opens and closes");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
