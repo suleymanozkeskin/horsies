@@ -190,7 +190,7 @@ class NoTotal(TypedDict, total=False):
 
 
 # SAFETY: `field_type` is a type expression, and Python 3.13 has no type for those.
-def _input_with_tenant(field_type: Any) -> Any:
+def _input_with_tenant(field_type: Any) -> type[object]:
     """A record class whose field `tenant` has the type `field_type`."""
     return dataclass(frozen=True)(type('KeyInput', (), {'__annotations__': {'tenant': field_type}, '__module__': __name__}))
 

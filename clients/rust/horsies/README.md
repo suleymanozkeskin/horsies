@@ -27,6 +27,8 @@ cargo add serde --features derive
 cargo add tokio --features rt-multi-thread,macros
 ```
 
+Then pin the minor line in `Cargo.toml`: `horsies = "~0.9.0"`. A minor release can break your code. See [Versions and Breaking Changes](https://suleymanozkeskin.github.io/horsies/operations/versions-and-breaking-changes/).
+
 A task is a type with `#[horsies::task]` on `impl Task`. `Definitions` lists it. `Config` and `Client::create` make the app:
 
 ```rust

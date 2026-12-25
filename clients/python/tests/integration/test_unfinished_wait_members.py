@@ -52,7 +52,9 @@ def _answer_text(answer: horsies.First[LiteralString, object] | horsies.TimeReac
             return 'TimeReached'
 
 
-def _child_end(outcome: object) -> str:
+def _child_end(
+    outcome: horsies.Completed[int] | horsies.NotCompleted | horsies.RunEndedValueTooLarge | horsies.TimeReached,
+) -> str:
     """How the sleeping child ended, or that it is open one second after the race."""
     match outcome:
         case horsies.NotCompleted(reason=horsies.Cancelled(code=horsies.CancelCause() as cause)):

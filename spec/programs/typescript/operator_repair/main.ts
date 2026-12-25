@@ -2,13 +2,17 @@
 
 import {
   Definitions,
+  Duration,
   DurableRunRef,
   Horsies,
+  Retention,
   RunFilter,
   type Database,
   type PageCursor,
   type Reason,
   type RunSummary,
+  defineTask,
+  h,
 } from "horsies";
 
 import { exitProcess, printLine, readSetting } from "./clients";
@@ -21,7 +25,18 @@ import {
 } from "./domain";
 import { moveRunToVersion, unblockRun } from "./repair";
 
-const DEFINITIONS = Definitions({});
+// The notice that the worker sends after a repair. This tool runs no body, so it lists the definition alone: an app with no
+// `worker` takes a definition in place of its implementation.
+const RepairNotice = defineTask({
+  name: "operator_repair_notice",
+  input: h.string(),
+  output: h.int(),
+  execution: "SHARED_ASYNC",
+  timeout: Duration.seconds(30),
+  retention: Retention.days(7),
+});
+
+const DEFINITIONS = Definitions({ tasks: [RepairNotice] });
 const DATABASE: Database = { url: readSetting("DATABASE_URL") };
 
 export function buildOperatorApp(): Horsies {

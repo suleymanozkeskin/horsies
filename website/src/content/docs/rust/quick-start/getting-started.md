@@ -23,6 +23,8 @@ cargo add tokio --features rt-multi-thread,macros
 cargo add serde --features derive
 ```
 
+Then pin the minor line in `Cargo.toml`: `horsies = "~0.9.0"`. A minor release can break your code. See [Versions and Breaking Changes](/horsies/operations/versions-and-breaking-changes/).
+
 A schedule takes a `chrono_tz::Tz` zone, which horsies does not re-export. Run `cargo add chrono-tz` in an app that defines schedules.
 
 Cargo features `tokio-postgres` and `sqlx` give the `CallerConnection` adapters of caller transactions. No feature is on by default. See [Overview](/horsies/rust/).

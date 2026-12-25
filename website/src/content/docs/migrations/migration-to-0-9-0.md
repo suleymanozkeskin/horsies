@@ -243,7 +243,8 @@ The model changes above apply to TypeScript too. The names of the TypeScript cli
 | `app.monitoring.taskStatusCounts`, `taskFacets`, `taskBreakdown`, `listWorkflowNames` | No 0.9.0 call. The metrics `horsies_queue_tasks` and `horsies_workflows` count the open runs by state. They are fleet metrics: read them from `GET <mount>/metrics` of the web UI, not from the metrics port of a worker. A `WAITING` count above the count limit is in `horsies_queue_waiting_more_than`. The metrics port of a worker has `horsies_runs_ended_total`, which counts the ends. No metric gives the list of workflow names, or counts by worker. See [Metric Reference](/horsies/observability/metric-reference/). |
 | `app.onEvent("AttemptEnded", ...)` | `app.ops.onNotice(handler)`, and `app.feed` |
 | `tracing: { kind: "otelTracing" }`, `logFormat: { kind: "jsonLogs" }` | `telemetry: { otlpTraceEndpoint, logs: "JSON" }` |
-| `configureLogging({ levels, sink })`, `--log-level` | No 0.9.0 form. The levels that a process writes are on [Logs](/horsies/observability/logs/#the-lines-of-the-worker). |
+| `configureLogging({ levels, sink })` | `configureLogging({ levels, sink })`. The kinds of a sink are `"STDERR"` and `"FUNCTION"`, and the kinds of a record are in capitals. `record.time` is an `Instant`. |
+| `--log-level` | No 0.9.0 form. Set the threshold with `configureLogging` where your program loads. |
 | `TaskRuntime` of a test | `TestRuntime` |
 | `CoreError`, `CoreDefect` and their classes | `HorsiesDefect` |
 

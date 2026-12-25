@@ -19,8 +19,10 @@ This page builds a program with one task. The program has three files. `tasks.py
 ## Install
 
 ```bash
-uv add horsies
+uv add "horsies~=0.9.0"
 ```
+
+The range takes each patch release of 0.9 and no other minor release. A minor release can break your code. See [Versions and Breaking Changes](/horsies/operations/versions-and-breaking-changes/).
 
 Prebuilt wheels exist for Linux x86_64 and aarch64 (`manylinux_2_28`) and macOS arm64. On other platforms, pip and uv build horsies from the source distribution. The build needs a Rust toolchain and a C compiler.
 

@@ -47,9 +47,7 @@ async fn workflow_count(store: &Store, name: &str) -> i64 {
 #[tokio::test]
 #[serial]
 async fn steady_starts_return_and_restock_on_the_pinned_ordinals() {
-    let Some((settings, store)) = support::database().await else {
-        return;
-    };
+    let (settings, store) = support::database().await;
     let install = build_app_for_url(settings.sqlx_url()).expect("the showcase app");
     let _worker = support::WorkerProcess::start(&install).await;
     load_seed_catalog(&store).await.expect("seed catalog");

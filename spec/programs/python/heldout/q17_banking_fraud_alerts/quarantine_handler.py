@@ -34,7 +34,24 @@ from .domain import (
     TriageOutcomeKind,
     match_known_fix,
 )
-from .escalation import QuarantineTicketOpened, notify_escalation_case
+from .escalation import (
+    EscalationMaybeTold,
+    EscalationNotice,
+    EscalationNotTold,
+    EscalationTold,
+    QuarantineTicketOpened,
+    notify_escalation_case,
+)
+
+
+def _notice_text(notice: EscalationNotice) -> str:
+    match notice:
+        case EscalationTold():
+            return "told"
+        case EscalationNotTold(code=code):
+            return f"not told ({code})"
+        case EscalationMaybeTold():
+            return "not known"
 
 
 def current_quarantine(status: WorkflowRunState) -> Quarantine | None:
@@ -159,9 +176,10 @@ async def handle_quarantined_run(
         since_iso=event.since.isoformat(),
     )
     ticket_id = await tickets.open_quarantine_ticket(ticket)
+    note = f"ticket={ticket_id} reason={event.reason.value}"
     if escalation_ref is not None:
-        # The result is a delivery flag; the ticket is open either way, so the decision does not change.
-        _ = await notify_escalation_case(
+        # The ticket is open either way, so the decision does not change. The note says what the escalation case knows.
+        notice = await notify_escalation_case(
             app,
             escalation_ref,
             QuarantineTicketOpened(
@@ -172,8 +190,9 @@ async def handle_quarantined_run(
             ),
             dedup_key=f"esc:{dedup}",
         )
+        note = f"{note} escalation={_notice_text(notice)}"
     return TriageDecision(
         kind=TriageOutcomeKind.TICKET_OPENED,
         run_id=run_id_text,
-        note=f"ticket={ticket_id} reason={event.reason.value}",
+        note=note,
     )

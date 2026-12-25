@@ -16,8 +16,8 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
 use super::app::WebState;
+use super::closed_values::value_by_name;
 use super::common::{ApiError, QueryValues};
-use super::routes::parse_enum;
 use crate::broker::core_rows::{checkout_batch, column, query_on, StatementLog};
 use crate::broker::BrokerError;
 use crate::core::defaults::PAGE_MAXIMUM;
@@ -87,10 +87,8 @@ async fn list_names(
 fn kind_of(query: &QueryValues) -> Result<NameKind, ApiError> {
     query.refuse_unknown(&["kind"])?;
     match query.last("kind") {
-        Some(kind) => parse_enum("kind", kind),
-        None => Err(ApiError::invalid(
-            "kind must be TASK or WORKFLOW".to_owned(),
-        )),
+        Some(kind) => value_by_name("kind", kind),
+        None => Err(ApiError::invalid("the parameter kind is needed")),
     }
 }
 

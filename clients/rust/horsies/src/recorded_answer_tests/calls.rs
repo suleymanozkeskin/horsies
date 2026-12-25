@@ -483,6 +483,7 @@ fn lost_reply(call: &str, text: &str, run: Option<&RunId>) -> WireReply {
         "retry": "ONLY_AS_REPEAT",
         "subject": {"call": call, "target": target},
         "detail": "the detail",
+        "why": {"kind": "REPLY_LOST"},
         "lost_call": lost_call,
     });
     WireReply::Refused {

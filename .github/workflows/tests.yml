@@ -167,6 +167,15 @@ jobs:
         working-directory: clients/python
         run: uv run --no-sync python -m tests.docs_examples.check
 
+      # A unit test runs the generators of the specification, and those of the
+      # Rust files format their text with the pinned rustfmt. rustup is
+      # preinstalled on the runner; with no argument it installs the toolchain
+      # and components that rust-toolchain.toml names.
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustfmt --version
+
       - name: Run unit tests
         run: uv run --no-sync pytest clients/python/tests/unit/ -v --tb=short
 

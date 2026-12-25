@@ -168,7 +168,7 @@ Reasons are `INVALID_CALL` (change the call), `DEPLOY_ERROR` (change the deploym
 - Use a graph for a shape that the input decides. Make every node id unique. Give `checkInputs` that cover the empty case and a large case.
 - Test failure paths on `TestRuntime` before the happy path: a crash with `crashAt`, a lost worker, a lost reply (`loseNextReply`), a retry after `clock.advance`.
 - Run `horsies check ./setup.ts` in CI, and `horsies check ./setup.ts --live` before a deploy. Each problem prints its code, its place in the code (`-->`) and a suggested fix (`= fix:`).
-- Turn on `horsies/no-dropped-result` and `@typescript-eslint/switch-exhaustiveness-check` (`@horsies/eslint-plugin`): a dropped outcome and a `switch` that misses an outcome are errors.
+- Turn on `horsies/no-dropped-result`, `horsies/implement-return-type` and `@typescript-eslint/switch-exhaustiveness-check` (`@horsies/eslint-plugin`): a dropped outcome, an `implement` body with no return type and a `switch` that misses an outcome are errors.
 
 ## Deployment facts
 
