@@ -305,15 +305,15 @@ async def test_tsk_01_retry_delays_stay_in_the_jitter_band_and_at_the_maximum_an
         # 18 uniform draws over a band of width 1.0 lie within 0.1 of each other with a chance below 1 in 10**15.
         # guarantee: R4
         assert max(ratios) - min(ratios) > 0.1, ratios
-        # The maximum limits the delay before the jitter. From the second retry on, the delay before the jitter is the
-        # maximum: each delay lies in the band around the maximum.
+        # The maximum limits the delay with its jitter. From the second retry on, the delay before the jitter is the
+        # maximum: each delay lies in the part of the band that is not above the maximum.
         at_maximum = [seconds for run in capped_jitter_delays for seconds in run[1:]]
         # guarantee: R4
-        assert all((1 - share) * maximum <= seconds <= (1 + share) * maximum for seconds in at_maximum), at_maximum
-        # A jitter applied before the maximum would leave no delay above it. Each of the 24 draws is above it with
-        # chance 1/2, so all 24 stay below it with a chance of 1 in 16 million.
+        assert all((1 - share) * maximum <= seconds <= maximum for seconds in at_maximum), at_maximum
+        # The delays at the maximum still spread: 24 uniform draws over a band of 1 s lie within 0.1 s of each other with
+        # a chance below 1 in 10**20.
         # guarantee: R4
-        assert max(at_maximum) > maximum, at_maximum
+        assert max(at_maximum) - min(at_maximum) > 0.1, at_maximum
         await inv.check_no_stuck_run(app)
 
 
