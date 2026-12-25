@@ -89,7 +89,6 @@ from horsies import (
     Deadline,
     Err,
     KeyConflict,
-    KeyedSendItem,
     MaybeSent,
     NotSent,
     Ok,
