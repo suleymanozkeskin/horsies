@@ -6,6 +6,7 @@ mod callback_mark
 mod code
 mod context_calls
 mod context_handle
+mod end_above_stored_maximum
 mod hosted_steps
 mod step_statements
 mod task_body_built_in_end
@@ -101,6 +102,7 @@ use DurableSuspendToken
 use DurableTaskBatch
 use DurableTaskBatchItem
 use DurableTaskRequest
+use EndAboveStoredMaximum
 use EndFailure
 use EndPathEntry
 use EndPathLatch
@@ -323,6 +325,7 @@ use current_attempt
 use current_run
 use default_child_runtime_shape
 use end_path_latch
+use end_path_step
 use enter_end_path
 use in_end_path
 use in_host_callback
