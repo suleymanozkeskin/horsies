@@ -745,4 +745,10 @@ pub enum CheckProblemCode {
         remedy = "Call `stop_request` of the attempt in the loop of the body and end when it gives a request, or use `KILL_AFTER_GRACE`."
     )]
     StopRequestNotRead,
+    /// The check problem `WAIT_MEMBER_NAME_REPEATED`.
+    #[code_catalog(remedy = "Give each member of the wait a name of its own.")]
+    WaitMemberNameRepeated,
+    /// The check problem `WAIT_MEMBER_NAME_NOT_LITERAL`.
+    #[code_catalog(remedy = "Write the name of the member as a text in the call.")]
+    WaitMemberNameNotLiteral,
 }

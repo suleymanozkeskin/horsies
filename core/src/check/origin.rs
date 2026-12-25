@@ -113,7 +113,9 @@ impl CheckProblemCode {
             | C::OutcomeDiscardedWithoutIgnore
             | C::WaitTargetsNotDeclared
             | C::WaitTargetNotNamed
-            | C::StopRequestNotRead => K::Body,
+            | C::StopRequestNotRead
+            | C::WaitMemberNameRepeated
+            | C::WaitMemberNameNotLiteral => K::Body,
             C::GraphTooManyNodes
             | C::GraphTooLarge
             | C::RunLimitKeyOfAnotherInput
@@ -406,6 +408,8 @@ impl CheckProblemCode {
             CheckProblemCode::EndedNodeRequiredByEndJoin => CheckOrigin::CoreStatic,
             CheckProblemCode::WaitTargetNotNamed => CheckOrigin::Client,
             CheckProblemCode::StopRequestNotRead => CheckOrigin::Client,
+            CheckProblemCode::WaitMemberNameRepeated => CheckOrigin::Client,
+            CheckProblemCode::WaitMemberNameNotLiteral => CheckOrigin::Client,
         }
     }
 }

@@ -58,7 +58,6 @@ from horsies import (
     EndRequest,
     Err,
     Execution,
-    First,
     GraphBuilder,
     GraphEnd,
     GraphRunRef,
@@ -470,8 +469,8 @@ async def task_run_has_no_caller_state_wait(app: AsyncHorsies, task_run: TaskRun
 
 
 async def no_reply_signal(ctx: AsyncWorkflowContext, app: AsyncHorsies, run: DurableRunRef[In, Out, PayError]) -> None:
-    match await ctx.wait_first(Ping.arrival(), until=timedelta(minutes=1)):
-        case First(SignalReceived() as ping):
+    match await ctx.wait(Ping.arrival(), until=timedelta(minutes=1)):
+        case SignalReceived() as ping:
             await ctx.reply(ping, None)  # pyright: ignore[reportArgumentType]  # NEG P7: a reply to a signal with no reply type
         case _:
             pass
@@ -480,8 +479,8 @@ async def no_reply_signal(ctx: AsyncWorkflowContext, app: AsyncHorsies, run: Dur
             ignore(await app.wait_reply(sent, max_wait=timedelta(seconds=1)))  # pyright: ignore[reportArgumentType, reportUnknownArgumentType]  # NEG P8: a reply wait for a signal with no reply type
         case _:
             pass
-    match await ctx.wait_first(Approval.arrival(), until=timedelta(minutes=1)):
-        case First(SignalReceived() as approval):
+    match await ctx.wait(Approval.arrival(), until=timedelta(minutes=1)):
+        case SignalReceived() as approval:
             await ctx.reply(approval, "ok")  # pyright: ignore[reportArgumentType]  # NEG P9: a reply of the wrong type
         case _:
             pass
@@ -535,7 +534,8 @@ def check_input_mismatch(g: GraphBuilder, input: In) -> GraphEnd[Out]:
 
 async def bounds(ctx: AsyncWorkflowContext, app: AsyncHorsies, data: In) -> None:
     p = Ping.arrival()
-    print(await ctx.wait_first(p, p, p, p, p, p, p, p, p, until=timedelta(minutes=1)))  # pyright: ignore[reportCallIssue, reportUnknownArgumentType]  # NEG P25: a wait of 9 members (at most 8)
+    m = horsies.Named("ping", p)
+    print(await ctx.wait_first(m, m, m, m, m, m, m, m, m, until=timedelta(minutes=1)))  # pyright: ignore[reportCallIssue, reportUnknownArgumentType]  # NEG P25: a wait of 9 members (at most 8)
     print(ctx.new_segment(order, Out(id="x")))  # pyright: ignore[reportArgumentType]  # NEG P26: a new segment with another input
     print(ctx.new_segment(batch, data))  # pyright: ignore[reportArgumentType]  # NEG P27: a graph has no segments
     print(horsies.Schedule("s", pay, Out(id="x"), pattern=horsies.SchedulePattern.hourly(minute=0), timezone=UTC, catch_up=1))  # pyright: ignore[reportArgumentType, reportCallIssue]  # NEG P28: a schedule input of another type
@@ -717,3 +717,14 @@ def graph_end_of_a_sleep(g: GraphBuilder) -> object:
 def graph_end_of_a_join(g: GraphBuilder) -> object:
     gate = g.join("gate", horsies.AllOf(g.sleep("pause", timedelta(seconds=5))))
     return g.end(output=gate, completes_when=horsies.AllOf(gate))  # pyright: ignore[reportArgumentType, reportUnknownVariableType]  # NEG P60: a join has no value
+
+
+async def named_waits(ctx: AsyncWorkflowContext, computed: str) -> None:
+    ping, end = horsies.Named("ping", Ping.arrival()), horsies.Named("end", horsies.EndRequest.arrival())
+    print(await ctx.wait_first(ping, until=timedelta(minutes=1)))  # pyright: ignore[reportCallIssue, reportUnknownArgumentType]  # NEG P64: a wait_first of one member (`wait` takes one)
+    print(horsies.Named(computed, Ping.arrival()))  # pyright: ignore[reportArgumentType, reportUnknownArgumentType]  # NEG P65: the name of a member is a computed text
+    match await ctx.wait_first(ping, end, until=timedelta(minutes=1)):
+        case horsies.First("ping", _) | horsies.TimeReached():
+            pass
+        case forgotten:
+            assert_never(forgotten)  # pyright: ignore[reportArgumentType]  # NEG P66: a match that forgets the member `end`

@@ -8,7 +8,7 @@
 # - A call that can only work or fail gives `Ok(value)` or `Err(reason)`.
 
 from datetime import datetime
-from typing import Never, final
+from typing import LiteralString, Never, final
 
 from ._app import ConfigProblem, ReplayQuarantineGroup, ReplayReport, ShortSample
 from ._codes import (
@@ -911,63 +911,17 @@ class OutboxNotInstalled[R: Reason = Reason]:
     @property
     def reason(self) -> R: ...
 
-# --- ctx.wait_first: each answer names its member by position
+# --- ctx.wait_first: the answer names its member
 
 @final
-class First[A]:
-    """Member 1 of the wait came first; `value` is its answer."""
-    __match_args__ = ("value",)
+class First[K: LiteralString, A]:
+    """The member `member` of the wait came first; `answer` is its answer. Match the member first, and then its answer: a
+    type checker does not see a pattern of the answer inside the pattern of the member as complete."""
+    __match_args__ = ("member", "answer")
     @property
-    def value(self) -> A: ...
-
-@final
-class Second[A]:
-    """Member 2 of the wait came first; `value` is its answer."""
-    __match_args__ = ("value",)
+    def member(self) -> K: ...
     @property
-    def value(self) -> A: ...
-
-@final
-class Third[A]:
-    """Member 3 of the wait came first; `value` is its answer."""
-    __match_args__ = ("value",)
-    @property
-    def value(self) -> A: ...
-
-@final
-class Fourth[A]:
-    """Member 4 of the wait came first; `value` is its answer."""
-    __match_args__ = ("value",)
-    @property
-    def value(self) -> A: ...
-
-@final
-class Fifth[A]:
-    """Member 5 of the wait came first; `value` is its answer."""
-    __match_args__ = ("value",)
-    @property
-    def value(self) -> A: ...
-
-@final
-class Sixth[A]:
-    """Member 6 of the wait came first; `value` is its answer."""
-    __match_args__ = ("value",)
-    @property
-    def value(self) -> A: ...
-
-@final
-class Seventh[A]:
-    """Member 7 of the wait came first; `value` is its answer."""
-    __match_args__ = ("value",)
-    @property
-    def value(self) -> A: ...
-
-@final
-class Eighth[A]:
-    """Member 8 of the wait came first; `value` is its answer."""
-    __match_args__ = ("value",)
-    @property
-    def value(self) -> A: ...
+    def answer(self) -> A: ...
 
 # --- attempt.stop_request()
 
@@ -1541,8 +1495,7 @@ type AnyOutcome = (
     | SubjectNotEnded | Seen | NoChangeYet | NoMoreValues | NoNewValueYet | OutputRead | OutputDone | NoOutputYet
     | RunEndedValueTooLarge | ReplayClean | ReplayFoundProblems | ReplayIncomplete | NotTested | LiveCheckPassed
     | LiveCheckReport | NotChecked | OutboxInstalled | OutboxAlreadyCurrent | OutboxNotInstalled
-    | First[object] | Second[object] | Third[object] | Fourth[object]
-    | Fifth[object] | Sixth[object] | Seventh[object] | Eighth[object]
+    | First[LiteralString, object]
 )
 """Every outcome of a call (no base class joins them)."""
 

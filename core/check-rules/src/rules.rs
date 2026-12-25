@@ -30,7 +30,7 @@ const fn rule(
 }
 
 /// The rules, grouped by kind of mistake.
-pub const RULES: [Rule; 40] = [
+pub const RULES: [Rule; 42] = [
     rule(
         "NODE_VALUE_USED_OUTSIDE_INPUT",
         "The builder of a graph uses the value of a node as a plain value instead of placing it in the input of a node.",
@@ -163,6 +163,20 @@ pub const RULES: [Rule; 40] = [
         Replace("iterate a sorted list"),
         BodyScan(floors::UNORDERED_ITERATION),
         Clients::Only(&[Language::Python]),
+    ),
+    rule(
+        "WAIT_MEMBER_NAME_REPEATED",
+        "Two members of one wait_first have the same name, so the answer cannot say which of them came first.",
+        Replace("give each member of the wait a name of its own"),
+        NoFloorList,
+        Clients::Only(&[Language::Python]),
+    ),
+    rule(
+        "WAIT_MEMBER_NAME_NOT_LITERAL",
+        "The name of a member of a wait_first is a computed value. The scan and the type of the answer need a written text.",
+        Replace("write the name of the member as a text in the call"),
+        NoFloorList,
+        Clients::Only(&[Language::Python, Language::TypeScript]),
     ),
     rule(
         "DURABLE_BODY_CONCURRENCY_PRIMITIVE",

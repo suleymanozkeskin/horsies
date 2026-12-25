@@ -292,17 +292,17 @@ source = "the Rust projection form of this call, as its kind and names state"
 [[form]]
 call = "workflow_context.wait_first"
 kind = "input_method"
-input = "others"
+input = "unfinished"
 names = ["wait_first_and_stop_others"]
-text = "OtherMembers.STOP; wait_first is OtherMembers.LET_RUN"
+text = "Unfinished.STOP; wait_first is Unfinished.LET_RUN"
 source = "the Rust projection form of this call, as its kind and names state"
 
 [[form]]
 call = "workflow_context.wait_first_list"
 kind = "input_method"
-input = "others"
+input = "unfinished"
 names = ["wait_first_list_and_stop_others"]
-text = "OtherMembers.STOP; wait_first_list is OtherMembers.LET_RUN"
+text = "Unfinished.STOP; wait_first_list is Unfinished.LET_RUN"
 source = "the Rust projection form of this call, as its kind and names state"
 
 [[form]]

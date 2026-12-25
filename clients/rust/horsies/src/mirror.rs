@@ -2526,6 +2526,8 @@ pub(crate) fn check_problem_code_of_core(
         horsies_core::check::CheckProblemCode::StopRequestNotRead => {
             Some(CheckProblemCode::StopRequestNotRead)
         }
+        horsies_core::check::CheckProblemCode::WaitMemberNameRepeated => None,
+        horsies_core::check::CheckProblemCode::WaitMemberNameNotLiteral => None,
     }
 }
 

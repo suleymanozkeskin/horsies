@@ -431,6 +431,10 @@ class CheckProblemCode(StrEnum):
     STOP_REQUEST_NOT_READ = "STOP_REQUEST_NOT_READ"
     """A task leaves a stop request to its body (`LEAVE_TO_BODY`), and the check finds no `stop_request` call in the
     body: a finding, because such a body runs to its end after a cancel."""
+    WAIT_MEMBER_NAME_REPEATED = "WAIT_MEMBER_NAME_REPEATED"
+    """Two members of one `wait_first` have the same name, so the answer cannot say which of them came first."""
+    WAIT_MEMBER_NAME_NOT_LITERAL = "WAIT_MEMBER_NAME_NOT_LITERAL"
+    """The name of a member of a `wait_first` is a computed value; write it as a text in the call."""
 
 @final
 @dataclass(frozen=True)

@@ -64,6 +64,8 @@ pub enum ClientCheckCode {
     ErrorDataMemberReserved,
     WaitTargetNotNamed,
     StopRequestNotRead,
+    WaitMemberNameRepeated,
+    WaitMemberNameNotLiteral,
 }
 
 /// Why a code is not a client check code.
@@ -120,6 +122,8 @@ impl ClientCheckCode {
         ClientCheckCode::ErrorDataMemberReserved,
         ClientCheckCode::WaitTargetNotNamed,
         ClientCheckCode::StopRequestNotRead,
+        ClientCheckCode::WaitMemberNameRepeated,
+        ClientCheckCode::WaitMemberNameNotLiteral,
     ];
 
     /// The member of the closed catalog of check problem codes. Pure.
@@ -173,6 +177,8 @@ impl ClientCheckCode {
             Self::ErrorDataMemberReserved => CheckProblemCode::ErrorDataMemberReserved,
             Self::WaitTargetNotNamed => CheckProblemCode::WaitTargetNotNamed,
             Self::StopRequestNotRead => CheckProblemCode::StopRequestNotRead,
+            Self::WaitMemberNameRepeated => CheckProblemCode::WaitMemberNameRepeated,
+            Self::WaitMemberNameNotLiteral => CheckProblemCode::WaitMemberNameNotLiteral,
         }
     }
 
@@ -209,6 +215,8 @@ impl ClientCheckCode {
             | ClientCheckCode::DurableBodyReadsEnvironment
             | ClientCheckCode::DurableBodyReadsFile
             | ClientCheckCode::DurableBodyUnorderedIteration
+            | ClientCheckCode::WaitMemberNameRepeated
+            | ClientCheckCode::WaitMemberNameNotLiteral
             | ClientCheckCode::DurableBodyConcurrencyPrimitive
             | ClientCheckCode::DurableBodySwallowsSuspend
             | ClientCheckCode::RecordFunctionCallsHorsies
