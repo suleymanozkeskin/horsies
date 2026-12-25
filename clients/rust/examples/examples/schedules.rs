@@ -86,7 +86,7 @@ fn definitions() -> Definitions {
 }
 
 fn build_app() -> Result<Client, String> {
-    let config = Config::new(Database::new(database_url()))
+    let config = Config::new(Database::new(database_url()?))
         .worker(isolated_worker())
         .scheduler(Scheduler::new().check_interval(Duration::from_secs(1)));
     Client::create(definitions(), config).map_err(|error| error.to_string())

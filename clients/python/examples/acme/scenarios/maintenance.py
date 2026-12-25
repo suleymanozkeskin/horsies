@@ -39,7 +39,7 @@ def _start[In, T, E: Error](
 def run() -> int:
     """Start one run of each back office workflow. Returns a process exit code."""
     heading('Acme Clothing: maintenance')
-    say(f'database: {DATABASE.database_name}  (resolved from {DATABASE.source})')
+    say(f'database: {DATABASE.database_name}')
 
     match store.list_catalog():
         case Err(error):

@@ -9,8 +9,8 @@
 //! cargo run -p horsies-examples --example basic_tasks -- demo
 //! ```
 //!
-//! `DATABASE_URL` names the database; each example installs the schema at
-//! its first operation.
+//! `DATABASE_URL` names the database. It has no default: an example without it
+//! stops at its start. Each example installs the schema at its first operation.
 
 use std::error::Error;
 use std::future::Future;
@@ -18,10 +18,6 @@ use std::pin::Pin;
 use std::process::ExitCode;
 
 use horsies::{Config, Database, IsolatedProcesses, Worker};
-
-/// The database when `DATABASE_URL` is not set.
-pub const LOCAL_DATABASE_URL: &str =
-    "postgresql://postgres:postgres@localhost:5432/horsies_examples";
 
 /// The isolated children of the default worker.
 const ISOLATED_CHILDREN: u32 = 2;
@@ -32,9 +28,13 @@ pub type DemoResult = Result<(), Box<dyn Error>>;
 /// The future of an example's demo.
 pub type DemoFuture<'a> = Pin<Box<dyn Future<Output = DemoResult> + 'a>>;
 
-/// `DATABASE_URL`, or [`LOCAL_DATABASE_URL`] when it is not set.
-pub fn database_url() -> String {
-    std::env::var("DATABASE_URL").unwrap_or_else(|_unset| LOCAL_DATABASE_URL.to_owned())
+/// `DATABASE_URL`. Errors: the variable is not set, or it is blank.
+pub fn database_url() -> Result<String, String> {
+    match std::env::var("DATABASE_URL") {
+        Ok(url) if !url.trim().is_empty() => Ok(url.trim().to_owned()),
+        Ok(_blank) => Err("DATABASE_URL is blank".to_owned()),
+        Err(cause) => Err(format!("DATABASE_URL: {cause}")),
+    }
 }
 
 /// A worker of two isolated children: each runs one task at a time in its
@@ -43,9 +43,10 @@ pub fn isolated_worker() -> Worker {
     Worker::new("examples-worker").isolated(IsolatedProcesses::new(ISOLATED_CHILDREN))
 }
 
-/// The config of an example with `worker` and the database URL.
-pub fn config_with(worker: Worker) -> Config {
-    Config::new(Database::new(database_url())).worker(worker)
+/// The config of an example with `worker` and the database URL. Errors: as
+/// [`database_url`].
+pub fn config_with(worker: Worker) -> Result<Config, String> {
+    Ok(Config::new(Database::new(database_url()?)).worker(worker))
 }
 
 /// The `main` of an example: `<example> demo` runs `demo`; any other command
