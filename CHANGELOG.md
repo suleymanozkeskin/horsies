@@ -490,7 +490,9 @@ before you upgrade a 0.8 deployment.
   `ValueErased`.
 - **`give_up_after`.** Every call repeats a lost or failed database call, with
   the same run id, for 5 s by default. It replaces
-  `resend_on_transient_error`.
+  `resend_on_transient_error`. `app.with_give_up_after(bound)` (TypeScript
+  `app.withGiveUpAfter(bound)`) gives the same app with another bound for its
+  calls.
 - **The report of `horsies check`.** Each problem is three lines: the code
   with its subject and detail, the place in the code (`--> file:line:column`,
   or `--> no source:` with the cause), and a suggested fix. `ConfigProblem`
