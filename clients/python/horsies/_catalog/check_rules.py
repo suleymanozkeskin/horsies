@@ -93,6 +93,12 @@ CHECK_RULES: Final[tuple[CheckRule, ...]] = (
         floors='NO_FLOOR_LIST',
     ),
     CheckRule(
+        code=CheckProblemCode.RUN_LIMIT_KEY_FIELD_NOT_TEXT_OR_INTEGER,
+        text='The key field of a run limit has a type that is no text and no integer, or it is optional.',
+        replacement='key the run limit on a field that each input has and whose type is a text or an integer',
+        floors='NO_FLOOR_LIST',
+    ),
+    CheckRule(
         code=CheckProblemCode.SCHEDULE_INPUT_DOES_NOT_FIT,
         text='The stored input of a code schedule does not decode as the input of its target.',
         replacement='give the schedule an input that the input type of its target accepts',
