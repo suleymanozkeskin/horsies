@@ -33,11 +33,27 @@ async fn route_channel(url: &str) -> String {
     format!("horsies_route_{route}")
 }
 
+/// The channel that a returned permit of the queue is told on (`horsies_owe_permit_notice`).
+async fn permit_channel(url: &str) -> String {
+    let client = ledger::connect(url)
+        .await
+        .expect("connect for the permit channel");
+    let row = client
+        .query_one(
+            "SELECT queue_id::text FROM horsies.horsies_queues WHERE name = $1",
+            &[&program::QUEUE_NAME],
+        )
+        .await
+        .expect("the id of the queue");
+    let queue: String = row.get(0);
+    format!("horsies_permits_queue_{queue}")
+}
+
 type Notifications = Arc<Mutex<Vec<tokio_postgres::Notification>>>;
 
 async fn listen(
     url: &str,
-    channel: &str,
+    channels: [&str; 2],
 ) -> (
     tokio_postgres::Client,
     Notifications,
@@ -63,10 +79,12 @@ async fn listen(
             }
         }
     });
-    client
-        .batch_execute(&format!("LISTEN {channel}"))
-        .await
-        .expect("LISTEN on the route channel");
+    for channel in channels {
+        client
+            .batch_execute(&format!("LISTEN {channel}"))
+            .await
+            .expect("LISTEN on a channel of the queue");
+    }
     (client, notifications, driver)
 }
 
@@ -156,7 +174,8 @@ async fn que_01_a_send_and_a_freed_place_wake_the_worker_before_the_claim_poll()
     tokio::time::sleep(Duration::from_secs(1)).await;
 
     let channel = route_channel(&url).await;
-    let (_listener, notifications, driver) = listen(&url, &channel).await;
+    let freed_channel = permit_channel(&url).await;
+    let (_listener, notifications, driver) = listen(&url, [&channel, &freed_channel]).await;
 
     let before = app
         .ops()
@@ -234,7 +253,7 @@ async fn que_01_a_send_and_a_freed_place_wake_the_worker_before_the_claim_poll()
     );
     // guarantee: O8
     assert!(
-        !capacity_notices.is_empty() && capacity_notices[0].channel() == channel,
+        !capacity_notices.is_empty() && capacity_notices[0].channel() == freed_channel,
         "{capacity_notices:?}"
     );
     let hold_effect = ledger::effect_times(&url, "wake_hold")
