@@ -5,6 +5,11 @@
 //! them in another order can hold the leaf that the drop waits for, while it waits for the
 //! leaf that the drop holds: PostgreSQL then ends one of the two with `40P01`.
 //!
+//! The drop waits at the first leaf that somebody holds, and holds only the leaves before
+//! it. So the deadlock needs a transaction that asks for a leaf before every leaf that it
+//! holds. The rule is wider than that: one order for each statement is easier to keep and
+//! to check than the question what the transaction holds.
+//!
 //! PostgreSQL locks the tables of a statement when it reads the text: those of the `WITH`
 //! part first, then those of `FROM`, then those of the select list. So a statement whose
 //! joins need another order names its leaves once more, in a `WITH` part that nothing uses
