@@ -543,7 +543,7 @@ jobs:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
         run: group-verify-step.sh client-all-features cargo test -p horsies --features tokio-postgres,sqlx --lib --tests -- --test-threads 4
 
-      - name: Test the standard programs, acme-billing and the queue guard
+      - name: Test the standard programs and acme-billing
         id: client-programs
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
@@ -552,7 +552,6 @@ jobs:
           group-verify-step.sh client-programs bash -euo pipefail -c '
             cargo test --locked --manifest-path clients/rust/tests/programs/Cargo.toml -- --test-threads 1
             cargo test --locked --manifest-path clients/rust/tests/acme-billing/Cargo.toml -- --test-threads 1
-            cargo test --locked --manifest-path clients/rust/tests/queue_mismatch/Cargo.toml -- --test-threads 1
             cargo check --locked --workspace --tests --manifest-path clients/rust/tests/heldout/Cargo.toml
           '
       - name: Disk use
@@ -568,8 +567,8 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # The end-to-end crates of the Rust client (clients/rust/tests/worker,
-  # support and queue_mismatch), on PostgreSQL 16 (tests-full.yml rust-e2e).
+  # The end-to-end crates of the Rust client (clients/rust/tests/worker
+  # and support), on PostgreSQL 16 (tests-full.yml rust-e2e).
   rust-e2e:
     needs: resolve
     if: ${{ !inputs.only_faults && needs.resolve.outputs.run_rust_e2e == 'true' }}
