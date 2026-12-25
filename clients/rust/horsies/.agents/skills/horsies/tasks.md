@@ -151,6 +151,7 @@ impl Task for RenderReport {
   No call waits for a stop request. A body that sleeps (a `Retry-After`) sleeps in short parts and reads `attempt.stop_request()` between them. At a drain no grace runs: the worker waits for the body up to `shutdown_wait_limit`.
 - Shared thread: a blocking body cannot be cancelled in place. A `BlockingTaskSpec` with `Execution::Shared` takes no `cancel_grace` (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`).
 - An attempt over its timeout ends with `TASK_TIMEOUT`, or with `TASK_STUCK` when the body does not stop and horsies kills its child process.
+- A body that returned, and whose result horsies could not encode and send in time, ends `TASK_STUCK_AFTER_RETURN`. No timeout code retries it: name this code only for a body that can run twice.
 - Isolated: the process is the boundary. `cancel_grace` after a cancel it is killed (`OnStopRequest::KillAfterGrace`, the default),
   or it is left to the body (`OnStopRequest::LeaveToBody`): the body checks `attempt.stop_request()` in its loop. `check` lists a body that never does (`STOP_REQUEST_NOT_READ`, a finding). Its timeout is a stop request too: a body that goes on is killed after `cancel_grace` (5 s with `LeaveToBody`). A shared task takes no `on_stop_request` (`ON_STOP_REQUEST_ON_SHARED_TASK`).
 - A shared child that dies with two or more runs in it and no known culprit ends each attempt in it with `AttemptLostWithSharedChildProcess` (a member of `PROCESS_LOSS_CODES`).

@@ -23,11 +23,13 @@ A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLIN
 | `UNHANDLED_EXCEPTION` | The body raised an exception that it did not catch. |
 | `RETURN_TYPE_MISMATCH` | The body returned a value that does not fit the declared output or error types. |
 | `RETURN_NOT_A_TASK_RESULT` | The body returned a value that is not a `TaskResult`. |
+| `RESULT_DOES_NOT_READ_BACK` | The returned value, or the data of a returned error, reads back from its stored form as another value. Nothing is stored. The message names the class and the field. See [A Value Reads Back Equal](/horsies/tasks/defining-tasks/#a-value-reads-back-equal). |
 | `STORED_INPUT_UNREADABLE` | The stored input could not be decoded into the input type. |
 | `TASK_RUN_RECORD_UNREADABLE` | The stored record of the task run (its row, its options, its input, or the row of an earlier attempt) could not be read. No attempt began. The message names the broken part. |
 | `RESULT_TOO_LARGE` | The result, or the data of a returned error, is over the size limit of a stored value. The message names the error. The policy does not retry it. |
 | `TASK_TIMEOUT` | The attempt ran longer than the `timeout` of the task. |
 | `TASK_STUCK` | The body did not stop after its cancel rounds, and its child process was killed. The task is blamed. |
+| `TASK_STUCK_AFTER_RETURN` | The body returned, and the work of horsies after the return (the encode and the send of the result) made no progress for its time window, so the worker killed the child process. The result is lost. `TIMEOUT_CODES` does not hold this code, because the body did not run out of time. |
 | `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT` | An inline step on the seat of a wake-up was stopped because the time limit of the wake-up passed before the timeout of the step. |
 | `INLINE_STEP_STOPPED_BY_DATABASE_FAILURE` | The end of an inline step was not written, because a database call of its wake-up failed. |
 | `STEP_TRANSACTION_ABORTED` | The body of a database step went on after a refused call or a failed statement of its transaction, so its writes could only roll back. |

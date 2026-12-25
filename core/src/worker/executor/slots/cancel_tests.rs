@@ -848,7 +848,7 @@ async fn a_neighbour_of_a_stuck_cancelled_run_ends_in_its_own_time() {
     let end = answer_of(stuck_answer).await;
     let (_exit, occupant) = exit_of(&end, &stuck_task);
     assert!(
-        occupant.is_stuck && occupant.is_stop_requested,
+        occupant.stuck.is_stuck() && occupant.is_stop_requested,
         "{occupant:?}"
     );
     assert_eq!(
@@ -924,7 +924,7 @@ async fn a_neighbour_that_outlasts_the_drain_of_a_stuck_cancelled_run_is_killed_
     let end = answer_of(stuck_answer).await;
     let (_exit, occupant) = exit_of(&end, &stuck_task);
     assert!(
-        occupant.is_stuck && occupant.is_stop_requested,
+        occupant.stuck.is_stuck() && occupant.is_stop_requested,
         "{occupant:?}"
     );
     assert_eq!(

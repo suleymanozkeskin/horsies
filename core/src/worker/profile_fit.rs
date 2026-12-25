@@ -45,8 +45,9 @@ use crate::worker::retry::{stored_retry_of, StoredRetry};
 /// The codes of an attempt on a shared seat whose retry runs in an isolated
 /// child only: the attempt, or a neighbour of it, harmed the shared child
 /// ([`crate::core::lifecycle::attempt::decide_solo_probation`]).
-const ISOLATED_RETRY_CODES: [BuiltInCode; 3] = [
+const ISOLATED_RETRY_CODES: [BuiltInCode; 4] = [
     BuiltInCode::TaskStuck,
+    BuiltInCode::TaskStuckAfterReturn,
     BuiltInCode::TaskBlockedEventLoop,
     BuiltInCode::AttemptLostWithSharedChildProcess,
 ];

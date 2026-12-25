@@ -121,6 +121,7 @@ from horsies._runs import (
 from horsies.core.codec_failures import DecodeFailure
 from horsies.core.deadline_scope import deadline_first_attempt_only
 from horsies.core.declared_members import encode_as_declared
+from horsies.core.read_back import error_difference_after_read
 from horsies.core.retry_wire import stored_step_options
 from horsies.core.text_refusal import key_refusal, text_refusal
 from horsies.core.end_kind import run_end_kind_of
@@ -2863,6 +2864,9 @@ def encode_durable_return_dict(result: object, ok_type: object) -> BridgeDict:
         if isinstance(payload, Err):
             raise HorsiesDefect('durable body', f'the data of the declared error cannot be encoded: {payload.error.message}')
         code, message, data_bytes = payload.value
+        changed = error_difference_after_read(err_val, data_bytes)
+        if changed is not None:
+            raise HorsiesDefect('durable body', f'the data of the declared error does not read back as it was returned: {changed.message}')
         return {'kind': 'FAILED', 'error_code': code, 'error_message': message, 'error_data': data_bytes}
     if isinstance(result, NewSegment):
         return {'kind': 'NEW_SEGMENT', 'carry': result._carry, 'target_version': result._target_version}

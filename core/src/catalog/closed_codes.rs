@@ -46,7 +46,7 @@ macro_rules! impl_str_code_boilerplate {
 }
 
 // ---------------------------------------------------------------------------
-// 1. BuiltInCode (33 variants) + PROCESS_LOSS_CODES (8) + TIMEOUT_CODES (2)
+// 1. BuiltInCode (35 variants) + PROCESS_LOSS_CODES (8) + TIMEOUT_CODES (2)
 // ---------------------------------------------------------------------------
 
 /// Built-in failure codes written by horsies for task runs, attempts, and steps.
@@ -56,6 +56,9 @@ pub enum BuiltInCode {
     UnhandledException,
     ReturnTypeMismatch,
     ReturnNotATaskResult,
+    /// The body returned a value whose stored form reads back as another value
+    /// (a class that changes a field when it is made). Nothing is stored.
+    ResultDoesNotReadBack,
     StoredInputUnreadable,
     /// The stored record of the task run could not be read at any of its last
     /// claims: the run ended before an attempt began.
@@ -63,6 +66,11 @@ pub enum BuiltInCode {
     ResultTooLarge,
     TaskTimeout,
     TaskStuck,
+    /// The body of the attempt returned, and the work of horsies after the
+    /// return (the encode and the send of the result) made no progress for its
+    /// window, so the worker killed the child process. A retry runs a body
+    /// again that had returned, so it needs this code by its name.
+    TaskStuckAfterReturn,
     InlineStepStoppedByWakeUpTimeLimit,
     /// The end of an inline step was not written, because a database call of
     /// its wake-up failed.
@@ -117,19 +125,22 @@ pub const PROCESS_LOSS_CODES: [BuiltInCode; 8] = [
 
 /// The codes of an attempt that ran longer than its timeout: its body stopped
 /// (`TASK_TIMEOUT`), or it did not stop and its child process was killed
-/// (`TASK_STUCK`).
+/// (`TASK_STUCK`). `TASK_STUCK_AFTER_RETURN` is not one of them: that body
+/// returned.
 pub const TIMEOUT_CODES: [BuiltInCode; 2] = [BuiltInCode::TaskTimeout, BuiltInCode::TaskStuck];
 
 impl BuiltInCode {
-    pub const ALL: [Self; 33] = [
+    pub const ALL: [Self; 35] = [
         Self::UnhandledException,
         Self::ReturnTypeMismatch,
         Self::ReturnNotATaskResult,
+        Self::ResultDoesNotReadBack,
         Self::StoredInputUnreadable,
         Self::TaskRunRecordUnreadable,
         Self::ResultTooLarge,
         Self::TaskTimeout,
         Self::TaskStuck,
+        Self::TaskStuckAfterReturn,
         Self::InlineStepStoppedByWakeUpTimeLimit,
         Self::InlineStepStoppedByDatabaseFailure,
         Self::StepTransactionAborted,
@@ -162,11 +173,13 @@ impl BuiltInCode {
             Self::UnhandledException => "UNHANDLED_EXCEPTION",
             Self::ReturnTypeMismatch => "RETURN_TYPE_MISMATCH",
             Self::ReturnNotATaskResult => "RETURN_NOT_A_TASK_RESULT",
+            Self::ResultDoesNotReadBack => "RESULT_DOES_NOT_READ_BACK",
             Self::StoredInputUnreadable => "STORED_INPUT_UNREADABLE",
             Self::TaskRunRecordUnreadable => "TASK_RUN_RECORD_UNREADABLE",
             Self::ResultTooLarge => "RESULT_TOO_LARGE",
             Self::TaskTimeout => "TASK_TIMEOUT",
             Self::TaskStuck => "TASK_STUCK",
+            Self::TaskStuckAfterReturn => "TASK_STUCK_AFTER_RETURN",
             Self::InlineStepStoppedByWakeUpTimeLimit => "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT",
             Self::InlineStepStoppedByDatabaseFailure => "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE",
             Self::StepTransactionAborted => "STEP_TRANSACTION_ABORTED",
@@ -202,11 +215,13 @@ impl BuiltInCode {
             "UNHANDLED_EXCEPTION" => Some(Self::UnhandledException),
             "RETURN_TYPE_MISMATCH" => Some(Self::ReturnTypeMismatch),
             "RETURN_NOT_A_TASK_RESULT" => Some(Self::ReturnNotATaskResult),
+            "RESULT_DOES_NOT_READ_BACK" => Some(Self::ResultDoesNotReadBack),
             "STORED_INPUT_UNREADABLE" => Some(Self::StoredInputUnreadable),
             "TASK_RUN_RECORD_UNREADABLE" => Some(Self::TaskRunRecordUnreadable),
             "RESULT_TOO_LARGE" => Some(Self::ResultTooLarge),
             "TASK_TIMEOUT" => Some(Self::TaskTimeout),
             "TASK_STUCK" => Some(Self::TaskStuck),
+            "TASK_STUCK_AFTER_RETURN" => Some(Self::TaskStuckAfterReturn),
             "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" => {
                 Some(Self::InlineStepStoppedByWakeUpTimeLimit)
             }
@@ -3474,7 +3489,7 @@ mod tests {
 
     #[test]
     fn exact_variant_counts_and_string_round_trips() {
-        assert_eq!(BuiltInCode::ALL.len(), 33);
+        assert_eq!(BuiltInCode::ALL.len(), 35);
         assert_eq!(PROCESS_LOSS_CODES.len(), 8);
         assert_eq!(WorkflowFailureCause::ALL.len(), 3);
         assert_eq!(CancelCause::ALL.len(), 11);

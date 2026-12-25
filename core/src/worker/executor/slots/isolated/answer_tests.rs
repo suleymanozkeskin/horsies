@@ -196,7 +196,7 @@ fn a_stopped_run_whose_child_died_ends_with_the_code_of_the_death() {
             attempt: 1,
             max_attempts: 3,
             current_suspect_count: 0,
-            is_stuck: false,
+            stuck: crate::worker::probation::AttemptStuck::NotStuck,
             is_stop_requested: true,
             own_timeout_passed: false,
         }],

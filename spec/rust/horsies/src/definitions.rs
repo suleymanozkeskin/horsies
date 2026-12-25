@@ -215,12 +215,17 @@ pub enum BuiltInCode {
     UnhandledException,
     ReturnTypeMismatch,
     ReturnNotATaskResult,
+    /// The stored form of the returned value reads back as another value. The Python client gives it; nothing is stored.
+    ResultDoesNotReadBack,
     StoredInputUnreadable,
     /// The stored record of the task run could not be read at its last claim, so no attempt began.
     TaskRunRecordUnreadable,
     ResultTooLarge,
     TaskTimeout,
     TaskStuck,
+    /// The body returned, and the encode and the send of its result made no progress, so the worker ended the child
+    /// process. A retry runs a body again that had returned: the retry policy must name this code.
+    TaskStuckAfterReturn,
     InlineStepStoppedByWakeUpTimeLimit,
     /// The end of an inline step was not written, because a database call of its wake-up failed.
     InlineStepStoppedByDatabaseFailure,

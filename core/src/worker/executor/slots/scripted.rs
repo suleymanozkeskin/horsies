@@ -327,7 +327,7 @@ pub(crate) fn seat_ends_of(
             attempt: 1,
             max_attempts: 1,
             current_suspect_count: 0,
-            is_stuck: occupant.is_stuck,
+            stuck: occupant.stuck,
             is_stop_requested: occupant.is_stop_requested,
             own_timeout_passed: occupant.own_timeout_passed,
         })

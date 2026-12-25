@@ -19,8 +19,10 @@
 //!   place the slot holds a progress bound: the later of the deadline and
 //!   one [`SHARED_BACKSTOP_MARGIN`] after the frame. Each later frame with a
 //!   larger work count moves the bound to one margin after that frame, never
-//!   earlier. A child that sends none for the bound is killed, and the end
-//!   is `TimedOut`, as at the deadline. A count that is not larger than the
+//!   earlier. A child that sends none for the bound is killed, and the run
+//!   is the occupant of its exit that was stuck after the return of its body
+//!   (`TASK_STUCK_AFTER_RETURN`): the body returned, so its timeout did not end
+//!   it. A count that is not larger than the
 //!   count before is a protocol violation. A run with no deadline has no
 //!   bound.
 //! - A body that returned before its child read the stop of the timeout keeps
@@ -115,7 +117,7 @@ use crate::worker::executor::supervisor::{
     admit_run, log_core_stopped_child, ChildChannel, ChildExit, ChildLost, EndWithoutTask,
     ExitState, FrameWait, LossCause, MailboxBound, RunFenceFacts, SendFailure, CHANNEL_LOST_GRACE,
 };
-use crate::worker::probation::ChildExitTrigger;
+use crate::worker::probation::{AttemptStuck, ChildExitTrigger};
 
 pub(super) mod in_process;
 
@@ -209,8 +211,7 @@ enum EndAtLoss {
     /// ends at once.
     ClaimLost(LostClaimEnd),
     /// The timeout of the task passed, and the worker killed the child: at the
-    /// end of the grace of its body, at the progress bound of its end path, or
-    /// at a drain deadline in the grace.
+    /// end of the grace of its body, or at a drain deadline in the grace.
     TimedOut { timeout: TaskTimeoutMicros },
     /// An end that the loss does not change: what the body returned, the end
     /// of a stopped run that the child reported, or the stop of a stop
@@ -222,6 +223,9 @@ enum EndAtLoss {
         trigger: LossTrigger,
         stop: StopAtLoss,
     },
+    /// The body returned, and its end path made no progress up to its bound:
+    /// the worker killed the child. The task is the stuck occupant of the exit.
+    StuckAfterReturn,
 }
 
 impl EndAtLoss {
@@ -241,8 +245,14 @@ impl EndAtLoss {
             },
             Self::Own(end) => end,
             Self::WithChild { trigger, stop } => {
-                occupant.lost_with_child(trigger.of(lost), lost, stop)
+                occupant.lost_with_child(trigger.of(lost), lost, stop, AttemptStuck::NotStuck)
             }
+            Self::StuckAfterReturn => occupant.lost_with_child(
+                LossTrigger::StuckOccupant.of(lost),
+                lost,
+                StopAtLoss::NoStop,
+                AttemptStuck::AfterReturn,
+            ),
         }
     }
 }
@@ -270,14 +280,14 @@ impl IsolatedOccupant {
     /// The end of the task at an exit of its child by `trigger` (lost by
     /// `lost`), with no
     /// end of its own: its share of the report of the exit, of which it is
-    /// the one occupant. An isolated child does not drain, so the task is
-    /// not stuck. A task that a stop request reached (`stop`) ends with the
+    /// the one occupant, stuck as `stuck` says. A task that a stop request reached (`stop`) ends with the
     /// code of the loss and is cancelled by the end of its row.
     fn lost_with_child(
         self,
         trigger: ChildExitTrigger,
         lost: &ChildLost,
         stop: StopAtLoss,
+        stuck: AttemptStuck,
     ) -> AttemptEnd {
         let is_stop_requested = match stop {
             StopAtLoss::StopRequested => true,
@@ -289,7 +299,7 @@ impl IsolatedOccupant {
             trigger,
             vec![SlotOccupant {
                 task_run_id: self.task_id,
-                is_stuck: false,
+                stuck,
                 is_stop_requested,
                 own_timeout_passed: false,
             }],
@@ -376,8 +386,10 @@ impl TaskAnswer {
             EndAtLoss::ClaimLost(end) | EndAtLoss::Own(AttemptEnd::ClaimLost(end)) => {
                 answer.send(AttemptEnd::ClaimLost(end));
             }
-            end
-            @ (EndAtLoss::TimedOut { .. } | EndAtLoss::Own(_) | EndAtLoss::WithChild { .. }) => {
+            end @ (EndAtLoss::TimedOut { .. }
+            | EndAtLoss::Own(_)
+            | EndAtLoss::WithChild { .. }
+            | EndAtLoss::StuckAfterReturn) => {
                 self.board
                     .settle_loss(lost, channel.exit_watch(), move |lost| {
                         answer.send(end.of(occupant, lost));
@@ -1139,7 +1151,8 @@ pub(super) enum AtBound {
     /// The deadline passed: the child gets the stop of the timeout, and
     /// `until` is the end of the grace of the body.
     StopTheBody { until: Instant },
-    /// The child is killed, and the run ends by its timeout.
+    /// The child is killed, and the run ends by its timeout, or as stuck
+    /// after the return of its body ([`end_at_bound`]).
     KillTheChild,
 }
 
@@ -1620,7 +1633,7 @@ async fn answer_first(
         FirstAnswer::Wait(FrameWait::Expired) => {
             drop(held);
             let lost = lost_after_kill(channel).await;
-            answer.end_at_loss(channel, lost, timeout_end(timeout));
+            answer.end_at_loss(channel, lost, end_at_bound(clock, timeout));
             AfterRun::ChildGone {
                 finished: TasksFinished::NoTask,
                 reason: ReplaceReason::AtDeadline,
@@ -1702,6 +1715,15 @@ fn passed_timeout(timeout: Option<TaskTimeoutMicros>) -> TaskTimeoutMicros {
 fn timeout_end(timeout: Option<TaskTimeoutMicros>) -> EndAtLoss {
     EndAtLoss::TimedOut {
         timeout: passed_timeout(timeout),
+    }
+}
+
+/// What ends a task whose child was killed at the bound of `clock`: its timeout,
+/// or, after the return of its body, its stuck end path. Pure.
+fn end_at_bound(clock: RunClock, timeout: Option<TaskTimeoutMicros>) -> EndAtLoss {
+    match clock {
+        RunClock::Deadline { .. } | RunClock::GraceAfterDeadline { .. } => timeout_end(timeout),
+        RunClock::EndPath { .. } => EndAtLoss::StuckAfterReturn,
     }
 }
 

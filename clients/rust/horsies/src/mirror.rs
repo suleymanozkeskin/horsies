@@ -899,6 +899,9 @@ pub(crate) fn built_in_code_to_core(value: BuiltInCode) -> horsies_core::catalog
         BuiltInCode::ReturnNotATaskResult => {
             horsies_core::catalog::BuiltInCode::ReturnNotATaskResult
         }
+        BuiltInCode::ResultDoesNotReadBack => {
+            horsies_core::catalog::BuiltInCode::ResultDoesNotReadBack
+        }
         BuiltInCode::StoredInputUnreadable => {
             horsies_core::catalog::BuiltInCode::StoredInputUnreadable
         }
@@ -908,6 +911,9 @@ pub(crate) fn built_in_code_to_core(value: BuiltInCode) -> horsies_core::catalog
         BuiltInCode::ResultTooLarge => horsies_core::catalog::BuiltInCode::ResultTooLarge,
         BuiltInCode::TaskTimeout => horsies_core::catalog::BuiltInCode::TaskTimeout,
         BuiltInCode::TaskStuck => horsies_core::catalog::BuiltInCode::TaskStuck,
+        BuiltInCode::TaskStuckAfterReturn => {
+            horsies_core::catalog::BuiltInCode::TaskStuckAfterReturn
+        }
         BuiltInCode::InlineStepStoppedByWakeUpTimeLimit => {
             horsies_core::catalog::BuiltInCode::InlineStepStoppedByWakeUpTimeLimit
         }
@@ -983,6 +989,9 @@ pub(crate) fn built_in_code_of_core(value: horsies_core::catalog::BuiltInCode) -
         horsies_core::catalog::BuiltInCode::ReturnNotATaskResult => {
             BuiltInCode::ReturnNotATaskResult
         }
+        horsies_core::catalog::BuiltInCode::ResultDoesNotReadBack => {
+            BuiltInCode::ResultDoesNotReadBack
+        }
         horsies_core::catalog::BuiltInCode::StoredInputUnreadable => {
             BuiltInCode::StoredInputUnreadable
         }
@@ -992,6 +1001,9 @@ pub(crate) fn built_in_code_of_core(value: horsies_core::catalog::BuiltInCode) -
         horsies_core::catalog::BuiltInCode::ResultTooLarge => BuiltInCode::ResultTooLarge,
         horsies_core::catalog::BuiltInCode::TaskTimeout => BuiltInCode::TaskTimeout,
         horsies_core::catalog::BuiltInCode::TaskStuck => BuiltInCode::TaskStuck,
+        horsies_core::catalog::BuiltInCode::TaskStuckAfterReturn => {
+            BuiltInCode::TaskStuckAfterReturn
+        }
         horsies_core::catalog::BuiltInCode::InlineStepStoppedByWakeUpTimeLimit => {
             BuiltInCode::InlineStepStoppedByWakeUpTimeLimit
         }
@@ -3084,11 +3096,13 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         ReasonCode::UnhandledException => None,
         ReasonCode::ReturnTypeMismatch => None,
         ReasonCode::ReturnNotATaskResult => None,
+        ReasonCode::ResultDoesNotReadBack => None,
         ReasonCode::StoredInputUnreadable => None,
         ReasonCode::TaskRunRecordUnreadable => None,
         ReasonCode::ResultTooLarge => None,
         ReasonCode::TaskTimeout => None,
         ReasonCode::TaskStuck => None,
+        ReasonCode::TaskStuckAfterReturn => None,
         ReasonCode::InlineStepStoppedByWakeUpTimeLimit => None,
         ReasonCode::InlineStepStoppedByDatabaseFailure => None,
         ReasonCode::StepTransactionAborted => None,

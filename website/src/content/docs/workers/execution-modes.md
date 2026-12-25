@@ -62,7 +62,7 @@ A worker gives a run more isolation than it asked for, never less.
   - The child starts within about 5 seconds after the work is due, and ends when no such work waits. The worker logs the queue on which the work waits.
   - An isolated group gives such work more than one process at a time. While work waits, the check `UNSERVED_ROUTES` of the [health read](/horsies/monitoring/health-reads/) names its queue with the mode `ISOLATED`.
 - `AsyncHorsies.create` refuses a worker that has no group for a mode that a definition needs and no isolated group: `WORKER_HAS_NO_SEAT_FOR_TASK_MODE`.
-- The retry of an attempt that ended with `TASK_STUCK`, `TASK_BLOCKED_EVENT_LOOP` or `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` runs in an isolated child only. It waits until a worker with an isolated group serves its queue. A worker with no isolated group logs one warning at its start when a task that it serves has such a retry policy, and the warning names the tasks.
+- The retry of an attempt that ended with `TASK_STUCK`, `TASK_STUCK_AFTER_RETURN`, `TASK_BLOCKED_EVENT_LOOP` or `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` runs in an isolated child only. It waits until a worker with an isolated group serves its queue. A worker with no isolated group logs one warning at its start when a task that it serves has such a retry policy, and the warning names the tasks.
 
 `SUPPORTED_EXECUTION_KINDS` lists the kinds that the client runs.
 
@@ -226,6 +226,7 @@ hash_blocking: TASK_STUCK
 | A thread body runs past its timeout | `TASK_STUCK` or `TASK_TIMEOUT` | A thread cannot be cancelled. The child takes no new run. The worker kills it when only stuck runs remain in it, or `max_drain_time` later at the latest. A body that still runs then ends `TASK_STUCK`. A body that returns before that ends `TASK_TIMEOUT`. |
 | An `async def` body on a shared seat ends after its timeout | `TASK_TIMEOUT` | The body can read the stop request for `cancel_grace`. Then Python cancels the coroutine, and Rust drops the future. |
 | An `async def` body on a shared seat goes on after that cancel | `TASK_STUCK` | The child takes no new run. The worker kills it when its other runs have ended, and after `max_drain_time` at the latest. |
+| A body returned, and the encode and the send of its result make no progress | `TASK_STUCK_AFTER_RETURN` | The timeout ended with the return of the body. The worker kills the child when no new work was reported for the time window of the end. |
 
 A retry of a lost run needs the code in the `on=` of its `Retry`. See [Retry Policy](/horsies/tasks/retry-policy/) and [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/).
 
@@ -236,7 +237,7 @@ After a crash, the next attempt of a shared task leaves the shared seats, so tha
 | Code of the attempt | The next attempt runs |
 |---------------------|-----------------------|
 | `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`, `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED` | Once in an isolated child process |
-| `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, `TASK_BLOCKED_EVENT_LOOP`, `TASK_STUCK`, and a second `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` | In isolated child processes for the rest of the run |
+| `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, `TASK_BLOCKED_EVENT_LOOP`, `TASK_STUCK`, `TASK_STUCK_AFTER_RETURN`, and a second `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` | In isolated child processes for the rest of the run |
 | Every other code | On a seat of its own mode |
 
 The wake-ups of a workflow run follow the same rule. They need no retry policy: the engine starts the next wake-up itself.

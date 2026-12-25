@@ -276,12 +276,36 @@ An `async def` body must await the asyncio tasks and the calls in a thread (`asy
 
 The body takes the attempt and one input value and returns a `TaskResult`.
 
-- The input is one value. Its type and the result type are the contract of the task, and horsies holds every stored value to them. horsies encodes dataclasses, pydantic models, `TypedDict` types, `None`, `bool`, `int`, `float`, `str`, `bytes`, `UUID`, a `datetime` with a time zone, `date`, `time`, `Decimal`, `timedelta`, enums, `Literal`, lists, tuples, sets, `dict[str, ...]`, unions of these types, and run ids and run refs. Another type is refused by `AsyncHorsies.create` and `horsies check` with `TYPE_CANNOT_CROSS_WIRE`.
+- The input is one value. Its type and the result type are the contract of the task, and horsies holds every stored value to them. horsies encodes dataclasses, pydantic models, `TypedDict` types, `None`, `bool`, `int`, `float`, `str`, `bytes`, `UUID`, a `datetime` with a time zone, `date`, `time`, `Decimal`, `timedelta`, enums, `Literal`, lists, tuples, sets, `dict[str, ...]`, unions of these types, and run ids and run refs. Another type is refused by `AsyncHorsies.create` and `horsies check` with `TYPE_CANNOT_CROSS_WIRE`. A tuple has one type for each item, or `tuple[T, ...]`; a tuple with an unpacked part, such as `tuple[int, *tuple[bool, ...]]`, is refused.
 - To change a type while runs hold values of it, add a field with a default and deploy the workers before the producers. A stored value that does not fit is refused when it is read. See [Change a Stored Type](/horsies/operations/deploying-code-changes/#change-a-stored-type).
 - An `async def` body awaits the asyncio tasks that it starts. horsies waits for a task that the body leaves, and then cancels it: see [Tasks That the Body Leaves](/horsies/workers/shared-async-tasks/#tasks-that-the-body-leaves).
 - `Ok(value)` ends the run as completed with the value.
 - `Err(error)` ends the run with a declared error. The error is an instance of a class that extends `horsies.Error` and names its code with `code=`. The result type lists it: `TaskResult[int, DivisionByZero]`. The code starts with `A-Z` and then uses `A-Z`, `0-9` and `_`, and has 1 to 64 bytes; another text gives `ERROR_CODE_TEXT_INVALID`. A code that equals a built-in code, `WORKFLOW_STOPPED`, an outcome kind, or a reason name or code is refused with `ERROR_CODE_RESERVED`.
 - An exception that the body does not catch ends the attempt with the code `UNHANDLED_EXCEPTION`. A returned value of the wrong type ends it with `RETURN_TYPE_MISMATCH`. Neither is a declared error.
+
+#### A Value Reads Back Equal
+
+A reader gets a value that is equal to the one that was given. A class with code of its own can break this: the code runs again when a reader makes the value.
+
+```python
+from dataclasses import dataclass
+
+
+@dataclass
+class Parcel:
+    weight: int
+
+    def __post_init__(self) -> None:
+        self.weight *= 2  # runs again at each read
+```
+
+`Parcel(3)` has the weight 6. Its stored form holds 6, and a reader would get 12. horsies refuses such a value before it stores it:
+
+- A task body that returns it ends with `RESULT_DOES_NOT_READ_BACK`.
+- A send, a start or a signal with it is refused as an input that does not fit.
+- `ctx.record`, `ctx.publish`, a step input and the return of a durable function raise a `HorsiesDefect`.
+
+The message names the class and the field. horsies compares only values of a type that can differ: a dataclass with `__post_init__`, a field with `init=False` or its own `__init__`, and a pydantic model with a validator, `model_post_init` or its own `__init__`. A class whose code changes nothing the second time, such as one that strips a text, passes.
 
 The attempt gives the facts of this try:
 

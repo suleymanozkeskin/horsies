@@ -103,6 +103,42 @@ static RECORD_CHILD_PROCESS_INCIDENT: TypedStatement = TypedStatement::new(
     ],
 );
 
+/// Whether an attempt held its child process when the process was killed, and
+/// with which code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttemptStuck {
+    NotStuck,
+    /// Its body did not stop: after its cancel rounds, or past its timeout on
+    /// a thread seat; or its child reported nothing.
+    InBody,
+    /// Its body had returned, and the work of horsies after the return made
+    /// no progress for its window.
+    AfterReturn,
+}
+
+impl AttemptStuck {
+    /// Whether the attempt was stuck, in its body or after the return. Pure.
+    pub const fn is_stuck(self) -> bool {
+        match self {
+            Self::NotStuck => false,
+            Self::InBody | Self::AfterReturn => true,
+        }
+    }
+
+    /// The built-in code of the end `seat_end` of an attempt; `None` for a seat
+    /// end that writes no attempt error. Pure.
+    fn code_of(self, seat_end: SeatEndCode) -> Option<BuiltInCode> {
+        match (self, seat_end) {
+            (Self::AfterReturn, SeatEndCode::StuckChildKilled) => {
+                Some(BuiltInCode::TaskStuckAfterReturn)
+            }
+            (Self::NotStuck | Self::InBody | Self::AfterReturn, other) => {
+                other.attempt_built_in_code()
+            }
+        }
+    }
+}
+
 /// Facts of one seat occupant present inside a child process when it exits or is killed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChildOccupantFacts {
@@ -112,8 +148,8 @@ pub struct ChildOccupantFacts {
     pub attempt: i16,
     pub max_attempts: i16,
     pub current_suspect_count: u8,
-    /// Whether this occupant was already marked stuck (draining child).
-    pub is_stuck: bool,
+    /// Whether this occupant was stuck when the child exited or was killed.
+    pub stuck: AttemptStuck,
     /// Whether a stop request (`state = 5`) already reached this attempt.
     pub is_stop_requested: bool,
     /// Whether this occupant's own task timeout had already elapsed at the kill.
@@ -306,7 +342,7 @@ impl ExitScope {
     pub fn of(attempts: &[ChildOccupantFacts], wake_ups: &[WakeUpOccupantFacts]) -> Self {
         let non_stuck = attempts
             .iter()
-            .filter(|occupant| !occupant.is_stuck)
+            .filter(|occupant| !occupant.stuck.is_stuck())
             .count()
             .saturating_add(
                 wake_ups
@@ -420,7 +456,7 @@ fn classify_attempts_in(
             let verdicts = occupants
                 .iter()
                 .map(|occ| {
-                    if occ.is_stuck {
+                    if occ.stuck.is_stuck() {
                         make_verdict(occ, SeatEndCode::StuckChildKilled, exit_facts, true)
                     } else if occ.own_timeout_passed {
                         make_verdict(occ, SeatEndCode::TimeLimitAloneInOwnCode, exit_facts, false)
@@ -448,7 +484,7 @@ fn classify_attempts_in(
                 .map(|occ| {
                     if occ.task_run_id == culprit_id {
                         make_verdict(occ, SeatEndCode::BlockedSharedEventLoop, exit_facts, true)
-                    } else if occ.is_stuck {
+                    } else if occ.stuck.is_stuck() {
                         make_verdict(occ, SeatEndCode::StuckChildKilled, exit_facts, true)
                     } else if occ.own_timeout_passed {
                         make_verdict(occ, SeatEndCode::TimeLimitAloneInOwnCode, exit_facts, false)
@@ -499,14 +535,15 @@ fn classify_unexplained_death(
     exit_facts: ExitFacts,
     occupants: &[ChildOccupantFacts],
 ) -> ChildExitClassification {
-    let non_stuck: Vec<&ChildOccupantFacts> = occupants.iter().filter(|o| !o.is_stuck).collect();
+    let non_stuck: Vec<&ChildOccupantFacts> =
+        occupants.iter().filter(|o| !o.stuck.is_stuck()).collect();
     let is_shared_mode = execution_mode.is_shared();
 
     if scope.non_stuck >= MIN_INCIDENT_SUSPECTS && is_shared_mode {
         let verdicts = occupants
             .iter()
             .map(|occ| {
-                if occ.is_stuck {
+                if occ.stuck.is_stuck() {
                     make_verdict(occ, SeatEndCode::StuckChildKilled, exit_facts, true)
                 } else {
                     make_verdict(
@@ -534,7 +571,7 @@ fn classify_unexplained_death(
     let verdicts = occupants
         .iter()
         .map(|occ| {
-            if occ.is_stuck {
+            if occ.stuck.is_stuck() {
                 make_verdict(occ, SeatEndCode::StuckChildKilled, exit_facts, true)
             } else {
                 make_verdict(occ, lone_end, exit_facts, lone_end.is_blamed())
@@ -556,7 +593,7 @@ fn make_verdict(
 ) -> ProbationVerdict {
     let routing = decide_solo_probation(occ.current_suspect_count, seat_end);
     // Every caller passes a seat end that ends its attempt with an error code.
-    let built_in_code = seat_end.attempt_built_in_code().unwrap_or_else(|| {
+    let built_in_code = occ.stuck.code_of(seat_end).unwrap_or_else(|| {
         panic!(
             "the probation verdict of task run {} names the seat end {}, which writes no \
              attempt error",
@@ -1142,7 +1179,7 @@ mod tests {
             attempt: 1,
             max_attempts: 4,
             current_suspect_count: suspect_count,
-            is_stuck: false,
+            stuck: AttemptStuck::NotStuck,
             is_stop_requested: false,
             own_timeout_passed: false,
         }
@@ -1283,6 +1320,43 @@ mod tests {
         assert!(unknown.incident.is_some());
     }
 
+    /// The kill of a stuck occupant names the code of what held it: its body,
+    /// or the work after the return of its body. The seat end is the same.
+    #[test]
+    fn a_stuck_occupant_has_the_code_of_what_held_its_child() {
+        let sigkill = ExitFacts::new(ChildProcessExitKind::OsSignal, Some(9)).unwrap();
+        for (mode, stuck, code) in [
+            (
+                ExecutionMode::SharedAsync,
+                AttemptStuck::InBody,
+                BuiltInCode::TaskStuck,
+            ),
+            (
+                ExecutionMode::SharedAsync,
+                AttemptStuck::AfterReturn,
+                BuiltInCode::TaskStuckAfterReturn,
+            ),
+            (
+                ExecutionMode::Isolated,
+                AttemptStuck::AfterReturn,
+                BuiltInCode::TaskStuckAfterReturn,
+            ),
+        ] {
+            let occupant = ChildOccupantFacts {
+                stuck,
+                ..sample_occ(1, 10, "stuck", 0)
+            };
+            let kill = ChildExitTrigger::DrainingKill {
+                exit_facts: sigkill,
+            };
+            let verdict = classify_child_exit(mode, 0, kill, &[occupant])
+                .verdicts
+                .remove(0);
+            assert_eq!(verdict.seat_end, SeatEndCode::StuckChildKilled);
+            assert_eq!(verdict.built_in_code, code, "{mode:?} {stuck:?}");
+        }
+    }
+
     /// An occupant that ran beside a stuck occupant was not alone when their
     /// fresh shared child died: it is a suspect, never blamed for the death,
     /// whatever the kind of the two occupants. The stuck one keeps its own
@@ -1295,7 +1369,7 @@ mod tests {
         };
         let mode = ExecutionMode::SharedThread;
         let stuck = ChildOccupantFacts {
-            is_stuck: true,
+            stuck: AttemptStuck::InBody,
             ..sample_occ(1, 10, "stuck", 0)
         };
         let stuck_wake_up = WakeUpOccupantFacts {

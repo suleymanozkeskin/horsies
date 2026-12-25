@@ -11,7 +11,10 @@ from datetime import timedelta
 from typing import Any, Never, overload
 
 import psutil
+import psycopg
 import pytest
+from psycopg import sql
+from psycopg.rows import TupleRow
 
 import horsies
 from tests.e2e import task_behaviour_apps as apps
@@ -390,6 +393,66 @@ async def test_a_storm_of_tasks_that_kill_their_own_child_fails_each_as_a_crash_
             later = await _end(app, await _sent(app, apps.double, 4))
     assert set(codes) == {horsies.BuiltInCode.ATTEMPT_CRASHED_ITS_CHILD_PROCESS}, codes
     assert later == horsies.Completed(8)
+
+
+# --- a begin that the database refuses for good
+
+
+def _refuse_the_begins_of(connection: psycopg.Connection[TupleRow], task_name: str) -> None:
+    """The database refuses each begin of the task `task_name` with an error that no resend clears (42501)."""
+    connection.execute(
+        'CREATE FUNCTION public.refuse_the_begin() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN '
+        'IF EXISTS (SELECT 1 FROM horsies.horsies_task_names n WHERE n.task_name_id = NEW.task_name_id AND n.name = TG_ARGV[0]) THEN '
+        "RAISE EXCEPTION 'the begin is refused' USING ERRCODE = '42501'; END IF; RETURN NEW; END $$"
+    )
+    connection.execute(
+        sql.SQL(
+            'CREATE TRIGGER refuse_the_begins BEFORE UPDATE ON horsies.horsies_attempt_queue FOR EACH ROW '
+            'WHEN (OLD.state = 2 AND NEW.state = 3) EXECUTE FUNCTION public.refuse_the_begin({})'
+        ).format(sql.Literal(task_name))
+    )
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'refused', [apps.report_pid, apps.async_value, apps.thread_value], ids=['isolated', 'shared_async', 'shared_thread']
+)
+async def test_a_begin_that_the_database_refuses_is_not_charged_and_holds_back_no_other_task(
+    db_url: str, refused: horsies.Task[int, int, Never]
+) -> None:
+    """The refused task waits and is claimed again after the release delay, with no attempt charged. The tasks beside it, one of
+    each mode, complete. When the refusal ends, the task completes in its first attempt."""
+    others = [task for task in (apps.report_pid, apps.async_value, apps.thread_value) if task is not refused]
+    async with _running_worker(_locator('live_main_app'), db_url):
+        async with _producer(apps.LIVE_DEFS, db_url) as app:
+            await _wait_for_live_worker(app)
+            with psycopg.connect(db_url, autocommit=True) as connection:
+
+                def claims_and_state() -> tuple[int, int, int]:
+                    row = connection.execute(
+                        'SELECT claims, attempt, failed_begins FROM horsies.horsies_attempt_queue WHERE task_run_id = %s',
+                        (str(run.id),),
+                    ).fetchone()
+                    # guarantee: X1
+                    assert row is not None, 'the refused run left the queue'
+                    return row[0], row[1], row[2]
+
+                _refuse_the_begins_of(connection, refused.name)
+                run = await _sent(app, refused, 21)
+                beside = [await _sent(app, task, 21) for task in others]
+                for other in beside:
+                    # guarantee: X1
+                    assert isinstance(await _end(app, other), horsies.Completed)
+                await _until(lambda: claims_and_state()[0] >= 2, seconds=30, what='a second claim of the refused run')
+                _, attempt, failed_begins = claims_and_state()
+                # guarantee: R15
+                assert (attempt, failed_begins) == (1, 0), 'a refused begin charges nothing'
+                connection.execute('DROP TRIGGER refuse_the_begins ON horsies.horsies_attempt_queue')
+            # guarantee: X1
+            assert isinstance(await _end(app, run), horsies.Completed)
+            # guarantee: R15
+            assert await _attempt_count(app, run) == 1
 
 
 # Public names of the shared live-worker helpers: other test modules import these.

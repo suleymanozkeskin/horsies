@@ -58,6 +58,7 @@ fn classify_builtin_code(code: BuiltInCode) -> (CrashCauseCategory, &'static str
         BuiltInCode::TaskCancelled => (CrashCauseCategory::Cancelled, "task cancelled"),
         BuiltInCode::TaskTimeout
         | BuiltInCode::TaskStuck
+        | BuiltInCode::TaskStuckAfterReturn
         | BuiltInCode::TaskBlockedEventLoop
         | BuiltInCode::InlineStepStoppedByWakeUpTimeLimit => (
             CrashCauseCategory::TimeoutOrBlockedLoop,
@@ -66,6 +67,7 @@ fn classify_builtin_code(code: BuiltInCode) -> (CrashCauseCategory, &'static str
         BuiltInCode::UnhandledException
         | BuiltInCode::ReturnTypeMismatch
         | BuiltInCode::ReturnNotATaskResult
+        | BuiltInCode::ResultDoesNotReadBack
         | BuiltInCode::StoredInputUnreadable
         | BuiltInCode::TaskRunRecordUnreadable
         | BuiltInCode::ResultTooLarge
