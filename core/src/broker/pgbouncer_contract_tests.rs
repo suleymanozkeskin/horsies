@@ -22,6 +22,8 @@
 //! `src/test_support/database.rs`); every PgBouncer pool routes any database
 //! name to the server.
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::broker::connect::{
@@ -42,9 +44,15 @@ use crate::broker::registries::{
 use crate::core::config::PostgresConfig;
 use crate::core::history::commands::CoverageOptions;
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::db::{CheckoutClass, LoopWork, ParameterType, PooledConnection, TypedStatement};
-use crate::test_support::new_test_database_name;
+use crate::db::{
+    parse_connection_url, CheckoutClass, ConnectPlan, ConnectPurpose, ConnectionAge,
+    ConnectionEnvironment, CorePool, IdlePing, IsolationLevel, LoopWork, ParameterType, PoolPlan,
+    PoolRole, PoolSizing, PooledConnection, Reserve, StatementProtocol, TypedStatement,
+    WorkDeadline, DEFAULT_SOCKET_SETTINGS,
+};
 use crate::test_support::sql::{self, TestConnection, TestPool, TestPoolOptions};
+use crate::test_support::wire_recorder::{WireMessage, WireRecorder};
+use crate::test_support::{new_test_database_name, proxied_url, server_address};
 use crate::ClientFamily;
 
 /// Sends of the transaction-pool test: enough statements to meet a
@@ -468,6 +476,106 @@ async fn a_session_pooled_url_installs_delivers_a_notify_and_sends() {
     assert_eq!(stored, 1);
     direct.close().await;
     let _closed = connection.close().await;
+    urls.drop().await;
+}
+
+/// The bound of an idle transaction of the present transaction or session.
+static IDLE_BOUND: TypedStatement = TypedStatement::new(
+    "test_idle_bound",
+    "SELECT current_setting('idle_in_transaction_session_timeout') AS bound",
+    &[],
+);
+
+/// A pool of one connection through the transaction pooler at `url`.
+fn transaction_pool(url: &str) -> CorePool {
+    let environment = ConnectionEnvironment::isolated();
+    let settings = parse_connection_url(url, &environment).expect("the fixture URL parses");
+    let connect = ConnectPlan::load(
+        &settings,
+        &environment,
+        &DEFAULT_SOCKET_SETTINGS,
+        ConnectPurpose::Writes,
+    )
+    .expect("the connection plan loads");
+    let plan = PoolPlan {
+        role: PoolRole::Main,
+        sizing: PoolSizing::new(1, Reserve::NoReserve).expect("a valid size"),
+        checkout_wait: Duration::from_secs(30),
+        idle_ping: IdlePing::Off,
+        max_age: ConnectionAge::Unlimited,
+        protocol: StatementProtocol::UnnamedOnly,
+    };
+    CorePool::new(plan, Arc::new(connect))
+}
+
+/// A `BEGIN` that sets the bound of an idle transaction goes to the pooler as one
+/// message of the simple query protocol, and the pooler says once that it is ready. So
+/// a transaction with one statement is three round trips: `begin`, the statement and
+/// `commit`. The bound holds inside the transaction, and the server session that the
+/// pooler gives to the next client has its own value again.
+#[tokio::test]
+#[cfg_attr(
+    not(feature = "pgbouncer-fixture-tests"),
+    ignore = "needs the PgBouncer fixture of clients/python/tests/fixtures/pgbouncer and the feature pgbouncer-fixture-tests"
+)]
+async fn a_begin_with_the_idle_bound_is_one_message_to_the_transaction_pool() {
+    let urls = PgbouncerUrls::create().await;
+    let recorder = WireRecorder::start(server_address(&urls.transaction).await).await;
+    let pool = transaction_pool(&proxied_url(&urls.transaction, recorder.address()));
+    let deadline = WorkDeadline::caller_work(Duration::from_secs(20));
+    let read_bound = IDLE_BOUND.bind().finish();
+    let bound_of =
+        |rows: &[tokio_postgres::Row]| -> String { rows.first().expect("one row").get("bound") };
+    let mut connection = pool
+        .checkout(CheckoutClass::Batch)
+        .await
+        .expect("a checkout through the pooler");
+    let sent_before = pool.sent_by_name().so_far();
+    let _of_the_connect = recorder.take();
+
+    let mut transaction = connection
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .expect("begin");
+    let begin = recorder.take();
+    let inside = transaction
+        .query(&read_bound, deadline)
+        .await
+        .expect("read the bound inside the transaction");
+    let statement = recorder.take();
+    transaction.commit(deadline).await.expect("commit");
+    let commit = recorder.take();
+
+    let [WireMessage::SimpleQuery(text), WireMessage::ReadyForQuery] = begin.as_slice() else {
+        panic!("the begin is one message with one answer, not {begin:?}");
+    };
+    assert!(
+        text.starts_with(
+            "BEGIN ISOLATION LEVEL READ COMMITTED; \
+             SET LOCAL idle_in_transaction_session_timeout = '"
+        ),
+        "{text}"
+    );
+    assert_eq!(statement, [WireMessage::Sync, WireMessage::ReadyForQuery]);
+    assert_eq!(
+        commit,
+        [
+            WireMessage::SimpleQuery("COMMIT".to_owned()),
+            WireMessage::ReadyForQuery
+        ]
+    );
+    assert_eq!(
+        pool.sent_by_name().since(&sent_before),
+        BTreeMap::from([("begin", 1), ("commit", 1), ("test_idle_bound", 1)])
+    );
+    assert_ne!(bound_of(&inside), "0", "the bound holds in the transaction");
+    let after = connection
+        .query(&read_bound, deadline)
+        .await
+        .expect("read the bound after the commit");
+    assert_eq!(bound_of(&after), "0", "the value of the server");
+    drop(connection);
+    drop(pool);
     urls.drop().await;
 }
 
