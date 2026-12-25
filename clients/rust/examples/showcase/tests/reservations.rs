@@ -88,9 +88,7 @@ async fn reserve_one(store: &Store, order: &Order, sku: &str) {
 #[tokio::test]
 #[serial]
 async fn every_failure_path_releases_or_cleans_its_reservations() {
-    let Some((_settings, store)) = support::database().await else {
-        return;
-    };
+    let (_settings, store) = support::database().await;
 
     // Declined authorization compensates immediately.
     let card_token = Uuid::new_v4().simple().to_string();

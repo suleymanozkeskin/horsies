@@ -188,6 +188,7 @@ check passed: 1 definitions, 0 builders
 [DEFAULT] retry (task echo): none (at most one attempt)
 [DEFAULT] retention (task echo): 7 days
 [DEFAULT] cancel_grace (task echo): 5 s
+[WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
 sent, already_sent: False
 completed: hello
 not sent: COUNT_OUT_OF_RANGE | AFTER_CALL_CHANGE | change the call
