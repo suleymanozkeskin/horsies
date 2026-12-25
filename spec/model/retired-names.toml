@@ -436,3 +436,10 @@ paths = [
   "spec/programs/typescript/heldout/q24-marketplace-disputes", "website/src/content/docs/typescript/guides/frameworks.md",
 ]
 names = ["EndRequestOutcome", "StartBatchOutcome", "alreadySent", "already_started"]
+
+[retired.3034]
+"OtherMembers.LET_RUN" = "Unfinished.LET_RUN"
+"OtherMembers.STOP" = "Unfinished.STOP"
+"horsies.OtherMembers" = "Unfinished"
+wait_first_and_stop_others = "wait_first"
+wait_first_list_and_stop_others = "wait_first_list"
