@@ -457,7 +457,12 @@ type WriteFrame =
       index: number;
     };
 
+/** The text of a scalar. `-0` is the float text `-0.0`, as the other clients write it: `JSON.stringify` loses its sign. */
 function scalarText(value: null | boolean | number | bigint | string): string {
+  if (Object.is(value, -0)) {
+    return "-0.0";
+  }
+
   return typeof value === "bigint" ? value.toString() : JSON.stringify(value);
 }
 

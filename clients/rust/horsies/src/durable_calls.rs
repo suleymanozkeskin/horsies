@@ -267,12 +267,32 @@ impl DurableInner {
         None
     }
 
-    /// Raises `defect`, a defect of a call that gives the body no value. While a blocking body unwinds, the defect is
-    /// printed and the call returns, for the reason of [`Self::answer_unless_unwinding`].
+    /// Raises the defect of a call that this library refuses before the core gets it (a value that does not encode). It
+    /// ends the wake-up: the core keeps it before the panic goes on, because code of the app can take the panic, and a
+    /// body that goes on would complete without the call.
+    pub(crate) fn refused(&self, call: CallName, invalid: InvalidCall) -> ! {
+        self.keep_refusal(&defect_of_invalid(call, &invalid));
+        defect_on_invalid(call, invalid)
+    }
+
+    /// As [`Self::refused`], for a refusal with a text of its own.
+    pub(crate) fn refused_as(&self, defect: crate::HorsiesDefect) -> ! {
+        self.keep_refusal(&defect);
+        crate::link::defect(defect.subject, defect.cause)
+    }
+
+    /// Keeps `defect` as the end of the wake-up, with the text that its panic would give.
+    fn keep_refusal(&self, defect: &crate::HorsiesDefect) {
+        self.handle
+            .keep_refused_call(&BoundedText::new(&format!("HorsiesDefect: {defect}")));
+    }
+
+    /// Raises `defect`, the refusal of a call that gives the body no value, as [`Self::refused_as`]. While a blocking
+    /// body unwinds, the defect is printed and the call returns, for the reason of [`Self::answer_unless_unwinding`].
     pub(crate) fn defect_unless_unwinding(&self, defect: crate::HorsiesDefect) {
         match self.unwinds() {
             true => crate::panics::print_defect(&defect),
-            false => crate::link::defect(defect.subject, defect.cause),
+            false => self.refused_as(defect),
         }
     }
 
@@ -407,7 +427,7 @@ fn invalid_from_durable(call: CallName, invalid: &InvalidDurableCall) -> Invalid
 
 /// A refused call of a method that the API gives no failure is a defect of the body. The subject and the cause
 /// have the Python text: `ctx.PUBLISH` and `VALUE_TOO_LARGE (value): <detail>`.
-pub(crate) fn defect_on_invalid(call: CallName, invalid: InvalidCall) -> ! {
+fn defect_on_invalid(call: CallName, invalid: InvalidCall) -> ! {
     std::panic::panic_any(defect_of_invalid(call, &invalid))
 }
 
@@ -712,7 +732,7 @@ pub(crate) async fn run_step<In: Value, T: Value, E: HorsiesError>(
     hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
 ) -> Result<T, StepError<E>> {
     let request = build_task_step_request(inner, &call, hooks)
-        .unwrap_or_else(|invalid| defect_on_invalid(CallName::Send, invalid));
+        .unwrap_or_else(|invalid| inner.refused(CallName::Send, invalid));
     let outcome = inner
         .answer(CallName::Send, inner.handle.run_step(request).await)
         .await;
@@ -725,7 +745,7 @@ pub(crate) async fn start_step<In: Value, T: Value, E: HorsiesError>(
     hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
 ) -> Pending<Result<T, StepError<E>>> {
     let request = build_task_step_request(inner, &call, hooks)
-        .unwrap_or_else(|invalid| defect_on_invalid(CallName::Send, invalid));
+        .unwrap_or_else(|invalid| inner.refused(CallName::Send, invalid));
     let handle = inner
         .answer(CallName::Send, inner.handle.start_step(request).await)
         .await;
@@ -782,7 +802,7 @@ pub(crate) async fn start_steps<In: Value, T: Value, E: HorsiesError>(
         .map_or_else(String::new, |(call, _)| call.task_name().to_owned());
     let candidates = candidates_of_list(&calls, &task_name);
     let mut rest = step_batch_items(inner, calls, &task_name)
-        .unwrap_or_else(|invalid| defect_on_invalid(CallName::Send, invalid));
+        .unwrap_or_else(|invalid| inner.refused(CallName::Send, invalid));
     let mut pending = Vec::with_capacity(rest.len());
     loop {
         let after = rest.split_off(rest.len().min(BATCH_ITEM_MAXIMUM));
@@ -814,13 +834,13 @@ pub(crate) async fn run_inline_step<In: Value, T: Value, E: HorsiesError>(
 ) -> Result<T, StepError<E>> {
     let name = CallName::Send;
     let plain_input = call.encoded_input().clone().unwrap_or_else(|cause| {
-        defect_on_invalid(
+        inner.refused(
             name,
             crate::wire::invalid_call(name, InvalidCallCode::InputRefused, "input", cause),
         )
     });
     let end_hooks =
-        end_hooks_of(name, hooks).unwrap_or_else(|invalid| defect_on_invalid(name, invalid));
+        end_hooks_of(name, hooks).unwrap_or_else(|invalid| inner.refused(name, invalid));
     let spec = inner.specs.task(call.task_name());
     let config = InlineStepConfig {
         retry: retry_of_stored(spec.and_then(|spec| spec.stored_options.as_ref())).into(),
@@ -847,13 +867,13 @@ pub(crate) async fn run_database_step<In: Value, T: Value, E: HorsiesError>(
 ) -> Result<T, StepError<E>> {
     let name = CallName::Send;
     let plain_input = call.encoded_input().clone().unwrap_or_else(|cause| {
-        defect_on_invalid(
+        inner.refused(
             name,
             crate::wire::invalid_call(name, InvalidCallCode::InputRefused, "input", cause),
         )
     });
     let end_hooks =
-        end_hooks_of(name, hooks).unwrap_or_else(|invalid| defect_on_invalid(name, invalid));
+        end_hooks_of(name, hooks).unwrap_or_else(|invalid| inner.refused(name, invalid));
     let spec = inner.specs.database_step(call.task_name());
     let config = DatabaseStepConfig {
         retry: retry_of_stored(spec.and_then(|spec| spec.stored_options.as_ref())).into(),
@@ -928,7 +948,7 @@ where
     S::Run: StartCallRunTypes,
 {
     let request = build_child_request(inner, &call, ChildAtParentEnd::Cancel, hooks)
-        .unwrap_or_else(|invalid| defect_on_invalid(CallName::Start, invalid));
+        .unwrap_or_else(|invalid| inner.refused(CallName::Start, invalid));
     let outcome = inner
         .answer(CallName::Start, inner.handle.run_child(request).await)
         .await;
@@ -945,7 +965,7 @@ where
     S::Run: StartCallRunTypes,
 {
     let request = build_child_request(inner, &call, when_parent_ends, hooks)
-        .unwrap_or_else(|invalid| defect_on_invalid(CallName::Start, invalid));
+        .unwrap_or_else(|invalid| inner.refused(CallName::Start, invalid));
     let handle = inner
         .answer(CallName::Start, inner.handle.start_child(request).await)
         .await;
@@ -992,10 +1012,10 @@ pub(crate) async fn publish<V: Value>(inner: &DurableInner, value: PublishedValu
 }
 
 /// The timer of `bound`. A bound that the wire does not hold is a defect of the body.
-pub(crate) fn timer_of(call: CallName, bound: Bound) -> GraphTimerTarget {
+fn timer_of(inner: &DurableInner, call: CallName, bound: Bound) -> GraphTimerTarget {
     match checked_timer_of(call, bound) {
         Ok(target) => target,
-        Err(invalid) => defect_on_invalid(call, invalid),
+        Err(invalid) => inner.refused(call, invalid),
     }
 }
 
@@ -1151,26 +1171,26 @@ pub(crate) fn new_segment<In: Value>(
 ) -> Result<NewSegment, NewSegmentWithOpenSteps> {
     let call = CallName::Start;
     if target_workflow != inner.workflow_name {
-        crate::link::defect(
-            "new_segment".to_owned(),
-            format!(
+        inner.refused_as(crate::HorsiesDefect {
+            subject: "new_segment".to_owned(),
+            cause: format!(
                 "the target workflow `{target_workflow}` differs from `{}`",
                 inner.workflow_name
             ),
-        );
+        });
     }
     let Ok(version) = i16::try_from(target_version) else {
-        crate::link::defect(
-            "new_segment".to_owned(),
-            format!("the target version {target_version} is above 32,767"),
-        )
+        inner.refused_as(crate::HorsiesDefect {
+            subject: "new_segment".to_owned(),
+            cause: format!("the target version {target_version} is above 32,767"),
+        })
     };
     let carry = match json_bytes_of(input) {
         Ok(bytes) => bytes,
-        Err(cause) => crate::link::defect(
-            "new_segment".to_owned(),
-            format!("the carried input does not encode: {cause}"),
-        ),
+        Err(cause) => inner.refused_as(crate::HorsiesDefect {
+            subject: "new_segment".to_owned(),
+            cause: format!("the carried input does not encode: {cause}"),
+        }),
     };
     match inner
         .handle
@@ -1262,7 +1282,7 @@ pub(crate) async fn run_wait_first(
     let wire = WaitFirstCall {
         members: EngineList(members),
         until: WaitUntilWire::Bound {
-            target: timer_wire(timer_of(call, until)),
+            target: timer_wire(timer_of(inner, call, until)),
         },
         others: others.into(),
     };
@@ -1290,7 +1310,7 @@ pub(crate) async fn run_wait_all(
     let until = match until {
         None => WaitUntilWire::NoTimeBound {},
         Some(bound) => WaitUntilWire::Bound {
-            target: timer_wire(timer_of(call, bound)),
+            target: timer_wire(timer_of(inner, call, bound)),
         },
     };
     let wire = WaitAllCall {

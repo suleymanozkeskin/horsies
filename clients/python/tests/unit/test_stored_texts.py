@@ -18,7 +18,14 @@ import horsies._core as _core
 from horsies._catalog import wire_ops as wo
 from horsies._codes import ParseInvalid
 from horsies._reasons import CallName, HorsiesDefect, InvalidCallCode
-from horsies.core.lost_calls import encoded_task_decoder, encoded_workflow_decoder
+from horsies.core.lost_calls import (
+    encoded_send_batch_decoder,
+    encoded_send_decoder,
+    encoded_start_batch_decoder,
+    encoded_start_decoder,
+    encoded_task_rerun_decoder,
+    encoded_workflow_rerun_decoder,
+)
 from horsies.core.text_refusal import stored_text_refusal
 from horsies.core.wire_sends import (
     decode_repeat_signal,
@@ -258,20 +265,13 @@ _DECODERS: Final[tuple[tuple[str, Callable[[object], object], set[type]], ...]] 
     ('signal_or_start', lambda raw: decode_repeat_sos(raw, _flow, str), {wo.RepeatAnsRepairedSignalOrStartWorkflow}),
     ('rerun of a task run', lambda raw: decode_repeat_task_rerun(raw, _ECHO_REF), {wo.RepeatAnsRepairedRerunTaskRun}),
     ('rerun of a workflow run', lambda raw: decode_repeat_wf_rerun(raw, _FLOW_REF), {wo.RepeatAnsRepairedRerunWorkflowRun}),
-    (
-        'task call',
-        encoded_task_decoder('stored_text_echo'),
-        {wo.RepeatAnsRepairedSendTask, wo.RepeatAnsRepairedSendTaskBatch, wo.RepeatAnsRepairedRerunTaskRun},
-    ),
-    (
-        'workflow call',
-        encoded_workflow_decoder(_LOST_FLOW),
-        {
-            wo.RepeatAnsRepairedStartWorkflow,
-            wo.RepeatAnsRepairedStartWorkflowBatch,
-            wo.RepeatAnsRepairedRerunWorkflowRun,
-        },
-    ),
+    # The readers of a text that names its definition and has no definition of the program.
+    ('send', encoded_send_decoder('stored_text_echo'), {wo.RepeatAnsRepairedSendTask}),
+    ('send_batch', encoded_send_batch_decoder('stored_text_echo'), {wo.RepeatAnsRepairedSendTaskBatch}),
+    ('rerun of a task run', encoded_task_rerun_decoder('stored_text_echo'), {wo.RepeatAnsRepairedRerunTaskRun}),
+    ('start', encoded_start_decoder(_LOST_FLOW), {wo.RepeatAnsRepairedStartWorkflow}),
+    ('start_batch', encoded_start_batch_decoder(_LOST_FLOW), {wo.RepeatAnsRepairedStartWorkflowBatch}),
+    ('rerun of a workflow run', encoded_workflow_rerun_decoder(_LOST_FLOW), {wo.RepeatAnsRepairedRerunWorkflowRun}),
 )
 
 

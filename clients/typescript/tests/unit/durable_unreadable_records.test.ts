@@ -117,7 +117,7 @@ async function unreadableRecordOf(ledger: DurableLedger, call: Promise<unknown>)
     await call;
   } catch (thrown) {
     assert.ok(thrown instanceof UnreadableRecordSignal, String(thrown));
-    assert.equal(ledger.unreadable, thrown);
+    assert.equal(ledger.endedBy, thrown);
 
     return [thrown.record, thrown.declaredType, thrown.cause];
   }

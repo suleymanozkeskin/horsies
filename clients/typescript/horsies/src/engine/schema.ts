@@ -510,7 +510,8 @@ export function toWireJsonValue(schema: Schema<unknown>, value: unknown, path = 
     case "string":
       return typeof value === "string" ? textToWire(value, path) : doesNotFit(path, "string");
     case "int":
-      return typeof value === "number" && Number.isSafeInteger(value) ? schemaOk(value) : doesNotFit(path, "safe integer");
+      // An integer has no -0: adding 0 turns -0 into 0.
+      return typeof value === "number" && Number.isSafeInteger(value) ? schemaOk(value + 0) : doesNotFit(path, "safe integer");
     case "float":
       return typeof value === "number" && Number.isFinite(value) ? schemaOk(value) : doesNotFit(path, "finite number");
     case "bool":
@@ -543,7 +544,7 @@ export function toWireJsonValue(schema: Schema<unknown>, value: unknown, path = 
       return mapToWire(kind.value, value, path);
     case "intEnum":
       return typeof value === "number" && kind.values.includes(value)
-        ? schemaOk(value)
+        ? schemaOk(value + 0)
         : doesNotFit(path, `one of ${kind.values.join(", ")}`);
     case "none":
       return value === null ? schemaOk(null) : doesNotFit(path, "null");

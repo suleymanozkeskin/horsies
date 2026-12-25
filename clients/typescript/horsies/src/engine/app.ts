@@ -1079,10 +1079,23 @@ function unreadableRecordAnswer({ record, declaredType, cause }: UnreadableRecor
   return { kind: "RECORD_UNREADABLE", record, declaredType, cause };
 }
 
+/** The answer of a wake-up that `failure` ended: an unreadable record, or a raise. A raise goes to the log, where `code`
+ * names the body. */
+function answerOfFailure(failure: unknown, code: () => string): NativeDurableAnswer {
+  if (failure instanceof UnreadableRecordSignal) {
+    return unreadableRecordAnswer(failure);
+  }
+
+  logThrown(code(), failure);
+
+  return { kind: "RAISED", ...raisedFacts(failure) };
+}
+
 /**
  * Runs `body`, a durable body with the encode of what it returns, and gives the answer of its wake-up. A record that did not
- * read ends the wake-up, whatever the body did after it: a `catch` of the body takes the signal of the record, and a
- * fallback value would hide it. What the body threw goes to the log, where `code` names the body. It never throws.
+ * read, or a call that was refused before the core got it, ends the wake-up, whatever the body did after it: a `catch` of
+ * the body takes the error, and a fallback value would hide it. What the body threw, and a refusal that it caught, go to
+ * the log, where `code` names the body. It never throws.
  */
 export async function durableBodyAnswer(
   ledger: DurableLedger,
@@ -1092,21 +1105,11 @@ export async function durableBodyAnswer(
   try {
     const answer = await body();
 
-    return ledger.unreadable === undefined ? answer : unreadableRecordAnswer(ledger.unreadable);
+    return ledger.endedBy === undefined ? answer : answerOfFailure(ledger.endedBy, code);
   } catch (err) {
-    const unreadable = err instanceof UnreadableRecordSignal ? err : ledger.unreadable;
+    const failure = ledger.endedBy ?? err;
 
-    if (unreadable !== undefined) {
-      return unreadableRecordAnswer(unreadable);
-    }
-
-    if (err instanceof HorsiesSuspendSignal) {
-      return { kind: "SUSPENDED" };
-    }
-
-    logThrown(code(), err);
-
-    return { kind: "RAISED", ...raisedFacts(err) };
+    return failure instanceof HorsiesSuspendSignal ? { kind: "SUSPENDED" } : answerOfFailure(failure, code);
   }
 }
 
@@ -2345,13 +2348,15 @@ function decodeStepOutcome(
     }
 
     case "signal_consumed": {
-      if (out.payload !== null && out.payload.kind === "erased") {
+      if (out.payload?.kind === "erased") {
         return { erased: true };
       }
 
-      const raw = out.payload !== null && out.payload.kind === "decoded" ? out.payload.value : UTF8_ENCODER.encode("null");
+      if (out.payload === null) {
+        throw new HorsiesDefect("app.step", `core contract broken: step ${stepSeq} consumed a signal with no payload`);
+      }
 
-      return stepCompleted(decodeSchemaBytes(outputSchema, raw));
+      return stepCompleted(decodeSchemaBytes(outputSchema, out.payload.value));
     }
 
     case "system_failure": {

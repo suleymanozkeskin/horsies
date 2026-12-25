@@ -936,7 +936,7 @@ def _decode_step_outcome_wire(
             if isinstance(p, wo.ReadStepAnsOutcomeSignalConsumedPayloadErased):
                 return _value_erased(CallName.STEP)
             if p is None:
-                return Completed(None)
+                raise HorsiesDefect('wire.read_step', 'core contract broken: a consumed signal has no payload')
             return _completed_or_unreadable(decode_bytes(p.value, ok_tp), CallName.STEP)
         case wo.ReadStepAnsOutcomeSystemFailure(code=c, message=msg):
             match c:

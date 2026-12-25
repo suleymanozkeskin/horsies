@@ -339,6 +339,48 @@ async fn a_body_that_goes_on_after_an_unreadable_record_is_quarantined_and_recor
     );
 }
 
+/// The client refuses a call before the core gets it, and the body takes the
+/// refusal: it calls again and returns a value. The run quarantines with the
+/// text of the refusal, and the later call records nothing.
+#[tokio::test]
+async fn a_body_that_goes_on_after_a_refusal_of_the_client_is_quarantined_and_records_no_more() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let body = |ctx: DurableContextHandle| -> DurableBodyFuture {
+        Box::pin(async move {
+            let _recorded = ctx.now().await.expect("the call runs to its end");
+            ctx.keep_refused_call(&BoundedText::new("the step input does not encode"));
+            let _again = ctx
+                .new_id()
+                .await
+                .expect_err("a later call gets the refusal");
+            Ok(DurableBodyResult::Completed(b"ok".to_vec()))
+        })
+    };
+    let report = run_hosted(&fx, &begin(&fx).await, &body).await;
+    assert!(
+        matches!(
+            report.outcome,
+            DurableTurnOutcome::Quarantined {
+                reason: QuarantineReason::WorkflowCodeRaised,
+                ..
+            }
+        ),
+        "{:?}",
+        report.outcome
+    );
+    let recorded = DurableStepKind::RecordedValue.to_db_code();
+    assert_eq!(
+        journal(&fx, run)
+            .await
+            .iter()
+            .map(|row| (row.0, row.1))
+            .collect::<Vec<_>>(),
+        vec![(1, recorded)],
+        "the step of the first call, and no other"
+    );
+}
+
 /// The same for a synchronous read: a body that handles its refusal does not
 /// complete.
 #[tokio::test]

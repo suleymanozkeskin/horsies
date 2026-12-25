@@ -69,6 +69,25 @@ impl Task for Ratio {
     }
 }
 
+/// A task whose input is a float: a value that is no finite number does not encode.
+struct Half;
+
+#[horsies::task]
+impl Task for Half {
+    const NAME: &'static str = "values_half";
+    type Input = f64;
+    type Output = f64;
+    type Error = NoError;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30))
+    }
+
+    async fn run(_attempt: horsies::Attempt, input: f64) -> Result<f64, AttemptStop<NoError>> {
+        Ok(input / 2.0)
+    }
+}
+
 /// A task whose attempt publishes a number and reads it back as a text. Its output is the answer of the read.
 struct ReadsItsOwnValue;
 
@@ -176,6 +195,10 @@ enum Writing {
     Record,
     Return,
     MapKeyOfAnotherKind,
+    /// Another task makes the call. The body returns a value when that task panicked.
+    StepInputInAnotherTask,
+    /// As `StepInputInAnotherTask`, for a published value.
+    PublishInAnotherTask,
 }
 
 struct Writes;
@@ -214,6 +237,14 @@ impl DurableFunction for Writes {
                     .record(|| HashMap::from([((1_i64, 2_i64), 3_i64)]))
                     .await;
                 Ok(Ok(format!("recorded {value:?}")))
+            }
+            Writing::StepInputInAnotherTask => {
+                let half = in_another_task(async move { ctx.run_step(Half::call(f64::NAN)).await });
+                Ok(Ok(format!("the step gave {:?}", half.await.is_some())))
+            }
+            Writing::PublishInAnotherTask => {
+                let publish = in_another_task(async move { ctx.publish(RATE, f64::NAN).await });
+                Ok(Ok(format!("published {:?}", publish.await.is_some())))
             }
         }
     }
@@ -555,6 +586,7 @@ impl DurableFunction for NoValue {
 fn definitions() -> Definitions {
     Definitions::new()
         .task::<Ratio>()
+        .task::<Half>()
         .task::<ReadsItsOwnValue>()
         .task::<Packs>()
         .task::<FailsWithALongError>()
@@ -614,6 +646,8 @@ async fn a_value_that_json_cannot_hold_is_refused_where_a_run_writes_it() {
                 Writing::Record,
                 Writing::Return,
                 Writing::MapKeyOfAnotherKind,
+                Writing::StepInputInAnotherTask,
+                Writing::PublishInAnotherTask,
             ] {
                 found.push((writing, written(runtime, writing).await));
             }

@@ -42,9 +42,33 @@ def _normalize_rows(rows: Sequence[Sequence[object]]) -> list[list[object]]:
     return [[_normalize_cell(cell) for cell in row] for row in rows]
 
 
-def _extract_sqlstate(exc: BaseException) -> tuple[str | None, bool]:
-    """Extract PostgreSQL SQLSTATE and connection-loss hint from a driver exception.
+type _ConnectionState = Literal['CONNECTION_OPEN', 'CONNECTION_CLOSED', 'CONNECTION_STATE_UNKNOWN']
+"""What a driver says of its connection. `CONNECTION_STATE_UNKNOWN`: it has no closed mark that this library reads."""
 
+
+# SAFETY: `conn` is the caller connection of any driver; the function reads only its closed mark, and any other form of it is `CONNECTION_STATE_UNKNOWN`.
+def _connection_state(conn: object) -> _ConnectionState:
+    """What the driver says of its connection: `is_closed()` of asyncpg, `closed` of psycopg."""
+    is_closed = getattr(conn, 'is_closed', None)
+    if callable(is_closed):
+        try:
+            closed = is_closed()
+        except Exception:  # a connection that went back to its pool refuses every read
+            return 'CONNECTION_STATE_UNKNOWN'
+    else:
+        closed = getattr(conn, 'closed', None)
+    if not isinstance(closed, int):
+        return 'CONNECTION_STATE_UNKNOWN'
+    return 'CONNECTION_CLOSED' if closed else 'CONNECTION_OPEN'
+
+
+# SAFETY: `conn` is the caller connection of any driver; only `_connection_state` reads it.
+def _extract_sqlstate(exc: BaseException, conn: object) -> tuple[str | None, bool]:
+    """Extract PostgreSQL SQLSTATE and connection-loss hint from an exception of the driver of `conn`.
+
+    An `InterfaceError` or an `OperationalError` with no SQLSTATE has two causes: the connection is lost, or the driver
+    refused the statement (another statement runs on the connection). SQLAlchemy tells which in `connection_invalidated`,
+    and a driver connection by its closed mark. With neither, the connection counts as lost.
     An `OSError` is an error of the socket, or the `TimeoutError` that asyncpg raises for a statement that passed its
     `command_timeout`. In both cases the answer of the server did not come."""
     for val in (getattr(exc, 'sqlstate', None), getattr(exc, 'pgcode', None)):
@@ -52,10 +76,17 @@ def _extract_sqlstate(exc: BaseException) -> tuple[str | None, bool]:
             return val, val.startswith('08')
     orig = getattr(exc, 'orig', None)
     if isinstance(orig, BaseException):
-        return _extract_sqlstate(orig)
+        sqlstate, lost = _extract_sqlstate(orig, conn)
+        invalidated = getattr(exc, 'connection_invalidated', None)
+        if sqlstate is None and isinstance(invalidated, bool) and not isinstance(orig, OSError):
+            return None, invalidated
+        return sqlstate, lost
     cls_name = type(exc).__name__.lower()
-    lost = isinstance(exc, OSError) or any(tok in cls_name for tok in ('connectiondoesnotexist', 'operationalerror', 'interfaceerror'))
-    return None, lost
+    if isinstance(exc, OSError) or 'connectiondoesnotexist' in cls_name:
+        return None, True
+    if 'operationalerror' in cls_name or 'interfaceerror' in cls_name:
+        return None, _connection_state(conn) != 'CONNECTION_OPEN'
+    return None, False
 
 
 def _coerce_param(param: tuple[str, object]) -> object:
@@ -288,8 +319,8 @@ def _outcome_to_bridge(outcome: _StatementOutcome) -> dict[str, object]:
 
 
 # SAFETY: the generated stub of `horsies._core` types the driver answer as `dict[str, object]`; the answer has the fixed keys `ok`, `sqlstate`, `lost_connection` and `message`.
-def _failure_to_bridge(exc: BaseException) -> dict[str, object]:
-    sqlstate, lost = _extract_sqlstate(exc)
+def _failure_to_bridge(exc: Exception, conn: object) -> dict[str, object]:
+    sqlstate, lost = _extract_sqlstate(exc, conn)
     return {
         'ok': False,
         'sqlstate': sqlstate,
@@ -308,10 +339,10 @@ def make_async_driver_runner(conn: object) -> AsyncDriverRunner:
         statement = _read_statement(stmt)
         try:
             return _outcome_to_bridge(await _run_async_statement(conn, kind, statement))
-        except BaseException as exc:
-            if isinstance(exc, (KeyboardInterrupt, SystemExit, asyncio.CancelledError, HorsiesDefect)):
-                raise
-            return _failure_to_bridge(exc)
+        except HorsiesDefect:
+            raise
+        except Exception as exc:
+            return _failure_to_bridge(exc, conn)
 
     return _run
 
@@ -439,10 +470,10 @@ def make_blocking_driver_runner(conn: object) -> Callable[[dict[str, object]], d
         statement = _read_statement(stmt)
         try:
             return _outcome_to_bridge(_run_blocking_statement(conn, kind, statement))
-        except BaseException as exc:
-            if isinstance(exc, (KeyboardInterrupt, SystemExit, HorsiesDefect)):
-                raise
-            return _failure_to_bridge(exc)
+        except HorsiesDefect:
+            raise
+        except Exception as exc:
+            return _failure_to_bridge(exc, conn)
 
     return _run
 
