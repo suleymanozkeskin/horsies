@@ -25,9 +25,11 @@ the check (`ERROR_DATA_MEMBER_RESERVED`)."""
 def _take_no_default_from_reserved_members(error_class: type[Any]) -> None:
     """Gives each data field with a reserved name no default. Without this, `dataclass` takes the inherited member as the
     default, and a required field after it raises at import, before the check can report the name."""
-    for name in RESERVED_ERROR_MEMBERS:
-        if name in inspect.get_annotations(error_class) and name not in error_class.__dict__:
-            setattr(error_class, name, field())
+    data_fields = inspect.get_annotations(error_class)
+    if 'code' in data_fields and 'code' not in error_class.__dict__:
+        error_class.code = field()
+    if 'passed_up' in data_fields and 'passed_up' not in error_class.__dict__:
+        error_class.passed_up = field()
 
 
 class _DeclaredErrorKind(LookedAtKind):
