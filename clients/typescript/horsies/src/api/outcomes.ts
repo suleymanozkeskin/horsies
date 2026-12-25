@@ -232,3 +232,16 @@ export function ignoreOutcome(outcome: { readonly kind: string }): void {
     void (outcome as { readonly kind: string; readonly value?: { readonly kind: string } }).value?.kind;
   }
 }
+
+/** The outcome of a step or a child as a body returns it: a declared error in an `Err`, and any other outcome as it is.
+ * It reads no `kind` of an outcome of a call, so it marks nothing as looked at. */
+export function passedUpOutcome(outcome: { readonly kind: string }): object {
+  if (declaredErrorOf(outcome) !== undefined) {
+    return makeErr(outcome, undefined, "passedUp");
+  }
+
+  // An outcome that no call made (a literal of a test) has no ledger: a read of its `kind` marks nothing.
+  const kind = kindOfMadeOutcome(outcome) ?? outcome.kind;
+
+  return kind === "COMPLETED" || kind === "NOT_COMPLETED" ? outcome : makeErr(outcome, undefined, "passedUp");
+}

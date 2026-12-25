@@ -740,6 +740,36 @@ rule_case!(
     }
 );
 
+/// Gives the fixture a graph whose one task node names `queue`.
+fn set_node_queue(f: &mut Fixture, queue: &str) {
+    let spec = GraphTaskNodeSpec {
+        queue_override: Some(queue.to_owned()),
+        ..GraphTaskNodeSpec::new("t.a")
+    };
+    set_blueprint(
+        f,
+        bp(
+            vec![GraphNodeSpec::task(1, "n1".to_owned(), spec, vec![])],
+            GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1)]),
+        ),
+    );
+}
+
+#[test]
+fn a_node_queue_that_a_definition_names_has_no_problem() {
+    let mut fixture = Fixture::clean();
+    set_node_queue(&mut fixture, "low");
+    assert_eq!(fixture.problems(), Vec::new());
+}
+
+rule_case!(
+    a_node_queue_that_no_definition_names_is_node_queue_not_in_definitions,
+    NodeQueueNotInDefinitions,
+    |f| {
+        set_node_queue(&mut f, "bulk");
+    }
+);
+
 rule_case!(
     a_node_task_outside_the_step_definitions_is_node_definition_not_in_definitions,
     NodeDefinitionNotInDefinitions,

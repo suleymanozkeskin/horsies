@@ -164,7 +164,7 @@ macro_rules! async_program {
                             }
                             FirstOf2::Second(_closed) => {
                                 let _billed = ctx
-                                    .run_step(Bill::call(BillIn {
+                                    .run_step(Bill::step_call(BillIn {
                                         customer: input.customer.clone(),
                                         total,
                                     }))
@@ -213,7 +213,7 @@ macro_rules! async_program {
                     let take = g.signal_wait("take", USAGE.arrival(), SIGNAL_WINDOW);
                     let recorded = g.task_after(
                         "record",
-                        Record::call(RecordIn {
+                        Record::node_call(RecordIn {
                             usage: take.value(),
                         }),
                         AllOf::new().completed(&take),

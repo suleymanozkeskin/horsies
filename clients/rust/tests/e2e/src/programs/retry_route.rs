@@ -140,7 +140,7 @@ impl DurableFunction for RunRouted {
     }
 
     async fn run(ctx: WorkflowContext, value: RouteIn) -> Result<Routed, RunStop<TryLater>> {
-        let call = RoutedStep::call(value).priority(STEP_PRIORITY);
+        let call = RoutedStep::step_call(value).priority(STEP_PRIORITY);
         match ctx.run_step(call).await {
             Ok(done) => Ok(done),
             Err(StepError::Failed(declared)) => Err(RunStop::Failed(declared)),

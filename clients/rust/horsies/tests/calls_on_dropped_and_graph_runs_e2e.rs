@@ -89,7 +89,7 @@ impl Graph for OneNode {
         GraphSpec::new(Execution::Shared, DAY, "check".to_owned()).retention(Retention::days(1))
     }
     fn build(g: &mut GraphBuilder, input: String) -> GraphEnd<String> {
-        let node = g.task("node", Echo::call(input));
+        let node = g.task("node", Echo::node_call(input));
         g.end(&node, AllOf::new().completed(&node))
     }
 }
@@ -319,7 +319,7 @@ async fn a_signal_in_a_database_step_to_a_dropped_run_is_held_and_its_answer_nam
         let run = dropped_run(rt).await;
         let sender = started(rt.app().start(SignalsInStep::call(run)).await);
         let text = output_of(rt, &sender).await;
-        let Ok(DeferredCall::Signal(call)) = DeferredCall::parse(&text) else {
+        let Ok(DeferredCall::Signal(call)) = text.parse::<DeferredCall>() else {
             panic!("the step gives no held signal: {text}");
         };
         idle(rt).await;

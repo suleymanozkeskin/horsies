@@ -731,8 +731,17 @@ jobs:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
         run: cargo test --locked --no-fail-fast --manifest-path clients/rust/tests/ended-spans/Cargo.toml -- --test-threads 1
 
-      - name: Test the reader of the docs blocks
+      # The page on tests has a block that is a test on a database of its own.
+      - name: Create the database of the docs blocks
         if: ${{ !cancelled() }}
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: docker exec "$POSTGRES_CONTAINER" createdb -U postgres horsies_test_docs_blocks
+
+      - name: Test the reader of the docs blocks, and the blocks that are tests
+        if: ${{ !cancelled() }}
+        env:
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies_test_docs_blocks
         run: cargo test --locked --no-fail-fast --manifest-path clients/rust/tests/docs-check/Cargo.toml
 
       - name: Create the database of the showcase
