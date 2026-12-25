@@ -1024,9 +1024,9 @@ async function checkWaitsResolvedFromBelow(app: Horsies, runs: CrewRuns): Promis
 
     // guarantee: D15p
     assert.ok(
-      wait.endedAt.getTime() >= endedAt.getTime(),
+      wait.endedAt.toDate().getTime() >= endedAt.getTime(),
       `${name}: its run ended at ${endedAt.toISOString()}, after the recorded end of the wait of its parent, `
-        + wait.endedAt.toISOString(),
+        + wait.endedAt.toDate().toISOString(),
     );
   }
 }

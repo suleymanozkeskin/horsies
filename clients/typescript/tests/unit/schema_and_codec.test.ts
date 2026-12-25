@@ -297,7 +297,7 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
       assert.equal(reason.kind, "BUILT_IN_FAILURE");
       assert.equal(reason.code, "TASK_TIMEOUT");
       assert.equal(reason.detail, "attempt exceeded timeout");
-      assert.equal(reason.kind === "BUILT_IN_FAILURE" ? reason.endedAt.toISOString() : "", "2026-06-15T10:04:00.000Z");
+      assert.equal(reason.kind === "BUILT_IN_FAILURE" ? reason.endedAt.toDate().toISOString() : "", "2026-06-15T10:04:00.000Z");
     }
 
     assert.throws(
@@ -340,7 +340,7 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
     assert.equal(released.kind, "NOT_COMPLETED");
 
     // SAFETY: the node outcome type of a plain node omits the reason of a released child step; the wire gives it.
-    const releasedReason = (released as unknown as { reason: { kind: string; releasedAt: Date } }).reason;
+    const releasedReason = (released as unknown as { reason: { kind: string; releasedAt: Instant } }).reason;
 
     assert.equal(releasedReason.kind, "CHILD_STEP_RELEASED");
     assert.equal(releasedReason.releasedAt.toISOString(), "2026-06-15T10:06:00.000Z");
@@ -355,7 +355,7 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
 
     if (cancelled.kind === "NOT_COMPLETED" && cancelled.reason.kind === "CANCELLED") {
       assert.equal(cancelled.reason.code, "CANCELLED_BY_OPERATOR");
-      assert.equal(cancelled.reason.endedAt.toISOString(), "2026-06-15T10:05:00.000Z");
+      assert.equal(cancelled.reason.endedAt.toDate().toISOString(), "2026-06-15T10:05:00.000Z");
     } else {
       assert.fail("a cancelled node gives NOT_COMPLETED with a CANCELLED reason");
     }
@@ -370,7 +370,7 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
 
     if (deadlinePassed.kind === "NOT_COMPLETED" && deadlinePassed.reason.kind === "DEADLINE_PASSED") {
       assert.equal(deadlinePassed.reason.code, "DEADLINE_PASSED_BEFORE_ATTEMPT");
-      assert.equal(deadlinePassed.reason.endedAt.toISOString(), "2026-06-15T10:06:00.000Z");
+      assert.equal(deadlinePassed.reason.endedAt.toDate().toISOString(), "2026-06-15T10:06:00.000Z");
     } else {
       assert.fail("a deadline node gives NOT_COMPLETED with a DEADLINE_PASSED reason");
     }
@@ -388,7 +388,7 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
 
     // SAFETY: the node outcome of a graph child can end with the join reason; the test reads its fields.
     const joinReason = (endJoinNotMet as unknown as {
-      readonly reason: { readonly kind: string; readonly notCompleted: readonly string[]; readonly total: number; readonly endedAt: Date };
+      readonly reason: { readonly kind: string; readonly notCompleted: readonly string[]; readonly total: number; readonly endedAt: Instant };
     }).reason;
 
     assert.equal(joinReason.kind, "END_JOIN_NOT_MET");
@@ -558,7 +558,7 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
 
     if (releasedStepHook.end.kind === "NOT_COMPLETED" && releasedStepHook.end.reason.kind === "CHILD_STEP_RELEASED") {
       assert.ok(releasedStepHook.end.reason.child.toText().startsWith("wr_"));
-      assert.equal(releasedStepHook.end.reason.releasedAt.toISOString(), "2026-06-15T11:00:00.000Z");
+      assert.equal(releasedStepHook.end.reason.releasedAt.toDate().toISOString(), "2026-06-15T11:00:00.000Z");
     } else {
       assert.fail("a released step gives NOT_COMPLETED with a CHILD_STEP_RELEASED reason");
     }

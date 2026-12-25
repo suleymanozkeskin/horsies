@@ -1,5 +1,5 @@
 // An event carries an instant as whole nanoseconds since the epoch. That is above the integers that a `number` holds, so a
-// plain `JSON.parse` rounds it, and an instant on a whole millisecond can read one millisecond too early.
+// plain `JSON.parse` rounds it, and the instant can read as another one.
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
@@ -7,15 +7,16 @@ import { describe, test } from "node:test";
 import { WireEncodeError, WireEncoder, parseExactJson, parseWireJson } from "../../horsies/src/_catalog/wire_common.ts";
 import { decodeFeedEventJson, decodeWorkflowRunEventRaw } from "../../horsies/src/engine/subsurfaces.ts";
 import { decodeFeedEventFromJson } from "../../horsies/src/engine/wire_convert.ts";
+import { Instant } from "../../horsies/src/engine/value_kinds.ts";
 
-const FIRST = Date.parse("2026-12-24T19:59:36.433Z");
+const FIRST = BigInt(Date.parse("2026-12-24T19:59:36.433Z")) * 1_000n;
 
-/** 1,000 instants in a row, each on a whole millisecond. */
-const INSTANTS = Array.from({ length: 1_000 }, (_, index) => new Date(FIRST + index));
+/** 1,000 instants in a row, one microsecond apart. */
+const INSTANTS = Array.from({ length: 1_000 }, (_, index) => Instant.fromEpochMicroseconds(FIRST + BigInt(index)));
 
 /** The wire text of an end request whose window ends at `instant`. */
-function endRequestText(instant: Date): string {
-  return `["FeedNotice",["WorkflowRun",["EndRequested","0192f6a1-7b3c-7d4e-8f00-0123456789ab",${instant.getTime()}000000,["Given","stop"]]]]`;
+function endRequestText(instant: Instant): string {
+  return `["FeedNotice",["WorkflowRun",["EndRequested","0192f6a1-7b3c-7d4e-8f00-0123456789ab",${instant.epochMicroseconds}000,["Given","stop"]]]]`;
 }
 
 const READERS: Readonly<Record<string, (text: string) => unknown>> = {

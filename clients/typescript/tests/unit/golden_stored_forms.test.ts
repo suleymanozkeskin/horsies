@@ -37,7 +37,7 @@ import {
   reviveDeclaredOrSystemError,
   unwrapStoredValueBytes,
 } from "../../horsies/src/engine/schema.ts";
-import { isInstant } from "../../horsies/src/engine/value_kinds.ts";
+import { Instant, isInstant } from "../../horsies/src/engine/value_kinds.ts";
 import type { Schema } from "../../horsies/src/api/types.ts";
 import { decodeFeedEventRaw } from "../../horsies/src/engine/subsurfaces.ts";
 
@@ -467,7 +467,7 @@ describe("golden stored forms: refused texts", () => {
 // stored_forms/result_envelope.json and error_data.json: the client reads the ok value, or code, message, data.
 // ----------------------------------------------------------------------------------------------------------------
 
-const ENDED_AT = new Date("2026-12-18T00:00:00Z");
+const ENDED_AT = Instant.fromDate(new Date("2026-12-18T00:00:00Z"));
 
 const CARD_DECLINED = defineError(
   "CARD_DECLINED",

@@ -7,6 +7,7 @@ import { makeInvalidCall } from "../../horsies/src/engine/results.ts";
 import { makeEncodedError, makeEncodedValue, makeErrorDataErased } from "../../horsies/src/engine/ids.ts";
 import { endReason } from "../../horsies/src/engine/schema.ts";
 import { convertWorkflowRunNotice } from "../../horsies/src/engine/subsurfaces.ts";
+import { Instant } from "../../horsies/src/engine/value_kinds.ts";
 
 describe("an absent fact of the core", () => {
   it("a declared error with no data has no data member, and never the text null", () => {
@@ -29,7 +30,7 @@ describe("an absent fact of the core", () => {
   });
 
   it("a failure with no message has no detail, and a failure with an empty message keeps it", () => {
-    const endedAt = new Date(0);
+    const endedAt = Instant.fromDate(new Date(0));
 
     assert.equal("detail" in endReason("BUILT_IN_FAILURE", "UNHANDLED_EXCEPTION", undefined, endedAt), false);
     assert.equal(endReason("BUILT_IN_FAILURE", "UNHANDLED_EXCEPTION", "", endedAt).detail, "");

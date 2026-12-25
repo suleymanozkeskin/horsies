@@ -457,7 +457,7 @@ for (const runtime of RUNTIMES) {
 
             const exitedAt = Number(lines(`${base}.exit`)[0]);
 
-            slowest.push(first.end.endedAt.getTime() - exitedAt);
+            slowest.push(first.end.endedAt.toDate().getTime() - exitedAt);
           }
         }
 

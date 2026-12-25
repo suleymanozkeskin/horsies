@@ -172,7 +172,7 @@ export function originText(origin: Origin): string {
     case "RERUN_OF":
       return `RerunOf(source=${origin.source.toText()})`;
     case "SCHEDULED_FIRE":
-      return `ScheduledFire(schedule=${origin.schedule}, fire_time=${origin.fireTime.toISOString()})`;
+      return `ScheduledFire(schedule=${origin.schedule}, fire_time=${origin.fireTime.toDate().toISOString()})`;
   }
 }
 

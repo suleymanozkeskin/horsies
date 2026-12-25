@@ -266,7 +266,7 @@ describe("the fire times of a pattern", () => {
 
     assert.ok(result.kind === "OK");
     assert.deepEqual(
-      result.value.map((date) => date.toISOString()),
+      result.value.map((date) => date.toDate().toISOString()),
       ["2026-06-01T00:00:00.000Z", "2026-06-01T01:30:00.000Z", "2026-06-01T03:00:00.000Z"],
     );
   });
@@ -277,7 +277,7 @@ describe("the fire times of a pattern", () => {
     if (result.kind === "OK") {
       const [first, second] = result.value;
 
-      assert.equal((second?.getTime() ?? 0) - (first?.getTime() ?? 0), 1500);
+      assert.equal((second?.toDate().getTime() ?? 0) - (first?.toDate().getTime() ?? 0), 1500);
     }
   });
 

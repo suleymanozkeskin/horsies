@@ -126,12 +126,12 @@ function checkAttemptTiming(attempt: H.AttemptEnded, subject: string): void {
   assert.ok(attempt.beganAt !== undefined, `${subject}: attempt ${String(attempt.number)} has no beganAt`);
   // guarantee: O08p
   assert.ok(
-    attempt.beganAt !== undefined && attempt.claimedAt.getTime() <= attempt.beganAt.getTime(),
+    attempt.beganAt !== undefined && attempt.claimedAt.toDate().getTime() <= attempt.beganAt.toDate().getTime(),
     `${subject}: attempt ${String(attempt.number)} began before its claim: ${JSON.stringify(attempt)}`,
   );
   // guarantee: O11p
   assert.ok(
-    attempt.beganAt !== undefined && attempt.beganAt.getTime() <= attempt.end.endedAt.getTime(),
+    attempt.beganAt !== undefined && attempt.beganAt.toDate().getTime() <= attempt.end.endedAt.toDate().getTime(),
     `${subject}: attempt ${String(attempt.number)} ended before it began: ${JSON.stringify(attempt)}`,
   );
 }
@@ -162,10 +162,10 @@ function endFacts(facts: readonly H.AttemptFacts[], subject: string): EndFacts[]
 
 /** The wake-ups of the run that were running when the attempt began (they never overlap: one at the most). */
 function wakeUpsAround(attempt: H.AttemptEnded, wakeUps: readonly H.WakeUpEndedEvent[]): H.WakeUpEndedEvent[] {
-  const beganAt = attempt.beganAt?.getTime();
+  const beganAt = attempt.beganAt?.toDate().getTime();
 
   return wakeUps.filter(
-    (wakeUp) => beganAt !== undefined && wakeUp.beganAt.getTime() <= beganAt && beganAt <= wakeUp.endedAt.getTime(),
+    (wakeUp) => beganAt !== undefined && wakeUp.beganAt.toDate().getTime() <= beganAt && beganAt <= wakeUp.endedAt.toDate().getTime(),
   );
 }
 
@@ -397,8 +397,8 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
           checkAttemptEnd(fx0, "FX_QUOTE_BUSY", "quote_fx 1");
           checkAttemptEnd(fx1, null, "quote_fx 2");
           assert.notEqual(
-            fx0.claimedAt.getTime(),
-            fx1.claimedAt.getTime(),
+            fx0.claimedAt.toDate().getTime(),
+            fx1.claimedAt.toDate().getTime(),
             `the retry of quote_fx is longer than the linger window: the second attempt is a later wake-up: ${JSON.stringify(fx)}`,
           );
 
@@ -408,8 +408,8 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
             fxWakeUps.some(
               (event) =>
                 event.endedHow === "RE_ARMED"
-                && fx0.end.endedAt.getTime() <= event.endedAt.getTime()
-                && event.endedAt.getTime() <= fx1.claimedAt.getTime(),
+                && fx0.end.endedAt.toDate().getTime() <= event.endedAt.toDate().getTime()
+                && event.endedAt.toDate().getTime() <= fx1.claimedAt.toDate().getTime(),
             ),
             `quote_fx first wake-up did not end RE_ARMED between its two attempts: ${JSON.stringify(fxWakeUps)}`,
           );
@@ -529,7 +529,7 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
             JSON.stringify(lossEvents),
           );
           assert.ok(
-            lossEvents.every((event) => event.beganAt.getTime() <= event.endedAt.getTime()),
+            lossEvents.every((event) => event.beganAt.toDate().getTime() <= event.endedAt.toDate().getTime()),
             JSON.stringify(lossEvents),
           );
         });
@@ -1057,7 +1057,7 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
           const completedIn = completedAround[0];
 
           assert.ok(
-            completedIn !== undefined && completed.end.endedAt.getTime() <= completedIn.endedAt.getTime(),
+            completedIn !== undefined && completed.end.endedAt.toDate().getTime() <= completedIn.endedAt.toDate().getTime(),
             JSON.stringify({ attempts, wakeUps }),
           );
           // guarantee: D11p

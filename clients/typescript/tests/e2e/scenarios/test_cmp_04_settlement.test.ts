@@ -443,7 +443,7 @@ async function runSettlement(scenario: harness.Scenario, mode: Mode): Promise<vo
       `${JSON.stringify(waitEnds)}, ${new Date(lastChildEnd).toISOString()}`,
     );
     assert.ok(
-      invariants.eventsOf(parentEvents, "WAKE_UP_ENDED_EVENT").some((event) => event.endedAt.getTime() >= lastChildEnd),
+      invariants.eventsOf(parentEvents, "WAKE_UP_ENDED_EVENT").some((event) => event.endedAt.toDate().getTime() >= lastChildEnd),
       "the parent had no wake-up after the last child ended",
     );
 

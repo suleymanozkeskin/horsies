@@ -12,6 +12,7 @@ import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
 import * as mix from "./mix.ts";
+import { Instant } from "../../../horsies/src/engine/value_kinds.ts";
 
 describe("scenario harness checks fail on planted bad values", () => {
   test("harness: waitUntil fails when its read never gives a value", async () => {
@@ -119,9 +120,9 @@ describe("scenario harness checks fail on planted bad values", () => {
               number: 1,
               worker: "worker" as never,
               claims: 1,
-              claimedAt: new Date(2_000),
-              beganAt: new Date(1_000),
-              end: { kind: "ATTEMPT_COMPLETED", endedAt: new Date(3_000) },
+              claimedAt: Instant.fromDate(new Date(2_000)),
+              beganAt: Instant.fromDate(new Date(1_000)),
+              end: { kind: "ATTEMPT_COMPLETED", endedAt: Instant.fromDate(new Date(3_000)) },
               text: "ENDED COMPLETED",
             },
           ],
@@ -140,7 +141,7 @@ describe("scenario harness checks fail on planted bad values", () => {
           number: 1,
           worker: "worker" as never,
           claims: 1,
-          claimedAt: new Date(),
+          claimedAt: Instant.fromDate(new Date()),
           text: "OPEN",
         });
       },
@@ -180,9 +181,9 @@ describe("scenario harness checks fail on planted bad values", () => {
               number: 1,
               worker,
               claims: 1,
-              claimedAt: new Date(1_000),
-              beganAt: new Date(1_000),
-              end: { kind: "ATTEMPT_COMPLETED", endedAt: new Date(2_000) },
+              claimedAt: Instant.fromDate(new Date(1_000)),
+              beganAt: Instant.fromDate(new Date(1_000)),
+              end: { kind: "ATTEMPT_COMPLETED", endedAt: Instant.fromDate(new Date(2_000)) },
               text: "ENDED COMPLETED",
             },
             {
@@ -190,9 +191,9 @@ describe("scenario harness checks fail on planted bad values", () => {
               number: 1,
               worker,
               claims: 1,
-              claimedAt: new Date(2_000),
-              beganAt: new Date(2_000),
-              end: { kind: "ATTEMPT_COMPLETED", endedAt: new Date(3_000) },
+              claimedAt: Instant.fromDate(new Date(2_000)),
+              beganAt: Instant.fromDate(new Date(2_000)),
+              end: { kind: "ATTEMPT_COMPLETED", endedAt: Instant.fromDate(new Date(3_000)) },
               text: "ENDED COMPLETED",
             },
           ],
@@ -215,9 +216,9 @@ describe("scenario harness checks fail on planted bad values", () => {
             number: 1,
             worker: worker("worker A"),
             claims: 1,
-            claimedAt: new Date(1_000),
-            beganAt: new Date(1_000),
-            end: { kind: "ATTEMPT_ENDED_BY_HORSIES", code, endedBy: "RECOVERY", endedAt: new Date(2_000) },
+            claimedAt: Instant.fromDate(new Date(1_000)),
+            beganAt: Instant.fromDate(new Date(1_000)),
+            end: { kind: "ATTEMPT_ENDED_BY_HORSIES", code, endedBy: "RECOVERY", endedAt: Instant.fromDate(new Date(2_000)) },
             text: `ENDED BY_HORSIES ${code}`,
           },
           {
@@ -225,9 +226,9 @@ describe("scenario harness checks fail on planted bad values", () => {
             number: 2,
             worker: worker(nextWorker),
             claims: 1,
-            claimedAt: new Date(3_000),
-            beganAt: new Date(3_000),
-            end: { kind: "ATTEMPT_COMPLETED", endedAt: new Date(4_000) },
+            claimedAt: Instant.fromDate(new Date(3_000)),
+            beganAt: Instant.fromDate(new Date(3_000)),
+            end: { kind: "ATTEMPT_COMPLETED", endedAt: Instant.fromDate(new Date(4_000)) },
             text: "ENDED COMPLETED",
           },
         ],

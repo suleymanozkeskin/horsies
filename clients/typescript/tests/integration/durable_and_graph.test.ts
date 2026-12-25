@@ -433,7 +433,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         });
 
         if (first.kind === "TIME_REACHED") {
-          return ok({ winner: "TIMER", detail: first.reachedAt.toISOString() });
+          return ok({ winner: "TIMER", detail: first.reachedAt.toDate().toISOString() });
         }
 
         return ok({ winner: first.kind, detail: "" });

@@ -56,7 +56,7 @@ describe("SCH-02 two schedulers pause resume fire by hand and a data schedule th
 
         // Two schedulers: every fire time of `tick` has one run.
         const ticks = await helpers_g.waitFires(app, "tick", FIRES_SEEN);
-        const tickTimes = ticks.map((fire) => fire.fireTime.getTime());
+        const tickTimes = ticks.map((fire) => fire.fireTime.toDate().getTime());
 
         // guarantee: SC2
         assert.equal(new Set(tickTimes).size, ticks.length, "a fire time listed twice");
@@ -87,8 +87,8 @@ describe("SCH-02 two schedulers pause resume fire by hand and a data schedule th
         const during = await helpers_g.firesOf(app, "nightly");
 
         assert.deepEqual(
-          during.map((fire) => fire.fireTime.getTime()),
-          before.map((fire) => fire.fireTime.getTime()),
+          during.map((fire) => fire.fireTime.toDate().getTime()),
+          before.map((fire) => fire.fireTime.toDate().getTime()),
           "a fire while the schedule was paused",
         );
         const state = await app.schedules.state("nightly");
@@ -115,7 +115,7 @@ describe("SCH-02 two schedulers pause resume fire by hand and a data schedule th
 
         await harness.waitUntil(
           async () =>
-            (await helpers_g.firesOf(app, "tick")).some((fire) => fire.fireTime.getTime() > restartedAt.getTime())
+            (await helpers_g.firesOf(app, "tick")).some((fire) => fire.fireTime.toDate().getTime() > restartedAt.getTime())
               ? true
               : undefined,
           { bound: STEP_BOUND, what: "a tick fire by a restarted scheduler" },
@@ -127,8 +127,8 @@ describe("SCH-02 two schedulers pause resume fire by hand and a data schedule th
         assert.equal(restartedState.kind === "FOUND" ? restartedState.value.state : undefined, "PAUSED", JSON.stringify(restartedState));
         // guarantee: SC11
         assert.deepEqual(
-          (await helpers_g.firesOf(app, "nightly")).map((fire) => fire.fireTime.getTime()),
-          before.map((fire) => fire.fireTime.getTime()),
+          (await helpers_g.firesOf(app, "nightly")).map((fire) => fire.fireTime.toDate().getTime()),
+          before.map((fire) => fire.fireTime.toDate().getTime()),
           "a fire after restart while paused",
         );
         const resumed = await app.schedules.resume("nightly", { reason: "scenario" });
@@ -138,7 +138,7 @@ describe("SCH-02 two schedulers pause resume fire by hand and a data schedule th
         const after = await harness.waitUntil(
           async () => {
             const fired = (await helpers_g.firesOf(app, "nightly")).filter(
-              (fire) => fire.fireTime.getTime() > lastBefore.getTime(),
+              (fire) => fire.fireTime.toDate().getTime() > lastBefore.toDate().getTime(),
             );
 
             return fired.length >= NIGHTLY_CATCH_UP + 1 ? fired : undefined;
@@ -155,10 +155,10 @@ describe("SCH-02 two schedulers pause resume fire by hand and a data schedule th
           NIGHTLY_CATCH_UP,
           { subject: "nightly" },
         );
-        assert.ok(pausedAt.getTime() >= lastBefore.getTime(), JSON.stringify({ pausedAt, lastBefore }));
+        assert.ok(pausedAt.getTime() >= lastBefore.toDate().getTime(), JSON.stringify({ pausedAt, lastBefore }));
 
         // A fire by hand: Fired once, then AlreadyFired with the same run.
-        const byHand = new Date(lastBefore.getTime() - 3_600_000);
+        const byHand = new Date(lastBefore.toDate().getTime() - 3_600_000);
 
         byHand.setMilliseconds(0);
         const fired = await app.schedules.fire("tick", { fireTime: byHand, reason: "scenario" });
@@ -175,7 +175,7 @@ describe("SCH-02 two schedulers pause resume fire by hand and a data schedule th
 
         if (again.kind === "ALREADY_FIRED") {
           assert.ok(invariants.isSameId(again.run.id, fired.run.id), JSON.stringify({ again, fired }));
-          assert.equal(again.fireTime.getTime(), fired.fireTime.getTime(), JSON.stringify({ again, fired }));
+          assert.equal(again.fireTime.toDate().getTime(), fired.fireTime.toDate().getTime(), JSON.stringify({ again, fired }));
         }
 
         const firedRun = fired.run;
@@ -190,7 +190,7 @@ describe("SCH-02 two schedulers pause resume fire by hand and a data schedule th
         assert.equal(waited.kind, "COMPLETED", JSON.stringify(waited));
 
         const listed = (await helpers_g.firesOf(app, "tick")).filter(
-          (fire) => fire.fireTime.getTime() === fired.fireTime.getTime(),
+          (fire) => fire.fireTime.toDate().getTime() === fired.fireTime.toDate().getTime(),
         );
 
         assert.equal(listed.length, 1, JSON.stringify(listed));
@@ -271,12 +271,12 @@ describe("SCH-02 two schedulers pause resume fire by hand and a data schedule th
           assert.notEqual(nextFireAt, undefined, JSON.stringify(auditState.value));
           assert.ok(
             nextFireAt !== undefined
-              && nextFireAt.getTime() >= changedAt.getTime() + harness.durationMs(AUDIT_CHANGED_EVERY) - harness.durationMs(SETTLE),
+              && nextFireAt.toDate().getTime() >= changedAt.getTime() + harness.durationMs(AUDIT_CHANGED_EVERY) - harness.durationMs(SETTLE),
             JSON.stringify(auditState.value),
           );
           assert.ok(
             nextFireAt !== undefined
-              && nextFireAt.getTime() <= changedAt.getTime() + harness.durationMs(AUDIT_CHANGED_EVERY) + harness.durationMs(STEP_BOUND),
+              && nextFireAt.toDate().getTime() <= changedAt.getTime() + harness.durationMs(AUDIT_CHANGED_EVERY) + harness.durationMs(STEP_BOUND),
             JSON.stringify(auditState.value),
           );
         }
@@ -353,7 +353,7 @@ describe("SCH-02 two schedulers pause resume fire by hand and a data schedule th
 
         for (const [name, fires] of scheduleFires) {
           assert.equal(
-            new Set(fires.map((fire) => fire.fireTime.getTime())).size,
+            new Set(fires.map((fire) => fire.fireTime.toDate().getTime())).size,
             fires.length,
             `${name}: a fire time listed twice`,
           );
@@ -386,7 +386,7 @@ describe("SCH-02 two schedulers pause resume fire by hand and a data schedule th
                   JSON.stringify({ fire, state }),
                 );
                 // guarantee: SC11
-                assert.ok(state.value.sentAt.getTime() >= fire.fireTime.getTime(), JSON.stringify({ fire, state }));
+                assert.ok(state.value.sentAt.toDate().getTime() >= fire.fireTime.toDate().getTime(), JSON.stringify({ fire, state }));
               }
 
               freshReads.push([ref, expected]);
@@ -395,7 +395,7 @@ describe("SCH-02 two schedulers pause resume fire by hand and a data schedule th
               const made = await app.state(ref);
 
               // guarantee: SC11
-              assert.ok(made.kind === "FOUND" && made.value.startedAt.getTime() >= fire.fireTime.getTime(), JSON.stringify({ fire, made }));
+              assert.ok(made.kind === "FOUND" && made.value.startedAt.toDate().getTime() >= fire.fireTime.toDate().getTime(), JSON.stringify({ fire, made }));
               const expected = { kind: "COMPLETED", value: { label: name } };
 
               await invariants.checkOrigin(app, ref, {

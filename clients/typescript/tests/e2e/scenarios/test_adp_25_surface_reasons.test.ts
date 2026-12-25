@@ -614,7 +614,7 @@ test("surface_02_schedule_ownership_and_fire_time_reasons", async () => {
       const fired = await app.schedules.fire("sr_data_sched", { fireTime: fireAt, reason: "surface: fire the slot" });
 
       mustBe(fired, "FIRED");
-      assert.equal(fired.fireTime.getTime(), fireAt.getTime(), JSON.stringify(fired));
+      assert.equal(fired.fireTime.toDate().getTime(), fireAt.toDate().getTime(), JSON.stringify(fired));
       assert.equal(fired.run.id.kind, "TASK_RUN_ID", JSON.stringify(fired));
 
       const changedData = await app.schedules.change({
@@ -759,7 +759,7 @@ test("surface_02_child_drain_clock_reads_running_while_a_thread_occupant_is_stuc
       assert.ok(["ISOLATED", "SHARED_ASYNC", "SHARED_THREAD"].includes(child.mode), JSON.stringify(child));
       assert.ok(clock.startedAt <= clock.deadline, JSON.stringify(clock));
       assert.equal(
-        clock.deadline.getTime() - clock.startedAt.getTime(),
+        clock.deadline.toDate().getTime() - clock.startedAt.toDate().getTime(),
         DRAIN_DEADLINE_SECONDS * 1000,
         JSON.stringify(clock),
       );
@@ -1480,7 +1480,7 @@ test("surface_02_run_states_summaries_and_keyed_open_ended", async () => {
         const endFields = await workflowState(app, activeRun);
         const requestedAt = helpersH.must(endFields.endRequestedAt, JSON.stringify(endFields));
         const windowEndsAt = helpersH.must(endFields.endWindowEndsAt, JSON.stringify(endFields));
-        const windowMs = windowEndsAt.getTime() - requestedAt.getTime();
+        const windowMs = windowEndsAt.toDate().getTime() - requestedAt.toDate().getTime();
         const askedMs = harness.durationMs(endWindow);
 
         assert.ok(askedMs - 1000 <= windowMs && windowMs <= askedMs, JSON.stringify(endFields));

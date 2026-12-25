@@ -635,7 +635,7 @@ describe("SIG-03 a sleep node holds no seat and no claim", () => {
 
         // guarantee: G01p
         assert.ok(
-          attempt.beganAt.getTime() < due,
+          attempt.beganAt.toDate().getTime() < due,
           `the one seat was busy until the sleep ended at ${new Date(due).toISOString()}: ${JSON.stringify(attempt)}`,
         );
 

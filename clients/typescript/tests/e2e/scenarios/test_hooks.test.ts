@@ -539,7 +539,7 @@ describe("HOK-01 end hooks on every trigger with typed inputs, a failing hook, a
           );
 
           await helpersH.waitUntil(
-            async () => ((await helpersG.databaseTime(app)).getTime() > deadline.getTime() ? true : undefined),
+            async () => ((await helpersG.databaseTime(app)).getTime() > deadline.toDate().getTime() ? true : undefined),
             { bound: harness.STEP_BOUND, what: "g3: the database clock past the late_label deadline" },
           );
           const resumedLate = await app.queues.resume(LATE_QUEUE.name, { reason: "hok01: let late_label expire" });

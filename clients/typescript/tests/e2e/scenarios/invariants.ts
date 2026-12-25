@@ -316,7 +316,7 @@ export function checkWakeUpsSerial(
   events: readonly HistoryEntry[],
 ): Extract<H.WorkflowRunEvent, { readonly kind: "WAKE_UP_ENDED_EVENT" }>[] {
   const wakeUps = eventsOf(events, "WAKE_UP_ENDED_EVENT").sort(
-    (left, right) => left.beganAt.getTime() - right.beganAt.getTime(),
+    (left, right) => left.beganAt.toDate().getTime() - right.beganAt.toDate().getTime(),
   );
 
   for (let index = 1; index < wakeUps.length; index += 1) {
@@ -324,8 +324,8 @@ export function checkWakeUpsSerial(
     const current = wakeUps[index] as (typeof wakeUps)[number];
 
     assert.ok(
-      current.beganAt.getTime() >= previous.endedAt.getTime(),
-      `wake-up ended at ${previous.endedAt.toISOString()}, next wake-up began at ${current.beganAt.toISOString()}`,
+      current.beganAt.toDate().getTime() >= previous.endedAt.toDate().getTime(),
+      `wake-up ended at ${previous.endedAt.toDate().toISOString()}, next wake-up began at ${current.beganAt.toDate().toISOString()}`,
     );
   }
 

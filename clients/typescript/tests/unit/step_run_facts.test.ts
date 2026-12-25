@@ -104,8 +104,8 @@ describe("the run of a step read", () => {
     const facts = decodeStepFacts(row("TASK", "SUCCEEDED", { taskRunId: RUN_UUID, end: "COMPLETED", endedAt: 1_800_000_000_123_000 }));
 
     assert.ok(facts.state === "ENDED");
-    assert.equal(facts.recordedAt.getTime(), 1_800_000_000_000);
-    assert.equal(facts.endedAt.getTime(), 1_800_000_000_123);
+    assert.equal(facts.recordedAt.toDate().getTime(), 1_800_000_000_000);
+    assert.equal(facts.endedAt.toDate().getTime(), 1_800_000_000_123);
   });
 
   it("an ended step without an end time is a defect that names the step", () => {

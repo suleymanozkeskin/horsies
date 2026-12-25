@@ -100,7 +100,7 @@ async function checkLoadEnd(
   const events = await invariants.history(app, run);
 
   const wakeUps = [...invariants.eventsOf(events, "WAKE_UP_ENDED_EVENT")].sort(
-    (left, right) => left.beganAt.getTime() - right.beganAt.getTime(),
+    (left, right) => left.beganAt.toDate().getTime() - right.beganAt.toDate().getTime(),
   );
 
   const generations = wakeUps.map((event) => event.generation);

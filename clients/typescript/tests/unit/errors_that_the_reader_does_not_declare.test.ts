@@ -11,11 +11,12 @@ import { defineError, defineTask } from "../../horsies/src/engine/definitions.ts
 import { makeValueUnreadable } from "../../horsies/src/engine/results.ts";
 import { decodeSchemaBytes, h, reviveFailedStep } from "../../horsies/src/engine/schema.ts";
 import { Duration } from "../../horsies/src/engine/units.ts";
+import { Instant } from "../../horsies/src/engine/value_kinds.ts";
 
 const NEW_CODE = "CARD_EXPIRED";
 const DETAIL = "the stored error code 'CARD_EXPIRED' is not declared by the definition of this reader";
 const DECLINED = defineError("DECLINED", h.object({ note: h.string() }));
-const ENDED_AT = new Date("2026-12-01T00:00:00Z");
+const ENDED_AT = Instant.fromDate(new Date("2026-12-01T00:00:00Z"));
 
 const charge = defineTask({
   name: "charge",

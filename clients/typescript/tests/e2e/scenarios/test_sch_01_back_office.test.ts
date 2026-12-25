@@ -99,7 +99,7 @@ describe("SCH-01 a scheduler fires a graph a durable and a limited flow with cat
         assert.ok(syncFirst !== undefined, JSON.stringify(syncBefore));
         void (await first.terminate());
         const downSince = await helpers_g.databaseTime(app);
-        const lastBefore = new Date(Math.max(...syncBefore.map((fire) => fire.fireTime.getTime())));
+        const lastBefore = new Date(Math.max(...syncBefore.map((fire) => fire.fireTime.toDate().getTime())));
 
         await helpers_g.passDatabaseTime(app, DOWNTIME, "the scheduler stayed down");
         const second = workers.start(locator, { name: "w2" });
@@ -109,7 +109,7 @@ describe("SCH-01 a scheduler fires a graph a durable and a limited flow with cat
         const after = await harness.waitUntil(
           async () => {
             const fired = (await helpers_g.firesOf(app, "sync")).filter(
-              (fire) => fire.fireTime.getTime() > lastBefore.getTime(),
+              (fire) => fire.fireTime.toDate().getTime() > lastBefore.getTime(),
             );
 
             return fired.length >= SYNC_CATCH_UP + 1 ? fired : undefined;
@@ -127,7 +127,7 @@ describe("SCH-01 a scheduler fires a graph a durable and a limited flow with cat
           { subject: "sync" },
         );
         // guarantee: SC9
-        assert.ok(downSince.getTime() >= syncFirst.fireTime.getTime(), JSON.stringify({ downSince, syncFirst }));
+        assert.ok(downSince.getTime() >= syncFirst.fireTime.toDate().getTime(), JSON.stringify({ downSince, syncFirst }));
 
         // A long quota_check holds the only place: the next fire of `quota` is refused and stays refused.
         const holderStart = await helpers_g.databaseTime(app);
@@ -158,7 +158,7 @@ describe("SCH-01 a scheduler fires a graph a durable and a limited flow with cat
               if (
                 entry.kind === "FIRE_REFUSED"
                 && entry.code === "RUN_LIMIT_FULL"
-                && entry.fireTime.getTime() > holderStart.getTime()
+                && entry.fireTime.toDate().getTime() > holderStart.getTime()
               ) {
                 return entry;
               }
@@ -198,7 +198,7 @@ describe("SCH-01 a scheduler fires a graph a durable and a limited flow with cat
         await helpers_g.waitFires(app, "quota", quotaFired + 2, { allowed: ALLOWED_REFUSALS["quota"] ?? new Set() });
 
         const sameTime = (await helpers_g.historyOf(app, "quota")).filter(
-          (entry) => entry.fireTime.getTime() === refusal.fireTime.getTime(),
+          (entry) => entry.fireTime.toDate().getTime() === refusal.fireTime.toDate().getTime(),
         );
 
         // guarantee: E18p
@@ -213,7 +213,7 @@ describe("SCH-01 a scheduler fires a graph a durable and a limited flow with cat
         const pausedAt = await helpers_g.databaseTime(app);
 
         const unbuiltFire = await harness.waitUntil(
-          async () => (await helpers_g.firesOf(app, "rollup")).find((fire) => fire.fireTime.getTime() > pausedAt.getTime()),
+          async () => (await helpers_g.firesOf(app, "rollup")).find((fire) => fire.fireTime.toDate().getTime() > pausedAt.getTime()),
           { bound: STEP_BOUND, what: "a rollup fire while its queue is paused" },
         );
 

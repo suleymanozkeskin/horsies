@@ -135,7 +135,7 @@ async function endOfALateStep(ctx: WorkflowContext): Promise<string> {
 
   const text =
     ended.kind === "NOT_COMPLETED" && ended.reason.kind === "DEADLINE_PASSED"
-      ? `${ended.reason.code} ${ended.reason.endedAt.toISOString()}`
+      ? `${ended.reason.code} ${ended.reason.endedAt.toDate().toISOString()}`
       : ended.kind;
 
   lateEnds.push(text);

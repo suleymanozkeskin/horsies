@@ -204,7 +204,7 @@ describe("DUR-03 the other members of a first wait", () => {
 
               assert.ok(wait?.state === "ENDED", JSON.stringify(wait));
               assert.ok(
-                wait.endedAt.getTime() - wait.recordedAt.getTime() >= harness.durationMs(SHORT_WINDOW) - 1,
+                wait.endedAt.toDate().getTime() - wait.recordedAt.toDate().getTime() >= harness.durationMs(SHORT_WINDOW) - 1,
                 `the wait ended before its bound: ${JSON.stringify(wait)}`,
               );
             }

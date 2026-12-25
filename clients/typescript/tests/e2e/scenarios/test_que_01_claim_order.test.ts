@@ -200,8 +200,8 @@ describe("QUE-01 the claim order of one queue", () => {
         );
         // guarantee: D12p
         assert.equal(
-          state.value.deadline?.getTime(),
-          state.value.dueAt.getTime() + harness.durationMs(OPTION_START_BY),
+          state.value.deadline?.toDate().getTime(),
+          state.value.dueAt.toDate().getTime() + harness.durationMs(OPTION_START_BY),
           `the step has another deadline: ${JSON.stringify(state)}`,
         );
         await ledger.openGate(url, holdGate(SEAT));

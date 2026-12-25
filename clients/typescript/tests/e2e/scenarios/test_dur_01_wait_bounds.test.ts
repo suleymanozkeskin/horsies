@@ -87,7 +87,7 @@ async function ringUntilTheWaitsReturn(
           return undefined;
         }
 
-        if (wait.state !== "ENDED" && now <= wait.recordedAt.getTime() + LATEST_RETURN_MS) {
+        if (wait.state !== "ENDED" && now <= wait.recordedAt.toDate().getTime() + LATEST_RETURN_MS) {
           return undefined;
         }
 
@@ -136,7 +136,7 @@ describe("DUR-01 waits for events outside the run return at their until bound", 
               wait.state === "ENDED",
               `the ${awaited} wait did not return at its bound: ${JSON.stringify(wait)}`,
             );
-            const tookMs = wait.endedAt.getTime() - wait.recordedAt.getTime();
+            const tookMs = wait.endedAt.toDate().getTime() - wait.recordedAt.toDate().getTime();
 
             // guarantee: P8-2
             assert.ok(
@@ -210,7 +210,7 @@ describe("DUR-01 waits for events outside the run return at their until bound", 
           wait !== undefined && wait.state === "ENDED",
           `the wait of the idle worker did not return: ${JSON.stringify(wait)}`,
         );
-        const tookMs = wait.endedAt.getTime() - wait.recordedAt.getTime();
+        const tookMs = wait.endedAt.toDate().getTime() - wait.recordedAt.toDate().getTime();
 
         // guarantee: P8-2
         assert.ok(
@@ -235,7 +235,7 @@ describe("DUR-01 waits for events outside the run return at their until bound", 
         const wait = await returnedWait(app, desk, "END_REQUEST");
 
         assert.ok(wait !== undefined && wait.state === "ENDED", `the wait did not return: ${JSON.stringify(wait)}`);
-        const tookMs = wait.endedAt.getTime() - wait.recordedAt.getTime();
+        const tookMs = wait.endedAt.toDate().getTime() - wait.recordedAt.toDate().getTime();
 
         // guarantee: P8-2
         assert.ok(
@@ -271,10 +271,10 @@ describe("DUR-01 waits for events outside the run return at their until bound", 
         const state = await app.state(desk);
 
         assert.ok(state.kind === "FOUND", JSON.stringify(state));
-        const deadlineMs = state.value.dueAt.getTime() + RUN_DEADLINE_MS;
+        const deadlineMs = state.value.dueAt.toDate().getTime() + RUN_DEADLINE_MS;
 
         // guarantee: R52p
-        assert.equal(state.value.deadline?.getTime(), deadlineMs, JSON.stringify(state));
+        assert.equal(state.value.deadline?.toDate().getTime(), deadlineMs, JSON.stringify(state));
 
         const endingAt = (await invariants.history(app, desk)).find(
           (entry) =>

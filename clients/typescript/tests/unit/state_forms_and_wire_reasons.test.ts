@@ -9,6 +9,7 @@ import { isWireReason, refusalFromRecord } from "../../horsies/src/engine/result
 import type { Quarantine } from "../../horsies/src/index.ts";
 import { taskRunStatus, workflowRunStatus } from "../../horsies/src/engine/wire_convert.ts";
 import { refusalRecordOf } from "../support/refusal_records.ts";
+import { Instant } from "../../horsies/src/engine/value_kinds.ts";
 
 const SAMPLE_UUID = "01945a2b-7c3d-7e8f-9a0b-1c2d3e4f5a6b";
 
@@ -48,7 +49,7 @@ describe("text forms of the run states", () => {
     id: /* SAFETY: the id is not read by the text form. */ {} as Quarantine["id"],
     reason: "JOURNAL_MISMATCH",
     detail: "d",
-    since: new Date(0),
+    since: Instant.fromDate(new Date(0)),
   };
 
   it("a task run state", () => {

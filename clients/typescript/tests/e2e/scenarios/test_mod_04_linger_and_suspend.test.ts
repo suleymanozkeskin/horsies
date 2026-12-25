@@ -227,8 +227,8 @@ describe("MOD-04 the linger and the suspend of a wake-up", () => {
             const beganAt = helpersH.must(attempt.beganAt, `step ${String(number)} never began`);
 
             assert.ok(
-              wakeUp.beganAt.getTime() <= beganAt.getTime()
-              && attempt.end.endedAt.getTime() <= wakeUp.endedAt.getTime(),
+              wakeUp.beganAt.toDate().getTime() <= beganAt.toDate().getTime()
+              && attempt.end.endedAt.toDate().getTime() <= wakeUp.endedAt.toDate().getTime(),
               `step ${String(number)} ran outside the wake-up: ${JSON.stringify(attempt)}, ${JSON.stringify(wakeUp)}`,
             );
             expected.push({ body: "quick_step", key: quickKey(RUN, number), run: step });
@@ -272,7 +272,7 @@ describe("MOD-04 the linger and the suspend of a wake-up", () => {
 
           assert.ok(invariants.isSameId(lingered.worker, firstId), JSON.stringify(lingered));
           assert.ok(
-            lingered.endedAt.getTime() - lingered.beganAt.getTime() >= harness.durationMs(SHORT_LINGER),
+            lingered.endedAt.toDate().getTime() - lingered.beganAt.toDate().getTime() >= harness.durationMs(SHORT_LINGER),
             `the wake-up suspended before its linger passed: ${JSON.stringify(lingered)}`,
           );
 

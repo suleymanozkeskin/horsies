@@ -38,7 +38,7 @@ export interface Program {
 
 function fireKey(origin: Origin): string {
   if (origin.kind === "SCHEDULED_FIRE") {
-    return origin.fireTime.toISOString();
+    return origin.fireTime.toDate().toISOString();
   }
 
   throw new Error(`a scheduled run with the origin ${JSON.stringify(origin)}`);

@@ -131,7 +131,7 @@ describe("SIG-05 end requests reach durable parents with every kind of open chil
           if (again.kind === "EARLIER_END_REQUEST_KEPT") {
             // guarantee: X07p
             assert.ok(
-              firstWindow !== undefined && again.windowEndsAt.getTime() === firstWindow.getTime(),
+              firstWindow !== undefined && again.windowEndsAt.toDate().getTime() === firstWindow.getTime(),
               JSON.stringify(again),
             );
           }
@@ -229,7 +229,7 @@ describe("SIG-05 end requests reach durable parents with every kind of open chil
               )?.at;
 
               assert.ok(endedAt !== undefined, "no end event");
-              assert.ok(onlyFlush.recordedAt.getTime() <= endedAt.getTime(), `${onlyFlush.recordedAt.toISOString()} after ${endedAt.toISOString()}`);
+              assert.ok(onlyFlush.recordedAt.toDate().getTime() <= endedAt.getTime(), `${onlyFlush.recordedAt.toDate().toISOString()} after ${endedAt.toISOString()}`);
 
               const flushEffectAt = events.find(
                 (entry) => entry.event.kind === "WORKFLOW_RUN_ENDED_EVENT",

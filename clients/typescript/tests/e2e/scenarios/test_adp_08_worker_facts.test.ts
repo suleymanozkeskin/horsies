@@ -176,7 +176,7 @@ describe("the facts of a live worker", () => {
         assert.deepEqual([child.occupants, child.stuck], [2, 1], JSON.stringify(child));
         // guarantee: O6
         assert.ok(child.drain.kind === "RUNNING", `drain clock of the draining child: ${JSON.stringify(child)}`);
-        const clock = child.drain.deadline.getTime() - child.drain.startedAt.getTime();
+        const clock = child.drain.deadline.toDate().getTime() - child.drain.startedAt.toDate().getTime();
 
         // guarantee: O6
         assert.ok(Math.abs(clock - harness.durationMs(DRAIN_LIMIT)) < 1_000, JSON.stringify(child.drain));

@@ -102,7 +102,7 @@ export interface ReportIn {
 export function fireKey(origin: Origin): string {
   switch (origin.kind) {
     case "SCHEDULED_FIRE":
-      return origin.fireTime.toISOString();
+      return origin.fireTime.toDate().toISOString();
     case "SENT_BY_CALLER":
       return "hand";
     case "END_HOOK_OF":

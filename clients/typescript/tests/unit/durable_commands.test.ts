@@ -111,7 +111,7 @@ describe("the good answers of a command of a durable function", () => {
       const outcome = await ctx.requestEnd(flowRun, { reason: "release", window: Duration.minutes(1) });
 
       assert.equal(outcome.kind, kind);
-      assert.ok("windowEndsAt" in outcome && outcome.windowEndsAt.getTime() === AT / 1_000);
+      assert.ok("windowEndsAt" in outcome && outcome.windowEndsAt.toDate().getTime() === AT / 1_000);
     });
   }
 

@@ -329,7 +329,7 @@ describe("definition constructors and SchedulePattern.fireTimes", () => {
 
     assert.equal(hourlyRes.kind, "OK");
     assert.equal(hourlyRes.value.length, 3);
-    assert.equal(hourlyRes.value[0]?.toISOString(), "2026-06-01T00:30:00.000Z");
+    assert.equal(hourlyRes.value[0]?.toDate().toISOString(), "2026-06-01T00:30:00.000Z");
 
     const dailyRes = SchedulePattern.daily({ hour: 9, minute: 0 }).fireTimes({
       timezone: "UTC",

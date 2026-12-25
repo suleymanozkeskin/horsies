@@ -401,7 +401,7 @@ function checkEventTimes(events: readonly H.EventAtPosition<H.FeedEvent>[], earl
     const event = item.event;
 
     // guarantee: O1
-    assert.ok(earliest <= item.at && item.at <= latest, `${event.kind} at ${item.at.toISOString()}, outside ${earliest.toISOString()} to ${latest.toISOString()}`);
+    assert.ok(earliest <= item.at && item.at <= latest, `${event.kind} at ${item.at.toDate().toISOString()}, outside ${earliest.toISOString()} to ${latest.toISOString()}`);
 
     if (event.kind === "TASK_RUN_SENT_EVENT" || event.kind === "WORKFLOW_RUN_STARTED_EVENT") {
       started.set(event.run.toText(), item.at);
@@ -411,7 +411,7 @@ function checkEventTimes(events: readonly H.EventAtPosition<H.FeedEvent>[], earl
       const startedAt = helpersH.must(started.get(event.run.toText()), `no start of ${event.run.toText()}`);
 
       // guarantee: O1
-      assert.ok(startedAt <= item.at, `${event.run.toText()} ended at ${item.at.toISOString()}, before its start at ${startedAt.toISOString()}`);
+      assert.ok(startedAt <= item.at, `${event.run.toText()} ended at ${item.at.toDate().toISOString()}, before its start at ${startedAt.toISOString()}`);
     }
   }
 }

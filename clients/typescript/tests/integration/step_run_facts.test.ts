@@ -467,7 +467,7 @@ describe("the run of a step read, on real runs", () => {
 
       try {
         const now = assertOk(await rt.clock.now());
-        const started = assertOk(await rt.app.start(lateGraph, { lateAt: Instant.fromDate(new Date(now.getTime() + 30_000)) }));
+        const started = assertOk(await rt.app.start(lateGraph, { lateAt: Instant.fromDate(new Date(now.toDate().getTime() + 30_000)) }));
 
         assertOk(await rt.runUntilIdle({ maxItems: 500 }));
         assertOk(await rt.clock.advance(Duration.minutes(2)));

@@ -409,11 +409,11 @@ async function openingGenerations(app: H.Horsies, run: invariants.AnyWorkflowRun
 
   assert.ok(wait !== undefined && waits.length === 1, `one ended wait: ${JSON.stringify(waits)}`);
 
-  const recordedAt = wait.recordedAt.getTime();
+  const recordedAt = wait.recordedAt.toDate().getTime();
 
   return invariants
     .eventsOf(await invariants.history(app, run), "WAKE_UP_ENDED_EVENT")
-    .filter((wakeUp) => wakeUp.beganAt.getTime() <= recordedAt && recordedAt <= wakeUp.endedAt.getTime())
+    .filter((wakeUp) => wakeUp.beganAt.toDate().getTime() <= recordedAt && recordedAt <= wakeUp.endedAt.toDate().getTime())
     .map((wakeUp) => wakeUp.generation);
 }
 

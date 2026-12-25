@@ -129,18 +129,18 @@ describe("MOD-04 one seat", () => {
             assert.ok(attempt.beganAt !== undefined, `${item.key}: the attempt never began`);
 
             if (attempt.beganAt !== undefined) {
-              const worked = (attempt.end.endedAt.getTime() - attempt.beganAt.getTime()) / 1000;
+              const worked = (attempt.end.endedAt.toDate().getTime() - attempt.beganAt.toDate().getTime()) / 1000;
 
               assert.ok(
                 worked < STEP_TIMEOUT.microseconds / 1_000_000,
                 `${item.key}: the step ran ${worked.toFixed(2)} s from its own start`,
               );
               assert.ok(
-                attempt.claimedAt.getTime() <= attempt.beganAt.getTime(),
+                attempt.claimedAt.toDate().getTime() <= attempt.beganAt.toDate().getTime(),
                 `${item.key}: the attempt began before its claim: ${JSON.stringify(attempt)}`,
               );
               assert.ok(
-                attempt.beganAt.getTime() <= attempt.end.endedAt.getTime(),
+                attempt.beganAt.toDate().getTime() <= attempt.end.endedAt.toDate().getTime(),
                 `${item.key}: the attempt ended before it began: ${JSON.stringify(attempt)}`,
               );
             }
@@ -157,7 +157,7 @@ describe("MOD-04 one seat", () => {
 
             assert.ok(wakeUps.length > 0, `${run}: no wake-up ended`);
             assert.ok(
-              wakeUps.every((wakeUp) => wakeUp.beganAt.getTime() <= wakeUp.endedAt.getTime()),
+              wakeUps.every((wakeUp) => wakeUp.beganAt.toDate().getTime() <= wakeUp.endedAt.toDate().getTime()),
               `${run}: a wake-up ended before it began: ${JSON.stringify(wakeUps)}`,
             );
             const codes = wakeUps.map((wakeUp) => wakeUp.endedHow);
@@ -175,7 +175,7 @@ describe("MOD-04 one seat", () => {
             const endedAt = helpersH.must(endEntry, `${run}: no workflow run ended event`).at;
 
             assert.ok(
-              suspendedEvents.every((wakeUp) => wakeUp.endedAt.getTime() <= endedAt.getTime()),
+              suspendedEvents.every((wakeUp) => wakeUp.endedAt.toDate().getTime() <= endedAt.getTime()),
               `${run}: ${JSON.stringify(suspendedEvents)}`,
             );
             suspended += suspendedEvents.length;

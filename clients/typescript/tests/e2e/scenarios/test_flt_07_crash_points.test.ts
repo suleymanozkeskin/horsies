@@ -707,7 +707,7 @@ async function runPoint(point: H.CrashPoint, effect: Effect): Promise<void> {
             `${point}: wake-up lost on ${event.worker.toText()}, before ${JSON.stringify(workersBefore)}, after ${JSON.stringify(workersAfter)}`,
           );
           assert.ok(
-            event.beganAt.getTime() <= event.endedAt.getTime(),
+            event.beganAt.toDate().getTime() <= event.endedAt.toDate().getTime(),
             `${point}: ${JSON.stringify(event)}`,
           );
           lostWakeUps += 1;

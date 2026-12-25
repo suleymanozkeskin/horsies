@@ -212,14 +212,14 @@ export async function checkCatchUp(
 
   assert.ok(
     missedBeforeBlock >= 1,
-    `${subject}: the first catch-up fire ${firstTime.toISOString()} follows ${lastBefore.toISOString()}: nothing skipped`,
+    `${subject}: the first catch-up fire ${firstTime.toDate().toISOString()} follows ${lastBefore.toISOString()}: nothing skipped`,
   );
   // Oldest first: the first run that the catch-up makes records the skipped count, so it is the oldest fire.
   // guarantee: SC9
   assert.equal(
     block[0]?.skippedBefore,
     missedBeforeBlock,
-    `${subject}: skippedBefore ${String(block[0]?.skippedBefore)}, the ${String(missedBeforeBlock)} due fire times older than ${firstTime.toISOString()}`,
+    `${subject}: skippedBefore ${String(block[0]?.skippedBefore)}, the ${String(missedBeforeBlock)} due fire times older than ${firstTime.toDate().toISOString()}`,
   );
 
   for (const fire of block.slice(1)) {

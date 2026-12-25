@@ -61,7 +61,7 @@ export interface Done {
 /** The effect key of a run made by a schedule: its fire time. */
 export function fireKey(origin: Origin): string {
   if (origin.kind === "SCHEDULED_FIRE") {
-    return origin.fireTime.toISOString();
+    return origin.fireTime.toDate().toISOString();
   }
 
   throw new Error(`a scheduled run with the origin ${JSON.stringify(origin)}`);

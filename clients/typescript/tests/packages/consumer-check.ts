@@ -290,7 +290,7 @@ async function pingProblems(entry: PublicEntry): Promise<readonly string[]> {
   try {
     const time = await created.value.app.ops.databaseTime();
 
-    console.log(`database time: ${time.kind === "FOUND" ? time.value.toISOString() : JSON.stringify(time)}`);
+    console.log(`database time: ${time.kind === "FOUND" ? time.value.toDate().toISOString() : JSON.stringify(time)}`);
 
     return time.kind === "FOUND" ? [] : [`the database time was not read: ${JSON.stringify(time)}`];
   } finally {

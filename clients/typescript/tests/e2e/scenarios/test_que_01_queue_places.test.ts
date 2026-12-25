@@ -195,7 +195,7 @@ describe("QUE-01 the places of a capped queue and the queue of a wake-up", () =>
 
         // guarantee: C5
         assert.ok(
-          admitted.claimedAt.getTime() >= stopped.end.endedAt.getTime(),
+          admitted.claimedAt.toDate().getTime() >= stopped.end.endedAt.toDate().getTime(),
           `claimed before the end of the stopping run: ${JSON.stringify(admitted)}, ${JSON.stringify(stopped)}`,
         );
       });

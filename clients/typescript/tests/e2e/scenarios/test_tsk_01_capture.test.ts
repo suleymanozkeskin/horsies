@@ -123,7 +123,7 @@ async function checkAttempts(
     assert.ok(current !== undefined && current.kind === "ENDED", JSON.stringify(current));
 
     if (previous !== undefined && current !== undefined && previous.kind === "ENDED" && current.kind === "ENDED") {
-      const waitedMs: number = current.claimedAt.getTime() - previous.end.endedAt.getTime();
+      const waitedMs: number = current.claimedAt.toDate().getTime() - previous.end.endedAt.toDate().getTime();
 
       // guarantee: T02p
       assert.ok(

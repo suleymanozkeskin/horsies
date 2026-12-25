@@ -96,7 +96,7 @@ describe("SCH-02 fire atomicity and database-clock due detection", () => {
         const fires = await helpers_g.firesOf(app, "atomic_tick");
 
         // guarantee: SC1
-        assert.equal(new Set(fires.map((fire) => fire.fireTime.getTime())).size, fires.length, JSON.stringify(fires));
+        assert.equal(new Set(fires.map((fire) => fire.fireTime.toDate().getTime())).size, fires.length, JSON.stringify(fires));
 
         for (const fire of fires) {
           const ref = prog.task.ref(fire.run as H.TaskRunId);
@@ -111,7 +111,7 @@ describe("SCH-02 fire atomicity and database-clock due detection", () => {
 
         // guarantee: SC1
         assert.equal(rows[0]?.["n"], fires.length, JSON.stringify({ rows, fires: fires.length }));
-        assert.ok(nextFire.getTime() >= Math.max(...fires.map((fire) => fire.fireTime.getTime())), JSON.stringify(nextFire));
+        assert.ok(nextFire.toDate().getTime() >= Math.max(...fires.map((fire) => fire.fireTime.toDate().getTime())), JSON.stringify(nextFire));
         assert.deepEqual(await ledger.repeats(url), []);
         await invariants.checkNoStuckRun(app);
       });
@@ -150,7 +150,7 @@ describe("SCH-02 fire atomicity and database-clock due detection", () => {
         );
 
         assert.deepEqual(await helpers_g.firesOf(app, "daily_tick"), []);
-        assert.ok(Date.now() < dueAt.getTime() - HALF_DAY_MS, JSON.stringify(dueAt));
+        assert.ok(Date.now() < dueAt.toDate().getTime() - HALF_DAY_MS, JSON.stringify(dueAt));
 
         const advanced = await rt.clock.advance(
           H.Duration.milliseconds(harness.durationMs(DAILY_EVERY) + 60_000),
@@ -163,12 +163,12 @@ describe("SCH-02 fire atomicity and database-clock due detection", () => {
         // guarantee: SC6
         assert.ok(
           (fire = await harness.waitUntil(
-            async () => (await helpers_g.firesOf(app, "daily_tick")).find((made) => made.fireTime.getTime() === dueAt.getTime()),
+            async () => (await helpers_g.firesOf(app, "daily_tick")).find((made) => made.fireTime.toDate().getTime() === dueAt.toDate().getTime()),
             { bound: H.Duration.seconds(30), what: "daily_tick fired on the database clock" },
           )),
         );
 
-        assert.ok(Date.now() < dueAt.getTime() - HALF_DAY_MS, JSON.stringify(dueAt));
+        assert.ok(Date.now() < dueAt.toDate().getTime() - HALF_DAY_MS, JSON.stringify(dueAt));
         assert.deepEqual(await app.wait(prog.task.ref(fire.run as H.TaskRunId), { maxWait: STEP_BOUND }), {
           kind: "COMPLETED",
           value: { label: "daily" },

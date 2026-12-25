@@ -98,8 +98,8 @@ describe("FLT-09 recovery bound", () => {
 
         assert.equal(ended.kind, "ENDED", JSON.stringify(facts));
         const endedAt = ended.end.endedAt;
-        const afterLastBeat = endedAt.getTime() - lastBeat.getTime();
-        const afterKill = endedAt.getTime() - killedAt.getTime();
+        const afterLastBeat = endedAt.toDate().getTime() - lastBeat.getTime();
+        const afterKill = endedAt.toDate().getTime() - killedAt.getTime();
 
         console.log(
           `FLT-09: ended ${String(afterLastBeat)} ms after the last beat, ${String(afterKill)} ms after the kill`,

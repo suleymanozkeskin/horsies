@@ -176,7 +176,7 @@ export async function stateAtNextBeat(app: H.Horsies, worker: H.WorkerId, lastBe
     async () => {
       const facts = await workerFacts(app, worker);
 
-      return facts.state !== "LIVE" || facts.lastBeatAt.getTime() > lastBeat.getTime() ? facts.state : undefined;
+      return facts.state !== "LIVE" || facts.lastBeatAt.toDate().getTime() > lastBeat.getTime() ? facts.state : undefined;
     },
     { bound: harness.STEP_BOUND, what: `a beat of worker ${worker.toText()} after ${lastBeat.toISOString()}` },
   );
