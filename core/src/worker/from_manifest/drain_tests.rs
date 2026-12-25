@@ -236,7 +236,15 @@ async fn a_task_sent_while_a_shared_child_drains_runs_on_its_replacement_before_
     let stuck_end = ended_run(&worker.pool, stuck).await;
     assert_eq!(neighbour_end.outcome, RunEndKind::Completed);
     assert!(new_end.ended_at < neighbour_end.ended_at);
-    assert!(neighbour_end.ended_at <= stuck_end.ended_at);
+    // The kill waits for the body of the neighbour, not for the write of its end: the two
+    // ends can be stored in either order.
+    let neighbour_began = neighbour_end.began_at.expect("the neighbour began");
+    assert!(
+        stuck_end.ended_at >= neighbour_began + Duration::from_micros(NEIGHBOUR_PAUSE_MICROS),
+        "the child was killed while its neighbour still ran: the neighbour began at \
+         {neighbour_began}, the stuck task ended at {}",
+        stuck_end.ended_at
+    );
     assert_killed_with(&stuck_end, SeatEndCode::StuckChildKilled, "TASK_STUCK");
     assert!(
         held(&stuck_end) < Duration::from_micros(DRAIN_PAST_THE_NEIGHBOUR_MICROS / 2),
