@@ -72,18 +72,18 @@ fn stopped_blocking(attempt: &blocking::Attempt) -> bool {
     matches!(attempt.stop_request(), StopRequestAnswer::StopRequested(_))
 }
 
-macro_rules! waits_on_holds_async {
+macro_rules! other_target_holds_async {
     (yes, $spec:expr) => {
         $spec
-            .waits_on(NotifyAnalyst::definition())
-            .waits_on(Score::definition())
-            .waits_on(HoldKilled::definition())
-            .waits_on(HoldLeft::definition())
+            .other_target(NotifyAnalyst::definition())
+            .other_target(Score::definition())
+            .other_target(HoldKilled::definition())
+            .other_target(HoldLeft::definition())
     };
     (no, $spec:expr) => {
         $spec
-            .waits_on(NotifyAnalyst::definition())
-            .waits_on(Score::definition())
+            .other_target(NotifyAnalyst::definition())
+            .other_target(Score::definition())
     };
 }
 
@@ -314,7 +314,7 @@ macro_rules! async_program {
                 type Error = NoError;
 
                 fn spec() -> DurableFunctionSpec<Self> {
-                    waits_on_holds_async!(
+                    other_target_holds_async!(
                         $holds,
                         DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE).end_hook(
                             EndHook::task::<Archived, NoError>(ArchiveCase::definition(), None),

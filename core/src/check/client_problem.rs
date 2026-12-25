@@ -180,7 +180,7 @@ impl ClientCheckCode {
     /// could not read is a finding of `check`: an app that ships without its
     /// sources still starts. A discarded outcome is a finding too: `check`
     /// names the line, and `create` does not refuse the app. A call whose
-    /// target the scan cannot name beside a `waits_on`, and a body that leaves
+    /// target the scan cannot name beside an `other_targets`, and a body that leaves
     /// a stop request unread, are findings: the check does not prove a
     /// mistake. Pure.
     pub const fn severity(self) -> CheckSeverity {

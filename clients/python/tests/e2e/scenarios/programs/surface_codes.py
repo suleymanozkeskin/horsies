@@ -449,7 +449,7 @@ def program() -> Program:
         return horsies.Ok(Done(label=value.label))
 
     @horsies.durable_function(
-        'surface_codes_missing_send', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, waits_on=(echo,)
+        'surface_codes_missing_send', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, other_targets=(echo,)
     )
     async def missing_send_flow(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
         ctx_alias = ctx
@@ -465,7 +465,7 @@ def program() -> Program:
         version=1,
         execution=execution,
         deadline=WORKFLOW_DEADLINE,
-        waits_on=(echo,),
+        other_targets=(echo,),
     )
     async def missing_hook_flow(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
         ctx_alias = ctx
@@ -487,7 +487,7 @@ def program() -> Program:
         raise AssertionError('unreachable')
 
     @horsies.durable_function(
-        'surface_codes_segment_flow', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, waits_on=(echo,)
+        'surface_codes_segment_flow', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, other_targets=(echo,)
     )
     async def missing_segment_flow(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
         ctx_alias = ctx
@@ -503,7 +503,7 @@ def program() -> Program:
         execution=execution,
         deadline=WORKFLOW_DEADLINE,
         signals=(Go,),
-        waits_on=(drain_task,),
+        other_targets=(drain_task,),
     )
     async def cancel_task_by_run_flow(
         ctx: horsies.AsyncWorkflowContext, value: Label
@@ -538,7 +538,7 @@ def program() -> Program:
         version=1,
         execution=execution,
         deadline=WORKFLOW_DEADLINE,
-        waits_on=(drain_task,),
+        other_targets=(drain_task,),
     )
     async def ending_step_flow(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
         match await ctx.run_step(drain_task, value):

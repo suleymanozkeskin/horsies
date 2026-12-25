@@ -49,10 +49,10 @@ impl DurableFunction for InvoiceLifecycle {
             .signal(FINANCE_APPROVAL)
             .publish(INVOICE_STAGE)
             .end_hook(on_end)
-            .waits_on(SendInvoiceEmail::definition())
-            .waits_on(ChargeCard::definition())
-            .waits_on(PostPayment::definition())
-            .waits_on(RefundCharge::definition())
+            .other_target(SendInvoiceEmail::definition())
+            .other_target(ChargeCard::definition())
+            .other_target(PostPayment::definition())
+            .other_target(RefundCharge::definition())
     }
 
     async fn run(

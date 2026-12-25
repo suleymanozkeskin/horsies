@@ -119,14 +119,14 @@ async def test_obs_02_check_live_names_what_a_deploy_would_break_and_the_command
         assert server_problems(dropping) == baseline
         removed = [(p.code, p.severity, p.subject.text, p.detail) for p in program_problems(dropping)]
         workflow_version = f'workflow {PERMIT_WORKFLOW} version 1'
-        waits_on = f'{workflow_version} waits on it; this build does not declare it'
+        other_targets = f'{workflow_version} waits on it; this build does not declare it'
         assert removed == [
             (horsies.CheckProblemCode.VERSION_WITH_OPEN_RUNS_REMOVED, 'PROBLEM', workflow_version,
              '2 open runs; this build does not declare the version'),
             (horsies.CheckProblemCode.AWAITED_SIGNAL_REMOVED, 'PROBLEM', f'workflow {PERMIT_WORKFLOW} signal {VERDICT_SIGNAL}',
              '2 runs await it; this build does not declare it'),
-            (horsies.CheckProblemCode.REFERENCED_TASK_REMOVED, 'PROBLEM', file_permit.name, waits_on),
-            (horsies.CheckProblemCode.REFERENCED_TASK_REMOVED, 'PROBLEM', lookup.name, waits_on),
+            (horsies.CheckProblemCode.REFERENCED_TASK_REMOVED, 'PROBLEM', file_permit.name, other_targets),
+            (horsies.CheckProblemCode.REFERENCED_TASK_REMOVED, 'PROBLEM', lookup.name, other_targets),
         ], removed
 
         # The command: the exit code says the worst kind of problem (none 0, findings 7, problems 8) and the lines name

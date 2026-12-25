@@ -182,13 +182,13 @@ test("obs_02_check_live_names_what_a_deploy_would_break_and_the_command_exits_by
         );
 
         const workflowVersion = `workflow ${PERMIT_WORKFLOW} version 1`;
-        const waitsOn = `${workflowVersion} waits on it; this build does not declare it`;
+        const otherTargets = `${workflowVersion} waits on it; this build does not declare it`;
 
         assert.deepEqual(removed, [
           ["VERSION_WITH_OPEN_RUNS_REMOVED", "PROBLEM", workflowVersion, "2 open runs; this build does not declare the version"],
           ["AWAITED_SIGNAL_REMOVED", "PROBLEM", `workflow ${PERMIT_WORKFLOW} signal ${VERDICT_SIGNAL}`, "2 runs await it; this build does not declare it"],
-          ["REFERENCED_TASK_REMOVED", "PROBLEM", helpersH.must(permit.filePermit, "missing file_permit").name, waitsOn],
-          ["REFERENCED_TASK_REMOVED", "PROBLEM", helpersH.must(permit.lookup, "missing lookup").name, waitsOn],
+          ["REFERENCED_TASK_REMOVED", "PROBLEM", helpersH.must(permit.filePermit, "missing file_permit").name, otherTargets],
+          ["REFERENCED_TASK_REMOVED", "PROBLEM", helpersH.must(permit.lookup, "missing lookup").name, otherTargets],
         ]);
 
         // The command: the exit code says the worst kind of problem (none 0, findings 7, problems 8) and the lines name

@@ -309,7 +309,7 @@ async def _db_step_tx_flow(
     queue=Q_WF,
     deadline=timedelta(hours=1),
     retention=horsies.Retention.days(7),
-    waits_on=(_echo_task,),
+    other_targets=(_echo_task,),
 )
 async def _observer_flow(ctx: horsies.AsyncWorkflowContext, tag: str) -> horsies.WorkflowResult[str]:
     sent = await ctx.send(_echo_task, tag, retention=horsies.Retention.days(7))

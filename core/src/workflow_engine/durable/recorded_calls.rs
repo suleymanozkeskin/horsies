@@ -543,7 +543,7 @@ impl DurableContext {
                  workflow_run_id, step_seq, retention_class_id, span_id, kind, state, segment, input_digest, \
                  target_workflow_run_id, started_at, ended_at, recorded_at, ended_rank, static_input, task_run_id, \
                  wake_up_span_id \
-             ) VALUES ($1, $2, $3, horsies.horsies_step_span_id($1, $2), $4, $5, $6, $7, $8, $9, $9, $9, $10, $11, $12, horsies.horsies_active_wake_up_span_id($1, $3))",
+             ) VALUES ($1, $2, $3, horsies.horsies_step_span_id($1, $2), $4, $5, $6, $7, $8, $9, $9, $9, $10, $11, $12, $13)",
             self.leaves.steps_leaf
         );
         query_unnamed_in(
@@ -564,6 +564,7 @@ impl DurableContext {
                 ParameterType::Int4,
                 ParameterType::Bytea,
                 ParameterType::Uuid,
+                ParameterType::Int8,
             ],
             &[
                 &self.wake_up.workflow_run_id(),
@@ -578,6 +579,7 @@ impl DurableContext {
                 &rank,
                 &meta.encode(),
                 &write.task_run_id,
+                &self.wake_up.claimed_span_id("record a call"),
             ],
             deadline,
         )

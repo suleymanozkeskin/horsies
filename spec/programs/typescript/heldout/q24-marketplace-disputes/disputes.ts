@@ -201,7 +201,7 @@ export const followUpSurveyWorkflow = defineDurableFunction({
   deadline: Duration.days(14),
   queue: disputeQueue,
   retention: Retention.days(90),
-  waitsOn: [sendSurveyTask],
+  otherTargets: [sendSurveyTask],
 });
 
 // The types of the workflow, written once: the workflow and its run end hook both take them.
@@ -233,7 +233,7 @@ export const marketplaceDisputeWorkflow = defineDurableFunction({
   retention: Retention.days(365),
   signals: [proofSubmittedSignal],
   endHooks: [EndHook.task(disputeEndAuditHook, { deadlineAfter: Duration.hours(1) })],
-  waitsOn: [
+  otherTargets: [
     holdFundsTask,
     checkEvidenceImageTask,
     refundBuyerTask,

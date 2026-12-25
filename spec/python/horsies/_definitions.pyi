@@ -350,11 +350,17 @@ def durable_function(
     name: str, *, version: int, execution: Execution, deadline: timedelta | None, queue: Queue = ...,
     retention: Retention = ..., signals: tuple[type[AnySignal], ...] = (), published: tuple[AnyPublishedValue, ...] = (),
     end_hooks: tuple[EndHook, ...] = (), run_limit: RunLimit | KeyedRunLimit | None = None, patches: tuple[Patch, ...] = (),
-    max_steps_per_segment: int = 1_000, waits_on: tuple[AnyTask | AnyWorkflow, ...] = (),
+    max_steps_per_segment: int = 1_000, other_targets: tuple[AnyTask | AnyWorkflow, ...] = (),
 ) -> DurableFunctionDecorator:
     """Declares a durable function (4 required arguments; `version` 1 to 32,767; `deadline=None` is a written choice;
     a `WhenFull.WAIT` run limit needs a finite deadline, `LIMITED_WORKFLOW_WITHOUT_DEADLINE`). It has no cancel grace:
-    cleanup time belongs on the tasks that do the work. `end_hooks` 0 to 8; `max_steps_per_segment` 1 to 10,000."""
+    cleanup time belongs on the tasks that do the work. `end_hooks` 0 to 8; `max_steps_per_segment` 1 to 10,000.
+
+    `other_targets` lists the definitions that the check cannot see at a call:
+    - the definition of each run that the body reads (`ctx.state`, `ctx.published`) or waits on (`ChangeOf`);
+    - each task or workflow that the body calls through code that the check cannot follow, or in a body whose source it
+      cannot read.
+    A call that picks its target at run time does not belong here: it names its candidates in `among`."""
 
 @final
 class GraphDecorator[In]:
@@ -365,10 +371,14 @@ def graph[In](
     name: str, *, version: int, execution: Execution, deadline: timedelta | None, check_inputs: tuple[In, *tuple[In, ...]],
     queue: Queue = ..., retention: Retention = ..., signals: tuple[type[Signal[Never]], ...] = (),
     published: tuple[AnyPublishedValue, ...] = (), end_hooks: tuple[EndHook, ...] = (),
-    run_limit: RunLimit | KeyedRunLimit | None = None, waits_on: tuple[AnyTask | AnyWorkflow, ...] = (),
+    run_limit: RunLimit | KeyedRunLimit | None = None, other_targets: tuple[AnyTask | AnyWorkflow, ...] = (),
 ) -> GraphDecorator[In]:
     """Declares a graph (5 required arguments). `horsies check` validates the graphs of the `check_inputs` (1 to 100).
-    Graph signals take no reply."""
+    Graph signals take no reply.
+
+    `other_targets` lists each task or workflow of a node that the check cannot see: the builder adds the node through
+    code that the check cannot follow, or its source cannot be read. A node that picks its target at run time names its
+    candidates in `among`."""
 
 # --- Schedules and the registry
 

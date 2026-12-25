@@ -89,7 +89,7 @@ async def long_child(ctx: horsies.AsyncWorkflowContext, value: Num) -> horsies.W
     execution=horsies.Execution.SHARED,
     deadline=timedelta(hours=2),
     retention=WEEK,
-    waits_on=(long_child, fail_task),
+    other_targets=(long_child, fail_task),
 )
 async def parent(ctx: horsies.AsyncWorkflowContext, how: str) -> horsies.WorkflowResult[str]:
     hooks = (horsies.EndHook.task(step_hook),)

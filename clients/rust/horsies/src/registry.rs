@@ -175,7 +175,7 @@ pub(crate) struct SignalSpecData {
     pub(crate) buffer_limit: u32,
 }
 
-/// One declared wait target of a workflow version (`waits_on`).
+/// One declared wait target of a workflow version (`.other_target`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WaitTargetData {
     Task(&'static str),
@@ -194,7 +194,7 @@ pub(crate) struct DurableFunctionSpecData {
     pub(crate) run_limit: Option<RunLimitData>,
     pub(crate) patches: Vec<&'static str>,
     pub(crate) max_steps_per_segment: u32,
-    pub(crate) waits_on: Vec<WaitTargetData>,
+    pub(crate) other_targets: Vec<WaitTargetData>,
     /// The patches that the body reads (`BodyFacts`), written by `#[horsies::workflow]`.
     pub(crate) body_patches: Vec<&'static str>,
     /// The step and child targets that the scan of the body read (`BodyFacts`), written by `#[horsies::workflow]`.
@@ -238,7 +238,7 @@ pub(crate) struct GraphSpecData {
     pub(crate) published: Vec<&'static str>,
     pub(crate) end_hooks: Vec<EndHookTargetData>,
     pub(crate) run_limit: Option<RunLimitData>,
-    pub(crate) waits_on: Vec<WaitTargetData>,
+    pub(crate) other_targets: Vec<WaitTargetData>,
     /// The node targets that the scan of the builder read (`BodyFacts`), written by `#[horsies::workflow]`.
     pub(crate) scanned_targets: crate::definitions::ScannedTargets,
     /// How far the scan of the builder read it.
@@ -413,10 +413,10 @@ impl WorkflowEntry {
         }
     }
 
-    pub(crate) fn waits_on(&self) -> &[WaitTargetData] {
+    pub(crate) fn other_targets(&self) -> &[WaitTargetData] {
         match &self.kind {
-            WorkflowKindEntry::Durable { spec, .. } => &spec.waits_on,
-            WorkflowKindEntry::Graph { spec, .. } => &spec.waits_on,
+            WorkflowKindEntry::Durable { spec, .. } => &spec.other_targets,
+            WorkflowKindEntry::Graph { spec, .. } => &spec.other_targets,
         }
     }
 }

@@ -171,7 +171,7 @@ export function program(): Program {
     execution,
     deadline: WORKFLOW_DEADLINE,
     retention: SHORT,
-    waitsOn: [hold],
+    otherTargets: [hold],
   });
 
   const shortTaskBody = implement(shortTask, taskBody);
