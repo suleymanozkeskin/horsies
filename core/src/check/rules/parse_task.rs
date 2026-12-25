@@ -140,12 +140,7 @@ pub(super) fn checked_task(task: &DeclaredTask, found: &mut Found) -> Option<Tas
             (placement, TaskOptionsSpec::of_declared(declared))
         }
         DeclaredTaskPlacement::DatabaseStep => {
-            let declared = DeclaredDatabaseStepOptions {
-                task_name: task.name.clone(),
-                timeout_micros: timeout?,
-                retry: retry?,
-                retry_codes: RetryCodeScope::Declared(task.declared_error_code_texts()),
-            };
+            let declared = database_step_options(task, timeout?, retry?);
             let options = TaskOptionsSpec::of_declared_database_step(declared);
             (TaskPlacement::DatabaseStep, options)
         }
@@ -163,6 +158,20 @@ pub(super) fn checked_task(task: &DeclaredTask, found: &mut Found) -> Option<Tas
         options,
         published_value_names: published_value_names_of(task),
     })
+}
+
+/// The options of the database step task `task`, with its checked timeout and retry. Pure.
+fn database_step_options(
+    task: &DeclaredTask,
+    timeout_micros: u64,
+    retry: DeclaredRetry,
+) -> DeclaredDatabaseStepOptions {
+    DeclaredDatabaseStepOptions {
+        task_name: task.name.clone(),
+        timeout_micros,
+        retry,
+        retry_codes: RetryCodeScope::Declared(task.declared_error_code_texts()),
+    }
 }
 
 /// The names of the values that an attempt of `task` can publish. Pure.
