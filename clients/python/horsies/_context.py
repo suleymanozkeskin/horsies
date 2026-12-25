@@ -76,7 +76,9 @@ class WaitMember[A]:
 
 @final
 class Named[K: LiteralString, A]:
-    """One member of `wait_first` with its name: `Named("primary", step)`. The name is a fixed text, not empty."""
+    """One member of `wait_first` with its name: `Named("primary", step)`. The name is a fixed text that is an
+    identifier: an ASCII letter or `_` first, then ASCII letters, digits or `_`.
+    """
 
     __slots__ = ('_name', '_member')
     _name: K

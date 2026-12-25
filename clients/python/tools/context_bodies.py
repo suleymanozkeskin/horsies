@@ -147,7 +147,7 @@ def _encode_unfinished(unfinished: Unfinished) -> Literal['LET_RUN', 'STOP']:
         case Unfinished.STOP:
             return 'STOP'
         case _:
-            assert_never(others)
+            assert_never(unfinished)
 
 
 def _encode_until_all(until: timedelta | datetime | None) -> wc.CtxWaitAllReqUntil:

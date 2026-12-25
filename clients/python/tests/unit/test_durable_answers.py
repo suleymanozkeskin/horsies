@@ -370,14 +370,31 @@ def _named(*names: str) -> list[horsies.Named[Any, Any]]:
     [
         (('a',), 'the call has 1 members, and it takes 2 to 8'),
         (tuple('abcdefghi'), 'the call has 9 members, and it takes 2 to 8'),
-        (('a', ''), 'the name of a member is empty'),
+        (('a', ''), 'the name of member 2 is empty'),
+        (('a', 'b c'), "the name 'b c' of member 2 is no identifier"),
         (('a', 'b', 'a'), "two members have the name 'a'"),
     ],
-    ids=['one_member', 'nine_members', 'an_empty_name', 'a_repeated_name'],
+    ids=['one_member', 'nine_members', 'an_empty_name', 'no_identifier', 'a_repeated_name'],
 )
 def test_wait_first_refuses_members_that_an_answer_cannot_name(names: tuple[str, ...], cause: str) -> None:
     with pytest.raises(horsies.HorsiesDefect, match=cause):
         _ = checked_named_members(_named(*names))
+
+
+def test_wait_first_refuses_a_member_with_no_name() -> None:
+    with pytest.raises(horsies.HorsiesDefect, match=r'member 2 is a SignalArrival: wrap it in Named\(name, member\)'):
+        _ = checked_named_members([horsies.Named('a', _Go.arrival()), _Go.arrival()])
+
+
+def test_a_member_that_the_wait_does_not_have_is_a_defect_of_the_core_in_both_forms() -> None:
+    engine = _engine_with(_CodecThatKeepsContexts())
+    requested = wc.CtxWaitFirstAnsEndRequested(
+        member=2, requested=wc.CtxWaitFirstAnsEndRequestedRequested(requested_at=ENDS_AT, window_ends_at=ENDS_AT, reason='stop', command_id=RUN)
+    )
+    with pytest.raises(horsies.HorsiesDefect, match='the core answered the wait member 2, and the wait has 2 members'):
+        _ = engine.decode_wait_first_answer(requested, checked_named_members(_named('a', 'b')))
+    with pytest.raises(horsies.HorsiesDefect, match='the core answered the wait member 2, and the wait has 1 members'):
+        _ = engine.decode_wait_first_list_answer(requested, [_Go.arrival()])
 
 
 def test_wait_first_answers_the_name_and_wait_first_list_the_index_of_the_member_that_came_first() -> None:
