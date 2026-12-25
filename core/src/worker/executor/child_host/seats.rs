@@ -2271,8 +2271,8 @@ pub(super) enum BodyStart {
 pub(super) enum DeadlineFire {
     /// The body runs and no stop came: the run ends as a timeout.
     Won,
-    /// A stop of the parent came first and the body has not returned: the run
-    /// keeps the end of that stop, and the body has no time left.
+    /// A stop of the parent came first, while the body ran: the run keeps the
+    /// end of that stop, and a body that still runs has no time left.
     AfterStop,
     /// The body returned first: its deadline no longer applies.
     Lost,

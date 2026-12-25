@@ -1135,9 +1135,9 @@ pub fn first_backstop(work: RunWork) -> Duration {
 }
 
 /// Whether the child reported the step of the stop that is due at the first
-/// backstop: the deadline of a thread run, also after a stop, the second
-/// cancel of an async run (a leftover cancel counts the same). A refusal reports none, so its
-/// backstop always kills.
+/// backstop: the deadline of a thread run, also after a stop, and the second
+/// cancel of an async run (a leftover cancel counts the same). A refusal
+/// reports none, so its backstop always kills.
 pub fn due_step_reported(work: RunWork, report: &RunStopReport) -> bool {
     match (work, report) {
         (RunWork::ThreadTask { .. }, report) => report.deadline_reported(),
