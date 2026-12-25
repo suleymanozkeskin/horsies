@@ -24,7 +24,7 @@ const END_FUNCTION = "horsies_end_task_run_batch";
 async function answered(commit: WatchedCommit): Promise<void> {
   await harness.waitUntil(async () => (commit.isAnswered ? true : undefined), {
     bound: harness.STEP_BOUND,
-    what: `a commit of the worker after its call of ${commit.function}`,
+    what: `the committed call of ${commit.function} by the worker`,
   });
 }
 
