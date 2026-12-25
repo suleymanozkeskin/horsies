@@ -1,7 +1,7 @@
 # @horsies/eslint-plugin
 
-ESLint rules for the horsies TypeScript client. The package has four rules: `horsies/no-dropped-result`, `horsies/no-made-up-fact`, `horsies/no-default-value-on-closed-union` and `horsies/only-defects-thrown`. An app needs the first one. The config
-below turns it on, and also turns on `@typescript-eslint/switch-exhaustiveness-check` of typescript-eslint: a `switch` over a union
+ESLint rules for the horsies TypeScript client. The package has five rules: `horsies/no-dropped-result`, `horsies/implement-return-type`, `horsies/no-made-up-fact`, `horsies/no-default-value-on-closed-union` and `horsies/only-defects-thrown`. An app needs the first two. The config
+below turns them on, and also turns on `@typescript-eslint/switch-exhaustiveness-check` of typescript-eslint: a `switch` over a union
 that misses a member is an error. The version of the package is the version of `horsies`.
 
 ## Install
@@ -39,6 +39,7 @@ export default defineConfig({
   plugins: { horsies, "@typescript-eslint": tseslint.plugin },
   rules: {
     "horsies/no-dropped-result": "error",
+    "horsies/implement-return-type": "error",
     "@typescript-eslint/switch-exhaustiveness-check": "error",
   },
 });
@@ -55,17 +56,24 @@ An expression statement whose value is a horsies outcome, or a `Promise` of an o
 drops the value, so the code never reads whether the call worked.
 
 ```ts
-await app.send(report, { n: 1 }); // error: the statement drops the outcome
-app.send(report, { n: 1 }); // error: the statement drops a Promise of an outcome
-await app.wait(run, { maxWait }); // error: the statement drops the outcome
-await Promise.all([app.send(report, { n: 1 }), app.send(report, { n: 2 })]); // error: the statement drops an array of outcomes
+import { ignore, type Duration, type Horsies, type TaskDefinition, type TaskRunRef } from "horsies";
 
-ignore(await app.send(report, { n: 1 })); // passes: `ignore(...)` is the one discard
-void (await app.send(report, { n: 1 })); // error: `void` hides the outcome from this rule, never from the run-time rule
+declare const app: Horsies;
+declare const report: TaskDefinition<{ readonly n: number }, string, never>;
+declare const run: TaskRunRef<{ readonly n: number }, string, never>;
+declare const maxWait: Duration;
 
-const sent = await app.send(report, { n: 1 }); // passes: the code reads the outcome
+async function sendReports(): Promise<string> {
+  await app.send(report, { n: 1 }); // error: the statement drops the outcome
+  app.send(report, { n: 1 }); // error: the statement drops a Promise of an outcome
+  await app.wait(run, { maxWait }); // error: the statement drops the outcome
+  await Promise.all([app.send(report, { n: 1 }), app.send(report, { n: 2 })]); // error: the statement drops an array of outcomes
 
-if (sent.kind !== "SENT") {
+  ignore(await app.send(report, { n: 1 })); // passes: `ignore(...)` is the one discard
+  void (await app.send(report, { n: 1 })); // error: `void` hides the outcome from this rule, never from the run-time rule
+
+  const sent = await app.send(report, { n: 1 }); // passes: the code reads the outcome
+
   return sent.kind;
 }
 ```
@@ -85,6 +93,19 @@ depth of 3. The settled array of `Promise.allSettled` over outcomes is such a co
 
 `@typescript-eslint/no-floating-promises` refuses a `Promise` that is not awaited, of any type. This rule refuses an
 outcome that is dropped, awaited or not. The two rules can run together.
+
+### `implement-return-type`
+
+The body that `implement` gives to a task, a database step task or a durable function has a written return type.
+
+<!-- ts-check: skip elided -- the bodies are left out, and the first line is a wrong form on purpose -->
+```ts
+implement(signup, async (ctx, input) => { ... }); // error: no return type
+implement(signup, async (ctx, input): Promise<WorkflowResult<Account, SignupExpired>> => { ... }); // passes
+```
+
+Without the return type, TypeScript infers it. A declared error that a step gets later is then reported on the
+`implement` line, not on the `return` that has it. A graph body is an object, and the rule does not look at it.
 
 ### `no-made-up-fact`
 
@@ -128,12 +149,19 @@ of a send or of a wait) that has no `case` for a member is an error, also when t
 Write a `case` for each member, and a `never` check in `default`, so that a new member fails the type check:
 
 ```ts
-switch (sent.kind) {
-  case "SENT":
-    return sent.run.id.toText();
-  // ... a case for each other kind
-  default:
-    return sent satisfies never;
+import type { SendOutcome, TaskRunRef } from "horsies";
+
+function textOf(sent: SendOutcome<TaskRunRef<{ readonly n: number }, string, never>>): string {
+  switch (sent.kind) {
+    case "SENT":
+      return sent.run.id.toText();
+    case "NOT_SENT":
+      return sent.reason.code;
+    case "MAYBE_SENT":
+      return sent.run.id.toText();
+    default:
+      return sent satisfies never;
+  }
 }
 ```
 
