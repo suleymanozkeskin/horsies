@@ -11,7 +11,11 @@
 //! - The body runs under [`WakeUpPhase::InlineStep`], bounded by the timeout
 //!   of its attempt and by the time that the wake-up has left.
 //! - Every attempt end and superseded attempt flows exclusively through
-//!   `horsies_end_task_run_batch` (`end_direct_step_task_in_tx`).
+//!   `horsies_end_task_run_batch` (`end_direct_step_task_in_tx`, and
+//!   `end_direct_step_task_with_writes_in_tx` for the end that a wake-up writes
+//!   for its own attempt).
+//! - The begin of a new step is one write statement, and so is the end of an
+//!   attempt with the step, the outcome and the counters of the run.
 //! - The begin and the end of an attempt are a unit of database work each,
 //!   with a deadline each: the body between them runs for any time up to its
 //!   bound.
@@ -83,13 +87,13 @@ use uuid::Uuid;
 use crate::broker::claims::{is_undefined_table, load_retention_classes_on, retention_leaf_name};
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    checkout_batch, execute_in, execute_leaf_in, execute_unnamed_in, query_leaf_in,
-    query_unnamed_in, roll_back, RowDecodeError, StatementLog,
+    checkout_batch, execute_leaf_in, execute_unnamed_in, query_leaf_in, query_unnamed_in,
+    roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::terminalization::{
-    end_direct_step_task_in_tx, DirectStepTaskEnd, EndBatchTime, EndTaskRunItemOutcome,
-    EndTaskRunRetry, ErrorDataOverLimit,
+    end_direct_step_task_in_tx, end_direct_step_task_with_writes_in_tx, DirectStepTaskEnd,
+    EndBatchTime, EndTaskRunItemOutcome, EndTaskRunRetry, ErrorDataOverLimit, WritesWithTheEnd,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{AttemptEndedBy, BuiltInCode, ChildProcessExitKind, RunEndKind, SeatEndCode};
@@ -133,6 +137,8 @@ use crate::workflow_engine::hooks::steps::StepHookPlan;
 use crate::workflow_engine::quarantine::WakeUpFence;
 
 #[cfg(test)]
+mod begin_statement_tests;
+#[cfg(test)]
 mod run_lock_tests;
 mod run_stop_end;
 use run_stop_end::end_attempt_stopped_by_its_run_tx;
@@ -161,60 +167,89 @@ pub(crate) fn step_attempt_claimed_at(
     }
 }
 
-static INSERT_DIRECT_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
-    "durable_inline_insert_task_run_with_feed",
-    "WITH ins AS ( \
-         INSERT INTO horsies.horsies_task_runs ( \
-             id, workflow_run_id, sent_by_workflow_run_id, limit_key_digest, request_digest, \
-             key_digest, rerun_of_task_run_id, rerun_root_task_run_id, fire_command_id, trace_id, \
-             sent_at, due_at, deadline, task_name_id, route_id, \
-             options_id, step_seq, sent_by_step_seq, run_limit_id, schedule_name_id, \
-             skipped_before, priority, max_attempts, retention_class_id, origin, \
-             hook_index, fired_by, deadline_scope, invocation, input, \
-             trace_carrier, key_text \
-         ) VALUES ( \
-             $1, $2, NULL, NULL, NULL, \
-             NULL, NULL, NULL, NULL, $10, \
-             $3, $3, NULL, $4, NULL, \
-             $5, $6, NULL, NULL, NULL, \
-             NULL, 50::smallint, $7, $8, 4::smallint, \
-             NULL, NULL, NULL, 2::smallint, $9, \
-             $11, NULL \
+/// The name of the one write statement of the begin of a new step
+/// ([`begin_new_step_in`]) in logs and errors.
+const BEGIN_NEW_STEP_STATEMENT: &str = "durable_inline_begin_new_step";
+
+/// The types of the parameters of [`begin_new_step_sql`].
+const BEGIN_NEW_STEP_TYPES: [ParameterType; 17] = [
+    ParameterType::Uuid,        // $1 the task run
+    ParameterType::Uuid,        // $2 the workflow run
+    ParameterType::Timestamptz, // $3 the begin of the attempt
+    ParameterType::Int4,        // $4 task_name_id
+    ParameterType::Int4,        // $5 options_id
+    ParameterType::Int4,        // $6 step_seq
+    ParameterType::Int2,        // $7 max_attempts
+    ParameterType::Int2,        // $8 retention_class_id
+    ParameterType::Bytea,       // $9 the input of the task run
+    ParameterType::Uuid,        // $10 trace_id
+    ParameterType::Text,        // $11 trace_carrier
+    ParameterType::Uuid,        // $12 input_digest
+    ParameterType::Timestamptz, // $13 the claim time of the attempt
+    ParameterType::Int8,        // $14 the claim generation
+    ParameterType::Int4,        // $15 segment
+    ParameterType::Bytea,       // $16 the metadata of the step
+    ParameterType::Int4Array,   // $17 hook_target_ids
+];
+
+/// The one write statement of the begin of a new step: the insert of its task
+/// run with the feed event of that insert, the insert of its step row in
+/// `steps_leaf`, and the count of one more open step on the run row in
+/// `run_leaf`. Pure.
+///
+/// The step row and the count do not read what the insert of the task run did:
+/// they are written also when the task run is there already.
+fn begin_new_step_sql(steps_leaf: &str, run_leaf: &str) -> String {
+    format!(
+        "WITH ins AS ( \
+             INSERT INTO horsies.horsies_task_runs ( \
+                 id, workflow_run_id, sent_by_workflow_run_id, limit_key_digest, request_digest, \
+                 key_digest, rerun_of_task_run_id, rerun_root_task_run_id, fire_command_id, \
+                 trace_id, sent_at, due_at, deadline, task_name_id, route_id, \
+                 options_id, step_seq, sent_by_step_seq, run_limit_id, schedule_name_id, \
+                 skipped_before, priority, max_attempts, retention_class_id, origin, \
+                 hook_index, fired_by, deadline_scope, invocation, input, \
+                 trace_carrier, key_text \
+             ) VALUES ( \
+                 $1, $2, NULL, NULL, NULL, \
+                 NULL, NULL, NULL, NULL, \
+                 $10, $3, $3, NULL, $4, NULL, \
+                 $5, $6, NULL, NULL, NULL, \
+                 NULL, 50::smallint, $7, $8, 4::smallint, \
+                 NULL, NULL, NULL, 2::smallint, $9, \
+                 $11, NULL \
+             ) \
+             ON CONFLICT (id, retention_class_id) DO NOTHING \
+             RETURNING id, workflow_run_id, origin, invocation, task_name_id, sent_at, step_seq \
+         ), feed AS ( \
+             INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
+             SELECT pg_current_xact_id()::text::bigint, \
+                    nextval('horsies.horsies_feed_pending_seq'), \
+                    1::smallint, \
+                    horsies.horsies_feed_event( \
+                        1::smallint, ins.id, ins.workflow_run_id, ins.origin, ins.invocation, \
+                        ins.task_name_id::bigint, ins.sent_at, int4send(ins.step_seq), NULL::text \
+                    ) \
+             FROM ins \
+         ), step AS ( \
+             INSERT INTO horsies.{steps_leaf} ( \
+                 workflow_run_id, task_run_id, input_digest, \
+                 started_at, recorded_at, inline_attempt_claimed_at, inline_attempt_began_at, \
+                 inline_attempt_claim_generation, step_seq, segment, span_id, wake_up_span_id, \
+                 kind, state, retention_class_id, static_input, hook_target_ids \
+             ) VALUES ( \
+                 $2, $1, $12, \
+                 $3, $3, $13, $3, \
+                 $14, $6, $15, horsies.horsies_step_span_id($2, $6), \
+                 horsies.horsies_active_wake_up_span_id($2, $8), \
+                 2::smallint, 3::smallint, $8, $16, $17 \
+             ) \
          ) \
-         ON CONFLICT (id, retention_class_id) DO NOTHING \
-         RETURNING id, workflow_run_id, origin, invocation, task_name_id, sent_at, step_seq \
-     ) \
-     INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
-     SELECT \
-         pg_current_xact_id()::text::bigint, \
-         nextval('horsies.horsies_feed_pending_seq'), \
-         1::smallint, \
-         horsies.horsies_feed_event( \
-             1::smallint, \
-             ins.id, \
-             ins.workflow_run_id, \
-             ins.origin, \
-             ins.invocation, \
-             ins.task_name_id::bigint, \
-             ins.sent_at, \
-             int4send(ins.step_seq), \
-             NULL::text \
-         ) \
-     FROM ins",
-    &[
-        ParameterType::Uuid,        // $1 id
-        ParameterType::Uuid,        // $2 workflow_run_id
-        ParameterType::Timestamptz, // $3 sent_at / due_at
-        ParameterType::Int4,        // $4 task_name_id
-        ParameterType::Int4,        // $5 options_id
-        ParameterType::Int4,        // $6 step_seq
-        ParameterType::Int2,        // $7 max_attempts
-        ParameterType::Int2,        // $8 retention_class_id
-        ParameterType::Bytea,       // $9 input
-        ParameterType::Uuid,        // $10 trace_id
-        ParameterType::Text,        // $11 trace_carrier
-    ],
-);
+         UPDATE horsies.{run_leaf} \
+         SET open_steps = open_steps + 1 \
+         WHERE id = $2 AND retention_class_id = $8"
+    )
+}
 
 // ---------------------------------------------------------------------------
 // Public configuration, request, error, and outcome types
@@ -1646,9 +1681,7 @@ async fn begin_inline_attempt_tx(
         };
         match step {
             StepAtCall::New => {
-                insert_step_task_run_in(&mut tx, log, to_begin, began_at, deadline).await?;
-                insert_step_row_in(&mut tx, log, to_begin, times, deadline).await?;
-                count_open_step_in(&mut tx, log, to_begin, deadline).await?;
+                begin_new_step_in(&mut tx, log, to_begin, times, deadline).await?;
             }
             StepAtCall::OpenBefore => {
                 set_live_facts_of_open_step_in(&mut tx, log, to_begin, times, deadline).await?;
@@ -1745,42 +1778,16 @@ async fn read_attempts_before_in(
     }
 }
 
-/// Writes the task run of a new step, with its feed event, as sent at `began_at`.
+/// Writes the begin of a new step in one statement ([`begin_new_step_sql`]): its
+/// task run with its feed event, as sent at the begin of the attempt; its step
+/// row as started, with the live facts of its first attempt and the end hooks
+/// of the call; and one more open step on the row of its run.
 ///
-/// Errors: a failed statement.
-async fn insert_step_task_run_in(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    to_begin: &AttemptToBegin<'_>,
-    began_at: DateTime<Utc>,
-    deadline: WorkDeadline,
-) -> Result<(), BrokerError> {
-    let req = to_begin.req;
-    let bound = INSERT_DIRECT_STEP_TASK_RUN_WITH_FEED
-        .bind()
-        .value(&to_begin.task_run_id)
-        .value(&req.workflow_run_id)
-        .value(&began_at)
-        .value(&to_begin.task_name_id)
-        .value(&to_begin.options_id)
-        .value(&req.step_seq)
-        .value(&to_begin.max_attempts)
-        .value(&req.retention_class_id)
-        .value(&to_begin.encoded_input)
-        .value(&req.trace_id)
-        .value(&req.trace_carrier)
-        .finish();
-    let _inserted = execute_in(tx, log, &bound, deadline).await?;
-    Ok(())
-}
-
-/// Writes the row of a new step as started, with the live facts of its first
-/// attempt and the end hooks of the call.
-///
-/// Errors: a failed statement. A row of the step that is there already is
-/// refused by the primary key (`23505`): the wake-up read no row of the step
-/// under its claim, so only a second writer under the same claim makes one.
-async fn insert_step_row_in(
+/// Errors: a failed statement, which writes nothing. A row of the step that is
+/// there already is refused by the primary key (`23505`): the wake-up read no
+/// row of the step under its claim, so only a second writer under the same
+/// claim makes one.
+async fn begin_new_step_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     to_begin: &AttemptToBegin<'_>,
@@ -1788,81 +1795,32 @@ async fn insert_step_row_in(
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
     let req = to_begin.req;
-    let steps_leaf = to_begin.steps_leaf;
     let meta_bytes = DurableStepMetadata::for_target(&req.task_name).encode();
-    let ins_step_sql = format!(
-        "INSERT INTO horsies.{steps_leaf} ( \
-             workflow_run_id, task_run_id, input_digest, \
-             started_at, recorded_at, inline_attempt_claimed_at, inline_attempt_began_at, \
-             inline_attempt_claim_generation, step_seq, segment, span_id, wake_up_span_id, \
-             kind, state, retention_class_id, static_input, hook_target_ids \
-         ) VALUES ( \
-             $1, $2, $3, \
-             $4, $4, $5, $4, \
-             $6, $7, $8, horsies.horsies_step_span_id($1, $7), horsies.horsies_active_wake_up_span_id($1, $9), \
-             2::smallint, 3::smallint, $9, $10, $11 \
-         )"
-    );
     execute_leaf_in(
         tx,
         log,
-        "durable_inline_insert_step",
-        &ins_step_sql,
+        BEGIN_NEW_STEP_STATEMENT,
+        &begin_new_step_sql(to_begin.steps_leaf, to_begin.run_leaf),
+        &BEGIN_NEW_STEP_TYPES,
         &[
-            ParameterType::Uuid,
-            ParameterType::Uuid,
-            ParameterType::Uuid,
-            ParameterType::Timestamptz,
-            ParameterType::Timestamptz,
-            ParameterType::Int8,
-            ParameterType::Int4,
-            ParameterType::Int4,
-            ParameterType::Int2,
-            ParameterType::Bytea,
-            ParameterType::Int4Array,
-        ],
-        &[
-            &req.workflow_run_id,
             &to_begin.task_run_id,
-            &req.input_digest,
+            &req.workflow_run_id,
             &times.began_at,
+            &to_begin.task_name_id,
+            &to_begin.options_id,
+            &req.step_seq,
+            &to_begin.max_attempts,
+            &req.retention_class_id,
+            &to_begin.encoded_input,
+            &req.trace_id,
+            &req.trace_carrier,
+            &req.input_digest,
             &times.claimed_at,
             &req.claim_generation,
-            &req.step_seq,
             &req.segment,
-            &req.retention_class_id,
             &meta_bytes,
             &req.end_hooks.stored_ids(),
         ],
-        deadline,
-    )
-    .await?;
-    Ok(())
-}
-
-/// Counts the new step as open on the row of its run.
-///
-/// Errors: a failed statement.
-async fn count_open_step_in(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    to_begin: &AttemptToBegin<'_>,
-    deadline: WorkDeadline,
-) -> Result<(), BrokerError> {
-    let req = to_begin.req;
-    let run_leaf = to_begin.run_leaf;
-    let bump_open_sql = format!(
-        "UPDATE horsies.{run_leaf} \
-         SET open_steps = open_steps + 1 \
-         WHERE id = $1 AND retention_class_id = $2"
-    );
-    execute_leaf_in(
-        tx,
-        log,
-        "durable_inline_bump_open_steps",
-        &bump_open_sql,
-        &[ParameterType::Uuid, ParameterType::Int2],
-        &[&req.workflow_run_id, &req.retention_class_id],
         deadline,
     )
     .await?;
@@ -2002,17 +1960,7 @@ async fn finish_inline_success_tx(
     result: &InlineResult,
     deadline: WorkDeadline,
 ) -> Result<InlineStepOutcome, DurableBodyError> {
-    let BegunInlineAttempt {
-        req,
-        run_leaf,
-        steps_leaf,
-        outcomes_leaf,
-        task_run_id,
-        task_name_id,
-        attempt,
-        began_at,
-        ..
-    } = *begun;
+    let BegunInlineAttempt { req, run_leaf, .. } = *begun;
     let mut conn = checkout_batch(pool, &LOCK_RUN_CHECKOUT, deadline).await?;
     let mut tx = conn
         .begin(IsolationLevel::ReadCommitted, deadline)
@@ -2031,34 +1979,8 @@ async fn finish_inline_success_tx(
         let next_rank = locked.next_ended_rank;
         let hooks = lock_inline_step_hooks_in(&mut tx, log, begun, deadline).await?;
 
-        let end_res = end_direct_step_task_in_tx(
-            &mut tx,
-            log,
-            &DirectStepTaskEnd {
-                task_run_id,
-                workflow_run_id: req.workflow_run_id,
-                retention_class_id: req.retention_class_id,
-                invocation: 2,
-                task_name_id,
-                worker_id: req.worker_id,
-                claim_generation: req.claim_generation,
-                claimed_at: step_attempt_claimed_at(attempt, req.wake_up_claimed_at, began_at),
-                began_at,
-                attempt,
-                ended_by: AttemptEndedBy::Worker,
-                outcome: RunEndKind::Completed,
-                ended_how: SeatEndCode::BodyEnded,
-                exit_facts: None,
-                error_code: None,
-                error_message: None,
-                error_data: None,
-                retry: None,
-                time: EndBatchTime::ReadByTheEnd,
-            },
-            deadline,
-        )
-        .await
-        .map_err(BrokerError::from)?;
+        tx.watch_spans(req.workflow_run_id, req.retention_class_id);
+        let end_res = end_success_in(&mut tx, log, begun, result, next_rank, deadline).await?;
 
         let ended_at = match end_res {
             EndTaskRunItemOutcome::Applied { ended_at, .. } => ended_at,
@@ -2074,87 +1996,6 @@ async fn finish_inline_success_tx(
             EndTaskRunItemOutcome::MissingLeaf { .. } => return Ok(InlineStepOutcome::RunAbsent),
         };
 
-        let ins_out_sql = format!(
-            "INSERT INTO horsies.{outcomes_leaf} ( \
-                 workflow_run_id, recorded_at, signal_seq, step_seq, \
-                 error_code_id, outcome_kind, retention_class_id, envelope \
-             ) VALUES ($1, $2, NULL, $3, NULL, 1::smallint, $4, $5) \
-             ON CONFLICT (workflow_run_id, step_seq, retention_class_id) DO NOTHING"
-        );
-        execute_leaf_in(
-            &mut tx,
-            log,
-            "durable_inline_insert_success_outcome",
-            &ins_out_sql,
-            &[
-                ParameterType::Uuid,
-                ParameterType::Timestamptz,
-                ParameterType::Int4,
-                ParameterType::Int2,
-                ParameterType::Bytea,
-            ],
-            &[
-                &req.workflow_run_id,
-                &ended_at,
-                &req.step_seq,
-                &req.retention_class_id,
-                &result.stored,
-            ],
-            deadline,
-        )
-        .await?;
-
-        tx.watch_spans(req.workflow_run_id, req.retention_class_id);
-        let upd_step_sql = format!(
-            "UPDATE horsies.{steps_leaf} \
-             SET state = 4::smallint, \
-                 ended_at = $4, \
-                 ended_rank = $5, \
-                 inline_attempt_claimed_at = NULL, \
-                 inline_attempt_began_at = NULL, \
-                 inline_attempt_claim_generation = NULL \
-             WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3 \
-               AND state = 3"
-        );
-        execute_leaf_in(
-            &mut tx,
-            log,
-            "durable_inline_mark_step_succeeded",
-            &upd_step_sql,
-            &[
-                ParameterType::Uuid,
-                ParameterType::Int4,
-                ParameterType::Int2,
-                ParameterType::Timestamptz,
-                ParameterType::Int4,
-            ],
-            &[
-                &req.workflow_run_id,
-                &req.step_seq,
-                &req.retention_class_id,
-                &ended_at,
-                &next_rank,
-            ],
-            deadline,
-        )
-        .await?;
-
-        let upd_run_sql = format!(
-            "UPDATE horsies.{run_leaf} \
-             SET open_steps = greatest(open_steps - 1, 0), \
-                 next_ended_rank = next_ended_rank + 1 \
-             WHERE id = $1 AND retention_class_id = $2"
-        );
-        execute_leaf_in(
-            &mut tx,
-            log,
-            "durable_inline_dec_open_steps",
-            &upd_run_sql,
-            &[ParameterType::Uuid, ParameterType::Int2],
-            &[&req.workflow_run_id, &req.retention_class_id],
-            deadline,
-        )
-        .await?;
         let ended = (req.step_seq, ended_at);
         start_inline_step_hooks_in(&mut tx, log, hooks.as_ref(), ended, deadline).await?;
 
@@ -2267,6 +2108,73 @@ fn after_declared_failure(
 }
 
 impl BegunInlineAttempt<'_> {
+    /// The end of the task run of an attempt that succeeded. The result is in
+    /// the outcome of the step, so the task run names none. Pure.
+    fn completed_end(&self) -> DirectStepTaskEnd {
+        let req = self.req;
+        DirectStepTaskEnd {
+            task_run_id: self.task_run_id,
+            workflow_run_id: req.workflow_run_id,
+            retention_class_id: req.retention_class_id,
+            invocation: 2,
+            task_name_id: self.task_name_id,
+            worker_id: req.worker_id,
+            claim_generation: req.claim_generation,
+            claimed_at: self.claimed_at(),
+            began_at: self.began_at,
+            attempt: self.attempt,
+            ended_by: AttemptEndedBy::Worker,
+            outcome: RunEndKind::Completed,
+            ended_how: SeatEndCode::BodyEnded,
+            exit_facts: None,
+            error_code: None,
+            error_message: None,
+            error_data: None,
+            retry: None,
+            time: EndBatchTime::ReadByTheEnd,
+        }
+    }
+
+    /// The end of the task run of an attempt that failed with `failure`, or its
+    /// superseded attempt when a retry follows. Pure.
+    fn failed_end(&self, failure: &InlineFailure) -> DirectStepTaskEnd {
+        let req = self.req;
+        let retry = match failure.after {
+            AfterFailure::RetryAfter(delay) => Some(EndTaskRunRetry {
+                delay,
+                retry_route_id: None,
+                next_suspect_count: None,
+            }),
+            AfterFailure::EndStep => None,
+        };
+        DirectStepTaskEnd {
+            task_run_id: self.task_run_id,
+            workflow_run_id: req.workflow_run_id,
+            retention_class_id: req.retention_class_id,
+            invocation: 2,
+            task_name_id: self.task_name_id,
+            worker_id: req.worker_id,
+            claim_generation: req.claim_generation,
+            claimed_at: self.claimed_at(),
+            began_at: self.began_at,
+            attempt: self.attempt,
+            ended_by: AttemptEndedBy::Worker,
+            outcome: RunEndKind::Failed,
+            ended_how: failure.cause.seat_end(),
+            exit_facts: None,
+            error_code: Some(failure.error_code.as_str().to_owned()),
+            error_message: failure.error_message.clone(),
+            error_data: failure.error_data.as_ref().map(|data| data.stored.clone()),
+            retry,
+            time: EndBatchTime::ReadByTheEnd,
+        }
+    }
+
+    /// The claim time of the attempt ([`step_attempt_claimed_at`]). Pure.
+    fn claimed_at(&self) -> DateTime<Utc> {
+        step_attempt_claimed_at(self.attempt, self.req.wake_up_claimed_at, self.began_at)
+    }
+
     /// The step that ended with `result`. Pure.
     fn succeeded(
         &self,
@@ -2362,6 +2270,214 @@ impl InlineFailure {
     }
 }
 
+/// The name of the one write statement of the end of an attempt that succeeded
+/// ([`end_success_in`]) in logs and errors.
+const END_SUCCESS_STATEMENT: &str = "durable_inline_end_success";
+
+/// The types of the parameters of [`success_writes_sql`].
+const SUCCESS_WRITES_TYPES: [ParameterType; 5] = [
+    ParameterType::Uuid,  // $27 the workflow run
+    ParameterType::Int2,  // $28 retention_class_id
+    ParameterType::Int4,  // $29 step_seq
+    ParameterType::Int4,  // $30 the ended rank of the step
+    ParameterType::Bytea, // $31 the stored result
+];
+
+/// The writes with the end of an attempt that succeeded ([`WritesWithTheEnd`]):
+/// the outcome of the step, its row as succeeded, and the counters of the run.
+/// Each one writes only when the end function applied the end. Pure.
+fn success_writes_sql(begun: &BegunInlineAttempt<'_>) -> String {
+    let BegunInlineAttempt {
+        run_leaf,
+        steps_leaf,
+        outcomes_leaf,
+        ..
+    } = *begun;
+    format!(
+        "step_outcome AS ( \
+             INSERT INTO horsies.{outcomes_leaf} ( \
+                 workflow_run_id, recorded_at, signal_seq, step_seq, \
+                 error_code_id, outcome_kind, retention_class_id, envelope \
+             ) \
+             SELECT $27::uuid, ended.ended_at, NULL::bigint, $29::integer, \
+                    NULL::integer, 1::smallint, $28::smallint, $31::bytea \
+             FROM ended \
+             WHERE ended.write_status = 'APPLIED' \
+             ON CONFLICT (workflow_run_id, step_seq, retention_class_id) DO NOTHING \
+         ), succeeded_step AS ( \
+             UPDATE horsies.{steps_leaf} s \
+             SET state = 4::smallint, \
+                 ended_at = ended.ended_at, \
+                 ended_rank = $30, \
+                 inline_attempt_claimed_at = NULL, \
+                 inline_attempt_began_at = NULL, \
+                 inline_attempt_claim_generation = NULL \
+             FROM ended \
+             WHERE ended.write_status = 'APPLIED' \
+               AND s.workflow_run_id = $27 AND s.step_seq = $29 AND s.retention_class_id = $28 \
+               AND s.state = 3 \
+         ), counted_run AS ( \
+             UPDATE horsies.{run_leaf} r \
+             SET open_steps = greatest(r.open_steps - 1, 0), \
+                 next_ended_rank = r.next_ended_rank + 1 \
+             FROM ended \
+             WHERE ended.write_status = 'APPLIED' \
+               AND r.id = $27 AND r.retention_class_id = $28 \
+         )"
+    )
+}
+
+/// Ends the attempt `begun` with `result` in one statement: the end of its task
+/// run through the end function, and the writes of [`success_writes_sql`].
+/// `ended_rank` is the rank that the step gets. An end that the function did not
+/// apply writes nothing more.
+///
+/// Errors: a failed statement, which writes nothing; an answer that does not
+/// decode.
+async fn end_success_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    begun: &BegunInlineAttempt<'_>,
+    result: &InlineResult,
+    ended_rank: i32,
+    deadline: WorkDeadline,
+) -> Result<EndTaskRunItemOutcome, BrokerError> {
+    let req = begun.req;
+    let sql = success_writes_sql(begun);
+    let writes = WritesWithTheEnd {
+        statement: END_SUCCESS_STATEMENT,
+        sql: &sql,
+        parameter_types: &SUCCESS_WRITES_TYPES,
+        values: &[
+            &req.workflow_run_id,
+            &req.retention_class_id,
+            &req.step_seq,
+            &ended_rank,
+            &result.stored,
+        ],
+    };
+    end_direct_step_task_with_writes_in_tx(tx, log, &begun.completed_end(), &writes, deadline)
+        .await
+        .map_err(BrokerError::from)
+}
+
+/// The name of the one write statement of the end of an attempt that failed
+/// ([`end_failure_in`]) in logs and errors.
+const END_FAILURE_STATEMENT: &str = "durable_inline_end_failure";
+
+/// The types of the parameters of [`failure_writes_sql`].
+const FAILURE_WRITES_TYPES: [ParameterType; 6] = [
+    ParameterType::Uuid,  // $27 the workflow run
+    ParameterType::Int2,  // $28 retention_class_id
+    ParameterType::Int4,  // $29 step_seq
+    ParameterType::Int4,  // $30 the ended rank of the step
+    ParameterType::Bytea, // $31 the stored error
+    ParameterType::Int4,  // $32 error_code_id
+];
+
+/// The writes with the end of an attempt that failed ([`WritesWithTheEnd`]).
+/// The end function decides whether a retry follows, and its answer selects the
+/// writes. Pure.
+///
+/// - It applied the end and gave no next attempt: the outcome of the step, its
+///   row as failed, and the counters of the run.
+/// - It gave a next attempt, now or for an earlier write of this end: the live
+///   facts of the attempt leave the step row, and the step stays started.
+/// - Any other answer: nothing.
+fn failure_writes_sql(begun: &BegunInlineAttempt<'_>) -> String {
+    let BegunInlineAttempt {
+        run_leaf,
+        steps_leaf,
+        outcomes_leaf,
+        ..
+    } = *begun;
+    format!(
+        "step_outcome AS ( \
+             INSERT INTO horsies.{outcomes_leaf} ( \
+                 workflow_run_id, recorded_at, signal_seq, step_seq, \
+                 error_code_id, outcome_kind, retention_class_id, envelope \
+             ) \
+             SELECT $27::uuid, ended.ended_at, NULL::bigint, $29::integer, \
+                    $32::integer, 2::smallint, $28::smallint, $31::bytea \
+             FROM ended \
+             WHERE ended.write_status = 'APPLIED' AND ended.next_attempt IS NULL \
+             ON CONFLICT (workflow_run_id, step_seq, retention_class_id) DO NOTHING \
+         ), failed_step AS ( \
+             UPDATE horsies.{steps_leaf} s \
+             SET state = 5::smallint, \
+                 ended_at = ended.ended_at, \
+                 ended_rank = $30, \
+                 inline_attempt_claimed_at = NULL, \
+                 inline_attempt_began_at = NULL, \
+                 inline_attempt_claim_generation = NULL \
+             FROM ended \
+             WHERE ended.write_status = 'APPLIED' AND ended.next_attempt IS NULL \
+               AND s.workflow_run_id = $27 AND s.step_seq = $29 AND s.retention_class_id = $28 \
+               AND s.state = 3 \
+         ), counted_run AS ( \
+             UPDATE horsies.{run_leaf} r \
+             SET open_steps = greatest(r.open_steps - 1, 0), \
+                 failed_steps = r.failed_steps + 1, \
+                 next_ended_rank = r.next_ended_rank + 1 \
+             FROM ended \
+             WHERE ended.write_status = 'APPLIED' AND ended.next_attempt IS NULL \
+               AND r.id = $27 AND r.retention_class_id = $28 \
+         ), step_with_a_retry AS ( \
+             UPDATE horsies.{steps_leaf} s \
+             SET inline_attempt_claimed_at = NULL, \
+                 inline_attempt_began_at = NULL, \
+                 inline_attempt_claim_generation = NULL \
+             FROM ended \
+             WHERE ended.write_status IN ('APPLIED', 'ALREADY_APPLIED') \
+               AND ended.next_attempt IS NOT NULL \
+               AND s.workflow_run_id = $27 AND s.step_seq = $29 AND s.retention_class_id = $28 \
+               AND s.state = 3 \
+         )"
+    )
+}
+
+/// What the row and the outcome of a step hold when a failure ends the step.
+#[derive(Debug, Clone, Copy)]
+struct FailedStepEnd {
+    ended_rank: i32,
+    error_code_id: i32,
+}
+
+/// Ends the attempt `begun` with `failure` in one statement: the end of its task
+/// run, or its superseded attempt, through the end function, and the writes of
+/// [`failure_writes_sql`]. `step_end` is for a failure that ends the step.
+///
+/// Errors: a failed statement, which writes nothing; an answer that does not
+/// decode.
+async fn end_failure_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    begun: &BegunInlineAttempt<'_>,
+    failure: &InlineFailure,
+    step_end: FailedStepEnd,
+    deadline: WorkDeadline,
+) -> Result<EndTaskRunItemOutcome, BrokerError> {
+    let req = begun.req;
+    let sql = failure_writes_sql(begun);
+    let stored_error = failure.envelope();
+    let writes = WritesWithTheEnd {
+        statement: END_FAILURE_STATEMENT,
+        sql: &sql,
+        parameter_types: &FAILURE_WRITES_TYPES,
+        values: &[
+            &req.workflow_run_id,
+            &req.retention_class_id,
+            &req.step_seq,
+            &step_end.ended_rank,
+            &stored_error,
+            &step_end.error_code_id,
+        ],
+    };
+    end_direct_step_task_with_writes_in_tx(tx, log, &begun.failed_end(failure), &writes, deadline)
+        .await
+        .map_err(BrokerError::from)
+}
+
 /// The ended rank of the step of `begun`, whose end an earlier write
 /// committed. Reads in `tx` under the lock of the run.
 ///
@@ -2422,21 +2538,7 @@ async fn finish_inline_failure_tx(
     failure: &InlineFailure,
     deadline: WorkDeadline,
 ) -> Result<InlineStepOutcome, DurableBodyError> {
-    let BegunInlineAttempt {
-        req,
-        run_leaf,
-        steps_leaf,
-        outcomes_leaf,
-        task_run_id,
-        task_name_id,
-        attempt,
-        began_at,
-        ..
-    } = *begun;
-    let error_code_text = &failure.error_code;
-    let error_code = error_code_text.as_str();
-    let error_message = failure.error_message.as_deref();
-    let seat_end = failure.cause.seat_end();
+    let BegunInlineAttempt { req, run_leaf, .. } = *begun;
 
     let mut conn = checkout_batch(pool, &LOCK_RUN_CHECKOUT, deadline).await?;
     let mut tx = conn
@@ -2456,48 +2558,15 @@ async fn finish_inline_failure_tx(
         let next_rank = locked.next_ended_rank;
         let hooks = lock_inline_step_hooks_in(&mut tx, log, begun, deadline).await?;
 
-        let retry_cfg = match failure.after {
-            AfterFailure::RetryAfter(delay) => Some(EndTaskRunRetry {
-                delay,
-                retry_route_id: None,
-                next_suspect_count: None,
-            }),
-            AfterFailure::EndStep => None,
-        };
-
         // The id of the code, which this statement registers when the code is
         // new: the end of the attempt needs a registered code, and the outcome
         // of a step that ends stores the id.
-        let err_id = lookup_error_code_id_in(&mut tx, log, error_code_text, deadline).await?;
-
-        let end_res = end_direct_step_task_in_tx(
-            &mut tx,
-            log,
-            &DirectStepTaskEnd {
-                task_run_id,
-                workflow_run_id: req.workflow_run_id,
-                retention_class_id: req.retention_class_id,
-                invocation: 2,
-                task_name_id,
-                worker_id: req.worker_id,
-                claim_generation: req.claim_generation,
-                claimed_at: step_attempt_claimed_at(attempt, req.wake_up_claimed_at, began_at),
-                began_at,
-                attempt,
-                ended_by: AttemptEndedBy::Worker,
-                outcome: RunEndKind::Failed,
-                ended_how: seat_end,
-                exit_facts: None,
-                error_code: Some(error_code.to_owned()),
-                error_message: error_message.map(str::to_owned),
-                error_data: failure.error_data.as_ref().map(|data| data.stored.clone()),
-                retry: retry_cfg,
-                time: EndBatchTime::ReadByTheEnd,
-            },
-            deadline,
-        )
-        .await
-        .map_err(BrokerError::from)?;
+        let err_id = lookup_error_code_id_in(&mut tx, log, &failure.error_code, deadline).await?;
+        let step_end = FailedStepEnd {
+            ended_rank: next_rank,
+            error_code_id: err_id,
+        };
+        let end_res = end_failure_in(&mut tx, log, begun, failure, step_end, deadline).await?;
 
         // An earlier write of this end committed, and its reply was lost: the step ended
         // with it.
@@ -2529,121 +2598,13 @@ async fn finish_inline_failure_tx(
             EndTaskRunItemOutcome::MissingLeaf { .. } => return Ok(InlineStepOutcome::RunAbsent),
         };
 
+        // A superseded attempt: the statement cleared the live facts, and the step stays started.
         if let (Some(next_att), Some(due_at)) = (next_attempt, retry_due_at) {
-            // Superseded attempt: clear live inline_attempt_* columns, keep step state = 3.
-            let clear_live_sql = format!(
-                "UPDATE horsies.{steps_leaf} \
-                 SET inline_attempt_claimed_at = NULL, \
-                     inline_attempt_began_at = NULL, \
-                     inline_attempt_claim_generation = NULL \
-                 WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3 \
-                   AND state = 3"
-            );
-            execute_leaf_in(
-                &mut tx,
-                log,
-                "durable_inline_clear_live_after_retry",
-                &clear_live_sql,
-                &[
-                    ParameterType::Uuid,
-                    ParameterType::Int4,
-                    ParameterType::Int2,
-                ],
-                &[&req.workflow_run_id, &req.step_seq, &req.retention_class_id],
-                deadline,
-            )
-            .await?;
-
             return Ok(begun.retried(failure, ended_at, next_att, due_at));
         }
 
-        // Terminal failure: persist step outcome envelope and mark step failed (state = 5).
-        let env = failure.envelope();
-
-        let ins_out_sql = format!(
-            "INSERT INTO horsies.{outcomes_leaf} ( \
-                 workflow_run_id, recorded_at, signal_seq, step_seq, \
-                 error_code_id, outcome_kind, retention_class_id, envelope \
-             ) VALUES ($1, $2, NULL, $3, $4, 2::smallint, $5, $6) \
-             ON CONFLICT (workflow_run_id, step_seq, retention_class_id) DO NOTHING"
-        );
-        execute_leaf_in(
-            &mut tx,
-            log,
-            "durable_inline_insert_failed_outcome",
-            &ins_out_sql,
-            &[
-                ParameterType::Uuid,
-                ParameterType::Timestamptz,
-                ParameterType::Int4,
-                ParameterType::Int4,
-                ParameterType::Int2,
-                ParameterType::Bytea,
-            ],
-            &[
-                &req.workflow_run_id,
-                &ended_at,
-                &req.step_seq,
-                &err_id,
-                &req.retention_class_id,
-                &env,
-            ],
-            deadline,
-        )
-        .await?;
-
+        // The mark is read at the commit: only a step that ended has a span.
         tx.watch_spans(req.workflow_run_id, req.retention_class_id);
-        let upd_step_sql = format!(
-            "UPDATE horsies.{steps_leaf} \
-             SET state = 5::smallint, \
-                 ended_at = $4, \
-                 ended_rank = $5, \
-                 inline_attempt_claimed_at = NULL, \
-                 inline_attempt_began_at = NULL, \
-                 inline_attempt_claim_generation = NULL \
-             WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3 \
-               AND state = 3"
-        );
-        execute_leaf_in(
-            &mut tx,
-            log,
-            "durable_inline_mark_step_failed",
-            &upd_step_sql,
-            &[
-                ParameterType::Uuid,
-                ParameterType::Int4,
-                ParameterType::Int2,
-                ParameterType::Timestamptz,
-                ParameterType::Int4,
-            ],
-            &[
-                &req.workflow_run_id,
-                &req.step_seq,
-                &req.retention_class_id,
-                &ended_at,
-                &next_rank,
-            ],
-            deadline,
-        )
-        .await?;
-
-        let upd_run_sql = format!(
-            "UPDATE horsies.{run_leaf} \
-             SET open_steps = greatest(open_steps - 1, 0), \
-                 failed_steps = failed_steps + 1, \
-                 next_ended_rank = next_ended_rank + 1 \
-             WHERE id = $1 AND retention_class_id = $2"
-        );
-        execute_leaf_in(
-            &mut tx,
-            log,
-            "durable_inline_fail_update_run",
-            &upd_run_sql,
-            &[ParameterType::Uuid, ParameterType::Int2],
-            &[&req.workflow_run_id, &req.retention_class_id],
-            deadline,
-        )
-        .await?;
         let ended = (req.step_seq, ended_at);
         start_inline_step_hooks_in(&mut tx, log, hooks.as_ref(), ended, deadline).await?;
 

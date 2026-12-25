@@ -24,6 +24,7 @@ Each ceiling below is the most round trips that one call of its path takes on a 
 | Claim, queues and cluster with no permit pool | 1 | One statement in autocommit: it locks the live worker row and claims the due attempts |
 | Claim, one queue with a permit pool and a due entry | 5 | A statement that finds the pool and looks for due entries without a lock; `BEGIN`; the pools with their first free stripes; the take; `COMMIT` |
 | Claim, queues with a permit pool and nothing due | 1 | The same first statement. It locks no entry and no permit |
+| Claim while every permit of the queues, or of the cluster, is taken | 1 | The same first statement. It reads the free permits first and then no entry of a queue |
 | Input read before the begin of an attempt | 1 | One statement on the leaf of the retention class and the period |
 | Begin of a plain attempt | 1 | One batch update in autocommit |
 | Begin of a step attempt | 4 | `BEGIN`; the shared lock of the owning workflow run; the batch update; `COMMIT` |
@@ -136,12 +137,12 @@ A connection that keeps its session holds the statements of the hot paths prepar
 
 | Bound | Value |
 |-------|-------|
-| Statement texts for the leaves of one period of one retention class | 30 |
+| Statement texts for the leaves of one period of one retention class | 25 |
 | Leaves of one class that take work at one time | 2 |
 | Retention classes whose statements one connection holds | 4 |
-| Leaf statements that one connection holds | 240 |
+| Leaf statements that one connection holds | 200 |
 
-When a connection holds 240 leaf statements and needs one more, it closes the one that it used longest ago. A statement that is not held is prepared again at its next use: one more round trip and one more plan. No answer changes.
+When a connection holds 200 leaf statements and needs one more, it closes the one that it used longest ago. A statement that is not held is prepared again at its next use: one more round trip and one more plan. No answer changes.
 
 Memory of one prepared statement in its server process, measured with PostgreSQL 18.2:
 
@@ -151,7 +152,7 @@ Memory of one prepared statement in its server process, measured with PostgreSQL
 | An update of a workflow run row | 38 kB |
 | The linger read of a wake-up | 173 kB |
 
-The 30 texts of one leaf take about 1 MB. A connection that works for two retention classes holds about 4 MB, and a connection at the bound holds about 8 MB. This memory is private to the server process of the connection: it is not part of `shared_buffers`.
+The 25 texts of one leaf take about 1 MB. A connection that works for two retention classes holds about 4 MB, and a connection at the bound holds about 8 MB. This memory is private to the server process of the connection: it is not part of `shared_buffers`.
 
 A connection through PgBouncer in transaction mode prepares none of these statements.
 
