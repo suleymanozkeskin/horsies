@@ -4057,7 +4057,8 @@ async fn try_consume_buffered_signal_in(
         return Ok(false);
     };
 
-    let (sql, params): (String, Vec<ParameterType>) = match sig_spec.match_key_digest {
+    let match_key_digest = waited_key_digest(step_seq, sig_spec.match_key)?;
+    let (sql, params): (String, Vec<ParameterType>) = match match_key_digest {
         Some(_) => (
             format!(
                 "SELECT signal_seq \
@@ -4101,7 +4102,7 @@ async fn try_consume_buffered_signal_in(
         ),
     };
 
-    let rows = match sig_spec.match_key_digest {
+    let rows = match match_key_digest {
         Some(mk) => {
             query_unnamed_in(
                 tx,

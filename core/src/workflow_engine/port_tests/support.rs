@@ -354,6 +354,7 @@ impl WorkflowSpecConfig {
         self.signals.push(SignalDeclaration {
             name: name.into(),
             buffer_limit,
+            match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
         });
         self
     }

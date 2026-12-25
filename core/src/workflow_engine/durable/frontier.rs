@@ -4143,7 +4143,8 @@ impl DurableContext {
             }
         }
         let at_call = open_before_this_call;
-        let encoded_input = match self.stored_step_input(&plain_input, at_call, &config) {
+        let limit = config.stored_value_limit;
+        let encoded_input = match self.stored_step_input(&plain_input, at_call, limit) {
             Ok(encoded) => encoded,
             Err(err) => {
                 let refused = RefusedInput {
@@ -4442,7 +4443,8 @@ impl DurableContext {
             }
         }
         let at_call = open_before_this_call;
-        let encoded_input = match self.stored_step_input(&plain_input, at_call, &config) {
+        let limit = config.stored_value_limit;
+        let encoded_input = match self.stored_step_input(&plain_input, at_call, limit) {
             Ok(encoded) => encoded,
             Err(err) => {
                 let refused = RefusedInput {

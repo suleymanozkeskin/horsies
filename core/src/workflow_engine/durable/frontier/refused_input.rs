@@ -39,10 +39,10 @@ impl DurableContext {
         &self,
         plain_input: &[u8],
         step: StepAtCall,
-        config: &InlineStepConfig,
+        limit_of_a_new_step: usize,
     ) -> Result<Vec<u8>, ValueCodecError> {
         let limit = match step {
-            StepAtCall::New => config.stored_value_limit,
+            StepAtCall::New => limit_of_a_new_step,
             StepAtCall::OpenBefore => STORED_VALUE_MAXIMUM,
         };
         encode_stored_bytes(
