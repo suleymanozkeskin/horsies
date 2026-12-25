@@ -85,7 +85,7 @@ app = build_app()
 
 ```python title="service.py"
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import timedelta
 
@@ -134,7 +134,7 @@ def status_for(reason: Reason) -> int:
 
 
 @asynccontextmanager
-async def lifespan(api: FastAPI) -> AsyncIterator[None]:
+async def lifespan(api: FastAPI) -> AsyncGenerator[None]:
     match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
         case Ok(app):
             pass
@@ -220,6 +220,7 @@ The route answers 202 for a new run, 200 for a repeated request and 409 for a ke
 
 With the worker running, `try_service.py` calls the service in process with the FastAPI test client:
 
+<!-- check: skip partial -- no horsies call; the types of the FastAPI test client need httpx2, which the project does not use -->
 ```python title="try_service.py"
 from fastapi.testclient import TestClient
 

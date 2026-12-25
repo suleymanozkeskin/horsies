@@ -607,7 +607,8 @@ async function readCommand(
   const deadlineMs = Date.now() + 30_000;
   for (;;) {
     const answer = await app.callAnswer(parsed.value as never);
-    const kind = Reflect.get(answer, "kind");
+    // The call is of a kind that only its stored text names, so the answer can be the one of a send or of a rerun.
+    const kind: string = answer.kind;
     if (
       waitApplied &&
       (kind === "CALL_NOT_COMMITTED_YET" || kind === "CALL_NOT_YET_APPLIED") &&
@@ -873,7 +874,7 @@ async function runCallerTx(app: HorsiesApp, request: TxRequest): Promise<Record<
       return { outcome: "not_opened", error: phaseErrorOf("connect", error, "postgres-js") };
     }
     connection = {
-      async query(text: string, params?: readonly unknown[]): Promise<unknown> {
+      async query(text: string, params?: readonly postgres.ParameterOrJSON<never>[]): Promise<unknown> {
         return await reserved.unsafe(text, params === undefined ? [] : [...params]);
       },
     };
@@ -919,7 +920,7 @@ async function runCallerTx(app: HorsiesApp, request: TxRequest): Promise<Record<
         });
       }
       const heldKind = Reflect.get(queued, "kind");
-      if (heldKind === "NOT_SENT" || heldKind === "NOT_RERUN" || heldKind === "NOT_READ") {
+      if (heldKind === "NOT_SENT" || heldKind === "NOT_RERUN") {
         const reason = Reflect.get(queued, "reason");
         sendError = {
           phase: "send_in",
