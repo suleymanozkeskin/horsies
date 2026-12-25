@@ -54,6 +54,8 @@ from horsies._outcomes import (
     StartedWithSignal,
     StepOutcome,
     VersionMoveRecorded,
+    First,
+    FirstOfList,
 )
 from horsies._outcome_support import (
     BodyEndClean,
@@ -150,6 +152,7 @@ if TYPE_CHECKING:
     from horsies._codes import RecordedSendInvalid, RecordedKeyedSendInvalid
     from horsies._context import (
         ChildAtParentEnd,
+        Named,
         NewSegment,
         Pending,
         SignalArrival,
@@ -1113,6 +1116,25 @@ type _StepHandleKind = Literal[
 def _step_handle_kind(member: Pending[Any]) -> _StepHandleKind:
     # SAFETY: a `Pending` stores the `kind` of the core's own start-step answer (`kind=ans.kind` in every call that builds one), and that field has exactly these literals.
     return cast('_StepHandleKind', member._kind)
+
+
+_WAIT_FIRST_MEMBERS: Final = range(2, 9)
+"""The member counts of `ctx.wait_first`: one overload of the public signature for each count."""
+
+
+def checked_named_members(members: Sequence[Named[Any, Any]]) -> Sequence[Named[Any, Any]]:
+    """Gives `members` back when their count is 2 to 8 and each one has a name of its own that is not empty. Another list
+    is a defect of the body: `horsies check` finds a name before the deploy, and this is the last guard."""
+    if len(members) not in _WAIT_FIRST_MEMBERS:
+        raise HorsiesDefect('ctx.wait_first', f'the call has {len(members)} members, and it takes 2 to 8; `ctx.wait` takes one')
+    names: set[str] = set()
+    for named in members:
+        if named._name == '':
+            raise HorsiesDefect('ctx.wait_first', 'the name of a member is empty')
+        if named._name in names:
+            raise HorsiesDefect('ctx.wait_first', f'two members have the name {named._name!r}')
+        names.add(named._name)
+    return members
 
 
 def encode_wait_first_member(member: WaitMember[Any]) -> wc.CtxWaitFirstReqMembersItem:
@@ -2235,13 +2257,19 @@ class DurableContextEngine:
         # SAFETY: the stored value decoded with the declared value type of `published`.
         return Published(cast('V', value))
 
-    def decode_wait_first_answer(self, ans: wc.CtxWaitFirstAns, members: Sequence[WaitMember[Any]]) -> object:
-        """`First(answer)` to `Eighth(answer)` for the member that came first, or `TimeReached`."""
-        from horsies._context import numbered_answer
-
+    def decode_wait_first_answer(self, ans: wc.CtxWaitFirstAns, members: Sequence[Named[Any, Any]]) -> object:
+        """`First(name, answer)` for the member that came first, or `TimeReached`."""
         if isinstance(ans, wc.CtxWaitFirstAnsTimeReached):
             return _time_reached(ans)
-        return numbered_answer(ans.member, self._answer_of_member(ans, members))
+        plain = [named._member for named in members]
+        answer = self._answer_of_member(ans, plain)
+        return First(members[ans.member]._name, answer)
+
+    def decode_wait_first_list_answer(self, ans: wc.CtxWaitFirstAns, members: Sequence[WaitMember[Any]]) -> object:
+        """`FirstOfList(index, answer)` for the member that came first, or `TimeReached`."""
+        if isinstance(ans, wc.CtxWaitFirstAnsTimeReached):
+            return _time_reached(ans)
+        return FirstOfList(ans.member, self._answer_of_member(ans, members))
 
     def decode_wait_answer(self, ans: wc.CtxWaitFirstAns, member: WaitMember[Any]) -> object:
         """The answer of `member`, or `TimeReached`."""

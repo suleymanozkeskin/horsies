@@ -8,7 +8,7 @@ import pickle
 from collections.abc import Callable
 from contextvars import Token
 from datetime import datetime, timezone
-from typing import Final, cast
+from typing import Final, LiteralString, cast
 
 import pytest
 
@@ -266,13 +266,11 @@ def test_a_declared_error_that_the_body_returns_in_an_err_counts_as_looked_at() 
         end_ledger(token)
 
 
-@pytest.mark.parametrize('answer', [horsies.First, horsies.Second, horsies.Eighth])
-def test_ignore_of_a_numbered_answer_discards_the_failed_outcome_in_it(
-    answer: type[horsies.First[_Declined]] | type[horsies.Second[_Declined]] | type[horsies.Eighth[_Declined]],
-) -> None:
+@pytest.mark.parametrize('answer', [horsies.First('payment', _Declined(reason='no funds')), horsies.FirstOfList(0, _Declined(reason='no funds'))])
+def test_ignore_of_the_answer_of_a_first_member_discards_the_failed_outcome_in_it(answer: horsies.First[LiteralString, _Declined] | horsies.FirstOfList[_Declined]) -> None:
     ledger, token = begin_ledger()
     try:
-        came_first = track_if_failed(answer(_Declined(reason='no funds')), 'WAIT')
+        came_first = track_if_failed(answer, 'WAIT')
         assert isinstance(judge_body_end(None, ledger), UnhandledFailedOutcome)
         horsies.ignore(came_first)
         assert isinstance(judge_body_end(None, ledger), BodyEndClean)

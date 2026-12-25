@@ -11,7 +11,7 @@ from __future__ import annotations
 import ast
 import dataclasses
 from collections.abc import Callable, Mapping
-from typing import TYPE_CHECKING, Any, Final, Literal, Self, TypedDict
+from typing import TYPE_CHECKING, Any, Final, Literal, Self, TypedDict, TypeIs
 
 from horsies._catalog.catalog import CheckProblemCode
 from horsies._sites import SourceSite, site_dict, source_site_of
@@ -293,6 +293,39 @@ class _DurableBodyScanner(HandleScanner):
 
         return self._object_named(dotted_name(node)) is ChangeOf
 
+    def _names_a_wait_member(self, node: ast.expr) -> TypeIs[ast.Call]:
+        """Whether `node` is a call of `horsies.Named`."""
+        from horsies._context import Named
+
+        return isinstance(node, ast.Call) and self._object_named(dotted_name(node.func)) is Named
+
+    def _check_member_name(self, node: ast.Call) -> None:
+        """The name of a wait member is a text in the call, and it is not empty."""
+        name = argument_of(node, 0, 'name')
+        match name:
+            case ast.Constant(value=str() as text):
+                if text == '':
+                    self._add(CheckProblemCode.WAIT_MEMBER_NAME_EMPTY, 'the name of a wait member is an empty text', node)
+            case _:
+                detail = f'the name of a wait member is no written text: {written_call(node, name)}'
+                self._add(CheckProblemCode.WAIT_MEMBER_NAME_NOT_LITERAL, detail, node)
+
+    def _check_repeated_member_names(self, wait: ast.Call) -> None:
+        """Two members of one `wait_first` have the same name. A member that a variable holds is not read here: the call
+        itself refuses a repeated name when it runs."""
+        seen: set[str] = set()
+        for member in wait.args:
+            if not self._names_a_wait_member(member):
+                continue
+            match argument_of(member, 0, 'name'):
+                case ast.Constant(value=str() as text) if text in seen:
+                    detail = f'two members of one wait_first have the name {text!r}'
+                    self._add(CheckProblemCode.WAIT_MEMBER_NAME_REPEATED, detail, member)
+                case ast.Constant(value=str() as text):
+                    seen.add(text)
+                case _:
+                    pass
+
     def _add_observed(self, node: ast.Call, text: str, run: ast.expr | None) -> None:
         """Adds a call that observes the run `run`. `task.ref(run_id)` writes the definition of the run."""
         from horsies._definitions import AnyTask, AnyWorkflow
@@ -318,12 +351,16 @@ class _DurableBodyScanner(HandleScanner):
             self._add(CheckProblemCode.RECORD_FUNCTION_CALLS_HORSIES, f'record() function calls {self._handle}.{method}', node)
         elif method is not None:
             self._inspect_ctx_call(node, method)
+            if method == 'wait_first':
+                self._check_repeated_member_names(node)
             if method in _OBSERVING_METHODS:
                 self._add_observed(node, f'{self._handle}.{method}', _first_argument(node, method))
             if method == 'record':
                 compute = _first_argument(node, 'record')
                 arguments = [*node.args, *(keyword.value for keyword in node.keywords)]
                 return [(argument, argument is compute) for argument in arguments]
+        elif self._names_a_wait_member(node):
+            self._check_member_name(node)
         elif not in_record:
             self._follow_helper(node)
         if not in_record and isinstance(node.func, ast.Attribute) and self._is_change_of(node.func.value):

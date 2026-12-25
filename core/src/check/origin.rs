@@ -115,7 +115,8 @@ impl CheckProblemCode {
             | C::WaitTargetNotNamed
             | C::StopRequestNotRead
             | C::WaitMemberNameRepeated
-            | C::WaitMemberNameNotLiteral => K::Body,
+            | C::WaitMemberNameNotLiteral
+            | C::WaitMemberNameEmpty => K::Body,
             C::GraphTooManyNodes
             | C::GraphTooLarge
             | C::RunLimitKeyOfAnotherInput
@@ -221,6 +222,7 @@ impl CheckProblemCode {
             C::AppImportRaised => K::Import,
             C::IdleTransactionTimeoutNotBelowWakeUpTimeLimit
             | C::SynchronousReplicationOff
+            | C::ServerDefaultIsolationNotReadCommitted
             | C::IdleTransactionTimeoutOff
             | C::ServerConnectionLimitUnreadable => K::ServerSetting,
             C::WaitingWorkOnUnservedRoute
@@ -361,6 +363,7 @@ impl CheckProblemCode {
             CheckProblemCode::EndHookTargetMaximumReached => CheckOrigin::Live,
             CheckProblemCode::ChildProcessExitNotSeen => CheckOrigin::Live,
             CheckProblemCode::SynchronousReplicationOff => CheckOrigin::Live,
+            CheckProblemCode::ServerDefaultIsolationNotReadCommitted => CheckOrigin::Live,
             CheckProblemCode::IdleTransactionTimeoutOff => CheckOrigin::Live,
             CheckProblemCode::IdleTransactionTimeoutNotBelowWakeUpTimeLimit => CheckOrigin::Live,
             CheckProblemCode::SharedLockTableSmallForBatches => CheckOrigin::Live,
@@ -410,6 +413,7 @@ impl CheckProblemCode {
             CheckProblemCode::StopRequestNotRead => CheckOrigin::Client,
             CheckProblemCode::WaitMemberNameRepeated => CheckOrigin::Client,
             CheckProblemCode::WaitMemberNameNotLiteral => CheckOrigin::Client,
+            CheckProblemCode::WaitMemberNameEmpty => CheckOrigin::Client,
         }
     }
 }

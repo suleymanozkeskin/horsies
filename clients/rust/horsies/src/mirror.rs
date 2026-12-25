@@ -2001,6 +2001,9 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::SynchronousReplicationOff => {
             horsies_core::check::CheckProblemCode::SynchronousReplicationOff
         }
+        CheckProblemCode::ServerDefaultIsolationNotReadCommitted => {
+            horsies_core::check::CheckProblemCode::ServerDefaultIsolationNotReadCommitted
+        }
         CheckProblemCode::IdleTransactionTimeoutOff => {
             horsies_core::check::CheckProblemCode::IdleTransactionTimeoutOff
         }
@@ -2429,6 +2432,9 @@ pub(crate) fn check_problem_code_of_core(
         horsies_core::check::CheckProblemCode::SynchronousReplicationOff => {
             Some(CheckProblemCode::SynchronousReplicationOff)
         }
+        horsies_core::check::CheckProblemCode::ServerDefaultIsolationNotReadCommitted => {
+            Some(CheckProblemCode::ServerDefaultIsolationNotReadCommitted)
+        }
         horsies_core::check::CheckProblemCode::IdleTransactionTimeoutOff => {
             Some(CheckProblemCode::IdleTransactionTimeoutOff)
         }
@@ -2528,6 +2534,7 @@ pub(crate) fn check_problem_code_of_core(
         }
         horsies_core::check::CheckProblemCode::WaitMemberNameRepeated => None,
         horsies_core::check::CheckProblemCode::WaitMemberNameNotLiteral => None,
+        horsies_core::check::CheckProblemCode::WaitMemberNameEmpty => None,
     }
 }
 

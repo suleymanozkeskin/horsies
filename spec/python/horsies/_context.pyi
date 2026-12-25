@@ -19,7 +19,8 @@ from ._definitions import (
     Task,
 )
 from ._outcomes import (
-    AttemptPublishedReadOutcome, ChildOutcome, DurableEndChange, Err, First, GraphChildNodeOutcome, GraphChildOutcome,
+    AttemptPublishedReadOutcome, ChildOutcome, DurableEndChange, Err, First, FirstOfList, GraphChildNodeOutcome,
+    GraphChildOutcome,
     GraphEndChange, NoStopRequest, NodeOutcome, NotCompleted, Ok, PublishedChange, RecordedKeyedSendOutcome,
     RecordedKeyedStartOutcome, RecordedVersionMoveOutcome, RecordedPublishedReadOutcome, RecordedRequestEndOutcome,
     RecordedSendOutcome, RecordedSignalOrStartOutcome, RecordedSignalOutcome, RecordedStartOutcome,
@@ -128,7 +129,7 @@ class NewSegment:
     """What a durable body returns to go on in a fresh segment with the same run id (`ctx.new_segment`)."""
 
 class Pending[A](WaitAllMember[A]):
-    """A started step that is not waited for yet; pass it to `wait_first`, `wait_all`, `wait_all_list` or `stop_steps`."""
+    """A started step that is not waited for yet; pass it to `wait`, `wait_first`, `wait_all`, their list forms or `stop_steps`."""
 
 @final
 class StepItem[In]:
@@ -152,7 +153,7 @@ class ChildAtParentEnd(Enum):
     KEEP_RUNNING = "KEEP_RUNNING"
 
 class Unfinished(Enum):
-    """What `wait` and `wait_first` do with the members that have not finished when the answer comes."""
+    """What `wait`, `wait_first` and `wait_first_list` do with the members that have not finished when the answer comes."""
     LET_RUN = "LET_RUN"
     """They go on: a step or a child that the body does not stop runs to its end."""
     STOP = "STOP"
@@ -397,6 +398,13 @@ class AsyncWorkflowContext:
         First[KA, A] | First[KB, B] | First[KC, C] | First[KD, D] | First[KE, E] | First[KF, F] | First[KG, G] |
         First[KH, H] | TimeReached
     ): ...
+    async def wait_first_list[A](
+        self, members: Sequence[WaitMember[A]], *, until: timedelta | datetime,
+        unfinished: Unfinished = Unfinished.LET_RUN,
+    ) -> FirstOfList[A] | TimeReached:
+        """Waits for the first member of one list (1 to 10,000), or `until` (> 0, no maximum): the list form of
+        `wait_first`, for members that the run makes. The answer is `FirstOfList(index, answer)` with the index in
+        `members`. `unfinished`: as in `wait_first`."""
     @overload
     async def wait_all[A](
         self, a: Pending[A], /,

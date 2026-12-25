@@ -145,8 +145,8 @@ def program(build: int) -> Program:
                 return failure
             case horsies.Completed():
                 pass
-        match await ctx.wait_first(Verdict.arrival(match_key=value.permit_id), until=VERDICT_WINDOW):
-            case horsies.First(horsies.SignalReceived(payload=Verdict(officer=officer))):
+        match await ctx.wait(Verdict.arrival(match_key=value.permit_id), until=VERDICT_WINDOW):
+            case horsies.SignalReceived(payload=Verdict(officer=officer)):
                 pass
             case horsies.TimeReached():
                 raise RuntimeError(f'permit {value.permit_id}: no verdict within the window')

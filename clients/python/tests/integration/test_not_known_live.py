@@ -34,7 +34,7 @@ class SendInput:
     signals=(GreetPayload,),
 )
 async def _target(ctx: horsies.AsyncWorkflowContext, _: str) -> horsies.WorkflowResult[str]:
-    arrived = await ctx.wait_first(GreetPayload.arrival(), until=timedelta(minutes=5))
+    arrived = await ctx.wait(GreetPayload.arrival(), until=timedelta(minutes=5))
     assert isinstance(arrived, horsies.First)
     payload = arrived.value.payload
     await ctx.reply(arrived.value, f'ack:{payload.text}')
@@ -57,7 +57,7 @@ async def _sender_by_id(ctx: horsies.AsyncWorkflowContext, inp: SendInput) -> ho
     assert by_id.workflow_version is horsies.NOT_KNOWN
     signaled = await ctx.signal(by_id, GreetPayload(text=inp.text))
     assert isinstance(signaled, horsies.Signaled), signaled
-    reply = await ctx.wait_first(horsies.ChangeOf.reply(signaled.sent), until=timedelta(minutes=5))
+    reply = await ctx.wait(horsies.ChangeOf.reply(signaled.sent), until=timedelta(minutes=5))
     assert isinstance(reply, horsies.First), reply
     assert isinstance(reply.value, horsies.Replied), reply
     return horsies.Ok(reply.value.value)

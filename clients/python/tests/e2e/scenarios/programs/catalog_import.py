@@ -202,8 +202,8 @@ def program(mode: Mode) -> Program:
         'cmp05_frontier_kid', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(FrontierSignal,)
     )
     async def frontier_kid(ctx: horsies.AsyncWorkflowContext, value: Item) -> horsies.WorkflowResult[Normalized]:
-        match await ctx.wait_first(FrontierSignal.arrival(match_key=f'kid:{value.sku}'), until=timedelta(minutes=10)):
-            case horsies.First(horsies.SignalReceived()):
+        match await ctx.wait(FrontierSignal.arrival(match_key=f'kid:{value.sku}'), until=timedelta(minutes=10)):
+            case horsies.SignalReceived():
                 return horsies.Ok(Normalized(sku=value.sku, text='kid-done'))
             case horsies.TimeReached():
                 raise RuntimeError(f'frontier_kid {value.sku}: no signal')
@@ -214,7 +214,7 @@ def program(mode: Mode) -> Program:
     async def frontier(ctx: horsies.AsyncWorkflowContext, value: Item) -> horsies.WorkflowResult[Normalized]:
         await ctx.start_step(frontier_step, value)
         await ctx.start_child(frontier_kid, value, when_parent_ends=horsies.ChildAtParentEnd.CANCEL)
-        await ctx.wait_first(FrontierSignal.arrival(match_key=value.sku), until=timedelta(minutes=10))
+        await ctx.wait(FrontierSignal.arrival(match_key=value.sku), until=timedelta(minutes=10))
         raise RuntimeError(f'frontier {value.sku}: escaping exception')
 
     @horsies.graph(

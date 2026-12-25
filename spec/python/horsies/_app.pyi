@@ -385,6 +385,7 @@ class CheckProblemCode(StrEnum):
     SCHEDULE_NAME_OWNED_BY_OTHER_SET = "SCHEDULE_NAME_OWNED_BY_OTHER_SET"
     CHILD_PROCESS_EXIT_NOT_SEEN = "CHILD_PROCESS_EXIT_NOT_SEEN"
     SYNCHRONOUS_REPLICATION_OFF = "SYNCHRONOUS_REPLICATION_OFF"
+    SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED = "SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED"
     IDLE_TRANSACTION_TIMEOUT_OFF = "IDLE_TRANSACTION_TIMEOUT_OFF"
     SHARED_LOCK_TABLE_SMALL_FOR_BATCHES = "SHARED_LOCK_TABLE_SMALL_FOR_BATCHES"
     VALUE_CODEC_CANNOT_DECODE = "VALUE_CODEC_CANNOT_DECODE"
@@ -435,6 +436,8 @@ class CheckProblemCode(StrEnum):
     """Two members of one `wait_first` have the same name, so the answer cannot say which of them came first."""
     WAIT_MEMBER_NAME_NOT_LITERAL = "WAIT_MEMBER_NAME_NOT_LITERAL"
     """The name of a member of a `wait_first` is a computed value; write it as a text in the call."""
+    WAIT_MEMBER_NAME_EMPTY = "WAIT_MEMBER_NAME_EMPTY"
+    """The name of a member of a `wait_first` is an empty text."""
 
 @final
 @dataclass(frozen=True)

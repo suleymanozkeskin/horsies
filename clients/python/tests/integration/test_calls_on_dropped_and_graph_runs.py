@@ -54,7 +54,7 @@ async def _other_task(attempt: horsies.AsyncAttempt, value: int) -> horsies.Task
     signals=(_Go,),
 )
 async def _receiver(ctx: horsies.AsyncWorkflowContext, value: int) -> horsies.WorkflowResult[int]:
-    _taken = await ctx.wait_first(_Go.arrival(), until=timedelta(hours=12))
+    _taken = await ctx.wait(_Go.arrival(), until=timedelta(hours=12))
     return horsies.Ok(value)
 
 
