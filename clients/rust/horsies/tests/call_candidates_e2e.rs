@@ -1,6 +1,7 @@
 //! End-to-end PostgreSQL tests (`TestRuntime`) of `among`: the list of the definitions that one step or child call can
 //! start. A pick outside the list quarantines the run, also when the version lists the definition. A pick from the list
-//! runs. A node of a graph takes the list too: a pick outside it refuses the build. A send and a start refuse the list.
+//! runs. A node of a graph takes the list too: a pick outside it refuses the build.
+//! The call of a send and the call of a start have no list: the negative compile cases of the surface tests hold that.
 //!
 //! Each test makes its own database (`horsies_test_support::database::TestDatabase`) and drops it at the end.
 
@@ -10,8 +11,8 @@ use horsies::{
     AllOf, AttemptStop, CallerTransaction, ChildAtParentEnd, DatabaseStepSpec, DatabaseStepStop,
     DatabaseStepTask, DefinitionRef, Definitions, DurableFunction, DurableFunctionSpec,
     DurableRunRef, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, NoError, RunDeadline,
-    RunStop, SendOutcome, SendReason, StartOutcome, StartReason, Task, TaskRunRef, TaskSpec,
-    TestRuntime, TestRuntimeReason, TestSettings, WorkflowContext, WorkflowRunState,
+    RunStop, StartOutcome, Task, TaskRunRef, TaskSpec, TestRuntime, TestRuntimeReason,
+    TestSettings, WorkflowContext, WorkflowRunState,
 };
 use horsies_test_support::database::TestDatabase;
 use serde::{Deserialize, Serialize};
