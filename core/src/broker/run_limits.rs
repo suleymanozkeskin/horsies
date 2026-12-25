@@ -20,6 +20,7 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::broker::claims::NextDue;
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     checkout_batch, checkout_reserved, column, count_column, execute_in, one_row, query_in,
     query_on, query_unnamed_in, required_column, roll_back, RowDecodeError, StatementLog,
@@ -35,8 +36,8 @@ use crate::core::defaults::{
 use crate::core::history::identity::uuid7::is_client_uuid7;
 use crate::core::length::postgres_millis_setting;
 use crate::db::{
-    CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, Row, StatementFailure,
-    Transaction, TypedStatement, WorkDeadline,
+    CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, Row, SqlScript,
+    StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
 use crate::workflow_engine::hooks::run_end::{
     read_run_hook_plan_in, start_run_hooks_of_ended_run_in,
@@ -300,6 +301,41 @@ static WAIT_FOR_HELD_KEY_LOCKS: TypedStatement = TypedStatement::new(
            AND l.objsubid = 2 \
            AND l.granted \
            AND l.pid IS DISTINCT FROM pg_catalog.pg_backend_pid() \
+     ) h",
+    &[ParameterType::Int4],
+);
+
+/// The savepoint before [`WAIT_FOR_HELD_KEY_LOCKS`]. After a lock timeout the
+/// transaction goes on from it, so [`GIVE_BACK_KEPT_KEY_LOCKS`] runs in the same
+/// session, also behind a transaction pooler.
+static SAVEPOINT_BEFORE_KEY_LOCK_WAIT: SqlScript = SqlScript::new(
+    "run_limit_savepoint_before_key_lock_wait",
+    "SAVEPOINT horsies_key_lock_wait",
+);
+
+static ROLL_BACK_KEY_LOCK_WAIT: SqlScript = SqlScript::new(
+    "run_limit_roll_back_key_lock_wait",
+    "ROLLBACK TO SAVEPOINT horsies_key_lock_wait",
+);
+
+/// Gives back each limit key lock that this session holds. PostgreSQL can grant
+/// a lock at the moment when `lock_timeout` ends the wait for it: the statement
+/// fails with `55P03`, and the session holds the lock. No rollback frees a lock
+/// of a session.
+static GIVE_BACK_KEPT_KEY_LOCKS: TypedStatement = TypedStatement::new(
+    "run_limit_give_back_kept_key_locks",
+    "SELECT pg_catalog.pg_advisory_unlock($1, h.lock_key) AS given_back \
+     FROM ( \
+         SELECT \
+             (l.objid::bigint \
+              - CASE WHEN l.objid::bigint > 2147483647 THEN 4294967296 ELSE 0 END \
+             )::integer AS lock_key \
+         FROM pg_catalog.pg_locks l \
+         WHERE l.locktype = 'advisory' \
+           AND l.classid::bigint = $1 \
+           AND l.objsubid = 2 \
+           AND l.granted \
+           AND l.pid = pg_catalog.pg_backend_pid() \
      ) h",
     &[ParameterType::Int4],
 );
@@ -1336,6 +1372,9 @@ async fn wait_for_open_arrivals(
         .value(&longest)
         .finish();
     let _set = query_in(&mut tx, log, &bound, deadline).await?;
+    log.log_script(&SAVEPOINT_BEFORE_KEY_LOCK_WAIT);
+    tx.run_script(&SAVEPOINT_BEFORE_KEY_LOCK_WAIT, deadline)
+        .await?;
     let wait = WAIT_FOR_HELD_KEY_LOCKS
         .bind()
         .value(&LOCK_NS_LIMIT_KEY)
@@ -1349,11 +1388,42 @@ async fn wait_for_open_arrivals(
             Ok(OpenArrivals::Ended)
         }
         Err(error) if error.is_lock_not_available() => {
-            roll_back(tx, deadline).await?;
+            log.log_script(&ROLL_BACK_KEY_LOCK_WAIT);
+            tx.rollback_to_savepoint(&ROLL_BACK_KEY_LOCK_WAIT, deadline)
+                .await?;
+            give_back_kept_key_locks_in(&mut tx, log, deadline).await?;
+            tx.commit(deadline).await?;
             Ok(OpenArrivals::StillOpen)
         }
         Err(error) => Err(error),
     }
+}
+
+/// Gives back the limit key locks that the session of `tx` holds after a lock
+/// timeout ([`GIVE_BACK_KEPT_KEY_LOCKS`]).
+///
+/// Errors: a failed statement; a lock that PostgreSQL lists for this session and
+/// does not give back. The caller drops `tx` then, which closes the connection.
+async fn give_back_kept_key_locks_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let give_back = GIVE_BACK_KEPT_KEY_LOCKS
+        .bind()
+        .value(&LOCK_NS_LIMIT_KEY)
+        .finish();
+    for row in query_in(tx, log, &give_back, deadline).await? {
+        let given_back: bool = column(&row, &GIVE_BACK_KEPT_KEY_LOCKS, "given_back")?;
+        if !given_back {
+            return Err(ContractBreach::impossible(
+                "a limit key lock that this session holds was not given back",
+                "pg_locks lists it for this session",
+            )
+            .into());
+        }
+    }
+    Ok(())
 }
 
 /// Grows the next `grow_batch` keys of `sweep` in one transaction, and counts
