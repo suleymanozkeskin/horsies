@@ -49,6 +49,7 @@ use TRUNCATION_MARK
 use TaskRunId
 use TextHasNul
 use UnclassifiedSqlState
+use WhyUnknown
 use WirePath
 use WorkflowRunId
 use defect_of_panic
