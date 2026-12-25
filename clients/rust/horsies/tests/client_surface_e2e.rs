@@ -694,7 +694,7 @@ async fn caller_transaction_works_with_tokio_postgres_adapter() {
                 "{}",
                 deferred_keyed.call
             );
-            assert!(horsies::AnyHeldCall::parse("not a held call").is_err());
+            assert!("not a held call".parse::<horsies::AnyHeldCall>().is_err());
 
             // The unkeyed batch is written at once.
             assert_eq!(batch_inline.runs.len(), 2);
@@ -720,7 +720,10 @@ async fn caller_transaction_works_with_tokio_postgres_adapter() {
                 other => panic!("expected the applied keyed send, got {other:?}"),
             }
             // The text of the held call reads back by its verb, and answers the same apply with encoded refs.
-            match horsies::AnyHeldCall::parse(&deferred_keyed.call.to_string())
+            match deferred_keyed
+                .call
+                .to_string()
+                .parse::<horsies::AnyHeldCall>()
                 .expect("the held text parses")
             {
                 horsies::AnyHeldCall::SendKeyed(parsed) => {

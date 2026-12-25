@@ -532,7 +532,7 @@ pub async fn send_with_the_order(app: &Client, database_url: &str, order_id: &st
   `tx.now().send` gives `Ok(SentOnCommit { run })`, or `Err(TxSendReason::CallerTransactionFailed(..))`. `TxSendReason` is in `horsies::sets`, with the other exact sets of a caller transaction.
 - A failed call leaves the caller transaction able only to roll back. Run the whole transaction again (`AFTER_CALLER_TRANSACTION_RESTART`).
 - A call of `tx.after_commit()` gives its held value with a `call`: `SendHeld { run, call }` for a keyed send, `StartHeld` for a start, `SendBatchHeld { runs, call }` for a keyed batch. Read its answer with `app.held_answer(&held.call)`. A refusal at the apply also writes a `FeedEvent::HeldCallRefused` to the feed and to `on_notice`.
-  `held.call.to_string()` is the text to store, and `AnyHeldCall::parse(text)` reads it back.
+  `held.call.to_string()` is the text to store, and `text.parse::<AnyHeldCall>()` reads it back.
 - `app.transaction_in(&mut connection, "name")` wraps a connection to a separate app database declared with `AppDatabase`.
   Install the outbox once for each app database: `app.ops().install_outbox("name").await` (idempotent). Without it each call is refused `DATABASE_SCHEMA_OBJECT_MISSING`.
   It has only `tx.after_commit()`, with every call. Each call writes one outbox row, and a worker relays it. See `configs.md`.

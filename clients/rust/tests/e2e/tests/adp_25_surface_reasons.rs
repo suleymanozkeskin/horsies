@@ -2458,7 +2458,8 @@ async fn surface_02_every_held_call_text_parses_to_its_held_variant() {
     };
     for (label, text) in &cases {
         assert!(!text.is_empty(), "{label}");
-        let parsed = AnyHeldCall::parse(text)
+        let parsed = text
+            .parse::<AnyHeldCall>()
             .unwrap_or_else(|refused| panic!("{label}: the text did not parse: {refused}"));
         // guarantee: P8-8
         assert_eq!(

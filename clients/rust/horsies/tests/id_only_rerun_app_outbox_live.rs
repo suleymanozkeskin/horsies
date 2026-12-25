@@ -2,7 +2,7 @@
 //! `DurableRunRef::of_id` inside an app-outbox caller transaction carries the
 //! source id and form (`WorkflowById { DurableFunction }`), is applied by the
 //! relay on the horsies database, and answers with `RefFact::NotKnown` (also
-//! after `AnyHeldCall::parse`).
+//! after `text.parse::<AnyHeldCall>()`).
 
 use std::time::Duration;
 
@@ -214,7 +214,7 @@ async fn run_test() {
             assert!(matches!(rerun.run.workflow_name(), RefFact::NotKnown));
             assert!(matches!(rerun.run.workflow_version(), RefFact::NotKnown));
 
-            let parsed = match AnyHeldCall::parse(&held.call.to_string()) {
+            let parsed = match held.call.to_string().parse::<AnyHeldCall>() {
                 Ok(AnyHeldCall::RerunWorkflow(call)) => call,
                 Ok(other) => panic!("expected RerunWorkflow, got {other:?}"),
                 Err(err) => panic!("parse deferred id-only rerun: {err:?}"),

@@ -517,7 +517,7 @@ pub struct RerunOnCommit<R> {
 /// A held call: a call that horsies applies after the caller's commit. Each held verb has its own held-call
 /// type, and `app.held_answer(&call)` gives that verb's flat outcome of the apply (`ApplyOutcome`): the apply
 /// happened, nothing was written (its `Not…` reasons), or no call can tell (`Maybe…` with [`OutcomeUnknowable`]).
-/// `to_string()` gives the text to store; [`AnyHeldCall::parse`] reads it back. Sealed: only horsies makes a held
+/// `to_string()` gives the text to store; `text.parse::<AnyHeldCall>()` reads it back. Sealed: only horsies makes a held
 /// call.
 // One held-call type per held verb; `parse` gives their closed union.
 // One associated type, the flat outcome of the apply, replaces
@@ -544,7 +544,7 @@ mod held_call_seal {
 }
 
 /// A held-call type of a verb that makes runs: the stored text, the first run of the call as the template of the
-/// runs of its answer (none for a call read back by [`AnyHeldCall::parse`]), `Display` (the text to store) and the
+/// runs of its answer (none for a call read back by `text.parse::<AnyHeldCall>()`), `Display` (the text to store) and the
 /// seal. Its `HeldCall` impl is written below it.
 macro_rules! held_call {
     ($name:ident<$($param:ident),+>, $run:ident) => {
@@ -776,7 +776,7 @@ impl EncodedWorkflowRunRef {
     }
 }
 
-/// A stored held call read back by [`AnyHeldCall::parse`], with its values encoded: one variant per held verb (a
+/// A stored held call read back by `text.parse::<AnyHeldCall>()`, with its values encoded: one variant per held verb (a
 /// rerun by the kind of its source run). `app.held_answer(&call)` on the inner value gives that verb's answers.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AnyHeldCall {
@@ -796,10 +796,12 @@ pub enum AnyHeldCall {
     RerunKeyedWorkflow(HeldRerunKeyed<EncodedWorkflowRunRef>),
 }
 
-impl AnyHeldCall {
+impl std::str::FromStr for AnyHeldCall {
+    type Err = InvalidCall<ParseHeldCallInvalid>;
+
     /// Reads a stored held call; its values stay encoded. Refuses `TextFormMalformed`, `TextOfAnotherKind`,
     /// `TextFromNewerFormat`, `CallOfAnotherDatabase`.
-    pub fn parse(text: &str) -> Result<AnyHeldCall, InvalidCall<ParseHeldCallInvalid>> {
+    fn from_str(text: &str) -> Result<AnyHeldCall, InvalidCall<ParseHeldCallInvalid>> {
         use crate::held_apply::HeldVerb;
         let record = horsies_core::operations::caller::DeferredCallRecord::parse(text)
             .map_err(|error| crate::link::invalid_parse_text::<ParseHeldCallInvalid>(&error))?;

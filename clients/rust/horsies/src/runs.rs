@@ -647,7 +647,7 @@ impl<In, T, E> TaskRunRef<In, T, E> {
         self.task_name.as_deref().unwrap_or("")
     }
 
-    /// A ref from the id alone with any phantom type parameters (for `AnyHeldCall::parse` of a `TaskById` call).
+    /// A ref from the id alone with any phantom type parameters (for `text.parse::<AnyHeldCall>()` of a `TaskById` call).
     pub(crate) fn of_id_any(id: TaskRunId) -> TaskRunRef<In, T, E> {
         TaskRunRef {
             id,
@@ -735,7 +735,7 @@ impl<In, T, E> DurableRunRef<In, T, E> {
         RunId::Workflow(self.id.clone())
     }
 
-    /// A ref from the id alone with any phantom type parameters (for `AnyHeldCall::parse` of a `WorkflowById` call).
+    /// A ref from the id alone with any phantom type parameters (for `text.parse::<AnyHeldCall>()` of a `WorkflowById` call).
     pub(crate) fn of_id_any(id: WorkflowRunId) -> DurableRunRef<In, T, E> {
         DurableRunRef {
             id,
@@ -816,7 +816,7 @@ impl<In, T> GraphRunRef<In, T> {
         RunId::Workflow(self.id.clone())
     }
 
-    /// A ref from the id alone with any phantom type parameters (for `AnyHeldCall::parse` of a `WorkflowById` call).
+    /// A ref from the id alone with any phantom type parameters (for `text.parse::<AnyHeldCall>()` of a `WorkflowById` call).
     pub(crate) fn of_id_any(id: WorkflowRunId) -> GraphRunRef<In, T> {
         GraphRunRef {
             id,

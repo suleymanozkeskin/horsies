@@ -46,7 +46,7 @@ pub async fn rerun_in_the_order(
 ```
 
 - `tx.now().rerun` gives `Ok(RerunOnCommit { run })`, or an `Err` of the rerun reason type. The source run ref decides whether the new run is a task run, a durable-function run or a graph run.
-- `tx.after_commit().rerun_keyed` gives `Ok(RerunHeld { run, call })` or an `Err` of the keyed rerun reason type. It is held in the transaction and applied after the commit. Read its answer with `app.held_answer(&held.call)`. `held.call.to_string()` is the text to store, and `AnyHeldCall::parse(text)` reads a stored held call back.
+- `tx.after_commit().rerun_keyed` gives `Ok(RerunHeld { run, call })` or an `Err` of the keyed rerun reason type. It is held in the transaction and applied after the commit. Read its answer with `app.held_answer(&held.call)`. `held.call.to_string()` is the text to store, and `text.parse::<AnyHeldCall>()` reads a stored held call back.
 - Both forms read the source at the call. A source that completed, that is open, that does not exist or that is a run of another definition gives an `Err` with this reason before the commit.
 - A failed call leaves the caller transaction able only to roll back. Run the whole transaction again (`AFTER_CALLER_TRANSACTION_RESTART`).
 - A caller transaction on a separate app database (`app.transaction_in(&mut connection, "name")`) writes one outbox row for a rerun of `tx.after_commit()`; a worker relays it after the commit. See [Send in Your Transaction](/horsies/rust/operations/send-in-your-transaction/#separate-app-database-and-outbox).

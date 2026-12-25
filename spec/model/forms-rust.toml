@@ -52,6 +52,12 @@ durable_run_ref = "DurableRunRef"
 graph_run_ref = "GraphRunRef"
 
 [[form]]
+call = "held_call.parse"
+kind = "feature"
+text = "FromStr on AnyHeldCall: `text.parse::<AnyHeldCall>()`"
+source = "the Rust projection form of this call, as its kind and text state"
+
+[[form]]
 call = "test_runtime.create"
 kind = "scope"
 names = ["run"]
