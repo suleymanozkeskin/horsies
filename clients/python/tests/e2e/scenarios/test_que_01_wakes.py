@@ -36,6 +36,16 @@ def route_channel(url: str) -> str:
     return f'horsies_route_{int(row[0])}'
 
 
+def permit_channel(url: str) -> str:
+    """The channel that a returned permit of the queue is told on (`horsies_owe_permit_notice`)."""
+    with psycopg.connect(url, autocommit=True) as connection:
+        row = connection.execute(
+            'SELECT queue_id FROM horsies.horsies_queues WHERE name = %s', (queue_wakes.QUEUE.name,)
+        ).fetchone()
+    assert row is not None, queue_wakes.QUEUE.name
+    return f'horsies_permits_queue_{int(row[0])}'
+
+
 async def wait_task_waiting(app: horsies.AsyncHorsies, run: horsies.AnyTaskRunRef) -> None:
     async def read() -> bool | None:
         state = await app.state(run)
@@ -69,9 +79,11 @@ async def test_que_01_a_send_and_a_freed_place_wake_the_worker_before_the_claim_
         await asyncio.sleep(1.0)
 
         channel = route_channel(url)
+        freed_channel = permit_channel(url)
         reader = await psycopg.AsyncConnection.connect(url, autocommit=True)
         try:
             await reader.execute(sql.SQL('LISTEN {}').format(sql.Identifier(channel)))
+            await reader.execute(sql.SQL('LISTEN {}').format(sql.Identifier(freed_channel)))
             before = await database_time(app)
             sent = await app.send(prog.quick, queue_wakes.WakeIn(key='sent'))
             # guarantee: O8
@@ -100,7 +112,7 @@ async def test_que_01_a_send_and_a_freed_place_wake_the_worker_before_the_claim_
             assert hold_end == horsies.Completed(queue_wakes.Woke(key='hold')), hold_end
             assert blocked_end == horsies.Completed(queue_wakes.Woke(key='blocked')), blocked_end
             # guarantee: O8
-            assert capacity_notices and capacity_notices[0].channel == channel, capacity_notices
+            assert capacity_notices and capacity_notices[0].channel == freed_channel, capacity_notices
             hold_effect = ledger.effect_times(url, 'wake_hold')['hold']
             blocked_starts = [start for start in ledger.body_starts(url, 'wake_quick') if start.key == 'blocked']
             assert len(blocked_starts) == 1, blocked_starts
