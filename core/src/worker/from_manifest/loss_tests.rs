@@ -246,14 +246,15 @@ impl ProxiedWorker {
     /// Cuts the database off for [`CUT_LENGTH`]: a notice on the route of
     /// `run`'s entry reaches the listener connection through the cut proxy,
     /// which closes it; then connections go through again and the listener
-    /// reconnects.
+    /// reconnects. The notice is an ordinary doorbell: an empty payload would tell
+    /// the worker of a gap, as a reconnect does.
     async fn cut_the_listener(&self, run: Uuid) {
         self.proxy.cut_connections();
         let _notified = self
             .database
             .client()
             .execute(
-                "SELECT pg_notify('horsies_route_' || route_id, '') \
+                "SELECT pg_notify('horsies_route_' || route_id, workflow_run_id::text) \
                  FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
                 &[&run],
             )
