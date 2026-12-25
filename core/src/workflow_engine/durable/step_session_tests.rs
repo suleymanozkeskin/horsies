@@ -24,14 +24,16 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::handle_for_test_url;
 use crate::db::{CheckoutClass, CorePool, SessionSetup, TypedStatement};
 
-/// Each setting that the session holds with a value of its own, the two users, and the server
-/// process.
+/// Each setting that the session holds with another value than its default, the two users, and the
+/// server process. A `SET LOCAL` after a `RESET ALL` in one transaction leaves the default value,
+/// but `pg_settings` then names the session as its source, so the source alone says too much.
 static READ_SESSION: TypedStatement = TypedStatement::new(
     "test_read_session",
     "SELECT concat_ws(' ', session_user, current_user, \
                 nullif(current_setting('test.of_the_body', true), ''), \
                 (SELECT string_agg(name || '=' || setting, ' ' ORDER BY name) \
-                 FROM pg_settings WHERE source = 'session')) AS session, \
+                 FROM pg_settings WHERE source = 'session' \
+                     AND setting IS DISTINCT FROM reset_val)) AS session, \
             pg_backend_pid() AS pid",
     &[],
 );
