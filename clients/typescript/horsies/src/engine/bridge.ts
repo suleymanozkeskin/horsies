@@ -455,6 +455,8 @@ export interface NativeServeOutcome {
 }
 
 export interface NativeCoreClient {
+  /** The same client with `micros` as the `giveUpAfter` of its app calls. */
+  withGiveUpAfter(micros: bigint): NativeEnvelope<NativeCoreClient>;
   runWire(meta: Uint8Array, values: Uint8Array): Promise<NativeEnvelope<NativeWireReply>>;
   runCallerWire(
     meta: Uint8Array,
