@@ -29,6 +29,8 @@ bun add horsies
 npm install horsies
 ```
 
+Then pin the minor line in `package.json`: `"horsies": "~0.9.0"`. A minor release can break your code. See [Versions and Breaking Changes](/horsies/operations/versions-and-breaking-changes/).
+
 The package is ES modules only. Its one entry point is `horsies`. The `exports` map allows no other import path. The package declares its `bin`: `horsies`, the command of [CLI Reference](/horsies/typescript/cli/).
 
 Schemas are the `h.*` kinds of the package. The package needs no peer package for them. The package reads the optional peer package `@opentelemetry/api` when it is installed: it makes spans and producer metrics through it. The package also declares the optional peers `pg` and `postgres` for caller transactions with those drivers, and `zod`, which no import of this release uses. See [Tracing Setup](/horsies/typescript/observability/tracing-setup/). See [Wire Types](/horsies/typescript/tasks/wire-types/).
