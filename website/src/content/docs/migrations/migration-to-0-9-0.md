@@ -206,7 +206,7 @@ The first worker of a build installs the schema. There is no `upgrade` command.
 3. Let the 0.8.2 workers finish the open runs, then stop them.
 4. Change the code with the tables above. Start the worker from a script file, a module or the `horsies worker` command: `serve()` refuses `python -c`, a script from standard input and an interactive interpreter (`WORKER_ENTRY_NOT_RERUNNABLE`), because each child process runs the command line of its worker again.
 5. Send the exact type that each task declares. The encode refuses a member that the type does not name, and the reader refuses `7.0` for an integer and a repeated key in stored JSON.
-6. Set `idle_in_transaction_session_timeout` on the server above 0 and below the wake-up time limit (60 s by default). A frozen worker holds its locks until the server ends its session.
+6. Set `idle_in_transaction_session_timeout` on the server above 0 and below the wake-up time limit (60 s by default). It ends an idle transaction of your own connections. The transactions of horsies have a bound of their own, 40 s with the defaults, and a shorter value of the server holds in its place.
 7. Run `horsies check <app>` and fix each refusal. Run `horsies check <app> --live` and fix each PROBLEM, for example `IDLE_TRANSACTION_TIMEOUT_OFF`.
 8. Update each supervisor that reads worker exit codes. Do not restart on 1, 2, 3, 6 or 64 until the configuration, the code, the schema or the build changes. Replace each `httpGet` probe of a worker with a command that runs in its container, and give the supervisor more time to stop the worker than `shutdown_wait_limit` (300 s by default).
 9. Start the 0.9.0 workers. The first one installs the schema.
