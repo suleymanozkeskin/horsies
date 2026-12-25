@@ -69,7 +69,10 @@
 //!   nothing after an operator cancel; a deadline that fired first keeps the
 //!   timeout, and the later cancel is ignored.
 //! - Shared thread: `cancel_fired`; the thread runs on, and its return ends
-//!   the run cancelled. A deadline that fired first keeps the timeout.
+//!   the run cancelled. A stop does not remove the time limit of the body: a
+//!   body that runs at its deadline sends `deadline_fired` after `cancel_fired`,
+//!   and the parent kills the child as for each thread body past its deadline.
+//!   A deadline that fired first keeps the timeout.
 //! - A cancel of a run that the child does not run (its end and the cancel
 //!   crossed) is ignored. The child writes nothing for a cancelled run: the
 //!   worker writes its end.
@@ -2263,11 +2266,15 @@ pub(super) enum BodyStart {
     CancelledBeforeBody,
 }
 
-/// Whether the deadline of a thread run won its gate.
+/// What the deadline of a thread run found at its gate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DeadlineFire {
+    /// The body runs and no stop came: the run ends as a timeout.
     Won,
-    /// The body returned, or an operator cancel came, first.
+    /// A stop of the parent came first, while the body ran: the run keeps the
+    /// end of that stop, and a body that still runs has no time left.
+    AfterStop,
+    /// The body returned first: its deadline no longer applies.
     Lost,
 }
 
@@ -2327,7 +2334,10 @@ impl RunGate {
         }
     }
 
-    /// The deadline: `Won` when the body still ran and no cancel came.
+    /// The deadline: `Won` when the body still ran and no stop came,
+    /// `AfterStop` when a stop came while the body ran. The gate cannot tell
+    /// whether the body returned after that stop: the seat thread ends the
+    /// deadline task before the end of the run goes out.
     pub(super) fn fire_deadline(&self) -> DeadlineFire {
         match self.0.compare_exchange(
             GATE_RUNNING,
@@ -2336,6 +2346,14 @@ impl RunGate {
             Ordering::Acquire,
         ) {
             Ok(_) => DeadlineFire::Won,
+            Err(
+                GATE_CANCEL_FIRED
+                | GATE_CLAIM_LOST_FIRED
+                | GATE_WAKE_UP_TIME_LIMIT_FIRED
+                | GATE_WORKFLOW_ENDING_FIRED
+                | GATE_WORKFLOW_STOP_STEPS_FIRED
+                | GATE_RUN_CANCEL_FIRED,
+            ) => DeadlineFire::AfterStop,
             Err(_) => DeadlineFire::Lost,
         }
     }
@@ -2546,6 +2564,40 @@ fn wait_for_cancel_report(
     }
 }
 
+/// The deadline of the thread run `run_ref`, `timeout` after its body started:
+/// queues `deadline_fired` when the body still runs. After a stop the frame
+/// waits for `cancel_fired`, which the serve loop queues directly after the
+/// stop took the gate: the parent accepts them in that order only. That wait
+/// ends with the run, whose seat thread aborts this task.
+async fn report_deadline(
+    writer: FrameWriter,
+    cancel: ThreadSeatCancel,
+    run_ref: RunRef,
+    timeout: TaskTimeoutMicros,
+) {
+    tokio::time::sleep(Duration::from_micros(timeout.get())).await;
+    match cancel.gate.fire_deadline() {
+        DeadlineFire::Won => {
+            #[cfg(test)]
+            super::deadline_hold::pause(run_ref.task_id).await;
+            // The frame goes out first: a body that returns once it
+            // reads the deadline ends after it.
+            writer.send(ChildFrame::DeadlineFired(run_ref)).await;
+            let _fired = cancel.signal.fire(CancelCause::Deadline);
+        }
+        DeadlineFire::AfterStop => {
+            let mut report = cancel.report.subscribe();
+            report
+                .wait_for(|report| *report == CancelReport::Queued)
+                .await
+                .map(|_seen| ())
+                .expect("this task holds the sender of the report");
+            writer.send(ChildFrame::DeadlineFired(run_ref)).await;
+        }
+        DeadlineFire::Lost => {}
+    }
+}
+
 /// The facts of a thread body: its run, its input, its span source, and
 /// its deadline.
 struct ThreadBody<'a> {
@@ -2562,7 +2614,8 @@ struct ThreadBody<'a> {
 /// operator cancel came first: a thread cannot be stopped, so the body
 /// returns before the scope closes either way. The deadline also fires the
 /// run's cancel signal with the deadline cause, so the body reads it in
-/// its cancel state.
+/// its cancel state. After a stop the cause of the stop stays, and the
+/// deadline is only reported ([`report_deadline`]).
 fn thread_body(seat: &ThreadSeat, body: &ThreadBody<'_>) -> (SeatEnd, PostBodyCheck) {
     let ThreadSeat {
         context,
@@ -2591,23 +2644,12 @@ fn thread_body(seat: &ThreadSeat, body: &ThreadBody<'_>) -> (SeatEnd, PostBodyCh
         BodyStart::Start => {}
         BodyStart::CancelledBeforeBody => return cancelled_before_body_blocking(context, run_ref),
     }
-    let timer_gate = Arc::clone(&cancel.gate);
-    let timer_signal = cancel.signal.clone();
-    let writer = context.writer.clone();
-    let timer = runtime.spawn(async move {
-        tokio::time::sleep(Duration::from_micros(timeout.get())).await;
-        match timer_gate.fire_deadline() {
-            DeadlineFire::Won => {
-                #[cfg(test)]
-                super::deadline_hold::pause(run_ref.task_id).await;
-                // The frame goes out first: a body that returns once it
-                // reads the deadline ends after it.
-                writer.send(ChildFrame::DeadlineFired(run_ref)).await;
-                let _fired = timer_signal.fire(CancelCause::Deadline);
-            }
-            DeadlineFire::Lost => {}
-        }
-    });
+    let timer = runtime.spawn(report_deadline(
+        context.writer.clone(),
+        cancel.clone(),
+        run_ref,
+        timeout,
+    ));
     let open = context
         .body_scope
         .open(facts, ExecutionMode::SharedThread, span);
@@ -2663,7 +2705,11 @@ fn thread_body(seat: &ThreadSeat, body: &ThreadBody<'_>) -> (SeatEnd, PostBodyCh
         // A stop of the parent came first: what the body returned is
         // dropped.
         GateEnd::CancelFired { cause } => {
+            // The deadline task may be queueing `deadline_fired`. The end of
+            // the run goes out after the task ended, so it is the last frame
+            // of the run.
             timer.abort();
+            let _timer_ended = runtime.block_on(timer);
             open.close(&BodyOutcome::of_parent_stop(cancel_cause_of(cause)));
             let log = facts.log(span.workflow);
             wait_for_cancel_report(runtime, &cancel.report, run_ref, log);

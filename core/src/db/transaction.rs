@@ -21,16 +21,19 @@
 //! pool with its locks. The server rolls it back when the socket closes. Call
 //! [`Transaction::rollback`] to keep the connection.
 
+use std::borrow::Cow;
 use std::sync::Arc;
+use std::time::Duration;
 
 use tokio_postgres::Row;
 use uuid::Uuid;
 
 use super::claim_of_call::{is_claim_of_call_locked, HeldByAnother};
 use super::ddl::PartitionDdl;
-use super::deadline::WorkDeadline;
+use super::deadline::{WorkDeadline, WORST_END_AFTER_DEADLINE};
 use super::failure::{AbortedBy, NotSentCause, StatementFailure};
 use super::feed_tap::{FeedTap, TappedGroup, READ_OWN_GROUPS};
+use super::idle_transaction::IdleBoundAtBegin;
 use super::pool::{CancelTarget, LateCancel, PooledConnection};
 use super::statement::{BoundStatement, CountedFirstRows, CountedRows, ParameterType, SqlScript};
 use crate::broker::migrations::proof::{InstallLockHeld, SchemaChange};
@@ -124,6 +127,29 @@ impl TransactionCommand {
             }
             TransactionCommand::Commit => "COMMIT",
             TransactionCommand::Rollback => "ROLLBACK",
+        }
+    }
+
+    /// The text that goes to the server for a command of the unit of work with
+    /// `deadline`. Where `idle` says so, a `BEGIN` also sets the bound of the idle
+    /// transaction, in the same message: the time left of the unit, and the longest
+    /// end of a statement after its deadline
+    /// ([`IdleBoundAtBegin::statement_after_begin`]). The two statements are one
+    /// `Query` message of the simple query protocol, which the server answers with one
+    /// `ReadyForQuery`: no pipeline, which a transaction pooler may not keep on one
+    /// server session. Reads the monotonic clock.
+    pub(crate) fn text(self, idle: IdleBoundAtBegin, deadline: WorkDeadline) -> Cow<'static, str> {
+        let sql = self.sql();
+        let set_bound = match self {
+            TransactionCommand::Begin(_) => {
+                let left = deadline.left().unwrap_or(Duration::ZERO);
+                idle.statement_after_begin(left.saturating_add(WORST_END_AFTER_DEADLINE))
+            }
+            TransactionCommand::Commit | TransactionCommand::Rollback => None,
+        };
+        match set_bound {
+            Some(set_bound) => Cow::Owned(format!("{sql}; {set_bound}")),
+            None => Cow::Borrowed(sql),
         }
     }
 }

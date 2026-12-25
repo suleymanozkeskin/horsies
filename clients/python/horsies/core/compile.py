@@ -10,9 +10,10 @@ import json
 import sys
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import timedelta
-from typing import TYPE_CHECKING, Any, Final, Literal, assert_never, cast
+from typing import TYPE_CHECKING, Any, Literal, assert_never, cast
 
 import horsies._core as _core
+from horsies._catalog.defaults import GIVE_UP_AFTER_MAXIMUM_MICROSECONDS
 from horsies.core.bridge_dict import BridgeDict
 from horsies._class_markers import error_code_of, signal_buffer_limit_of
 from horsies._outcome_support import (
@@ -30,7 +31,7 @@ from horsies._outcomes import Err, Ok, StopRequested
 from horsies.core.caller_tx import AsyncStepConnection, StepConnection, StepWork
 from horsies.core.check_problem_codes import check_problem_code_of
 from horsies.core.client_checks import HOST_FINDING_CODES, ClientCheckFindings, HostProblem, HostSubject, run_client_checks
-from horsies.core.client_checks.bounds import config_bound_problems, definition_bounds
+from horsies.core.client_checks.bounds import MetricsEndpointWire, config_bound_problems, definition_bounds
 from horsies.core.client_checks.durable_scan import DurableBodyScan
 from horsies.core.client_checks.graph_check import first_misfit_of_a_node_input
 from horsies.core.codec_failures import DecodeFailure
@@ -583,7 +584,11 @@ def wrap_task_body(task: Task[Any, Any, Any], *, stand_in: Callable[..., Any] | 
                 decoded_in = decode_bytes(raw_input, in_tp)
                 if isinstance(decoded_in, Err):
                     return _stored_input_unreadable_end(decoded_in.error)
-                res = await fn(AsyncAttempt(core_attempt), decoded_in.value)
+                try:
+                    res = await fn(AsyncAttempt(core_attempt), decoded_in.value)
+                finally:
+                    # Before the coroutine ends: a wait that the body left open is then no work that the attempt waits for.
+                    core_attempt.end_stop_waits()
                 return _end_of_returned_body(core_attempt, res, ledger, ok_tp)
             except (Exception, KeyboardInterrupt, SystemExit) as exc:
                 log_raised(task_body(core_attempt), exc)
@@ -1095,9 +1100,11 @@ def compile_client_config(
     sched_dict = None if scheduler is None else {'check_interval_us': td_us(scheduler._check_interval)}
     # SAFETY: `_logs` is typed `LogFormat`, but an untyped caller can pass any value; the bound check refuses a value outside the enum, so the config carries the value as it was given.
     logs = cast('object', telemetry._logs)
+    endpoint = telemetry._metrics
+    metrics: MetricsEndpointWire | None = None if endpoint is None else {'port': endpoint._port, 'host': endpoint._host}
     tel_dict: BridgeDict = {
         'logs': logs.value if isinstance(logs, LogFormat) else logs,
-        'metrics_port': telemetry._metrics_port,
+        'metrics': metrics,
         'otlp_trace': telemetry._otlp_trace_endpoint,
     }
     return {
@@ -1426,8 +1433,6 @@ def decode_invalid_config(raw_problems: object, call: CallName) -> InvalidConfig
     return InvalidConfig(problems=(parsed[0], *parsed[1:]), call=call)
 
 
-GIVE_UP_AFTER_MAXIMUM_MICROSECONDS: Final[int] = 18_446_744_073_709_551_615
-"""The most that the core stores for `give_up_after`: whole microseconds that fit 64 bits (`GiveUpAfter::from_micros`)."""
 
 
 def give_up_after_problem(give_up_after: timedelta | None) -> ConfigProblem | None:

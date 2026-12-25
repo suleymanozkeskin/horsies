@@ -125,6 +125,13 @@ export const retryNamesExponentialUnhandledMaybe = Retry.exponential({
   on: ["UNHANDLED_MAYBE_OUTCOME"],
 });
 
+export const retryNamesRunLimitFull = Retry.fixed({
+  maxAttempts: 3,
+  delay: Duration.seconds(1),
+  // @ts-expect-error NEG v10-48: a retry policy names no code that the check refuses.
+  on: ["RUN_LIMIT_FULL", "UNHANDLED_EXCEPTION"],
+});
+
 export const retryNamesFailedOutcome = Retry.fixed({
   maxAttempts: 3,
   delay: Duration.seconds(1),

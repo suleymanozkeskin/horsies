@@ -63,6 +63,20 @@ describe("a task that leaves a stop request to its body", () => {
     assert.deepEqual(problemsOf(body), []);
   });
 
+  it("has no finding when the body uses the stop signal", () => {
+    const body = implement(LeftToTheBody, async (attempt, rounds) => {
+      const stopped = new Promise((resolve) => {
+        attempt.stopSignal.addEventListener("abort", resolve);
+      });
+
+      await stopped;
+
+      return ok(rounds);
+    });
+
+    assert.deepEqual(problemsOf(body), []);
+  });
+
   it("has no finding when horsies stops the body itself", () => {
     assert.deepEqual(problemsOf(implement(Killed, async (_attempt, rounds) => ok(rounds))), []);
   });
