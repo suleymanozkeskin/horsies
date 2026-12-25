@@ -323,6 +323,7 @@ impl AppDatabases {
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum AppDatabaseManifest {
     /// The app's tables are in the horsies database.
+    #[serde(deserialize_with = "crate::core::config::no_member_after_the_tag")]
     SameAsHorsiesDatabase,
     /// The app's tables live in a separate PostgreSQL database with its own
     /// outbox table in `schema`, relayed as `relay_wake` says.

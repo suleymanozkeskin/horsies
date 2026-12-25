@@ -1496,6 +1496,7 @@ pub enum ProfileRequest {
     /// The profile of this name.
     Named { name: String },
     /// No profile was named. There is no default profile.
+    #[serde(deserialize_with = "crate::core::config::no_member_after_the_tag")]
     NotGiven,
 }
 
