@@ -180,6 +180,15 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
+    use crate::core::defaults::DECLARED_ERROR_CODE_MAX_BYTES;
+
+    /// The health answer writes a code text under the bound of an error code.
+    #[test]
+    fn each_code_text_keeps_the_bound_of_an_error_code() {
+        for text in all_texts() {
+            assert!(text.len() <= DECLARED_ERROR_CODE_MAX_BYTES, "{text}");
+        }
+    }
 
     #[test]
     fn each_code_has_one_text_and_no_two_codes_share_one() {

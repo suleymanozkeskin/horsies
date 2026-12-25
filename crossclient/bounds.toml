@@ -1086,6 +1086,30 @@ uses = [
 # Structural numbers of the Python library code (not bounds)
 # ---------------------------------------------------------------------------------------------------------------------
 
+[[bound]]
+name = "REFUSED_HELD_CALLS_WINDOW"
+value = 86400
+unit = "seconds"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "How far back the health read counts refused held calls. A longer window shows an older refusal; a shorter one forgets a refusal of the last deploy sooner. No decision of the engine reads it."
+reason_source = "core/src/broker/ops/refused_calls.rs (the comment of the constant)"
+uses = [
+  { language = "core", file = "core/src/broker/ops/refused_calls.rs", name = "REFUSED_CALLS_WINDOW", expr = "Duration::from_secs(24 * 60 * 60)" },
+]
+
+[[bound]]
+name = "REFUSED_HELD_CALLS_READ_MAXIMUM"
+value = 10000
+unit = "count"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "The most refused held calls of one health read, newest first: about 100 bytes for each row, so a read stays near 1 MB. A higher bound covers the whole window at a higher rate of refusals; a lower one makes the read cheaper. The counts stay correct: the report names the shorter window that they cover."
+reason_source = "core/src/broker/ops/refused_calls.rs (the comment of the constant)"
+uses = [
+  { language = "core", file = "core/src/broker/ops/refused_calls.rs", name = "REFUSED_CALLS_MAXIMUM", expr = "10_000" },
+]
+
 [[structural]]
 language = "python"
 file = "clients/python/horsies/_sites.py"

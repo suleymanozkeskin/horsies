@@ -35,8 +35,8 @@ use crate::catalog::ChildProcessExitKind;
 use crate::client::{Connected, ConnectedScope};
 use crate::core::config::worker_profile::PROFILE_NAME_MAX_BYTES;
 use crate::core::defaults::{
-    DEFINITION_NAME_MAX_BYTES, MONITORING_LIST_CAP, QUEUE_NAME_MAX_BYTES, TEXT_FORM_MAX_WORKER_ID,
-    WORKER_SNAPSHOT_QUEUES_MAXIMUM,
+    DECLARED_ERROR_CODE_MAX_BYTES, DEFINITION_NAME_MAX_BYTES, MONITORING_LIST_CAP,
+    QUEUE_NAME_MAX_BYTES, TEXT_FORM_MAX_WORKER_ID, WORKER_SNAPSHOT_QUEUES_MAXIMUM,
 };
 use crate::core::lifecycle::attempt::ExitFacts;
 use crate::feed::refusal_codes::{
@@ -334,13 +334,10 @@ closed_choice!(
     }
 );
 
-/// The most bytes of the text of a refusal code.
-const REFUSAL_CODE_MAX_BYTES: usize = 64;
-
 impl WireShape for RefusedCallCount {
     const SHAPE: WireType = WireType::Record(&[
         member::<RefusalKindWire>("kind"),
-        member::<Text<REFUSAL_CODE_MAX_BYTES>>("code"),
+        member::<Text<DECLARED_ERROR_CODE_MAX_BYTES>>("code"),
         member::<RowCount>("calls"),
     ]);
 }
@@ -348,7 +345,7 @@ impl WireShape for RefusedCallCount {
 impl WriteWire for RefusedCallCount {
     fn write(&self, out: &mut WireOut) -> Value {
         let kind = RefusalKindWire(HeldCallRefusalKind::of(self.refusal));
-        let code: Text<REFUSAL_CODE_MAX_BYTES> = bounded_text(code_text(self.refusal));
+        let code: Text<DECLARED_ERROR_CODE_MAX_BYTES> = bounded_text(code_text(self.refusal));
         json!({
             "kind": kind.write(out),
             "code": code.write(out),
@@ -361,7 +358,7 @@ impl ReadWire for RefusedCallCount {
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
         from.only_members(&["kind", "code", "calls"])?;
         let kind: RefusalKindWire = read_answer_member(from, "kind")?;
-        let code: Text<REFUSAL_CODE_MAX_BYTES> = read_answer_member(from, "code")?;
+        let code: Text<DECLARED_ERROR_CODE_MAX_BYTES> = read_answer_member(from, "code")?;
         let calls: RowCount = read_answer_member(from, "calls")?;
         let refusal = refusal_of_text(kind.0, &code.0)
             .ok_or_else(|| from.shape(ShapeCause::VariantUnknown))?;
