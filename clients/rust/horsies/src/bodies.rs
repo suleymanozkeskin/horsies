@@ -249,7 +249,8 @@ impl<D: BlockingTask> BlockingTaskFn for BlockingBodyOf<D> {
         };
         let specs = Arc::clone(&self.specs);
         let body = || {
-            let attempt = blocking_forms::Attempt::of(Attempt::of_current_scope(specs));
+            let attempt =
+                blocking_forms::Attempt::of_current_scope(Attempt::of_current_scope(specs));
             result_of_return(D::run(attempt, input))
         };
         match panics::catch_defect(body) {
@@ -853,13 +854,10 @@ impl<D: BlockingDurableFunction> DurableBody for BlockingDurableBodyOf<D> {
                 Ok(input) => input,
                 Err(unreadable) => return settle_body_defect(&handle, unreadable).await,
             };
-            let ctx = blocking_forms::WorkflowContext::of(WorkflowContext::new(
-                context,
-                specs,
-                codec,
-                D::NAME,
-                SuspendMode::BlockingUnwind,
-            ));
+            let ctx = blocking_forms::WorkflowContext::of(
+                WorkflowContext::new(context, specs, codec, D::NAME, SuspendMode::BlockingUnwind),
+                tokio::runtime::Handle::current(),
+            );
             let end_run_slot = ctx.end_run_cancelled_slot();
             let held = match hold_blocking_durable_body() {
                 Ok(held) => held,
