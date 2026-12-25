@@ -2,6 +2,7 @@ use CodecContext
 use CodecCrash
 use CodecOperation
 use CodecRaised
+use CodecReturnedFailure
 use CodecRole
 use CodecRoot
 use JsonConstant
