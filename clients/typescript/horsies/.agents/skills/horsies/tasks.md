@@ -397,6 +397,7 @@ async function sendAndRepair(app: Horsies, input: ChargeInput): Promise<string> 
   The `MAYBE_...` of an unkeyed call is not allowed there (a type error).
 - A failed outcome that a body never looks at ends the attempt with `UNHANDLED_FAILED_OUTCOME`. A Maybe outcome that it never looks at ends it with `UNHANDLED_MAYBE_OUTCOME`.
   `ignore(outcome)` is the one deliberate discard. An expression statement that drops an outcome is a lint error of `horsies/no-dropped-result` (`@horsies/eslint-plugin`). `void expr` hides it from the lint rule, never from the run-time rule.
+  Write the return type of each `implement` body (`horsies/implement-return-type`).
 
 ## Cancel, rerun, commands
 

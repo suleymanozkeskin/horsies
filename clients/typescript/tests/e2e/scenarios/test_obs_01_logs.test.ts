@@ -14,6 +14,7 @@ import { heldProgram, program } from "./programs/observed_logs.ts";
 
 const LOCATOR = "observed_logs:shared_async";
 const HELD_LOCATOR = "observed_logs:isolated";
+const QUIET_LOCATOR = "observed_quiet_logs:shared_async";
 const LABEL = "e13p";
 const CLEAN_EXIT = 0;
 const WORKER_LOGGER = "horsies.worker";
@@ -180,6 +181,35 @@ test("obs_01_the_log_line_of_a_wake_up_names_its_run_and_its_generation", async 
       // guarantee: E13p
       assert.equal(stuckLine["wake_up_generation"], wakeUp.generation, JSON.stringify(stuckLine));
       assert.ok(stuckLine["step_seq"] === null && stuckLine["task_run_id"] === null, JSON.stringify(stuckLine));
+    });
+  });
+}, 180_000);
+
+test("obs_01_a_threshold_of_the_program_stays_in_the_worker_and_in_its_children", async () => {
+  await harness.withScenario("obs01_quiet_log", async ({ url, workers }) => {
+    const prog = program();
+    const worker = workers.start(QUIET_LOCATOR, { name: "w1" });
+
+    await harness.openApp(prog.definitions, url, async (app) => {
+      const workerId = await helpersH.liveWorkerId(app, worker.pid);
+      const started = await harness.whenRangeOpen(() => app.start(prog.duty, { label: LABEL }));
+
+      assert.equal(started.kind, "STARTED", JSON.stringify(started));
+
+      if (started.kind !== "STARTED") {
+        return;
+      }
+
+      await helpers.waitForEnd(app, started.run, { bound: harness.STEP_BOUND });
+      const drained = await app.ops.drainWorker(workerId, { reason: "quiet log" });
+
+      assert.equal(drained.kind, "APPLIED", JSON.stringify(drained));
+      assert.equal(await worker.waitForExit(harness.WORKER_STOP_BOUND_MS), CLEAN_EXIT, worker.logTail());
+
+      const lines = jsonLinesOf(worker);
+
+      // The first test is the control: with no threshold of the program the worker writes INFO lines.
+      assert.deepEqual(lines.filter((line) => line["level"] === "INFO"), []);
     });
   });
 }, 180_000);

@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { fileSystemCall, readDocRoot, readRoot, WALK_BOUNDS, walkFailedText } from "./pages.ts";
+import { fileSystemCall, readDocFile, readDocRoot, readRoot, WALK_BOUNDS, walkFailedText } from "./pages.ts";
 
 const repository = realpathSync(mkdtempSync(join(tmpdir(), "horsies-docs-pages-test-")));
 
@@ -102,6 +102,24 @@ describe("readDocRoot", () => {
       ok: true,
       value: { state: "read", root: "skill", pages: [{ path: "skill/SKILL.md", kind: "md", text: "S" }] },
     });
+  });
+});
+
+describe("readDocFile", () => {
+  test("a .md file outside the roots is a page with its kind", () => {
+    writeFiles({ "package/README.md": "R" });
+
+    expect(readDocFile(repository, "package/README.md")).toEqual({ ok: true, value: { path: "package/README.md", kind: "md", text: "R" } });
+  });
+
+  test("a file that is not there fails, so a moved README stops the run", () => {
+    expect(readDocFile(repository, "package/MOVED.md")).toMatchObject({ ok: false, error: { kind: "ReadFailed", path: "package/MOVED.md" } });
+  });
+
+  test("a file that is no page fails", () => {
+    writeFiles({ "package/notes.txt": "N" });
+
+    expect(readDocFile(repository, "package/notes.txt")).toMatchObject({ ok: false, error: { kind: "ReadFailed", path: "package/notes.txt" } });
   });
 });
 
