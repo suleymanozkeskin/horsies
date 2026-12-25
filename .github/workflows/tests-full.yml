@@ -12,6 +12,9 @@ permissions: {}
 # repository root uses its pyproject.toml, uv.lock and .venv.
 env:
   UV_PROJECT: ${{ github.workspace }}/clients/python
+  # The runtimes of the TypeScript jobs, as in tests.yml.
+  TYPESCRIPT_NODE_VERSION: "26.13.1"
+  TYPESCRIPT_BUN_VERSION: "1.4.4"
 
 jobs:
   # Every job of tests.yml, with the core tests on each supported PostgreSQL
@@ -221,6 +224,694 @@ jobs:
         env:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
         run: uv run --no-sync pytest clients/python/tests/e2e/statement_costs/ -v --tb=short
+
+  # The live scenarios of the Python client: worker processes, faults and a ledger
+  # of what the bodies did. No core file: a killed child ends at once.
+  python-scenarios:
+    name: python-scenarios (${{ matrix.part }} of 6)
+    needs: wheel
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6]
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: horsies
+        # The Python tests refuse a server on the default port 5432.
+        ports:
+          - 55433:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: 0.11.14
+          enable-cache: true
+
+      - name: Download the wheel
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: full-suite-wheel
+          path: dist
+
+      - name: Install dependencies and the wheel
+        run: |
+          uv sync --dev --no-install-project
+          uv pip install --python clients/python/.venv --no-deps dist/horsies-*.whl
+          unzip -o -j dist/horsies-*.whl 'horsies/_core*.so' -d clients/python/horsies
+
+      - name: Give the test server the settings of the scenarios
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: .github/scripts/scenario-server.sh
+
+      - name: Run the scenarios of this part
+        env:
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
+          PART: ${{ matrix.part }}
+        run: |
+          ulimit -c 0
+          files="$(.github/scripts/files-of-part.sh "$PART" 6 'clients/python/tests/e2e/scenarios/test_*.py')"
+          cd clients/python
+          # The paths have no space: they are module names.
+          # shellcheck disable=SC2086
+          uv run --no-sync pytest -v --tb=short ${files//clients\/python\//}
+
+  # The generated programs of the three clients: the same cases run in each client
+  # and must end alike. Also the typing tests of the Python client.
+  python-generated:
+    needs: [wheel, typescript-addon]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      # As in the job `rust` of tests.yml.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: horsies
+        # The Python tests refuse a server on the default port 5432.
+        ports:
+          - 55433:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - name: Cache Cargo builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: 0.11.14
+          enable-cache: true
+
+      - name: Download the wheel
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: full-suite-wheel
+          path: dist
+
+      - name: Install dependencies and the wheel
+        run: |
+          uv sync --dev --no-install-project
+          uv pip install --python clients/python/.venv --no-deps dist/horsies-*.whl
+          unzip -o -j dist/horsies-*.whl 'horsies/_core*.so' -d clients/python/horsies
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.TYPESCRIPT_NODE_VERSION }}
+          package-manager-cache: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: ${{ env.TYPESCRIPT_BUN_VERSION }}
+
+      - name: Install the workspace from bun.lock
+        working-directory: clients/typescript
+        run: bun install --frozen-lockfile
+
+      - name: Download the addon
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: full-suite-addon
+          path: clients/typescript/bridge
+
+      - name: Give the test server the settings of the scenarios
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: .github/scripts/scenario-server.sh
+
+      - name: Run the tests of the generator and the Python cases
+        working-directory: clients/python
+        env:
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
+        run: |
+          ulimit -c 0
+          uv run --no-sync pytest -v --tb=short tests/typing tests/e2e/generated --gen-set landing
+
+      - name: Run the TypeScript cases
+        if: ${{ !cancelled() }}
+        working-directory: clients/typescript
+        env:
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
+          HORSIES_NATIVE_ADDON_PATH: ${{ github.workspace }}/clients/typescript/bridge/horsies.linux-x64-gnu.node
+          HORSIES_GEN_SET: landing
+          HORSIES_GEN_OUT: ${{ runner.temp }}/generated-typescript
+        run: |
+          ulimit -c 0
+          bun test ./tests/e2e/generated --timeout 120000
+
+      - name: Run the Rust cases
+        if: ${{ !cancelled() }}
+        env:
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
+          HORSIES_GEN_DRIVER: ${{ github.workspace }}/clients/rust/tests/e2e/target/debug/generated-driver
+          HORSIES_GEN_OUT: ${{ runner.temp }}/generated-rust
+        run: |
+          ulimit -c 0
+          cargo build --manifest-path clients/rust/tests/e2e/Cargo.toml --bins
+          clients/python/.venv/bin/python clients/rust/tests/e2e/generated/test_generated.py --set landing --jobs 2
+
+  # The addon of the TypeScript client for the live jobs below.
+  typescript-addon:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.TYPESCRIPT_NODE_VERSION }}
+          package-manager-cache: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: ${{ env.TYPESCRIPT_BUN_VERSION }}
+
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - name: Cache Cargo builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install the workspace from bun.lock
+        working-directory: clients/typescript
+        run: bun install --frozen-lockfile
+
+      - name: Build the addon
+        run: bun run --cwd clients/typescript/bridge build:dev
+
+      - name: Upload the addon
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: full-suite-addon
+          path: clients/typescript/bridge/horsies.linux-x64-gnu.node
+          if-no-files-found: error
+          retention-days: 7
+
+  # The live files of the TypeScript client in tests/e2e. The pooler file runs in
+  # `pooler-live`; the programs of the specification need their preload module.
+  typescript-live:
+    name: typescript-live (${{ matrix.part }} of 2)
+    needs: typescript-addon
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
+      HORSIES_NATIVE_ADDON_PATH: ${{ github.workspace }}/clients/typescript/bridge/horsies.linux-x64-gnu.node
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: horsies
+        # The Python tests refuse a server on the default port 5432.
+        ports:
+          - 55433:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.TYPESCRIPT_NODE_VERSION }}
+          package-manager-cache: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: ${{ env.TYPESCRIPT_BUN_VERSION }}
+
+      - name: Install the workspace from bun.lock
+        working-directory: clients/typescript
+        run: bun install --frozen-lockfile
+
+      - name: Download the addon
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: full-suite-addon
+          path: clients/typescript/bridge
+
+      - name: Give the test server the settings of the scenarios
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: .github/scripts/scenario-server.sh
+
+      - name: Run the live files of this part
+        env:
+          PART: ${{ matrix.part }}
+        # Each file has a process of its own, and a red file does not hide the
+        # files after it.
+        run: |
+          ulimit -c 0
+          files="$(.github/scripts/files-of-part.sh "$PART" 2 ':(glob)clients/typescript/tests/e2e/*.test.ts')"
+          cd clients/typescript
+          failed=0
+          for file in $files; do
+            case "$file" in */pooler_smoke_live.test.ts | */spec_programs_live.test.ts) continue ;; esac
+            echo "::group::$file"
+            bun test "./${file#clients/typescript/}" --timeout 300000 || { echo "::error::red file: $file"; failed=1; }
+            echo "::endgroup::"
+          done
+          exit "$failed"
+
+      - name: Run the programs of the specification
+        if: ${{ !cancelled() && matrix.part == 1 }}
+        working-directory: clients/typescript
+        run: |
+          ulimit -c 0
+          bun test --preload ./tests/support/spec_programs_preload.ts ./tests/e2e/spec_programs_live.test.ts --timeout 120000
+
+  # The live scenarios of the TypeScript client.
+  typescript-scenarios:
+    name: typescript-scenarios (${{ matrix.part }} of 5)
+    needs: typescript-addon
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
+      HORSIES_NATIVE_ADDON_PATH: ${{ github.workspace }}/clients/typescript/bridge/horsies.linux-x64-gnu.node
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5]
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: horsies
+        # The Python tests refuse a server on the default port 5432.
+        ports:
+          - 55433:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.TYPESCRIPT_NODE_VERSION }}
+          package-manager-cache: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: ${{ env.TYPESCRIPT_BUN_VERSION }}
+
+      - name: Install the workspace from bun.lock
+        working-directory: clients/typescript
+        run: bun install --frozen-lockfile
+
+      - name: Download the addon
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: full-suite-addon
+          path: clients/typescript/bridge
+
+      - name: Give the test server the settings of the scenarios
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: .github/scripts/scenario-server.sh
+
+      - name: Run the scenarios of this part
+        env:
+          PART: ${{ matrix.part }}
+        # Each file has a process of its own, and a red file does not hide the
+        # files after it.
+        run: |
+          ulimit -c 0
+          files="$(.github/scripts/files-of-part.sh "$PART" 5 'clients/typescript/tests/e2e/scenarios/*.test.ts')"
+          cd clients/typescript
+          failed=0
+          for file in $files; do
+            echo "::group::$file"
+            bun test "./${file#clients/typescript/}" --timeout 900000 || { echo "::error::red file: $file"; failed=1; }
+            echo "::endgroup::"
+          done
+          exit "$failed"
+
+  # The live scenarios of the Rust client.
+  rust-scenarios:
+    name: rust-scenarios (${{ matrix.part }} of 5)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    env:
+      # As in the job `rust` of tests.yml.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5]
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: horsies
+        # The Python tests refuse a server on the default port 5432.
+        ports:
+          - 55433:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - name: Cache Cargo builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Give the test server the settings of the scenarios
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: .github/scripts/scenario-server.sh
+
+      - name: Run the scenarios of this part
+        env:
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
+          PART: ${{ matrix.part }}
+        run: |
+          ulimit -c 0
+          files="$(.github/scripts/files-of-part.sh "$PART" 5 ':(glob)clients/rust/tests/e2e/tests/*.rs')"
+          targets=()
+          for file in $files; do
+            targets+=(--test "$(basename "$file" .rs)")
+          done
+          # The worker binaries of the scenarios.
+          cargo build --manifest-path clients/rust/tests/e2e/Cargo.toml --bins
+          cargo test --no-fail-fast --manifest-path clients/rust/tests/e2e/Cargo.toml "${targets[@]}" -- --test-threads 1
+
+  # The tests of the Rust crates that no other job runs: the span tests, the docs
+  # reader and the showcase.
+  rust-other-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      # As in the job `rust` of tests.yml.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: horsies
+        # The Python tests refuse a server on the default port 5432.
+        ports:
+          - 55433:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - name: Cache Cargo builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Give the test server the settings of the scenarios
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: .github/scripts/scenario-server.sh
+
+      - name: Test the ended spans
+        env:
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
+        run: cargo test --locked --no-fail-fast --manifest-path clients/rust/tests/ended-spans/Cargo.toml -- --test-threads 1
+
+      - name: Test the reader of the docs blocks
+        if: ${{ !cancelled() }}
+        run: cargo test --locked --no-fail-fast --manifest-path clients/rust/tests/docs-check/Cargo.toml
+
+      - name: Create the database of the showcase
+        if: ${{ !cancelled() }}
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: docker exec "$POSTGRES_CONTAINER" createdb -U postgres acme_demo
+
+      - name: Test the showcase
+        if: ${{ !cancelled() }}
+        env:
+          ACME_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/acme_demo
+        run: |
+          ulimit -c 0
+          cargo test --locked --no-fail-fast --manifest-path clients/rust/examples/showcase/Cargo.toml --all-targets -- --test-threads 1
+
+  # A reader of one client on a database that a worker of another client installed:
+  # the named refusal, in every pair of the three clients.
+  cross-language:
+    needs: [wheel, typescript-addon]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      # As in the job `rust` of tests.yml.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: horsies
+        # The Python tests refuse a server on the default port 5432.
+        ports:
+          - 55433:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - name: Cache Cargo builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: 0.11.14
+          enable-cache: true
+
+      - name: Download the wheel
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: full-suite-wheel
+          path: dist
+
+      - name: Install dependencies and the wheel
+        run: |
+          uv sync --dev --no-install-project
+          uv pip install --python clients/python/.venv --no-deps dist/horsies-*.whl
+          unzip -o -j dist/horsies-*.whl 'horsies/_core*.so' -d clients/python/horsies
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.TYPESCRIPT_NODE_VERSION }}
+          package-manager-cache: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: ${{ env.TYPESCRIPT_BUN_VERSION }}
+
+      - name: Install the workspace from bun.lock
+        working-directory: clients/typescript
+        run: bun install --frozen-lockfile
+
+      - name: Download the addon
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: full-suite-addon
+          path: clients/typescript/bridge
+
+      - name: Give the test server the settings of the scenarios
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: .github/scripts/scenario-server.sh
+
+      - name: Build the Rust program
+        run: cargo build --locked --manifest-path crossclient/cross_language/rust/Cargo.toml --target-dir target
+
+      - name: Run the cross-language tests
+        env:
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
+          HORSIES_TEST_DATABASE_PREFIX: horsies_xlang_
+        run: |
+          ulimit -c 0
+          uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . crossclient/cross_language -v --tb=short
+
+  # The live tests of the Python and the TypeScript client that need a transaction
+  # pooler. Without its URL they skip or fail, so they run only here. The Rust ones
+  # run in `rust-pgbouncer`.
+  pooler-live:
+    needs: [wheel, typescript-addon]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: 0.11.14
+          enable-cache: true
+
+      - name: Download the wheel
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: full-suite-wheel
+          path: dist
+
+      - name: Install dependencies and the wheel
+        run: |
+          uv sync --dev --no-install-project
+          uv pip install --python clients/python/.venv --no-deps dist/horsies-*.whl
+          unzip -o -j dist/horsies-*.whl 'horsies/_core*.so' -d clients/python/horsies
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.TYPESCRIPT_NODE_VERSION }}
+          package-manager-cache: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: ${{ env.TYPESCRIPT_BUN_VERSION }}
+
+      - name: Install the workspace from bun.lock
+        working-directory: clients/typescript
+        run: bun install --frozen-lockfile
+
+      - name: Download the addon
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: full-suite-addon
+          path: clients/typescript/bridge
+
+      - name: Start PgBouncer fixture stack
+        run: docker compose -f clients/python/tests/fixtures/pgbouncer/compose.yaml up -d --wait
+
+      - name: Run the Python tests
+        working-directory: clients/python
+        env:
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:15432/horsies
+          HORSIES_TEST_DATABASE_URL_TRANSACTION: postgresql://postgres:testpassword@127.0.0.1:16432/horsies
+        run: uv run --no-sync pytest tests/e2e/test_second_set_live.py -k transaction_pooler -v --tb=short
+
+      - name: Run the TypeScript file
+        if: ${{ !cancelled() }}
+        working-directory: clients/typescript
+        env:
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:15432/horsies
+          HORSIES_TEST_DATABASE_URL_TRANSACTION: postgresql://postgres:testpassword@127.0.0.1:16432/horsies
+          HORSIES_NATIVE_ADDON_PATH: ${{ github.workspace }}/clients/typescript/bridge/horsies.linux-x64-gnu.node
+        run: bun test ./tests/e2e/pooler_smoke_live.test.ts --timeout 180000
+
+      - name: Stop PgBouncer fixture stack
+        if: always()
+        run: docker compose -f clients/python/tests/fixtures/pgbouncer/compose.yaml down -v
 
   # The shipped files of deploy/, checked by the tools of their own images: the
   # Collector validates its config, promtool checks and tests the alert rules.

@@ -198,7 +198,7 @@ Rules of a durable function:
 | `await ctx.waitFirst([m1, m2, ...], { until })` | The first of 1 to 8 members, or `until`. The answer is `FIRST`, `SECOND`, ... (the member answer is in `value`), or `TIME_REACHED`. The other members go on; with `others: "STOP"` the open steps and children among them are stopped, and the answer comes when they have ended. |
 | `await ctx.waitAll([p1, p2, ...])` | Every `Pending` member, 1 to 8. `await ctx.waitAll([...], { until, onSignal })` takes `Pending` and `ChangeOf` members (`ChangeOf.end(...)` needs the options) and can end early. |
 | `await ctx.waitAllList(pendings)` | A list of 1 to 10,000 members. |
-| `await ctx.sleep(until)` | Suspend with no worker seat. `until` is a `Duration` or a `Date`. |
+| `await ctx.sleep(until)` | Suspend with no worker seat. `until` is a `Duration`, a `Date` or an `Instant`. |
 | `await ctx.stopSteps(pendings)` | Ask open steps and children to stop. |
 | `await ctx.now()`, `await ctx.newId()`, `await ctx.record(schema, compute)` | Recorded time, id and value. `compute` does no I/O and calls no horsies. |
 | `await ctx.patchApplies(patch)` | True in a run that first asks for the patch on a build that has it. False in a run whose record already goes past that first call. Each later call gives the same answer, until a new segment. |

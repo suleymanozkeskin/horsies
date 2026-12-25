@@ -236,6 +236,11 @@ before you upgrade a 0.8 deployment.
   `h.plainDateTime()` hold plain objects, in place of `Temporal` values. New
   kinds: `h.bytes()` and `h.intEnumOf([...])`. Migration: rewrite each
   schema; convert a `Date` with `Instant.fromDate` and `toDate()`.
+- **TypeScript: each time that a call gives is an `Instant`.** It has
+  microseconds; 0.8.2 gave a `Date`. A time argument takes both. Migration:
+  use `toDate()` for a `Date`, and `epochMicroseconds` for a difference. The
+  compiler reports `getTime()` on such a time. It does not report
+  `instanceof Date`, which is false now.
 - **Python: a stored value with an undeclared field is refused.** The read
   refuses a stored value that has a field its type does not have; 0.8.2
   ignored the field. The TypeScript client refused it before too. Migration:

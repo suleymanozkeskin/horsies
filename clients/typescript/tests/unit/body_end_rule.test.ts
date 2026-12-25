@@ -8,6 +8,7 @@ import { decodeDeclaredOrSystemErrorOutcome } from "../../horsies/src/engine/app
 import { bodyOutcomeEndAnswer, encodeReturnedFailedOutcomeCause, judgeBodyEnd } from "../../horsies/src/engine/body_end.ts";
 import type { BodyEndVerdict } from "../../horsies/src/engine/body_end.ts";
 import { reviveDeclaredOrSystemError } from "../../horsies/src/engine/schema.ts";
+import { Instant } from "../../horsies/src/engine/value_kinds.ts";
 
 function answerOf(verdict: BodyEndVerdict): ReturnType<typeof bodyOutcomeEndAnswer> {
   assert.notEqual(verdict.kind, "CLEAN");
@@ -119,7 +120,7 @@ describe("end of body", () => {
 
   it("a returned NOT_COMPLETED whose system failure has no detail names its reason code", () => {
     const ledger = new OutcomeLedger();
-    const reason = { kind: "BUILT_IN_FAILURE", code: "UNHANDLED_EXCEPTION", retry: "NEVER", subject: {}, endedAt: new Date(0) };
+    const reason = { kind: "BUILT_IN_FAILURE", code: "UNHANDLED_EXCEPTION", retry: "NEVER", subject: {}, endedAt: Instant.fromDate(new Date(0)) };
     const outcome = makeOutcome("NOT_COMPLETED", { reason }, ledger, "ctx.runStep");
 
     assert.deepEqual(judgeBodyEnd(outcome, ledger), {
@@ -142,7 +143,7 @@ describe("end of body", () => {
           retry: "NEVER",
           subject: { call: "RUN_CHILD" },
           detail: "the code returned the failed outcome NotCompleted (UNHANDLED_EXCEPTION) of the call RUN_STEP",
-          endedAt: new Date(0),
+          endedAt: Instant.fromDate(new Date(0)),
           cause: { kind: "FAILED_OUTCOME", code: "UNHANDLED_EXCEPTION" },
         },
       },
@@ -183,7 +184,7 @@ describe("end of body", () => {
           retry: "NEVER",
           subject: { call: "RUN_CHILD" },
           detail: "outer text",
-          endedAt: new Date(0),
+          endedAt: Instant.fromDate(new Date(0)),
           cause: {
             kind: "FAILED_OUTCOME_RETURNED",
             detail: "inner text",
@@ -208,7 +209,7 @@ describe("end of body", () => {
       "core message",
       JSON.parse(new TextDecoder().decode(data)),
       [],
-      new Date(0),
+      Instant.fromDate(new Date(0)),
     );
 
     assert.equal(revived.ok, true);
@@ -298,7 +299,7 @@ describe("end of body", () => {
   });
 
   it("a returned cause envelope refuses unknown reason codes, missing declared data, and a deep cause", () => {
-    const endedAt = new Date(0);
+    const endedAt = Instant.fromDate(new Date(0));
 
     const unknown = reviveDeclaredOrSystemError(
       "FAILED_OUTCOME_RETURNED",
@@ -376,7 +377,7 @@ describe("end of body", () => {
       "outer",
       envelope,
       [],
-      new Date(0),
+      Instant.fromDate(new Date(0)),
       true,
       "WAIT",
       undefined,
@@ -401,7 +402,7 @@ describe("end of body", () => {
       "outer",
       new TextEncoder().encode("not json"),
       [],
-      new Date(0),
+      Instant.fromDate(new Date(0)),
       true,
       "WAIT",
       undefined,
