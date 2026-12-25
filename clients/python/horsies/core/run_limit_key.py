@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Final, cast
 
 from horsies._outcomes import Err, Ok
 from horsies._reasons import HorsiesDefect
+from horsies._runs import EncodedValue
 from horsies.core.codec import encode_value, to_json_native
 from horsies.core.codec_failures import KeyKindNotCanonical, LimitKeyFieldMissing
 from horsies.core.input_fields import top_level_fields
@@ -49,7 +50,8 @@ def limit_key_json(run_limit: KeyedRunLimit, input_val: object, subject: str) ->
 def _native_field(input_val: object, field: str) -> Ok[object] | Err[EncodeFailure]:
     """The top-level field `field` of the JSON form of `input_val`. Only the field is converted when the input names its
     fields; an input in another form (for example an encoded value) is converted as a whole. Pure."""
-    fields = top_level_fields(input_val)
+    # An `EncodedValue` holds its JSON as a text: its own fields are not the fields of the input.
+    fields = None if isinstance(input_val, EncodedValue) else top_level_fields(input_val)
     if fields is not None:
         if field not in fields:
             return Err(LimitKeyFieldMissing(field))
@@ -58,10 +60,11 @@ def _native_field(input_val: object, field: str) -> Ok[object] | Err[EncodeFailu
     whole = to_json_native(input_val)
     if isinstance(whole, Err):
         return whole
-    if not isinstance(whole.value, dict):
+    native_input = whole.value
+    if not isinstance(native_input, dict):
         return Err(LimitKeyFieldMissing(field))
     # SAFETY: `to_json_native` gives a JSON object as a `dict` with text keys and JSON-native values.
-    members = cast('dict[str, object]', whole.value)
+    members = cast('dict[str, object]', native_input)
     return Ok(members[field]) if field in members else Err(LimitKeyFieldMissing(field))
 
 

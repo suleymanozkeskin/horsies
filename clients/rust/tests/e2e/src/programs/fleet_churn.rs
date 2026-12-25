@@ -90,7 +90,7 @@ impl Task for FleetStep {
     fn spec() -> TaskSpec<Self> {
         TaskSpec::new(Execution::Shared, BODY_TIMEOUT)
             .retry(Retry::fixed(STEP_ATTEMPTS, RETRY_DELAY).on_built_in(&LOSS_CODES))
-            .run_limit(STEP_LIMIT.per_creating_run::<StepIn>())
+            .run_limit(STEP_LIMIT.per_creating_run())
             .queue(STEP_QUEUE)
     }
 

@@ -151,7 +151,7 @@ fn task_spec_async<D: Task<Input = WorkIn, Output = TaskOutput, Error = GenError
 ) -> TaskSpec<D> {
     let spec = TaskSpec::new(execution, body_timeout()).retry(retry_for(name));
     match name {
-        "gen_task_fanout" => spec.run_limit(FANOUT_LIMIT.per_creating_run::<WorkIn>()),
+        "gen_task_fanout" => spec.run_limit(FANOUT_LIMIT.per_creating_run()),
         "gen_task_refuse" => spec.run_limit(REFUSE_LIMIT),
         "gen_task_wait" => spec.run_limit(WAIT_LIMIT),
         _ => spec,
@@ -164,7 +164,7 @@ fn task_spec_blocking<D: BlockingTask<Input = WorkIn, Output = TaskOutput, Error
 ) -> BlockingTaskSpec<D> {
     let spec = BlockingTaskSpec::new(execution, body_timeout()).retry(retry_for(name));
     match name {
-        "gen_task_fanout" => spec.run_limit(FANOUT_LIMIT.per_creating_run::<WorkIn>()),
+        "gen_task_fanout" => spec.run_limit(FANOUT_LIMIT.per_creating_run()),
         "gen_task_refuse" => spec.run_limit(REFUSE_LIMIT),
         "gen_task_wait" => spec.run_limit(WAIT_LIMIT),
         _ => spec,
