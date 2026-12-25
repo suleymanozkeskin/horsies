@@ -177,8 +177,8 @@ export const CHECK_RULES: readonly CheckRule[] = [
   },
   {
     code: CheckProblemCode.WAIT_TARGETS_NOT_DECLARED,
-    text: "A durable body or a graph builder has an unnameable step, child or node target, an unreadable body, or passes its context or its builder on, or a durable body observes another run, without declaring the possible targets in waits_on.",
-    replacement: { kind: "REPLACE_WITH", text: "name every step, child or node target directly at the call site, or declare the possible targets and the definition of every observed run in waits_on" },
+    text: "A durable body or a graph builder has an unnameable step, child or node target, an unreadable body, or passes its context or its builder on, or a durable body observes another run, without declaring the possible targets in other_targets.",
+    replacement: { kind: "REPLACE_WITH", text: "name every step, child or node target directly at the call site, or declare the possible targets and the definition of every observed run in other_targets" },
     floors: { kind: "NO_FLOOR_LIST" },
   },
   {
@@ -189,8 +189,8 @@ export const CHECK_RULES: readonly CheckRule[] = [
   },
   {
     code: CheckProblemCode.WAIT_TARGET_NOT_NAMED,
-    text: "A durable body or a graph builder declares waits_on and has a call whose step, child or node target the scan cannot name. `check` names each such call, and this finding does not refuse the app.",
-    replacement: { kind: "REPLACE_WITH", text: "name the target directly at the call site, or make sure that waits_on lists every target that the call can have" },
+    text: "A durable body or a graph builder declares other_targets and has a call whose step, child or node target the scan cannot name. `check` names each such call, and this finding does not refuse the app.",
+    replacement: { kind: "REPLACE_WITH", text: "name the target directly at the call site, or make sure that other_targets lists every target that the call can have" },
     floors: { kind: "NO_FLOOR_LIST" },
   },
   {

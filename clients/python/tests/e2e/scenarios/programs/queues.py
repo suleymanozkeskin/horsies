@@ -161,7 +161,7 @@ def program(mode: Mode) -> Program:
         return horsies.Ok(Ran(label=value.label, detail=','.join(ends)))
 
     @horsies.durable_function(
-        'que01_rush', version=1, execution=thread, deadline=WORKFLOW_DEADLINE, waits_on=(report_graph,)
+        'que01_rush', version=1, execution=thread, deadline=WORKFLOW_DEADLINE, other_targets=(report_graph,)
     )
     def rush(ctx: horsies.WorkflowContext, value: RunIn) -> horsies.WorkflowResult[Ran]:
         steps = [ctx.start_step(urgent_step, StepIn(key=f'u{n}')) for n in range(1, URGENT_STEPS + 1)]

@@ -528,12 +528,12 @@ function undeclaredPatches(asked: readonly AskedPatch[], declared: readonly stri
   });
 }
 
-/** The problem or the finding of calls that the scan cannot see: `WAIT_TARGETS_NOT_DECLARED` with no `waitsOn`, and the finding
+/** The problem or the finding of calls that the scan cannot see: `WAIT_TARGETS_NOT_DECLARED` with no `otherTargets`, and the finding
  * `WAIT_TARGET_NOT_NAMED` for a first parameter that is passed on beside one. Pure. */
 function hiddenCallProblems(input: {
   readonly sites: SeenCallSites;
   readonly word: ScannedFunction;
-  readonly declaresWaitsOn: boolean;
+  readonly declaresOtherTargets: boolean;
   readonly subject: CheckSubject;
   readonly site: SourceSite | undefined;
 }): readonly BodyCheckProblem[] {
@@ -544,17 +544,17 @@ function hiddenCallProblems(input: {
     case "NONE":
       return [];
     case "NOT_SCANNED":
-      return input.declaresWaitsOn ? [] : [{ code: "WAIT_TARGETS_NOT_DECLARED", subject, detail: hidden.reason, site }];
+      return input.declaresOtherTargets ? [] : [{ code: "WAIT_TARGETS_NOT_DECLARED", subject, detail: hidden.reason, site }];
     case "PASSED_ON":
       return [
-        { code: input.declaresWaitsOn ? "WAIT_TARGET_NOT_NAMED" : "WAIT_TARGETS_NOT_DECLARED", subject, detail: hidden.reason, site },
+        { code: input.declaresOtherTargets ? "WAIT_TARGET_NOT_NAMED" : "WAIT_TARGETS_NOT_DECLARED", subject, detail: hidden.reason, site },
       ];
   }
 }
 
 /**
  * The problems of the node targets that the scan of a graph builder cannot name: `WAIT_TARGETS_NOT_DECLARED` for each call,
- * also beside a `waitsOn`, and the ones of the calls that it cannot see. `hasUnlistedNode`: a node of a checked graph has a
+ * also beside an `otherTargets`, and the ones of the calls that it cannot see. `hasUnlistedNode`: a node of a checked graph has a
  * target that the definitions do not list. The core refuses that node at its place (`NODE_DEFINITION_NOT_IN_DEFINITIONS`),
  * and the scan cannot tell which call made it, so a call that writes a name of no listed definition is no second problem.
  * Pure.
@@ -562,21 +562,21 @@ function hiddenCallProblems(input: {
 function builderTargetProblems(input: {
   readonly sites: SeenCallSites;
   readonly candidates: TargetCandidates;
-  readonly declaresWaitsOn: boolean;
+  readonly declaresOtherTargets: boolean;
   readonly hasUnlistedNode: boolean;
   readonly subject: CheckSubject;
   readonly site: SourceSite | undefined;
 }): readonly BodyCheckProblem[] {
-  const { sites, declaresWaitsOn, subject, site } = input;
+  const { sites, declaresOtherTargets, subject, site } = input;
 
   const unresolved = unresolvedCalls(sites, input.candidates, "builder").filter(
     (entry) => entry.kind === "NOT_NAMED" || !input.hasUnlistedNode,
   );
 
   return [
-    ...hiddenCallProblems({ sites, word: "builder", declaresWaitsOn, subject, site }),
+    ...hiddenCallProblems({ sites, word: "builder", declaresOtherTargets, subject, site }),
     ...unresolved.map((entry): BodyCheckProblem => ({
-      code: entry.kind === "NOT_LISTED" && declaresWaitsOn ? "WAIT_TARGET_NOT_NAMED" : "WAIT_TARGETS_NOT_DECLARED",
+      code: entry.kind === "NOT_LISTED" && declaresOtherTargets ? "WAIT_TARGET_NOT_NAMED" : "WAIT_TARGETS_NOT_DECLARED",
       subject,
       detail: entry.reason,
       site,
@@ -984,7 +984,7 @@ export function serializeDefinitions(
         hostProblemsDto.push(...toHostProblemDtos(problems.map((detail) => ({ code: "PATCH_NOT_DECLARED", subject, detail, site: impl._site }))));
       }
 
-      const explicitWaits = durDef._waitsOn.map((target) => serializeWaitTarget(target));
+      const explicitWaits = durDef._otherTargets.map((target) => serializeWaitTarget(target));
 
       const sites: SeenCallSites =
         bodyScan?.kind === "SCANNED"
@@ -1002,9 +1002,9 @@ export function serializeDefinitions(
         self: durDef.name,
       });
 
-      // With no `waitsOn`, the core refuses a call in the scan whose target is not a step definition of the version
+      // With no `otherTargets`, the core refuses a call in the scan whose target is not a step definition of the version
       // (`STEP_CALL_NOT_IN_DEFINITIONS`), so a name that no listed definition has goes to the core as a call.
-      const declaresWaitsOn = explicitWaits.length > 0;
+      const declaresOtherTargets = explicitWaits.length > 0;
       const unresolved = bodyScan !== undefined ? unresolvedCalls(sites, candidates) : [];
 
       const isStepDefinition = (target: WaitTargetDto): boolean =>
@@ -1012,13 +1012,13 @@ export function serializeDefinitions(
 
       const unlistedCalls = dedupe(
         unresolved.flatMap((entry) =>
-          entry.kind === "NOT_LISTED" && !declaresWaitsOn && !isStepDefinition(entry.target) ? [entry.target] : [],
+          entry.kind === "NOT_LISTED" && !declaresOtherTargets && !isStepDefinition(entry.target) ? [entry.target] : [],
         ),
       );
 
       const subjectOfTargets = { kind: "WORKFLOW_VERSION", name: durDef.name, version: durDef.version } as const;
 
-      const unnamed = unresolved.filter((entry) => entry.kind === "NOT_NAMED" || declaresWaitsOn || isStepDefinition(entry.target));
+      const unnamed = unresolved.filter((entry) => entry.kind === "NOT_NAMED" || declaresOtherTargets || isStepDefinition(entry.target));
 
       const hidden =
         bodyScan === undefined
@@ -1026,7 +1026,7 @@ export function serializeDefinitions(
           : hiddenCallProblems({
               sites,
               word: "body",
-              declaresWaitsOn,
+              declaresOtherTargets,
               subject: subjectOfTargets,
               site: impl._site,
             });
@@ -1035,7 +1035,7 @@ export function serializeDefinitions(
         ...toHostProblemDtos([
           ...hidden,
           ...unnamed.map((entry) => ({
-            code: entry.kind === "NOT_LISTED" && declaresWaitsOn ? ("WAIT_TARGET_NOT_NAMED" as const) : ("WAIT_TARGETS_NOT_DECLARED" as const),
+            code: entry.kind === "NOT_LISTED" && declaresOtherTargets ? ("WAIT_TARGET_NOT_NAMED" as const) : ("WAIT_TARGETS_NOT_DECLARED" as const),
             subject: subjectOfTargets,
             detail: entry.reason,
             site: impl._site,
@@ -1143,7 +1143,7 @@ export function serializeDefinitions(
         });
       }
 
-      const graphStepTargets = graphDef._waitsOn.map((target) => serializeWaitTarget(target));
+      const graphStepTargets = graphDef._otherTargets.map((target) => serializeWaitTarget(target));
       let hasUnlistedNode = false;
 
       if (impl._graphBody !== undefined) {
@@ -1259,7 +1259,7 @@ export function serializeDefinitions(
             ...builderTargetProblems({
               sites,
               candidates,
-              declaresWaitsOn: graphDef._waitsOn.length > 0,
+              declaresOtherTargets: graphDef._otherTargets.length > 0,
               hasUnlistedNode,
               subject,
               site: impl._site,

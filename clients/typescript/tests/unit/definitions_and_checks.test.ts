@@ -240,7 +240,7 @@ describe("definition constructors and SchedulePattern.fireTimes", () => {
       execution: "SHARED_ASYNC", queue: defaultQueue,
       deadline: Duration.minutes(10),
       retention: Retention.days(7),
-      waitsOn: [taskDef],
+      otherTargets: [taskDef],
     });
 
     const durableImpl = implement(durableDef, async () => ok({ done: true }));
@@ -252,7 +252,7 @@ describe("definition constructors and SchedulePattern.fireTimes", () => {
       execution: "SHARED_ASYNC", queue: defaultQueue,
       deadline: Duration.minutes(10),
       retention: Retention.days(7),
-      waitsOn: [taskDef],
+      otherTargets: [taskDef],
     });
 
     const graphImpl = implement(graphDef, {
@@ -532,7 +532,7 @@ describe("check(definitions) static verification", () => {
       signals: [sig],
       published: [progress],
       patches: [Patch("use_v2")],
-      waitsOn: [workerTask],
+      otherTargets: [workerTask],
     });
 
     const graphWf = defineGraph({
@@ -543,7 +543,7 @@ describe("check(definitions) static verification", () => {
       execution: "SHARED_ASYNC", queue: defaultQueue,
       deadline: Duration.minutes(10),
       retention: Retention.days(7),
-      waitsOn: [workerTask],
+      otherTargets: [workerTask],
     });
 
     const defs = Definitions({
@@ -1127,7 +1127,7 @@ describe("check(definitions) static verification", () => {
       deadline: Duration.minutes(5),
       retention: Retention.days(7),
       runLimit: sharedLimit,
-      waitsOn: [limitedTask],
+      otherTargets: [limitedTask],
     });
 
     const res = check(
