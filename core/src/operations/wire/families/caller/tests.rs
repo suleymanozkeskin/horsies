@@ -280,63 +280,150 @@ async fn a_wire_rerun_in_the_callers_transaction_that_names_another_definition_i
     caller.rollback().await;
 }
 
+/// The call of a start of the graph workflow, or of a batch of them.
+fn on_graph(member: &str, value: Value) -> Value {
+    let mut call = json!({
+        "workflow": { "name": GRAPH, "version": 1, "form": { "kind": "graph" } },
+    });
+    call[member] = value;
+    on_horsies(call)
+}
+
+async fn workflow_runs_of(h: &GraphTestHarness, runs: &[Uuid]) -> i64 {
+    crate::test_support::connect(h.db.url())
+        .await
+        .query_one(
+            "SELECT count(*) FROM horsies.horsies_workflow_runs WHERE id = ANY($1)",
+            &[&runs],
+        )
+        .await
+        .expect("count the runs")
+        .get(0)
+}
+
 #[tokio::test]
-async fn a_wire_start_in_the_callers_transaction_is_held_on_the_horsies_database() {
+async fn an_unkeyed_wire_start_in_the_callers_transaction_is_written_and_commits_with_it() {
     let h = harness().await;
     let client = client_on(h.db.url());
-    let input = b"{}";
-    let args = on_horsies(
-        json!({ "workflow": { "name": GRAPH, "version": 1, "form": { "kind": "graph" } }, "item": workflow_item(whole(input)) }),
-    );
+    let args = on_graph("item", workflow_item(whole(b"{}")));
     let mut caller = TestCallerTransaction::begin(h.db.url()).await;
-    let (answer, _) = answered(
-        call_in(
-            &client,
-            "start_workflow_in_caller",
-            args,
-            input,
-            &mut caller,
-        )
-        .await,
+    let reply = call_in(
+        &client,
+        "start_workflow_in_caller",
+        args,
+        b"{}",
+        &mut caller,
     );
-    assert_eq!(answer["kind"], "same_database");
-    assert_eq!(answer["call"]["verb"]["kind"], "workflow_start");
+    let (answer, _) = answered(reply.await);
+    assert_eq!(answer["kind"], "written");
+    let run = run_of(&answer["start"]);
+    assert_eq!(workflow_runs_of(&h, &[run]).await, 0);
+    caller.commit().await;
+    assert_eq!(workflow_runs_of(&h, &[run]).await, 1);
+}
+
+#[tokio::test]
+async fn an_unkeyed_wire_start_batch_in_the_callers_transaction_is_written_and_commits_with_it() {
+    let h = harness().await;
+    let client = client_on(h.db.url());
+    let values = b"{\"i\":0}{\"i\":1}";
+    let items = json!([workflow_item(slot(0, 7)), workflow_item(slot(7, 7))]);
+    let mut caller = TestCallerTransaction::begin(h.db.url()).await;
+    let reply = call_in(
+        &client,
+        "start_workflow_batch_in_caller",
+        on_graph("items", items),
+        values,
+        &mut caller,
+    );
+    let (answer, _) = answered(reply.await);
+    assert_eq!(answer["kind"], "written");
+    let starts = answer["starts"].as_array().expect("the written runs");
+    let runs: Vec<Uuid> = starts.iter().map(run_of).collect();
+    assert_eq!(runs.len(), 2);
+    assert_eq!(workflow_runs_of(&h, &runs).await, 0);
+    caller.commit().await;
+    assert_eq!(workflow_runs_of(&h, &runs).await, 2);
+}
+
+/// The core refuses the start before the commit, and leaves the transaction able
+/// only to roll back, as for a send.
+#[tokio::test]
+async fn a_refused_wire_start_leaves_the_callers_transaction_able_only_to_roll_back() {
+    let h = harness().await;
+    let client = client_on(h.db.url());
+    let mut args = on_graph("item", workflow_item(whole(b"{}")));
+    args["call"]["workflow"]["version"] = json!(9);
+    let mut caller = TestCallerTransaction::begin(h.db.url()).await;
+    let reply = call_in(
+        &client,
+        "start_workflow_in_caller",
+        args,
+        b"{}",
+        &mut caller,
+    );
+    let record = refused(reply.await);
+    assert_eq!(record["code"], "WORKFLOW_VERSION_NOT_REGISTERED");
+    let later = caller.client().batch_execute("SELECT 1").await;
+    let error = later.expect_err("the transaction can only roll back");
+    assert_eq!(error.code().map(|code| code.code()), Some("25P02"));
+    caller.rollback().await;
+}
+
+#[tokio::test]
+async fn a_keyed_wire_start_in_the_callers_transaction_is_held_on_the_horsies_database() {
+    let h = harness().await;
+    let client = client_on(h.db.url());
+    let mut item = workflow_item(whole(b"{}"));
+    item["key"] = key("held-start");
+    let mut caller = TestCallerTransaction::begin(h.db.url()).await;
+    let reply = call_in(
+        &client,
+        "start_workflow_in_caller",
+        on_graph("item", item),
+        b"{}",
+        &mut caller,
+    );
+    let (answer, _) = answered(reply.await);
+    let held = &answer;
+    assert_eq!(held["kind"], "same_database");
+    assert_eq!(held["call"]["verb"]["kind"], "workflow_start_keyed");
     assert_eq!(
-        answer["call"]["definition"],
+        held["call"]["definition"],
         json!({ "kind": "workflow", "workflow_name": GRAPH, "version": 1, "form": { "kind": "graph" } }),
         "the call holds the definition that the client stated"
     );
-    assert_eq!(answer["call"]["runs"].as_array().map(Vec::len), Some(1));
-    assert_eq!(answer["runs"].as_array().map(Vec::len), Some(1), "{answer}");
+    assert_eq!(held["call"]["runs"].as_array().map(Vec::len), Some(1));
+    assert_eq!(held["runs"].as_array().map(Vec::len), Some(1), "{answer}");
     assert_eq!(
-        answer["runs"][0], answer["call"]["runs"][0]["run"],
+        held["runs"][0], held["call"]["runs"][0]["run"],
         "the pre-assigned run is the run of the call"
     );
     caller.commit().await;
 }
 
 #[tokio::test]
-async fn a_wire_start_batch_in_the_callers_transaction_holds_one_call_for_every_item() {
+async fn a_keyed_wire_start_batch_in_the_callers_transaction_holds_one_call_for_every_item() {
     let h = harness().await;
     let client = client_on(h.db.url());
     let values = b"{\"i\":0}{\"i\":1}";
-    let items = vec![workflow_item(slot(0, 7)), workflow_item(slot(7, 7))];
-    let args = on_horsies(
-        json!({ "workflow": { "name": GRAPH, "version": 1, "form": { "kind": "graph" } }, "items": items }),
-    );
+    let mut items = [workflow_item(slot(0, 7)), workflow_item(slot(7, 7))];
+    items[0]["key"] = key("held-0");
+    items[1]["key"] = key("held-1");
     let mut caller = TestCallerTransaction::begin(h.db.url()).await;
     let reply = call_in(
         &client,
         "start_workflow_batch_in_caller",
-        args,
+        on_graph("items", json!(items)),
         values,
         &mut caller,
     );
     let (answer, _) = answered(reply.await);
-    assert_eq!(answer["kind"], "same_database");
-    assert_eq!(answer["call"]["verb"]["kind"], "workflow_start_batch");
-    assert_eq!(answer["call"]["runs"].as_array().map(Vec::len), Some(2));
-    assert_eq!(answer["runs"].as_array().map(Vec::len), Some(2), "{answer}");
+    let held = &answer;
+    assert_eq!(held["kind"], "same_database");
+    assert_eq!(held["call"]["verb"]["kind"], "workflow_start_batch_keyed");
+    assert_eq!(held["call"]["runs"].as_array().map(Vec::len), Some(2));
+    assert_eq!(held["runs"].as_array().map(Vec::len), Some(2), "{answer}");
     caller.commit().await;
 }
 

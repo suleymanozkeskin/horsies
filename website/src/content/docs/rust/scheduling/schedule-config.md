@@ -160,7 +160,8 @@ pub async fn enable_schedule(app: &Client, region: &str) -> Result<String, Strin
     let schedule = Schedule::new(format!("report_{region}"), call, SchedulePattern::interval(Duration::from_secs(300)), Tz::UTC, 1);
     match app.schedules().create(schedule, "enabled by an operator").await {
         ScheduleCreateOutcome::ScheduleCreated { name, .. } => Ok(name),
-        ScheduleCreateOutcome::ScheduleNameTaken => Err("a schedule of this name exists".to_owned()),
+        ScheduleCreateOutcome::ScheduleAlreadyCreated { name, .. } => Ok(name),
+        ScheduleCreateOutcome::ScheduleNameTaken => Err("another schedule has this name".to_owned()),
         ScheduleCreateOutcome::ScheduleNotCreated(reason) => Err(format!("not created: {reason}")),
         ScheduleCreateOutcome::MaybeScheduleCreated(maybe) => Err(format!("not confirmed, call create again: {}", maybe.reason)),
     }
@@ -171,7 +172,7 @@ pub async fn enable_schedule(app: &Client, region: &str) -> Result<String, Strin
 - A refused fire by hand gives `NotFired` with `FIRE_TIME_TAKEN_BY_ANOTHER_RUN`, `RUN_LIMIT_FULL` or `ID_RANGE_CLOSED`, or with the transient code `ID_RANGE_NOT_OPEN` while the id range of the fire time is not provisioned yet. The refusal writes no fire record, so the scheduler can still fire that fire time.
 - A data schedule whose target no worker registered is refused with `SCHEDULE_TARGET_NOT_REGISTERED`.
 
-A schedule call whose reply was lost gives a `Maybe...` outcome with `SameCallReadsTheState`: the same call again is safe, and its answer says which state it found. `app.repeat` does not take it. A second `create` answers `ScheduleNameTaken`, and so does the `create` of another caller with the same name: read the schedule with `app.schedules().state(name)`. A second `fire` answers `AlreadyFired` with the run of the first fire. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again).
+A schedule call whose reply was lost gives a `Maybe...` outcome with `SameCallReadsTheState`: the same call again is safe, and its answer says which state it found. `app.repeat` does not take it. The same `create` again answers `ScheduleAlreadyCreated` with the next fire time, and a name that has another definition answers `ScheduleNameTaken`. `next_fire_at` is `None` while the schedule is paused. A second `fire` answers `AlreadyFired` with the run of the first fire. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again).
 
 See [App Config](/horsies/rust/configuration/app-config/) for the client settings and the shared
 [Scheduler Overview](/horsies/scheduling/scheduler-overview/) for catch-up and firing rules.

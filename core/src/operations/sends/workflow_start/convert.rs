@@ -288,7 +288,9 @@ impl RefusalOf for StartWorkflowError {
 fn lost_run_ids(site: &CallSite) -> Result<NonEmptyRunIds, Failure> {
     let ids = match &site.lost_reply {
         LostReplyRepair::Repeat(record) => record.new_runs().ids().to_vec(),
-        LostReplyRepair::ReadOnly | LostReplyRepair::CallAgain => Vec::new(),
+        LostReplyRepair::ReadOnly | LostReplyRepair::CallAgain | LostReplyRepair::ReadsTheState => {
+            Vec::new()
+        }
     };
     NonEmptyRunIds::new(ids).map_err(|_| {
         defect(
