@@ -34,14 +34,16 @@ use crate::worker::task_path_fault_tests::TaskFaultProxy;
 const FIRST_FAULT_BOUND: Duration = Duration::from_secs(3);
 
 /// Lets connections through `proxy` again when a call of `client` met its first
-/// passing fault, or after [`FIRST_FAULT_BOUND`].
+/// passing fault. Panics when it met none within [`FIRST_FAULT_BOUND`].
 async fn restore_after_the_first_fault(proxy: &TaskFaultProxy, client: &ClientCore) {
     let met_a_fault = async {
         while client.repair_counts().transient_retried == 0 {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     };
-    let _met_in_time = tokio::time::timeout(FIRST_FAULT_BOUND, met_a_fault).await;
+    tokio::time::timeout(FIRST_FAULT_BOUND, met_a_fault)
+        .await
+        .expect("a try of the call meets the cut");
     proxy.restore_connections();
 }
 
