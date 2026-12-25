@@ -49,7 +49,7 @@ def program() -> Program:
         return horsies.Ok(text)
 
     @horsies.durable_function(
-        'large_steps', version=1, execution=shared, deadline=WORKFLOW_DEADLINE, waits_on=(echo, echo_in_transaction)
+        'large_steps', version=1, execution=shared, deadline=WORKFLOW_DEADLINE, other_targets=(echo, echo_in_transaction)
     )
     async def large_steps(ctx: horsies.AsyncWorkflowContext, how: str) -> horsies.WorkflowResult[int]:
         """Gives the text to one kind of step, and gives the length of the text that comes back."""

@@ -229,7 +229,7 @@ macro_rules! async_program {
                 fn spec() -> DurableFunctionSpec<Self> {
                     DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE)
                         .signal(CALL)
-                        .waits_on(Courier::definition())
+                        .other_target(Courier::definition())
                 }
 
                 async fn run(
@@ -347,7 +347,7 @@ pub mod shared_thread {
         fn spec() -> BlockingDurableFunctionSpec<Self> {
             BlockingDurableFunctionSpec::new(Execution::Shared, WORKFLOW_DEADLINE)
                 .signal(CALL)
-                .waits_on(Courier::definition())
+                .other_target(Courier::definition())
         }
 
         fn run(ctx: blocking::WorkflowContext, value: DeskIn) -> Result<DeskOut, RunStop<NoError>> {

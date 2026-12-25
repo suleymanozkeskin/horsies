@@ -1,7 +1,7 @@
 //! The wait edges that the client sends for the programs of the wait edge tests, and what `check` answers.
 //!
 //! The edges are the same in every client for the same program: a durable function lists the targets of its call
-//! sites and its `waits_on`; a graph lists the targets of its nodes and its `waits_on`.
+//! sites and its `.other_target`; a graph lists the targets of its nodes and its `.other_target`.
 
 use std::collections::BTreeMap;
 
@@ -146,7 +146,7 @@ fn a_limited_durable_function_that_runs_an_unlimited_one_that_runs_it_back_fails
 }
 
 #[test]
-fn a_durable_function_with_an_unnameable_child_call_and_no_waits_on_is_refused() {
+fn a_durable_function_with_an_unnameable_child_call_and_no_other_targets_is_refused() {
     assert_eq!(
         problem_codes(&programs::dynamic_parent()),
         [CheckProblemCode::WaitTargetsNotDeclared]

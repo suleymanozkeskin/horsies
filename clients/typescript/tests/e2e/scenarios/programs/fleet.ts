@@ -273,7 +273,7 @@ export function program(mode: Mode, options: SupervisorOptions): Program {
     execution,
     deadline: WORKFLOW_DEADLINE,
     retention: RETENTION,
-    waitsOn: [sweeper, listener, idler],
+    otherTargets: [sweeper, listener, idler],
   });
 
   // The check scans the text of a durable body: the inline call and the queued call of the checkpoint are two

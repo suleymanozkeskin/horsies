@@ -67,7 +67,7 @@ const Flow = defineDurableFunction({
   execution: "SHARED_ASYNC",
   deadline: Duration.minutes(5),
   retention: Retention.days(1),
-  waitsOn: [ReturnsRefusedSend],
+  otherTargets: [ReturnsRefusedSend],
 });
 
 const Hold = defineTask({
@@ -88,7 +88,7 @@ const HoldFlow = defineDurableFunction({
   execution: "SHARED_ASYNC",
   deadline: Duration.minutes(5),
   retention: Retention.days(1),
-  waitsOn: [Hold],
+  otherTargets: [Hold],
 });
 
 /** How long the stand-in of `Hold` waits for a stop: longer than the timeout of its step. */
