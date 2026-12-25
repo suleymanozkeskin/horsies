@@ -113,6 +113,13 @@ class DeferredCall:
         self._text = text
         self._decoder = decoder
 
+    @property
+    def id(self) -> UUID:
+        """The id of the held call. A `HeldCallRefusedEvent` of the call has the same id."""
+        from horsies.core.held_calls import id_of_held_call_text
+
+        return id_of_held_call_text(self._text)
+
     def to_text(self) -> str:
         return self._text
 
