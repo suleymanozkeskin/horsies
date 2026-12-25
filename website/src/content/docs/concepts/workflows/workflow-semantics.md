@@ -302,6 +302,7 @@ check passed: 2 definitions, 0 builders
 [DEFAULT] retention (workflow waiter version 1): 7 days
 [DEFAULT] queue (workflow buggy version 1): default (priority 50)
 [DEFAULT] retention (workflow buggy version 1): 7 days
+[WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
 state: PAUSED OPERATOR
 commands allowed: ['CANCEL', 'FAIL', 'MOVE_TO_VERSION', 'RESUME']
 signal while paused: BUFFERED

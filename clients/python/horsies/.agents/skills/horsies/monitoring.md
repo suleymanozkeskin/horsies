@@ -73,8 +73,8 @@ async def list_failed(app: AsyncHorsies) -> list[RunSummary]:
     match await app.ops.list_runs(RunFilter.ended_task_runs(ends=NOT_COMPLETED_ENDS), page_size=100):
         case Found(page):
             return list(page.items)
-        case NotRead():
-            return []
+        case NotRead(reason):
+            raise RuntimeError(f'list not read: {reason.code}')
 
 
 def run_text(summary: RunSummary) -> str:

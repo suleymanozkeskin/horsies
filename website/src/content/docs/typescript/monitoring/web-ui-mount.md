@@ -107,7 +107,7 @@ async function approve(
 ): Promise<WorkflowResult<string, never>> {
   await ctx.publish(STAGE, "BUILDING");
   const built = await ctx.runStep(buildReport, { name: input.name, seconds: 1 });
-  if (built.kind !== "COMPLETED") return ok("not built");
+  if (built.kind !== "COMPLETED") return built;
   await ctx.publish(STAGE, "AWAITING_APPROVAL");
   const arrival = await ctx.wait(APPROVAL.arrival(), { until: Duration.minutes(30) });
   if (arrival.kind === "TIME_REACHED") return ok("not approved");
@@ -285,7 +285,7 @@ run: NOT_COMPLETED
 |-------|-------|
 | `GET /` and every other path that is not an API route | The page (a single-page app). |
 | `GET /api/meta`, `/metrics` | View. `/api/meta` reports whether actions are on. `/metrics` holds the fleet metrics. |
-| `GET /api/tasks`, `/api/tasks/{id}`, `/api/workflows`, `/api/workflows/{id}`, `/api/quarantines`, `/api/run-limits`, `/api/run-limits/{name}/runs`, `/api/schedules`, `/api/queues`, `/api/workers`, `/api/workers/{id}/history`, `/api/health`, `/api/runs`, `/api/events` | View. |
+| `GET /api/tasks`, `/api/tasks/{id}`, `/api/workflows`, `/api/workflows/{id}`, `/api/quarantines`, `/api/run-limits`, `/api/run-limits/{name}/runs`, `/api/schedules`, `/api/queues`, `/api/workers`, `/api/workers/{id}/history`, `/api/health`, `/api/runs`, `/api/events`, and each other GET path under `/api/` | View. |
 | `POST /api/tasks/{id}/cancel`, `/api/workflows/{id}/commands/{name}`, `/api/queues/{name}/{command}`, `/api/schedules/{name}/{command}`, `/api/workers/{id}/drain` | Act, with the intent header. |
 
 A query parameter such as `state`, `sort` or `owner` takes one of a closed set of values. Another value is refused with status 400 and the code `QUERY_VALUE_NOT_ACCEPTED`. The body names the parameter, the refused value and every accepted value:
