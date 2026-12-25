@@ -1143,3 +1143,25 @@ replace = "        (RunWork::ThreadTask { .. }, report) => report.deadline_repor
 command = 'cargo test -p horsies-core --lib -- worker::executor::slots::shared_rules_tests::a_backstop_kills_only_a_child_that_did_not_report_the_due_step --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "a-kill-request-to-an-ended-spawner-is-refused"
+file = "core/src/worker/executor/supervisor/spawner.rs"
+find = "            queue.intake = Intake::Ended;\n            std::mem::take(&mut queue.requests)"
+replace = "            let _kept = &mut queue;\n            VecDeque::<Request>::new()"
+command = 'cargo test -p horsies-core --lib -- worker::executor::supervisor::child_io_tests::a_kill_request_to_a_spawner_whose_thread_ended_is_answered --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-call-whose-run-ended-first-gets-a-reply"
+file = "core/src/worker/executor/supervisor/relay.rs"
+find = """                     nothing ran, and the child got a parent defect",
+                );
+                AttemptReply::ParentDefect"""
+replace = """                     nothing ran, and the child got a parent defect",
+                );
+                return;"""
+command = 'cargo test -p horsies-core --lib -- worker::executor::supervisor::relay_tests::a_call_whose_run_ended_while_it_waited_for_its_place_gets_a_reply --exact'
+expect = "fail"
+timeout_minutes = 45
