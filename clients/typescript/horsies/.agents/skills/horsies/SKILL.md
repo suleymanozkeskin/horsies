@@ -161,6 +161,8 @@ The types of one call have names by one rule: `[place][Keyed][Batch][target]Verb
 
 A body returns `ok(value)`, `err(error)` with an error that this run declares, or a failed-call or control outcome of `ctx` or `attempt` (`NotCompleted`, `NotSent`, `EndRunCancelled`, `NewSegment`, `StopRequested`, ...) unwrapped, as it came. A call returns `ok` or `err` only when it has exactly two outcomes. A call that can lose a reply, or that runs a step, has its own variants (`Sent`, `NotSent` and `MaybeSent`; `Completed`, `NotCompleted` and the declared error itself). A declared error of a step is not the error of the run until the body wraps it in `err`.
 
+Pass a definition to a call (`app.send(greet, ...)`), and its implementation (`implement(greet, body)`) to `Definitions`. The sender and the worker use the same `Definitions`. Write the schemas of the stored values with `h.*`.
+
 ## Rules for code that you write
 
 - Give each task one job and a typed input. Pass an outside system the `attempt.operationKey` as its idempotency key: it is the same in every attempt.

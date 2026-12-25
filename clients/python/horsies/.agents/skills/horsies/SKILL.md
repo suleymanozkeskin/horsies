@@ -153,6 +153,8 @@ The types of one call have names by one rule: `[place][Keyed][Batch][target]Verb
 
 A body returns `horsies.Ok(value)`, `horsies.Err(error)` with an error that this run declares, or a failed-call or control outcome of `ctx` or `attempt` (`NotCompleted`, `NotSent`, `EndRunCancelled`, `NewSegment`, `StopRequested`, ...) unwrapped, as it came. A call returns `Ok` or `Err` only when it has exactly two outcomes. A call that can lose a reply, or that runs a step, has its own variants (`Sent`, `NotSent` and `MaybeSent`; `Completed`, `NotCompleted` and the declared error itself). A declared error of a step is not the error of the run until the body wraps it in `Err`.
 
+Pass the decorated function to a call (`app.send(greet, ...)`), and list the same function in `Definitions`: it is the definition and the body in one. The sender and the worker use the same `Definitions`. The type annotations of the function are the schemas of its stored values.
+
 ## Rules for code that you write
 
 - Give each task one job and a typed input. Pass an outside system the `attempt.operation_key` as its idempotency key: it is the same in every attempt.

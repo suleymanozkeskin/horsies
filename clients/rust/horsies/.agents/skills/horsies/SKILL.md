@@ -230,6 +230,8 @@ The types of one call have names by one rule: `[place][Keyed][Batch][target]Verb
 
 A write that can lose its reply returns a flat outcome enum (`Sent`, `NotSent` or `MaybeSent`), never a `Result`, so `?` cannot treat an unknown outcome as a failure. A call with a certain answer that can fail (a step, a read, `app.wait`, a call in your transaction, `create`, `check`) returns a `Result`. `ctx.wait` returns an enum of its own. A task body returns `Result<T, AttemptStop<E>>`, and a durable body returns `Result<T, RunStop<E>>`. A declared error of the body goes through `E` (the variant `Failed`). In a durable body, `NotCompleted`, `NewSegment` and the error of a step that declares no error convert into `RunStop`, with `?` or `.into()`. The error of a step that declares one has no conversion: match it, and decide what it means for the run.
 
+Make a call from the definition type (`app.send(Greet::call(input))`), and list the same type in `Definitions` (`.task::<Greet>()`): it is the definition and the body in one. The sender and the worker use the same `Definitions`. The stored values are `serde` types: their `Serialize` and `Deserialize` are the schema.
+
 ## Rust facts
 
 - Crate `horsies`, minimum Rust 1.95. The attribute macros are in the crate `horsies-derive`, which `horsies` re-exports. Cargo features: `tokio-postgres` and `sqlx` give the `CallerConnection` adapters of caller transactions. No feature is on by default.
