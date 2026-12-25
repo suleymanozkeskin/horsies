@@ -70,7 +70,7 @@ export const STEP_MARKS: Record<StepState, KeyItem> = {
   },
   CANCELLED: { label: 'cancelled', color: 'var(--cancelled)', hint: 'The step was stopped.' },
   KEPT_RUNNING: {
-    label: 'released',
+    label: 'kept running',
     color: 'var(--warning)',
     hint: 'A child run that this run no longer waits for: the child goes on.',
   },

@@ -2404,7 +2404,7 @@ function decodeStepOutcome(
         ),
       };
 
-    case "child_step_released":
+    case "child_step_kept_running":
       return {
         erased: false,
         unreadable: false,

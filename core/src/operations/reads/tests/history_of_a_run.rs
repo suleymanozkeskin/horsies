@@ -57,7 +57,7 @@ fn label(event: &HistoryEventRead) -> &'static str {
         WorkflowRunNotice::CommandApplied { .. } => "command_applied",
         WorkflowRunNotice::EndHookNotStarted { .. } => "end_hook_not_started",
         WorkflowRunNotice::StepRecorded { .. } => "step_recorded",
-        WorkflowRunNotice::ChildStepKeptRunning { .. } => "child_step_released",
+        WorkflowRunNotice::ChildStepKeptRunning { .. } => "child_step_kept_running",
         WorkflowRunNotice::SignalNotConsumedAtEnd { .. } => "signal_not_consumed_at_end",
         WorkflowRunNotice::DuplicateInboxItemDropped { .. } => "duplicate_inbox_item_dropped",
         WorkflowRunNotice::VersionMoved { .. } => "version_moved",

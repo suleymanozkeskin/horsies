@@ -456,7 +456,7 @@ async fn a_durable_task_step_that_stop_steps_stops_gives_both_hook_targets_the_c
 }
 
 #[tokio::test]
-async fn a_durable_child_step_released_at_the_run_end_gives_both_hook_targets_the_release() {
+async fn a_durable_child_step_kept_running_at_the_run_end_gives_both_hook_targets_the_release() {
     let h = harness().await;
     let run = h.start_graph("dur.main", 1, b"{}").await;
     durable_turn(&h, |ctx: &mut DurableContext| -> BodyFuture<'_> {

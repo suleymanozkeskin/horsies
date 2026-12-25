@@ -556,7 +556,7 @@ def decode_step_outcome_fields(
             )
         case wc.CtxRunStepAnsReleased(child_run=child, released_at=at):
             # SAFETY: a released child step is the released variant of a child workflow step outcome.
-            return cast('_StepOrChildOutcome', _child_step_released(WorkflowRunId._from_uuid(child), at))
+            return cast('_StepOrChildOutcome', _child_step_kept_running(WorkflowRunId._from_uuid(child), at))
         case _:
             assert_never(ans)
 
@@ -573,7 +573,7 @@ def _completed_step(output: bytes, ok_type: object, error_map: Mapping[str, type
     )
 
 
-def _child_step_released(child: WorkflowRunId, released_at: datetime) -> NotCompleted[ChildStepKeptRunning]:
+def _child_step_kept_running(child: WorkflowRunId, released_at: datetime) -> NotCompleted[ChildStepKeptRunning]:
     return NotCompleted(
         ChildStepKeptRunning(
             child=child,
@@ -673,7 +673,7 @@ def _decode_wait_step_outcome(
                 reason_subject=_subject(CallName.STEP),
             )
         case wc.CtxWaitFirstAnsStepEndedOutcomeReleased(child_run=child, released_at=at):
-            return _child_step_released(WorkflowRunId._from_uuid(child), at)
+            return _child_step_kept_running(WorkflowRunId._from_uuid(child), at)
         case _:
             assert_never(outcome)
 
