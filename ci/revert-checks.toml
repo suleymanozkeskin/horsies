@@ -736,6 +736,15 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
+id = "a-repeated-inline-end-that-left-a-retry-waits-for-the-next-attempt"
+file = "core/src/workflow_engine/durable/inline_step.rs"
+find = "            next_attempt: None,"
+replace = "            next_attempt: _,"
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::step_attempt_tests::an_inline_end_with_a_retry_that_lost_its_connection_is_written_again_and_leaves_one_retry --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
 id = "an-inline-begin-writes-its-step-row-beside-a-task-run-that-is-there"
 file = "core/src/workflow_engine/durable/inline_step.rs"
 find = '''             ) VALUES ( \
