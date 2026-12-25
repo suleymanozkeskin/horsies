@@ -219,7 +219,7 @@ const DEFINITIONS = Definitions({
     }),
     implement(watchEnd, async (ctx, input) => {
       const byTypedRef = input.by === "TYPED_REF";
-      let member: WaitMember<unknown, "ChangeOf">;
+      let member: WaitMember<object, "ChangeOf">;
 
       switch (input.of) {
         case "TASK": {
