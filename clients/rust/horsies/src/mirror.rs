@@ -1989,6 +1989,9 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::WorkersDisagreeOnClusterSettings => {
             horsies_core::check::CheckProblemCode::WorkersDisagreeOnClusterSettings
         }
+        CheckProblemCode::WorkersDisagreeOnSchedules => {
+            horsies_core::check::CheckProblemCode::WorkersDisagreeOnSchedules
+        }
         CheckProblemCode::RunLimitDefinitionConflict => {
             horsies_core::check::CheckProblemCode::RunLimitDefinitionConflict
         }
@@ -2416,6 +2419,9 @@ pub(crate) fn check_problem_code_of_core(
         }
         horsies_core::check::CheckProblemCode::WorkersDisagreeOnClusterSettings => {
             Some(CheckProblemCode::WorkersDisagreeOnClusterSettings)
+        }
+        horsies_core::check::CheckProblemCode::WorkersDisagreeOnSchedules => {
+            Some(CheckProblemCode::WorkersDisagreeOnSchedules)
         }
         horsies_core::check::CheckProblemCode::RunLimitDefinitionConflict => {
             Some(CheckProblemCode::RunLimitDefinitionConflict)
@@ -3713,6 +3719,7 @@ pub(crate) fn reason_code_of_core(value: horsies_core::refusal::RefusalCode) -> 
         }
         horsies_core::refusal::RefusalCode::OutcomeUnknown => None,
         horsies_core::refusal::RefusalCode::OutcomeUnknownCallAgain => None,
+        horsies_core::refusal::RefusalCode::OutcomeUnknownReadsTheState => None,
         horsies_core::refusal::RefusalCode::OutcomeUnknowable => {
             Some(ReasonCode::OutcomeUnknowable)
         }
