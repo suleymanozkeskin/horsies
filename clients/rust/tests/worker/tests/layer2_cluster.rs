@@ -8,7 +8,7 @@ use std::time::Duration;
 use horsies::{
     AttemptEnd, AttemptEnded, AttemptFacts, BlockingTask, BuiltInCode, Client, NoError,
     QueueStateCode, Task, TaskRunEndFailure, TaskRunOpenCode, TaskRunQueue, TaskRunRef,
-    TaskRunStatus, Timestamp, WaitAnswer, WaitError,
+    TaskRunState, Timestamp, WaitAnswer, WaitError,
 };
 use horsies_test_support::process::TestProcess;
 use horsies_test_support::{poll, rows};
@@ -555,7 +555,7 @@ async fn test_three_workers_one_killed_loses_at_most_its_own_runs() {
         let mut running = false;
         for run in &runs {
             let state = suite.app.state(run).await.ok()?;
-            running |= matches!(&state.state, TaskRunStatus::Open(open) if open.code == TaskRunOpenCode::Running);
+            running |= matches!(&state.state, TaskRunState::Open(open) if open.code == TaskRunOpenCode::Running);
         }
         running.then_some(())
     })
@@ -653,8 +653,8 @@ async fn test_a_prefetched_claim_of_a_killed_worker_runs_once_on_the_other_worke
         RESULT_WAIT,
         "the run is claimed ahead of a free child",
         async || match suite.app.state(&waiting).await.ok()?.state {
-            TaskRunStatus::Open(open) if open.code == TaskRunOpenCode::Claimed => Some(()),
-            TaskRunStatus::Open(_) | TaskRunStatus::Ended(_) => None,
+            TaskRunState::Open(open) if open.code == TaskRunOpenCode::Claimed => Some(()),
+            TaskRunState::Open(_) | TaskRunState::Ended(_) => None,
         },
     )
     .await;

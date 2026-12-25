@@ -5,7 +5,7 @@ use horsies::{
     CommandOutcome, DurableRunEndReason, DurableRunRef, NoError, QuarantineReason, RunEndKind,
     RunningSteps, SignalDelivery, SignalOutcome, StartOutcome, StateChangeCause, StepKind,
     WaitError, WakeUpEndCode, WorkflowRunEndFailure, WorkflowRunEvent, WorkflowRunQuarantinedCode,
-    WorkflowRunStatus,
+    WorkflowRunState,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::wait_for_end;
@@ -61,7 +61,7 @@ async fn segment_full_run(
     let status = wait_until(
         async || match app.state(&run).await {
             Ok(state) => match state.state {
-                WorkflowRunStatus::Quarantined(quarantined) => Some(quarantined),
+                WorkflowRunState::Quarantined(quarantined) => Some(quarantined),
                 _ => None,
             },
             Err(reason) => panic!("state of the greedy run {name}: {reason}"),
@@ -484,7 +484,7 @@ async fn segment_full_flow(mode: Mode) {
     let first = wait_until(
         async || match app.state(&run).await {
             Ok(state) => match state.state {
-                WorkflowRunStatus::Quarantined(quarantined)
+                WorkflowRunState::Quarantined(quarantined)
                     if quarantined.code == WorkflowRunQuarantinedCode::Quarantined
                         && quarantined.quarantine.reason == QuarantineReason::SegmentFull =>
                 {
@@ -515,7 +515,7 @@ async fn segment_full_flow(mode: Mode) {
     let again = wait_until(
         async || match app.state(&run).await {
             Ok(state) => match state.state {
-                WorkflowRunStatus::Quarantined(quarantined)
+                WorkflowRunState::Quarantined(quarantined)
                     if quarantined.code == WorkflowRunQuarantinedCode::Quarantined
                         && quarantined.quarantine.reason == QuarantineReason::SegmentFull
                         && quarantined.quarantine.id != first.id =>

@@ -9,7 +9,7 @@ use horsies::{
     Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionSpec, Execution, NoError,
     PageRequest, PauseReason, Queue, Retention, Retry, RunFilter, RunStop, RunSummary, StepKind,
     Task, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, WorkflowContext,
-    WorkflowRunStatus,
+    WorkflowRunState,
 };
 
 #[path = "support/psql.rs"]
@@ -173,7 +173,7 @@ async fn a_paused_run_starts_no_new_step_and_resumes_at_the_call() {
                 .await
                 .expect("read the paused state");
             assert!(
-                matches!(state.state, WorkflowRunStatus::Paused(_)),
+                matches!(state.state, WorkflowRunState::Paused(_)),
                 "{}",
                 state.state
             );
@@ -193,7 +193,7 @@ async fn a_paused_run_starts_no_new_step_and_resumes_at_the_call() {
                 })
                 .expect("the paused run is listed");
             match &paused_summary.state {
-                WorkflowRunStatus::Paused(paused) => {
+                WorkflowRunState::Paused(paused) => {
                     assert_eq!(paused.pause_reason, PauseReason::Operator);
                 }
                 other => panic!("the listed run is not paused: {other:?}"),
