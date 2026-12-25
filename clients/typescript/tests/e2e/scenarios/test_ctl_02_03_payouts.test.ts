@@ -533,7 +533,7 @@ describe("CTL-02 durable parents under pause and both cancel policies", () => {
               )?.at;
 
               assert.ok(endedAt !== undefined, `${batch.label} ${role}: no end event`);
-              assert.ok((found as any).value.facts.recordedAt.getTime() <= endedAt.toDate().getTime(), `${batch.label} ${role}`);
+              assert.ok(microsOf((found as any).value.facts.recordedAt) <= microsOf(endedAt), `${batch.label} ${role}`);
             }
           }
 
