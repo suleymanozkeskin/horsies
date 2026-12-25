@@ -980,7 +980,7 @@ def _schedule_and_finding_mutations() -> tuple[DefinitionMutation, ...]:
         _m(
             'body_picks_a_task_beside_its_waits_on',
             body_picks_a_task_beside_its_waits_on,
-            Passes(frozenset({'WAIT_TARGET_NOT_NAMED'})),
+            check_refuses('WAIT_TARGETS_NOT_DECLARED'),
         ),
         _m('body_leaves_a_stop_request_unread', body_leaves_a_stop_request_unread, Passes(frozenset({'STOP_REQUEST_NOT_READ'}))),
         _m(

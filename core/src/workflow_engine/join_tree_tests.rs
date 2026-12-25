@@ -673,6 +673,7 @@ fn v2_nested_doc() -> serde_json::Value {
         "run_limit_key_field": null,
         "limit_key_json": null,
         "deadline": null,
+        "among": null,
     }});
     json!({
         "data_version": crate::workflow_engine::graph_blueprint_data::GRAPH_BLUEPRINT_DATA_VERSION,

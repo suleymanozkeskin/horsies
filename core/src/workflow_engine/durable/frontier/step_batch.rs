@@ -45,6 +45,8 @@ pub struct DurableTaskBatch {
     /// for them too, before the first item is written. Not recorded, and no part of the
     /// identity of a step. Together with `items`, at most [`START_STEPS_ITEM_MAXIMUM`].
     pub items_after: usize,
+    /// The definitions that the call can start.
+    pub candidates: CallCandidates,
 }
 
 /// One item of a [`DurableTaskBatch`], with the members of a [`DurableTaskRequest`]
@@ -151,7 +153,8 @@ impl DurableContext {
             let steps = self.prepare_steps(new_items).await?;
             let sizes: Vec<usize> = steps.iter().map(|step| step.encoded_input.len()).collect();
             for group in groups_of(&sizes, self.stored_value_limit) {
-                self.start_group(&task_name, &steps[group]).await?;
+                self.start_group(&task_name, &batch.candidates, &steps[group])
+                    .await?;
             }
         }
         Ok(step_seqs
@@ -236,6 +239,7 @@ impl DurableContext {
     async fn start_group(
         &mut self,
         task_name: &str,
+        candidates: &CallCandidates,
         steps: &[NewBatchStep],
     ) -> Result<(), DurableBodyError> {
         let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
@@ -250,7 +254,7 @@ impl DurableContext {
             self.wake_up.retention_class_id(),
         );
         let written = match self
-            .write_group_in(&mut tx, task_name, steps, deadline)
+            .write_group_in(&mut tx, task_name, candidates, steps, deadline)
             .await
         {
             Ok(written) => written,
@@ -280,11 +284,15 @@ impl DurableContext {
         &self,
         tx: &mut Transaction<'_>,
         task_name: &str,
+        candidates: &CallCandidates,
         steps: &[NewBatchStep],
         deadline: WorkDeadline,
     ) -> Result<step_batch_rows::WrittenGroup, DurableBodyError> {
         let first = steps.first().map_or(0, |step| step.step_seq);
-        let request = DurableTaskRequest::new(task_name, Vec::new());
+        let request = DurableTaskRequest {
+            candidates: candidates.clone(),
+            ..DurableTaskRequest::new(task_name, Vec::new())
+        };
         let registered = match self
             .registered_step_task_in(tx, first, &request, deadline)
             .await
@@ -535,6 +543,7 @@ mod tests {
                 items
             ],
             items_after,
+            candidates: crate::workflow_engine::durable::CallCandidates::NotDeclared,
         };
         for (items, after) in [(1, 0), (1_000, 9_000), (1, 9_999)] {
             assert!(

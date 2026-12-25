@@ -1,6 +1,5 @@
-"""`WAIT_TARGETS_NOT_DECLARED`: an unnameable step or child call in a durable body is refused at check unless
-`waits_on` declares the possible targets, and the version's wait edges stay stable when an unrelated task is added. With a
-`waits_on`, each such call is a finding (`WAIT_TARGET_NOT_NAMED`)."""
+"""`WAIT_TARGETS_NOT_DECLARED`: a step or child call in a durable body whose target the check cannot name is refused, also
+beside a `waits_on`. The call names its candidates in `among`, and they are the wait edges of the version."""
 
 from __future__ import annotations
 
@@ -105,6 +104,37 @@ async def _declared_step(ctx: horsies.AsyncWorkflowContext, x: int) -> horsies.W
     return horsies.Ok(res.value if isinstance(res, horsies.Completed) else -1)
 
 
+@horsies.durable_function(
+    'wt_py_among',
+    version=1,
+    execution=horsies.Execution.SHARED,
+    queue=_QUEUE,
+    deadline=timedelta(minutes=5),
+    retention=horsies.Retention.days(1),
+)
+async def _among(ctx: horsies.AsyncWorkflowContext, x: int) -> horsies.WorkflowResult[int]:
+    picked, child = _pick_task(), _pick_child()
+    horsies.ignore(await ctx.run_step(picked, x, among=(_target_task, _unrelated_task)))
+    horsies.ignore(await ctx.run_child(child, x, among=[_child_target]))
+    return horsies.Ok(x)
+
+
+_NOT_WRITTEN_AT_THE_CALL = (_target_task,)
+
+
+@horsies.durable_function(
+    'wt_py_among_elsewhere',
+    version=1,
+    execution=horsies.Execution.SHARED,
+    queue=_QUEUE,
+    deadline=timedelta(minutes=5),
+    retention=horsies.Retention.days(1),
+)
+async def _among_elsewhere(ctx: horsies.AsyncWorkflowContext, x: int) -> horsies.WorkflowResult[int]:
+    horsies.ignore(await ctx.run_step(_pick_task(), x, among=_NOT_WRITTEN_AT_THE_CALL))
+    return horsies.Ok(x)
+
+
 def _step_edges(definitions: horsies.Definitions, name: str) -> list[dict[str, str]]:
     compiled = compile_check_inputs(definitions)
     # SAFETY: `compile_check_inputs` gives a bridge dict whose `definitions` entry is the compiled definitions mapping
@@ -158,17 +188,35 @@ def test_unnameable_child_call_without_waits_on_is_refused() -> None:
     assert horsies.CheckProblemCode.WAIT_TARGETS_NOT_DECLARED in codes
 
 
-def test_unnameable_call_with_waits_on_passes_with_stable_edges() -> None:
+def test_a_waits_on_does_not_replace_the_list_of_a_call_whose_target_the_check_cannot_name() -> None:
     base = horsies.Definitions(tasks=(_target_task,), workflows=(_declared_step,))
     with_extra = horsies.Definitions(tasks=(_target_task, _unrelated_task), workflows=(_declared_step,))
     for definitions in (base, with_extra):
         checked = horsies.check(definitions)
-        assert isinstance(checked, horsies.Ok), checked
-        (finding,) = checked.value.findings
-        assert (finding.code, finding.severity) == (horsies.CheckProblemCode.WAIT_TARGET_NOT_NAMED, 'FINDING')
-        assert 'ctx.run_step(picked)' in finding.detail, finding.detail
+        assert isinstance(checked, horsies.Err), checked
+        (problem,) = checked.error.problems
+        assert (problem.code, problem.severity) == (horsies.CheckProblemCode.WAIT_TARGETS_NOT_DECLARED, 'PROBLEM')
+        assert 'ctx.run_step(picked)' in problem.detail and 'among=' in problem.detail, problem.detail
     assert _step_edges(base, 'wt_py_declared_step') == [{'kind': 'TASK', 'name': 'wt_py_target_task'}]
     assert _step_edges(with_extra, 'wt_py_declared_step') == [{'kind': 'TASK', 'name': 'wt_py_target_task'}]
+
+
+def test_the_definitions_in_among_are_the_wait_edges_and_the_check_has_nothing_to_say() -> None:
+    definitions = horsies.Definitions(tasks=(_target_task, _unrelated_task), workflows=(_child_target, _among))
+    checked = horsies.check(definitions)
+    assert isinstance(checked, horsies.Ok), checked
+    assert checked.value.findings == ()
+    assert sorted((edge['kind'], edge['name']) for edge in _step_edges(definitions, 'wt_py_among')) == [
+        ('TASK', 'wt_py_target_task'),
+        ('TASK', 'wt_py_unrelated_task'),
+        ('WORKFLOW', 'wt_py_child_target'),
+    ]
+
+
+def test_an_among_that_the_call_does_not_write_as_a_list_of_names_is_refused() -> None:
+    checked = horsies.check(horsies.Definitions(tasks=(_target_task,), workflows=(_among_elsewhere,)))
+    assert isinstance(checked, horsies.Err), checked
+    assert [p.code for p in checked.error.problems] == [horsies.CheckProblemCode.WAIT_TARGETS_NOT_DECLARED]
 
 
 @horsies.durable_function(

@@ -202,6 +202,13 @@ fn problems_of_the_settings_of_a_node(name: &str) -> Vec<(P, &'static str)> {
             },
             "the node `b` runs the task x, which the step definitions of the version do not list",
         ),
+        (
+            P::NodeDefinitionNotInCandidates {
+                step_seq: 2,
+                definition: format!("the task {name}"),
+            },
+            "the node `b` runs the task x, which is not in the among list of its call",
+        ),
     ]
 }
 
@@ -426,7 +433,7 @@ fn each_problem_of_a_graph_has_a_sentence_with_its_facts_and_no_debug_form() {
         );
     }
     let codes: BTreeSet<&str> = rows.iter().map(|(problem, _)| problem.code()).collect();
-    assert_eq!(codes.len(), 37, "a problem has no row: {codes:?}");
+    assert_eq!(codes.len(), 38, "a problem has no row: {codes:?}");
 }
 
 #[test]

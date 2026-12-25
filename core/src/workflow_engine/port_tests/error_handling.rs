@@ -477,6 +477,7 @@ mod text_builder {
             "run_limit_key_field": null,
             "limit_key_json": null,
             "deadline": null,
+            "among": null,
         });
         if extra_field {
             body["max_atempts"] = json!(2);

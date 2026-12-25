@@ -770,10 +770,22 @@ class GraphBuilder:
         deadline: Deadline | None = None,
         publish_as: PublishedValue[T] | None = None,
         end_hooks: Sequence[EndHook] = (),
+        among: Sequence[Task[In, T, E]] | None = None,
     ) -> WorkNode[T, E]:
-        """A task node (no `waits_for`: it runs at once; a join that can no longer hold skips it)."""
+        """A task node (no `waits_for`: it runs at once; a join that can no longer hold skips it).
+
+        `among`: the tasks that this call can start, for a `task` that the builder picks at run time. The build refuses a pick
+        outside the list (`NODE_DEFINITION_NOT_IN_CANDIDATES`).
+        """
         seq = self._state.add_task(
-            node_id, task, input, waits_for=waits_for, deadline=deadline, publish_as=publish_as, end_hooks=end_hooks
+            node_id,
+            task,
+            input,
+            waits_for=waits_for,
+            deadline=deadline,
+            publish_as=publish_as,
+            end_hooks=end_hooks,
+            among=among,
         )
         return WorkNode(node_id, seq, self._state.builder_id)
 
@@ -787,7 +799,10 @@ class GraphBuilder:
         waits_for: Join | None = None,
         deadline: timedelta | None = None,
         end_hooks: Sequence[EndHook] = (),
-    ) -> WorkNode[T, E]: ...
+        among: Sequence[DurableFunction[In, T, E]] | None = None,
+    ) -> WorkNode[T, E]:
+        """A child workflow node. `among`: as in `task`, for a `workflow` that the builder picks at run time."""
+
     @overload
     def child[In, T](
         self,
@@ -798,6 +813,7 @@ class GraphBuilder:
         waits_for: Join | None = None,
         deadline: timedelta | None = None,
         end_hooks: Sequence[EndHook] = (),
+        among: Sequence[Graph[In, T]] | None = None,
     ) -> GraphChildNode[T]: ...
     def child(
         self,
@@ -809,9 +825,11 @@ class GraphBuilder:
         waits_for: Join | None = None,
         deadline: timedelta | None = None,
         end_hooks: Sequence[EndHook] = (),
+        among: Sequence[DurableFunction[Any, Any, Any] | Graph[Any, Any]] | None = None,
     ) -> WorkNode[Any, Any] | GraphChildNode[Any]:
+        """A child workflow node. `among`: as in `task`, for a `workflow` that the builder picks at run time."""
         seq = self._state.add_child(
-            node_id, workflow, input, waits_for=waits_for, deadline=deadline, end_hooks=end_hooks
+            node_id, workflow, input, waits_for=waits_for, deadline=deadline, end_hooks=end_hooks, among=among
         )
         if isinstance(workflow, Graph):
             return GraphChildNode(node_id, seq, self._state.builder_id)

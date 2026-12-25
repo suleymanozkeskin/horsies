@@ -317,6 +317,11 @@ pub enum CheckProblemCode {
     /// The check problem `NODE_DEFINITION_NOT_IN_DEFINITIONS`.
     #[code_catalog(remedy = "List the task or workflow of the node in `Definitions`.")]
     NodeDefinitionNotInDefinitions,
+    /// The check problem `NODE_DEFINITION_NOT_IN_CANDIDATES`.
+    #[code_catalog(
+        remedy = "Add the task or workflow of the node to `among` of the call, or pick one of its list."
+    )]
+    NodeDefinitionNotInCandidates,
     /// The check problem `GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR`.
     #[code_catalog(
         remedy = "Make the child node that starts this graph again wait for another node, or change its input, so that the nesting ends."

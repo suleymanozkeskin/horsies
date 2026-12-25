@@ -21,7 +21,8 @@ import { readSourceFile } from "../../../../horsies/src/engine/source_text.ts";
 import {
   matchCall,
   targetCandidates,
-  unresolvedTargetReason,
+  hiddenCalls,
+  unresolvedCalls,
   type SeenCallSites,
 } from "../../../../horsies/src/engine/wait_targets.ts";
 
@@ -228,7 +229,7 @@ export function scenarioDefinitions(input: Parameters<typeof Definitions>[0]): D
         ? scannedSites(workflow._graphBody?.build.toString() ?? "", "GRAPH_BUILDER")
         : scannedSites(workflow._durableBody?.toString() ?? "", "DURABLE_BODY");
 
-    if (unresolvedTargetReason(sites, candidates) === undefined) {
+    if (hiddenCalls(sites).kind === "NONE" && unresolvedCalls(sites, candidates).length === 0) {
       continue;
     }
 

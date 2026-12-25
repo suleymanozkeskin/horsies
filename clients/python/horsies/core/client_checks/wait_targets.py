@@ -1,7 +1,8 @@
 """The problems of a body or a graph builder that has calls whose targets the scan cannot name.
 
 A run may wait only for the definitions that its version lists: the targets that the scan names, and `waits_on`. A run that
-reaches another definition is quarantined. So a function with a call that the scan cannot name declares `waits_on`.
+reaches another definition is quarantined. So a call whose target the scan cannot name lists its candidates in `among`, and
+a function that gives its context or its builder to code that the scan cannot follow declares `waits_on`.
 """
 
 from __future__ import annotations
@@ -72,24 +73,15 @@ def kind_word(unresolved: UnresolvedTargets) -> str:
 type FunctionWord = Literal['body', 'builder']
 """The word for the scanned function in a text: the body of a durable function, or the builder of a graph."""
 
-_CALL_WORDS: Final[dict[FunctionWord, str]] = {'body': 'step or child', 'builder': 'node'}
 
-
-def _finding_text(unresolved: UnnamedTarget | HandlePassedOn, function_word: FunctionWord) -> str:
-    match unresolved:
-        case UnnamedTarget(kind=kind, written=written):
-            word = 'task' if kind == 'TASK' else 'workflow'
-            return (
-                f'the {function_word} calls {written}, and the check cannot name the {word}; waits_on must list each {word} '
-                'that this call can have, or the run is quarantined'
-            )
-        case HandlePassedOn(handle=handle):
-            return (
-                f'the {function_word} gives `{handle}` to code that the check does not read; waits_on must list each task '
-                'and workflow that this code can call, or the run is quarantined'
-            )
-        case _:
-            assert_never(unresolved)
+def _unnamed_problem(subject: HostSubject, call: UnnamedTarget, function_word: FunctionWord, site: SourceSite | None) -> HostProblem:
+    """A call that the scan sees and whose target it cannot name. `waits_on` does not replace the list of the call."""
+    word = 'task' if call.kind == 'TASK' else 'workflow'
+    detail = (
+        f'the {function_word} calls {call.written}, and the check cannot name the {word}; '
+        f'list each {word} that this call can start in its among=, by name'
+    )
+    return host_problem(CheckProblemCode.WAIT_TARGETS_NOT_DECLARED, subject, detail, call.site or site)
 
 
 def wait_target_problems(
@@ -100,19 +92,29 @@ def wait_target_problems(
     function_word: FunctionWord,
     site: SourceSite | None,
 ) -> list[HostProblem]:
-    """`WAIT_TARGETS_NOT_DECLARED`, one time, when something is unresolved and `waits_on` is empty. With a `waits_on`:
-    `WAIT_TARGET_NOT_NAMED` for each call, because the check cannot compare it with the list. `site`: the definition."""
-    if not unresolved:
-        return []
-    if not declares_waits_on:
-        kinds = ', '.join(sorted({kind_word(entry) for entry in unresolved}))
-        detail = (
-            f'the {function_word} has unresolved {_CALL_WORDS[function_word]} targets ({kinds}) and declares no waits_on; '
-            'name every target directly at its call site or list the possible targets in waits_on'
-        )
-        return [host_problem(CheckProblemCode.WAIT_TARGETS_NOT_DECLARED, subject, detail, unresolved[0].site or site)]
-    return [
-        host_problem(CheckProblemCode.WAIT_TARGET_NOT_NAMED, subject, _finding_text(entry, function_word), entry.site or site)
-        for entry in unresolved
-        if not isinstance(entry, SourceNotRead)
+    """`WAIT_TARGETS_NOT_DECLARED` for each call whose target the scan cannot name, also beside a `waits_on`. For code that
+    the scan cannot follow: the same code, one time, when `waits_on` is empty, and else the finding `WAIT_TARGET_NOT_NAMED`
+    for each place. `site`: the definition."""
+    problems = [
+        _unnamed_problem(subject, entry, function_word, site) for entry in unresolved if isinstance(entry, UnnamedTarget)
     ]
+    hidden = [entry for entry in unresolved if not isinstance(entry, UnnamedTarget)]
+    if hidden and not declares_waits_on:
+        detail = (
+            f'the check cannot read each call of the {function_word}, and it declares no waits_on; '
+            'list the possible targets in waits_on'
+        )
+        problems.append(host_problem(CheckProblemCode.WAIT_TARGETS_NOT_DECLARED, subject, detail, hidden[0].site or site))
+        return problems
+    problems.extend(
+        host_problem(
+            CheckProblemCode.WAIT_TARGET_NOT_NAMED,
+            subject,
+            f'the {function_word} gives `{entry.handle}` to code that the check does not read; waits_on must list each task '
+            'and workflow that this code can call, or the run is quarantined',
+            entry.site or site,
+        )
+        for entry in hidden
+        if isinstance(entry, HandlePassedOn)
+    )
+    return problems
