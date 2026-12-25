@@ -243,8 +243,8 @@ A checker type-checks every `python` block of the site pages (`website/src/conte
 A checker type-checks every `ts` and `typescript` block of the TypeScript pages (`website/src/content/docs/typescript`), of the skill files (`clients/typescript/horsies/.agents/skills`) and of the package READMEs (`clients/typescript/horsies/README.md`, `clients/typescript/eslint-plugin/README.md`), with the compiler of TypeScript 7 and of TypeScript 6.0.
 
 - The blocks of one page share names: a block can use the names that the blocks above it define.
-- A fence with `title="name.ts"` appends the block to the file `name.ts` of the page. Blocks with no title go to one file in page order.
-- A marker is a comment on the line directly above the opening fence:
+- A fence with `title="name.ts"` appends the block to the file `name.ts` of the page. Blocks with no title go to one file in page order. A title that is not a plain `.ts` file name (a path, another extension) stops the check.
+- A marker is a comment on the line above the opening fence. Blank lines can stand between them.
   - `.md`: `<!-- ts-check: skip KIND -- reason -->`
   - `.mdx`: `{/* ts-check: skip KIND -- reason */}`
 - `ts-check: alone` (same form, no reason) checks a block on its own, with no names from other blocks.

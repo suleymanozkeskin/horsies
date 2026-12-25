@@ -54,19 +54,25 @@ stops with the error of typescript-eslint: "You have used a rule which requires 
 An expression statement whose value is a horsies outcome, or a `Promise` of an outcome, is an error. The statement
 drops the value, so the code never reads whether the call worked.
 
-<!-- ts-check: skip elided -- a lint demonstration: it holds lines that the rule refuses on purpose -->
 ```ts
-await app.send(report, { n: 1 }); // error: the statement drops the outcome
-app.send(report, { n: 1 }); // error: the statement drops a Promise of an outcome
-await app.wait(run, { maxWait }); // error: the statement drops the outcome
-await Promise.all([app.send(report, { n: 1 }), app.send(report, { n: 2 })]); // error: the statement drops an array of outcomes
+import { ignore, type Duration, type Horsies, type TaskDefinition, type TaskRunRef } from "horsies";
 
-ignore(await app.send(report, { n: 1 })); // passes: `ignore(...)` is the one discard
-void (await app.send(report, { n: 1 })); // error: `void` hides the outcome from this rule, never from the run-time rule
+declare const app: Horsies;
+declare const report: TaskDefinition<{ readonly n: number }, string, never>;
+declare const run: TaskRunRef<{ readonly n: number }, string, never>;
+declare const maxWait: Duration;
 
-const sent = await app.send(report, { n: 1 }); // passes: the code reads the outcome
+async function sendReports(): Promise<string> {
+  await app.send(report, { n: 1 }); // error: the statement drops the outcome
+  app.send(report, { n: 1 }); // error: the statement drops a Promise of an outcome
+  await app.wait(run, { maxWait }); // error: the statement drops the outcome
+  await Promise.all([app.send(report, { n: 1 }), app.send(report, { n: 2 })]); // error: the statement drops an array of outcomes
 
-if (sent.kind !== "SENT") {
+  ignore(await app.send(report, { n: 1 })); // passes: `ignore(...)` is the one discard
+  void (await app.send(report, { n: 1 })); // error: `void` hides the outcome from this rule, never from the run-time rule
+
+  const sent = await app.send(report, { n: 1 }); // passes: the code reads the outcome
+
   return sent.kind;
 }
 ```
@@ -128,14 +134,20 @@ A rule of typescript-eslint, with its default options. A `switch` over a union (
 of a send or of a wait) that has no `case` for a member is an error, also when the `switch` has a `default`.
 Write a `case` for each member, and a `never` check in `default`, so that a new member fails the type check:
 
-<!-- ts-check: skip elided -- the cases of the other kinds are left out -->
 ```ts
-switch (sent.kind) {
-  case "SENT":
-    return sent.run.id.toText();
-  // ... a case for each other kind
-  default:
-    return sent satisfies never;
+import type { SendOutcome, TaskRunRef } from "horsies";
+
+function textOf(sent: SendOutcome<TaskRunRef<{ readonly n: number }, string, never>>): string {
+  switch (sent.kind) {
+    case "SENT":
+      return sent.run.id.toText();
+    case "NOT_SENT":
+      return sent.reason.code;
+    case "MAYBE_SENT":
+      return sent.run.id.toText();
+    default:
+      return sent satisfies never;
+  }
 }
 ```
 
