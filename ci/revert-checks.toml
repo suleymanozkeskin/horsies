@@ -751,17 +751,37 @@ find = '''             ) VALUES ( \
                  $2, $1, $12, \
                  $3, $3, $13, $3, \
                  $14, $6, $15, horsies.horsies_step_span_id($2, $6), \
-                 horsies.horsies_active_wake_up_span_id($2, $8), \
+                 $18, \
                  2::smallint, 3::smallint, $8, $16, $17 \
              ) \'''
 replace = '''             ) SELECT \
                  $2, $1, $12, \
                  $3, $3, $13, $3, \
                  $14, $6, $15, horsies.horsies_step_span_id($2, $6), \
-                 horsies.horsies_active_wake_up_span_id($2, $8), \
+                 $18, \
                  2::smallint, 3::smallint, $8, $16, $17 \
              FROM ins \'''
 command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::inline_step::begin_statement_tests::a_begin_of_a_step_whose_task_run_is_there_writes_the_step_and_its_count --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-row-of-a-new-inline-step-has-the-span-of-its-wake-up"
+file = "core/src/workflow_engine/durable/inline_step.rs"
+find = "let wake_up_span_id = locked.span_of_the_wake_up(req)?;"
+replace = "let wake_up_span_id = locked.span_of_the_wake_up(req)? + 1;"
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::inline_step::begin_statement_tests::the_row_of_a_new_step_has_the_span_of_its_wake_up --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-begin-of-a-new-inline-step-asks-no-function-for-the-wake-up-span"
+file = "core/src/workflow_engine/durable/inline_step.rs"
+find = '''                 $14, $6, $15, horsies.horsies_step_span_id($2, $6), \
+                 $18, \'''
+replace = '''                 $14, $6, $15, horsies.horsies_step_span_id($2, $6), \
+                 horsies.horsies_active_wake_up_span_id($2, $8), \'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::inline_step::begin_statement_tests::the_begin_statement_asks_no_function_for_the_wake_up_span --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -771,6 +791,64 @@ file = "core/src/workflow_engine/durable/inline_step.rs"
 find = "        let db_now = locked.locked_at;"
 replace = "        let db_now = crate::workflow_engine::engine_clock::read_run_locked_clock_in(&mut tx, log, deadline).await?;"
 command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::inline_step_count_tests::the_counts_run_in_a_process_of_their_own --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-look-for-an-accepted-stop-reads-the-leaf-of-the-run"
+file = "core/src/workflow_engine/durable/frontier.rs"
+find = '''                              FROM horsies.{run_leaf} \
+                              WHERE id = $1 AND retention_class_id = $2), false)) AS stop_accepted"
+    )'''
+replace = '''                              FROM horsies.horsies_workflow_runs \
+                              WHERE id = $1 AND retention_class_id = $2), false)) AS stop_accepted"
+    )'''
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::run_leaf_plan_tests::the_plans_run_in_a_process_of_their_own --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-insert-of-a-step-task-run-reads-the-leaf-of-the-run"
+file = "core/src/workflow_engine/durable/frontier.rs"
+find = "NULL, NULL, NULL, NULL, (SELECT r.run_trace_id FROM horsies.{run_leaf} r WHERE r.id = $2 AND"
+replace = "NULL, NULL, NULL, NULL, (SELECT r.run_trace_id FROM horsies.horsies_workflow_runs r WHERE r.id = $2 AND"
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::run_leaf_plan_tests::the_plans_run_in_a_process_of_their_own --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-insert-of-a-child-run-reads-the-leaf-of-its-parent-run"
+file = "core/src/workflow_engine/durable/frontier.rs"
+find = "NULL, NULL, NULL, (SELECT r.run_trace_id FROM horsies.{parent_run_leaf} r WHERE r.id = $3 AND"
+replace = "NULL, NULL, NULL, (SELECT r.run_trace_id FROM horsies.horsies_workflow_runs r WHERE r.id = $3 AND"
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::run_leaf_plan_tests::the_plans_run_in_a_process_of_their_own --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-insert-of-the-task-runs-of-a-batch-reads-the-leaf-of-the-run"
+file = "core/src/workflow_engine/durable/frontier/step_batch_rows.rs"
+find = "CROSS JOIN (SELECT w.run_trace_id FROM horsies.{run_leaf} w"
+replace = "CROSS JOIN (SELECT w.run_trace_id FROM horsies.horsies_workflow_runs w"
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::run_leaf_plan_tests::the_plans_run_in_a_process_of_their_own --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-look-for-a-stop-of-a-run-whose-leaf-is-gone-reads-the-inbox"
+file = "core/src/workflow_engine/durable/frontier.rs"
+find = "            Err(failure) if is_undefined_table(&failure) => {"
+replace = "            Err(failure) if false && is_undefined_table(&failure) => {"
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::absent_run_tests::an_inline_step_call_of_a_run_whose_leaf_is_gone_answers_that_the_run_is_absent --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "the-begin-of-an-inline-step-rolls-back-when-the-leaf-of-its-run-is-gone"
+file = "core/src/workflow_engine/durable/inline_step.rs"
+find = "        Ok(InlineBeginStatus::RunAbsent) => {"
+replace = "        Ok(InlineBeginStatus::RunAbsent) if false => {"
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::absent_run_tests::an_inline_step_call_of_a_run_whose_leaf_is_gone_answers_that_the_run_is_absent --exact'
 expect = "fail"
 timeout_minutes = 45
 
