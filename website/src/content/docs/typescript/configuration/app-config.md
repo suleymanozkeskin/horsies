@@ -161,7 +161,7 @@ The check reads the source files that declare the definitions, and no database. 
 | `recycleAfter` | The longest age of a pooled connection. The default is 30 minutes. |
 | `tcpUserTimeout` | The TCP retransmit timeout of the database sockets. The default is 30 seconds. |
 | `poolerSessionUrl` | A direct session-mode URL for advisory locks and notices, when a transaction pooler sits in front of PostgreSQL. It must differ from `url` (`POOLER_SESSION_URL_EQUALS_DATABASE_URL`). |
-| `logStatements` | `true` makes one INFO record for each SQL statement of the client on the `horsies.sql` logger. The default is `false`. The worker process and a process that only sends do not write INFO records to stderr: see [Logs](/horsies/observability/logs/#the-lines-of-the-worker). |
+| `logStatements` | `true` makes one INFO record for each SQL statement of the client on the `horsies.sql` logger. The default is `false`. A process that only sends writes these records only with the threshold INFO on `horsies.sql` (`configureLogging`): see [Logs](/horsies/observability/logs/#the-lines-of-the-worker). |
 
 horsies does not use libpq. When the URL has no password, it reads `PGPASSWORD`, then `~/.pgpass`. Another `PG*` variable that libpq would apply is refused at the first connection with `DATABASE_CONNECTION_VARIABLE_REFUSED`, and the detail names it: `PGSSLMODE` when the URL does not set `sslmode`, and `PGSERVICE` always. Set the parameter in the URL, or unset the variable.
 

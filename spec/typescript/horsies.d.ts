@@ -3665,8 +3665,8 @@ export interface Retry<X extends AnyErrorDefinition> {
   readonly [brand]: "Retry";
   readonly [phantom]?: X;
 }
-/** `maxAttempts` (2 to 32,767) counts every attempt; the delay before attempt `n` is `base * 2^(n - 2)`, at most
- * `maxDelay`, jittered by ±`jitterPct`% (0 to 100). */
+/** `maxAttempts` (2 to 32,767) counts every attempt; the delay before attempt `n` is `base * 2^(n - 2)`,
+ * jittered by ±`jitterPct`% (0 to 100) and never above `maxDelay`. */
 interface ExponentialRetry<On> {
   readonly maxAttempts: number;
   readonly base: Duration;
@@ -4094,6 +4094,8 @@ export declare function ScheduleSet(declaration: {
 
 /** The registry of an app: every body (at most 10,000 `tasks` and 10,000 `workflows`), the code schedules, the
  * retention of a definition that names none (default `Retention.days(7)`), and the settings of the whole database.
+ * A process that runs no body (an app with no `worker`, `check(definitions)`) can list a definition in place of its
+ * implementation. An app with a `worker` and a `TestRuntime` refuse it (`IMPLEMENTATION_NOT_LISTED`).
  * Queues, run limits, signals and published values come from the definitions that name them.
  * - `schedules`: the code schedules of this app (absent: it owns none, and a worker deletes none).
  * - `cluster`: the settings of the whole database (absent: the defaults of `Cluster`).
@@ -4105,8 +4107,8 @@ export interface Definitions {
   readonly [brand]: "Definitions";
 }
 export declare function Definitions(registry: {
-  readonly tasks?: readonly TaskImplementation[] | undefined;
-  readonly workflows?: readonly WorkflowImplementation[] | undefined;
+  readonly tasks?: readonly (TaskImplementation | AnyTaskDefinition | DatabaseStepTaskDefinition<unknown, unknown, unknown>)[] | undefined;
+  readonly workflows?: readonly (WorkflowImplementation | AnyWorkflowDefinition)[] | undefined;
   readonly schedules?: ScheduleSet | undefined;
   readonly defaultRetention?: Retention | undefined;
   readonly cluster?: Cluster | undefined;
@@ -5171,6 +5173,79 @@ export interface Telemetry {
   readonly metricsPort?: number | undefined;
   readonly otlpTraceEndpoint?: string | undefined;
 }
+/** A logger of the core. The names are those of the Python client, so a record has the same logger in every client. */
+export type LoggerName =
+  | "horsies.app"
+  | "horsies.bridge"
+  | "horsies.broker"
+  | "horsies.cli"
+  | "horsies.codec"
+  | "horsies.core"
+  | "horsies.db"
+  | "horsies.lifecycle"
+  | "horsies.listener"
+  | "horsies.monitoring"
+  | "horsies.scheduler"
+  | "horsies.scheduler.state"
+  | "horsies.sql"
+  | "horsies.telemetry"
+  | "horsies.web"
+  | "horsies.worker"
+  | "horsies.workflow.engine"
+  | "horsies.workflow.handle"
+  | "horsies.workflow.recovery";
+/** A key of the thresholds: a logger, or a dotted parent of loggers. */
+export type LoggerKey = LoggerName | "horsies" | "horsies.workflow";
+/** The level of one record. */
+export type LogLevel = "TRACE" | "DEBUG" | "INFO" | "WARNING" | "ERROR";
+/** The lowest level that a logger forwards. `CRITICAL` forwards no record. */
+export type LogThreshold = LogLevel | "CRITICAL";
+/** The value of one field of a record. */
+export type LogFieldValue =
+  | { readonly kind: "FLAG"; readonly value: boolean }
+  | { readonly kind: "INTEGER"; readonly value: bigint }
+  | { readonly kind: "FLOAT"; readonly value: number }
+  | { readonly kind: "TEXT"; readonly text: string };
+/** One field of a record other than its message. */
+export interface LogField {
+  readonly name: string;
+  readonly value: LogFieldValue;
+}
+/** Where in the core's source a record was written. */
+export type LogSource =
+  | { readonly kind: "KNOWN"; readonly file: string; readonly line: number }
+  | { readonly kind: "UNKNOWN" };
+/** One log record of the core. */
+export interface LogRecord {
+  readonly logger: LoggerName;
+  readonly level: LogLevel;
+  readonly message: string;
+  readonly fields: readonly LogField[];
+  readonly time: Instant;
+  /** The name of the core thread that wrote the record. */
+  readonly thread: string;
+  readonly source: LogSource;
+}
+/** A sink of log records. It runs on the JavaScript thread, with one batch at a time, and returns when it took the
+ * batch. It is sync: its type refuses an async function. A batch that the sink throws on goes to stderr. */
+export type LogSink = (records: readonly LogRecord[]) => undefined;
+/** Where the log records go: one line per record on stderr (the default), or a sink function. */
+export type LogSinkSetting = { readonly kind: "STDERR" } | { readonly kind: "FUNCTION"; readonly sink: LogSink };
+/** A default threshold, and thresholds by key. A key applies to the logger of its name and to the loggers below it in
+ * the dotted names; the longest key that applies wins. */
+export interface LogLevels {
+  readonly default: LogThreshold;
+  readonly loggers?: Readonly<Partial<Record<LoggerKey, LogThreshold>>> | undefined;
+}
+/** What `configureLogging` changes. An absent member keeps its setting. */
+export interface LoggingOptions {
+  readonly sink?: LogSinkSetting | undefined;
+  readonly levels?: LogLevels | undefined;
+}
+/** Sets the thresholds and the sink of the log records of this process. It starts no core and can run at any time; a
+ * program calls it where it loads, so that its worker and its worker children take the same settings. With no call, a
+ * worker and its children write INFO and above, and another process writes WARNING and above. */
+export declare function configureLogging(options: LoggingOptions): void;
 /** What a stored value is, for the value codec. */
 export type CodecRole =
   | "INPUT"
