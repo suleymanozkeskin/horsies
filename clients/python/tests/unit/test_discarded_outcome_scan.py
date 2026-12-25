@@ -44,6 +44,16 @@ async def _discards_a_context_call(ctx: AsyncWorkflowContext, x: int) -> Workflo
     return Ok(x)
 
 
+async def _discards_a_passed_up_step(ctx: AsyncWorkflowContext, x: int) -> WorkflowResult[int]:
+    _ = (await ctx.run_step(_target, x)).passed_up()
+    return Ok(x)
+
+
+def test_a_discarded_step_that_is_passed_up_is_a_host_problem() -> None:
+    [finding] = scan_discarded_outcomes(_discards_a_passed_up_step, HostSubject('WORKFLOW_VERSION', name='w', version=1))
+    assert '_ = ctx.run_step(...)' in str(finding['detail'])
+
+
 def test_a_discarded_call_of_horsies_is_a_host_problem_with_its_line() -> None:
     findings = scan_discarded_outcomes(_discards_a_send, HostSubject('TASK', name='x'))
     assert [f['code'] for f in findings] == ['OUTCOME_DISCARDED_WITHOUT_IGNORE']

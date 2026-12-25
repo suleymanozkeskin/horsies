@@ -333,7 +333,7 @@ import {
   GraphRunRef as engine_GraphRunRef,
   NOT_KNOWN as engine_NOT_KNOWN,
 } from "../engine/ids.ts";
-import { ignoreOutcome } from "./outcomes.ts";
+import { ignoreOutcome, passedUpOutcome } from "./outcomes.ts";
 
 export const h: T.hApi = engine_h;
 
@@ -360,3 +360,12 @@ export function parseLostCall(text: string): ReturnType<T.parseLostCallApi> {
 export function ignore(outcome: { readonly kind: string }): void {
   ignoreOutcome(outcome);
 }
+
+/** The outcome of a step or a child, ready for a durable body to return its failure: `COMPLETED` and `NOT_COMPLETED` stay as
+ * they are, and a declared error becomes `err(error)`. So a body passes every failure up with one
+ * `if (outcome.kind !== "COMPLETED") return outcome;`. The compiler refuses the return when the errors of the body do not
+ * include a declared error of the step. The call is not a look at the outcome, and neither
+ * is a branch on the `ERR` that it gives: handle a failure on the outcome itself. A failure that the body does not return
+ * and never looks at ends the run with `UNHANDLED_FAILED_OUTCOME`. */
+// SAFETY: `passedUpOutcome` gives each member of `S` in the form that `PassedUp<S>` names.
+export const passedUp = passedUpOutcome as T.passedUpApi;

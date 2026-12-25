@@ -211,26 +211,26 @@ impl Graph for CloseBooks {
     fn build(g: &mut GraphBuilder, books: Books) -> GraphEnd<Closed> {
         let extract = g.task(
             "extract",
-            ExtractLedger::call(ExtractIn {
+            ExtractLedger::node_call(ExtractIn {
                 period: books.period.clone(),
             }),
         );
         let transform = g.task(
             "transform",
-            TransformEntries::call(TransformIn {
+            TransformEntries::node_call(TransformIn {
                 period: books.period.clone(),
                 block_seconds: books.block_seconds,
             }),
         );
         let load = g.task(
             "load",
-            LoadWarehouse::call(LoadIn {
+            LoadWarehouse::node_call(LoadIn {
                 period: books.period.clone(),
             }),
         );
         let reconcile = g.task_after(
             "reconcile",
-            ReconcileBooks::call(ReconcileIn {
+            ReconcileBooks::node_call(ReconcileIn {
                 period: books.period.clone(),
                 extracted: extract.value(),
                 transformed: transform.value(),

@@ -45,7 +45,7 @@ use crate::context::{
 };
 use crate::context_answers::{wait_all_answer, wait_first_answer};
 use crate::definitions::{
-    DatabaseStepCall, EndHook, HorsiesError, InlineStepCall, PublishedValue, TaskCall, Value,
+    DatabaseStepCall, EndHook, HorsiesError, InlineStepCall, PublishedValue, StepCall, Value,
 };
 use crate::error_codec::{EndReasonWire, EndWire};
 use crate::json_values::{json_bytes_of, value_of_json};
@@ -664,19 +664,11 @@ fn candidates_of_list<In, T, E>(
 
 fn build_task_step_request<In: Value, T, E>(
     inner: &DurableInner,
-    call: &TaskCall<In, T, E>,
+    call: &StepCall<In, T, E>,
     hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
 ) -> Result<DurableTaskRequest, InvalidCall> {
     let name = CallName::Send;
     let options = call.options();
-    if options.delay.is_some() || options.queue.is_some() || options.retention.is_some() {
-        return Err(crate::wire::invalid_call(
-            name,
-            InvalidCallCode::InputRefused,
-            "call",
-            "a delay, a queue and a retention are refused on a workflow step",
-        ));
-    }
     let plain_input = call.encoded_input().clone().map_err(|cause| {
         crate::wire::invalid_call(name, InvalidCallCode::InputRefused, "input", cause)
     })?;
@@ -708,7 +700,7 @@ fn build_task_step_request<In: Value, T, E>(
 
 pub(crate) async fn run_step<In: Value, T: Value, E: HorsiesError>(
     inner: &DurableInner,
-    call: TaskCall<In, T, E>,
+    call: StepCall<In, T, E>,
     hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
 ) -> Result<T, StepError<E>> {
     let request = build_task_step_request(inner, &call, hooks)
@@ -721,7 +713,7 @@ pub(crate) async fn run_step<In: Value, T: Value, E: HorsiesError>(
 
 pub(crate) async fn start_step<In: Value, T: Value, E: HorsiesError>(
     inner: &DurableInner,
-    call: TaskCall<In, T, E>,
+    call: StepCall<In, T, E>,
     hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
 ) -> Pending<Result<T, StepError<E>>> {
     let request = build_task_step_request(inner, &call, hooks)
@@ -873,22 +865,14 @@ pub(crate) async fn run_database_step<In: Value, T: Value, E: HorsiesError>(
     inner.reading(|| decode_step_end::<T, E, StepEndReason>(outcome))
 }
 
-fn build_child_request<S: crate::definitions::StartCall>(
+fn build_child_request<S: crate::definitions::ChildCall>(
     inner: &DurableInner,
     call: &S,
     when_parent_ends: ChildAtParentEnd,
     hooks: impl IntoIterator<Item = EndHook<crate::context::ChildStepEndHookInput<S>>>,
 ) -> Result<DurableChildRequest, InvalidCall> {
     let name = CallName::Start;
-    let parts = call.start_parts();
-    if parts.options.delay.is_some() || parts.options.retention.is_some() {
-        return Err(crate::wire::invalid_call(
-            name,
-            InvalidCallCode::InputRefused,
-            "call",
-            "a delay and a retention are refused on a child workflow",
-        ));
-    }
+    let parts = call.child_parts();
     let plain_input = parts.encoded_input.clone().map_err(|cause| {
         crate::wire::invalid_call(name, InvalidCallCode::InputRefused, "input", cause)
     })?;
@@ -907,19 +891,19 @@ fn build_child_request<S: crate::definitions::StartCall>(
         workflow_name: parts.name.to_owned(),
         version: Some(version),
         plain_input,
-        priority_override: parts.options.priority.map(i16::from),
+        priority_override: parts.priority.map(i16::from),
         when_parent_ends: match when_parent_ends {
             ChildAtParentEnd::Cancel => CoreChildAtParentEnd::Cancel,
             ChildAtParentEnd::KeepRunning => CoreChildAtParentEnd::KeepRunning,
         },
         limit_key_json,
         end_hooks: end_hooks_of(name, hooks)?,
-        deadline: crate::wire::child_run_deadline_of(name, parts.options.deadline)?,
-        candidates: candidates_of(parts.options.candidates.as_deref()),
+        deadline: crate::wire::child_run_deadline_of(name, parts.deadline)?,
+        candidates: candidates_of(parts.candidates),
     })
 }
 
-pub(crate) async fn run_child<S: crate::definitions::StartCall>(
+pub(crate) async fn run_child<S: crate::definitions::ChildCall>(
     inner: &DurableInner,
     call: S,
     hooks: impl IntoIterator<Item = EndHook<crate::context::ChildStepEndHookInput<S>>>,
@@ -935,7 +919,7 @@ where
     inner.reading(|| <S::Run as StartCallRunTypes>::decode_child(outcome))
 }
 
-pub(crate) async fn start_child<S: crate::definitions::StartCall>(
+pub(crate) async fn start_child<S: crate::definitions::ChildCall>(
     inner: &DurableInner,
     call: S,
     when_parent_ends: ChildAtParentEnd,
@@ -955,7 +939,7 @@ where
             "core fact missing: the child handle names no child workflow run id".to_owned(),
         )
     });
-    let run = crate::sealed::StartCallData::run_of(
+    let run = crate::sealed::ChildCallData::run_of(
         &call,
         crate::runs::WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(child_id)),
     );

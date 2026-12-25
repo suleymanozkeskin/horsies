@@ -452,7 +452,7 @@ impl Graph for SimpleDurableAsGraph {
             .retention(Retention::days(7))
     }
     fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<()> {
-        let n = g.task("h", HighQueueTask::call(()));
+        let n = g.task("h", HighQueueTask::node_call(()));
         g.end(&n, AllOf::new().completed(&n))
     }
 }
@@ -536,8 +536,45 @@ impl Graph for LimitedGraphOk {
         .run_limit(LIMIT_WAIT)
     }
     fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<()> {
-        let n = g.task("work", HighQueueTask::call(()));
+        let n = g.task("work", HighQueueTask::node_call(()));
         g.end(&n, AllOf::new().completed(&n))
+    }
+}
+
+/// A graph whose node names the queue that the graph itself names.
+struct NodeOnTheQueueOfTheGraph;
+impl Graph for NodeOnTheQueueOfTheGraph {
+    const NAME: &'static str = "node_on_the_queue_of_the_graph";
+    const VERSION: u16 = 1;
+    const BODY_FACTS: BodyFacts = BodyFacts::written_by_workflow_attribute();
+    type Input = ();
+    type Output = ();
+    fn spec() -> GraphSpec<Self> {
+        GraphSpec::new(Execution::Shared, RunDeadline::NoDeadline, ()).queue(Q_DEFAULT)
+    }
+    fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<()> {
+        let work = g.task("work", HighQueueTask::node_call(()).queue(Q_DEFAULT));
+        g.end(&work, AllOf::new().completed(&work))
+    }
+}
+
+/// A graph whose node names a queue that no definition names.
+struct NodeOnAnUnnamedQueue;
+impl Graph for NodeOnAnUnnamedQueue {
+    const NAME: &'static str = "node_on_an_unnamed_queue";
+    const VERSION: u16 = 1;
+    const BODY_FACTS: BodyFacts = BodyFacts::written_by_workflow_attribute();
+    type Input = ();
+    type Output = ();
+    fn spec() -> GraphSpec<Self> {
+        GraphSpec::new(Execution::Shared, RunDeadline::NoDeadline, ()).queue(Q_DEFAULT)
+    }
+    fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<()> {
+        let work = g.task(
+            "work",
+            HighQueueTask::node_call(()).queue(Queue::new("bulk", 10)),
+        );
+        g.end(&work, AllOf::new().completed(&work))
     }
 }
 
@@ -554,7 +591,7 @@ impl Graph for ManyCheckInputsGraph {
         (0..100).fold(first, |spec, _| spec.check_input(()))
     }
     fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<()> {
-        let n = g.task("work", HighQueueTask::call(()));
+        let n = g.task("work", HighQueueTask::node_call(()));
         g.end(&n, AllOf::new().completed(&n))
     }
 }
@@ -650,8 +687,8 @@ impl Graph for BadGraphDupNode {
             .retention(Retention::days(7))
     }
     fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<()> {
-        let a = g.task("same", HighQueueTask::call(()));
-        let b = g.task("same", HighQueueTask::call(()));
+        let a = g.task("same", HighQueueTask::node_call(()));
+        let b = g.task("same", HighQueueTask::node_call(()));
         g.end(&a, AllOf::new().completed(&a).completed(&b))
     }
 }
@@ -669,7 +706,7 @@ impl Graph for BadGraphQuorumZero {
             .retention(Retention::days(7))
     }
     fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<()> {
-        let a = g.task("a", HighQueueTask::call(()));
+        let a = g.task("a", HighQueueTask::node_call(()));
         let j = g.join("j", QuorumOf::new(0).completed(&a));
         g.end(&a, AllOf::new().completed(&j))
     }
@@ -695,45 +732,45 @@ macro_rules! bad_graph {
 }
 
 bad_graph!(BadGraphEmptyEndJoin, "bad_graph_empty_end_join", |g| {
-    let a = g.task("a", HighQueueTask::call(()));
+    let a = g.task("a", HighQueueTask::node_call(()));
     g.end(&a, AllOf::new())
 });
 
 bad_graph!(BadGraphEmptyJoinNode, "bad_graph_empty_join_node", |g| {
-    let a = g.task("a", HighQueueTask::call(()));
+    let a = g.task("a", HighQueueTask::node_call(()));
     let empty = g.join("j", AllOf::new());
     g.end(&a, AllOf::new().completed(&a).completed(&empty))
 });
 
 bad_graph!(BadGraphDependencyTwice, "bad_graph_dependency_twice", |g| {
-    let a = g.task("a", HighQueueTask::call(()));
+    let a = g.task("a", HighQueueTask::node_call(()));
     let b = g.task_after(
         "b",
-        HighQueueTask::call(()),
+        HighQueueTask::node_call(()),
         AllOf::new().completed(&a).completed(&a),
     );
     g.end(&b, AllOf::new().completed(&b))
 });
 
 bad_graph!(BadGraphEndMemberTwice, "bad_graph_end_member_twice", |g| {
-    let a = g.task("a", HighQueueTask::call(()));
+    let a = g.task("a", HighQueueTask::node_call(()));
     g.end(&a, AllOf::new().completed(&a).completed(&a))
 });
 
 bad_graph!(BadGraphReadsStandIn, "bad_graph_reads_stand_in", |g| {
-    let a = g.task("a", HighQueueTask::call(()));
+    let a = g.task("a", HighQueueTask::node_call(()));
     a.value().into_inner();
     g.end(&a, AllOf::new().completed(&a))
 });
 
 bad_graph!(BadGraphHugeQuorum, "bad_graph_huge_quorum", |g| {
-    let a = g.task("a", HighQueueTask::call(()));
+    let a = g.task("a", HighQueueTask::node_call(()));
     let j = g.join("j", QuorumOf::new(70_000).completed(&a));
     g.end(&a, AllOf::new().completed(&a).completed(&j))
 });
 
 bad_graph!(BadGraphDeepJoin, "bad_graph_deep_join", |g| {
-    let a = g.task("a", HighQueueTask::call(()));
+    let a = g.task("a", HighQueueTask::node_call(()));
     let deep = (0..20).fold(Join::from(AllOf::new().completed(&a)), |inner, _| {
         AllOf::new().join(inner).into()
     });
@@ -756,7 +793,7 @@ impl Graph for SleepsPastItsDeadline {
         GraphSpec::new(Execution::Shared, deadline, ()).queue(Q_DEFAULT)
     }
     fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<()> {
-        let work = g.task("work", HighQueueTask::call(()));
+        let work = g.task("work", HighQueueTask::node_call(()));
         SLEEP_LINE.store(line!() + 1, Ordering::SeqCst);
         let nap = g.sleep("nap", Duration::from_secs(7_200));
         g.end(&work, AllOf::new().completed(&work).completed(&nap))
@@ -922,7 +959,7 @@ impl Graph for BadGraphQuorumTooHigh {
             .retention(Retention::days(7))
     }
     fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<()> {
-        let a = g.task("a", HighQueueTask::call(()));
+        let a = g.task("a", HighQueueTask::node_call(()));
         let j = g.join("j", QuorumOf::new(2).completed(&a));
         g.end(&a, AllOf::new().completed(&j))
     }
@@ -941,8 +978,8 @@ impl Graph for BadGraphSinkNotInEndJoin {
             .retention(Retention::days(7))
     }
     fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<()> {
-        let a = g.task("a", HighQueueTask::call(()));
-        let _orphan = g.task("orphan", HighQueueTask::call(()));
+        let a = g.task("a", HighQueueTask::node_call(()));
+        let _orphan = g.task("orphan", HighQueueTask::node_call(()));
         g.end(&a, AllOf::new().completed(&a))
     }
 }
@@ -979,7 +1016,7 @@ impl Graph for GraphWithLargeNodeInput {
     }
     fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<i64> {
         let tenant = "x".repeat(8 * 1024 * 1024);
-        let large = g.task("large", GoodTask::call(KeyedIn { tenant, id: 1 }));
+        let large = g.task("large", GoodTask::node_call(KeyedIn { tenant, id: 1 }));
         g.end(&large, AllOf::new().completed(&large))
     }
 }
@@ -1014,7 +1051,7 @@ fn full_worker_config() -> Config {
                 .wake_up_time_slice(Duration::from_secs(10))
                 .linger(Duration::from_secs(5)),
         )
-        .child_process_start(ChildProcessStart::new(|| {}, Duration::from_secs(5)))
+        .child_process_start(ChildProcessStart::new(|| Ok(()), Duration::from_secs(5)))
         .claim_lease(Duration::from_secs(60))
         .beat_interval(Duration::from_secs(15))
         .self_stop_after(Duration::from_secs(90))
@@ -1628,7 +1665,7 @@ macro_rules! graph_that_starts {
                     .retention(Retention::days(7))
             }
             fn build(g: &mut GraphBuilder, input: i64) -> GraphEnd<()> {
-                let child = g.child("child", $child::call(input));
+                let child = g.child("child", $child::child_call(input));
                 g.end(&child, AllOf::new().completed(&child))
             }
         }
@@ -1670,10 +1707,10 @@ impl Graph for CountsDown {
     }
     fn build(g: &mut GraphBuilder, input: i64) -> GraphEnd<()> {
         if input == 0 {
-            let work = g.task("work", HighQueueTask::call(()));
+            let work = g.task("work", HighQueueTask::node_call(()));
             return g.end(&work, AllOf::new().completed(&work));
         }
-        let below = g.child("below", CountsDown::call(input - 1));
+        let below = g.child("below", CountsDown::child_call(input - 1));
         g.end(&below, AllOf::new().completed(&below))
     }
 }
@@ -1718,7 +1755,7 @@ impl Graph for KeyOfAWholeNumberGraph {
             .run_limit(LIMIT_REFUSE.per_key_int("id", |input: &i64| *input))
     }
     fn build(g: &mut GraphBuilder, _input: i64) -> GraphEnd<()> {
-        let work = g.task("work", HighQueueTask::call(()));
+        let work = g.task("work", HighQueueTask::node_call(()));
         g.end(&work, AllOf::new().completed(&work))
     }
 }
@@ -2983,7 +3020,7 @@ impl DurableFunction for RunsHighQueueTask {
         DurableFunctionSpec::new(Execution::Shared, RunDeadline::NoDeadline)
     }
     async fn run(ctx: WorkflowContext, _input: ()) -> Result<(), RunStop<NoError>> {
-        ctx.run_step(HighQueueTask::call(())).await?;
+        ctx.run_step(HighQueueTask::step_call(())).await?;
         Ok(())
     }
 }
@@ -3025,6 +3062,27 @@ fn a_send_and_a_start_of_an_unlisted_definition_are_refused_and_of_a_listed_one_
             .durable_function::<SendsHighQueueTask>(),
     )
     .expect("each target is listed");
+}
+
+#[test]
+fn a_node_queue_that_no_definition_names_is_refused_and_a_named_one_is_not() {
+    let err = horsies::check(
+        &Definitions::new()
+            .task::<HighQueueTask>()
+            .graph::<NodeOnAnUnnamedQueue>(),
+    )
+    .expect_err("no definition names the queue of the node");
+    assert_eq!(
+        codes_that_name(&err, "`bulk`"),
+        vec![CheckProblemCode::NodeQueueNotInDefinitions],
+        "{err:?}"
+    );
+    let _passed = horsies::check(
+        &Definitions::new()
+            .task::<HighQueueTask>()
+            .graph::<NodeOnTheQueueOfTheGraph>(),
+    )
+    .expect("the graph names the queue of its node");
 }
 
 /// The codes of the problems that name `text` in their detail.
