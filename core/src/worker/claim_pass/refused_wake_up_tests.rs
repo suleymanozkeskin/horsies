@@ -47,6 +47,29 @@ struct Round {
     healthy_entry_state: i16,
 }
 
+/// The claim generation of the entry of `refused`, and the state of the entry of
+/// `healthy`.
+async fn entries_after(h: &GraphTestHarness, refused: Uuid, healthy: Uuid) -> (Option<i64>, i16) {
+    let reader = h.db.connect().await;
+    let refused_generation: Option<i64> = reader
+        .query_one(
+            "SELECT claim_generation FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
+            &[&refused],
+        )
+        .await
+        .expect("the entry of the refused run")
+        .get(0);
+    let healthy_entry_state: i16 = reader
+        .query_one(
+            "SELECT state FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
+            &[&healthy],
+        )
+        .await
+        .expect("the entry of the healthy run")
+        .get(0);
+    (refused_generation, healthy_entry_state)
+}
+
 /// One round of the worker: the reconcile that an earlier pass asked for, with
 /// the runs in `held` kept, then one claim-and-begin pass.
 async fn one_round(
@@ -101,23 +124,7 @@ async fn one_round(
         ),
         Err(error) => (Err(error.to_string()), true),
     };
-    let reader = h.db.connect().await;
-    let refused_generation: Option<i64> = reader
-        .query_one(
-            "SELECT claim_generation FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
-            &[&refused],
-        )
-        .await
-        .expect("the entry of the refused run")
-        .get(0);
-    let healthy_entry_state: i16 = reader
-        .query_one(
-            "SELECT state FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
-            &[&healthy],
-        )
-        .await
-        .expect("the entry of the healthy run")
-        .get(0);
+    let (refused_generation, healthy_entry_state) = entries_after(h, refused, healthy).await;
     let round = Round {
         reconciled,
         pass,
