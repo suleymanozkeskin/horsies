@@ -381,7 +381,7 @@ describe("an argument that the wire cannot carry", () => {
         const ended = await app.inTransaction(pg, async (tx) =>
           assertRefused({
             "tx.now.send": refused(() => tx.now.send(metered, { amount: 1.5 }), "NOT_SENT"),
-            "tx.afterCommit.start": refused(() => tx.afterCommit.start(meteredFlow, { amount: 1.5 }), "NOT_STARTED"),
+            "tx.now.start": refused(() => tx.now.start(meteredFlow, { amount: 1.5 }), "NOT_STARTED"),
           }));
 
         assert.equal(ended.kind, "ROLLED_BACK");

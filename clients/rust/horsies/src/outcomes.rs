@@ -507,6 +507,20 @@ pub struct BatchSentOnCommit<R> {
     pub runs: Vec<R>,
 }
 
+/// A start written in the caller's transaction. The run exists if and only if that transaction commits.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct StartedOnCommit<R> {
+    pub run: R,
+}
+
+/// A start batch written in the caller's transaction: the runs of every item, in input order.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct BatchStartedOnCommit<R> {
+    pub runs: Vec<R>,
+}
+
 /// A rerun written in the caller's transaction. The run exists if and only if that transaction commits.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -550,21 +564,27 @@ macro_rules! held_call {
     ($name:ident<$($param:ident),+>, $run:ident) => {
         #[derive(Debug, Clone, PartialEq)]
         pub struct $name<$($param),+> {
-            id: String,
+            text: String,
             template: Option<$run>,
             types: PhantomData<fn() -> ($($param,)+)>,
         }
 
         impl<$($param),+> fmt::Display for $name<$($param),+> {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str(&self.id)
+                f.write_str(&self.text)
             }
         }
 
         impl<$($param),+> $name<$($param),+> {
+            /// The id of the held call. A [`FeedEvent::HeldCallRefused`](crate::FeedEvent::HeldCallRefused) of the call
+            /// has the same id.
+            pub fn id(&self) -> uuid::Uuid {
+                id_of_held_text(&self.text)
+            }
+
             /// The held call of the text that the core gave for it. `template`: the first run of the call.
-            pub(crate) fn of_text(id: String, template: Option<$run>) -> Self {
-                Self { id, template, types: PhantomData }
+            pub(crate) fn of_text(text: String, template: Option<$run>) -> Self {
+                Self { text, template, types: PhantomData }
             }
         }
     };
@@ -575,20 +595,26 @@ macro_rules! held_signal {
     ($name:ident<$($param:ident),+>) => {
         #[derive(Debug, Clone, PartialEq)]
         pub struct $name<$($param),+> {
-            id: String,
+            text: String,
             types: PhantomData<fn() -> ($($param,)+)>,
         }
 
         impl<$($param),+> fmt::Display for $name<$($param),+> {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str(&self.id)
+                f.write_str(&self.text)
             }
         }
 
         impl<$($param),+> $name<$($param),+> {
+            /// The id of the held call. A [`FeedEvent::HeldCallRefused`](crate::FeedEvent::HeldCallRefused) of the call
+            /// has the same id.
+            pub fn id(&self) -> uuid::Uuid {
+                id_of_held_text(&self.text)
+            }
+
             /// The held call of the text that the core gave for it.
-            pub(crate) fn of_text(id: String) -> Self {
-                Self { id, types: PhantomData }
+            pub(crate) fn of_text(text: String) -> Self {
+                Self { text, types: PhantomData }
             }
         }
     };
@@ -607,15 +633,28 @@ held_call!(HeldSignalOrStart<W, R>, W);
 held_call!(HeldRerun<R>, R);
 held_call!(HeldKeyedRerun<R>, R);
 
-/// The parts of one decode of a held call: its pre-assigned runs, from its stored text.
-fn held_record_of_text(text: &str) -> crate::held_apply::HeldRecord {
+/// The record of a held call, from the text that the core gave for it. `subject`: the call that reads it.
+fn core_record_of_text(
+    subject: &str,
+    text: &str,
+) -> horsies_core::operations::caller::DeferredCallRecord {
     match horsies_core::operations::caller::DeferredCallRecord::parse(text) {
-        Ok(record) => crate::held_apply::held_record_of(&record),
+        Ok(record) => record,
         Err(error) => crate::link::defect(
-            "held_answer".to_owned(),
+            subject.to_owned(),
             format!("the text of a held call that the core gave does not read: {error}"),
         ),
     }
+}
+
+/// The id that the text of a held call holds.
+fn id_of_held_text(text: &str) -> uuid::Uuid {
+    core_record_of_text("held_call.id", text).command_id
+}
+
+/// The parts of one decode of a held call: its pre-assigned runs, from its stored text.
+fn held_record_of_text(text: &str) -> crate::held_apply::HeldRecord {
+    crate::held_apply::held_record_of(&core_record_of_text("held_answer", text))
 }
 
 /// Implements `Sealed` of a held-call type that makes runs: `$decode` is the method of `Decode` that reads the apply
@@ -630,7 +669,7 @@ macro_rules! held_run_call {
                 applied: crate::held_apply::AppliedOrRefused,
             ) -> std::pin::Pin<Box<dyn std::future::Future<Output = $outcome> + Send + 'a>> {
                 Box::pin(async move {
-                    let record = held_record_of_text(&self.id);
+                    let record = held_record_of_text(&self.text);
                     crate::held_apply::Decode {
                         template: self.template.as_ref(),
                         definition: &record.definition,
@@ -713,7 +752,7 @@ impl<R: Send + 'static> held_call_seal::Sealed for HeldSignal<R> {
         applied: crate::held_apply::AppliedOrRefused,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Self::Applied> + Send + 'a>> {
         Box::pin(async move {
-            let record = held_record_of_text(&self.id);
+            let record = held_record_of_text(&self.text);
             crate::held_apply::signal(applied, &record.pre_assigned)
         })
     }
@@ -733,7 +772,7 @@ impl<W: crate::held_apply::HeldRun, R: Send + 'static> held_call_seal::Sealed
         applied: crate::held_apply::AppliedOrRefused,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Self::Applied> + Send + 'a>> {
         Box::pin(async move {
-            let record = held_record_of_text(&self.id);
+            let record = held_record_of_text(&self.text);
             crate::held_apply::Decode {
                 template: self.template.as_ref(),
                 definition: &record.definition,
@@ -794,6 +833,29 @@ pub enum AnyHeldCall {
     RerunWorkflow(HeldRerun<EncodedWorkflowRunRef>),
     RerunKeyedTask(HeldKeyedRerun<EncodedTaskRunRef>),
     RerunKeyedWorkflow(HeldKeyedRerun<EncodedWorkflowRunRef>),
+}
+
+impl AnyHeldCall {
+    /// The id of the held call. A [`FeedEvent::HeldCallRefused`](crate::FeedEvent::HeldCallRefused) of the call has
+    /// the same id.
+    pub fn id(&self) -> uuid::Uuid {
+        match self {
+            AnyHeldCall::Send(call) => call.id(),
+            AnyHeldCall::SendKeyed(call) => call.id(),
+            AnyHeldCall::SendBatch(call) => call.id(),
+            AnyHeldCall::SendBatchKeyed(call) => call.id(),
+            AnyHeldCall::Start(call) => call.id(),
+            AnyHeldCall::StartKeyed(call) => call.id(),
+            AnyHeldCall::StartBatch(call) => call.id(),
+            AnyHeldCall::StartBatchKeyed(call) => call.id(),
+            AnyHeldCall::Signal(call) => call.id(),
+            AnyHeldCall::SignalOrStart(call) => call.id(),
+            AnyHeldCall::RerunTask(call) => call.id(),
+            AnyHeldCall::RerunWorkflow(call) => call.id(),
+            AnyHeldCall::RerunKeyedTask(call) => call.id(),
+            AnyHeldCall::RerunKeyedWorkflow(call) => call.id(),
+        }
+    }
 }
 
 impl std::str::FromStr for AnyHeldCall {
@@ -1281,24 +1343,31 @@ pub enum EndHooksReadAnswer {
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// A create may have committed (`reason.retry()` is `SameCallReadsTheState`). `app.repeat` does not take it. The same call
-/// again is safe: it answers `ScheduleNameTaken` when the first create committed (another create of the name answers
-/// the same), and `ScheduleCreated` when it did not.
+/// again is safe: it answers `ScheduleAlreadyCreated` when the first create committed, and `ScheduleCreated` when it did
+/// not.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct MaybeScheduleCreated {
     pub reason: LostReply<RepairByReadingTheState>,
 }
 
-/// The outcome of `schedules().create`: the data schedule was created, a schedule of this name exists (a name names
-/// one schedule), nothing was created, or the create may have committed.
+/// The outcome of `schedules().create`: the data schedule was created, it exists already with this definition, another
+/// schedule has this name (a name names one schedule), nothing was created, or the create may have committed.
 #[derive(Debug, Clone, PartialEq)]
-#[must_use = "a schedule create answers ScheduleCreated, ScheduleNameTaken, ScheduleNotCreated or MaybeScheduleCreated"]
+#[must_use = "a schedule create answers ScheduleCreated, ScheduleAlreadyCreated, ScheduleNameTaken, ScheduleNotCreated or MaybeScheduleCreated"]
 pub enum ScheduleCreateOutcome {
     /// The data schedule `name` was created; `first_fire_at` is its first fire time.
     ScheduleCreated {
         name: String,
         first_fire_at: Timestamp,
     },
+    /// A data schedule with this name and this definition exists; nothing was written. `next_fire_at` is its next fire
+    /// time, and `None` while the schedule is paused.
+    ScheduleAlreadyCreated {
+        name: String,
+        next_fire_at: Option<Timestamp>,
+    },
+    /// A schedule with this name exists and has another definition, or the code owns it; nothing was written.
     ScheduleNameTaken,
     ScheduleNotCreated(ScheduleCreateReason),
     MaybeScheduleCreated(MaybeScheduleCreated),
@@ -1580,6 +1649,8 @@ pub enum OutcomeKind {
     MaybeRerun,
     SentOnCommit,
     BatchSentOnCommit,
+    StartedOnCommit,
+    BatchStartedOnCommit,
     RerunOnCommit,
     SendHeld,
     StartHeld,
@@ -1600,6 +1671,7 @@ pub enum OutcomeKind {
     VersionMoveRecorded,
     MaxOpenChanged,
     ScheduleCreated,
+    ScheduleAlreadyCreated,
     ScheduleNameTaken,
     ScheduleNotCreated,
     MaybeScheduleCreated,
@@ -1696,6 +1768,8 @@ impl OutcomeKind {
             Self::MaybeRerun => "MAYBE_RERUN",
             Self::SentOnCommit => "SENT_ON_COMMIT",
             Self::BatchSentOnCommit => "BATCH_SENT_ON_COMMIT",
+            Self::StartedOnCommit => "STARTED_ON_COMMIT",
+            Self::BatchStartedOnCommit => "BATCH_STARTED_ON_COMMIT",
             Self::RerunOnCommit => "RERUN_ON_COMMIT",
             Self::SendHeld => "SEND_HELD",
             Self::StartHeld => "START_HELD",
@@ -1716,6 +1790,7 @@ impl OutcomeKind {
             Self::VersionMoveRecorded => "VERSION_MOVE_RECORDED",
             Self::MaxOpenChanged => "MAX_OPEN_CHANGED",
             Self::ScheduleCreated => "SCHEDULE_CREATED",
+            Self::ScheduleAlreadyCreated => "SCHEDULE_ALREADY_CREATED",
             Self::ScheduleNameTaken => "SCHEDULE_NAME_TAKEN",
             Self::ScheduleNotCreated => "SCHEDULE_NOT_CREATED",
             Self::MaybeScheduleCreated => "MAYBE_SCHEDULE_CREATED",

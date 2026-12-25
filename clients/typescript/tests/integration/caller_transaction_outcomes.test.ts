@@ -151,7 +151,7 @@ function driverError(code: string): Error {
 }
 
 describe("app.inTransaction (v10)", () => {
-  test("COMMITTED: unkeyed send and batch are written with the transaction, keyed and start calls are held", async () => {
+  test("COMMITTED: an unkeyed send, batch and start are written with the transaction, and a keyed call is held", async () => {
     await withRuntime("txv10_commit", async (rt, pg) => {
       let sent: TaskRunRef<unknown, unknown, unknown> | undefined;
       let heldRun: TaskRunRef<unknown, unknown, unknown> | undefined;
@@ -160,12 +160,12 @@ describe("app.inTransaction (v10)", () => {
         const one = await tx.now.send(WORK, { label: "one" });
         const batch = await tx.now.sendBatch(WORK, [{ input: { label: "b1" } }, { input: { label: "b2" } }]);
         const keyed = await tx.afterCommit.sendKeyed(WORK, { label: "k" }, { key: Once("txv10-k", { keep: DAY_KEY_WINDOW }) });
-        const started = await tx.afterCommit.start(FLOW, { tag: "t" });
+        const started = await tx.now.start(FLOW, { tag: "t" });
 
         assert.equal(one.kind, "SENT_ON_COMMIT");
         assert.equal(batch.kind, "BATCH_SENT_ON_COMMIT");
         assert.equal(keyed.kind, "SEND_HELD");
-        assert.equal(started.kind, "START_HELD");
+        assert.equal(started.kind, "STARTED_ON_COMMIT");
 
         if (keyed.kind === "SEND_HELD") {
           heldRun = keyed.run;
@@ -323,16 +323,16 @@ describe("app.inTransaction (v10)", () => {
     });
   });
 
-  test("held calls: signal, signal-or-start, start batch and keyed rerun give their held outcomes; an unkeyed rerun is written with the transaction", async () => {
+  test("held calls: signal, signal-or-start, keyed start batch and keyed rerun give their held outcomes; an unkeyed start batch and rerun are written with the transaction", async () => {
     await withRuntime("txv10_held", async (rt, pg) => {
       let parked: DurableRunRef<unknown, unknown, unknown> | undefined;
       let failed: TaskRunRef<unknown, unknown, unknown> | undefined;
 
       const setup = await rt.app.inTransaction(pg, async (tx) => {
-        const started = await tx.afterCommit.start(FLOW, { tag: "target" });
+        const started = await tx.now.start(FLOW, { tag: "target" });
         const sent = await tx.now.send(FAILING, { label: "to-rerun" });
 
-        parked = started.kind === "START_HELD" ? started.run : undefined;
+        parked = started.kind === "STARTED_ON_COMMIT" ? started.run : undefined;
         failed = sent.kind === "SENT_ON_COMMIT" ? sent.run : undefined;
 
         return undefined;
@@ -348,7 +348,11 @@ describe("app.inTransaction (v10)", () => {
       const outcome = await rt.app.inTransaction(pg, async (tx) => {
         const signaled = await tx.afterCommit.signal(parked as DurableRunRef<unknown, unknown, unknown>, PING, { note: "n" });
         const orStart = await tx.afterCommit.signalOrStart(FLOW, { tag: "s" }, PING, { note: "m" }, { key: Once("txv10-sos", { keep: DAY_KEY_WINDOW }) });
-        const batch = await tx.afterCommit.startBatch(FLOW, [{ input: { tag: "b" } }]);
+        const batch = await tx.now.startBatch(FLOW, [{ input: { tag: "b" } }]);
+
+        const keyedBatch = await tx.afterCommit.startBatchKeyed(FLOW, [
+          { input: { tag: "kb" }, key: Once("txv10-kb", { keep: DAY_KEY_WINDOW }) },
+        ]);
 
         const keyedRerun = await tx.afterCommit.rerunKeyed(failed as TaskRunRef<unknown, unknown, unknown>, {
           reason: "again",
@@ -357,13 +361,15 @@ describe("app.inTransaction (v10)", () => {
 
         const plainRerun = await tx.now.rerun(failed as TaskRunRef<unknown, unknown, unknown>, { reason: "once more" });
 
-        kinds.push(signaled.kind, orStart.kind, batch.kind, keyedRerun.kind, plainRerun.kind);
+        kinds.push(signaled.kind, orStart.kind, batch.kind, keyedBatch.kind, keyedRerun.kind, plainRerun.kind);
 
         return kinds;
       });
 
       assert.equal(outcome.kind, "COMMITTED");
-      assert.deepEqual(kinds, ["SIGNAL_HELD", "SIGNAL_OR_START_HELD", "START_BATCH_HELD", "RERUN_HELD", "RERUN_ON_COMMIT"]);
+      assert.deepEqual(kinds, [
+        "SIGNAL_HELD", "SIGNAL_OR_START_HELD", "BATCH_STARTED_ON_COMMIT", "START_BATCH_HELD", "RERUN_HELD", "RERUN_ON_COMMIT",
+      ]);
     });
   });
 

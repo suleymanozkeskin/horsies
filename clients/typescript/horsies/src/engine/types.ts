@@ -29,6 +29,7 @@ export type {
   OnceNamespace,
   OutcomeUnknown,
   OutcomeUnknownCallAgain,
+  OutcomeUnknownReadsTheState,
   OutcomeUnknownNamespace,
   OutputAfterLimit,
   PROCESS_LOSS_CODESValueType,

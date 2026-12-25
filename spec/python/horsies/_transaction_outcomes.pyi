@@ -4,13 +4,13 @@
 # `_SignalTarget` and `_RerunSource`: the shared parts of the outcomes, which no module exports.
 
 from ._outcomes import (
-    BatchSent, BatchSentOnCommit, BatchStarted, CallNotCommitted, CallNotCommittedYet, CallNotYetApplied,
+    BatchSent, BatchSentOnCommit, BatchStarted, BatchStartedOnCommit, CallNotCommitted, CallNotCommittedYet, CallNotYetApplied,
     HeldRerun, HeldKeyedRerun, HeldSend, HeldBatchSend, HeldKeyedBatchSend, HeldKeyedSend, HeldStart,
     HeldBatchStart, HeldKeyedBatchStart, HeldKeyedStart, KeyConflict, MaybeBatchSent, MaybeBatchStarted,
     MaybeRerun, MaybeSent, MaybeSignaled, MaybeSignaledOrStarted, MaybeStarted, NotRead, NotRerun, NotSent,
     NotSignaled, NotSignaledOrStarted, NotStarted, Rerun, RerunHeld, RerunOnCommit, SendBatchHeld, SendHeld, Sent,
     SentOnCommit, SignalHeld, SignalOrStartHeld, Signaled, SignaledOpenRun, StartBatchHeld, StartHeld, Started,
-    StartedWithSignal, _RerunSource, _SignalTarget,
+    StartedOnCommit, StartedWithSignal, _RerunSource, _SignalTarget,
 )
 from ._reasons import (
     ApplyRefused, BatchItemKeyConflict, BatchItemRefused, BatchItemRunLimitFull, CallerTransactionFailed,
@@ -109,7 +109,7 @@ type TxKeyedBatchSendOutcome[R] = (
     | NotSent[DeployError[TxKeyedBatchSendDeploy]]
 )
 type TxStartOutcome[R] = (
-    StartHeld[R, HeldStart[R]] | NotStarted[CallerTransactionFailed[TxStartCallerCause]]
+    StartedOnCommit[R] | NotStarted[CallerTransactionFailed[TxStartCallerCause]]
     | NotStarted[InvalidCall[TxStartInvalid]] | NotStarted[DeployError[TxStartDeploy]]
 )
 type TxKeyedStartOutcome[R] = (
@@ -117,7 +117,7 @@ type TxKeyedStartOutcome[R] = (
     | NotStarted[InvalidCall[TxKeyedStartInvalid]] | NotStarted[DeployError[TxKeyedStartDeploy]]
 )
 type TxBatchStartOutcome[R] = (
-    StartBatchHeld[R, HeldBatchStart[R]] | NotStarted[BatchItemRefused]
+    BatchStartedOnCommit[R] | NotStarted[BatchItemRefused]
     | NotStarted[CallerTransactionFailed[TxBatchStartCallerCause]] | NotStarted[InvalidCall[TxBatchStartInvalid]]
     | NotStarted[DeployError[TxBatchStartDeploy]]
 )
