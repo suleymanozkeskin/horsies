@@ -338,8 +338,8 @@ fn let_value_at(tokens: &[TokenTree], after_name: usize) -> Option<usize> {
     None
 }
 
-/// The type path `X` of `X::call(..)`, `X::step_call(..)` or `X::inline_call(..)` at the start of `tokens`. Options of
-/// the call can follow (`X::step_call(..).deadline(..)`): the call keeps its definition.
+/// The type path `X` of a call of `X` at the start of `tokens`: `X::call(..)`, `X::step_call(..)`, `X::inline_call(..)`,
+/// `X::node_call(..)` or `X::child_call(..)`. Options of the call can follow (`X::step_call(..).deadline(..)`): the call keeps its definition.
 fn call_type_path(tokens: &[TokenTree]) -> Option<TokenStream> {
     type_path_of(tokens, &CALL_FUNCTIONS)
 }
@@ -1164,7 +1164,8 @@ impl Scanner<'_> {
         self.scan.task_targets.extend(paths);
     }
 
-    /// The type path of the call that a value is: `X::call(..)`, or a name that holds one.
+    /// The type path of the call that a value is: a call of `X` by one of `CALL_FUNCTIONS` (`X::node_call(..)`,
+    /// `X::child_call(..)`), or a name that holds one.
     fn call_type_path_of(&self, value: &[TokenTree]) -> Option<TokenStream> {
         call_type_path(value).or_else(|| {
             let name = name_of_value(value)?;

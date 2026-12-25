@@ -386,7 +386,7 @@ source = "the Rust projection form of this call, as its kind and names state"
 [[member]]
 owners = ["Task", "BlockingTask", "DurableFunction", "BlockingDurableFunction", "Graph"]
 names = ["call"]
-text = "Definition::call(input): the call value of a definition and its input, which every write, start and step takes; its optional inputs are builder methods"
+text = "Definition::call(input): the call value of a definition and its input, which every send, start and schedule takes; its optional inputs are builder methods"
 source = "a Rust language member, not a model call (Python and TypeScript pass the definition and the input as two arguments)"
 
 [[member]]

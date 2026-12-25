@@ -2026,6 +2026,37 @@ pub mod start_call_has_no_among {
     }
 }
 
+#[cfg(feature = "graph_child_call_has_no_delay")]
+pub mod graph_child_call_has_no_delay {
+    use crate::fixtures::*;
+    use horsies::Graph;
+    use std::time::Duration;
+    /// A graph child call has no `delay` method (E0599).
+    pub fn case(orders: Vec<Order>) {
+        let _ = Batch::child_call(orders).delay(Duration::from_secs(60));
+    }
+}
+
+#[cfg(feature = "graph_child_call_has_no_retention")]
+pub mod graph_child_call_has_no_retention {
+    use crate::fixtures::*;
+    use horsies::{Graph, Retention};
+    /// A graph child call has no `retention` method (E0599).
+    pub fn case(orders: Vec<Order>) {
+        let _ = Batch::child_call(orders).retention(Retention::days(1));
+    }
+}
+
+#[cfg(feature = "graph_start_call_has_no_among")]
+pub mod graph_start_call_has_no_among {
+    use crate::fixtures::*;
+    use horsies::Graph;
+    /// The call of a graph start names one definition, so it has no `among` method (E0599).
+    pub fn case(orders: Vec<Order>) {
+        let _ = Batch::call(orders).among([Batch::definition()]);
+    }
+}
+
 #[cfg(feature = "inline_step_call_has_no_deadline")]
 pub mod inline_step_call_has_no_deadline {
     use crate::fixtures::*;

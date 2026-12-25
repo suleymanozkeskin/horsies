@@ -1214,9 +1214,9 @@ impl<In, T, E> NodeCall<In, T, E> {
     }
 }
 
-/// A call of one durable function as a child: of a durable function (`run_child`, `start_child`) or of a graph (`g.child`). It has
-/// no `delay` and no `retention` method, so a call that sets one does not compile. Only `DurableFunction::child_call` makes
-/// it.
+/// A call of one durable function as a child: of a durable function (`run_child`, `start_child`) or of a graph
+/// (`g.child`). It has no `delay` and no `retention` method, so a call that sets one does not compile. Only
+/// `DurableFunction::child_call` and `BlockingDurableFunction::child_call` make it.
 #[derive(Debug)]
 pub struct DurableChildCall<In, T, E> {
     workflow_name: &'static str,

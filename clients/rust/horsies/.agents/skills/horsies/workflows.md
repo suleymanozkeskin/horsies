@@ -118,7 +118,7 @@ impl Graph for BasketTotals {
             .enumerate()
             .map(|(index, sku)| g.task(format!("stock_{index}"), CheckStock::node_call(Item { sku })))
             .collect();
-        let total_call = SumSizes::call(SizesInput { sizes: outcomes_of(&stock_nodes) });
+        let total_call = SumSizes::node_call(SizesInput { sizes: outcomes_of(&stock_nodes) });
         let total = if stock_nodes.is_empty() {
             g.task("total", total_call)
         } else {
