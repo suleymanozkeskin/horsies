@@ -42,6 +42,7 @@ async def test_a_blocking_call_on_a_thread_that_runs_an_event_loop_is_a_defect_t
     call: Callable[[horsies.Horsies], object],
 ) -> None:
     app = _app()
+    # guarantee: S16
     with pytest.raises(horsies.HorsiesDefect, match='a blocking client call was made on a thread that runs an event loop'):
         call(app)
 

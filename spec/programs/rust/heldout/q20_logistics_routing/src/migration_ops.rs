@@ -165,7 +165,7 @@ pub async fn check_version_move_outcome(
                 | WorkflowRunEvent::CommandApplied { .. }
                 | WorkflowRunEvent::EndRequested { .. }
                 | WorkflowRunEvent::EndHookNotStarted { .. }
-                | WorkflowRunEvent::ChildStepReleased { .. }
+                | WorkflowRunEvent::ChildStepKeptRunning { .. }
                 | WorkflowRunEvent::StepRecorded { .. }
                 | WorkflowRunEvent::DuplicateInboxItemDropped { .. } => {}
             }

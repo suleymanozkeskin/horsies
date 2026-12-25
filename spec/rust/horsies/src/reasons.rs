@@ -992,9 +992,9 @@ end_reasons! {
     EndJoinNotMet { not_completed: Vec<String>, total: u32, ended_at: Timestamp } => Never;
     /// (graph node) The node never ran: its `waits_for` join can no longer hold.
     NodeSkipped { node: String } => Never;
-    /// (child workflow step) The parent run ended and released the child run (`ChildAtParentEnd::KeepRunning`), which
+    /// (child workflow step) The parent run ended and left the child run (`ChildAtParentEnd::KeepRunning`), which
     /// keeps running.
-    ChildStepReleased { child: WorkflowRunId, released_at: Timestamp } => Never;
+    ChildStepKeptRunning { child: WorkflowRunId, parent_ended_at: Timestamp } => Never;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

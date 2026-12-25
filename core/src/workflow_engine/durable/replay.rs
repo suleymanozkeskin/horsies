@@ -885,21 +885,23 @@ impl ReplayCursor {
                     deadline_cause: None,
                 });
             }
-            DurableStepState::Released => {
-                let (Some(child), Some(released_at)) = (step.child_workflow_run_id, step.ended_at)
+            DurableStepState::KeptRunning => {
+                let (Some(child), Some(parent_ended_at)) =
+                    (step.child_workflow_run_id, step.ended_at)
                 else {
                     return Err(ReplayMismatch::of(
                         step_seq,
                         QuarantineDetail::record_unreadable(
                             UnreadableRecord::StepOutcome,
-                            &format!(
-                                "released step {step_seq} names no child run or no release time"
-                            ),
+                            &format!("kept step {step_seq} names no child run or no release time"),
                         ),
                     )
                     .into());
                 };
-                return Ok(DurableStepOutcome::Released { child, released_at });
+                return Ok(DurableStepOutcome::KeptRunning {
+                    child,
+                    parent_ended_at,
+                });
             }
             DurableStepState::Succeeded | DurableStepState::Failed => {}
         }
@@ -1114,7 +1116,11 @@ mod released_step_tests {
         child_workflow_run_id: Option<Uuid>,
         ended_at: Option<DateTime<Utc>>,
     ) -> RecordedStepRow {
-        step_in(DurableStepState::Released, child_workflow_run_id, ended_at)
+        step_in(
+            DurableStepState::KeptRunning,
+            child_workflow_run_id,
+            ended_at,
+        )
     }
 
     fn step_in(
@@ -1167,9 +1173,9 @@ mod released_step_tests {
         let at = DateTime::<Utc>::from_timestamp_micros(1_700_000_000_000_001).expect("a time");
         assert_eq!(
             decode(released_step(Some(child), Some(at))).expect("decodes"),
-            DurableStepOutcome::Released {
+            DurableStepOutcome::KeptRunning {
                 child,
-                released_at: at
+                parent_ended_at: at
             }
         );
     }

@@ -284,7 +284,7 @@ pub(crate) enum WorkflowRunEvent {
         /// The state that the step has after the change.
         state: WorkflowStepState,
     },
-    ChildStepReleased {
+    ChildStepKeptRunning {
         run: Uuid,
         event_seq: i64,
         step: u32,

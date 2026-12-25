@@ -1,4 +1,3 @@
-pub mod crash_rule;
 pub mod declared_options;
 pub mod error;
 pub mod exception_text;
@@ -13,7 +12,6 @@ pub(crate) mod result_blocks;
 pub mod seat_relay;
 pub mod send_types;
 
-pub use crash_rule::ProcessLossRetryCoverage;
 pub use declared_options::check_max_attempts;
 pub use error::{
     error_code_label, BuiltInTaskCode, CatalogOnlyCode, ContractCode, CustomCode,
@@ -58,7 +56,7 @@ pub use send_types::{
 #[cfg(test)]
 mod model_tests {
     use super::*;
-    use crate::catalog::{BuiltInCode, PROCESS_LOSS_CODES};
+    use crate::catalog::BuiltInCode;
 
     /// The one execution mode type maps each stored code and each stored
     /// text to its mode and back, and refuses every other code and text.
@@ -200,14 +198,5 @@ mod model_tests {
             custom.custom_code().map(CustomCode::as_str),
             Some("PAYMENT_DECLINED")
         );
-
-        let all_loss: Vec<String> = PROCESS_LOSS_CODES
-            .iter()
-            .map(|c| c.as_str().to_owned())
-            .collect();
-        let cov = ProcessLossRetryCoverage::of_codes(&all_loss);
-        assert!(!cov.own_crash_retried);
-        assert!(cov.all_process_losses_retried);
-        assert_eq!(cov.retried_process_loss_count, 8);
     }
 }

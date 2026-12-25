@@ -2404,19 +2404,19 @@ function decodeStepOutcome(
         ),
       };
 
-    case "child_step_released":
+    case "child_step_kept_running":
       return {
         erased: false,
         unreadable: false,
         outcome: notCompleted(
           {
-            kind: "CHILD_STEP_RELEASED" as const,
-            code: "CHILD_STEP_RELEASED" as const,
+            kind: "CHILD_STEP_KEPT_RUNNING" as const,
+            code: "CHILD_STEP_KEPT_RUNNING" as const,
             retry: "NEVER" as const,
             subject: { call },
-            detail: "the parent run ended and released the child run",
+            detail: "the parent run ended and the child run of this step kept running",
             child: makeWorkflowRunIdFromUuid(out.child),
-            releasedAt: microsToInstant(out.releasedAt),
+            parentEndedAt: microsToInstant(out.parentEndedAt),
           },
           undefined,
         ),

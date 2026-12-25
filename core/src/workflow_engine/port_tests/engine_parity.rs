@@ -521,7 +521,7 @@ impl Case {
                     Needs::TheValue,
                     DurableStepOutcome::Failed { .. }
                     | DurableStepOutcome::Cancelled { .. }
-                    | DurableStepOutcome::Released { .. },
+                    | DurableStepOutcome::KeptRunning { .. },
                 ) => failed_with("USER_ERR"),
             })
         })

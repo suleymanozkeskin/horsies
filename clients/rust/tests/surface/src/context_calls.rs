@@ -210,7 +210,7 @@ fn child_ended(end: RunEnd<Receipt, OrderError>) {
         RunEnd::Cancelled(cancelled) => {}
         RunEnd::DeadlinePassed(passed) => {}
         RunEnd::EndJoinNotMet(not_met) => {}
-        RunEnd::ChildStepReleased { child, released_at } => {}
+        RunEnd::ChildStepKeptRunning { child, parent_ended_at } => {}
     }
 }
 

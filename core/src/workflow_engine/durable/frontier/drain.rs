@@ -411,7 +411,7 @@ impl OpenSteps {
         cascades
     }
 
-    /// Keeps the released children and then the steps between two attempts that the slice
+    /// Keeps the kept children and then the steps between two attempts that the slice
     /// has `room` for, and answers whether the drain leaves a step. It keeps none of them
     /// when steps before them stay (`before`: the stop of the task steps left some, or a
     /// child waits for its resume): the steps get their end places in one order, however
@@ -422,7 +422,7 @@ impl OpenSteps {
         room: &mut PhaseRoom,
         hooks: &StepHookPlan,
     ) -> DrainRest {
-        // A released child has the event of its step and the one that names the child.
+        // A kept child has the event of its step and the one that names the child.
         let children = self.released_children.iter().map(|(step_seq, _child)| {
             SlicePiece::in_set_statements(2 + hooks.hook_count_of(*step_seq))
         });
@@ -484,7 +484,7 @@ async fn end_steps_in(
             step_seq: *step_seq,
             kind: DurableStepKind::ChildWorkflow,
             task_run_id: None,
-            state: DurableStepState::Released,
+            state: DurableStepState::KeptRunning,
             ended_rank: run.count_step_end(),
         });
     }

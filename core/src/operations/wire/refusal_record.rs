@@ -92,7 +92,7 @@ pub fn class_name(kind: &RefusalKind) -> &'static str {
         RefusalKind::StepNotRecordedYet => "StepNotRecordedYet",
         RefusalKind::GraphNotBuiltYet => "GraphNotBuiltYet",
         RefusalKind::FeedReaderNotRegistered => "FeedReaderNotRegistered",
-        RefusalKind::ChildStepReleased { .. } => "ChildStepReleased",
+        RefusalKind::ChildStepKeptRunning { .. } => "ChildStepKeptRunning",
         RefusalKind::CommandIdReused => "CommandIdReused",
     }
 }
@@ -274,9 +274,12 @@ fn payload(kind: &RefusalKind) -> Map<String, Value> {
             ("item", json!(item.get())),
             ("existing", run_json(existing)),
         ],
-        RefusalKind::ChildStepReleased { child, released_at } => vec![
+        RefusalKind::ChildStepKeptRunning {
+            child,
+            parent_ended_at,
+        } => vec![
             ("child", workflow_json(child)),
-            ("released_at", instant_json(released_at)),
+            ("parent_ended_at", instant_json(parent_ended_at)),
         ],
         RefusalKind::QuarantineNotCurrent { current } => vec![(
             "current",

@@ -744,7 +744,7 @@ pub async fn waits_and_reads(
                         hook,
                         code,
                     } => {}
-                    horsies::WorkflowRunEvent::ChildStepReleased { run, step, child } => {}
+                    horsies::WorkflowRunEvent::ChildStepKeptRunning { run, step, child } => {}
                     horsies::WorkflowRunEvent::StepRecorded {
                         run,
                         step,

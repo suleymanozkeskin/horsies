@@ -6,7 +6,7 @@ from horsies._errors import Error
 from horsies._outcomes import Completed, NotCompleted
 from horsies._reasons import (
     Cancelled,
-    ChildStepReleased,
+    ChildStepKeptRunning,
     DeadlinePassed,
     EndJoinNotMet,
     FailedOutcomeReturned,
@@ -38,7 +38,7 @@ def step_end_kind_of(end: object, subject: str) -> StepEndKind:
             return StepEndKind.CANCELLED
         case NotCompleted(reason=DeadlinePassed()):
             return StepEndKind.DEADLINE_PASSED
-        case NotCompleted(reason=ChildStepReleased()):
-            return StepEndKind.CHILD_RELEASED
+        case NotCompleted(reason=ChildStepKeptRunning()):
+            return StepEndKind.CHILD_KEPT_RUNNING
         case _:
             raise HorsiesDefect(subject, f'{end!r} is the end of no step')

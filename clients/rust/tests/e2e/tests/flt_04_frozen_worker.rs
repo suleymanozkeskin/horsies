@@ -136,7 +136,6 @@ fn check_step_attempts(
         assert_eq!(facts.len(), 2, "{key}: {facts:?}");
         match &facts[0] {
             AttemptFacts::Ended(ended) => {
-                // guarantee: L9
                 assert_eq!(&ended.worker, w1, "{key}: {ended:?}");
                 match &ended.end {
                     AttemptEnd::EndedByHorsies { code, ended_by, .. } => {

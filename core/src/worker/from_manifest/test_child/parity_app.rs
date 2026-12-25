@@ -641,7 +641,7 @@ fn text_of(outcome: &DurableStepOutcome) -> String {
         DurableStepOutcome::Succeeded(_) => "succeeded".to_owned(),
         DurableStepOutcome::Failed { error_code, .. } => format!("failed with {error_code}"),
         DurableStepOutcome::Cancelled { .. } => "cancelled".to_owned(),
-        DurableStepOutcome::Released { .. } => "released".to_owned(),
+        DurableStepOutcome::KeptRunning { .. } => "kept_running".to_owned(),
     }
 }
 

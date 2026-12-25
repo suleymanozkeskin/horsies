@@ -152,7 +152,7 @@ const SHORT_KINDS: ReadonlyMap<string, string> = new Map([
 ]);
 
 /** The facts of a step: `kind` is the kind of the step, and `state` tells the variants apart. */
-const STEP_FACTS: ReadonlySet<string> = new Set(["STEP_ENDED", "STEP_OPEN", "STEP_RELEASED", "STEP_SKIPPED"]);
+const STEP_FACTS: ReadonlySet<string> = new Set(["STEP_ENDED", "STEP_OPEN", "STEP_KEPT_RUNNING", "STEP_SKIPPED"]);
 
 /** The end of a run in its event: the members `end` and `cause` stand together in `ended`. */
 const RUN_ENDED_EVENTS: ReadonlySet<string> = new Set(["TASK_RUN_ENDED_EVENT", "WORKFLOW_RUN_ENDED_EVENT"]);
@@ -178,7 +178,7 @@ function heldCallRunInRecordedForm(run: Json): Json {
 /** Reasons whose `detail` is a sentence of the client, not a text of the core. */
 const OWN_DETAILS: ReadonlySet<string> = new Set([
   "CANCELLED",
-  "CHILD_STEP_RELEASED",
+  "CHILD_STEP_KEPT_RUNNING",
   "DEADLINE_PASSED",
   "END_JOIN_NOT_MET",
   "NODE_SKIPPED",

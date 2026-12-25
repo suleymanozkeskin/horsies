@@ -129,7 +129,7 @@ An event holds ids, names, codes, numbers and times. It never holds task input, 
 | `CommandAppliedEvent` | A command that changed no state was applied | `run`, `command`, `reason`, `issued_by` |
 | `EndRequestedEvent` | An end was requested | `run`, `window_ends_at`, `reason` (`EndRequestReasonErased` in `app.history` when the value codec of the app erased it) |
 | `EndHookNotStartedEvent` | An end hook started no run | `run`, `step`, `hook`, `code`: `DEPTH_LIMIT_REACHED`, `RUN_LIMIT_FULL` or `TARGET_IS_NOT_A_QUEUED_TASK` |
-| `ChildStepReleasedEvent` | A parent run ended and released a child run | `run`, `step`, `child` |
+| `ChildStepKeptRunningEvent` | A parent run ended and a child run kept running | `run`, `step`, `child` |
 | `DuplicateInboxItemDroppedEvent` | A duplicate inbox item was dropped when applied | `run`, `item_kind` |
 | `VersionMovedEvent` | A run moved to another version | `run`, `version` |
 | `VersionMoveRefusedEvent` | A move to another version was refused | `run`, `version`, `detail` |

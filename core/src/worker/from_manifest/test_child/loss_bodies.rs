@@ -261,7 +261,7 @@ fn end_of_the_step(step: DurableStepOutcome) -> DurableBodyResult {
     let ended = match step {
         DurableStepOutcome::Succeeded(_) => "succeeded".to_owned(),
         DurableStepOutcome::Failed { error_code, .. } => error_code,
-        other @ (DurableStepOutcome::Cancelled { .. } | DurableStepOutcome::Released { .. }) => {
+        other @ (DurableStepOutcome::Cancelled { .. } | DurableStepOutcome::KeptRunning { .. }) => {
             format!("{other:?}")
         }
     };

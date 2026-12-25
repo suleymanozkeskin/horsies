@@ -542,8 +542,8 @@ fn workflow_vectors() -> Vec<(&'static str, AnyEvent)> {
             }),
         ),
         (
-            "workflow_child_step_released",
-            workflow_notice(WorkflowRunNotice::ChildStepReleased {
+            "workflow_child_step_kept_running",
+            workflow_notice(WorkflowRunNotice::ChildStepKeptRunning {
                 run: vector_run(),
                 event_seq: 14,
                 step: number(2),
@@ -1516,8 +1516,8 @@ fn the_contract_is_the_snapshot_of_its_version() {
 }
 
 #[test]
-fn the_contract_version_of_the_feed_notice_is_twenty_seven() {
-    assert_eq!(EVENT_CONTRACT_VERSION, 27);
+fn the_contract_version_of_the_feed_notice_is_twenty_eight() {
+    assert_eq!(EVENT_CONTRACT_VERSION, 28);
 }
 
 fn is_of<E: UnionEvent>(event: &AnyEvent) -> bool {

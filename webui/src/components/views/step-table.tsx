@@ -23,7 +23,7 @@ const isOpen = (state: StepState): boolean => {
     case 'FAILED':
     case 'SKIPPED':
     case 'CANCELLED':
-    case 'RELEASED':
+    case 'KEPT_RUNNING':
       return false;
   }
 };
