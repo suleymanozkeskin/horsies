@@ -15,7 +15,11 @@ pub trait CallerConnection: Send {
     /// Executes a statement and answers the number of rows affected.
     fn execute(&mut self, statement: &str, params: &[&str]) -> Result<u64, CallerStatementError>;
     /// Runs a query and answers rows of column text values (`None` for SQL NULL).
-    fn query(&mut self, statement: &str, params: &[&str]) -> Result<Vec<Vec<Option<String>>>, CallerStatementError>;
+    fn query(
+        &mut self,
+        statement: &str,
+        params: &[&str],
+    ) -> Result<Vec<Vec<Option<String>>>, CallerStatementError>;
 }
 
 /// The connection of a blocking [`CallerTransaction`]: the connection of a driver ([`CallerConnection`]), or the
@@ -40,7 +44,11 @@ pub struct StepConnection {
 
 impl StepConnection {
     /// Runs one statement and answers its rows and the row count of its command.
-    pub fn execute(&mut self, statement: &str, params: &[SqlValue]) -> Result<StatementAnswer, DatabaseStatementFailed> {
+    pub fn execute(
+        &mut self,
+        statement: &str,
+        params: &[SqlValue],
+    ) -> Result<StatementAnswer, DatabaseStatementFailed> {
         unimplemented!("API design crate")
     }
 }
@@ -295,10 +303,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
     > {
         unimplemented!("API design crate")
     }
-    pub fn start<S: StartCall>(
-        &mut self,
-        call: S,
-    ) -> Result<StartHeld<S::Run>, OutboxCallReason> {
+    pub fn start<S: StartCall>(&mut self, call: S) -> Result<StartHeld<S::Run>, OutboxCallReason> {
         unimplemented!("API design crate")
     }
     pub fn start_keyed<S: StartCall>(
@@ -361,11 +366,7 @@ impl Schedules {
     }
     /// Changes a schedule that data owns to `schedule` (found by its name).
     // `change` takes the same `Schedule` value as `create` (not one argument per field).
-    pub fn change(
-        &self,
-        schedule: Schedule,
-        reason: &str,
-    ) -> CommandOutcome<ScheduleChangeReason> {
+    pub fn change(&self, schedule: Schedule, reason: &str) -> CommandOutcome<ScheduleChangeReason> {
         unimplemented!("API design crate")
     }
     pub fn remove(&self, name: &str, reason: &str) -> CommandOutcome<ScheduleRemoveReason> {
@@ -435,12 +436,7 @@ impl Limits {
 impl Feed {
     /// Registers a feed reader. A `FeedStart::After` position is exclusive. Retention keeps unread events up to
     /// `max_lag` (1 minute or more, no maximum); after that `acknowledge_and_read` can answer `FeedGap`.
-    pub fn register(
-        &self,
-        name: &str,
-        start: FeedStart,
-        max_lag: Duration,
-    ) -> RegisterOutcome {
+    pub fn register(&self, name: &str, start: FeedStart, max_lag: Duration) -> RegisterOutcome {
         unimplemented!("API design crate")
     }
     pub fn unregister(&self, name: &str) -> UnregisterOutcome {
@@ -477,11 +473,7 @@ impl Ops {
         unimplemented!("API design crate")
     }
     /// Asks a worker on any host to drain: it takes no new work and lets running work finish.
-    pub fn drain_worker(
-        &self,
-        worker: &WorkerId,
-        reason: &str,
-    ) -> CommandOutcome<DrainReason> {
+    pub fn drain_worker(&self, worker: &WorkerId, reason: &str) -> CommandOutcome<DrainReason> {
         unimplemented!("API design crate")
     }
     /// The registered versions of workflow `name` (every version when `version` is `None`).
@@ -631,11 +623,7 @@ impl Client {
         unimplemented!("API design crate")
     }
     /// Starts a new run from the input of a failed, cancelled or deadline-passed run (`Origin::RerunOf`).
-    pub fn rerun<R: RunRef>(
-        &self,
-        source: &R,
-        reason: &str,
-    ) -> RerunOutcome<R, R::RerunReason> {
+    pub fn rerun<R: RunRef>(&self, source: &R, reason: &str) -> RerunOutcome<R, R::RerunReason> {
         unimplemented!("API design crate")
     }
     pub fn rerun_keyed<R: RunRef>(
@@ -1222,10 +1210,7 @@ impl WorkflowContext {
     ) -> Result<KeyedSent<TaskRunRef<In, T, E>>, RecordedKeyedNewRunReason> {
         unimplemented!("API design crate")
     }
-    pub fn start<S: StartCall>(
-        &self,
-        call: S,
-    ) -> Result<Started<S::Run>, RecordedNewRunReason> {
+    pub fn start<S: StartCall>(&self, call: S) -> Result<Started<S::Run>, RecordedNewRunReason> {
         unimplemented!("API design crate")
     }
     pub fn start_keyed<S: StartCall>(
@@ -1282,11 +1267,7 @@ impl WorkflowContext {
     }
     /// Waits for the first member that comes, or for `until` (a `Duration` from now, or an instant). The other members go
     /// on: `wait_first_and_stop_others` stops them.
-    pub fn wait_first<M: WaitFirstMembers>(
-        &self,
-        members: M,
-        until: impl TimeBound,
-    ) -> M::Answer {
+    pub fn wait_first<M: WaitFirstMembers>(&self, members: M, until: impl TimeBound) -> M::Answer {
         unimplemented!("API design crate")
     }
     /// As `wait_first`, and stops the open steps and child runs among the members that did not come first (every one

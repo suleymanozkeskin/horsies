@@ -36,7 +36,7 @@ import {
   implement,
   ok,
 } from "horsies";
-import type { AppDatabase, ValueCodec } from "horsies";
+import type { AnyReasonCode, AppDatabase, MaybeReason, ValueCodec } from "horsies";
 
 import { LOST_REPLY_GIVE_UP } from "../support/give_up_bounds.ts";
 import { assertDone, assertKind, assertOk } from "../support/outcomes.ts";
@@ -44,6 +44,17 @@ import { withTempDatabase } from "../support/pg.ts";
 
 const TEST_TIMEOUT_MS = 60_000;
 const TWO_MINUTES = Duration.minutes(2);
+
+/** With `TWO_MINUTES` above the five minutes in which a send can still arrive. */
+const FOUR_MINUTES = Duration.minutes(4);
+
+/** The repeat was refused with `refusal`, and the first call can still arrive for a while. */
+function assertMayArrive(reason: MaybeReason, refusal: AnyReasonCode): void {
+  assert.ok(reason.kind === "LOST_REPLY", JSON.stringify(reason));
+  assert.ok(reason.why.kind === "REPEAT_REFUSED_FIRST_MAY_ARRIVE", JSON.stringify(reason));
+  assert.equal(reason.why.refusal, refusal);
+}
+
 const AT_ONCE = Duration.seconds(0);
 const TENANTS_NAME = "refusals_tenants";
 
@@ -249,7 +260,7 @@ describe("a deadline that passes before the call is applied", () => {
     });
   });
 
-  test("a repeat of a send that did not commit is refused for its passed deadline", { timeout: TEST_TIMEOUT_MS }, async () => {
+  test("a refused repeat of a send is final once the first call can no longer arrive", { timeout: TEST_TIMEOUT_MS }, async () => {
     await withRuntime("late_repeat", async (rt) => {
       rt.loseReplyUntilGiveUp("SEND");
 
@@ -258,6 +269,8 @@ describe("a deadline that passes before the call is applied", () => {
       // The other database never saw a commit of the first call.
       await withRuntime("late_repeat_other", async (other) => {
         assertDone(await other.clock.advance(TWO_MINUTES));
+        assertMayArrive(assertKind(await other.app.repeat(lost), "MAYBE_SENT").reason, "DEADLINE_NOT_AFTER_DUE_TIME");
+        assertDone(await other.clock.advance(FOUR_MINUTES));
 
         const { reason } = assertKind(await other.app.repeat(lost), "NOT_SENT");
 
@@ -267,7 +280,7 @@ describe("a deadline that passes before the call is applied", () => {
     });
   });
 
-  test("a repeat of a batch that did not commit names the item whose deadline passed", { timeout: TEST_TIMEOUT_MS }, async () => {
+  test("a refused repeat of a batch names the item, and is final once the first call can no longer arrive", { timeout: TEST_TIMEOUT_MS }, async () => {
     await withRuntime("late_batch", async (rt) => {
       const items = [{ input: { label: "no deadline" } }, { input: { label: "late" }, deadline: await inOneMinute(rt) }];
 
@@ -277,6 +290,8 @@ describe("a deadline that passes before the call is applied", () => {
 
       await withRuntime("late_batch_other", async (other) => {
         assertDone(await other.clock.advance(TWO_MINUTES));
+        assertMayArrive(assertKind(await other.app.repeat(lost), "MAYBE_BATCH_SENT").reason, "BATCH_ITEM_REFUSED");
+        assertDone(await other.clock.advance(FOUR_MINUTES));
 
         const { reason } = assertKind(await other.app.repeat(lost), "NOT_SENT");
 

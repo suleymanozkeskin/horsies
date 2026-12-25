@@ -11,7 +11,14 @@ from zoneinfo import ZoneInfo
 import pytest
 
 import horsies
-from horsies._reasons import CallName, HorsiesDefect, LostReply, ReasonSubject, RetryCondition
+from horsies._reasons import (
+    CallName,
+    HorsiesDefect,
+    LostReply,
+    ReasonSubject,
+    ReplyLost,
+    RetryCondition,
+)
 from horsies.core.outcome_map import WriteVerb, failed_write
 from horsies.core.refusals import CallAgainWire, LostWriteWire
 from tests.flow_support import Num, ok_task
@@ -71,6 +78,7 @@ def _call_again(call: CallName) -> CallAgainWire:
 def _unkeyed_lost(call: CallName) -> LostWriteWire:
     return LostWriteWire(
         retry=RetryCondition.ONLY_AS_REPEAT,
+        why=ReplyLost(),
         subject=_subject(call),
         detail='lost repeat',
         new_runs=(),
@@ -82,6 +90,7 @@ def _unkeyed_lost(call: CallName) -> LostWriteWire:
 def _keyed_lost(call: CallName) -> LostWriteWire:
     return LostWriteWire(
         retry=RetryCondition.SAME_CALL_AGAIN,
+        why=ReplyLost(),
         subject=_subject(call),
         detail='lost keyed',
         new_runs=(),

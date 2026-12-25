@@ -11,7 +11,7 @@ import { err, HorsiesDefect, ok } from "../../horsies/src/engine/results.ts";
 import { h } from "../../horsies/src/engine/schema.ts";
 import { Duration, DurationNotWholeMicroseconds, durationToMicros } from "../../horsies/src/engine/units.ts";
 import type { DefinitionsInternal } from "../../horsies/src/engine/definitions.ts";
-import { lostCallOf, makeLostReply, parseLostCallTextForm, refusalFromRecord } from "../../horsies/src/engine/results.ts";
+import { REPLY_LOST, lostCallOf, makeLostReply, parseLostCallTextForm, refusalFromRecord } from "../../horsies/src/engine/results.ts";
 import type { SchemaResult } from "../../horsies/src/engine/schema.ts";
 import { completed, reviveCancelledStep, reviveDeclaredOrSystemError, reviveFailedStep } from "../../horsies/src/engine/schema.ts";
 import { serializeDefinitions } from "../../horsies/src/engine/serialize.ts";
@@ -89,8 +89,8 @@ describe("Duration holds microseconds", () => {
 
 describe("reasons of the wire", () => {
   it("a lost reply follows the key of the call", () => {
-    const keyed = makeLostReply({ call: "SEND" }, "d", { retry: "SAME_CALL_AGAIN" });
-    const unkeyed = makeLostReply({ call: "SEND" }, "d", { retry: "ONLY_AS_REPEAT" });
+    const keyed = makeLostReply({ call: "SEND" }, "d", { retry: "SAME_CALL_AGAIN", why: REPLY_LOST });
+    const unkeyed = makeLostReply({ call: "SEND" }, "d", { retry: "ONLY_AS_REPEAT", why: REPLY_LOST });
 
     const ofCommand = refusalFromRecord(
       record({ code: "OUTCOME_UNKNOWN_READS_THE_STATE" }),
@@ -103,7 +103,7 @@ describe("reasons of the wire", () => {
   });
 
   it("the lost call text and run ids stay out of the reason", () => {
-    const reason = makeLostReply({ call: "SEND" }, "d", { retry: "ONLY_AS_REPEAT", text: "lost-text" });
+    const reason = makeLostReply({ call: "SEND" }, "d", { retry: "ONLY_AS_REPEAT", why: REPLY_LOST, text: "lost-text" });
 
     assert.equal(lostCallOf(reason).text, "lost-text");
     assert.equal(Object.keys(reason).includes("text"), false);
@@ -111,7 +111,7 @@ describe("reasons of the wire", () => {
 
   it("a lost reply that the client did not make has no lost call facts", () => {
     assert.throws(
-      () => lostCallOf({ kind: "LOST_REPLY", code: "LOST_REPLY", retry: "ONLY_AS_REPEAT", subject: { call: "SEND" }, detail: "" }),
+      () => lostCallOf({ kind: "LOST_REPLY", code: "LOST_REPLY", retry: "ONLY_AS_REPEAT", why: { kind: "REPLY_LOST" }, subject: { call: "SEND" }, detail: "" }),
       HorsiesDefect,
     );
   });
@@ -138,7 +138,7 @@ describe("reasons of the wire", () => {
   });
 
   it("OUTCOME_UNKNOWN decodes to a lost reply that only app.repeat repairs", () => {
-    const reason = refusalFromRecord(record({ code: "OUTCOME_UNKNOWN", payload: { lost_call: { keying: "UNKEYED", text: "t", new_runs: [] } } }));
+    const reason = refusalFromRecord(record({ code: "OUTCOME_UNKNOWN", payload: { why: { kind: "REPLY_LOST" }, lost_call: { keying: "UNKEYED", text: "t", new_runs: [] } } }));
 
     assert.equal(reason.kind, "LOST_REPLY");
     assert.equal("retry" in reason ? reason.retry : "", "ONLY_AS_REPEAT");
