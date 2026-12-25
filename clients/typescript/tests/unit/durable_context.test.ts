@@ -289,6 +289,7 @@ describe("waitFirst answers name their member", () => {
       nine,
       { 1: arrival, b: arrival },
       { "a-b": arrival, b: arrival },
+      { _: arrival, b: arrival },
       { "": arrival, b: arrival },
       { __proto__: arrival, b: arrival, c: arrival },
       { ["__proto__"]: arrival, b: arrival },

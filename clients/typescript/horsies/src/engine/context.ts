@@ -3335,7 +3335,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     const misnamed = names.find((name) => !isMemberName(name));
 
     if (misnamed !== undefined) {
-      throw new HorsiesDefect("ctx.waitFirst", `${JSON.stringify(misnamed)} is no member name: a name is an identifier, and not __proto__`);
+      throw new HorsiesDefect("ctx.waitFirst", `${JSON.stringify(misnamed)} is no member name: a name is an identifier, not _ alone and not __proto__`);
     }
 
     const ans = await this.#waitFirstAt(listed, options);

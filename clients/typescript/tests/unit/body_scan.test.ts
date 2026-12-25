@@ -209,6 +209,7 @@ describe("body scan: the names of a ctx.waitFirst", () => {
       ["{ 1: a, b }", "WAIT_MEMBER_NAME_NOT_IDENTIFIER"],
       [`{ "a-b": a, b }`, "WAIT_MEMBER_NAME_NOT_IDENTIFIER"],
       ["{ __proto__: a, b, c }", "WAIT_MEMBER_NAME_NOT_IDENTIFIER"],
+      ["{ _: a, b }", "WAIT_MEMBER_NAME_NOT_IDENTIFIER"],
     ];
 
     for (const [members, code] of cases) {
@@ -218,7 +219,7 @@ describe("body scan: the names of a ctx.waitFirst", () => {
 
   it("refuses no object literal with 2 to 8 identifier names", () => {
     assert.deepEqual(faultsOf("{ paid: a, cancelled: b }"), []);
-    assert.deepEqual(faultsOf(`{ a, b, c, d, e, f, g, "h_1": x.h }`), []);
+    assert.deepEqual(faultsOf(`{ __: a, _b: b, c, d, e, f, g, "h_1": x.h }`), []);
   });
 });
 

@@ -4009,12 +4009,12 @@ export type NamedWaitMembers = Readonly<Record<string, WaitMember<unknown>>>;
 export type FirstOf<M extends NamedWaitMembers> = {
   [K in keyof M & string]: First<K, AnswerOf<M[K]>>;
 }[keyof M & string];
-/** `M` when it names two members or more, with no numeric name and no `__proto__`. A `waitFirst` of one member is
+/** `M` when it names two members or more, with no numeric name, no `_` and no `__proto__`. A `waitFirst` of one member is
  * `wait`. The maximum of 8 is checked at run time. */
 export type TwoOrMoreMembers<M> = [keyof M] extends [never]
   ? never
   : IsUnion<keyof M> extends true
-    ? Extract<keyof M, number | `${number}` | "__proto__"> extends never
+    ? Extract<keyof M, number | `${number}` | "_" | "__proto__"> extends never
       ? M
       : never
     : never;

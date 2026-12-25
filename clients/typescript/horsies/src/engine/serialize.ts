@@ -83,7 +83,7 @@ const NAMED_WAIT_FAULT_TEXT: Readonly<Record<NamedWaitFaultCode, string>> = {
   WAIT_MEMBER_NAME_NOT_LITERAL: "a member name of ctx.waitFirst is computed",
   WAIT_MEMBER_COUNT_ABOVE_MAXIMUM: "ctx.waitFirst names more than 8 members",
   WAIT_MEMBER_NAME_EMPTY: "a member of ctx.waitFirst has the empty name",
-  WAIT_MEMBER_NAME_NOT_IDENTIFIER: "a member name of ctx.waitFirst is not an identifier, or is __proto__",
+  WAIT_MEMBER_NAME_NOT_IDENTIFIER: "a member name of ctx.waitFirst is not an identifier, or is _ or __proto__",
 };
 
 /** The schema of the published value declaration `published`. Pure. */
