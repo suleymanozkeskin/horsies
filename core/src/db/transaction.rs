@@ -33,6 +33,7 @@ use super::ddl::PartitionDdl;
 use super::deadline::{WorkDeadline, WORST_END_AFTER_DEADLINE};
 use super::failure::{AbortedBy, NotSentCause, StatementFailure};
 use super::feed_tap::{FeedTap, TappedGroup, READ_OWN_GROUPS};
+use super::idle_transaction::{idle_bound_sql, IdleBoundScope};
 use super::pool::{CancelTarget, LateCancel, PooledConnection};
 use super::statement::{
     BoundStatement, CountedFirstRows, CountedRows, ParameterType, SqlScript, StatementProtocol,
@@ -40,7 +41,6 @@ use super::statement::{
 use crate::broker::migrations::proof::{InstallLockHeld, SchemaChange};
 use crate::broker::retention_class_cache::RetentionClassCache;
 use crate::core::history::rerun::SqlStateOf;
-use crate::core::length::postgres_millis_setting;
 
 /// The isolation level of a transaction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,10 +136,9 @@ impl TransactionCommand {
     /// `deadline`. A connection that keeps its session has the bound of an idle
     /// transaction from its setup. A connection through PgBouncer in transaction
     /// mode has no session of its own, so its `BEGIN` sets the bound for the
-    /// transaction, in the same message: the time left of the unit, and the
-    /// longest end of a statement after its deadline. `SET LOCAL` takes no
-    /// snapshot, so the first statement of the caller still does. Reads the
-    /// monotonic clock.
+    /// transaction, in the same message ([`idle_bound_sql`]): the time left of the
+    /// unit, and the longest end of a statement after its deadline. A transaction at
+    /// `REPEATABLE READ` takes its snapshot there. Reads the monotonic clock.
     pub(crate) fn text(
         self,
         protocol: StatementProtocol,
@@ -149,10 +148,9 @@ impl TransactionCommand {
         match (self, protocol) {
             (TransactionCommand::Begin(_), StatementProtocol::UnnamedOnly) => {
                 let left = deadline.left().unwrap_or(Duration::ZERO);
-                let bound = postgres_millis_setting(left.saturating_add(WORST_END_AFTER_DEADLINE));
-                Cow::Owned(format!(
-                    "{sql}; SET LOCAL idle_in_transaction_session_timeout = '{bound}'"
-                ))
+                let bound = left.saturating_add(WORST_END_AFTER_DEADLINE);
+                let set_bound = idle_bound_sql(bound, IdleBoundScope::Transaction);
+                Cow::Owned(format!("{sql}; {set_bound}"))
             }
             (TransactionCommand::Begin(_), StatementProtocol::PreparedPerConnection)
             | (TransactionCommand::Commit | TransactionCommand::Rollback, _) => Cow::Borrowed(sql),

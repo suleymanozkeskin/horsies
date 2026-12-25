@@ -74,6 +74,7 @@ use super::failure::{
     SqlStateSubject, StatementFailure, UnknownOutcomeCause,
 };
 use super::feed_tap::FeedTap;
+use super::idle_transaction::{idle_bound_sql, IdleBoundScope};
 use super::leaf_statements::{Kept, LeafStatements, LEAF_STATEMENTS_OF_A_CONNECTION};
 use super::notice::{ConnectionNotices, NoticeSlot};
 use super::payload::{OversizedEvictions, OversizedPayload, Payload, PayloadFit, PAYLOAD_LIMIT};
@@ -90,7 +91,6 @@ use super::transaction::{BEGIN_STATEMENT_NAME, COMMIT_STATEMENT_NAME, ROLLBACK_S
 use crate::broker::migrations::proof::{InstallLockHeld, SchemaChange};
 use crate::broker::retention_class_cache::RetentionClassCache;
 use crate::broker::send_defaults_cache::SendDefaultsCache;
-use crate::core::length::postgres_millis_setting;
 use crate::core::width::usize_of_u32;
 use crate::process_runtime::spawn_on_process_runtime;
 
@@ -695,22 +695,8 @@ impl Manager for CoreManager {
     }
 }
 
-/// The text that sets `idle_in_transaction_session_timeout` of a kept session to
-/// `bound`. A shorter value that the server, the database, the role or the URL gives
-/// stays: `0` is no limit. A client that stands still inside a transaction keeps its
-/// socket open, so without this setting the server keeps the locks of the
-/// transaction until the process ends.
-fn idle_transaction_setup_sql(bound: Duration) -> String {
-    let bound = postgres_millis_setting(bound);
-    format!(
-        "SELECT set_config('idle_in_transaction_session_timeout', '{bound}', false) \
-         WHERE current_setting('idle_in_transaction_session_timeout')::interval \
-               NOT BETWEEN interval '1 ms' AND interval '{bound}'"
-    )
-}
-
 /// Runs [`KEPT_SESSION_SETUP_SQL`] and sets the bound of an idle transaction
-/// ([`idle_transaction_setup_sql`]) on a new connection of a pool that keeps
+/// ([`idle_bound_sql`]) on a new connection of a pool that keeps
 /// its session, in one script, within the plan's connection attempt bound. A
 /// pool in PgBouncer transaction mode runs nothing: there each `BEGIN` sets the
 /// bound ([`TransactionCommand::text`]).
@@ -730,7 +716,7 @@ async fn set_up_session(
             let bound = plan.attempt_bound();
             let script = format!(
                 "{KEPT_SESSION_SETUP_SQL}; {}",
-                idle_transaction_setup_sql(idle_transaction_bound)
+                idle_bound_sql(idle_transaction_bound, IdleBoundScope::Session)
             );
             let cause = match tokio::time::timeout(bound, client.batch_execute(&script)).await {
                 Ok(Ok(())) => return Ok(()),

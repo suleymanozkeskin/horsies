@@ -86,7 +86,7 @@
 )]
 
 use crate::client::IdClock;
-use crate::core::length::{millis_rounded_up, postgres_millis_setting};
+use crate::core::length::millis_rounded_up;
 use crate::workflow_engine::durable::inline_step::step_attempt_claimed_at;
 use crate::workflow_engine::durable::invalid_call::InvalidDurableCall;
 use std::collections::BTreeSet;
@@ -125,7 +125,7 @@ use crate::core::task::error::{ErrorCodeText, ErrorCodeTextRefusal};
 use crate::core::value_codec::{
     encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
 };
-use crate::db::{classify_transient_or_deploy, SqlStateClassification};
+use crate::db::{body_limits_sql, classify_transient_or_deploy, SqlStateClassification};
 use crate::db::{core_statement_settings, server_statement_settings};
 use crate::db::{
     AbortedBy, CancelRequestOutcome, CancelTarget, CheckoutFailure, CorePool, CountedFirstRows,
@@ -2739,8 +2739,9 @@ async fn step_hooks_in(
 /// Sets the limits of the body for the rest of the transaction, in one statement:
 /// `remaining_ms` for each statement and for each wait for a lock, and that time
 /// and [`WORST_END_AFTER_DEADLINE`] for the code of the user between two
-/// statements. The watchdog of the body ends a body that runs past its budget, so
-/// the server ends only the transaction of a process that stands still.
+/// statements, or the shorter value of the server ([`body_limits_sql`]). The
+/// watchdog of the body ends a body that runs past its budget, so this bound ends
+/// only the transaction of a process that stands still.
 async fn apply_body_limits(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -2751,12 +2752,7 @@ async fn apply_body_limits(
     let idle = Duration::from_millis(remaining_ms)
         .saturating_add(WORST_END_AFTER_DEADLINE)
         .min(Duration::from_millis(STATEMENT_TIMEOUT_MAXIMUM_MS));
-    let idle = postgres_millis_setting(idle);
-    let sql = format!(
-        "SELECT set_config('statement_timeout', '{clamped}ms', true), \
-                set_config('lock_timeout', '{clamped}ms', true), \
-                set_config('idle_in_transaction_session_timeout', '{idle}', true)"
-    );
+    let sql = body_limits_sql(clamped, idle);
     execute_unnamed_in(
         tx,
         log,

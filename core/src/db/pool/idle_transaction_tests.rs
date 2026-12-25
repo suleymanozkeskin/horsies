@@ -152,12 +152,10 @@ fn the_bound_covers_the_longest_unit_of_the_pool() {
     assert_eq!(of(30, beat(120)), Duration::from_secs(130));
 }
 
-/// Behind a transaction pooler the session keeps the value of the server, and each
-/// transaction has the bound: a session setting would reach other clients.
-#[tokio::test]
-async fn a_begin_in_transaction_mode_sets_the_bound_for_its_transaction_only() {
-    let database = TestDatabase::create_empty().await;
-    let pool = pool_on(&database, StatementProtocol::UnnamedOnly);
+/// The bound inside a transaction whose unit has 20 s, and the one of the session
+/// after its commit, on a pool for a transaction pooler.
+async fn bounds_of_a_pooled_transaction(database: &TestDatabase) -> (String, String) {
+    let pool = pool_on(database, StatementProtocol::UnnamedOnly);
     let mut connection = checkout(&pool).await;
     let read = READ_BOUND.bind().finish();
     let deadline = WorkDeadline::caller_work(Duration::from_secs(20));
@@ -173,6 +171,26 @@ async fn a_begin_in_transaction_mode_sets_the_bound_for_its_transaction_only() {
     );
     transaction.commit(deadline).await.expect("commit");
     let after = bound_of(&connection.query(&read, deadline).await.expect("read after"));
+    (inside, after)
+}
+
+/// The shorter value of the server also holds inside a transaction that a transaction
+/// pooler serves.
+#[tokio::test]
+async fn a_begin_in_transaction_mode_leaves_a_shorter_value_of_the_server() {
+    let database = TestDatabase::create_empty().await;
+    set_on_the_database(&database, "5s").await;
+    let bounds = bounds_of_a_pooled_transaction(&database).await;
+    assert_eq!(bounds, ("5s".to_owned(), "5s".to_owned()));
+    database.drop().await;
+}
+
+/// Behind a transaction pooler the session keeps the value of the server, and each
+/// transaction has the bound: a session setting would reach other clients.
+#[tokio::test]
+async fn a_begin_in_transaction_mode_sets_the_bound_for_its_transaction_only() {
+    let database = TestDatabase::create_empty().await;
+    let (inside, after) = bounds_of_a_pooled_transaction(&database).await;
     let millis: u64 = inside
         .strip_suffix("ms")
         .and_then(|number| number.parse().ok())
@@ -188,7 +206,6 @@ async fn a_begin_in_transaction_mode_sets_the_bound_for_its_transaction_only() {
         "the time left of 20 s, and 10 s: {inside}"
     );
     assert_eq!(after, "0", "the value of the server after the commit");
-    drop(connection);
     database.drop().await;
 }
 
@@ -203,8 +220,10 @@ async fn only_a_begin_in_transaction_mode_carries_the_bound() {
     );
     assert_eq!(
         begin.text(StatementProtocol::UnnamedOnly, deadline),
-        "BEGIN ISOLATION LEVEL READ COMMITTED; \
-         SET LOCAL idle_in_transaction_session_timeout = '40000ms'"
+        format!(
+            "BEGIN ISOLATION LEVEL READ COMMITTED; {}",
+            idle_bound_sql(Duration::from_secs(40), IdleBoundScope::Transaction)
+        )
     );
     for command in [TransactionCommand::Commit, TransactionCommand::Rollback] {
         assert_eq!(

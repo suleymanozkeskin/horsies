@@ -191,12 +191,45 @@ const READ_LIMITS: &str = "SELECT concat_ws(' ', current_setting('statement_time
      current_setting('lock_timeout'), current_setting('idle_in_transaction_session_timeout'))";
 
 /// The session of a step has a bound for an idle transaction, and the code of a body may take
-/// longer than it: the body gets its own bound, above its budget, so the watchdog ends it first.
+/// longer than it: the body gets its own bound, above its budget, so the watchdog ends it first. A
+/// shorter value of the server stays.
 #[tokio::test]
 async fn the_code_of_a_body_may_run_for_its_whole_budget_between_two_statements() {
+    assert_eq!(
+        limits_of_a_body("0").await,
+        "3s 3s 13s",
+        "the budget of 3 s for a statement and a lock, and 10 s more for the code"
+    );
+    assert_eq!(limits_of_a_body("1h").await, "3s 3s 13s", "a longer one");
+    assert_eq!(
+        limits_of_a_body("5s").await,
+        "3s 3s 5s",
+        "the shorter value of the server stays"
+    );
+}
+
+/// What the body of a step with a budget of 3 s reads, on a database whose sessions have
+/// `server` as their bound of an idle transaction.
+async fn limits_of_a_body(server: &str) -> String {
     let fx = DurableFixture::new().await;
+    fx.db
+        .client()
+        .batch_execute(&format!(
+            "DO $d$ BEGIN EXECUTE format( \
+                 'ALTER DATABASE %I SET idle_in_transaction_session_timeout = %L', \
+                 current_database(), '{server}'); END $d$"
+        ))
+        .await
+        .expect("the value of the server");
     let _run = fx.start_parent(b"{}").await;
-    let target = database_target(&fx);
+    // Its connection opens after the choice of the database.
+    let steps = handle_for_test_url(fx.db.url())
+        .database_step_pool(NonZeroU32::MIN, false)
+        .expect("the settings of a test database are accepted");
+    let target = DatabaseStepTarget {
+        pool: Arc::new(steps),
+        ..database_target(&fx)
+    };
     let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
     let (seen, mut read) = tokio::sync::mpsc::unbounded_channel::<String>();
     let options = long_wake_up(&fx);
@@ -228,11 +261,7 @@ async fn the_code_of_a_body_may_run_for_its_whole_budget_between_two_statements(
     )
     .await;
     assert!(ended.is_ok(), "{ended:?}");
-    assert_eq!(
-        read.try_recv().expect("the limits of the body"),
-        "3s 3s 13s",
-        "the budget of 3 s for a statement and a lock, and 10 s more for the code"
-    );
+    read.try_recv().expect("the limits of the body")
 }
 
 /// Which object each name without a schema means on the session that runs it, and whether that is

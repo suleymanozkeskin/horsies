@@ -45,6 +45,7 @@ mod failure;
 mod feed_tap;
 #[cfg(test)]
 mod feed_tap_tests;
+mod idle_transaction;
 mod leaf_statements;
 pub(crate) mod listener;
 mod notice;
@@ -79,6 +80,7 @@ pub use environment::{
     PasswordFileMatch, PasswordFileRead, PasswordLookup, VariableRule, LIBPQ_VARIABLES,
     PASSWORD_VARIABLE,
 };
+pub(crate) use idle_transaction::body_limits_sql;
 pub use schema::HORSIES_SCHEMA;
 pub(crate) use schema::{horsies_schema, horsies_search_path, HORSIES_SEARCH_PATH};
 // The name of the password file in the home directory, for the tests of a
