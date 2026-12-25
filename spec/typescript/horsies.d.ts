@@ -6223,6 +6223,11 @@ export interface Horsies extends WriteCalls<"APP">, RunCommands<"APP"> {
    * oldest served schema version is above this build stops at once (`DATABASE_SCHEMA_NEWER_THAN_CLIENT`, with
    * `SchemaVersions` as `subject.target`). */
   serve(): Promise<Ok<WorkerStopped> | Err<ServeFaults>>;
+  /** The same app with `giveUpAfter` as the bound of its calls (zero is one try), in place of the bound of the app. It
+   * shares the connections: `close()` on either closes both. A call in a caller's transaction is not repeated, so the
+   * bound does not change it. Two bounds are defects (`HorsiesDefect`), as the call has no refusal for them: a negative
+   * bound and a bound with a part below a microsecond. */
+  withGiveUpAfter(giveUpAfter: Duration): Horsies;
   /** Closes the connections of the app. A call of the app after it is a defect. A worker of the app that still drains
    * has connections of its own: the calls of its running attempts go on. `await using app = ...` closes it at the end of
    * the block. */

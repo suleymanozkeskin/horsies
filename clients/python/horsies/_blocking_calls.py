@@ -890,6 +890,22 @@ class Horsies(NoWaitApp):
         _ = (kind, error, trace)
         self._core.close_blocking()
 
+    def with_give_up_after(self, give_up_after: timedelta) -> Horsies:
+        """The same app with `give_up_after` as the bound of its calls (zero is one try), in place of the bound of the app.
+                It shares the connections: `close()` on either closes both. A call in a caller's transaction is not repeated, so the
+                bound does not change it.
+
+                Two bounds are defects (`HorsiesDefect`), as the call has no refusal for them: a negative bound, and a bound above
+                18446744073709551615 microseconds. A `timedelta` holds no part below a microsecond."""
+        from horsies._give_up import give_up_micros
+
+        app = Horsies(
+            self._core.client.with_give_up_after(give_up_micros(give_up_after)), self._definitions, self._database, self._worker, self._value_codec,
+        )
+        app._notice_handlers = self._notice_handlers
+        app._ops = Ops(app._core, self._worker, self._notice_handlers, _workflow_segment_limits(self._definitions))
+        return app
+
     def close(self) -> None:
         """Closes the connections of the app. A call made after it is a defect. A worker of the app that still drains has
                 connections of its own: the calls of its running attempts go on."""

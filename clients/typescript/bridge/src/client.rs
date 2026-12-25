@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use horsies_core::check::{check_client, ClientInputs, LostWorkerLine};
 use horsies_core::client::{
-    CallForm, CancellationToken, ClientCore, ClientFamily, CloseOutcome, ServeStopped,
-    WorkerStopCause,
+    CallForm, CallGiveUp, CancellationToken, ClientCore, ClientFamily, CloseOutcome, GiveUpAfter,
+    ServeStopped, WorkerStopCause,
 };
 use horsies_core::host::{AppCode, ServedApp};
 use horsies_core::operations::wire::{AppCall, WireReply};
@@ -117,6 +117,8 @@ pub struct CoreClient {
     /// web UI handler): the standalone client, or the app client of the test
     /// runtime.
     web_client: Option<Arc<ClientCore>>,
+    /// The bound of the calls of this handle (`withGiveUpAfter`).
+    give_up: CallGiveUp,
 }
 
 impl CoreClient {
@@ -127,6 +129,7 @@ impl CoreClient {
         Self {
             target: ClientTarget::TestRuntime(slot),
             web_client: Some(web_client),
+            give_up: CallGiveUp::AppDefault,
         }
     }
 
@@ -205,6 +208,7 @@ pub fn create_core_client(
                     client: Some(CoreClient {
                         target: ClientTarget::Standalone(Arc::clone(&core_client)),
                         web_client: Some(core_client),
+                        give_up: CallGiveUp::AppDefault,
                     }),
                     problems: None,
                 })
@@ -220,6 +224,20 @@ pub fn create_core_client(
 
 #[napi]
 impl CoreClient {
+    /// The same client with `micros` as the `give_up_after` of its app calls.
+    /// It shares the connections and the close.
+    #[napi(ts_return_type = "NativeEnvelope<CoreClient>")]
+    pub fn with_give_up_after(&self, micros: BigInt) -> Envelope<CoreClient> {
+        sync_call("CoreClient.with_give_up_after", || {
+            let (_negative, micros, _lossless) = micros.get_u64();
+            Envelope::Value(CoreClient {
+                target: self.target.clone(),
+                web_client: self.web_client.clone(),
+                give_up: CallGiveUp::Own(GiveUpAfter::from_micros(micros)),
+            })
+        })
+    }
+
     #[napi(ts_return_type = "Promise<NativeEnvelope<NativeWireReply>>")]
     pub fn run_wire<'env>(
         &self,
@@ -228,13 +246,14 @@ impl CoreClient {
         values: Uint8Array,
     ) -> napi::Result<Object<'env>> {
         let target = self.target.clone();
+        let give_up = self.give_up;
         let call = wire_call_of(&meta, &values);
         spawn_wire_operation(
             env,
             "CoreClient.run_wire",
             call,
             move |_core, call| async move {
-                let reply = dispatch_wire_on_target(target, call, CallForm::Async).await;
+                let reply = dispatch_wire_on_target(target, call, CallForm::Async, give_up).await;
                 NativeWireReply::from(reply)
             },
         )
@@ -402,9 +421,16 @@ impl CoreClient {
     }
 }
 
-async fn dispatch_wire_on_target(target: ClientTarget, call: AppCall, form: CallForm) -> WireReply {
+async fn dispatch_wire_on_target(
+    target: ClientTarget,
+    call: AppCall,
+    form: CallForm,
+    give_up: CallGiveUp,
+) -> WireReply {
     match target {
-        ClientTarget::Standalone(client) => Box::pin(client.run_app_call(call, form)).await,
+        ClientTarget::Standalone(client) => {
+            Box::pin(client.run_app_call_of(call, form, give_up)).await
+        }
         ClientTarget::TestRuntime(slot) => {
             let guard_rt = slot
                 .try_read()
@@ -412,7 +438,7 @@ async fn dispatch_wire_on_target(target: ClientTarget, call: AppCall, form: Call
             let Some(rt) = guard_rt.as_ref() else {
                 test_runtime_closed_defect()
             };
-            Box::pin(rt.app().run_app_call(call, form)).await
+            Box::pin(rt.app().run_app_call_of(call, form, give_up)).await
         }
     }
 }
