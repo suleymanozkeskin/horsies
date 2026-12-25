@@ -1065,21 +1065,25 @@ InvalidCall = ["i_name", "i_text_utf8", "i_text_nul"]
 TransientError = ["t_database", "t_read_completion"]
 DeployError = ["d_database", "d_connect"]
 
-[profile.read_value]
+[profile.input_read]
 TransientError = ["t_database", "t_read_completion"]
 DeployError = ["d_database", "d_connect", "d_decode"]
 InvalidCall = ["i_name", "i_text_utf8", "i_text_nul"]
 
 [profile.published_read]
-from = "read_value"
+from = "input_read"
 add_InvalidCall = ["i_published"]
 
 [profile.read_pages]
 from = "state_read"
 add_InvalidCall = ["i_count", "i_cursor"]
 
-[profile.read_step]
-from = "read_value"
+[profile.durable_step_read]
+from = "input_read"
+add_InvalidCall = ["i_step", "i_count", "i_text", "i_text_nul"]
+
+[profile.graph_step_read]
+from = "input_read"
 add_InvalidCall = ["i_step", "i_count", "i_text", "i_text_nul"]
 
 [profile.end_hooks_read]
@@ -1087,7 +1091,7 @@ from = "state_read"
 add_InvalidCall = ["i_step", "i_count", "i_text", "i_text_nul"]
 
 [profile.run_wait]
-from = "read_value"
+from = "input_read"
 add_InvalidCall = ["i_duration"]
 
 [profile.change_wait]
@@ -1107,7 +1111,7 @@ from = "published_wait"
 add_InvalidCall = ["i_value_token"]
 
 [profile.output_wait]
-from = "read_value"
+from = "input_read"
 add_InvalidCall = ["i_duration", "i_count"]
 
 [profile.reply_wait]
@@ -1251,7 +1255,7 @@ InvalidCall = ["i_name", "i_text_utf8", "i_text_nul"]
 from = "limit_read"
 add_InvalidCall = ["i_count", "i_cursor", "i_limit_key", "i_text", "i_text_utf8", "i_limit_key_value", "i_text_nul"]
 
-[profile.limit_command]
+[profile.limit_set_max_open]
 TransientError = ["t_database"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_run_limit", "d_clock"]
 InvalidCall = ["i_name", "i_count", "i_text", "i_text_utf8", "i_text_nul"]
@@ -1280,7 +1284,7 @@ from = "ops_read"
 add_DeployError = ["d_name"]
 InvalidCall = ["i_name", "i_count", "i_text_utf8", "i_text_nul"]
 
-[profile.ops_drain]
+[profile.worker_drain]
 TransientError = ["t_database"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_clock"]
 InvalidCall = ["i_text", "i_text_utf8", "i_text_nul"]

@@ -16,17 +16,17 @@ from ._codes import (
     CommandMoveVersionInvalid, CommandMoveVersionTransient, CommandRequestEndDeploy, CommandRequestEndInvalid,
     CommandRequestEndTransient, CommandTransient, FeedReadDeploy, FeedReadInvalid, FeedReadTransient,
     FeedRegisterDeploy, FeedRegisterInvalid, FeedRegisterTransient, FeedUnregisterDeploy, FeedUnregisterInvalid,
-    FeedUnregisterTransient, LimitCommandDeploy, LimitCommandInvalid, LimitCommandTransient, LimitListDeploy,
+    FeedUnregisterTransient, LimitSetMaxOpenDeploy, LimitSetMaxOpenInvalid, LimitSetMaxOpenTransient, LimitListDeploy,
     LimitListInvalid, LimitListTransient, LimitReadDeploy, LimitReadInvalid, LimitReadTransient, ListRunsDeploy,
-    ListRunsInvalid, ListRunsTransient, NodeEndCancel, NodeEndDeadline, NodeEndFailure, OpsDrainDeploy,
-    OpsDrainInvalid, OpsDrainTransient, OpsReadDeploy, OpsReadTransient, OpsRegisteredWorkflowDeploy,
+    ListRunsInvalid, ListRunsTransient, NodeEndCancel, NodeEndDeadline, NodeEndFailure, WorkerDrainDeploy,
+    WorkerDrainInvalid, WorkerDrainTransient, OpsReadDeploy, OpsReadTransient, OpsRegisteredWorkflowDeploy,
     OpsRegisteredWorkflowInvalid, OpsRegisteredWorkflowTransient, OutboxInstallDeploy, OutboxInstallInvalid,
     OutboxInstallTransient, ParseHeldCallInvalid, ParseInvalid, QueueCommandDeploy, QueueCommandInvalid,
     QueueCommandTransient, QueueReadDeploy, QueueReadInvalid, QueueReadTransient, ReadByIdDeploy,
     ReadByIdTransient, EndHooksReadDeploy, EndHooksReadInvalid, EndHooksReadTransient, ReadPagesDeploy,
     ReadPagesInvalid, ReadPagesTransient, PublishedReadDeploy, PublishedReadInvalid, PublishedReadTransient,
-    StateReadDeploy, StateReadInvalid, StateReadTransient, ReadStepDeploy, ReadStepInvalid, ReadStepTransient,
-    ReadValueDeploy, ReadValueInvalid, ReadValueTransient, RecordedCommandInvalid, RecordedVersionMoveInvalid,
+    StateReadDeploy, StateReadInvalid, StateReadTransient, DurableStepReadDeploy, GraphStepReadDeploy, DurableStepReadInvalid, GraphStepReadInvalid, ReadStepTransient,
+    InputReadDeploy, InputReadInvalid, InputReadTransient, RecordedCommandInvalid, RecordedVersionMoveInvalid,
     RecordedPublishedInvalid, RecordedReadInvalid, RecordedRequestEndInvalid, RecordedSendInvalid,
     RecordedKeyedSendInvalid, RecordedSignalInvalid, RecordedSignalOrStartInvalid, RepeatTaskRerunDeploy,
     RepeatWorkflowRerunDeploy, RepeatBatchSendDeploy, RepeatBatchSendInvalid, RepeatSendDeploy, RepeatSendInvalid,
@@ -1182,8 +1182,8 @@ type WorkflowRunReadOutcome = (
 )
 """`app.workflow_run(id)`: the ref of the form that the run has."""
 type InputReadOutcome[V] = (
-    Found[V] | _ReadTarget | NotRead[ValueErased] | NotRead[InvalidCall[ReadValueInvalid]]
-    | NotRead[DeployError[ReadValueDeploy]] | NotRead[TransientError[ReadValueTransient]]
+    Found[V] | _ReadTarget | NotRead[ValueErased] | NotRead[InvalidCall[InputReadInvalid]]
+    | NotRead[DeployError[InputReadDeploy]] | NotRead[TransientError[InputReadTransient]]
 )
 type PublishedReadOutcome[V] = (
     Published[V] | NotPublishedYet | _ReadTarget | NotRead[ValueErased] | NotRead[InvalidCall[PublishedReadInvalid]]
@@ -1195,12 +1195,12 @@ type DurableStepsReadOutcome = (
 )
 type GraphStepsReadOutcome = DurableStepsReadOutcome | NotRead[GraphNotBuiltYet]
 type DurableStepReadOutcome[S] = (
-    Found[S] | NotRead[StepNotRecordedYet] | _ReadTarget | NotRead[ValueErased] | NotRead[InvalidCall[ReadStepInvalid]]
-    | NotRead[DeployError[ReadStepDeploy]] | NotRead[TransientError[ReadStepTransient]]
+    Found[S] | NotRead[StepNotRecordedYet] | _ReadTarget | NotRead[ValueErased] | NotRead[InvalidCall[DurableStepReadInvalid]]
+    | NotRead[DeployError[DurableStepReadDeploy]] | NotRead[TransientError[DurableStepReadTransient]]
 )
 type GraphStepReadOutcome[S] = (
     Found[S] | NotRead[StepNotInGraph] | NotRead[GraphNotBuiltYet] | _ReadTarget | NotRead[ValueErased]
-    | NotRead[InvalidCall[ReadStepInvalid]] | NotRead[DeployError[ReadStepDeploy]] | NotRead[TransientError[ReadStepTransient]]
+    | NotRead[InvalidCall[GraphStepReadInvalid]] | NotRead[DeployError[GraphStepReadDeploy]] | NotRead[TransientError[GraphStepReadTransient]]
 )
 type AttemptsReadOutcome = (
     Found[tuple[AttemptFacts, ...]] | _ReadTarget | NotRead[InvalidCall[StateReadInvalid]]
@@ -1379,8 +1379,8 @@ type QueueCommandOutcome = (
 )
 """`queues.pause` and `queues.resume`."""
 type LimitSetMaxOpenOutcome = (
-    MaxOpenChanged | NotApplied[InvalidCall[LimitCommandInvalid]]
-    | NotApplied[DeployError[LimitCommandDeploy]] | NotApplied[TransientError[LimitCommandTransient]] | MaybeApplied
+    MaxOpenChanged | NotApplied[InvalidCall[LimitSetMaxOpenInvalid]]
+    | NotApplied[DeployError[LimitSetMaxOpenDeploy]] | NotApplied[TransientError[LimitSetMaxOpenTransient]] | MaybeApplied
 )
 type LimitReadOutcome = (
     Found[RunLimitState] | NotRead[InvalidCall[LimitReadInvalid]] | NotRead[DeployError[LimitReadDeploy]]
@@ -1409,8 +1409,8 @@ type HealthOutcome = Found[HealthReport] | _OpsReadFailure
 type DatabaseTimeOutcome = Found[datetime] | _OpsReadFailure
 type WorkerDrainOutcome = (
     Applied | AlreadyInTargetState | NotApplied[WorkerNotFound]
-    | NotApplied[WorkerAlreadyDeclaredDead] | NotApplied[InvalidCall[OpsDrainInvalid]]
-    | NotApplied[DeployError[OpsDrainDeploy]] | NotApplied[TransientError[OpsDrainTransient]] | MaybeApplied
+    | NotApplied[WorkerAlreadyDeclaredDead] | NotApplied[InvalidCall[WorkerDrainInvalid]]
+    | NotApplied[DeployError[WorkerDrainDeploy]] | NotApplied[TransientError[WorkerDrainTransient]] | MaybeApplied
 )
 type RegisteredWorkflowOutcome = (
     Found[RegisteredWorkflow] | NotRead[InvalidCall[OpsRegisteredWorkflowInvalid]]

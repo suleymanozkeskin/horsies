@@ -539,7 +539,7 @@ def decode_input_reply(
     in_tp, _, _, _ = _ref_types(run)
     stored = _decoded_or_unreadable(decode_bytes(raw, in_tp), CallName.INPUT)
     if isinstance(stored, NotRead):
-        # SAFETY: the stored-value failure is `RUN_VALUE_UNREADABLE`, a deploy code of `ReadValueDeploy`.
+        # SAFETY: the stored-value failure is `RUN_VALUE_UNREADABLE`, a deploy code of `InputReadDeploy`.
         return cast('InputReadOutcome[object]', stored)
     return Found(stored.value)
 

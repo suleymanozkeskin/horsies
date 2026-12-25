@@ -61,7 +61,7 @@ targets = ["task", "durable", "graph"]
 blocking = true
 inputs = [{ name = "run", type = "a run ref" }]
 outcomes = ["Found", { name = "NotRead", reasons = ["@READ", "ValueErased", "InvalidCall", "DeployError", "TransientError"] }]
-codes = ["read_value"]
+codes = ["input_read"]
 
 [[call]]
 id = "app.published"
@@ -109,7 +109,7 @@ targets = ["durable"]
 blocking = true
 inputs = [{ name = "run", type = "DurableRunRef" }, { name = "step", type = "step number", bound = "1..2,147,483,647" }, { name = "definition", type = "Task, DatabaseStepTask, DurableFunction or Graph" }]
 outcomes = ["Found", { name = "NotRead", reasons = ["StepNotRecordedYet", "@READ", "ValueErased", "InvalidCall", "DeployError", "TransientError"] }]
-codes = ["read_step"]
+codes = ["durable_step_read"]
 
 [[call]]
 id = "app.step.graph"
@@ -121,7 +121,7 @@ targets = ["graph"]
 blocking = true
 inputs = [{ name = "run", type = "GraphRunRef" }, { name = "step", type = "node id", bound = "1..255 bytes" }, { name = "definition", type = "Task, DurableFunction, Graph or Signal (of a signal wait node)" }]
 outcomes = ["Found", { name = "NotRead", reasons = ["StepNotInGraph", "GraphNotBuiltYet", "@READ", "ValueErased", "InvalidCall", "DeployError", "TransientError"] }]
-codes = ["read_step"]
+codes = ["graph_step_read"]
 
 # The end reasons inside the Found value of app.step (a StepState): the `NotCompleted` of its outcome, by the kind of
 # the definition that the read names. Each has the exact code sets of its profiles, in all three languages.
