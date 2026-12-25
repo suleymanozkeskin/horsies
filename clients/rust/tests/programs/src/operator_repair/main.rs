@@ -13,7 +13,7 @@ pub async fn repair_quarantined_runs(
     app: &Client,
     workflow_name: &str,
 ) -> Result<Vec<RepairRecord>, String> {
-    let filter = RunFilter::quarantined().name(workflow_name);
+    let filter = RunFilter::quarantined_workflow_runs().name(workflow_name);
     let page_request = PageRequest::first(MAX_RUNS);
     let page = match app.ops().list_runs(filter, page_request).await {
         Ok(page) => page,
