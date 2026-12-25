@@ -26,7 +26,7 @@ from __future__ import annotations
 import functools
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Final, Never
+from typing import Final, Never, assert_never
 
 import horsies
 from tests.e2e.scenarios import ledger
@@ -385,8 +385,8 @@ def program() -> Program:
                 cancel_text = 'AlreadyInTargetState'
             case horsies.NotApplied(reason=refusal):
                 cancel_text = f'NotApplied:{type(refusal).__name__}'
-            case other:
-                raise AssertionError(f'ctx.cancel of the unblocked child answered {other!r}')
+            case _:
+                assert_never(cancelled_after)
         parsed_move = horsies.WorkflowRunId.parse(value.move_run_id)
         if not isinstance(parsed_move, horsies.Ok):
             raise AssertionError(f'the move target id did not parse: {parsed_move!r}')

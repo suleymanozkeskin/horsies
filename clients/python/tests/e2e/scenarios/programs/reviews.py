@@ -94,7 +94,7 @@ async def _notify_async(
 class Program:
     mode: Mode
     definitions: horsies.Definitions
-    review_case: horsies.DurableFunction[Label, Reviewed, Any]
+    review_case: horsies.DurableFunction[Label, Reviewed, Never]
     score: horsies.Task[Label, Done, Any]
     notify_analyst: horsies.Task[Label, Done, Never]
     archive_case: horsies.Task[Any, Archived, Any]
@@ -202,7 +202,7 @@ def program(mode: Mode) -> Program:
         hold_left = hold_left_sync
 
     hooks = (horsies.EndHook.task(archive_case),)
-    review_case: horsies.DurableFunction[Label, Reviewed, Any]
+    review_case: horsies.DurableFunction[Label, Reviewed, Never]
     if mode.blocking:
 
         @horsies.durable_function(
