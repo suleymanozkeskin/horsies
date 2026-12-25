@@ -378,15 +378,6 @@ before you upgrade a 0.8 deployment.
   with a buffer, a match key, a dedup key and an optional reply.
   `app.signal_or_start` signals the open run of a key or starts it. A signal
   to an ended run is refused with `RUN_ALREADY_ENDED`.
-- **`feed.acknowledge_and_read` names both acts.** The call acknowledges the
-  events up to `acknowledge_to` and gives the events after it (TypeScript
-  `feed.acknowledgeAndRead(name, { acknowledgeTo, maxWait })`, Rust
-  `feed().acknowledge_and_read(name, &position, max_wait)`). A position past
-  the work that a reader did loses events, so the name shows the write.
-- **An output read says whether the output was cut.** `cut_at` of
-  `OutputRead` is `OutputNotCut`, or `CutAt(number)` when the output of the
-  attempt reached its storage bound: `number` is the first chunk that horsies
-  did not store.
 - **Published values and live output.** A body publishes named values and
   writes output chunks of 1 to 65,536 bytes while it runs. `app.published`,
   `app.wait_published` and `app.wait_output` read them. These writes give no

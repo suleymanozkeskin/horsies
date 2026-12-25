@@ -305,19 +305,6 @@ fields = ["detail", "cause"]
 types = { cause = "ReturnedOutcome" }
 meaning = "A failed outcome whose own code is FAILED_OUTCOME_RETURNED: its text and the nested returned outcome that it carries."
 
-[union.OutputCut]
-variants = [{ name = "OutputNotCut", kind = "OUTPUT_NOT_CUT" }, { name = "CutAt", kind = "CUT_AT" }]
-meaning = "Whether the live output of an attempt reached its storage bound (`OutputRead.cut_at`): not cut, or cut at a chunk number."
-decision = "That the output was not cut is a state of the output, so it has a name and is no absent value."
-
-[record.OutputNotCut]
-fields = []
-meaning = "No cut stands in the chunks that this read reached: horsies stored every one of them."
-
-[record.CutAt]
-fields = ["number"]
-meaning = "The output of the attempt reached its storage bound: `number` is the number of the first chunk that horsies did not store."
-
 [union.DrainClock]
 variants = [{ name = "NoDrainClock", kind = "NO_DRAIN_CLOCK" }, { name = "DrainClockRunning", kind = "RUNNING" }]
 meaning = "The drain clock of a child process in a worker snapshot (`ChildProcessFacts.drain`): none, or running. It runs exactly when the state of the child process is DRAINING."

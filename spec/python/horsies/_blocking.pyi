@@ -421,9 +421,9 @@ class Feed:
     def acknowledge_and_read(
         self, name: str, *, acknowledge_to: FeedPosition, max_wait: timedelta
     ) -> FeedReadOutcome:
-        """Acknowledges the events up to `acknowledge_to`, then gives at most 1,000 events after it, in feed order. Give
-        the position of the last event that you processed: the reader never gets an acknowledged event again. Every
-        event has its own position, so a reader that saves one and crashes resumes at the next."""
+        """Acknowledges the events up to `acknowledge_to`, then gives at most 1,000 events after it, in feed order.
+        Retention may drop every event up to `acknowledge_to`: pass only the position of the last event that you
+        processed. Every event has its own position, so a reader that saves one and crashes resumes at the next."""
     def current_position(self) -> FeedPositionOutcome: ...
 
 @final

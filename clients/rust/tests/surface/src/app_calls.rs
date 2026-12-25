@@ -523,11 +523,7 @@ pub async fn waits_and_reads(
         )
         .await
     {
-        Ok(OutputRead::Chunks {
-            attempt,
-            chunks,
-            cut_at,
-        }) => {
+        Ok(OutputRead::Chunks { attempt, chunks }) => {
             let _ = chunks.first().map(|chunk| (chunk.number, chunk.data.len()));
         }
         Ok(OutputRead::Done { end }) => {}

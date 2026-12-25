@@ -938,7 +938,7 @@ fn unregister_failure_of(any: AnyRefusal) -> UnregisterOutcome {
     }
 }
 
-/// `Feed::read`.
+/// `Feed::acknowledge_and_read`.
 pub(crate) async fn feed_read(
     shared: &ClientShared,
     name: &str,

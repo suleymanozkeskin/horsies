@@ -1984,9 +1984,9 @@ impl Feed {
     pub async fn unregister(&self, name: &str) -> UnregisterOutcome {
         crate::surfaces::feed_unregister(&self.shared, name).await
     }
-    /// Acknowledges the events up to `acknowledge_to`, then reads at most 1,000 events after it, in feed order. Give the
-    /// position of the last event that you processed: the reader never gets an acknowledged event again. Every event has
-    /// its own position: a reader that saves the position of an event and crashes passes it as `acknowledge_to` and goes
+    /// Acknowledges the events up to `acknowledge_to`, then reads at most 1,000 events after it, in feed order.
+    /// Retention may drop every event up to `acknowledge_to`: pass only the position of the last event that you
+    /// processed. Every event has its own position: a reader that saves the position of an event and crashes passes it as `acknowledge_to` and goes
     /// on at the next event, with no event lost or repeated.
     /// `max_wait`: above 0, no maximum.
     pub async fn acknowledge_and_read(

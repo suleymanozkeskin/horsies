@@ -95,7 +95,8 @@ pub async fn list_not_completed(app: &Client) -> Result<Vec<RunSummary>, String>
 
 The feed is a sequenced, durable stream of events: task run sent and ended, workflow run started, ended, state changed,
 quarantined, signals, step records, schedule fire refusals and child process incidents. A registered reader keeps its
-unread events for `max_lag` (at least 1 minute). The position passed as `after` acknowledges the events before it.
+unread events for `max_lag` (at least 1 minute). The position passed as `acknowledge_to`
+acknowledges every event up to it, and retention may drop those events.
 
 ```rust
 use std::time::Duration;

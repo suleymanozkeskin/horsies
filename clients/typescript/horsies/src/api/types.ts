@@ -1570,18 +1570,6 @@ export interface RunLimitState {
 }
 export type FeedStart = "NOW" | "OLDEST";
 export type WorkerStateCode = "LIVE" | "DRAIN_REQUESTED" | "STOPPED" | "DECLARED_DEAD";
-/** No cut stands in the chunks that this read reached: horsies stored every one of them. */
-export interface OutputNotCut {
-  readonly kind: "OUTPUT_NOT_CUT";
-}
-/** The output of the attempt reached its storage bound: `number` is the number of the first chunk that horsies did not
- * store. */
-export interface CutAt {
-  readonly kind: "CUT_AT";
-  readonly number: number;
-}
-/** Whether the live output of an attempt reached its storage bound (`OutputRead.cutAt`). */
-export type OutputCut = OutputNotCut | CutAt;
 /** The child process has no drain clock: it serves, it closes while its occupants finish, or it was killed. */
 export interface NoDrainClock {
   readonly kind: "NO_DRAIN_CLOCK";
@@ -2568,11 +2556,10 @@ export interface NoNewValueYet<S extends TaskRunStateCode | WorkflowRunStateCode
   readonly state: S;
 }
 /** (`waitOutput`) Chunks of live output of attempt `attempt` after the position (at most 1,000 chunks and 4 MiB per
- * read). `cutAt` says whether the output of the attempt reached its storage bound. */
+ * read). */
 export interface OutputRead extends Outcome<"OUTPUT_READ"> {
   readonly attempt: number;
   readonly chunks: readonly OutputChunk[];
-  readonly cutAt: OutputCut;
 }
 /** (`waitOutput`) The task run ended and every chunk after the position was read. */
 export interface OutputDone extends Outcome<"OUTPUT_DONE"> {
@@ -5675,8 +5662,8 @@ export interface Feed {
   ): Promise<FeedRegisterOutcome>;
   unregister(name: string): Promise<FeedUnregisterOutcome>;
   /** Acknowledges the events up to `acknowledgeTo`, then reads at most 1,000 events after it, waiting up to `maxWait`
-   * (> 0). Give the position of the last event that you processed: the reader never gets an acknowledged event again. A
-   * reader that saves the position of an event and crashes resumes at the next event, none lost or repeated. */
+   * (> 0). Retention may drop every event up to `acknowledgeTo`: pass only the position of the last event that you
+   * processed. A reader that saves the position of an event and crashes resumes at the next event, none lost or repeated. */
   acknowledgeAndRead(
     name: string,
     options: { readonly acknowledgeTo: FeedPosition; readonly maxWait: Duration },

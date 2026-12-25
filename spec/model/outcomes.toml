@@ -530,8 +530,8 @@ meaning = "max_wait passed on an open run with no newer value. One name per wait
 [outcome.OutputRead]
 verb = "wait_output"
 fact = "answer"
-fields = { attempt = "attempt number", chunks = "list of OutputChunk", cut_at = "OutputCut" }
-meaning = "Output chunks after the position (at most 1,000 chunks and 4 MiB per read). cut_at says whether the output of the attempt reached its storage bound."
+fields = { attempt = "attempt number", chunks = "list of OutputChunk" }
+meaning = "Output chunks after the position (at most 1,000 chunks and 4 MiB per read)."
 
 [outcome.OutputDone]
 verb = "wait_output"

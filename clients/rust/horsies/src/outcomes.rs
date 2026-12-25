@@ -28,8 +28,8 @@ use crate::code_sets::*;
 use crate::definitions::HorsiesError;
 use crate::reasons::*;
 use crate::runs::{
-    DurableRunRef, EncodedError, EncodedValue, GraphRunRef, OutputChunk, OutputCut, RunEndKind,
-    RunRef, Seen, TaskRunRef, TaskRunStateCode, Timestamp, WorkflowRunId, WorkflowRunStateCode,
+    DurableRunRef, EncodedError, EncodedValue, GraphRunRef, OutputChunk, RunEndKind, RunRef, Seen,
+    TaskRunRef, TaskRunStateCode, Timestamp, WorkflowRunId, WorkflowRunStateCode,
 };
 use crate::sealed::Sealed;
 
@@ -1151,15 +1151,13 @@ pub enum PublishedWaitAnswer<V, S> {
 }
 
 /// The answer of `wait_output`: new chunks of attempt `attempt` after the position asked (at most 1,000 chunks or
-/// 4 MiB per read; `cut_at`: whether the output reached its storage bound), no more output because the task run
-/// ended and every chunk after the position was read, or no new chunk within `max_wait`.
+/// 4 MiB per read), no more output because the task run ended and every chunk after the position was read, or no new chunk within `max_wait`.
 #[derive(Debug, Clone, PartialEq)]
 #[must_use = "an output wait answers OutputRead, OutputDone or NoOutputYet"]
 pub enum OutputWaitAnswer {
     OutputRead {
         attempt: u32,
         chunks: Vec<OutputChunk>,
-        cut_at: OutputCut,
     },
     OutputDone {
         end: RunEndKind,
@@ -1386,7 +1384,7 @@ pub struct MaybeAcknowledged {
 
 /// The outcome of `feed().acknowledge_and_read`: events after the reader's position, in feed order (at most 1,000), no event within
 /// `max_wait`, the read was refused, or the reply was lost. A reader that saves the position of an event and crashes
-/// passes it as `after` and goes on at the next event.
+/// passes it as `acknowledge_to` and goes on at the next event.
 #[derive(Debug, Clone, PartialEq)]
 #[must_use = "a feed read answers FeedWindow, FeedEmpty, NotRead or MaybeAcknowledged"]
 pub enum FeedReadOutcome {

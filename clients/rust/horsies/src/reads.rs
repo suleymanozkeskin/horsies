@@ -825,10 +825,7 @@ pub(crate) async fn wait_output(
         .await
     {
         Ok(CoreAnswer::Chunks {
-            attempt,
-            chunks,
-            end_marker,
-            ..
+            attempt, chunks, ..
         }) => {
             let mut read = Vec::with_capacity(chunks.len());
             for row in chunks {
@@ -848,12 +845,6 @@ pub(crate) async fn wait_output(
             Ok(OutputWaitAnswer::OutputRead {
                 attempt: crate::link::narrowed::<_, u32>("wait_output", attempt),
                 chunks: read,
-                cut_at: match end_marker {
-                    None => OutputCut::OutputNotCut,
-                    Some(marker) => OutputCut::CutAt(CutAt {
-                        number: crate::link::narrowed::<_, u32>("wait_output", marker),
-                    }),
-                },
             })
         }
         Ok(CoreAnswer::Done(end)) => Ok(OutputWaitAnswer::OutputDone {

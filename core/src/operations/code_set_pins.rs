@@ -263,7 +263,7 @@ const CALLS_OF_OPERATION: &[(&str, &[&str])] = &[
     ("list_limit_runs", &["limits.list_runs"]),
     ("register_feed_reader", &["feed.register"]),
     ("unregister_feed_reader", &["feed.unregister"]),
-    ("read_feed", &["feed.read"]),
+    ("read_feed", &["feed.acknowledge_and_read"]),
     ("read_feed_position", &["feed.current_position"]),
     ("list_runs", &["ops.list_runs"]),
     ("read_health", &["ops.health"]),

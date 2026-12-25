@@ -2018,22 +2018,6 @@ pub struct OutputChunk {
     pub data: Vec<u8>,
 }
 
-/// Whether the live output of an attempt reached its storage bound (`cut_at` of an output read).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum OutputCut {
-    /// No cut stands in the chunks that this read reached: horsies stored every one of them.
-    OutputNotCut,
-    CutAt(CutAt),
-}
-
-/// The output of the attempt reached its storage bound: `number` is the number of the first chunk that horsies did not
-/// store.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct CutAt {
-    pub number: u32,
-}
-
 /// A read cursor in live output: chunk `number` (0: before the first chunk) of attempt `attempt` (1-based). Chunk
 /// numbers start again at 1 in every attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

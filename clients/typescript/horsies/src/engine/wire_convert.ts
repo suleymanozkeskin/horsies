@@ -45,7 +45,6 @@ import type {
   DeadlineCause,
   DeclaredErrorCode,
   DrainClock,
-  OutputCut,
   DroppedByRetention,
   EndRequestReasonErased,
   FeedEvent,
@@ -71,11 +70,6 @@ import type {
   WorkflowRunId,
   WorkflowRunFacts,
 } from "./types.ts";
-
-/** Whether the output of an attempt was cut, from the number of its end marker (`null`: no marker was read). */
-export function outputCutOf(endMarker: number | null): OutputCut {
-  return endMarker === null ? { kind: "OUTPUT_NOT_CUT" } : { kind: "CUT_AT", number: endMarker };
-}
 
 /** The drain clock of a child process, from its wire form: each wire kind is its own public kind. */
 export function convertDrainClock(drain: WireDrainClock): DrainClock {

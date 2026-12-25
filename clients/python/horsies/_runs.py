@@ -1408,24 +1408,6 @@ class OutputChunk:
 
 @final
 @dataclass(frozen=True)
-class OutputNotCut:
-    """No cut stands in the chunks that this read reached: horsies stored every one of them."""
-
-
-@final
-@dataclass(frozen=True)
-class CutAt:
-    """The output of the attempt reached its storage bound: `number` is the number of the first chunk that horsies did not store."""
-
-    number: int
-
-
-type OutputCut = OutputNotCut | CutAt
-"""Whether the live output of an attempt reached its storage bound (`OutputRead.cut_at`)."""
-
-
-@final
-@dataclass(frozen=True)
 class OutputPosition:
     """A read cursor in live output: chunk `number` (0 = before the first chunk) of attempt `attempt` (1-based). Chunk numbers restart at 1 in every attempt.
     """

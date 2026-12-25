@@ -155,7 +155,6 @@ from horsies._runs import (
     ChangeToken,
     ChildProcessFacts,
     CreatedByNoRun,
-    CutAt,
     DrainClock,
     DrainClockRunning,
     NoDrainClock,
@@ -179,7 +178,6 @@ from horsies._runs import (
     HealthReport,
     Origin,
     OutputChunk,
-    OutputNotCut,
     OutputPosition,
     Page,
     PageCursor,
@@ -1368,12 +1366,11 @@ def decode_wait_output_reply(answered: bool, meta: bytes, values: bytes) -> Outp
             case wo.WaitOutputAnsChunksChunksItemDataDecoded(bytes=data):
                 chunks.append(OutputChunk(number=item.seq, data=data))
             case wo.WaitOutputAnsChunksChunksItemDataEndMarker():
-                # The core gives the number of the marker as `end_marker` of the answer.
+                # The end of the output is no chunk of it.
                 continue
             case _:
                 assert_never(item.data)
-    cut_at = OutputNotCut() if ans.end_marker is None else CutAt(number=ans.end_marker)
-    return OutputRead(attempt=ans.attempt, chunks=tuple(chunks), cut_at=cut_at)
+    return OutputRead(attempt=ans.attempt, chunks=tuple(chunks))
 
 
 # --- Commands
