@@ -131,7 +131,10 @@ async function withWorker(label: string, body: (app: Horsies, connection: Client
 }
 
 /** The refused task waits and is claimed again after the release delay, with no attempt charged. The tasks beside it, one
- * of each other mode, complete. When the refusal ends, the task completes in its first attempt. */
+ * of each other mode, complete. When the refusal ends, the task completes in its first attempt.
+ *
+ * The worker can claim the tasks one by one here. That a refused begin holds back no attempt of the same claim is proved in
+ * the core: `an_attempt_whose_begin_is_refused_does_not_hold_back_the_tasks_claimed_with_it`. */
 async function aRefusedBeginChargesNothing(refused: Mode): Promise<void> {
   await withWorker(`refused_begin_${refused}`, async (app, connection) => {
     const refusedName = TASKS[refused].name;
