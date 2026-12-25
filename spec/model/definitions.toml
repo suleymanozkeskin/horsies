@@ -227,7 +227,8 @@ rule = "the option is the only switch that makes a worker fire schedules, the on
 
 [config.telemetry]
 capability = ["CFG-15", "CFG-16"]
-inputs = [{ name = "logs", type = "LogFormat", default = "TEXT" }, { name = "metrics_port", type = "count", default = "none" }, { name = "otlp_trace_endpoint", type = "text", default = "none" }]
+inputs = [{ name = "logs", type = "LogFormat", default = "TEXT" }, { name = "metrics", type = "MetricsEndpoint", default = "none" }, { name = "otlp_trace_endpoint", type = "text", default = "none" }]
+rule = "MetricsEndpoint is one value of a port (1..65,535) and a host (1..253 bytes, localhost when not given): the worker serves its metrics and its health probes there"
 
 [config.value_codec]
 capability = ["CFG-17"]

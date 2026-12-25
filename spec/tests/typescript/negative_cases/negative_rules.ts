@@ -318,6 +318,13 @@ export const retryNamesUnhandledMaybe = Retry.fixed({
   on: ["UNHANDLED_MAYBE_OUTCOME"],
 });
 
+export const retryNamesRunLimitFull = Retry.fixed({
+  maxAttempts: 3,
+  delay: Duration.seconds(1),
+  // @ts-expect-error NEG v10-48: a retry policy names no code that `check` refuses; no attempt of a task ends with RUN_LIMIT_FULL.
+  on: ["RUN_LIMIT_FULL", "UNHANDLED_EXCEPTION"],
+});
+
 export async function signalWaitReadOnADurableRun(app: Horsies, run: DurableRunRef<unknown, unknown, never>): Promise<void> {
   // @ts-expect-error NEG v10-33: only a graph has signal wait nodes; a step read of a durable-function run takes no signal.
   void (await app.step(run, 1, Ping));

@@ -91,7 +91,7 @@ A relay pass ends after 64 answered commands. A relay wake (a notice, a safety p
 ## Events and Telemetry
 
 - Each change of a run writes an event to the feed in the same transaction. A sequencer orders the events. A reader that registers by name reads them in order and resumes from a saved position. See [Queues, Run Limits and the Event Feed](/horsies/monitoring/broker-methods/).
-- A worker serves its own metrics on `Telemetry(metrics_port=...)`. The web UI mount serves the fleet gauges of the cluster at `/metrics`. Traces go to an OTLP endpoint. See [Observability](/horsies/observability/overview/).
+- A worker serves its own metrics on `Telemetry(metrics=MetricsEndpoint(port=...))`. The web UI mount serves the fleet gauges of the cluster at `/metrics`. Traces go to an OTLP endpoint. See [Observability](/horsies/observability/overview/).
 
 ## Concurrency Limits
 

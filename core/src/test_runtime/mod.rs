@@ -94,7 +94,7 @@ use crate::check::{
 };
 use crate::client::SchedulerSettings;
 use crate::client::{
-    CallForm, ClientConfigData, ClientCore, FaultSeam, IdClock, LogFormat, MetricsPort,
+    CallForm, ClientConfigData, ClientCore, FaultSeam, IdClock, LogFormat, MetricsEndpoint,
     OtlpEndpoint, SendsAndStarts, TelemetrySettings, WorkerChoice,
 };
 use crate::core::config::queue::DEFAULT_QUEUE_PRIORITY;
@@ -336,7 +336,7 @@ fn client_config_of(
         scheduler: SchedulerSettings::NoScheduler,
         telemetry: TelemetrySettings {
             logs: LogFormat::Text,
-            metrics: MetricsPort::Off,
+            metrics: MetricsEndpoint::NoMetricsEndpoint,
             otlp_trace: OtlpEndpoint::Off,
         },
         codec,

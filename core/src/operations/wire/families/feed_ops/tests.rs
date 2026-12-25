@@ -27,8 +27,8 @@ use crate::client::client_core::tests::{app_code, checked_on, empty_definitions,
 use crate::client::config::CheckedWorker;
 use crate::client::SchedulerSettings;
 use crate::client::{
-    CallForm, ClientConfig, ClientConfigData, ClientCore, ConnectInputs, LogFormat, MetricsPort,
-    OtlpEndpoint, SendsAndStarts, TelemetrySettings, WorkerChoice,
+    CallForm, ClientConfig, ClientConfigData, ClientCore, ConnectInputs, LogFormat,
+    MetricsEndpoint, OtlpEndpoint, SendsAndStarts, TelemetrySettings, WorkerChoice,
 };
 use crate::core::config::app_databases::AppDatabases;
 use crate::events::{decode_event, AnyEvent};
@@ -476,7 +476,7 @@ fn client_declaring(url: &str, cluster: ClusterSettingsDeclaration) -> ClientCor
         scheduler: SchedulerSettings::NoScheduler,
         telemetry: TelemetrySettings {
             logs: LogFormat::Text,
-            metrics: MetricsPort::Off,
+            metrics: MetricsEndpoint::NoMetricsEndpoint,
             otlp_trace: OtlpEndpoint::Off,
         },
         codec: AppCodec::PlainValues,

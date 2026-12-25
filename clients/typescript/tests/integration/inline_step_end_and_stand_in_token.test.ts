@@ -5,6 +5,7 @@
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 
 import {
   type Attempt,
@@ -190,6 +191,32 @@ describe("the end of an inline step and the facts of a stand-in", () => {
         assert.match(end, /TASK_TIMEOUT/, end);
         // The step ends at its timeout. The stand-in goes on until it sees the stop.
         assert.equal(await seen.promise, "TIMEOUT_PASSED");
+      } finally {
+        await rt.close();
+      }
+    });
+  });
+
+  test("the stop signal of a stand-in in an inline step aborts at the timeout of its step", async () => {
+    const hold = implement(Hold, async (_attempt, input) => ok(input));
+    const flow = implement(HoldFlow, async (ctx, input) => ok(JSON.stringify(await ctx.runInlineStep(Hold, input))));
+    const seen = Promise.withResolvers<string>();
+
+    await withTempDatabase("stand_in_stop_signal", async (url) => {
+      const rt = assertOk(await TestRuntime.create(Definitions({ tasks: [hold], workflows: [flow] }), { url }));
+
+      try {
+        rt.withBody(Hold, async (attempt, input) => {
+          const waited = await delay(LONGEST_HOLD_MS, "no stop came", { signal: attempt.stopSignal }).catch((error: Error) => error.name);
+          const request = attempt.stopRequest();
+
+          seen.resolve(`${waited} ${request.kind === "STOP_REQUESTED" ? request.cause : request.kind}`);
+
+          return ok(input);
+        });
+        ignore(assertOk(await rt.app.start(HoldFlow, "x")));
+        assertOk(await rt.runUntilIdle({ maxItems: 200 }));
+        assert.equal(await seen.promise, "AbortError TIMEOUT_PASSED");
       } finally {
         await rt.close();
       }
