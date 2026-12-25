@@ -327,7 +327,7 @@ async def test_the_reset_command_refuses_another_id_and_changes_nothing_and_a_re
         reset = await asyncio.to_thread(_installation_command, db_url, '--current', str(stored))
         replaced = _stored_installation_id(db_url)
         bad_text = await asyncio.to_thread(_installation_command, db_url, '--current', 'not-a-uuid')
-    assert refused.returncode == 2 and f'stored {stored}' in refused.stderr, (refused.returncode, refused.stderr)
+    assert refused.returncode == 3 and f'stored {stored}' in refused.stderr, (refused.returncode, refused.stderr)
     assert unchanged == stored
     assert reset.returncode == 0 and reset.stdout.strip() == f'installation reset: {stored} -> {replaced}', reset
     assert replaced != stored

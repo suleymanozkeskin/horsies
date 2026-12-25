@@ -51,13 +51,13 @@ def test_a_passing_check_prints_the_counts_on_stdout_and_nothing_on_stderr_and_e
     assert captured.err == ''
 
 
-def test_a_refused_check_prints_each_problem_with_its_severity_code_subject_and_detail_on_stderr_and_exits_2(
+def test_a_refused_check_prints_each_problem_with_its_severity_code_subject_and_detail_on_stderr_and_exits_8(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _install(monkeypatch, '_pu_cli_bad', DEFS=_definitions(queue_name=''))
     code = cli_mod.main(['check', '_pu_cli_bad:DEFS'])
     captured = capsys.readouterr()
-    assert code == cli_mod.EXIT_REFUSED
+    assert code == cli_mod.EXIT_PROBLEMS
     assert captured.out == ''
     lines = captured.err.splitlines()
     assert lines, captured
@@ -122,12 +122,13 @@ def test_a_value_that_is_not_an_app_or_definitions_is_exit_64_and_names_its_type
 def test_the_exit_codes_are_the_named_numbers_and_a_usage_error_is_64() -> None:
     assert (
         cli_mod.EXIT_OK,
-        cli_mod.EXIT_FINDINGS,
-        cli_mod.EXIT_REFUSED,
+        cli_mod.EXIT_DEPLOYMENT_PROBLEM,
         cli_mod.EXIT_TRANSIENT,
-        cli_mod.EXIT_USAGE_INVALID,
         cli_mod.EXIT_IMPORT_ERROR,
-    ) == (0, 1, 2, 3, 64, 5)
+        cli_mod.EXIT_FINDINGS,
+        cli_mod.EXIT_PROBLEMS,
+        cli_mod.EXIT_USAGE_INVALID,
+    ) == (0, 3, 4, 6, 7, 8, 64)
 
 
 @pytest.mark.parametrize(

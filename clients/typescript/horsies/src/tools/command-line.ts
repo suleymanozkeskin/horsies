@@ -14,8 +14,8 @@ export const TOOL_PASSED: CommandExitCode = 0;
 /** A command that failed. */
 export const TOOL_FAILED: CommandExitCode = 1;
 
-/** Arguments that do not parse, and a command of the app's own entry. */
-export const TOOL_USAGE: CommandExitCode = 2;
+/** Arguments that do not parse, and a command of the app's own entry: the number of every command for wrong arguments. */
+export const TOOL_USAGE: CommandExitCode = 64;
 
 /** Where a command writes its lines. */
 export interface ToolOutput {
