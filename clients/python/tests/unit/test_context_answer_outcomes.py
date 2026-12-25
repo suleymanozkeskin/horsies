@@ -34,7 +34,7 @@ from tests.json_values import Json, object_of
 _NEVER_MADE: Final[Mapping[str, str]] = {
     r'record_(begin|finish) .*(= |<)(cancelled|failed|released)\b.*': 'a recorded value ends with its value only',
     r'.*(outcome|answer)<(cancelled|failed)>.ended_at = absent': 'an ended step has its end time',
-    r'(run_\w+|wait_\w+) .*(outcome|answer) = released': 'the body of a run that ended does not run again',
+    r'(run_\w+|wait_\w+) .*(outcome|answer) = kept_running': 'the body of a run that ended does not run again',
     r'start_steps? answer(\[\])?.(child_workflow_run_id = present|task_run_id = absent)': 'a started step is a task run',
     r'start_child answer.(child_workflow_run_id = absent|task_run_id = present)': 'a started child is a workflow run',
     r'start_child answer.refused\?.(ended_at|error_message) = absent': 'the core ends a refused child at once, with a message',
