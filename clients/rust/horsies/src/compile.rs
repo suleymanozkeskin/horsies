@@ -992,6 +992,7 @@ fn merge_workflow(
         let declared = DeclaredSignal {
             name: signal.name.to_owned(),
             buffer_limit: DeclaredNumber::from(signal.buffer_limit),
+            match_key_rule: signal.match_key_rule,
             site: DefinitionSite::NotCaptured,
         };
         if !workflow.signals.contains(&declared) {

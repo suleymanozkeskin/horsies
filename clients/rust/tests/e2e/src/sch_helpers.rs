@@ -161,15 +161,18 @@ pub async fn check_catch_up<W>(
         let state = app.state(&target).await.expect("the fired run state");
         made_at.push(state.started_at);
     }
-    let half = step / 2;
+    // A regular fire can follow within milliseconds of one step, so the due time tells the two apart, not the gap.
     let block_len = fires_after
         .iter()
-        .zip(&made_at)
-        .filter(|(_, at)| **at - made_at[0] < half)
+        .filter(|fire| fire.fire_time <= made_at[0])
         .count();
     assert_eq!(
         block_len, catch_up,
-        "{subject}: {block_len} fires made in the first pass, catch-up {catch_up}: {fires_after:?}"
+        "{subject}: {block_len} fires due at the first pass, catch-up {catch_up}: {fires_after:?}"
+    );
+    assert!(
+        made_at[block_len - 1] - made_at[0] < step / 2,
+        "{subject}: the catch-up fires were not made in one pass: {made_at:?}"
     );
     let times: Vec<Timestamp> = fires_after[..block_len]
         .iter()

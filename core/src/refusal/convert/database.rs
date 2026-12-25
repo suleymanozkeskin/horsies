@@ -299,6 +299,9 @@ fn outcome_unknown(site: &CallSite, detail: &str) -> Failure {
         LostReplyRepair::CallAgain => {
             Failure::refused(RefusalKind::OutcomeUnknownCallAgain, detail)
         }
+        LostReplyRepair::ReadsTheState => {
+            Failure::refused(RefusalKind::OutcomeUnknownReadsTheState, detail)
+        }
         LostReplyRepair::ReadOnly => defect(
             DefectCause::ContractBroken {
                 what: ContractDefect::ReadAnsweredOutcomeUnknown,

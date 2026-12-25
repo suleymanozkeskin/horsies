@@ -22,7 +22,7 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::outbox::{ensure_app_outbox_schema, AppOutbox};
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::broker::registries::refresh::{do_registry_duty, RegistryDuty};
+use crate::broker::registries::refresh::{do_registry_duty, RefreshDone, WrittenRows};
 use crate::broker::registries::{
     register_worker, test_durable_body, ClusterSettingsDeclaration, EndHookDeadline, ExecutionMode,
     HookTargetSpec, QueueDeclaration, RegistrationError, RegistrationRequest, RunLimitDeclaration,
@@ -59,6 +59,7 @@ use crate::workflow_engine::port_tests::support::{
 };
 
 mod samples;
+mod schedule_sets;
 
 fn default_retention_classes() -> Vec<RetentionClassDeclaration> {
     vec![
@@ -134,6 +135,7 @@ fn declared(tasks: &[&str], workflows: &[(&str, &[&str])]) -> RegistrationReques
                     .map(|signal| SignalDeclaration {
                         name: (*signal).to_owned(),
                         buffer_limit: 2,
+                        match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
                     })
                     .collect(),
                 published_value_names: Vec::new(),
@@ -398,7 +400,7 @@ async fn check_live_removed_awaited_signal() {
                 GraphSignalWaitNodeSpec {
                     signal_name: "approval".to_owned(),
                     match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
-                    match_key_digest: None,
+                    match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
                     until: GraphTimerTarget::after_duration(Duration::from_secs(3600)),
                     publish_as: None,
                 },
@@ -455,6 +457,60 @@ async fn check_live_removed_awaited_signal() {
         })
         .collect();
     assert_eq!(removed, [("wf.sig", "approval", 1)]);
+    harness.teardown().await;
+}
+
+/// Another build registered the signal with a match key. The check of this
+/// build says so as a finding, and an equal rule is no finding.
+#[tokio::test]
+async fn check_live_names_a_signal_that_the_registry_holds_with_another_match_key_rule() {
+    use crate::workflow_engine::signals::MatchKeyRule;
+
+    let cfg = HarnessConfig::default()
+        .with_workflow(WorkflowSpecConfig::graph("wf.sig").with_signal("approval", 2));
+    let harness = GraphTestHarness::new(cfg).await;
+    let config = config_of(harness.db.url());
+    let workflows = [
+        ("wf.main", &[][..]),
+        ("wf.child", &[][..]),
+        ("wf.grandchild", &[][..]),
+        ("wf.sig", &["approval"][..]),
+    ];
+    let request = declared(&ALL_TASKS, &workflows);
+    let equal = run(&harness, &request, &config, None, &[]).await;
+    assert!(equal.is_empty(), "{equal:?}");
+    harness
+        .db
+        .client()
+        .execute(
+            "UPDATE horsies.horsies_signal_names SET match_key_rule = 2 WHERE name = 'approval'",
+            &[],
+        )
+        .await
+        .expect("the registration of another build");
+    let findings = run(&harness, &request, &config, None, &[]).await;
+    let [LiveFinding::SignalMatchKeyRuleDiffers {
+        workflow,
+        signal,
+        stored: MatchKeyRule::Required,
+        declared: MatchKeyRule::NotTaken,
+    }] = findings.as_slice()
+    else {
+        panic!("one finding about the rule: {findings:?}");
+    };
+    assert_eq!((workflow.as_str(), signal.as_str()), ("wf.sig", "approval"));
+    let problem = super::live_problems_of(&findings[0], &super::LiveSites::empty());
+    assert_eq!(
+        (problem.code, problem.severity),
+        (
+            crate::check::CheckProblemCode::SignalMatchKeyRuleChanged,
+            crate::check::CheckSeverity::Finding
+        )
+    );
+    assert_eq!(
+        problem.detail,
+        "the registry holds the match key rule REQUIRED, this build declares NOT_TAKEN"
+    );
     harness.teardown().await;
 }
 
@@ -1977,11 +2033,21 @@ async fn waiting_task_runs_of_a_task_that_another_live_worker_has_are_no_finding
         .await
         .expect("stop the last registrant");
 
-    let duty = do_registry_duty(&mut client, fx.ids.worker_id, &request, None)
+    let bound = Duration::from_secs(30);
+    let done = do_registry_duty(&mut client, bound, fx.ids.worker_id, &request, None)
         .await
         .expect("the refresh of the worker that serves on");
 
-    assert_eq!(duty, RegistryDuty::WholeDeclaration);
+    assert!(
+        matches!(
+            done,
+            RefreshDone::Done {
+                rows: WrittenRows::WholeDeclaration,
+                ..
+            }
+        ),
+        "{done:?}"
+    );
     let config = config_of(fx.pool.url());
     let host = empty_host();
     let findings = findings_of(&fx, &inputs_with(&request, &config, &host)).await;

@@ -594,6 +594,20 @@ def signals_of_one_name_with_two_buffer_limits() -> Extra:
     return one_workflow(make_workflow('inv_flow', plain_body, signals=(Small, Large)))
 
 
+def signals_of_one_name_with_two_match_key_rules() -> Extra:
+    @horsies.signal('inv.signal', buffer_limit=2)
+    @dataclass(frozen=True)
+    class Plain(Signal):
+        count: int
+
+    @horsies.signal('inv.signal', buffer_limit=2, match_key=horsies.MatchKey.REQUIRED)
+    @dataclass(frozen=True)
+    class Keyed(Signal):
+        count: int
+
+    return one_workflow(make_workflow('inv_flow', plain_body, signals=(Plain, Keyed)))
+
+
 def signal_of_the_reserved_end_request_name() -> Extra:
     @horsies.signal('horsies.end_request', buffer_limit=2)
     @dataclass(frozen=True)
@@ -950,6 +964,11 @@ def _option_mutations() -> tuple[DefinitionMutation, ...]:
             'signals_of_one_name_with_two_buffer_limits',
             signals_of_one_name_with_two_buffer_limits,
             check_refuses('SIGNAL_BUFFER_LIMIT_CONFLICT', 'SIGNAL_NAME_REPEATED'),
+        ),
+        _m(
+            'signals_of_one_name_with_two_match_key_rules',
+            signals_of_one_name_with_two_match_key_rules,
+            check_refuses('SIGNAL_MATCH_KEY_RULE_CONFLICT', 'SIGNAL_NAME_REPEATED'),
         ),
         _m(
             'signal_of_the_reserved_end_request_name',

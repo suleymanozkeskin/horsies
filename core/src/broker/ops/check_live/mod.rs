@@ -27,6 +27,8 @@
 //! - a worker whose connections, with the relays of the separate app
 //!   databases, exceed a server's usable connections;
 //! - a shared lock table too small for the live workers and the batches;
+//! - a live worker that registered other options of a task, other cluster
+//!   settings or other schedules of the schedule set than this build declares;
 //! - a route (a queue and an execution class) that holds waiting work and that
 //!   no live worker serves.
 //!
@@ -49,12 +51,14 @@ mod registry;
 mod registry_conflicts;
 mod routes;
 mod samples;
+mod schedule_sets;
 mod servers;
 mod settings;
 mod workers;
 
 pub use problems::{live_problems_of, live_problems_of_all, LiveSites};
 pub use registry_conflicts::RegistryConflict;
+pub use schedule_sets::ScheduleSetDifferences;
 pub(crate) use settings::idle_timeout_problem;
 
 use crate::broker::core_rows::StatementLog;
@@ -76,6 +80,7 @@ pub use servers::{LOCK_ENTRIES_PER_WAKE_UP_SEAT, LOCK_ENTRIES_PER_WORKER_BASE};
 use crate::worker::connection_fit::{
     AppDatabaseRelayConnections, ServerAddress, WorkerWorkloadKind,
 };
+use crate::workflow_engine::signals::MatchKeyRule;
 
 /// The most findings one check reports; the rest of that check are not
 /// listed.
@@ -185,6 +190,14 @@ pub enum LiveFinding {
         signal: String,
         awaiting_runs: u64,
     },
+    /// The registry holds another match key rule of a signal than this build
+    /// declares: another build registered it.
+    SignalMatchKeyRuleDiffers {
+        workflow: String,
+        signal: String,
+        stored: MatchKeyRule,
+        declared: MatchKeyRule,
+    },
     /// A version with open runs waits on or hooks a task that this build does
     /// not declare.
     TaskRemovedWhileReferenced {
@@ -285,6 +298,13 @@ pub enum LiveFinding {
     /// declares.
     WorkersDisagreeOnClusterSettings {
         fields: Vec<&'static str>,
+        registered_by: i32,
+    },
+    /// A live worker registered other schedules of the schedule set than this
+    /// build declares.
+    WorkersDisagreeOnSchedules {
+        schedule_set: String,
+        differences: ScheduleSetDifferences,
         registered_by: i32,
     },
     /// A live worker killed a child process and saw no exit.
@@ -436,6 +456,9 @@ pub async fn check_live(
             &inputs.declared.cluster_settings,
         )
         .await?,
+    );
+    findings.extend(
+        schedule_sets::schedule_set_finding(pool, log, &inputs.declared.code_schedules).await?,
     );
     findings.extend(workers::child_exit_findings(pool, log).await?);
     findings.extend(workers::orphaned_task_run_findings(pool, log).await?);

@@ -19,7 +19,7 @@ use horsies_core::host::{
     GraphBuildFailure, GraphBuildUserError, GraphChildNodeSpec, GraphEdge, GraphEndRule,
     GraphInputUnreadable, GraphJoinMember, GraphJoinRule, GraphJoinTree, GraphNodeKind,
     GraphNodeSpec, GraphSignalWaitNodeSpec, GraphSleepNodeSpec, GraphTaskNodeSpec,
-    GraphTimerTarget, MatchKeyRule, NodeInputBinding, signal_match_key_digest,
+    GraphTimerTarget, MatchKeyRule, NodeInputBinding, WaitMatchKey,
 };
 use horsies_core::operations::wire::context::request_members::ChildRunDeadline;
 use horsies_core::operations::wire::families::sends::values::TaskSendDeadline;
@@ -664,7 +664,7 @@ impl GraphBuilderInner {
     ) -> SignalWaitNode<P> {
         let step_seq = self.next_step_seq();
         let waits_for = waits_for.map(|join| self.lower_join(join.into_data()));
-        let (signal_name, match_key_rule, match_key_digest) = match arrival.kind {
+        let (signal_name, match_key_rule, match_key) = match arrival.kind {
             // The type of the signal gives a key exactly when its declaration requires one.
             SignalKind::Signal {
                 name,
@@ -672,21 +672,29 @@ impl GraphBuilderInner {
             } => (
                 name.to_owned(),
                 MatchKeyRule::Required,
-                Some(signal_match_key_digest(&key)),
+                WaitMatchKey::of_text(&key),
             ),
             SignalKind::Signal {
                 name,
                 match_key: None,
-            } => (name.to_owned(), MatchKeyRule::NotTaken, None),
+            } => (
+                name.to_owned(),
+                MatchKeyRule::NotTaken,
+                WaitMatchKey::NotGiven,
+            ),
             SignalKind::EndRequest => {
                 self.record_error("graph signal_wait cannot wait for the end request of a run");
-                (String::new(), MatchKeyRule::NotTaken, None)
+                (
+                    String::new(),
+                    MatchKeyRule::NotTaken,
+                    WaitMatchKey::NotGiven,
+                )
             }
         };
         let spec = GraphSignalWaitNodeSpec {
             signal_name,
             match_key_rule,
-            match_key_digest,
+            match_key,
             until: timer_target_of(crate::sealed::BoundSource::to_bound(until)),
             publish_as: None,
         };
@@ -1678,7 +1686,7 @@ mod tests {
             GraphNodeKind::SignalWait(spec) => {
                 assert_eq!(spec.signal_name, "approved");
                 assert_eq!(spec.match_key_rule, MatchKeyRule::Required);
-                assert!(spec.match_key_digest.is_some());
+                assert!(matches!(spec.match_key, WaitMatchKey::Given { .. }));
             }
             other => panic!("expected a signal wait node: {other:?}"),
         }

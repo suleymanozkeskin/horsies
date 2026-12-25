@@ -1,6 +1,6 @@
 ---
 title: Send in Your Transaction
-summary: Send a task in the caller's database transaction with Client::transaction, start and command calls held in the transaction, and send through an outbox in a separate app database.
+summary: Send a task or start a workflow in the caller's database transaction with Client::transaction, keep keyed calls and signals held in the transaction, and send through an outbox in a separate app database.
 related: [../tasks/sending-tasks, ../configuration/app-config, ../operations/testing, ../../operations/send-in-your-transaction]
 tags: [rust, caller transaction, CallerConnection, CallerTransaction, SendHeld, DeferredCall, outbox]
 ---
@@ -8,8 +8,9 @@ tags: [rust, caller transaction, CallerConnection, CallerTransaction, SendHeld, 
 # Send in Your Transaction
 
 `Client::transaction(&mut connection)` wraps a driver connection that holds an open transaction on the horsies
-database. `tx.now()` writes an unkeyed send, send batch or rerun in that transaction: the run exists if and only if the
-caller commits. `tx.after_commit()` holds every other call: horsies applies it after the commit, and the apply can refuse
+database. A new run with no key is written in that transaction; every other call is held. `tx.now()` writes a send, a start, a
+batch of each or a rerun: the run exists if and only if the caller commits, and a refusal comes before the commit.
+`tx.after_commit()` holds every other call: horsies applies it after the commit, and the apply can refuse
 it. The transaction has no call of its own. Horsies never commits or rolls back for the caller. On a connection of another horsies database a call is refused with
 `CALLER_CONNECTION_OTHER_DATABASE`, and it writes nothing there.
 
@@ -54,12 +55,60 @@ pub async fn send_with_the_order(
 
 - A caller-transaction call gives `Result<..., reason>`. It gives no `Maybe`: the caller's commit decides.
 - `tx.now().send` gives `Ok(SentOnCommit { run })`, or `Err(TransactionSendReason)`: `CallerTransactionFailed(..)`, `InvalidCall(..)` or `DeployError(..)`.
-- `tx.now()` also has `send_batch` and `rerun`, with no key.
-- `tx.after_commit()` has every keyed call, every start and every signal. Each one is held and applied after the commit. It gives `Ok(SendHeld { run, call })` or the held answer of its verb. Read the answer after the commit with `app.call_answer(&held.call)`. `held.call.to_string()` is the text to store, and `DeferredCall::parse(text)` reads it back.
+- `tx.now()` also has `start`, `send_batch`, `start_batch` and `rerun`, with no key.
+- `tx.after_commit()` has every keyed call and every signal. Each one is held and applied after the commit. It gives `Ok(SendHeld { run, call })` or the held answer of its verb. Read the answer after the commit with `app.call_answer(&held.call)`. `held.call.to_string()` is the text to store, and `DeferredCall::parse(text)` reads it back.
 - When the apply refuses a held call, horsies writes a `FeedEvent::HeldCallRefused` in the transaction that writes the answer. The [feed](/horsies/rust/monitoring/event-handlers/) holds it, and an `on_notice` handler of the worker that applied the call gets it.
+- `held.call.id()` is the id of a held call, a `uuid::Uuid`. A call that `DeferredCall::parse` read back has the same id, and the event of a refusal has it as `call_id`. Store the id with your own row in the transaction that holds the call, and find the row again from the event:
+
+  ```rust
+  use horsies::FeedEvent;
+  use uuid::Uuid;
+
+  /// The id of the held call that the event refuses: compare it with the stored `held.call.id()`.
+  fn refused_call(event: &FeedEvent) -> Option<Uuid> {
+      match event {
+          FeedEvent::HeldCallRefused { call_id, .. } => Some(*call_id),
+          FeedEvent::TaskRun(_)
+          | FeedEvent::WorkflowRun(_)
+          | FeedEvent::ChildProcessIncident { .. }
+          | FeedEvent::ScheduleFireRefused { .. } => None,
+      }
+  }
+  ```
 - A held call waits until a worker applies it, also for days (no worker runs, or the value codec fails for a value of the call). Keep the wait shorter than the retention of the run: after that time retention can have removed the day of the call, and the apply refuses the call with `IdRangeClosed`.
 - A failed call leaves the caller transaction able only to roll back. Run the whole transaction again (`AFTER_CALLER_TRANSACTION_RESTART`). A failed statement on the caller connection gives `CallerTransactionFailed` with its cause.
 - The rule is the same for `tx` in a database step. After a failed call, a later statement or call of the body fails too, and the writes of the attempt do not commit.
+
+## Start a Workflow in the Caller's Transaction
+
+`tx.now().start(call)` writes a new run of a durable function or of a graph and gives `Ok(StartedOnCommit { run })`.
+`tx.now().start_batch(calls)` writes 1 to 1,000 runs of one workflow, all or none, and gives
+`Ok(BatchStartedOnCommit { runs })`:
+
+<!-- rust-check: skip partial -- FulfilOrder and OrderInput are defined in the workflow pages -->
+```rust
+let started = {
+    let mut tx = app.transaction(&mut pg_tx);
+    tx.now().start(FulfilOrder::call(OrderInput { order_id })).await
+};
+match started {
+    Ok(on_commit) => {
+        pg_tx.commit().await?;
+        println!("exists: {}", on_commit.run.id());
+    }
+    Err(reason) => {
+        pg_tx.rollback().await?;
+        println!("start refused: {}", reason.code());
+    }
+}
+```
+
+- Nothing of the workflow runs at the start. The transaction writes the row of the run and its first wake-up. After the commit a worker builds the graph, or runs the function for the first time.
+- A refusal comes before the commit: a version that no worker registered, an input that does not fit, an item of a batch (`BatchItemRefused` with its index).
+- The start does not read a run limit. The run arrives at its limit after the commit, as the run of a send does. At a full limit with `WhenFull::Refuse` it ends cancelled with `REFUSED_BY_RUN_LIMIT`, and with `WhenFull::Wait` it waits for a place. `start_keyed` is held, and its answer names a full limit (`RunLimitFull`).
+- A delay and a relative deadline count from the time of the call.
+- A held signal to the run arrives after the commit. The run can be at work by then. A signal that comes before the run waits for it stays in the buffer of the run.
+- There is no answer to read later: the commit decides. When the connection is lost at the `COMMIT`, keep the run and read `app.state(&run)`: `Ok(..)` means that the transaction committed. `RunNotFoundMayStillCommit` means that no commit is visible yet: the transaction is open, or it rolled back. `RunNotFound` means that the run never exists.
 
 ## Separate App Database and Outbox
 

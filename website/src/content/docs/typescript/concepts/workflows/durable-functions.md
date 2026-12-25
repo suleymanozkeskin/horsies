@@ -430,7 +430,7 @@ export const takePaymentBody = implement(takePayment, async (ctx, input): Promis
 
 The tables of a database step are in the horsies database, and the database role of the worker has the rights to write them. For another database, use a task whose write is safe to repeat.
 
-`tx` is a [caller transaction](/horsies/typescript/operations/send-in-your-transaction/). A call of `tx.now` (an unkeyed send, send batch or rerun) is written with the step. A call of `tx.afterCommit` (a keyed send, a start, a signal) is held: horsies applies it after the commit.
+`tx` is a [caller transaction](/horsies/typescript/operations/send-in-your-transaction/). A call of `tx.now` makes a new run with no key (a send, a start, a batch of each, a rerun), and it is written with the step: the run exists if and only if the step commits. Every other call is in `tx.afterCommit` (a keyed call, a signal), and it is held: horsies applies it after the commit.
 
 ### How a Database Step Ends
 
@@ -497,7 +497,7 @@ For work that must go on after the run, use `ctx.send` or `ctx.start`. The run t
 
 ## Segments
 
-A run record holds up to `maxStepsPerSegment` calls (1 to 10,000, default 1,000). A body that loops without end, such as a polling loop or a subscription, must end its segment before the record is full. `ctx.newSegment(workflow, input)` makes a `NewSegment` value that the body returns. The run goes on from the first line of the function with the new input, a fresh record and the same run id. It needs every step of the old segment to be ended (`NEW_SEGMENT_WITH_OPEN_STEPS`). A full record quarantines the run with `SEGMENT_FULL`. A segment keeps the limit that your code declared when the segment began: a deploy with a lower limit holds from the next segment. After a deploy with a higher limit, you can unblock a run that was quarantined with `SEGMENT_FULL`. A new segment can name another version of the workflow. That version must have the same run limit and must accept each signal that waits in the buffer of the run. Otherwise the run is quarantined with `NEW_SEGMENT_CHANGES_RUN_LIMIT` or `NEW_SEGMENT_DROPS_BUFFERED_SIGNAL`.
+A run record holds up to `maxStepsPerSegment` calls (1 to 10,000, default 1,000). A body that loops without end, such as a polling loop or a subscription, must end its segment before the record is full. `ctx.newSegment(workflow, input)` makes a `NewSegment` value that the body returns. The run goes on from the first line of the function with the new input, a fresh record and the same run id. It needs every step of the old segment to be ended (`NEW_SEGMENT_WITH_OPEN_STEPS`). An input over the size limit of a stored value gives `VALUE_TOO_LARGE`: the size is known when the body has returned, so horsies records the refusal and runs the body again at once. Return the segment right after the call: a body that makes another `ctx` call between the two is held (`WORKFLOW_CODE_RAISED`) when the input is over the limit. A full record quarantines the run with `SEGMENT_FULL`. A segment keeps the limit that your code declared when the segment began: a deploy with a lower limit holds from the next segment. After a deploy with a higher limit, you can unblock a run that was quarantined with `SEGMENT_FULL`. A new segment can name another version of the workflow. That version must have the same run limit and must accept each signal that waits in the buffer of the run. Otherwise the run is quarantined with `NEW_SEGMENT_CHANGES_RUN_LIMIT` or `NEW_SEGMENT_DROPS_BUFFERED_SIGNAL`.
 
 ## Versions and Patches
 

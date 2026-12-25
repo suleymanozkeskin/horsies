@@ -75,7 +75,7 @@ BUILT_IN = {
     "NEIGHBOUR_BLOCKED_LOOP": "Another task held the event loop of the shared async child process, and the child was killed with this run in it.",
     "NEIGHBOUR_STUCK": "The child process was killed at `max_drain_time` because another run was stuck. This run is not blamed.",
     "TASK_BLOCKED_EVENT_LOOP": "The body held the event loop of its shared async child process for too long. The task is blamed.",
-    "STEP_INPUT_REFUSED": "The input of a workflow step was refused at the call: over the size limit of a stored value, or not readable back.",
+    "STEP_INPUT_REFUSED": "The input of a workflow step, a child or a graph node is over the size limit of a stored value. The step ends as failed at its start: the body, or the nodes after it, decide what follows. A replay gives the same end after the limit was raised.",
     "RUN_LIMIT_FULL": "A step or a child workflow of a workflow run met a full run limit with `WhenFull.REFUSE`.",
     "CHILD_DEPTH_LIMIT_REACHED": "A child workflow was not started: its nesting depth would pass 32.",
     "SIGNAL_WAIT_TIMED_OUT": "The `until` of a signal wait node of a graph passed before the signal came.",
@@ -115,11 +115,11 @@ DEADLINE = {
     "WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED": "A workflow run: the deadline passed while its queue was paused.",
 }
 QUARANTINE = {
-    "WORKFLOW_CODE_RAISED": "The durable body or the graph builder raised an exception, or a `ctx` call was refused for a cause that a deploy can clear (for example, a step input above the stored value limit). The detail names the code of the refusal.",
+    "WORKFLOW_CODE_RAISED": "The durable body or the graph builder raised an exception, or a `ctx` call was refused for a cause that a deploy can clear (for example, a step deadline of zero length). The detail names the code of the refusal.",
     "JOURNAL_MISMATCH": "A replay met a call that differs from the record: another kind, name or order. The detail has both calls.",
     "STEP_INPUT_CHANGED": "A replay met a step whose input differs from the recorded input. The detail names the changed fields.",
     "WAKE_UP_CRASH_LIMIT_REACHED": "The wake-ups of the run crashed `wake_up_crash_limit` times in a row.",
-    "STEP_NOT_IN_DEFINITIONS": "A step or a child call names a target that is not registered, or that the version does not list: the targets that its body names at the call sites, plus `other_targets`. No step was written.",
+    "STEP_NOT_IN_DEFINITIONS": "A step or a child call names a target that is not registered, that the version does not list (the targets that its body names, plus `other_targets`), or that the `among` of the call does not list. No step was written.",
     "SENT_RUN_NOT_IN_DEFINITIONS": "A `send`, `start` or `signal_or_start` of the body names a task or a workflow version that is not registered. No run was made.",
     "OBSERVED_RUN_NOT_IN_DEFINITIONS": "A wait or a read of the body names a run of a definition that `other_targets` of the version does not list.",
     "SEGMENT_FULL": "The segment reached `max_steps_per_segment`.",
@@ -260,7 +260,7 @@ When the reply of a command, a schedule write or a schedule fire is lost, the ca
 | pause, resume of a queue | `AlreadyInTargetState` | `Applied` |
 | set_max_open | `MaxOpenChanged` with the same `max_open` | `MaxOpenChanged` |
 | drain_worker | `AlreadyInTargetState`; `NotApplied(WorkerAlreadyDeclaredDead)` once the worker is declared dead | `Applied` |
-| schedule create | `ScheduleNameTaken`. A create of the same name by another caller answers the same: read the schedule with `schedules.state` | `ScheduleCreated` |
+| schedule create | `ScheduleAlreadyCreated` with the next fire time; `ScheduleNameTaken` when the definition of the schedule changed since | `ScheduleCreated` |
 | schedule change | `Applied` (the call writes the same values again) | `Applied` |
 | schedule remove | `NotApplied(ScheduleWasRemoved)` | `Applied` |
 | pause, resume of a schedule | `AlreadyInTargetState` | `Applied` |

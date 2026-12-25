@@ -6,6 +6,7 @@ use uuid::Uuid;
 use super::*;
 use crate::test_support::TestDatabase;
 use crate::worker::own_stop::{write_own_stop, OwnStopWrite};
+use crate::workflow_engine::signals::MatchKeyRule;
 
 fn default_worker(name: &str) -> WorkerIdentity {
     WorkerIdentity {
@@ -222,6 +223,7 @@ fn validation_rejects_reserved_signal_and_graph_end_request() {
         signals: vec![SignalDeclaration {
             name: RESERVED_END_REQUEST_SIGNAL.to_owned(),
             buffer_limit: 1,
+            match_key_rule: MatchKeyRule::NotTaken,
         }],
         published_value_names: vec![],
     });
@@ -237,6 +239,7 @@ fn validation_rejects_reserved_signal_and_graph_end_request() {
         signals: vec![SignalDeclaration {
             name: RESERVED_END_REQUEST_SIGNAL.to_owned(),
             buffer_limit: 1,
+            match_key_rule: MatchKeyRule::NotTaken,
         }],
         published_value_names: vec![],
     });
@@ -445,6 +448,7 @@ async fn full_registration_round_trip_populates_every_registry_table() {
                 signals: vec![SignalDeclaration {
                     name: "approval".to_owned(),
                     buffer_limit: 5,
+                    match_key_rule: MatchKeyRule::NotTaken,
                 }],
                 published_value_names: vec!["graph_stage".to_owned()],
             },
@@ -454,6 +458,7 @@ async fn full_registration_round_trip_populates_every_registry_table() {
                 signals: vec![SignalDeclaration {
                     name: "update".to_owned(),
                     buffer_limit: 12,
+                    match_key_rule: MatchKeyRule::NotTaken,
                 }],
                 published_value_names: vec!["durable_state".to_owned()],
             },
@@ -1130,6 +1135,7 @@ async fn registration_conflicts_roll_back_cleanly_and_live_max_open_emits_findin
         .push(SignalDeclaration {
             name: RESERVED_END_REQUEST_SIGNAL.to_owned(),
             buffer_limit: 1,
+            match_key_rule: MatchKeyRule::NotTaken,
         });
     assert!(matches!(
         register_worker(&mut client, &bad_sig_durable).await,
@@ -1140,6 +1146,7 @@ async fn registration_conflicts_roll_back_cleanly_and_live_max_open_emits_findin
     bad_sig_graph.workflows[0].signals.push(SignalDeclaration {
         name: RESERVED_END_REQUEST_SIGNAL.to_owned(),
         buffer_limit: 1,
+        match_key_rule: MatchKeyRule::NotTaken,
     });
     assert!(matches!(
         register_worker(&mut client, &bad_sig_graph).await,
@@ -2042,6 +2049,48 @@ fn a_stored_deadline_with_a_length_that_no_definition_stores_is_refused() {
     }
 }
 
+/// The buffer limit and the match key rule of a signal name belong to the
+/// newest declaration, so a registration writes both. The end request keeps
+/// the rule "not taken".
+#[tokio::test]
+async fn registration_writes_the_match_key_rule_of_a_signal_and_a_later_one_changes_it() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let request = |rule: MatchKeyRule| {
+        let mut request = empty_request("rules-worker");
+        let mut workflow = simple_workflow("wf.rules", WorkflowForm::DurableFunction);
+        workflow.signals.push(SignalDeclaration {
+            name: "paid".to_owned(),
+            buffer_limit: 4,
+            match_key_rule: rule,
+        });
+        request.workflows.push(workflow);
+        request
+    };
+    for (rule, code) in [(MatchKeyRule::NotTaken, 1_i16), (MatchKeyRule::Required, 2)] {
+        register_worker(&mut client, &request(rule))
+            .await
+            .expect("register");
+        let stored: Vec<(String, i16)> = client
+            .query(
+                "SELECT name, match_key_rule FROM horsies.horsies_signal_names ORDER BY name",
+                &[],
+            )
+            .await
+            .expect("the signal names")
+            .iter()
+            .map(|row| (row.get(0), row.get(1)))
+            .collect();
+        assert_eq!(
+            stored,
+            [
+                (RESERVED_END_REQUEST_SIGNAL.to_owned(), 1),
+                ("paid".to_owned(), code),
+            ]
+        );
+    }
+}
+
 #[tokio::test]
 async fn registration_writes_the_signals_that_a_version_accepts_once_and_refuses_another_list_for_it(
 ) {
@@ -2054,6 +2103,7 @@ async fn registration_writes_the_signals_that_a_version_accepts_once_and_refuses
         workflow.signals.push(SignalDeclaration {
             name: name.to_owned(),
             buffer_limit: 4,
+            match_key_rule: MatchKeyRule::NotTaken,
         });
     }
     base.workflows.push(workflow);
@@ -3656,6 +3706,65 @@ async fn stored_code_schedules(client: &tokio_postgres::Client) -> Vec<(String, 
         .iter()
         .map(|row| (row.get(0), row.get(1)))
         .collect()
+}
+
+/// The stored schedule sets, each with the worker that wrote it last.
+async fn stored_schedule_sets(client: &tokio_postgres::Client) -> Vec<(String, i32)> {
+    client
+        .query(
+            "SELECT name, registered_by FROM horsies.horsies_schedule_sets ORDER BY name",
+            &[],
+        )
+        .await
+        .expect("read the stored schedule sets")
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect()
+}
+
+/// A registration names its worker as the registrant of its set, also of an
+/// empty one. A registration with no set and one with another set leave the row.
+#[tokio::test]
+async fn a_registration_names_its_worker_as_the_registrant_of_its_schedule_set() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let of = |code_schedules: CodeSchedules| {
+        let mut request = empty_request("schedule-set-registrant");
+        request.code_schedules = code_schedules;
+        request
+    };
+    let empty_set = |name: &str| {
+        CodeSchedules::Set(ScheduleSetDeclaration {
+            name: name.to_owned(),
+            schedules: Vec::new(),
+        })
+    };
+
+    let mut workers = Vec::new();
+    for code_schedules in [
+        CodeSchedules::NoSet,
+        empty_set("billing"),
+        empty_set("reports"),
+        CodeSchedules::NoSet,
+        empty_set("reports"),
+    ] {
+        let ids = register_worker(&mut client, &of(code_schedules))
+            .await
+            .expect("a worker registers");
+        workers.push(ids.worker_id);
+        let expected = match workers.as_slice() {
+            [_] => vec![],
+            [_, billing] => vec![("billing".to_owned(), *billing)],
+            [_, billing, reports] | [_, billing, reports, _] | [_, billing, _, _, reports] => vec![
+                ("billing".to_owned(), *billing),
+                ("reports".to_owned(), *reports),
+            ],
+            others => panic!("{} registrations", others.len()),
+        };
+        assert_eq!(stored_schedule_sets(&client).await, expected);
+    }
+    drop(client);
+    db.drop().await;
 }
 
 fn pairs(expected: &[(&str, &str)]) -> Vec<(String, String)> {

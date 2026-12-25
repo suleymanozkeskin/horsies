@@ -196,6 +196,14 @@ fn problems_of_the_settings_of_a_node(name: &str) -> Vec<(P, &'static str)> {
             "the node `b` waits for a signal, and the name of the signal is empty",
         ),
         (
+            P::SignalWaitMatchKeySizeOutOfRange {
+                step_seq: 2,
+                bytes: 300,
+            },
+            "the node `b` waits for a signal with a match key of 300 bytes; a match key has 1 to 255 \
+             bytes",
+        ),
+        (
             P::NodeDefinitionNotInDefinitions {
                 step_seq: 2,
                 definition: format!("the task {name}"),
@@ -433,7 +441,7 @@ fn each_problem_of_a_graph_has_a_sentence_with_its_facts_and_no_debug_form() {
         );
     }
     let codes: BTreeSet<&str> = rows.iter().map(|(problem, _)| problem.code()).collect();
-    assert_eq!(codes.len(), 38, "a problem has no row: {codes:?}");
+    assert_eq!(codes.len(), 39, "a problem has no row: {codes:?}");
 }
 
 #[test]

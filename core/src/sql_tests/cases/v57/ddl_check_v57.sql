@@ -2969,7 +2969,7 @@ SELECT ddl_case('K', 'run: cancelled after an ending, no end window', 'ACCEPT', 
 SELECT ddl_case('K', 'run: the column end_request_event_seq is gone', 'REFUSE undefined_column:end_request_event_seq',
     $q$INSERT INTO horsies_workflow_runs (end_request_event_seq) VALUES (1)$q$);
 SELECT ddl_case('K', 'signal name: the reserved name of the end request, buffer 1', 'ACCEPT',
-    $q$INSERT INTO horsies_signal_names VALUES (901, 2, 1, 'horsies.end_request')$q$);
+    $q$INSERT INTO horsies_signal_names VALUES (901, 2, 1, 1, 'horsies.end_request')$q$);
 
 -- (11): a pause, a cancel and the stop of a running task run by a run
 SELECT ddl_case('K', 'run: paused by a run (pause reason 4)', 'ACCEPT', k_run(2, p_pause => '2'));
@@ -3160,9 +3160,9 @@ SELECT ddl_case('L', 'L4 FK route priority: unknown route', 'REFUSE horsies_rout
     $q$INSERT INTO horsies_route_priorities VALUES (9999, 50)$q$);
 SELECT ddl_case('L', 'L4 route priority of route 9001', 'ACCEPT', $q$INSERT INTO horsies_route_priorities VALUES (9001, 50)$q$);
 SELECT ddl_case('L', 'L4 FK signal name: unknown workflow', 'REFUSE horsies_signal_names_workflow_fkey',
-    $q$INSERT INTO horsies_signal_names VALUES (9001, 9999, 1, 'l.signal')$q$);
+    $q$INSERT INTO horsies_signal_names VALUES (9001, 9999, 1, 1, 'l.signal')$q$);
 SELECT ddl_case('L', 'L4 signal name: the reserved name of a durable function workflow', 'ACCEPT',
-    $q$INSERT INTO horsies_signal_names VALUES (9001, 9001, 1, 'horsies.end_request')$q$);
+    $q$INSERT INTO horsies_signal_names VALUES (9001, 9001, 1, 1, 'horsies.end_request')$q$);
 SELECT ddl_case('L', 'L4 FK schedule definition: unknown schedule name', 'REFUSE horsies_schedule_definitions_name_fkey',
     $q$INSERT INTO horsies_schedule_definitions VALUES (9999, NULL, uuidv7(), now(), NULL, 9001, NULL, NULL, 1, NULL, 9001, 1, 1, '\x00', '0 * * * *', 'UTC', 'set')$q$);
 SELECT ddl_case('L', 'L4 FK schedule definition: unknown task', 'REFUSE horsies_schedule_definitions_task_fkey',
@@ -3185,6 +3185,16 @@ SELECT ddl_case('L', 'L4 FK growth: unknown run limit', 'REFUSE horsies_run_limi
     $q$INSERT INTO horsies_run_limit_growths VALUES (9999, uuidv7(), NULL)$q$);
 SELECT ddl_case('L', 'L4 FK cluster settings: the one row names an unknown registrant worker', 'REFUSE horsies_cluster_settings_registered_by_fkey',
     $q$UPDATE horsies_cluster_settings SET registered_by = 9999$q$);
+SELECT ddl_case('L', 'schedule set: a name and its registrant worker', 'ACCEPT',
+    $q$INSERT INTO horsies_schedule_sets VALUES (9001, 'l.set')$q$);
+SELECT ddl_case('L', 'schedule set: a name registered twice', 'REFUSE horsies_schedule_sets_pkey',
+    $q$INSERT INTO horsies_schedule_sets VALUES (9001, 'l.set')$q$);
+SELECT ddl_case('L', 'schedule set: a name of 256 bytes', 'REFUSE horsies_schedule_sets_name_length',
+    $q$INSERT INTO horsies_schedule_sets VALUES (9001, repeat('s', 256))$q$);
+SELECT ddl_case('L', 'schedule set: no registrant', 'REFUSE not_null:registered_by',
+    $q$INSERT INTO horsies_schedule_sets VALUES (NULL, 'l.set.no_registrant')$q$);
+SELECT ddl_case('L', 'L4 FK schedule set: unknown registrant worker', 'REFUSE horsies_schedule_sets_registered_by_fkey',
+    $q$INSERT INTO horsies_schedule_sets VALUES (9999, 'l.set.fk')$q$);
 SELECT ddl_case('L', 'L4 FK partition range: unknown retention class', 'REFUSE horsies_partition_ranges_class_fkey',
     $q$INSERT INTO horsies_partition_ranges VALUES ('05000000-0000-0000-0000-000000000000', '06000000-0000-0000-0000-000000000000', NULL, NULL, NULL, 9001, 9999, 1)$q$);
 
@@ -3512,9 +3522,11 @@ SELECT ddl_case('L', 'range: state 1 (open) with purged_at set', 'REFUSE horsies
 SELECT ddl_case('L', 'range: state 2 (closed) keeping purged_at from earlier pin', 'ACCEPT',
     $q$INSERT INTO horsies_partition_ranges VALUES ('13000000-0000-0000-0000-000000000000', '14000000-0000-0000-0000-000000000000', now(), now(), NULL, 9008, 9001, 2)$q$);
 SELECT ddl_case('L', 'signal name: buffer_limit 10000 accepted', 'ACCEPT',
-    $q$INSERT INTO horsies_signal_names VALUES (9098, 9001, 10000, 'bg0.sig.max')$q$);
+    $q$INSERT INTO horsies_signal_names VALUES (9098, 9001, 10000, 1, 'bg0.sig.max')$q$);
 SELECT ddl_case('L', 'signal name: buffer_limit 10001 refused', 'REFUSE horsies_signal_names_buffer_range',
-    $q$INSERT INTO horsies_signal_names VALUES (9099, 9001, 10001, 'bg0.sig.over')$q$);
+    $q$INSERT INTO horsies_signal_names VALUES (9099, 9001, 10001, 1, 'bg0.sig.over')$q$);
+SELECT ddl_case('L', 'signal name: match_key_rule 3 refused', 'REFUSE horsies_signal_names_match_key_rule_known',
+    $q$INSERT INTO horsies_signal_names VALUES (9099, 9001, 1, 3, 'bg0.sig.rule')$q$);
 SELECT ddl_case('L', 'V7 quarantine_detail: 65,536 bytes accepted', 'ACCEPT',
     $q$INSERT INTO horsies_workflow_runs (id, root_workflow_run_id, request_digest, started_at, due_at, workflow_version_id, open_steps, failed_steps, next_ended_rank, segment, segment_first_seq, state, quarantine_reason, quarantine_detail, quarantine_event_seq, quarantined_at, form, depth, wake_up_state, wake_up_crash_count, wake_up_suspect_count, wake_up_placement, origin, retention_class_id, input, state_change_seq, run_trace_id, run_span_id) SELECT u, u, u, now(), now(), 2, 0, 0, 1, 1, 0, 3, 1, decode(repeat('ab', 65536), 'hex'), 99001, now(), 2, 0, 1, 0, 0, 1, 1, 3, '\x00'::bytea, 1, horsies_mint_trace_id(), horsies_mint_span_id() FROM (SELECT uuidv7() AS u) s$q$);
 SELECT ddl_case('L', 'V7 quarantine_detail: 65,537 bytes refused', 'REFUSE horsies_workflow_runs_quarantine_detail_length',

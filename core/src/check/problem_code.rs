@@ -136,6 +136,11 @@ pub enum CheckProblemCode {
         remedy = "Remove the match key of the signal wait, or declare that the signal requires a match key."
     )]
     SignalMatchKeyNotTaken,
+    /// The check problem `SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE`.
+    #[code_catalog(
+        remedy = "Shorten the match key of the signal wait, or give one that is not empty: a match key has 1 to 255 bytes."
+    )]
+    SignalMatchKeySizeOutOfRange,
     /// The check problem `ERROR_CODE_TEXT_INVALID`.
     #[code_catalog(
         remedy = "Change the error code to the allowed form; the detail states the rule it breaks."
@@ -246,6 +251,11 @@ pub enum CheckProblemCode {
         remedy = "Declare one buffer limit for the signal name in every place that declares it."
     )]
     SignalBufferLimitConflict,
+    /// The check problem `SIGNAL_MATCH_KEY_RULE_CONFLICT`.
+    #[code_catalog(
+        remedy = "Declare one match key rule for the signal name in every place that declares it."
+    )]
+    SignalMatchKeyRuleConflict,
     /// The check problem `PUBLISHED_VALUE_NAME_REPEATED`.
     #[code_catalog(remedy = "Give each published value its own name.")]
     PublishedValueNameRepeated,
@@ -504,6 +514,11 @@ pub enum CheckProblemCode {
     /// The check problem `AWAITED_SIGNAL_REMOVED`.
     #[code_catalog(remedy = "Keep the signal declared until no run awaits it.")]
     AwaitedSignalRemoved,
+    /// The check problem `SIGNAL_MATCH_KEY_RULE_CHANGED`.
+    #[code_catalog(
+        remedy = "Deploy one match key rule of the signal in every service: a signal that is sent under one rule does not reach a wait of the other."
+    )]
+    SignalMatchKeyRuleChanged,
     /// The check problem `REFERENCED_TASK_REMOVED`.
     #[code_catalog(remedy = "Keep the task in this build until no open run references it.")]
     ReferencedTaskRemoved,
@@ -548,6 +563,11 @@ pub enum CheckProblemCode {
     /// The check problem `WORKERS_DISAGREE_ON_CLUSTER_SETTINGS`.
     #[code_catalog(remedy = "Deploy the same cluster settings on every worker.")]
     WorkersDisagreeOnClusterSettings,
+    /// The check problem `WORKERS_DISAGREE_ON_SCHEDULES`.
+    #[code_catalog(
+        remedy = "Deploy the same schedules in this schedule set on every worker: finish the rollout."
+    )]
+    WorkersDisagreeOnSchedules,
     /// The check problem `RUN_LIMIT_DEFINITION_CONFLICT`.
     #[code_catalog(
         remedy = "Give the changed run limit a new name, or declare the stored values again."

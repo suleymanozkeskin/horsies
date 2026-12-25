@@ -168,6 +168,7 @@ pub(super) fn clean_definitions() -> AppDefinitions {
                 signals: vec![SignalDeclaration {
                     name: "go".to_owned(),
                     buffer_limit: 2,
+                    match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
                 }],
                 published_value_names: vec!["out".to_owned()],
             },
@@ -605,7 +606,7 @@ rule_case!(
             GraphSignalWaitNodeSpec {
                 signal_name: RESERVED_END_REQUEST_SIGNAL.to_owned(),
                 match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
-                match_key_digest: None,
+                match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
                 until: GraphTimerTarget::after_duration(Duration::from_secs(5)),
                 publish_as: None,
             },
@@ -631,7 +632,7 @@ rule_case!(
             GraphSignalWaitNodeSpec {
                 signal_name: "go".to_owned(),
                 match_key_rule: crate::workflow_engine::signals::MatchKeyRule::Required,
-                match_key_digest: None,
+                match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
                 until: GraphTimerTarget::after_duration(Duration::from_secs(5)),
                 publish_as: None,
             },
@@ -657,7 +658,35 @@ rule_case!(
             GraphSignalWaitNodeSpec {
                 signal_name: "go".to_owned(),
                 match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
-                match_key_digest: Some(uuid::Uuid::from_u128(7)),
+                match_key: crate::workflow_engine::signals::WaitMatchKey::Given {
+                    digest: uuid::Uuid::from_u128(7),
+                },
+                until: GraphTimerTarget::after_duration(Duration::from_secs(5)),
+                publish_as: None,
+            },
+            vec![],
+        );
+        set_blueprint(
+            &mut f,
+            bp(
+                vec![wait],
+                GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1)]),
+            ),
+        );
+    }
+);
+
+rule_case!(
+    a_signal_wait_with_a_match_key_above_255_bytes_is_signal_match_key_size_out_of_range,
+    SignalMatchKeySizeOutOfRange,
+    |f| {
+        let wait = GraphNodeSpec::signal_wait(
+            1,
+            "w",
+            GraphSignalWaitNodeSpec {
+                signal_name: "go".to_owned(),
+                match_key_rule: crate::workflow_engine::signals::MatchKeyRule::Required,
+                match_key: crate::workflow_engine::signals::WaitMatchKey::of_text(&"k".repeat(256)),
                 until: GraphTimerTarget::after_duration(Duration::from_secs(5)),
                 publish_as: None,
             },
@@ -800,7 +829,7 @@ rule_case!(
             GraphSignalWaitNodeSpec {
                 signal_name: "nope".to_owned(),
                 match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
-                match_key_digest: None,
+                match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
                 until: GraphTimerTarget::after_duration(Duration::from_secs(5)),
                 publish_as: None,
             },
@@ -1020,6 +1049,7 @@ rule_case!(
         f.defs.workflows[1].signals = vec![SignalDeclaration {
             name: RESERVED_END_REQUEST_SIGNAL.to_owned(),
             buffer_limit: 1,
+            match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
         }];
     }
 );
@@ -1031,6 +1061,7 @@ rule_case!(
         f.defs.workflows[0].signals.push(SignalDeclaration {
             name: RESERVED_END_REQUEST_SIGNAL.to_owned(),
             buffer_limit: 1,
+            match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
         });
     }
 );
@@ -1311,6 +1342,7 @@ rule_case!(
         f.defs.workflows[0].signals.push(SignalDeclaration {
             name: "go".to_owned(),
             buffer_limit: 2,
+            match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
         });
     }
 );
@@ -1322,6 +1354,19 @@ rule_case!(
         f.defs.workflows[0].signals.push(SignalDeclaration {
             name: "go".to_owned(),
             buffer_limit: 3,
+            match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
+        });
+    }
+);
+
+rule_case!(
+    a_signal_declared_with_two_match_key_rules_is_signal_match_key_rule_conflict,
+    SignalMatchKeyRuleConflict,
+    |f| {
+        f.defs.workflows[0].signals.push(SignalDeclaration {
+            name: "go".to_owned(),
+            buffer_limit: 2,
+            match_key_rule: crate::workflow_engine::signals::MatchKeyRule::Required,
         });
     }
 );

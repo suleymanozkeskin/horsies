@@ -30,6 +30,7 @@ use horsies_core::definitions::{
     ExecutionMode, PlaceReuseStart, RetentionFamily, RunLimitBinding, RunLimitScope,
     RunLimitWhenFull, WaitTarget, WorkflowForm,
 };
+use horsies_core::host::MatchKeyRule;
 use serde::Deserialize;
 
 use crate::call::thrown::NativeThrown;
@@ -300,11 +301,29 @@ pub struct TaskDto {
     pub site: Option<SiteDto>,
 }
 
+/// Whether each send and each wait of a signal gives a match key.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum MatchKeyRuleDto {
+    NotTaken,
+    Required,
+}
+
+impl MatchKeyRuleDto {
+    const fn rule(self) -> MatchKeyRule {
+        match self {
+            Self::NotTaken => MatchKeyRule::NotTaken,
+            Self::Required => MatchKeyRule::Required,
+        }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SignalDto {
     pub name: String,
     pub buffer_limit: WideNumber,
+    pub match_key_rule: MatchKeyRuleDto,
     #[serde(default)]
     pub site: Option<SiteDto>,
 }
@@ -902,6 +921,7 @@ fn convert_workflow(
             Ok(DeclaredSignal {
                 name: signal.name,
                 buffer_limit: signal.buffer_limit.declared(),
+                match_key_rule: signal.match_key_rule.rule(),
                 site: convert_site(aligned.or(signal.site))?,
             })
         })
