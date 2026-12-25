@@ -761,7 +761,7 @@ pub enum CheckProblemCode {
     WaitMemberNameEmpty,
     /// The check problem `WAIT_MEMBER_NAME_NOT_IDENTIFIER`.
     #[code_catalog(
-        remedy = "Write a name of ASCII letters, digits and `_` that does not start with a digit."
+        remedy = "Write a name of ASCII letters, digits and `_` that does not start with a digit and is not `_` alone."
     )]
     WaitMemberNameNotIdentifier,
     /// The check problem `WAIT_MEMBER_COUNT_ABOVE_MAXIMUM`.
