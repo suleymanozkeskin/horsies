@@ -4,6 +4,7 @@ import asyncio
 from datetime import timedelta
 
 from horsies import (
+    AlreadyStarted,
     AsyncHorsies,
     Cancelled,
     Completed,
@@ -51,7 +52,7 @@ def reason_text(reason: Reason) -> str:
 def run_of_start(outcome: KeyedStartOutcome[OrderRun]) -> OrderRun:
     """The run that a keyed start names, or the exit that says why it names none."""
     match outcome:
-        case Started(run):
+        case Started(run) | AlreadyStarted(run):
             return run
         case KeyConflict(first_run):
             raise SystemExit(f"order key conflict: already used by run {first_run.id.to_text()}")
