@@ -12,10 +12,7 @@
     clippy::unused_result_ok
 )]
 
-use std::future::Future;
-
 use chrono::{DateTime, Duration, Utc};
-use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use super::{
@@ -37,9 +34,9 @@ use crate::core::history::enqueue::{
 use crate::core::history::identity::uuid7::{mint_task_id, mint_task_id_at};
 use crate::core::history::rerun::caller::OwnTransaction;
 use crate::core::task::send_types::{DeadlineScope, SendOnce};
-use crate::db::step_gate::{with_step_gate, SessionIndex, StepArrival, StepGate};
 use crate::db::{IsolationLevel, SqlScript, Transaction, TypedStatement, WorkDeadline};
 use crate::operations::caller::runner::CallerRun;
+use crate::test_support::overtaken::overtaken_before;
 use crate::worker::relay::relay_same_db_commands;
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
@@ -533,45 +530,6 @@ async fn a_held_call_whose_delay_passed_before_its_relay_is_due_at_once() {
 // ---------------------------------------------------------------------------
 // The answer of a held call beside the commit of its caller
 // ---------------------------------------------------------------------------
-
-/// The one gated session of a test: the read of the answer.
-const READER: SessionIndex = SessionIndex(0);
-
-fn release(arrival: StepArrival) {
-    arrival
-        .release
-        .send(())
-        .expect("the read waits at its gate");
-}
-
-/// Runs `read`, and `meanwhile` before the statement `statement` of `read`.
-/// Gives the answer of `read`.
-async fn overtaken_before<T>(
-    statement: &'static str,
-    read: impl Future<Output = T>,
-    meanwhile: impl Future<Output = ()>,
-) -> T {
-    let (arrivals, mut arrived) = mpsc::channel(1);
-    let gated = with_step_gate(StepGate::new(READER, arrivals), read);
-    let (answer, ()) = tokio::join!(gated, async {
-        let at_statement = loop {
-            let next = arrived
-                .recv()
-                .await
-                .unwrap_or_else(|| panic!("the read ended before its statement {statement}"));
-            match next.statement == statement {
-                true => break next,
-                false => release(next),
-            }
-        };
-        meanwhile.await;
-        release(at_statement);
-        while let Some(next) = arrived.recv().await {
-            release(next);
-        }
-    });
-    answer
-}
 
 /// Holds a keyed send in the open transaction `tx`.
 async fn hold_send(

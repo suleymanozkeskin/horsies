@@ -7,7 +7,9 @@ use uuid::Uuid;
 
 use super::*;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode};
-use crate::broker::history_reads::{locate_task_run_in, read_task_run_detail, TaskLocateOutcome};
+use crate::broker::history_reads::{
+    locate_task_run_in, read_task_run_detail, TaskLocateOutcome, PROBE_ATTEMPT_QUEUE_BY_ID,
+};
 use crate::broker::outbox::{
     call_answer_horsies, send_in_caller_tx, CallAnswerOutcome, CallerSendOutcome,
     OutcomeUnknowableReason,
@@ -21,7 +23,11 @@ use crate::core::history::enqueue::{
 use crate::core::history::identity::uuid7::mint_task_id_at;
 use crate::core::history::periods::first_day_of_range;
 use crate::core::history::reads::TaskReadOutcome;
+use crate::core::history::rerun::{
+    read_rerun_source_on_pool, RerunSourceSnapshot, TaskRerunRequest,
+};
 use crate::db::{CheckoutClass, IsolationLevel};
+use crate::test_support::overtaken::overtaken_before;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::{connect, test_deadline, LogCapture};
 
@@ -342,4 +348,40 @@ async fn a_call_written_in_its_caller_has_no_answer_when_its_partition_is_lost()
         );
         fx.ensure_coverage_now().await;
     }
+}
+
+/// The source of a rerun ends after the read of its row and before the look at the queue:
+/// the read finds the end, and never a run with neither an attempt nor an end.
+#[tokio::test]
+async fn a_rerun_source_that_ends_between_two_reads_shows_its_end() {
+    let fx = TaskSendFixture::new().await;
+    let send = prepared(&fx, 1_000).await;
+    let _sent = send_task(
+        &fx.core,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &send,
+        SendMode::Fresh,
+    )
+    .await
+    .expect("send the run");
+    let run_id = send.task_run_id;
+    let request = TaskRerunRequest::new(run_id, fx.period_14d_class, "test");
+    let config = PrepareSendConfig::default();
+
+    let live = read_rerun_source_on_pool(&fx.core, StatementLog::Off, &request, &config)
+        .await
+        .expect("read the live source");
+    assert!(matches!(live, RerunSourceSnapshot::Live { .. }), "{live:?}");
+
+    let read = read_rerun_source_on_pool(&fx.core, StatementLog::Off, &request, &config);
+    let source = overtaken_before(PROBE_ATTEMPT_QUEUE_BY_ID.name(), read, async {
+        let _ended = fx.end_task_run_completed(run_id, fx.period_14d_class).await;
+    })
+    .await
+    .expect("read the source that ends");
+    assert!(
+        matches!(source, RerunSourceSnapshot::Completed { source_task_run_id } if source_task_run_id == run_id),
+        "{source:?}"
+    );
 }

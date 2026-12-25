@@ -17,6 +17,7 @@ pub(crate) mod isolation;
 pub(crate) mod listening;
 mod log_capture;
 pub(crate) mod notices;
+pub(crate) mod overtaken;
 pub(crate) mod owed_notices;
 pub(crate) mod own_process;
 pub(crate) mod partitions;

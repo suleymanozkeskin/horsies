@@ -79,7 +79,7 @@ use crate::workflow_engine::hooks::resolve::{resolve_end_hook_input_text_in, Sto
 static HISTORY_READS_CHECKOUT_TAG: TypedStatement =
     TypedStatement::new("history_reads_checkout", "SELECT 1", &[]);
 
-static PROBE_ATTEMPT_QUEUE_BY_ID: TypedStatement = TypedStatement::new(
+pub(crate) static PROBE_ATTEMPT_QUEUE_BY_ID: TypedStatement = TypedStatement::new(
     "history_reads_probe_attempt_queue",
     "SELECT \
          q.task_run_id, q.retention_class_id, q.state, q.attempt, q.claims, q.suspect_count, \

@@ -109,9 +109,21 @@ pub enum TaskRerunAnswer {
     Refused(TaskRerunRefusal),
 }
 
-/// Reads the source of a rerun on a connection of `pool`, in a transaction at `READ
-/// COMMITTED`, so that an absent source is judged by the present state of its range:
-/// see [`read_rerun_source_in`], whose reads run at that level in a step too.
+/// Reads the source of a rerun on a connection of `pool`: see [`read_rerun_source_in`].
+///
+/// The transaction is at `READ COMMITTED`, so an absent source is judged by the present
+/// state of its id range. No single statement can read the source: the class names its
+/// partitions. The reads stay right when another transaction commits between them,
+/// because of their order:
+///
+/// 1. The row of the run. It is written once, and only retention removes it.
+/// 2. The attempt queue. A run leaves it in the transaction that writes its end, so a run
+///    that is not there any more shows its end to the next statement. A run that ends
+///    after this look is answered as live, as it was at the look.
+/// 3. The end. It is written once and never changes.
+/// 4. The input, which is part of the row of the run. When retention removed the run
+///    since the first read, the source is absent.
+/// 5. What the task registers now. A newer registration is the right one.
 pub(crate) async fn read_rerun_source_on_pool(
     pool: &CorePool,
     log: StatementLog,
