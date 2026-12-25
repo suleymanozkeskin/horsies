@@ -76,21 +76,10 @@ jobs:
           version: 0.11.14
           enable-cache: true
 
-      - name: Raise max_connections of the test server to 300
+      - name: Set the test server up
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
-        run: |
-          docker exec "$POSTGRES_CONTAINER" psql -U postgres -c "ALTER SYSTEM SET max_connections = 300"
-          docker restart "$POSTGRES_CONTAINER"
-          for attempt in $(seq 1 30); do
-            if docker exec "$POSTGRES_CONTAINER" pg_isready -U postgres -q; then
-              docker exec "$POSTGRES_CONTAINER" psql -U postgres -Atc "SHOW max_connections"
-              exit 0
-            fi
-            sleep 1
-          done
-          echo "the test server accepts no connection 30 s after its restart" >&2
-          exit 1
+        run: .github/scripts/prepare-test-server.sh "$POSTGRES_CONTAINER"
 
       - name: Run fault runner unit tests
         env:
@@ -167,21 +156,10 @@ jobs:
           version: 0.11.14
           enable-cache: true
 
-      - name: Raise max_connections of the test server to 300
+      - name: Set the test server up
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
-        run: |
-          docker exec "$POSTGRES_CONTAINER" psql -U postgres -c "ALTER SYSTEM SET max_connections = 300"
-          docker restart "$POSTGRES_CONTAINER"
-          for attempt in $(seq 1 30); do
-            if docker exec "$POSTGRES_CONTAINER" pg_isready -U postgres -q; then
-              docker exec "$POSTGRES_CONTAINER" psql -U postgres -Atc "SHOW max_connections"
-              exit 0
-            fi
-            sleep 1
-          done
-          echo "the test server accepts no connection 30 s after its restart" >&2
-          exit 1
+        run: .github/scripts/prepare-test-server.sh "$POSTGRES_CONTAINER"
 
       - name: Resolve core manifest entries offline
         run: python3 faults/run --resolve-only --client core
@@ -249,21 +227,10 @@ jobs:
           version: 0.11.14
           enable-cache: true
 
-      - name: Raise max_connections of the test server to 300
+      - name: Set the test server up
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
-        run: |
-          docker exec "$POSTGRES_CONTAINER" psql -U postgres -c "ALTER SYSTEM SET max_connections = 300"
-          docker restart "$POSTGRES_CONTAINER"
-          for attempt in $(seq 1 30); do
-            if docker exec "$POSTGRES_CONTAINER" pg_isready -U postgres -q; then
-              docker exec "$POSTGRES_CONTAINER" psql -U postgres -Atc "SHOW max_connections"
-              exit 0
-            fi
-            sleep 1
-          done
-          echo "the test server accepts no connection 30 s after its restart" >&2
-          exit 1
+        run: .github/scripts/prepare-test-server.sh "$POSTGRES_CONTAINER"
 
       - name: Resolve core manifest entries offline
         run: python3 faults/run --resolve-only --client core
