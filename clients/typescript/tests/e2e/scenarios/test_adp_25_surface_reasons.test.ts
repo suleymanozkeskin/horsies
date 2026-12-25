@@ -35,6 +35,7 @@ import {
   program,
 } from "./programs/surface_reasons.ts";
 import { isInstant } from "../../../horsies/src/engine/value_kinds.ts";
+import { microsOf } from "./time.ts";
 
 const LOCATOR = "surface_reasons:shared_async";
 const CRASH_ONE_LOCATOR = "surface_reasons_crash_one:shared_async";
@@ -674,7 +675,7 @@ test("surface_02_an_attempt_released_at_drain_is_read_and_the_retry_completes", 
       // guarantee: E16p
       assert.ok(invariants.isSameId(attempt.worker, firstId), `worker of the released attempt: ${JSON.stringify(attempt)}`);
       assert.ok(isInstant(attempt.beganAt) && isInstant(attempt.releasedAt), JSON.stringify(attempt));
-      assert.ok(attempt.claimedAt <= attempt.beganAt && attempt.beganAt <= attempt.releasedAt, JSON.stringify(attempt));
+      assert.ok(microsOf(attempt.claimedAt) <= microsOf(attempt.beganAt) && microsOf(attempt.beganAt) <= microsOf(attempt.releasedAt), JSON.stringify(attempt));
       assert.ok(attempt.claims >= 1, JSON.stringify(attempt));
 
       const worker2 = workers.start(LOCATOR, { name: "w2" });
@@ -758,7 +759,7 @@ test("surface_02_child_drain_clock_reads_running_while_a_thread_occupant_is_stuc
       // guarantee: O6
       assert.ok(child.occupants >= 1 && child.stuck >= 1, `occupants of the draining child: ${JSON.stringify(child)}`);
       assert.ok(["ISOLATED", "SHARED_ASYNC", "SHARED_THREAD"].includes(child.mode), JSON.stringify(child));
-      assert.ok(clock.startedAt <= clock.deadline, JSON.stringify(clock));
+      assert.ok(microsOf(clock.startedAt) <= microsOf(clock.deadline), JSON.stringify(clock));
       assert.equal(
         clock.deadline.toDate().getTime() - clock.startedAt.toDate().getTime(),
         DRAIN_DEADLINE_SECONDS * 1000,
@@ -1412,7 +1413,7 @@ test("surface_02_run_states_summaries_and_keyed_open_ended", async () => {
         assert.ok(isInstant(waiting.sentAt) && isInstant(waiting.dueAt), JSON.stringify(waiting));
         const deadline = helpersH.must(waiting.deadline, JSON.stringify(waiting));
 
-        assert.ok(deadline > waiting.dueAt, JSON.stringify(waiting));
+        assert.ok(microsOf(deadline) > microsOf(waiting.dueAt), JSON.stringify(waiting));
         assert.equal(waiting.idempotencyKey, undefined, JSON.stringify(waiting));
         assert.ok(typeof waiting.operationKey === "string" && waiting.operationKey !== "", JSON.stringify(waiting));
         assert.equal(waiting.priority, 37, JSON.stringify(waiting));
@@ -1485,7 +1486,7 @@ test("surface_02_run_states_summaries_and_keyed_open_ended", async () => {
         const askedMs = harness.durationMs(endWindow);
 
         assert.ok(askedMs - 1000 <= windowMs && windowMs <= askedMs, JSON.stringify(endFields));
-        assert.ok(requestedAt >= active.startedAt, JSON.stringify(endFields));
+        assert.ok(microsOf(requestedAt) >= microsOf(active.startedAt), JSON.stringify(endFields));
         const signaled = await app.signal(activeRun, Go, { note: "state-active-done" }, { matchKey: "state-active" });
 
         mustBe(signaled, "SIGNALED");
