@@ -7,7 +7,7 @@ use horsies::{
     AttemptFacts, DurableRunEndReason, FeedEvent, Origin, PauseReason, RunEndKind, RunId,
     SignalOutcome, StartOutcome, StateChangeCause, StepFacts, StepKind, StepRun, WaitAnswer,
     WaitError, WakeUpEndCode, WorkflowRef, WorkflowRunEndCancel, WorkflowRunEvent,
-    WorkflowRunStatus,
+    WorkflowRunState,
 };
 use horsies_e2e::harness::{
     Scenario, live_worker_id, producer, wait_for_workers, wait_until, when_range_open,
@@ -152,7 +152,7 @@ async fn check_cancelled_by_reads(
         .await
         .unwrap_or_else(|reason| panic!("state of {}: {reason}", run.id()));
     match state.state {
-        WorkflowRunStatus::Ended(ended) => {
+        WorkflowRunState::Ended(ended) => {
             // guarantee: B62
             assert_eq!(
                 ended.end,
@@ -194,7 +194,7 @@ async fn wait_state_paused_run<W: WorkflowRef>(app: &horsies::Client, run: &W, w
         async || match app.state(run).await {
             Ok(state) => matches!(
                 &state.state,
-                WorkflowRunStatus::Paused(paused) if paused.pause_reason == PauseReason::Run
+                WorkflowRunState::Paused(paused) if paused.pause_reason == PauseReason::Run
             )
             .then_some(()),
             Err(reason) => panic!("state of {}: {reason}", run.id()),

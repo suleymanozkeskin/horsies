@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use horsies::{
     Client, CommandOutcome, Origin, Reason, ReasonCode, ReplyNotComingCause, ReplyWaitAnswer,
-    RunEndKind, RunningSteps, SignalOutcome, Signaled, WorkflowRunEvent, WorkflowRunStatus,
+    RunEndKind, RunningSteps, SignalOutcome, Signaled, WorkflowRunEvent, WorkflowRunState,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_for_workers, wait_until};
 use horsies_e2e::helpers::{child_run, wait_body_keys, wait_for_end};
@@ -306,7 +306,7 @@ async fn scenario(mode: Mode) {
             Err(reason) => panic!("{item}: state {reason}"),
         };
         match state.state {
-            WorkflowRunStatus::Ended(ended) => {
+            WorkflowRunState::Ended(ended) => {
                 assert_eq!(ended.end, RunEndKind::Completed, "{item}: state")
             }
             other => panic!("{item}: state {other}"),

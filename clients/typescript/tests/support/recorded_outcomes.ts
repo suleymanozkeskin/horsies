@@ -118,9 +118,9 @@ const PLAIN_RECORDS: ReadonlySet<string> = new Set([
   "SOURCE_LOCATION",
   "STEP_STATE",
   "SUSPECT_GROUP",
-  "TASK_RUN_STATE",
+  "TASK_RUN_FACTS",
   "WORKER_FACTS",
-  "WORKFLOW_RUN_STATE",
+  "WORKFLOW_RUN_FACTS",
 ]);
 
 /** Members of a union whose kind has no prefix in TypeScript. */
