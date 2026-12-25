@@ -220,7 +220,7 @@ async def test_lim_01_a_full_refuse_limit_refuses_every_way_of_making_a_run_and_
 
         # Nothing was written for a refused call: the only run that did not complete is the delayed one, and no
         # run of vendor_session exists (the caller start, the child step and the child node were all refused).
-        not_completed = await app.ops.list_runs(horsies.RunFilter.not_completed_task_runs(), page_size=inv.PAGE_SIZE)
+        not_completed = await app.ops.list_runs(horsies.RunFilter.ended_task_runs(ends=horsies.NOT_COMPLETED_ENDS), page_size=inv.PAGE_SIZE)
         assert isinstance(not_completed, horsies.Found), not_completed
         assert [r.run for r in not_completed.value.items] == [delayed.run.id], not_completed.value.items
         for workflow, wanted_runs in (
@@ -228,13 +228,10 @@ async def test_lim_01_a_full_refuse_limit_refuses_every_way_of_making_a_run_and_
             (prog.orchestrate, {orchestrated.run.id}),
             (prog.vendor_graph, {graphed.run.id}),
         ):
-            found_runs = await app.ops.list_runs(
-                horsies.RunFilter.workflow_runs(workflow=workflow), page_size=inv.PAGE_SIZE
-            )
-            assert isinstance(found_runs, horsies.Found), found_runs
-            assert {item.run for item in found_runs.value.items} == wanted_runs, (workflow, found_runs.value.items)
+            found_runs = await inv.every_workflow_run(app, workflow)
+            assert {item.run for item in found_runs} == wanted_runs, (workflow, found_runs)
         refused_tasks = await app.ops.list_runs(
-            horsies.RunFilter.not_completed_task_runs(task=prog.call_vendor), page_size=inv.PAGE_SIZE
+            horsies.RunFilter.ended_task_runs(ends=horsies.NOT_COMPLETED_ENDS, task=prog.call_vendor), page_size=inv.PAGE_SIZE
         )
         assert isinstance(refused_tasks, horsies.Found)
         assert [item.run for item in refused_tasks.value.items] == [delayed.run.id], refused_tasks.value.items

@@ -201,7 +201,7 @@ export const neg93 = Schedule({
 });
 
 // @ts-expect-error NEG 94: `RunFilter.taskRuns` does not allow completed task run filters.
-export const neg94 = RunFilter.taskRuns({ end: "COMPLETED" });
+export const neg94 = RunFilter.openTaskRuns({ states: ["ENDED"] });
 
 // ---------------------------------------------------------------------------------------------------------------------
 // App calls and sub-surfaces

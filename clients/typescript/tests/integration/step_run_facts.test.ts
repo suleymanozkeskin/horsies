@@ -305,7 +305,7 @@ describe("the run of a step read, on real runs", () => {
         const whilePaused = assertOk(await rt.app.steps(started.run, { pageSize: 50 })).items;
         assert.deepEqual(whilePaused.map((step) => step.kind), ["SLEEP"]);
         assert.equal(stateCodeText(assertOk(await rt.app.state(started.run)).state), "PAUSED");
-        const listed = assertOk(await rt.app.ops.listRuns(RunFilter.workflowRuns({ workflow: parentFlow }), { pageSize: 20 }));
+        const listed = assertOk(await rt.app.ops.listRuns(RunFilter.openWorkflowRuns({ workflow: parentFlow }), { pageSize: 20 }));
         const pausedSummary = listed.items.find((item) => item.kind === "WORKFLOW" && item.name === "sr_parent");
         assert.ok(pausedSummary !== undefined && pausedSummary.kind === "WORKFLOW");
         assert.equal(pausedSummary.run.toText(), started.run.id.toText());

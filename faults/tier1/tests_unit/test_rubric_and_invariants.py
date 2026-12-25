@@ -5276,7 +5276,7 @@ def test_count_live_tasks_passes_task_status_enums() -> None:
     total = asyncio.run(pub_mod.count_live_tasks(_App()))  # type: ignore[arg-type]
     assert total == 3
     assert isinstance(seen[0][0], horsies.RunFilter)
-    assert seen[0][0]._wire_filter == horsies.RunFilter.live_task_runs()._wire_filter  # type: ignore[attr-defined]
+    assert seen[0][0]._wire_filter == horsies.RunFilter.open_task_runs(states=frozenset({horsies.TaskRunStateCode.CLAIMED, horsies.TaskRunStateCode.RUNNING, horsies.TaskRunStateCode.CANCELLING}))._wire_filter  # type: ignore[attr-defined]  # SAFETY: the test compares the wire form, which the filter shows in no public member
     assert seen[0][1] == pub_mod.TASK_LIST_PAGE_LIMIT
     assert seen[0][2] is None
     assert seen[1][2] == 'cursor'

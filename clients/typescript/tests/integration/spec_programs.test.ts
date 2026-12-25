@@ -465,7 +465,7 @@ describe("frozen v10 programs on the test runtime", () => {
 
         assert.equal(dbTime.kind, "FOUND", `expected FOUND, got ${dbTime.kind}`);
 
-        const page = await rt.app.ops.listRuns(RunFilter.quarantined({ workflow: "repairable_workflow", before: dbTime.value }), {
+        const page = await rt.app.ops.listRuns(RunFilter.quarantinedWorkflowRuns({ workflow: "repairable_workflow", before: dbTime.value }), {
           pageSize: 20,
         });
 

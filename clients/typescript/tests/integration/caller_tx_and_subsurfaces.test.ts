@@ -15,6 +15,7 @@ import {
   Queue,
   Retention,
   Retry,
+  NOT_COMPLETED_ENDS,
   RunFilter,
   RunLimit,
   SchedulePattern,
@@ -1109,19 +1110,19 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         assert.ok(dbNow instanceof Date);
 
         const fTaskRuns = assertOk(
-          await rt.app.ops.listRuns(RunFilter.taskRuns({ task: streamingTask }), { pageSize: 20 }),
+          await rt.app.ops.listRuns(RunFilter.endedTaskRuns({ task: streamingTask }), { pageSize: 20 }),
         );
 
         assert.ok(fTaskRuns.items.length >= 1);
 
         const fWfRuns = assertOk(
-          await rt.app.ops.listRuns(RunFilter.workflowRuns({ workflow: parentWf }), { pageSize: 20 }),
+          await rt.app.ops.listRuns(RunFilter.endedWorkflowRuns({ children: "INCLUDED", workflow: parentWf }), { pageSize: 20 }),
         );
 
         assert.ok(fWfRuns.items.length >= 2);
 
         const fQuar = assertOk(
-          await rt.app.ops.listRuns(RunFilter.quarantined({ workflow: quarantineWf }), {
+          await rt.app.ops.listRuns(RunFilter.quarantinedWorkflowRuns({ workflow: quarantineWf }), {
             pageSize: 20,
           }),
         );
@@ -1130,7 +1131,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         assert.equal(fQuar.items[0]?.run.toText(), qRun.run.id.toText());
 
         const fNotCompTasks = assertOk(
-          await rt.app.ops.listRuns(RunFilter.notCompletedTaskRuns({ task: streamingTask }), {
+          await rt.app.ops.listRuns(RunFilter.endedTaskRuns({ ends: NOT_COMPLETED_ENDS, task: streamingTask }), {
             pageSize: 20,
           }),
         );
@@ -1138,7 +1139,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         assert.ok(fNotCompTasks.items.length >= 1);
 
         const fNotCompWfs = assertOk(
-          await rt.app.ops.listRuns(RunFilter.notCompletedWorkflowRuns({ workflow: parentWf }), {
+          await rt.app.ops.listRuns(RunFilter.endedWorkflowRuns({ children: "LEFT_OUT", ends: NOT_COMPLETED_ENDS, workflow: parentWf }), {
             pageSize: 20,
           }),
         );
@@ -1146,7 +1147,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         assert.ok(fNotCompWfs.items.length >= 1);
 
         const fLiveTasks = assertOk(
-          await rt.app.ops.listRuns(RunFilter.liveTaskRuns(), { pageSize: 20 }),
+          await rt.app.ops.listRuns(RunFilter.openTaskRuns({ states: ["CLAIMED", "RUNNING", "CANCELLING"] }), { pageSize: 20 }),
         );
 
         assert.ok(Array.isArray(fLiveTasks.items));

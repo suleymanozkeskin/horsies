@@ -214,7 +214,7 @@ describe("CMP-05 children quarantined by a deploy bug hold their parents until a
 
           // The quarantined list names exactly those five runs; the parents stay open; no step of a quarantined child
           // ran.
-          const listed = await app.ops.listRuns(H.RunFilter.quarantined(), { pageSize: invariants.PAGE_SIZE });
+          const listed = await app.ops.listRuns(H.RunFilter.quarantinedWorkflowRuns(), { pageSize: invariants.PAGE_SIZE });
 
           // guarantee: G09p
           assert.equal(listed.kind, "FOUND", JSON.stringify(listed));
@@ -245,13 +245,13 @@ describe("CMP-05 children quarantined by a deploy bug hold their parents until a
             .sort();
 
           // guarantee: E01p
-          assert.deepEqual(await quarantinedRuns(H.RunFilter.quarantined({ reasons: ["GRAPH_BUILD_REFUSED"] })), refused, "quarantined run list by a filter");
+          assert.deepEqual(await quarantinedRuns(H.RunFilter.quarantinedWorkflowRuns({ reasons: ["GRAPH_BUILD_REFUSED"] })), refused, "quarantined run list by a filter");
           const shardChildren = ["import/shards", "rebuild/shards"].map((name) => childOf(children, name).id.toText()).sort();
 
           // guarantee: E01p
-          assert.deepEqual(await quarantinedRuns(H.RunFilter.quarantined({ workflow: prog.shardIndex })), shardChildren, "quarantined run list by a filter");
+          assert.deepEqual(await quarantinedRuns(H.RunFilter.quarantinedWorkflowRuns({ workflow: prog.shardIndex })), shardChildren, "quarantined run list by a filter");
           // guarantee: E01p
-          assert.deepEqual(await quarantinedRuns(H.RunFilter.quarantined({ reasons: ["JOURNAL_MISMATCH"] })), [], "quarantined run list by a filter");
+          assert.deepEqual(await quarantinedRuns(H.RunFilter.quarantinedWorkflowRuns({ reasons: ["JOURNAL_MISMATCH"] })), [], "quarantined run list by a filter");
 
           for (const parent of [importRun, rebuildRun]) {
             const state = await app.state(parent);

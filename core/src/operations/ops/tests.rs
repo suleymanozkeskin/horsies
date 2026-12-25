@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use super::*;
 use crate::broker::ops::list_runs::{
-    RunFilter, RunListCursor, RunSubject, RunsBefore, TaskRunScope, TaskTarget,
+    RunFilter, RunListCursor, RunSubject, RunsBefore, TaskTarget, Wanted,
 };
 use crate::catalog::InvalidCallCode;
 use crate::feed::support::send_plain;
@@ -37,9 +37,9 @@ fn drain(worker: i32) -> DrainWorker {
 }
 
 fn every_task_run() -> RunFilter {
-    RunFilter::TaskRuns {
+    RunFilter::OpenTaskRuns {
         target: TaskTarget::EveryTask,
-        scope: TaskRunScope::OpenAndNotCompleted,
+        states: Wanted::every_open_task_state(),
         before: RunsBefore::NoBound,
     }
 }
