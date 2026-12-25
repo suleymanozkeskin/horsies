@@ -9,7 +9,7 @@ use crate::mix::kill_child;
 use chrono::{DateTime, Utc};
 use horsies::{
     AttemptEnd, AttemptFacts as AttemptRead, Client, Config, Database, KeyedStartOutcome,
-    PageRequest, Reason, RunFilter, RunSummary, StartOutcome, TaskRunStatus, WakeUpEndCode,
+    PageRequest, Reason, RunFilter, RunSummary, StartOutcome, TaskRunState, WakeUpEndCode,
     WorkerEntry, WorkerStateCode, WorkflowRunEvent,
 };
 use horsies_program_test_support::database::ScratchDatabase;
@@ -341,7 +341,7 @@ async fn open_task_runs(app: &Client) -> Result<Vec<String>, LiveFailure> {
     for _ in 0..100 {
         let read = app
             .ops()
-            .list_runs(RunFilter::task_runs(), page)
+            .list_runs(RunFilter::open_task_runs(), page)
             .await
             .map_err(|reason| LiveFailure::Engine {
                 call: "ops.list_runs".to_owned(),
@@ -351,7 +351,7 @@ async fn open_task_runs(app: &Client) -> Result<Vec<String>, LiveFailure> {
             let RunSummary::Task(row) = item else {
                 continue;
             };
-            if let TaskRunStatus::Open(open) = &row.state
+            if let TaskRunState::Open(open) = &row.state
                 && open.code != horsies::TaskRunOpenCode::WaitsForWorkflowRun
             {
                 found.push(format!("{} {:?}", row.name, open.code));
@@ -371,7 +371,7 @@ async fn open_task_runs(app: &Client) -> Result<Vec<String>, LiveFailure> {
 async fn in_flight_task_runs(app: &Client) -> Result<usize, LiveFailure> {
     let read = app
         .ops()
-        .list_runs(RunFilter::task_runs(), PageRequest::first(PAGE_SIZE))
+        .list_runs(RunFilter::open_task_runs(), PageRequest::first(PAGE_SIZE))
         .await
         .map_err(|reason| LiveFailure::Engine {
             call: "ops.list_runs".to_owned(),
@@ -382,7 +382,7 @@ async fn in_flight_task_runs(app: &Client) -> Result<usize, LiveFailure> {
         let RunSummary::Task(row) = item else {
             continue;
         };
-        if let TaskRunStatus::Open(open) = &row.state
+        if let TaskRunState::Open(open) = &row.state
             && matches!(
                 open.code,
                 horsies::TaskRunOpenCode::Claimed

@@ -37,6 +37,12 @@ const OWN_PROCESS: OwnProcess =
 /// no run limit and no end hook. Measured: a change of it is a change of the cost.
 const STATEMENTS_OF_ONE_TRANSACTION: u64 = 15;
 
+/// The look for an accepted stop of the run, under the lock of the run.
+const STOP_LOOK: &str = "durable_frontier_read_stop_accepted";
+
+/// The insert of the task runs of a batch start.
+const INSERT_TASK_RUNS: &str = "durable_batch_insert_step_task_runs_with_feed";
+
 /// The insert of the steps of a batch start.
 const INSERT_STEPS: &str = "durable_batch_insert_steps";
 
@@ -129,7 +135,7 @@ async fn the_statements_of_many_batch_starts_are_prepared_once_for_a_connection(
         "{outcome:?}"
     );
     let most = u64::try_from(connections).expect("the size of the pool fits u64");
-    for statement in [INSERT_STEPS, COUNT_STEPS] {
+    for statement in [STOP_LOOK, INSERT_TASK_RUNS, INSERT_STEPS, COUNT_STEPS] {
         let prepared = fx.pool.leaf_statements_prepared_of(statement);
         assert!(
             (1..=most).contains(&prepared),
@@ -193,7 +199,10 @@ async fn the_kept_plans_of_the_statements_of_a_batch_start_read_no_leaf_as_a_who
         .into_iter()
         .map(|(name, sql)| (name, with_the_types_of_its_cases(&sql)))
         .collect();
-    texts.extend(logged_texts_of(&capture, &[COUNT_STEPS]));
+    texts.extend(logged_texts_of(
+        &capture,
+        &[STOP_LOOK, INSERT_TASK_RUNS, COUNT_STEPS],
+    ));
     let client = fx.db.connect().await;
     assert_no_whole_read_of_a_leaf_of_the_run(&client, run, &texts).await;
 }

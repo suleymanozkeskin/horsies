@@ -1157,7 +1157,7 @@ export interface RunEnded {
   readonly text: string;
 }
 /** The state of a task run: open (with its state code), or ended (with its end). */
-export type TaskRunStatus = TaskRunOpen | RunEnded;
+export type TaskRunState = TaskRunOpen | RunEnded;
 
 /** A task run that waits on a named queue for a worker. */
 export interface OnQueue {
@@ -1177,8 +1177,8 @@ export type TaskRunQueue = OnQueue | InlineStepRun | DatabaseStepRun;
 
 /** Where a task run is in its life, with its facts. `traceId` comes from the caller's active OpenTelemetry span when
  * the run was sent (absent: none). Absent `deadline`, `idempotencyKey`, `traceId`: none. */
-export interface TaskRunState {
-  readonly state: TaskRunStatus;
+export interface TaskRunFacts {
+  readonly state: TaskRunState;
   readonly taskName: string;
   readonly queue: TaskRunQueue;
   readonly origin: Origin;
@@ -1277,7 +1277,7 @@ export interface WorkflowRunQuarantinedWhilePaused {
   readonly text: string;
 }
 /** The state of a workflow run, with the data that only that state has. */
-export type WorkflowRunStatus =
+export type WorkflowRunState =
   | WorkflowRunOpen
   | WorkflowRunPaused
   | WorkflowRunQuarantined
@@ -1286,8 +1286,8 @@ export type WorkflowRunStatus =
 
 /** Where a workflow run is in its life, the commands that its state allows now, and its facts. `traceId` comes from the
  * caller's active OpenTelemetry span when the run was started (absent: none). */
-export interface WorkflowRunState {
-  readonly state: WorkflowRunStatus;
+export interface WorkflowRunFacts {
+  readonly state: WorkflowRunState;
   readonly allowedCommands: ReadonlySet<WorkflowCommand>;
   readonly workflowName: string;
   readonly workflowVersion: number;
@@ -1495,7 +1495,7 @@ export interface TaskRunSummary {
   readonly run: TaskRunId;
   readonly form: "TASK";
   readonly name: string;
-  readonly state: TaskRunStatus;
+  readonly state: TaskRunState;
   readonly sentAt: Date;
 }
 /** One workflow-run row of a run list. `form` names the form of the run, so a tool makes the ref of that form
@@ -1507,20 +1507,18 @@ export interface WorkflowRunSummary {
   readonly form: "DURABLE_FUNCTION" | "GRAPH";
   readonly name: string;
   readonly workflowVersion: number;
-  readonly state: WorkflowRunStatus;
+  readonly state: WorkflowRunState;
   readonly sentAt: Date;
 }
 /** One row of a run list: a task run or a workflow run. */
 export type RunSummary = TaskRunSummary | WorkflowRunSummary;
 /** A page of a run list (at most 1,000 items). `position`: the feed position of the page's snapshot (one per page, not
- * per row); read the feed from it after the list and no event is missed (some may be read twice). On bounded-scan lists
- * (`RunFilter.liveTaskRuns`, scanning at most 10,000 entries per page), `scanLimitReached` is `true` when the scan limit
- * stopped the page early — `items` may be empty with `nextPage` still present; continue paging until `nextPage` is absent. */
+ * per row); read the feed from it after the list and no event is missed (some may be read twice).
+ * `nextPage` is absent on the last page. */
 export interface RunPage {
   readonly items: readonly RunSummary[];
   readonly nextPage?: PageCursor | undefined;
   readonly position: FeedPosition;
-  readonly scanLimitReached: boolean;
 }
 /** The run that an idempotency key names, not ended. */
 export interface KeyedRunOpen<R> {
@@ -1575,20 +1573,21 @@ export interface FiredRun {
   readonly run: TaskRunId | WorkflowRunId;
   readonly skippedBefore: number;
 }
-/** A fire time made no run, and why: one of eight causes. The same type is the feed event payload and the schedule fire
- * history entry. */
+/** Why a fire time made no run: one of eight causes. */
+export type FireRefusalCode =
+  | "ID_RANGE_CLOSED"
+  | "RUN_LIMIT_FULL"
+  | "QUEUE_NOT_SERVED_FOR_TASK_MODE"
+  | "VALUE_OVER_REGISTERED_LIMIT"
+  | "FIRE_TIME_TAKEN_BY_ANOTHER_RUN"
+  | "LIMIT_KEY_INVALID"
+  | "STORED_INPUT_UNREADABLE"
+  | "TARGET_IS_NOT_A_QUEUED_TASK";
+/** A fire time made no run, and why. The same type is the feed event payload and the schedule fire history entry. */
 export interface FireRefused {
   readonly kind: "FIRE_REFUSED";
   readonly fireTime: Date;
-  readonly code:
-    | "ID_RANGE_CLOSED"
-    | "RUN_LIMIT_FULL"
-    | "QUEUE_NOT_SERVED_FOR_TASK_MODE"
-    | "VALUE_OVER_REGISTERED_LIMIT"
-    | "FIRE_TIME_TAKEN_BY_ANOTHER_RUN"
-    | "LIMIT_KEY_INVALID"
-    | "STORED_INPUT_UNREADABLE"
-    | "TARGET_IS_NOT_A_QUEUED_TASK";
+  readonly code: FireRefusalCode;
   readonly skippedBefore: number;
 }
 export type Fire = FiredRun | FireRefused;
@@ -4227,7 +4226,7 @@ export declare const ChangeOf: {
   state(
     run: AnyWorkflowRunRef,
     after?: ChangeToken | undefined,
-  ): WaitMember<Seen<WorkflowRunState> | NotRead<TokenOfAnotherRun | TargetNotReadable | RecordedReadFaults>, "ChangeOf">;
+  ): WaitMember<Seen<WorkflowRunFacts> | NotRead<TokenOfAnotherRun | TargetNotReadable | RecordedReadFaults>, "ChangeOf">;
   /** Waits for the next published value after `after` (absent: the latest one, or the first publish). */
   published<V>(
     run: AnyRunRef,
@@ -4549,8 +4548,8 @@ interface WriteCalls<Self extends WriteCaller> {
     options: DedupedSignalOrStartOptions<M>,
   ): Promise<SignalOrStartOutcome<GraphRunRef<I, O>, SignalSent> | LostClaimOf<Self, NotSignaledOrStarted<AttemptLostClaim>>>;
   /** One read of the state of another run (not for polling loops in a task body). */
-  state(run: AnyTaskRunRef): Promise<StateOutcome<TaskRunState>>;
-  state(run: AnyWorkflowRunRef): Promise<StateOutcome<WorkflowRunState>>;
+  state(run: AnyTaskRunRef): Promise<StateOutcome<TaskRunFacts>>;
+  state(run: AnyWorkflowRunRef): Promise<StateOutcome<WorkflowRunFacts>>;
   /** The ref of a workflow run from its id alone, of the form that the run has (`form`: `"DURABLE_FUNCTION"` or
    * `"GRAPH"`), with its values left encoded. To make a ref of a form that the caller knows, use `DurableRunRef.ofId`
    * or `GraphRunRef.ofId`. */
@@ -4743,8 +4742,8 @@ export interface WorkflowContext extends RunCommands<"RECORDED"> {
     options: SignalOrStartOptions<M>,
   ): Promise<RecordedSignalOrStartOutcome<GraphRunRef<I, O>, SignalSent>>;
   /** A recorded read of the state of another run. */
-  state(run: AnyTaskRunRef): Promise<Found<TaskRunState> | NotRead<RecordedStateReason>>;
-  state(run: AnyWorkflowRunRef): Promise<Found<WorkflowRunState> | NotRead<RecordedStateReason>>;
+  state(run: AnyTaskRunRef): Promise<Found<TaskRunFacts> | NotRead<RecordedStateReason>>;
+  state(run: AnyWorkflowRunRef): Promise<Found<WorkflowRunFacts> | NotRead<RecordedStateReason>>;
   /** A recorded read of the latest value that another run published under this name. */
   published<V>(run: AnyRunRef, published: PublishedValue<V>): Promise<RecordedPublishedOutcome<V>>;
   /** Publishes the latest value of a declared name. No outcome. A value over the registered limit quarantines the run. */
@@ -5697,46 +5696,58 @@ export interface OutboxTransaction<Conn extends CallerConnection = CallerConnect
 // Sub-surfaces of the app (the model: `model/calls-operations.toml`)
 // =====================================================================================================================
 
-/** Which runs a list holds. A filter with `before` holds only runs recorded before that time. */
+/** The state of a task run that did not end. */
+export type OpenTaskRunState = Exclude<TaskRunStateCode, "ENDED">;
+/** The state of a workflow run that did not end and is not quarantined. */
+export type OpenWorkflowRunState = "ACTIVE" | "PAUSED" | "ENDING";
+/** The ends of a run that did not complete: `FAILED`, `CANCELLED` and `DEADLINE_PASSED`. */
+export declare const NOT_COMPLETED_ENDS: readonly ["FAILED", "CANCELLED", "DEADLINE_PASSED"];
+/** The filter of `ops.listRuns`: one list for each question. A `task` or a `workflow` is a definition or a registered
+ * name. A workflow definition names one version, and a name names every version. States, ends or reasons that are absent
+ * are every one; an empty list does not type-check. `before` holds only runs whose time is before that time: the time of
+ * the id of an open run, the end of an ended run, and the start of the quarantine of a quarantined run. */
 export interface RunFilter {
   readonly [brand]: "RunFilter";
 }
 export declare const RunFilter: {
-  /** Open or not-completed task runs (completed task runs are read from the feed). `task`: a definition or a name. */
-  taskRuns(options?: {
+  /** The task runs that did not end, the newest first, the runs of steps included. */
+  openTaskRuns(options?: {
     readonly task?: AnyTaskDefinition | string | undefined;
-    readonly before?: Date | undefined;
-  } & (
-    | { readonly state?: Exclude<TaskRunStateCode, "ENDED"> | undefined; readonly end?: undefined }
-    | { readonly state?: undefined; readonly end?: Exclude<RunEndKind, "COMPLETED"> | undefined }
-  )): RunFilter;
-  /** Workflow runs. `workflow`: a definition (one version) or a name (every version). */
-  workflowRuns(options?: {
-    readonly workflow?: AnyWorkflowDefinition | string | undefined;
-    readonly before?: Date | undefined;
-  } & (
-    | { readonly state?: WorkflowRunStateCode | undefined; readonly end?: undefined }
-    | { readonly state?: undefined; readonly end?: RunEndKind | undefined }
-  )): RunFilter;
-  /** Quarantined workflow runs. `reasons` absent: every reason. */
-  quarantined(options?: {
-    readonly workflow?: AnyWorkflowDefinition | string | undefined;
-    readonly reasons?: readonly QuarantineReason[] | undefined;
+    readonly states?: readonly [OpenTaskRunState, ...OpenTaskRunState[]] | undefined;
     readonly before?: Date | undefined;
   }): RunFilter;
-  notCompletedTaskRuns(options?: {
+  /** The task runs that ended, the last end first. The runs of steps are left out: `stepsOf` lists them.
+   * `ends: NOT_COMPLETED_ENDS`: the runs that did not complete. */
+  endedTaskRuns(options?: {
     readonly task?: AnyTaskDefinition | string | undefined;
+    readonly ends?: readonly [RunEndKind, ...RunEndKind[]] | undefined;
     readonly before?: Date | undefined;
   }): RunFilter;
-  notCompletedWorkflowRuns(options?: {
+  /** The workflow runs that did not end and are not quarantined, the newest first, child runs included. */
+  openWorkflowRuns(options?: {
     readonly workflow?: AnyWorkflowDefinition | string | undefined;
+    readonly states?: readonly [OpenWorkflowRunState, ...OpenWorkflowRunState[]] | undefined;
     readonly before?: Date | undefined;
   }): RunFilter;
-  /** Task runs in `CLAIMED`, `RUNNING` or `CANCELLING`, by a bounded scan (at most 10,000 entries per page; a page can
-   * be empty with `nextPage` present and `scanLimitReached`; go on until `nextPage` is absent). */
-  liveTaskRuns(options?: { readonly task?: AnyTaskDefinition | string | undefined }): RunFilter;
+  /** The workflow runs that ended, the last end first. `children`: whether the list holds the child runs too.
+   * `ends: NOT_COMPLETED_ENDS`: the runs that did not complete. */
+  endedWorkflowRuns(options: {
+    readonly children: "INCLUDED" | "LEFT_OUT";
+    readonly workflow?: AnyWorkflowDefinition | string | undefined;
+    readonly ends?: readonly [RunEndKind, ...RunEndKind[]] | undefined;
+    readonly before?: Date | undefined;
+  }): RunFilter;
+  /** The quarantined workflow runs, also the ones that were paused or ending, child runs included. */
+  quarantinedWorkflowRuns(options?: {
+    readonly workflow?: AnyWorkflowDefinition | string | undefined;
+    readonly reasons?: readonly [QuarantineReason, ...QuarantineReason[]] | undefined;
+    readonly before?: Date | undefined;
+  }): RunFilter;
+  /** The child runs of a workflow run, in step order. */
   childrenOf(run: AnyWorkflowRunRef): RunFilter;
+  /** The task runs of the steps of a workflow run, in step order. */
   stepsOf(run: AnyWorkflowRunRef): RunFilter;
+  /** The reruns of a run, the newest first. */
   rerunsOf(run: AnyRunRef): RunFilter;
 };
 
@@ -5966,11 +5977,11 @@ export interface Horsies extends WriteCalls<"APP">, RunCommands<"APP"> {
   waitChange(
     run: AnyWorkflowRunRef,
     options: { readonly after?: undefined; readonly maxWait: Duration },
-  ): Promise<Seen<WorkflowRunState> | NoChangeYet | NotRead<WaitChangeReason>>;
+  ): Promise<Seen<WorkflowRunFacts> | NoChangeYet | NotRead<WaitChangeReason>>;
   waitChange(
     run: AnyWorkflowRunRef,
     options: { readonly after: ChangeToken; readonly maxWait: Duration },
-  ): Promise<Seen<WorkflowRunState> | NoChangeYet | NotRead<WaitChangeAfterTokenReason>>;
+  ): Promise<Seen<WorkflowRunFacts> | NoChangeYet | NotRead<WaitChangeAfterTokenReason>>;
   /** Waits for the next published value after `after` (absent: the latest one, or the first publish), up to `maxWait`
    * (>= 0; zero reads once). A run that ended with no newer value answers `NO_MORE_VALUES` at once. */
   waitPublished<V, Ref extends AnyRunRef>(

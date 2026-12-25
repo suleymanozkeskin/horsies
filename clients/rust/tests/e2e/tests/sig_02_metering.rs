@@ -7,7 +7,7 @@ use std::time::Duration;
 use horsies::{
     AttemptEnd, AttemptFacts, Client, Once, Origin, PageRequest, RunEndKind, RunEnded, RunFilter,
     RunSummary, SignalOrStartOutcome, SignalOrStartReason, SignalOutcome, SignalReason, StepFacts,
-    StepKind, TaskRunId, TaskRunStatus, WaitAnswer, WorkflowRef, WorkflowRunEvent,
+    StepKind, TaskRunId, TaskRunState, WaitAnswer, WorkflowRef, WorkflowRunEvent,
 };
 use horsies_e2e::harness::{Scenario, producer, wait_for_workers, wait_until, when_range_open};
 use horsies_e2e::helpers::wait_for_end;
@@ -113,7 +113,7 @@ async fn check_task_end(
         Ok(state) => assert!(
             matches!(
                 state.state,
-                TaskRunStatus::Ended(RunEnded {
+                TaskRunState::Ended(RunEnded {
                     end: RunEndKind::Completed,
                     ..
                 })
@@ -150,7 +150,7 @@ async fn check_record_task_end(app: &Client, fresh: &Client, task_ref: &program:
         Ok(state) => assert!(
             matches!(
                 state.state,
-                TaskRunStatus::Ended(RunEnded {
+                TaskRunState::Ended(RunEnded {
                     end: RunEndKind::Completed,
                     ..
                 })
@@ -428,7 +428,8 @@ async fn scenario(mode: Mode) {
     let sessions = match app
         .ops()
         .list_runs(
-            RunFilter::workflow_runs().name("sig02_meter_session"),
+            RunFilter::ended_workflow_runs(horsies::ChildRuns::Included)
+                .name("sig02_meter_session"),
             PageRequest::first(PAGE_SIZE),
         )
         .await
@@ -449,7 +450,8 @@ async fn scenario(mode: Mode) {
     let graphs = match app
         .ops()
         .list_runs(
-            RunFilter::workflow_runs().name("sig02_session_graph"),
+            RunFilter::ended_workflow_runs(horsies::ChildRuns::Included)
+                .name("sig02_session_graph"),
             PageRequest::first(PAGE_SIZE),
         )
         .await

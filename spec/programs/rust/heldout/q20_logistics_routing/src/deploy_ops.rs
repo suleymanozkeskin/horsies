@@ -1,7 +1,7 @@
 use horsies::{
     CheckProblemCode, Client, CommandApplied, CommandOutcome, DurableFunction, LiveCheckAnswer,
     PageRequest, QuarantineReason, Reason, ReplayAnswer, RunFilter, RunSummary, Timestamp,
-    UnblockReason, WorkflowRunStatus,
+    UnblockReason, WorkflowRunState,
 };
 
 use crate::domain::{
@@ -137,7 +137,7 @@ pub async fn bulk_unblock_before_cutoff(
     operator_reason: &str,
 ) -> Result<BulkUnblockReport, LogisticsOpsError> {
     let cutoff_text = cutoff.to_rfc3339();
-    let filter = RunFilter::quarantined()
+    let filter = RunFilter::quarantined_workflow_runs()
         .definition(RouteShipmentV1::definition())
         .reasons(&[reason_filter])
         .before(cutoff);
@@ -159,11 +159,11 @@ pub async fn bulk_unblock_before_cutoff(
             };
             let workflow_id = row.run;
             let quarantine = match row.state {
-                WorkflowRunStatus::Quarantined(quarantined) => quarantined.quarantine,
-                WorkflowRunStatus::QuarantinedWhilePaused(quarantined) => quarantined.quarantine,
-                WorkflowRunStatus::Open(_)
-                | WorkflowRunStatus::Paused(_)
-                | WorkflowRunStatus::Ended(_) => continue,
+                WorkflowRunState::Quarantined(quarantined) => quarantined.quarantine,
+                WorkflowRunState::QuarantinedWhilePaused(quarantined) => quarantined.quarantine,
+                WorkflowRunState::Open(_)
+                | WorkflowRunState::Paused(_)
+                | WorkflowRunState::Ended(_) => continue,
             };
             if quarantine.reason != reason_filter {
                 continue;

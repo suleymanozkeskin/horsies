@@ -23,7 +23,7 @@ from horsies import (
     WorkflowRunPaused,
     WorkflowRunQuarantined,
     WorkflowRunQuarantinedWhilePaused,
-    WorkflowRunStatus,
+    WorkflowRunState,
     WorkflowRunSummary,
 )
 
@@ -32,7 +32,7 @@ from .commands import move_run_to_v2, unblock_run
 from .domain import RepairAction, RunRepairReport
 
 
-def current_quarantine(status: WorkflowRunStatus) -> Quarantine | None:
+def current_quarantine(status: WorkflowRunState) -> Quarantine | None:
     """The quarantine of a workflow run in a quarantined state; None when the run is not quarantined."""
     match status:
         case WorkflowRunQuarantined(quarantine=quarantine) | WorkflowRunQuarantinedWhilePaused(quarantine=quarantine):
@@ -51,7 +51,7 @@ async def list_quarantined_for_workflow(app: AsyncHorsies, workflow_name: str) -
         case NotRead(reason):
             raise SystemExit(f"database time not read ({reason.code}, retry {reason.retry}): {reason.detail}")
 
-    run_filter = RunFilter.quarantined(workflow=workflow_name, before=snapshot_time)
+    run_filter = RunFilter.quarantined_workflow_runs(workflow=workflow_name, before=snapshot_time)
     match await app.ops.list_runs(run_filter, page_size=MAX_RUNS):
         case Found(page):
             return list(page.items)

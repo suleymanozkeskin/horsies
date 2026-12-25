@@ -35,7 +35,7 @@ pub async fn describe(app: &Client, run: &TaskRunRef<String, (), horsies::NoErro
 
 | Call | Gives |
 |---|---|
-| `app.state(&run)` | `Ok(TaskRunState)` or a workflow run state: state, origin, times, deadline, idempotency key, limit place and trace id. A task state adds the queue, the operation key and the priority. A workflow state adds `allowed_commands`, version, form and pending version move. |
+| `app.state(&run)` | `Ok(TaskRunFacts)` or `Ok(WorkflowRunFacts)`: state, origin, times, deadline, idempotency key, limit place and trace id. A task state adds the queue, the operation key and the priority. A workflow state adds `allowed_commands`, version, form and pending version move. |
 | `app.input(&run)` | `Ok(input)`, typed from the run ref. |
 | `app.attempts(&task_run)` | `Ok(Vec<AttemptFacts>)`: `Open`, `ReleasedAtDrain` or `Ended`, with the end and exit facts. |
 | `app.steps(&workflow_run, PageRequest::first(n))` | `Ok(Page<StepFacts>)` of step facts: `Open`, `Ended`, `Skipped`, `Released`. |
@@ -47,9 +47,9 @@ pub async fn describe(app: &Client, run: &TaskRunRef<String, (), horsies::NoErro
 | `app.workflow_run(&id)` | `EncodedWorkflowRunRef::DurableFunction(..)` or `Graph(..)`: a workflow ref from its id alone. |
 | `app.run_for_key(Definition::definition(), "key")` | `RunForKeyAnswer::Found(KeyedRun::Open(..) \| KeyedRun::Ended(..))` or `NoRunForKey`. |
 
-States: a task run is `TaskRunStatus::Open(TaskRunOpen { code })` with code `Waiting`, `WaitsForWorkflowRun`,
-`Claimed`, `Running` or `Cancelling`, or `TaskRunStatus::Ended(RunEnded { end })`. A workflow run is
-`WorkflowRunStatus::Open` (`Active`, `Ending`), `Paused`, `Quarantined`, `QuarantinedWhilePaused` or `Ended`.
+States: a task run is `TaskRunState::Open(TaskRunOpen { code })` with code `Waiting`, `WaitsForWorkflowRun`,
+`Claimed`, `Running` or `Cancelling`, or `TaskRunState::Ended(RunEnded { end })`. A workflow run is
+`WorkflowRunState::Open` (`Active`, `Ending`), `Paused`, `Quarantined`, `QuarantinedWhilePaused` or `Ended`.
 `RunEnded.end` is `RunEndKind::Completed`, `Failed`, `Cancelled` or `DeadlinePassed`. A state has a text form such
 as `OPEN RUNNING` or `ENDED COMPLETED`.
 
@@ -61,7 +61,7 @@ Waits that read changes are on [Retrieving Results](/horsies/rust/tasks/retrievi
 
 ```rust
 use horsies::Reason;
-use horsies::{Client, PageRequest, RunFilter, RunSummary};
+use horsies::{Client, NOT_COMPLETED_ENDS, PageRequest, RunFilter, RunSummary};
 
 const PAGE_SIZE: u32 = 100;
 const MAX_PAGES: usize = 100;
@@ -70,7 +70,7 @@ pub async fn list_not_completed(app: &Client) -> Result<Vec<RunSummary>, String>
     let mut found = Vec::new();
     let mut request = PageRequest::first(PAGE_SIZE);
     for _ in 0..MAX_PAGES {
-        let page = match app.ops().list_runs(RunFilter::not_completed_task_runs(), request.clone()).await {
+        let page = match app.ops().list_runs(RunFilter::ended_task_runs().ends(NOT_COMPLETED_ENDS), request.clone()).await {
             Ok(page) => page,
             Err(reason) => return Err(format!("not read: {} (retry: {})", reason.code(), reason.retry())),
         };
@@ -84,10 +84,10 @@ pub async fn list_not_completed(app: &Client) -> Result<Vec<RunSummary>, String>
 }
 ```
 
-- Filters: `RunFilter::task_runs()` (open task runs), `workflow_runs()`, `quarantined()`, `not_completed_task_runs()`, `not_completed_workflow_runs()`, `live_task_runs()` (the task runs that a worker holds: claimed, running and cancelling), `children_of(&run)`, `steps_of(&run)` and `reruns_of(&run)`.
-- Narrow a filter with `.definition(Definition::definition())`, `.name("x")`, `.task_state(..)`, `.workflow_state(..)`, `.end(RunEndKind)`, `.reasons(&[..])` and `.before(timestamp)`. `.name("x")` matches every registered version of a definition; `.definition(..)` of a workflow matches one version. A run is in a state or it ended: a filter with a state and an `end` is a defect (a panic).
-- `PageRequest::first(size)` and `PageRequest::after(cursor, size)`: size is 1 to 1,000. Page until `next_page` is `None`. A bounded scan can give a short or empty page while `next_page` is set (`RunPage::scan_limit_reached`): keep paging.
-- Completed task runs are not in the list: read them from the event feed. Pass `.before(..)` from `app.ops().database_time().await` to pin a snapshot while you page.
+- Filters: `RunFilter::open_task_runs()`, `ended_task_runs()` (without the runs of steps), `open_workflow_runs()` (active, paused and ending), `ended_workflow_runs(ChildRuns)`, `quarantined_workflow_runs()`, `children_of(&run)`, `steps_of(&run)` and `reruns_of(&run)`.
+- Each list has its own narrowings, and another one does not compile: `.states(&[..])` of an open list, `.ends(&[..])` of an ended list, `.reasons(&[..])` of the quarantined runs. Each of these lists takes `.definition(Definition::definition())` or `.name("x")`, and `.before(timestamp)`. `.name("x")` matches every registered version of a workflow; `.definition(..)` matches one version. A set that you do not give is every member; an empty one is an `InvalidCall`. `NOT_COMPLETED_ENDS` holds `Failed`, `Cancelled` and `DeadlinePassed`.
+- `PageRequest::first(size)` and `PageRequest::after(cursor, size)`: size is 1 to 1,000. Page until `next_page` is `None`.
+- No filter lists the open and the ended runs together. Read the open list first and the ended list after it: a run that ends in between is in both, and none is missed. Pass `.before(..)` from `app.ops().database_time().await` to pin the end of a list while you page.
 - `RunSummary` is `RunSummary::Task(..)` or `RunSummary::Workflow(..)`; a `match` on it names both.
 - A workflow row holds the id of its run and its `form`. Act on it with a ref from both, with no read for each run: `DurableRunRef::of_id(row.run)` for `WorkflowForm::DurableFunction`, `GraphRunRef::of_id(row.run)` for `WorkflowForm::Graph`. `TaskRunRef::of_id(row.run)` is the ref of a task row. These refs leave the values encoded; `Definition::ref_of(id)` gives a typed ref.
 
@@ -175,7 +175,7 @@ cause, then command the run.
 
 ```rust
 use horsies::Reason;
-use horsies::{CommandOutcome, DurableRunRef, QuarantineReason, WorkflowRunStatus};
+use horsies::{CommandOutcome, DurableRunRef, QuarantineReason, WorkflowRunState};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -192,9 +192,9 @@ pub async fn repair_if_quarantined(
         Err(reason) => return format!("not read: {}", reason.code()),
     };
     let quarantine = match state.state {
-        WorkflowRunStatus::Quarantined(quarantined) => quarantined.quarantine,
-        WorkflowRunStatus::QuarantinedWhilePaused(quarantined) => quarantined.quarantine,
-        WorkflowRunStatus::Open(_) | WorkflowRunStatus::Paused(_) | WorkflowRunStatus::Ended(_) => {
+        WorkflowRunState::Quarantined(quarantined) => quarantined.quarantine,
+        WorkflowRunState::QuarantinedWhilePaused(quarantined) => quarantined.quarantine,
+        WorkflowRunState::Open(_) | WorkflowRunState::Paused(_) | WorkflowRunState::Ended(_) => {
             return "not quarantined".to_owned();
         }
     };
@@ -212,7 +212,7 @@ pub async fn repair_if_quarantined(
 - `unblock` returns the run to the state that it had (running, paused or ending). A quarantine id never becomes current again: read the state again after a change.
 - A run quarantined by `StepInputChanged` can move to a version that matches. Record the move first with `app.move_to_version(&run, version, reason)`, then unblock the run with `app.unblock(&run, &quarantine.id, reason)`: the run has no wake-up until the unblock, and the next wake-up replays on the new version. A graph run has no version move.
 - A cancel of a run that is quarantined while ending lifts the quarantine and keeps the end.
-- Find quarantined runs with `RunFilter::quarantined().name("name")`. Find them before a deploy with `app.ops().replay_test(max_runs)`.
+- Find quarantined runs with `RunFilter::quarantined_workflow_runs().name("name")`. Find them before a deploy with `app.ops().replay_test(max_runs)`.
 
 The health reads are on [Health Reads](/horsies/rust/monitoring/health-reads/). The web UI handle is on
 [Web UI Mount](/horsies/rust/monitoring/web-ui-mount/).

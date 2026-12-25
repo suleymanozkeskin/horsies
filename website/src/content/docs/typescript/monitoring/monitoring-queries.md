@@ -205,8 +205,8 @@ try {
   const progress = await app.published(task.run, PROGRESS);
   console.log(progress.kind === "PUBLISHED" ? `progress: ${progress.value}` : `progress: ${progress.kind}`);
 
-  // Lists: the workflow runs, and the task runs that are the steps of the graph run.
-  const workflows = await app.ops.listRuns(RunFilter.workflowRuns({}), { pageSize: 10 });
+  // Lists: the open workflow runs, and the task runs that are the steps of the graph run.
+  const workflows = await app.ops.listRuns(RunFilter.openWorkflowRuns(), { pageSize: 10 });
   if (workflows.kind === "FOUND") {
     for (const item of workflows.value.items) {
       console.log(`list: ${item.kind} ${item.name} ${item.state.text}`);
@@ -258,7 +258,7 @@ feed kinds: STEP_RECORDED_EVENT, TASK_RUN_ENDED_EVENT, TASK_RUN_SENT_EVENT, WAKE
 
 | Call | Reads |
 |------|-------|
-| `app.state(run)` | A `TaskRunState` or a `WorkflowRunState`. The workflow state has `allowedCommands`: the commands that its state allows now. |
+| `app.state(run)` | A `TaskRunFacts` or a `WorkflowRunFacts`. The workflow state has `allowedCommands`: the commands that its state allows now. |
 | `app.published(run, value)` | The latest value that the run published: `PUBLISHED` with `value`, or `NOT_PUBLISHED_YET`. Not having a value yet is a fact, not a failure. |
 | `app.ops.listRuns(filter, { pageSize, after })` | One page of runs. See [Health Reads](/horsies/typescript/monitoring/health-reads/#appopslistruns) for the filters. |
 | `app.ops.registeredWorkflow(name)` | The versions of a workflow that workers registered, with queue and execution mode. |

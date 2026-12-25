@@ -8,7 +8,7 @@ use std::time::Duration;
 use horsies::{
     AttemptEnd, AttemptEnded, AttemptFacts, CancelCause, Client, NodeEndCancel, NodeEndReason,
     RunEndKind, SignalOutcome, StepError, StepFacts, StepKind, TaskRunEndCancel, TaskRunEndReason,
-    TaskRunStatus, WaitAnswer, WaitError,
+    TaskRunState, WaitAnswer, WaitError,
 };
 use horsies_e2e::flt_helpers::{RECOVERED_WORK_BOUND, check_fresh_read, start_run};
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
@@ -168,7 +168,7 @@ async fn check_slow_reads_cancelled(app: &Client, run: &RaceRef, slow: &StepRef)
         .await
         .unwrap_or_else(|reason| panic!("the state of the slow run: {reason}"));
     match state.state {
-        TaskRunStatus::Ended(ended) => assert_eq!(ended.end, RunEndKind::Cancelled),
+        TaskRunState::Ended(ended) => assert_eq!(ended.end, RunEndKind::Cancelled),
         other => panic!("the slow run: state {other}"),
     }
 }

@@ -292,7 +292,7 @@ async def test_dur_05_a_segment_full_run_quarantines_again_on_the_same_build_and
         assert isinstance(started, horsies.Started), started
         run = started.run
 
-        async def state_of() -> horsies.WorkflowRunStatus:
+        async def state_of() -> horsies.WorkflowRunState:
             read = await app.state(run)
             assert isinstance(read, horsies.Found), read
             return read.value.state

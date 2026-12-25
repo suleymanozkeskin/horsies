@@ -8,7 +8,7 @@ use horsies::{
     FeedEvent, GraphRunEndReason, KeyedSendOutcome, KeyedSendReason, LimitKey, LimitRole, Once,
     PageRequest, Reason, ReasonCode, RunEndKind, RunFilter, RunId, RunSummary, SendOutcome,
     SendReason, SignalOutcome, StartOutcome, StartReason, StepError, StepFacts, StepKind, StepRun,
-    StepState, StepStateCode, TaskRunStatus, WaitAnswer, WaitError, WakeUpEndCode, WorkflowRef,
+    StepState, StepStateCode, TaskRunState, WaitAnswer, WaitError, WakeUpEndCode, WorkflowRef,
     WorkflowRunEvent,
 };
 use horsies_e2e::flt_helpers::start_run;
@@ -400,7 +400,7 @@ async fn scenario(mode: Mode) {
         .await
         .expect("the delayed run state");
     match delayed_state.state {
-        TaskRunStatus::Ended(ended) => assert_eq!(ended.end, RunEndKind::Cancelled),
+        TaskRunState::Ended(ended) => assert_eq!(ended.end, RunEndKind::Cancelled),
         other => panic!("delayed send: state {other:?}, expected ENDED CANCELLED"),
     }
     let step_state = app
@@ -467,7 +467,7 @@ async fn scenario(mode: Mode) {
     let not_completed = app
         .ops()
         .list_runs(
-            RunFilter::not_completed_task_runs(),
+            RunFilter::ended_task_runs().ends(horsies::NOT_COMPLETED_ENDS),
             PageRequest::first(invariants::PAGE_SIZE),
         )
         .await
@@ -493,33 +493,29 @@ async fn scenario(mode: Mode) {
             [graphed_run.id().to_string()].into_iter().collect(),
         ),
     ] {
-        let filter = match definition {
+        let found = match definition {
             WorkflowFilter::Session => {
-                RunFilter::workflow_runs().definition(program::session_definition())
+                invariants::every_workflow_run(&app, program::session_definition()).await
             }
             WorkflowFilter::Orchestrate => {
-                RunFilter::workflow_runs().definition(program::orchestrate_definition())
+                invariants::every_workflow_run(&app, program::orchestrate_definition()).await
             }
             WorkflowFilter::Graph => {
-                RunFilter::workflow_runs().definition(program::vendor_graph_definition())
+                invariants::every_workflow_run(&app, program::vendor_graph_definition()).await
             }
         };
-        let found = app
-            .ops()
-            .list_runs(filter, PageRequest::first(invariants::PAGE_SIZE))
-            .await
-            .expect("workflow runs");
         let got: std::collections::BTreeSet<String> = found
-            .items
             .iter()
             .map(|item| RunSummary::run(item).to_string())
             .collect();
-        assert_eq!(got, wanted, "{definition:?}: {:?}", found.items);
+        assert_eq!(got, wanted, "{definition:?}: {found:?}");
     }
     let refused_tasks = app
         .ops()
         .list_runs(
-            RunFilter::not_completed_task_runs().definition(program::call_definition()),
+            RunFilter::ended_task_runs()
+                .ends(horsies::NOT_COMPLETED_ENDS)
+                .definition(program::call_definition()),
             PageRequest::first(invariants::PAGE_SIZE),
         )
         .await

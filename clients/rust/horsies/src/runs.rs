@@ -431,7 +431,7 @@ pub trait RunRef:
         OpsFail = <Self as RunRef>::Error,
         OpsEnd = <Self as RunRef>::EndReason,
         OpsCode = <Self as RunRef>::StateCode,
-        OpsState = <Self as RunRef>::State,
+        OpsFacts = <Self as RunRef>::Facts,
         OpsHow = <Self as RunRef>::CancelHow,
         OpsCancel = <Self as RunRef>::CancelReason,
         OpsChangeEnd = <Self as RunRef>::ChangeOfEndReason,
@@ -454,7 +454,7 @@ pub trait RunRef:
     /// The reasons of `NotCompleted` when the run is a node of a graph.
     type NodeEndReason;
     type StateCode: Copy + fmt::Debug;
-    type State;
+    type Facts;
     /// How a cancel treats running work: [`CancelScope`] for a task run, [`RunningSteps`] for a workflow run.
     type CancelHow: Send;
     /// The reasons of a `cancel` of the client.
@@ -495,7 +495,7 @@ pub trait RunRef:
 /// A workflow run ref: a durable-function run or a graph run. Signals, `pause`, `resume`, `unblock`, `fail`, the
 /// state waits and the step reads take both.
 pub trait WorkflowRef:
-    RunRef<Id = WorkflowRunId, StateCode = WorkflowRunStateCode, State = WorkflowRunState>
+    RunRef<Id = WorkflowRunId, StateCode = WorkflowRunStateCode, Facts = WorkflowRunFacts>
     + crate::run_ops::WorkflowOps
 {
     /// The reasons of `steps`: a graph run adds `GraphNotBuiltYet`.
@@ -900,7 +900,7 @@ impl<In: DeserializeOwned + 'static, T: DeserializeOwned + 'static, E: StoredErr
     type ChildEndReason = StepEndReason;
     type NodeEndReason = NodeEndReason;
     type StateCode = TaskRunStateCode;
-    type State = TaskRunState;
+    type Facts = TaskRunFacts;
     type CancelHow = CancelScope;
     type CancelReason = TaskCancelReason;
     type NoWaitCancelReason = NoWaitTaskCancelReason;
@@ -930,7 +930,7 @@ impl<In: DeserializeOwned + 'static, T: DeserializeOwned + 'static, E: StoredErr
     type ChildEndReason = DurableChildEndReason;
     type NodeEndReason = NodeEndReason;
     type StateCode = WorkflowRunStateCode;
-    type State = WorkflowRunState;
+    type Facts = WorkflowRunFacts;
     type CancelHow = RunningSteps;
     type CancelReason = WorkflowCommandReason;
     type NoWaitCancelReason = NoWaitWorkflowCommandReason;
@@ -972,7 +972,7 @@ impl<In: DeserializeOwned + 'static, T: DeserializeOwned + 'static> RunRef for G
     type ChildEndReason = GraphChildEndReason;
     type NodeEndReason = GraphNodeEndReason;
     type StateCode = WorkflowRunStateCode;
-    type State = WorkflowRunState;
+    type Facts = WorkflowRunFacts;
     type CancelHow = RunningSteps;
     type CancelReason = WorkflowCommandReason;
     type NoWaitCancelReason = NoWaitWorkflowCommandReason;
@@ -1225,8 +1225,8 @@ pub enum Origin {
 /// Where a task run is in its life, with its facts. `state` holds the end once the run ended.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
-pub struct TaskRunState {
-    pub state: TaskRunStatus,
+pub struct TaskRunFacts {
+    pub state: TaskRunState,
     pub task_name: String,
     pub queue: TaskRunQueue,
     pub origin: Origin,
@@ -1244,12 +1244,12 @@ pub struct TaskRunState {
 // quarantine and the pause reason exist only inside the states that have them.
 /// The state of a task run: open (with its state code), or ended (with its end).
 #[derive(Debug, Clone, PartialEq)]
-pub enum TaskRunStatus {
+pub enum TaskRunState {
     Open(TaskRunOpen),
     Ended(RunEnded),
 }
 
-impl fmt::Display for TaskRunStatus {
+impl fmt::Display for TaskRunState {
     /// The text form: `OPEN <code>` or `ENDED <end>` (`OPEN RUNNING`, `ENDED COMPLETED`).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -1302,7 +1302,7 @@ pub struct OnQueue {
 
 /// The state of a workflow run, with the data that only that state has.
 #[derive(Debug, Clone, PartialEq)]
-pub enum WorkflowRunStatus {
+pub enum WorkflowRunState {
     Open(WorkflowRunOpen),
     Paused(WorkflowRunPaused),
     Quarantined(WorkflowRunQuarantined),
@@ -1310,7 +1310,7 @@ pub enum WorkflowRunStatus {
     Ended(RunEnded),
 }
 
-impl fmt::Display for WorkflowRunStatus {
+impl fmt::Display for WorkflowRunState {
     /// The text form: `OPEN <code>`, `PAUSED <reason>`, `<code> <quarantine reason>`, `QUARANTINED_WHILE_PAUSED
     /// <quarantine reason> <pause reason>` or `ENDED <end>` (`OPEN ACTIVE`, `QUARANTINED_WHILE_ENDING JOURNAL_MISMATCH`).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1459,8 +1459,8 @@ pub enum WorkflowForm {
 /// Where a workflow run is in its life, and the commands that its state allows now.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
-pub struct WorkflowRunState {
-    pub state: WorkflowRunStatus,
+pub struct WorkflowRunFacts {
+    pub state: WorkflowRunState,
     pub workflow_name: String,
     pub form: WorkflowForm,
     pub allowed_commands: Vec<WorkflowCommand>,
@@ -1942,7 +1942,7 @@ impl RunSummary {
 pub struct TaskRunSummary {
     pub run: TaskRunId,
     pub name: String,
-    pub state: TaskRunStatus,
+    pub state: TaskRunState,
     pub sent_at: Timestamp,
 }
 
@@ -1955,7 +1955,7 @@ pub struct WorkflowRunSummary {
     pub form: WorkflowForm,
     pub name: String,
     pub workflow_version: u16,
-    pub state: WorkflowRunStatus,
+    pub state: WorkflowRunState,
     pub sent_at: Timestamp,
 }
 
@@ -2000,15 +2000,14 @@ pub struct HistoryRow {
 }
 
 /// A page of a run list. `position`: the feed position of the page's snapshot (one per page, not per row); read the
-/// feed from it after the list and no event is missed. `scan_limit_reached`: true on `live_task_runs` when a page
-/// reached the bounded scan limit (10,000 entries); `items` may be empty while `next_page` is `Some`.
+/// feed from it after the list and no event is missed. `next_page` is `None` on the
+/// last page.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct RunPage {
     pub items: Vec<RunSummary>,
     pub next_page: Option<PageCursor>,
     pub position: FeedPosition,
-    pub scan_limit_reached: bool,
 }
 
 /// One chunk of live output. `number` is 1-based within its attempt.
@@ -2905,8 +2904,8 @@ mod partial_eq_tests {
         assert_eq!(origin.clone(), origin);
         assert_ne!(origin, Origin::SentByCaller);
 
-        let state = TaskRunState {
-            state: TaskRunStatus::Open(TaskRunOpen {
+        let state = TaskRunFacts {
+            state: TaskRunState::Open(TaskRunOpen {
                 code: TaskRunOpenCode::Waiting,
             }),
             task_name: "t".to_owned(),

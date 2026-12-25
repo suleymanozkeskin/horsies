@@ -13,7 +13,7 @@ use horsies::{
     Client, HealthCheckName, HealthCheckStatus, KeyedSendOutcome, KeyedStartOutcome, Once,
     PageRequest, Retention, RunEndKind, RunFilter, RunSummary, SendOutcome, SignalOutcome,
     StartOutcome, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, WorkflowRunId,
-    WorkflowRunStatus,
+    WorkflowRunState,
 };
 use horsies_core::text_forms::{TaskRunIdText, WorkflowRunIdText};
 use horsies_e2e::harness::{Scenario, WorkerExit, live_worker_id, wait_until, when_range_open};
@@ -215,7 +215,7 @@ async fn held_child_ref(app: &Client) -> Option<program::RetRef> {
     let listed = app
         .ops()
         .list_runs(
-            RunFilter::workflow_runs().definition(program::hold_definition()),
+            RunFilter::open_workflow_runs().definition(program::hold_definition()),
             PageRequest::first(10),
         )
         .await
@@ -499,7 +499,7 @@ async fn ret_01_short_classes_drop_keyed_replay_pinned_projects_and_a_forever_cl
             .await;
             wait_until(
                 async || match app.state(&child_run).await {
-                    Ok(state) => matches!(state.state, WorkflowRunStatus::Open(_)).then_some(()),
+                    Ok(state) => matches!(state.state, WorkflowRunState::Open(_)).then_some(()),
                     Err(_) => None,
                 },
                 STEP_BOUND,
@@ -620,7 +620,7 @@ async fn ret_01_short_classes_drop_keyed_replay_pinned_projects_and_a_forever_cl
             let listed = tokio::time::timeout(
                 NOT_DELAYED_BOUND,
                 app.ops()
-                    .list_runs(RunFilter::task_runs(), PageRequest::first(10)),
+                    .list_runs(RunFilter::open_task_runs(), PageRequest::first(10)),
             )
             .await;
             assert!(matches!(listed, Ok(Ok(_))), "{listed:?}");
@@ -711,13 +711,13 @@ async fn ret_01_short_classes_drop_keyed_replay_pinned_projects_and_a_forever_cl
             assert!(
                 matches!(
                     &parent_state.state,
-                    WorkflowRunStatus::Ended(ended) if ended.end == RunEndKind::Completed
+                    WorkflowRunState::Ended(ended) if ended.end == RunEndKind::Completed
                 ),
                 "{parent_state:?}"
             );
             let child_state = app.state(&child_run).await.expect("the child state");
             assert!(
-                matches!(child_state.state, WorkflowRunStatus::Open(_)),
+                matches!(child_state.state, WorkflowRunState::Open(_)),
                 "{child_state:?}"
             );
 

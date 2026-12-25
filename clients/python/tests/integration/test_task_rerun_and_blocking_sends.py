@@ -324,8 +324,8 @@ async def test_a_blocking_read_of_a_run_that_does_not_exist_is_not_read_and_late
     async with await _open(db_url):
 
         def blocking() -> tuple[
-            horsies.StateReadOutcome[horsies.TaskRunState],
-            horsies.StateReadOutcome[horsies.TaskRunState],
+            horsies.StateReadOutcome[horsies.TaskRunFacts],
+            horsies.StateReadOutcome[horsies.TaskRunFacts],
             horsies.DatabaseTimeOutcome,
         ]:
             with _blocking_app(db_url) as sync_app:

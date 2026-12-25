@@ -466,7 +466,7 @@ impl Feed {
 impl Ops {
     pub fn list_runs(
         &self,
-        filter: RunFilter,
+        filter: impl Into<RunFilter>,
         page: PageRequest,
     ) -> Result<RunPage, ListRunsReason> {
         unimplemented!("API design crate")
@@ -702,7 +702,7 @@ impl Client {
         &self,
         run: &W,
         max_wait: Duration,
-    ) -> Result<StateWaitAnswer<WorkflowRunState>, StateWaitReason> {
+    ) -> Result<StateWaitAnswer<WorkflowRunFacts>, StateWaitReason> {
         unimplemented!("API design crate")
     }
     /// Waits up to `max_wait` for the next state change of a workflow run after `after`.
@@ -711,7 +711,7 @@ impl Client {
         run: &W,
         after: &ChangeToken,
         max_wait: Duration,
-    ) -> Result<StateWaitAnswer<WorkflowRunState>, StateWaitAfterReason> {
+    ) -> Result<StateWaitAnswer<WorkflowRunFacts>, StateWaitAfterReason> {
         unimplemented!("API design crate")
     }
     /// Answers the latest published value at once if one exists, else waits up to `max_wait` for the first one.
@@ -752,7 +752,7 @@ impl Client {
         unimplemented!("API design crate")
     }
     /// Reads the state of a run. One failed fact: `Err(reason)`.
-    pub fn state<R: RunRef>(&self, run: &R) -> Result<R::State, ReadReason> {
+    pub fn state<R: RunRef>(&self, run: &R) -> Result<R::Facts, ReadReason> {
         unimplemented!("API design crate")
     }
     pub fn input<R: RunRef>(&self, run: &R) -> Result<R::Input, ValueReadReason> {
@@ -963,7 +963,7 @@ impl NoWaitApp {
     ) -> SignalOrStartOutcome<S::Run, R, NoWaitSignalOrStartReason> {
         unimplemented!("API design crate")
     }
-    pub fn state<R: RunRef>(&self, run: &R) -> Result<R::State, ReadReason> {
+    pub fn state<R: RunRef>(&self, run: &R) -> Result<R::Facts, ReadReason> {
         unimplemented!("API design crate")
     }
     /// The ref of the form that a workflow run has, from its id alone (values left encoded).
@@ -1251,7 +1251,7 @@ impl WorkflowContext {
     ) -> Result<SignaledOrStarted<S::Run, R>, RecordedSignalOrStartReason> {
         unimplemented!("API design crate")
     }
-    pub fn state<R: RunRef>(&self, run: &R) -> Result<R::State, RecordedReadReason> {
+    pub fn state<R: RunRef>(&self, run: &R) -> Result<R::Facts, RecordedReadReason> {
         unimplemented!("API design crate")
     }
     pub fn published<R: RunRef, V: Value>(

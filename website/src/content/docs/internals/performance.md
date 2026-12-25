@@ -137,12 +137,12 @@ A connection that keeps its session holds the statements of the hot paths prepar
 
 | Bound | Value |
 |-------|-------|
-| Statement texts for the leaves of one period of one retention class | 25 |
+| Statement texts for the leaves of one period of one retention class | 29 |
 | Leaves of one class that take work at one time | 2 |
 | Retention classes whose statements one connection holds | 4 |
-| Leaf statements that one connection holds | 200 |
+| Leaf statements that one connection holds | 232 |
 
-When a connection holds 200 leaf statements and needs one more, it closes the one that it used longest ago. A statement that is not held is prepared again at its next use: one more round trip and one more plan. No answer changes.
+When a connection holds 232 leaf statements and needs one more, it closes the one that it used longest ago. A statement that is not held is prepared again at its next use: one more round trip and one more plan. No answer changes.
 
 Memory of one prepared statement in its server process, measured with PostgreSQL 18.2:
 
@@ -151,8 +151,11 @@ Memory of one prepared statement in its server process, measured with PostgreSQL
 | A read by a whole primary key | 20 kB |
 | An update of a workflow run row | 38 kB |
 | The linger read of a wake-up | 173 kB |
+| The look for an accepted stop of a run | 41 kB |
+| The insert of the task run of a queued step | 163 kB |
+| The insert of a child run | 198 kB |
 
-The 25 texts of one leaf take about 1 MB. A connection that works for two retention classes holds about 4 MB, and a connection at the bound holds about 8 MB. This memory is private to the server process of the connection: it is not part of `shared_buffers`.
+The 29 texts of one leaf take about 1.6 MB. A connection that works for two retention classes holds about 6 MB, and a connection at the bound holds about 13 MB. This memory is private to the server process of the connection: it is not part of `shared_buffers`.
 
 A connection through PgBouncer in transaction mode prepares none of these statements.
 
@@ -162,5 +165,5 @@ Source: `core/src/db/leaf_statements.rs`.
 
 - A usual send takes 1 round trip, for 1 to 1,000 items. A send takes the longer way of 11 round trips or more when its task has a run limit, when its key exists already, when more than one item has a key, or when an attempt or a wake-up makes it. Each end takes up to 5. Run workers and producers close to PostgreSQL.
 - A worker listens for notices on a session URL: see [Broker Connections](/horsies/configuration/broker-connections/).
-- Each pooled connection that keeps its session can hold up to 8 MB of prepared statements in its server process. For the memory of the server, count 8 MB for each connection of each pool, beside the usual memory of a PostgreSQL connection.
+- Each pooled connection that keeps its session can hold up to 13 MB of prepared statements in its server process. For the memory of the server, count 13 MB for each connection of each pool, beside the usual memory of a PostgreSQL connection.
 - A capped queue takes 5 round trips for each claim and an uncapped queue takes 1. A cap costs round trips.

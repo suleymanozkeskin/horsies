@@ -288,7 +288,7 @@ mod tests {
                 .rposition(|statement| statement == name)
                 .unwrap_or_else(|| panic!("no {name} in {statements:?}"))
         };
-        let insert = last_before(statements.len(), INSERT_STEP_TASK_RUN_WITH_FEED.name());
+        let insert = last_before(statements.len(), INSERT_STEP_TASK_RUN_WITH_FEED);
         let lock = last_before(insert, LOCK_WORKFLOW_RUN_EXCL.name());
         for lookup in [
             LOOKUP_TASK_DISPATCH_META.name(),

@@ -18,7 +18,7 @@ use horsies::{
     GraphBuilder, GraphEnd, GraphSpec, HorsiesError, NoError, NodeOutcome, NodeOutcomeValue,
     PublishedValue, RunDeadline, RunEndHookInput, RunStop, Signal, StartOutcome, StepError, Task,
     TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, WorkflowContext,
-    WorkflowRunStatus, blocking,
+    WorkflowRunState, blocking,
 };
 use horsies_test_support::database::TestDatabase;
 use serde::{Deserialize, Serialize};
@@ -589,7 +589,7 @@ async fn written(runtime: &TestRuntime, writing: Writing) -> String {
     let run = started(runtime.app().start(Writes::call(writing)).await);
     idle(runtime).await;
     match runtime.app().state(&run).await.expect("a state").state {
-        WorkflowRunStatus::Quarantined(quarantined) => format!(
+        WorkflowRunState::Quarantined(quarantined) => format!(
             "{:?}: {}",
             quarantined.quarantine.reason, quarantined.quarantine.detail
         ),

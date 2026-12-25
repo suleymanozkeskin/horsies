@@ -4,7 +4,7 @@
 
 from dataclasses import dataclass
 from datetime import datetime
-from enum import Enum
+from enum import Enum, StrEnum
 from typing import Final, Literal, final
 from uuid import UUID
 
@@ -16,7 +16,7 @@ from ._definitions import ExecutionKind, WhenFull
 from ._outcomes import Completed, Err, NotCompleted, Ok, SubjectNotEnded
 from ._reasons import (
     BuiltInCode, CallName, CancelCause, Cancelled, ChildStepReleased, DeadlineCause, DeadlinePassed, DeployCode, EndJoinNotMet,
-    FailedOutcomeReturned, InvalidCall, InvalidCallCode, NodeSkipped, QuarantineReason, ReasonCode, BuiltInFailure, ValueErased,
+    FailedOutcomeReturned, InvalidCall, InvalidCallCode, NodeSkipped, QuarantineReason, BuiltInFailure, ValueErased,
     WorkflowFailureCause,
 )
 @final
@@ -240,7 +240,7 @@ class RunEnded:
     def __str__(self) -> str:
         """The text form: `ENDED` and the end (`ENDED COMPLETED`)."""
 
-type TaskRunStatus = TaskRunOpen | RunEnded
+type TaskRunState = TaskRunOpen | RunEnded
 """The state of a task run: open (with its state code), or ended (with its end)."""
 
 @final
@@ -280,7 +280,7 @@ class WorkflowRunQuarantinedWhilePaused:
         """The text form: `QUARANTINED_WHILE_PAUSED`, the quarantine reason and the pause reason."""
 
 
-type WorkflowRunStatus = (
+type WorkflowRunState = (
     WorkflowRunOpen | WorkflowRunPaused | WorkflowRunQuarantined | WorkflowRunQuarantinedWhilePaused | RunEnded
 )
 """The state of a workflow run, with the data that only that state has."""
@@ -306,9 +306,9 @@ type TaskRunQueue = OnQueue | InlineStepRun | DatabaseStepRun
 
 @final
 @dataclass(frozen=True)
-class TaskRunState:
+class TaskRunFacts:
     """Current state and facts of a task run (`trace_id` is captured from OTLP context when sent)."""
-    state: TaskRunStatus
+    state: TaskRunState
     task_name: str
     queue: TaskRunQueue
     origin: Origin
@@ -339,9 +339,9 @@ class Quarantine:
 
 @final
 @dataclass(frozen=True)
-class WorkflowRunState:
+class WorkflowRunFacts:
     """Current state, allowed commands, and facts of a workflow run (`trace_id` is captured from OTLP context when started)."""
-    state: WorkflowRunStatus
+    state: WorkflowRunState
     allowed_commands: frozenset[WorkflowCommand]
     workflow_name: str
     workflow_version: int
@@ -704,16 +704,13 @@ class EndHooksStarted:
 @final
 class RunPage:
     """One page of a run list (up to `page_size` items, 1 to 1,000). `position` is the page's snapshot feed position.
-    Bounded scans such as `live_task_runs` scan at most `LIVE_SCAN_MAXIMUM` (10,000) open entries per page: when
-    `scan_limit_reached` is true, `items` may be short or empty while `next_page` is set; keep paging until `next_page` is `None`."""
+    `next_page` is `None` on the last page."""
     @property
     def items(self) -> tuple[RunSummary, ...]: ...
     @property
     def next_page(self) -> PageCursor | None: ...
     @property
     def position(self) -> FeedPosition: ...
-    @property
-    def scan_limit_reached(self) -> bool: ...
 
 @final
 @dataclass(frozen=True)
@@ -722,7 +719,7 @@ class TaskRunSummary:
     run: TaskRunId
     form: Literal[RunForm.TASK]
     name: str
-    state: TaskRunStatus
+    state: TaskRunState
     sent_at: datetime
 
 @final
@@ -734,7 +731,7 @@ class WorkflowRunSummary:
     form: Literal[RunForm.DURABLE_FUNCTION, RunForm.GRAPH]
     name: str
     workflow_version: int
-    state: WorkflowRunStatus
+    state: WorkflowRunState
     sent_at: datetime
 
 type RunSummary = TaskRunSummary | WorkflowRunSummary
@@ -810,16 +807,23 @@ class FiredRun:
     run: TaskRunId | WorkflowRunId
     skipped_before: int
 
+class FireRefusalCode(StrEnum):
+    """Why a fire time made no run: one of eight causes."""
+    ID_RANGE_CLOSED = "ID_RANGE_CLOSED"
+    RUN_LIMIT_FULL = "RUN_LIMIT_FULL"
+    QUEUE_NOT_SERVED_FOR_TASK_MODE = "QUEUE_NOT_SERVED_FOR_TASK_MODE"
+    VALUE_OVER_REGISTERED_LIMIT = "VALUE_OVER_REGISTERED_LIMIT"
+    FIRE_TIME_TAKEN_BY_ANOTHER_RUN = "FIRE_TIME_TAKEN_BY_ANOTHER_RUN"
+    LIMIT_KEY_INVALID = "LIMIT_KEY_INVALID"
+    STORED_INPUT_UNREADABLE = "STORED_INPUT_UNREADABLE"
+    TARGET_IS_NOT_A_QUEUED_TASK = "TARGET_IS_NOT_A_QUEUED_TASK"
+
 @final
 @dataclass(frozen=True)
 class FireRefused:
     """A scheduled fire time produced no run, with its refusal `code`. The same type is the feed event payload and the schedule fire history entry."""
     fire_time: datetime
-    code: Literal[
-        ReasonCode.ID_RANGE_CLOSED, ReasonCode.RUN_LIMIT_FULL, DeployCode.QUEUE_NOT_SERVED_FOR_TASK_MODE,
-        DeployCode.VALUE_OVER_REGISTERED_LIMIT, ReasonCode.FIRE_TIME_TAKEN_BY_ANOTHER_RUN,
-        BuiltInCode.STORED_INPUT_UNREADABLE, "LIMIT_KEY_INVALID", "TARGET_IS_NOT_A_QUEUED_TASK",
-    ]
+    code: FireRefusalCode
     skipped_before: int
 
 type Fire = FiredRun | FireRefused
