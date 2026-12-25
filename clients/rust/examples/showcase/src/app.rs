@@ -70,7 +70,7 @@ pub enum ShowcaseAppError {
     Config(String),
 }
 
-/// The app of the database that the five Acme resolution rules name.
+/// The app of the database that `ACME_DATABASE_URL` names.
 pub fn build_app() -> Result<ShowcaseApp, ShowcaseAppError> {
     let settings = resolve_database_settings().map_err(ShowcaseAppError::Settings)?;
     build_app_for_url(settings.sqlx_url())

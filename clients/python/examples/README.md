@@ -13,9 +13,11 @@ constraint. A pricing fault is a real `ZeroDivisionError` in pricing code.
 
 Run each command from `clients/python/`. You need PostgreSQL 16 or later.
 
-1. Create the demo database, the `acme_*` tables, and the catalog.
+1. Create the demo database, the `acme_*` tables, and the catalog. Each command
+   reads the [database URL](#the-database) from `ACME_DATABASE_URL`.
 
    ```bash
+   export ACME_DATABASE_URL=postgresql://USER:PASSWORD@localhost:5432/acme_demo
    uv run python -m examples.acme.scenarios seed
    ```
 
@@ -66,19 +68,10 @@ uv run horsies check examples.acme.app:app --live
 Acme Clothing uses its own database, `acme_demo`. The `acme_*` tables and the
 horsies tables share it.
 
-`acme/settings.py` resolves the URL. The first match wins:
-
-1. `ACME_DATABASE_URL` in the environment.
-2. `ACME_DATABASE_URL` in the `.env` file.
-3. `DATABASE_URL` in the environment, with the database name set to
-   `acme_demo`.
-4. `DATABASE_URL` in the `.env` file, with the same change.
-5. `postgresql://postgres:postgres@localhost:5432/acme_demo`.
-
-The `.env` file is the one next to the nearest `pyproject.toml`
-(`clients/python/.env`). Rules 3 and 4 change only the database name. The `seed`
-scenario creates the database when it does not exist, and prints the rule that
-it used.
+`ACME_DATABASE_URL` in the environment names it. The variable has no default: the
+app stops at its import when it is not set or is blank. `horsies check` needs the
+variable too, because it imports the app, but without `--live` it opens no
+connection. The `seed` scenario creates the database when it does not exist.
 
 If you have no PostgreSQL, `docker-compose.yml` starts one on port 5433:
 
