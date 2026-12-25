@@ -164,9 +164,25 @@ macro_rules! code_set {
     };
 }
 
+/// The size of a type at which `clippy::result_large_err` names a `Result` that has it as its error, in bytes: the
+/// default of the lint (`large-error-threshold`).
+pub(crate) const LARGE_ERROR_BYTES: usize = 128;
+
+/// Fails the build when an error type is so large that `clippy::result_large_err` names it in the crate of a user: a
+/// reason holds a large part in a `Box`.
+macro_rules! below_large_error {
+    ($($name:ty),* $(,)?) => {$(
+        const _: () = assert!(
+            std::mem::size_of::<$name>() < crate::LARGE_ERROR_BYTES,
+            "this error type is large: hold its large part in a Box"
+        );
+    )*};
+}
+
 /// A reason set: `Reason` (each method asks the reason inside), `Display` and `std::error::Error`.
 macro_rules! reason_set {
     ($name:ident { $($variant:ident),* $(,)? }) => {
+        below_large_error!($name);
         impl crate::reasons::Reason for $name {
             fn code(&self) -> crate::code_sets::ReasonCode {
                 match self { $(Self::$variant(reason) => reason.code(),)* }
@@ -327,6 +343,20 @@ pub use run_filters::*;
 pub use runs::*;
 pub use sql_values::*;
 pub use testing::*;
+
+// The error types that hold a reason set and an error of the user, with no error of the user.
+below_large_error!(
+    StepError<NoError, StepEndReason>,
+    StepError<NoError, NodeEndReason>,
+    StepError<NoError, DurableChildEndReason>,
+    StepError<NoError, GraphChildEndReason>,
+    WaitError<NoError, TaskRunEndReason>,
+    WaitError<NoError, DurableRunEndReason>,
+    WaitError<NoError, GraphRunEndReason>,
+    AttemptStop<NoError>,
+    DatabaseStepStop<NoError>,
+    RunStop<NoError>,
+);
 
 mod panics;
 mod producer_metrics;

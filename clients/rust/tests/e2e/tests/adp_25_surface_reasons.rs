@@ -1558,7 +1558,7 @@ async fn surface_02_apply_refused_for_a_task_the_worker_does_not_register() {
         "{refused:?}"
     );
     assert_eq!(refused.subject().call, CallName::CallAnswer, "{refused:?}");
-    let ApplyRefusedCause::DeployError(cause) = &refused.cause else {
+    let ApplyRefusedCause::DeployError(cause) = &*refused.cause else {
         panic!("the cause of the refused apply: {refused:?}");
     };
     assert_eq!(cause.code().text(), "TASK_NOT_REGISTERED", "{cause:?}");

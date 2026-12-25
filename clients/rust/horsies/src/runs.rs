@@ -19,7 +19,7 @@ use crate::outcomes::StepError;
 use crate::reasons::*;
 use crate::run_ops::{RerunSource, StoredError};
 use crate::sealed::Sealed;
-use horsies_core::definitions::WorkflowForm;
+use horsies_core::definitions::WorkflowForm as CoreWorkflowForm;
 use serde::de::DeserializeOwned;
 
 mod json_form;
@@ -938,14 +938,14 @@ impl<In: DeserializeOwned + 'static, T: DeserializeOwned + 'static, E: StoredErr
 }
 
 impl<In, T, E> RerunSource for DurableRunRef<In, T, E> {
-    fn rerun_workflow_target(&self) -> Option<(&str, u16, WorkflowForm)> {
+    fn rerun_workflow_target(&self) -> Option<(&str, u16, CoreWorkflowForm)> {
         self.workflow_name
             .as_deref()
             .zip(self.workflow_version)
-            .map(|(name, version)| (name, version, WorkflowForm::DurableFunction))
+            .map(|(name, version)| (name, version, CoreWorkflowForm::DurableFunction))
     }
-    fn rerun_workflow_form(&self) -> Option<WorkflowForm> {
-        Some(WorkflowForm::DurableFunction)
+    fn rerun_workflow_form(&self) -> Option<CoreWorkflowForm> {
+        Some(CoreWorkflowForm::DurableFunction)
     }
 }
 
@@ -975,14 +975,14 @@ impl<In: DeserializeOwned + 'static, T: DeserializeOwned + 'static> RunRef for G
 }
 
 impl<In, T> RerunSource for GraphRunRef<In, T> {
-    fn rerun_workflow_target(&self) -> Option<(&str, u16, WorkflowForm)> {
+    fn rerun_workflow_target(&self) -> Option<(&str, u16, CoreWorkflowForm)> {
         self.workflow_name
             .as_deref()
             .zip(self.workflow_version)
-            .map(|(name, version)| (name, version, WorkflowForm::Graph))
+            .map(|(name, version)| (name, version, CoreWorkflowForm::Graph))
     }
-    fn rerun_workflow_form(&self) -> Option<WorkflowForm> {
-        Some(WorkflowForm::Graph)
+    fn rerun_workflow_form(&self) -> Option<CoreWorkflowForm> {
+        Some(CoreWorkflowForm::Graph)
     }
 }
 

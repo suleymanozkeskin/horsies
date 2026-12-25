@@ -622,7 +622,7 @@ domain_reasons! {
     /// (`change`, `remove`) Only a code change changes a code schedule.
     ScheduleOwnedByCode {} => AfterCallChange;
     /// One item of a batch failed its check, so the batch wrote nothing. `item`: its 0-based index.
-    BatchItemRefused { item: u32, cause: InvalidCall } => AfterCallChange;
+    BatchItemRefused { item: u32, cause: Box<InvalidCall> } => AfterCallChange;
     /// The key of one item names a run of another request, so the batch wrote nothing. `item`: 0-based; `existing`:
     /// that run.
     BatchItemKeyConflict { item: u32, existing: RunId } => AfterCallChange;
@@ -685,7 +685,7 @@ domain_reasons! {
     /// No feed reader has this name.
     FeedReaderNotRegistered {} => AfterTargetStateChange;
     /// (`call_answer`) The deferred call committed, and the deployment or the call check refused its apply.
-    ApplyRefused { cause: ApplyRefusedCause } => AfterDeploymentChange;
+    ApplyRefused { cause: Box<ApplyRefusedCause> } => AfterDeploymentChange;
 }
 
 /// The Maybe reasons of a write whose first call can no longer be found: `Reason` and `Display`, and no
@@ -1004,7 +1004,7 @@ pub struct FailedOutcomeWithCause {
 end_reasons! {
     /// The body returned the failed outcome of one of its calls. Its fixed code is `FAILED_OUTCOME_RETURNED` and
     /// `cause` is the typed returned outcome. No other reason has this field.
-    FailedOutcomeReturned { cause: ReturnedOutcome, ended_at: Timestamp } => Never;
+    FailedOutcomeReturned { cause: Box<ReturnedOutcome>, ended_at: Timestamp } => Never;
     /// (graph run) Every node ended and the end join did not hold. `not_completed`: the node ids that it needed and
     /// that did not complete, in end order (at most 100); `total` counts all of them.
     EndJoinNotMet { not_completed: Vec<String>, total: u32, ended_at: Timestamp } => Never;

@@ -367,7 +367,7 @@ impl From<RefusedBatch> for AnyRefusal {
                 item,
                 subject: cause.subject.clone(),
                 detail: format!("item {item}: {}", cause.detail),
-                cause,
+                cause: Box::new(cause),
             }),
         }
     }
@@ -815,7 +815,7 @@ fn apply_refused(
         }
     };
     ApplyRefused {
-        cause,
+        cause: Box::new(cause),
         subject,
         detail,
     }
@@ -847,7 +847,7 @@ fn batch_item_refusal(
         core_refusal::BatchItemCause::InvalidCall { code, field } => {
             AnyRefusal::BatchItemRefused(BatchItemRefused {
                 item: u32::from(item),
-                cause: invalid_call(*code, *field, subject.clone(), detail.clone()),
+                cause: Box::new(invalid_call(*code, *field, subject.clone(), detail.clone())),
                 subject,
                 detail,
             })
