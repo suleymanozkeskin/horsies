@@ -363,23 +363,22 @@ BEGIN
         $q$SELECT 1 FROM horsies_run_limit_places WHERE holder_id = $1$q$);
     -- the keyed statements and the list statements of the durable reach and operations turn (plans_v54_part.sql,
     -- inserted by at the end of bench_all_plans)
-    PERFORM bench_plan(p_phase, 'NotCompletedTaskRuns page, generic plan (the not-completed index)', 'task_name_id_outcome',
+    PERFORM bench_plan(p_phase, 'EndedTaskRuns page, generic plan (the index by end time)', 'task_name_id_outcome',
         $q$SELECT task_run_id, xact_id, ended_at, error_code_id FROM horsies_task_run_ends
-           WHERE task_name_id = $1 AND outcome = $2 AND error_code_id IS NOT NULL AND origin <> 4 AND xact_id < $3::bigint
-             AND (xact_id, task_run_id) < ($4::bigint, $5::uuid)
-           ORDER BY xact_id DESC, task_run_id DESC LIMIT 100$q$);
-    PERFORM bench_plan_custom(p_phase, 'NotCompletedTaskRuns page, custom plan (the run list runs pages with custom plans; operations )', 'task_name_id_outcome',
+           WHERE task_name_id = $1 AND outcome = $2 AND origin <> 4
+             AND (ended_at, xact_id, task_run_id) < ($3::timestamptz, $4::bigint, $5::uuid)
+           ORDER BY ended_at DESC, xact_id DESC, task_run_id DESC LIMIT 100$q$);
+    PERFORM bench_plan_custom(p_phase, 'EndedTaskRuns page, custom plan (the index by end time)', 'task_name_id_outcome',
         $q$SELECT task_run_id, xact_id, ended_at, error_code_id FROM horsies_task_run_ends
-           WHERE task_name_id = 1 AND outcome = 2 AND error_code_id IS NOT NULL AND origin <> 4
-             AND xact_id < 9223372036854775807
-           ORDER BY xact_id DESC, task_run_id DESC LIMIT 100$q$);
-    PERFORM bench_plan(p_phase, 'NotCompletedWorkflowRuns page (the ended index with origin <> 3)', 'ended_x',
+           WHERE task_name_id = 1 AND outcome = 2 AND origin <> 4
+             AND ended_at < 'infinity'::timestamptz
+           ORDER BY ended_at DESC, xact_id DESC, task_run_id DESC LIMIT 100$q$);
+    PERFORM bench_plan(p_phase, 'EndedWorkflowRuns page (one version, one state, child runs or the others)', 'workflow_version_id_state_expr',
         $q$SELECT id, ended_xact_id FROM horsies_workflow_runs
-           WHERE workflow_version_id = ANY ($1::integer[]) AND state = $2 AND ended_xact_id IS NOT NULL
-             AND origin <> 3
-             AND ended_xact_id < $3::bigint
-             AND (workflow_version_id, state, ended_xact_id, id) < ($4::integer, $5::smallint, $6::bigint, $7::uuid)
-           ORDER BY workflow_version_id DESC, state DESC, ended_xact_id DESC, id DESC LIMIT 100$q$);
+           WHERE workflow_version_id = $1::integer AND state = $2 AND ended_xact_id IS NOT NULL
+             AND (origin = 3) = $3::boolean
+             AND (ended_at, ended_xact_id, id) < ($4::timestamptz, $5::bigint, $6::uuid)
+           ORDER BY ended_at DESC, ended_xact_id DESC, id DESC LIMIT 100$q$);
     PERFORM bench_plan(p_phase, 'the key row of a run by its key (task_run_for_key, workflow_run_for_key)', 'horsies_idempotency_keys_pkey',
         $q$SELECT subject_id, subject_kind, state, expires_at FROM horsies_idempotency_keys WHERE key_digest = $1$q$);
     PERFORM bench_plan(p_phase, 'a task run by id, its class not known (one probe per class leaf;)', 'pkey',

@@ -724,20 +724,6 @@ impl Registry {
     }
 }
 
-/// The list that a `RunFilter` names.
-#[derive(Debug, Clone)]
-pub(crate) enum ListKind {
-    TaskRuns,
-    NotCompletedTaskRuns,
-    LiveTaskRuns,
-    WorkflowRuns,
-    NotCompletedWorkflowRuns,
-    Quarantined,
-    ChildrenOf(crate::runs::WorkflowRunId),
-    StepsOf(crate::runs::WorkflowRunId),
-    RerunsOf(crate::reasons::RunId),
-}
-
 /// The options that a workflow call sets.
 #[derive(Debug, Clone, Default)]
 pub struct WorkflowCallOptions {

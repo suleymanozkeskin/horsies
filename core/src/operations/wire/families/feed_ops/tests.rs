@@ -252,9 +252,9 @@ async fn a_wire_position_read_answers_the_text_form_of_the_last_group() {
 fn every_task_run(page_size: i64) -> Value {
     json!({
         "filter": {
-            "kind": "task_runs",
+            "kind": "open_task_runs",
             "target": {"kind": "every_task"},
-            "scope": {"kind": "open_and_not_completed"},
+            "states": ["WAITING", "CLAIMED"],
             "before": null,
         },
         "page_size": page_size,
@@ -280,7 +280,6 @@ async fn a_wire_list_answers_the_sent_run_with_its_state_in_a_page_of_one_snapsh
     );
     assert_eq!(items[0]["quarantine"], Value::Null);
     assert_eq!(page["next_page"], Value::Null);
-    assert_eq!(page["scan"], "COMPLETE");
     let position = page["position"].as_str().expect("a position");
     assert!(FeedPositionText::parse(position).is_ok());
 }

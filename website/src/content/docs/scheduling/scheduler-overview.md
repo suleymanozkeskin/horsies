@@ -125,7 +125,7 @@ A due fire time can produce no run. The fire record then holds the cause.
 
 A worker opens each day ahead of time. A fire time of a day that is not over and not open yet is deferred, for example at the first start of a worker: no refused row is written, the worker logs one warning, the schedule stays due, and a later tick fires it. A refused fire time is not fired again later. The schedule moves to its next fire time. The refusal is visible in three places:
 
-- `app.schedules.fires(name, page_size=...)` (Python form) lists it as `FireRefused`.
+- `app.schedules.fires(name, page_size=...)` (Python form) lists it as `FireRefused`. Its `code` is a `FireRefusalCode`: one of the causes above.
 - The feed gets a `ScheduleFireRefusedEvent`.
 - The metric `horsies_schedule_fires_refused_total` counts it by schedule and cause.
 

@@ -945,7 +945,7 @@ pub async fn queues_limits_feed(
         )
         .await
     {
-        let _: (horsies::FeedPosition, bool) = (page.position, page.scan_limit_reached);
+        let _: horsies::FeedPosition = page.position;
     }
     let _ = (
         app.limits()
@@ -1091,26 +1091,32 @@ fn on_event(event: &horsies::FeedEvent) {}
 
 pub async fn ops(app: Client, worker: WorkerId, at: DateTime<Utc>) {
     let ops = app.ops();
-    let filters = [
-        RunFilter::task_runs()
+    let filters: [RunFilter; 5] = [
+        RunFilter::open_task_runs()
             .definition(Charge::definition())
-            .task_state(TaskRunStateCode::Running)
-            .end(RunEndKind::Failed),
-        RunFilter::workflow_runs()
+            .states(&[horsies::TaskRunOpenCode::Running])
+            .into(),
+        RunFilter::open_workflow_runs()
             .definition(Fulfill::definition())
-            .workflow_state(WorkflowRunStateCode::Paused),
-        RunFilter::quarantined()
+            .states(&[horsies::OpenWorkflowRunState::Paused])
+            .into(),
+        RunFilter::quarantined_workflow_runs()
             .name("fulfill")
             .reasons(&[QuarantineReason::WorkflowCodeRaised])
-            .before(at),
-        RunFilter::not_completed_task_runs(),
-        RunFilter::not_completed_workflow_runs().definition(Batch::definition()),
-        RunFilter::live_task_runs(),
+            .before(at)
+            .into(),
+        RunFilter::ended_task_runs()
+            .ends(horsies::NOT_COMPLETED_ENDS)
+            .into(),
+        RunFilter::ended_workflow_runs(horsies::ChildRuns::LeftOut)
+            .ends(&[RunEndKind::Failed])
+            .definition(Batch::definition())
+            .into(),
     ];
     for filter in filters {
         if let Ok(page) = ops.list_runs(filter, PageRequest::first(100)).await {
-            let _: (horsies::FeedPosition, Option<horsies::PageCursor>, bool) =
-                (page.position, page.next_page, page.scan_limit_reached);
+            let _: (horsies::FeedPosition, Option<horsies::PageCursor>) =
+                (page.position, page.next_page);
             for run in page.items {
                 let _ = (
                     run.run,

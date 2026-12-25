@@ -143,6 +143,7 @@ WITH_SCHEDULE = Definitions(tasks=(ping,), schedules=ScheduleSet('monitoring', (
 - The set name says which service owns the schedules. A worker that starts deletes only schedules of its own set. An empty set removes all of them, and definitions with no set delete nothing. A name of another set refuses the start (`SCHEDULE_NAME_OWNED_BY_OTHER_SET`). The pause of a deleted schedule stays stored under its name, and a later deploy that lists the schedule again gets it back.
 - Code schedules come from `Definitions.schedules`. Data schedules come from `app.schedules.create(name, target, input, pattern=, timezone=, catch_up=, reason=)`.
   `change` and `remove` work only on data schedules. `pause`, `resume`, `fire(name, fire_time=, reason=)`, `state(name)` and `fires(name, page_size=)` work on both.
+  A fire that made no run is a `FireRefused` with a `code` of the closed type `FireRefusalCode`.
 - `SchedulePattern.fire_times(zone, start, end, limit)` lists fire times with no database:
 
 <!-- check: run run_fire_times_example -->

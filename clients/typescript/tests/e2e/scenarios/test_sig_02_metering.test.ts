@@ -292,10 +292,7 @@ describe("SIG-02 signal_or_start keeps one run per customer on both forms", () =
             await invariants.checkOrigin(app, run, { kind: "SENT_BY_CALLER" });
           }
 
-          const sessions = await app.ops.listRuns(
-            H.RunFilter.workflowRuns({ workflow: prog.meterSession }),
-            { pageSize: invariants.PAGE_SIZE },
-          );
+          const sessions = await invariants.everyWorkflowRun(app, prog.meterSession);
 
           assert.equal(sessions.kind, "FOUND", JSON.stringify(sessions));
 
@@ -303,10 +300,7 @@ describe("SIG-02 signal_or_start keeps one run per customer on both forms", () =
             invariants.assertSameIds(runIds(sessions.value.items), [c1.id, c2.id], "session runs");
           }
 
-          const graphs = await app.ops.listRuns(
-            H.RunFilter.workflowRuns({ workflow: prog.sessionGraph }),
-            { pageSize: invariants.PAGE_SIZE },
-          );
+          const graphs = await invariants.everyWorkflowRun(app, prog.sessionGraph);
 
           assert.equal(graphs.kind, "FOUND", JSON.stringify(graphs));
 

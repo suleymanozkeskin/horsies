@@ -137,12 +137,12 @@ async def wait_hook_runs(
 
 async def no_open_workflow_run(app: horsies.AsyncHorsies) -> bool | None:
     """True once no workflow run is active or ending."""
-    for code in (horsies.WorkflowRunStateCode.ACTIVE, horsies.WorkflowRunStateCode.ENDING):
-        found = await app.ops.list_runs(horsies.RunFilter.workflow_runs(state=code), page_size=inv.PAGE_SIZE)
-        assert isinstance(found, horsies.Found), found
-        if found.value.items:
-            return None
-    return True
+    not_stopped = horsies.RunFilter.open_workflow_runs(
+        states=frozenset({horsies.WorkflowRunStateCode.ACTIVE, horsies.WorkflowRunStateCode.ENDING})
+    )
+    found = await app.ops.list_runs(not_stopped, page_size=inv.PAGE_SIZE)
+    assert isinstance(found, horsies.Found), found
+    return None if found.value.items else True
 
 
 async def wait_ended(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef) -> inv.WorkflowWaitOutcome:

@@ -490,7 +490,7 @@ async fn a_page_cursor_of_a_newer_format_is_refused_by_the_lists() {
                 client
                     .ops()
                     .list_runs(
-                        horsies::RunFilter::workflow_runs(),
+                        horsies::RunFilter::open_workflow_runs(),
                         PageRequest::after(cursor, 10),
                     )
                     .await
@@ -1148,7 +1148,10 @@ async fn a_time_that_the_wire_does_not_hold_is_refused() {
                 let listed = answered(async move {
                     client
                         .ops()
-                        .list_runs(RunFilter::task_runs().before(time), PageRequest::first(10))
+                        .list_runs(
+                            RunFilter::open_task_runs().before(time),
+                            PageRequest::first(10),
+                        )
                         .await
                 })
                 .await;

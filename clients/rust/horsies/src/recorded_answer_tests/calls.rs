@@ -431,7 +431,7 @@ fn feed_and_ops(calls: &mut Vec<Call>, given: &GivenTexts) {
             |app| app.feed().register("sample_reader", FeedStart::Now, Duration::from_secs(300)),
         "unregister_feed_reader": "feed.unregister" => |app| app.feed().unregister("sample_reader"),
         "read_feed_position": "feed.current_position" => |app| app.feed().current_position(),
-        "list_runs": "ops.list_runs" => |app| app.ops().list_runs(RunFilter::task_runs(), page()),
+        "list_runs": "ops.list_runs" => |app| app.ops().list_runs(RunFilter::open_task_runs(), page()),
         "read_health": "ops.health" => |app| app.ops().health(),
         "read_registered_workflow": "ops.registered_workflow" => |app| app.ops().registered_workflow("sample_flow", None),
         "read_database_time": "ops.database_time" => |app| app.ops().database_time(),

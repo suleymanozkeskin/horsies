@@ -9,6 +9,7 @@ from horsies import (
     NotRead,
     Ok,
     PageCursor,
+    NOT_COMPLETED_ENDS,
     RunFilter,
     StillOpen,
     TaskRunId,
@@ -67,7 +68,7 @@ async def _read_status_by_id(app: AsyncHorsies, run_id: TaskRunId) -> AdminEmail
 async def list_unsent_welcome_emails(app: AsyncHorsies) -> list[AdminNotSent]:
     unsent: list[AdminNotSent] = []
     cursor: PageCursor | None = None
-    run_filter = RunFilter.not_completed_task_runs(task=send_welcome_email)
+    run_filter = RunFilter.ended_task_runs(ends=NOT_COMPLETED_ENDS, task=send_welcome_email)
     while True:
         match await app.ops.list_runs(run_filter, page_size=100, after=cursor):
             case Found(page):

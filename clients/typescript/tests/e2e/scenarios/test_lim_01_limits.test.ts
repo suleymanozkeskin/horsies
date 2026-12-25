@@ -373,7 +373,7 @@ async function runLimitScenario(app: H.Horsies, prog: Program, url: string, work
 
   // Nothing was written for a refused call: the only run that did not complete is the delayed one, and no run of
   // vendor_session exists (the caller start, the child step and the child node were all refused).
-  const notCompleted = await app.ops.listRuns(H.RunFilter.notCompletedTaskRuns(), {
+  const notCompleted = await app.ops.listRuns(H.RunFilter.endedTaskRuns({ ends: H.NOT_COMPLETED_ENDS }), {
     pageSize: invariants.PAGE_SIZE,
   });
 
@@ -396,9 +396,7 @@ async function runLimitScenario(app: H.Horsies, prog: Program, url: string, work
   ];
 
   for (const [workflow, wantedRuns] of workflows) {
-    const foundRuns = await app.ops.listRuns(H.RunFilter.workflowRuns({ workflow }), {
-      pageSize: invariants.PAGE_SIZE,
-    });
+    const foundRuns = await invariants.everyWorkflowRun(app, workflow);
 
     assert.equal(foundRuns.kind, "FOUND", JSON.stringify(foundRuns));
 
@@ -411,7 +409,7 @@ async function runLimitScenario(app: H.Horsies, prog: Program, url: string, work
     }
   }
 
-  const refusedTasks = await app.ops.listRuns(H.RunFilter.notCompletedTaskRuns({ task: prog.callVendor }), {
+  const refusedTasks = await app.ops.listRuns(H.RunFilter.endedTaskRuns({ ends: H.NOT_COMPLETED_ENDS, task: prog.callVendor }), {
     pageSize: invariants.PAGE_SIZE,
   });
 

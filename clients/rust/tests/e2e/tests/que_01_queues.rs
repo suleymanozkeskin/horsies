@@ -6,9 +6,8 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use horsies::{
-    Client, CommandOutcome, PageRequest, RunEndKind, RunFilter, RunSummary, StartOutcome,
-    StepFacts, StepKind, TaskRunId, TaskRunQueue, TaskRunState, WaitAnswer, WorkflowRef,
-    WorkflowRunEvent,
+    Client, CommandOutcome, RunEndKind, RunSummary, StartOutcome, StepFacts, StepKind, TaskRunId,
+    TaskRunQueue, TaskRunState, WaitAnswer, WorkflowRef, WorkflowRunEvent,
 };
 use horsies_e2e::flt_helpers::{check_queue_state, max_overlap};
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
@@ -80,15 +79,8 @@ async fn queue_of<W: WorkflowRef>(
 }
 
 async fn report_graphs(app: &Client) -> Vec<ReportGraphRef> {
-    let page = app
-        .ops()
-        .list_runs(
-            RunFilter::workflow_runs().definition(program::report_graph_definition()),
-            PageRequest::first(invariants::PAGE_SIZE),
-        )
+    invariants::every_workflow_run(app, program::report_graph_definition())
         .await
-        .expect("list report graphs");
-    page.items
         .iter()
         .map(|item| {
             let run = invariants::workflow_id(RunSummary::run(item), "report graph");

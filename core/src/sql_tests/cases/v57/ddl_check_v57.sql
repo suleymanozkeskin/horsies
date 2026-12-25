@@ -2444,16 +2444,16 @@ SELECT ddl_case('J', 'event: cause 22 (ending by the end window while it waited 
 SELECT ddl_case('J', 'event: cause 29 (unknown; 23 to 28)', 'REFUSE horsies_workflow_run_events_code_by_kind',
     ddl_event53_sql(1, '29'));
 
--- (2): the index predicate of NotCompletedWorkflowRuns
-SELECT ddl_case('J', 'the ended index of workflow runs leaves out child runs (origin <> 3, catalog)', 'ACCEPT',
+-- (2): the index of EndedWorkflowRuns
+SELECT ddl_case('J', 'the ended index of workflow runs parts child runs from the others (origin = 3, catalog)', 'ACCEPT',
     $q$DO $d$ BEGIN
-        IF position('origin <> 3' IN pg_get_indexdef('horsies_workflow_runs_ended'::regclass)) = 0 THEN
+        IF position('(origin = 3)' IN pg_get_indexdef('horsies_workflow_runs_ended'::regclass)) = 0 THEN
             RAISE EXCEPTION USING ERRCODE = 'check_violation', CONSTRAINT = 'z8_predicate_missing';
         END IF;
     END $d$$q$);
-SELECT ddl_case('J', 'the ended index keys stay (workflow_version_id, state, ended_xact_id, id) (catalog)', 'ACCEPT',
+SELECT ddl_case('J', 'the ended index keys are (workflow_version_id, state, (origin = 3), ended_at, ended_xact_id, id) (catalog)', 'ACCEPT',
     $q$DO $d$ BEGIN
-        IF position('(workflow_version_id, state, ended_xact_id, id)' IN pg_get_indexdef('horsies_workflow_runs_ended'::regclass)) = 0 THEN
+        IF position('(workflow_version_id, state, ((origin = 3)), ended_at, ended_xact_id, id)' IN pg_get_indexdef('horsies_workflow_runs_ended'::regclass)) = 0 THEN
             RAISE EXCEPTION USING ERRCODE = 'check_violation', CONSTRAINT = 'z8_keys_changed';
         END IF;
     END $d$$q$);

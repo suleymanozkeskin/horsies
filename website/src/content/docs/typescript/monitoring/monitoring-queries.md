@@ -205,8 +205,8 @@ try {
   const progress = await app.published(task.run, PROGRESS);
   console.log(progress.kind === "PUBLISHED" ? `progress: ${progress.value}` : `progress: ${progress.kind}`);
 
-  // Lists: the workflow runs, and the task runs that are the steps of the graph run.
-  const workflows = await app.ops.listRuns(RunFilter.workflowRuns({}), { pageSize: 10 });
+  // Lists: the open workflow runs, and the task runs that are the steps of the graph run.
+  const workflows = await app.ops.listRuns(RunFilter.openWorkflowRuns(), { pageSize: 10 });
   if (workflows.kind === "FOUND") {
     for (const item of workflows.value.items) {
       console.log(`list: ${item.kind} ${item.name} ${item.state.text}`);

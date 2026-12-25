@@ -44,8 +44,8 @@ DOWNTIME: Final = 4 * EVERY + timedelta(seconds=1)
 """The scheduler is down for more than `SYNC_CATCH_UP` fire times, so some are skipped."""
 SCHEDULES: Final = ('rollup', 'sync', 'quota')
 ALLOWED_REFUSALS: Final = {
-    'rollup': frozenset({horsies.ReasonCode.ID_RANGE_CLOSED}), 'sync': frozenset({horsies.ReasonCode.ID_RANGE_CLOSED}),
-    'quota': frozenset({horsies.ReasonCode.ID_RANGE_CLOSED, horsies.ReasonCode.RUN_LIMIT_FULL}),
+    'rollup': frozenset({horsies.FireRefusalCode.ID_RANGE_CLOSED}), 'sync': frozenset({horsies.FireRefusalCode.ID_RANGE_CLOSED}),
+    'quota': frozenset({horsies.FireRefusalCode.ID_RANGE_CLOSED, horsies.FireRefusalCode.RUN_LIMIT_FULL}),
 }
 """The refusals that a schedule may have: the fire times met before the worker opened the id range of the new database, and
 for the limited `quota` the fire times that met the one open run (the first run needs a booting seat, the holder holds)."""
@@ -104,7 +104,7 @@ async def test_sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_wit
         async def refused() -> horsies.FireRefused | None:
             for entry in await history_of(app, 'quota'):
                 if (
-                    isinstance(entry, horsies.FireRefused) and entry.code is horsies.ReasonCode.RUN_LIMIT_FULL
+                    isinstance(entry, horsies.FireRefused) and entry.code is horsies.FireRefusalCode.RUN_LIMIT_FULL
                     and entry.fire_time > holder_start
                 ):
                     return entry
@@ -153,15 +153,17 @@ async def test_sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_wit
         await pass_database_time(app, timedelta(seconds=2), 'the schedules stopped')
 
         async def runs_ended() -> bool | None:
-            for state in (horsies.WorkflowRunStateCode.ACTIVE, horsies.WorkflowRunStateCode.ENDING):
-                found = await app.ops.list_runs(horsies.RunFilter.workflow_runs(state=state), page_size=inv.PAGE_SIZE)
-                # guarantee: D20p
-                assert isinstance(found, horsies.Found), found
-                if found.value.items:
-                    return None
-            live = await app.ops.list_runs(horsies.RunFilter.live_task_runs(), page_size=inv.PAGE_SIZE)
+            not_stopped = horsies.RunFilter.open_workflow_runs(
+                states=frozenset({horsies.WorkflowRunStateCode.ACTIVE, horsies.WorkflowRunStateCode.ENDING})
+            )
+            found = await app.ops.list_runs(not_stopped, page_size=inv.PAGE_SIZE)
+            # guarantee: D20p
+            assert isinstance(found, horsies.Found), found
+            if found.value.items:
+                return None
+            live = await app.ops.list_runs(horsies.RunFilter.open_task_runs(states=frozenset({horsies.TaskRunStateCode.CLAIMED, horsies.TaskRunStateCode.RUNNING, horsies.TaskRunStateCode.CANCELLING})), page_size=inv.PAGE_SIZE)
             waiting = await app.ops.list_runs(
-                horsies.RunFilter.task_runs(state=horsies.TaskRunStateCode.WAITING), page_size=inv.PAGE_SIZE
+                horsies.RunFilter.open_task_runs(states=frozenset({horsies.TaskRunStateCode.WAITING})), page_size=inv.PAGE_SIZE
             )
             # guarantee: R27p
             assert isinstance(live, horsies.Found) and isinstance(waiting, horsies.Found)
@@ -198,11 +200,10 @@ async def test_sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_wit
         ended_quota_map = {f.run.to_text(): f.run for f in fired['quota']} | {held.run.id.to_text(): held.run.id}
         ended_quota_runs = set(ended_quota_map)
         assert applied['report'] == ended_quota_runs, (applied['report'], ended_quota_runs)
-        hooks = await app.ops.list_runs(horsies.RunFilter.workflow_runs(workflow=prog.quota_report), page_size=inv.PAGE_SIZE)
-        assert isinstance(hooks, horsies.Found), hooks
-        assert len(hooks.value.items) == len(ended_quota_runs), (len(hooks.value.items), len(ended_quota_runs))
+        hooks = await inv.every_workflow_run(app, prog.quota_report)
+        assert len(hooks) == len(ended_quota_runs), (len(hooks), len(ended_quota_runs))
         origins = set()
-        for item in hooks.value.items:
+        for item in hooks:
             assert isinstance(item.run, horsies.WorkflowRunId), item
             ref = prog.quota_report.ref(item.run)
             state = await app.state(ref)

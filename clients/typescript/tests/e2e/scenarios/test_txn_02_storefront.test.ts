@@ -560,7 +560,7 @@ async function checkCartsDone(app: H.Horsies, url: string, cartIds: ReadonlySet<
   // A body writes its effect before its run ends. A run that never ends fails here at the bound.
   await harness.waitUntil(
     async () => {
-      for (const openRuns of [H.RunFilter.workflowRuns({ state: "ACTIVE" }), H.RunFilter.liveTaskRuns()]) {
+      for (const openRuns of [H.RunFilter.openWorkflowRuns({ states: ["ACTIVE"] }), H.RunFilter.openTaskRuns({ states: ["CLAIMED", "RUNNING", "CANCELLING"] })]) {
         const listed = await app.ops.listRuns(openRuns, { pageSize: 1 });
 
         assert.ok(listed.kind === "FOUND", JSON.stringify(listed));

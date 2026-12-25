@@ -18,6 +18,7 @@ import {
   Queue,
   Retention,
   Retry,
+  NOT_COMPLETED_ENDS,
   RunFilter,
   TaskRunId,
   TaskRunRef,
@@ -914,36 +915,25 @@ describe("RunFilter (9 builders) and ChangeOf (5 builders)", () => {
   const untypedTaskRef = TaskRunRef.ofId(parsedTaskId.value);
   const untypedWfRef = DurableRunRef.ofId(parsedWfId.value);
 
-  it("takes a state or an end of a run list, and refuses the two together", () => {
-    // @ts-expect-error -- SAFETY: a run is in a state, or it ended: the options exclude each other.
-    assert.throws(() => RunFilter.workflowRuns({ state: "ACTIVE", end: "FAILED" }), /RunFilter\.workflowRuns.*state and end/u);
-    // @ts-expect-error -- SAFETY: a run is in a state, or it ended: the options exclude each other.
-    assert.throws(() => RunFilter.taskRuns({ state: "RUNNING", end: "FAILED" }), /RunFilter\.taskRuns.*state and end/u);
-  });
-
-  it("constructs all 9 RunFilter builders cleanly", () => {
+  it("constructs every RunFilter builder cleanly", () => {
     const before = new Date("2026-07-01T00:00:00.000Z");
 
-    const f1 = RunFilter.taskRuns({ task: sampleTask, state: "RUNNING", before });
-    const f1b = RunFilter.taskRuns({ task: "sample_task", end: "FAILED" });
-    const f2 = RunFilter.workflowRuns({ workflow: sampleWorkflow, state: "ACTIVE", before });
-    const f2b = RunFilter.workflowRuns({ workflow: "sample_wf", end: "COMPLETED" });
-
-    const f3 = RunFilter.quarantined({
-      workflow: sampleWorkflow,
-      reasons: ["WORKFLOW_CODE_RAISED", "JOURNAL_MISMATCH"],
-      before,
-    });
-
-    const f4 = RunFilter.notCompletedTaskRuns({ task: sampleTask, before });
-    const f5 = RunFilter.notCompletedWorkflowRuns({ workflow: sampleWorkflow, before });
-    const f6 = RunFilter.liveTaskRuns({ task: sampleTask });
-    const f7 = RunFilter.childrenOf(wfRef);
-    const f8 = RunFilter.stepsOf(wfRef);
-    const f9Task = RunFilter.rerunsOf(taskRef);
-    const f9Wf = RunFilter.rerunsOf(wfRef);
-
-    for (const filter of [f1, f1b, f2, f2b, f3, f4, f5, f6, f7, f8, f9Task, f9Wf]) {
+    for (const filter of [
+      RunFilter.openTaskRuns(),
+      RunFilter.openTaskRuns({ task: sampleTask, states: ["CLAIMED", "RUNNING", "CANCELLING"], before }),
+      RunFilter.endedTaskRuns(),
+      RunFilter.endedTaskRuns({ task: "sample_task", ends: NOT_COMPLETED_ENDS, before }),
+      RunFilter.openWorkflowRuns(),
+      RunFilter.openWorkflowRuns({ workflow: sampleWorkflow, states: ["ACTIVE"], before }),
+      RunFilter.endedWorkflowRuns({ children: "INCLUDED" }),
+      RunFilter.endedWorkflowRuns({ children: "LEFT_OUT", workflow: "sample_wf", ends: ["COMPLETED"], before }),
+      RunFilter.quarantinedWorkflowRuns(),
+      RunFilter.quarantinedWorkflowRuns({ workflow: sampleWorkflow, reasons: ["WORKFLOW_CODE_RAISED", "JOURNAL_MISMATCH"], before }),
+      RunFilter.childrenOf(wfRef),
+      RunFilter.stepsOf(wfRef),
+      RunFilter.rerunsOf(taskRef),
+      RunFilter.rerunsOf(wfRef),
+    ]) {
       assert.ok(Object.isFrozen(filter));
     }
   });

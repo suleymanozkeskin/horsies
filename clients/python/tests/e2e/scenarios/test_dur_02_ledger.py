@@ -431,12 +431,9 @@ async def test_dur_02_database_steps_survive_a_worker_kill_in_the_open_transacti
         assert lp.db_step_starts(scenario.url) == EXPECTED_DB_STEP_STARTS, lp.db_step_starts(scenario.url)
         inv.check_effects_once(scenario.url, DB_PART_EFFECTS)
         inv.check_body_starts(scenario.url, DB_PART_BODY_STARTS)
-        reconcile_runs = await app.ops.list_runs(
-            horsies.RunFilter.workflow_runs(workflow=prog.reconcile), page_size=inv.PAGE_SIZE
-        )
-        assert isinstance(reconcile_runs, horsies.Found), reconcile_runs
-        assert len(reconcile_runs.value.items) == 1, reconcile_runs.value.items
-        reconcile_run = reconcile_runs.value.items[0].run
+        reconcile_runs = await inv.every_workflow_run(app, prog.reconcile)
+        assert len(reconcile_runs) == 1, reconcile_runs
+        reconcile_run = reconcile_runs[0].run
         assert isinstance(reconcile_run, horsies.WorkflowRunId), reconcile_runs
         reconcile = prog.reconcile.ref(reconcile_run)
         reconciled = horsies.Completed(lp.Reconciled(entry_id=ENTRY))

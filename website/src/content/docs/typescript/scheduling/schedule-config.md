@@ -289,7 +289,7 @@ fires that made a run: true
 | Call | Returns |
 |------|---------|
 | `app.schedules.state(name)` | `FOUND` with `state` (`"FIRING"` or `"PAUSED"`), `owner` (`"CODE"` or `"DATA"`), `target` and `nextFireAt`. `NOT_READ` when no schedule has the name or the schedule was removed. |
-| `app.schedules.fires(name, { pageSize, after, from, to })` | `FOUND` with a page of `Fire` values. A `Fire` is `FIRED_RUN` (`fireTime`, `run`, `skippedBefore`) or `FIRE_REFUSED` (`fireTime`, `code`, `skippedBefore`). `pageSize` is 1 to 1,000. `from` and `to` bound the list. |
+| `app.schedules.fires(name, { pageSize, after, from, to })` | `FOUND` with a page of `Fire` values. A `Fire` is `FIRED_RUN` (`fireTime`, `run`, `skippedBefore`) or `FIRE_REFUSED` (`fireTime`, `code`, `skippedBefore`). The `code` is a `FireRefusalCode`, a closed union of [eight causes](/horsies/scheduling/scheduler-overview/#refused-fire-times). `pageSize` is 1 to 1,000. `from` and `to` bound the list. |
 
 ## Data Schedules
 

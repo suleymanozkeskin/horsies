@@ -181,7 +181,7 @@ async def test_ver_03_workers_serve_the_versions_they_register_a_move_replays_fi
             assert isinstance(refusal, (horsies.NotStarted, horsies.NotSent)), refusal
             assert isinstance(refusal.reason, horsies.DeployError), refusal
             assert refusal.reason.code is horsies.DeployCode.SENDS_AND_STARTS_TURNED_OFF, refusal
-        open_runs = await app.ops.list_runs(horsies.RunFilter.workflow_runs(state=horsies.WorkflowRunStateCode.ACTIVE), page_size=inv.PAGE_SIZE)
+        open_runs = await app.ops.list_runs(horsies.RunFilter.open_workflow_runs(states=frozenset({horsies.WorkflowRunStateCode.ACTIVE})), page_size=inv.PAGE_SIZE)
         assert isinstance(open_runs, horsies.Found) and [row.run for row in open_runs.value.items] == [r_run.id], open_runs
         sent = await app.signal(r_run, Go(by='ops'), match_key='R')
         assert isinstance(sent, horsies.Signaled), sent

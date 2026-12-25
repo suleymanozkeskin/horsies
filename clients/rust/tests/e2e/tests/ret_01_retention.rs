@@ -215,7 +215,7 @@ async fn held_child_ref(app: &Client) -> Option<program::RetRef> {
     let listed = app
         .ops()
         .list_runs(
-            RunFilter::workflow_runs().definition(program::hold_definition()),
+            RunFilter::open_workflow_runs().definition(program::hold_definition()),
             PageRequest::first(10),
         )
         .await
@@ -620,7 +620,7 @@ async fn ret_01_short_classes_drop_keyed_replay_pinned_projects_and_a_forever_cl
             let listed = tokio::time::timeout(
                 NOT_DELAYED_BOUND,
                 app.ops()
-                    .list_runs(RunFilter::task_runs(), PageRequest::first(10)),
+                    .list_runs(RunFilter::open_task_runs(), PageRequest::first(10)),
             )
             .await;
             assert!(matches!(listed, Ok(Ok(_))), "{listed:?}");

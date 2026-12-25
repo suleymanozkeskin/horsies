@@ -100,13 +100,13 @@ async def history_of(app: horsies.AsyncHorsies, name: str) -> list[horsies.Fire]
     raise AssertionError(f'{name}: more than {inv.PAGE_BOUND} pages of fires')
 
 
-ONLY_ID_RANGE_CLOSED: Final = frozenset({horsies.ReasonCode.ID_RANGE_CLOSED})
+ONLY_ID_RANGE_CLOSED: Final = frozenset({horsies.FireRefusalCode.ID_RANGE_CLOSED})
 """A fire time that the scheduler meets before the worker opens the id range of a new database is refused
 `ID_RANGE_CLOSED` and stays refused."""
 
 
 async def fires_of(
-    app: horsies.AsyncHorsies, name: str, *, allowed: frozenset[horsies.ReasonCode] = ONLY_ID_RANGE_CLOSED
+    app: horsies.AsyncHorsies, name: str, *, allowed: frozenset[horsies.FireRefusalCode] = ONLY_ID_RANGE_CLOSED
 ) -> list[horsies.FiredRun]:
     """The fires of a schedule that made a run. A refusal whose code is not in `allowed` fails the read."""
     entries = await history_of(app, name)
@@ -134,7 +134,7 @@ async def pass_database_time(app: horsies.AsyncHorsies, span: timedelta, what: s
 
 
 async def wait_fires(
-    app: horsies.AsyncHorsies, name: str, count: int, *, allowed: frozenset[horsies.ReasonCode] = ONLY_ID_RANGE_CLOSED
+    app: horsies.AsyncHorsies, name: str, count: int, *, allowed: frozenset[horsies.FireRefusalCode] = ONLY_ID_RANGE_CLOSED
 ) -> list[horsies.FiredRun]:
     async def read() -> list[horsies.FiredRun] | None:
         fires = await fires_of(app, name, allowed=allowed)
