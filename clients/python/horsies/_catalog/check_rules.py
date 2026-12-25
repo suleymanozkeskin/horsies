@@ -286,8 +286,8 @@ CHECK_RULES: Final[tuple[CheckRule, ...]] = (
     ),
     CheckRule(
         code=CheckProblemCode.ERROR_DATA_MEMBER_RESERVED,
-        text='The data of a declared error has a member with the name of the fact that holds its code (`kind` in TypeScript, `code` in Python), so the member would replace the code.',
-        replacement='rename the member: its name belongs to the code of the error',
+        text='The data of a declared error has a member with a name that every declared error uses: the fact that holds its code (`kind` in TypeScript, `code` in Python) or the method `passed_up` in Python. The member would replace it.',
+        replacement='rename the member: its name belongs to a member that every declared error has',
         floors='NO_FLOOR_LIST',
     ),
     CheckRule(
