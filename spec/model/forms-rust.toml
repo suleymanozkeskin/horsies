@@ -403,9 +403,9 @@ text = "the variant StepFacts::Skipped is the state SKIPPED (a field with one va
 source = "StepFacts splits by state"
 
 [[field]]
-record = "StepReleased"
+record = "StepKeptRunning"
 field = "state"
-text = "the variant StepFacts::Released is the state RELEASED (a field with one value is not written); StepFacts::state() gives it"
+text = "the variant StepFacts::KeptRunning is the state KEPT_RUNNING (a field with one value is not written); StepFacts::state() gives it"
 source = "StepFacts splits by state"
 
 # [[accessor]]: a closed union of Rust is an enum, and a field that every variant carries is read through a plain
@@ -423,7 +423,7 @@ source = "the shared field of KeyedRun is read through a method on the union"
 [[accessor]]
 union = "StepFacts"
 fields = ["number", "node", "kind", "recorded_at"]
-derived = { state = "the state word of every variant: the field of an open step, the one code of a skipped or released step, and for an ended step the word of its end (COMPLETED gives SUCCEEDED, CANCELLED gives CANCELLED, every other end gives FAILED)", ended_at = "when the step ended: the `ended_at` of an ended step, and None for a step that has not ended (open, skipped or released)" }
+derived = { state = "the state word of every variant: the field of an open step, the one code of a skipped or kept step, and for an ended step the word of its end (COMPLETED gives SUCCEEDED, CANCELLED gives CANCELLED, every other end gives FAILED)", ended_at = "when the step ended: the `ended_at` of an ended step, and None for a step that has not ended (open, skipped or released)" }
 source = "`run` is in three of the four variants (a skipped step has none), so it has no accessor; `state` is no field of StepEnded, so `state()` is derived"
 
 [[accessor]]

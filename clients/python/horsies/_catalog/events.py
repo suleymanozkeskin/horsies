@@ -104,7 +104,7 @@ __all__ = [
     'WorkflowRunNoticeCommandApplied',
     'WorkflowRunNoticeEndHookNotStarted',
     'WorkflowRunNoticeStepRecorded',
-    'WorkflowRunNoticeChildStepReleased',
+    'WorkflowRunNoticeChildStepKeptRunning',
     'WorkflowRunNoticeSignalNotConsumedAtEnd',
     'WorkflowRunNoticeDuplicateInboxItemDropped',
     'WorkflowRunNoticeVersionMoved',
@@ -146,7 +146,7 @@ __all__ = [
     'decode_event',
 ]
 
-EVENT_CONTRACT_VERSION: Final = 27
+EVENT_CONTRACT_VERSION: Final = 28
 
 
 type SignalDeliveryNotice = Literal['DELIVERED', 'BUFFERED']
@@ -305,7 +305,7 @@ type RunRefNotice = RunRefNoticeTask | RunRefNoticeWorkflow
 type StepKindNotice = Literal['QUEUED_TASK', 'INLINE_TASK', 'DATABASE_TASK', 'CHILD_WORKFLOW', 'SLEEP', 'SIGNAL_WAIT', 'RECORDED_COMMAND', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'SIGNAL_REPLY', 'RECORDED_READ', 'SIGNAL_OR_START', 'WAIT_FOR_FIRST', 'WAIT_FOR_ALL', 'STOP_STEPS', 'SIGNAL', 'JOIN', 'SEND', 'START']
 
 
-type StepStateNotice = Literal['PENDING', 'READY', 'STARTED', 'SUCCEEDED', 'FAILED', 'SKIPPED', 'CANCELLED', 'RELEASED']
+type StepStateNotice = Literal['PENDING', 'READY', 'STARTED', 'SUCCEEDED', 'FAILED', 'SKIPPED', 'CANCELLED', 'KEPT_RUNNING']
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -692,8 +692,8 @@ class WorkflowRunNoticeStepRecorded:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class WorkflowRunNoticeChildStepReleased:
-    """A child step was released."""
+class WorkflowRunNoticeChildStepKeptRunning:
+    """The parent run ended and the child step kept running."""
 
     run: uuid.UUID
 
@@ -748,7 +748,7 @@ class WorkflowRunNoticeVersionMoveRefused:
     detail: str
 
 
-type WorkflowRunNotice = WorkflowRunNoticeStarted | WorkflowRunNoticeSignalAccepted | WorkflowRunNoticeEndRequested | WorkflowRunNoticeSignalConsumed | WorkflowRunNoticeWakeUpEnded | WorkflowRunNoticeEnded | WorkflowRunNoticeStateChanged | WorkflowRunNoticeQuarantined | WorkflowRunNoticeCommandApplied | WorkflowRunNoticeEndHookNotStarted | WorkflowRunNoticeStepRecorded | WorkflowRunNoticeChildStepReleased | WorkflowRunNoticeSignalNotConsumedAtEnd | WorkflowRunNoticeDuplicateInboxItemDropped | WorkflowRunNoticeVersionMoved | WorkflowRunNoticeVersionMoveRefused
+type WorkflowRunNotice = WorkflowRunNoticeStarted | WorkflowRunNoticeSignalAccepted | WorkflowRunNoticeEndRequested | WorkflowRunNoticeSignalConsumed | WorkflowRunNoticeWakeUpEnded | WorkflowRunNoticeEnded | WorkflowRunNoticeStateChanged | WorkflowRunNoticeQuarantined | WorkflowRunNoticeCommandApplied | WorkflowRunNoticeEndHookNotStarted | WorkflowRunNoticeStepRecorded | WorkflowRunNoticeChildStepKeptRunning | WorkflowRunNoticeSignalNotConsumedAtEnd | WorkflowRunNoticeDuplicateInboxItemDropped | WorkflowRunNoticeVersionMoved | WorkflowRunNoticeVersionMoveRefused
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -1661,8 +1661,8 @@ def _read_step_state_notice(value: object, at: _At) -> StepStateNotice | Malform
         return 'SKIPPED'
     elif value == 'CANCELLED':
         return 'CANCELLED'
-    elif value == 'RELEASED':
-        return 'RELEASED'
+    elif value == 'KEPT_RUNNING':
+        return 'KEPT_RUNNING'
     if isinstance(value, str):
         return at.refuse(f'StepStateNotice has no value {value[:_MAX_REFUSED_NAME_CHARS]!r}')
     return at.refuse('expected a JSON string')
@@ -2120,8 +2120,8 @@ def _read_workflow_run_notice(value: object, at: _At) -> WorkflowRunNotice | Mal
         return _read_workflow_run_notice_end_hook_not_started(fields, at.inside('EndHookNotStarted'))
     elif tag == 'StepRecorded':
         return _read_workflow_run_notice_step_recorded(fields, at.inside('StepRecorded'))
-    elif tag == 'ChildStepReleased':
-        return _read_workflow_run_notice_child_step_released(fields, at.inside('ChildStepReleased'))
+    elif tag == 'ChildStepKeptRunning':
+        return _read_workflow_run_notice_child_step_kept_running(fields, at.inside('ChildStepKeptRunning'))
     elif tag == 'SignalNotConsumedAtEnd':
         return _read_workflow_run_notice_signal_not_consumed_at_end(fields, at.inside('SignalNotConsumedAtEnd'))
     elif tag == 'DuplicateInboxItemDropped':
@@ -2422,7 +2422,7 @@ def _read_workflow_run_notice_step_recorded(fields: list[object], here: _At) -> 
     )
 
 
-def _read_workflow_run_notice_child_step_released(fields: list[object], here: _At) -> WorkflowRunNoticeChildStepReleased | MalformedEvent:
+def _read_workflow_run_notice_child_step_kept_running(fields: list[object], here: _At) -> WorkflowRunNoticeChildStepKeptRunning | MalformedEvent:
     if len(fields) != 4:
         return here.refuse(f'expected 4 items, found {len(fields)}')
     value_run = _read_uuid(fields[0], here.inside('run'))
@@ -2437,7 +2437,7 @@ def _read_workflow_run_notice_child_step_released(fields: list[object], here: _A
     value_child = _read_uuid(fields[3], here.inside('child'))
     if isinstance(value_child, MalformedEvent):
         return value_child
-    return WorkflowRunNoticeChildStepReleased(
+    return WorkflowRunNoticeChildStepKeptRunning(
         run=value_run,
         event_seq=value_event_seq,
         step=value_step,

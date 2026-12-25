@@ -20,7 +20,7 @@ from tests.e2e.history.form import (
     AttemptFact,
     BodyStart,
     Call,
-    ChildStepReleased,
+    ChildStepKeptRunning,
     ClientAnswer,
     ClientCall,
     CommandApplied,
@@ -141,8 +141,8 @@ def _history_event(scenario: str, run_id: str, index: int, raw: RawRecord) -> Re
             )
         case 'SignalNotConsumedAtEndEvent':
             return End(scenario, Source.ENGINE_HISTORY, index, SignalNotConsumedAtEnd(run_id, _text(raw, 'signal')))
-        case 'ChildStepReleasedEvent':
-            return End(scenario, Source.ENGINE_HISTORY, index, ChildStepReleased(run_id, _int(raw, 'step'), _text(raw, 'child')))
+        case 'ChildStepKeptRunningEvent':
+            return End(scenario, Source.ENGINE_HISTORY, index, ChildStepKeptRunning(run_id, _int(raw, 'step'), _text(raw, 'child')))
         case 'WorkflowRunQuarantinedEvent':
             return End(scenario, Source.ENGINE_HISTORY, index, RunQuarantined(run_id, _text(raw, 'reason')))
         case 'WorkflowRunStateChangedEvent':

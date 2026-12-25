@@ -336,11 +336,11 @@ retry = "NEVER"
 fields = { node = "text" }
 meaning = "Graph node: the node never ran because its waits_for join could no longer hold."
 
-[reason.ChildStepReleased]
-code = "CHILD_STEP_RELEASED"
+[reason.ChildStepKeptRunning]
+code = "CHILD_STEP_KEPT_RUNNING"
 retry = "NEVER"
-fields = { child = "WorkflowRunId", released_at = "time" }
-meaning = "Child workflow step: the parent run ended and released the child run (ChildAtParentEnd.KEEP_RUNNING), which keeps running."
+fields = { child = "WorkflowRunId", parent_ended_at = "time" }
+meaning = "Child workflow step: the parent run ended and left the child run (ChildAtParentEnd.KEEP_RUNNING), which keeps running."
 
 [removed]
 # v9 refusal classes that v10 does not keep as reasons, with the decision.

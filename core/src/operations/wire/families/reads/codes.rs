@@ -295,7 +295,7 @@ pub const STEP_STATES: [WorkflowStepState; 8] = [
     WorkflowStepState::Failed,
     WorkflowStepState::Skipped,
     WorkflowStepState::Cancelled,
-    WorkflowStepState::Released,
+    WorkflowStepState::KeptRunning,
 ];
 
 /// The v9 text of a step state (`StepStateCode`).
@@ -308,7 +308,7 @@ pub const fn step_state_text(state: WorkflowStepState) -> &'static str {
         WorkflowStepState::Failed => "FAILED",
         WorkflowStepState::Skipped => "SKIPPED",
         WorkflowStepState::Cancelled => "CANCELLED",
-        WorkflowStepState::Released => "RELEASED",
+        WorkflowStepState::KeptRunning => "KEPT_RUNNING",
     }
 }
 

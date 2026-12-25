@@ -389,7 +389,7 @@ pub fn view_of_raw_outcome(raw: &Value) -> Value {
             }
             unmodelled("Cancelled", "STEP_CANCELLED")
         }
-        "released" => unmodelled("ChildStepReleased", "CHILD_STEP_RELEASED"),
+        "kept_running" => unmodelled("ChildStepKeptRunning", "CHILD_STEP_KEPT_RUNNING"),
         "err" => {
             let code = object.get("code").and_then(Value::as_str).unwrap_or("");
             let message = object.get("message").and_then(Value::as_str).unwrap_or("");

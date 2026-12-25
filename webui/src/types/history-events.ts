@@ -14,7 +14,7 @@ export type WorkflowRunNotice =
   | { type: 'CommandApplied'; run: string; event_seq: number; action: 'PAUSE' | 'RESUME' | 'UNBLOCK' | 'FAIL' | 'CANCEL' | 'REQUEST_END' | 'MOVE_TO_VERSION'; command: CommandNotice; reason: OptionalReason }
   | { type: 'EndHookNotStarted'; run: string; step: OptionalStep; hook: number; cause: HookNotStartedNotice }
   | { type: 'StepRecorded'; run: string; event_seq: number; step: number; kind: StepKindNotice; state: StepStateNotice }
-  | { type: 'ChildStepReleased'; run: string; event_seq: number; step: number; child: string }
+  | { type: 'ChildStepKeptRunning'; run: string; event_seq: number; step: number; child: string }
   | { type: 'SignalNotConsumedAtEnd'; run: string; event_seq: number; signal: string }
   | { type: 'DuplicateInboxItemDropped'; run: string; item_kind: InboxItemNotice }
   | { type: 'VersionMoved'; run: string; event_seq: number; version: number }
@@ -106,7 +106,7 @@ export type StepStateNotice =
   | 'FAILED'
   | 'SKIPPED'
   | 'CANCELLED'
-  | 'RELEASED';
+  | 'KEPT_RUNNING';
 
 export type WorkflowEndCauseNotice =
   | { type: 'NoCause' }

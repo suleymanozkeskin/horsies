@@ -164,7 +164,7 @@ fn describe_durable_step(
                 format!("DEADLINE_PASSED {}", reason.code.text())
             }
             horsies::ChildStepEndReason::NodeSkipped(_) => "SKIPPED".to_owned(),
-            horsies::ChildStepEndReason::ChildStepReleased(_) => "RELEASED".to_owned(),
+            horsies::ChildStepEndReason::ChildStepKeptRunning(_) => "KEPT_RUNNING".to_owned(),
         },
     }
 }
@@ -192,7 +192,7 @@ fn describe_graph_step(
             horsies::GraphChildStepEndReason::DeadlinePassed(reason) => {
                 format!("DEADLINE_PASSED {}", reason.code.text())
             }
-            horsies::GraphChildStepEndReason::ChildStepReleased(_) => "RELEASED".to_owned(),
+            horsies::GraphChildStepEndReason::ChildStepKeptRunning(_) => "KEPT_RUNNING".to_owned(),
         },
     }
 }

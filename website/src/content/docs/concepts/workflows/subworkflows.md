@@ -364,7 +364,7 @@ pipeline bad-x: rejected bad-x; squares 14
 `when_parent_ends` is required for `start_child` and has no default:
 
 - `ChildAtParentEnd.CANCEL`: the child is cancelled when the parent ends. Its end is `Cancelled(CANCELLED_BY_PARENT)`, and `app.steps` shows the step of the parent as `StepEnded` with the end `CANCELLED`.
-- `ChildAtParentEnd.KEEP_RUNNING`: the child keeps running. `app.steps` shows the step of the parent as `StepReleased` with the id of the child. `app.step(...)` and the end hook of the step read it as `NotCompleted(ChildStepReleased)`, and the reason names the child.
+- `ChildAtParentEnd.KEEP_RUNNING`: the child keeps running. `app.steps` shows the step of the parent as `StepKeptRunning` with the id of the child. `app.step(...)` and the end hook of the step read it as `NotCompleted(ChildStepKeptRunning)`, and the reason names the child.
 
 `run_child` has no such argument: the parent waits, so the child ends before the parent can.
 

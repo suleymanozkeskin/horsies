@@ -292,7 +292,6 @@ async def test_flt_04_frozen_worker_declared_dead_recovers_and_writes_nothing_on
     async with open_app(prog.definitions, scenario.url) as app:
         w1_id = await live_worker_id(app, w1.pid)
         started = await when_range_open(lambda: app.start(prog.batch_import, batch_import.BatchIn(batch_import.BATCH_ID, batch_import.ITEMS)))
-        # guarantee: L9
         assert isinstance(started, horsies.Started), started
         root = started.run
         starts_w1 = await wait_starts(scenario.url, prior=0, worker=w1, what='six import bodies of W1 at the gate')

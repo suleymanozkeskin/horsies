@@ -417,7 +417,7 @@ pub mod t31 {
         match step {
             StepFacts::Open(open) => open.end,
             StepFacts::Ended(ended) => ended.end,
-            StepFacts::Skipped(_) | StepFacts::Released(_) => RunEndKind::Cancelled,
+            StepFacts::Skipped(_) | StepFacts::KeptRunning(_) => RunEndKind::Cancelled,
         }
     }
 }
@@ -431,7 +431,7 @@ pub mod t33 {
         match step {
             StepFacts::Skipped(skipped) => skipped.end,
             StepFacts::Ended(ended) => ended.end,
-            StepFacts::Open(_) | StepFacts::Released(_) => RunEndKind::Cancelled,
+            StepFacts::Open(_) | StepFacts::KeptRunning(_) => RunEndKind::Cancelled,
         }
     }
 }

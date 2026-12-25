@@ -247,7 +247,7 @@ pub(crate) async fn record_released_children_in(
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
     let sql = released_child_events_sql(scope.events_leaf);
-    let kind = WorkflowEventKind::ReleasedChildStep.to_db_code();
+    let kind = WorkflowEventKind::ChildStepKeptRunning.to_db_code();
     for chunk in released.chunks(FEED_GROUP_EVENTS_MAXIMUM) {
         let steps: Vec<i32> = chunk.iter().map(|(step_seq, _child)| *step_seq).collect();
         let children: Vec<Uuid> = chunk.iter().map(|(_step_seq, child)| *child).collect();

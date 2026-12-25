@@ -252,6 +252,7 @@ async def test_a_delayed_send_does_not_run_before_its_delay_and_runs_after_it(db
         assert isinstance(await runtime.clock.advance(timedelta(seconds=31)), horsies.Ok)
         await run_idle(runtime)
         ended = await runtime.app.wait(sent.run, max_wait=timedelta(seconds=5))
+    # guarantee: S14
     assert isinstance(waiting, horsies.StillOpen), waiting
     assert ended == horsies.Completed(3)
 

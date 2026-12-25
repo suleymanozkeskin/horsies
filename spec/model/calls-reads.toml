@@ -138,13 +138,13 @@ codes = ["node_end"]
 [found_value.step_durable_function]
 calls = ["app.step.durable", "app.step.graph"]
 definition = "DurableFunction"
-reasons = ["BuiltInFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed", "NodeSkipped", "ChildStepReleased"]
+reasons = ["BuiltInFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed", "NodeSkipped", "ChildStepKeptRunning"]
 codes = ["child_end"]
 
 [found_value.step_graph]
 calls = ["app.step.durable", "app.step.graph"]
 definition = "Graph"
-reasons = ["BuiltInFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed", "EndJoinNotMet", "NodeSkipped", "ChildStepReleased"]
+reasons = ["BuiltInFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed", "EndJoinNotMet", "NodeSkipped", "ChildStepKeptRunning"]
 codes = ["child_end"]
 
 [found_value.step_signal]

@@ -278,7 +278,7 @@ class ReasonCode(StrEnum):
     ITEM_LIMIT_REACHED = "ITEM_LIMIT_REACHED"
     END_JOIN_NOT_MET = "END_JOIN_NOT_MET"
     NODE_SKIPPED = "NODE_SKIPPED"
-    CHILD_STEP_RELEASED = "CHILD_STEP_RELEASED"
+    CHILD_STEP_KEPT_RUNNING = "CHILD_STEP_KEPT_RUNNING"
 
 class BuiltInCode(StrEnum):
     """Failure codes that horsies writes (never declared by user code)."""
@@ -1047,18 +1047,18 @@ class NodeSkipped(_RetryNever):
     def node(self) -> str: ...
 
 @final
-class ChildStepReleased(_RetryNever):
-    """Child workflow step: the parent run ended and released the child run (`ChildAtParentEnd.KEEP_RUNNING`), which
+class ChildStepKeptRunning(_RetryNever):
+    """Child workflow step: the parent run ended and left the child run (`ChildAtParentEnd.KEEP_RUNNING`), which
     keeps running."""
     @property
-    def code(self) -> Literal[ReasonCode.CHILD_STEP_RELEASED]: ...
+    def code(self) -> Literal[ReasonCode.CHILD_STEP_KEPT_RUNNING]: ...
     @property
     def child(self) -> WorkflowRunId: ...
     @property
-    def released_at(self) -> datetime: ...
+    def parent_ended_at(self) -> datetime: ...
 
 type RunEndReason = (
-    BuiltInFailure | FailedOutcomeReturned | Cancelled | DeadlinePassed | EndJoinNotMet | NodeSkipped | ChildStepReleased
+    BuiltInFailure | FailedOutcomeReturned | Cancelled | DeadlinePassed | EndJoinNotMet | NodeSkipped | ChildStepKeptRunning
 )
 """The reasons that `NotCompleted` can carry."""
 

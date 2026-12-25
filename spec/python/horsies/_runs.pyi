@@ -15,7 +15,7 @@ from ._codes import (
 from ._definitions import ExecutionKind, WhenFull
 from ._outcomes import Completed, Err, NotCompleted, Ok, SubjectNotEnded
 from ._reasons import (
-    BuiltInCode, CallName, CancelCause, Cancelled, ChildStepReleased, DeadlineCause, DeadlinePassed, DeployCode, EndJoinNotMet,
+    BuiltInCode, CallName, CancelCause, Cancelled, ChildStepKeptRunning, DeadlineCause, DeadlinePassed, DeployCode, EndJoinNotMet,
     FailedOutcomeReturned, InvalidCall, InvalidCallCode, NodeSkipped, QuarantineReason, BuiltInFailure, ValueErased,
     WorkflowFailureCause,
 )
@@ -108,13 +108,13 @@ class RunEndKind(Enum):
     DEADLINE_PASSED = "DEADLINE_PASSED"
 
 class StepEndKind(Enum):
-    """How a workflow step ended, as its step end hook sees it: the run end kinds, or `CHILD_RELEASED` (the parent run
-    ended and released the child run of the step, which keeps running)."""
+    """How a workflow step ended, as its step end hook sees it: the run end kinds, or `CHILD_KEPT_RUNNING` (the parent run
+    ended and left the child run of the step, which keeps running)."""
     COMPLETED = "COMPLETED"
     FAILED = "FAILED"
     CANCELLED = "CANCELLED"
     DEADLINE_PASSED = "DEADLINE_PASSED"
-    CHILD_RELEASED = "CHILD_RELEASED"
+    CHILD_KEPT_RUNNING = "CHILD_KEPT_RUNNING"
 
 PROCESS_LOSS_CODES: Final[tuple[BuiltInCode, ...]]
 """Process-loss codes not caused by the attempt itself (the six `ATTEMPT_LOST_*` codes, `NEIGHBOUR_BLOCKED_LOOP`, and
@@ -587,7 +587,7 @@ class StepStateCode(Enum):
     FAILED = "FAILED"
     SKIPPED = "SKIPPED"
     CANCELLED = "CANCELLED"
-    RELEASED = "RELEASED"
+    KEPT_RUNNING = "KEPT_RUNNING"
 
 @final
 @dataclass(frozen=True)
@@ -654,20 +654,20 @@ class StepSkipped:
 
 @final
 @dataclass(frozen=True)
-class StepReleased:
-    """A child workflow step that the parent run released when it ended: `child` keeps running, so the step has no end."""
+class StepKeptRunning:
+    """A child workflow step that the parent run left running when it ended: `child` keeps running, so the step has no end."""
     number: int
     node: str | None
     kind: StepKind
-    state: Literal[StepStateCode.RELEASED]
+    state: Literal[StepStateCode.KEPT_RUNNING]
     child: WorkflowRunId
     recorded_at: datetime
-    released_at: datetime
+    parent_ended_at: datetime
     def __str__(self) -> str:
-        """The text form: `RELEASED`."""
+        """The text form: `KEPT_RUNNING`."""
 
-type StepFacts = StepOpen | StepEnded | StepSkipped | StepReleased
-"""One step of a workflow run: open, ended, skipped or released."""
+type StepFacts = StepOpen | StepEnded | StepSkipped | StepKeptRunning
+"""One step of a workflow run: open, ended, skipped or kept running."""
 
 type TaskStepReadEnd = (
     NotCompleted[BuiltInFailure[NodeEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[NodeEndCancel]]
@@ -676,7 +676,7 @@ type TaskStepReadEnd = (
 """The ends of a task step or a graph node of a task that `app.step` reads (the codes of the profile `node_end`)."""
 type DurableFunctionStepReadEnd = (
     NotCompleted[BuiltInFailure[ChildEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[ChildEndCancel]]
-    | NotCompleted[DeadlinePassed[ChildEndDeadline]] | NotCompleted[NodeSkipped] | NotCompleted[ChildStepReleased]
+    | NotCompleted[DeadlinePassed[ChildEndDeadline]] | NotCompleted[NodeSkipped] | NotCompleted[ChildStepKeptRunning]
 )
 """The ends of a durable-function child that `app.step` reads (the codes of the profile `child_end`)."""
 type GraphStepReadEnd = DurableFunctionStepReadEnd | NotCompleted[EndJoinNotMet]
@@ -1221,8 +1221,8 @@ class StepRecordedEvent:
 
 @final
 @dataclass(frozen=True)
-class ChildStepReleasedEvent:
-    """A parent workflow run ended and released child `child` from 1-based `step` (`ChildAtParentEnd.KEEP_RUNNING`)."""
+class ChildStepKeptRunningEvent:
+    """A parent workflow run ended and left child `child` from 1-based `step` (`ChildAtParentEnd.KEEP_RUNNING`)."""
     run: WorkflowRunId
     step: int
     child: WorkflowRunId
@@ -1374,7 +1374,7 @@ type TaskRunEvent = TaskRunSentEvent | TaskRunEndedEvent | AttemptSupersededEven
 type WorkflowRunEvent = (
     WorkflowRunStartedEvent | WorkflowRunEndedEvent | SignalAcceptedEvent | SignalConsumedEvent
     | SignalNotConsumedAtEndEvent | WakeUpEndedEvent | WorkflowRunStateChangedEvent | WorkflowRunQuarantinedEvent
-    | CommandAppliedEvent | EndRequestedEvent | EndHookNotStartedEvent | StepRecordedEvent | ChildStepReleasedEvent
+    | CommandAppliedEvent | EndRequestedEvent | EndHookNotStartedEvent | StepRecordedEvent | ChildStepKeptRunningEvent
     | DuplicateInboxItemDroppedEvent | VersionMovedEvent | VersionMoveRefusedEvent
 )
 type FeedEvent = (

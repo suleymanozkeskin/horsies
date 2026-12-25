@@ -477,7 +477,7 @@ impl DurableContext {
             | DurableStepState::Started
             | DurableStepState::Skipped
             | DurableStepState::Cancelled
-            | DurableStepState::Released => Ok(envelope),
+            | DurableStepState::KeptRunning => Ok(envelope),
         }
     }
 
@@ -1138,7 +1138,7 @@ impl DurableContext {
             | DurableStepState::Started
             | DurableStepState::Skipped
             | DurableStepState::Cancelled
-            | DurableStepState::Released) => Err(DurableBodyError::Quarantine(
+            | DurableStepState::KeptRunning) => Err(DurableBodyError::Quarantine(
                 QuarantineDetail::record_unreadable(
                     UnreadableRecord::RecordedCall,
                     &format!("reply step {} is in state {other:?}", row.step_seq),

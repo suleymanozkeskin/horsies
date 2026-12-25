@@ -229,7 +229,7 @@ A full run limit with `whenFull: "REFUSE"`, or the nesting depth, can refuse a c
 | Value | When the parent ends first |
 |-------|----------------------------|
 | `"CANCEL"` | The child is cancelled (`CANCELLED_BY_PARENT`). |
-| `"KEEP_RUNNING"` | The child keeps running. The parent step ends `RELEASED`. |
+| `"KEEP_RUNNING"` | The child keeps running. The parent step ends `KEPT_RUNNING`. |
 
 ## How a Child Ends
 

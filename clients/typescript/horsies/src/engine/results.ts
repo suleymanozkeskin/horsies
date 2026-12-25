@@ -1111,7 +1111,7 @@ function domainRefusalOf(record: DomainRefusalRecord, subject: ReasonSubject): W
       };
     }
 
-    case "CHILD_STEP_RELEASED":
+    case "CHILD_STEP_KEPT_RUNNING":
     case "TRANSACTION_ALREADY_ABORTED":
       // The core refuses no call with these codes: the first is how a step ended, the second is a cause of
       // `CALLER_TRANSACTION_FAILED`.
