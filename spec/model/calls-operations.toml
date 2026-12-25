@@ -1,5 +1,5 @@
 # horsies API v10: schedules, queues, run limits, the event feed and operations (capability rows SCH-*, QUE-*,
-# LIM-*, FED-*, OPS-*). The feed writes (feed.register, feed.unregister, feed.read) retry with SAME_CALL_AGAIN;
+# LIM-*, FED-*, OPS-*). The feed writes (feed.register, feed.unregister, feed.acknowledge_and_read) retry with SAME_CALL_AGAIN;
 # schedules, queues, limits and ops commands act on the state that they find: a lost reply reports SAME_CALL_READS_THE_STATE.
 # app.repeat takes none of their Maybe outcomes; `called_again` states what the same call again answers.
 
@@ -226,13 +226,13 @@ lost_reply = "SAME_CALL_AGAIN"
 codes = ["feed_unregister"]
 
 [[call]]
-id = "feed.read"
+id = "feed.acknowledge_and_read"
 capability = ["FED-3", "FED-5"]
 surfaces = ["feed"]
-name = "read"
+name = "acknowledge_and_read"
 family = "read"
 blocking = true
-inputs = [{ name = "name", type = "text" }, { name = "after", type = "FeedPosition (acknowledged)" }, { name = "max_wait", type = "duration", bound = "> 0, no maximum" }]
+inputs = [{ name = "name", type = "text" }, { name = "acknowledge_to", type = "FeedPosition" }, { name = "max_wait", type = "duration", bound = "> 0, no maximum" }]
 outcomes = ["FeedWindow", "FeedEmpty", { name = "NotRead", reasons = ["FeedGap", "FeedReaderNotRegistered", "FeedPositionAheadOfReader", "InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeAcknowledged", reasons = ["LostReply"] }]
 lost_reply = "SAME_CALL_AGAIN"
 codes = ["feed_read"]

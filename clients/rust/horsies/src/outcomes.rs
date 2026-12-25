@@ -28,8 +28,8 @@ use crate::code_sets::*;
 use crate::definitions::HorsiesError;
 use crate::reasons::*;
 use crate::runs::{
-    DurableRunRef, EncodedError, EncodedValue, GraphRunRef, OutputChunk, RunEndKind, RunRef, Seen,
-    TaskRunRef, TaskRunStateCode, Timestamp, WorkflowRunId, WorkflowRunStateCode,
+    DurableRunRef, EncodedError, EncodedValue, GraphRunRef, OutputChunk, OutputCut, RunEndKind,
+    RunRef, Seen, TaskRunRef, TaskRunStateCode, Timestamp, WorkflowRunId, WorkflowRunStateCode,
 };
 use crate::sealed::Sealed;
 
@@ -1151,7 +1151,7 @@ pub enum PublishedWaitAnswer<V, S> {
 }
 
 /// The answer of `wait_output`: new chunks of attempt `attempt` after the position asked (at most 1,000 chunks or
-/// 4 MiB per read; `end_marker`: the output reached its bound at this chunk), no more output because the task run
+/// 4 MiB per read; `cut_at`: whether the output reached its storage bound), no more output because the task run
 /// ended and every chunk after the position was read, or no new chunk within `max_wait`.
 #[derive(Debug, Clone, PartialEq)]
 #[must_use = "an output wait answers OutputRead, OutputDone or NoOutputYet"]
@@ -1159,7 +1159,7 @@ pub enum OutputWaitAnswer {
     OutputRead {
         attempt: u32,
         chunks: Vec<OutputChunk>,
-        end_marker: Option<u32>,
+        cut_at: OutputCut,
     },
     OutputDone {
         end: RunEndKind,
@@ -1376,7 +1376,7 @@ pub enum UnregisterOutcome {
     MaybeReaderRemoved(MaybeReaderRemoved),
 }
 
-/// `feed().read` acknowledges `after`; its reply was lost, so the acknowledgment may have happened and no events
+/// `feed().acknowledge_and_read` acknowledges `acknowledge_to`; its reply was lost, so the acknowledgment may have happened and no events
 /// came back. The same call again is safe.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -1384,7 +1384,7 @@ pub struct MaybeAcknowledged {
     pub reason: LostReply<RepairBySameCall>,
 }
 
-/// The outcome of `feed().read`: events after the reader's position, in feed order (at most 1,000), no event within
+/// The outcome of `feed().acknowledge_and_read`: events after the reader's position, in feed order (at most 1,000), no event within
 /// `max_wait`, the read was refused, or the reply was lost. A reader that saves the position of an event and crashes
 /// passes it as `after` and goes on at the next event.
 #[derive(Debug, Clone, PartialEq)]

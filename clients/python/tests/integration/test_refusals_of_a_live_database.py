@@ -568,7 +568,7 @@ async def test_a_feed_position_past_the_last_event_of_its_group_is_ahead_of_the_
             _with_another_body(current.value.to_text(), lambda body: body[:8] + event_900)
         )
         assert isinstance(past, horsies.Ok), past
-        refused = await rt.app.feed.read('reader', after=past.value, max_wait=timedelta(0))
+        refused = await rt.app.feed.acknowledge_and_read('reader', acknowledge_to=past.value, max_wait=timedelta(0))
     assert isinstance(refused, horsies.NotRead), refused
     assert isinstance(refused.reason, horsies.FeedPositionAheadOfReader), refused
 

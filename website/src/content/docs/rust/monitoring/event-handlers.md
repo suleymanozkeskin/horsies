@@ -31,7 +31,7 @@ pub fn install_notice_handler(app: &Client) {
   durable delivery.
 - The handler never blocks the worker: keep it short. For slow work, hand the event to a channel or write it to your
   own store.
-- `FeedEvent` is the same event union that `app.feed().read(..)` returns: task run events, workflow run events,
+- `FeedEvent` is the same event union that `app.feed().acknowledge_and_read(..)` returns: task run events, workflow run events,
   schedule fire refusals, signals, step records and child process incidents. The shared
   [Event Handlers](/horsies/workers/event-handlers/) page states the meaning of each event.
 
@@ -51,7 +51,7 @@ pub async fn drain_feed(app: &Client, after: Option<FeedPosition>) -> Result<Fee
         RegisterOutcome::MaybeReaderRegistered(maybe) => return Err(format!("not confirmed, register again: {}", maybe.reason)),
     };
     let current = after.unwrap_or(start);
-    match app.feed().read("audit", &current, Duration::from_secs(1)).await {
+    match app.feed().acknowledge_and_read("audit", &current, Duration::from_secs(1)).await {
         FeedReadOutcome::FeedWindow { events, last_position } => {
             for item in &events {
                 if let FeedEvent::TaskRun(TaskRunEvent::Ended { run, end, .. }) = &item.event {

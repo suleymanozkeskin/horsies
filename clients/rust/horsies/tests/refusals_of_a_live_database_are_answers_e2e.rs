@@ -535,7 +535,7 @@ async fn a_feed_position_past_the_end_of_its_group_is_refused_by_the_read() {
             let answer = answered(async move {
                 client
                     .feed()
-                    .read("reader", &past, Duration::from_millis(10))
+                    .acknowledge_and_read("reader", &past, Duration::from_millis(10))
                     .await
             })
             .await;

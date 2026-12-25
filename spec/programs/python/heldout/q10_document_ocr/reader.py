@@ -4,6 +4,7 @@ from horsies import (
     AsyncHorsies,
     ChangeToken,
     Completed,
+    CutAt,
     Err,
     KeyConflict,
     MaybeSent,
@@ -84,7 +85,7 @@ async def read_pages_since(
 
     ref = ocr_scanned_document.ref(run_id)
     match await app.wait_output(ref, after=after, max_wait=max_wait):
-        case OutputRead(attempt=attempt, chunks=chunks, end_marker=end_marker):
+        case OutputRead(attempt=attempt, chunks=chunks, cut_at=cut_at):
             pages = tuple(decode_page_chunk(c.number, c.data) for c in chunks)
             next_cursor = (
                 OutputPosition(attempt, chunks[-1].number) if chunks else (after or OutputPosition(attempt, 0))
@@ -92,7 +93,7 @@ async def read_pages_since(
             return PagesBatch(
                 pages=pages,
                 next_cursor=next_cursor,
-                truncated_at_limit=end_marker is not None,
+                truncated_at_limit=isinstance(cut_at, CutAt),
             )
         case NoOutputYet(state=state):
             return NoNewPageYet(state=state.value)

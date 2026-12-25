@@ -45,6 +45,7 @@ import type {
   DeadlineCause,
   DeclaredErrorCode,
   DrainClock,
+  OutputCut,
   DroppedByRetention,
   EndRequestReasonErased,
   FeedEvent,
@@ -70,6 +71,11 @@ import type {
   WorkflowRunId,
   WorkflowRunFacts,
 } from "./types.ts";
+
+/** Whether the output of an attempt was cut, from the number of its end marker (`null`: no marker was read). */
+export function outputCutOf(endMarker: number | null): OutputCut {
+  return endMarker === null ? { kind: "OUTPUT_NOT_CUT" } : { kind: "CUT_AT", number: endMarker };
+}
 
 /** The drain clock of a child process, from its wire form: each wire kind is its own public kind. */
 export function convertDrainClock(drain: WireDrainClock): DrainClock {
@@ -878,7 +884,7 @@ function heldCallDefinitionOf(definition: HeldCallDefinitionNotice): HeldCallDef
   }
 }
 
-/** Decode a JSON-encoded wire event (from `onNotice` or `feed.read`) into v9 `FeedEvent`. */
+/** Decode a JSON-encoded wire event (from `onNotice` or `feed.acknowledgeAndRead`) into v9 `FeedEvent`. */
 export function decodeFeedEventFromJson(jsonText: string): FeedEvent | null {
   // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const raw = parseExactJson(jsonText) as EventWireValue;

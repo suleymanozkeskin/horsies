@@ -214,7 +214,7 @@ def _name_calls(app: horsies.Horsies) -> list[tuple[str, Callable[[], object], t
         ('limits.list_runs', lambda: app.limits.list_runs(_BAD, page_size=5), horsies.NotRead, 'name'),
         ('feed.unregister', lambda: app.feed.unregister(_BAD), horsies.ReaderNotRemoved, 'name'),
         ('ops.registered_workflow', lambda: app.ops.registered_workflow(_BAD), horsies.NotRead, 'name'),
-        ('feed.read', lambda: app.feed.read(_BAD, after=position, max_wait=timedelta(seconds=1)), horsies.NotRead, 'name'),
+        ('feed.acknowledge_and_read', lambda: app.feed.acknowledge_and_read(_BAD, acknowledge_to=position, max_wait=timedelta(seconds=1)), horsies.NotRead, 'name'),
     ]
 
 

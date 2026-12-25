@@ -526,7 +526,7 @@ pub async fn waits_and_reads(
         Ok(OutputRead::Chunks {
             attempt,
             chunks,
-            end_marker,
+            cut_at,
         }) => {
             let _ = chunks.first().map(|chunk| (chunk.number, chunk.data.len()));
         }
@@ -999,7 +999,7 @@ pub async fn queues_limits_feed(
     );
     match app
         .feed()
-        .read("audit", &position, Duration::from_secs(20))
+        .acknowledge_and_read("audit", &position, Duration::from_secs(20))
         .await
     {
         Ok(FeedRead::Window {

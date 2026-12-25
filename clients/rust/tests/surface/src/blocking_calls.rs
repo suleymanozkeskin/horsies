@@ -202,7 +202,7 @@ pub fn blocking_client(
         app.feed()
             .register("r", FeedStart::Now, Duration::from_secs(60)),
         app.feed().unregister("r"),
-        app.feed().read("r", &position, Duration::from_secs(1)),
+        app.feed().acknowledge_and_read("r", &position, Duration::from_secs(1)),
         app.feed().current_position(),
     );
     let ops = app.ops();

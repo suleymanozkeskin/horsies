@@ -758,8 +758,8 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
 
         // --- 5. Feed read & unregister ---
         const feedWin = assertKind(
-          await rt.app.feed.read("sub_reader", {
-            after: reg.position,
+          await rt.app.feed.acknowledgeAndRead("sub_reader", {
+            acknowledgeTo: reg.position,
             maxWait: Duration.seconds(2),
           }),
           "FEED_WINDOW",
@@ -771,8 +771,8 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         const unreg = assertOk(await rt.app.feed.unregister("sub_reader"));
         assert.equal(unreg.kind, "READER_REMOVED");
 
-        const afterUnreg = await rt.app.feed.read("sub_reader", {
-          after: feedWin.lastPosition,
+        const afterUnreg = await rt.app.feed.acknowledgeAndRead("sub_reader", {
+          acknowledgeTo: feedWin.lastPosition,
           maxWait: Duration.seconds(1),
         });
 

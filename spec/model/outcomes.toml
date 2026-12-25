@@ -406,23 +406,23 @@ fields = { reason = "LostReply (SAME_CALL_AGAIN)" }
 meaning = "The remove may have committed. The same call again is safe."
 
 [outcome.FeedWindow]
-verb = "feed.read"
+verb = "feed.acknowledge_and_read"
 fact = "answer"
 fields = { events = "list of EventAtPosition (at most 1,000)", last_position = "FeedPosition" }
 meaning = "Events after the position of the reader, in feed order."
 
 [outcome.FeedEmpty]
-verb = "feed.read"
+verb = "feed.acknowledge_and_read"
 fact = "answer"
 fields = { position = "FeedPosition" }
 meaning = "No event came within max_wait."
 
 [outcome.MaybeAcknowledged]
-verb = "feed.read"
+verb = "feed.acknowledge_and_read"
 fact = "maybe"
 params = ["Reason"]
 fields = { reason = "LostReply (SAME_CALL_AGAIN)" }
-meaning = "feed.read acknowledges `after`; its reply was lost, so the acknowledgment may have happened and no events came back. The same call again is safe."
+meaning = "feed.acknowledge_and_read acknowledges acknowledge_to; its reply was lost, so the acknowledgment may have happened and no events came back. The same call again is safe."
 
 [outcome.Completed]
 verb = "step, wait"
@@ -530,8 +530,8 @@ meaning = "max_wait passed on an open run with no newer value. One name per wait
 [outcome.OutputRead]
 verb = "wait_output"
 fact = "answer"
-fields = { attempt = "attempt number", chunks = "list of OutputChunk", end_marker = "chunk number or none" }
-meaning = "Output chunks after the position (at most 1,000 chunks and 4 MiB per read)."
+fields = { attempt = "attempt number", chunks = "list of OutputChunk", cut_at = "OutputCut" }
+meaning = "Output chunks after the position (at most 1,000 chunks and 4 MiB per read). cut_at says whether the output of the attempt reached its storage bound."
 
 [outcome.OutputDone]
 verb = "wait_output"

@@ -77,7 +77,7 @@ from ._reasons import (
 from ._runs import (
     AnyRunRef, AnyTaskRunRef, AnyWorkflowRunRef, AttemptFacts, DurableRunRef, EncodedError, EncodedTaskRunRef,
     EncodedValue, EncodedWorkflowRunRef, GraphRunRef, EndHooksStarted, EventAtPosition, FeedEvent,
-    FeedPosition, Fire, HealthReport, KeyedRun, OutputChunk, Page, QueueState, RegisteredWorkflow, RunEndKind,
+    FeedPosition, Fire, HealthReport, KeyedRun, OutputChunk, OutputCut, Page, QueueState, RegisteredWorkflow, RunEndKind,
     RunLimitState, RunPage, ScheduleState, SignalSent, StepFacts, StopCause, TaskRunStateCode,
     WorkflowRunEvent, WorkflowRunFacts, WorkflowRunStateCode, ChangeToken, ReplyNotComingCause,
 )
@@ -679,7 +679,7 @@ class FeedEmpty:
 
 @final
 class MaybeAcknowledged:
-    """`feed.read` acknowledges `after`; its reply was lost, so the acknowledgment may have happened and no events
+    """`feed.acknowledge_and_read` acknowledges `acknowledge_to`; its reply was lost, so the acknowledgment may have happened and no events
     came back. The same call again is safe."""
     __match_args__ = ("reason",)
     @property
@@ -803,15 +803,15 @@ class NoNewValueYet[S = TaskRunStateCode | WorkflowRunStateCode]:
 
 @final
 class OutputRead:
-    """Output chunks of attempt `attempt` after the position (at most 1,000 chunks and 4 MiB). `end_marker` is the
-    last chunk number when the output hit its bound."""
+    """Output chunks of attempt `attempt` after the position (at most 1,000 chunks and 4 MiB). `cut_at` says whether
+    the output of the attempt reached its storage bound."""
     __match_args__ = ("attempt", "chunks")
     @property
     def attempt(self) -> int: ...
     @property
     def chunks(self) -> tuple[OutputChunk, ...]: ...
     @property
-    def end_marker(self) -> int | None: ...
+    def cut_at(self) -> OutputCut: ...
 
 @final
 class OutputDone:

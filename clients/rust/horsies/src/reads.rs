@@ -848,7 +848,12 @@ pub(crate) async fn wait_output(
             Ok(OutputWaitAnswer::OutputRead {
                 attempt: crate::link::narrowed::<_, u32>("wait_output", attempt),
                 chunks: read,
-                end_marker: end_marker.and_then(|marker| u32::try_from(marker).ok()),
+                cut_at: match end_marker {
+                    None => OutputCut::OutputNotCut,
+                    Some(marker) => OutputCut::CutAt(CutAt {
+                        number: crate::link::narrowed::<_, u32>("wait_output", marker),
+                    }),
+                },
             })
         }
         Ok(CoreAnswer::Done(end)) => Ok(OutputWaitAnswer::OutputDone {

@@ -355,7 +355,7 @@ async def test_surface_02_feed_and_step_reason_refusals(scenario: Scenario) -> N
         registered = await app.feed.register('ahead', start=horsies.FeedStart.NOW, max_lag=READER_LAG)
         assert isinstance(registered, horsies.ReaderRegistered), registered
         ahead_position = horsies.FeedPosition('END_OF_GROUP', 10_000_000, 0)
-        ahead = await app.feed.read('ahead', after=ahead_position, max_wait=FEED_WAIT)
+        ahead = await app.feed.acknowledge_and_read('ahead', acknowledge_to=ahead_position, max_wait=FEED_WAIT)
         assert isinstance(ahead, horsies.NotRead), ahead
         assert isinstance(ahead.reason, horsies.FeedPositionAheadOfReader), f'reason of the read ahead of the feed: {ahead}'
         assert ahead.reason.code is horsies.ReasonCode.FEED_POSITION_AHEAD_OF_READER, ahead
@@ -955,14 +955,14 @@ async def test_surface_02_feed_outcomes_replay_test_and_live_check(scenario: Sce
         again = await app.feed.register('feed-outcomes', start=horsies.FeedStart.OLDEST, max_lag=READER_LAG)
         assert isinstance(again, horsies.ReaderAlreadyRegistered), again
         assert again.position == start_position, again
-        empty = await app.feed.read('feed-outcomes', after=start_position, max_wait=FEED_WAIT)
+        empty = await app.feed.acknowledge_and_read('feed-outcomes', acknowledge_to=start_position, max_wait=FEED_WAIT)
         assert isinstance(empty, horsies.FeedEmpty), empty
         assert empty.position == start_position, empty
 
         sent = await when_range_open(lambda: app.send(prog.sr_echo, Label(label='feed-event')))
         assert isinstance(sent, horsies.Sent), sent
         assert await app.wait(sent.run, max_wait=BOUND) == horsies.Completed(Done(label='feed-event'))
-        window = await app.feed.read('feed-outcomes', after=start_position, max_wait=BOUND)
+        window = await app.feed.acknowledge_and_read('feed-outcomes', acknowledge_to=start_position, max_wait=BOUND)
         assert isinstance(window, horsies.FeedWindow), window
         assert len(window.events) >= 1, window
         for item in window.events:
@@ -972,7 +972,7 @@ async def test_surface_02_feed_outcomes_replay_test_and_live_check(scenario: Sce
         assert window.last_position == window.events[-1].position, window
         position = window.last_position
         while True:
-            next_window = await app.feed.read('feed-outcomes', after=position, max_wait=FEED_WAIT)
+            next_window = await app.feed.acknowledge_and_read('feed-outcomes', acknowledge_to=position, max_wait=FEED_WAIT)
             if isinstance(next_window, horsies.FeedEmpty):
                 assert next_window.position == position, next_window
                 break
@@ -993,7 +993,7 @@ async def test_surface_02_feed_outcomes_replay_test_and_live_check(scenario: Sce
         assert not_removed.reason.code is horsies.InvalidCallCode.TEXT_NOT_UTF8, not_removed
         assert not_removed.reason.field == 'name', not_removed
         assert not_removed.reason.subject.call is horsies.CallName.UNREGISTER_FEED_READER, not_removed
-        not_read_invalid = await app.feed.read(bad_name, after=start_position, max_wait=FEED_WAIT)
+        not_read_invalid = await app.feed.acknowledge_and_read(bad_name, acknowledge_to=start_position, max_wait=FEED_WAIT)
         assert isinstance(not_read_invalid, horsies.NotRead), not_read_invalid
         assert isinstance(not_read_invalid.reason, horsies.InvalidCall), not_read_invalid
         assert not_read_invalid.reason.code is horsies.InvalidCallCode.TEXT_NOT_UTF8, not_read_invalid
@@ -1004,7 +1004,7 @@ async def test_surface_02_feed_outcomes_replay_test_and_live_check(scenario: Sce
         assert isinstance(removed, horsies.ReaderRemoved), removed
         absent = await app.feed.unregister('feed-outcomes')
         assert isinstance(absent, horsies.ReaderAlreadyAbsent), absent
-        gone = await app.feed.read('feed-outcomes', after=start_position, max_wait=FEED_WAIT)
+        gone = await app.feed.acknowledge_and_read('feed-outcomes', acknowledge_to=start_position, max_wait=FEED_WAIT)
         assert isinstance(gone, horsies.NotRead), gone
         assert isinstance(gone.reason, horsies.FeedReaderNotRegistered), gone
 

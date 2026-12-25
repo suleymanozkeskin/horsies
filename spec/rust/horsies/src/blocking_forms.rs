@@ -434,18 +434,24 @@ impl Limits {
 
 impl Feed {
     /// Registers a feed reader. A `FeedStart::After` position is exclusive. Retention keeps unread events up to
-    /// `max_lag` (1 minute or more, no maximum); after that `read` can answer `FeedGap`.
+    /// `max_lag` (1 minute or more, no maximum); after that `acknowledge_and_read` can answer `FeedGap`.
     pub fn register(&self, name: &str, start: FeedStart, max_lag: Duration) -> RegisterOutcome {
         unimplemented!("API design crate")
     }
     pub fn unregister(&self, name: &str) -> UnregisterOutcome {
         unimplemented!("API design crate")
     }
-    /// Reads at most 1,000 events after `after`, in feed order, and moves the reader's acknowledged position to
-    /// `after`. Every event has its own position: a reader that saves the position of an event and crashes passes it
-    /// as `after` and goes on at the next event, with no event lost or repeated.
+    /// Acknowledges the events up to `acknowledge_to`, then reads at most 1,000 events after it, in feed order. Give the
+    /// position of the last event that you processed: the reader never gets an acknowledged event again. Every event has
+    /// its own position: a reader that saves the position of an event and crashes passes it as `acknowledge_to` and goes
+    /// on at the next event, with no event lost or repeated.
     /// `max_wait`: above 0, no maximum.
-    pub fn read(&self, name: &str, after: &FeedPosition, max_wait: Duration) -> FeedReadOutcome {
+    pub fn acknowledge_and_read(
+        &self,
+        name: &str,
+        acknowledge_to: &FeedPosition,
+        max_wait: Duration,
+    ) -> FeedReadOutcome {
         unimplemented!("API design crate")
     }
     pub fn current_position(&self) -> Result<FeedPosition, OpsReadReason> {

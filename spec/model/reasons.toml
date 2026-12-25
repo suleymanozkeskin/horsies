@@ -269,7 +269,7 @@ meaning = "The graph waits for its first wake-up to build its nodes."
 code = "FEED_GAP"
 retry = "NEVER"
 fields = { lowest_position = "FeedPosition" }
-meaning = "feed.read: retention dropped unread events; resume from lowest_position."
+meaning = "feed.acknowledge_and_read: retention dropped unread events; resume from lowest_position."
 
 [reason.FeedReaderNotRegistered]
 code = "FEED_READER_NOT_REGISTERED"
@@ -279,7 +279,7 @@ meaning = "No feed reader has this name."
 [reason.FeedPositionAheadOfReader]
 code = "FEED_POSITION_AHEAD_OF_READER"
 retry = "AFTER_CALL_CHANGE"
-meaning = "feed.read: after is a position that the feed does not have: past its last event, or past the last event of its group (a position of another database, or one saved before a restore)."
+meaning = "feed.acknowledge_and_read: acknowledge_to is a position that the feed does not have: past its last event, or past the last event of its group (a position of another database, or one saved before a restore)."
 
 [reason.WorkerNotFound]
 code = "WORKER_NOT_FOUND"

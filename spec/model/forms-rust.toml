@@ -559,7 +559,7 @@ source = "a write that can end in a Maybe gives one flat outcome enum"
 
 [[outcome_enum]]
 enum = "FeedReadOutcome"
-calls = ["feed.read"]
+calls = ["feed.acknowledge_and_read"]
 source = "a write that can end in a Maybe gives one flat outcome enum; `FeedReadOutcome` lives in outcomes.rs"
 
 [types]

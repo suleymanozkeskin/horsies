@@ -69,8 +69,8 @@ from ._runs import (
     AnyDurableRunRef, AnyRunRef, AnyTaskRunRef, AnyWorkflowRunRef, CancelScope, ChangeToken, CreatedByNoRun,
     DurableFunctionStepReadEnd, DurableRunRef, FeedEvent, FeedPosition, FeedStart, GraphRunRef, GraphStepReadEnd,
     LimitPlace, Origin, OutputPosition, PageCursor, QuarantineId, RanOnTestRuntime, RunningSteps,
-    SignalAwaitingReply, SignalSent, SignalWaitStepReadEnd, StepState, TaskRunId, TaskRunRef, TaskRunFacts,
-    TaskRunStateCode, TraceLink, WorkerId, WorkflowRunId, WorkflowRunFacts, WorkflowRunStateCode,
+    SignalAwaitingReply, SignalSent, SignalWaitStepReadEnd, StepState, TaskRunFacts, TaskRunId, TaskRunRef,
+    TaskRunStateCode, TraceLink, WorkerId, WorkflowRunFacts, WorkflowRunId, WorkflowRunStateCode,
 )
 
 class DbConnection(Protocol):
@@ -415,11 +415,15 @@ class Feed:
     def register(
         self, name: str, *, start: FeedStart | FeedPosition, max_lag: timedelta
     ) -> FeedRegisterOutcome:
-        """`max_lag` >= 1 minute, no maximum. A `FeedPosition` start is exclusive, as `read(after=...)`."""
+        """`max_lag` >= 1 minute, no maximum. A `FeedPosition` start is exclusive: the first event that the
+        reader gets is the one after it."""
     def unregister(self, name: str) -> FeedUnregisterOutcome: ...
-    def read(self, name: str, *, after: FeedPosition, max_wait: timedelta) -> FeedReadOutcome:
-        """At most 1,000 events after `after`, in feed order; `after` acknowledges and moves the position of the
-        reader. Every event has its own position, so a reader that saves one and crashes resumes at the next."""
+    def acknowledge_and_read(
+        self, name: str, *, acknowledge_to: FeedPosition, max_wait: timedelta
+    ) -> FeedReadOutcome:
+        """Acknowledges the events up to `acknowledge_to`, then gives at most 1,000 events after it, in feed order. Give
+        the position of the last event that you processed: the reader never gets an acknowledged event again. Every
+        event has its own position, so a reader that saves one and crashes resumes at the next."""
     def current_position(self) -> FeedPositionOutcome: ...
 
 @final

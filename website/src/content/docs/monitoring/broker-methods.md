@@ -138,8 +138,8 @@ A reader is a name that the feed keeps a place for.
 
 | Call | Does | Outcomes |
 |------|------|----------|
-| `app.feed.register(name, start=..., max_lag=...)` | Registers a reader. `start` is `FeedStart.NOW`, `FeedStart.OLDEST` or a `FeedPosition` (exclusive, as `after=` of `read`). `max_lag` is at least 1 minute. No maximum. | `ReaderRegistered(position)`, `ReaderAlreadyRegistered`, `ReaderNotRegistered`, `MaybeReaderRegistered` |
-| `app.feed.read(name, after=..., max_wait=...)` | Returns at most 1,000 events after `after`, waits up to `max_wait` for one. `after` acknowledges the events up to it. | `FeedWindow(events, last_position)`, `FeedEmpty(position)`, `NotRead` (`FeedGap`, `FeedReaderNotRegistered`, `FeedPositionAheadOfReader`, ...), `MaybeAcknowledged` |
+| `app.feed.register(name, start=..., max_lag=...)` | Registers a reader. `start` is `FeedStart.NOW`, `FeedStart.OLDEST` or a `FeedPosition` (exclusive: the reader gets the events after it). `max_lag` is at least 1 minute. No maximum. | `ReaderRegistered(position)`, `ReaderAlreadyRegistered`, `ReaderNotRegistered`, `MaybeReaderRegistered` |
+| `app.feed.acknowledge_and_read(name, acknowledge_to=..., max_wait=...)` | Acknowledges the events up to `acknowledge_to`, then returns at most 1,000 events after it. Waits up to `max_wait` for one. Give the position of the last event that you processed: the reader never gets an acknowledged event again. | `FeedWindow(events, last_position)`, `FeedEmpty(position)`, `NotRead` (`FeedGap`, `FeedReaderNotRegistered`, `FeedPositionAheadOfReader`, ...), `MaybeAcknowledged` |
 | `app.feed.unregister(name)` | Removes the reader. | `ReaderRemoved`, `ReaderAlreadyAbsent`, `ReaderNotRemoved`, `MaybeReaderRemoved` |
 | `app.feed.current_position()` | The position of the end of the feed. | `Found(FeedPosition)` |
 
@@ -199,7 +199,7 @@ async def main() -> None:
 
         ended = 0
         while ended == 0:
-            match await app.feed.read(READER, after=after, max_wait=timedelta(seconds=5)):
+            match await app.feed.acknowledge_and_read(READER, acknowledge_to=after, max_wait=timedelta(seconds=5)):
                 case FeedWindow(events, last_position):
                     for item in events:
                         if isinstance(item.event, TaskRunEndedEvent):

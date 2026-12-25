@@ -519,7 +519,7 @@ CALLS: Final[dict[str, dict[str, Call]]] = {
         )
     },
     'unregister_feed_reader': {'feed.unregister': lambda s: s.app.feed.unregister('sample_reader')},
-    'read_feed': {'feed.read': lambda s: s.app.feed.read('sample_reader', after=_POSITION, max_wait=_WAIT)},
+    'read_feed': {'feed.acknowledge_and_read': lambda s: s.app.feed.acknowledge_and_read('sample_reader', acknowledge_to=_POSITION, max_wait=_WAIT)},
     'read_feed_position': {'feed.current_position': lambda s: s.app.feed.current_position()},
     'list_runs': {'ops.list_runs': lambda s: s.app.ops.list_runs(horsies.RunFilter.open_task_runs(), page_size=5)},
     'read_health': {'ops.health': lambda s: s.app.ops.health()},

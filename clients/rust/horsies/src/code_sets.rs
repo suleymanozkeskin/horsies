@@ -19600,7 +19600,7 @@ impl FromAnyRefusal for FeedUnregisterReason {
     }
 }
 
-/// The reasons of `feed.read:NotRead`.
+/// The reasons of `feed.acknowledge_and_read:NotRead`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum FeedReadReason {
     FeedGap(FeedGap),
@@ -22946,7 +22946,7 @@ pub(crate) const REASON_SET_USES: &[(&str, &[&str])] = &[
         "FeedUnregisterReason",
         &["feed.unregister:ReaderNotRemoved"],
     ),
-    ("FeedReadReason", &["feed.read:NotRead"]),
+    ("FeedReadReason", &["feed.acknowledge_and_read:NotRead"]),
     (
         "OpsReadReason",
         &[

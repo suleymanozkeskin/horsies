@@ -995,7 +995,7 @@ fn feed_read_failure_of(any: AnyRefusal) -> FeedReadOutcome {
             FeedReadOutcome::MaybeAcknowledged(MaybeAcknowledged { reason: reply })
         }
         RefusalForm::LostReplyRepeatable { reply, .. } => crate::link::defect(
-            "feed.read".to_owned(),
+            "feed.acknowledge_and_read".to_owned(),
             format!(
                 "expected a lost reply with retry SAME_CALL_AGAIN, got {:?}",
                 reply.retry()
@@ -1679,7 +1679,7 @@ mod lost_reply_reason_tests {
             }
             other => panic!("unexpected feed read outcome: {other:?}"),
         }
-        assert_defect("feed.read", || {
+        assert_defect("feed.acknowledge_and_read", || {
             let _ =
                 feed_read_failure_of(lost_repeat(CoreCallName::ReadFeed, LostCallKeying::Unkeyed));
         });

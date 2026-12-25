@@ -264,6 +264,7 @@ import {
 } from "./units.ts";
 import {
   microsToInstant,
+  outputCutOf,
   parseOriginJson,
   taskRunQueue,
   taskRunStatus,
@@ -4557,7 +4558,7 @@ export function createHorsiesApp(
       // SAFETY: the answer is `OUTPUT_READ` of the call.
       return makeOutcome(
         "OUTPUT_READ",
-        { attempt: ans.attempt, chunks, ...(ans.endMarker !== null ? { endMarker: ans.endMarker } : {}) },
+        { attempt: ans.attempt, chunks, cutAt: outputCutOf(ans.endMarker) },
         undefined,
         "app.waitOutput",
       ) as never;
