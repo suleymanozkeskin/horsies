@@ -5,7 +5,7 @@
 //! into the lines of that case. An error with the same code at another place does not pass the case. A case whose doc
 //! line names a lint (`unused_must_use`) expects the code of that lint. A case whose doc line names no code (a derive
 //! error) expects an error in its lines whose text holds `HorsiesError` or `error code`. A case whose doc line names
-//! `wait_first!` and no code expects the message of that macro. The control (no feature) must
+//! `wait_first!` and no code quotes a part of the message (`says ".."`) and expects the macro to say it. The control (no feature) must
 //! compile with no warning.
 //!
 //! Every check runs through a program wrapper that calls cargo with the target dir `P2_TARGET_DIR`; this test passes
@@ -33,8 +33,8 @@ enum Expected {
     Lint(String),
     /// A derive refusal: an error whose text holds `HorsiesError` or `error code`.
     DeriveMessage,
-    /// A refusal of `wait_first!`: an error whose text holds the prefix of its messages.
-    WaitFirstMessage,
+    /// A refusal of `wait_first!`: an error of the macro whose text holds this part of its message.
+    WaitFirstMessage(String),
 }
 
 struct Case {
@@ -54,9 +54,20 @@ fn expected_of(doc_line: &str) -> Expected {
         None if doc_line.contains("unused_variables") => {
             Expected::Lint("unused_variables".to_owned())
         }
-        None if doc_line.contains("wait_first!") => Expected::WaitFirstMessage,
+        None if doc_line.contains("wait_first!") => {
+            Expected::WaitFirstMessage(quoted_message(doc_line).to_owned())
+        }
         None => Expected::DeriveMessage,
     }
+}
+
+/// The part of the message that the doc line of a `wait_first!` case quotes: `says ".."`.
+fn quoted_message(doc_line: &str) -> &str {
+    let quoted = doc_line.split_once("says \"");
+    quoted
+        .and_then(|(_, rest)| rest.split_once('"'))
+        .map(|(message, _)| message)
+        .unwrap_or_else(|| panic!("the doc line quotes no message: {doc_line}"))
 }
 
 fn find_error_code(text: &str) -> Option<String> {
@@ -227,7 +238,10 @@ fn is_expected(diagnostic: &Value, expected: &Expected) -> bool {
             let text = text_of(diagnostic);
             text.contains("HorsiesError") || text.contains("error code")
         }
-        Expected::WaitFirstMessage => text_of(diagnostic).contains("wait_first!: "),
+        Expected::WaitFirstMessage(message) => {
+            let text = text_of(diagnostic);
+            text.contains("wait_first!: ") && text.contains(message.as_str())
+        }
     }
 }
 
@@ -360,8 +374,8 @@ mod parser {
     #[test]
     fn doc_line_that_names_the_wait_macro_expects_its_message() {
         assert_eq!(
-            expected_of("Each member of a `wait_first!` has its own name."),
-            Expected::WaitFirstMessage
+            expected_of("A `wait_first!` takes 8 members: the message says \"this one has 9\"."),
+            Expected::WaitFirstMessage("this one has 9".to_owned())
         );
     }
 

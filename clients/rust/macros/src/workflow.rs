@@ -489,6 +489,19 @@ fn wait_first_call_at(tokens: &[TokenTree], at: usize) -> Option<(WaitFirstCall,
     Some((call, end + 2))
 }
 
+/// The expression with no leading `&` or `&mut`: `&ctx` in a `wait_first!` is the context itself.
+fn without_borrow(expression: &[TokenTree]) -> &[TokenTree] {
+    match expression {
+        [TokenTree::Punct(borrow), TokenTree::Ident(word), rest @ ..]
+            if borrow.as_char() == '&' && word == "mut" =>
+        {
+            rest
+        }
+        [TokenTree::Punct(borrow), rest @ ..] if borrow.as_char() == '&' => rest,
+        _ => expression,
+    }
+}
+
 /// Whether the `=` of an assignment or of a `let` stands at `at`: no `==` and no `=>`.
 fn is_assignment(tokens: &[TokenTree], at: usize) -> bool {
     is_punct(tokens.get(at), '=')
@@ -815,7 +828,7 @@ impl Scanner<'_> {
         if depth > NESTING_BOUND {
             return Err(ScanFailure::NestedTooDeep);
         }
-        let names_context = matches!(call.context.as_slice(), [TokenTree::Ident(name)] if self.context_name.is_some_and(|context| name == context));
+        let names_context = matches!(without_borrow(&call.context), [TokenTree::Ident(name)] if self.context_name.is_some_and(|context| name == context));
         match (names_context, region) {
             (true, Region::Body) => {}
             (true, Region::RecordCompute) => self.scan.findings.push(Finding {
@@ -1974,12 +1987,9 @@ mod tests {
     #[test]
     fn a_run_that_a_call_observes_is_named_by_its_definition_or_is_an_unnamed_site() {
         for (body, sites) in [
+            ("{ let end = ctx.wait(ChangeOf::end(&run), DAY).await; }", 1),
             (
-                "{ let end = ctx.wait_first((ChangeOf::end(&run),), DAY).await; }",
-                1,
-            ),
-            (
-                "{ let seen = ctx.wait_first((horsies::ChangeOf::published(&run, PRICE, None),), DAY).await; }",
+                "{ let seen = ctx.wait(horsies::ChangeOf::published(&run, PRICE), DAY).await; }",
                 1,
             ),
             (
@@ -1998,7 +2008,7 @@ mod tests {
         let named = scan(
             ImplKind::DurableFunction,
             "{ let state = ctx.state(&Charge::ref_of(id)).await?; ctx.published(&jobs::Quote::ref_of(id), PRICE).await?; \
-             let end = ctx.wait_first((horsies::ChangeOf::end(&Billing::ref_of(id)),), DAY).await; }",
+             let end = ctx.wait(horsies::ChangeOf::end(&Billing::ref_of(id)), DAY).await; }",
         );
         let types: Vec<String> = named
             .observed_definitions
@@ -2061,6 +2071,26 @@ mod tests {
             "{ ctx.record(|| blocking::wait_first!(ctx, until = DAY, { a = one => 1, b = two => 2, timeout => 3 })); }",
         );
         assert_eq!(codes(&in_record), ["RECORD_FUNCTION_CALLS_HORSIES"]);
+    }
+
+    #[test]
+    fn a_borrowed_context_of_a_wait_first_is_the_context_itself() {
+        for context in ["ctx", "&ctx", "&mut ctx"] {
+            let body = format!(
+                "{{ wait_first!({context}, until = DAY, {{ a = one => {{}}, b = two => {{}}, timeout => {{}} }}); }}"
+            );
+            let found = scan(ImplKind::DurableFunction, &body);
+            assert!(found.passed_on.is_empty(), "{body}");
+            let record = format!(
+                "{{ ctx.record(|| wait_first!({context}, until = DAY, {{ a = one => 1, b = two => 2, timeout => 3 }})); }}"
+            );
+            let in_record = scan(ImplKind::DurableFunction, &record);
+            assert_eq!(
+                codes(&in_record),
+                ["RECORD_FUNCTION_CALLS_HORSIES"],
+                "{record}"
+            );
+        }
     }
 
     /// The task targets, the child targets and the count of the unresolved sites of a durable body.

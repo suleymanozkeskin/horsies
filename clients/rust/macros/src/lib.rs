@@ -16,8 +16,8 @@
 //!   (`NESTING_BOUND` groups) is no compile error: the attribute writes the facts read until then and marks the body as
 //!   cut short, and `horsies check` lists `BODY_SCAN_BOUND_REACHED` for it.
 //!
-//! - `wait_first!` and `blocking::wait_first!` wait for the first of 2 to 8 named members. A repeated name, a call with
-//!   fewer than 2 members and a call with no `timeout` arm are compile errors.
+//! - `wait_first!` and `blocking::wait_first!` wait for the first of 2 to 8 named members. These are compile
+//!   errors: a repeated name, the name `_`, fewer than 2 members, more than 8 members, and no `timeout` arm.
 //!
 //! Written with no `syn` or `quote` (no crates.io on this machine).
 
