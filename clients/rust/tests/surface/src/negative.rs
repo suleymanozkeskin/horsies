@@ -1928,7 +1928,7 @@ pub mod shared_client_state_is_not_public {
 
 #[cfg(feature = "host_state_is_not_public")]
 pub mod host_state_is_not_public {
-    /// The host state of a client is private to the client (E0432).
+    /// The host state of a client is private to the client (E0603).
     pub fn case() {
         use horsies::HostState as _;
     }
@@ -1936,7 +1936,7 @@ pub mod host_state_is_not_public {
 
 #[cfg(feature = "blocking_connection_adapter_is_not_public")]
 pub mod blocking_connection_adapter_is_not_public {
-    /// The adapter of a blocking connection is private to the client (E0432).
+    /// The adapter of a blocking connection is private to the client (E0603).
     pub fn case() {
         use horsies::blocking::ConnectionAdapter as _;
     }
