@@ -95,7 +95,7 @@ const DEFINITIONS = Definitions({
   ],
   workflows: [
     implement(flow, async (ctx) => {
-      const end = await ctx.runDatabaseStep(runs === "LATE" ? lateStep : step, null);
+      const end = runs === "LATE" ? await ctx.runDatabaseStep(lateStep, null) : await ctx.runDatabaseStep(step, null);
 
       return ok(end.kind === "COMPLETED" ? end.value : end.reason.code);
     }),

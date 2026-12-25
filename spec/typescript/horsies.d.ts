@@ -3684,6 +3684,7 @@ export declare function defineError<const C extends string, D>(
  *
  * - `UNHANDLED_MAYBE_OUTCOME`: the forgotten Maybe may be the Maybe of an unkeyed call, and a retry could write twice.
  * - `STORED_INPUT_UNREADABLE` and `TASK_RUN_RECORD_UNREADABLE`: the next attempt reads the same stored bytes.
+ * - `RESULT_TOO_LARGE`: the body completed, and the next attempt would do its work again.
  * - `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED` and `SIGNAL_WAIT_TIMED_OUT`: a step or a wait
  *   of a workflow ends with them, and no attempt of a task does.
  *
@@ -3694,6 +3695,7 @@ export type RetryableBuiltInCode = Exclude<
   | "UNHANDLED_MAYBE_OUTCOME"
   | "STORED_INPUT_UNREADABLE"
   | "TASK_RUN_RECORD_UNREADABLE"
+  | "RESULT_TOO_LARGE"
   | "STEP_INPUT_REFUSED"
   | "RUN_LIMIT_FULL"
   | "CHILD_DEPTH_LIMIT_REACHED"
