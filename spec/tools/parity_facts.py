@@ -14,7 +14,7 @@ their model `kind`):
 - `members`: `{<surface type>: [<every public member>]}`.
 - `catalogs`, `enums`: `{<name>: [<members>]}`. `reason_types`: `{<reason>: {"retry": <value or "BY_CALL">, "code":
   <code or null>}}`. `outcome_types`: `[<outcome>]`. `records`: `{<record>: [<fields>]}`. `unions`: `{<union>:
-  [<kinds>]}`. `held_answers`: `{<verb>: {"type": <deferred type>, "outcomes": <as a form's outcomes>}}`. `repeat`:
+  [<kinds>]}`. `held_answers`: `{<verb>: {"type": <held type>, "outcomes": <as a form's outcomes>}}`. `repeat`:
   `[{"maybe": <Maybe outcome>, "retry": <LostReply retry>, "repeatable": <bool>}]`.
 - `found_values`: `{<model found_value key>: {<reason>: <code list for a coded reason, "untyped" when its type does not
   fix the codes, else null>}}`: the end reasons inside the Found value of `app.step`, per definition kind.
@@ -416,10 +416,10 @@ def check_held(model: model_module.Model, facts: dict[str, Any], report: Reporte
     for verb, uses in sorted(model.held_answers.items()):
         have = facts["held_answers"].get(verb)
         if have is None:
-            report.add("held answer", verb, "no deferred call type")
+            report.add("held answer", verb, "no held call type")
             continue
-        if have["type"] != model.deferred_calls[verb]:
-            report.add("held answer", verb, f"type {have['type']}, model {model.deferred_calls[verb]}")
+        if have["type"] != model.held_calls[verb]:
+            report.add("held answer", verb, f"type {have['type']}, model {model.held_calls[verb]}")
         expected = {use.name: set(use.reasons) for use in uses}
         for name in sorted(set(expected) ^ set(have["outcomes"])):
             report.add("held answer", verb, f"outcome {name}: {'missing' if name in expected else 'extra'}")

@@ -285,7 +285,7 @@ pub enum InvalidCallCode {
     BatchEmpty,
     /// The queue name of a rerun is not a registered-name text. A task name that is not one stays `NameInvalid`.
     QueueNameInvalid,
-    /// A deferred call whose storage is not the storage of its `call_answer` path. A call of another app database stays `CallOfAnotherDatabase`.
+    /// A held call whose storage is not the storage of its `held_answer` path. A call of another app database stays `CallOfAnotherDatabase`.
     CallStorageMismatch,
     /// The input text is not strict JSON. A JSON text that is no user value stays `InputRefused`.
     InputNotJson,
@@ -322,7 +322,7 @@ pub enum CallName {
     Rerun,
     Repeat,
     RunForKey,
-    CallAnswer,
+    HeldAnswer,
     Wait,
     WaitChange,
     WaitPublished,
@@ -448,7 +448,7 @@ impl CallName {
         CallName::Rerun,
         CallName::Repeat,
         CallName::RunForKey,
-        CallName::CallAnswer,
+        CallName::HeldAnswer,
         CallName::Wait,
         CallName::WaitChange,
         CallName::WaitPublished,
@@ -813,7 +813,7 @@ impl fmt::Display for InvalidConfig {
 
 impl std::error::Error for InvalidConfig {}
 
-/// Why the apply of a deferred call was refused outside the domain reasons: the deployment or the call check.
+/// Why the apply of a held call was refused outside the domain reasons: the deployment or the call check.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ApplyRefusedCause {
     DeployError(DeployError<ApplyRefusedDeploy>),
@@ -944,10 +944,10 @@ domain_reasons! {
     GraphNotBuiltYet {} => AfterTargetStateChange;
     /// No feed reader has this name.
     FeedReaderNotRegistered {} => AfterTargetStateChange;
-    /// (`call_answer`) The deferred call committed, and the deployment or the call check refused its apply.
+    /// (`held_answer`) The held call committed, and the deployment or the call check refused its apply.
     ApplyRefused { cause: ApplyRefusedCause } => AfterDeploymentChange;
     /// No call can tell whether the first call committed: retention removed the record that `repeat` or
-    /// `call_answer` reads. Reconcile by `run_ids` (empty for a lost command that names no run: read the command's
+    /// `held_answer` reads. Reconcile by `run_ids` (empty for a lost command that names no run: read the command's
     /// `subject`).
     OutcomeUnknowable { run_ids: Vec<RunId> } => ReconcileByIds;
 }

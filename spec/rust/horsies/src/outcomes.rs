@@ -486,12 +486,12 @@ pub struct RerunOnCommit<R> {
     pub run: R,
 }
 
-/// A held call: a call that horsies applies after the caller's commit. Each held verb has its own deferred-call
-/// type, and `app.call_answer(&call)` gives that verb's flat outcome of the apply (`ApplyOutcome`): the apply
+/// A held call: a call that horsies applies after the caller's commit. Each held verb has its own held-call
+/// type, and `app.held_answer(&call)` gives that verb's flat outcome of the apply (`ApplyOutcome`): the apply
 /// happened, nothing was written (its `Not…` reasons), or no call can tell (`Maybe…` with [`OutcomeUnknowable`]).
-/// `to_string()` gives the text to store; [`DeferredCall::parse`] reads it back. Sealed: only horsies makes a held
+/// `to_string()` gives the text to store; [`AnyHeldCall::parse`] reads it back. Sealed: only horsies makes a held
 /// call.
-// One deferred-call type per held verb; `parse` gives their closed union.
+// One held-call type per held verb; `parse` gives their closed union.
 // One associated type, the flat outcome of the apply, replaces `Answer` and `Failure`.
 pub trait HeldCall: held_call_seal::Sealed + fmt::Display {
     /// The flat outcome of the apply.
@@ -502,9 +502,9 @@ mod held_call_seal {
     pub trait Sealed {}
 }
 
-/// A deferred-call type: the stored id, `Display` (the text to store) and the seal. Its `HeldCall` impl is written
+/// A held-call type: the stored id, `Display` (the text to store) and the seal. Its `HeldCall` impl is written
 /// below it.
-macro_rules! deferred_call {
+macro_rules! held_call {
     ($name:ident<$($param:ident),+>) => {
         #[derive(Debug, Clone)]
         pub struct $name<$($param),+> {
@@ -522,76 +522,76 @@ macro_rules! deferred_call {
     };
 }
 
-deferred_call!(DeferredSend<R>);
-deferred_call!(DeferredSendKeyed<R>);
-deferred_call!(DeferredSendBatch<R>);
-deferred_call!(DeferredSendBatchKeyed<R>);
-deferred_call!(DeferredStart<R>);
-deferred_call!(DeferredStartKeyed<R>);
-deferred_call!(DeferredStartBatch<R>);
-deferred_call!(DeferredStartBatchKeyed<R>);
-deferred_call!(DeferredSignal<R>);
-deferred_call!(DeferredSignalOrStart<W, R>);
-deferred_call!(DeferredRerun<R>);
-deferred_call!(DeferredRerunKeyed<R>);
+held_call!(HeldSend<R>);
+held_call!(HeldSendKeyed<R>);
+held_call!(HeldSendBatch<R>);
+held_call!(HeldSendBatchKeyed<R>);
+held_call!(HeldStart<R>);
+held_call!(HeldStartKeyed<R>);
+held_call!(HeldStartBatch<R>);
+held_call!(HeldStartBatchKeyed<R>);
+held_call!(HeldSignal<R>);
+held_call!(HeldSignalOrStart<W, R>);
+held_call!(HeldRerun<R>);
+held_call!(HeldRerunKeyed<R>);
 
 /// A held send with no key (a send in an outbox transaction).
-impl<R> HeldCall for DeferredSend<R> {
+impl<R> HeldCall for HeldSend<R> {
     type ApplyOutcome = SendOutcome<R, HeldNewRunReason, OutcomeUnknowable>;
 }
 
 /// A held keyed send.
-impl<R> HeldCall for DeferredSendKeyed<R> {
+impl<R> HeldCall for HeldSendKeyed<R> {
     type ApplyOutcome = KeyedSendOutcome<R, HeldNewRunReason, OutcomeUnknowable>;
 }
 
 /// A held send batch with no keys (in an outbox transaction).
-impl<R> HeldCall for DeferredSendBatch<R> {
+impl<R> HeldCall for HeldSendBatch<R> {
     type ApplyOutcome = BatchSendOutcome<R, HeldBatchReason, OutcomeUnknowable>;
 }
 
 /// A held keyed send batch.
-impl<R> HeldCall for DeferredSendBatchKeyed<R> {
+impl<R> HeldCall for HeldSendBatchKeyed<R> {
     type ApplyOutcome = BatchSendOutcome<R, HeldKeyedBatchReason, OutcomeUnknowable>;
 }
 
 /// A held start with no key.
-impl<R> HeldCall for DeferredStart<R> {
+impl<R> HeldCall for HeldStart<R> {
     type ApplyOutcome = StartOutcome<R, HeldNewRunReason, OutcomeUnknowable>;
 }
 
 /// A held keyed start.
-impl<R> HeldCall for DeferredStartKeyed<R> {
+impl<R> HeldCall for HeldStartKeyed<R> {
     type ApplyOutcome = KeyedStartOutcome<R, HeldNewRunReason, OutcomeUnknowable>;
 }
 
 /// A held start batch with no keys.
-impl<R> HeldCall for DeferredStartBatch<R> {
+impl<R> HeldCall for HeldStartBatch<R> {
     type ApplyOutcome = BatchStartOutcome<R, HeldBatchReason, OutcomeUnknowable>;
 }
 
 /// A held keyed start batch.
-impl<R> HeldCall for DeferredStartBatchKeyed<R> {
+impl<R> HeldCall for HeldStartBatchKeyed<R> {
     type ApplyOutcome = BatchStartOutcome<R, HeldKeyedBatchReason, OutcomeUnknowable>;
 }
 
 /// A held signal. `R`: the reply type of the signal.
-impl<R> HeldCall for DeferredSignal<R> {
+impl<R> HeldCall for HeldSignal<R> {
     type ApplyOutcome = SignalOutcome<R, HeldSignalReason, OutcomeUnknowable>;
 }
 
 /// A held `signal_or_start`. `W`: the run ref of the workflow; `R`: the reply type of the signal.
-impl<W, R> HeldCall for DeferredSignalOrStart<W, R> {
+impl<W, R> HeldCall for HeldSignalOrStart<W, R> {
     type ApplyOutcome = SignalOrStartOutcome<W, R, HeldSignalOrStartReason, OutcomeUnknowable>;
 }
 
 /// A held rerun with no key (in an outbox transaction).
-impl<R> HeldCall for DeferredRerun<R> {
+impl<R> HeldCall for HeldRerun<R> {
     type ApplyOutcome = RerunOutcome<R, HeldRerunReason, OutcomeUnknowable>;
 }
 
 /// A held keyed rerun.
-impl<R> HeldCall for DeferredRerunKeyed<R> {
+impl<R> HeldCall for HeldRerunKeyed<R> {
     type ApplyOutcome = KeyedRerunOutcome<R, HeldKeyedRerunReason, OutcomeUnknowable>;
 }
 
@@ -612,65 +612,65 @@ impl EncodedWorkflowRunRef {
     }
 }
 
-/// A stored held call read back by [`DeferredCall::parse`], with its values encoded: one variant per held verb (a
-/// rerun by the kind of its source run). `app.call_answer(&call)` on the inner value gives that verb's answers.
+/// A stored held call read back by [`AnyHeldCall::parse`], with its values encoded: one variant per held verb (a
+/// rerun by the kind of its source run). `app.held_answer(&call)` on the inner value gives that verb's answers.
 #[derive(Debug, Clone)]
-pub enum DeferredCall {
-    Send(DeferredSend<EncodedTaskRunRef>),
-    SendKeyed(DeferredSendKeyed<EncodedTaskRunRef>),
-    SendBatch(DeferredSendBatch<EncodedTaskRunRef>),
-    SendBatchKeyed(DeferredSendBatchKeyed<EncodedTaskRunRef>),
-    Start(DeferredStart<EncodedWorkflowRunRef>),
-    StartKeyed(DeferredStartKeyed<EncodedWorkflowRunRef>),
-    StartBatch(DeferredStartBatch<EncodedWorkflowRunRef>),
-    StartBatchKeyed(DeferredStartBatchKeyed<EncodedWorkflowRunRef>),
-    Signal(DeferredSignal<EncodedValue>),
-    SignalOrStart(DeferredSignalOrStart<EncodedWorkflowRunRef, EncodedValue>),
-    RerunTask(DeferredRerun<EncodedTaskRunRef>),
-    RerunWorkflow(DeferredRerun<EncodedWorkflowRunRef>),
-    RerunKeyedTask(DeferredRerunKeyed<EncodedTaskRunRef>),
-    RerunKeyedWorkflow(DeferredRerunKeyed<EncodedWorkflowRunRef>),
+pub enum AnyHeldCall {
+    Send(HeldSend<EncodedTaskRunRef>),
+    SendKeyed(HeldSendKeyed<EncodedTaskRunRef>),
+    SendBatch(HeldSendBatch<EncodedTaskRunRef>),
+    SendBatchKeyed(HeldSendBatchKeyed<EncodedTaskRunRef>),
+    Start(HeldStart<EncodedWorkflowRunRef>),
+    StartKeyed(HeldStartKeyed<EncodedWorkflowRunRef>),
+    StartBatch(HeldStartBatch<EncodedWorkflowRunRef>),
+    StartBatchKeyed(HeldStartBatchKeyed<EncodedWorkflowRunRef>),
+    Signal(HeldSignal<EncodedValue>),
+    SignalOrStart(HeldSignalOrStart<EncodedWorkflowRunRef, EncodedValue>),
+    RerunTask(HeldRerun<EncodedTaskRunRef>),
+    RerunWorkflow(HeldRerun<EncodedWorkflowRunRef>),
+    RerunKeyedTask(HeldRerunKeyed<EncodedTaskRunRef>),
+    RerunKeyedWorkflow(HeldRerunKeyed<EncodedWorkflowRunRef>),
 }
 
-impl DeferredCall {
+impl AnyHeldCall {
     /// Reads a stored held call; its values stay encoded. Refuses `TextFormMalformed`, `TextOfAnotherKind`,
     /// `TextFromNewerFormat`, `CallOfAnotherDatabase`.
-    pub fn parse(text: &str) -> Result<DeferredCall, InvalidCall<ParseDeferredInvalid>> {
+    pub fn parse(text: &str) -> Result<AnyHeldCall, InvalidCall<ParseHeldCallInvalid>> {
         unimplemented!("API design crate")
     }
 }
 
 /// A held send: horsies applies it after the commit. `run` is its pre-assigned run; `call` reads the apply.
-/// `D`: `DeferredSend<R>`, or `DeferredSendKeyed<R>` for a keyed send.
+/// `D`: `HeldSend<R>`, or `HeldSendKeyed<R>` for a keyed send.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-pub struct SendHeld<R, D = DeferredSend<R>> {
+pub struct SendHeld<R, D = HeldSend<R>> {
     pub run: R,
     pub call: D,
 }
 
-/// A held start: horsies applies it after the commit. `D`: `DeferredStart<R>`, or `DeferredStartKeyed<R>` for a
+/// A held start: horsies applies it after the commit. `D`: `HeldStart<R>`, or `HeldStartKeyed<R>` for a
 /// keyed start.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-pub struct StartHeld<R, D = DeferredStart<R>> {
+pub struct StartHeld<R, D = HeldStart<R>> {
     pub run: R,
     pub call: D,
 }
 
-/// A held send batch: the pre-assigned runs of every item, in input order. `D`: `DeferredSendBatch<R>`, or
-/// `DeferredSendBatchKeyed<R>` for a keyed batch.
+/// A held send batch: the pre-assigned runs of every item, in input order. `D`: `HeldSendBatch<R>`, or
+/// `HeldSendBatchKeyed<R>` for a keyed batch.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-pub struct SendBatchHeld<R, D = DeferredSendBatch<R>> {
+pub struct SendBatchHeld<R, D = HeldSendBatch<R>> {
     pub runs: Vec<R>,
     pub call: D,
 }
 
-/// A held start batch. `D`: `DeferredStartBatch<R>`, or `DeferredStartBatchKeyed<R>` for a keyed batch.
+/// A held start batch. `D`: `HeldStartBatch<R>`, or `HeldStartBatchKeyed<R>` for a keyed batch.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-pub struct StartBatchHeld<R, D = DeferredStartBatch<R>> {
+pub struct StartBatchHeld<R, D = HeldStartBatch<R>> {
     pub runs: Vec<R>,
     pub call: D,
 }
@@ -680,7 +680,7 @@ pub struct StartBatchHeld<R, D = DeferredStartBatch<R>> {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct SignalHeld<R> {
-    pub call: DeferredSignal<R>,
+    pub call: HeldSignal<R>,
 }
 
 /// A held `signal_or_start`. `run`: the pre-assigned run of a start.
@@ -688,24 +688,24 @@ pub struct SignalHeld<R> {
 #[non_exhaustive]
 pub struct SignalOrStartHeld<W, R> {
     pub run: W,
-    pub call: DeferredSignalOrStart<W, R>,
+    pub call: HeldSignalOrStart<W, R>,
 }
 
-/// A held rerun. `D`: `DeferredRerun<R>`, or `DeferredRerunKeyed<R>` for a keyed rerun.
+/// A held rerun. `D`: `HeldRerun<R>`, or `HeldRerunKeyed<R>` for a keyed rerun.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-pub struct RerunHeld<R, D = DeferredRerun<R>> {
+pub struct RerunHeld<R, D = HeldRerun<R>> {
     pub run: R,
     pub call: D,
 }
 
-/// The answer of `call_answer`: the outcome of the apply of the held call (`Resolved`: horsies applied the call, and `O`
+/// The answer of `held_answer`: the outcome of the apply of the held call (`Resolved`: horsies applied the call, and `O`
 /// is the flat outcome of its verb, with `Not…` facts and the `Maybe…` of [`OutcomeUnknowable`]), or where the call is.
 // The variant is `Resolved`: the apply reached an outcome, which can be a `Not…` or a `Maybe…` fact, so
 // it is not named after a success (an earlier name was `Answered` while a failure sat in `CallAnswerError`).
 #[derive(Debug, Clone)]
 #[must_use = "a call answer says whether the held call was applied"]
-pub enum CallAnswer<O> {
+pub enum HeldAnswer<O> {
     Resolved(O),
     /// No record of the call yet, and its id window is open: the caller's transaction may still be open.
     CallNotCommittedYet,

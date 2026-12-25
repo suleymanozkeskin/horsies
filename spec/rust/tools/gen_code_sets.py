@@ -110,7 +110,7 @@ NAMES: dict[str, str] = {
     "calls_after_commit.rerun_keyed:NotRerun": "TransactionKeyedRerunReason",
     "outbox_calls_after_commit.send:NotSent": "OutboxCallReason",
     "outbox_calls_after_commit.send_batch:NotSent": "OutboxBatchReason",
-    "app.call_answer:NotRead": "CallAnswerReadReason",
+    "app.held_answer:NotRead": "HeldAnswerReadReason",
     "app.state.task:NotRead": "ReadReason",
     "app.workflow_run:NotRead": "WorkflowRunReadReason",
     "app.input:NotRead": "ValueReadReason",

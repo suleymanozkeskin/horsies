@@ -764,12 +764,12 @@ async def test_surface_02_version_move_refusals_for_changed_limit_and_buffered_s
 PENDING_CALL: Final = (horsies.CallNotCommittedYet, horsies.CallNotYetApplied)
 
 
-async def wait_call_answer[A](
-    read_answer: Callable[[], Awaitable[horsies.CallAnswerOutcome[A]]], *, what: str,
-) -> horsies.CallAnswerOutcome[A]:
-    """Polls `read_answer`, one `app.call_answer` of a held call, until it leaves the pending states, within `BOUND`."""
+async def wait_held_answer[A](
+    read_answer: Callable[[], Awaitable[horsies.HeldAnswerOutcome[A]]], *, what: str,
+) -> horsies.HeldAnswerOutcome[A]:
+    """Polls `read_answer`, one `app.held_answer` of a held call, until it leaves the pending states, within `BOUND`."""
 
-    async def read() -> horsies.CallAnswerOutcome[A] | None:
+    async def read() -> horsies.HeldAnswerOutcome[A] | None:
         answer = await read_answer()
         return None if isinstance(answer, PENDING_CALL) else answer
 
@@ -802,7 +802,7 @@ async def transaction_send[In, T, E, Seen](
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
-async def test_surface_02_call_answer_reports_pending_rollback_apply_and_refusal(scenario: Scenario) -> None:
+async def test_surface_02_held_answer_reports_pending_rollback_apply_and_refusal(scenario: Scenario) -> None:
     prog = program()
     worker = scenario.workers.start(LOCATOR, name='w1')
     url = scenario.url
@@ -817,7 +817,7 @@ async def test_surface_02_call_answer_reports_pending_rollback_apply_and_refusal
             held: horsies.TxSendKeyedOutcome[horsies.TaskRunRef[Label, Done, Never]],
         ) -> horsies.CallNotCommittedYet:
             assert isinstance(held, horsies.SendHeld), held
-            answer = await app.call_answer(held.call)
+            answer = await app.held_answer(held.call)
             assert isinstance(answer, horsies.CallNotCommittedYet), f'answer of the open transaction: {answer}'
             return answer
 
@@ -833,7 +833,7 @@ async def test_surface_02_call_answer_reports_pending_rollback_apply_and_refusal
         assert isinstance(held, horsies.SendHeld), held
         # guarantee: O16p
         assert isinstance(answer, horsies.CallNotCommittedYet), answer
-        rolled = await app.call_answer(held.call)
+        rolled = await app.held_answer(held.call)
         # guarantee: O16p
         assert isinstance(rolled, horsies.CallNotCommitted), f'answer of the rolled back call: {rolled}'
         assert not await run_exists_after_refusal(app, held.run), 'a rolled back send made a run'
@@ -851,11 +851,11 @@ async def test_surface_02_call_answer_reports_pending_rollback_apply_and_refusal
             commit=True,
         )
         assert isinstance(held, horsies.SendHeld), held
-        pending = await app.call_answer(held.call)
+        pending = await app.held_answer(held.call)
         assert isinstance(pending, horsies.CallNotYetApplied), pending
         worker2 = scenario.workers.start(LOCATOR, name='w2')
         await live_worker_id(app, worker2.pid)
-        applied = await wait_call_answer(lambda: app.call_answer(held.call), what='the committed keyed send')
+        applied = await wait_held_answer(lambda: app.held_answer(held.call), what='the committed keyed send')
         assert isinstance(applied, horsies.Sent) and not applied.already_sent, applied
         assert applied.run.id == held.run.id, applied
         assert await app.wait(applied.run, max_wait=BOUND) == horsies.Completed(
@@ -916,14 +916,14 @@ async def test_surface_02_apply_refused_for_a_task_the_worker_does_not_register(
                         prog.sr_gated, Label(label='apply-refused'), key=horsies.Once.forever('apply-refused-key')
                     )
                     assert isinstance(held, horsies.SendHeld), held
-            answer = await wait_call_answer(lambda: app.call_answer(held.call), what='the keyed send of an unregistered task')
+            answer = await wait_held_answer(lambda: app.held_answer(held.call), what='the keyed send of an unregistered task')
             assert isinstance(answer, horsies.NotSent), answer
             refused = answer.reason
             # guarantee: O16p
             assert isinstance(refused, horsies.ApplyRefused), f'reason of the refused apply: {refused}'
             assert refused.code is horsies.ReasonCode.APPLY_REFUSED, refused
             assert refused.retry is horsies.RetryCondition.AFTER_DEPLOYMENT_CHANGE, refused
-            assert refused.subject.call is horsies.CallName.CALL_ANSWER, refused
+            assert refused.subject.call is horsies.CallName.HELD_ANSWER, refused
             cause = refused.cause
             assert isinstance(cause, horsies.DeployError), cause
             assert cause.code is horsies.DeployCode.TASK_NOT_REGISTERED, cause
@@ -1353,7 +1353,7 @@ async def test_surface_02_run_states_summaries_and_keyed_open_ended(scenario: Sc
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
-async def test_surface_02_every_held_call_text_parses_to_its_deferred_variant(scenario: Scenario) -> None:
+async def test_surface_02_every_held_call_text_parses_to_its_held_variant(scenario: Scenario) -> None:
     from tests.conftest import create_temp_database, drop_temp_database
 
     prog = program()
@@ -1374,24 +1374,24 @@ async def test_surface_02_every_held_call_text_parses_to_its_deferred_variant(sc
             open_run = open_start.run
             await wait_suspended_in(app, open_run, horsies.StepKind.WAIT_FOR_FIRST, what='the dc-open wait')
 
-            cases: list[tuple[str, Any, type[horsies.DeferredCall]]] = []
+            cases: list[tuple[str, Any, type[horsies.HeldCall]]] = []
             async with await psycopg.AsyncConnection.connect(app_db_url) as conn:
                 async with conn.transaction():
                     tx = app.transaction(conn, database=OUTBOX_NAME)
 
                     send = await tx.after_commit.send(prog.sr_echo, Label(label='dc-send'))
                     assert isinstance(send, horsies.SendHeld), send
-                    cases.append(('send', send.call, horsies.DeferredSend))
+                    cases.append(('send', send.call, horsies.HeldSend))
 
                     send_keyed = await tx.after_commit.send_keyed(
                         prog.sr_echo, Label(label='dc-send-keyed'), key=horsies.Once.forever('dc-send-key')
                     )
                     assert isinstance(send_keyed, horsies.SendHeld), send_keyed
-                    cases.append(('send_keyed', send_keyed.call, horsies.DeferredSendKeyed))
+                    cases.append(('send_keyed', send_keyed.call, horsies.HeldSendKeyed))
 
                     send_batch = await tx.after_commit.send_batch(prog.sr_echo, [horsies.SendItem(Label(label='dc-batch'))])
                     assert isinstance(send_batch, horsies.SendBatchHeld), send_batch
-                    cases.append(('send_batch', send_batch.call, horsies.DeferredSendBatch))
+                    cases.append(('send_batch', send_batch.call, horsies.HeldSendBatch))
 
                     send_batch_keyed = await tx.after_commit.send_batch_keyed(
                         prog.sr_echo,
@@ -1403,24 +1403,24 @@ async def test_surface_02_every_held_call_text_parses_to_its_deferred_variant(sc
                     )
                     assert isinstance(send_batch_keyed, horsies.SendBatchHeld), send_batch_keyed
                     cases.append(
-                        ('send_batch_keyed', send_batch_keyed.call, horsies.DeferredSendBatchKeyed)
+                        ('send_batch_keyed', send_batch_keyed.call, horsies.HeldSendBatchKeyed)
                     )
 
                     start = await tx.after_commit.start(prog.sr_wait_go, Label(label='dc-start'))
                     assert isinstance(start, horsies.StartHeld), start
-                    cases.append(('start', start.call, horsies.DeferredStart))
+                    cases.append(('start', start.call, horsies.HeldStart))
 
                     start_keyed = await tx.after_commit.start_keyed(
                         prog.sr_wait_go, Label(label='dc-start-keyed'), key=horsies.Once.forever('dc-start-key')
                     )
                     assert isinstance(start_keyed, horsies.StartHeld), start_keyed
-                    cases.append(('start_keyed', start_keyed.call, horsies.DeferredStartKeyed))
+                    cases.append(('start_keyed', start_keyed.call, horsies.HeldStartKeyed))
 
                     start_batch = await tx.after_commit.start_batch(
                         prog.sr_wait_go, [horsies.StartItem(Label(label='dc-start-batch'))]
                     )
                     assert isinstance(start_batch, horsies.StartBatchHeld), start_batch
-                    cases.append(('start_batch', start_batch.call, horsies.DeferredStartBatch))
+                    cases.append(('start_batch', start_batch.call, horsies.HeldStartBatch))
 
                     start_batch_keyed = await tx.after_commit.start_batch_keyed(
                         prog.sr_wait_go,
@@ -1433,12 +1433,12 @@ async def test_surface_02_every_held_call_text_parses_to_its_deferred_variant(sc
                     )
                     assert isinstance(start_batch_keyed, horsies.StartBatchHeld), start_batch_keyed
                     cases.append(
-                        ('start_batch_keyed', start_batch_keyed.call, horsies.DeferredStartBatchKeyed)
+                        ('start_batch_keyed', start_batch_keyed.call, horsies.HeldStartBatchKeyed)
                     )
 
                     signal = await tx.after_commit.signal(open_run, Go(note='dc-signal'), match_key='dc-open')
                     assert isinstance(signal, horsies.SignalHeld), signal
-                    cases.append(('signal', signal.call, horsies.DeferredSignal))
+                    cases.append(('signal', signal.call, horsies.HeldSignal))
 
                     signal_or_start = await tx.after_commit.signal_or_start(
                         prog.sr_wait_go,
@@ -1448,23 +1448,23 @@ async def test_surface_02_every_held_call_text_parses_to_its_deferred_variant(sc
                         match_key='dc-sos',
                     )
                     assert isinstance(signal_or_start, horsies.SignalOrStartHeld), signal_or_start
-                    cases.append(('signal_or_start', signal_or_start.call, horsies.DeferredSignalOrStart))
+                    cases.append(('signal_or_start', signal_or_start.call, horsies.HeldSignalOrStart))
 
                     rerun = await tx.after_commit.rerun(source.run, reason='dc-rerun')
                     assert isinstance(rerun, horsies.RerunHeld), rerun
-                    cases.append(('rerun', rerun.call, horsies.DeferredRerun))
+                    cases.append(('rerun', rerun.call, horsies.HeldRerun))
 
                     rerun_keyed = await tx.after_commit.rerun_keyed(
                         source.run, reason='dc-rerun-keyed', key=horsies.Once.forever('dc-rerun-key')
                     )
                     assert isinstance(rerun_keyed, horsies.RerunHeld), rerun_keyed
-                    cases.append(('rerun_keyed', rerun_keyed.call, horsies.DeferredRerunKeyed))
+                    cases.append(('rerun_keyed', rerun_keyed.call, horsies.HeldRerunKeyed))
 
                     for label, call, expected in cases:
                         assert type(call) is expected, (label, type(call), expected)
                         text = call.to_text()
                         assert isinstance(text, str) and text != '', (label, text)
-                        parsed = horsies.DeferredCall.parse(text)
+                        parsed = horsies.HeldCall.parse(text)
                         assert isinstance(parsed, horsies.Ok), (label, parsed)
                         assert type(parsed.value) is expected, (label, type(parsed.value), expected)
                         # guarantee: P8-8
@@ -1483,7 +1483,7 @@ async def test_surface_02_every_held_call_text_parses_to_its_deferred_variant(sc
 
 CALL_NAMES: Final = (
     'SEND', 'SEND_BATCH', 'START', 'START_BATCH', 'SIGNAL', 'SIGNAL_OR_START', 'RERUN', 'REPEAT',
-    'RUN_FOR_KEY', 'CALL_ANSWER', 'WAIT', 'WAIT_CHANGE', 'WAIT_PUBLISHED', 'WAIT_REPLY', 'WAIT_OUTPUT',
+    'RUN_FOR_KEY', 'HELD_ANSWER', 'WAIT', 'WAIT_CHANGE', 'WAIT_PUBLISHED', 'WAIT_REPLY', 'WAIT_OUTPUT',
     'STATE', 'INPUT', 'PUBLISHED', 'ATTEMPTS', 'STEPS', 'STEP', 'END_HOOKS', 'HISTORY', 'CANCEL_RUN',
     'PAUSE_WORKFLOW_RUN', 'RESUME_WORKFLOW_RUN', 'UNBLOCK_WORKFLOW_RUN', 'FAIL_WORKFLOW_RUN',
     'REQUEST_WORKFLOW_END', 'MOVE_WORKFLOW_TO_VERSION', 'PUBLISH', 'READ_PUBLISHED', 'WRITE_OUTPUT',

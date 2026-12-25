@@ -66,7 +66,7 @@ import {
   UTF8_ENCODER,
   workflowRunIdToUuid,
 } from "./ids.ts";
-import { heldRunsOfWire, makeHeldDeferredCall } from "./ids.ts";
+import { heldRunsOfWire, heldCallOfAnswer } from "./ids.ts";
 import type {
   HeldRunsOf,
   WireHeldCall,
@@ -1365,7 +1365,7 @@ class TransactionCalls {
 
     const run = this.#taskRun(task, onlyRun(preAssignedRuns(call, subject), subject));
 
-    const held = makeHeldDeferredCall(call, { verb: keyed ? "SEND_KEYED" : "SEND", runsOf: runsOfTask(def.name) }, subject, task);
+    const held = heldCallOfAnswer(call, { verb: keyed ? "SEND_KEYED" : "SEND", runsOf: runsOfTask(def.name) }, subject, task);
 
     return makeOutcome("SEND_HELD", { run, call: held }, this.#env.ledger, subject);
   }
@@ -1423,7 +1423,7 @@ class TransactionCalls {
     const ans = decodeStartWorkflowInCallerAnswer(reply.meta, reply.values);
     const run = this.#workflowRun(workflow, onlyRun(preAssignedRuns(ans.call, subject), subject));
 
-    const held = makeHeldDeferredCall(
+    const held = heldCallOfAnswer(
       ans.call,
       { verb: keyed ? "START_KEYED" : "START", runsOf: runsOfWorkflowDefinition(def) },
       subject,
@@ -1483,7 +1483,7 @@ class TransactionCalls {
 
     const ans = decodeSignalWorkflowInCallerAnswer(reply.meta, reply.values);
 
-    const held = makeHeldDeferredCall(ans.call, { verb: "SIGNAL", runsOf: RUNS_OF_SIGNAL_TARGET }, subject, undefined, signal);
+    const held = heldCallOfAnswer(ans.call, { verb: "SIGNAL", runsOf: RUNS_OF_SIGNAL_TARGET }, subject, undefined, signal);
 
     return makeOutcome("SIGNAL_HELD", { call: held }, this.#env.ledger, subject);
   }
@@ -1578,7 +1578,7 @@ class TransactionCalls {
       "SIGNAL_OR_START_HELD",
       {
         run,
-        call: makeHeldDeferredCall(
+        call: heldCallOfAnswer(
           ans.call,
           { verb: "SIGNAL_OR_START", runsOf: runsOfWorkflowDefinition(def) },
           subject,
@@ -1677,7 +1677,7 @@ class TransactionCalls {
         "RERUN_HELD",
         {
           run,
-          call: makeHeldDeferredCall(
+          call: heldCallOfAnswer(
             ans.call,
             {
               verb: keyed ? "RERUN_KEYED" : "RERUN",
@@ -1741,7 +1741,7 @@ class TransactionCalls {
       "RERUN_HELD",
       {
         run,
-        call: makeHeldDeferredCall(
+        call: heldCallOfAnswer(
           call,
           { verb: keyed ? "RERUN_KEYED" : "RERUN", runsOf: taskName !== undefined ? runsOfTask(taskName) : undefined },
           subject,
@@ -1821,7 +1821,7 @@ class TransactionCalls {
     const call = ans.kind === "queued" ? ans.call : ans.outcome.call;
     const runs = preAssignedRuns(call, subject).map((uuid) => this.#taskRun(task, uuid));
 
-    const held = makeHeldDeferredCall(
+    const held = heldCallOfAnswer(
       call,
       { verb: keyed ? "SEND_BATCH_KEYED" : "SEND_BATCH", runsOf: runsOfTask(def.name) },
       subject,
@@ -1895,7 +1895,7 @@ class TransactionCalls {
       "START_BATCH_HELD",
       {
         runs,
-        call: makeHeldDeferredCall(
+        call: heldCallOfAnswer(
           ans.call,
           { verb: keyed ? "START_BATCH_KEYED" : "START_BATCH", runsOf: runsOfWorkflowDefinition(def) },
           subject,

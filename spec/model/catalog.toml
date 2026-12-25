@@ -108,7 +108,7 @@ InvalidCallCode = [
   { add = "WINDOW_ENDS_BEFORE_START", source = "the end of a fire_times window is before its start; an interval whose fire times from its anchor overflow stays DURATION_OUT_OF_RANGE" },
   { add = "BATCH_EMPTY", source = "a batch of no item; a batch of more items than the maximum stays COUNT_OUT_OF_RANGE" },
   { add = "QUEUE_NAME_INVALID", source = "the queue name of a rerun is not a registered-name text; a task name stays NAME_INVALID" },
-  { add = "CALL_STORAGE_MISMATCH", source = "a deferred call whose storage is not the storage of its call_answer path; a call of another app database stays CALL_OF_ANOTHER_DATABASE" },
+  { add = "CALL_STORAGE_MISMATCH", source = "a held call whose storage is not the storage of its held_answer path; a call of another app database stays CALL_OF_ANOTHER_DATABASE" },
   { add = "INPUT_NOT_JSON", source = "an input text that is not strict JSON; a JSON text that is no user value (a reserved key, a depth above the bound) stays INPUT_REFUSED" },
   { add = "ID_GENERATION_FAILED", source = "the clock or the entropy source of the client cannot mint a run id; it was refused with COUNT_OUT_OF_RANGE" },
   { add = "TEXT_HAS_NUL", source = "a key, a name, a reason or a queue name with a NUL character (U+0000): PostgreSQL stores no such text (SQLSTATE 22021); the call panicked or raised a defect before" },
@@ -1120,7 +1120,7 @@ TransientError = ["t_database", "t_read_completion"]
 DeployError = ["d_database", "d_connect", "d_decode"]
 InvalidCall = ["i_text", "i_name", "i_text_utf8", "i_text_nul"]
 
-[profile.call_answer]
+[profile.held_answer]
 TransientError = ["t_database", "t_read_completion", "t_app_database"]
 DeployError = ["d_database", "d_connect", "d_decode", "d_app_database"]
 InvalidCall = ["i_call_database", "i_app_database"]
@@ -1200,7 +1200,7 @@ InvalidCall = ["i_input", "i_payload", "i_match_key", "i_time", "i_duration", "i
 CallerTransactionFailed = ["t_database", "t_app_database", "d_database", "d_database_write", "d_app_database", "x_already_aborted"]
 
 [profile.apply_refused]
-# ApplyRefused.cause of a deferred call: the deployment or the call check at the apply.
+# ApplyRefused.cause of a held call: the deployment or the call check at the apply.
 DeployError = ["d_task_target", "d_workflow_target", "d_store_value", "d_new_runs", "d_connect", "d_batch", "d_key_compare"]
 InvalidCall = ["i_input", "i_payload", "i_name", "i_text_utf8", "i_due"]
 
@@ -1328,7 +1328,7 @@ InvalidCall = ["i_parse"]
 [profile.parse_lost]
 InvalidCall = ["i_parse", "i_parse_definition"]
 
-[profile.parse_deferred]
+[profile.parse_held_call]
 InvalidCall = ["i_parse", "i_call_database"]
 
 [profile.fire_times]

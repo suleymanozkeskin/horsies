@@ -30,7 +30,7 @@ import horsies._core as _core
 from horsies._outcome_support import track_if_failed
 from horsies._catalog import wire_ops as wo
 from horsies._outcomes import (
-    DeferredCall,
+    HeldCall,
     Err,
     MaybeBatchSent,
     MaybeBatchStarted,
@@ -832,8 +832,8 @@ def transaction(self, connection: Any, *, database: str | None = None) -> Any:
     if database is None:
         return AsyncCallerTransaction(self._core, connection)
     return AsyncOutboxTransaction(self._core, connection, database=database)'''
-APP_BODIES[(_H, 'call_answer')] = '''\
-async def call_answer(self, call: DeferredCall) -> Any:
+APP_BODIES[(_H, 'held_answer')] = '''\
+async def held_answer(self, call: HeldCall) -> Any:
     meta, values = wo.encode_call_answer(wo.CallAnswerReq(call=call.to_text()))
     answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
     return decode_call_answer_reply(answered, ans_meta, ans_values, call)

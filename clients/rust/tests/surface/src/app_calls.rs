@@ -7,7 +7,7 @@ use horsies::NoError;
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use horsies::{
-    AppDatabase, AttemptFailureCode, BatchError, BatchItem, CallAnswer, CallAnswerError,
+    AppDatabase, AttemptFailureCode, BatchError, BatchItem, HeldAnswer, CallAnswerError,
     CallApplyRefusal, CancelScope, Cap, ChangeWaitError, CheckProblemCode, ChildProcessStart,
     Client, Cluster, CodecContext, CommandError, Config, Database, DatabaseStepTask, DeployCode,
     DrainError, DurableFunction, EndHooks, FeedError, FeedRead, FeedReadError, FeedStart, Fire,
@@ -331,7 +331,7 @@ pub async fn caller_transaction(
     {
         let mut outbox = app.transaction_in(connection, "orders");
         let _ = outbox.connection();
-        let _: Result<horsies::DeferredCall<horsies::Sent<_>>, TransactionCallError> = outbox
+        let _: Result<horsies::AnyHeldCall<horsies::Sent<_>>, TransactionCallError> = outbox
             .after_commit()
             .send(Charge::call(order.clone()))
             .await;
@@ -345,7 +345,7 @@ pub async fn caller_transaction(
             refusals!(refusal, TransactionCallError::{CallerTransactionFailed, InvalidCall, DeployError, TransientError})
         }
     }
-    let _: Result<horsies::DeferredCall<horsies::Started<_>>, TransactionCallError> =
+    let _: Result<horsies::AnyHeldCall<horsies::Started<_>>, TransactionCallError> =
         tx.after_commit().start(Fulfill::call(order.clone())).await;
     let _ = tx
         .after_commit()
@@ -432,11 +432,11 @@ pub async fn caller_transaction(
         Ok(call) => call,
         Err(refusal) => return,
     };
-    match app.call_answer(&call).await {
-        Ok(CallAnswer::Applied(started)) => {}
-        Ok(CallAnswer::NotCommittedYet) => {}
-        Ok(CallAnswer::NotYetApplied) => {}
-        Ok(CallAnswer::NotCommitted) => {}
+    match app.held_answer(&call).await {
+        Ok(HeldAnswer::Applied(started)) => {}
+        Ok(HeldAnswer::NotCommittedYet) => {}
+        Ok(HeldAnswer::NotYetApplied) => {}
+        Ok(HeldAnswer::NotCommitted) => {}
         Err(CallAnswerError::Refused(refused)) => refusals!(refused, CallApplyRefusal::{
             KeyConflict, RunLimitFull, RunNotFound, RunDroppedByRetention, RunOfAnotherDefinition,
             SignalRefusedWorkflowRunEnding, RunAlreadyEnded, SignalBufferFull, SignalDedupKeyConflict,

@@ -500,7 +500,7 @@ impl CallerCommandKind {
     }
 }
 
-/// Whether a deferred call carries an idempotency key. Not a part of the
+/// Whether a held call carries an idempotency key. Not a part of the
 /// stored command kind: the key travels in the payload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Keying {
@@ -527,7 +527,7 @@ impl Keying {
     }
 }
 
-/// The verb of a deferred call: its caller command kind and, for the verbs
+/// The verb of a held call: its caller command kind and, for the verbs
 /// that have both forms, whether it is keyed. A call that is answered through
 /// `call_answer` gives the outcomes of its own verb only. Closed: a new verb
 /// is a new variant.
@@ -650,7 +650,7 @@ impl DeferredVerb {
         }
     }
 
-    /// The byte of the verb in the text form of a deferred call.
+    /// The byte of the verb in the text form of a held call.
     const fn to_byte(self) -> u8 {
         match self {
             Self::TaskSend => 1,
@@ -1164,7 +1164,7 @@ impl HeldCallOrigin {
     }
 }
 
-/// One run that a deferred call names.
+/// One run that a held call names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeferredRunEntry {
     /// A run whose id the call pre-assigned, or whose run the call found: its
@@ -1225,7 +1225,7 @@ impl WorkflowDefinition {
     }
 }
 
-/// What every run of one deferred call is. A call names one definition: a send
+/// What every run of one held call is. A call names one definition: a send
 /// or a batch names one task or one workflow, a rerun names the definition of
 /// its source, a signal names a target that the caller gave.
 ///
@@ -1311,7 +1311,7 @@ impl RunDefinition {
                 let workflow_name = reader.read_string()?;
                 let version = reader.read_i16()?;
                 let form = WorkflowForm::from_i16(i16::from(reader.read_u8()?))
-                    .map_err(|_| malformed("unknown deferred call workflow form"))?;
+                    .map_err(|_| malformed("unknown held call workflow form"))?;
                 Ok(Self::Workflow {
                     workflow_name,
                     version,
@@ -1322,10 +1322,10 @@ impl RunDefinition {
             DEFINITION_TAG_TASK_BY_ID => Ok(Self::TaskById),
             DEFINITION_TAG_WORKFLOW_BY_ID => {
                 let form = WorkflowForm::from_i16(i16::from(reader.read_u8()?))
-                    .map_err(|_| malformed("unknown deferred call workflow form"))?;
+                    .map_err(|_| malformed("unknown held call workflow form"))?;
                 Ok(Self::WorkflowById { form })
             }
-            _ => Err(malformed("unknown deferred call definition tag")),
+            _ => Err(malformed("unknown held call definition tag")),
         }
     }
 }
@@ -1368,7 +1368,7 @@ impl DeferredCallRecord {
         if self.run_entries.is_empty() || self.run_entries.len() > BATCH_ITEM_MAXIMUM {
             return Err(TextFormError::Malformed {
                 expected: TextFormKind::DeferredCall,
-                reason: "deferred call run_entries count out of range",
+                reason: "held call run_entries count out of range",
             });
         }
         let mut buf = Vec::with_capacity(
@@ -1389,7 +1389,7 @@ impl DeferredCallRecord {
         let count =
             u16::try_from(self.run_entries.len()).map_err(|_| TextFormError::Malformed {
                 expected: TextFormKind::DeferredCall,
-                reason: "deferred call run_entries count overflow",
+                reason: "held call run_entries count overflow",
             })?;
         buf.extend_from_slice(&count.to_be_bytes());
         for entry in &self.run_entries {
@@ -1420,7 +1420,7 @@ impl DeferredCallRecord {
         if version == 0 {
             return Err(TextFormError::Malformed {
                 expected: TextFormKind::DeferredCall,
-                reason: "deferred call version must be >= 1",
+                reason: "held call version must be >= 1",
             });
         }
         if version > DEFERRED_CALL_VERSION {
@@ -1432,19 +1432,19 @@ impl DeferredCallRecord {
         if version < DEFERRED_CALL_VERSION {
             return Err(TextFormError::Malformed {
                 expected: TextFormKind::DeferredCall,
-                reason: "deferred call version is older than the form that this build reads",
+                reason: "held call version is older than the form that this build reads",
             });
         }
         let storage_byte = reader.read_u8()?;
         let storage =
             DeferredCallStorage::from_byte(storage_byte).ok_or(TextFormError::Malformed {
                 expected: TextFormKind::DeferredCall,
-                reason: "unknown deferred call storage tag",
+                reason: "unknown held call storage tag",
             })?;
         let verb_byte = reader.read_u8()?;
         let verb = DeferredVerb::from_byte(verb_byte).ok_or(TextFormError::Malformed {
             expected: TextFormKind::DeferredCall,
-            reason: "unknown deferred call verb",
+            reason: "unknown held call verb",
         })?;
         let db_name_raw = reader.read_string()?;
         let app_database =
@@ -1465,7 +1465,7 @@ impl DeferredCallRecord {
             _ => {
                 return Err(TextFormError::Malformed {
                     expected: TextFormKind::DeferredCall,
-                    reason: "unknown deferred call caller transaction tag",
+                    reason: "unknown held call caller transaction tag",
                 })
             }
         };
@@ -1473,7 +1473,7 @@ impl DeferredCallRecord {
         if count == 0 || count > BATCH_ITEM_MAXIMUM {
             return Err(TextFormError::Malformed {
                 expected: TextFormKind::DeferredCall,
-                reason: "deferred call run_entries count out of range",
+                reason: "held call run_entries count out of range",
             });
         }
         let mut run_entries = Vec::with_capacity(count);
@@ -1489,7 +1489,7 @@ impl DeferredCallRecord {
                 _ => {
                     return Err(TextFormError::Malformed {
                         expected: TextFormKind::DeferredCall,
-                        reason: "unknown deferred call run entry tag",
+                        reason: "unknown held call run entry tag",
                     })
                 }
             });
@@ -1673,13 +1673,13 @@ pub enum OutboxError {
         owner: InstallationId,
         own: InstallationId,
     },
-    #[error("deferred call belongs to app database {actual}, not {expected}")]
+    #[error("held call belongs to app database {actual}, not {expected}")]
     CallOfAnotherDatabase {
         expected: AppDatabaseName,
         actual: AppDatabaseName,
     },
     #[error(
-        "deferred call storage {actual:?} does not match expected call_answer path {expected:?}"
+        "held call storage {actual:?} does not match expected held_answer path {expected:?}"
     )]
     CallStorageMismatch {
         expected: DeferredCallStorage,
@@ -3159,7 +3159,7 @@ pub(crate) async fn call_answer_horsies(
     }
     if call.run_entries.is_empty() || call.run_entries.len() > BATCH_ITEM_MAXIMUM {
         return Err(OutboxError::CorruptCommandRecord {
-            reason: "deferred call run_entries count out of range".to_owned(),
+            reason: "held call run_entries count out of range".to_owned(),
         });
     }
 
@@ -4016,14 +4016,14 @@ mod tests {
                 task_name: "billing_task".to_owned(),
             },
         };
-        let text = record.to_text().expect("encode 1000-item deferred call");
+        let text = record.to_text().expect("encode 1000-item held call");
         assert!(text.starts_with("dc_"), "expected dc_ prefix: {text}");
         assert!(
             text.len() <= TEXT_FORM_MAX_DEFERRED_CALL,
             "1000-item DeferredCall text len {} exceeded 32 KiB",
             text.len()
         );
-        let decoded = DeferredCallRecord::parse(&text).expect("decode deferred call");
+        let decoded = DeferredCallRecord::parse(&text).expect("decode held call");
         assert_eq!(decoded, record);
 
         let other_db = AppDatabaseName::parse("orders").expect("valid db name");

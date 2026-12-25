@@ -151,7 +151,7 @@ An event holds ids, names, codes, numbers and times. It never holds task input, 
 - `run` is the run that the call would have made, or the run that a signal was sent to. For a batch it is `HeldCallRunsOfBatch`: the runs are in the outcome that held the batch.
 - `definition` is `HeldCallTask`, `HeldCallWorkflow`, `HeldCallWorkflowOfAnyVersion` (a signal), `HeldCallDefinitionNotRegistered`, `HeldCallDefinitionNotNamed` (a rerun or a signal by a ref made from an id) or `HeldCallNotReadable`.
 - `item` is the refused item of a batch, from 0. It is `None` when the refusal is of the whole call.
-- `code` is the code of the reason that `app.call_answer(call)` gives, for example `KEY_CONFLICT` or `ID_RANGE_CLOSED`. For `ApplyRefused` it is the code of its cause, a `DeployCode` or an `InvalidCallCode`. `RUN_ID_TAKEN` and `CALL_NOT_READABLE` are defects of the stored call.
+- `code` is the code of the reason that `app.held_answer(call)` gives, for example `KEY_CONFLICT` or `ID_RANGE_CLOSED`. For `ApplyRefused` it is the code of its cause, a `DeployCode` or an `InvalidCallCode`. `RUN_ID_TAKEN` and `CALL_NOT_READABLE` are defects of the stored call.
 
 See [Send in Your Transaction](/horsies/operations/send-in-your-transaction/).
 

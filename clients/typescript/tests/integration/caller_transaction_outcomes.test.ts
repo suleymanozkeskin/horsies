@@ -398,7 +398,7 @@ describe("app.inTransaction (v10)", () => {
         assert.deepEqual([state.value.workflowName, state.value.workflowVersion], ["txv10_report", 1]);
 
         if (rerun.kind === "RERUN_HELD") {
-          const answer = await rt.app.callAnswer(rerun.call);
+          const answer = await rt.app.heldAnswer(rerun.call);
 
           assert.equal(answer.kind, "RERUN", inspect(answer));
           assert.equal(answer.run.id.toText(), rerun.run.id.toText());

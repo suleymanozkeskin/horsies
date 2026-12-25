@@ -200,7 +200,7 @@ impl AppOutboxFixture {
         let (answer, _) = answered(call_in(client, op, args, values, &mut caller).await);
         let text = answer["call"]["text"]
             .as_str()
-            .unwrap_or_else(|| panic!("a deferred call record: {answer}"));
+            .unwrap_or_else(|| panic!("a held call record: {answer}"));
         let record = DeferredCallRecord::parse(text).expect("the call record parses");
         caller.commit().await;
         (record, answer)

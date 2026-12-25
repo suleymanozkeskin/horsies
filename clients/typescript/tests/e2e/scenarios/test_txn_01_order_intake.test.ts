@@ -265,7 +265,7 @@ describe("TXN-01 order intake in the application's own transaction", () => {
         assert.equal(committed.keyed.kind, "SEND_HELD", JSON.stringify(committed.keyed));
 
         const started = await answerOf(
-          async () => await app.callAnswer(committed.started.call),
+          async () => await app.heldAnswer(committed.started.call),
           "STARTED",
           "o1: the held start applied",
         );
@@ -276,7 +276,7 @@ describe("TXN-01 order intake in the application's own transaction", () => {
         );
 
         const signalled = await answerOf(
-          async () => await app.callAnswer(committed.signalled.call),
+          async () => await app.heldAnswer(committed.signalled.call),
           "SIGNALED",
           "o1: the held signal applied",
         );
@@ -284,7 +284,7 @@ describe("TXN-01 order intake in the application's own transaction", () => {
         assert.equal(signalled.kind, "SIGNALED", JSON.stringify(signalled));
 
         const invoiced = await answerOf(
-          async () => await app.callAnswer(committed.invoiced.call),
+          async () => await app.heldAnswer(committed.invoiced.call),
           "STARTED",
           "o1: the held graph start applied",
         );
@@ -295,7 +295,7 @@ describe("TXN-01 order intake in the application's own transaction", () => {
         );
 
         const keyed = await answerOf(
-          async () => await app.callAnswer(committed.keyed.call),
+          async () => await app.heldAnswer(committed.keyed.call),
           "SENT",
           "o1: the keyed send applied",
         );
@@ -374,10 +374,10 @@ describe("TXN-01 order intake in the application's own transaction", () => {
         assert.equal(rolledBack.signalled.kind, "SIGNAL_HELD", JSON.stringify(rolledBack.signalled));
         assert.equal(rolledBack.invoiced.kind, "START_HELD", JSON.stringify(rolledBack.invoiced));
         assert.equal(rolledBack.keyed.kind, "SEND_HELD", JSON.stringify(rolledBack.keyed));
-        await assertRolledBackCall("started", async () => await app.callAnswer(rolledBack.started.call));
-        await assertRolledBackCall("signalled", async () => await app.callAnswer(rolledBack.signalled.call));
-        await assertRolledBackCall("invoiced", async () => await app.callAnswer(rolledBack.invoiced.call));
-        await assertRolledBackCall("keyed", async () => await app.callAnswer(rolledBack.keyed.call));
+        await assertRolledBackCall("started", async () => await app.heldAnswer(rolledBack.started.call));
+        await assertRolledBackCall("signalled", async () => await app.heldAnswer(rolledBack.signalled.call));
+        await assertRolledBackCall("invoiced", async () => await app.heldAnswer(rolledBack.invoiced.call));
+        await assertRolledBackCall("keyed", async () => await app.heldAnswer(rolledBack.keyed.call));
         await assertNoRun(app, rolledBack.sent.run, "o2 sent");
         await assertNoRun(app, rolledBack.started.run, "o2 started");
         await assertNoRun(app, rolledBack.invoiced.run, "o2 invoiced");
@@ -492,7 +492,7 @@ describe("TXN-01 the application's transaction beside no worker and beside other
         });
 
         const visible = await app.state(sent.run);
-        const pending = await app.callAnswer(held.call);
+        const pending = await app.heldAnswer(held.call);
 
         // guarantee: O22p
         assert.equal(visible.kind, "FOUND", `the sent run is not readable at the commit: ${JSON.stringify(visible)}`);
@@ -508,7 +508,7 @@ describe("TXN-01 the application's transaction beside no worker and beside other
 
         await harness.liveWorkerId(app, second.pid);
 
-        const started = await answerOf(async () => await app.callAnswer(held.call), "STARTED", "o1: the held start applied");
+        const started = await answerOf(async () => await app.heldAnswer(held.call), "STARTED", "o1: the held start applied");
 
         assert.ok(sameWorkflowRunRef(started.run, held.run) && !started.alreadyStarted, JSON.stringify(started));
 
@@ -598,22 +598,22 @@ describe("TXN-01 the application's transaction beside no worker and beside other
           const stopped = await helpers.waitForEnd(app, toCancel, { bound: STEP_BOUND });
 
           assert.equal(stopped.kind, "NOT_COMPLETED", JSON.stringify(stopped));
-          assert.equal((await app.callAnswer(held.keyed.call)).kind, "CALL_NOT_COMMITTED_YET");
+          assert.equal((await app.heldAnswer(held.keyed.call)).kind, "CALL_NOT_COMMITTED_YET");
 
           return { calls: held, other: otherSent };
         });
 
         // After the commit: both signals meet an ended run, the keyed send names the run of the other caller.
         for (const call of [calls.signalled.call, calls.cancelled.call]) {
-          const refused = await answerOf(async () => await app.callAnswer(call), "NOT_SIGNALED", "a held signal answered");
+          const refused = await answerOf(async () => await app.heldAnswer(call), "NOT_SIGNALED", "a held signal answered");
 
           assert.equal(refused.reason.kind, "RUN_ALREADY_ENDED", JSON.stringify(refused));
         }
 
-        const replayed = await answerOf(async () => await app.callAnswer(calls.keyed.call), "SENT", "the held keyed send answered");
+        const replayed = await answerOf(async () => await app.heldAnswer(calls.keyed.call), "SENT", "the held keyed send answered");
 
         assert.ok(replayed.alreadySent && invariants.isSameId(replayed.run.id, other.run.id), JSON.stringify(replayed));
-        const invoiced = await answerOf(async () => await app.callAnswer(calls.graph.call), "STARTED", "the held graph start applied");
+        const invoiced = await answerOf(async () => await app.heldAnswer(calls.graph.call), "STARTED", "the held graph start applied");
 
         for (const [run, effect] of [[calls.sent.run, "confirm"], [other.run, "receipt"], [invoiced.run, "invoice"]] as const) {
           assert.deepEqual(

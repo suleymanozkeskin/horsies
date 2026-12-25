@@ -106,7 +106,7 @@ const CALLS_OF_OPERATION: &[(&str, &[&str])] = &[
     ),
     ("task_run_for_key", &["app.run_for_key"]),
     ("workflow_run_for_key", &["app.run_for_key"]),
-    ("call_answer", &["app.call_answer"]),
+    ("call_answer", &["app.held_answer"]),
     (
         "repeat",
         &[
@@ -283,9 +283,9 @@ const CALLS_OF_OPERATION: &[(&str, &[&str])] = &[
 /// client (text forms, fire times, the test runtime).
 const SURFACES_WITHOUT_OPERATION: [&str; 12] = [
     "change_of",
-    "deferred_call",
     "durable_function",
     "graph_child_node",
+    "held_call",
     "module",
     "schedule_pattern",
     "task",
@@ -352,7 +352,7 @@ const REASON_OF_A_COMMAND_ID_FROM_THE_CALLER: &str = "COMMAND_ID_REUSED";
 
 /// Codes that the core gives only to a request that no client writes, by
 /// operation. A client reads a text form (a change token, a feed position, a
-/// quarantine id, a deferred call) before the call, and refuses a wrong text
+/// quarantine id, a held call) before the call, and refuses a wrong text
 /// there.
 const CODES_OF_A_HAND_MADE_REQUEST: &[(&str, &str)] = &[
     ("call_answer", "TEXT_FORM_MALFORMED"),

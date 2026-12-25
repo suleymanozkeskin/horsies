@@ -151,15 +151,15 @@ describe("every call of a caller transaction", () => {
           assert.equal((await rt.app.wait(assertKind(calls.rerun, "RERUN_ON_COMMIT").run, soon)).kind, "TX_DRIVERS_REFUSED");
 
           const answers = {
-            sentKeyed: await rt.app.callAnswer(assertKind(calls.sentKeyed, "SEND_HELD").call),
-            batchKeyed: await rt.app.callAnswer(assertKind(calls.batchKeyed, "SEND_BATCH_HELD").call),
-            started: await rt.app.callAnswer(assertKind(calls.started, "START_HELD").call),
-            startedKeyed: await rt.app.callAnswer(assertKind(calls.startedKeyed, "START_HELD").call),
-            startBatch: await rt.app.callAnswer(assertKind(calls.startBatch, "START_BATCH_HELD").call),
-            startBatchKeyed: await rt.app.callAnswer(assertKind(calls.startBatchKeyed, "START_BATCH_HELD").call),
-            signaled: await rt.app.callAnswer(assertKind(calls.signaled, "SIGNAL_HELD").call),
-            signaledOrStarted: await rt.app.callAnswer(assertKind(calls.signaledOrStarted, "SIGNAL_OR_START_HELD").call),
-            rerunKeyed: await rt.app.callAnswer(assertKind(calls.rerunKeyed, "RERUN_HELD").call),
+            sentKeyed: await rt.app.heldAnswer(assertKind(calls.sentKeyed, "SEND_HELD").call),
+            batchKeyed: await rt.app.heldAnswer(assertKind(calls.batchKeyed, "SEND_BATCH_HELD").call),
+            started: await rt.app.heldAnswer(assertKind(calls.started, "START_HELD").call),
+            startedKeyed: await rt.app.heldAnswer(assertKind(calls.startedKeyed, "START_HELD").call),
+            startBatch: await rt.app.heldAnswer(assertKind(calls.startBatch, "START_BATCH_HELD").call),
+            startBatchKeyed: await rt.app.heldAnswer(assertKind(calls.startBatchKeyed, "START_BATCH_HELD").call),
+            signaled: await rt.app.heldAnswer(assertKind(calls.signaled, "SIGNAL_HELD").call),
+            signaledOrStarted: await rt.app.heldAnswer(assertKind(calls.signaledOrStarted, "SIGNAL_OR_START_HELD").call),
+            rerunKeyed: await rt.app.heldAnswer(assertKind(calls.rerunKeyed, "RERUN_HELD").call),
           };
 
           assert.deepEqual(

@@ -6,7 +6,7 @@ import { isMainThread } from "node:worker_threads";
 import pg from "pg";
 import postgres from "postgres";
 
-import { Duration, DeferredCall, Horsies, Once, TaskRunId, TaskRunRef } from "../../../../clients/typescript/horsies/src/index.ts";
+import { Duration, HeldCall, Horsies, Once, TaskRunId, TaskRunRef } from "../../../../clients/typescript/horsies/src/index.ts";
 import type {
   Instant,
   AttemptFacts,
@@ -600,13 +600,13 @@ async function readCommand(
   if (cmdKind !== "l47" && cmdKind !== "l48_send_in" && cmdKind !== "l48_rerun") {
     throw new Error(`unknown cmd_kind ${JSON.stringify(cmdKind)}`);
   }
-  const parsed = DeferredCall.parse(cmdText);
+  const parsed = HeldCall.parse(cmdText);
   if (parsed.kind !== "OK") {
     return { kind: "not_parsed" };
   }
   const deadlineMs = Date.now() + 30_000;
   for (;;) {
-    const answer = await app.callAnswer(parsed.value as never);
+    const answer = await app.heldAnswer(parsed.value as never);
     const kind = Reflect.get(answer, "kind");
     if (
       waitApplied &&

@@ -206,8 +206,8 @@ import {
   workflowRunIdToUuid,
 } from "./ids.ts";
 import type {
-  DeferredCallInternal,
-  DeferredVerb,
+  HeldCallInternal,
+  HeldVerb,
 } from "./ids.ts";
 import { checkSubject, invalidConfig } from "../api/invalid_config.ts";
 import { makeErr, makeOk, makeOutcome } from "../api/outcomes.ts";
@@ -358,7 +358,7 @@ import type {
   AnyDurableRunRef,
   CancelScope,
   CommandOptions,
-  DeferredCall,
+  HeldCall,
   Err,
   DurableRunRef as DurableRunRefOf,
   GraphRunRef as GraphRunRefOf,
@@ -2515,7 +2515,7 @@ function decodeSignalOrStartAnswerObject<R>(
   };
 }
 
-function maybeKindOfVerb(verb: DeferredVerb): MaybeWrittenKind {
+function maybeKindOfVerb(verb: HeldVerb): MaybeWrittenKind {
   switch (verb) {
     case "SEND":
     case "SEND_KEYED":
@@ -2540,7 +2540,7 @@ function maybeKindOfVerb(verb: DeferredVerb): MaybeWrittenKind {
 }
 
 /** The held verbs that name an earlier run under the key of the call: their apply can answer `KEY_CONFLICT`. */
-function verbHasKeyConflict(verb: DeferredVerb): boolean {
+function verbHasKeyConflict(verb: HeldVerb): boolean {
   switch (verb) {
     case "SEND_KEYED":
     case "START_KEYED":
@@ -2565,13 +2565,13 @@ function verbHasKeyConflict(verb: DeferredVerb): boolean {
  * workflow and the version that the call records: a rerun makes a run of the version of its source run, and the
  * definition of the target can be of another version.
  */
-function refsOfHeldCall(call: DeferredCallInternal): WriteRefs {
-  // SAFETY: a deferred call keeps the definition of its target and of its signal as internal fields.
+function refsOfHeldCall(call: HeldCallInternal): WriteRefs {
+  // SAFETY: a held call keeps the definition of its target and of its signal as internal fields.
   const target = call._targetDef as
     | { readonly kind?: string; ref?(id: TaskRunId | WorkflowRunId): unknown }
     | undefined;
 
-  // SAFETY: a deferred call keeps the definition of its signal as an internal field.
+  // SAFETY: a held call keeps the definition of its signal as an internal field.
   const replySchema = (call._signalDef as { readonly _replySchema?: Schema<unknown> } | undefined)?._replySchema;
 
   const runsOf = call._runsOf;
@@ -2646,7 +2646,7 @@ function refsOfHeldCall(call: DeferredCallInternal): WriteRefs {
  * record that retention swept, or the `NOT_...` of the reason.
  */
 function heldRefusalOutcome(
-  call: DeferredCallInternal,
+  call: HeldCallInternal,
   wire: WireRefusal,
   refs: WriteRefs,
   ledger: LedgerSlot,
@@ -2721,7 +2721,7 @@ function parsedRepeatPlan(maybe: ParsedLostWrite<unknown>, ledger: LedgerSlot): 
 }
 
 /** The applied outcomes that the apply of a held verb makes. The answer of a verb reads only these. */
-function appliedKindsOfVerb(verb: DeferredVerb): readonly CallAnswerAnsAppliedOutcome["kind"][] {
+function appliedKindsOfVerb(verb: HeldVerb): readonly CallAnswerAnsAppliedOutcome["kind"][] {
   switch (verb) {
     case "SEND":
       return ["task_sent"];
@@ -2755,11 +2755,11 @@ function appliedKindsOfVerb(verb: DeferredVerb): readonly CallAnswerAnsAppliedOu
 }
 
 /**
- * The v10 outcome of an applied held call (the wire answer of `app.callAnswer`). A caller transaction gives its
- * deferred calls the decode of their verb with the refs of their definitions; a parsed call has encoded refs.
+ * The v10 outcome of an applied held call (the wire answer of `app.heldAnswer`). A caller transaction gives its
+ * held calls the decode of their verb with the refs of their definitions; a parsed call has encoded refs.
  */
-export function decodeAppliedHeldOutcome(verb: DeferredVerb, outcome: CallAnswerAnsAppliedOutcome, refs: WriteRefs): object {
-  const subject = "app.callAnswer";
+export function decodeAppliedHeldOutcome(verb: HeldVerb, outcome: CallAnswerAnsAppliedOutcome, refs: WriteRefs): object {
+  const subject = "app.heldAnswer";
   const taskRef = (uuid: string): AnyTaskRunRef => refs.task(makeTaskRunIdFromUuid(uuid));
 
   const workflowRef = (uuid: string, form?: "GRAPH" | "DURABLE_FUNCTION"): AnyWorkflowRunRef =>
@@ -4194,10 +4194,10 @@ export function createHorsiesApp(
     // SAFETY: `createInTransaction` builds the overloaded `inTransaction` of the public type.
     inTransaction: createInTransaction(client, definitions, { valueCodec: options.valueCodec }) as never,
 
-    async callAnswer(callRef: DeferredCall): Promise<never> {
-      const subject = "app.callAnswer";
-      // SAFETY: every deferred call (made by this client or parsed from a text) is a `DeferredCallInternal`.
-      const call = callRef as unknown as DeferredCallInternal;
+    async heldAnswer(callRef: HeldCall): Promise<never> {
+      const subject = "app.heldAnswer";
+      // SAFETY: every held call (made by this client or parsed from a text) is a `HeldCallInternal`.
+      const call = callRef as unknown as HeldCallInternal;
       const wireCall = encodeCallAnswer({ call: callRef.toText() });
       const reply = await unwrapAsync(subject, () => client.runWire(wireCall.meta, wireCall.values));
 
@@ -4215,7 +4215,7 @@ export function createHorsiesApp(
 
       const ans = decodeCallAnswerAnswer(reply.meta, reply.values);
 
-      // SAFETY: the three pending answers belong to every verb's answer type; the overloads of `callAnswer` give each
+      // SAFETY: the three pending answers belong to every verb's answer type; the overloads of `heldAnswer` give each
       // verb its own, so the implementation returns them through `never`.
       const pending = (kind: "CALL_NOT_COMMITTED_YET" | "CALL_NOT_YET_APPLIED" | "CALL_NOT_COMMITTED"): never =>
         makeOutcome(kind, {}, ledger, subject) as never;
@@ -4228,7 +4228,7 @@ export function createHorsiesApp(
         case "not_committed":
           return pending("CALL_NOT_COMMITTED");
         case "applied":
-          // SAFETY: the held outcome is decoded with the refs of the deferred call, so its type is the answer of its verb.
+          // SAFETY: the held outcome is decoded with the refs of the held call, so its type is the answer of its verb.
           return decodeAppliedHeldOutcome(call.kind, ans.outcome, refsOfHeldCall(call)) as never;
       }
     },

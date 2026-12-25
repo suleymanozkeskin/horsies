@@ -46,7 +46,7 @@ use uuid::Uuid;
 
 /// Writes `items` as the held row `held` on the horsies database, with what
 /// the caller's transaction owes at its commit: the relay notice of the row.
-/// `main_database` is the name that the deferred call record holds.
+/// `main_database` is the name that the held call record holds.
 async fn hold_on_horsies<T: CallerTransaction>(
     run: &mut CallerRun<'_, T>,
     main_database: &AppDatabaseName,
@@ -78,7 +78,7 @@ async fn hold_on_horsies<T: CallerTransaction>(
 #[derive(Debug, Clone)]
 enum StartSource {
     /// The start is held on the horsies database in the prepared form;
-    /// `main_database` is the name that the deferred call record holds.
+    /// `main_database` is the name that the held call record holds.
     Prepared {
         prepared: PreparedWorkflowStart,
         definition: RunDefinition,
@@ -210,7 +210,7 @@ impl CallerOperation for StartWorkflowInCaller {
 #[derive(Debug, Clone)]
 enum StartBatchSource {
     /// The batch is held on the horsies database in the prepared form;
-    /// `main_database` is the name that the deferred call record holds.
+    /// `main_database` is the name that the held call record holds.
     Prepared {
         prepared: PreparedWorkflowStartBatch,
         definition: RunDefinition,

@@ -49,11 +49,11 @@ export type DurableRunRef<I, O, E> = T.DurableRunRef<I, O, E>;
 /** A run of one graph (name and version). A graph has no declared errors and takes no end request. */
 export type GraphRunRef<I, O> = T.GraphRunRef<I, O>;
 
-/** A stored held call read back by `DeferredCall.parse`, with its values left encoded: the closed union of the held
- * verbs. Switch on `kind`; `app.callAnswer` takes one verb, so narrow first. A rerun is one variant per
+/** A stored held call read back by `HeldCall.parse`, with its values left encoded: the closed union of the held
+ * verbs. Switch on `kind`; `app.heldAnswer` takes one verb, so narrow first. A rerun is one variant per
  * verb (its run is a task-run ref or a workflow-run ref), so there are twelve kinds; the Rust client splits them by
  * the form of the source run. */
-export type DeferredCall = T.DeferredCall;
+export type HeldCall = T.HeldCall;
 
 /** At most this many attempts and wake-ups of a queue, or of the cluster, are claimed or running at once. */
 export type Cap = T.Cap;
@@ -152,7 +152,7 @@ import { ChangeToken as engine_ChangeToken } from "../engine/ids.ts";
 import { PageCursor as engine_PageCursor } from "../engine/ids.ts";
 import { TraceLink as engine_TraceLink } from "../engine/ids.ts";
 import { TaskRunRef as engine_TaskRunRef } from "../engine/ids.ts";
-import { DeferredCall as engine_DeferredCall } from "../engine/ids.ts";
+import { HeldCall as engine_HeldCall } from "../engine/ids.ts";
 import { Cap as engine_Cap } from "../engine/definitions.ts";
 import { PlaceReuseDelay as engine_PlaceReuseDelay } from "../engine/definitions.ts";
 import { DEFAULT_QUEUE, Queue as engine_Queue } from "../engine/definitions.ts";
@@ -218,7 +218,7 @@ export const TraceLink: T.TraceLinkApi = engine_TraceLink;
  * definition check; values are left encoded. A call by it refuses a run of the other form
  * (`RUN_OF_ANOTHER_DEFINITION`). */
 export const TaskRunRef: T.TaskRunRefApi = engine_TaskRunRef;
-export const DeferredCall: T.DeferredCallApi = engine_DeferredCall;
+export const HeldCall: T.HeldCallApi = engine_HeldCall;
 export const Cap: T.CapApi = engine_Cap;
 export const PlaceReuseDelay: T.PlaceReuseDelayApi = engine_PlaceReuseDelay;
 

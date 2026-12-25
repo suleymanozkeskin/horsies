@@ -2,7 +2,7 @@
 title: Send in Your Transaction
 summary: Send a task in the caller's database transaction with Client::transaction, start and command calls held in the transaction, and send through an outbox in a separate app database.
 related: [../tasks/sending-tasks, ../configuration/app-config, ../operations/testing, ../../operations/send-in-your-transaction]
-tags: [rust, caller transaction, CallerConnection, CallerTransaction, SendHeld, DeferredCall, outbox]
+tags: [rust, caller transaction, CallerConnection, CallerTransaction, SendHeld, AnyHeldCall, outbox]
 ---
 
 # Send in Your Transaction
@@ -55,7 +55,7 @@ pub async fn send_with_the_order(
 - A caller-transaction call gives `Result<..., reason>`. It gives no `Maybe`: the caller's commit decides.
 - `tx.now().send` gives `Ok(SentOnCommit { run })`, or `Err(TransactionSendReason)`: `CallerTransactionFailed(..)`, `InvalidCall(..)` or `DeployError(..)`.
 - `tx.now()` also has `send_batch` and `rerun`, with no key.
-- `tx.after_commit()` has every keyed call, every start and every signal. Each one is held and applied after the commit. It gives `Ok(SendHeld { run, call })` or the held answer of its verb. Read the answer after the commit with `app.call_answer(&held.call)`. `held.call.to_string()` is the text to store, and `DeferredCall::parse(text)` reads it back.
+- `tx.after_commit()` has every keyed call, every start and every signal. Each one is held and applied after the commit. It gives `Ok(SendHeld { run, call })` or the held answer of its verb. Read the answer after the commit with `app.held_answer(&held.call)`. `held.call.to_string()` is the text to store, and `AnyHeldCall::parse(text)` reads it back.
 - When the apply refuses a held call, horsies writes a `FeedEvent::HeldCallRefused` in the transaction that writes the answer. The [feed](/horsies/rust/monitoring/event-handlers/) holds it, and an `on_notice` handler of the worker that applied the call gets it.
 - A held call waits until a worker applies it, also for days (no worker runs, or the value codec fails for a value of the call). Keep the wait shorter than the retention of the run: after that time retention can have removed the day of the call, and the apply refuses the call with `IdRangeClosed`.
 - A failed call leaves the caller transaction able only to roll back. Run the whole transaction again (`AFTER_CALLER_TRANSACTION_RESTART`). A failed statement on the caller connection gives `CallerTransactionFailed` with its cause.

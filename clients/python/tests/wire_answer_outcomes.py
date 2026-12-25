@@ -26,7 +26,7 @@ from typing import Final
 import horsies
 from tests.answer_record import OutcomeKinds, RecordWriter, compact, kinds_of, print_never_read, write_record
 from tests.context_answer_outcomes import write_context_record
-from tests.deferred_call_text import deferred_call_text
+from tests.held_call_text import held_call_text
 from tests.json_values import (
     Json,
     JsonObject,
@@ -351,7 +351,7 @@ def _settle_held_calls(answer: JsonObject) -> bool:
     for part in (part for part in parts if 'call' in part and isinstance(part['call'], dict)):
         call = object_of(part['call'])
         held_by = part.get('caller_transaction_xid')
-        call['text'] = deferred_call_text(call, None if held_by is None else int(text_of(held_by)))
+        call['text'] = held_call_text(call, None if held_by is None else int(text_of(held_by)))
         if 'runs' in part:
             part['runs'] = [run.get('run', run.get('call')) for run in objects_of(call['runs'])]
     return True

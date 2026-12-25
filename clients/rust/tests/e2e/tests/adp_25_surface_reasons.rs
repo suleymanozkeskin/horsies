@@ -13,8 +13,8 @@ use chrono::{DateTime, Utc};
 use chrono_tz::UTC;
 use horsies::{
     AnyRunRef, ApplyRefusedCause, AttemptEnd, AttemptFacts, BatchSendOutcome, BatchStartOutcome,
-    BlockingTask, BuiltInCode, CallAnswer, CallName, CancelScope, ChildProcessState, Client,
-    CommandOutcome, Config, Database, Deadline, DeferredCall, Definitions, DrainClock, DrainReason,
+    BlockingTask, BuiltInCode, HeldAnswer, CallName, CancelScope, ChildProcessState, Client,
+    CommandOutcome, Config, Database, Deadline, AnyHeldCall, Definitions, DrainClock, DrainReason,
     DurableFunction, DurableRunRef, DurableStepReadReason, EndRequestOutcome, ExecutionKind,
     FeedPosition, FeedReadOutcome, FeedReadReason, FeedStart, FireOutcome, Graph,
     GraphStepReadReason, HeldNewRunReason, KeyedRun, KeyedSendOutcome, LimitKey, LimitPlace,
@@ -1356,7 +1356,7 @@ async fn committed_keyed_send(
     key: &str,
 ) -> SendHeld<
     horsies::TaskRunRef<program::Label, program::Done, horsies::NoError>,
-    horsies::DeferredSendKeyed<
+    horsies::HeldSendKeyed<
         horsies::TaskRunRef<program::Label, program::Done, horsies::NoError>,
     >,
 > {
@@ -1376,7 +1376,7 @@ async fn committed_keyed_send(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn surface_02_call_answer_reports_pending_rollback_apply_and_refusal() {
+async fn surface_02_held_answer_reports_pending_rollback_apply_and_refusal() {
     let (mut scenario, worker, app) = begin("surface02_answer", Program::SurfaceReasons).await;
     let url = scenario.url.clone();
     let _id = live_worker_id(&app, scenario.workers.pid(worker)).await;
@@ -1401,19 +1401,19 @@ async fn surface_02_call_answer_reports_pending_rollback_apply_and_refusal() {
             .await
             .expect("the held keyed send")
     };
-    let answer = app.call_answer(&held.call).await;
+    let answer = app.held_answer(&held.call).await;
     // guarantee: O16p
     assert!(
-        matches!(answer, Ok(CallAnswer::CallNotCommittedYet)),
+        matches!(answer, Ok(HeldAnswer::CallNotCommittedYet)),
         "answer of the open transaction: {answer:?}"
     );
     pg_tx.rollback().await.expect("rollback");
     drop(pg_client);
     driver.abort();
-    let rolled = app.call_answer(&held.call).await;
+    let rolled = app.held_answer(&held.call).await;
     // guarantee: O16p
     assert!(
-        matches!(rolled, Ok(CallAnswer::CallNotCommitted)),
+        matches!(rolled, Ok(HeldAnswer::CallNotCommitted)),
         "answer of the rolled back call: {rolled:?}"
     );
     assert_no_run(&app, &held.run, "a rolled back send made a run").await;
@@ -1440,14 +1440,14 @@ async fn surface_02_call_answer_reports_pending_rollback_apply_and_refusal() {
     let applied = answer_of(
         &app,
         &held.call,
-        |answer| matches!(answer, CallAnswer::Resolved(_)),
+        |answer| matches!(answer, HeldAnswer::Resolved(_)),
         "the answer of the committed send",
     )
     .await;
     assert!(
         matches!(
             &applied,
-            CallAnswer::Resolved(KeyedSendOutcome::Sent(sent))
+            HeldAnswer::Resolved(KeyedSendOutcome::Sent(sent))
                 if !sent.already_sent && sent.run.id() == held.run.id()
         ),
         "{applied:?}"
@@ -1537,11 +1537,11 @@ async fn surface_02_apply_refused_for_a_task_the_worker_does_not_register() {
     let answer = answer_of(
         &app,
         &held.call,
-        |answer| matches!(answer, CallAnswer::Resolved(_)),
+        |answer| matches!(answer, HeldAnswer::Resolved(_)),
         "the answer of the refused send",
     )
     .await;
-    let CallAnswer::Resolved(KeyedSendOutcome::NotSent(HeldNewRunReason::ApplyRefused(refused))) =
+    let HeldAnswer::Resolved(KeyedSendOutcome::NotSent(HeldNewRunReason::ApplyRefused(refused))) =
         answer
     else {
         panic!("reason of the refused apply: the answer of the refused send: {answer:?}");
@@ -1557,7 +1557,7 @@ async fn surface_02_apply_refused_for_a_task_the_worker_does_not_register() {
         horsies::RetryCondition::AfterDeploymentChange,
         "{refused:?}"
     );
-    assert_eq!(refused.subject().call, CallName::CallAnswer, "{refused:?}");
+    assert_eq!(refused.subject().call, CallName::HeldAnswer, "{refused:?}");
     let ApplyRefusedCause::DeployError(cause) = &refused.cause else {
         panic!("the cause of the refused apply: {refused:?}");
     };
@@ -2308,27 +2308,27 @@ async fn surface_02_run_states_summaries_and_keyed_open_ended() {
 }
 
 /// The held variant of a parsed stored call and its text.
-fn held_variant(call: &DeferredCall) -> (&'static str, String) {
+fn held_variant(call: &AnyHeldCall) -> (&'static str, String) {
     match call {
-        DeferredCall::Send(held) => ("send", held.to_string()),
-        DeferredCall::SendKeyed(held) => ("send_keyed", held.to_string()),
-        DeferredCall::SendBatch(held) => ("send_batch", held.to_string()),
-        DeferredCall::SendBatchKeyed(held) => ("send_batch_keyed", held.to_string()),
-        DeferredCall::Start(held) => ("start", held.to_string()),
-        DeferredCall::StartKeyed(held) => ("start_keyed", held.to_string()),
-        DeferredCall::StartBatch(held) => ("start_batch", held.to_string()),
-        DeferredCall::StartBatchKeyed(held) => ("start_batch_keyed", held.to_string()),
-        DeferredCall::Signal(held) => ("signal", held.to_string()),
-        DeferredCall::SignalOrStart(held) => ("signal_or_start", held.to_string()),
-        DeferredCall::RerunTask(held) => ("rerun", held.to_string()),
-        DeferredCall::RerunKeyedTask(held) => ("rerun_keyed", held.to_string()),
-        DeferredCall::RerunWorkflow(held) => ("rerun_workflow", held.to_string()),
-        DeferredCall::RerunKeyedWorkflow(held) => ("rerun_keyed_workflow", held.to_string()),
+        AnyHeldCall::Send(held) => ("send", held.to_string()),
+        AnyHeldCall::SendKeyed(held) => ("send_keyed", held.to_string()),
+        AnyHeldCall::SendBatch(held) => ("send_batch", held.to_string()),
+        AnyHeldCall::SendBatchKeyed(held) => ("send_batch_keyed", held.to_string()),
+        AnyHeldCall::Start(held) => ("start", held.to_string()),
+        AnyHeldCall::StartKeyed(held) => ("start_keyed", held.to_string()),
+        AnyHeldCall::StartBatch(held) => ("start_batch", held.to_string()),
+        AnyHeldCall::StartBatchKeyed(held) => ("start_batch_keyed", held.to_string()),
+        AnyHeldCall::Signal(held) => ("signal", held.to_string()),
+        AnyHeldCall::SignalOrStart(held) => ("signal_or_start", held.to_string()),
+        AnyHeldCall::RerunTask(held) => ("rerun", held.to_string()),
+        AnyHeldCall::RerunKeyedTask(held) => ("rerun_keyed", held.to_string()),
+        AnyHeldCall::RerunWorkflow(held) => ("rerun_workflow", held.to_string()),
+        AnyHeldCall::RerunKeyedWorkflow(held) => ("rerun_keyed_workflow", held.to_string()),
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn surface_02_every_held_call_text_parses_to_its_deferred_variant() {
+async fn surface_02_every_held_call_text_parses_to_its_held_variant() {
     let app_database = ScratchDatabase::create("surface02texts")
         .await
         .expect("the app database");
@@ -2459,7 +2459,7 @@ async fn surface_02_every_held_call_text_parses_to_its_deferred_variant() {
     };
     for (label, text) in &cases {
         assert!(!text.is_empty(), "{label}");
-        let parsed = DeferredCall::parse(text)
+        let parsed = AnyHeldCall::parse(text)
             .unwrap_or_else(|refused| panic!("{label}: the text did not parse: {refused}"));
         // guarantee: P8-8
         assert_eq!(
@@ -2498,7 +2498,7 @@ const CALL_NAMES: [CallName; 65] = [
     CallName::Rerun,
     CallName::Repeat,
     CallName::RunForKey,
-    CallName::CallAnswer,
+    CallName::HeldAnswer,
     CallName::Wait,
     CallName::WaitChange,
     CallName::WaitPublished,
@@ -2567,7 +2567,7 @@ fn listed(name: CallName) -> bool {
         | CallName::Rerun
         | CallName::Repeat
         | CallName::RunForKey
-        | CallName::CallAnswer
+        | CallName::HeldAnswer
         | CallName::Wait
         | CallName::WaitChange
         | CallName::WaitPublished

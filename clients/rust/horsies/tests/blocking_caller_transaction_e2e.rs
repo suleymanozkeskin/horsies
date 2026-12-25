@@ -9,7 +9,7 @@
 use std::time::Duration;
 
 use horsies::{
-    Attempt, AttemptStop, CallAnswer, CallerStatementError, Config, Database, Definitions,
+    Attempt, AttemptStop, HeldAnswer, CallerStatementError, Config, Database, Definitions,
     Execution, KeyedSendOutcome, NoError, Once, Retry, SendHeld, SentOnCommit, Task, TaskRunRef,
     TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, blocking,
 };
@@ -126,7 +126,7 @@ fn send_in_a_blocking_transaction(
     url: &str,
 ) -> (
     SentOnCommit<EchoRun>,
-    SendHeld<EchoRun, horsies::DeferredSendKeyed<EchoRun>>,
+    SendHeld<EchoRun, horsies::HeldSendKeyed<EchoRun>>,
 ) {
     let client = blocking::Client::create(definitions(), Config::new(Database::new(url)))
         .expect("the client");
@@ -172,8 +172,8 @@ async fn a_blocking_driver_with_a_runtime_of_its_own_carries_the_calls_of_a_tran
                 Ok(WaitAnswer::Completed(text)) => assert_eq!(text, "written"),
                 other => panic!("the written send ran: {other:?}"),
             }
-            match runtime.app().call_answer(&held.call).await {
-                Ok(CallAnswer::Resolved(KeyedSendOutcome::Sent(sent))) => {
+            match runtime.app().held_answer(&held.call).await {
+                Ok(HeldAnswer::Resolved(KeyedSendOutcome::Sent(sent))) => {
                     assert!(!sent.already_sent);
                 }
                 other => panic!("the held send was applied: {other:?}"),

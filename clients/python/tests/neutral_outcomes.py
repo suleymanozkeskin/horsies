@@ -3,7 +3,7 @@
 - An object becomes its kind (`NotSent` is `NOT_SENT`) and its public members by their snake-case names. The kind of a
   step, which is a member of a step and of its event, becomes `step_kind`. A named target has the kind of its name. A
   member with no value is left out. A state has its text form (`str(state)`) in the member `text`.
-- An id, a token or a position becomes its text. A held call becomes its kind (`DEFERRED_SEND_KEYED`) and its text: the
+- An id, a token or a position becomes its text. A held call becomes its kind (`HELD_SEND_KEYED`) and its text: the
   answer of the call is read by its kind, which the text does not show.
 - A set becomes the list of its members in the order of their JSON texts.
 - A duration becomes whole microseconds. A time becomes whole milliseconds since the epoch, the precision that every
@@ -22,7 +22,7 @@ from enum import Enum
 from typing import Final, cast
 from uuid import UUID
 
-from horsies import DeferredCall, Error, StepKind
+from horsies import HeldCall, Error, StepKind
 from tests.json_values import Json, JsonObject
 
 _WORD_START: Final[re.Pattern[str]] = re.compile(r'(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])')
@@ -71,7 +71,7 @@ def _members(value: object) -> Json:
     to_text = getattr(value, 'to_text', None)
     if callable(to_text) and not hasattr(value, 'reason'):
         text = str(to_text())
-        return {'kind': kind_of_class(type(value).__name__), 'text': text} if isinstance(value, DeferredCall) else text
+        return {'kind': kind_of_class(type(value).__name__), 'text': text} if isinstance(value, HeldCall) else text
     found: JsonObject = {'kind': kind_of_class(type(value).__name__)}
     if type(value).__str__ is not object.__str__:
         found['text'] = str(value)

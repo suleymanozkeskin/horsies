@@ -244,7 +244,7 @@ fn members_in_recorded_form(
         .into_iter()
         .map(|(name, member)| (name, member.clone()))
         .collect();
-    let is_held_call = kind.starts_with("DEFERRED_");
+    let is_held_call = kind.starts_with("HELD_");
     for (name, _) in &mut members {
         if is_held_call && name == "id" {
             "text".clone_into(name);

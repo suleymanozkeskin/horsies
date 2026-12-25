@@ -176,7 +176,7 @@ async def create_invoice(conn: AsyncConnection, invoice: InvoiceInput) -> Reply:
         if not isinstance(email, SentOnCommit):
             return reply_for(email.reason)  # this transaction can only roll back now
         # A start in a caller transaction is held: horsies applies it after the commit. `run` is the run it makes;
-        # `app.call_answer(started.call)` reads the answer of the apply.
+        # `app.held_answer(started.call)` reads the answer of the apply.
         started = await tx.after_commit.start(invoice_lifecycle, invoice)
         if not isinstance(started, StartHeld):
             return reply_for(started.reason)  # this transaction can only roll back now

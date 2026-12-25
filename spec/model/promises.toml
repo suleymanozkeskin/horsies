@@ -1747,7 +1747,7 @@ promise = "Task runs and workflow runs carry the trace of their caller."
 id = "O16p"
 area = "Outbox and database steps"
 status = "planned"
-promise = "The apply answer of a held call is readable with call_answer."
+promise = "The apply answer of a held call is readable with held_answer."
 
 [[promises]]
 id = "O17"
@@ -1916,7 +1916,7 @@ promise = "A durable run accepts the end request once; the window ends it."
 id = "P8-8"
 area = "Architecture"
 status = "planned"
-promise = "Every id, ref, lost reply and deferred call has one text form and a typed parse."
+promise = "Every id, ref, lost reply and held call has one text form and a typed parse."
 
 [[promises]]
 id = "P8-9"
@@ -2013,7 +2013,7 @@ promise = "A retry policy that breaks a field rule is refused when the task is d
 id = "R07p"
 area = "The shared run"
 status = "planned"
-promise = "tx.after_commit.start writes a held call; rollback writes nothing; call_answer reads it."
+promise = "tx.after_commit.start writes a held call; rollback writes nothing; held_answer reads it."
 
 [[promises]]
 id = "R7"

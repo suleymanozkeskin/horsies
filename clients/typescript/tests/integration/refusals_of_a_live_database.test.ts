@@ -242,7 +242,7 @@ describe("a deadline that passes before the call is applied", () => {
       assertDone(await rt.clock.advance(TWO_MINUTES));
       await idle(rt);
 
-      const { reason } = assertKind(await rt.app.callAnswer(held.call), "NOT_SENT");
+      const { reason } = assertKind(await rt.app.heldAnswer(held.call), "NOT_SENT");
 
       assert.ok(reason.kind === "APPLY_REFUSED" && reason.cause.kind === "INVALID_CALL", JSON.stringify(reason));
       assert.ok(reason.cause.code === "DEADLINE_NOT_AFTER_DUE_TIME", JSON.stringify(reason));
@@ -389,7 +389,7 @@ describe("a database that is not ready for the call", () => {
           );
 
           const held = assertKind(assertKind(committed, "COMMITTED").value, "SEND_HELD");
-          const { reason } = assertKind(await rt.app.callAnswer(held.call), "NOT_READ");
+          const { reason } = assertKind(await rt.app.heldAnswer(held.call), "NOT_READ");
 
           assert.ok(reason.kind === "INVALID_CALL", JSON.stringify(reason));
           assert.ok(reason.code === "APP_DATABASE_NOT_IN_CONFIG", JSON.stringify(reason));

@@ -5,7 +5,7 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::{
-    CallAnswer, Client, CommandOutcome, DeferredSendKeyed, DurableRunRef, GraphRunRef,
+    HeldAnswer, Client, CommandOutcome, HeldSendKeyed, DurableRunRef, GraphRunRef,
     KeyedSendOutcome, NoError, Once, Origin, Reason, ReasonCode, RunEndKind, RunEnded, RunRef,
     RunningSteps, SendHeld, SentOnCommit, SignalDelivery, SignalHeld, SignalOutcome, StartHeld,
     StartOutcome, StepKind, TaskRunOpenCode, TaskRunRef, TaskRunState, WaitError, WorkflowRunEvent,
@@ -32,7 +32,7 @@ const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 
 type KeyedSendHeld = SendHeld<
     TaskRunRef<OrderRef, Done, NoError>,
-    DeferredSendKeyed<TaskRunRef<OrderRef, Done, NoError>>,
+    HeldSendKeyed<TaskRunRef<OrderRef, Done, NoError>>,
 >;
 
 struct Placed {
@@ -168,12 +168,12 @@ async fn scenario(mode: Mode) {
     let started = match answer_of(
         &app,
         &committed.started.call,
-        |answer| matches!(answer, CallAnswer::Resolved(StartOutcome::Started(_))),
+        |answer| matches!(answer, HeldAnswer::Resolved(StartOutcome::Started(_))),
         what,
     )
     .await
     {
-        CallAnswer::Resolved(StartOutcome::Started(started)) => started,
+        HeldAnswer::Resolved(StartOutcome::Started(started)) => started,
         other => panic!("{what}: {other:?}"),
     };
     // guarantee: R07p
@@ -185,12 +185,12 @@ async fn scenario(mode: Mode) {
     match answer_of(
         &app,
         &committed.signalled.call,
-        |answer| matches!(answer, CallAnswer::Resolved(SignalOutcome::Signaled(_))),
+        |answer| matches!(answer, HeldAnswer::Resolved(SignalOutcome::Signaled(_))),
         what,
     )
     .await
     {
-        CallAnswer::Resolved(SignalOutcome::Signaled(_signaled)) => {}
+        HeldAnswer::Resolved(SignalOutcome::Signaled(_signaled)) => {}
         other => panic!("{what}: {other:?}"),
     }
 
@@ -198,12 +198,12 @@ async fn scenario(mode: Mode) {
     let invoiced = match answer_of(
         &app,
         &committed.invoiced.call,
-        |answer| matches!(answer, CallAnswer::Resolved(StartOutcome::Started(_))),
+        |answer| matches!(answer, HeldAnswer::Resolved(StartOutcome::Started(_))),
         what,
     )
     .await
     {
-        CallAnswer::Resolved(StartOutcome::Started(invoiced)) => invoiced,
+        HeldAnswer::Resolved(StartOutcome::Started(invoiced)) => invoiced,
         other => panic!("{what}: {other:?}"),
     };
     // guarantee: O16p
@@ -215,12 +215,12 @@ async fn scenario(mode: Mode) {
     let keyed = match answer_of(
         &app,
         &committed.keyed.call,
-        |answer| matches!(answer, CallAnswer::Resolved(KeyedSendOutcome::Sent(_))),
+        |answer| matches!(answer, HeldAnswer::Resolved(KeyedSendOutcome::Sent(_))),
         what,
     )
     .await
     {
-        CallAnswer::Resolved(KeyedSendOutcome::Sent(keyed)) => keyed,
+        HeldAnswer::Resolved(KeyedSendOutcome::Sent(keyed)) => keyed,
         other => panic!("{what}: {other:?}"),
     };
     // guarantee: P8-3
@@ -555,7 +555,7 @@ async fn txn_01_a_sent_run_is_readable_at_the_commit_and_a_held_start_waits_whil
     pg_tx.commit().await.expect("commit the order transaction");
 
     let visible = app.state(&sent.run).await;
-    let pending = app.call_answer(&held.call).await;
+    let pending = app.held_answer(&held.call).await;
     // guarantee: O22p
     assert!(
         visible.is_ok(),
@@ -569,7 +569,7 @@ async fn txn_01_a_sent_run_is_readable_at_the_commit_and_a_held_start_waits_whil
     assert_eq!(read.origin, Origin::SentByCaller, "{read:?}");
     // guarantee: O22p
     assert!(
-        matches!(&pending, Ok(CallAnswer::CallNotYetApplied)),
+        matches!(&pending, Ok(HeldAnswer::CallNotYetApplied)),
         "the held start before any worker ran: {pending:?}"
     );
     assert_no_run(&app, &held.run, "o1: the held start before any worker ran").await;
@@ -583,12 +583,12 @@ async fn txn_01_a_sent_run_is_readable_at_the_commit_and_a_held_start_waits_whil
     let started = match answer_of(
         &app,
         &held.call,
-        |answer| matches!(answer, CallAnswer::Resolved(StartOutcome::Started(_))),
+        |answer| matches!(answer, HeldAnswer::Resolved(StartOutcome::Started(_))),
         what,
     )
     .await
     {
-        CallAnswer::Resolved(StartOutcome::Started(started)) => started,
+        HeldAnswer::Resolved(StartOutcome::Started(started)) => started,
         other => panic!("{what}: {other:?}"),
     };
     assert_eq!(started.run, held.run, "{what}: {started:?}");
@@ -789,9 +789,9 @@ async fn txn_01_an_open_application_transaction_stops_no_command_on_the_runs_and
         Ok(value) => panic!("to-cancel completed: {value:?}"),
         Err(other) => panic!("to-cancel: {other}"),
     }
-    let not_committed = app.call_answer(&keyed.call).await;
+    let not_committed = app.held_answer(&keyed.call).await;
     assert!(
-        matches!(&not_committed, Ok(CallAnswer::CallNotCommittedYet)),
+        matches!(&not_committed, Ok(HeldAnswer::CallNotCommittedYet)),
         "the held keyed send of the open transaction: {not_committed:?}"
     );
     pg_tx.commit().await.expect("commit the order transaction");
@@ -802,12 +802,12 @@ async fn txn_01_an_open_application_transaction_stops_no_command_on_the_runs_and
         match answer_of(
             &app,
             &signal.call,
-            |answer| matches!(answer, CallAnswer::Resolved(SignalOutcome::NotSignaled(_))),
+            |answer| matches!(answer, HeldAnswer::Resolved(SignalOutcome::NotSignaled(_))),
             what,
         )
         .await
         {
-            CallAnswer::Resolved(SignalOutcome::NotSignaled(reason)) => {
+            HeldAnswer::Resolved(SignalOutcome::NotSignaled(reason)) => {
                 assert_eq!(
                     reason.code(),
                     ReasonCode::RunAlreadyEnded,
@@ -821,12 +821,12 @@ async fn txn_01_an_open_application_transaction_stops_no_command_on_the_runs_and
     match answer_of(
         &app,
         &keyed.call,
-        |answer| matches!(answer, CallAnswer::Resolved(KeyedSendOutcome::Sent(_))),
+        |answer| matches!(answer, HeldAnswer::Resolved(KeyedSendOutcome::Sent(_))),
         what,
     )
     .await
     {
-        CallAnswer::Resolved(KeyedSendOutcome::Sent(replayed)) => {
+        HeldAnswer::Resolved(KeyedSendOutcome::Sent(replayed)) => {
             assert!(replayed.already_sent, "{what}: {replayed:?}");
             assert_eq!(replayed.run, other, "{what}: {replayed:?}");
         }
@@ -836,12 +836,12 @@ async fn txn_01_an_open_application_transaction_stops_no_command_on_the_runs_and
     let invoiced = match answer_of(
         &app,
         &graph.call,
-        |answer| matches!(answer, CallAnswer::Resolved(StartOutcome::Started(_))),
+        |answer| matches!(answer, HeldAnswer::Resolved(StartOutcome::Started(_))),
         what,
     )
     .await
     {
-        CallAnswer::Resolved(StartOutcome::Started(started)) => started.run,
+        HeldAnswer::Resolved(StartOutcome::Started(started)) => started.run,
         other => panic!("{what}: {other:?}"),
     };
     for (run, effect) in [(&sent.run, "confirm"), (&other, "receipt")] {

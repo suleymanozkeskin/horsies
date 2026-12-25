@@ -22,7 +22,7 @@ import horsies._core as _core
 from horsies._outcome_support import track_if_failed
 from horsies._catalog import wire_ops as wo
 from horsies._outcomes import (
-    DeferredCall,
+    HeldCall,
     Err,
     MaybeBatchSent,
     MaybeBatchStarted,
@@ -1204,45 +1204,45 @@ class Horsies(NoWaitApp):
         return OutboxTransaction(self._core, connection, database=database)
 
     @overload
-    def call_answer[R](self, call: DeferredSend[R]) -> CallAnswerOutcome[SendHeldAnswer[R]]:
+    def held_answer[R](self, call: HeldSend[R]) -> HeldAnswerOutcome[SendHeldAnswer[R]]:
         """The answer of a held call after the commit, or where it is now (not committed yet, not applied yet,
         rolled back). One overload per held verb: the answer is that verb's own.
         """
 
     @overload
-    def call_answer[R](self, call: DeferredSendKeyed[R]) -> CallAnswerOutcome[SendKeyedHeldAnswer[R]]: ...
+    def held_answer[R](self, call: HeldSendKeyed[R]) -> HeldAnswerOutcome[SendKeyedHeldAnswer[R]]: ...
 
     @overload
-    def call_answer[R](self, call: DeferredSendBatch[R]) -> CallAnswerOutcome[SendBatchHeldAnswer[R]]: ...
+    def held_answer[R](self, call: HeldSendBatch[R]) -> HeldAnswerOutcome[SendBatchHeldAnswer[R]]: ...
 
     @overload
-    def call_answer[R](self, call: DeferredSendBatchKeyed[R]) -> CallAnswerOutcome[SendBatchKeyedHeldAnswer[R]]: ...
+    def held_answer[R](self, call: HeldSendBatchKeyed[R]) -> HeldAnswerOutcome[SendBatchKeyedHeldAnswer[R]]: ...
 
     @overload
-    def call_answer[R](self, call: DeferredStart[R]) -> CallAnswerOutcome[StartHeldAnswer[R]]: ...
+    def held_answer[R](self, call: HeldStart[R]) -> HeldAnswerOutcome[StartHeldAnswer[R]]: ...
 
     @overload
-    def call_answer[R](self, call: DeferredStartKeyed[R]) -> CallAnswerOutcome[StartKeyedHeldAnswer[R]]: ...
+    def held_answer[R](self, call: HeldStartKeyed[R]) -> HeldAnswerOutcome[StartKeyedHeldAnswer[R]]: ...
 
     @overload
-    def call_answer[R](self, call: DeferredStartBatch[R]) -> CallAnswerOutcome[StartBatchHeldAnswer[R]]: ...
+    def held_answer[R](self, call: HeldStartBatch[R]) -> HeldAnswerOutcome[StartBatchHeldAnswer[R]]: ...
 
     @overload
-    def call_answer[R](self, call: DeferredStartBatchKeyed[R]) -> CallAnswerOutcome[StartBatchKeyedHeldAnswer[R]]: ...
+    def held_answer[R](self, call: HeldStartBatchKeyed[R]) -> HeldAnswerOutcome[StartBatchKeyedHeldAnswer[R]]: ...
 
     @overload
-    def call_answer[S](self, call: DeferredSignal[S]) -> CallAnswerOutcome[SignalHeldAnswer[S]]: ...
+    def held_answer[S](self, call: HeldSignal[S]) -> HeldAnswerOutcome[SignalHeldAnswer[S]]: ...
 
     @overload
-    def call_answer[R, S](self, call: DeferredSignalOrStart[R, S]) -> CallAnswerOutcome[SignalOrStartHeldAnswer[R, S]]: ...
+    def held_answer[R, S](self, call: HeldSignalOrStart[R, S]) -> HeldAnswerOutcome[SignalOrStartHeldAnswer[R, S]]: ...
 
     @overload
-    def call_answer[R](self, call: DeferredRerun[R]) -> CallAnswerOutcome[RerunHeldAnswer[R]]: ...
+    def held_answer[R](self, call: HeldRerun[R]) -> HeldAnswerOutcome[RerunHeldAnswer[R]]: ...
 
     @overload
-    def call_answer[R](self, call: DeferredRerunKeyed[R]) -> CallAnswerOutcome[RerunKeyedHeldAnswer[R]]: ...
+    def held_answer[R](self, call: HeldRerunKeyed[R]) -> HeldAnswerOutcome[RerunKeyedHeldAnswer[R]]: ...
 
-    def call_answer(self, call: DeferredCall) -> Any:
+    def held_answer(self, call: HeldCall) -> Any:
         """The answer of a held call after the commit, or where it is now (not committed yet, not applied yet,
         rolled back). One overload per held verb: the answer is that verb's own.
         """
@@ -1637,7 +1637,7 @@ class CallsNow:
 class CallsAfterCommit:
 
     """`tx.after_commit`: the held calls (`...Held`). The transaction stores the call, and horsies applies it after the
-    commit. The apply can refuse the call when the transaction has already committed: `app.call_answer(held.call)` reads
+    commit. The apply can refuse the call when the transaction has already committed: `app.held_answer(held.call)` reads
     its answer. A rollback leaves no call."""
 
 
@@ -1755,7 +1755,7 @@ class CallsAfterCommit:
     @overload
     def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> TxSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
         """Held: signals the open run of `key`, or starts a new run with `key` and the signal, after the commit.
-        `dedup_key` is optional here: the commit decides whether the call exists, and `app.call_answer` reads it.
+        `dedup_key` is optional here: the commit decides whether the call exists, and `app.held_answer` reads it.
         """
 
     @overload
@@ -1775,7 +1775,7 @@ class CallsAfterCommit:
         dedup_key: str | None = None,
     ) -> Any:
         """Held: signals the open run of `key`, or starts a new run with `key` and the signal, after the commit.
-        `dedup_key` is optional here: the commit decides whether the call exists, and `app.call_answer` reads it.
+        `dedup_key` is optional here: the commit decides whether the call exists, and `app.held_answer` reads it.
         """
         return self._calls.run(
             CallName.SIGNAL_OR_START,
@@ -1852,7 +1852,7 @@ class OutboxCallsAfterCommit:
 
     """`tx.after_commit` of a transaction on an app database: every call writes one outbox row and is held (`...Held`).
     horsies applies it on the horsies database after the commit. The apply can refuse the call:
-    `app.call_answer(held.call)` reads its answer."""
+    `app.held_answer(held.call)` reads its answer."""
 
 
     __slots__ = ('_calls',)
@@ -1985,7 +1985,7 @@ class OutboxCallsAfterCommit:
     @overload
     def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> OutboxSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
         """Held: signals the open run of `key`, or starts a new run with `key` and the signal, after the commit.
-        `dedup_key` is optional here: the commit decides whether the call exists, and `app.call_answer` reads it.
+        `dedup_key` is optional here: the commit decides whether the call exists, and `app.held_answer` reads it.
         """
 
     @overload
@@ -2005,7 +2005,7 @@ class OutboxCallsAfterCommit:
         dedup_key: str | None = None,
     ) -> Any:
         """Held: signals the open run of `key`, or starts a new run with `key` and the signal, after the commit.
-        `dedup_key` is optional here: the commit decides whether the call exists, and `app.call_answer` reads it.
+        `dedup_key` is optional here: the commit decides whether the call exists, and `app.held_answer` reads it.
         """
         return self._calls.run(
             CallName.SIGNAL_OR_START,

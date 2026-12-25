@@ -7,7 +7,7 @@ tags: [typescript, transaction, inTransaction, CallerTransaction, OutboxTransact
 
 # Send in Your Transaction
 
-`app.inTransaction(connection, body)` runs your application SQL and horsies calls in one PostgreSQL transaction. The object of the call says when the call takes effect. A call of `tx.now` is written: its runs exist if and only if the transaction commits. A call of `tx.afterCommit` is held: it commits one row. horsies applies it after the commit, and the apply can refuse it: `NOT_SENT` with `RUN_LIMIT_FULL`, `ID_RANGE_CLOSED` or `APPLY_REFUSED`, or `KEY_CONFLICT`. Read the result with `app.callAnswer`. horsies sends `BEGIN` and `COMMIT` for you.
+`app.inTransaction(connection, body)` runs your application SQL and horsies calls in one PostgreSQL transaction. The object of the call says when the call takes effect. A call of `tx.now` is written: its runs exist if and only if the transaction commits. A call of `tx.afterCommit` is held: it commits one row. horsies applies it after the commit, and the apply can refuse it: `NOT_SENT` with `RUN_LIMIT_FULL`, `ID_RANGE_CLOSED` or `APPLY_REFUSED`, or `KEY_CONFLICT`. Read the result with `app.heldAnswer`. horsies sends `BEGIN` and `COMMIT` for you.
 
 ## The Call
 
@@ -165,7 +165,7 @@ In a database step, `tx.connection.query(text, params)` answers `{ rows, rowCoun
 
 ## Read the Answer of a Held Call
 
-`app.callAnswer(call)` reads what the apply of a held call did. It takes one held verb at a time.
+`app.heldAnswer(call)` reads what the apply of a held call did. It takes one held verb at a time.
 
 | Answer | Meaning |
 |--------|---------|
@@ -246,7 +246,7 @@ try {
 
   // The relay applies the held call after the commit. Read its answer until it is no longer pending.
   for (let tries = 0; tries < 50; tries += 1) {
-    const answer = await app.callAnswer(held.value.call);
+    const answer = await app.heldAnswer(held.value.call);
     if (answer.kind === "CALL_NOT_COMMITTED_YET" || answer.kind === "CALL_NOT_YET_APPLIED") {
       await new Promise((resolve) => setTimeout(resolve, 200));
       continue;

@@ -411,7 +411,7 @@ pub(crate) const EXPECTED_CALL_NAMES: [&str; 63] = [
     "RERUN",
     "REPEAT",
     "RUN_FOR_KEY",
-    "CALL_ANSWER",
+    "HELD_ANSWER",
     "WAIT",
     "WAIT_CHANGE",
     "WAIT_PUBLISHED",

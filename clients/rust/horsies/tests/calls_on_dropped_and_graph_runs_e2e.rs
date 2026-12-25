@@ -8,8 +8,8 @@
 use std::time::Duration;
 
 use horsies::{
-    AllOf, Attempt, AttemptStop, CallAnswer, CallerTransaction, ChangeToken, Client,
-    CommandOutcome, DatabaseStepSpec, DatabaseStepStop, DatabaseStepTask, DeferredCall,
+    AllOf, Attempt, AttemptStop, HeldAnswer, CallerTransaction, ChangeToken, Client,
+    CommandOutcome, DatabaseStepSpec, DatabaseStepStop, DatabaseStepTask, AnyHeldCall,
     Definitions, DurableFunction, DurableFunctionSpec, DurableRunRef, EndRequestAnswer,
     EndRequestOutcome, Execution, FirstOf1, Graph, GraphBuilder, GraphEnd, GraphRunRef, GraphSpec,
     HeldSignalReason, NameKind, NamedTarget, NoError, PageRequest, PublishedValue,
@@ -262,10 +262,10 @@ async fn dropped_run(rt: &TestRuntime) -> ReceiverRun {
 /// Fails unless the apply of a held signal was refused because retention dropped its run.
 #[track_caller]
 fn names_the_drop<R: std::fmt::Debug>(
-    answer: CallAnswer<SignalOutcome<R, HeldSignalReason, horsies::OutcomeUnknowable>>,
+    answer: HeldAnswer<SignalOutcome<R, HeldSignalReason, horsies::OutcomeUnknowable>>,
 ) {
     match answer {
-        CallAnswer::Resolved(SignalOutcome::NotSignaled(
+        HeldAnswer::Resolved(SignalOutcome::NotSignaled(
             HeldSignalReason::RunDroppedByRetention(_),
         )) => {}
         other => panic!("the answer of the held signal: {other:?}"),
@@ -307,7 +307,7 @@ async fn a_signal_in_a_caller_transaction_to_a_dropped_run_is_held_and_its_answe
         .await
         .expect("the signal of the caller transaction answers");
         idle(rt).await;
-        let answer = rt.app().call_answer(&held.call).await;
+        let answer = rt.app().held_answer(&held.call).await;
         names_the_drop(answer.expect("the answer of the held signal"));
     })
     .await;
@@ -319,11 +319,11 @@ async fn a_signal_in_a_database_step_to_a_dropped_run_is_held_and_its_answer_nam
         let run = dropped_run(rt).await;
         let sender = started(rt.app().start(SignalsInStep::call(run)).await);
         let text = output_of(rt, &sender).await;
-        let Ok(DeferredCall::Signal(call)) = DeferredCall::parse(&text) else {
+        let Ok(AnyHeldCall::Signal(call)) = AnyHeldCall::parse(&text) else {
             panic!("the step gives no held signal: {text}");
         };
         idle(rt).await;
-        let answer = rt.app().call_answer(&call).await;
+        let answer = rt.app().held_answer(&call).await;
         names_the_drop(answer.expect("the answer of the held signal"));
     })
     .await;

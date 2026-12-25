@@ -401,7 +401,7 @@ export type CallName =
   | "RERUN"
   | "REPEAT"
   | "RUN_FOR_KEY"
-  | "CALL_ANSWER"
+  | "HELD_ANSWER"
   | "WAIT"
   | "WAIT_CHANGE"
   | "WAIT_PUBLISHED"
@@ -693,7 +693,7 @@ export interface LostReply<R extends LostReplyRetry = LostReplyRetry> extends Re
 /** The lost reply of a command, a schedule create or a schedule fire: the same call again is safe, and its answer says
  * which state it found. `app.repeat` does not take the `MAYBE_…`. */
 export type LostReplyReadsTheState = LostReply<"SAME_CALL_READS_THE_STATE">;
-/** Only from `app.repeat` and `app.callAnswer`: retention removed the record of the first call, so no call can tell
+/** Only from `app.repeat` and `app.heldAnswer`: retention removed the record of the first call, so no call can tell
  * whether it committed. Reconcile by `runIds`, the ids that the call may have made (empty: a call that names no run;
  * read the target of `subject`). */
 export interface OutcomeUnknowable extends FlatReason<"OUTCOME_UNKNOWABLE", "RECONCILE_BY_IDS"> {
@@ -2013,7 +2013,7 @@ export type HeldCallRefusalCode =
   | "CALL_NOT_READABLE";
 /** A call held by `tx.afterCommit` was refused at its apply. The transaction of the caller committed, and nothing of the
  * call was written. `item`: the refused item of a batch, from 0 (absent: the whole call). `code`: the code of the reason
- * that `app.callAnswer` gives, and for `APPLY_REFUSED` the code of its cause. `RUN_ID_TAKEN` and `CALL_NOT_READABLE` are
+ * that `app.heldAnswer` gives, and for `APPLY_REFUSED` the code of its cause. `RUN_ID_TAKEN` and `CALL_NOT_READABLE` are
  * defects of the stored call. */
 export interface HeldCallRefusedEvent {
   readonly kind: "HELD_CALL_REFUSED_EVENT";
@@ -2238,67 +2238,67 @@ export interface RerunOnCommit<R = AnyRunRef> extends Outcome<"RERUN_ON_COMMIT">
 }
 
 /** A call held in a caller transaction (or written to the outbox of an app database): one type per held verb, told
- * apart by `kind`. horsies applies it after the commit; `app.callAnswer(it)` reads the answer of the apply, and only
- * the answers of its own verb. `toText()` stores it; `DeferredCall.parse(text)` reads it back as the closed union
- * `DeferredCall`, with its values left encoded. Only horsies makes one. */
-interface DeferredCallOf<K extends string, R> {
+ * apart by `kind`. horsies applies it after the commit; `app.heldAnswer(it)` reads the answer of the apply, and only
+ * the answers of its own verb. `toText()` stores it; `HeldCall.parse(text)` reads it back as the closed union
+ * `HeldCall`, with its values left encoded. Only horsies makes one. */
+interface HeldCallOf<K extends string, R> {
   readonly kind: K;
   toText(): string;
   readonly [phantom]?: (run: R) => R;
 }
 /** A held send with no key (a send on an app database). */
-export interface DeferredSend<R = AnyTaskRunRef> extends DeferredCallOf<"SEND", R> {}
+export interface HeldSend<R = AnyTaskRunRef> extends HeldCallOf<"SEND", R> {}
 /** A held keyed send. */
-export interface DeferredSendKeyed<R = AnyTaskRunRef> extends DeferredCallOf<"SEND_KEYED", R> {}
+export interface HeldSendKeyed<R = AnyTaskRunRef> extends HeldCallOf<"SEND_KEYED", R> {}
 /** A held send batch with no keys (a batch on an app database). */
-export interface DeferredSendBatch<R = AnyTaskRunRef> extends DeferredCallOf<"SEND_BATCH", R> {}
+export interface HeldSendBatch<R = AnyTaskRunRef> extends HeldCallOf<"SEND_BATCH", R> {}
 /** A held keyed send batch. */
-export interface DeferredSendBatchKeyed<R = AnyTaskRunRef> extends DeferredCallOf<"SEND_BATCH_KEYED", R> {}
+export interface HeldSendBatchKeyed<R = AnyTaskRunRef> extends HeldCallOf<"SEND_BATCH_KEYED", R> {}
 /** A held start with no key. */
-export interface DeferredStart<R = AnyWorkflowRunRef> extends DeferredCallOf<"START", R> {}
+export interface HeldStart<R = AnyWorkflowRunRef> extends HeldCallOf<"START", R> {}
 /** A held keyed start. */
-export interface DeferredStartKeyed<R = AnyWorkflowRunRef> extends DeferredCallOf<"START_KEYED", R> {}
+export interface HeldStartKeyed<R = AnyWorkflowRunRef> extends HeldCallOf<"START_KEYED", R> {}
 /** A held start batch with no keys. */
-export interface DeferredStartBatch<R = AnyWorkflowRunRef> extends DeferredCallOf<"START_BATCH", R> {}
+export interface HeldStartBatch<R = AnyWorkflowRunRef> extends HeldCallOf<"START_BATCH", R> {}
 /** A held keyed start batch. */
-export interface DeferredStartBatchKeyed<R = AnyWorkflowRunRef> extends DeferredCallOf<"START_BATCH_KEYED", R> {}
+export interface HeldStartBatchKeyed<R = AnyWorkflowRunRef> extends HeldCallOf<"START_BATCH_KEYED", R> {}
 /** A held signal. `S`: what the signal answers when it is applied (`SignalSent`, or `SignalAwaitingReply<R>`). */
-export interface DeferredSignal<S = SignalSent> extends DeferredCallOf<"SIGNAL", S> {}
+export interface HeldSignal<S = SignalSent> extends HeldCallOf<"SIGNAL", S> {}
 /** A held signal-or-start. `R`: the run ref of the workflow; `S`: what the signal answers. */
-export interface DeferredSignalOrStart<R = AnyWorkflowRunRef, S = SignalSent>
-  extends DeferredCallOf<"SIGNAL_OR_START", readonly [R, S]> {}
+export interface HeldSignalOrStart<R = AnyWorkflowRunRef, S = SignalSent>
+  extends HeldCallOf<"SIGNAL_OR_START", readonly [R, S]> {}
 /** A held rerun with no key (a rerun on an app database). */
-export interface DeferredRerun<R = AnyRunRef> extends DeferredCallOf<"RERUN", R> {}
+export interface HeldRerun<R = AnyRunRef> extends HeldCallOf<"RERUN", R> {}
 /** A held keyed rerun. */
-export interface DeferredRerunKeyed<R = AnyRunRef> extends DeferredCallOf<"RERUN_KEYED", R> {}
+export interface HeldRerunKeyed<R = AnyRunRef> extends HeldCallOf<"RERUN_KEYED", R> {}
 
 type EncodedTaskRunRef = TaskRunRef<EncodedValue, EncodedValue, EncodedError>;
-/** A stored held call read back by `DeferredCall.parse`, with its values left encoded: the closed union of the held
- * verbs. Switch on `kind`; `app.callAnswer` takes one verb, so narrow first. A rerun is one variant per
+/** A stored held call read back by `HeldCall.parse`, with its values left encoded: the closed union of the held
+ * verbs. Switch on `kind`; `app.heldAnswer` takes one verb, so narrow first. A rerun is one variant per
  * verb (its run is a task-run ref or a workflow-run ref), so there are twelve kinds; the Rust client splits them by
  * the form of the source run. */
-export type DeferredCall =
-  | DeferredSend<EncodedTaskRunRef>
-  | DeferredSendKeyed<EncodedTaskRunRef>
-  | DeferredSendBatch<EncodedTaskRunRef>
-  | DeferredSendBatchKeyed<EncodedTaskRunRef>
-  | DeferredStart<EncodedWorkflowRunRef>
-  | DeferredStartKeyed<EncodedWorkflowRunRef>
-  | DeferredStartBatch<EncodedWorkflowRunRef>
-  | DeferredStartBatchKeyed<EncodedWorkflowRunRef>
-  | DeferredSignal<SignalSent>
-  | DeferredSignalOrStart<EncodedWorkflowRunRef, SignalSent>
-  | DeferredRerun<EncodedTaskRunRef | EncodedWorkflowRunRef>
-  | DeferredRerunKeyed<EncodedTaskRunRef | EncodedWorkflowRunRef>;
-export declare const DeferredCall: {
-  parse(text: string): Ok<DeferredCall> | Err<InvalidCall<ParseDeferredInvalid>>;
+export type HeldCall =
+  | HeldSend<EncodedTaskRunRef>
+  | HeldSendKeyed<EncodedTaskRunRef>
+  | HeldSendBatch<EncodedTaskRunRef>
+  | HeldSendBatchKeyed<EncodedTaskRunRef>
+  | HeldStart<EncodedWorkflowRunRef>
+  | HeldStartKeyed<EncodedWorkflowRunRef>
+  | HeldStartBatch<EncodedWorkflowRunRef>
+  | HeldStartBatchKeyed<EncodedWorkflowRunRef>
+  | HeldSignal<SignalSent>
+  | HeldSignalOrStart<EncodedWorkflowRunRef, SignalSent>
+  | HeldRerun<EncodedTaskRunRef | EncodedWorkflowRunRef>
+  | HeldRerunKeyed<EncodedTaskRunRef | EncodedWorkflowRunRef>;
+export declare const HeldCall: {
+  parse(text: string): Ok<HeldCall> | Err<InvalidCall<ParseHeldCallInvalid>>;
 };
 
 /** (caller transaction) The send is held; after the commit horsies applies it. `run`: its pre-assigned run. `C`: the
- * deferred call of the form (`DeferredSend`, or `DeferredSendKeyed` for a keyed send). */
+ * held call of the form (`HeldSend`, or `HeldSendKeyed` for a keyed send). */
 export interface SendHeld<
   R = AnyTaskRunRef,
-  C extends DeferredSend<R> | DeferredSendKeyed<R> = DeferredSend<R> | DeferredSendKeyed<R>,
+  C extends HeldSend<R> | HeldSendKeyed<R> = HeldSend<R> | HeldSendKeyed<R>,
 > extends Outcome<"SEND_HELD"> {
   readonly run: R;
   readonly call: C;
@@ -2306,7 +2306,7 @@ export interface SendHeld<
 /** (caller transaction) The start is held; after the commit horsies applies it. `run`: its pre-assigned run. */
 export interface StartHeld<
   R = AnyWorkflowRunRef,
-  C extends DeferredStart<R> | DeferredStartKeyed<R> = DeferredStart<R> | DeferredStartKeyed<R>,
+  C extends HeldStart<R> | HeldStartKeyed<R> = HeldStart<R> | HeldStartKeyed<R>,
 > extends Outcome<"START_HELD"> {
   readonly run: R;
   readonly call: C;
@@ -2314,7 +2314,7 @@ export interface StartHeld<
 /** (caller transaction) The batch is held; after the commit horsies applies it. `runs`: the pre-assigned runs. */
 export interface SendBatchHeld<
   R = AnyTaskRunRef,
-  C extends DeferredSendBatch<R> | DeferredSendBatchKeyed<R> = DeferredSendBatch<R> | DeferredSendBatchKeyed<R>,
+  C extends HeldSendBatch<R> | HeldSendBatchKeyed<R> = HeldSendBatch<R> | HeldSendBatchKeyed<R>,
 > extends Outcome<"SEND_BATCH_HELD"> {
   readonly runs: readonly R[];
   readonly call: C;
@@ -2322,35 +2322,35 @@ export interface SendBatchHeld<
 /** (caller transaction) The start batch is held; after the commit horsies applies it. */
 export interface StartBatchHeld<
   R = AnyWorkflowRunRef,
-  C extends DeferredStartBatch<R> | DeferredStartBatchKeyed<R> = DeferredStartBatch<R> | DeferredStartBatchKeyed<R>,
+  C extends HeldStartBatch<R> | HeldStartBatchKeyed<R> = HeldStartBatch<R> | HeldStartBatchKeyed<R>,
 > extends Outcome<"START_BATCH_HELD"> {
   readonly runs: readonly R[];
   readonly call: C;
 }
 /** (caller transaction) The signal is held; after the commit horsies applies it and finds its run then. */
 export interface SignalHeld<S = SignalSent> extends Outcome<"SIGNAL_HELD"> {
-  readonly call: DeferredSignal<S>;
+  readonly call: HeldSignal<S>;
 }
 /** (caller transaction) The signal-or-start is held. `run`: the pre-assigned run of a start. */
 export interface SignalOrStartHeld<R = AnyWorkflowRunRef, S = SignalSent> extends Outcome<"SIGNAL_OR_START_HELD"> {
   readonly run: R;
-  readonly call: DeferredSignalOrStart<R, S>;
+  readonly call: HeldSignalOrStart<R, S>;
 }
-/** (caller transaction) The rerun is held. `run`: its pre-assigned run. `C`: `DeferredRerun`, or `DeferredRerunKeyed`
+/** (caller transaction) The rerun is held. `run`: its pre-assigned run. `C`: `HeldRerun`, or `HeldRerunKeyed`
  * for a keyed rerun. */
 export interface RerunHeld<
   R = AnyRunRef,
-  C extends DeferredRerun<R> | DeferredRerunKeyed<R> = DeferredRerun<R> | DeferredRerunKeyed<R>,
+  C extends HeldRerun<R> | HeldRerunKeyed<R> = HeldRerun<R> | HeldRerunKeyed<R>,
 > extends Outcome<"RERUN_HELD"> {
   readonly run: R;
   readonly call: C;
 }
 
-/** (`callAnswer`) No record yet, and its id window is open: the caller transaction may still be open. */
+/** (`heldAnswer`) No record yet, and its id window is open: the caller transaction may still be open. */
 export interface CallNotCommittedYet extends Outcome<"CALL_NOT_COMMITTED_YET"> {}
-/** (`callAnswer`) The caller transaction committed; horsies has not applied the held call yet. */
+/** (`heldAnswer`) The caller transaction committed; horsies has not applied the held call yet. */
 export interface CallNotYetApplied extends Outcome<"CALL_NOT_YET_APPLIED"> {}
-/** (`callAnswer`) The caller transaction rolled back, or a failover lost it before it reached the new primary; the held
+/** (`heldAnswer`) The caller transaction rolled back, or a failover lost it before it reached the new primary; the held
  * call never applies. */
 export interface CallNotCommitted extends Outcome<"CALL_NOT_COMMITTED"> {}
 
@@ -2825,23 +2825,23 @@ export type RecordedSendOutcome<R = AnyTaskRunRef> = Sent<R> | NotSent<RecordedS
 export type RecordedKeyedSendOutcome<R = AnyTaskRunRef> = Sent<R> | KeyConflict<R> | NotSent<RecordedSendKeyedReason>;
 export type TransactionSendOutcome<R = AnyTaskRunRef> = SentOnCommit<R> | NotSent<TransactionSendReason>;
 export type TransactionKeyedSendOutcome<R = AnyTaskRunRef> =
-  | SendHeld<R, DeferredSendKeyed<R>>
+  | SendHeld<R, HeldSendKeyed<R>>
   | NotSent<TransactionSendKeyedReason>;
 export type TransactionSendBatchOutcome<R = AnyTaskRunRef> =
   | BatchSentOnCommit<R>
   | NotSent<TransactionSendBatchReason>;
 export type TransactionKeyedSendBatchOutcome<R = AnyTaskRunRef> =
-  | SendBatchHeld<R, DeferredSendBatchKeyed<R>>
+  | SendBatchHeld<R, HeldSendBatchKeyed<R>>
   | NotSent<TransactionSendBatchKeyedReason>;
-export type OutboxSendOutcome<R = AnyTaskRunRef> = SendHeld<R, DeferredSend<R>> | NotSent<OutboxSendReason>;
-export type OutboxKeyedSendOutcome<R = AnyTaskRunRef> = SendHeld<R, DeferredSendKeyed<R>> | NotSent<OutboxSendReason>;
+export type OutboxSendOutcome<R = AnyTaskRunRef> = SendHeld<R, HeldSend<R>> | NotSent<OutboxSendReason>;
+export type OutboxKeyedSendOutcome<R = AnyTaskRunRef> = SendHeld<R, HeldSendKeyed<R>> | NotSent<OutboxSendReason>;
 export type OutboxSendBatchOutcome<R = AnyTaskRunRef> =
-  | SendBatchHeld<R, DeferredSendBatch<R>>
+  | SendBatchHeld<R, HeldSendBatch<R>>
   | NotSent<OutboxSendBatchReason>;
 export type OutboxKeyedSendBatchOutcome<R = AnyTaskRunRef> =
-  | SendBatchHeld<R, DeferredSendBatchKeyed<R>>
+  | SendBatchHeld<R, HeldSendBatchKeyed<R>>
   | NotSent<OutboxSendBatchReason>;
-/** What `app.callAnswer` gives for a held send, after the apply. */
+/** What `app.heldAnswer` gives for a held send, after the apply. */
 export type HeldSendAnswer<R = AnyTaskRunRef> = Sent<R> | NotSent<HeldSendReason> | MaybeSent<R, OutcomeUnknowable, never>;
 export type HeldSendKeyedAnswer<R = AnyTaskRunRef> =
   | Sent<R>
@@ -2949,26 +2949,26 @@ export type RecordedKeyedStartOutcome<R = AnyWorkflowRunRef> =
   | KeyConflict<R>
   | NotStarted<RecordedStartKeyedReason>;
 export type TransactionStartOutcome<R = AnyWorkflowRunRef> =
-  | StartHeld<R, DeferredStart<R>>
+  | StartHeld<R, HeldStart<R>>
   | NotStarted<TransactionStartReason>;
 export type TransactionKeyedStartOutcome<R = AnyWorkflowRunRef> =
-  | StartHeld<R, DeferredStartKeyed<R>>
+  | StartHeld<R, HeldStartKeyed<R>>
   | NotStarted<TransactionStartKeyedReason>;
 export type TransactionStartBatchOutcome<R = AnyWorkflowRunRef> =
-  | StartBatchHeld<R, DeferredStartBatch<R>>
+  | StartBatchHeld<R, HeldStartBatch<R>>
   | NotStarted<TransactionStartBatchReason>;
 export type TransactionKeyedStartBatchOutcome<R = AnyWorkflowRunRef> =
-  | StartBatchHeld<R, DeferredStartBatchKeyed<R>>
+  | StartBatchHeld<R, HeldStartBatchKeyed<R>>
   | NotStarted<TransactionStartBatchReason>;
-export type OutboxStartOutcome<R = AnyWorkflowRunRef> = StartHeld<R, DeferredStart<R>> | NotStarted<OutboxStartReason>;
+export type OutboxStartOutcome<R = AnyWorkflowRunRef> = StartHeld<R, HeldStart<R>> | NotStarted<OutboxStartReason>;
 export type OutboxKeyedStartOutcome<R = AnyWorkflowRunRef> =
-  | StartHeld<R, DeferredStartKeyed<R>>
+  | StartHeld<R, HeldStartKeyed<R>>
   | NotStarted<OutboxStartReason>;
 export type OutboxStartBatchOutcome<R = AnyWorkflowRunRef> =
-  | StartBatchHeld<R, DeferredStartBatch<R>>
+  | StartBatchHeld<R, HeldStartBatch<R>>
   | NotStarted<OutboxStartBatchReason>;
 export type OutboxKeyedStartBatchOutcome<R = AnyWorkflowRunRef> =
-  | StartBatchHeld<R, DeferredStartBatchKeyed<R>>
+  | StartBatchHeld<R, HeldStartBatchKeyed<R>>
   | NotStarted<OutboxStartBatchReason>;
 export type HeldStartAnswer<R = AnyWorkflowRunRef> =
   | Started<R>
@@ -3176,10 +3176,10 @@ export type TransactionRerunWorkflowOutcome<R = AnyWorkflowRunRef> =
   | RerunOnCommit<R>
   | NotRerun<TransactionRerunWorkflowReason>;
 export type TransactionRerunKeyedOutcome<R = AnyRunRef> =
-  | RerunHeld<R, DeferredRerunKeyed<R>>
+  | RerunHeld<R, HeldRerunKeyed<R>>
   | NotRerun<TransactionRerunKeyedReason>;
-export type OutboxRerunOutcome<R = AnyRunRef> = RerunHeld<R, DeferredRerun<R>> | NotRerun<OutboxRerunReason>;
-export type OutboxRerunKeyedOutcome<R = AnyRunRef> = RerunHeld<R, DeferredRerunKeyed<R>> | NotRerun<OutboxRerunReason>;
+export type OutboxRerunOutcome<R = AnyRunRef> = RerunHeld<R, HeldRerun<R>> | NotRerun<OutboxRerunReason>;
+export type OutboxRerunKeyedOutcome<R = AnyRunRef> = RerunHeld<R, HeldRerunKeyed<R>> | NotRerun<OutboxRerunReason>;
 export type HeldRerunAnswer<R = AnyRunRef> =
   | Rerun<R>
   | NotRerun<HeldRerunReason>
@@ -3196,8 +3196,8 @@ export type EncodedWorkflowRunRef =
   | DurableRunRef<EncodedValue, EncodedValue, EncodedError>
   | GraphRunRef<EncodedValue, EncodedValue>;
 
-/** What `app.callAnswer` gives besides the answer of the apply. */
-export type CallAnswerPending = CallNotCommittedYet | CallNotYetApplied | CallNotCommitted | NotRead<CallAnswerFaults>;
+/** What `app.heldAnswer` gives besides the answer of the apply. */
+export type HeldAnswerPending = CallNotCommittedYet | CallNotYetApplied | CallNotCommitted | NotRead<HeldAnswerFaults>;
 
 // ── reads and waits ──────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -5497,7 +5497,7 @@ export interface CallsNow {
 
 /** `tx.afterCommit`: the held calls (`…_HELD`). The transaction stores the call in one row, and horsies applies it after
  * the commit, so no horsies writer waits for the transaction of the caller. The apply can refuse the call when the
- * transaction has already committed: `app.callAnswer(held.call)` reads its answer. A rollback leaves no call. */
+ * transaction has already committed: `app.heldAnswer(held.call)` reads its answer. A rollback leaves no call. */
 export interface CallsAfterCommit {
   sendKeyed<I, O, E>(
     task: TaskDefinition<I, O, E>,
@@ -5592,7 +5592,7 @@ export interface CallerTransaction<Conn extends CallerConnection = StepConnectio
 }
 
 /** `tx.afterCommit` of a transaction on an app database. Every call writes one outbox row and is held (`…_HELD`); horsies
- * relays and applies it after the commit. The apply can refuse the call: `app.callAnswer(held.call)` reads its answer. */
+ * relays and applies it after the commit. The apply can refuse the call: `app.heldAnswer(held.call)` reads its answer. */
 export interface OutboxCallsAfterCommit {
   send<I, O, E>(
     task: TaskDefinition<I, O, E>,
@@ -5948,19 +5948,19 @@ export interface Horsies extends WriteCalls<"APP">, RunCommands<"APP"> {
   ): Promise<TransactionOutcome<T>>;
   /** Reads the answer of a held call after the commit of the caller: the outcome of its apply, or that it is not
    * committed yet, not applied yet, or never committed. One form per held verb: it gives the answers of that verb
-   * only. The parsed union `DeferredCall` is refused: switch on its `kind` first. */
-  callAnswer<R>(call: DeferredSend<R>): Promise<HeldSendAnswer<R> | CallAnswerPending>;
-  callAnswer<R>(call: DeferredSendKeyed<R>): Promise<HeldSendKeyedAnswer<R> | CallAnswerPending>;
-  callAnswer<R>(call: DeferredSendBatch<R>): Promise<HeldSendBatchAnswer<R> | CallAnswerPending>;
-  callAnswer<R>(call: DeferredSendBatchKeyed<R>): Promise<HeldSendBatchKeyedAnswer<R> | CallAnswerPending>;
-  callAnswer<R>(call: DeferredStart<R>): Promise<HeldStartAnswer<R> | CallAnswerPending>;
-  callAnswer<R>(call: DeferredStartKeyed<R>): Promise<HeldStartKeyedAnswer<R> | CallAnswerPending>;
-  callAnswer<R>(call: DeferredStartBatch<R>): Promise<HeldStartBatchAnswer<R> | CallAnswerPending>;
-  callAnswer<R>(call: DeferredStartBatchKeyed<R>): Promise<HeldStartBatchKeyedAnswer<R> | CallAnswerPending>;
-  callAnswer<S>(call: DeferredSignal<S>): Promise<HeldSignalAnswer<S> | CallAnswerPending>;
-  callAnswer<R, S>(call: DeferredSignalOrStart<R, S>): Promise<HeldSignalOrStartAnswer<R, S> | CallAnswerPending>;
-  callAnswer<R>(call: DeferredRerun<R>): Promise<HeldRerunAnswer<R> | CallAnswerPending>;
-  callAnswer<R>(call: DeferredRerunKeyed<R>): Promise<HeldRerunKeyedAnswer<R> | CallAnswerPending>;
+   * only. The parsed union `HeldCall` is refused: switch on its `kind` first. */
+  heldAnswer<R>(call: HeldSend<R>): Promise<HeldSendAnswer<R> | HeldAnswerPending>;
+  heldAnswer<R>(call: HeldSendKeyed<R>): Promise<HeldSendKeyedAnswer<R> | HeldAnswerPending>;
+  heldAnswer<R>(call: HeldSendBatch<R>): Promise<HeldSendBatchAnswer<R> | HeldAnswerPending>;
+  heldAnswer<R>(call: HeldSendBatchKeyed<R>): Promise<HeldSendBatchKeyedAnswer<R> | HeldAnswerPending>;
+  heldAnswer<R>(call: HeldStart<R>): Promise<HeldStartAnswer<R> | HeldAnswerPending>;
+  heldAnswer<R>(call: HeldStartKeyed<R>): Promise<HeldStartKeyedAnswer<R> | HeldAnswerPending>;
+  heldAnswer<R>(call: HeldStartBatch<R>): Promise<HeldStartBatchAnswer<R> | HeldAnswerPending>;
+  heldAnswer<R>(call: HeldStartBatchKeyed<R>): Promise<HeldStartBatchKeyedAnswer<R> | HeldAnswerPending>;
+  heldAnswer<S>(call: HeldSignal<S>): Promise<HeldSignalAnswer<S> | HeldAnswerPending>;
+  heldAnswer<R, S>(call: HeldSignalOrStart<R, S>): Promise<HeldSignalOrStartAnswer<R, S> | HeldAnswerPending>;
+  heldAnswer<R>(call: HeldRerun<R>): Promise<HeldRerunAnswer<R> | HeldAnswerPending>;
+  heldAnswer<R>(call: HeldRerunKeyed<R>): Promise<HeldRerunKeyedAnswer<R> | HeldAnswerPending>;
   /** Waits until the run ends, up to `maxWait` (>= 0, no maximum). A `maxWait` of zero reads the current answer once:
    * `STILL_OPEN` when the run is open (zero is a length, not a sentinel). A pause is not an end: the wait goes on. The
    * app waits below take the same `maxWait`; the durable waits of a workflow body take `until` > 0. */
@@ -7223,8 +7223,8 @@ export type RunForKeyInvalid = "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "TEXT
 export type RunForKeyFaults =
   | TransientError<RunForKeyTransient> | DeployError<RunForKeyDeploy> | InvalidCall<RunForKeyInvalid>;
 
-// profile call_answer
-export type CallAnswerTransient =
+// profile held_answer
+export type HeldAnswerTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
@@ -7235,7 +7235,7 @@ export type CallAnswerTransient =
   | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
   | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
   | "DATABASE_STATEMENT_COMPLETION_UNKNOWN" | "APP_DATABASE_UNREACHABLE";
-export type CallAnswerDeploy =
+export type HeldAnswerDeploy =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
@@ -7245,9 +7245,9 @@ export type CallAnswerDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "RUN_VALUE_UNREADABLE"
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED" | "APP_DATABASE_READ_REFUSED";
-export type CallAnswerInvalid = "CALL_OF_ANOTHER_DATABASE" | "CALL_STORAGE_MISMATCH" | "APP_DATABASE_NOT_IN_CONFIG";
-export type CallAnswerFaults =
-  | TransientError<CallAnswerTransient> | DeployError<CallAnswerDeploy> | InvalidCall<CallAnswerInvalid>;
+export type HeldAnswerInvalid = "CALL_OF_ANOTHER_DATABASE" | "CALL_STORAGE_MISMATCH" | "APP_DATABASE_NOT_IN_CONFIG";
+export type HeldAnswerFaults =
+  | TransientError<HeldAnswerTransient> | DeployError<HeldAnswerDeploy> | InvalidCall<HeldAnswerInvalid>;
 
 // profile list_runs
 export type ListRunsTransient =
@@ -8352,11 +8352,11 @@ export type ParseLostInvalid =
   | "TEXT_FORM_MALFORMED" | "TEXT_OF_ANOTHER_KIND" | "TEXT_FROM_NEWER_FORMAT" | "TEXT_OF_ANOTHER_DEFINITION";
 export type ParseLostFaults = InvalidCall<ParseLostInvalid>;
 
-// profile parse_deferred
-export type ParseDeferredInvalid =
+// profile parse_held_call
+export type ParseHeldCallInvalid =
   | "TEXT_FORM_MALFORMED" | "TEXT_OF_ANOTHER_KIND" | "TEXT_FROM_NEWER_FORMAT" | "CALL_OF_ANOTHER_DATABASE"
   | "CALL_STORAGE_MISMATCH";
-export type ParseDeferredFaults = InvalidCall<ParseDeferredInvalid>;
+export type ParseHeldCallFaults = InvalidCall<ParseHeldCallInvalid>;
 
 // profile fire_times
 export type FireTimesInvalid =

@@ -1,5 +1,5 @@
 //! Offline unit tests for `#[derive(HorsiesError)]`, `NoError`, ID `FromStr` /
-//! `Display`, `std::error::Error` impls on wait & refusal errors, `DeferredCall`
+//! `Display`, `std::error::Error` impls on wait & refusal errors, `AnyHeldCall`
 //! and lost-call text parsing, and `ValueCodec`.
 
 use std::error::Error;
@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use horsies::{
     Attempt, AttemptStop, CallName, ChangeToken, CodecContext, Config, Database, Decoded,
-    DeferredCall, Definitions, Execution, FeedPosition, HorsiesError, InvalidCall, NoError,
+    AnyHeldCall, Definitions, Execution, FeedPosition, HorsiesError, InvalidCall, NoError,
     PageCursor, ParseInvalid, ParseLostInvalid, QuarantineId, Queue, ReasonCode, Retention, Retry,
     Task, TaskRunId, TaskSpec, ValueCodec, WorkerId, WorkflowRunId,
 };
@@ -183,8 +183,8 @@ fn failure_and_refusal_types_implement_std_error() {
 
 #[test]
 fn deferred_call_and_lost_send_parse_refuse_corrupt_text() {
-    let err = DeferredCall::parse("not-valid-deferred-call").expect_err("corrupt text must fail");
-    assert_eq!(err.code, horsies::ParseDeferredInvalid::TextFormMalformed);
+    let err = AnyHeldCall::parse("not-valid-held-call").expect_err("corrupt text must fail");
+    assert_eq!(err.code, horsies::ParseHeldCallInvalid::TextFormMalformed);
 
     let err = ChargeTask::parse_lost_send("corrupt-lost-send")
         .expect_err("corrupt lost send text must fail");
@@ -193,12 +193,12 @@ fn deferred_call_and_lost_send_parse_refuse_corrupt_text() {
 
 #[test]
 fn a_held_call_text_above_its_bound_is_refused_as_malformed_with_its_size() {
-    let kind = TextFormKind::DeferredCall;
+    let kind = TextFormKind::AnyHeldCall;
     let size = kind.max_bytes() + 1;
-    let refused = DeferredCall::parse(&filled(kind, size)).expect_err("the text is no held call");
+    let refused = AnyHeldCall::parse(&filled(kind, size)).expect_err("the text is no held call");
     assert_eq!(
         refused.code,
-        horsies::ParseDeferredInvalid::TextFormMalformed
+        horsies::ParseHeldCallInvalid::TextFormMalformed
     );
     names_the_size(&refused.detail, kind, size);
 }

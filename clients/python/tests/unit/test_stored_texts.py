@@ -45,7 +45,7 @@ _KINDS: Final[tuple[tuple[str, _Parse, str, int, int], ...]] = (
     ('FeedPosition', horsies.FeedPosition.parse, 'fp_', 5_000, 64),
     ('ChangeToken', horsies.ChangeToken.parse, 'ct_', 5_000, 256),
     ('PageCursor', horsies.PageCursor.parse, 'pc_', 5_000, 1_024),
-    ('DeferredCall', horsies.DeferredCall.parse, 'dc_', 32_768, 32_768),
+    ('HeldCall', horsies.HeldCall.parse, 'dc_', 32_768, 32_768),
 )
 _each_kind = pytest.mark.parametrize(
     ('kind', 'parse', 'prefix', 'too_many', 'size_limit'), _KINDS, ids=[row[0] for row in _KINDS]
@@ -125,7 +125,7 @@ def test_each_refusal_of_the_core_gives_a_code_that_every_parse_call_declares() 
     ('core_function', 'parse'),
     [
         ('parse_task_run_id', horsies.TaskRunId.parse),
-        ('parse_deferred_call', horsies.DeferredCall.parse),
+        ('parse_deferred_call', horsies.HeldCall.parse),
         ('lost_call_subtag', horsies.parse_lost_call),
     ],
 )

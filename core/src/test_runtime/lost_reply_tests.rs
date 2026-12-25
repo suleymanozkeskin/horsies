@@ -304,7 +304,7 @@ impl Fx {
         caller.commit().await;
         answer["outcome"]["call"]["text"]
             .as_str()
-            .expect("the text form of the deferred call")
+            .expect("the text form of the held call")
             .to_owned()
     }
 

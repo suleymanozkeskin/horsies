@@ -169,7 +169,7 @@ async def test_a_held_send_that_is_applied_after_its_deadline_is_not_sent(db_url
                 assert isinstance(held, horsies.SendHeld), held
         await _pass_two_minutes(rt)
         await _idle(rt)
-        answer = await rt.app.call_answer(held.call)
+        answer = await rt.app.held_answer(held.call)
     match answer:
         case horsies.NotSent(
             reason=horsies.ApplyRefused(
@@ -338,7 +338,7 @@ async def test_the_answer_of_a_held_call_of_an_app_database_that_the_app_does_no
                 async with connection.transaction():
                     held = await app.transaction(connection, database='orders').after_commit.send(_echo, 'x')
                     assert isinstance(held, horsies.SendHeld), held
-        read = await rt.app.call_answer(held.call)
+        read = await rt.app.held_answer(held.call)
     match read:
         case horsies.NotRead(reason=horsies.InvalidCall(code=horsies.InvalidCallCode.APP_DATABASE_NOT_IN_CONFIG)):
             pass

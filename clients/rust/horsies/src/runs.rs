@@ -647,7 +647,7 @@ impl<In, T, E> TaskRunRef<In, T, E> {
         self.task_name.as_deref().unwrap_or("")
     }
 
-    /// A ref from the id alone with any phantom type parameters (for `DeferredCall::parse` of a `TaskById` call).
+    /// A ref from the id alone with any phantom type parameters (for `AnyHeldCall::parse` of a `TaskById` call).
     pub(crate) fn of_id_any(id: TaskRunId) -> TaskRunRef<In, T, E> {
         TaskRunRef {
             id,
@@ -735,7 +735,7 @@ impl<In, T, E> DurableRunRef<In, T, E> {
         RunId::Workflow(self.id.clone())
     }
 
-    /// A ref from the id alone with any phantom type parameters (for `DeferredCall::parse` of a `WorkflowById` call).
+    /// A ref from the id alone with any phantom type parameters (for `AnyHeldCall::parse` of a `WorkflowById` call).
     pub(crate) fn of_id_any(id: WorkflowRunId) -> DurableRunRef<In, T, E> {
         DurableRunRef {
             id,
@@ -816,7 +816,7 @@ impl<In, T> GraphRunRef<In, T> {
         RunId::Workflow(self.id.clone())
     }
 
-    /// A ref from the id alone with any phantom type parameters (for `DeferredCall::parse` of a `WorkflowById` call).
+    /// A ref from the id alone with any phantom type parameters (for `AnyHeldCall::parse` of a `WorkflowById` call).
     pub(crate) fn of_id_any(id: WorkflowRunId) -> GraphRunRef<In, T> {
         GraphRunRef {
             id,
@@ -2655,7 +2655,7 @@ pub enum HeldCallDefinition {
     CallNotReadable,
 }
 
-/// Why the apply refused a held call: the code of the reason that `call_answer` gives.
+/// Why the apply refused a held call: the code of the reason that `held_answer` gives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeldCallReason {
     KeyConflict,

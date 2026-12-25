@@ -1569,102 +1569,6 @@ code_set!(ApplyRefusedInvalid => InvalidCallCode {
     SignalNotDeclared, SignalNameReserved, InputNotJson,
 });
 
-/// The `DeployError` codes of the calls of profile `call_answer`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum CallAnswerDeploy {
-    DatabaseServerDiskFull,
-    DatabaseAuthenticationRefused,
-    DatabasePermissionDenied,
-    DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient,
-    DatabaseSchemaOlderThanClient,
-    DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient,
-    DatabaseOfOtherClientFamily,
-    DatabaseConfigurationLimitReached,
-    DatabaseDropped,
-    AppDatabaseReadRefused,
-    RunValueUnreadable,
-    RunErrorCodeUnknown,
-    ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable,
-    DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing,
-    DatabaseColumnMissing,
-    DatabaseFunctionMissing,
-    DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded,
-    DatabaseInstallationTableMissing,
-    DatabaseConnectionVariableRefused,
-}
-
-code_set!(CallAnswerDeploy => DeployCode {
-    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
-    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
-    DatabaseDropped, AppDatabaseReadRefused, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused,
-    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-});
-
-/// The `InvalidCall` codes of the calls of profile `call_answer`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum CallAnswerInvalid {
-    AppDatabaseNotInConfig,
-    CallOfAnotherDatabase,
-    CallStorageMismatch,
-}
-
-code_set!(CallAnswerInvalid => InvalidCallCode {
-    AppDatabaseNotInConfig, CallOfAnotherDatabase, CallStorageMismatch,
-});
-
-/// The `TransientError` codes of the calls of profile `call_answer`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum CallAnswerTransient {
-    DatabaseUnreachable,
-    DatabaseConnectionLost,
-    DatabasePoolWaitTimedOut,
-    DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted,
-    DatabaseServerOutOfMemory,
-    DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack,
-    DatabaseLockWaitTimedOut,
-    DatabaseStatementTimedOut,
-    DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown,
-    AppDatabaseUnreachable,
-    DatabaseServerInternalError,
-    DatabaseConnectionException,
-    DatabaseConnectionRejected,
-    DatabaseConnectionClosed,
-    DatabaseConnectionDiscarded,
-    DatabaseProtocolViolation,
-    DatabaseIdleInTransactionSessionTimeout,
-    DatabaseTransactionResolutionUnknown,
-    DatabaseDeadlockDetected,
-    DatabaseTransactionIntegrityViolation,
-    DatabaseServerAdminShutdown,
-    DatabaseServerCrashShutdown,
-    DatabaseObjectNotInPrerequisiteState,
-    DatabaseObjectInUse,
-    DatabaseStorageFailed,
-}
-
-code_set!(CallAnswerTransient => TransientCode {
-    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown, AppDatabaseUnreachable, DatabaseServerInternalError,
-    DatabaseConnectionException, DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded,
-    DatabaseProtocolViolation, DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown,
-    DatabaseDeadlockDetected, DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown,
-    DatabaseServerCrashShutdown, DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
-});
-
 /// The `Cancelled` codes of the calls of profile `child_end`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ChildEndCancel {
@@ -2300,6 +2204,102 @@ code_set!(FireTimesInvalid => InvalidCallCode {
     CountOutOfRange, DurationOutOfRange, TimeZoneMissing, TextFormMalformed, TextOfAnotherKind, TextFromNewerFormat,
     DurationOverMaximum, TimeBeforeMinimum, TimeNotWholeMicroseconds, DurationNotWholeMicroseconds,
     WindowEndsBeforeStart,
+});
+
+/// The `DeployError` codes of the calls of profile `held_answer`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HeldAnswerDeploy {
+    DatabaseServerDiskFull,
+    DatabaseAuthenticationRefused,
+    DatabasePermissionDenied,
+    DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient,
+    DatabaseSchemaOlderThanClient,
+    DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily,
+    DatabaseConfigurationLimitReached,
+    DatabaseDropped,
+    AppDatabaseReadRefused,
+    RunValueUnreadable,
+    RunErrorCodeUnknown,
+    ValueCodecRefused,
+    DatabaseConnectionSettingsUnreadable,
+    DatabaseDataCorrupted,
+    DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing,
+    DatabaseColumnMissing,
+    DatabaseFunctionMissing,
+    DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
+}
+
+code_set!(HeldAnswerDeploy => DeployCode {
+    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseConfigurationLimitReached,
+    DatabaseDropped, AppDatabaseReadRefused, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused,
+    DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
+});
+
+/// The `InvalidCall` codes of the calls of profile `held_answer`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HeldAnswerInvalid {
+    AppDatabaseNotInConfig,
+    CallOfAnotherDatabase,
+    CallStorageMismatch,
+}
+
+code_set!(HeldAnswerInvalid => InvalidCallCode {
+    AppDatabaseNotInConfig, CallOfAnotherDatabase, CallStorageMismatch,
+});
+
+/// The `TransientError` codes of the calls of profile `held_answer`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HeldAnswerTransient {
+    DatabaseUnreachable,
+    DatabaseConnectionLost,
+    DatabasePoolWaitTimedOut,
+    DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted,
+    DatabaseServerOutOfMemory,
+    DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack,
+    DatabaseLockWaitTimedOut,
+    DatabaseStatementTimedOut,
+    DatabaseServerUnavailable,
+    DatabaseStatementCompletionUnknown,
+    AppDatabaseUnreachable,
+    DatabaseServerInternalError,
+    DatabaseConnectionException,
+    DatabaseConnectionRejected,
+    DatabaseConnectionClosed,
+    DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation,
+    DatabaseIdleInTransactionSessionTimeout,
+    DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected,
+    DatabaseTransactionIntegrityViolation,
+    DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown,
+    DatabaseObjectNotInPrerequisiteState,
+    DatabaseObjectInUse,
+    DatabaseStorageFailed,
+}
+
+code_set!(HeldAnswerTransient => TransientCode {
+    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
+    DatabaseStatementCompletionUnknown, AppDatabaseUnreachable, DatabaseServerInternalError,
+    DatabaseConnectionException, DatabaseConnectionRejected, DatabaseConnectionClosed, DatabaseConnectionDiscarded,
+    DatabaseProtocolViolation, DatabaseIdleInTransactionSessionTimeout, DatabaseTransactionResolutionUnknown,
+    DatabaseDeadlockDetected, DatabaseTransactionIntegrityViolation, DatabaseServerAdminShutdown,
+    DatabaseServerCrashShutdown, DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
 /// The `DeployError` codes of the calls of profile `limit_command`.
@@ -3247,9 +3247,9 @@ code_set!(OutboxInstallTransient => TransientCode {
     DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
-/// The `InvalidCall` codes of the calls of profile `parse_deferred`.
+/// The `InvalidCall` codes of the calls of profile `parse_held_call`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ParseDeferredInvalid {
+pub enum ParseHeldCallInvalid {
     TextFormMalformed,
     TextOfAnotherKind,
     TextFromNewerFormat,
@@ -3257,7 +3257,7 @@ pub enum ParseDeferredInvalid {
     CallStorageMismatch,
 }
 
-code_set!(ParseDeferredInvalid => InvalidCallCode {
+code_set!(ParseHeldCallInvalid => InvalidCallCode {
     TextFormMalformed, TextOfAnotherKind, TextFromNewerFormat, CallOfAnotherDatabase, CallStorageMismatch,
 });
 
@@ -14733,34 +14733,34 @@ impl FromAnyRefusal for OutboxBatchReason {
     }
 }
 
-/// The reasons of `app.call_answer:NotRead`.
+/// The reasons of `app.held_answer:NotRead`.
 #[derive(Debug, Clone, PartialEq)]
-pub enum CallAnswerReadReason {
-    InvalidCall(InvalidCall<CallAnswerInvalid>),
-    DeployError(DeployError<CallAnswerDeploy>),
-    TransientError(TransientError<CallAnswerTransient>),
+pub enum HeldAnswerReadReason {
+    InvalidCall(InvalidCall<HeldAnswerInvalid>),
+    DeployError(DeployError<HeldAnswerDeploy>),
+    TransientError(TransientError<HeldAnswerTransient>),
 }
 
-reason_set!(CallAnswerReadReason {
+reason_set!(HeldAnswerReadReason {
     InvalidCall,
     DeployError,
     TransientError
 });
 
-impl FromAnyRefusal for CallAnswerReadReason {
+impl FromAnyRefusal for HeldAnswerReadReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
-                .map(CallAnswerReadReason::InvalidCall)
+                .map(HeldAnswerReadReason::InvalidCall)
                 .map_err(AnyRefusal::InvalidCall),
             AnyRefusal::DeployError(found) => found
                 .narrow()
-                .map(CallAnswerReadReason::DeployError)
+                .map(HeldAnswerReadReason::DeployError)
                 .map_err(AnyRefusal::DeployError),
             AnyRefusal::TransientError(found) => found
                 .narrow()
-                .map(CallAnswerReadReason::TransientError)
+                .map(HeldAnswerReadReason::TransientError)
                 .map_err(AnyRefusal::TransientError),
             other @ (AnyRefusal::KeyConflict { .. }
             | AnyRefusal::ScheduleNameTaken
@@ -22790,7 +22790,7 @@ pub(crate) const REASON_SET_USES: &[(&str, &[&str])] = &[
             "outbox_calls_after_commit.start_batch_keyed:NotStarted",
         ],
     ),
-    ("CallAnswerReadReason", &["app.call_answer:NotRead"]),
+    ("HeldAnswerReadReason", &["app.held_answer:NotRead"]),
     (
         "ReadReason",
         &[
@@ -23100,27 +23100,6 @@ pub(crate) fn exact_code_sets() -> Vec<(&'static str, Vec<ReasonCode>)> {
                 .collect(),
         ),
         (
-            "CallAnswerDeploy",
-            CallAnswerDeploy::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "CallAnswerInvalid",
-            CallAnswerInvalid::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
-            "CallAnswerTransient",
-            CallAnswerTransient::ALL
-                .iter()
-                .map(|code| ReasonCode::from(*code))
-                .collect(),
-        ),
-        (
             "ChildEndCancel",
             ChildEndCancel::ALL
                 .iter()
@@ -23270,6 +23249,27 @@ pub(crate) fn exact_code_sets() -> Vec<(&'static str, Vec<ReasonCode>)> {
         (
             "FireTimesInvalid",
             FireTimesInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "HeldAnswerDeploy",
+            HeldAnswerDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "HeldAnswerInvalid",
+            HeldAnswerInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "HeldAnswerTransient",
+            HeldAnswerTransient::ALL
                 .iter()
                 .map(|code| ReasonCode::from(*code))
                 .collect(),
@@ -23478,8 +23478,8 @@ pub(crate) fn exact_code_sets() -> Vec<(&'static str, Vec<ReasonCode>)> {
                 .collect(),
         ),
         (
-            "ParseDeferredInvalid",
-            ParseDeferredInvalid::ALL
+            "ParseHeldCallInvalid",
+            ParseHeldCallInvalid::ALL
                 .iter()
                 .map(|code| ReasonCode::from(*code))
                 .collect(),

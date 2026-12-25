@@ -778,7 +778,7 @@ async def test_caller_transaction_send_start_and_rerun(db_url: str) -> None:
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_start_in_a_caller_transaction_is_held_then_applied_after_commit_and_never_after_rollback(db_url: str) -> None:
-    """A start in a caller transaction is `StartHeld`; `call_answer` reads `Started` after a commit and `CallNotCommitted` after a rollback."""
+    """A start in a caller transaction is `StartHeld`; `held_answer` reads `Started` after a commit and `CallNotCommitted` after a rollback."""
     async with await _open_rt(db_url) as rt:
         async with await psycopg.AsyncConnection.connect(db_url) as conn:
             async with conn.transaction():
@@ -786,7 +786,7 @@ async def test_start_in_a_caller_transaction_is_held_then_applied_after_commit_a
                 assert isinstance(held, horsies.StartHeld)
                 committed = held
         await _idle(rt)
-        answer = await rt.app.call_answer(committed.call)
+        answer = await rt.app.held_answer(committed.call)
         assert isinstance(answer, horsies.Started), answer
         end = await rt.app.wait(answer.run, max_wait=timedelta(seconds=5))
         assert isinstance(end, horsies.Completed) and end.value == 13
@@ -802,7 +802,7 @@ async def test_start_in_a_caller_transaction_is_held_then_applied_after_commit_a
         assert rolled_back is not None
         await _idle(rt)
         # SAFETY: the held call of the rolled-back transaction is the held start answer that `StartHeld` carries
-        answer2 = await rt.app.call_answer(cast('horsies.StartHeld[horsies.GraphRunRef[int, int]]', rolled_back).call)
+        answer2 = await rt.app.held_answer(cast('horsies.StartHeld[horsies.GraphRunRef[int, int]]', rolled_back).call)
         assert isinstance(answer2, (horsies.CallNotCommitted, horsies.CallNotCommittedYet)), answer2
 
 
@@ -960,8 +960,8 @@ async def test_database_step_tx_signal_is_delivered_after_the_commit_and_never_a
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_a_stored_held_call_text_parses_back_to_the_call_of_its_verb_and_gives_the_same_answer(db_url: str) -> None:
-    """`DeferredCall.parse(call.to_text())` of a held start and a held keyed send gives the deferred call of the same verb;
-    `call_answer` of the parsed call reads the same answer, with refs that carry the recorded definition."""
+    """`HeldCall.parse(call.to_text())` of a held start and a held keyed send gives the held call of the same verb;
+    `held_answer` of the parsed call reads the same answer, with refs that carry the recorded definition."""
     async with await _open_rt(db_url) as rt:
         async with await psycopg.AsyncConnection.connect(db_url) as conn:
             async with conn.transaction():
@@ -969,18 +969,18 @@ async def test_a_stored_held_call_text_parses_back_to_the_call_of_its_verb_and_g
                 started = await tx.after_commit.start(_child_flow, 4)
                 sent = await tx.after_commit.send_keyed(_double_task, 5, key=horsies.Once('parse-key', keep=timedelta(days=1)))
                 assert isinstance(started, horsies.StartHeld) and isinstance(sent, horsies.SendHeld)
-        parsed_start = horsies.DeferredCall.parse(started.call.to_text())
-        parsed_send = horsies.DeferredCall.parse(sent.call.to_text())
+        parsed_start = horsies.HeldCall.parse(started.call.to_text())
+        parsed_send = horsies.HeldCall.parse(sent.call.to_text())
         assert isinstance(parsed_start, horsies.Ok) and isinstance(parsed_send, horsies.Ok)
-        assert isinstance(parsed_start.value, horsies.DeferredStart)
-        assert isinstance(parsed_send.value, horsies.DeferredSendKeyed)
+        assert isinstance(parsed_start.value, horsies.HeldStart)
+        assert isinstance(parsed_send.value, horsies.HeldSendKeyed)
         assert parsed_start.value == started.call and parsed_send.value == sent.call
         await _idle(rt)
-        start_answer = await rt.app.call_answer(parsed_start.value)
+        start_answer = await rt.app.held_answer(parsed_start.value)
         assert isinstance(start_answer, horsies.Started), start_answer
         assert isinstance(start_answer.run, horsies.DurableRunRef)
         assert (start_answer.run.workflow_name, start_answer.run.workflow_version) == ('child_flow', 1)
         assert start_answer.run.id == started.run.id
-        send_answer = await rt.app.call_answer(parsed_send.value)
+        send_answer = await rt.app.held_answer(parsed_send.value)
         assert isinstance(send_answer, horsies.Sent), send_answer
         assert send_answer.run.task_name == 'double_task' and send_answer.run.id == sent.run.id

@@ -6,7 +6,7 @@ import { HorsiesDefect } from "../../horsies/src/defect.ts";
 
 import {
   ChangeToken,
-  DeferredCall,
+  HeldCall,
   defineDurableFunction,
   defineTask,
   Duration,
@@ -382,23 +382,23 @@ describe("opaque text IDs, parsers, and refs via native bridge", () => {
   // A held call text names its verb and the definition of its runs, so a text that the core reads comes from a real
   // held call: `tests/integration/caller_tx_and_subsurfaces.test.ts` reads real texts back. A framed text with a made-up
   // payload is refused, and so are a malformed text and a text of another kind.
-  it("rejects a made-up, a malformed and a wrong-kind DeferredCall text", () => {
-    const madeUp = DeferredCall.parse(sampleDeferredCall);
+  it("rejects a made-up, a malformed and a wrong-kind HeldCall text", () => {
+    const madeUp = HeldCall.parse(sampleDeferredCall);
 
     assert.equal(madeUp.kind, "ERR");
     assert.equal(madeUp.error.code, "TEXT_FORM_MALFORMED");
 
-    const newer = DeferredCall.parse(newerDeferredCall);
+    const newer = HeldCall.parse(newerDeferredCall);
 
     assert.equal(newer.kind, "ERR");
     assert.equal(newer.error.code, "TEXT_FROM_NEWER_FORMAT");
 
-    const malformed = DeferredCall.parse("dc_broken");
+    const malformed = HeldCall.parse("dc_broken");
 
     assert.equal(malformed.kind, "ERR");
     assert.equal(malformed.error.code, "TEXT_FORM_MALFORMED");
 
-    const wrongKind = DeferredCall.parse(formattedTaskRunId);
+    const wrongKind = HeldCall.parse(formattedTaskRunId);
 
     assert.equal(wrongKind.kind, "ERR");
     assert.equal(wrongKind.error.code, "TEXT_OF_ANOTHER_KIND");
@@ -421,7 +421,7 @@ describe("opaque text IDs, parsers, and refs via native bridge", () => {
     ["FeedPosition", FeedPosition.parse(`fp_${BODY}`), 5_003, 64],
     ["ChangeToken", ChangeToken.parse(`ct_${BODY}`), 5_003, 256],
     ["PageCursor", PageCursor.parse(`pc_${BODY}`), 5_003, 1_024],
-    ["DeferredCall", DeferredCall.parse(`dc_${CALL_BODY}`), 32_771, 32_768],
+    ["HeldCall", HeldCall.parse(`dc_${CALL_BODY}`), 32_771, 32_768],
   ];
 
   for (const [name, parsed, size, bound] of TOO_LONG) {

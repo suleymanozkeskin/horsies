@@ -2,17 +2,17 @@
 // `clients/python/tests/neutral_outcomes.py`; both name the members in snake case.
 //
 // - An object keeps its `kind`; a run ref gets the kind of its form (`TASK_RUN_REF`, `DURABLE_RUN_REF`, `GRAPH_RUN_REF`).
-// - An id, a token or a position becomes its text. A held call becomes its kind (`DEFERRED_SEND_KEYED`) and its text. A
+// - An id, a token or a position becomes its text. A held call becomes its kind (`HELD_SEND_KEYED`) and its text. A
 //   set becomes the list of its members in the order of their JSON texts. A member with no value is left out.
 // - A duration becomes whole microseconds. A time becomes whole milliseconds since the epoch. Bytes become base64 text.
 
-import type { DeferredCall } from "../../horsies/src/index.ts";
+import type { HeldCall } from "../../horsies/src/index.ts";
 import { isInstant } from "../../horsies/src/engine/value_kinds.ts";
 
 export type Json = null | boolean | number | string | readonly Json[] | { readonly [member: string]: Json };
 
-/** The kinds of a held call (`DeferredCall`). An id has a kind of its own beside its text. */
-const HELD_CALLS: ReadonlySet<string> = new Set<DeferredCall["kind"]>([
+/** The kinds of a held call (`HeldCall`). An id has a kind of its own beside its text. */
+const HELD_CALLS: ReadonlySet<string> = new Set<HeldCall["kind"]>([
   "SEND",
   "SEND_KEYED",
   "SEND_BATCH",
@@ -99,7 +99,7 @@ function neutralObject(value: object): Json {
   if (typeof members["toText"] === "function" && !("reason" in members)) {
     const text = (members["toText"] as () => string)();
 
-    return HELD_CALLS.has(String(members["kind"])) ? { kind: `DEFERRED_${String(members["kind"])}`, text } : text;
+    return HELD_CALLS.has(String(members["kind"])) ? { kind: `HELD_${String(members["kind"])}`, text } : text;
   }
 
   const refKind = refKindOf(members);

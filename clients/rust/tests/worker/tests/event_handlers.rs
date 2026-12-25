@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use horsies::{
-    CallAnswer, CallName, HeldCallDefinition, HeldCallReason, HeldCallRefusalCode, HeldCallRun,
+    HeldAnswer, CallName, HeldCallDefinition, HeldCallReason, HeldCallRefusalCode, HeldCallRun,
     KeyedSendOutcome, Once, Task,
 };
 use horsies_test_support::poll;
@@ -72,11 +72,11 @@ async fn test_a_handler_receives_one_notice_of_a_held_call_that_its_apply_refuse
             poll::poll_until(
                 HANDLER_WAIT,
                 "the answer of the held send",
-                async || match suite.app.call_answer(&held.call).await.ok()? {
-                    CallAnswer::Resolved(outcome) => Some(outcome),
-                    CallAnswer::CallNotCommittedYet
-                    | CallAnswer::CallNotYetApplied
-                    | CallAnswer::CallNotCommitted => None,
+                async || match suite.app.held_answer(&held.call).await.ok()? {
+                    HeldAnswer::Resolved(outcome) => Some(outcome),
+                    HeldAnswer::CallNotCommittedYet
+                    | HeldAnswer::CallNotYetApplied
+                    | HeldAnswer::CallNotCommitted => None,
                 },
             )
             .await;

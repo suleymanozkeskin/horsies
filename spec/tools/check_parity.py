@@ -10,7 +10,7 @@ The model (model/*.toml) is the master. For each call it checks, in the language
 - the exact code set of each coded reason class (and of CallerTransactionFailed.cause);
 and, once: the outcome and reason types (names, retry, code), the code catalogs, and the held-call answers.
 
-And, per language: the record fields, the closed unions (by variant), the per-verb deferred calls, and repeat per
+And, per language: the record fields, the closed unions (by variant), the per-verb held calls, and repeat per
 Maybe kind (a keyed Maybe is never repeatable).
 
 Adapters: Python reads the stubs with `ast` (below). TypeScript runs `tests/typescript/parity/facts.ts` (the
@@ -620,9 +620,9 @@ def check_call_surface(call: model_module.Call, class_name: str, overloads: list
 
 def _check_per_verb(call: model_module.Call, overloads: list[ast.FunctionDef | ast.AsyncFunctionDef],
                     model: model_module.Model, resolver: Resolver, report: Report, subject: str) -> None:
-    """app.call_answer: one overload per held verb, chosen by its deferred type, gives that verb's answers."""
+    """app.held_answer: one overload per held verb, chosen by its held type, gives that verb's answers."""
     for verb, held in sorted(model.held_answers.items()):
-        type_name = model.deferred_calls[verb]
+        type_name = model.held_calls[verb]
         chosen = [f for f in overloads if _params(f) and re.match(rf"{type_name}\b(?!\w)",
                   ast.unparse(_params(f)[0][1] or ast.Name("x")))]
         if not chosen:
@@ -987,9 +987,9 @@ def check_repeat(model: model_module.Model, package: PyPackage, report: Report) 
 
 
 def check_held_answers(model: model_module.Model, package: PyPackage, resolver: Resolver, report: Report) -> None:
-    for verb, type_name in model.deferred_calls.items():
+    for verb, type_name in model.held_calls.items():
         if type_name not in package.classes:
-            report.add("held answer", verb, f"no deferred call class {type_name}")
+            report.add("held answer", verb, f"no held call class {type_name}")
     for name, uses in model.held_answers.items():
         alias = "".join(part.capitalize() for part in name.split("_")) + "HeldAnswer"
         if alias not in package.aliases:

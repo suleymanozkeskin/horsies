@@ -140,7 +140,7 @@ describe("a held rerun by a ref of a newer version", () => {
 
     assert.ok(held.kind === "RERUN_HELD", held.kind);
 
-    const answer = await app.callAnswer(held.call);
+    const answer = await app.heldAnswer(held.call);
 
     assert.ok(answer.kind === "RERUN", answer.kind);
 

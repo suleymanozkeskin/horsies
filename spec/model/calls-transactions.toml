@@ -4,7 +4,7 @@
 # - `now` (the horsies database only): an unkeyed send, an unkeyed send batch and an unkeyed rerun. The call is written
 #   in the caller transaction and gives ...OnCommit: the run exists if and only if the caller transaction commits.
 # - `after_commit`: every held call, and every call on an app database. The call gives ...Held: horsies applies it
-#   after the commit, and app.call_answer(call) reads the answer of the apply ([[held_answer]] below). The apply can
+#   after the commit, and app.held_answer(call) reads the answer of the apply ([[held_answer]] below). The apply can
 #   refuse the call.
 # A held call names the held fact per verb and carries the pre-assigned run, so a handler can answer with the run id
 # at once.
@@ -202,7 +202,7 @@ outcomes = ["SignalHeld", { name = "NotSignaled", reasons = ["CallerTransactionF
 held_answer = "signal"
 codes = ["tx_signal"]
 
-# The dedup key is optional in a caller transaction: the commit decides whether the call exists, and app.call_answer reads it.
+# The dedup key is optional in a caller transaction: the commit decides whether the call exists, and app.held_answer reads it.
 [[call]]
 id = "calls_after_commit.signal_or_start"
 capability = ["CTX-5"]
@@ -408,61 +408,61 @@ held_answer = "rerun_keyed"
 codes = ["outbox_call"]
 
 [[call]]
-id = "app.call_answer"
+id = "app.held_answer"
 capability = ["CTX-8"]
 surfaces = ["app"]
-name = "call_answer"
+name = "held_answer"
 family = "read"
 blocking = true
 per_verb = true
-inputs = [{ name = "call", type = "one per-verb deferred call (Deferred<Verb>, from a ...Held outcome or a narrowed DeferredCall.parse answer)" }]
+inputs = [{ name = "call", type = "one per-verb held call (Held<Verb>, from a ...Held outcome or a narrowed HeldCall.parse answer)" }]
 outcomes = [
   "@held_answer", "CallNotCommittedYet", "CallNotYetApplied", "CallNotCommitted",
   { name = "NotRead", reasons = ["InvalidCall", "DeployError", "TransientError"] },
 ]
-codes = ["call_answer"]
-note = "One form per held verb ([deferred_call.*]); `@held_answer` is the [held_answer] of that verb. TypeScript and Rust refuse the parsed union here (the program narrows it first); Python's overloads expand a union argument into the union of the answers, so Python narrows by match."
+codes = ["held_answer"]
+note = "One form per held verb ([held_call.*]); `@held_answer` is the [held_answer] of that verb. TypeScript and Rust refuse the parsed union here (the program narrows it first); Python's overloads expand a union argument into the union of the answers, so Python narrows by match."
 
 [[call]]
-id = "deferred_call.parse"
+id = "held_call.parse"
 capability = ["CTX-9"]
-surfaces = ["deferred_call"]
+surfaces = ["held_call"]
 name = "parse"
 family = "work_or_fail"
-inputs = [{ name = "text", type = "text", bound = "a to_text() of a deferred call" }]
+inputs = [{ name = "text", type = "text", bound = "a to_text() of a held call" }]
 outcomes = ["Ok", { name = "Err", reasons = ["InvalidCall"] }]
-ok_value = "DeferredCall (the closed union [union.DeferredCall], values left encoded)"
-codes = ["parse_deferred"]
+ok_value = "HeldCall (the closed union [union.HeldCall], values left encoded)"
+codes = ["parse_held_call"]
 
-# The per-verb deferred calls. A ...Held outcome carries the deferred call of
-# its verb; app.call_answer on it gives that verb's [held_answer] and the pending answers; to_text() stores it and
-# DeferredCall.parse reads it back as the closed union of these types. The type name of each is `type`.
-[deferred_call.send]
-type = "DeferredSend"
-[deferred_call.send_keyed]
-type = "DeferredSendKeyed"
-[deferred_call.send_batch]
-type = "DeferredSendBatch"
-[deferred_call.send_batch_keyed]
-type = "DeferredSendBatchKeyed"
-[deferred_call.start]
-type = "DeferredStart"
-[deferred_call.start_keyed]
-type = "DeferredStartKeyed"
-[deferred_call.start_batch]
-type = "DeferredStartBatch"
-[deferred_call.start_batch_keyed]
-type = "DeferredStartBatchKeyed"
-[deferred_call.signal]
-type = "DeferredSignal"
-[deferred_call.signal_or_start]
-type = "DeferredSignalOrStart"
-[deferred_call.rerun]
-type = "DeferredRerun"
-[deferred_call.rerun_keyed]
-type = "DeferredRerunKeyed"
+# The per-verb held calls. A ...Held outcome carries the held call of
+# its verb; app.held_answer on it gives that verb's [held_answer] and the pending answers; to_text() stores it and
+# HeldCall.parse reads it back as the closed union of these types. The type name of each is `type`.
+[held_call.send]
+type = "HeldSend"
+[held_call.send_keyed]
+type = "HeldSendKeyed"
+[held_call.send_batch]
+type = "HeldSendBatch"
+[held_call.send_batch_keyed]
+type = "HeldSendBatchKeyed"
+[held_call.start]
+type = "HeldStart"
+[held_call.start_keyed]
+type = "HeldStartKeyed"
+[held_call.start_batch]
+type = "HeldStartBatch"
+[held_call.start_batch_keyed]
+type = "HeldStartBatchKeyed"
+[held_call.signal]
+type = "HeldSignal"
+[held_call.signal_or_start]
+type = "HeldSignalOrStart"
+[held_call.rerun]
+type = "HeldRerun"
+[held_call.rerun_keyed]
+type = "HeldRerunKeyed"
 
-# The answer of the apply of each held call: what app.call_answer gives beyond the pending answers. The reasons
+# The answer of the apply of each held call: what app.held_answer gives beyond the pending answers. The reasons
 # carry no call-time codes (the call was checked when it was held); ApplyRefused.cause uses the profile apply_refused.
 
 [held_answer.send]

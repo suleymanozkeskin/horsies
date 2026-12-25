@@ -7,7 +7,7 @@ use std::fmt::Debug;
 use std::time::Duration;
 
 use horsies::{
-    AttemptEnd, AttemptEndCode, AttemptFacts, BuiltInCode, CallAnswer, CheckProblemCode, Client,
+    AttemptEnd, AttemptEndCode, AttemptFacts, BuiltInCode, HeldAnswer, CheckProblemCode, Client,
     CodecContext, CommandOutcome, Config, Database, Decoded, DurableFunction, DurableFunctionCall,
     DurableRunEndReason, DurableRunRef, EndHooksAnswer, EndRequestOutcome, FireOutcome, Graph,
     LimitPlace, LiveCheckAnswer, NoError, NodeEndReason, OutboxCallReason, OutboxInstallOutcome,
@@ -1165,12 +1165,12 @@ async fn check_relayed_send(app: &Client, app_url: &str) {
     let answer = answer_of(
         app,
         &held.call,
-        |answer| matches!(answer, CallAnswer::Resolved(SendOutcome::Sent(_))),
+        |answer| matches!(answer, HeldAnswer::Resolved(SendOutcome::Sent(_))),
         "the custom-schema outbox send relayed",
     )
     .await;
     let run = match answer {
-        CallAnswer::Resolved(SendOutcome::Sent(sent)) => sent.run,
+        HeldAnswer::Resolved(SendOutcome::Sent(sent)) => sent.run,
         other => panic!("the outbox send was not relayed: {other:?}"),
     };
     let end = wait_for_task_end(app, &run, STEP_BOUND).await;

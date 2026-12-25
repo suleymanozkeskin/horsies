@@ -451,7 +451,7 @@ class Page[T]:
 @final
 @dataclass(frozen=True)
 class EncodedValue:
-    """A stored value left encoded (from `of_id`, `parse_lost_call`, or `DeferredCall.parse`)."""
+    """A stored value left encoded (from `of_id`, `parse_lost_call`, or `HeldCall.parse`)."""
     text: str
     size_bytes: int
 
@@ -1347,7 +1347,7 @@ class HeldCallRefusedEvent:
     """A call held by `tx.after_commit` was refused at its apply. The transaction of the caller committed, and nothing of
     the call was written. `run` is the run that the call would have made, or the run that a signal was sent to. `item` is
     the refused item of a batch, from 0 (`None`: the whole call). `code` is the code of the reason that
-    `app.call_answer` gives, and for `ApplyRefused` the code of its cause. `RUN_ID_TAKEN` and `CALL_NOT_READABLE` are
+    `app.held_answer` gives, and for `ApplyRefused` the code of its cause. `RUN_ID_TAKEN` and `CALL_NOT_READABLE` are
     defects of the stored call."""
     call_id: UUID
     verb: CallName

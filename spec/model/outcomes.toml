@@ -2,7 +2,7 @@
 # `fact`:
 #   happened  the write happened (one per verb)
 #   not       nothing was written, and nothing will be; carries a reason of the call's reason set
-#   maybe     the write may have happened; carries LostReply (or OutcomeUnknowable from repeat and call_answer)
+#   maybe     the write may have happened; carries LostReply (or OutcomeUnknowable from repeat and held_answer)
 #   other     a second fact of a write that is not a failure (KeyConflict, AlreadyInTargetState, ...)
 #   held      a write in a caller transaction that horsies applies after the commit
 #   answer    an answer of a read, a wait, a test or a durable wait (not a failure)
@@ -195,63 +195,63 @@ meaning = "The rerun is written in the caller transaction; the run exists if and
 verb = "send_keyed (caller transaction)"
 fact = "held"
 params = ["R", "D"]
-fields = { run = "R (pre-assigned)", call = "D: DeferredSend[R] or DeferredSendKeyed[R]" }
-meaning = "The send is held in the caller transaction; after the commit horsies applies it. app.call_answer(call) reads its answer. A held call names its verb and carries its pre-assigned run."
+fields = { run = "R (pre-assigned)", call = "D: HeldSend[R] or HeldSendKeyed[R]" }
+meaning = "The send is held in the caller transaction; after the commit horsies applies it. app.held_answer(call) reads its answer. A held call names its verb and carries its pre-assigned run."
 
 [outcome.StartHeld]
 verb = "start (caller transaction)"
 fact = "held"
 params = ["R", "D"]
-fields = { run = "R (pre-assigned)", call = "D: DeferredStart[R] or DeferredStartKeyed[R]" }
+fields = { run = "R (pre-assigned)", call = "D: HeldStart[R] or HeldStartKeyed[R]" }
 meaning = "The start is held in the caller transaction; after the commit horsies applies it."
 
 [outcome.SendBatchHeld]
 verb = "send_batch_keyed (caller transaction)"
 fact = "held"
 params = ["R", "D"]
-fields = { runs = "list of R (pre-assigned)", call = "D: DeferredSendBatch[R] or DeferredSendBatchKeyed[R]" }
+fields = { runs = "list of R (pre-assigned)", call = "D: HeldSendBatch[R] or HeldSendBatchKeyed[R]" }
 meaning = "The batch is held in the caller transaction; after the commit horsies applies it."
 
 [outcome.StartBatchHeld]
 verb = "start_batch (caller transaction)"
 fact = "held"
 params = ["R", "D"]
-fields = { runs = "list of R (pre-assigned)", call = "D: DeferredStartBatch[R] or DeferredStartBatchKeyed[R]" }
+fields = { runs = "list of R (pre-assigned)", call = "D: HeldStartBatch[R] or HeldStartBatchKeyed[R]" }
 meaning = "The batch is held in the caller transaction; after the commit horsies applies it."
 
 [outcome.SignalHeld]
 verb = "signal (caller transaction)"
 fact = "held"
 params = ["S"]
-fields = { call = "DeferredSignal[S]" }
+fields = { call = "HeldSignal[S]" }
 meaning = "The signal is held in the caller transaction; after the commit horsies applies it and finds its run then."
 
 [outcome.SignalOrStartHeld]
 verb = "signal_or_start (caller transaction)"
 fact = "held"
 params = ["R", "S"]
-fields = { run = "R (pre-assigned for a start)", call = "DeferredSignalOrStart[R, S]" }
+fields = { run = "R (pre-assigned for a start)", call = "HeldSignalOrStart[R, S]" }
 meaning = "The call is held in the caller transaction; after the commit horsies applies it."
 
 [outcome.RerunHeld]
 verb = "rerun_keyed (caller transaction)"
 fact = "held"
 params = ["R", "D"]
-fields = { run = "R (pre-assigned)", call = "D: DeferredRerun[R] or DeferredRerunKeyed[R]" }
+fields = { run = "R (pre-assigned)", call = "D: HeldRerun[R] or HeldRerunKeyed[R]" }
 meaning = "The rerun is held in the caller transaction; after the commit horsies applies it."
 
 [outcome.CallNotCommittedYet]
-verb = "call_answer"
+verb = "held_answer"
 fact = "answer"
 meaning = "No record yet and the id window is open: the caller transaction may still be open."
 
 [outcome.CallNotYetApplied]
-verb = "call_answer"
+verb = "held_answer"
 fact = "answer"
 meaning = "The caller transaction committed; horsies has not applied the held call yet."
 
 [outcome.CallNotCommitted]
-verb = "call_answer"
+verb = "held_answer"
 fact = "answer"
 meaning = "The caller transaction rolled back, or was lost by a failover before it reached the new primary; the held call never applies."
 

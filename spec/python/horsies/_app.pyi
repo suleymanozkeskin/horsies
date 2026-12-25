@@ -18,10 +18,10 @@ from ._definitions import (
     Queue, Retention, SchedulePattern, Signal, Task,
 )
 from ._outcomes import (
-    AttemptsReadOutcome, BatchSendOutcome, BatchStartOutcome, CallAnswerOutcome, ChangeWaitOutcome, DatabaseTimeOutcome,
-    DedupSignalOutcome, DeferredRerun, DeferredRerunKeyed, DeferredSend, DeferredSendBatch,
-    DeferredSendBatchKeyed, DeferredSendKeyed, DeferredSignal, DeferredSignalOrStart, DeferredStart, DeferredStartBatch,
-    DeferredStartBatchKeyed, DeferredStartKeyed, RerunHeldAnswer, RerunKeyedHeldAnswer, SendBatchHeldAnswer,
+    AttemptsReadOutcome, BatchSendOutcome, BatchStartOutcome, HeldAnswerOutcome, ChangeWaitOutcome, DatabaseTimeOutcome,
+    DedupSignalOutcome, HeldRerun, HeldRerunKeyed, HeldSend, HeldSendBatch,
+    HeldSendBatchKeyed, HeldSendKeyed, HeldSignal, HeldSignalOrStart, HeldStart, HeldStartBatch,
+    HeldStartBatchKeyed, HeldStartKeyed, RerunHeldAnswer, RerunKeyedHeldAnswer, SendBatchHeldAnswer,
     SendBatchKeyedHeldAnswer, SendHeldAnswer, SendKeyedHeldAnswer, SignalHeldAnswer, SignalOrStartHeldAnswer,
     StartBatchHeldAnswer, StartBatchKeyedHeldAnswer, StartHeldAnswer, StartKeyedHeldAnswer, DrainWorkerOutcome, DurableWaitOutcome, EndHooksReadOutcome, Err,
     FeedPositionOutcome, FeedReadOutcome, FeedRegisterOutcome, FeedUnregisterOutcome, GraphStepsReadOutcome,
@@ -667,7 +667,7 @@ class AsyncCallsNow:
 @final
 class AsyncCallsAfterCommit:
     """`tx.after_commit`: the held calls (`...Held`). The transaction stores the call, and horsies applies it after the
-    commit. The apply can refuse the call when the transaction has already committed: `app.call_answer(held.call)` reads
+    commit. The apply can refuse the call when the transaction has already committed: `app.held_answer(held.call)` reads
     its answer. A rollback leaves no call."""
     async def send_keyed[In, T, E](
         self, task: Task[In, T, E], input: In, *, key: Once, deadline: Deadline | None = None,
@@ -728,7 +728,7 @@ class AsyncCallsAfterCommit:
         match_key: str | None = None, dedup_key: str | None = None,
     ) -> TxSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:
         """Held: signals the open run of `key`, or starts a new run with `key` and the signal, after the commit.
-        `dedup_key` is optional here: the commit decides whether the call exists, and `app.call_answer` reads it."""
+        `dedup_key` is optional here: the commit decides whether the call exists, and `app.held_answer` reads it."""
     @overload
     async def signal_or_start[In, T](
         self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None = None,
@@ -776,7 +776,7 @@ class AsyncCallerTransaction[C: AsyncDbConnection = AsyncStepConnection]:
 class AsyncOutboxCallsAfterCommit:
     """`tx.after_commit` of a transaction on an app database: every call writes one outbox row and is held (`...Held`).
     horsies applies it on the horsies database after the commit. The apply can refuse the call:
-    `app.call_answer(held.call)` reads its answer."""
+    `app.held_answer(held.call)` reads its answer."""
     async def send[In, T, E](
         self, task: Task[In, T, E], input: In, *, deadline: Deadline | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
@@ -844,7 +844,7 @@ class AsyncOutboxCallsAfterCommit:
         match_key: str | None = None, dedup_key: str | None = None,
     ) -> OutboxSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:
         """Held: signals the open run of `key`, or starts a new run with `key` and the signal, after the commit.
-        `dedup_key` is optional here: the commit decides whether the call exists, and `app.call_answer` reads it."""
+        `dedup_key` is optional here: the commit decides whether the call exists, and `app.held_answer` reads it."""
     @overload
     async def signal_or_start[In, T](
         self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None = None,
@@ -1505,31 +1505,31 @@ class AsyncHorsies(AsyncNoWaitApp):
     def transaction[C: AsyncDbConnection](self, connection: C, *, database: str) -> AsyncOutboxTransaction[C]:
         """Wraps `connection`, which holds an open transaction on the app database `database`. No I/O."""
     @overload
-    async def call_answer[R](self, call: DeferredSend[R]) -> CallAnswerOutcome[SendHeldAnswer[R]]:
+    async def held_answer[R](self, call: HeldSend[R]) -> HeldAnswerOutcome[SendHeldAnswer[R]]:
         """The answer of a held call after the commit, or where it is now (not committed yet, not applied yet,
         rolled back). One overload per held verb: the answer is that verb's own."""
     @overload
-    async def call_answer[R](self, call: DeferredSendKeyed[R]) -> CallAnswerOutcome[SendKeyedHeldAnswer[R]]: ...
+    async def held_answer[R](self, call: HeldSendKeyed[R]) -> HeldAnswerOutcome[SendKeyedHeldAnswer[R]]: ...
     @overload
-    async def call_answer[R](self, call: DeferredSendBatch[R]) -> CallAnswerOutcome[SendBatchHeldAnswer[R]]: ...
+    async def held_answer[R](self, call: HeldSendBatch[R]) -> HeldAnswerOutcome[SendBatchHeldAnswer[R]]: ...
     @overload
-    async def call_answer[R](self, call: DeferredSendBatchKeyed[R]) -> CallAnswerOutcome[SendBatchKeyedHeldAnswer[R]]: ...
+    async def held_answer[R](self, call: HeldSendBatchKeyed[R]) -> HeldAnswerOutcome[SendBatchKeyedHeldAnswer[R]]: ...
     @overload
-    async def call_answer[R](self, call: DeferredStart[R]) -> CallAnswerOutcome[StartHeldAnswer[R]]: ...
+    async def held_answer[R](self, call: HeldStart[R]) -> HeldAnswerOutcome[StartHeldAnswer[R]]: ...
     @overload
-    async def call_answer[R](self, call: DeferredStartKeyed[R]) -> CallAnswerOutcome[StartKeyedHeldAnswer[R]]: ...
+    async def held_answer[R](self, call: HeldStartKeyed[R]) -> HeldAnswerOutcome[StartKeyedHeldAnswer[R]]: ...
     @overload
-    async def call_answer[R](self, call: DeferredStartBatch[R]) -> CallAnswerOutcome[StartBatchHeldAnswer[R]]: ...
+    async def held_answer[R](self, call: HeldStartBatch[R]) -> HeldAnswerOutcome[StartBatchHeldAnswer[R]]: ...
     @overload
-    async def call_answer[R](self, call: DeferredStartBatchKeyed[R]) -> CallAnswerOutcome[StartBatchKeyedHeldAnswer[R]]: ...
+    async def held_answer[R](self, call: HeldStartBatchKeyed[R]) -> HeldAnswerOutcome[StartBatchKeyedHeldAnswer[R]]: ...
     @overload
-    async def call_answer[S](self, call: DeferredSignal[S]) -> CallAnswerOutcome[SignalHeldAnswer[S]]: ...
+    async def held_answer[S](self, call: HeldSignal[S]) -> HeldAnswerOutcome[SignalHeldAnswer[S]]: ...
     @overload
-    async def call_answer[R, S](self, call: DeferredSignalOrStart[R, S]) -> CallAnswerOutcome[SignalOrStartHeldAnswer[R, S]]: ...
+    async def held_answer[R, S](self, call: HeldSignalOrStart[R, S]) -> HeldAnswerOutcome[SignalOrStartHeldAnswer[R, S]]: ...
     @overload
-    async def call_answer[R](self, call: DeferredRerun[R]) -> CallAnswerOutcome[RerunHeldAnswer[R]]: ...
+    async def held_answer[R](self, call: HeldRerun[R]) -> HeldAnswerOutcome[RerunHeldAnswer[R]]: ...
     @overload
-    async def call_answer[R](self, call: DeferredRerunKeyed[R]) -> CallAnswerOutcome[RerunKeyedHeldAnswer[R]]: ...
+    async def held_answer[R](self, call: HeldRerunKeyed[R]) -> HeldAnswerOutcome[RerunKeyedHeldAnswer[R]]: ...
     # Waits: `max_wait` 0 or more, no maximum; 0 reads the current answer once (`StillOpen`, `NoChangeYet`, ...
     # while the run is open); a pause never ends a wait.
     # zero is a length, not a sentinel; durable waits keep "above 0".

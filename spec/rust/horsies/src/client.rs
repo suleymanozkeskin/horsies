@@ -15,9 +15,9 @@ use crate::definitions::{
     StartCall, TaskCall, Value,
 };
 use crate::outcomes::{
-    BatchSendOutcome, BatchSentOnCommit, BatchStartOutcome, CallAnswer, CommandOutcome,
-    DeferredRerunKeyed, DeferredSendBatchKeyed, DeferredSendKeyed, DeferredStartBatchKeyed,
-    DeferredStartKeyed, EncodedWorkflowRunRef, EndHooksAnswer, EndRequestOutcome, FeedReadOutcome,
+    BatchSendOutcome, BatchSentOnCommit, BatchStartOutcome, HeldAnswer, CommandOutcome,
+    HeldRerunKeyed, HeldSendBatchKeyed, HeldSendKeyed, HeldStartBatchKeyed,
+    HeldStartKeyed, EncodedWorkflowRunRef, EndHooksAnswer, EndRequestOutcome, FeedReadOutcome,
     FireOutcome, HeldCall, KeyedRerunOutcome, KeyedSendOutcome, KeyedStartOutcome, LiveCheckAnswer,
     OutboxInstallOutcome, OutputWaitAnswer, PublishedAnswer, PublishedWaitAnswer, RegisterOutcome,
     Repeatable, ReplayAnswer, ReplyWaitAnswer, RerunHeld, RerunOnCommit, RerunOutcome,
@@ -948,7 +948,7 @@ impl<'t, C: TransactionConnection> CallsNow<'t, C> {
 }
 
 /// `tx.after_commit()`: the held calls (`…Held`). The transaction stores the call, and horsies applies it after the commit.
-/// The apply can refuse the call when the transaction has already committed: `call_answer` reads its answer. A rollback
+/// The apply can refuse the call when the transaction has already committed: `held_answer` reads its answer. A rollback
 /// leaves no call.
 pub struct CallsAfterCommit<'t, C: TransactionConnection = StepConnection> {
     connection: &'t mut C,
@@ -960,7 +960,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         call: TaskCall<In, T, E>,
         key: Once,
     ) -> Result<
-        SendHeld<TaskRunRef<In, T, E>, DeferredSendKeyed<TaskRunRef<In, T, E>>>,
+        SendHeld<TaskRunRef<In, T, E>, HeldSendKeyed<TaskRunRef<In, T, E>>>,
         TransactionKeyedSendReason,
     > {
         unimplemented!("API design crate")
@@ -970,7 +970,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         &mut self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
     ) -> Result<
-        SendBatchHeld<TaskRunRef<In, T, E>, DeferredSendBatchKeyed<TaskRunRef<In, T, E>>>,
+        SendBatchHeld<TaskRunRef<In, T, E>, HeldSendBatchKeyed<TaskRunRef<In, T, E>>>,
         TransactionKeyedBatchSendReason,
     > {
         unimplemented!("API design crate")
@@ -985,7 +985,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         &mut self,
         call: S,
         key: Once,
-    ) -> Result<StartHeld<S::Run, DeferredStartKeyed<S::Run>>, TransactionKeyedStartReason> {
+    ) -> Result<StartHeld<S::Run, HeldStartKeyed<S::Run>>, TransactionKeyedStartReason> {
         unimplemented!("API design crate")
     }
     pub async fn start_batch<S: StartCall>(
@@ -997,7 +997,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
     pub async fn start_batch_keyed<S: StartCall>(
         &mut self,
         items: Vec<(S, Once)>,
-    ) -> Result<StartBatchHeld<S::Run, DeferredStartBatchKeyed<S::Run>>, TransactionBatchStartReason>
+    ) -> Result<StartBatchHeld<S::Run, HeldStartBatchKeyed<S::Run>>, TransactionBatchStartReason>
     {
         unimplemented!("API design crate")
     }
@@ -1011,7 +1011,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         unimplemented!("API design crate")
     }
     /// Held: signals the key's open run, or starts a run with the key and the signal, after the commit. The dedup key is
-    /// optional here: the commit decides whether the call exists, and `app.call_answer` reads it.
+    /// optional here: the commit decides whether the call exists, and `app.held_answer` reads it.
     pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: SignalRepair>(
         &mut self,
         call: S,
@@ -1025,7 +1025,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         source: &R,
         key: Once,
         reason: &str,
-    ) -> Result<RerunHeld<R, DeferredRerunKeyed<R>>, TransactionKeyedRerunReason> {
+    ) -> Result<RerunHeld<R, HeldRerunKeyed<R>>, TransactionKeyedRerunReason> {
         unimplemented!("API design crate")
     }
 }
@@ -1049,7 +1049,7 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
 }
 
 /// `tx.after_commit()` of a transaction on an app database: every call writes one outbox row and is held (`…Held`). horsies
-/// applies it on the horsies database after the commit. The apply can refuse the call: `call_answer` reads its answer.
+/// applies it on the horsies database after the commit. The apply can refuse the call: `held_answer` reads its answer.
 pub struct OutboxCallsAfterCommit<'t, C: CallerConnection> {
     connection: &'t mut C,
 }
@@ -1066,7 +1066,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         call: TaskCall<In, T, E>,
         key: Once,
     ) -> Result<
-        SendHeld<TaskRunRef<In, T, E>, DeferredSendKeyed<TaskRunRef<In, T, E>>>,
+        SendHeld<TaskRunRef<In, T, E>, HeldSendKeyed<TaskRunRef<In, T, E>>>,
         OutboxCallReason,
     > {
         unimplemented!("API design crate")
@@ -1081,7 +1081,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         &mut self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
     ) -> Result<
-        SendBatchHeld<TaskRunRef<In, T, E>, DeferredSendBatchKeyed<TaskRunRef<In, T, E>>>,
+        SendBatchHeld<TaskRunRef<In, T, E>, HeldSendBatchKeyed<TaskRunRef<In, T, E>>>,
         OutboxBatchReason,
     > {
         unimplemented!("API design crate")
@@ -1096,7 +1096,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         &mut self,
         call: S,
         key: Once,
-    ) -> Result<StartHeld<S::Run, DeferredStartKeyed<S::Run>>, OutboxCallReason> {
+    ) -> Result<StartHeld<S::Run, HeldStartKeyed<S::Run>>, OutboxCallReason> {
         unimplemented!("API design crate")
     }
     pub async fn start_batch<S: StartCall>(
@@ -1108,7 +1108,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
     pub async fn start_batch_keyed<S: StartCall>(
         &mut self,
         items: Vec<(S, Once)>,
-    ) -> Result<StartBatchHeld<S::Run, DeferredStartBatchKeyed<S::Run>>, OutboxBatchReason> {
+    ) -> Result<StartBatchHeld<S::Run, HeldStartBatchKeyed<S::Run>>, OutboxBatchReason> {
         unimplemented!("API design crate")
     }
     pub async fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: SignalRepair>(
@@ -1119,7 +1119,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         unimplemented!("API design crate")
     }
     /// Held: signals the key's open run, or starts a run with the key and the signal, after the commit. The dedup key is
-    /// optional here: the commit decides whether the call exists, and `app.call_answer` reads it.
+    /// optional here: the commit decides whether the call exists, and `app.held_answer` reads it.
     pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: SignalRepair>(
         &mut self,
         call: S,
@@ -1140,7 +1140,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         source: &R,
         key: Once,
         reason: &str,
-    ) -> Result<RerunHeld<R, DeferredRerunKeyed<R>>, OutboxCallReason> {
+    ) -> Result<RerunHeld<R, HeldRerunKeyed<R>>, OutboxCallReason> {
         unimplemented!("API design crate")
     }
 }
@@ -1836,10 +1836,10 @@ impl Client {
         unimplemented!("API design crate")
     }
     /// Reads the answer of the apply of a held call (`held.call`).
-    pub async fn call_answer<D: HeldCall>(
+    pub async fn held_answer<D: HeldCall>(
         &self,
         call: &D,
-    ) -> Result<CallAnswer<D::ApplyOutcome>, CallAnswerReadReason> {
+    ) -> Result<HeldAnswer<D::ApplyOutcome>, HeldAnswerReadReason> {
         unimplemented!("API design crate")
     }
     /// Waits until the run ends, up to `max_wait`. A pause is not an end.

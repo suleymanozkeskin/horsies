@@ -1,11 +1,11 @@
 //! The answer of the apply of a held call: the flat outcome of its own verb.
 //!
-//! `call_answer` gives the applied outcome of the core (`AppliedCommandOutcome`) or the refusal that the apply stored.
+//! `held_answer` gives the applied outcome of the core (`AppliedCommandOutcome`) or the refusal that the apply stored.
 //! Each verb reads only the applied outcomes of its own verb: another outcome is a defect of the core. A refusal is a
 //! `Not…` fact of the verb, a key conflict of a keyed verb, or the Maybe `OutcomeUnknowable` (the record that could
 //! tell was swept). The runs of an answer are the runs that the held call pre-assigned; each is made as the ref of
 //! the call: of the definition of the template (the first run of the call), or, for a call read back by
-//! `DeferredCall::parse`, of the definition that the run itself has.
+//! `AnyHeldCall::parse`, of the definition that the run itself has.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -36,7 +36,7 @@ pub enum AppliedOrRefused {
 /// A run ref that a held call answers with.
 pub trait HeldRun: Sized + Clone + Send + Sync + 'static {
     /// The ref of the run `id`: of the definition of `template`, or, with no template (a call read back by
-    /// `DeferredCall::parse`), of `definition`, the definition that the held call records for its runs. A workflow
+    /// `AnyHeldCall::parse`), of `definition`, the definition that the held call records for its runs. A workflow
     /// rerun answer carries `located_form`, the form of the located source run.
     fn made<'a>(
         template: Option<&'a Self>,
@@ -54,7 +54,7 @@ fn task_name_of(definition: &RunDefinition, id: &RunId) -> String {
         | RunDefinition::SignalTarget
         | RunDefinition::TaskById
         | RunDefinition::WorkflowById { .. }) => crate::link::defect(
-            "call_answer".to_owned(),
+            "held_answer".to_owned(),
             format!("the held call of the task run {id} records the definition {other:?}"),
         ),
     }
@@ -70,7 +70,7 @@ fn workflow_of(definition: &RunDefinition, id: &RunId) -> (String, u16, Workflow
         } => match u16::try_from(*version) {
             Ok(version) => (workflow_name.clone(), version, *form),
             Err(_) => crate::link::defect(
-                "call_answer".to_owned(),
+                "held_answer".to_owned(),
                 format!("the held call of the run {id} records the version {version}"),
             ),
         },
@@ -78,7 +78,7 @@ fn workflow_of(definition: &RunDefinition, id: &RunId) -> (String, u16, Workflow
         | RunDefinition::SignalTarget
         | RunDefinition::TaskById
         | RunDefinition::WorkflowById { .. }) => crate::link::defect(
-            "call_answer".to_owned(),
+            "held_answer".to_owned(),
             format!("the held call of the workflow run {id} records the definition {other:?}"),
         ),
     }
@@ -87,7 +87,7 @@ fn workflow_of(definition: &RunDefinition, id: &RunId) -> (String, u16, Workflow
 fn workflow_run_id_of(id: &RunId) -> WorkflowRunId {
     match id {
         RunId::Workflow(workflow) => workflow.clone(),
-        RunId::Task(_) => no_template("call_answer", id),
+        RunId::Task(_) => no_template("held_answer", id),
     }
 }
 
@@ -119,7 +119,7 @@ impl<In: 'static, T: 'static, E: 'static> HeldRun for TaskRunRef<In, T, E> {
                         TaskRunRef::of_parts(task.clone(), task_name_of(definition, &id))
                     }
                 },
-                (None, RunId::Workflow(_)) => no_template("call_answer", &id),
+                (None, RunId::Workflow(_)) => no_template("held_answer", &id),
             }
         })
     }
@@ -146,7 +146,7 @@ fn recorded_workflow(
     let form = located_form.unwrap_or(recorded_form);
     if form != wanted {
         crate::link::defect(
-            "call_answer".to_owned(),
+            "held_answer".to_owned(),
             format!("the run {id} has the form {form:?}, not {wanted:?}"),
         );
     }
@@ -359,17 +359,17 @@ impl<R: HeldRun> Decode<'_, R> {
                     already_sent: false,
                 })
             }
-            AppliedOrRefused::Applied(other) => unexpected("call_answer", &other),
+            AppliedOrRefused::Applied(other) => unexpected("held_answer", &other),
             AppliedOrRefused::Refused(refusal) => match failure_of::<HeldNewRunReason>(refusal) {
                 Failure::Reason(reason) => SendOutcome::NotSent(reason),
                 Failure::Unknowable(unknowable) => {
                     let ids = unknowable_runs(&unknowable, self.pre_assigned);
                     SendOutcome::MaybeSent(MaybeSent {
-                        run: one(self.template, self.definition, &ids, "call_answer").await,
+                        run: one(self.template, self.definition, &ids, "held_answer").await,
                         reason: unknowable,
                     })
                 }
-                Failure::KeyConflict(_) => no_key_conflict("call_answer"),
+                Failure::KeyConflict(_) => no_key_conflict("held_answer"),
             },
         }
     }
@@ -392,7 +392,7 @@ impl<R: HeldRun> Decode<'_, R> {
                 run: self.run(task_id(task_run_id)).await,
                 already_sent: true,
             }),
-            AppliedOrRefused::Applied(other) => unexpected("call_answer", &other),
+            AppliedOrRefused::Applied(other) => unexpected("held_answer", &other),
             AppliedOrRefused::Refused(refusal) => match failure_of::<HeldNewRunReason>(refusal) {
                 Failure::Reason(reason) => KeyedSendOutcome::NotSent(reason),
                 Failure::KeyConflict(existing) => KeyedSendOutcome::KeyConflict(KeyConflict {
@@ -401,7 +401,7 @@ impl<R: HeldRun> Decode<'_, R> {
                 Failure::Unknowable(unknowable) => {
                     let ids = unknowable_runs(&unknowable, self.pre_assigned);
                     KeyedSendOutcome::MaybeSent(MaybeSent {
-                        run: one(self.template, self.definition, &ids, "call_answer").await,
+                        run: one(self.template, self.definition, &ids, "held_answer").await,
                         reason: unknowable,
                     })
                 }
@@ -426,7 +426,7 @@ impl<R: HeldRun> Decode<'_, R> {
                 }
                 BatchSendOutcome::BatchSent(BatchSent { answers })
             }
-            AppliedOrRefused::Applied(other) => unexpected("call_answer", &other),
+            AppliedOrRefused::Applied(other) => unexpected("held_answer", &other),
             AppliedOrRefused::Refused(refusal) => match failure_of::<N>(refusal) {
                 Failure::Reason(reason) => BatchSendOutcome::NotSent(reason),
                 Failure::Unknowable(unknowable) => {
@@ -436,7 +436,7 @@ impl<R: HeldRun> Decode<'_, R> {
                         reason: unknowable,
                     })
                 }
-                Failure::KeyConflict(_) => no_key_conflict("call_answer"),
+                Failure::KeyConflict(_) => no_key_conflict("held_answer"),
             },
         }
     }
@@ -452,17 +452,17 @@ impl<R: HeldRun> Decode<'_, R> {
                 run: self.run(workflow_id(workflow_run_id)).await,
                 already_started: false,
             }),
-            AppliedOrRefused::Applied(other) => unexpected("call_answer", &other),
+            AppliedOrRefused::Applied(other) => unexpected("held_answer", &other),
             AppliedOrRefused::Refused(refusal) => match failure_of::<HeldNewRunReason>(refusal) {
                 Failure::Reason(reason) => StartOutcome::NotStarted(reason),
                 Failure::Unknowable(unknowable) => {
                     let ids = unknowable_runs(&unknowable, self.pre_assigned);
                     StartOutcome::MaybeStarted(MaybeStarted {
-                        run: one(self.template, self.definition, &ids, "call_answer").await,
+                        run: one(self.template, self.definition, &ids, "held_answer").await,
                         reason: unknowable,
                     })
                 }
-                Failure::KeyConflict(_) => no_key_conflict("call_answer"),
+                Failure::KeyConflict(_) => no_key_conflict("held_answer"),
             },
         }
     }
@@ -485,7 +485,7 @@ impl<R: HeldRun> Decode<'_, R> {
                 run: self.run(workflow_id(workflow_run_id)).await,
                 already_started: true,
             }),
-            AppliedOrRefused::Applied(other) => unexpected("call_answer", &other),
+            AppliedOrRefused::Applied(other) => unexpected("held_answer", &other),
             AppliedOrRefused::Refused(refusal) => match failure_of::<HeldNewRunReason>(refusal) {
                 Failure::Reason(reason) => KeyedStartOutcome::NotStarted(reason),
                 Failure::KeyConflict(existing) => KeyedStartOutcome::KeyConflict(KeyConflict {
@@ -494,7 +494,7 @@ impl<R: HeldRun> Decode<'_, R> {
                 Failure::Unknowable(unknowable) => {
                     let ids = unknowable_runs(&unknowable, self.pre_assigned);
                     KeyedStartOutcome::MaybeStarted(MaybeStarted {
-                        run: one(self.template, self.definition, &ids, "call_answer").await,
+                        run: one(self.template, self.definition, &ids, "held_answer").await,
                         reason: unknowable,
                     })
                 }
@@ -520,7 +520,7 @@ impl<R: HeldRun> Decode<'_, R> {
                 }
                 BatchStartOutcome::BatchStarted(BatchStarted { answers })
             }
-            AppliedOrRefused::Applied(other) => unexpected("call_answer", &other),
+            AppliedOrRefused::Applied(other) => unexpected("held_answer", &other),
             AppliedOrRefused::Refused(refusal) => match failure_of::<N>(refusal) {
                 Failure::Reason(reason) => BatchStartOutcome::NotStarted(reason),
                 Failure::Unknowable(unknowable) => {
@@ -530,7 +530,7 @@ impl<R: HeldRun> Decode<'_, R> {
                         reason: unknowable,
                     })
                 }
-                Failure::KeyConflict(_) => no_key_conflict("call_answer"),
+                Failure::KeyConflict(_) => no_key_conflict("held_answer"),
             },
         }
     }
@@ -578,7 +578,7 @@ impl<R: HeldRun> Decode<'_, R> {
                 | AppliedCommandOutcome::RunStartedWithSignal { .. }
                 | AppliedCommandOutcome::SignaledOpenRun { .. }),
                 _,
-            ) => unexpected("call_answer", other),
+            ) => unexpected("held_answer", other),
         }
     }
 
@@ -599,11 +599,11 @@ impl<R: HeldRun> Decode<'_, R> {
                 Failure::Unknowable(unknowable) => {
                     let ids = unknowable_runs(&unknowable, self.pre_assigned);
                     RerunOutcome::MaybeRerun(MaybeRerun {
-                        run: one(self.template, self.definition, &ids, "call_answer").await,
+                        run: one(self.template, self.definition, &ids, "held_answer").await,
                         reason: unknowable,
                     })
                 }
-                Failure::KeyConflict(_) => no_key_conflict("call_answer"),
+                Failure::KeyConflict(_) => no_key_conflict("held_answer"),
             },
         }
     }
@@ -629,7 +629,7 @@ impl<R: HeldRun> Decode<'_, R> {
                 Failure::Unknowable(unknowable) => {
                     let ids = unknowable_runs(&unknowable, self.pre_assigned);
                     KeyedRerunOutcome::MaybeRerun(MaybeRerun {
-                        run: one(self.template, self.definition, &ids, "call_answer").await,
+                        run: one(self.template, self.definition, &ids, "held_answer").await,
                         reason: unknowable,
                     })
                 }
@@ -670,7 +670,7 @@ impl<R: HeldRun> Decode<'_, R> {
                     sent: crate::calls::signaled_of(answer),
                 })
             }
-            AppliedOrRefused::Applied(other) => unexpected("call_answer", &other),
+            AppliedOrRefused::Applied(other) => unexpected("held_answer", &other),
             AppliedOrRefused::Refused(refusal) => {
                 match failure_of::<HeldSignalOrStartReason>(refusal) {
                     Failure::Reason(reason) => SignalOrStartOutcome::NotSignaledOrStarted(reason),
@@ -682,7 +682,7 @@ impl<R: HeldRun> Decode<'_, R> {
                     Failure::Unknowable(unknowable) => {
                         let ids = unknowable_runs(&unknowable, self.pre_assigned);
                         SignalOrStartOutcome::MaybeSignaledOrStarted(MaybeSignaledOrStarted {
-                            run: one(self.template, self.definition, &ids, "call_answer").await,
+                            run: one(self.template, self.definition, &ids, "held_answer").await,
                             reason: unknowable,
                             reply: std::marker::PhantomData,
                         })
@@ -702,10 +702,10 @@ pub(crate) fn signal<R>(
         AppliedOrRefused::Applied(AppliedCommandOutcome::SignalSent { answer, .. }) => {
             SignalOutcome::Signaled(crate::calls::signaled_of(answer))
         }
-        AppliedOrRefused::Applied(other) => unexpected("call_answer", &other),
+        AppliedOrRefused::Applied(other) => unexpected("held_answer", &other),
         AppliedOrRefused::Refused(refusal) => match failure_of::<HeldSignalReason>(refusal) {
             Failure::Reason(reason) => SignalOutcome::NotSignaled(reason),
-            Failure::KeyConflict(_) => no_key_conflict("call_answer"),
+            Failure::KeyConflict(_) => no_key_conflict("held_answer"),
             Failure::Unknowable(unknowable) => {
                 let ids = unknowable_runs(&unknowable, pre_assigned);
                 match ids.first() {
@@ -715,11 +715,11 @@ pub(crate) fn signal<R>(
                         reply: std::marker::PhantomData,
                     }),
                     Some(RunId::Task(run)) => crate::link::defect(
-                        "call_answer".to_owned(),
+                        "held_answer".to_owned(),
                         format!("a held signal names the task run {run}"),
                     ),
                     None => crate::link::defect(
-                        "call_answer".to_owned(),
+                        "held_answer".to_owned(),
                         "a Maybe answer of a held signal has no run".to_owned(),
                     ),
                 }
@@ -808,13 +808,13 @@ pub(crate) fn held_record_of(record: &DeferredCallRecord) -> HeldRecord {
     let written = record.verb.write(&mut WireOut::new());
     let Some(code) = written.get("kind").and_then(serde_json::Value::as_str) else {
         crate::link::defect(
-            "call_answer".to_owned(),
+            "held_answer".to_owned(),
             format!("the core wrote the held verb {written}, which has no kind text"),
         )
     };
     let Some(verb) = HeldVerb::of_wire_code(code) else {
         crate::link::defect(
-            "call_answer".to_owned(),
+            "held_answer".to_owned(),
             format!("the core wrote the held verb {written}, which is none of the 14 verbs"),
         )
     };
@@ -861,7 +861,7 @@ mod tests {
         AnyRefusal::OutcomeUnknowable(OutcomeUnknowable {
             run_ids: ids,
             subject: ReasonSubject {
-                call: CallName::CallAnswer,
+                call: CallName::HeldAnswer,
                 target: None,
             },
             detail: "the record was swept".to_owned(),
@@ -993,7 +993,7 @@ mod tests {
 
     fn subject() -> ReasonSubject {
         ReasonSubject {
-            call: CallName::CallAnswer,
+            call: CallName::HeldAnswer,
             target: None,
         }
     }

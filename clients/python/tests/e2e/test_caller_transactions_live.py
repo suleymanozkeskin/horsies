@@ -1,8 +1,8 @@
 """Live-worker E2E tests of the calls in a caller transaction (psycopg, asyncpg, SQLAlchemy; the outbox form).
 
 One live worker serves the module. A commit makes the call happen exactly once (one run, one execution marker); a
-rollback makes it never happen (no run, no marker, no outbox row). A held call is read by `app.call_answer`, and the
-stored text of a held call reads back (`DeferredCall.parse`) and gives the same answer with refs that carry the
+rollback makes it never happen (no run, no marker, no outbox row). A held call is read by `app.held_answer`, and the
+stored text of a held call reads back (`HeldCall.parse`) and gives the same answer with refs that carry the
 definition of their runs.
 """
 
@@ -75,7 +75,7 @@ type _HeldVerbAnswer = (
     | horsies.RerunHeldAnswer[horsies.AnyRunRef]
     | horsies.RerunKeyedHeldAnswer[horsies.AnyRunRef]
 )
-type _HeldAnswer = horsies.CallAnswerOutcome[_HeldVerbAnswer]
+type _HeldAnswer = horsies.HeldAnswerOutcome[_HeldVerbAnswer]
 type _TaskSendOutcome = (
     horsies.TxSendOutcome[horsies.AnyTaskRunRef]
     | horsies.OutboxSendOutcome[horsies.AnyTaskRunRef]
@@ -409,13 +409,13 @@ def _database_state(env: LiveEnv) -> str:
 
 
 async def _answer_of(
-    app: horsies.AsyncHorsies, call: horsies.DeferredCall, env: LiveEnv | None = None
+    app: horsies.AsyncHorsies, call: horsies.HeldCall, env: LiveEnv | None = None
 ) -> _HeldAnswer:
     """The answer of a held call, once horsies applied it."""
 
     async def read() -> _HeldAnswer:
-        # SAFETY: callers pass a deferred call of a held verb; `AnyDeferredCall` is its stored and decoded form.
-        result = await app.call_answer(cast('horsies.AnyDeferredCall', call))
+        # SAFETY: callers pass a held call of a held verb; `AnyHeldCall` is its stored and decoded form.
+        result = await app.held_answer(cast('horsies.AnyHeldCall', call))
         # SAFETY: the held-call answer is one of the shapes in `_HeldAnswer`; each caller narrows it by `isinstance`.
         return cast('_HeldAnswer', result)
 
@@ -423,7 +423,7 @@ async def _answer_of(
         return await _eventually(
             read,
             lambda answer: not isinstance(answer, _PENDING),
-            f'call_answer of {call!r}',
+            f'held_answer of {call!r}',
         )
     except AssertionError as failure:
         if env is None:
@@ -507,7 +507,7 @@ async def _after_commit_task_send(
         run = outcome.run
     else:
         assert isinstance(outcome, horsies.SendHeld), outcome
-        assert isinstance(outcome.call, horsies.DeferredSendKeyed if keyed else horsies.DeferredSend), outcome.call
+        assert isinstance(outcome.call, horsies.HeldSendKeyed if keyed else horsies.HeldSend), outcome.call
         answer = await _answer_of(app, outcome.call, env)
         assert isinstance(answer, horsies.Sent) and not answer.already_sent, answer
         assert answer.run.id == outcome.run.id
@@ -531,7 +531,7 @@ async def _after_rollback_task_send(
     if form is OUTBOX_FORM:
         assert _outbox_rows(env) == 0
     if isinstance(outcome, horsies.SendHeld):
-        answer = await app.call_answer(outcome.call)
+        answer = await app.held_answer(outcome.call)
         assert isinstance(answer, (horsies.CallNotCommitted, horsies.CallNotCommittedYet)), answer
     assert _markers(env, label) == []
 
@@ -616,7 +616,7 @@ async def test_a_refused_held_call_reaches_the_notice_handler_once(live_env: Liv
     horsies applied gives none."""
     label = f'send-refused-notice-{form.name}'
     async with _app_of(live_env) as app:
-        held: list[horsies.SendHeld[horsies.AnyTaskRunRef, horsies.DeferredSendKeyed[horsies.AnyTaskRunRef]]] = []
+        held: list[horsies.SendHeld[horsies.AnyTaskRunRef, horsies.HeldSendKeyed[horsies.AnyTaskRunRef]]] = []
         for data in (_effect(live_env, label), _effect(live_env, f'{label}-other')):
             outcome = await _in_psycopg_transaction(
                 app, live_env, form, True, lambda tx, data=data: tx.after_commit.send_keyed(tx_effect, data, key=_key(label))
@@ -659,7 +659,7 @@ async def test_send_batch_in_a_caller_transaction(live_env: LiveEnv, form: Form,
                 refs = outcome.runs
             else:
                 assert isinstance(outcome, horsies.SendBatchHeld), outcome
-                assert isinstance(outcome.call, horsies.DeferredSendBatchKeyed if keyed else horsies.DeferredSendBatch)
+                assert isinstance(outcome.call, horsies.HeldSendBatchKeyed if keyed else horsies.HeldSendBatch)
                 if commit:
                     answer = await _answer_of(app, outcome.call, live_env)
                     assert isinstance(answer, horsies.BatchSent), answer
@@ -703,7 +703,7 @@ async def test_start_in_a_caller_transaction(live_env: LiveEnv, form: Form, keye
 
             held = await _in_psycopg_transaction(app, live_env, form, commit, call)
             assert isinstance(held, horsies.StartHeld), held
-            assert isinstance(held.call, horsies.DeferredStartKeyed if keyed else horsies.DeferredStart), held.call
+            assert isinstance(held.call, horsies.HeldStartKeyed if keyed else horsies.HeldStart), held.call
             if commit:
                 answer = await _answer_of(app, held.call, live_env)
                 assert isinstance(answer, horsies.Started) and not answer.already_started, answer
@@ -743,7 +743,7 @@ async def test_start_batch_in_a_caller_transaction(live_env: LiveEnv, form: Form
 
             held = await _in_psycopg_transaction(app, live_env, form, commit, call)
             assert isinstance(held, horsies.StartBatchHeld), held
-            assert isinstance(held.call, horsies.DeferredStartBatchKeyed if keyed else horsies.DeferredStartBatch)
+            assert isinstance(held.call, horsies.HeldStartBatchKeyed if keyed else horsies.HeldStartBatch)
             if commit:
                 answer = await _answer_of(app, held.call, live_env)
                 assert isinstance(answer, horsies.BatchStarted), answer
@@ -788,13 +788,13 @@ async def test_signal_in_a_caller_transaction(live_env: LiveEnv, form: Form) -> 
                 app, live_env, form, commit, lambda tx: tx.after_commit.signal(run, payload, match_key=label)
             )
             assert isinstance(held, horsies.SignalHeld), held
-            assert isinstance(held.call, horsies.DeferredSignal), held.call
+            assert isinstance(held.call, horsies.HeldSignal), held.call
             if commit:
                 answer = await _answer_of(app, held.call, live_env)
                 assert isinstance(answer, horsies.Signaled), answer
                 await _completed(app, run, f'note-{label}')
             else:
-                answer = await app.call_answer(held.call)
+                answer = await app.held_answer(held.call)
                 assert isinstance(answer, (horsies.CallNotCommitted, horsies.CallNotCommittedYet)), answer
                 state = await app.state(run)
                 assert isinstance(state, horsies.Found) and not isinstance(state.value.state, horsies.RunEnded), state
@@ -835,7 +835,7 @@ async def test_signal_or_start_in_a_caller_transaction(live_env: LiveEnv, form: 
             lambda tx: tx.after_commit.signal_or_start(tx_wait, data, GoSignal(note=f'note-{label}'), key=_key(label), match_key=label),
         )
         assert isinstance(first, horsies.SignalOrStartHeld), first
-        assert isinstance(first.call, horsies.DeferredSignalOrStart), first.call
+        assert isinstance(first.call, horsies.HeldSignalOrStart), first.call
         started = await _answer_of(app, first.call, live_env)
         assert isinstance(started, horsies.StartedWithSignal), started
         assert started.run.id == first.run.id
@@ -844,13 +844,13 @@ async def test_signal_or_start_in_a_caller_transaction(live_env: LiveEnv, form: 
 
 
 async def _applied_after(
-    app: horsies.AsyncHorsies, call: horsies.DeferredCall, committed_at: float
+    app: horsies.AsyncHorsies, call: horsies.HeldCall, committed_at: float
 ) -> tuple[_HeldAnswer, float]:
     """The answer of a held call once applied, and the seconds from `committed_at` to the read that saw it."""
 
     async def read() -> _HeldAnswer:
-        # SAFETY: `call` is a deferred call of a held verb; `AnyDeferredCall` is its stored and decoded form.
-        result = await app.call_answer(cast('horsies.AnyDeferredCall', call))
+        # SAFETY: `call` is a held call of a held verb; `AnyHeldCall` is its stored and decoded form.
+        result = await app.held_answer(cast('horsies.AnyHeldCall', call))
         # SAFETY: the held-call answer is one of the shapes in `_HeldAnswer`; each caller narrows it by `isinstance`.
         return cast('_HeldAnswer', result)
 
@@ -937,11 +937,11 @@ async def test_a_held_start_committed_while_no_worker_runs_is_applied_when_the_n
             )
             assert isinstance(held, horsies.StartHeld), held
             await _until_owed_notices_sent(env)
-            assert isinstance(await app.call_answer(held.call), horsies.CallNotYetApplied)
+            assert isinstance(await app.held_answer(held.call), horsies.CallNotYetApplied)
 
             worker_started_at = time.monotonic()
             with _worker_process('tests.e2e.caller_tx_apps:caller_tx_app', worker_env, tmp_path / 'second-worker.log'):
-                answer = await app.call_answer(held.call)
+                answer = await app.held_answer(held.call)
                 while isinstance(answer, _PENDING):
                     waited = time.monotonic() - worker_started_at
                     assert waited < _RECOVERY_CHECK_INTERVAL.total_seconds(), (
@@ -950,7 +950,7 @@ async def test_a_held_start_committed_while_no_worker_runs_is_applied_when_the_n
                         f'{_database_state(env)}'
                     )
                     await asyncio.sleep(_APPLY_POLL_PAUSE.total_seconds())
-                    answer = await app.call_answer(held.call)
+                    answer = await app.held_answer(held.call)
                 assert isinstance(answer, horsies.Started) and not answer.already_started, answer
                 assert answer.run.id == held.run.id
                 await _completed(app, answer.run, label)
@@ -998,7 +998,7 @@ async def test_rerun_in_a_caller_transaction(live_env: LiveEnv, form: Form, keye
                 new_run = outcome.run
             else:
                 assert isinstance(outcome, horsies.RerunHeld), outcome
-                assert isinstance(outcome.call, horsies.DeferredRerunKeyed if keyed else horsies.DeferredRerun)
+                assert isinstance(outcome.call, horsies.HeldRerunKeyed if keyed else horsies.HeldRerun)
                 new_run = outcome.run
                 if commit:
                     answer = await _answer_of(app, outcome.call, live_env)
@@ -1050,7 +1050,7 @@ async def test_id_only_rerun_in_app_outbox_transaction_locates_by_id(live_env: L
 
         outcome = await _in_psycopg_transaction(app, live_env, OUTBOX_FORM, True, call)
         assert isinstance(outcome, horsies.RerunHeld), outcome
-        assert isinstance(outcome.call, horsies.DeferredRerun)
+        assert isinstance(outcome.call, horsies.HeldRerun)
         new_run = outcome.run
         answer = await _answer_of(app, outcome.call, live_env)
         assert isinstance(answer, horsies.Rerun) and not answer.already_rerun, answer
@@ -1061,8 +1061,8 @@ async def test_id_only_rerun_in_app_outbox_transaction_locates_by_id(live_env: L
         else:
             assert isinstance(answer.run, horsies.TaskRunRef)
             assert answer.run.task_name is horsies.NOT_KNOWN
-        parsed = horsies.DeferredCall.parse(outcome.call.to_text())
-        assert isinstance(parsed, horsies.Ok) and isinstance(parsed.value, horsies.DeferredRerun), parsed
+        parsed = horsies.HeldCall.parse(outcome.call.to_text())
+        assert isinstance(parsed, horsies.Ok) and isinstance(parsed.value, horsies.HeldRerun), parsed
         parsed_answer = await _answer_of(app, parsed.value, live_env)
         assert isinstance(parsed_answer, horsies.Rerun) and parsed_answer.run.id == new_run.id, parsed_answer
         assert await _run_exists(app, new_run)
@@ -1206,18 +1206,18 @@ def _run_ends(app: horsies.Horsies, run: horsies.AnyRunRef, expected: object) ->
     return cast('horsies.Completed[object]', ended).value == expected
 
 
-def _poll_blocking(app: horsies.Horsies, call: horsies.DeferredCall) -> _HeldAnswer:
+def _poll_blocking(app: horsies.Horsies, call: horsies.HeldCall) -> _HeldAnswer:
     deadline = time.monotonic() + _ANSWER_WAIT.total_seconds()
 
     def read() -> _HeldAnswer:
-        # SAFETY: `call` is a deferred call of a held verb; `AnyDeferredCall` is its stored and decoded form.
-        result = app.call_answer(cast('horsies.AnyDeferredCall', call))
+        # SAFETY: `call` is a held call of a held verb; `AnyHeldCall` is its stored and decoded form.
+        result = app.held_answer(cast('horsies.AnyHeldCall', call))
         # SAFETY: the held-call answer is one of the shapes in `_HeldAnswer`; each caller narrows it by `isinstance`.
         return cast('_HeldAnswer', result)
 
     answer = read()
     while isinstance(answer, _PENDING):
-        assert time.monotonic() < deadline, f'call_answer of {call!r} still {answer!r}'
+        assert time.monotonic() < deadline, f'held_answer of {call!r} still {answer!r}'
         time.sleep(0.2)
         answer = read()
     return answer
@@ -1248,22 +1248,22 @@ async def test_a_stored_held_call_text_gives_the_same_answer_in_another_app(live
         assert isinstance(task_held, horsies.SendHeld) and isinstance(flow_held, horsies.StartHeld)
         assert isinstance(graph_held, horsies.StartHeld)
 
-        parsed_task = horsies.DeferredCall.parse(task_held.call.to_text())
-        assert isinstance(parsed_task, horsies.Ok) and isinstance(parsed_task.value, horsies.DeferredSendKeyed)
+        parsed_task = horsies.HeldCall.parse(task_held.call.to_text())
+        assert isinstance(parsed_task, horsies.Ok) and isinstance(parsed_task.value, horsies.HeldSendKeyed)
         task_answer = await _answer_of(other, parsed_task.value, live_env)
         assert isinstance(task_answer, horsies.Sent), task_answer
         assert task_answer.run.id == task_held.run.id
         assert task_answer.run.task_name == tx_effect.name
 
-        parsed_flow = horsies.DeferredCall.parse(flow_held.call.to_text())
-        assert isinstance(parsed_flow, horsies.Ok) and isinstance(parsed_flow.value, horsies.DeferredStartKeyed)
+        parsed_flow = horsies.HeldCall.parse(flow_held.call.to_text())
+        assert isinstance(parsed_flow, horsies.Ok) and isinstance(parsed_flow.value, horsies.HeldStartKeyed)
         flow_answer = await _answer_of(other, parsed_flow.value, live_env)
         assert isinstance(flow_answer, horsies.Started), flow_answer
         assert isinstance(flow_answer.run, horsies.DurableRunRef)
         assert (flow_answer.run.workflow_name, flow_answer.run.workflow_version) == (tx_flow.name, tx_flow.version)
 
-        parsed_graph = horsies.DeferredCall.parse(graph_held.call.to_text())
-        assert isinstance(parsed_graph, horsies.Ok) and isinstance(parsed_graph.value, horsies.DeferredStart)
+        parsed_graph = horsies.HeldCall.parse(graph_held.call.to_text())
+        assert isinstance(parsed_graph, horsies.Ok) and isinstance(parsed_graph.value, horsies.HeldStart)
         graph_answer = await _answer_of(other, parsed_graph.value, live_env)
         assert isinstance(graph_answer, horsies.Started), graph_answer
         assert isinstance(graph_answer.run, horsies.GraphRunRef)
@@ -1279,8 +1279,8 @@ async def test_a_stored_held_call_text_gives_the_same_answer_in_another_app(live
 @pytest.mark.e2e
 @pytest.mark.asyncio
 async def test_a_text_of_no_held_call_is_refused(live_env: LiveEnv) -> None:
-    """`DeferredCall.parse` of a text that is no held call gives the `InvalidCall` of the text form, not a defect."""
-    parsed = horsies.DeferredCall.parse('not-a-held-call')
+    """`HeldCall.parse` of a text that is no held call gives the `InvalidCall` of the text form, not a defect."""
+    parsed = horsies.HeldCall.parse('not-a-held-call')
     assert isinstance(parsed, horsies.Err), parsed
     assert isinstance(parsed.error, horsies.InvalidCall)
 

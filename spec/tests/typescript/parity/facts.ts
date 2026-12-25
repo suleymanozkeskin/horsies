@@ -14,7 +14,7 @@
 // records, unions, enums and catalogs. Every reported outcome, reason, code, retry, field and kind comes from the types.
 //
 // What it reads per call form: the call signatures of the member (one overload group per target kind of the call id;
-// one form per held verb for `callAnswer`), the union of their awaited return types (the answer of a wait member for a
+// one form per held verb for `heldAnswer`), the union of their awaited return types (the answer of a wait member for a
 // call of family `member`), the outcome kinds, the reason kinds of each outcome (`reason`, or `error` of `Err`), the
 // codes of each coded reason (`code`; `cause` of `CallerTransactionFailed`), and the `retry` of each `LostReply`. A
 // union member that is a type parameter is `@declared`; a deferred conditional type is `@signal_answers`; a mapped,
@@ -80,7 +80,7 @@ interface LanguageForm {
 const toml = (file: string): Record<string, unknown> =>
   Bun.TOML.parse(readFileSync(`${SPEC_ROOT}/model/${file}`, "utf8")) as Record<string, unknown>;
 const calls: ModelCall[] = [];
-const deferredTypeToVerb = new Map<string, string>();
+const heldTypeToVerb = new Map<string, string>();
 /** The end reasons inside the Found value of a read (model `found_value`): the definition kinds and the calls. */
 interface ModelFoundValue {
   readonly calls: readonly string[];
@@ -90,14 +90,14 @@ const modelFoundValues = new Map<string, ModelFoundValue>();
 for (const file of readdirSync(`${SPEC_ROOT}/model`).filter((name) => name.startsWith("calls-"))) {
   const document = toml(file) as {
     call?: ModelCall[];
-    deferred_call?: Record<string, { type: string }>;
+    held_call?: Record<string, { type: string }>;
     found_value?: Record<string, ModelFoundValue>;
   };
   for (const [key, entry] of Object.entries(document.found_value ?? {})) modelFoundValues.set(key, entry);
   for (const call of document.call ?? []) {
     if ((call.languages ?? ["typescript"]).includes("typescript")) calls.push(call);
   }
-  for (const [verb, entry] of Object.entries(document.deferred_call ?? {})) deferredTypeToVerb.set(entry.type, verb);
+  for (const [verb, entry] of Object.entries(document.held_call ?? {})) heldTypeToVerb.set(entry.type, verb);
 }
 const recordsFile = toml("records.toml") as {
   record?: Record<string, unknown>;
@@ -257,7 +257,7 @@ const outcomeKinds = new Set(
 );
 
 /** A property whose type is one string literal (`kind: "TASK"`, `form: "GRAPH"`), or the string literals of the
- * members of a union type (`DeferredCall.kind`): a constant tag that tells the type apart in a union. It is data, not
+ * members of a union type (`HeldCall.kind`): a constant tag that tells the type apart in a union. It is data, not
  * a call, so it is no member of a surface. */
 function isTag(owner: ts.Type, property: ts.Symbol): boolean {
   const type = checker.getTypeOfSymbol(property);
@@ -469,7 +469,7 @@ function addForms(call: ModelCall, owner: string, member: string): void {
     for (const signature of signatures) {
       const parameterType = checker.getTypeOfSymbol(signature.getParameters()[0] ?? fail(call.id, "no parameter"));
       const typeName = parameterType.getSymbol()?.name ?? "";
-      const verb = deferredTypeToVerb.get(typeName) ?? fail(call.id, `the parameter type ${typeName} is no held verb`);
+      const verb = heldTypeToVerb.get(typeName) ?? fail(call.id, `the parameter type ${typeName} is no held verb`);
       forms.push({
         call: call.id, owner, member, form: verb, key: null,
         outcomes: outcomesJson(outcomesOfTypes([signature.getReturnType()], call.family)),
@@ -576,20 +576,20 @@ for (const call of repeatCalls) {
   }
 }
 
-// ── held answers: each callAnswer form, beyond the answers that every form shares ──────────────────────────────────
+// ── held answers: each heldAnswer form, beyond the answers that every form shares ──────────────────────────────────
 
 const heldAnswers: Record<string, { type: string; outcomes: Record<string, unknown> }> = {};
-const callAnswer = calls.find((call) => call.per_verb === true);
-const callAnswerType = callAnswer === undefined ? undefined : memberType(surfaceOwners("app")[0] ?? "", camel(callAnswer.name));
-if (callAnswerType !== undefined) {
-  const perVerb = callAnswerType.getCallSignatures().map((signature) => {
-    const parameterType = checker.getTypeOfSymbol(signature.getParameters()[0] ?? fail("callAnswer", "no parameter"));
+const heldAnswer = calls.find((call) => call.per_verb === true);
+const heldAnswerType = heldAnswer === undefined ? undefined : memberType(surfaceOwners("app")[0] ?? "", camel(heldAnswer.name));
+if (heldAnswerType !== undefined) {
+  const perVerb = heldAnswerType.getCallSignatures().map((signature) => {
+    const parameterType = checker.getTypeOfSymbol(signature.getParameters()[0] ?? fail("heldAnswer", "no parameter"));
     const typeName = parameterType.getSymbol()?.name ?? "";
     return { typeName, outcomes: outcomesOfTypes([signature.getReturnType()], "read") };
   });
   const shared = [...(perVerb[0]?.outcomes.keys() ?? [])].filter((name) => perVerb.every((v) => v.outcomes.has(name)));
   for (const { typeName, outcomes } of perVerb) {
-    const verb = deferredTypeToVerb.get(typeName);
+    const verb = heldTypeToVerb.get(typeName);
     if (verb === undefined) continue;
     for (const name of shared) outcomes.delete(name);
     heldAnswers[verb] = { type: typeName, outcomes: outcomesJson(outcomes) };

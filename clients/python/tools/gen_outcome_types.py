@@ -99,9 +99,9 @@ def docstring_of(cls: ast.ClassDef) -> str | None:
     return ast.get_docstring(cls, clean=False)
 
 
-def render_deferred_subclass(cls: ast.ClassDef) -> str:
-    """A per-verb deferred call: the base keeps the text and the decoder; the subclass names the run type."""
-    lines = ['@final', f'class {cls.name}{type_params_text(cls)}(DeferredCall):']
+def render_held_subclass(cls: ast.ClassDef) -> str:
+    """A per-verb held call: the base keeps the text and the decoder; the subclass names the run type."""
+    lines = ['@final', f'class {cls.name}{type_params_text(cls)}(HeldCall):']
     doc = docstring_of(cls)
     if doc is not None:
         lines.append(quote_docstring(doc))
@@ -293,8 +293,8 @@ def render_module(stub: Path, header: str, runtime_imports: str) -> str:
                 type_checking.append(ast.unparse(node))
             case ast.ClassDef() if is_enum(node):
                 body.append(ast.unparse(node))
-            case ast.ClassDef() if any(isinstance(b, ast.Name) and b.id == 'DeferredCall' for b in node.bases):
-                body.append(render_deferred_subclass(node))
+            case ast.ClassDef() if any(isinstance(b, ast.Name) and b.id == 'HeldCall' for b in node.bases):
+                body.append(render_held_subclass(node))
             case ast.ClassDef() if node.name not in outcome_methods.WHOLE_CLASSES and is_reason_class(node):
                 body.append(render_reason_class(node))
             case ast.ClassDef() if any(ast.unparse(d).startswith('dataclass') for d in node.decorator_list):
@@ -312,7 +312,7 @@ def render_module(stub: Path, header: str, runtime_imports: str) -> str:
             case _:
                 fail(f'unknown top-level node {type(node).__name__} at line {node.lineno}')
     if stub.name == '_outcomes.pyi':
-        # the held call keeps how its apply is read (`DeferredCall._decoder`), a type of `horsies.core.held_calls`
+        # the held call keeps how its apply is read (`HeldCall._decoder`), a type of `horsies.core.held_calls`
         type_checking.append('from horsies.core.held_calls import HeldApply')
     out.append('if TYPE_CHECKING:\n' + '\n'.join('    ' + line for line in '\n'.join(type_checking).splitlines()))
     out.append('\n\n'.join(body))

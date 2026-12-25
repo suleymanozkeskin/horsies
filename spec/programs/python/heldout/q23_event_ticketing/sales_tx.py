@@ -8,8 +8,8 @@ from horsies import (
     CallNotCommittedYet,
     CallNotYetApplied,
     Database,
-    DeferredCall,
-    DeferredSendKeyed,
+    HeldCall,
+    HeldSendKeyed,
     Err,
     Found,
     InvalidConfig,
@@ -140,8 +140,8 @@ async def reconcile_sale_after_failover(
     sale_id: str,
     deferred_token: str,
 ) -> SaleReconcileOutcome:
-    match DeferredCall.parse(deferred_token):
-        case Ok(DeferredSendKeyed() as deferred):
+    match HeldCall.parse(deferred_token):
+        case Ok(HeldSendKeyed() as deferred):
             pass
         case Ok(_):
             return SaleCheckFailed(
@@ -153,7 +153,7 @@ async def reconcile_sale_after_failover(
             return await _find_sale_by_key(app, sale_id)
 
     for _ in range(READ_TRIES):
-        match await app.call_answer(deferred):
+        match await app.held_answer(deferred):
             case Sent(run=run, already_sent=already_sent):
                 return SaleFound(sale_id=sale_id, run_id=run.id.to_text(), replayed=already_sent)
             case KeyConflict(run=existing):

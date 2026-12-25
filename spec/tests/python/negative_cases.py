@@ -13,7 +13,7 @@ from horsies import (
     AttemptOpen,
     AttemptReleasedAtDrain,
     CallerTransactionCode,
-    DeferredSend,
+    HeldSend,
     LostReplyCallAgain,
     MaybeSignaled,
     Quarantine,
@@ -339,9 +339,9 @@ def v21_ended_state_has_no_quarantine(quarantine: Quarantine) -> RunEnded:
 
 
 async def v22_held_send_never_answers_key_conflict(
-    app: AsyncHorsies, held: SendHeld[TaskRunRef[In, Out, PayError], DeferredSend[TaskRunRef[In, Out, PayError]]]
+    app: AsyncHorsies, held: SendHeld[TaskRunRef[In, Out, PayError], HeldSend[TaskRunRef[In, Out, PayError]]]
 ) -> None:
-    match await app.call_answer(held.call):
+    match await app.held_answer(held.call):
         case KeyConflict():  # pyright: ignore[reportUnnecessaryComparison]  # NEG V22: a held unkeyed send answers with its own verb's outcomes, never KeyConflict
             pass
         case _:

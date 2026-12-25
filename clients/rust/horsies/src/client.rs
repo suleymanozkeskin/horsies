@@ -19,10 +19,10 @@ use crate::definitions::{
     StartCall, TaskCall, Value,
 };
 use crate::outcomes::{
-    BatchSendOutcome, BatchSentOnCommit, BatchStartOutcome, CallAnswer, CommandOutcome,
-    DeferredRerun, DeferredRerunKeyed, DeferredSend, DeferredSendBatch, DeferredSendBatchKeyed,
-    DeferredSendKeyed, DeferredSignal, DeferredSignalOrStart, DeferredStart, DeferredStartBatch,
-    DeferredStartBatchKeyed, DeferredStartKeyed, EncodedWorkflowRunRef, EndHooksAnswer,
+    BatchSendOutcome, BatchSentOnCommit, BatchStartOutcome, HeldAnswer, CommandOutcome,
+    HeldRerun, HeldRerunKeyed, HeldSend, HeldSendBatch, HeldSendBatchKeyed,
+    HeldSendKeyed, HeldSignal, HeldSignalOrStart, HeldStart, HeldStartBatch,
+    HeldStartBatchKeyed, HeldStartKeyed, EncodedWorkflowRunRef, EndHooksAnswer,
     EndRequestOutcome, FeedReadOutcome, FireOutcome, HeldCall, KeyedRerunOutcome, KeyedSendOutcome,
     KeyedStartOutcome, LiveCheckAnswer, OutboxInstallOutcome, OutputWaitAnswer, PublishedAnswer,
     PublishedWaitAnswer, RegisterOutcome, Repeatable, ReplayAnswer, ReplyWaitAnswer, RerunHeld,
@@ -1323,7 +1323,7 @@ impl<'t, C: TransactionConnection> CallsNow<'t, C> {
 }
 
 /// `tx.after_commit()`: the held calls (`…Held`). The transaction stores the call, and horsies applies it after the commit.
-/// The apply can refuse the call when the transaction has already committed: `call_answer` reads its answer. A rollback
+/// The apply can refuse the call when the transaction has already committed: `held_answer` reads its answer. A rollback
 /// leaves no call.
 pub struct CallsAfterCommit<'t, C: TransactionConnection = StepConnection> {
     route: crate::caller_calls::Route<'t, C::Driver>,
@@ -1335,7 +1335,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         call: TaskCall<In, T, E>,
         key: Once,
     ) -> Result<
-        SendHeld<TaskRunRef<In, T, E>, DeferredSendKeyed<TaskRunRef<In, T, E>>>,
+        SendHeld<TaskRunRef<In, T, E>, HeldSendKeyed<TaskRunRef<In, T, E>>>,
         TransactionKeyedSendReason,
     > {
         let (run, text) = crate::caller_calls::send_held::<
@@ -1352,7 +1352,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         )
         .await?;
         Ok(SendHeld {
-            call: DeferredSendKeyed::of_text(text, Some(run.clone())),
+            call: HeldSendKeyed::of_text(text, Some(run.clone())),
             run,
         })
     }
@@ -1361,7 +1361,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         &mut self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
     ) -> Result<
-        SendBatchHeld<TaskRunRef<In, T, E>, DeferredSendBatchKeyed<TaskRunRef<In, T, E>>>,
+        SendBatchHeld<TaskRunRef<In, T, E>, HeldSendBatchKeyed<TaskRunRef<In, T, E>>>,
         TransactionKeyedBatchSendReason,
     > {
         let refs: Vec<(&TaskCall<In, T, E>, Option<&Once>)> =
@@ -1379,7 +1379,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         )
         .await?;
         Ok(SendBatchHeld {
-            call: DeferredSendBatchKeyed::of_text(text, runs.first().cloned()),
+            call: HeldSendBatchKeyed::of_text(text, runs.first().cloned()),
             runs,
         })
     }
@@ -1395,7 +1395,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         )
         .await?;
         Ok(StartHeld {
-            call: DeferredStart::of_text(text, Some(run.clone())),
+            call: HeldStart::of_text(text, Some(run.clone())),
             run,
         })
     }
@@ -1403,7 +1403,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         &mut self,
         call: S,
         key: Once,
-    ) -> Result<StartHeld<S::Run, DeferredStartKeyed<S::Run>>, TransactionKeyedStartReason> {
+    ) -> Result<StartHeld<S::Run, HeldStartKeyed<S::Run>>, TransactionKeyedStartReason> {
         let (run, text) = crate::caller_calls::start_held::<
             C::Driver,
             S,
@@ -1416,7 +1416,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         )
         .await?;
         Ok(StartHeld {
-            call: DeferredStartKeyed::of_text(text, Some(run.clone())),
+            call: HeldStartKeyed::of_text(text, Some(run.clone())),
             run,
         })
     }
@@ -1436,14 +1436,14 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         )
         .await?;
         Ok(StartBatchHeld {
-            call: DeferredStartBatch::of_text(text, runs.first().cloned()),
+            call: HeldStartBatch::of_text(text, runs.first().cloned()),
             runs,
         })
     }
     pub async fn start_batch_keyed<S: StartCall>(
         &mut self,
         items: Vec<(S, Once)>,
-    ) -> Result<StartBatchHeld<S::Run, DeferredStartBatchKeyed<S::Run>>, TransactionBatchStartReason>
+    ) -> Result<StartBatchHeld<S::Run, HeldStartBatchKeyed<S::Run>>, TransactionBatchStartReason>
     {
         let refs: Vec<(&S, Option<&Once>)> =
             items.iter().map(|(call, key)| (call, Some(key))).collect();
@@ -1458,7 +1458,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         )
         .await?;
         Ok(StartBatchHeld {
-            call: DeferredStartBatchKeyed::of_text(text, runs.first().cloned()),
+            call: HeldStartBatchKeyed::of_text(text, runs.first().cloned()),
             runs,
         })
     }
@@ -1477,11 +1477,11 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         )
         .await?;
         Ok(SignalHeld {
-            call: DeferredSignal::of_text(text),
+            call: HeldSignal::of_text(text),
         })
     }
     /// Held: signals the key's open run, or starts a run with the key and the signal, after the commit. The dedup key is
-    /// optional here: the commit decides whether the call exists, and `app.call_answer` reads it.
+    /// optional here: the commit decides whether the call exists, and `app.held_answer` reads it.
     pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: SignalRepair>(
         &mut self,
         call: S,
@@ -1504,7 +1504,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         )
         .await?;
         Ok(SignalOrStartHeld {
-            call: DeferredSignalOrStart::of_text(text, Some(run.clone())),
+            call: HeldSignalOrStart::of_text(text, Some(run.clone())),
             run,
         })
     }
@@ -1513,7 +1513,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         source: &R,
         key: Once,
         reason: &str,
-    ) -> Result<RerunHeld<R, DeferredRerunKeyed<R>>, TransactionKeyedRerunReason> {
+    ) -> Result<RerunHeld<R, HeldRerunKeyed<R>>, TransactionKeyedRerunReason> {
         let (run, text) = crate::caller_calls::rerun_held::<
             C::Driver,
             R,
@@ -1527,7 +1527,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         )
         .await?;
         Ok(RerunHeld {
-            call: DeferredRerunKeyed::of_text(text, Some(run.clone())),
+            call: HeldRerunKeyed::of_text(text, Some(run.clone())),
             run,
         })
     }
@@ -1586,7 +1586,7 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
 }
 
 /// `tx.after_commit()` of a transaction on an app database: every call writes one outbox row and is held (`…Held`). horsies
-/// applies it on the horsies database after the commit. The apply can refuse the call: `call_answer` reads its answer.
+/// applies it on the horsies database after the commit. The apply can refuse the call: `held_answer` reads its answer.
 pub struct OutboxCallsAfterCommit<'t, C: CallerConnection> {
     route: crate::caller_calls::Route<'t, C>,
     app_database: &'t str,
@@ -1606,7 +1606,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         )
         .await?;
         Ok(SendHeld {
-            call: DeferredSend::of_text(text, Some(run.clone())),
+            call: HeldSend::of_text(text, Some(run.clone())),
             run,
         })
     }
@@ -1615,7 +1615,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         call: TaskCall<In, T, E>,
         key: Once,
     ) -> Result<
-        SendHeld<TaskRunRef<In, T, E>, DeferredSendKeyed<TaskRunRef<In, T, E>>>,
+        SendHeld<TaskRunRef<In, T, E>, HeldSendKeyed<TaskRunRef<In, T, E>>>,
         OutboxCallReason,
     > {
         let database = app_database_wire(self.app_database);
@@ -1627,7 +1627,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         )
         .await?;
         Ok(SendHeld {
-            call: DeferredSendKeyed::of_text(text, Some(run.clone())),
+            call: HeldSendKeyed::of_text(text, Some(run.clone())),
             run,
         })
     }
@@ -1645,7 +1645,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         )
         .await?;
         Ok(SendBatchHeld {
-            call: DeferredSendBatch::of_text(text, runs.first().cloned()),
+            call: HeldSendBatch::of_text(text, runs.first().cloned()),
             runs,
         })
     }
@@ -1653,7 +1653,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         &mut self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
     ) -> Result<
-        SendBatchHeld<TaskRunRef<In, T, E>, DeferredSendBatchKeyed<TaskRunRef<In, T, E>>>,
+        SendBatchHeld<TaskRunRef<In, T, E>, HeldSendBatchKeyed<TaskRunRef<In, T, E>>>,
         OutboxBatchReason,
     > {
         let database = app_database_wire(self.app_database);
@@ -1666,7 +1666,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         )
         .await?;
         Ok(SendBatchHeld {
-            call: DeferredSendBatchKeyed::of_text(text, runs.first().cloned()),
+            call: HeldSendBatchKeyed::of_text(text, runs.first().cloned()),
             runs,
         })
     }
@@ -1683,7 +1683,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         )
         .await?;
         Ok(StartHeld {
-            call: DeferredStart::of_text(text, Some(run.clone())),
+            call: HeldStart::of_text(text, Some(run.clone())),
             run,
         })
     }
@@ -1691,7 +1691,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         &mut self,
         call: S,
         key: Once,
-    ) -> Result<StartHeld<S::Run, DeferredStartKeyed<S::Run>>, OutboxCallReason> {
+    ) -> Result<StartHeld<S::Run, HeldStartKeyed<S::Run>>, OutboxCallReason> {
         let database = app_database_wire(self.app_database);
         let (run, text) = crate::caller_calls::start_held::<C, S, OutboxCallReason>(
             &mut self.route,
@@ -1701,7 +1701,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         )
         .await?;
         Ok(StartHeld {
-            call: DeferredStartKeyed::of_text(text, Some(run.clone())),
+            call: HeldStartKeyed::of_text(text, Some(run.clone())),
             run,
         })
     }
@@ -1718,14 +1718,14 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         )
         .await?;
         Ok(StartBatchHeld {
-            call: DeferredStartBatch::of_text(text, runs.first().cloned()),
+            call: HeldStartBatch::of_text(text, runs.first().cloned()),
             runs,
         })
     }
     pub async fn start_batch_keyed<S: StartCall>(
         &mut self,
         items: Vec<(S, Once)>,
-    ) -> Result<StartBatchHeld<S::Run, DeferredStartBatchKeyed<S::Run>>, OutboxBatchReason> {
+    ) -> Result<StartBatchHeld<S::Run, HeldStartBatchKeyed<S::Run>>, OutboxBatchReason> {
         let database = app_database_wire(self.app_database);
         let refs: Vec<(&S, Option<&Once>)> =
             items.iter().map(|(call, key)| (call, Some(key))).collect();
@@ -1736,7 +1736,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         )
         .await?;
         Ok(StartBatchHeld {
-            call: DeferredStartBatchKeyed::of_text(text, runs.first().cloned()),
+            call: HeldStartBatchKeyed::of_text(text, runs.first().cloned()),
             runs,
         })
     }
@@ -1754,11 +1754,11 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         )
         .await?;
         Ok(SignalHeld {
-            call: DeferredSignal::of_text(text),
+            call: HeldSignal::of_text(text),
         })
     }
     /// Held: signals the key's open run, or starts a run with the key and the signal, after the commit. The dedup key is
-    /// optional here: the commit decides whether the call exists, and `app.call_answer` reads it.
+    /// optional here: the commit decides whether the call exists, and `app.held_answer` reads it.
     pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: SignalRepair>(
         &mut self,
         call: S,
@@ -1776,7 +1776,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         >(&mut self.route, database, &call, &key, signal)
         .await?;
         Ok(SignalOrStartHeld {
-            call: DeferredSignalOrStart::of_text(text, Some(run.clone())),
+            call: HeldSignalOrStart::of_text(text, Some(run.clone())),
             run,
         })
     }
@@ -1795,7 +1795,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         )
         .await?;
         Ok(RerunHeld {
-            call: DeferredRerun::of_text(text, Some(run.clone())),
+            call: HeldRerun::of_text(text, Some(run.clone())),
             run,
         })
     }
@@ -1804,7 +1804,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         source: &R,
         key: Once,
         reason: &str,
-    ) -> Result<RerunHeld<R, DeferredRerunKeyed<R>>, OutboxCallReason> {
+    ) -> Result<RerunHeld<R, HeldRerunKeyed<R>>, OutboxCallReason> {
         let database = app_database_wire(self.app_database);
         let (run, text) = crate::caller_calls::rerun_held::<C, R, OutboxCallReason>(
             &mut self.route,
@@ -1815,7 +1815,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         )
         .await?;
         Ok(RerunHeld {
-            call: DeferredRerunKeyed::of_text(text, Some(run.clone())),
+            call: HeldRerunKeyed::of_text(text, Some(run.clone())),
             run,
         })
     }
@@ -2434,11 +2434,11 @@ impl Client {
         )
     }
     /// Reads the answer of the apply of a held call (`held.call`).
-    pub async fn call_answer<D: HeldCall>(
+    pub async fn held_answer<D: HeldCall>(
         &self,
         call: &D,
-    ) -> Result<CallAnswer<D::ApplyOutcome>, CallAnswerReadReason> {
-        crate::caller_calls::call_answer(&self.shared.link, call).await
+    ) -> Result<HeldAnswer<D::ApplyOutcome>, HeldAnswerReadReason> {
+        crate::caller_calls::held_answer(&self.shared.link, call).await
     }
     /// Waits until the run ends, up to `max_wait`. A pause is not an end.
     pub async fn wait<R: RunRef>(

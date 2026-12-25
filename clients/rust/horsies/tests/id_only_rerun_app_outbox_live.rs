@@ -2,12 +2,12 @@
 //! `DurableRunRef::of_id` inside an app-outbox caller transaction carries the
 //! source id and form (`WorkflowById { DurableFunction }`), is applied by the
 //! relay on the horsies database, and answers with `RefFact::NotKnown` (also
-//! after `DeferredCall::parse`).
+//! after `AnyHeldCall::parse`).
 
 use std::time::Duration;
 
 use horsies::{
-    AppDatabase, CallAnswer, Client, Config, Database, DeferredCall, Definitions, DurableFunction,
+    AppDatabase, HeldAnswer, Client, Config, Database, AnyHeldCall, Definitions, DurableFunction,
     DurableFunctionSpec, DurableRunRef, EncodedWorkflowRunRef, Execution, NoError,
     OutboxInstallOutcome, RefFact, RelayWake, RerunOutcome, Retention, RunStop, RunningSteps,
     SharedAsyncProcesses, SharedProcessSpec, StartOutcome, TestRuntime, TestRuntimeReason,
@@ -197,16 +197,16 @@ async fn run_test() {
 
             let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
             let rerun = loop {
-                match client.call_answer(&held.call).await {
-                    Ok(CallAnswer::Resolved(RerunOutcome::Rerun(rerun))) => break rerun,
-                    Ok(CallAnswer::CallNotCommittedYet) | Ok(CallAnswer::CallNotYetApplied) => {
+                match client.held_answer(&held.call).await {
+                    Ok(HeldAnswer::Resolved(RerunOutcome::Rerun(rerun))) => break rerun,
+                    Ok(HeldAnswer::CallNotCommittedYet) | Ok(HeldAnswer::CallNotYetApplied) => {
                         assert!(
                             tokio::time::Instant::now() < deadline,
                             "timed out waiting for relay to apply id-only outbox rerun"
                         );
                         tokio::time::sleep(Duration::from_millis(100)).await;
                     }
-                    other => panic!("unexpected call_answer: {other:?}"),
+                    other => panic!("unexpected held_answer: {other:?}"),
                 }
             };
             assert!(!rerun.already_rerun, "{rerun:?}");
@@ -214,13 +214,13 @@ async fn run_test() {
             assert!(matches!(rerun.run.workflow_name(), RefFact::NotKnown));
             assert!(matches!(rerun.run.workflow_version(), RefFact::NotKnown));
 
-            let parsed = match DeferredCall::parse(&held.call.to_string()) {
-                Ok(DeferredCall::RerunWorkflow(call)) => call,
+            let parsed = match AnyHeldCall::parse(&held.call.to_string()) {
+                Ok(AnyHeldCall::RerunWorkflow(call)) => call,
                 Ok(other) => panic!("expected RerunWorkflow, got {other:?}"),
                 Err(err) => panic!("parse deferred id-only rerun: {err:?}"),
             };
-            match client.call_answer(&parsed).await {
-                Ok(CallAnswer::Resolved(RerunOutcome::Rerun(parsed_rerun))) => {
+            match client.held_answer(&parsed).await {
+                Ok(HeldAnswer::Resolved(RerunOutcome::Rerun(parsed_rerun))) => {
                     let EncodedWorkflowRunRef::DurableFunction(wf_ref) = parsed_rerun.run else {
                         panic!("expected DurableFunction ref from WorkflowById");
                     };
@@ -228,7 +228,7 @@ async fn run_test() {
                     assert!(matches!(wf_ref.workflow_name(), RefFact::NotKnown));
                     assert!(matches!(wf_ref.workflow_version(), RefFact::NotKnown));
                 }
-                other => panic!("unexpected parsed call_answer: {other:?}"),
+                other => panic!("unexpected parsed held_answer: {other:?}"),
             }
 
             serve_task.abort();

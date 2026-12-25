@@ -6,7 +6,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use horsies::{
-    BlockingDurableFunction, BlockingTask, ChangeToken, DatabaseStepTask, Deadline, DeferredCall,
+    BlockingDurableFunction, BlockingTask, ChangeToken, DatabaseStepTask, Deadline, AnyHeldCall,
     Definitions, DurableFunction, EncodedValue, EndRequest, Execution, ExecutionKind, FeedPosition,
     Graph, HorsiesError, InvalidCall, InvalidConfig, Once, OutcomeUnknown, PageCursor,
     QuarantineId, RefusalCode, Retention, RetryCondition, RunId, SUPPORTED_EXECUTION_KINDS,
@@ -174,7 +174,7 @@ pub fn lost_and_deferred(text: &str) {
     let lost_reconcile = Reconcile::parse_lost_start(text);
     let lost_batch = Batch::parse_lost_start(text);
     let any: Result<OutcomeUnknown<EncodedValue>, InvalidCall> = OutcomeUnknown::parse(text);
-    let deferred: Result<DeferredCall<EncodedValue>, InvalidCall> = DeferredCall::parse(text);
+    let deferred: Result<AnyHeldCall<EncodedValue>, InvalidCall> = AnyHeldCall::parse(text);
     if let Ok(lost) = any {
         let _ = (lost.to_text(), lost.new_runs);
     }

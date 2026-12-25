@@ -29,7 +29,7 @@ const RERUN_KEY = H.Once("payout-p1-rerun", { keep: H.Duration.hours(1) });
 interface Held {
   readonly kind: string;
   readonly run: invariants.AnyTaskRunRef;
-  readonly call: H.DeferredCall;
+  readonly call: H.HeldCall;
 }
 
 interface Answer {
@@ -87,8 +87,8 @@ async function inAppTransaction(
 }
 
 /** The answer of a held call once it is not pending: before that it reads not committed yet or not applied yet. */
-async function answerOf(app: H.Horsies, call: H.DeferredCall, wanted: string, what: string): Promise<Answer> {
-  const read = app.callAnswer as unknown as (call: H.DeferredCall) => Promise<Answer>;
+async function answerOf(app: H.Horsies, call: H.HeldCall, wanted: string, what: string): Promise<Answer> {
+  const read = app.heldAnswer as unknown as (call: H.HeldCall) => Promise<Answer>;
 
   return await harness.waitUntil(
     async () => {

@@ -489,7 +489,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         call: TaskCall<In, T, E>,
         key: Once,
     ) -> Result<
-        SendHeld<TaskRunRef<In, T, E>, DeferredSendKeyed<TaskRunRef<In, T, E>>>,
+        SendHeld<TaskRunRef<In, T, E>, HeldSendKeyed<TaskRunRef<In, T, E>>>,
         TransactionKeyedSendReason,
     > {
         let (runtime, mut transaction) = self.next_call();
@@ -501,7 +501,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         &mut self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
     ) -> Result<
-        SendBatchHeld<TaskRunRef<In, T, E>, DeferredSendBatchKeyed<TaskRunRef<In, T, E>>>,
+        SendBatchHeld<TaskRunRef<In, T, E>, HeldSendBatchKeyed<TaskRunRef<In, T, E>>>,
         TransactionKeyedBatchSendReason,
     > {
         let (runtime, mut transaction) = self.next_call();
@@ -523,7 +523,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         &mut self,
         call: S,
         key: Once,
-    ) -> Result<StartHeld<S::Run, DeferredStartKeyed<S::Run>>, TransactionKeyedStartReason> {
+    ) -> Result<StartHeld<S::Run, HeldStartKeyed<S::Run>>, TransactionKeyedStartReason> {
         let (runtime, mut transaction) = self.next_call();
         let mut twin = transaction.after_commit();
         runtime.run("CallsAfterCommit::start_keyed", twin.start_keyed(call, key))
@@ -539,7 +539,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
     pub fn start_batch_keyed<S: StartCall>(
         &mut self,
         items: Vec<(S, Once)>,
-    ) -> Result<StartBatchHeld<S::Run, DeferredStartBatchKeyed<S::Run>>, TransactionBatchStartReason>
+    ) -> Result<StartBatchHeld<S::Run, HeldStartBatchKeyed<S::Run>>, TransactionBatchStartReason>
     {
         let (runtime, mut transaction) = self.next_call();
         let mut twin = transaction.after_commit();
@@ -560,7 +560,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         runtime.run("CallsAfterCommit::signal", twin.signal(run, signal))
     }
     /// Held: signals the key's open run, or starts a run with the key and the signal, after the commit. The dedup key is
-    /// optional here: the commit decides whether the call exists, and `app.call_answer` reads it.
+    /// optional here: the commit decides whether the call exists, and `app.held_answer` reads it.
     pub fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: SignalRepair>(
         &mut self,
         call: S,
@@ -579,7 +579,7 @@ impl<'t, C: TransactionConnection> CallsAfterCommit<'t, C> {
         source: &R,
         key: Once,
         reason: &str,
-    ) -> Result<RerunHeld<R, DeferredRerunKeyed<R>>, TransactionKeyedRerunReason> {
+    ) -> Result<RerunHeld<R, HeldRerunKeyed<R>>, TransactionKeyedRerunReason> {
         let (runtime, mut transaction) = self.next_call();
         let mut twin = transaction.after_commit();
         runtime.run(
@@ -620,10 +620,8 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         &mut self,
         call: TaskCall<In, T, E>,
         key: Once,
-    ) -> Result<
-        SendHeld<TaskRunRef<In, T, E>, DeferredSendKeyed<TaskRunRef<In, T, E>>>,
-        OutboxCallReason,
-    > {
+    ) -> Result<SendHeld<TaskRunRef<In, T, E>, HeldSendKeyed<TaskRunRef<In, T, E>>>, OutboxCallReason>
+    {
         let (runtime, mut transaction) = self.next_call();
         let mut twin = transaction.after_commit();
         runtime.run(
@@ -643,7 +641,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         &mut self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
     ) -> Result<
-        SendBatchHeld<TaskRunRef<In, T, E>, DeferredSendBatchKeyed<TaskRunRef<In, T, E>>>,
+        SendBatchHeld<TaskRunRef<In, T, E>, HeldSendBatchKeyed<TaskRunRef<In, T, E>>>,
         OutboxBatchReason,
     > {
         let (runtime, mut transaction) = self.next_call();
@@ -662,7 +660,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         &mut self,
         call: S,
         key: Once,
-    ) -> Result<StartHeld<S::Run, DeferredStartKeyed<S::Run>>, OutboxCallReason> {
+    ) -> Result<StartHeld<S::Run, HeldStartKeyed<S::Run>>, OutboxCallReason> {
         let (runtime, mut transaction) = self.next_call();
         let mut twin = transaction.after_commit();
         runtime.run(
@@ -684,7 +682,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
     pub fn start_batch_keyed<S: StartCall>(
         &mut self,
         items: Vec<(S, Once)>,
-    ) -> Result<StartBatchHeld<S::Run, DeferredStartBatchKeyed<S::Run>>, OutboxBatchReason> {
+    ) -> Result<StartBatchHeld<S::Run, HeldStartBatchKeyed<S::Run>>, OutboxBatchReason> {
         let (runtime, mut transaction) = self.next_call();
         let mut twin = transaction.after_commit();
         runtime.run(
@@ -702,7 +700,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         runtime.run("OutboxCallsAfterCommit::signal", twin.signal(run, signal))
     }
     /// Held: signals the key's open run, or starts a run with the key and the signal, after the commit. The dedup key is
-    /// optional here: the commit decides whether the call exists, and `app.call_answer` reads it.
+    /// optional here: the commit decides whether the call exists, and `app.held_answer` reads it.
     pub fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: SignalRepair>(
         &mut self,
         call: S,
@@ -730,7 +728,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
         source: &R,
         key: Once,
         reason: &str,
-    ) -> Result<RerunHeld<R, DeferredRerunKeyed<R>>, OutboxCallReason> {
+    ) -> Result<RerunHeld<R, HeldRerunKeyed<R>>, OutboxCallReason> {
         let (runtime, mut transaction) = self.next_call();
         let mut twin = transaction.after_commit();
         runtime.run(
@@ -1105,12 +1103,12 @@ impl Client {
         }
     }
     /// Reads the answer of the apply of a held call (`held.call`).
-    pub fn call_answer<D: HeldCall>(
+    pub fn held_answer<D: HeldCall>(
         &self,
         call: &D,
-    ) -> Result<CallAnswer<D::ApplyOutcome>, CallAnswerReadReason> {
+    ) -> Result<HeldAnswer<D::ApplyOutcome>, HeldAnswerReadReason> {
         self.runtime
-            .run("Client::call_answer", self.inner.call_answer(call))
+            .run("Client::held_answer", self.inner.held_answer(call))
     }
     /// Waits until the run ends, up to `max_wait`. A pause is not an end.
     pub fn wait<R: RunRef>(

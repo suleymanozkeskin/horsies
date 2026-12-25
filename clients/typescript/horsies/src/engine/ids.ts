@@ -1,4 +1,4 @@
-// Branded IDs, refs, tokens, cursors, and DeferredCall wired directly to
+// Branded IDs, refs, tokens, cursors, and HeldCall wired directly to
 // horsies-core text-form parsers and formatters via the native bridge.
 
 import type { LostRunsFacts, ParsedLostCall } from "./results.ts";
@@ -16,8 +16,8 @@ import { brand } from "./types.ts";
 import type {
   ChangeToken as ChangeTokenType,
   ChangeTokenApi,
-  DeferredCall as DeferredCallType,
-  DeferredCallApi,
+  HeldCall as HeldCallType,
+  HeldCallApi,
   EncodedError,
   ErrorDataErased,
   EncodedValue,
@@ -29,7 +29,7 @@ import type {
   Ok,
   DurableRunRef as DurableRunRefType,
   GraphRunRef as GraphRunRefType,
-  ParseDeferredInvalid,
+  ParseHeldCallInvalid,
   ParseInvalid,
   ParseLostInvalid,
   GraphRunRefApi,
@@ -129,7 +129,7 @@ export function runRefFactsOf(ref: AnyRunRefType): RunRefFacts {
 }
 
 /** The kind of a held call: one per held verb (`SEND`, `SEND_KEYED`, ...). */
-export type DeferredVerb = DeferredCallType["kind"];
+export type HeldVerb = HeldCallType["kind"];
 
 /** What the runs of a held call are runs of, as the core records it in the call. */
 export type HeldRunsOf =
@@ -174,10 +174,10 @@ export interface WireHeldCall {
   readonly definition: WireHeldDefinition;
 }
 
-export interface DeferredCallInternal {
-  readonly kind: DeferredVerb;
+export interface HeldCallInternal {
+  readonly kind: HeldVerb;
   readonly _text: string;
-  /** What the runs of the call are runs of: the refs of the answer of `app.callAnswer` carry it. */
+  /** What the runs of the call are runs of: the refs of the answer of `app.heldAnswer` carry it. */
   readonly _runsOf: HeldRunsOf;
   /** The definition of the target of a call that this client made (a task, a workflow); absent for a parsed call. */
   readonly _targetDef?: unknown;
@@ -187,7 +187,7 @@ export interface DeferredCallInternal {
 }
 
 /** The held verbs by the name that the core gives them. */
-const DEFERRED_VERB_OF_CORE_NAME: Readonly<Record<DeferredVerbName, DeferredVerb>> = Object.freeze({
+const HELD_VERB_OF_CORE_NAME: Readonly<Record<DeferredVerbName, HeldVerb>> = Object.freeze({
   TASK_SEND: "SEND",
   TASK_SEND_KEYED: "SEND_KEYED",
   TASK_SEND_BATCH: "SEND_BATCH",
@@ -204,9 +204,9 @@ const DEFERRED_VERB_OF_CORE_NAME: Readonly<Record<DeferredVerbName, DeferredVerb
   SIGNAL_OR_START: "SIGNAL_OR_START",
 });
 
-function deferredVerbOfCoreName(name: string, subject: string): DeferredVerb {
+function heldVerbOfCoreName(name: string, subject: string): HeldVerb {
   // SAFETY: the table is read by a name that the core gave, so the name may be one that it has no entry for.
-  const verb = (DEFERRED_VERB_OF_CORE_NAME as Readonly<Record<string, DeferredVerb | undefined>>)[name];
+  const verb = (HELD_VERB_OF_CORE_NAME as Readonly<Record<string, HeldVerb | undefined>>)[name];
 
   if (verb === undefined) {
     throw new HorsiesDefect(subject, `the core named the held verb ${name}, which this client does not know`);
@@ -263,17 +263,17 @@ function areRunsOf(held: HeldRunsOf, expected: ExpectedRunsOf): boolean {
 }
 
 /**
- * The deferred call of a held answer of this client: the verb and the definition that the core records in the call are
+ * The held call of a held answer of this client: the verb and the definition that the core records in the call are
  * checked against the verb and the definition of the call that was made. A different verb or definition is a defect.
  */
-export function makeHeldDeferredCall(
+export function heldCallOfAnswer(
   call: WireHeldCall,
-  expected: { readonly verb: DeferredVerb; readonly runsOf?: ExpectedRunsOf | undefined },
+  expected: { readonly verb: HeldVerb; readonly runsOf?: ExpectedRunsOf | undefined },
   subject: string,
   targetDef?: unknown,
   signalDef?: unknown,
-): DeferredCallInternal {
-  const verb = deferredVerbOfCoreName(call.verb.kind.toUpperCase(), subject);
+): HeldCallInternal {
+  const verb = heldVerbOfCoreName(call.verb.kind.toUpperCase(), subject);
   const runsOf = heldRunsOfWire(call.definition);
 
   if (verb !== expected.verb) {
@@ -287,7 +287,7 @@ export function makeHeldDeferredCall(
     );
   }
 
-  return makeDeferredCall(call.text, verb, runsOf, targetDef, signalDef);
+  return makeHeldCall(call.text, verb, runsOf, targetDef, signalDef);
 }
 
 /** The members that give the text form of an id or a token: `toText()`, and `toJSON()` for `JSON.stringify`. Pure. */
@@ -726,15 +726,15 @@ export function makeWorkflowRunRef<I, O, E>(
   return ref as WorkflowRunRefType<I, O, E>;
 }
 
-/** A deferred call of one held verb whose runs are runs of `runsOf`. */
-export function makeDeferredCall(
+/** A held call of one held verb whose runs are runs of `runsOf`. */
+export function makeHeldCall(
   text: string,
-  kind: DeferredVerb,
+  kind: HeldVerb,
   runsOf: HeldRunsOf,
   targetDef?: unknown,
   signalDef?: unknown,
-): DeferredCallInternal {
-  const call: DeferredCallInternal = {
+): HeldCallInternal {
+  const call: HeldCallInternal = {
     kind,
     _text: text,
     _runsOf: runsOf,
@@ -768,7 +768,7 @@ const PARSE_CODES: Readonly<Record<ParseInvalid, true>> = {
 
 const PARSE_LOST_CODES: Readonly<Record<ParseLostInvalid, true>> = { ...PARSE_CODES, TEXT_OF_ANOTHER_DEFINITION: true };
 
-const PARSE_DEFERRED_CODES: Readonly<Record<ParseDeferredInvalid, true>> = {
+const PARSE_HELD_CALL_CODES: Readonly<Record<ParseHeldCallInvalid, true>> = {
   ...PARSE_CODES,
   CALL_OF_ANOTHER_DATABASE: true,
   CALL_STORAGE_MISMATCH: true,
@@ -777,7 +777,7 @@ const PARSE_DEFERRED_CODES: Readonly<Record<ParseDeferredInvalid, true>> = {
 /** The refusal of a text that the core did not read, with one of the `codes` of its parse. A text above the bound of its
  * kind is no text that horsies ever wrote, so it is malformed; the detail of the core names its size and the bound. Defect:
  * another code, and a refusal with no code or no detail. Pure. */
-function invalidTextCall<C extends ParseLostInvalid | ParseDeferredInvalid>(
+function invalidTextCall<C extends ParseLostInvalid | ParseHeldCallInvalid>(
   codes: Readonly<Record<C, true>>,
   refused: { readonly code?: string | null; readonly detail?: string | null },
 ): Err<InvalidCall<C>> {
@@ -913,23 +913,23 @@ export const GraphRunRef: GraphRunRefApi = Object.freeze({
   },
 });
 
-export const DeferredCall: DeferredCallApi = Object.freeze({
-  parse(text: string): Ok<DeferredCallType> | Err<InvalidCall<ParseDeferredInvalid>> {
+export const HeldCall: HeldCallApi = Object.freeze({
+  parse(text: string): Ok<HeldCallType> | Err<InvalidCall<ParseHeldCallInvalid>> {
     const res = unwrapSync("parseDeferredCall", () => getAddon().parseDeferredCall(text));
 
     if (!res.ok) {
-      return invalidTextCall(PARSE_DEFERRED_CODES, res);
+      return invalidTextCall(PARSE_HELD_CALL_CODES, res);
     }
 
     if (typeof res.verb !== "string") {
       throw new HorsiesDefect("parseDeferredCall", "the core read a held call text and named no verb");
     }
 
-    const verb = deferredVerbOfCoreName(res.verb, "DeferredCall.parse");
+    const verb = heldVerbOfCoreName(res.verb, "HeldCall.parse");
     const runsOf = heldRunsOfFacts(res, "parseDeferredCall");
 
-    // SAFETY: a parsed call is one of the per-verb deferred calls, of the verb that the core read from the text.
-    return ok(makeDeferredCall(text, verb, runsOf) as unknown as DeferredCallType);
+    // SAFETY: a parsed call is one of the per-verb held calls, of the verb that the core read from the text.
+    return ok(makeHeldCall(text, verb, runsOf) as unknown as HeldCallType);
   },
 });
 
@@ -1089,7 +1089,7 @@ registerLostCallParser(parseLostCallText);
 
 export type ChangeToken = ChangeTokenType;
 
-export type DeferredCall = DeferredCallType;
+export type HeldCall = HeldCallType;
 
 export type FeedPosition = FeedPositionType;
 

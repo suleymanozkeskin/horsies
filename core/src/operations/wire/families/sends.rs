@@ -298,7 +298,7 @@ impl WireOperation for WorkflowRunForKey {
     }
 }
 
-/// The answer read of the deferred call `call` for the client of `context`.
+/// The answer read of the held call `call` for the client of `context`.
 ///
 /// A call deferred into the outbox of a separate app database is read on a
 /// pool that the build opens on that database from the declaration of the
@@ -377,7 +377,7 @@ impl WireOperation for CallAnswer {
         request: CallAnswerRequest,
         context: &'a BuildContext<'a>,
     ) -> BuildFuture<'a, Self> {
-        let site = resolve::build_site(CallName::CallAnswer);
+        let site = resolve::build_site(CallName::HeldAnswer);
         let built_answer = DeferredCallRecord::parse(&request.call.0)
             .map_err(|error| error.failure(&site))
             .and_then(|call| call_answer_of(call, context))

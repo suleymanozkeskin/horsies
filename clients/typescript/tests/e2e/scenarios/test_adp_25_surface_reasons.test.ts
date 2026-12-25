@@ -928,8 +928,8 @@ test("surface_02_version_move_refusals_for_changed_limit_and_buffered_signal", a
   });
 }, 360_000);
 
-/** Polls `app.callAnswer` until it leaves the pending states, within `BOUND`. */
-async function waitCallAnswer<A extends { readonly kind: string }>(
+/** Polls `app.heldAnswer` until it leaves the pending states, within `BOUND`. */
+async function waitHeldAnswer<A extends { readonly kind: string }>(
   read: () => Promise<A>,
 ): Promise<Exclude<A, { readonly kind: "CALL_NOT_COMMITTED_YET" | "CALL_NOT_YET_APPLIED" }>> {
   return await harness.waitUntil(
@@ -962,8 +962,8 @@ async function runExists(app: H.Horsies, run: H.TaskRunRef<unknown, unknown, unk
   return (await app.state(run)).kind === "FOUND";
 }
 
-test("surface_02_call_answer_reports_pending_rollback_apply_and_refusal", async () => {
-  await harness.withScenario("surface02_call_answer", async ({ url, workers }) => {
+test("surface_02_held_answer_reports_pending_rollback_apply_and_refusal", async () => {
+  await harness.withScenario("surface02_held_answer", async ({ url, workers }) => {
     const prog = program();
     const worker = workers.start(LOCATOR, { name: "w1" });
 
@@ -978,7 +978,7 @@ test("surface_02_call_answer_reports_pending_rollback_apply_and_refusal", async 
       const rolledBack = await withConnection(url, async (connection) => {
         const inside: {
           held?: H.SendHeld<H.TaskRunRef<{ readonly label: string }, { readonly label: string }, never>,
-            H.DeferredSendKeyed<H.TaskRunRef<{ readonly label: string }, { readonly label: string }, never>>>;
+            H.HeldSendKeyed<H.TaskRunRef<{ readonly label: string }, { readonly label: string }, never>>>;
           answer?: { readonly kind: string };
         } = {};
 
@@ -990,7 +990,7 @@ test("surface_02_call_answer_reports_pending_rollback_apply_and_refusal", async 
 
             mustBe(held, "SEND_HELD");
             inside.held = held;
-            inside.answer = await app.callAnswer(held.call);
+            inside.answer = await app.heldAnswer(held.call);
             throw new RollBack();
           }),
           RollBack,
@@ -1003,7 +1003,7 @@ test("surface_02_call_answer_reports_pending_rollback_apply_and_refusal", async 
 
       // guarantee: O16p
       assert.equal(answer.kind, "CALL_NOT_COMMITTED_YET", `answer of the open transaction: ${JSON.stringify(answer)}`);
-      const rolled = await app.callAnswer(held.call);
+      const rolled = await app.heldAnswer(held.call);
 
       // guarantee: O16p
       assert.equal(rolled.kind, "CALL_NOT_COMMITTED", `answer of the rolled back call: ${JSON.stringify(rolled)}`);
@@ -1031,13 +1031,13 @@ test("surface_02_call_answer_reports_pending_rollback_apply_and_refusal", async 
         return outcome.value;
       });
 
-      const pending = await app.callAnswer(committed.call);
+      const pending = await app.heldAnswer(committed.call);
 
       assert.equal(pending.kind, "CALL_NOT_YET_APPLIED", JSON.stringify(pending));
       const worker2 = workers.start(LOCATOR, { name: "w2" });
 
       await harness.liveWorkerId(app, worker2.pid);
-      const applied = await waitCallAnswer(() => app.callAnswer(committed.call));
+      const applied = await waitHeldAnswer(() => app.heldAnswer(committed.call));
 
       mustBe(applied, "SENT");
       assert.equal(applied.alreadySent, false, JSON.stringify(applied));
@@ -1111,7 +1111,7 @@ test("surface_02_apply_refused_for_a_task_the_worker_does_not_register", async (
           return outcome.value;
         });
 
-        const answer = await waitCallAnswer(() => app.callAnswer(held.call));
+        const answer = await waitHeldAnswer(() => app.heldAnswer(held.call));
 
         mustBe(answer, "NOT_SENT");
         const refused = answer.reason;
@@ -1120,7 +1120,7 @@ test("surface_02_apply_refused_for_a_task_the_worker_does_not_register", async (
         // guarantee: O16p
         assert.equal(refused.code, "APPLY_REFUSED", `reason of the refused apply: ${JSON.stringify(refused)}`);
         assert.equal(refused.retry, "AFTER_DEPLOYMENT_CHANGE", JSON.stringify(refused));
-        assert.equal(refused.subject.call, "CALL_ANSWER", JSON.stringify(refused));
+        assert.equal(refused.subject.call, "HELD_ANSWER", JSON.stringify(refused));
         const cause = refused.cause;
 
         mustBe(cause, "DEPLOY_ERROR");
@@ -1683,7 +1683,7 @@ test("surface_02_run_states_summaries_and_keyed_open_ended", async () => {
   });
 }, 360_000);
 
-test("surface_02_every_held_call_text_parses_to_its_deferred_variant", async () => {
+test("surface_02_every_held_call_text_parses_to_its_held_variant", async () => {
   await withTempDatabase("surface02_texts_app", async (appUrl) => {
     await harness.withScenario("surface02_call_texts", async ({ url, workers }) => {
       const prog = program();
@@ -1709,7 +1709,7 @@ test("surface_02_every_held_call_text_parses_to_its_deferred_variant", async () 
         await withConnection(appUrl, async (connection) => {
           await assert.rejects(
             app.inTransaction(connection, { database: OUTBOX_NAME }, async (tx) => {
-              const cases: [string, H.DeferredCall["kind"], { readonly kind: string; toText(): string }][] = [];
+              const cases: [string, H.HeldCall["kind"], { readonly kind: string; toText(): string }][] = [];
 
               const send = await tx.afterCommit.send(prog.echo, { label: "dc-send" });
 
@@ -1785,7 +1785,7 @@ test("surface_02_every_held_call_text_parses_to_its_deferred_variant", async () 
                 const text = call.toText();
 
                 assert.ok(typeof text === "string" && text !== "", label);
-                const parsed = H.DeferredCall.parse(text);
+                const parsed = H.HeldCall.parse(text);
 
                 mustBe(parsed, "OK", `${label}: `);
                 // guarantee: P8-8
@@ -1817,7 +1817,7 @@ test("surface_02_every_held_call_text_parses_to_its_deferred_variant", async () 
 
 const CALL_NAMES = [
   "SEND", "SEND_BATCH", "START", "START_BATCH", "SIGNAL", "SIGNAL_OR_START", "RERUN", "REPEAT",
-  "RUN_FOR_KEY", "CALL_ANSWER", "WAIT", "WAIT_CHANGE", "WAIT_PUBLISHED", "WAIT_REPLY", "WAIT_OUTPUT",
+  "RUN_FOR_KEY", "HELD_ANSWER", "WAIT", "WAIT_CHANGE", "WAIT_PUBLISHED", "WAIT_REPLY", "WAIT_OUTPUT",
   "STATE", "INPUT", "PUBLISHED", "ATTEMPTS", "STEPS", "STEP", "END_HOOKS", "HISTORY", "CANCEL_RUN",
   "PAUSE_WORKFLOW_RUN", "RESUME_WORKFLOW_RUN", "UNBLOCK_WORKFLOW_RUN", "FAIL_WORKFLOW_RUN",
   "REQUEST_WORKFLOW_END", "MOVE_WORKFLOW_TO_VERSION", "PUBLISH", "READ_PUBLISHED", "WRITE_OUTPUT",

@@ -915,7 +915,7 @@ test("surface_codes_app_database_outbox_schema_and_value_refusals", async () => 
 
         const run = await harness.waitUntil(
           async () => {
-            const answer = await app.callAnswer(held.call);
+            const answer = await app.heldAnswer(held.call);
 
             return answer.kind === "SENT" ? answer.run : undefined;
           },

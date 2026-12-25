@@ -233,7 +233,7 @@ pub enum ContractDefect {
     /// The detail of a command answer that the core wrote is above the most
     /// that a stored answer holds.
     AnswerDetailOverMaximum,
-    /// A stored apply refusal is one that the verb of its deferred call never
+    /// A stored apply refusal is one that the verb of its held call never
     /// answers (a key conflict of a call with no key, a batch item refusal of
     /// a single call).
     HeldRefusalOutsideItsVerb,

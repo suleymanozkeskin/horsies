@@ -1958,7 +1958,7 @@ pub enum HeldCallDefinition {
     CallNotReadable,
 }
 
-/// Why the apply refused a held call: the code of the reason that `call_answer` gives.
+/// Why the apply refused a held call: the code of the reason that `held_answer` gives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeldCallReason {
     KeyConflict,

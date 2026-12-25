@@ -24,39 +24,39 @@ from ._definitions import (
     Retention, SchedulePattern, Signal, Task,
 )
 from ._outcomes import (
-    AttemptPublishedReadOutcome, AttemptsReadOutcome, BatchSendOutcome, BatchStartOutcome, CallAnswerOutcome,
-    ChangeWaitOutcome, ChildOutcome, DatabaseTimeOutcome, DedupSignalOutcome, DeferredRerun, DeferredRerunKeyed,
-    DeferredSend, DeferredSendBatch, DeferredSendBatchKeyed, DeferredSendKeyed, DeferredSignal,
-    DeferredSignalOrStart, DeferredStart, DeferredStartBatch, DeferredStartBatchKeyed, DeferredStartKeyed,
-    DrainWorkerOutcome, DurableWaitOutcome, Eighth, EndHooksReadOutcome, Err, FeedPositionOutcome, FeedReadOutcome,
-    FeedRegisterOutcome, FeedUnregisterOutcome, Fifth, First, Fourth, GraphChildOutcome, GraphStepsReadOutcome,
-    GraphWaitOutcome, HealthOutcome, HistoryReadOutcome, InputReadOutcome, KeyedBatchSendOutcome,
-    KeyedBatchStartOutcome, KeyedSendOutcome, KeyedStartOutcome, KeyedTaskRerunOutcome, KeyedWorkflowRerunOutcome,
-    LimitRunsOutcome, LimitStateOutcome, ListRunsOutcome, LiveCheckOutcome, MaybeBatchSent, MaybeBatchStarted,
-    MaybeRerun, MaybeSent, MaybeSignaled, MaybeStarted, MoveToVersionOutcome, NoStopRequest,
-    NoWaitBatchSendOutcome, NoWaitBatchStartOutcome, NoWaitDedupSignalOutcome, NoWaitKeyedBatchSendOutcome,
-    NoWaitKeyedBatchStartOutcome, NoWaitKeyedSendOutcome, NoWaitKeyedStartOutcome, NoWaitMoveToVersionOutcome,
-    NoWaitRepeatBatchSendOutcome, NoWaitRepeatBatchStartOutcome, NoWaitRepeatSendOutcome,
-    NoWaitRepeatSignalOutcome, NoWaitRepeatStartOutcome, NoWaitRequestEndOutcome, NoWaitSendOutcome,
-    NoWaitSignalOrStartOutcome, NoWaitSignalOutcome, NoWaitStartOutcome, NoWaitTaskCancelOutcome,
-    NoWaitUnblockOutcome, NoWaitWorkflowCommandOutcome, NodeEndHooksReadOutcome, NodeReadOutcome, Ok,
-    OutboxInstallOutcome, OutboxRerunKeyedOutcome, OutboxRerunOutcome, OutboxSendBatchKeyedOutcome,
-    OutboxSendBatchOutcome, OutboxSendKeyedOutcome, OutboxSendOutcome, OutboxSignalOrStartOutcome,
-    OutboxSignalOutcome, OutboxStartBatchKeyedOutcome, OutboxStartBatchOutcome, OutboxStartKeyedOutcome,
-    OutboxStartOutcome, OutputWaitOutcome, PublishedReadOutcome, PublishedWaitOutcome, QueueCommandOutcome,
-    QueueStateOutcome, RecordedKeyedSendOutcome, RecordedKeyedStartOutcome, RecordedMoveToVersionOutcome,
-    RecordedPublishedOutcome, RecordedRequestEndOutcome, RecordedSendOutcome, RecordedSignalOrStartOutcome,
-    RecordedSignalOutcome, RecordedStartOutcome, RecordedStateOutcome, RecordedTaskCancelOutcome,
-    RecordedUnblockOutcome, RecordedWorkflowCommandOutcome, RegisteredWorkflowOutcome, RepeatBatchSendOutcome,
-    RepeatBatchStartOutcome, RepeatSendOutcome, RepeatSignalOutcome, RepeatStartOutcome, RepeatTaskRerunOutcome,
-    RepeatWorkflowRerunOutcome, ReplayTestOutcome, ReplyWaitOutcome, RequestEndOutcome, RerunHeldAnswer,
-    RerunKeyedHeldAnswer, RunForKeyOutcome, ScheduleChangeOutcome, ScheduleCreateOutcome, ScheduleFireOutcome,
-    ScheduleFiresOutcome, SchedulePauseOutcome, ScheduleRemoveOutcome, ScheduleStateOutcome, Second,
-    SendBatchHeldAnswer, SendBatchKeyedHeldAnswer, SendHeldAnswer, SendKeyedHeldAnswer, SendOutcome,
-    SetMaxOpenOutcome, Seventh, SignalHeldAnswer, SignalOrStartHeldAnswer, SignalOrStartOutcome, SignalOutcome,
-    Sixth, StartBatchHeldAnswer, StartBatchKeyedHeldAnswer, StartHeldAnswer, StartKeyedHeldAnswer, StartOutcome,
-    StateReadOutcome, StepEndHooksReadOutcome, StepOutcome, StepReadOutcome, StepsReadOutcome, StopRequested,
-    TaskCancelOutcome, TaskRerunOutcome, TaskWaitOutcome, Third, TokenChangeWaitOutcome, TokenPublishedWaitOutcome,
+    AttemptPublishedReadOutcome, AttemptsReadOutcome, BatchSendOutcome, BatchStartOutcome, ChangeWaitOutcome,
+    ChildOutcome, DatabaseTimeOutcome, DedupSignalOutcome, DrainWorkerOutcome, DurableWaitOutcome, Eighth,
+    EndHooksReadOutcome, Err, FeedPositionOutcome, FeedReadOutcome, FeedRegisterOutcome, FeedUnregisterOutcome,
+    Fifth, First, Fourth, GraphChildOutcome, GraphStepsReadOutcome, GraphWaitOutcome, HealthOutcome,
+    HeldAnswerOutcome, HeldRerun, HeldRerunKeyed, HeldSend, HeldSendBatch, HeldSendBatchKeyed, HeldSendKeyed,
+    HeldSignal, HeldSignalOrStart, HeldStart, HeldStartBatch, HeldStartBatchKeyed, HeldStartKeyed,
+    HistoryReadOutcome, InputReadOutcome, KeyedBatchSendOutcome, KeyedBatchStartOutcome, KeyedSendOutcome,
+    KeyedStartOutcome, KeyedTaskRerunOutcome, KeyedWorkflowRerunOutcome, LimitRunsOutcome, LimitStateOutcome,
+    ListRunsOutcome, LiveCheckOutcome, MaybeBatchSent, MaybeBatchStarted, MaybeRerun, MaybeSent, MaybeSignaled,
+    MaybeStarted, MoveToVersionOutcome, NoStopRequest, NoWaitBatchSendOutcome, NoWaitBatchStartOutcome,
+    NoWaitDedupSignalOutcome, NoWaitKeyedBatchSendOutcome, NoWaitKeyedBatchStartOutcome, NoWaitKeyedSendOutcome,
+    NoWaitKeyedStartOutcome, NoWaitMoveToVersionOutcome, NoWaitRepeatBatchSendOutcome,
+    NoWaitRepeatBatchStartOutcome, NoWaitRepeatSendOutcome, NoWaitRepeatSignalOutcome, NoWaitRepeatStartOutcome,
+    NoWaitRequestEndOutcome, NoWaitSendOutcome, NoWaitSignalOrStartOutcome, NoWaitSignalOutcome,
+    NoWaitStartOutcome, NoWaitTaskCancelOutcome, NoWaitUnblockOutcome, NoWaitWorkflowCommandOutcome,
+    NodeEndHooksReadOutcome, NodeReadOutcome, Ok, OutboxInstallOutcome, OutboxRerunKeyedOutcome,
+    OutboxRerunOutcome, OutboxSendBatchKeyedOutcome, OutboxSendBatchOutcome, OutboxSendKeyedOutcome,
+    OutboxSendOutcome, OutboxSignalOrStartOutcome, OutboxSignalOutcome, OutboxStartBatchKeyedOutcome,
+    OutboxStartBatchOutcome, OutboxStartKeyedOutcome, OutboxStartOutcome, OutputWaitOutcome, PublishedReadOutcome,
+    PublishedWaitOutcome, QueueCommandOutcome, QueueStateOutcome, RecordedKeyedSendOutcome,
+    RecordedKeyedStartOutcome, RecordedMoveToVersionOutcome, RecordedPublishedOutcome, RecordedRequestEndOutcome,
+    RecordedSendOutcome, RecordedSignalOrStartOutcome, RecordedSignalOutcome, RecordedStartOutcome,
+    RecordedStateOutcome, RecordedTaskCancelOutcome, RecordedUnblockOutcome, RecordedWorkflowCommandOutcome,
+    RegisteredWorkflowOutcome, RepeatBatchSendOutcome, RepeatBatchStartOutcome, RepeatSendOutcome,
+    RepeatSignalOutcome, RepeatStartOutcome, RepeatTaskRerunOutcome, RepeatWorkflowRerunOutcome, ReplayTestOutcome,
+    ReplyWaitOutcome, RequestEndOutcome, RerunHeldAnswer, RerunKeyedHeldAnswer, RunForKeyOutcome,
+    ScheduleChangeOutcome, ScheduleCreateOutcome, ScheduleFireOutcome, ScheduleFiresOutcome, SchedulePauseOutcome,
+    ScheduleRemoveOutcome, ScheduleStateOutcome, Second, SendBatchHeldAnswer, SendBatchKeyedHeldAnswer,
+    SendHeldAnswer, SendKeyedHeldAnswer, SendOutcome, SetMaxOpenOutcome, Seventh, SignalHeldAnswer,
+    SignalOrStartHeldAnswer, SignalOrStartOutcome, SignalOutcome, Sixth, StartBatchHeldAnswer,
+    StartBatchKeyedHeldAnswer, StartHeldAnswer, StartKeyedHeldAnswer, StartOutcome, StateReadOutcome,
+    StepEndHooksReadOutcome, StepOutcome, StepReadOutcome, StepsReadOutcome, StopRequested, TaskCancelOutcome,
+    TaskRerunOutcome, TaskWaitOutcome, Third, TokenChangeWaitOutcome, TokenPublishedWaitOutcome,
     TxRerunKeyedOutcome, TxSendBatchKeyedOutcome, TxSendBatchOutcome, TxSendKeyedOutcome, TxSendOutcome,
     TxSignalOrStartOutcome, TxSignalOutcome, TxStartBatchKeyedOutcome, TxStartBatchOutcome, TxStartKeyedOutcome,
     TxStartOutcome, TxTaskRerunOutcome, TxWorkflowRerunOutcome, UnblockOutcome, WorkflowCommandOutcome,
@@ -69,8 +69,8 @@ from ._runs import (
     AnyDurableRunRef, AnyRunRef, AnyTaskRunRef, AnyWorkflowRunRef, CancelScope, ChangeToken, CreatedByNoRun,
     DurableFunctionStepReadEnd, DurableRunRef, FeedEvent, FeedPosition, FeedStart, GraphRunRef, GraphStepReadEnd,
     LimitPlace, Origin, OutputPosition, PageCursor, QuarantineId, RanOnTestRuntime, RunningSteps,
-    SignalAwaitingReply, SignalSent, SignalWaitStepReadEnd, StepState, TaskRunId, TaskRunRef, TaskRunFacts,
-    TaskRunStateCode, TraceLink, WorkerId, WorkflowRunId, WorkflowRunFacts, WorkflowRunStateCode,
+    SignalAwaitingReply, SignalSent, SignalWaitStepReadEnd, StepState, TaskRunFacts, TaskRunId, TaskRunRef,
+    TaskRunStateCode, TraceLink, WorkerId, WorkflowRunFacts, WorkflowRunId, WorkflowRunStateCode,
 )
 
 class DbConnection(Protocol):
@@ -113,7 +113,7 @@ class CallsNow:
 @final
 class CallsAfterCommit:
     """`tx.after_commit`: the held calls (`...Held`). The transaction stores the call, and horsies applies it after the
-    commit. The apply can refuse the call when the transaction has already committed: `app.call_answer(held.call)` reads
+    commit. The apply can refuse the call when the transaction has already committed: `app.held_answer(held.call)` reads
     its answer. A rollback leaves no call."""
     def send_keyed[In, T, E](
         self, task: Task[In, T, E], input: In, *, key: Once, deadline: Deadline | None = None,
@@ -174,7 +174,7 @@ class CallsAfterCommit:
         match_key: str | None = None, dedup_key: str | None = None,
     ) -> TxSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:
         """Held: signals the open run of `key`, or starts a new run with `key` and the signal, after the commit.
-        `dedup_key` is optional here: the commit decides whether the call exists, and `app.call_answer` reads it."""
+        `dedup_key` is optional here: the commit decides whether the call exists, and `app.held_answer` reads it."""
     @overload
     def signal_or_start[In, T](
         self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None = None,
@@ -222,7 +222,7 @@ class CallerTransaction[C: DbConnection = StepConnection]:
 class OutboxCallsAfterCommit:
     """`tx.after_commit` of a transaction on an app database: every call writes one outbox row and is held (`...Held`).
     horsies applies it on the horsies database after the commit. The apply can refuse the call:
-    `app.call_answer(held.call)` reads its answer."""
+    `app.held_answer(held.call)` reads its answer."""
     def send[In, T, E](
         self, task: Task[In, T, E], input: In, *, deadline: Deadline | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
@@ -290,7 +290,7 @@ class OutboxCallsAfterCommit:
         match_key: str | None = None, dedup_key: str | None = None,
     ) -> OutboxSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:
         """Held: signals the open run of `key`, or starts a new run with `key` and the signal, after the commit.
-        `dedup_key` is optional here: the commit decides whether the call exists, and `app.call_answer` reads it."""
+        `dedup_key` is optional here: the commit decides whether the call exists, and `app.held_answer` reads it."""
     @overload
     def signal_or_start[In, T](
         self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None = None,
@@ -797,31 +797,31 @@ class Horsies(NoWaitApp):
     def transaction[C: DbConnection](self, connection: C, *, database: str) -> OutboxTransaction[C]:
         """Wraps `connection`, which holds an open transaction on the app database `database`. No I/O."""
     @overload
-    def call_answer[R](self, call: DeferredSend[R]) -> CallAnswerOutcome[SendHeldAnswer[R]]:
+    def held_answer[R](self, call: HeldSend[R]) -> HeldAnswerOutcome[SendHeldAnswer[R]]:
         """The answer of a held call after the commit, or where it is now (not committed yet, not applied yet,
         rolled back). One overload per held verb: the answer is that verb's own."""
     @overload
-    def call_answer[R](self, call: DeferredSendKeyed[R]) -> CallAnswerOutcome[SendKeyedHeldAnswer[R]]: ...
+    def held_answer[R](self, call: HeldSendKeyed[R]) -> HeldAnswerOutcome[SendKeyedHeldAnswer[R]]: ...
     @overload
-    def call_answer[R](self, call: DeferredSendBatch[R]) -> CallAnswerOutcome[SendBatchHeldAnswer[R]]: ...
+    def held_answer[R](self, call: HeldSendBatch[R]) -> HeldAnswerOutcome[SendBatchHeldAnswer[R]]: ...
     @overload
-    def call_answer[R](self, call: DeferredSendBatchKeyed[R]) -> CallAnswerOutcome[SendBatchKeyedHeldAnswer[R]]: ...
+    def held_answer[R](self, call: HeldSendBatchKeyed[R]) -> HeldAnswerOutcome[SendBatchKeyedHeldAnswer[R]]: ...
     @overload
-    def call_answer[R](self, call: DeferredStart[R]) -> CallAnswerOutcome[StartHeldAnswer[R]]: ...
+    def held_answer[R](self, call: HeldStart[R]) -> HeldAnswerOutcome[StartHeldAnswer[R]]: ...
     @overload
-    def call_answer[R](self, call: DeferredStartKeyed[R]) -> CallAnswerOutcome[StartKeyedHeldAnswer[R]]: ...
+    def held_answer[R](self, call: HeldStartKeyed[R]) -> HeldAnswerOutcome[StartKeyedHeldAnswer[R]]: ...
     @overload
-    def call_answer[R](self, call: DeferredStartBatch[R]) -> CallAnswerOutcome[StartBatchHeldAnswer[R]]: ...
+    def held_answer[R](self, call: HeldStartBatch[R]) -> HeldAnswerOutcome[StartBatchHeldAnswer[R]]: ...
     @overload
-    def call_answer[R](self, call: DeferredStartBatchKeyed[R]) -> CallAnswerOutcome[StartBatchKeyedHeldAnswer[R]]: ...
+    def held_answer[R](self, call: HeldStartBatchKeyed[R]) -> HeldAnswerOutcome[StartBatchKeyedHeldAnswer[R]]: ...
     @overload
-    def call_answer[S](self, call: DeferredSignal[S]) -> CallAnswerOutcome[SignalHeldAnswer[S]]: ...
+    def held_answer[S](self, call: HeldSignal[S]) -> HeldAnswerOutcome[SignalHeldAnswer[S]]: ...
     @overload
-    def call_answer[R, S](self, call: DeferredSignalOrStart[R, S]) -> CallAnswerOutcome[SignalOrStartHeldAnswer[R, S]]: ...
+    def held_answer[R, S](self, call: HeldSignalOrStart[R, S]) -> HeldAnswerOutcome[SignalOrStartHeldAnswer[R, S]]: ...
     @overload
-    def call_answer[R](self, call: DeferredRerun[R]) -> CallAnswerOutcome[RerunHeldAnswer[R]]: ...
+    def held_answer[R](self, call: HeldRerun[R]) -> HeldAnswerOutcome[RerunHeldAnswer[R]]: ...
     @overload
-    def call_answer[R](self, call: DeferredRerunKeyed[R]) -> CallAnswerOutcome[RerunKeyedHeldAnswer[R]]: ...
+    def held_answer[R](self, call: HeldRerunKeyed[R]) -> HeldAnswerOutcome[RerunKeyedHeldAnswer[R]]: ...
     # Waits: `max_wait` 0 or more, no maximum; 0 reads the current answer once (`StillOpen`, `NoChangeYet`, ...
     # while the run is open); a pause never ends a wait.
     # zero is a length, not a sentinel; durable waits keep "above 0".

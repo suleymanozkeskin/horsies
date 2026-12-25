@@ -288,23 +288,23 @@ pub mod t21 {
 #[cfg(feature = "t22_held_answer_of_another_verb")]
 pub mod t22 {
     use crate::fixtures::*;
-    use horsies::{CallAnswer, Client, DeferredSend, KeyedSendOutcome, TaskRunRef};
-    /// `call_answer` gives the outcome of its own verb: an unkeyed held send never answers `KeyConflict` (E0308).
-    pub async fn case(app: &Client, call: DeferredSend<TaskRunRef<Order, Receipt, ChargeError>>) {
-        if let Ok(CallAnswer::Resolved(KeyedSendOutcome::KeyConflict(_))) =
-            app.call_answer(&call).await
+    use horsies::{HeldAnswer, Client, HeldSend, KeyedSendOutcome, TaskRunRef};
+    /// `held_answer` gives the outcome of its own verb: an unkeyed held send never answers `KeyConflict` (E0308).
+    pub async fn case(app: &Client, call: HeldSend<TaskRunRef<Order, Receipt, ChargeError>>) {
+        if let Ok(HeldAnswer::Resolved(KeyedSendOutcome::KeyConflict(_))) =
+            app.held_answer(&call).await
         {}
     }
 }
 
-#[cfg(feature = "t23_parsed_deferred_call_without_its_verb")]
+#[cfg(feature = "t23_parsed_held_call_without_its_verb")]
 pub mod t23 {
-    use horsies::{Client, DeferredCall};
-    /// A parsed deferred call is the closed union of the held verbs: `call_answer` takes the verb's own type, never
+    use horsies::{Client, AnyHeldCall};
+    /// A parsed held call is the closed union of the held verbs: `held_answer` takes the verb's own type, never
     /// the union (E0277).
     pub async fn case(app: &Client, text: &str) {
-        if let Ok(parsed) = DeferredCall::parse(text) {
-            let _ = app.call_answer(&parsed).await;
+        if let Ok(parsed) = AnyHeldCall::parse(text) {
+            let _ = app.held_answer(&parsed).await;
         }
     }
 }
@@ -1039,10 +1039,10 @@ pub mod run_limit_without_when_full {
 #[cfg(feature = "call_not_committed_as_failure")]
 pub mod call_not_committed_as_failure {
     use crate::fixtures::*;
-    use horsies::CallAnswerReadReason;
-    /// "Not committed" is an answer of `call_answer` (`CallAnswer::CallNotCommitted`), not a reason of its read (E0599).
-    pub fn case(reason: CallAnswerReadReason) {
-        if let CallAnswerReadReason::CallNotCommitted = reason {}
+    use horsies::HeldAnswerReadReason;
+    /// "Not committed" is an answer of `held_answer` (`HeldAnswer::CallNotCommitted`), not a reason of its read (E0599).
+    pub fn case(reason: HeldAnswerReadReason) {
+        if let HeldAnswerReadReason::CallNotCommitted = reason {}
     }
 }
 
@@ -1936,13 +1936,13 @@ pub mod request_end_match_forgets_a_reason {
 #[cfg(feature = "held_send_read_as_the_sent_answer")]
 pub mod held_send_read_as_the_sent_answer {
     use crate::fixtures::*;
-    use horsies::{DeferredSend, SendHeld, Sent, TaskRunRef};
-    /// A send held in an outbox transaction is not a `Sent`: its answer is read with `call_answer` after the apply
+    use horsies::{HeldSend, SendHeld, Sent, TaskRunRef};
+    /// A send held in an outbox transaction is not a `Sent`: its answer is read with `held_answer` after the apply
     /// (E0308).
     pub fn case(
         held: SendHeld<
             TaskRunRef<Order, Receipt, ChargeError>,
-            DeferredSend<TaskRunRef<Order, Receipt, ChargeError>>,
+            HeldSend<TaskRunRef<Order, Receipt, ChargeError>>,
         >,
     ) -> Sent<TaskRunRef<Order, Receipt, ChargeError>> {
         held

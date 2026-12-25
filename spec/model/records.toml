@@ -191,17 +191,18 @@ fields = []
 [record.DatabaseStepRun]
 fields = []
 
-[union.DeferredCall]
-python = "AnyDeferredCall"
+[union.HeldCall]
+python = "AnyHeldCall"
+rust = "AnyHeldCall"
 variants = [
-  { name = "DeferredSend", kind = "SEND" }, { name = "DeferredSendKeyed", kind = "SEND_KEYED" },
-  { name = "DeferredSendBatch", kind = "SEND_BATCH" }, { name = "DeferredSendBatchKeyed", kind = "SEND_BATCH_KEYED" },
-  { name = "DeferredStart", kind = "START" }, { name = "DeferredStartKeyed", kind = "START_KEYED" },
-  { name = "DeferredStartBatch", kind = "START_BATCH" }, { name = "DeferredStartBatchKeyed", kind = "START_BATCH_KEYED" },
-  { name = "DeferredSignal", kind = "SIGNAL" }, { name = "DeferredSignalOrStart", kind = "SIGNAL_OR_START" },
-  { name = "DeferredRerun", kind = "RERUN" }, { name = "DeferredRerunKeyed", kind = "RERUN_KEYED" },
+  { name = "HeldSend", kind = "SEND" }, { name = "HeldSendKeyed", kind = "SEND_KEYED" },
+  { name = "HeldSendBatch", kind = "SEND_BATCH" }, { name = "HeldSendBatchKeyed", kind = "SEND_BATCH_KEYED" },
+  { name = "HeldStart", kind = "START" }, { name = "HeldStartKeyed", kind = "START_KEYED" },
+  { name = "HeldStartBatch", kind = "START_BATCH" }, { name = "HeldStartBatchKeyed", kind = "START_BATCH_KEYED" },
+  { name = "HeldSignal", kind = "SIGNAL" }, { name = "HeldSignalOrStart", kind = "SIGNAL_OR_START" },
+  { name = "HeldRerun", kind = "RERUN" }, { name = "HeldRerunKeyed", kind = "RERUN_KEYED" },
 ]
-meaning = "A stored held call read back by DeferredCall.parse, with its values left encoded: one variant per held verb. A rerun's source may be a task run or a workflow run (a language may split that variant in two, as Rust does)."
+meaning = "A stored held call read back by HeldCall.parse, with its values left encoded: one variant per held verb. A rerun's source may be a task run or a workflow run (a language may split that variant in two, as Rust does)."
 
 [enum.PauseReason]
 members = ["OPERATOR", "RUN", "PARENT"]
@@ -214,7 +215,7 @@ meaning = "The kind of a run: a task run, a durable-function run or a graph run.
 [enum.CallName]
 members = [
   "SEND", "SEND_BATCH", "START", "START_BATCH", "SIGNAL", "SIGNAL_OR_START", "RERUN", "REPEAT", "RUN_FOR_KEY",
-  "CALL_ANSWER", "WAIT", "WAIT_CHANGE", "WAIT_PUBLISHED", "WAIT_REPLY", "WAIT_OUTPUT", "STATE", "INPUT", "PUBLISHED",
+  "HELD_ANSWER", "WAIT", "WAIT_CHANGE", "WAIT_PUBLISHED", "WAIT_REPLY", "WAIT_OUTPUT", "STATE", "INPUT", "PUBLISHED",
   "ATTEMPTS", "STEPS", "STEP", "END_HOOKS", "HISTORY", "CANCEL_RUN", "PAUSE_WORKFLOW_RUN", "RESUME_WORKFLOW_RUN",
   "UNBLOCK_WORKFLOW_RUN", "FAIL_WORKFLOW_RUN", "REQUEST_WORKFLOW_END", "MOVE_WORKFLOW_TO_VERSION", "PUBLISH",
   "READ_PUBLISHED", "WRITE_OUTPUT", "REPLY", "CREATE_SCHEDULE", "CHANGE_SCHEDULE", "REMOVE_SCHEDULE",
@@ -319,6 +320,6 @@ fields = ["started_at", "deadline"]
 meaning = "The drain clock of a draining child process: it runs since `started_at`, when an occupant of the child process was first stuck; the worker kills the child process at `deadline` at the latest."
 
 [record.ChildProcessFacts]
-fields = ["pid", "mode", "state", "occupants", "stuck", "drain"]
+fields = ["pid", "execution", "state", "occupants", "stuck", "drain"]
 types = { drain = "DrainClock" }
 meaning = "One child process of a worker snapshot (`WorkerFacts.child_processes`)."

@@ -694,7 +694,7 @@ async fn caller_transaction_works_with_tokio_postgres_adapter() {
                 "{}",
                 deferred_keyed.call
             );
-            assert!(horsies::DeferredCall::parse("not a held call").is_err());
+            assert!(horsies::AnyHeldCall::parse("not a held call").is_err());
 
             // The unkeyed batch is written at once.
             assert_eq!(batch_inline.runs.len(), 2);
@@ -705,32 +705,32 @@ async fn caller_transaction_works_with_tokio_postgres_adapter() {
                 .expect("run_until_idle after tokio-postgres commit");
             assert_eq!(completed(runtime, &inline_run).await, "echo:tp-inline");
 
-            // The apply of the held keyed send is read with `call_answer`, as the flat outcome of its verb: the run that
+            // The apply of the held keyed send is read with `held_answer`, as the flat outcome of its verb: the run that
             // it made, and the same run for the key.
             match runtime
                 .app()
-                .call_answer(&deferred_keyed.call)
+                .held_answer(&deferred_keyed.call)
                 .await
-                .expect("call_answer of the held keyed send")
+                .expect("held_answer of the held keyed send")
             {
-                horsies::CallAnswer::Resolved(horsies::KeyedSendOutcome::Sent(sent)) => {
+                horsies::HeldAnswer::Resolved(horsies::KeyedSendOutcome::Sent(sent)) => {
                     assert!(!sent.already_sent);
                     assert_eq!(sent.run.id(), deferred_keyed.run.id());
                 }
                 other => panic!("expected the applied keyed send, got {other:?}"),
             }
             // The text of the held call reads back by its verb, and answers the same apply with encoded refs.
-            match horsies::DeferredCall::parse(&deferred_keyed.call.to_string())
+            match horsies::AnyHeldCall::parse(&deferred_keyed.call.to_string())
                 .expect("the held text parses")
             {
-                horsies::DeferredCall::SendKeyed(parsed) => {
+                horsies::AnyHeldCall::SendKeyed(parsed) => {
                     match runtime
                         .app()
-                        .call_answer(&parsed)
+                        .held_answer(&parsed)
                         .await
-                        .expect("call_answer of the parsed call")
+                        .expect("held_answer of the parsed call")
                     {
-                        horsies::CallAnswer::Resolved(horsies::KeyedSendOutcome::Sent(sent)) => {
+                        horsies::HeldAnswer::Resolved(horsies::KeyedSendOutcome::Sent(sent)) => {
                             assert_eq!(sent.run.id(), deferred_keyed.run.id());
                         }
                         other => panic!("expected the applied parsed send, got {other:?}"),
@@ -740,11 +740,11 @@ async fn caller_transaction_works_with_tokio_postgres_adapter() {
             }
             match runtime
                 .app()
-                .call_answer(&deferred_wf.call)
+                .held_answer(&deferred_wf.call)
                 .await
-                .expect("call_answer of the held start")
+                .expect("held_answer of the held start")
             {
-                horsies::CallAnswer::Resolved(horsies::StartOutcome::Started(started)) => {
+                horsies::HeldAnswer::Resolved(horsies::StartOutcome::Started(started)) => {
                     assert_eq!(started.run.id(), deferred_wf.run.id());
                 }
                 other => panic!("expected the applied start, got {other:?}"),
@@ -812,11 +812,11 @@ async fn caller_transaction_works_with_sqlx_adapter() {
 
             match runtime
                 .app()
-                .call_answer(&deferred_wf.call)
+                .held_answer(&deferred_wf.call)
                 .await
-                .expect("call_answer of the held keyed start")
+                .expect("held_answer of the held keyed start")
             {
-                horsies::CallAnswer::Resolved(horsies::KeyedStartOutcome::Started(started)) => {
+                horsies::HeldAnswer::Resolved(horsies::KeyedStartOutcome::Started(started)) => {
                     assert!(!started.already_started);
                     assert_eq!(started.run.id(), deferred_wf.run.id());
                 }

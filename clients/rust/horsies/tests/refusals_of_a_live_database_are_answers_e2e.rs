@@ -303,7 +303,7 @@ async fn a_held_send_that_is_applied_after_its_deadline_answers_the_refusal_of_i
                 .expect("the time moves");
             idle(rt).await;
             let client = client_of(rt);
-            let answer = answered(async move { client.call_answer(&held.call).await }).await;
+            let answer = answered(async move { client.held_answer(&held.call).await }).await;
             refused_with(answer, "DeadlineNotAfterDueTime");
         },
     )
@@ -819,7 +819,7 @@ async fn the_answer_of_a_call_of_an_app_database_that_the_client_does_not_declar
             };
             transaction.commit().await.expect("commit");
             let other = client_of(rt);
-            let answer = answered(async move { other.call_answer(&held.call).await }).await;
+            let answer = answered(async move { other.held_answer(&held.call).await }).await;
             refused_with(answer, "AppDatabaseNotInConfig");
         },
     )
