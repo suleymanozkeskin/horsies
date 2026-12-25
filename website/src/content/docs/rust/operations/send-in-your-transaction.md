@@ -56,9 +56,9 @@ pub async fn send_with_the_order(
 - A caller-transaction call gives `Result<..., reason>`. It gives no `Maybe`: the caller's commit decides.
 - `tx.now().send` gives `Ok(SentOnCommit { run })`, or `Err(TransactionSendReason)`: `CallerTransactionFailed(..)`, `InvalidCall(..)` or `DeployError(..)`.
 - `tx.now()` also has `start`, `send_batch`, `start_batch` and `rerun`, with no key.
-- `tx.after_commit()` has every keyed call and every signal. Each one is held and applied after the commit. It gives `Ok(SendHeld { run, call })` or the held answer of its verb. Read the answer after the commit with `app.call_answer(&held.call)`. `held.call.to_string()` is the text to store, and `DeferredCall::parse(text)` reads it back.
+- `tx.after_commit()` has every keyed call and every signal. Each one is held and applied after the commit. It gives `Ok(SendHeld { run, call })` or the held answer of its verb. Read the answer after the commit with `app.call_answer(&held.call)`. `held.call.to_string()` is the text to store, and `text.parse::<DeferredCall>()` reads it back.
 - When the apply refuses a held call, horsies writes a `FeedEvent::HeldCallRefused` in the transaction that writes the answer. The [feed](/horsies/rust/monitoring/event-handlers/) holds it, and an `on_notice` handler of the worker that applied the call gets it.
-- `held.call.id()` is the id of a held call, a `uuid::Uuid`. A call that `DeferredCall::parse` read back has the same id, and the event of a refusal has it as `call_id`. Store the id with your own row in the transaction that holds the call, and find the row again from the event:
+- `held.call.id()` is the id of a held call, a `uuid::Uuid`. A call that `text.parse::<DeferredCall>()` read back has the same id, and the event of a refusal has it as `call_id`. Store the id with your own row in the transaction that holds the call, and find the row again from the event:
 
   ```rust
   use horsies::FeedEvent;

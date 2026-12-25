@@ -322,6 +322,11 @@ pub enum CheckProblemCode {
         remedy = "Add the task or workflow of the node to `among` of the call, or pick one of its list."
     )]
     NodeDefinitionNotInCandidates,
+    /// The check problem `NODE_QUEUE_NOT_IN_DEFINITIONS`.
+    #[code_catalog(
+        remedy = "Name the queue on a task or a workflow of `Definitions`, or remove it from the node."
+    )]
+    NodeQueueNotInDefinitions,
     /// The check problem `GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR`.
     #[code_catalog(
         remedy = "Make the child node that starts this graph again wait for another node, or change its input, so that the nesting ends."
@@ -735,9 +740,9 @@ pub enum CheckProblemCode {
     /// A shared task names what it does at a stop request (`on_stop_request`): only an isolated task has the choice.
     #[code_catalog(remedy = "Remove `on_stop_request`, or run the task isolated.")]
     OnStopRequestOnSharedTask,
-    /// The data of a declared error has a member with the name of the fact that holds its code: `kind` in the TypeScript client, `code` in the Python client. The member would replace the code.
+    /// The data of a declared error has a member with a name that every declared error uses: the fact that holds its code (`kind` in the TypeScript client, `code` in the Python client) or the method `passed_up` in the Python client. The member would replace it.
     #[code_catalog(
-        remedy = "Rename the member that the detail names: its name belongs to the code of the error."
+        remedy = "Rename the member that the detail names: its name belongs to a member that every declared error has."
     )]
     ErrorDataMemberReserved,
     /// A node of a graph waits for the end of another node (`ended()`), and `completes_when` needs that other node to complete: when it does not complete, the run ends and the waiting node never runs.

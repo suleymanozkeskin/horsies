@@ -113,7 +113,7 @@ macro_rules! async_program {
                 }
 
                 fn build(g: &mut GraphBuilder, input: Label) -> GraphEnd<Done> {
-                    let node = g.task("node", RetriedNode::call(input));
+                    let node = g.task("node", RetriedNode::node_call(input));
                     g.end(&node, AllOf::new().completed(&node))
                 }
             }
@@ -138,7 +138,7 @@ macro_rules! async_program {
                 }
 
                 fn build(g: &mut GraphBuilder, input: Label) -> GraphEnd<Done> {
-                    let node = g.task("node", DefaultNode::call(input));
+                    let node = g.task("node", DefaultNode::node_call(input));
                     g.end(&node, AllOf::new().completed(&node))
                 }
             }

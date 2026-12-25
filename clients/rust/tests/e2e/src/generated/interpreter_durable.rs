@@ -171,7 +171,7 @@ async fn execute_async(
             let hooks = hooks_of(ops, work);
             let outcome: StepResult = match kind.as_str() {
                 "queued" => {
-                    let call = (ops.task_call)(&work.palette_task, step_in)
+                    let call = (ops.step_call)(&work.palette_task, step_in)
                         .unwrap_or_else(|| panic!("{} is no queued task", work.path));
                     if hooks.is_empty() {
                         ctx.run_step(call).await
@@ -208,7 +208,7 @@ async fn execute_async(
         }
         Stmt::StartStep { label, work } => {
             let step_in = work_input(work, "queued");
-            let call = (ops.task_call)(&work.palette_task, step_in)
+            let call = (ops.step_call)(&work.palette_task, step_in)
                 .unwrap_or_else(|| panic!("{} is no queued task", work.path));
             let hooks = hooks_of(ops, work);
             let pending = if hooks.is_empty() {
@@ -223,7 +223,7 @@ async fn execute_async(
             let mut pending_list: Vec<StepPending> = Vec::new();
             for work in works {
                 let step_in = work_input(work, "queued");
-                let call = (ops.task_call)(&work.palette_task, step_in)
+                let call = (ops.step_call)(&work.palette_task, step_in)
                     .unwrap_or_else(|| panic!("{} is no queued task", work.path));
                 let hooks = hooks_of(ops, work);
                 let pending = if hooks.is_empty() {
@@ -240,7 +240,7 @@ async fn execute_async(
         }
         Stmt::RunChild { child, on_fail } => match child.as_ref() {
             Run::Durable { version, .. } => {
-                let call = (ops.durable_call)(
+                let call = (ops.durable_child_call)(
                     *version,
                     RunIn {
                         text: canonical_run(child),
@@ -255,7 +255,7 @@ async fn execute_async(
                 after_failure_durable(on_fail, &outcome, path, &state.entries)
             }
             Run::Graph { .. } => {
-                let call = (ops.graph_call)(RunIn {
+                let call = (ops.graph_child_call)(RunIn {
                     text: canonical_run(child),
                 });
                 let outcome = ctx.run_child(call).await;
@@ -279,7 +279,7 @@ async fn execute_async(
             };
             match child.as_ref() {
                 Run::Durable { version, .. } => {
-                    let call = (ops.durable_call)(
+                    let call = (ops.durable_child_call)(
                         *version,
                         RunIn {
                             text: canonical_run(child),
@@ -291,7 +291,7 @@ async fn execute_async(
                         .insert(label.clone(), Handle::Durable(pending));
                 }
                 Run::Graph { .. } => {
-                    let call = (ops.graph_call)(RunIn {
+                    let call = (ops.graph_child_call)(RunIn {
                         text: canonical_run(child),
                     });
                     let pending = ctx.start_child(call, when).await;

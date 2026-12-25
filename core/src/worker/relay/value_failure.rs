@@ -50,6 +50,7 @@ pub(super) fn value_failure(error: ValueCodecError, item_index: u32) -> ValueFai
             deploy(DeployCode::ValueCodecRefused)
         }
         failed @ (ValueCodecError::CodecPanicked { .. }
+        | ValueCodecError::CodecReturnedFailure { .. }
         | ValueCodecError::CodecMissingForEncodedValue { .. }
         | ValueCodecError::MalformedHeader { .. }) => {
             ValueFailure::StaysQueued(RelayError::ValueCodec(failed))

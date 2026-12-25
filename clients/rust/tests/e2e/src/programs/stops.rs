@@ -320,7 +320,7 @@ impl Graph for PackOrder {
             .map(|item| {
                 g.task(
                     format!("pack_{item}"),
-                    PackItem::call(PackItemIn {
+                    PackItem::node_call(PackItemIn {
                         order_id: value.order_id.clone(),
                         item: item.clone(),
                     }),
@@ -329,7 +329,7 @@ impl Graph for PackOrder {
             .collect();
         let seal = g.task_after(
             "seal",
-            SealBox::call(SealIn {
+            SealBox::node_call(SealIn {
                 order_id: value.order_id.clone(),
                 packed: horsies::values_of(&packs),
                 hold: value.hold_seal,
@@ -363,7 +363,7 @@ impl BlockingDurableFunction for Fulfil {
             Ok(_quoted) => {}
             Err(failure) => return Err(failure.into()),
         }
-        match ctx.run_child(PackOrder::call(PackIn {
+        match ctx.run_child(PackOrder::child_call(PackIn {
             order_id: value.order_id.clone(),
             items: value.items.clone(),
             hold_seal: value.hold_seal,
@@ -383,7 +383,7 @@ impl BlockingDurableFunction for Fulfil {
                 .into());
             }
         };
-        match ctx.run_step(ShipOrder::call(ShipIn {
+        match ctx.run_step(ShipOrder::step_call(ShipIn {
             order_id: value.order_id,
             approver,
         })) {
@@ -416,7 +416,7 @@ impl Graph for DispatchOrder {
     fn build(g: &mut GraphBuilder, value: Dispatch) -> GraphEnd<Report> {
         let order = g.child(
             "order",
-            Fulfil::call(OrderIn {
+            Fulfil::child_call(OrderIn {
                 order_id: value.dispatch_id.clone(),
                 items: value.items,
                 hold_seal: value.hold_seal,
@@ -424,7 +424,7 @@ impl Graph for DispatchOrder {
         );
         let report = g.task_after(
             "report",
-            Summarize::call(SummaryIn {
+            Summarize::node_call(SummaryIn {
                 dispatch_id: value.dispatch_id,
                 outcome: order.outcome(),
             }),

@@ -12246,7 +12246,7 @@ reason_set!(MaybeReason {
 impl FromAnyRefusal for MaybeReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::LostReplyRepeatable { reply, .. } => Ok(MaybeReason::LostReply(reply)),
+            AnyRefusal::LostReplyRepeatable { reply, .. } => Ok(MaybeReason::LostReply(*reply)),
             AnyRefusal::OutcomeUnknowable(found) => Ok(MaybeReason::OutcomeUnknowable(found)),
             other @ (AnyRefusal::TransientError(_)
             | AnyRefusal::DeployError(_)

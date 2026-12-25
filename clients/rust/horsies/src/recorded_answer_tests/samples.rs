@@ -81,7 +81,7 @@ impl Graph for SampleGraph {
             .signal(SIGNAL)
     }
     fn build(g: &mut GraphBuilder, input: i64) -> GraphEnd<i64> {
-        let node = g.task("node", SampleTask::call(input));
+        let node = g.task("node", SampleTask::node_call(input));
         g.end(&node, AllOf::new().completed(&node))
     }
 }

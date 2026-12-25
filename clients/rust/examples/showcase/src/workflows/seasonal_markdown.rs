@@ -38,7 +38,7 @@ impl Graph for SeasonalMarkdown {
         for (index, sku_number) in (1..=LAST_SKU).enumerate() {
             markdowns.push(g.task(
                 format!("update_price_{index:02}"),
-                UpdatePrice::call(UpdatePriceInput {
+                UpdatePrice::node_call(UpdatePriceInput {
                     sku: format!("ACME-SKU-{sku_number:04}"),
                     campaign_id: CAMPAIGN_ID.to_owned(),
                 }),
@@ -46,7 +46,7 @@ impl Graph for SeasonalMarkdown {
         }
         let rollup = g.task_after(
             "sales_rollup",
-            SalesRollupTask::call(SalesRollupInput {
+            SalesRollupTask::node_call(SalesRollupInput {
                 window: format!("markdown-{CAMPAIGN_ID}"),
             }),
             AllOf::new().all_completed(&markdowns),
