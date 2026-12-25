@@ -22,7 +22,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::harness::{count, finishes_without_waiting, wait_until_blocked_by, Holder, LockWait};
-use crate::broker::core_rows::StatementLog;
+use crate::broker::core_rows::{query_on, StatementLog};
 use crate::broker::enqueue_task::{send_task_batch, NoticeDrain, SendMode};
 use crate::broker::pools::{
     open_pools_with_held_pump_for_test_url, session_core_pool_for_test_url_with_timeout,
@@ -35,6 +35,7 @@ use crate::core::history::enqueue::{
     prepare_task_send_batch, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendBatch,
     TaskSendItem,
 };
+use crate::db::{CheckoutClass, ParameterType, TypedStatement};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::worker::recovery::{
@@ -281,6 +282,79 @@ async fn a_grow_pass_beside_an_open_arrival_grows_every_key_that_it_sees_and_kee
         Vec::<Option<Uuid>>::new(),
         "the raise is complete"
     );
+}
+
+/// A limit key lock whose key is negative, as half of the keys are. No arrival of
+/// the test takes it.
+const KEPT_KEY: i32 = -5;
+
+static TAKE_KEY_LOCK_OF_THE_SESSION: TypedStatement = TypedStatement::new(
+    "test_take_key_lock_of_the_session",
+    "SELECT pg_advisory_lock($1, $2)",
+    &[ParameterType::Int4, ParameterType::Int4],
+);
+
+/// PostgreSQL can grant a key lock at the moment when `lock_timeout` ends the wait
+/// for it: the session of the pass then holds the lock after the refusal `55P03`.
+/// The test makes that state itself: the one connection of the pool holds a key
+/// lock, and the wait of the pass ends at another key that an arrival keeps. The
+/// connection goes back to the pool with no key lock, so the next caller of the
+/// key does not wait.
+#[tokio::test]
+async fn a_grow_pass_whose_lock_wait_times_out_leaves_no_key_lock_on_its_connection() {
+    let fx = TaskSendFixture::new().await;
+    send_runs(&fx, 1, 2).await;
+    raise_to(&fx, 2).await;
+    let pool = session_core_pool_for_test_url_with_timeout(fx.pool.url(), 1, PASS_SECONDS);
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = pool
+        .checkout(CheckoutClass::Reserved)
+        .await
+        .expect("the one connection");
+    let kept = TAKE_KEY_LOCK_OF_THE_SESSION
+        .bind()
+        .value(&LOCK_NS_LIMIT_KEY)
+        .value(&KEPT_KEY)
+        .finish();
+    let _taken = query_on(&mut conn, StatementLog::Off, &kept, deadline)
+        .await
+        .expect("the session takes the key lock");
+    drop(conn);
+    let next_caller = Holder::connect(fx.pool.url()).await;
+    assert!(!key_lock_is_free(&next_caller).await, "the pool holds it");
+    let arrival = Holder::connect(fx.pool.url()).await;
+    arrival.begin().await;
+    let _other_key = arrival
+        .query("SELECT pg_advisory_xact_lock($1, 7)", &[&LOCK_NS_LIMIT_KEY])
+        .await;
+
+    let beside = run_grow_pass(&pool, StatementLog::Off, 1)
+        .await
+        .expect("the pass beside the open arrival");
+
+    assert_eq!(
+        beside.growths_completed, 0,
+        "the wait for the arrival ended at its timeout"
+    );
+    assert!(
+        key_lock_is_free(&next_caller).await,
+        "the connection of the pool still holds the key lock"
+    );
+    arrival.rollback().await;
+    pool.close();
+}
+
+/// Whether another session can take the lock of [`KEPT_KEY`] now. It keeps none.
+async fn key_lock_is_free(session: &Holder) -> bool {
+    session.begin().await;
+    let rows = session
+        .query(
+            "SELECT pg_try_advisory_xact_lock($1, $2)",
+            &[&LOCK_NS_LIMIT_KEY, &KEPT_KEY],
+        )
+        .await;
+    session.rollback().await;
+    rows[0].get(0)
 }
 
 /// The time of one pass in the test of a slow database: the pool timeout.
