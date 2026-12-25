@@ -118,7 +118,7 @@ export { definitions };
 export const app = created.value;
 ```
 
-`workflows: { wakeUpCrashLimit: 3 }` sets the number of crashes of the wake-ups of one run (1 to 1,000). A run that reaches the limit is quarantined with the cause `WAKE_UP_CRASH_LIMIT_REACHED`. A worker that serves workflows sets this policy.
+`workflows: { wakeUpCrashLimit: 3 }` sets the number of consecutive wake-up crashes that horsies attributes to one run (1 to 1,000). A run that reaches the limit is quarantined with the cause `WAKE_UP_CRASH_LIMIT_REACHED`. A worker that serves workflows sets this policy.
 
 Check the graph, then run the worker:
 
@@ -139,6 +139,7 @@ check passed: 3 definitions, 1 builders
 [DEFAULT] cancel_grace (task add): 5 s
 [DEFAULT] queue (workflow sum_of_doubles version 1): default (priority 50)
 [DEFAULT] retention (workflow sum_of_doubles version 1): 7 days
+[WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
 ```
 
 ## 3. Start the Graph
@@ -209,7 +210,7 @@ A failed or skipped dependency skips the nodes that wait for it. Only a node tha
 
 The other nodes run while `completesWhen` can still hold. When a failure makes it impossible, horsies skips the nodes that did not start, and the run ends when its running attempts finish. In this example every node must complete, so one failed node ends the run. See [What a Failing Node Does](/horsies/typescript/concepts/workflows/workflow-api/#what-a-failing-node-does).
 
-`node.outcome()` gives a later node the outcome of a node: a completed value, a declared error, a system failure, a returned failed outcome (`FAILED_OUTCOME_RETURNED`), a cancel, a deadline, `NODE_SKIPPED`, or `NODE_NOT_ENDED` (the node had not ended when the task read it). `outcomesOf(nodes)` gives the outcomes of a list of nodes in order. See [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/).
+`node.outcome()` gives a later node the outcome of a node: a completed value, a declared error, a failure with a code of horsies (`BUILT_IN_FAILURE`), a returned failed outcome (`FAILED_OUTCOME_RETURNED`), a cancel, a deadline, `NODE_SKIPPED`, or `NODE_NOT_ENDED` (the node had not ended when the task read it). `outcomesOf(nodes)` gives the outcomes of a list of nodes in order. See [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/).
 
 ## Next Steps
 

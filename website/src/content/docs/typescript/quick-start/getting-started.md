@@ -99,9 +99,10 @@ check passed: 1 definitions, 0 builders
 [DEFAULT] retry (task greet): none (at most one attempt)
 [DEFAULT] retention (task greet): 7 days
 [DEFAULT] cancel_grace (task greet): 5 s
+[WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
 ```
 
-`horsies check` validates the definitions without a database connection. After the passed line, it prints one `[DEFAULT]` line for each option that a definition does not set. The exit code is 0 when the check lists nothing, 7 for findings only, 8 for a problem, and 64 for a wrong command line. `horsies check app.ts --live` also reads the database. See [CLI Reference](/horsies/typescript/cli/).
+`horsies check` validates the definitions without a database connection. After the passed line, it prints one `[DEFAULT]` line for each option that a definition does not set, and one `[WORKER]` line with the recovery times of the worker. The exit code is 0 when the check lists nothing, 7 for findings only, 8 for a problem, and 64 for a wrong command line. `horsies check app.ts --live` also reads the database. See [CLI Reference](/horsies/typescript/cli/).
 
 ## 4. Run the Worker
 
@@ -156,7 +157,7 @@ Each call returns an outcome. It does not throw for an expected failure. The `ki
 | `app.send` | `NOT_SENT` | Nothing was sent, and nothing will be. |
 | `app.send` | `MAYBE_SENT` | The send may have committed. `reason.retry` says the repair: the same call again when the send has a key, `app.repeat` when it has none. |
 | `app.wait` | `COMPLETED` | The task returned `ok(value)`. |
-| `app.wait` | `NOT_COMPLETED` | The run ended with no value and no declared error: a system failure, a returned failed outcome (`FAILED_OUTCOME_RETURNED`), a cancel or a deadline. |
+| `app.wait` | `NOT_COMPLETED` | The run ended with no value and no declared error: a failure with a code of horsies (`BUILT_IN_FAILURE`), a returned failed outcome (`FAILED_OUTCOME_RETURNED`), a cancel or a deadline. |
 | `app.wait` | `STILL_OPEN` | `maxWait` passed and the run is still open. |
 | `app.wait` | `NOT_READ` | The wait could not read. |
 
