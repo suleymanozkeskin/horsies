@@ -161,4 +161,18 @@ The UI app reads the mount path from the `root_path` of the ASGI scope. A site t
 | `/metrics` | GET | read, the [fleet metrics](/horsies/observability/fleet-collector/) of the cluster in the Prometheus text format |
 | `/api/tasks/{id}/cancel`, `/api/workflows/{id}/commands/{command}`, `/api/queues/{name}/{command}`, `/api/schedules/{name}/{command}`, `/api/workers/{id}/drain` | POST | command |
 
+A query parameter such as `state`, `sort` or `owner` takes one of a closed set of values. Another value is refused with status 400 and the code `QUERY_VALUE_NOT_ACCEPTED`. The body names the parameter, the refused value and every accepted value:
+
+```json
+{
+  "code": "QUERY_VALUE_NOT_ACCEPTED",
+  "detail": "owner \"LOST\" is not accepted; accepted values: CODE, DATA",
+  "parameter": "owner",
+  "value": "LOST",
+  "accepted": ["CODE", "DATA"]
+}
+```
+
+Every other refusal has the fields `code` and `detail`.
+
 The API writes the id of a run in the text form of the client: `tr_...` for a task run, `wr_...` for a workflow run, as `to_text()` of the id gives it. A path takes that text or the UUID of the run. The [address of a run](/horsies/monitoring/web-ui-overview/#the-address-of-a-run) in the page has the same text.
