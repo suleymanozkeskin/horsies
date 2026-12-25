@@ -533,6 +533,7 @@ describe("CTL-02 durable parents under pause and both cancel policies", () => {
               )?.at;
 
               assert.ok(endedAt !== undefined, `${batch.label} ${role}: no end event`);
+              // SAFETY: the step was found above; the read of its recorded time throws when it is absent.
               assert.ok(microsOf((found as any).value.facts.recordedAt) <= microsOf(endedAt), `${batch.label} ${role}`);
             }
           }
