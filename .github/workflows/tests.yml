@@ -119,7 +119,7 @@ jobs:
           uvx ruff@0.17.8 check --no-cache --select B006,RUF012,E722,S110,E721,F632,E711,SIM115,B909,ANN001,ANN201,ANN202,PGH003,FIX001,FIX002,FIX004,ASYNC210,ASYNC220,ASYNC221,ASYNC222,ASYNC230,ASYNC251 horsies tests
 
       # Type-check the python blocks of the docs and the skill files with
-      # pyright in standard mode. A block that is not meant to check carries a
+      # pyright in strict mode. A block that is not meant to check carries a
       # marker with its reason. See clients/python/tests/docs_examples/extract.py.
       - name: Typecheck doc examples
         working-directory: clients/python
@@ -431,7 +431,7 @@ jobs:
           # The generator renders the catalogs and the stubs from horsies-core
           # (which derives its catalogs with horsies-core-derive). A change to
           # an input or to a committed output can make a committed file stale.
-          if git diff --quiet "$base" HEAD -- core/ core/derive/ clients/python/codegen/ clients/python/horsies/_catalog/ clients/python/horsies/_core.pyi Cargo.toml Cargo.lock rust-toolchain.toml; then
+          if git diff --quiet "$base" HEAD -- core/ core/derive/ clients/python/codegen/ clients/python/horsies/_catalog/ clients/python/horsies/_core.pyi Cargo.toml Cargo.lock rust-toolchain.toml clients/typescript/horsies/src/api/types.ts website/src/content/docs/typescript/tasks/errors.md website/scripts/errors_reference_typescript.py website/scripts/errors_reference_typescript.test.mjs; then
             echo 'run_generated=false' >> "$GITHUB_OUTPUT"
           else
             echo 'run_generated=true' >> "$GITHUB_OUTPUT"
@@ -829,6 +829,19 @@ jobs:
           python3 -I scripts/gen_code_sets.py --check
           python3 -I scripts/gen_mirror.py --check
           python3 -I scripts/gen_blocking.py --check
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: ${{ env.TYPESCRIPT_BUN_VERSION }}
+
+      # The code lists of the TypeScript errors page come from the unions of the
+      # client. The fix is the script with --write.
+      - name: Check the generated code lists of the TypeScript errors page
+        run: python3 -I website/scripts/errors_reference_typescript.py --check
+
+      - name: Test the program of the TypeScript errors page
+        working-directory: website
+        run: bun test ./scripts/errors_reference_typescript.test.mjs
 
   # The TypeScript client (clients/typescript/) on Node 26 and Bun 1.4. The
   # steps are in clients/typescript/ci/unit.sh; the ts-unit job of

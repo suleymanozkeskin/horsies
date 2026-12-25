@@ -31,6 +31,7 @@ from horsies import (
     Execution,
     GraphBuilder,
     GraphEnd,
+    NodeNotEnded,
     NodeOutcome,
     NotCompleted,
     Ok,
@@ -96,7 +97,7 @@ async def summarize(attempt: AsyncAttempt, input: SummarizeInput) -> TaskResult[
                 total += size
             case Corrupt():
                 corrupt += 1
-            case NotCompleted():
+            case NotCompleted() | NodeNotEnded():
                 unfinished += 1
     return Ok(Summary(good=good, corrupt=corrupt, unfinished=unfinished, total_bytes=total))
 

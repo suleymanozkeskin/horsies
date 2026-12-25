@@ -299,8 +299,8 @@ async def read_runs_by_id(app: AsyncHorsies, task_id: TaskRunId, workflow_id: Wo
     assert workflow_ref.workflow_name is NOT_KNOWN
     assert workflow_ref.workflow_version is NOT_KNOWN
 
-    state = await app.state(workflow_ref)
-    rerun = await app.rerun(workflow_ref, reason="retry after fix")
+    print(await app.state(workflow_ref))
+    print(await app.rerun(workflow_ref, reason="retry after fix"))
 ```
 
 ## Next Steps
