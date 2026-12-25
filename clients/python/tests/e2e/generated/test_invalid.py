@@ -106,7 +106,7 @@ def test_a_valid_generated_graph_gives_no_problem_and_no_finding_on_every_mode(
 @pytest.mark.asyncio
 async def test_a_valid_generated_graph_starts_and_is_not_quarantined(database_url: str) -> None:
     _, graph = GRAPHS[0]
-    assert await observe_start(graph, frozenset(), database_url) == StartedNotQuarantined()
+    assert await observe_start(graph, database_url) == StartedNotQuarantined()
 
 
 def test_the_valid_palette_gives_no_problem_and_the_check_inputs_are_the_ones_of_the_palette() -> None:

@@ -164,6 +164,7 @@ bun producer.ts
 ```text
 check passed: 1 definitions, 0 builders
 [DEFAULT] queue (workflow basket version 1): default (priority 50)
+[WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
 started with the first item
 reply: position 1
 signalled the open run
@@ -182,7 +183,7 @@ second basket: CANCELLED END_REQUEST_ACCEPTED_BY_CODE
 - `name` is the stored name of the signal.
 - `payload` is the schema of the payload.
 - `reply` is the schema of the reply. A signal with no `reply` takes no reply. The type refuses `ctx.reply` for it.
-- `bufferLimit` is the number of signals of this name that the buffer of one run holds before it refuses new ones (1 to 10,000). One definition set holds one limit per signal name.
+- `bufferLimit` is the number of signals of this name that the buffer of one run holds before it refuses new ones (1 to 10,000). All versions of one workflow declare one limit for a signal name (`SIGNAL_BUFFER_LIMIT_CONFLICT`).
 - `matchKey` says whether each send and each wait of the signal gives a match key: `"NOT_TAKEN"` (the default) or `"REQUIRED"`. See [Match Keys](#match-keys).
 - A definition lists the signals that it receives: `signals: [addItem]`. A signal that the version of the run does not declare is refused with `SIGNAL_NOT_DECLARED`, also when another version of the workflow declares it. While a move to another version waits, a signal of either version is accepted.
 
@@ -195,7 +196,7 @@ A graph takes only signals with no reply.
 | Outcome `kind` | Meaning |
 |----------------|---------|
 | `SIGNALED` | The signal committed. `sent.delivery` is `DELIVERED` (a wait took it), `BUFFERED` (stored until a wait takes it), or `DUPLICATE` (an earlier signal has the same dedup key and payload; nothing was written). |
-| `NOT_SIGNALED` | Nothing was written. `reason.code` is `RUN_ALREADY_ENDED`, `SIGNAL_REFUSED_WORKFLOW_RUN_ENDING`, `SIGNAL_BUFFER_FULL` (retry after the target changes), `SIGNAL_DEDUP_KEY_CONFLICT` (the key names a different payload), or a reason of every call. A payload that does not fit the schema of the signal gives `INVALID_CALL` with `PAYLOAD_REFUSED`. |
+| `NOT_SIGNALED` | Nothing was written. `reason.code` is `RUN_ALREADY_ENDED`, `SIGNAL_REFUSED_WORKFLOW_RUN_ENDING`, `SIGNAL_BUFFER_FULL` (retry after the target changes), `SIGNAL_DEDUP_KEY_CONFLICT` (the key names another signal, match key or payload), or a reason of every call. A payload that does not fit the schema of the signal gives `INVALID_CALL` with `PAYLOAD_REFUSED`. |
 | `MAYBE_SIGNALED` | The reply was lost. With a `dedupKey`, `reason.retry` is `SAME_CALL_AGAIN`. Without one, it is `ONLY_AS_REPEAT`: call `app.repeat(maybe)`. |
 
 A signal with a reply type goes only to a durable function. `SIGNALED` then carries a `sent` that `app.waitReply` takes.
@@ -221,7 +222,7 @@ A key with a wrong text is not refused: the signal stays in the buffer. When the
 
 ## Dedup Keys
 
-`dedupKey` makes a send safe to repeat. A second send with the same dedup key and the same payload writes nothing and gives `delivery: "DUPLICATE"`. A second send with the same dedup key and another payload gives `NOT_SIGNALED` with `SIGNAL_DEDUP_KEY_CONFLICT`.
+`dedupKey` makes a send safe to repeat. A second send with the same dedup key, signal, match key and payload writes nothing and gives `delivery: "DUPLICATE"`. When one of them differs, it gives `NOT_SIGNALED` with `SIGNAL_DEDUP_KEY_CONFLICT`.
 
 ## Replies
 
@@ -247,7 +248,7 @@ A durable body can wait for the reply of a signal that it sent with `ChangeOf.re
 | `STARTED_WITH_SIGNAL` | No open run had the key. A run started with the signal. |
 | `SIGNALED_OPEN_RUN` | The key named an open run. The signal went to it. |
 | `KEY_CONFLICT` | The key names a run that was made from another request. |
-| `NOT_SIGNALED_OR_STARTED` | The key run is ending (`KEY_RUN_ENDING`), the run ended inside the keep window (`KEY_RUN_ENDED_INSIDE_WINDOW`), the key is kept for ever (`KEY_RUN_ENDED_KEY_KEPT_FOREVER`), the limit of the run is full (`RUN_LIMIT_FULL`), the signal buffer is full (`SIGNAL_BUFFER_FULL`), the dedup key names a different payload (`SIGNAL_DEDUP_KEY_CONFLICT`), or a reason of every call. |
+| `NOT_SIGNALED_OR_STARTED` | The key run is ending (`KEY_RUN_ENDING`), the run ended inside the keep window (`KEY_RUN_ENDED_INSIDE_WINDOW`), the key is kept for ever (`KEY_RUN_ENDED_KEY_KEPT_FOREVER`), the limit of the run is full (`RUN_LIMIT_FULL`), the signal buffer is full (`SIGNAL_BUFFER_FULL`), the dedup key names another signal, match key or payload (`SIGNAL_DEDUP_KEY_CONFLICT`), or a reason of every call. |
 | `MAYBE_SIGNALED_OR_STARTED` | The reply was lost, and `reason.retry` is `SAME_CALL_AGAIN`. Make the same call again with the same `dedupKey`: after an applied first call it answers `SIGNALED_OPEN_RUN` with delivery `DUPLICATE`. This holds while the key refuses a new start: also when the run ends, and after its end inside the window of the key. After the window, the same call starts a new run, as a keyed start does. The outcome has no `toText()`: no call reads such a text. |
 
 ## The End Request
@@ -256,13 +257,13 @@ A durable body can wait for the reply of a signal that it sent with `ChangeOf.re
 
 - `END_REQUEST_RECORDED` says that the request was recorded. A second request while one is open gives `EARLIER_END_REQUEST_KEPT`.
 - The body that takes the request decides. `requested.endRunCancelled()` ends the run as cancelled with `END_REQUEST_ACCEPTED_BY_CODE`. A body can instead finish its work first. `requested.windowEndsAt` is the end of the window.
-- A run that is still open at the end of the window ends cancelled with `END_WINDOW_PASSED`.
+- A run that is still open at the end of the window ends cancelled with `END_WINDOW_PASSED`. A run that waits for its run limit place ends with `END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE`, and a run whose queue is paused with `END_WINDOW_PASSED_WHILE_QUEUE_PAUSED`.
 
 A graph ends gracefully with `app.cancel(run, { runningSteps: "LET_RUNNING_STEPS_FINISH", reason })`, plus an end hook.
 
 ## A Signal Across a Worker Restart
 
-A run that waits for a signal holds no seat and no process. The worker can stop while the run waits. A signal that is sent while no worker runs is stored, and the next worker delivers it.
+A run that waits for a signal holds no seat and no process after a short linger (default 2 s). The worker can stop while the run waits. A signal that is sent while no worker runs is stored, and the next worker delivers it.
 
 `restart.ts` has two steps. The step `first` starts a basket of two items and sends the first item. The step `second` sends the second item. `finish.ts` waits for the end of the run.
 

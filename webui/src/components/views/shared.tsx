@@ -5,13 +5,14 @@ import type { CSSProperties, ReactNode } from 'react';
 
 import { Hint } from '@/components/ui/hint';
 import { ApiError } from '@/lib/http';
+import { refusalText } from '@/lib/refusal';
 import { statusColorVar, statusLabel, type ChipState } from '@/lib/status-utils';
 import { cn } from '@/lib/utils';
 
-/** The text of a failed read. A refusal shows its closed code and detail. */
+/** The text of a failed read: the words of the refusal, or what the answer of another server holds. */
 export function errorText(error: unknown): string {
   if (error instanceof ApiError) {
-    return `${error.code ?? `HTTP ${error.status}`}: ${error.detail ?? 'no detail'}`;
+    return error.refusal !== null ? refusalText(error.refusal) : `${error.code ?? `HTTP ${error.status}`}: ${error.detail ?? 'no detail'}`;
   }
   return 'The request could not be sent.';
 }

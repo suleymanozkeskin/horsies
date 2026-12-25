@@ -102,6 +102,7 @@ class DunningSweepInput:
 @dataclass(frozen=True)
 class DunningSummary:
     reminders_sent: int
+    reminders_not_confirmed: int  # refused, or the reply was lost; the next sweep tries again
 
 
 @dataclass(frozen=True)

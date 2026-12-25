@@ -115,7 +115,7 @@ impl DurableFunction for RollsWithALargeInput {
     }
 
     async fn run(ctx: WorkflowContext, _input: String) -> Result<Vec<String>, RunStop<NoError>> {
-        match ctx.new_segment::<Self>(large_text()) {
+        match ctx.new_segment::<RollsWithALargeInput>(large_text()) {
             Ok(segment) => Err(segment.into()),
             Err(refused) => Ok(vec![horsies::Reason::code(&refused).text().to_owned()]),
         }

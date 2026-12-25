@@ -54,7 +54,8 @@ interface AnyEnd {
   readonly reason?: { readonly kind: string; readonly code?: string };
 }
 
-const endText = (end: AnyEnd): string => end.reason?.code ?? end.reason?.kind ?? end.kind;
+/** The read of `kind` is the look at the outcome: a body that does not look at a failed outcome ends as unhandled. */
+const endText = ({ kind, reason }: AnyEnd): string => reason?.code ?? reason?.kind ?? kind;
 
 const DEFINITIONS = Definitions({
   tasks: [implement(takesText, async (_attempt, text) => ok(text.length))],

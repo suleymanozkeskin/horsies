@@ -299,6 +299,7 @@ use UnreadableRecord
 use WaitAllAnswer
 use WaitAllMemberAnswer
 use WaitFirstAnswer
+use WaitMatchKey
 use WaitMember
 use WaitUntil
 use WatchedFact
@@ -335,7 +336,6 @@ use run_fencing_token
 use run_stop_request
 use run_task_attempt
 use settle_by_seal
-use signal_match_key_digest
 use spawn_in_run
 use task_body_built_in_end
 use transaction_control_word
