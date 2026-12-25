@@ -164,6 +164,8 @@ pub(crate) fn horsies_database_fault(kind: &RefusalKind) -> Option<CallerStateme
             | DeployCode::DatabaseDataCorrupted
             | DeployCode::DatabaseConnectionSettingsUnreadable
             | DeployCode::DatabaseConnectionVariableRefused
+            | DeployCode::DatabasePasswordMissing
+            | DeployCode::DatabaseAuthenticationFailedInClient
     );
     is_fault.then_some(CallerStatementCause::Deploy(*code))
 }

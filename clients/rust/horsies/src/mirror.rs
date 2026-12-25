@@ -403,6 +403,12 @@ pub(crate) fn deploy_code_to_core(value: DeployCode) -> horsies_core::catalog::D
         DeployCode::DatabaseConnectionVariableRefused => {
             horsies_core::catalog::DeployCode::DatabaseConnectionVariableRefused
         }
+        DeployCode::DatabasePasswordMissing => {
+            horsies_core::catalog::DeployCode::DatabasePasswordMissing
+        }
+        DeployCode::DatabaseAuthenticationFailedInClient => {
+            horsies_core::catalog::DeployCode::DatabaseAuthenticationFailedInClient
+        }
     }
 }
 
@@ -602,6 +608,12 @@ pub(crate) fn deploy_code_of_core(value: horsies_core::catalog::DeployCode) -> D
         horsies_core::catalog::DeployCode::TaskNotQueued => DeployCode::TaskNotQueued,
         horsies_core::catalog::DeployCode::DatabaseConnectionVariableRefused => {
             DeployCode::DatabaseConnectionVariableRefused
+        }
+        horsies_core::catalog::DeployCode::DatabasePasswordMissing => {
+            DeployCode::DatabasePasswordMissing
+        }
+        horsies_core::catalog::DeployCode::DatabaseAuthenticationFailedInClient => {
+            DeployCode::DatabaseAuthenticationFailedInClient
         }
     }
 }
@@ -2962,6 +2974,12 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         ReasonCode::DatabaseConnectionVariableRefused => {
             Some(horsies_core::refusal::RefusalCode::DatabaseConnectionVariableRefused)
         }
+        ReasonCode::DatabasePasswordMissing => {
+            Some(horsies_core::refusal::RefusalCode::DatabasePasswordMissing)
+        }
+        ReasonCode::DatabaseAuthenticationFailedInClient => {
+            Some(horsies_core::refusal::RefusalCode::DatabaseAuthenticationFailedInClient)
+        }
         ReasonCode::InputRefused => Some(horsies_core::refusal::RefusalCode::InputRefused),
         ReasonCode::PayloadRefused => Some(horsies_core::refusal::RefusalCode::PayloadRefused),
         ReasonCode::ValueTooLarge => Some(horsies_core::refusal::RefusalCode::ValueTooLarge),
@@ -3459,6 +3477,12 @@ pub(crate) fn reason_code_of_core(value: horsies_core::refusal::RefusalCode) -> 
         horsies_core::refusal::RefusalCode::TaskNotQueued => Some(ReasonCode::TaskNotQueued),
         horsies_core::refusal::RefusalCode::DatabaseConnectionVariableRefused => {
             Some(ReasonCode::DatabaseConnectionVariableRefused)
+        }
+        horsies_core::refusal::RefusalCode::DatabasePasswordMissing => {
+            Some(ReasonCode::DatabasePasswordMissing)
+        }
+        horsies_core::refusal::RefusalCode::DatabaseAuthenticationFailedInClient => {
+            Some(ReasonCode::DatabaseAuthenticationFailedInClient)
         }
         horsies_core::refusal::RefusalCode::InputRefused => Some(ReasonCode::InputRefused),
         horsies_core::refusal::RefusalCode::PayloadRefused => Some(ReasonCode::PayloadRefused),

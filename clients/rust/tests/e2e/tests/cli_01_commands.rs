@@ -11,9 +11,12 @@
 //! - `worker` runs tasks: its child processes start the same binary, `cli::run` serves them, and a shared task and an
 //!   isolated task each end completed.
 //! - A command line that names no command is refused (exit 64).
+//! - `worker` with a URL with no password, on a server that asks for one: refused (exit 3).
 
 use std::ffi::OsStr;
 use std::fs::File;
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -232,6 +235,67 @@ async fn a_live_check_of_a_port_with_no_server_is_transient_and_exits_4() {
     assert!(
         ran.stderr
             .starts_with("transient error (DATABASE_UNREACHABLE): "),
+        "{}",
+        ran.stderr
+    );
+}
+
+/// `AuthenticationCleartextPassword` of the PostgreSQL protocol.
+const ASKS_FOR_CLEARTEXT_PASSWORD: [u8; 9] = [b'R', 0, 0, 0, 8, 0, 0, 0, 3];
+
+/// Serves on a local port that answers every startup message with a request for a cleartext password, and gives the
+/// port. Its threads end with the test process.
+fn password_asking_server() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind the server");
+    let port = listener.local_addr().expect("the address").port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            std::thread::spawn(move || {
+                let mut buffer = [0_u8; 1024];
+                if stream.read(&mut buffer).is_ok_and(|read| read > 0)
+                    && stream.write_all(&ASKS_FOR_CLEARTEXT_PASSWORD).is_ok()
+                {
+                    while stream.read(&mut buffer).is_ok_and(|read| read > 0) {}
+                }
+            });
+        }
+    });
+    port
+}
+
+/// The test database trusts every login, so a server on a local socket asks for the password.
+#[test]
+fn a_worker_with_no_password_on_a_server_that_asks_for_one_exits_3() {
+    let port = password_asking_server();
+    let url = format!("postgresql://alice@127.0.0.1:{port}/jobs?sslmode=disable");
+    let folder = OutputFolder::new("password");
+    let out = File::create(folder.0.join("stdout")).expect("the stdout file");
+    let err = File::create(folder.0.join("stderr")).expect("the stderr file");
+    // No password from the URL, from PGPASSWORD or from a ~/.pgpass.
+    let worker = Command::new(PROGRAM)
+        .arg("worker")
+        .env("DATABASE_URL", &url)
+        .env("E2E_CLI_WORKER", "shared")
+        .env_remove("PGPASSWORD")
+        .env("HOME", &folder.0)
+        .stdin(Stdio::null())
+        .stdout(out)
+        .stderr(err)
+        .spawn()
+        .expect("the program starts");
+    let ran = finish(worker, &folder, STOP_BOUND);
+    assert_eq!(ran.status, 3, "{}", ran.stderr);
+    // The log lines of the boot stand before the refusal.
+    assert!(
+        ran.stderr
+            .lines()
+            .any(|line| line.starts_with("worker refused (DATABASE_PASSWORD_MISSING): ")),
+        "{}",
+        ran.stderr
+    );
+    assert!(
+        ran.stderr.contains(&format!("@127.0.0.1:{port}/jobs")),
         "{}",
         ran.stderr
     );
