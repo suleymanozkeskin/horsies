@@ -357,10 +357,22 @@ pub async fn transaction_now(
             reasons!(reason, TxSendReason::{CallerTransactionFailed, InvalidCall, DeployError})
         }
     }
-    match tx.now().send_batch(vec![Charge::call(order)]).await {
+    match tx.now().send_batch(vec![Charge::call(order.clone())]).await {
         Ok(sent) => read(sent.runs),
         Err(reason) => {
             reasons!(reason, TxBatchSendReason::{BatchItemRefused, CallerTransactionFailed, InvalidCall, DeployError})
+        }
+    }
+    match tx.now().start(Fulfill::call(order.clone())).await {
+        Ok(started) => read(started.run),
+        Err(reason) => {
+            reasons!(reason, TxStartReason::{CallerTransactionFailed, InvalidCall, DeployError})
+        }
+    }
+    match tx.now().start_batch(vec![Fulfill::call(order)]).await {
+        Ok(started) => read(started.runs),
+        Err(reason) => {
+            reasons!(reason, TxBatchStartReason::{BatchItemRefused, CallerTransactionFailed, InvalidCall, DeployError})
         }
     }
     match tx.now().rerun(&task_run, "again").await {
@@ -402,12 +414,6 @@ pub async fn transaction_after_commit(
             reasons!(reason, TxKeyedBatchSendReason::{BatchItemRefused, CallerTransactionFailed, InvalidCall, DeployError})
         }
     }
-    match tx.after_commit().start(Fulfill::call(order.clone())).await {
-        Ok(held) => held_start(app, &held.call).await,
-        Err(reason) => {
-            reasons!(reason, TxStartReason::{CallerTransactionFailed, InvalidCall, DeployError})
-        }
-    }
     match tx
         .after_commit()
         .start_keyed(Fulfill::call(order.clone()), once("t"))
@@ -416,16 +422,6 @@ pub async fn transaction_after_commit(
         Ok(held) => read((held.run, held.call.to_string())),
         Err(reason) => {
             reasons!(reason, TxKeyedStartReason::{CallerTransactionFailed, InvalidCall, DeployError})
-        }
-    }
-    match tx
-        .after_commit()
-        .start_batch(vec![Fulfill::call(order.clone())])
-        .await
-    {
-        Ok(held) => read((held.runs, held.call.to_string())),
-        Err(reason) => {
-            reasons!(reason, TxBatchStartReason::{BatchItemRefused, CallerTransactionFailed, InvalidCall, DeployError})
         }
     }
     let items = vec![(Fulfill::call(order.clone()), once("sk"))];
@@ -500,6 +496,7 @@ async fn resolved<D: HeldCall>(app: &Client, call: &D) -> Option<D::ApplyOutcome
 
 /// The outcome of each kind of held call, read back from its stored text.
 pub async fn stored_held_answers(app: &Client, held: &AnyHeldCall) {
+    read(held.id());
     match held {
         AnyHeldCall::Send(call) => match resolved(app, call).await {
             None => {}
@@ -615,7 +612,9 @@ pub async fn outbox(
         .after_commit()
         .send_batch_keyed(vec![(call(), once("2"))])
         .await;
-    let _start = tx.after_commit().start(start()).await;
+    if let Ok(held) = tx.after_commit().start(start()).await {
+        held_start(app, &held.call).await;
+    }
     let _start_keyed = tx.after_commit().start_keyed(start(), once("3")).await;
     let _start_batch = tx.after_commit().start_batch(vec![start()]).await;
     let _starts_keyed = tx
@@ -1177,6 +1176,9 @@ pub async fn schedules(app: &Client, order: Order, at: DateTime<Utc>) {
             name,
             first_fire_at,
         } => read((name, first_fire_at.to_string())),
+        ScheduleCreateOutcome::ScheduleAlreadyCreated { name, next_fire_at } => {
+            read((name, next_fire_at.map(|at| at.to_string())))
+        }
         ScheduleCreateOutcome::ScheduleNameTaken => {}
         ScheduleCreateOutcome::ScheduleNotCreated(reason) => {
             reasons!(reason, ScheduleCreateReason::{InvalidCall, DeployError, TransientError})

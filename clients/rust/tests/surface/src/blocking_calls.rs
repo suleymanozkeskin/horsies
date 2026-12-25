@@ -109,16 +109,16 @@ pub fn transactions(
         read(blocking::CallerConnection::execute(tx.connection(), "SELECT 1", &[]).is_ok());
         let _sent = tx.now().send(call());
         let _batch = tx.now().send_batch(vec![call()]);
+        let _start = tx.now().start(start());
+        let _starts = tx.now().start_batch(vec![start()]);
         let _rerun = tx.now().rerun(&run, "again");
         let _keyed = tx.after_commit().send_keyed(call(), once("1"));
         let _keyed_batch = tx
             .after_commit()
             .send_batch_keyed(vec![(call(), once("2"))]);
-        if let Ok(held) = tx.after_commit().start(start()) {
+        if let Ok(held) = tx.after_commit().start_keyed(start(), once("3")) {
             let _answer = app.held_answer(&held.call);
         }
-        let _keyed_start = tx.after_commit().start_keyed(start(), once("3"));
-        let _starts = tx.after_commit().start_batch(vec![start()]);
         let _keyed_starts = tx
             .after_commit()
             .start_batch_keyed(vec![(start(), once("4"))]);
