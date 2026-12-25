@@ -46,6 +46,7 @@ from horsies.core.codec import (
     encode_value,
     extract_declared_error_payload,
 )
+from horsies.core.read_back import difference_after_read, error_difference_after_read
 from horsies.core.retry_wire import retry_declaration, td_us
 from horsies.core.worker.child_entry import (
     LOCATOR_KIND,
@@ -726,8 +727,9 @@ def _encode_task_result(res: object, ok_tp: object) -> BridgeDict:
     """The end of a body that returned `res`.
 
     `Ok(value)`: the value must encode and must read back as the declared type, or the end is
-    `RETURN_TYPE_MISMATCH` and nothing is stored. `Err(error)`: a declared error whose data must encode. Anything
-    else is `RETURN_NOT_A_TASK_RESULT`.
+    `RETURN_TYPE_MISMATCH` and nothing is stored. A value that reads back as another one ends
+    `RESULT_DOES_NOT_READ_BACK`, and so does the data of an error. `Err(error)`: a declared error whose data must encode.
+    Anything else is `RETURN_NOT_A_TASK_RESULT`.
     """
     if isinstance(res, Ok):
         # SAFETY: the isinstance above makes `res` an `Ok` with unknown type argument; `encode_value` takes any value, so `object` is the type read.
@@ -742,6 +744,11 @@ def _encode_task_result(res: object, ok_tp: object) -> BridgeDict:
                 BuiltInCode.RETURN_TYPE_MISMATCH,
                 f'the return value does not fit the declared type: {read_back.error.message}',
             )
+        difference = difference_after_read(encoded.value, read_back.value, ok_tp)
+        if difference is not None:
+            return _built_in_failure_end(
+                BuiltInCode.RESULT_DOES_NOT_READ_BACK, f'the return value does not read back as it was returned: {difference.message}'
+            )
         return {'kind': 'OK', 'output': encoded.value}
     if isinstance(res, Err):
         # SAFETY: the isinstance above makes `res` an `Err` with unknown type argument; `extract_declared_error_payload` takes the error as `object`.
@@ -752,6 +759,13 @@ def _encode_task_result(res: object, ok_tp: object) -> BridgeDict:
                 f'the data of the declared error cannot be encoded: {payload.error.message}',
             )
         code, msg, data_bytes = payload.value
+        # SAFETY: as above: the declared error is taken as `object`.
+        changed = error_difference_after_read(cast('Err[object]', res).error, data_bytes)
+        if changed is not None:
+            return _built_in_failure_end(
+                BuiltInCode.RESULT_DOES_NOT_READ_BACK,
+                f'the data of the declared error does not read back as it was returned: {changed.message}',
+            )
         return {'kind': 'DECLARED_ERROR', 'error_code': code, 'error_message': msg, 'error_data': data_bytes}
     if isinstance(res, StopRequested):
         return {'kind': 'STOP_REQUESTED'}

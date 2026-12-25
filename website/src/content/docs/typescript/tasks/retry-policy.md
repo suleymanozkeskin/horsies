@@ -256,6 +256,8 @@ no_retry: ended on the first error | attempts: 1
 
 A body on a shared seat that does not stop after its timeout ends with `TASK_STUCK`, not with `TASK_TIMEOUT`. So a policy with `on: ["TASK_TIMEOUT"]` alone does not retry it. Write `on: [...TIMEOUT_CODES]` to retry after every timeout. The retry of a stuck attempt runs in an isolated child process. A worker with no `isolated` group starts one for it, in the place of one shared seat.
 
+A body that returned does not run again after a timeout code. When the work of horsies after the return stops, the attempt ends with `TASK_STUCK_AFTER_RETURN`. A policy retries it only when `on` names `"TASK_STUCK_AFTER_RETURN"`. Name it only for a body that can run twice: its effects already happened once.
+
 `UNHANDLED_FAILED_OUTCOME` and `FAILED_OUTCOME_RETURNED` retry only when listed. `UNHANDLED_MAYBE_OUTCOME` never retries: a body that left a `MAYBE_...` outcome unlooked-at may have written, and a retry could write twice. The type of `on` refuses the code, and `Horsies.create` refuses a policy that lists it with `RETRY_ON_UNHANDLED_MAYBE_OUTCOME`.
 
 `Horsies.create` and `horsies check` also refuse these policies:

@@ -375,8 +375,8 @@ async fn advance_to(at: Instant) {
 
 /// The run `1` reports a growing end path, and keeps its seat past its first
 /// backstop (each frame moves the backstop of the slot). When the count stops
-/// growing, the backstop kills the child, and the run ends `TASK_TIMEOUT`,
-/// retried isolated.
+/// growing, the backstop kills the child, and the run ends
+/// `TASK_STUCK_AFTER_RETURN`.
 #[tokio::test]
 async fn an_end_path_whose_work_grows_keeps_its_seat_and_a_stopped_end_path_is_killed() {
     let mut slot = Slot::start(1).await;

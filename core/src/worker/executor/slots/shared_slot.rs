@@ -119,7 +119,7 @@ use crate::worker::executor::supervisor::{
     admit_run, log_core_stopped_child, ChildChannel, ChildLost, EndWithoutTask, FrameWait,
     LossCause, MailboxBound, RunFenceFacts, SendFailure,
 };
-use crate::worker::probation::{BlockedLoopCulprit, ChildExitTrigger};
+use crate::worker::probation::{AttemptStuck, BlockedLoopCulprit, ChildExitTrigger};
 
 mod drain;
 pub(super) mod in_process;
@@ -2291,9 +2291,35 @@ fn slot_occupant<P>(seat: &SeatRun<P>, loss: &SharedLoss) -> SlotOccupant {
     };
     SlotOccupant {
         task_run_id: seat.run.task_id,
-        is_stuck: seat.report.out_of_time(loss.kind) || loss.backstop() == Some(seat.run),
+        stuck: stuck_at_loss(seat, loss),
         is_stop_requested,
         own_timeout_passed,
+    }
+}
+
+/// Whether the run `seat` was stuck when its child was lost by `loss`: it was
+/// out of time, or its backstop killed the frozen child. A run whose end path
+/// the child had reported was stuck after the return of its body. Pure.
+fn stuck_at_loss<P>(seat: &SeatRun<P>, loss: &SharedLoss) -> AttemptStuck {
+    if seat.report.out_of_time(loss.kind) {
+        return AttemptStuck::InBody;
+    }
+    if loss.backstop() != Some(seat.run) {
+        return AttemptStuck::NotStuck;
+    }
+    match &seat.report {
+        RunStopReport::EndPathReported { .. } => AttemptStuck::AfterReturn,
+        RunStopReport::NotReported
+        | RunStopReport::DeadlineReported
+        | RunStopReport::SecondCancelReported
+        | RunStopReport::StuckReported
+        | RunStopReport::LeftoverCancelReported { .. }
+        | RunStopReport::LeftoverStuckReported { .. }
+        | RunStopReport::CancelRequested { .. }
+        | RunStopReport::CancelReported { .. }
+        | RunStopReport::CancelSecondReported { .. }
+        | RunStopReport::CancelStuckReported { .. }
+        | RunStopReport::CancelDeadlineReported { .. } => AttemptStuck::InBody,
     }
 }
 
