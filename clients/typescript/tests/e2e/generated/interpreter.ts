@@ -64,6 +64,7 @@ import type {
 import { canonicalJson } from "./json.ts";
 import type { JsonObject } from "./json.ts";
 import { payloadText, viewOfOutcome } from "./views.ts";
+import { isInstant } from "../../../horsies/src/engine/value_kinds.ts";
 
 interface WorkflowLogs {
   readonly readLog: ReadLog;
@@ -477,8 +478,8 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
         return rec.toText();
       }
 
-      if (value instanceof Date) {
-        return value.toISOString();
+      if (isInstant(value)) {
+        return value.toJSON();
       }
 
       if (Array.isArray(value)) {
@@ -931,7 +932,7 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
     signals: [GenNote, GenTight, GenAsk],
     published: [GEN_PUBLISHED],
     patches: [GEN_PATCH],
-    waitsOn: [
+    otherTargets: [
       tasks.gen_task_none,
       tasks.gen_task_declared,
       tasks.gen_task_loss,
@@ -959,7 +960,7 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
     signals: [GenNote, GenTight, GenAsk],
     published: [GEN_PUBLISHED],
     patches: [GEN_PATCH],
-    waitsOn: [
+    otherTargets: [
       tasks.gen_task_none,
       tasks.gen_task_declared,
       tasks.gen_task_loss,
@@ -984,7 +985,7 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
     execution: plan.graph.execution,
     deadline: null,
     signals: [GenNote, GenTight],
-    waitsOn: [
+    otherTargets: [
       tasks.gen_task_none,
       tasks.gen_task_declared,
       tasks.gen_task_loss,
@@ -1003,9 +1004,10 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
   } as never);
 
   // The workflow versions a durable body runs as a child are in its step definitions (the Python body scan finds them
-  // by name; this body is a helper call, so its waitsOn list names them here).
+  // by name; this body is a helper call, so its otherTargets list names them here).
   for (const def of [durableV1, durableV2, graph]) {
-    const waits = (def as unknown as { readonly _waitsOn: unknown[] })._waitsOn;
+    // SAFETY: a workflow definition holds the list of its other targets.
+    const waits = (def as unknown as { readonly _otherTargets: unknown[] })._otherTargets;
 
     for (const target of [durableV1, durableV2, graph]) {
       if (!waits.includes(target)) {

@@ -45,7 +45,7 @@ export const SIGNAL_BY_ID_WORKFLOW = defineDurableFunction({
   execution: "SHARED_ASYNC",
   deadline: Duration.minutes(5),
   retention: Retention.days(7),
-  waitsOn: [WAITING_WORKFLOW],
+  otherTargets: [WAITING_WORKFLOW],
 });
 
 export const SIGNAL_WAIT_DEFINITIONS = Definitions({

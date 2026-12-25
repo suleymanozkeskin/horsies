@@ -1,7 +1,7 @@
 //! The wait edges that the client sends for the programs of the wait edge tests, and what `check` answers.
 //!
 //! The edges are the same in every client for the same program: a durable function lists the targets of its call
-//! sites and its `waits_on`; a graph lists the targets of its nodes and its `waits_on`.
+//! sites and its `.other_target`; a graph lists the targets of its nodes and its `.other_target`.
 
 use std::collections::BTreeMap;
 
@@ -146,7 +146,7 @@ fn a_limited_durable_function_that_runs_an_unlimited_one_that_runs_it_back_fails
 }
 
 #[test]
-fn a_durable_function_with_an_unnameable_child_call_and_no_waits_on_is_refused() {
+fn a_durable_function_with_an_unnameable_child_call_and_no_other_targets_is_refused() {
     assert_eq!(
         problem_codes(&programs::dynamic_parent()),
         [CheckProblemCode::WaitTargetsNotDeclared]
@@ -170,18 +170,15 @@ fn the_refusal_of_an_unnameable_child_call_is_at_the_definition_of_the_durable_f
 }
 
 #[test]
-fn a_durable_function_with_an_unnameable_child_call_and_waits_on_passes_with_stable_edges() {
-    let base = programs::dynamic_parent_with_waits_on();
-    let with_extra = programs::dynamic_parent_with_waits_on_and_unrelated_task();
+fn a_durable_function_that_lists_the_candidates_of_a_child_call_passes_with_stable_edges() {
+    let base = programs::dynamic_parent_with_among();
+    let with_extra = programs::dynamic_parent_with_among_and_unrelated_task();
     assert_eq!(problem_codes(&base), []);
     assert_eq!(problem_codes(&with_extra), []);
     let expected_edges = BTreeMap::from([
         (
             "we_dynamic_parent_declared".to_owned(),
-            (
-                vec!["we_limited_child".to_owned()],
-                vec!["we_limited_child".to_owned()],
-            ),
+            (vec!["we_limited_child".to_owned()], Vec::new()),
         ),
         (
             "we_limited_child".to_owned(),
@@ -193,14 +190,14 @@ fn a_durable_function_with_an_unnameable_child_call_and_waits_on_passes_with_sta
 }
 
 #[test]
-fn an_unnameable_task_call_with_waits_on_keeps_its_edges_when_an_unrelated_task_is_added() {
-    let base = programs::dynamic_task_parent_with_waits_on();
-    let with_extra = programs::dynamic_task_parent_with_waits_on_and_unrelated_task();
+fn a_task_call_that_lists_its_candidates_keeps_its_edges_when_an_unrelated_task_is_added() {
+    let base = programs::dynamic_task_parent_with_among();
+    let with_extra = programs::dynamic_task_parent_with_among_and_unrelated_task();
     assert_eq!(problem_codes(&base), []);
     assert_eq!(problem_codes(&with_extra), []);
     let expected_edges = BTreeMap::from([(
         "we_dynamic_task_parent".to_owned(),
-        (vec!["we_task".to_owned()], vec!["we_task".to_owned()]),
+        (vec!["we_task".to_owned()], Vec::new()),
     )]);
     assert_eq!(sent_edges(&base), expected_edges);
     assert_eq!(sent_edges(&with_extra), expected_edges);

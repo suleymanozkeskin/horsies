@@ -137,6 +137,8 @@ pub enum StepDefinitionMiss {
     NotRegistered,
     /// The definition is registered and the list does not name it.
     NotListed,
+    /// The list that the call itself declares (`among`) does not name it.
+    NotInCallCandidates,
 }
 
 /// The record that did not read, or the value of the run that does not store
@@ -634,6 +636,7 @@ pub const fn miss_code(miss: StepDefinitionMiss) -> u8 {
     match miss {
         StepDefinitionMiss::NotRegistered => 1,
         StepDefinitionMiss::NotListed => 2,
+        StepDefinitionMiss::NotInCallCandidates => 3,
     }
 }
 
@@ -885,6 +888,7 @@ const fn miss_words(miss: StepDefinitionMiss) -> &'static str {
     match miss {
         StepDefinitionMiss::NotRegistered => "is not registered",
         StepDefinitionMiss::NotListed => "the version's step_definitions do not list",
+        StepDefinitionMiss::NotInCallCandidates => "is not in the call's among list",
     }
 }
 

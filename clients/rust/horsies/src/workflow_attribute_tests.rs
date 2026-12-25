@@ -119,20 +119,16 @@ impl DurableFunction for DeepBody {
 }
 
 #[test]
-fn a_body_nested_deeper_than_the_scan_walks_is_written_as_cut_short_and_can_call_every_definition()
-{
+fn a_body_nested_deeper_than_the_scan_walks_is_written_as_cut_short() {
     let facts: BodyFacts = DeepBody::BODY_FACTS;
     assert_eq!(facts.read(), BodyRead::CutShort { depth_limit: 128 });
-    let targets = facts.scanned_targets();
-    assert_eq!(targets.unnamed_tasks, UnnamedTargets::Some);
-    assert_eq!(targets.unnamed_children, UnnamedTargets::Some);
 }
 
 #[test]
 fn a_body_that_the_scan_read_to_its_end_names_the_targets_it_reads() {
     let facts: BodyFacts = Billing::BODY_FACTS;
     assert_eq!(facts.read(), BodyRead::Finished);
-    assert_eq!(facts.scanned_targets().unnamed_tasks, UnnamedTargets::None);
+    assert!(facts.scanned_targets().unnamed_calls.is_empty());
 }
 
 /// Reads a run of each task, one by its definition, and waits on a run that its input names.
@@ -153,7 +149,7 @@ macro_rules! observing_function {
                     RunDeadline::After(Duration::from_secs(60)),
                 )
                 .retention(crate::Retention::days(1))
-                $(.waits_on($listed::definition()))*
+                $(.other_target($listed::definition()))*
             }
             async fn run(ctx: WorkflowContext, run: TaskRunId) -> Result<(), RunStop<NoError>> {
                 let _ = ctx.state(&Observed::ref_of(run.clone())).await;
@@ -219,7 +215,7 @@ fn undeclared_in<D: DurableFunction>() -> Vec<String> {
 }
 
 #[test]
-fn check_refuses_an_observed_run_whose_written_definition_waits_on_does_not_list() {
+fn check_refuses_an_observed_run_whose_written_definition_other_targets_does_not_list() {
     let facts: BodyFacts = ListsNone::BODY_FACTS;
     assert_eq!(
         facts.observed_targets(),
@@ -232,7 +228,7 @@ fn check_refuses_an_observed_run_whose_written_definition_waits_on_does_not_list
     let other = undeclared_in::<ListsTheOther>();
     assert_eq!(other.len(), 1, "{other:?}");
     assert!(
-        other[0].contains("waits_on does not list `observed`"),
+        other[0].contains("no .other_target names `observed`"),
         "{other:?}"
     );
     // The call on the variable writes no definition: with a list that is not empty, the run decides.

@@ -53,7 +53,7 @@ const sender = defineDurableFunction({
   output: h.string(),
   execution: "SHARED_ASYNC",
   deadline: Duration.hours(1),
-  waitsOn: [target],
+  otherTargets: [target],
 });
 
 const WAITS = ["waitFirst keyed", "waitFirst plain", "waitAll keyed", "waitAll plain"] as const;

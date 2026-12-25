@@ -108,7 +108,7 @@ const SIGNALS_IN_STEP = defineDurableFunction({
   execution: "SHARED_ASYNC",
   deadline: Duration.days(1),
   retention: Retention.days(1),
-  waitsOn: [SIGNAL_IN_STEP],
+  otherTargets: [SIGNAL_IN_STEP],
 });
 
 const ASKER = defineDurableFunction({

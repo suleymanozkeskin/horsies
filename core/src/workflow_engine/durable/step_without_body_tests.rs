@@ -26,8 +26,9 @@ use super::hosted_step_tests::{
 use super::step_without_body::InProcessStep;
 use super::tests::{flaky_retry_options, DurableFixture};
 use super::{
-    DurableBodyError, DurableBodyResult, DurableStepOutcome, DurableTaskRequest,
-    DurableTurnOutcome, DurableWakeUpReport, InlineStepConfig, StepRetry,
+    CallCandidates, DurableBodyError, DurableBodyResult, DurableChildRequest, DurableStepOutcome,
+    DurableTaskBatch, DurableTaskBatchItem, DurableTaskRequest, DurableTurnOutcome,
+    DurableWakeUpReport, InlineStepConfig, StepRetry,
 };
 use crate::catalog::QuarantineReason;
 use crate::core::registry::task::TaskRegistry;
@@ -379,5 +380,180 @@ async fn a_step_with_a_due_retry_needs_its_body() {
             (2, 1),
             "{form:?}: the time, the step"
         );
+    }
+}
+
+/// The six calls that start a step or a child.
+#[derive(Debug, Clone, Copy)]
+enum StartingCall {
+    RunStep,
+    StartStep,
+    StartSteps,
+    RunInlineStep,
+    RunDatabaseStep,
+    StartChild,
+}
+
+const STARTING_CALLS: [StartingCall; 6] = [
+    StartingCall::RunStep,
+    StartingCall::StartStep,
+    StartingCall::StartSteps,
+    StartingCall::RunInlineStep,
+    StartingCall::RunDatabaseStep,
+    StartingCall::StartChild,
+];
+
+/// A child of `dur.parent` that its definitions list.
+const LISTED_CHILD: &str = "dur.child";
+
+impl StartingCall {
+    /// The definition that the call starts.
+    const fn picked(self) -> &'static str {
+        match self {
+            Self::RunStep | Self::StartStep | Self::StartSteps => SENT_TASK,
+            Self::RunInlineStep => INLINE_TASK,
+            Self::RunDatabaseStep => DATABASE_TASK,
+            Self::StartChild => LISTED_CHILD,
+        }
+    }
+
+    fn target(self) -> DetailTarget {
+        match self {
+            Self::StartChild => DetailTarget::workflow(self.picked()),
+            Self::RunStep
+            | Self::StartStep
+            | Self::StartSteps
+            | Self::RunInlineStep
+            | Self::RunDatabaseStep => DetailTarget::task(self.picked()),
+        }
+    }
+
+    async fn make(
+        self,
+        context: &DurableContextHandle,
+        candidates: CallCandidates,
+    ) -> Result<(), DurableBodyError> {
+        let input = b"\"x\"".to_vec();
+        let task = || DurableTaskRequest {
+            candidates: candidates.clone(),
+            ..DurableTaskRequest::new(self.picked(), input.clone())
+        };
+        match self {
+            Self::RunStep => context.run_step(task()).await.map(drop),
+            Self::StartStep => context.start_step(task()).await.map(drop),
+            Self::StartSteps => context
+                .start_steps(DurableTaskBatch {
+                    task_name: self.picked().to_owned(),
+                    items: vec![DurableTaskBatchItem {
+                        plain_input: input,
+                        priority_override: None,
+                        limit_key_json: None,
+                        end_hooks: Vec::new(),
+                        deadline: None,
+                    }],
+                    items_after: 0,
+                    candidates,
+                })
+                .await
+                .map(drop),
+            Self::RunInlineStep => context
+                .run_inline_step(InlineStepCall {
+                    task_name: self.picked().to_owned(),
+                    plain_input: input,
+                    config: InlineStepConfig {
+                        candidates,
+                        ..InlineStepConfig::default()
+                    },
+                    end_hooks: Vec::new(),
+                })
+                .await
+                .map(drop),
+            Self::RunDatabaseStep => context
+                .run_database_step(DatabaseStepCall {
+                    task_name: self.picked().to_owned(),
+                    plain_input: input,
+                    config: DatabaseStepConfig {
+                        candidates,
+                        ..DatabaseStepConfig::default()
+                    },
+                    end_hooks: Vec::new(),
+                })
+                .await
+                .map(drop),
+            Self::StartChild => context
+                .start_child(DurableChildRequest {
+                    candidates,
+                    ..DurableChildRequest::new(self.picked(), input)
+                })
+                .await
+                .map(drop),
+        }
+    }
+}
+
+/// A call whose own list does not name the picked definition quarantines the
+/// run, also when the version lists the definition. No row of the step is
+/// written.
+#[tokio::test]
+async fn a_pick_outside_the_list_of_its_call_quarantines_the_run_before_the_step_is_written() {
+    let fx = DurableFixture::new().await;
+    let code = code_with_bodies(FirstAttempt::Succeeds);
+    for call in STARTING_CALLS {
+        let run = fx.start_parent(b"{}").await;
+        let body = move |context: DurableContextHandle| -> DurableBodyFuture {
+            Box::pin(async move {
+                let _started_at = context.now().await?;
+                let others = CallCandidates::Among(vec!["another.name".to_owned()]);
+                call.make(&context, others).await?;
+                Ok(DurableBodyResult::Completed(STEP_OUTPUT.to_vec()))
+            })
+        };
+        let report = next_wake_up(&fx, &code, &body).await;
+        assert!(
+            matches!(
+                report.outcome,
+                DurableTurnOutcome::Quarantined {
+                    reason: QuarantineReason::StepNotInDefinitions,
+                    ..
+                }
+            ),
+            "{call:?}: {:?}",
+            report.outcome
+        );
+        assert_eq!(
+            quarantine_detail_of(&fx, run).await,
+            QuarantineDetail::StepNotInDefinitions {
+                step_seq: 2,
+                target: call.target(),
+                miss: StepDefinitionMiss::NotInCallCandidates,
+            },
+            "{call:?}"
+        );
+        assert_eq!(rows_of(&fx, run).await, ONLY_THE_RECORDED_TIME, "{call:?}");
+    }
+}
+
+/// A call whose own list names the picked definition starts it.
+#[tokio::test]
+async fn a_pick_from_the_list_of_its_call_starts() {
+    let fx = DurableFixture::new().await;
+    let code = code_with_bodies(FirstAttempt::Succeeds);
+    for call in STARTING_CALLS {
+        let run = fx.start_parent(b"{}").await;
+        let body = move |context: DurableContextHandle| -> DurableBodyFuture {
+            Box::pin(async move {
+                let _started_at = context.now().await?;
+                let names = vec!["another.name".to_owned(), call.picked().to_owned()];
+                call.make(&context, CallCandidates::Among(names)).await?;
+                Ok(DurableBodyResult::Completed(STEP_OUTPUT.to_vec()))
+            })
+        };
+        let report = next_wake_up(&fx, &code, &body).await;
+        assert!(
+            !matches!(report.outcome, DurableTurnOutcome::Quarantined { .. }),
+            "{call:?}: {:?}",
+            report.outcome
+        );
+        assert_eq!(rows_of(&fx, run).await.0, 2, "{call:?}");
     }
 }

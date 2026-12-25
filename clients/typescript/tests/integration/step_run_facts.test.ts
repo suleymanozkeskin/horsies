@@ -72,7 +72,7 @@ const parentFlow = defineDurableFunction({
   queue: WF_QUEUE,
   deadline: Duration.hours(1),
   retention: Retention.days(7),
-  waitsOn: [doubleTask, slowChild],
+  otherTargets: [doubleTask, slowChild],
 });
 
 const parentBody = implement(parentFlow, async (ctx, input) => {
@@ -167,7 +167,7 @@ const refusedParent = defineDurableFunction({
   queue: WF_QUEUE,
   deadline: Duration.hours(1),
   retention: Retention.days(7),
-  waitsOn: [limitedTask, limitedChild],
+  otherTargets: [limitedTask, limitedChild],
 });
 
 const refusedParentBody = implement(refusedParent, async (ctx, input) => {
@@ -467,7 +467,7 @@ describe("the run of a step read, on real runs", () => {
 
       try {
         const now = assertOk(await rt.clock.now());
-        const started = assertOk(await rt.app.start(lateGraph, { lateAt: Instant.fromDate(new Date(now.getTime() + 30_000)) }));
+        const started = assertOk(await rt.app.start(lateGraph, { lateAt: Instant.fromDate(new Date(now.toDate().getTime() + 30_000)) }));
 
         assertOk(await rt.runUntilIdle({ maxItems: 500 }));
         assertOk(await rt.clock.advance(Duration.minutes(2)));

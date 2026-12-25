@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 import { getAddon, unwrapSync } from "../../horsies/src/engine/bridge.ts";
 import { WorkflowRunId, WorkerId } from "../../horsies/src/index.ts";
 import { checkLostWakeUpsInRecords, type HistoryEntry } from "../e2e/scenarios/invariants.ts";
+import { Instant } from "../../horsies/src/engine/value_kinds.ts";
 
 function makeIds(): {
   readonly runId: WorkflowRunId;
@@ -40,8 +41,8 @@ function makeIds(): {
 }
 
 function wakeUpLoss(runId: WorkflowRunId, worker: WorkerId, generation: number): HistoryEntry {
-  const beganAt = new Date(Date.UTC(2026, 11, 22, 8, 0, generation));
-  const endedAt = new Date(Date.UTC(2026, 11, 22, 8, 0, generation + 1));
+  const beganAt = Instant.fromDate(new Date(Date.UTC(2026, 11, 22, 8, 0, generation)));
+  const endedAt = Instant.fromDate(new Date(Date.UTC(2026, 11, 22, 8, 0, generation + 1)));
 
   return {
     at: endedAt,

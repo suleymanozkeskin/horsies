@@ -359,6 +359,8 @@ async fn read_step_hooks_in(
         root_workflow_run_id: steps.run.root_workflow_run_id,
         depth: steps.run.depth,
         wake_up_priority: version.wake_up_priority,
+        run_trace_id: ctx.start.begun.run_trace_id,
+        run_span_id: ctx.start.begun.run_span_id,
     };
     let lists = graph_step_hook_lists(ctx.start.shape, not_ended)?;
     StepHookPlan::read_in(tx, ctx.start.log, owner, lists, ctx.start.deadline).await

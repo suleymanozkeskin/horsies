@@ -1271,7 +1271,7 @@ protocol stored_form COMMAND_PAYLOAD_VERSION 2
 protocol stored_form DEFERRED_CALL_VERSION 5
 protocol stored_form END_HOOK_INPUT_TEXT_VERSION 2
 protocol stored_form FIRE_SLOT_ANSWER_DETAIL_VERSION 3
-protocol stored_form GRAPH_BLUEPRINT_DATA_VERSION 5
+protocol stored_form GRAPH_BLUEPRINT_DATA_VERSION 6
 protocol stored_form IDEMPOTENCY_SCOPE_VERSION 1
 protocol stored_form INPUT_ENVELOPE_VERSION 1
 protocol stored_form OUTBOX_PAYLOAD_VERSION 4

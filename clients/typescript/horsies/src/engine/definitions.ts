@@ -95,6 +95,7 @@ import type {
   WorkflowResult,
   WorkflowRunId,
 } from "./types.ts";
+import { Instant, exactMicros, isTime, timeToMicros } from "./value_kinds.ts";
 
 // ---- Internal runtime metadata shapes ----
 
@@ -146,7 +147,7 @@ export interface RetryInternal<X extends AnyErrorDefinition> extends RetryType<X
 
 export interface DeadlineInternal extends DeadlineType {
   readonly _kind: "AT" | "AFTER";
-  readonly _instant?: Date | undefined;
+  readonly _instant?: Date | Instant | undefined;
   readonly _duration?: Duration | undefined;
   readonly _scope: "BEFORE_FIRST_ATTEMPT" | "BEFORE_EVERY_ATTEMPT";
 }
@@ -231,7 +232,7 @@ export interface DurableFunctionDefinitionInternal<I, O, E>
   readonly _runLimitKeyFn?: ((input: unknown) => string | number) | undefined;
   readonly _patches: readonly PatchType[];
   readonly _maxStepsPerSegment: number;
-  readonly _waitsOn: readonly (
+  readonly _otherTargets: readonly (
     | TaskDefinition<unknown, unknown, unknown>
     | DatabaseStepTaskDefinition<unknown, unknown, unknown>
     | WorkflowDefinition<unknown, unknown, unknown>
@@ -250,7 +251,7 @@ export interface GraphDefinitionInternal<I, O> extends GraphDefinition<I, O> {
   readonly _runLimit?: RunLimitInternal | undefined;
   readonly _runLimitKeyField?: string | undefined;
   readonly _runLimitKeyFn?: ((input: unknown) => string | number) | undefined;
-  readonly _waitsOn: readonly (
+  readonly _otherTargets: readonly (
     | TaskDefinition<unknown, unknown, unknown>
     | WorkflowDefinition<unknown, unknown, unknown>
   )[];
@@ -540,11 +541,11 @@ export const Retry: RetryApi = Object.freeze({
 });
 
 function makeDeadline(
-  startBy: Duration | Date,
+  startBy: Duration | Date | Instant,
   scope: "BEFORE_FIRST_ATTEMPT" | "BEFORE_EVERY_ATTEMPT",
 ): DeadlineType {
   const d: DeadlineInternal =
-    startBy instanceof Date
+    isTime(startBy)
       ? { [brand]: "Deadline", _kind: "AT", _instant: startBy, _scope: scope }
       : { [brand]: "Deadline", _kind: "AFTER", _duration: startBy, _scope: scope };
 
@@ -552,10 +553,10 @@ function makeDeadline(
 }
 
 export const Deadline: DeadlineApi = Object.freeze({
-  firstAttempt(options: { readonly startBy: Duration | Date }): DeadlineType {
+  firstAttempt(options: { readonly startBy: Duration | Date | Instant }): DeadlineType {
     return makeDeadline(options.startBy, "BEFORE_FIRST_ATTEMPT");
   },
-  everyAttempt(options: { readonly startBy: Duration | Date }): DeadlineType {
+  everyAttempt(options: { readonly startBy: Duration | Date | Instant }): DeadlineType {
     return makeDeadline(options.startBy, "BEFORE_EVERY_ATTEMPT");
   },
 });
@@ -588,7 +589,7 @@ export const Once: OnceApi = Object.freeze(
 export type DeadlineScope = "BEFORE_FIRST_ATTEMPT" | "BEFORE_EVERY_ATTEMPT";
 
 export type DeadlineFact =
-  | { readonly kind: "AT"; readonly instant: Date; readonly scope: DeadlineScope }
+  | { readonly kind: "AT"; readonly instant: Date | Instant; readonly scope: DeadlineScope }
   | { readonly kind: "AFTER"; readonly duration: Duration; readonly scope: DeadlineScope };
 
 export type OnceKeep =
@@ -630,7 +631,7 @@ export function deadlineFact(deadline: unknown): DeadlineFact {
   if (kind === "AT") {
     const instant = d["_instant"];
 
-    if (!(instant instanceof Date) || Number.isNaN(instant.getTime())) {
+    if (!isTime(instant) || Number.isNaN(timeToMicros(instant))) {
       throw new HorsiesDefect("Deadline", "a deadline of kind AT names no valid instant: it was not built by Deadline.firstAttempt / Deadline.everyAttempt");
     }
 
@@ -1134,7 +1135,7 @@ export const defineDurableFunction: defineDurableFunctionApi = function defineDu
     _runLimitKeyFn: limit?._keyFn,
     _patches: [...(declaration.patches ?? [])],
     _maxStepsPerSegment: declaration.maxStepsPerSegment ?? WORKFLOW_MAX_STEPS_PER_SEGMENT,
-    _waitsOn: [...(declaration.waitsOn ?? [])],
+    _otherTargets: [...(declaration.otherTargets ?? [])],
     _site: callerSite(),
     ref(id: WorkflowRunId): DurableRunRef<I, O, ErrorOf<X>> {
       // SAFETY: the definition is a durable function, so the ref has the form DURABLE_FUNCTION.
@@ -1172,7 +1173,7 @@ export const defineGraph: defineGraphApi = function defineGraph<I, O>(
     _runLimit: limit,
     _runLimitKeyField: limit?._keyField,
     _runLimitKeyFn: limit?._keyFn,
-    _waitsOn: [...(declaration.waitsOn ?? [])],
+    _otherTargets: [...(declaration.otherTargets ?? [])],
     _site: callerSite(),
     ref(id: WorkflowRunId): GraphRunRef<I, O> {
       // SAFETY: the definition is a graph, so the ref has the form GRAPH.
@@ -1361,22 +1362,22 @@ function makeSchedulePattern(
     _patternText: patternText,
     fireTimes(options: {
       readonly timezone: string;
-      readonly start: Date;
-      readonly end: Date;
+      readonly start: Date | Instant;
+      readonly end: Date | Instant;
       readonly limit: number;
-    }): Ok<readonly Date[]> | Err<InvalidCall<FireTimesInvalid>> {
+    }): Ok<readonly Instant[]> | Err<InvalidCall<FireTimesInvalid>> {
       if (!Number.isInteger(options.limit) || options.limit < 0 || options.limit > LARGEST_BRIDGE_COUNT) {
         return refusedFireTimes("COUNT_OUT_OF_RANGE", "limit", `limit ${String(options.limit)} is not a whole number from 0 to ${LARGEST_BRIDGE_COUNT}`);
       }
 
       for (const [field, time] of [["start", options.start], ["end", options.end]] as const) {
-        if (Number.isNaN(time.getTime())) {
+        if (Number.isNaN(timeToMicros(time))) {
           return refusedFireTimes("DURATION_OUT_OF_RANGE", field, `${field} is no valid Date`);
         }
       }
 
-      const startUs = BigInt(options.start.getTime()) * 1_000n;
-      const endUs = BigInt(options.end.getTime()) * 1_000n;
+      const startUs = exactMicros(options.start);
+      const endUs = exactMicros(options.end);
 
       const res = unwrapSync("scheduleFireTimes", () =>
         getAddon().scheduleFireTimes(
@@ -1396,7 +1397,7 @@ function makeSchedulePattern(
         throw new HorsiesDefect("SchedulePattern.fireTimes", "core fact missing: the answer holds no fire times");
       }
 
-      return ok(res.timesUs.map((us) => new Date(Number(us / 1_000n))));
+      return ok(res.timesUs.map((us) => Instant.fromEpochMicroseconds(us)));
     },
   };
 

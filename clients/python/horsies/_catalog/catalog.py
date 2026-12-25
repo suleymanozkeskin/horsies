@@ -1209,6 +1209,9 @@ class CheckProblemCode(Enum):
     NODE_DEFINITION_NOT_IN_DEFINITIONS = 'NODE_DEFINITION_NOT_IN_DEFINITIONS'
     """The check problem `NODE_DEFINITION_NOT_IN_DEFINITIONS`."""
 
+    NODE_DEFINITION_NOT_IN_CANDIDATES = 'NODE_DEFINITION_NOT_IN_CANDIDATES'
+    """The check problem `NODE_DEFINITION_NOT_IN_CANDIDATES`."""
+
     GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR = 'GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR'
     """The check problem `GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR`."""
 
@@ -1477,7 +1480,7 @@ class CheckProblemCode(Enum):
     """A code schedule whose input lacks its target's `InputField` run limit key field, or holds a value that is not a canonical key text (or is not a strict JSON object)."""
 
     WAIT_TARGETS_NOT_DECLARED = 'WAIT_TARGETS_NOT_DECLARED'
-    """A durable body or a graph builder has an unnameable step, child or node target, an unreadable body, or passes its context or its builder on, or a durable body observes another run, without declaring the possible targets in `waits_on`."""
+    """A durable body or a graph builder has an unnameable step, child or node target, an unreadable body, or passes its context or its builder on, or a durable body observes another run, without declaring the possible targets in `other_targets`."""
 
     NAME_TEXT_INVALID = 'NAME_TEXT_INVALID'
     """A name has a character, or a first character, that its form does not allow (a worker name, the name of an app database)."""
@@ -1492,7 +1495,7 @@ class CheckProblemCode(Enum):
     """A node of a graph waits for the end of another node (`ended()`), and `completes_when` needs that other node to complete: when it does not complete, the run ends and the waiting node never runs."""
 
     WAIT_TARGET_NOT_NAMED = 'WAIT_TARGET_NOT_NAMED'
-    """A body or a graph builder declares `waits_on` and has a call whose step, child or node target the check cannot name: a finding that names the call, because a missing entry of `waits_on` quarantines the run."""
+    """A body or a graph builder declares `other_targets` and has a call whose step, child or node target the check cannot name: a finding that names the call, because a missing entry of `other_targets` quarantines the run."""
 
     STOP_REQUEST_NOT_READ = 'STOP_REQUEST_NOT_READ'
     """A task leaves a stop request to its body (`LEAVE_TO_BODY`), and the check finds no `stop_request` call in the body: a finding, because such a body runs to its end after a cancel."""

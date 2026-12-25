@@ -348,7 +348,7 @@ def program() -> Program:
         verify_contact, age_customer, reject_customer, report, relay_blob,
     )
 
-    @horsies.durable_function('dat01_echo_all', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, waits_on=steps)
+    @horsies.durable_function('dat01_echo_all', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, other_targets=steps)
     async def echo_all(ctx: horsies.AsyncWorkflowContext, value: EchoIn) -> horsies.WorkflowResult[EchoOut]:
         calls: tuple[tuple[Any, object], ...] = (
             (double_int, value.number), (halve_float, value.ratio), (exclaim_text, value.text),
@@ -358,8 +358,15 @@ def program() -> Program:
         )
         results: list[Any] = []
         for task, item in calls:
-            # SAFETY: each call pairs its task with an input of that task's type; the list holds tasks of different types
-            match await ctx.run_step(cast('Any', task), cast('Any', item)):
+            step = await ctx.run_step(
+                # SAFETY: each call pairs its task with an input of that task's type; the list holds tasks of different types
+                cast('Any', task), cast('Any', item),
+                among=(
+                    double_int, halve_float, exclaim_text, negate_flag, reverse_numbers, bump_table, sort_pair, upper_unique,
+                    verify_contact, age_customer,
+                ),
+            )
+            match step:
                 case horsies.Completed(done):
                     results.append(done)
                 case horsies.NotCompleted() as failure:
@@ -374,7 +381,7 @@ def program() -> Program:
             )
         )
 
-    @horsies.durable_function('dat01_reject_flow', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, waits_on=steps)
+    @horsies.durable_function('dat01_reject_flow', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, other_targets=steps)
     async def reject_flow(ctx: horsies.AsyncWorkflowContext, value: RejectIn) -> horsies.WorkflowResult[Cleared, DataRejected]:
         match await ctx.run_step(reject_customer, value.customer):
             case horsies.Completed(cleared):
@@ -384,7 +391,7 @@ def program() -> Program:
             case horsies.NotCompleted() as failure:
                 return failure
 
-    @horsies.durable_function('dat01_blob_session', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, waits_on=steps)
+    @horsies.durable_function('dat01_blob_session', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, other_targets=steps)
     async def blob_session(ctx: horsies.AsyncWorkflowContext, value: BlobIn) -> horsies.WorkflowResult[BlobOut]:
         match await ctx.run_step(relay_blob, value):
             case horsies.Completed(out):

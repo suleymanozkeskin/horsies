@@ -621,7 +621,7 @@ impl Patch {
     }
 }
 
-/// A definition as a value, typed by the ref of its runs (`R`): for a key read, a step read, an end hook, `waits_on`
+/// A definition as a value, typed by the ref of its runs (`R`): for a key read, a step read, an end hook, `.other_target`
 /// and a run list filter. Made by `D::definition()`.
 #[derive(Debug)]
 pub struct DefinitionRef<R> {
@@ -781,6 +781,16 @@ impl<In, T, E> TaskCall<In, T, E> {
     pub fn retention(self, retention: Retention) -> TaskCall<In, T, E> {
         unimplemented!("API design crate")
     }
+    /// The definitions that this step call can start, for a call whose definition the code picks at run time:
+    /// `ctx.run_step(picked.among([ByRoad::definition(), BySea::definition()]))`. The check reads the list at the call and
+    /// adds each definition to those that the version waits for. A pick outside the list quarantines the run with
+    /// `STEP_NOT_IN_DEFINITIONS`. A node of a graph takes the list too. A send refuses it.
+    pub fn among(
+        self,
+        definitions: impl IntoIterator<Item = DefinitionRef<TaskRunRef<In, T, E>>>,
+    ) -> TaskCall<In, T, E> {
+        unimplemented!("API design crate")
+    }
 }
 
 /// A call of one task as an inline step. It has no `deadline` and no `priority` method: an inline step runs in the
@@ -790,6 +800,18 @@ pub struct InlineStepCall<In, T, E> {
     task_name: &'static str,
     input: In,
     types: PhantomData<fn() -> (T, E)>,
+}
+
+impl<In, T, E> InlineStepCall<In, T, E> {
+    /// The definitions that this step call can run, for a call whose definition the code picks at run time. The check reads
+    /// the list at the call and adds each definition to those that the version waits for. A pick outside the list
+    /// quarantines the run with `STEP_NOT_IN_DEFINITIONS`.
+    pub fn among(
+        self,
+        definitions: impl IntoIterator<Item = DefinitionRef<TaskRunRef<In, T, E>>>,
+    ) -> InlineStepCall<In, T, E> {
+        unimplemented!("API design crate")
+    }
 }
 
 /// The spec of a task with an `async fn` body. Required: the execution word and the timeout.
@@ -916,6 +938,18 @@ pub struct DatabaseStepCall<In, T, E> {
     task_name: &'static str,
     input: In,
     types: PhantomData<fn() -> (T, E)>,
+}
+
+impl<In, T, E> DatabaseStepCall<In, T, E> {
+    /// The definitions that this step call can run, for a call whose definition the code picks at run time. The check reads
+    /// the list at the call and adds each definition to those that the version waits for. A pick outside the list
+    /// quarantines the run with `STEP_NOT_IN_DEFINITIONS`.
+    pub fn among(
+        self,
+        definitions: impl IntoIterator<Item = DefinitionRef<TaskRunRef<In, T, E>>>,
+    ) -> DatabaseStepCall<In, T, E> {
+        unimplemented!("API design crate")
+    }
 }
 
 /// The spec of a database step task. Required: `timeout`, below the wake-up time limit. Its retention follows the
@@ -1089,6 +1123,30 @@ macro_rules! workflow_call_options {
 workflow_call_options!(DurableFunctionCall<In, T, E>);
 workflow_call_options!(GraphCall<In, T>);
 
+impl<In, T, E> DurableFunctionCall<In, T, E> {
+    /// The definitions that this child call can start, for a call whose definition the code picks at run time. The check
+    /// reads the list at the call and adds each definition to those that the version waits for. A pick outside the list
+    /// quarantines the run with `STEP_NOT_IN_DEFINITIONS`. A node of a graph takes the list too. A start refuses it.
+    pub fn among(
+        self,
+        definitions: impl IntoIterator<Item = DefinitionRef<DurableRunRef<In, T, E>>>,
+    ) -> DurableFunctionCall<In, T, E> {
+        unimplemented!("API design crate")
+    }
+}
+
+impl<In, T> GraphCall<In, T> {
+    /// The definitions that this child call can start, for a call whose definition the code picks at run time. The check
+    /// reads the list at the call and adds each definition to those that the version waits for. A pick outside the list
+    /// quarantines the run with `STEP_NOT_IN_DEFINITIONS`. A node of a graph takes the list too. A start refuses it.
+    pub fn among(
+        self,
+        definitions: impl IntoIterator<Item = DefinitionRef<GraphRunRef<In, T>>>,
+    ) -> GraphCall<In, T> {
+        unimplemented!("API design crate")
+    }
+}
+
 /// A call that starts a workflow run: a durable-function call or a graph call. `Run` is the ref type of its run.
 pub trait StartCall: Sealed {
     type Run: RunRef;
@@ -1179,11 +1237,13 @@ macro_rules! durable_function_spec {
             pub fn max_steps_per_segment(self, steps: u32) -> $spec<D> {
                 unimplemented!("API design crate")
             }
-            /// Declares a definition that the body scan cannot name: a step or a child that the body calls through a
-            /// helper or a variable (for the run-limit cycle check), and each run that the body reads (`ctx.state`,
-            /// `ctx.published`) or waits on (`ChangeOf`). A read or a wait of a run whose definition is not declared
-            /// quarantines the run with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
-            pub fn waits_on<R>(self, definition: DefinitionRef<R>) -> $spec<D> {
+            /// Declares a definition that the check cannot see at a call:
+            /// - the definition of each run that the body reads (`ctx.state`, `ctx.published`) or waits on (`ChangeOf`).
+            ///   Without it the run is quarantined with `OBSERVED_RUN_NOT_IN_DEFINITIONS`;
+            /// - each task or workflow that the body calls through a helper, or after the bound of the body scan.
+            ///
+            /// A call that picks its target at run time does not belong here: it names its candidates in `among`.
+            pub fn other_target<R>(self, definition: DefinitionRef<R>) -> $spec<D> {
                 unimplemented!("API design crate")
             }
         }
@@ -1272,8 +1332,10 @@ impl<D: Graph> GraphSpec<D> {
     pub fn run_limit(self, limit: impl RunLimitScope<D::Input>) -> GraphSpec<D> {
         unimplemented!("API design crate")
     }
-    /// Declares a definition that nodes wait on and `horsies::check` cannot see, for the run-limit cycle check.
-    pub fn waits_on<R>(self, definition: DefinitionRef<R>) -> GraphSpec<D> {
+    /// Declares a task or a workflow of a node that the check cannot see: the builder adds the node through a helper, or
+    /// after the bound of the scan. A node that picks its target at run time does not belong here: it names its
+    /// candidates in `among`.
+    pub fn other_target<R>(self, definition: DefinitionRef<R>) -> GraphSpec<D> {
         unimplemented!("API design crate")
     }
 }

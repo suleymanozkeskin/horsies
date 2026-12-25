@@ -31,6 +31,8 @@ fn owner(root: Uuid, run: Uuid) -> HookOwnerRun {
         root_workflow_run_id: root,
         depth: 1,
         wake_up_priority: 50,
+        run_trace_id: run,
+        run_span_id: 1,
     }
 }
 

@@ -64,7 +64,7 @@ def program() -> Program:
         return horsies.Ok(len(value.tags))
 
     @horsies.durable_function(
-        'replayed_tagged_flow', version=1, execution=shared, deadline=WORKFLOW_DEADLINE, waits_on=(count_tags,),
+        'replayed_tagged_flow', version=1, execution=shared, deadline=WORKFLOW_DEADLINE, other_targets=(count_tags,),
         signals=(GoOn,),
     )
     async def tagged_flow(ctx: horsies.AsyncWorkflowContext, label: str) -> horsies.WorkflowResult[int]:
@@ -86,7 +86,7 @@ def program() -> Program:
         return horsies.Err(Declined(why='no funds', amount=7)) if how == 'declined' else horsies.Ok(ERASED)
 
     @horsies.durable_function(
-        'replayed_watcher', version=1, execution=shared, deadline=WORKFLOW_DEADLINE, waits_on=(ends,)
+        'replayed_watcher', version=1, execution=shared, deadline=WORKFLOW_DEADLINE, other_targets=(ends,)
     )
     async def watcher(ctx: horsies.AsyncWorkflowContext, how: str) -> horsies.WorkflowResult[str]:
         """Starts `replayed_ends` and says what its wait on the end of that run read."""

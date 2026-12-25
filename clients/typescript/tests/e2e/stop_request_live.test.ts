@@ -177,7 +177,7 @@ describe("the stop request of a running attempt, on a worker process", () => {
       const end = attempt.end;
 
       assert.ok(end.kind === "ATTEMPT_CANCELLED" || end.kind === "ATTEMPT_ENDED_BY_HORSIES", JSON.stringify(attempt));
-      const stoppedAfter = end.endedAt.getTime() - cancel.appliedAt.getTime();
+      const stoppedAfter = end.endedAt.toDate().getTime() - cancel.appliedAt.toDate().getTime();
 
       // The task declares a 1 s grace; the upper bound adds one round of the seat.
       // guarantee: X12

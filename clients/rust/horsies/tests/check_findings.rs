@@ -10,7 +10,7 @@ const UNUSED_DB: &str = "postgresql://postgres@127.0.0.1:55433/unused_offline_ch
 const Q_DEFAULT: Queue = Queue::new("default", 10);
 
 /// A durable function whose body facts say that the scan stopped at its depth bound. It declares its possible
-/// target in `waits_on`, as a body that the check cannot read must.
+/// target in `.other_target`, as a body that the check cannot read must.
 struct CutShortDurable;
 impl DurableFunction for CutShortDurable {
     const NAME: &'static str = "cut_short_durable";
@@ -27,7 +27,7 @@ impl DurableFunction for CutShortDurable {
         )
         .queue(Q_DEFAULT)
         .retention(Retention::days(7))
-        .waits_on(WorkTask::definition())
+        .other_target(WorkTask::definition())
     }
     async fn run(_ctx: WorkflowContext, _input: ()) -> Result<(), RunStop<NoError>> {
         Ok(())
@@ -53,7 +53,7 @@ impl Task for WorkTask {
 }
 
 /// A graph whose builder facts say that the scan stopped at its depth bound. It declares its possible target in
-/// `waits_on`, as a builder that the check cannot read must.
+/// `.other_target`, as a builder that the check cannot read must.
 struct CutShortGraph;
 impl Graph for CutShortGraph {
     const NAME: &'static str = "cut_short_graph";
@@ -66,7 +66,7 @@ impl Graph for CutShortGraph {
         GraphSpec::new(Execution::Shared, RunDeadline::NoDeadline, ())
             .queue(Q_DEFAULT)
             .retention(Retention::days(7))
-            .waits_on(WorkTask::definition())
+            .other_target(WorkTask::definition())
     }
     fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<()> {
         let n = g.task("work", WorkTask::call(()));
@@ -312,7 +312,7 @@ impl Graph for PicksADeclaredTask {
     fn spec() -> GraphSpec<Self> {
         GraphSpec::new(Execution::Shared, RunDeadline::NoDeadline, 1)
             .queue(Q_DEFAULT)
-            .waits_on(WorkTask::definition())
+            .other_target(WorkTask::definition())
     }
     fn build(g: &mut GraphBuilder, _input: i64) -> GraphEnd<()> {
         let before = g.task("before", WorkTask::call(()));
@@ -364,7 +364,7 @@ fn a_target_on_a_branch_that_no_check_input_takes_is_a_target_of_the_graph() {
 }
 
 #[test]
-fn a_node_whose_target_the_scan_cannot_name_is_refused_with_no_waits_on() {
+fn a_node_whose_target_the_scan_cannot_name_is_refused_with_no_other_targets() {
     let definitions = Definitions::new()
         .task::<WorkTask>()
         .graph::<PicksItsTask>();
@@ -375,32 +375,34 @@ fn a_node_whose_target_the_scan_cannot_name_is_refused_with_no_waits_on() {
 }
 
 #[test]
-fn each_node_whose_target_the_scan_cannot_name_is_a_finding_beside_a_waits_on() {
-    let passed = horsies::check(
+fn each_node_whose_target_the_scan_cannot_name_is_a_problem_also_beside_other_targets() {
+    let refused = horsies::check(
         &Definitions::new()
             .task::<WorkTask>()
             .graph::<PicksADeclaredTask>(),
     )
-    .expect("a finding does not fail the check");
-    let finding = (
-        CheckProblemCode::WaitTargetNotNamed,
-        CheckSeverity::Finding,
-        "workflow picks_a_declared_task version 1",
-    );
-    assert_eq!(finding_of(&passed), [finding, finding]);
-    let lines: Vec<u32> = passed
-        .findings
+    .expect_err("an .other_target does not replace the list of a call");
+    let places: Vec<(CheckProblemCode, u32)> = refused
+        .problems
         .iter()
-        .map(|finding| match &finding.location {
-            ProblemLocation::AtSource(source) => source.line,
+        .map(|problem| match &problem.location {
+            ProblemLocation::AtSource(source) => (problem.code, source.line),
             ProblemLocation::NoSource(cause) => panic!("the call has a place: {cause:?}"),
         })
         .collect();
-    assert_eq!(lines[1], lines[0] + 1, "{lines:?}");
+    let first_line = places[0].1;
+    assert_eq!(
+        places,
+        [
+            (CheckProblemCode::WaitTargetsNotDeclared, first_line),
+            (CheckProblemCode::WaitTargetsNotDeclared, first_line + 1),
+        ]
+    );
     assert!(
-        passed.findings[0].detail.contains("calls `task_after`"),
+        refused.problems[0].detail.contains("calls `task_after`")
+            && refused.problems[0].detail.contains("`.among([..])`"),
         "{:?}",
-        passed.findings[0]
+        refused.problems[0]
     );
 }
 

@@ -187,7 +187,7 @@ describe("send and start default retention lives in the core", () => {
         output: h.int(),
         execution: "SHARED_ASYNC",
         deadline: Duration.minutes(2),
-        waitsOn: [receiver],
+        otherTargets: [receiver],
       });
 
       const receiverBody = implement(receiver, async (_ctx, input) => ok(input.n));
