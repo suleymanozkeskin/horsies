@@ -157,6 +157,9 @@ impl From<Duration> for RunDeadline {
 /// The closed error enum of a task or a durable function: `#[derive(HorsiesError)]` with
 /// `#[horsies(code = "CODE")]` on each variant (the enum also derives `Serialize` and `Deserialize`). No declared
 /// error: [`NoError`].
+///
+/// The derive also lets `?` pass the declared error of a step or a child up to a run with the same error type. An `impl`
+/// of this trait by hand gets no such `?`: the body maps the error itself.
 pub trait HorsiesError: Serialize + DeserializeOwned + Send + Sync + 'static {
     /// Every code of the enum, in variant order.
     const CODES: &'static [&'static str];
