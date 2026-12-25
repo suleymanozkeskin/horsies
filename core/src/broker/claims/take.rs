@@ -746,7 +746,7 @@ async fn claim_under_permits<K: ClaimKind>(
 ) -> Result<PassParts<K::Claimed>, BrokerError> {
     let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
     let plan = plan_permits(&mut tx, log, routes, kind.limit(), deadline).await?;
-    let (bindings, refusal, free) = match plan {
+    let (bindings, refusal) = match plan {
         PermitPlan::NothingToClaim {
             cluster_permits_exhausted,
             exhausted_queue_ids,
@@ -764,7 +764,7 @@ async fn claim_under_permits<K: ClaimKind>(
                 },
             });
         }
-        PermitPlan::Claim(bindings, refusal, free) => (bindings, refusal, free),
+        PermitPlan::Claim(bindings, refusal) => (bindings, refusal),
     };
     let (statement, bound) = kind.bound(&bindings);
     let rows = query_in(&mut tx, log, &bound, deadline).await?;
@@ -778,7 +778,6 @@ async fn claim_under_permits<K: ClaimKind>(
     Ok(PassParts {
         left: left_under_permits(
             &taken,
-            free,
             refusal.and(look.refusal()),
             look.next_due,
             answered_at,
@@ -809,24 +808,21 @@ fn left_without_permits<C>(
 
 /// What a take under permits, answered at `answered_at`, left in its routes. A
 /// take that claimed an entry can have left a due one: the pass claims only
-/// under the stripes that no other session had locked. When it used every free permit, no claim
-/// can follow before one comes back, and its return is told. `refusal` is what kept the due
+/// under the stripes that no other session had locked, and a permit can come back while it
+/// runs. The claim that follows costs one round trip when none is free. `refusal` is what kept the due
 /// queues that it did not read; `look` is the first later due time of every served queue,
 /// also of those that the take did not read. Pure.
 fn left_under_permits<C>(
     taken: &TakeRows<C>,
-    free: FreeInPools,
     refusal: PermitRefusal,
     look: NextDue,
     answered_at: Instant,
 ) -> LeftInRoutes {
+    if !taken.claimed.is_empty() {
+        return LeftInRoutes::MoreCanBeDue;
+    }
     let next_due =
         NextDue::from_seconds_away(taken.flags.next_due_seconds, answered_at).earlier(look);
-    match (taken.claimed.len(), free.all_used_by(taken.claimed.len())) {
-        (0, _) => {}
-        (1.., true) => return LeftInRoutes::QueueWithoutPermit(next_due),
-        (1.., false) => return LeftInRoutes::MoreCanBeDue,
-    }
     match (refusal, taken.flags.saw_due) {
         (PermitRefusal::NoQueue, false) => LeftInRoutes::NoneDue(next_due),
         (PermitRefusal::NoQueue, true) => LeftInRoutes::QueueWithoutPermit(next_due),
@@ -898,38 +894,7 @@ enum PermitPlan {
         refusal: PermitRefusal,
     },
     /// The bindings of the take, and what kept the queues that it does not read.
-    Claim(Box<TakeBindings>, PermitRefusal, FreeInPools),
-}
-
-/// The permits that were free when the pass planned its take, in locked stripes too. `None`:
-/// no cap bounds the claim there.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct FreeInPools {
-    cluster: Option<usize>,
-    /// Over the pools of the queues of the take; `None` when one of these queues has no cap.
-    queues: Option<usize>,
-}
-
-impl FreeInPools {
-    fn of(locked: &LockedPermits, routes: &[(PassRoute, usize)]) -> Self {
-        let queue_ids: BTreeSet<i16> = routes.iter().map(|(route, _)| route.queue_id).collect();
-        Self {
-            cluster: locked.cluster.as_ref().map(|pool| pool.free_in_pool),
-            queues: queue_ids
-                .iter()
-                .map(|queue_id| locked.queues.get(queue_id).map(|pool| pool.free_in_pool))
-                .sum(),
-        }
-    }
-
-    /// Whether a take of `claimed` entries left no permit for one more. No queue gives more
-    /// entries than it has free permits, so the sum over the queues is enough. Pure.
-    fn all_used_by(self, claimed: usize) -> bool {
-        [self.cluster, self.queues]
-            .into_iter()
-            .flatten()
-            .any(|free| free <= claimed)
-    }
+    Claim(Box<TakeBindings>, PermitRefusal),
 }
 
 /// What the pools of a pass locked.
@@ -972,9 +937,8 @@ async fn plan_permits(
             refusal,
         });
     }
-    let free = FreeInPools::of(&locked, &eligible);
     let bindings = bindings_of(&eligible, &locked, effective_limit, exhausted_queue_ids);
-    Ok(PermitPlan::Claim(Box::new(bindings), refusal, free))
+    Ok(PermitPlan::Claim(Box::new(bindings), refusal))
 }
 
 /// The pools of `routes` and their locked stripes: the first stripe of each
