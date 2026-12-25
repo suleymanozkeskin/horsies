@@ -131,14 +131,14 @@ const renderReportBody = implement(renderReport, async (_attempt, input): Promis
 
 - Shared async: do not block the event loop. A body that blocks it ends with `TASK_BLOCKED_EVENT_LOOP`, and its neighbours may be lost (`NEIGHBOUR_BLOCKED_LOOP`).
   An async attempt ends only after the timers that its body started end. Clear an interval before you return: a timer that still runs after `cancelGrace` is cleared, and the child process is replaced. A timer with the mark of `unref()` does not hold the attempt (`pg`: `new Pool({ allowExitOnIdle: true })`).
-  A cancel, the timeout and a drain first give a stop request (`attempt.stopRequest()`), and the body runs on. No call waits for a stop request. A body that sleeps (a `Retry-After`) sleeps in short parts and reads the request between them. At a drain no grace runs: the worker waits for the body up to `shutdownWaitLimit`.
-  JavaScript cannot stop a running body: call `attempt.stopRequest()` between the steps of a long body. A body that goes on after its `timeout` and its `cancelGrace` ends `TASK_TIMEOUT` when it settles, or `TASK_STUCK` when its child process is killed. After a cancel the run ends cancelled at that moment, not before. A retry never starts beside the body. To retry after a timeout, list both codes; the retry of a stuck attempt waits until a worker has an `isolated` group.
+  A cancel, the timeout and a drain first give a stop request (`attempt.stopRequest()`), and the body runs on. `attempt.stopSignal` is an `AbortSignal` that aborts at the first stop request: give it to `fetch`, to the `setTimeout` of `node:timers/promises` (a `Retry-After`) and to each other call that takes a signal. The call rejects with an `AbortError`: catch it and return `attempt.stopRequest()` when its kind is `STOP_REQUESTED`. At a drain no grace runs: the worker waits for the body up to `shutdownWaitLimit`.
+  JavaScript cannot stop a running body: call `attempt.stopRequest()` between the steps of a long body, and give `attempt.stopSignal` to its calls. A body that goes on after its `timeout` and its `cancelGrace` ends `TASK_TIMEOUT` when it settles, or `TASK_STUCK` when its child process is killed. After a cancel the run ends cancelled at that moment, not before. A retry never starts beside the body. To retry after a timeout, list both codes; the retry of a stuck attempt runs in an isolated child.
 - Shared thread: the body runs on a worker thread of a shared child process. A body that blocks its thread holds only its seat. A thread cannot be cancelled and it takes no `cancelGrace` or `onStopRequest`.
   A body past its `timeout` ends `TASK_TIMEOUT` when it returns, or `TASK_STUCK` when its child process is killed.
 - Isolated: the process is the boundary. `cancelGrace` after a cancel it is killed (`"KILL_AFTER_GRACE"`, the default),
-  or it is left to the body (`"LEAVE_TO_BODY"`): the body checks `attempt.stopRequest()` in its loop. `check` lists a body that never does (`STOP_REQUEST_NOT_READ`, a finding). Only an isolated task names `onStopRequest`. Its timeout is a stop request too: a body that goes on is killed after `cancelGrace` (5 s with `"LEAVE_TO_BODY"`).
+  or it is left to the body (`"LEAVE_TO_BODY"`): the body checks `attempt.stopRequest()` in its loop, or uses `attempt.stopSignal`. `check` lists a body that never does (`STOP_REQUEST_NOT_READ`, a finding). Only an isolated task names `onStopRequest`. Its timeout is a stop request too: a body that goes on is killed after `cancelGrace` (5 s with `"LEAVE_TO_BODY"`).
 - A shared child that dies with two or more runs in it and no known culprit ends each attempt in it with `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` (a member of `PROCESS_LOSS_CODES`).
-  A run whose retry policy lists that code runs again alone in an isolated child, to find the culprit. After a crash, a retry and the next wake-up of a workflow wait until a worker has an `isolated` group. Give at least one worker `isolated: { count: 1 }`.
+  A run whose retry policy lists that code runs again alone in an isolated child, to find the culprit. After a crash, a retry and the next wake-up of a workflow run in an isolated child. A worker with shared groups only starts one isolated child for this work, in the place of one shared seat. With `isolated: { count: 1 }` every shared seat stays for the other runs.
   With the default `Retry.none()` the run ends failed.
 
 ## Retry
@@ -161,8 +161,7 @@ const STEADY = Retry.fixed({ maxAttempts: 3, delay: Duration.seconds(5), on: [Ca
 
 - `maxAttempts` counts every attempt. The delay before attempt `n` is `min(base * 2^(n-2), maxDelay)`, moved by up to `jitterPct` percent. The delay never exceeds `maxDelay`, with its jitter too.
 - `on` lists declared errors of this task and built-in codes. `PROCESS_LOSS_CODES` are the codes of a lost process that the attempt did not cause. `TIMEOUT_CODES` are `TASK_TIMEOUT` and `TASK_STUCK`: a body that does not stop after its timeout ends with the second one, so write `on: [...TIMEOUT_CODES]` to retry after every timeout.
-- `UNHANDLED_FAILED_OUTCOME` and `FAILED_OUTCOME_RETURNED` retry only when listed. `UNHANDLED_MAYBE_OUTCOME` never retries: the type of `on` refuses it, and `create` refuses a policy that names it.
-  `create` also refuses `STORED_INPUT_UNREADABLE`, `TASK_RUN_RECORD_UNREADABLE`, `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED` and `SIGNAL_WAIT_TIMED_OUT`.
+- `UNHANDLED_FAILED_OUTCOME` and `FAILED_OUTCOME_RETURNED` retry only when listed. `UNHANDLED_MAYBE_OUTCOME` never retries: the type of `on` refuses it, and `create` refuses a policy that names it. The same holds for `STORED_INPUT_UNREADABLE`, `TASK_RUN_RECORD_UNREADABLE`, `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED` and `SIGNAL_WAIT_TIMED_OUT`.
 - `attempt.operationKey` is the same in every attempt of a run. Pass it to an outside system as its idempotency key.
 - `attempt.fencingToken` grows with every attempt. Pass it only to a store that refuses a lower token.
 
@@ -209,6 +208,7 @@ The first argument of a body is the attempt.
 | `attempt.output` | Live output chunks (`await attempt.output.write(bytes)`, a `Uint8Array`). |
 | `attempt.publish(declaration, value)` | Publish a named value that readers see (see below). It gives no outcome. |
 | `attempt.stopRequest()` | `STOP_REQUESTED` or `NO_STOP_REQUEST`. |
+| `attempt.stopSignal` | An `AbortSignal` that aborts at the first stop request. |
 
 A body that sees a stop request returns the `STOP_REQUESTED` outcome that it got. A cancel ends the run cancelled.
 A drain (`WORKER_DRAINING`) releases the attempt with no failure and no retry.

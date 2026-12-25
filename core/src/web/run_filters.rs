@@ -21,9 +21,9 @@ use crate::broker::ops::list_runs::{
 };
 use crate::catalog::{QuarantineReason, RunEndKind};
 
+use super::closed_values::{value_by_name, value_in};
 use super::common::{parse_whole, ApiError, QueryValues};
 use super::ops_routes::LimitRunsQuery;
-use super::routes::parse_enum;
 
 /// The query parameters of `GET /api/runs`.
 pub(crate) const RUN_LIST_PARAMETERS: &[&str] = &[
@@ -70,22 +70,17 @@ enum ListName {
 }
 
 impl ListName {
-    fn parse(text: &str) -> Result<Self, ApiError> {
-        match text {
-            "OPEN_TASK_RUNS" => Ok(Self::OpenTaskRuns),
-            "ENDED_TASK_RUNS" => Ok(Self::EndedTaskRuns),
-            "OPEN_WORKFLOW_RUNS" => Ok(Self::OpenWorkflowRuns),
-            "ENDED_WORKFLOW_RUNS" => Ok(Self::EndedWorkflowRuns),
-            "QUARANTINED_WORKFLOW_RUNS" => Ok(Self::QuarantinedWorkflowRuns),
-            "CHILDREN_OF" => Ok(Self::ChildrenOf),
-            "STEPS_OF" => Ok(Self::StepsOf),
-            "RERUNS_OF" => Ok(Self::RerunsOf),
-            other => Err(ApiError::invalid(format!(
-                "list {other:?} is not OPEN_TASK_RUNS, ENDED_TASK_RUNS, OPEN_WORKFLOW_RUNS, \
-                 ENDED_WORKFLOW_RUNS, QUARANTINED_WORKFLOW_RUNS, CHILDREN_OF, STEPS_OF or RERUNS_OF"
-            ))),
-        }
-    }
+    /// Each list with its name in the query.
+    const NAMES: &'static [(&'static str, Self)] = &[
+        ("OPEN_TASK_RUNS", Self::OpenTaskRuns),
+        ("ENDED_TASK_RUNS", Self::EndedTaskRuns),
+        ("OPEN_WORKFLOW_RUNS", Self::OpenWorkflowRuns),
+        ("ENDED_WORKFLOW_RUNS", Self::EndedWorkflowRuns),
+        ("QUARANTINED_WORKFLOW_RUNS", Self::QuarantinedWorkflowRuns),
+        ("CHILDREN_OF", Self::ChildrenOf),
+        ("STEPS_OF", Self::StepsOf),
+        ("RERUNS_OF", Self::RerunsOf),
+    ];
 
     /// The list-specific parameters that this list takes.
     const fn takes(self) -> &'static [&'static str] {
@@ -157,7 +152,8 @@ fn workflow_target(query: &QueryValues) -> Result<WorkflowTarget, ApiError> {
 /// The members that the parameter `name` lists, parted by commas; `every` when
 /// the parameter is left out.
 ///
-/// Errors: 400 for a text that `member` does not know, an empty one included.
+/// Errors: 400 for a text that `member` does not know, an empty one included. Of several such texts
+/// the answer names the first one of the request.
 fn wanted<T>(
     query: &QueryValues,
     name: &str,
@@ -173,43 +169,35 @@ fn wanted<T>(
     }
 }
 
-fn open_task_state(text: &str) -> Result<OpenTaskState, ApiError> {
-    match text {
-        "WAITING" => Ok(OpenTaskState::Waiting),
-        "WAITS_FOR_WORKFLOW_RUN" => Ok(OpenTaskState::WaitsForWorkflowRun),
-        "CLAIMED" => Ok(OpenTaskState::Claimed),
-        "RUNNING" => Ok(OpenTaskState::Running),
-        "CANCELLING" => Ok(OpenTaskState::Cancelling),
-        other => Err(ApiError::invalid(format!(
-            "state {other:?} is not an open state of a task run"
-        ))),
-    }
-}
+/// Each open state of a task run with its name in the query.
+const OPEN_TASK_STATES: &[(&str, OpenTaskState)] = &[
+    ("WAITING", OpenTaskState::Waiting),
+    ("WAITS_FOR_WORKFLOW_RUN", OpenTaskState::WaitsForWorkflowRun),
+    ("CLAIMED", OpenTaskState::Claimed),
+    ("RUNNING", OpenTaskState::Running),
+    ("CANCELLING", OpenTaskState::Cancelling),
+];
 
-fn open_workflow_state(text: &str) -> Result<OpenWorkflowState, ApiError> {
-    match text {
-        "ACTIVE" => Ok(OpenWorkflowState::Active),
-        "PAUSED" => Ok(OpenWorkflowState::Paused),
-        "ENDING" => Ok(OpenWorkflowState::Ending),
-        other => Err(ApiError::invalid(format!(
-            "state {other:?} is not ACTIVE, PAUSED or ENDING"
-        ))),
-    }
-}
+/// Each open state of a workflow run with its name in the query.
+const OPEN_WORKFLOW_STATES: &[(&str, OpenWorkflowState)] = &[
+    ("ACTIVE", OpenWorkflowState::Active),
+    ("PAUSED", OpenWorkflowState::Paused),
+    ("ENDING", OpenWorkflowState::Ending),
+];
 
 fn wanted_ends(query: &QueryValues) -> Result<Wanted<RunEndKind>, ApiError> {
     wanted(query, "end", Wanted::every_end, |text| {
-        parse_enum::<RunEndKind>("end", text)
+        value_by_name::<RunEndKind>("end", text)
     })
 }
 
 fn child_runs(query: &QueryValues) -> Result<ChildRuns, ApiError> {
+    let names = [
+        ("INCLUDED", ChildRuns::Included),
+        ("LEFT_OUT", ChildRuns::LeftOut),
+    ];
     match query.last("children") {
-        Some("INCLUDED") => Ok(ChildRuns::Included),
-        Some("LEFT_OUT") => Ok(ChildRuns::LeftOut),
-        Some(other) => Err(ApiError::invalid(format!(
-            "children {other:?} is not INCLUDED or LEFT_OUT"
-        ))),
+        Some(text) => value_in("children", text, &names),
         None => Err(ApiError::invalid(
             "ENDED_WORKFLOW_RUNS needs the parameter children",
         )),
@@ -225,12 +213,12 @@ fn run_of(query: &QueryValues) -> Result<Uuid, ApiError> {
 
 fn rerun_source(query: &QueryValues) -> Result<RunSubject, ApiError> {
     let run = run_of(query)?;
+    let sources = [
+        ("TASK_RUN", RunSubject::TaskRun(run)),
+        ("WORKFLOW_RUN", RunSubject::WorkflowRun(run)),
+    ];
     match query.last("of_kind") {
-        Some("TASK_RUN") => Ok(RunSubject::TaskRun(run)),
-        Some("WORKFLOW_RUN") => Ok(RunSubject::WorkflowRun(run)),
-        Some(other) => Err(ApiError::invalid(format!(
-            "of_kind {other:?} is not TASK_RUN or WORKFLOW_RUN"
-        ))),
+        Some(text) => value_in("of_kind", text, &sources),
         None => Err(ApiError::invalid("RERUNS_OF needs the parameter of_kind")),
     }
 }
@@ -240,21 +228,17 @@ fn rerun_source(query: &QueryValues) -> Result<RunSubject, ApiError> {
 /// Errors: 400 for a missing or unknown list, a parameter that the list does
 /// not take, and a value outside its closed set.
 pub(crate) fn run_filter(query: &QueryValues) -> Result<RunFilter, ApiError> {
-    let list = ListName::parse(
-        query
-            .last("list")
-            .ok_or_else(|| ApiError::invalid("the parameter list is needed"))?,
-    )?;
+    let name = query
+        .last("list")
+        .ok_or_else(|| ApiError::invalid("the parameter list is needed"))?;
+    let list = value_in("list", name, ListName::NAMES)?;
     refuse_foreign(query, list)?;
     match list {
         ListName::OpenTaskRuns => Ok(RunFilter::OpenTaskRuns {
             target: task_target(query),
-            states: wanted(
-                query,
-                "state",
-                Wanted::every_open_task_state,
-                open_task_state,
-            )?,
+            states: wanted(query, "state", Wanted::every_open_task_state, |text| {
+                value_in("state", text, OPEN_TASK_STATES)
+            })?,
             before: before_of(query)?,
         }),
         ListName::EndedTaskRuns => Ok(RunFilter::EndedTaskRuns {
@@ -264,12 +248,9 @@ pub(crate) fn run_filter(query: &QueryValues) -> Result<RunFilter, ApiError> {
         }),
         ListName::OpenWorkflowRuns => Ok(RunFilter::OpenWorkflowRuns {
             target: workflow_target(query)?,
-            states: wanted(
-                query,
-                "state",
-                Wanted::every_open_workflow_state,
-                open_workflow_state,
-            )?,
+            states: wanted(query, "state", Wanted::every_open_workflow_state, |text| {
+                value_in("state", text, OPEN_WORKFLOW_STATES)
+            })?,
             before: before_of(query)?,
         }),
         ListName::EndedWorkflowRuns => Ok(RunFilter::EndedWorkflowRuns {
@@ -281,7 +262,7 @@ pub(crate) fn run_filter(query: &QueryValues) -> Result<RunFilter, ApiError> {
         ListName::QuarantinedWorkflowRuns => Ok(RunFilter::QuarantinedWorkflowRuns {
             target: workflow_target(query)?,
             reasons: wanted(query, "reason", Wanted::every_reason, |text| {
-                parse_enum::<QuarantineReason>("reason", text)
+                value_by_name::<QuarantineReason>("reason", text)
             })?,
             before: before_of(query)?,
         }),
@@ -297,50 +278,71 @@ pub(crate) fn run_filter(query: &QueryValues) -> Result<RunFilter, ApiError> {
     }
 }
 
+/// The kinds of keys that the query can name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyName {
+    EveryKey,
+    InputValue,
+    CreatedByNoRun,
+    CreatingRun,
+}
+
+impl KeyName {
+    /// Each kind with its name in the query.
+    const NAMES: &'static [(&'static str, Self)] = &[
+        ("EVERY_KEY", Self::EveryKey),
+        ("INPUT_VALUE", Self::InputValue),
+        ("CREATED_BY_NO_RUN", Self::CreatedByNoRun),
+        ("CREATING_RUN", Self::CreatingRun),
+    ];
+
+    /// The parameters that this kind takes.
+    const fn takes(self) -> &'static [&'static str] {
+        match self {
+            Self::EveryKey | Self::CreatedByNoRun => &[],
+            Self::InputValue => &["value_text", "value_int"],
+            Self::CreatingRun => &["creating_run"],
+        }
+    }
+}
+
+/// The value of an `INPUT_VALUE` key: a text or a whole number.
+fn input_value(query: &QueryValues) -> Result<LimitKeyValue, ApiError> {
+    match (query.last("value_text"), query.last("value_int")) {
+        (Some(text), None) => Ok(LimitKeyValue::Text(text.to_owned())),
+        (None, Some(number)) => number.parse().map(LimitKeyValue::Int).map_err(|error| {
+            ApiError::invalid(format!("value_int {number:?} is not an integer: {error}"))
+        }),
+        (Some(_), Some(_)) | (None, None) => Err(ApiError::invalid(
+            "key INPUT_VALUE needs exactly one of value_text and value_int",
+        )),
+    }
+}
+
 /// The key filter of the query: the key name and the parameter that the key
 /// needs (`creating_run` for `CREATING_RUN`, `value_text` or `value_int` for
 /// `INPUT_VALUE`). A parameter that the key does not use is refused.
 fn limit_key_filter(query: &QueryValues) -> Result<LimitKeyFilter, ApiError> {
-    let creating_run = query.last("creating_run");
-    let value_text = query.last("value_text");
-    let value_int = query.last("value_int");
     let key_name = query.last("key").unwrap_or("EVERY_KEY");
-    let unused = |name: &str, used: bool, present: bool| match (used, present) {
-        (false, true) => Err(ApiError::invalid(format!(
-            "{name} does not go with key {key_name}"
-        ))),
-        (true, _) | (false, false) => Ok(()),
-    };
-    let uses_value = key_name == "INPUT_VALUE";
-    unused(
-        "creating_run",
-        key_name == "CREATING_RUN",
-        creating_run.is_some(),
-    )?;
-    unused("value_text", uses_value, value_text.is_some())?;
-    unused("value_int", uses_value, value_int.is_some())?;
-    match (key_name, creating_run, value_text, value_int) {
-        ("EVERY_KEY", ..) => Ok(LimitKeyFilter::EveryKey),
-        ("CREATED_BY_NO_RUN", ..) => Ok(LimitKeyFilter::CreatedByNoRun),
-        ("CREATING_RUN", Some(run), ..) => Ok(LimitKeyFilter::CreatingRun(
-            super::common::parse_run_id(run)?,
-        )),
-        ("CREATING_RUN", None, ..) => Err(ApiError::invalid("key CREATING_RUN needs creating_run")),
-        ("INPUT_VALUE", _, Some(text), None) => Ok(LimitKeyFilter::InputValue(
-            LimitKeyValue::Text(text.to_owned()),
-        )),
-        ("INPUT_VALUE", _, None, Some(number)) => {
-            let number = number.parse::<i64>().map_err(|error| {
-                ApiError::invalid(format!("value_int {number:?} is not an integer: {error}"))
-            })?;
-            Ok(LimitKeyFilter::InputValue(LimitKeyValue::Int(number)))
+    let key = value_in("key", key_name, KeyName::NAMES)?;
+    if let Some(unused) = ["creating_run", "value_text", "value_int"]
+        .iter()
+        .find(|name| query.last(name).is_some() && !key.takes().contains(name))
+    {
+        return Err(ApiError::invalid(format!(
+            "{unused} does not go with key {key_name}"
+        )));
+    }
+    match key {
+        KeyName::EveryKey => Ok(LimitKeyFilter::EveryKey),
+        KeyName::CreatedByNoRun => Ok(LimitKeyFilter::CreatedByNoRun),
+        KeyName::InputValue => input_value(query).map(LimitKeyFilter::InputValue),
+        KeyName::CreatingRun => {
+            let run = query
+                .last("creating_run")
+                .ok_or_else(|| ApiError::invalid("key CREATING_RUN needs creating_run"))?;
+            super::common::parse_run_id(run).map(LimitKeyFilter::CreatingRun)
         }
-        ("INPUT_VALUE", ..) => Err(ApiError::invalid(
-            "key INPUT_VALUE needs exactly one of value_text and value_int",
-        )),
-        (other, ..) => Err(ApiError::invalid(format!(
-            "key {other:?} is not EVERY_KEY, INPUT_VALUE, CREATED_BY_NO_RUN or CREATING_RUN"
-        ))),
     }
 }
 
@@ -357,16 +359,14 @@ pub(crate) fn limit_runs_parameters(query: &QueryValues) -> Result<LimitRunsQuer
         "value_text",
         "value_int",
     ])?;
-    let role = match query.last("role") {
-        None => None,
-        Some("HOLDS_PLACE") => Some(LimitRole::HoldsPlace),
-        Some("WAITS_FOR_PLACE") => Some(LimitRole::WaitsForPlace),
-        Some(other) => {
-            return Err(ApiError::invalid(format!(
-                "role {other:?} is not HOLDS_PLACE or WAITS_FOR_PLACE"
-            )))
-        }
-    };
+    let roles = [
+        ("HOLDS_PLACE", LimitRole::HoldsPlace),
+        ("WAITS_FOR_PLACE", LimitRole::WaitsForPlace),
+    ];
+    let role = query
+        .last("role")
+        .map(|role| value_in("role", role, &roles))
+        .transpose()?;
     let key = limit_key_filter(query)?;
     Ok(LimitRunsQuery { role, key })
 }

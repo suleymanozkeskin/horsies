@@ -28,15 +28,15 @@ The `telemetry` argument of the app takes the setting. A `Telemetry` with no fie
 
 | Client | Form |
 |--------|------|
-| Python | `AsyncHorsies.create(..., telemetry=Telemetry(metrics_port=9464, otlp_trace_endpoint=URL, logs=LogFormat.JSON))` |
-| TypeScript | `Horsies.create(definitions, { database, telemetry: { metricsPort: 9464, otlpTraceEndpoint: URL, logs: "JSON" } })` |
-| Rust | `Config::new(database).telemetry(Telemetry::new().metrics_port(9464).otlp_trace_endpoint(URL).logs(LogFormat::Json))` |
+| Python | `AsyncHorsies.create(..., telemetry=Telemetry(metrics=MetricsEndpoint(port=9464), otlp_trace_endpoint=URL, logs=LogFormat.JSON))` |
+| TypeScript | `Horsies.create(definitions, { database, telemetry: { metrics: { port: 9464 }, otlpTraceEndpoint: URL, logs: "JSON" } })` |
+| Rust | `Config::new(database).telemetry(Telemetry::new().metrics(MetricsEndpoint::new(9464)).otlp_trace_endpoint(URL).logs(LogFormat::Json))` |
 
 The table below uses the Python field names.
 
 | Field | Values | Effect |
 |-------|--------|--------|
-| `metrics_port` | `None` (default), or 1 to 65535 | The worker serves its metrics endpoint on `localhost` and this port. `None`: no endpoint. |
+| `metrics` | `None` (default), or a `MetricsEndpoint` with a `port` (1 to 65535) and a `host` (default `localhost`) | The worker serves its metrics and its health probes on this host and port. `None`: no endpoint. See [Deployment](/horsies/observability/deployment/#where-a-worker-binds). |
 | `otlp_trace_endpoint` | `None` (default), or an absolute `http` or `https` URL of 1 to 2,048 bytes | The worker starts a handler child that exports spans over OTLP/HTTP to this URL. See [Tracing Setup](/horsies/observability/tracing-setup/). |
 | `logs` | `LogFormat.TEXT` (default) or `LogFormat.JSON` | `TEXT` writes one line of text for each core record. `JSON` writes one JSON object for each core record. See [Logs](/horsies/observability/logs/). |
 
@@ -74,13 +74,13 @@ async def explode(attempt: AsyncAttempt, input: Invoice) -> TaskResult[int]:
 DEFINITIONS = Definitions(tasks=(charge, explode))
 ```
 
-`app.py` sets `metrics_port=9464`:
+`app.py` sets the metrics endpoint to port 9464 on `localhost`:
 
 ```python title="app.py"
 import os
 from datetime import timedelta
 
-from horsies import AsyncHorsies, Database, Err, Ok, SharedAsyncProcesses, Telemetry, Worker
+from horsies import AsyncHorsies, Database, Err, MetricsEndpoint, Ok, SharedAsyncProcesses, Telemetry, Worker
 
 from tasks import DEFINITIONS
 
@@ -89,7 +89,7 @@ WORKER = Worker(
     shared_async=SharedAsyncProcesses(count=1, seats_per_process=8, max_drain_time=timedelta(seconds=30)),
 )
 
-TELEMETRY = Telemetry(metrics_port=9464)
+TELEMETRY = Telemetry(metrics=MetricsEndpoint(port=9464))
 
 
 def build_app() -> AsyncHorsies:
@@ -176,6 +176,7 @@ check passed: 2 definitions, 0 builders
 [DEFAULT] retry (task explode): none (at most one attempt)
 [DEFAULT] retention (task explode): 7 days
 [DEFAULT] cancel_grace (task explode): 5 s
+[WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
 charge 1: completed with 1
 charge 2: completed with 2
 explode: not completed (UNHANDLED_EXCEPTION)
@@ -194,7 +195,7 @@ horsies_worker_seats_in_use{execution="SHARED_ASYNC"} 0
 
 ## What It Costs When It Is Off
 
-- With `metrics_port=None` the worker serves no endpoint.
+- With `metrics=None` the worker serves no endpoint.
 - With `otlp_trace_endpoint=None` and no `on_notice` handler, the worker starts no handler child and builds no event.
 
 ## The Rules
@@ -208,7 +209,7 @@ horsies_worker_seats_in_use{execution="SHARED_ASYNC"} 0
 ```text
 worker process (the core worker)
   claim, placement, end, outcome write, recovery        lifecycle points
-    | with metrics_port: atomic counters and histograms
+    | with a metrics endpoint: atomic counters and histograms
     v
   metric registry <--- read at a scrape --- endpoint thread
                                             GET /metrics  GET /livez  GET /readyz

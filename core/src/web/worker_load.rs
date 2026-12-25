@@ -20,6 +20,7 @@ use crate::broker::ops::worker_load::{read_worker_load, LoadPoint, LoadWindow, W
 use crate::core::defaults::WORKER_STATE_LIVE_WINDOW_SECONDS;
 
 use super::app::WebState;
+use super::closed_values::value_in;
 use super::common::{parse_whole, ApiError, QueryValues};
 use super::time_text::utc;
 
@@ -39,13 +40,8 @@ fn window_of(query: &QueryValues) -> Result<LoadWindow, ApiError> {
     let Some(text) = query.last("window") else {
         return Ok(LoadWindow::Hour);
     };
-    LoadWindow::ALL
-        .into_iter()
-        .find(|window| window_text(*window) == text)
-        .ok_or_else(|| {
-            let known = LoadWindow::ALL.map(window_text).join(", ");
-            ApiError::invalid(format!("window is {text:?}: it is one of {known}"))
-        })
+    let windows = LoadWindow::ALL.map(|window| (window_text(window), window));
+    value_in("window", text, &windows)
 }
 
 /// The load of a worker in one bucket: the most of each number that a snapshot

@@ -30,6 +30,8 @@ With Bun:
 bun add horsies
 ```
 
+Then pin the minor line in `package.json`: `"horsies": "~0.9.0"`. A minor release can break your code. See [Versions and Breaking Changes](https://suleymanozkeskin.github.io/horsies/operations/versions-and-breaking-changes/).
+
 The package is ES modules only. Its one entry point is `horsies`.
 
 ## Platform packages
