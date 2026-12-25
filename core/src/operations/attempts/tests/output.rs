@@ -372,3 +372,33 @@ async fn a_write_on_an_unreachable_database_is_recorded_and_the_next_write_is_st
         "a failed write leaves no gap"
     );
 }
+
+/// The first write after the cut reads the end marker; the writes after it send no statement.
+#[tokio::test]
+async fn a_write_after_a_known_cut_asks_no_database() {
+    let attempt = started_attempt("out-known-cut", plain_codec()).await;
+    let _cut = cut_output_for_test(
+        &attempt.fixture.core,
+        attempt.fence,
+        attempt.run.retention_class.get(),
+    )
+    .await
+    .expect("the end marker");
+    let sent = || {
+        let pools = attempt.connected.open_pools().expect("the pools are open");
+        pools.main().statements_sent()
+    };
+    let write_again = || async {
+        let answer = attempt.handle().run(write(&attempt, b"too late")).await;
+        answer.expect("a refused progress write answers success");
+    };
+
+    let before = sent();
+    write_again().await;
+    let after_the_first = sent();
+    assert!(after_the_first > before, "the first write reads the marker");
+    write_again().await;
+    write_again().await;
+    assert_eq!(sent(), after_the_first);
+    assert_eq!(stored_chunks(&attempt).await.len(), 1, "the marker alone");
+}

@@ -11,7 +11,7 @@
 )]
 
 use crate::broker::attempt_writes::write_attempt_output_chunk;
-use crate::broker::output_chunks::AppendOutputChunkRequest;
+use crate::broker::output_chunks::{AppendOutputChunkRequest, AppendOutputOutcome};
 use crate::client::Connected;
 use crate::operations::attempts::convert::{acknowledged, output_answer};
 use crate::operations::attempts::facts::{AttemptRun, OutputChunk};
@@ -77,7 +77,8 @@ impl AttemptOwnOperation for WriteOutput {
 /// Appends the chunk under the fence of the attempt of `mode`.
 ///
 /// Writes one row to the output table of the run and commits it: the chunk, or the
-/// end marker when the chunk would pass the output limit of the task. A failure before the commit leaves no row; a lost
+/// end marker when the chunk would pass the output limit of the task. After that a write
+/// of the attempt is refused with no statement. A failure before the commit leaves no row; a lost
 /// reply may hide a committed row.
 async fn write_chunk(
     operation: WriteOutput,
@@ -90,6 +91,9 @@ async fn write_chunk(
         QueuedOnly::Output,
         operation.run.run,
     )?;
+    if on.cut_outputs().holds(&attempt.fence) {
+        return output_answer(AppendOutputOutcome::OutputEnded, CallName::WriteOutput);
+    }
     let pools = on.open_pools().map_err(|error| error.failure(&SITE))?;
     let request = AppendOutputChunkRequest {
         fence: attempt.fence,
@@ -106,5 +110,13 @@ async fn write_chunk(
     )
     .await
     .map_err(|error| error.failure(&SITE))?;
+    match &outcome {
+        AppendOutputOutcome::CutHere { .. } | AppendOutputOutcome::OutputEnded => {
+            on.cut_outputs().remember(attempt.fence);
+        }
+        AppendOutputOutcome::Appended { .. }
+        | AppendOutputOutcome::AttemptNotRunning
+        | AppendOutputOutcome::MissingLeaf { .. } => {}
+    }
     output_answer(outcome, CallName::WriteOutput)
 }
