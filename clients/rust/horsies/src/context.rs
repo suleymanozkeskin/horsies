@@ -2298,7 +2298,8 @@ pub enum Unfinished {
     Stop,
 }
 
-/// The wait of a durable body with the option [`Unfinished`]: `ctx.unfinished(Unfinished::Stop).wait(member, until)`.
+/// The waits of a durable body with the option [`Unfinished`]: `ctx.unfinished(Unfinished::Stop).wait(member, until)`,
+/// and `.wait_first_list(members, until)`.
 #[derive(Debug)]
 #[must_use = "the option belongs to the wait that comes after it"]
 pub struct UnfinishedWait<'c> {
@@ -2345,6 +2346,18 @@ impl UnfinishedWait<'_> {
                 BoundedWaitAnswer::Member(member.decode_first(came, codec))
             }
         })
+    }
+    /// Waits for the first member of a runtime-length list that comes, or for `until` (a `Duration` from now, or an
+    /// instant).
+    pub async fn wait_first_list<M: AnyWaitMember>(
+        &self,
+        members: Vec<M>,
+        until: impl TimeBound,
+    ) -> FirstOfList<M::Answer> {
+        let until = crate::sealed::BoundSource::to_bound(&until);
+        self.context
+            .first_of_list(members, until, self.unfinished.other_members())
+            .await
     }
 }
 
@@ -2573,7 +2586,7 @@ impl WorkflowContext {
             .await
     }
     /// Waits for the first member of a runtime-length list that comes, or for `until` (a `Duration` from now, or an
-    /// instant). The other members go on: `wait_first_list_and_stop_others` stops them.
+    /// instant). The other members go on: `ctx.unfinished(Unfinished::Stop).wait_first_list(members, until)` stops them.
     pub async fn wait_first_list<M: AnyWaitMember>(
         &self,
         members: Vec<M>,
@@ -2582,16 +2595,6 @@ impl WorkflowContext {
         let until = crate::sealed::BoundSource::to_bound(&until);
         self.first_of_list(members, until, OtherMembers::LetRun)
             .await
-    }
-    /// As `wait_first_list`, and stops the open steps and child runs among the members that did not come first, as
-    /// `Unfinished::Stop` does. At most 1,000 members are steps or child runs.
-    pub async fn wait_first_list_and_stop_others<M: AnyWaitMember>(
-        &self,
-        members: Vec<M>,
-        until: impl TimeBound,
-    ) -> FirstOfList<M::Answer> {
-        let until = crate::sealed::BoundSource::to_bound(&until);
-        self.first_of_list(members, until, OtherMembers::Stop).await
     }
     /// Waits for every pending member (1 to 8); answers their ends in order.
     pub async fn wait_all<M: WaitAllMembers>(&self, pending: M) -> M::Answers {

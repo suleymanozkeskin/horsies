@@ -113,7 +113,8 @@ impl DurableFunction for Race {
             }
             LIST_AND_STOP => {
                 match ctx
-                    .wait_first_list_and_stop_others(vec![child.clone()], BOUND)
+                    .unfinished(Unfinished::Stop)
+                    .wait_first_list(vec![child.clone()], BOUND)
                     .await
                 {
                     FirstOfList::First { .. } => "child",

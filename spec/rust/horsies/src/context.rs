@@ -1119,7 +1119,8 @@ pub enum Unfinished {
     Stop,
 }
 
-/// The wait of a durable body with the option [`Unfinished`]: `ctx.unfinished(Unfinished::Stop).wait(member, until)`.
+/// The waits of a durable body with the option [`Unfinished`]: `ctx.unfinished(Unfinished::Stop).wait(member, until)`,
+/// and `.wait_first_list(members, until)`.
 #[derive(Debug)]
 #[must_use = "the option belongs to the wait that comes after it"]
 pub struct UnfinishedWait<'c> {
@@ -1133,6 +1134,15 @@ impl UnfinishedWait<'_> {
         member: M,
         until: impl TimeBound,
     ) -> BoundedWaitAnswer<M::Answer> {
+        unimplemented!("API design crate")
+    }
+    /// Waits for the first member of a runtime-length list that comes, or for `until` (a `Duration` from now, or an
+    /// instant).
+    pub async fn wait_first_list<M: AnyWaitMember>(
+        &self,
+        members: Vec<M>,
+        until: impl TimeBound,
+    ) -> FirstOfList<M::Answer> {
         unimplemented!("API design crate")
     }
 }
@@ -1342,17 +1352,8 @@ impl WorkflowContext {
         unimplemented!("API design crate")
     }
     /// Waits for the first member of a runtime-length list that comes, or for `until` (a `Duration` from now, or an
-    /// instant). The other members go on: `wait_first_list_and_stop_others` stops them.
+    /// instant). The other members go on: `ctx.unfinished(Unfinished::Stop).wait_first_list(members, until)` stops them.
     pub async fn wait_first_list<M: AnyWaitMember>(
-        &self,
-        members: Vec<M>,
-        until: impl TimeBound,
-    ) -> FirstOfList<M::Answer> {
-        unimplemented!("API design crate")
-    }
-    /// As `wait_first_list`, and stops the open steps and child runs among the members that did not come first, as
-    /// `Unfinished::Stop` does. At most 1,000 members are steps or child runs.
-    pub async fn wait_first_list_and_stop_others<M: AnyWaitMember>(
         &self,
         members: Vec<M>,
         until: impl TimeBound,

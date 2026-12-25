@@ -208,7 +208,7 @@ impl DurableFunction for SettleOrder {
 | `wait_first!(ctx, until = bound, { name = member => .., timeout => .. })` | The first of 2 to 8 named members, or `until`. See [Wait for the First of Several Members](#wait-for-the-first-of-several-members). |
 | `ctx.wait_all((p1, p2, ...)).await` | Every pending member (1 to 8). Gives a tuple of their outcomes. |
 | `ctx.wait_all_until((p1, p2), until).await` | The same with a time bound. `wait_all_or_signal` adds an early member such as `EndRequest::arrival()`. |
-| `ctx.unfinished(Unfinished::Stop).wait(member, until).await`, `ctx.wait_first_list_and_stop_others(vec, until).await` | As `wait` and `wait_first_list`, and the open steps and children that have not finished are stopped, as `ctx.stop_steps` does. The answer comes when they have ended. |
+| `ctx.unfinished(Unfinished::Stop).wait(member, until).await`, `ctx.unfinished(Unfinished::Stop).wait_first_list(vec, until).await` | As `wait` and `wait_first_list`, and the open steps and children that have not finished are stopped, as `ctx.stop_steps` does. The answer comes when they have ended. |
 | `ctx.wait_first_list(vec, until).await` | The first member of a runtime-length list of wait members, or `until`. The answer is `FirstOfList::First { index, answer }` (`index` is the 0-based position in the list) or `FirstOfList::TimeReached`. |
 | `ctx.wait_all_list(vec).await` | A vector of 1 to 10,000 `Pending` of one type. `_until` and `_or_signal` forms exist. |
 | `ctx.sleep(until).await` | Suspend with no worker seat. `until` is a `Duration` or an instant. |

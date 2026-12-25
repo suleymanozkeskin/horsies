@@ -1900,7 +1900,7 @@ impl WorkflowContext {
         )
     }
     /// Waits for the first member of a runtime-length list that comes, or for `until` (a `Duration` from now, or an
-    /// instant). The other members go on: `wait_first_list_and_stop_others` stops them.
+    /// instant). The other members go on: `ctx.unfinished(Unfinished::Stop).wait_first_list(members, until)` stops them.
     pub fn wait_first_list<M: AnyWaitMember>(
         &self,
         members: Vec<M>,
@@ -1909,18 +1909,6 @@ impl WorkflowContext {
         self.runtime.run(
             "WorkflowContext::wait_first_list",
             self.inner.wait_first_list(members, until),
-        )
-    }
-    /// As `wait_first_list`, and stops the open steps and child runs among the members that did not come first, as
-    /// `Unfinished::Stop` does. At most 1,000 members are steps or child runs.
-    pub fn wait_first_list_and_stop_others<M: AnyWaitMember>(
-        &self,
-        members: Vec<M>,
-        until: impl TimeBound,
-    ) -> FirstOfList<M::Answer> {
-        self.runtime.run(
-            "WorkflowContext::wait_first_list_and_stop_others",
-            self.inner.wait_first_list_and_stop_others(members, until),
         )
     }
     /// Waits for every pending member (1 to 8); answers their ends in order.
@@ -2137,5 +2125,17 @@ impl UnfinishedWait<'_> {
     ) -> BoundedWaitAnswer<M::Answer> {
         self.runtime
             .run("UnfinishedWait::wait", self.inner.wait(member, until))
+    }
+    /// Waits for the first member of a runtime-length list that comes, or for `until` (a `Duration` from now, or an
+    /// instant).
+    pub fn wait_first_list<M: AnyWaitMember>(
+        &self,
+        members: Vec<M>,
+        until: impl TimeBound,
+    ) -> FirstOfList<M::Answer> {
+        self.runtime.run(
+            "UnfinishedWait::wait_first_list",
+            self.inner.wait_first_list(members, until),
+        )
     }
 }

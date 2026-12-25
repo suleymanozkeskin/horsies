@@ -378,7 +378,9 @@ pub fn bounded_waits(ctx: &blocking::WorkflowContext, order: Order) {
         timeout => {},
     });
     let _stopped = ctx.unfinished(Unfinished::Stop).wait(step(), until);
-    let _first_of_list_and_stop = ctx.wait_first_list_and_stop_others(steps(), until);
+    let _first_of_list_and_stop = ctx
+        .unfinished(Unfinished::Stop)
+        .wait_first_list(steps(), until);
 }
 
 /// The recorded commands and the keyed writes of a blocking durable body.

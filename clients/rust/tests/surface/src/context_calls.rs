@@ -464,7 +464,10 @@ pub async fn step_waits(ctx: &WorkflowContext, order: Order) {
         BoundedWaitAnswer::TimeReached(_) => {}
     }
     let many = ctx.start_steps(vec![call()]).await;
-    let _first = ctx.wait_first_list_and_stop_others(many, until).await;
+    let _first = ctx
+        .unfinished(Unfinished::Stop)
+        .wait_first_list(many, until)
+        .await;
 }
 
 /// The waits of a durable body on another run: every member of `ChangeOf`.
