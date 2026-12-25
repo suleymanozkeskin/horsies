@@ -250,7 +250,7 @@ pub mod async_program {
         }
 
         async fn run(ctx: WorkflowContext, value: ClaimIn) -> Result<Claimed, RunStop<NoError>> {
-            match ctx.run_step(Quick::call(value)).await {
+            match ctx.run_step(Quick::step_call(value)).await {
                 Ok(done) => Ok(done),
                 Err(StepError::Failed(never)) => match never {},
                 Err(StepError::NotCompleted(failure)) => Err(failure.into()),

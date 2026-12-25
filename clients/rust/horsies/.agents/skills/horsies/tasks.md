@@ -419,6 +419,7 @@ pub async fn wait_for_charge(app: &Client, run: &TaskRunRef<ChargeInput, Receipt
 
 - A declared error of the task comes back as itself in `WaitError::Failed`, not wrapped. The compiler checks the match.
 - `wait` reads the end of the run. `Duration::ZERO` reads the current answer once.
+- A `max_wait` can be the time left until a deadline (`deadline.saturating_duration_since(Instant::now())`): the client rounds a part below one microsecond up. A length that horsies stores (a timeout, a delay, a key window) is a whole number of microseconds, else the call is refused with `DURATION_NOT_WHOLE_MICROSECONDS`.
 - `WaitAnswer::StillOpen` means `max_wait` passed. It is not a failure.
 - `?` passes a failure on: `WaitError` implements `std::error::Error`.
 - Do not wait inside a task body. `attempt.app()` has no waits.
@@ -540,7 +541,7 @@ pub async fn send_with_the_order(app: &Client, database_url: &str, order_id: &st
 - `tx.now().start` gives `Ok(StartedOnCommit { run })`, and `tx.now().start_batch` gives `Ok(BatchStartedOnCommit { runs })`. Nothing of a workflow runs at the start: a worker builds the graph, or runs the function for the first time, after the commit. A start in the transaction does not read a run limit: at a full limit that refuses, its run ends `REFUSED_BY_RUN_LIMIT` after the commit.
 - A failed call leaves the caller transaction able only to roll back. Run the whole transaction again (`AFTER_CALLER_TRANSACTION_RESTART`).
 - A call of `tx.after_commit()` gives its held value with a `call`: `SendHeld { run, call }` for a keyed send, `StartHeld` for a keyed start, `SendBatchHeld { runs, call }` for a keyed batch. Read its answer with `app.call_answer(&held.call)`. A refusal at the apply also writes a `FeedEvent::HeldCallRefused` to the feed and to `on_notice`. Its `call_id` equals `held.call.id()`.
-  `held.call.to_string()` is the text to store, and `DeferredCall::parse(text)` reads it back.
+  `held.call.to_string()` is the text to store, and `text.parse::<DeferredCall>()` reads it back.
 - `app.transaction_in(&mut connection, "name")` wraps a connection to a separate app database declared with `AppDatabase`.
   Install the outbox once for each app database: `app.ops().install_outbox("name").await` (idempotent). Without it each call is refused `DATABASE_SCHEMA_OBJECT_MISSING`.
   It has only `tx.after_commit()`, with every call. Each call writes one outbox row, and a worker relays it. See `configs.md`.
