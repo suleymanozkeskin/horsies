@@ -19,7 +19,7 @@ import horsies.core.durable as durable
 from horsies import HorsiesDefect
 from horsies._catalog import wire_ops as wo
 from horsies._catalog.wire_common import RefusalRecord
-from horsies._outcomes import Completed, EncodedValue, MaybeSent
+from horsies._outcomes import Completed, EncodedValue, MaybeKeyedSent
 from horsies._reasons import (
     CallName,
     DeadlineCause,
@@ -159,7 +159,7 @@ def test_an_outcome_unknown_call_again_is_its_own_wire_state_and_maybe_reason() 
 
 
 def test_a_maybe_outcome_without_the_core_text_refuses_to_text_instead_of_returning_empty() -> None:
-    maybe = MaybeSent(
+    maybe = MaybeKeyedSent(
         reason=LostReply(retry=RetryCondition.SAME_CALL_AGAIN, subject=ReasonSubject(call=CallName.SEND, target=None), detail='lost'),
         run=cast('Any', object()),  # SAFETY: `object()` stands in for the run: the test does not read it
     )

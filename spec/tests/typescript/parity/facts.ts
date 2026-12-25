@@ -139,6 +139,11 @@ const LOST_WRITES: Readonly<Record<string, string>> = {
   MaybeStarted: 'Extract<H.StartOutcome, { readonly kind: "MAYBE_STARTED" }>',
   MaybeBatchStarted: 'Extract<H.BatchStartOutcome, { readonly kind: "MAYBE_BATCH_STARTED" }>',
   MaybeSignaled: 'Extract<H.SignalOutcome<H.SignalSent, H.LostReply<"ONLY_AS_REPEAT">>, { readonly kind: "MAYBE_SIGNALED" }>',
+  MaybeKeyedSent: 'Extract<H.KeyedSendOutcome, { readonly kind: "MAYBE_KEYED_SENT" }>',
+  MaybeKeyedBatchSent: 'Extract<H.KeyedBatchSendOutcome, { readonly kind: "MAYBE_KEYED_BATCH_SENT" }>',
+  MaybeKeyedStarted: 'Extract<H.KeyedStartOutcome, { readonly kind: "MAYBE_KEYED_STARTED" }>',
+  MaybeKeyedBatchStarted: 'Extract<H.KeyedBatchStartOutcome, { readonly kind: "MAYBE_KEYED_BATCH_STARTED" }>',
+  MaybeKeyedSignaled: 'Extract<H.SignalOutcome<H.SignalSent, H.LostReply<"SAME_CALL_AGAIN">>, { readonly kind: "MAYBE_KEYED_SIGNALED" }>',
 };
 const PROBE_TEXT = [
   `import type * as H from "${ENTRY_SPECIFIER}";`,

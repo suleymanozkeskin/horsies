@@ -364,7 +364,7 @@ export function signalAnswer(
   outcome:
     | { readonly kind: "SIGNALED"; readonly sent: { readonly delivery: string } }
     | { readonly kind: "NOT_SIGNALED"; readonly reason: { readonly kind: string } }
-    | { readonly kind: "MAYBE_SIGNALED" },
+    | { readonly kind: "MAYBE_SIGNALED" | "MAYBE_KEYED_SIGNALED" },
 ): string {
   switch (outcome.kind) {
     case "SIGNALED":
@@ -372,6 +372,7 @@ export function signalAnswer(
     case "NOT_SIGNALED":
       return outcome.reason.kind;
     case "MAYBE_SIGNALED":
+    case "MAYBE_KEYED_SIGNALED":
       return outcome.kind;
   }
 }

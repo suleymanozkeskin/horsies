@@ -117,7 +117,7 @@ python = { plain = "SchedulePattern" }
 
 [surface.lost_call]
 meaning = "The Maybe outcomes of a repeatable write: their stored text."
-python = { plain = "MaybeSent MaybeStarted MaybeSignaled MaybeSignaledOrStarted MaybeRerun" }
+python = { plain = "MaybeSent MaybeStarted MaybeSignaled MaybeSignaledOrStarted MaybeRerun MaybeKeyedSent MaybeKeyedStarted MaybeKeyedSignaled MaybeKeyedRerun" }
 
 [surface.work_node]
 meaning = "A graph node that runs a task or a child workflow."

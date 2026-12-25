@@ -1,8 +1,8 @@
 use std::convert::Infallible;
 
 use horsies::{
-    Client, DurableFunction, DurableRunRef, KeyedRun, LostReply, Reason, RepairBySameCall,
-    RunForKeyAnswer, SignalDelivery, SignalOutcome, SignalReason,
+    Client, DurableFunction, DurableRunRef, KeyedRun, KeyedSignalOutcome, Reason, RunForKeyAnswer,
+    SignalDelivery, SignalReason,
 };
 
 use super::domain::{
@@ -45,7 +45,7 @@ async fn signal_payment(
     run: &CheckoutRun,
     provider_event_id: &str,
     payload: PaymentResultPayload,
-) -> SignalOutcome<Infallible, SignalReason, LostReply<RepairBySameCall>> {
+) -> KeyedSignalOutcome<Infallible> {
     let signal = PAYMENT_RESULT.with(payload).dedup_key(provider_event_id);
     app.signal(run, signal).await
 }
@@ -68,13 +68,13 @@ pub async fn handle_payment_webhook(
     };
 
     match signal_payment(app, &checkout_run, provider_event_id, payload.clone()).await {
-        SignalOutcome::Signaled(signaled) => Ok(map_delivery(signaled.delivery)),
-        SignalOutcome::NotSignaled(reason) => not_signaled(&reason),
-        SignalOutcome::MaybeSignaled(_) => {
+        KeyedSignalOutcome::Signaled(signaled) => Ok(map_delivery(signaled.delivery)),
+        KeyedSignalOutcome::NotSignaled(reason) => not_signaled(&reason),
+        KeyedSignalOutcome::MaybeKeyedSignaled(_) => {
             match signal_payment(app, &checkout_run, provider_event_id, payload).await {
-                SignalOutcome::Signaled(signaled) => Ok(map_delivery(signaled.delivery)),
-                SignalOutcome::NotSignaled(reason) => not_signaled(&reason),
-                SignalOutcome::MaybeSignaled(maybe) => Err(to_ops_error(&maybe.reason)),
+                KeyedSignalOutcome::Signaled(signaled) => Ok(map_delivery(signaled.delivery)),
+                KeyedSignalOutcome::NotSignaled(reason) => not_signaled(&reason),
+                KeyedSignalOutcome::MaybeKeyedSignaled(maybe) => Err(to_ops_error(&maybe.reason)),
             }
         }
     }

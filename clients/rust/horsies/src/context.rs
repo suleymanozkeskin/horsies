@@ -22,11 +22,11 @@ use crate::durable_calls::{self, DurableInner, StartCallRunTypes, SuspendMode};
 use crate::outcomes::{
     BatchSendOutcome, BatchStartOutcome, CommandApplied, CommandOutcome, EndRequestAnswer,
     KeyedBatchSendOutcome, KeyedBatchStartOutcome, KeyedSendOutcome, KeyedSent, KeyedStartOutcome,
-    KeyedStarted, MaybeBatchSent, MaybeBatchStarted, MaybeSent, MaybeSignaled,
-    MaybeSignaledOrStarted, MaybeStarted, NoWaitRepeatable, NotCompleted, OutcomeKind,
+    KeyedStarted, MaybeKeyedBatchSent, MaybeKeyedBatchStarted, MaybeKeyedSent, MaybeKeyedSignaled,
+    MaybeKeyedStarted, MaybeSignaledOrStarted, NoWaitRepeatable, NotCompleted, OutcomeKind,
     PublishedReadAnswer, ReplyNotComing, RequestEndOutcome, SendOutcome, Sent,
-    SignalOrStartOutcome, SignalOutcome, Signaled, SignaledOrStarted, StartOutcome, Started,
-    StepError, StepOutcome, VersionMoveOutcome, VersionMoveRecorded,
+    SignalOrStartOutcome, Signaled, SignaledOrStarted, StartOutcome, Started, StepError,
+    StepOutcome, VersionMoveOutcome, VersionMoveRecorded,
 };
 use crate::reasons::*;
 use crate::registry::Bound;
@@ -177,7 +177,7 @@ impl NoWaitApp {
         &self,
         run: &W,
         signal: SignalCall<P, R, K>,
-    ) -> SignalOutcome<R, NoWaitSignalReason, LostReply<K>> {
+    ) -> K::Outcome<R, NoWaitSignalReason> {
         crate::calls::signal(&self.runner, run, signal).await
     }
     /// Signals the key's open run, or starts a run with the key and the signal, in one transaction. The signal has a dedup
@@ -2160,11 +2160,11 @@ macro_rules! attempt_keyed_maybe_from {
 }
 
 attempt_keyed_maybe_from!(
-    MaybeSent<R: RunRef> => MaybeSent, runs: |maybe| vec![maybe.run.to_run_id()],
-    MaybeBatchSent<R: RunRef> => MaybeBatchSent, runs: |maybe| maybe.runs.iter().map(|run| run.to_run_id()).collect(),
-    MaybeStarted<R: RunRef> => MaybeStarted, runs: |maybe| vec![maybe.run.to_run_id()],
-    MaybeBatchStarted<R: RunRef> => MaybeBatchStarted, runs: |maybe| maybe.runs.iter().map(|run| run.to_run_id()).collect(),
-    MaybeSignaled<R: Send> => MaybeSignaled, runs: |maybe| vec![RunId::Workflow(maybe.run.clone())],
+    MaybeKeyedSent<R: RunRef> => MaybeKeyedSent, runs: |maybe| vec![maybe.run.to_run_id()],
+    MaybeKeyedBatchSent<R: RunRef> => MaybeKeyedBatchSent, runs: |maybe| maybe.runs.iter().map(|run| run.to_run_id()).collect(),
+    MaybeKeyedStarted<R: RunRef> => MaybeKeyedStarted, runs: |maybe| vec![maybe.run.to_run_id()],
+    MaybeKeyedBatchStarted<R: RunRef> => MaybeKeyedBatchStarted, runs: |maybe| maybe.runs.iter().map(|run| run.to_run_id()).collect(),
+    MaybeKeyedSignaled<R: Send> => MaybeKeyedSignaled, runs: |maybe| vec![RunId::Workflow(maybe.run.clone())],
 );
 
 impl<E, W: WorkflowRef, R> From<MaybeSignaledOrStarted<W, R, LostReply<RepairBySameCall>>>

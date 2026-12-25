@@ -19,8 +19,9 @@ use crate::definitions::{
 use crate::json_values::value_of_json;
 use crate::link::CallRunner;
 use crate::outcomes::{
-    CommandApplied, CommandOutcome, PublishedReadAnswer, PublishedWaitAnswer, StepError,
-    WaitAnswer, WaitError,
+    CommandApplied, CommandOutcome, KeyedSignalOutcome, MaybeKeyedSignaled, MaybeSignaled,
+    PublishedReadAnswer, PublishedWaitAnswer, SignalOutcome, Signaled, StepError, WaitAnswer,
+    WaitError,
 };
 use crate::reasons::*;
 use crate::refusal_map::FromAnyRefusal;
@@ -261,6 +262,50 @@ impl<P: Value, M: MatchKey> StepReadOps<Result<P, StepError<NoError, SignalWaitE
         step: &PublicWorkflowStep,
     ) -> Result<Option<Result<P, StepError<NoError, SignalWaitEndReason>>>, StepReadFailure> {
         reads::signal_wait_outcome(step)
+    }
+}
+
+/// What a signal answered, before its dedup key gives it an outcome type.
+#[derive(Debug)]
+pub enum SignalFacts<R, N> {
+    /// The signal committed.
+    Signaled(Signaled<R>),
+    /// Nothing was written.
+    NotSignaled(N),
+    /// The reply was lost; the signal went to `run`.
+    Lost {
+        run: WorkflowRunId,
+        reply: LostReply<RepairByRepeat>,
+    },
+}
+
+impl<R, N> SignalFacts<R, N> {
+    /// The outcome of a signal with no dedup key.
+    pub(crate) fn unkeyed(self) -> SignalOutcome<R, N> {
+        match self {
+            SignalFacts::Signaled(sent) => SignalOutcome::Signaled(sent),
+            SignalFacts::NotSignaled(reason) => SignalOutcome::NotSignaled(reason),
+            SignalFacts::Lost { run, reply } => SignalOutcome::MaybeSignaled(MaybeSignaled {
+                run,
+                reason: reply.retyped_checked("signal"),
+                reply: std::marker::PhantomData,
+            }),
+        }
+    }
+
+    /// The outcome of a signal with a dedup key.
+    pub(crate) fn keyed(self) -> KeyedSignalOutcome<R, N> {
+        match self {
+            SignalFacts::Signaled(sent) => KeyedSignalOutcome::Signaled(sent),
+            SignalFacts::NotSignaled(reason) => KeyedSignalOutcome::NotSignaled(reason),
+            SignalFacts::Lost { run, reply } => {
+                KeyedSignalOutcome::MaybeKeyedSignaled(MaybeKeyedSignaled {
+                    run,
+                    reason: reply.into_same_call(),
+                    reply: std::marker::PhantomData,
+                })
+            }
+        }
     }
 }
 

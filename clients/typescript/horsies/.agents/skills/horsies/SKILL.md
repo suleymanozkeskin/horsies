@@ -148,7 +148,7 @@ export async function runFirstProgram(url: string): Promise<void> {
 |---|---|
 | `SENT`, `STARTED`, `SIGNALED`, `RERUN`, `APPLIED`, `FOUND` | The call worked. |
 | `NOT_SENT`, `NOT_STARTED`, `NOT_SIGNALED`, `NOT_RERUN`, `NOT_APPLIED`, `NOT_READ` | The call did not work. `reason` says why. |
-| `MAYBE_SENT`, `MAYBE_STARTED`, `MAYBE_SIGNALED`, `MAYBE_RERUN`, `MAYBE_APPLIED` | The call may have worked. `reason.retry` says the repair. `app.repeat` does not take `MAYBE_APPLIED`: make the same command again. |
+| `MAYBE_SENT`, `MAYBE_STARTED`, `MAYBE_SIGNALED`, `MAYBE_RERUN`, `MAYBE_KEYED_...` (with a key), `MAYBE_APPLIED` | The call may have worked. `reason.retry` says the repair. `app.repeat` does not take `MAYBE_APPLIED`: make the same command again. |
 | `COMPLETED` (`value`) | A run or step ended with a value. |
 | a declared error (its code is its `kind`, for example `CARD_DECLINED`) | A run or step ended with that error. It comes as itself. |
 | `NOT_COMPLETED` (`reason`) | A run or step ended with no value and no declared error. `reason.kind` is `BUILT_IN_FAILURE`, `FAILED_OUTCOME_RETURNED` (the body returned a failed outcome, and `reason.cause` holds it), `CANCELLED`, `DEADLINE_PASSED`, `NODE_SKIPPED`, `END_JOIN_NOT_MET` or `CHILD_STEP_RELEASED`. |

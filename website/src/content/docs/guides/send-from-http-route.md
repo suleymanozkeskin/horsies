@@ -99,6 +99,7 @@ from horsies import (
     Err,
     Found,
     KeyConflict,
+    MaybeKeyedSent,
     MaybeSent,
     NotRead,
     NotSent,
@@ -174,7 +175,7 @@ async def charge_once(invoice_id: str, cents: int, idempotency_key: str = Header
             return JSONResponse({"error": "the key names a run with another input", "run_id": other.id.to_text()}, status_code=409)
         case NotSent(reason):
             raise HTTPException(status_code=status_for(reason), detail=reason.code.value)
-        case MaybeSent() as maybe:
+        case MaybeKeyedSent() as maybe:
             return JSONResponse({"run_id": maybe.run.id.to_text(), "status": "not confirmed yet"}, status_code=202)
 
 
@@ -201,7 +202,7 @@ async def read_run(run_id: str) -> dict[str, str]:
 |---------|-------------------|
 | `Sent(run)` | 202 with `run.id.to_text()`. The run exists. |
 | `NotSent(reason)` | The status that `reason.retry` says (see the table below). Nothing was sent, and nothing will be. |
-| `MaybeSent` | 202 with the run id and a note. The send may have committed. The run id is the id that a repeat uses: `app.repeat(maybe)` for a send with no key, or the same keyed call again. |
+| `MaybeSent`, `MaybeKeyedSent` | 202 with the run id and a note. The send may have committed. The run id is the id that a repeat uses: `app.repeat(maybe)` for a send with no key, and the same call again or `app.repeat(maybe)` for a keyed send. |
 
 `reason.retry` says what must change before a second try can work. The route maps it to a status, so a new reason gets its answer without a change in the route:
 

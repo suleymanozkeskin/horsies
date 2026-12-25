@@ -10,7 +10,22 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, Literal, cast
 
 from horsies._catalog.wire_common import RefusalRecord, WireDecodeError, decode_refusal_record
-from horsies._outcomes import BatchSent, BatchStarted, Ok, Rerun, Sent, Signaled, SignaledOpenRun, Started, StartedWithSignal
+from horsies._outcomes import (
+    AlreadyRerun,
+    AlreadySent,
+    AlreadyStarted,
+    BatchSent,
+    BatchStarted,
+    KeyedBatchSent,
+    KeyedBatchStarted,
+    Ok,
+    Rerun,
+    Sent,
+    Signaled,
+    SignaledOpenRun,
+    Started,
+    StartedWithSignal,
+)
 from horsies._reasons import (
     ApplyRefused,
     AttemptLostClaim,
@@ -137,7 +152,19 @@ class UnmappedReasonWire:
 
 
 type RepairedWrite = (
-    Sent | BatchSent | Started | BatchStarted | Signaled | SignaledOpenRun | StartedWithSignal | Rerun
+    Sent
+    | AlreadySent
+    | BatchSent
+    | KeyedBatchSent
+    | Started
+    | AlreadyStarted
+    | BatchStarted
+    | KeyedBatchStarted
+    | Signaled
+    | SignaledOpenRun
+    | StartedWithSignal
+    | Rerun
+    | AlreadyRerun
 )
 type LostDecoder = Callable[[object], RepairedWrite]
 """Reads the repaired answer of a repeat into the outcome of the lost write."""

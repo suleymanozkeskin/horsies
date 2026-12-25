@@ -140,7 +140,7 @@ async def run_first_program(url: str) -> None:
 |---|---|
 | `Sent`, `Started`, `Signaled`, `Rerun`, `Applied`, `Found` | The call worked. |
 | `NotSent`, `NotStarted`, `NotSignaled`, `NotRerun`, `NotApplied`, `NotRead` | The call did not work. `reason` says why. |
-| `MaybeSent`, `MaybeStarted`, `MaybeSignaled`, `MaybeRerun`, `MaybeApplied` | The call may have worked. `reason.retry` says the repair. `app.repeat` does not take `MaybeApplied`: make the same command again. |
+| `MaybeSent`, `MaybeStarted`, `MaybeSignaled`, `MaybeRerun`, `MaybeKeyed...` (with a key), `MaybeApplied` | The call may have worked. `reason.retry` says the repair. `app.repeat` does not take `MaybeApplied`: make the same command again. |
 | `Completed(value)` | A run or step ended with a value. |
 | a declared error (`CardDeclined(...)`) | A run or step ended with that error. It comes as itself. |
 | `NotCompleted(reason)` | A run or step ended with no value and no declared error. The reason is `BuiltInFailure`, `FailedOutcomeReturned`, `Cancelled`, `DeadlinePassed`, `EndJoinNotMet`, `NodeSkipped` or `ChildStepReleased`. |

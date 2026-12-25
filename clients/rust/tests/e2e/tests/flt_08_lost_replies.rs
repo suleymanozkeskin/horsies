@@ -5,9 +5,10 @@ use std::time::Duration;
 
 use horsies::{
     CallName, Client, CrashPoint, DurableFunction, DurableRunRef, Graph, GraphRunRef,
-    KeyedSendOutcome, KeyedStartOutcome, NoError, Once, PageRequest, Reason, RetryCondition,
-    RunFilter, RunId, SendOutcome, SignalDelivery, SignalOutcome, StartOutcome, Task, TestRuntime,
-    TestRuntimeReason, TestSettings, WaitAnswer, WorkflowRunEvent, WorkflowRunId,
+    KeyedSendOutcome, KeyedSignalOutcome, KeyedStartOutcome, NoError, Once, PageRequest, Reason,
+    RetryCondition, RunFilter, RunId, SendOutcome, SignalDelivery, SignalOutcome, StartOutcome,
+    Task, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, WorkflowRunEvent,
+    WorkflowRunId,
 };
 use horsies_e2e::harness::Scenario;
 use horsies_e2e::invariants::{self, body_key, effect_set};
@@ -286,7 +287,7 @@ async fn flt_08_a_reply_lost_once_is_repaired_in_the_call_and_each_call_makes_on
                 )
                 .await
             {
-                SignalOutcome::Signaled(signaled) => signaled,
+                KeyedSignalOutcome::Signaled(signaled) => signaled,
                 other => panic!("second signal: {other:?}"),
             };
             assert_eq!(&second_signal.run, collector.id());
@@ -301,7 +302,7 @@ async fn flt_08_a_reply_lost_once_is_repaired_in_the_call_and_each_call_makes_on
                 )
                 .await
             {
-                SignalOutcome::Signaled(signaled) => signaled,
+                KeyedSignalOutcome::Signaled(signaled) => signaled,
                 other => panic!("repeated signal: {other:?}"),
             };
             assert_eq!(repeated.delivery, SignalDelivery::Duplicate, "{repeated:?}");
@@ -424,7 +425,7 @@ async fn flt_08_a_lost_reply_after_the_commit_gives_the_maybe_outcome_and_the_re
                 )
                 .await
             {
-                KeyedSendOutcome::MaybeSent(lost) => lost,
+                KeyedSendOutcome::MaybeKeyedSent(lost) => lost,
                 other => panic!("lost keyed send: {other:?}"),
             };
             assert_eq!(
@@ -444,6 +445,12 @@ async fn flt_08_a_lost_reply_after_the_commit_gives_the_maybe_outcome_and_the_re
                 other => panic!("keyed send again: {other:?}"),
             };
             assert_eq!(keyed_again.id(), lost_keyed.run.id());
+            let keyed_repeated = match app.repeat(lost_keyed.clone()).await {
+                KeyedSendOutcome::Sent(sent) => sent.run,
+                KeyedSendOutcome::AlreadySent(already) => already.run,
+                other => panic!("repeat keyed send: {other:?}"),
+            };
+            assert_eq!(keyed_repeated.id(), lost_keyed.run.id());
 
             rt.crash_at(point);
             let lost_start = match app.start(program::quick_call(label("m-quick"))).await {
@@ -488,7 +495,7 @@ async fn flt_08_a_lost_reply_after_the_commit_gives_the_maybe_outcome_and_the_re
                 )
                 .await
             {
-                KeyedStartOutcome::MaybeStarted(lost) => lost,
+                KeyedStartOutcome::MaybeKeyedStarted(lost) => lost,
                 other => panic!("lost keyed start: {other:?}"),
             };
             let keyed_start_again = match app
@@ -503,6 +510,12 @@ async fn flt_08_a_lost_reply_after_the_commit_gives_the_maybe_outcome_and_the_re
                 other => panic!("keyed start again: {other:?}"),
             };
             assert_eq!(keyed_start_again.id(), lost_keyed_start.run.id());
+            let keyed_start_repeated = match app.repeat(lost_keyed_start.clone()).await {
+                KeyedStartOutcome::Started(started) => started.run,
+                KeyedStartOutcome::AlreadyStarted(already) => already.run,
+                other => panic!("repeat keyed start: {other:?}"),
+            };
+            assert_eq!(keyed_start_repeated.id(), lost_keyed_start.run.id());
 
             let workflow_runs = [
                 AnyWorkflow::Durable(lost_start.run.clone()),

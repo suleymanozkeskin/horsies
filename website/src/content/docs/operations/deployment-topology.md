@@ -39,7 +39,7 @@ See [Send in Your Transaction](/horsies/operations/send-in-your-transaction/) fo
 With no caller transaction, the send comes after the commit. If the process dies between them, the application row exists and the run does not. Close that gap with a key and a repeat:
 
 - Send with a key that you derive from the application write: `app.send_keyed(task, input, key=Once(f"order-{order_id}", keep=timedelta(days=7)))`. A second send with the same key and the same input gives the existing run (`AlreadySent`).
-- A send that answers `MaybeSent` may have committed. Repeat it with the same keyed call, or `app.repeat(maybe)` for a send with no key. `maybe.reason.retry` names the repair.
+- A send that answers `MaybeSent` (`MaybeKeyedSent` with a key) may have committed. Repeat it with `app.repeat(maybe)`, or with the same call when it had a key. `maybe.reason.retry` names the repair.
 - A job that scans the application table for rows without a run, and sends them with their key, repairs a lost send after a crash.
 
 ## Connections

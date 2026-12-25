@@ -36,10 +36,21 @@ from horsies._catalog.catalog import (
 )
 from horsies._catalog.defaults import WORKFLOW_MAX_STEPS_PER_SEGMENT
 from horsies._codes import FireTimesInvalid
-from horsies._outcomes import DatabaseStepResult, Err, MaybeSent, MaybeStarted, Ok, TaskResult, WorkflowResult
+from horsies._outcomes import (
+    DatabaseStepResult,
+    Err,
+    MaybeKeyedSent,
+    MaybeKeyedStarted,
+    MaybeSent,
+    MaybeStarted,
+    Ok,
+    TaskResult,
+    WorkflowResult,
+)
 from horsies._errors import Error as Error
 from horsies._reasons import (
     BuiltInCode,
+    LostReplyCallAgain,
     LostReplyOnlyAsRepeat,
     CallName,
     HorsiesDefect,
@@ -907,7 +918,15 @@ class Task[In, T, E](AnyTask):
         """Reads back a stored `MaybeSent.to_text()` of a send of this task with no key, typed for `app.repeat`."""
         from horsies.core.lost_calls import parse_lost_send_text
 
-        return parse_lost_send_text(self, text)
+        return parse_lost_send_text(self, text, keyed=False)
+
+    def parse_lost_keyed_send(
+        self, text: str
+    ) -> Ok[MaybeKeyedSent[TaskRunRef[In, T, E], LostReplyCallAgain]] | Err[InvalidCall[ParseLostInvalid]]:
+        """Reads back a stored `MaybeKeyedSent.to_text()` of a keyed send of this task, typed for `app.repeat`."""
+        from horsies.core.lost_calls import parse_lost_send_text
+
+        return parse_lost_send_text(self, text, keyed=True)
 
     def _types(self, input: In) -> tuple[In, T, E]:
         _ = input
@@ -1060,7 +1079,15 @@ class DurableFunction[In, T, E](_WorkflowBase):
         """Reads back a stored `MaybeStarted.to_text()` of a start of this workflow with no key."""
         from horsies.core.lost_calls import parse_lost_start_text
 
-        return parse_lost_start_text(self, text)
+        return parse_lost_start_text(self, text, keyed=False)
+
+    def parse_lost_keyed_start(
+        self, text: str
+    ) -> Ok[MaybeKeyedStarted[DurableRunRef[In, T, E], LostReplyCallAgain]] | Err[InvalidCall[ParseLostInvalid]]:
+        """Reads back a stored `MaybeKeyedStarted.to_text()` of a keyed start of this workflow, typed for `app.repeat`."""
+        from horsies.core.lost_calls import parse_lost_start_text
+
+        return parse_lost_start_text(self, text, keyed=True)
 
     def _types(self, input: In) -> tuple[In, T, E]:
         _ = input
@@ -1121,7 +1148,15 @@ class Graph[In, T](_WorkflowBase):
         """Reads back a stored `MaybeStarted.to_text()` of a start of this workflow with no key."""
         from horsies.core.lost_calls import parse_lost_start_text
 
-        return parse_lost_start_text(self, text)
+        return parse_lost_start_text(self, text, keyed=False)
+
+    def parse_lost_keyed_start(
+        self, text: str
+    ) -> Ok[MaybeKeyedStarted[GraphRunRef[In, T], LostReplyCallAgain]] | Err[InvalidCall[ParseLostInvalid]]:
+        """Reads back a stored `MaybeKeyedStarted.to_text()` of a keyed start of this workflow, typed for `app.repeat`."""
+        from horsies.core.lost_calls import parse_lost_start_text
+
+        return parse_lost_start_text(self, text, keyed=True)
 
     def _types(self, input: In) -> tuple[In, T]:
         _ = input

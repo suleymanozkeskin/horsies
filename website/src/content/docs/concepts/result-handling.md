@@ -18,7 +18,7 @@ A write is a send, a start, a signal, a rerun, a command or a schedule change. I
 |------|---------|---------|
 | It happened | `Sent`, `Started`, `Signaled`, `Applied`, `Rerun`, `ScheduleCreated` | The write committed. The outcome carries the run or the result. |
 | It did not happen | `NotSent`, `NotStarted`, `NotSignaled`, `NotApplied`, `NotRerun`, `ScheduleNotCreated` | Nothing was written, and nothing will be. The outcome carries a reason. |
-| It may have happened | `MaybeSent`, `MaybeStarted`, `MaybeSignaled`, `MaybeApplied`, `MaybeRerun`, `MaybeScheduleCreated` | The reply was lost after every repeat inside `give_up_after`. The write may have committed. |
+| It may have happened | `MaybeSent`, `MaybeStarted`, `MaybeSignaled`, `MaybeRerun`, the same with a key (`MaybeKeyedSent`, ...), `MaybeApplied`, `MaybeScheduleCreated` | The reply was lost after every repeat inside `give_up_after`. The write may have committed. |
 
 A `Maybe...` outcome is never a kind of `Not...`. The caller must handle the third fact: do not read it as a failure and do not read it as success.
 
@@ -48,7 +48,7 @@ Every `Not...` and `NotRead` outcome carries one reason. A reason has four facts
 | `AFTER_TARGET_STATE_CHANGE` | The state of the target refuses the call now. |
 | `ONLY_AS_REPEAT` | The write may have happened and the call had no key. Call `app.repeat(maybe)`. |
 | `SAME_CALL_READS_THE_STATE` | A command, a schedule write or a schedule fire may have happened. The same call again is safe: its answer says which state it found. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again). |
-| `SAME_CALL_AGAIN` | The write may have happened and the call had a key. The same call again is safe. |
+| `SAME_CALL_AGAIN` | The write may have happened and the call had a key. The same call again is safe. `app.repeat(maybe)` is safe too, for a `MaybeKeyed...` outcome. |
 | `RECONCILE_BY_IDS` | No call can tell whether the first call committed. Reconcile by the run ids. |
 | `AFTER_CALLER_TRANSACTION_RESTART` | The caller transaction can only roll back. Run the whole transaction again. |
 
@@ -199,7 +199,7 @@ subject: ReasonSubject(call=<CallName.SEND: 'SEND'>, target=None)
 - Match every outcome of a write. A call whose result is dropped hides the third fact.
 - Never answer `MaybeSent` by sending again with no key. Use `app.repeat(maybe)`, or send with a key and repeat the same call. See [Sending Tasks](/horsies/tasks/sending-tasks/).
 - A reason with `retry` `NEVER` or `AFTER_CALL_CHANGE` is a fact about the call or the target. Log it and stop.
-- The `Maybe...` of a call stores with `to_text()` and reads back with the `parse_lost_*` method of the definition (`parse_lost_send`, `parse_lost_start`). A lost signal, batch or rerun reads back with `horsies.parse_lost_call(text)`. The text holds the input of the call: treat it as private data. A call with a key is repaired by the same call again, so a parse call refuses its text with `TEXT_OF_ANOTHER_KIND`. Only a lost reply has a text: a `Maybe...` with `OutcomeUnknowable` (from `app.repeat` and `app.held_answer`) has no `to_text()` for a type checker, and the call is a defect.
+- The `Maybe...` of a call stores with `to_text()` and reads back with the `parse_lost_*` method of the definition (`parse_lost_send`, `parse_lost_start`, and with a key `parse_lost_keyed_send`, `parse_lost_keyed_start`). A lost signal, batch or rerun reads back with `horsies.parse_lost_call(text)`. The text holds the input of the call: treat it as private data. A method refuses the text of the other kind, with a key or with none, with `TEXT_OF_ANOTHER_KIND`. Only a lost reply has a text: a `Maybe...` with `OutcomeUnknowable` (from `app.repeat` and `app.held_answer`) has no `to_text()` for a type checker, and the call is a defect.
 
 ## Next Steps
 

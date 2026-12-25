@@ -72,7 +72,7 @@ fn keyed_child(outcome: KeyedStartOutcome<web_ui::ChildRef>) -> web_ui::ChildRef
         KeyedStartOutcome::AlreadyStarted(_)
         | KeyedStartOutcome::KeyConflict(_)
         | KeyedStartOutcome::NotStarted(_)
-        | KeyedStartOutcome::MaybeStarted(_) => panic!("start keyed durable run: {outcome:?}"),
+        | KeyedStartOutcome::MaybeKeyedStarted(_) => panic!("start keyed durable run: {outcome:?}"),
     }
 }
 
@@ -82,7 +82,7 @@ fn keyed_graph(outcome: KeyedStartOutcome<web_ui::GraphRef>) -> web_ui::GraphRef
         KeyedStartOutcome::AlreadyStarted(_)
         | KeyedStartOutcome::KeyConflict(_)
         | KeyedStartOutcome::NotStarted(_)
-        | KeyedStartOutcome::MaybeStarted(_) => panic!("start keyed graph run: {outcome:?}"),
+        | KeyedStartOutcome::MaybeKeyedStarted(_) => panic!("start keyed graph run: {outcome:?}"),
     }
 }
 

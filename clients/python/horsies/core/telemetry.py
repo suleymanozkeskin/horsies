@@ -24,6 +24,10 @@ from horsies._outcomes import (
     KeyedBatchStarted,
     MaybeBatchSent,
     MaybeBatchStarted,
+    MaybeKeyedBatchSent,
+    MaybeKeyedBatchStarted,
+    MaybeKeyedSent,
+    MaybeKeyedStarted,
     MaybeSent,
     MaybeStarted,
     NotSent,
@@ -198,7 +202,16 @@ def _result_label(outcome: _CountedSend | _CountedStart) -> str:
             return pm.SEND_OK_RESULT
         case KeyConflict():
             return 'KEY_CONFLICT'
-        case MaybeSent() | MaybeStarted() | MaybeBatchSent() | MaybeBatchStarted():
+        case (
+            MaybeSent()
+            | MaybeKeyedSent()
+            | MaybeBatchSent()
+            | MaybeKeyedBatchSent()
+            | MaybeStarted()
+            | MaybeKeyedStarted()
+            | MaybeBatchStarted()
+            | MaybeKeyedBatchStarted()
+        ):
             return 'LOST_REPLY'
         case NotSent(reason=reason) | NotStarted(reason=reason):
             return _reason_label(reason)

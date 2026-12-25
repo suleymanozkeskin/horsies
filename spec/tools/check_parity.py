@@ -11,7 +11,7 @@ The model (model/*.toml) is the master. For each call it checks, in the language
 and, once: the outcome and reason types (names, retry, code), the code catalogs, and the held-call answers.
 
 And, per language: the record fields, the closed unions (by variant), the per-verb held calls, and repeat per
-Maybe kind (a keyed Maybe is never repeatable).
+Maybe kind (each Maybe that the model repeats, with its own retry).
 
 Adapters: Python reads the stubs with `ast` (below). TypeScript runs `tests/typescript/parity/facts.ts` (the
 TypeScript compiler API, through bun) and Rust imports `rust/tools/parity_facts.py`; each gives a facts object that
@@ -571,6 +571,14 @@ def expected_lost_retry(call: model_module.Call, func: ast.FunctionDef | ast.Asy
     return None
 
 
+def _is_keyed_form(call: model_module.Call, func: ast.FunctionDef | ast.AsyncFunctionDef) -> bool | None:
+    """Whether `func` is the overload with the key input of the call; `None` for a call whose lost reply has one rule."""
+    rule = call.lost_reply
+    if rule is None or rule.fixed is not None:
+        return None
+    return expected_lost_retry(call, func) == rule.with_key
+
+
 def _return_node(func: ast.FunctionDef | ast.AsyncFunctionDef, family: str) -> ast.expr | None:
     node = func.returns
     if node is None:
@@ -685,6 +693,9 @@ def _compare_outcomes(call: model_module.Call, expected: dict[str, set[str]], us
                     lost_retries |= {m.split(".")[-1] for m in resolver.literal_members(reason.args[0])}
                 else:
                     lost_retries |= {"SAME_CALL_AGAIN", "ONLY_AS_REPEAT", "SAME_CALL_READS_THE_STATE"}
+    form = model_module.outcomes_of_form(call.outcomes, model.outcomes, _is_keyed_form(call, func))
+    of_the_other_form = {use.name for use in call.outcomes} - {use.name for use in form}
+    expected = {name: reasons for name, reasons in expected.items() if name not in of_the_other_form}
     expected_names = set(expected)
     found_names = set(found)
     for name in sorted(expected_names - found_names):
@@ -975,8 +986,7 @@ def _compare_enum(package: PyPackage, name: str, want: tuple[str, ...], report: 
 
 
 def check_repeat(model: model_module.Model, package: PyPackage, report: Report) -> None:
-    """Repeat per Maybe kind: app.repeat takes a Maybe only with LostReply ONLY_AS_REPEAT, and only those the model
-    repeats."""
+    """Repeat per Maybe kind: app.repeat takes the Maybe outcomes that the model repeats, each with its own retry."""
     taken: dict[str, set[str]] = {}
     for class_name in ("AsyncHorsies", "Horsies"):
         for func in package.method(class_name, "repeat"):
@@ -988,7 +998,7 @@ def check_repeat(model: model_module.Model, package: PyPackage, report: Report) 
             args = _subscript_args(node) if isinstance(node, ast.Subscript) else ()
             retry = ast.unparse(args[-1]) if args else "any"
             taken.setdefault(maybe, set()).add({"LostReplyOnlyAsRepeat": "ONLY_AS_REPEAT",
-                                                "LostReplySameCallAgain": "SAME_CALL_AGAIN"}.get(retry, retry))
+                                                "LostReplyCallAgain": "SAME_CALL_AGAIN"}.get(retry, retry))
     for (maybe, retry), want in sorted(parity_facts.expected_repeat(model).items()):
         have = retry in taken.get(maybe, set())
         if have != want:

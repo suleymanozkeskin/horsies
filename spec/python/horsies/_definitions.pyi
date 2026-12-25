@@ -16,8 +16,8 @@ from ._blocking import Attempt, CallerTransaction, WorkflowContext
 from ._context import (
     AsyncAttempt, AsyncWorkflowContext, EndRequested, GraphBuilder, GraphEnd, SignalArrival, SignalReceived,
 )
-from ._outcomes import DatabaseStepResult, Err, MaybeStarted, MaybeSent, Ok, TaskResult, WorkflowResult
-from ._reasons import BuiltInCode, InvalidCall, LostReplyOnlyAsRepeat
+from ._outcomes import DatabaseStepResult, Err, MaybeKeyedSent, MaybeKeyedStarted, MaybeStarted, MaybeSent, Ok, TaskResult, WorkflowResult
+from ._reasons import BuiltInCode, InvalidCall, LostReplyCallAgain, LostReplyOnlyAsRepeat
 from ._runs import DurableRunRef, GraphRunRef, TaskRunId, TaskRunRef, WorkflowRunId
 
 # --- Values that definitions use
@@ -241,6 +241,10 @@ class Task[In, T, E](AnyTask):
         self, text: str
     ) -> Ok[MaybeSent[TaskRunRef[In, T, E], LostReplyOnlyAsRepeat]] | Err[InvalidCall[ParseLostInvalid]]:
         """Reads back a stored `MaybeSent.to_text()` of a send of this task with no key, typed for `app.repeat`."""
+    def parse_lost_keyed_send(
+        self, text: str
+    ) -> Ok[MaybeKeyedSent[TaskRunRef[In, T, E], LostReplyCallAgain]] | Err[InvalidCall[ParseLostInvalid]]:
+        """Reads back a stored `MaybeKeyedSent.to_text()` of a keyed send of this task, typed for `app.repeat`."""
     def _types(self, input: In) -> tuple[In, T, E]: ...
 
 @final
@@ -264,6 +268,10 @@ class DurableFunction[In, T, E](AnyWorkflow):
         self, text: str
     ) -> Ok[MaybeStarted[DurableRunRef[In, T, E], LostReplyOnlyAsRepeat]] | Err[InvalidCall[ParseLostInvalid]]:
         """Reads back a stored `MaybeStarted.to_text()` of a start of this workflow with no key."""
+    def parse_lost_keyed_start(
+        self, text: str
+    ) -> Ok[MaybeKeyedStarted[DurableRunRef[In, T, E], LostReplyCallAgain]] | Err[InvalidCall[ParseLostInvalid]]:
+        """Reads back a stored `MaybeKeyedStarted.to_text()` of a keyed start of this workflow, typed for `app.repeat`."""
     def _types(self, input: In) -> tuple[In, T, E]: ...
 
 @final
@@ -274,6 +282,10 @@ class Graph[In, T](AnyWorkflow):
         self, text: str
     ) -> Ok[MaybeStarted[GraphRunRef[In, T], LostReplyOnlyAsRepeat]] | Err[InvalidCall[ParseLostInvalid]]:
         """Reads back a stored `MaybeStarted.to_text()` of a start of this workflow with no key."""
+    def parse_lost_keyed_start(
+        self, text: str
+    ) -> Ok[MaybeKeyedStarted[GraphRunRef[In, T], LostReplyCallAgain]] | Err[InvalidCall[ParseLostInvalid]]:
+        """Reads back a stored `MaybeKeyedStarted.to_text()` of a keyed start of this workflow, typed for `app.repeat`."""
     def _types(self, input: In) -> tuple[In, T]: ...
 
 @final

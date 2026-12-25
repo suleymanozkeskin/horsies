@@ -31,10 +31,14 @@ from horsies.core.durable import encode_durable_end, wrap_async_durable_body
 _SUBJECT = ReasonSubject(call=CallName.SEND, target=None)
 
 
-def _maybe_sent(retry: RetryCondition = RetryCondition.ONLY_AS_REPEAT) -> horsies.MaybeSent[Any, Any]:
-    # SAFETY: the test's `LostReply` carries the retry condition that its caller passes; the decoder accepts both values of `RetryCondition`
-    reason = horsies.LostReply(retry=cast('Any', retry), subject=_SUBJECT, detail='the reply was lost')
+def _maybe_sent() -> horsies.MaybeSent[Any, horsies.LostReplyOnlyAsRepeat]:
+    reason = horsies.LostReply(retry=RetryCondition.ONLY_AS_REPEAT, subject=_SUBJECT, detail='the reply was lost')
     return horsies.MaybeSent(reason, None)
+
+
+def _maybe_keyed_sent() -> horsies.MaybeKeyedSent[Any, horsies.LostReplyCallAgain]:
+    reason = horsies.LostReply(retry=RetryCondition.SAME_CALL_AGAIN, subject=_SUBJECT, detail='the reply was lost')
+    return horsies.MaybeKeyedSent(reason, None)
 
 
 def _not_read() -> horsies.NotRead[Any]:
@@ -53,8 +57,8 @@ def test_a_maybe_that_nobody_looked_at_is_an_unhandled_maybe_outcome() -> None:
 def test_a_keyed_maybe_that_nobody_looked_at_is_also_an_unhandled_maybe_outcome() -> None:
     ledger, token = begin_ledger()
     try:
-        _ = track_failed_outcome(_maybe_sent(RetryCondition.SAME_CALL_AGAIN), 'SEND_KEYED')
-        assert judge_body_end(None, ledger) == UnhandledMaybeOutcome(call='SEND_KEYED', outcome_type='MaybeSent')
+        _ = track_failed_outcome(_maybe_keyed_sent(), 'SEND_KEYED')
+        assert judge_body_end(None, ledger) == UnhandledMaybeOutcome(call='SEND_KEYED', outcome_type='MaybeKeyedSent')
     finally:
         end_ledger(token)
 
@@ -95,9 +99,9 @@ def test_a_forgotten_maybe_comes_before_a_forgotten_certain_failure() -> None:
 def test_a_returned_keyed_maybe_is_a_returned_failed_outcome_and_not_unhandled() -> None:
     ledger, token = begin_ledger()
     try:
-        returned = track_failed_outcome(_maybe_sent(RetryCondition.SAME_CALL_AGAIN), 'SEND_KEYED')
+        returned = track_failed_outcome(_maybe_keyed_sent(), 'SEND_KEYED')
         assert judge_body_end(returned, ledger) == FailedOutcomeReturned(
-            call='SEND_KEYED', outcome_type='MaybeSent', reason_code='LOST_REPLY'
+            call='SEND_KEYED', outcome_type='MaybeKeyedSent', reason_code='LOST_REPLY'
         )
     finally:
         end_ledger(token)

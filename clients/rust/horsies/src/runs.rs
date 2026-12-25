@@ -469,6 +469,8 @@ pub trait RunRef:
     type KeyedRerunReason: Reason + crate::refusal_map::FromAnyRefusal;
     /// The reasons of `NotRerun` of a `repeat` of a lost rerun.
     type RepeatRerunReason: Reason + crate::refusal_map::FromAnyRefusal;
+    /// The reasons of `NotRerun` of a `repeat` of a lost keyed rerun.
+    type RepeatKeyedRerunReason: Reason + crate::refusal_map::FromAnyRefusal;
     /// The reasons of an unkeyed rerun in a caller transaction (written in it).
     type TransactionRerunReason: Reason + crate::refusal_map::FromAnyRefusal;
     /// The reasons of `ChangeOf::end` of this run (a task run can run inside a wake-up).
@@ -908,6 +910,7 @@ impl<In: DeserializeOwned + 'static, T: DeserializeOwned + 'static, E: StoredErr
     type RerunReason = TaskRerunReason;
     type KeyedRerunReason = KeyedTaskRerunReason;
     type RepeatRerunReason = RepeatTaskRerunReason;
+    type RepeatKeyedRerunReason = RepeatKeyedTaskRerunReason;
     type TransactionRerunReason = TxTaskRerunReason;
     type ChangeOfEndReason = ChangeOfTaskEndReason;
     type StepOutcome = Result<T, StepError<E, NodeEndReason>>;
@@ -938,6 +941,7 @@ impl<In: DeserializeOwned + 'static, T: DeserializeOwned + 'static, E: StoredErr
     type RerunReason = WorkflowRerunReason;
     type KeyedRerunReason = KeyedWorkflowRerunReason;
     type RepeatRerunReason = RepeatWorkflowRerunReason;
+    type RepeatKeyedRerunReason = RepeatKeyedWorkflowRerunReason;
     type TransactionRerunReason = TxWorkflowRerunReason;
     type ChangeOfEndReason = ChangeOfWorkflowEndReason;
     type StepOutcome = Result<T, StepError<E, ChildStepEndReason>>;
@@ -980,6 +984,7 @@ impl<In: DeserializeOwned + 'static, T: DeserializeOwned + 'static> RunRef for G
     type RerunReason = WorkflowRerunReason;
     type KeyedRerunReason = KeyedWorkflowRerunReason;
     type RepeatRerunReason = RepeatWorkflowRerunReason;
+    type RepeatKeyedRerunReason = RepeatKeyedWorkflowRerunReason;
     type TransactionRerunReason = TxWorkflowRerunReason;
     type ChangeOfEndReason = ChangeOfWorkflowEndReason;
     type StepOutcome = Result<T, StepError<NoError, GraphChildStepEndReason>>;

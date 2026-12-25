@@ -25,6 +25,12 @@ from horsies._outcomes import (
     Err,
     MaybeBatchSent,
     MaybeBatchStarted,
+    MaybeKeyedBatchSent,
+    MaybeKeyedBatchStarted,
+    MaybeKeyedRerun,
+    MaybeKeyedSent,
+    MaybeKeyedSignaled,
+    MaybeKeyedStarted,
     MaybeRerun,
     MaybeSent,
     MaybeSignaled,
@@ -305,16 +311,28 @@ def _repeat_verb(maybe: object) -> WriteVerb:
     match maybe:
         case MaybeSent():
             return WriteVerb.SEND
+        case MaybeKeyedSent():
+            return WriteVerb.KEYED_SEND
         case MaybeBatchSent():
             return WriteVerb.SEND_BATCH
+        case MaybeKeyedBatchSent():
+            return WriteVerb.KEYED_SEND_BATCH
         case MaybeStarted():
             return WriteVerb.START
+        case MaybeKeyedStarted():
+            return WriteVerb.KEYED_START
         case MaybeBatchStarted():
             return WriteVerb.START_BATCH
+        case MaybeKeyedBatchStarted():
+            return WriteVerb.KEYED_START_BATCH
         case MaybeSignaled():
             return WriteVerb.SIGNAL
+        case MaybeKeyedSignaled():
+            return WriteVerb.KEYED_SIGNAL
         case MaybeRerun():
             return WriteVerb.RERUN
+        case MaybeKeyedRerun():
+            return WriteVerb.KEYED_RERUN
         case _:
             raise HorsiesDefect('repeat', f'{type(maybe).__name__} is not a lost write that repeat takes')
 
@@ -543,7 +561,7 @@ class AsyncNoWaitApp:
             self._core,
             build_signal_call(run, payload, match_key=match_key, dedup_key=dedup_key),
             NotSignaled,
-            _decoder(decode_signal_reply, run, payload),
+            _decoder(decode_signal_reply, run, payload, keyed=dedup_key is not None),
         )
 
     @overload
@@ -581,24 +599,41 @@ class AsyncNoWaitApp:
     @overload
     async def repeat[R](self, maybe: MaybeSent[R, LostReplyOnlyAsRepeat]) -> NoWaitRepeatSendOutcome[R]:
         """Repairs a lost write that had no key, with the same run id: the first call if it committed, else the same
-        request now. A lost write with a key is repaired by the same call again.
+        request now. A lost write with a key is repaired by the same call again too, and its repeat can name the run
+        of an equal call.
         """
+
+    @overload
+    async def repeat[R](self, maybe: MaybeKeyedSent[R, LostReplyCallAgain]) -> NoWaitRepeatKeyedSendOutcome[R]: ...
 
     @overload
     async def repeat[R](self, maybe: MaybeBatchSent[R, LostReplyOnlyAsRepeat]) -> NoWaitRepeatBatchSendOutcome[R]: ...
 
     @overload
+    async def repeat[R](self, maybe: MaybeKeyedBatchSent[R, LostReplyCallAgain]) -> NoWaitRepeatKeyedBatchSendOutcome[R]: ...
+
+    @overload
     async def repeat[R](self, maybe: MaybeStarted[R, LostReplyOnlyAsRepeat]) -> NoWaitRepeatStartOutcome[R]: ...
+
+    @overload
+    async def repeat[R](self, maybe: MaybeKeyedStarted[R, LostReplyCallAgain]) -> NoWaitRepeatKeyedStartOutcome[R]: ...
 
     @overload
     async def repeat[R](self, maybe: MaybeBatchStarted[R, LostReplyOnlyAsRepeat]) -> NoWaitRepeatBatchStartOutcome[R]: ...
 
     @overload
+    async def repeat[R](self, maybe: MaybeKeyedBatchStarted[R, LostReplyCallAgain]) -> NoWaitRepeatKeyedBatchStartOutcome[R]: ...
+
+    @overload
     async def repeat[S](self, maybe: MaybeSignaled[S, LostReplyOnlyAsRepeat]) -> NoWaitRepeatSignalOutcome[S]: ...
+
+    @overload
+    async def repeat[S](self, maybe: MaybeKeyedSignaled[S, LostReplyCallAgain]) -> NoWaitRepeatKeyedSignalOutcome[S]: ...
 
     async def repeat(self, maybe: Any) -> Any:
         """Repairs a lost write that had no key, with the same run id: the first call if it committed, else the same
-        request now. A lost write with a key is repaired by the same call again.
+        request now. A lost write with a key is repaired by the same call again too, and its repeat can name the run
+        of an equal call.
         """
         meta, values = wo.encode_repeat(wo.RepeatReq(lost=maybe.to_text().encode('utf-8')))
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
@@ -1938,7 +1973,7 @@ class AsyncHorsies(AsyncNoWaitApp):
             self._core,
             build_signal_call(run, payload, match_key=match_key, dedup_key=dedup_key),
             NotSignaled,
-            _decoder(decode_signal_reply, run, payload),
+            _decoder(decode_signal_reply, run, payload, keyed=dedup_key is not None),
         )
 
     @overload
@@ -2019,25 +2054,49 @@ class AsyncHorsies(AsyncNoWaitApp):
     async def repeat[R](self, maybe: MaybeSent[R, LostReplyOnlyAsRepeat]) -> RepeatSendOutcome[R]: ...
 
     @overload
+    async def repeat[R](self, maybe: MaybeKeyedSent[R, LostReplyCallAgain]) -> RepeatKeyedSendOutcome[R]: ...
+
+    @overload
     async def repeat[R](self, maybe: MaybeBatchSent[R, LostReplyOnlyAsRepeat]) -> RepeatBatchSendOutcome[R]: ...
+
+    @overload
+    async def repeat[R](self, maybe: MaybeKeyedBatchSent[R, LostReplyCallAgain]) -> RepeatKeyedBatchSendOutcome[R]: ...
 
     @overload
     async def repeat[R](self, maybe: MaybeStarted[R, LostReplyOnlyAsRepeat]) -> RepeatStartOutcome[R]: ...
 
     @overload
+    async def repeat[R](self, maybe: MaybeKeyedStarted[R, LostReplyCallAgain]) -> RepeatKeyedStartOutcome[R]: ...
+
+    @overload
     async def repeat[R](self, maybe: MaybeBatchStarted[R, LostReplyOnlyAsRepeat]) -> RepeatBatchStartOutcome[R]: ...
+
+    @overload
+    async def repeat[R](self, maybe: MaybeKeyedBatchStarted[R, LostReplyCallAgain]) -> RepeatKeyedBatchStartOutcome[R]: ...
 
     @overload
     async def repeat[S](self, maybe: MaybeSignaled[S, LostReplyOnlyAsRepeat]) -> RepeatSignalOutcome[S]: ...
 
     @overload
+    async def repeat[S](self, maybe: MaybeKeyedSignaled[S, LostReplyCallAgain]) -> RepeatKeyedSignalOutcome[S]: ...
+
+    @overload
     async def repeat[In, T, E](self, maybe: MaybeRerun[TaskRunRef[In, T, E], LostReplyOnlyAsRepeat]) -> RepeatTaskRerunOutcome[TaskRunRef[In, T, E]]: ...
+
+    @overload
+    async def repeat[In, T, E](self, maybe: MaybeKeyedRerun[TaskRunRef[In, T, E], LostReplyCallAgain]) -> RepeatKeyedTaskRerunOutcome[TaskRunRef[In, T, E]]: ...
 
     @overload
     async def repeat[In, T, E](self, maybe: MaybeRerun[DurableRunRef[In, T, E], LostReplyOnlyAsRepeat]) -> RepeatWorkflowRerunOutcome[DurableRunRef[In, T, E]]: ...
 
     @overload
+    async def repeat[In, T, E](self, maybe: MaybeKeyedRerun[DurableRunRef[In, T, E], LostReplyCallAgain]) -> RepeatKeyedWorkflowRerunOutcome[DurableRunRef[In, T, E]]: ...
+
+    @overload
     async def repeat[In, T](self, maybe: MaybeRerun[GraphRunRef[In, T], LostReplyOnlyAsRepeat]) -> RepeatWorkflowRerunOutcome[GraphRunRef[In, T]]: ...
+
+    @overload
+    async def repeat[In, T](self, maybe: MaybeKeyedRerun[GraphRunRef[In, T], LostReplyCallAgain]) -> RepeatKeyedWorkflowRerunOutcome[GraphRunRef[In, T]]: ...
 
     async def repeat(self, maybe: Any) -> Any:
         meta, values = wo.encode_repeat(wo.RepeatReq(lost=maybe.to_text().encode('utf-8')))

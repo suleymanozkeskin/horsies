@@ -10,7 +10,7 @@ from horsies import (
     Found,
     KeyConflict,
     MaybeApplied,
-    MaybeRerun,
+    MaybeKeyedRerun,
     NotApplied,
     NotRead,
     NotRerun,
@@ -96,7 +96,7 @@ async def rerun_failed_claim(
                 )
             case NotRerun(refused):
                 return OperatorActionFailed(code=refused.code, detail=refused.detail)
-            case MaybeRerun():
+            case MaybeKeyedRerun():
                 continue  # the key makes the same call again safe
     return OperatorActionFailed(
         code="RERUN_MAYBE_DONE",

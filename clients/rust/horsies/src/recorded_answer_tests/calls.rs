@@ -469,8 +469,24 @@ pub(super) fn calls(given: &GivenTexts) -> Vec<Call> {
     calls
 }
 
+/// The key of a lost call, as the core records it: its keying and the retry that this keying allows.
+struct Keying {
+    name: &'static str,
+    retry: &'static str,
+}
+
+const UNKEYED: Keying = Keying {
+    name: "UNKEYED",
+    retry: "ONLY_AS_REPEAT",
+};
+
+const KEYED: Keying = Keying {
+    name: "KEYED",
+    retry: "SAME_CALL_AGAIN",
+};
+
 /// The reply of a call whose own reply was lost: the text `text` repeats it. `run`: the run that it may have made.
-fn lost_reply(call: &str, text: &str, run: Option<&RunId>) -> WireReply {
+fn lost_reply(call: &str, text: &str, run: Option<&RunId>, keying: &Keying) -> WireReply {
     let run = run.map(|run| match run {
         RunId::Task(_) => json!({"kind": "task", "id": TASK_UUID}),
         RunId::Workflow(_) => json!({"kind": "workflow", "id": WORKFLOW_UUID}),
@@ -480,12 +496,12 @@ fn lost_reply(call: &str, text: &str, run: Option<&RunId>) -> WireReply {
         "call": call,
         "new_runs": run.into_iter().collect::<Vec<Value>>(),
         "text": text,
-        "keying": "UNKEYED",
+        "keying": keying.name,
     });
     let record = json!({
         "class": "OutcomeUnknown",
         "code": "OUTCOME_UNKNOWN",
-        "retry": "ONLY_AS_REPEAT",
+        "retry": keying.retry,
         "subject": {"call": call, "target": target},
         "detail": "the detail",
         "lost_call": lost_call,
@@ -497,11 +513,14 @@ fn lost_reply(call: &str, text: &str, run: Option<&RunId>) -> WireReply {
 
 /// `app.repeat` of the `Maybe...` that a call gives when its reply is lost.
 macro_rules! repeats {
-    ($calls:ident, $given:ident; $($name:literal, $call:literal, $run:expr, |$app:ident| $body:expr, $maybe:path);+ $(;)?) => {
+    ($calls:ident, $given:ident, $keying:ident; $($name:literal, $call:literal, $run:expr, |$app:ident| $body:expr, $maybe:path);+ $(;)?) => {
         $(
-            let text = $given.lost_calls[$name].as_str().expect("a lost call has a text").to_owned();
+            // The recorded text of a call is of its form with no key: the recorded reply stands in for the core, which
+            // reads the key.
+            let recorded = $name.strip_prefix("keyed_").unwrap_or($name);
+            let text = $given.lost_calls[recorded].as_str().expect("a lost call has a text").to_owned();
             $calls.push(call("repeat", concat!("app.repeat.", $name), move |app| {
-                let $app = app.with_recorded_reply(lost_reply($call, &text, $run.as_ref()));
+                let $app = app.with_recorded_reply(lost_reply($call, &text, $run.as_ref(), &$keying));
                 async move {
                     let $maybe(maybe) = $body.await else {
                         panic!("a lost {} gives a Maybe", $call);
@@ -516,7 +535,7 @@ macro_rules! repeats {
 fn repeated_calls(calls: &mut Vec<Call>, given: &GivenTexts) {
     let task = || Some(RunId::Task(task_id()));
     let workflow = || Some(RunId::Workflow(workflow_id()));
-    repeats! { calls, given;
+    repeats! { calls, given, UNKEYED;
         "send", "SEND", task(), |lost| lost.send(SampleTask::call(1)), SendOutcome::MaybeSent;
         "send_batch", "SEND_BATCH", task(), |lost| lost.send_batch(vec![SampleTask::call(1)]),
             BatchSendOutcome::MaybeBatchSent;
@@ -527,6 +546,21 @@ fn repeated_calls(calls: &mut Vec<Call>, given: &GivenTexts) {
             SignalOutcome::MaybeSignaled;
         "rerun_task", "RERUN", task(), |lost| lost.rerun(&task_run(), "r"), RerunOutcome::MaybeRerun;
         "rerun_workflow", "RERUN", workflow(), |lost| lost.rerun(&flow_run(), "r"), RerunOutcome::MaybeRerun;
+    }
+    repeats! { calls, given, KEYED;
+        "keyed_send", "SEND", task(), |lost| lost.send_keyed(SampleTask::call(1), key()), KeyedSendOutcome::MaybeKeyedSent;
+        "keyed_send_batch", "SEND_BATCH", task(), |lost| lost.send_batch_keyed(vec![(SampleTask::call(1), key())]),
+            KeyedBatchSendOutcome::MaybeKeyedBatchSent;
+        "keyed_start", "START", workflow(), |lost| lost.start_keyed(SampleFlow::call(1), key()),
+            KeyedStartOutcome::MaybeKeyedStarted;
+        "keyed_start_batch", "START_BATCH", workflow(), |lost| lost.start_batch_keyed(vec![(SampleFlow::call(1), key())]),
+            KeyedBatchStartOutcome::MaybeKeyedBatchStarted;
+        "keyed_signal", "SIGNAL", None::<RunId>,
+            |lost| lost.signal(&flow_run(), QUESTION.with(numbered()).dedup_key("d")), KeyedSignalOutcome::MaybeKeyedSignaled;
+        "keyed_rerun_task", "RERUN", task(), |lost| lost.rerun_keyed(&task_run(), key(), "r"),
+            KeyedRerunOutcome::MaybeKeyedRerun;
+        "keyed_rerun_workflow", "RERUN", workflow(), |lost| lost.rerun_keyed(&flow_run(), key(), "r"),
+            KeyedRerunOutcome::MaybeKeyedRerun;
     }
 }
 

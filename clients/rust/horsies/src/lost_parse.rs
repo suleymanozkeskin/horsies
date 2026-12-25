@@ -10,12 +10,14 @@ use horsies_core::text_forms::{LostCallKey, LostCallRuns, key_of_text, runs_of_t
 use crate::code_sets::{ParseInvalid, ParseLostInvalid};
 use crate::definitions::{HorsiesError, Value};
 use crate::outcomes::{
-    EncodedTaskRunRef, LostCall, MaybeBatchSent, MaybeBatchStarted, MaybeRerun, MaybeSent,
-    MaybeSignaled, MaybeStarted,
+    EncodedTaskRunRef, LostCall, MaybeBatchSent, MaybeBatchStarted, MaybeKeyedBatchSent,
+    MaybeKeyedBatchStarted, MaybeKeyedRerun, MaybeKeyedSent, MaybeKeyedSignaled, MaybeKeyedStarted,
+    MaybeRerun, MaybeSent, MaybeSignaled, MaybeStarted,
 };
 use crate::reasons::RunId;
 use crate::reasons::{
-    CallName, CodeSet, InvalidCall, InvalidCallCode, LostReply, ReasonSubject, RetryCondition,
+    CallName, CodeSet, InvalidCall, InvalidCallCode, LostReply, LostReplyRepair, ReasonSubject,
+    RepairBySameCall,
 };
 use crate::runs::{DurableRunRef, GraphRunRef, TaskRunId, TaskRunRef, WorkflowRunId};
 
@@ -45,22 +47,32 @@ fn invalid(code: ParseLostInvalid, detail: String) -> InvalidCall<ParseLostInval
     }
 }
 
-/// The lost call of `text`, in the code set `C` of its parse call. The text of a call with a key is refused:
-/// `repeat` takes a call with no key.
-fn read<C>(text: &str) -> Result<Repeat, InvalidCall<C>>
+/// The lost call of `text` and whether it had a key, in the code set `C` of its parse call.
+fn read<C>(text: &str) -> Result<(Repeat, LostCallKey), InvalidCall<C>>
 where
     C: CodeSet + TryFrom<InvalidCallCode>,
 {
     let repeat = Repeat::of_text(text).map_err(|error| unreadable(&error))?;
-    match key_of_text(text) {
-        Ok(LostCallKey::Keyed) => Err(crate::link::refused_parse(
-            CoreInvalidCallCode::TextOfAnotherKind,
-            "the text is of a call with a key: the same call again repairs it".to_owned(),
+    let key = key_of_text(text).map_err(|error| {
+        crate::link::refused_parse(error.invalid_call_code(), error.to_string())
+    })?;
+    Ok((repeat, key))
+}
+
+/// The lost call of `text`, which a typed parse call reads only when its key is `wanted`.
+fn read_of(text: &str, wanted: LostCallKey) -> Result<Repeat, InvalidCall<ParseLostInvalid>> {
+    let (repeat, key) = read::<ParseLostInvalid>(text)?;
+    match (key, wanted) {
+        (LostCallKey::Keyed, LostCallKey::Keyed) | (LostCallKey::Unkeyed, LostCallKey::Unkeyed) => {
+            Ok(repeat)
+        }
+        (LostCallKey::Keyed, LostCallKey::Unkeyed) => Err(invalid(
+            ParseLostInvalid::TextOfAnotherKind,
+            "the text is of a call with a key: a `parse_lost_keyed_…` call reads it".to_owned(),
         )),
-        Ok(LostCallKey::Unkeyed) => Ok(repeat),
-        Err(error) => Err(crate::link::refused_parse(
-            error.invalid_call_code(),
-            error.to_string(),
+        (LostCallKey::Unkeyed, LostCallKey::Keyed) => Err(invalid(
+            ParseLostInvalid::TextOfAnotherKind,
+            "the text is of a call with no key: a `parse_lost_…` call reads it".to_owned(),
         )),
     }
 }
@@ -73,13 +85,9 @@ fn new_runs(repeat: &Repeat) -> Vec<RunId> {
         .collect()
 }
 
-fn lost_reply(call: CallName, detail: String, text: &str) -> LostReply {
-    LostReply::new(
-        ReasonSubject { call, target: None },
-        detail,
-        RetryCondition::OnlyAsRepeat,
-    )
-    .with_lost_text(text.to_owned())
+fn lost_reply<K: LostReplyRepair>(call: CallName, detail: String, text: &str) -> LostReply<K> {
+    LostReply::new(ReasonSubject { call, target: None }, detail, K::RETRY)
+        .with_lost_text(text.to_owned())
 }
 
 fn first_task_run(repeat: &Repeat) -> TaskRunId {
@@ -153,21 +161,44 @@ fn recorded_workflow(text: &str) -> Result<RecordedWorkflow, InvalidCall<ParseLo
     }
 }
 
-/// Reads the text of a lost send of the task `task_name`.
+/// Reads the text of a lost send of the task `task_name` with no key.
 pub(crate) fn parse_lost_task_send<In: Value, T: Value, E: HorsiesError>(
     task_name: &'static str,
     text: &str,
 ) -> Result<MaybeSent<TaskRunRef<In, T, E>>, InvalidCall<ParseLostInvalid>> {
-    let repeat = read(text)?;
+    Ok(MaybeSent {
+        run: lost_task_run(task_name, text, LostCallKey::Unkeyed)?,
+        reason: lost_reply(CallName::Send, lost_send_detail(task_name), text),
+    })
+}
+
+/// Reads the text of a lost send of the task `task_name` with a key.
+pub(crate) fn parse_lost_keyed_task_send<In: Value, T: Value, E: HorsiesError>(
+    task_name: &'static str,
+    text: &str,
+) -> Result<MaybeKeyedSent<TaskRunRef<In, T, E>>, InvalidCall<ParseLostInvalid>> {
+    Ok(MaybeKeyedSent {
+        run: lost_task_run(task_name, text, LostCallKey::Keyed)?,
+        reason: lost_reply(CallName::Send, lost_send_detail(task_name), text),
+    })
+}
+
+fn lost_send_detail(task_name: &str) -> String {
+    format!("parsed lost send of task `{task_name}`")
+}
+
+/// The run of the lost send of the task `task_name` that `text` holds.
+fn lost_task_run<In: Value, T: Value, E: HorsiesError>(
+    task_name: &'static str,
+    text: &str,
+    key: LostCallKey,
+) -> Result<TaskRunRef<In, T, E>, InvalidCall<ParseLostInvalid>> {
+    let repeat = read_of(text, key)?;
     match repeat.call() {
-        RepeatedCall::TaskSend(send) if send.task_name() == task_name => Ok(MaybeSent {
-            run: TaskRunRef::of_parts(first_task_run(&repeat), task_name.to_owned()),
-            reason: lost_reply(
-                CallName::Send,
-                format!("parsed lost send of task `{task_name}`"),
-                text,
-            ),
-        }),
+        RepeatedCall::TaskSend(send) if send.task_name() == task_name => Ok(TaskRunRef::of_parts(
+            first_task_run(&repeat),
+            task_name.to_owned(),
+        )),
         RepeatedCall::TaskSend(send) => Err(invalid(
             ParseLostInvalid::TextOfAnotherDefinition,
             format!(
@@ -207,15 +238,15 @@ pub(crate) fn parse_lost_task_send<In: Value, T: Value, E: HorsiesError>(
     }
 }
 
-/// Reads the text of a lost start of the workflow `workflow_name` at `version`; `run_of` makes the ref of its form.
-pub(crate) fn parse_lost_workflow_start<R>(
+/// The run of the lost start of the workflow `workflow_name` at `version` in `form` that `text` holds.
+fn lost_workflow_run(
     workflow_name: &'static str,
     version: u16,
     form: WorkflowForm,
     text: &str,
-    run_of: impl FnOnce(WorkflowRunId) -> R,
-) -> Result<MaybeStarted<R>, InvalidCall<ParseLostInvalid>> {
-    let repeat = read(text)?;
+    key: LostCallKey,
+) -> Result<WorkflowRunId, InvalidCall<ParseLostInvalid>> {
+    let repeat = read_of(text, key)?;
     match repeat.call() {
         RepeatedCall::WorkflowStart(start) => {
             let version_matches = start
@@ -241,14 +272,7 @@ pub(crate) fn parse_lost_workflow_start<R>(
                     ),
                 ));
             }
-            Ok(MaybeStarted {
-                run: run_of(first_workflow_run(&repeat)),
-                reason: lost_reply(
-                    CallName::Start,
-                    format!("parsed lost start of workflow `{workflow_name}` version {version}"),
-                    text,
-                ),
-            })
+            Ok(first_workflow_run(&repeat))
         }
         RepeatedCall::TaskSend(_)
         | RepeatedCall::TaskSendBatch(_)
@@ -282,35 +306,165 @@ pub(crate) fn parse_lost_workflow_start<R>(
     }
 }
 
-/// Reads the text of a lost durable-function start.
+fn lost_start_detail(workflow_name: &str, version: u16) -> String {
+    format!("parsed lost start of workflow `{workflow_name}` version {version}")
+}
+
+/// Reads the text of a lost durable-function start with no key.
 pub(crate) fn parse_lost_durable_start<In: Value, T: Value, E: HorsiesError>(
     workflow_name: &'static str,
     version: u16,
     text: &str,
 ) -> Result<MaybeStarted<DurableRunRef<In, T, E>>, InvalidCall<ParseLostInvalid>> {
-    parse_lost_workflow_start(
+    let id = lost_workflow_run(
         workflow_name,
         version,
         WorkflowForm::DurableFunction,
         text,
-        |id| DurableRunRef::of_parts(id, workflow_name.to_owned(), version),
-    )
+        LostCallKey::Unkeyed,
+    )?;
+    Ok(MaybeStarted {
+        run: DurableRunRef::of_parts(id, workflow_name.to_owned(), version),
+        reason: lost_reply(
+            CallName::Start,
+            lost_start_detail(workflow_name, version),
+            text,
+        ),
+    })
 }
 
-/// Reads the text of a lost graph start.
+/// Reads the text of a lost durable-function start with a key.
+pub(crate) fn parse_lost_keyed_durable_start<In: Value, T: Value, E: HorsiesError>(
+    workflow_name: &'static str,
+    version: u16,
+    text: &str,
+) -> Result<MaybeKeyedStarted<DurableRunRef<In, T, E>>, InvalidCall<ParseLostInvalid>> {
+    let id = lost_workflow_run(
+        workflow_name,
+        version,
+        WorkflowForm::DurableFunction,
+        text,
+        LostCallKey::Keyed,
+    )?;
+    Ok(MaybeKeyedStarted {
+        run: DurableRunRef::of_parts(id, workflow_name.to_owned(), version),
+        reason: lost_reply(
+            CallName::Start,
+            lost_start_detail(workflow_name, version),
+            text,
+        ),
+    })
+}
+
+/// Reads the text of a lost graph start with no key.
 pub(crate) fn parse_lost_graph_start<In: Value, T: Value>(
     workflow_name: &'static str,
     version: u16,
     text: &str,
 ) -> Result<MaybeStarted<GraphRunRef<In, T>>, InvalidCall<ParseLostInvalid>> {
-    parse_lost_workflow_start(workflow_name, version, WorkflowForm::Graph, text, |id| {
-        GraphRunRef::of_parts(id, workflow_name.to_owned(), version)
+    let id = lost_workflow_run(
+        workflow_name,
+        version,
+        WorkflowForm::Graph,
+        text,
+        LostCallKey::Unkeyed,
+    )?;
+    Ok(MaybeStarted {
+        run: GraphRunRef::of_parts(id, workflow_name.to_owned(), version),
+        reason: lost_reply(
+            CallName::Start,
+            lost_start_detail(workflow_name, version),
+            text,
+        ),
+    })
+}
+
+/// Reads the text of a lost graph start with a key.
+pub(crate) fn parse_lost_keyed_graph_start<In: Value, T: Value>(
+    workflow_name: &'static str,
+    version: u16,
+    text: &str,
+) -> Result<MaybeKeyedStarted<GraphRunRef<In, T>>, InvalidCall<ParseLostInvalid>> {
+    let id = lost_workflow_run(
+        workflow_name,
+        version,
+        WorkflowForm::Graph,
+        text,
+        LostCallKey::Keyed,
+    )?;
+    Ok(MaybeKeyedStarted {
+        run: GraphRunRef::of_parts(id, workflow_name.to_owned(), version),
+        reason: lost_reply(
+            CallName::Start,
+            lost_start_detail(workflow_name, version),
+            text,
+        ),
     })
 }
 
 /// Reads the text of any lost call that `repeat` takes, with its values encoded.
 pub(crate) fn parse_lost_encoded(text: &str) -> Result<LostCall, InvalidCall<ParseInvalid>> {
-    let repeat = read::<ParseInvalid>(text)?;
+    let (repeat, key) = read::<ParseInvalid>(text)?;
+    let call = lost_call_of(&repeat, text)?;
+    Ok(match key {
+        LostCallKey::Unkeyed => call,
+        LostCallKey::Keyed => with_key(
+            call,
+            lost_reply(CallName::Parse, PARSED_LOST_CALL.to_owned(), text),
+        ),
+    })
+}
+
+const PARSED_LOST_CALL: &str = "parsed lost call";
+
+/// The variant of `call` for a call with a key, with the lost reply `reason`.
+fn with_key(call: LostCall, reason: LostReply<RepairBySameCall>) -> LostCall {
+    match call {
+        LostCall::Send(MaybeSent { run, .. }) => {
+            LostCall::KeyedSend(MaybeKeyedSent { run, reason })
+        }
+        LostCall::SendBatch(MaybeBatchSent { runs, .. }) => {
+            LostCall::KeyedSendBatch(MaybeKeyedBatchSent { runs, reason })
+        }
+        LostCall::StartDurable(MaybeStarted { run, .. }) => {
+            LostCall::KeyedStartDurable(MaybeKeyedStarted { run, reason })
+        }
+        LostCall::StartGraph(MaybeStarted { run, .. }) => {
+            LostCall::KeyedStartGraph(MaybeKeyedStarted { run, reason })
+        }
+        LostCall::StartBatchDurable(MaybeBatchStarted { runs, .. }) => {
+            LostCall::KeyedStartBatchDurable(MaybeKeyedBatchStarted { runs, reason })
+        }
+        LostCall::StartBatchGraph(MaybeBatchStarted { runs, .. }) => {
+            LostCall::KeyedStartBatchGraph(MaybeKeyedBatchStarted { runs, reason })
+        }
+        LostCall::Signal(MaybeSignaled { run, reply, .. }) => {
+            LostCall::KeyedSignal(MaybeKeyedSignaled { run, reason, reply })
+        }
+        LostCall::RerunTask(MaybeRerun { run, .. }) => {
+            LostCall::KeyedRerunTask(MaybeKeyedRerun { run, reason })
+        }
+        LostCall::RerunDurable(MaybeRerun { run, .. }) => {
+            LostCall::KeyedRerunDurable(MaybeKeyedRerun { run, reason })
+        }
+        LostCall::RerunGraph(MaybeRerun { run, .. }) => {
+            LostCall::KeyedRerunGraph(MaybeKeyedRerun { run, reason })
+        }
+        keyed @ (LostCall::KeyedSend(_)
+        | LostCall::KeyedSendBatch(_)
+        | LostCall::KeyedStartDurable(_)
+        | LostCall::KeyedStartGraph(_)
+        | LostCall::KeyedStartBatchDurable(_)
+        | LostCall::KeyedStartBatchGraph(_)
+        | LostCall::KeyedSignal(_)
+        | LostCall::KeyedRerunTask(_)
+        | LostCall::KeyedRerunDurable(_)
+        | LostCall::KeyedRerunGraph(_)) => keyed,
+    }
+}
+
+/// The lost call `repeat` of `text` as a call with no key.
+fn lost_call_of(repeat: &Repeat, text: &str) -> Result<LostCall, InvalidCall<ParseInvalid>> {
     let found = runs_of_text(text).map_err(|error| InvalidCall {
         code: ParseInvalid::TextFormMalformed,
         field: "text".to_owned(),
@@ -320,7 +474,7 @@ pub(crate) fn parse_lost_encoded(text: &str) -> Result<LostCall, InvalidCall<Par
         },
         detail: error.to_string(),
     })?;
-    let reason = || lost_reply(CallName::Parse, "parsed lost call".to_owned(), text);
+    let reason = || lost_reply(CallName::Parse, PARSED_LOST_CALL.to_owned(), text);
     match (repeat.call(), found) {
         (RepeatedCall::TaskSend(_), LostCallRuns::Task { runs, task_name }) => {
             Ok(LostCall::Send(MaybeSent {
@@ -429,8 +583,7 @@ pub(crate) fn parse_lost_encoded(text: &str) -> Result<LostCall, InvalidCall<Par
                 }),
             })
         }
-        // A lost `signal_or_start` is a call with a key: the same call again repairs it, so it is no variant of
-        // `LostCall`.
+        // The same call again repairs a lost `signal_or_start`, so it is no variant of `LostCall`.
         (
             other @ (RepeatedCall::TaskSend(_)
             | RepeatedCall::TaskSendBatch(_)

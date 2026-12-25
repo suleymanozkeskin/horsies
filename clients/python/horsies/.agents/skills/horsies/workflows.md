@@ -291,7 +291,7 @@ async def start_and_approve(app: AsyncHorsies) -> int | None:
     return done.value if isinstance(done, Completed) else None
 ```
 
-- `app.start(workflow, input, deadline=, delay=, priority=, retention=)`, `start_keyed`, `start_batch`, `start_batch_keyed`: the same outcomes as `send` (`Started`, `NotStarted`, `MaybeStarted`; a keyed start also `AlreadyStarted` and `KeyConflict`; `start_batch_keyed` gives `KeyedBatchStarted`).
+- `app.start(workflow, input, deadline=, delay=, priority=, retention=)`, `start_keyed`, `start_batch`, `start_batch_keyed`: the same outcomes as `send` (`Started`, `NotStarted`, `MaybeStarted`; a keyed start also `AlreadyStarted` and `KeyConflict`, and `MaybeKeyedStarted` for a lost reply; `start_batch_keyed` gives `KeyedBatchStarted`).
 - `app.wait(run, max_wait=...)` gives `Completed`, a declared error, `NotCompleted(...)` or `StillOpen`. A graph adds `NotCompleted(EndJoinNotMet)`.
 - Commands: `app.pause(run, reason=)`, `app.resume`, `app.cancel(run, running_steps=RunningSteps.STOP_RUNNING_STEPS, reason=)`,
   `app.fail(run, running_steps=, reason=)`, `app.request_end(run, window=, reason=)`, `app.unblock(run, quarantine=, reason=)`, `app.move_to_version`.

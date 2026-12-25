@@ -422,7 +422,7 @@ async fn scenario() {
             },
             KeyedSendOutcome::KeyConflict(conflict) => Answer::Conflict { run: conflict.run },
             KeyedSendOutcome::NotSent(_) => panic!("a keyed send was refused"),
-            KeyedSendOutcome::MaybeSent(_) => panic!("a keyed send may have committed"),
+            KeyedSendOutcome::MaybeKeyedSent(_) => panic!("a keyed send may have committed"),
         }
     };
     let call_graph = async |value: OrderIn, key: Once| -> Answer<FulfilRef> {
@@ -438,7 +438,9 @@ async fn scenario() {
             },
             KeyedStartOutcome::KeyConflict(conflict) => Answer::Conflict { run: conflict.run },
             KeyedStartOutcome::NotStarted(_) => panic!("a keyed graph start was refused"),
-            KeyedStartOutcome::MaybeStarted(_) => panic!("a keyed graph start may have committed"),
+            KeyedStartOutcome::MaybeKeyedStarted(_) => {
+                panic!("a keyed graph start may have committed")
+            }
         }
     };
     let call_durable = async |value: OrderIn, key: Once| -> Answer<CheckoutRef> {
@@ -454,7 +456,7 @@ async fn scenario() {
             },
             KeyedStartOutcome::KeyConflict(conflict) => Answer::Conflict { run: conflict.run },
             KeyedStartOutcome::NotStarted(_) => panic!("a keyed durable start was refused"),
-            KeyedStartOutcome::MaybeStarted(_) => {
+            KeyedStartOutcome::MaybeKeyedStarted(_) => {
                 panic!("a keyed durable start may have committed")
             }
         }

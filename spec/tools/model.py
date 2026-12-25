@@ -53,6 +53,17 @@ class OutcomeUse:
     reasons: tuple[str, ...]
 
 
+def outcomes_of_form(uses: tuple[OutcomeUse, ...], outcomes: dict[str, dict[str, Any]], keyed: bool | None) -> tuple[OutcomeUse, ...]:
+    """The outcomes of one form of a call: with its key input (`True`), without it (`False`), or of a call with one form
+    (`None`). A call that lists a Maybe and its keyed form gives the keyed one with the key and the other without it."""
+    if keyed is None:
+        return uses
+    names = {use.name for use in uses}
+    keyed_of = {outcomes[name]["keyed_form_of"]: name for name in names if "keyed_form_of" in outcomes.get(name, {})}
+    left_out = {unkeyed if keyed else name for unkeyed, name in keyed_of.items() if unkeyed in names}
+    return tuple(use for use in uses if use.name not in left_out)
+
+
 @dataclass(frozen=True)
 class LostReplyRule:
     """The retry value of LostReply for a call: fixed, or by a key input."""

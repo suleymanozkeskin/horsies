@@ -178,7 +178,7 @@ Each call returns an outcome. It does not raise for an expected failure. The pro
 |------|---------|---------|
 | `app.send` | `Sent(run)` | The send committed. `run` names the task run. |
 | `app.send` | `NotSent(reason)` | Nothing was sent, and nothing will be. |
-| `app.send` | `MaybeSent` | The send may have committed. `reason.retry` says the repair: the same call again when the send has a key, `app.repeat(maybe)` when it has none. |
+| `app.send` | `MaybeSent` | The send may have committed. Call `app.repeat(maybe)`. (`app.send_keyed` gives `MaybeKeyedSent`: make the same call again.) |
 | `app.wait` | `Completed(value)` | The task returned `Ok(value)`. |
 | `app.wait` | `NotCompleted(reason)` | The run ended with no value and with no declared error: a system failure, a returned failed outcome (`FAILED_OUTCOME_RETURNED`), a cancel or a deadline. |
 | `app.wait` | `StillOpen(state)` | `max_wait` passed and the run is still open. |

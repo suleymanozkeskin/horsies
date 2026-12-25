@@ -5,11 +5,11 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use horsies::{
-    Client, Deadline, DurableFunction, DurableRunRef, Graph, InvalidCall, KeyedSendOutcome, Once,
-    ParseInvalid, PublishedReadAnswer, Reason, ReasonCode, ReplyWaitAnswer, RequestEndOutcome,
-    RetryCondition, RunRef, ScheduleCreateOutcome, SendOutcome, SignalOutcome, Signaled, StartHeld,
-    StartOutcome, StartReason, Task, TaskRunRef, WaitAnswer, WaitError, WorkflowRunId,
-    WorkflowRunState,
+    Client, Deadline, DurableFunction, DurableRunRef, Graph, InvalidCall, KeyedSendOutcome,
+    KeyedSignalOutcome, Once, ParseInvalid, PublishedReadAnswer, Reason, ReasonCode,
+    ReplyWaitAnswer, RequestEndOutcome, RetryCondition, RunRef, ScheduleCreateOutcome, SendOutcome,
+    Signaled, StartHeld, StartOutcome, StartReason, Task, TaskRunRef, WaitAnswer, WaitError,
+    WorkflowRunId, WorkflowRunState,
 };
 use tokio_postgres::types::ToSql;
 
@@ -202,7 +202,7 @@ pub async fn charge_one_off(app: &Client, charge: ChargeInput) -> Reply {
             )
         }
         KeyedSendOutcome::NotSent(reason) => reply_for(&reason),
-        KeyedSendOutcome::MaybeSent(maybe) => {
+        KeyedSendOutcome::MaybeKeyedSent(maybe) => {
             reply_for(&maybe.reason).with("run_id", maybe.run.id().to_string())
         }
     }
@@ -246,11 +246,11 @@ pub async fn approve_invoice(
         .with_match_key(approval, invoice_id)
         .dedup_key(dedup_key);
     // language rule: the names in one Rust or-pattern bind one type, so NotSignaled(reason) and
-    // MaybeSignaled(maybe) take two arms.
+    // MaybeKeyedSignaled(maybe) take two arms.
     match app.signal(&run, signal).await {
-        SignalOutcome::Signaled(signaled) => decision_reply(app, &signaled).await,
-        SignalOutcome::NotSignaled(reason) => reply_for(&reason),
-        SignalOutcome::MaybeSignaled(maybe) => reply_for(&maybe.reason),
+        KeyedSignalOutcome::Signaled(signaled) => decision_reply(app, &signaled).await,
+        KeyedSignalOutcome::NotSignaled(reason) => reply_for(&reason),
+        KeyedSignalOutcome::MaybeKeyedSignaled(maybe) => reply_for(&maybe.reason),
     }
 }
 

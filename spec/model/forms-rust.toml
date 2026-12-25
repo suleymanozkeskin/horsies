@@ -461,7 +461,12 @@ source = "a write that can end in a Maybe gives one flat outcome enum"
 
 [[outcome_enum]]
 enum = "KeyedSendOutcome"
-calls = ["app.send_keyed", "no_wait_app.send_keyed"]
+calls = [
+  "app.send_keyed",
+  "no_wait_app.send_keyed",
+  "app.repeat.keyed_send",
+  "no_wait_app.repeat.keyed_send",
+]
 source = "a write that can end in a Maybe gives one flat outcome enum"
 
 [[outcome_enum]]
@@ -479,6 +484,8 @@ enum = "KeyedBatchSendOutcome"
 calls = [
   "app.send_batch_keyed",
   "no_wait_app.send_batch_keyed",
+  "app.repeat.keyed_send_batch",
+  "no_wait_app.repeat.keyed_send_batch",
 ]
 source = "a write that can end in a Maybe gives one flat outcome enum; one enum for the unkeyed and the keyed batch (`N` and `M` differ)"
 
@@ -489,7 +496,12 @@ source = "a write that can end in a Maybe gives one flat outcome enum"
 
 [[outcome_enum]]
 enum = "KeyedStartOutcome"
-calls = ["app.start_keyed", "no_wait_app.start_keyed"]
+calls = [
+  "app.start_keyed",
+  "no_wait_app.start_keyed",
+  "app.repeat.keyed_start",
+  "no_wait_app.repeat.keyed_start",
+]
 source = "a write that can end in a Maybe gives one flat outcome enum"
 
 [[outcome_enum]]
@@ -507,12 +519,24 @@ enum = "KeyedBatchStartOutcome"
 calls = [
   "app.start_batch_keyed",
   "no_wait_app.start_batch_keyed",
+  "app.repeat.keyed_start_batch",
+  "no_wait_app.repeat.keyed_start_batch",
 ]
 source = "a write that can end in a Maybe gives one flat outcome enum"
 
 [[outcome_enum]]
 enum = "SignalOutcome"
-calls = ["app.signal", "app.repeat.signal", "no_wait_app.signal", "no_wait_app.repeat.signal"]
+calls = [
+  "app.signal",
+  "app.repeat.signal",
+  "no_wait_app.signal",
+  "no_wait_app.repeat.signal",
+]
+source = "a write that can end in a Maybe gives one flat outcome enum; a signal with a dedup key gives KeyedSignalOutcome"
+
+[[outcome_enum]]
+enum = "KeyedSignalOutcome"
+calls = ["app.repeat.keyed_signal", "no_wait_app.repeat.keyed_signal"]
 source = "a write that can end in a Maybe gives one flat outcome enum"
 
 [[outcome_enum]]
@@ -527,7 +551,12 @@ source = "a write that can end in a Maybe gives one flat outcome enum"
 
 [[outcome_enum]]
 enum = "KeyedRerunOutcome"
-calls = ["app.rerun_keyed.task", "app.rerun_keyed.workflow"]
+calls = [
+  "app.rerun_keyed.task",
+  "app.rerun_keyed.workflow",
+  "app.repeat.keyed_rerun_task",
+  "app.repeat.keyed_rerun_workflow",
+]
 source = "a write that can end in a Maybe gives one flat outcome enum"
 
 [[outcome_enum]]

@@ -99,8 +99,8 @@ class Resolver:
         ty = self.substitute(ty, env)
         if ty.head == "::":
             base = self.resolve(ty.args[0], env, depth + 1)
-            found = self.assoc_of(base, ty.assoc)
-            return self.resolve(found, {}, depth + 1) if found is not None else Ty("::", (base,), ty.assoc)
+            found = self.assoc_of(base, ty.assoc, ty.args[1:])
+            return self.resolve(found, {}, depth + 1) if found is not None else Ty("::", (base, *ty.args[1:]), ty.assoc)
         item = self.item(ty)
         if item is not None and item.kind == "alias" and item.target is not None:
             alias_env = self.bind_generics(item.generics, ty.args)
@@ -116,15 +116,16 @@ class Resolver:
                 env[generic.name] = self.substitute(generic.default, env)
         return env
 
-    def assoc_of(self, base: Ty, name: str) -> Ty | None:
-        """The associated type `name` of `base`, from an impl whose self type matches it."""
+    def assoc_of(self, base: Ty, name: str, args: tuple[Ty, ...] = ()) -> Ty | None:
+        """The associated type `name` of `base` with its own arguments `args`, from an impl whose self type matches it."""
         for impl in self.crate.impls:
             if name not in impl.assoc or impl.self_ty.head != base.head:
                 continue
             env = self.match_args(impl, impl.self_ty, base)
             if env is None:
                 continue
-            return self.substitute(impl.assoc[name], env)
+            own = dict(zip(impl.assoc_params.get(name, ()), args))
+            return self.substitute(impl.assoc[name], {**env, **own})
         return None
 
     def match_args(self, impl: Any, pattern: Ty, ty: Ty) -> dict[str, Ty] | None:
@@ -407,6 +408,12 @@ class Extractor:
                     refs.extend(RUN_REFS[target])
         return tuple(refs) or RUN_REFS["task"] + RUN_REFS["workflow"]
 
+    def lost_reply_of_repeat(self, call: model_module.Call) -> Ty:
+        """The reason type of the Maybe that a repeat takes: the repair is the one of the lost call."""
+        repair = {retry: name for name, retry in REPAIR_RETRY.items()}
+        fixed = call.lost_reply.fixed if call.lost_reply is not None else None
+        return Ty("LostReply", (Ty(repair[fixed]),) if fixed is not None else ())
+
     def bindings(self, call: model_module.Call, function: Function) -> list[tuple[dict[str, Ty], Any]]:
         """Each binding of the type parameters of `function` for `call`: (env, key) where key is True / False for the
         keyed / unkeyed form of a call whose LostReply follows a key input, else None."""
@@ -420,7 +427,7 @@ class Extractor:
                 choices.append([(generic.name, Ty("@start", (ref,)), None) for ref in refs])
             elif re.search(r"\b(NoWait)?Repeatable\b", bounds) and call.repeat_of:
                 refs = self.targets(call)
-                choices.append([(generic.name, Ty(call.repeat_of, (ref, Ty("LostReply"))), None) for ref in refs])
+                choices.append([(generic.name, Ty(call.repeat_of, (ref, self.lost_reply_of_repeat(call))), None) for ref in refs])
             elif (converted := re.search(r"\bFrom<(\w+)>", bounds)) is not None:
                 # `E: From<TestRuntimeReason>`: the failure is that reason, converted into the caller's type.
                 choices.append([(generic.name, Ty(converted.group(1)), None)])

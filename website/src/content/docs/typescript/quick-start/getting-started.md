@@ -154,7 +154,7 @@ Each call returns an outcome. It does not throw for an expected failure. The `ki
 |------|---------|---------|
 | `app.send` | `SENT` | The send committed. `run` names the task run. |
 | `app.send` | `NOT_SENT` | Nothing was sent, and nothing will be. |
-| `app.send` | `MAYBE_SENT` | The send may have committed. `reason.retry` says the repair: the same call again when the send has a key, `app.repeat` when it has none. |
+| `app.send` | `MAYBE_SENT` | The send may have committed. Call `app.repeat(maybe)`. (`app.sendKeyed` gives `MAYBE_KEYED_SENT`: make the same call again.) |
 | `app.wait` | `COMPLETED` | The task returned `ok(value)`. |
 | `app.wait` | `NOT_COMPLETED` | The run ended with no value and no declared error: a system failure, a returned failed outcome (`FAILED_OUTCOME_RETURNED`), a cancel or a deadline. |
 | `app.wait` | `STILL_OPEN` | `maxWait` passed and the run is still open. |

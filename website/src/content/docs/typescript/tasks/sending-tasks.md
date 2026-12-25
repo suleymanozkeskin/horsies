@@ -216,7 +216,7 @@ limit: second run refused by one_at_a_time, maxOpen 1
 | Call | Writes | Notes |
 |------|--------|-------|
 | `app.send(task, input, options?)` | one run | No key. A lost reply gives `MAYBE_SENT` with `retry` `ONLY_AS_REPEAT`. |
-| `app.sendKeyed(task, input, { key, ... })` | one run, or names an existing run | A lost reply gives `MAYBE_SENT` with `retry` `SAME_CALL_AGAIN`. |
+| `app.sendKeyed(task, input, { key, ... })` | one run, or names an existing run | A lost reply gives `MAYBE_KEYED_SENT` with `retry` `SAME_CALL_AGAIN`. |
 | `app.sendBatch(task, items)` | 1 to 1,000 runs in one transaction | Each item is `{ input, ...options }`. No key. |
 | `app.sendBatchKeyed(task, items)` | 1 to 1,000 runs in one transaction | Each item has a `key`. |
 
@@ -241,11 +241,11 @@ A call keeps repeating a lost write, always with the same run id, for the `giveU
 | `SENT` | The send committed. `run` names the task run that this call made. |
 | `ALREADY_SENT` | Keyed calls only. An earlier, equal send made `run`. This call wrote nothing. |
 | `NOT_SENT` | Nothing was sent, and nothing will be. `reason` has `code`, `retry` and `detail`. |
-| `MAYBE_SENT` | The send may have committed. `reason.retry` says the repair. |
+| `MAYBE_SENT`, `MAYBE_KEYED_SENT` (with a key) | The send may have committed. `reason.retry` says the repair. |
 | `KEY_CONFLICT` | Keyed calls only. The key names a run of another request. `run` is that run. Nothing was written. |
 | `BATCH_SENT` | Every item committed. `answers` has one `SENT` per item, in input order. |
 | `KEYED_BATCH_SENT` | `sendBatchKeyed` only. `answers` has one `SENT` or `ALREADY_SENT` per item, in input order. |
-| `MAYBE_BATCH_SENT` | A batch call: the batch may have committed. `reason.retry` says the repair. |
+| `MAYBE_BATCH_SENT`, `MAYBE_KEYED_BATCH_SENT` (with keys) | A batch call: the batch may have committed. `reason.retry` says the repair. |
 
 Switch on `kind`. End the switch with `satisfies never`, so that the type checker finds a missing case.
 
@@ -273,13 +273,13 @@ A task that names a `runLimit` takes a place when its run is sent. With `whenFul
 
 ## When the Reply Is Lost
 
-A database call can lose its reply: the write may have committed. The call then gives `MAYBE_SENT`, and the repair depends on the key.
+A database call can lose its reply: the write may have committed. The call then gives `MAYBE_SENT`, or `MAYBE_KEYED_SENT` when it had a key. The repair depends on the key.
 
-- With a key, `reason.retry` is `SAME_CALL_AGAIN`. Make the same call again. The key makes it safe.
+- With a key, `reason.retry` is `SAME_CALL_AGAIN`. Make the same call again, or call `app.repeat(maybe)`. The key makes both safe. The answer can also be `ALREADY_SENT` or `KEY_CONFLICT`: the key can name the run of another call.
 - Without a key, `reason.retry` is `ONLY_AS_REPEAT`. Call `app.repeat(maybe)`. It uses the same run id as the first call, so it never writes a second run.
-- `maybe.toText()` gives the text of a lost reply to store, and `task.parseLostSend(text)` reads back the text of a send with no key. The text of a keyed send is refused with `TEXT_OF_ANOTHER_KIND`. The text holds the input: treat it as private data.
-- While the database does not answer, `app.repeat` gives `MAYBE_SENT` again: the first call may still have written the run. Call `app.repeat` again later.
-- `app.repeat` can give `MAYBE_SENT` with `OUTCOME_UNKNOWABLE` when retention removed the record of the first call. Then reconcile by run ids.
+- `maybe.toText()` gives the text of a lost reply to store, and `task.parseLostSend(text)` reads back the text of a send with no key. `task.parseLostKeyedSend(text)` reads back the text of a keyed send. Each refuses the text of the other with `TEXT_OF_ANOTHER_KIND`. The text holds the input: treat it as private data.
+- While the database does not answer, `app.repeat` gives the same `MAYBE_...` outcome again: the first call may still have written the run. Call `app.repeat` again later.
+- `app.repeat` can give a `MAYBE_...` outcome with `OUTCOME_UNKNOWABLE` when retention removed the record of the first call. Then reconcile by run ids.
 
 Never answer `MAYBE_SENT` by sending again with no key. That can write the run twice.
 

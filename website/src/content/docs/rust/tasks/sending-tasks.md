@@ -98,7 +98,7 @@ pub async fn send_once(app: &Client, order_id: &str) -> String {
         KeyedSendOutcome::AlreadySent(already) => format!("sent before: {}", already.run.id()),
         KeyedSendOutcome::KeyConflict(conflict) => format!("key names another request: {}", conflict.run.id()),
         KeyedSendOutcome::NotSent(reason) => format!("not sent: {}", reason.code()),
-        KeyedSendOutcome::MaybeSent(maybe) => format!("call send_keyed again with the same call: {}", maybe.reason),
+        KeyedSendOutcome::MaybeKeyedSent(maybe) => format!("call send_keyed again with the same call: {}", maybe.reason),
     }
 }
 ```
@@ -124,11 +124,11 @@ pub async fn send_batch_example(app: &Client, order_ids: Vec<String>) -> String 
 
 ## Lost Replies
 
-A reply can be lost after the commit. The outcome is then `MaybeSent`, `MaybeStarted`, `MaybeSignaled` or `MaybeRerun`; a command gives `MaybeApplied`. `maybe.reason.retry()` says the repair. A `MaybeApplied` has `SameCallReadsTheState`: the same command again is safe, and its answer says which state it found (see [The Same Call Again](/horsies/tasks/errors/#the-same-call-again)).
+A reply can be lost after the commit. The outcome is then `MaybeSent`, `MaybeStarted`, `MaybeSignaled` or `MaybeRerun`, and with a key `MaybeKeyedSent`, `MaybeKeyedStarted`, `MaybeKeyedSignaled` or `MaybeKeyedRerun`; a command gives `MaybeApplied`. `maybe.reason.retry()` says the repair. A `MaybeApplied` has `SameCallReadsTheState`: the same command again is safe, and its answer says which state it found (see [The Same Call Again](/horsies/tasks/errors/#the-same-call-again)).
 
 | `reason.retry()` | Repair |
 |---|---|
-| `RetryCondition::SameCallAgain` | The call had a key. Call the same call again. |
+| `RetryCondition::SameCallAgain` | The call had a key. Call the same call again, or call `app.repeat(maybe)`. The key can name the run of another call: the answer is then `AlreadySent` or `KeyConflict`. |
 | `RetryCondition::OnlyAsRepeat` | The call had no key. Call `app.repeat(maybe)`. Never call `send` again: it writes a second run. |
 
 ```rust
@@ -154,9 +154,9 @@ pub async fn repair_stored(app: &Client, stored: &str) -> Result<String, String>
 }
 ```
 
-While the database does not answer, `app.repeat` gives `MaybeSent` again: the first call may still have written the run. Call `app.repeat` again later.
+While the database does not answer, `app.repeat` gives the same `Maybe` outcome again: the first call may still have written the run. Call `app.repeat` again later.
 
-`maybe.to_text()` stores the maybe. It holds the request input: store it as private data. `SendReceipt::parse_lost_send(text)` reads it back, typed for `app.repeat`. A keyed call is repaired by the same call again: the parse call refuses its text with `TextOfAnotherKind`.
+`maybe.to_text()` stores the maybe. It holds the request input: store it as private data. `SendReceipt::parse_lost_send(text)` reads it back, typed for `app.repeat`. `SendReceipt::parse_lost_keyed_send(text)` reads back the text of a keyed send. Each refuses the text of the other with `TextOfAnotherKind`.
 
 The library does not resend a send on its own after a `MaybeSent`. A retry policy of the task applies to attempts of the task body, not to the send.
 

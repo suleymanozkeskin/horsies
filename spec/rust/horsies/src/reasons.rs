@@ -11,6 +11,7 @@
 use std::fmt;
 
 use crate::code_sets::*;
+use crate::outcomes::{KeyedSignalOutcome, SignalOutcome};
 use crate::runs::{
     EncodedValue, FeedPosition, QuarantineId, RunEndKind, RunStateCode, TaskRunId, Timestamp,
     WorkflowRunId,
@@ -786,9 +787,16 @@ impl LostReplyRepair for RepairByReadingTheState {}
 impl LostReplyRepair for RepairBySameCall {}
 
 /// The two repairs of a lost signal: [`RepairByRepeat`] with no dedup key, [`RepairBySameCall`] with one. Sealed.
-pub trait SignalRepair: LostReplyRepair {}
-impl SignalRepair for RepairByRepeat {}
-impl SignalRepair for RepairBySameCall {}
+pub trait SignalRepair: LostReplyRepair {
+    /// The outcome of a signal with this repair, with the reasons `N`: a dedup key gives a keyed outcome.
+    type Outcome<R, N>;
+}
+impl SignalRepair for RepairByRepeat {
+    type Outcome<R, N> = SignalOutcome<R, N>;
+}
+impl SignalRepair for RepairBySameCall {
+    type Outcome<R, N> = KeyedSignalOutcome<R, N>;
+}
 
 impl<K: fmt::Debug> Reason for LostReply<K> {
     fn code(&self) -> ReasonCode {

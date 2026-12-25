@@ -270,26 +270,28 @@ def _in_transaction(*, now: Mapping[str, _UnkeyedCall], after_commit: Mapping[st
     }
 
 
-def _repeat_of(lost_call: Call, call: horsies.CallName, runs: Literal['task', 'workflow']) -> Call:
+def _repeat_of(
+    lost_call: Call, call: horsies.CallName, runs: Literal['task', 'workflow'], *, keyed: bool = False
+) -> Call:
     """`app.repeat` of the `Maybe...` that `lost_call` gives when its reply is lost."""
     run_id = TASK_UUID if runs == 'task' else WORKFLOW_UUID
     record = {
         'class': 'OutcomeUnknown',
         'code': 'OUTCOME_UNKNOWN',
-        'retry': 'ONLY_AS_REPEAT',
+        'retry': 'SAME_CALL_AGAIN' if keyed else 'ONLY_AS_REPEAT',
         'subject': {'call': call.value, 'target': {'kind': 'run', 'run': {'kind': runs, 'id': str(run_id)}}},
         'detail': 'the detail',
         'lost_call': {
             'call': call.value,
             'new_runs': [] if call is horsies.CallName.SIGNAL else [{'kind': runs, 'id': str(run_id)}],
             'text': 'sample lost call',
-            'keying': 'UNKEYED',
+            'keying': 'KEYED' if keyed else 'UNKEYED',
         },
     }
     lost_reply = CoreStandIn(False, WireReplyBytes(json.dumps(record).encode('utf-8'), b''))
 
     async def repeat(surface: Surface) -> object:
-        # SAFETY: a lost unkeyed write gives the `Maybe...` of its verb, and `repeat` has one overload for each of them
+        # SAFETY: a lost write gives the `Maybe...` of its verb, and `repeat` has one overload for each of them
         repeat_of = cast('Callable[[object], Awaitable[object]]', surface.app.repeat)
         return await repeat_of(await lost_call(surface_over(lost_reply)))
 
@@ -410,6 +412,36 @@ CALLS: Final[dict[str, dict[str, Call]]] = {
         ),
         'app.repeat.rerun_workflow': _repeat_of(
             lambda s: s.app.rerun(FLOW_RUN, reason='r'), horsies.CallName.RERUN, 'workflow'
+        ),
+        'app.repeat.keyed_send': _repeat_of(
+            lambda s: s.app.send_keyed(sample_task, 1, key=_KEY), horsies.CallName.SEND, 'task', keyed=True
+        ),
+        'app.repeat.keyed_send_batch': _repeat_of(
+            lambda s: s.app.send_batch_keyed(sample_task, (horsies.KeyedSendItem(1, key=_KEY),)),
+            horsies.CallName.SEND_BATCH,
+            'task',
+            keyed=True,
+        ),
+        'app.repeat.keyed_start': _repeat_of(
+            lambda s: s.app.start_keyed(sample_flow, 1, key=_KEY), horsies.CallName.START, 'workflow', keyed=True
+        ),
+        'app.repeat.keyed_start_batch': _repeat_of(
+            lambda s: s.app.start_batch_keyed(sample_flow, (horsies.KeyedStartItem(1, key=_KEY),)),
+            horsies.CallName.START_BATCH,
+            'workflow',
+            keyed=True,
+        ),
+        'app.repeat.keyed_signal': _repeat_of(
+            lambda s: s.app.signal(FLOW_RUN, SampleQuestion(1), dedup_key='d'),
+            horsies.CallName.SIGNAL,
+            'workflow',
+            keyed=True,
+        ),
+        'app.repeat.keyed_rerun_task': _repeat_of(
+            lambda s: s.app.rerun_keyed(TASK_RUN, reason='r', key=_KEY), horsies.CallName.RERUN, 'task', keyed=True
+        ),
+        'app.repeat.keyed_rerun_workflow': _repeat_of(
+            lambda s: s.app.rerun_keyed(FLOW_RUN, reason='r', key=_KEY), horsies.CallName.RERUN, 'workflow', keyed=True
         ),
     },
     'read_task_state': {'app.state.task': lambda s: s.app.state(TASK_RUN)},

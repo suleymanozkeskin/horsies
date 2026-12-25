@@ -119,6 +119,11 @@ type _LostWrite = (
     | horsies.MaybeBatchStarted
     | horsies.MaybeSignaled
     | horsies.MaybeRerun
+    | horsies.MaybeKeyedSent
+    | horsies.MaybeKeyedBatchSent
+    | horsies.MaybeKeyedStarted
+    | horsies.MaybeKeyedSignaled
+    | horsies.MaybeKeyedRerun
 )
 
 
@@ -292,26 +297,116 @@ async def test_a_repeat_of_a_committed_call_answers_what_the_first_call_answered
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_the_text_of_a_lost_call_with_a_key_is_refused_by_every_parse_call(db_url: str) -> None:
+async def test_a_typed_parse_call_reads_the_text_with_its_key_and_refuses_the_text_of_the_other_kind(db_url: str) -> None:
     key = horsies.Once.forever('lost-parse-keyed')
     async with await _open_rt(db_url) as rt:
         rt.lose_reply_until_give_up(horsies.CallName.SEND)
-        sent = _text_of(_lost(await rt.app.send_keyed(_echo, 'x', key=key), horsies.MaybeSent))
+        sent = _text_of(_lost(await rt.app.send(_echo, 'x'), horsies.MaybeSent))
+        rt.lose_reply_until_give_up(horsies.CallName.SEND)
+        keyed_sent = _text_of(_lost(await rt.app.send_keyed(_echo, 'x', key=key), horsies.MaybeKeyedSent))
         rt.lose_reply_until_give_up(horsies.CallName.START)
-        started = _text_of(_lost(await rt.app.start_keyed(_flow, 1, key=key), horsies.MaybeStarted))
-        target = _lost(await rt.app.start(_flow, 2), horsies.Started).run
-        rt.lose_reply_until_give_up(horsies.CallName.SIGNAL)
-        signal = await rt.app.signal(target, _Approve('ada'), dedup_key='lost-parse-dedup')
-        signaled = _text_of(_lost(signal, horsies.MaybeSignaled))
+        started = _text_of(_lost(await rt.app.start(_flow, 1), horsies.MaybeStarted))
+        rt.lose_reply_until_give_up(horsies.CallName.START)
+        keyed_started = _text_of(_lost(await rt.app.start_keyed(_flow, 1, key=key), horsies.MaybeKeyedStarted))
     for refused in (
-        _echo.parse_lost_send(sent),
-        _flow.parse_lost_start(started),
-        horsies.parse_lost_call(sent),
-        horsies.parse_lost_call(started),
-        horsies.parse_lost_call(signaled),
+        _echo.parse_lost_send(keyed_sent),
+        _echo.parse_lost_keyed_send(sent),
+        _flow.parse_lost_start(keyed_started),
+        _flow.parse_lost_keyed_start(started),
     ):
         assert isinstance(refused, horsies.Err), refused
         assert refused.error.code is horsies.InvalidCallCode.TEXT_OF_ANOTHER_KIND
+    for read, maybe in (
+        (_echo.parse_lost_keyed_send(keyed_sent), horsies.MaybeKeyedSent),
+        (_flow.parse_lost_keyed_start(keyed_started), horsies.MaybeKeyedStarted),
+        (horsies.parse_lost_call(keyed_sent), horsies.MaybeKeyedSent),
+        (horsies.parse_lost_call(keyed_started), horsies.MaybeKeyedStarted),
+        (horsies.parse_lost_call(sent), horsies.MaybeSent),
+        (horsies.parse_lost_call(started), horsies.MaybeStarted),
+    ):
+        assert isinstance(read, horsies.Ok), read
+        assert isinstance(read.value, maybe), read
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_the_repeat_of_a_keyed_call_whose_key_another_run_has_gives_that_run(db_url: str) -> None:
+    """The lost call met the run of an equal call. Its repeat gives that run, for the lost outcome and for its text."""
+    key = horsies.Once.forever('lost-parse-replay')
+    async with await _open_rt(db_url) as rt:
+        first = _lost(await rt.app.send_keyed(_echo, 'x', key=key), horsies.Sent).run
+        rt.lose_reply_until_give_up(horsies.CallName.SEND)
+        lost = await rt.app.send_keyed(_echo, 'x', key=key)
+        assert isinstance(lost, horsies.MaybeKeyedSent) and isinstance(lost.reason, horsies.LostReply), lost
+        parsed = _echo.parse_lost_keyed_send(lost.to_text())
+        assert isinstance(parsed, horsies.Ok), parsed
+        for repeated in (await rt.app.repeat(lost), await rt.app.repeat(parsed.value)):
+            assert _lost(repeated, horsies.AlreadySent).run == first
+
+        first_start = _lost(await rt.app.start_keyed(_flow, 1, key=key), horsies.Started).run
+        rt.lose_reply_until_give_up(horsies.CallName.START)
+        lost_start = await rt.app.start_keyed(_flow, 1, key=key)
+        assert isinstance(lost_start, horsies.MaybeKeyedStarted) and isinstance(lost_start.reason, horsies.LostReply), lost_start
+        parsed_start = _flow.parse_lost_keyed_start(lost_start.to_text())
+        assert isinstance(parsed_start, horsies.Ok), parsed_start
+        for restarted in (await rt.app.repeat(lost_start), await rt.app.repeat(parsed_start.value)):
+            assert _lost(restarted, horsies.AlreadyStarted).run == first_start
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_the_repeat_of_a_keyed_call_whose_key_a_run_with_another_input_has_is_a_key_conflict(db_url: str) -> None:
+    key = horsies.Once.forever('lost-parse-conflict')
+    async with await _open_rt(db_url) as rt:
+        first = _lost(await rt.app.send_keyed(_echo, 'x', key=key), horsies.Sent).run
+        rt.lose_reply_until_give_up(horsies.CallName.SEND)
+        lost = await rt.app.send_keyed(_echo, 'another input', key=key)
+        assert isinstance(lost, horsies.MaybeKeyedSent) and isinstance(lost.reason, horsies.LostReply), lost
+        parsed = _echo.parse_lost_keyed_send(lost.to_text())
+        assert isinstance(parsed, horsies.Ok), parsed
+        for repeated in (await rt.app.repeat(lost), await rt.app.repeat(parsed.value)):
+            assert _lost(repeated, horsies.KeyConflict).run == first
+
+        rt.lose_reply_until_give_up(horsies.CallName.SEND_BATCH)
+        batch = await rt.app.send_batch_keyed(_echo, (horsies.KeyedSendItem('another input', key=key),))
+        assert isinstance(batch, horsies.MaybeKeyedBatchSent) and isinstance(batch.reason, horsies.LostReply), batch
+        refused = _lost(await rt.app.repeat(batch), horsies.NotSent)
+        assert isinstance(refused.reason, horsies.BatchItemKeyConflict), refused
+        assert refused.reason.item == 0
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_the_repeat_of_a_keyed_batch_a_keyed_rerun_and_a_signal_with_a_dedup_key(db_url: str) -> None:
+    key, other = horsies.Once.forever('lost-parse-first'), horsies.Once.forever('lost-parse-second')
+    async with await _open_rt(db_url) as rt:
+        first = _lost(await rt.app.send_keyed(_echo, 'x', key=key), horsies.Sent).run
+        rt.lose_reply_until_give_up(horsies.CallName.SEND_BATCH)
+        items = (horsies.KeyedSendItem('x', key=key), horsies.KeyedSendItem('x', key=other))
+        batch = _lost(await rt.app.send_batch_keyed(_echo, items), horsies.MaybeKeyedBatchSent)
+        parsed_batch = _lost(_parsed(_text_of(batch)), horsies.MaybeKeyedBatchSent)
+        # SAFETY: a parsed lost call has a lost reply; the class test of `_lost` does not show it
+        repeated = _lost(await rt.app.repeat(cast('Any', parsed_batch)), horsies.KeyedBatchSent)
+        assert [type(answer) for answer in repeated.answers] == [horsies.AlreadySent, horsies.Sent]
+        assert [answer.run.id for answer in repeated.answers] == [first.id, batch.runs[1].id]
+
+        assert isinstance(await rt.run_until_idle(max_items=500), horsies.Ok)
+        failed = _lost(await rt.app.send(_refuses, 'x'), horsies.Sent).run
+        assert isinstance(await rt.run_until_idle(max_items=500), horsies.Ok)
+        made = _lost(await rt.app.rerun_keyed(failed, reason='again', key=key), horsies.Rerun).run
+        rt.lose_reply_until_give_up(horsies.CallName.RERUN)
+        rerun = _lost(await rt.app.rerun_keyed(failed, reason='again', key=key), horsies.MaybeKeyedRerun)
+        parsed_rerun = _lost(_parsed(_text_of(rerun)), horsies.MaybeKeyedRerun)
+        # SAFETY: a parsed lost call has a lost reply; the class test of `_lost` does not show it
+        assert _lost(await rt.app.repeat(cast('Any', parsed_rerun)), horsies.AlreadyRerun).run.id == made.id
+
+        # SAFETY: `app.start` of the durable function gives a `Started` carrying its durable run ref
+        target = cast('horsies.Started[horsies.DurableRunRef[int, int, Never]]', _lost(await rt.app.start(_flow, 2), horsies.Started))
+        rt.lose_reply_until_give_up(horsies.CallName.SIGNAL)
+        signal = _lost(await rt.app.signal(target.run, _Approve('ada'), dedup_key='lost-parse-dedup'), horsies.MaybeKeyedSignaled)
+        parsed_signal = _lost(_parsed(_text_of(signal)), horsies.MaybeKeyedSignaled)
+        # SAFETY: a parsed lost call has a lost reply; the class test of `_lost` does not show it
+        assert isinstance(await rt.app.repeat(cast('Any', parsed_signal)), horsies.Signaled)
 
 
 @pytest.mark.integration

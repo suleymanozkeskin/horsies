@@ -17,6 +17,8 @@ import {
   ok,
   Retry,
   type Attempt,
+  type MaybeKeyedSent,
+  type OutcomeUnknowable,
   type AttemptFacts,
   type CallerConnection,
   type DurableRunRef,
@@ -65,12 +67,12 @@ export async function ignoreNeedsAnAwaitedOutcome(app: Horsies): Promise<void> {
   ignore(app.send(notify, ORDER));
 }
 
-export async function repeatTakesOnlyAnUnkeyedLostWrite(app: Horsies): Promise<void> {
-  const sent = await app.sendKeyed(notify, ORDER, { key: Once("k", { keep: Duration.days(1) }) });
-  if (sent.kind === "MAYBE_SENT") {
-    // @ts-expect-error NEG v10-2: only `ONLY_AS_REPEAT` is repeatable; a keyed lost reply is `SAME_CALL_AGAIN`.
-    void (await app.repeat(sent));
-  }
+export async function repeatTakesNoUnknowableWrite(
+  app: Horsies,
+  held: MaybeKeyedSent<RunRefOf<typeof notify>, OutcomeUnknowable, never>,
+): Promise<void> {
+  // @ts-expect-error NEG v10-2: only a lost reply is repeatable; the record of a held write that could tell is gone.
+  void (await app.repeat(held));
 }
 
 export async function aBodyRepeatsNoRerun(app: Horsies, run: RunRefOf<typeof notify>, attempt: Attempt): Promise<void> {
@@ -227,12 +229,10 @@ export async function parsedCallNeedsNarrowing(app: Horsies, text: string): Prom
   ignore(await app.heldAnswer(parsed.value));
 }
 
-export async function dedupKeyedSignalIsNotRepeatable(app: Horsies, run: OrderRef): Promise<void> {
+export async function dedupKeyedSignalHasNoUnkeyedMaybe(app: Horsies, run: OrderRef): Promise<boolean> {
   const sent = await app.signal(run, Ping, { at: 1 }, { dedupKey: "ping-1" });
-  if (sent.kind === "MAYBE_SIGNALED") {
-    // @ts-expect-error NEG v10-22: a lost signal with a dedup key is repaired by the same call again, not by `repeat`.
-    void (await app.repeat(sent));
-  }
+  // @ts-expect-error NEG v10-22: a lost signal with a dedup key is `MAYBE_KEYED_SIGNALED`.
+  return sent.kind === "MAYBE_SIGNALED";
 }
 
 // @ts-expect-error NEG v10-23: a database step has no attempt and gets no stop request, so it returns none.
@@ -304,7 +304,7 @@ export const returnsUnkeyedMaybeBody = implement(notify, async (attempt, input):
   return sent;
 });
 
-/** Positive control of v10-28: the `MAYBE_SENT` of a keyed call is safe to repeat, so a task body may return it. */
+/** Positive control of v10-28: the `MAYBE_KEYED_SENT` of a keyed call is safe to repeat, so a task body may return it. */
 export const returnsKeyedMaybeBody = implement(notify, async (attempt, input): Promise<TaskResult<null>> => {
   const sent = await attempt.app.sendKeyed(notify, input, { key: Once("k", { keep: Duration.days(1) }) });
   if (sent.kind === "SENT" || sent.kind === "ALREADY_SENT" || sent.kind === "KEY_CONFLICT") return ok(null);
@@ -379,7 +379,7 @@ export async function signalsOfTheDeclaredMatchKeyForm(
   const sent = await app.signal(run, KeyedPing, { at: 1 }, { matchKey: "o-1" });
   if (sent.kind === "MAYBE_SIGNALED") ignore(await app.repeat(sent));
   const keyed = await app.signal(run, KeyedPing, { at: 1 }, { matchKey: "o-1", dedupKey: "d" });
-  if (keyed.kind === "MAYBE_SIGNALED") {
+  if (keyed.kind === "MAYBE_KEYED_SIGNALED") {
     const again: "SAME_CALL_AGAIN" = keyed.reason.retry;
     void again;
   }

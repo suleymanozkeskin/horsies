@@ -111,7 +111,7 @@ pub async fn start_cohort_pipeline(
         )
         .await;
     let outcome = match first {
-        KeyedStartOutcome::MaybeStarted(_) => {
+        KeyedStartOutcome::MaybeKeyedStarted(_) => {
             app.start_keyed(
                 GenomicsPipeline::call(validated),
                 Once::keep(key, COHORT_KEY_KEPT),
@@ -136,7 +136,7 @@ pub async fn start_cohort_pipeline(
             })
         }
         KeyedStartOutcome::NotStarted(reason) => Err(to_ops_error(&reason)),
-        KeyedStartOutcome::MaybeStarted(maybe) => Err(to_ops_error(&maybe.reason)),
+        KeyedStartOutcome::MaybeKeyedStarted(maybe) => Err(to_ops_error(&maybe.reason)),
     }
 }
 

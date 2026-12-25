@@ -82,22 +82,33 @@ NAMES: dict[str, str] = {
     "no_wait_app.signal:NotSignaled": "NoWaitSignalReason",
     "no_wait_app.signal_or_start:NotSignaledOrStarted": "NoWaitSignalOrStartReason",
     "no_wait_app.repeat.send:NotSent": "NoWaitRepeatSendReason",
+    "no_wait_app.repeat.keyed_send:NotSent": "NoWaitRepeatKeyedSendReason",
     "no_wait_app.repeat.send_batch:NotSent": "NoWaitRepeatBatchSendReason",
+    "no_wait_app.repeat.keyed_send_batch:NotSent": "NoWaitRepeatKeyedBatchSendReason",
     "no_wait_app.repeat.start:NotStarted": "NoWaitRepeatStartReason",
+    "no_wait_app.repeat.keyed_start:NotStarted": "NoWaitRepeatKeyedStartReason",
     "no_wait_app.repeat.start_batch:NotStarted": "NoWaitRepeatBatchStartReason",
+    "no_wait_app.repeat.keyed_start_batch:NotStarted": "NoWaitRepeatKeyedBatchStartReason",
     "no_wait_app.repeat.signal:NotSignaled": "NoWaitRepeatSignalReason",
     "app.rerun.task:NotRerun": "TaskRerunReason",
     "app.rerun.workflow:NotRerun": "WorkflowRerunReason",
     "app.rerun_keyed.task:NotRerun": "KeyedTaskRerunReason",
     "app.rerun_keyed.workflow:NotRerun": "KeyedWorkflowRerunReason",
     "app.repeat.send:NotSent": "RepeatSendReason",
+    "app.repeat.keyed_send:NotSent": "RepeatKeyedSendReason",
     "app.repeat.send:MaybeSent": "MaybeReason",
+    "app.repeat.keyed_send:MaybeKeyedSent": "MaybeKeyedReason",
     "app.repeat.send_batch:NotSent": "RepeatBatchSendReason",
+    "app.repeat.keyed_send_batch:NotSent": "RepeatKeyedBatchSendReason",
     "app.repeat.start:NotStarted": "RepeatStartReason",
+    "app.repeat.keyed_start:NotStarted": "RepeatKeyedStartReason",
     "app.repeat.start_batch:NotStarted": "RepeatBatchStartReason",
+    "app.repeat.keyed_start_batch:NotStarted": "RepeatKeyedBatchStartReason",
     "app.repeat.signal:NotSignaled": "RepeatSignalReason",
     "app.repeat.rerun_task:NotRerun": "RepeatTaskRerunReason",
     "app.repeat.rerun_workflow:NotRerun": "RepeatWorkflowRerunReason",
+    "app.repeat.keyed_rerun_task:NotRerun": "RepeatKeyedTaskRerunReason",
+    "app.repeat.keyed_rerun_workflow:NotRerun": "RepeatKeyedWorkflowRerunReason",
     "app.run_for_key:NotRead": "RunForKeyReason",
     "calls_now.send:NotSent": "TxSendReason",
     "calls_after_commit.send_keyed:NotSent": "TxKeyedSendReason",
@@ -335,6 +346,8 @@ def collect(model: model_module.Model) -> tuple[dict[str, CodeSet], list[ReasonS
                 continue
             coded = {r: code_set_of(model, r, profile_of(call.id, r, profiles[call.id], model), code_sets)
                      for r in use.reasons if r in CODED}
+            if "LostReply" in use.reasons and call.lost_reply is not None and call.lost_reply.fixed == "SAME_CALL_AGAIN":
+                coded["LostReply"] = "RepairBySameCall"
             if len(use.reasons) == 1:
                 continue
             key = f"{call.id}:{use.name}"

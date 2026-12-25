@@ -183,7 +183,7 @@ export async function chargeOneOff(charge: ChargeInput): Promise<Reply> {
       };
     case "NOT_SENT":
       return replyFor(sent.reason);
-    case "MAYBE_SENT": {
+    case "MAYBE_KEYED_SENT": {
       const answer = replyFor(sent.reason);
       return { status: answer.status, body: { ...answer.body, run_id: sent.run.id.toText() } };
     }
@@ -228,7 +228,7 @@ export async function approveInvoice(
     case "SIGNALED":
       return decisionReply(signaled.sent);
     case "NOT_SIGNALED":
-    case "MAYBE_SIGNALED":
+    case "MAYBE_KEYED_SIGNALED":
       return replyFor(signaled.reason);
     default:
       return signaled satisfies never;

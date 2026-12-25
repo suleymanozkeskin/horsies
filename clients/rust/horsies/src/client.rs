@@ -29,8 +29,8 @@ use crate::outcomes::{
     PublishedWaitAnswer, Repeatable, ReplayAnswer, ReplyWaitAnswer, RequestEndOutcome, RerunHeld,
     RerunOnCommit, RerunOutcome, RunForKeyAnswer, ScheduleCreateOutcome, ScheduleFireOutcome,
     SendBatchHeld, SendHeld, SendOutcome, SentOnCommit, SignalHeld, SignalOrStartHeld,
-    SignalOrStartOutcome, SignalOutcome, Signaled, StartBatchHeld, StartHeld, StartOutcome,
-    VersionMoveOutcome, WaitAnswer, WaitError, WorkerStopped,
+    SignalOrStartOutcome, Signaled, StartBatchHeld, StartHeld, StartOutcome, VersionMoveOutcome,
+    WaitAnswer, WaitError, WorkerStopped,
 };
 use crate::reasons::*;
 use crate::run_filters::RunFilter;
@@ -2352,7 +2352,7 @@ impl Client {
         &self,
         run: &W,
         signal: SignalCall<P, R, K>,
-    ) -> SignalOutcome<R, SignalReason, LostReply<K>> {
+    ) -> K::Outcome<R, SignalReason> {
         crate::calls::signal(&self.runner(), run, signal).await
     }
     /// Signals the key's open run, or starts a run with the key and the signal, in one transaction. The signal has a dedup

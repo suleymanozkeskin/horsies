@@ -213,7 +213,7 @@ export const sweepOverdueInvoicesBody = implement(
         case "KEY_CONFLICT":
           break; // an earlier sweep sent today's reminder
         case "NOT_SENT":
-        case "MAYBE_SENT":
+        case "MAYBE_KEYED_SENT":
           break; // the next hourly sweep tries again with the same key
         default:
           // language rule: TypeScript checks a switch for every case only through a never check: this line fails

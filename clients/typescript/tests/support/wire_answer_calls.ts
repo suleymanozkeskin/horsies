@@ -187,21 +187,21 @@ function inBothTransactions(calls: Readonly<Record<string, (calls: any) => Promi
 }
 
 /** `app.repeat` of the `MAYBE_...` that `lostCall` gives when its reply is lost. */
-function repeatOf(lostCall: Call, call: string, runs: "task" | "workflow"): Call {
+function repeatOf(lostCall: Call, call: string, runs: "task" | "workflow", keying: "UNKEYED" | "KEYED" = "UNKEYED"): Call {
   const run = { kind: runs, id: runs === "task" ? TASK_UUID : WORKFLOW_UUID };
 
   const record = {
     class: "OutcomeUnknown",
     code: "OUTCOME_UNKNOWN",
-    retry: "ONLY_AS_REPEAT",
+    retry: keying === "KEYED" ? "SAME_CALL_AGAIN" : "ONLY_AS_REPEAT",
     subject: { call, target: { kind: "run", run } },
     detail: "the detail",
-    lost_call: { call, new_runs: call === "SIGNAL" ? [] : [run], text: "sample lost call", keying: "UNKEYED" },
+    lost_call: { call, new_runs: call === "SIGNAL" ? [] : [run], text: "sample lost call", keying },
   };
 
   const lostReply = { answered: false, meta: Buffer.from(JSON.stringify(record)), values: Buffer.alloc(0) };
 
-  // SAFETY: a lost unkeyed write gives the `MAYBE_...` of its verb, which `repeat` takes.
+  // SAFETY: a lost write gives the `MAYBE_...` of its verb, which `repeat` takes.
   return async (app) => app.repeat((await lostCall(appOver(lostReply))) as Repeatable<object>);
 }
 
@@ -358,6 +358,13 @@ export const CALLS: Readonly<Record<string, Readonly<Record<string, Call>>>> = {
     "app.repeat.signal": repeatOf((app) => app.signal(FLOW_RUN, SampleQuestion, { n: 1 }), "SIGNAL", "workflow"),
     "app.repeat.rerun_task": repeatOf((app) => app.rerun(TASK_RUN, REASON), "RERUN", "task"),
     "app.repeat.rerun_workflow": repeatOf((app) => app.rerun(FLOW_RUN, REASON), "RERUN", "workflow"),
+    "app.repeat.keyed_send": repeatOf((app) => app.sendKeyed(SampleTask, 1, { key: KEY }), "SEND", "task", "KEYED"),
+    "app.repeat.keyed_send_batch": repeatOf((app) => app.sendBatchKeyed(SampleTask, [{ input: 1, key: KEY }]), "SEND_BATCH", "task", "KEYED"),
+    "app.repeat.keyed_start": repeatOf((app) => app.startKeyed(SampleFlow, 1, { key: KEY }), "START", "workflow", "KEYED"),
+    "app.repeat.keyed_start_batch": repeatOf((app) => app.startBatchKeyed(SampleFlow, [{ input: 1, key: KEY }]), "START_BATCH", "workflow", "KEYED"),
+    "app.repeat.keyed_signal": repeatOf((app) => app.signal(FLOW_RUN, SampleQuestion, { n: 1 }, { dedupKey: "d" }), "SIGNAL", "workflow", "KEYED"),
+    "app.repeat.keyed_rerun_task": repeatOf((app) => app.rerunKeyed(TASK_RUN, { ...REASON, key: KEY }), "RERUN", "task", "KEYED"),
+    "app.repeat.keyed_rerun_workflow": repeatOf((app) => app.rerunKeyed(FLOW_RUN, { ...REASON, key: KEY }), "RERUN", "workflow", "KEYED"),
   },
   read_task_state: { "app.state.task": (app) => app.state(TASK_RUN) },
   read_workflow_state: {

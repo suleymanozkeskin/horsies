@@ -4427,6 +4427,191 @@ code_set!(RepeatBatchStartInvalid => InvalidCallCode {
     DeadlineNotAfterDueTime, DueTimeOverMaximum,
 });
 
+/// The `DeployError` codes of the calls of profile `repeat_keyed_batch_send`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RepeatKeyedBatchSendDeploy {
+    TaskNotRegistered,
+    QueueNotRegistered,
+    QueueNotServedForTaskMode,
+    RetentionClassNotRegistered,
+    RunLimitNotRegistered,
+    RunLimitOfDefinitionDiffers,
+    ClusterSettingsNotRegistered,
+    SendsAndStartsTurnedOff,
+    ClientClockSkewTooLarge,
+    ValueOverRegisteredLimit,
+    BatchTooLarge,
+    RunValueUnreadable,
+    ValueCodecRefused,
+    TaskNotQueued,
+}
+
+code_set!(RepeatKeyedBatchSendDeploy => DeployCode {
+    TaskNotRegistered, QueueNotRegistered, QueueNotServedForTaskMode, RetentionClassNotRegistered,
+    RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff,
+    ClientClockSkewTooLarge, ValueOverRegisteredLimit, BatchTooLarge, RunValueUnreadable, ValueCodecRefused,
+    TaskNotQueued,
+});
+
+/// The `InvalidCall` codes of the calls of profile `repeat_keyed_batch_send`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RepeatKeyedBatchSendInvalid {
+    DeadlineNotAfterDueTime,
+    DueTimeOverMaximum,
+}
+
+code_set!(RepeatKeyedBatchSendInvalid => InvalidCallCode {
+    DeadlineNotAfterDueTime, DueTimeOverMaximum,
+});
+
+/// The `DeployError` codes of the calls of profile `repeat_keyed_batch_start`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RepeatKeyedBatchStartDeploy {
+    WorkflowVersionNotRegistered,
+    RetentionClassNotRegistered,
+    RunLimitNotRegistered,
+    RunLimitOfDefinitionDiffers,
+    ClusterSettingsNotRegistered,
+    SendsAndStartsTurnedOff,
+    ClientClockSkewTooLarge,
+    ValueOverRegisteredLimit,
+    BatchTooLarge,
+    RunValueUnreadable,
+    ValueCodecRefused,
+    WakeUpRouteNotRegistered,
+}
+
+code_set!(RepeatKeyedBatchStartDeploy => DeployCode {
+    WorkflowVersionNotRegistered, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
+    ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
+    BatchTooLarge, RunValueUnreadable, ValueCodecRefused, WakeUpRouteNotRegistered,
+});
+
+/// The `InvalidCall` codes of the calls of profile `repeat_keyed_batch_start`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RepeatKeyedBatchStartInvalid {
+    DeadlineNotAfterDueTime,
+    DueTimeOverMaximum,
+}
+
+code_set!(RepeatKeyedBatchStartInvalid => InvalidCallCode {
+    DeadlineNotAfterDueTime, DueTimeOverMaximum,
+});
+
+/// The `DeployError` codes of the calls of profile `repeat_keyed_send`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RepeatKeyedSendDeploy {
+    TaskNotRegistered,
+    QueueNotRegistered,
+    QueueNotServedForTaskMode,
+    RetentionClassNotRegistered,
+    RunLimitNotRegistered,
+    RunLimitOfDefinitionDiffers,
+    ClusterSettingsNotRegistered,
+    SendsAndStartsTurnedOff,
+    ClientClockSkewTooLarge,
+    ValueOverRegisteredLimit,
+    RunValueUnreadable,
+    ValueCodecRefused,
+    TaskNotQueued,
+}
+
+code_set!(RepeatKeyedSendDeploy => DeployCode {
+    TaskNotRegistered, QueueNotRegistered, QueueNotServedForTaskMode, RetentionClassNotRegistered,
+    RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff,
+    ClientClockSkewTooLarge, ValueOverRegisteredLimit, RunValueUnreadable, ValueCodecRefused, TaskNotQueued,
+});
+
+/// The `InvalidCall` codes of the calls of profile `repeat_keyed_send`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RepeatKeyedSendInvalid {
+    DeadlineNotAfterDueTime,
+    DueTimeOverMaximum,
+}
+
+code_set!(RepeatKeyedSendInvalid => InvalidCallCode {
+    DeadlineNotAfterDueTime, DueTimeOverMaximum,
+});
+
+/// The `DeployError` codes of the calls of profile `repeat_keyed_start`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RepeatKeyedStartDeploy {
+    WorkflowVersionNotRegistered,
+    RetentionClassNotRegistered,
+    RunLimitNotRegistered,
+    RunLimitOfDefinitionDiffers,
+    ClusterSettingsNotRegistered,
+    SendsAndStartsTurnedOff,
+    ClientClockSkewTooLarge,
+    ValueOverRegisteredLimit,
+    RunValueUnreadable,
+    ValueCodecRefused,
+    WakeUpRouteNotRegistered,
+}
+
+code_set!(RepeatKeyedStartDeploy => DeployCode {
+    WorkflowVersionNotRegistered, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
+    ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
+    RunValueUnreadable, ValueCodecRefused, WakeUpRouteNotRegistered,
+});
+
+/// The `InvalidCall` codes of the calls of profile `repeat_keyed_start`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RepeatKeyedStartInvalid {
+    DeadlineNotAfterDueTime,
+    DueTimeOverMaximum,
+}
+
+code_set!(RepeatKeyedStartInvalid => InvalidCallCode {
+    DeadlineNotAfterDueTime, DueTimeOverMaximum,
+});
+
+/// The `DeployError` codes of the calls of profile `repeat_keyed_task_rerun`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RepeatKeyedTaskRerunDeploy {
+    TaskNotRegistered,
+    QueueNotRegistered,
+    QueueNotServedForTaskMode,
+    RetentionClassNotRegistered,
+    RunLimitNotRegistered,
+    RunLimitOfDefinitionDiffers,
+    ClusterSettingsNotRegistered,
+    SendsAndStartsTurnedOff,
+    ClientClockSkewTooLarge,
+    ValueOverRegisteredLimit,
+    RunValueUnreadable,
+    ValueCodecRefused,
+    TaskNotQueued,
+}
+
+code_set!(RepeatKeyedTaskRerunDeploy => DeployCode {
+    TaskNotRegistered, QueueNotRegistered, QueueNotServedForTaskMode, RetentionClassNotRegistered,
+    RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff,
+    ClientClockSkewTooLarge, ValueOverRegisteredLimit, RunValueUnreadable, ValueCodecRefused, TaskNotQueued,
+});
+
+/// The `DeployError` codes of the calls of profile `repeat_keyed_workflow_rerun`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RepeatKeyedWorkflowRerunDeploy {
+    WorkflowVersionNotRegistered,
+    RetentionClassNotRegistered,
+    RunLimitNotRegistered,
+    RunLimitOfDefinitionDiffers,
+    ClusterSettingsNotRegistered,
+    SendsAndStartsTurnedOff,
+    ClientClockSkewTooLarge,
+    ValueOverRegisteredLimit,
+    RunValueUnreadable,
+    ValueCodecRefused,
+    WakeUpRouteNotRegistered,
+}
+
+code_set!(RepeatKeyedWorkflowRerunDeploy => DeployCode {
+    WorkflowVersionNotRegistered, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
+    ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
+    RunValueUnreadable, ValueCodecRefused, WakeUpRouteNotRegistered,
+});
+
 /// The `DeployError` codes of the calls of profile `repeat_send`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RepeatSendDeploy {
@@ -9166,6 +9351,26 @@ pub enum MaybeReason {
 
 maybe_reason_set!(MaybeReason { LostReply, OutcomeUnknowable });
 
+/// The reasons of `app.repeat.keyed_send:NotSent`.
+#[derive(Debug, Clone)]
+pub enum RepeatKeyedSendReason {
+    RepeatRefusedFirstCallNotCommitted(RepeatRefusedFirstCallNotCommitted),
+    RunLimitFull(RunLimitFull),
+    InvalidCall(InvalidCall<RepeatKeyedSendInvalid>),
+    DeployError(DeployError<RepeatKeyedSendDeploy>),
+}
+
+reason_set!(RepeatKeyedSendReason { RepeatRefusedFirstCallNotCommitted, RunLimitFull, InvalidCall, DeployError });
+
+/// The reasons of `app.repeat.keyed_send:MaybeKeyedSent`, `no_wait_app.repeat.keyed_send:MaybeKeyedSent`, `app.repeat.keyed_send_batch:MaybeKeyedBatchSent`, `no_wait_app.repeat.keyed_send_batch:MaybeKeyedBatchSent`, `app.repeat.keyed_start:MaybeKeyedStarted`, `no_wait_app.repeat.keyed_start:MaybeKeyedStarted`, `app.repeat.keyed_start_batch:MaybeKeyedBatchStarted`, `no_wait_app.repeat.keyed_start_batch:MaybeKeyedBatchStarted`, `app.repeat.keyed_signal:MaybeKeyedSignaled`, `no_wait_app.repeat.keyed_signal:MaybeKeyedSignaled`, `app.repeat.keyed_rerun_task:MaybeKeyedRerun`, `app.repeat.keyed_rerun_workflow:MaybeKeyedRerun`.
+#[derive(Debug, Clone)]
+pub enum MaybeKeyedReason {
+    LostReply(LostReply<RepairBySameCall>),
+    OutcomeUnknowable(OutcomeUnknowable),
+}
+
+maybe_reason_set!(MaybeKeyedReason { LostReply, OutcomeUnknowable });
+
 /// The reasons of `no_wait_app.repeat.send:NotSent`.
 #[derive(Debug, Clone)]
 pub enum NoWaitRepeatSendReason {
@@ -9178,6 +9383,18 @@ pub enum NoWaitRepeatSendReason {
 
 reason_set!(NoWaitRepeatSendReason { RepeatRefusedFirstCallNotCommitted, RunLimitFull, AttemptLostClaim, InvalidCall, DeployError });
 
+/// The reasons of `no_wait_app.repeat.keyed_send:NotSent`.
+#[derive(Debug, Clone)]
+pub enum NoWaitRepeatKeyedSendReason {
+    RepeatRefusedFirstCallNotCommitted(RepeatRefusedFirstCallNotCommitted),
+    RunLimitFull(RunLimitFull),
+    AttemptLostClaim(AttemptLostClaim),
+    InvalidCall(InvalidCall<RepeatKeyedSendInvalid>),
+    DeployError(DeployError<RepeatKeyedSendDeploy>),
+}
+
+reason_set!(NoWaitRepeatKeyedSendReason { RepeatRefusedFirstCallNotCommitted, RunLimitFull, AttemptLostClaim, InvalidCall, DeployError });
+
 /// The reasons of `app.repeat.send_batch:NotSent`.
 #[derive(Debug, Clone)]
 pub enum RepeatBatchSendReason {
@@ -9189,6 +9406,19 @@ pub enum RepeatBatchSendReason {
 }
 
 reason_set!(RepeatBatchSendReason { RepeatRefusedFirstCallNotCommitted, BatchItemRefused, BatchItemRunLimitFull, InvalidCall, DeployError });
+
+/// The reasons of `app.repeat.keyed_send_batch:NotSent`.
+#[derive(Debug, Clone)]
+pub enum RepeatKeyedBatchSendReason {
+    RepeatRefusedFirstCallNotCommitted(RepeatRefusedFirstCallNotCommitted),
+    BatchItemRefused(BatchItemRefused),
+    BatchItemKeyConflict(BatchItemKeyConflict),
+    BatchItemRunLimitFull(BatchItemRunLimitFull),
+    InvalidCall(InvalidCall<RepeatKeyedBatchSendInvalid>),
+    DeployError(DeployError<RepeatKeyedBatchSendDeploy>),
+}
+
+reason_set!(RepeatKeyedBatchSendReason { RepeatRefusedFirstCallNotCommitted, BatchItemRefused, BatchItemKeyConflict, BatchItemRunLimitFull, InvalidCall, DeployError });
 
 /// The reasons of `no_wait_app.repeat.send_batch:NotSent`.
 #[derive(Debug, Clone)]
@@ -9203,6 +9433,20 @@ pub enum NoWaitRepeatBatchSendReason {
 
 reason_set!(NoWaitRepeatBatchSendReason { RepeatRefusedFirstCallNotCommitted, BatchItemRefused, BatchItemRunLimitFull, AttemptLostClaim, InvalidCall, DeployError });
 
+/// The reasons of `no_wait_app.repeat.keyed_send_batch:NotSent`.
+#[derive(Debug, Clone)]
+pub enum NoWaitRepeatKeyedBatchSendReason {
+    RepeatRefusedFirstCallNotCommitted(RepeatRefusedFirstCallNotCommitted),
+    BatchItemRefused(BatchItemRefused),
+    BatchItemKeyConflict(BatchItemKeyConflict),
+    BatchItemRunLimitFull(BatchItemRunLimitFull),
+    AttemptLostClaim(AttemptLostClaim),
+    InvalidCall(InvalidCall<RepeatKeyedBatchSendInvalid>),
+    DeployError(DeployError<RepeatKeyedBatchSendDeploy>),
+}
+
+reason_set!(NoWaitRepeatKeyedBatchSendReason { RepeatRefusedFirstCallNotCommitted, BatchItemRefused, BatchItemKeyConflict, BatchItemRunLimitFull, AttemptLostClaim, InvalidCall, DeployError });
+
 /// The reasons of `app.repeat.start:NotStarted`.
 #[derive(Debug, Clone)]
 pub enum RepeatStartReason {
@@ -9213,6 +9457,17 @@ pub enum RepeatStartReason {
 }
 
 reason_set!(RepeatStartReason { RepeatRefusedFirstCallNotCommitted, RunLimitFull, InvalidCall, DeployError });
+
+/// The reasons of `app.repeat.keyed_start:NotStarted`.
+#[derive(Debug, Clone)]
+pub enum RepeatKeyedStartReason {
+    RepeatRefusedFirstCallNotCommitted(RepeatRefusedFirstCallNotCommitted),
+    RunLimitFull(RunLimitFull),
+    InvalidCall(InvalidCall<RepeatKeyedStartInvalid>),
+    DeployError(DeployError<RepeatKeyedStartDeploy>),
+}
+
+reason_set!(RepeatKeyedStartReason { RepeatRefusedFirstCallNotCommitted, RunLimitFull, InvalidCall, DeployError });
 
 /// The reasons of `no_wait_app.repeat.start:NotStarted`.
 #[derive(Debug, Clone)]
@@ -9226,6 +9481,18 @@ pub enum NoWaitRepeatStartReason {
 
 reason_set!(NoWaitRepeatStartReason { RepeatRefusedFirstCallNotCommitted, RunLimitFull, AttemptLostClaim, InvalidCall, DeployError });
 
+/// The reasons of `no_wait_app.repeat.keyed_start:NotStarted`.
+#[derive(Debug, Clone)]
+pub enum NoWaitRepeatKeyedStartReason {
+    RepeatRefusedFirstCallNotCommitted(RepeatRefusedFirstCallNotCommitted),
+    RunLimitFull(RunLimitFull),
+    AttemptLostClaim(AttemptLostClaim),
+    InvalidCall(InvalidCall<RepeatKeyedStartInvalid>),
+    DeployError(DeployError<RepeatKeyedStartDeploy>),
+}
+
+reason_set!(NoWaitRepeatKeyedStartReason { RepeatRefusedFirstCallNotCommitted, RunLimitFull, AttemptLostClaim, InvalidCall, DeployError });
+
 /// The reasons of `app.repeat.start_batch:NotStarted`.
 #[derive(Debug, Clone)]
 pub enum RepeatBatchStartReason {
@@ -9237,6 +9504,19 @@ pub enum RepeatBatchStartReason {
 }
 
 reason_set!(RepeatBatchStartReason { RepeatRefusedFirstCallNotCommitted, BatchItemRefused, BatchItemRunLimitFull, InvalidCall, DeployError });
+
+/// The reasons of `app.repeat.keyed_start_batch:NotStarted`.
+#[derive(Debug, Clone)]
+pub enum RepeatKeyedBatchStartReason {
+    RepeatRefusedFirstCallNotCommitted(RepeatRefusedFirstCallNotCommitted),
+    BatchItemRefused(BatchItemRefused),
+    BatchItemKeyConflict(BatchItemKeyConflict),
+    BatchItemRunLimitFull(BatchItemRunLimitFull),
+    InvalidCall(InvalidCall<RepeatKeyedBatchStartInvalid>),
+    DeployError(DeployError<RepeatKeyedBatchStartDeploy>),
+}
+
+reason_set!(RepeatKeyedBatchStartReason { RepeatRefusedFirstCallNotCommitted, BatchItemRefused, BatchItemKeyConflict, BatchItemRunLimitFull, InvalidCall, DeployError });
 
 /// The reasons of `no_wait_app.repeat.start_batch:NotStarted`.
 #[derive(Debug, Clone)]
@@ -9251,7 +9531,21 @@ pub enum NoWaitRepeatBatchStartReason {
 
 reason_set!(NoWaitRepeatBatchStartReason { RepeatRefusedFirstCallNotCommitted, BatchItemRefused, BatchItemRunLimitFull, AttemptLostClaim, InvalidCall, DeployError });
 
-/// The reasons of `app.repeat.signal:NotSignaled`.
+/// The reasons of `no_wait_app.repeat.keyed_start_batch:NotStarted`.
+#[derive(Debug, Clone)]
+pub enum NoWaitRepeatKeyedBatchStartReason {
+    RepeatRefusedFirstCallNotCommitted(RepeatRefusedFirstCallNotCommitted),
+    BatchItemRefused(BatchItemRefused),
+    BatchItemKeyConflict(BatchItemKeyConflict),
+    BatchItemRunLimitFull(BatchItemRunLimitFull),
+    AttemptLostClaim(AttemptLostClaim),
+    InvalidCall(InvalidCall<RepeatKeyedBatchStartInvalid>),
+    DeployError(DeployError<RepeatKeyedBatchStartDeploy>),
+}
+
+reason_set!(NoWaitRepeatKeyedBatchStartReason { RepeatRefusedFirstCallNotCommitted, BatchItemRefused, BatchItemKeyConflict, BatchItemRunLimitFull, AttemptLostClaim, InvalidCall, DeployError });
+
+/// The reasons of `app.repeat.signal:NotSignaled`, `app.repeat.keyed_signal:NotSignaled`.
 #[derive(Debug, Clone)]
 pub enum RepeatSignalReason {
     RepeatRefusedFirstCallNotCommitted(RepeatRefusedFirstCallNotCommitted),
@@ -9269,7 +9563,7 @@ pub enum RepeatSignalReason {
 
 reason_set!(RepeatSignalReason { RepeatRefusedFirstCallNotCommitted, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, RunAlreadyEnded, SignalRefusedWorkflowRunEnding, SignalBufferFull, SignalDedupKeyConflict, InvalidCall, DeployError });
 
-/// The reasons of `no_wait_app.repeat.signal:NotSignaled`.
+/// The reasons of `no_wait_app.repeat.signal:NotSignaled`, `no_wait_app.repeat.keyed_signal:NotSignaled`.
 #[derive(Debug, Clone)]
 pub enum NoWaitRepeatSignalReason {
     RepeatRefusedFirstCallNotCommitted(RepeatRefusedFirstCallNotCommitted),
@@ -9304,6 +9598,22 @@ pub enum RepeatTaskRerunReason {
 
 reason_set!(RepeatTaskRerunReason { RepeatRefusedFirstCallNotCommitted, RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RunLimitFull, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, DeployError });
 
+/// The reasons of `app.repeat.keyed_rerun_task:NotRerun`.
+#[derive(Debug, Clone)]
+pub enum RepeatKeyedTaskRerunReason {
+    RepeatRefusedFirstCallNotCommitted(RepeatRefusedFirstCallNotCommitted),
+    RerunRefusedSourceCompleted(RerunRefusedSourceCompleted),
+    RerunRefusedSourceNotEnded(RerunRefusedSourceNotEnded),
+    RunLimitFull(RunLimitFull),
+    RunNotFound(RunNotFound),
+    RunDroppedByRetention(RunDroppedByRetention),
+    RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
+    RunOfAnotherDefinition(RunOfAnotherDefinition),
+    DeployError(DeployError<RepeatKeyedTaskRerunDeploy>),
+}
+
+reason_set!(RepeatKeyedTaskRerunReason { RepeatRefusedFirstCallNotCommitted, RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RunLimitFull, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, DeployError });
+
 /// The reasons of `app.repeat.rerun_workflow:NotRerun`.
 #[derive(Debug, Clone)]
 pub enum RepeatWorkflowRerunReason {
@@ -9320,6 +9630,23 @@ pub enum RepeatWorkflowRerunReason {
 }
 
 reason_set!(RepeatWorkflowRerunReason { RepeatRefusedFirstCallNotCommitted, RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunLimitFull, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, DeployError });
+
+/// The reasons of `app.repeat.keyed_rerun_workflow:NotRerun`.
+#[derive(Debug, Clone)]
+pub enum RepeatKeyedWorkflowRerunReason {
+    RepeatRefusedFirstCallNotCommitted(RepeatRefusedFirstCallNotCommitted),
+    RerunRefusedSourceCompleted(RerunRefusedSourceCompleted),
+    RerunRefusedSourceNotEnded(RerunRefusedSourceNotEnded),
+    RerunSourceIsChild(RerunSourceIsChild),
+    RunLimitFull(RunLimitFull),
+    RunNotFound(RunNotFound),
+    RunDroppedByRetention(RunDroppedByRetention),
+    RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
+    RunOfAnotherDefinition(RunOfAnotherDefinition),
+    DeployError(DeployError<RepeatKeyedWorkflowRerunDeploy>),
+}
+
+reason_set!(RepeatKeyedWorkflowRerunReason { RepeatRefusedFirstCallNotCommitted, RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunLimitFull, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, DeployError });
 
 /// The reasons of `app.run_for_key:NotRead`.
 #[derive(Debug, Clone)]
@@ -10719,53 +11046,59 @@ pub mod in_root {
         LimitReadDeploy, LimitReadInvalid, LimitReadReason, LimitReadTransient, LimitRunsReadDeploy,
         LimitRunsReadInvalid, LimitRunsReadReason, LimitRunsReadTransient, LimitSetMaxOpenDeploy,
         LimitSetMaxOpenInvalid, LimitSetMaxOpenReason, LimitSetMaxOpenTransient, ListRunsDeploy, ListRunsInvalid,
-        ListRunsReason, ListRunsTransient, MaybeReason, NoWaitBatchSendReason, NoWaitBatchStartReason,
+        ListRunsReason, ListRunsTransient, MaybeKeyedReason, MaybeReason, NoWaitBatchSendReason, NoWaitBatchStartReason,
         NoWaitKeyedBatchSendReason, NoWaitKeyedBatchStartReason, NoWaitKeyedSendReason, NoWaitKeyedStartReason,
-        NoWaitRepeatBatchSendReason, NoWaitRepeatBatchStartReason, NoWaitRepeatSendReason, NoWaitRepeatSignalReason,
-        NoWaitRepeatStartReason, NoWaitRequestEndReason, NoWaitSendReason, NoWaitSignalOrStartReason,
-        NoWaitSignalReason, NoWaitStartReason, NoWaitTaskCancelReason, NoWaitUnblockReason, NoWaitVersionMoveReason,
-        NoWaitWorkflowCommandReason, NodeEndCancel, NodeEndDeadline, NodeEndFailure, NodeEndReason, OpsReadDeploy,
-        OpsReadReason, OpsReadTransient, OpsRegisteredWorkflowDeploy, OpsRegisteredWorkflowInvalid,
-        OpsRegisteredWorkflowTransient, OutboxInstallDeploy, OutboxInstallInvalid, OutboxInstallReason,
-        OutboxInstallTransient, OutputWaitDeploy, OutputWaitInvalid, OutputWaitReason, OutputWaitTransient,
-        PageReadReason, ParseHeldCallInvalid, ParseInvalid, ParseLostInvalid, PublishedReadDeploy, PublishedReadInvalid,
-        PublishedReadReason, PublishedReadTransient, PublishedWaitDeploy, PublishedWaitInvalid, PublishedWaitReason,
-        PublishedWaitTransient, QueueCommandDeploy, QueueCommandInvalid, QueueCommandReason, QueueCommandTransient,
-        QueueReadDeploy, QueueReadInvalid, QueueReadReason, QueueReadTransient, ReadByIdDeploy, ReadByIdTransient,
-        ReadPagesDeploy, ReadPagesInvalid, ReadPagesTransient, ReadReason, ReasonCode, RecordedCommandInvalid,
-        RecordedKeyedNewRunReason, RecordedKeyedSendInvalid, RecordedNewRunReason, RecordedPublishedReadInvalid,
-        RecordedPublishedReadReason, RecordedReadInvalid, RecordedReadReason, RecordedRequestEndInvalid,
-        RecordedRequestEndReason, RecordedSendInvalid, RecordedSignalInvalid, RecordedSignalOrStartInvalid,
-        RecordedSignalOrStartReason, RecordedSignalReason, RecordedTaskCancelReason, RecordedUnblockReason,
-        RecordedValueInvalid, RecordedVersionMoveInvalid, RecordedVersionMoveReason, RecordedWorkflowCommandReason,
-        RegisteredWorkflowReason, RepeatBatchSendDeploy, RepeatBatchSendInvalid, RepeatBatchSendReason,
-        RepeatBatchStartDeploy, RepeatBatchStartInvalid, RepeatBatchStartReason, RepeatSendDeploy, RepeatSendInvalid,
-        RepeatSendReason, RepeatSignalDeploy, RepeatSignalInvalid, RepeatSignalReason, RepeatStartDeploy,
-        RepeatStartInvalid, RepeatStartReason, RepeatTaskRerunDeploy, RepeatTaskRerunReason, RepeatWorkflowRerunDeploy,
-        RepeatWorkflowRerunReason, ReplayTestDeploy, ReplayTestInvalid, ReplayTestReason, ReplayTestTransient,
-        ReplyWaitDeploy, ReplyWaitInvalid, ReplyWaitReason, ReplyWaitTransient, RequestEndReason, RunForKeyDeploy,
-        RunForKeyInvalid, RunForKeyReason, RunForKeyTransient, RunUntilIdleReason, RunWaitDeploy, RunWaitInvalid,
-        RunWaitTransient, ScheduleChangeDeploy, ScheduleChangeInvalid, ScheduleChangeReason, ScheduleChangeTransient,
-        ScheduleCreateDeploy, ScheduleCreateInvalid, ScheduleCreateReason, ScheduleCreateTransient, ScheduleFireDeploy,
-        ScheduleFireInvalid, ScheduleFireReason, ScheduleFireTransient, ScheduleFiresDeploy, ScheduleFiresInvalid,
-        ScheduleFiresReadReason, ScheduleFiresTransient, SchedulePauseDeploy, SchedulePauseInvalid, SchedulePauseReason,
-        SchedulePauseTransient, ScheduleReadDeploy, ScheduleReadInvalid, ScheduleReadReason, ScheduleReadTransient,
-        ScheduleRemoveReason, SendDeploy, SendInvalid, SendReason, SendTransient, ServeDeploy, ServeInvalid,
-        ServeReason, ServeTransient, SignalDeploy, SignalInvalid, SignalOrStartDeploy, SignalOrStartInvalid,
-        SignalOrStartReason, SignalOrStartTransient, SignalReason, SignalTransient, SignalWaitEndCancel,
-        SignalWaitEndFailure, SignalWaitEndReason, StartDeploy, StartInvalid, StartReason, StartTransient,
-        StateReadDeploy, StateReadInvalid, StateReadTransient, StepEndCancel, StepEndDeadline, StepEndFailure,
-        StepEndReason, TaskCancelReason, TaskRerunDeploy, TaskRerunInvalid, TaskRerunReason, TaskRerunTransient,
-        TaskRunEndCancel, TaskRunEndDeadline, TaskRunEndFailure, TaskRunEndReason, TestClockAdvanceDeploy,
-        TestClockAdvanceInvalid, TestClockAdvanceTransient, TestClockNowDeploy, TestClockNowTransient, TestCreateDeploy,
-        TestCreateInvalid, TestCreateTransient, TestRunDeploy, TestRunTransient, TestRunUntilIdleDeploy,
-        TestRunUntilIdleInvalid, TestRunUntilIdleTransient, TestRuntimeReason, TestServiceReason, TokenChangeWaitDeploy,
-        TokenChangeWaitInvalid, TokenChangeWaitReason, TokenChangeWaitTransient, TokenPublishedWaitDeploy,
-        TokenPublishedWaitInvalid, TokenPublishedWaitReason, TokenPublishedWaitTransient, UnblockReason,
-        VersionMoveDeploy, VersionMoveInvalid, VersionMoveReason, VersionMoveTransient, WaitReadReason,
-        WorkerDrainDeploy, WorkerDrainInvalid, WorkerDrainReason, WorkerDrainTransient, WorkflowCommandReason,
-        WorkflowRerunDeploy, WorkflowRerunInvalid, WorkflowRerunReason, WorkflowRerunTransient, WorkflowRunEndCancel,
-        WorkflowRunEndDeadline, WorkflowRunEndFailure, WorkflowRunReadReason,
+        NoWaitRepeatBatchSendReason, NoWaitRepeatBatchStartReason, NoWaitRepeatKeyedBatchSendReason,
+        NoWaitRepeatKeyedBatchStartReason, NoWaitRepeatKeyedSendReason, NoWaitRepeatKeyedStartReason,
+        NoWaitRepeatSendReason, NoWaitRepeatSignalReason, NoWaitRepeatStartReason, NoWaitRequestEndReason,
+        NoWaitSendReason, NoWaitSignalOrStartReason, NoWaitSignalReason, NoWaitStartReason, NoWaitTaskCancelReason,
+        NoWaitUnblockReason, NoWaitVersionMoveReason, NoWaitWorkflowCommandReason, NodeEndCancel, NodeEndDeadline,
+        NodeEndFailure, NodeEndReason, OpsReadDeploy, OpsReadReason, OpsReadTransient, OpsRegisteredWorkflowDeploy,
+        OpsRegisteredWorkflowInvalid, OpsRegisteredWorkflowTransient, OutboxInstallDeploy, OutboxInstallInvalid,
+        OutboxInstallReason, OutboxInstallTransient, OutputWaitDeploy, OutputWaitInvalid, OutputWaitReason,
+        OutputWaitTransient, PageReadReason, ParseHeldCallInvalid, ParseInvalid, ParseLostInvalid, PublishedReadDeploy,
+        PublishedReadInvalid, PublishedReadReason, PublishedReadTransient, PublishedWaitDeploy, PublishedWaitInvalid,
+        PublishedWaitReason, PublishedWaitTransient, QueueCommandDeploy, QueueCommandInvalid, QueueCommandReason,
+        QueueCommandTransient, QueueReadDeploy, QueueReadInvalid, QueueReadReason, QueueReadTransient, ReadByIdDeploy,
+        ReadByIdTransient, ReadPagesDeploy, ReadPagesInvalid, ReadPagesTransient, ReadReason, ReasonCode,
+        RecordedCommandInvalid, RecordedKeyedNewRunReason, RecordedKeyedSendInvalid, RecordedNewRunReason,
+        RecordedPublishedReadInvalid, RecordedPublishedReadReason, RecordedReadInvalid, RecordedReadReason,
+        RecordedRequestEndInvalid, RecordedRequestEndReason, RecordedSendInvalid, RecordedSignalInvalid,
+        RecordedSignalOrStartInvalid, RecordedSignalOrStartReason, RecordedSignalReason, RecordedTaskCancelReason,
+        RecordedUnblockReason, RecordedValueInvalid, RecordedVersionMoveInvalid, RecordedVersionMoveReason,
+        RecordedWorkflowCommandReason, RegisteredWorkflowReason, RepeatBatchSendDeploy, RepeatBatchSendInvalid,
+        RepeatBatchSendReason, RepeatBatchStartDeploy, RepeatBatchStartInvalid, RepeatBatchStartReason,
+        RepeatKeyedBatchSendDeploy, RepeatKeyedBatchSendInvalid, RepeatKeyedBatchSendReason,
+        RepeatKeyedBatchStartDeploy, RepeatKeyedBatchStartInvalid, RepeatKeyedBatchStartReason, RepeatKeyedSendDeploy,
+        RepeatKeyedSendInvalid, RepeatKeyedSendReason, RepeatKeyedStartDeploy, RepeatKeyedStartInvalid,
+        RepeatKeyedStartReason, RepeatKeyedTaskRerunDeploy, RepeatKeyedTaskRerunReason, RepeatKeyedWorkflowRerunDeploy,
+        RepeatKeyedWorkflowRerunReason, RepeatSendDeploy, RepeatSendInvalid, RepeatSendReason, RepeatSignalDeploy,
+        RepeatSignalInvalid, RepeatSignalReason, RepeatStartDeploy, RepeatStartInvalid, RepeatStartReason,
+        RepeatTaskRerunDeploy, RepeatTaskRerunReason, RepeatWorkflowRerunDeploy, RepeatWorkflowRerunReason,
+        ReplayTestDeploy, ReplayTestInvalid, ReplayTestReason, ReplayTestTransient, ReplyWaitDeploy, ReplyWaitInvalid,
+        ReplyWaitReason, ReplyWaitTransient, RequestEndReason, RunForKeyDeploy, RunForKeyInvalid, RunForKeyReason,
+        RunForKeyTransient, RunUntilIdleReason, RunWaitDeploy, RunWaitInvalid, RunWaitTransient, ScheduleChangeDeploy,
+        ScheduleChangeInvalid, ScheduleChangeReason, ScheduleChangeTransient, ScheduleCreateDeploy,
+        ScheduleCreateInvalid, ScheduleCreateReason, ScheduleCreateTransient, ScheduleFireDeploy, ScheduleFireInvalid,
+        ScheduleFireReason, ScheduleFireTransient, ScheduleFiresDeploy, ScheduleFiresInvalid, ScheduleFiresReadReason,
+        ScheduleFiresTransient, SchedulePauseDeploy, SchedulePauseInvalid, SchedulePauseReason, SchedulePauseTransient,
+        ScheduleReadDeploy, ScheduleReadInvalid, ScheduleReadReason, ScheduleReadTransient, ScheduleRemoveReason,
+        SendDeploy, SendInvalid, SendReason, SendTransient, ServeDeploy, ServeInvalid, ServeReason, ServeTransient,
+        SignalDeploy, SignalInvalid, SignalOrStartDeploy, SignalOrStartInvalid, SignalOrStartReason,
+        SignalOrStartTransient, SignalReason, SignalTransient, SignalWaitEndCancel, SignalWaitEndFailure,
+        SignalWaitEndReason, StartDeploy, StartInvalid, StartReason, StartTransient, StateReadDeploy, StateReadInvalid,
+        StateReadTransient, StepEndCancel, StepEndDeadline, StepEndFailure, StepEndReason, TaskCancelReason,
+        TaskRerunDeploy, TaskRerunInvalid, TaskRerunReason, TaskRerunTransient, TaskRunEndCancel, TaskRunEndDeadline,
+        TaskRunEndFailure, TaskRunEndReason, TestClockAdvanceDeploy, TestClockAdvanceInvalid, TestClockAdvanceTransient,
+        TestClockNowDeploy, TestClockNowTransient, TestCreateDeploy, TestCreateInvalid, TestCreateTransient,
+        TestRunDeploy, TestRunTransient, TestRunUntilIdleDeploy, TestRunUntilIdleInvalid, TestRunUntilIdleTransient,
+        TestRuntimeReason, TestServiceReason, TokenChangeWaitDeploy, TokenChangeWaitInvalid, TokenChangeWaitReason,
+        TokenChangeWaitTransient, TokenPublishedWaitDeploy, TokenPublishedWaitInvalid, TokenPublishedWaitReason,
+        TokenPublishedWaitTransient, UnblockReason, VersionMoveDeploy, VersionMoveInvalid, VersionMoveReason,
+        VersionMoveTransient, WaitReadReason, WorkerDrainDeploy, WorkerDrainInvalid, WorkerDrainReason,
+        WorkerDrainTransient, WorkflowCommandReason, WorkflowRerunDeploy, WorkflowRerunInvalid, WorkflowRerunReason,
+        WorkflowRerunTransient, WorkflowRunEndCancel, WorkflowRunEndDeadline, WorkflowRunEndFailure,
+        WorkflowRunReadReason,
     };
 }
 

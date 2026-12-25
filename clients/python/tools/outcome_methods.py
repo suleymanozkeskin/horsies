@@ -14,6 +14,12 @@ TYPE_PARAMETER_OF_A_LOST_WRITE: dict[str, str] = {
     'MaybeBatchStarted': 'R',
     'MaybeSignaled': 'S',
     'MaybeRerun': 'R',
+    'MaybeKeyedSent': 'R',
+    'MaybeKeyedBatchSent': 'R',
+    'MaybeKeyedStarted': 'R',
+    'MaybeKeyedBatchStarted': 'R',
+    'MaybeKeyedSignaled': 'S',
+    'MaybeKeyedRerun': 'R',
 }
 """The first type parameter of each class of a write whose reply was lost, as the stub names it."""
 
@@ -39,6 +45,7 @@ EXTRA_FIELDS: dict[str, tuple[str, ...]] = {
 METHODS: dict[tuple[str, str], str] = {
     **{(name, 'to_text'): to_text_of(name) for name in EXTRA_FIELDS},
     ('MaybeSignaled', '_sent_type'): SENT_TYPE_MARKER,
+    ('MaybeKeyedSignaled', '_sent_type'): SENT_TYPE_MARKER,
     ('MaybeSignaledOrStarted', '_sent_type'): SENT_TYPE_MARKER,
 }
 
@@ -138,8 +145,9 @@ WHOLE_CLASSES['Err'] = '@final\nclass Err' + OK_ERR.split('\n\n\n@final\nclass E
 FUNCTIONS: dict[str, str] = {
     'parse_lost_call': '''\
 def parse_lost_call(text: str) -> Ok[LostCall] | Err[InvalidCall[ParseInvalid]]:
-    """Reads back the stored `to_text()` of any `Maybe...` outcome that `app.repeat` takes (a write with no key). A
-    typed form for one definition: `task.parse_lost_send`, `workflow.parse_lost_start`."""
+    """Reads back the stored `to_text()` of any `Maybe...` outcome that `app.repeat` takes: the outcome of a call with a
+    key is a `MaybeKeyed...`. Typed forms for one definition: `task.parse_lost_send`, `task.parse_lost_keyed_send`,
+    `workflow.parse_lost_start`, `workflow.parse_lost_keyed_start`."""
     from horsies.core.lost_calls import parse_lost_call_text
 
     return parse_lost_call_text(text)''',

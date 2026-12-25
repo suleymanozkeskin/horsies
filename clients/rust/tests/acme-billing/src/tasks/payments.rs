@@ -221,7 +221,7 @@ impl Task for SweepOverdueInvoices {
                 // An earlier sweep sent today's reminder.
                 KeyedSendOutcome::AlreadySent(_) | KeyedSendOutcome::KeyConflict(_) => {}
                 // The next hourly sweep tries again with the same key.
-                KeyedSendOutcome::NotSent(_) | KeyedSendOutcome::MaybeSent(_) => {}
+                KeyedSendOutcome::NotSent(_) | KeyedSendOutcome::MaybeKeyedSent(_) => {}
             }
         }
         Ok(DunningSummary {

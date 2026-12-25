@@ -1019,7 +1019,7 @@ impl Client {
         &self,
         run: &W,
         signal: SignalCall<P, R, K>,
-    ) -> SignalOutcome<R, SignalReason, LostReply<K>> {
+    ) -> K::Outcome<R, SignalReason> {
         self.runtime
             .run("Client::signal", self.inner.signal(run, signal))
     }
@@ -1417,7 +1417,7 @@ impl NoWaitApp {
         &self,
         run: &W,
         signal: SignalCall<P, R, K>,
-    ) -> SignalOutcome<R, NoWaitSignalReason, LostReply<K>> {
+    ) -> K::Outcome<R, NoWaitSignalReason> {
         self.runtime
             .run("NoWaitApp::signal", self.inner.signal(run, signal))
     }

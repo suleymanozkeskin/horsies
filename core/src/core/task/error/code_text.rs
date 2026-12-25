@@ -21,7 +21,7 @@ use crate::core::defaults::DECLARED_ERROR_CODE_MAX_BYTES;
 /// One list, read by the declared-code rule of
 /// [`super::DeclaredErrorCodes::parse`] and [`super::CustomCode::parse`]: the
 /// outcome kinds and the names and codes of the reasons of the model, sorted.
-pub const RESERVED_DECLARED_ERROR_CODES: [&str; 175] = [
+pub const RESERVED_DECLARED_ERROR_CODES: [&str; 181] = [
     "ALREADY_FIRED",
     "ALREADY_IN_TARGET_STATE",
     "ALREADY_RERUN",
@@ -89,6 +89,12 @@ pub const RESERVED_DECLARED_ERROR_CODES: [&str; 175] = [
     "MAYBE_BATCH_STARTED",
     "MAYBE_COMMITTED",
     "MAYBE_FIRED",
+    "MAYBE_KEYED_BATCH_SENT",
+    "MAYBE_KEYED_BATCH_STARTED",
+    "MAYBE_KEYED_RERUN",
+    "MAYBE_KEYED_SENT",
+    "MAYBE_KEYED_SIGNALED",
+    "MAYBE_KEYED_STARTED",
     "MAYBE_READER_REGISTERED",
     "MAYBE_READER_REMOVED",
     "MAYBE_RERUN",
@@ -446,6 +452,7 @@ mod tests {
             "ALREADY_RERUN",
             "KEYED_BATCH_SENT",
             "KEYED_BATCH_STARTED",
+            "MAYBE_KEYED_SENT",
         ] {
             assert_eq!(
                 CustomCode::parse(code),

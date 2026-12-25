@@ -43,7 +43,6 @@ FLAT_REASON_CODE_PARTS = ("ReasonCode", "TransientCode", "DeployCode", "CallerTr
 NO_OUTCOME_FAMILIES = ("progress", "lifecycle")
 EXISTENCE_FAMILIES = ("value", "builder")
 LOST_REPLY = "LostReply"
-REPEATABLE_RETRY = "ONLY_AS_REPEAT"
 
 
 class Reporter(Protocol):
@@ -113,6 +112,13 @@ def _expected(call: model_module.Call, held: tuple[model_module.OutcomeUse, ...]
             continue
         expected.setdefault(use.name, set()).update(use.reasons)
     return expected
+
+
+def _expected_of_form(model: model_module.Model, call: model_module.Call, key: bool | None) -> dict[str, set[str]]:
+    """The outcomes of one form of a call: the Maybe of a call with its key input is the keyed one."""
+    of_the_form = {use.name for use in model_module.outcomes_of_form(call.outcomes, model.outcomes, key)}
+    of_the_other_form = {use.name for use in call.outcomes} - of_the_form
+    return {name: reasons for name, reasons in _expected(call).items() if name not in of_the_other_form}
 
 
 def _merge(forms: list[dict[str, Any]]) -> dict[str, Any]:
@@ -268,7 +274,7 @@ def check_call(model: model_module.Model, language: str, call: model_module.Call
         for form in mine:
             label = f"{subject} [{form['member']}{' keyed' if form.get('key') is True else ''}]"
             compare_shape(model, call, form, label, report)
-            compare_outcomes(call, expected, form["outcomes"], form.get("key"), label, report,
+            compare_outcomes(call, _expected_of_form(model, call, form.get("key")), form["outcomes"], form.get("key"), label, report,
                              absent_codes(model, language))
 
 
@@ -432,19 +438,20 @@ def check_held(model: model_module.Model, facts: dict[str, Any], report: Reporte
 
 def expected_repeat(model: model_module.Model) -> dict[tuple[str, str], bool]:
     """(Maybe outcome, LostReply retry) -> whether app.repeat takes it."""
-    repeatable = {call.repeat_of for call in model.calls if call.repeat_of is not None}
+    repeatable = {
+        (call.repeat_of, call.lost_reply.fixed)
+        for call in model.calls if call.repeat_of is not None and call.lost_reply is not None
+    }
     pairs: dict[tuple[str, str], bool] = {}
     for call in model.calls:
         if call.lost_reply is None:
             continue
         rule = call.lost_reply
-        retries = {rule.fixed} if rule.fixed is not None else {rule.with_key, rule.without_key}
-        for use in call.outcomes:
-            if LOST_REPLY not in use.reasons:
-                continue
-            for retry in retries:
-                if retry is not None:
-                    pairs[(use.name, retry)] = retry == REPEATABLE_RETRY and use.name in repeatable
+        forms = [(None, rule.fixed)] if rule.fixed is not None else [(True, rule.with_key), (False, rule.without_key)]
+        for keyed, retry in forms:
+            for use in model_module.outcomes_of_form(call.outcomes, model.outcomes, keyed):
+                if LOST_REPLY in use.reasons and retry is not None:
+                    pairs[(use.name, retry)] = (use.name, retry) in repeatable
     return pairs
 
 

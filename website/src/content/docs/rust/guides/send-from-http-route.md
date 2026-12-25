@@ -42,7 +42,7 @@ pub async fn send_receipt(
             StatusCode::SERVICE_UNAVAILABLE,
             format!("not sent: {} (retry: {})", reason.code(), reason.retry()),
         ),
-        KeyedSendOutcome::MaybeSent(maybe) => (
+        KeyedSendOutcome::MaybeKeyedSent(maybe) => (
             StatusCode::ACCEPTED,
             format!("call send_keyed again with the same call: {}", maybe.reason),
         ),
@@ -60,8 +60,8 @@ pub fn router(app: Arc<Client>) -> Router {
   answers 409 and names the run that holds the key.
 - `KeyedSendOutcome::NotSent(reason)` wrote nothing. `reason.retry()` says what must change before a second call can
   work; `RetryCondition::AfterCallChange` is a client mistake, `AfterTargetStateChange` means the state of the target refuses the call now, and `Later` is transient.
-- `KeyedSendOutcome::MaybeSent(maybe)` means the reply was lost. Call the same `send_keyed` again with the same call
-  and key: a keyed send is repaired by the same call, never with `app.repeat`.
+- `KeyedSendOutcome::MaybeKeyedSent(maybe)` means the reply was lost. Call the same `send_keyed` again with the same call
+  and key, or call `app.repeat(maybe)`: both are safe for a send with a key.
 - A request with no key uses `app.send(call)` and gives `SendOutcome`; a lost reply there is repaired with
   `app.repeat(maybe)`. See [Sending Tasks](/horsies/rust/tasks/sending-tasks/).
 

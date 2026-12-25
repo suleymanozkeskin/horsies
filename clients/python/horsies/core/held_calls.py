@@ -198,17 +198,17 @@ _RUNLESS_VERBS: frozenset[HeldVerb] = frozenset({HeldVerb.SIGNAL})
 
 _WRITE_VERB: dict[HeldVerb, WriteVerb] = {
     HeldVerb.TASK_SEND: WriteVerb.SEND,
-    HeldVerb.TASK_SEND_KEYED: WriteVerb.SEND,
+    HeldVerb.TASK_SEND_KEYED: WriteVerb.KEYED_SEND,
     HeldVerb.TASK_SEND_BATCH: WriteVerb.SEND_BATCH,
-    HeldVerb.TASK_SEND_BATCH_KEYED: WriteVerb.SEND_BATCH,
+    HeldVerb.TASK_SEND_BATCH_KEYED: WriteVerb.KEYED_SEND_BATCH,
     HeldVerb.TASK_RERUN: WriteVerb.RERUN,
-    HeldVerb.TASK_RERUN_KEYED: WriteVerb.RERUN,
+    HeldVerb.TASK_RERUN_KEYED: WriteVerb.KEYED_RERUN,
     HeldVerb.WORKFLOW_START: WriteVerb.START,
-    HeldVerb.WORKFLOW_START_KEYED: WriteVerb.START,
+    HeldVerb.WORKFLOW_START_KEYED: WriteVerb.KEYED_START,
     HeldVerb.WORKFLOW_START_BATCH: WriteVerb.START_BATCH,
-    HeldVerb.WORKFLOW_START_BATCH_KEYED: WriteVerb.START_BATCH,
+    HeldVerb.WORKFLOW_START_BATCH_KEYED: WriteVerb.KEYED_START_BATCH,
     HeldVerb.WORKFLOW_RERUN: WriteVerb.RERUN,
-    HeldVerb.WORKFLOW_RERUN_KEYED: WriteVerb.RERUN,
+    HeldVerb.WORKFLOW_RERUN_KEYED: WriteVerb.KEYED_RERUN,
     HeldVerb.SIGNAL: WriteVerb.SIGNAL,
     HeldVerb.SIGNAL_OR_START: WriteVerb.SIGNAL_OR_START,
 }
