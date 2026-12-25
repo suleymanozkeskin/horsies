@@ -770,7 +770,7 @@ jobs:
         run: >-
           group-verify-step.sh pyright-clean
           uv run --no-sync pyright -p pyproject.toml horsies tools
-          tests/*.py tests/docs_examples tests/e2e/generated tests/e2e/history
+          tests/*.py tests/docs_examples tests/e2e
           tests/extension tests/integration tests/typing tests/unit
 
       - name: Run the unit tests

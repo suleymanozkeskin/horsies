@@ -146,12 +146,12 @@ jobs:
           unzip -o -j dist/horsies-*.whl 'horsies/_core*.so' -d clients/python/horsies
 
       # Strict pyright over the package, its tools and its tests, with the
-      # settings of pyproject.toml. Of tests/e2e, the list has two folders so far.
+      # settings of pyproject.toml.
       - name: Typecheck the package, the tools and the tests
         working-directory: clients/python
         run: >-
           uv run --no-sync pyright -p pyproject.toml horsies tools
-          tests/*.py tests/docs_examples tests/e2e/generated tests/e2e/history
+          tests/*.py tests/docs_examples tests/e2e
           tests/extension tests/integration tests/typing tests/unit
 
       # kein-slop: code that leaves types, states and failures unnamed. `doctor`

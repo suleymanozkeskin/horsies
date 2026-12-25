@@ -14,7 +14,7 @@ import inspect
 import json
 import sys
 import uuid
-from collections.abc import Awaitable, Callable, Generator, Iterator
+from collections.abc import Awaitable, Callable, Generator
 from contextlib import contextmanager
 from datetime import timedelta
 from enum import Enum
@@ -146,7 +146,7 @@ class Recorder:
         self.value_codec: horsies.ValueCodec | None = None
 
     @contextmanager
-    def wrap(self) -> Iterator[None]:
+    def wrap(self) -> Generator[None]:
         originals: list[tuple[type[RawValue], str, object]] = []
         recorder = self
 
