@@ -22,8 +22,8 @@ from horsies import (
     WorkflowRunQuarantined,
     WorkflowRunQuarantinedEvent,
     WorkflowRunQuarantinedWhilePaused,
+    WorkflowRunFacts,
     WorkflowRunState,
-    WorkflowRunStatus,
 )
 
 from .clients import TicketingClient
@@ -37,7 +37,7 @@ from .domain import (
 from .escalation import QuarantineTicketOpened, notify_escalation_case
 
 
-def current_quarantine(status: WorkflowRunStatus) -> Quarantine | None:
+def current_quarantine(status: WorkflowRunState) -> Quarantine | None:
     """The quarantine of a workflow run in a quarantined state; None when the run is not quarantined."""
     match status:
         case WorkflowRunQuarantined(quarantine=quarantine) | WorkflowRunQuarantinedWhilePaused(quarantine=quarantine):
@@ -49,7 +49,7 @@ def current_quarantine(status: WorkflowRunStatus) -> Quarantine | None:
 SAME_CALL_TRIES = 3
 
 
-async def _read_state(app: AsyncHorsies, run_id: WorkflowRunId) -> Found[WorkflowRunState] | NotRead:
+async def _read_state(app: AsyncHorsies, run_id: WorkflowRunId) -> Found[WorkflowRunFacts] | NotRead:
     """The state of a run named by its id alone. The feed event does not say whether the run is a durable-function
     run or a graph run, so `app.workflow_run` finds the ref of its form first."""
     match await app.workflow_run(run_id):
@@ -59,7 +59,7 @@ async def _read_state(app: AsyncHorsies, run_id: WorkflowRunId) -> Found[Workflo
             return failure
 
 
-def _ref_of_form(run_id: WorkflowRunId, state: WorkflowRunState) -> AnyWorkflowRunRef:
+def _ref_of_form(run_id: WorkflowRunId, state: WorkflowRunFacts) -> AnyWorkflowRunRef:
     match state.form:
         case RunForm.GRAPH:
             return GraphRunRef.of_id(run_id)

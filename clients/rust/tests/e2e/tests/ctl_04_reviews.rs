@@ -6,7 +6,7 @@ use std::time::Instant;
 use horsies::{
     AttemptEnd, AttemptFacts, CancelCause, CancelScope, Client, CommandOutcome, EndHooksAnswer,
     NoError, Origin, RunEndKind, RunId, SendOutcome, StartOutcome, TaskCancelReason,
-    TaskRunEndCancel, TaskRunEndReason, TaskRunOpenCode, TaskRunStatus, WaitAnswer, WaitError,
+    TaskRunEndCancel, TaskRunEndReason, TaskRunOpenCode, TaskRunState, WaitAnswer, WaitError,
 };
 use horsies_e2e::harness::{Scenario, producer, wait_for_workers, wait_until, when_range_open};
 use horsies_e2e::helpers::wait_for_end;
@@ -106,7 +106,7 @@ async fn wait_cancelled<In, T>(
         .await
         .unwrap_or_else(|reason| panic!("{subject}: state: {reason}"));
     match state.state {
-        TaskRunStatus::Ended(ended) => {
+        TaskRunState::Ended(ended) => {
             // guarantee: C16
             assert_eq!(ended.end, RunEndKind::Cancelled, "{subject}: state end")
         }
@@ -155,9 +155,9 @@ async fn wait_task_completed_done(app: &Client, run: &TaskRef) -> Done {
     }
 }
 
-fn check_task_state_cancelled(state: &horsies::TaskRunStatus, subject: &str) {
+fn check_task_state_cancelled(state: &horsies::TaskRunState, subject: &str) {
     match state {
-        TaskRunStatus::Ended(ended) => {
+        TaskRunState::Ended(ended) => {
             assert_eq!(ended.end, RunEndKind::Cancelled, "{subject}: state {state}")
         }
         other => panic!("{subject}: state {other}"),
@@ -329,7 +329,7 @@ async fn scenario(mode: Mode) {
         .await
         .unwrap_or_else(|reason| panic!("state of archive hook: {reason}"));
     match waiting.state {
-        TaskRunStatus::Open(open) => assert_eq!(
+        TaskRunState::Open(open) => assert_eq!(
             open.code,
             TaskRunOpenCode::Waiting,
             "archive hook state code"
@@ -484,7 +484,7 @@ async fn ctl_04_leave_to_body_task_is_not_killed_after_its_grace() {
         .await
         .unwrap_or_else(|reason| panic!("state of hold_left: {reason}"));
     match left_state.state {
-        TaskRunStatus::Open(_) => {}
+        TaskRunState::Open(_) => {}
         other => panic!("hold_left ended or was killed after its grace: {other}"),
     }
     assert!(
@@ -559,7 +559,7 @@ async fn ctl_04_a_claimed_task_cancelled_before_its_begin_ends_cancelled_with_no
         async || match app.state(&victim).await {
             Ok(state) => matches!(
                 state.state,
-                TaskRunStatus::Open(open) if open.code == TaskRunOpenCode::Claimed
+                TaskRunState::Open(open) if open.code == TaskRunOpenCode::Claimed
             )
             .then_some(()),
             Err(reason) => panic!("state of victim: {reason}"),

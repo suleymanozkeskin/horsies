@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use horsies::{
     AttemptEnd, AttemptFacts, BuiltInCode, ChildProcessExitKind, Client, EndedBy, HistoryRow,
     HorsiesError, Origin, Reason, RunEndKind, RunId, RunSummary, StartOutcome, StepError, StepKind,
-    TaskRunId, TaskRunQueue, TaskRunState, TaskRunStatus, Timestamp, WakeUpEndCode, WorkerId,
+    TaskRunFacts, TaskRunId, TaskRunQueue, TaskRunState, Timestamp, WakeUpEndCode, WorkerId,
     WorkflowRunEvent,
 };
 use horsies_core::text_forms::TaskRunIdText;
@@ -132,7 +132,7 @@ async fn attempts_of_step(app: &Client, name: &str, id: horsies::TaskRunId) -> V
     }
 }
 
-async fn step_task_state(app: &Client, name: &str, id: horsies::TaskRunId) -> TaskRunState {
+async fn step_task_state(app: &Client, name: &str, id: horsies::TaskRunId) -> TaskRunFacts {
     let state = match name {
         "compute_fee" => app.state(&program::compute_fee_ref(id)).await,
         "quote_fx" => app.state(&program::quote_fx_ref(id)).await,
@@ -485,7 +485,7 @@ async fn scenario(mode: Mode) {
             "{name}: {state:?}"
         );
         assert!(
-            matches!(state.state, TaskRunStatus::Ended(_)),
+            matches!(state.state, TaskRunState::Ended(_)),
             "{name}: {state:?}"
         );
     }
@@ -498,7 +498,7 @@ async fn scenario(mode: Mode) {
             "{name}: {state:?}"
         );
         assert!(
-            matches!(state.state, TaskRunStatus::Ended(_)),
+            matches!(state.state, TaskRunState::Ended(_)),
             "{name}: {state:?}"
         );
     }

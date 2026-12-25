@@ -33,7 +33,7 @@ def _descendants(worker: subprocess.Popen[str]) -> list[psutil.Process]:
     return psutil.Process(worker.pid).children(recursive=True)
 
 
-async def _state_code(app: horsies.AsyncHorsies, run: horsies.AnyTaskRunRef) -> horsies.TaskRunStatus:
+async def _state_code(app: horsies.AsyncHorsies, run: horsies.AnyTaskRunRef) -> horsies.TaskRunState:
     found = await app.state(run)
     # guarantee: L10
     assert isinstance(found, horsies.Found), found

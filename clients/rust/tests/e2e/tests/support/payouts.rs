@@ -8,7 +8,7 @@ use horsies::{
     Client, CommandOutcome, DurableRunEndReason, GraphRunEndReason, HistoryRow, Origin,
     PauseReason, RunEndKind, RunId, RunningSteps, StateChangeCause, StepFacts, WaitAnswer,
     WaitError, WorkflowRef, WorkflowRunEndCancel, WorkflowRunEndDeadline, WorkflowRunEndFailure,
-    WorkflowRunEvent, WorkflowRunOpenCode, WorkflowRunStatus,
+    WorkflowRunEvent, WorkflowRunOpenCode, WorkflowRunState,
 };
 use horsies_e2e::harness::{wait_until, when_range_open};
 use horsies_e2e::helpers::wait_for_end;
@@ -182,7 +182,7 @@ async fn wait_state<W: WorkflowRef>(app: &Client, run: &W, reason: &PauseReason,
         async || match app.state(run).await {
             Ok(state) => matches!(
                 &state.state,
-                WorkflowRunStatus::Paused(paused) if paused.pause_reason == *reason
+                WorkflowRunState::Paused(paused) if paused.pause_reason == *reason
             )
             .then_some(()),
             Err(error) => panic!("state of {}: {error}", run.id()),
@@ -196,7 +196,7 @@ async fn wait_state<W: WorkflowRef>(app: &Client, run: &W, reason: &PauseReason,
 pub async fn wait_state_of<W: WorkflowRef>(
     app: &Client,
     run: &W,
-    wanted: impl Fn(&WorkflowRunStatus) -> bool,
+    wanted: impl Fn(&WorkflowRunState) -> bool,
     what: &str,
 ) {
     wait_until(
@@ -360,7 +360,7 @@ pub async fn paused_batch(
         |state| {
             matches!(
                 state,
-                WorkflowRunStatus::Paused(paused) if paused.pause_reason == PauseReason::Operator
+                WorkflowRunState::Paused(paused) if paused.pause_reason == PauseReason::Operator
             )
         },
         &format!("{label}: paused"),
@@ -396,7 +396,7 @@ pub async fn paused_batch(
     assert!(
         matches!(
             &state.state,
-            WorkflowRunStatus::Paused(paused) if paused.pause_reason == PauseReason::Operator
+            WorkflowRunState::Paused(paused) if paused.pause_reason == PauseReason::Operator
         ),
         "{label}: state while paused: {state:?}"
     );
@@ -446,7 +446,7 @@ pub async fn cancelled_batch(
                 |state| {
                     matches!(
                         state,
-                        WorkflowRunStatus::Open(open) if open.code == WorkflowRunOpenCode::Ending
+                        WorkflowRunState::Open(open) if open.code == WorkflowRunOpenCode::Ending
                     )
                 },
                 &format!("{label}: ENDING while the steps run"),
