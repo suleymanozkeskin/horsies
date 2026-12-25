@@ -122,7 +122,7 @@ NEIGHBOUR_BLOCKED_LOOP
 NEIGHBOUR_STUCK
 ```
 
-`ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, `TASK_TIMEOUT`, `TASK_STUCK` and `TASK_BLOCKED_EVENT_LOOP` name a culprit. They are not in that list. Name them in `on=` only when the task should retry after its own crash or timeout. A policy that names `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` must also name every code of `PROCESS_LOSS_CODES`: `horsies check` refuses it otherwise (`CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`).
+`ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, `TASK_TIMEOUT`, `TASK_STUCK` and `TASK_BLOCKED_EVENT_LOOP` name a culprit. They are not in that list. Name them in `on=` only when the task should retry after its own crash or timeout. `*TIMEOUT_CODES` names the two codes of a timeout. A policy that names `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` must also name every code of `PROCESS_LOSS_CODES`: `horsies check` refuses it otherwise (`CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`).
 
 A task that is not idempotent should use `attempt.operation_key` as the equality key at the outside system and `attempt.fencing_token` where the outside system can refuse a lower token. See [Fencing Token](/horsies/concepts/fencing-token/).
 

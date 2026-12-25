@@ -139,6 +139,7 @@ import { Instant as engine_Instant } from "../engine/value_kinds.ts";
 import { ok as engine_ok } from "../engine/results.ts";
 import { err as engine_err } from "../engine/results.ts";
 import { PROCESS_LOSS_CODES as engine_PROCESS_LOSS_CODES } from "../engine/results.ts";
+import { TIMEOUT_CODES as engine_TIMEOUT_CODES } from "../engine/results.ts";
 import { TaskRunId as engine_TaskRunId } from "../engine/ids.ts";
 import { WorkflowRunId as engine_WorkflowRunId } from "../engine/ids.ts";
 import { QuarantineId as engine_QuarantineId } from "../engine/ids.ts";
@@ -196,6 +197,10 @@ export const err: T.errApi = engine_err;
 /** The six `ATTEMPT_LOST_...` codes, `NEIGHBOUR_BLOCKED_LOOP` and `NEIGHBOUR_STUCK`: an attempt that a process loss
  * ended and that the attempt did not cause. A retry policy names them with `on: [..., ...PROCESS_LOSS_CODES]`. */
 export const PROCESS_LOSS_CODES: T.PROCESS_LOSS_CODESApi = engine_PROCESS_LOSS_CODES;
+
+/** The codes of an attempt that ran longer than its `timeout`: `TASK_TIMEOUT`, or `TASK_STUCK` when its body did not
+ * stop. A policy with `TASK_TIMEOUT` alone does not retry a stuck attempt: write `on: [..., ...TIMEOUT_CODES]`. */
+export const TIMEOUT_CODES: T.TIMEOUT_CODESApi = engine_TIMEOUT_CODES;
 export const TaskRunId: T.TaskRunIdApi = engine_TaskRunId;
 export const WorkflowRunId: T.WorkflowRunIdApi = engine_WorkflowRunId;
 export const QuarantineId: T.QuarantineIdApi = engine_QuarantineId;
