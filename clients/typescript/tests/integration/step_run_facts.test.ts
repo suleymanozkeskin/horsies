@@ -72,7 +72,7 @@ const parentFlow = defineDurableFunction({
   queue: WF_QUEUE,
   deadline: Duration.hours(1),
   retention: Retention.days(7),
-  waitsOn: [doubleTask, slowChild],
+  otherTargets: [doubleTask, slowChild],
 });
 
 const parentBody = implement(parentFlow, async (ctx, input) => {
@@ -167,7 +167,7 @@ const refusedParent = defineDurableFunction({
   queue: WF_QUEUE,
   deadline: Duration.hours(1),
   retention: Retention.days(7),
-  waitsOn: [limitedTask, limitedChild],
+  otherTargets: [limitedTask, limitedChild],
 });
 
 const refusedParentBody = implement(refusedParent, async (ctx, input) => {

@@ -150,7 +150,7 @@ export function program(mode: Mode, options: { readonly cooperative?: boolean } 
     output: h.object({ stage: h.string(), label: h.string() }),
     execution,
     deadline: null,
-    waitsOn: [watchTask.definition],
+    otherTargets: [watchTask.definition],
   });
 
   const watchBody = implement(watch, async (ctx, value) => {

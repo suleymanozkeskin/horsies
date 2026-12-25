@@ -121,7 +121,7 @@ def program(mode: Mode) -> Program:
 
     @horsies.durable_function(
         'lim01_orchestrate', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Resume,),
-        waits_on=(call_vendor, vendor_session),
+        other_targets=(call_vendor, vendor_session),
     )
     async def orchestrate(ctx: horsies.AsyncWorkflowContext, value: OrchestrateIn) -> horsies.WorkflowResult[Refusals]:
         step = await ctx.run_step(call_vendor, CallIn(ref=f'{value.ref}-step', hold=False))
@@ -134,7 +134,7 @@ def program(mode: Mode) -> Program:
                 return horsies.Ok(Refusals(step_code='RESUME_NEVER_CAME', child_code='RESUME_NEVER_CAME'))
 
     @horsies.durable_function(
-        'lim01_two_steps', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, waits_on=(call_vendor,),
+        'lim01_two_steps', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, other_targets=(call_vendor,),
     )
     async def two_steps(ctx: horsies.AsyncWorkflowContext, value: SessionIn) -> horsies.WorkflowResult[str]:
         # The first step takes the only place and keeps it at the gate, so the full limit refuses the second step.
