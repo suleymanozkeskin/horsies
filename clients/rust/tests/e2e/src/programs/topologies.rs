@@ -138,7 +138,7 @@ macro_rules! async_program {
                 }
 
                 async fn run(ctx: WorkflowContext, value: Job) -> Result<Done, RunStop<NoError>> {
-                    match ctx.run_step(TopTask::call(value)).await {
+                    match ctx.run_step(TopTask::step_call(value)).await {
                         Ok(done) => Ok(done),
                         Err(StepError::Failed(never)) => match never {},
                         Err(StepError::NotCompleted(failure)) => Err(failure.into()),
@@ -167,7 +167,7 @@ macro_rules! async_program {
                 }
 
                 fn build(g: &mut GraphBuilder, value: Job) -> GraphEnd<Done> {
-                    let node = g.task("only", TopTask::call(value));
+                    let node = g.task("only", TopTask::node_call(value));
                     g.end(&node, AllOf::new().completed(&node))
                 }
             }
@@ -234,7 +234,7 @@ pub mod shared_thread {
         }
 
         fn run(ctx: blocking::WorkflowContext, value: Job) -> Result<Done, RunStop<NoError>> {
-            match ctx.run_step(TopTask::call(value)) {
+            match ctx.run_step(TopTask::step_call(value)) {
                 Ok(done) => Ok(done),
                 Err(StepError::Failed(never)) => match never {},
                 Err(StepError::NotCompleted(failure)) => Err(failure.into()),
@@ -263,7 +263,7 @@ pub mod shared_thread {
         }
 
         fn build(g: &mut GraphBuilder, value: Job) -> GraphEnd<Done> {
-            let node = g.task("only", TopTask::call(value));
+            let node = g.task("only", TopTask::node_call(value));
             g.end(&node, AllOf::new().completed(&node))
         }
     }

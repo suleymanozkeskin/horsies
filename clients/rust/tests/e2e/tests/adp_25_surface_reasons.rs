@@ -1561,7 +1561,7 @@ async fn surface_02_apply_refused_for_a_task_the_worker_does_not_register() {
         "{refused:?}"
     );
     assert_eq!(refused.subject().call, CallName::CallAnswer, "{refused:?}");
-    let ApplyRefusedCause::DeployError(cause) = &refused.cause else {
+    let ApplyRefusedCause::DeployError(cause) = &*refused.cause else {
         panic!("the cause of the refused apply: {refused:?}");
     };
     assert_eq!(cause.code().text(), "TASK_NOT_REGISTERED", "{cause:?}");
@@ -2475,7 +2475,8 @@ async fn surface_02_every_held_call_text_parses_to_its_deferred_variant() {
     };
     for (label, text) in &cases {
         assert!(!text.is_empty(), "{label}");
-        let parsed = DeferredCall::parse(text)
+        let parsed = text
+            .parse::<DeferredCall>()
             .unwrap_or_else(|refused| panic!("{label}: the text did not parse: {refused}"));
         // guarantee: P8-8
         assert_eq!(

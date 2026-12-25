@@ -56,7 +56,7 @@ impl DurableFunction for Billing {
     }
     async fn run(ctx: WorkflowContext, input: u32) -> Result<u32, RunStop<NoError>> {
         if ctx.patch_applies(NEW_FLOW).await {
-            let _ = ctx.run_step(Charge::call(input)).await;
+            let _ = ctx.run_step(Charge::step_call(input)).await;
         }
         let _ = ctx.run_inline_step(Quote::inline_call(input)).await;
         let _ = ctx.patch_applies(Patch::new("inline")).await;

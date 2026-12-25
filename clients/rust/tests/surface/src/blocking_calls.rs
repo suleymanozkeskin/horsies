@@ -282,20 +282,21 @@ pub fn blocking_workflow(
     ctx: blocking::WorkflowContext,
     order: Order,
 ) -> WorkflowResult<Receipt, OrderError> {
-    let step: Result<Receipt, StepError<ChargeError>> = ctx.run_step(Charge::call(order.clone()));
+    let step: Result<Receipt, StepError<ChargeError>> =
+        ctx.run_step(Charge::step_call(order.clone()));
     let hooked = ctx.run_step_with_end_hooks(
-        Charge::call(order.clone()),
+        Charge::step_call(order.clone()),
         [horsies::EndHook::task(
             ChargeStepEnded::definition(),
             Some(Duration::from_secs(60)),
         )],
     );
-    let pending = ctx.start_step(Resize::call(order.clone()));
-    let many = ctx.start_steps(vec![Resize::call(order.clone())]);
+    let pending = ctx.start_step(Resize::step_call(order.clone()));
+    let many = ctx.start_steps(vec![Resize::step_call(order.clone())]);
     ctx.stop_steps_list(many);
     let _ = (
         ctx.run_inline_step(Charge::inline_call(order.clone())),
-        ctx.run_child(Fulfill::call(order.clone())),
+        ctx.run_child(Fulfill::child_call(order.clone())),
     );
     match ctx.run_database_step(BlockingLedger::call(order.clone())) {
         Ok(rows) => {
@@ -306,7 +307,7 @@ pub fn blocking_workflow(
         Err(StepError::Cancelled(cancelled)) => {}
         Err(StepError::DeadlinePassed(passed)) => {}
     }
-    let child = ctx.start_child(Fulfill::call(order.clone()), ChildAtParentEnd::Cancel);
+    let child = ctx.start_child(Fulfill::child_call(order.clone()), ChildAtParentEnd::Cancel);
     let (resized, ended) = ctx.wait_all((pending.clone(), child));
     ctx.stop_steps((pending.clone(),));
     ctx.stop_steps_list(vec![pending.clone()]);

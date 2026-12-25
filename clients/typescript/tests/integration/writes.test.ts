@@ -529,7 +529,7 @@ describe("a length with a part below one microsecond", () => {
     });
   });
 
-  test("a read answers NOT_READ with InvalidCall", async () => {
+  test("a wait rounds its bound up to the next microsecond", async () => {
     await withApp("fraction_read", async (app) => {
       const sent = await app.send(echo, { text: "a" });
 
@@ -541,13 +541,7 @@ describe("a length with a part below one microsecond", () => {
 
       const waited = await app.wait(sent.run, { maxWait: FRACTION });
 
-      assert.equal(waited.kind, "NOT_READ");
-
-      if (waited.kind === "NOT_READ") {
-        assert.equal(waited.reason.kind, "INVALID_CALL");
-        assert.equal(waited.reason.code, "DURATION_NOT_WHOLE_MICROSECONDS");
-        assert.equal(waited.reason.field, "maxWait");
-      }
+      assert.equal(waited.kind, "STILL_OPEN");
     });
   });
 

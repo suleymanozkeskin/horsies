@@ -93,11 +93,11 @@ macro_rules! async_program {
                 }
 
                 fn build(g: &mut GraphBuilder, value: NodeIn) -> GraphEnd<i64> {
-                    let publish = g.task("publish", Produce::call(value.clone()));
+                    let publish = g.task("publish", Produce::node_call(value.clone()));
                     g.publish_as(&publish, NODE_VALUE);
                     let after = g.task_after(
                         "after",
-                        AfterTask::call(value),
+                        AfterTask::node_call(value),
                         AllOf::new().completed(&publish),
                     );
                     g.end(&after, AllOf::new().completed(&after))

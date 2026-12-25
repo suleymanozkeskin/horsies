@@ -10,6 +10,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::client_shared::ClientShared;
 use crate::link::Link;
 use crate::registry::{CallSpecs, Registry};
 
@@ -379,17 +380,33 @@ impl IsolatedProcesses {
     }
 }
 
-/// A function that runs once in each new child process before any work, within `max_duration` (a panic or a
-/// timeout keeps the child from taking work: `DeployError` `ChildStartHookFailed`).
+/// Why the start function of a child process did not make the child ready. The `ChildStartHookFailed` of the child holds
+/// `message`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChildStartFailure {
+    pub message: String,
+}
+
+impl std::fmt::Display for ChildStartFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ChildStartFailure {}
+
+/// A function that runs once in each new child process before any work, within `max_duration`. A
+/// [`ChildStartFailure`], a timeout or a panic (a defect of the function) keeps the child from taking work:
+/// `DeployError` `ChildStartHookFailed`.
 #[derive(Clone)]
 pub struct ChildProcessStart {
-    pub(crate) function: std::sync::Arc<dyn Fn() + Send + Sync>,
+    pub(crate) function: std::sync::Arc<dyn Fn() -> Result<(), ChildStartFailure> + Send + Sync>,
     pub(crate) max_duration: Duration,
 }
 
 impl ChildProcessStart {
     pub fn new(
-        function: impl Fn() + Send + Sync + 'static,
+        function: impl Fn() -> Result<(), ChildStartFailure> + Send + Sync + 'static,
         max_duration: Duration,
     ) -> ChildProcessStart {
         ChildProcessStart {
@@ -647,12 +664,28 @@ pub enum Decoded {
     KeyDestroyed,
 }
 
-/// A value codec (encryption, compression). A codec failure or panic refuses with `DeployError`
-/// (`ValueCodecRefused`). Every process of the app declares the same codec.
-// `decode` answers `Decoded::KeyDestroyed` (v9: `None`), a named fact.
+/// Why a value codec did not encode or decode a value (a key service that is away, an authentication tag that does not
+/// match). The refusal of the call holds `message`, and a log can hold it too: write no part of the value into it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodecFailure {
+    pub message: String,
+}
+
+impl std::fmt::Display for CodecFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for CodecFailure {}
+
+/// A value codec (encryption, compression). A [`CodecFailure`] refuses the call with `DeployError`
+/// (`ValueCodecRefused`), whose detail holds the message. A panic is a defect of the codec: it refuses with the same
+/// code, and the detail says only that the codec panicked. Every process of the app declares the same codec.
+// `decode` answers `Decoded::KeyDestroyed`, a named fact (not `None`).
 pub trait ValueCodec: Send + Sync + 'static {
-    fn encode(&self, data: &[u8], context: &CodecContext) -> Vec<u8>;
-    fn decode(&self, data: &[u8], context: &CodecContext) -> Decoded;
+    fn encode(&self, data: &[u8], context: &CodecContext) -> Result<Vec<u8>, CodecFailure>;
+    fn decode(&self, data: &[u8], context: &CodecContext) -> Result<Decoded, CodecFailure>;
 }
 
 /// The configuration of a client: the database, and what `serve` runs (no worker: a sender-only process). Defaults:
@@ -786,6 +819,7 @@ pub enum CheckProblemCode {
     SleepLongerThanDeadline,
     NodeDefinitionNotInDefinitions,
     NodeDefinitionNotInCandidates,
+    NodeQueueNotInDefinitions,
     GraphNestsItselfWithoutWaitsFor,
     ChildNestingCannotEnd,
     RunLimitKeyIsNodeReference,
@@ -2200,25 +2234,8 @@ pub struct Client {
     ops: Ops,
 }
 
-/// What a client and its sub-surfaces share: the link to the core, the definitions and the host state.
-pub struct ClientShared {
-    pub(crate) link: Link,
-    pub(crate) registry: Arc<Registry>,
-    pub(crate) specs: Arc<CallSpecs>,
-    pub(crate) host: Arc<HostState>,
-    /// The log format of the client's telemetry settings. The worker
-    /// installs the core log subscriber with this format when it serves.
-    pub(crate) logs: LogFormat,
-}
-
-impl std::fmt::Debug for ClientShared {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("ClientShared")
-    }
-}
-
 /// The state of the host that all clients made by `with_give_up_after` share.
-pub struct HostState {
+pub(crate) struct HostState {
     pub(crate) notice_counter: std::sync::atomic::AtomicUsize,
     notice_handlers: std::sync::Mutex<horsies_core::host::EventHandlerSet>,
     pending_child: std::sync::Mutex<Option<crate::child::PendingChild>>,
