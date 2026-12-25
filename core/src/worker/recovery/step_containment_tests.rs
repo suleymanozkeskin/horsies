@@ -191,14 +191,27 @@ async fn a_failing_class_does_not_block_another_class_of_the_coverage() {
 async fn a_failing_leaf_does_not_block_the_other_leaves_of_the_coverage() {
     let fx = TaskSendFixture::new().await;
     let class = fx.period_14d_class;
+    // The fixture copies a database that can be older than this day (a test process that runs
+    // over midnight UTC): its first leaf is no leaf of the coverage then.
+    let _later = fx.advance_clock(Duration::from_secs(24 * 60 * 60)).await;
+    fx.ensure_coverage_now().await;
+    let leaf_of_now: String = sql::query_scalar(
+        "SELECT horsies.horsies_task_fact_leaf_name('horsies_task_runs', $1, $2)",
+    )
+    .bind(class)
+    .bind(fx.mint_id_at_db_now().await)
+    .fetch_one(&fx.pool)
+    .await
+    .unwrap();
     let parent = format!("horsies_task_runs_c{class}");
     let leaves: Vec<String> = sql::query_scalar::<String>(
         "SELECT c.relname::text FROM pg_inherits i \
          JOIN pg_class c ON c.oid = i.inhrelid \
          JOIN pg_class p ON p.oid = i.inhparent \
-         WHERE p.relname = $1 ORDER BY c.relname",
+         WHERE p.relname = $1 AND c.relname >= $2 ORDER BY c.relname",
     )
     .bind(parent)
+    .bind(leaf_of_now)
     .fetch_all(&fx.pool)
     .await
     .unwrap();
