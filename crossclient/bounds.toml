@@ -1321,6 +1321,20 @@ reason = "The arities 1 to 8 of the overloads of `waitFirst` and `waitAll` (a ty
 
 [[structural]]
 language = "typescript"
+file = "clients/typescript/horsies/src/check/body_scan.ts"
+scopes = ["scanBody.visitContextCall"]
+values = [2]
+reason = "The options are the third argument of a step call and of a child call of the context."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/horsies/src/check/body_scan.ts"
+scopes = ["scanBody.visitBuilderCall"]
+values = [3]
+reason = "The options are the fourth argument of `g.task` and of `g.child`: the node id comes first."
+
+[[structural]]
+language = "typescript"
 file = "clients/typescript/horsies/src/tools/bin.ts"
 scopes = ["run"]
 values = [2]
