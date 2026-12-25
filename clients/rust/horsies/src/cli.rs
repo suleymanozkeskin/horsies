@@ -460,7 +460,7 @@ pub fn run(client: Client) -> ExitCode {
 /// Creates the blocking client of `definitions` and `config`, and runs the command that the process arguments name on
 /// it, as [`run`] does.
 ///
-/// A refused `Client::create` is an answer of the command: `check` prints each problem on standard error and exits 2,
+/// A refused `Client::create` is an answer of the command: `check` prints each problem on standard error and exits 8,
 /// and `worker` prints them and exits 1. `--help`, `--version` and a wrong command line answer as they always do. A
 /// child process of a worker whose client is refused prints the problems and exits 1, and its worker names them.
 ///
@@ -703,7 +703,7 @@ mod tests {
 
     #[test]
     fn each_command_on_a_refused_app_prints_its_problems_with_the_exit_of_the_command() {
-        for (line, exit) in [("check", 2), ("check --live", 2), ("worker", 1)] {
+        for (line, exit) in [("check", 8), ("check --live", 8), ("worker", 1)] {
             let (status, stdout, stderr) = ran_refused(line);
             assert_eq!(status, exit, "{line}");
             assert_eq!(stdout, "", "{line}");
@@ -750,13 +750,13 @@ mod tests {
     }
 
     #[test]
-    fn a_check_that_finds_findings_only_lists_them_on_standard_error_and_exits_1() {
+    fn a_check_that_finds_findings_only_lists_them_on_standard_error_and_exits_7() {
         let finding = problem(
             CheckSeverity::Finding,
             CheckProblemCode::BodyScanBoundReached,
         );
         let (status, stdout, stderr) = ran(&app(Ok(passed(vec![finding]))), "check");
-        assert_eq!(status, 1);
+        assert_eq!(status, 7);
         assert!(stdout.starts_with("check passed: 3 definitions, 1 builders\n"));
         assert_eq!(
             stderr,
@@ -767,7 +767,7 @@ mod tests {
     }
 
     #[test]
-    fn a_check_that_finds_a_problem_lists_every_item_on_standard_error_and_exits_2() {
+    fn a_check_that_finds_a_problem_lists_every_item_on_standard_error_and_exits_8() {
         let items = vec![
             problem(CheckSeverity::Problem, CheckProblemCode::ValueOutOfBound),
             problem(
@@ -776,7 +776,7 @@ mod tests {
             ),
         ];
         let (status, stdout, stderr) = ran(&app(Err(invalid(items))), "check");
-        assert_eq!(status, 2);
+        assert_eq!(status, 8);
         assert_eq!(stdout, "");
         assert_eq!(
             stderr,
@@ -836,13 +836,13 @@ mod tests {
         )];
         let app = app(Err(invalid(items)));
         let (status, _, stderr) = ran(&app, "check --live");
-        assert_eq!(status, 2);
+        assert_eq!(status, 8);
         assert!(stderr.starts_with("[PROBLEM] VALUE_OUT_OF_BOUND"));
         assert_eq!(*app.calls.borrow(), vec!["check_definitions"]);
     }
 
     #[test]
-    fn a_live_check_that_found_findings_only_exits_1_and_one_with_a_problem_exits_2() {
+    fn a_live_check_that_found_findings_only_exits_7_and_one_with_a_problem_exits_8() {
         let found = |problems: Vec<ConfigProblem>| {
             let mut app = app(Ok(passed(Vec::new())));
             let (problems, findings) = problems
@@ -865,7 +865,7 @@ mod tests {
             CheckProblemCode::IdleTransactionTimeoutOff,
         );
         let (status, stdout, stderr) = ran(&found(vec![finding.clone()]), "check --live");
-        assert_eq!(status, 1);
+        assert_eq!(status, 7);
         assert_eq!(stdout, "installation id: inst-1\n");
         assert_eq!(
             stderr,
@@ -874,7 +874,7 @@ mod tests {
              \x20\x20= fix: Set `synchronous_standby_names` and `synchronous_commit` on the server when commits must survive a failover.\n"
         );
         let (status, _, stderr) = ran(&found(vec![finding, blocking]), "check --live");
-        assert_eq!(status, 2);
+        assert_eq!(status, 8);
         assert!(stderr.starts_with(
             "[PROBLEM] IDLE_TRANSACTION_TIMEOUT_OFF (task charge): the detail\n\
              \x20\x20--> no source: the client could not read the site\n\
@@ -926,7 +926,7 @@ mod tests {
     }
 
     #[test]
-    fn a_live_check_that_could_not_run_exits_3_for_a_transient_fault_and_2_for_a_refusal() {
+    fn a_live_check_that_could_not_run_exits_4_for_a_transient_fault_and_3_for_a_refusal() {
         let mut transient = app(Ok(passed(Vec::new())));
         transient.live = Err(OpsReadReason::TransientError(TransientError {
             code: OpsReadTransient::DatabaseUnreachable,
@@ -934,7 +934,7 @@ mod tests {
             detail: "no route".to_owned(),
         }));
         let (status, stdout, stderr) = ran(&transient, "check --live");
-        assert_eq!(status, 3);
+        assert_eq!(status, 4);
         assert_eq!(stdout, "");
         assert_eq!(stderr, "transient error (DATABASE_UNREACHABLE): no route\n");
         let mut refused = app(Ok(passed(Vec::new())));
@@ -944,7 +944,7 @@ mod tests {
             detail: "no schema".to_owned(),
         }));
         let (status, _, stderr) = ran(&refused, "check --live");
-        assert_eq!(status, 2);
+        assert_eq!(status, 3);
         assert_eq!(
             stderr,
             "deploy error (DATABASE_SCHEMA_OBJECT_MISSING): no schema\n"
@@ -984,7 +984,7 @@ mod tests {
         let definitions = crate::Definitions::new()
             .durable_function::<crate::workflow_attribute_tests::DeepBody>();
         let (status, _, stderr) = ran(&app(crate::check(&definitions)), "check");
-        assert_eq!(status, 2, "{stderr}");
+        assert_eq!(status, 8, "{stderr}");
         assert!(
             stderr.contains("BODY_SCAN_BOUND_REACHED (workflow deep_body version 1): the scan stopped at a group nested deeper than 128; the rest of the body is not scanned\n"),
             "{stderr}"
@@ -1073,7 +1073,7 @@ mod tests {
 
         let passed_app = app(Ok(passed(vec![static_finding.clone()])));
         let (status, stdout, stderr) = ran(&passed_app, "check --live");
-        assert_eq!(status, 1);
+        assert_eq!(status, 7);
         assert_eq!(stdout, "installation id: inst-1\nlive check passed\n");
         assert_eq!(
             stderr,
@@ -1090,7 +1090,7 @@ mod tests {
             short_samples: Vec::new(),
         });
         let (status, stdout, stderr) = ran(&live_findings_app, "check --live");
-        assert_eq!(status, 1);
+        assert_eq!(status, 7);
         assert_eq!(stdout, "installation id: inst-1\n");
         assert_eq!(
             stderr,
@@ -1110,7 +1110,7 @@ mod tests {
             short_samples: Vec::new(),
         });
         let (status, stdout, stderr) = ran(&live_problem_app, "check --live");
-        assert_eq!(status, 2);
+        assert_eq!(status, 8);
         assert_eq!(stdout, "installation id: inst-1\n");
         assert_eq!(
             stderr,
@@ -1129,7 +1129,7 @@ mod tests {
             detail: "no route".to_owned(),
         }));
         let (status, stdout, stderr) = ran(&transient_app, "check --live");
-        assert_eq!(status, 3);
+        assert_eq!(status, 4);
         assert_eq!(stdout, "");
         assert_eq!(
             stderr,
@@ -1146,7 +1146,7 @@ mod tests {
             detail: "no schema".to_owned(),
         }));
         let (status, stdout, stderr) = ran(&deploy_app, "check --live");
-        assert_eq!(status, 2);
+        assert_eq!(status, 3);
         assert_eq!(stdout, "");
         assert_eq!(
             stderr,

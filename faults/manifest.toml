@@ -4340,10 +4340,10 @@ cell = "config-refused-at-boot/check"
 guarantee = "config-refused-at-boot"
 client = "python"
 runner = "pytest"
-id = "clients/python/tests/unit/test_pu_cli.py::test_a_refused_check_prints_each_problem_with_its_severity_code_subject_and_detail_on_stderr_and_exits_2"
+id = "clients/python/tests/unit/test_pu_cli.py::test_a_refused_check_prints_each_problem_with_its_severity_code_subject_and_detail_on_stderr_and_exits_8"
 requires = []
 kind = "LINK"
-note = "check: a refusal prints each problem and exits 2."
+note = "check: a refusal prints each problem and exits 8."
 
 [[entry]]
 cell = "config-refused-at-boot/check"
