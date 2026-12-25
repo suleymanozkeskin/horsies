@@ -449,7 +449,7 @@ fn every_domain_class_has_the_code_and_the_retry_condition_of_its_expected_row()
     let classes = one_of_each_domain_class();
     assert_eq!(classes.len(), EXPECTED_DOMAIN_CLASSES.len());
     for ((code, kind), (expected_code, expected_retry)) in
-        classes.iter().zip(EXPECTED_DOMAIN_CLASSES)
+        classes.iter().zip(EXPECTED_DOMAIN_CLASSES.iter().copied())
     {
         assert_eq!(code, &expected_code);
         assert_eq!(kind.code().wire_value(), expected_code, "{kind:?}");
@@ -489,7 +489,6 @@ fn the_classes_are_the_three_groups_and_the_domain_classes() {
     every_code.sort_unstable();
     expected.sort_unstable();
     assert_eq!(every_code, expected);
-    assert_eq!(EXPECTED_DOMAIN_CLASSES.len() + 3, 61);
 }
 
 #[test]

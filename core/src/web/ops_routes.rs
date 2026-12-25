@@ -141,7 +141,7 @@ impl From<&RefusedHeldCalls> for RefusedHeldCallsView {
     }
 }
 
-/// The eight checks, in the order of the report, and the refused held calls.
+/// The checks, in the order of the report, and the refused held calls.
 #[derive(Debug, Serialize)]
 pub(crate) struct HealthView {
     pub(super) checks: Vec<CheckView>,
