@@ -122,6 +122,7 @@ members = [
 [catalog.InvalidCallCode]
 members = [
   "INPUT_REFUSED",
+  "OPTION_KEY_UNKNOWN",
   "PAYLOAD_REFUSED",
   "VALUE_TOO_LARGE",
   "DEADLINE_NOT_AFTER_DUE_TIME",
