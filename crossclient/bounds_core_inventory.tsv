@@ -109,7 +109,6 @@ core/src/broker/ops/check_live/samples.rs	VALUE_BATCH_BYTES	i64	16 * 1024 * 1024
 core/src/broker/ops/check_live/servers.rs	LOCK_ENTRIES_PER_BATCH	u64	(2 * BATCH_ITEM_MAXIMUM + 16) as u64	no
 core/src/broker/ops/check_live/servers.rs	LOCK_ENTRIES_PER_WAKE_UP_SEAT	u64	(FRONTIER_TARGETS_MAXIMUM + 8) as u64	no
 core/src/broker/ops/check_live/servers.rs	LOCK_ENTRIES_PER_WORKER_BASE	u64	130	no
-core/src/broker/ops/check_live/settings.rs	AUTOVACUUM_NAPTIME_LIMIT	Duration	Duration::from_secs(1)	no
 core/src/broker/ops/child_exits.rs	INCIDENT_EXIT_KINDS_MAXIMUM	usize	4	no
 core/src/broker/ops/drain.rs	OPERATOR_COMMAND_ANSWER_APPLIED	i16	1	no
 core/src/broker/ops/drain.rs	OPERATOR_COMMAND_WORKER_DRAIN	i16	13	no

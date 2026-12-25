@@ -117,6 +117,6 @@ The worker stops claiming. It finishes its running work within its drain limits 
 | Read | Use |
 |------|-----|
 | `app.ops.health()` checks | The state of the schema, the id ranges, the feed and the ending runs. |
-| `horsies check app:app --live` | The server settings that horsies depends on: `SYNCHRONOUS_REPLICATION_OFF`, `IDLE_TRANSACTION_TIMEOUT_OFF`, `AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND`, `CONNECTIONS_ABOVE_SERVER_LIMIT`, `TASK_RUNS_WITHOUT_LIVE_WORKER`, `WAITING_WORK_ON_UNSERVED_ROUTE`, and more. A problem needs a change, and a finding is advice. See [CLI Reference](/horsies/cli/#horsies-check). |
+| `horsies check app:app --live` | The server settings that horsies depends on: `SYNCHRONOUS_REPLICATION_OFF`, `IDLE_TRANSACTION_TIMEOUT_OFF`, `CONNECTIONS_ABOVE_SERVER_LIMIT`, `TASK_RUNS_WITHOUT_LIVE_WORKER`, `WAITING_WORK_ON_UNSERVED_ROUTE`, and more. A problem needs a change, and a finding is advice. See [CLI Reference](/horsies/cli/#horsies-check). |
 | `app.ops.check_live()` | The same live check as a call. It returns `LiveCheckPassed`, `LiveCheckReport(problems, findings)` or `NotChecked(reason)`. `short_samples` of the first two lists the tasks, workflow versions and steps whose stored values the check could not all read in its time (a large table). It does not change the exit code of `horsies check --live`. |
 | `app.ops.database_time()` | The clock of the database. |
