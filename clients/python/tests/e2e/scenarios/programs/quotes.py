@@ -134,7 +134,7 @@ def program(mode: Mode) -> Program:
                 return horsies.Ok(Sold(item=value.item))
 
     @horsies.durable_function(
-        'sig04_buyer', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, waits_on=(seller,)
+        'sig04_buyer', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, other_targets=(seller,)
     )
     async def buyer(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Offer, NoOffer]:
         match await ctx.start(seller, SellerIn(item=value.label, plan=Plan.NORMAL)):
@@ -154,7 +154,7 @@ def program(mode: Mode) -> Program:
                 return horsies.Err(NoOffer(item=value.label))
 
     @horsies.durable_function(
-        'sig04_buyer_or_start', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, waits_on=(seller,)
+        'sig04_buyer_or_start', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, other_targets=(seller,)
     )
     async def buyer_or_start(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Offer, NoOffer]:
         match await ctx.signal_or_start(

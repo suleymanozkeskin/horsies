@@ -150,7 +150,7 @@ def program() -> Program:
     }
     parent = horsies.durable_function(
         'ret01_parent', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, retention=SHORT,
-        waits_on=(hold,),
+        other_targets=(hold,),
     )(parent_body)
 
     definitions = horsies.Definitions(
