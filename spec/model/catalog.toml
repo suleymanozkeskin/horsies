@@ -310,7 +310,7 @@ members = [
   "RUN_LIMIT_DEFINITION_CONFLICT", "RUN_LIMIT_LIVE_MAX_OPEN_DIFFERS_FROM_INITIAL", "TASK_RUN_LIMIT_CONFLICT",
   "SCHEDULE_NAME_OWNED_BY_DATA", "SCHEDULE_NAME_OWNED_BY_OTHER_SET", "CHILD_PROCESS_EXIT_NOT_SEEN", "SYNCHRONOUS_REPLICATION_OFF",
   "IDLE_TRANSACTION_TIMEOUT_OFF", "SHARED_LOCK_TABLE_SMALL_FOR_BATCHES", "VALUE_CODEC_CANNOT_DECODE",
-  "TASK_RUNS_WITHOUT_LIVE_WORKER", "AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND", "SCHEDULE_STORED_INPUT_DOES_NOT_FIT",
+  "TASK_RUNS_WITHOUT_LIVE_WORKER", "SCHEDULE_STORED_INPUT_DOES_NOT_FIT",
   "GRAPH_BUILDER_REMOVED_WITH_UNBUILT_RUNS", "APP_DATABASE_IS_HORSIES_DATABASE", "APP_DATABASE_UNREADABLE",
   "SERVER_CONNECTION_LIMIT_UNREADABLE", "BODY_SOURCE_NOT_AVAILABLE", "BODY_SCAN_BOUND_REACHED",
   "GRAPH_CHECK_INPUT_DOES_NOT_ENCODE", "OUTCOME_DISCARDED_WITHOUT_IGNORE", "DECLARED_ERROR_IS_FINAL",
@@ -1523,7 +1523,6 @@ IDLE_TRANSACTION_TIMEOUT_OFF = "Set `idle_in_transaction_session_timeout` on the
 SHARED_LOCK_TABLE_SMALL_FOR_BATCHES = "Raise `max_locks_per_transaction` of the server, or lower `batches_at_once` of the cluster settings."
 VALUE_CODEC_CANNOT_DECODE = "Make the value codec of this build read the stored values: keep the old format readable."
 TASK_RUNS_WITHOUT_LIVE_WORKER = "Start a worker that registers the task."
-AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND = "Set `autovacuum_naptime` of the server to 1 s."
 SCHEDULE_STORED_INPUT_DOES_NOT_FIT = "Change the stored input of the schedule (`schedules.change`) to the target's input type, or keep the old input type."
 GRAPH_BUILDER_REMOVED_WITH_UNBUILT_RUNS = "Keep the graph builder in this build until its unbuilt runs are built, or cancel those runs."
 APP_DATABASE_IS_HORSIES_DATABASE = "Point the app database at another database than the horsies database, or remove it from the configuration."

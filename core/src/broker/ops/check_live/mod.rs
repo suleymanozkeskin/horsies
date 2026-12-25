@@ -268,8 +268,6 @@ pub enum LiveFinding {
         idle_timeout: std::time::Duration,
         wake_up_time_limit: std::time::Duration,
     },
-    /// Autovacuum visits the database less often than every second.
-    AutovacuumNaptimeAboveOneSecond { naptime: std::time::Duration },
     /// A live worker registered a task with another execution mode than this
     /// build declares.
     WorkersDisagreeOnTaskMode {

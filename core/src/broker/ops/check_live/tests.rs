@@ -244,9 +244,7 @@ fn empty_host() -> AppCode {
 fn depends_on_the_server(finding: &LiveFinding) -> bool {
     matches!(
         finding,
-        LiveFinding::SynchronousReplicationOff { .. }
-            | LiveFinding::IdleTransactionTimeoutOff
-            | LiveFinding::AutovacuumNaptimeAboveOneSecond { .. }
+        LiveFinding::SynchronousReplicationOff { .. } | LiveFinding::IdleTransactionTimeoutOff
     )
 }
 
@@ -1222,7 +1220,6 @@ fn standard_settings() -> ServerSettings {
         standby_names: "standby".to_owned(),
         synchronous_commit: SynchronousCommit::On,
         idle_timeout: Duration::from_secs(10),
-        naptime: Duration::from_secs(1),
     }
 }
 
@@ -1310,19 +1307,6 @@ fn an_idle_timeout_not_below_the_wake_up_time_limit_has_its_finding() {
         WakeUpTimeLimit::OfWorker(Duration::from_secs(11)),
     );
     assert!(below.is_empty());
-}
-
-#[test]
-fn a_naptime_above_one_second_has_the_autovacuum_finding() {
-    let slow = ServerSettings {
-        naptime: Duration::from_secs(60),
-        ..standard_settings()
-    };
-    let found = findings_of_settings(&slow, WakeUpTimeLimit::NoWorker);
-    assert!(matches!(
-        found.as_slice(),
-        [LiveFinding::AutovacuumNaptimeAboveOneSecond { .. }]
-    ));
 }
 
 #[tokio::test]
